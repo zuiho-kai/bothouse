@@ -129,6 +129,17 @@ export function friendlyFailure(raw) {
 }
 
 /** Short text of a tool call's arguments for the card: the first string field (command, path, query), else the raw text. */
+/**
+ * Whether a resume failed because the Session no longer exists (deleted in DSH):
+ * DSH session persistence throws SessionPersistenceNotFoundError, possibly as a cause.
+ */
+function sessionGone(error) {
+  for (let e = error, depth = 0; e != null && depth < 5; e = e.cause, depth++) {
+    if (e.name === 'SessionPersistenceNotFoundError') return true;
+  }
+  return false;
+}
+
 function toolArgText(raw) {
   try {
     const args = JSON.parse(raw);
@@ -399,15 +410,53 @@ export class DshMembers {
     if (member.cli !== undefined) { await this.runCli(job, member, room); return; }
     const agent = await this.ensureAgent(member, room);
     if (this.closed) return;
-    this.syncSelection(agent, member);
-    const binding = this.store.binding(member.id, room.id);
-    const unseen = this.store.page(room.id, job.trigger_id + 1, CONTEXT_LIMIT * 4)
-      .filter(m => m.id > binding.context_cursor && m.author !== member.id && (m.author_kind !== 'system' || m.id === job.trigger_id) && m.card === null && !m.draft)
-      .slice(-CONTEXT_LIMIT);
-    const input = this.rt.createUserMessage({ content: [{ type: 'text', text: promptText(room, member, unseen, memberStatus(this.hub), this.store.dispatchMode(room.id), this.store) }], source: { kind: 'user' } });
-    const seqBefore = agent.session.seq;
-    if (!this.store.markSent(jobId, agent.session.id, seqBefore, input.id)) return;
-    await this.admitAndSettle(job, member, agent, input, seqBefore);
+    await this.whileUnarchived(agent.session.id, room.id, async () => {
+      this.syncSelection(agent, member);
+      const binding = this.store.binding(member.id, room.id);
+      const unseen = this.store.page(room.id, job.trigger_id + 1, CONTEXT_LIMIT * 4)
+        .filter(m => m.id > binding.context_cursor && m.author !== member.id && (m.author_kind !== 'system' || m.id === job.trigger_id) && m.card === null && !m.draft)
+        .slice(-CONTEXT_LIMIT);
+      const input = this.rt.createUserMessage({ content: [{ type: 'text', text: promptText(room, member, unseen, memberStatus(this.hub), this.store.dispatchMode(room.id), this.store) }], source: { kind: 'user' } });
+      const seqBefore = agent.session.seq;
+      if (!this.store.markSent(jobId, agent.session.id, seqBefore, input.id)) return;
+      await this.admitAndSettle(job, member, agent, input, seqBefore);
+    });
+  }
+
+  /**
+   * Run one channel turn on a Session the owner may have archived in DSH. DSH's
+   * ArchivedSessionGate rejects every step of an archived Session (the turn ends
+   * `blocked` with no reply), and only the workspace archive set feeds that
+   * gate, so the Session is unarchived for the turn and archived again when it
+   * ends, failed or not: the owner's archive list is unchanged afterwards. The
+   * pending re-archive is stored first, so a restart in between still restores
+   * it (recover). If DSH refuses the re-archive, the channel is told why.
+   */
+  async whileUnarchived(sessionId, roomId, turn) {
+    const registry = this.rt.ctx.workspaceRegistry;
+    if (!registry.archivedSessionIds.includes(sessionId) && !this.store.rearchivePending(sessionId)) return turn();
+    this.store.setRearchive(sessionId, true);
+    await registry.unarchiveSession(sessionId);
+    try {
+      return await turn();
+    } finally {
+      // Shutting down: the job stays open and recover() runs it again, then re-archives.
+      if (!this.closed) await this.rearchive(sessionId, roomId);
+    }
+  }
+
+  async rearchive(sessionId, roomId) {
+    try {
+      // The turn is over; stopActivity also stops anything it left running, as archiving does in DSH.
+      await this.rt.ctx.workspaceRegistry.archiveSession(sessionId, { stopActivity: true });
+      this.store.setRearchive(sessionId, false);
+    } catch (error) {
+      this.rt.logger.warn('collab: re-archiving Session %s failed: %s', sessionId, error?.stack ?? error);
+      this.hub.post(roomId, {
+        authorKind: 'system', author: 'system', name: 'system', clientKey: `rearchive-${sessionId}-${Date.now()}`,
+        text: `这个成员的 DSH 对话窗口原本已归档。DSH 不允许在归档状态下回话，所以这次回话前临时取消了归档；回完重新归档失败（${error?.message ?? error}），窗口现在不在归档里，下次回话时会再试一次归档。`,
+      });
+    }
   }
 
   /**
@@ -577,7 +626,15 @@ export class DshMembers {
   /** Live Agent for (member, room): loaded, resumed, or newly created and bound. */
   async ensureAgent(member, room) {
     const binding = this.store.binding(member.id, room.id);
-    if (binding !== undefined) return this.liveAgent(binding.session_id, member);
+    if (binding !== undefined) {
+      try {
+        return await this.liveAgent(binding.session_id, member);
+      } catch (error) {
+        if (!sessionGone(error)) throw error;
+        // The owner deleted the bound Session in DSH: start a new one in its place.
+        this.rt.logger.warn('collab: Session %s is gone, binding %s to a new one', binding.session_id, member.id);
+      }
+    }
     const { ctx } = this.rt;
     const preset = await ctx.agentPresets.resolve(member.agentPreset);
     const scope = await ctx.agentPresets.acquireScope(preset.id);
@@ -601,7 +658,8 @@ export class DshMembers {
     await workspace.attachSession(sessionId);
     if (member.permissionPreset !== undefined) ctx.permissionPresets.set(handle.agent.session, member.permissionPreset);
     ctx.sessionTitle.rename(handle.agent.session, `#${room.name} · ${member.name}`);
-    this.store.bind(member.id, room.id, sessionId);
+    if (binding === undefined) this.store.bind(member.id, room.id, sessionId);
+    else this.store.rebind(member.id, room.id, sessionId);
     return handle.agent;
   }
 
@@ -672,6 +730,13 @@ export class DshMembers {
     for (const job of this.store.openJobs()) {
       this.enqueue(job, () => (job.state === 'pending' ? this.run(job.id) : this.settleSent(job)));
     }
+    // A restart cut a turn on a Session collab had unarchived: archive it back, after any
+    // reopened job above on the same Session (those re-archive themselves).
+    for (const b of this.store.pendingRearchives()) {
+      this.enqueue({ member_id: b.member_id, room_id: b.room_id }, async () => {
+        if (this.store.rearchivePending(b.session_id)) await this.rearchive(b.session_id, b.room_id);
+      });
+    }
   }
 
   /** Settle one job that was sent before a restart, without sending it again. */
@@ -683,8 +748,19 @@ export class DshMembers {
       this.fail(job.id, `${member?.name ?? job.member_id} 上次被重启打断，${why}，需要的话请重新 @。`, 'interrupted');
     };
     if (member === undefined || member.cli !== undefined || !job.input_id) { interrupted('这条没有完成'); return; }
-    const agent = await this.liveAgent(job.session_id, member);
+    let agent;
+    try {
+      agent = await this.liveAgent(job.session_id, member);
+    } catch (error) {
+      if (!sessionGone(error)) throw error;
+      interrupted('它的 DSH 对话窗口已被删除');
+      return;
+    }
     if (this.closed) return;
+    await this.whileUnarchived(job.session_id, job.room_id, () => this.settleResumed(job, member, agent, interrupted));
+  }
+
+  async settleResumed(job, member, agent, interrupted) {
     const consumed = consumingTurn(agent.session.snapshotEvents(job.seq_before), job.input_id);
     if (consumed === undefined) {
       // Not consumed: withdraw it if still pending. Only a running Agent can be

@@ -43,6 +43,9 @@ const COLUMNS = [
   // naming an earlier claim (the bridge's late op release) is refused ('stale-claim').
   ['rooms', 'claim_seq', 'INTEGER NOT NULL DEFAULT 0'],
   ['messages', 'edited_at', 'REAL'], // v11 (#148): when the owner last edited their own message; NULL if never.
+  // 1 = the bound Session was archived in DSH and collab unarchived it to answer an @; it is
+  // archived again when that turn ends, or by recover() if a restart cut the turn (added on open).
+  ['bindings', 'rearchive', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 /** Workspace rooms are named 工作区<n> (setting added in #139 team mode A, not user-specified). */
 export const WORKSPACE_PREFIX = '工作区';
@@ -88,6 +91,12 @@ export class Store {
       // A fresh session starts reading after the room's last release (room_resets), not from its start.
       bind: this.db.prepare(`INSERT INTO bindings (member_id, room_id, session_id, context_cursor)
         VALUES (?, ?, ?, COALESCE((SELECT message_id FROM room_resets WHERE room_id = ?), 0))`),
+      // A replacement Session (the bound one is gone) starts reading like a fresh bind.
+      rebind: this.db.prepare(`UPDATE bindings SET session_id = ?, rearchive = 0,
+        context_cursor = COALESCE((SELECT message_id FROM room_resets WHERE room_id = ?), 0) WHERE member_id = ? AND room_id = ?`),
+      setRearchive: this.db.prepare('UPDATE bindings SET rearchive = ? WHERE session_id = ?'),
+      rearchive: this.db.prepare('SELECT rearchive FROM bindings WHERE session_id = ?'),
+      pendingRearchive: this.db.prepare('SELECT member_id, room_id, session_id FROM bindings WHERE rearchive = 1'),
       cursor: this.db.prepare('UPDATE bindings SET context_cursor = MAX(context_cursor, ?) WHERE member_id = ? AND room_id = ?'),
       firstDraft: this.db.prepare(`SELECT MIN(id) AS id FROM messages WHERE room_id = ? AND id <= ? AND author <> ?
         AND draft = 1 AND deleted = 0 AND card IS NULL`),
@@ -579,6 +588,12 @@ export class Store {
 
   binding(memberId, roomId) { return this.q.binding.get(memberId, roomId); }
   bind(memberId, roomId, sessionId) { this.q.bind.run(memberId, roomId, sessionId, roomId); }
+  /** Point an existing binding at a new Session (the old one was deleted in DSH). */
+  rebind(memberId, roomId, sessionId) { this.q.rebind.run(sessionId, roomId, memberId, roomId); }
+  /** Whether collab unarchived this Session for a turn and still owes it the archive back. */
+  rearchivePending(sessionId) { return this.q.rearchive.get(sessionId)?.rearchive === 1; }
+  setRearchive(sessionId, pending) { this.q.setRearchive.run(pending ? 1 : 0, sessionId); }
+  pendingRearchives() { return this.q.pendingRearchive.all(); }
   /**
    * Move a member's context cursor up to messageId, but never past a
    * teammate's uncommitted text draft (#121): it keeps its old id when it
