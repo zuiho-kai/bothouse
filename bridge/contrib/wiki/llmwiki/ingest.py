@@ -2303,10 +2303,12 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     def settle(answer):
         if apply and (not pending or answer):
             discard()
+            PROGRAM_EDITS.clear()
             error = apply(answer)
             if error:
                 return error
-            coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WORK))
+            coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WORK),
+                                                             edits=PROGRAM_EDITS)
         try:
             if not apply and (not pending or answer):
                 proposed = block_contract.plan_output(answer, block_refs)
@@ -5117,6 +5119,20 @@ def lesson_where():
 # 记下日 = 这条第一次进教训表那天（回填取 git 历史，新条取它最早一条证据）；证据里日期晚于记下日的 = 记下后又犯。
 OUTCOME_HEAD = "  - 效果"
 
+# 程序在 apply 里原地改的整块（经验块加再犯证据、刷效果行）：[(页相对路径, 旧块原文, 新块原文)]。
+# 交给块契约当 program edit 登记（scripted_moves edits=），不登记就被当成旧块丢了、整晚反思被扣（#2126，11-27/28）。
+PROGRAM_EDITS = []
+
+
+def note_edit(page, old, new):
+    """记一次程序原地改块；同一块一轮里先加证据再刷效果行，接成一条（旧 = 最早的原文）。"""
+    rel = str(Path(page).relative_to(WIKI))
+    for i, (r, o, n) in enumerate(PROGRAM_EDITS):
+        if r == rel and n == old:
+            PROGRAM_EDITS[i] = (r, o, new)
+            return
+    PROGRAM_EDITS.append((rel, old, new))
+
 
 OUTCOME_RIPE = 7  # 记下不满 7 天、也没再犯的，标未验证
 
@@ -5160,14 +5176,17 @@ def lesson_outcomes(today, since=None, pages=None):
             key = re.sub(r"\s*<!--.*?-->\s*$", "", lines[k]).strip()
             rec = m.group(2) if m else (since[key][5:] if key in since else min(ev, default=today))
             new = outcome_line(rec, ev, today, block[at] if at is not None else "")
+            before = "\n".join(lines[k:j])
             if at is None:
                 lines[k + 1:k + 1] = [new]
                 j += 1
                 changed, n = True, n + 1
+                note_edit(p, before, "\n".join(lines[k:j]))
             elif block[at] != new:
                 old.append(block[at].strip())  # 被刷掉的旧效果行原样进「## 历史」（R-memory；11-22 反思被 LOSSLESS 挡）
                 lines[k + 1 + at] = new
                 changed, n = True, n + 1
+                note_edit(p, before, "\n".join(lines[k:j]))
             k = j
         if changed:
             text = "\n".join(lines) + "\n"
@@ -5209,7 +5228,9 @@ def _lesson_write(items, day, fill, pack=None):
             while j < len(lines) and lines[j].startswith("  "):
                 j += 1
             if ev not in lines[k:j]:
+                before = "\n".join(lines[k:j])
                 lines[j:j] = [ev]
+                note_edit(p, before, "\n".join(lines[k:j + 1]))
                 changed.add(p)
                 done.append(f"再踩 — {lines[k][len(LESSON_HEAD):][:60]}")
         elif what and len(what) <= LESSON_MAX:

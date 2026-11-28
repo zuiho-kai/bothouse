@@ -573,6 +573,50 @@ class BlockContract(unittest.TestCase):
             self.assertEqual(I.model_pass("scripted move", "group", engine="fake", kind="restructure", apply=apply), "changed")
         self.assertEqual((self.repo / "misc/dest.md").read_text(encoding="utf-8").count(FACT), 2)
 
+    def test_reflect_lesson_refresh_and_evidence_pass_block_coverage(self):
+        # #2126：11-27/28 反思把满 7 天的效果行从「未验证」刷成「暂算管用」、给已有经验加再犯证据，
+        # 都是程序原地改块；没登记时整晚被「no declared searchable destination」扣住。
+        lessons = ("- 经验：先查后说（场景：synthetic）\n  - 效果（截至 11-20）：11-19 记下不满 7 天，未验证\n  - 11-19 synthetic 证据一\n"
+                   "- 经验：交前自己再看一遍（场景：synthetic）\n  - 效果（截至 11-20）：11-19 记下不满 7 天，未验证\n  - 11-19 synthetic 证据二\n")
+        (self.repo / "misc/lessons.md").write_text(PAGE + lessons, encoding="utf-8")
+        with (self.repo / "misc/README.md").open("a", encoding="utf-8") as f:
+            f.write("- [lessons](lessons.md) — synthetic lessons\n")
+        self.commit("synthetic lessons")
+        fill = lambda x: str(x or "")
+        def apply(answer):
+            I.lesson_write([{"同": "交前自己再看一遍", "来源": "synthetic 证据三"}], "2026-11-28", fill)
+            with (I.WORK / "log.md").open("a", encoding="utf-8") as f:
+                f.write("- synthetic reflect\n")
+            return ""
+        pages = lambda root=None: [I.WIKI / "misc/lessons.md"]
+        with patch.object(I, "lesson_pages", pages), \
+                patch.object(I, "runner", return_value=lambda *a, **k: (True, "synthetic reflect", 0)):
+            self.assertEqual(I.model_pass("reflect 2026-11-28", "reflect", engine="fake", kind="reflect", apply=apply), "changed")
+        text = (self.repo / "misc/lessons.md").read_text(encoding="utf-8")
+        self.assertIn("11-19 记下后满 7 天没再记到同类错，暂算管用", text)
+        self.assertIn("11-19 记下后又犯 1 次（11-28）", text)
+        self.assertIn("  - 11-28 synthetic 证据三", text)
+        self.assertIn("- 效果（截至 11-20）：11-19 记下不满 7 天，未验证", text.split("## 历史")[1])  # 旧效果行进历史
+        coverage = I.block_contract.from_message(self.git("show", "-s", "--format=%B", "HEAD"))
+        self.assertEqual(len(coverage["plan"]["edits"]), 2)
+
+    def test_program_edit_that_drops_an_old_line_is_not_recorded(self):
+        c = I.block_contract
+        (self.repo / "misc/source.md").write_text(PAGE + "- 经验：synthetic\n  - 旧证据\n", encoding="utf-8")
+        self.commit("synthetic lesson")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        (self.repo / "misc/source.md").write_text(PAGE + "- 经验：synthetic\n  - 新证据\n", encoding="utf-8")
+        files = c.working_tree(self.repo)
+        coverage["plan"] = c.scripted_moves(self.repo, coverage, files, edits=[
+            ("misc/source.md", "- 经验：synthetic\n  - 旧证据", "- 经验：synthetic\n  - 新证据")])
+        self.assertNotIn("edits", coverage["plan"])
+        self.assertTrue(any("no declared searchable destination" in e for e in c.check(self.repo, coverage, files, "reflect")))
+        # 手写一条丢了旧行的 edit 也过不了 check
+        row = next(iter(c.inventory(self.repo, coverage["sources"])[0].values()))
+        coverage["plan"]["edits"] = [dict(block=row["id"], to="misc/source.md", section="## 关键事实",
+                                          text="- 经验：synthetic\n  - 新证据")]
+        self.assertRaises(ValueError, c.check, self.repo, coverage, files, "reflect")
+
     def test_review_receipt_becomes_invalid_when_main_advances(self):
         c = I.block_contract
         coverage = c.freeze(self.repo, ["HEAD"], "USER: synthetic replacement")
