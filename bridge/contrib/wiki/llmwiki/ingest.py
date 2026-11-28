@@ -3294,9 +3294,6 @@ def propose_pass(label, it, text, sids, sources, engine, checkpoint=()):
     sync_work()
     propose_dir()
     failed = []
-    # deliver() takes only contract-checked commits (#1853): freeze this pass's source like _one_pass does.
-    coverage = block_contract.freeze(REPO, ["HEAD"], text)
-    coverage.update(kind="ingest", review_required=CFG["fact_update_review"])
 
     def call(prompt, schema, sub):
         global LAST_ENGINE, ROUTE_DOWN, OUT_OF_TIME
@@ -3364,6 +3361,9 @@ def propose_pass(label, it, text, sids, sources, engine, checkpoint=()):
                                                      sessions=it.get("_sessions"), finish=finish,
                                                      log=lambda msg: log(f"{label} {msg}"))
         if summary is not None:  # the script's edits only relocate old blocks (invalidate → 「## 历史」), never update them
+            # deliver() takes only contract-checked commits (#1853): freeze the commit WORK was synced to, like _one_pass
+            coverage = block_contract.freeze(REPO, [git("rev-parse", "HEAD", cwd=WORK)], text)
+            coverage.update(kind="ingest", review_required=CFG["fact_update_review"])
             coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WORK))
         errs = "" if summary is None else "\n".join(
             e for e in (block_contract.materialize(REPO, WORK, coverage, "ingest"),
