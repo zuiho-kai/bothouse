@@ -25,13 +25,44 @@ func workspaceTurnRefused(e *Engine, chat, trigger string) string {
 	return "workspace holds no task in work"
 }
 
-// workspaceHoldsNoTask: chat is a workspace channel and no task is dispatched or working there.
+// workspaceHoldsNoTask: chat is a workspace whose last handoff was a task-board task with a state
+// record, and no task
+// is dispatched or working there now. Two cases still hold it: a workspace handed work with no
+// board task (an install with no task board) has no task record to hold to; and the turn that
+// paused or asked its task (ws-up --ask) is still running there, which is that task's session
+// (deliverToTask sends the task's own wakes to it). A task handed back (returned, failed, closed)
+// is the lead's, even while the handing-back turn is still running.
 func workspaceHoldsNoTask(e *Engine, chat string) bool {
-	if chat == "" || !e.isTeamWorkspaceChat(chat) {
+	if e == nil || e.dataDir == "" || chat == "" {
 		return false
 	}
-	id, ok := workspaceTaskInWork(e, chat)
-	return ok && id == 0 // an unreadable state refuses nothing: teamTaskTurnStarted logs it
+	key := teamChatKey(chat)
+	teamWorkspaceStore.mu.Lock()
+	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
+	if err != nil {
+		teamWorkspaceStore.mu.Unlock()
+		return false // an unreadable state refuses nothing: teamTaskTurnStarted logs it
+	}
+	hs := st.Handoffs[key]
+	if len(hs) == 0 || hs[len(hs)-1].Board <= 0 {
+		teamWorkspaceStore.mu.Unlock()
+		return false
+	}
+	for _, t := range st.Tasks {
+		if teamTaskInWork(t.State) && t.WS == key {
+			teamWorkspaceStore.mu.Unlock()
+			return false
+		}
+	}
+	last, recorded := st.Tasks[hs[len(hs)-1].Board]
+	teamWorkspaceStore.mu.Unlock()
+	if !recorded {
+		return false // a handoff whose task has no state record (written before #699) has nothing to hold to
+	}
+	if (last.State == TeamTaskPaused || last.State == TeamTaskAsking) && teamTurnOfTask(key, last.ID) {
+		return false
+	}
+	return true
 }
 
 // dropWorkspaceRefusedLocked takes the program messages queued in a workspace that holds no task
@@ -54,27 +85,6 @@ func dropWorkspaceRefusedLocked(e *Engine, state *interactiveState, sessionKey s
 }
 
 var errWorkspaceHoldsNoTask = errors.New("workspace holds no task in work")
-
-// workspaceTaskInWork: the board id of the task dispatched or working in workspace chat (0: none);
-// false when the state cannot be read. Read only; teamTaskTurnStarted moves it to working.
-func workspaceTaskInWork(e *Engine, chat string) (int, bool) {
-	if e == nil || e.dataDir == "" {
-		return 0, false
-	}
-	key := teamChatKey(chat)
-	teamWorkspaceStore.mu.Lock()
-	defer teamWorkspaceStore.mu.Unlock()
-	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
-	if err != nil {
-		return 0, false
-	}
-	for id, t := range st.Tasks {
-		if teamTaskInWork(t.State) && t.WS == key {
-			return id, true
-		}
-	}
-	return 0, true
-}
 
 // workspaceProductProblem: why a send from workspace session from, carrying images, files, audio,
 // video or speech (media), may not go to target ("" when it may). A workspace's work reaches a
