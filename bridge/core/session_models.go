@@ -30,8 +30,12 @@ func (e *Engine) SetSessionModels(m map[string]string) {
 
 // sessionModelFor returns the model mapped to sessionKey, or "" for the default.
 func (e *Engine) sessionModelFor(sessionKey string) string {
-	if model := e.sessionSelection(sessionKey).Model; model != "" {
+	sel := e.sessionSelection(sessionKey)
+	if model, _, ok := e.tierSelection(sel); ok {
 		return model
+	}
+	if sel.Model != "" {
+		return sel.Model
 	}
 	e.sessionModelsMu.RLock()
 	defer e.sessionModelsMu.RUnlock()

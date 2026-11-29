@@ -17,6 +17,12 @@ type sessionModelSelection struct {
 	Model     string    `json:"model,omitempty"`
 	Effort    string    `json:"effort,omitempty"`
 	ChangedAt time.Time `json:"changed_at,omitzero"`
+	// Tier marks a selection the automatic model tiers made ("chat"/"task"). Such a
+	// selection follows the configured tier model, so a config change reaches every
+	// channel; Model only keeps what was current for logs and a later tierless config.
+	// #2145: without this an old task_model stayed in each channel after the config
+	// moved on, and turns the gate does not tag (cron, timers) kept starting on it.
+	Tier string `json:"tier,omitempty"`
 }
 
 type sessionSettingsContextKey struct{}
@@ -66,6 +72,21 @@ func (e *Engine) saveSessionSelection(key, model, effort string) error {
 	return err
 }
 
+// saveTierSelection records an automatic tier choice; see sessionModelSelection.Tier.
+func (e *Engine) saveTierSelection(key, tier, model, effort string) error {
+	_, err := e.updateSessionModelState(key, sessionModelSelection{Model: model, Effort: effort, Tier: tier}, false, nil)
+	return err
+}
+
+// tierSelection resolves a tier-made selection against the current tier config.
+func (e *Engine) tierSelection(sel sessionModelSelection) (model, effort string, ok bool) {
+	if sel.Tier == "" || e.tiers == nil {
+		return "", "", false
+	}
+	model, effort = e.tiers.target(sel.Tier)
+	return model, effort, model != ""
+}
+
 // updateSessionModelState commits a selection and the queue together. A nil
 // queue leaves stored requests untouched. A non-nil queue is owned by the caller
 // and only published after the write succeeds.
@@ -88,6 +109,7 @@ func (e *Engine) updateSessionModelState(key string, selection sessionModelSelec
 		}
 		if selection.Model != "" {
 			current.Model = selection.Model
+			current.Tier = selection.Tier // a hand pick (no tier) stops following the tiers
 			current.ChangedAt = time.Now()
 		}
 		if selection.Effort != "" {
@@ -130,8 +152,12 @@ func (e *Engine) sessionEffortFor(key string, agent Agent) string {
 			return effort
 		}
 	}
-	if effort := e.sessionSelection(key).Effort; effort != "" {
+	sel := e.sessionSelection(key)
+	if _, effort, ok := e.tierSelection(sel); ok && effort != "" {
 		return effort
+	}
+	if sel.Effort != "" {
+		return sel.Effort
 	}
 	if rs, ok := agent.(ReasoningEffortSwitcher); ok {
 		return rs.GetReasoningEffort()

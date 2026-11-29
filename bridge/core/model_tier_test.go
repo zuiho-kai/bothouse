@@ -60,3 +60,27 @@ func TestSetModelTiersNeedsBothModels(t *testing.T) {
 		t.Fatalf("default sticky not applied: %+v", e.tiers)
 	}
 }
+
+// #2145: a tier-made selection follows the tier config, so a config change reaches
+// every channel; a hand pick stays as picked.
+func TestTierSelectionFollowsConfig(t *testing.T) {
+	e := &Engine{}
+	e.SetModelTiers("chat-old", "task-old", "", "", 10)
+	if err := e.saveTierSelection("k", tierTask, "task-old", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.SetModelTiers("chat-new", "task-new", "", "high", 10)
+	if got := e.sessionModelFor("k"); got != "task-new" {
+		t.Fatalf("tier selection after config change = %q, want task-new", got)
+	}
+	if got := e.sessionEffortFor("k", nil); got != "high" {
+		t.Fatalf("tier effort = %q, want high", got)
+	}
+	if err := e.saveSessionSelection("k", "picked", ""); err != nil {
+		t.Fatal(err)
+	}
+	e.SetModelTiers("chat-3", "task-3", "", "", 10)
+	if got := e.sessionModelFor("k"); got != "picked" {
+		t.Fatalf("hand pick = %q, want picked", got)
+	}
+}
