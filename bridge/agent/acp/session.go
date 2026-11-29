@@ -1007,6 +1007,9 @@ func (s *acpSession) sendLocked(prompt string, messageID string, images []core.I
 			// through Send, rather than publishing a competing terminal event.
 			return fmt.Errorf("acp: session/prompt: %w", s.ctx.Err())
 		}
+		if backendErr := s.backendErrorForRPC(err); backendErr != nil {
+			err = backendErr
+		}
 		// Prompt updates and their terminal outcome share one ordered stream.
 		// Returning this error as well would race those updates in the engine.
 		s.emit(core.Event{Type: core.EventError, Error: err})

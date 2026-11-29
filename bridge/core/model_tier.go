@@ -126,7 +126,8 @@ func (e *Engine) applyModelTier(p Platform, msg *Message, tag string) {
 	if from == model && (effort == "" || e.sessionEffortFor(msg.SessionKey, agent) == effort) {
 		return
 	}
-	if err := e.saveSessionSelection(msg.SessionKey, model, effort); err != nil {
+	// Tier-tagged: the selection follows the tier config (see sessionModelSelection.Tier).
+	if _, err := e.updateSessionModelState(msg.SessionKey, sessionModelSelection{Model: model, Effort: effort, Tier: tier}, false, nil); err != nil {
 		slog.Warn("model tier: switch failed", "session", msg.SessionKey, "error", err)
 		return
 	}
