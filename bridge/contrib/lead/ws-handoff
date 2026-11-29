@@ -37,6 +37,8 @@ import _narrow_gate  # noqa: E402  #1999 缩范围句要有原话撑腰
 import _model  # noqa: E402  交活指定模型（_model.py，#2075）
 import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collaboration/local/hooks.py，没有就跳过）
 import _source  # noqa: E402  讨论原文导出、续派补导、转话文本（_source.py）
+import _extra_action  # noqa: E402  #2167 主角色写的话里用户原话没有的动作（出成品、登号、花钱……）拦下
+USER_SAID = []  # --user-said：用户点过头的原话片段（_extra_action.check 放行用）
 _QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
 
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
@@ -503,8 +505,9 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
             f"先读讨论原文 {dump}。" if talk else "")
     say = (f"开工先在聊天频道发一句「我理解做完是这样：…」，逐句对上用户原话，每句后面写你理解做完是什么样。"
            f"「做完」里只写用户原话说到的结果；原话没说定、要你自己选的做法（选哪个工具、哪种方案、走哪条路）不写成做完，"
-           f"单列成拿不准的选项并标推荐。发完接着做，不等批："
-           f"{cc_bin()} send -p {project or _team.project()} -s {chat} --stdin <<'EOF'，下面写这句，最后一行 EOF。"
+           f"单列成拿不准的选项并标推荐。「做完」只按原话最小的意思写：原话没说的出成品、登号、花钱、批量都不写进去，"
+           f"程序会拿它对用户原话，多出来的动作发不出去。发完接着做，不等批："
+           f"ws-up --notes {path} --kickoff - <<'EOF'，下面写这句，最后一行 EOF。"
            if answer is None and ":" in (chat or "") else "")
     draft = str(Path(path).with_suffix(".report.md"))
     skel = (f"照交接「{SKELETON}」节填空" if f"## {SKELETON}" in note else
@@ -644,6 +647,12 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
     source = ("验收退回" if it.get("review_rejected") else
               "到点重试" if (it.get("pause_why") or "").startswith(board.WAIT_EXT) else
               "主角色定案" if by_lead else "用户答复")
+    if (by_lead or it.get("review_rejected")) and answer:
+        # #2167 主角色定的答复、验收退回的话，往下传前对用户原话：原话里没有的动作拦下（ws-forward 转来的已查过，带着 --user-said）
+        _source.append_new(it["where"], it["chat"], os.environ.get("CC_PROJECT") or it.get("dispatcher") or "")
+        bad = _extra_action.check(answer, it["where"], USER_SAID, "这句答复")
+        if bad:
+            sys.exit(f"ws-handoff: 没接回。{bad}")
     if by_lead:
         answer = f"（主角色定的，不是用户说的）{answer}"
     if source != "到点重试":
@@ -728,6 +737,8 @@ def main(argv):
     if wants_help(argv):
         print(USAGE)
         return 0
+    argv, said = _extra_action.take_user_said(argv)
+    USER_SAID[:] = said
     if argv[:1] == ["--drain"]:  # 排队表 11-24 拿掉；桥放回工作区后还调（core/team_workspace_one.go），留成空操作
         return 0
     if "--resume" in argv:
@@ -795,6 +806,9 @@ def main(argv):
     except RuntimeError as e:  # 规则文件读不到或写坏：报错不放行
         sys.exit(f"ws-handoff: {e}")
     if err:
+        sys.exit(f"ws-handoff: {err}")
+    err = _extra_action.check(task + "\n" + _extra_action.lead_text(notes), path, USER_SAID, "交接里主角色写的话（含活名）")
+    if err:  # #2167：主角色写的话里用户原话没有的动作（出成品、登号、花钱……）拦下
         sys.exit(f"ws-handoff: {err}")
     err = _narrow_gate.check(notes)  # #1999：缩范围的话要有用户原话撑着
     if err:
