@@ -13,6 +13,7 @@ type TaskForumReply struct {
 	Board    int
 	Thread   string
 	Chat     string
+	Owned    bool
 	prepared bool
 }
 
@@ -25,11 +26,9 @@ func sameTaskForumPost(a, b *TaskForumReply) bool {
 
 // TaskForumInboundHandler is an optional capability of the platform's engine
 // event handler. A known post is consumed by every bot and every bot gets a reply
-// descriptor; the platform then wakes only the bot the message @-s or replies to
-// (humanReplyRoute), so one gateway event still wakes one member. Until #2121 only
-// the configured lead got a descriptor: after the lead moved to 鲸鱼娘 (11-22), the
-// user's @橘 in 橘's own task posts was swallowed with no log line (user 11-29
-// 「怎么帖子艾特你没有反应」).
+// descriptor; the platform wakes a bot when the message @-s or replies to it
+// (#2121), or when a person posts an unaddressed comment in the post whose owner
+// is this bot (r.Owned).
 type TaskForumInboundHandler interface {
 	ResolveTaskForumReply(platform, guild, parent, thread string) (*TaskForumReply, bool)
 }
@@ -49,6 +48,7 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 	s := e.taskForumReadSaved()
 	board := 0
 	chat := ""
+	var matched *taskForumPostState
 	for id, post := range s.Posts {
 		if post != nil && post.Platform == platform && post.Guild == guild && post.Thread == thread {
 			forum := post.Forum
@@ -60,6 +60,7 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 			}
 			board, _ = strconv.Atoi(id)
 			chat = post.Chat
+			matched = post
 			break
 		}
 	}
@@ -67,10 +68,48 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		return nil, false
 	}
 	it := e.taskForumReplyItem(board)
+	owned := e.taskForumPostOwned(matched, it)
 	if it == nil {
-		return &TaskForumReply{Board: board, Thread: thread}, true
+		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
 	}
-	return &TaskForumReply{Board: board, Thread: thread, Chat: firstNonEmpty(chat, taskForumChat(*it))}, true
+	return &TaskForumReply{Board: board, Thread: thread, Chat: firstNonEmpty(chat, taskForumChat(*it)), Owned: owned}, true
+}
+
+// taskForumPostOwned reports whether this engine owns the task post for unaddressed
+// human comments. Prefer the board item's dispatcher when it names a bot project;
+// a human ID or missing/unknown dispatcher falls back to the post opener, then the lead.
+func (e *Engine) taskForumPostOwned(post *taskForumPostState, it *teamTaskBoardItem) bool {
+	if it != nil {
+		if disp := strings.TrimSpace(it.Dispatcher); e.taskForumBotOwner(disp) {
+			return disp == e.name
+		}
+	}
+	if post != nil {
+		if owner := strings.TrimSpace(post.Owner); e.taskForumBotOwner(owner) {
+			return owner == e.name
+		}
+	}
+	return e.isTeamLead()
+}
+
+func (e *Engine) taskForumBotOwner(project string) bool {
+	if project == "" {
+		return false
+	}
+	if project == e.name {
+		return true
+	}
+	if e.relayManager != nil {
+		for _, peer := range e.taskForumPeers() {
+			if peer.name == project {
+				return true
+			}
+		}
+		return false
+	}
+	// Single-engine unit tests without a relay manager still distinguish bot project
+	// names from numeric platform user IDs (human dispatchers).
+	return strings.Trim(project, "0123456789") != ""
 }
 
 // Use the same placement as the post card, including historical board rows
@@ -90,14 +129,18 @@ func (e *Engine) taskForumReplyItem(board int) *teamTaskBoardItem {
 // prepareTaskForumReply keeps conversation identity (the originating chat)
 // separate from delivery identity (ReplyCtx remains the forum post).
 //
-// A post is a place where people also talk to each other. Only a message the
-// platform reports as addressed to this bot (an @ or a reply to its message)
-// starts a turn; until #1714 every human message in a post was marked Mentioned
-// here and woke the lead.
+// A message addressed to this bot (@ or reply to its message), or an unaddressed
+// human comment in the post this bot owns (r.Owned && !AddressedOther), starts a turn.
 func (e *Engine) prepareTaskForumReply(p Platform, msg *Message) bool {
 	r := msg.TaskForum
-	if msg.FromBot || msg.Recalled || msg.scheduledFrom != nil || !msg.Mentioned {
+	if msg.FromBot || msg.Recalled || msg.scheduledFrom != nil {
 		return false
+	}
+	if !msg.Mentioned {
+		if !r.Owned || msg.AddressedOther {
+			return false
+		}
+		msg.Mentioned = true
 	}
 	if r.prepared {
 		return true
