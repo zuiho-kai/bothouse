@@ -376,3 +376,77 @@ func TestStreamSession_RetainsWorkspaceAttachmentsAfterTurn(t *testing.T) {
 		}
 	})
 }
+
+func TestStreamSession_AliveRetiresIdleProcessAfterCredentialChange(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeQuotaAccount(t, home, "account-a")
+	base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "resume-123", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	cancelled := make(chan struct{}, 1)
+	s := &streamSession{
+		antigravitySession:        base,
+		cancelProcess:             func() { cancelled <- struct{}{} },
+		processCredentialIdentity: quotaTokenFileIdentity(""),
+	}
+	if s.processCredentialIdentity == "" {
+		t.Fatal("fixture credential identity missing")
+	}
+	if !s.Alive() {
+		t.Fatal("same credential made the process look dead")
+	}
+
+	writeQuotaAccount(t, home, "account-b")
+	if s.Alive() {
+		t.Fatal("idle process stayed alive after the login credential changed")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for base.Alive() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if base.Alive() {
+		t.Fatal("retired session was not closed")
+	}
+	if !s.credentialRestart {
+		t.Fatal("intentional credential restart was not marked")
+	}
+}
+
+func TestStreamSession_AliveWaitsForBusyTurnBeforeCredentialRestart(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeQuotaAccount(t, home, "account-a")
+	base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "resume-123", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	cancelled := make(chan struct{}, 1)
+	s := &streamSession{
+		antigravitySession:        base,
+		cancelProcess:             func() { cancelled <- struct{}{} },
+		processCredentialIdentity: quotaTokenFileIdentity(""),
+		busy:                      true,
+	}
+	writeQuotaAccount(t, home, "account-b")
+	if !s.Alive() {
+		t.Fatal("busy turn was reported dead instead of finishing")
+	}
+	if !base.Alive() {
+		t.Fatal("busy turn was interrupted for a login change")
+	}
+	s.busy = false
+	if s.Alive() {
+		t.Fatal("idle process was not retired after the busy turn ended")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for base.Alive() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if base.Alive() {
+		t.Fatal("retired session was not closed after the busy turn ended")
+	}
+}

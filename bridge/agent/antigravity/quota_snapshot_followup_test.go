@@ -124,3 +124,24 @@ func TestClassicQuota_MissingSubjectStillSeparatesCredentials(t *testing.T) {
 		t.Fatal("credentials without an OAuth subject shared one account identity")
 	}
 }
+
+func TestQuotaTokenAccountStableAcrossAccessTokenRefresh(t *testing.T) {
+	before := []byte(`{"id_token_email":"Person@Example.com","token":{"access_token":"access-a","refresh_token":"refresh-a","expiry":"2026-11-30T05:00:00Z"}}`)
+	after := []byte(`{"id_token_email":"person@example.com","token":{"access_token":"access-b","refresh_token":"refresh-a","expiry":"2026-11-30T06:00:00Z"}}`)
+	if quotaTokenAccount(before, "") != quotaTokenAccount(after, "") {
+		t.Fatal("ordinary access-token refresh changed the account identity")
+	}
+	other := []byte(`{"id_token_email":"other@example.com","token":{"access_token":"access-b","refresh_token":"refresh-a"}}`)
+	if quotaTokenAccount(before, "") == quotaTokenAccount(other, "") {
+		t.Fatal("different login emails shared one account identity")
+	}
+	refreshA := []byte(`{"token":{"access_token":"access-a","refresh_token":"refresh-a"}}`)
+	refreshA2 := []byte(`{"token":{"access_token":"access-b","refresh_token":"refresh-a"}}`)
+	refreshB := []byte(`{"token":{"access_token":"access-b","refresh_token":"refresh-b"}}`)
+	if quotaTokenAccount(refreshA, "") != quotaTokenAccount(refreshA2, "") {
+		t.Fatal("same refresh token changed identity across access-token refresh")
+	}
+	if quotaTokenAccount(refreshA, "") == quotaTokenAccount(refreshB, "") {
+		t.Fatal("different refresh tokens shared one account identity")
+	}
+}

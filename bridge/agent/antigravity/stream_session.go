@@ -37,6 +37,10 @@ type streamSession struct {
 	activeTools  map[int]bool
 	tempFiles    []string
 	quota        *nativeQuota
+	// processCredentialIdentity is the file-backed login this process started
+	// with. credentialRestart marks an intentional retirement after a login change.
+	processCredentialIdentity string
+	credentialRestart         bool
 }
 
 type agyStreamEvent struct {
@@ -68,6 +72,7 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 	}
 	processCtx, cancel := context.WithCancel(base.ctx)
 	s := &streamSession{antigravitySession: base, cancelProcess: cancel, stallTimeout: stallTimeout}
+	s.processCredentialIdentity = quotaTokenFileIdentity("")
 	s.quota, err = newNativeQuota()
 	if err != nil {
 		cancel()
@@ -86,7 +91,7 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 	proc := exec.CommandContext(processCtx, cmd, args...)
 	proc.WaitDelay = time.Second
 	proc.Dir = workDir
-	proc.Env = core.MergeEnv(os.Environ(), extraEnv)
+	proc.Env = core.MergeEnv(antigravityHeadlessEnv(os.Environ()), extraEnv)
 	if base.permissionBridge != nil {
 		proc.Env = core.MergeEnv(proc.Env, base.permissionBridge.Env())
 	}
@@ -125,6 +130,38 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 // which only works for the one-process-per-turn transport.
 func (s *streamSession) CancelTurn() error {
 	return fmt.Errorf("antigravity: stream transport cannot cancel a single turn")
+}
+
+// Alive retires an idle stream process when the file-backed login changed.
+// The engine then starts a replacement with the saved conversation id. A busy
+// turn is allowed to finish; the next idle check performs the restart.
+func (s *streamSession) Alive() bool {
+	if !s.antigravitySession.Alive() {
+		return false
+	}
+	initial := s.processCredentialIdentity
+	current := quotaTokenFileIdentity("")
+	if initial == "" || current == "" || current == initial {
+		return true
+	}
+	s.mu.Lock()
+	busy := s.busy
+	mark := !busy && !s.credentialRestart
+	if mark {
+		s.credentialRestart = true
+	}
+	s.mu.Unlock()
+	if busy {
+		return true
+	}
+	if mark {
+		slog.Info("antigravity: login credential changed; retiring stream process for resume", "session_id", s.CurrentSessionID())
+		// Close asynchronously: Alive is queried while engine/session locks may be
+		// held, and Close waits for the process reader. Full Close removes the
+		// permission-hook overlay and inbox instead of only killing the child.
+		go func() { _ = s.Close() }()
+	}
+	return false
 }
 
 func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, files []core.FileAttachment) error {
@@ -242,7 +279,7 @@ func (s *streamSession) readStream(proc *exec.Cmd, stdout io.ReadCloser) {
 	}
 	err := proc.Wait()
 	s.mu.Lock()
-	busy, stalled := s.busy, s.stalled
+	busy, stalled, credentialRestart := s.busy, s.stalled, s.credentialRestart
 	s.alive.Store(false)
 	s.finishTurnLocked()
 	s.mu.Unlock()
@@ -250,7 +287,7 @@ func (s *streamSession) readStream(proc *exec.Cmd, stdout io.ReadCloser) {
 		s.emit(core.Event{Type: core.EventError, Error: protocolErr})
 	} else if stalled {
 		s.emit(core.Event{Type: core.EventError, Error: fmt.Errorf("antigravity: no progress for %s, stopped the stuck turn; the next message resumes this conversation", s.stallTimeout)})
-	} else if err != nil || busy {
+	} else if (err != nil || busy) && !credentialRestart {
 		s.emit(core.Event{Type: core.EventError, Error: fmt.Errorf("antigravity: stream process stopped before conversation ended (pending=%t, exit=%v)", busy, err)})
 	}
 }

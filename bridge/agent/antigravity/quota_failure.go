@@ -151,7 +151,13 @@ func (s *streamSession) quotaRefusal(t streamTurnEvidence, resultConversationID 
 	// Only the turn this result belongs to may be read: same conversation on
 	// three sides, and a stream that saw its own user-input boundary.
 	if s.quota == nil || !t.seen || t.invalid || t.conversationID == "" ||
-		t.conversationID != resultConversationID || t.conversationID != s.CurrentSessionID() {
+		t.conversationID != s.CurrentSessionID() {
+		return "", false
+	}
+	// agy 1.5.x stream results may omit conversation_id. The stream process is
+	// already bound to one conversation, so an absent correlation field is not
+	// evidence of a mismatch; a present but different one still is.
+	if resultConversationID != "" && t.conversationID != resultConversationID {
 		return "", false
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, refusalProbeTimeout)

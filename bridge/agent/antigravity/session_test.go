@@ -896,3 +896,14 @@ func TestAntigravitySession_RetainsWorkspaceAttachmentsAfterTurn(t *testing.T) {
 		}
 	})
 }
+
+func TestAntigravityHeadlessEnvForcesFileTokenStorage(t *testing.T) {
+	env := antigravityHeadlessEnv([]string{"PATH=/bin"})
+	if len(env) != 2 || env[1] != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1" {
+		t.Fatalf("headless env = %v", env)
+	}
+	custom := []string{"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0"}
+	if got := antigravityHeadlessEnv(custom); len(got) != 1 || got[0] != custom[0] {
+		t.Fatalf("explicit token storage setting overwritten: %v", got)
+	}
+}
