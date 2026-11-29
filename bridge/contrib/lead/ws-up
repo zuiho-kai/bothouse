@@ -8,7 +8,7 @@
 #   --notes 指定是哪件活（交接文件），报给交它进来的聊天频道。
 #   --image/--file（可重复）：截图、视频、文件不直接发给用户，先投给来源聊天频道的主角色会话验收（#1223，用户 11-08
 #     「两个防火墙你都给他啊，绕过了」）：主角色对照参考看过，用 ws-pass 发给用户，或 ws-forward 打回。
-#   --direct：纯进度截图（不是成品）直接发到来源聊天频道；交接里有参考材料（参考链接或参考图）时不许用。
+#   附件没有直发聊天频道的路（--direct 已删，#2137：桥拒绝工作区往聊天频道直发图、文件、音视频）。
 #   --report 时正文写了路径、这件活期间写出的成品文档自动当 --file 带上（#1097，见 named_deliverables）。
 #   不给时：交给本工作区（CC_SESSION_KEY）的活只来自一个聊天频道就报给它；来自多个就报错列出可选项，不猜。
 #   老格式（没有 tasks）只认顶层 channel/chat。
@@ -28,7 +28,7 @@ import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collabora
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(here.parent / "gate"))
 import board  # noqa: E402
 
-USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]... [--direct]  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）'
+USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]...  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）'
 
 
 def bare(key: str) -> str:
@@ -71,7 +71,9 @@ def pick_chat(last: dict, cur: str, notes=None, report_id=0):
     if report_id:
         mine = {k: v for k, v in mine.items() if not v.get("board") or report_id in v["board"]}
     if not mine:
-        sys.exit(f"ws-up: 当前频道 {cur or '(无 CC_SESSION_KEY)'} 不是交过活的工作区（{_team.LAST}），聊天频道里直接跟用户说就行")
+        # #2137：以前这里说「聊天频道里直接跟用户说就行」，交回过的工作区照做，没验收的小样直接进了聊天频道
+        sys.exit(f"ws-up: 当前频道 {cur or '(无 CC_SESSION_KEY)'} 现在没有这件活（{_team.LAST} 里没记；交回过或已转给别的工作区）。"
+                 "停手：成品不往聊天频道发（桥会拒），也不再接着做")
     opts = "；".join(f"--notes {k}（{v.get('task') or ''}，来自 {v.get('chat') or '?'}）" for k, v in mine.items())
     if notes:
         path = os.path.abspath(os.path.expanduser(notes))
@@ -204,15 +206,6 @@ def say(session_key: str, text: str, proj: str):
             raise RuntimeError(r.stderr.strip() or r.stdout.strip() or f"exit {r.returncode}")
     except Exception as e:
         print(f"ws-up: 工作区发消息失败（timer 已建，不影响）：{e}", file=sys.stderr)
-
-
-def ref_of(notes: str) -> str:
-    """交接里的参考材料（链接或本地参考图）摘要，没有返回空串。"""
-    try:
-        links, have, _ = _handoff_rules.ref_material(Path(notes).read_text(encoding="utf-8"))
-    except (OSError, ValueError, RuntimeError):
-        return ""
-    return "、".join((have + links)[:3])
 
 
 def review_cmd(chat: str, text: str, notes: str, rec: dict, files: list):
@@ -405,13 +398,13 @@ def main(argv):
     if any(a in ("-h", "--help") for a in argv):  # 只打印用法，不发送
         print(f"用法：{USAGE}")
         return
-    ask, direct, notes, rest, files, it = False, False, None, [], [], iter(argv)
+    ask, notes, rest, files, it = False, None, [], [], iter(argv)
     report, failed, stdin_report, batch, final = "", False, False, False, False
     for a in it:
         if a == "--ask":
             ask = True
         elif a == "--direct":
-            direct = True
+            sys.exit("ws-up: --direct 已取消（#2137）：附件一律交主角色验收，去掉 --direct 重跑")
         elif a == "--report":
             report = next(it, "")
             if report == "-":  # #1628：草稿走标准输入，写稿、检查、交回一次调用
@@ -469,7 +462,7 @@ def main(argv):
         print(f"ws-up: 探针（{rec.get('task')}），没有交给聊天频道 {chat}", file=sys.stderr)
         return
     files = without_linked_docs(files, rest[0])
-    if files and not direct:
+    if files:
         # #1223：成品先到主角色手里，用户看不到；主角色对照参考验收后 ws-pass 发给用户或 ws-forward 打回
         r = subprocess.run(review_cmd(chat, rest[0], path, rec, files), capture_output=True, text=True)
         if r.returncode != 0:
@@ -481,22 +474,13 @@ def main(argv):
             say(key, f"🔍 附件已交主角色验收，用户还没看到：{rest[0][:300]}", _team.project())
             return
         files = []
-    if files:
-        refs = ref_of(rec.get("file") or path)
-        if refs:
-            sys.exit(f"ws-up: 这件活的交接里有参考材料（{refs}），--direct 不能直接发给用户；去掉 --direct，交主角色对照参考验收")
-        # --direct：纯进度截图直接发到这件活的来源聊天频道（pick_chat 按交接记录定），发不出就不上报
-        a = subprocess.run([cc_bin(), "send", "-p", _team.project(), "-s", chat, *files, "--message", rest[0][:300]],
-                           capture_output=True, text=True, timeout=300)
-        if a.returncode != 0:
-            sys.exit(f"ws-up: 附件发到 {chat} 失败：{a.stderr.strip() or a.stdout.strip()}")
     if not ask:
         # #1188（用户 11-07「你看龙怎么跟傻子一样的处理一下」）：阶段进度不再叫醒聊天频道的主角色转述给用户——
         # 她会把工作区写的进度说成「你要求……」。进度只记在任务板和工作区；聊天频道只收 [report] 和 --ask。
         for nid in rec.get("board") or []:
             board.progress(nid)
         say(key, f"📝 进度已记在任务板，没报到聊天频道（只有 [report] 和 --ask 才转）：{rest[0][:300]}", _team.project())
-        print(f"ws-up: 进度只记在任务板，没叫醒聊天频道 {chat}" + ("（附件已直接发过去）" if files else ""), file=sys.stderr)
+        print(f"ws-up: 进度只记在任务板，没叫醒聊天频道 {chat}", file=sys.stderr)
         return
     try:  # 本机口子：提问发出去之前（如影子对答案封存），出错不挡提问
         _local.call("on_ask", chat, rec.get("file") or path, rest[0])
