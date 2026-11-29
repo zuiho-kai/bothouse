@@ -247,8 +247,8 @@ def render(repo, coverage, files, kind):
     for snapshot in snapshots:
         expected |= Counter(location(row) for row in snapshot)
     affected = set()
-    for operation in ('moves', 'updates'):
-        for intent in plan[operation]:
+    for operation in ('moves', 'updates', 'edits'):
+        for intent in plan.get(operation, ()):
             if not isinstance(intent, dict) or intent.get('block') not in by_id or intent['block'] in seen:
                 raise ValueError('block plan: unknown or duplicate source block')
             seen.add(intent['block'])
@@ -257,6 +257,13 @@ def render(repo, coverage, files, kind):
             if target not in destinations or not isinstance(section, str):
                 raise ValueError('block plan: destination must be an indexed wiki topic/archive')
             raw = old['text']
+            if operation == 'edits':
+                # Program-owned in-place edit (#2126): same page, every old line kept on that page.
+                raw = intent.get('text', '')
+                replacement = blocks(target, raw) if isinstance(raw, str) else []
+                if (kind == 'restructure' or target != old['path'] or len(replacement) != 1
+                        or replacement[0]['text'] != raw or lost_lines(old['text'], files.get(target, ''))):
+                    raise ValueError('block plan: program edit must keep every old line on the same page')
             if operation == 'updates':
                 if kind == 'restructure':
                     raise ValueError('block plan: a pure split cannot update facts')
@@ -287,11 +294,20 @@ def render(repo, coverage, files, kind):
     return result
 
 
-def scripted_moves(repo, coverage, files):
+def lost_lines(old, page):
+    """Non-blank lines of an old block that no longer appear (stripped) anywhere on the page."""
+    have = {line.strip() for line in page.splitlines()}
+    return [line for line in old.splitlines() if line.strip() and line.strip() not in have]
+
+
+def scripted_moves(repo, coverage, files, edits=()):
     """Record exact relocations made by program callbacks, never model edits.
 
     Match full raw blocks and occurrence counts. Changed or missing text has no
     matching destination and still fails the ordinary coverage check.
+    edits: [(path, old block text, new block text)] the program itself reported
+    for its own in-place rewrites (#2126: reflect adds evidence / refreshes the
+    effect line of a lesson); recorded only when every old line stays on that page.
     """
     by_id, snapshots = inventory(repo, coverage['sources'])
     location = lambda row: (row['path'], row['section'], row['text'])
@@ -300,7 +316,15 @@ def scripted_moves(repo, coverage, files):
         before |= Counter(location(row) for row in snapshot)
     after = Counter(location(row) for path, text in pages(files, indexed=True).items() for row in blocks(path, text))
     missing, extra = before - after, after - before
-    moves = []
+    moves, edited = [], []
+    for path, old, new in edits:
+        row = next((r for r in by_id.values() if r['path'] == path and r['text'] == old
+                    and missing[location(r)] and r['id'] not in {e['block'] for e in edited}), None)
+        destination = next((loc for loc in sorted(extra) if extra[loc] and loc[:1] == (path,) and loc[2] == new), None)
+        if row and destination and not lost_lines(old, files.get(path, '')):
+            edited.append(dict(block=row['id'], to=path, section=destination[1], text=new))
+            missing[location(row)] -= 1
+            extra[destination] -= 1
     for row in by_id.values():
         origin = location(row)
         if not missing[origin]:
@@ -310,7 +334,7 @@ def scripted_moves(repo, coverage, files):
             moves.append(dict(block=row['id'], to=destination[0], section=destination[1]))
             missing[origin] -= 1
             extra[destination] -= 1
-    return dict(moves=moves, updates=[])
+    return dict(moves=moves, updates=[], edits=edited) if edited else dict(moves=moves, updates=[])
 
 
 def review_key(coverage, files, kind):
@@ -352,6 +376,7 @@ def check(repo, coverage, files, kind='ingest'):
     rows = [row for path, text in final.items() for row in blocks(path, text)]
     counts = Counter(row['text'] for row in rows)
     updates = {intent['block']: intent for intent in coverage['plan']['updates']}
+    edits = {intent['block']: intent for intent in coverage['plan'].get('edits', ())}
     # Old pending sources keep immutable provenance, but an accepted intervening
     # delivery may already have relocated them. Follow its declared operations,
     # rather than requiring every historical source path to exist again.
@@ -382,11 +407,24 @@ def check(repo, coverage, files, kind='ingest'):
         errors.append('block coverage: declared operations have not been materialized')
     if not reviewed(repo, coverage, files, kind):
         errors.append('block review required: supersession has no receipt for this exact final tree')
-    for snapshot in snapshots:
-        expected = Counter(row['text'] for row in snapshot if row['id'] not in updates)
+    # A pending candidate rebased onto newer main keeps its old base as a source. Main's own accepted commits since
+    # then rewrote or removed blocks of that base; those are main's decision, not this candidate's loss (#2126: the
+    # 11-27 reflection, saved a day earlier, was held for 242 pages that the day's ingests had edited in place).
+    # Only text main no longer has anywhere is exempt (a block main merely relocated still needs a declared move), and
+    # only for an ancestor of the newest source: a saved candidate's own tree still counts in full.
+    newest = coverage['sources'][-1]
+    current = Counter(row['text'] for row in snapshots[-1])
+    for sha, snapshot in zip(coverage['sources'], snapshots):
+        superseded = sha != newest and subprocess.run(['git', 'merge-base', '--is-ancestor', sha, newest], cwd=repo,
+                                                      capture_output=True).returncode == 0
+        if superseded:
+            snapshot = [row for row in snapshot if row['text'] in current]
+        expected = Counter(row['text'] for row in snapshot if row['id'] not in updates and row['id'] not in edits)
+        if superseded:  # an occurrence main itself dropped is not owed either
+            expected &= current
         required |= expected
         for old in snapshot:
-            if old['id'] in updates:
+            if old['id'] in updates or old['id'] in edits:
                 continue
             locations = {(old['path'], old['section'], old['text'])}
             todo = list(locations)
@@ -409,6 +447,13 @@ def check(repo, coverage, files, kind='ingest'):
         if any(row['path'] == old['path'] and row['section'] == old['section']
                and row['text'] == old['text'] for row in rows):
             errors.append('block coverage: superseded block is still presented as current at its source')
+    for block, intent in edits.items():
+        old = by_id[block]
+        if not any(row['path'] == intent['to'] == old['path'] and row['section'] == intent['section']
+                   and row['text'] == intent['text'] for row in rows):
+            errors.append(f"block coverage: {old['path']}:{old['line']} ({block}) program edit is absent")
+        elif lost_lines(old['text'], files.get(old['path'], '')):
+            errors.append(f"block coverage: {old['path']}:{old['line']} ({block}) program edit dropped old lines")
     if kind == 'restructure' and counts != required:
         errors.append('block coverage: pure split body multiset differs from its frozen sources')
     return errors
