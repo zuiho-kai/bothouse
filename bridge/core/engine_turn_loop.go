@@ -288,6 +288,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 	state.mu.Unlock()
 	for {
 		e.stopUnsolicitedReader(state)
+		noTask := workspaceHoldsNoTask(e, sessionKey) // before state.mu: it reads the workspace record
 		state.mu.Lock()
 		// A time limit claimed for the turn that just ended finishes its stop
 		// first: it drops the queue itself, so a message dequeued meanwhile is
@@ -330,6 +331,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			e.drainOrphanedQueue(session, sessions, sessionKey, agent, workspaceDir)
 			return true
 		}
+		dropWorkspaceRefusedLocked(e, state, sessionKey, noTask)
 		droppedStale := 0
 		var staleDescs []string // maomao fork: channel task board
 		e.refreshQueuedTaskReviewsLocked(state)

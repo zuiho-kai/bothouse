@@ -736,6 +736,7 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// Check for queued messages — if present, continue the event loop
 	// for the next turn instead of returning.
+	noTask := workspaceHoldsNoTask(e, turn.sessionKey) // before state.mu: it reads the workspace record
 	turn.state.mu.Lock()
 	// A time limit that claimed the turn that just ended finishes first: a stop that
 	// closed the session dropped the queue, so no next turn starts on a dead session.
@@ -746,6 +747,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.state.mu.Unlock()
 		return turnFlowReturn
 	}
+	dropWorkspaceRefusedLocked(e, turn.state, turn.sessionKey, noTask)
 	droppedStale := 0
 	var staleDescs []string // maomao fork: channel task board
 	e.refreshQueuedTaskReviewsLocked(turn.state)
