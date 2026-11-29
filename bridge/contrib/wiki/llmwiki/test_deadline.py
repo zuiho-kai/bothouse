@@ -56,6 +56,13 @@ class Deadline(unittest.TestCase):
             I.nightly(argparse.Namespace())
         self.assertEqual(seen, ["ingest", "split_pass", "dream", "manuals", "review", "restate_pass"])
 
+    def test_restate_does_no_setup_after_the_budget_stops(self):
+        with patch.dict(os.environ, {"CC_JOB_DEADLINE": str(time.time() - 1)}), \
+                patch.object(I, "sync_work") as sync, patch.object(I.block_contract, "freeze") as freeze:
+            I.restate_pass()
+        sync.assert_not_called()
+        freeze.assert_not_called()
+
     def test_nightly_preserves_earlier_soft_and_scheduler_deadlines(self):
         import argparse
         import manuals

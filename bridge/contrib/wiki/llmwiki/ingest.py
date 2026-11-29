@@ -3909,6 +3909,10 @@ def restate_pass():
     line (Letta sleep-time compute / Mem0 UPDATE; old lines move verbatim to 「## 历史」), lossless- and lint-checked,
     reverted otherwise; delivered like family_pass."""
     label = "restate"
+    if budget.stopped():
+        # Its setup (sync, freeze, worktree) took 3-5 s past the stop on 11-30 and outlived the job's 2 s reserve.
+        log(f"{label}: budget used up; waits for the next run")
+        return
     sync_work()
     key = block_contract.digest([label, "restate", None])
     pending = activate_block_candidate(key)
