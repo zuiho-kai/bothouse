@@ -82,7 +82,7 @@ class RawHandoffTest(unittest.TestCase):
         self.assertIn("照用户原话做，范围你从原话和现场自己定", prompt)
         self.assertNotIn("只做交接里写成", prompt)
         self.assertIn("我理解做完是这样", prompt)
-        self.assertIn("bothouse send -p proj -s discord:42 --stdin", prompt)
+        self.assertIn("--kickoff - <<", prompt)  # #2167 开工复述走 ws-up --kickoff，对过原话再发
         self.assertIn("原话里的词指什么", prompt)
         self.assertLess(prompt.index("【讨论原文"), prompt.index("工作区开工："))  # 讨论原文紧跟首句
         self.assertIn("主角色的话只留了她问用户的问句，她的提议没放进来】", prompt)

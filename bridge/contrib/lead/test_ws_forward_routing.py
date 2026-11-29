@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 import sys  # noqa: E402
 sys.path.insert(0, str(HERE))
 import _model  # noqa: E402  没写 --model 时 parse/check 原样放行、不调桥（#2075）
+import _extra_action  # noqa: E402  #2167 转话对原话；这里的交接路径不存在，读不到原话就不拦
 import _source  # noqa: E402  转话文本：用户新原话在前，主角色的话标「只作参考」（#1956）；这里的交接路径不存在，不读写文件
 
 
@@ -58,7 +59,7 @@ class ForwardRecipientTest(unittest.TestCase):
             time=types.SimpleNamespace(strftime=lambda fmt: "2026-11-08"),
             PROMPT_MAX=1500, Path=Path,
             forward_forbid=lambda text: "",
-            _model=_model, _source=_source, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _model=_model, _source=_source, _extra_action=_extra_action, _local=types.SimpleNamespace(call=lambda *a, **k: None),
         ))
 
     def forward(self, *args):
