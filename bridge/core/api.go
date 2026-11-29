@@ -410,10 +410,6 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	if proactiveFrom == "" && req.SessionFromEnv {
 		proactiveFrom = req.SessionKey
 	}
-	keptNote := "" // the attachments stayed in the workspace: tell the sender (SendTargetForAttachments)
-	if req.SessionFromEnv && !req.DM && workDir == "" && req.TaskText == nil && req.ReplyToMessageID == "" {
-		req.SessionKey, keptNote = engine.teamLayer().SendTargetForAttachments(req.SessionKey, req.Handoff, len(req.Images)+len(req.Files)+len(req.Audios)+len(req.Videos) > 0)
-	}
 	// Where a task's message goes is the bridge's call, from the task's owner chat (11-25 #2010).
 	if req.ForTask > 0 && req.SessionKey == "" && !req.DM && req.TaskText == nil {
 		owner, err := engine.taskOwnerChat(engine.boardItemByID(req.ForTask))
@@ -433,6 +429,10 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		if id > 0 && !engine.isWorkspaceKey(teamChatKey(req.SessionKey)) {
 			replyBoard = id
 		}
+	}
+	if why := workspaceProductProblem(engine, req.FromSession, req.SessionKey, len(req.Images)+len(req.Files)+len(req.Audios)+len(req.Videos) > 0 || strings.TrimSpace(req.TTSText) != ""); why != "" {
+		http.Error(w, why, http.StatusConflict)
+		return
 	}
 	var allowHumans []string
 	var recordMentionUsers []string
@@ -553,10 +553,6 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 
 	if dmNote != "" {
 		apiJSON(w, http.StatusOK, map[string]string{"status": "ok", "note": dmNote})
-		return
-	}
-	if keptNote != "" {
-		apiJSON(w, http.StatusOK, map[string]string{"status": "ok", "note": keptNote})
 		return
 	}
 	if explicitTarget {

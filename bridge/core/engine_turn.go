@@ -77,6 +77,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if e.ctx.Err() != nil {
 		return
 	}
+	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg)); why != "" {
+		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
+		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
+		return
+	}
 
 	// All interactive ingress paths own the session lock here, including
 	// no-gate messages, scheduled jobs and capacity redelivery.

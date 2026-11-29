@@ -250,17 +250,17 @@ class WsUpTest(unittest.TestCase):
         argv = self.timers()[0]
         self.assertEqual(argv[argv.index("-s") + 1], "test:100")
 
-    def test_image_goes_to_source_chat(self):  # #1154：--direct 截图按交接记的来源聊天频道发，不手写 send -s
-        img = self.tmp / "shot.png"; img.write_bytes(b"png")
+    def test_missing_image_refused(self):
         self.write_last({"/n/a.md": {"channel": "900", "chat": "test:100", "task": "A"}})
-        r = self.run_tool("ws-up", "首屏截图", "--direct", "--image", str(img), key="test:900")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        sent = [t for t in self.timers() if t[:1] == ["send"] and "--image" in t]
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(sent[0][sent[0].index("-s") + 1], "test:100")
-        self.assertEqual(sent[0][sent[0].index("--image") + 1], str(img))
         r = self.run_tool("ws-up", "缺图", "--image", str(self.tmp / "nope.png"), key="test:900")
         self.assertNotEqual(r.returncode, 0)
+
+    def test_not_this_workspaces_task_says_stop(self):  # #2137：不再叫交回被拒的工作区去聊天频道直接说
+        self.write_last({"/n/a.md": {"channel": "901", "chat": "test:100", "task": "A"}})
+        r = self.run_tool("ws-up", "进度", key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("停手", r.stderr)
+        self.assertNotIn("直接跟用户说", r.stderr)
 
     def test_ask_mode(self):
         self.write_last({"/n/a.md": {"channel": "900", "chat": "test:100", "task": "A"}})
@@ -349,7 +349,7 @@ class WsUpTest(unittest.TestCase):
         self.assertNotEqual(self.run_tool("ws-up", "--notes", "/n/z.md", "x", key="test:900").returncode, 0)
         r = self.run_tool("ws-up", "x", key="test:555")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("不是交过活的工作区", r.stderr)
+        self.assertIn("现在没有这件活", r.stderr)
         self.assertEqual(self.timers(), [])
 
     def test_usage_errors_do_not_send(self):
@@ -499,17 +499,11 @@ class ReviewGateTest(unittest.TestCase):
         self.assertIn("ws-pass", prompt)
         self.assertIn("ws-forward", prompt)
 
-    def test_direct_allowed_without_refs(self):
+    def test_direct_removed(self):  # #2137：附件没有直发聊天频道的路
         self.task(self.plain)
         r = self.run_tool("ws-up", "--direct", "--image", str(self.shot), "进度截图", key="test:900")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(len(self.sends()), 1)
-
-    def test_direct_blocked_with_refs(self):
-        self.task(self.refd)
-        r = self.run_tool("ws-up", "--direct", "--image", str(self.shot), "进度截图", key="test:900")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("参考材料", r.stderr)
+        self.assertIn("--direct 已取消", r.stderr)
         self.assertEqual(self.sends(), [])
 
     def test_text_only_unchanged(self):

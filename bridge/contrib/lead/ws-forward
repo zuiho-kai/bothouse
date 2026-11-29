@@ -34,10 +34,21 @@ def append_result(path: str, summary: str, now: str):
     board.append_forward(path, f"{now} {summary}")
 
 
-def wake_prompt(path: str, summary: str, interrupt: bool = False):
+def paused_hit(path: str, ids=()):
+    """这件活自己是不是停着：先按任务号认（--id 或交接里记的编号），找不到再退回按交接文件路径找。
+    同一份交接里既有暂停条目又有在做条目时，不许拿别的条目的暂停叫停这一件（11-29 #2134 两次误停）。"""
+    ids = {int(i) for i in ids or [] if str(i).strip().lstrip("#").isdigit()}
+    if ids:
+        mine = [i for i in board.items() if i.get("id") in ids]
+        if mine:  # 这件活在板上：只认它自己停没停，不看同文件别的条目
+            return next((i for i in mine if i.get("paused") or i.get("backlog")), None)
+    return board.paused_item(path)  # 板上查不到（旧记录/别的频道）：照旧按交接文件路径找
+
+
+def wake_prompt(path: str, summary: str, interrupt: bool = False, ids=()):
     """叫醒提示直接带这次转的原文，不让工作区去文件里找（找错节读到旧的「接着做」，见 board.append_forward）。"""
     text = summary if len(summary) <= PROMPT_MAX else summary[:PROMPT_MAX] + f"…（全文见 {path}「转交结果」节最新一条）"
-    hit = board.paused_item(path)
+    hit = paused_hit(path, ids)
     if hit:
         if hit.get("backlog"):  # 待办：小事排在 bug 后面，等主频道恢复再做
             return (f"主频道转来一条话，这件活已挪进待办（#{hit['id']}）：停手，不要再起后台命令，正在跑的停掉，"
@@ -51,14 +62,14 @@ def wake_prompt(path: str, summary: str, interrupt: bool = False):
     return f"主频道转来一条话（已记进 {path}「转交结果」节），用户原话是准绳，主角色的话只作参考：\n{text}"
 
 
-def timer_cmd(ws: str, path: str, summary: str, interrupt: bool = False, project: str = ""):
+def timer_cmd(ws: str, path: str, summary: str, interrupt: bool = False, project: str = "", ids=()):
     # --forward：主频道转来的一次性通知，不是状态轮询；桥的防循环按 Forward 放行
     # （core/anti_spin.go CheckAntiSpinTimer）。不能改用 --handoff：那条路这一轮以 handoff
     # 身份跑、跳过注入（core/engine.go inject_if_busy 判定），紧急转交的 --interrupt 会失效。
     if not project:
         raise ValueError("ws-forward: 接收项目未知，不能用调用者 CC_PROJECT 代替工作区执行者")
     cmd = [_team.cc_bin() or "cc-connect", "timer", "add", "-p", project, "-s", ws if ":" in ws else f"discord:{ws}", "--delay", "1s", "--timeout-mins", "0",
-           "--forward", "--desc", "工作区转交", "--prompt", wake_prompt(path, summary, interrupt)]
+           "--forward", "--desc", "工作区转交", "--prompt", wake_prompt(path, summary, interrupt, ids)]
     # 延迟一律 1 秒（timer 只收正数）：转过去的话不用等，原先不打断的转话写死等一分钟（#1732）
     if interrupt:  # 工作区正在跑就插进当前这一轮，不排到它跑完之后
         cmd.insert(cmd.index("--timeout-mins"), "--inject-if-busy")
@@ -255,7 +266,7 @@ def ask_user(last: dict, nid: int, kind: str, plain: str = ""):
 def early_check(last: dict, live, model, effort):
     """活还在原工作区做着：按接活项目（recipient_project）和那个工作区会话的模型列表核，不对就不转。
     已交回、暂停让出工作区的活由 ws-handoff --resume 新认领，接活项目那时才定，桥切模型时按它核。"""
-    if live is None and board.paused_item(last["file"]):
+    if live is None and paused_hit(last["file"], task_ids(last)):
         return
     ws = str(live["ws"] if live is not None else last["channel"])
     try:
@@ -350,7 +361,7 @@ def main(argv):
         reject_held_report(last["file"], argv[0], done.get("id"))
         sys.exit(f"ws-forward: #{done['id']}（{done.get('short') or done.get('what')}）{done.get('done_at', '')} 已交回，工作区已清空。"
                  f"要接着做就重新 ws-handoff 这份交接：{last['file']}")
-    hit = board.paused_item(last["file"])
+    hit = paused_hit(last["file"], task_ids(last))
     if hit and not hit.get("ws") and (board.asking(hit) or str(hit.get("pause_why") or "").startswith(board.WAIT_EXT)):
         # 提问后工作区已让出（board ask / ws-up --ask）：答复交 ws-handoff --resume 找空工作区接着做，不发去旧工作区。
         # 「等外部」暂停（board wait）同样已让出工作区：转话就是叫它现在接着做（#1378：11-10 #1376 走到下面「没转」，
@@ -412,7 +423,7 @@ def main(argv):
     chat = board.owner_chat(live or next((board.item_by_id(int(i)) for i in last.get("board") or [] if str(i).isdigit()), None))  # 读哪个频道的新原话：按任务号查归属
     said = _source.relay_text(_source.append_new(last["file"], chat, os.environ.get("CC_PROJECT", "")), argv[0]) or argv[0]
     append_result(last["file"], said, now)
-    r = subprocess.run(timer_cmd(last["channel"], last["file"], said, interrupt, project), capture_output=True, text=True)
+    r = subprocess.run(timer_cmd(last["channel"], last["file"], said, interrupt, project, task_ids(last)), capture_output=True, text=True)
     if r.returncode != 0:
         # 没叫醒就不算送到（来源 #75 交接：失败必须留下未投递的事实，不能把写进交接当发送成功）
         why = (r.stderr.strip() or r.stdout.strip())[:200]
