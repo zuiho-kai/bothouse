@@ -51,7 +51,7 @@ class ForwardRecipientTest(unittest.TestCase):
         self.run = Mock(return_value=types.SimpleNamespace(returncode=0, stdout="Timer created: fake", stderr=""))
         self.ns = functions("ws-forward", {"append_result", "wake_prompt", "timer_cmd", "recipient_project", "other_chat_work", "reject_held_report",
                                                 "task_ids", "find_live", "find_done", "reject_first", "reject_on_board", "by_id",
-                                                "early_check", "resume_handoff", "main"}, dict(
+                                                "early_check", "resume_handoff", "main", "paused_hit"}, dict(
             _team=self.team, board=self.board, json=json, re=re, os=os,
             subprocess=types.SimpleNamespace(run=self.run),
             sys=types.SimpleNamespace(exit=lambda message: (_ for _ in ()).throw(SystemExit(message)), stderr=io.StringIO(), executable=sys.executable),
@@ -182,6 +182,26 @@ class ForwardRecipientTest(unittest.TestCase):
         code, cmds = self.returned_forward(board_out="第二次退回：已暂停「两轮未过，等用户」，已在聊天频道发 [ask] 请用户定")
         self.assertEqual(code, 0)
         self.assertFalse(any("--resume" in c for c in cmds), cmds)
+
+    def test_live_task_not_mis_paused_by_same_file_paused_item(self):
+        # 11-29 #2134: #2120 (paused) and #2127 (live) shared one handoff file; ws-forward to #2127
+        # looked the paused item up by file path and told the live workspace to stop.
+        paused = dict(id=2120, where=self.notes, paused="11-29 14:42", chat="discord:chat", ws="discord:ws3")
+        self.record["board"] = [2127]
+        self.record["tasks"] = {self.notes: {**self.record, "board": [2127]}}
+        self.live.update(id=2127, where=self.notes)
+        self.board.items = lambda: [paused, self.live]
+        self.board.paused_item = lambda p: paused if p == self.notes else None
+        cmd = self.forward("--id", "2127")
+        self.assertNotIn("已暂停", cmd[cmd.index("--prompt") + 1])
+        self.assertNotIn("#2120", cmd[cmd.index("--prompt") + 1])
+
+    def test_paused_task_still_told_to_stop(self):
+        paused = dict(id=2120, where=self.notes, paused="11-29 14:42", chat="discord:chat", ws="discord:ws3")
+        self.board.items = lambda: [paused]
+        self.board.paused_item = lambda p: paused if p == self.notes else None
+        prompt = self.ns["wake_prompt"](self.notes, "继续", False, [2120])
+        self.assertIn("已暂停（#2120）", prompt)
 
     def test_not_forwarded_still_rejects_by_notes(self):
         # #1405: 11-10 #1348 — the freed workspace was on another chat's #936, ws-forward --notes exited
