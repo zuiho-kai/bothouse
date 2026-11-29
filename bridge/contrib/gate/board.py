@@ -1791,32 +1791,14 @@ REWORK_CAP = 2
 REWORK_CAP_WHY = "两轮未过，等用户"
 
 
-def _clip(s, n=80):
-    s = " ".join(str(s or "").split())
-    return s if len(s) <= n else s[:n].rstrip() + "…"
-
-
-def _worker_side(it):
-    """干活这边的说法：交接同目录 report-<编号>.md（交回草稿）里「做了什么」那行；没有就指回工作区交回。"""
-    where = it.get("where") or ""
-    f = os.path.join(os.path.dirname(where), f"report-{it['id']}.md") if where else ""
-    try:
-        lines = [l.strip() for l in open(f, encoding="utf-8") if l.strip()]
-    except OSError:
-        lines = []
-    if len(lines) >= 2 and lines[0].startswith("[report]"):
-        return _clip(lines[1])
-    return "见工作区最后一次交回"
-
-
 def _ask_rework_cap(it):
     """第二次退回：交接里记一笔，并在聊天频道发 [ask] 让用户定（失败只写 stderr，不拦退回）。
     返回 [ask] 真发出去没有。"""
     nid, rounds = it["id"], it.get("reject_reasons") or []
-    text = (f"[ask] #{nid} 背景：「{it.get('what', '')}」验收退回两次，按返工上限先停下，等你定。\n"
-            f"验收这边：第一次「{_clip(rounds[0])}」，第二次「{_clip(rounds[-1])}」。\n"
-            f"干活这边：{_worker_side(it)}\n"
-            "要你做的：定接着改（说清按谁的标准）、换人做，还是按现在的收。")
+    # 用户只看一两句大白话：哪件活、卡在哪、回什么词（11-29「说人话呀」「那么长是根本不想看」#2138）。
+    # 打回原文是验收方写给工作区的内部话，不贴给用户；原文在交接和任务板里，主角色要细说自己讲。
+    text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"
+            "回「接着改」就接着做，回「就这样」按现在的收。")
     if it.get("where") and os.path.isfile(it["where"]):
         append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；ws-handoff --resume 已停用，等用户定。")
     chat, proj = it.get("chat") or it.get("sk") or "", it.get("project") or os.environ.get("CC_PROJECT", "")
