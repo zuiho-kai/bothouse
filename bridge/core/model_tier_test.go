@@ -66,7 +66,7 @@ func TestSetModelTiersNeedsBothModels(t *testing.T) {
 func TestTierSelectionFollowsConfig(t *testing.T) {
 	e := &Engine{}
 	e.SetModelTiers("chat-old", "task-old", "", "", 10)
-	if err := e.saveTierSelection("k", tierTask, "task-old", ""); err != nil {
+	if _, err := e.updateSessionModelState("k", sessionModelSelection{Model: "task-old", Tier: tierTask}, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	e.SetModelTiers("chat-new", "task-new", "", "high", 10)

@@ -72,18 +72,12 @@ func (e *Engine) saveSessionSelection(key, model, effort string) error {
 	return err
 }
 
-// saveTierSelection records an automatic tier choice; see sessionModelSelection.Tier.
-func (e *Engine) saveTierSelection(key, tier, model, effort string) error {
-	_, err := e.updateSessionModelState(key, sessionModelSelection{Model: model, Effort: effort, Tier: tier}, false, nil)
-	return err
-}
-
 // tierSelection resolves a tier-made selection against the current tier config.
-func (e *Engine) tierSelection(sel sessionModelSelection) (model, effort string, ok bool) {
-	if sel.Tier == "" || e.tiers == nil {
+func tierSelection(t *modelTiers, sel sessionModelSelection) (model, effort string, ok bool) {
+	if sel.Tier == "" || t == nil {
 		return "", "", false
 	}
-	model, effort = e.tiers.target(sel.Tier)
+	model, effort = t.target(sel.Tier)
 	return model, effort, model != ""
 }
 
@@ -161,7 +155,7 @@ func (e *Engine) sessionEffortFor(key string, agent Agent) string {
 	if sel.Effort != "" { // hand-set (/reasoning) wins over the tier's effort
 		return sel.Effort
 	}
-	if _, effort, ok := e.tierSelection(sel); ok && effort != "" {
+	if _, effort, ok := tierSelection(e.tiers, sel); ok && effort != "" {
 		return effort
 	}
 	if rs, ok := agent.(ReasoningEffortSwitcher); ok {

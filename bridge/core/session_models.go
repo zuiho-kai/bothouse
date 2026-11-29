@@ -31,7 +31,7 @@ func (e *Engine) SetSessionModels(m map[string]string) {
 // sessionModelFor returns the model mapped to sessionKey, or "" for the default.
 func (e *Engine) sessionModelFor(sessionKey string) string {
 	sel := e.sessionSelection(sessionKey)
-	if model, _, ok := e.tierSelection(sel); ok {
+	if model, _, ok := tierSelection(e.tiers, sel); ok {
 		return model
 	}
 	if sel.Model != "" {
