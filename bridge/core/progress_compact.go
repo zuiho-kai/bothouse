@@ -567,8 +567,8 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 	if w.hidden {
 		return true
 	}
-	if w.mirror != nil {
-		w.mirror.ShowSubAgentWait(text)
+	if m := w.mirrorWriter(); m != nil {
+		m.ShowSubAgentWait(text)
 	}
 	if !w.enabled || w.failed || w.style != progressStyleCard {
 		return false
@@ -576,10 +576,12 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 	w.removeWaitLine()
 	// The wait line is redrawn in place on every tick; it is not a stage note. Copying it into
 	// the task post (onNote, e3d2e4d88 11-27) posted 「在等模型 24 秒」「26 秒」… as new messages
-	// every 2s (#2121, user 11-29 「你有毒吧，每秒钟计数一次」).
+	// every 2s (#2121, user 11-29 「你有毒吧，每秒钟计数一次」). The thread copy (mirror) is the
+	// writer that has onNote, and it got the line above, so this appends locally:
+	// AppendStructured would hand it to the mirror a second time with onNote on (#2133).
 	note := w.onNote
 	w.onNote = nil
-	ok := w.AppendStructured(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text)
+	ok := w.appendStructured(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text)
 	w.onNote = note
 	if ok && len(w.items) > 0 && len(w.entries) > 0 {
 		w.waitText = w.items[len(w.items)-1].Text
@@ -590,8 +592,8 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 
 // ClearSubAgentWait removes the wait line once no foreground sub-agent runs.
 func (w *compactProgressWriter) ClearSubAgentWait() bool {
-	if w.mirror != nil {
-		w.mirror.ClearSubAgentWait()
+	if m := w.mirrorWriter(); m != nil {
+		m.ClearSubAgentWait()
 	}
 	if !w.enabled || w.failed || w.style != progressStyleCard || w.handle == nil {
 		return false

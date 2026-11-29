@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"context"
 	"testing"
 	"time"
@@ -67,5 +68,38 @@ func TestForumPostGetsStageNotes(t *testing.T) {
 	e.postToTaskThread(p, "discord:223", "PR 已开，在等测试")
 	if got := len(p.getSent()) - before; got != 1 {
 		t.Fatalf("sent %d: the same text reaching the post twice must be posted once", got)
+	}
+}
+
+// #2133 (user 11-29 「帖子里面还是那个显示正在等多少秒……这个不是修了吗？」): the wait line is
+// drawn on the workspace card, which hands it to the post's copy — the writer with onNote. Over
+// the production shape (card + thread mirror) the ticking line must never become a post message,
+// while a real stage note still does. #2121's test set onNote on a lone writer and missed this.
+func TestForumPostWaitLineNotPosted(t *testing.T) {
+	p := threadCardPlatform{newCleaningCardPlatform()}
+	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
+	t.Cleanup(e.cancel)
+	e.workspaceChatForTest = func(s string) bool { return s == "discord:224" }
+	e.sessions.GetOrCreateActive("discord:224")
+	task := &Task{ID: "t3", SessionKey: "discord:224", ThreadID: "post3", ForumPost: true, CreatedAt: time.Now()}
+	e.publicProgress = &PublicProgress{records: map[string]*publicRun{"t3": {record: progressRecord{Task: task}}}}
+
+	w := newCompactProgressWriter(context.Background(), p, "ws", "cc", LangChinese, nil)
+	w.mirrorFor = e.taskThreadProgressContext(context.Background(), p, "discord:224", nil)
+	w.AppendEvent(ProgressEntryToolUse, "ls", "Bash", "ls")
+	before := len(p.getSent())
+	for _, s := range []string{"在等模型 24 秒", "在等模型 26 秒", "在等模型 28 秒", "等子 agent：查日志"} {
+		w.ShowSubAgentWait(s)
+	}
+	w.ClearSubAgentWait()
+	if got := len(p.getSent()) - before; got != 0 {
+		t.Fatalf("sent %d new messages into the post for the wait line, want 0: %q", got, p.getSent()[before:])
+	}
+	w.Append("PR 已开，在等测试")
+	if got := len(p.getSent()) - before; got != 1 {
+		t.Fatalf("sent %d, want the stage note posted once", got)
+	}
+	if n := strings.Count(strings.Join(w.mirror.entries, "\n"), "在等模型"); n != 0 {
+		t.Fatalf("thread card still lists %d wait lines after clear", n)
 	}
 }
