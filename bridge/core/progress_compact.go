@@ -400,7 +400,7 @@ func (w *compactProgressWriter) AppendStructured(item ProgressCardEntry, fallbac
 	if m := w.mirrorWriter(); m != nil {
 		m.AppendStructured(item, fallback)
 	}
-	handled := w.appendStructured(item, fallback)
+	handled := w.appendEntry(item, fallback, true)
 	if !handled && w.style == progressStyleCard {
 		switch item.Kind {
 		case ProgressEntryThinking, ProgressEntryToolUse, ProgressEntryToolResult:
@@ -410,7 +410,11 @@ func (w *compactProgressWriter) AppendStructured(item ProgressCardEntry, fallbac
 	return handled
 }
 
-func (w *compactProgressWriter) appendStructured(item ProgressCardEntry, fallback string) bool {
+// appendEntry adds one entry to this writer only. stage says whether it is a stage note — a
+// line the agent wrote once — which the task post gets as a message (onNote). State that is
+// redrawn in place (the wait line) passes false: copying it posted every tick as a new message
+// (e3d2e4d88 11-27 → #2121, #2133). This is the one place onNote is decided.
+func (w *compactProgressWriter) appendEntry(item ProgressCardEntry, fallback string, stage bool) bool {
 	// Hidden thinking is dropped before anything else, so a failed or disabled
 	// card never hands it back to the caller to post in chat.
 	if w.hideThink && item.Kind == ProgressEntryThinking {
@@ -452,7 +456,7 @@ func (w *compactProgressWriter) appendStructured(item ProgressCardEntry, fallbac
 	if w.onStep != nil {
 		w.onStep(item)
 	}
-	if w.onNote != nil && item.Kind == ProgressEntryInfo && text != "" {
+	if stage && w.onNote != nil && item.Kind == ProgressEntryInfo && text != "" {
 		w.onNote(text)
 	}
 
@@ -574,15 +578,9 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 		return false
 	}
 	w.removeWaitLine()
-	// The wait line is redrawn in place on every tick; it is not a stage note. Copying it into
-	// the task post (onNote, e3d2e4d88 11-27) posted 「在等模型 24 秒」「26 秒」… as new messages
-	// every 2s (#2121, user 11-29 「你有毒吧，每秒钟计数一次」). The thread copy (mirror) is the
-	// writer that has onNote, and it got the line above, so this appends locally:
-	// AppendStructured would hand it to the mirror a second time with onNote on (#2133).
-	note := w.onNote
-	w.onNote = nil
-	ok := w.appendStructured(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text)
-	w.onNote = note
+	// The wait line is state redrawn in place on every tick, not a stage note: it is appended
+	// as such and never reaches the task post (#2121/#2133, user 11-29 「每秒都记一次数」).
+	ok := w.appendEntry(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text, false)
 	if ok && len(w.items) > 0 && len(w.entries) > 0 {
 		w.waitText = w.items[len(w.items)-1].Text
 		w.waitFallback = w.entries[len(w.entries)-1]

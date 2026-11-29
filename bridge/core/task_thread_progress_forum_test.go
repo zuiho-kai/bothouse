@@ -88,7 +88,7 @@ func TestForumPostWaitLineNotPosted(t *testing.T) {
 	w.mirrorFor = e.taskThreadProgressContext(context.Background(), p, "discord:224", nil)
 	w.AppendEvent(ProgressEntryToolUse, "ls", "Bash", "ls")
 	before := len(p.getSent())
-	for _, s := range []string{"在等模型 24 秒", "在等模型 26 秒", "在等模型 28 秒", "等子 agent：查日志"} {
+	for _, s := range []string{"在等模型 24 秒", "在等模型 26 秒", "接口无响应，重试中（第 1 次，已等 30 秒）", "等子 agent：查日志 — Bash"} {
 		w.ShowSubAgentWait(s)
 	}
 	w.ClearSubAgentWait()
