@@ -548,6 +548,22 @@ func (e *Engine) SendAudiosToSession(sessionKey string, audios []FileAttachment)
 	return nil
 }
 
+// sendSessionKeyFor names the session a send's attachments belong to: the key it was sent with,
+// else the one state that holds the resolved session.
+func sendSessionKeyFor(e *Engine, sessionKey string, state *interactiveState) string {
+	if sessionKey != "" || state == nil {
+		return sessionKey
+	}
+	e.interactiveMu.Lock()
+	defer e.interactiveMu.Unlock()
+	for k, s := range e.interactiveStates {
+		if s == state {
+			return k
+		}
+	}
+	return ""
+}
+
 // SendVideosToSession routes outbound video attachments to the
 // platform's VideoSender (native video bubble) when supported, falling
 // back to FileSender otherwise. Used by `cc-connect send --video`.
@@ -559,7 +575,7 @@ func (e *Engine) SendVideosToSessionWithOptions(sessionKey string, videos []File
 	if len(videos) == 0 {
 		return nil
 	}
-	_, p, replyCtx, err := e.resolveOutboundSessionTarget(sessionKey, true)
+	state, p, replyCtx, err := e.resolveOutboundSessionTarget(sessionKey, true)
 	if err != nil {
 		return err
 	}
@@ -573,6 +589,9 @@ func (e *Engine) SendVideosToSessionWithOptions(sessionKey string, videos []File
 	if !videoOK && !fileOK {
 		return fmt.Errorf("platform %s: %w", p.Name(), ErrNotSupported)
 	}
+	// A workspace's video goes back with its [report]/[ask] like --file and --image do
+	// (team_exit_videos.go, #2157: it used to land in the workspace channel only).
+	e.noteWorkspaceFiles(sendSessionKeyFor(e, sessionKey, state), videos)
 
 	for _, item := range prepareFileSends(videos, opts.BoardID, opts.VideoLabels) {
 		if item.label != "" {
