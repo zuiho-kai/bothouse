@@ -106,7 +106,7 @@ func reportNamedImages(body string) []ImageAttachment {
 		if quoted {
 			continue
 		}
-		if m[0] > 0 && !strings.ContainsAny(body[m[0]-1:m[0]], " \t\n:：(（「`'\"") {
+		if !pathStartsHere(body, m[0]) {
 			continue // part of a URL or a longer word, not a local path
 		}
 		path := body[m[0]:m[1]]
