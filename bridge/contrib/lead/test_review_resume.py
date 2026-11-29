@@ -48,6 +48,22 @@ class ReviewResume(unittest.TestCase):
         pool[1].update(open=0, owner="room:other")
         self.assertEqual(self.choose(pool, "room:3")[0][0], "room:1")
 
+    def test_claim_reports_the_worker_project(self):
+        # 11-30 #1533：主角色 cjiang --resume 接回大豆包的活，claim 带的是调用方的 CC_PROJECT，桥没记 owner，
+        # 大豆包交回被拒（the task in this workspace is not yours）。claim 要照叫醒工作区的项目报。
+        envs = []
+
+        def claim(args, **kwargs):
+            envs.append((kwargs.get("env") or os.environ).get("CC_PROJECT"))
+            return types.SimpleNamespace(returncode=0, stderr="")
+
+        pool = [{"id": "1", "name": "工作区1", "open": 0}]
+        with patch.dict(self.g, {"ws_cmd": lambda *args: {"parent": "room:chat", "pool": pool}}), \
+             patch.object(self.g["subprocess"], "run", claim):
+            self.mod["pick_pool"]("room:chat", "redo", 46, "", "gjiang")
+            self.mod["pick_pool"]("room:chat", "redo", 46, "")
+        self.assertEqual(envs, ["gjiang", "reviewer"])
+
     def test_busy_pool_creates_new_workspace_or_fails(self):
         pool = [{"id": "1", "name": "工作区1", "open": 1}]
         calls = []
@@ -109,7 +125,7 @@ class ReviewResume(unittest.TestCase):
         with patch.object(board, "items", return_value=[{"id": 46, "ws_was": "room:3", "review_rejected": "test"}]), patch.dict(self.g, {"pick_pool": pick}), \
              self.assertRaises(SystemExit):
             self.mod["start"]("notes", "redo", "room:chat", 46, "reviewer")
-        self.assertEqual(seen, [("room:chat", "redo", 46, "room:3")])
+        self.assertEqual(seen, [("room:chat", "redo", 46, "room:3", "reviewer")])
 
     def test_answered_task_goes_back_to_its_own_session_workspace(self):
         # #933（11-21 #928）：提问那一轮还在原工作区跑，答复续办原先按编号挑了另一个空工作区，两个会话并行
@@ -123,7 +139,7 @@ class ReviewResume(unittest.TestCase):
              patch.dict(self.g, {"pick_pool": pick, "_ws_state": lambda: state}), \
              self.assertRaises(SystemExit):
             self.mod["start"]("notes", "redo", "room:chat", 928, "reviewer")
-        self.assertEqual(seen, [("room:chat", "redo", 928, "room:446")])
+        self.assertEqual(seen, [("room:chat", "redo", 928, "room:446", "reviewer")])
         pool = [{"id": "1", "name": "工作区1", "open": 0}, {"id": "446", "name": "工作区7", "owner": "room:chat", "open": 0}]
         self.assertEqual(self.choose(pool, "room:446")[0][0], "room:446")
 
@@ -184,6 +200,7 @@ class ReviewResume(unittest.TestCase):
         self.assertEqual(after["dispatcher"], "devin")
         self.assertIn("devin", after["who"])
         self.assertEqual(seen_pick[0][3], "room:3")  # 默认无 --project 时保留原工作区偏好
+        self.assertEqual(seen_pick[0][4], "devin")  # claim 照原负责人报项目，不是调用方 cjiang（#1533）
 
     def test_resume_in_progress_task_retains_held_workspace(self):
         """#2086: 任务未放回工作区（如等待期间保持工作区占有），续做时继续走 held 复用原工作区。"""

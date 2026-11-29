@@ -244,11 +244,14 @@ def _new_recent(save=None) -> dict:
         return {}
 
 
-def pick_pool(chat: str, task: str, nid: int, preferred: str = ""):
+def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str = ""):
     """共享池里挑一个工作区并 claim（记一件交接），返回（工作区会话 key <平台>:<id>，工作区名，交接的聊天频道 parent）；
     没有空位时新建工作区。
-    claim 不带 --owner：交接的 owner 为空时，桥的十分钟看门按本 bot 自己在工作区的发言（IsSelf）
-    算进展（core/team_watch.go ownerSpoke）；接手的就是本 bot 的主角色，不用另传 id。"""
+    claim 不带 --owner：桥按 claim 请求里的 CC_PROJECT 记谁在做（core/team_workspace_api.go：不是主角色就记成 owner），
+    只有它能交回（core/team_task_owner_only.go）。project：叫醒工作区用的项目（接回时是任务板记的原负责人），
+    claim 照它报 CC_PROJECT；不传就是本轮的 CC_PROJECT。
+    11-30 #1533：主角色 cjiang 用 --resume 接回大豆包的活，claim 带的是 cjiang，交接没记 owner，大豆包交回被拒。"""
+    env = dict(os.environ, CC_PROJECT=project) if project else None
     plat = chat.split(":", 1)[0]
     r = ws_cmd(chat, "list")
     parent = str(r.get("parent") or chat)
@@ -258,7 +261,7 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = ""):
     ok.sort(key=lambda w: (f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
     idle_failed = []
     for w in ok:
-        c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True)
+        c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True, env=env)
         if c.returncode == 0:
             return f"{plat}:{w['id']}", str(w.get("name") or w["id"]), parent
         err = c.stderr.strip() or c.stdout.strip()
@@ -280,7 +283,7 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = ""):
     if nid:
         recent[str(nid)] = time.time()
         _new_recent(recent)
-    c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True)
+    c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True, env=env)
     if c.returncode != 0:
         sys.exit(f"ws-handoff: workspace claim 失败：{c.stderr.strip() or c.stdout.strip()}")
     print(f"ws-handoff: 池里的工作区都在忙，新开了 {w.get('name') or w['id']}", file=sys.stderr)
@@ -600,7 +603,7 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
         sys.exit(EXIT_CONFIG)
     reassigned = reassigned or bool(previous.get("dispatcher") and project and project != previous.get("dispatcher"))
     preferred = "" if reassigned else own_workspace(previous, nid)
-    ws, name, parent = (None if reassigned else held(previous, chat)) or pick_pool(chat, task, nid, preferred)
+    ws, name, parent = (None if reassigned else held(previous, chat)) or pick_pool(chat, task, nid, preferred, project)
     board.update(nid, "已交接", who=f"{name}{_lead_name(project)}", dispatcher=project)
     board.rebind(nid, ws)
     append_skeleton(path, nid)
