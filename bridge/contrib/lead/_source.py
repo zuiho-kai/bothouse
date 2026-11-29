@@ -294,8 +294,20 @@ _PLACEHOLDER = re.compile(r"[（(][^\n]*[）)]")
 _ENTRY = re.compile(r"### (\d\d-\d\d \d\d:\d\d) (.+)")
 
 
+def _teammate(who):
+    """名字是团队文件里的队友或主角色（#2156：频道旧消息里队友有时不带「（bot）」，龙娘的长回答被当成用户原话进了交接）。"""
+    try:
+        import _team, lead
+        if _team._load() is None:  # 没有团队文件不拿示例团队认人
+            return False
+        return lead.resolve(who.strip()) is not None
+    except Exception:  # noqa: BLE001  认不出就照旧按名字标记判
+        return False
+
+
 def is_user(who, text):
-    return not any(k in who for k in _NOT_USER) and bool(text.strip()) and not _PLACEHOLDER.fullmatch(text.strip())
+    return (not any(k in who for k in _NOT_USER) and bool(text.strip()) and not _PLACEHOLDER.fullmatch(text.strip())
+            and not _teammate(who))
 
 
 def read_dump(dump):
