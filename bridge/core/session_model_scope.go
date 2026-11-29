@@ -112,7 +112,12 @@ func (e *Engine) updateSessionModelState(key string, selection sessionModelSelec
 			current.Tier = selection.Tier // a hand pick (no tier) stops following the tiers
 			current.ChangedAt = time.Now()
 		}
-		if selection.Effort != "" {
+		switch {
+		case selection.Tier != "" && selection.Effort != "":
+			// A tier switch resets a hand-set effort, as it did before; the tier's own
+			// effort is read from the config (tierSelection), not stored.
+			current.Effort = ""
+		case selection.Tier == "" && selection.Effort != "":
 			current.Effort = selection.Effort
 		}
 		selections[key] = current
@@ -153,11 +158,11 @@ func (e *Engine) sessionEffortFor(key string, agent Agent) string {
 		}
 	}
 	sel := e.sessionSelection(key)
+	if sel.Effort != "" { // hand-set (/reasoning) wins over the tier's effort
+		return sel.Effort
+	}
 	if _, effort, ok := e.tierSelection(sel); ok && effort != "" {
 		return effort
-	}
-	if sel.Effort != "" {
-		return sel.Effort
 	}
 	if rs, ok := agent.(ReasoningEffortSwitcher); ok {
 		return rs.GetReasoningEffort()
