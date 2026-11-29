@@ -28,6 +28,10 @@ class Extra(unittest.TestCase):
         # 用户说「别登录了」不算让登号
         self.assertEqual(self.kinds("先把剩下几个号登录好"), ["登号"])
 
+    def test_product_noun_is_not_support(self):
+        # 用户贴的卖号单「成品账号10亿Token」不是让出成品
+        self.assertIn("出成品", self.kinds("再用 Muse 出一段样片给你看", user="📦 成品账号10亿Token｜无质保 × 5"))
+
     def test_negated_lead_line_passes(self):
         self.assertEqual(self.kinds("现在停下出图出视频，不再登录，不出成品"), [])
 
