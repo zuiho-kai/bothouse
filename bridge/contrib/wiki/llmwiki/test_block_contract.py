@@ -317,6 +317,20 @@ class BlockContract(unittest.TestCase):
         self.assertTrue(any('no declared searchable destination' in error
                             for error in c.check(self.repo, coverage, files, 'restructure')))
 
+    def test_pending_rebase_does_not_blame_candidate_for_main_in_place_rewrites(self):
+        # #2126: a reflection saved a day earlier was held for every block that later ingests rewrote on main
+        c = I.block_contract
+        before = self.git("rev-parse", "HEAD")
+        (self.repo / "misc/source.md").write_text(PAGE + "- synthetic allocation: 18 units\n" + FACT)
+        after = self.commit("main rewrote one fact in place after the candidate was saved")
+        coverage = c.freeze(self.repo, [before, after])
+        files = c.working_tree(self.repo)
+        self.assertEqual(c.check(self.repo, coverage, files, "restructure"), [])
+        # the candidate dropping a block main still has is still caught
+        (self.repo / "misc/source.md").write_text(PAGE + "- synthetic allocation: 18 units\n")
+        errors = c.check(self.repo, coverage, c.working_tree(self.repo), "restructure")
+        self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
+
     def test_historical_paths_require_a_declared_accepted_relocation(self):
         before = self.git("rev-parse", "HEAD")
         self.git("mv", "misc/source.md", "misc/renamed.md")

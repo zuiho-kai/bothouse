@@ -407,8 +407,21 @@ def check(repo, coverage, files, kind='ingest'):
         errors.append('block coverage: declared operations have not been materialized')
     if not reviewed(repo, coverage, files, kind):
         errors.append('block review required: supersession has no receipt for this exact final tree')
-    for snapshot in snapshots:
+    # A pending candidate rebased onto newer main keeps its old base as a source. Main's own accepted commits since
+    # then rewrote or removed blocks of that base; those are main's decision, not this candidate's loss (#2126: the
+    # 11-27 reflection, saved a day earlier, was held for 242 pages that the day's ingests had edited in place).
+    # Only text main no longer has anywhere is exempt (a block main merely relocated still needs a declared move), and
+    # only for an ancestor of the newest source: a saved candidate's own tree still counts in full.
+    newest = coverage['sources'][-1]
+    current = Counter(row['text'] for row in snapshots[-1])
+    for sha, snapshot in zip(coverage['sources'], snapshots):
+        superseded = sha != newest and subprocess.run(['git', 'merge-base', '--is-ancestor', sha, newest], cwd=repo,
+                                                      capture_output=True).returncode == 0
+        if superseded:
+            snapshot = [row for row in snapshot if row['text'] in current]
         expected = Counter(row['text'] for row in snapshot if row['id'] not in updates and row['id'] not in edits)
+        if superseded:  # an occurrence main itself dropped is not owed either
+            expected &= current
         required |= expected
         for old in snapshot:
             if old['id'] in updates or old['id'] in edits:
