@@ -319,6 +319,37 @@ def install(p):
     ok(f"wizard installed the DSH plugin ({len(events)} progress lines)")
 
 
+# 窗口来源：实测这次 reset 与日志里的重启行同一秒（run 46247266735: shutdown 09:31:20.468 / reset 09:31:20.46），15 s 只是留余量
+def restarted_just_now(window=15.0):
+    """True when the newest bothouse log recorded a restart within `window` seconds of now.
+
+    #1662: the dsh plugin applies the wizard's roster once `dsh web` opens, and drops a role by asking
+    the bridge to restart (docs/dev/dsh-thin-adapter-1662.md: 新角色热加载 /api/v1/reload, 删角色重启
+    /api/v1/restart). A request in flight at that moment is reset by the restart itself, not by a
+    handler that forgot to read its body."""
+    import datetime
+    import glob
+    logs = sorted(glob.glob(os.path.join(args.out, "bothouse-*.log")), key=os.path.getmtime)
+    if not logs:
+        return False
+    last = None
+    with open(logs[-1], encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if "shutdown requested" not in line or "source=restart_command" not in line:
+                continue
+            m = re.search(r"time=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)", line)
+            if m:
+                last = datetime.datetime.fromisoformat(m.group(1).replace("Z", "+00:00")).timestamp()
+    return last is not None and abs(time.time() - last) <= window
+
+
+def bridge_answers(p):
+    try:
+        return p.req("GET", "/api/v1/setup/state", timeout=T_HTTP)[0] == HTTP_OK
+    except OSError:
+        return False
+
+
 def open_dsh(p, label):
     """POST /setup/dsh/open the way the wizard does (DSHSetup.tsx open): ask again every second while it
     answers starting:true (since v0.1.51 it does not wait for a cold dsh web)."""
@@ -327,13 +358,28 @@ def open_dsh(p, label):
     # TCP RST that Windows answers by dropping the reply (WinError 10054). The browser keeps the
     # connection alive, so its users never see it: send that release no body, as nothing reads it.
     body = None if p.released else {}
+    while True:
+        try:
+            web = open_dsh_poll(p, label, body, end)
+            p.dsh_log = web.get("log") or p.dsh_log
+            return web
+        except ConnectionResetError:
+            # The plugin's setup apply restarted the bridge while this poll was in flight (删角色重启).
+            # Retry only when a restart is what happened; any other reset is #1392 and still fails.
+            if not restarted_just_now():
+                raise
+            wait(f"{label}: bridge answers again after its apply restart", lambda: bridge_answers(p), T_LINK, 1)
+            if time.time() > end:
+                fail(f"{label}: the apply restart reset /setup/dsh/open and the {T_OPEN}s budget ran out")
+
+
+def open_dsh_poll(p, label, body, end):
     web = p.api("POST", "/setup/dsh/open", body, timeout=T_OPEN)
     while web.get("starting"):
         if time.time() > end:
             fail(f"{label}: dsh web still starting after {T_OPEN}s: {web.get('log_tail', '')[:300]}")
         time.sleep(1)  # the wizard's own interval (DSHSetup.tsx)
         web = p.api("POST", "/setup/dsh/open", body, timeout=T_OPEN)
-    p.dsh_log = web.get("log") or p.dsh_log
     return web
 
 
