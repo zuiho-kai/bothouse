@@ -222,7 +222,7 @@ type compactProgressWriter struct {
 	// maomao fork: the agent's own words (narration between steps) also go here as messages of
 	// their own — the task thread shows them under its card, so the course reads in stages and
 	// not only as tool calls (#2099; user 11-27 「他那帖子那边也没中间过程啊」). nil = none.
-	onNote func(string)
+	onNote func(taskPostKind, string) // the task post: taskPoster decides what of it is posted
 	// moved: the card now lives only in that thread; this one was taken down (user 10-30: one
 	// task's three cards become the one in its thread). Steps still feed onStep.
 	moved bool
@@ -400,7 +400,7 @@ func (w *compactProgressWriter) AppendStructured(item ProgressCardEntry, fallbac
 	if m := w.mirrorWriter(); m != nil {
 		m.AppendStructured(item, fallback)
 	}
-	handled := w.appendEntry(item, fallback, true)
+	handled := w.appendEntry(item, fallback, taskPostStage)
 	if !handled && w.style == progressStyleCard {
 		switch item.Kind {
 		case ProgressEntryThinking, ProgressEntryToolUse, ProgressEntryToolResult:
@@ -410,11 +410,10 @@ func (w *compactProgressWriter) AppendStructured(item ProgressCardEntry, fallbac
 	return handled
 }
 
-// appendEntry adds one entry to this writer only. stage says whether it is a stage note — a
-// line the agent wrote once — which the task post gets as a message (onNote). State that is
-// redrawn in place (the wait line) passes false: copying it posted every tick as a new message
-// (e3d2e4d88 11-27 → #2121, #2133). This is the one place onNote is decided.
-func (w *compactProgressWriter) appendEntry(item ProgressCardEntry, fallback string, stage bool) bool {
+// appendEntry adds one entry to this writer only and tells the task post what kind it is: a
+// line written once (taskPostStage) or state redrawn in place (taskPostLive, the wait line).
+// What reaches the post is decided by taskPoster alone (#2133).
+func (w *compactProgressWriter) appendEntry(item ProgressCardEntry, fallback string, postKind taskPostKind) bool {
 	// Hidden thinking is dropped before anything else, so a failed or disabled
 	// card never hands it back to the caller to post in chat.
 	if w.hideThink && item.Kind == ProgressEntryThinking {
@@ -456,8 +455,8 @@ func (w *compactProgressWriter) appendEntry(item ProgressCardEntry, fallback str
 	if w.onStep != nil {
 		w.onStep(item)
 	}
-	if stage && w.onNote != nil && item.Kind == ProgressEntryInfo && text != "" {
-		w.onNote(text)
+	if w.onNote != nil && item.Kind == ProgressEntryInfo && text != "" {
+		w.onNote(postKind, text)
 	}
 
 	switch w.style {
@@ -578,9 +577,8 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 		return false
 	}
 	w.removeWaitLine()
-	// The wait line is state redrawn in place on every tick, not a stage note: it is appended
-	// as such and never reaches the task post (#2121/#2133, user 11-29 「每秒都记一次数」).
-	ok := w.appendEntry(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text, false)
+	// The wait line is state redrawn in place on every tick (#2121/#2133, user 11-29 「每秒都记一次数」).
+	ok := w.appendEntry(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text, taskPostLive)
 	if ok && len(w.items) > 0 && len(w.entries) > 0 {
 		w.waitText = w.items[len(w.items)-1].Text
 		w.waitFallback = w.entries[len(w.entries)-1]

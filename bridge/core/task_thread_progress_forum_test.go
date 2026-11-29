@@ -1,8 +1,8 @@
 package core
 
 import (
-	"strings"
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,7 +40,7 @@ func TestForumPostGetsWorkspaceSteps(t *testing.T) {
 	}
 
 	before := len(p.getSent())
-	e.postToTaskThread(p, "discord:222", "我理解做完是这样：……")
+	e.taskPoster().post(e.ctx, p, "discord:222", taskPostStage, "我理解做完是这样：……")
 	if len(p.getSent()) != before+1 {
 		t.Fatalf("sent %d, want the workspace's post copied into the forum post", len(p.getSent())-before)
 	}
@@ -65,7 +65,7 @@ func TestForumPostGetsStageNotes(t *testing.T) {
 	if got := len(p.getSent()) - before; got != 1 {
 		t.Fatalf("sent %d, want the stage note posted into the forum post once", got)
 	}
-	e.postToTaskThread(p, "discord:223", "PR 已开，在等测试")
+	e.taskPoster().post(e.ctx, p, "discord:223", taskPostStage, "PR 已开，在等测试")
 	if got := len(p.getSent()) - before; got != 1 {
 		t.Fatalf("sent %d: the same text reaching the post twice must be posted once", got)
 	}

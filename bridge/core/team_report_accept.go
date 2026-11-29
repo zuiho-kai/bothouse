@@ -569,8 +569,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 	e.saveReportsLocked()
 	e.teamExit.mu.Unlock()
 	if !inForum {
-		e.postToTaskThreadContext(ctx, p, cp.Session, text)
-		e.postTaskForumNode(cp.Board, joinExitDetail(text, detail))
+		e.taskPoster().post(ctx, p, cp.Session, taskPostStage, text)
+		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
 	slog.Info("report accept: report posted", "board_item", cp.Board, "workspace", cp.Workspace, "parent", cp.Chat, "unchecked", unchecked, "verdict", truncateStr(verdict, 200))
 	return nil

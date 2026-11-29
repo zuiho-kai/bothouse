@@ -87,46 +87,10 @@ func (e *Engine) taskThreadProgressContext(ctx context.Context, p Platform, sess
 		if w.lineLen <= 0 {
 			w.lineLen = taskThreadCardLineLen
 		}
-		w.onNote = func(text string) { e.postToTaskThreadContext(ctx, p, session, text) }
+		w.onNote = func(kind taskPostKind, text string) { e.taskPoster().post(ctx, p, session, kind, text) }
 		slog.Info("progress card: copied into the task thread", "session", session, "task_id", t.ID, "thread", t.ThreadID)
 		return w
 	}
-}
-
-// postToTaskThread copies text a workspace session posts (a ws-up stage result, an [ask], the
-// final [report]) into its task card's thread, so the thread shows the task's whole course in
-// time order (user 10-30 「我点开这个任务子频道可以看到他具体在干什么东西」). Best effort: a
-// failure is only logged.
-func (e *Engine) postToTaskThread(p Platform, session, text string) {
-	// A forum post gets them too: it is the task's course under its card (user 11-25),
-	// replacing #1732's workspace-only notices.
-	e.postToTaskThreadContext(e.ctx, p, session, text)
-}
-
-func (e *Engine) postToTaskThreadContext(ctx context.Context, p Platform, session, text string) {
-	text = strings.TrimSpace(text)
-	target, ok := p.(TaskThreadTarget)
-	if !ok || text == "" || e.publicProgress == nil || !e.isTeamWorkspaceChat(session) {
-		return
-	}
-	t := e.outputThreadTask(ctx, session)
-	if t == nil {
-		return
-	}
-	if !noteThreadPost(t.ThreadID, text) {
-		return // already there: the narration a turn ends with is also its final reply
-	}
-	rc, ok := target.TaskThreadReplyCtx(t)
-	if !ok {
-		return
-	}
-	for _, c := range SplitMessageCodeFenceAware(text, maxPlatformMessageLen) {
-		if err := e.sendRenderedWithContext(ctx, p, rc, c); err != nil {
-			slog.Warn("task thread: copy failed", "session", session, "task_id", t.ID, "thread", t.ThreadID, "error", err)
-			return
-		}
-	}
-	slog.Info("task thread: workspace post copied", "session", session, "task_id", t.ID, "thread", t.ThreadID)
 }
 
 func (e *Engine) outputThreadTask(ctx context.Context, session string) *Task {
@@ -184,5 +148,5 @@ func postTurnReplyToTaskThread(e *Engine, turn *interactiveTurn, r *interactiveR
 	if text == "" {
 		return
 	}
-	e.postToTaskThreadContext(turn.outputCtx, r.p, turn.sessionKey, text)
+	e.taskPoster().post(turn.outputCtx, r.p, turn.sessionKey, taskPostStage, text)
 }
