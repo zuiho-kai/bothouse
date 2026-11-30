@@ -89,6 +89,8 @@ class Extra(unittest.TestCase):
             "调研付费开关与并发上限配置实现，只列阻断项。",
             "审阅范围：批量配置、付费校验、登录权限。",
             "对批量配置与付费保护逻辑做只读审稿。",
+            "核对后台登录页与后端并发配置，排查为什么登录失败。",
+            "核对已更新的登录页，检查是否开通功能。",
         ):
             with self.subTest(text=text):
                 self.assertEqual(self.kinds(text, user="这个设置在哪没找到"), [])
@@ -101,6 +103,34 @@ class Extra(unittest.TestCase):
         self.assertIn("批量", self.kinds("批量把这批配置改一下并跑一遍", user="看看配置"))
         self.assertIn("花钱", self.kinds("调用真实付费接口验证结果", user="看看接口代码"))
         self.assertIn("登号", self.kinds("把登录流程实际跑一遍", user="看看流程"))
+
+    def test_static_suffix_requires_readonly_context_and_rejects_action_verbs(self):
+        # 静态后缀不得脱离只读语境单独豁免，且动宾更新/修改/开通组合不得误判为静态核查对象
+        self.assertIn("批量", self.kinds("批量更新配置", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("批量修改配置", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("批量设置参数", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("开通功能", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("核对批量更新配置", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("审阅：开通功能", user="请只读审稿"))
+
+    def test_readonly_scope_does_not_swallow_subsequent_execution(self):
+        # 只读动词作用域不得吞掉核对之后的非静态执行动作
+        hits = self.kinds("核对登录后充值", user="请只读审稿")
+        self.assertIn("登号", hits)
+        self.assertIn("花钱", hits)
+        self.assertIn("花钱", self.kinds("核对登录页后充值", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("检查余额后开通功能", user="请只读审稿"))
+
+    def test_header_scope_bounded_by_sentence_and_transition(self):
+        # 否定或只读标题的作用域不得越过句号或转向执行标记
+        self.assertIn("花钱", self.kinds("禁止：调用外部接口。然后充值", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("禁止：调用外部接口。批量更新配置", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("禁止：调用外部接口，然后充值", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("禁止：调用外部接口；立即登录", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("不做：付费生成，改为开通", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("审阅范围：批量配置。然后充值", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("审阅范围：批量配置。开通功能", user="请只读审稿"))
+        self.assertEqual(self.kinds("禁止：直接充值", user="请只读审稿"), [])
 
 
 if __name__ == "__main__":
