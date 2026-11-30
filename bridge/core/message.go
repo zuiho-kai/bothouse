@@ -422,6 +422,9 @@ type Message struct {
 	voiceMarked bool
 	Mentioned   bool // maomao fork: user explicitly @-mentioned the bot (input to the gate)
 	FromBot     bool // maomao fork: sent by a teammate bot; without Mentioned it is context only
+	// Guest (#2186): a friend a channel host let in (cloud_web gateway vouches). Talks to roles like
+	// anyone, but runs no commands and cannot answer a permission prompt (engine.go handleMessage).
+	Guest bool
 	// AddressedElsewhere: a person's message that @-s other members and not this bot, so an
 	// "allow"/"deny" in it answers their permission prompts, not this bot's (#1662, cloud_web).
 	AddressedElsewhere bool

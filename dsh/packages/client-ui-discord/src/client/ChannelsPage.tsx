@@ -455,7 +455,9 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   )
 
   // #115: a row that arrived live rises in once (yours from the composer); history never animates.
-  const enterClass = enter === undefined ? '' : message.author_kind === 'user' ? css.enterOwn : css.enter
+  // #2186 审稿 10: a friend the owner invited is also author_kind 'user'; only the owner's own rows are "mine".
+  const own = message.author_kind === 'user' && message.author === 'owner'
+  const enterClass = enter === undefined ? '' : own ? css.enterOwn : css.enter
   const enterStyle = enter ? { animationDelay: `${enter * ENTER_STAGGER_MS}ms` } : undefined
 
   // #113: a system notice (task reminders, joins) is a centered divider, not a member speaking;
@@ -499,7 +501,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   }
 
   const classes = [
-    css.message, grouped ? css.grouped : '', message.author_kind === 'user' ? css.own : '', focused ? css.focused : '',
+    css.message, grouped ? css.grouped : '', own ? css.own : '', focused ? css.focused : '',
     enterClass, enter !== undefined && message.author_kind !== 'user' ? css.enterGlow : '',
   ].filter(Boolean).join(' ')
   // A task opened from this message (an @ dispatch, a handoff) shows its card here: the server posts

@@ -28,7 +28,7 @@ import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
-import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
+import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_GUEST, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
 import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
@@ -48,6 +48,8 @@ const MAX_BODY = 256 * 1024;
 // that forwards it to a bot.
 const MAX_MESSAGE_BODY = 8 * 1024 * 1024;
 const OWNER = 'owner';
+/** #2186: how a friend's device signs messages (never 'owner'). */
+const guestAuthor = d => `guest-${d.id.slice(0, 8)}`;
 /** Validate the overlay config; misconfiguration fails at load. */
 export function resolveConfig(config, env = process.env) {
   const c = config ?? {};
@@ -248,9 +250,15 @@ export async function apply(ctx, rawConfig) {
   // #2186 多人：朋友（主人邀请进来的设备）发的消息署朋友自己的名字，不显示成主人。
   const speaker = req => {
     const d = req[REMOTE_DEVICE];
-    return d?.guest === true ? { author: `guest-${d.id.slice(0, 8)}`, name: d.name } : { author: OWNER, name: config.ownerName };
+    return d?.guest === true ? { author: guestAuthor(d), name: d.name } : { author: OWNER, name: config.ownerName };
   };
-  const owner = req => req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined;
+  // #2186 审稿 10: friends show in the member list (online = their page holds an open stream here).
+  const guestsView = () => [...pairHost.devices.values()].filter(d => d.guest === true)
+    .map(d => ({ id: guestAuthor(d), name: d.name, kind: 'human', online: pairHost.open.has(d.id) }));
+  // #2186 审稿 P0-1: a friend's device is never the owner, whatever else the request carries.
+  const owner = req => req[REMOTE_GUEST] !== true && (req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined);
+  const guest = req => req[REMOTE_GUEST] === true;
+  const isDm = roomId => store.dmMember(roomId) !== undefined;
   // Test-only overrides (same-machine two-instance check): address and port of the pairing listener.
   const pairAddr = String(process.env.CONEST_COLLAB_PAIR_ADDR ?? '').trim();
   const pairPort = Number(process.env.CONEST_COLLAB_PAIR_PORT) || PAIR_PORT;
@@ -283,6 +291,8 @@ export async function apply(ctx, rawConfig) {
     return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
   };
   pairHost.onDrop = id => phoneRemote.dropDevice(id);
+  // #2186 审稿 7: a friend asking to join shows on the channel page too, not only on 「其他电脑」.
+  phoneRemote.onJoins = joins => hub.emit({ type: 'joins', joins });
   phoneRemote.check();
   if (pairHost.list().length > 0) pairListener.ensure().catch(err => ctx.logger.warn('conest-collab: pairing listener: %s', err.message));
   // 来源：码有效期按分钟计（pairing.mjs CODE_TTL_MS），每分钟收一次没人用的配对监听。
@@ -349,7 +359,9 @@ export async function apply(ctx, rawConfig) {
   async function browserRoute(req, res) {
     const url = new URL(req.url ?? '/', 'http://collab.invalid');
     const path = url.pathname.replace(/\/+$/, '');
-    if (!owner(req)) {
+    if (guest(req)) {
+      if (!guestMay(req.method, path, isDm)) return json(res, 403, { error: '朋友只能看频道、发消息、撤回自己的消息' });
+    } else if (!owner(req)) {
       if ((path === '/collab' || path === '/collab/desk' || path === '/collab/wiki-galaxy') && req.method === 'GET') return text(res, 401, 'text/plain; charset=utf-8', '请先在同一个浏览器打开 DSH 网页登录，再回到 /collab。');
       return refuse(req, res);
     }
@@ -371,6 +383,12 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
     if (path === '/collab/api/personas' && req.method === 'GET') return r.bridge.personas(url.searchParams.get('lang') ?? 'zh').then(list => json(res, 200, list));
     if (path === '/collab/api/state' && req.method === 'GET') {
+      if (guest(req)) {
+        return json(res, 200, { me: speaker(req).author, guest: true, lead_id: null, effective_lead_id: null,
+          rooms: store.roomsView().filter(r => !isDm(r.id)).map(r => ({ ...r, lead_id: null, effective_lead_id: null })),
+          members: hub.memberView(), guests: guestsView(), thinking: Object.fromEntries([...hub.thinking].filter(([k]) => !isDm(Number(k))).map(([k, v]) => [k, [...v]])),
+          queued: {}, max_upload_bytes: config.maxUploadBytes, max_text_chars: MAX_TEXT });
+      }
       return json(res, 200, { me: speaker(req).author, lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null,
         rooms: store.roomsView().map(r => ({ ...r, lead_id: store.leadId(r.id), effective_lead_id: hub.defaultReplyIn(r.id)?.id ?? null,
@@ -380,9 +398,11 @@ export async function apply(ctx, rawConfig) {
         max_upload_bytes: config.maxUploadBytes,
         // #1445: the text cap in the unit the store compares (characters), so the panel checks a
         // typed message against the same number instead of keeping a second copy of it.
-        max_text_chars: MAX_TEXT });
+        max_text_chars: MAX_TEXT, guests: guestsView(),
+        // #2186 审稿 7: friends waiting for the owner's yes (only this machine's own page can answer).
+        joins: req[REMOTE_OWNER] ? [] : phoneRemote.joinList() });
     }
-    if (path === '/collab/api/events' && req.method === 'GET') return events(req, res);
+    if (path === '/collab/api/events' && req.method === 'GET') return events(req, res, guest(req) ? guestEvent(isDm) : e => e);
     if (path === '/collab/api/lead' && req.method === 'GET') {
       return json(res, 200, { lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null });
@@ -469,7 +489,7 @@ export async function apply(ctx, rawConfig) {
         return { message: publicMessage(message, store) };
       }, true, MAX_MESSAGE_BODY);
     }
-    const edited = ownMessageRoute(req, res, path, { store, hub, gateway });
+    const edited = ownMessageRoute(req, res, path, { store, hub, gateway, author: speaker(req).author });
     if (edited !== undefined) return edited;
     // #120/#557: owner-only (checked above) decision on a permission card (cloud-web bot or DSH member).
     const pm = /^\/collab\/api\/messages\/(\d+)\/permission$/.exec(path);
@@ -594,15 +614,46 @@ export async function apply(ctx, rawConfig) {
     return json(res, 404, { error: 'not found' });
   }
 
-  function events(req, res) {
+  function events(req, res, shown) {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write(': connected\n\n');
-    const unsubscribe = hub.subscribe(event => res.write(`data: ${JSON.stringify(event)}\n\n`));
+    const unsubscribe = hub.subscribe(event => {
+      const e = shown(event);
+      if (e !== undefined) res.write(`data: ${JSON.stringify(e)}\n\n`);
+    });
     const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
     const end = () => { clearInterval(ping); unsubscribe(); streams.delete(end); res.end(); };
     streams.add(end);
     req.on('close', end);
   }
+}
+
+/**
+ * #2186 审稿 P0-1: what a friend's device may do — a whitelist, so a route added later stays the
+ * owner's until it is listed here. Read the chat page, its state and events, a channel's messages
+ * (not a private chat with a role), post there, edit or withdraw their own message (ownMessageRoute
+ * checks the author), attachments and avatars. Everything else (panel, wiki, desk, settings,
+ * members, private chats, permission cards, retry, pairing) is the owner's.
+ */
+export function guestMay(method, path, isDm) {
+  if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
+  if (method === 'GET' && (/^\/collab\/avatars\/(uploads\/)?[a-z0-9_-]+\.png$/.test(path) || /^\/collab\/api\/attachments\/[0-9a-f-]{36}$/.test(path))) return true;
+  if (method === 'POST' && path === '/collab/api/attachments') return true;
+  const room = /^\/collab\/api\/rooms\/(\d+)\/(messages|mode)$/.exec(path);
+  if (room !== null) return (method === 'GET' || (method === 'POST' && room[2] === 'messages')) && !isDm(Number(room[1]));
+  if (/^\/collab\/api\/messages\/\d+$/.test(path)) return method === 'PATCH' || method === 'DELETE';
+  return false;
+}
+
+/** #2186 审稿 P0-1: the event stream a friend sees — nothing from private chats or channel settings. */
+export function guestEvent(isDm) {
+  return event => {
+    if (event?.type === 'room-settings' || event?.type === 'lead' || event?.type === 'joins') return undefined;
+    if (event?.type === 'rooms') return { ...event, rooms: (event.rooms ?? []).filter(r => !isDm(r.id)) };
+    const room = event?.room_id ?? event?.message?.room_id;
+    if (room !== undefined && isDm(Number(room))) return undefined;
+    return event;
+  };
 }
 
 /** Owner-only channel settings; workspaces inherit their parent channel. */
@@ -727,13 +778,13 @@ export function renameRoomRoute(req, res, path, { store, hub }) {
  *   PATCH  /collab/api/messages/{id}  { text }
  *   DELETE /collab/api/messages/{id}  -> { recalled: [bot ids], stopped: [names], still_running: [names] }
  */
-export function ownMessageRoute(req, res, path, { store, hub, gateway }) {
+export function ownMessageRoute(req, res, path, { store, hub, gateway, author = OWNER }) {
   const m = /^\/collab\/api\/messages\/(\d+)$/.exec(path);
   if (m === null) return undefined;
   const id = Number(m[1]);
   if (req.method === 'PATCH') {
     return withBody(req, res, (body) => {
-      const row = store.editUser(id, OWNER, body?.text);
+      const row = store.editUser(id, author, body?.text);
       if (row === undefined) throw new CollabError('forbidden', 'only your own plain messages can be edited');
       const message = publicMessage(row, store); // with the store, so a reply keeps its quote
       hub.emit({ type: 'message', message });
@@ -742,7 +793,7 @@ export function ownMessageRoute(req, res, path, { store, hub, gateway }) {
   }
   if (req.method === 'DELETE') {
     return withBody(req, res, () => {
-      const row = hub.remove(id, 'user', OWNER);
+      const row = hub.remove(id, 'user', author);
       if (row === undefined) throw new CollabError('forbidden', 'only your own messages can be withdrawn');
       return { ok: true, recalled: gateway.recall(row.id), stopped: [], still_running: [] };
     }, false);

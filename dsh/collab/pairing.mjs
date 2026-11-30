@@ -9,7 +9,7 @@
 // holds the credential. Tailscale (WireGuard) already encrypts and authenticates every peer, so
 // the number only has to prove "the person at both screens"; a PAKE (SPAKE2, magic-wormhole) is
 // not needed on top. The host listener refuses addresses outside the tailnet ranges.
-import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -37,10 +37,21 @@ export const MODES = ['temp', 'remember'];
 export const ALIVE_EVERY_MS = 3000;
 export const UNTIL_GRACE_MS = 10_000;
 export const REMOTE_PREFIX = '/collab/remote';
-// Marks a request the host listener authenticated with a device credential (plugin.mjs owner()).
+// Marks a request the host listener authenticated with the owner's own device credential (plugin.mjs owner()).
 export const REMOTE_OWNER = Symbol('collab.remoteOwner');
+// #2186 审稿 P0-1: a request from a friend's device (one the owner let in by invite). Two levels by device:
+// the owner's devices act as the owner; a friend's device only gets plugin.mjs guestMay()'s list.
+export const REMOTE_GUEST = Symbol('collab.remoteGuest');
 // #2186: the device a request came in on (a friend's device is signed with its own name, not the owner's).
 export const REMOTE_DEVICE = Symbol('collab.remoteDevice');
+/**
+ * #2186 审稿 P0-2: two values from one invite secret, in separate domains. The id goes through our
+ * server so the computer can find the invite; the key signs the join and never goes on the wire,
+ * so neither the server nor anyone watching can forge a join or swap the friend's credential.
+ * (The secret is 32 random bytes: nothing here comes from a clock.) The phone page derives the same.
+ */
+export const inviteId = secret => createHash('sha256').update(`bh-invite-id|${secret}`).digest('hex');
+export const inviteKey = secret => createHmac('sha256', String(secret)).update('bh-invite-key').digest();
 // #2186 多人：邀请链接有效期，来源：主角色方案 notes/bothouse-web-default-plan-1130.md「三条路·3」（10 分钟）。
 export const INVITE_TTL_MS = 10 * 60_000;
 // #1327: a phone in the tailnet opens this machine's pairing port in a browser, types the same
@@ -229,15 +240,18 @@ export class PairHost {
 
   cancelCode() { this.code = undefined; }
 
-  /** #2186: a one-time invite secret for a friend (32 random bytes; only its hash is kept). */
+  /** #2186: a one-time invite secret for a friend (32 random bytes; the secret itself is not kept). */
   newInvite() {
     const secret = randomBytes(32).toString('base64url');
     const expires_at = this.now() + INVITE_TTL_MS;
-    this.invites.set(sha256(secret).toString('hex'), { expires_at, device: undefined });
+    this.invites.set(inviteId(secret), { key: inviteKey(secret), expires_at, device: undefined });
     return { secret, expires_at };
   }
 
-  /** The live invite for sha256(secret) hex, or undefined (unknown or expired). */
+  /** #2186 审稿 9: the owner said no — the link stops working, so nobody can keep asking with it. */
+  dropInvite(id) { this.invites.delete(String(id ?? '')); }
+
+  /** The live invite for inviteId(secret), or undefined (unknown or expired). */
   invite(hashHex) {
     for (const [k, v] of this.invites) if (v.expires_at <= this.now()) this.invites.delete(k);
     return this.invites.get(String(hashHex ?? ''));
@@ -845,7 +859,8 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         return sendJSON(res, 403, { error: '配对和设备管理只能在这台电脑上操作' });
       }
       if (url.pathname !== '/collab' && !url.pathname.startsWith('/collab/')) return sendJSON(res, 404, { error: 'not found' });
-      req[REMOTE_OWNER] = true;
+      if (device.guest === true) req[REMOTE_GUEST] = true;
+      else req[REMOTE_OWNER] = true;
       req[REMOTE_DEVICE] = device;
       host.hold(device.id, res);
       if (fromCookie !== undefined && req.method === 'GET') withHTMLTail(res, KICK_WATCH);
@@ -953,15 +968,21 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
       }
       if (p === '/collab/api/pair/devices' && req.method === 'GET') return sendJSON(res, 200, { devices: host.list() });
       // #2186 多人：邀请朋友（链接经我们服务器牵线，朋友进来要主人同意，之后直连）。
-      if (p === '/collab/api/pair/invite' && req.method === 'POST' && remote !== undefined) return sendJSON(res, 200, remote.invite());
-      if (p === '/collab/api/pair/joins' && req.method === 'GET' && remote !== undefined) {
-        return sendJSON(res, 200, { joins: await remote.waitJoins(url.searchParams.get('wait') === '1', res) });
+      if (p === '/collab/api/pair/invite' && req.method === 'POST' && remote !== undefined) {
+        // #2186 审稿 9: no link while our server can't be reached — it would not work for the friend.
+        const out = await remote.invite();
+        return sendJSON(res, out.error ? 503 : 200, out);
       }
-      const join = /^\/collab\/api\/pair\/joins\/([0-9a-f]{64})$/.exec(p);
+      if (p === '/collab/api/pair/joins' && req.method === 'GET' && remote !== undefined) {
+        // #2186 审稿 6: answers when the list changed since version `v`, so a page never spins on the same list.
+        return sendJSON(res, 200, await remote.waitJoins(url.searchParams.get('wait') === '1', url.searchParams.get('v'), res));
+      }
+      const join = /^\/collab\/api\/pair\/joins\/([0-9a-f]{32})$/.exec(p);
       if (join !== null && req.method === 'POST' && remote !== undefined) {
         const body = await readJSON(req);
-        const ok = remote.decide(join[1], body?.approve === true);
-        return sendJSON(res, ok ? 200 : 404, ok ? { ok: true } : { error: '这个加入请求已经没了（朋友关了页面或超时）', code: 'missing' });
+        // #2186 审稿 9: the owner learns when a yes could not be carried out (the link was used meanwhile).
+        const out = remote.decide(join[1], body?.approve === true);
+        return sendJSON(res, out.ok ? 200 : (out.code === 'missing' ? 404 : 409), out);
       }
       const dev = /^\/collab\/api\/pair\/devices\/([0-9a-f-]{36})$/.exec(p);
       if (dev !== null && req.method === 'DELETE') {

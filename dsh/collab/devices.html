@@ -62,17 +62,19 @@
   #viewer iframe { flex: 1; border: 0; width: 100%; background: var(--bg); }
   #viewer iframe[hidden], #viewer .react-note[hidden] { display: none; }
   #viewer .react-note { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; text-align: center; color: var(--muted, inherit); }
+  .join-ask { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
 </style>
 </head>
 <body>
 <main>
   <h1>其他电脑</h1>
-  <p class="sub">手机和这台电脑连同一个 WiFi，扫一次码就能用手机看频道、发消息；两台电脑都连着同一个 Tailscale，也能用一串数字连起来。只走家里网络或 Tailscale 内网，不经过任何服务器。</p>
+  <p class="sub">手机和这台电脑连同一个 WiFi，扫一次码就能用手机看频道、发消息；两台电脑都连着同一个 Tailscale，也能用一串数字连起来；邀请朋友发个链接，朋友在哪都能打开。聊天内容只在两台设备之间直接传，我们的服务器只帮忙牵线、看不到内容。</p>
   <div class="grid">
     <section id="host">
       <h2>让手机或别的电脑连我</h2>
       <p class="hint">手机点「让手机连我」扫码；另一台电脑点「生成数字」，到那台的 DSH 里输入。连上后能看到并操作这台的频道。</p>
       <div id="hostIdle"><button class="primary" id="newPhone">让手机连我</button> <button id="newCode">生成数字</button> <button id="newInvite">邀请朋友</button></div>
+      <div id="joins"></div>
       <div id="inviteBox" hidden>
         <p>把这个链接发给朋友（微信、QQ 都行），朋友在哪都能打开。朋友打开后这里会问你同不同意；链接 10 分钟内有效、只能用一次。</p>
         <p><input id="inviteUrl" readonly style="width:100%"></p>
@@ -259,6 +261,7 @@ $('newInvite').onclick = async () => {
   $('hostErr').textContent = '';
   try {
     const r = await post('api/pair/invite');
+    $('copyInvite').textContent = '复制链接';
     $('inviteUrl').value = r.url;
     $('inviteBox').hidden = false;
     $('inviteUrl').select();
@@ -269,25 +272,39 @@ $('copyInvite').onclick = async () => {
   catch { $('inviteUrl').select(); document.execCommand('copy'); $('copyInvite').textContent = '已复制'; }
 };
 $('closeInvite').onclick = () => { $('inviteBox').hidden = true; $('copyInvite').textContent = '复制链接'; };
-// 朋友打开邀请链接后，电脑要主人点同意才放进来（长轮询，有请求立刻回来）。
-const asked = new Set();
+// 朋友打开邀请链接后，电脑要主人点同意才放进来。页面里直接给「同意 / 不同意」按钮，不用 confirm()：
+// 页面在后台时浏览器会让 confirm() 直接返回「取消」，等于替主人拒了（#2186 审稿 7）。
+// 长轮询带上次的版本号，列表没变就挂着等，不会空转（#2186 审稿 6）。
+function renderJoins(joins) {
+  $('joins').replaceChildren(...joins.map(j => {
+    const row = el('div', { class: 'join-ask' });
+    row.append(el('p', {}, `「${j.name}」想通过邀请链接加入你的频道。同意后对方能看频道、发消息，以后在「已连接的设备」里可以踢掉。`));
+    const yes = el('button', { class: 'primary' }, '同意'), no = el('button', {}, '不同意');
+    const decide = async approve => {
+      yes.disabled = no.disabled = true;
+      try {
+        await post(`api/pair/joins/${j.id}`, { approve });
+        if (approve) { $('inviteBox').hidden = true; loadDevices(); }
+      } catch (e) { $('hostErr').textContent = e.message; }
+    };
+    yes.onclick = () => decide(true); no.onclick = () => decide(false);
+    row.append(el('div', { class: 'center' }, yes, ' ', no));
+    return row;
+  }));
+}
 async function watchJoins() {
+  let v = '';
   for (;;) {
-    let joins = [];
     let r;
-    try { r = await fetch('api/pair/joins?wait=1', { credentials: 'same-origin' }); } catch { r = undefined; }
+    try { r = await fetch(`api/pair/joins?wait=1&v=${encodeURIComponent(v)}`, { credentials: 'same-origin' }); } catch { r = undefined; }
     // 这台的 DSH 没有邀请功能（旧版）就不等了。
     if (r !== undefined && r.status === 404) return;
-    try { joins = r !== undefined && r.ok ? (await r.json()).joins : []; } catch { joins = []; }
+    let out;
+    try { out = r !== undefined && r.ok ? await r.json() : undefined; } catch { out = undefined; }
     // 断网或出错：隔 5 秒再等（拍的值，只为不连环空转）。
-    if (r === undefined || !r.ok) { await new Promise(res => setTimeout(res, 5000)); continue; }
-    for (const j of joins) {
-      if (asked.has(j.id)) continue;
-      asked.add(j.id);
-      const yes = confirm(`「${j.name}」想通过邀请链接加入你的频道，同意吗？\n同意后对方能看频道、发消息；以后在「已连接的设备」里可以踢掉。`);
-      try { await post(`api/pair/joins/${j.id}`, { approve: yes }); } catch (e) { $('hostErr').textContent = e.message; }
-      if (yes) { $('inviteBox').hidden = true; loadDevices(); }
-    }
+    if (out === undefined) { await new Promise(res => setTimeout(res, 5000)); continue; }
+    v = String(out.v ?? '');
+    renderJoins(out.joins ?? []);
   }
 }
 watchJoins();

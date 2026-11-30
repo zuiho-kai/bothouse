@@ -1547,7 +1547,8 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	}
 	interactiveKey := route.interactiveKey
 
-	if len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
+	// #2186: a guest's "/…", "!…" and "允许" are plain text for the role, never commands or a decision.
+	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
 		if e.handleCommand(p, msg, content) {
 			return
 		}
@@ -1556,13 +1557,13 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 
 	// Permission responses bypass the session lock.
 	// Must be after workspace resolution so interactiveKey is correct.
-	if e.handlePendingPermission(p, msg, content, interactiveKey) {
+	if !msg.Guest && e.handlePendingPermission(p, msg, content, interactiveKey) {
 		return
 	}
 
 	// "!" prefix: treat as shell command (same as /shell)
 	// Placed after permission handling so "!yes" doesn't hijack permission responses.
-	if len(msg.Images) == 0 && strings.HasPrefix(content, "!") {
+	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "!") {
 		shellCmd := strings.TrimSpace(content[1:])
 		if shellCmd != "" {
 			// Check disabled / admin just like handleCommand does for "shell"

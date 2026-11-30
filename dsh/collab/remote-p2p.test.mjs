@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nodeDataChannel from 'node-datachannel';
 import { RTCPeerConnection } from 'node-datachannel/polyfill';
-import { PairHost, hostHandler } from './pairing.mjs';
+import { PairHost, hostHandler, inviteId, inviteKey } from './pairing.mjs';
 import { PhoneRemote, answerText, joinText, joinedText, offerText, outsideURL } from './remote-p2p.mjs';
 
 // libdatachannel keeps native threads until told to stop.
@@ -71,44 +71,110 @@ test('wrong signature and a kicked phone are refused before any connection', asy
   await s.remote.stop();
 });
 
+const sha = s => createHash('sha256').update(s).digest('hex');
+/** What the friend's page sends: the invite id (through our server) and a join signed with the invite key (never sent). */
+function friendJoin(remote, secret, t, name, ts = Date.now(), key = inviteKey(secret)) {
+  const inv = inviteId(secret), th = sha(t);
+  return { inv, th, ts, raw: JSON.stringify({ join: { inv, th, name }, ts, mac: createHmac('sha256', key).update(joinText({ h: remote.hostId, inv, th, name, ts })).digest('hex') }) };
+}
+async function newInvite(remote) {
+  remote.ready = true; // stands in for a signed-in relay connection
+  const out = await remote.invite();
+  return new URLSearchParams(out.url.split('#')[1]).get('i');
+}
+
 test('a friend on an invite link waits for the owner, then joins with its own credential as a guest', async () => {
   const { host, remote } = await setup();
-  const { url } = remote.invite();
-  const secret = new URLSearchParams(url.split('#')[1]).get('i');
-  const sha = s => createHash('sha256').update(s).digest('hex');
-  const inv = sha(secret), t = 'friend-made-credential', th = sha(t), name = '小王', ts = Date.now();
-  const mac = hmac(secret, joinText({ h: remote.hostId, inv, th, name, ts }));
+  const secret = await newInvite(remote);
+  const t = 'friend-made-credential', name = '小王';
+  const f = friendJoin(remote, secret, t, name);
   // A forged signature is refused at once.
-  assert.equal((await remote.answer(JSON.stringify({ join: { inv, th, name }, ts, mac: '0'.repeat(64) }))).code, 'bad-sign');
-  const pending = remote.answer(JSON.stringify({ join: { inv, th, name }, ts, mac }));
-  const asks = await remote.waitJoins(true);
-  assert.deepEqual(asks.map(a => [a.id, a.name]), [[th, name]]);
-  assert.equal(remote.decide(th, true), true);
+  assert.equal((await remote.answer(JSON.stringify({ join: { inv: f.inv, th: f.th, name }, ts: f.ts, mac: '0'.repeat(64) }))).code, 'bad-sign');
+  const pending = remote.answer(f.raw);
+  const asks = await remote.waitJoins(true, undefined);
+  assert.deepEqual(asks.joins.map(a => a.name), [name]);
+  assert.deepEqual(remote.decide(asks.joins[0].id, true), { ok: true });
   const j = await pending;
-  assert.equal(j.mac, hmac(secret, joinedText({ h: remote.hostId, th, d: j.d, ts })));
+  assert.equal(j.mac, createHmac('sha256', inviteKey(secret)).update(joinedText({ h: remote.hostId, th: f.th, d: j.d, ts: f.ts })).digest('hex'));
   const dev = host.verify(t);
   assert.equal(dev.id, j.d);
   assert.equal(dev.guest, true);
   assert.equal(dev.name, name);
   // The same link cannot let a second person in.
-  const other = sha('someone-else');
-  const r2 = await remote.answer(JSON.stringify({ join: { inv, th: other, name: 'x' }, ts, mac: hmac(secret, joinText({ h: remote.hostId, inv, th: other, name: 'x', ts })) }));
-  assert.equal(r2.code, 'invite-gone');
+  assert.equal((await remote.answer(friendJoin(remote, secret, 'someone-else', 'x').raw)).code, 'invite-gone');
   // Asking again after the yes (relay timed out meanwhile) gets the same device, not a new one.
-  assert.equal((await remote.answer(JSON.stringify({ join: { inv, th, name }, ts, mac }))).d, j.d);
+  assert.equal((await remote.answer(f.raw)).d, j.d);
   await remote.stop();
 });
 
-test('a friend the owner turns down is not let in', async () => {
+test('review P0-2: what passes our server can not sign a join (id and key are separate)', async () => {
+  const { remote } = await setup();
+  const secret = await newInvite(remote);
+  const f = friendJoin(remote, secret, 'real-friend', 'a');
+  // The server saw f.inv. Signing with it (the old scheme's key) or with sha256(id) gets nowhere.
+  for (const key of [Buffer.from(f.inv, 'hex'), createHash('sha256').update(f.inv).digest()]) {
+    const forged = friendJoin(remote, secret, 'relay-made', 'a', Date.now(), key);
+    assert.equal((await remote.answer(forged.raw)).code, 'bad-sign');
+  }
+  assert.notEqual(inviteId(secret), sha(secret));
+  assert.equal(remote.joinList().length, 0);
+  await remote.stop();
+});
+
+test('a friend the owner turns down is not let in, and the link stops working', async () => {
   const { host, remote } = await setup();
-  const secret = new URLSearchParams(remote.invite().url.split('#')[1]).get('i');
-  const sha = s => createHash('sha256').update(s).digest('hex');
-  const inv = sha(secret), th = sha('t2'), ts = Date.now();
-  const pending = remote.answer(JSON.stringify({ join: { inv, th, name: 'n' }, ts, mac: hmac(secret, joinText({ h: remote.hostId, inv, th, name: 'n', ts })) }));
-  await remote.waitJoins(true);
-  remote.decide(th, false);
+  const secret = await newInvite(remote);
+  const f = friendJoin(remote, secret, 't2', 'n');
+  const pending = remote.answer(f.raw);
+  const { joins } = await remote.waitJoins(true, undefined);
+  remote.decide(joins[0].id, false);
   assert.equal((await pending).code, 'denied');
   assert.equal(host.verify('t2'), undefined);
+  // Review 6/9: asking again with the same link and credential does not come back to the owner.
+  assert.equal((await remote.answer(friendJoin(remote, secret, 't2', 'n').raw)).code, 'invite-gone');
+  assert.equal(remote.joinList().length, 0);
+  await remote.stop();
+});
+
+test('review 6: the owner page long poll waits on an unchanged list instead of spinning', async () => {
+  const { remote } = await setup();
+  const secret = await newInvite(remote);
+  const pending = remote.answer(friendJoin(remote, secret, 't3', 'n').raw);
+  const first = await remote.waitJoins(true, undefined);
+  assert.equal(first.joins.length, 1);
+  let woke = false;
+  const second = remote.waitJoins(true, first.v).then(r => { woke = true; return r; });
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(woke, false, 'same version must wait');
+  remote.decide(first.joins[0].id, false);
+  assert.equal((await second).joins.length, 0);
+  await pending;
+  await remote.stop();
+});
+
+test('review 8: a friend who leaves (relay cancel) has the request withdrawn; a yes on a used link says so', async () => {
+  const { remote } = await setup();
+  const secret = await newInvite(remote);
+  const ac = new AbortController();
+  const a = remote.answer(friendJoin(remote, secret, 'ta', 'A').raw, ac.signal);
+  const b = remote.answer(friendJoin(remote, secret, 'tb', 'B').raw);
+  const { joins } = await remote.waitJoins(true, undefined);
+  assert.equal(joins.length, 2);
+  ac.abort();
+  assert.equal((await a).code, 'cancelled');
+  const idB = joins.find(j => j.name === 'B').id, idA = joins.find(j => j.name === 'A').id;
+  assert.deepEqual(remote.decide(idB, true), { ok: true });
+  assert.ok((await b).d);
+  // A was waiting on the same link: the link is used now, the owner hears it is gone.
+  assert.equal(remote.decide(idA, true).ok, false);
+  await remote.stop();
+});
+
+test('review 9: no invite link while our server is unreachable', async () => {
+  const { remote } = await setup();
+  const out = await remote.invite();
+  assert.equal(out.code, 'relay-down');
+  assert.equal(remote.host.invitesLive(), false);
   await remote.stop();
 });
 
@@ -138,4 +204,31 @@ test('an old or replayed offer is refused', async () => {
   // The very same signed offer sent a second time (a replay) gets no answer.
   assert.equal((await remote.answer(first.raw)).code, 'stale');
   await remote.stop();
+});
+
+test('review 5: a phone clock ahead of this one can not replay its offer once the first copy is forgotten', async () => {
+  const { remote } = await setup();
+  const real = Date.now;
+  try {
+    const t0 = real();
+    Date.now = () => t0;
+    const ts = t0 + 100_000; // phone 100 s ahead
+    assert.equal(remote.fresh(ts, 'm1'), true);
+    Date.now = () => t0 + 121_000;
+    assert.equal(remote.fresh(ts, 'm1'), false);
+  } finally { Date.now = real; }
+  await remote.stop();
+});
+
+test('review 3: pieces out of range or too many half-built messages are dropped', async () => {
+  const { unframer } = await import('./remote-p2p.mjs');
+  const join = unframer();
+  assert.equal(join({ t: 'frag', f: 1, i: 0, n: 1e9, s: 'x' }), undefined);
+  assert.equal(join({ t: 'frag', f: 1, i: 5, n: 2, s: 'x' }), undefined);
+  assert.equal(join({ t: 'frag', f: 1, i: 0, n: 0, s: 'x' }), undefined);
+  for (let f = 0; f < 100; f++) join({ t: 'frag', f, i: 0, n: 2, s: 'a' });
+  // still finishes one of the first ones
+  assert.equal(join({ t: 'frag', f: 0, i: 1, n: 2, s: 'b' }), 'ab');
+  // one the table had no room for never completes
+  assert.equal(join({ t: 'frag', f: 99, i: 1, n: 2, s: 'b' }), undefined);
 });

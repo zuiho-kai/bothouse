@@ -113,6 +113,10 @@
   }
   button { font: inherit; color: inherit; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .joins:empty { display: none; }
+  .join-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line, #ddd); }
+  .join-ask button { padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line, #ccc); background: none; color: inherit; cursor: pointer; }
+  .join-ask button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 
   /* ---------- 侧栏 ---------- */
   aside {
@@ -627,6 +631,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M17 3.13a4 4 0 0 1 0 7.75"/></svg>
     </button>
   </div>
+  <div id="joins" class="joins"></div>
   <div id="log" role="log" aria-live="polite" aria-busy="true"></div>
   <div id="thinking"></div>
   <form id="form" class="composer"><textarea id="input" rows="1" placeholder="发消息，@成员 让它干活（Enter 发送，Shift+Enter 换行）" disabled></textarea></form>
@@ -699,6 +704,23 @@ $('scrim').addEventListener('click', closeDrawer);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.dataset.drawer) closeDrawer(); });
 narrow.addEventListener('change', closeDrawer);
 
+// #2186 审稿 7：朋友点邀请链接后，主人在频道页也能直接点同意，不用守在「其他电脑」页。
+function renderJoins(joins) {
+  $('joins').replaceChildren(...joins.map(j => {
+    const row = el('div', 'join-ask');
+    row.append(el('span', '', `「${j.name}」想通过邀请链接加入频道，同意后能看频道、发消息。`));
+    const yes = el('button', 'primary', '同意'), no = el('button', '', '不同意');
+    const decide = approve => {
+      yes.disabled = no.disabled = true;
+      api(`${ROOT}/collab/api/pair/joins/${j.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approve }) })
+        .catch(err => { yes.disabled = no.disabled = false; alert(err.message.includes('403') ? '要在这台电脑上点同意' : err.message); });
+    };
+    yes.onclick = () => decide(true); no.onclick = () => decide(false);
+    row.append(yes, no);
+    return row;
+  }));
+}
+
 function renderRooms() {
   $('rooms').replaceChildren(...state.rooms.map(r => {
     const b = el('button', '', '');
@@ -717,7 +739,10 @@ function renderMembers() {
   const room = state.rooms.find(r => r.id === state.room);
   const channel = room?.parent_id ?? room?.id;
   const visible = state.members.filter(m => !m.rooms?.length || m.rooms.includes(channel));
-  const groups = [['Agent', visible.filter(m => m.kind !== 'human')], ['真人', visible.filter(m => m.kind === 'human')]];
+  // #2186 审稿 10：真人里也列出主人邀请进来的朋友；朋友看主人，叫「主人」不叫「我」。
+  const people = [...visible.filter(m => m.kind === 'human'), ...(state.guests || [])]
+    .map(m => ({ ...m, name: m.id === state.me && m.id !== 'owner' ? m.name + '（我）' : (m.id === 'owner' && state.me !== 'owner' && m.name === '我' ? '主人' : m.name) }));
+  const groups = [['Agent', visible.filter(m => m.kind !== 'human')], ['真人', people]];
   const nodes = [el('div', 'pane-head', '成员')];
   for (const [title, list] of groups) {
     if (!list.length) continue;
@@ -882,7 +907,9 @@ function attachmentList(list) {
 function replyQuote(q) {
   const box = el('button', 'reply-quote'); box.type = 'button';
   if (q.deleted) { box.append(el('span', 'rq-text', '原消息已撤回')); box.disabled = true; return box; }
-  box.append(el('span', 'rq-who', q.name), el('span', 'rq-text', q.text));
+  // #2186 审稿 10：朋友引用主人的消息，显示「主人」不显示「我」。
+  const who = q.author === 'owner' && state.me !== 'owner' && q.name === '我' ? '主人' : q.name;
+  box.append(el('span', 'rq-who', who), el('span', 'rq-text', q.text));
   box.onclick = () => {
     const target = $('log').querySelector(`.msg[data-id="${q.id}"]`);
     if (!target) return;
@@ -1023,7 +1050,7 @@ function messageNode(m) {
     if (label) titleRow.append(el('span', 'chip', label));
     card.append(titleRow, isProgressMeta(meta) ? progressBody(m.text, meta.state) : renderBody(m.text, 'body'));
     // Pending permission card: one button per action, posting the decision (same route as a text reply).
-    if (meta.kind === 'permission' && meta.state === 'pending' && Array.isArray(meta.actions)) {
+    if (!state.guest && meta.kind === 'permission' && meta.state === 'pending' && Array.isArray(meta.actions)) {
       const bar = el('div', 'actions');
       for (const a of meta.actions) {
         const b = el('button', '', a.label);
@@ -1033,7 +1060,7 @@ function messageNode(m) {
       card.append(bar);
     }
     // 与原生频道页共用重试接口；后端把已受理的失败卡更新成 retried。
-    if (meta.state === 'failed') {
+    if (!state.guest && meta.state === 'failed') {
       const bar = el('div', 'actions');
       const retry = el('button', '', '重试');
       retry.type = 'button';
@@ -1280,6 +1307,7 @@ function connect() {
     if (ev.type === 'message') upsert(ev.message);
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
     else if (ev.type === 'members') { state.members = ev.members; renderMembers(); }
+    else if (ev.type === 'joins') renderJoins(ev.joins || []);
     else if (ev.type === 'thinking') { state.thinking[ev.room_id] = ev.members; renderMembers(); }
   };
 }
@@ -1314,7 +1342,10 @@ $('form').addEventListener('submit', async (e) => {
 
 (async () => {
   const s = await api(ROOT + '/collab/api/state');
-  Object.assign(state, { me: s.me, rooms: s.rooms, members: s.members, thinking: s.thinking });
+  Object.assign(state, { me: s.me, guest: s.guest === true, guests: s.guests || [], rooms: s.rooms, members: s.members, thinking: s.thinking });
+  // #2186 审稿 P0-1/截图 2：朋友看不到、也改不了派活方式这类主人设置。
+  if (state.guest) $('mode').hidden = true;
+  renderJoins(s.joins || []);
   connect();
   await openRoom(s.rooms[0].id);
 })().catch(err => {

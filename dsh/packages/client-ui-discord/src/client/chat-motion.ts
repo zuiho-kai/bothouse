@@ -55,7 +55,8 @@ export function unreadCount(messages: readonly ChannelMessage[], fromId: number)
 export function lastOwnEditable(messages: readonly ChannelMessage[], skipId: number | undefined): ChannelMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i] as ChannelMessage
-    if (m.author_kind === 'user' && m.card === null && m.id !== skipId) return m
+    // #2186 审稿 10: a friend's message (author guest-…) is not yours to edit.
+    if (m.author_kind === 'user' && m.author === 'owner' && m.card === null && m.id !== skipId) return m
   }
   return undefined
 }

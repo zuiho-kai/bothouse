@@ -139,7 +139,8 @@ export function createRelay({
         if (host.requests.size >= maxPerHost || pending.size >= maxPending) return fail(res, 429, "RELAY_BUSY");
         const id = randomUUID();
         const timer = setTimeout(() => {
-          release(id);
+          // #2186 审稿 8: tell the computer to stop waiting on this one too.
+          release(id, true);
           fail(res, 504, "RELAY_TIMEOUT");
         }, requestTimeoutMs);
         timer.unref();
@@ -148,7 +149,9 @@ export function createRelay({
         res.on("close", () => release(id, true));
         if (!send(host.ws, { type: "signal", id, body: Buffer.concat(chunks).toString("base64") })) {
           release(id);
-          return fail(res, 429, "RELAY_BUSY");
+          // #2186 审稿 8: same as /t — a computer that just dropped is "offline", not "busy".
+          const open = host.ws.readyState === WebSocket.OPEN;
+          return fail(res, open ? 429 : 503, open ? "RELAY_BUSY" : "HOST_OFFLINE");
         }
         log("signal", { hostId: host.id, bytes: size });
         return;

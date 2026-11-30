@@ -1806,6 +1806,20 @@ test('#148 owner edits own message: text and edited_at change, others and cards 
   assert.equal(hub.store.page(1).find(m => m.id === bot.id).edited_at, null, 'an unedited row has no edited_at');
 });
 
+test('#2186 review P0-4: a friend edits and withdraws only their own messages, never the owner\'s', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const friend = route(hub, gw, { recall: () => [] }, 'guest-1a2b3c4d');
+  const { message: own } = hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '主人的' });
+  const { message: theirs } = hub.post(1, { authorKind: 'user', author: 'guest-1a2b3c4d', name: '小王', text: '朋友的' });
+  assert.equal((await friend('PATCH', `/collab/api/messages/${own.id}`, { text: 'x' })).status, 403);
+  assert.equal((await friend('DELETE', `/collab/api/messages/${own.id}`)).status, 403);
+  assert.equal(hub.store.message(own.id).text, '主人的');
+  assert.equal((await friend('PATCH', `/collab/api/messages/${theirs.id}`, { text: '改了' })).status, 200);
+  assert.equal((await friend('DELETE', `/collab/api/messages/${theirs.id}`)).status, 200);
+  assert.equal(hub.store.page(1).some(m => m.id === theirs.id), false);
+});
+
 test('channel page (#123): grouped messages keep the avatar column and the empty placeholder is cleared', async () => {
   const { readFile } = await import('node:fs/promises');
   const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
@@ -1814,12 +1828,12 @@ test('channel page (#123): grouped messages keep the avatar column and the empty
   assert.match(page, /log\.querySelector\('\.state\.empty'\)\?\.remove\(\)/, 'the first message takes the empty placeholder down');
 });
 
-function route(hub, gateway, dsh) {
+function route(hub, gateway, dsh, author) {
   return async (method, path, body) => {
     const req = new EventEmitter();
     req.method = method; req.url = path; req.headers = {};
     const res = { status: 0, body: '', writeHead(s) { this.status = s; }, end(b) { this.body = b; } };
-    const p = ownMessageRoute(req, res, path, { store: hub.store, hub, gateway, dsh });
+    const p = ownMessageRoute(req, res, path, { store: hub.store, hub, gateway, dsh, ...(author ? { author } : {}) });
     if (body !== undefined) req.emit('data', Buffer.from(JSON.stringify(body)));
     req.emit('end');
     await p;

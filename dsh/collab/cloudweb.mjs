@@ -447,6 +447,9 @@ export class CloudWebGateway {
         user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
       };
+      // #2186 审稿 P0-3: a friend the owner let in. The bridge takes it on this gateway's word (allow_from
+      // names the owner only) and never lets it run commands or answer permission prompts.
+      if (!fromAgent && msg.author_kind === 'user' && msg.author !== 'owner') frame.guest = true;
       // #321: a bothouse role's bridge works out who is called; an external bot is told (docs/external-member.md).
       if (member.external) frame.mentioned = mentionsMember(text, member);
       const quote = quotePrefix(quoted);
