@@ -20,6 +20,21 @@ export function chipsOf(card: { chips?: unknown } | undefined): StepChip[] | und
   return chips.length > 0 ? chips : undefined
 }
 
+/**
+ * Extract human-readable mid-turn narration lines (`• ...`) from a progress card's text,
+ * excluding tool result summaries (`• <tool> — ...` or `🧾 ...`).
+ * cloudweb.mjs builds card.chips from tool_use/tool_result only, so without this the
+ * chips view hides any prose the model emitted between tool calls.
+ */
+export function progressNarrationsOf(text: string): string[] {
+  if (!text) return []
+  return text
+    .split('\n')
+    .filter(line => line.startsWith('• '))
+    .map(line => line.slice(2).trim())
+    .filter(line => line !== '' && !/^[A-Za-z0-9_.:/-]+\s+—(?:\s|$)/.test(line) && !/^🧾\s/.test(line))
+}
+
 const LABEL = { ok: 'stepOk', failed: 'stepFailed', running: 'stepRunning', unknown: 'stepUnknown' } as const
 
 /**
