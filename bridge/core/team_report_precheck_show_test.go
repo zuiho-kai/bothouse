@@ -192,7 +192,7 @@ func TestHeldReportShownWhileJudgedThenPassed(t *testing.T) {
 		t.Fatalf("lead prompt does not say the product was shown")
 	}
 	// a restart's recovery or a duplicate call does not post it again
-	e.showHeldReport(e.ctx, p, rec.Key, "", nil, nil)
+	showHeldReport(e, e.ctx, p, rec.Key, "", nil, nil)
 	if n := len(showPosts(p)); n != 1 {
 		t.Fatalf("验收中 posted %d times", n)
 	}

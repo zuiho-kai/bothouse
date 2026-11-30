@@ -87,7 +87,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	heldReportImages.files[rec.Key] = heldFiles
 	heldReportImages.mu.Unlock()
 	queued := false
-	show := lead != nil && lead.timerScheduler != nil && e.showHeldWanted(sessionKey, body, item, rec.Waiting, heldImgs, heldFiles)
+	show := lead != nil && lead.timerScheduler != nil && showHeldWanted(sessionKey, body, item, rec.Waiting, heldImgs, heldFiles)
 	if lead != nil && lead.timerScheduler != nil {
 		silent := true
 		job := &TimerJob{
@@ -127,7 +127,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 			if e.dataDir != "" && hid > 0 {
 				markDir = filepath.Join(e.dataDir, "team", "held-media", fmt.Sprint(hid))
 			}
-			owner.showHeldReport(ctx, p, rec.Key, markDir, heldImgs, heldFiles)
+			showHeldReport(owner, ctx, p, rec.Key, markDir, heldImgs, heldFiles)
 		}
 	}
 	// the event layer (cron_event.go): any `bothouse cron add --event workspace.report` job runs
@@ -365,7 +365,7 @@ func (e *Engine) rejectHeldReport(key, why string) bool {
 	}
 	e.teamExit.mu.Unlock()
 	// the user saw the product marked 验收中: the verdict follows in the same channel
-	go e.tellShownRejected(cp, why)
+	go tellShownRejected(e, cp, why)
 	return true
 }
 

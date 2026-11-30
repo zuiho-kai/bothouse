@@ -19,6 +19,9 @@ import (
 // document) goes to the task's chat channel at once, marked 「验收中」. The lead's verdict follows
 // as its own line: 「#号 验收通过」 on the released report, 「#号 已打回：…」 when it is sent back.
 
+// These are package functions, not Engine methods (engine_shape_test.go ratchet): e is the
+// engine that holds the record, passed in.
+
 // shownMark is the mark _show.py (collaboration/local) reads in held-media/<id>/: the product was
 // already posted, so ws-forward's and ws-pass's local hooks do not post it a second time.
 const shownMark = ".shown-to-user"
@@ -27,7 +30,7 @@ const shownMark = ".shown-to-user"
 var reportLinkRe = regexp.MustCompile(`https?://\S+`)
 
 // heldReportHasProduct: something the user can look at came back with this handback.
-func (e *Engine) heldReportHasProduct(sessionKey, body string, item *teamTaskBoardItem, imgs []ImageAttachment, files []FileAttachment) bool {
+func heldReportHasProduct(sessionKey, body string, item *teamTaskBoardItem, imgs []ImageAttachment, files []FileAttachment) bool {
 	if len(imgs)+len(files) > 0 || reportLinkRe.MatchString(body) {
 		return true
 	}
@@ -39,11 +42,11 @@ func (e *Engine) heldReportHasProduct(sessionKey, body string, item *teamTaskBoa
 
 // showHeldWanted: the held report's product goes to the user now. A report waiting outside is
 // progress, not a product; test and probe tasks post nothing (same rule as _show.py).
-func (e *Engine) showHeldWanted(sessionKey, body string, item *teamTaskBoardItem, waiting bool, imgs []ImageAttachment, files []FileAttachment) bool {
+func showHeldWanted(sessionKey, body string, item *teamTaskBoardItem, waiting bool, imgs []ImageAttachment, files []FileAttachment) bool {
 	if waiting || item == nil || isTestWorkTitle(item.What) || isTestWorkTitle(item.Short) {
 		return false
 	}
-	return e.heldReportHasProduct(sessionKey, body, item, imgs, files)
+	return heldReportHasProduct(sessionKey, body, item, imgs, files)
 }
 
 // showingHeadline is the first line of the 「验收中」 post.
@@ -71,7 +74,7 @@ func showingText(hid int, name, hline, body string) string {
 // showHeldReport posts the product of held report key to its chat channel once, marked 「验收中」.
 // e is the engine that holds the record (the acceptor); markDir is held-media/<id>/ where the
 // workspace engine saved the attachments for the lead.
-func (e *Engine) showHeldReport(ctx context.Context, p Platform, key, markDir string, imgs []ImageAttachment, files []FileAttachment) {
+func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir string, imgs []ImageAttachment, files []FileAttachment) {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
 	if rec == nil || !rec.Held || rec.delivered() || !rec.ShownAt.IsZero() {
@@ -138,7 +141,7 @@ func rejectBrief(why string) string {
 
 // tellShownRejected posts 「#号 已打回：原因」 in the chat channel of a rejected report whose product
 // the user already saw marked 「验收中」.
-func (e *Engine) tellShownRejected(rec pendingReport, why string) {
+func tellShownRejected(e *Engine, rec pendingReport, why string) {
 	if rec.ShownAt.IsZero() || rec.Board <= 0 {
 		return
 	}
