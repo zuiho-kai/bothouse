@@ -198,7 +198,8 @@ func TestChannelPageHostKeepsInstalledPlugin(t *testing.T) {
 	writeTestFile(t, filepath.Join(dir, "install.sh"), "#!/bin/sh\n")
 	host := filepath.Join(dir, "collab", "standalone.mjs")
 	writeTestFile(t, host, "// installed\n")
-	if err := writeDSHStamp(filepath.Join(dir, dshVersionFile), dshStampFor(CurrentVersion, readBuildVCS())); err != nil {
+	// a newer installed plugin (a dirty test build never counts as "same", #274): kept, not unpacked over
+	if err := writeDSHStamp(filepath.Join(dir, dshVersionFile), dshStampFor("v99.0.0", readBuildVCS())); err != nil {
 		t.Fatal(err)
 	}
 	got, err := channelPageHost()
