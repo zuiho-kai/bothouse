@@ -76,7 +76,7 @@ func TestWorkspaceCardOpensDetails(t *testing.T) {
 	if !p.cardsDetailed("oc_ws") || p.cardsDetailed("oc_chat") {
 		t.Fatal("only the workspace chat opens its cards detailed")
 	}
-	payload := &core.ProgressCardPayload{Items: []core.ProgressCardEntry{{Kind: core.ProgressEntryToolUse, Tool: "Bash", Text: "ls"}}, Lang: "zh", State: core.ProgressCardStateRunning}
+	payload := &core.ProgressCardPayload{Items: []model.ProgressCardEntry{{Kind: model.ProgressEntryToolUse, Tool: "Bash", Text: "ls"}}, Lang: "zh", State: core.ProgressCardStateRunning}
 	if !strings.Contains(buildProgressCardJSONView(payload, true, true), `"expanded":true`) {
 		t.Fatal("workspace card: 细节 panel not expanded")
 	}
