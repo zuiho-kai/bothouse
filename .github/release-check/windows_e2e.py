@@ -285,6 +285,10 @@ def wait(what, fn, timeout, every=1.0, on_fail=None):
 
 
 RUNNING_RE = re.compile(r"bothouse is running")
+# #2185: a fresh install whose channel page starts prints the page's address and only names the file the
+# wizard's sign-in link is in (setup_wizard.go announceChannelPage); develop's Windows runs printed the link
+# only because the page failed to start there (standalone.log), which #2190 fixed.
+CHANNEL_PAGE_RE = re.compile(r"(?:link in|链接在) (.+setup-link\.txt)")
 
 
 def configured_panel():
@@ -299,10 +303,16 @@ def start(n):
     bh = Bothouse(n)
     # Setup mode prints the wizard link; since #1662 the DSH plugin's members are bridge roles, so a
     # configured machine starts in normal mode and says "bothouse is running" instead.
-    m = bh.wait_line(re.compile(LINK_RE.pattern + "|" + RUNNING_RE.pattern), T_LINK)
+    m = bh.wait_line(re.compile(LINK_RE.pattern + "|" + RUNNING_RE.pattern + "|" + CHANNEL_PAGE_RE.pattern), T_LINK)
     if not m:
         bh.stop()
         fail(f"start {n}: no panel/wizard link printed within {T_LINK}s (log {bh.log.name})")
+    if m.group(4):  # the channel page is up: the wizard link is in the file it names
+        with open(m.group(4), encoding="utf-8") as f:
+            m = LINK_RE.search(f.read())
+        if not m:
+            bh.stop()
+            fail(f"start {n}: no wizard link in the setup-link file the channel page named")
     port, token = (m.group(2), m.group(3)) if m.group(1) else configured_panel()
     p = Panel(port, token)
     wait("panel answers", lambda: p.req("GET", "/api/v1/setup/state")[0] == HTTP_OK, T_HTTP)
