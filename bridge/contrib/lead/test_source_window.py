@@ -28,6 +28,12 @@ class WindowStartTest(unittest.TestCase):
         start = _source._window_start(text)
         self.assertLess(abs(start - (dt.datetime.now().astimezone() - dt.timedelta(hours=3))), dt.timedelta(minutes=1))
 
+    def test_carryover_line_timestamp_ignored(self):
+        recent = (dt.datetime.now().astimezone() - dt.timedelta(minutes=20)).replace(second=0, microsecond=0)
+        text = (f"## 用户原话\n- alice（{recent:%m-%d %H:%M}）：「修一下闪烁」\n"
+                f"- 历史沿用（old，alice {self.stamp}）：「沿用旧设定」\n")
+        self.assertEqual(_source._window_start(text), recent - dt.timedelta(minutes=10))
+
 
 if __name__ == "__main__":
     unittest.main()
