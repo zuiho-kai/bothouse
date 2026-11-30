@@ -343,7 +343,7 @@ def kickoff_long():
     for p in (Path(__file__).resolve().parent / "bgrun", Path.home() / "im-bridge" / "bin" / "bgrun"):
         if p.is_file():
             return (f"超过 2 分钟的命令用 {p} <名字> <超时秒> <命令…> 起，结束会自动叫醒你：起完做不依赖它的部分，"
-                    "只剩等就结束本轮，不 sleep、不轮询、不另挂定时，也不交给后台子 agent。")
+                    "只剩等就结束本轮，不 sleep、不轮询、不另挂定时，也不把等它的事交给后台子 agent。")
     return ""
 
 
