@@ -53,7 +53,7 @@ describe('桌面端「重载配置」—— 菜单 → 宿主重启 Helper', () 
   });
 
   test('桌面端：菜单项存在、动作有分支，且请求的路由名与宿主一致', () => {
-    assert.ok(/label: '重载配置', action: 'reload'/.test(sprite), '桌面端右键菜单必须有「重载配置」项');
+    assert.match(sprite, /label: text\.reload, action: 'reload'/, '桌面端右键菜单必须有本地化的「重载配置」项');
     assert.ok(/leaf\.action === 'reload'/.test(sprite), 'onMenuAction 必须有 reload 分支（否则点了没反应）');
     const m = /fetch\(BASE \+ '\/([a-z-]+)', \{ method: 'POST' \}\)/.exec(sprite);
     assert.ok(m, "reloadDesktop() 必须 POST 到 BASE + '/<路由名>'（bridge 已支持 POST，无需新增 IPC）");

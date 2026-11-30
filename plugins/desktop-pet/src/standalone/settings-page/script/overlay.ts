@@ -191,20 +191,20 @@ function confirmDialog(options) {
     const panel = make('div', { class: 'dialog' });
     panel.setAttribute('role', 'alertdialog');
     panel.setAttribute('aria-modal', 'true');
-    panel.setAttribute('aria-label', config.title || '确认');
+    panel.setAttribute('aria-label', config.title || t('confirmation'));
     const text = make('p', { class: 'dialogText', text: config.text || '' });
     // cancelLabel 传 null 表示只提示、不给取消：用于「不能删除最后一只」这类纯说明。
     const cancel =
       config.cancelLabel === null
         ? null
-        : make('button', { type: 'button', class: 'btn', text: config.cancelLabel || '取消' });
+        : make('button', { type: 'button', class: 'btn', text: config.cancelLabel || t('cancel') });
     const confirm = make('button', {
       type: 'button',
       class: 'btn ' + (config.danger ? 'danger' : 'primary'),
-      text: config.confirmLabel || '确定',
+      text: config.confirmLabel || t('confirm'),
     });
     const actions = make('div', { class: 'dialogActions' }, cancel ? [cancel, confirm] : [confirm]);
-    panel.append(make('h2', { class: 'dialogTitle', text: config.title || '确认' }), text, actions);
+    panel.append(make('h2', { class: 'dialogTitle', text: config.title || t('confirmation') }), text, actions);
     mask.append(panel);
     document.body.append(mask);
 

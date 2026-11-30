@@ -2,7 +2,7 @@
 const { BrowserWindow, desktopCapturer, screen } = require('electron');
 const { decideWindowIgnore } = require('../pointer-target.js');
 /**
- * 渲染端到主进程的 ipc：窗口跟随、飞行状态、碰撞转发、穿透翻转、输入租约与菜单首项（打开软件 / 打开 AI 设置）。
+ * 渲染端到主进程的 ipc：窗口跟随、飞行状态、碰撞转发、穿透翻转、输入租约与菜单链接。
  *
  * 唯一的窗口状态入口是 windows 模块导出的方法与 state；本模块不自己存任何状态。
  * @module dsh-pet/runtime/electron-helper/main/ipc
@@ -15,9 +15,10 @@ const { decideWindowIgnore } = require('../pointer-target.js');
  * @param deps.petWindows - 窗口能力（state 与方法）。
  * @param deps.shell - Electron shell（打开站点）。
  * @param deps.openTarget - 菜单首项的去向：desktop 唤起桌面应用；其余形态交给默认浏览器打开已鉴权地址。
+ * @param deps.bothouseAdminUrl - bothouse 管理页地址，未配置时为空字符串。
  * @param deps.petRoute - 宠物路由前缀。
  */
-function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
+function registerIpc({ ipcMain, petWindows, shell, openTarget, bothouseAdminUrl, petRoute }) {
   // 宠物窗口跟随：renderer 逐帧上报窗口内容区位置/尺寸
   ipcMain.on('pet:set-bounds', (event, bounds) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -130,9 +131,9 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
     win.webContents.focus();
   });
 
-  // 右键菜单首项（打开软件 / 打开 AI 设置 / 打开网站）：交给系统默认浏览器（等效网页里 Ctrl+点击链接），不建专属窗口——
+  // 右键菜单里的链接交给系统默认浏览器（等效网页里 Ctrl+点击链接），不建专属窗口——
   // 宠物窗口是透明小窗，不该承载常规网页浏览。URL 由渲染端从 configUrl 推导。
-  const openSite = (url) => {
+  const openSite = (url, section) => {
     // 宿主注入的已鉴权站点 URL（含本进程启动令牌）：DSH 只在 GET / 接受它并换发浏览器 Cookie，
     // 裸 origin 在默认浏览器里必然 401。令牌等价登录态，只在与目标同 origin 时启用，
     // 绝不让它被带去别的站点；取不到该变量时行为与以前一致。
@@ -144,6 +145,12 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
       } catch {
         /* 形状不对：保持裸地址（原行为） */
       }
+    }
+    if (section) {
+      if (target === url) return;
+      const page = new URL(target);
+      page.searchParams.set('section', section);
+      target = page.href;
     }
     shell.openExternal(target).catch((error) => {
       console.error('[dsh-pet-desktop-helper] openExternal failed:', error);
@@ -159,10 +166,13 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
   ipcMain.on('pet:open-site', (event, payload) => {
     const url = payload && typeof payload === 'object' ? String(payload.url || '') : '';
     if (!/^https?:[/][/]/.test(url)) return;
-    // bothouse fork：在 bothouse 下运行时「打开 AI 设置」打开 bothouse 管理页（bothouse pet run 给的地址）。
-    const admin = process.env.BOTHOUSE_ADMIN_URL || '';
-    if (/^https?:[/][/]/.test(admin)) {
-      openSite(admin);
+    if (payload.section === 'menu-language' && openTarget === 'standalone') {
+      openSite(url, 'menu-language');
+      return;
+    }
+    // bothouse pet run 给出管理页地址时，菜单首项打开 bothouse 管理页。
+    if (bothouseAdminUrl) {
+      openSite(bothouseAdminUrl);
       return;
     }
     if (openTarget === 'desktop') {

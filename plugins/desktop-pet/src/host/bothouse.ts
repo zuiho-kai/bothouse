@@ -11,6 +11,7 @@
  * @module dsh-pet/src/host/bothouse
  */
 import type { BalanceResult } from './balance/types.ts';
+import type { Language } from '../locales/index.ts';
 import type { ChatMemoryMessage } from './chat.ts';
 import type { TodoRecord } from './todo/types.ts';
 
@@ -21,8 +22,8 @@ type Said = { ok: true; text: string; image?: string; action?: string };
 
 export interface BothouseBackend {
   /** Send a desktop message. The role replies through the pet's event relay. */
-  chat(text: string, petId?: string): Promise<Said | Fail>;
-  history(petId: string): Promise<{ id: string; messages: ChatMemoryMessage[] }>;
+  chat(text: string, petId: string, language: Language): Promise<Said | Fail>;
+  history(petId: string, language: Language): Promise<{ id: string; messages: ChatMemoryMessage[] }>;
   /** 碎碎念：绑定角色自己最近说过的一句（没有就是小日子里的一行）。 */
   whisper(petId?: string): Promise<Said | Fail>;
   /** 余额：bothouse 的用量（今天 / 本月），custom 形态。 */
@@ -66,12 +67,19 @@ export function bothouse(): BothouseBackend | undefined {
 
 function create(base: string | undefined, token: string | undefined): BothouseBackend | null {
   if (!base) return null;
-  const call = async (method: string, path: string, body?: unknown, timeoutMs = 15_000): Promise<unknown> => {
+  const call = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    timeoutMs = 15_000,
+    language?: Language,
+  ): Promise<unknown> => {
     const res = await fetch(base + path, {
       method,
       headers: {
         ...(token ? { authorization: 'Bearer ' + token } : {}),
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(language ? { 'accept-language': language } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),
@@ -128,16 +136,16 @@ function create(base: string | undefined, token: string | undefined): BothouseBa
     async skinRole(petId) {
       return (await skinLook(petId)).role;
     },
-    async chat(text, petId) {
+    async chat(text, petId, language) {
       try {
-        await call('POST', '/chat' + petQuery(petId), { text }, 6 * 60_000);
+        await call('POST', '/chat' + petQuery(petId), { text }, 6 * 60_000, language);
         return { ok: true, text: '' };
       } catch (error) {
         return { ok: false, reason: 'generate-error', message: error instanceof Error ? error.message : String(error) };
       }
     },
-    async history(petId) {
-      const data = (await call('GET', '/chat' + petQuery(petId))) as {
+    async history(petId, language) {
+      const data = (await call('GET', '/chat' + petQuery(petId), undefined, undefined, language)) as {
         conversation_id: string;
         history: { role: 'user' | 'assistant'; content: string; timestamp: string }[];
       };

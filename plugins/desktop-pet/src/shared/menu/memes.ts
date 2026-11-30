@@ -4,6 +4,7 @@
  * @module dsh-pet/src/shared/menu/memes
  */
 import type { MenuBranch, MenuLeaf, MenuNode } from './types.ts';
+import { getMenuText, type MenuText } from '../../locales/menu/index.ts';
 
 /** 分组依据：条目级的三项配置，合并器已吹进每只宠物。 */
 export interface MemeGroupSource {
@@ -86,12 +87,16 @@ export function memeThumbUrl(baseUrl: string, assetRoot: string | undefined, nam
  * @param thumbOf - 可选：名称 → 缩略图地址。给了菜单每项就带小图，缺省只有文字。
  * @returns 「配图 →（纳入对话的配图 / 其他）」两级分支。
  */
-export function buildMemeBranch(source: MemeGroupSource, thumbOf?: (name: string) => string): MenuBranch | null {
+export function buildMemeBranch(
+  source: MemeGroupSource,
+  thumbOf?: (name: string) => string,
+  text: MenuText = getMenuText('zh'),
+): MenuBranch | null {
   const { chat, other } = groupMemes(source);
   const leaf = (name: string): MenuLeaf => memeLeaf(name, thumbOf);
   const groups: MenuNode[] = [];
-  if (chat.length > 0) groups.push({ label: '纳入对话的配图', children: chat.map(leaf) });
-  if (other.length > 0) groups.push({ label: '其他', children: other.map(leaf) });
+  if (chat.length > 0) groups.push({ label: text.chatPictures, children: chat.map(leaf) });
+  if (other.length > 0) groups.push({ label: text.otherPictures, children: other.map(leaf) });
   if (groups.length === 0) return null;
-  return { label: '配图', children: groups };
+  return { label: text.pictures, children: groups };
 }

@@ -427,6 +427,14 @@ describe('readUserConfig —— 用户层读取必须容忍 JSONC 注释（保�
   });
 });
 
+test('saveUserConfig validates and preserves the menu language', () => {
+  for (const locale of ['en', 'zh', 'system']) {
+    assert.equal(saveUserConfig({ pets: PETS, locale }, { locale: 'en' })?.locale, locale);
+  }
+  assert.equal(saveUserConfig({ pets: PETS, locale: 'xx' }, undefined), null);
+  assert.equal(saveUserConfig({ pets: PETS }, { locale: 'zh' })?.locale, 'zh');
+});
+
 describe('saveUserConfig —— 系统托盘开关（trayEnabled）', () => {
   test('非法值整包拒绝（与其它全局布尔同口径，不静默丢用户输入）', () => {
     assert.equal(saveUserConfig({ pets: PETS, trayEnabled: 'false' }, undefined), null);
