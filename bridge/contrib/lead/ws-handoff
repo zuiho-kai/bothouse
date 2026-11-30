@@ -565,6 +565,10 @@ def record_last(path: str, ws: str, task: str, chat: str, nid=None, project=None
     rec = {"channel": ws.split(":", 1)[-1], "chat": chat, "task": task, "board": [nid] if nid else [], "project": project}
     if ":" in ws:
         rec["ws_key"] = ws
+    # 同一件活打回或接回后又交到同一个工作区：沿用它那条记录，不另记。留着两条时 ws-up --notes <文件> 分不清是哪件而拒收
+    for k in [k for k, v in tasks.items() if nid and isinstance(v, dict) and (k == path or v.get("file") == path)
+              and str(v.get("channel") or "") == rec["channel"] and nid in (v.get("board") or [])]:
+        del tasks[k]
     old = tasks.get(path)
     key = path
     if isinstance(old, dict) and str(old.get("channel") or "") != rec["channel"]:
