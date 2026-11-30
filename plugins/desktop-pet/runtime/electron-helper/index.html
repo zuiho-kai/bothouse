@@ -137,7 +137,12 @@
       .pet-bubble.is-whisper {
         font-size: calc(var(--f) * 0.7473);
         min-width: calc(var(--f) * 2.1978);
-        max-width: min(calc(var(--f) * 10.989), 100%);
+        max-width: min(calc(var(--f) * 10.989), calc(100% - var(--f) * 1.3186));
+      }
+      /* 对话、碎碎念和任务提示是纯文本，保留换行，长 URL 或标识符也能在气泡内折行。 */
+      .pet-bub-text {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
       .pet-bub-row {
         display: flex;
