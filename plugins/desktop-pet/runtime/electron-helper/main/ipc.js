@@ -120,13 +120,13 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, petRoute }) {
     petWindows.state.inputRegions.set(win.id, { dragging: input.dragging === true, rects });
   });
 
-  // 窗口启动用 showInactive。文本框需要键盘焦点，macOS 上鼠标移入角色也需要它来显示手形。
+  // 文本输入框拿到 DOM 焦点不等于窗口拿到键盘焦点：窗口是 showInactive 显示的，从不主动请求焦点，
+  // 于是光标在闪、按键却落到上一个窗口（Linux/X11 上必现）。这里补一次激活请求；
+  // 已聚焦或已销毁时跳过，避免把焦点从别的应用抢过来。
   ipcMain.on('pet:request-keyboard-focus', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed() || win.isFocused()) return;
-    // macOS 的 show 会同时激活所属应用，普通 focus 可能把前台留给原应用。
-    if (process.platform === 'darwin') win.show();
-    else win.focus();
+    win.focus();
     win.webContents.focus();
   });
 

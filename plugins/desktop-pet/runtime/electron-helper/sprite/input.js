@@ -362,8 +362,6 @@ Object.assign(PetSprite.prototype, {
     this.gestures.hover(e.buttons === 0 && region === 'head');
     // 头部和身体都支持悬停快捷键和拖拽。
     this.setInteractive(inBody);
-    // macOS 只有键盘焦点窗口能设置系统光标。进入时请求一次，先让窗口接收鼠标。
-    if (IS_MAC && inBody && !this.hoverBody && e.buttons === 0) window.petBridge.requestKeyboardFocus();
     this.hoverBody = inBody;
     this.updateNameTip(region, wx, wy);
   },

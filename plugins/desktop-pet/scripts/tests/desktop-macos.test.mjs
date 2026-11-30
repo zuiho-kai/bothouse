@@ -191,24 +191,6 @@ test(
         assert.ok(Math.abs(geometry.negative + 20) <= 1);
       });
 
-      await t.test('the first hover activates the pet only when it reaches the character', async () => {
-        const target = page.locator('.pet-hit');
-        const hit = await target.boundingBox();
-        const y = hit.y + hit.height / 2;
-        await page.mouse.move(hit.x - 8, y);
-        assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()), false);
-        assert.equal(await target.evaluate((el) => getComputedStyle(el).cursor), 'default');
-        await page.mouse.move(hit.x + hit.width / 2, y);
-        await assertEventually(
-          () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()),
-          'hover did not activate the native window',
-        );
-        await assertEventually(
-          () => target.evaluate((el) => getComputedStyle(el).cursor.includes('cursor-grab.png')),
-          'first hover did not switch to the hand cursor',
-        );
-      });
-
       await t.test('one body tap is silent and a burst of three plays one sound with surprise', async () => {
         await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true));
         const hit = await page.locator('.pet-hit').boundingBox();

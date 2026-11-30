@@ -241,13 +241,6 @@ function createWindows({
     win.webContents.on('context-menu', (event) => event.preventDefault());
     // 页面级缩放与渲染端 CONFIG.scale 同源；show:false 的窗口 zoomFactor 不生效，须加载后设置
     win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(scale));
-    if (process.platform === 'darwin') {
-      // 系统光标由原生焦点窗口决定。页面重载时也同步一次当前状态。
-      const syncFocus = () => win.webContents.send('pet:window-focus', win.isFocused());
-      win.on('focus', syncFocus);
-      win.on('blur', syncFocus);
-      win.webContents.on('did-finish-load', syncFocus);
-    }
     setWindowIgnore(win, true);
     win.on('show', () => keepOffTaskbar(win));
     win.once('ready-to-show', () => {

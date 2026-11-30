@@ -152,10 +152,5 @@ window.addEventListener('resize', () => {
   }
 });
 
-// Chromium 在非焦点 macOS 窗口会缓存手形却不应用。取得焦点时才切换 CSS，静止的鼠标也会立即换图。
-if (IS_MAC) {
-  document.documentElement.classList.add('window-inactive');
-  window.petBridge.onWindowFocus((focused) => document.documentElement.classList.toggle('window-inactive', !focused));
-}
 injectAssets();
 void boot();
