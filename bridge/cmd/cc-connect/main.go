@@ -609,6 +609,14 @@ func runMain() {
 		} else if len(added) > 0 {
 			slog.Info("wiki cron: added on upgrade", "jobs", added)
 		}
+		// jobs made with an unchecked PATH python get the product one (#2184); off the start path, it may download
+		go func() {
+			if changed, err := core.RefreshWikiCronPython(cfg.DataDir, core.CronOfStore(cronStore)); err != nil {
+				slog.Warn("wiki cron: python refresh failed", "error", err)
+			} else if len(changed) > 0 {
+				slog.Info("wiki cron: python switched to the product one", "jobs", changed)
+			}
+		}()
 	}
 	if cronSched != nil {
 		if err := cronSched.Start(); err != nil {
