@@ -178,7 +178,8 @@ func fitExitVideos(ctx context.Context, files []FileAttachment) ([]FileAttachmen
 			"before", len(f.Data), "after", len(small))
 		notes = append(notes, fmt.Sprintf("%s 有 %d MiB，超过上传上限，压到 %d MiB 发出来了",
 			f.FileName, mib(len(f.Data)), mib(len(small))))
-		out = append(out, FileAttachment{MimeType: "video/mp4", Data: small, FileName: compressedExitVideoName(f.FileName)})
+		f.MimeType, f.Data, f.FileName = "video/mp4", small, compressedExitVideoName(f.FileName)
+		out = append(out, f)
 	}
 	return out, notes
 }

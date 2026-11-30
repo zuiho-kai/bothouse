@@ -325,7 +325,9 @@ func filterExitVideos(files []FileAttachment) []FileAttachment {
 // postExitFiles posts files in the chat channel after the exit's text. Best effort.
 // #2200: each video attachment is preceded by a version label line and uploaded with an ASCII
 // filename (e.g. "1148_1_A_guqin.mp4" or "1148_1.mp4") so platforms like Discord do not strip Chinese.
-func (e *Engine) postExitFiles(ctx context.Context, p Platform, rc any, boardID int, files []FileAttachment) {
+// Files the task already posted in chat, and those in skip (the lead sends them with this pass), stay out.
+func (e *Engine) postExitFiles(ctx context.Context, p Platform, rc any, chat string, boardID int, files []FileAttachment, skip map[string]bool) {
+	files = unpostedFiles(unpostedFiles(files, postedMedia(e.dataDir, chat, boardID)), skip)
 	if len(files) == 0 {
 		return
 	}
@@ -371,6 +373,7 @@ func (e *Engine) postExitFiles(ctx context.Context, p Platform, rc any, boardID 
 			slog.Warn("team exit: file post failed", "file", item.file.FileName, "error", err)
 			continue
 		}
+		notePostedMedia(e.dataDir, chat, boardID, item.file.sum)
 		sent++
 	}
 	slog.Info("team exit: documents posted with the exit", "files", sent, "of", len(files))
