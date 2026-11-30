@@ -68,7 +68,14 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		return nil, false
 	}
 	it := e.taskForumReplyItem(board)
-	owned := e.taskForumPostOwned(matched, it)
+	var peerNames []string
+	hasPeers := e.relayManager != nil
+	if hasPeers {
+		for _, peer := range e.taskForumPeers() {
+			peerNames = append(peerNames, peer.name)
+		}
+	}
+	owned := taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), matched, it)
 	if it == nil {
 		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
 	}
@@ -78,30 +85,30 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 // taskForumPostOwned reports whether this engine owns the task post for unaddressed
 // human comments. Prefer the board item's dispatcher when it names a bot project;
 // a human ID or missing/unknown dispatcher falls back to the post opener, then the lead.
-func (e *Engine) taskForumPostOwned(post *taskForumPostState, it *teamTaskBoardItem) bool {
+func taskForumPostOwned(engineName string, peerNames []string, hasPeers, isLead bool, post *taskForumPostState, it *teamTaskBoardItem) bool {
 	if it != nil {
-		if disp := strings.TrimSpace(it.Dispatcher); e.taskForumBotOwner(disp) {
-			return disp == e.name
+		if disp := strings.TrimSpace(it.Dispatcher); taskForumBotOwner(engineName, peerNames, hasPeers, disp) {
+			return disp == engineName
 		}
 	}
 	if post != nil {
-		if owner := strings.TrimSpace(post.Owner); e.taskForumBotOwner(owner) {
-			return owner == e.name
+		if owner := strings.TrimSpace(post.Owner); taskForumBotOwner(engineName, peerNames, hasPeers, owner) {
+			return owner == engineName
 		}
 	}
-	return e.isTeamLead()
+	return isLead
 }
 
-func (e *Engine) taskForumBotOwner(project string) bool {
+func taskForumBotOwner(engineName string, peerNames []string, hasPeers bool, project string) bool {
 	if project == "" {
 		return false
 	}
-	if project == e.name {
+	if project == engineName {
 		return true
 	}
-	if e.relayManager != nil {
-		for _, peer := range e.taskForumPeers() {
-			if peer.name == project {
+	if hasPeers {
+		for _, peerName := range peerNames {
+			if peerName == project {
 				return true
 			}
 		}
