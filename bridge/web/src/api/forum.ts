@@ -46,6 +46,11 @@ export interface ForumThread {
   pushed: number;
   last: number;
   alive: boolean;
+  /** server mode (gate page()): the page this thread came from, its floor count, and its hit floors
+   * ("page#id", most relevant first; empty without q) */
+  page?: string;
+  n?: number;
+  hits?: string[];
 }
 
 export interface ForumData {
@@ -57,6 +62,15 @@ export interface ForumData {
   last_vote: number;
   posts: ForumPost[];
   threads?: ForumThread[];
+  /** server mode (/forum?q=&offset=&limit=&t=, gate forum_page.page()); absent from old gates */
+  q?: string;
+  offset?: number;
+  limit?: number;
+  total_threads?: number;
+  total_posts?: number;
+  matched_threads?: number;
+  matched_floors?: number;
+  has_more?: boolean;
 }
 
 export interface ForumResp {
@@ -66,4 +80,18 @@ export interface ForumResp {
   error?: string;
 }
 
-export const getForum = () => api.get<ForumResp>('/forum');
+export interface ForumParams {
+  q?: string;
+  offset?: number;
+  limit?: number;
+  /** one thread with all its floors */
+  t?: string;
+}
+
+/** No params: the old whole-forum answer. With params a new gate searches and pages on its side;
+ * an old gate ignores them and sends the whole forum (no total_threads), which the page searches itself. */
+export const getForum = (p?: ForumParams) => {
+  const qs: Record<string, string> = {};
+  for (const [k, v] of Object.entries(p ?? {})) if (v !== undefined && v !== '') qs[k] = String(v);
+  return api.get<ForumResp>('/forum', Object.keys(qs).length ? qs : undefined);
+};
