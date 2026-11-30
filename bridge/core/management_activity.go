@@ -164,7 +164,7 @@ func activityChannelFor(e *Engine, key string) (channel, platform string) {
 	e.platformLifecycleMu.Lock()
 	p := e.platformForName(platform)
 	e.platformLifecycleMu.Unlock()
-	if local, ok := p.(interface{ LocalDSHRoomID(string) string }); ok {
+	if local, ok := p.(LocalDSHRoomResolver); ok {
 		if room := local.LocalDSHRoomID(key); room != "" {
 			return activityChannelKey("dsh:" + room), "dsh"
 		}
