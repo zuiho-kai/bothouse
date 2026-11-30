@@ -274,9 +274,11 @@ func (e *Engine) postExitImages(ctx context.Context, p Platform, rc any, parent,
 	if item != nil {
 		boardID = item.ID
 	}
-	defer func() { e.postExitFiles(ctx, p, rc, boardID, exitFilesFor(sessionKey, body, item, nil, true)) }()
 	chat := exitImageChat(p.Name(), parent)
-	images := exitImagesFor(e.dataDir, chat, sessionKey, body, item)
+	defer func() {
+		e.postExitFiles(ctx, p, rc, chat, boardID, exitFilesFor(sessionKey, body, item, nil, true), nil)
+	}()
+	images := unpostedImages(exitImagesFor(e.dataDir, chat, sessionKey, body, item), postedMedia(e.dataDir, chat, boardID))
 	if len(images) == 0 {
 		return
 	}
@@ -296,6 +298,7 @@ func (e *Engine) postExitImages(ctx context.Context, p Platform, rc any, parent,
 			continue
 		}
 		sent = append(sent, img)
+		notePostedMedia(e.dataDir, chat, boardID, mediaSum(img.Data))
 	}
 	noteExitImagesShown(e.dataDir, chat, sent)
 	slog.Info("team exit: images posted with the exit", "session", sessionKey, "images", len(sent), "of", len(images))
