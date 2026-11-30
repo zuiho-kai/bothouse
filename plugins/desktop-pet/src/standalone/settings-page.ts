@@ -36,7 +36,7 @@ export function settingsPage(preference?: unknown, acceptLanguage = ''): string 
 }
 
 export function resolveSettingsLanguage(preference?: unknown, acceptLanguage = ''): Language {
-  return resolveLocale(preference, acceptLanguage.split(/[,;]/, 1)[0].trim());
+  return resolveLocale(preference, acceptLanguage);
 }
 
 /** 头像长边上限：与 client/settings/avatar-upload.ts 的 AVATAR_MAX_SIDE 对齐；页面脚本 import 不到，由测试钉住。 */

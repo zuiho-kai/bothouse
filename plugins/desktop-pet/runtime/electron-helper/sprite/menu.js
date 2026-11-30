@@ -431,6 +431,7 @@ Object.assign(PetSprite.prototype, {
     S.setVoiceBase(BASE);
     const m = S.mountChatDialog({
       petId: this.pet.id,
+      text: config.menuText,
       baseUrl: BASE + '/chat',
       surface: 'desktop',
       x: Math.max(4, this.hit.getBoundingClientRect().right + 6),

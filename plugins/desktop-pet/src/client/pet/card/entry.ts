@@ -161,6 +161,7 @@ export function createCardEntry(rt: CardEntryRuntime) {
       const hitRect = stage()?.querySelector('.dsh-pet-hit')?.getBoundingClientRect();
       chatRef.current = mountChatDialog({
         petId: cfgRef.current.id,
+        text: getMenuText(),
         baseUrl: ROUTE_PATH + '/chat',
         surface: 'web',
         x: hitRect ? hitRect.right + 6 : window.innerWidth - 256,

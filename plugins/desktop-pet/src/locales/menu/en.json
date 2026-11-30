@@ -9,6 +9,8 @@
   "todo": "To-do list",
   "whisper": "Say something",
   "chat": "Chat",
+  "chatFailed": "Could not send the message. ",
+  "chatError": "Chat error. ",
   "wake": "Wake up",
   "sleep": "Sleep",
   "display": "Show pet on",

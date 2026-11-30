@@ -9,6 +9,8 @@
   "todo": "待办事项",
   "whisper": "碎碎念",
   "chat": "对话",
+  "chatFailed": "对话发送失败。",
+  "chatError": "对话异常。",
   "wake": "起来",
   "sleep": "睡觉",
   "display": "显示位置",

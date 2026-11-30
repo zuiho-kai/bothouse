@@ -243,7 +243,11 @@ export async function fetchHistory(petId: string): Promise<ChatMessageView[]> {
   const url = ROUTE_PATH + '/chat?pet=' + encodeURIComponent(petId) + '&rounds=' + HISTORY_ROUNDS;
   const res = await fetch(url, { cache: 'no-store' });
   if (!res.ok) throw new Error('chat HTTP ' + res.status);
-  return toChatMessages(await res.json());
+  const body = (await res.json()) as { ok?: boolean; message?: unknown } | null;
+  if (body?.ok === false) {
+    throw new Error(typeof body?.message === 'string' ? body.message : 'chat HTTP ' + res.status);
+  }
+  return toChatMessages(body);
 }
 
 /**

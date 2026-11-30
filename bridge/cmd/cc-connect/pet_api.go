@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -31,6 +32,7 @@ import (
 //	                                  (/api/v1/usage/roles)
 //
 // One pet per bound role (#549): ?pet= picks the role (relay.roleOf); without it use the main pet.
+// The pet host sets Accept-Language to the resolved chat message language ("en" or "zh").
 //	GET  /todos             → {"items": [{"id","text"}]} open team task board items (/api/v1/team/board)
 
 // petTalk keeps what the API needs from the role event stream.
@@ -125,8 +127,15 @@ func petAPIFail(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "message": msg})
 }
 
+func petChatText(language, chinese, english string) string {
+	if language == "en" {
+		return english
+	}
+	return chinese
+}
+
 // chatTarget resolves the pet's binding independently of any channel activity.
-func (a *petAPI) chatTarget(pet string) (role, name string, err error) {
+func (a *petAPI) chatTarget(pet, language string) (role, name string, err error) {
 	r := a.relay
 	if pet == "" {
 		pet = "main"
@@ -135,10 +144,12 @@ func (a *petAPI) chatTarget(pet string) (role, name string, err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, bound := r.bound[role]; !bound {
-		return "", "", fmt.Errorf("还没有角色绑定桌宠：在管理页「插件」里给角色打开桌宠")
+		return "", "", errors.New(petChatText(language, "还没有角色绑定桌宠：在管理页「插件」里给角色打开桌宠",
+			"No role is bound to this desktop pet. Enable the pet for a role on the Plugins page."))
 	}
 	if !strings.HasPrefix(role, "bridge:") {
-		return "", "", fmt.Errorf("当前绑定的角色不支持桌宠对话")
+		return "", "", errors.New(petChatText(language, "当前绑定的角色不支持桌宠对话",
+			"The bound role does not support desktop pet chat."))
 	}
 	return role, petNameOr(r.names[role], strings.TrimPrefix(role, "bridge:")), nil
 }
@@ -151,11 +162,12 @@ func petNameOr(name, key string) string {
 }
 
 func (a *petAPI) handleChat(w http.ResponseWriter, r *http.Request) {
+	language := r.Header.Get("Accept-Language") // The pet host sends its resolved "en" or "zh" locale.
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		petAPIFail(w, http.StatusMethodNotAllowed, "GET or POST required")
 		return
 	}
-	role, name, err := a.chatTarget(r.URL.Query().Get("pet"))
+	role, name, err := a.chatTarget(r.URL.Query().Get("pet"), language)
 	if err != nil {
 		petAPIFail(w, http.StatusConflict, err.Error())
 		return
@@ -187,12 +199,14 @@ func (a *petAPI) handleChat(w http.ResponseWriter, r *http.Request) {
 		petAPIFail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	req.Header.Set("Accept-Language", language)
 	resp, err := a.local.Do(req)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			petAPIFail(w, http.StatusGatewayTimeout, "桌宠对话请求超时，请查看桌宠是否已收到这条消息")
+			petAPIFail(w, http.StatusGatewayTimeout, petChatText(language, "桌宠对话请求超时，请查看桌宠是否已收到这条消息",
+				"Desktop pet chat timed out. Check whether the pet received the message."))
 		} else if r.Context().Err() == nil {
-			petAPIFail(w, http.StatusBadGateway, "连接 bothouse 失败："+err.Error())
+			petAPIFail(w, http.StatusBadGateway, petChatText(language, "连接 bothouse 失败：", "Could not connect to bothouse. ")+err.Error())
 		}
 		return
 	}
@@ -203,7 +217,8 @@ func (a *petAPI) handleChat(w http.ResponseWriter, r *http.Request) {
 		History        json.RawMessage `json:"history"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
-		petAPIFail(w, http.StatusBadGateway, fmt.Sprintf("bothouse 桌宠接口返回无效响应（HTTP %d）", resp.StatusCode))
+		petAPIFail(w, http.StatusBadGateway, fmt.Sprintf(petChatText(language,
+			"bothouse 桌宠接口返回无效响应（HTTP %d）", "bothouse returned an invalid desktop chat response (HTTP %d)."), resp.StatusCode))
 		return
 	}
 	if resp.StatusCode == http.StatusAccepted {

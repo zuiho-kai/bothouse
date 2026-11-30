@@ -210,7 +210,13 @@ const TRAY_PLATFORM = trayPlatform(process.platform);
 const systemLanguage = () => app.getPreferredSystemLanguages()[0] ?? app.getLocale();
 
 /** 与宿主的通道：bridge 走管道 + 本地回调，否则 HTTP 直连。 */
-const bridge = createBridge({ isBridge: BRIDGE, prefix: BRIDGE_PREFIX, origin: ORIGIN, token: APP_TOKEN });
+const bridge = createBridge({
+  isBridge: BRIDGE,
+  prefix: BRIDGE_PREFIX,
+  origin: ORIGIN,
+  token: APP_TOKEN,
+  systemLanguage,
+});
 
 /** 窗口能力：建窗、整窗穿透镜像、宠物状态广播、两条实时泵。 */
 const petWindows = createWindows({

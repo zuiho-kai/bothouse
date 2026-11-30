@@ -12,7 +12,8 @@ export function isLocalePreference(value: unknown): value is LocalePreference {
 /** Resolve an explicit preference or the primary language of the current surface. */
 export function resolveLocale(preference?: unknown, systemLanguage = ''): Language {
   if (typeof preference === 'string' && isLanguage(preference)) return preference;
-  const system = systemLanguage.toLowerCase().split(/[-_]/, 1)[0];
+  const primary = systemLanguage.split(/[,;]/, 1)[0].trim();
+  const system = primary.toLowerCase().split(/[-_]/, 1)[0];
   return isLanguage(system) ? system : 'en';
 }
 
