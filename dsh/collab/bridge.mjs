@@ -359,7 +359,10 @@ export class Bridge {
     if (url === undefined) return;
     // #1798 (user「点一下就能直接用」): the first start with no bridge running takes about a minute (install, roles,
     // the bridge, the gate, members dialling in); say each step in #general instead of a silent minute.
-    if (this.first && !this.preparing && (await this.api('GET', 'status'))?.ok !== true) {
+    // #2185: a bridge still in setup mode (no roles yet, projects_count 0) answers status too; it is not ready either,
+    // and a message sent meanwhile was dropped with no member online instead of held.
+    const status = this.first && !this.preparing ? await this.api('GET', 'status') : undefined;
+    if (this.first && !this.preparing && (status?.ok !== true || status.data?.projects_count === 0)) {
       this.preparing = true;
       this.prepStarted = Date.now();
     }
@@ -398,7 +401,12 @@ export class Bridge {
     this.changed = false;
     this.first = false;
     this.progress({ stage: 'service' });
-    if (!await this.manage(restart ? 'restart' : 'reload')) this.start(bin);
+    const asked = await this.api('POST', restart ? 'restart' : 'reload');
+    if (asked?.ok !== true) {
+      // #2185: say why the running bridge was not used (a start then meets its lock and exits).
+      this.logger?.info?.('conest-collab: bothouse %s not taken (%s); starting it', restart ? 'restart' : 'reload', asked === undefined ? 'no management API' : `HTTP ${asked.status}`);
+      this.start(bin);
+    }
     // In the background: the next apply must not wait for the bridge to come up.
     if (this.onCheck !== undefined) {
       const run = ++this.checkRun;

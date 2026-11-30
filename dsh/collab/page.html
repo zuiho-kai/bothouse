@@ -1312,6 +1312,7 @@ $('form').addEventListener('submit', async (e) => {
 
 (async () => {
   const s = await api(ROOT + '/collab/api/state');
+  if (s.standalone) { kindLabel.dsh = ''; document.title = 'bothouse 频道'; document.querySelector('.pane-head').lastChild.textContent = 'bothouse'; document.querySelector('.pane-head .brand').textContent = 'b'; }
   Object.assign(state, { me: s.me, rooms: s.rooms, members: s.members, thinking: s.thinking });
   connect();
   await openRoom(s.rooms[0].id);

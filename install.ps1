@@ -157,8 +157,17 @@ function Install-Bothouse {
       $run = "& '$target'"
     }
     Write-Host ""
+    # #2185: a fresh install starts bothouse at once, and it opens the channel page in the browser. Only for a
+    # person at a console (the DSH plugin runs this script with its output redirected and starts bothouse itself).
+    $data = if ($env:BOTHOUSE_DATA_DIR) { $env:BOTHOUSE_DATA_DIR } else { Join-Path $HOME '.bothouse' }
+    if (-not [Console]::IsOutputRedirected -and -not (Test-Path -LiteralPath (Join-Path $data 'config.toml'))) {
+      Start-Process -FilePath $target -WindowStyle Hidden
+      Write-Host "Started bothouse: the channel page opens in your browser, type a message there to chat."
+      Write-Host "Discord, Feishu and the rest: the setup wizard (link in $data\setup-link.txt). Guide: https://github.com/$repo/blob/main/docs/GETTING_STARTED.md"
+      return
+    }
     Write-Host "Next: run   $run"
-    Write-Host "It opens the setup wizard in your browser. Guide: https://github.com/$repo/blob/main/docs/GETTING_STARTED.md"
+    Write-Host "It opens the channel page in your browser. Guide: https://github.com/$repo/blob/main/docs/GETTING_STARTED.md"
   } finally {
     # only the files this script made, one by one, then the (now empty) folders
     foreach ($f in @((Join-Path $tmp 'SHA256SUMS'), (Join-Path $tmp 'bothouse-windows.exe'))) {
