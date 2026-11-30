@@ -607,8 +607,32 @@ jobs:
             ${{ runner.temp }}/jw-solo/*/model-requests.json
           if-no-files-found: ignore
 
+  # The bundled desktop pet's own unit tests (plugins/desktop-pet, ~2.5k cases). Before this only release.yml
+  # touched the plugin, to pack it, so a PR could break its tests with every check green (#2387 left /quit at 500).
+  desktop-pet:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: plugins/desktop-pet
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: npx -y pnpm@10 install --frozen-lockfile
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
   bridge:
-    needs: [changes, bridge-checks, bridge-go, bridge-windows, windows-e2e, dsh-collab-windows, dsh-plugin-solo, jiuwenswarm-plugin-solo]
+    needs: [changes, bridge-checks, bridge-go, bridge-windows, windows-e2e, dsh-collab-windows, dsh-plugin-solo, jiuwenswarm-plugin-solo, desktop-pet]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -622,13 +646,14 @@ jobs:
           WIN_COLLAB: ${{ needs.dsh-collab-windows.result }}
           SOLO: ${{ needs.dsh-plugin-solo.result }}
           JW_SOLO: ${{ needs.jiuwenswarm-plugin-solo.result }}
+          PET: ${{ needs.desktop-pet.result }}
         run: |
-          echo "bridge-checks=$CHECKS bridge-go=$GO bridge-windows=$WIN windows-e2e=$WIN_E2E dsh-collab-windows=$WIN_COLLAB dsh-plugin-solo=$SOLO jiuwenswarm-plugin-solo=$JW_SOLO"
+          echo "bridge-checks=$CHECKS bridge-go=$GO bridge-windows=$WIN windows-e2e=$WIN_E2E dsh-collab-windows=$WIN_COLLAB dsh-plugin-solo=$SOLO jiuwenswarm-plugin-solo=$JW_SOLO desktop-pet=$PET"
           okish() { [ "$1" = success ] || [ "$1" = skipped ]; }
-          [ "$CHECKS" = success ] && okish "$GO" && okish "$WIN" && okish "$WIN_E2E" && okish "$WIN_COLLAB" && okish "$SOLO" && okish "$JW_SOLO"
+          [ "$CHECKS" = success ] && okish "$GO" && okish "$WIN" && okish "$WIN_E2E" && okish "$WIN_COLLAB" && okish "$SOLO" && okish "$JW_SOLO" && okish "$PET"
 
   bridge-fork:
-    needs: [changes, bridge-checks, bridge-go]
+    needs: [changes, bridge-checks, bridge-go, desktop-pet]
     if: ${{ always() && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -637,6 +662,7 @@ jobs:
       - env:
           CHECKS: ${{ needs.bridge-checks.result }}
           GO: ${{ needs.bridge-go.result }}
+          PET: ${{ needs.desktop-pet.result }}
         run: |
-          echo "bridge-checks=$CHECKS bridge-go=$GO"
-          [ "$CHECKS" = success ] && { [ "$GO" = success ] || [ "$GO" = skipped ]; }
+          echo "bridge-checks=$CHECKS bridge-go=$GO desktop-pet=$PET"
+          [ "$CHECKS" = success ] && { [ "$GO" = success ] || [ "$GO" = skipped ]; } && { [ "$PET" = success ] || [ "$PET" = skipped ]; }
