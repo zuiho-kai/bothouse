@@ -3,6 +3,7 @@ package discord
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/bwmarrin/discordgo"
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/core/model"
 )
 
 type forumTagAPI struct {
@@ -92,5 +94,112 @@ func TestTaskForumMentionAllowsOnlyDispatcher(t *testing.T) {
 		if len([]rune(msg.Content)) > maxDiscordLen {
 			t.Fatal("mention prefix exceeded message budget")
 		}
+	}
+}
+
+type archivedPostAPI struct {
+	taskForumAPI
+	archived  bool
+	title     string
+	tags      []string
+	card      string
+	ops       []string
+	reopenErr error
+}
+
+func archivedThreadRESTError() error {
+	return &discordgo.RESTError{
+		Response:     &http.Response{StatusCode: http.StatusBadRequest, Status: "400 Bad Request"},
+		ResponseBody: []byte(`{"message": "Thread is archived", "code": 50083}`),
+		Message:      &discordgo.APIErrorMessage{Code: discordgo.ErrCodePerformedOperationOnArchivedThread, Message: "Thread is archived"},
+	}
+}
+
+func (a *archivedPostAPI) ChannelEdit(id string, edit *discordgo.ChannelEdit, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
+	if edit.Archived != nil {
+		if !*edit.Archived && a.reopenErr != nil {
+			return nil, a.reopenErr
+		}
+		a.archived = *edit.Archived
+		if a.archived {
+			a.ops = append(a.ops, "archive")
+		} else {
+			a.ops = append(a.ops, "reopen")
+		}
+	}
+	metaChanged := (edit.Name != "" && edit.Name != a.title) || (edit.AppliedTags != nil && !slices.Equal(*edit.AppliedTags, a.tags))
+	if a.archived && metaChanged {
+		return nil, archivedThreadRESTError()
+	}
+	if edit.Name != "" {
+		a.title = edit.Name
+	}
+	if edit.AppliedTags != nil {
+		a.tags = slices.Clone(*edit.AppliedTags)
+	}
+	a.ops = append(a.ops, "channel-edit")
+	return &discordgo.Channel{ID: id}, nil
+}
+
+func (a *archivedPostAPI) ChannelMessageEditComplex(m *discordgo.MessageEdit, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	if a.archived {
+		return nil, archivedThreadRESTError()
+	}
+	if m.Content != nil {
+		a.card = *m.Content
+	}
+	a.ops = append(a.ops, "message-edit")
+	return &discordgo.Message{ID: m.ID, ChannelID: m.Channel}, nil
+}
+
+func TestTaskForumUpdateArchivedPostReopensForCardEdit(t *testing.T) {
+	forum := model.TaskForum{ID: "forum", Tags: map[string]string{core.TaskForumTagDone: "tag-done"}}
+	api := &archivedPostAPI{
+		archived: true,
+		title:    "#1 task",
+		tags:     []string{"tag-done"},
+		card:     "old card",
+	}
+	p := &Platform{}
+	post := model.TaskForumPost{
+		Title:    "#1 task",
+		Tag:      core.TaskForumTagDone,
+		Card:     "updated card",
+		Archived: true,
+	}
+	if err := p.updateTaskPost(api, forum, "thread-1", post); err != nil {
+		t.Fatalf("updateTaskPost failed on already-archived thread: %v", err)
+	}
+	if !api.archived || api.card != "updated card" {
+		t.Fatalf("unexpected post state: archived=%v card=%q", api.archived, api.card)
+	}
+	wantOps := []string{"channel-edit", "reopen", "channel-edit", "message-edit", "archive", "channel-edit"}
+	if !slices.Equal(api.ops, wantOps) {
+		t.Fatalf("ops = %v, want %v", api.ops, wantOps)
+	}
+}
+
+func TestTaskForumUpdateArchivedPostReturnsReopenError(t *testing.T) {
+	forum := model.TaskForum{ID: "forum", Tags: map[string]string{core.TaskForumTagDone: "tag-done"}}
+	transient := errors.New("rate limited")
+	api := &archivedPostAPI{
+		archived:  true,
+		title:     "#1 task",
+		tags:      []string{"tag-done"},
+		card:      "old card",
+		reopenErr: transient,
+	}
+	p := &Platform{}
+	err := p.updateTaskPost(api, forum, "thread-1", model.TaskForumPost{
+		Title:    "#1 task",
+		Tag:      core.TaskForumTagDone,
+		Card:     "updated card",
+		Archived: true,
+	})
+	if !errors.Is(err, transient) {
+		t.Fatalf("err = %v, want %v", err, transient)
+	}
+	if errors.Is(unrecoverableErr(err), core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("transient reopen failure classified as unrecoverable: %v", err)
 	}
 }

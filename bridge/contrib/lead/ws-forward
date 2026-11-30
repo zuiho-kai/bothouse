@@ -368,8 +368,8 @@ def main(argv):
     task = (board.workspace_state().get("tasks") or {}).get(str(live["id"]), {}) if live else {}
     if task.get("state") == "closed":
         sys.exit(f"ws-forward: #{live['id']} 已结束，工作区已清空。要接着做就用 ws-handoff --resume {live['id']}")
-    # #2167 往下传之前先补导聊天频道的新原话，再拿主角色这句对用户原话：原话里没有的动作（出成品、登号、花钱……）拦下，
-    # 什么都还没动（不打回扣着的汇报、不记任务板）。桥原样转来的用户原话不查。
+    # #2167 往下传之前先补导聊天频道的新原话，再拿主角色这句对用户原话：原话里没有的账号、花费退回（#2415），
+    # 其余动作只记一条标记；退回时什么都还没动（不打回扣着的汇报、不记任务板）。桥原样转来的用户原话不查。
     chat = board.owner_chat(live or next((board.item_by_id(int(i)) for i in last.get("board") or [] if str(i).isdigit()), None))  # 读哪个频道的新原话：按任务号查归属
     fresh = _source.append_new(last["file"], chat, os.environ.get("CC_PROJECT", ""))
     if not argv[0].strip().startswith(_source.BRIDGE_RAW):

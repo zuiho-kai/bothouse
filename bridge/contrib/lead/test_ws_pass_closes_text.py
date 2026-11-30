@@ -127,6 +127,32 @@ class PassClosesTextTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("要你做的", r.stderr)
 
+    def test_scope_flags_forwarded_on_text_and_attachment_pass(self):
+        self.state("held")
+        r = self.run_pass("--id", "1398", "--scope-checked", "--unverified", "生产环境未测", "--verdict", VERDICT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            self.sent()[0][2:],
+            ["--id", "1398", "--verdict", VERDICT, "--scope-checked", "--unverified", "生产环境未测"],
+        )
+
+        self.state("held")
+        r = self.run_pass("--notes", str(self.notes), "--scope-checked", "--unverified", "生产环境未测",
+                          "--verdict", VERDICT, str(self.shot), "样片给你看")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            self.sent()[1][2:],
+            ["--id", "1398", "--verdict", VERDICT, "--with-files", "--carries", str(self.shot),
+             "--scope-checked", "--unverified", "生产环境未测"],
+        )
+
+    def test_empty_unverified_rejected(self):
+        self.state("held")
+        r = self.run_pass("--id", "1398", "--unverified", "  ", "--verdict", VERDICT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--unverified", r.stderr)
+        self.assertEqual(self.sent(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

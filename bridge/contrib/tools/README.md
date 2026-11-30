@@ -36,7 +36,9 @@ Each script's `--help` (or its docstring) has the details.
 
 ### peek
 
-Reads bothouse's `config.toml` (`--config`, else `$CC_CONNECT_CONFIG`, `./config.toml`, `~/.bothouse/config.toml`).
+Reads bothouse's `config.toml` (`--config`, else `$CC_CONFIG_PATH` / `$BOTHOUSE_CONFIG` / `$CC_CONNECT_CONFIG`,
+`$BOTHOUSE_DATA_DIR` / `$GATE_SETUP_DIR` / `$CC_DATA_DIR` (`<dir>` or `<dir>/..`), `./config.toml`, the instance
+`<data_dir>` this script is installed under, or `~/.bothouse/config.toml`).
 Each `[[projects]]` entry is a bot, named by `team_name` or `name`; its agent type and `work_dir` say where the
 session log is: Claude Code (`~/.claude/projects/…`), Codex (`~/.codex/sessions`, matched by cwd), DSH
 (`$DSH_HOME/sessions`, matched by cwd; `DSH_HOME` from the project's agent env or its cmd script). Antigravity only

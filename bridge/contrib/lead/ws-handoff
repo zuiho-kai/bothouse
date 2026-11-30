@@ -669,7 +669,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
               "到点重试" if (it.get("pause_why") or "").startswith(board.WAIT_EXT) else
               "主角色定案" if by_lead else "用户答复")
     if (by_lead or it.get("review_rejected")) and answer:
-        # 主角色定的答复、验收退回的话，往下传前对用户原话：原话里没有的动作拦下（ws-forward 转来的已查过，带着 --user-said）
+        # 主角色定的答复、验收退回的话，往下传前对用户原话：原话里没有的账号、花费退回（#2415），其余只标记（ws-forward 转来的已查过，带着 --user-said）
         _source.append_new(it["where"], it["chat"], os.environ.get("CC_PROJECT") or it.get("dispatcher") or "")
         bad = _extra_action.check(answer, it["where"], USER_SAID, "这句答复")
         if bad:
