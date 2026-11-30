@@ -2464,6 +2464,16 @@ class SelfFix(Fake):
         self.batch(sid="stuckaaa")  # after the fix: re-run
         self.assertEqual(len(self.runs), 3)
 
+    def test_no_owner_channel_leaves_sessions_pending(self):
+        """2026-11-30: role wikis have no dream_notify; every streak logged 「not enough values to unpack」."""
+        with mock.patch.object(I, "DREAM_NOTIFY", ""):
+            for _ in range(3):
+                self.batch(self.LINT)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(I.paused_ids(I.state()), set())
+        self.assertIn("no dream_notify configured", I.LOG.read_text())
+        self.assertNotIn("not enough values", I.LOG.read_text())
+
     def test_open_self_fix_takes_more_sessions_once(self):
         for _ in range(4):
             self.batch(self.LINT)

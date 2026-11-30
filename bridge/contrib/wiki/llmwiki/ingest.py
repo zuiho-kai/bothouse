@@ -5551,6 +5551,9 @@ def self_fix(db, kind, ids, why):
     and says one line: what was fixed, or what blocks it. One self-fix per kind while it is open; more sessions failing
     for it join the pause. A trial copy (REPO is not HOME) only logs the command; a failed timer only logs and the next
     failing batch tries again."""
+    if not DREAM_NOTIFY:  # a role wiki has no owner channel: nobody could lift the pause, so don't start one
+        log(f"self-fix {kind[:80]}: no dream_notify configured, {len(ids)} session(s) stay pending")
+        return
     _selffix_table(db)
     row = db.execute("select ids from selffix where kind=?", (kind,)).fetchone()
     if row:
