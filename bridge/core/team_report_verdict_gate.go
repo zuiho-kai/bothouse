@@ -25,8 +25,16 @@ var (
 	verdictUnmetRe = regexp.MustCompile(`没过关|未过关|没达标|未达标|没达到|未达到|不合格|未通过|没做到|未做到|还差|差\s*[0-9一二两几]+\s*(?:个)?(?:点|百分点)|不如现在|没比现在|没压过`)
 	// incomplete: the verdict admits the check did not cover the work.
 	verdictIncompleteRe = regexp.MustCompile(`未(?:读|看|核|查|验|对)(?:完|过|全文)?|没(?:读|看|核|查|验|对)(?:完|过|全文)?|只(?:核|看|查|对|验)了`)
+	// stepSubject: the clause before an unmet word names a check, a step or a test run (「合并闸门登记
+	// 未通过」「有 2 个用例未通过，develop 原样也不过」). That is a factual note about a tool, not the
+	// user's goal; #2208 (12-01) was refused once for it. goalSubject wins when the clause also names
+	// the goal (「用户要的第 2 条测试未通过」 still counts).
+	verdictStepSubjectRe = regexp.MustCompile(`(?i)闸门|门禁|检查|校验|测试|单测|用例|lint|\bci\b|job|check|core-?\d|e2e|钩子|hook|流水线|workflow|登记|步骤|构建|编译|build`)
+	verdictGoalSubjectRe = regexp.MustCompile(`目标|原话|要求|用户|第\s*[0-9一二三四五六七八九十]+\s*条|[①②③④⑤⑥⑦⑧⑨⑩]|这件活|本活|结论|整体|验收|效果|成品`)
+	// verdictClauseCut: where the subject of an unmet word starts.
+	verdictClauseCut = regexp.MustCompile(`[，,、：:（(]`)
 	// absolved: the sentence says there was nothing left unread/unmet, not that it was skipped.
-	verdictAbsolveRe = regexp.MustCompile(`(?:没有|无|不存在|不用|不必|不需要|不是)[^，。；\n]{0,6}(?:未读|没看|未核|没核|未验|没验|没过关|没做到|等用户|待定)|(?:未|没)(?:读|看|核|查|验)(?:的)?(?:部分|地方|东西)?[：:]\s*(?:无|没有|0)`)
+	verdictAbsolveRe = regexp.MustCompile(`(?:没有|无|不存在|不用|不必|不需要|不是)[^，。；\n]{0,6}(?:未读|没看|未核|没核|未验|没验|没过关|未过关|未通过|没通过|没做到|等用户|待定)|(?:未|没)(?:读|看|核|查|验)(?:的)?(?:部分|地方|东西)?[：:]\s*(?:无|没有|0)`)
 )
 
 // verdictGateProblem: why this pass verdict cannot close the task, "" when it can. A progress
@@ -67,10 +75,26 @@ func verdictOutcomeProblem(board int, text string) string {
 				"bothouse send --ask-user -m \"<大白话问题>\" 把问题发出去（任务留在板上等答复），再决定放行或打回；"+
 				"没做到就 ws-forward --id %d 打回。", m, board)
 		}
-		if m := verdictUnmetRe.FindString(sentence); m != "" {
+		if m := verdictUnmetMatch(sentence); m != "" {
 			return fmt.Sprintf("验收结论说用户原话要的目标没达到（「%s」），不能按做完收，任务没有关。"+
 				"没做到就 ws-forward --id %d \"打回：哪条没做到、要补什么\"，或者接着派下一轮；做到了再放行。", m, board)
 		}
+	}
+	return ""
+}
+
+// verdictUnmetMatch: the first unmet word in sentence that speaks of the goal, "" when every one
+// is about a check or step (see verdictStepSubjectRe).
+func verdictUnmetMatch(sentence string) string {
+	for _, loc := range verdictUnmetRe.FindAllStringIndex(sentence, -1) {
+		pre := sentence[:loc[0]]
+		if cut := verdictClauseCut.FindAllStringIndex(pre, -1); len(cut) > 0 {
+			pre = pre[cut[len(cut)-1][1]:]
+		}
+		if verdictStepSubjectRe.MatchString(pre) && !verdictGoalSubjectRe.MatchString(pre) {
+			continue
+		}
+		return sentence[loc[0]:loc[1]]
 	}
 	return ""
 }

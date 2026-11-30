@@ -45,6 +45,28 @@ var exitVideoPathRe = regexp.MustCompile(`(?i)(?:~/|/)[^\s"'` + "`" + `<>()（�
 // verb with 成片/正片/样片 are.
 var reportVideoClaimRe = regexp.MustCompile(`(?i)(出|做|剪|渲|导|生成|拼|合成|输出|交付)[^。\n]{0,10}(视频|成片|正片|样片|短片|宣传片|片子|mv|video)|(视频|成片|正片|样片|短片|宣传片|片子)[^。\n]{0,6}(出好了|做好了|剪好了|渲好了|导出了|生成了|出炉了|已出|已做好|出来了)|(完成|做完)[^。\n]{0,4}(成片|正片|样片|短片|宣传片|片子)`)
 
+// Claims are read from what the report says it did, not from examples, rules it describes or
+// words it quotes. #2167 (11-30): a report described a new check as 「多出来的动作（比如生成图片视频、
+// 登号、批量、花钱）会被拦」; 「生成图片视频」 read as 「a video was made」, the pass was refused
+// twice and the lead bounced content that was fine just to delete the word 视频 (user 12-01
+// 「只是措辞、字眼的问题不准打回，查出误拦就去改检查程序」).
+var (
+	// claimQuotedRe: words in quotes are cited, not said.
+	claimQuotedRe = regexp.MustCompile(`「[^」\n]*」|“[^”\n]*”|"[^"\n]*"|『[^』\n]*』`)
+	// claimExampleRe: an example list (「比如…」) up to its closing bracket or the clause end.
+	claimExampleRe = regexp.MustCompile(`(?:比如|例如|譬如|诸如|像是)[^）)，,。；;\n]*`)
+	// claimRuleRe: a clause that describes what a check stops (「…会被拦」) states a rule, not a deed.
+	claimRuleRe = regexp.MustCompile(`[^，,。；;\n]*(?:会被拦|被拦下|被拦住|会拦|拦下来|会被退回)[^，,。；;\n]*`)
+)
+
+// reportClaimText is head with quotes, example lists and rule descriptions taken out, for the
+// 「this report says it produced X」 checks (reportVideoClaimRe, reportDocClaimRe).
+func reportClaimText(head string) string {
+	s := claimQuotedRe.ReplaceAllString(head, " ")
+	s = claimExampleRe.ReplaceAllString(s, " ")
+	return claimRuleRe.ReplaceAllString(s, " ")
+}
+
 // namedVideoPaths lists the existing local video files text names, each once, in order.
 func namedVideoPaths(text string) []string {
 	seen := map[string]bool{}
@@ -134,7 +156,7 @@ func exitVideoPaths(body string, item *teamTaskBoardItem) []string {
 	if paths := namedVideoPaths(head); len(paths) > 0 {
 		return paths
 	}
-	claim := reportVideoClaimRe.MatchString(head)
+	claim := reportVideoClaimRe.MatchString(reportClaimText(head))
 	if claim {
 		if paths := namedVideoPaths(body); len(paths) > 0 {
 			return paths

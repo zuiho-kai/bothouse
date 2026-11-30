@@ -24,6 +24,11 @@ func TestVerdictGateProblem(t *testing.T) {
 		{"left to the user", "逐条做完了，等用户定下一步", "决定留给了别人"},
 		{"left to the lead and user", "等主角色和用户定", "决定留给了别人"},
 		{"not done", "第 3 条没做到，先放行", "目标没达到"},
+		// #2208: honest notes that a check/step/gate did not pass are not "the goal was missed".
+		{"#2208 pass verdict", "逐条：①「有什么问题吗」——非作者逐行看完 7 个文件，对照 #2422 三条完成标准逐条核，没找到要修的问题；②「有问题就修」——没有要修的；③「符合目标就合」——CI 重跑后检查全部通过（我刚核过，没有未通过项），PR 已在 01:43 合进 develop（GitHub 记录 16:43 UTC，在用户放行之后）。疑点判定：合并闸门登记要线上入口的证据，这次没装线上，登记不上符合预期，不影响合并；本地两个 core 失败是本机环境问题，CI 干净环境里 core-1、core-2 都过了。", ""},
+		{"gate record not passed", "逐条都做到了；合并闸门登记未通过，要线上证据，不影响合并", ""},
+		{"tests failing on develop too", "逐条做到了，有 2 个用例未通过，develop 原样也不过", ""},
+		{"goal not passed", "用户要的效果未通过，先放行", "目标没达到"},
 		{"one item left undone", "逐条：用户原话 ①做到 ②做到 ③没做到，③已另开 #47 接着做", "目标没达到"},
 	}
 	for _, tc := range cases {

@@ -73,7 +73,7 @@ class UserChange(unittest.TestCase):
     def test_bridge_relayed_reply(self):
         """桥原样转来的回复没人判过：活已交回就不转、条目不动；主角色看内容转，没做到计次，改要求不计。"""
         for n, (reply, said, flags) in enumerate((
-                ("底色用绿的，还是没做对", "打回：底色仍不是绿的", ()),
+                ("底色用绿的，还是没做对", "打回：用户说「底色用绿的」，底色仍不是绿的", ()),  # 打回要引原话（_bounce.py）
                 ("底色换成蓝的", "底色换成蓝的", ("--user-change",)))):
             for prefix in _source.BRIDGE_RAW:
                 with self.subTest(prefix + reply):

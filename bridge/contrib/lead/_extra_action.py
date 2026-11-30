@@ -125,6 +125,17 @@ _SEG_NOMINAL_DE = re.compile(
 _SEG_NOMINAL_FORBID = re.compile(r"(?:立即|马上|直接|赶紧|实际|跑一遍|去(?!除|掉))")
 NEG_ANY = re.compile(r"不|别|没|停|暂停|免得")
 QUOTED = re.compile(r"「[^」]*」|“[^”]*”|\"[^\"]*\"|『[^』]*』")
+# 举例（「比如生成图片视频、登号」）和描述规则的小句（「…会被拦」）是在讲规矩，不是要做的动作（#2167 交回
+# 里「多出来的动作（比如生成图片视频、登号、批量、花钱）会被拦」被当成要出视频、登号）。只用于主角色/工作区的话。
+EXAMPLE = re.compile(r"(?:比如|例如|譬如|诸如|像是)[^）)，,。；;\n]*")
+RULE_DESC = re.compile(r"[^，,。；;\n]*(?:会被拦|被拦下|被拦住|会拦|拦下来|会被退回)[^，,。；;\n]*")
+
+
+def _strip_mentions(text):
+    """去掉引号里的、举例和描述规则的小句，剩下的才是在下指令。先去举例再去规则小句：例子常在括号里横跨逗号。"""
+    s = QUOTED.sub(" ", text or "")
+    s = EXAMPLE.sub(" ", s)
+    return RULE_DESC.sub(" ", s)
 
 
 def _norm(t):
@@ -199,7 +210,7 @@ def _is_readonly_mention(hit_text, pre, post, sent_pre):
 def kinds_in(text, user=False):
     """text 里在下指令的动作类 → {类名: 第一处说法}。主角色的话：引号里的、否定/禁止约束内的、只读审稿提及的静态对象不算。
     用户原话（user）：引号里的也算；整句（到句号、换行）里前面有否定的不算撑腰：叫停之后再提到，不是让做。"""
-    body = (text or "") if user else QUOTED.sub(" ", text or "")
+    body = (text or "") if user else _strip_mentions(text)
     out = {}
     for name, rx in _RE:
         for m in rx.finditer(body):
