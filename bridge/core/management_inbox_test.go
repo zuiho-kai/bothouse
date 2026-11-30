@@ -192,6 +192,13 @@ func TestInboxAnswerResumesTheAskedTask(t *testing.T) {
 	if f.e.askForBoard(41) != nil {
 		t.Error("the forwarded ask is still open after the answer")
 	}
+	// the board row still says paused until the workspace's turn updates it: the inbox drops it anyway
+	if items := f.list(); len(items) != 0 {
+		t.Errorf("answered row still listed: %+v", items)
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"ask:41","answer":"走 B"}`); rec.Code != http.StatusConflict {
+		t.Errorf("second answer: %d, want 409", rec.Code)
+	}
 }
 
 func TestInboxAnswerToAnAnsweredAskConflicts(t *testing.T) {

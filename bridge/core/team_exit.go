@@ -57,6 +57,10 @@ type teamExitState struct {
 	resolver WorkspaceParentResolver
 	asks     map[string]*teamAsk
 	loaded   bool
+	// answered holds the board rows answered from the panel's inbox (id -> the row's paused stamp
+	// then), so the row leaves the inbox at once even when the answer went to the workspace's
+	// session and the board still says paused until that turn updates it (management_inbox.go).
+	answered map[int]string
 	bounces  map[string]int // session key -> consecutive [ask] bounces (team_ask_evidence.go)
 	// reports are the workspace handbacks still waiting for a user-visible post
 	// (team_report_delivery.go); the same mutex guards them.

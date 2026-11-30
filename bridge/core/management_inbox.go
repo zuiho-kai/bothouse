@@ -65,19 +65,13 @@ func (e *Engine) inboxChannelName(chat string) string {
 
 // inboxAsks: the board items that wait on the user's answer.
 func inboxAsks(engines []*Engine) []inboxItem {
-	var lead *Engine
-	for _, e := range engines {
-		if e.team != nil && e.team.dir != "" {
-			lead = e
-			break
-		}
-	}
+	lead := inboxLead(engines)
 	if lead == nil {
 		return nil
 	}
 	var out []inboxItem
 	for _, it := range readTeamTaskBoard(lead.team.dir) {
-		if it.Backlog != "" || it.statusClosed() || !it.waitsUser() {
+		if it.Backlog != "" || it.statusClosed() || !it.waitsUser() || lead.inboxAnswered(it.ID, it.Paused) {
 			continue
 		}
 		title := it.askTitle()
@@ -103,6 +97,48 @@ func inboxAsks(engines []*Engine) []inboxItem {
 		})
 	}
 	return out
+}
+
+// inboxLead: the engine whose team dir holds the task board.
+func inboxLead(engines []*Engine) *Engine {
+	for _, e := range engines {
+		if e.team != nil && e.team.dir != "" {
+			return e
+		}
+	}
+	return nil
+}
+
+// markInboxAnswered records that board row id, paused at stamp, got its answer from the panel.
+func (e *Engine) markInboxAnswered(id int, stamp string) {
+	e.teamExit.mu.Lock()
+	defer e.teamExit.mu.Unlock()
+	if e.teamExit.answered == nil {
+		e.teamExit.answered = map[int]string{}
+	}
+	e.teamExit.answered[id] = stamp
+}
+
+// inboxAnswered: row id was answered from the panel while paused at stamp. A row paused again
+// later (a new question) has a new stamp and shows up again.
+func (e *Engine) inboxAnswered(id int, stamp string) bool {
+	e.teamExit.mu.Lock()
+	defer e.teamExit.mu.Unlock()
+	got, ok := e.teamExit.answered[id]
+	return ok && got == stamp
+}
+
+// inboxAskRow: board row id when it still waits on the user's answer.
+func inboxAskRow(lead *Engine, id int) (teamTaskBoardItem, bool) {
+	if lead == nil {
+		return teamTaskBoardItem{}, false
+	}
+	for _, it := range readTeamTaskBoard(lead.team.dir) {
+		if it.ID == id {
+			return it, it.waitsUser() && !lead.inboxAnswered(it.ID, it.Paused)
+		}
+	}
+	return teamTaskBoardItem{}, false
 }
 
 // inboxPending: the permission prompts and question cards e's running turns wait on.
@@ -212,6 +248,8 @@ var errInboxGone = errors.New("already answered or no longer waiting")
 // answerAskFromPanel hands the user's panel answer to board item id: through its forwarded ask
 // when one is open (taken, as a reply in the channel takes it), else straight to a free workspace.
 func answerAskFromPanel(engines []*Engine, id int, answer string) error {
+	lead := inboxLead(engines)
+	row, waiting := inboxAskRow(lead, id)
 	for _, e := range engines {
 		a := e.askForBoard(id)
 		if a == nil {
@@ -223,34 +261,26 @@ func answerAskFromPanel(engines []*Engine, id int, answer string) error {
 		}
 		p := e.platformForName(taken.Platform)
 		if e.deliverAskAnswer(p, taken, "", answer, Message{Platform: taken.Platform, UserName: "用户"}) {
+			if waiting {
+				lead.markInboxAnswered(id, row.Paused)
+			}
 			return nil
 		}
 		e.putAsk(taken) // nothing took it: keep it open for the channel and the next try
 		return errors.New("could not hand the answer to a workspace")
 	}
-	for _, e := range engines {
-		if e.team == nil || e.team.dir == "" {
-			continue
-		}
-		for _, it := range readTeamTaskBoard(e.team.dir) {
-			if it.ID != id {
-				continue
-			}
-			if !it.waitsUser() {
-				return errInboxGone
-			}
-			chat := it.Chat
-			if chat == "" {
-				chat = it.SK
-			}
-			if e.resumeAskedTask(chatOf(chat), id, answer) {
-				return nil
-			}
-			return errors.New("could not hand the answer to a workspace")
-		}
+	if !waiting {
 		return errInboxGone
 	}
-	return errInboxGone
+	chat := row.Chat
+	if chat == "" {
+		chat = row.SK
+	}
+	if lead.resumeAskedTask(chatOf(chat), id, answer) {
+		lead.markInboxAnswered(id, row.Paused)
+		return nil
+	}
+	return errors.New("could not hand the answer to a workspace")
 }
 
 func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
