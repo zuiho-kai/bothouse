@@ -322,6 +322,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 
 	mux.HandleFunc(prefix+"/usage/", m.wrap(m.handleUsage))
 	mux.HandleFunc(prefix+"/team/board", m.wrap(m.handleTeamBoard)) // desktop pet 待办 (management_team_board.go)
+	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
+	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
 
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)

@@ -126,6 +126,7 @@ function harness(overrides: Partial<OwnAnimationDeps> = {}) {
     onFrontReady: (el) => ready.push(el),
     onEnded: (cue) => ended.push(cue),
     isDragging: () => dragging,
+    finishReaction: () => false,
     initiallyFrozen: false,
     loader,
   };
@@ -201,6 +202,19 @@ describe('createOwnAnimation —— 换源与回执', () => {
     assert.equal(h.videoB.src, 'blob:fresh');
   });
 
+  test('松手切回待机时，迟到的拖拽首帧不能冒充待机首帧', () => {
+    const h = harness();
+    h.anim.switchTo('drag1', false, null);
+    h.loader.requests[0].handlers.onObjectUrl('blob:drag');
+    h.anim.switchTo('idle1', true, null);
+    h.videoB.fire('loadeddata');
+    assert.equal(h.ready.length, 0);
+    h.loader.requests[1].handlers.onObjectUrl('blob:idle');
+    h.videoB.fire('loadeddata');
+    assert.equal(h.ready.length, 1);
+    assert.equal(h.anim.frontVideo()?.src, 'blob:idle');
+  });
+
   test('素材加载失败：点播回 failed，且释放挂起的换源', () => {
     const h = harness();
     h.anim.switchTo('idle1', true, 'pb-1');
@@ -243,6 +257,27 @@ describe('createOwnAnimation —— 播完与冻结', () => {
     const h = harness();
     const cue = h.anim.handleEnded({ currentTarget: h.videoA } as unknown as Event);
     assert.deepEqual(cue, { kind: 'ignore' });
+  });
+
+  test('戳脸片段正在加载时，上一段播完也要等戳脸出画并播完才接回待机', () => {
+    const finished: string[] = [];
+    const h = harness({
+      finishReaction: (name) => {
+        finished.push(name);
+        return name === 'surprise';
+      },
+    });
+    h.anim.switchTo('click1', true, null);
+    h.loader.requests[0].handlers.onObjectUrl('blob:click');
+    h.videoB.fire('loadeddata');
+    h.setCurrentAnim('surprise');
+    h.anim.switchTo('surprise', true, null);
+    h.videoB.onended?.({ currentTarget: h.videoB } as unknown as Event);
+    h.loader.requests[1].handlers.onObjectUrl('blob:surprise');
+    h.videoA.fire('loadeddata');
+    h.videoA.onended?.({ currentTarget: h.videoA } as unknown as Event);
+    assert.deepEqual(h.ended, [{ kind: 'ignore' }, { kind: 'interaction-done' }]);
+    assert.deepEqual(finished, ['surprise']);
   });
 
   test('拖拽中不推进动画链（但回执照旧）', () => {

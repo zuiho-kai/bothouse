@@ -4,6 +4,8 @@
   lint.py          check
   lint.py --stats  also print sizes per layer
   lint.py --warn   print only soft warnings (≥ WARN of a budget: split early, in the weekly LINT pass)
+  lint.py --forum  print only the memory-forum warnings (forum_warns: every line has a thread, thread size in bounds,
+                   one conclusion per thread, titles by the rules); --warn prints them too, after the budget warnings
   lint.py --wrap   first split every body line over BODY_LINE in place, verbatim (wrap()), then check
   lint.py --root DIR   check the wiki at DIR (a teammate's wiki: its bin/lint.py runs this file this way)
 """
@@ -305,6 +307,54 @@ def check(root=None):
     return errs, stats, warns
 
 
+# 记忆论坛四项周检（用户 11-30「要全量做完」「都按你建议的做」）：每行有帖、帖大小在 MIN_FLOORS..SPLIT_FLOORS、一帖一个结论、
+# 标题合规则。只出 warn，不进 errs：全库回填还没跑完，现在大半主题没帖，进 errs 会让每次 lint、每次 ingest 验收都失败；
+# 回填跑完、06:00 扫尾和夜里修帖把存量清零后再改成 errs。修法都在程序里（06:00 forum_threads assign、夜里 restate repair），
+# 不交 lint 模型手改标注。不放进 check() 的 warns：restate.budget_pages 把 warns 里的页都当超预算页。
+FORUM_KINDS = {"没帖": (), "大小": ("太小", "太大", "只能一帖"), "结论": ("结论", "楼号"), "标题": ("坏标题", "题")}
+
+
+def forum_kind(reason):
+    """forum_rules.problems 的一条毛病 → 四项里的哪项。"""
+    return next((k for k, heads in FORUM_KINDS.items() if reason.startswith(heads)), "结论") if reason else "没帖"
+
+
+def forum_warns(root=None):
+    """[warn 行]：每个主题一行「没帖」计数，每条帖的毛病一行（forum_rules.problems）。行里「forum[项]」标四项之一。"""
+    import os
+    import forum_rules as fr
+    W = Path(root or WIKI)
+    rels = []
+    for d, dirs, files in os.walk(W):  # 隐藏目录（.git、.ingest-archives 几十万页）走目录时剪掉
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        rels += [(Path(d) / f).relative_to(W).as_posix() for f in sorted(files) if f.endswith(".md") and not f.startswith(".")]
+    out = []
+    for topic, ps in fr.group_topics(rels, lambda r: (W / r).is_file()).items():
+        try:
+            pages = {r: (W / r).read_text(encoding="utf-8").split("\n") for r in ps}
+        except (OSError, UnicodeDecodeError):
+            continue
+        loose = fr.untagged(pages)
+        if loose:
+            total = sum(len(fr.floors(ls)) for ls in pages.values())
+            out.append(f"{topic}: forum[没帖] {len(loose)}/{total} 楼没标帖（06:00 forum_threads assign 扫尾分帖）")
+        th = fr.threads(pages)
+        for tid, bad in sorted(fr.problems(pages).items()):
+            for b in bad:
+                out.append(f"{topic}: forum[{forum_kind(b)}] 帖 {tid}「{th[tid]['title']}」{b}（夜里 restate 修帖）")
+    return out
+
+
+def forum_summary(warns):
+    """warn 行按四项计数：{项: 条数}（ingest 周 lint 的日志行用）。"""
+    n = dict.fromkeys(FORUM_KINDS, 0)
+    for w in warns:
+        m = re.search(r": forum\[(.+?)\] ", w)
+        if m and m[1] in n:
+            n[m[1]] += 1
+    return n
+
+
 if __name__ == "__main__":
     root = Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv[:-1] else None
     if "--wrap" in sys.argv:
@@ -314,8 +364,11 @@ if __name__ == "__main__":
         r = __import__("subprocess").run([sys.executable, "-I", str(WIKI / "bin/rules.py"), "check"], capture_output=True, text=True)
         if r.returncode:
             errs += r.stdout.splitlines()
+    if "--forum" in sys.argv:
+        print("\n".join(forum_warns(root)) or "forum ok")
+        sys.exit(0)
     if "--warn" in sys.argv:
-        print("\n".join(warns))
+        print("\n".join(warns + forum_warns(root)))
         sys.exit(0)
     if "--stats" in sys.argv:
         print("\n".join(stats))

@@ -7,6 +7,7 @@
  */
 
 'use strict';
+const head = require('../../assets/roles/head-region.json');
 
 /** 宠物身体命中区（画布坐标，与 src/shared/constants.ts 的 HIT_BOX 一致；守卫测试钉住二者同步） */
 const HIT_BOX = { x0: 200, y0: 50, x1: 440, y1: 335 };
@@ -25,7 +26,7 @@ const FEET_Y = 330;
  * @param bounds - 窗口矩形（DIP）。
  * @param margins - 渲染端上报的左/上偏移（DIP），右侧可在 margins.r 给出。
  */
-function spriteHitRect(bounds, margins) {
+function spriteHitRect(bounds, margins, box = HIT_BOX) {
   const legacy = Math.round(bounds.width / 4);
   const ml = Number.isFinite(margins?.l) ? margins.l : legacy;
   const mt = Number.isFinite(margins?.t) ? margins.t : legacy;
@@ -34,10 +35,10 @@ function spriteHitRect(bounds, margins) {
   const stageH = (stageW * CANVAS_H) / STAGE_W;
   const bottomPad = (stageH * (CANVAS_H - FEET_Y)) / CANVAS_H;
   return {
-    left: bounds.x + ml + (HIT_BOX.x0 / STAGE_W) * stageW,
-    top: bounds.y + mt + bottomPad + (HIT_BOX.y0 / CANVAS_H) * stageH,
-    right: bounds.x + ml + (HIT_BOX.x1 / STAGE_W) * stageW,
-    bottom: bounds.y + mt + bottomPad + (HIT_BOX.y1 / CANVAS_H) * stageH,
+    left: bounds.x + ml + (box.x0 / STAGE_W) * stageW,
+    top: bounds.y + mt + bottomPad + (box.y0 / CANVAS_H) * stageH,
+    right: bounds.x + ml + (box.x1 / STAGE_W) * stageW,
+    bottom: bounds.y + mt + bottomPad + (box.y1 / CANVAS_H) * stageH,
   };
 }
 
@@ -64,9 +65,8 @@ function pointerZone(bounds, point, margins) {
     point.y >= bounds.y &&
     point.y < bounds.y + bounds.height;
   if (!inWindow) return 'outside';
-  const r = spriteHitRect(bounds, margins);
-  const inSprite = point.x >= r.left && point.x <= r.right && point.y >= r.top && point.y <= r.bottom;
-  return inSprite ? 'body' : 'margin';
+  const inside = (r) => point.x >= r.left && point.x < r.right && point.y >= r.top && point.y < r.bottom;
+  return inside(spriteHitRect(bounds, margins)) || inside(spriteHitRect(bounds, margins, head)) ? 'body' : 'margin';
 }
 
 /**

@@ -131,6 +131,35 @@ describe('createWalk —— 规划与占用', () => {
 });
 
 describe('createWalk —— 按播放时间推进', () => {
+  for (const [leadSec, tailSec] of [
+    [2, 2],
+    [1.75, 4.8],
+  ] as const) {
+    test(`4 秒形象片段在首尾停顿 ${leadSec}/${tailSec} 秒时也能逐帧走到落点`, (t) => {
+      const frames = withFakeFrames();
+      t.after(frames.restore);
+      const { walk, boxes, commits } = harness({
+        moves: () => ({ ...moves, default: { ...moves.default, leadSec, tailSec, minDist: 180, maxDist: 180 } }),
+      });
+      walk.tryMove();
+      const video = fakeVideo(4);
+      walk.start(video);
+      for (let frame = 0; frame <= 240; frame++) {
+        video.currentTime = frame / 60;
+        frames.tick();
+      }
+      const start = boxes[0]!.x;
+      const end = boxes[boxes.length - 1]!.x;
+      assert.equal(commits.length, 1);
+      assert.ok(Math.abs(end + metrics.halfW - commits[0]!.rx * viewport.width) < 1e-6);
+      assert.ok(end > start);
+      for (let i = 1; i < boxes.length; i++) {
+        const step = boxes[i]!.x - boxes[i - 1]!.x;
+        assert.ok(step >= 0 && step < (end - start) / 4, `单帧跳了 ${step} 像素`);
+      }
+    });
+  }
+
   test('没有待走的走位：start 不开帧', () => {
     const frames = withFakeFrames();
     try {

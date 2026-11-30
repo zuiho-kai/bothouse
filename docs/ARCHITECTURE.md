@@ -54,7 +54,10 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 
 管理 API 的角色 SSE 聚合桥接实际会话忙闲/智能体事件与 DSH 原生状态/事件流，角色键按来源隔离；连接先发快照，重连恢复当前状态。角色插件绑定独立存入数据目录 plugins/role-bindings.json，不改变 DSH 的全局插件加载和开关，不内置形象素材。字段、多会话规则及实测边界见 [角色事件接口](plugins/role-events.md)。
 
+桌宠对话按绑定的 bridge 角色在项目会话存储里使用独立键。桌宠宿主通过带令牌的本机接口转接到 bridge socket，桌面适配器把消息交给普通聊天入口，沿用命令、审批、排队、空闲重置和上下文续接。适配器将普通文本输出通过本机事件流送回桌宠，角色事件流保留工作状态。历史由 bridge 会话提供，桌宠设置中的删除只隐藏显示记录。
+
 管理 API [`GET /api/v1/activity`](../bridge/docs/management-api.md#get-apiv1activity) 为任务追踪插件提供当前运行状态的快照。桥接项目汇总主会话、工作区会话和正在执行的转交任务；DSH 按频道列出正在工作的成员。接口返回活动元数据，DSH 读取失败时仍返回桥接项目的状态。
+管理面板的任务追踪页轮询该接口，按不透明频道标识汇总会话，并用桥接转交的来源与执行频道绘制方向。
 
 ## 原生引用回复
 

@@ -25,15 +25,21 @@ const SEND_TIMEOUT_MS = 60_000;
  * @param baseUrl - 已含 `?pet=&surface=` 的完整对话地址。
  * @param text - 用户输入正文（宿主会 trim 并校验 2000 字上限）。
  * @param attachment - 可选的一张图片；不传时请求体只有 `text`，与旧版逐字一致。
+ * @param timeout - 请求等待时间（毫秒）。
  * @returns 成功，或归一化后的失败原因与文案。
  * @throws 响应不是 JSON 对象时。
  */
-export async function sendChat(baseUrl: string, text: string, attachment?: ChatAttachment): Promise<ChatSendState> {
+export async function sendChat(
+  baseUrl: string,
+  text: string,
+  attachment?: ChatAttachment,
+  timeout = SEND_TIMEOUT_MS,
+): Promise<ChatSendState> {
   const res = await fetch(baseUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(attachment ? { text, attachment } : { text }),
-    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeout),
   });
   const raw: unknown = await res.json().catch(() => null);
   if (!raw || typeof raw !== 'object') {

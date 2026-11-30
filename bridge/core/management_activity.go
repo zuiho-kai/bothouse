@@ -10,12 +10,29 @@ import (
 )
 
 type activitySession struct {
-	Key       string   `json:"key"`
-	Name      string   `json:"name"`
-	Platform  string   `json:"platform,omitempty"`
-	SessionID string   `json:"session_id,omitempty"`
-	Members   []string `json:"members,omitempty"`
-	Relay     bool     `json:"relay,omitempty"`
+	Key         string               `json:"key"`
+	Name        string               `json:"name"`
+	Platform    string               `json:"platform,omitempty"`
+	SessionID   string               `json:"session_id,omitempty"`
+	ChannelKey  string               `json:"channel_key,omitempty"`
+	ChannelName string               `json:"channel_name,omitempty"`
+	Members     []string             `json:"members,omitempty"`
+	Relay       bool                 `json:"relay,omitempty"`
+	RelayFrom   *activityRelayOrigin `json:"relay_from,omitempty"`
+}
+
+type activityRelay struct {
+	fromProject    string
+	fromSessionKey string
+	toSessionKey   string
+}
+
+type activityRelayOrigin struct {
+	Project     string `json:"project"`
+	DisplayName string `json:"display_name"`
+	ChannelKey  string `json:"channel_key"`
+	Platform    string `json:"platform"`
+	sessionKey  string
 }
 
 type activityProject struct {
@@ -25,9 +42,10 @@ type activityProject struct {
 }
 
 type activitySnapshot struct {
-	Projects    []activityProject `json:"projects"`
-	DSH         dshStatus         `json:"dsh"`
-	DSHChannels []activitySession `json:"dsh_channels"`
+	Projects     []activityProject       `json:"projects"`
+	DSH          dshStatus               `json:"dsh"`
+	DSHChannels  []activitySession       `json:"dsh_channels"`
+	ChannelLeads map[string]activityLead `json:"channel_leads,omitempty"`
 }
 
 func (m *ManagementServer) handleActivity(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +61,14 @@ func (m *ManagementServer) handleActivity(w http.ResponseWriter, r *http.Request
 	out := activitySnapshot{Projects: []activityProject{}, DSH: status, DSHChannels: []activitySession{}}
 	for name, e := range engines {
 		if sessions := workingSessions(e); len(sessions) > 0 {
+			for _, session := range sessions {
+				if from := session.RelayFrom; from != nil {
+					if source := engines[from.Project]; source != nil {
+						from.DisplayName = source.DisplayName()
+						from.ChannelKey, from.Platform = activityChannelFor(source, from.sessionKey)
+					}
+				}
+			}
 			out.Projects = append(out.Projects, activityProject{Name: name, DisplayName: e.DisplayName(), Sessions: sessions})
 		}
 	}
@@ -56,6 +82,7 @@ func (m *ManagementServer) handleActivity(w http.ResponseWriter, r *http.Request
 	if st != nil {
 		out.DSHChannels = dshWorkingChannels(st, engines)
 	}
+	out.ChannelLeads = activityChannelLeads(&out, st, engines)
 	w.Header().Set("Cache-Control", "no-store")
 	mgmtJSON(w, http.StatusOK, out)
 }
@@ -90,9 +117,10 @@ func workingSessions(e *Engine) []activitySession {
 				continue
 			}
 			key := keys[session.ID]
+			meta := manager.GetUserMeta(key)
 			if name == "" || name == "default" || name == "session" {
 				name = ""
-				if meta := manager.GetUserMeta(key); meta != nil {
+				if meta != nil {
 					name = meta.ChatName
 					if name == "" {
 						name = meta.UserName
@@ -100,8 +128,9 @@ func workingSessions(e *Engine) []activitySession {
 				}
 			}
 			row := activitySession{Key: "turn:" + scope + ":" + session.ID, Name: name}
-			if platform, _, ok := strings.Cut(key, ":"); ok {
-				row.Platform = platform
+			row.ChannelKey, row.Platform = activityChannelFor(e, key)
+			if meta != nil {
+				row.ChannelName = meta.ChatName
 			}
 			if manager == e.sessions {
 				row.SessionID = session.ID
@@ -110,13 +139,47 @@ func workingSessions(e *Engine) []activitySession {
 		}
 	}
 	e.relaySessions.mu.Lock()
-	for key := range e.relaySessions.work {
-		platform, _, _ := strings.Cut(key, ":")
-		rows = append(rows, activitySession{Key: key, Platform: platform, Relay: true})
-	}
+	relays := maps.Clone(e.relaySessions.work)
 	e.relaySessions.mu.Unlock()
+	for key, work := range relays {
+		target, platform := activityChannelFor(e, work.toSessionKey)
+		row := activitySession{Key: key, Platform: platform, ChannelKey: target, Relay: true}
+		if channel := activityChannelKey(work.fromSessionKey); channel != "" && row.ChannelKey != "" {
+			sourcePlatform, _, _ := strings.Cut(work.fromSessionKey, ":")
+			row.RelayFrom = &activityRelayOrigin{
+				Project: work.fromProject, ChannelKey: channel, Platform: sourcePlatform, sessionKey: work.fromSessionKey,
+			}
+		}
+		rows = append(rows, row)
+	}
 	sortActivitySessions(rows)
 	return rows
+}
+
+func activityChannelFor(e *Engine, key string) (channel, platform string) {
+	platform, _, _ = strings.Cut(key, ":")
+	if !strings.Contains(key, ":") {
+		return "", ""
+	}
+	e.platformLifecycleMu.Lock()
+	p := e.platformForName(platform)
+	e.platformLifecycleMu.Unlock()
+	if local, ok := p.(LocalDSHRoomResolver); ok {
+		if room := local.LocalDSHRoomID(key); room != "" {
+			return activityChannelKey("dsh:" + room), "dsh"
+		}
+	}
+	return activityChannelKey(key), platform
+}
+
+// Channel identity is shared across projects. It does not include per-user
+// routing suffixes or expose raw platform IDs in the new activity metadata.
+func activityChannelKey(sessionKey string) string {
+	platform, channel, ok := strings.Cut(chatOf(sessionKey), ":")
+	if !ok || channel == "" || platform == "relay" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(platform+":"+channel)))
 }
 
 func dshWorkingChannels(st *dshState, engines map[string]*Engine) []activitySession {
@@ -136,7 +199,7 @@ func dshWorkingChannels(st *dshState, engines map[string]*Engine) []activitySess
 	rows := []activitySession{}
 	for _, room := range st.Rooms {
 		id := room.ID.String()
-		row := activitySession{Key: id, Name: room.Name}
+		row := activitySession{Key: id, Name: room.Name, ChannelKey: activityChannelKey("dsh:" + id)}
 		for _, member := range st.Thinking[id] {
 			if name, ok := members[member]; ok {
 				row.Members = append(row.Members, name)

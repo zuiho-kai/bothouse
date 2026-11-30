@@ -57,6 +57,10 @@ type teamExitState struct {
 	resolver WorkspaceParentResolver
 	asks     map[string]*teamAsk
 	loaded   bool
+	// answered holds the board rows answered from the panel's inbox (id -> the row's paused stamp
+	// then), so the row leaves the inbox at once even when the answer went to the workspace's
+	// session and the board still says paused until that turn updates it (management_inbox.go).
+	answered map[int]string
 	bounces  map[string]int // session key -> consecutive [ask] bounces (team_ask_evidence.go)
 	// reports are the workspace handbacks still waiting for a user-visible post
 	// (team_report_delivery.go); the same mutex guards them.
@@ -629,6 +633,13 @@ func (e *Engine) routeWorkspaceAnswer(p Platform, msg *Message) bool {
 		return false
 	}
 	answer := stripForwardQuote(msg.Content, ask.Forwarded)
+	return deliverAskAnswer(e, p, ask, msg.UserName, answer, *msg)
+}
+
+// deliverAskAnswer hands answer to the task that asked: to a free workspace when the asking one
+// was given up (resumeAskedTask), else into the asking workspace as a turn built on base. Shared by
+// a reply in the chat channel (routeWorkspaceAnswer) and the panel's inbox (management_inbox.go).
+func deliverAskAnswer(e *Engine, p Platform, ask *teamAsk, who, answer string, base Message) bool {
 	if e.resumeAskedTask(p.Name()+":"+ask.Parent, ask.Board, answer) {
 		return true
 	}
@@ -641,7 +652,6 @@ func (e *Engine) routeWorkspaceAnswer(p Platform, msg *Message) bool {
 		slog.Warn("team exit: workspace unreachable", "ask", ask.ID, "error", err)
 		return false
 	}
-	who := msg.UserName
 	if who == "" {
 		who = "用户"
 	}
@@ -652,7 +662,7 @@ func (e *Engine) routeWorkspaceAnswer(p Platform, msg *Message) bool {
 			break
 		}
 	}
-	turn := *msg
+	turn := base
 	turn.SessionKey = ask.SessionKey
 	turn.ChannelID = ask.Workspace
 	turn.ChannelKey = ""

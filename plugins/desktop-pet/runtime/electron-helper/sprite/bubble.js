@@ -8,6 +8,17 @@
 'use strict';
 
 Object.assign(PetSprite.prototype, {
+  updateNameTip(region, wx, wy) {
+    if (region !== 'body') {
+      this.setTip(false);
+      return;
+    }
+    // 窗口会随宠物移动，记住光标的视口坐标，供 renderTip 按当前窗口原点摆位。
+    this.tipCursor = { x: this.pos.x - this.winOffset.x + wx, y: this.pos.y - this.winOffset.y + wy };
+    if (this.tipOn) this.renderTip();
+    else this.setTip(true);
+  },
+
   setTip(on) {
     const next = !!on;
     if (next === this.tipOn) return;
@@ -83,16 +94,16 @@ Object.assign(PetSprite.prototype, {
       this.syncInputBusy();
       return;
     }
-    // 气泡单槽：同一时刻只显示一个（优先级：终态任务 > 碎碎念/对话 > 余额 > 非终态任务）。
-    // 终态任务不让位：完成/失败气泡只活 10s，被顶掉就彻底看不到；非终态气泡常驻，让位零损失。
+    // 气泡单槽：对话回复优先于短时的任务完成提示，普通碎碎念仍按原优先级。
     // 工作气泡与碎碎念同款样式（宽度自适应 + 自动换行）；配图标记交给 CSS（带图时取消 min-width）。
     // 图片 URL 与视频同规则：传 BASE 前缀（桌面是 file:// 页面，必须绝对地址），素材根同理。
     const workOn = !!(this.workOn && this.workText);
     const whisperOn = !!(this.whisperOn && this.whisperView);
     const balanceOn = !!(this.bubbleOn && this.balanceView);
     const workTerminal = this.workState === 'success' || this.workState === 'error';
+    const workFirst = workTerminal && workOn && !(whisperOn && this.whisperIsChatReply);
     const slot =
-      workTerminal && workOn ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
+      workFirst ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
     // 记住当前槽位：点击处理在 init.js，必须知道「现在显示的是哪一种气泡」才能分清翻页与跳会话。
     this.bubbleSlot = slot;
     // 配图两种形态二选一：url 用完整地址，image 按素材根拼表情包路径；样式/class 共用。
@@ -128,14 +139,14 @@ Object.assign(PetSprite.prototype, {
     this.bubble.innerHTML = '';
     if (slot === 'work') {
       const line = document.createElement('div');
-      line.className = 'pet-bub-row';
+      line.className = 'pet-bub-text';
       line.textContent = this.workText;
       this.bubble.appendChild(line);
     } else if (slot === 'whisper') {
       // 配图（shared 生成的 <img> + 共用样式）：先看图再读话
       if (whisperImg) this.bubble.appendChild(whisperImg);
       const line = document.createElement('div');
-      line.className = 'pet-bub-row';
+      line.className = 'pet-bub-text';
       line.textContent = this.whisperView[0]?.text ?? '';
       this.bubble.appendChild(line);
       // 语音状态角标：idle 时什么都不加；failed 用静音喇叭，表示这句没念出来

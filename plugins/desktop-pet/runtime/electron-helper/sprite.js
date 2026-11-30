@@ -104,6 +104,7 @@ class PetSprite {
   }
 
   dispose() {
+    this.gestures.cancel();
     this.ac.abort();
     this.bubbleResize.disconnect();
     this.inputRegionMutation.disconnect();
@@ -246,11 +247,9 @@ class PetSprite {
   }
 
   currentCenterX() {
-    if (this.customPos) return this.customPos.rx * VIEW.w;
     return this.pos.x + this.halfW;
   }
   currentCenterY() {
-    if (this.customPos) return this.customPos.ry * VIEW.h;
     return this.pos.y + this.halfH;
   }
 
