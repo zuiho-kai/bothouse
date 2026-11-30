@@ -820,9 +820,13 @@ class H(BaseHTTPRequestHandler):
         # 身份：bothouse 复用一个 gate 前先核对它服务的是不是自己的数据目录（core/gate_proc.go gateIsOurs）
         if urllib.parse.urlsplit(self.path).path == "/whoami":
             return self._json({"ok": True, "data_dir": str(datadir.data_dir().resolve()), "port": PORT})
-        if urllib.parse.urlsplit(self.path).path == "/forum":  # 管理页「记忆论坛」（core/forum_page.go 转过来）
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == "/forum":  # 管理页「记忆论坛」（core/forum_page.go 转过来）
             import forum_page
-            return self._json(forum_page.data())
+            qs = urllib.parse.parse_qs(url.query)
+            if qs.keys() & {"q", "offset", "limit", "t"}:  # 带参数：wiki 全量 + 服务端搜索/分页（forum_page.page）
+                return self._json(forum_page.page(qs))
+            return self._json(forum_page.data())  # 不带参数：旧形状（只含推过或投过票的行），旧网页照常能用
         self.send_error(404)
 
     def do_POST(self):
@@ -913,5 +917,12 @@ if __name__ == "__main__":
             judge("你好", False, [])  # warm up (first forward compiles kernels / first remote call)
         except ValueError as e:
             print(f"warm-up: {e}", flush=True)
+    def _warm_forum():
+        import forum_page
+        try:
+            forum_page.warm()  # 先把论坛全量索引建好，管理页第一次打开不用等冷建（约 2s）
+        except Exception as e:  # noqa: BLE001 — 预热失败只是第一次慢，不影响 gate
+            print(f"forum warm-up: {e}", flush=True)
+    threading.Thread(target=_warm_forum, daemon=True).start()
     print(f"gate on 127.0.0.1:{PORT}  team={LEAD}+{SUB_LIST}  scorer={SCORER_KIND}  wiki={ctxsvc.WIKI or 'off'}", flush=True)
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
