@@ -174,6 +174,12 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(cmds[1], ["py", "/gate/board.py", "reject", "1500", "打回：截图没对上"])
         self.assertTrue(cmds[2][2].endswith("ws-handoff") and cmds[2][3:5] == ["--resume", "1500"], cmds)
 
+    def test_returned_item_bridge_relayed_user_reply_is_a_change(self):
+        item = dict(id=7, where="", returned_at="2026-01-01T00:00:00+00:00")
+        self.board.__file__ = "/gate/board.py"
+        self.ns["reject_on_board"](item, _source.BRIDGE_RAW[0] + "换成蓝色")
+        self.assertEqual(self.run.call_args.args[0][-1], "--user-change")
+
     def test_returned_item_board_reject_fail_stops(self):
         code, cmds = self.returned_forward(board_rc=1)
         self.assertIn("退回失败", str(code))

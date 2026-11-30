@@ -14,6 +14,7 @@
 #     桥在用户回复某件活的汇报时自动带上它（reply_task.go forwardReplyToWorkspace）。来源：用户 10-30 复盘，改需求没转进工作区。
 # 桥扣着这件活的文字 [report] 等主角色验收时（core/team_report_accept.go），转话即打回：照常转给工作区返工，
 # 送到后让桥丢掉那份汇报不贴（bothouse report reject）；没送到就不丢，超时照贴。来源：用户 11-09「工作群返回你要看一眼」，打回用 ws-forward。
+# 已交回的活转话＝打回，计一次返工；「」里引了工作区还没收到的用户新原话（或桥原样转来的用户回复）就是用户改要求，不计。
 # 最近一次交接记在 <GATE_SETUP_DIR>/ws-handoff-last.json（ws-handoff 写，见 _team.py）。
 # 来源：用户 2026-10-23「如果你觉得已经开始管不过来了，你可以去开新的频道，就叫工作区……」「方便任意人当主角色，并且也能放到仓库」。
 import json, os, re, subprocess, sys, time
@@ -171,14 +172,17 @@ def reject_first(nid, path, recs=()):
     return ids
 
 
-def reject_on_board(it: dict, summary: str):
+def reject_on_board(it: dict, summary: str, user_said=()):
     """交回待验收的活被主角色转话＝打回：走 ws-handoff --resume 前先在任务板记退回（board reject），
     记下退回原因、算返工次数、第二次退回按上限停下（#1492 L2：桥的 report reject 只丢扣着的汇报，不改任务板；
     --resume 的 rebind 又清掉 returned_at，退回原因、返工次数都没记上）。没交回就什么都不做。
     记不上就如实退出、不续做；到上限返回 True（board 已停下并发 [ask]，不再 --resume）。"""
     if not it.get("returned_at"):
         return False
-    r = subprocess.run([sys.executable, board.__file__, "reject", str(it["id"]), summary], capture_output=True, text=True)
+    # 用户交回之后提的新要求不是验收没过：照样退回工作区续做，但不算返工次数、不触上限。
+    words = _source.new_user_words(it.get("where") or "", summary, user_said)
+    change = ["--user-change"] if words or summary.lstrip().startswith(_source.BRIDGE_RAW) else []
+    r = subprocess.run([sys.executable, board.__file__, "reject", str(it["id"]), summary, *change], capture_output=True, text=True)
     out = (r.stdout or "").strip()
     if r.returncode != 0:
         sys.exit(f"ws-forward: 任务板记 #{it['id']} 退回失败（board reject 退出码 {r.returncode}：{(r.stderr or out).strip()[:200]}），"
@@ -186,6 +190,8 @@ def reject_on_board(it: dict, summary: str):
     if r.stderr and r.stderr.strip():
         print(r.stderr.strip(), file=sys.stderr)
     print(f"ws-forward: 任务板已记 #{it['id']} 退回：{out}", file=sys.stderr)
+    if words:  # 原话全文进交接：工作区照它做，同一句下次再引就不再算新要求
+        append_result(it["where"], _source.relay_text(words, ""), time.strftime("%Y-%m-%d %H:%M:%S"))
     return "第二次退回" in out
 
 
@@ -335,6 +341,10 @@ def main(argv):
         tasks = {k: v for k, v in (last.get("tasks") or {}).items() if isinstance(v, dict) and v.get("channel")}
         rec = tasks.get(path)
         alts = [k for k, v in tasks.items() if v.get("file") == path]
+        ids = {i for r in [rec, *[tasks[a] for a in alts]] if r for i in task_ids(r) or [None]}
+        if rec is not None and alts and len(ids) == 1 and None not in ids:  # 同一件活续做换过工作区：按任务号认它现在在哪
+            nid = ids.pop()
+            rec, alts = by_id(last, nid), []
         if rec is not None and alts:  # 同一份交接交给了几个工作区：要写明是哪个
             for i in ([] if to_user else reject_first(0, path, [rec, *[tasks[a] for a in alts]])):
                 reject_held_report(path, argv[0], i)
@@ -380,7 +390,7 @@ def main(argv):
         # 提问后工作区已让出（board ask / ws-up --ask）：答复交 ws-handoff --resume 找空工作区接着做，不发去旧工作区。
         # 「等外部」暂停（board wait）同样已让出工作区：转话就是叫它现在接着做（#1378：11-10 #1376 走到下面「没转」，
         # 扣着的中间进度 10 分钟后照贴成「主角色未验收」）
-        if reject_on_board(hit, argv[0]):
+        if reject_on_board(hit, argv[0], user_said):
             sys.exit(0)
         if model:  # 换的模型记上任务板，接回时照它切：接活工作区的项目这时才定，由桥按它核（ws-handoff start）
             board.set_model(hit["id"], model, effort)
@@ -396,7 +406,7 @@ def main(argv):
             if not board.returned(live["id"], live.get("dispatcher") or "", at=task.get("since")):
                 sys.exit(f"ws-forward: #{live['id']} 无法登记已交回，没转、没续做")
             live = {**live, "returned_at": task.get("since") or True}
-        if reject_on_board(live, argv[0]):
+        if reject_on_board(live, argv[0], user_said):
             sys.exit(0)
         if model:  # 换的模型记上任务板，接回时照它切：接活工作区的项目这时才定，由桥按它核（ws-handoff start）
             board.set_model(live["id"], model, effort)
