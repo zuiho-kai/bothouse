@@ -18,9 +18,14 @@ class CompletedTaskResume(unittest.TestCase):
         self.state.mkdir()
         self.setup = self.root / "setup"
         self.setup.mkdir()
-        # A bridge request must fail locally rather than reach a running bridge.
+        # A stand-in bridge, so no request reaches a running one. Reopening a finished task asks the bridge first
+        # (board.take_back -> task_state "workspace transition --reopen", #699 D: the task's state belongs to the bridge);
+        # that is accepted. Claiming the old workspace back (board.reoccupy) is refused, as if another chat took it.
         self.bridge = self.root / "no-bridge"
-        self.bridge.write_text("#!/bin/sh\nprintf '%s\\n' 'workspace belongs to another chat channel' >&2\nexit 1\n")
+        self.bridge.write_text("#!/bin/sh\n"
+                               "if [ \"$2\" = claim ]; then\n"
+                               "  printf '%s\\n' 'workspace belongs to another chat channel' >&2\n  exit 1\nfi\n"
+                               "printf '{}\\n'\n")
         self.bridge.chmod(0o755)
         self.env = {**os.environ, "BOARD_DIR": str(self.state),
                     "GATE_SETUP_DIR": str(self.setup), "CC_BIN": str(self.bridge)}
