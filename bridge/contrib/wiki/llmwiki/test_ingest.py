@@ -15,31 +15,68 @@ REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
 _HOME = tempfile.mkdtemp(prefix="ingest-test-home-")
 os.environ.update({"HOME": _HOME, "WIKI_DIR": os.path.join(_HOME, "wiki"),
                    "MANUALS_SKILLS": os.path.join(_HOME, "skills"), "MANUALS_LINKS": os.path.join(_HOME, "links"),
-                   "MANUALS_STATE": os.path.join(_HOME, "manuals.json"),
+                   "MANUALS_STATE": os.path.join(_HOME, "manuals.json"), "MANUALS_WIKI": os.path.join(_HOME, "wiki"),
+                   "MANUALS_MAPS": os.path.join(_HOME, "codemaps"),
                    "MANUALS_PENDING_DIR": os.path.join(_HOME, "pending")})
 _OK = tuple(os.path.realpath(d) + os.sep for d in (_HOME, tempfile.gettempdir()))
 _WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
 
-def _real_home(path):
+def _fd_dir(fd):
+    """Directory an open dir_fd points at (shutil.rmtree removes by name relative to one)."""
+    try:
+        import fcntl
+        if hasattr(fcntl, "F_GETPATH"):  # macOS
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024)).rstrip("\0")
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+
+
+def _real_home(path, dir_fd=None):
     if isinstance(path, int):
         return False
-    path = os.path.realpath(os.fsdecode(path))
+    path = os.fsdecode(path)
+    if isinstance(dir_fd, int) and not os.path.isabs(path):
+        base = _fd_dir(dir_fd)
+        if base is None:
+            return False
+        path = os.path.join(base, path)
+    path = os.path.realpath(path)
     return (path + os.sep).startswith(REAL_HOME + os.sep) and not path.startswith(_OK) and "__pycache__" not in path
+
+
+BREACHES = []  # every blocked write/launch; the run exits 1 if any happened, even when the code under test swallowed the error
+
+
+def _breach(msg):
+    BREACHES.append(msg)
+    raise PermissionError(msg)
+
+
+def _model_cli(argv0):
+    """codex/claude that is not a fake in a temp dir (tests may put a fake one on PATH)."""
+    name = os.fsdecode(str(argv0))
+    if os.path.basename(name) not in ("codex", "claude"):
+        return False
+    where = name if os.sep in name else (__import__("shutil").which(name) or name)
+    return not os.path.realpath(where).startswith(_OK)
 
 
 def _guard(event, args):
     if event == "open":
         path, mode, flags = args
         if (any(c in (mode or "") for c in "wax+") or (flags or 0) & _WRITE) and _real_home(path):
-            raise PermissionError(f"test wrote under the real home: {path}")
+            _breach(f"test wrote under the real home: {path}")
     elif event in ("os.remove", "os.rename", "os.replace", "os.mkdir", "os.rmdir", "shutil.rmtree", "shutil.move"):
-        if _real_home(args[0]) or (event in ("os.rename", "os.replace") and _real_home(args[1])):
-            raise PermissionError(f"test {event} under the real home: {args[:2]}")
+        two = event in ("os.rename", "os.replace")
+        fd = lambda i: args[i] if len(args) > i else None  # os.remove/rmdir(path, dir_fd), mkdir(path, mode, dir_fd), rename(src, dst, src_fd, dst_fd)
+        if _real_home(args[0], fd(2 if two or event == "os.mkdir" else 1)) or (two and _real_home(args[1], fd(3))):
+            _breach(f"test {event} under the real home: {args[:2]}")
     elif event == "subprocess.Popen":
         argv = args[1] if isinstance(args[1], (list, tuple)) else [args[1] or args[0]]
-        if argv and os.path.basename(os.fsdecode(str(argv[0]))) in ("codex", "claude"):
-            raise PermissionError(f"test started a real model CLI: {argv[:3]}")
+        if argv and _model_cli(argv[0]):
+            _breach(f"test started a real model CLI: {list(argv[:3])}")
 
 
 sys.addaudithook(_guard)
@@ -1507,18 +1544,18 @@ class SplitFixes(DomainBase):
         self.assertEqual(len(self.calls), 2)
 
     def test_engine_timeout_is_a_call_failure(self):  # A: TimeoutExpired from codex()/claude()
-        real_run = subprocess.run
+        real_run = I.budget.run  # engine_run calls budget.run (patching subprocess.run let the real codex/claude start)
 
         def run(cmd, *a, **k):
-            if cmd[0] in ("codex", "claude"):
+            if os.path.basename(str(cmd[0])) in ("codex", "claude"):
                 raise subprocess.TimeoutExpired(cmd, k.get("timeout"))
             return real_run(cmd, *a, **k)
-        keep = I.subprocess.run, I.CODEX_CHAIN, I.AFTER_CODEX
-        I.subprocess.run, I.CODEX_CHAIN, I.AFTER_CODEX, I.SPLIT_ENGINE = run, ["m1"], ["haiku"], "codex:high"
+        keep = I.budget.run, I.CODEX_CHAIN, I.AFTER_CODEX
+        I.budget.run, I.CODEX_CHAIN, I.AFTER_CODEX, I.SPLIT_ENGINE = run, ["m1"], ["haiku"], "codex:high"
         try:
             I.split_pass(I.state())  # must not raise
         finally:
-            I.subprocess.run, I.CODEX_CHAIN, I.AFTER_CODEX = keep
+            I.budget.run, I.CODEX_CHAIN, I.AFTER_CODEX = keep
         self.assertEqual(self.head(), self.base)
         log = I.LOG.read_text()
         self.assertIn("not fingerprinted", log)  # a call failure: retried next run
@@ -2677,5 +2714,22 @@ class SelfFix(Fake):
         self.assertIn("self-fix skipped (trial copy", I.LOG.read_text())
 
 
+class HomeGuard(unittest.TestCase):
+    """The guard itself: a write under the real home and a real model CLI fail before they happen."""
+
+    def test_real_home_write_and_model_cli_blocked(self):
+        n = len(BREACHES)
+        probe = os.path.join(REAL_HOME, ".ingest-test-guard-probe-missing-dir", "x")  # dir never exists: no write either way
+        with self.assertRaisesRegex(PermissionError, "real home"):
+            open(probe, "w")
+        with self.assertRaisesRegex(PermissionError, "real model CLI"):
+            subprocess.Popen(["/nonexistent-bin/codex", "exec"])
+        self.assertEqual(os.environ["HOME"], _HOME)
+        del BREACHES[n:]  # the probes are expected, not breaches
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=1)
+    prog = unittest.main(verbosity=1, exit=False)
+    if BREACHES:  # a breach the code under test caught and logged still fails the run
+        print(f"HOME GUARD: {len(BREACHES)} blocked real-home write(s)/model launch(es):", *BREACHES[:20], sep="\n  ")
+    sys.exit(0 if prog.result.wasSuccessful() and not BREACHES else 1)
