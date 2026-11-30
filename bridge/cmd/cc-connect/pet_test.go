@@ -110,10 +110,15 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 			t.Fatalf("unexpected pet host request: %s %s", req.Method, req.URL)
 		}
 		var body struct {
-			Text string `json:"text"`
+			Text      string `json:"text"`
+			ChatReply bool   `json:"chatReply"`
+			Anim      *bool  `json:"anim"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Fatal(err)
+		}
+		if !body.ChatReply || body.Anim == nil || *body.Anim {
+			t.Fatalf("desktop text reply should take bubble priority without needing a speech animation: %+v", body)
 		}
 		got = append(got, req.URL.Query().Get("pet")+"|"+body.Text)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil

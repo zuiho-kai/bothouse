@@ -666,7 +666,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 		assignment := r.assign[ev.RoleKey]
 		r.mu.Unlock()
 		if bound && assignment.Pet != "" {
-			r.sayToPet(assignment.Pet, ev.Text)
+			r.sayToPet(assignment.Pet, ev.Text, true)
 		}
 		return
 	}
@@ -819,17 +819,22 @@ func (r *petRelay) say(role, text string) {
 	r.mu.Lock()
 	pet := r.petOf(role)
 	r.mu.Unlock()
-	r.sayToPet(pet, text)
+	r.sayToPet(pet, text, false)
 }
 
-func (r *petRelay) sayToPet(pet, text string) {
+func (r *petRelay) sayToPet(pet, text string, chatReply bool) {
 	text = strings.TrimSpace(text)
 	if r.out != nil {
 		r.out(pet, "speech", text)
 		return
 	}
 	// No lock: without one, /broadcast behaves as before (openapi.yaml /lock「无锁时…行为与改造前逐字一致」).
-	if err := r.pet.do("POST", "/broadcast?surface=any&pet="+url.QueryEscape(pet), map[string]any{"text": text}); err != nil {
+	body := map[string]any{"text": text}
+	if chatReply {
+		body["chatReply"] = true
+		body["anim"] = false
+	}
+	if err := r.pet.do("POST", "/broadcast?surface=any&pet="+url.QueryEscape(pet), body); err != nil {
 		r.logf("broadcast %s: %v", pet, err)
 	}
 }
