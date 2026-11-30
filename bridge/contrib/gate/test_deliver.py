@@ -249,6 +249,55 @@ class Deliver(unittest.TestCase):
         self.assertIn("没有对照件", problems[0])
         self.assertIn("没有对照件", deliver.exit_check([], "做好了", nid=1904)[0][0])
 
+    def handoff_item(self, rows):
+        """#1906：交接写了「原件」节的活（任务板路径栏是这份交接）。"""
+        notes = Path(TMP, "handoff-1906.md")
+        notes.write_text("# 秘封小样\n## 用户原话\n- 照原片做开头的手\n## 原件\n" + "".join(f"- {r}\n" for r in rows)
+                         + "## 交回骨架\n- 原件=随便写的不算\n", encoding="utf-8")
+        items = ITEMS + [{"id": 1906, "what": "秘封小样", "short": "秘封", "where": str(notes), "status": "已交回待验收",
+                          "who": "工作区1橘", "at": "11-30 08:00", "chat": MAIN}]
+        Path(TMP, "board.jsonl").write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in items), encoding="utf-8")
+
+    def test_exit_check_unregistered_orig_section(self):
+        """#2178 用户 11-30「为什么有问题你没发现，还是你没看」：#2172 交接写了原件节、没人登记，exit_check 当没登记放了行。"""
+        table = Path(TMP, "手法总表.jpg")
+        table.write_bytes(b"jpg")
+        self.handoff_item([f"开头手：原件=视频片段（画的手从下方伸入）；我们=视频片段（同）；证据={table}；段=0:00–0:02"])
+        problems, _ = deliver.exit_check([str(self.sample)], "第五版", nid=1906)  # 没登记：拦，给下一步
+        self.assertEqual(len(problems), 1)
+        self.assertIn("有原件没登记", problems[0])
+        self.assertIn("board stage 1906", problems[0])
+        self.assertEqual(deliver.exit_check([str(self.sample)], "第五版"), ([], []))  # 不知道是哪件活（主会话发附件）照旧不管
+        self.assertEqual(deliver.register_handoff_refs(1906), [])  # 原件会动，节里只有一张图：不当原片登记
+        run("stage", "1906", "样", "--product", str(self.sample), "--ref", str(table))  # 只登记了图：拦，要原片
+        problems, _ = deliver.exit_check([str(self.sample)], "第五版", nid=1906)
+        self.assertIn("原件是会动的，没登记原片", problems[0])
+        gone = Path(TMP, "gone.mp4")
+        run("stage", "1906", "样", "--ref", str(gone))  # 登记的原片不在本机（存储盒卡死）：拦，要先取回
+        problems, _ = deliver.exit_check([str(self.sample)], "第五版", nid=1906)
+        self.assertIn("原件不在本机", problems[0])
+        run("stage", "1906", "样", "--ref", str(self.ref))  # 原片在本机了：还要对照件
+        problems, _ = deliver.exit_check([str(self.sample)], "第五版", nid=1906)
+        self.assertIn("没有对照件", problems[0])
+        deliver.add_compare(1906, str(self.sample), str(self.ref), DIFFS)  # board compare 的结果（假媒体抽不了帧，直接记）
+        problems, passed = deliver.exit_check([str(self.sample)], "第五版", nid=1906)  # 对过原片：放行，三处差别跟着走
+        self.assertEqual(problems, [])
+        self.assertEqual(passed[0]["compare"]["against"], str(self.ref.resolve()))
+
+    def test_exit_check_orig_section_registered_at_handoff(self):
+        """交活时按原件节登记（ws-handoff 调 register_handoff_refs）：本机原片登记上，成品没登记时拦着要登记成品。"""
+        self.handoff_item([f"开头手：原件=视频片段；我们=视频片段；证据={self.ref}", f"标题：原件=原文；我们=原文；证据={self.orig}"])
+        self.assertEqual(deliver.register_handoff_refs(1906), [str(self.ref), str(self.orig)])
+        self.assertEqual(record(1906)["refs"], [str(self.ref.resolve()), str(self.orig.resolve())])
+        self.assertIn("没登记成品", deliver.exit_check([], "第五版", nid=1906)[0][0])  # 只放行文字、成品没登记
+        self.assertIn("没有对照件", deliver.exit_check([str(self.sample)], "第五版", nid=1906)[0][0])
+
+    def test_exit_check_code_job_orig_section_not_gated(self):
+        """原件节写的是现成实现（照现成代码改）：不是照原片做的成品活，不拦。"""
+        self.handoff_item(["放行检查：原件=现成实现（deliver.py）；我们=现成实现（在它上面改）；证据=/tmp"])
+        self.assertEqual(deliver.exit_check([], "改好了", nid=1906), ([], []))
+        self.assertEqual(deliver.register_handoff_refs(1906), [])
+
 
 if __name__ == "__main__":
     unittest.main()
