@@ -10,13 +10,13 @@
 // bothouse fork（#549）：右键「大小」的三档。中档 260 来自用户 22:59「默认尺寸调小（参照线上旧桌宠 260）」；
 // 小、大两档按中档的约 0.75 倍、1.4 倍取整（都在上游默认 462 以内）。
 const PET_SIZES = [
-  ['小', 200],
-  ['中', 260],
-  ['大', 360],
+  ['small', 200],
+  ['medium', 260],
+  ['large', 360],
 ];
 
 // 菜单首项文案随宿主形态变：桌面应用唤起主窗口，独立模式打开本机 AI 设置页，web 宿主打开站点。
-const OPEN_LABEL = { desktop: '打开软件', standalone: '打开 AI 设置', web: '打开网站' };
+const OPEN_LABEL = { desktop: 'openDesktop', standalone: 'openStandalone', web: 'openWeb' };
 
 /** 睡觉拒绝台词的气泡时长（ms）：比默认 10s 略短，它只是「被打扰了」的一句回绝。 */
 const SLEEP_REFUSE_BUBBLE_MS = 8000;
@@ -28,31 +28,32 @@ Object.assign(PetSprite.prototype, {
     e.preventDefault();
     this.stopThrow(); // 菜单弹出前停住飞行中的宠物
     this.stopMove(); // 菜单悬停期间宠物不漫游
+    const text = config.menuText;
     // 桌面专属工具根项 + 共享菜单树（动作 → 分类 → 具体动画）。碎碎念/对话无条件显示：手动触发
     // 不受 whisperEnabled 限制（该字段只影响自动轮询）。首项文案与去向随宿主形态变，见 OPEN_LABEL。
     // 顺序：打开软件 / 余额 / 待办 / 碎碎念 / 对话 / 配图 / 睡觉 → 动作树 → 显示位置 / 重载配置 / 回到初始位置。
     const tools = [
       {
-        label: OPEN_LABEL[OPEN_TARGET],
+        label: CONFIG.opensBothouseDashboard ? text.openBothouseDashboard : text[OPEN_LABEL[OPEN_TARGET]],
         action: 'open-site',
-        hint: OPEN_SHORTCUT_HINT,
+        hint: text.openShortcut.replace('{modifier}', OPEN_SHORTCUT_MODIFIER),
       },
       // 「查看余额」无条件显示：关了 balanceEnabled 的宠物也能点，手动请求不受开关限制，点了一定给答复。
-      { label: '查看余额', action: 'show-balance' },
+      { label: text.balance, action: 'show-balance' },
       // 「待办事项」是待办面板的唯一入口（单击宠物不再弹面板），排在余额之后。
-      { label: '待办事项', action: 'todo', hint: S.TODO_HOTKEY_HINT },
-      { label: '碎碎念', action: 'whisper' },
-      { label: '对话', action: 'chat', hint: S.CHAT_HOTKEY_HINT },
+      { label: text.todo, action: 'todo', hint: S.formatMenuKey(text, S.TODO_HOTKEY) },
+      { label: text.whisper, action: 'whisper' },
+      { label: text.chat, action: 'chat', hint: S.formatMenuKey(text, S.CHAT_HOTKEY) },
     ];
     // 「配图」：与浏览器端同一份分支（纳入对话的配图 / 其他），点一张就用它说一句；没有可用图时
     // 返回 null，整项不出现。数据来自拍平层吹入的条目级字段（this.pet.memes / chatImageEnabled /
     // chatImageLimit），与网页端同一个 flattenConfigPets；缩略图走 BASE 的 /pic/memes 绝对地址
     // （桌面窗口是 file://，相对路径取不到图）。
-    const memeBranch = S.buildMemeBranch(this.pet, (name) => S.memeThumbUrl(BASE, this.pet.assetRoot, name));
+    const memeBranch = S.buildMemeBranch(this.pet, (name) => S.memeThumbUrl(BASE, this.pet.assetRoot, name), text);
     if (memeBranch) tools.push(memeBranch);
     // bothouse fork：形象（内置 + 已装的推荐形象）和推荐形象（别人家的开源形象，点了才下载）。
     // 列表右键时顺手刷新，供下一次用；首次在 initPanels 里预取。
-    const skinBranches = this.buildSkinBranches();
+    const skinBranches = this.buildSkinBranches(text);
     void this.refreshSkins();
     // 放在配图之后、睡觉之前：桌宠在窗口底部，菜单越靠下子菜单越容易被窗口底边裁掉
     tools.push(...skinBranches);
@@ -60,11 +61,12 @@ Object.assign(PetSprite.prototype, {
     // 排在「配图」之后、动作树之前（与浏览器端的菜单同一排法）。
     // 该条目没配 animations.sleep 就整项不出现——与配置注释「不写 = 没有睡觉功能」一致。
     if (Array.isArray(this.animations.sleep) && this.animations.sleep.length > 0) {
-      if (this.sleeping) tools.push({ label: '起来', action: 'wake', hint: S.SLEEP_HOTKEY_HINT });
-      else tools.push({ label: '睡觉', action: 'sleep', hint: S.SLEEP_HOTKEY_HINT });
+      const hint = S.formatMenuKey(text, S.SLEEP_HOTKEY);
+      if (this.sleeping) tools.push({ label: text.wake, action: 'wake', hint });
+      else tools.push({ label: text.sleep, action: 'sleep', hint });
     }
     // 动作树之后是维护类：显示位置 → 重载配置 → 回到初始位置。
-    const displayBranch = S.displayMenuBranch();
+    const displayBranch = S.displayMenuBranch(text);
     if (OPEN_TARGET === 'standalone') {
       // 独立模式没有网页端：选「仅网页」会让宠物从桌面消失却哪里都不出现，「两者」与「仅桌面」
       // 在视觉上完全等价。bothouse 桌宠正是独立模式运行，右键只保留有实际去向的「仅桌面 / 都不」。
@@ -79,21 +81,22 @@ Object.assign(PetSprite.prototype, {
       displayBranch,
       // bothouse fork（#549）：每只自己的大小，写回这只所在的配置层（POST /pet-size），由宿主重载生效。
       {
-        label: '大小',
-        children: PET_SIZES.map(([label, size]) => ({
-          label: (this.pet.size === size ? '✓ ' : '　') + label + '（' + size + '）',
+        label: text.size,
+        children: PET_SIZES.map(([key, size]) => ({
+          label: (this.pet.size === size ? '✓ ' : '　') + text[key] + ' (' + size + ')',
           action: 'set-size',
           size,
         })),
       },
       // 重载配置：请宿主重启桌面 Helper，全部窗口按最新配置重建。维护动作，排在回到初始位置之前。
-      { label: '重载配置', action: 'reload' },
-      { label: '回到初始位置', action: 'home' },
+      { label: text.reload, action: 'reload' },
+      ...(OPEN_TARGET === 'standalone' ? [{ label: text.menuLanguage, action: 'menu-language' }] : []),
+      { label: text.home, action: 'home' },
     ];
     // 第三方菜单项统一收在「更多」下：label 唯一的直接平铺，label 重名的按 owner 分子菜单。
     // 放在最后——「更多」不插在工具项与动作之间。
-    const more = S.buildMoreBranch(this.menuItems);
-    const tree = tools.concat(S.buildMenuTree(this.animations), tail, more ? [more] : []);
+    const more = S.buildMoreBranch(this.menuItems, text);
+    const tree = tools.concat(S.buildMenuTree(this.animations, text), tail, more ? [more] : []);
     if (!tree.length) return;
     this.menuOpen = true;
     this.setInteractive(true); // 菜单是窗口内 DOM：悬停期间整窗保持可交互，关闭后恢复命中区穿透
@@ -142,6 +145,10 @@ Object.assign(PetSprite.prototype, {
     }
     if (leaf.action === 'open-site') {
       if (window.petBridge) window.petBridge.openDshSite(ORIGIN); // 系统默认浏览器打开（等效 Ctrl+点击链接）
+      return;
+    }
+    if (leaf.action === 'menu-language') {
+      window.petBridge?.openDshSite(ORIGIN, 'menu-language');
       return;
     }
     if (leaf.action === 'show-balance') {
@@ -223,7 +230,7 @@ Object.assign(PetSprite.prototype, {
     }
   },
 
-  buildSkinBranches() {
+  buildSkinBranches(text) {
     const sk = this.skins;
     if (!sk) return [];
     const mark = (on, label) => (on ? '✓ ' : '　') + label;
@@ -237,12 +244,14 @@ Object.assign(PetSprite.prototype, {
         flat.push(leaf);
         continue;
       }
-      let g = groups.find((x) => x.label === b.group);
-      if (!g) groups.push((g = { label: b.group, children: [] }));
+      const groupLabel =
+        b.group === '自家角色' ? text.ownCharacters : b.group === '模型' ? text.modelCharacters : b.group;
+      let g = groups.find((x) => x.label === groupLabel);
+      if (!g) groups.push((g = { label: groupLabel, children: [] }));
       g.children.push(leaf);
     }
     const pick = [
-      { label: mark(sk.chosen === '', '跟绑定的角色走'), action: 'skin', skin: '' },
+      { label: mark(sk.chosen === '', text.followRole), action: 'skin', skin: '' },
       ...groups,
       ...flat,
       ...installed.map((r) => ({ label: mark(sk.chosen === r.id, r.name), action: 'skin', skin: r.id })),
@@ -253,19 +262,19 @@ Object.assign(PetSprite.prototype, {
           label: r.name + (r.installed ? ' ✓' : ''),
           action: r.installed ? 'skin' : 'skin-install',
           skin: r.id,
-          hint: r.installed ? '已装，点了换上' : '点了下载',
+          hint: r.installed ? text.installedSkin : text.downloadSkin,
         }))
-      : [{ label: '（还没有推荐，敬请期待）', action: 'skin-install', skin: '' }];
+      : [{ label: text.noRecommendedSkins, action: 'skin-install', skin: '' }];
     return [
-      { label: '换形象', children: pick },
-      { label: '推荐形象', children: rec },
+      { label: text.skins, children: pick },
+      { label: text.recommendedSkins, children: rec },
     ];
   },
 
   async selectSkin(id) {
     const ok = await S.postAction(BASE + '/skins/select', { id });
     if (!ok) {
-      this.showWhisper('换形象没成功', undefined, undefined, 6000, false);
+      this.showWhisper(config.menuText.skinChangeFailed, undefined, undefined, 6000, false);
       return;
     }
     await this.refreshSkins();
@@ -290,14 +299,23 @@ Object.assign(PetSprite.prototype, {
   async installSkin(id, label) {
     if (!id) return;
     const name = String(label || id).replace(/ ✓$/, '');
-    this.showWhisper('正在下载「' + name + '」，装好了告诉你', undefined, undefined, 8000, false);
+    const text = config.menuText;
+    const showStatus = (message) =>
+      this.showWhisper(
+        message.replace('{name}', () => name),
+        undefined,
+        undefined,
+        8000,
+        false,
+      );
+    showStatus(text.skinDownloading);
     const ok = await S.postAction(BASE + '/skins/install', { id });
     if (!ok) {
-      this.showWhisper('「' + name + '」没装上，看看网络再试', undefined, undefined, 8000, false);
+      showStatus(text.skinInstallFailed);
       return;
     }
     await this.refreshSkins();
-    this.showWhisper('「' + name + '」装好了，在「换形象」里选它', undefined, undefined, 8000, false);
+    showStatus(text.skinInstalled);
   },
 
   closeMenu() {
@@ -367,10 +385,10 @@ Object.assign(PetSprite.prototype, {
   /** 截一帧（主进程取宠物所在屏）；形状与浏览器侧 EncodedImage 一致，拿不到就抛给调用方决定。 */
   async captureEncoded() {
     if (!window.petBridge || typeof window.petBridge.captureScreen !== 'function') {
-      throw new Error('当前环境不支持截屏');
+      throw new Error(config.menuText.screenCaptureUnavailable);
     }
     const shot = await window.petBridge.captureScreen();
-    if (!shot) throw new Error('没有取到屏幕画面');
+    if (!shot) throw new Error(config.menuText.screenCaptureEmpty);
     return {
       base64: shot.data,
       mediaType: shot.mediaType,
@@ -388,7 +406,7 @@ Object.assign(PetSprite.prototype, {
     try {
       encoded = await this.captureEncoded();
     } catch (error) {
-      const reason = '截屏失败：' + (error && error.message ? error.message : error);
+      const reason = config.menuText.screenCaptureFailed + (error && error.message ? error.message : error);
       if (this.chatMount) {
         this.chatMount.flash(reason);
         return;
