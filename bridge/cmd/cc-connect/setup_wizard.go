@@ -200,8 +200,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	// task board come from the gate (core.EnsureGateForDSH), so the gate runs here as well.
 	gateSup, err := startGate(cfg)
 	if err != nil {
-		slog.Error("gate team synchronization failed", "error", err)
-		os.Exit(1)
+		slog.Error("gate team synchronization failed; local gate not started, setup wizard continues", "error", err)
 	}
 	stopDSHWeb := core.StartDSHWebSupervisor(cfg.DataDir, configWizardStore{})
 	// The sign-in link carries the token: it goes into a file only you can read and into the

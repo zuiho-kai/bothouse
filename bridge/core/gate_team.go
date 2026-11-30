@@ -67,8 +67,7 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 	team["subs"] = subs
 	for _, p := range projects {
 		old, _ := oldSubs[p.Name].(map[string]any)
-		if p.Name == root && oldLead != nil && !isDSHEntry(oldLead) &&
-			(p.DisplayName == oldLead["name"] || gateMemberAlias(oldLead, p.Name)) {
+		if p.Name == root && oldLead != nil && !isDSHEntry(oldLead) {
 			old = oldLead
 		}
 		member := map[string]any{}
@@ -77,6 +76,10 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		}
 		delete(member, "kind") // A configured project is not a native DSH member.
 		name := p.DisplayName
+		oldName, _ := old["name"].(string)
+		if name == "" {
+			name = oldName
+		}
 		if name == "" {
 			name = p.Name
 		}
@@ -94,6 +97,9 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		}
 		if !slices.Contains(aliases, p.Name) {
 			aliases = append(aliases, p.Name)
+		}
+		if oldName != "" && oldName != name && !slices.Contains(aliases, oldName) {
+			aliases = append(aliases, oldName)
 		}
 		member["aliases"] = aliases
 		if p.Name == root {

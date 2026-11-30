@@ -933,8 +933,7 @@ func runMain() {
 
 	gateSup, err := startGate(cfg)
 	if err != nil {
-		slog.Error("gate team synchronization failed", "error", err)
-		os.Exit(1)
+		slog.Error("gate team synchronization failed; local gate not started, other projects continue", "error", err)
 	}
 
 	slog.Info("bothouse is running", "projects", len(engines))

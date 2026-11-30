@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"path/filepath"
 
 	ccconnect "github.com/chenhg5/cc-connect"
@@ -20,9 +21,7 @@ func init() {
 // reloads it.
 func startGate(cfg *config.Config) (*core.GateSupervisor, error) {
 	core.SetLocalGatePort(cfg.Gate.Port)
-	if err := syncConfiguredGateTeam(cfg); err != nil {
-		return nil, err
-	}
+	syncErr := syncConfiguredGateTeam(cfg)
 	core.PersistGatePort = config.SetGatePort
 	want := core.DSHRouteConfigured()
 	for _, p := range cfg.Projects {
@@ -36,8 +35,10 @@ func startGate(cfg *config.Config) (*core.GateSupervisor, error) {
 	}
 	gs.SetVectorURL(cfg.Gate.GateVectorURL())
 	core.SetActiveGateSupervisor(gs)
-	gs.Run(want)
-	return gs, nil
+	// A broken roster stops routing, not unrelated projects or the repair wizard.
+	// Keep the failure visible to both startup callers, and leave the file untouched.
+	gs.Run(want && syncErr == nil)
+	return gs, syncErr
 }
 
 func syncConfiguredGateTeam(cfg *config.Config) error {
@@ -45,11 +46,12 @@ func syncConfiguredGateTeam(cfg *config.Config) error {
 	fallback, fallbackCount := "", 0
 	for _, p := range cfg.Projects {
 		workDir, _ := p.Agent.Options["work_dir"].(string)
+		_, displayName, primary := projectTeamStatus(cfg.DataDir, p)
 		snapshot.Projects = append(snapshot.Projects, core.WizardExistingProject{
-			Name: p.Name, DisplayName: p.TeamName, AgentType: p.Agent.Type,
+			Name: p.Name, DisplayName: displayName, AgentType: p.Agent.Type,
 			WorkDir: workDir, Platforms: platformOptsByType(p.Platforms), GateURL: p.GateURL,
 		})
-		if _, _, primary := projectTeamStatus(cfg.DataDir, p); primary {
+		if primary {
 			fallback, fallbackCount = p.Name, fallbackCount+1
 		}
 	}
@@ -57,5 +59,8 @@ func syncConfiguredGateTeam(cfg *config.Config) error {
 		fallback = ""
 	}
 	_, err := core.SyncGateTeam(cfg.DataDir, snapshot, fallback)
-	return err
+	if err != nil {
+		return fmt.Errorf("sync gate team %q: %w", filepath.Join(cfg.DataDir, "gate-team.json"), err)
+	}
+	return nil
 }
