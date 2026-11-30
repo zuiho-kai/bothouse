@@ -394,6 +394,8 @@ async function connect() {
     return fail('连不上家里的电脑。', OUTSIDE);
   }
 }
+// 页面开着时又点了主人新发的邀请链接（只有 # 后面变了，浏览器不会重新载入）：重新载入按新链接走（#2186 审稿 P1-5）。
+window.addEventListener('hashchange', () => location.reload());
 // Back from the lock screen or another app: reconnect if the link dropped meanwhile.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && (T.dc === null || T.dc.readyState !== 'open')) connect(); });
 if (target && target.n) { document.title = target.n; $('title').textContent = (target.i ? '加入 ' : '连到 ') + target.n; }
