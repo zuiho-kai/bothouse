@@ -275,10 +275,14 @@ export async function apply(ctx, rawConfig) {
     host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger, name: computerName(),
     handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: true, lan }),
   });
-  const phoneOutside = (token, device) => {
+  // #2186 审稿 11: only send a freshly paired phone to the outside page when our server answers;
+  // otherwise it stays on the home-Wi-Fi page that already works. 等多久：沿用 pairing.mjs 手机页探 .local 名的量级。
+  const phoneOutside = async (token, device) => {
     phoneRemote.check();
+    if (!await phoneRemote.whenReady(3000)) return undefined;
     return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
   };
+  pairHost.onDrop = id => phoneRemote.dropDevice(id);
   phoneRemote.check();
   if (pairHost.list().length > 0) pairListener.ensure().catch(err => ctx.logger.warn('conest-collab: pairing listener: %s', err.message));
   // 来源：码有效期按分钟计（pairing.mjs CODE_TTL_MS），每分钟收一次没人用的配对监听。

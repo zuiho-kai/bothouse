@@ -82,7 +82,7 @@ function macKey() {
 const mac = async text => hex(await crypto.subtle.sign('HMAC', await macKey(), new TextEncoder().encode(text)));
 
 const OUTSIDE = '<p>在外面连不上家里的电脑：回家连上 WiFi 再点图标，或装 Tailscale（高阶）。</p>';
-function fail(text, tips) {
+function showFail(text, tips) {
   $('app').hidden = true;
   $('cover').hidden = false;
   $('status').textContent = text;
@@ -94,7 +94,33 @@ $('retry').onclick = () => connect();
 
 // ---- HTTP over the data channel -------------------------------------------------------------
 const T = window.__tunnel = { dc: null, n: 0, reqs: new Map(), streams: new Set() };
-T.send = m => T.dc.send(JSON.stringify(m));
+// 和电脑端 remote-p2p.mjs FRAME_MAX 同一份：一条超过 12 KiB 就拆段发（#2186 审稿 3，跨浏览器 16 KiB 以内才稳）。
+const FRAME_MAX = 12 * 1024;
+// 发送缓冲超过 1 MiB 先等它降下来再发（#2186 审稿 3 背压），同电脑端 HIGH_WATER。
+const HIGH_WATER = 1024 * 1024;
+let fid = 0;
+const bytes = t => new TextEncoder().encode(t).length;
+function drained(dc) {
+  if (dc.bufferedAmount <= HIGH_WATER) return Promise.resolve();
+  dc.bufferedAmountLowThreshold = HIGH_WATER >> 2;
+  return new Promise(r => dc.addEventListener('bufferedamountlow', r, { once: true }));
+}
+T.send = async m => {
+  const dc = T.dc, text = JSON.stringify(m);
+  if (bytes(text) <= FRAME_MAX) { dc.send(text); return; }
+  const step = FRAME_MAX >> 2, n = Math.ceil(text.length / step), f = ++fid;
+  for (let i = 0; i < n; i++) { await drained(dc); dc.send(JSON.stringify({ t: 'frag', f, i, n, s: text.slice(i * step, (i + 1) * step) })); }
+};
+const frags = new Map();
+function unframe(m) {
+  let p = frags.get(m.f);
+  if (p === undefined) frags.set(m.f, p = { got: 0, s: [] });
+  if (p.s[m.i] === undefined) p.got++;
+  p.s[m.i] = String(m.s);
+  if (p.got < m.n) return undefined;
+  frags.delete(m.f);
+  return p.s.join('');
+}
 function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
 function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 async function encode(path, init) {
@@ -113,7 +139,7 @@ async function encode(path, init) {
 function open(req, handler) {
   const id = ++T.n;
   T.reqs.set(id, handler);
-  T.send({ t: 'req', id, ...req });
+  T.send({ t: 'req', id, ...req }).catch(() => handler.gone());
   return id;
 }
 T.fetch = async (path, init = {}) => {
@@ -124,13 +150,24 @@ T.fetch = async (path, init = {}) => {
     const id = open(req, {
       head: m => { head = m; },
       data: m => parts.push(unb64(m.b)),
-      end: () => resolve(new Response(head.status === 204 ? null : new Blob(parts), { status: head.status, headers: { 'content-type': head.headers['content-type'] || '' } })),
+      // 204/205/304 不能带内容（Response 构造器会抛错）；没收到头当 502（#2186 审稿 10）。
+      end: () => {
+        if (head === undefined) return resolve(new Response(null, { status: 502 }));
+        const empty = [101, 103, 204, 205, 304].includes(head.status);
+        resolve(new Response(empty ? null : new Blob(parts), { status: head.status, headers: head.headers || {} }));
+      },
       gone: () => reject(new TypeError('Failed to fetch')),
     });
-    init.signal?.addEventListener('abort', () => { T.reqs.delete(id); T.send({ t: 'cancel', id }); reject(new DOMException('Aborted', 'AbortError')); });
+    init.signal?.addEventListener('abort', () => { T.reqs.delete(id); T.send({ t: 'cancel', id }).catch(() => {}); reject(new DOMException('Aborted', 'AbortError')); });
   });
 };
-T.blob = async path => URL.createObjectURL(await (await T.fetch(path)).blob());
+T.blob = async path => {
+  const r = await T.fetch(path);
+  if (!r.ok) throw new Error('blob ' + r.status);
+  return URL.createObjectURL(await r.blob());
+};
+// 浏览器 EventSource 默认重连间隔约 3 秒（HTML 标准 server-sent events「reconnection time」实现常见值）。
+const SSE_RETRY_MS = 3000;
 // An EventSource lookalike: opens the stream now and again after every reconnect.
 T.stream = (path, es) => {
   T.streams.add(es);
@@ -149,16 +186,18 @@ T.stream = (path, es) => {
           if (data !== '' || /^data:/m.test(block)) es._emit('message', new MessageEvent('message', { data }));
         }
       },
-      end: () => { es.readyState = 0; es._emit('error', new Event('error')); },
+      // 像浏览器自带的 EventSource 一样，流断了过几秒自己重连（#2186 审稿 4）；整条直连断了由 connect() 重连后统一重开。
+      end: () => { es.readyState = 0; es._emit('error', new Event('error')); setTimeout(() => es._start(), SSE_RETRY_MS); },
       gone: () => { es.readyState = 0; es._emit('error', new Event('error')); },
     });
-    es._cancel = () => { T.reqs.delete(id); try { T.send({ t: 'cancel', id }); } catch {} };
+    es._cancel = () => { T.reqs.delete(id); try { T.send({ t: 'cancel', id }).catch(() => {}); } catch {} };
   };
   es._start();
 };
 function onTunnel(raw) {
   let m; try { m = JSON.parse(raw); } catch { return; }
-  const h = T.reqs.get(m.id);
+  const h = m.t === 'frag' ? undefined : T.reqs.get(m.id);
+  if (m.t === 'frag') { const whole = unframe(m); if (whole === undefined) return; return onTunnel(whole); }
   if (h === undefined) return;
   if (m.t === 'head') h.head(m);
   else if (m.t === 'data') h.data(m);
@@ -167,6 +206,7 @@ function onTunnel(raw) {
 function tunnelDown() {
   for (const h of T.reqs.values()) h.gone();
   T.reqs.clear();
+  frags.clear();
 }
 
 // Runs inside the frame before the channel page's own script.
@@ -175,13 +215,20 @@ window.fetch=(i,o)=>T.fetch(typeof i==='string'?i:String(i.url||i),o||{});
 window.EventSource=class{constructor(u){this.url=String(u);this.readyState=0;this.onopen=null;this.onmessage=null;this.onerror=null;this._l={};T.stream(this.url,this)}
 addEventListener(t,f){(this._l[t]||(this._l[t]=[])).push(f)}removeEventListener(t,f){this._l[t]=(this._l[t]||[]).filter(x=>x!==f)}
 _emit(t,e){try{this['on'+t]&&this['on'+t](e)}catch(x){console.warn(x)}for(const f of this._l[t]||[])f(e)}close(){this.readyState=2;T.streams.delete(this);this._cancel&&this._cancel()}};
-const fix=n=>{if(n.tagName!=='IMG')return;const s=n.getAttribute('src');if(!s||!s.startsWith('/collab/'))return;n.removeAttribute('src');T.blob(s).then(u=>{n.src=u}).catch(()=>{})};
-new MutationObserver(ms=>{for(const m of ms){if(m.type==='attributes')fix(m.target);else for(const n of m.addedNodes){if(n.nodeType!==1)continue;fix(n);n.querySelectorAll&&n.querySelectorAll('img').forEach(fix)}}}).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['src']});
+const d=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');const sa=Element.prototype.setAttribute;
+const load=(n,s)=>{T.blob(s).then(u=>{n.addEventListener('load',()=>URL.revokeObjectURL(u),{once:true});d.set.call(n,u)}).catch(()=>{n.dispatchEvent(new Event('error'))})};
+Object.defineProperty(HTMLImageElement.prototype,'src',{configurable:true,get(){return d.get.call(this)},set(v){const s=String(v);if(s.startsWith('/collab/'))load(this,s);else d.set.call(this,v)}});
+Element.prototype.setAttribute=function(k,v){if(this instanceof HTMLImageElement&&String(k).toLowerCase()==='src'&&String(v).startsWith('/collab/'))return load(this,String(v));return sa.call(this,k,v)};
+const fix=n=>{if(n.tagName!=='IMG')return;const s=n.getAttribute('src');if(!s||!s.startsWith('/collab/'))return;n.removeAttribute('src');load(n,s)};
+new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes){if(n.nodeType!==1)continue;fix(n);n.querySelectorAll&&n.querySelectorAll('img').forEach(fix)}}).observe(document,{subtree:true,childList:true});
+document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href^="/collab/"]');if(!a)return;e.preventDefault();const w=a.getAttribute('download');
+T.fetch(a.getAttribute('href')).then(r=>{if(!r.ok)throw 0;return r.blob()}).then(b=>{const u=URL.createObjectURL(b);const x=document.createElement('a');x.href=u;if(w!==null)x.download=w||'';else x.target='_blank';document.body.append(x);x.click();x.remove();setTimeout(()=>URL.revokeObjectURL(u),60000)}).catch(()=>alert('打开失败'))},true);
 })()<\/script>`;
 
 let loaded = false;
 async function showApp() {
-  if (loaded) { for (const es of T.streams) es._start(); return; }
+  // 重连成功：把出错时盖上的遮罩撤掉，回到聊天（#2186 审稿 2）。
+  if (loaded) { $('cover').hidden = true; $('app').hidden = false; for (const es of T.streams) es._start(); return; }
   const r = await T.fetch('/collab', { headers: { accept: 'text/html' } });
   if (!r.ok) throw new Error('page ' + r.status);
   const html = await r.text();
@@ -209,14 +256,21 @@ function iceDone(p) {
 function opened(p, dc) {
   return new Promise((resolve, reject) => {
     dc.onopen = () => resolve();
-    p.addEventListener('connectionstatechange', () => { if (p.connectionState === 'failed') reject(new Error('p2p')); });
+    const bad = () => { if (['failed', 'closed'].includes(p.connectionState) || ['failed', 'closed'].includes(p.iceConnectionState)) reject(new Error('p2p')); };
+    p.addEventListener('connectionstatechange', bad);
+    p.addEventListener('iceconnectionstatechange', bad);
   });
 }
 function reply(dc) {
   return new Promise((resolve, reject) => {
     dc.onmessage = e => { try { const m = JSON.parse(e.data); if (m.t === 'auth-ok') resolve(); else reject(new Error('auth')); } catch { reject(new Error('auth')); } };
+    dc.onclose = () => reject(new Error('p2p'));
   });
 }
+// 每一步最多等这么久，超时按连不上处理，不再卡死在「正在连接」（#2186 审稿 6）。
+// 收集地址同电脑端 GATHER_MAX_MS；打通加认证给 20 秒：实测外网直连 3～5 秒（#2186 走查）。
+const GATHER_MAX_MS = 5000, OPEN_MAX_MS = 20000;
+const within = (pr, ms, ok) => Promise.race([pr, new Promise((resolve, reject) => setTimeout(() => ok ? resolve() : reject(new Error('p2p')), ms))]);
 
 // ---- #2186 joining by invite ---------------------------------------------------------------
 const sha = async text => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
@@ -235,13 +289,13 @@ async function join(name) {
     let r;
     try {
       r = await fetch('/h/' + target.h + '/signal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ join: { inv, th, name }, ts, mac: await sig(`${target.h}|join|${inv}|${th}|${ts}|${name}`) }) });
-    } catch { return fail('手机现在上不了网。', '<p>网络好了再点「再试一次」。</p>'); }
+    } catch { return showFail('手机现在上不了网。', '<p>网络好了再点「再试一次」。</p>'); }
     // 中继等太久会先放弃（504），主人还没点：接着等。
     if (r.status === 504 || r.status === 524) continue;
-    if (r.status === 503) return fail('主人的电脑现在不在线。', '<p>请主人打开电脑上的 bothouse 后，再点「再试一次」。</p>');
+    if (r.status === 503) return showFail('主人的电脑现在不在线。', '<p>请主人打开电脑上的 bothouse 后，再点「再试一次」。</p>');
     const j = await r.json().catch(() => ({}));
-    if (!r.ok || j.error) return fail(j.error || ('加入失败（' + r.status + '）'));
-    if (j.mac !== await sig(`${target.h}|joined|${th}|${j.d}|${ts}`)) return fail('收到的连接信息校验没通过，已拒绝。');
+    if (!r.ok || j.error) return showFail(j.error || ('加入失败（' + r.status + '）'));
+    if (j.mac !== await sig(`${target.h}|joined|${th}|${j.d}|${ts}`)) return showFail('收到的连接信息校验没通过，已拒绝。');
     const kept = { h: target.h, d: j.d, t: target.t, n: target.n || '', g: '1' };
     try { localStorage.setItem(KEEP, JSON.stringify(kept)); } catch {}
     history.replaceState(null, '', '#' + new URLSearchParams(kept));
@@ -260,16 +314,18 @@ async function connect() {
     $('retry').onclick = () => { $('joinForm').hidden = false; $('retry').hidden = true; $('tips').hidden = true; $('status').textContent = ''; };
     return;
   }
-  if (target === null) return fail('这个图标还没和电脑配对。', '<p>先回家连上 WiFi，在电脑 bothouse 的「其他电脑」里点「让手机连我」，用手机相机扫二维码。</p>');
+  if (target === null) return showFail('这个图标还没和电脑配对。', '<p>先回家连上 WiFi，在电脑 bothouse 的「其他电脑」里点「让手机连我」，用手机相机扫二维码。</p>');
   busy = true;
   $('retry').hidden = true; $('tips').hidden = true;
   if (!loaded) { $('cover').hidden = false; $('status').textContent = '正在连接 ' + (target.n || '家里的电脑') + '…'; }
   try { pc?.close(); } catch {}
   const p = pc = new RTCPeerConnection({ iceServers: STUN.map(urls => ({ urls })) });
+  // 没连成的这一次，关掉它占的连接（#2186 审稿 6）。
+  const fail = (text, tips) => { try { p.close(); } catch {} return showFail(text, tips); };
   try {
     const dc = p.createDataChannel('dsh', { ordered: true });
     await p.setLocalDescription(await p.createOffer());
-    await iceDone(p);
+    await within(iceDone(p), GATHER_MAX_MS, true);
     const sdp = p.localDescription.sdp;
     const ts = Date.now();
     let r;
@@ -282,10 +338,10 @@ async function connect() {
     if (!r.ok || j.error) { busy = false; return fail(j.error || ('连接失败（' + r.status + '）')); }
     if (j.mac !== await mac(`${target.h}|${target.d}|${ts}|answer|${j.sdp}`)) { busy = false; return fail('收到的连接信息校验没通过，已拒绝。'); }
     await p.setRemoteDescription({ type: 'answer', sdp: j.sdp });
-    await opened(p, dc);
+    await within(opened(p, dc), OPEN_MAX_MS);
     const ok = reply(dc);
     dc.send(JSON.stringify({ t: 'auth', token: target.t }));
-    await ok;
+    await within(ok, OPEN_MAX_MS);
     dc.onmessage = e => onTunnel(e.data);
     dc.onclose = () => { if (T.dc === dc) { T.dc = null; tunnelDown(); connect(); } };
     T.dc = dc;

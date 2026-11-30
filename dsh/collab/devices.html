@@ -274,8 +274,13 @@ const asked = new Set();
 async function watchJoins() {
   for (;;) {
     let joins = [];
-    try { joins = (await api('api/pair/joins?wait=1')).joins; }
-    catch { await new Promise(r => setTimeout(r, 5000)); continue; }
+    let r;
+    try { r = await fetch('api/pair/joins?wait=1', { credentials: 'same-origin' }); } catch { r = undefined; }
+    // 这台的 DSH 没有邀请功能（旧版）就不等了。
+    if (r !== undefined && r.status === 404) return;
+    try { joins = r !== undefined && r.ok ? (await r.json()).joins : []; } catch { joins = []; }
+    // 断网或出错：隔 5 秒再等（拍的值，只为不连环空转）。
+    if (r === undefined || !r.ok) { await new Promise(res => setTimeout(res, 5000)); continue; }
     for (const j of joins) {
       if (asked.has(j.id)) continue;
       asked.add(j.id);

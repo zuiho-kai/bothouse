@@ -35,8 +35,9 @@ async function phone({ remote, device, token, mac }) {
   await new Promise(r => { if (pc.iceGatheringState === 'complete') r(); else pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && r(); });
   const sdp = pc.localDescription.sdp, ts = Date.now();
   const sign = mac ?? hmac(token, offerText({ h: remote.hostId, d: device.id, ts, sdp }));
-  const j = await remote.answer(JSON.stringify({ d: device.id, ts, sdp, mac: sign }));
-  return { pc, dc, ts, j };
+  const raw = JSON.stringify({ d: device.id, ts, sdp, mac: sign });
+  const j = await remote.answer(raw);
+  return { pc, dc, ts, j, raw };
 }
 
 test('a paired phone gets a signed answer and talks to the computer directly', async () => {
@@ -108,5 +109,33 @@ test('a friend the owner turns down is not let in', async () => {
   remote.decide(th, false);
   assert.equal((await pending).code, 'denied');
   assert.equal(host.verify('t2'), undefined);
+  await remote.stop();
+});
+
+test('big messages are split under the data-channel size limit and put back together', async () => {
+  const { frames, unframer, FRAME_MAX } = await import('./remote-p2p.mjs');
+  const value = { t: 'data', id: 1, b: 'x'.repeat(50_000), zh: '中文'.repeat(9000) };
+  let f = 0;
+  const parts = frames(value, () => ++f);
+  assert.ok(parts.length > 1);
+  for (const p of parts) assert.ok(Buffer.byteLength(p) <= 16 * 1024, `piece ${Buffer.byteLength(p)} bytes`);
+  const join = unframer();
+  let whole;
+  for (const p of parts.reverse()) whole = join(JSON.parse(p)) ?? whole;
+  assert.deepEqual(JSON.parse(whole), value);
+  assert.equal(frames({ t: 'end', id: 1 }, () => 0).length, 1);
+  assert.ok(FRAME_MAX < 16 * 1024);
+});
+
+test('an old or replayed offer is refused', async () => {
+  const { remote, device, token } = await setup();
+  const old = Date.now() - 10 * 60_000;
+  const j = await remote.answer(JSON.stringify({ d: device.id, ts: old, sdp: 'v=0', mac: hmac(token, offerText({ h: remote.hostId, d: device.id, ts: old, sdp: 'v=0' })) }));
+  assert.equal(j.code, 'stale');
+  const first = await phone({ remote, device, token });
+  assert.ok(first.j.sdp);
+  first.pc.close();
+  // The very same signed offer sent a second time (a replay) gets no answer.
+  assert.equal((await remote.answer(first.raw)).code, 'stale');
   await remote.stop();
 });

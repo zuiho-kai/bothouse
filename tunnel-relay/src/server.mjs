@@ -14,7 +14,7 @@
 // All are overridable via env in main.mjs.
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
-import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
+import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 
 const ID = "[a-f0-9]{64}";
@@ -75,6 +75,7 @@ export function createRelay({
     }
     return ++entry.count > limit;
   };
+  const sameText = (a, b) => typeof a === "string" && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
   const release = (id, cancel = false) => {
     const p = pending.get(id);
     if (!p) return;
@@ -115,7 +116,7 @@ export function createRelay({
       if ((url.pathname === "/m" || url.pathname === "/m/") && req.method === "GET") {
         res.writeHead(200, {
           "content-type": "text/html; charset=utf-8",
-          "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'",
+          "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'",
         });
         return res.end(phonePage);
       }
@@ -135,6 +136,7 @@ export function createRelay({
           chunks.push(chunk);
         }
         if (hosts.get(signal[1]) !== host) return fail(res, 503, "HOST_OFFLINE");
+        if (host.requests.size >= maxPerHost || pending.size >= maxPending) return fail(res, 429, "RELAY_BUSY");
         const id = randomUUID();
         const timer = setTimeout(() => {
           release(id);
@@ -143,10 +145,10 @@ export function createRelay({
         timer.unref();
         pending.set(id, { host, res, timer, started: false, signal: true });
         host.requests.add(id);
-        res.on("close", () => release(id));
+        res.on("close", () => release(id, true));
         if (!send(host.ws, { type: "signal", id, body: Buffer.concat(chunks).toString("base64") })) {
           release(id);
-          return fail(res, 503, "HOST_OFFLINE");
+          return fail(res, 429, "RELAY_BUSY");
         }
         log("signal", { hostId: host.id, bytes: size });
         return;
@@ -225,13 +227,16 @@ export function createRelay({
               m.signature.length > 128 // 沿用 Kooyu server.mjs#L479
             )
               throw new Error("Invalid identity");
-            if (admissionCode && m.admission !== admissionCode) return ws.close(4403, "Admission code required");
+            if (admissionCode && !sameText(m.admission, admissionCode)) return ws.close(4403, "Admission code required");
             const der = Buffer.from(m.publicKey, "base64"),
               pub = createPublicKey({ key: der, format: "der", type: "spki" });
             if (pub.asymmetricKeyType !== "ed25519" || !verify(null, Buffer.from(challenge), pub, Buffer.from(m.signature, "base64")))
               throw new Error("Invalid signature");
             const id = createHash("sha256").update(der).digest("hex");
-            if (hosts.has(id) || hosts.size >= maxHosts) return ws.close(1013, "Already connected or capacity reached");
+            // #2186 审稿 8：同一台电脑（已验签）换网或睡醒重连时，旧连接可能还半开着，新的顶掉旧的。
+            const old = hosts.get(id);
+            if (old !== undefined) old.ws.terminate();
+            else if (hosts.size >= maxHosts) return ws.close(1013, "Already connected or capacity reached");
             // Optional host-signed encryption key, passed through untouched for GET /h/<id>/key.
             // 长度上限沿用上面 publicKey / signature 的上限。
             const extra = {};

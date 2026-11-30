@@ -334,6 +334,8 @@ export class PairHost {
   /** Forget a device and end every response it still has open. */
   drop(id) {
     this.devices.delete(id);
+    // #2186 审稿 4: whoever holds other links for this device (the phone's direct link) ends them too.
+    this.onDrop?.(id);
     const set = this.open.get(id);
     this.open.delete(id);
     for (const res of set ?? []) res.destroy();
@@ -796,7 +798,7 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         res.setHeader('set-cookie', pairCookie(token, device));
         // #2186: a remembered phone also gets the page it keeps as its icon, which reaches this
         // machine from outside the home Wi-Fi too.
-        const away = device.mode === 'remember' ? outside?.(token, device) : undefined;
+        const away = device.mode === 'remember' ? await outside?.(token, device) : undefined;
         return sendJSON(res, 200, { ok: true, device, host_name: name, to: '/collab', outside: away ?? null });
       }
       if (url.pathname === '/collab/pair/claim' && req.method === 'POST') {

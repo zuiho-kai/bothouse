@@ -26,11 +26,45 @@ const CHALLENGE_PREFIX = 'bothouse-tunnel-relay-v1:';
 // 重连退避沿用 #2314 tunnel-host.mjs（Kooyu 做法）：500 ms 起翻倍，最多 30 秒。
 const BACKOFF_FIRST_MS = 500;
 const BACKOFF_MAX_MS = 30_000;
-// 数据通道单条消息按 16 KiB 切：MDN「Using WebRTC data channels · Understanding message size limits」说跨浏览器只有 16 KiB 以内稳。
-const CHUNK = 16 * 1024;
-const BAD_GATEWAY = 502; // 来源：RFC 9110 15.6.3 Bad Gateway，连不上本机转接口时回它
+// 数据通道单条消息要在 16 KiB 以内：MDN「Using WebRTC data channels · Understanding message size limits」说跨浏览器只有 16 KiB 以内稳。
+// 原始字节按 8 KiB 切，base64 后约 11 KiB，加上外层字段仍在 16 KiB 内（#2186 审稿 3：原来 16 KiB 切完实测 21 KiB）。
+const CHUNK = 8 * 1024;
+// 任何一条 JSON 超过这个字节数就拆成几段发（手机页同一份），留出外层字段的余量。
+export const FRAME_MAX = 12 * 1024;
+// 缓冲超过这么多就先停读本机响应，等发出去再接着读（#2186 审稿 3 背压）；量级取 WebRTC 常见做法 1 MiB。
+const HIGH_WATER = 1024 * 1024;
+// 手机签名里的时间和电脑时钟差超过这么久就拒（防重放）；取中继最长等待 120 秒（tunnel-relay requestTimeoutMs）。
+const OFFER_MAX_AGE_MS = 120_000;
+// 一台设备同时最多这么多条直连，多出来关最旧的（#2186 审稿 5：重放的 offer 不能无限开连接）；手机 + 一次重连留余量。
+const PEERS_PER_DEVICE = 3;
+// 电脑端收集地址最多等这么久，超时就用已拿到的地址答复（#2186 审稿 5）。
+const GATHER_MAX_MS = 5000;
+const BAD_GATEWAY = 502;
+// 本机响应里透传给手机的头（#2186 审稿 10），同 pairing.mjs PASS_RESPONSE 的思路，加上跳转。
+const PASS_HEADERS = ['content-type', 'content-disposition', 'cache-control', 'etag', 'last-modified', 'location', 'content-range', 'accept-ranges']; // 来源：RFC 9110 15.6.3 Bad Gateway，连不上本机转接口时回它
 
 const hmacHex = (key, text) => createHmac('sha256', key).update(text).digest('hex');
+/** One JSON message as data-channel strings, split into pieces when it would exceed FRAME_MAX (the phone page reassembles). */
+export function frames(value, nextId) {
+  const text = JSON.stringify(value);
+  if (Buffer.byteLength(text) <= FRAME_MAX) return [text];
+  // Split by characters; a quarter of the byte limit keeps even all-CJK text inside it.
+  const step = FRAME_MAX >> 2, n = Math.ceil(text.length / step), f = nextId();
+  return Array.from({ length: n }, (_, i) => JSON.stringify({ t: 'frag', f, i, n, s: text.slice(i * step, (i + 1) * step) }));
+}
+/** Reassembles pieces made by frames(); returns the whole message text when complete, else undefined. */
+export function unframer() {
+  const parts = new Map();
+  return m => {
+    let p = parts.get(m.f);
+    if (p === undefined) parts.set(m.f, p = { got: 0, s: [] });
+    if (p.s[m.i] === undefined) p.got += 1;
+    p.s[m.i] = String(m.s);
+    if (p.got < m.n) return undefined;
+    parts.delete(m.f);
+    return p.s.join('');
+  };
+}
 const sameHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 /** What the phone signs, and what this computer signs back (the phone page builds the same strings). */
 export const offerText = ({ h, d, ts, sdp }) => `${h}|${d}|${ts}|offer|${sdp}`;
@@ -91,8 +125,23 @@ export class PhoneRemote {
     this.timer = undefined;
     this.stopped = false;
     this.peers = new Set();
+    // device id -> its open peer connections, oldest first (kick closes them; cap per device).
+    this.byDevice = new Map();
+    // offers already answered (by signature) within OFFER_MAX_AGE_MS: a replay is refused.
+    this.seen = new Map();
     this.loop = undefined;
     this.ready = false;
+    this.readyWaiters = [];
+  }
+
+  /** Resolves true once signed in to the relay, false after `ms` (#2186 审稿 11). */
+  whenReady(ms) {
+    if (this.ready) return Promise.resolve(true);
+    return new Promise(resolve => {
+      const t = setTimeout(() => { this.readyWaiters = this.readyWaiters.filter(w => w !== done); resolve(false); }, ms);
+      const done = () => { clearTimeout(t); resolve(true); };
+      this.readyWaiters.push(done);
+    });
   }
 
   get hostId() { return this.identity.hostId; }
@@ -136,6 +185,7 @@ export class PhoneRemote {
     const key = Buffer.from(String(inv), 'hex');
     const nm = String(name ?? '').trim().slice(0, 40);
     if (!/^[0-9a-f]{64}$/.test(String(th)) || !sameHex(o.mac, hmacHex(key, joinText({ h: this.hostId, inv, th, name: nm, ts: o.ts })))) return { error: '连接信息校验没通过', code: 'bad-sign' };
+    if (!Number.isFinite(o.ts) || Math.abs(Date.now() - o.ts) > OFFER_MAX_AGE_MS) return { error: '连接信息过期了，请再试一次。', code: 'stale' };
     const reply = d => ({ d, mac: hmacHex(key, joinedText({ h: this.hostId, th, d, ts: o.ts })) });
     // The relay gives up on a held request after a while and the friend's page asks again: the same
     // friend (same credential hash) finds the request still pending, or the yes already given.
@@ -178,6 +228,7 @@ export class PhoneRemote {
         ws.send(JSON.stringify({ type: 'authenticate', publicKey: this.identity.publicKey, signature }));
       } else if (m.type === 'ready') {
         this.ready = true;
+        for (const w of this.readyWaiters.splice(0)) w();
         this.backoff = BACKOFF_FIRST_MS;
         this.logger?.info?.('conest-collab: phone relay ready (%s)', this.hostId.slice(0, 8));
       } else if (m.type === 'signal' && typeof m.id === 'string') {
@@ -211,16 +262,34 @@ export class PhoneRemote {
     this.peers.clear();
     const s = this.loop;
     this.loop = undefined;
+    this.loopP = undefined;
     if (s !== undefined) { s.closeAllConnections?.(); await new Promise(r => s.close(() => r())); }
   }
 
-  /** Loopback copy of the pairing listener the data channels replay requests on. */
-  async loopback() {
-    if (this.loop !== undefined) return this.loop.address().port;
-    const s = createServer(this.handler);
-    await new Promise((resolve, reject) => { s.once('error', reject); s.listen(0, '127.0.0.1', resolve); });
-    this.loop = s;
-    return s.address().port;
+  /** Loopback copy of the pairing listener the data channels replay requests on (one, even when two phones arrive at once). */
+  loopback() {
+    this.loopP ??= new Promise((resolve, reject) => {
+      const s = createServer(this.handler);
+      s.once('error', err => { this.loopP = undefined; reject(err); });
+      s.listen(0, '127.0.0.1', () => { this.loop = s; resolve(s.address().port); });
+    });
+    return this.loopP;
+  }
+
+  /** A device was kicked or forgotten: end its direct links now, so its page learns at once. */
+  dropDevice(id) {
+    for (const pc of [...(this.byDevice.get(id) ?? [])]) { try { pc.close(); } catch { /* gone */ } }
+    this.byDevice.delete(id);
+    this.check();
+  }
+
+  /** Signed time near now and not answered before (#2186 审稿 5). */
+  fresh(ts, mac) {
+    const now = Date.now();
+    for (const [k, at] of this.seen) if (now - at > OFFER_MAX_AGE_MS) this.seen.delete(k);
+    if (!Number.isFinite(ts) || Math.abs(now - ts) > OFFER_MAX_AGE_MS || this.seen.has(mac)) return false;
+    this.seen.set(mac, now);
+    return true;
   }
 
   /** Check a phone's signed offer and return this computer's signed answer. */
@@ -231,6 +300,7 @@ export class PhoneRemote {
     if (d === undefined || d.mode !== 'remember') return { error: '这台手机没有和电脑配对，或已被电脑断开。请回家连上同一个 WiFi，在电脑上点「让手机连我」重新扫码。', code: 'revoked' };
     const key = Buffer.from(d.token_hash, 'hex');
     if (typeof o.sdp !== 'string' || !sameHex(o.mac, hmacHex(key, offerText({ h: this.hostId, d: d.id, ts: o.ts, sdp: o.sdp })))) return { error: '连接信息校验没通过', code: 'bad-sign' };
+    if (!this.fresh(o.ts, o.mac)) return { error: '连接信息过期了（手机时间和电脑差太多，或是旧的请求），请再试一次。', code: 'stale' };
     const sdp = await this.accept(o.sdp, d);
     return { sdp, mac: hmacHex(key, answerText({ h: this.hostId, d: d.id, ts: o.ts, sdp })) };
   }
@@ -241,13 +311,23 @@ export class PhoneRemote {
     const PeerConnection = ndc.PeerConnection ?? ndc.default?.PeerConnection;
     const pc = new PeerConnection(`phone-${d.id.slice(0, 8)}`, { iceServers: STUN });
     this.peers.add(pc);
+    let mine = this.byDevice.get(d.id);
+    if (mine === undefined) this.byDevice.set(d.id, mine = []);
+    mine.push(pc);
+    while (mine.length > PEERS_PER_DEVICE) { try { mine.shift().close(); } catch { /* gone */ } }
+    const drop = () => {
+      this.peers.delete(pc);
+      const list = this.byDevice.get(d.id);
+      if (list !== undefined) { const i = list.indexOf(pc); if (i >= 0) list.splice(i, 1); if (list.length === 0) this.byDevice.delete(d.id); }
+      try { pc.close(); } catch { /* gone */ }
+    };
     const port = await this.loopback();
-    const drop = () => { this.peers.delete(pc); try { pc.close(); } catch { /* gone */ } };
     pc.onStateChange(state => { if (state === 'failed' || state === 'closed') drop(); });
     pc.onDataChannel(dc => this.serve(dc, d.id, port, drop));
     // Answer once this computer knows its public address (first STUN answer) or gathering ends;
     // a blocked STUN server can hold the end back for a long time. Home addresses come first.
     const gathered = new Promise(resolve => {
+      setTimeout(resolve, GATHER_MAX_MS).unref?.();
       pc.onGatheringStateChange(state => { if (state === 'complete') resolve(); });
       pc.onLocalCandidate(c => { if (/ typ srflx /.test(c)) resolve(); });
     });
@@ -260,13 +340,27 @@ export class PhoneRemote {
 
   /** One phone's data channel: auth with its credential, then HTTP requests replayed on loopback. */
   serve(dc, deviceId, port, drop) {
-    let token;
+    let token, fid = 0;
     const open = new Map();
-    const out = v => { try { if (dc.isOpen()) dc.sendMessage(JSON.stringify(v)); } catch { /* closed */ } };
+    const paused = new Set();
+    const join = unframer();
+    // Returns false once the channel is gone; the caller then stops reading what it was sending.
+    const out = v => {
+      try {
+        if (!dc.isOpen()) return false;
+        for (const f of frames(v, () => ++fid)) dc.sendMessage(f);
+        return true;
+      } catch { return false; }
+    };
+    // Backpressure: past HIGH_WATER stop reading local responses until the buffer drains.
+    try { dc.setBufferedAmountLowThreshold(HIGH_WATER >> 2); } catch { /* old binding */ }
+    dc.onBufferedAmountLow?.(() => { for (const r of paused) r.resume(); paused.clear(); });
+    const full = () => { try { return dc.bufferedAmount() > HIGH_WATER; } catch { return false; } };
     dc.onClosed(() => { for (const r of open.values()) r.destroy(); open.clear(); drop(); });
     dc.onMessage(raw => {
       let m;
       try { m = JSON.parse(String(raw)); } catch { return; }
+      if (m.t === 'frag') { const whole = join(m); if (whole === undefined) return; try { m = JSON.parse(whole); } catch { return; } }
       if (token === undefined) {
         const dev = m.t === 'auth' ? this.host.verify(m.token) : undefined;
         if (dev === undefined || dev.id !== deviceId) { out({ t: 'auth-fail' }); dc.close(); return; }
@@ -281,8 +375,15 @@ export class PhoneRemote {
       const body = m.body === undefined ? undefined : Buffer.from(String(m.body), 'base64');
       if (body !== undefined) headers['content-length'] = body.length;
       const up = httpRequest({ host: '127.0.0.1', port, method: String(m.method ?? 'GET'), path: m.path, headers }, res => {
-        out({ t: 'head', id: m.id, status: res.statusCode, headers: { 'content-type': res.headers['content-type'] ?? '' } });
-        res.on('data', c => { for (let i = 0; i < c.length; i += CHUNK) out({ t: 'data', id: m.id, b: c.subarray(i, i + CHUNK).toString('base64') }); });
+        const headers = {};
+        for (const k of PASS_HEADERS) if (res.headers[k] !== undefined) headers[k] = String(res.headers[k]);
+        out({ t: 'head', id: m.id, status: res.statusCode, headers });
+        res.on('data', c => {
+          for (let i = 0; i < c.length; i += CHUNK) {
+            if (!out({ t: 'data', id: m.id, b: c.subarray(i, i + CHUNK).toString('base64') })) { res.destroy(); return; }
+          }
+          if (full()) { res.pause(); paused.add(res); }
+        });
         res.on('end', () => { open.delete(m.id); out({ t: 'end', id: m.id }); });
         res.on('error', () => { open.delete(m.id); out({ t: 'end', id: m.id }); });
       });
