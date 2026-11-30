@@ -17,8 +17,8 @@ import { createServer, request as httpRequest } from 'node:http';
 import WebSocket from 'ws';
 import { loadJSON, saveJSON } from './pairing.mjs';
 
-// 部署在 RackNerd 的中继（~/wiki/infra/access/hosts/racknerd.md）；自建或测试用环境变量换（plugin.mjs）。
-export const DEFAULT_RELAY = 'https://struggle-andale-half-putting.trycloudflare.com';
+// 部署在 RackNerd 的中继，固定 IP + Let's Encrypt IP 证书（~/wiki/infra/access/hosts/racknerd.md，#2186 审稿 1）；自建或测试用环境变量换（plugin.mjs）。
+export const DEFAULT_RELAY = 'https://23.94.57.60';
 // 公共 STUN（只让两边各自看到自己的公网地址，不经它传数据）：Cloudflare、小米（国内可达）、Google。手机页同一份。
 export const STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.miwifi.com:3478', 'stun:stun.l.google.com:19302'];
 // 沿用 tunnel-relay CHALLENGE_PREFIX。
