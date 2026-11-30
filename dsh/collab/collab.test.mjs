@@ -416,13 +416,25 @@ test('cloud-web #1798: a message sent while the first start is prepared is held,
   await tick();
   assert.match(hub.store.page(1, undefined, 1)[0].text, /还在准备，准备好会接着回这条/);
   const ju = connect(gw, 'bot=ju&name=橘');
-  // #2185: the first member online takes the held message at once, not only when the start is over.
-  assert.equal(ju.of('message').at(-1).content, '在吗', 'the held message is delivered once a member is online');
+  assert.equal(ju.of('message').length, 0);
   gw.release();
-  assert.equal(ju.of('message').filter(m => m.content === '在吗').length, 1, 'delivered once');
+  assert.equal(ju.of('message').at(-1).content, '在吗', 'the held message is delivered once a member is online');
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '再问一句' });
   await tick();
   assert.equal(ju.of('message').at(-1).content, '再问一句', 'not held after the start');
+});
+
+test('cloud-web #2185: held at a fresh start with no preparation, the first member online takes the message', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.hold();
+  gw.releaseOnAdmit = true;
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
+  await tick();
+  const ju = connect(gw, 'bot=ju&name=橘');
+  assert.equal(ju.of('message').at(-1).content, '在吗');
+  gw.release();
+  assert.equal(ju.of('message').filter(m => m.content === '在吗').length, 1, 'delivered once');
 });
 
 test('hub #1798: a member whose CLI is not logged in shows 需登录 (login), not online', () => {

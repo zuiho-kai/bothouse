@@ -195,6 +195,7 @@ export async function apply(ctx, rawConfig) {
     const text = prepText(p);
     if (prep === undefined) prep = hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text }).message;
     else if (prep.text !== text) prep = hub.edit(prep.id, 'system', 'system', text) ?? prep;
+    gateway.releaseOnAdmit = false; // preparing: held messages wait for its end
     if (p.stage === 'done' || p.stage === 'stopped') { prep = undefined; gateway.release(); }
     else gateway.hold();
   };
@@ -233,7 +234,7 @@ export async function apply(ctx, rawConfig) {
   if (wizard.length) ctx.logger.info('conest-collab: added wizard members %s', wizard.join(', '));
   // #2185: a fresh install has no member yet (they are being added, then dial in): a message sent before
   // then waits for the first one online instead of reaching no one.
-  if (store.members().length === 0) gateway.hold();
+  if (store.members().length === 0) { gateway.hold(); gateway.releaseOnAdmit = true; }
   bridge.sync();
   // First start of a plugin-only install: a DSH member plus one per local CLI found (in the background).
   roster.seedDefaults(join(config.dataDir, 'default-members.json'), () => detectClis(), ctx.logger, leadState, { dsh: !config.standalone })
@@ -369,7 +370,9 @@ export async function apply(ctx, rawConfig) {
         max_upload_bytes: config.maxUploadBytes,
         // #1445: the text cap in the unit the store compares (characters), so the panel checks a
         // typed message against the same number instead of keeping a second copy of it.
-        max_text_chars: MAX_TEXT });
+        max_text_chars: MAX_TEXT,
+        // #2185: run without DSH (standalone.mjs): the page does not label members DSH and is called bothouse.
+        standalone: config.standalone });
     }
     if (path === '/collab/api/events' && req.method === 'GET') return events(req, res);
     if (path === '/collab/api/lead' && req.method === 'GET') {
