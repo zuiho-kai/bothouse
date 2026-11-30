@@ -53,6 +53,54 @@ func TestReportVideoClaimNeedsTheCut(t *testing.T) {
 	}
 }
 
+// A code fix whose 「背景」 only mentions videos delivers no video; a cut named in 「背景」 alone is still one.
+func TestVideoInBackgroundIsNotAClaim(t *testing.T) {
+	e := NewEngine("orange", &stubAgent{}, nil, "", LangEnglish)
+	const tail = "\n给你的：无\n我加的：无\n细节：\n"
+	const codeRef = "- 根因是 `src/player.ts:12`\n"
+	// The report names its cut in the background and in its file list only.
+	const cutInBackground = "#1 背景：改片尾，共两项：换字幕、做一条样片。\n两项都好了，全长一分钟。\n要你做的：没有。"
+	cases := []struct {
+		name, body string
+		hold       bool
+	}{
+		{"fix, background mentions videos", "#1 背景：首页改版，导出的短片原来排在第二屏。\n首页排版已改好。\n要你做的：没有。" + tail + codeRef, false},
+		{"fix, waits for the reviewer", "#1 背景：合成视频的上传按钮没有反应。\n按钮已修好。\n要你做的：暂无，待审稿通过后再点一次按钮。" + tail + codeRef, false},
+		{"fix by pull request", "#1 背景：合成视频的上传按钮没有反应。\n按钮已修好。\n要你做的：没有。" + tail + "- PR /pull/7\n", false},
+		{"cut, background only", cutInBackground + tail, true},
+		{"cut, background and file list", cutInBackground + tail + "片名-成片-1080p.mp4: h264 1080x1920\n", true},
+		{"cut, no give line", cutInBackground + "\n我加的：无\n细节：\n片名-成片-720p.mp4: h264 720x1280\n", true},
+		{"cut, file list beside code", cutInBackground + tail + codeRef + "片名-成片-1080p.mp4: h264 1080x1920\n", true},
+		{"fix saying it made a cut", "#1 背景：修出片脚本。\n脚本修好了，样片已出。\n要你做的：没有。" + tail + codeRef, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			exit := len(reportDeliverableProblems("discord:ws", c.body, nil)) > 0
+			why := e.heldReportReviewProblem(&pendingReport{Key: c.name, Session: "discord:ws", Body: c.body})
+			if !c.hold && why != "" {
+				t.Fatalf("code fix held: %s", why)
+			}
+			if pass := strings.Contains(why, "成品视频没随交回"); exit != c.hold || pass != c.hold {
+				t.Fatalf("held at exit=%v, at pass=%v, want %v", exit, pass, c.hold)
+			}
+		})
+	}
+}
+
+// A handoff that names a video file wants one: its report is read whole even when it points at code.
+func TestVideoInHandoffKeepsTheClaim(t *testing.T) {
+	notes := filepath.Join(t.TempDir(), "h.md")
+	body := "#1 背景：出样片。\n新版一分钟。\n要你做的：没有。\n给你的：无\n我加的：无\n细节：\n- 片长改在 src/Film.tsx:12\n"
+	for text, want := range map[string]bool{"交付 片名.mp4": true, "修片长": false} {
+		if err := os.WriteFile(notes, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := reportVideoClaim(body, &teamTaskBoardItem{Where: notes}) != ""; got != want {
+			t.Fatalf("handoff %q: claim=%v, want %v", text, got, want)
+		}
+	}
+}
+
 // An analysis task cites the clip it studied in its details; that source is not its product.
 func TestExitVideoDoesNotAttachAnalysedSource(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "BV1EM4h6pESb.mp4")

@@ -292,6 +292,20 @@ func summaryProblems(summary string) []string {
 	return problems
 }
 
+// DonePart: what the part for the user says was done — after its 「背景：」 line, before 「要你做的：」.
+func DonePart(summary string) string {
+	lines := strings.Split(summary, "\n")
+	if ExitRules.background.MatchString(strings.TrimSpace(lines[0])) {
+		lines = lines[1:]
+	}
+	for i, l := range lines {
+		if loc := ExitRules.todo.FindStringIndex(l); loc != nil {
+			return strings.Join(append(lines[:i:i], l[:loc[0]]), "\n")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // GiveLine: the value of the part for the user's 「给你的：」 line (#1982) and whether it has one.
 func GiveLine(summary string) (string, bool) {
 	for _, l := range strings.Split(summary, "\n") {

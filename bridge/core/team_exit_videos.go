@@ -45,6 +45,34 @@ var exitVideoPathRe = regexp.MustCompile(`(?i)(?:~/|/)[^\s"'` + "`" + `<>()（�
 // verb with 成片/正片/样片 are.
 var reportVideoClaimRe = regexp.MustCompile(`(?i)(出|做|剪|渲|导|生成|拼|合成|输出|交付)[^。\n]{0,10}(视频|成片|正片|样片|短片|宣传片|片子|mv|video)|(视频|成片|正片|样片|短片|宣传片|片子)[^。\n]{0,6}(出好了|做好了|剪好了|渲好了|导出了|生成了|出炉了|已出|已做好|出来了)|(完成|做完)[^。\n]{0,4}(成片|正片|样片|短片|宣传片|片子)`)
 
+// reportCodeRefRe: the report points at code — a source file with its line (a fix's 「根因是 X（文件:行）」)
+// or a pull request. reportVideoFileRe: it names a video file, path or bare name.
+var (
+	reportCodeRefRe   = regexp.MustCompile(`(?i)/pull/\d+|\.(?:go|py|tsx?|jsx?|mjs|rs|kt|swift|java|css|sh|ps1)` + "`?" + `:\d+`)
+	reportVideoFileRe = regexp.MustCompile(`(?i)\.(?:mp4|mov|webm|mkv|m4v|avi)\b`)
+)
+
+// codeOnlyReport: the task delivers code and no video: its report points at code, and neither the report
+// nor the handoff names a video file.
+func codeOnlyReport(body string, item *teamTaskBoardItem) bool {
+	if !reportCodeRefRe.MatchString(body) || reportVideoFileRe.MatchString(body) {
+		return false
+	}
+	return item == nil || !reportVideoFileRe.MatchString(readNotes(item.Where))
+}
+
+// reportVideoClaim: the words in which the part for the user says this task made a video, "" when it does
+// not. 「背景」 and the 「要你做的」 label of a code-only report say nothing about what was made, so there only
+// what was done and what is asked of the user count. Any other report is read whole: a cut's report may
+// name the cut in 「背景」 alone.
+func reportVideoClaim(body string, item *teamTaskBoardItem) string {
+	head, _ := team.ExitSplit(body)
+	if codeOnlyReport(body, item) {
+		head = team.DonePart(head) + "\n" + team.UserTodo(head)
+	}
+	return reportVideoClaimRe.FindString(head)
+}
+
 // namedVideoPaths lists the existing local video files text names, each once, in order.
 func namedVideoPaths(text string) []string {
 	seen := map[string]bool{}
