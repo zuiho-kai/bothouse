@@ -154,12 +154,14 @@ class _KeepAlivePool:
                 data = resp.read()
                 status, reason = resp.status, resp.reason
                 will_close = resp.will_close
-            except (http.client.HTTPException, OSError):
+            except (http.client.HTTPException, OSError) as e:
                 try:
                     conn.close()
                 except Exception:
                     pass
-                if reused and attempt == 0:
+                # A timeout means the server is slow, not that the socket went stale: retrying would
+                # double the wait past gate_timeout_ms, so only retry on a dropped keep-alive socket.
+                if reused and attempt == 0 and not isinstance(e, TimeoutError):
                     # Stale keep-alive socket closed by server: retry once on a fresh connection.
                     continue
                 raise
