@@ -43,7 +43,7 @@ Object.assign(PetSprite.prototype, {
     el.muted = true;
     el.autoplay = true;
     el.playsInline = true;
-    el.onended = nextOnce ? () => this.handleEnded() : () => this.restartLoop(el);
+    el.onended = nextOnce ? () => this.handleEnded(next) : () => this.restartLoop(el);
     // 加载兜底（同浏览器端 10s 超时）：素材加载失败或卡住时必须释放 pending，否则它永久挂起——
     // 相同目标会被防重分支吞掉、不同目标靠 gen 覆盖，表现就是「点了没反应」。
     const loadGuard = (why) => {
@@ -287,7 +287,7 @@ Object.assign(PetSprite.prototype, {
     this.playOnce(next);
   },
 
-  handleEnded() {
+  handleEnded(name = this.anim) {
     // 播放回执：前台视频真的播完了 → 如实回 ended。放在拖拽守卫之前——「播完了」是既成事实，
     // 拖拽守卫管的是动画链怎么推进，不该影响回执的准确性。
     if (this.playback) {
@@ -295,6 +295,8 @@ Object.assign(PetSprite.prototype, {
       this.playback = null; // 先清再上报：后续链式换源不该把它当成「被打断」
       this.reportPlayback(done, 'ended');
     }
+    // 新片段还在等首帧，旧前台的 ended 不再选片，免得吞掉连续点击的下一次回应。
+    if (this.pending) return;
     // 睡觉：动画链的推进归睡觉状态机（start 播完 → loop；end 播完 → 清态回随机链）。
     // 放在拖拽守卫之前：睡着时拖拽不换动画、睡姿照播，start 播完必须照常切 loop，否则松手就停在末帧。
     // 这几条分支都提前 return，其余 ended 逻辑（事件轮换、朝向翻转、随机链）在被拦住时一律不执行。
@@ -320,6 +322,7 @@ Object.assign(PetSprite.prototype, {
       }
       return;
     }
+    const reaction = this.gestures.finish(name);
     if (this.dragState.active) return;
     // 占用锁：冻结期间动画链一律不推进，事件动画播完就停在最后一帧。下面几条路都会换源播放，
     // 而它们读的是实时 workState、与 workTick 无关，onWorkTick 的门禁拦不住——尤其「事件动画播完
@@ -329,7 +332,7 @@ Object.assign(PetSprite.prototype, {
     const { animations } = { animations: this.animations };
     // 事件动画播完：回 idle（与 drag/clicks 同分支，不进随机链）；气泡由定时器自动消失，与动画解耦
     const isEvent = S.isEventAnim(animations.events, this.anim);
-    if (isEvent) {
+    if (isEvent && !reaction) {
       // 工作状态多候选档位：播完一段自动轮换到下一候选，长时间状态不单段重复；仅非终态档位轮换，
       // 终态播完即止；单候选档位由 loop 无限循环（正常不触发 ended，走不到这里）。
       const nonTerminal = this.workState && this.workState !== 'success' && this.workState !== 'error';
@@ -348,18 +351,12 @@ Object.assign(PetSprite.prototype, {
         this.playOnce(nextWork); // 继续播一遍（once=true）→ ended 再轮换
         return;
       }
-      // 非 workStatus 事件动画（余额/碎碎念）播完：workStatus 仍非终态 → 立即恢复档位循环动画，
-      // 不进随机链（长事件期间状态不变，随机链会一直播到状态切换才被拉回）
-      if (this.resumeWorkStatusAnim()) return;
-      if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
-      return;
-    }
-    if (animations.turn.includes(this.anim)) {
+    } else if (!reaction && animations.turn.includes(this.anim)) {
       const next = this.facing === 'left' ? 'right' : 'left';
       this.facing = next; // 立即同步：翻转后的 pickNext 用新朝向过滤 noMirror
     }
-    if (animations.drag.includes(this.anim) || animations.clicks.includes(this.anim)) {
-      // 互动动画播完：workStatus 非终态时恢复状态循环，否则回 idle（与浏览器同一语义）
+    if (reaction || isEvent || animations.drag.includes(this.anim) || animations.clicks.includes(this.anim)) {
+      // 互动或事件播完后接回当前工作档位。形象包可以把同一个动作同时用于互动和工作。
       if (this.resumeWorkStatusAnim()) return;
       if (animations.idle.length) this.playOnce(S.pick(animations.idle, this.anim));
       return;

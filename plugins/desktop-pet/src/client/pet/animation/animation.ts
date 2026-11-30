@@ -61,6 +61,8 @@ export interface OwnAnimationDeps {
   onEnded: (cue: EndedCue) => void;
   /** 用户是否正按着宠物（拖拽期间不推进动画链）。 */
   isDragging: () => boolean;
+  /** 消费这一段手势反馈，即使当下仍在拖拽。 */
+  finishReaction: (name: string) => boolean;
   /** 挂载那一刻是否已被锁冻住。 */
   initiallyFrozen: boolean;
   /** 素材加载器；缺省用带超时的默认实现。 */
@@ -154,7 +156,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     el.muted = true;
     el.autoplay = true;
     el.playsInline = true;
-    el.onended = nextOnce ? (event: Event) => deps.onEnded(handleEnded(event)) : null;
+    el.onended = nextOnce ? (event: Event) => deps.onEnded(handleEnded(event, next)) : null;
     // 元素级解码失败只补一条回执，不改播放控制；换源时与 onended 一起清掉。
     el.onerror = cuePlaybackId === null ? null : () => reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
     // fetch + blob 一次拿全文件，绕开 video 流式加载在 DSH WebServer 上偶发的 stalled。
@@ -229,7 +231,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     el.addEventListener('loadeddata', onReady);
   };
 
-  const handleEnded = (event?: Event): EndedCue => {
+  const handleEnded = (event?: Event, name = deps.currentAnim()): EndedCue => {
     // 只认前台元素的 ended：后台即便有残留事件也丢弃，防止掐断当前动画。
     const endedOn = event === undefined ? null : (event.currentTarget as HTMLVideoElement | null);
     if (endedOn !== null && !endedOn.classList.contains('is-front')) return { kind: 'ignore' };
@@ -239,9 +241,13 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
       playing = null; // 先清再上报，后续换源不会把它当成被打断。
       deps.report(done, 'ended');
     }
+    // 连续互动时，旧前台可能在新片段首帧就位前播完；这时再选待机会顶掉用户刚触发的动作。
+    if (pending !== null) return { kind: 'ignore' };
+    const reaction = deps.finishReaction(name);
     if (deps.isDragging()) return { kind: 'ignore' };
     // 冻结时不推进：下面每条分支都会按当前工作状态换源，effect 的门禁拦不住。
     if (frozen) return { kind: 'ignore' };
+    if (reaction) return { kind: 'interaction-done' };
     const cue = decideEndedCue({
       animations: deps.cfg().animations,
       current: deps.currentAnim(),

@@ -126,6 +126,7 @@ function harness(overrides: Partial<OwnAnimationDeps> = {}) {
     onFrontReady: (el) => ready.push(el),
     onEnded: (cue) => ended.push(cue),
     isDragging: () => dragging,
+    finishReaction: () => false,
     initiallyFrozen: false,
     loader,
   };
@@ -243,6 +244,27 @@ describe('createOwnAnimation —— 播完与冻结', () => {
     const h = harness();
     const cue = h.anim.handleEnded({ currentTarget: h.videoA } as unknown as Event);
     assert.deepEqual(cue, { kind: 'ignore' });
+  });
+
+  test('戳脸片段正在加载时，上一段播完也要等戳脸出画并播完才接回待机', () => {
+    const finished: string[] = [];
+    const h = harness({
+      finishReaction: (name) => {
+        finished.push(name);
+        return name === 'surprise';
+      },
+    });
+    h.anim.switchTo('click1', true, null);
+    h.loader.requests[0].handlers.onObjectUrl('blob:click');
+    h.videoB.fire('loadeddata');
+    h.setCurrentAnim('surprise');
+    h.anim.switchTo('surprise', true, null);
+    h.videoB.onended?.({ currentTarget: h.videoB } as unknown as Event);
+    h.loader.requests[1].handlers.onObjectUrl('blob:surprise');
+    h.videoA.fire('loadeddata');
+    h.videoA.onended?.({ currentTarget: h.videoA } as unknown as Event);
+    assert.deepEqual(h.ended, [{ kind: 'ignore' }, { kind: 'interaction-done' }]);
+    assert.deepEqual(finished, ['surprise']);
   });
 
   test('拖拽中不推进动画链（但回执照旧）', () => {

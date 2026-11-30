@@ -10,6 +10,7 @@ import { trimTrail, type DragSample } from '../../../shared/physics.ts';
 import { pick } from '../../../shared/pickers.ts';
 import { clickScore, mountScorePopup, SCORE_MIN_SPEED, spawnScoreBurst } from '../../../shared/score-popup.ts';
 import { DRAG_THRESHOLD, SLINGSHOT_DOUBLE_MS } from '../../../shared/constants.ts';
+import { createMouseGestures, petHitRegion, type PetRegion, type TapReaction } from '../../../shared/mouse-gestures.ts';
 import { createDragFollow } from './drag-follow.ts';
 import { createTouchPress } from './touch-press.ts';
 import { decideRelease } from './drag-release.ts';
@@ -65,6 +66,8 @@ export interface DragCard {
   dragAnims: string[];
   /** 点击动画池。 */
   clickAnims: string[];
+  /** 当前形象的分区回应；睡觉或被占用时无动作。 */
+  reactionAnim: (reaction: TapReaction) => string | undefined;
   /** 待机动画池。 */
   idleAnims: string[];
   /** 当前动画名，抽待机时用来避开自己。 */
@@ -93,8 +96,6 @@ export interface DragCard {
   grabVelocity: () => { vx: number; vy: number } | null;
   /** 点击音效。 */
   playClickSound: () => void;
-  /** 悬浮提示是否点亮。 */
-  tipOn: () => boolean;
   /** 把提示摆到光标旁。 */
   placeTip: (x: number, y: number) => void;
   /** 切换提示显隐。 */
@@ -111,6 +112,7 @@ export interface DragCard {
 
 /** 拖拽驱动对外的读写面。 */
 export interface Drag {
+  onPointerEnter(e: ReactNS.PointerEvent<HTMLDivElement>): void;
   /** 按下：处理积分、拖拽与弹弓，并开启指针捕获。 */
   onPointerDown(e: ReactNS.PointerEvent<HTMLDivElement>): void;
   /** 移动：更新悬浮提示、拖拽阈值与弹簧目标。 */
@@ -118,7 +120,11 @@ export interface Drag {
   /** 松开与取消：结算拖拽或抛掷，并复位悬浮提示。 */
   onPointerUp(e: ReactNS.PointerEvent<HTMLDivElement>): void;
   /** 点击：播放点击动画并触发 Q 弹。 */
-  onClick(): void;
+  onClick(e?: ReactNS.MouseEvent<HTMLDivElement>): void;
+  /** 离开头区或打开菜单时结束该次停留。 */
+  leave(): void;
+  /** 播完的片段是否为本次手势的反馈。 */
+  finishReaction(name: string): boolean;
   /** 停弹簧跟随，不碰指针捕获状态。 */
   stopFollow(): void;
   /** 摘掉鼠标松开兜底监听；卸载时调用，之后这个驱动不可再用。 */
@@ -195,6 +201,44 @@ export function createDrag(card: () => DragCard): Drag {
   let lastPressAt = 0;
   /** 指针轨迹采样，供初速估算。 */
   let trail: DragSample[] = [];
+  let dragAnim: string | undefined;
+  const gestures = createMouseGestures({
+    reactionAnim: (reaction) => card().reactionAnim(reaction),
+    playPokeSound: () => card().playClickSound(),
+    playReaction(name) {
+      const c = card();
+      c.stopAutonomy();
+      c.markSquash();
+      c.setOnce(true);
+      c.bumpSeq();
+      c.playAnim(name);
+    },
+    playSingle() {
+      const c = card();
+      c.setOnce(true);
+      if (!c.clickAnims.length) return;
+      const name = pick(c.clickAnims);
+      log(c.petId, '-> [CLICK] ' + name);
+      c.markSquash();
+      c.bumpSeq();
+      c.playAnim(name);
+    },
+  });
+
+  const hitRegion = (hit: HTMLDivElement, x: number, y: number): PetRegion => {
+    const rect = hit.getBoundingClientRect();
+    return petHitRegion(x - rect.left, y - rect.top, rect.width, rect.height);
+  };
+  const updateNameTip = (c: DragCard, region: PetRegion, x: number, y: number): void => {
+    if (region === 'body') c.placeTip(x, y);
+    c.setTipOn(region === 'body');
+  };
+  const onPointerEnter = (e: ReactNS.PointerEvent<HTMLDivElement>): void => {
+    if (press.active) return;
+    const region = hitRegion(e.currentTarget, e.clientX, e.clientY);
+    gestures.hover(e.pointerType === 'mouse' && e.buttons === 0 && region === 'head');
+    updateNameTip(card(), region, e.clientX, e.clientY);
+  };
   const follow = createDragFollow({ card });
   // 指针捕获可能先于鼠标松开被浏览器丢掉，那时真正的 pointerup 落在别的元素上，拖拽会卡在按下态。
   // 只在鼠标按下期间挂一个 window 级 mouseup 兜底，按当前坐标走同一套收尾，不伪造 pointerup 事件。
@@ -280,7 +324,10 @@ export function createDrag(card: () => DragCard): Drag {
   const onPointerDown = (e: ReactNS.PointerEvent<HTMLDivElement>): void => {
     const c = card();
     // 只认左键：右键会与菜单判定打架，两端一致。
-    if (e.button !== 0) return;
+    if (e.button !== 0) {
+      gestures.cancel();
+      return;
+    }
     // 用户点了或拖了这只宠物就是接管：立即本地解冻并 force 释放宿主锁。
     // 先本地解冻是为了不等一次往返；此刻确实有锁，乐观释放是安全的。
     if (c.isFrozen()) c.releaseLock();
@@ -291,6 +338,13 @@ export function createDrag(card: () => DragCard): Drag {
     follow.stop();
     c.stopAutonomy();
     trail = [];
+    dragAnim = undefined;
+    gestures.press(
+      e.pointerType === 'mouse' && !pressScoreFired ? hitRegion(e.currentTarget, e.clientX, e.clientY) : null,
+      e.clientX,
+      e.clientY,
+      performance.now(),
+    );
     press = beginPress(c, e);
     clearMouseFallback();
     // 笔与触屏的 pointerup 会正常送达命中区；只有鼠标需要这条兜底。
@@ -305,27 +359,31 @@ export function createDrag(card: () => DragCard): Drag {
   };
 
   const onPointerMove = (e: ReactNS.PointerEvent<HTMLDivElement>): void => {
+    if (!press.active) {
+      onPointerEnter(e);
+      return;
+    }
     const c = card();
-    // 提示跟随光标，必须在拖拽早退之前。
-    if (c.tipOn()) c.placeTip(e.clientX, e.clientY);
-    if (!press.active) return;
     const dx = e.clientX - press.sx;
     const dy = e.clientY - press.sy;
     // 长按窗口内手指移动超过容差即取消。
     touchPress.move(Math.hypot(dx, dy));
-    if (!press.dragging) {
+    const starting = !press.dragging;
+    if (starting) {
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
       press.dragging = true;
       c.setOnce(true);
-      if (c.dragAnims.length) {
-        const name = pick(c.dragAnims);
-        log(c.petId, '-> [DRAG] ' + name);
-        c.playAnim(name);
-      }
+      dragAnim = c.dragAnims.length ? pick(c.dragAnims) : undefined;
     }
     // 记录指针轨迹，供初速估算。
     const now = performance.now();
     trail = trimTrail([...trail, { t: now, x: e.clientX, y: e.clientY }], now);
+    if (gestures.fling(trail, press.sling) && dragAnim) {
+      gestures.play(dragAnim);
+    } else if (starting && dragAnim) {
+      log(c.petId, '-> [DRAG] ' + dragAnim);
+      c.playAnim(dragAnim);
+    }
     // 弹簧目标是包围盒左上角，跟随循环逐帧追赶。
     follow.aim({ x: e.clientX - press.offX - c.halfW, y: e.clientY - press.offY - c.halfH });
     const rootEl = c.root();
@@ -380,21 +438,6 @@ export function createDrag(card: () => DragCard): Drag {
   };
 
   /**
-   * 松手后把提示摆回光标处并点亮；指针已移出命中区时保持收起。
-   *
-   * @param c - 当帧能力。
-   * @param point - 松手现场。
-   */
-  const restoreTip = (c: DragCard, point: ReleasePoint): void => {
-    const hitRect = point.hit.getBoundingClientRect();
-    const inside =
-      point.x >= hitRect.left && point.x <= hitRect.right && point.y >= hitRect.top && point.y <= hitRect.bottom;
-    if (!inside) return;
-    c.placeTip(point.x, point.y);
-    c.setTipOn(true);
-  };
-
-  /**
    * 松手收尾的唯一路径：复位按下态、摘拖拽类、结算去向并把提示摆回去。
    *
    * @param c - 当帧能力。
@@ -413,20 +456,22 @@ export function createDrag(card: () => DragCard): Drag {
       justDraggedUntil = performance.now() + JUST_DRAGGED_MS;
       // 拖拽松手：非终态恢复工作循环，否则播一遍待机后回随机链。
       // once 必须为 true，否则 ended 不触发，随机链回不来。
-      if (!c.resumeWork()) {
+      const finishingFling = dragAnim !== undefined && gestures.playing === dragAnim;
+      if (!finishingFling && !c.resumeWork()) {
         if (c.idleAnims.length) c.playAnim(pick(c.idleAnims, c.currentAnim));
         c.setOnce(true);
       }
       settleRelease(c, point);
     }
-    restoreTip(c, point);
+    const { hit, x, y } = point;
+    updateNameTip(c, hitRegion(hit, x, y), x, y);
   };
 
   const onPointerUp = (e: ReactNS.PointerEvent<HTMLDivElement>): void => {
     endPress(card(), { x: e.clientX, y: e.clientY, hit: e.currentTarget });
   };
 
-  const onClick = (): void => {
+  const onClick = (e?: ReactNS.MouseEvent<HTMLDivElement>): void => {
     const c = card();
     if (press.active || press.dragging || performance.now() < justDraggedUntil) return;
     // 本次按下已触发过积分：只收手停住，不再播普通点击动画。
@@ -438,27 +483,24 @@ export function createDrag(card: () => DragCard): Drag {
     }
     c.stopFlight(); // 点击飞行中的宠物即收手停住。
     c.stopAutonomy();
-    // 点击音效放在所有「不播点击动画」的早退分支之后。
-    c.playClickSound();
-    c.setOnce(true);
-    if (!c.clickAnims.length) return;
-    const name = pick(c.clickAnims);
-    log(c.petId, '-> [CLICK] ' + name);
-    c.markSquash(); // 等新点击动画切到前台后再压新首帧。
-    // 单动画点击时状态不变，effect 不会重放；递增 seq 强制 switchTo 走一遍，
-    // 防重分支负责消费 Q 弹标记。
-    c.bumpSeq();
-    c.playAnim(name);
+    gestures.tap(e ? hitRegion(e.currentTarget, e.clientX, e.clientY) : null, performance.now());
   };
 
   return {
     isActive: () => press.active,
     justDragged: () => performance.now() < justDraggedUntil,
     onClick,
+    onPointerEnter,
     onPointerDown,
     onPointerMove,
     onPointerUp,
     stopFollow: follow.stop,
-    dispose: clearMouseFallback,
+    leave: () => gestures.hover(false),
+    finishReaction: (name) => gestures.finish(name),
+    dispose: () => {
+      gestures.cancel();
+      clearMouseFallback();
+      touchPress.cancel();
+    },
   };
 }

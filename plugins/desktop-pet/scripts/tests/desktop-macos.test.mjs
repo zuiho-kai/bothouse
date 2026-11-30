@@ -48,6 +48,12 @@ test(
         }
         res.setHeader('content-type', 'video/webm');
         createReadStream(file).pipe(res);
+      } else if (path.endsWith('/sound/click-duck.wav')) {
+        res.setHeader('content-type', 'audio/wav');
+        createReadStream(join(root, 'assets/sound/click-duck.wav')).pipe(res);
+      } else if (path.endsWith('/cursor-grab.png') || path.endsWith('/cursor-grabbing.png')) {
+        res.setHeader('content-type', 'image/png');
+        createReadStream(join(root, 'assets/pic', basename(path))).pipe(res);
       } else {
         res.setHeader('content-type', 'application/json');
         res.end('{}');
@@ -69,6 +75,8 @@ test(
       const page = await app.firstWindow();
       await page.waitForFunction(() => window.__dshPetDebug?.configOk);
       await page.waitForFunction(() => document.visibilityState === 'visible');
+      const rootBox = await page.locator('#root').boundingBox();
+      assert.equal(rootBox.y, 0, 'the filter SVG must not offset the painted pet from native pointer coordinates');
       await app.evaluate(({ BrowserWindow, screen }) => {
         const win = BrowserWindow.getAllWindows()[0];
         const original = win.setIgnoreMouseEvents.bind(win);
@@ -111,6 +119,65 @@ test(
       })()`);
         assert.equal(geometry.ceiling, 0);
         assert.ok(Math.abs(geometry.negative + 20) <= 1);
+      });
+
+      await t.test('the first hover activates the pet only when it reaches the character', async () => {
+        const target = page.locator('.pet-hit');
+        const hit = await target.boundingBox();
+        const y = hit.y + hit.height / 2;
+        await page.mouse.move(hit.x - 8, y);
+        assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()), false);
+        assert.equal(await target.evaluate((el) => getComputedStyle(el).cursor), 'default');
+        await page.mouse.move(hit.x + hit.width / 2, y);
+        await assertEventually(
+          () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()),
+          'hover did not activate the native window',
+        );
+        await assertEventually(
+          () => target.evaluate((el) => getComputedStyle(el).cursor.includes('cursor-grab.png')),
+          'first hover did not switch to the hand cursor',
+        );
+      });
+
+      await t.test('one body tap is silent and a burst of three plays one sound with surprise', async () => {
+        await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setAudioMuted(true));
+        const hit = await page.locator('.pet-hit').boundingBox();
+        const x = hit.x + hit.width / 2;
+        const y = hit.y + hit.height / 2;
+        await page.mouse.click(x, y);
+        await page.waitForTimeout(350);
+        assert.equal(await page.evaluate('clickAudio === null'), true);
+        await page.mouse.click(x, y);
+        assert.equal(await page.evaluate('clickAudio === null'), true);
+        await page.mouse.click(x, y);
+        const startedAt = await page.evaluate('lastClickSoundAt');
+        assert.ok(startedAt > 0);
+        assert.equal(await page.evaluate('sprites[0].gestures.playing'), '被吓一跳');
+        await page.waitForTimeout(125);
+        await page.mouse.click(x, y);
+        assert.equal(await page.evaluate('lastClickSoundAt'), startedAt);
+        await assertEventually(() => page.evaluate('clickAudio.currentTime > 0'), 'poke sound did not play');
+      });
+
+      await t.test('body hover shows the name while head hover and a head tap keep it hidden', async () => {
+        const stage = await page.locator('.pet-stage').boundingBox();
+        const x = stage.x + stage.width / 2;
+        const head = stage.y + stage.height / 4;
+        const body = stage.y + stage.height * 0.6;
+        const tip = page.locator('.pet-tooltip');
+        const nameVisible = () => tip.evaluate((el) => el.classList.contains('is-on'));
+        await page.mouse.move(x, body);
+        assert.equal(await nameVisible(), true);
+        assert.equal(await tip.textContent(), config.pets[0].name);
+        await page.mouse.move(x, head);
+        assert.equal(await nameVisible(), false);
+        assert.equal(await page.evaluate('sprites[0].hoverBody'), true, 'head still accepts hover shortcuts');
+        await page.mouse.click(x, head);
+        assert.equal(await nameVisible(), false);
+        await page.mouse.move(x, body);
+        assert.equal(await nameVisible(), true);
+        await page.mouse.move(stage.x + 2, body);
+        assert.equal(await nameVisible(), false);
       });
 
       await t.test('menu stays below the system menu bar and closes with immediate click-through', async () => {
@@ -253,10 +320,10 @@ test(
   },
 );
 
-async function assertEventually(check) {
+async function assertEventually(check, message = 'native window did not restore click-through') {
   for (let i = 0; i < 20; i++) {
     if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
-  assert.fail('native window did not restore click-through');
+  assert.fail(message);
 }

@@ -8,9 +8,17 @@
 'use strict';
 
 Object.assign(PetSprite.prototype, {
+  mouseRegion(wx, wy) {
+    const r = this.hitRect;
+    return S.petHitRegion(wx - this.winOffset.x - r.x, wy - this.winOffset.y - r.y, r.w, r.h);
+  },
+
   onPointerDown(e) {
     // 只认左键：右键进入拖拽判定会与右键菜单打架
-    if (e.button !== 0) return;
+    if (e.button !== 0) {
+      this.gestures.cancel();
+      return;
+    }
     // 占用锁：用户点了或拖了这只宠物 = 用户接管，立刻撤掉第三方占用。这是唯一一处「渲染端 → 宿主」
     // 的锁上报——宿主看不见鼠标，而锁在它手里（/lock/release 的 force 形态）。
     // 先本地解冻再上报：等叶子往返会让宠物「点了半天才动」，而此刻 frozen 为真说明这次释放必然成功。
@@ -75,6 +83,11 @@ Object.assign(PetSprite.prototype, {
     // 弹弓：按下时记时刻、按下时比对——间隔 = 两次按下之间的距离，与这次拖了多久无关，
     // 也没有「待拉」状态或超时清理。
     const pressNow = performance.now();
+    const region =
+      e.pointerType === 'mouse' && !this.sleeping && !isOpenShortcut(e) && !this.pressScoreFired
+        ? this.mouseRegion(e.clientX, e.clientY)
+        : null;
+    this.gestures.press(region, toLocal(e.screenX), toLocal(e.screenY), pressNow);
     const sling = pressNow - this.lastPressAt < S.SLINGSHOT_DOUBLE_MS;
     this.lastPressAt = sling ? 0 : pressNow; // 命中就清掉，免得连点三下弹两次
     this.hit.classList.add('dragging');
@@ -112,12 +125,13 @@ Object.assign(PetSprite.prototype, {
     // 阈值判定用屏幕坐标增量（clientX 会随窗口移动变化，屏幕坐标稳定）；÷scale 进 CSS 系
     const dx = toLocal(e.screenX) - d.sx;
     const dy = toLocal(e.screenY) - d.sy;
-    if (!d.dragging) {
+    const starting = !d.dragging;
+    if (starting) {
       if (Math.hypot(dx, dy) < S.DRAG_THRESHOLD) return;
       d.dragging = true;
       // 睡觉：位置照常跟手，但不换拖拽动画——睡姿循环整段归睡觉状态机，顶掉就回不来了。
       if (this.animations.drag.length && !this.sleeping) {
-        this.playOnce(S.pick(this.animations.drag));
+        d.dragAnim = S.pick(this.animations.drag);
       }
       this.syncInputBusy(); // 拖拽成立：主进程兜底通道闭嘴（见 inputBusy）
     }
@@ -125,6 +139,11 @@ Object.assign(PetSprite.prototype, {
     const now = performance.now();
     this.dragTrail.push({ t: now, x: toLocal(e.screenX), y: toLocal(e.screenY) });
     this.dragTrail = S.trimTrail(this.dragTrail, now);
+    if (this.gestures.fling(this.dragTrail, d.sling) && d.dragAnim) {
+      this.gestures.play(d.dragAnim);
+    } else if (starting && d.dragAnim) {
+      this.playOnce(d.dragAnim);
+    }
     // 弹簧目标 = 按下时的宠物位置 + 指针屏幕增量（窗口怎么动都不影响坐标），由 rAF 逐帧追赶
     this.dragTarget = { x: d.petX + dx, y: d.petY + dy };
     this.startDragFollow();
@@ -138,19 +157,9 @@ Object.assign(PetSprite.prototype, {
     this.hit.classList.remove('dragging');
     this.stopDragFollow(); // 弹簧跟随立即停（位置定格在实时 this.pos）
     this.syncInputBusy(); // 拖拽结束：交还给常规判定（幂等，非拖拽时多调一次不发 IPC）
-    // 提示复位：点击/拖拽期间收起，指针仍在命中区内就恢复。用 hitRect 而不是 getBoundingClientRect
-    // ——命中区是窗口坐标里的权威几何，与 onMouseMove 同源。必须留在 syncInputBusy() 之后：
-    // 源码守卫只扫本函数开头 400 字符找上报调用，插到前面会把上报挤出窗口。
+    // 松手按当前位置恢复身体的名字提示；点完头时留出画面给摸头动画。
     if (e && Number.isFinite(e.clientX)) {
-      const r = this.hitRect;
-      const px = e.clientX - this.winOffset.x;
-      const py = e.clientY - this.winOffset.y;
-      // 先按松手位置更新光标再摆位/显示，否则会重现拖拽前的位置（与浏览器 placeTip 同一处理）
-      this.tipCursor = {
-        x: this.pos.x - this.winOffset.x + e.clientX,
-        y: this.pos.y - this.winOffset.y + e.clientY,
-      };
-      this.setTip(px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h);
+      this.updateNameTip(this.mouseRegion(e.clientX, e.clientY), e.clientX, e.clientY);
     }
     if (wasDragging) {
       this.justDragged = true;
@@ -171,7 +180,8 @@ Object.assign(PetSprite.prototype, {
       // 拖拽松手：非终态工作状态恢复档位循环，否则回 idle。必须用 playOnce：switchTo(idle,false)
       // 会 loop 播放、ended 永不触发，随机链就再也回不来。
       // 睡觉：拖拽期间没换过动画、睡姿照播，这里不接回 idle，否则会把睡姿顶掉。
-      if (!this.sleeping && !this.resumeWorkStatusAnim()) {
+      const finishingFling = d.dragAnim && this.gestures.playing === d.dragAnim;
+      if (!finishingFling && !this.sleeping && !this.resumeWorkStatusAnim()) {
         if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
       }
       // 释放位置 = 弹簧跟随后的实际包围盒左上角（不是指针目标：滞后时落点应跟随宠物实际位置）
@@ -338,29 +348,25 @@ Object.assign(PetSprite.prototype, {
     }
     // 右键菜单/对话弹窗/待办面板开启：整窗保持可交互，关闭后恢复命中区判定
     if (this.menuOpen || this.chatOpen || this.todoOpen) {
+      this.gestures.hover(false);
       this.syncInputRegions(); // 级联菜单按悬停增减面板，及时更新占用区域
       this.setInteractive(true);
       this.setTip(false); // 菜单/弹窗期间提示让位，不跟浮层抢注意力
       return;
     }
-    const r = this.hitRect;
     // forwarded 事件坐标以窗口为原点；转换到 sprite 坐标要扣减本体在窗口内的偏移。异常时退回屏幕坐标推导：
     // ÷scale 后减去窗口屏幕原点即窗口内坐标（hitRect/pos 均为 CSS 系）。
     const wx = Number.isFinite(e.clientX) ? e.clientX : toLocal(e.screenX) - (this.pos.x + VIEW.x - this.winOffset.x);
     const wy = Number.isFinite(e.clientY) ? e.clientY : toLocal(e.screenY) - (this.pos.y + VIEW.y - this.winOffset.y);
-    const px = wx - this.winOffset.x;
-    const py = wy - this.winOffset.y;
-    const inBody = px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
-    // 快捷键与拖拽都只在"光标在身体上"时生效，与提示/穿透同源，避免另一套判定
-    this.hoverBody = inBody;
-    // 光标存视口坐标（窗口原点 + 窗口内坐标）：窗口随宠物移动时贴光标不会漂。必须在 setTip 之前
-    // 更新——setTip 变显隐时会立刻渲染一次，晚一步就会用上一次的光标摆位。
-    if (inBody) this.tipCursor = { x: this.pos.x - this.winOffset.x + wx, y: this.pos.y - this.winOffset.y + wy };
+    const region = this.mouseRegion(wx, wy);
+    const inBody = region !== null;
+    this.gestures.hover(e.buttons === 0 && region === 'head');
+    // 头部和身体都支持悬停快捷键和拖拽。
     this.setInteractive(inBody);
-    // 悬浮提示与可交互判定同源（同一个 inBody）：进身体出现，离开收起
-    this.setTip(inBody);
-    // 跟随光标：位置依赖光标，每次移动都要重摆（setTip 只在显隐变化时渲染）
-    if (this.tipOn) this.renderTip();
+    // macOS 只有键盘焦点窗口能设置系统光标。进入时请求一次，先让窗口接收鼠标。
+    if (IS_MAC && inBody && !this.hoverBody && e.buttons === 0) window.petBridge.requestKeyboardFocus();
+    this.hoverBody = inBody;
+    this.updateNameTip(region, wx, wy);
   },
 
   onClick(e) {
@@ -383,11 +389,10 @@ Object.assign(PetSprite.prototype, {
     }
     this.stopThrow(); // 点击飞行中的宠物 = 收手停住（再播点击回应）
     this.stopMove();
-    // 睡觉：点一下就是叫醒。挤压与音效照常（手感与平时一致），但不播点击回应动画——
+    // 睡觉时轻点会叫醒宠物，沿用点击的挤压效果。
     // 叫醒的表现由 /wake 写回的 sleep 叶子驱动（end 播一遍，播完回随机链）。
     // 这里直接压当前前台那一帧：平时靠 pendingSquash 等新动画就位，这条路没有换源。
     if (this.sleeping) {
-      playClickSound();
       const front = this.front === 0 ? this.videoA : this.videoB;
       if (front) this.startSquash(front);
       this.postSleepAction('wake');
@@ -401,11 +406,7 @@ Object.assign(PetSprite.prototype, {
       }
       return;
     }
-    // 点击音效与浏览器同位置：放在「按下已触发积分」的早退之后、点击动画判断之前
-    playClickSound();
-    if (!this.animations.clicks.length) return;
-    this.pendingSquash = true; // 等新点击动画切到前台后 Q 弹（压新首帧，与浏览器一致）
-    this.playOnce(S.pick(this.animations.clicks));
+    this.gestures.tap(this.mouseRegion(e.clientX, e.clientY), performance.now());
   },
 
   // 右键菜单（统一自绘组件：树与渲染都来自 shared-core 的同一份 menu 模块）
