@@ -118,6 +118,8 @@ class GateSelection(unittest.TestCase):
         self.assertEqual(g.SCORER_KIND, "jev")
 
     def test_no_jev_runs_without_scoring_and_hints(self):  # 用户原话「这种直接报错，直接说没填jev模型，推荐本地下载0.6b或者用免费小模型」；#597 起 gate 照起只供 /context /lead，提示照打
+        # 提示文字 967e5f5ec（11-07，#1173 按用户调研）改成 gate.NO_JEV：说「没填判断模型（jev」、可以不填、怎么起本机 Qwen3.5-4B，
+        # 不再推硅基流动
         for jev in (None, {"url": "http://m/v1", "model": "q", "logprobs": False}):  # 没填 / 测试没拿到概率
             d = Path(tempfile.mkdtemp())
             if jev:
@@ -126,7 +128,7 @@ class GateSelection(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 g = load_gate(d)
             self.assertEqual(g.SCORER_KIND, "none")
-            for want in ("没填 jev 模型", "硅基流动", "Qwen3.5-4B"):
+            for want in ("没填判断模型（jev", "/decide 回 503", "Qwen3.5-4B"):
                 self.assertIn(want, out.getvalue())
 
     def test_explicit_gate_model_uses_local(self):
