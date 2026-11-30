@@ -27,7 +27,7 @@ const (
 	// unchecked. 来源：团队规矩「分发的活系统每10分钟看进展」、主角色手册「10 分钟砍活」的同一节奏；
 	// teamReportRecoveryGrace（2 分钟）只防记录刚写、叫醒还没排上，不够主角色读交接逐条对。
 	leadAcceptTimeout = 10 * time.Minute
-	leadAcceptMark    = "【待主角色验收，用户未见】"
+	leadAcceptMark    = "【待主角色验收】"
 	leadUncheckedMark = "主角色未验收"
 )
 
@@ -87,18 +87,19 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	heldReportImages.files[rec.Key] = heldFiles
 	heldReportImages.mu.Unlock()
 	queued := false
+	show := lead != nil && lead.timerScheduler != nil && e.showHeldWanted(sessionKey, body, item, rec.Waiting, heldImgs, heldFiles)
 	if lead != nil && lead.timerScheduler != nil {
 		silent := true
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after)),
+			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
 		if item.Dispatcher != "" && item.Dispatcher == lead.name {
 			job.Prompt = dispatcherAcceptNote + job.Prompt
 		}
-		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles))
+		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
 			job.Prompt += refLeadPrompt(hid)
 		}
@@ -120,6 +121,14 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	acceptor := ""
 	if queued {
 		acceptor = lead.name
+		if show {
+			// the product goes to the user now, marked 验收中 (team_report_show.go); the verdict follows
+			markDir := ""
+			if e.dataDir != "" && hid > 0 {
+				markDir = filepath.Join(e.dataDir, "team", "held-media", fmt.Sprint(hid))
+			}
+			owner.showHeldReport(ctx, p, rec.Key, markDir, heldImgs, heldFiles)
+		}
 	}
 	// the event layer (cron_event.go): any `bothouse cron add --event workspace.report` job runs
 	e.fireTrigger(TriggerEvent{Name: EventWorkspaceReport, Text: body, Fields: map[string]string{
@@ -241,9 +250,14 @@ func waitAfter(waiting bool, after time.Duration) time.Duration {
 	return after
 }
 
-func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration) string {
+// shown: the product was already posted to the user marked 验收中 (team_report_show.go).
+func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d 的 [report]。系统先交给你验收，没有贴进本频道，用户还没看到。\n", leadAcceptMark, wsLabel, bot, hid)
+	seen := "用户还没看到"
+	if shown {
+		seen = "成品已标「验收中」贴给用户看了，你的结论跟在后面"
+	}
+	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d 的 [report]。系统先交给你验收，四段汇报没有贴进本频道，%s。\n", leadAcceptMark, wsLabel, bot, hid, seen)
 	if notes != "" {
 		fmt.Fprintf(&b, "交接：%s\n", notes)
 	}
@@ -283,13 +297,16 @@ func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt,
 	now := time.Now()
 	// #1888: #1885's lead spent 26 minutes on a 35-second clip (sprite-sheet json, rebuilt montages)
 	// and the report went out unchecked at minute 10. User 11-23: 「他看多少就验收多少，或者不用完全看完」.
-	fmt.Fprintf(&b, "\n逐条对照交接里的用户原话、总目标和验收，看汇报说的是不是真做到了。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
-		"先读四段，再看随交回的附件（视频抽一张帧拼图就够）；不翻工作区的中间产物、不自己重做拼图或重渲。"+
-		"结论必须说清用户原话要的目标做到没有：只核数字、文件在不在不算。结论里写「没看完」「没过关」「等谁定/等用户定」，系统会拒绝放行。二选一：\n"+
-		"- 合格：ws-pass%s --verdict \"逐条：哪条做到、证据是什么\"（不带附件也行：工作区随交回带上的文件和图片，系统跟在文字后面一并贴出，汇报里有链接的文档不发；「要你做的」要用户审或看东西、却既没有随交回的文件也没有链接时，放行会报错，带上成品放行或打回让工作区补；若汇报只提到已有视频而本任务不交付视频，放行时加 --no-video；若需说明范围外未验项，写入 --unverified \"<说明>\"，若范围内已全部核完但 --verdict 根因描述带到未核/未验字眼，放行时加 --scope-checked；另带附件放行时这份文字一并放行，不用再跑一次），系统照原文贴给用户。\n"+
-		"- 不合格或没看完：ws-forward%s \"打回：哪条没做到、要补什么\"，汇报不贴，活回到工作区返工；要用户定就先 bothouse send --ask-user 把问题发出去，不能写完「等谁定」就放行。\n"+
-		"%d 分钟内两样都没做，系统会照原文贴出并注明「%s」。放行后用户在聊天频道看到的就是这份汇报原文，你再讲一遍，他同一件事要读两遍：放行后回 NO_REPLY。"+
-		"只有你查到汇报里没写的事（和汇报对不上、还没上线、要用户动手）才说，最多两句，只说对不上的那一点。\n",
+	// 12-01 user: 「验收的人只看一件事：成品合不合你的原话。」 Format, screenshots, CI and products on disk
+	// were checked when the workspace handed back (team_report_precheck.go, ReportPreflight).
+	fmt.Fprintf(&b, "\n格式、截图、CI、成品文件在不在，交回时程序已经查过，没过的当场退回工作区，到不了你这里。"+
+		"你只判一件事：成品合不合用户原话和交接里的验收。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
+		"看随交回的附件就够（视频抽一张帧拼图），不翻工作区的中间产物、不自己重做。结论里写「没看完」「没过关」「等谁定」，系统会拒绝放行。二选一：\n"+
+		"- 合格：ws-pass%s --verdict \"逐条：用户原话哪条做到、证据是什么\"，系统贴出汇报原文和附件（已贴过的不重贴；另带附件放行时这份文字一并放行，不用再跑一次）。"+
+		"只提到旧视频、本活不交视频加 --no-video；范围外没验的写进 --unverified \"<说明>\"。\n"+
+		"- 不合格：ws-forward%s \"打回：引用没做到的那句用户原话或验收标准，再写要补什么\"，活回工作区返工。引不出原话或验收标准的，不能打回。"+
+		"要用户定就先 bothouse send --ask-user，不能写「等谁定」就放行。\n"+
+		"%d 分钟内两样都没做，系统照原文贴出并注明「%s」。放行后回 NO_REPLY；只有你查到汇报里没写的事（对不上、没上线、要用户动手）才说，最多两句。\n",
 		now.Add(5*time.Minute).Format("15:04"), now.Format("15:04"), notesArg, notesArg, int(leadAcceptTimeout/time.Minute), leadUncheckedMark)
 	return b.String()
 }
@@ -338,7 +355,18 @@ func (e *Engine) heldReportFor(hid int) *pendingReport {
 
 // rejectHeldReport ends a held report without posting it (the lead sent the work back).
 func (e *Engine) rejectHeldReport(key, why string) bool {
-	return e.endHeldReportAs(key, "打回："+why, true)
+	if !e.endHeldReportAs(key, "打回："+why, true) {
+		return false
+	}
+	e.teamExit.mu.Lock()
+	var cp pendingReport
+	if rec := e.loadReportsLocked()[key]; rec != nil {
+		cp = *rec
+	}
+	e.teamExit.mu.Unlock()
+	// the user saw the product marked 验收中: the verdict follows in the same channel
+	go e.tellShownRejected(cp, why)
+	return true
 }
 
 // heldWaitExpired: the verdict of a progress report (等外部) the lead did not judge in time.
@@ -519,6 +547,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if done := chatDoneText(name, text, unchecked, cp.Waiting); done != "" && strings.HasPrefix(chatText, text) {
 		chatText = done + chatText[len(text):]
 	}
+	if line := heldVerdictLine(cp, unchecked); line != "" {
+		chatText = line + "\n" + chatText // the verdict on the product shown 验收中 before
+	}
 	inForum := forumRC != nil
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
 	// the task thread and forum keep the text without it.
@@ -657,7 +688,17 @@ func saveHeldMedia(dataDir string, hid int, imgs []ImageAttachment, files []File
 
 // heldMediaPrompt lists the held attachments for the lead, with one command that turns a video
 // into a single contact sheet.
-func heldMediaPrompt(paths []string) string {
+func heldMediaPrompt(paths []string, body string) string {
+	seen := map[string]bool{}
+	for _, p := range paths {
+		seen[p] = true
+	}
+	for _, p := range reportImagePaths(body) {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
 	if len(paths) == 0 {
 		return ""
 	}
