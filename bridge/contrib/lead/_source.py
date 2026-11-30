@@ -313,12 +313,9 @@ def is_user(who, text):
 def read_dump(dump):
     """<交接>.原话.md → [(「MM-DD HH:MM」, 谁, 原文)]；读不到返回 []。"""
     try:
-        return _parse_dump(Path(dump).read_text(encoding="utf-8").splitlines())
+        lines = Path(dump).read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
-
-
-def _parse_dump(lines):
     out, cur = [], None
     for ln in lines:
         m = _ENTRY.fullmatch(ln)
@@ -393,32 +390,6 @@ def append_new(path, chat, project=None):
 
 # 桥原样转来的用户原话（core/reply_task.go replyForwardPrefix、replyAnswerPrefix）：不是主角色的转述，不标「只作参考」
 BRIDGE_RAW = ("打断：按新要求做。用户在聊天频道回复这件活：", "用户在聊天频道答复了这件活的提问（原话）：")
-
-
-def new_user_words(path, said, frags=()):
-    """said 是在把工作区还没收到的用户新原话转过去时，返回那些原话 [(时刻, 谁, 原文)]；没有返回 []。
-    还没收到 = 交活之后才补导（讨论原文「# 追加」节）、交接文件里没有全文的那条；
-    认法：said 里「」引的（或 --user-said 给的）一段整段出自那条原话，且至少含它完整的一个分句。"""
-    if not path:
-        return []
-    try:
-        dump = Path(dump_path(path)).read_text(encoding="utf-8")
-        got = _norm(Path(path).read_text(encoding="utf-8"))
-    except OSError:
-        return []
-    if "\n# 追加：" not in "\n" + dump:
-        return []
-    added = ("\n" + dump).split("\n# 追加：", 1)[1].splitlines()[1:]
-    quotes = [_norm(q) for q in [*re.findall(r"「([^」]+)」", said or ""), *frags]]
-    out = []
-    for when, who, text in _parse_dump(added):
-        msg = _norm(text)
-        if not is_user(who, text) or msg in got:
-            continue
-        clauses = [c for c in re.split(r"[，。！？；,!?;\n]|\s", text) if c.strip()]
-        if any(q in msg and any(c in q for c in clauses) for q in quotes):
-            out.append((when, who, text))
-    return out
 
 
 def relay_text(fresh, said):

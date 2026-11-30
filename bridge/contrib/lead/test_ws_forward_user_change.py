@@ -7,6 +7,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import _source  # noqa: E402
 import test_ws_up  # noqa: E402  只借它的假桥和临时目录
 
 
@@ -23,50 +24,74 @@ class UserChange(unittest.TestCase):
         (self.tmp / "board" / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
         self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
 
-    def send(self, notes, text):
-        r = subprocess.run([sys.executable, "-I", str(HERE / "ws-forward"), "--interrupt", "--notes", notes, text],
+    def send(self, notes, text, *flags, code=0):
+        r = subprocess.run([sys.executable, "-I", str(HERE / "ws-forward"), "--interrupt", *flags, "--notes", notes, text],
                            capture_output=True, text=True, env={**self.env, "CC_SESSION_KEY": "test:100"})
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, code, r.stderr)
+        return r.stderr
 
     def user_added(self, notes, *texts):
         Path(notes[:-3] + ".原话.md").write_text(
-            "# 讨论原文\n\n### 01-02 08:00 用户A\n做一张海报，底色用绿的\n\n# 追加：01-02 08:30 之后聊天频道里新说的\n\n"
+            "# 讨论原文\n\n### 01-02 08:00 用户A\n底色用绿的\n\n# 追加：01-02 08:30 之后聊天频道里新说的\n\n"
             + "".join(f"### 01-02 09:01 用户A\n{t}\n\n" for t in texts), encoding="utf-8")
 
-    def test_user_change_after_return_is_not_a_failed_round(self):
-        """交回后用户改了要求：退回续做，不算返工、不触上限；原话全文进交接，同一句再引就算真打回。"""
+    def returned_task(self, name, reply):
+        """交接里写着「底色用绿的」、已打回一次又交回的活；之后用户在聊天频道说了 reply。"""
         self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
-        notes = self.note("x")
-        self.handoff(notes, "X")
-        self.user_added(notes, "底色换成蓝的，标题放大一点")
+        notes = self.note(name)
+        p = Path(notes)
+        p.write_text(p.read_text(encoding="utf-8").replace("# 用户原话\n", "# 用户原话\n「底色用绿的」\n"), encoding="utf-8")
+        self.handoff(notes, name, force=True)
+        self.user_added(notes, reply)
         self.returned_again(notes)
-        self.send(notes, "用户新修改：「底色换成蓝的」，照这个重出")
-        it = self.items()[0]
+        return notes
+
+    def assert_change(self):
+        it = self.items()[-1]
         self.assertEqual(it["reject_reasons"], ["第一次：缺截图"])
         self.assertNotIn("rework_cap", it)
         self.assertNotIn("paused", it)
         self.assertEqual(it.get("ws"), "test:1")  # 已接回工作区
-        text = Path(notes).read_text(encoding="utf-8")
-        self.assertIn("底色换成蓝的，标题放大一点", text)
-        self.assertNotIn("两轮未过", text)
-        self.returned_again(notes)
-        self.send(notes, "打回：「标题放大一点」没做")
-        self.assertTrue(self.items()[0]["rework_cap"])
 
-    def test_real_second_reject_still_stops(self):
-        """引交活时就有的原话、引的不是新原话、没引用户原话，都还是打回。"""
-        for n, said in enumerate(("打回：「底色用绿的」没做", "打回：「底色换成白的」没做", "打回：还是缺截图")):
+    def assert_second_reject(self, said):
+        it = self.items()[-1]
+        self.assertEqual(it["reject_reasons"], ["第一次：缺截图", said])
+        self.assertTrue(it["rework_cap"])
+        self.assertIn("两轮未过", it["pause_why"])
+
+    def test_quoted_reply(self):
+        """同样引用户的新消息：没做到原要求计次停下，写明 --user-change 才不计、续回工作区。"""
+        for n, (reply, said, flags) in enumerate((
+                ("底色用绿的，还是没做对", "打回：用户指出「底色用绿的」，这次仍没做到", ()),
+                ("底色用绿的，还是没做对", "打回：用户说「底色用绿的，还是没做对」", ()),
+                ("底色换成蓝的，标题放大一点", "用户新修改：「底色换成蓝的」，照这个重出", ("--user-change",)),
+                ("底色换成蓝的", "用户改成蓝色底，照这个重出", ("--user-change",)))):
             with self.subTest(said):
-                self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
-                notes = self.note(f"x{n}")
-                self.handoff(notes, f"X{n}", force=True)
-                self.user_added(notes, "别的事先放着")
-                self.returned_again(notes)
-                self.send(notes, said)
-                it = self.items()[-1]
-                self.assertEqual(it["reject_reasons"], ["第一次：缺截图", said])
-                self.assertTrue(it["rework_cap"])
-                self.assertIn("两轮未过", it["pause_why"])
+                self.send(self.returned_task(f"q{n}", reply), said, *flags)
+                self.assert_change() if flags else self.assert_second_reject(said)
+
+    def test_bridge_relayed_reply(self):
+        """桥原样转来的回复没人判过：活已交回就不转、条目不动；主角色看内容转，没做到计次，改要求不计。"""
+        for n, (reply, said, flags) in enumerate((
+                ("底色用绿的，还是没做对", "打回：底色仍不是绿的", ()),
+                ("底色换成蓝的", "底色换成蓝的", ("--user-change",)))):
+            for prefix in _source.BRIDGE_RAW:
+                with self.subTest(prefix + reply):
+                    notes = self.returned_task(f"b{n}{_source.BRIDGE_RAW.index(prefix)}", reply)
+                    before = self.items()
+                    self.assertIn("--user-change", self.send(notes, prefix + reply, code=1))
+                    self.assertEqual(self.items(), before)
+                    self.send(notes, said, *flags)
+                    self.assert_change() if flags else self.assert_second_reject(said)
+
+    def test_change_then_reject_counts(self):
+        """改过要求之后没做到，照样计次。"""
+        notes = self.returned_task("c", "底色换成蓝的")
+        self.send(notes, "底色换成蓝的", "--user-change")
+        self.assert_change()
+        self.returned_again(notes)
+        self.send(notes, "打回：「底色换成蓝的」没做")
+        self.assert_second_reject("打回：「底色换成蓝的」没做")
 
     def test_forward_by_notes_follows_same_task_across_workspaces(self):
         """一件活续做换过工作区，留下两条同编号记录：按任务号认，不当成两件活退出。"""
