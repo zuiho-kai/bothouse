@@ -384,7 +384,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				state.mu.Unlock()
 				recycleChecked = as
 				if agentSessionNeedsRecycle(as) {
-					newState, newAS, ok := e.recycleQueuedState(state, session, sessions, sessionKey, queuedAgent, workspaceDir, boardChannel, boardKey, lastCompleted, first)
+					newState, newAS, ok := recycleQueuedState(e, state, session, sessions, sessionKey, queuedAgent, workspaceDir, boardChannel, boardKey, lastCompleted, first)
 					if !ok {
 						return false
 					}
@@ -545,7 +545,8 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 
 // recycleQueuedState replaces an idle agent session that requested recycle
 // between queued turns while keeping all pending messages on the replacement.
-func (e *Engine) recycleQueuedState(
+func recycleQueuedState(
+	e *Engine,
 	state *interactiveState,
 	session *Session,
 	sessions *SessionManager,

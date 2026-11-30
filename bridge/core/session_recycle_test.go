@@ -11,9 +11,9 @@ import (
 )
 
 type recycleTestAgent struct {
-	mu       sync.Mutex
-	starts   []string
-	sessions []*recycleTestSession
+	mu        sync.Mutex
+	starts    []string
+	sessions  []*recycleTestSession
 	holdFirst chan struct{}
 	firstSent chan struct{}
 }
@@ -39,8 +39,10 @@ func (a *recycleTestAgent) StartSession(_ context.Context, sessionID string) (Ag
 	return s, nil
 }
 
-func (a *recycleTestAgent) ListSessions(_ context.Context) ([]AgentSessionInfo, error) { return nil, nil }
-func (a *recycleTestAgent) Stop() error                                                { return nil }
+func (a *recycleTestAgent) ListSessions(_ context.Context) ([]AgentSessionInfo, error) {
+	return nil, nil
+}
+func (a *recycleTestAgent) Stop() error { return nil }
 
 type recycleTestSession struct {
 	agent        *recycleTestAgent
@@ -120,8 +122,9 @@ func TestGetOrCreateInteractiveStateWith_RecyclesIdleSessionAndResumes(t *testin
 		t.Fatalf("idle session unexpectedly recycled: same=%v starts=%v closed=%v", reused == state1, agent.starts, s1.closed.Load())
 	}
 
-	// Queue a pending message on state1 and mark s1 as needing recycle while Alive() stays true.
+	// Queue a pending message on state1, enable approveAll, and mark s1 as needing recycle while Alive() stays true.
 	state1.mu.Lock()
+	state1.approveAll = true
 	state1.pendingMessages = append(state1.pendingMessages, queuedMessage{platform: p, replyCtx: "ctx-q", content: "keep-me"})
 	state1.mu.Unlock()
 	s1.needsRecycle.Store(true)
@@ -141,13 +144,57 @@ func TestGetOrCreateInteractiveStateWith_RecyclesIdleSessionAndResumes(t *testin
 	}
 	state2.mu.Lock()
 	pendingLen := len(state2.pendingMessages)
+	approveAll := state2.approveAll
 	var firstContent string
 	if pendingLen > 0 {
 		firstContent = state2.pendingMessages[0].content
 	}
 	state2.mu.Unlock()
+	if approveAll {
+		t.Fatal("recycled replacement state inherited approveAll from old session")
+	}
 	if pendingLen != 1 || firstContent != "keep-me" {
 		t.Fatalf("pending messages after recycle = %d (%q), want 1 (\"keep-me\")", pendingLen, firstContent)
+	}
+}
+
+func TestGetOrCreateInteractiveStateWith_ClearedSessionDoesNotCarryApproveAll(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	agent := &recycleTestAgent{}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	t.Cleanup(func() { e.Stop() })
+
+	key := "test:cleared-approve-all"
+	sess := e.sessions.GetOrCreateActive(key)
+	state1 := e.getOrCreateInteractiveStateWith(key, p, "ctx1", sess, e.sessions, nil, "")
+	if state1.agentSession == nil {
+		t.Fatalf("first session failed: %s", state1.startErr)
+	}
+	state1.mu.Lock()
+	state1.approveAll = true
+	state1.pendingMessages = append(state1.pendingMessages, queuedMessage{platform: p, replyCtx: "ctx-q", content: "queued-before-clear"})
+	state1.mu.Unlock()
+
+	// Clear the active session ID (as /new does) so getOrCreateInteractiveStateWith
+	// recycles the live process into a fresh session.
+	sess.SetAgentSessionID("", agent.Name())
+
+	state2 := e.getOrCreateInteractiveStateWith(key, p, "ctx2", sess, e.sessions, nil, "")
+	if state2 == state1 || state2.agentSession == nil {
+		t.Fatalf("expected fresh replacement state, got same=%v startErr=%q", state2 == state1, state2.startErr)
+	}
+	if len(agent.starts) != 2 || agent.starts[1] != "" {
+		t.Fatalf("StartSession IDs = %v, want [\"\" \"\"]", agent.starts)
+	}
+	state2.mu.Lock()
+	approveAll := state2.approveAll
+	pendingLen := len(state2.pendingMessages)
+	state2.mu.Unlock()
+	if approveAll {
+		t.Fatal("new session after clear inherited approveAll=true from previous session")
+	}
+	if pendingLen != 1 {
+		t.Fatalf("pending messages after recycle = %d, want 1", pendingLen)
 	}
 }
 
