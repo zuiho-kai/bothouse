@@ -498,7 +498,7 @@ RERANK_WAIT = 2  # 秒；同推送判定的 2 秒限时，超了按词法判
 # 整轮 /context 的重排总预算。桥（core/gate.go turnContext）只等 2 秒，超了整块不推、连 VOTE_ITEM 也没有，
 # 但 gate 照样记一条推送（push.jsonl）。11-26 换 4B 重排后一轮要判好几批、每批最多等 RERANK_WAIT，
 # 桥日志「context fetch failed … deadline exceeded」从 11-23 的 14% 涨到 11-28 的 90%，角色自报引用跟着掉。
-# 留 0.5 秒给建索引外的其余步骤；预算用完的批次按词法判。
+# 留 0.5 秒给建索引外的其余步骤；预算用完的批次：这轮重排答过就算不相关，没答过（服务没起）才按词法判。
 CONTEXT_BUDGET = 1.5
 _deadline = threading.local()
 
@@ -536,10 +536,16 @@ def weak_lines(need, lines, topic=""):
                         _rr_memo[(q, d)] = p < lo
                     while len(_rr_memo) > RR_MEMO_KEEP:
                         _rr_memo.popitem(last=False)
+            _deadline.rr_ok = True  # 这轮重排答过（含整批都记住了分）
             with _rr_lock:
                 return [_rr_memo[(q, d)] for d in docs]
         except Exception:  # 服务没起是立刻连接被拒，不等；卡住的最多等 RERANK_WAIT
-            pass
+            # 这一轮重排已经答过（服务在、只是预算用完或这批超时）：判过的照记住的分，没判的算不相关，不走词法退路。
+            # 词法退路「一个共同词就算相关」会把预算外的行全放进来，推送还随重排快慢变（11-30 查 eval-b：
+            # 「我现在需要 h3 生视频」两次推送不同、「能不能搞搞rsi和开销降低」推出整页家规盘点）。
+            if getattr(_deadline, "rr_ok", False):
+                with _rr_lock:
+                    return [_rr_memo.get((q, d), True) for d in docs]
     nt = set(search.toks(need))
     return [bool(nt) and not (nt & set(search.toks(d))) for d in docs]
 
@@ -702,10 +708,12 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
 
 def context(req):
     _deadline.at = time.time() + CONTEXT_BUDGET
+    _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     try:
         return _context(req)
     finally:
         _deadline.at = None
+        _deadline.rr_ok = False
 
 
 def _context(req):
