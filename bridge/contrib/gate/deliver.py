@@ -22,9 +22,11 @@ approvals 只能往后追加：save 发现盘上已有的认可记录被改或�
 - compare（board compare <编号>）：起一个不带工具、不读设置的干净模型（claude -p），只喂用户原话、原件或最新认可样、成品，
   让它写最大的三处差别，带成品指纹记进 compares。
 - exit_check：交给用户的出口共用的判断（hooks/deliver-check.py 的 bothouse send 带附件、lead/ws-pass 放行都调它）：
-  登记过的成品有原件或认可样，却没有和现在这份指纹一致的对照件 → 拦；没有原件也没有认可样 → 只许带一句问话；没登记的不管。
+  登记过的成品有原件或认可样，却没有和现在这份指纹一致的对照件 → 拦；没有原件也没有认可样 → 只许带一句问话。
+  #2178：知道是哪件活（ws-pass 给 nid）时，交接写了「原件」节（照原片、原文做，不是照现成代码改）也要查，没登记也拦；
+  登记的原件不在本机、或原件会动却只登记了图（如 #2172 只有一张手法总表、原片在卡死的存储盒里），也拦，先把原片取回本机。
 """
-import base64, hashlib, json, os, shutil, subprocess, sys, tempfile
+import base64, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -337,6 +339,65 @@ def _handoff_quotes(nid):
     return "\n".join(out).strip()
 
 
+# #2178 交接「原件」节一行：「<东西>：原件=<料>；我们=<料>；证据=<路径>」。照现成代码、自写的不算要对原件的成品活。
+ORIG_ROW = re.compile(r"原件\s*[=＝:：]\s*([^；;｜|]+)")
+NOT_ORIG = re.compile(r"现成实现|参照实现|现成代码|复用|自写|新写|自己写|原创|自己发挥|新编")
+MOVING = re.compile(r"编排|逐字|分镜|动作表|动图|gif|循环动画|逐帧|手绘动画|手书|视频|实拍|拍摄|录屏|动效|3D|三维|建模", re.I)
+MOVING_EXT = VIDEO + (".gif", ".avi")
+
+
+def handoff_orig_rows(nid):
+    """这件活交接「原件」节里要对原件的行（料不是现成实现、自写的）：[(原件的料, 整行)]；没有交接或没有这节返回 []。"""
+    try:
+        b = _board()
+        f = b.handoff_of(b.item_by_id(int(nid)))
+        lines = Path(f).read_text(encoding="utf-8").splitlines() if f else []
+    except Exception:  # noqa: BLE001
+        return []
+    out, on = [], False
+    for l in lines:
+        if l.lstrip().startswith("#"):
+            on = l.lstrip("#").strip() == "原件"
+            continue
+        m = ORIG_ROW.search(l) if on else None
+        if m and not NOT_ORIG.search(m.group(1)):
+            out.append((m.group(1).strip(), l.strip().lstrip("-*").strip()))
+    return out
+
+
+def ref_problems(rid, rec, rows):
+    """原件节要对原件时，登记的原件够不够拿来比：本机要有；原件会动的，登记的里面要有本机视频（图只是截的、拆的，不算原片）。"""
+    refs = [r for r in rec.get("refs") or [] if r]
+    local = [r for r in refs if not _is_link(r)]
+    gone = [r for r in local if not Path(r).expanduser().is_file()]
+    have = [r for r in local if r not in gone]
+    fix = (f"先把原片取回本机（B 站视频用 yt-dlp 下，存储盒里的走 SSH 拷），再 board stage {rid} "
+           f"{rec.get('stage') or '样'} --ref <本机原片> 重登记，然后 board compare {rid}")
+    if gone and not have:
+        return [f"【原件不在本机】#{rid} 登记的原件 {'、'.join(gone)} 打不开：{fix}"]
+    moving = [a for a, _ in rows if MOVING.search(a)]
+    if moving and not any(r.lower().endswith(MOVING_EXT) for r in have):
+        got = "、".join(have or refs) or "什么都没登记"
+        return [f"【原件是会动的，没登记原片】#{rid} 交接「原件」节写原件是「{moving[0]}」，登记的原件只有 {got}，"
+                f"截图、拆解表不算原片：{fix}"]
+    return []
+
+
+def register_handoff_refs(nid):
+    """#2178 交活时（ws-handoff）按交接「原件」节自动登记原件，不靠人记：会动的原件只登记本机视频，别的登记本机文件。
+    登记了返回登记的原件列表；没有要对原件的行、或节里没有本机原件文件返回 []（放行时 exit_check 会拦着要先取回原片）。"""
+    refs = []
+    for kind, row in handoff_orig_rows(nid):
+        for raw in re.findall(r"(?:~|/)[^\s<>()（）「」，,、；;]+", row):
+            p = Path(re.sub(r":[0-9][0-9,-]*$", "", raw.rstrip(".,;:：，。；）)"))).expanduser()
+            if p.is_file() and (not MOVING.search(kind) or p.name.lower().endswith(MOVING_EXT)):
+                refs.append(str(p))
+    refs = list(dict.fromkeys(refs))
+    if refs:
+        set_stage(nid, (load(nid) or {}).get("stage") or "样", refs=refs)
+    return refs
+
+
 def against_of(rec):
     """拿什么来比：登记的原件（refs 里第一份本机文件），没有原件就用最新认可的那份；都没有返回空串。"""
     refs = [r for r in rec.get("refs") or [] if r]
@@ -411,7 +472,8 @@ def _records():
 
 def exit_check(files, msg="", nid=None):
     """交给用户的出口共用的判断。files：要发出去的本地文件；msg：跟着发的话；nid：知道是哪件活时给（ws-pass）。
-    管哪些：files 里是某份记录登记的成品（product）的，加上 nid 那份记录登记的本机成品。没登记的不管。
+    管哪些：files 里是某份记录登记的成品（product）的，加上 nid 那份记录登记的本机成品；nid 那件活交接有「原件」节的，
+    没登记也管（#2178：#2172 交接写了原件、没人登记，这里当没登记的不管放了行）。
     返回 (拦下的理由, 过了的对照件)：
       有原件或认可样，却没有和现在这份成品指纹一致的对照件 → 拦，先 board compare；
       没有原件也没有认可样 → msg 里没有一句问话就拦；
@@ -425,8 +487,26 @@ def exit_check(files, msg="", nid=None):
         if hit or (nid is not None and str(rec.get("id")) == str(nid) and Path(prod).expanduser().is_file()):
             todo[str(rec.get("id"))] = (rec, hit or prod)
     problems, passed = [], []
+    rows = handoff_orig_rows(nid) if nid is not None else []
+    if rows and str(nid) not in todo:
+        rec = load(nid) or {}
+        ours = [f for f in files if not _is_link(f)]
+        if not rec.get("refs"):
+            problems.append(f"【有原件没登记】#{nid} 交接「原件」节写了照原件做（{rows[0][1]}），任务板上没登记原件和成品，"
+                            f"没对过原件不能交给用户：先 board stage {nid} 样 --product <成品> --ref <本机原片>，"
+                            f"再 board compare {nid}（干净模型把成品和原片并排比，写最大的三处差别）")
+            return problems, passed
+        if not ours:
+            return problems + [f"【有原件没登记成品】#{nid} 登记了原件，没登记成品：board stage {nid} "
+                               f"{rec.get('stage') or '样'} --product <成品>，再 board compare {nid}"], passed
+        todo[str(nid)] = (dict(rec, id=str(nid)), ours[0])
     for rid, (rec, f) in todo.items():
         name = f"#{rid}「{rec.get('title') or ''}」的成品 {f}"
+        if rows and rid == str(nid):
+            bad = ref_problems(rid, rec, rows)
+            if bad:
+                problems += bad
+                continue
         if not (rec.get("refs") or rec.get("approvals")):
             if not any(q in str(msg or "") for q in "？?"):
                 problems.append(f"【没有原件也没有认可样】{name}：没有原件、用户也没认过样，只许发最小的一段样，"

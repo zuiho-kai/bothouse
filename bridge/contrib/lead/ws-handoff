@@ -440,6 +440,20 @@ def word_rows(path):
     return ["用户原话逐条："] + rows if rows else []
 
 
+def register_refs(nid):
+    """#2178 交接写了「原件」节就按它登记原件（gate/deliver.py），放行时 exit_check 拿它和成品比；登记不上不拦交活，放行时会拦。"""
+    try:
+        import deliver
+        got = deliver.register_handoff_refs(nid)
+        if got:
+            print(f"ws-handoff: 已按「原件」节登记原件：{'、'.join(got)}", file=sys.stderr)
+        elif deliver.handoff_orig_rows(nid):
+            print("ws-handoff: 「原件」节里没有本机原片（会动的原件要本机视频），放行前要先取回原片、board stage --ref 登记",
+                  file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"ws-handoff: 按「原件」节登记原件没成（{type(e).__name__}: {e}），放行时会拦", file=sys.stderr)
+
+
 def append_skeleton(path, nid):
     """给交接追加「交回骨架」节：桥 `report skeleton` 按任务板编号出的 [report] 填空稿，后面接「用户原话逐条」：
     这件活里用户说过的每句话一行（_source.user_words），交回时逐句答做到没有（用户 11-24 批「交回模板改成对照你的每句
@@ -607,6 +621,7 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
     board.update(nid, "已交接", who=f"{name}{_lead_name(project)}", dispatcher=project)
     board.rebind(nid, ws)
     append_skeleton(path, nid)
+    register_refs(nid)
     # 交活指定过模型的活接回、续做时照它再切（#2075）：新认领的工作区放回时已换回它自己的模型
     why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project)
     r = (subprocess.run(timer_cmd(ws, path, task, nid, answer, project, chat), capture_output=True, text=True) if why is None else
@@ -901,6 +916,7 @@ def main(argv):
     elif block:
         print(f"ws-handoff: 已附「{_recall.SECTION}」", file=sys.stderr)
     append_skeleton(path, nid)
+    register_refs(nid)
     # 交活指定的模型（#2075）：先记上任务板，再排到工作区会话下一轮（就是下面叫醒的这一轮）；没切成按叫醒失败撤回
     why = None
     if model:
