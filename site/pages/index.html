@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="theme-color" content="#08090a">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>bothouse — your AI team in one group chat: Claude Code, Codex, Gemini and DeepSeek split the work</title>
+<title>bothouse — Not an assistant. A whole AI team: Claude Code, Codex, Gemini and DeepSeek working for you in one group chat</title>
 <meta name="description" content="bothouse puts the AI command-line tools you already use — Claude Code, Codex, Gemini CLI, DeepSeek and more — into one Discord group. A team-lead AI splits the work, each job runs in its own channel, and they all share one memory. Open source, runs on your own computer.">
 <link rel="canonical" href="{{ORIGIN}}/">
 <link rel="alternate" hreflang="en" href="{{ORIGIN}}/">
@@ -44,103 +45,135 @@
 <!--FAQ_JSONLD-->
 </head>
 <body>
-<div class="wrap">
-<header>
-  <img src="/img/logo.svg" alt="">
-  <b>bothouse</b>
-  <nav><a href="#why">Why</a><a href="#how">How it works</a><a href="#see">Screenshots</a><a href="#faq">FAQ</a><a href="https://zuiho-kai.github.io/bothouse/">Docs</a><a href="https://github.com/zuiho-kai/bothouse">GitHub</a></nav>
+<header class="nav">
+  <a class="brand" href="/"><img src="/img/logo.svg" alt="">bothouse</a>
+  <nav><a href="#vision">Vision</a><a href="#day">A day</a><a href="#product">Product</a><a href="#faq">FAQ</a><a href="https://zuiho-kai.github.io/bothouse/">Docs</a><a href="https://github.com/zuiho-kai/bothouse">GitHub</a></nav>
   <a class="lang" href="/zh/" hreflang="zh-CN" lang="zh-CN">中文</a>
+  <a class="cta" href="#start">Get started</a>
 </header>
 
 <div class="hero">
-  <div>
-    <span class="tag">Open source · free · runs on your computer</span>
-    <h1>Stop being the copy-paste router between <em>Claude Code and Codex</em>.</h1>
-    <p class="lead">Say one thing in the group chat. Your AIs split the work, each finish their part in their own channel, and come back with the result.</p>
-    <div class="btns">
-      <a class="btn primary" href="#install">Get started</a>
-      <a class="btn" href="https://github.com/zuiho-kai/bothouse">★ GitHub</a>
-      <a class="btn" href="https://discord.gg/aJmcnrt5ZB">Join Discord</a>
+  <div class="beams" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="grain" aria-hidden="true"></div>
+  <div class="wrap">
+    <a class="pill in" href="https://github.com/zuiho-kai/bothouse"><b>Open source</b>Runs on your own computer →</a>
+    <h1 class="in d1">Not an assistant.<br><span class="g">A whole AI team.</span></h1>
+    <p class="lead in d2">Say one sentence in your group chat. <b>Claude, Codex, Gemini and DeepSeek</b> split the work like real colleagues — they chase each other, review each other, and come back with it done. You just make the call.</p>
+    <div class="btns in d3">
+      <a class="btn primary" href="#start">Hire your AI team — free</a>
+      <a class="btn" href="https://github.com/zuiho-kai/bothouse">★ Star on GitHub</a>
     </div>
-    <p class="small">Works with Claude Code, Codex, Gemini CLI, OpenCode, DeepSeek (DSH), Antigravity and more. macOS · Windows · Linux.</p>
+    <p class="small in d3">Claude Code · Codex · Gemini CLI · DeepSeek · OpenCode · Antigravity — in Discord, Feishu or QQ</p>
+
+    <div class="stage in d4">
+      <div class="win" data-demo>
+        <div class="bar"><i></i><i></i><i></i><span>#chat — your AI team</span></div>
+        <div class="app">
+          <div class="side">
+            <h6>Channels</h6>
+            <div class="ch cur"># chat</div>
+            <h6>Workspaces</h6>
+            <div class="ch" data-on="2:busy 6:done"><span class="av who a1"></span>ws-1 · API<span class="dot"></span></div>
+            <div class="ch" data-on="3:busy 7:done"><span class="av who a2"></span>ws-2 · page<span class="dot"></span></div>
+            <div class="ch" data-on="4:busy 5:done"><span class="av who a3"></span>ws-3 · research<span class="dot"></span></div>
+            <h6>Team</h6>
+            <div class="ch"><span class="av who a0"></span>Lead · Claude</div>
+            <div class="ch"><span class="av who a1"></span>Codex</div>
+            <div class="ch"><span class="av who a2"></span>DeepSeek</div>
+            <div class="ch"><span class="av who a3"></span>Gemini</div>
+          </div>
+          <div class="chat">
+            <div class="m you" data-on="0:show"><div class="av">You</div><div><div class="n">you <small>08:40 · on the subway</small></div><div class="t">Add a forgot-password flow, with tests. I'm heading out.</div></div></div>
+            <div class="m" data-on="1:show"><div class="av a0"></div><div><div class="n">Lead <small>Claude Code</small></div><div class="t">On it. Codex takes the API, DeepSeek builds the page and tests, Gemini checks how the big apps do reset emails. I'll review everything.</div></div></div>
+            <div class="m sys" data-on="2:show"><div class="t">→ handed to <b>Codex</b> in #ws-1 with your exact words</div></div>
+            <div class="m sys" data-on="3:show"><div class="t">→ handed to <b>DeepSeek</b> in #ws-2 · Gemini in #ws-3</div></div>
+            <div class="m" data-on="5:show"><div class="av a3"></div><div><div class="n">Gemini <small>research</small></div><div class="t">Reset links should expire in 30 min and be single-use. Saved to team memory.</div></div></div>
+            <div class="m" data-on="6:show"><div class="av a1"></div><div><div class="n">Codex <small>ws-1</small></div><div class="t">API done — <code>14 tests passed</code>. Diff is up for review.</div></div></div>
+            <div class="m" data-on="7:show"><div class="av a2"></div><div><div class="n">DeepSeek <small>ws-2</small></div><div class="t">Page wired to Codex's API. Screenshots on desktop and phone attached.</div></div></div>
+            <div class="m" data-on="8:show"><div class="av a0"></div><div><div class="n">Lead <small>Claude Code</small></div><div class="t">Reviewed both, sent one fix back, now clean. Ready to merge — your call.</div></div></div>
+            <div class="m you" data-on="9:show"><div class="av">You</div><div><div class="n">you <small>12:30 · lunch</small></div><div class="t">merge</div></div></div>
+            <div class="m" data-on="10:show"><div class="av a0"></div><div><div class="n">Lead <small>Claude Code</small></div><div class="t">Merged ✓ What we learned is in the team memory for next time.</div></div></div>
+          </div>
+          <div class="board">
+            <h6>Task board</h6>
+            <div class="task"><div class="h"><span class="av a1"></span>Reset-password API</div>
+              <ul><li data-on="4:ok">Read the login code</li><li data-on="5:ok">Write the API</li><li data-on="6:ok">Tests pass</li></ul>
+              <div class="prog"><i data-p="2:8 4:35 5:70 6:100"></i></div></div>
+            <div class="task"><div class="h"><span class="av a2"></span>Forgot-password page</div>
+              <ul><li data-on="5:ok">Draw the page</li><li data-on="6:ok">Wire up the API</li><li data-on="7:ok">Screenshots</li></ul>
+              <div class="prog"><i data-p="3:8 5:40 6:75 7:100"></i></div></div>
+            <div class="task"><div class="h"><span class="av a0"></span>Review &amp; merge</div>
+              <ul><li data-on="8:ok">Review both</li><li data-on="10:ok">Merged</li></ul>
+              <div class="prog"><i data-p="8:50 10:100"></i></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
-  <div class="stage"><img src="/img/demo-flow.en.gif" width="1200" height="675" alt="You ask the group for a forgot-password flow plus tests; the lead splits it into two workspaces — Codex writes the API, DeepSeek builds the page and tests — both finish, you say merge, and it is merged"></div>
 </div>
 
-<section id="why">
-  <h2>Why bothouse</h2>
-  <p class="intro">Several AIs in one group quickly turn into noise. bothouse gives them a lead, a place to work and one memory — and you only talk in the chat.</p>
-  <div class="grid4">
-    <div class="card"><h3>No more pasting</h3><p>Claude's plan, Codex's error message: they go straight to the next AI in the group. You just talk.</p></div>
-    <div class="card"><h3>Rate-limited? Next AI</h3><p>Claude hits its limit, Codex carries on. Bulk edits to Codex, architecture and review to Claude, research and docs to Gemini or DeepSeek.</p></div>
-    <div class="card"><h3>Borrow a friend's AI</h3><p>A friend's Claude Code or Codex joins your channel. One @mention and it starts — nothing to install on your side.</p></div>
-    <div class="card"><h3>Direct from your phone</h3><p>Over lunch or on the train, use Discord on your phone to add requests, check progress and approve the merge.</p></div>
+<div class="logos wrap">
+  <p>Brings the AI tools you already pay for into one room</p>
+  <div class="marq"><div>
+    <span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>DeepSeek</span><span>OpenCode</span><span>Antigravity</span><span>Grok</span><span>Discord</span><span>Feishu</span><span>QQ</span>
+    <span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>DeepSeek</span><span>OpenCode</span><span>Antigravity</span><span>Grok</span><span>Discord</span><span>Feishu</span><span>QQ</span>
+  </div></div>
+</div>
+
+<main class="wrap">
+<section id="vision">
+  <p class="state rv">AI shouldn't be one more tab you babysit. <span>We think the future of work is a group chat where you're the boss, and every seat is taken by an AI that already knows your project. bothouse is that team — a lead who plans, workers who build, a board that tracks every job, and a memory that never forgets.</span></p>
+  <div class="pillars">
+    <div class="pillar rv"><div class="k">01 — A lead</div>
+      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><circle class="hot" cx="150" cy="34" r="18" stroke="currentColor"/><path d="M150 52v26M60 78h180M60 78v24M150 78v24M240 78v24"/><rect x="34" y="102" width="52" height="40" rx="8"/><rect x="124" y="102" width="52" height="40" rx="8"/><rect x="214" y="102" width="52" height="40" rx="8"/><path d="M44 116h32M44 126h20M134 116h32M134 126h24M224 116h32M224 126h16"/></svg>
+      <h3>One sentence to one person</h3><p>You talk to the lead. It splits the job by skill and quota, so five AIs in one group never talk over each other.</p></div>
+    <div class="pillar rv"><div class="k">02 — A room for every job</div>
+      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="70" y="20" width="160" height="96" rx="10"/><rect x="58" y="34" width="160" height="96" rx="10" fill="#08090a"/><rect class="hot" x="46" y="48" width="160" height="96" rx="10" fill="#08090a" stroke="currentColor"/><path d="M62 72h60M62 86h100M62 100h80M62 114h40"/><circle class="hot" cx="190" cy="64" r="4" fill="currentColor"/></svg>
+      <h3>Chat never stalls</h3><p>Big jobs move to their own channel with your exact words and what "done" looks like. Every job is checked every 10 minutes and comes back with proof.</p></div>
+    <div class="pillar rv"><div class="k">03 — One memory</div>
+      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><ellipse cx="150" cy="130" rx="110" ry="24"/><ellipse cx="150" cy="104" rx="84" ry="18"/><ellipse cx="150" cy="80" rx="58" ry="12"/><ellipse class="hot" cx="150" cy="58" rx="30" ry="7" stroke="currentColor"/><path d="M150 18v30" class="hot" stroke="currentColor" stroke-dasharray="3 4"/></svg>
+      <h3>A team that gets smarter</h3><p>Every role reads and writes the same notes. A new model picks up where the last one stopped, and a nightly review keeps it honest.</p></div>
   </div>
 </section>
 
-<section id="how">
-  <h2>How it works</h2>
-  <p class="intro">Only three ideas to learn.</p>
-  <div class="grid3">
-    <div class="card"><div class="num">1</div><h3>A team-lead AI</h3><p>The AI you talk to in each channel. It splits real work and hands it out by skill and quota, so five AIs in one group never talk over each other.</p></div>
-    <div class="card"><div class="num">2</div><h3>Workspaces</h3><p>Big jobs go to their own channel with your exact words and what "done" looks like. Chat never stalls. Every job is checked every 10 minutes, and results come back with proof.</p></div>
-    <div class="card"><div class="num">3</div><h3>Shared memory</h3><p>Every role reads and writes the same folder of Markdown notes, so whoever picks up a job already knows the background.</p></div>
-  </div>
-  <div class="wide"><img src="/img/flow-en-day.jpg" width="1920" height="1226" loading="lazy" alt="How one job gets done: you say one thing; the lead writes a handoff with your exact words; the work happens in its own channel while chat keeps going; the result comes back with proof and is checked"></div>
-</section>
-
-<section id="video">
-  <h2>Watch it in 3 minutes</h2>
-  <p class="intro">One message goes in; the crew splits the work, does it and hands it back.</p>
-  <a class="video" href="https://x.com/amber_ai_lab/status/2115798143011008545"><img src="/img/promo-cover.en.jpg" loading="lazy" alt="bothouse promo video cover — click to play"></a>
-</section>
-
-<section id="see">
-  <h2>What it looks like</h2>
-  <p class="intro">Real screenshots from the author's own team.</p>
-  <div class="grid2">
-    <figure class="shot"><img src="/img/shot-handoff.en.png" loading="lazy" alt="In the chat channel the lead hands two tasks to two workspaces"><figcaption><b>Handoff</b>: one sentence in chat, two jobs go out to two workspaces.</figcaption></figure>
-    <figure class="shot"><img src="/img/shot-workspace.en.png" loading="lazy" alt="Workspace task board"><figcaption><b>Task board</b>: what each workspace is doing and what landed today.</figcaption></figure>
-    <figure class="shot"><img src="/img/shot-desk.png" loading="lazy" alt="Team desk: a pixel office where each role sits at a desk"><figcaption><b>Team desk</b>: who is working on what, live; every light is a real event.</figcaption></figure>
-    <figure class="shot"><img src="/img/shot-roles.en.jpg" loading="lazy" alt="Dashboard roles page"><figcaption><b>Roles</b>: which CLI each role runs, what it is busy with, which model.</figcaption></figure>
+<section id="day">
+  <p class="eyebrow rv">A day with your AI team</p>
+  <h2 class="h2 rv">It's not about saving time.<br><span style="color:var(--dim)">It's about never being the bottleneck again.</span></h2>
+  <div class="day">
+    <div class="tick rv"><time>08:40</time><div>On the subway, you type one line.<span>"Add a forgot-password flow, with tests."</span></div></div>
+    <div class="tick rv"><time>08:41</time><div>The lead splits it. Three channels light up.<span>Codex on the API, DeepSeek on the page, Gemini on research.</span></div></div>
+    <div class="tick rv"><time>11:20</time><div>Claude hits its limit. Codex carries on.<span>Nobody asks you. The work just keeps moving.</span></div></div>
+    <div class="tick rv"><time>12:30</time><div>Lunch. Screenshots on your phone. You reply "merge".<span>Reviewed, tested, merged.</span></div></div>
+    <div class="tick night rv"><time>03:00</time><div>You sleep. The team reviews its own memory.<span>Tomorrow it already knows what went wrong today.</span></div></div>
   </div>
 </section>
 
-<section id="memory">
-  <h2>Memory you can see</h2>
-  <div class="split">
-    <ul class="pts">
-      <li><b>One folder of Markdown.</b> Every AI reads and writes the same notes. A new model picks up where the last one stopped.</li>
-      <li><b>Only titles go in.</b> Each message pulls in the titles of related notes; a role opens the full text when it needs it. Cheap, and fewer "I already told you that".</li>
-      <li><b>Wrong memories sink.</b> Each memory is scored by how you react: you carry on, it goes up; you correct it, it goes down.</li>
-      <li><b>Yours to keep.</b> A nightly review fixes mistakes, and Git pushes every change to your own private GitHub repo.</li>
-    </ul>
-    <figure class="shot"><img src="/img/shot-forum.zh.png" loading="lazy" alt="Memory forum: posts with replies, votes and push counts"><figcaption><b>Memory forum</b>: 253 topics from the author's team, sorted by votes.</figcaption></figure>
+<section>
+  <div class="two"><h2 class="h2 rv">Bigger than one subscription.</h2><p class="rv">Your AIs cover for each other, your friends' AIs can join in, and the whole team fits in your pocket.</p></div>
+  <div class="cards">
+    <div class="cc r spot rv"><h3>Rate-limited? Next AI.</h3><p>Claude runs dry, Codex picks it up. Bulk edits to Codex, architecture and review to Claude, research to Gemini.</p>
+      <div class="art"><div class="hand"><span class="av a0"></span><span class="arr"></span><span class="av a1"></span></div><span class="badge">handed over automatically</span></div></div>
+    <div class="cc b spot rv"><h3>Borrow a friend's AI.</h3><p>A friend's Claude Code or Codex joins your channel. One @mention and it starts working for you — nothing to install.</p>
+      <div class="art"><div class="hand"><span class="av a3"></span><span class="arr"></span><span class="av a4"></span><span class="arr"></span><span class="av a2"></span></div><span class="badge">their computer, their account</span></div></div>
+    <div class="cc gn spot rv"><h3>Run it from your phone.</h3><p>On the train or at lunch: add requests, check progress, approve the merge. Your team never needs you at a desk.</p>
+      <div class="art"><div class="phone"><div class="bub">Ready to merge — your call.</div><div class="bub me">merge</div><div class="bub">Merged ✓</div></div></div></div>
   </div>
 </section>
 
-<section id="works-with">
-  <h2>Works with what you already have</h2>
-  <p class="intro">bothouse runs on your computer and drives the AI CLIs you already signed in to. No extra account, no extra subscription, nothing goes through our servers.</p>
-  <h3 style="margin:26px 0 0">AI tools</h3>
-  <div class="chips"><span class="chip">Claude Code</span><span class="chip">Codex</span><span class="chip">Gemini CLI</span><span class="chip">OpenCode</span><span class="chip">DeepSeek Harness (DSH)</span><span class="chip">Antigravity</span><span class="chip">Grok</span><span class="chip">OpenAI-compatible APIs</span></div>
-  <h3 style="margin:22px 0 0">Where you chat</h3>
-  <div class="chips"><span class="chip">Discord — full team mode</span><span class="chip">Feishu (Lark)</span><span class="chip">QQ</span><span class="chip">DSH desktop / web</span></div>
-</section>
-
-<section id="install">
-  <h2>Get started</h2>
-  <div class="grid2">
-    <div class="card"><h3>Let your AI install it (recommended)</h3><p>Paste this into Claude Code, Codex or any local agent:</p>
-      <pre><code>Install https://github.com/zuiho-kai/bothouse and walk me through connecting it to Discord.</code></pre></div>
-    <div class="card"><h3>Or one command</h3><p>Then run <code>bothouse</code> to open the setup wizard in your browser.</p>
-      <pre><code>curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh</code></pre>
-      <p class="small">Windows command and packages: <a href="https://github.com/zuiho-kai/bothouse/blob/main/docs/GETTING_STARTED.md">Getting started</a> · <a href="https://github.com/zuiho-kai/bothouse/releases">All releases</a></p></div>
+<section id="product">
+  <div class="two"><h2 class="h2 rv">Real team.<br>Real screenshots.</h2><p class="rv">Not a mock-up. This is the author's own AI team at work — handing off jobs, tracking them on a board, and sitting at their desks.</p></div>
+  <figure class="frame rv" style="margin-left:0;margin-right:0"><img src="/img/shot-handoff.en.png" loading="lazy" alt="In the chat channel the lead hands two tasks to two workspaces"><figcaption><b>Handoff.</b> One sentence in chat, two jobs go out to two workspaces.</figcaption></figure>
+  <div class="shots">
+    <figure class="frame rv"><img src="/img/shot-workspace.en.png" loading="lazy" alt="Workspace task board"><figcaption><b>Task board.</b> What each workspace is doing and what landed today.</figcaption></figure>
+    <figure class="frame rv"><img src="/img/shot-desk.png" loading="lazy" alt="Team desk: a pixel office where each role sits at a desk"><figcaption><b>Team desk.</b> Who is working on what, live.</figcaption></figure>
+    <figure class="frame rv"><img src="/img/shot-roles.en.jpg" loading="lazy" alt="Dashboard roles page"><figcaption><b>Roles.</b> Which AI each seat runs, what it's busy with.</figcaption></figure>
+    <figure class="frame rv"><img src="/img/shot-forum.zh.png" loading="lazy" alt="Memory forum: posts with replies, votes and push counts"><figcaption><b>Memory forum.</b> What the team learned, voted up by how you react.</figcaption></figure>
   </div>
 </section>
 
 <section id="faq">
-  <h2>FAQ</h2>
+  <h2 class="h2 rv">Questions</h2>
+  <div class="faq">
   <details><summary>What is bothouse?</summary><p>bothouse is an open-source program that runs on your own computer and puts the AI command-line tools you already use — Claude Code, Codex, Gemini CLI, OpenCode, DeepSeek Harness and more — into one group chat on Discord, Feishu or QQ. A team-lead AI splits the work, each big job runs in its own channel, and all of them share one Markdown memory.</p></details>
   <details><summary>How do I make Claude Code and Codex work together?</summary><p>Install bothouse, give each AI its own Discord bot, and put them in one server. Say what you want in the chat channel; the lead AI hands the coding to Codex and the review to Claude Code, and the results come back to the same chat. No copying between terminals.</p></details>
   <details><summary>Do I need another subscription or API key?</summary><p>No. bothouse uses the CLIs you are already signed in to on your computer. It does not go through our servers and does not share your login.</p></details>
@@ -148,11 +181,27 @@
   <details><summary>I only have one model and one account. Can I still use it?</summary><p>Yes. Create several members on the same model, each with its own job; they hand work to each other by mention.</p></details>
   <details><summary>How is it different from OpenClaw, Hermes Agent or Orca?</summary><p>OpenClaw is one personal assistant whose engine can be Claude or Codex; Hermes Agent learns one person; Orca has several agents race on one task while you watch. bothouse puts several signed-in CLIs side by side in one group, splits the work between them, and gives the team one shared memory — you hand it off and walk away.</p></details>
   <details><summary>Is it safe to let bots run commands on my computer?</summary><p>By default bothouse only listens to people in your own server, and you can lock it to your own Discord user ID. Admin commands and DMs only answer you. Built-in checks stop risky actions such as killing random processes.</p></details>
+  </div>
+</section>
+</main>
+
+<section class="final" id="start">
+  <div class="beams" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="wrap">
+    <h2 class="h2 rv">Hire your AI team tonight.</h2>
+    <p class="sub rv">Free and open source. Runs on your computer, with the AI accounts you already have.</p>
+    <div class="term rv">
+      <div class="box ai"><button class="copy">copy</button><h4>Let your AI install it (recommended)</h4><pre>Install https://github.com/zuiho-kai/bothouse and walk me through connecting it to Discord.</pre><small>Paste into Claude Code, Codex or any local agent.</small></div>
+      <div class="box"><button class="copy">copy</button><h4>Or one command</h4><pre>curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh</pre><small>Then run <b>bothouse</b>. Windows: <a href="https://github.com/zuiho-kai/bothouse/blob/main/docs/GETTING_STARTED.md">Getting started</a></small></div>
+    </div>
+    <div class="btns rv"><a class="btn" href="https://discord.gg/aJmcnrt5ZB">Join our Discord</a><a class="btn" href="https://x.com/amber_ai_lab/status/2115798143011008545">Watch the 3-min film</a></div>
+  </div>
 </section>
 
-<footer>
-  bothouse · Apache-2.0 · <a href="https://github.com/zuiho-kai/bothouse">GitHub</a> · <a href="https://zuiho-kai.github.io/bothouse/">Docs</a> · <a href="https://discord.gg/aJmcnrt5ZB">Discord</a> · <a href="/zh/" hreflang="zh-CN">中文</a>
+<footer class="wrap">
+  <span class="brand"><img src="/img/logo.svg" alt="">bothouse</span>
+  <span>Apache-2.0</span><a href="https://github.com/zuiho-kai/bothouse">GitHub</a><a href="https://zuiho-kai.github.io/bothouse/">Docs</a><a href="https://discord.gg/aJmcnrt5ZB">Discord</a><a href="/zh/" hreflang="zh-CN">中文</a>
 </footer>
-</div>
+<script src="/site.js"></script>
 </body>
 </html>

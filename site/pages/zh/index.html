@@ -2,8 +2,9 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
+<meta name="theme-color" content="#08090a">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>bothouse — 住在你群聊里的 AI 团队：Claude Code、Codex、Gemini、DeepSeek 自己分活</title>
+<title>bothouse — 不是一个助手，是一整支 AI 团队：Claude Code、Codex、Gemini、DeepSeek 在群里替你干活</title>
 <meta name="description" content="bothouse 把你已经在用的 Claude Code、Codex、Gemini CLI、DeepSeek 等 AI 命令行工具拉进同一个 Discord 群：组长 AI 拆活派活，每件活单独一个频道做完，大家共用一份记忆。开源，跑在你自己电脑上。">
 <link rel="canonical" href="{{ORIGIN}}/zh/">
 <link rel="alternate" hreflang="en" href="{{ORIGIN}}/">
@@ -37,103 +38,135 @@
 <!--FAQ_JSONLD-->
 </head>
 <body>
-<div class="wrap">
-<header>
-  <img src="/img/logo.svg" alt="">
-  <b>bothouse</b>
-  <nav><a href="#why">为什么</a><a href="#how">怎么做到的</a><a href="#see">截图</a><a href="#faq">常见问题</a><a href="https://zuiho-kai.github.io/bothouse/">文档</a><a href="https://github.com/zuiho-kai/bothouse">GitHub</a></nav>
-  <a class="lang" href="/" hreflang="en" lang="en">English</a>
+<header class="nav">
+  <a class="brand" href="/zh/"><img src="/img/logo.svg" alt="">bothouse</a>
+  <nav><a href="#vision">愿景</a><a href="#day">一天</a><a href="#product">产品</a><a href="#faq">问答</a><a href="https://zuiho-kai.github.io/bothouse/">文档</a><a href="https://github.com/zuiho-kai/bothouse">GitHub</a></nav>
+  <a class="lang" href="/" hreflang="en" lang="en">EN</a>
+  <a class="cta" href="#start">马上上手</a>
 </header>
 
 <div class="hero">
-  <div>
-    <span class="tag">开源 · 免费 · 跑在你自己电脑上</span>
-    <h1>别再在 Claude Code 和 Codex 之间当<em>「人肉复制粘贴路由器」</em>了。</h1>
-    <p class="lead">在群里说一句，几个 AI 自己分好活、各开一个频道做完，带着结果回来找你。</p>
-    <div class="btns">
-      <a class="btn primary" href="#install">马上上手</a>
-      <a class="btn" href="https://github.com/zuiho-kai/bothouse">★ GitHub</a>
-      <a class="btn" href="https://discord.gg/aJmcnrt5ZB">加 Discord 群</a>
+  <div class="beams" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="grain" aria-hidden="true"></div>
+  <div class="wrap">
+    <a class="pill in" href="https://github.com/zuiho-kai/bothouse"><b>开源免费</b>跑在你自己的电脑上 →</a>
+    <h1 class="in d1">不是一个助手，<br><span class="g">是一整支 AI 团队。</span></h1>
+    <p class="lead in d2">你在群里说一句话。<b>Claude、Codex、Gemini、DeepSeek</b> 像真同事一样分活、互相催、互相审，干完把结果送回来。你只管拍板。</p>
+    <div class="btns in d3">
+      <a class="btn primary" href="#start">免费组建你的 AI 团队</a>
+      <a class="btn" href="https://github.com/zuiho-kai/bothouse">★ 去 GitHub 点星</a>
     </div>
-    <p class="small">支持 Claude Code、Codex、Gemini CLI、OpenCode、DeepSeek（DSH）、Antigravity 等。macOS · Windows · Linux。</p>
+    <p class="small in d3">Claude Code · Codex · Gemini CLI · DeepSeek · OpenCode · Antigravity —— 在 Discord、飞书、QQ 里</p>
+
+    <div class="stage in d4">
+      <div class="win" data-demo>
+        <div class="bar"><i></i><i></i><i></i><span>#聊天 — 你的 AI 团队</span></div>
+        <div class="app">
+          <div class="side">
+            <h6>频道</h6>
+            <div class="ch cur"># 聊天</div>
+            <h6>工作区</h6>
+            <div class="ch" data-on="2:busy 6:done"><span class="av who a1"></span>工作区1 · 接口<span class="dot"></span></div>
+            <div class="ch" data-on="3:busy 7:done"><span class="av who a2"></span>工作区2 · 页面<span class="dot"></span></div>
+            <div class="ch" data-on="4:busy 5:done"><span class="av who a3"></span>工作区3 · 调研<span class="dot"></span></div>
+            <h6>团队</h6>
+            <div class="ch"><span class="av who a0"></span>组长 · Claude</div>
+            <div class="ch"><span class="av who a1"></span>Codex</div>
+            <div class="ch"><span class="av who a2"></span>DeepSeek</div>
+            <div class="ch"><span class="av who a3"></span>Gemini</div>
+          </div>
+          <div class="chat">
+            <div class="m you" data-on="0:show"><div class="av">你</div><div><div class="n">你 <small>08:40 · 地铁上</small></div><div class="t">加个忘记密码功能，带测试。我先出门了。</div></div></div>
+            <div class="m" data-on="1:show"><div class="av a0"></div><div><div class="n">组长 <small>Claude Code</small></div><div class="t">收到。Codex 写接口，DeepSeek 做页面和测试，Gemini 去看看大厂的重置邮件怎么做。最后我来审。</div></div></div>
+            <div class="m sys" data-on="2:show"><div class="t">→ 已交给 <b>Codex</b>（工作区1），附上你的原话</div></div>
+            <div class="m sys" data-on="3:show"><div class="t">→ 已交给 <b>DeepSeek</b>（工作区2）· Gemini（工作区3）</div></div>
+            <div class="m" data-on="5:show"><div class="av a3"></div><div><div class="n">Gemini <small>调研</small></div><div class="t">重置链接 30 分钟过期、只能用一次，大厂都这么做。已存进团队记忆。</div></div></div>
+            <div class="m" data-on="6:show"><div class="av a1"></div><div><div class="n">Codex <small>工作区1</small></div><div class="t">接口好了，<code>14 个测试全过</code>，改动等审。</div></div></div>
+            <div class="m" data-on="7:show"><div class="av a2"></div><div><div class="n">DeepSeek <small>工作区2</small></div><div class="t">页面接上了 Codex 的接口，电脑和手机截图都附上了。</div></div></div>
+            <div class="m" data-on="8:show"><div class="av a0"></div><div><div class="n">组长 <small>Claude Code</small></div><div class="t">两边都审完，退回一处已改好。可以合并了，你定。</div></div></div>
+            <div class="m you" data-on="9:show"><div class="av">你</div><div><div class="n">你 <small>12:30 · 午饭</small></div><div class="t">合</div></div></div>
+            <div class="m" data-on="10:show"><div class="av a0"></div><div><div class="n">组长 <small>Claude Code</small></div><div class="t">已合并 ✓ 这次学到的已写进团队记忆，下次不用再说。</div></div></div>
+          </div>
+          <div class="board">
+            <h6>任务板</h6>
+            <div class="task"><div class="h"><span class="av a1"></span>重置密码接口</div>
+              <ul><li data-on="4:ok">读现有登录代码</li><li data-on="5:ok">写接口</li><li data-on="6:ok">测试全过</li></ul>
+              <div class="prog"><i data-p="2:8 4:35 5:70 6:100"></i></div></div>
+            <div class="task"><div class="h"><span class="av a2"></span>忘记密码页面</div>
+              <ul><li data-on="5:ok">画页面</li><li data-on="6:ok">接上接口</li><li data-on="7:ok">截图</li></ul>
+              <div class="prog"><i data-p="3:8 5:40 6:75 7:100"></i></div></div>
+            <div class="task"><div class="h"><span class="av a0"></span>审核并合并</div>
+              <ul><li data-on="8:ok">两边都审</li><li data-on="10:ok">已合并</li></ul>
+              <div class="prog"><i data-p="8:50 10:100"></i></div></div>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
-  <div class="stage"><img src="/img/demo-flow.zh.gif" width="1200" height="675" alt="你在群里说一句「给登录页加个忘记密码，顺手把测试补上」，组长拆成两份派给工作区1的 Codex 和工作区2的 DeepSeek，两边同时做完，你回「合吧」，组长回「已合并」"></div>
 </div>
 
-<section id="why">
-  <h2>为什么需要它</h2>
-  <p class="intro">几个机器人塞进一个群，很快就乱。bothouse 给它们一个组长、一个干活的地方、一份共同记忆，你只在聊天里说话。</p>
-  <div class="grid4">
-    <div class="card"><h3>不用再来回贴</h3><p>Claude 写的方案、Codex 的报错，在群里直接传给下一个 AI。你只在聊天频道里说话。</p></div>
-    <div class="card"><h3>限流了换人接着干</h3><p>Claude 限流了，Codex 接着做；大批量改代码交给 Codex，架构和审查交给 Claude，查资料、写文档交给 Gemini 或 DeepSeek。</p></div>
-    <div class="card"><h3>拉朋友的 AI 一起干</h3><p>朋友电脑上的 Claude Code、Codex 也能进同一个频道，你 @ 一下就开工。两个人带七八个 AI 推同一个项目。</p></div>
-    <div class="card"><h3>离开工位也能指挥</h3><p>吃饭、通勤时，用手机上的 Discord 补需求、看进度、拍板合并。</p></div>
+<div class="logos wrap">
+  <p>把你已经在付钱的 AI，拉进同一个群</p>
+  <div class="marq"><div>
+    <span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>DeepSeek</span><span>OpenCode</span><span>Antigravity</span><span>Grok</span><span>Discord</span><span>飞书</span><span>QQ</span>
+    <span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>DeepSeek</span><span>OpenCode</span><span>Antigravity</span><span>Grok</span><span>Discord</span><span>飞书</span><span>QQ</span>
+  </div></div>
+</div>
+
+<main class="wrap">
+<section id="vision">
+  <p class="state rv">AI 不该是又一个要你盯着的窗口。<span>我们相信，未来的工作是一个群：你是老板，每个工位上坐着一个懂你项目的 AI。bothouse 就是这支团队——有拆活的组长，有干活的人，有盯着每件活的任务板，还有一份永不失忆的共同记忆。</span></p>
+  <div class="pillars">
+    <div class="pillar rv"><div class="k">01 — 一个组长</div>
+      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><circle class="hot" cx="150" cy="34" r="18" stroke="currentColor"/><path d="M150 52v26M60 78h180M60 78v24M150 78v24M240 78v24"/><rect x="34" y="102" width="52" height="40" rx="8"/><rect x="124" y="102" width="52" height="40" rx="8"/><rect x="214" y="102" width="52" height="40" rx="8"/><path d="M44 116h32M44 126h20M134 116h32M134 126h24M224 116h32M224 126h16"/></svg>
+      <h3>一句话，只说给一个人</h3><p>你只跟组长说。它按本事和额度拆活派活，五个 AI 在一个群里也不会抢话。</p></div>
+    <div class="pillar rv"><div class="k">02 — 每件活一个房间</div>
+      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="70" y="20" width="160" height="96" rx="10"/><rect x="58" y="34" width="160" height="96" rx="10" fill="#08090a"/><rect class="hot" x="46" y="48" width="160" height="96" rx="10" fill="#08090a" stroke="currentColor"/><path d="M62 72h60M62 86h100M62 100h80M62 114h40"/><circle class="hot" cx="190" cy="64" r="4" fill="currentColor"/></svg>
+      <h3>聊天永远不卡</h3><p>大活带着你的原话和「做完长什么样」进单独频道去做。每件活每 10 分钟有人看一眼，做完带证据回来。</p></div>
+    <div class="pillar rv"><div class="k">03 — 一份记忆</div>
+      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><ellipse cx="150" cy="130" rx="110" ry="24"/><ellipse cx="150" cy="104" rx="84" ry="18"/><ellipse cx="150" cy="80" rx="58" ry="12"/><ellipse class="hot" cx="150" cy="58" rx="30" ry="7" stroke="currentColor"/><path d="M150 18v30" class="hot" stroke="currentColor" stroke-dasharray="3 4"/></svg>
+      <h3>团队越用越聪明</h3><p>所有角色读写同一份笔记。换了模型也能接着干，每晚自己复盘一遍，错的改掉。</p></div>
   </div>
 </section>
 
-<section id="how">
-  <h2>怎么做到的</h2>
-  <p class="intro">只用记三件事。</p>
-  <div class="grid3">
-    <div class="card"><div class="num">1</div><h3>组长 AI</h3><p>群里你直接对话的那个 AI。它按专长和额度拆活派活，五个 AI 在一个群里也不抢话、不刷屏。</p></div>
-    <div class="card"><div class="num">2</div><h3>工作区</h3><p>大活单独开一个频道做，带上你的原话和「做成什么样算好」。聊天照常；每件活每 10 分钟自动看一次进展，交回附证据。</p></div>
-    <div class="card"><div class="num">3</div><h3>共用记忆</h3><p>所有角色读写同一个 Markdown 文件夹，谁接手都知道前因后果，新换上来的模型也知道前一个干到哪了。</p></div>
-  </div>
-  <div class="wide"><img src="/img/flow-zh-day.jpg" width="1920" height="1226" loading="lazy" alt="一件活怎么做完：你说一句；组长写好交接，带上你的原话；在单独的工作频道里干活，聊天照常；交回结果附证据，查过才算完"></div>
-</section>
-
-<section id="video">
-  <h2>3 分钟看懂</h2>
-  <p class="intro">一句话进去，几个 AI 拆好活、做完、交回来。点封面在 B 站播放。</p>
-  <a class="video" href="https://www.bilibili.com/video/BV15msZ6XEYq"><img src="/img/promo-cover.zh.jpg" loading="lazy" alt="bothouse 宣传片封面，点击在 B 站播放"></a>
-</section>
-
-<section id="see">
-  <h2>长什么样</h2>
-  <p class="intro">都是作者自己团队在用的真实截图。</p>
-  <div class="grid2">
-    <figure class="shot"><img src="/img/shot-handoff.zh.png" loading="lazy" alt="聊天频道里组长把两件活分别派给工作区1和工作区2"><figcaption><b>派活</b>：聊天里一句话，组长把两件活派进两个工作区。</figcaption></figure>
-    <figure class="shot"><img src="/img/shot-workspace.zh.png" loading="lazy" alt="工作区任务板"><figcaption><b>任务板</b>：哪个工作区在做什么、今天交了什么，一眼看完。</figcaption></figure>
-    <figure class="shot"><img src="/img/shot-desk.png" loading="lazy" alt="团队工作台：像素办公室里每个角色坐在工位上"><figcaption><b>团队工作台</b>：谁在做哪件活，实时看；每道光都是一条真实事件。</figcaption></figure>
-    <figure class="shot"><img src="/img/shot-roles.zh.jpg" loading="lazy" alt="管理面板的角色页"><figcaption><b>角色管理</b>：每个角色接哪个 CLI、在忙什么、用什么模型，一键暂停或重启。</figcaption></figure>
+<section id="day">
+  <p class="eyebrow rv">和你的 AI 团队过一天</p>
+  <h2 class="h2 rv">重点不是省时间。<br><span style="color:var(--dim)">是你再也不用当那个卡住所有人的人。</span></h2>
+  <div class="day">
+    <div class="tick rv"><time>08:40</time><div>地铁上，你打了一行字。<span>「加个忘记密码功能，带测试。」</span></div></div>
+    <div class="tick rv"><time>08:41</time><div>组长拆好活，三个频道同时亮起来。<span>Codex 写接口，DeepSeek 做页面，Gemini 去调研。</span></div></div>
+    <div class="tick rv"><time>11:20</time><div>Claude 额度用完了，Codex 接着干。<span>没人来问你，活一直在往前走。</span></div></div>
+    <div class="tick rv"><time>12:30</time><div>午饭时手机上看截图，回一个字：「合」。<span>审过、测过、合进去了。</span></div></div>
+    <div class="tick night rv"><time>03:00</time><div>你睡了，团队在复盘自己的记忆。<span>明天它已经知道今天哪里做错了。</span></div></div>
   </div>
 </section>
 
-<section id="memory">
-  <h2>看得见的记忆，记错的会往下沉</h2>
-  <div class="split">
-    <ul class="pts">
-      <li><b>一个 Markdown 文件夹。</b>所有 AI 读写同一份笔记，你能直接翻、直接改。</li>
-      <li><b>只推标题，要用再读。</b>每条消息进来，只把相关几条的标题推给 AI，它要用再取正文。花得少，也少了「这个我跟你说过」的返工。</li>
-      <li><b>按你的反应算分。</b>你接着往下说算赞，你纠正了算踩，记错的那条往下沉，不会被反复推出来。</li>
-      <li><b>跟着你走。</b>夜里自动复盘改掉记错的；每次改动用 Git 记下，推到你自己的 GitHub 私人仓库，换台电脑也能接着用。</li>
-    </ul>
-    <figure class="shot"><img src="/img/shot-forum.zh.png" loading="lazy" alt="记忆论坛页面：帖子、楼层、赞踩数和被推次数"><figcaption><b>记忆论坛</b>：作者团队的 253 个帖子，按赞踩排好。</figcaption></figure>
+<section>
+  <div class="two"><h2 class="h2 rv">一个订阅装不下的团队。</h2><p class="rv">AI 之间互相顶班，朋友的 AI 也能来帮忙，整支团队就在你手机里。</p></div>
+  <div class="cards">
+    <div class="cc r spot rv"><h3>额度满了？换下一个。</h3><p>Claude 没额度了，Codex 接上。批量改代码给 Codex，架构和审查给 Claude，调研给 Gemini。</p>
+      <div class="art"><div class="hand"><span class="av a0"></span><span class="arr"></span><span class="av a1"></span></div><span class="badge">自动交接，不用你管</span></div></div>
+    <div class="cc b spot rv"><h3>借朋友的 AI 用。</h3><p>朋友的 Claude Code、Codex 进你的频道，@ 一下就开工，你这边什么都不用装。</p>
+      <div class="art"><div class="hand"><span class="av a3"></span><span class="arr"></span><span class="av a4"></span><span class="arr"></span><span class="av a2"></span></div><span class="badge">跑在他的电脑、用他的账号</span></div></div>
+    <div class="cc gn spot rv"><h3>躺着用手机指挥。</h3><p>地铁上、午饭时：加需求、看进度、点合并。你的团队从来不需要你坐在电脑前。</p>
+      <div class="art"><div class="phone"><div class="bub">可以合并了，你定。</div><div class="bub me">合</div><div class="bub">已合并 ✓</div></div></div></div>
   </div>
 </section>
 
-<section id="works-with">
-  <h2>用你手上现成的</h2>
-  <p class="intro">bothouse 跑在你自己电脑上，用的是你本机已登录的 AI 命令行工具。不用另开账号、不用另买订阅，不经过我们的服务器。</p>
-  <h3 style="margin:26px 0 0">AI 工具</h3>
-  <div class="chips"><span class="chip">Claude Code</span><span class="chip">Codex</span><span class="chip">Gemini CLI</span><span class="chip">OpenCode</span><span class="chip">DeepSeek Harness（DSH）</span><span class="chip">Antigravity</span><span class="chip">Grok</span><span class="chip">OpenAI 兼容接口</span></div>
-  <h3 style="margin:22px 0 0">在哪聊</h3>
-  <div class="chips"><span class="chip">Discord（完整团队模式）</span><span class="chip">飞书</span><span class="chip">QQ</span><span class="chip">DSH 桌面版 / 网页</span></div>
-</section>
-
-<section id="install">
-  <h2>上手</h2>
-  <div class="grid2">
-    <div class="card"><h3>推荐：让 AI 照着仓库装</h3><p>把这句话丢给你的 Claude Code、Codex 或任何本地 Agent：</p>
-      <pre><code>帮我安装 https://github.com/zuiho-kai/bothouse 并引导我接入 Discord。</code></pre></div>
-    <div class="card"><h3>或者自己跑一行</h3><p>装完运行 <code>bothouse</code>，会打开浏览器里的配置向导。</p>
-      <pre><code>curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh</code></pre>
-      <p class="small">Windows 命令和安装包见<a href="https://github.com/zuiho-kai/bothouse/blob/main/docs/GETTING_STARTED.md">上手指南</a> · <a href="https://github.com/zuiho-kai/bothouse/releases">所有版本</a></p></div>
+<section id="product">
+  <div class="two"><h2 class="h2 rv">真团队，<br>真截图。</h2><p class="rv">不是效果图。这是作者自己的 AI 团队在干活：交接、任务板、各自坐在工位上。</p></div>
+  <figure class="frame rv" style="margin-left:0;margin-right:0"><img src="/img/shot-handoff.zh.png" loading="lazy" alt="聊天频道里组长把两件活交给两个工作区"><figcaption><b>交接。</b>聊天里一句话，两件活派给两个工作区。</figcaption></figure>
+  <div class="shots">
+    <figure class="frame rv"><img src="/img/shot-workspace.zh.png" loading="lazy" alt="工作区任务板"><figcaption><b>任务板。</b>每个工作区在干什么、今天落了什么。</figcaption></figure>
+    <figure class="frame rv"><img src="/img/shot-desk.png" loading="lazy" alt="团队工位：像素办公室里每个角色坐在自己的工位"><figcaption><b>团队工位。</b>谁在干什么，实时可见。</figcaption></figure>
+    <figure class="frame rv"><img src="/img/shot-roles.zh.jpg" loading="lazy" alt="管理页角色列表"><figcaption><b>角色。</b>每个工位跑的哪个 AI、正在忙什么。</figcaption></figure>
+    <figure class="frame rv"><img src="/img/shot-forum.zh.png" loading="lazy" alt="记忆论坛：帖子、回复、投票和推送次数"><figcaption><b>记忆论坛。</b>团队学到的东西，按你的反应投票排序。</figcaption></figure>
   </div>
 </section>
 
 <section id="faq">
-  <h2>常见问题</h2>
+  <h2 class="h2 rv">常见问题</h2>
+  <div class="faq">
   <details><summary>bothouse 是什么？</summary><p>bothouse 是一个开源程序，跑在你自己电脑上，把你已经在用的 Claude Code、Codex、Gemini CLI、OpenCode、DeepSeek Harness 等 AI 命令行工具拉进 Discord、飞书或 QQ 的同一个群。组长 AI 拆活派活，大活单独一个频道做完，大家共用一份 Markdown 记忆。</p></details>
   <details><summary>怎么让 Claude Code 和 Codex 一起干活？</summary><p>装好 bothouse，给每个 AI 建一个 Discord 机器人，拉进同一个服务器。在聊天频道里说要做什么，组长把写代码交给 Codex、把审查交给 Claude Code，结果回到同一个聊天里，不用在终端之间来回贴。</p></details>
   <details><summary>要另买订阅或 API Key 吗？</summary><p>不用。bothouse 用的是你本机已登录的 CLI，不经过我们的服务器，也不共享登录。</p></details>
@@ -141,11 +174,27 @@
   <details><summary>只有一个模型、一个账号能用吗？</summary><p>能。在同一个模型上建几个成员，各管一摊，互相 @ 着交接。</p></details>
   <details><summary>和 OpenClaw、Hermes Agent、Orca 有什么不同？</summary><p>OpenClaw 是一个个人助手，内核可以换成 Claude、Codex；Hermes Agent 越用越懂你一个人；Orca 让几个 agent 并排做同一件活，你盯着挑最好的。bothouse 是让几种已登录的 CLI 同时在一个群里分工、共用一份记忆，你交代完就走，做完回来找你。</p></details>
   <details><summary>机器人能在我电脑上跑命令，安全吗？</summary><p>默认只听你这个服务器里的人；只想自己用，就填你的 Discord 用户 ID。管理命令和私信只认你。内置检查会拦下乱杀进程这类危险操作。</p></details>
+  </div>
+</section>
+</main>
+
+<section class="final" id="start">
+  <div class="beams" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="wrap">
+    <h2 class="h2 rv">今晚就组建你的 AI 团队。</h2>
+    <p class="sub rv">开源免费。跑在你自己电脑上，用你已经有的 AI 账号。</p>
+    <div class="term rv">
+      <div class="box ai"><button class="copy">复制</button><h4>让你的 AI 帮你装（推荐）</h4><pre>安装 https://github.com/zuiho-kai/bothouse ，并一步步带我接上 Discord。</pre><small>贴进 Claude Code、Codex 或任意本地 agent。</small></div>
+      <div class="box"><button class="copy">复制</button><h4>或者一条命令</h4><pre>curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh</pre><small>装完运行 <b>bothouse</b>。Windows 看 <a href="https://github.com/zuiho-kai/bothouse/blob/main/docs/GETTING_STARTED.md">上手指南</a></small></div>
+    </div>
+    <div class="btns rv"><a class="btn" href="https://discord.gg/aJmcnrt5ZB">加入 Discord</a><a class="btn" href="https://www.bilibili.com/video/BV15msZ6XEYq">看 3 分钟宣传片</a></div>
+  </div>
 </section>
 
-<footer>
-  bothouse · Apache-2.0 · <a href="https://github.com/zuiho-kai/bothouse">GitHub</a> · <a href="https://zuiho-kai.github.io/bothouse/">文档</a> · <a href="https://discord.gg/aJmcnrt5ZB">Discord</a> · <a href="/" hreflang="en">English</a>
+<footer class="wrap">
+  <span class="brand"><img src="/img/logo.svg" alt="">bothouse</span>
+  <span>Apache-2.0</span><a href="https://github.com/zuiho-kai/bothouse">GitHub</a><a href="https://zuiho-kai.github.io/bothouse/">文档</a><a href="https://discord.gg/aJmcnrt5ZB">Discord</a><a href="/" hreflang="en">English</a>
 </footer>
-</div>
+<script src="/site.js"></script>
 </body>
 </html>
