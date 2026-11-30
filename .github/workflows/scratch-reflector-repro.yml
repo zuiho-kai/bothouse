@@ -27,9 +27,9 @@ jobs:
           cp -R "$RUNNER_TEMP/h1" "$RUNNER_TEMP/h2"
       - name: without codex
         shell: bash
-        run: python -I .github/scratch/repro.py "$RUNNER_TEMP/h1/.bothouse/gate"
+        run: python -X utf8 -I .github/scratch/repro.py "$RUNNER_TEMP/h1/.bothouse/gate"
       - name: with codex (not logged in)
         shell: bash
         run: |
           npm i -g @openai/codex >/dev/null 2>&1; which codex; codex --version || true
-          python -I .github/scratch/repro.py "$RUNNER_TEMP/h2/.bothouse/gate"
+          python -X utf8 -I .github/scratch/repro.py "$RUNNER_TEMP/h2/.bothouse/gate"
