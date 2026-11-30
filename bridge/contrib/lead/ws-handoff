@@ -1,17 +1,17 @@
 #!/usr/bin/env -S python3 -I
 # 把一整块大活交给「工作区」频道里的主角色：检查交接文件，再用 cc-connect timer 叫她开工，输出 timer id。
 # 用法：ws-handoff <交接文件> "<一句话任务>" [--short 短名] [--follow 编号] [--model <id> [--effort <级别>]] [--guard 时长] [--force] [--probe]
-#   --model / --effort：这件活在工作区用的模型和推理强度（#2075）。id 照抄本项目 `model list` 里的，不在列表里就不交并列出可选项；
+#   --model / --effort：这件活在工作区用的模型和推理强度。id 照抄本项目 `model list` 里的，不在列表里就不交并列出可选项；
 #     工作区这一轮起按它跑，任务板记着，接回（--resume）、ws-forward 续做照它再切；工作区放回时桥换回原来的模型。不写就和原来一样。
 #   --follow <编号>：这件接着那件旧活做（用户回的是它的成品、要续改它）。新活的归属频道跟着旧活，汇报、放行、看门都回那边；
 #     不写就归跑命令的这个聊天频道。在工作区里交活必须写（工作区不是谁的归属）。任务句写了「#N 续办」而 #N 归别的频道、
-#     又没写 --follow 的不交，要你说清是不是续它（11-25 #2010：以前按交接正文、成品文件名猜，猜错就传错频道）。
+#     又没写 --follow 的不交，要你说清是不是续它（按交接正文、成品文件名猜会传错频道）。
 #   --probe：内部探针（自检、验收探针）。条目带 probe=true，交回和提问只进工作区和日志，不进用户的聊天频道。
 #   --force：同一份交接文件已有进行中（没完成、没暂停）的活时照样再交（见 live_dup）；同名撞活也放行（见 live_overlap）。
 #   任务句或交接标题以「接回 #N」「续 #N」「续做 #N」「接着做 #N」开头、#N 还在工作区做着：不新开任务，内容转进那个工作区（见 join）。
-#   --guard：已停用（#2052：不再挂 30m 兜底定时——交回本身就是事件、系统每 10 分钟也在看进展）。照旧接受这个参数，
+#   --guard：已停用（不再挂 30m 兜底定时——交回本身就是事件、系统每 10 分钟也在看进展）。照旧接受这个参数，
 #   但不再挂定时；等外部写了另一件活的 #编号/合并请求就只等事件，那件交回/收口或合并请求有动静当场叫醒。
-#       ws-handoff --drain                        空操作，退出 0（排队表 11-24 拿掉；桥放回工作区后还会调）
+#       ws-handoff --drain                        空操作，退出 0（排队表已拿掉；桥放回工作区后还会调）
 #       ws-handoff --resume <编号> "<用户答复>"    等你的活收到答复，找空工作区接着做（桥调）
 #   --short 活名（≤20 字，用户一眼认得出的一句话），上任务帖标题和置顶任务表（board add --short）；不写就从任务句截（本机 local 规则 flags.require_short 时不写就退回）。
 #   交接文件放当前目录（角色目录，在数据目录下）的 notes/<名>.md，同本机做法；不放 /tmp 这类公共目录（USAGE）。
@@ -22,8 +22,7 @@
 #   或空着、手上没活的（编号小的先）；都占着才 new（桥先复用空号，没有才建 工作区n+1），没有空位就新建，
 #   新活不排队。暂停、等你的活不占工作区。
 #   配了 WS_CHANNEL 或团队文件顶层 "workspace"（_team.py）就固定用它（不读平台 token、不自己建频道）。
-# 来源：用户 2026-10-23「如果你觉得已经开始管不过来了，你可以去开新的频道，就叫工作区，然后把任务整个大颗粒度的交给那边的橘」
-#   「方便任意人当主角色，并且也能放到仓库」。
+# 聊天频道管不过来时，整块活交给工作区里的主角色；谁当主角色都能用。
 import contextlib, io, json, os, re, shutil, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
@@ -33,12 +32,12 @@ import _team  # noqa: E402
 import _handoff_rules  # noqa: E402  交接校验（规则在 handoff-rules.json）
 import _recall  # noqa: E402  交活时搜旧定案，追加进交接（_recall.py）
 import _existing  # noqa: E402  开工列出这件活手里现成的东西（_existing.py）
-import _narrow_gate  # noqa: E402  #1999 缩范围句要有原话撑腰
-import _model  # noqa: E402  交活指定模型（_model.py，#2075）
+import _narrow_gate  # noqa: E402  缩范围句要有原话撑腰
+import _model  # noqa: E402  交活指定模型（_model.py）
 import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collaboration/local/hooks.py，没有就跳过）
 import _source  # noqa: E402  讨论原文导出、续派补导、转话文本（_source.py）
-import _extra_action  # noqa: E402  主角色写的话里用户原话没有的动作（出成品、登号、花钱……）：交活标记，--resume 的答复拦下
-USER_SAID = []  # --user-said：用户点过头的原话片段（_extra_action 认作要求过）
+import _extra_action  # noqa: E402  --resume 的答复里用户原话没有的动作（出成品、登号、花钱……）拦下
+USER_SAID = []  # --user-said：用户点过头的原话片段（--resume 的 _extra_action.check 放行用；首次交活收下但不起作用）
 _QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
 
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
@@ -46,23 +45,23 @@ import board  # noqa: E402  任务板：交活时建条目、绑工作区（../g
 
 USAGE = ('用法：ws-handoff "<一句话任务>" --short 活名（≤20 字）    默认用这条，一句话交活：交接文件、原话、讨论原文都由程序写\n'
          '      ws-handoff <交接文件> "<一句话任务>" --short 活名（≤20 字） [--model <id> [--effort <级别>]]\n'
-         '      要登号、花钱且用户说过的，加 --user-said "<他那句原话>"，工作区就不用再问一遍（一句话交活分不清原话是哪件活的）\n'
          '      ws-handoff --resume <编号> "<补充>"    任务板上已有的活（暂停、等你、等外部、已完成要返工）接着交给工作区\n'
+         '      --user-said "<用户原话>" 只对 --resume 的答复有用；首次交活收下但不起作用：要不要先问由工作区读原话定\n'
          "交接文件写在当前目录（角色目录）的 notes/<名>.md，不放 /tmp 这类公共目录：隔离和清理都管不到那里。\n"
          "交活是聊天频道收到大活后的第一步：不用先读 README 或本脚本源码。")
-# 来源：agentm 11-10 15:15 那轮为了把暂停的旧活接着交，sed 读了本脚本 500-890 行和 board.py（用法里没写 --resume）。
+# 用法里要写 --resume：不写的话，接着交暂停的旧活只能去读本脚本源码。
 # 交出成功后打给主角色的话（stdout 第二行起；第一行仍是 timer id）。来源：团队模式规矩「聊天频道要保持畅通…交出就结束本轮」
 DONE = ("已交给{name}。本轮到此结束：不要在本轮等待、sleep 或查任务板看进度。"
         "工作区做完会用 [report] 把结果转回本频道，到时再看、再验收。")
 # 一个工作区进行中的活达到这么多件就算忙。来源：dsh_bundle/collab/team-mode-rules.md「一个工作区里进行中的活默认
-# 达到 3 件就算忙」（团队模式规矩，用户 2026-10-24）；桥里同值 core/team_workspace.go teamWorkspaceBusy。
-BUSY = 1  # 用户 2026-10-28 批「一个工作区同一时间只做一件活」
+# 达到 3 件就算忙」（团队模式规矩）；桥里同值 core/team_workspace.go teamWorkspaceBusy。
+BUSY = 1  # 来源：团队模式规矩「一个工作区同一时间只做一件活」
 
 
 def check_notes(text: str, task: str = ""):
     """交接文件不合格时返回报错文字（一次列出所有问题），合格返回 None。只查规则文件里的事实档（handoff-rules.json 加本机叠加的
     tier=fact：写了的路径要真存在、照参考做的活要有原件节、不引用 /tmp 等，_handoff_rules.check_tiered）。
-    查主角色写没写目标、范围、根因、CLI 的格式档 11-24 拿掉：R-raw 定了主角色不写规格，没东西可查。task 不再用，留着签名。"""
+    查主角色写没写目标、范围、根因、CLI 的格式档已拿掉：主角色不写规格，没东西可查。task 不再用，留着签名。"""
     errs = _handoff_rules.check_tiered(text, fmt=False)
     if not errs:
         return None
@@ -72,8 +71,7 @@ def check_notes(text: str, task: str = ""):
 
 
 # 防重复派：同一份交接文件在任务板上已有进行中（board.jsonl 里、没暂停；排队也算）的条目就拒绝再交，带 --force 放行。
-# 路径按 realpath 比，忽略 record_last 加的 @ws…@task… 后缀。来源：10-31 凌晨重复派同一件，两个会话同改一个目录约 15 分钟
-# （首次 10-30 #780），复盘 role-household-puck185-night-retro-1031.md 第 6 条。
+# 路径按 realpath 比，忽略 record_last 加的 @ws…@task… 后缀。同一件派两次，两个会话会同改一个目录。
 def _real(where: str) -> str:
     return os.path.realpath(os.path.expanduser(re.sub(r"@ws.*$", "", str(where or ""))))
 
@@ -93,8 +91,7 @@ def dup_error(it) -> str:
 # 续做交接点名的旧任务还在做：并进它的工作区，不新开任务、不另派会话。任务句或交接标题以「接回 #N」「续 #N」「续做 #N」
 # 「接着做 #N」开头才算（正文里顺带提到旧编号的不算）；不设绕过，--force 只管同文件、同名两道。同一份交接文件再交、
 # 那件还在做的，也并进去，不再让交活的人自己转话。
-# 来源：11-17 #1727 在工作区6 做着，任务句和标题都写「接回 #1727」的新交接（新文件、新短名，两道防重复都对不上）
-# 被开成 #1730、认领了工作区7，同一个用量面板做了两份（PR #1906 / #1908，返工 #1733）。
+# 新交接是新文件、新短名，两道防重复都对不上；不并进去就会另认领一个工作区，同一件做两份。
 RESUME_REF = re.compile(r"\s*(?:接回|续做|接着做|续)\s*#(\d+)")
 
 
@@ -107,7 +104,7 @@ def resume_ref(task: str, notes: str):
 
 def in_progress(it) -> bool:
     """条目真有工作区在做：板上绑着工作区、没暂停、没进待办、没交回，而且桥里那个工作区眼下认领着的就是它。
-    板上还挂着「在做」、工作区已经归了别的活的不算（11-17 #1727 交回后板上没收，工作区6 已在做 #1736）。"""
+    板上还挂着「在做」、工作区已经归了别的活的不算（交回后板上没收、工作区已换活）。"""
     if not it or not it.get("ws") or it.get("paused") or it.get("backlog") or it.get("returned_at"):
         return False
     rows = (_ws_state().get("handoffs") or {}).get(it["ws"]) or []
@@ -116,8 +113,7 @@ def in_progress(it) -> bool:
 
 def held(it, chat: str):
     """这件活眼下已经占着的工作区（见 in_progress）：续做就在那里接着做，不再挑一个空的另认领。返回同 pick_pool，没占着返回 None。
-    来源：11-17 #1748 完成后返工，board resume 先按旧工作区向桥收回了一次，随后 ws-handoff --resume 又挑空工作区认领一次：
-    10:46 同时占了工作区4 和工作区1，11:08 占了工作区1 和工作区2；没人叫醒的那个 20 分钟后被看门报「到点没有进展」。"""
+    board resume 已按旧工作区向桥收回一次，这里再挑空工作区认领就会同时占两个，没人叫醒的那个被看门报没进展。"""
     if not in_progress(it):
         return None
     r = ws_cmd(chat, "list")
@@ -132,14 +128,13 @@ def join(old, path: str, task: str, model=None, effort=None, follow=False) -> in
     same = _real(old.get("where") or "") == _real(path)
     what = (f"同一份交接又交了一次，没新开任务，并进这件：{task}" if same else
             f"续做交接并进这件（没新开任务、没另派工作区）：{task}。新交接文件 {path}，先读它再接着做")
-    _extra_action.mark_notes(path, task, USER_SAID)  # 并进去的交接也标，那边先读它
     env = dict(os.environ)
-    if board.foreign_why(old):  # 转话命令不碰别的频道派的活（#836）；--follow 明写了续这件才放行，不改写 CC_SESSION_KEY（#2010）
+    if board.foreign_why(old):  # 转话命令不碰别的频道派的活；--follow 明写了续这件才放行，不改写 CC_SESSION_KEY
         if not follow:
             sys.exit(f"ws-handoff: #{old['id']} 是 {board.channel_of(old) or '别的频道'} 的活、正在做；要把这次的内容并进它就加 --follow {old['id']}，"
                      "不是续它就把任务句里的编号去掉")
         env["BOARD_FOLLOW"] = str(old["id"])
-    pick = (["--model", model] + (["--effort", effort] if effort else [])) if model else []  # 重新指定的模型一并转过去（#2075）
+    pick = (["--model", model] + (["--effort", effort] if effort else [])) if model else []  # 重新指定的模型一并转过去
     r = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve().parent / "ws-forward"), *pick, "--id", str(old["id"]), what],
                        capture_output=True, text=True, env=env)
     if r.returncode != 0:
@@ -150,9 +145,8 @@ def join(old, path: str, task: str, model=None, effort=None, follow=False) -> in
     return 0
 
 
-# 撞活：短名相同的进行中条目拒绝再交，--force 放行。同目录那条 11-11 删了：近 7 天拦 4 次，对上的都是 notes/、lead/、~/work 这类公共目录，没有一次是同一件活。
-# 来源：2026-11-08 反思 a 类「派活脚本在接手前查任务板和 bgrun 里同名或同目录的在跑任务，有就拒绝并给出对方会话」
-# （#1240 补尾帧被两个会话同时做，互相覆盖脚本）。家目录和 ~/wiki 根太宽（人人都写 log.md），不算。
+# 撞活：短名相同的进行中条目拒绝再交，--force 放行。不按同目录查：对上的多是 notes/ 这类公共目录，不是同一件活。
+# 同一件被两个会话同时做会互相覆盖。家目录和 ~/wiki 根太宽（人人都写 log.md），不算。
 RUNS = Path.home() / ".bothouse" / "runs"
 def live_overlap(path: str, short_name: str, notes: str, runs: Path = RUNS):
     """撞活说明（一行一处）；没有返回空列表。同一份交接文件由 live_dup 管，这里跳过。"""
@@ -167,7 +161,7 @@ def live_overlap(path: str, short_name: str, notes: str, runs: Path = RUNS):
 
 
 def overlap_error(hits) -> str:
-    return ("已有会话在做同名的活，没交出（2026-11-08 反思：两个会话同做一件、互相覆盖）：\n"
+    return ("已有会话在做同名的活，没交出（两个会话同做一件会互相覆盖）：\n"
             + "\n".join(f"- {h}" for h in hits)
             + "\n先找对方会话核对：是同一件就 ws-forward 转话给那个工作区；不是同一件、确定不会互相覆盖，加 --force 重跑。")
 
@@ -203,7 +197,7 @@ def num(name: str) -> int:
 
 def assigner():
     """布置这件活的人：桥记下的、正在跑的这一轮是谁发起的（bothouse identity show，桥签名，模型改不了）。
-    {"id", "name", "kind"}，kind 是桥的 human / bot / scheduled / local；取不到返回 None，任务板不记，桥就不 @（#988）。"""
+    {"id", "name", "kind"}，kind 是桥的 human / bot / scheduled / local；取不到返回 None，任务板不记，桥就不 @。"""
     try:
         r = subprocess.run([cc_bin(), "identity", "show"], capture_output=True, text=True, timeout=30)
         c = (json.loads(r.stdout).get("claims") or {}) if r.returncode == 0 else {}
@@ -217,7 +211,7 @@ def assigner():
 def claim_cmd(chat: str, wid: str, task: str, nid: int):
     """<桥> workspace claim：旗标写在工作区 id 前（Go flag 遇到第一个位置参数就停，写在后面的 --session-key/--title
     会被丢掉）；--title 是任务简称，十分钟看门催促里用（cmd/cc-connect/workspace.go --title），同本机 ws-handoff bridge_claim。
-    --board：任务板编号，桥按它记这件活的状态（#699：派出→在做→暂停），看门只写这一条，不再按工作区和标题猜是哪行。"""
+    --board：任务板编号，桥按它记这件活的状态（派出→在做→暂停），看门只写这一条，不再按工作区和标题猜是哪行。"""
     return [cc_bin(), "workspace", "claim", "--session-key", chat, "--title", task[:60], "--board", str(nid), str(wid)]
 
 
@@ -227,7 +221,7 @@ def _ws_state() -> dict:
 
 COOLING = "cooling down after quota exhaustion"  # 桥 ErrTeamWorkspaceCooling 的报错原文
 BUSY_ERRS = ("is still running there", "belongs to another chat channel")  # 桥报这两种 = 工作区真占着，可以新建
-NEW_GAP = 30 * 60  # 同一件活 30 分钟内只新建一次工作区（#1786）
+NEW_GAP = 30 * 60  # 同一件活 30 分钟内只新建一次工作区
 
 
 def _new_recent(save=None) -> dict:
@@ -252,14 +246,14 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
     claim 不带 --owner：桥按 claim 请求里的 CC_PROJECT 记谁在做（core/team_workspace_api.go：不是主角色就记成 owner），
     只有它能交回（core/team_task_owner_only.go）。project：叫醒工作区用的项目（接回时是任务板记的原负责人），
     claim 照它报 CC_PROJECT；不传就是本轮的 CC_PROJECT。
-    11-30 #1533：主角色 cjiang 用 --resume 接回大豆包的活，claim 带的是 cjiang，交接没记 owner，大豆包交回被拒。"""
+    不记 owner 的话，别的角色用 --resume 接回时 claim 带的是接回人，原负责人交回会被拒。"""
     env = dict(os.environ, CC_PROJECT=project) if project else None
     plat = chat.split(":", 1)[0]
     r = ws_cmd(chat, "list")
     parent = str(r.get("parent") or chat)
     ok = [w for w in r.get("pool") or [] if isinstance(w, dict) and w.get("id")
           and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
-          and int(w.get("open") or 0) < BUSY]  # home：只有平台自己记归属的（自建平台）才有；Discord、飞书空着的谁都能拿（#1729）
+          and int(w.get("open") or 0) < BUSY]  # home：只有平台自己记归属的（自建平台）才有；Discord、飞书空着的谁都能拿
     ok.sort(key=lambda w: (f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
     idle_failed = []
     for w in ok:
@@ -268,7 +262,7 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
             return f"{plat}:{w['id']}", str(w.get("name") or w["id"]), parent
         err = c.stderr.strip() or c.stdout.strip()
         if COOLING in err:
-            # 项目额度冷却：哪个工作区都一样跑不了，换下一个、新建都没用（#1786：11-18 每 10 分钟新建一个，涨到 37 个）
+            # 项目额度冷却：哪个工作区都一样跑不了，换下一个、新建都没用（会一直新建下去）
             sys.exit(f"ws-handoff: 项目额度冷却中，这次不派、不新建工作区：{err}")
         if not any(b in err for b in BUSY_ERRS):  # 不是「其实在忙/归别的频道」，就是空闲工作区认领失败
             idle_failed.append(f"{w.get('name')}（{err}）")
@@ -297,7 +291,7 @@ SOURCE, append_source = _source.SOURCE, _source.append_source
 
 
 def _codemap():
-    """codemap-inject.py（派子任务附地图的那份选图逻辑，#875 已五家通用）：装好的在数据目录 hooks/，仓库里在 ../hooks/。"""
+    """codemap-inject.py（派子任务附地图的那份选图逻辑，各后端通用）：装好的在数据目录 hooks/，仓库里在 ../hooks/。"""
     import importlib.util
     data = os.environ.get("CC_DATA_DIR")
     for d in ([Path(data) / "hooks"] if data else []) + [Path(__file__).resolve().parent.parent / "hooks",
@@ -313,8 +307,7 @@ def _codemap():
 
 def kickoff_maps(path, task):
     """开工提示里的代码地图一句：按任务名 + 交接正文用 codemap-inject.pick 挑（同派子任务的规则）。没对上就不说
-    （#1628：「没对上地图」和主角色派活手册 PLAYBOOK 两句对接活的人是噪音，已删）。出错只少这一段，不拦交活。
-    来源：用户 11-01「工作区…就没有代码地图那种非常笨」。"""
+    （「没对上地图」和派活手册两句对接活的人是噪音，不写）。出错只少这一段，不拦交活。"""
     try:
         mod = _codemap()
         if mod:
@@ -328,20 +321,20 @@ def kickoff_maps(path, task):
     return ""
 
 
-# 工作区开工清单（#1628 Fable 5.2 定）：开工提示里每一句祈使句接活的模型都会当成一步去做，所以只留每件活都用得上的。
+# 工作区开工清单开工提示里每一句祈使句接活的模型都会当成一步去做，所以只留每件活都用得上的。
 # 删掉的：开工必搜记忆论坛（交活时程序已搜过，附在交接「旧定案」「手里现成的」）、board update（没有下游读）、
 # 五段式开工说明、单独跑 report check（ws-up --report 内部先跑同一个检查）。
-# #2182：原句「这件活你自己做，不拆给别人」和混合派活方式相反，工作区被它挡着不敢派给更合适的成员。
+# 不写「这件活你自己做，不拆给别人」：和混合派活方式相反。
 KICKOFF = ("工作区开工：这件活由你收口，分不分给别人照工作区规矩的派活方式；任务板和公开任务卡程序管，不用 board update / board add。"
            "要留到下一轮的文件写完整路径，不放 /tmp（重启会丢）；交接指定了隔离目录的照交接。"
            "做法拿不准或卡住时再搜 python3 ~/wiki/bin/search.py <关键词>。"
-           # #1631：同一道小题工作区 102–108 秒、裸跑 52 秒，出字速度一样，差在多出的轮次（每轮 3–5 秒起步）和多写的字。
+           # 工作区比裸跑慢，差在多出的轮次和多写的字。
            "每轮来回都要等几秒，能并的并成一条命令：看现状一条看全；写完文件、跑测试、在用户实际用的入口走一遍"
            "放在同一条命令里，结果都对就直接交回，不单独再走一遍。")
 
 
 def kickoff_long():
-    """长命令一句（#1628 第五节）：bgrun 结束会自动叫醒发起它的会话，所以起完不用等。找不到 bgrun 就不说。"""
+    """长命令一句：bgrun 结束会自动叫醒发起它的会话，所以起完不用等。找不到 bgrun 就不说。"""
     for p in (Path(__file__).resolve().parent / "bgrun", Path.home() / "im-bridge" / "bin" / "bgrun"):
         if p.is_file():
             return (f"超过 2 分钟的命令用 {p} <名字> <超时秒> <命令…> 起，结束会自动叫醒你：起完做不依赖它的部分，"
@@ -351,7 +344,7 @@ def kickoff_long():
 
 def kickoff_existing(path, task):
     """开工说明里列出这件活手里现成的东西（_existing.py：上一棒的交接和还在的文件、现成做法、定案），并写进交接
-    「手里现成的（程序列出）」节。来源：用户 11-10「都做」（方案第 1 条「开工前程序列出这件活手里现成的东西」）。
+    「手里现成的（程序列出）」节。开工前程序列出这件活手里现成的东西。
     出错或没有可列的返回空串，不拦交活。"""
     rows = _existing.append_to(path, task)
     return ("\n".join(rows) + "\n") if rows else ""
@@ -396,8 +389,7 @@ def _lead_lines(lines, deeper=True):
 def fold_lead_notes(path):
     """交接里主角色自己写的节（总目标、范围、做法、词义……）归到「主角色的话（只作参考）」一节下面，各降一级；
     排成：用户原话、原话出处、主角色的话、程序附的其余节。改了返回 True；重复跑结果不变；出任何错返回 False，不拦交活。
-    来源：用户 11-21「你不要指定说做什么，把我们原文给他，让他自己判断」；11-24 批「我真想说点什么，只能放进
-    『主角色的话，只作参考』那一节」。规则仍要后端是 DS 类的主角色写总目标、范围（handoff-rules.json），写了也归到这里。"""
+    范围由工作区读原文自己判断，主角色想说的只能作参考。规则仍要后端是 DS 类的主角色写总目标、范围（handoff-rules.json），写了也归到这里。"""
     try:
         text = Path(path).read_text(encoding="utf-8")
         blocks = _blocks(text)
@@ -444,7 +436,7 @@ def word_rows(path):
 
 
 def register_refs(nid):
-    """#2178 交接写了「原件」节就按它登记原件（gate/deliver.py），放行时 exit_check 拿它和成品比；登记不上不拦交活，放行时会拦。"""
+    """交接写了「原件」节就按它登记原件（gate/deliver.py），放行时 exit_check 拿它和成品比；登记不上不拦交活，放行时会拦。"""
     try:
         import deliver
         got = deliver.register_handoff_refs(nid)
@@ -459,9 +451,8 @@ def register_refs(nid):
 
 def append_skeleton(path, nid):
     """给交接追加「交回骨架」节：桥 `report skeleton` 按任务板编号出的 [report] 填空稿，后面接「用户原话逐条」：
-    这件活里用户说过的每句话一行（_source.user_words），交回时逐句答做到没有（用户 11-24 批「交回模板改成对照你的每句
-    原话，逐条回答做到没有」；此前是按主角色拆的「## 范围」改项逐条）。没填的「（待填」桥会退回（core/team ReportPreflight）。
-    （反思 11-04 改法 a：[report] 被退回涉及 6 个会话，缺首行 [report] 或漏交接范围项）。已有就不再加；
+    这件活里用户说过的每句话一行（_source.user_words），交回时逐句答做到没有，不按主角色拆的范围改项。没填的「（待填」桥会退回（core/team ReportPreflight）。
+    已有就不再加；
     桥太旧没有这个子命令或出任何错只返回 False，不拦交活。"""
     try:
         text = Path(path).read_text(encoding="utf-8")
@@ -485,22 +476,22 @@ def append_skeleton(path, nid):
 
 
 # 交出去到工作区开工之间的延迟：只留给交活脚本记完「这份交接交给了谁」（record_last、兜底定时，一两秒）。
-# 原先写死一分钟，工作区空着也干等（#1732，用户 11-17「整个调度流程特别慢」）。
+# 原先写死一分钟，工作区空着也干等，白白拖慢调度。
 KICKOFF_DELAY = "5s"
 
 
 def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=None, project=None, chat=None):
     """叫醒工作区会话。--handoff：这一轮是交过来的活，不是例行定时，桥照常自动开公开任务卡
     （core/public_progress_auto.go timerTurnUser）。不带 --inject-if-busy：工作区正有别的活在跑时这一轮排在后面，
-    轮到时自己开一轮、开自己的卡；插进那一轮不会开卡（审稿 pr410 必须改 1，桥 ExecuteTimerJob 对 Handoff 也不插）。
+    轮到时自己开一轮、开自己的卡；插进那一轮不会开卡（桥 ExecuteTimerJob 对 Handoff 也不插）。
     --desc 带任务：桥把它当这一轮的任务名（谁在干啥、频道任务板，core/team.go teamNoteTurn → boardDescOf），
-    不是把开工提示当任务名（#597 G36）。
-    开工提示 #1628 重写：只留每件活都用得上的句子；「没有骨架」那句看交接里没有那一节才带。
-    #1631：交接全文直接附在提示末尾（2 万字以内），省掉开工先 Read 交接的那一轮；更长的照旧「先读交接」。
-    11-24 用户批：开工话改成「照用户原话做，范围你自己定」；讨论原文全文（<交接>.原话.md，2 万字以内）紧跟在首句后面；
+    不是把开工提示当任务名。
+    开工提示只留每件活都用得上的句子；「没有骨架」那句看交接里没有那一节才带。
+    交接全文直接附在提示末尾（2 万字以内），省掉开工先 Read 交接的那一轮；更长的照旧「先读交接」。
+    开工话写「照用户原话做，范围你自己定」；讨论原文全文（<交接>.原话.md，2 万字以内）紧跟在首句后面；
     首次交活（answer 是 None 且知道聊天频道 chat）让工作区先往聊天频道发一句「我理解做完是这样」，续做不发。
-    11-24 回放后：讨论原文里主角色的话只留问句（_source._write_dump），标题照这个口径写；「做完」里只写原话说到的结果，
-    原话没说定的做法单列成拿不准的选项（此前工作区把主角色的提议写成了「做完」）。
+    讨论原文里主角色的话只留问句（_source._write_dump），标题照这个口径写；「做完」里只写原话说到的结果，
+    原话没说定的做法单列成拿不准的选项（不把主角色的提议当成用户同意）。
     首句「从主频道接手一整块大活：…」别改：contrib/gate/ctxsvc.py 的 _KICK_TASK 靠它认任务。"""
     kickoff_existing(path, task)  # 只写进交接「手里现成的」节；开工提示里不再重复一遍
     try:
@@ -526,7 +517,7 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
     say = (f"开工先在聊天频道发一句「我理解做完是这样：…」，逐句对上用户原话，每句后面写你理解做完是什么样。"
            f"「做完」里只写用户原话说到的结果；原话没说定、要你自己选的做法（选哪个工具、哪种方案、走哪条路）不写成做完，"
            f"单列成拿不准的选项并标推荐。「做完」只按原话最小的意思写：原话没说的出成品、登号、花钱、批量都不写进去，"
-           f"程序会拿它对用户原话，多出来的动作发不出去。发完接着做，不等批："
+           f"程序会拿它对用户原话，多出来的动作发不出去。原话已明确要求、不涉及待确认事项的部分，发完接着做，不等批："
            f"ws-up --notes {path} --kickoff - <<'EOF'，下面写这句，最后一行 EOF。"
            if answer is None and ":" in (chat or "") else "")
     draft = str(Path(path).with_suffix(".report.md"))
@@ -534,18 +525,26 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
             f"先跑 {cc_bin()} report skeleton --id {nid} --notes {path} 出骨架再填空")
     prompt = (head + talk + KICKOFF + (_local.call("kickoff_line", path) or "") + kickoff_maps(path, task) + kickoff_long() + "\n" +
               f"讨论原文里用户的话、交接里的「{_QUOTE_SEC}」和「{_recall.SECTION}」是准绳；交接「{_source.LEAD_SAYS}」那节是主角色"
-              f"自己的理解，只作参考，和原话冲突时信原话。照用户原话做，范围你从原话和现场自己定，怎么做你定。" + _extra_action.kickoff_line(note) + say +
+              f"自己的理解，只作参考，和原话冲突时信原话。照用户原话做，范围你从原话和现场自己定，怎么做你定。"
+              # 每次都写、不看交接里有没有这类词：用户同没同意要读懂原话才知道，程序按词组判放宽就漏、收紧就误。
+              f"动账号、花钱、出成品、成批地做之前，先在这件活的用户原话里找到明确要求它的那一句，在开工复述里用「」引出来；"
+              f"询价、提到功能名、别的活的话、叫停的话都不算；频道里出现过或带了 --user-said 也不等于本任务已获授权。"
+              f"只认本任务仍有效的明确要求，后来的叫停优先；找不到或拿不准，先 ws-up --ask 等答复，再做相应动作。" + say +
               f"原话里的词指什么（功能、文件、页面、编号、数字），对着现场核，核到的写进交回细节。"
               f"拿不准用户意思先读交接「{SOURCE}」里的原话，"
               f"还不清楚、要拍板、或会改变用户原话范围的，用 ws-up --notes <交接> \"<提问>\" --ask 提给聊天频道的主角色"
               f"（她能定的直接定，方向、花钱、成品、权限四类她才转给用户）；提问分四段各起一行：「问题：」「背景：」"
               f"「选项与推荐：」「自验：」，缺问题或推荐会被退回。等答复时先做不受影响的部分。不在工作区里问用户；纯技术细节自己定。"
-              + f"用户原话里没有的设定、防御分支、额外用例都不加。"
+              # 补「没看原件」「没自己验」。
+              + f"开工前先想四件：这行顶尖专家会做而用户没开口要的事；从哪份一手原件入手，不用别人消化过的转述；用什么方法和工具；"
+              f"除了你和用户之外，拿什么客观证据证明结果对。第一件多出来的事不自己做，写进交回「我加的」或用 --ask 提；"
+              f"一手原件、方法和客观证据用来做和验收。"
+              f"用户原话里没有的设定、防御分支、额外用例都不加。"
               f"结果没达到用户的目的时，接着查原因、试下一步再交回，不停在「没提升」「不行」。\n"
               f"做完交回：{skel}，一次交：ws-up --notes {path} --report - <<'EOF'，下面写草稿，最后一行 EOF。"
               f"它先检查再交；被退回就改 {draft}，把命令里的 - 换成它重交。回复里写的 [report] 桥不认。"
               f"被外部条件卡住做不下去：做完不依赖它的部分照常交回，细节里写「等外部：卡在什么」：等另一件任务板的活就写它的 #编号、等合并请求就贴链接，"
-              f"不写「再看」——那件交回或收口、合并请求有动静，桥当场叫醒接着做（#2052，同 core/team/wait_external.go WaitAgainHint）；只有等时间（额度几点恢复）才加一行「再看：<最早能好的时候，如 2h、11-23 18:00>」。"
+              f"不写「再看」——那件交回或收口、合并请求有动静，桥当场叫醒接着做（同 core/team/wait_external.go WaitAgainHint）；只有等时间（额度几点恢复）才加一行「再看：<最早能好的时候，如 2h、11-23 18:00>」。"
               + (f"\n\n【交接全文 {path}】\n{note.rstrip()}" if inline else ""))
     key = ws if ":" in ws else f"discord:{ws}"
     return [cc_bin(), "timer", "add", "-p", project or _team.project(), "-s", key, "--delay", KICKOFF_DELAY, "--timeout-mins", "0",
@@ -595,17 +594,14 @@ GUARD = None  # --guard 给的时长；None 用 board.GUARD_DELAY
 def own_workspace(previous, nid) -> str:
     """这件活自己的会话所在的工作区：桥暂停它时记下会话的那个（team_workspaces.json tasks[编号].session_ws），
     没有就用任务板上上次绑的 ws_was。挑工作区时排第一，认领得了就回原会话接着做。
-    来源：#933（11-21 #928）。ws-up --ask 在工作区自己那一轮里暂停任务，#1729 起那一轮照常跑完、工作区等它结束才放回；
-    这里原先只在验收退回时才优先原工作区，答复续办按编号挑了另一个空工作区，桥把原会话复制过去
-    （15:01:26「resumed with its saved session … from=…446」），原工作区那一轮还在跑：同一件活两个会话并行，
-    后台命令的叫醒和转话又进了原工作区。原工作区在那一轮里只收这件活本身（桥 claim 对别的活报占用），
+    ws-up --ask 在工作区自己那一轮里暂停任务，那一轮照常跑完；答复续办挑另一个空工作区会复制会话，同一件活两个会话并行。
+    原工作区在那一轮里只收这件活本身（桥 claim 对别的活报占用），
     被别的活占了就照常换下一个。"""
     t = ((_ws_state().get("tasks") or {}).get(str(nid)) or {}) if nid else {}
     return str(t.get("session_ws") or previous.get("ws_was") or "")
 
 
-# 配置错（记的模型不在列表、切不成）：再试也一样败，退出码用它，桥到点重试收到就停、不再每 10 分钟重派（#1972）。
-# 来源：11-24 等外部重试日志 210 次失败全是「模型 保持现状 没切成」，#1893 重派 81 次。
+# 配置错（记的模型不在列表、切不成）：再试也一样败，退出码用它，桥到点重试收到就停、不再每 10 分钟重派。
 EXIT_CONFIG = 3
 
 
@@ -625,12 +621,12 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
     board.rebind(nid, ws)
     append_skeleton(path, nid)
     register_refs(nid)
-    # 交活指定过模型的活接回、续做时照它再切（#2075）：新认领的工作区放回时已换回它自己的模型
+    # 交活指定过模型的活接回、续做时照它再切：新认领的工作区放回时已换回它自己的模型
     why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project)
     r = (subprocess.run(timer_cmd(ws, path, task, nid, answer, project, chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(previous.get('model'), previous.get('effort'))} 没切成：{why}"))
     if r.returncode != 0:
-        # 没叫醒：工作区放回、任务板整条退回改前（#1492 L3：原先只放工作区，板停在「已交接」绑着那个工作区）
+        # 没叫醒：工作区放回、任务板整条退回改前（原先只放工作区，板停在「已交接」绑着那个工作区）
         parked = board._park_once(cc_bin(), ws, parent)
         back = board.restore(previous) if previous else False
         msg = (f"ws-handoff: #{nid} 叫醒 {name} 失败：{r.stderr.strip() or r.stdout.strip()}；"
@@ -647,7 +643,7 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
 
 def resume_answered(nid, answer, project=None, model=None, effort=None):
     """等你的活收到答复：恢复条目、答复写进交接，找空工作区接着做（core resumeAskedTask 调）。"""
-    board.refuse_foreign([nid], "ws-handoff")  # 别的频道派的活不在这里续（#836）；桥续办时以条目的 chat 调，照常过
+    board.refuse_foreign([nid], "ws-handoff")  # 别的频道派的活不在这里续；桥续办时以条目的 chat 调，照常过
     it = next((i for i in board.items() if i["id"] == nid), None)
     back = None
     if it is None:
@@ -669,7 +665,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
               "到点重试" if (it.get("pause_why") or "").startswith(board.WAIT_EXT) else
               "主角色定案" if by_lead else "用户答复")
     if (by_lead or it.get("review_rejected")) and answer:
-        # #2167 主角色定的答复、验收退回的话，往下传前对用户原话：原话里没有的动作拦下（ws-forward 转来的已查过，带着 --user-said）
+        # 主角色定的答复、验收退回的话，往下传前对用户原话：原话里没有的动作拦下（ws-forward 转来的已查过，带着 --user-said）
         _source.append_new(it["where"], it["chat"], os.environ.get("CC_PROJECT") or it.get("dispatcher") or "")
         bad = _extra_action.check(answer, it["where"], USER_SAID, "这句答复")
         if bad:
@@ -677,7 +673,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
     if by_lead:
         answer = f"（主角色定的，不是用户说的）{answer}"
     if source != "到点重试":
-        # 用户后面再纠正：聊天频道里新说的原话原样补进讨论原文、排在前面；主角色写的这句标「只作参考」（用户 11-24 批）。
+        # 用户后面再纠正：聊天频道里新说的原话原样补进讨论原文、排在前面；主角色写的这句标「只作参考」。
         # 「到点重试」那句不动：timer_cmd 靠它开头分支。
         fresh = _source.append_new(it["where"], it["chat"], os.environ.get("CC_PROJECT") or it.get("dispatcher") or "")
         answer = _source.relay_text(fresh, answer) or answer
@@ -687,7 +683,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
 
     # 接着做的是谁：
     # 默认保持原负责人（orig_dispatcher）和原工作区，避免桥重试（core/team_wait_external.go:123）、
-    # 提问定案（#1727）或验收退回时，注入聊天频道的 CC_PROJECT 误伤改派；
+    # 提问定案或验收退回时，注入聊天频道的 CC_PROJECT 误伤改派；
     # 只有显式指定 --project 时才发生改派（reassigned），更新 dispatcher 并分配干净新工作区。
     caller = os.environ.get("CC_PROJECT", "")
     orig_dispatcher = it.get("dispatcher", "")
@@ -714,7 +710,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
         start(it["where"], it["what"], it["chat"], nid, target_project, answer, reassigned=reassigned)
     except SystemExit as e:
         # 叫醒失败：start 已把板退回到续做前一刻；再退回接回前（暂停 / 待验收退回），答复留在交接里注明没送到，
-        # 下次接回时照常再走（#1492 L3）
+        # 下次接回时照常再走
         board.restore(it)
         board.append_forward(it["where"], f"{board._now()} ⚠️ 上面这条{source}没送到工作区（叫醒失败），#{nid} 已退回接回前的状态。")
         if e.code == EXIT_CONFIG:  # 配置错：原因 start 已打到 stderr，退出码原样交给桥
@@ -723,13 +719,13 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
         sys.exit(f"{e.code}；#{nid} 已退回接回前（{it.get('status') or ''}），答复没送到")
 
 
-# 活名：这件活在任务帖标题、置顶任务表、汇报里的同一个名字（#1732，用户 11-17「那个标题我根本看不懂啊」）。
+# 活名：这件活在任务帖标题、置顶任务表、汇报里的同一个名字，用户要看得懂。
 SHORT_HOW = ("活名是任务帖标题、置顶任务表和汇报里这件活的名字，写成用户一眼认得出的一句话：要做成什么，用用户自己的词，"
              "比如 --short 帖子标题改成人话；不写编号、代号和只有你懂的叫法")
 
 
 def auto_notes(task: str) -> str:
-    """#2042 一句话交活：主角色只给一句话，交接文件由程序写进当前目录 notes/：原话节是交活前 3 小时这个聊天频道里
+    """一句话交活：主角色只给一句话，交接文件由程序写进当前目录 notes/：原话节是交活前 3 小时这个聊天频道里
     用户自己说的每条（桥的会话记录导出，同讨论原文 _source._history、is_user），那句话放进参考节。返回交接文件路径；
     导出不到用户的话就退出，不交空交接。"""
     chat = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
@@ -744,7 +740,7 @@ def auto_notes(task: str) -> str:
     rows = [f"{who}（{ts[5:10]} {ts[11:16]}，原样）：\n{c}\n" for ts, who, c in quotes]
     d = Path.cwd() / "notes"
     d.mkdir(exist_ok=True)
-    path = d / f"{_extra_action.AUTO_NAME}{datetime.now():%m%d-%H%M%S}.md"
+    path = d / f"handoff-auto-{datetime.now():%m%d-%H%M%S}.md"
     path.write_text(f"# {task}\n\n## {_QUOTE_SEC}\n\n" + "\n".join(rows) + f"\n## {_source.LEAD_SAYS}\n\n{task}\n", encoding="utf-8")
     print(f"ws-handoff: 交接文件程序写好了 {path}（原话 {len(quotes)} 条，{start:%m-%d %H:%M} 起）", file=sys.stderr)
     return str(path)
@@ -760,7 +756,7 @@ def main(argv):
         return 0
     argv, said = _extra_action.take_user_said(argv)
     USER_SAID[:] = said
-    if argv[:1] == ["--drain"]:  # 排队表 11-24 拿掉；桥放回工作区后还调（core/team_workspace_one.go），留成空操作
+    if argv[:1] == ["--drain"]:  # 排队表已拿掉；桥放回工作区后还调（core/team_workspace_one.go），留成空操作
         return 0
     if "--resume" in argv:
         rem = [a for a in argv if a != "--resume"]
@@ -788,7 +784,7 @@ def main(argv):
     force = "--force" in argv
     probe = "--probe" in argv
     argv = [a for a in argv if a not in ("--confirmed", "--force", "--probe")]  # --confirmed 已不用，带了照收
-    follow_id = 0  # --follow：这件接着哪件旧活做，归属跟着它（#2010）
+    follow_id = 0  # --follow：这件接着哪件旧活做，归属跟着它
     if "--follow" in argv:
         k = argv.index("--follow")
         v = argv[k + 1].lstrip("#") if k + 1 < len(argv) else ""
@@ -804,11 +800,11 @@ def main(argv):
     bad = [a for a in argv if a.startswith("--")]  # 点名不认的参数：只打整段用法看不出错在哪个
     if bad:
         sys.exit("ws-handoff: 不认这些参数或后面缺值：" + "、".join(bad) + "。去掉它们和后面跟的值再交；要写的内容放进交接或任务句。\n" + USAGE)
-    if len(argv) == 1 and argv[0].strip():  # #2042：一句话交活，交接文件程序写
+    if len(argv) == 1 and argv[0].strip():  # 一句话交活，交接文件程序写
         argv = [auto_notes(argv[0]), argv[0]]
     if len(argv) != 2 or not argv[1].strip():
         sys.exit(USAGE)
-    # 活名由交活人写，不再从任务句截字（用户 10-30 认可的置顶表方案：没写就退回让写）。
+    # 活名由交活人写，不再从任务句截字（没写就退回让写）。
     short_name = (short_name or "").strip()
     given_short = short_name  # 交活人自己写的短名才查同名撞活；从任务句截的不算（截出来同名的多）
     if not short_name and not _handoff_rules.load()["flags"].get("require_short"):
@@ -824,22 +820,22 @@ def main(argv):
     with open(path, encoding="utf-8") as fh:
         notes = fh.read()
     # 先说一声在交：后面搜旧定案、挑工作区要几十秒；Codex 的命令等几秒就先返回，没这行它会以为桥没响应，
-    # 跟用户说「工作区还没回执、不确定成没成」（agentm 11-09 #25，那次交活跑了 47 秒）
+    # 跟用户说「工作区还没回执、不确定成没成」
     try:
         err = check_notes(notes, task)
     except RuntimeError as e:  # 规则文件读不到或写坏：报错不放行
         sys.exit(f"ws-handoff: {e}")
     if err:
         sys.exit(f"ws-handoff: {err}")
-    err = _narrow_gate.check(notes)  # #1999：缩范围的话要有用户原话撑着
+    err = _narrow_gate.check(notes)  # 缩范围的话要有用户原话撑着
     if err:
         sys.exit(f"ws-handoff: {err}")
-    if effort and not model:  # 分流前统一拦：并进已有任务的分支只转 --model，单写的 --effort 会被丢掉（审稿 #2076 第三轮）
+    if effort and not model:  # 分流前统一拦：并进已有任务的分支只转 --model，单写的 --effort 会被丢掉
         sys.exit(f"ws-handoff: {_model.check(None, effort)}")
-    # 读文件的检查过了才说「在交」：交接没过时这句让模型以为每次重交都要等一两分钟（#1514，实际退回不到 1 秒）
+    # 读文件的检查过了才说「在交」：交接没过时这句让模型以为每次重交都要等一两分钟（实际退回不到 1 秒）
     print("ws-handoff: 交活中（查交接、搜旧定案、挑工作区、上任务板，通常半分钟到两分钟）；命令没退出就是还在交，"
           "等它退出再看最后几行，不要先跟用户说没成功或工作区不确定", file=sys.stderr, flush=True)
-    # 这件活归哪个聊天频道，建活时定一次（#2010）：--follow 的旧活归哪就归哪；否则就是跑命令的这个聊天频道。
+    # 这件活归哪个聊天频道，建活时定一次：--follow 的旧活归哪就归哪；否则就是跑命令的这个聊天频道。
     # 不读交接正文的「聊天频道：」行、不看成品文件名、不看工作区眼下归谁。
     here = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
     here_chat = ":".join(here.split(":", 2)[:2]) if ":" in here else ""
@@ -868,8 +864,8 @@ def main(argv):
     hits = [] if force else live_overlap(path, given_short, notes)
     if hits:
         sys.exit(f"ws-handoff: {overlap_error(hits)}")
-    # 新开的活才按本项目核模型（#2075：模型 id 不在列表里不交，列出可选项）。并进已有任务的两条（上面 join）不在这核：
-    # 接手的可能是别的项目，由 ws-forward 按接手方项目和工作区会话核（early_check），按发起方核会误拒（审稿 #2076 第二轮）
+    # 新开的活才按本项目核模型（模型 id 不在列表里不交，列出可选项）。并进已有任务的两条（上面 join）不在这核：
+    # 接手的可能是别的项目，由 ws-forward 按接手方项目和工作区会话核（early_check），按发起方核会误拒
     if not model:  # 没写 --model：本机口子按交接选（没写口子就不选，工作区照它现在的模型）
         model = _local.call("pick_model", path, task) or None
     err = _model.check(model, effort)
@@ -877,16 +873,13 @@ def main(argv):
         sys.exit(f"ws-handoff: {err}")
     # 交活前按原话和总目标搜旧定案，追加成交接的「旧定案（程序搜出）」节；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
     # 并照实打印（接回时重搜），都不拦交活
-    recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收（#1732）
+    recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
     if append_source(path, said):
         print(f"ws-handoff: 已附「{SOURCE}」", file=sys.stderr)
     else:  # 这份交接交过（原话文件已在）：只把上次导出之后聊天频道里新说的补进去
         _source.append_new(path, said)
     if fold_lead_notes(path):
         print(f"ws-handoff: 主角色写的节已归到「{_source.LEAD_SAYS}」", file=sys.stderr)
-    unsaid = _extra_action.mark_notes(path, task, USER_SAID)  # 原话没对上的动作标在交接里，不退回
-    if unsaid:
-        print(f"ws-handoff: --user-said 的这几句不在用户原话里，没算：{'；'.join(unsaid)}", file=sys.stderr)
     parent = ""  # 走共享池时交接记在桥里的聊天频道；叫醒失败按它撤掉刚 claim 的那件
     nid = None
     by = assigner()
@@ -895,7 +888,7 @@ def main(argv):
     elif ":" not in chat:
         sys.exit("ws-handoff: 没配工作区频道（WS_CHANNEL / 团队文件 \"workspace\"），也不在桥的会话里（CC_SESSION_KEY），没法从池里挑工作区")
     else:
-        # 先上板拿编号再 claim：桥按编号记这件活的状态（#699），claim 不带编号看门就只能猜是哪一行
+        # 先上板拿编号再 claim：桥按编号记这件活的状态，claim 不带编号看门就只能猜是哪一行
         nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short_name, probe=probe, assigner=by)
         try:
             picked = pick_pool(chat, task, nid)
@@ -923,7 +916,7 @@ def main(argv):
         print(f"ws-handoff: 已附「{_recall.SECTION}」", file=sys.stderr)
     append_skeleton(path, nid)
     register_refs(nid)
-    # 交活指定的模型（#2075）：先记上任务板，再排到工作区会话下一轮（就是下面叫醒的这一轮）；没切成按叫醒失败撤回
+    # 交活指定的模型：先记上任务板，再排到工作区会话下一轮（就是下面叫醒的这一轮）；没切成按叫醒失败撤回
     why = None
     if model:
         board.set_model(nid, model, effort)
@@ -932,7 +925,7 @@ def main(argv):
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(model, effort)} 没切成：{why}"))
     if r.returncode != 0:
         # 叫醒失败：撤掉刚上的板和刚 claim 的那一件交接（只放这一件，同 board pause 的 park），不留给看门判无进展
-        # _park_once 返回 None（桥没响应、拒绝或出错）时交接还记在桥里，不能说撤掉了（审稿 pr410 必须改 2）
+        # _park_once 返回 None（桥没响应、拒绝或出错）时交接还记在桥里，不能说撤掉了
         board.unadd(nid)
         why = r.stderr.strip() or r.stdout.strip()
         if not parent:
@@ -955,8 +948,7 @@ def main(argv):
 
 # 交活放进独立会话里跑，前台只跟着看：调用方（Codex 的 exec_command 等几秒就先返回、回合结束桥关掉 agent 进程；
 # Claude 的 Bash 两分钟超时）把前台杀掉时，交活照样跑完，没交成就在本频道补一句，不留「嘴上交了、板上没有」。
-# 来源：用户 2026-11-12「修复隔壁问题，gpt老是丢失任务」；agentm 11-12 03:52Z 那轮 ws-handoff 跑到第 24 秒，
-# 回合结束关进程（turn ended: closing agent process）连带杀掉，任务板没有这件，模型已跟用户说「已提交工作区」。
+# 不这样的话，回合结束关 agent 进程会连带杀掉交活，任务板没有这件，模型却已说交了。
 WORKER = "WS_HANDOFF_WORKER"  # 有值＝自己就是后台那份，值是前台进程号
 RUNS_DIR = _team.SETUP / "handoff-runs"
 
@@ -1017,7 +1009,7 @@ def run(argv):
     stem = RUNS_DIR / f"{datetime.now().strftime('%m%d-%H%M%S')}-{os.getpid()}"
     out, err = stem.with_suffix(".out"), stem.with_suffix(".err")
     with open(out, "w") as fo, open(err, "w") as fe:
-        # -X utf8（#2261）：后台这份不再继承前台的 UTF-8 模式，Windows 代码页（CP936/CP1252）下读任务板历史会把 UTF-8 中文当默认编码解码而崩
+        # -X utf8：后台这份不再继承前台的 UTF-8 模式，Windows 代码页（CP936/CP1252）下读任务板历史会把 UTF-8 中文当默认编码解码而崩
         p = subprocess.Popen([sys.executable, "-I", "-X", "utf8", os.path.abspath(__file__), *argv], stdin=subprocess.DEVNULL,
                              stdout=fo, stderr=fe, start_new_session=True,
                              env=dict(os.environ, **{WORKER: str(os.getpid())}))

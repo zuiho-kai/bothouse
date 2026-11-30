@@ -135,7 +135,7 @@ func TestTeamModeRulesInEveryPrompt(t *testing.T) {
 
 func TestWorkspaceReportForwardsOnly(t *testing.T) {
 	e, a, p := exitFixture(t, mapParent{"ws1": "chat1"})
-	// 11-09: a text report waits for the chat lead's acceptance before the user sees it.
+	// A text report waits for the chat lead's acceptance before the user sees it.
 	e.SetTeam(t.TempDir(), "橘", true)
 	e.platformReady = map[Platform]bool{p: true}
 	store, err := NewTimerStore(t.TempDir())
@@ -217,7 +217,7 @@ func TestAskSurvivesRestart(t *testing.T) {
 	}
 }
 
-// A whole turn's text: the marker after the agent's narration still counts (agentm #25, 11-09).
+// A whole turn's text: the marker after the agent's narration still counts.
 func TestParseExitKindTurn(t *testing.T) {
 	for in, want := range map[string]string{"[ask]\nx": "ask", "x\n[ask]\ny": "ask", "进度：已写完。[report] #3 y": "report",
 		"照「[ask]」写\nx": "", "用 `[report]` 交回": "", "x\n[ask]": "", "先说\n[ask] #1 a\n细节\n[report] #1 b": "report"} {
