@@ -12,7 +12,7 @@ async function start(opts) {
 }
 
 test("healthz, enrol, key, forward round trip", async () => {
-  const { relay, url } = await start();
+  const { relay, url } = await start({ forward: true });
   assert.equal((await fetch(url + "/healthz")).status, 200);
   const id = newIdentity();
   const host = connectHost(url, { identity: id, handle: (b) => `${b}!` });
@@ -54,7 +54,7 @@ test("unauthenticated host is dropped after timeout; Origin header refused", asy
 });
 
 test("streams chunks progressively, offline 503, oversize 413", async () => {
-  const { relay, url } = await start({ maxBody: 1000 });
+  const { relay, url } = await start({ maxBody: 1000, forward: true });
   const host = connectHost(url, {
     handle: async function* () {
       for (let i = 0; i < 5; i++) {
@@ -84,12 +84,36 @@ test("streams chunks progressively, offline 503, oversize 413", async () => {
 
 test("relay log never contains request body", async () => {
   const lines = [];
-  const { relay, url } = await start({ log: (e, f) => lines.push(JSON.stringify({ e, ...f })) });
+  const { relay, url } = await start({ forward: true, log: (e, f) => lines.push(JSON.stringify({ e, ...f })) });
   const host = connectHost(url, { handle: () => "ok" });
   const hostId = await host.ready;
   await (await fetch(`${url}/h/${hostId}/t`, { method: "POST", body: "TOPSECRET-BODY" })).text();
   assert.ok(lines.length > 0);
   assert.ok(!lines.join("\n").includes("TOPSECRET-BODY"));
+  host.close();
+  await relay.close();
+});
+
+// #2186: by default the relay only introduces a phone to its computer.
+test("signal-only by default: /t is gone, offer/answer passes, phone page served", async () => {
+  const lines = [];
+  const { relay, url } = await start({ log: (e, f) => lines.push(JSON.stringify({ e, ...f })) });
+  const host = connectHost(url, { handle: () => "never" });
+  const hostId = await host.ready;
+  host.ws.on("message", (raw) => {
+    const m = JSON.parse(raw.toString());
+    if (m.type === "signal") host.ws.send(JSON.stringify({ type: "signal-reply", id: m.id, body: Buffer.from("answer-to:" + Buffer.from(m.body, "base64")).toString("base64") }));
+  });
+  assert.equal((await fetch(`${url}/h/${hostId}/t`, { method: "POST", body: "x" })).status, 404);
+  const res = await fetch(`${url}/h/${hostId}/signal`, { method: "POST", body: "OFFER-SECRET" });
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), "answer-to:OFFER-SECRET");
+  assert.ok(!lines.join("\n").includes("OFFER-SECRET"));
+  assert.equal((await fetch(`${url}/h/${"0".repeat(64)}/signal`, { method: "POST", body: "x" })).status, 503);
+  assert.equal((await fetch(`${url}/h/${hostId}/signal`, { method: "POST", body: "y".repeat(17 * 1024) })).status, 413);
+  const page = await fetch(`${url}/m`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /RTCPeerConnection/);
   host.close();
   await relay.close();
 });

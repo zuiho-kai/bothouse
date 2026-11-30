@@ -13,6 +13,7 @@
 // as #2314 SPEC says "默认数值参考 Kooyu"; the source line is noted next to it.
 // All are overridable via env in main.mjs.
 import { createServer } from "node:http";
+import { readFileSync } from "node:fs";
 import { createHash, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
 
@@ -30,6 +31,13 @@ export function createRelay({
   httpPerMinute = 600, // 沿用 Kooyu server.mjs#L194
   upgradesPerMinute = 30, // 沿用 Kooyu server.mjs#L425
   admissionCode = "",
+  // #2186: the relay only introduces a phone to its home computer (one small offer/answer each
+  // way); chat then runs phone <-> computer directly. Forwarding whole requests (/t) stays off
+  // unless asked for, so this server never carries anyone's chat.
+  forward = false,
+  // 实测（#2186 本机 Chrome）手机一份带全部候选地址的 offer 1181 字节；16 KiB 给多网卡、多 IPv6 地址留十几倍。
+  signalMaxBody = 16 * 1024,
+  phonePage = readFileSync(new URL("../public/m.html", import.meta.url)),
   trustProxy = false,
   log = () => {},
 } = {}) {
@@ -104,7 +112,47 @@ export function createRelay({
         return json(res, 200, { hostId: host.id, publicKey: host.publicKey, ...host.extra });
       }
 
-      const tunnel = new RegExp("^/h/(" + ID + ")/t$").exec(url.pathname);
+      if ((url.pathname === "/m" || url.pathname === "/m/") && req.method === "GET") {
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'",
+        });
+        return res.end(phonePage);
+      }
+
+      const signal = new RegExp("^/h/(" + ID + ")/signal$").exec(url.pathname);
+      if (signal) {
+        if (req.method !== "POST") return fail(res, 405, "INVALID_METHOD");
+        const host = hosts.get(signal[1]);
+        if (!host) return fail(res, 503, "HOST_OFFLINE");
+        if (host.requests.size >= maxPerHost || pending.size >= maxPending) return fail(res, 429, "RELAY_BUSY");
+        if (Number(req.headers["content-length"] ?? 0) > signalMaxBody) return fail(res, 413, "TOO_LARGE");
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > signalMaxBody) return fail(res, 413, "TOO_LARGE");
+          chunks.push(chunk);
+        }
+        if (hosts.get(signal[1]) !== host) return fail(res, 503, "HOST_OFFLINE");
+        const id = randomUUID();
+        const timer = setTimeout(() => {
+          release(id);
+          fail(res, 504, "RELAY_TIMEOUT");
+        }, requestTimeoutMs);
+        timer.unref();
+        pending.set(id, { host, res, timer, started: false, signal: true });
+        host.requests.add(id);
+        res.on("close", () => release(id));
+        if (!send(host.ws, { type: "signal", id, body: Buffer.concat(chunks).toString("base64") })) {
+          release(id);
+          return fail(res, 503, "HOST_OFFLINE");
+        }
+        log("signal", { hostId: host.id, bytes: size });
+        return;
+      }
+
+      const tunnel = forward ? new RegExp("^/h/(" + ID + ")/t$").exec(url.pathname) : null;
       if (!tunnel) return fail(res, 404, "NOT_FOUND");
       if (req.method !== "POST") return fail(res, 405, "INVALID_METHOD");
       const host = hosts.get(tunnel[1]);
@@ -198,6 +246,14 @@ export function createRelay({
           }
           const p = pending.get(m.id);
           if (!p || p.host !== host) return;
+          if (p.signal) {
+            if (m.type !== "signal-reply" || typeof m.body !== "string" || m.body.length > 2 * signalMaxBody) throw new Error("Invalid signal reply");
+            release(m.id);
+            if (p.res.destroyed || p.res.headersSent) return;
+            p.res.writeHead(200, { "content-type": "application/octet-stream" });
+            p.res.end(Buffer.from(m.body, "base64"));
+            return;
+          }
           touch(m.id);
           if (m.type === "head") {
             // HTTP 状态码范围，沿用 Kooyu server.mjs#L555-L557

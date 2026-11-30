@@ -29,6 +29,7 @@ import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
 import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
+import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
 
@@ -154,6 +155,7 @@ export async function apply(ctx, rawConfig) {
     clearInterval(r.pairSweep);
     clearInterval(r.aliveSweep);
     await r.pairListener?.close();
+    await r.phoneRemote?.stop();
     for (const end of r.streams ?? []) end();
     r.wss?.close();
     r.store?.close();
@@ -259,11 +261,23 @@ export async function apply(ctx, rawConfig) {
     host: pairHost, port: pairPort, logger: ctx.logger,
     // Default: every interface (Wi-Fi and Tailscale); hostHandler refuses public addresses.
     address: pairAddr === '' ? () => '::' : async () => pairAddr,
-    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan }),
+    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device) }),
   });
+  // #2186: remembered phones reach this machine from outside the home Wi-Fi: our server only
+  // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
+  const phoneRelay = String(process.env.CONEST_COLLAB_PHONE_RELAY ?? '').trim() || DEFAULT_RELAY;
+  const phoneRemote = r.phoneRemote = new PhoneRemote({
+    host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger,
+    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: true, lan }),
+  });
+  const phoneOutside = (token, device) => {
+    phoneRemote.check();
+    return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
+  };
+  phoneRemote.check();
   if (pairHost.list().length > 0) pairListener.ensure().catch(err => ctx.logger.warn('conest-collab: pairing listener: %s', err.message));
   // 来源：码有效期按分钟计（pairing.mjs CODE_TTL_MS），每分钟收一次没人用的配对监听。
-  const pairSweep = r.pairSweep = setInterval(() => { pairListener.settle().catch(() => {}); }, 60_000);
+  const pairSweep = r.pairSweep = setInterval(() => { pairListener.settle().catch(() => {}); phoneRemote.check(); }, 60_000);
   pairSweep.unref?.();
   // 「直到我断开」: drop links whose DSH window stopped beating (same cadence as the beat).
   const aliveSweep = r.aliveSweep = setInterval(() => { pairClient.sweep().catch(() => {}); }, ALIVE_EVERY_MS);

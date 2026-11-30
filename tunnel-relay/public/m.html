@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="referrer" content="no-referrer">
+<title>bothouse</title>
+<!--
+  #2186: the page a paired phone opens (its home-screen icon) from anywhere. This server only
+  passes one signed offer/answer between the phone and its home computer; after that the phone
+  talks to the computer over a direct WebRTC data channel and shows the computer's own channel
+  page in the frame below. What the phone needs (computer id, device id, credential, name) rides
+  in the address fragment, which the browser never sends to any server.
+-->
+<style>
+  :root { color-scheme: light dark; }
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; flex-direction: column; }
+  body { font: 16px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #cover { box-sizing: border-box; max-width: 420px; margin: 0 auto; padding: 48px 20px; }
+  #cover h1 { font-size: 20px; margin: 0 0 12px; }
+  #status { margin: 0; }
+  #tips { margin-top: 12px; padding: 12px; border-radius: 8px; background: rgba(127,127,127,.12); }
+  #tips p { margin: 0 0 8px; }
+  #tips p:last-child { margin: 0; }
+  button { display: block; width: 100%; font-size: 18px; padding: 12px; margin-top: 16px; }
+  #app { flex: 1; width: 100%; border: 0; }
+  #app[hidden], #home[hidden] { display: none; }
+  #home { order: -1; display: flex; gap: 8px; align-items: center; padding: 8px 12px; font-size: 14px; background: #2b6cb0; color: #fff; }
+  #home span { flex: 1; }
+  #home button { width: auto; margin: 0; padding: 4px 10px; font-size: 14px; }
+</style>
+<body>
+<div id="cover">
+  <h1 id="title">连到家里的电脑</h1>
+  <p id="status">正在连接…</p>
+  <div id="tips" hidden></div>
+  <button id="retry" type="button" hidden>再试一次</button>
+</div>
+<iframe id="app" hidden title="频道"></iframe>
+<div id="home" hidden><span>加到主屏幕：浏览器「分享」或菜单里选「添加到主屏幕」，以后在家在外点图标就能连。</span><button id="homeOk" type="button">知道了</button></div>
+<script>
+'use strict';
+// 和电脑端 dsh/collab/remote-p2p.mjs STUN 同一份。
+const STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.miwifi.com:3478', 'stun:stun.l.google.com:19302'];
+const $ = id => document.getElementById(id);
+const KEEP = 'bothouse-phone';
+
+// What this icon connects to: from the fragment (kept, so "add to home screen" keeps it), else
+// what this browser saved last time.
+function readTarget() {
+  const q = new URLSearchParams(location.hash.slice(1));
+  let t = { h: q.get('h'), d: q.get('d'), t: q.get('t'), n: q.get('n') };
+  if (t.h && t.d && t.t) { try { localStorage.setItem(KEEP, JSON.stringify(t)); } catch {} return t; }
+  try { t = JSON.parse(localStorage.getItem(KEEP) || 'null'); } catch { t = null; }
+  if (t && t.h && t.d && t.t) { history.replaceState(null, '', '#' + new URLSearchParams(t)); return t; }
+  return null;
+}
+const target = readTarget();
+
+const hex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+let keyP;
+function macKey() {
+  // HMAC key = sha256(credential): the same bytes the computer keeps as token_hash.
+  keyP ??= crypto.subtle.digest('SHA-256', new TextEncoder().encode(target.t))
+    .then(raw => crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']));
+  return keyP;
+}
+const mac = async text => hex(await crypto.subtle.sign('HMAC', await macKey(), new TextEncoder().encode(text)));
+
+const OUTSIDE = '<p>在外面打不通家里的电脑：手机和家里的网络这次不让两边直接连。</p><p>回家连上 WiFi 后点这个图标就能用。</p><p>想在外面也稳定能用：在手机和电脑上都装 Tailscale（高阶）。</p>';
+function fail(text, tips) {
+  $('app').hidden = true;
+  $('cover').hidden = false;
+  $('status').textContent = text;
+  $('tips').innerHTML = tips || '';
+  $('tips').hidden = !tips;
+  $('retry').hidden = false;
+}
+$('retry').onclick = () => connect();
+
+// ---- HTTP over the data channel -------------------------------------------------------------
+const T = window.__tunnel = { dc: null, n: 0, reqs: new Map(), streams: new Set() };
+T.send = m => T.dc.send(JSON.stringify(m));
+function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
+function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
+async function encode(path, init) {
+  const method = (init.method || 'GET').toUpperCase();
+  const headers = {};
+  new Headers(init.headers || {}).forEach((v, k) => { headers[k] = v; });
+  let body;
+  if (init.body !== undefined && init.body !== null) {
+    // Let the browser turn FormData / Blob / string into bytes and a content-type, as fetch would.
+    const r = new Request(location.origin, { method: 'POST', body: init.body, headers: init.headers });
+    body = b64(await r.arrayBuffer());
+    if (headers['content-type'] === undefined && r.headers.get('content-type')) headers['content-type'] = r.headers.get('content-type');
+  }
+  return { method, path, headers, body };
+}
+function open(req, handler) {
+  const id = ++T.n;
+  T.reqs.set(id, handler);
+  T.send({ t: 'req', id, ...req });
+  return id;
+}
+T.fetch = async (path, init = {}) => {
+  if (T.dc === null || T.dc.readyState !== 'open') throw new TypeError('Failed to fetch');
+  const req = await encode(path, init);
+  return new Promise((resolve, reject) => {
+    let head; const parts = [];
+    const id = open(req, {
+      head: m => { head = m; },
+      data: m => parts.push(unb64(m.b)),
+      end: () => resolve(new Response(head.status === 204 ? null : new Blob(parts), { status: head.status, headers: { 'content-type': head.headers['content-type'] || '' } })),
+      gone: () => reject(new TypeError('Failed to fetch')),
+    });
+    init.signal?.addEventListener('abort', () => { T.reqs.delete(id); T.send({ t: 'cancel', id }); reject(new DOMException('Aborted', 'AbortError')); });
+  });
+};
+T.blob = async path => URL.createObjectURL(await (await T.fetch(path)).blob());
+// An EventSource lookalike: opens the stream now and again after every reconnect.
+T.stream = (path, es) => {
+  T.streams.add(es);
+  es._start = () => {
+    if (es.readyState === 2 || T.dc === null || T.dc.readyState !== 'open') return;
+    const dec = new TextDecoder();
+    let buf = '';
+    const id = open({ method: 'GET', path, headers: { accept: 'text/event-stream' } }, {
+      head: m => { if (m.status === 200) { es.readyState = 1; es._emit('open', new Event('open')); } else es._emit('error', new Event('error')); },
+      data: m => {
+        buf += dec.decode(unb64(m.b), { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          const data = block.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).replace(/^ /, '')).join('\n');
+          if (data !== '' || /^data:/m.test(block)) es._emit('message', new MessageEvent('message', { data }));
+        }
+      },
+      end: () => { es.readyState = 0; es._emit('error', new Event('error')); },
+      gone: () => { es.readyState = 0; es._emit('error', new Event('error')); },
+    });
+    es._cancel = () => { T.reqs.delete(id); try { T.send({ t: 'cancel', id }); } catch {} };
+  };
+  es._start();
+};
+function onTunnel(raw) {
+  let m; try { m = JSON.parse(raw); } catch { return; }
+  const h = T.reqs.get(m.id);
+  if (h === undefined) return;
+  if (m.t === 'head') h.head(m);
+  else if (m.t === 'data') h.data(m);
+  else if (m.t === 'end') { T.reqs.delete(m.id); h.end(); }
+}
+function tunnelDown() {
+  for (const h of T.reqs.values()) h.gone();
+  T.reqs.clear();
+}
+
+// Runs inside the frame before the channel page's own script.
+const SHIM = `<script>(()=>{const T=parent.__tunnel;
+window.fetch=(i,o)=>T.fetch(typeof i==='string'?i:String(i.url||i),o||{});
+window.EventSource=class{constructor(u){this.url=String(u);this.readyState=0;this.onopen=null;this.onmessage=null;this.onerror=null;this._l={};T.stream(this.url,this)}
+addEventListener(t,f){(this._l[t]||(this._l[t]=[])).push(f)}removeEventListener(t,f){this._l[t]=(this._l[t]||[]).filter(x=>x!==f)}
+_emit(t,e){try{this['on'+t]&&this['on'+t](e)}catch(x){console.warn(x)}for(const f of this._l[t]||[])f(e)}close(){this.readyState=2;T.streams.delete(this);this._cancel&&this._cancel()}};
+const fix=n=>{if(n.tagName!=='IMG')return;const s=n.getAttribute('src');if(!s||!s.startsWith('/collab/'))return;n.removeAttribute('src');T.blob(s).then(u=>{n.src=u}).catch(()=>{})};
+new MutationObserver(ms=>{for(const m of ms){if(m.type==='attributes')fix(m.target);else for(const n of m.addedNodes){if(n.nodeType!==1)continue;fix(n);n.querySelectorAll&&n.querySelectorAll('img').forEach(fix)}}}).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['src']});
+})()<\/script>`;
+
+let loaded = false;
+async function showApp() {
+  if (loaded) { for (const es of T.streams) es._start(); return; }
+  const r = await T.fetch('/collab', { headers: { accept: 'text/html' } });
+  if (!r.ok) throw new Error('page ' + r.status);
+  const html = await r.text();
+  const i = html.indexOf('<head>');
+  $('app').srcdoc = i < 0 ? SHIM + html : html.slice(0, i + 6) + SHIM + html.slice(i + 6);
+  loaded = true;
+  $('cover').hidden = true;
+  $('app').hidden = false;
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  try { if (!standalone && !localStorage.getItem(KEEP + '-home')) $('home').hidden = false; } catch {}
+}
+$('homeOk').onclick = () => { $('home').hidden = true; try { localStorage.setItem(KEEP + '-home', '1'); } catch {} };
+
+// ---- connecting ------------------------------------------------------------------------------
+let pc = null, busy = false;
+// Offer once the phone knows its public address (first STUN answer), or when gathering ends.
+// Waiting for the end can take forever where a STUN server is blocked (seen on a test machine).
+function iceDone(p) {
+  return new Promise(resolve => {
+    if (p.iceGatheringState === 'complete') return resolve();
+    p.addEventListener('icegatheringstatechange', () => { if (p.iceGatheringState === 'complete') resolve(); });
+    p.addEventListener('icecandidate', e => { if (e.candidate && / typ srflx /.test(e.candidate.candidate)) resolve(); });
+  });
+}
+function opened(p, dc) {
+  return new Promise((resolve, reject) => {
+    dc.onopen = () => resolve();
+    p.addEventListener('connectionstatechange', () => { if (p.connectionState === 'failed') reject(new Error('p2p')); });
+  });
+}
+function reply(dc) {
+  return new Promise((resolve, reject) => {
+    dc.onmessage = e => { try { const m = JSON.parse(e.data); if (m.t === 'auth-ok') resolve(); else reject(new Error('auth')); } catch { reject(new Error('auth')); } };
+  });
+}
+
+async function connect() {
+  if (busy) return;
+  if (target === null) return fail('这个图标还没和电脑配对。', '<p>先回家连上 WiFi，在电脑 bothouse 的「其他电脑」里点「让手机连我」，用手机相机扫二维码。</p>');
+  busy = true;
+  $('retry').hidden = true; $('tips').hidden = true;
+  if (!loaded) { $('cover').hidden = false; $('status').textContent = '正在连接 ' + (target.n || '家里的电脑') + '…'; }
+  try { pc?.close(); } catch {}
+  const p = pc = new RTCPeerConnection({ iceServers: STUN.map(urls => ({ urls })) });
+  try {
+    const dc = p.createDataChannel('dsh', { ordered: true });
+    await p.setLocalDescription(await p.createOffer());
+    await iceDone(p);
+    const sdp = p.localDescription.sdp;
+    const ts = Date.now();
+    let r;
+    try {
+      r = await fetch('/h/' + target.h + '/signal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ d: target.d, ts, sdp, mac: await mac(`${target.h}|${target.d}|${ts}|offer|${sdp}`) }) });
+    } catch { busy = false; return fail('手机现在上不了网。', '<p>网络好了再点「再试一次」。</p>'); }
+    if (r.status === 503) { busy = false; return fail('家里的电脑现在不在线。', '<p>电脑可能关机、睡眠了，或者 bothouse 没开。打开后再点「再试一次」。</p>'); }
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) { busy = false; return fail(j.error || ('连接失败（' + r.status + '）')); }
+    if (j.mac !== await mac(`${target.h}|${target.d}|${ts}|answer|${j.sdp}`)) { busy = false; return fail('收到的连接信息校验没通过，已拒绝。'); }
+    await p.setRemoteDescription({ type: 'answer', sdp: j.sdp });
+    await opened(p, dc);
+    const ok = reply(dc);
+    dc.send(JSON.stringify({ t: 'auth', token: target.t }));
+    await ok;
+    dc.onmessage = e => onTunnel(e.data);
+    dc.onclose = () => { if (T.dc === dc) { T.dc = null; tunnelDown(); connect(); } };
+    T.dc = dc;
+    busy = false;
+    await showApp();
+  } catch (err) {
+    busy = false;
+    if (String(err && err.message) === 'auth') return fail('这台手机已被电脑断开。', '<p>要再连，请回家连上 WiFi，在电脑上点「让手机连我」重新扫码。</p>');
+    return fail('连不上家里的电脑。', OUTSIDE);
+  }
+}
+// Back from the lock screen or another app: reconnect if the link dropped meanwhile.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (T.dc === null || T.dc.readyState !== 'open')) connect(); });
+if (target && target.n) { document.title = target.n; $('title').textContent = '连到 ' + target.n; }
+connect();
+</script>
+</body>
+</html>

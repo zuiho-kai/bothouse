@@ -15,7 +15,9 @@ node scripts/demo.mjs https://<你的中继>   # 对已部署的中继走一遍�
 - `GET /h/<hostId>/key` → 宿主登记时交的公钥（访问端自己算 sha256 对 hostId）。
 - `POST /h/<hostId>/t`（访问端发信封，≤1MB）→ 中继发宿主 `{type:"request",id,body(base64)}`；宿主回 `head{status}` / 多个 `chunk{data}` / `end`，中继原样流回；访问端断开时发宿主 `{type:"cancel",id}`。宿主不在线 503，超并发 429，超大 413。
 
-加密信封、长码配对、DSH 接入是第二阶段（#2314 2.x），还没做。
+- `POST /h/<hostId>/signal`（#2186，≤16 KiB）：手机把签过名的 WebRTC offer 交给家里电脑，中继发宿主 `{type:"signal",id,body}`，宿主回 `{type:"signal-reply",id,body}`，中继原样回给手机。之后手机和电脑直连，聊天不经中继。
+- `GET /m`（#2186）：手机打开的连接页（`public/m.html`），连上后在页面里显示电脑的频道页。
+- `/h/<hostId>/t` 整包转发默认关掉（返回 404），设 `RELAY_FORWARD=1` 才开：用户 11-30 定了不让服务器转聊天。
 
 ## 部署
 
@@ -27,6 +29,6 @@ docker run -d --name relay --restart unless-stopped -p 127.0.0.1:4321:4321 \
 
 前面套 HTTPS：Caddy `reverse_proxy 127.0.0.1:4321 { flush_interval -1 }`，或 `cloudflared tunnel --url http://127.0.0.1:4321`。
 
-环境变量：`PORT`（4321）、`RELAY_BIND`、`RELAY_ADMISSION_CODE`（设了就只收带这个码的宿主）、`RELAY_TRUST_PROXY=1`（在反代后面时按 X-Forwarded-For 限流）、`RELAY_MAX_HOSTS`、`RELAY_MAX_BODY`。
+环境变量：`RELAY_FORWARD=1`（打开 /t 转发，默认关）、`PORT`（4321）、`RELAY_BIND`、`RELAY_ADMISSION_CODE`（设了就只收带这个码的宿主）、`RELAY_TRUST_PROXY=1`（在反代后面时按 X-Forwarded-For 限流）、`RELAY_MAX_HOSTS`、`RELAY_MAX_BODY`。
 
 结构改自 [Kooyu](https://github.com/sh2001sh/Kooyu/blob/e33137b/services/relay/src/server.mjs)（MIT），去掉了账号网关、信箱、推送和预览。

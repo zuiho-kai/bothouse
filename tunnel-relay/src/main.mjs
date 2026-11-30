@@ -8,6 +8,7 @@ const relay = createRelay({
   maxBody: num("RELAY_MAX_BODY", undefined),
   admissionCode: process.env.RELAY_ADMISSION_CODE ?? "",
   trustProxy: process.env.RELAY_TRUST_PROXY === "1",
+  forward: process.env.RELAY_FORWARD === "1",
   log: (event, fields) => console.log(JSON.stringify({ t: new Date().toISOString(), event, ...fields })),
 });
 const port = num("PORT", 4321);
