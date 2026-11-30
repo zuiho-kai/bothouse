@@ -450,3 +450,156 @@ func TestStreamSession_AliveWaitsForBusyTurnBeforeCredentialRestart(t *testing.T
 		t.Fatal("retired session was not closed after the busy turn ended")
 	}
 }
+
+func TestStreamSession_DoesNotForceFileTokenStorageAndStaysAliveWithoutTokenFile(t *testing.T) {
+	if os.Getenv("CC_AGY_STREAM_ENV_TEST") == "1" {
+		if out := os.Getenv("CC_AGY_STREAM_ENV_OUT"); out != "" {
+			val := "UNSET"
+			if v, ok := os.LookupEnv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"); ok {
+				val = v
+			}
+			_ = os.WriteFile(out, []byte(val), 0o600)
+		}
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			fmt.Println(`{"event":"init","conversation_id":"conv-keyring"}`)
+			fmt.Println(`{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"ok"}}`)
+			fmt.Println(`{"event":"result","result":{"conversation_id":"conv-keyring","status":"SUCCESS"}}`)
+		}
+		os.Exit(0)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "")
+	_ = os.Unsetenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+
+	dir := t.TempDir()
+	envOut := filepath.Join(dir, "stream-env.txt")
+	extraArgs := []string{"-test.run=^TestStreamSession_DoesNotForceFileTokenStorageAndStaysAliveWithoutTokenFile$", "--"}
+	extraEnv := []string{"CC_AGY_STREAM_ENV_TEST=1", "CC_AGY_STREAM_ENV_OUT=" + envOut}
+
+	s, err := newStreamSession(context.Background(), os.Args[0], extraArgs, dir, "", "yolo", "", extraEnv, 5*time.Second, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	if !s.Alive() {
+		t.Fatal("stream session without token file should stay alive (keyring-backed login)")
+	}
+	if err := s.Send("ping", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-s.Events():
+			if ev.Type == core.EventError {
+				t.Fatalf("unexpected error: %v", ev.Error)
+			}
+			if ev.Type == core.EventResult {
+				got, err := os.ReadFile(envOut)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "UNSET" {
+					t.Fatalf("stream AGY_CLI_FORCE_FILE_TOKEN_STORAGE = %q, want UNSET", string(got))
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("stream turn did not finish")
+		}
+	}
+}
+
+func TestStreamSession_AliveSurvivesPurgedFallbackTokenFile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeQuotaAccount(t, home, "account-a")
+	base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "resume-123", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	s := &streamSession{
+		antigravitySession:        base,
+		cancelProcess:             func() {},
+		processCredentialIdentity: quotaTokenFileIdentity(""),
+	}
+	for _, p := range quotaTokenFiles(home) {
+		_ = os.Remove(p)
+	}
+	if !s.Alive() {
+		t.Fatal("purging temporary fallback token file retired a live keyring-backed session")
+	}
+}
+
+func TestStreamSession_SendAndMidTurnDoNotDeadlockOnCredentialChange(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeQuotaAccount(t, home, "account-a")
+
+	t.Run("Send retires idle session without deadlocking", func(t *testing.T) {
+		base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "resume-123", nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer base.Close()
+		s := &streamSession{
+			antigravitySession:        base,
+			cancelProcess:             func() {},
+			processCredentialIdentity: quotaTokenFileIdentity(""),
+		}
+		writeQuotaAccount(t, home, "account-b")
+		done := make(chan error, 1)
+		go func() {
+			done <- s.Send("hello", "", nil, nil)
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("Send on retired session unexpectedly succeeded")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Send deadlocked when credential changed")
+		}
+	})
+
+	t.Run("SendMidTurn while busy does not deadlock", func(t *testing.T) {
+		writeQuotaAccount(t, home, "account-a")
+		dir := t.TempDir()
+		base, err := newAntigravitySession(context.Background(), "echo", nil, dir, "", "plan", "resume-123", nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer base.Close()
+		inbox, _ := setupInbox(dir)
+		if inbox != nil {
+			defer func() { _ = inbox.Remove() }()
+		}
+		base.inbox = inbox
+		s := &streamSession{
+			antigravitySession:        base,
+			cancelProcess:             func() {},
+			processCredentialIdentity: quotaTokenFileIdentity(""),
+			busy:                      true,
+		}
+		writeQuotaAccount(t, home, "account-b")
+		done := make(chan error, 1)
+		go func() {
+			done <- s.SendMidTurn("follow-up", "", nil, nil)
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("SendMidTurn failed: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("SendMidTurn deadlocked when credential changed")
+		}
+	})
+}

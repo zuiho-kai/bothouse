@@ -46,19 +46,6 @@ type antigravitySession struct {
 	run   *agyRun
 }
 
-// antigravityHeadlessEnv keeps every bridge-spawned CLI on the file-backed
-// credential store. A keychain-backed desktop login can belong to a different
-// account and is invisible to the bridge's quota probe; a config-supplied value
-// still wins.
-func antigravityHeadlessEnv(env []string) []string {
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=") {
-			return env
-		}
-	}
-	return append(append([]string(nil), env...), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
-}
-
 // agyRun is one launched agy process of a turn.
 type agyRun struct {
 	cancel    context.CancelFunc
@@ -208,7 +195,7 @@ func (as *antigravitySession) launch(t agyTurn) error {
 	cmd := exec.CommandContext(ctx, as.cmd, args...)
 	cmd.WaitDelay = 1 * time.Second
 	cmd.Dir = as.workDir
-	env := antigravityHeadlessEnv(os.Environ())
+	env := os.Environ()
 	if len(as.extraEnv) > 0 {
 		env = core.MergeEnv(env, as.extraEnv)
 	}

@@ -897,13 +897,74 @@ func TestAntigravitySession_RetainsWorkspaceAttachmentsAfterTurn(t *testing.T) {
 	})
 }
 
-func TestAntigravityHeadlessEnvForcesFileTokenStorage(t *testing.T) {
-	env := antigravityHeadlessEnv([]string{"PATH=/bin"})
-	if len(env) != 2 || env[1] != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1" {
-		t.Fatalf("headless env = %v", env)
+func TestAntigravitySession_DoesNotForceFileTokenStorage(t *testing.T) {
+	if os.Getenv("CC_AGY_SESSION_ENV_TEST") == "1" {
+		if out := os.Getenv("CC_AGY_SESSION_ENV_OUT"); out != "" {
+			val := "UNSET"
+			if v, ok := os.LookupEnv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"); ok {
+				val = v
+			}
+			_ = os.WriteFile(out, []byte(val), 0o600)
+		}
+		fmt.Println(agyInitA)
+		fmt.Println(`{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"ok"}}`)
+		fmt.Println(`{"event":"result","result":{"conversation_id":"conv-a","status":"SUCCESS"}}`)
+		os.Exit(0)
 	}
-	custom := []string{"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=0"}
-	if got := antigravityHeadlessEnv(custom); len(got) != 1 || got[0] != custom[0] {
-		t.Fatalf("explicit token storage setting overwritten: %v", got)
-	}
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "")
+	_ = os.Unsetenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+
+	extraArgs := []string{"-test.run=^TestAntigravitySession_DoesNotForceFileTokenStorage$", "--"}
+
+	t.Run("default leaves storage unset for keyring fallback", func(t *testing.T) {
+		dir := t.TempDir()
+		envOut := filepath.Join(dir, "env.txt")
+		extraEnv := []string{"CC_AGY_SESSION_ENV_TEST=1", "CC_AGY_SESSION_ENV_OUT=" + envOut}
+		s, err := newAntigravitySession(context.Background(), os.Args[0], extraArgs, dir, "", "yolo", "", extraEnv, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		if err := s.Send("hi", "", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		te := collectTurn(t, s)
+		if len(te.errs) != 0 || te.results != 1 {
+			t.Fatalf("unexpected turn result: %+v", te)
+		}
+		got, err := os.ReadFile(envOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "UNSET" {
+			t.Fatalf("AGY_CLI_FORCE_FILE_TOKEN_STORAGE = %q, want UNSET", string(got))
+		}
+	})
+
+	t.Run("explicit config env still passes through", func(t *testing.T) {
+		dir := t.TempDir()
+		envOut := filepath.Join(dir, "env.txt")
+		extraEnv := []string{"CC_AGY_SESSION_ENV_TEST=1", "CC_AGY_SESSION_ENV_OUT=" + envOut, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"}
+		s, err := newAntigravitySession(context.Background(), os.Args[0], extraArgs, dir, "", "yolo", "", extraEnv, 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+
+		if err := s.Send("hi", "", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		te := collectTurn(t, s)
+		if len(te.errs) != 0 || te.results != 1 {
+			t.Fatalf("unexpected turn result: %+v", te)
+		}
+		got, err := os.ReadFile(envOut)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != "1" {
+			t.Fatalf("AGY_CLI_FORCE_FILE_TOKEN_STORAGE = %q, want 1", string(got))
+		}
+	})
 }

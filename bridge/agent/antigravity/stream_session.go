@@ -91,7 +91,7 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 	proc := exec.CommandContext(processCtx, cmd, args...)
 	proc.WaitDelay = time.Second
 	proc.Dir = workDir
-	proc.Env = core.MergeEnv(antigravityHeadlessEnv(os.Environ()), extraEnv)
+	proc.Env = core.MergeEnv(os.Environ(), extraEnv)
 	if base.permissionBridge != nil {
 		proc.Env = core.MergeEnv(proc.Env, base.permissionBridge.Env())
 	}
@@ -165,9 +165,14 @@ func (s *streamSession) Alive() bool {
 }
 
 func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, files []core.FileAttachment) error {
+	// Check Alive before acquiring s.mu: Alive acquires s.mu when retiring on a
+	// file-backed credential change.
+	if !s.Alive() {
+		return fmt.Errorf("antigravity: stream session is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.Alive() {
+	if !s.antigravitySession.Alive() || s.credentialRestart {
 		return fmt.Errorf("antigravity: stream session is closed")
 	}
 	if s.busy {
