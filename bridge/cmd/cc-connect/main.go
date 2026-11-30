@@ -931,7 +931,10 @@ func runMain() {
 		apiSrv.Start()
 	}
 
-	gateSup := startGate(cfg)
+	gateSup, err := startGate(cfg)
+	if err != nil {
+		slog.Error("gate team synchronization failed; local gate not started, other projects continue", "error", err)
+	}
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
@@ -2091,6 +2094,9 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	// Re-apply process-global hot-reloadable settings.
 	core.SetLocalGatePort(cfg.Gate.Port)
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		return nil, fmt.Errorf("reload gate team: %w", err)
+	}
 	if globalAPIServer != nil {
 		globalAPIServer.SetMaxAttachmentSize(resolveMaxAttachmentSize(cfg))
 	}
