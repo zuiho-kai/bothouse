@@ -69,6 +69,27 @@ class ConflictCheck(unittest.TestCase):
         self.assertEqual(bad, 1, rows)
         self.assertIn("判官", rows[0]["why"])
 
+    # #2182：规矩原文互查。工作区一句「不拆给队友」和派活方式相反，要报出处；改成收口的说法就放行。
+    STANCE = {"id": "ws-dispatch", "to": ["workspace"], "says": "工作区能把一部分分给别的成员",
+              "deny": ["不拆给(队友|别人)", "不再拆(给|$)", "不给队友派活"]}
+
+    def test_reversed_rule_is_reported(self):
+        src = {"workspace": [("人设.md", "## 干活\n- 工作区接到的活自己直接做，不再拆。别的照旧"),
+                             ("桥", "- 派活方式：混合。其他成员更合适就派给成员。")]}
+        rows, bad = self.cc.stance_rows([self.STANCE], lambda aud: src.get(aud, []))
+        self.assertEqual(bad, 1, rows)
+        self.assertIn("人设.md:2", rows[0]["why"])
+
+    def test_agreed_wording_passes(self):
+        src = {"workspace": [("桥", "- 这件活由你收口：哪块更适合别的成员，照派活方式派出去。不再转交别的工作区"),
+                             ("人设.md", "- 队友被直接派的活只接 5 分钟内能完的")]}
+        rows, bad = self.cc.stance_rows([self.STANCE], lambda aud: src.get(aud, []))
+        self.assertEqual(bad, 0, rows)
+
+    def test_missing_bridge_text_is_an_error_not_a_pass(self):
+        rows, bad = self.cc.stance_rows([self.STANCE], lambda aud: [("错误", "bothouse rules show 退出 2")])
+        self.assertEqual(bad, 1, rows)
+
 
 if __name__ == "__main__":
     unittest.main()
