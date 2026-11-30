@@ -60,6 +60,78 @@ class Extra(unittest.TestCase):
         notes = "# 活\n\n## 用户原话\n\n出个样片\n\n## 主角色的话（只作参考）\n\n先登录五个号\n"
         self.assertEqual(X.lead_text(notes).strip(), "先登录五个号")
 
+    def test_long_negation_and_prohibition_clauses_pass(self):
+        # 跨越顿号、较长定语的否定/禁止条款应整体豁免，不得误拦
+        for text in (
+            "只补定向检查，不重跑全仓回归、全矩阵或真实付费外部上游。",
+            "禁止付费生成或自动登录外部账号。",
+            "严禁调用真实付费接口，切勿批量修改线上配置。",
+            "不得把上线部署或批量运行当本任务执行。",
+            "- 不做：不调用外部付费接口；不执行批量脚本。",
+            "真实付费上游不调用，批量任务禁止执行。",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.kinds(text, user="帮我看一下设置在哪"), [])
+
+    def test_negation_with_positive_pivot_still_blocks(self):
+        # 前半句否定后在同句转向实际执行，或用「别的/不仅/未来」，仍必须拦截
+        self.assertIn("花钱", self.kinds("不看说明直接付费开通", user="先看看文档"))
+        self.assertIn("登号", self.kinds("没问清楚就去登录账号", user="先看看文档"))
+        self.assertIn("登号", self.kinds("别的号也要登录好", user="先看看文档"))
+        self.assertIn("花钱", self.kinds("不仅检查页面，还要立即充值", user="先看看文档"))
+        self.assertIn("批量", self.kinds("不做改动，直接批量跑一遍", user="先看看文档"))
+
+    def test_readonly_review_subjects_and_static_nouns_pass(self):
+        # 只读审稿/核查描述既有的配置、页面、规则与逻辑，不构成新增执行指令
+        for text in (
+            "固定审阅 base a1b2c3 到 head d4e5f6，核对批量及单条配置、计费与退款逻辑。",
+            "检查登录页按钮状态和登号规则边界，仅输出审稿意见。",
+            "调研付费开关与并发上限配置实现，只列阻断项。",
+            "审阅范围：批量配置、付费校验、登录权限。",
+            "对批量配置与付费保护逻辑做只读审稿。",
+            "核对后台登录页与后端并发配置，排查为什么登录失败。",
+            "核对已更新的登录页，检查是否开通功能。",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.kinds(text, user="这个设置在哪没找到"), [])
+
+    def test_readonly_plus_execution_still_blocks(self):
+        # 只读核对之后转向实际执行，或对接口/流程发起测试运行，仍必须拦截
+        self.assertIn("登号", self.kinds("核对完登录页后再去登录账号", user="检查页面"))
+        self.assertIn("花钱", self.kinds("查看余额并立即充值", user="检查余额"))
+        self.assertIn("花钱", self.kinds("审阅完毕后去付费测试", user="审阅代码"))
+        self.assertIn("批量", self.kinds("批量把这批配置改一下并跑一遍", user="看看配置"))
+        self.assertIn("花钱", self.kinds("调用真实付费接口验证结果", user="看看接口代码"))
+        self.assertIn("登号", self.kinds("把登录流程实际跑一遍", user="看看流程"))
+
+    def test_static_suffix_requires_readonly_context_and_rejects_action_verbs(self):
+        # 静态后缀不得脱离只读语境单独豁免，且动宾更新/修改/开通组合不得误判为静态核查对象
+        self.assertIn("批量", self.kinds("批量更新配置", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("批量修改配置", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("批量设置参数", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("开通功能", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("核对批量更新配置", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("审阅：开通功能", user="请只读审稿"))
+
+    def test_readonly_scope_does_not_swallow_subsequent_execution(self):
+        # 只读动词作用域不得吞掉核对之后的非静态执行动作
+        hits = self.kinds("核对登录后充值", user="请只读审稿")
+        self.assertIn("登号", hits)
+        self.assertIn("花钱", hits)
+        self.assertIn("花钱", self.kinds("核对登录页后充值", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("检查余额后开通功能", user="请只读审稿"))
+
+    def test_header_scope_bounded_by_sentence_and_transition(self):
+        # 否定或只读标题的作用域不得越过句号或转向执行标记
+        self.assertIn("花钱", self.kinds("禁止：调用外部接口。然后充值", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("禁止：调用外部接口。批量更新配置", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("禁止：调用外部接口，然后充值", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("禁止：调用外部接口；立即登录", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("不做：付费生成，改为开通", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("审阅范围：批量配置。然后充值", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("审阅范围：批量配置。开通功能", user="请只读审稿"))
+        self.assertEqual(self.kinds("禁止：直接充值", user="请只读审稿"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
