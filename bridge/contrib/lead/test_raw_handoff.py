@@ -195,6 +195,96 @@ class RawHandoffTest(unittest.TestCase):
         self.assertIn(("", "x"), _source.user_words(path))
         self.assertIn("标题别动", [t for _, t in _source.user_words(path)])
 
+    def _with_team(self, fn):
+        import importlib, lead
+        team = self.tmp / "gate-team.json"
+        team.write_text(json.dumps({
+            "lead": {"name": "lead", "id": "1"},
+            "subs": {"helper": {"name": "helper", "id": "2"}, "reviewer": {"name": "reviewer", "id": "3"}},
+        }, ensure_ascii=False), encoding="utf-8")
+        old = os.environ.get("GATE_TEAM")
+        os.environ["GATE_TEAM"] = str(team)
+        wsh._team._TEAM = None
+        try:
+            return fn()
+        finally:
+            wsh._team._TEAM = None
+            importlib.reload(lead)
+            if old is None:
+                os.environ.pop("GATE_TEAM", None)
+            else:
+                os.environ["GATE_TEAM"] = old
+
+    def test_bare_mention_requires_exact_known_member(self):
+        def check():
+            self.assertFalse(_source.is_user("alice", "@helper"))
+            self.assertFalse(_source.is_user("alice", "@helper(你)"))
+            self.assertFalse(_source.is_user("alice", "@helper（你）"))
+            self.assertFalse(_source.is_user("alice", "<@2>"))
+            self.assertTrue(_source.is_user("alice", "@helper还没弄好？"))
+            self.assertTrue(_source.is_user("alice", "@helper停"))
+            self.assertTrue(_source.is_user("alice", "停"))
+            self.assertTrue(_source.is_user("alice", "@stranger"))
+            self.assertTrue(_source.is_user("alice", "@helper（补充说明）"))
+            self.assertTrue(_source.is_user("alice", "<@2>还没弄好？"))
+        self._with_team(check)
+
+    def test_handoff_quotes_exclude_teammate_attribution(self):
+        def check():
+            notes = (
+                "# 修复任务\n\n"
+                "## 用户原话\n"
+                "- alice（2026-12-01 01:55–01:56）：「第一句需求」「第二句追问」\n"
+                "- 队友定位与派修请求（reviewer 2026-12-01 01:57）：「4. 仅对照本活」「请派修」\n"
+                "- 非作者审稿意见（reviewer 2026-12-01 02:23，审查 PR）：\n"
+                "  - 「必改 1. 排除队友」\n"
+                "  - 「必改 2. 补测试」\n"
+                "- helper（bot）：「已接手处理」\n"
+                "- alice（回复 reviewer 01:58）：「就按这个改」\n"
+            )
+            path = self.write(notes, DUMP)
+            rows = "\n".join(wsh.word_rows(path))
+            self.assertIn("第一句需求", rows)
+            self.assertIn("就按这个改", rows)
+            self.assertNotIn("队友定位与派修请求", rows)
+            self.assertNotIn("仅对照本活", rows)
+            self.assertNotIn("必改 1", rows)
+            self.assertNotIn("已接手处理", rows)
+
+            # 手写交接只有队友条目时，不回退到全频道讨论原文
+            only_teammate = "# 交接\n\n## 用户原话\n- reviewer（12-01 01:57）：「只留队友的话」\n"
+            path2 = self.write(only_teammate, DUMP)
+            self.assertEqual(_source.user_words(path2, include_appended=False), [])
+        self._with_team(check)
+
+    def test_channel_senders_drops_ambiguous_same_text(self):
+        now = dt.datetime.now().astimezone()
+        start = now - dt.timedelta(minutes=30)
+        history = [
+            {"content": "可以", "author_name": "helper", "is_bot": True},
+            {"content": "可以", "author_name": "alice", "is_bot": False},
+            {"content": "收到", "author_name": "helper", "is_bot": True},
+            {"content": "收到", "author_name": "helper", "is_bot": True},
+            {"content": "按这个改", "author_name": "alice", "is_bot": False},
+        ]
+        with patch.object(wsh._team, "api_socket") as sock, \
+                patch.object(wsh._team, "channel_history", return_value=history):
+            sock.return_value.exists.return_value = True
+            senders = _source._channel_senders("discord:42", "proj")
+        self.assertNotIn("可以", senders)
+        self.assertEqual(senders["收到"], "helper（bot）")
+        self.assertEqual(senders["按这个改"], "alice")
+
+        msgs = [
+            ((now - dt.timedelta(minutes=10)).isoformat(), "user", "（最新，回这条）\n可以"),
+            ((now - dt.timedelta(minutes=5)).isoformat(), "user", "（最新，回这条）\n收到"),
+        ]
+        out = _source._discussion(msgs, [], start, extra_names=senders)
+        user_only = [t for _, who, t in out if _source.is_user(who, t)]
+        self.assertEqual(user_only, ["可以"])
+        self.assertEqual(out[0][1], "用户")
+        self.assertEqual(out[1][1], "helper（bot）")
+
 
 if __name__ == "__main__":
     unittest.main()

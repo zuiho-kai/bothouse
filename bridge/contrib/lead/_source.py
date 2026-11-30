@@ -119,11 +119,20 @@ def _jsonl_text(content):
     return "\n".join(b.get("text", "") for b in content or [] if isinstance(b, dict) and b.get("type") == "text")
 
 
+def _unique_senders(pairs):
+    """正文 → 唯一发言人：同一正文出现多个不同发言人时放弃补名，避免把真人的话归给机器人后过滤掉。"""
+    by_text = {}
+    for text, who in pairs:
+        if text and who:
+            by_text.setdefault(text, set()).add(who)
+    return {text: next(iter(speakers)) for text, speakers in by_text.items() if len(speakers) == 1}
+
+
 def _transcript_names(agent_ids, start):
     """主角色的 Claude 会话记录（~/.claude/projects/*/<id>.jsonl）里，每条最新消息的原文 → 发言人（sender_name）。
     桥的记录里最新那条不带名字，靠这里补；不是 Claude 的主角色找不到就只写「用户」。"""
     import datetime as dt
-    names = {}
+    pairs = []
     for aid in dict.fromkeys(agent_ids):
         for f in sorted(Path.home().glob(f".claude/projects/*/{aid}.jsonl")):
             for line in open(f, encoding="utf-8"):
@@ -142,8 +151,8 @@ def _transcript_names(agent_ids, start):
                     continue
                 for _, who, t in _split_bridge(text[m.end():], when):
                     if who is None and t:
-                        names.setdefault(t, m.group(2))
-    return names
+                        pairs.append((t, m.group(2)))
+    return _unique_senders(pairs)
 
 
 def _channel_senders(chat, project):
@@ -155,7 +164,7 @@ def _channel_senders(chat, project):
         msgs = _team.channel_history(chat, project) or []
     except Exception:  # noqa: BLE001
         return {}
-    out = {}
+    pairs = []
     for m in msgs:
         if not isinstance(m, dict):
             continue
@@ -164,8 +173,8 @@ def _channel_senders(chat, project):
         if not c or not author:
             continue
         who = f"{author}（bot）" if (m.get("is_bot") or m.get("is_self")) and "（bot）" not in author else author
-        out.setdefault(c, who)
-    return out
+        pairs.append((c, who))
+    return _unique_senders(pairs)
 
 
 def _discussion(msgs, agent_ids, start, extra_names=None):
@@ -342,7 +351,8 @@ def append_source(path, chat, project=None):
 # 分不清谁说的），也不是整句括号的系统占位（如「（附了 1 个图片/文件…）」）。
 _NOT_USER = ("主角色", "（bot）", "(bot)", "（你这个账号", "用户和队友")
 _PLACEHOLDER = re.compile(r"[（(][^\n]*[）)]")
-_BARE_MENTION = re.compile(r"(?:<@!?\d+>|@[^\s(（]+(?:\(你\)|（你）)?)")
+_BARE_MENTION = re.compile(r"<@!?\d+>")
+_SELF_SUFFIX = ("(你)", "（你）")
 _ENTRY = re.compile(r"### (\d\d-\d\d \d\d:\d\d) (.+)")
 _AUTO_HANDOFF = "handoff-auto-"
 
@@ -359,12 +369,34 @@ def _teammate(who):
         return False
 
 
+def _bare_mention(s):
+    """只把平台 mention token 或「@已知成员名」（可带 (你)/（你））且无其余正文的整句当成纯点名。"""
+    if _BARE_MENTION.fullmatch(s):
+        return True
+    if not s.startswith("@") or len(s) <= 1 or s[1].isspace():
+        return False
+    has_self = s.endswith(_SELF_SUFFIX)
+    name = s[1:-3].strip() if has_self else s[1:]
+    if not name or re.search(r"[（()）]", name):
+        return False
+    if _teammate(name):
+        return True
+    if has_self and re.fullmatch(r"[^\s(（]+", name):
+        try:
+            import _team
+            if _team._load() is None:
+                return True
+        except Exception:  # noqa: BLE001
+            return True
+    return False
+
+
 def is_user(who, text):
     w = (who or "").strip()
     s = (text or "").strip()
     if not s or any(k in w for k in _NOT_USER):
         return False
-    if _PLACEHOLDER.fullmatch(s) or _BARE_MENTION.fullmatch(s) or s.startswith("[任务帖事实，由桥提供]"):
+    if _PLACEHOLDER.fullmatch(s) or _bare_mention(s) or s.startswith("[任务帖事实，由桥提供]"):
         return False
     if _teammate(w):
         return False
@@ -400,47 +432,129 @@ def _norm(t):
     return re.sub(r"\s+", "", t)
 
 
-def _handoff_quotes(path):
-    """从交接正文「用户原话」节提取本活条目列表；将独立的「发言人：」前置行与紧随其后的原话行合并。"""
+_QUOTE_BRACKET_WHO = re.compile(r"^\[([^\]]+)\]")
+_QUOTE_BRACKET_TS = re.compile(r"^(?:\d{2,4}-)?\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(?:[:：]\d{2})?\s+")
+_QUOTE_DATE_TAIL = re.compile(
+    r"(?:^|\s+)(?:(?:\d{2,4}-)?\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2}(?:[–—-]\d{1,2}:\d{2})?)?|\d{1,2}:\d{2}(?:[–—-]\d{1,2}:\d{2})?|原样)+\s*$"
+)
+_QUOTE_BOT_TAG = re.compile(r"(?:（|\()bot(?:）|\))", re.I)
+
+
+def _is_non_user_who(who):
+    w = (who or "").strip()
+    if not w:
+        return False
+    return w in ("队友", "机器人") or any(k in w for k in _NOT_USER) or _teammate(w)
+
+
+def _quote_colon_prefix(s):
+    """条目前到顶层冒号前的署名/说明串；先遇到正文引号或没有顶层冒号返回 None。"""
+    depth = 0
+    for i, ch in enumerate(s):
+        if ch in "（([":
+            depth += 1
+        elif ch in "）)]":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if ch in ("「", "“"):
+                return None
+            if ch in (":", "："):
+                if s[i:i + 3] == "://":
+                    continue
+                if i > 0 and s[i - 1].isdigit() and i + 1 < len(s) and s[i + 1].isdigit():
+                    continue
+                return s[:i].strip()
+    return None
+
+
+def _quote_is_user(item):
+    """手写交接「用户原话」一条是否属于用户：按条目前的署名排除队友、bot 与主角色。"""
+    s = re.sub(r"^\d+[.)、]\s*", "", (item or "").strip()).strip()
+    if not s or _leading_bot(s):
+        return False
+    bm = _QUOTE_BRACKET_WHO.match(s)
+    if bm:
+        tag = bm.group(1).strip()
+        if not tag.startswith(("回复 ", "replying to ", "任务帖事实")):
+            who = _QUOTE_BRACKET_TS.sub("", tag).strip()
+            if _is_non_user_who(who):
+                return False
+    prefix = _quote_colon_prefix(s)
+    if prefix:
+        if _QUOTE_BOT_TAG.search(prefix):
+            return False
+        m = re.match(r"^([^（(]*?)(?:[（(](.*)[）)][^）)]*)?$", prefix)
+        head = (m.group(1) if m else prefix).strip()
+        parens = (m.group(2) if m and m.group(2) else "").strip()
+        if _is_non_user_who(head):
+            return False
+        if parens:
+            for seg in re.split(r"[，,、；;]", parens):
+                seg = seg.strip()
+                if not seg:
+                    continue
+                if _QUOTE_BOT_TAG.search(seg):
+                    return False
+                cand = _QUOTE_DATE_TAIL.sub("", seg).strip()
+                if _is_non_user_who(cand):
+                    return False
+    return True
+
+
+def _handoff_quote_items(path):
+    """从交接正文「用户原话」节提取本活用户条目列表：(过滤后条目, 节内是否存在非空原话行)。"""
     try:
         notes = Path(path).read_text(encoding="utf-8")
     except OSError:
-        return []
+        return [], False
     lead = _handoff_rules.load().get("lead", "")
-    items, pending = [], None
+    items, had_raw, pending = [], False, None  # pending = (indent, text, has_children)
     for seg in _handoff_rules._sections(notes.splitlines(), _QUOTE_SEC, lead):
         for ln in seg[1:]:
             raw = ln.strip()
-            item = raw.lstrip(lead).strip()
+            indent = len(ln) - len(ln.lstrip())
+            item = raw.lstrip(lead + "•").strip()
             if not item:
                 continue
-            if item.endswith((":", "：")) and "「" not in item:
-                if pending:
-                    items.append(pending)
-                pending = item
+            had_raw = True
+            if pending is not None and indent > pending[0] and raw.startswith(("-", "*", "•")):
+                pending = (pending[0], pending[1], True)
+                if _quote_is_user(pending[1]) and _quote_is_user(item):
+                    items.append(item)
                 continue
-            if pending:
-                if raw.startswith(("-", "*", "•")):
-                    # 「说明：」后面跟子列表时不再强拼，直接保留每条子项
-                    pending = None
-                else:
-                    item = pending + item
-                    pending = None
-            items.append(item)
-        if pending:
-            items.append(pending)
+            if pending is not None:
+                _, p_text, _ = pending
+                pending = None
+                if not raw.startswith(("-", "*", "•")):
+                    merged = p_text + item
+                    if _quote_is_user(merged):
+                        items.append(merged)
+                    continue
+            if item.endswith((":", "：")) and "「" not in item:
+                pending = (indent, item, False)
+                continue
+            if _quote_is_user(item):
+                items.append(item)
+        if pending is not None:
+            if not pending[2] and _quote_is_user(pending[1]):
+                items.append(pending[1])
             pending = None
-    return items
+    return items, had_raw
+
+
+def _handoff_quotes(path):
+    """从交接正文「用户原话」节提取本活条目列表；将独立的「发言人：」前置行与紧随其后的原话行合并。"""
+    return _handoff_quote_items(path)[0]
 
 
 def user_words(path, include_appended=True):
     """这件活里用户说过的每句话 [(时刻或 ""，原文)]。
     显式交接（非手写为空、非自动一句话交活）只认交接「用户原话」节自身条目（加上可选的续派追加），
     不再把全频道初始讨论原文里的别的活原话混入本活；一句话交活或无「用户原话」时回退读整份讨论原文。"""
-    own_items = _handoff_quotes(path)
+    own_items, had_raw = _handoff_quote_items(path)
     is_auto = Path(path).name.startswith(_AUTO_HANDOFF)
     out, seen = [], []
-    if not is_auto and own_items:
+    if not is_auto and had_raw:
         for item in own_items:
             n = _norm(item)
             if n not in seen:
