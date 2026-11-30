@@ -142,6 +142,27 @@ class T(unittest.TestCase):
         self.assertEqual(len(got), 2)
         self.assertEqual({r for r, *_ in got}, {"tooling/rule-candidates-recurrence.md"})
 
+    def test_md_files_skips_hidden_dirs_without_walking_them(self):
+        # 11-30：.ingest-archives 堆了 36 万个 .md，rglob 先走完再过滤，首次 /forum 超过桥的 10 秒超时。
+        # 隐藏目录要在走目录时就剪掉，里面的页不算，也不该被列目录。
+        arch = self.wiki / ".ingest-archives/work-1/tooling"
+        arch.mkdir(parents=True)
+        (arch / "old.md").write_text("x", encoding="utf-8")
+        (self.wiki / ".hidden.md").write_text("x", encoding="utf-8")
+        walked, real = [], os.walk
+
+        def walk(*a, **k):  # 原样转交 dirs 列表，md_files 就地剪枝照样生效
+            for t in real(*a, **k):
+                walked.append(Path(t[0]).relative_to(self.wiki).as_posix())
+                yield t
+
+        with patch.object(forum_scores, "roots", return_value=[self.wiki]), patch.object(forum_scores.os, "walk", walk):
+            got = sorted(f.relative_to(self.wiki).as_posix() for _, f in forum_scores.md_files())
+        self.assertEqual(got, ["profile/profile-discord-1.md", "tooling/README.md",
+                               "tooling/me.md", "tooling/rule-candidates-recurrence.md"])
+        self.assertIn("tooling", walked)  # 真的是走目录列出来的
+        self.assertFalse([w for w in walked if ".ingest-archives" in w], walked)
+
 
 if __name__ == "__main__":
     unittest.main()

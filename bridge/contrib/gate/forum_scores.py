@@ -143,10 +143,15 @@ def roots():
 
 
 def md_files():
+    # 隐藏目录（.git、.ingest-archives 等）在走目录时就剪掉：rglob 会先走完再过滤，
+    # 11-30 .ingest-archives 堆到 36 万个 .md，一次扫 3 秒多，首次 /forum 超过桥的 10 秒超时。
     for r in roots():
-        for f in sorted(r.rglob("*.md")):
-            if not any(x.startswith(".") for x in f.relative_to(r).parts):
-                yield r, f
+        found = []
+        for d, dirs, files in os.walk(r):
+            dirs[:] = [x for x in dirs if not x.startswith(".")]
+            found += [Path(d) / x for x in files if x.endswith(".md") and not x.startswith(".")]
+        for f in sorted(found):
+            yield r, f
 
 
 def date_of(text):

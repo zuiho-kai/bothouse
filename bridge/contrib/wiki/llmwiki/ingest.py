@@ -1291,14 +1291,46 @@ def replace_work(head):
     block_contract.git(REPO, "worktree", "add", "--detach", str(WORK), head)
 
 
+# Files WORK rewrites itself every pass: block_contract.catalog() regenerates the catalog from the frozen coverage
+# (pending ref / commit message), so a leftover copy is not undelivered work.
+PASS_EVIDENCE = (block_contract.CATALOG,)
+
+
+def undelivered(head):
+    """What moving WORK to `head` would lose: [] when WORK only holds what REPO already has.
+
+    Archived: an unfinished git operation, any change to tracked files, any untracked or ignored file other than
+    PASS_EVIDENCE, and any commit of WORK that REPO has no copy of (same patch and same message — deliver()
+    cherry-picks, so a delivered commit lands under a new sha; an empty commit matches by message too)."""
+    gitdir = Path(block_contract.git(WORK, "rev-parse", "--absolute-git-dir").decode().strip())
+    left = [n for n in ("CHERRY_PICK_HEAD", "MERGE_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+            if (gitdir / n).exists()]
+    status = block_contract.git(WORK, "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all",
+                                "--ignored").decode()
+    left += [l for l in status.splitlines() if l.strip() and not (l[:3] in ("!! ", "?? ") and l[3:] in PASS_EVIDENCE)]
+    old = block_contract.git(WORK, "rev-parse", "HEAD").decode().strip()
+    if old != head and block_contract.git(WORK, "rev-list", "-n1", f"{head}..{old}").strip():
+        theirs = {m.strip() for m in block_contract.git(WORK, "log", "--format=%B%x00", f"{old}..{head}").decode().split("\0")}
+        for line in block_contract.git(WORK, "cherry", head, old).decode().splitlines():
+            sign, sha = line.split()
+            message = block_contract.git(WORK, "log", "-1", "--format=%B", sha).decode().strip()
+            if sign != "-" or message not in theirs:
+                left.append("commit " + sha[:8])
+    return left
+
+
 def sync_work():
-    """Start at REPO's HEAD, retaining anything a failed or killed pass left behind."""
+    """Start at REPO's HEAD, retaining anything a failed or killed pass left behind.
+
+    A WORK that is only behind (REPO got this pass's delivery or someone's commit) is moved to REPO's HEAD in place:
+    archiving it would copy the whole wiki every pass (2026-11-30: 361 copies, 9.7G, /forum timed out)."""
     head = block_contract.git(REPO, "rev-parse", "HEAD").decode().strip()
-    if (WORK / ".git").exists():
-        old = block_contract.git(WORK, "rev-parse", "HEAD").decode().strip()
-        dirty = block_contract.git(WORK, "status", "--porcelain", "--untracked-files=all", "--ignored")
-        if old == head and not dirty.strip():
-            return
+    if (WORK / ".git").exists() and not undelivered(head):
+        if block_contract.git(WORK, "rev-parse", "HEAD").decode().strip() != head:
+            block_contract.git(WORK, "checkout", "-q", "--detach", head)
+        for f in PASS_EVIDENCE:
+            (WORK / f).unlink(missing_ok=True)
+        return
     replace_work(head)
 
 
