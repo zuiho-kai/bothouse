@@ -1044,7 +1044,7 @@ func (p *PublicProgress) flushRun(parent context.Context, r *publicRun) (attempt
 				// a permanent creator refusal changes the destination; transient
 				// errors and another reporter's permissions keep their usual handling.
 				task.ForumPost = false
-				task.ThreadID, task.MessageID, task.CardURL, task.ThreadTitle = "", "", "", ""
+				task.ThreadID, task.CardURL, task.ThreadTitle = "", "", ""
 				if err := p.ensureTaskTransport(ctx, r, task, lang); err != nil {
 					return attempted, err
 				}

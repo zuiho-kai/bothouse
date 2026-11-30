@@ -101,7 +101,39 @@ func (e *Engine) outputThreadTask(ctx context.Context, session string) *Task {
 		task, _ := execution.source.publicProgress.Task(execution.taskID)
 		return task
 	}
-	return e.sessionTask(session)
+	if task := e.sessionTask(session); task != nil {
+		return task
+	}
+	return workspaceForumThreadTask(e, ctx, session)
+}
+
+// workspaceForumThreadTask resolves an active workspace's forum post when the
+// conversation reset or a turn started before public progress created a task card.
+func workspaceForumThreadTask(e *Engine, ctx context.Context, session string) *Task {
+	if e == nil || e.publicProgress == nil || !e.isTeamWorkspaceChat(session) || !e.taskForumEnabled() {
+		return nil
+	}
+	dir := e.teamStatusDir()
+	if dir == "" {
+		return nil
+	}
+	it := lastBoundItem(readTeamTaskBoard(dir), teamChatKey(session))
+	if it == nil || it.WS == "" || !taskForumWant(*it) {
+		return nil
+	}
+	if since, err := time.Parse(time.RFC3339Nano, it.Bound); err == nil && !since.IsZero() {
+		if task := e.publicProgress.threadTask(session, since); task != nil {
+			return task
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ps := e.taskForumDestination(ctx, *it)
+	if ps == nil || ps.Thread == "" || ps.Archived {
+		return nil
+	}
+	return &Task{ThreadID: ps.Thread, ForumPost: true}
 }
 
 // threadPosts remembers the last texts copied into each task thread, so one text reaching it by
