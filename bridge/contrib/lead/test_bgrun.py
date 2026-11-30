@@ -187,5 +187,63 @@ class BgrunTest(unittest.TestCase):
         calls = self.wait_calls(1)
         self.assertIn("先结束的：运行号 b", calls[0][calls[0].index("--prompt") + 1])
 
+    def runs(self):
+        return sorted((self.home / ".bothouse/runs").iterdir())
+
+    def test_then_chains_without_waking_between_steps(self):
+        result = self.run_cli("--then", "echo two", "--then", "echo three", "/bin/sh", "-c", "echo one")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        log = (run / "log").read_text()
+        self.assertLess(log.index("one"), log.index("two"))
+        self.assertLess(log.index("two"), log.index("three"))
+        self.assertIn("第 3/3 步", log)
+        self.assertEqual(len(self.wait_calls(1)), 1)  # one wake for the whole chain
+
+    def test_then_stops_at_first_failure(self):
+        self.run_cli("--then", "exit 3", "--then", "echo never", "/bin/sh", "-c", "echo one")
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "3")
+        self.assertNotIn("never", (run / "log").read_text())
+        self.assertIn("退出码 3", self.wait_calls(1)[0][-1])
+
+    def test_after_waits_for_another_run(self):
+        self.run_cli("/bin/sh", "-c", "sleep 0.5; echo first")
+        first = self.run_dir()
+        time.sleep(1.1)  # run names are per-second
+        self.run_cli("--after", first.name, "/bin/sh", "-c", "echo second")
+        second = [r for r in self.runs() if r != first][0]
+        self.assertEqual(self.wait_file(second / "exit").strip(), "0")
+        self.assertTrue((first / "exit").exists())
+        self.assertLess((first / "exit").stat().st_mtime, (second / "exit").stat().st_mtime + 0.01)
+        self.assertIn("已成功结束", (second / "log").read_text())
+
+    def test_after_dead_run_without_exit_does_not_run(self):
+        dead = self.home / ".bothouse/runs" / "0101-000000-dead-1"
+        dead.mkdir(parents=True)
+        (dead / "pid").write_text("999999\n")
+        self.run_cli("--after", dead.name, "/bin/sh", "-c", "echo never")
+        run = [r for r in self.runs() if r != dead][0]
+        self.assertEqual(self.wait_file(run / "exit").strip(), "1")
+        log = (run / "log").read_text()
+        self.assertIn("已死、没写退出码", log)
+        self.assertNotIn("never", log)
+
+    def test_after_unknown_run_is_refused(self):
+        result = self.run_cli("--after", "nope", "/bin/true")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("不存在", result.stderr)
+
+    def test_supervisor_sigterm_writes_exit_and_wakes(self):
+        self.run_cli("/bin/sh", "-c", "sleep 30")
+        run = self.run_dir()
+        pid = int(self.wait_file(run / "pid"))
+        time.sleep(0.3)
+        os.kill(pid, signal.SIGTERM)
+        self.assertEqual(self.wait_file(run / "exit").strip(), "143")
+        self.assertIn("退出码 143", self.wait_calls(1)[0][-1])
+
+
 if __name__ == "__main__":
     unittest.main()
