@@ -6,6 +6,7 @@
  * @module dsh-pet/src/host/plugin/chat-memory
  */
 import { join } from 'node:path';
+import { resolveLocale, type Language } from '../../locales/index.ts';
 import { generateChat, type ChatMemoryMessage } from '../chat.ts';
 import { chatActionNames } from '../chat-action.ts';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -325,6 +326,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
     petId: string,
     text: string,
     image?: PetImageRef,
+    language?: Language,
   ): Promise<
     | { ok: true; text: string; image?: string }
     | { ok: false; reason: 'provider-missing' | 'generate-error' | 'unknown-pet'; message?: string }
@@ -337,7 +339,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
       // 否则会在 memory.json 里永久留下一个已删宠物的分桶，外加一只幽灵叶子。
       if (!found) return { ok: false, reason: 'unknown-pet', message: '没有这只桌宠：' + petId };
       const bh = bothouse();
-      if (bh) return bh.chat(text, petId);
+      if (bh) return bh.chat(text, petId, language ?? resolveLocale(cfg.main?.locale));
       const rounds = memoryRounds(found.conf);
       // 配图：开关关闭 → 空池（指令与解析都不介入）；目录链按所属条目取。
       // 张数上限（chatImageLimit，0 = 不限制）：整张清单每条消息都要附，截断后费用上限可控。
@@ -440,6 +442,7 @@ export function createChatMemory(deps: ChatMemoryInput) {
   const deleteHistory = async (
     petId: string,
     ts?: readonly number[],
+    language?: Language,
   ): Promise<{ ok: true; removed: number } | { ok: false; reason: 'unknown-pet'; message: string }> =>
     withMemoryLock(async () => {
       const cfg = readAllConfig(configPaths);
@@ -448,13 +451,14 @@ export function createChatMemory(deps: ChatMemoryInput) {
       if (!found) return { ok: false as const, reason: 'unknown-pet' as const, message: '没有这只桌宠：' + petId };
       const bh = bothouse();
       if (bh) {
-        const { id, messages } = await bh.history(petId);
+        const { id, messages } = await bh.history(petId, language ?? resolveLocale(cfg.main?.locale));
         if (!id || messages.length === 0) return { ok: true as const, removed: 0 };
         const hidden = await readHiddenDesktopHistory();
         const alreadyHidden = new Set(hidden[id]);
         const requested = ts && new Set(ts);
-        const removed = messages.filter((message) =>
-          !alreadyHidden.has(message.ts) && (requested === undefined || requested.has(message.ts)));
+        const removed = messages.filter(
+          (message) => !alreadyHidden.has(message.ts) && (requested === undefined || requested.has(message.ts)),
+        );
         if (removed.length > 0) {
           hidden[id] = [...new Set([...alreadyHidden, ...removed.map((message) => message.ts)])];
           await mkdir(userRoot, { recursive: true });
@@ -504,10 +508,10 @@ export function createChatMemory(deps: ChatMemoryInput) {
     lastWhisperAt,
     memoryPath,
     readMemory,
-    async readChatHistory(petId: string, entry: string) {
+    async readChatHistory(petId: string, entry: string, language: Language) {
       const bh = bothouse();
       if (!bh) return (await readMemory())[entry]?.[petId]?.messages;
-      const { id, messages } = await bh.history(petId);
+      const { id, messages } = await bh.history(petId, language);
       const hidden = new Set((await readHiddenDesktopHistory())[id]);
       return messages.filter((message) => !hidden.has(message.ts));
     },

@@ -1758,8 +1758,11 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
     return True
 
 
-def reject(nid, reason):
-    """Keep feedback for ws-handoff --resume's occupancy-aware dispatch."""
+def reject(nid, reason, user_change=False):
+    """Keep feedback for ws-handoff --resume's occupancy-aware dispatch.
+
+    user_change: the user changed the requirement after the handback. The work goes back the same way,
+    but nobody judged it, so it is not a failed review round and never reaches REWORK_CAP."""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -1777,6 +1780,12 @@ def reject(nid, reason):
         hit["paused_at"] = _bound_now()
         hit["paused_by"] = os.environ.get("CC_PROJECT", "")
         hit.pop("halted", None)
+        if user_change:
+            hit.pop("review_rejected", None)
+            hit["status"] = hit["pause_why"] = "用户新要求：" + reason
+            _write(cur)
+            event(nid, "paused", hit, hit["pause_why"])
+            return True
         hit["review_rejected"] = reason
         rounds = hit.get("reject_reasons") or []
         rounds.append(reason)
@@ -2578,12 +2587,16 @@ def main(argv):
             if not returned(int(argv[1].lstrip("#")), *argv[2:]):
                 sys.exit("条目不存在，未登记交回")
             print("已交回待验收")
-        elif cmd == "reject" and len(argv) == 3 and argv[2].strip():
+        elif cmd == "reject" and len(argv) in (3, 4) and argv[2].strip() and argv[3:] in ([], ["--user-change"]):
+            user_change = bool(argv[3:])
             if any(i["id"] == int(argv[1].lstrip("#")) and i.get("returned_at") for i in _read()):
-                task_state(int(argv[1].lstrip("#")), "paused", "rejected: " + argv[2].strip()[:100])
-            got = reject(int(argv[1].lstrip("#")), argv[2].strip())
+                task_state(int(argv[1].lstrip("#")), "paused", ("user change: " if user_change else "rejected: ") + argv[2].strip()[:100])
+            got = reject(int(argv[1].lstrip("#")), argv[2].strip(), user_change)
             if not got:
                 sys.exit("条目不在待验收状态，未退回")
+            if user_change:
+                print("已记录用户新要求（不算验收退回）；用 ws-handoff --resume <编号> <要求> 续办")
+                return
             if got == "capped":
                 print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，已在聊天频道发 [ask] 请用户定；ws-handoff --resume 不再续做")
             elif got == "capped_unsent":

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPetRelayFollowsOnlyBoundRoles(t *testing.T) {
@@ -89,10 +91,10 @@ func TestPetRelayOnePetPerRole(t *testing.T) {
 		t.Fatalf("roleOf: %q", r.roleOf("main"))
 	}
 	a := &petAPI{relay: r}
-	if role, _, err := a.chatTarget("main"); err != nil || role != "bridge:cj" {
+	if role, _, err := a.chatTarget("main", ""); err != nil || role != "bridge:cj" {
 		t.Fatalf("chatTarget = %q, %v", role, err)
 	}
-	if role, _, err := a.chatTarget("bh-bridge-deep"); err != nil || role != "bridge:deep" {
+	if role, _, err := a.chatTarget("bh-bridge-deep", ""); err != nil || role != "bridge:deep" {
 		t.Fatalf("desktop chat for a role with no channel activity: role=%q, err=%v", role, err)
 	}
 }
@@ -101,6 +103,54 @@ type petTestTransport func(*http.Request) (*http.Response, error)
 
 func (transport petTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return transport(req)
+}
+
+func TestPetChatErrorLanguage(t *testing.T) {
+	for _, test := range []struct {
+		name, language, role, want string
+		timeout                    bool
+		status                     int
+	}{
+		{"unbound English", "en", "", "No role is bound to this desktop pet. Enable the pet for a role on the Plugins page.", false, http.StatusConflict},
+		{"unbound Chinese", "zh", "", "还没有角色绑定桌宠：在管理页「插件」里给角色打开桌宠", false, http.StatusConflict},
+		{"unbound legacy", "", "", "还没有角色绑定桌宠：在管理页「插件」里给角色打开桌宠", false, http.StatusConflict},
+		{"unsupported English", "en", "dsh:fish", "The bound role does not support desktop pet chat.", false, http.StatusConflict},
+		{"timeout English", "en", "bridge:fish", "Desktop pet chat timed out. Check whether the pet received the message.", true, http.StatusGatewayTimeout},
+		{"timeout Chinese", "zh", "bridge:fish", "桌宠对话请求超时，请查看桌宠是否已收到这条消息", true, http.StatusGatewayTimeout},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			relay := newPetRelay(nil)
+			if test.role != "" {
+				relay.bound = map[string]string{test.role: ""}
+				relay.assign[test.role] = petPlan([]string{test.role})[0]
+			}
+			api := &petAPI{relay: relay, secret: "test", local: &http.Client{Transport: petTestTransport(func(req *http.Request) (*http.Response, error) {
+				if req.Header.Get("Accept-Language") != test.language {
+					t.Errorf("forwarded Accept-Language = %q, want %q", req.Header.Get("Accept-Language"), test.language)
+				}
+				return nil, req.Context().Err()
+			})}}
+			req := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(`{"text":"hello"}`))
+			req.Header.Set("Authorization", "Bearer test")
+			req.Header.Set("Accept-Language", test.language)
+			if test.timeout {
+				ctx, cancel := context.WithDeadline(req.Context(), time.Now().Add(-time.Second))
+				defer cancel()
+				req = req.WithContext(ctx)
+			}
+			res := httptest.NewRecorder()
+			api.handler().ServeHTTP(res, req)
+			var body struct {
+				Message string `json:"message"`
+			}
+			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if res.Code != test.status || body.Message != test.want {
+				t.Fatalf("got HTTP %d with %q, want HTTP %d with %q", res.Code, body.Message, test.status, test.want)
+			}
+		})
+	}
 }
 
 func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {

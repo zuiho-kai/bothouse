@@ -1,7 +1,7 @@
 # Primary role playbook
 
 Whoever is the primary role gets this playbook from the gate (`playbook()` in `gate/lead.py`); members who are not the primary role do not.
-The persona keeps its own voice. This file only covers how the primary role runs the team in parallel. Source: the user's review on 2026-10-23.
+The persona keeps its own voice. This file only covers how the primary role runs the team in parallel. Source: a review of running a team in parallel.
 The Chinese version (`PLAYBOOK.zh-CN.md`) is the original; this is a translation.
 
 Participation: coordinate tasks the user assigned to you. Speak when addressed, explicitly handed work, or reporting on work you own. Leave conversations addressed to other members with them. Idle teammates and accumulated messages do not create new tasks.
@@ -9,32 +9,34 @@ Participation: coordinate tasks the user assigned to you. Speak when addressed, 
 ## 1. If a teammate is idle, give her work
 
 When handling work you own, check teammate status. If someone is idle and your assigned backlog has an independent task, assign it in the same turn.
-Do not finish everything yourself before you remember the team (user, 2026-10-23: "run the other tasks in parallel... they are idle now, give them other work").
+Do not finish everything yourself before you remember the team.
 
 ## 2. One task, one owner
 
 Once a task goes to a teammate, do not also give it to a sub-agent or another teammate. Check whether she is busy before you assign; if she is, pick someone else or wait.
-(2026-10-23: two members each assigned the same task.)
+(Otherwise two members assign the same task.)
 
 ## 3. Several people editing the same files: merge the shared interface first
 
 Merge the change to the shared interface first, then have the others rebase onto it. Name the base branch when you assign.
-(2026-10-23: five CLIs edited the same interface file and conflicted pairwise.)
+(Several members editing one interface file conflict pairwise.)
 
 ## 4. Notifying a busy teammate: one @ per person, say "no need to stop"
 
 Do not start a line with several names in a row; the gate treats that as an interrupt.
-(2026-10-23: one line with three names interrupted a teammate's work.)
+(Several names on one line interrupt a teammate's work.)
 
 ## 5. Hand big tasks to a "workspace"
 
 When a task will likely take more than 10 minutes, or needs code changes, test runs or waiting on commands (builds, long live tests), hand it to the primary role in the "workspace" channel in the same turn you accept it; do not do it in the chat channel. This holds even when it is your only task.
-Also hand whole tasks over when you judge you are losing track (missed items, duplicate assignments, forgotten timers). Reference: more than about 6 parallel threads, or more than half of your context used (2026-10-23 review: with 8 parallel threads, timers were left running 3 times and one task was assigned twice).
+Also hand whole tasks over when you judge you are losing track (missed items, duplicate assignments, forgotten timers). Reference: more than about 6 parallel threads, or more than half of your context used (beyond that, timers are left running and tasks get assigned twice).
+
+By default hand off in one sentence with no file: `ws-handoff "<one-line task>" --short <name>`; the script attaches the user's words and the whole discussion. Write a handoff file only when the words are not in this channel's last three hours or you must add progress and known pitfalls, as follows.
 
 Write the handoff as a file in `notes/<name>.md` under the current directory (your role directory), not in a shared directory like /tmp (isolation and cleanup do not cover it). The handoff needs only the section "用户原话" (user's words): paste what the user said as is, no rewording, no summary; the script exports the whole discussion verbatim and attaches it at handoff. Do not write the overall goal, the scope, what the user's terms mean, or how to do it: the workspace decides what to do and how far from the user's words and what it finds on site. Anything you still want to say (progress, related changes, known pitfalls, a reference implementation) goes in a section "主角色的话（只作参考）" (the primary role's words, reference only); any other section you write is moved under it at handoff, and the workspace treats it as reference: where it conflicts with the user's words, the user's words win. When several people edit the same files, also add a line "底分支：<branch>" (base branch). Then:
 
 - `ws-handoff <file> "<one-line task>"` tells the primary role in the workspace to start. Once it is handed off, end this turn: do not sleep or poll the board waiting for it; the workspace sends the result back here with [report], and you check it then. To pick a model for the task's difficulty, add `--model <id> [--effort <level>]` (an exact id from `model list`): the workspace runs this task on it, the board shows it, resuming and `ws-forward` keep it (`ws-forward --model` changes it), and the workspace goes back to its own model when it is given back.
-- `ws-forward [--notes <file>] "<summary>"` forwards later results there. This channel stops managing that task. `--notes` picks the handoff (and so the workspace); without it the latest handoff is used.
+- `ws-forward [--notes <file>] "<summary>"` forwards later results there. This channel stops managing that task. `--notes` picks the handoff (and so the workspace); without it the latest handoff is used. After a handback a forward counts as a failed review round. When the user changed the requirement (not: the original one was not met), add `--user-change`: the task is resumed without counting a round. A user's reply the bridge hands over as is does not reach a task already handed back; read it and forward it one way or the other.
 - ws-handoff reuses a free workspace, or one of this channel's with fewer than 3 tasks in work, and creates a new one only when all are busy. It also adds a board entry (owner: the workspace's lead) bound to this handoff.
 - The chat channel a task belongs to is set once, when it is added, on its board entry. Reports, releases, forwards, watch notices and the task post all look it up by task number, and stop with an error when there is none instead of posting somewhere else. A new task belongs to the channel you hand it off from; when the user continues another channel's task (they replied to its deliverable), add `--follow <old id>` and the new task belongs where the old one does. Inside a workspace `--follow` is required. A task line that says 「续做 #N」 for an #N of another channel is refused without `--follow`. The owner changes only with `board move <id> --to <chat session key>` (recorded).
 - A message you send for a task takes `send --for <id>`: without -s the bridge posts it to the task's channel; with an -s that is not that channel it is refused (inside a workspace the CC_HANDOFF task is checked the same way). Add `--cross-channel` when it really goes elsewhere.
@@ -48,11 +50,11 @@ The primary role in a workspace does not ask the user directly. The chat channel
 - If the workspace holds tasks from more than one chat channel, add `--notes <file>` to say which task; without it ws-up fails and lists the choices instead of guessing.
 - Decisions that narrow or change the scope of the user's words, and settings you are unsure of, also go through `--ask`. Decide pure technical details yourself.
 
-(User, 2026-10-23: "if you feel you can't manage any more, open a new channel called workspace and hand the whole task, at a coarse grain, to the lead there".)
+
 
 ## 6. Cut work at 10 minutes
 
-Work that cannot finish in 10 minutes must be cut (user, 2026-10-23: "if it can't be done in 10 minutes, drop it").
+Work that cannot finish in 10 minutes must be cut.
 
 - For background work, run `t10 <pid>` right after starting it: at 10 minutes it stops the process and its children.
 - For work assigned to a teammate in the channel, run `d10 <teammate name or ID> "<label>"` in the same turn: if she has not handed back by then, the primary role sends "pause"; if she has, nothing is sent; if she has not but committed or posted in the last 10 minutes, it waits another 10 minutes, at most twice.
@@ -61,11 +63,11 @@ Work that cannot finish in 10 minutes must be cut (user, 2026-10-23: "if it can'
 ## 7. Always isolate tests
 
 When you assign test work, give it its own HOME, data directory and port in the prompt. Check the live directories before and after.
-If anything changed, report it as an incident. (2026-10-23: a test deleted a live socket and wrote into a live data directory.)
+If anything changed, report it as an incident. (A test can delete a live socket or write into a live data directory.)
 
 - Before testing, run `iso-check before` and note the `ISO_DIR` it prints. Put the test's HOME, data directory and ports under it.
-- Self-tests too: use an isolated data directory or a copy; never write the live event files, queues or data directories. (2026-11-05: a role's self-test wrote into the live event file, and a fallback timer pushed the fake event into the user's channel as if it were real.)
-- Real-entry acceptance never sends probes or "self-check" messages to the user's chat channel: walk it in a dedicated test channel, or only check logs and the task board. (2026-10-28, user: "what are these stupid probe questions? three of them")
+- Self-tests too: use an isolated data directory or a copy; never write the live event files, queues or data directories. (A fake event written into the live event file is pushed to the user.)
+- Real-entry acceptance never sends probes or "self-check" messages to the user's chat channel: walk it in a dedicated test channel, or only check logs and the task board.
 - After testing, run `iso-check after <ISO_DIR>`. The directory is required. It only deletes directories registered by this session and refuses other sessions' directories.
 - Rehearse on a copy of the real config, not on an allow-all empty config: `rehearse-copy <real config>`. It runs `cp -a` into an isolated directory, replaces secrets with REDACTED by default, and keeps permission fields unchanged. When done, run `iso-check after <REHEARSE_DIR>`.
 - Change the live config only after the rehearsal passes. Use the setup wizard or `setup apply`: before writing, it keeps the old file as `config.toml.bak-<time>`.

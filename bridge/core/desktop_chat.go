@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -38,10 +39,17 @@ func (p desktopChatPlatform) Reply(ctx context.Context, replyCtx any, text strin
 }
 
 func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
+	chinese := r.Header.Get("Accept-Language") == "zh"
+	reject := func(status int, english, translated string) {
+		if chinese {
+			english = translated
+		}
+		inputHTTPError(w, status, errors.New(english))
+	}
 	if r.Method == http.MethodGet {
 		e := s.inputEngine(r.URL.Query().Get("project"))
 		if e == nil {
-			inputHTTPError(w, http.StatusNotFound, fmt.Errorf("project not found"))
+			reject(http.StatusNotFound, "project not found", "找不到这个项目")
 			return
 		}
 		session := e.sessions.FindByID(e.sessions.ActiveSessionID(desktopChatKey))
@@ -54,7 +62,7 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		inputHTTPError(w, http.StatusMethodNotAllowed, fmt.Errorf("GET or POST required"))
+		reject(http.StatusMethodNotAllowed, "GET or POST required", "请使用 GET 或 POST 请求")
 		return
 	}
 	var req struct {
@@ -62,24 +70,24 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		Text    string `json:"text"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
-		inputHTTPError(w, http.StatusBadRequest, fmt.Errorf("invalid desktop chat request: %w", err))
+		reject(http.StatusBadRequest, "invalid desktop chat request: "+err.Error(), "桌宠对话请求格式无效")
 		return
 	}
 	text := strings.TrimSpace(req.Text)
 	if req.Project == "" || text == "" {
-		inputHTTPError(w, http.StatusBadRequest, fmt.Errorf("project and nonempty text are required"))
+		reject(http.StatusBadRequest, "project and nonempty text are required", "必须填写项目和消息内容")
 		return
 	}
 	e := s.inputEngine(req.Project)
 	if e == nil {
-		inputHTTPError(w, http.StatusNotFound, fmt.Errorf("project %q not found", req.Project))
+		reject(http.StatusNotFound, fmt.Sprintf("project %q not found", req.Project), fmt.Sprintf("找不到项目 %q", req.Project))
 		return
 	}
 	s.desktopChatEvents.mu.Lock()
 	connected := len(s.desktopChatEvents.subscribers) > 0
 	s.desktopChatEvents.mu.Unlock()
 	if !connected {
-		inputHTTPError(w, http.StatusServiceUnavailable, fmt.Errorf("desktop reply connection is unavailable"))
+		reject(http.StatusServiceUnavailable, "desktop reply connection is unavailable", "桌宠回复连接不可用")
 		return
 	}
 	p := desktopChatPlatform{project: e.name, output: s.desktopChatEvents}
@@ -91,7 +99,8 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		Content: text, Direct: true, Mentioned: true,
 	}
 	if e.IsPaused() || e.ctx.Err() != nil {
-		inputHTTPError(w, http.StatusServiceUnavailable, fmt.Errorf("engine %q is paused or stopped", req.Project))
+		reject(http.StatusServiceUnavailable, fmt.Sprintf("engine %q is paused or stopped", req.Project),
+			fmt.Sprintf("项目 %q 已暂停或停止", req.Project))
 		return
 	}
 	e.ReceiveMessage(p, msg)

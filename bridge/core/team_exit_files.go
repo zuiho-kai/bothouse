@@ -325,7 +325,9 @@ func filterExitVideos(files []FileAttachment) []FileAttachment {
 // postExitFiles posts files in the chat channel after the exit's text. Best effort.
 // #2200: each video attachment is preceded by a version label line and uploaded with an ASCII
 // filename (e.g. "1148_1_A_guqin.mp4" or "1148_1.mp4") so platforms like Discord do not strip Chinese.
-func (e *Engine) postExitFiles(ctx context.Context, p Platform, rc any, boardID int, files []FileAttachment) {
+// Files the task already posted in chat, and those in skip (the lead sends them with this pass), stay out.
+func (e *Engine) postExitFiles(ctx context.Context, p Platform, rc any, chat string, boardID int, files []FileAttachment, skip map[string]bool) {
+	files = unpostedFiles(unpostedFiles(files, postedMedia(e.dataDir, chat, boardID)), skip)
 	if len(files) == 0 {
 		return
 	}
@@ -371,6 +373,7 @@ func (e *Engine) postExitFiles(ctx context.Context, p Platform, rc any, boardID 
 			slog.Warn("team exit: file post failed", "file", item.file.FileName, "error", err)
 			continue
 		}
+		notePostedMedia(e.dataDir, chat, boardID, item.file.sum)
 		sent++
 	}
 	slog.Info("team exit: documents posted with the exit", "files", sent, "of", len(files))
@@ -447,15 +450,25 @@ var reportReviewAskRe = regexp.MustCompile(`审|看|过目|挑|试听|试玩|读
 // post must carry it: a file or image that goes out with the text, or a link. The lead attaching
 // files on the same pass (ws-pass <files> --verdict) carries it itself.
 func (e *Engine) heldReportReviewProblem(rec *pendingReport) string {
+	return heldReportReviewProblemWithNoVideo(e, rec, false)
+}
+
+// heldReportReviewProblemWithNoVideo: like heldReportReviewProblem, except when noVideo is true
+// the lead explicitly declared the task delivers no video, so only the missing-video check is
+// exempted; the review-ask check still enforces attachments or links.
+func heldReportReviewProblemWithNoVideo(e *Engine, rec *pendingReport, noVideo bool) string {
 	head, _ := team.ExitSplit(rec.Body)
 	// #2157: a report that says it made a video may not be passed as text alone unless the cut
 	// is attached or the part the user reads links it. The exit check already tells the lead;
 	// this keeps a lead that misses the note from shipping a path the user cannot open again.
-	if claim := reportVideoClaimRe.FindString(head); claim != "" {
-		linked := exitURLRe.MatchString(head + "\n" + rec.Headline + "\n" + strings.Join(chatItems(rec.Body), "\n"))
-		if !linked && !heldReportCarriesVideo(e, rec) {
-			return "汇报说「" + claim + "」，但成品视频没随交回，贴给用户的那几段里也没有链接（只写在细节里的用户看不到）：" +
-				"放行时带上成品（ws-pass <成品> \"<给用户的话>\" --verdict ...），或 ws-forward 打回让工作区用 --video 交回视频或把链接写进「给你的」"
+	if !noVideo {
+		if claim := reportVideoClaimRe.FindString(head); claim != "" {
+			linked := exitURLRe.MatchString(head + "\n" + rec.Headline + "\n" + strings.Join(chatItems(rec.Body), "\n"))
+			if !linked && !heldReportCarriesVideo(e, rec) {
+				return "汇报说「" + claim + "」，但成品视频没随交回，贴给用户的那几段里也没有链接（只写在细节里的用户看不到）：" +
+					"放行时带上成品（ws-pass <成品> \"<给用户的话>\" --verdict ...），或 ws-forward 打回让工作区用 --video 交回视频或把链接写进「给你的」；" +
+					"若本任务不交付视频，放行时加 --no-video"
+			}
 		}
 	}
 	todo := team.UserTodo(head)

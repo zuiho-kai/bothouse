@@ -19,6 +19,7 @@ export type HttpRouteHandler = (
   method: string,
   body?: string,
   signal?: AbortSignal,
+  systemLanguage?: string,
 ) => Promise<RouteResult>;
 
 /**
@@ -39,10 +40,11 @@ export function createHttpRoute(deps: PetRouteDeps): { handlePetRoute: HttpRoute
     method: string,
     body?: string,
     signal?: AbortSignal,
+    systemLanguage?: string,
   ): Promise<RouteResult> => {
     const url = new URL(rawUrl, 'http://localhost');
     const rest = decodeURIComponent(url.pathname.slice(ROUTE_SEGMENT.length + 1));
-    const run = (): Promise<RouteResult> => dispatchPetRoute(url, rest, method, body, signal);
+    const run = (): Promise<RouteResult> => dispatchPetRoute(url, rest, method, body, signal, systemLanguage);
     // 写配置的三条路径（PUT/POST /config、POST /pet-display、POST /pet-config）都是「读当前配置
     // → 白名单重建整段 pets → 写盘」，并发交错会互相覆盖，必须共用一条串行队列；
     // GET /config 同样排队，避免写入尚未完成时读到空文件而回退内置默认。
@@ -85,7 +87,13 @@ export function registerHttpRoute(ctx: HostContext, handlePetRoute: HttpRouteHan
             // PATCH 也带体（待办的部分更新）；GET / DELETE 不读，避免无谓地等一个不会来的结束事件。
             const readsBody = req.method === 'PUT' || req.method === 'POST' || req.method === 'PATCH';
             const body = readsBody ? await readBody(req) : undefined;
-            const result = await handlePetRoute(req.url ?? '/', req.method ?? 'GET', body, abort.signal);
+            const result = await handlePetRoute(
+              req.url ?? '/',
+              req.method ?? 'GET',
+              body,
+              abort.signal,
+              req.headers['accept-language'],
+            );
             res.off('close', onClose);
             if (result.kind === 'json') sendJson(res, result.status, result.obj, result.headers);
             else if (result.kind === 'text') sendText(res, result.status, result.body);

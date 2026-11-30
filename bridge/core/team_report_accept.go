@@ -286,7 +286,7 @@ func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt,
 	fmt.Fprintf(&b, "\n逐条对照交接里的用户原话、总目标和验收，看汇报说的是不是真做到了。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
 		"先读四段，再看随交回的附件（视频抽一张帧拼图就够）；不翻工作区的中间产物、不自己重做拼图或重渲。"+
 		"结论必须说清用户原话要的目标做到没有：只核数字、文件在不在不算。结论里写「没看完」「没过关」「等谁定/等用户定」，系统会拒绝放行。二选一：\n"+
-		"- 合格：ws-pass%s --verdict \"逐条：哪条做到、证据是什么\"（不带附件也行：工作区随交回带上的文件和图片，系统跟在文字后面一并贴出，汇报里有链接的文档不发；「要你做的」要用户审或看东西、却既没有随交回的文件也没有链接时，放行会报错，带上成品放行或打回让工作区补；另带附件放行时这份文字一并放行，不用再跑一次），系统照原文贴给用户。\n"+
+		"- 合格：ws-pass%s --verdict \"逐条：哪条做到、证据是什么\"（不带附件也行：工作区随交回带上的文件和图片，系统跟在文字后面一并贴出，汇报里有链接的文档不发；「要你做的」要用户审或看东西、却既没有随交回的文件也没有链接时，放行会报错，带上成品放行或打回让工作区补；若汇报只提到已有视频而本任务不交付视频，放行时加 --no-video；另带附件放行时这份文字一并放行，不用再跑一次），系统照原文贴给用户。\n"+
 		"- 不合格或没看完：ws-forward%s \"打回：哪条没做到、要补什么\"，汇报不贴，活回到工作区返工；要用户定就先 bothouse send --ask-user 把问题发出去，不能写完「等谁定」就放行。\n"+
 		"%d 分钟内两样都没做，系统会照原文贴出并注明「%s」。放行后用户在聊天频道看到的就是这份汇报原文，你再讲一遍，他同一件事要读两遍：放行后回 NO_REPLY。"+
 		"只有你查到汇报里没写的事（和汇报对不上、还没上线、要用户动手）才说，最多两句，只说对不上的那一点。\n",
@@ -450,7 +450,8 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 
 // deliverHeldReport posts a held report as the 📬 headline: released by the lead (verdict) or,
 // unchecked, after leadAcceptTimeout. The workspace was already freed when it was held.
-func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
+// carried: content hashes of the files the lead sends itself with this pass; they are not posted here too.
+func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried ...string) error {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
 	if rec == nil || !rec.Held || rec.delivered() || rec.sending {
@@ -549,8 +550,12 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 	// Attachments go where the user reads the result: the chat channel, also when the text has a
 	// task forum post (#1888: #1885's video went only into the forum post, archived a second later).
 	if !withhold {
-		e.postHeldImages(ctx, p, rc, cp.Chat, imgs, cp.Body)
-		e.postExitFiles(ctx, p, rc, cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false))
+		skip := map[string]bool{}
+		for _, sum := range carried {
+			skip[sum] = true
+		}
+		e.postHeldImages(ctx, p, rc, cp.Chat, cp.Board, imgs, cp.Body, skip)
+		e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false), skip)
 	}
 	if !cp.Batch {
 		e.exitMarkPosted(team.ExitKindReport, cp.Board, cp.Headline)
@@ -578,9 +583,10 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 
 // postHeldImages posts, in chat channel parent, the images kept with the held report, then those
 // its text names that are not another chat channel's (namedImagesOfChat, team_exit_images.go).
-func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent string, kept []ImageAttachment, body string) {
+func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent string, boardID int, kept []ImageAttachment, body string, skip map[string]bool) {
 	chat := exitImageChat(p.Name(), parent)
 	all := append(append([]ImageAttachment{}, kept...), namedImagesOfChat(e.dataDir, chat, reportNamedImages(body))...)
+	all = unpostedImages(unpostedImages(all, postedMedia(e.dataDir, chat, boardID)), skip)
 	if len(all) == 0 {
 		return
 	}
@@ -601,6 +607,7 @@ func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent 
 			continue
 		}
 		sent = append(sent, img)
+		notePostedMedia(e.dataDir, chat, boardID, mediaSum(img.Data))
 	}
 	noteExitImagesShown(e.dataDir, chat, sent)
 	slog.Info("report accept: images posted with the report in the chat channel", "chat", chat, "images", len(sent), "of", len(seen))
@@ -672,19 +679,36 @@ func heldMediaPrompt(paths []string) string {
 func chatDoneText(name, full string, unchecked, waiting bool) string {
 	var did, ask, added, give string
 	var rest []string
+	inGive := false
+	var giveBlock team.GiveBlock
 	for _, l := range strings.Split(full, "\n") {
 		t := strings.TrimSpace(l)
 		switch {
-		case t == "" || strings.HasPrefix(t, exitPrefix) || strings.HasPrefix(t, "【背景】"):
+		case t == "":
+			inGive = false
+		case strings.HasPrefix(t, exitPrefix) || strings.HasPrefix(t, "【背景】"):
+			inGive = false
 		case strings.HasPrefix(t, "【做了什么】"):
+			inGive = false
 			did = strings.TrimSpace(strings.TrimPrefix(t, "【做了什么】"))
 		case strings.HasPrefix(t, "【要你做的】"):
+			inGive = false
 			ask = strings.TrimSpace(strings.TrimPrefix(t, "【要你做的】"))
 		case strings.HasPrefix(t, "【我加的】"):
+			inGive = false
 			added = strings.TrimSpace(strings.TrimPrefix(t, "【我加的】"))
 		case strings.HasPrefix(t, "【给你的】"):
+			inGive = true
 			give = strings.TrimSpace(strings.TrimPrefix(t, "【给你的】"))
+			giveBlock = team.NewGiveBlock(give)
+		case inGive && giveBlock.Accept(t):
+			if give == "" {
+				give = t
+			} else {
+				give += "\n" + t
+			}
 		default:
+			inGive = false
 			rest = append(rest, t)
 		}
 	}
@@ -700,14 +724,18 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 		out = head + "【" + name + "】（" + leadUncheckedMark + "）" + did
 	}
 	nothing := func(s string) bool {
-		s = strings.Trim(strings.TrimSpace(s), "。.！!")
+		s = strings.Trim(strings.TrimSpace(strings.TrimLeft(s, "-*• ")), "。.！!")
 		return s == "" || s == "没有" || s == "无"
 	}
 	if !nothing(ask) {
 		out += "\n要你做的：" + ask
 	}
 	if !nothing(give) {
-		out += "\n给你的：" + give
+		if strings.Contains(give, "\n") {
+			out += "\n给你的：\n" + give
+		} else {
+			out += "\n给你的：" + give
+		}
 	}
 	if !nothing(added) {
 		out += "\n我加的：" + added

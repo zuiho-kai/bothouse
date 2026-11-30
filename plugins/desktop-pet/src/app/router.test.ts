@@ -118,9 +118,11 @@ test('invalid URL and percent encodings return 400 and leave the app service ava
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { audit: true, port: server.port });
     assert.equal(await (await fetch(server.base)).text(), '<html>local app</html>');
-    const shell = await fetch(server.base + '/standalone-ai/');
+    const shell = await fetch(server.base + '/standalone-ai/', { headers: { 'Accept-Language': 'zh-TW,en;q=0.9' } });
     assert.equal(shell.status, 200);
-    assert.ok(!(await shell.text()).includes(server.security.token));
+    const html = await shell.text();
+    assert.match(html, /lang="zh"/);
+    assert.ok(!html.includes(server.security.token));
   } finally {
     await server.close();
   }

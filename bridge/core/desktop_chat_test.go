@@ -69,6 +69,26 @@ func (f desktopChatFixture) history() (string, []HistoryEntry) {
 	return history.ID, history.History
 }
 
+func TestDesktopChatLocalizesIngressErrors(t *testing.T) {
+	for _, test := range []struct{ language, want string }{
+		{"en", "project not found"},
+		{"zh", "找不到这个项目"},
+	} {
+		t.Run(test.language, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/desktop-chat?project=missing", nil)
+			req.Header.Set("Accept-Language", test.language)
+			out := httptest.NewRecorder()
+			(&APIServer{}).handleDesktopChat(out, req)
+			var body struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil || out.Code != http.StatusNotFound || body.Error != test.want {
+				t.Fatalf("desktop history = %d %s (%v), want HTTP 404 with %q", out.Code, out.Body, err, test.want)
+			}
+		})
+	}
+}
+
 func TestDesktopChatUsesNormalIngressAndSession(t *testing.T) {
 	channelPlatform := &stubPlatformEngine{n: "qq"}
 	agent := &outboundAgent{}
