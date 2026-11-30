@@ -4,7 +4,7 @@
  * @module dsh-pet/src/shared/menu/memes
  */
 import type { MenuBranch, MenuLeaf, MenuNode } from './types.ts';
-import { getMenuText, type MenuText } from '../../menu-locales/index.ts';
+import { getMenuText, type MenuText } from '../../locales/menu/index.ts';
 
 /** 分组依据：条目级的三项配置，合并器已吹进每只宠物。 */
 export interface MemeGroupSource {

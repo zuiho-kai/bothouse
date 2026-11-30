@@ -5,7 +5,7 @@
  * 每个键作用于鼠标停着的那只宠物；`3`/`4` 会让它从网页端消失，因此这两个键是单向门。
  * @module dsh-pet/src/shared/display-hotkey
  */
-import { dicts, formatMenuKey } from '../menu-locales/index.ts';
+import { dicts, formatMenuKey } from '../locales/menu/index.ts';
 import { isBareKey } from './hotkey.ts';
 import type { HotkeyEvent } from './hotkey.ts';
 import type { PetDisplay } from './types.ts';

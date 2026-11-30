@@ -3,11 +3,13 @@ import { test } from 'node:test';
 import type { Animations } from '../types.ts';
 import { buildMemeBranch } from './memes.ts';
 import { buildMenuTree, buildMoreBranch, displayMenuBranch } from './tree.ts';
-import { dicts, getMenuText, isMenuLocale, menuLanguageOptions } from '../../menu-locales/index.ts';
+import { languageOptions, isLocalePreference } from '../../locales/index.ts';
+import { dicts, getMenuText } from '../../locales/menu/index.ts';
 
 test('menu dictionaries have matching keys and interpolation fields', () => {
-  assert.deepEqual(menuLanguageOptions.map(({ value }) => value).sort(), ['system', ...Object.keys(dicts)].sort());
-  assert.ok(menuLanguageOptions.every(({ value }) => isMenuLocale(value)));
+  assert.deepEqual(languageOptions.map(({ value }) => value).sort(), Object.keys(dicts).sort());
+  assert.ok(languageOptions.every(({ value }) => isLocalePreference(value)));
+  assert.ok(isLocalePreference('system'));
   const keys = Object.keys(dicts.zh).sort() as (keyof typeof dicts.zh)[];
   for (const [locale, copy] of Object.entries(dicts)) {
     assert.deepEqual(Object.keys(copy).sort(), keys, locale);

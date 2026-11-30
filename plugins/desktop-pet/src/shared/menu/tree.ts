@@ -7,7 +7,7 @@
  */
 import { DISPLAY_HOTKEYS, DISPLAY_ORDER } from '../display-hotkey.ts';
 import { type Animations, type Category } from '../types.ts';
-import { formatMenuKey, getMenuText, type MenuText } from '../../menu-locales/index.ts';
+import { formatMenuKey, getMenuText, type MenuText } from '../../locales/menu/index.ts';
 import type { MenuBranch, MenuLeaf, MenuMoreItem, MenuNode } from './types.ts';
 
 /** 睡着时仍然放行的菜单动作：维护类、「叫醒它」本身，以及第三方菜单项。

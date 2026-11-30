@@ -3,7 +3,7 @@
  * 按键规则归 shared/hotkey，本模块只绑定「哪个键 + 菜单文案」。
  * @module dsh-pet/src/shared/todo/hotkey
  */
-import { dicts, formatMenuKey } from '../../menu-locales/index.ts';
+import { dicts, formatMenuKey } from '../../locales/menu/index.ts';
 import { isBareKey } from '../hotkey.ts';
 import type { HotkeyEvent } from '../hotkey.ts';
 

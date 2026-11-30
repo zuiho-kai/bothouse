@@ -36,7 +36,7 @@ try {
   console.log('[build-desktop-core] ✓ runtime/electron-helper/shared-core.js (window.PetShared)');
 
   const locales = await rolldown({
-    input: join(ROOT, 'src', 'menu-locales', 'index.ts'),
+    input: join(ROOT, 'src', 'locales', 'menu', 'index.ts'),
     platform: 'node',
   });
   await locales.write({

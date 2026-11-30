@@ -14,6 +14,7 @@ import { ROUTE_SEGMENT } from '../shared/constants.ts';
 import { DEFAULT_FONT, FONT_PRESETS } from '../shared/fonts.ts';
 import { DEFAULT_PHYSICS } from '../shared/physics.ts';
 import { DEFAULT_WEIGHTS } from '../shared/weights.ts';
+import { resolveLocale, type Language } from '../locales/index.ts';
 import { aiScript } from './settings-page/script/ai.ts';
 import { avatarScript } from './settings-page/script/avatar.ts';
 import { bootScript } from './settings-page/script/boot.ts';
@@ -24,10 +25,19 @@ import { overlayScript } from './settings-page/script/overlay.ts';
 import { petCardScript } from './settings-page/script/pet-card.ts';
 import { petsScript } from './settings-page/script/pets.ts';
 import { widgetsScript } from './settings-page/script/widgets.ts';
-import { settingsPage } from './settings-page/chrome.ts';
+import { renderSettingsPage } from './settings-page/chrome.ts';
 import { settingsStyle } from './settings-page/style.ts';
 
-export { settingsPage, settingsStyle };
+export { settingsStyle };
+
+/** Use the saved pet preference or the browser's preferred language in System mode. */
+export function settingsPage(preference?: unknown, acceptLanguage = ''): string {
+  return renderSettingsPage(resolveSettingsLanguage(preference, acceptLanguage));
+}
+
+export function resolveSettingsLanguage(preference?: unknown, acceptLanguage = ''): Language {
+  return resolveLocale(preference, acceptLanguage.split(/[,;]/, 1)[0].trim());
+}
 
 /** 头像长边上限：与 client/settings/avatar-upload.ts 的 AVATAR_MAX_SIDE 对齐；页面脚本 import 不到，由测试钉住。 */
 export const AVATAR_MAX_SIDE_PX = 512;

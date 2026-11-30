@@ -5,7 +5,7 @@
  * @module dsh-pet/src/client/pet/card/props
  */
 import type * as ReactNS from 'react';
-import type { MenuText } from '../../../menu-locales/index.ts';
+import type { MenuText } from '../../../locales/menu/index.ts';
 import type { BalanceState } from '../../../shared/balance/index.ts';
 import type { PetCollisionSlot } from '../../../shared/physics.ts';
 import type { LockState, PositionMode, SayCue, PetFacing, SleepState } from '../../../shared/state.ts';

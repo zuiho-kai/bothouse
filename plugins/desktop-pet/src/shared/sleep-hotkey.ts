@@ -6,7 +6,7 @@
  * 用 `Z` 而不是 `S`：`S` 让给了截图，一个裸键不能挂两件事。
  * @module dsh-pet/src/shared/sleep-hotkey
  */
-import { dicts, formatMenuKey } from '../menu-locales/index.ts';
+import { dicts, formatMenuKey } from '../locales/menu/index.ts';
 import { isBareKey } from './hotkey.ts';
 import type { HotkeyEvent } from './hotkey.ts';
 

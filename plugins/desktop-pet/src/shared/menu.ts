@@ -7,7 +7,7 @@
  */
 export type { ContextMenuMount, MenuBranch, MenuLeaf, MenuMoreItem, MenuNode } from './menu/types.ts';
 export type { MemeGroups, MemeGroupSource } from './menu/memes.ts';
-export { formatMenuKey, getMenuText } from '../menu-locales/index.ts';
+export { formatMenuKey, getMenuText } from '../locales/menu/index.ts';
 export {
   buildMenuTree,
   buildMoreBranch,

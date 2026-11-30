@@ -6,7 +6,7 @@
  * @module dsh-pet/src/host/config/validate
  */
 import { FONT_SIZE_MAX, FONT_SIZE_MIN } from '../../shared/fonts.ts';
-import { isMenuLocale } from '../../menu-locales/index.ts';
+import { isLocalePreference } from '../../locales/index.ts';
 import { isKnownVoice } from '../voice/voices.ts';
 import { FONT_FAMILY_SET } from './constants.ts';
 
@@ -212,7 +212,7 @@ export function topFieldValid(key: string, value: unknown): boolean {
       // 桌面模式系统托盘开关（main 条目顶层；helper 读它决定建不建托盘图标）
       return typeof value === 'boolean';
     case 'locale':
-      return isMenuLocale(value);
+      return isLocalePreference(value);
     case 'animations':
       return animationsValid(value);
     case 'animationWeights':

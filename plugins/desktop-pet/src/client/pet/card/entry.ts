@@ -16,7 +16,7 @@ import { captureDisplayFrame } from '../../../shared/chat/capture.ts';
 import { displayOfHotkey } from '../../../shared/display-hotkey.ts';
 import { SLEEP_HOTKEY, isSleepHotkey } from '../../../shared/sleep-hotkey.ts';
 import { TODO_HOTKEY, isTodoHotkey } from '../../../shared/todo/hotkey.ts';
-import type { MenuText } from '../../../menu-locales/index.ts';
+import type { MenuText } from '../../../locales/menu/index.ts';
 import type { PetDisplay } from '../../../shared/types.ts';
 import { bindOpenChat } from './open-chat.ts';
 import { registerPetChatHandle } from './registry.ts';

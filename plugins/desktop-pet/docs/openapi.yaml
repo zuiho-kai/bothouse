@@ -4565,7 +4565,7 @@ components:
       type: string
       enum: [system, en, zh]
       default: system
-      description: Language of the pet's menus and basic prompts. System uses the desktop or browser language.
+      description: Language of pet menus, basic prompts, and the standalone settings page. System follows the desktop or browser language.
 
     PetConfigEntry:
       type: object

@@ -8,7 +8,7 @@ bothouse pet status   # 是否在跑、端口、日志位置
 bothouse pet stop     # 关掉
 ```
 
-右键桌宠，选择「菜单语言…」可直接打开语言选择器。保存后，托盘、右键菜单和基本提示会切换语言。默认跟随桌面系统或浏览器，中文环境用中文，其他语言环境用英文。也可在 `main-config.jsonc` 顶层设置 `"locale": "en"`、`"locale": "zh"` 或 `"locale": "system"`。
+右键桌宠，选择「菜单语言…」可直接打开语言选择器。保存后，托盘、右键菜单和基本提示会切换语言，刷新独立设置页后也会使用所选语言。「跟随系统」在 Electron 中使用桌面系统语言，在网页中使用浏览器首选语言。中文环境用中文，其他语言环境用英文。也可在 `main-config.jsonc` 顶层设置 `"locale": "en"`、`"locale": "zh"` 或 `"locale": "system"`。
 
 - 只有在插件页（或 `PUT /api/v1/plugins/role-bindings`）把角色绑到 `dsh-pet` 并打开开关的角色才驱动桌宠，绑定变了 2 秒内生效；没绑定就一直待机。
 - 转接规则：思考 → `thinking`，干活 → `working`，交活 → `success`，出错 → `error`，空闲清回待机（dsh-pet `POST/DELETE /work-status`，气泡写角色名）；角色说的话（定稿，不含流式草稿）用 `POST /broadcast` 弹在头顶。绑了多个角色时按 error > working > thinking > celebrate > idle 取最忙的那个。

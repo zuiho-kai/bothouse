@@ -7,7 +7,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { getMenuText } from '../menu-locales/index.ts';
+import { getMenuText } from '../locales/menu/index.ts';
 
 /** 托盘模块是给 Helper 用的 CJS，没有类型声明：这里按用到的形状窄化。 */
 interface TrayModule {
