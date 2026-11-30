@@ -26,7 +26,8 @@
   #tips p:last-child { margin: 0; }
   button { display: block; width: 100%; font-size: 18px; padding: 12px; margin-top: 16px; }
   #app { flex: 1; width: 100%; border: 0; }
-  #app[hidden], #home[hidden], #joinForm[hidden] { display: none; }
+  /* 按钮写了 display:block，会盖掉 hidden，统一压回去。 */
+  [hidden] { display: none !important; }
   #home { order: -1; display: flex; gap: 8px; align-items: center; padding: 8px 12px; font-size: 14px; background: #2b6cb0; color: #fff; }
   #home span { flex: 1; }
   #home button { width: auto; margin: 0; padding: 4px 10px; font-size: 14px; }
