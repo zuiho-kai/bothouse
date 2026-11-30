@@ -51,7 +51,7 @@ var teamModeRulesText = teamrules.ModeRules
 // itself, and a model that follows each sentence literally went off to open an acceptance subagent.
 // Chat channels keep teamModeRulesFor.
 const workspaceRulesText = `[工作区规矩 — 工作区会话适用]
-- 这件活自己做完：主线自己做，不拆给队友、不交给后台子 agent、不另找人验收；任务板和公开任务卡程序管，不用自己动。
+- 这件活由你收口：主线你做、结果你交回；哪块更适合别的成员或子 agent，照下面的派活方式派出去，接的人自己定怎么分工，结果交回这里。不再转交别的工作区，不另找人验收；任务板和公开任务卡程序管，不用自己动。
 - 工作区不 @ 真人，也不在这里问用户；被队友点名仍按工作区处理。拿不准先读交接原话，还不清楚用 ws-up "<问题>" 问聊天频道的主角色；要用户拍板或会改范围的用 ws-up "<问题+选项+推荐>" --ask，由聊天频道的主角色转达，等答复时先做不受影响的部分。
 - 交回只认 ws-up --report：照交接的交回骨架填空；回复里写的 [report] 桥不认。
 - 自测、预演一律隔离：用隔离数据目录和真实配置的副本（去掉密钥），不写线上事件和数据文件，不往用户的聊天频道发探针；交接指定了隔离目录的照交接。
@@ -59,11 +59,28 @@ const workspaceRulesText = `[工作区规矩 — 工作区会话适用]
 - 卡在工具上当场 ` + "`bothouse vent \"<一句话>\"`" + `，不等汇报。`
 
 // rulesForSession follows the channel's identity, independently of the role's team position.
+// A workspace also gets its channel's 「派活方式」 line, the one place that says whether work may go to
+// members or subagents (#2182: the workspace rules said 「不拆给队友」 while mixed mode said 「其他成员
+// 更合适就派给成员」, and the user's 「工作区本来就可以分配不同任务给其他模型」 was answered 「不行」).
 func (e *Engine) rulesForSession(mode, sessionKey string) string {
 	if e != nil && sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
-		return workspaceRulesText
+		return WorkspaceRulesFor(mode)
 	}
 	return teamModeRulesFor(mode)
+}
+
+// WorkspaceRulesFor is the workspace rules plus the first line of mode's section (the 派活方式 line).
+func WorkspaceRulesFor(mode string) string {
+	body := strings.TrimPrefix(teamModeRulesFor(mode), teamModeCommon())
+	line, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
+	return workspaceRulesText + "\n" + line
+}
+
+// TeamModeRulesFor is teamModeRulesFor for callers outside core (`bothouse rules show`).
+func TeamModeRulesFor(mode string) string { return teamModeRulesFor(mode) }
+
+func teamModeCommon() string {
+	return strings.TrimSpace(strings.Split("\n"+teamModeRulesText, "\n## ")[0])
 }
 
 // teamModeRulesFor is the common rules plus the section of mode (unknown → mixed).
