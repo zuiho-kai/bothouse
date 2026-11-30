@@ -474,6 +474,62 @@ class BlockContract(unittest.TestCase):
         self.assertEqual((self.repo / "misc/source.md").read_text().count(FACT), 1)
         self.assertEqual((self.repo / "misc/dest.md").read_text().count(FACT), 1)
 
+    def archives(self):
+        return list((self.repo / ".ingest-archives").glob("*/worktree"))
+
+    def test_sync_work_moves_clean_work_behind_repo_without_archiving(self):
+        # 2026-11-30: every delivery left WORK one commit behind with only the catalog in it, and each sync copied the
+        # whole wiki into .ingest-archives (361 copies). Clean + behind is moved in place; nothing is retained.
+        self.git("worktree", "add", "--detach", str(I.WORK), "HEAD")
+        coverage = I.block_contract.freeze(self.repo, ["HEAD"], "USER: synthetic original input")
+        I.block_contract.catalog(self.repo, I.WORK, coverage)
+        for n in range(2):  # two rounds in a row
+            (self.repo / "log.md").write_text(f"# Log\nmain advanced {n}\n")
+            head = self.commit(f"main advanced {n}")
+            with self.preserve_only():
+                I.sync_work()
+            self.assertEqual(self.archives(), [])
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=I.WORK), head)
+            self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all", "--ignored", cwd=I.WORK), "")
+            self.assertEqual((I.WORK / "log.md").read_text(), f"# Log\nmain advanced {n}\n")
+        self.assertFalse((self.repo / ".ingest-archives").exists())
+
+    def test_sync_work_after_delivered_pass_does_not_archive(self):
+        # A delivered pass: WORK's commit reached REPO as a cherry-pick (new sha), REPO then moves on.
+        with patch.object(I, "runner", return_value=self.move_model):
+            self.assertEqual(I.model_pass("deliver then sync", "split", engine="fake", kind="restructure"), "changed")
+        (self.repo / "log.md").write_text("# Log\nsomeone else\n")
+        head = self.commit("someone else")
+        with self.preserve_only():
+            I.sync_work()
+            I.sync_work()
+        self.assertEqual(self.archives(), [])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=I.WORK), head)
+        self.assertFalse((I.WORK / I.block_contract.CATALOG).exists())
+
+    def test_sync_work_still_archives_undelivered_work(self):
+        cases = {
+            "tracked edit": lambda: (I.WORK / "misc/source.md").write_text(PAGE + FACT + "- unaccepted\n"),
+            "untracked file": lambda: (I.WORK / "partial.md").write_text("killed turn bytes\n"),
+            "other ignored file": lambda: (I.WORK / ".ingest-work/fix.py").write_text("print(1)\n"),
+            "undelivered empty commit": lambda: self.git("commit", "-q", "--allow-empty", "-m", "progress only",
+                                                         cwd=I.WORK),
+            "cherry-pick in progress": lambda: Path(self.git("rev-parse", "--absolute-git-dir", cwd=I.WORK),
+                                                    "CHERRY_PICK_HEAD").write_text(self.git("rev-parse", "HEAD") + "\n"),
+        }
+        for n, (name, leave) in enumerate(cases.items(), 1):
+            with self.subTest(name):
+                I.sync_work()
+                before = len(self.archives())
+                (I.WORK / ".ingest-work").mkdir(exist_ok=True)
+                leave()
+                # REPO moves on, with an unrelated empty commit that must not stand in for WORK's
+                self.git("commit", "-q", "--allow-empty", "-m", f"main empty {n}")
+                with self.preserve_only():
+                    I.sync_work()
+                self.assertEqual(len(self.archives()), before + 1, name)
+                self.assertEqual(self.git("rev-parse", "HEAD", cwd=I.WORK), self.git("rev-parse", "HEAD"))
+
     def test_crashed_pass_retains_evidence_and_advances_offset_only_after_delivery(self):
         checkpoint = [dict(id="crashed-session", start=0, end=123)]
         original = "USER: preserve this exact frozen input"
