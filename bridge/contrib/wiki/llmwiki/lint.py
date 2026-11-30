@@ -279,9 +279,10 @@ def check(root=None):
                 if len(FLOOR_TAG.sub("", l)) > BODY_LINE:
                     errs.append(f"{d}/{name}: body line {i} is {len(FLOOR_TAG.sub('', l))} chars > {BODY_LINE}; run `python3 bin/lint.py --wrap` "
                                 "(splits it verbatim) — never split or reword an old line by hand")
-                if META.search(l) and not l.rstrip().endswith(tuple(["｜源：亲验", "｜源：转述", "｜源：原话"])) and "｜源：" not in l:
-                    errs.append(f"{d}/{name}: body line {i} has verification bookkeeping ('{META.search(l).group()}'); state the fact or drop it")
-                for m in PROV_TAG.finditer(l):
+                t = FLOOR_TAG.sub("", l)  # 行尾帖标注不算正文：不然「｜源：亲验 <!-- 帖 … -->」整段被当成来源值
+                if META.search(t) and not t.rstrip().endswith(tuple(["｜源：亲验", "｜源：转述", "｜源：原话"])) and "｜源：" not in t:
+                    errs.append(f"{d}/{name}: body line {i} has verification bookkeeping ('{META.search(t).group()}'); state the fact or drop it")
+                for m in PROV_TAG.finditer(t):
                     val, detail = m.group(1).strip(), (m.group(2) or "").strip()
                     if val not in _PROV_VALID_VALUES:
                         errs.append(f"{d}/{name}: body line {i} has unknown provenance value '｜源：{val}'; must be 亲验/转述/原话")

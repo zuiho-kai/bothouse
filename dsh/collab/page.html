@@ -1342,6 +1342,7 @@ $('form').addEventListener('submit', async (e) => {
 
 (async () => {
   const s = await api(ROOT + '/collab/api/state');
+  if (s.standalone) { kindLabel.dsh = ''; document.title = 'bothouse 频道'; document.querySelector('.pane-head').lastChild.textContent = 'bothouse'; document.querySelector('.pane-head .brand').textContent = 'b'; }
   Object.assign(state, { me: s.me, guest: s.guest === true, guests: s.guests || [], rooms: s.rooms, members: s.members, thinking: s.thinking });
   // #2186 审稿 P0-1/截图 2：朋友看不到、也改不了派活方式这类主人设置。
   if (state.guest) $('mode').hidden = true;
