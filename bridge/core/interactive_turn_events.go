@@ -113,7 +113,7 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 	}
 	turn.cp = newCompactProgressWriter(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), markAgentReply(turn.state.platform, turn.state.replyCtx, turn.session), e.agent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
 	turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), turn.sessionKey, workspaceRenderer)
-	if e.workspaceDisplay(turn.sessionKey) {
+	if workspaceDisplay(e, turn.sessionKey) {
 		startCardsDetailed(inputOutputPlatform(turn.state.platform, turn.input), turn.state.replyCtx)
 	}
 	if turn.quietNarration {
@@ -540,8 +540,8 @@ func (e *Engine) onTurnThinking(turn *interactiveTurn, p Platform, rv richCardVi
 		// maomao fork: with progress_style=card, narration before a
 		// thinking step goes into the progress card and never into
 		// standalone chat messages, even after a card transport failure.
-		if e.workspaceDisplay(turn.sessionKey) && len(turn.textParts) > turn.segmentStart {
-			if !e.flushWorkspaceNarration(turn, p) {
+		if workspaceDisplay(e, turn.sessionKey) && len(turn.textParts) > turn.segmentStart {
+			if !flushWorkspaceNarration(e, turn, p) {
 				return turnFlowReturn
 			}
 		}
@@ -604,8 +604,8 @@ func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardVie
 	// false or after a transient card transport failure.
 	// A workspace turn sends it as a message instead (workspace_display.go).
 	if !rv.has && len(turn.textParts) > turn.segmentStart && (turn.streamCard == nil || turn.streamCard.Failed()) &&
-		e.workspaceDisplay(turn.sessionKey) {
-		if !e.flushWorkspaceNarration(turn, p) {
+		workspaceDisplay(e, turn.sessionKey) {
+		if !flushWorkspaceNarration(e, turn, p) {
 			return turnFlowReturn
 		}
 	}

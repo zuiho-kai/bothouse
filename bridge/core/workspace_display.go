@@ -25,7 +25,7 @@ import (
 // and the narration-into-card of the card style in a workspace.
 
 // workspaceDisplay reports whether session's turns follow the workspace display rule.
-func (e *Engine) workspaceDisplay(session string) bool {
+func workspaceDisplay(e *Engine, session string) bool {
 	return e.isTeamWorkspaceChat(session)
 }
 
@@ -44,7 +44,7 @@ func startCardsDetailed(p Platform, replyCtx any) {
 // flushWorkspaceNarration sends the open text segment of a workspace turn as a message of its
 // own (the preview already showing it is kept) and copies it into the task post. It returns
 // false when committing the preview failed and the turn must stop.
-func (e *Engine) flushWorkspaceNarration(turn *interactiveTurn, p Platform) bool {
+func flushWorkspaceNarration(e *Engine, turn *interactiveTurn, p Platform) bool {
 	if len(turn.textParts) <= turn.segmentStart {
 		return true
 	}

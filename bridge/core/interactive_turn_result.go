@@ -281,7 +281,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	if isSilent {
 		// A turn that says nothing leaves nothing: take its progress card (and the thread copy) down.
 		// A workspace keeps it: the user watches the work there (workspace_display.go).
-		if e.workspaceDisplay(turn.sessionKey) {
+		if workspaceDisplay(e, turn.sessionKey) {
 			turn.cp.Finalize(ProgressCardStateSilent)
 		} else {
 			turn.cp.Retract()
@@ -927,7 +927,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.sp = newStreamPreview(e.turnPreviewCfg(turn.quietNarration), queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), turn.outputCtx, queuedRenderer)
 		turn.cp = newCompactProgressWriter(turn.outputCtx, queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), e.agent.Name(), e.i18n.CurrentLang(), queuedRenderer)
 		turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, queued.platform, turn.sessionKey, queuedRenderer)
-		if e.workspaceDisplay(turn.sessionKey) {
+		if workspaceDisplay(e, turn.sessionKey) {
 			startCardsDetailed(queued.platform, queued.replyCtx)
 		}
 		if turn.quietNarration {

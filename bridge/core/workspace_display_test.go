@@ -73,6 +73,7 @@ func (p *wsDisplayPlatform) TaskThreadReplyCtx(t *Task) (any, bool) {
 	}
 	return "thread:" + t.ThreadID, true
 }
+
 // Like Discord: the card keeps every line of the turn.
 func (p *wsDisplayPlatform) ProgressCardEntries() int       { return 1000 }
 func (p *wsDisplayPlatform) ProgressCardLineLen() int       { return 80 }

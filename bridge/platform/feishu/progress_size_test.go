@@ -68,3 +68,19 @@ func TestFeishuProgressLinesCutToLineLen(t *testing.T) {
 		t.Fatalf("LineLen 0 changed the text: %q", whole[0].Text)
 	}
 }
+
+// User 11-30: a workspace's card opens its 细节 panel, so every step shows from the first one.
+func TestWorkspaceCardOpensDetails(t *testing.T) {
+	p := &Platform{}
+	p.StartCardsDetailed(replyContext{chatID: "oc_ws"})
+	if !p.cardsDetailed("oc_ws") || p.cardsDetailed("oc_chat") {
+		t.Fatal("only the workspace chat opens its cards detailed")
+	}
+	payload := &core.ProgressCardPayload{Items: []core.ProgressCardEntry{{Kind: core.ProgressEntryToolUse, Tool: "Bash", Text: "ls"}}, Lang: "zh", State: core.ProgressCardStateRunning}
+	if !strings.Contains(buildProgressCardJSONView(payload, true, true), `"expanded":true`) {
+		t.Fatal("workspace card: 细节 panel not expanded")
+	}
+	if strings.Contains(buildProgressCardJSONView(payload, true, false), `"expanded":true`) {
+		t.Fatal("chat card: 细节 panel must stay folded")
+	}
+}
