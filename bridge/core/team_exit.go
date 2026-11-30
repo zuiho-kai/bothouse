@@ -778,6 +778,7 @@ var exitPartLabels = []struct{ from, to string }{
 func spaceExitLines(s string) string {
 	var out []string
 	afterBg, doneLabeled, inGive := false, false, false
+	var giveBlock team.GiveBlock
 	for _, l := range strings.Split(s, "\n") {
 		t := strings.TrimSpace(l)
 		if t == "" {
@@ -787,9 +788,13 @@ func spaceExitLines(s string) string {
 		labeled := false
 		for _, lb := range exitPartLabels {
 			if strings.HasPrefix(t, lb.from) {
-				l, labeled = lb.to+strings.TrimPrefix(t, lb.from), true
+				rest := strings.TrimPrefix(t, lb.from)
+				l, labeled = lb.to+rest, true
 				afterBg = lb.from == "背景："
 				inGive = lb.from == "给你的："
+				if inGive {
+					giveBlock = team.NewGiveBlock(rest)
+				}
 				break
 			}
 		}
@@ -797,7 +802,7 @@ func spaceExitLines(s string) string {
 			out = append(out, l)
 			continue
 		}
-		if inGive && len(out) > 0 && !strings.HasPrefix(t, "（") {
+		if inGive && len(out) > 0 && giveBlock.Accept(t) {
 			out[len(out)-1] += "\n" + t
 			continue
 		}

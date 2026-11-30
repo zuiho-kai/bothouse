@@ -61,3 +61,67 @@ func TestReportGiveLine(t *testing.T) {
 		t.Fatal("the report skeleton must have a 「给你的：」 blank")
 	}
 }
+
+func TestReportGiveBlockBoundaries(t *testing.T) {
+	const head = "[report] #7 背景：你让我改一项功能。\n已改好。\n要你做的：看一下。\n"
+
+	t.Run("prose after inline give is not swallowed and still checked for jargon and length", func(t *testing.T) {
+		for _, prose := range []string{
+			"顺便改了 `foo_bar.py` 和 `/srv/x/y.go`。第一句。第二句。第三句。",
+			"顺便改了 foo_bar.py 和 /srv/x/y.go。第一句。第二句。第三句。",
+		} {
+			_, body, ok := ParseExitKind(head + "给你的：/tmp/a.mp4\n" + prose + "\n我加的：无\n细节：\n入口自验：看过\n")
+			if !ok {
+				t.Fatal("not a marked reply")
+			}
+			v := JudgeExit(ExitKindReport, body, false, func(int) bool { return true }, 0)
+			if len(v.Problems) != 2 {
+				t.Fatalf("want 2 problems (jargon + length), got %d: %q", len(v.Problems), v.Problems)
+			}
+		}
+	})
+
+	t.Run("detail lines after give without detail heading stay in detail", func(t *testing.T) {
+		for _, entry := range []string{"入口自验：看过", "入口自验：/tmp/proof.png"} {
+			_, body, ok := ParseExitKind(head + "我加的：无\n给你的：/tmp/a.mp4\n" + entry + "\n根因：边界判断漏掉非列表行\n")
+			if !ok {
+				t.Fatal("not a marked reply")
+			}
+			sum, detail := ExitSplit(body)
+			if strings.Contains(sum, "入口自验") || strings.Contains(sum, "根因") {
+				t.Fatalf("detail lines leaked into summary: %q", sum)
+			}
+			if !strings.Contains(detail, entry) || !strings.Contains(detail, "根因：边界判断漏掉非列表行") {
+				t.Fatalf("detail missing expected lines: %q", detail)
+			}
+		}
+	})
+
+	t.Run("none give line does not absorb following path", func(t *testing.T) {
+		for _, give := range []string{"给你的：无\n/tmp/a.mp4\n", "给你的：\n无\n/tmp/a.mp4\n"} {
+			_, body, ok := ParseExitKind(head + give + "我加的：无\n细节：\n入口自验：看过\n")
+			if !ok {
+				t.Fatal("not a marked reply")
+			}
+			v := JudgeExit(ExitKindReport, body, false, func(int) bool { return true }, 0)
+			if len(v.Problems) == 0 {
+				t.Fatalf("path after 「给你的：无」 must still be rejected")
+			}
+		}
+	})
+
+	t.Run("inline item followed by list item keeps both in give", func(t *testing.T) {
+		_, body, ok := ParseExitKind(head + "给你的：/tmp/a.mp4\n- https://example.com/b\n我加的：无\n细节：\n入口自验：看过\n")
+		if !ok {
+			t.Fatal("not a marked reply")
+		}
+		v := JudgeExit(ExitKindReport, body, false, func(int) bool { return true }, 0)
+		if len(v.Problems) != 0 {
+			t.Fatalf("unexpected problems: %q", v.Problems)
+		}
+		sum, detail := ExitSplit(body)
+		if !strings.Contains(sum, "/tmp/a.mp4\n- https://example.com/b") || strings.Contains(detail, "example.com/b") {
+			t.Fatalf("unexpected split: sum=%q detail=%q", sum, detail)
+		}
+	})
+}

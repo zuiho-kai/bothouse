@@ -292,22 +292,80 @@ func summaryProblems(summary string) []string {
 	return problems
 }
 
-// isGiveStopLine reports whether a line ends a multi-line 「给你的：」 block (blank line or
-// another summary/detail section header).
-func isGiveStopLine(l string) bool {
-	t := strings.TrimSpace(l)
-	return t == "" ||
-		ExitRules.detail.MatchString(t) ||
-		ExitRules.added.MatchString(l) ||
-		ExitRules.todo.MatchString(l) ||
-		ExitRules.background.MatchString(t) ||
-		ExitRules.give.MatchString(l)
+var (
+	giveListPrefixRe = regexp.MustCompile(`^(?:[-*•·][\t 　]*|[0-9]{1,3}[.)、][\t 　]+)`)
+	giveItemLineRe   = regexp.MustCompile(`^(?:https?://[^\s<>"'` + "`" + `「」，。；！？、]+|(?:~/|/)[^\s/<>"'` + "`" + `「」，。；！？、][^\s<>"'` + "`" + `「」，。；！？、]*)(?:[\t 　，,；;、]+(?:https?://[^\s<>"'` + "`" + `「」，。；！？、]+|(?:~/|/)[^\s/<>"'` + "`" + `「」，。；！？、][^\s<>"'` + "`" + `「」，。；！？、]*))*[\t 　]*$`)
+)
+
+func isGiveItemLine(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "【") || strings.HasPrefix(t, "（") || strings.HasPrefix(t, "(") ||
+		strings.HasPrefix(t, ">") || strings.HasPrefix(t, "```") {
+		return false
+	}
+	if ExitRules.detail.MatchString(t) || ExitRules.added.MatchString(t) ||
+		ExitRules.todo.MatchString(t) || ExitRules.background.MatchString(t) ||
+		ExitRules.give.MatchString(t) || ExitRules.entryLabel.MatchString(t) {
+		return false
+	}
+	rest := strings.TrimSpace(giveListPrefixRe.ReplaceAllString(t, ""))
+	return giveItemLineRe.MatchString(rest)
+}
+
+// GiveBlock tracks continuation lines of a 「给你的：」 block: when the header line is empty,
+// the first following line may be 「无」/「没有」 (ending the block) or a URL/path item; when the
+// header line already carries a URL/path item, subsequent URL/path items continue the block.
+// Any other line stops the block immediately.
+type GiveBlock struct {
+	allowMore bool
+	allowNone bool
+}
+
+// NewGiveBlock initializes a GiveBlock from the text on the 「给你的：」 header line.
+func NewGiveBlock(first string) GiveBlock {
+	t := strings.TrimSpace(first)
+	if t == "" {
+		return GiveBlock{allowMore: true, allowNone: true}
+	}
+	return GiveBlock{allowMore: isGiveItemLine(t)}
+}
+
+// Accept reports whether line continues this 「给你的：」 block and advances the block state.
+func (g *GiveBlock) Accept(line string) bool {
+	if !g.allowMore {
+		return false
+	}
+	t := strings.TrimSpace(line)
+	if t == "" {
+		g.allowMore = false
+		return false
+	}
+	if g.allowNone {
+		g.allowNone = false
+		trimmed := strings.TrimSpace(giveListPrefixRe.ReplaceAllString(t, ""))
+		if ExitRules.giveNone.MatchString(t) || ExitRules.giveNone.MatchString(trimmed) {
+			g.allowMore = false
+			return true
+		}
+	}
+	if isGiveItemLine(t) {
+		g.allowNone = false
+		return true
+	}
+	g.allowMore = false
+	return false
 }
 
 // giveBlockEnd returns the exclusive end line index of the 「给你的：」 block starting at start.
 func giveBlockEnd(lines []string, start int) int {
+	loc := ExitRules.give.FindStringIndex(lines[start])
+	first := ""
+	if loc != nil {
+		first = lines[start][loc[1]:]
+	}
+	gb := NewGiveBlock(first)
 	end := start + 1
-	for end < len(lines) && !isGiveStopLine(lines[end]) {
+	for end < len(lines) && gb.Accept(lines[end]) {
 		end++
 	}
 	return end

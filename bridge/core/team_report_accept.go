@@ -673,6 +673,7 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 	var did, ask, added, give string
 	var rest []string
 	inGive := false
+	var giveBlock team.GiveBlock
 	for _, l := range strings.Split(full, "\n") {
 		t := strings.TrimSpace(l)
 		switch {
@@ -692,7 +693,8 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 		case strings.HasPrefix(t, "【给你的】"):
 			inGive = true
 			give = strings.TrimSpace(strings.TrimPrefix(t, "【给你的】"))
-		case inGive && !strings.HasPrefix(t, "（"):
+			giveBlock = team.NewGiveBlock(give)
+		case inGive && giveBlock.Accept(t):
 			if give == "" {
 				give = t
 			} else {

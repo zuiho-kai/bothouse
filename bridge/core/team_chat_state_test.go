@@ -30,6 +30,24 @@ func TestChatDoneTextKeepsResultDropsBackground(t *testing.T) {
 	if got != "③做完【空交付】已经改完。" {
 		t.Fatalf("multiline none = %q", got)
 	}
+	full = spaceExitLines(exitHeadlineText("report", "止行边界", "背景：修好边界。\n已经改完。\n要你做的：没有。\n我加的：无\n给你的：/tmp/a.mp4\n普通说明行", ""))
+	if strings.Contains(full, "【给你的】/tmp/a.mp4\n普通说明行") {
+		t.Fatalf("spaceExitLines absorbed non-item line into give block: %q", full)
+	}
+	got = chatDoneText("止行边界", full, false, false)
+	want = "③做完【止行边界】已经改完。\n给你的：/tmp/a.mp4\n普通说明行"
+	if got != want {
+		t.Fatalf("non-item after give = %q", got)
+	}
+	full = spaceExitLines(exitHeadlineText("report", "无后路径", "背景：修好边界。\n已经改完。\n要你做的：没有。\n给你的：无\n/tmp/a.mp4\n我加的：无", ""))
+	if strings.Contains(full, "【给你的】无\n/tmp/a.mp4") {
+		t.Fatalf("spaceExitLines absorbed path after none: %q", full)
+	}
+	got = chatDoneText("无后路径", full, false, false)
+	want = "③做完【无后路径】已经改完。\n/tmp/a.mp4"
+	if got != want {
+		t.Fatalf("path after none = %q", got)
+	}
 }
 
 type fakeNotePoster struct {
