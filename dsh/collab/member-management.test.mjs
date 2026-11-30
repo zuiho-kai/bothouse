@@ -72,6 +72,16 @@ test('first start seeds a DSH member plus one per local CLI, DSH leads, runs onc
  assert.deepEqual(await r3.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>{throw new Error('no which');}),['DSH']);
 });
 
+test('#2185 the page without DSH seeds only the local CLIs; the first one leads', async () => {
+ const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const store=new Store(':memory:');store.ensureRoom(1,'general');const hub=new Hub(store,{warn(){},info(){}});
+ const roster=new Roster(hub,{putMember(m){hub.setMember({...m,kind:'dsh'});},dropMember(id){hub.removeMember(id);}},undefined);roster.load([]);
+ const added=await roster.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[{cli:'codex'}],undefined,undefined,{dsh:false});
+ assert.deepEqual(added,['Codex']);assert.equal(store.leadId(1),store.members()[0].id);
+ const s2=new Store(':memory:');const h2=new Hub(s2,{warn(){},info(){}});const r2=new Roster(h2,{putMember(m){h2.setMember({...m,kind:'dsh'});},dropMember(){}},undefined);r2.load([]);
+ assert.deepEqual(await r2.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[],undefined,undefined,{dsh:false}),[],'no CLI: no member at all');
+});
+
 test('#1798 first start makes the seeded DSH member the global primary role before the first apply', async () => {
  const {mkdtempSync,readFileSync,writeFileSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
  const {LeadState}=await import('./lead-state.mjs');const {applyRequest}=await import('./bridge.mjs');

@@ -31,7 +31,7 @@ I.LOG = Path(_LOG_DIR) / "ingest.log"
 
 def put_lint(bin_dir):
     """A wiki's bin/ with the shared lint.py and the wikiroot.py it imports (setup_wiki.py copies every llmwiki/*.py)."""
-    for f in ("lint.py", "wikiroot.py"):
+    for f in ("lint.py", "wikiroot.py", "forum_rules.py"):
         (Path(bin_dir) / f).write_text((Path(__file__).resolve().parent / f).read_text())
 
 

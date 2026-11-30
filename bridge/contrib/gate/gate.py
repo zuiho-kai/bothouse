@@ -50,13 +50,8 @@ SUBS = {k: v["name"] for k, v in _bridge_subs.items()}
 NAMES = {k: [v["name"], *v.get("aliases", [])] for k, v in _bridge_subs.items()}
 NAMES[""] = LEAD_NAMES
 SUB_LIST = "、".join(SUBS.values())
+MEMBERS = "、".join([LEAD, *SUBS.values()])
 lead.configure(_team)  # 主角色可切换（lead.py）：用同一份团队文件
-
-
-def _team_text(t):
-    """把提示词里写死的「橘 / 龙娘、鲸鱼娘、彩虹猫」换成当前团队。"""
-    return (t.replace("橘、龙娘、鲸鱼娘、彩虹猫", f"{LEAD}、{SUB_LIST}")
-             .replace("龙娘、鲸鱼娘、彩虹猫", SUB_LIST).replace("橘", LEAD))
 
 # 明确要它看/答（叫它的名字另看 NAMES[主角色]，主角色可切换，lead.py）
 CALL = re.compile(r"你看看|你看下|看一下|帮我|你觉得|你怎么看|怎么看|怎么办|能不能|可以吗|为什么|是什么|吗[？?]?$|[？?]\s*$")
@@ -65,23 +60,23 @@ URL = re.compile(r"https?://\S+")
 ACK = re.compile(r"^(好的?|嗯+|哦+|噢+|ok|OK|行|收到|知道了|谢谢|谢了|thx|👌|👍|哈+|嘿+|[.。!！~～]+)$")
 
 # 指令在前（每次一样，启动时缓存），状态和消息在后（每次只算这段）
-PROMPT = """你是群聊里「橘」的"要不要出声"判断器。橘是群里的主 AI，背后能干活；群里还有龙娘、鲸鱼娘、彩虹猫。
-根据下面的状态和消息，判断橘该怎么做：
-A 不回：闲聊、语气词、自言自语、还没说完、和橘无关
-B 插入：给出了新信息、新资料，或者对橘正在做的事补充、更正，橘应该马上知道，但用户没在等她回话
-C 回复：用户在等橘回话：问她、要她做事或给意见、问大家的看法；橘在干活时用户催她、问进度、嫌慢、发火，也是在等她回话
-D 打断：橘正在干活时，用户要她放下手上这件事：停下来，或者改做别的事
+PROMPT_TEMPLATE = """你是群聊里「{lead}」的"要不要出声"判断器。{lead}是群里的主 AI，背后能干活；群里还有{others}。
+根据下面的状态和消息，判断{lead}该怎么做：
+A 不回：闲聊、语气词、自言自语、还没说完、和{lead}无关
+B 插入：给出了新信息、新资料，或者对{lead}正在做的事补充、更正，{lead}应该马上知道，但用户没在等她回话
+C 回复：用户在等{lead}回话：问她、要她做事或给意见、问大家的看法；{lead}在干活时用户催她、问进度、嫌慢、发火，也是在等她回话
+D 打断：{lead}正在干活时，用户要她放下手上这件事：停下来，或者改做别的事
 主角色只协调用户交给自己的任务。用户在和其他成员对话时选 A；缓存消息、链接和空闲队友本身不构成发言请求。
 看用户想要什么，不看用了哪个词。只答一个字母。
 
 """
-PROMPT = _team_text(PROMPT)
+PROMPT = PROMPT_TEMPLATE.format(lead=LEAD, others=SUB_LIST)
 
 
-def _member_text(t, k):
-    """_team_text 之后的提示词，再把主 bot 换成当前主角色 k，其余成员当队友。"""
+def _member_text(k):
+    """按当前主角色 k 直接从模板填入提示词，其余成员当队友。"""
     others = "、".join(v for j, v in lead.NAME.items() if j != k)
-    return t.replace(SUB_LIST, "\0").replace(LEAD, lead.NAME[k]).replace("\0", others)
+    return PROMPT_TEMPLATE.format(lead=lead.NAME[k], others=others)
 
 
 SUFFIX = "{name}{state}。\n{history}用户刚发：「{msg}」\n\n判断（A 不回 / B 插入 / C 回复 / D 打断）："  # 末尾重提选项：不加的话偏向 A
@@ -124,21 +119,21 @@ class _NoScorer:
 
 scorer, SCORER_KIND = make_scorer()
 # 按当前主角色的名字判（lead.py）
-tasks = {k: scorer.prepare(_member_text(PROMPT, k), options=["A", "B", "C", "D"], prefill="答案：") for k in lead.KEYS}
+tasks = {k: scorer.prepare(_member_text(k), options=["A", "B", "C", "D"], prefill="答案：") for k in lead.KEYS}
 
 # 忙时这句要她怎样（sub 和主角色忙时被叫都用这份）：按意思分四种，再看她这一轮插不插得进话合成动作（busy_action）。
 # 用户 2026-10-30「现在除非明确暂停，才会暂停，这个是规则化的，我给你用jev，就是让你智能化」：
 # 「怎么那么简单功能改那么久」旧提示词判成插入，鲸鱼娘这一轮插不进话，只能排队到她干完。
-SUB_PROMPT = """一个 AI 成员正在处理派给她的任务，这时群里有人发了新消息。看发消息的人想要她怎样：
+SUB_PROMPT_TEMPLATE = """一个 AI 成员正在处理派给她的任务，这时群里有人发了新消息。看发消息的人想要她怎样：
 A 无关：普通群聊、和她手上的任务无关，先记着，等她下次开口时再一起看
 B 补充：和她手上的任务相关的新信息、补充要求、更正，她知道了接着做就行，不用马上回话
 C 等她回话：在等她马上开口：催她、问进度、问她卡在哪、嫌她慢、对她发火、问她问题
 D 要她停：要她放下手上这件事：停下来，或者改做别的事
-群里还有橘、龙娘、鲸鱼娘、彩虹猫；叫的是别人的名字，就是在跟别人说话，不是对她。
+群里还有{members}；叫的是别人的名字，就是在跟别人说话，不是对她。
 看想要什么，不看用了哪个词。只答一个字母。
 
 """
-SUB_PROMPT = _team_text(SUB_PROMPT)
+SUB_PROMPT = SUB_PROMPT_TEMPLATE.format(members=MEMBERS)
 SUB_SUFFIX = "她是「{name}」，正在做的任务：「{task}」\n群里刚发：「{msg}」\n\n判断（A 无关 / B 补充 / C 等她回话 / D 要她停）："
 sub_task = scorer.prepare(SUB_PROMPT, options=["A", "B", "C", "D"], prefill="答案：")
 # 多频道：每个频道是她的一个独立会话（share_session_in_channel），手上的活按 (bot, session_key) 记
@@ -186,13 +181,13 @@ _NAME = "(?:" + "|".join(_ALL_NAMES) + ")"
 LEADING = re.compile(r"^\s*" + _NAME + r"(?:[\s，,、和跟与/]*" + _NAME + r")*"
                      r"(?=$|[\s，,、:：!！?？~～.。]|你|帮|来|去|看|在|呢|快|给|说|过来|出来|有空)")
 NAMED_THRESHOLD = 0.7  # 句中提到她时，4B 判"叫她"的概率要过这个线才开口（宁可漏，不和橘抢话）
-NAMED_PROMPT = """群里有人发了一条消息，里面提到了某个 AI 成员的名字。判断这句话是不是在叫她回话或干活：
+NAMED_PROMPT_TEMPLATE = """群里有人发了一条消息，里面提到了某个 AI 成员的名字。判断这句话是不是在叫她回话或干活：
 A 只是提到她：在跟别人说她、转述她、评价她，并没有要她回应
 B 在叫她：问她、要她做事、要她表态
-群里有橘、龙娘、鲸鱼娘、彩虹猫和用户。只答一个字母。
+群里有{members}和用户。只答一个字母。
 
 """
-NAMED_PROMPT = _team_text(NAMED_PROMPT)
+NAMED_PROMPT = NAMED_PROMPT_TEMPLATE.format(members=MEMBERS)
 NAMED_SUFFIX = "她是「{name}」。\n群里刚发：「{msg}」\n\n判断（A 只是提到 / B 在叫她）："
 named_task = scorer.prepare(NAMED_PROMPT, options=["A", "B"], prefill="答案：")
 

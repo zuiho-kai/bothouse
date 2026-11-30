@@ -24,7 +24,7 @@ WARN = 0.8
 # a page this full (lines or chars) is split by ingest's split_pass; family merges stay below it (SOP v2 2026-10-25 relay
 # A2: 「每周整理的拆分线从 0.8 改成 0.9，避免合并后的页又被拆」)
 SPLIT_AT = 0.9
-FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # forum thread/floor tag (#1177, forum_scores.TAG): not counted, never split
+from forum_rules import FLOOR_TAG  # noqa: E402  forum thread/floor tag (#1177): not counted, never split; one regex for all (forum_rules)
 BODY_LINE = 300  # one bullet = one fact; longer lines dodge PAGE_LINES and are unreadable
 SECTIONS = ("现状", "关键事实", "决策与踩坑", "待办", "历史")  # 历史 optional: superseded lines kept verbatim (SOP v2)
 # verification bookkeeping that leaked onto a page instead of fixing the fact
@@ -38,7 +38,6 @@ UNANSWERED = re.compile(r"未答复")  # 「已提议，用户未答复」「橘
 SPECIAL = {"misc"}
 LINK = re.compile(r"\]\(([^)]+)\)")
 WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
-FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")
 FENCE = re.compile(r"\s*(```|~~~)")
 
 
@@ -280,9 +279,10 @@ def check(root=None):
                 if len(FLOOR_TAG.sub("", l)) > BODY_LINE:
                     errs.append(f"{d}/{name}: body line {i} is {len(FLOOR_TAG.sub('', l))} chars > {BODY_LINE}; run `python3 bin/lint.py --wrap` "
                                 "(splits it verbatim) — never split or reword an old line by hand")
-                if META.search(l) and not l.rstrip().endswith(tuple(["｜源：亲验", "｜源：转述", "｜源：原话"])) and "｜源：" not in l:
-                    errs.append(f"{d}/{name}: body line {i} has verification bookkeeping ('{META.search(l).group()}'); state the fact or drop it")
-                for m in PROV_TAG.finditer(l):
+                t = FLOOR_TAG.sub("", l)  # 行尾帖标注不算正文：不然「｜源：亲验 <!-- 帖 … -->」整段被当成来源值
+                if META.search(t) and not t.rstrip().endswith(tuple(["｜源：亲验", "｜源：转述", "｜源：原话"])) and "｜源：" not in t:
+                    errs.append(f"{d}/{name}: body line {i} has verification bookkeeping ('{META.search(t).group()}'); state the fact or drop it")
+                for m in PROV_TAG.finditer(t):
                     val, detail = m.group(1).strip(), (m.group(2) or "").strip()
                     if val not in _PROV_VALID_VALUES:
                         errs.append(f"{d}/{name}: body line {i} has unknown provenance value '｜源：{val}'; must be 亲验/转述/原话")

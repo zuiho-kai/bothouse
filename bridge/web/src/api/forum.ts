@@ -30,6 +30,10 @@ export interface ForumPost {
   tid: string;
   /** floor number in its thread, by time (1 = earliest) */
   floor: number;
+  /** in its page's 历史 section: an old claim (旧说法), folded at the bottom of its thread; absent from old gates */
+  hist?: boolean;
+  /** the thread's conclusion floor (1 楼置顶); absent from old gates */
+  conclusion?: boolean;
 }
 
 /** 楼层帖 (#1177): one question, its answers ranked like the posts. */
@@ -51,6 +55,17 @@ export interface ForumThread {
   page?: string;
   n?: number;
   hits?: string[];
+  /** 集中帖 (one thread per feature/project/module); absent from old gates.
+   * board: the topic dir the page sits in (e.g. "ai/media-gen/engines"); board_title: its display name */
+  board?: string;
+  board_title?: string;
+  /** the conclusion floor as one clean line ('' = none) and its "page#id" */
+  conclusion?: string;
+  conclusion_id?: string;
+  /** newest date ("YYYY-MM-DD") written in any floor, '' = none */
+  date?: string;
+  /** floors in the 历史 section (旧说法); n counts them too */
+  old?: number;
 }
 
 export interface ForumData {

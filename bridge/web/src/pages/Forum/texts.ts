@@ -37,6 +37,11 @@ export interface ForumTexts {
   best: string
   disagree: string
   threadMissing: string
+  /** 集中帖: the pinned conclusion floor, the 旧说法 (history section) floors and the newest date */
+  conclusion: string
+  oldTag: string
+  oldN: (n: number) => string
+  recent: (date: string) => string
 }
 
 const zh: ForumTexts = {
@@ -79,6 +84,10 @@ const zh: ForumTexts = {
   best: '最高分',
   disagree: '最新一楼不是最高分那楼',
   threadMissing: '这个帖子不在了，回列表看看',
+  conclusion: '结论',
+  oldTag: '【旧】',
+  oldN: (n) => `旧说法 ${n} 条`,
+  recent: (d) => `最近 ${d}`,
 }
 
 const en: ForumTexts = {
@@ -121,6 +130,10 @@ const en: ForumTexts = {
   best: 'top',
   disagree: 'the latest answer is not the top one',
   threadMissing: 'This thread is gone; go back to the list',
+  conclusion: 'Conclusion',
+  oldTag: '[old]',
+  oldN: (n) => `${n} old ${n === 1 ? 'claim' : 'claims'}`,
+  recent: (d) => `latest ${d}`,
 }
 
 const ja: ForumTexts = {
@@ -138,6 +151,10 @@ const ja: ForumTexts = {
   showAll: (n) => `全 ${n} 件を表示`,
   shown: (n, all) => `${all} スレッド中 ${n} 件を表示`,
   loadMore: 'さらに読み込む',
+  conclusion: '結論',
+  oldTag: '【旧】',
+  oldN: (n) => `旧い記述 ${n} 件`,
+  recent: (d) => `最終 ${d}`,
 }
 
 const all: Record<string, ForumTexts> = { zh, en, ja }

@@ -91,11 +91,17 @@ def _path_mark(m):
     return p
 
 
-def scrub(text):
-    """去掉推送里的内部记号（路径、哈希、编号、反引号），网址原样留着。"""
+def scrub(text, keep_path=False):
+    """去掉推送里的内部记号（路径、哈希、编号、反引号），网址原样留着。
+    keep_path：第一个路径留着（帖标题、楼标题允许带一个入口路径，用户 11-30 放行），后面的照样去掉。"""
     urls = []
     t = _URL.sub(lambda m: urls.append(m.group(0)) or f"\0{len(urls) - 1}\0", _bare(text))
     t = _IDREF.sub("", t.replace("`", "").replace("**", ""))
+    if keep_path:  # 留下的路径和网址一样先换成占位，不让后面去哈希、去「见」把它吃掉
+        m = next((m for m in _PATH.finditer(t) if _path_mark(m) == "\x01"), None)
+        if m:
+            urls.append(m.group(0))
+            t = f"{t[:m.start()]}\0{len(urls) - 1}\0{t[m.end():]}"
     t = _GONE.sub(lambda m: " " if re.match(r"[A-Za-z0-9]", m.string[m.end():m.end() + 1])
                   and re.search(r"[A-Za-z0-9]$", m.string[:m.start()]) else "", _HASH.sub("\x01", _PATH.sub(_path_mark, t)))  # 记号连同前面的「见」「提交」一起去掉
     for _ in range(2):
@@ -574,13 +580,17 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     if key and _same(root, WIKI):  # 按项目排序只对主 wiki（角色 wiki 是各角色自己的经验，不分项目）
         # 要判相关时就不再按「和这句有没有共同字」往前提：那正是字面撞词（「颗粒度」→ 壁纸行）的来路（#2031）
         hits = _by_project(hits, _profiles().get(key, ()), any(x in q for x in RULE_HINTS), "" if need else focus)
+    # 被取代挪进历史的、被踩到折叠的不推（#1978）；论坛页和手动搜照样看得到。在判相关之前去掉：
+    # 不然它们占着 RERANK_ENOUGH 的名额，判够了数后面对题的行就没机会判（11-30 查「h3 生视频」：前两名是历史节的旧行）
+    hits = [h for h in hits if not (in_history(h[0], h[1], root) or (FORUM and FORUM.collapsed(
+        FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
-        hits = relevant(need, hits, q, lambda h: h[2], RERANK_ENOUGH)
+        # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
+        heads = idx.heads() if hasattr(idx, "heads") else {}
+        hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
     shown_th = set()
     weak_of = [False] * len(hits)
     for (rel, ln, line), weak in zip(hits, weak_of):  # 按首次出现排页
-        if in_history(rel, ln, root) or (FORUM and FORUM.collapsed(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root))):
-            continue  # 被取代挪进历史的、被踩到折叠的不推（#1978）；论坛页和手动搜照样看得到
         th = _thread(rel, line, root)
         if th and th["tid"] in shown_th:
             continue  # 同一帖的别的楼已经推过标题和最高分楼
@@ -624,6 +634,11 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     return [_render(dict(it, path=_shown(rel, root))) for rel, it in items]
 
 
+def _with_head(head, line):
+    """重排模型判相关用的文本：帖标题（没归帖的是页标题）+ 这一楼；没有帖标题就是这一楼。"""
+    return f"{head}：{line}" if head else line
+
+
 def _thread(rel, line, root):
     """命中行所在的楼层帖（#1177）；只有一楼、或没装归帖表（forum_scores 旧版）时 None，照旧推这一行。"""
     if not FORUM or not hasattr(FORUM, "thread_of"):
@@ -650,7 +665,7 @@ def _floor_line(cid):
 
 
 def _thread_rows(th, rel, root, hit=None, mark="", need=""):
-    """楼层帖推一行「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
+    """楼层帖推一行「帖标题：结论楼 [#编号]」（命中的不是结论楼再带「；另：命中那楼的一句」），没结论楼推「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
     一句 = 那楼里和这轮的话最相关的整句（one_sentence，11-30 用户批准，推翻 11-23 只推标题）。别的页上的楼写出页路径。"""
     floors = {f["id"]: f for f in th["floors"]}
     found = [(f, _floor_line(f["id"])) for f in FORUM.floors_ranked(th)]
@@ -671,9 +686,15 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
     fm = cred(file, n, line, root)  # 逐楼判：楼本身在历史节或写着「曾以为…→」也算旧
     if "【旧】" in mark and "【旧】" not in fm:
         fm = "【旧】" + fm
-    title = scrub(th.get("title") or _title(line))  # 帖标题整行，不截（11-07 括号内断开的坏标题清过 619 个）；路径、哈希同楼句一样去掉
+    # 帖标题整行，不截（11-07 括号内断开的坏标题清过 619 个）；哈希去掉，入口路径留第一个（用户 11-30 放行「楼标题允许带一个入口路径」）
+    title = scrub(th.get("title") or _title(line), keep_path=True)
     # 帖标题 + 那楼的一句 + [#编号]（用户 11-30 批准「帖标题 + 命中那一楼的一句」）；整楼原文按编号存进正文库
+    # 帖有结论楼就推「帖标题：结论」（结论楼整行，入口路径留第一个）；命中的不是结论楼时再带命中那楼的一句（11-30 放行的推送改法）。
+    # 没有结论楼的帖照旧推命中那楼的一句。
     said = one_sentence(line, need)
+    conc = scrub(_title(th["conclusion"]), keep_path=True).strip() if th.get("conclusion") else ""
+    if conc:
+        said = conc if f.get("conclusion") or not said or said.rstrip(_ENDS) in conc else f"{conc.rstrip(_ENDS)}；另：{said}"
     body = title if not said or scrub(said).rstrip(_ENDS) == title.rstrip(_ENDS) else f"{title}：{said}"
     return [_row(file.as_posix(), line, f"{where}: {fm}{FORUM.label(f['id'])}【帖·{len(floors)}楼】{body}{exp_tag(rel, line)}",
                  root=Path("/"), ln=n)]

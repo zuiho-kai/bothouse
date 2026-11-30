@@ -185,6 +185,7 @@ export type SayCue =
       url?: string;
       duration?: number;
       anim?: boolean;
+      chatReply?: true;
       voiceTo?: VoiceTarget;
     }
   | { kind: 'clear' };
@@ -203,6 +204,7 @@ export function readSay(leaf: StateLeaf): SayCue | null {
     url?: unknown;
     duration?: unknown;
     anim?: unknown;
+    chatReply?: unknown;
     voiceTo?: unknown;
     clear?: unknown;
   };
@@ -219,6 +221,7 @@ export function readSay(leaf: StateLeaf): SayCue | null {
     // 只认 ≥0 的有限数：非法值当没给（写端已校验，这里只是防御，不让脏数据毁掉整拍）
     duration: typeof d.duration === 'number' && Number.isFinite(d.duration) && d.duration >= 0 ? d.duration : undefined,
     anim: typeof d.anim === 'boolean' ? d.anim : undefined,
+    ...(d.chatReply === true ? { chatReply: true } : {}),
     // 只认两个合法字面量：写错的一端名等于「不指定」，消费端据此不念
     voiceTo: d.voiceTo === 'web' || d.voiceTo === 'desktop' ? d.voiceTo : undefined,
   };

@@ -62,6 +62,42 @@ DEFAULT_STORE = "~/.local/share/agent-sessions"
 TOOL_CHARS = 300  # 沿用 ingest.py extract() 与 contrib/wiki/export.py tool_rec 对工具调用的截断（str(arg)[:300]）
 
 
+# 用户 2026-11-30「整理程序不进挂载盘」: a native log root on a network or removable mount is not read. A dead SMB share
+# blocks readdir in the kernel (process state U, kill -9 ignored): 11-29 sources.json gained the NAS archive root
+# /Volumes/personal_folder/ClaudeArchive/projects, and from 11-30 00:15 the ingest sat in its readdir for 18 h holding
+# the wiki's lock. Decided from the path text (and a symlink's target text), never by touching the mount.
+MOUNT_PREFIXES = ("/Volumes/", "/media/", "/mnt/", "/net/")
+SYNC_WAIT = 10 * 60  # a sync takes seconds; past this the holder is stuck: the caller reads what the record holds
+
+
+def on_mount(path, depth=8):
+    """Is `path` under a mount point (MOUNT_PREFIXES), directly or through a symlink at its end?"""
+    p = os.path.abspath(os.path.expanduser(str(path)))
+    if (p.rstrip("/") + "/").startswith(MOUNT_PREFIXES):
+        return True
+    try:
+        target = os.readlink(p)  # an lstat in p's (local) parent, not a read of the target
+    except OSError:
+        return False
+    return depth > 0 and on_mount(os.path.join(os.path.dirname(p), target), depth - 1)
+
+
+def local_roots(roots):
+    """`roots` without those on a mount; each one left out is said once on stderr (the ingest log for hook runs)."""
+    out = []
+    for r in roots:
+        if on_mount(r):
+            if r not in _SKIPPED:
+                _SKIPPED.add(r)
+                print(f"sessionlog: not reading {r}: on a mounted volume (MOUNT_PREFIXES)", file=sys.stderr)
+        else:
+            out.append(r)
+    return out
+
+
+_SKIPPED = set()
+
+
 def store():
     return Path(os.path.expanduser(os.environ.get("AGENT_SESSIONS_DIR") or DEFAULT_STORE))
 
@@ -261,6 +297,8 @@ class ClaudeCodeReader:
     def find(self, src):
         found = {}
         for i, root in enumerate(src["roots"]):  # the first root is the live one; later ones are archives
+            if not local_roots([root]):
+                continue
             for p in Path(root).glob("*/*.jsonl"):
                 found.setdefault(p.stem, (p, i == 0))
         return found
@@ -352,7 +390,7 @@ class CodexReader:
 
     def find(self, src):
         found = {}
-        for home in src.get("homes") or ["~/.codex"]:
+        for home in local_roots(src.get("homes") or ["~/.codex"]):
             home = Path(os.path.expanduser(home))
             for sub in ("sessions", "archived_sessions"):
                 for p in sorted((home / sub).glob("**/rollout-*.jsonl")):
@@ -420,7 +458,7 @@ def sources(root=None):
 def expand(src):
     """(host, entry with absolute roots) for each machine an entry covers: this one, then <hosts>/<host>/projects."""
     yield None, {**src, "roots": [os.path.expanduser(r) for r in src.get("roots") or []]}
-    if src.get("hosts"):
+    if src.get("hosts") and local_roots([src["hosts"]]):
         for h in sorted(Path(os.path.expanduser(src["hosts"])).glob("*/projects")):
             yield h.parent.name, {**src, "roots": [str(h)]}
 
@@ -431,7 +469,8 @@ def sync(only=None, root=None):
     secure(root)
     grew = 0
     with private_open(root / ".sync.lock", "w") as lk:
-        filelock.lock(lk)  # two syncs at once would append the same tail twice
+        filelock.lock(lk, timeout=SYNC_WAIT)  # two syncs at once would append the same tail twice; TimeoutError
+        # (an OSError) past SYNC_WAIT: the holder is stuck, ingest.sync_sessions reads what the record already holds
         for src in sources(root):
             reader = READERS.get(src.get("reader"))
             if reader is None or (only and src["reader"] not in only):
