@@ -82,6 +82,25 @@ class Reflection(Fake):
         with (self.w / "log.md").open("a") as f:
             f.write(f"## [{day}] dream | 今日反思 {day}\n- 今日反思\n")
 
+    def test_fix_needs_prior_decision_and_shows_a_hit(self):
+        # 11-28 今日反思: 11-26 re-proposed 「250k 降到 200k」, settled 10-24 (im-bridge-autocompact.md:36) — every 改法
+        # carries 旧决定 (search words + hit, or 无); a missing one goes back to the fix round, nothing is written
+        rel = "tooling/daily-reflection.md"
+        item = lambda fx: {"钱": [{"问题": "长会话贵", "来源": "数据包", "根因": "r", "改法": fx}], "昨日对照": "无对照"}
+        for fx in ([{"类": "a", "内容": "切会话线降到 200k"}], "切会话", [{"类": "a", "内容": "x", "旧决定": " "}]):
+            got = I.reflect_render(json.dumps(item(fx), ensure_ascii=False), self.DAY, {}, rel, self.PACK)
+            self.assertIn("旧决定", got)
+            self.assertFalse((self.w / rel).exists())
+        hit = "搜「换会话 250k」：bots/chat-bots/bridge/sessions/im-bridge-autocompact.md:36「20的话重复读的开销比较笨」"
+        ans = item([{"类": "a", "内容": "维持 250k 换会话线，不再重提", "旧决定": hit},
+                    {"类": "a", "内容": "缓存按 1h 统计", "旧决定": "搜「缓存 TTL」：无"}])
+        self.assertEqual(I.reflect_render(json.dumps(ans, ensure_ascii=False), self.DAY, {}, rel, self.PACK), "")
+        text = (self.w / rel).read_text()
+        self.assertIn(f"改法 a：维持 250k 换会话线，不再重提（既定：{hit}）", text.replace("\n", ""))
+        self.assertIn("改法 a：缓存按 1h 统计\n", text)
+        self.assertNotIn("既定：搜「缓存 TTL」", text)
+        self.assertIn(f"明早待办（{self.DAY} 反思，a 类）：维持 250k 换会话线，不再重提（既定：", text)
+
     def test_fabricated_price_and_quote_are_rejected(self):
         self.write_reflection(extra="  - 来源：$100.0『编出来的』，999 次\n")
         got = I.pack_misquotes(self.PACK)
@@ -108,7 +127,7 @@ class Reflection(Fake):
                  "- 合计 $408.1 → $463.5；子 agent $246.0 → $290.1；写缓存 $150.0 → $161.9\n")
 
     def render_real(self, question, cites=None):
-        ans = json.dumps({"钱": [{"问题": question, "根因": "r", "改法": [{"类": "a", "内容": "f"}]}]},
+        ans = json.dumps({"钱": [{"问题": question, "根因": "r", "改法": [{"类": "a", "内容": "f", "旧决定": "无"}]}]},
                          ensure_ascii=False)
         self.assertEqual(I.reflect_render(ans, self.DAY, cites or {}, "tooling/daily-reflection.md", self.REAL_PACK), "")
         return (self.w / "tooling" / "daily-reflection.md").read_text()

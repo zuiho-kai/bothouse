@@ -748,6 +748,9 @@ R3 只写今天真发生的问题。某一类没有问题就写「无」，不�
 R4 每条反思给一个具体改法（改哪个脚本/流程/子 agent 定义/派活方式/wiki 页，改成什么），并标类别：
    a = {assistant}自己能改的（脚本、流水线提速、子 agent 定义、派活方式、wiki）；
    b = 要改常驻规则（{rules}、人设）。
+   提改法前先在 wiki 根目录跑 `python3 bin/search.py <改法的关键词>` 查同主题的旧决定（只读命中段）。命中用户已定的
+   结论且与改法相反时，不提相反改法，改成照写既定结论（如「维持 <既定结论>，不再重提」）（11-28 今日反思：11-26 提
+   「换新会话的线从 250k 降到 200k」，用户 10-24 早否过，11-28 又说「新的话他会等于重新读一遍…反而更浪费」）。
 R5 只改 {page}、{rc_page}、它们所在的 README、MEMORY.md、log.md。只读、不改：{rules}。不运行 git，不改 bin/、隐藏文件、其他页面。
 R6 b 类不自己改规则，只在 {rc_page} 写候选，由用户拍板。a 类也不在这里动手，写进「明早待办」，由{assistant}白天做。
 R7 资料可能分批送来。先读工作区已写的今天反思：本批增补、纠正并合并同一问题，保留前批仍有依据的结论和来源。
@@ -812,10 +815,12 @@ QUOTE = re.compile(r"(\d{2}-\d{2} (?:[0-9a-f]{8}|\d{2}:\d{2} [^\s「」『』]+)
 SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚本代写，你不改文件）只改") + """
 ## 交付（只交内容，不改任何文件；读文件可以用 cat、rg 这类只读命令；页面、待办、日志、篇幅都由脚本写）
 只输出一个 JSON 对象，不要别的文字：
-{"钱": {"无": true} 或 {"问题": "…", "来源": "…", "根因": "…", "改法": [{"类": "a", "内容": "…"}, {"类": "b", "内容": "规则草稿", "规则": "<文件>/<节>"}]},
+{"钱": {"无": true} 或 {"问题": "…", "来源": "…", "根因": "…", "改法": [{"类": "a", "内容": "…", "旧决定": "…"}, {"类": "b", "内容": "规则草稿", "规则": "<文件>/<节>", "旧决定": "…"}]},
  "慢": …, "返工": …, "答应了没做": …（同上）,
  "昨日对照": "<上一次的改法> → <对照数字>，生效/没生效/无对照"}
 - 「来源」是单独的字段，每个问题都要有；「问题」只写问题本身，不写「来源：…」。
+- 每条改法必填「旧决定」（R4，缺了打回）：写搜过的词和命中的同主题已定结论，格式「搜「<词>」：<页>:<行>「<原文短摘>」」；
+  没有同主题旧决定写「搜「<词>」：无」。脚本把非「无」的旧决定接在改法行后（「既定：…」）。
 - 来源里引用户的话只写 USER 行上的 U 编号（如 U17），脚本回填；数据包原句用『』逐字照抄，$ 数字照抄。
 - 一类有几个问题就写成数组 [{…}, {…}]。没有问题写 {"无": true}；证据不足写 {"无法判断": "原因"}。
 
@@ -6275,6 +6280,15 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
     except ValueError as e:
         return f"REFLECT: answer is not the JSON object asked for ({e}); output only that JSON"
     fill = make_fill(citations, day)
+    # every fix carries 旧决定 (the search.py words and the settled conclusion it hit, or 无) before anything is written:
+    # a missing one goes back to the fix round (11-28 今日反思: 11-26 re-proposed a switch line the user refused 10-24)
+    nodec = [f"{cat}「{str(fx.get('内容') if isinstance(fx, dict) else fx)[:30]}」"
+             for cat in CATS for it in reflect_items(data.get(cat)) if not (it.get("无") and not it.get("问题"))
+             and not it.get("无法判断") for fx in as_list(it.get("改法"))
+             if not (isinstance(fx, dict) and str(fx.get("旧决定") or "").strip())]
+    if nodec:
+        return ("REFLECT R4: every 改法 needs 「旧决定」 — run `python3 bin/search.py <words>` and write "
+                "「搜「<词>」：<页>:<行>「<原文短摘>」」 or 「搜「<词>」：无」: " + "、".join(nodec))
     unsure = lambda cat: f"  - {cat}：无法判断（有数字或数据包原句对不上，见 .ingest.log）"  # not echoed: pack_misquotes
     body, todos, cands = [f"- {day} 反思"], [], []
     for cat in CATS:
@@ -6304,9 +6318,11 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
                 if not what:
                     log(f"reflect {day}: empty 改法 skipped in {cat}: {fx}")
                     continue
-                lines_.append(f"    - 改法 {kind}：{what}")
+                prior = fill(fx.get("旧决定"))  # a hit is shown with the fix, so the next day sees what was settled
+                shown = what if not prior or re.fullmatch(r"(?:.*[：:])?\s*无[。.]?", prior) else f"{what}（既定：{prior}）"
+                lines_.append(f"    - 改法 {kind}：{shown}")
                 if kind == "a":
-                    todos_.append((f"- 明早待办（{day} 反思，a 类）：{what}", f"（来源：{src}）"))
+                    todos_.append((f"- 明早待办（{day} 反思，a 类）：{shown}", f"（来源：{src}）"))
                 else:
                     rule = fill(fx.get("规则")) or "常驻规则"
                     cands_.append(f"- 是否把「{what}」加进 {rule}：{day} 今日反思（{src}）；dream 建议，用户未答复")
