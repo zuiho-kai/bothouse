@@ -2,10 +2,6 @@
   "origin": "https://bothouse.pages.dev",
   "assets": {
     "logo.svg": "docs-site/public/img/logo.svg",
-    "demo-flow.en.gif": "docs/assets/readme/demo-flow.en.gif",
-    "demo-flow.zh.gif": "docs/assets/readme/demo-flow.zh.gif",
-    "flow-en-day.jpg": "docs/assets/readme/info/flow-en-day.jpg",
-    "flow-zh-day.jpg": "docs/assets/readme/info/flow-zh-day.jpg",
     "promo-cover.en.jpg": "docs/assets/readme/promo-cover.en.jpg",
     "promo-cover.zh.jpg": "docs/assets/readme/promo-cover.zh.jpg",
     "shot-handoff.en.png": "docs/assets/readme/shot-handoff.en.png",
@@ -16,6 +12,11 @@
     "shot-roles.en.jpg": "docs/assets/readme/shot-roles.en.jpg",
     "shot-roles.zh.jpg": "docs/assets/readme/shot-roles.zh.jpg",
     "shot-forum.zh.png": "docs/assets/readme/shot-forum.zh.png",
-    "team.png": "docs/assets/readme/characters.png"
+    "team.png": "docs/assets/readme/characters.png",
+    "desk-office.png": "site/assets/desk-office.png",
+    "brand-claude.png": "bridge/web/public/avatars/brand-claude.png",
+    "brand-openai.png": "bridge/web/public/avatars/brand-openai.png",
+    "brand-gemini.png": "bridge/web/public/avatars/brand-gemini.png",
+    "brand-deepseek.png": "bridge/web/public/avatars/brand-deepseek.png"
   }
 }

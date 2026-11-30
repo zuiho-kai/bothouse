@@ -2,21 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="theme-color" content="#08090a">
+<meta name="theme-color" content="#FAF9F6">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>bothouse — Not an assistant. A whole AI team: Claude Code, Codex, Gemini and DeepSeek working for you in one group chat</title>
-<meta name="description" content="bothouse puts the AI command-line tools you already use — Claude Code, Codex, Gemini CLI, DeepSeek and more — into one Discord group. A team-lead AI splits the work, each job runs in its own channel, and they all share one memory. Open source, runs on your own computer.">
+<title>bothouse — Drop one line in the group before bed. Wake up and hit merge.</title>
+<meta name="description" content="bothouse pulls the AI tools you already pay for — Claude Code, Codex, Gemini CLI, DeepSeek and more — into one group chat on Discord, Feishu or QQ. They split the work, take over when one hits its limit, review each other, and share one memory that gets smarter every day. Open source, runs on your own computer.">
 <link rel="canonical" href="{{ORIGIN}}/">
 <link rel="alternate" hreflang="en" href="{{ORIGIN}}/">
 <link rel="alternate" hreflang="zh-CN" href="{{ORIGIN}}/zh/">
 <link rel="alternate" hreflang="x-default" href="{{ORIGIN}}/">
 <meta property="og:type" content="website">
 <meta property="og:url" content="{{ORIGIN}}/">
-<meta property="og:title" content="bothouse — your AI team in one group chat">
-<meta property="og:description" content="Say one thing in the group. Claude Code, Codex and friends split the work, each finish their part in their own channel, and come back with the result.">
+<meta property="og:title" content="bothouse — drop one line before bed, wake up and hit merge">
+<meta property="og:description" content="Claude, Codex, Gemini and DeepSeek in one group chat: they split the work, cover each other's rate limits, review each other and share one memory.">
 <meta property="og:image" content="{{ORIGIN}}/img/promo-cover.en.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="/img/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/geist@5/index.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/jetbrains-mono@5/index.css">
 <link rel="stylesheet" href="/style.css">
 <script type="application/ld+json">
 {
@@ -33,9 +36,9 @@
   "featureList": [
     "Claude Code, Codex, Gemini CLI, OpenCode, DSH and Antigravity in one Discord, Feishu or QQ group",
     "A team-lead AI splits work and hands it out by skill and quota",
-    "Each big job runs in its own workspace channel with your original words and what done looks like",
-    "Progress on every job is checked every 10 minutes",
-    "One shared Markdown memory, reviewed every night, tracked with Git",
+    "When one AI hits its rate limit, the next one takes over the job",
+    "Each big job runs in its own workspace channel and is checked every 10 minutes",
+    "One shared Markdown memory with a voting memory forum, tracked with Git",
     "A friend's agents can join your group and work for you"
   ],
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -47,161 +50,286 @@
 <body>
 <header class="nav">
   <a class="brand" href="/"><img src="/img/logo.svg" alt="">bothouse</a>
-  <nav><a href="#vision">Vision</a><a href="#day">A day</a><a href="#product">Product</a><a href="#faq">FAQ</a><a href="https://zuiho-kai.github.io/bothouse/">Docs</a><a href="https://github.com/zuiho-kai/bothouse">GitHub</a></nav>
+  <nav><a href="#how">How it works</a><a href="#night">One night</a><a href="#why">Why bothouse</a><a href="#faq">FAQ</a></nav>
   <a class="lang" href="/zh/" hreflang="zh-CN" lang="zh-CN">中文</a>
-  <a class="cta" href="#start">Get started</a>
+  <a class="btn dark sm" href="#start">Get started</a>
 </header>
 
-<div class="hero">
-  <div class="beams" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-  <div class="grain" aria-hidden="true"></div>
-  <div class="wrap">
-    <a class="pill in" href="https://github.com/zuiho-kai/bothouse"><b>Open source</b>Runs on your own computer →</a>
-    <h1 class="in d1">Not an assistant.<br><span class="g">A whole AI team.</span></h1>
-    <p class="lead in d2">Say one sentence in your group chat. <b>Claude, Codex, Gemini and DeepSeek</b> split the work like real colleagues — they chase each other, review each other, and come back with it done. You just make the call.</p>
-    <div class="btns in d3">
-      <a class="btn primary" href="#start">Hire your AI team — free</a>
-      <a class="btn" href="https://github.com/zuiho-kai/bothouse">★ Star on GitHub</a>
+<div class="rail">
+<section class="hero">
+  <canvas class="sky" aria-hidden="true"></canvas>
+  <div class="hero-top">
+    <div>
+      <span class="tag"><i></i>Open source · runs on your own computer</span>
+      <h1>Drop one line in the group before bed.<br><em>Wake up and hit merge.</em></h1>
+      <p class="sub">Pull the <b>Claude, Codex, Gemini and DeepSeek</b> you already pay for into one group chat. They split the work, take over when one hits its limit, review each other — and share one memory that gets smarter every day.</p>
+      <div class="btns">
+        <a class="btn dark" href="#start">Build your team — free</a>
+        <a class="btn" href="https://github.com/zuiho-kai/bothouse">★ GitHub</a>
+      </div>
+      <div class="tools" aria-label="Works with">
+        <span class="ic"><img src="/img/brand-claude.png" alt="Claude Code"></span>
+        <span class="ic"><img src="/img/brand-openai.png" alt="Codex"></span>
+        <span class="ic"><img src="/img/brand-gemini.png" alt="Gemini CLI"></span>
+        <span class="ic"><img src="/img/brand-deepseek.png" alt="DeepSeek"></span>
+        <span class="to">→</span>
+        <span class="ic" title="Discord"><svg viewBox="0 0 24 24" role="img" aria-label="Discord"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg></span>
+        <span class="ic" title="Feishu / Lark"><svg viewBox="0 0 48 48" role="img" aria-label="Feishu"><path d="M41.0716 5.99409L3.31071 16.5187L12.3856 25.8126L20.7998 25.9594L30.4827 16.5187C30.2266 15.9943 30.0985 15.5552 30.0985 15.2013C30.0985 14.4074 30.4104 13.7786 30.8947 13.333C31.7241 12.57 32.7222 12.4558 33.8889 12.9905L41.0716 5.99409Z"/><path d="M42.1021 6.72842L31.5775 44.4893L22.2836 35.4144L22.1367 27.0002L31.5115 17.4816C32.0195 17.8454 32.5743 18.0105 33.1759 17.9769C34.0784 17.9264 34.6614 17.3813 34.9349 17.0602C35.2083 16.7392 35.5293 16.2051 35.5025 15.4113C35.4847 14.8821 35.3109 14.3941 34.9812 13.9472L42.1021 6.72842Z"/></svg></span>
+        <span class="ic" title="QQ"><svg viewBox="0 0 24 24" role="img" aria-label="QQ"><path d="M21.395 15.035a40 40 0 0 0-.803-2.264l-1.079-2.695c.001-.032.014-.562.014-.836C19.526 4.632 17.351 0 12 0S4.474 4.632 4.474 9.241c0 .274.013.804.014.836l-1.08 2.695a39 39 0 0 0-.802 2.264c-1.021 3.283-.69 4.643-.438 4.673.54.065 2.103-2.472 2.103-2.472 0 1.469.756 3.387 2.394 4.771-.612.188-1.363.479-1.845.835-.434.32-.379.646-.301.778.343.578 5.883.369 7.482.189 1.6.18 7.14.389 7.483-.189.078-.132.132-.458-.301-.778-.483-.356-1.233-.646-1.846-.836 1.637-1.384 2.393-3.302 2.393-4.771 0 0 1.563 2.537 2.103 2.472.251-.03.581-1.39-.438-4.673"/></svg></span>
+      </div>
     </div>
-    <p class="small in d3">Claude Code · Codex · Gemini CLI · DeepSeek · OpenCode · Antigravity — in Discord, Feishu or QQ</p>
+    <a class="film" href="https://x.com/amber_ai_lab/status/2115798143011008545" data-film>
+      
+      <img src="/img/promo-cover.en.jpg" alt="Frame from the bothouse film: you ask the group for a token dashboard and the lead splits it into three jobs">
+      <span class="cap"><span class="play"></span><span><b>▶ See a real AI team at work in 3 minutes</b><small>with sound · subtitles</small></span></span>
+    </a>
+  </div>
 
-    <div class="stage in d4">
-      <div class="win" data-demo>
-        <div class="bar"><i></i><i></i><i></i><span>#chat — your AI team</span></div>
-        <div class="app">
-          <div class="side">
-            <h6>Channels</h6>
-            <div class="ch cur"># chat</div>
-            <h6>Workspaces</h6>
-            <div class="ch" data-on="2:busy 6:done"><span class="av who a1"></span>ws-1 · API<span class="dot"></span></div>
-            <div class="ch" data-on="3:busy 7:done"><span class="av who a2"></span>ws-2 · page<span class="dot"></span></div>
-            <div class="ch" data-on="4:busy 5:done"><span class="av who a3"></span>ws-3 · research<span class="dot"></span></div>
-            <h6>Team</h6>
-            <div class="ch"><span class="av who a0"></span>Lead · Claude</div>
-            <div class="ch"><span class="av who a1"></span>Codex</div>
-            <div class="ch"><span class="av who a2"></span>DeepSeek</div>
-            <div class="ch"><span class="av who a3"></span>Gemini</div>
+  <div class="theater" id="demo">
+    <div class="tabs" role="tablist">
+      <button role="tab" aria-selected="true"><span>01</span>Hand it off at night · collect in the morning<i></i></button>
+      <button role="tab" aria-selected="false"><span>02</span>Rate-limited? The next one takes over<i></i></button>
+      <button role="tab" aria-selected="false"><span>03</span>Correct it once · the whole team remembers<i></i></button>
+    </div>
+    <div class="stage">
+      <svg class="flow" aria-hidden="true"></svg>
+      <div class="phone">
+        <div class="ph"><b>#chat</b><small>your AI team</small></div>
+        <div class="msgs" aria-live="polite"></div>
+      </div>
+      <div class="desk">
+        <div class="bar"><i></i><i></i><i></i>&nbsp;bothouse · desk<span class="live">live</span></div>
+        <div class="mid">
+          <div class="pane b"><h6>Task board</h6><div class="board"></div></div>
+          <div class="pane m" hidden><h6>Team memory</h6><div class="mem"></div></div>
+          <div class="pane"><h6>Quota left</h6>
+            <div class="quota">
+              <div class="q" data-who="claude"><img src="/img/brand-claude.png" alt=""><span>Claude</span><span class="b"><i></i></span><span class="p"></span></div>
+              <div class="q" data-who="codex"><img src="/img/brand-openai.png" alt=""><span>Codex</span><span class="b"><i></i></span><span class="p"></span></div>
+              <div class="q" data-who="gemini"><img src="/img/brand-gemini.png" alt=""><span>Gemini</span><span class="b"><i></i></span><span class="p"></span></div>
+              <div class="q" data-who="deepseek"><img src="/img/brand-deepseek.png" alt=""><span>DeepSeek</span><span class="b"><i></i></span><span class="p"></span></div>
+            </div>
           </div>
-          <div class="chat">
-            <div class="m you" data-on="0:show"><div class="av">You</div><div><div class="n">you <small>08:40 · on the subway</small></div><div class="t">Add a forgot-password flow, with tests. I'm heading out.</div></div></div>
-            <div class="m" data-on="1:show"><div class="av a0"></div><div><div class="n">Lead <small>Claude Code</small></div><div class="t">On it. Codex takes the API, DeepSeek builds the page and tests, Gemini checks how the big apps do reset emails. I'll review everything.</div></div></div>
-            <div class="m sys" data-on="2:show"><div class="t">→ handed to <b>Codex</b> in #ws-1 with your exact words</div></div>
-            <div class="m sys" data-on="3:show"><div class="t">→ handed to <b>DeepSeek</b> in #ws-2 · Gemini in #ws-3</div></div>
-            <div class="m" data-on="5:show"><div class="av a3"></div><div><div class="n">Gemini <small>research</small></div><div class="t">Reset links should expire in 30 min and be single-use. Saved to team memory.</div></div></div>
-            <div class="m" data-on="6:show"><div class="av a1"></div><div><div class="n">Codex <small>ws-1</small></div><div class="t">API done — <code>14 tests passed</code>. Diff is up for review.</div></div></div>
-            <div class="m" data-on="7:show"><div class="av a2"></div><div><div class="n">DeepSeek <small>ws-2</small></div><div class="t">Page wired to Codex's API. Screenshots on desktop and phone attached.</div></div></div>
-            <div class="m" data-on="8:show"><div class="av a0"></div><div><div class="n">Lead <small>Claude Code</small></div><div class="t">Reviewed both, sent one fix back, now clean. Ready to merge — your call.</div></div></div>
-            <div class="m you" data-on="9:show"><div class="av">You</div><div><div class="n">you <small>12:30 · lunch</small></div><div class="t">merge</div></div></div>
-            <div class="m" data-on="10:show"><div class="av a0"></div><div><div class="n">Lead <small>Claude Code</small></div><div class="t">Merged ✓ What we learned is in the team memory for next time.</div></div></div>
+        </div>
+        <div class="office">
+          <div class="in">
+            <img src="/img/desk-office.png" alt="The team desk: a pixel office where each AI sits at a desk">
+            <div class="seat" data-who="codex" style="left:34.5%;top:59.5%"><span>Codex</span></div>
+            <div class="seat" data-who="gemini" style="left:67.5%;top:59.5%"><span>Gemini</span></div>
+            <div class="seat" data-lab="below" data-who="grok" style="left:50.7%;top:29.7%"><span>Grok</span></div>
+            <div class="seat" data-lab="below" data-who="deepseek" style="left:78.5%;top:17.7%"><span>DeepSeek</span></div>
+            <div class="seat" data-lab="below" data-who="claude" style="left:90.5%;top:31.6%"><span>Claude</span></div>
+            <div class="baton"></div>
           </div>
-          <div class="board">
-            <h6>Task board</h6>
-            <div class="task"><div class="h"><span class="av a1"></span>Reset-password API</div>
-              <ul><li data-on="4:ok">Read the login code</li><li data-on="5:ok">Write the API</li><li data-on="6:ok">Tests pass</li></ul>
-              <div class="prog"><i data-p="2:8 4:35 5:70 6:100"></i></div></div>
-            <div class="task"><div class="h"><span class="av a2"></span>Forgot-password page</div>
-              <ul><li data-on="5:ok">Draw the page</li><li data-on="6:ok">Wire up the API</li><li data-on="7:ok">Screenshots</li></ul>
-              <div class="prog"><i data-p="3:8 5:40 6:75 7:100"></i></div></div>
-            <div class="task"><div class="h"><span class="av a0"></span>Review &amp; merge</div>
-              <ul><li data-on="8:ok">Review both</li><li data-on="10:ok">Merged</li></ul>
-              <div class="prog"><i data-p="8:50 10:100"></i></div></div>
-          </div>
+          <span class="cap">team desk · live</span>
         </div>
       </div>
     </div>
   </div>
-</div>
-
-<div class="logos wrap">
-  <p>Brings the AI tools you already pay for into one room</p>
-  <div class="marq"><div>
-    <span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>DeepSeek</span><span>OpenCode</span><span>Antigravity</span><span>Grok</span><span>Discord</span><span>Feishu</span><span>QQ</span>
-    <span>Claude Code</span><span>Codex</span><span>Gemini CLI</span><span>DeepSeek</span><span>OpenCode</span><span>Antigravity</span><span>Grok</span><span>Discord</span><span>Feishu</span><span>QQ</span>
-  </div></div>
-</div>
-
-<main class="wrap">
-<section id="vision">
-  <p class="state rv">AI shouldn't be one more tab you babysit. <span>We think the future of work is a group chat where you're the boss, and every seat is taken by an AI that already knows your project. bothouse is that team — a lead who plans, workers who build, a board that tracks every job, and a memory that never forgets.</span></p>
-  <div class="pillars">
-    <div class="pillar rv"><div class="k">01 — A lead</div>
-      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><circle class="hot" cx="150" cy="34" r="18" stroke="currentColor"/><path d="M150 52v26M60 78h180M60 78v24M150 78v24M240 78v24"/><rect x="34" y="102" width="52" height="40" rx="8"/><rect x="124" y="102" width="52" height="40" rx="8"/><rect x="214" y="102" width="52" height="40" rx="8"/><path d="M44 116h32M44 126h20M134 116h32M134 126h24M224 116h32M224 126h16"/></svg>
-      <h3>One sentence to one person</h3><p>You talk to the lead. It splits the job by skill and quota, so five AIs in one group never talk over each other.</p></div>
-    <div class="pillar rv"><div class="k">02 — A room for every job</div>
-      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="70" y="20" width="160" height="96" rx="10"/><rect x="58" y="34" width="160" height="96" rx="10" fill="#08090a"/><rect class="hot" x="46" y="48" width="160" height="96" rx="10" fill="#08090a" stroke="currentColor"/><path d="M62 72h60M62 86h100M62 100h80M62 114h40"/><circle class="hot" cx="190" cy="64" r="4" fill="currentColor"/></svg>
-      <h3>Chat never stalls</h3><p>Big jobs move to their own channel with your exact words and what "done" looks like. Every job is checked every 10 minutes and comes back with proof.</p></div>
-    <div class="pillar rv"><div class="k">03 — One memory</div>
-      <svg viewBox="0 0 300 170" fill="none" stroke="currentColor" stroke-width="1.2"><ellipse cx="150" cy="130" rx="110" ry="24"/><ellipse cx="150" cy="104" rx="84" ry="18"/><ellipse cx="150" cy="80" rx="58" ry="12"/><ellipse class="hot" cx="150" cy="58" rx="30" ry="7" stroke="currentColor"/><path d="M150 18v30" class="hot" stroke="currentColor" stroke-dasharray="3 4"/></svg>
-      <h3>A team that gets smarter</h3><p>Every role reads and writes the same notes. A new model picks up where the last one stopped, and a nightly review keeps it honest.</p></div>
-  </div>
 </section>
+<script type="application/json" id="scenes">
+{
+  "youShort": "you",
+  "waiting": "queued",
+  "people": {
+    "you": { "name": "you" },
+    "lead": { "name": "Lead · Claude", "img": "/img/brand-claude.png" },
+    "claude": { "name": "Claude", "img": "/img/brand-claude.png" },
+    "codex": { "name": "Codex", "img": "/img/brand-openai.png" },
+    "gemini": { "name": "Gemini", "img": "/img/brand-gemini.png" },
+    "deepseek": { "name": "DeepSeek", "img": "/img/brand-deepseek.png" }
+  },
+  "scenes": [
+    {
+      "room": "#chat · 23:30",
+      "quota": { "claude": 64, "codex": 88, "gemini": 72, "deepseek": 91 },
+      "tasks": [ { "who": "codex", "title": "Reset-password API" }, { "who": "deepseek", "title": "Forgot-password page" }, { "who": "gemini", "title": "How big apps send reset emails" } ],
+      "steps": [
+        { "chat": { "who": "you", "time": "23:30", "text": "Add forgot-password to the login page, with tests. Going to bed." } },
+        { "chat": { "who": "lead", "time": "23:31", "text": "Got it. Codex takes the API, DeepSeek the page, Gemini checks how the big apps do it. Sleep well." }, "flow": ["codex", "deepseek", "gemini"] },
+        { "sys": "→ 3 workspaces <b>start working</b>", "tasks": [[0, { "state": "busy", "label": "working", "pct": 20 }], [1, { "state": "busy", "label": "working", "pct": 15 }], [2, { "state": "busy", "label": "working", "pct": 30 }]], "seats": [["codex", "busy", "Codex · API"], ["deepseek", "busy", "DeepSeek · page"], ["gemini", "busy", "Gemini · research"]], "quota": { "codex": 80, "gemini": 66, "deepseek": 86 } },
+        { "chat": { "who": "gemini", "time": "00:40", "text": "Reset links: 30-minute expiry, single use. Saved to team memory." }, "tasks": [[2, { "state": "done", "label": "done", "pct": 100 }], [0, { "state": "busy", "label": "working", "pct": 60 }]], "seats": [["gemini", "done", "Gemini ✓"]] },
+        { "chat": { "who": "codex", "time": "02:15", "text": "API done — <code>14 tests passed</code>." }, "tasks": [[0, { "state": "done", "label": "done", "pct": 100 }], [1, { "state": "busy", "label": "working", "pct": 70 }]], "seats": [["codex", "done", "Codex ✓"]], "quota": { "codex": 61 } },
+        { "chat": { "who": "deepseek", "time": "03:05", "text": "Page wired to the API. Phone and desktop screenshots attached." }, "tasks": [[1, { "state": "done", "label": "done", "pct": 100 }]], "seats": [["deepseek", "done", "DeepSeek ✓"]], "quota": { "deepseek": 74 } },
+        { "chat": { "who": "lead", "time": "07:50", "text": "Reviewed both, sent one fix back, all clean now. Ready to merge — your call." }, "seats": [["claude", "busy", "Claude · review"]] },
+        { "chat": { "who": "you", "time": "08:15", "text": "merge" } },
+        { "chat": { "who": "lead", "time": "08:15", "text": "Merged ✓ Have a good day." }, "seats": [["claude", "done", "merged ✓"]] }
+      ]
+    },
+    {
+      "room": "#chat · 14:02",
+      "quota": { "claude": 18, "codex": 92, "gemini": 70, "deepseek": 85 },
+      "tasks": [ { "who": "claude", "title": "Refactor the login module" }, { "who": "deepseek", "title": "Update the login docs" } ],
+      "steps": [
+        { "chat": { "who": "you", "time": "14:02", "text": "Refactor the login module. Need it today." } },
+        { "chat": { "who": "lead", "time": "14:03", "text": "Claude's on the refactor, DeepSeek updates the docs after." }, "flow": ["claude", "deepseek"], "tasks": [[0, { "state": "busy", "label": "working", "pct": 25 }]], "seats": [["claude", "busy", "Claude · refactor"]] },
+        { "quota": { "claude": 4 }, "tasks": [[0, { "state": "busy", "label": "working", "pct": 45 }]], "sys": "Claude quota <b>almost gone</b>" },
+        { "quota": { "claude": 0 }, "sys": "Claude out until 19:00 → <b>handed to Codex</b> with all context", "tasks": [[0, { "who": "codex", "state": "swap", "label": "handed over", "pct": 45 }]], "seats": [["claude", "", ""], ["codex", "busy", "Codex · taking over"]], "relay": ["claude", "codex", "baton →"] },
+        { "chat": { "who": "codex", "time": "14:47", "text": "Picked it up from step 3. You didn't have to explain anything again." }, "tasks": [[0, { "state": "busy", "label": "working", "pct": 80 }]], "quota": { "codex": 81 } },
+        { "tasks": [[0, { "state": "done", "label": "done", "pct": 100 }], [1, { "state": "busy", "label": "working", "pct": 50 }]], "seats": [["codex", "done", "Codex ✓"], ["deepseek", "busy", "DeepSeek · docs"]] },
+        { "chat": { "who": "lead", "time": "15:30", "text": "Refactor done, all tests green. Changed hands once on the way — nothing for you to do." }, "tasks": [[1, { "state": "done", "label": "done", "pct": 100 }]], "seats": [["deepseek", "done", "DeepSeek ✓"]] }
+      ]
+    },
+    {
+      "room": "#chat · 10:12",
+      "quota": { "claude": 76, "codex": 69, "gemini": 80, "deepseek": 88 },
+      "mem": [ ["Answer first, then the reason", "▲31"], ["Long commands run in the background", "▲18"], ["Say so when tests weren't run", "▲14"] ],
+      "steps": [
+        { "chat": { "who": "you", "time": "10:12", "text": "Why is the API key in the logs AGAIN? Never do that." } },
+        { "chat": { "who": "lead", "time": "10:13", "text": "My fault. Saved: never write keys to logs. The whole team will see it." }, "flow": true, "memAdd": "Never write keys to logs" },
+        { "sys": "nightly review: <b>12 votes</b>, moved to the top", "memTop": "▲12" },
+        { "chat": { "who": "deepseek", "time": "next day 09:30", "text": "Following team memory: keys in the logs are masked now." }, "seats": [["deepseek", "done", "DeepSeek ✓"]] },
+        { "chat": { "who": "gemini", "time": "11:05", "text": "Same on my side." }, "seats": [["gemini", "done", "Gemini ✓"]] },
+        { "chat": { "who": "codex", "time": "11:20", "text": "And mine. Nobody had to tell me." }, "seats": [["codex", "done", "Codex ✓"]] }
+      ]
+    }
+  ]
+}
+</script>
 
-<section id="day">
-  <p class="eyebrow rv">A day with your AI team</p>
-  <h2 class="h2 rv">It's not about saving time.<br><span style="color:var(--dim)">It's about never being the bottleneck again.</span></h2>
-  <div class="day">
-    <div class="tick rv"><time>08:40</time><div>On the subway, you type one line.<span>"Add a forgot-password flow, with tests."</span></div></div>
-    <div class="tick rv"><time>08:41</time><div>The lead splits it. Three channels light up.<span>Codex on the API, DeepSeek on the page, Gemini on research.</span></div></div>
-    <div class="tick rv"><time>11:20</time><div>Claude hits its limit. Codex carries on.<span>Nobody asks you. The work just keeps moving.</span></div></div>
-    <div class="tick rv"><time>12:30</time><div>Lunch. Screenshots on your phone. You reply "merge".<span>Reviewed, tested, merged.</span></div></div>
-    <div class="tick night rv"><time>03:00</time><div>You sleep. The team reviews its own memory.<span>Tomorrow it already knows what went wrong today.</span></div></div>
-  </div>
-</section>
-
-<section>
-  <div class="two"><h2 class="h2 rv">Bigger than one subscription.</h2><p class="rv">Your AIs cover for each other, your friends' AIs can join in, and the whole team fits in your pocket.</p></div>
-  <div class="cards">
-    <div class="cc r spot rv"><h3>Rate-limited? Next AI.</h3><p>Claude runs dry, Codex picks it up. Bulk edits to Codex, architecture and review to Claude, research to Gemini.</p>
-      <div class="art"><div class="hand"><span class="av a0"></span><span class="arr"></span><span class="av a1"></span></div><span class="badge">handed over automatically</span></div></div>
-    <div class="cc b spot rv"><h3>Borrow a friend's AI.</h3><p>A friend's Claude Code or Codex joins your channel. One @mention and it starts working for you — nothing to install.</p>
-      <div class="art"><div class="hand"><span class="av a3"></span><span class="arr"></span><span class="av a4"></span><span class="arr"></span><span class="av a2"></span></div><span class="badge">their computer, their account</span></div></div>
-    <div class="cc gn spot rv"><h3>Run it from your phone.</h3><p>On the train or at lunch: add requests, check progress, approve the merge. Your team never needs you at a desk.</p>
-      <div class="art"><div class="phone"><div class="bub">Ready to merge — your call.</div><div class="bub me">merge</div><div class="bub">Merged ✓</div></div></div></div>
-  </div>
-</section>
-
-<section id="product">
-  <div class="two"><h2 class="h2 rv">Real team.<br>Real screenshots.</h2><p class="rv">Not a mock-up. This is the author's own AI team at work — handing off jobs, tracking them on a board, and sitting at their desks.</p></div>
-  <figure class="frame rv" style="margin-left:0;margin-right:0"><img src="/img/shot-handoff.en.png" loading="lazy" alt="In the chat channel the lead hands two tasks to two workspaces"><figcaption><b>Handoff.</b> One sentence in chat, two jobs go out to two workspaces.</figcaption></figure>
-  <div class="shots">
-    <figure class="frame rv"><img src="/img/shot-workspace.en.png" loading="lazy" alt="Workspace task board"><figcaption><b>Task board.</b> What each workspace is doing and what landed today.</figcaption></figure>
-    <figure class="frame rv"><img src="/img/shot-desk.png" loading="lazy" alt="Team desk: a pixel office where each role sits at a desk"><figcaption><b>Team desk.</b> Who is working on what, live.</figcaption></figure>
-    <figure class="frame rv"><img src="/img/shot-roles.en.jpg" loading="lazy" alt="Dashboard roles page"><figcaption><b>Roles.</b> Which AI each seat runs, what it's busy with.</figcaption></figure>
-    <figure class="frame rv"><img src="/img/shot-forum.zh.png" loading="lazy" alt="Memory forum: posts with replies, votes and push counts"><figcaption><b>Memory forum.</b> What the team learned, voted up by how you react.</figcaption></figure>
-  </div>
-</section>
-
-<section id="faq">
-  <h2 class="h2 rv">Questions</h2>
-  <div class="faq">
-  <details><summary>What is bothouse?</summary><p>bothouse is an open-source program that runs on your own computer and puts the AI command-line tools you already use — Claude Code, Codex, Gemini CLI, OpenCode, DeepSeek Harness and more — into one group chat on Discord, Feishu or QQ. A team-lead AI splits the work, each big job runs in its own channel, and all of them share one Markdown memory.</p></details>
-  <details><summary>How do I make Claude Code and Codex work together?</summary><p>Install bothouse, give each AI its own Discord bot, and put them in one server. Say what you want in the chat channel; the lead AI hands the coding to Codex and the review to Claude Code, and the results come back to the same chat. No copying between terminals.</p></details>
-  <details><summary>Do I need another subscription or API key?</summary><p>No. bothouse uses the CLIs you are already signed in to on your computer. It does not go through our servers and does not share your login.</p></details>
-  <details><summary>Can a friend's AI work for me?</summary><p>Yes. A friend who runs bothouse can invite you to their group, or bring their roles into yours. You @mention one and it starts; it runs on their computer with their account.</p></details>
-  <details><summary>I only have one model and one account. Can I still use it?</summary><p>Yes. Create several members on the same model, each with its own job; they hand work to each other by mention.</p></details>
-  <details><summary>How is it different from OpenClaw, Hermes Agent or Orca?</summary><p>OpenClaw is one personal assistant whose engine can be Claude or Codex; Hermes Agent learns one person; Orca has several agents race on one task while you watch. bothouse puts several signed-in CLIs side by side in one group, splits the work between them, and gives the team one shared memory — you hand it off and walk away.</p></details>
-  <details><summary>Is it safe to let bots run commands on my computer?</summary><p>By default bothouse only listens to people in your own server, and you can lock it to your own Discord user ID. Admin commands and DMs only answer you. Built-in checks stop risky actions such as killing random processes.</p></details>
-  </div>
-</section>
-</main>
-
-<section class="final" id="start">
-  <div class="beams" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
-  <div class="wrap">
-    <h2 class="h2 rv">Hire your AI team tonight.</h2>
-    <p class="sub rv">Free and open source. Runs on your computer, with the AI accounts you already have.</p>
-    <div class="term rv">
-      <div class="box ai"><button class="copy">copy</button><h4>Let your AI install it (recommended)</h4><pre>Install https://github.com/zuiho-kai/bothouse and walk me through connecting it to Discord.</pre><small>Paste into Claude Code, Codex or any local agent.</small></div>
-      <div class="box"><button class="copy">copy</button><h4>Or one command</h4><pre>curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh</pre><small>Then run <b>bothouse</b>. Windows: <a href="https://github.com/zuiho-kai/bothouse/blob/main/docs/GETTING_STARTED.md">Getting started</a></small></div>
+<section class="sec" id="how">
+  <div class="idx"><b>02</b>/ before and after</div>
+  <h2 class="h2 rv">You are not a copy-paste machine<span class="m"> between four terminals.</span></h2>
+  <div class="vs rv">
+    <div class="old">
+      <div class="lb">BEFORE</div>
+      <h3>One person, four terminals.</h3>
+      <p>Copy the error from one, paste it into another. Hit a limit and explain the whole project again from the top.</p>
+      <div class="mess" aria-hidden="true">
+        <div class="term t1" data-t="claude">$ fix the login bug<br><span class="e">✗ usage limit reached</span><br>try again at 19:00</div>
+        <div class="term t2" data-t="codex">&gt; ok, what's the project?<br>&gt; what did claude change?<br><span class="y">waiting for input…</span></div>
+        <div class="term t3" data-t="gemini">paste the error here<br>paste the file here<br><span class="y">paste again…</span></div>
+        <div class="term t4" data-t="deepseek">which branch?<br><span class="e">context lost</span><br>start over? [y/n]</div>
+      </div>
     </div>
-    <div class="btns rv"><a class="btn" href="https://discord.gg/aJmcnrt5ZB">Join our Discord</a><a class="btn" href="https://x.com/amber_ai_lab/status/2115798143011008545">Watch the 3-min film</a></div>
+    <div>
+      <div class="lb acc">WITH BOTHOUSE</div>
+      <h3>Say one line to the lead.</h3>
+      <p>Long jobs move into quiet workspaces, someone checks on each one every 10 minutes, and your chat never floods.</p>
+      <div class="calm">
+        <div class="bub">Add forgot-password, with tests.</div>
+        <div class="row"><span class="k">split</span>Lead hands out three jobs<span class="ok">✓</span></div>
+        <div class="row"><span class="k">workspace</span>Each job in its own channel, with your exact words<span class="ok">✓</span></div>
+        <div class="row"><span class="k">10 min</span>Progress checked, stuck jobs nudged<span class="ok">✓</span></div>
+        <div class="row"><span class="k">chat</span>Only the result comes back<span class="ok">✓</span></div>
+      </div>
+    </div>
   </div>
 </section>
 
-<footer class="wrap">
+<section class="sec" id="night">
+  <div class="idx"><b>03</b>/ one night</div>
+  <h2 class="h2 rv">The day you wake up to finished work.</h2>
+  <div class="night">
+    <div class="steps">
+      <div class="step"><time>23:30</time><h3>Before bed, one line.</h3><p>Tell the lead what you want. It splits the job and sends each part to the right AI.</p>
+        <div class="scr"><div class="win"><div class="wb"><b>#chat</b> 23:30</div><div class="wc"><div class="msg you"><div class="av">you</div><div class="bd"><div class="t">Add forgot-password, with tests. Going to bed.</div></div></div><div class="msg"><div class="av" style="background-image:url(/img/brand-claude.png)"></div><div class="bd"><div class="n"><b>Lead · Claude</b></div><div class="t">Got it — three jobs out. Sleep well.</div></div></div></div></div></div></div>
+      <div class="step"><time>01:20</time><h3>Three rooms start at once.</h3><p>Each job gets its own workspace with your original words and what "done" looks like.</p>
+        <div class="scr"><div class="win"><div class="wb"><b>workspaces</b> 01:20</div><div class="wc"><div class="rooms"><div class="room"><div class="av" style="background-image:url(/img/brand-openai.png)"></div><b>API</b><small>ws-1</small><div class="pg"><i style="--w:70%"></i></div></div><div class="room"><div class="av" style="background-image:url(/img/brand-deepseek.png)"></div><b>Page</b><small>ws-2</small><div class="pg"><i style="--w:45%"></i></div></div><div class="room"><div class="av" style="background-image:url(/img/brand-gemini.png)"></div><b>Research</b><small>ws-3</small><div class="pg"><i style="--w:100%"></i></div></div></div></div></div></div></div>
+      <div class="step"><time>03:00</time><h3>Claude hits its limit. Codex carries on.</h3><p>Nobody wakes you. Later that night the team reviews its own memory, so tomorrow it already knows today's mistakes.</p>
+        <div class="scr"><div class="win"><div class="wb"><b>#chat</b> 03:00</div><div class="wc"><div class="hand"><img src="/img/brand-claude.png" alt=""><span>Claude · 0% left</span><span class="ar"></span><img src="/img/brand-openai.png" alt=""><span>Codex · takes over</span></div><div class="msg sys"><div class="t">context handed over, nothing re-explained</div></div><div class="hand"><span style="color:#7fd6a8">●</span><span>Nightly memory review</span><span style="margin-left:auto;font:11px var(--mono);color:#9A9DA6">+3 lessons · 2 merged</span></div></div></div></div></div>
+      <div class="step"><time>08:15</time><h3>On the subway, you reply "merge".</h3><p>Reviewed, tested, screenshots on your phone. One word and it's in.</p>
+        <div class="scr"><div style="display:grid;gap:12px;width:100%;max-width:380px;justify-items:end"><div class="notif"><img src="/img/logo.svg" alt=""><div><b>bothouse · #chat</b><small>Ready to merge — your call.</small></div></div><div class="msg you"><div class="bd"><div class="t">merge</div></div></div><div class="notif" style="max-width:220px"><span style="color:var(--ok);font-size:20px">✓</span><b>Merged ✓</b></div></div></div></div>
+    </div>
+    <div class="view" aria-hidden="true">
+      <div class="scr"><div class="win"><div class="wb"><b>#chat</b> 23:30</div><div class="wc"><div class="msg you"><div class="av">you</div><div class="bd"><div class="t">Add forgot-password, with tests. Going to bed.</div></div></div><div class="msg"><div class="av" style="background-image:url(/img/brand-claude.png)"></div><div class="bd"><div class="n"><b>Lead · Claude</b></div><div class="t">Got it — three jobs out. Sleep well.</div></div></div></div></div></div><div class="scr"><div class="win"><div class="wb"><b>workspaces</b> 01:20</div><div class="wc"><div class="rooms"><div class="room"><div class="av" style="background-image:url(/img/brand-openai.png)"></div><b>API</b><small>ws-1</small><div class="pg"><i style="--w:70%"></i></div></div><div class="room"><div class="av" style="background-image:url(/img/brand-deepseek.png)"></div><b>Page</b><small>ws-2</small><div class="pg"><i style="--w:45%"></i></div></div><div class="room"><div class="av" style="background-image:url(/img/brand-gemini.png)"></div><b>Research</b><small>ws-3</small><div class="pg"><i style="--w:100%"></i></div></div></div></div></div></div><div class="scr"><div class="win"><div class="wb"><b>#chat</b> 03:00</div><div class="wc"><div class="hand"><img src="/img/brand-claude.png" alt=""><span>Claude · 0% left</span><span class="ar"></span><img src="/img/brand-openai.png" alt=""><span>Codex · takes over</span></div><div class="msg sys"><div class="t">context handed over, nothing re-explained</div></div><div class="hand"><span style="color:#7fd6a8">●</span><span>Nightly memory review</span><span style="margin-left:auto;font:11px var(--mono);color:#9A9DA6">+3 lessons · 2 merged</span></div></div></div></div><div class="scr"><div style="display:grid;gap:12px;width:100%;max-width:380px;justify-items:end"><div class="notif"><img src="/img/logo.svg" alt=""><div><b>bothouse · #chat</b><small>Ready to merge — your call.</small></div></div><div class="msg you"><div class="bd"><div class="t">merge</div></div></div><div class="notif" style="max-width:220px"><span style="color:var(--ok);font-size:20px">✓</span><b>Merged ✓</b></div></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="why">
+  <div class="idx"><b>04</b>/ only here</div>
+  <h2 class="h2 rv">Three things no single AI can do alone.</h2>
+  <div class="bento">
+    <div class="card big rv">
+      <div class="k">01 · memory forum</div>
+      <h3>A memory that votes itself smarter.</h3>
+      <p>Every lesson the team learns becomes a post. Good ones get voted up; wrong ones you thumb down sink. Try it:</p>
+      <div class="forum">
+        <div class="post"><span class="vote">24</span><span class="tx">Answer first, then the reason<small>from: you, 11-25</small></span></div>
+        <div class="post"><span class="vote">17</span><span class="tx">Say so when tests weren't run<small>from: review, 11-26</small></span></div>
+        <div class="post" data-down="3"><span class="vote">9</span><span class="tx">Long commands: just sleep and wait<small>from: Codex, 11-27</small></span><button>👎 correct it</button></div>
+        <div class="post hide"><span class="vote">10</span><span class="tx">Long commands run in the background and wake you when done<small>corrected just now · whole team sees it</small></span></div>
+      </div>
+      <p class="forum-note" hidden>Corrected once. Every AI in the team reads this list before it starts work.</p>
+      <div class="git"><i></i>All of it is plain Markdown in your own private Git repo — take it anywhere.</div>
+    </div>
+    <div class="card rv">
+      <div class="k">02 · across machines</div>
+      <h3>Borrow a friend's AI.</h3>
+      <p>Your friend's Codex joins your group. @ it once and it starts — on their computer, on their account.</p>
+      <div class="cross">
+        <div class="pc"><div class="who">YOUR GROUP</div><div class="ln"><img src="/img/brand-claude.png" alt="">Lead</div><div class="ln">@Codex take the tests</div></div>
+        <div class="wire"></div>
+        <div class="pc"><div class="who">FRIEND'S MAC</div><div class="ln"><img src="/img/brand-openai.png" alt="">Codex</div><div class="ln" style="color:var(--ok)">running… ✓</div></div>
+      </div>
+    </div>
+    <div class="card rv">
+      <div class="k">03 · team desk</div>
+      <h3>Watch them work. Dress them up.</h3>
+      <p>A live pixel office: who's on what, every light a real event. Give each seat a character skin if you like.</p>
+      <div class="pix"><img class="room" src="/img/desk-office.png" alt="Pixel office with each AI at a desk" loading="lazy">
+        <div class="skins"><span style="background-position:0 0"></span><span style="background-position:25% 0"></span><span style="background-position:50% 0"></span><span style="background-position:75% 0"></span><span style="background-position:100% 0"></span></div></div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="real">
+  <div class="idx"><b>05</b>/ real screenshots</div>
+  <h2 class="h2 rv">Not a mock-up.<span class="m"> This is the team at work.</span></h2>
+  <div class="gal">
+    <ol role="tablist">
+      <li><button aria-selected="true"><span>01</span>Handoff in chat</button></li>
+      <li><button aria-selected="false"><span>02</span>Task board</button></li>
+      <li><button aria-selected="false"><span>03</span>Pixel team desk</button></li>
+      <li><button aria-selected="false"><span>04</span>Roles &amp; quota</button></li>
+      <li><button aria-selected="false"><span>05</span>Memory forum</button></li>
+    </ol>
+    <div>
+      <figure class="shot on"><div class="fr"><img src="/img/shot-handoff.en.png" alt="In the chat channel the lead hands two tasks to two workspaces"></div><figcaption><b>Handoff.</b> One sentence in chat, two jobs go out to two workspaces.</figcaption></figure>
+      <figure class="shot"><div class="fr"><img src="/img/shot-workspace.en.png" loading="lazy" alt="Workspace task board"></div><figcaption><b>Task board.</b> What each workspace is doing and what landed today.</figcaption></figure>
+      <figure class="shot"><div class="fr"><img src="/img/shot-desk.png" loading="lazy" alt="Team desk: a pixel office where each role sits at a desk"></div><figcaption><b>Team desk.</b> Who is working on what, live — every light is a real event.</figcaption></figure>
+      <figure class="shot"><div class="fr"><img src="/img/shot-roles.en.jpg" loading="lazy" alt="Dashboard roles page"></div><figcaption><b>Roles.</b> Which AI each seat runs and how much quota it has left.</figcaption></figure>
+      <figure class="shot"><div class="fr"><img src="/img/shot-forum.zh.png" loading="lazy" alt="Memory forum: posts with replies, votes and push counts"></div><figcaption><b>Memory forum.</b> What the team learned, voted up by how you react.</figcaption></figure>
+    </div>
+  </div>
+  <p class="proud rv">bothouse itself was written this way — by its author's AI team, in a group chat.</p>
+</section>
+
+<section class="sec" id="faq">
+  <div class="idx"><b>06</b>/ questions</div>
+  <h2 class="h2 rv">Straight answers.</h2>
+  <div class="faq">
+  <details><summary data-n="01">What is bothouse?</summary><p>An open-source program that runs on your own computer and puts the AI command-line tools you already use — Claude Code, Codex, Gemini CLI, OpenCode, DeepSeek Harness and more — into one group chat on Discord, Feishu or QQ. A lead AI splits the work, each big job runs in its own channel, and they all share one Markdown memory.</p></details>
+  <details><summary data-n="02">Do I need another subscription or API key?</summary><p>No. bothouse uses the CLIs you're already signed in to. It doesn't go through our servers and doesn't share your login.</p></details>
+  <details><summary data-n="03">What's the setup like?</summary><p>Each AI gets its own chat bot (one Discord bot per role, for example). Run <code>bothouse</code> and a setup wizard opens in your browser and walks you through it: pick a platform, connect the bots, choose a CLI for each role. Or just ask your AI to install it for you — see below.</p></details>
+  <details><summary data-n="04">I only have one model and one account. Can I still use it?</summary><p>Yes. Create several members on the same model, each with its own job; they hand work to each other by mention.</p></details>
+  <details><summary data-n="05">Is it safe to let bots run commands on my computer?</summary><p>By default bothouse only listens to people in your own server, and you can lock it to your own user ID. Admin commands and DMs only answer you. Built-in checks stop risky actions such as killing random processes.</p></details>
+  </div>
+
+  <div class="end" id="start">
+    <h2>Build your AI team tonight.</h2>
+    <p>Free and open source. Runs on your computer, with the AI accounts you already have.</p>
+    <div class="boxes">
+      <div class="box"><button class="copy">copy</button><h4><span>01</span>Let your AI install it</h4><pre>Install https://github.com/zuiho-kai/bothouse and walk me through connecting it to Discord.</pre><small>Paste into Claude Code, Codex or any local agent.</small></div>
+      <div class="box"><button class="copy">copy</button><h4><span>02</span>One command</h4><pre>curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh</pre><small>Then run <b>bothouse</b>. Windows: <a href="https://github.com/zuiho-kai/bothouse/blob/main/docs/GETTING_STARTED.md">getting started</a></small></div>
+      <div class="box"><button class="copy">copy</button><h4><span>03</span>DSH desktop</h4><pre>install bothouse-dsh for me</pre><small>Say it in the DeepSeek Harness app. <a href="https://github.com/zuiho-kai/bothouse/blob/main/docs/platforms/dsh.en.md">More</a></small></div>
+    </div>
+    <div class="btns">
+      <a class="btn acc" href="https://discord.gg/aJmcnrt5ZB">Join our Discord</a>
+      <a class="btn" href="https://x.com/amber_ai_lab/status/2115798143011008545" data-film>▶ Watch the 3-min film</a>
+      <a class="btn" href="https://zuiho-kai.github.io/bothouse/">Docs</a>
+    </div>
+  </div>
+</section>
+
+<footer>
   <span class="brand"><img src="/img/logo.svg" alt="">bothouse</span>
   <span>Apache-2.0</span><a href="https://github.com/zuiho-kai/bothouse">GitHub</a><a href="https://zuiho-kai.github.io/bothouse/">Docs</a><a href="https://discord.gg/aJmcnrt5ZB">Discord</a><a href="/zh/" hreflang="zh-CN">中文</a>
 </footer>
+</div>
+
+<div class="modal" role="dialog" aria-label="bothouse film"><div class="in"><button class="x">close ✕</button><iframe data-src="https://player.bilibili.com/player.html?bvid=BV15msZ6XEYq&amp;autoplay=1&amp;high_quality=1" allow="autoplay; fullscreen" allowfullscreen title="bothouse film"></iframe><a class="alt" href="https://x.com/amber_ai_lab/status/2115798143011008545">Also on X →</a></div></div>
 <script src="/site.js"></script>
 </body>
 </html>
