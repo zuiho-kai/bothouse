@@ -452,15 +452,15 @@ def judge(batch, prompt, fmt, schema):
     model's final response shape）。返回 turns 列表。"""
     text = prompt + "\n\n".join(fmt(i, t) for i, t in enumerate(batch))
     CALLS[0] += 1
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        json.dump(schema, sf)
-        sf.flush()
-        r = subprocess.run(["codex", "exec", *(["-m", MODEL] if MODEL else []), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
+    with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
+        sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
+        sf.write_text(json.dumps(schema), encoding="utf-8")
+        r = subprocess.run([shutil.which("codex") or "codex", "exec", *(["-m", MODEL] if MODEL else []), "-c", "notify=[]", "--skip-git-repo-check",
+                            "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"],
                            input=text, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
-        return json.loads(Path(out.name).read_text(encoding="utf-8"))["turns"]
+        return json.loads(out.read_text(encoding="utf-8"))["turns"]
 
 
 def cites():

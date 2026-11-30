@@ -1046,7 +1046,8 @@ func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
 	if name == "" {
 		name = truncateStr(job.Prompt, 30)
 	}
-	text := fmt.Sprintf("⚠️ 定时任务「%s」失败：%s", name, truncateStr(err.Error(), 200))
+	// 600: room for the output tail a failed shell job carries (shellExitError), not just "exit code 1".
+	text := fmt.Sprintf("⚠️ 定时任务「%s」失败：%s", name, truncateStr(err.Error(), 600))
 	cs.mu.RLock()
 	engines := make([]*Engine, 0, len(cs.engines)+1)
 	if e, ok := cs.engines[job.Project]; ok {

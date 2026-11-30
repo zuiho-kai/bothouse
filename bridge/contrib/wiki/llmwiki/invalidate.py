@@ -14,7 +14,7 @@ resolve_edge（github.com/getzep/graphiti 提交 7e0342a4）的 contradiction �
 
   invalidate.py [--root DIR] [--dry]     对 DIR（默认本 wiki）工作区相对 HEAD 的改动跑一遍；--dry 只打印
 """
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,15 +73,15 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["results
 
 def codex_ask(prompt):
     """独立调用（score_night、命令行）：codex 只读沙箱 + --output-schema，同 score_night.judge。"""
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        json.dump(SCHEMA, sf)
-        sf.flush()
-        r = subprocess.run(["codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
+    with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
+        sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
+        sf.write_text(json.dumps(SCHEMA), encoding="utf-8")
+        r = subprocess.run([shutil.which("codex") or "codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
+                            "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"],
                            input=prompt, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
-        return Path(out.name).read_text(encoding="utf-8")
+        return out.read_text(encoding="utf-8")
 
 
 def _json(text):
