@@ -180,6 +180,7 @@ export function createCardRuntime(rt: PetRuntime) {
       card,
       cfgRef,
       drag,
+      getMenuText: props.getMenuText,
       live: liveRef,
       menuItemsRef,
       motion,

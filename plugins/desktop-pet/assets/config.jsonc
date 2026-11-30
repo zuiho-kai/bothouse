@@ -168,6 +168,8 @@
   // 也可在用户配置（main-config.jsonc）顶层覆盖，设置页「全局开关」里的托盘开关写的就是它。
   // 改动后保存即生效（宿主会重启桌面 Helper，桌面宠物窗口会重建一次）。
   "trayEnabled": true,
+  // Menu language: "system" uses the desktop or browser language, "en" and "zh" override it.
+  "locale": "system",
   // ===================== 工作状态联动文案（条目级，与 animations/physics 同级；种类文件 pet/<名>-config.json 顶层可覆盖） =====================
   // 工作状态气泡文本（pets[].workStatusEnabled 开启时展示；仅在 events.workStatus 动画触发时弹）。
   // 结构 = 二维数组，外层索引即档位（与 events.workStatus 动画索引一一对应，勿在中间插入新档）：

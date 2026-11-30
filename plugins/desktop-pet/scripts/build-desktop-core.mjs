@@ -3,7 +3,7 @@
  * 把共享层（src/shared）构建成桌面 Helper 的经典 script：runtime/electron-helper/shared-core.js，挂到全局 window.PetShared。
  * 必须是经典 script 而非 ESM：桌面 Helper 从 file:// 载入页面，Chromium 对 file:// 的 ES module 有 CORS 限制。
  * shared-core.js 先于 renderer.js 加载，renderer 直接读全局，不再另建模块系统。
- * 只产这一份构建产物，不做类型检查、不写声明；由发布链的 npm run build:desktop-core 调用。
+ * 同时生成 Electron 主进程托盘使用的 CommonJS 菜单字典。
  * @module dsh-pet/scripts/build-desktop-core
  */
 import { rolldown } from 'rolldown';
@@ -34,6 +34,16 @@ try {
   const code = readFileSync(OUT, 'utf8');
   if (!code.startsWith('/**')) writeFileSync(OUT, banner + '\n' + code);
   console.log('[build-desktop-core] ✓ runtime/electron-helper/shared-core.js (window.PetShared)');
+
+  const locales = await rolldown({
+    input: join(ROOT, 'src', 'menu-locales', 'index.ts'),
+    platform: 'node',
+  });
+  await locales.write({
+    format: 'cjs',
+    file: join(ROOT, 'runtime', 'electron-helper', 'menu-locales.cjs'),
+  });
+  console.log('[build-desktop-core] ✓ runtime/electron-helper/menu-locales.cjs');
 } catch (error) {
   console.error('[build-desktop-core] build failed:', error);
   process.exit(1);

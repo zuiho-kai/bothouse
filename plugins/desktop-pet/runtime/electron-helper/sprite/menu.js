@@ -97,7 +97,6 @@ Object.assign(PetSprite.prototype, {
     // 放在最后——「更多」不插在工具项与动作之间。
     const more = S.buildMoreBranch(this.menuItems, text);
     const tree = tools.concat(S.buildMenuTree(this.animations, text), tail, more ? [more] : []);
-    if (!tree.length) return;
     this.menuOpen = true;
     this.setInteractive(true); // 菜单是窗口内 DOM：悬停期间整窗保持可交互，关闭后恢复命中区穿透
     this.syncInputBusy();

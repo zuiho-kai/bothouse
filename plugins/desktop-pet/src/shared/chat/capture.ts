@@ -18,12 +18,13 @@ function waitForFrame(video: HTMLVideoElement): Promise<void> {
 /**
  * 截取当前屏幕的一帧。
  *
+ * @param unavailableMessage - 当前环境不支持截屏时显示的本地化提示。
  * @returns 已压进预算的图片。
  * @throws 环境不支持、用户取消或页面策略禁止 display-capture 时。
  */
-export async function captureDisplayFrame(): Promise<EncodedImage> {
+export async function captureDisplayFrame(unavailableMessage: string): Promise<EncodedImage> {
   const media = navigator.mediaDevices;
-  if (!media || typeof media.getDisplayMedia !== 'function') throw new Error('当前环境不支持截屏');
+  if (!media || typeof media.getDisplayMedia !== 'function') throw new Error(unavailableMessage);
   const stream = await media.getDisplayMedia({ video: true, audio: false });
   try {
     const video = document.createElement('video');

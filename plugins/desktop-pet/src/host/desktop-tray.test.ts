@@ -7,6 +7,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { getMenuText } from '../menu-locales/index.ts';
 
 /** 托盘模块是给 Helper 用的 CJS，没有类型声明：这里按用到的形状窄化。 */
 interface TrayModule {
@@ -34,14 +35,19 @@ function harness(options: {
   isBridge?: boolean;
   canQuit?: boolean;
   pets?: Array<Record<string, unknown>>;
+  locale?: string;
+  systemLanguage?: string;
 }) {
   const requests: string[] = [];
   const bodies: string[] = [];
   const quits: string[] = [];
   const menus: MenuItem[][] = [];
+  const toolTips: string[] = [];
 
   class FakeTray {
-    setToolTip(): void {}
+    setToolTip(text: string): void {
+      toolTips.push(text);
+    }
     setContextMenu(menu: unknown): void {
       menus.push((menu as { template: MenuItem[] }).template);
     }
@@ -52,6 +58,8 @@ function harness(options: {
 
   const deps = {
     app: { quit: () => quits.push('app.quit') },
+    systemLanguage: () => options.systemLanguage ?? 'zh-CN',
+    getMenuText,
     Tray: FakeTray,
     Menu: { buildFromTemplate: (template: MenuItem[]) => ({ template }) },
     nativeImage: {
@@ -61,7 +69,7 @@ function harness(options: {
       requests.push(method + ' ' + url);
       if (body !== undefined) bodies.push(body);
       if (url.endsWith('/config')) {
-        return { status: 200, body: JSON.stringify({ main: { pets: options.pets ?? [] } }) };
+        return { status: 200, body: JSON.stringify({ main: { pets: options.pets ?? [], locale: options.locale } }) };
       }
       if (url.endsWith('/quit')) {
         return { status: 200, body: JSON.stringify({ canQuit: options.canQuit === true }) };
@@ -77,7 +85,7 @@ function harness(options: {
   };
 
   const tray = createTray(deps);
-  return { tray, requests, bodies, quits, menus };
+  return { tray, requests, bodies, quits, menus, toolTips };
 }
 
 /** 取最后一次构建出来的菜单模板。 */
@@ -86,6 +94,25 @@ function lastMenu(menus: MenuItem[][]): MenuItem[] {
   assert.ok(menu, '托盘应已构建出菜单');
   return menu;
 }
+
+test('the tray follows the system language and refreshes when the saved language changes', async () => {
+  const options = { systemLanguage: 'en-US', locale: 'system', pets: [{ id: 'a', name: '橘', display: 'both' }] };
+  const { tray, menus, toolTips } = harness(options);
+
+  await tray.start();
+  assert.deepEqual(
+    lastMenu(menus)
+      .filter((item) => item.label)
+      .map((item) => item.label),
+    ['橘', 'Quit'],
+  );
+  assert.deepEqual(toolTips, ['bothouse desktop pet']);
+
+  options.locale = 'zh';
+  await tray.refresh();
+  assert.ok(lastMenu(menus).some((item) => item.label === '退出'));
+  assert.deepEqual(toolTips, ['bothouse desktop pet', 'dsh-pet 桌面宠物']);
+});
 
 describe('createTray —— 勾选与点击', () => {
   test('勾选状态来自配置：含 desktop / both 的两只被打勾', async () => {

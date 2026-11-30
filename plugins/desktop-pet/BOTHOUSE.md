@@ -13,7 +13,7 @@
 
 | 菜单项 | 上游 | 现在 |
 | --- | --- | --- |
-| 打开 AI 设置 | 打开桌宠自己的 AI 设置页 | 打开 bothouse 管理页（`runtime/electron-helper/main/ipc.js`） |
+| 打开桌宠设置 / 打开 bothouse 管理页 | 打开桌宠自己的设置页 | 打开 bothouse 管理页（`runtime/electron-helper/main/ipc.js`） |
 | 查看余额 | 查桌宠配的模型服务商余额 | bothouse 的用量：今天、本月的回复次数、tokens、估算花费（`/api/v1/usage/roles`） |
 | 待办事项 | 本地 todos.json | 团队任务板上没收口的活，只读（新增 `/api/v1/team/board`）；在桌宠里新建、勾掉会提示去任务板改 |
 | 碎碎念 | 桌宠自己的模型现编一句 | 绑定角色这次启动后说过的话里随机一句 |
