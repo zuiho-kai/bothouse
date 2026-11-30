@@ -165,6 +165,8 @@ DEFAULTS = {
     # 记忆推送/夜间标注目录（tags.jsonl）："" = <数据目录>/gate；本机实验版在 ~/.bothouse/gate-exp
     "gate_dir": "",
     "api_concurrency": 6,  # source: measured 2026-11-20, six concurrent calls all succeeded
+    # 来源：沿用 2026-11-30 频道定案的近 24 小时保护窗口口径。
+    "archive_retention_hours": 24,
 }
 
 
@@ -186,6 +188,9 @@ def load_config(repo):
         cfg.update(user)
     if not isinstance(cfg["fact_update_review"], bool):
         sys.exit(f"{path}: fact_update_review must be true or false")
+    hours = cfg["archive_retention_hours"]
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)) or hours < 0:
+        sys.exit(f"{path}: archive_retention_hours must be a non-negative number")
     cfg["bots"] = load_bots(BRIDGE_CONFIG, cfg["bots"])
     BOTS.clear()
     BOTS.update({k: tuple(v) for k, v in cfg["bots"].items()})
@@ -266,6 +271,8 @@ HOLDER = ".ingest.running"  # next to LOCK: {"pid", "since", "argv"} of the run 
 # day rounds median 11 min, p95 100 min, p99 178 min; nightly (02-04 h start) longest 371 min.
 LOCK_WAIT = 3 * 3600  # a waiter (nightly/lint, --selffix-done, --make-room) skips its round after this: > day p99
 LOCK_STUCK = 8 * 3600  # a holder this long is reported stuck (alert()): > the longest nightly round
+# 来源：沿用 2026-11-30 频道定案的近 24 小时保护窗口口径。
+ARCHIVE_RETENTION_HOURS = CFG["archive_retention_hours"]
 USAGE = WIKI / ".ingest-usage.tsv"  # per model pass: token breakdown (subscription quota, not money)
 USAGE_COLS = ["time", "label", "model", "turns", "input", "cache_read", "cache_write", "output", "thinking", "est_usd"]
 IDLE_MIN = 30
@@ -1293,8 +1300,142 @@ def replace_work(head):
         archives.mkdir(exist_ok=True)
         archived = Path(tempfile.mkdtemp(dir=archives)) / "worktree"
         block_contract.git(REPO, "worktree", "move", str(WORK), str(archived))
+        try:
+            os.utime(archived, None)
+        except OSError:
+            pass
         log(f"retained worktree: {archived}")
     block_contract.git(REPO, "worktree", "add", "--detach", str(WORK), head)
+
+
+def _archive_worktrees(repo, archives_dir, work_dir):
+    """Parse registered git worktrees strictly inside `archives_dir`, excluding `repo` and `work_dir`."""
+    raw = subprocess.run(
+        ["git", "-c", "core.quotepath=off", "worktree", "list", "--porcelain"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+    entries = []
+    for stanza in raw.strip().split("\n\n"):
+        lines = [line for line in stanza.splitlines() if line.strip()]
+        if not lines or not lines[0].startswith("worktree "):
+            continue
+        raw_path = Path(lines[0][9:])
+        if raw_path.is_symlink():
+            continue
+        wt_path = raw_path.resolve()
+        if wt_path in (repo, work_dir, archives_dir) or not wt_path.is_relative_to(archives_dir):
+            continue
+        attrs = set(lines[1:])
+        entries.append((wt_path, any(a == "locked" or a.startswith("locked ") for a in attrs),
+                        any(a == "prunable" or a.startswith("prunable ") for a in attrs)))
+    return entries
+
+
+def _remove_empty_archive_parent(wt_path, archives_dir):
+    """Remove only the empty mkdtemp wrapper directory that replace_work() created inside `archives_dir`."""
+    parent = wt_path.parent
+    if parent != archives_dir and parent.parent == archives_dir:
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
+
+
+def clean_archives(max_age_hours=None, dry_run=False, now=None, auto=False):
+    """Safely rotate/remove expired git worktrees under .ingest-archives while the caller holds LOCK.
+
+    Only registered worktrees strictly inside REPO/.ingest-archives are removed via `git worktree remove --force`;
+    non-worktree directories (e.g. block-reviews/, 853-unregistered-tooling/) and recent/locked worktrees are skipped.
+    """
+    summary = {
+        "dry_run": dry_run,
+        "retention_hours": ARCHIVE_RETENTION_HOURS if max_age_hours is None else max_age_hours,
+        "removed": 0, "would_remove": 0, "kept_recent": 0, "kept_locked": 0,
+        "skipped_non_worktree": 0, "pruned": 0, "failed": 0, "errors": [],
+    }
+    archives_raw = REPO / ".ingest-archives"
+    if not archives_raw.is_dir() or archives_raw.is_symlink():
+        return summary
+    repo_dir = REPO.resolve()
+    work_dir = WORK.resolve()
+    archives_dir = archives_raw.resolve()
+    current = time.time() if now is None else now
+    cutoff = current - summary["retention_hours"] * 3600
+    worktrees = _archive_worktrees(repo_dir, archives_dir, work_dir)
+    registered_paths = {wt for wt, _, _ in worktrees}
+    known_parents = {wt.parent for wt in registered_paths if wt.parent != archives_dir}
+    for item in archives_dir.iterdir():
+        if item.is_symlink():
+            summary["skipped_non_worktree"] += 1
+            continue
+        resolved = item.resolve()
+        if resolved not in registered_paths and resolved not in known_parents:
+            summary["skipped_non_worktree"] += 1
+    prunable_targets = []
+    for wt_path, is_locked, is_prunable in worktrees:
+        if auto and budget.stopped():
+            break
+        if is_locked:
+            summary["kept_locked"] += 1
+            continue
+        if is_prunable or not wt_path.exists():
+            prunable_targets.append(wt_path)
+            continue
+        marker = wt_path / ".git"
+        stat_target = marker if marker.exists() else wt_path
+        if stat_target.stat().st_mtime > cutoff:
+            summary["kept_recent"] += 1
+            continue
+        if dry_run:
+            summary["would_remove"] += 1
+            continue
+        r = subprocess.run(
+            ["git", "worktree", "remove", "--force", str(wt_path)],
+            cwd=repo_dir, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or f"rc={r.returncode}").strip()
+            summary["failed"] += 1
+            summary["errors"].append(f"{wt_path}: {err}")
+            log(f"clean-archives: skipped {wt_path}: {err}")
+            continue
+        summary["removed"] += 1
+        _remove_empty_archive_parent(wt_path, archives_dir)
+    if prunable_targets:
+        if dry_run:
+            summary["pruned"] = len(prunable_targets)
+        else:
+            for wt_path in prunable_targets:
+                _remove_empty_archive_parent(wt_path, archives_dir)
+            pr = subprocess.run(["git", "worktree", "prune"], cwd=repo_dir, capture_output=True, text=True)
+            if pr.returncode == 0:
+                summary["pruned"] = len(prunable_targets)
+            else:
+                err = (pr.stderr or pr.stdout or f"rc={pr.returncode}").strip()
+                summary["failed"] += 1
+                summary["errors"].append(f"worktree prune: {err}")
+                log(f"clean-archives: worktree prune failed: {err}")
+    if not auto or summary["removed"] or summary["pruned"] or summary["failed"]:
+        log(f"clean-archives{' (dry-run)' if dry_run else ''}: removed={summary['removed']} "
+            f"would_remove={summary['would_remove']} kept_recent={summary['kept_recent']} "
+            f"kept_locked={summary['kept_locked']} skipped_non_worktree={summary['skipped_non_worktree']} "
+            f"pruned={summary['pruned']} failed={summary['failed']}")
+    return summary
+
+
+def run_clean_archives(max_age_hours=None, dry_run=False):
+    """Acquire LOCK (non-blocking) and run archive cleanup, printing the summary."""
+    with open(LOCK, "w") as lk:
+        try:
+            take_lock(lk, False, "--clean-archives")
+        except BlockingIOError:
+            msg = f"another ingest run holds {LOCK}; skipping archive cleanup"
+            log(f"clean-archives: {msg}")
+            print(msg, file=sys.stderr)
+            return 1, None
+        summary = clean_archives(max_age_hours=max_age_hours, dry_run=dry_run)
+    print(json.dumps(summary, ensure_ascii=False))
+    return (1 if summary["failed"] else 0), summary
 
 
 # Files WORK rewrites itself every pass: block_contract.catalog() regenerates the catalog from the frozen coverage
@@ -6321,7 +6462,14 @@ def main():
     ap.add_argument("--hook", action="store_true")
     ap.add_argument("--selffix-done", action="store_true", help="self-fix done: unpause its sessions (next run re-ingests)")
     ap.add_argument("--make-room", metavar="DOMAIN", help="split this full domain/subdomain into subdomains now (e.g. refs)")
+    ap.add_argument("--clean-archives", action="store_true", help="remove expired archived worktrees under .ingest-archives while holding .ingest.lock")
+    ap.add_argument("--dry-run", action="store_true", help="with --clean-archives: report without removing")
+    ap.add_argument("--max-age-hours", type=float, default=None, help="with --clean-archives: retention window in hours (default from config)")
     a = ap.parse_args()
+    if (a.dry_run or a.max_age_hours is not None) and not a.clean_archives:
+        ap.error("--dry-run and --max-age-hours require --clean-archives")
+    if a.max_age_hours is not None and a.max_age_hours < 0:
+        ap.error("--max-age-hours must be >= 0")
     if a.hook:  # return at once: the hook has a timeout and the session is closing
         sid = json.load(sys.stdin).get("session_id")
         if sid and not os.environ.get("WIKI_INGEST"):
@@ -6336,6 +6484,9 @@ def main():
         return
     if os.environ.get("WIKI_INGEST"):
         return  # inside an ingest run: never recurse
+    if a.clean_archives:
+        rc, _ = run_clean_archives(max_age_hours=a.max_age_hours, dry_run=a.dry_run)
+        sys.exit(rc)
     if a.status:
         with open(LOCK, "w") as lk:
             try:
@@ -6391,6 +6542,7 @@ def main():
             prepare()
             nightly(a) if a.nightly else run(a)
             push()
+            clean_archives(auto=True)
             if MIRROR_TO and not budget.exhausted():
                 mirror(state())
         # Pending is one round, including hooks queued while it ran. Their hints

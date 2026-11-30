@@ -741,5 +741,197 @@ class BlockContract(unittest.TestCase):
         db.close()
 
 
+class ArchiveRotation(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(dir=ARTIFACTS))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)])
+        self.repo = self.root / "wiki"
+        self.transcripts = self.root / "transcripts"
+        self.transcripts.mkdir()
+        (self.repo / "misc").mkdir(parents=True)
+        (self.repo / "MEMORY.md").write_text("- [misc](misc/README.md) — fixtures\n", encoding="utf-8")
+        (self.repo / "misc/README.md").write_text("# Misc\n- [source](source.md) — synthetic source\n", encoding="utf-8")
+        (self.repo / "misc/source.md").write_text(PAGE + FACT, encoding="utf-8")
+        (self.repo / "log.md").write_text("# Log\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".ingest*\n__pycache__/\n", encoding="utf-8")
+        (self.repo / "config.json").write_text(json.dumps({"transcripts": str(self.transcripts)}), encoding="utf-8")
+        self.git("init", "-q")
+        self.git("config", "user.name", "Synthetic Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "synthetic baseline")
+        self.patches = patch.multiple(
+            I, create=True, REPO=self.repo, WIKI=self.repo, WORK=self.repo / ".ingest-work",
+            HOME=self.repo, STATE=self.root / "state.sqlite", LOG=self.root / "run.log",
+            LOCK=self.repo / ".ingest.lock", ARCHIVE_RETENTION_HOURS=24,
+        )
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def _make_archived_worktree(self, dirty=False, age_hours=0, locked=False, extra_sibling=False):
+        I.sync_work()
+        if dirty:
+            (I.WORK / "misc/source.md").write_text(PAGE + FACT + "- dirty rejected\n", encoding="utf-8")
+            (I.WORK / "untracked.md").write_text("untracked\n", encoding="utf-8")
+        head = self.git("rev-parse", "HEAD")
+        I.replace_work(head)
+        archived = next(p for p in (self.repo / ".ingest-archives").glob("*/worktree") if p != I.WORK)
+        # Keep the newest newly archived one when multiple exist
+        archives = sorted((self.repo / ".ingest-archives").glob("*/worktree"),
+                          key=lambda p: (p / ".git").stat().st_mtime, reverse=True)
+        archived = archives[0]
+        if extra_sibling:
+            (archived.parent / "keep-sibling.txt").write_text("do not delete parent\n", encoding="utf-8")
+        if locked:
+            self.git("worktree", "lock", str(archived))
+        if age_hours:
+            ts = (archived / ".git").stat().st_mtime - age_hours * 3600
+            os.utime(archived, (ts, ts))
+            os.utime(archived / ".git", (ts, ts))
+        return archived
+
+    def _run_cli(self, *args):
+        env = {
+            **os.environ,
+            "WIKI_DIR": str(self.repo),
+            "WIKI_BRIDGE_CONFIG": str(self.root / "missing.toml"),
+            "AGENT_SESSIONS_DIR": str(self.root / "sessions"),
+            "HOME": str(self.root / "home"),
+        }
+        (self.root / "home").mkdir(exist_ok=True)
+        return subprocess.run(
+            [sys.executable, "-X", "utf8", "-I", str(Path(I.__file__).resolve()), *args],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+
+    def test_clean_archives_removes_expired_dirty_and_protects_recent_locked_and_non_worktrees(self):
+        old_dirty = self._make_archived_worktree(dirty=True, age_hours=48)
+        old_clean_with_sibling = self._make_archived_worktree(dirty=False, age_hours=48, extra_sibling=True)
+        recent = self._make_archived_worktree(dirty=True, age_hours=2)
+        locked_old = self._make_archived_worktree(dirty=True, age_hours=72, locked=True)
+        reviews_dir = self.repo / ".ingest-archives" / "block-reviews"
+        reviews_dir.mkdir(parents=True)
+        receipt = reviews_dir / "receipt.json"
+        receipt.write_text('{"ok": true}\n', encoding="utf-8")
+        biz_dir = self.repo / ".ingest-archives" / "853-unregistered-tooling" / "workflow"
+        biz_dir.mkdir(parents=True)
+        biz_file = biz_dir / "state.txt"
+        biz_file.write_text("keep me\n", encoding="utf-8")
+        outside_wt = self.root / "outside-wt"
+        self.git("worktree", "add", "--detach", str(outside_wt), "HEAD")
+
+        # 1) --dry-run inspects without deleting anything
+        dry = self._run_cli("--clean-archives", "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        dry_summary = json.loads(dry.stdout.strip())
+        self.assertEqual(dry_summary["would_remove"], 2)
+        self.assertEqual(dry_summary["kept_recent"], 1)
+        self.assertEqual(dry_summary["kept_locked"], 1)
+        self.assertEqual(dry_summary["skipped_non_worktree"], 2)
+        self.assertTrue(old_dirty.exists())
+        self.assertTrue(old_clean_with_sibling.exists())
+
+        # 2) Held .ingest.lock refuses cleanup cleanly
+        lock_file = self.repo / ".ingest.lock"
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl, sys, time; f=open(sys.argv[1],'w'); fcntl.flock(f, fcntl.LOCK_EX); print('locked', flush=True); sys.stdin.read()",
+             str(lock_file)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            blocked = self._run_cli("--clean-archives")
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("holds", blocked.stderr)
+            self.assertTrue(old_dirty.exists())
+        finally:
+            holder.stdin.close()
+            holder.stdout.close()
+            holder.wait(timeout=10)
+
+        # 3) Real run removes expired worktrees (including dirty) & empty wrapper, protects everything else
+        res = self._run_cli("--clean-archives")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        summary = json.loads(res.stdout.strip())
+        self.assertEqual(summary["removed"], 2)
+        self.assertEqual(summary["kept_recent"], 1)
+        self.assertEqual(summary["kept_locked"], 1)
+        self.assertEqual(summary["skipped_non_worktree"], 2)
+        self.assertEqual(summary["failed"], 0)
+        self.assertFalse(old_dirty.exists())
+        self.assertFalse(old_dirty.parent.exists())
+        self.assertFalse(old_clean_with_sibling.exists())
+        self.assertTrue((old_clean_with_sibling.parent / "keep-sibling.txt").exists())
+        self.assertTrue(recent.exists())
+        self.assertTrue(locked_old.exists())
+        self.assertTrue(receipt.exists())
+        self.assertTrue(biz_file.exists())
+        self.assertTrue(outside_wt.exists())
+
+        # 4) Idempotent on repeat run
+        again = self._run_cli("--clean-archives")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        again_summary = json.loads(again.stdout.strip())
+        self.assertEqual(again_summary["removed"], 0)
+        self.assertEqual(again_summary["kept_recent"], 1)
+        self.assertEqual(again_summary["kept_locked"], 1)
+        self.assertEqual(again_summary["skipped_non_worktree"], 3)  # sibling wrapper dir + block-reviews + 853
+
+    def test_clean_archives_isolates_single_item_failure_and_prunes_stale(self):
+        old1 = self._make_archived_worktree(age_hours=48)
+        old2 = self._make_archived_worktree(age_hours=48)
+        real_run = subprocess.run
+
+        def fail_first(cmd, *args, **kwargs):
+            if cmd[:3] == ["git", "worktree", "remove"] and str(old1.resolve()) in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "synthetic permission failure")
+            return real_run(cmd, *args, **kwargs)
+
+        with patch.object(I.subprocess, "run", side_effect=fail_first):
+            summary = I.clean_archives()
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["removed"], 1)
+        self.assertTrue(old1.exists())
+        self.assertFalse(old2.exists())
+
+        # Prunable worktree (deleted manually on disk) gets pruned cleanly
+        subprocess.run(["rm", "-rf", str(old1)], check=True)
+        pruned_summary = I.clean_archives()
+        self.assertEqual(pruned_summary["pruned"], 1)
+        self.assertEqual(pruned_summary["failed"], 0)
+        self.assertFalse(old1.parent.exists())
+
+    def test_pending_auto_rotates_expired_archives(self):
+        old_wt = self._make_archived_worktree(dirty=True, age_hours=48)
+        recent_wt = self._make_archived_worktree(dirty=False, age_hours=1)
+        res = self._run_cli("--pending")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(old_wt.exists())
+        self.assertTrue(recent_wt.exists())
+
+    def test_retention_config_and_cli_override_validation(self):
+        wt_36h = self._make_archived_worktree(age_hours=36)
+        (self.repo / "config.json").write_text(json.dumps({"transcripts": str(self.transcripts), "archive_retention_hours": 48}))
+        kept = self._run_cli("--clean-archives")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertEqual(json.loads(kept.stdout.strip())["kept_recent"], 1)
+        self.assertTrue(wt_36h.exists())
+
+        override = self._run_cli("--clean-archives", "--max-age-hours", "12")
+        self.assertEqual(override.returncode, 0, override.stderr)
+        self.assertEqual(json.loads(override.stdout.strip())["removed"], 1)
+        self.assertFalse(wt_36h.exists())
+
+        (self.repo / "config.json").write_text(json.dumps({"transcripts": str(self.transcripts), "archive_retention_hours": -1}))
+        bad_cfg = self._run_cli("--clean-archives")
+        self.assertNotEqual(bad_cfg.returncode, 0)
+        self.assertIn("archive_retention_hours", bad_cfg.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
