@@ -450,7 +450,8 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 
 // deliverHeldReport posts a held report as the 📬 headline: released by the lead (verdict) or,
 // unchecked, after leadAcceptTimeout. The workspace was already freed when it was held.
-func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
+// carried: content hashes of the files the lead sends itself with this pass; they are not posted here too.
+func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried ...string) error {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
 	if rec == nil || !rec.Held || rec.delivered() || rec.sending {
@@ -549,8 +550,12 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 	// Attachments go where the user reads the result: the chat channel, also when the text has a
 	// task forum post (#1888: #1885's video went only into the forum post, archived a second later).
 	if !withhold {
-		e.postHeldImages(ctx, p, rc, cp.Chat, imgs, cp.Body)
-		e.postExitFiles(ctx, p, rc, cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false))
+		skip := map[string]bool{}
+		for _, sum := range carried {
+			skip[sum] = true
+		}
+		e.postHeldImages(ctx, p, rc, cp.Chat, cp.Board, imgs, cp.Body, skip)
+		e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false), skip)
 	}
 	if !cp.Batch {
 		e.exitMarkPosted(team.ExitKindReport, cp.Board, cp.Headline)
@@ -578,9 +583,10 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 
 // postHeldImages posts, in chat channel parent, the images kept with the held report, then those
 // its text names that are not another chat channel's (namedImagesOfChat, team_exit_images.go).
-func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent string, kept []ImageAttachment, body string) {
+func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent string, boardID int, kept []ImageAttachment, body string, skip map[string]bool) {
 	chat := exitImageChat(p.Name(), parent)
 	all := append(append([]ImageAttachment{}, kept...), namedImagesOfChat(e.dataDir, chat, reportNamedImages(body))...)
+	all = unpostedImages(unpostedImages(all, postedMedia(e.dataDir, chat, boardID)), skip)
 	if len(all) == 0 {
 		return
 	}
@@ -601,6 +607,7 @@ func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent 
 			continue
 		}
 		sent = append(sent, img)
+		notePostedMedia(e.dataDir, chat, boardID, mediaSum(img.Data))
 	}
 	noteExitImagesShown(e.dataDir, chat, sent)
 	slog.Info("report accept: images posted with the report in the chat channel", "chat", chat, "images", len(sent), "of", len(seen))

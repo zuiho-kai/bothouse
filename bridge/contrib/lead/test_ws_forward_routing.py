@@ -298,11 +298,21 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(saved["project"], "deep")
         self.assertEqual(saved["tasks"][self.notes]["project"], "deep")
 
+    def test_same_task_back_to_same_workspace_keeps_one_record(self):
+        """打回后同一件活又交到同一个工作区：只留一条；别的任务、别的工作区的记录不动。"""
+        last = Path(tempfile.mkdtemp()) / "ws-handoff-last.json"
+        ns = functions("ws-handoff", {"record_last"}, dict(json=json, _team=types.SimpleNamespace(LAST=last, project=lambda: "gge")))
+        for ws, nid in (("discord:ws3", 361), ("discord:ws3", 362), ("discord:ws4", 362), ("discord:ws3", 362), ("discord:ws3", 362)):
+            ns["record_last"](self.notes, ws, "task", "discord:chat", nid, "deep")
+        tasks = json.loads(last.read_text(encoding="utf-8"))["tasks"]
+        self.assertEqual(sorted((v["channel"], v["board"]) for v in tasks.values()), [("ws3", [361]), ("ws3", [362]), ("ws4", [362])])
+        self.assertTrue(all(k == self.notes or v["file"] == self.notes for k, v in tasks.items()))
+
     def test_queued_handoff_wakes_recorded_project(self):
         ns = functions("ws-handoff", {"timer_cmd"}, dict(
             _team=self.team, cc_bin=lambda: "bothouse", KICKOFF="", KICKOFF_DELAY="5s",
             kickoff_maps=lambda *args: "", kickoff_existing=lambda *args: "", kickoff_long=lambda: "", Path=Path, re=re, SOURCE="source", _QUOTE_SEC="quote",
-            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _extra_action=_extra_action, _local=types.SimpleNamespace(call=lambda *a, **k: None),
         ))
         cmd = ns["timer_cmd"]("discord:ws3", self.notes, "task", 362, project="deep")
         self.assertEqual(cmd[cmd.index("-p")+1], "deep")

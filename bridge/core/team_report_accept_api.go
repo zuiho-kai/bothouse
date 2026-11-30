@@ -30,6 +30,8 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		Verdict string `json:"verdict"`
 		Carried bool   `json:"carried"`  // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
 		NoVideo bool   `json:"no_video"` // pass: the lead explicitly declares no video deliverable is due (ws-pass --no-video)
+		// CarriedSums: content hashes of those files; the report leaves its copies of them out
+		CarriedSums []string `json:"carried_sums"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -94,7 +96,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
-		if err := owner.deliverHeldReport(rec.Key, req.Verdict, false); err != nil {
+		if err := owner.deliverHeldReport(rec.Key, req.Verdict, false, req.CarriedSums...); err != nil {
 			http.Error(w, "post failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}

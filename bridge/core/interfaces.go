@@ -138,6 +138,12 @@ type ChannelReplyGuidanceProvider interface {
 	ChannelReplyGuidance() string
 }
 
+// LocalDSHRoomResolver maps a bridge session key to the native DSH room it
+// belongs to, when the platform connection is the local DSH gateway.
+type LocalDSHRoomResolver interface {
+	LocalDSHRoomID(sessionKey string) string
+}
+
 // PlatformPromptInjector is an optional interface for agents that can receive
 // platform-specific prompt fragments (e.g., formatting instructions).
 // The engine calls this before StartSession when the platform provides formatting.

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -88,11 +89,60 @@ func TestPetRelayOnePetPerRole(t *testing.T) {
 		t.Fatalf("roleOf: %q", r.roleOf("main"))
 	}
 	a := &petAPI{relay: r}
-	if role, _, _, err := a.chatTarget("main"); err != nil || role != "bridge:cj" {
+	if role, _, err := a.chatTarget("main"); err != nil || role != "bridge:cj" {
 		t.Fatalf("chatTarget = %q, %v", role, err)
 	}
-	if _, _, _, err := a.chatTarget("bh-bridge-deep"); err == nil {
-		t.Fatalf("肥鱼 has no session yet, chat must not go to C酱")
+	if role, _, err := a.chatTarget("bh-bridge-deep"); err != nil || role != "bridge:deep" {
+		t.Fatalf("desktop chat for a role with no channel activity: role=%q, err=%v", role, err)
+	}
+}
+
+type petTestTransport func(*http.Request) (*http.Response, error)
+
+func (transport petTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return transport(req)
+}
+
+func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
+	var got []string
+	host := &dshPetClient{base: "http://pet", http: &http.Client{Transport: petTestTransport(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost || req.URL.Path != "/broadcast" || req.URL.Query().Get("surface") != "any" {
+			t.Fatalf("unexpected pet host request: %s %s", req.Method, req.URL)
+		}
+		var body struct {
+			Text      string `json:"text"`
+			ChatReply bool   `json:"chatReply"`
+			Anim      *bool  `json:"anim"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if !body.ChatReply || body.Anim == nil || *body.Anim {
+			t.Fatalf("desktop text reply should take bubble priority without needing a speech animation: %+v", body)
+		}
+		got = append(got, req.URL.Query().Get("pet")+"|"+body.Text)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}}
+	r := newPetRelay(host)
+	r.bound = map[string]string{"bridge:bird": "", "bridge:fish": ""}
+	for _, assignment := range petPlan([]string{"bridge:bird", "bridge:fish"}) {
+		r.assign[assignment.Role] = assignment
+	}
+	sse := strings.Join([]string{
+		"event: desktop-reply",
+		`data: {"role_key":"bridge:fish","text":"fish reply"}`,
+		"",
+		"event: desktop-reply",
+		`data: {"role_key":"bridge:other","text":"unbound reply"}`,
+		"",
+		"",
+	}, "\n")
+	_ = r.readSSE(strings.NewReader(sse))
+	if len(got) != 1 || got[0] != "bh-bridge-fish|fish reply" {
+		t.Fatalf("desktop replies routed as %v", got)
+	}
+	if len(r.talk.recent) != 0 {
+		t.Fatal("private desktop reply reached the whisper menu")
 	}
 }
 

@@ -216,6 +216,7 @@
     cursor: pointer;
   }
   .icon-btn:hover { background: var(--hover); }
+  #phoneLink:not([hidden]) { display: inline-grid; } /* 让手机连我: also on a wide screen */
   .icon-btn svg { width: 18px; height: 18px; }
   .mode {
     border: 1px solid var(--line);
@@ -623,6 +624,9 @@
       <option value="solo">单模型多进程</option>
       <option value="team">完全团队</option>
     </select>
+    <a class="icon-btn" id="phoneLink" href="#" hidden aria-label="让手机连我" title="让手机连我">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+    </a>
     <button class="icon-btn" id="openMembers" type="button" aria-label="打开成员列表" aria-controls="members" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M17 3.13a4 4 0 0 1 0 7.75"/></svg>
     </button>
@@ -1312,6 +1316,8 @@ $('form').addEventListener('submit', async (e) => {
 
 (async () => {
   const s = await api(ROOT + '/collab/api/state');
+  // #2190 审查 3: without DSH the page is the only way to pair a phone (DSH has its own devices page): on this computer, show 让手机连我.
+  if (s.standalone && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) { const a = document.getElementById('phoneLink'); a.href = `${ROOT}/collab/devices`; a.hidden = false; }
   if (s.standalone) { kindLabel.dsh = ''; document.title = 'bothouse 频道'; document.querySelector('.pane-head').lastChild.textContent = 'bothouse'; document.querySelector('.pane-head .brand').textContent = 'b'; }
   Object.assign(state, { me: s.me, rooms: s.rooms, members: s.members, thinking: s.thinking });
   connect();

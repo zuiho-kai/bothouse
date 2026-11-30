@@ -220,6 +220,14 @@ Returns a snapshot of running bridge sessions, delegated relay work, and active 
 - `projects` includes projects with busy sessions or active relay jobs. A session row has an opaque `key`, a `name` that may be empty, and an optional `platform`. `session_id` is present when the project session detail endpoint can resolve the session. Relay rows have `relay: true`.
 - `dsh_channels` includes channels with online members currently working. Its `key` is the DSH channel ID, and `members` contains display names. Local bridge bots are represented on the bridge side.
 - `dsh.status` is `running`, `stopped`, or `error`. When DSH cannot be read, `dsh_channels` is empty and bridge activity is still returned. An error may include `dsh.error`.
+- `channel_key` groups live rows by channel across projects. It is opaque and can be absent when no channel is known. A
+  bridge row may also include `channel_name` when the platform reported one.
+- A relay row uses the channel where the delegated work runs. Its optional `relay_from` reports the source project, display
+  name, platform and channel key. A source channel can participate without an open bridge session. The relay does not
+  identify an originating saved session or carry the message body.
+- `channel_leads` maps active channel keys to the established lead's display name and any known model or agent type.
+  Local DSH rooms use their effective lead. Bridge teams use the configured or selected primary where the channel is
+  associated with that team. Channels without an established lead have no entry.
 - Both arrays are empty when their respective source has no running work. The snapshot is based on busy state at request time, and rows leave the snapshot when execution ends.
 
 ---

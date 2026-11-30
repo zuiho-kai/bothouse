@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -71,9 +70,13 @@ func New(opts map[string]any) (core.Agent, error) {
 		timeout = time.Duration(timeoutMins) * time.Minute
 	}
 
-	if _, err := exec.LookPath(cmd); err != nil {
+	// Not on PATH: also try the common install dirs and start the absolute path found there
+	// (same as claudecode.New / codex.New).
+	resolved, err := core.ResolveCLI(cmd)
+	if err != nil {
 		return nil, fmt.Errorf("gemini: %q %w, install with: npm i -g @google/gemini-cli", cmd, core.ErrCLINotFound)
 	}
+	cmd = resolved
 
 	return &Agent{
 		workDir:      workDir,

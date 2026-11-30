@@ -72,6 +72,18 @@ export function createChatMemory(deps: ChatMemoryInput) {
   // 对话记忆文件（唯一读写方 = 本进程；浏览器/桌面两端都只是客户端 → 同一实例天然共享同一份记忆）。
   // 结构双层：{ <种类桶 assetRoot ?? petId>: { <实例 id>: { messages: ChatMemoryMessage[] } } }
   const memoryPath = join(userRoot, 'memory.json');
+  const hiddenDesktopHistoryPath = join(userRoot, 'desktop-chat-hidden.json');
+
+  // Desktop text is stored by the bridge. Settings can hide entries from
+  // the pet's display without changing the running model conversation.
+  const readHiddenDesktopHistory = async (): Promise<Record<string, number[]>> => {
+    try {
+      return JSON.parse(await readFile(hiddenDesktopHistoryPath, 'utf8')) as Record<string, number[]>;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+      throw error;
+    }
+  };
 
   // 对话写操作串行队列：read-modify-write 排队执行，防两端同时对话时交错写盘
   let chatQueue: Promise<void> = Promise.resolve();
@@ -324,6 +336,8 @@ export function createChatMemory(deps: ChatMemoryInput) {
       // 窗口可能是秒级，所以这一支真会命中。明确失败：不生成、不写记忆也不写叶子，
       // 否则会在 memory.json 里永久留下一个已删宠物的分桶，外加一只幽灵叶子。
       if (!found) return { ok: false, reason: 'unknown-pet', message: '没有这只桌宠：' + petId };
+      const bh = bothouse();
+      if (bh) return bh.chat(text, petId);
       const rounds = memoryRounds(found.conf);
       // 配图：开关关闭 → 空池（指令与解析都不介入）；目录链按所属条目取。
       // 张数上限（chatImageLimit，0 = 不限制）：整张清单每条消息都要附，截断后费用上限可控。
@@ -364,20 +378,16 @@ export function createChatMemory(deps: ChatMemoryInput) {
         userText: text,
       });
       // 模型：条目配置的 chatModel 优先（留空 = 不指定）；生成侧失败会回落到当前对话的模型重试一次
-      // bothouse fork：对话交给绑定的角色回，不走桌宠自己的模型（见 ../bothouse.ts）。
-      const bh = bothouse();
-      const generated = bh
-        ? await bh.chat(text, petId)
-        : await generateChat({
+      const generated = await generateChat({
         ctx,
         system: patch?.system ?? system,
         history: patch?.history ?? list,
         userText: patch?.userText ?? text,
         pool,
         actions,
-            preferred: configuredModel(found.conf, 'chatModel'),
-            image,
-          });
+        preferred: configuredModel(found.conf, 'chatModel'),
+        image,
+      });
       if (!generated.ok) return generated;
       const now = Date.now();
       // 用户上传的图只存不送：记忆要能还原「这一轮带过图」（聊天记录存档），但不把图本体重发给模型；
@@ -436,6 +446,22 @@ export function createChatMemory(deps: ChatMemoryInput) {
       const found = findPetInstance(cfg, petId);
       // 与对话同一支：宠物随时可能被删，明确失败，不在文件里留没人消费的分桶
       if (!found) return { ok: false as const, reason: 'unknown-pet' as const, message: '没有这只桌宠：' + petId };
+      const bh = bothouse();
+      if (bh) {
+        const { id, messages } = await bh.history(petId);
+        if (!id || messages.length === 0) return { ok: true as const, removed: 0 };
+        const hidden = await readHiddenDesktopHistory();
+        const alreadyHidden = new Set(hidden[id]);
+        const requested = ts && new Set(ts);
+        const removed = messages.filter((message) =>
+          !alreadyHidden.has(message.ts) && (requested === undefined || requested.has(message.ts)));
+        if (removed.length > 0) {
+          hidden[id] = [...new Set([...alreadyHidden, ...removed.map((message) => message.ts)])];
+          await mkdir(userRoot, { recursive: true });
+          await writeFile(hiddenDesktopHistoryPath, JSON.stringify(hidden), 'utf8');
+        }
+        return { ok: true as const, removed: removed.length };
+      }
       const mem = await readMemory();
       const byPet = mem[found.entry];
       const before = byPet?.[petId]?.messages;
@@ -478,6 +504,13 @@ export function createChatMemory(deps: ChatMemoryInput) {
     lastWhisperAt,
     memoryPath,
     readMemory,
+    async readChatHistory(petId: string, entry: string) {
+      const bh = bothouse();
+      if (!bh) return (await readMemory())[entry]?.[petId]?.messages;
+      const { id, messages } = await bh.history(petId);
+      const hidden = new Set((await readHiddenDesktopHistory())[id]);
+      return messages.filter((message) => !hidden.has(message.ts));
+    },
     memoryRounds,
     publishWhisper,
     publishSleepTalk,

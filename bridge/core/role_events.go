@@ -145,6 +145,9 @@ func (b *roleEventBroker) phase(role, session string) string {
 }
 
 func (e *Engine) publishRoleEvent(session, status, text string) {
+	if session == desktopChatKey {
+		text = ""
+	}
 	if b := e.roleEvents.Load(); b != nil {
 		b.publish(RoleEvent{Type: status, RoleKey: "bridge:" + e.name, SessionKey: session, Status: status, Text: text, Time: time.Now().UTC()})
 	}

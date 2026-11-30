@@ -4,11 +4,13 @@ package main
 // chat lead (core/team_report_accept.go). ws-pass calls pass, ws-forward calls reject.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -21,6 +23,14 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	reason := fs.String("reason", "", "reject: why it goes back")
 	carried := fs.Bool("with-files", false, "pass: the caller sends the deliverables with this pass itself")
 	noVideo := fs.Bool("no-video", false, "pass: explicitly declare this task delivers no video")
+	var sums []string
+	fs.Func("carries", "pass: a file the caller sends with this pass; the report does not post its own copy (repeatable)", func(path string) error {
+		b, err := os.ReadFile(path)
+		if err == nil {
+			sums = append(sums, fmt.Sprintf("%x", sha256.Sum256(b)))
+		}
+		return err
+	})
 	dataDir := fs.String("data-dir", "", "data directory (default: $CC_DATA_DIR or ~/.bothouse)")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -34,11 +44,12 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		text = *reason
 	}
 	body, _ := json.Marshal(map[string]any{
-		"board":    *id,
-		"action":   action,
-		"verdict":  text,
-		"carried":  *carried,
-		"no_video": action == "pass" && *noVideo,
+		"board":        *id,
+		"action":       action,
+		"verdict":      text,
+		"carried":      *carried,
+		"carried_sums": sums,
+		"no_video":     action == "pass" && *noVideo,
 	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)
 	if err != nil {
