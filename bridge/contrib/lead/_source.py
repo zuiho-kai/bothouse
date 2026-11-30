@@ -433,18 +433,95 @@ def _norm(t):
 
 
 _QUOTE_BRACKET_WHO = re.compile(r"^\[([^\]]+)\]")
-_QUOTE_BRACKET_TS = re.compile(r"^(?:\d{2,4}-)?\d{1,2}-\d{1,2}\s+\d{1,2}:\d{2}(?:[:：]\d{2})?\s+")
-_QUOTE_DATE_TAIL = re.compile(
-    r"(?:^|\s+)(?:(?:\d{2,4}-)?\d{1,2}-\d{1,2}(?:\s+\d{1,2}:\d{2}(?:[–—-]\d{1,2}:\d{2})?)?|\d{1,2}:\d{2}(?:[–—-]\d{1,2}:\d{2})?|原样)+\s*$"
+_QUOTE_LEAD_TS = re.compile(
+    r"^(?:更早\s+)?(?:(?:\d{2,4}-)?\d{1,2}-\d{1,2}(?:\s+\d{1,2}:[\dxX]{2}(?:[:：]\d{2})?(?:[–—-]\d{1,2}:[\dxX]{2})?)?"
+    r"|\d{1,2}:[\dxX]{2}(?:[:：]\d{2})?(?:[–—-]\d{1,2}:[\dxX]{2})?)\s*"
 )
-_QUOTE_BOT_TAG = re.compile(r"(?:（|\()bot(?:）|\))", re.I)
+_QUOTE_DATE_TAIL = re.compile(
+    r"(?:^|\s+)(?:(?:\d{2,4}-)?\d{1,2}-\d{1,2}(?:\s+\d{1,2}:[\dxX]{2}(?:[:：]\d{2})?(?:[–—-]\d{1,2}:[\dxX]{2})?)?"
+    r"|\d{1,2}:[\dxX]{2}(?:[:：]\d{2})?(?:[–—-]\d{1,2}:[\dxX]{2})?|上午|下午|晚上|原样)+\s*$"
+)
+_QUOTE_LEAD_ROLE = re.compile(r"^(?:(?:本轮|现任|上任|时任|当时)\s*)?主角色")
+_QUOTE_PAREN_REL = re.compile(r"^(?:回复|对(?=\S))|(?:转述|转达)")
+_NON_USER_LABELS = {"队友", "机器人", "用户和队友", "不是用户说的"}
 
 
 def _is_non_user_who(who):
+    """单个署名主体是否属于队友、bot 或主角色。"""
     w = (who or "").strip()
     if not w:
         return False
-    return w in ("队友", "机器人") or any(k in w for k in _NOT_USER) or _teammate(w)
+    return (
+        w.lower() == "bot"
+        or w in _NON_USER_LABELS
+        or "（你这个账号" in w
+        or bool(_QUOTE_LEAD_ROLE.match(w))
+        or _teammate(w)
+    )
+
+
+def _split_quote_prefix(prefix):
+    """条目前缀去掉开头/结尾时间戳后，拆成 (署名主体, 顶层括号列表)。"""
+    s = _QUOTE_LEAD_TS.sub("", (prefix or "").strip()).strip()
+    head, groups, depth, start = [], [], 0, -1
+    for i, ch in enumerate(s):
+        if ch in "（(":
+            if depth == 0:
+                start = i + 1
+            depth += 1
+        elif ch in "）)" and depth > 0:
+            depth -= 1
+            if depth == 0:
+                groups.append(s[start:i].strip())
+                start = -1
+        elif depth == 0 and not groups:
+            head.append(ch)
+    if depth > 0 and start >= 0:
+        groups.append(s[start:].strip())
+    subj = _QUOTE_DATE_TAIL.sub("", "".join(head).strip()).strip()
+    return subj, groups
+
+
+def _split_paren_segs(group):
+    """按顶层分隔符拆括号说明，保留嵌套括号整体（如「回复 helper (bot)」）。"""
+    segs, buf, depth = [], [], 0
+    for ch in group:
+        if ch in "（(":
+            depth += 1
+            buf.append(ch)
+        elif ch in "）)" and depth > 0:
+            depth -= 1
+            buf.append(ch)
+        elif depth == 0 and ch in "，,、；;":
+            seg = "".join(buf).strip()
+            if seg:
+                segs.append(seg)
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        segs.append(tail)
+    return segs
+
+
+def _is_non_user_subject(subj, groups):
+    """只把署名主体或直接标在主体上的标签判为非用户；括号里的回复/对/转述不参与排除。"""
+    if _is_non_user_who(subj):
+        return True
+    is_user_head = subj.startswith("用户") and not subj.startswith("用户和队友")
+    for group in groups:
+        for seg in _split_paren_segs(group):
+            if _QUOTE_PAREN_REL.search(seg):
+                continue
+            cand = _QUOTE_DATE_TAIL.sub("", seg).strip()
+            if cand.lower() == "bot":
+                return True
+            if is_user_head:
+                continue
+            if _is_non_user_who(cand):
+                return True
+    return False
 
 
 def _quote_colon_prefix(s):
@@ -461,14 +538,16 @@ def _quote_colon_prefix(s):
             if ch in (":", "："):
                 if s[i:i + 3] == "://":
                     continue
-                if i > 0 and s[i - 1].isdigit() and i + 1 < len(s) and s[i + 1].isdigit():
+                if i > 0 and s[i - 1].isdigit() and i + 1 < len(s) and (
+                    s[i + 1].isdigit() or (s[i + 1] in "xX" and i + 2 < len(s) and s[i + 2] in "xX")
+                ):
                     continue
                 return s[:i].strip()
     return None
 
 
 def _quote_is_user(item):
-    """手写交接「用户原话」一条是否属于用户：按条目前的署名排除队友、bot 与主角色。"""
+    """手写交接「用户原话」一条是否属于用户：按条目前的署名主体排除队友、bot 与主角色。"""
     s = re.sub(r"^\d+[.)、]\s*", "", (item or "").strip()).strip()
     if not s or _leading_bot(s):
         return False
@@ -476,28 +555,14 @@ def _quote_is_user(item):
     if bm:
         tag = bm.group(1).strip()
         if not tag.startswith(("回复 ", "replying to ", "任务帖事实")):
-            who = _QUOTE_BRACKET_TS.sub("", tag).strip()
-            if _is_non_user_who(who):
+            subj, groups = _split_quote_prefix(tag)
+            if _is_non_user_subject(subj, groups):
                 return False
     prefix = _quote_colon_prefix(s)
     if prefix:
-        if _QUOTE_BOT_TAG.search(prefix):
+        subj, groups = _split_quote_prefix(prefix)
+        if _is_non_user_subject(subj, groups):
             return False
-        m = re.match(r"^([^（(]*?)(?:[（(](.*)[）)][^）)]*)?$", prefix)
-        head = (m.group(1) if m else prefix).strip()
-        parens = (m.group(2) if m and m.group(2) else "").strip()
-        if _is_non_user_who(head):
-            return False
-        if parens:
-            for seg in re.split(r"[，,、；;]", parens):
-                seg = seg.strip()
-                if not seg:
-                    continue
-                if _QUOTE_BOT_TAG.search(seg):
-                    return False
-                cand = _QUOTE_DATE_TAIL.sub("", seg).strip()
-                if _is_non_user_who(cand):
-                    return False
     return True
 
 

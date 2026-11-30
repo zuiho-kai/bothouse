@@ -257,6 +257,54 @@ class RawHandoffTest(unittest.TestCase):
             self.assertEqual(_source.user_words(path2, include_appended=False), [])
         self._with_team(check)
 
+    def test_handoff_quotes_keep_user_with_lead_or_bot_in_context(self):
+        def check():
+            notes = (
+                "# 修复任务\n\n"
+                "## 用户原话\n"
+                "- 21:16 alice（回复主角色确认下一步）：「照常测试」\n"
+                "- 2026-11-25 22:34（回复主角色关于方案的确认）：「按优先方案执行」\n"
+                "- 2026-11-05 01:0x 用户对helper（时任主角色）：「优先修主流程」\n"
+                "- 更早 2026-11-05 01:00 用户对 reviewer：「把成员接进列表」\n"
+                "- 在主角色补充说明后，用户明确要求：「从根因修」\n"
+                "- alice（11-23 上午，主角色转述）：偶发空输出问题\n"
+                "- alice（11-23 06:05 报的，主角色转述）：认领时报错\n"
+                "- alice（回复 helper（bot））：「继续处理」\n"
+                "- reviewer转达频道真人：「按新版流程走」\n"
+                "- [2026-12-01 01:57 alice（回复主角色）] 「确认继续」\n"
+                "- helper（bot）：「已接手」\n"
+                "- stranger（bot）：「系统通知」\n"
+                "- 主角色（reviewer）转述确认：「先保留旧版」\n"
+                "- 本轮主角色 reviewer 明确派活：「按新方案重做」\n"
+                "- alice（主角色）：「按角色说明处理」\n"
+                "- [2026-12-01 01:57 reviewer（bot）] 「非用户消息」\n"
+            )
+            path = self.write(notes, DUMP)
+            rows = "\n".join(wsh.word_rows(path))
+            for expected in (
+                "照常测试",
+                "按优先方案执行",
+                "优先修主流程",
+                "把成员接进列表",
+                "从根因修",
+                "偶发空输出问题",
+                "认领时报错",
+                "继续处理",
+                "按新版流程走",
+                "确认继续",
+            ):
+                self.assertIn(expected, rows)
+            for excluded in (
+                "已接手",
+                "系统通知",
+                "先保留旧版",
+                "按新方案重做",
+                "按角色说明处理",
+                "非用户消息",
+            ):
+                self.assertNotIn(excluded, rows)
+        self._with_team(check)
+
     def test_channel_senders_drops_ambiguous_same_text(self):
         now = dt.datetime.now().astimezone()
         start = now - dt.timedelta(minutes=30)
