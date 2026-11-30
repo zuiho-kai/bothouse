@@ -1990,9 +1990,10 @@ def resume(nid):
         hit.pop("backlog", None)
         hit.pop("backlog_why", None)
         # Resuming continues work, not the deployment or handback from an earlier round.
+        # Keep review_rejected until rebind() advances bound, so reconcileTaskReviews cannot
+        # replay an older delivered-report receipt during the resume-to-rebind window.
         hit.pop("returned_at", None)
         hit.pop("reviewer", None)
-        hit.pop("review_rejected", None)
         hit.pop("await_deploy", None)
         hit.pop("deployed", None)
         hit["at"] = _now()

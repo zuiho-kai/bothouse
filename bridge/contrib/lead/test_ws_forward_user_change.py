@@ -156,6 +156,26 @@ class UserChange(unittest.TestCase):
         self.send(notes, "打回：仍未修复")
         self.assert_second_reject("打回：仍未修复")
 
+    def test_bridge_returned_with_since_before_bound_reconciles_end_to_end(self):
+        """Bridge state=returned with since < bound still reconciles board.returned and runs reject instead of dead-exiting."""
+        self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
+        notes = self.note("sincebeforebound")
+        self.handoff(notes, "sincebeforebound", force=True)
+        rows = self.items()
+        nid = rows[-1]["id"]
+        rows[-1].pop("returned_at", None)
+        rows[-1].update(
+            ws="test:1",
+            bound="2026-01-02T10:00:00+00:00",
+            reject_reasons=["第一次：缺截图"],
+        )
+        (self.tmp / "board" / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        (self.tmp / "setup" / "team_workspaces.json").write_text(json.dumps({
+            "tasks": {str(nid): {"id": nid, "state": "returned", "since": "2026-01-02T09:50:00+00:00"}}
+        }))
+        self.send(notes, "打回：仍未修复")
+        self.assert_second_reject("打回：仍未修复")
+
 
 if __name__ == "__main__":
     unittest.main()

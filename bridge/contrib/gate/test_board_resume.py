@@ -116,7 +116,7 @@ class CompletedTaskResume(unittest.TestCase):
         rec = {
             "id": 780, "what": "ownership resume", "who": "工作区3worker",
             "dispatcher": "worker_proj", "status": "暂停", "paused": "12-01 05:00",
-            "where": str(self.root / "handoff.md"), "chat": "discord:1560508467733860372",
+            "where": str(self.root / "handoff.md"), "chat": "discord:chat-1",
             "ws_was": "discord:ws-old", "returned_at": "2026-12-01T04:00:00+00:00",
             "reviewer": "lead_caller",
         }
@@ -135,7 +135,7 @@ class CompletedTaskResume(unittest.TestCase):
         rec = {
             "id": 781, "what": "stale returned", "who": "worker",
             "status": "已交回待验收", "where": str(self.root / "handoff.md"),
-            "chat": "discord:1560508467733860372", "returned_at": "2026-12-01T04:00:00+00:00",
+            "chat": "discord:chat-1", "returned_at": "2026-12-01T04:00:00+00:00",
             "reviewer": "lead",
         }
         self.active.write_text(json.dumps(rec) + "\n")
@@ -159,7 +159,7 @@ class CompletedTaskResume(unittest.TestCase):
         rec = {
             "id": 782, "what": "late return", "who": "工作区3worker",
             "status": "已交接", "where": str(self.root / "handoff.md"),
-            "chat": "discord:1560508467733860372", "ws": "discord:ws-new",
+            "chat": "discord:chat-1", "ws": "discord:ws-new",
             "bound": "2026-12-01T05:00:00+00:00",
         }
         self.active.write_text(json.dumps(rec) + "\n")
@@ -174,6 +174,45 @@ class CompletedTaskResume(unittest.TestCase):
         row = json.loads(self.active.read_text())
         self.assertNotIn("ws", row)
         self.assertEqual(row.get("returned_at"), "2026-12-01T05:05:00+00:00")
+
+    def test_resume_keeps_review_rejected_until_rebind(self):
+        """After board reject, board resume keeps review_rejected intact when bound has not changed; rebind clears it."""
+        rec = {
+            "id": 783, "what": "reject then resume", "who": "worker",
+            "status": "已交回待验收", "where": str(self.root / "handoff.md"),
+            "chat": "discord:chat-1",
+            "bound": "2026-12-01T04:00:00+00:00",
+            "returned_at": "2026-12-01T04:05:00+00:00",
+            "reviewer": "lead",
+        }
+        self.active.write_text(json.dumps(rec) + "\n")
+        rej = self.cli("reject", "783", "missing evidence")
+        self.assertEqual(rej.returncode, 0, rej.stdout + rej.stderr)
+        rejected = json.loads(self.active.read_text())
+        self.assertEqual(rejected.get("review_rejected"), "missing evidence")
+        self.assertEqual(rejected.get("bound"), "2026-12-01T04:00:00+00:00")
+
+        # Resume without workspace rebind: review_rejected must remain while bound is unchanged.
+        res = self.cli("resume", "783")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        resumed = json.loads(self.active.read_text())
+        self.assertEqual(resumed.get("review_rejected"), "missing evidence")
+        self.assertEqual(resumed.get("bound"), "2026-12-01T04:00:00+00:00")
+        self.assertNotIn("paused", resumed)
+
+        # Once rebind replaces bound atomically, review_rejected is cleared.
+        bridge = self.root / "rebind-bridge"
+        bridge.write_text("#!/bin/sh\nprintf '{}\\n'\n")
+        bridge.chmod(0o755)
+        resumed.update(paused="12-01 05:00", who="工作区3worker", ws_was="discord:ws-rebind")
+        self.active.write_text(json.dumps(resumed) + "\n")
+        res2 = subprocess.run([sys.executable, "-I", str(HERE / "board.py"), "resume", "783"],
+                              env={**self.env, "CC_BIN": str(bridge)}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        rebound = json.loads(self.active.read_text())
+        self.assertNotIn("review_rejected", rebound)
+        self.assertNotEqual(rebound.get("bound"), "2026-12-01T04:00:00+00:00")
+        self.assertEqual(rebound.get("ws"), "discord:ws-rebind")
 
 
 if __name__ == "__main__":

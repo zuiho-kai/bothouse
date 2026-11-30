@@ -1,7 +1,6 @@
 """Workspace/project recipient regression; pure fake bridge, no files or timers."""
 import ast
 import contextlib
-from datetime import datetime
 import io
 import json
 import os
@@ -16,6 +15,8 @@ from unittest.mock import Mock
 HERE = Path(__file__).resolve().parent
 import sys  # noqa: E402
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "gate"))
+import board as real_board  # noqa: E402
 import _model  # noqa: E402  没写 --model 时 parse/check 原样放行、不调桥（#2075）
 import _extra_action  # noqa: E402  #2167 转话对原话；这里的交接路径不存在，读不到原话就不拦
 import _source  # noqa: E402  转话文本：用户新原话在前，主角色的话标「只作参考」（#1956）；这里的交接路径不存在，不读写文件
@@ -49,13 +50,14 @@ class ForwardRecipientTest(unittest.TestCase):
             workspace_state=lambda: {},
             owner_chat=lambda it: str((it or {}).get("chat") or ""),  # 同 board.owner_chat：只认条目的 chat（#2010）
             item_by_id=lambda n: next((i for i in self.board.items() if i.get("id") == n), None),
+            _ts_before=real_board._ts_before,
         )
         self.run = Mock(return_value=types.SimpleNamespace(returncode=0, stdout="Timer created: fake", stderr=""))
         self.ns = functions("ws-forward", {"append_result", "wake_prompt", "timer_cmd", "recipient_project", "other_chat_work", "reject_held_report",
                                                 "task_ids", "find_live", "find_done", "reject_first", "reject_on_board", "by_id",
-                                                "_iso_ts", "_ts_before", "in_work_ws", "active_return",
+                                                "in_work_ws", "active_return",
                                                 "early_check", "resume_handoff", "main", "paused_hit"}, dict(
-            _team=self.team, board=self.board, json=json, re=re, os=os, datetime=datetime,
+            _team=self.team, board=self.board, json=json, re=re, os=os,
             subprocess=types.SimpleNamespace(run=self.run),
             sys=types.SimpleNamespace(exit=lambda message: (_ for _ in ()).throw(SystemExit(message)), stderr=io.StringIO(), executable=sys.executable),
             time=types.SimpleNamespace(strftime=lambda fmt: "2026-11-08"),
@@ -253,6 +255,24 @@ class ForwardRecipientTest(unittest.TestCase):
         cmds = [c.args[0] for c in self.run.call_args_list]
         self.assertIn(["py", "/gate/board.py", "reject", "362", "reject real handback"], cmds)
         self.assertFalse(any("--resume" in c for c in cmds), cmds)
+
+    def test_bridge_returned_with_since_before_bound_reconciles_without_at(self):
+        """When authoritative bridge state is returned but since < bound, ws-forward omits stale at so board.returned succeeds."""
+        self.live.update(ws="discord:ws3", bound="2026-11-12T10:00:00+00:00", dispatcher="lead")
+        self.live.pop("returned_at", None)
+        self.record["tasks"] = {self.notes: {**self.record, "board": [362]}}
+        self.board.workspace_state = lambda: {"tasks": {"362": {"state": "returned", "since": "2026-11-12T09:50:00+00:00"}}}
+        self.board.returned = Mock(return_value=True)
+        self.board.__file__ = "/gate/board.py"
+        self.ns["sys"].executable = "py"
+        self.ns["__file__"] = str(HERE / "ws-forward")
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["--id", "362", "rework this"])
+        self.assertEqual(cm.exception.code, 0)
+        self.board.returned.assert_called_once_with(362, "lead", at=None)
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertIn(["py", "/gate/board.py", "reject", "362", "rework this"], cmds)
+        self.assertTrue(any("--resume" in c and "362" in c for c in cmds), cmds)
 
     def test_paused_asking_item_with_stale_returned_at_resumes_without_reject(self):
         """Paused asking/waiting items with stale returned_at resume without calling board reject."""

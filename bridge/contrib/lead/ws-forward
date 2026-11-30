@@ -20,7 +20,6 @@
 # 最近一次交接记在 <GATE_SETUP_DIR>/ws-handoff-last.json（ws-handoff 写，见 _team.py）。
 # 来源：用户 2026-10-23「如果你觉得已经开始管不过来了，你可以去开新的频道，就叫工作区……」「方便任意人当主角色，并且也能放到仓库」。
 import json, os, re, subprocess, sys, time
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -175,21 +174,6 @@ def reject_first(nid, path, recs=()):
     return ids
 
 
-def _iso_ts(value):
-    if not isinstance(value, str) or not value.strip():
-        return None
-    try:
-        dt = datetime.fromisoformat(re.sub(r"\.\d+", lambda m: m[0][:7].ljust(7, "0"), value.strip()).replace("Z", "+00:00"))
-        return dt.timestamp(), dt.tzinfo is not None
-    except ValueError:
-        return None
-
-
-def _ts_before(left, right) -> bool:
-    a, b = _iso_ts(left), _iso_ts(right)
-    return a is not None and b is not None and a[1] == b[1] and a[0] < b[0]
-
-
 def in_work_ws(task) -> str:
     """Authoritative active workspace from bridge task state when the task is dispatched or working."""
     if (task or {}).get("state") in ("dispatched", "working") and (task or {}).get("ws"):
@@ -206,7 +190,7 @@ def active_return(it, task=None) -> bool:
         return False
     if not it or not it.get("returned_at") or it.get("paused"):
         return False
-    if it.get("ws") and _ts_before(it.get("returned_at"), it.get("bound")):
+    if it.get("ws") and board._ts_before(it.get("returned_at"), it.get("bound")):
         return False
     return True
 
@@ -449,10 +433,13 @@ def main(argv):
         sys.exit(r.returncode)
     if needs_resume:
         # Reconcile the stale row before board reject so it records this rework.
-        if returned and (not live.get("returned_at") or (live.get("ws") and _ts_before(live.get("returned_at"), live.get("bound")))):
-            if not board.returned(live["id"], live.get("dispatcher") or "", at=task.get("since")):
+        if returned and (not live.get("returned_at") or (live.get("ws") and board._ts_before(live.get("returned_at"), live.get("bound")))):
+            return_at = task.get("since")
+            if return_at and board._ts_before(return_at, live.get("bound")):
+                return_at = None
+            if not board.returned(live["id"], live.get("dispatcher") or "", at=return_at):
                 sys.exit(f"ws-forward: #{live['id']} 无法登记已交回，没转、没续做")
-            live = {**live, "returned_at": task.get("since") or True}
+            live = {**live, "returned_at": return_at or True}
         if reject_on_board(live, argv[0], user_change, fresh, task):
             sys.exit(0)
         if model:  # 换的模型记上任务板，接回时照它切：接活工作区的项目这时才定，由桥按它核（ws-handoff start）
