@@ -385,8 +385,7 @@ func (p *Platform) editTaskPost(api taskForumAPI, forum model.TaskForum, threadI
 			return err
 		}
 		// Discord archived it on its own: reopen, then apply the same edit.
-		archived := false
-		if _, rerr := api.ChannelEdit(threadID, &discordgo.ChannelEdit{Archived: &archived}, options...); rerr != nil {
+		if rerr := reopenArchivedTaskThread(api, threadID, options...); rerr != nil {
 			return rerr
 		}
 		if _, err := api.ChannelEdit(threadID, edit, options...); err != nil {
@@ -394,9 +393,27 @@ func (p *Platform) editTaskPost(api taskForumAPI, forum model.TaskForum, threadI
 		}
 	}
 	content := post.Card
-	_, err := api.ChannelMessageEditComplex(&discordgo.MessageEdit{
+	msg := &discordgo.MessageEdit{
 		ID: threadID, Channel: cardChannel, Content: &content, AllowedMentions: noMentions(),
-	}, options...)
+	}
+	if _, err := api.ChannelMessageEditComplex(msg, options...); err != nil {
+		if !isArchivedThreadError(err) {
+			return err
+		}
+		// ChannelEdit leaves an already-archived thread closed when metadata is unchanged.
+		if rerr := reopenArchivedTaskThread(api, threadID, options...); rerr != nil {
+			return rerr
+		}
+		if _, err := api.ChannelMessageEditComplex(msg, options...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reopenArchivedTaskThread(api taskForumAPI, threadID string, options ...discordgo.RequestOption) error {
+	archived := false
+	_, err := api.ChannelEdit(threadID, &discordgo.ChannelEdit{Archived: &archived}, options...)
 	return err
 }
 
