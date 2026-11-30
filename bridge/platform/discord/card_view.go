@@ -118,6 +118,9 @@ func (c *cardViews) turnMode(origin string) cardView {
 
 // startDetail makes the detailed view the start of channelID's cards until someone chooses one.
 func (c *cardViews) startDetail(channelID string) {
+	if channelID == "" {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.init()

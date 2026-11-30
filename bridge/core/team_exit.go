@@ -446,8 +446,8 @@ func (e *Engine) postExitHeadline(ctx context.Context, p Platform, rc any, paren
 		detail = ""
 	}
 	if !inForum {
-		e.postToTaskThreadContext(ctx, p, sessionKey, joinExitDetail(text, detail))
-		e.postTaskForumNode(hid, joinExitDetail(text, detail))
+		e.taskPoster().post(ctx, p, sessionKey, taskPostStage, joinExitDetail(text, detail))
+		e.taskPoster().postBoard(hid, joinExitDetail(text, detail))
 	}
 	if kind == team.ExitKindReport {
 		slog.Info("team exit: report posted", "board_item", hid, "workspace", ws, "parent", parent, "detail", detail != "")
@@ -536,7 +536,7 @@ func (e *Engine) postExitOriginalErr(ctx context.Context, p Platform, rc any, pa
 		sent = append(sent, text)
 	}
 	if len(sent) > 0 {
-		e.postToTaskThreadContext(ctx, p, sessionKey, strings.Join(sent, "\n"))
+		e.taskPoster().post(ctx, p, sessionKey, taskPostStage, strings.Join(sent, "\n"))
 	}
 	slog.Info("team exit: forwarded", "kind", kind, "workspace", ws, "parent", parent, "chunks", len(sent))
 	if id == "" || len(sent) == 0 {

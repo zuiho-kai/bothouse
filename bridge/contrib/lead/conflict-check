@@ -224,6 +224,93 @@ def artifact_rows(entries, artifact):
     return (rows, bad), group
 
 
+# ---- 规矩原文互查（#2182）----
+# 上面只查「检查」之间；规矩原文从四处来（桥自带的团队规矩/工作区规矩/职责层、开工提示、本机守则三份受众版、
+# 各角色人设），各写各的，11-30 工作区规矩写「不拆给队友」、混合派活方式写「其他成员更合适就派给成员」，
+# 主角色照前一句答用户「不行」。用户：「那么多规则冲突不是统一抽象的吗」。
+# 做法：总表 [[stance]] 一条一个主题，写定下来的说法和相反说法的正则；按会话种类把真正会收到的原文拼起来，
+# 一句一句对相反说法，命中就报出处。桥那份问 `bothouse rules show`，和模型收到的是同一份字。
+AUDIENCES = {"lead": ["lead"], "member": ["member"], "workspace": ["workspace-lead", "workspace-member"]}
+MODES = ("solo", "team", "mixed")
+DATA = Path(os.environ.get("CC_DATA_DIR") or Path.home() / ".bothouse")
+PERSONA_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
+
+def stances():
+    import tomllib
+    cfg = tomllib.loads(HOUSE.read_text(encoding="utf-8"))
+    return [s for s in cfg.get("stance", []) if s.get("id") and s.get("deny")]
+
+
+def kickoff_text():
+    """ws-handoff 的开工提示（KICKOFF 那几行字符串拼起来）。"""
+    p = HERE / "ws-handoff"
+    if not p.is_file():
+        return ""
+    m = re.search(r'(?ms)^KICKOFF = \((.*?)\)\n', p.read_text(encoding="utf-8"))
+    return "".join(re.findall(r'"([^"]*)"', m.group(1))) if m else ""
+
+
+def bridge_text(kind, mode):
+    if not BIN:
+        return None, "没找到 bothouse 命令"
+    p = subprocess.run([BIN, "rules", "show", kind, mode], capture_output=True, text=True, timeout=30)
+    if p.returncode != 0:
+        return None, f"bothouse rules show {kind} {mode} 退出 {p.returncode}（桥太旧就先装新桥）：{(p.stderr or p.stdout).strip()[:120]}"
+    return p.stdout, ""
+
+
+def rule_sources(aud):
+    """[(出处, 原文)]：这类会话真正会收到的规矩。拿不到的写进出处为「错误」的一项。"""
+    out = []
+    for kind in AUDIENCES[aud]:
+        for mode in MODES:
+            text, err = bridge_text(kind, mode)
+            out.append((f"错误", err) if text is None else (f"桥 rules show {kind} {mode}", text))
+    if aud == "workspace" and kickoff_text():
+        out.append((str(HERE / "ws-handoff") + " KICKOFF", kickoff_text()))
+    house = DATA / "rules" / f"house.{aud}.md"
+    if not house.is_file():
+        house = DATA / "rules" / "house.md"
+    if house.is_file():
+        out.append((str(house), house.read_text(encoding="utf-8")))
+    for p in sorted((DATA / "roles").glob("*/*.md")):
+        if p.name in PERSONA_FILES:
+            out.append((str(p), p.read_text(encoding="utf-8")))
+    return out
+
+
+def sentences_of(text):
+    """[(行号, 一句)]：按行再按句号、分号切，逗号不切（「接到的活自己做，不再拆」要整句看）。"""
+    out = []
+    for i, line in enumerate(text.splitlines(), 1):
+        for s in re.split(r"[。；;]", line):
+            if s.strip():
+                out.append((i, s.strip()))
+    return out
+
+
+def stance_rows(entries, sources_of=rule_sources):
+    """返回 (行, 冲突数)。一条 stance 的 to 不写就查全部三类会话。"""
+    rows, bad = [], 0
+    for st in entries:
+        pats = [re.compile(x) for x in st["deny"]]
+        seen = set()  # 人设三类会话都收到，同一句只报一次
+        for aud in st.get("to") or list(AUDIENCES):
+            for where, text in sources_of(aud):
+                if where == "错误":
+                    rows.append({"check": st["id"], "aud": aud, "ok": False, "why": text})
+                    bad += 1
+                    continue
+                for n, s in sentences_of(text):
+                    if any(p.search(s) for p in pats) and (where, n, s) not in seen:
+                        seen.add((where, n, s))
+                        rows.append({"check": st["id"], "aud": aud, "ok": False,
+                                     "why": f"{where}:{n}「{s[:80]}」和定下的「{st.get('says', '')[:60]}」相反"})
+                        bad += 1
+    return rows, bad
+
+
 def main():
     entries = registry()
     arts = [a for a in ("交接", "交回", "回复", "提交") if any(c.get("artifact") == a for c in entries)]
@@ -239,6 +326,14 @@ def main():
             print(f"- {'✗ 冲突' if not r['ok'] else '✓ 放行'} {r['check']} 要求「{r['needs']}」：{r['why']}")
         if manual:
             print(f"- 不自动喂：{'、'.join(manual)}（要模型的关卡，在用户实际用的入口实测覆盖）")
+    st = stances()
+    rows, bad = stance_rows(st)
+    total_bad += bad
+    print(f"\n## 规矩原文：{len(st)} 个主题（桥自带规矩、开工提示、本机守则、人设按会话种类拼起来查相反说法）")
+    for r in rows:
+        print(f"- ✗ 冲突 {r['check']}（{r['aud']}）：{r['why']}")
+    if st and not rows:
+        print("- ✓ 没有相反说法：" + "、".join(s["id"] for s in st))
     print(f"\n结果：{'有 ' + str(total_bad) + ' 组冲突' if total_bad else '没有冲突'}")
     return 1 if total_bad else 0
 

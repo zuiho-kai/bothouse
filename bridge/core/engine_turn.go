@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -74,6 +75,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}()
 
 	if e.ctx.Err() != nil {
+		return
+	}
+	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg)); why != "" {
+		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
+		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
 		return
 	}
 
@@ -584,6 +590,21 @@ func (e *Engine) workspaceContext(workspace, sessionKey string) (Agent, *Session
 	return wsAgent, wsSessions, interactiveKey, effectiveDir, nil
 }
 
+// adoptPendingMessages moves queued messages from a recycled state to newState
+// without carrying over per-session permission flags such as approveAll.
+// Must be called under interactiveMu.
+func adoptPendingMessages(existing, newState *interactiveState) {
+	if existing == nil || existing == newState {
+		return
+	}
+	existing.mu.Lock()
+	if len(existing.pendingMessages) > 0 {
+		newState.pendingMessages = append(newState.pendingMessages, existing.pendingMessages...)
+		existing.pendingMessages = nil
+	}
+	existing.mu.Unlock()
+}
+
 // getOrCreateInteractiveStateWith accepts an optional agent override for multi-workspace mode.
 // adoptPendingFromPlaceholder copies pendingMessages from an existing placeholder
 // state to newState so queued messages are not lost when the map entry is replaced.
@@ -597,10 +618,15 @@ func adoptPendingFromPlaceholder(existing, newState *interactiveState) {
 		newState.approveAll = true
 	}
 	if len(existing.pendingMessages) > 0 {
-		newState.pendingMessages = existing.pendingMessages
+		newState.pendingMessages = append(newState.pendingMessages, existing.pendingMessages...)
 		existing.pendingMessages = nil
 	}
 	existing.mu.Unlock()
+}
+
+func agentSessionNeedsRecycle(as AgentSession) bool {
+	rc, ok := as.(SessionRecycleChecker)
+	return ok && rc.NeedsRecycle()
 }
 
 // When agentOverride is non-nil it is used instead of e.agent to start the session.
@@ -658,6 +684,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		}
 		state, ok = e.interactiveStates[sessionKey]
 	}
+	var recycledState *interactiveState
 	if ok && state.agentSession != nil && state.agentSession.Alive() {
 		// Claim under the same map lock the closer uses. Cancelling later in the
 		// foreground worker leaves a window in which cleanup can close this process.
@@ -707,6 +734,11 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				"session_key", sessionKey, "had_handoff", state.handoffID)
 			needRecycle, restartForTask = true, true
 		}
+		if input == nil && !needRecycle && agentSessionNeedsRecycle(state.agentSession) {
+			slog.Info("interactive session needs recycle, restarting to resume",
+				"session_key", sessionKey, "agent_session", currentID)
+			needRecycle = true
+		}
 		if !needRecycle {
 			state.mu.Lock()
 			state.processClaimed = true
@@ -731,6 +763,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		} else {
 			e.closeAgentSessionWithTimeout(sessionKey, state.agentSession)
 		}
+		recycledState = state
 		delete(e.interactiveStates, sessionKey)
 		ok = false // prevent reading stale settings below
 	}
@@ -770,6 +803,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if e.ctx.Err() != nil {
 		slog.Debug("skipping session start: context canceled", "session_key", sessionKey)
 		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true}
+		adoptPendingMessages(recycledState, newState)
 		adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], newState)
 		e.interactiveStates[sessionKey] = newState
 		e.interactiveMu.Unlock()
@@ -836,6 +870,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		eventsNeedResync: true,
 		approveAll:       isYoloMode(agent),
 	}
+	adoptPendingMessages(recycledState, placeholder)
 	adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], placeholder)
 	e.interactiveStates[sessionKey] = placeholder
 	e.interactiveMu.Unlock()
@@ -854,9 +889,20 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
 	}
 	startElapsed := time.Since(startAt)
+	// A Codex app-server can still be releasing the thread after it exits.
+	// Retry the same ID once before treating it as unavailable.
+	if err != nil && startSessionID != "" && input == nil && strings.Contains(strings.ToLower(err.Error()), "already has an active writer") {
+		select {
+		case <-time.After(750 * time.Millisecond):
+			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+		case <-e.ctx.Done():
+			err = e.ctx.Err()
+		}
+		startElapsed = time.Since(startAt)
+	}
 	if err != nil {
 		// If resume/continue failed, try a fresh session as fallback.
-		if startSessionID != "" && input == nil {
+		if startSessionID != "" && input == nil && e.ctx.Err() == nil {
 			slog.Error("session resume failed, falling back to fresh session",
 				"session_key", sessionKey, "failed_session_id", startSessionID,
 				"error", err, "elapsed", startElapsed)

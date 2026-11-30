@@ -178,6 +178,63 @@ func TestGetUsage_RefreshesTokenAndFetchesQuota(t *testing.T) {
 	}
 }
 
+// Regression for the 2026-11-30 quota-footer mismatch: agy 1.5.x file
+// credentials may carry only id_token_email, not the JWT whose audience used to
+// supply the OAuth client id. Refresh must still work after the access token expires.
+func TestGetUsage_RefreshesTokenFileWithoutIDToken(t *testing.T) {
+	home := t.TempDir()
+	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(filepath.Join(cliDir, "cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(cliDir, "cache", "default_project_id.txt"), []byte("proj-1\n"), 0o600)
+	tokFile, _ := json.Marshal(map[string]any{
+		"token":          map[string]string{"access_token": "old", "refresh_token": "rt", "expiry": "2026-10-13T18:53:14.98139+08:00"},
+		"id_token_email": "person@example.com",
+		"auth_method":    "consumer",
+	})
+	os.WriteFile(filepath.Join(cliDir, "antigravity-oauth-token"), tokFile, 0o600)
+
+	wrongID := "111111111111-wrong.apps.googleusercontent.com"
+	goodID := "222222222222-right.apps.googleusercontent.com"
+	bad := "GOCSPX-" + strings.Repeat("b", googleClientSecretBody)
+	good := "GOCSPX-" + strings.Repeat("g", googleClientSecretBody)
+	bin := filepath.Join(home, "agy")
+	os.WriteFile(bin, []byte("junk "+wrongID+" "+bad+" junk "+goodID+" "+good+" junk"), 0o700)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			r.ParseForm()
+			if r.Form.Get("client_id") != goodID || r.Form.Get("client_secret") != good || r.Form.Get("refresh_token") != "rt" {
+				http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+				return
+			}
+			io.WriteString(w, `{"access_token":"fresh","expires_in":3599}`)
+		case "/quota":
+			if r.Header.Get("Authorization") != "Bearer fresh" {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			io.WriteString(w, sampleQuotaSummary)
+		}
+	}))
+	defer srv.Close()
+
+	a := &Agent{cmd: "agy", model: "gemini-3.8-flash-high", activeIdx: -1}
+	a.cloudQuota.homeDir = home
+	a.cloudQuota.binaryPath = bin
+	a.cloudQuota.tokenURL = srv.URL + "/token"
+	a.cloudQuota.quotaURL = srv.URL + "/quota"
+
+	if _, err := a.GetUsage(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if a.cloudQuota.clientID != goodID || a.cloudQuota.secret != good {
+		t.Fatalf("successful client pair was not remembered")
+	}
+}
+
 func TestGetUsage_ProviderModeSkipsQuota(t *testing.T) {
 	a := &Agent{cmd: "agy", providers: []core.ProviderConfig{{Name: "relay"}}, activeIdx: 0}
 	if r, err := a.GetUsage(context.Background()); err == nil || r != nil {

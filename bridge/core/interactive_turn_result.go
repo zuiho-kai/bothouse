@@ -31,8 +31,9 @@ type interactiveResult struct {
 	resolveRichCardMarkdown func(markdown string, final bool) string
 	buildResolvedRichCard   func(status CardStatus, title string, steps []ToolStep, markdown string, streaming bool, statusFooter string) string
 
-	fullResponse  string // settle: the turn's answer; compose: the same with the ctx marker and silent marker removed
-	terminalReply bool   // settle: the result event itself carried the answer (not the stream ledger)
+	fullResponse    string           // settle: the turn's answer; compose: the same with the ctx marker and silent marker removed
+	terminalReply   bool             // settle: the result event itself carried the answer (not the stream ledger)
+	injectedReplies []*injectedReply // settle: mid-turn inputs detached when the turn completed
 
 	baseResponse       string   // compose: what history, hooks and the handback see
 	isSilent           bool     // compose: a NO_REPLY turn, nothing is delivered
@@ -110,6 +111,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	injected := turn.state.injectedReplyCtxs // maomao fork: messages injected mid-turn (gate.go)
 	turn.state.injectedReplyCtxs = nil
 	turn.state.mu.Unlock()
+	r.injectedReplies = injected
 	turn.replyCtx = mergeInjectedReplies(p, turn.replyCtx, injected)
 
 	withhold, replace := turn.state.stopHold()
@@ -278,7 +280,12 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	}
 	if isSilent {
 		// A turn that says nothing leaves nothing: take its progress card (and the thread copy) down.
-		turn.cp.Retract()
+		// A workspace keeps it: the user watches the work there (workspace_display.go).
+		if workspaceDisplay(e, turn.sessionKey) {
+			turn.cp.Finalize(ProgressCardStateSilent)
+		} else {
+			turn.cp.Retract()
+		}
 	} else if meta := turn.sessions.GetUserMeta(turn.sessionKey); meta != nil && meta.Direct {
 		// A DM turn that used no tool: the reply is the only message (#1656).
 		turn.cp.DropEmpty()
@@ -474,9 +481,20 @@ func (e *Engine) deliverTurnResult(turn *interactiveTurn, r *interactiveResult) 
 		}
 		slog.Info("silent reply suppressed", "session", turn.session.ID)
 	} else if hasRichCard {
-		parts := []string{fullResponse}
-		if splitter, ok := p.(MarkdownTableSplitter); ok {
-			parts = splitter.SplitMarkdownByTables(fullResponse, 5)
+		if len(r.injectedReplies) > 0 {
+			if target, ok := p.(RichCardContinuationTarget); ok && trimRichCardPrefix(fullResponse, turn.textParts) != "" {
+				turn.continueRichCardFrom(p, target, buildResolvedRichCard, r.injectedReplies)
+			}
+		}
+		cardResponse := fullResponse
+		if turn.richCardTextStart > 0 {
+			// The full answer still belongs in history. Only the display drops
+			// the prefix already committed to earlier cards in this turn.
+			cardResponse = trimRichCardPrefix(cardResponse, turn.textParts[:turn.richCardTextStart])
+		}
+		parts := []string{cardResponse}
+		if splitter, ok := p.(MarkdownTableSplitter); ok && cardResponse != "" {
+			parts = splitter.SplitMarkdownByTables(cardResponse, 5)
 		}
 		richStatusFooter := e.composeRichStatusFooter(false, turn.turnStart, e.agent, turn.agentSession, turn.state.workspaceDir)
 		if legacyStatusFooter != "" {
@@ -505,7 +523,7 @@ func (e *Engine) deliverTurnResult(turn *interactiveTurn, r *interactiveResult) 
 					}
 				}
 			}
-		} else {
+		} else if cardResponse != "" || len(turn.toolSteps) > 0 {
 			if err := authorizedOutput(turn.outputCtx, func() error { return p.Send(turn.outputCtx, markFinalReply(p, turn.replyCtx, turn.session), finalCard) }); err != nil {
 				slog.Error("failed to send rich card reply", "error", err)
 				return false
@@ -723,6 +741,8 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// Check for queued messages — if present, continue the event loop
 	// for the next turn instead of returning.
+	noTask := workspaceHoldsNoTask(e, turn.sessionKey) // before state.mu: it reads the workspace record
+	needsRecycle := agentSessionNeedsRecycle(turn.agentSession)
 	turn.state.mu.Lock()
 	// A time limit that claimed the turn that just ended finishes first: a stop that
 	// closed the session dropped the queue, so no next turn starts on a dead session.
@@ -733,6 +753,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.state.mu.Unlock()
 		return turnFlowReturn
 	}
+	dropWorkspaceRefusedLocked(e, turn.state, turn.sessionKey, noTask)
 	droppedStale := 0
 	var staleDescs []string // maomao fork: channel task board
 	e.refreshQueuedTaskReviewsLocked(turn.state)
@@ -748,8 +769,9 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			"dropped", droppedStale,
 		)
 	}
-	// maomao fork: during a capacity cooldown leave the queue to the drain loop, which defers it.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 {
+	// maomao fork: during a capacity cooldown or a session recycle, leave the
+	// queue to the drain loop, which defers it or restarts the process cleanly.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
@@ -892,6 +914,8 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		// turn's cardID, overwriting that card's body with the new turn's
 		// content. Same risk for partialText/toolSteps leaking across turns.
 		turn.cardMessageID = nil
+		turn.richCardTextStart = 0
+		turn.pendingRichTools = nil
 		turn.toolSteps = nil
 		turn.partialText = ""
 		turn.lastRichCardUpdate = time.Time{}
@@ -903,6 +927,9 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.sp = newStreamPreview(e.turnPreviewCfg(turn.quietNarration), queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), turn.outputCtx, queuedRenderer)
 		turn.cp = newCompactProgressWriter(turn.outputCtx, queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), e.agent.Name(), e.i18n.CurrentLang(), queuedRenderer)
 		turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, queued.platform, turn.sessionKey, queuedRenderer)
+		if workspaceDisplay(e, turn.sessionKey) {
+			startCardsDetailed(queued.platform, queued.replyCtx)
+		}
 		if turn.quietNarration {
 			turn.cp.hideForScheduled()
 		}

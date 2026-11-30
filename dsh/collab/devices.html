@@ -26,6 +26,11 @@
   button:disabled { opacity: .5; cursor: default; }
   .code { font: 600 40px/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 6px; text-align: center; padding: 14px 0 4px; user-select: all; }
   .center { text-align: center; }
+  #hostCode:not(.phone) .phone-only, #hostCode.phone .pc-only { display: none; }
+  #hostCode.phone .code { font-size: 24px; padding-top: 0; }
+  #phoneQR { display: flex; justify-content: center; margin: 12px 0 4px; }
+  #phoneQR svg { width: 220px; height: 220px; }
+  #phoneTips { margin: 8px 0 0; padding-left: 20px; color: var(--muted); font-size: 13px; }
   .muted { color: var(--muted); }
   .err { color: var(--bad); min-height: 1.4em; margin: 6px 0 0; }
   .ok { color: var(--ok); }
@@ -62,17 +67,30 @@
 <body>
 <main>
   <h1>其他电脑</h1>
-  <p class="sub">两台电脑都开着 DSH、都连着同一个 Tailscale，就能用一串数字连起来。只走 Tailscale 内网，不上公网。</p>
+  <p class="sub">手机和这台电脑连同一个 WiFi，扫一次码就能用手机看频道、发消息；两台电脑都连着同一个 Tailscale，也能用一串数字连起来。只走家里网络或 Tailscale 内网，不经过任何服务器。</p>
   <div class="grid">
     <section id="host">
-      <h2>让别的电脑连我</h2>
-      <p class="hint">在这台电脑生成一串数字，到另一台电脑的 DSH 里输入，那台就能看到并操作这台的频道、工作台和面板。</p>
-      <div id="hostIdle"><button class="primary" id="newCode">生成数字</button></div>
+      <h2>让手机或别的电脑连我</h2>
+      <p class="hint">手机点「让手机连我」扫码；另一台电脑点「生成数字」，到那台的 DSH 里输入。连上后能看到并操作这台的频道。</p>
+      <div id="hostIdle"><button class="primary" id="newPhone">让手机连我</button> <button id="newCode">生成数字</button></div>
       <div id="hostCode" hidden>
+        <div id="phoneBox" hidden>
+          <div id="phoneQR"></div>
+          <p class="center"><b>用手机相机扫这个码</b>，手机浏览器打开后会自动连上并记住这台手机，以后不用再扫。</p>
+        </div>
+        <p class="center muted phone-only">扫不出来就在手机打开的页面里输这串数字：</p>
         <div class="code" id="codeText">------</div>
         <p class="center muted" id="codeLeft"></p>
-        <p class="center muted">在另一台电脑点「连到另一台电脑」，选这台电脑，输入上面的数字。只能用一次。</p>
-        <p class="center muted" id="phoneUrl" hidden></p>
+        <p class="center muted pc-only">在另一台电脑点「连到另一台电脑」，选这台电脑，输入上面的数字。只能用一次。</p>
+        <div class="phone-only">
+          <p class="center muted" id="phoneName"></p>
+          <ul id="phoneTips">
+            <li>手机要和这台电脑连同一个 WiFi。</li>
+            <li>扫了打不开：手机别连「访客 WiFi」（访客网络不让设备互相访问），也别开着流量代替 WiFi。</li>
+            <li>还是打不开：电脑的防火墙要允许 DSH 接收连接（Mac 在「系统设置 → 网络 → 防火墙」，Windows 弹窗时勾「专用网络」）。</li>
+          </ul>
+        </div>
+        <p class="center muted pc-only" id="phoneUrl" hidden></p>
         <div class="center"><button id="cancelCode">不连了</button></div>
       </div>
       <p class="err" id="hostErr"></p>
@@ -192,17 +210,26 @@ function hideCode(note) {
   $('hostIdle').hidden = false; $('hostCode').hidden = true;
   $('hostErr').textContent = note || '';
 }
-$('newCode').onclick = async () => {
+async function newCode(forPhone) {
   $('hostErr').textContent = '';
-  $('newCode').disabled = true;
+  $('newCode').disabled = $('newPhone').disabled = true;
   try {
     const r = await post('api/pair/code'); showCode(r.code, r.expires_at);
+    // #2183: a phone on the same Wi-Fi scans this; the page it opens pairs by itself.
+    const phone = forPhone && r.phone;
+    $('phoneBox').hidden = !phone;
+    $('hostCode').classList.toggle('phone', Boolean(phone));
+    $('phoneQR').innerHTML = phone ? r.phone.qr : '';
+    $('phoneName').textContent = phone && r.phone.name ? `以后在手机浏览器打开 http://${r.phone.name}:${new URL(r.phone.url).port}/ 也能直接进` : '';
+    if (forPhone && !r.phone) $('hostErr').textContent = '这台电脑现在没连 WiFi 或网线，手机找不到它；连上家里网络后再点一次。';
     // #1327: a phone in the same tailnet opens this address in its browser and types the number there.
     $('phoneUrl').hidden = !r.listening; $('phoneUrl').textContent = r.listening ? `手机：开着 Tailscale，用浏览器打开 http://${r.listening}/ 输入数字` : '';
   }
   catch (e) { $('hostErr').textContent = e.message; }
-  finally { $('newCode').disabled = false; }
-};
+  finally { $('newCode').disabled = $('newPhone').disabled = false; }
+}
+$('newCode').onclick = () => newCode(false);
+$('newPhone').onclick = () => newCode(true);
 $('cancelCode').onclick = async () => { try { await del('api/pair/code'); } catch { /* ignore */ } hideCode(''); };
 
 function renderDevices(devices) {

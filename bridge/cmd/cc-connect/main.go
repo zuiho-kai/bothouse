@@ -488,6 +488,8 @@ func runMain() {
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
+	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
+	defer core.KeepChannelPage(configPath)()
 
 	usageLedger := core.NewUsageLedger(cfg.DataDir, core.UsagePricesWithDefaults(cfg.UsagePrices))
 	core.SetTeamReviewPrices(core.UsagePricesWithDefaults(cfg.UsagePrices)) // stand-in reviewers ranked by the same rates
@@ -585,6 +587,12 @@ func runMain() {
 		os.Exit(1)
 	}
 
+	// installed agent tools are also shared skills, so a rewritten persona cannot make a role forget them
+	if names, err := core.SyncAgentToolSkills(cfg.DataDir); err != nil {
+		slog.Warn("agent tools: shared skills update failed", "error", err)
+	} else if len(names) > 0 {
+		slog.Info("agent tools: shared skills up to date", "skills", names)
+	}
 	// a wizard-made main wiki runs its own copy of the wiki programs: bring it to this build's (#1650)
 	if updated, err := core.SyncRoleWikiPrograms(cfg.DataDir); err != nil {
 		slog.Warn("wiki programs: role install update failed", "error", err)
@@ -603,6 +611,14 @@ func runMain() {
 		} else if len(added) > 0 {
 			slog.Info("wiki cron: added on upgrade", "jobs", added)
 		}
+		// jobs made with an unchecked PATH python get the product one (#2184); off the start path, it may download
+		go func() {
+			if changed, err := core.RefreshWikiCronPython(cfg.DataDir, core.CronOfStore(cronStore)); err != nil {
+				slog.Warn("wiki cron: python refresh failed", "error", err)
+			} else if len(changed) > 0 {
+				slog.Info("wiki cron: python switched to the product one", "jobs", changed)
+			}
+		}()
 	}
 	if cronSched != nil {
 		if err := cronSched.Start(); err != nil {
@@ -915,7 +931,10 @@ func runMain() {
 		apiSrv.Start()
 	}
 
-	gateSup := startGate(cfg)
+	gateSup, err := startGate(cfg)
+	if err != nil {
+		slog.Error("gate team synchronization failed; local gate not started, other projects continue", "error", err)
+	}
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
@@ -1041,6 +1060,7 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 			proj.Agent.Options["run_as_env"] = proj.RunAsEnv
 		}
 	}
+	fixDisplayNameModels(&proj)
 	agent, err := core.CreateAgent(proj.Agent.Type, buildAgentOptions(cfg.DataDir, proj))
 	if errors.Is(err, core.ErrCLINotFound) { // #1662: the other roles still run; this one waits for its CLI
 		slog.Error("project not started: its agent CLI is not installed", "project", proj.Name, "error", err)
@@ -2074,6 +2094,9 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	// Re-apply process-global hot-reloadable settings.
 	core.SetLocalGatePort(cfg.Gate.Port)
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		return nil, fmt.Errorf("reload gate team: %w", err)
+	}
 	if globalAPIServer != nil {
 		globalAPIServer.SetMaxAttachmentSize(resolveMaxAttachmentSize(cfg))
 	}

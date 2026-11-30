@@ -18,6 +18,7 @@
     "bothouse-dsh-desk": "link:../packages/bothouse-dsh-desk",
     "bothouse-dsh-devices": "link:../packages/bothouse-dsh-devices",
     "bothouse-dsh-panel": "link:../packages/bothouse-dsh-panel",
+    "node-datachannel": "0.33.7",
     "ws": "8.22.1",
     "yaml": "2.9.1"
   }

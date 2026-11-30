@@ -113,6 +113,9 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 	}
 	turn.cp = newCompactProgressWriter(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), markAgentReply(turn.state.platform, turn.state.replyCtx, turn.session), e.agent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
 	turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), turn.sessionKey, workspaceRenderer)
+	if workspaceDisplay(e, turn.sessionKey) {
+		startCardsDetailed(inputOutputPlatform(turn.state.platform, turn.input), turn.state.replyCtx)
+	}
 	if turn.quietNarration {
 		turn.cp.hideForScheduled()
 	}
@@ -487,6 +490,7 @@ func (e *Engine) onTurnThinking(turn *interactiveTurn, p Platform, rv richCardVi
 		if !e.display.ThinkingMessages {
 			return turnFlowContinue
 		}
+		turn.continueRichCard(p, rv.build)
 		if thinking := strings.TrimSpace(truncateIf(event.Content, e.display.ThinkingMaxLen)); thinking != "" {
 			turn.toolSteps = append(turn.toolSteps, ToolStep{
 				Kind:    ToolStepKindThinking,
@@ -536,6 +540,11 @@ func (e *Engine) onTurnThinking(turn *interactiveTurn, p Platform, rv richCardVi
 		// maomao fork: with progress_style=card, narration before a
 		// thinking step goes into the progress card and never into
 		// standalone chat messages, even after a card transport failure.
+		if workspaceDisplay(e, turn.sessionKey) && len(turn.textParts) > turn.segmentStart {
+			if !flushWorkspaceNarration(e, turn, p) {
+				return turnFlowReturn
+			}
+		}
 		if turn.cp.style == progressStyleCard && len(turn.textParts) > turn.segmentStart {
 			turn.sp.discard()
 			if segment := strings.TrimSpace(stripSilentReply(joinReplyParts(turn.textParts[turn.segmentStart:]))); segment != "" && turn.cp.Active() {
@@ -593,6 +602,13 @@ func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardVie
 	// tool calls ("Now my own file.") goes into the progress card and
 	// never into standalone chat messages — even when tool_messages is
 	// false or after a transient card transport failure.
+	// A workspace turn sends it as a message instead (workspace_display.go).
+	if !rv.has && len(turn.textParts) > turn.segmentStart && (turn.streamCard == nil || turn.streamCard.Failed()) &&
+		workspaceDisplay(e, turn.sessionKey) {
+		if !flushWorkspaceNarration(e, turn, p) {
+			return turnFlowReturn
+		}
+	}
 	if !rv.has && len(turn.textParts) > turn.segmentStart && (turn.streamCard == nil || turn.streamCard.Failed()) &&
 		(turn.cp.style == progressStyleCard || (e.display.ToolMessages && turn.cp.Active())) {
 		turn.sp.discard()
@@ -611,6 +627,7 @@ func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardVie
 		if !e.display.ToolMessages {
 			return turnFlowContinue
 		}
+		turn.continueRichCard(p, rv.build)
 		turn.toolSteps = append(turn.toolSteps, ToolStep{
 			Kind:    ToolStepKindTool,
 			Name:    event.ToolName,
@@ -737,6 +754,8 @@ func (e *Engine) onTurnToolResult(turn *interactiveTurn, p Platform, rv richCard
 		cardResult = truncateIf(cardResult, cardToolResultMaxLen)
 		if result != "" || event.ToolStatus != "" || event.ToolExitCode != nil || event.ToolSuccess != nil {
 			if rv.has {
+				turn.continueRichCard(p, rv.build)
+				turn.restoreRichToolCall(event.ToolName)
 				turn.toolSteps = mergeRichToolResult(turn.toolSteps, event, result, e.display.ToolMaxLen)
 				e.showRichStepCard(turn, p, rv, CardStatusWorking, "tool-result card", "tool-result card")
 				return turnFlowContinue
@@ -767,6 +786,9 @@ func (e *Engine) onTurnText(turn *interactiveTurn, p Platform, rv richCardView, 
 		content = stripAgentFooterLines(content)
 	}
 	if content != "" && !isEllipsisOnly(content) {
+		if rv.has && (turn.streamCard == nil || turn.streamCard.Failed()) && strings.TrimSpace(content) != "" && !isSilentReply(content) {
+			turn.continueRichCard(p, rv.build)
+		}
 		// A tool/thinking boundary commits the previous preview. The
 		// next public text opens a new one, even before the next tool
 		// or final result (including an answer to a mid-turn insert).
@@ -1071,6 +1093,7 @@ func (e *Engine) onTurnResult(turn *interactiveTurn, p Platform, rv richCardView
 	if !e.deliverTurnResult(turn, r) {
 		return turnFlowReturn
 	}
+	postTurnReplyToTaskThread(e, turn, r)
 	if !e.finishTurnResult(turn, r) {
 		return turnFlowReturn
 	}

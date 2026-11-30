@@ -23,8 +23,9 @@ type pendingCall struct {
 }
 
 type rpcErrPayload struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"` // Grok Build puts the provider's real failure here
 }
 
 func (e *rpcErrPayload) Error() string {

@@ -254,7 +254,7 @@ func TestTaskForumReportNodeAndSkips(t *testing.T) {
 			`{"id":6,"what":"验收探针","status":"在做","who":"G哥","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","probe":true}`+"\n"+
 			`{"id":7,"what":"飞书的活","status":"在做","who":"G哥","at":"11-14 10:00","sk":"feishu:abc","chat":"feishu:abc"}`+"\n")
 	// A [report] delivered before the board pass opened the post opens it first, then posts.
-	e.postTaskForumNode(5, "📬 修登录：已修好")
+	e.taskPoster().postBoard(5, "📬 修登录：已修好")
 	if p.opens != 1 || len(p.post("th1").nodes) != 1 || p.post("th1").nodes[0] != "📬 修登录：已修好" {
 		t.Fatalf("report node: opens=%d post=%+v", p.opens, p.post("th1"))
 	}
@@ -367,7 +367,7 @@ func TestTaskForumOnePostAcrossEngines(t *testing.T) {
 		t.Fatalf("lead a opens=%d", pa.opens)
 	}
 	// b, not the lead, delivers an [ask]: posted in a's post, no post of its own
-	b.postTaskForumNode(5, "❓ 修登录：选 A 还是 B")
+	b.taskPoster().postBoard(5, "❓ 修登录：选 A 还是 B")
 	if pb.opens != 0 || len(pa.post("ath1").nodes) != 1 {
 		t.Fatalf("non-lead ask: b opens=%d a post=%+v", pb.opens, pa.post("ath1"))
 	}

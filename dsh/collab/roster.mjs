@@ -191,14 +191,16 @@ export class Roster {
    * primary role is selected yet, the DSH member becomes it, written before any apply can run (the apply's
    * fallback_role reads it), so the bridge does not pick a CLI member itself (#1798: lead.json said
    * claude-code while the page showed DSH). Returns the names added.
+   * { dsh: false } (#2185, the page without DSH): only the CLI members; none found = a line in #general
+   * saying which CLI to install.
    */
-  async seedDefaults(markerPath, detect, logger, leadState = undefined) {
+  async seedDefaults(markerPath, detect, logger, leadState = undefined, { dsh = true } = {}) {
     if (existsSync(markerPath)) return [];
     const added = [];
     if (this.store.db.prepare('SELECT COUNT(*) AS n FROM members').get().n === 0) {
       let found = [];
       try { found = await detect(); } catch (error) { logger?.warn?.('conest-collab: CLI detection failed: %s', error?.message ?? error); }
-      const wanted = [{ name: 'DSH' }, ...CLIS.filter(cli => found.some(c => c.cli === cli)).map(cli => ({ name: CLI_NAMES[cli], cli }))];
+      const wanted = [...(dsh ? [{ name: 'DSH' }] : []), ...CLIS.filter(cli => found.some(c => c.cli === cli)).map(cli => ({ name: CLI_NAMES[cli], cli }))];
       let lead;
       for (const w of wanted) {
         try {

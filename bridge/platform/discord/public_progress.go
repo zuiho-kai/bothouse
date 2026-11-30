@@ -65,10 +65,6 @@ func (p *Platform) findPublicFact(ctx context.Context, channel, marker string, s
 // for good (deleted channel or card, lost access, archived thread) is reported
 // wrapping core.ErrDeliveryUnrecoverable, so core stops retrying it.
 func (p *Platform) EnsureTaskCard(ctx context.Context, task *model.Task, lang core.Language) error {
-	// The board owns the forum starter card; public progress sends its facts there.
-	if task.ForumPost {
-		return nil
-	}
 	return unrecoverableErr(p.ensureTaskCard(ctx, task, lang, false))
 }
 
@@ -121,7 +117,9 @@ func (p *Platform) ensureTaskCard(ctx context.Context, task *model.Task, lang co
 		return err
 	}
 	p.cardViews.remember(task.MessageID, taskRender)
-	if task.ThreadID != "" && task.CardURL != "" {
+	cardSuffix := "/" + task.ChannelID + "/" + task.MessageID
+	hasCardURL := len(task.CardURL) >= len(cardSuffix) && task.CardURL[len(task.CardURL)-len(cardSuffix):] == cardSuffix
+	if task.ThreadID != "" && hasCardURL {
 		p.syncTaskThreadName(ctx, task)
 		return nil
 	}
@@ -135,6 +133,7 @@ func (p *Platform) ensureTaskCard(ctx context.Context, task *model.Task, lang co
 	}
 	task.CardURL = fmt.Sprintf("https://discord.com/channels/%s/%s/%s", guild, task.ChannelID, task.MessageID)
 	if task.ThreadID != "" {
+		p.syncTaskThreadName(ctx, task)
 		return nil
 	}
 	if ch.Type == discordgo.ChannelTypeGuildPublicThread || ch.Type == discordgo.ChannelTypeGuildPrivateThread || ch.Type == discordgo.ChannelTypeGuildNewsThread {

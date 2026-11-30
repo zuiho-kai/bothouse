@@ -286,8 +286,10 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 	state.mu.Lock()
 	state.processClaimed = true
 	state.mu.Unlock()
+	var recycleChecked AgentSession
 	for {
 		e.stopUnsolicitedReader(state)
+		noTask := workspaceHoldsNoTask(e, sessionKey) // before state.mu: it reads the workspace record
 		state.mu.Lock()
 		// A time limit claimed for the turn that just ended finishes its stop
 		// first: it drops the queue itself, so a message dequeued meanwhile is
@@ -330,6 +332,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			e.drainOrphanedQueue(session, sessions, sessionKey, agent, workspaceDir)
 			return true
 		}
+		dropWorkspaceRefusedLocked(e, state, sessionKey, noTask)
 		droppedStale := 0
 		var staleDescs []string // maomao fork: channel task board
 		e.refreshQueuedTaskReviewsLocked(state)
@@ -371,6 +374,27 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				e.scheduleAgentSessionIdleClose(sessionKey, state)
 			}
 			return true
+		}
+		if as := state.agentSession; as != nil && as != recycleChecked && as.Alive() && !state.stopped {
+			if _, ok := as.(SessionRecycleChecker); ok {
+				queuedAgent, workspaceDir := state.agent, state.workspaceDir
+				first := state.pendingMessages[0]
+				boardChannel, boardKey := state.boardChannel, state.boardKey
+				lastCompleted := state.lastCompletedUserMessageTimeMs
+				state.mu.Unlock()
+				recycleChecked = as
+				if agentSessionNeedsRecycle(as) {
+					newState, newAS, ok := recycleQueuedState(e, state, session, sessions, sessionKey, queuedAgent, workspaceDir, boardChannel, boardKey, lastCompleted, first)
+					if !ok {
+						return false
+					}
+					if newState != state {
+						state = newState
+						recycleChecked = newAS
+					}
+				}
+				continue
+			}
 		}
 		queued := takeQueuedBatchLocked(state) // a burst from one sender runs as one turn
 		state.authorization = queued.authorization
@@ -515,5 +539,63 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				return true
 			}
 		}
+		recycleChecked = nil
 	}
+}
+
+// recycleQueuedState replaces an idle agent session that requested recycle
+// between queued turns while keeping all pending messages on the replacement.
+func recycleQueuedState(
+	e *Engine,
+	state *interactiveState,
+	session *Session,
+	sessions *SessionManager,
+	sessionKey string,
+	queuedAgent Agent,
+	workspaceDir string,
+	boardChannel string,
+	boardKey string,
+	lastCompleted int64,
+	first queuedMessage,
+) (*interactiveState, AgentSession, bool) {
+	e.interactiveMu.Lock()
+	current := e.interactiveStates[sessionKey]
+	stopped := state.isStopped()
+	e.interactiveMu.Unlock()
+	if stopped {
+		return nil, nil, false
+	}
+	if current != state {
+		return state, nil, true
+	}
+	var agentOverride Agent
+	if queuedAgent != nil && queuedAgent != e.agent {
+		agentOverride = queuedAgent
+	}
+	newState := e.getOrCreateInteractiveStateWith(sessionKey, first.platform, first.replyCtx, session, sessions, agentOverride, first.msgSessionKey)
+	newState.mu.Lock()
+	if workspaceDir != "" {
+		newState.workspaceDir = workspaceDir
+	}
+	if boardChannel != "" {
+		newState.boardChannel = boardChannel
+	}
+	if boardKey != "" {
+		newState.boardKey = boardKey
+	}
+	if lastCompleted > newState.lastCompletedUserMessageTimeMs {
+		newState.lastCompletedUserMessageTimeMs = lastCompleted
+	}
+	startErr := newState.startErr
+	newAS := newState.agentSession
+	newState.mu.Unlock()
+	if newAS == nil {
+		reason := fmt.Errorf("agent session ended")
+		if startErr != "" {
+			reason = fmt.Errorf("failed to restart session: %s", startErr)
+		}
+		e.notifyDroppedQueuedMessages(newState, reason)
+		return nil, nil, false
+	}
+	return newState, newAS, true
 }

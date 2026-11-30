@@ -219,6 +219,10 @@ type compactProgressWriter struct {
 	// 「点开这个任务子频道可以看到他具体在干什么」); mirrorFor finds it once that card has a thread.
 	mirror    *compactProgressWriter
 	mirrorFor func() *compactProgressWriter
+	// maomao fork: the agent's own words (narration between steps) also go here as messages of
+	// their own — the task thread shows them under its card, so the course reads in stages and
+	// not only as tool calls (#2099; user 11-27 「他那帖子那边也没中间过程啊」). nil = none.
+	onNote func(taskPostKind, string) // the task post: taskPoster decides what of it is posted
 	// moved: the card now lives only in that thread; this one was taken down (user 10-30: one
 	// task's three cards become the one in its thread). Steps still feed onStep.
 	moved bool
@@ -396,7 +400,7 @@ func (w *compactProgressWriter) AppendStructured(item ProgressCardEntry, fallbac
 	if m := w.mirrorWriter(); m != nil {
 		m.AppendStructured(item, fallback)
 	}
-	handled := w.appendStructured(item, fallback)
+	handled := w.appendEntry(item, fallback, taskPostStage)
 	if !handled && w.style == progressStyleCard {
 		switch item.Kind {
 		case ProgressEntryThinking, ProgressEntryToolUse, ProgressEntryToolResult:
@@ -406,7 +410,10 @@ func (w *compactProgressWriter) AppendStructured(item ProgressCardEntry, fallbac
 	return handled
 }
 
-func (w *compactProgressWriter) appendStructured(item ProgressCardEntry, fallback string) bool {
+// appendEntry adds one entry to this writer only and tells the task post what kind it is: a
+// line written once (taskPostStage) or state redrawn in place (taskPostLive, the wait line).
+// What reaches the post is decided by taskPoster alone (#2133).
+func (w *compactProgressWriter) appendEntry(item ProgressCardEntry, fallback string, postKind taskPostKind) bool {
 	// Hidden thinking is dropped before anything else, so a failed or disabled
 	// card never hands it back to the caller to post in chat.
 	if w.hideThink && item.Kind == ProgressEntryThinking {
@@ -447,6 +454,9 @@ func (w *compactProgressWriter) appendStructured(item ProgressCardEntry, fallbac
 	item.Status = strings.TrimSpace(item.Status)
 	if w.onStep != nil {
 		w.onStep(item)
+	}
+	if w.onNote != nil && item.Kind == ProgressEntryInfo && text != "" {
+		w.onNote(postKind, text)
 	}
 
 	switch w.style {
@@ -560,14 +570,15 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 	if w.hidden {
 		return true
 	}
-	if w.mirror != nil {
-		w.mirror.ShowSubAgentWait(text)
+	if m := w.mirrorWriter(); m != nil {
+		m.ShowSubAgentWait(text)
 	}
 	if !w.enabled || w.failed || w.style != progressStyleCard {
 		return false
 	}
 	w.removeWaitLine()
-	ok := w.AppendStructured(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text)
+	// The wait line is state redrawn in place on every tick (#2121/#2133, user 11-29 「每秒都记一次数」).
+	ok := w.appendEntry(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text, taskPostLive)
 	if ok && len(w.items) > 0 && len(w.entries) > 0 {
 		w.waitText = w.items[len(w.items)-1].Text
 		w.waitFallback = w.entries[len(w.entries)-1]
@@ -577,8 +588,8 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 
 // ClearSubAgentWait removes the wait line once no foreground sub-agent runs.
 func (w *compactProgressWriter) ClearSubAgentWait() bool {
-	if w.mirror != nil {
-		w.mirror.ClearSubAgentWait()
+	if m := w.mirrorWriter(); m != nil {
+		m.ClearSubAgentWait()
 	}
 	if !w.enabled || w.failed || w.style != progressStyleCard || w.handle == nil {
 		return false
@@ -763,8 +774,9 @@ func (w *compactProgressWriter) mirrorWriter() *compactProgressWriter {
 	return w.mirror
 }
 
-// moveToMirror starts the thread copy with the steps shown so far, then takes this card down so
-// the thread's card is the only one. A platform that cannot delete keeps both.
+// moveToMirror starts the thread copy with the steps shown so far. This card stays where it is:
+// the workspace keeps its card and the task post holds a copy (workspace_display.go; user 11-30
+// 「我任务卡也没了」 — the 10-30 move took the workspace's card down).
 func (w *compactProgressWriter) moveToMirror() {
 	m := w.mirror
 	if w.style != progressStyleCard || m.style != progressStyleCard {
@@ -774,24 +786,10 @@ func (w *compactProgressWriter) moveToMirror() {
 		m.items = append([]ProgressCardEntry(nil), w.items...)
 		m.entries = append([]string(nil), w.entries...)
 		m.steps, m.truncated, m.startedAt = w.steps, w.truncated, w.startedAt
-		if !m.renderCard() || !m.push() {
-			return
+		if m.renderCard() {
+			m.push()
 		}
 	}
-	if w.handle != nil {
-		cleaner, ok := w.platform.(PreviewCleaner)
-		if !ok {
-			return
-		}
-		callCtx, cancel := w.withAPITimeout()
-		err := authorizedOutput(callCtx, func() error { return cleaner.DeletePreviewMessage(callCtx, w.handle) })
-		cancel()
-		if err != nil {
-			slog.Warn("progress writer: taking the card down for its thread copy failed", "platform", w.platform.Name(), "error", err)
-			return
-		}
-	}
-	w.moved = true
 }
 
 // Active reports whether this writer renders progress in place (maomao fork).

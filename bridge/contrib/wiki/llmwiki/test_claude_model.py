@@ -102,6 +102,27 @@ print(json.dumps({'result': 'done', 'modelUsage': {actual: {'costUSD': 0.25}}}))
         (ok, _, _), _ = self.call(result={"result": "usage limit", "is_error": True}, rc=1, model=self.model)
         self.assertFalse(ok)
 
+    def test_subscription_window_limit_is_a_quota_refusal(self):
+        # Source: wiki .ingest.log 2026-11-27 15:58 "sonnet failed: You've hit your 5-hour limit" was counted as
+        # "model failed", fed the reject streak and paused 21 sessions for self-fix.
+        for text in ("You've hit your 5-hour limit · resets 6:40pm (Asia/Tokyo)",
+                     "You've hit your weekly limit · resets Nov 27 at 2pm (Asia/Tokyo)", "usage limit"):
+            for rc in (1, 0):
+                with self.subTest(text=text, rc=rc):
+                    I.quota_hit = False
+                    (ok, _, _), _ = self.call(result={"result": text, "is_error": True,
+                                                         **({} if rc else {"modelUsage": self.result["modelUsage"]})},
+                                                 rc=rc, model=self.model)
+                    self.assertFalse(ok)
+                    self.assertTrue(I.quota_hit)
+        I.quota_hit = False
+        (ok, _, _), _ = self.call(result=dict(self.result, result="tool error", is_error=True), rc=1, model=self.model)
+        self.assertFalse(ok)
+        self.assertFalse(I.quota_hit, "an ordinary model failure is not a quota refusal")
+        (ok, _, _), _ = self.call(model=self.model)
+        self.assertTrue(ok)
+        self.assertFalse(I.quota_hit)
+
     def test_error_flag_and_unverifiable_success_are_not_success(self):
         (ok, _, _), _ = self.call(result=dict(self.result, is_error=True), model=self.model)
         self.assertFalse(ok)

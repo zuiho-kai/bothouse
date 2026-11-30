@@ -414,10 +414,6 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	if proactiveFrom == "" && req.SessionFromEnv {
 		proactiveFrom = req.SessionKey
 	}
-	keptNote := "" // the attachments stayed in the workspace: tell the sender (SendTargetForAttachments)
-	if req.SessionFromEnv && !req.DM && workDir == "" && req.TaskText == nil && req.ReplyToMessageID == "" {
-		req.SessionKey, keptNote = engine.teamLayer().SendTargetForAttachments(req.SessionKey, req.Handoff, len(req.Images)+len(req.Files)+len(req.Audios)+len(req.Videos) > 0)
-	}
 	// Where a task's message goes is the bridge's call, from the task's owner chat (11-25 #2010).
 	if req.ForTask > 0 && req.SessionKey == "" && !req.DM && req.TaskText == nil {
 		owner, err := engine.taskOwnerChat(engine.boardItemByID(req.ForTask))
@@ -437,6 +433,10 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		if id > 0 && !engine.isWorkspaceKey(teamChatKey(req.SessionKey)) {
 			replyBoard = id
 		}
+	}
+	if why := workspaceProductProblem(engine, req.FromSession, req.SessionKey, len(req.Images)+len(req.Files)+len(req.Audios)+len(req.Videos) > 0 || strings.TrimSpace(req.TTSText) != ""); why != "" {
+		http.Error(w, why, http.StatusConflict)
+		return
 	}
 	var allowHumans []string
 	var recordMentionUsers []string
@@ -557,10 +557,6 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 
 	if dmNote != "" {
 		apiJSON(w, http.StatusOK, map[string]string{"status": "ok", "note": dmNote})
-		return
-	}
-	if keptNote != "" {
-		apiJSON(w, http.StatusOK, map[string]string{"status": "ok", "note": keptNote})
 		return
 	}
 	if explicitTarget {
@@ -998,6 +994,16 @@ func (s *APIServer) handleTimerAdd(w http.ResponseWriter, r *http.Request) {
 		TaskHandoff:  req.TaskHandoff,
 		ReplyBoard:   req.ReplyBoard,
 		CreatedAt:    time.Now(),
+	}
+	if job.Handoff && job.TaskHandoff == "" {
+		// A workspace wake belongs to the task just handed there, not to the workspace (#2098:
+		// #2082's wake, held 16:49→18:40 by a cooldown, ran in 工作区6 after #2082 had closed and
+		// #2094 had the workspace). deliverToTask runs it only while that task is still there.
+		s.mu.RLock()
+		if e := s.engines[project]; e != nil {
+			job.TaskHandoff = e.workspaceHandoffID(sessionKey)
+		}
+		s.mu.RUnlock()
 	}
 
 	// Anti-spin only for jobs created through the API (CLI/model); internal wake-ups

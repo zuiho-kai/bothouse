@@ -26,7 +26,7 @@ import (
 // state, and only key moments are posted in it. The posts follow the board in the same pass that
 // keeps the pinned team boards current (runTeamBoard: board.jsonl changed, or the board tick), so
 // there is no second loop comparing board and posts. A workspace's [report]/[ask] text is posted
-// where it is delivered to the chat channel (postTaskForumNode).
+// where it is delivered to the chat channel (taskPoster.postBoard).
 
 // The state tags, one per post (handoff #768 设计 3).
 const (
@@ -35,11 +35,12 @@ const (
 	TaskForumTagReview  = "待验收"
 	TaskForumTagPaused  = "暂停"
 	TaskForumTagRelease = "等发布"
+	TaskForumTagHold    = "在等"
 	TaskForumTagDone    = "完成"
 )
 
 // Source: handoff #783 puts the states needing a person first.
-var taskForumTags = []string{TaskForumTagWaiting, TaskForumTagReview, TaskForumTagRelease, TaskForumTagRunning, TaskForumTagPaused, TaskForumTagDone}
+var taskForumTags = []string{TaskForumTagWaiting, TaskForumTagReview, TaskForumTagRelease, TaskForumTagHold, TaskForumTagRunning, TaskForumTagPaused, TaskForumTagDone}
 
 func TaskForumTagEmoji(tag string) string {
 	switch tag {
@@ -49,6 +50,8 @@ func TaskForumTagEmoji(tag string) string {
 		return "👀"
 	case TaskForumTagRelease:
 		return "📦"
+	case TaskForumTagHold:
+		return "⏳"
 	case TaskForumTagRunning:
 		return "⚙️"
 	case TaskForumTagPaused:
@@ -274,7 +277,12 @@ func taskForumTagOf(it teamTaskBoardItem, now time.Time) (string, string) {
 		return TaskForumTagPaused, "暂停" + taskForumWhy(firstNonEmpty(why, it.PauseWhy))
 	case teamTaskRelease:
 		return TaskForumTagRelease, firstNonEmpty(why, "等集中发布上线")
+	case teamTaskOnHold:
+		return TaskForumTagHold, "在等：" + why
 	case teamTaskStuck:
+		if it.Paused != "" {
+			return TaskForumTagRunning, why // a 在等 past its time: say so, not 「交出后还没有进展回报」
+		}
 		return TaskForumTagRunning, "交出后还没有进展回报"
 	case teamTaskHidden:
 		if it.Backlog != "" {
@@ -1093,9 +1101,9 @@ func (e *Engine) taskForumFailed(ctx context.Context, p Platform, chat string, i
 	slog.Warn("task forum: sync failed", "chat", chat, "board_item", it.ID, "error", err)
 }
 
-// postTaskForumNode posts a workspace's [report]/[ask] text, as delivered to the chat channel, in
+// sendTaskForumNode posts a workspace's [report]/[ask] text, as delivered to the chat channel, in
 // board item hid's post (opening the post first when the board pass has not yet).
-func (e *Engine) postTaskForumNode(hid int, text string) {
+func (e *Engine) sendTaskForumNode(hid int, text string) {
 	text = strings.TrimSpace(text)
 	if hid <= 0 || text == "" || !e.taskForumEnabled() {
 		return

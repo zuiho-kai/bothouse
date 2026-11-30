@@ -610,5 +610,55 @@ class T(unittest.TestCase):
             self.assertEqual(got[0]["rows"][0]["id"], "txt:" + ctxsvc.hashlib.sha1("「别的频道说的」（11-23 13:10）".encode()).hexdigest()[:16])
             self.assertEqual(ctxsvc.corrected_items("long", "discord:b")[0]["desc"], "- 「对别的角色说的」")
 
+class PushSentence(unittest.TestCase):
+    """推送 = 帖标题 + 命中那楼的一整句（用户 11-30 定），去掉路径、哈希、内部记号，不在句中截断。"""
+
+    def test_scrub_paths_and_hashes(self):
+        self.assertEqual(ctxsvc.scrub("见 `bridge/core/gate.go:120` 的 turnContext。"), "turnContext。")
+        self.assertEqual(ctxsvc.scrub("提交 3f2a9c1b8d 修好了，详见 ~/wiki/infra/vps.md。"), "修好了。")
+        self.assertEqual(ctxsvc.scrub("看 https://x.com/a/b.md 原文。"), "看 https://x.com/a/b.md 原文。")  # 网址留着
+        self.assertEqual(ctxsvc.scrub("a/b 测试，1/2 仓。"), "a/b 测试，1/2 仓。")  # 不像路径的不动
+        self.assertIn("#1303", ctxsvc.scrub("第二句讲 #1303 的事。"))  # issue 号留着
+
+    def test_sentences_keep_brackets(self):
+        self.assertEqual(ctxsvc.sentences("（括号里。不切）然后。再一句！"), ["（括号里。不切）然后。", "再一句！"])
+
+    def test_one_sentence_picks_matching_whole_sentence(self):
+        self.assertEqual(ctxsvc.one_sentence("- 第一句讲天气。第二句讲 rsi 调度。", "rsi 调度"), "第二句讲 rsi 调度。")
+        self.assertEqual(ctxsvc.one_sentence("- 第一句讲天气。第二句讲 rsi 调度。"), "第一句讲天气。")
+
+
+class Budget(unittest.TestCase):
+    """整轮 /context 1.5 秒预算（桥只等 2 秒，超了整块不推）：预算用完的重排不再等。"""
+
+    def test_rerank_wait_follows_deadline(self):
+        import time
+        self.assertEqual(ctxsvc._rerank_wait(), ctxsvc.RERANK_WAIT)  # 不在 context() 里（离线回放）
+        ctxsvc._deadline.at = time.time() + 0.5
+        try:
+            self.assertLessEqual(ctxsvc._rerank_wait(), 0.5)
+            ctxsvc._deadline.at = time.time() - 1
+            self.assertLessEqual(ctxsvc._rerank_wait(), 0)
+        finally:
+            ctxsvc._deadline.at = None
+
+
+class SenderUser(unittest.TestCase):
+    """非用户轮（桥给 sender=""：定时提示、工作区开工、交接）的推送不算用户轮，不进排序。"""
+
+    def test_empty_sender_not_user(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "EXP", Path(d)):
+            text = "这个 rsi 调度怎么又慢了，你查一下原因"
+            ctxsvc.exp_log("k", "bot", text, [], sender="discord-1", ms=120)
+            ctxsvc.exp_log("k", "bot", text, [], sender="")
+            ctxsvc.exp_log("k", "bot", text, [])
+            recs = [json.loads(x) for x in (Path(d) / "push.jsonl").read_text(encoding="utf-8").splitlines()]
+        want = ctxsvc.exp_is_user(text)
+        self.assertEqual([r["user"] for r in recs], [want, False, want])
+        self.assertTrue(want)
+        self.assertEqual(recs[0]["ms"], 120)
+        self.assertNotIn("ms", recs[1])
+
+
 if __name__ == "__main__":
     unittest.main()

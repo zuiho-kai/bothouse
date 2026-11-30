@@ -13,6 +13,7 @@ type TaskForumReply struct {
 	Board    int
 	Thread   string
 	Chat     string
+	Owned    bool
 	prepared bool
 }
 
@@ -24,8 +25,10 @@ func sameTaskForumPost(a, b *TaskForumReply) bool {
 }
 
 // TaskForumInboundHandler is an optional capability of the platform's engine
-// event handler. A known post is consumed by every bot, but only the lead gets
-// a reply descriptor, so one gateway event cannot wake every team member.
+// event handler. A known post is consumed by every bot and every bot gets a reply
+// descriptor; the platform wakes a bot when the message @-s or replies to it
+// (#2121), or when a person posts an unaddressed comment in the post whose owner
+// is this bot (r.Owned).
 type TaskForumInboundHandler interface {
 	ResolveTaskForumReply(platform, guild, parent, thread string) (*TaskForumReply, bool)
 }
@@ -45,6 +48,7 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 	s := e.taskForumReadSaved()
 	board := 0
 	chat := ""
+	var matched *taskForumPostState
 	for id, post := range s.Posts {
 		if post != nil && post.Platform == platform && post.Guild == guild && post.Thread == thread {
 			forum := post.Forum
@@ -56,20 +60,63 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 			}
 			board, _ = strconv.Atoi(id)
 			chat = post.Chat
+			matched = post
 			break
 		}
 	}
 	if board <= 0 {
 		return nil, false
 	}
-	if !e.isTeamLead() {
-		return nil, true
-	}
 	it := e.taskForumReplyItem(board)
-	if it == nil {
-		return &TaskForumReply{Board: board, Thread: thread}, true
+	var peerNames []string
+	hasPeers := e.relayManager != nil
+	if hasPeers {
+		for _, peer := range e.taskForumPeers() {
+			peerNames = append(peerNames, peer.name)
+		}
 	}
-	return &TaskForumReply{Board: board, Thread: thread, Chat: firstNonEmpty(chat, taskForumChat(*it))}, true
+	owned := taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), matched, it)
+	if it == nil {
+		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
+	}
+	return &TaskForumReply{Board: board, Thread: thread, Chat: firstNonEmpty(chat, taskForumChat(*it)), Owned: owned}, true
+}
+
+// taskForumPostOwned reports whether this engine owns the task post for unaddressed
+// human comments. Prefer the board item's dispatcher when it names a bot project;
+// a human ID or missing/unknown dispatcher falls back to the post opener, then the lead.
+func taskForumPostOwned(engineName string, peerNames []string, hasPeers, isLead bool, post *taskForumPostState, it *teamTaskBoardItem) bool {
+	if it != nil {
+		if disp := strings.TrimSpace(it.Dispatcher); taskForumBotOwner(engineName, peerNames, hasPeers, disp) {
+			return disp == engineName
+		}
+	}
+	if post != nil {
+		if owner := strings.TrimSpace(post.Owner); taskForumBotOwner(engineName, peerNames, hasPeers, owner) {
+			return owner == engineName
+		}
+	}
+	return isLead
+}
+
+func taskForumBotOwner(engineName string, peerNames []string, hasPeers bool, project string) bool {
+	if project == "" {
+		return false
+	}
+	if project == engineName {
+		return true
+	}
+	if hasPeers {
+		for _, peerName := range peerNames {
+			if peerName == project {
+				return true
+			}
+		}
+		return false
+	}
+	// Single-engine unit tests without a relay manager still distinguish bot project
+	// names from numeric platform user IDs (human dispatchers).
+	return strings.Trim(project, "0123456789") != ""
 }
 
 // Use the same placement as the post card, including historical board rows
@@ -89,14 +136,18 @@ func (e *Engine) taskForumReplyItem(board int) *teamTaskBoardItem {
 // prepareTaskForumReply keeps conversation identity (the originating chat)
 // separate from delivery identity (ReplyCtx remains the forum post).
 //
-// A post is a place where people also talk to each other. Only a message the
-// platform reports as addressed to this bot (an @ or a reply to its message)
-// starts a turn; until #1714 every human message in a post was marked Mentioned
-// here and woke the lead.
+// A message addressed to this bot (@ or reply to its message), or an unaddressed
+// human comment in the post this bot owns (r.Owned && !AddressedOther), starts a turn.
 func (e *Engine) prepareTaskForumReply(p Platform, msg *Message) bool {
 	r := msg.TaskForum
-	if msg.FromBot || msg.Recalled || msg.scheduledFrom != nil || !msg.Mentioned || !e.isTeamLead() {
+	if msg.FromBot || msg.Recalled || msg.scheduledFrom != nil {
 		return false
+	}
+	if !msg.Mentioned {
+		if !r.Owned || msg.AddressedOther {
+			return false
+		}
+		msg.Mentioned = true
 	}
 	if r.prepared {
 		return true

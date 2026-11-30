@@ -140,8 +140,13 @@ func TestSetupHelperProcess(t *testing.T) {
 		runSetup(args)
 	case "module":
 		runModule(args)
-	case "wizard":
+	case "wizard", "page":
 		rec := os.Getenv("CONEST_TEST_OPENED")
+		if mode == "page" { // #2185: a fresh install opens the channel page (a stand-in: no node here)
+			startChannelPageFn = func(string) (core.ChannelPage, error) {
+				return core.ChannelPage{URL: "http://127.0.0.1:9830/collab"}, nil
+			}
+		}
 		openBrowserFn = func(u string) error { return os.WriteFile(rec, []byte(u), 0o600) }
 		lock, err := AcquireInstanceLock(args[0])
 		if err != nil {
@@ -261,6 +266,39 @@ func TestSetupHelpListsFields(t *testing.T) {
 }
 
 // No config: the wizard is served and its token link handed to the browser.
+func init() {
+	// Setup-mode tests serve the wizard; the channel page (node) is its own test below.
+	startChannelPageFn = func(string) (core.ChannelPage, error) { return core.ChannelPage{}, errChannelPageNotFresh }
+}
+
+// #2185: a fresh install opens the channel page, and still serves the wizard for Discord and the rest.
+func TestFirstRunOpensTheChannelPage(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "config.toml")
+	rec := filepath.Join(dir, "opened.txt")
+	cmd := helper(t, "page", []string{"HOME=" + dir, "CONEST_TEST_OPENED=" + rec, "LANG=en_US.UTF-8", "SSH_CONNECTION=", "SSH_TTY="}, cfg)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	var link string
+	for i := 0; i < 100 && link == ""; i++ { // 来源：沿用上面向导用例的等待，最多 10 秒，纯测试等待
+		if b, err := os.ReadFile(rec); err == nil {
+			link = string(b)
+		} else {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if link != "http://127.0.0.1:9830/collab" {
+		t.Fatalf("opened %q; stdout %s", link, stdout.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "setup-link.txt")); err != nil {
+		t.Fatalf("the wizard link is still written: %v", err)
+	}
+}
+
 func TestFirstRunServesWizardAndOpensBrowser(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

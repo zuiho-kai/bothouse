@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -317,6 +318,20 @@ class BlockContract(unittest.TestCase):
         self.assertTrue(any('no declared searchable destination' in error
                             for error in c.check(self.repo, coverage, files, 'restructure')))
 
+    def test_pending_rebase_does_not_blame_candidate_for_main_in_place_rewrites(self):
+        # #2126: a reflection saved a day earlier was held for every block that later ingests rewrote on main
+        c = I.block_contract
+        before = self.git("rev-parse", "HEAD")
+        (self.repo / "misc/source.md").write_text(PAGE + "- synthetic allocation: 18 units\n" + FACT)
+        after = self.commit("main rewrote one fact in place after the candidate was saved")
+        coverage = c.freeze(self.repo, [before, after])
+        files = c.working_tree(self.repo)
+        self.assertEqual(c.check(self.repo, coverage, files, "restructure"), [])
+        # the candidate dropping a block main still has is still caught
+        (self.repo / "misc/source.md").write_text(PAGE + "- synthetic allocation: 18 units\n")
+        errors = c.check(self.repo, coverage, c.working_tree(self.repo), "restructure")
+        self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
+
     def test_historical_paths_require_a_declared_accepted_relocation(self):
         before = self.git("rev-parse", "HEAD")
         self.git("mv", "misc/source.md", "misc/renamed.md")
@@ -460,6 +475,62 @@ class BlockContract(unittest.TestCase):
         self.assertEqual((self.repo / "misc/source.md").read_text().count(FACT), 1)
         self.assertEqual((self.repo / "misc/dest.md").read_text().count(FACT), 1)
 
+    def archives(self):
+        return list((self.repo / ".ingest-archives").glob("*/worktree"))
+
+    def test_sync_work_moves_clean_work_behind_repo_without_archiving(self):
+        # 2026-11-30: every delivery left WORK one commit behind with only the catalog in it, and each sync copied the
+        # whole wiki into .ingest-archives (361 copies). Clean + behind is moved in place; nothing is retained.
+        self.git("worktree", "add", "--detach", str(I.WORK), "HEAD")
+        coverage = I.block_contract.freeze(self.repo, ["HEAD"], "USER: synthetic original input")
+        I.block_contract.catalog(self.repo, I.WORK, coverage)
+        for n in range(2):  # two rounds in a row
+            (self.repo / "log.md").write_text(f"# Log\nmain advanced {n}\n")
+            head = self.commit(f"main advanced {n}")
+            with self.preserve_only():
+                I.sync_work()
+            self.assertEqual(self.archives(), [])
+            self.assertEqual(self.git("rev-parse", "HEAD", cwd=I.WORK), head)
+            self.assertEqual(self.git("status", "--porcelain", "--untracked-files=all", "--ignored", cwd=I.WORK), "")
+            self.assertEqual((I.WORK / "log.md").read_text(), f"# Log\nmain advanced {n}\n")
+        self.assertFalse((self.repo / ".ingest-archives").exists())
+
+    def test_sync_work_after_delivered_pass_does_not_archive(self):
+        # A delivered pass: WORK's commit reached REPO as a cherry-pick (new sha), REPO then moves on.
+        with patch.object(I, "runner", return_value=self.move_model):
+            self.assertEqual(I.model_pass("deliver then sync", "split", engine="fake", kind="restructure"), "changed")
+        (self.repo / "log.md").write_text("# Log\nsomeone else\n")
+        head = self.commit("someone else")
+        with self.preserve_only():
+            I.sync_work()
+            I.sync_work()
+        self.assertEqual(self.archives(), [])
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=I.WORK), head)
+        self.assertFalse((I.WORK / I.block_contract.CATALOG).exists())
+
+    def test_sync_work_still_archives_undelivered_work(self):
+        cases = {
+            "tracked edit": lambda: (I.WORK / "misc/source.md").write_text(PAGE + FACT + "- unaccepted\n"),
+            "untracked file": lambda: (I.WORK / "partial.md").write_text("killed turn bytes\n"),
+            "other ignored file": lambda: (I.WORK / ".ingest-work/fix.py").write_text("print(1)\n"),
+            "undelivered empty commit": lambda: self.git("commit", "-q", "--allow-empty", "-m", "progress only",
+                                                         cwd=I.WORK),
+            "cherry-pick in progress": lambda: Path(self.git("rev-parse", "--absolute-git-dir", cwd=I.WORK),
+                                                    "CHERRY_PICK_HEAD").write_text(self.git("rev-parse", "HEAD") + "\n"),
+        }
+        for n, (name, leave) in enumerate(cases.items(), 1):
+            with self.subTest(name):
+                I.sync_work()
+                before = len(self.archives())
+                (I.WORK / ".ingest-work").mkdir(exist_ok=True)
+                leave()
+                # REPO moves on, with an unrelated empty commit that must not stand in for WORK's
+                self.git("commit", "-q", "--allow-empty", "-m", f"main empty {n}")
+                with self.preserve_only():
+                    I.sync_work()
+                self.assertEqual(len(self.archives()), before + 1, name)
+                self.assertEqual(self.git("rev-parse", "HEAD", cwd=I.WORK), self.git("rev-parse", "HEAD"))
+
     def test_crashed_pass_retains_evidence_and_advances_offset_only_after_delivery(self):
         checkpoint = [dict(id="crashed-session", start=0, end=123)]
         original = "USER: preserve this exact frozen input"
@@ -573,6 +644,50 @@ class BlockContract(unittest.TestCase):
             self.assertEqual(I.model_pass("scripted move", "group", engine="fake", kind="restructure", apply=apply), "changed")
         self.assertEqual((self.repo / "misc/dest.md").read_text(encoding="utf-8").count(FACT), 2)
 
+    def test_reflect_lesson_refresh_and_evidence_pass_block_coverage(self):
+        # #2126：11-27/28 反思把满 7 天的效果行从「未验证」刷成「暂算管用」、给已有经验加再犯证据，
+        # 都是程序原地改块；没登记时整晚被「no declared searchable destination」扣住。
+        lessons = ("- 经验：先查后说（场景：synthetic）\n  - 效果（截至 11-20）：11-19 记下不满 7 天，未验证\n  - 11-19 synthetic 证据一\n"
+                   "- 经验：交前自己再看一遍（场景：synthetic）\n  - 效果（截至 11-20）：11-19 记下不满 7 天，未验证\n  - 11-19 synthetic 证据二\n")
+        (self.repo / "misc/lessons.md").write_text(PAGE + lessons, encoding="utf-8")
+        with (self.repo / "misc/README.md").open("a", encoding="utf-8") as f:
+            f.write("- [lessons](lessons.md) — synthetic lessons\n")
+        self.commit("synthetic lessons")
+        fill = lambda x: str(x or "")
+        def apply(answer):
+            I.lesson_write([{"同": "交前自己再看一遍", "来源": "synthetic 证据三"}], "2026-11-28", fill)
+            with (I.WORK / "log.md").open("a", encoding="utf-8") as f:
+                f.write("- synthetic reflect\n")
+            return ""
+        pages = lambda root=None: [I.WIKI / "misc/lessons.md"]
+        with patch.object(I, "lesson_pages", pages), \
+                patch.object(I, "runner", return_value=lambda *a, **k: (True, "synthetic reflect", 0)):
+            self.assertEqual(I.model_pass("reflect 2026-11-28", "reflect", engine="fake", kind="reflect", apply=apply), "changed")
+        text = (self.repo / "misc/lessons.md").read_text(encoding="utf-8")
+        self.assertIn("11-19 记下后满 7 天没再记到同类错，暂算管用", text)
+        self.assertIn("11-19 记下后又犯 1 次（11-28）", text)
+        self.assertIn("  - 11-28 synthetic 证据三", text)
+        self.assertIn("- 效果（截至 11-20）：11-19 记下不满 7 天，未验证", text.split("## 历史")[1])  # 旧效果行进历史
+        coverage = I.block_contract.from_message(self.git("show", "-s", "--format=%B", "HEAD"))
+        self.assertEqual(len(coverage["plan"]["edits"]), 2)
+
+    def test_program_edit_that_drops_an_old_line_is_not_recorded(self):
+        c = I.block_contract
+        (self.repo / "misc/source.md").write_text(PAGE + "- 经验：synthetic\n  - 旧证据\n", encoding="utf-8")
+        self.commit("synthetic lesson")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        (self.repo / "misc/source.md").write_text(PAGE + "- 经验：synthetic\n  - 新证据\n", encoding="utf-8")
+        files = c.working_tree(self.repo)
+        coverage["plan"] = c.scripted_moves(self.repo, coverage, files, edits=[
+            ("misc/source.md", "- 经验：synthetic\n  - 旧证据", "- 经验：synthetic\n  - 新证据")])
+        self.assertNotIn("edits", coverage["plan"])
+        self.assertTrue(any("no declared searchable destination" in e for e in c.check(self.repo, coverage, files, "reflect")))
+        # 手写一条丢了旧行的 edit 也过不了 check
+        row = next(iter(c.inventory(self.repo, coverage["sources"])[0].values()))
+        coverage["plan"]["edits"] = [dict(block=row["id"], to="misc/source.md", section="## 关键事实",
+                                          text="- 经验：synthetic\n  - 新证据")]
+        self.assertRaises(ValueError, c.check, self.repo, coverage, files, "reflect")
+
     def test_review_receipt_becomes_invalid_when_main_advances(self):
         c = I.block_contract
         coverage = c.freeze(self.repo, ["HEAD"], "USER: synthetic replacement")
@@ -625,6 +740,230 @@ class BlockContract(unittest.TestCase):
         self.assertEqual(db.execute("select offset from ingested").fetchone(), (123,))
         self.assertEqual(db.execute("select * from pending_parts").fetchall(), [])
         db.close()
+
+
+class ArchiveRotation(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(dir=ARTIFACTS))
+        self.addCleanup(subprocess.run, ["rm", "-rf", str(self.root)])
+        self.repo = self.root / "wiki"
+        self.transcripts = self.root / "transcripts"
+        self.transcripts.mkdir()
+        (self.repo / "misc").mkdir(parents=True)
+        (self.repo / "MEMORY.md").write_text("- [misc](misc/README.md) — fixtures\n", encoding="utf-8")
+        (self.repo / "misc/README.md").write_text("# Misc\n- [source](source.md) — synthetic source\n", encoding="utf-8")
+        (self.repo / "misc/source.md").write_text(PAGE + FACT, encoding="utf-8")
+        (self.repo / "log.md").write_text("# Log\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".ingest*\n__pycache__/\n", encoding="utf-8")
+        (self.repo / "config.json").write_text(json.dumps({"transcripts": str(self.transcripts)}), encoding="utf-8")
+        self.git("init", "-q")
+        self.git("config", "user.name", "Synthetic Fixture")
+        self.git("config", "user.email", "fixture@example.invalid")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "synthetic baseline")
+        self.patches = patch.multiple(
+            I, create=True, REPO=self.repo, WIKI=self.repo, WORK=self.repo / ".ingest-work",
+            HOME=self.repo, STATE=self.root / "state.sqlite", LOG=self.root / "run.log",
+            LOCK=self.repo / ".ingest.lock", ARCHIVE_RETENTION_HOURS=24,
+        )
+        self.patches.start()
+        self.addCleanup(self.patches.stop)
+
+    def git(self, *args, cwd=None):
+        return subprocess.run(["git", *args], cwd=cwd or self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def _make_archived_worktree(self, dirty=False, age_hours=0, locked=False, extra_sibling=False):
+        I.sync_work()
+        if dirty:
+            (I.WORK / "misc/source.md").write_text(PAGE + FACT + "- dirty rejected\n", encoding="utf-8")
+            (I.WORK / "untracked.md").write_text("untracked\n", encoding="utf-8")
+        head = self.git("rev-parse", "HEAD")
+        before = set(self.archives_now())
+        I.replace_work(head)
+        archived, = set(self.archives_now()) - before
+        if extra_sibling:
+            (archived.parent / "keep-sibling.txt").write_text("do not delete parent\n", encoding="utf-8")
+        if age_hours:  # back-date the stamp replace_work() wrote into the wrapper name
+            stamp, rest = archived.parent.name.split("-", 1)
+            older = archived.parent.with_name(f"{int(stamp) - int(age_hours * 3600)}-{rest}")
+            older.mkdir()
+            self.git("worktree", "move", str(archived), str(older / "worktree"))
+            for leftover in archived.parent.iterdir():
+                leftover.rename(older / leftover.name)
+            archived.parent.rmdir()
+            archived = older / "worktree"
+        if locked:
+            self.git("worktree", "lock", str(archived))
+        return archived
+
+    def archives_now(self):
+        return list((self.repo / ".ingest-archives").glob("*/worktree"))
+
+    def test_archive_age_counts_from_archiving_not_from_work_creation(self):
+        # WORK made 48h ago, archived just now: the archive is fresh and survives this round's cleanup,
+        # whether or not this Git's `worktree move` rewrites .git (it did not before 2.48).
+        I.sync_work()
+        (I.WORK / "untracked.md").write_text("candidate\n", encoding="utf-8")
+        old = time.time() - 48 * 3600
+        for p in (I.WORK, I.WORK / ".git", I.WORK / "untracked.md"):
+            os.utime(p, (old, old))
+        real_move = I.block_contract.git
+
+        def move_keeping_mtimes(cwd, *args):
+            out = real_move(cwd, *args)
+            if args[:2] == ("worktree", "move"):
+                os.utime(Path(args[3]) / ".git", (old, old))
+                os.utime(Path(args[3]), (old, old))
+            return out
+        with patch.object(I.block_contract, "git", move_keeping_mtimes):
+            I.replace_work(self.git("rev-parse", "HEAD"))
+        archived, = self.archives_now()
+        summary = I.clean_archives(auto=True)
+        self.assertEqual(summary["removed"], 0)
+        self.assertEqual(summary["kept_recent"], 1)
+        self.assertTrue((archived / "untracked.md").exists())
+        # A day later it is expired by the same stamp.
+        self.assertEqual(I.clean_archives(now=time.time() + 25 * 3600)["removed"], 1)
+        self.assertFalse(archived.parent.exists())
+
+    def _run_cli(self, *args):
+        env = {
+            **os.environ,
+            "WIKI_DIR": str(self.repo),
+            "WIKI_BRIDGE_CONFIG": str(self.root / "missing.toml"),
+            "AGENT_SESSIONS_DIR": str(self.root / "sessions"),
+            "HOME": str(self.root / "home"),
+        }
+        (self.root / "home").mkdir(exist_ok=True)
+        return subprocess.run(
+            [sys.executable, "-X", "utf8", "-I", str(Path(I.__file__).resolve()), *args],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+
+    def test_clean_archives_removes_expired_dirty_and_protects_recent_locked_and_non_worktrees(self):
+        old_dirty = self._make_archived_worktree(dirty=True, age_hours=48)
+        old_clean_with_sibling = self._make_archived_worktree(dirty=False, age_hours=48, extra_sibling=True)
+        recent = self._make_archived_worktree(dirty=True, age_hours=2)
+        locked_old = self._make_archived_worktree(dirty=True, age_hours=72, locked=True)
+        reviews_dir = self.repo / ".ingest-archives" / "block-reviews"
+        reviews_dir.mkdir(parents=True)
+        receipt = reviews_dir / "receipt.json"
+        receipt.write_text('{"ok": true}\n', encoding="utf-8")
+        biz_dir = self.repo / ".ingest-archives" / "853-unregistered-tooling" / "workflow"
+        biz_dir.mkdir(parents=True)
+        biz_file = biz_dir / "state.txt"
+        biz_file.write_text("keep me\n", encoding="utf-8")
+        outside_wt = self.root / "outside-wt"
+        self.git("worktree", "add", "--detach", str(outside_wt), "HEAD")
+
+        # 1) --dry-run inspects without deleting anything
+        dry = self._run_cli("--clean-archives", "--dry-run")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        dry_summary = json.loads(dry.stdout.strip())
+        self.assertEqual(dry_summary["would_remove"], 2)
+        self.assertEqual(dry_summary["kept_recent"], 1)
+        self.assertEqual(dry_summary["kept_locked"], 1)
+        self.assertEqual(dry_summary["skipped_non_worktree"], 2)
+        self.assertTrue(old_dirty.exists())
+        self.assertTrue(old_clean_with_sibling.exists())
+
+        # 2) Held .ingest.lock refuses cleanup cleanly
+        lock_file = self.repo / ".ingest.lock"
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl, sys, time; f=open(sys.argv[1],'w'); fcntl.flock(f, fcntl.LOCK_EX); print('locked', flush=True); sys.stdin.read()",
+             str(lock_file)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            blocked = self._run_cli("--clean-archives")
+            self.assertEqual(blocked.returncode, 1)
+            self.assertIn("holds", blocked.stderr)
+            self.assertTrue(old_dirty.exists())
+        finally:
+            holder.stdin.close()
+            holder.stdout.close()
+            holder.wait(timeout=10)
+
+        # 3) Real run removes expired worktrees (including dirty) & empty wrapper, protects everything else
+        res = self._run_cli("--clean-archives")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        summary = json.loads(res.stdout.strip())
+        self.assertEqual(summary["removed"], 2)
+        self.assertEqual(summary["kept_recent"], 1)
+        self.assertEqual(summary["kept_locked"], 1)
+        self.assertEqual(summary["skipped_non_worktree"], 2)
+        self.assertEqual(summary["failed"], 0)
+        self.assertFalse(old_dirty.exists())
+        self.assertFalse(old_dirty.parent.exists())
+        self.assertFalse(old_clean_with_sibling.exists())
+        self.assertTrue((old_clean_with_sibling.parent / "keep-sibling.txt").exists())
+        self.assertTrue(recent.exists())
+        self.assertTrue(locked_old.exists())
+        self.assertTrue(receipt.exists())
+        self.assertTrue(biz_file.exists())
+        self.assertTrue(outside_wt.exists())
+
+        # 4) Idempotent on repeat run
+        again = self._run_cli("--clean-archives")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        again_summary = json.loads(again.stdout.strip())
+        self.assertEqual(again_summary["removed"], 0)
+        self.assertEqual(again_summary["kept_recent"], 1)
+        self.assertEqual(again_summary["kept_locked"], 1)
+        self.assertEqual(again_summary["skipped_non_worktree"], 3)  # sibling wrapper dir + block-reviews + 853
+
+    def test_clean_archives_isolates_single_item_failure_and_prunes_stale(self):
+        old1 = self._make_archived_worktree(age_hours=48)
+        old2 = self._make_archived_worktree(age_hours=48)
+        real_run = subprocess.run
+
+        def fail_first(cmd, *args, **kwargs):
+            if cmd[:3] == ["git", "worktree", "remove"] and str(old1.resolve()) in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "synthetic permission failure")
+            return real_run(cmd, *args, **kwargs)
+
+        with patch.object(I.subprocess, "run", side_effect=fail_first):
+            summary = I.clean_archives()
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["removed"], 1)
+        self.assertTrue(old1.exists())
+        self.assertFalse(old2.exists())
+
+        # Prunable worktree (deleted manually on disk) gets pruned cleanly
+        subprocess.run(["rm", "-rf", str(old1)], check=True)
+        pruned_summary = I.clean_archives()
+        self.assertEqual(pruned_summary["pruned"], 1)
+        self.assertEqual(pruned_summary["failed"], 0)
+        self.assertFalse(old1.parent.exists())
+
+    def test_pending_auto_rotates_expired_archives(self):
+        old_wt = self._make_archived_worktree(dirty=True, age_hours=48)
+        recent_wt = self._make_archived_worktree(dirty=False, age_hours=1)
+        res = self._run_cli("--pending")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(old_wt.exists())
+        self.assertTrue(recent_wt.exists())
+
+    def test_retention_config_and_cli_override_validation(self):
+        wt_36h = self._make_archived_worktree(age_hours=36)
+        (self.repo / "config.json").write_text(json.dumps({"transcripts": str(self.transcripts), "archive_retention_hours": 48}))
+        kept = self._run_cli("--clean-archives")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        self.assertEqual(json.loads(kept.stdout.strip())["kept_recent"], 1)
+        self.assertTrue(wt_36h.exists())
+
+        override = self._run_cli("--clean-archives", "--max-age-hours", "12")
+        self.assertEqual(override.returncode, 0, override.stderr)
+        self.assertEqual(json.loads(override.stdout.strip())["removed"], 1)
+        self.assertFalse(wt_36h.exists())
+
+        (self.repo / "config.json").write_text(json.dumps({"transcripts": str(self.transcripts), "archive_retention_hours": -1}))
+        bad_cfg = self._run_cli("--clean-archives")
+        self.assertNotEqual(bad_cfg.returncode, 0)
+        self.assertIn("archive_retention_hours", bad_cfg.stderr)
 
 
 if __name__ == "__main__":

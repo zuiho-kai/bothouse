@@ -23,7 +23,8 @@ type cardViewPrefs struct {
 	mu    sync.Mutex
 	path  string              // "" keeps the choices in memory only
 	modes map[string]cardView // channel ID -> chosen view
-	// start: a channel's view before anyone chose one (task threads start detailed); in memory.
+	// start: a channel's view before anyone chose one there (workspaces and task threads
+	// start detailed, core workspace_display.go); in memory.
 	start map[string]cardView
 }
 

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/chenhg5/cc-connect/core/team"
@@ -17,9 +18,25 @@ const teamModeInjectMaxBytes = 6389 + 1 + len(aboutHint)
 
 func TestTeamModeRulesSizeCap(t *testing.T) {
 	for _, mode := range []string{DispatchSolo, DispatchTeam, DispatchMixed} {
-		for name, body := range map[string]string{"lead": team.LeadDutyBody, "lead-workspace": team.LeadWorkspaceDutyBody, "member": team.MemberDutyBody} {
+		for name, body := range map[string]string{"lead": team.LeadDutyBody, "lead-workspace": team.LeadWorkspaceDutyBody, "member": team.MemberDutyBody, "member-workspace": team.MemberWorkspaceDutyBody} {
 			if n := len(teamModeRulesFor(mode) + "\n" + team.RoleDutyText(body) + "\n" + aboutHint); n > teamModeInjectMaxBytes {
 				t.Fatalf("%s/%s 每轮注入超出总量：加一条先删或合一条（%d 字节，上限 %d）", mode, name, n, teamModeInjectMaxBytes)
+			}
+		}
+	}
+}
+
+// #2182: the workspace rules once said 「不拆给队友」 while the mixed section said 「其他成员更合适就派给成员」.
+// A workspace now carries its channel's 派活方式 line, and nothing it gets forbids what that line allows.
+func TestWorkspaceRulesCarryDispatchMode(t *testing.T) {
+	for _, mode := range []string{DispatchSolo, DispatchTeam, DispatchMixed} {
+		got := WorkspaceRulesFor(mode) + "\n" + team.RoleDutyText(team.MemberWorkspaceDutyBody)
+		if !strings.Contains(got, "- 派活方式：") || !strings.HasPrefix(got, workspaceRulesText+"\n") {
+			t.Fatalf("%s: workspace rules lack the 派活方式 line:\n%s", mode, got)
+		}
+		for _, no := range []string{"不拆给", "不再拆", "不给队友派活"} {
+			if strings.Contains(got, no) {
+				t.Fatalf("%s: workspace rules still say %q", mode, no)
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -86,42 +87,10 @@ func (e *Engine) taskThreadProgressContext(ctx context.Context, p Platform, sess
 		if w.lineLen <= 0 {
 			w.lineLen = taskThreadCardLineLen
 		}
+		w.onNote = func(kind taskPostKind, text string) { e.taskPoster().post(ctx, p, session, kind, text) }
 		slog.Info("progress card: copied into the task thread", "session", session, "task_id", t.ID, "thread", t.ThreadID)
 		return w
 	}
-}
-
-// postToTaskThread copies text a workspace session posts (a ws-up stage result, an [ask], the
-// final [report]) into its task card's thread, so the thread shows the task's whole course in
-// time order (user 10-30 「我点开这个任务子频道可以看到他具体在干什么东西」). Best effort: a
-// failure is only logged.
-func (e *Engine) postToTaskThread(p Platform, session, text string) {
-	// A forum post gets them too: it is the task's course under its card (user 11-25),
-	// replacing #1732's workspace-only notices.
-	e.postToTaskThreadContext(e.ctx, p, session, text)
-}
-
-func (e *Engine) postToTaskThreadContext(ctx context.Context, p Platform, session, text string) {
-	text = strings.TrimSpace(text)
-	target, ok := p.(TaskThreadTarget)
-	if !ok || text == "" || e.publicProgress == nil || !e.isTeamWorkspaceChat(session) {
-		return
-	}
-	t := e.outputThreadTask(ctx, session)
-	if t == nil {
-		return
-	}
-	rc, ok := target.TaskThreadReplyCtx(t)
-	if !ok {
-		return
-	}
-	for _, c := range SplitMessageCodeFenceAware(text, maxPlatformMessageLen) {
-		if err := e.sendRenderedWithContext(ctx, p, rc, c); err != nil {
-			slog.Warn("task thread: copy failed", "session", session, "task_id", t.ID, "thread", t.ThreadID, "error", err)
-			return
-		}
-	}
-	slog.Info("task thread: workspace post copied", "session", session, "task_id", t.ID, "thread", t.ThreadID)
 }
 
 func (e *Engine) outputThreadTask(ctx context.Context, session string) *Task {
@@ -132,5 +101,84 @@ func (e *Engine) outputThreadTask(ctx context.Context, session string) *Task {
 		task, _ := execution.source.publicProgress.Task(execution.taskID)
 		return task
 	}
-	return e.sessionTask(session)
+	if task := e.sessionTask(session); task != nil {
+		return task
+	}
+	return workspaceForumThreadTask(e, ctx, session)
+}
+
+// workspaceForumThreadTask resolves an active workspace's forum post when the
+// conversation reset or a turn started before public progress created a task card.
+func workspaceForumThreadTask(e *Engine, ctx context.Context, session string) *Task {
+	if e == nil || e.publicProgress == nil || !e.isTeamWorkspaceChat(session) || !e.taskForumEnabled() {
+		return nil
+	}
+	dir := e.teamStatusDir()
+	if dir == "" {
+		return nil
+	}
+	it := lastBoundItem(readTeamTaskBoard(dir), teamChatKey(session))
+	if it == nil || it.WS == "" || !taskForumWant(*it) {
+		return nil
+	}
+	if since, err := time.Parse(time.RFC3339Nano, it.Bound); err == nil && !since.IsZero() {
+		if task := e.publicProgress.threadTask(session, since); task != nil {
+			return task
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ps := e.taskForumDestination(ctx, *it)
+	if ps == nil || ps.Thread == "" || ps.Archived {
+		return nil
+	}
+	return &Task{ThreadID: ps.Thread, ForumPost: true}
+}
+
+// threadPosts remembers the last texts copied into each task thread, so one text reaching it by
+// two paths (the card's narration and the turn's final reply) is posted once.
+var threadPosts = struct {
+	sync.Mutex
+	last map[string][]string
+}{last: map[string][]string{}}
+
+const threadPostsKept = 8 // 本次加的：一轮里最后几段叙述和最终回复会重合，记最近 8 条够去重
+
+func noteThreadPost(thread, text string) bool {
+	threadPosts.Lock()
+	defer threadPosts.Unlock()
+	for _, t := range threadPosts.last[thread] {
+		if t == text {
+			return false
+		}
+	}
+	l := append(threadPosts.last[thread], text)
+	if len(l) > threadPostsKept {
+		l = l[len(l)-threadPostsKept:]
+	}
+	threadPosts.last[thread] = l
+	return true
+}
+
+// postTurnReplyToTaskThread copies a workspace turn's answer into its task thread: the stage
+// notes an agent ends a turn with (「PR 已开、在等测试」) were seen only in the workspace
+// (#2099: workspace 6's 18:36 reply never reached the #2094 post). Only the part the turn had
+// not already put on its card is sent; the card's narration reached the thread as it came.
+func postTurnReplyToTaskThread(e *Engine, turn *interactiveTurn, r *interactiveResult) {
+	if r == nil || r.isSilent || turn == nil || !e.isTeamWorkspaceChat(turn.sessionKey) {
+		return
+	}
+	text := r.baseResponse
+	if turn.segmentStart > 0 && !r.terminalReply {
+		text = ""
+		if turn.segmentStart < len(turn.textParts) {
+			text = joinReplyParts(turn.textParts[turn.segmentStart:])
+		}
+	}
+	text = strings.TrimSpace(stripSilentReply(text))
+	if text == "" {
+		return
+	}
+	e.taskPoster().post(turn.outputCtx, r.p, turn.sessionKey, taskPostStage, text)
 }

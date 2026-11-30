@@ -424,6 +424,19 @@ test('cloud-web #1798: a message sent while the first start is prepared is held,
   assert.equal(ju.of('message').at(-1).content, '再问一句', 'not held after the start');
 });
 
+test('cloud-web #2185: held at a fresh start with no preparation, the first member online takes the message', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.hold();
+  gw.releaseOnAdmit = true;
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
+  await tick();
+  const ju = connect(gw, 'bot=ju&name=橘');
+  assert.equal(ju.of('message').at(-1).content, '在吗');
+  gw.release();
+  assert.equal(ju.of('message').filter(m => m.content === '在吗').length, 1, 'delivered once');
+});
+
 test('hub #1798: a member whose CLI is not logged in shows 需登录 (login), not online', () => {
   const hub = makeHub();
   hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: true });
