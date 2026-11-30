@@ -60,14 +60,14 @@ const sha256 = s => createHash('sha256').update(String(s)).digest();
 function sameHash(a, b) { return a.length === b.length && timingSafeEqual(a, b); }
 
 /** Write JSON atomically with owner-only permissions (credentials live here). */
-function saveJSON(file, value) {
+export function saveJSON(file, value) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
   renameSync(tmp, file);
   try { chmodSync(file, 0o600); } catch { /* best effort */ }
 }
-function loadJSON(file) {
+export function loadJSON(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return undefined; }
 }
 
@@ -652,7 +652,8 @@ export function phonePairPage({ name, kicked = false, lan }) {
 <body><h1 style="font-size:20px">连到 ${esc(name)}</h1>${note}
 <div id="auto" hidden><p id="autoText">正在连接这台电脑…</p></div>
 <div id="done" hidden><p>已连上 <b>${esc(name)}</b>，这台手机已被记住，以后不用再扫码。</p>
-<p>以后在手机浏览器打开 <code id="addr"></code> 就能直接进；也可以现在把这一页加到主屏幕。</p><a class="btn" href="/collab">进入频道</a></div>
+<p id="away" hidden>马上打开连接页：把它加到主屏幕，以后在家在外点图标都能连。</p>
+<p id="near">以后在手机浏览器打开 <code id="addr"></code> 就能直接进；也可以现在把这一页加到主屏幕。</p><a class="btn" id="go" href="/collab">进入频道</a></div>
 <form id="f"><p>在那台电脑的「其他电脑」里点「让手机连我」，用手机相机扫二维码；或者把显示的 6 位数字输到这里。</p>
 <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
 <label><input id="remember" type="checkbox" checked> 记住这台手机（不勾就是临时，关掉浏览器就断）</label>
@@ -670,7 +671,10 @@ async function pair(code, remember) {
     if (r.ok) {
       history.replaceState(null, '', '/');
       $('f').hidden = true; $('auto').hidden = true; $('done').hidden = false; $('addr').textContent = location.origin;
-      setTimeout(() => location.replace('/collab'), 4000);
+      // #2186: go on to the page that also works away from home; it is the one to add as an icon.
+      const to = j.outside || '/collab';
+      if (j.outside) { $('away').hidden = false; $('near').hidden = true; $('go').href = j.outside; }
+      setTimeout(() => location.replace(to), 4000);
       return;
     }
     $('msg').textContent = j.error || ('连接失败（' + r.status + '）');
@@ -734,7 +738,7 @@ function withHTMLTail(res, tail) {
  * under /collab only with a device credential, handed to the plugin's own route as the owner.
  * @param {{ host: PairHost, name: string, route: (req, res) => any, whois?: (ip: string) => Promise<string|undefined>, allowLoopback?: boolean }} deps
  */
-export function hostHandler({ host, name, route, whois = whoisName, allowLoopback = false, lan, onLink = isOnLink }) {
+export function hostHandler({ host, name, route, whois = whoisName, allowLoopback = false, lan, onLink = isOnLink, outside }) {
   return async (req, res) => {
     const peer = req.socket.remoteAddress;
     // #2183: phones on the same Wi-Fi come in by a private address or one in this machine's own
@@ -754,7 +758,10 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         const named = isTailnetAddress(peer) ? await whois(String(peer).replace(/^::ffff:/, '')) : phoneName(req.headers['user-agent']);
         const { token, device } = host.claim({ code: body?.code, mode: body?.remember === true ? 'remember' : 'temp', name: named, address: peer, kind: 'browser' });
         res.setHeader('set-cookie', pairCookie(token, device));
-        return sendJSON(res, 200, { ok: true, device, host_name: name, to: '/collab' });
+        // #2186: a remembered phone also gets the page it keeps as its icon, which reaches this
+        // machine from outside the home Wi-Fi too.
+        const away = device.mode === 'remember' ? outside?.(token, device) : undefined;
+        return sendJSON(res, 200, { ok: true, device, host_name: name, to: '/collab', outside: away ?? null });
       }
       if (url.pathname === '/collab/pair/claim' && req.method === 'POST') {
         const body = await readBody(req);
