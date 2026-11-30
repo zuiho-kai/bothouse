@@ -1,0 +1,35 @@
+name: scratch-reflector-repro
+on:
+  push:
+    branches: [scratch/reflector-win-repro]
+jobs:
+  repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        ref: [v0.1.97, fix/reflector-cron-exit1]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - name: install gate files
+        shell: bash
+        run: |
+          G="$RUNNER_TEMP/h1/.bothouse/gate"; mkdir -p "$G"
+          git fetch -q origin "${{ matrix.ref }}" --tags || true
+          REF="${{ matrix.ref }}"; git rev-parse -q --verify "$REF^{commit}" >/dev/null || REF="origin/$REF"
+          for f in $(git show "$REF:bridge/embed_gate.go" | grep -o 'contrib/gate/[a-z_.]*' | sort -u); do git show "$REF:bridge/$f" > "$G/$(basename $f)"; done
+          cp -R "$RUNNER_TEMP/h1" "$RUNNER_TEMP/h2"
+      - name: without codex
+        shell: bash
+        run: python -I .github/scratch/repro.py "$RUNNER_TEMP/h1/.bothouse/gate"
+      - name: with codex (not logged in)
+        shell: bash
+        run: |
+          npm i -g @openai/codex >/dev/null 2>&1; which codex; codex --version || true
+          python -I .github/scratch/repro.py "$RUNNER_TEMP/h2/.bothouse/gate"
