@@ -91,7 +91,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		owner.rejectHeldReport(rec.Key, req.Verdict)
 	} else {
 		if !req.Carried {
-			if why := owner.heldReportReviewProblemWithNoVideo(rec, req.NoVideo); why != "" {
+			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)
 				return
 			}
