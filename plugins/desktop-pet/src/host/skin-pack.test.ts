@@ -9,9 +9,28 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
+import { mouseReactionAnim } from '../shared/mouse-gestures.ts';
+import type { Animations } from '../shared/types.ts';
+import { readJsonc } from './config/jsonc.ts';
 import { ffmpegArgs, packAnimationFile, pickPackAnimation, readPackAnimations } from './skin-pack.ts';
 import { stateForAnimation } from './skins.ts';
+
+test('默认动作池里的摸头、戳脸和快甩分别落到形象包里的三个独立视频', () => {
+  const assets = fileURLToPath(new URL('../../assets/', import.meta.url));
+  const animations = readJsonc(join(assets, 'config.jsonc'))!.animations as Animations;
+  const pat = mouseReactionAnim(animations, 'pat');
+  const poke = mouseReactionAnim(animations, 'poke');
+  assert.ok(pat && poke);
+  const states = [pat, poke, animations.drag[0]].map(stateForAnimation);
+  assert.deepEqual(states, ['happy', 'surprise', 'drag']);
+  const skins = JSON.parse(readFileSync(join(assets, 'roles/skins.json'), 'utf8')) as { builtin: { id: string }[] };
+  for (const { id } of skins.builtin) {
+    const [happy, surprise, drag] = states.map((state) => readFileSync(join(assets, 'roles', id, state + '.webm')));
+    assert.ok(!happy.equals(surprise) && !happy.equals(drag) && !surprise.equals(drag), id);
+  }
+});
 
 const sheet = { frameWidth: 640, frameHeight: 360, columns: 8, frameCount: 120, fps: 12 };
 const anim = (id: string): Record<string, unknown> => ({

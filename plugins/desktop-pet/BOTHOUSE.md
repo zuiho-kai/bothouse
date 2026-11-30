@@ -7,8 +7,8 @@
 
 ## 跟上游的不同
 
-窗口、透明、置顶、点穿、托盘、动画（`runtime/electron-helper`、`src/client`）照上游原样。只改了右键菜单里跟 AI 有关的几项，
-以及它的状态来源。`bothouse pet run` 起桌宠时开一个本机接口（`bridge/cmd/cc-connect/pet_api.go`），
+窗口、透明、置顶、点穿和托盘沿用上游。网页和桌面窗口共用摸头、戳脸和快甩的判定，反馈使用已有的形象动画。
+右键菜单里跟 AI 有关的几项和工作状态接入 bothouse。`bothouse pet run` 起桌宠时开一个本机接口（`bridge/cmd/cc-connect/pet_api.go`），
 经环境变量 `BOTHOUSE_PET_API` / `BOTHOUSE_PET_TOKEN` / `BOTHOUSE_ADMIN_URL` 交给桌宠；没有这些变量时各处照上游运行。
 
 | 菜单项 | 上游 | 现在 |
