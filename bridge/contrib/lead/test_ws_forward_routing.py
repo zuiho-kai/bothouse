@@ -302,7 +302,7 @@ class ForwardRecipientTest(unittest.TestCase):
         ns = functions("ws-handoff", {"timer_cmd"}, dict(
             _team=self.team, cc_bin=lambda: "bothouse", KICKOFF="", KICKOFF_DELAY="5s",
             kickoff_maps=lambda *args: "", kickoff_existing=lambda *args: "", kickoff_long=lambda: "", Path=Path, re=re, SOURCE="source", _QUOTE_SEC="quote",
-            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _extra_action=_extra_action, _local=types.SimpleNamespace(call=lambda *a, **k: None),
         ))
         cmd = ns["timer_cmd"]("discord:ws3", self.notes, "task", 362, project="deep")
         self.assertEqual(cmd[cmd.index("-p")+1], "deep")

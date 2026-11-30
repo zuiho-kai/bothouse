@@ -32,6 +32,11 @@ class HelpTest(unittest.TestCase):
         runs = root / "setup" / "handoff-runs"
         return r, root, calls, list(runs.glob("*")) if runs.exists() else []
 
+    def test_unknown_flag_named(self):
+        r, _, calls, _ = self.run_help("一句话任务", "--short", "活", "--owner", "a", "--reason", "x")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("不认这些参数或后面缺值：--owner、--reason", r.stderr)
+
     def check_help_only(self, *args):
         r, root, calls, runs = self.run_help(*args)
         self.assertEqual(r.returncode, 0, r.stderr)

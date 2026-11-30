@@ -37,15 +37,16 @@ import _narrow_gate  # noqa: E402  #1999 缩范围句要有原话撑腰
 import _model  # noqa: E402  交活指定模型（_model.py，#2075）
 import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collaboration/local/hooks.py，没有就跳过）
 import _source  # noqa: E402  讨论原文导出、续派补导、转话文本（_source.py）
-import _extra_action  # noqa: E402  #2167 主角色写的话里用户原话没有的动作（出成品、登号、花钱……）拦下
-USER_SAID = []  # --user-said：用户点过头的原话片段（_extra_action.check 放行用）
+import _extra_action  # noqa: E402  主角色写的话里用户原话没有的动作（出成品、登号、花钱……）：交活标记，--resume 的答复拦下
+USER_SAID = []  # --user-said：用户点过头的原话片段（_extra_action 认作要求过）
 _QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
 
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
 import board  # noqa: E402  任务板：交活时建条目、绑工作区（../gate/board.py）
 
-USAGE = ('用法：ws-handoff "<一句话任务>" --short 活名（≤20 字）    一句话交活：交接文件、原话、讨论原文都由程序写\n'
+USAGE = ('用法：ws-handoff "<一句话任务>" --short 活名（≤20 字）    默认用这条，一句话交活：交接文件、原话、讨论原文都由程序写\n'
          '      ws-handoff <交接文件> "<一句话任务>" --short 活名（≤20 字） [--model <id> [--effort <级别>]]\n'
+         '      要登号、花钱且用户说过的，加 --user-said "<他那句原话>"，工作区就不用再问一遍（一句话交活分不清原话是哪件活的）\n'
          '      ws-handoff --resume <编号> "<补充>"    任务板上已有的活（暂停、等你、等外部、已完成要返工）接着交给工作区\n'
          "交接文件写在当前目录（角色目录）的 notes/<名>.md，不放 /tmp 这类公共目录：隔离和清理都管不到那里。\n"
          "交活是聊天频道收到大活后的第一步：不用先读 README 或本脚本源码。")
@@ -131,6 +132,7 @@ def join(old, path: str, task: str, model=None, effort=None, follow=False) -> in
     same = _real(old.get("where") or "") == _real(path)
     what = (f"同一份交接又交了一次，没新开任务，并进这件：{task}" if same else
             f"续做交接并进这件（没新开任务、没另派工作区）：{task}。新交接文件 {path}，先读它再接着做")
+    _extra_action.mark_notes(path, task, USER_SAID)  # 并进去的交接也标，那边先读它
     env = dict(os.environ)
     if board.foreign_why(old):  # 转话命令不碰别的频道派的活（#836）；--follow 明写了续这件才放行，不改写 CC_SESSION_KEY（#2010）
         if not follow:
@@ -532,7 +534,7 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
             f"先跑 {cc_bin()} report skeleton --id {nid} --notes {path} 出骨架再填空")
     prompt = (head + talk + KICKOFF + (_local.call("kickoff_line", path) or "") + kickoff_maps(path, task) + kickoff_long() + "\n" +
               f"讨论原文里用户的话、交接里的「{_QUOTE_SEC}」和「{_recall.SECTION}」是准绳；交接「{_source.LEAD_SAYS}」那节是主角色"
-              f"自己的理解，只作参考，和原话冲突时信原话。照用户原话做，范围你从原话和现场自己定，怎么做你定。" + say +
+              f"自己的理解，只作参考，和原话冲突时信原话。照用户原话做，范围你从原话和现场自己定，怎么做你定。" + _extra_action.kickoff_line(note) + say +
               f"原话里的词指什么（功能、文件、页面、编号、数字），对着现场核，核到的写进交回细节。"
               f"拿不准用户意思先读交接「{SOURCE}」里的原话，"
               f"还不清楚、要拍板、或会改变用户原话范围的，用 ws-up --notes <交接> \"<提问>\" --ask 提给聊天频道的主角色"
@@ -742,7 +744,7 @@ def auto_notes(task: str) -> str:
     rows = [f"{who}（{ts[5:10]} {ts[11:16]}，原样）：\n{c}\n" for ts, who, c in quotes]
     d = Path.cwd() / "notes"
     d.mkdir(exist_ok=True)
-    path = d / f"handoff-auto-{datetime.now():%m%d-%H%M%S}.md"
+    path = d / f"{_extra_action.AUTO_NAME}{datetime.now():%m%d-%H%M%S}.md"
     path.write_text(f"# {task}\n\n## {_QUOTE_SEC}\n\n" + "\n".join(rows) + f"\n## {_source.LEAD_SAYS}\n\n{task}\n", encoding="utf-8")
     print(f"ws-handoff: 交接文件程序写好了 {path}（原话 {len(quotes)} 条，{start:%m-%d %H:%M} 起）", file=sys.stderr)
     return str(path)
@@ -799,6 +801,9 @@ def main(argv):
         k = argv.index("--short")
         short_name = argv[k + 1] if k + 1 < len(argv) else None
         argv = argv[:k] + argv[k + 2:]
+    bad = [a for a in argv if a.startswith("--")]  # 点名不认的参数：只打整段用法看不出错在哪个
+    if bad:
+        sys.exit("ws-handoff: 不认这些参数或后面缺值：" + "、".join(bad) + "。去掉它们和后面跟的值再交；要写的内容放进交接或任务句。\n" + USAGE)
     if len(argv) == 1 and argv[0].strip():  # #2042：一句话交活，交接文件程序写
         argv = [auto_notes(argv[0]), argv[0]]
     if len(argv) != 2 or not argv[1].strip():
@@ -825,9 +830,6 @@ def main(argv):
     except RuntimeError as e:  # 规则文件读不到或写坏：报错不放行
         sys.exit(f"ws-handoff: {e}")
     if err:
-        sys.exit(f"ws-handoff: {err}")
-    err = _extra_action.check(task + "\n" + _extra_action.lead_text(notes), path, USER_SAID, "交接里主角色写的话（含活名）")
-    if err:  # #2167：主角色写的话里用户原话没有的动作（出成品、登号、花钱……）拦下
         sys.exit(f"ws-handoff: {err}")
     err = _narrow_gate.check(notes)  # #1999：缩范围的话要有用户原话撑着
     if err:
@@ -882,6 +884,9 @@ def main(argv):
         _source.append_new(path, said)
     if fold_lead_notes(path):
         print(f"ws-handoff: 主角色写的节已归到「{_source.LEAD_SAYS}」", file=sys.stderr)
+    unsaid = _extra_action.mark_notes(path, task, USER_SAID)  # 原话没对上的动作标在交接里，不退回
+    if unsaid:
+        print(f"ws-handoff: --user-said 的这几句不在用户原话里，没算：{'；'.join(unsaid)}", file=sys.stderr)
     parent = ""  # 走共享池时交接记在桥里的聊天频道；叫醒失败按它撤掉刚 claim 的那件
     nid = None
     by = assigner()
