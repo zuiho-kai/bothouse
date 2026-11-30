@@ -24,7 +24,8 @@ async function until(f, ms = 20000) {
   throw Error('timed out');
 }
 
-test('standalone: page up, one member per local CLI (no DSH member), handed to bothouse; stops clean', async () => {
+// The CLI and bothouse stand-ins are sh scripts.
+test('standalone: page up, one member per local CLI (no DSH member), handed to bothouse; stops clean', { skip: process.platform === 'win32' && 'sh stand-ins' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'standalone-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin);
