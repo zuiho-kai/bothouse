@@ -338,7 +338,10 @@ def kickoff_long():
     for p in (Path(__file__).resolve().parent / "bgrun", Path.home() / "im-bridge" / "bin" / "bgrun"):
         if p.is_file():
             return (f"超过 2 分钟的命令用 {p} <名字> <超时秒> <命令…> 起，结束会自动叫醒你：起完做不依赖它的部分，"
-                    "只剩等就结束本轮，不 sleep、不轮询、不另挂定时，也不把等它的事交给后台子 agent。")
+                    "只剩等就结束本轮，不 sleep、不轮询、不另挂定时，也不把等它的事交给后台子 agent。"
+                    # #2216 用户 12-01「后台的事一结束，程序直接推下一步…不等模型醒来」
+                    "下一步不用判断的（渲完压缩、CI 绿了合并）用 --then \"<下一条命令>\" 挂在同一条上，程序接着跑，"
+                    "整条跑完或失败才叫醒你；推完 PR 就挂 gh pr checks <号> --watch。")
     return ""
 
 

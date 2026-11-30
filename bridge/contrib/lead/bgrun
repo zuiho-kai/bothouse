@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Detached, acknowledged command runner; artifacts/wake contract from #1628/#1724."""
+"""Detached, acknowledged command runner; artifacts/wake contract from #1628/#1724.
+
+--then/--after (#2216, user 12-01「后台的事一结束，程序直接推下一步…不等模型醒来」):
+steps that need no judgement chain in the supervisor; the session is woken once, at the end
+or at the first failure."""
 import json
 import os
 from pathlib import Path
@@ -88,46 +92,126 @@ def wake_session(run, rc):
         output.write("叫醒失败 3 次\n")
 
 
+def _wait_other(run, other, deadline, output):
+    """--after：等另一条运行结束。返回 None 表示可以开跑，否则返回不跑的退出码（已写日志）。"""
+    while _alive(other):
+        if deadline and time.monotonic() > deadline:
+            output.write(f"[bgrun] 等 {other.name} 超时，没开跑\n")
+            return 142
+        time.sleep(1)
+    if not (other / "exit").exists():
+        # #2155：前一条被桥重启杀掉，exit 文件永远不出现，手写接力脚本白等 24 分钟
+        output.write(f"[bgrun] 等的运行 {other.name} 已死、没写退出码，不接着跑\n")
+        return 1
+    other_rc = (other / "exit").read_text().strip()
+    if other_rc != "0":
+        output.write(f"[bgrun] 等的运行 {other.name} 退出码 {other_rc}，不接着跑\n")
+        return 1
+    output.write(f"[bgrun] 等的运行 {other.name} 已成功结束，开跑\n")
+    return None
+
+
 def supervise(run, seconds, ready_fd, command):
+    chain = json.loads((run / "chain.json").read_text()) if (run / "chain.json").exists() else {}
+    thens, after = chain.get("then", []), chain.get("after", "")
+    steps = [command] + [["/bin/sh", "-c", t] for t in thens]
+    labelled = bool(thens or after)
+    current = {"task": None}
+
+    def on_term(signum, frame):
+        # 监督进程被杀（桥重启、kill）也要留下 exit 并叫醒，不让会话干等
+        if current["task"] is not None:
+            try:
+                os.killpg(current["task"].pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if not (run / "exit").exists():
+            (run / "exit").write_text("143\n")
+            with (run / "log").open("a") as log:
+                log.write("[bgrun] 监督进程收到 SIGTERM，补写退出码 143\n")
+            wake_session(run, 143)
+        os._exit(143)
+
+    signal.signal(signal.SIGTERM, on_term)
     with os.fdopen(ready_fd, "w") as ready, (run / "log").open("a") as output:
         (run / "pid").write_text(f"{os.getpid()}\n")
         started = time.monotonic()
-        try:
-            # A task group lets timeout reclaim descendants without killing the
-            # supervisor responsible for the exit and wake receipts.
-            task = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output,
-                                    stderr=output, start_new_session=True)
-        except OSError as error:
-            rc = 127
-            reason = f"启动失败：{error}"
-            output.write(reason + "\n")
+        deadline = started + seconds if seconds else None
+
+        def left():
+            return max(0, deadline - time.monotonic()) if deadline else None
+
+        acked = False
+        rc = None
+        if after:
+            ready.write(json.dumps({"error": "", "rc": 0}) + "\n")
+            ready.flush()
+            acked = True
+            rc = _wait_other(run, run.parent / after, deadline, output)
             output.flush()
-            (run / "exit").write_text(f"{rc}\n")
-            ready.write(json.dumps({"error": reason, "rc": rc}) + "\n")
-            ready.flush()
-        else:
-            try:
-                # Startup observation timeout catches immediate shell failures;
-                # failures after acknowledgment use the normal exit/wake contract.
-                rc = task.wait(timeout=min(seconds, 0.1) if seconds else 0.1)
-            except subprocess.TimeoutExpired:
-                rc = None
-            if rc is not None:
-                rc = rc if rc >= 0 else 128 - rc
-                (run / "exit").write_text(f"{rc}\n")
-            ready.write(json.dumps({"error": f"命令启动即退出，exit={rc}" if rc else "",
-                                    "rc": rc or 0}) + "\n")
-            ready.flush()
-            if rc is None:
+        if rc is None:
+            for index, step in enumerate(steps):
+                if labelled:
+                    output.write(f"[bgrun] 第 {index + 1}/{len(steps)} 步：{shlex.join(step) if index == 0 else thens[index - 1]}\n")
+                    output.flush()
                 try:
-                    rc = task.wait(timeout=max(0, seconds - (time.monotonic() - started)) if seconds else None)
-                    rc = rc if rc >= 0 else 128 - rc
-                except subprocess.TimeoutExpired:
-                    os.killpg(task.pid, signal.SIGKILL)
-                    task.wait()
-                    rc = 142
-                (run / "exit").write_text(f"{rc}\n")
+                    # A task group lets timeout reclaim descendants without killing the
+                    # supervisor responsible for the exit and wake receipts.
+                    task = subprocess.Popen(step, stdin=subprocess.DEVNULL, stdout=output,
+                                            stderr=output, start_new_session=True)
+                except OSError as error:
+                    rc = 127
+                    output.write(f"启动失败：{error}\n")
+                    output.flush()
+                    if not acked:
+                        (run / "exit").write_text(f"{rc}\n")
+                        ready.write(json.dumps({"error": f"启动失败：{error}", "rc": rc}) + "\n")
+                        ready.flush()
+                        acked = True
+                    break
+                current["task"] = task
+                rc = None
+                if not acked:
+                    try:
+                        # Startup observation timeout catches immediate shell failures;
+                        # failures after acknowledgment use the normal exit/wake contract.
+                        rc = task.wait(timeout=min(seconds, 0.1) if seconds else 0.1)
+                        rc = rc if rc >= 0 else 128 - rc
+                    except subprocess.TimeoutExpired:
+                        rc = None
+                    if rc:
+                        (run / "exit").write_text(f"{rc}\n")
+                    ready.write(json.dumps({"error": f"命令启动即退出，exit={rc}" if rc else "",
+                                            "rc": rc or 0}) + "\n")
+                    ready.flush()
+                    acked = True
+                    if rc:
+                        break
+                if rc is None:
+                    try:
+                        rc = task.wait(timeout=left())
+                        rc = rc if rc >= 0 else 128 - rc
+                    except subprocess.TimeoutExpired:
+                        os.killpg(task.pid, signal.SIGKILL)
+                        task.wait()
+                        rc = 142
+                current["task"] = None
+                if labelled:
+                    output.write(f"[bgrun] 第 {index + 1} 步退出码 {rc}\n")
+                    output.flush()
+                if rc != 0:
+                    break
+        if not acked:
+            ready.write(json.dumps({"error": "", "rc": 0}) + "\n")
+            ready.flush()
+        if not (run / "exit").exists():
+            (run / "exit").write_text(f"{rc}\n")
     wake_session(run, rc)
+
+
+USAGE = ("用法：bgrun <名字> <超时秒> [--after <运行号>] [--then \"<下一条命令>\"]… <命令…>；bgrun status [运行号]\n"
+         "  --then：前一步退出码 0 就由程序直接接着跑（不叫醒模型），可写多次，整条链跑完或某步失败才叫醒一次\n"
+         "  --after：等那次运行结束且成功再开跑；它失败、超时或已死没写退出码，就不跑并叫醒说明")
 
 
 def main():
@@ -161,14 +245,28 @@ def main():
             print(f"{run.name}  {state}  log={run}/log  {(run / 'cmd').read_text()[:80].strip()}")
         return 0
     if len(args) < 3 or not args[1].isascii() or not args[1].isdigit():
-        print("用法：bgrun <名字> <超时秒> <命令…>；bgrun status [运行号]", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 2
     name = "".join(c if c.isascii() and (c.isalnum() or c in "._-") else "_" for c in args[0])
     seconds = int(args[1])
-    command = args[2:]
+    command, thens, after = args[2:], [], ""
+    while len(command) >= 2 and command[0] in ("--then", "--after"):
+        if command[0] == "--then":
+            thens.append(command[1])
+        else:
+            after = command[1]
+        command = command[2:]
+    if not command:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if after and not (root / after).is_dir():
+        print(f"bgrun：--after 的运行号 {after} 不存在（看 bgrun status）", file=sys.stderr)
+        return 2
     run = root / f"{time.strftime('%m%d-%H%M%S')}-{name}-{os.getpid()}"
     run.mkdir(parents=True)
-    (run / "cmd").write_text(shlex.join(command) + "\n")
+    (run / "cmd").write_text(shlex.join(command) + "".join(f" --then {shlex.quote(t)}" for t in thens) + "\n")
+    if thens or after:
+        (run / "chain.json").write_text(json.dumps({"then": thens, "after": after}, ensure_ascii=False))
     session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION")
     wake = bool(os.environ.get("CC_PROJECT") and session and os.environ.get("BGRUN_NO_WAKE") != "1")
     if wake:
