@@ -292,23 +292,6 @@ func summaryProblems(summary string) []string {
 	return problems
 }
 
-// SplitBackground splits the part for the user into its 「背景：」 line ("" when it has none) and the rest,
-// without the 「要你做的」 label.
-func SplitBackground(summary string) (background, rest string) {
-	first, after, _ := strings.Cut(summary, "\n")
-	if !ExitRules.background.MatchString(strings.TrimSpace(first)) {
-		return "", summary
-	}
-	lines := strings.Split(after, "\n")
-	for i, l := range lines {
-		if loc := ExitRules.todo.FindStringIndex(l); loc != nil {
-			lines[i] = l[:loc[0]] + "\n" + l[loc[1]:]
-			break
-		}
-	}
-	return first, strings.Join(lines, "\n")
-}
-
 // GiveLine: the value of the part for the user's 「给你的：」 line (#1982) and whether it has one.
 func GiveLine(summary string) (string, bool) {
 	for _, l := range strings.Split(summary, "\n") {

@@ -265,7 +265,7 @@ Subcommands:
   file-frequency     Files read most often (also: reads)
   check              Check a workspace [report]/[ask] draft before sending it (same rules as the bridge)
   skeleton           Print the [report] to fill in for a board item, one line per scope item
-  pass               Release a workspace [report] held for the lead: --id <board> --verdict "..." (ws-pass)
+  pass               Release a workspace [report] held for the lead: --id <board> [--no-video] --verdict "..." (ws-pass)
   reject             Drop a held [report] unposted: --id <board> --reason "..." (ws-forward)
 
 Run 'bothouse report file-frequency -h' for flags.

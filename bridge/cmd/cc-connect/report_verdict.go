@@ -20,19 +20,26 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	verdict := fs.String("verdict", "", "pass: item by item, which expectation is met and the evidence")
 	reason := fs.String("reason", "", "reject: why it goes back")
 	carried := fs.Bool("with-files", false, "pass: the caller sends the deliverables with this pass itself")
+	noVideo := fs.Bool("no-video", false, "pass: explicitly declare this task delivers no video")
 	dataDir := fs.String("data-dir", "", "data directory (default: $CC_DATA_DIR or ~/.bothouse)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if *id <= 0 {
-		fmt.Fprintf(stderr, "usage: bothouse report %s --id <board item> [--verdict ...|--reason ...]\n", action)
+		fmt.Fprintf(stderr, "usage: bothouse report %s --id <board item> [--verdict ...|--reason ...] [--no-video]\n", action)
 		return 2
 	}
 	text := *verdict
 	if action == "reject" {
 		text = *reason
 	}
-	body, _ := json.Marshal(map[string]any{"board": *id, "action": action, "verdict": text, "carried": *carried})
+	body, _ := json.Marshal(map[string]any{
+		"board":    *id,
+		"action":   action,
+		"verdict":  text,
+		"carried":  *carried,
+		"no_video": action == "pass" && *noVideo,
+	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)
 	if err != nil {
 		fmt.Fprintf(stderr, "report %s: %v\n", action, err)

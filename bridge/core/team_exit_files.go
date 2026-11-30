@@ -396,7 +396,7 @@ func reportDeliverableProblems(sessionKey, body string, item *teamTaskBoardItem)
 	}
 	// #2157: a report that says a video was made carries the cut itself (a local path, a sent
 	// video, or a link). A path the user cannot open is not a delivered video.
-	if m := reportVideoClaim(body, item); m != "" {
+	if m := reportVideoClaimRe.FindString(head); m != "" {
 		if !(exitURLRe.MatchString(body) || exitVideoAttached(sessionKey, body, item)) {
 			problems = append(problems, "汇报说「"+m+"」，但没带上成品视频：本机文件写出完整路径（桥会压到能上传的大小一起发到聊天频道），已发到 B 站或网页的写出链接")
 		}
@@ -441,29 +441,35 @@ func exitVideoAttached(sessionKey, body string, item *teamTaskBoardItem) bool {
 // cut to watch, a sample to pick).
 var reportReviewAskRe = regexp.MustCompile(`审|看|过目|挑|试听|试玩|读一?下|核对`)
 
-// reviewPassedRe: a clause opening with 「待审稿通过后」 waits for the reviewer, it asks the user for no
-// review. Elsewhere in a clause 「待审稿」 may be the draft the user is to pass (「请将待审稿通过或退回」).
-var reviewPassedRe = regexp.MustCompile(`(^|[，,。；;：:\n])\s*待审稿?(?:通过|完成?)(?:并[^，,。；;\n]*?)?之?后`)
-
 // heldReportReviewProblem: why the lead may not pass held report key as text alone, "" when it may.
 // #1097 (11-24): #1095's 「要你做的：审两份定稿」 went out as text, the drafts stayed with the lead
 // (「你没发我定稿啊 为什么会这样」). When 「要你做的」 asks the user to review or look at something, the
 // post must carry it: a file or image that goes out with the text, or a link. The lead attaching
 // files on the same pass (ws-pass <files> --verdict) carries it itself.
 func (e *Engine) heldReportReviewProblem(rec *pendingReport) string {
+	return e.heldReportReviewProblemWithNoVideo(rec, false)
+}
+
+// heldReportReviewProblemWithNoVideo: like heldReportReviewProblem, except when noVideo is true
+// the lead explicitly declared the task delivers no video, so only the missing-video check is
+// exempted; the review-ask check still enforces attachments or links.
+func (e *Engine) heldReportReviewProblemWithNoVideo(rec *pendingReport, noVideo bool) string {
 	head, _ := team.ExitSplit(rec.Body)
 	// #2157: a report that says it made a video may not be passed as text alone unless the cut
 	// is attached or the part the user reads links it. The exit check already tells the lead;
 	// this keeps a lead that misses the note from shipping a path the user cannot open again.
-	if claim := reportVideoClaim(rec.Body, e.boardItemByID(rec.Board)); claim != "" {
-		linked := exitURLRe.MatchString(head + "\n" + rec.Headline + "\n" + strings.Join(chatItems(rec.Body), "\n"))
-		if !linked && !heldReportCarriesVideo(e, rec) {
-			return "汇报说「" + claim + "」，但成品视频没随交回，贴给用户的那几段里也没有链接（只写在细节里的用户看不到）：" +
-				"放行时带上成品（ws-pass <成品> \"<给用户的话>\" --verdict ...），或 ws-forward 打回让工作区用 --video 交回视频或把链接写进「给你的」"
+	if !noVideo {
+		if claim := reportVideoClaimRe.FindString(head); claim != "" {
+			linked := exitURLRe.MatchString(head + "\n" + rec.Headline + "\n" + strings.Join(chatItems(rec.Body), "\n"))
+			if !linked && !heldReportCarriesVideo(e, rec) {
+				return "汇报说「" + claim + "」，但成品视频没随交回，贴给用户的那几段里也没有链接（只写在细节里的用户看不到）：" +
+					"放行时带上成品（ws-pass <成品> \"<给用户的话>\" --verdict ...），或 ws-forward 打回让工作区用 --video 交回视频或把链接写进「给你的」；" +
+					"若本任务不交付视频，放行时加 --no-video"
+			}
 		}
 	}
 	todo := team.UserTodo(head)
-	m := reportReviewAskRe.FindString(reviewPassedRe.ReplaceAllString(todo, "$1"))
+	m := reportReviewAskRe.FindString(todo)
 	// #1982 (11-25): #1981 said 「新网页已上线」「要你做的：打开网页看一眼」 with the address only in its
 	// details; the chat gets the four parts (and the 「材料逐条」 block), the details go to the forum
 	// post, so the user asked 「为什么没给我网页？」. A link counts only where the user reads it.

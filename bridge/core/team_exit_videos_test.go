@@ -1,8 +1,12 @@
 package core
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,88 +57,176 @@ func TestReportVideoClaimNeedsTheCut(t *testing.T) {
 	}
 }
 
-// A code fix whose 「背景」 only mentions videos delivers no video. Its handoff must show that: a base branch
-// and no video asked for. A report without that evidence, and any video the task makes, is still held.
-func TestVideoInBackgroundIsNotAClaim(t *testing.T) {
+func verdictPassCall(t *testing.T, e *Engine, board int, verdict string, noVideo bool) *httptest.ResponseRecorder {
+	t.Helper()
+	s := &APIServer{engines: map[string]*Engine{e.name: e}}
+	b, _ := json.Marshal(map[string]any{"board": board, "action": "pass", "verdict": verdict, "no_video": noVideo})
+	w := httptest.NewRecorder()
+	s.handleTeamReportVerdict(w, httptest.NewRequest(http.MethodPost, "/team/report/verdict", bytes.NewReader(b)))
+	return w
+}
+
+func heldVideoFixture(t *testing.T, body, notes string) (*Engine, *reportTestPlatform, *teamTaskBoardItem) {
+	t.Helper()
+	e, p := reportFixture(t)
+	e.platformReady = map[Platform]bool{p: true}
+	e.SetTeam(t.TempDir(), "lead", true)
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.timerScheduler = NewTimerScheduler(store)
+	t.Cleanup(e.timerScheduler.Stop)
+	where := ""
+	if notes != "" {
+		where = filepath.Join(t.TempDir(), "handoff.md")
+		if err := os.WriteFile(where, []byte(notes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := teamTaskBoardItem{ID: 1, What: "验证任务", Chat: "discord:chat1", WS: exitWSKey, Where: where}
+	writeReviewBoard(t, e, item)
+	e.holdReportForLead(e.ctx, p, "chat1", "ws1", "alpha", body, exitWSKey, 1, "背景：任务。\n已完成。\n要你做的：没有。\n给你的：无\n我加的：无", "", "", &item)
+	return e, p, &item
+}
+
+// Missing video claims stay held at both exit and pass unless the lead explicitly declares no_video.
+func TestExplicitNoVideoPassGate(t *testing.T) {
 	const (
-		codeNotes = "## 总目标\n修首页排版。\n底分支：develop\n"
-		tail      = "\n给你的：无\n我加的：无\n细节：\n"
-		codeRef   = "- 根因是 `src/player.ts:12`\n"
-		mention   = "#1 背景：首页改版，导出的短片原来排在第二屏。\n首页排版已改好。\n要你做的：没有。" + tail
-		// The report names its cut in the background only.
-		cut   = "#1 背景：修片长脚本，并做一条样片。\n两项都好了。\n要你做的：没有。" + tail
-		asked = "#1 背景：修片长脚本，看合成的短片。\n两项都好了。\n要你做的：没有。" + tail
+		codeNotes  = "## 总目标\n修首页排版。\n底分支：develop\n"
+		mixedNotes = "## 总目标\n修播放脚本，并提供一条样片。\n底分支：develop\n"
+		tail       = "\n给你的：无\n我加的：无\n细节：\n- 根因是 `src/player.ts:12`\n"
 	)
 	cases := []struct {
 		name, notes, body string
-		hold              bool
+		noVideo           bool
+		wantCode          int
 	}{
-		{"fix, background mentions a video", codeNotes, mention + codeRef, false},
-		{"fix by pull request", codeNotes, mention + "- PR /pull/7\n", false},
-		{"fix, handoff mentions a video", "让导出的短片排在首屏。\n底分支：develop\n", mention + codeRef, false},
-		{"fix, video words in appended sections only", codeNotes + "## 旧定案\n剪一条样片\n## 手里现成的\n剪成片的做法 a.mp4\n", mention + codeRef, false},
-		{"fix, todo label before a video", codeNotes, "#1 背景：修播放。\n已修好。\n要你做的：刷新视频页。" + tail + codeRef, false},
-		{"fix, waits for the reviewer", codeNotes, "#1 背景：导出的短片没有排好。\n按钮已修好。\n要你做的：暂无，待审稿通过并上线后再点一次按钮。" + tail + codeRef, false},
-		{"no handoff", "", mention + codeRef, true},
-		{"handoff without a base branch", "修首页排版。\n", mention + codeRef, true},
-		{"base branch left open", "修首页排版。\n底分支：无\n", mention + codeRef, true},
-		{"no code reference", codeNotes, mention, true},
-		{"handoff asks for a cut too", "交付一条样片，并修片长脚本。\n底分支：develop\n", asked + codeRef, true},
-		{"handoff asks for a made cut", "交付剪好的样片，并修片长脚本。\n底分支：develop\n", asked + codeRef, true},
-		{"handoff asks after an appended section", codeNotes + "## 手里现成的\n- 无\n## 转交结果\n再剪一条样片\n", asked + codeRef, true},
-		{"handoff names a video file", codeNotes + "交付 片名.mp4\n", asked + codeRef, true},
-		{"cut in background, code reference", "交付一条样片，并修片长脚本。\n", cut + codeRef, true},
-		{"cut in background, pull request", "交付一条样片，并修片长脚本。\n", cut + "- PR /pull/7\n", true},
-		{"cut in background, handoff says code", codeNotes, cut + codeRef, true},
-		{"cut beside a mentioned video", codeNotes, "#1 背景：做一条样片，参考生成的短片。\n好了。\n要你做的：没有。" + tail + codeRef, true},
-		{"cut, file list beside code", codeNotes, cut + codeRef + "片名-成片-1080p.mp4: h264 1080x1920\n", true},
-		{"fix saying it made a cut", codeNotes, "#1 背景：修出片脚本。\n脚本修好了，样片已出。\n要你做的：没有。" + tail + codeRef, true},
-		{"made cut in what was done", codeNotes, "#1 背景：修出片脚本。\n脚本修好了，附剪好的样片。\n要你做的：没有。" + tail + codeRef, true},
-		{"made cut in the give line", codeNotes, "#1 背景：修出片脚本。\n脚本修好了。\n要你做的：没有。\n给你的：剪好的样片\n我加的：无\n细节：\n" + codeRef, true},
+		{
+			name:     "background video wording blocked without explicit no_video",
+			notes:    codeNotes,
+			body:     "#1 背景：首页改版，导出的短片排在第二屏。\n首页排版已改好。\n要你做的：没有。" + tail,
+			noVideo:  false,
+			wantCode: http.StatusConflict,
+		},
+		{
+			name:     "background video wording allowed with explicit no_video",
+			notes:    codeNotes,
+			body:     "#1 背景：首页改版，导出的短片排在第二屏。\n首页排版已改好。\n要你做的：没有。" + tail,
+			noVideo:  true,
+			wantCode: http.StatusOK,
+		},
+		{
+			name:     "mixed delivery wording blocked without explicit no_video",
+			notes:    mixedNotes,
+			body:     "#1 背景：修播放脚本，并附上生成的样片。\n两项都好了。\n要你做的：没有。" + tail,
+			noVideo:  false,
+			wantCode: http.StatusConflict,
+		},
+		{
+			name:     "mixed delivery alternative wording blocked without explicit no_video",
+			notes:    "## 总目标\n修播放脚本，另要一条样片。\n底分支：develop\n",
+			body:     "#1 背景：修播放脚本，看合成的短片。\n两项都好了。\n要你做的：没有。" + tail,
+			noVideo:  false,
+			wantCode: http.StatusConflict,
+		},
+		{
+			name:     "made cut in summary blocked without explicit no_video",
+			notes:    codeNotes,
+			body:     "#1 背景：修出片脚本。\n脚本修好了，样片已出。\n要你做的：没有。" + tail,
+			noVideo:  false,
+			wantCode: http.StatusConflict,
+		},
+		{
+			name:     "explicit no_video still allows action without review ask",
+			notes:    codeNotes,
+			body:     "#1 背景：修复播放器，看不到之前生成的视频。\n列表已修好。\n要你做的：刷新页面。" + tail,
+			noVideo:  true,
+			wantCode: http.StatusOK,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			e := NewEngine("orange", &stubAgent{}, nil, "", LangEnglish)
-			t.Cleanup(e.cancel)
-			e.SetTeam(t.TempDir(), "orange", true)
-			item := teamTaskBoardItem{ID: 1}
-			if c.notes != "" {
-				item.Where = filepath.Join(t.TempDir(), "h.md")
-				if err := os.WriteFile(item.Where, []byte(c.notes), 0o600); err != nil {
-					t.Fatal(err)
+			e, p, item := heldVideoFixture(t, c.body, c.notes)
+			if dp := reportDeliverableProblems("discord:ws", c.body, item); len(dp) == 0 {
+				t.Fatalf("reportDeliverableProblems did not flag video wording")
+			}
+			w := verdictPassCall(t, e, 1, "逐条：已核对完成", c.noVideo)
+			if w.Code != c.wantCode {
+				t.Fatalf("POST /team/report/verdict status = %d %q, want %d", w.Code, w.Body.String(), c.wantCode)
+			}
+			if c.wantCode == http.StatusConflict {
+				if !strings.Contains(w.Body.String(), "成品视频没随交回") || !strings.Contains(w.Body.String(), "--no-video") {
+					t.Fatalf("409 body = %q, want missing video message with --no-video hint", w.Body.String())
 				}
-			}
-			writeReviewBoard(t, e, item)
-			exit := len(reportDeliverableProblems("discord:ws", c.body, &item)) > 0
-			why := e.heldReportReviewProblem(&pendingReport{Key: c.name, Session: "discord:ws", Body: c.body, Board: 1})
-			if !c.hold && why != "" {
-				t.Fatalf("code fix held: %s", why)
-			}
-			if pass := strings.Contains(why, "成品视频没随交回"); exit != c.hold || pass != c.hold {
-				t.Fatalf("held at exit=%v, at pass=%v, want %v", exit, pass, c.hold)
+				if got := p.sentTo("discord:chat1"); len(got) != 0 {
+					t.Fatalf("refused report posted: %q", got)
+				}
+			} else if got := p.sentTo("discord:chat1"); len(got) != 1 {
+				t.Fatalf("passed report posts = %d, want 1", len(got))
 			}
 		})
 	}
 }
 
-// 「待审稿通过后」 opening a clause waits for the reviewer; a pending draft the user is to pass is an ask.
-func TestWaitingForReviewIsNotAnAsk(t *testing.T) {
-	e := NewEngine("orange", &stubAgent{}, nil, "", LangEnglish)
-	t.Cleanup(e.cancel)
-	for todo, hold := range map[string]bool{
-		"暂无，待审稿通过后再点一次按钮。":  false,
-		"待审通过后刷新页面。":        false,
-		"待审稿通过并上线后刷新页面。":    false,
-		"请将待审稿通过或退回。":       true,
-		"请把待审稿通过后告诉我。":      true,
-		"待审稿通过或退回。":         true,
-		"待审稿通过后再发，请先审一下文稿。": true,
-	} {
-		body := "#1 背景：复核候选文稿。\n文字已调整。\n要你做的：" + todo + "\n给你的：无\n我加的：无\n"
-		if why := e.heldReportReviewProblem(&pendingReport{Key: "k", Session: "discord:ws", Body: body}); (why != "") != hold {
-			t.Errorf("%s: problem %q, want held=%v", todo, why, hold)
+// Explicit no_video only exempts the missing-video check; review asks without deliverables stay blocked.
+func TestNoVideoDoesNotBypassReviewAsk(t *testing.T) {
+	reviewTodos := []string{
+		"请将待审稿通过或退回。",
+		"请把待审稿通过后告诉我。",
+		"待审稿通过或退回。",
+		"待审稿通过后再发，请先审一下文稿。",
+		"待审稿通过并经你核对后发布。",
+		"待审稿通过并由你审阅后再发布。",
+		"待审稿通过并上线后刷新页面。",
+		"请核对页面改动。",
+	}
+	for _, todo := range reviewTodos {
+		for _, noVideo := range []bool{false, true} {
+			name := todo
+			if noVideo {
+				name += "/no_video"
+			}
+			t.Run(name, func(t *testing.T) {
+				body := "#1 背景：复核候选文稿，看不到之前生成的视频。\n文字已调整。\n要你做的：" + todo + "\n给你的：无\n我加的：无\n"
+				e, p, _ := heldVideoFixture(t, body, "")
+				w := verdictPassCall(t, e, 1, "逐条：已核对", noVideo)
+				if w.Code != http.StatusConflict {
+					t.Fatalf("status = %d %q, want 409", w.Code, w.Body.String())
+				}
+				if noVideo && !strings.Contains(w.Body.String(), "要你做的") {
+					t.Fatalf("expected review-ask block when no_video=true, got %q", w.Body.String())
+				}
+				if got := p.sentTo("discord:chat1"); len(got) != 0 {
+					t.Fatalf("refused report posted: %q", got)
+				}
+			})
 		}
 	}
+
+	t.Run("no_video with none-prefix todo passes", func(t *testing.T) {
+		body := "#1 背景：复核候选文稿，看不到之前生成的视频。\n页面已更新。\n要你做的：暂无，待审稿通过后再点一次按钮。\n给你的：无\n我加的：无\n"
+		e, p, _ := heldVideoFixture(t, body, "")
+		w := verdictPassCall(t, e, 1, "逐条：已核对", true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d %q, want 200", w.Code, w.Body.String())
+		}
+		if got := p.sentTo("discord:chat1"); len(got) != 1 {
+			t.Fatalf("passed report posts = %d, want 1", len(got))
+		}
+	})
+
+	t.Run("no_video with review link passes", func(t *testing.T) {
+		body := "#1 背景：复核候选文稿，看不到之前生成的视频。\n页面已更新。\n要你做的：请核对页面改动。\n给你的：https://example.com/preview\n我加的：无\n"
+		e, p, _ := heldVideoFixture(t, body, "")
+		w := verdictPassCall(t, e, 1, "逐条：已核对", true)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d %q, want 200", w.Code, w.Body.String())
+		}
+		if got := p.sentTo("discord:chat1"); len(got) != 1 {
+			t.Fatalf("passed report posts = %d, want 1", len(got))
+		}
+	})
 }
 
 // An analysis task cites the clip it studied in its details; that source is not its product.

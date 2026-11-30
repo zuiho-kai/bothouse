@@ -28,7 +28,8 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		Board   int    `json:"board"`
 		Action  string `json:"action"`
 		Verdict string `json:"verdict"`
-		Carried bool   `json:"carried"` // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
+		Carried bool   `json:"carried"`  // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
+		NoVideo bool   `json:"no_video"` // pass: the lead explicitly declares no video deliverable is due (ws-pass --no-video)
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -88,7 +89,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		owner.rejectHeldReport(rec.Key, req.Verdict)
 	} else {
 		if !req.Carried {
-			if why := owner.heldReportReviewProblem(rec); why != "" {
+			if why := owner.heldReportReviewProblemWithNoVideo(rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)
 				return
 			}
