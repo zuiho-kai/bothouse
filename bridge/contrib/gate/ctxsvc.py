@@ -533,19 +533,19 @@ def weak_lines(need, lines, topic=""):
                 lo = RERANK_MIN_OF.get(str(got.get("model") or ""), RERANK_MIN)
                 with _rr_lock:
                     for d, p in zip(todo, got["p"]):
-                        _rr_memo[(q, d)] = p < lo
+                        _rr_memo[(q, d)] = p - lo  # 高出门槛多少：<0 不相关；relevant 按它给留下的行排先后
                     while len(_rr_memo) > RR_MEMO_KEEP:
                         _rr_memo.popitem(last=False)
             _deadline.rr_ok = True  # 这轮重排答过（含整批都记住了分）
             with _rr_lock:
-                return [_rr_memo[(q, d)] for d in docs]
+                return [_rr_memo[(q, d)] < 0 for d in docs]
         except Exception:  # 服务没起是立刻连接被拒，不等；卡住的最多等 RERANK_WAIT
             # 这一轮重排已经答过（服务在、只是预算用完或这批超时）：判过的照记住的分，没判的算不相关，不走词法退路。
             # 词法退路「一个共同词就算相关」会把预算外的行全放进来，推送还随重排快慢变（11-30 查 eval-b：
             # 「我现在需要 h3 生视频」两次推送不同、「能不能搞搞rsi和开销降低」推出整页家规盘点）。
             if getattr(_deadline, "rr_ok", False):
                 with _rr_lock:
-                    return [_rr_memo.get((q, d), True) for d in docs]
+                    return [_rr_memo.get((q, d), -1) < 0 for d in docs]
     nt = set(search.toks(need))
     return [bool(nt) and not (nt & set(search.toks(d))) for d in docs]
 
@@ -558,6 +558,13 @@ def relevant(need, hits, topic, line_of, enough):
         keep += [h for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic)) if not weak]
         if len(keep) >= enough:
             break
+    # 留下的行按重排分排先后（同分照原顺序）：关键词排第 13 的行重排判得最对题，也该排第一（11-30 查「h3 生视频」：
+    # 最对题的 h3-video-sana.md:47 重排 0.969，按关键词顺序推不到第一）。只有词法判的（重排没答）照原顺序。
+    q = (topic or need)[:RERANK_Q]
+    with _rr_lock:
+        sc = [_rr_memo.get((q, _bare(line_of(h)))) for h in keep]
+    if keep and None not in sc:
+        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -x[0])]
     return keep
 
 
