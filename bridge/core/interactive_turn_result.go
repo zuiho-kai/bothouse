@@ -105,6 +105,10 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		return false
 	}
 
+	// Count the turn for the bot-loop pause before its reply goes out, so the teammate's answer
+	// to it is judged on the new count (bot_loop_pause.go).
+	noteBotLoopTurn(e, turn.sessionKey, turn.toolCount)
+
 	// Mark clean exit so unsolicited reader preserves buffered events.
 	turn.state.mu.Lock()
 	turn.state.eventsNeedResync = false
@@ -280,7 +284,12 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	}
 	if isSilent {
 		// A turn that says nothing leaves nothing: take its progress card (and the thread copy) down.
-		turn.cp.Retract()
+		// A workspace keeps it: the user watches the work there (workspace_display.go).
+		if workspaceDisplay(e, turn.sessionKey) {
+			turn.cp.Finalize(ProgressCardStateSilent)
+		} else {
+			turn.cp.Retract()
+		}
 	} else if meta := turn.sessions.GetUserMeta(turn.sessionKey); meta != nil && meta.Direct {
 		// A DM turn that used no tool: the reply is the only message (#1656).
 		turn.cp.DropEmpty()
@@ -737,6 +746,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// Check for queued messages — if present, continue the event loop
 	// for the next turn instead of returning.
 	noTask := workspaceHoldsNoTask(e, turn.sessionKey) // before state.mu: it reads the workspace record
+	needsRecycle := agentSessionNeedsRecycle(turn.agentSession)
 	turn.state.mu.Lock()
 	// A time limit that claimed the turn that just ended finishes first: a stop that
 	// closed the session dropped the queue, so no next turn starts on a dead session.
@@ -763,8 +773,9 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			"dropped", droppedStale,
 		)
 	}
-	// maomao fork: during a capacity cooldown leave the queue to the drain loop, which defers it.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 {
+	// maomao fork: during a capacity cooldown or a session recycle, leave the
+	// queue to the drain loop, which defers it or restarts the process cleanly.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
@@ -920,6 +931,9 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.sp = newStreamPreview(e.turnPreviewCfg(turn.quietNarration), queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), turn.outputCtx, queuedRenderer)
 		turn.cp = newCompactProgressWriter(turn.outputCtx, queued.platform, markAgentReply(queued.platform, queued.replyCtx, turn.session), e.agent.Name(), e.i18n.CurrentLang(), queuedRenderer)
 		turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, queued.platform, turn.sessionKey, queuedRenderer)
+		if workspaceDisplay(e, turn.sessionKey) {
+			startCardsDetailed(queued.platform, queued.replyCtx)
+		}
 		if turn.quietNarration {
 			turn.cp.hideForScheduled()
 		}

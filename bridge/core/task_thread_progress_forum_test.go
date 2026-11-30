@@ -17,7 +17,8 @@ func (p threadCardPlatform) TaskThreadReplyCtx(t *Task) (any, bool) {
 	return "thread:" + t.ThreadID, true
 }
 
-// User 11-25: a forum post shows its card on top and the workspace's steps and posts below it.
+// User 11-25: a forum post shows its card on top and the workspace's steps and posts below it;
+// user 11-30: the workspace keeps its own card.
 func TestForumPostGetsWorkspaceSteps(t *testing.T) {
 	p := threadCardPlatform{newCleaningCardPlatform()}
 	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
@@ -35,8 +36,8 @@ func TestForumPostGetsWorkspaceSteps(t *testing.T) {
 	w.Append("🔧 Bash")
 	w.mirrorFor = find
 	w.Append("🔧 Read")
-	if w.mirror == nil || !w.moved {
-		t.Fatalf("mirror=%v moved=%v: the steps must move into the forum post", w.mirror != nil, w.moved)
+	if w.mirror == nil || w.moved || len(p.deleted) != 0 {
+		t.Fatalf("mirror=%v moved=%v deleted=%d: the post gets a copy, the workspace keeps its card", w.mirror != nil, w.moved, len(p.deleted))
 	}
 
 	before := len(p.getSent())

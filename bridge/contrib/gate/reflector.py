@@ -298,11 +298,14 @@ def batches(ts, head):
 
 def judge(batch, head):
     prompt = head + "\n\n".join(render(n, t) for n, t in enumerate(batch))
-    with tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        r = subprocess.run(["codex", "exec", *(["-m", MODEL] if MODEL else []), "-c", "notify=[]", "--skip-git-repo-check", "-s", "read-only",
-                            "-o", out.name, "-"], input=prompt, capture_output=True, text=True,
+    # Windows（#2184）：npm 装的 codex 是 codex.cmd，按名字起报 WinError 2，要 which 给的完整路径；
+    # NamedTemporaryFile 开着时 codex 写不进 -o，换成临时目录里的路径
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out.txt"
+        r = subprocess.run([shutil.which("codex") or "codex", "exec", *(["-m", MODEL] if MODEL else []), "-c", "notify=[]", "--skip-git-repo-check",
+                            "-s", "read-only", "-o", str(out), "-"], input=prompt, capture_output=True, text=True,
                            cwd=tempfile.gettempdir())
-        text = Path(out.name).read_text(encoding="utf-8") if r.returncode == 0 else ""
+        text = out.read_text(encoding="utf-8") if r.returncode == 0 and out.exists() else ""
     m = re.search(r"\[.*\]", text, re.S)
     if not m:
         raise RuntimeError(f"模型没给出 JSON：rc={r.returncode} {r.stderr[-400:]}")

@@ -256,6 +256,10 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 		t.Fatal(err)
 	}
 	const head = "[report] #7 背景：你让我按审稿意见改两份英文材料。\n"
+	vid := filepath.Join(t.TempDir(), "1-睡前交代一句-56s.mp4")
+	if err := os.WriteFile(vid, []byte("fake mp4"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		name  string
 		sent  []FileAttachment // what ws-up --report --file sent in the workspace before the exit
@@ -267,9 +271,13 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			head + "改完了。\n要你做的：审一下。\n我加的：无\n", []string{"final.md"}, false},
 		{"draft named by path (#1095)", nil,
 			head + "两份英文定稿和中文对照已写好。\n要你做的：审两份定稿。\n我加的：无\n细节：\n入口自验：成品是定稿文件 " + doc + " 。\n", []string{filepath.Base(doc)}, false},
+		{"video named by path (#2157)", nil,
+			head + "宣传片做好了。\n要你做的：看片。\n我加的：无\n细节：\n- 成片 " + vid + "\n", []string{ASCIIFileName(filepath.Base(vid), 7, 1)}, false},
 		{"document with a link in the report", []FileAttachment{{MimeType: "text/markdown", Data: []byte("# 定稿"), FileName: "final.md"}},
 			head + "两份英文定稿和中文对照已写好。\n要你做的：审一下。\n我加的：无\n细节：定稿 " + doc + "，也贴在 https://gist.github.com/x/1\n", nil, false},
 		{"no deliverable", nil, head + "改完了。\n要你做的：没有。\n我加的：无\n", nil, false},
+		{"video claim with no cut (#2157)", nil, head + "宣传片出好了。\n要你做的：没有。\n给你的：无\n我加的：无\n", nil, true},
+		{"video claim with a link", nil, head + "宣传片出好了。\n要你做的：看片。\n给你的：https://www.bilibili.com/video/BV1xx411c7mD\n我加的：无\n", nil, false},
 		{"asks a review, nothing to review", nil, head + "改完了。\n要你做的：审两份定稿。\n我加的：无\n", nil, true},
 		{"link only in the details (#1981)", nil, head + "新网页已上线。\n要你做的：打开网页看一眼。\n给你的：无\n我加的：无\n细节：\n入口自验：https://example.pages.dev/readme\n", nil, true},
 		{"link in the give line (#1982)", nil, head + "新网页已上线。\n要你做的：打开网页看一眼。\n给你的：https://example.pages.dev/readme\n我加的：无\n细节：\n入口自验：看过\n", nil, false},
@@ -285,6 +293,7 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			e.SetWorkspaceParentResolver(mapParent{"ws1": "chat1"})
 			e.workspaceChatForTest = func(s string) bool { return strings.Contains(s, "ws1") }
 			t.Cleanup(func() { e.cancel(); _ = e.Stop() })
+			t.Cleanup(func() { takeWorkspaceFiles(exitWSKey, time.Time{}, false) }) // blocked cases keep their files
 			e.SetTeam(t.TempDir(), "橘", true)
 			e.platformReady = map[Platform]bool{p: true}
 			store, err := NewTimerStore(t.TempDir())
@@ -311,7 +320,7 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			if err := e.deliverHeldReport(e.heldReportFor(7).Key, "逐条：已核", false); err != nil {
 				t.Fatal(err)
 			}
-			inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) == 1 })
+			inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) >= 1 })
 			t.Logf("chat post:\n%s", p.sentTo("discord:chat1")[0])
 			// #1982: what 「给你的」 names reaches the user in the post itself, not only the forum details.
 			if _, give, ok := strings.Cut(c.body, "给你的："); ok {

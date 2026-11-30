@@ -4,6 +4,7 @@
 //       - id: conest-collab
 //         name: /abs/path/dsh/collab/plugin.mjs
 //         config: { dataDir, workspacePath, leadFile?, fallbackLead?, botTokenEnv?, botPort?, ownerName?, rooms?, dshMembers?, maxRelay?, boardDir?, teamStatusDir?, wikiDir?, bridgeConfig? }
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
@@ -13,7 +14,7 @@ import { localConnection, isLocalOwner, mountSharedHost, refuse } from './local-
 import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
-import { Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
+import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
 import { selfUpdate } from './update.mjs';
 import { Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
@@ -27,7 +28,8 @@ import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
-import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_OWNER, hostHandler, isLoopback, pairApiRoute, remoteProxyRoute, tailnetAddress } from './pairing.mjs';
+import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
+import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
 
@@ -110,7 +112,9 @@ export function resolveConfig(config, env = process.env) {
   // #105 侧栏「bothouse」：读这份主桥配置的 [management] 段，在服务端转发管理面板（令牌不进浏览器）。
   const bridgeConfig = String(c.bridgeConfig ?? '').trim() || defaultBridgeConfig(env);
   if (!isAbsolute(bridgeConfig)) throw Error('conest-collab: bridgeConfig must be an absolute path');
-  return { dataDir: c.dataDir, workspacePath: c.workspacePath, leadFile, fallbackLead, boardDir, teamStatusDir, wikiDir, bridgeConfig, rooms, dshMembers: members, maxRelay, maxUploadBytes, botTokenEnv, botToken, botPort, ownerName: c.ownerName ?? '我' };
+  return { dataDir: c.dataDir, workspacePath: c.workspacePath, leadFile, fallbackLead, boardDir, teamStatusDir, wikiDir, bridgeConfig, rooms, dshMembers: members, maxRelay, maxUploadBytes, botTokenEnv, botToken, botPort, ownerName: c.ownerName ?? '我',
+    // #2185: run by standalone.mjs (no DSH): no DSH member, the members are local CLIs only.
+    standalone: c.standalone === true };
 }
 
 export async function apply(ctx, rawConfig) {
@@ -151,8 +155,10 @@ export async function apply(ctx, rawConfig) {
     r.bridge?.close();
     r.gateway?.closeAll();
     clearInterval(r.pairSweep);
+    clearInterval(r.seedAgain);
     clearInterval(r.aliveSweep);
     await r.pairListener?.close();
+    await r.phoneRemote?.stop();
     for (const end of r.streams ?? []) end();
     r.wss?.close();
     r.store?.close();
@@ -192,7 +198,11 @@ export async function apply(ctx, rawConfig) {
     const text = prepText(p);
     if (prep === undefined) prep = hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text }).message;
     else if (prep.text !== text) prep = hub.edit(prep.id, 'system', 'system', text) ?? prep;
+    gateway.releaseOnAdmit = false; // preparing: held messages wait for its end
     if (p.stage === 'done' || p.stage === 'stopped') { prep = undefined; gateway.release(); }
+    // #2190 审查 8: waiting for the rest of the members (up to the self-check's 90 s): the bridge has been
+    // (re)started by now, so a member already online answers the held messages instead of waiting with them.
+    else if (p.stage === 'members' && p.online > 0) gateway.release();
     else gateway.hold();
   };
   // #1798: a member whose CLI is not logged in shows 需登录, not online (the apply's blocking warnings).
@@ -228,10 +238,38 @@ export async function apply(ctx, rawConfig) {
   roster.load(config.dshMembers);
   const wizard = await roster.importWizard(join(config.dataDir, 'wizard-members.json'), ctx.logger);
   if (wizard.length) ctx.logger.info('conest-collab: added wizard members %s', wizard.join(', '));
+  // #2185: a fresh install has no member yet (they are being added, then dial in): a message sent before
+  // then waits for the first one online instead of reaching no one.
+  if (store.members().length === 0) { gateway.hold(); gateway.releaseOnAdmit = true; }
   bridge.sync();
   // First start of a plugin-only install: a DSH member plus one per local CLI found (in the background).
-  roster.seedDefaults(join(config.dataDir, 'default-members.json'), () => detectClis(), ctx.logger, leadState)
-    .then(seeded => { if (seeded.length) ctx.logger.info('conest-collab: added default members %s', seeded.join(', ')); })
+  // #2190 审查 4: with the login state of each CLI, so a logged-in one becomes the primary role.
+  const detectWithLogin = async () => {
+    const [found, logins] = await Promise.all([detectClis(), bridge.cliLogins().catch(() => ({}))]);
+    return found.map(c => ({ ...c, login: logins[AGENT_TYPES[c.cli]] }));
+  };
+  const seed = () => roster.seedDefaults(join(config.dataDir, 'default-members.json'), detectWithLogin, ctx.logger, leadState, { dsh: !config.standalone });
+  seed()
+    .then(seeded => {
+      if (seeded.length) ctx.logger.info('conest-collab: added default members %s', seeded.join(', '));
+      // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
+      else if (config.standalone && store.members().length === 0) {
+        hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
+          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
+        // #2190 审查 9: the page has no add-member form: look again until one is installed.
+        // 来源：与配对清理 pairSweep 同一节奏（每分钟一次）。
+        const again = r.seedAgain = setInterval(() => {
+          if (store.members().length > 0) { clearInterval(again); return; }
+          seed().then(added => {
+            if (!added.length) return;
+            clearInterval(again);
+            ctx.logger.info('conest-collab: added default members %s', added.join(', '));
+            hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text: `找到了 ${added.join('、')}，已加为成员，稍等它上线就能聊。` });
+          }).catch(() => {});
+        }, 60_000);
+        again.unref?.();
+      }
+    })
     .catch(error => ctx.logger.warn('conest-collab: default members not added: %s', error?.message ?? error));
   // #876: only the plugin's own tail touches board-events.jsonl; board.py writes it.
   const desk = r.desk = new DeskEvents(hub, { boardDir: config.boardDir, logger: ctx.logger });
@@ -248,14 +286,33 @@ export async function apply(ctx, rawConfig) {
   const pairPort = Number(process.env.CONEST_COLLAB_PAIR_PORT) || PAIR_PORT;
   const pairHost = new PairHost({ file: join(config.dataDir, 'pair-devices.json') });
   const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort });
+  // #2183: how a phone on the same Wi-Fi finds this machine — today's IP for the QR, the .local
+  // name it can keep using after the IP changes, and a per-run id the phone page checks so it only
+  // moves to a .local name that answers as this very DSH.
+  const lanId = randomUUID();
+  let lanHost;
+  const lan = () => ({ ip: lanAddress(), name: lanHost ??= lanName() ?? null, port: pairPort, id: lanId });
   const pairListener = r.pairListener = new PairListener({
     host: pairHost, port: pairPort, logger: ctx.logger,
-    address: pairAddr === '' ? () => tailnetAddress() : async () => pairAddr,
-    handler: hostHandler({ host: pairHost, name: hostname(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr) }),
+    // Default: every interface (Wi-Fi and Tailscale); hostHandler refuses public addresses.
+    address: pairAddr === '' ? () => '::' : async () => pairAddr,
+    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: isLoopback(pairAddr), lan, outside: (token, device) => phoneOutside(token, device) }),
   });
+  // #2186: remembered phones reach this machine from outside the home Wi-Fi: our server only
+  // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
+  const phoneRelay = String(process.env.CONEST_COLLAB_PHONE_RELAY ?? '').trim() || DEFAULT_RELAY;
+  const phoneRemote = r.phoneRemote = new PhoneRemote({
+    host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger,
+    handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: true, lan }),
+  });
+  const phoneOutside = (token, device) => {
+    phoneRemote.check();
+    return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
+  };
+  phoneRemote.check();
   if (pairHost.list().length > 0) pairListener.ensure().catch(err => ctx.logger.warn('conest-collab: pairing listener: %s', err.message));
   // 来源：码有效期按分钟计（pairing.mjs CODE_TTL_MS），每分钟收一次没人用的配对监听。
-  const pairSweep = r.pairSweep = setInterval(() => { pairListener.settle().catch(() => {}); }, 60_000);
+  const pairSweep = r.pairSweep = setInterval(() => { pairListener.settle().catch(() => {}); phoneRemote.check(); }, 60_000);
   pairSweep.unref?.();
   // 「直到我断开」: drop links whose DSH window stopped beating (same cadence as the beat).
   const aliveSweep = r.aliveSweep = setInterval(() => { pairClient.sweep().catch(() => {}); }, ALIVE_EVERY_MS);
@@ -332,7 +389,7 @@ export async function apply(ctx, rawConfig) {
     // #131: pairing (this machine lets others in) and remote links (this machine drives others).
     if (!req[REMOTE_OWNER]) {
       if (path === '/collab/devices' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', DEVICES_PAGE);
-      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener });
+      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan });
       if (paired !== undefined) return paired;
       const remote = remoteProxyRoute(req, res, url, { client: pairClient });
       if (remote !== undefined) return remote;
@@ -349,7 +406,9 @@ export async function apply(ctx, rawConfig) {
         max_upload_bytes: config.maxUploadBytes,
         // #1445: the text cap in the unit the store compares (characters), so the panel checks a
         // typed message against the same number instead of keeping a second copy of it.
-        max_text_chars: MAX_TEXT });
+        max_text_chars: MAX_TEXT,
+        // #2185: run without DSH (standalone.mjs): the page does not label members DSH and is called bothouse.
+        standalone: config.standalone });
     }
     if (path === '/collab/api/events' && req.method === 'GET') return events(req, res);
     if (path === '/collab/api/lead' && req.method === 'GET') {

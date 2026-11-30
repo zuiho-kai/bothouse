@@ -4,6 +4,8 @@
   lint.py          check
   lint.py --stats  also print sizes per layer
   lint.py --warn   print only soft warnings (≥ WARN of a budget: split early, in the weekly LINT pass)
+  lint.py --forum  print only the memory-forum warnings (forum_warns: every line has a thread, thread size in bounds,
+                   one conclusion per thread, titles by the rules); --warn prints them too, after the budget warnings
   lint.py --wrap   first split every body line over BODY_LINE in place, verbatim (wrap()), then check
   lint.py --root DIR   check the wiki at DIR (a teammate's wiki: its bin/lint.py runs this file this way)
 """
@@ -24,7 +26,7 @@ WARN = 0.8
 # a page this full (lines or chars) is split by ingest's split_pass; family merges stay below it (SOP v2 2026-10-25 relay
 # A2: 「每周整理的拆分线从 0.8 改成 0.9，避免合并后的页又被拆」)
 SPLIT_AT = 0.9
-FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # forum thread/floor tag (#1177, forum_scores.TAG): not counted, never split
+from forum_rules import FLOOR_TAG  # noqa: E402  forum thread/floor tag (#1177): not counted, never split; one regex for all (forum_rules)
 BODY_LINE = 300  # one bullet = one fact; longer lines dodge PAGE_LINES and are unreadable
 SECTIONS = ("现状", "关键事实", "决策与踩坑", "待办", "历史")  # 历史 optional: superseded lines kept verbatim (SOP v2)
 # verification bookkeeping that leaked onto a page instead of fixing the fact
@@ -38,7 +40,6 @@ UNANSWERED = re.compile(r"未答复")  # 「已提议，用户未答复」「橘
 SPECIAL = {"misc"}
 LINK = re.compile(r"\]\(([^)]+)\)")
 WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
-FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")
 FENCE = re.compile(r"\s*(```|~~~)")
 
 
@@ -280,9 +281,10 @@ def check(root=None):
                 if len(FLOOR_TAG.sub("", l)) > BODY_LINE:
                     errs.append(f"{d}/{name}: body line {i} is {len(FLOOR_TAG.sub('', l))} chars > {BODY_LINE}; run `python3 bin/lint.py --wrap` "
                                 "(splits it verbatim) — never split or reword an old line by hand")
-                if META.search(l) and not l.rstrip().endswith(tuple(["｜源：亲验", "｜源：转述", "｜源：原话"])) and "｜源：" not in l:
-                    errs.append(f"{d}/{name}: body line {i} has verification bookkeeping ('{META.search(l).group()}'); state the fact or drop it")
-                for m in PROV_TAG.finditer(l):
+                t = FLOOR_TAG.sub("", l)  # 行尾帖标注不算正文：不然「｜源：亲验 <!-- 帖 … -->」整段被当成来源值
+                if META.search(t) and not t.rstrip().endswith(tuple(["｜源：亲验", "｜源：转述", "｜源：原话"])) and "｜源：" not in t:
+                    errs.append(f"{d}/{name}: body line {i} has verification bookkeeping ('{META.search(t).group()}'); state the fact or drop it")
+                for m in PROV_TAG.finditer(t):
                     val, detail = m.group(1).strip(), (m.group(2) or "").strip()
                     if val not in _PROV_VALID_VALUES:
                         errs.append(f"{d}/{name}: body line {i} has unknown provenance value '｜源：{val}'; must be 亲验/转述/原话")
@@ -305,6 +307,54 @@ def check(root=None):
     return errs, stats, warns
 
 
+# 记忆论坛四项周检（用户 11-30「要全量做完」「都按你建议的做」）：每行有帖、帖大小在 MIN_FLOORS..SPLIT_FLOORS、一帖一个结论、
+# 标题合规则。只出 warn，不进 errs：全库回填还没跑完，现在大半主题没帖，进 errs 会让每次 lint、每次 ingest 验收都失败；
+# 回填跑完、06:00 扫尾和夜里修帖把存量清零后再改成 errs。修法都在程序里（06:00 forum_threads assign、夜里 restate repair），
+# 不交 lint 模型手改标注。不放进 check() 的 warns：restate.budget_pages 把 warns 里的页都当超预算页。
+FORUM_KINDS = {"没帖": (), "大小": ("太小", "太大", "只能一帖"), "结论": ("结论", "楼号"), "标题": ("坏标题", "题")}
+
+
+def forum_kind(reason):
+    """forum_rules.problems 的一条毛病 → 四项里的哪项。"""
+    return next((k for k, heads in FORUM_KINDS.items() if reason.startswith(heads)), "结论") if reason else "没帖"
+
+
+def forum_warns(root=None):
+    """[warn 行]：每个主题一行「没帖」计数，每条帖的毛病一行（forum_rules.problems）。行里「forum[项]」标四项之一。"""
+    import os
+    import forum_rules as fr
+    W = Path(root or WIKI)
+    rels = []
+    for d, dirs, files in os.walk(W):  # 隐藏目录（.git、.ingest-archives 几十万页）走目录时剪掉
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        rels += [(Path(d) / f).relative_to(W).as_posix() for f in sorted(files) if f.endswith(".md") and not f.startswith(".")]
+    out = []
+    for topic, ps in fr.group_topics(rels, lambda r: (W / r).is_file()).items():
+        try:
+            pages = {r: (W / r).read_text(encoding="utf-8").split("\n") for r in ps}
+        except (OSError, UnicodeDecodeError):
+            continue
+        loose = fr.untagged(pages)
+        if loose:
+            total = sum(len(fr.floors(ls)) for ls in pages.values())
+            out.append(f"{topic}: forum[没帖] {len(loose)}/{total} 楼没标帖（06:00 forum_threads assign 扫尾分帖）")
+        th = fr.threads(pages)
+        for tid, bad in sorted(fr.problems(pages).items()):
+            for b in bad:
+                out.append(f"{topic}: forum[{forum_kind(b)}] 帖 {tid}「{th[tid]['title']}」{b}（夜里 restate 修帖）")
+    return out
+
+
+def forum_summary(warns):
+    """warn 行按四项计数：{项: 条数}（ingest 周 lint 的日志行用）。"""
+    n = dict.fromkeys(FORUM_KINDS, 0)
+    for w in warns:
+        m = re.search(r": forum\[(.+?)\] ", w)
+        if m and m[1] in n:
+            n[m[1]] += 1
+    return n
+
+
 if __name__ == "__main__":
     root = Path(sys.argv[sys.argv.index("--root") + 1]).resolve() if "--root" in sys.argv[:-1] else None
     if "--wrap" in sys.argv:
@@ -314,8 +364,11 @@ if __name__ == "__main__":
         r = __import__("subprocess").run([sys.executable, "-I", str(WIKI / "bin/rules.py"), "check"], capture_output=True, text=True)
         if r.returncode:
             errs += r.stdout.splitlines()
+    if "--forum" in sys.argv:
+        print("\n".join(forum_warns(root)) or "forum ok")
+        sys.exit(0)
     if "--warn" in sys.argv:
-        print("\n".join(warns))
+        print("\n".join(warns + forum_warns(root)))
         sys.exit(0)
     if "--stats" in sys.argv:
         print("\n".join(stats))

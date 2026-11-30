@@ -786,7 +786,12 @@ func teamRulesPrefix(text string) string {
 			return r
 		}
 	}
-	if r := workspaceRulesText + "\n"; strings.HasPrefix(text, r) {
+	for _, mode := range []string{DispatchSolo, DispatchTeam, DispatchMixed} {
+		if r := WorkspaceRulesFor(mode) + "\n"; strings.HasPrefix(text, r) {
+			return r
+		}
+	}
+	if r := workspaceRulesText + "\n"; strings.HasPrefix(text, r) { // sessions from before #2182
 		return r
 	}
 	return ""

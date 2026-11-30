@@ -4,6 +4,8 @@
 # （ws-forward --ask-user，程序带整份原文）。提问格式固定「问题 / 背景 / 选项与推荐 / 自验」（_ask.py），
 # 原文按任务编号只存一份（board.ask_save），任务板、任务帖、团队板、转话都读它。工作区不直接问用户。
 # 用法：ws-up [--notes <交接文件>] "<内容>" [--ask]
+#   --kickoff <复述|->：开工复述「我理解做完是这样」先拿用户原话对，「做完」里有原话没说过的动作（出成品、登号、花钱……，
+#     _extra_action.py）就不发；用户点过头的带 --user-said "<他那句原话>"。对过了发到交这件活的聊天频道（#2167）。
 #   报给谁：按 <GATE_SETUP_DIR>/ws-handoff-last.json 的 tasks（ws-handoff 按交接文件记的来源聊天频道）找。
 #   --notes 指定是哪件活（交接文件），报给交它进来的聊天频道。
 #   --image/--file（可重复）：截图、视频、文件不直接发给用户，先投给来源聊天频道的主角色会话验收（#1223，用户 11-08
@@ -24,11 +26,12 @@ import _ask  # noqa: E402
 import _ui_gate  # noqa: E402  #2042 界面活走查截图在交回时按改动文件查
 import _handoff_rules  # noqa: E402  交接里有没有参考材料（ref_local 规则）
 import _read_gate  # noqa: E402  #1943 读材料的活交回要逐条写每个来源讲了什么
+import _extra_action  # noqa: E402  #2167 开工复述里用户原话没有的动作（出成品、登号、花钱……）拦下
 import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collaboration/local/hooks.py，没有就跳过）
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(here.parent / "gate"))
 import board  # noqa: E402
 
-USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]...  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）'
+USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]...  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）  |  ws-up [--notes <交接文件>] --kickoff <复述|-> [--user-said <用户原话>]...（开工复述对过用户原话再发到聊天频道）'
 
 
 def bare(key: str) -> str:
@@ -394,11 +397,27 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     fill_map(draft, key)
 
 
+def send_kickoff(text, notes, user_said):
+    """开工复述先拿用户原话对：「做完」里有原话没说过的动作（出成品、登号、花钱……）就不发，让工作区删掉或先问（#2167）。
+    对过了照旧发到交这件活的聊天频道（同 ws-handoff 开工话里原来那条 send）。"""
+    key = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
+    chat, path = pick_chat(load_last(), bare(key), notes)
+    bad = _extra_action.check(text, path, user_said, "开工复述")
+    if bad:
+        sys.exit(f"ws-up: 没发。{bad}")
+    r = subprocess.run([cc_bin(), "send", "-p", _team.project(), "-s", chat, "--stdin"], input=text, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"ws-up: 开工复述没发出去：{r.stderr.strip() or r.stdout.strip()}")
+    print(r.stdout.strip())
+
+
 def main(argv):
     if any(a in ("-h", "--help") for a in argv):  # 只打印用法，不发送
         print(f"用法：{USAGE}")
         return
+    argv, user_said = _extra_action.take_user_said(argv)
     ask, notes, rest, files, it = False, None, [], [], iter(argv)
+    kickoff = None
     report, failed, stdin_report, batch, final = "", False, False, False, False
     for a in it:
         if a == "--ask":
@@ -412,6 +431,12 @@ def main(argv):
                 continue
             if not report or not os.path.isfile(os.path.expanduser(report)):
                 sys.exit(f"用法：{USAGE}（--report 后面要跟存在的草稿文件：{report or '空'}）")
+        elif a == "--kickoff":  # 开工复述「我理解做完是这样」：对过用户原话再发到聊天频道（#2167）
+            kickoff = next(it, "")
+            if kickoff == "-":
+                kickoff = sys.stdin.read()
+            if not kickoff.strip():
+                sys.exit(f"用法：{USAGE}（--kickoff 后面要跟复述，- 表示从标准输入读）")
         elif a == "--failed":
             failed = True
         elif a == "--batch":
@@ -431,6 +456,8 @@ def main(argv):
             rest.append(a)
     if sum((batch, final, failed)) > 1:
         sys.exit("ws-up: --batch、--final、--failed 只能选一个")
+    if kickoff is not None:
+        return send_kickoff(kickoff, notes, user_said)
     if stdin_report:
         return hand_back(None, notes, failed, sys.stdin.read(), files, batch)
     if report:

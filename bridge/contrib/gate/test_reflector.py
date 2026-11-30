@@ -29,6 +29,13 @@ class Reflector(unittest.TestCase):
             "t": "2026-11-08 10:00:00", "key": "discord:1", "q": "request", "refs": []
         }) + "\n", encoding="utf-8")
         reflector.STATE.unlink(missing_ok=True)
+        # main 没找到 codex 就静默返回 0、什么都不写（f31354b08 #1317 审）。CI 机器没装 codex，不假装有它，
+        # 这里的 main 用例就只测到那条早退（11-30 进 CI 后 STATE 不存在报错）；judge 在用例里另外替掉，不会真调 codex
+        which = reflector.shutil.which
+        fake = patch.object(reflector.shutil, "which", side_effect=lambda name, *a, **k:
+                            "/usr/bin/codex" if name == "codex" else which(name, *a, **k))
+        fake.start()
+        self.addCleanup(fake.stop)
 
     def test_paths_and_identity_are_configurable(self):
         row = reflector.load_push()[0]

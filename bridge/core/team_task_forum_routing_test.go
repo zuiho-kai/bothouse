@@ -12,22 +12,27 @@ import (
 
 type forumRoutingPlatform struct {
 	*stubForumPlatform
-	legacyCards  int
-	mentions     []string
-	failSend     bool
-	forumFactErr error
-	legacyFacts  []TaskEvent
-	forumFacts   []TaskEvent
+	cards         int
+	legacyThreads int
+	mentions      []string
+	failSend      bool
+	forumFactErr  error
+	legacyFacts   []TaskEvent
+	forumFacts    []TaskEvent
 }
 
 func (p *forumRoutingPlatform) TaskCardDestination(session string) (string, error) {
 	return session, nil
 }
 func (p *forumRoutingPlatform) EnsureTaskCard(_ context.Context, task *Task, _ Language) error {
-	if !task.ForumPost {
-		p.legacyCards++
-		task.ThreadID = "legacy"
+	if task.MessageID == "" {
+		p.cards++
 		task.MessageID = "card"
+	}
+	task.CardURL = "https://discord.com/channels/g/" + task.ChannelID + "/" + task.MessageID
+	if !task.ForumPost && task.ThreadID == "" {
+		p.legacyThreads++
+		task.ThreadID = "legacy"
 	}
 	return nil
 }
@@ -89,8 +94,8 @@ func TestTaskForumRoutingPersistsWithoutSecondThread(t *testing.T) {
 				t.Fatal("task not found")
 			}
 			wantForum := mode == "forum"
-			if task.ForumPost != wantForum || (wantForum && (plat.legacyCards != 0 || task.ThreadID != "th1")) || (!wantForum && plat.legacyCards != 1) {
-				t.Fatalf("task=%+v legacy=%d", task, plat.legacyCards)
+			if task.ForumPost != wantForum || plat.cards != 1 || task.MessageID != "card" || (wantForum && (plat.legacyThreads != 0 || task.ThreadID != "th1")) || (!wantForum && plat.legacyThreads != 1) {
+				t.Fatalf("task=%+v cards=%d legacyThreads=%d", task, plat.cards, plat.legacyThreads)
 			}
 			restored, err := NewPublicProgress(progress.dataDir, e.name, []Platform{plat})
 			if err != nil {
@@ -148,8 +153,8 @@ func TestTaskForumCachedPostPermissionLoss(t *testing.T) {
 			progress.Flush(context.Background())
 			got, _ := progress.Task(id)
 			wantLegacy := mode == "creator denied"
-			if got.ForumPost == wantLegacy || (plat.legacyCards != 0) != wantLegacy {
-				t.Fatalf("mode=%s binding=%+v legacy=%d", mode, got, plat.legacyCards)
+			if got.ForumPost == wantLegacy || (plat.legacyThreads != 0) != wantLegacy || plat.cards != 1 {
+				t.Fatalf("mode=%s binding=%+v cards=%d legacyThreads=%d", mode, got, plat.cards, plat.legacyThreads)
 			}
 			if wantLegacy && (len(plat.legacyFacts) != 1 || plat.legacyFacts[0].Summary != "必须保留的进度") {
 				t.Fatalf("fact not preserved: %+v", plat.legacyFacts)

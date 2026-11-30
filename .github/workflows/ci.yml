@@ -124,6 +124,10 @@ jobs:
         run: PNPM="npx -y pnpm@10.34.7" node dsh/scripts/bundle.mjs
       - run: node --test ../dsh/collab/*.test.mjs ../dsh/packages/bothouse-embeds/*.test.mjs
         if: ${{ !cancelled() }}
+      # #2186: the phone relay (only introduces a phone to its computer) has its own tests.
+      - run: npm ci --no-audit --no-fund && node --test test/*.test.mjs
+        if: ${{ !cancelled() }}
+        working-directory: tunnel-relay
       - run: python3 -I contrib/lead/test_bgrun.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/hooks/test_hooks.py
@@ -172,11 +176,17 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_deadline.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/wiki/llmwiki/test_ingest_lock.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_manual_numbers.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/wiki/llmwiki/test_forum_rules.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/hooks/test_global_hooks.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/tools/test_watchvid_adapters.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/tools/test_websearch_keenable.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/routine/test_newsdigest.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
@@ -186,32 +196,24 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
         with:
           python-version: '3.11'
-      - run: python3 -I contrib/gate/test_ctxsvc.py
+      # Every contrib/gate/test_*.py, so a new one runs without anyone adding it here (11-30: the hand-written list
+      # had left 11 of 29 out, and 4 of those had been failing unseen). Each runs on its own with a fresh HOME;
+      # the step fails if any does, after running them all. Leave a file out only when it cannot run on this
+      # runner, and say why:
+      #   test_scorer.py  loads the local scorer (scorer.py imports mlx, Apple silicon only)
+      - name: gate tests (contrib/gate/test_*.py)
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_ctxsvc_kickoff.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_gate_context.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_gate_addressee.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_gate_lead_project.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_lead_playbook.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_datadir.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_windows_compat.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+        run: |
+          skip=" test_scorer.py "
+          failed=""
+          for f in contrib/gate/test_*.py; do
+            name=$(basename "$f")
+            case "$skip" in *" $name "*) echo "::notice::skip $name (needs this machine, see ci.yml)"; continue ;; esac
+            echo "::group::$name"
+            if HOME=$(mktemp -d) python3 -I "$f"; then echo "::endgroup::"; else echo "::endgroup::"; echo "::error::$name failed"; failed="$failed $name"; fi
+          done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
       - run: python3 -I -m unittest discover -s contrib/qq-gate -p 'test_*.py' -v
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: |
-          python3 -I contrib/gate/test_board.py
-          python3 -I contrib/gate/test_board_workspace_lookup.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_board_prune.py
-      - run: python3 -I contrib/gate/test_board_review.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_deliver.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
           python3 -I contrib/lead/test_handoff_rules.py
@@ -221,14 +223,6 @@ jobs:
       - run: |
           python3 -I contrib/lead/test_ws_pass_compare.py
           python3 -I contrib/hooks/test_delivery_check.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_sync_gate_modules.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_memory_forum.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_score_night.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_forum_page.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - name: Install channel test dependencies
         if: ${{ !cancelled() }}

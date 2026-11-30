@@ -376,3 +376,190 @@ func TestStreamSession_RetainsWorkspaceAttachmentsAfterTurn(t *testing.T) {
 		}
 	})
 }
+
+func TestStreamSession_NeedsRecycleTracksFileBackedCredentialChange(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeQuotaAccount(t, home, "account-a")
+	base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "resume-123", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	s := &streamSession{
+		antigravitySession:        base,
+		cancelProcess:             func() {},
+		processCredentialIdentity: quotaTokenFileIdentity(""),
+	}
+	if s.processCredentialIdentity == "" {
+		t.Fatal("fixture credential identity missing")
+	}
+	if !s.Alive() || s.NeedsRecycle() {
+		t.Fatalf("same credential: alive=%v needsRecycle=%v, want true/false", s.Alive(), s.NeedsRecycle())
+	}
+
+	writeQuotaAccount(t, home, "account-b")
+	if !s.NeedsRecycle() {
+		t.Fatal("NeedsRecycle did not report file-backed credential change")
+	}
+	if !s.Alive() || !base.Alive() {
+		t.Fatal("credential change must not mark session dead or close it from Alive()")
+	}
+
+	// Busy turns are also untouched by Alive(); NeedsRecycle still reports the change
+	// without acquiring s.mu or interrupting the process.
+	s.busy = true
+	if !s.Alive() || !base.Alive() || !s.NeedsRecycle() {
+		t.Fatalf("busy turn after credential change: alive=%v baseAlive=%v needsRecycle=%v", s.Alive(), base.Alive(), s.NeedsRecycle())
+	}
+
+	// Purging a temporary fallback token file (keyring save) must not trigger recycle.
+	for _, p := range quotaTokenFiles(home) {
+		_ = os.Remove(p)
+	}
+	if !s.Alive() || s.NeedsRecycle() {
+		t.Fatalf("purged fallback token file: alive=%v needsRecycle=%v, want true/false", s.Alive(), s.NeedsRecycle())
+	}
+}
+
+func TestStreamSession_AliveAndNeedsRecycleDoNotDeadlockWhenEventBufferFull(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	writeQuotaAccount(t, home, "account-a")
+
+	dir := t.TempDir()
+	base, err := newAntigravitySession(context.Background(), "echo", nil, dir, "", "plan", "resume-123", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	inbox, _ := setupInbox(dir)
+	if inbox != nil {
+		defer func() { _ = inbox.Remove() }()
+	}
+	base.inbox = inbox
+
+	s := &streamSession{
+		antigravitySession:        base,
+		cancelProcess:             func() {},
+		processCredentialIdentity: quotaTokenFileIdentity(""),
+		busy:                      true,
+	}
+
+	// Fill the 64-slot event channel completely so the next emit blocks.
+	for i := 0; i < cap(base.events); i++ {
+		base.events <- core.Event{Type: core.EventText, Content: "fill"}
+	}
+
+	// Trigger handleStreamEvent on a background goroutine; it will block in s.emit.
+	ev := agyStreamEvent{Event: "step_update"}
+	ev.Step.Type = "agent_response"
+	ev.Step.TextDelta = "blocked-delta"
+	handleDone := make(chan struct{})
+	go func() {
+		defer close(handleDone)
+		s.handleStreamEvent(ev)
+	}()
+
+	// Switch the file-backed credential while handleStreamEvent is blocked on the full buffer.
+	writeQuotaAccount(t, home, "account-b")
+
+	// Alive(), NeedsRecycle(), and SendMidTurn() must all return promptly without deadlocking.
+	done := make(chan error, 1)
+	go func() {
+		if !s.Alive() {
+			done <- fmt.Errorf("Alive() returned false while process is alive")
+			return
+		}
+		if !s.NeedsRecycle() {
+			done <- fmt.Errorf("NeedsRecycle() returned false after credential change")
+			return
+		}
+		if err := s.SendMidTurn("follow-up", "", nil, nil); err != nil {
+			done <- fmt.Errorf("SendMidTurn failed while events buffer full: %w", err)
+			return
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Alive/NeedsRecycle/SendMidTurn deadlocked while handleStreamEvent blocked on full event channel")
+	}
+
+	// Drain one event so handleStreamEvent finishes cleanly.
+	<-base.events
+	select {
+	case <-handleDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handleStreamEvent did not complete after draining event buffer")
+	}
+}
+
+func TestStreamSession_DoesNotForceFileTokenStorageAndStaysAliveWithoutTokenFile(t *testing.T) {
+	if os.Getenv("CC_AGY_STREAM_ENV_TEST") == "1" {
+		if out := os.Getenv("CC_AGY_STREAM_ENV_OUT"); out != "" {
+			val := "UNSET"
+			if v, ok := os.LookupEnv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"); ok {
+				val = v
+			}
+			_ = os.WriteFile(out, []byte(val), 0o600)
+		}
+		sc := bufio.NewScanner(os.Stdin)
+		for sc.Scan() {
+			fmt.Println(`{"event":"init","conversation_id":"conv-keyring"}`)
+			fmt.Println(`{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"ok"}}`)
+			fmt.Println(`{"event":"result","result":{"conversation_id":"conv-keyring","status":"SUCCESS"}}`)
+		}
+		os.Exit(0)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "")
+	_ = os.Unsetenv("AGY_CLI_FORCE_FILE_TOKEN_STORAGE")
+
+	dir := t.TempDir()
+	envOut := filepath.Join(dir, "stream-env.txt")
+	extraArgs := []string{"-test.run=^TestStreamSession_DoesNotForceFileTokenStorageAndStaysAliveWithoutTokenFile$", "--"}
+	extraEnv := []string{"CC_AGY_STREAM_ENV_TEST=1", "CC_AGY_STREAM_ENV_OUT=" + envOut}
+
+	s, err := newStreamSession(context.Background(), os.Args[0], extraArgs, dir, "", "yolo", "", extraEnv, 5*time.Second, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	if !s.Alive() || s.NeedsRecycle() {
+		t.Fatalf("stream session without token file: alive=%v needsRecycle=%v, want true/false", s.Alive(), s.NeedsRecycle())
+	}
+	if err := s.Send("ping", "", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev := <-s.Events():
+			if ev.Type == core.EventError {
+				t.Fatalf("unexpected error: %v", ev.Error)
+			}
+			if ev.Type == core.EventResult {
+				got, err := os.ReadFile(envOut)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(got) != "UNSET" {
+					t.Fatalf("stream AGY_CLI_FORCE_FILE_TOKEN_STORAGE = %q, want UNSET", string(got))
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("stream turn did not finish")
+		}
+	}
+}

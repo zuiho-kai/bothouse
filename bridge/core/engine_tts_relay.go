@@ -169,7 +169,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	session := sessions.GetOrCreateActive(relaySessionKey)
 	// The team's work key is the relay's role-event session key: the snapshot
 	// counts this one work item by that key, so its events must name it too.
-	teamKey, finishTeamWork := e.teamBeginRelay(sourceSessionKey)
+	teamKey, finishTeamWork := e.teamBeginRelay(fromProject, sourceSessionKey, ccSessionKey)
 	roleEventKey := relaySessionKey
 	if teamKey != "" {
 		roleEventKey = teamKey

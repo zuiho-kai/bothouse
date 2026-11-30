@@ -41,21 +41,18 @@ func TestRetractDeletesCardOnSilentTurn(t *testing.T) {
 	}
 }
 
-// #1159: the thread copy of the card goes too; the channel card was already moved there.
-func TestRetractDeletesThreadCopy(t *testing.T) {
+// User 11-30 「我任务卡也没了」: finding the task thread copies the card there and leaves the
+// workspace card where it is (workspace_display.go; the 10-30 move took it down).
+func TestMirrorKeepsChannelCard(t *testing.T) {
 	p := newCleaningCardPlatform()
 	w := newCompactProgressWriter(context.Background(), p, "ctx", "cc", LangChinese, nil)
 	w.Append("🔧 Bash")
 	w.mirrorFor = func() *compactProgressWriter {
 		return newCompactProgressWriter(context.Background(), p, "thread", "cc", LangChinese, nil)
 	}
-	w.Append("🔧 Read") // finds the thread: copies the card there, takes the channel one down
-	if !w.moved || len(p.deleted) != 1 {
-		t.Fatalf("moved=%v deleted=%d, want the channel card moved into the thread", w.moved, len(p.deleted))
-	}
-	w.Retract()
-	if len(p.deleted) != 2 {
-		t.Fatalf("deleted = %d, want the thread copy taken down too", len(p.deleted))
+	w.Append("🔧 Read")
+	if w.moved || len(p.deleted) != 0 || w.mirror == nil || len(w.mirror.items) == 0 {
+		t.Fatalf("moved=%v deleted=%d mirror=%v: want the channel card kept and a copy in the thread", w.moved, len(p.deleted), w.mirror != nil)
 	}
 }
 

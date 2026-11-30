@@ -754,7 +754,7 @@ type relaySessionSet struct {
 	mu       sync.Mutex
 	list     []AgentSession
 	nextWork uint64
-	work     map[string]struct{}
+	work     map[string]activityRelay
 }
 
 // trackRelaySession registers an agent session a relay started itself (it is

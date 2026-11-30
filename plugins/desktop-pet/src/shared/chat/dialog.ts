@@ -38,6 +38,7 @@ interface SendBinding {
   readonly err: HTMLElement;
   /** 已含 `?pet=&surface=` 的对话地址。 */
   readonly url: string;
+  readonly timeout: number | undefined;
   readonly isClosed: () => boolean;
   /** 发送成功（弹窗尚未关闭）。 */
   readonly onOk: () => void;
@@ -79,7 +80,7 @@ function bindSend(binding: SendBinding): void {
     if (!text) return;
     sending = true;
     binding.input.disabled = true;
-    sendChat(binding.url, text, binding.attachment())
+    sendChat(binding.url, text, binding.attachment(), binding.timeout)
       .then((state) => {
         if (state.ok) binding.onOk();
         else {
@@ -187,6 +188,7 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
     input,
     err,
     url: withPet,
+    timeout: surface === 'desktop' ? 6 * 60_000 + 5_000 : undefined,
     isClosed: () => closed,
     onOk: () => {
       close();

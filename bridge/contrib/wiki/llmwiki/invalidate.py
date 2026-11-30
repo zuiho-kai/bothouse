@@ -14,7 +14,7 @@ resolve_edge（github.com/getzep/graphiti 提交 7e0342a4）的 contradiction �
 
   invalidate.py [--root DIR] [--dry]     对 DIR（默认本 wiki）工作区相对 HEAD 的改动跑一遍；--dry 只打印
 """
-import json, os, re, subprocess, sys, tempfile
+import json, os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -73,15 +73,15 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["results
 
 def codex_ask(prompt):
     """独立调用（score_night、命令行）：codex 只读沙箱 + --output-schema，同 score_night.judge。"""
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        json.dump(SCHEMA, sf)
-        sf.flush()
-        r = subprocess.run(["codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
+    with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
+        sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
+        sf.write_text(json.dumps(SCHEMA), encoding="utf-8")
+        r = subprocess.run([shutil.which("codex") or "codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
+                            "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"],
                            input=prompt, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
-        return Path(out.name).read_text(encoding="utf-8")
+        return out.read_text(encoding="utf-8")
 
 
 def _json(text):
@@ -102,8 +102,9 @@ def render(g, old, new):
     return f"## GROUP {g}\n<EXISTING FACTS>\n{ex}\n</EXISTING FACTS>\n<NEW FACTS>\n{nw}\n</NEW FACTS>"
 
 
-def judge(groups, ask=None):
-    """groups = [(旧行列表, 新事实列表)] → (每组被推翻的旧行编号集合, 调模型几次)。按 MAX_CHARS 分批，一批一次调用。"""
+def judge(groups, ask=None, by=None):
+    """groups = [(旧行列表, 新事实列表)] → (每组被推翻的旧行编号集合, 调模型几次)。按 MAX_CHARS 分批，一批一次调用。
+    by（可选 dict）填 {(组, 旧行编号): {推翻它的新事实编号…}}：落帖要知道哪条新行接哪条旧行的帖。"""
     ask = ask or codex_ask
     hit = [set() for _ in groups]
     calls = 0
@@ -118,7 +119,11 @@ def judge(groups, ask=None):
         for v in _json(ask(text)):
             try:
                 i = batch[int(v["g"])]
-                hit[i] |= {int(x) for x in v["contradicted_facts"] if 0 <= int(x) < len(groups[i][0])}
+                got = {int(x) for x in v["contradicted_facts"] if 0 <= int(x) < len(groups[i][0])}
+                hit[i] |= got
+                if by is not None:
+                    for x in got:
+                        by.setdefault((i, x), set()).add(int(v.get("n", 0)))
             except (KeyError, ValueError, TypeError, IndexError):
                 pass
     return hit, calls
@@ -186,9 +191,10 @@ def changed(root, head="HEAD"):
                    and (Path(root) / n).is_file()})
 
 
-def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None):
+def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, links=None):
     """这次改动里新写的行（整库 head 里都没有的）vs 同页 head 里就有、现在还在正文的旧行；被推翻的挪进同页「## 历史」。
-    返回 (挪了几行, 调模型几次, [(页, 旧行, 同组新行)])。"""
+    返回 (挪了几行, 调模型几次, [(页, 旧行, 同组新行)])。
+    links（可选 list）追加 [(页, 旧行原文（带论坛标注）, 推翻它的那条新行原文)]：ingest 落帖用，新行接旧行的帖号和结论。"""
     root = Path(root or WIKI)
     pages = changed(root, head)
     if not pages:
@@ -217,13 +223,18 @@ def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None):
                 meta.append(rel)
             if not OVERTURNED.match(line):
                 earlier.append(line)
-    hit, calls = judge(groups, ask)
+    by = {}
+    hit, calls = judge(groups, ask, by)
     moved, pairs = 0, []
-    for rel, (old, new), h in zip(meta, groups, hit):
+    for g, (rel, (old, new), h) in enumerate(zip(meta, groups, hit)):
         if not h:
             continue
         olds = [old[i] for i in sorted(h)]
         pairs += [(rel, o.strip(), " / ".join(n.strip() for n in new)) for o in olds]
+        if links is not None:
+            for i in sorted(h):
+                ns = sorted(n for n in by.get((g, i), ()) if 0 <= n < len(new)) or [0]
+                links += [(rel, old[i], new[n]) for n in ns]
         if dry:
             continue
         p = root / rel

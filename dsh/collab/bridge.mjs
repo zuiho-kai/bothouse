@@ -174,14 +174,14 @@ export function checkPoster(hub, roomId, stateFile) {
   };
 }
 
-function run(cmd, args, { input, timeout, log, env }) {
+function run(cmd, args, { input, timeout, log, env, stdoutOnly = false }) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     let out = '';
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeout);
     child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { out += d; });
+    child.stderr.on('data', d => { if (!stdoutOnly) out += d; });
     child.on('error', error => { clearTimeout(timer); resolve({ code: -1, out: String(error?.message ?? error) }); });
     child.on('close', code => { clearTimeout(timer); if (log) writeFileSync(log, out, { mode: 0o600 }); resolve({ code, out, timedOut }); });
     // A child that exits before reading its input breaks the pipe; its exit code and output still tell the result.
@@ -233,6 +233,21 @@ export class Bridge {
     if (bin !== undefined) return Promise.resolve(bin);
     this.installing ??= this.install().finally(() => { this.installing = undefined; });
     return this.installing;
+  }
+
+  /**
+   * #2190 审查 4: which local CLIs are logged in, from the bridge's own check (`bothouse setup clis`, the same
+   * one setup apply warns with): { claudecode: 'logged_in' | 'not_logged_in' | 'unknown', … }. {} when there is
+   * no bothouse yet or it does not answer (the CLIs are then taken in their usual order).
+   */
+  async cliLogins() {
+    const bin = bridgeBinary(this.env);
+    if (bin === undefined) return {};
+    const r = await run(bin, this.cli(['setup', 'clis']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
+    let list;
+    try { list = JSON.parse(r.out); } catch { list = undefined; }
+    if (!Array.isArray(list)) return {};
+    return Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login]));
   }
 
   /**
@@ -359,7 +374,14 @@ export class Bridge {
     if (url === undefined) return;
     // #1798 (user「点一下就能直接用」): the first start with no bridge running takes about a minute (install, roles,
     // the bridge, the gate, members dialling in); say each step in #general instead of a silent minute.
-    if (this.first && !this.preparing && (await this.api('GET', 'status'))?.ok !== true) {
+    // #2185: a bridge still in setup mode (no roles yet, projects_count 0) answers status too; it is not ready either,
+    // and a message sent meanwhile was dropped with no member online instead of held.
+    // No member yet (the default one is still being added, or this machine has no CLI): nothing to hand over;
+    // setup apply refuses an empty list. Checked before preparing starts (#2190 审查 9: preparing set here and
+    // never ended held every later message on 「还在准备」).
+    if (this.members().length === 0 && this.removed.size === 0) return;
+    const status = this.first && !this.preparing ? await this.api('GET', 'status') : undefined;
+    if (this.first && !this.preparing && (status?.ok !== true || status.data?.projects_count === 0)) {
       this.preparing = true;
       this.prepStarted = Date.now();
     }
@@ -368,8 +390,7 @@ export class Bridge {
     if (bin === undefined) return;
     const remove = [...this.removed];
     const members = this.members();
-    // No member yet (the default one is still being added): nothing to hand over; setup apply refuses an empty list.
-    if (members.length === 0 && remove.length === 0) return;
+    if (members.length === 0 && remove.length === 0) { this.endPrep({ stage: 'stopped' }); return; }
     this.progress({ stage: 'apply' });
     const req = applyRequest(members, { url, token: this.token, lead: this.lead(), remove });
     const before = this.configText();
@@ -398,7 +419,12 @@ export class Bridge {
     this.changed = false;
     this.first = false;
     this.progress({ stage: 'service' });
-    if (!await this.manage(restart ? 'restart' : 'reload')) this.start(bin);
+    const asked = await this.api('POST', restart ? 'restart' : 'reload');
+    if (asked?.ok !== true) {
+      // #2185: say why the running bridge was not used (a start then meets its lock and exits).
+      this.logger?.info?.('conest-collab: bothouse %s not taken (%s); starting it', restart ? 'restart' : 'reload', asked === undefined ? 'no management API' : `HTTP ${asked.status}`);
+      this.start(bin);
+    }
     // In the background: the next apply must not wait for the bridge to come up.
     if (this.onCheck !== undefined) {
       const run = ++this.checkRun;

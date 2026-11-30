@@ -41,6 +41,7 @@ import consolidate  # shared family merge/split rules
 import lossless  # reject writes that forget existing facts
 import lint  # MAX_TOPICS and README topic counting: split_pass must count topics exactly as lint does
 import sessionlog  # the unified session record: every runtime's sessions, one format (sessionlog.py docstring)
+import forum_rules  # memory forum: thread/floor tags; new lines are placed in threads right after invalidate
 import invalidate  # write-time contradiction check (Graphiti): superseded lines → the page's 「## 历史」
 import block_contract  # immutable source blocks, program-owned moves and reviewed replacements
 import restate  # nightly: one page's old and new statements of the same thing → one current line, old lines → 「## 历史」
@@ -165,6 +166,8 @@ DEFAULTS = {
     # 记忆推送/夜间标注目录（tags.jsonl）："" = <数据目录>/gate；本机实验版在 ~/.bothouse/gate-exp
     "gate_dir": "",
     "api_concurrency": 6,  # source: measured 2026-11-20, six concurrent calls all succeeded
+    # 来源：沿用 2026-11-30 频道定案的近 24 小时保护窗口口径。
+    "archive_retention_hours": 24,
 }
 
 
@@ -186,6 +189,9 @@ def load_config(repo):
         cfg.update(user)
     if not isinstance(cfg["fact_update_review"], bool):
         sys.exit(f"{path}: fact_update_review must be true or false")
+    hours = cfg["archive_retention_hours"]
+    if isinstance(hours, bool) or not isinstance(hours, (int, float)) or hours < 0:
+        sys.exit(f"{path}: archive_retention_hours must be a non-negative number")
     cfg["bots"] = load_bots(BRIDGE_CONFIG, cfg["bots"])
     BOTS.clear()
     BOTS.update({k: tuple(v) for k, v in cfg["bots"].items()})
@@ -260,6 +266,14 @@ STATE = WIKI / ".ingest.sqlite"
 LOG = WIKI / ".ingest.log"
 LOCK = WIKI / ".ingest.lock"
 QUEUE = WIKI / ".ingest.queue"  # sessions closed while a run held the lock; that run picks them up before exiting
+HOLDER = ".ingest.running"  # next to LOCK: {"pid", "since", "argv"} of the run holding it (take_lock); already gitignored
+# 用户 2026-11-30「整理锁加超时，占锁太久的报警并跳过这一轮」: 11-30 00:15 a run stuck on a dead network mount held LOCK
+# 18 h, unseen, and every waiter waited with it. Limits from .ingest.log 11-16..11-30, one round = up to its 「pushed」:
+# day rounds median 11 min, p95 100 min, p99 178 min; nightly (02-04 h start) longest 371 min.
+LOCK_WAIT = 3 * 3600  # a waiter (nightly/lint, --selffix-done, --make-room) skips its round after this: > day p99
+LOCK_STUCK = 8 * 3600  # a holder this long is reported stuck (alert()): > the longest nightly round
+# 来源：沿用 2026-11-30 频道定案的近 24 小时保护窗口口径。
+ARCHIVE_RETENTION_HOURS = CFG["archive_retention_hours"]
 USAGE = WIKI / ".ingest-usage.tsv"  # per model pass: token breakdown (subscription quota, not money)
 USAGE_COLS = ["time", "label", "model", "turns", "input", "cache_read", "cache_write", "output", "thinking", "est_usd"]
 IDLE_MIN = 30
@@ -572,6 +586,8 @@ R4 只改 MEMORY.md、log.md、各域目录里的 *.md（含子域子目录）�
 1. 读 CLAUDE.md、下列每个页面所在目录的 README、下列每个页面。
 2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：保留现状要点，加一行指向各分页的 [[链接]]）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
    按原页的小节或子主题把其余行原样搬进同目录的分页（完整 frontmatter：name、description、metadata.scope），各页都降到预算 @SPLIT_TARGET@ 以下。
+   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行是记忆论坛的一个帖，按帖编号分组，同一帖的行（连同标注原样）搬进同一页，不拆帖；
+   一帖就是一个子主题，先按帖分页，没标注的行再按小节归到最近的帖所在页。脚本核对，一帖散到两页整次回滚。
 3. 写 `<d>/<X>/README.md`（标题行 + 每页一行 `- [名](名.md) — 描述`）；父目录 README 里原来那一行改成目录行 `- [<X>](<X>/README.md) — <描述>`，不新增父目录条目（页面已是总览时只在 `<d>/<X>/README.md` 加分页行）。
 4. grep 全库 `[[<X>]]`，指向已搬到分页内容的改成分页名；相对路径链接 `](…<X>.md)` 改到新位置。
 5. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md，如 refs/papers/x>`，下面每页一行说明搬了什么。
@@ -594,6 +610,7 @@ R4 只改下列页面、它同目录的已有页面和 log.md（只追加）；�
 ## SOP
 1. 读 CLAUDE.md、页面所在目录的 README 和目录里每一页。
 2. 按子主题挑出原页里能归到某张同目录页的整段，原样搬过去；原页降到预算 @SPLIT_TARGET@ 以下，接收的页不超过预算 @WARN@（下面列了各页余量）。
+   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行，同一帖编号的行要么都留下、要么一起搬进同一页（标注原样），不拆帖（脚本核对）。
 3. 原页「现状」里加一行，用 [[链接]] 指向接收了内容的页；接收页的 description 必要时补一句新主题（不改其他行）。
 4. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md>`，下面每页一行说明搬了什么去哪。
 5. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出原页。
@@ -1285,20 +1302,198 @@ def replace_work(head):
     if (WORK / ".git").exists():
         archives = REPO / ".ingest-archives"
         archives.mkdir(exist_ok=True)
-        archived = Path(tempfile.mkdtemp(dir=archives)) / "worktree"
+        # The archive time is written into the wrapper name; clean_archives() reads it back.
+        # File mtimes are not a record: whether `git worktree move` rewrites .git depends on the Git version.
+        archived = Path(tempfile.mkdtemp(prefix=f"{int(time.time())}-", dir=archives)) / "worktree"
         block_contract.git(REPO, "worktree", "move", str(WORK), str(archived))
         log(f"retained worktree: {archived}")
     block_contract.git(REPO, "worktree", "add", "--detach", str(WORK), head)
 
 
+def _archive_worktrees(repo, archives_dir, work_dir):
+    """Parse registered git worktrees strictly inside `archives_dir`, excluding `repo` and `work_dir`."""
+    raw = subprocess.run(
+        ["git", "-c", "core.quotepath=off", "worktree", "list", "--porcelain"],
+        cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout
+    entries = []
+    for stanza in raw.strip().split("\n\n"):
+        lines = [line for line in stanza.splitlines() if line.strip()]
+        if not lines or not lines[0].startswith("worktree "):
+            continue
+        raw_path = Path(lines[0][9:])
+        if raw_path.is_symlink():
+            continue
+        wt_path = raw_path.resolve()
+        if wt_path in (repo, work_dir, archives_dir) or not wt_path.is_relative_to(archives_dir):
+            continue
+        attrs = set(lines[1:])
+        entries.append((wt_path, any(a == "locked" or a.startswith("locked ") for a in attrs),
+                        any(a == "prunable" or a.startswith("prunable ") for a in attrs)))
+    return entries
+
+
+def _remove_empty_archive_parent(wt_path, archives_dir):
+    """Remove only the empty mkdtemp wrapper directory that replace_work() created inside `archives_dir`."""
+    parent = wt_path.parent
+    if parent != archives_dir and parent.parent == archives_dir:
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
+
+
+ARCHIVE_STAMP = re.compile(r"(\d{10,})-")
+
+
+def _archived_at(wt_path, archives_dir):
+    """When replace_work() archived `wt_path`: the epoch in its wrapper name.
+
+    Wrappers from before the stamp: the wrapper's own mtime, set once when the worktree moved into it.
+    Never the worktree's .git or its files: those carry the time WORK was created or last edited.
+    """
+    parent = wt_path.parent
+    if parent == archives_dir:
+        return wt_path.stat().st_mtime
+    m = ARCHIVE_STAMP.match(parent.name)
+    return int(m.group(1)) if m else parent.stat().st_mtime
+
+
+def clean_archives(max_age_hours=None, dry_run=False, now=None, auto=False):
+    """Safely rotate/remove expired git worktrees under .ingest-archives while the caller holds LOCK.
+
+    Only registered worktrees strictly inside REPO/.ingest-archives are removed via `git worktree remove --force`;
+    non-worktree directories (e.g. block-reviews/, 853-unregistered-tooling/) and recent/locked worktrees are skipped.
+    """
+    summary = {
+        "dry_run": dry_run,
+        "retention_hours": ARCHIVE_RETENTION_HOURS if max_age_hours is None else max_age_hours,
+        "removed": 0, "would_remove": 0, "kept_recent": 0, "kept_locked": 0,
+        "skipped_non_worktree": 0, "pruned": 0, "failed": 0, "errors": [],
+    }
+    archives_raw = REPO / ".ingest-archives"
+    if not archives_raw.is_dir() or archives_raw.is_symlink():
+        return summary
+    repo_dir = REPO.resolve()
+    work_dir = WORK.resolve()
+    archives_dir = archives_raw.resolve()
+    current = time.time() if now is None else now
+    cutoff = current - summary["retention_hours"] * 3600
+    worktrees = _archive_worktrees(repo_dir, archives_dir, work_dir)
+    registered_paths = {wt for wt, _, _ in worktrees}
+    known_parents = {wt.parent for wt in registered_paths if wt.parent != archives_dir}
+    for item in archives_dir.iterdir():
+        if item.is_symlink():
+            summary["skipped_non_worktree"] += 1
+            continue
+        resolved = item.resolve()
+        if resolved not in registered_paths and resolved not in known_parents:
+            summary["skipped_non_worktree"] += 1
+    prunable_targets = []
+    for wt_path, is_locked, is_prunable in worktrees:
+        if auto and budget.stopped():
+            break
+        if is_locked:
+            summary["kept_locked"] += 1
+            continue
+        if is_prunable or not wt_path.exists():
+            prunable_targets.append(wt_path)
+            continue
+        if _archived_at(wt_path, archives_dir) > cutoff:
+            summary["kept_recent"] += 1
+            continue
+        if dry_run:
+            summary["would_remove"] += 1
+            continue
+        r = subprocess.run(
+            ["git", "worktree", "remove", "--force", str(wt_path)],
+            cwd=repo_dir, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            err = (r.stderr or r.stdout or f"rc={r.returncode}").strip()
+            summary["failed"] += 1
+            summary["errors"].append(f"{wt_path}: {err}")
+            log(f"clean-archives: skipped {wt_path}: {err}")
+            continue
+        summary["removed"] += 1
+        _remove_empty_archive_parent(wt_path, archives_dir)
+    if prunable_targets:
+        if dry_run:
+            summary["pruned"] = len(prunable_targets)
+        else:
+            for wt_path in prunable_targets:
+                _remove_empty_archive_parent(wt_path, archives_dir)
+            pr = subprocess.run(["git", "worktree", "prune"], cwd=repo_dir, capture_output=True, text=True)
+            if pr.returncode == 0:
+                summary["pruned"] = len(prunable_targets)
+            else:
+                err = (pr.stderr or pr.stdout or f"rc={pr.returncode}").strip()
+                summary["failed"] += 1
+                summary["errors"].append(f"worktree prune: {err}")
+                log(f"clean-archives: worktree prune failed: {err}")
+    if not auto or summary["removed"] or summary["pruned"] or summary["failed"]:
+        log(f"clean-archives{' (dry-run)' if dry_run else ''}: removed={summary['removed']} "
+            f"would_remove={summary['would_remove']} kept_recent={summary['kept_recent']} "
+            f"kept_locked={summary['kept_locked']} skipped_non_worktree={summary['skipped_non_worktree']} "
+            f"pruned={summary['pruned']} failed={summary['failed']}")
+    return summary
+
+
+def run_clean_archives(max_age_hours=None, dry_run=False):
+    """Acquire LOCK (non-blocking) and run archive cleanup, printing the summary."""
+    with open(LOCK, "w") as lk:
+        try:
+            take_lock(lk, False, "--clean-archives")
+        except BlockingIOError:
+            msg = f"another ingest run holds {LOCK}; skipping archive cleanup"
+            log(f"clean-archives: {msg}")
+            print(msg, file=sys.stderr)
+            return 1, None
+        summary = clean_archives(max_age_hours=max_age_hours, dry_run=dry_run)
+    print(json.dumps(summary, ensure_ascii=False))
+    return (1 if summary["failed"] else 0), summary
+
+
+# Files WORK rewrites itself every pass: block_contract.catalog() regenerates the catalog from the frozen coverage
+# (pending ref / commit message), so a leftover copy is not undelivered work.
+PASS_EVIDENCE = (block_contract.CATALOG,)
+
+
+def undelivered(head):
+    """What moving WORK to `head` would lose: [] when WORK only holds what REPO already has.
+
+    Archived: an unfinished git operation, any change to tracked files, any untracked or ignored file other than
+    PASS_EVIDENCE, and any commit of WORK that REPO has no copy of (same patch and same message — deliver()
+    cherry-picks, so a delivered commit lands under a new sha; an empty commit matches by message too)."""
+    gitdir = Path(block_contract.git(WORK, "rev-parse", "--absolute-git-dir").decode().strip())
+    left = [n for n in ("CHERRY_PICK_HEAD", "MERGE_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+            if (gitdir / n).exists()]
+    status = block_contract.git(WORK, "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all",
+                                "--ignored").decode()
+    left += [l for l in status.splitlines() if l.strip() and not (l[:3] in ("!! ", "?? ") and l[3:] in PASS_EVIDENCE)]
+    old = block_contract.git(WORK, "rev-parse", "HEAD").decode().strip()
+    if old != head and block_contract.git(WORK, "rev-list", "-n1", f"{head}..{old}").strip():
+        theirs = {m.strip() for m in block_contract.git(WORK, "log", "--format=%B%x00", f"{old}..{head}").decode().split("\0")}
+        for line in block_contract.git(WORK, "cherry", head, old).decode().splitlines():
+            sign, sha = line.split()
+            message = block_contract.git(WORK, "log", "-1", "--format=%B", sha).decode().strip()
+            if sign != "-" or message not in theirs:
+                left.append("commit " + sha[:8])
+    return left
+
+
 def sync_work():
-    """Start at REPO's HEAD, retaining anything a failed or killed pass left behind."""
+    """Start at REPO's HEAD, retaining anything a failed or killed pass left behind.
+
+    A WORK that is only behind (REPO got this pass's delivery or someone's commit) is moved to REPO's HEAD in place:
+    archiving it would copy the whole wiki every pass (2026-11-30: 361 copies, 9.7G, /forum timed out)."""
     head = block_contract.git(REPO, "rev-parse", "HEAD").decode().strip()
-    if (WORK / ".git").exists():
-        old = block_contract.git(WORK, "rev-parse", "HEAD").decode().strip()
-        dirty = block_contract.git(WORK, "status", "--porcelain", "--untracked-files=all", "--ignored")
-        if old == head and not dirty.strip():
-            return
+    if (WORK / ".git").exists() and not undelivered(head):
+        if block_contract.git(WORK, "rev-parse", "HEAD").decode().strip() != head:
+            block_contract.git(WORK, "checkout", "-q", "--detach", head)
+        for f in PASS_EVIDENCE:
+            (WORK / f).unlink(missing_ok=True)
+        return
     replace_work(head)
 
 
@@ -1996,7 +2191,10 @@ def claude(instruction, stdin="", label="?", context=None, model=None, api=False
             raise ClaudeModelError(error)
     else:
         out, cost = (r.stdout or r.stderr)[-500:], 0
-    if r.returncode and not api and any(q in out.lower() for q in QUOTA_TEXT):
+    # Every subscription window ("hit your 5-hour / weekly / session limit") is a quota refusal, not a model failure:
+    # counting it as one opened a self-fix pause on 21 sessions (wiki .ingest.log 2026-11-27 15:58–16:02).
+    refused = r.returncode or (res is not None and res.get("is_error"))
+    if refused and not api and (QUOTA_RE.search(out.lower()) or any(q in out.lower() for q in QUOTA_TEXT)):
         global quota_hit
         quota_hit = True
     return r.returncode == 0 and not res.get("is_error"), out.strip(), cost
@@ -2007,6 +2205,40 @@ def lint_errors():
     # a lint that died or refused to run (a teammate shim facing a non-shared tool) prints nothing on stdout: that
     # is a failure, not a pass (review 2026-10-20 sub-parity-code-2 A)
     return "" if r.returncode == 0 else (r.stdout.strip() or r.stderr.strip()[-500:] or f"lint exit {r.returncode}")
+
+
+def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
+    """落帖（用户 11-30「我们要搭好框架……要全量做完」）：这一轮改过的事实页所在主题里，没标注的楼落进帖。
+    links = invalidate.run(links=…) 交回的 [(页, 旧行原文, 推翻它的新行原文)]：新行接旧行的帖号，旧行是结论楼则新行接任结论。
+    没推翻的交 forum_rules.plan 在同主题已有帖里挑，拿不准进总览帖，新名字对象才开新帖；模型走免费号池（forum_rules.free_ask）。
+    主题还没分过帖的不在这里整主题分（一轮 ingest 不替整主题重标），留给 06:00 扫尾（forum_threads.py assign）。
+    出错只记日志：落帖不挡这一轮入库，没落上的行 06:00 扫尾再落。返回落过的主题数。"""
+    root = Path(root)
+    exists = lambda rel: (root / rel).is_file()
+    done = 0
+    for topic in forum_rules.group_topics(invalidate.changed(root, head), exists):
+        try:
+            rels = forum_rules.topic_pages(root, topic)
+            pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
+            if not forum_rules.threads(pages):
+                if forum_rules.untagged(pages):
+                    log(f"forum {topic}: 主题还没分帖，新行留给 06:00 扫尾")
+                continue
+            lk = []
+            for rel, old, new in links:
+                tag = forum_rules.parse(old)
+                if rel in pages and tag:
+                    k = next((i for i, line in enumerate(pages[rel]) if line.strip() == new.strip()), None)
+                    if k is not None:
+                        lk.append((rel, k, tag))
+            out, _ = forum_rules.plan(topic, pages, ask or forum_rules.free_ask, lk, mode="ingest", log=log)
+            for rel, ls in (out or {}).items():
+                if ls != pages[rel]:
+                    (root / rel).write_text("\n".join(ls), encoding="utf-8")
+            done += out is not None
+        except Exception as e:  # noqa: BLE001 — 落帖不挡入库；06:00 扫尾兜底
+            log(f"forum {topic}: 落帖失败 {type(e).__name__}: {e}"[:300])
+    return done
 
 
 def acceptance(sids=(), max_delete=None, kind="ingest", coverage=None):
@@ -2279,7 +2511,12 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         log(f"{label} part {n}/{len(extra_contexts) + 1} ${c2:.3f}: {out[-400:]}")
     out = combined() if ok else out
 
-    asked = {}
+    asked, placed = {}, {}
+
+    def thread_ask(prompt):  # 落帖走免费号池；accept() 会跑多次（修正轮、合并后重验），同一份输入只问一次
+        if prompt not in placed:
+            placed[prompt] = forum_rules.free_ask(prompt)
+        return placed[prompt]
 
     def ask(prompt):  # 过时检测用这一轮自己的引擎；同一份输入（修正轮、合并后重验）只问一次
         if prompt not in asked:
@@ -2293,11 +2530,14 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         if error:
             return error
         # Pure structure changes do not ask a model to reinterpret old facts.
+        # Reviewed replacements bind the exact final tree: neither invalidate nor thread placement touches them.
         if kind != "restructure" and not coverage["plan"]["updates"]:
+            links = []
             try:
-                invalidate.run(WIKI, ask=ask, log=lambda m: log(f"{label} {m}"))
+                invalidate.run(WIKI, ask=ask, log=lambda m: log(f"{label} {m}"), links=links)
             except Exception as e:  # noqa: BLE001 — preserve the product's existing diagnostic behavior
                 log(f"{label} invalidate failed: {type(e).__name__}: {e}")
+            forum_place(WIKI, links, thread_ask, log=lambda m: log(f"{label} {m}"))
         return "\n".join(e for e in (acceptance(sids, max_delete, kind, coverage=coverage), check and check()) if e)
 
     def settle(answer):
@@ -2669,9 +2909,34 @@ def split_check(pages):
     if fam:
         out.append(f"SPLIT: family name(s): {', '.join(fam)} — a part may not be named <X>-… next to <X> (or <X> next "
                    "to <X>-…): the family merge would put it back; name parts by their subtopic")
-    return "\n".join(out)
+    return "\n".join(out + [x for x in [thread_whole(pages)] if x])
 
 
+def thread_whole(pages):
+    """SPLIT 整帖搬（用户 11-30「做梦那个也要改」，记忆论坛一帖一个对象）：拆之前只在一页上的帖（HEAD 里看），
+    拆完还得只在一页上（原页目录、split_home 里找）。帖编号、标注语法见 forum_rules。返回违规说明，"" = 过。"""
+    before = {}
+    for p in pages:
+        for ln in git("show", f"HEAD:{p}").split("\n"):
+            t = forum_rules.parse(ln)
+            if t:
+                before.setdefault(t.tid, set()).add(p)
+    want = {tid for tid, ps in before.items() if len(ps) == 1}
+    if not want:
+        return ""
+    where = {}
+    for d in sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages}):
+        for f in sorted((WIKI / d).glob("*.md")) if (WIKI / d).is_dir() else []:
+            rel = f.relative_to(WIKI).as_posix()
+            for ln in f.read_text(encoding="utf-8", errors="replace").split("\n"):
+                t = forum_rules.parse(ln)
+                if t and t.tid in want:
+                    where.setdefault(t.tid, set()).add(rel)
+    bad = sorted((tid, sorted(ps)) for tid, ps in where.items() if len(ps) > 1)
+    if not bad:
+        return ""
+    return ("SPLIT: thread(s) cut across pages: " + "; ".join(f"{tid} → {', '.join(ps)}" for tid, ps in bad[:5])
+            + " — move whole threads: every line tagged with one 帖 id goes to the same page")
 
 
 def no_new_pages():
@@ -2780,7 +3045,8 @@ def split_pass(db, at=SPLIT_AT):
         log(f"split: {p} sits in a full README at MAX_DEPTH {MAX_DEPTH} → move lines into its directory's pages ({SPLIT_ENGINE})")
         sync_work()
         res = model_pass("split-full", SOP_SPLIT_FULL + "\n" + line + "\n同目录各页余量：\n" + sibling_room(p),
-                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure", check=no_new_pages)
+                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure",
+                         check=lambda: "\n".join(x for x in (no_new_pages(), thread_whole([p])) if x))
         remember(db, [p], res)
 
 
@@ -3337,7 +3603,9 @@ def propose_pass(label, it, text, sids, sources, engine):
                 return json.dumps(answer)
             order = {lossless.norm(line): min(op["facts"]) for op, _ in plan.done
                      for line in plan.quoted(op, op["lines"])}
-            invalidate.run(WORK, ask=ask, log=lambda msg: log(f"{label} {msg}"), order=order)
+            links = []
+            invalidate.run(WORK, ask=ask, log=lambda msg: log(f"{label} {msg}"), order=order, links=links)
+            forum_place(WORK, links, log=lambda msg: log(f"{label} {msg}"))
         summary = None if failed else propose.ingest(WORK, text, it["id"][:8], it["date"], rules, call, label, prepared,
                                                      cache=PROPOSE_DIR / "facts",
                                                      sessions=it.get("_sessions"), finish=finish,
@@ -3921,6 +4189,7 @@ def restate_pass():
         ok, summary, _ = ((True, "resumed candidate", []) if pending else
                           restate.restate(WIKI, commit=True, label=label,
                                           ask=lambda prompt: json.dumps(profile_ask(prompt), ensure_ascii=False),
+                                          thread_ask=forum_rules.free_ask,  # 按帖修：免费号池（用户 11-30）
                                           log=lambda m: log(f"{label}: {m}")))
     except Exception as e:
         log(f"{label} failed: {type(e).__name__}: {e}")
@@ -3998,6 +4267,21 @@ def lint_pass(db):
     if model_pass("lint", prompt, engine=LINT_ENGINE, max_delete=MAX_NET_DELETE * 3):
         db.execute("insert or replace into ingested values ('__lint__', 0, ?)", (time.time(),))
         db.commit()
+    forum_lint()
+
+
+def forum_lint():
+    """周 lint 的记忆论坛四项（lint.forum_warns：每行有帖、帖大小、一帖一结论、标题）：只记日志不拦（回填没跑完前大半主题没帖，
+    见 lint.FORUM_KINDS 旁的说明）；修是 06:00 扫尾和夜里 restate 修帖的事，不交 lint 模型手改标注。"""
+    try:
+        warns = lint.forum_warns(WIKI)
+    except Exception as e:  # noqa: BLE001 — 周检只是报数，坏了不挡 lint
+        log(f"lint forum: {type(e).__name__}: {e}")
+        return []
+    n = lint.forum_summary(warns)
+    log("lint forum (warn only): " + ", ".join(f"{k} {v}" for k, v in n.items())
+        + (f"; e.g. {warns[0][:200]}" if warns else ""))
+    return warns
 
 
 def dialog(path, offset, after=0, before=0, citations=None):
@@ -4754,6 +5038,69 @@ def alert(db, kinds, text):
     if not err:
         db.executemany("insert or replace into alerts values (?,?)", [(k, time.strftime("%F")) for k in kinds])
         db.commit()
+
+
+def holder():
+    """The holder record beside LOCK, so a test (or WIKI_DIR) that moves LOCK moves it too."""
+    return Path(LOCK).with_name(HOLDER)
+
+
+def lock_holder():
+    """HOLDER's record if that process still runs, else None (an old run, or one from before HOLDER existed)."""
+    try:
+        h = json.loads(holder().read_text())
+        pid, since = int(h["pid"]), float(h["since"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if os.name != "nt":  # Windows: os.kill(pid, 0) would send CTRL_C_EVENT, so the record is trusted there
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+    return {**h, "pid": pid, "since": since}
+
+
+def check_stuck():
+    """LOCK is busy: if its holder has had it LOCK_STUCK or longer, log it and alert (once a day per holder). True then."""
+    h = lock_holder()
+    hours = (time.time() - h["since"]) / 3600 if h else 0
+    if not h or hours * 3600 < LOCK_STUCK:
+        return False
+    what = " ".join(map(str, h.get("argv") or [])) or "ingest"
+    log(f"lock STUCK: pid {h['pid']} ({what}) has held {LOCK.name} {hours:.1f} h (limit {LOCK_STUCK // 3600} h); "
+        "this round skipped")
+    try:
+        alert(state(), [f"lock_stuck:{h['pid']}"],
+              f"wiki 自动整理卡住了：进程 {h['pid']}（{what}）占着整理锁已 {hours:.0f} 小时（正常一轮最长约 6 小时），"
+              f"之后的整理都在跳过。kill -9 杀不掉的话多半卡在网络盘上，要重启 Mac；看 {LOG} 最后几行。")
+    except Exception as e:  # sqlite busy, …: the log line above stays
+        log(f"lock STUCK alert FAILED: {type(e).__name__}: {e}")
+    return True
+
+
+def take_lock(lk, wait, what):
+    """Lock LOCK (open file lk) and record this process in HOLDER. Busy: a holder past LOCK_STUCK is alerted
+    (check_stuck); wait=False or a stuck holder raises BlockingIOError at once; wait=True waits up to LOCK_WAIT, then
+    logs and raises BlockingIOError too (this round is skipped, never waited out for ever)."""
+    try:
+        filelock.lock(lk, False)
+    except BlockingIOError:
+        if check_stuck() or not wait:
+            raise
+        try:
+            filelock.lock(lk, timeout=LOCK_WAIT)
+        except TimeoutError:
+            h = lock_holder()
+            log(f"lock: {what} waited {LOCK_WAIT // 60} min for "
+                f"{'pid %s' % h['pid'] if h else 'another run'}; skipping this round")
+            check_stuck()
+            raise BlockingIOError(f"{LOCK} still held after {LOCK_WAIT} s") from None
+    try:
+        holder().write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "argv": sys.argv[1:]}))
+    except OSError as e:
+        log(f"lock: could not write {HOLDER}: {e}")
 
 
 def alerted(db, kind):
@@ -6217,7 +6564,14 @@ def main():
     ap.add_argument("--hook", action="store_true")
     ap.add_argument("--selffix-done", action="store_true", help="self-fix done: unpause its sessions (next run re-ingests)")
     ap.add_argument("--make-room", metavar="DOMAIN", help="split this full domain/subdomain into subdomains now (e.g. refs)")
+    ap.add_argument("--clean-archives", action="store_true", help="remove expired archived worktrees under .ingest-archives while holding .ingest.lock")
+    ap.add_argument("--dry-run", action="store_true", help="with --clean-archives: report without removing")
+    ap.add_argument("--max-age-hours", type=float, default=None, help="with --clean-archives: retention window in hours (default from config)")
     a = ap.parse_args()
+    if (a.dry_run or a.max_age_hours is not None) and not a.clean_archives:
+        ap.error("--dry-run and --max-age-hours require --clean-archives")
+    if a.max_age_hours is not None and a.max_age_hours < 0:
+        ap.error("--max-age-hours must be >= 0")
     if a.hook:  # return at once: the hook has a timeout and the session is closing
         sid = json.load(sys.stdin).get("session_id")
         if sid and not os.environ.get("WIKI_INGEST"):
@@ -6232,10 +6586,13 @@ def main():
         return
     if os.environ.get("WIKI_INGEST"):
         return  # inside an ingest run: never recurse
+    if a.clean_archives:
+        rc, _ = run_clean_archives(max_age_hours=a.max_age_hours, dry_run=a.dry_run)
+        sys.exit(rc)
     if a.status:
         with open(LOCK, "w") as lk:
             try:
-                filelock.lock(lk, False)
+                take_lock(lk, False, "--status")
                 prepare()
             except BlockingIOError:
                 print("(an ingest run holds the lock: as of its last read of the session record)")
@@ -6248,16 +6605,24 @@ def main():
         return
     if a.selffix_done:
         with open(LOCK, "w") as lk:
-            filelock.lock(lk)  # a running pass may be writing the same tables
+            try:
+                take_lock(lk, True, "--selffix-done")  # a running pass may be writing the same tables
+            except BlockingIOError:
+                print(f"an ingest run still holds the lock (see {LOG}); nothing closed, run this again later")
+                sys.exit(1)
             print("self-fix closed: %d, sessions unpaused: %d" % selffix_done(state()))
         return
     if a.make_room:
         with open(LOCK, "w") as lk:
             try:
-                filelock.lock(lk, False)
+                take_lock(lk, False, "--make-room")
             except BlockingIOError:
                 print("an ingest run holds the lock; waiting for it to finish…", flush=True)
-                filelock.lock(lk)
+                try:
+                    take_lock(lk, True, "--make-room")
+                except BlockingIOError:
+                    print(f"the lock is still held (see {LOG}); nothing split, run this again later")
+                    sys.exit(1)
             pull()
             rc = make_room(a.make_room)
             push()
@@ -6268,7 +6633,8 @@ def main():
         with open(LOCK, "w") as lk:
             try:
                 # scheduled night/week runs wait for a day run to finish; day runs never wait
-                filelock.lock(lk, a.nightly or a.lint)
+                take_lock(lk, a.nightly or a.lint, "nightly" if a.nightly else "lint" if a.lint else
+                          "--pending" if a.pending else "--session" if a.session else "run")
             except BlockingIOError:
                 if a.session:  # a run is going: leave the closed session for it instead of queueing a process
                     with open(QUEUE, "a") as q:
@@ -6278,6 +6644,7 @@ def main():
             prepare()
             nightly(a) if a.nightly else run(a)
             push()
+            clean_archives(auto=True)
             if MIRROR_TO and not budget.exhausted():
                 mirror(state())
         # Pending is one round, including hooks queued while it ran. Their hints

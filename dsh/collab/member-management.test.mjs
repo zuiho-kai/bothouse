@@ -72,6 +72,30 @@ test('first start seeds a DSH member plus one per local CLI, DSH leads, runs onc
  assert.deepEqual(await r3.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>{throw new Error('no which');}),['DSH']);
 });
 
+test('#2185 the page without DSH seeds only the local CLIs; the first one leads', async () => {
+ const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const store=new Store(':memory:');store.ensureRoom(1,'general');const hub=new Hub(store,{warn(){},info(){}});
+ const roster=new Roster(hub,{putMember(m){hub.setMember({...m,kind:'dsh'});},dropMember(id){hub.removeMember(id);}},undefined);roster.load([]);
+ const added=await roster.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[{cli:'codex'}],undefined,undefined,{dsh:false});
+ assert.deepEqual(added,['Codex']);assert.equal(store.leadId(1),store.members()[0].id);
+ const s2=new Store(':memory:');const h2=new Hub(s2,{warn(){},info(){}});const r2=new Roster(h2,{putMember(m){h2.setMember({...m,kind:'dsh'});},dropMember(){}},undefined);r2.load([]);
+ assert.deepEqual(await r2.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[],undefined,undefined,{dsh:false}),[],'no CLI: no member at all');
+});
+
+test('#2190 a logged-in CLI leads over one not logged in; no CLI leaves no marker so a later install is found', async () => {
+ const {mkdtempSync,existsSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+ const store=new Store(':memory:');store.ensureRoom(1,'general');const hub=new Hub(store,{warn(){},info(){}});
+ const roster=new Roster(hub,{putMember(m){hub.setMember({...m,kind:'dsh'});},dropMember(id){hub.removeMember(id);}},undefined);roster.load([]);
+ const added=await roster.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[{cli:'claude',login:'not_logged_in'},{cli:'codex',login:'logged_in'},{cli:'gemini',login:'unknown'}],undefined,undefined,{dsh:false});
+ assert.deepEqual(added,['Codex','Gemini','Claude Code']);
+ assert.equal(store.leadId(1),store.members().find(r=>r.cli==='codex').id);
+ const s2=new Store(':memory:');s2.ensureRoom(1,'general');const h2=new Hub(s2,{warn(){},info(){}});const r2=new Roster(h2,{putMember(m){h2.setMember({...m,kind:'dsh'});},dropMember(){}},undefined);r2.load([]);
+ const marker=join(mkdtempSync(join(tmpdir(),'seed-')),'d.json');
+ assert.deepEqual(await r2.seedDefaults(marker,async()=>[],undefined,undefined,{dsh:false}),[]);
+ assert.equal(existsSync(marker),false,'nothing added: no marker');
+ assert.deepEqual(await r2.seedDefaults(marker,async()=>[{cli:'codex'}],undefined,undefined,{dsh:false}),['Codex'],'the CLI installed later is added');
+});
+
 test('#1798 first start makes the seeded DSH member the global primary role before the first apply', async () => {
  const {mkdtempSync,readFileSync,writeFileSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
  const {LeadState}=await import('./lead-state.mjs');const {applyRequest}=await import('./bridge.mjs');

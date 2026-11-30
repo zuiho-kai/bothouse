@@ -45,6 +45,15 @@ DSH 没有自己的平台目录：DSH 的房间经它的 collab 网关（dsh/col
 - cloud-web: 不支持：Channels 没有任务子话题（PublishTaskFact 也是空实现），进度只在卡片本身
 - dsh: 不支持：同 cloud-web
 
+## DetailedCardStarter
+
+工作区的进度卡默认展开细节，从第一步起都看得到；用户在该频道自己选过视图的照用户选的（core/workspace_display.go，用户 11-30）。
+
+- discord: 已接
+- feishu: 已接
+- cloud-web: 不支持：桥只发卡片内容，简略还是细节由 DSH 的 collab 网关和 Channels 前端决定，桥这边没有按频道指定视图的入口
+- dsh: 不支持：同 cloud-web
+
 ## QueueReporter
 
 把会话里排在当前这一轮后面的用户消息报给平台，页面显示「排队 N 条」并可撤回（core/queue_report.go，#1020）。cloud-web 只在 gateway 列出 queue 能力时发 queue 帧。
@@ -62,6 +71,15 @@ Supplies model formatting guidance once per agent context. The Cloud Web adapter
 - dsh: 已接
 - discord: 不支持：The DSH currency and math guidance is specific to the Channels renderer.
 - feishu: 不支持：The DSH currency and math guidance is specific to the Channels renderer.
+
+## LocalDSHRoomResolver
+
+Maps a bridge session to its native DSH room so the management Activity page can group bridge rows with DSH rooms. Only the local DSH connection shares DSH room IDs.
+
+- cloud-web: 已接
+- dsh: 已接
+- discord: 不支持：Discord channels are not DSH rooms.
+- feishu: 不支持：Feishu chats are not DSH rooms.
 
 ## PlatformNoticer
 

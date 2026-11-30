@@ -82,12 +82,16 @@ class RawHandoffTest(unittest.TestCase):
         self.assertIn("照用户原话做，范围你从原话和现场自己定", prompt)
         self.assertNotIn("只做交接里写成", prompt)
         self.assertIn("我理解做完是这样", prompt)
-        self.assertIn("bothouse send -p proj -s discord:42 --stdin", prompt)
+        self.assertIn("--kickoff - <<", prompt)  # #2167 开工复述走 ws-up --kickoff，对过原话再发
         self.assertIn("原话里的词指什么", prompt)
         self.assertLess(prompt.index("【讨论原文"), prompt.index("工作区开工："))  # 讨论原文紧跟首句
         self.assertIn("主角色的话只留了她问用户的问句，她的提议没放进来】", prompt)
         self.assertIn("是改标题吗？", prompt)
         self.assertIn("原话没说定、要你自己选的做法（选哪个工具、哪种方案、走哪条路）不写成做完，单列成拿不准的选项并标推荐", prompt)
+        # #2196 专家四问：四件都在，第一件多出来的进「我加的」或 --ask
+        for q in ("这行顶尖专家会做而用户没开口要的事", "从哪份一手原件入手", "用什么方法和工具", "拿什么客观证据证明结果对"):
+            self.assertIn(q, prompt)
+        self.assertIn("第一件多出来的事不自己做，写进交回「我加的」或用 --ask 提", prompt)
 
     def test_resume_kickoff_has_no_understanding_line(self):
         path = self.write(LEAD_NOTES, DUMP)

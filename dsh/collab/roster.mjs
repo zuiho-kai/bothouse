@@ -191,14 +191,21 @@ export class Roster {
    * primary role is selected yet, the DSH member becomes it, written before any apply can run (the apply's
    * fallback_role reads it), so the bridge does not pick a CLI member itself (#1798: lead.json said
    * claude-code while the page showed DSH). Returns the names added.
+   * { dsh: false } (#2185, the page without DSH): only the CLI members; none found = a line in #general
+   * saying which CLI to install.
    */
-  async seedDefaults(markerPath, detect, logger, leadState = undefined) {
+  async seedDefaults(markerPath, detect, logger, leadState = undefined, { dsh = true } = {}) {
     if (existsSync(markerPath)) return [];
     const added = [];
     if (this.store.db.prepare('SELECT COUNT(*) AS n FROM members').get().n === 0) {
       let found = [];
       try { found = await detect(); } catch (error) { logger?.warn?.('conest-collab: CLI detection failed: %s', error?.message ?? error); }
-      const wanted = [{ name: 'DSH' }, ...CLIS.filter(cli => found.some(c => c.cli === cli)).map(cli => ({ name: CLI_NAMES[cli], cli }))];
+      // #2190 审查 4: the first one added becomes the primary role and the channels' default replier, so a
+      // logged-in CLI goes before one whose login is unknown, and that before one not logged in (same order
+      // as the wizard, bridge/core/setup_wizard.go); otherwise CLIS order.
+      const rank = cli => ({ logged_in: 0, not_logged_in: 2 })[found.find(c => c.cli === cli)?.login] ?? 1;
+      const clis = CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
+      const wanted = [...(dsh ? [{ name: 'DSH' }] : []), ...clis.map(cli => ({ name: CLI_NAMES[cli], cli }))];
       let lead;
       for (const w of wanted) {
         try {
@@ -216,6 +223,8 @@ export class Roster {
         for (const room of this.store.rooms()) if (room.kind === 'chat' && this.store.leadId(room.id) === null) this.store.setLead(room.id, lead.id);
       }
     }
+    // #2190 审查 9: nothing added (no CLI on this machine yet): no marker, so the CLI installed later is still found.
+    if (added.length === 0 && this.store.db.prepare('SELECT COUNT(*) AS n FROM members').get().n === 0) return added;
     writeFileSync(markerPath, JSON.stringify({ added, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
     return added;
   }

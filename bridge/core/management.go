@@ -322,6 +322,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 
 	mux.HandleFunc(prefix+"/usage/", m.wrap(m.handleUsage))
 	mux.HandleFunc(prefix+"/team/board", m.wrap(m.handleTeamBoard)) // desktop pet 待办 (management_team_board.go)
+	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
+	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
 
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)
@@ -727,6 +729,22 @@ func (m *ManagementServer) reloadRunning() ([]string, error) {
 func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	// Setup mode (runSetupOnly: no project runs and nothing can hot-load) used to answer 200 here and
+	// load nothing, so the channel page's `bothouse setup apply` took it as done and the bridge stayed in
+	// the wizard with 0 projects (#2190 审查 12). The page would start a new bridge on a non-2xx answer,
+	// but that one exits on this bridge's lock: a restart is what loads the new projects.
+	m.mu.RLock()
+	setupMode := m.hotLoad == nil && len(m.engines) == 0
+	m.mu.RUnlock()
+	if setupMode {
+		select {
+		case RestartCh <- RestartRequest{}:
+			mgmtJSON(w, http.StatusOK, map[string]any{"message": "no project was running: restarting to load the config", "restart": true})
+		default:
+			mgmtError(w, http.StatusConflict, "restart already in progress")
+		}
 		return
 	}
 

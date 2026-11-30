@@ -87,7 +87,7 @@ func namedDocPaths(text string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range exitDocPathRe.FindAllStringIndex(text, -1) {
-		if m[0] > 0 && !strings.ContainsAny(text[m[0]-1:m[0]], " \t\n:：(（「`'\"*-—") {
+		if !pathStartsHere(text, m[0]) {
 			continue // part of a URL or a longer word, not a local path
 		}
 		path := team.ExpandHome(text[m[0]:m[1]])
@@ -162,6 +162,11 @@ func exitFilesFor(sessionKey, body string, item *teamTaskBoardItem, kept []FileA
 	all := append([]FileAttachment{}, kept...)
 	if take {
 		all = append(all, takeWorkspaceFiles(sessionKey, boundTime(item), false)...)
+	}
+	for _, p := range exitVideoPaths(body, item) {
+		if f, ok := readExitFile(p); ok {
+			all = append(all, f)
+		}
 	}
 	for _, p := range exitDocPaths(body, item) {
 		if f, ok := readExitFile(p); ok {
@@ -329,11 +334,21 @@ func (e *Engine) postExitFiles(ctx context.Context, p Platform, rc any, boardID 
 		slog.Warn("team exit: platform cannot send files; documents stay as paths", "platform", p.Name(), "files", len(files))
 		return
 	}
+	// Videos over the upload line are re-encoded to fit before the size line sees them (#2157);
+	// what could not fit is named in the chat instead of failing with only a log line.
+	files, videoNotes := fitExitVideos(ctx, files)
 	files, leftOut := capExitFiles(files)
+	note := exitVideoNote(videoNotes)
 	if len(leftOut) > 0 {
+		if note != "" {
+			note += "\n"
+		}
+		note += leftOutNote(leftOut)
+	}
+	if note != "" {
 		defer func() {
-			if err := authorizedOutput(ctx, func() error { return p.Send(ctx, rc, leftOutNote(leftOut)) }); err != nil {
-				slog.Warn("team exit: left-out files note failed", "files", leftOut, "error", err)
+			if err := authorizedOutput(ctx, func() error { return p.Send(ctx, rc, note) }); err != nil {
+				slog.Warn("team exit: attachment note failed", "note", note, "error", err)
 			}
 		}()
 	}
@@ -372,15 +387,54 @@ var reportDocClaimRe = regexp.MustCompile(`(?i)(产出|写了|写好|写成|写�
 // does the workspace get it back.
 func reportDeliverableProblems(sessionKey, body string, item *teamTaskBoardItem) []string {
 	head, _ := team.ExitSplit(body)
-	m := reportDocClaimRe.FindString(head)
-	if m == "" {
-		return nil
+	var problems []string
+	if m := reportDocClaimRe.FindString(head); m != "" {
+		if !(exitURLRe.MatchString(body) || len(exitDocPaths(body, item)) > 0 ||
+			len(takeWorkspaceFiles(sessionKey, boundTime(item), true)) > 0) {
+			problems = append(problems, "汇报说「"+m+"」，但没带上成品：本机文件写出完整路径（桥会作为附件一起发到聊天频道），已发到 PR 或网页的写出链接")
+		}
 	}
-	if exitURLRe.MatchString(body) || len(exitDocPaths(body, item)) > 0 ||
-		len(takeWorkspaceFiles(sessionKey, boundTime(item), true)) > 0 {
-		return nil
+	// #2157: a report that says a video was made carries the cut itself (a local path, a sent
+	// video, or a link). A path the user cannot open is not a delivered video.
+	if m := reportVideoClaimRe.FindString(head); m != "" {
+		if !(exitURLRe.MatchString(body) || exitVideoAttached(sessionKey, body, item)) {
+			problems = append(problems, "汇报说「"+m+"」，但没带上成品视频：本机文件写出完整路径（桥会压到能上传的大小一起发到聊天频道），已发到 B 站或网页的写出链接")
+		}
 	}
-	return []string{"汇报说「" + m + "」，但没带上成品：本机文件写出完整路径（桥会作为附件一起发到聊天频道），已发到 PR 或网页的写出链接"}
+	return problems
+}
+
+// heldReportCarriesVideo: the held report has a video — one already taken with the hold, one the
+// report names by path (or its handoff produced), or one the workspace sent.
+func heldReportCarriesVideo(e *Engine, rec *pendingReport) bool {
+	heldReportImages.mu.Lock()
+	held := heldReportImages.files[rec.Key]
+	has := false
+	for _, f := range held {
+		if isVideoFile(f) {
+			has = true
+			break
+		}
+	}
+	heldReportImages.mu.Unlock()
+	if has {
+		return true
+	}
+	return exitVideoAttached(rec.Session, rec.Body, e.boardItemByID(rec.Board))
+}
+
+// exitVideoAttached: this exit carries a video — one the report names by path (or its handoff
+// produced), or one the workspace sent here with --video/--file.
+func exitVideoAttached(sessionKey, body string, item *teamTaskBoardItem) bool {
+	if len(exitVideoPaths(body, item)) > 0 {
+		return true
+	}
+	for _, f := range takeWorkspaceFiles(sessionKey, boundTime(item), true) {
+		if isVideoFile(f) {
+			return true
+		}
+	}
+	return false
 }
 
 // reportReviewAskRe: the 「要你做的」 part asks the user to look at something (a draft to review, a
@@ -394,6 +448,16 @@ var reportReviewAskRe = regexp.MustCompile(`审|看|过目|挑|试听|试玩|读
 // files on the same pass (ws-pass <files> --verdict) carries it itself.
 func (e *Engine) heldReportReviewProblem(rec *pendingReport) string {
 	head, _ := team.ExitSplit(rec.Body)
+	// #2157: a report that says it made a video may not be passed as text alone unless the cut
+	// is attached or the part the user reads links it. The exit check already tells the lead;
+	// this keeps a lead that misses the note from shipping a path the user cannot open again.
+	if claim := reportVideoClaimRe.FindString(head); claim != "" {
+		linked := exitURLRe.MatchString(head + "\n" + rec.Headline + "\n" + strings.Join(chatItems(rec.Body), "\n"))
+		if !linked && !heldReportCarriesVideo(e, rec) {
+			return "汇报说「" + claim + "」，但成品视频没随交回，贴给用户的那几段里也没有链接（只写在细节里的用户看不到）：" +
+				"放行时带上成品（ws-pass <成品> \"<给用户的话>\" --verdict ...），或 ws-forward 打回让工作区用 --video 交回视频或把链接写进「给你的」"
+		}
+	}
 	todo := team.UserTodo(head)
 	m := reportReviewAskRe.FindString(todo)
 	// #1982 (11-25): #1981 said 「新网页已上线」「要你做的：打开网页看一眼」 with the address only in its
@@ -408,6 +472,6 @@ func (e *Engine) heldReportReviewProblem(rec *pendingReport) string {
 	if n+len(reportNamedImages(rec.Body))+len(exitFilesFor(rec.Session, rec.Body, e.boardItemByID(rec.Board), nil, false)) > 0 {
 		return ""
 	}
-	return "汇报「要你做的」要用户" + m + "（" + truncateStr(todo, 80) + "），但这份汇报没有随交回的文件、图片，贴给用户的那几段里也没有链接（只写在细节里的用户看不到），只放行文字用户收不到要" + m +
-		"的东西：成品在手就带上放行（ws-pass <成品> \"<给用户的话>\" --verdict ...），否则 ws-forward 打回让工作区用 --file 交回成品或把链接写进「要你做的」那几段"
+	return "汇报「要你做的」要用户" + m + "（" + truncateStr(todo, 80) + "），但这份汇报没有随交回的文件、视频、图片，贴给用户的那几段里也没有链接（只写在细节里的用户看不到），只放行文字用户收不到要" + m +
+		"的东西：成品在手就带上放行（ws-pass <成品> \"<给用户的话>\" --verdict ...），否则 ws-forward 打回让工作区用 --file/--video 交回成品或把链接写进「要你做的」那几段"
 }

@@ -232,11 +232,17 @@ def ref_material(text, c=None, lead=None):
         if c is None:
             return [], [], []
     skip, keep, lines = re.compile(c["skip_heading_re"]), True, []
+    quote, need, in_quote, quoted = c.get("quote_section"), c.get("quote_need_re"), False, []
     for l in text.splitlines():
         if _head(l):
             keep = not skip.search(l)
+            in_quote = bool(quote and quote in l)
         if keep:
-            lines.append(l)
+            (quoted if in_quote else lines).append(l)
+    # #2156 用户 11-29 贴了条推文聊别的事，交活却被逼着附那条推文的图、放行时还拿它比像不像：原话节里的链接只有用户
+    # 说了要照参考做（quote_need_re 命中原话节）才算这件活的参考；交接自己写的参考图、原件、总目标里的链接照旧算
+    if not (quote and need) or re.search(need, text_of(quoted)):
+        lines += quoted
     link, hint, url = re.compile(c["link_re"]), re.compile(c["hint_re"]), re.compile(c["url_re"])
     links = []
     for l in lines:

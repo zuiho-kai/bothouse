@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -544,11 +545,12 @@ func AddForumCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string)
 // threadsCronDesc: the nightly memory-forum threading (contrib/gate/forum_threads.py assign). Same description = same job.
 const threadsCronDesc = "记忆论坛夜间归帖"
 
-// AddThreadsCronJob adds the nightly `forum_threads.py assign` unless it is there: new forum entries are put, one model
-// call per wiki page, under the thread that asks the same thing (a new floor) or open a new thread, so the forum page
-// shows one thread per question instead of one per entry. 06:00 = the author's launchd job (com.zuiho.gate-exp-threads),
-// after the 05:30 settlement. It runs `claude -p` on the bridge's own credentials; the first night threads every
-// entry, later nights only the new ones. Muted. User 11-24 「1+2」: agentm and every install thread nightly.
+// AddThreadsCronJob adds the nightly `forum_threads.py assign` unless it is there: the 06:00 sweep puts every wiki line
+// that has no thread tag yet into a thread of its topic, with the same placement function ingest uses
+// (forum_rules.plan: join a thread of the same object, unsure → the overview thread, a new name → a new thread).
+// 06:00 = the author's launchd job (com.zuiho.gate-exp-threads), after the 05:30 settlement. It asks the free model pool
+// (forum_rules.FREE_BASE, user 11-25 「用ds去做，不要钱」); topics it could not place wait for the next night. Muted.
+// User 11-24 「1+2」: agentm and every install thread nightly; 11-30 「定时总结也要改」.
 func AddThreadsCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string) (bool, error) {
 	jobs, err := c.List()
 	if err != nil {
@@ -602,6 +604,63 @@ func AddReflectorCronJob(c WizardCron, project, sessionKey, gateDir, dataDir, wi
 // start (EnsureWizardWikiCron). Once only: a job the user deleted on purpose afterwards stays deleted.
 const wikiCronEnsuredFile = ".wiki-cron-ensured-v1"
 
+func allExist(paths ...string) bool {
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// wikiCronPython matches the interpreter of a wiki / memory-forum job: the quoted program right before the
+// arguments every one of them is built with (shellRun(py, "-X", "utf8", "-I", ...)).
+var wikiCronPython = regexp.MustCompile(`'([^']+)' -X utf8 -I `)
+
+// RefreshWikiCronPython points the wizard's wiki and memory-forum jobs at ProductPython (>=3.12) on every
+// start. Jobs made before EnsureWizardWikiCron asked for it carry whatever python3 was first on PATH, and
+// one gone or too old fails every run ("shell: exit code 1" every minute for the reflector, #2184). Only
+// the interpreter is replaced; schedule, enabled and mute stay as the user left them. Returns the jobs changed.
+func RefreshWikiCronPython(dataDir string, c WizardCron) ([]string, error) {
+	if dataDir == "" || c == nil {
+		return nil, nil
+	}
+	jobs, err := c.List()
+	if err != nil {
+		return nil, err
+	}
+	ours := map[string]bool{forumCronDesc: true, reflectorCronDesc: true, threadsCronDesc: true}
+	for _, w := range wikiCronJobs {
+		ours[w.desc] = true
+	}
+	var todo []*CronJob
+	for _, j := range jobs {
+		if ours[j.Description] && wikiCronPython.MatchString(j.Exec) {
+			todo = append(todo, j)
+		}
+	}
+	if len(todo) == 0 {
+		return nil, nil
+	}
+	py, err := ProductPython(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	want := cmdQuote(py) + " -X utf8 -I "
+	var changed []string
+	for _, j := range todo {
+		exec := wikiCronPython.ReplaceAllLiteralString(j.Exec, want)
+		if exec == j.Exec {
+			continue
+		}
+		if err := c.SetExec(j.ID, exec); err != nil {
+			return changed, err
+		}
+		changed = append(changed, j.Description)
+	}
+	return changed, nil
+}
+
 // reflectorCronEnsuredFile: the same once-per-data-dir check for the forum reflector job added later (#1317). A separate
 // mark, so installs that already had the v1 check get only the reflector, not again the wiki/forum jobs a user deleted.
 const reflectorCronEnsuredFile = ".reflector-cron-ensured-v1"
@@ -619,6 +678,16 @@ func EnsureWizardWikiCron(dataDir string, c WizardCron, sub string) ([]string, e
 		return nil, nil
 	}
 	mark, rmark := filepath.Join(dataDir, wikiCronEnsuredFile), filepath.Join(dataDir, reflectorCronEnsuredFile)
+	if allExist(mark, rmark, filepath.Join(dataDir, threadsCronEnsuredFile)) {
+		return nil, nil
+	}
+	// The jobs bake in the interpreter wikiPython gives. At bridge start nothing has asked for the product
+	// Python yet, so wikiPython fell back to the first python3 on PATH, unchecked: a 3.8 there crashed
+	// reflector.py every minute (#2184). The gate scripts need ProductPython's >=3.12; no jobs (and no
+	// once-marks) until there is one, the next start tries again.
+	if _, err := ProductPython(dataDir); err != nil {
+		return nil, err
+	}
 	tmark := filepath.Join(dataDir, threadsCronEnsuredFile)
 	_, werr := os.Stat(mark)
 	_, rerr := os.Stat(rmark)

@@ -138,6 +138,12 @@ type ChannelReplyGuidanceProvider interface {
 	ChannelReplyGuidance() string
 }
 
+// LocalDSHRoomResolver maps a bridge session key to the native DSH room it
+// belongs to, when the platform connection is the local DSH gateway.
+type LocalDSHRoomResolver interface {
+	LocalDSHRoomID(sessionKey string) string
+}
+
 // PlatformPromptInjector is an optional interface for agents that can receive
 // platform-specific prompt fragments (e.g., formatting instructions).
 // The engine calls this before StartSession when the platform provides formatting.
@@ -981,6 +987,16 @@ type BackgroundTaskReporter interface {
 // engine starts the replacement as soon as it returns.
 type AgentSessionRestartCloser interface {
 	CloseForRestart() error
+}
+
+// SessionRecycleChecker is an optional interface for agent sessions whose
+// running process should be replaced before the next idle turn (for example,
+// when a file-backed login credential changed). NeedsRecycle must not acquire
+// locks that can block on event delivery and must not close the process itself;
+// the engine closes the old process and starts a replacement resuming the saved
+// conversation ID.
+type SessionRecycleChecker interface {
+	NeedsRecycle() bool
 }
 
 // LiveModeSwitcher is an optional interface for running agent sessions that can

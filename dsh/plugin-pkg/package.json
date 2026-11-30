@@ -53,6 +53,7 @@
     "bothouse-dsh-desk": "0.1.0",
     "bothouse-dsh-devices": "0.1.0",
     "bothouse-dsh-panel": "0.1.0",
+    "node-datachannel": "0.33.7",
     "ws": "8.22.1"
   },
   "bundleDependencies": [

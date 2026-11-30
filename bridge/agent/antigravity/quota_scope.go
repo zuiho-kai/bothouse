@@ -83,7 +83,11 @@ func quotaTokenAccount(raw []byte, fallback string) string {
 	// identity hint for local quota attribution, never authentication.
 	if len(raw) > 0 {
 		var token struct {
-			IDToken string `json:"id_token"`
+			IDToken      string `json:"id_token"`
+			IDTokenEmail string `json:"id_token_email"`
+			Token        struct {
+				RefreshToken string `json:"refresh_token"`
+			} `json:"token"`
 		}
 		if json.Unmarshal(raw, &token) == nil {
 			parts := strings.Split(token.IDToken, ".")
@@ -96,10 +100,34 @@ func quotaTokenAccount(raw []byte, fallback string) string {
 					return claims.Subject
 				}
 			}
+			// agy 1.5.x file credentials often carry only the account email, not
+			// the full id_token. Hash it: the identity must be stable across the
+			// hourly access-token refresh without putting the address into reports.
+			if email := strings.ToLower(strings.TrimSpace(token.IDTokenEmail)); email != "" {
+				return fmt.Sprintf("email:%x", sha256.Sum256([]byte(email)))
+			}
+			// A refresh token normally survives access-token refreshes. It is still
+			// only an identity key here; the secret itself is neither logged nor stored.
+			if token.Token.RefreshToken != "" {
+				return fmt.Sprintf("refresh:%x", sha256.Sum256([]byte(token.Token.RefreshToken)))
+			}
 		}
-		// Without a subject, hide old data on any credential change rather
+		// Without a stable identifier, hide old data on any credential change rather
 		// than treating every account in one directory as the same account.
 		return fmt.Sprintf("credential:%x", sha256.Sum256(raw))
 	}
 	return fallback
+}
+
+// quotaTokenFileIdentity is the credential identity a file-backed agy process
+// will use, or "" when no readable file credential exists.
+func quotaTokenFileIdentity(home string) string {
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	raw, err := readQuotaToken(home)
+	if err != nil {
+		return ""
+	}
+	return quotaTokenAccount(raw, "")
 }

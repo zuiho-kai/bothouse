@@ -9,7 +9,9 @@
 //
 // PNPM overrides the pnpm command (CI: PNPM="npx -y pnpm@10.34.7").
 import { execSync, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 const dsh = join(import.meta.dirname, '..')
@@ -18,6 +20,30 @@ const out = join(core, 'dsh_bundle')
 const pnpm = process.env.PNPM || 'pnpm'
 
 for (const dir of ['collab', 'packages']) rmSync(join(out, dir), { recursive: true, force: true })
+
+// #2185: the channel page bothouse runs without DSH (collab/standalone.mjs) needs the plugin's pure-JS npm
+// dependency, ws, next to it (node-datachannel is native, one build per OS: remote-p2p.mjs loadDatachannel
+// installs it the first time a phone calls from outside, #2190): node_modules/ws here is found from collab/ by node's lookup, so a fresh
+// machine needs no npm install. The version is the one collab/package.json pins; npm pack when no checkout has it.
+const wsVersion = JSON.parse(readFileSync(join(dsh, 'collab/package.json'), 'utf8')).dependencies.ws
+const wsOut = join(out, 'node_modules/ws')
+const wsHave = () => { try { return JSON.parse(readFileSync(join(wsOut, 'package.json'), 'utf8')).version === wsVersion } catch { return false } }
+if (!wsHave()) {
+  rmSync(wsOut, { recursive: true, force: true })
+  const tmp = mkdtempSync(join(tmpdir(), 'dshbundle-ws-'))
+  execSync(`npm pack ws@${wsVersion} --silent`, { cwd: tmp, stdio: ['ignore', 'ignore', 'inherit'] })
+  // #2190 审查 13: the tarball must be the one collab/pnpm-lock.yaml recorded (its sha512), not whatever the registry gives today.
+  // \r?\n: a Windows checkout (core.autocrlf) gives the lock file CRLF line ends.
+  const lock = readFileSync(join(dsh, 'collab/pnpm-lock.yaml'), 'utf8')
+  const want = new RegExp(`\\r?\\n  ws@${wsVersion.replace(/\./g, '\\.')}:\\r?\\n    resolution: \\{integrity: (sha512-[^}\\s]+)\\}`).exec(lock)?.[1]
+  const got = `sha512-${createHash('sha512').update(readFileSync(join(tmp, `ws-${wsVersion}.tgz`))).digest('base64')}`
+  if (want === undefined || got !== want) throw new Error(`dshbundle: ws ${wsVersion} tarball ${got} does not match collab/pnpm-lock.yaml (${want ?? 'not recorded'})`)
+  execSync(`tar -xzf ws-${wsVersion}.tgz`, { cwd: tmp, stdio: 'inherit' })
+  mkdirSync(join(out, 'node_modules'), { recursive: true })
+  cpSync(join(tmp, 'package'), wsOut, { recursive: true })
+  rmSync(tmp, { recursive: true, force: true })
+  if (!wsHave()) throw new Error(`dshbundle: ws ${wsVersion} not unpacked into ${wsOut}`)
+}
 
 // collab: everything the plugin runs or serves; tests, their fixtures and install leftovers stay out.
 const skipDirs = new Set(['node_modules', 'test', 'ui-snap', 'desk-e2e'])

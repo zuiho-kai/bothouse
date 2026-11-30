@@ -13,11 +13,11 @@
       PAGE 不给 = lint 页预算报告里的页（lint.check 的 warns，≥ lint.WARN 的页），上次跑过后没改的跳过（--all 不跳）
       --dry 只打印合并样例，不写文件
 """
-import hashlib, json, os, re, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import invalidate, lint, lossless  # noqa: E402
+import forum_rules, invalidate, lint, lossless  # noqa: E402
 
 from wikiroot import wiki_root  # noqa: E402
 WIKI = wiki_root(__file__, __name__)  # see wikiroot.py: one rule for every tool
@@ -34,7 +34,8 @@ PROMPT = """你在整理一个 Markdown 知识库的一页。这页是按时间�
 就知道这件事现在怎么样。拿不准就不合。下面这些不合：
 - 不同的事件、不同的决定、并列的几条事实（哪怕话题相近）；
 - 以「曾以为」「曾选」开头的行（那是专门留着防止旧方案被重提的记录）；
-- 意思不同的两条用户原话定案。
+- 意思不同的两条用户原话定案；
+- 不同帖的行：行前标了〔帖 编号〕的，只和同一帖的行合；没标帖的只和没标帖的合（记忆论坛一帖一个对象，合并不跨帖）。
 
 现行说法怎么写（照 Mem0 UPDATE：保留信息更多的那个，合进新内容）：
 - 以最新的那行为准写现在为真的说法；旧行里仍然为真、新行没再说的要点也带上；已经被推翻的旧说法不写；
@@ -52,15 +53,15 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["groups"
 
 def codex_ask(prompt):
     """同 invalidate.codex_ask，换成本脚本的 schema。"""
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        json.dump(SCHEMA, sf)
-        sf.flush()
-        r = subprocess.run(["codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
+    with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
+        sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
+        sf.write_text(json.dumps(SCHEMA), encoding="utf-8")
+        r = subprocess.run([shutil.which("codex") or "codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
+                            "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"],
                            input=prompt, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
-        return Path(out.name).read_text(encoding="utf-8")
+        return out.read_text(encoding="utf-8")
 
 
 def claude_ask(prompt, model="sonnet"):
@@ -105,9 +106,17 @@ def entries(text):
     return out
 
 
+def thread(line):
+    """行所在的帖编号（没标注 = None）。"""
+    t = forum_rules.parse(line)
+    return t.tid if t else None
+
+
 def render(p, rel, text):
     lines = text.split("\n")
-    rows = [f"[{k}] ({sec}) " + "\n    ".join(lines[j] for j in blk) for k, (_, sec, blk) in enumerate(entries(text))]
+    tag = lambda i: f"〔帖 {thread(lines[i])}〕" if thread(lines[i]) else ""
+    rows = [f"[{k}] ({sec}){tag(i)} " + "\n    ".join(forum_rules.body(lines[j]) for j in blk)
+            for k, (i, sec, blk) in enumerate(entries(text))]
     return f"## 页 {p}：{rel}\n" + "\n".join(rows)
 
 
@@ -118,10 +127,14 @@ def valid(g, ents, lines):
         return "编号不对或不到 2 行"
     if len({ents[k][1] for k in idx}) != 1:
         return "跨节"
+    if len({thread(lines[ents[k][0]]) for k in idx}) != 1:
+        return "跨帖"
     src = "\n".join(lines[j] for k in idx for j in ents[k][2])
     if any(invalidate.OVERTURNED.match(lines[ents[k][0]]) for k in idx):
         return "含「曾…」行"
     now = (g.get("now") or "").strip("\n").rstrip()
+    if "<!--" in now:
+        return "现行说法带了标注（标注由程序接旧行的帖）"
     rows = now.split("\n")
     if not rows[0].startswith("- ") or any(not r.startswith("  - ") for r in rows[1:]) \
             or any(len(r) > lint.BODY_LINE for r in rows):
@@ -233,6 +246,7 @@ def run(root=None, pages=None, ask=None, dry=False, skip_same=True, log=print):
             new = apply(text, picks) if picks else text
             if picks and not dry:
                 (root / rel).write_text(new, encoding="utf-8")
+                new = adopt(root, rel, [[lines[b[0]] for b in bl] for bl, _ in picks], [now for _, now in picks], log) or new
             if picks:
                 done.append((rel, body_chars(text), body_chars(new), len(picks)))
             st[rel] = hashlib.sha256(new.encode()).hexdigest()
@@ -241,28 +255,89 @@ def run(root=None, pages=None, ask=None, dry=False, skip_same=True, log=print):
     return done, samples, calls
 
 
-def restate(root=None, pages=None, ask=None, commit=False, label="restate", log=print, skip_same=True):
-    """在干净的 git 树上跑 run()；lossless（HEAD 对现在）不过、或 lint 多出新错，整次回滚（同 consolidate.consolidate）。"""
+def adopt(root, rel, olds, nows, log=print):
+    """合并出的现行说法接旧行的帖（forum_rules.adopt）：旧行里有结论楼就接结论楼的标注（新行接任结论，旧行在历史节），
+    否则接第一条带标注的旧行。帖可能跨同主题的兄弟页，整个主题一起重编楼号。返回 rel 的新文本（没动返回 None）。"""
+    exists = lambda r: (root / r).is_file()
+    topic = forum_rules.topic_of(rel, exists)
+    rels = forum_rules.topic_pages(root, topic) or [rel]
+    pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
+    links = []
+    for old, now in zip(olds, nows):
+        tags = [t for t in (forum_rules.parse(x) for x in old) if t]
+        first = now.split("\n")[0].strip()
+        k = next((i for i, x in enumerate(pages.get(rel, [])) if x.strip() == first), None)
+        if tags and k is not None:
+            links.append((rel, k, next((t for t in tags if t.conclusion), tags[0])))
+    if not links:
+        return None
+    out, _ = forum_rules.adopt(topic, pages, links, log=lambda m: log(f"restate {m}"))
+    for r, ls in (out or {}).items():
+        if ls != pages[r]:
+            (root / r).write_text("\n".join(ls), encoding="utf-8")
+    return "\n".join(out[rel]) if out else None
+
+
+REPAIR_MAX = 30  # 一夜最多修几个主题的帖（问模型的那些；号池单次 6–110 秒，回填实测 calls.jsonl），其余下一夜接着修
+
+
+def repair(root, ask, log=print, limit=REPAIR_MAX):
+    """夜里修帖（用户 11-30「做梦那个也要改」）：每个已分帖的主题查 forum_rules.problems（无结论、多结论、结论在历史、
+    楼号乱、太小、太大、坏标题），有毛病的交 forum_rules.plan(mode="repair")：结论楼号机器修，太小太大坏标题拆散重分。
+    返回 [(主题, 改了的页, 修补说明)]。"""
+    root = Path(root)
+    exists = lambda r: (root / r).is_file()
+    rels = [p.relative_to(root).as_posix() for p in sorted(root.rglob("*.md"))]
+    out, asked = [], 0
+    for topic, ps in forum_rules.group_topics(rels, exists).items():
+        if asked >= limit:
+            log(f"restate threads: 已修 {limit} 个主题，其余下一夜")
+            break
+        pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in ps}
+        if not forum_rules.threads(pages) or not forum_rules.problems(pages):
+            continue
+        try:
+            new, rep = forum_rules.plan(topic, pages, ask, mode="repair", log=lambda m: log(f"restate threads {m}"))
+        except Exception as e:  # noqa: BLE001 — 一个主题坏了不挡别的主题
+            log(f"restate threads {topic}: {type(e).__name__}: {e}"[:300])
+            continue
+        asked += bool(rep["calls"])
+        changed = [r for r in (new or {}) if new[r] != pages[r]]
+        for r in changed:
+            (root / r).write_text("\n".join(new[r]), encoding="utf-8")
+        if changed:
+            out.append((topic, changed, rep["fixes"]))
+    return out
+
+
+def restate(root=None, pages=None, ask=None, commit=False, label="restate", log=print, skip_same=True, thread_ask=None):
+    """在干净的 git 树上跑 run()；lossless（HEAD 对现在）不过、或 lint 多出新错，整次回滚（同 consolidate.consolidate）。
+    thread_ask 给了（夜里 restate_pass 给 forum_rules.free_ask）就接着 repair() 修帖，和合并一起验、一起提交。"""
     root = Path(root or WIKI)
     if git(root, "status", "--porcelain", "--untracked-files=normal").stdout.strip():
         return False, "tree not clean; restate runs on a committed tree only", []
     before = set(lint.check(root)[0])
     done, samples, calls = run(root, pages, ask, log=log, skip_same=skip_same)
-    if not done:
+    fixed = repair(root, thread_ask, log) if thread_ask else []
+    if not done and not fixed:
         return True, f"nothing to do ({calls} call(s))", samples
+    touched = sorted({d[0] for d in done} | {r for _, rs, _ in fixed for r in rs})
     miss = lossless.missing(lossless.corpus("HEAD", root), lossless.corpus(None, root))
     new_errs = [e for e in lint.check(root)[0] if e not in before]
     if miss or new_errs:
-        git(root, "checkout", "--", *[d[0] for d in done])
+        git(root, "checkout", "--", *touched)
         return False, "\n".join(x for x in (lossless.report(miss), "\n".join(new_errs[:lossless.SHOW])) if x), samples
     n = sum(d[3] for d in done)
     summary = f"{len(done)} page(s), {n} group(s): " + ", ".join(f"{d[0]} {d[1]}→{d[2]}" for d in done)
+    if fixed:
+        summary += f"; threads repaired in {len(fixed)} topic(s): " + ", ".join(t for t, _, _ in fixed)
     if commit:
         day = time.strftime("%Y-%m-%d")
         with open(root / "log.md", "a", encoding="utf-8") as f:
             f.write(f"\n## [{day}] restructure | {label}\n" + "".join(
-                f"- {d[0]}: 合并新旧说法 {d[3]} 组，正文 {d[1]}→{d[2]} 字，旧行进「## 历史」\n" for d in done))
-        git(root, "add", "-A", "--", *[d[0] for d in done], "log.md")
+                f"- {d[0]}: 合并新旧说法 {d[3]} 组，正文 {d[1]}→{d[2]} 字，旧行进「## 历史」\n" for d in done) + "".join(
+                f"- {t}: 修帖（只改行尾标注）：{'；'.join(fx[:3])[:200]}\n" for t, _, fx in fixed))
+        git(root, "add", "-A", "--", *touched, "log.md")
         git(root, "commit", "-qm", f"restructure: {label}")
     return True, summary, samples
 
@@ -274,7 +349,8 @@ def main(argv):
         done, samples, calls = run(root, pages or None, dry=True, skip_same="--all" not in argv)
         ok, summary = True, f"dry: {len(done)} page(s), {calls} call(s): " + ", ".join(f"{d[0]} {d[1]}→{d[2]}" for d in done)
     else:
-        ok, summary, samples = restate(root, pages or None, commit="--commit" in argv, skip_same="--all" not in argv)
+        ok, summary, samples = restate(root, pages or None, commit="--commit" in argv, skip_same="--all" not in argv,
+                                       thread_ask=forum_rules.free_ask)
     for rel, olds, now in samples:
         print(f"\n### {rel}\n" + "\n".join(f"  旧 {o[:200]}" for o in olds) + f"\n  新 {now}")
     print(("OK " if ok else "REVERTED ") + summary)

@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """记忆论坛楼层帖（#1177）：新内容先找同题帖跟楼，没有才开新帖；手工合帖、挪楼。
 
-归帖就写在 wiki 行尾（forum_scores.TAG：<!-- 帖 t编号·N楼 -->，一楼那行另带 题「…」 述「…」），不另存表
+归帖就写在 wiki 行尾（forum_scores.TAG：<!-- 帖 t编号·N楼 -->，一楼那行另带 题「…」 述「…」 结论「…」），不另存表
 （用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）。编号、票按去掉标注后的行算，所以加标注不动旧票。
 读它的是 forum_scores.thread_of（推送）和 forum_page（网页）。改了主 wiki 就提交。
 
-  python3 forum_threads.py assign [--dry]     # 论坛里还不在表里的条（推过或投过票的）按页一批问模型：跟哪个帖，还是开新帖
+  python3 forum_threads.py assign [--dry] [--limit N]  # 06:00 扫尾：各库每个主题里没标帖的楼，用 ingest 同一个落帖函数
+                                                       # （forum_rules.plan）分进帖；主题还没分过帖的整主题一起分
   python3 forum_threads.py merge <帖A> <帖B…>  # 帖B… 的楼并进帖A，楼层按日期重排
   python3 forum_threads.py move <页#哈希> <帖|new>  # 一楼挪到别的帖，或单独开新帖（错归时用）
   python3 forum_threads.py import <旧 threads.json>  # 把旧版归帖表一次写进 wiki 行尾
@@ -20,28 +21,19 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import forum_scores as fs  # noqa: E402
-import wiki_search  # noqa: E402
 
-MODEL = os.environ.get("FORUM_THREADS_MODEL", "sonnet")  # 沿用第一次归帖（notes/forum-threads-1177/cluster.py MODEL）
-BASE = os.environ.get("FORUM_THREADS_BASE", "")  # 设了就走这个 OpenAI 兼容口（本机 magpie 号池跑 DS，不花钱：用户 11-25「用ds去做，不要钱」）
+# 默认走免费号池（forum_rules.FREE_BASE / FREE_MODEL：本机 magpie 跑 DS，用户 11-25「用ds去做，不要钱」，11-30 只走免费池）；
+# 环境变量照旧能改。FORUM_THREADS_BASE 设成空串才退回 claude -p（花钱，不默认）。
+MODEL = os.environ.get("FORUM_THREADS_MODEL") or fs.rules.FREE_MODEL
+BASE = os.environ.get("FORUM_THREADS_BASE", fs.rules.FREE_BASE)
+SWEEP_MAX = int(os.environ.get("FORUM_SWEEP_MAX") or 80)  # 一次扫尾最多问几个主题（号池单次 6–110 秒，回填 calls.jsonl 实测），其余明天接着
 ASK_TIMEOUT = 600  # 一批最多等 10 分钟：接口挂住时不让夜间任务一直不退（#1891 agentm 上旧网关挂住实测）
-CANDS = wiki_search.TOP  # 每条给模型看的候选帖数：沿用 wiki_search 前 TOP 行
 
 # 归帖照 NGA 集中贴（用户 11-24「标题应该是一个功能，一个项目，一个模块」「标题应该类似知乎nga论坛的样子」）：
 # NGA 标题「[集中贴,另开锁删]12.0 至暗之夜 ROLL职业专用」「[心得] 12.1.5…攻略」——方括号版块 + 对象，同一对象只一帖、另开的并回。
 STYLE = """标题写成「[版块] 对象」：版块是它属于的项目或大功能，对象是具体的功能、模块、版本或角色名。
 只写名词，不写问句，不带结论，不写「现在/是否/怎么/每轮有啥」这类话（结论在楼里，会变；标题不变）。
 例：「[bothouse 发版] v0.1.43」「[注入] 小日子页」「[记忆论坛] 票和评分」「[外出定时] 龙娘「想想瑞凤」」。"""
-
-PROMPT = """记忆论坛照 NGA 集中贴：一个帖讲一个功能 / 项目 / 模块，下面每楼是关于它的一条说法（新说法、更正、补充都跟在同一帖，
-新的会把旧的顶下去）。一个对象只开一帖。
-下面每条新记忆后面列了几个候选帖（同页的帖排在前面）。新记忆讲的对象候选帖里已经有了，就跟那帖（thread 填它的序号），
-哪怕问的角度不同；候选帖里没有这个对象，才开新帖：thread 填 null，并给新帖起标题和一句描述（这帖管什么，不写结论）。
-""" + STYLE + """
-同一批里几条新记忆讲同一个对象、又没有候选帖可跟的，给它们填同一个新标题。
-只输出 JSON：{{"assign":[{{"item":<新记忆序号>,"thread":<候选帖序号或 null>,"title":"<thread 为 null 时填>","desc":"<同上>"}}]}}
-
-{items}"""
 
 REGROUP = """记忆论坛要照 NGA 集中贴重新归帖：一个帖讲一个功能 / 项目 / 模块，同一对象的说法都在同一帖的楼里。
 下面是 wiki 页「{page}」上现有的帖（一题一问的旧标题，后面是几楼）。把讲同一个对象的帖分成一组并成一帖，给每组起新标题和一句描述。
@@ -56,10 +48,6 @@ def load():
     return {"version": 2, "threads": fs.scan()}
 
 
-def _clean(x):
-    return re.sub(r"\s+", " ", (x or "").replace("-->", "->")).strip()
-
-
 def title_for(th, line):
     """帖子标题写回前重算（#1187）：从一楼原文截出来的标题（是原文开头一段，不是模型起的问句）按 forum_page.title_of 重截，
     这样括号、引号、网址、时间里不会断开；模型起的标题原样留。"""
@@ -72,10 +60,10 @@ def title_for(th, line):
 
 
 def tag_of(th, f, line=""):
-    t = f" <!-- 帖 {th['tid']}·{f['floor']}楼"
-    if f["floor"] == 1 and (th.get("title") or th.get("desc")):
-        t += f" 题「{_clean(title_for(th, line))}」" + (f" 述「{_clean(th['desc'])}」" if th.get("desc") else "")
-    return t + " -->"
+    """标注文字（语法在 forum_rules.render）；结论楼标记跟着楼走，重排楼号不丢。"""
+    one = f["floor"] == 1 and (th.get("title") or th.get("desc"))
+    return fs.rules.render(th["tid"], f["floor"], conclusion=bool(f.get("conclusion")),
+                           title=title_for(th, line) if one else "", desc=th.get("desc", "") if one else "")
 
 
 def save(t):
@@ -191,11 +179,6 @@ def move(t, cid, to):
     renumber(dst)
 
 
-def grams(s):
-    s = re.sub(r"\s+", "", s)
-    return {s[i:i + 2] for i in range(len(s) - 1)}
-
-
 def ask(prompt):
     if BASE:
         import urllib.error
@@ -226,66 +209,91 @@ def ask(prompt):
     return json.loads(m.group(0)), j.get("total_cost_usd", 0)
 
 
-def assign(dry=False):
-    import forum_page
-    posts = {f"{p['page']}#{p['id']}": p for p in forum_page.data()["posts"]}
-    t = load()
-    have = {f["id"] for th in t["threads"] for f in th["floors"]}
-    new = [cid for cid, p in posts.items() if cid not in have and (p["title"] or p["rest"])]
-    text = {cid: (p["title"] + "。" + p["rest"]).strip("。") for cid, p in posts.items()}
-    cands = [th for th in t["threads"] if th.get("title")]
-    sig = [grams(th["title"] + th.get("desc", "") + "".join(posts[f["id"]]["title"] for f in th["floors"] if f["id"] in posts))
-           for th in cands]  # 帖子的字面：标题 + 描述 + 各楼标题
-    by_page = collections.defaultdict(list)
-    for cid in new:
-        by_page[cid.partition("#")[0]].append(cid)  # 按页一批，同 cluster.py 第一次归帖
-    joined = opened = 0
-    cost = 0.0
-    for chunk in by_page.values():
-        menu, blocks = [], []
-        for i, cid in enumerate(chunk, 1):
-            g = grams(text[cid])
-            pg = cid.partition("#")[0]  # 同页的帖排前面（页 = 版块，同一对象多半在同页，#1978）
-            best = sorted(range(len(cands)), key=lambda j: (pg not in cands[j].get("pages", ()),
-                                                            -len(g & sig[j]) / (len(sig[j]) ** .5 or 1)))[:CANDS]
-            menu.append(best)
-            lines = "\n".join(f"  {n}. {cands[j]['title']} —— {cands[j].get('desc', '')}" for n, j in enumerate(best, 1))
-            blocks.append(f"新记忆 {i}：{text[cid]}\n候选帖：\n{lines}")
-        try:
-            res, c = ask(PROMPT.format(items="\n\n".join(blocks)))
-        except subprocess.TimeoutExpired:  # 接口挂住：后面各批也会挂，停下，已归的照写，剩下的下次再来
-            print("TIMEOUT", chunk[0], file=sys.stderr)
-            break
-        except Exception as e:  # noqa: BLE001  这批失败就留到下次，不写半份
-            print("FAIL", chunk[0], e, file=sys.stderr)
+def fact_pages(root):
+    """库里的事实页（相对路径；forum_rules.is_fact_page，隐藏目录剪掉，同 md_files）。"""
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        out += [(Path(d) / x).relative_to(root).as_posix() for x in sorted(files) if x.endswith(".md") and not x.startswith(".")]
+    return [r for r in out if fs.rules.is_fact_page(r)]
+
+
+def dirty_pages(root):
+    """库里有未提交改动的页（不是 git 库 = 空）：扫尾不碰，下次再来（#1263 同 save）。"""
+    if not (Path(root) / ".git").exists():
+        return set()
+    d = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", "status", "--porcelain", "--untracked-files=all"],
+                       capture_output=True, text=True)
+    return {l[3:] for l in d.stdout.splitlines()}
+
+
+def commit(root, names, msg):
+    """主 wiki 的改动提交；提交被拒（pre-commit 无损检查等）就把本次写的页换回（同 save）。返回 True = 提交了。"""
+    root = Path(root)
+    if not names or not (root / ".git").exists():
+        return False
+    subprocess.run(["git", "-C", str(root), "add", "--", *names], check=False)
+    c = subprocess.run(["git", "-C", str(root), "commit", "-q", "-m", msg, "--", *names], capture_output=True, text=True)
+    if c.returncode:
+        subprocess.run(["git", "-C", str(root), "checkout", "HEAD", "--", *names], check=False)
+        print("COMMIT REFUSED, page(s) put back: " + (c.stderr or c.stdout).strip()[-600:], file=sys.stderr)
+        return False
+    return True
+
+
+def assign(dry=False, limit=None, ask_fn=None):
+    """06:00 扫尾（用户 11-30「定时总结也要改」）：主 wiki 和各角色 wiki，每个主题（forum_rules.group_topics）里没标帖的楼，
+    交 forum_rules.plan(mode="sweep")——和 ingest 落帖同一个函数：跟同主题已有帖，拿不准进总览帖，新名字的对象才开新帖；
+    主题还没分过帖的整主题一起分（同回填）。问模型走免费号池（forum_rules.free_ask）。
+    有未提交改动的页所在主题这次跳过；一个主题出错不挡别的；一次最多问 limit 个主题，其余下次。主 wiki 的改动提交。"""
+    R = fs.rules
+    limit = SWEEP_MAX if limit is None else limit
+    ask_fn = ask_fn or R.free_ask
+    stat = {"topics": 0, "asked": 0, "placed": 0, "pages_changed": 0, "held": 0, "errors": 0, "left": 0, "dry": dry}
+    for root in fs.roots():
+        if not root.is_dir():
             continue
-        cost += c
-        done, fresh = set(), {}
-        for a in res.get("assign", []):
-            i, n = a.get("item"), a.get("thread")
-            if not isinstance(i, int) or not 1 <= i <= len(chunk) or i in done:
+        exists = lambda r, root=root: (root / r).is_file()
+        dirty = dirty_pages(root)
+        written = []
+        for topic, rels in R.group_topics(fact_pages(root), exists).items():
+            try:
+                pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
+            except (OSError, UnicodeDecodeError):
                 continue
-            done.add(i)
-            cid = chunk[i - 1]
-            if isinstance(n, int) and 1 <= n <= len(menu[i - 1]):
-                th = cands[menu[i - 1][n - 1]]
-                joined += 1
-            elif (a.get("title") or "") in fresh:
-                th = fresh[a["title"]]
-                joined += 1
-            else:
-                th = {"tid": key(cid), "title": a.get("title") or posts[cid]["title"], "desc": a.get("desc") or "", "floors": []}
-                t["threads"].append(th)
-                cands.append(th)
-                sig.append(grams(th["title"] + th["desc"] + posts[cid]["title"]))
-                fresh[th["title"]] = th
-                opened += 1
-            nxt = max((f["floor"] for f in th["floors"]), default=0) + 1  # 新说法跟在最后一楼
-            th["floors"].append({"floor": nxt, "id": cid, "date": date_of(text[cid])})
-            th["pages"] = pages_of(th)
-    if not dry:
-        save(t)
-    print(json.dumps({"new": len(new), "joined": joined, "opened": opened, "cost": round(cost, 3), "dry": dry}, ensure_ascii=False))
+            if not R.untagged(pages):
+                continue
+            stat["topics"] += 1
+            if dirty & set(rels):
+                stat["held"] += 1
+                continue
+            if stat["asked"] >= limit:
+                stat["left"] += 1
+                continue
+            try:
+                new, rep = R.plan(topic, pages, ask_fn, mode="sweep",
+                                  log=lambda m: print(f"sweep {fs.page_key(topic, root)}: {m}", file=sys.stderr))
+            except Exception as e:  # noqa: BLE001 — 一个主题坏了不挡别的
+                stat["errors"] += 1
+                print(f"FAIL {topic}: {type(e).__name__}: {e}"[:300], file=sys.stderr)
+                continue
+            stat["asked"] += bool(rep["calls"])
+            stat["errors"] += bool(rep["errors"])
+            stat["placed"] += rep["placed"]
+            for r in (new or {}):
+                if new[r] == pages[r] or dry:
+                    continue
+                fd, tmp = tempfile.mkstemp(dir=(root / r).parent, prefix=".ft-", suffix=".md")
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write("\n".join(new[r]))
+                os.replace(tmp, root / r)  # 整页换，推送和网页不读到半页
+                written.append(r)
+        stat["pages_changed"] += len(written)
+        if root == fs.WIKI and written:
+            commit(root, written, f"forum: 06:00 扫尾落帖 {len(written)} 页（forum_threads assign）")
+    fs._tcache.clear()
+    print(json.dumps(stat, ensure_ascii=False))
+    return stat
 
 
 def regroup(out, limit=0, only=None):
@@ -369,7 +377,7 @@ if __name__ == "__main__":
     if not a:
         sys.exit(__doc__)
     if a[0] == "assign":
-        assign(dry="--dry" in a)
+        assign(dry="--dry" in a, limit=int(a[a.index("--limit") + 1]) if "--limit" in a else None)
     elif a[0] == "regroup":  # regroup <计划.json> [--limit N] [--page 页…]
         lim = int(a[a.index("--limit") + 1]) if "--limit" in a else 0
         only = a[a.index("--page") + 1:] if "--page" in a else None
