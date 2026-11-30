@@ -67,6 +67,12 @@ var googleClientSecretRe = regexp.MustCompile(fmt.Sprintf(`GOCSPX-[A-Za-z0-9_-]{
 // when scanning the binary.
 var googleClientSecretLen = len("GOCSPX-") + googleClientSecretBody
 
+var googleClientIDRe = regexp.MustCompile(`[0-9]{10,}-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com`)
+
+// googleClientIDLen bounds the chunk carry-over. Source: agy 1.5.20's three
+// embedded client ids are 72-73 bytes; this leaves room for a longer numeric id.
+const googleClientIDLen = 128
+
 // quotaState caches the last quota report and the in-memory access token.
 // The zero value is ready to use.
 type quotaState struct {
@@ -78,8 +84,10 @@ type quotaState struct {
 	token        string
 	tokenExp     time.Time
 	tokenAccount string
+	clientID     string
 	secret       string
 	binSecret    map[string][]string // binary path -> client secret candidates
+	binClientID  map[string][]string // binary path -> OAuth client id candidates
 
 	// test hooks
 	httpClient *http.Client
@@ -440,9 +448,35 @@ func (q *quotaState) accessToken(ctx context.Context, raw []byte, account, cmd s
 	if file.Token.RefreshToken == "" {
 		return "", errors.New("antigravity: token file has no refresh_token")
 	}
-	clientID := idTokenAudience(file.IDToken)
-	if clientID == "" {
-		return "", errors.New("antigravity: cannot determine OAuth client id from id_token")
+	q.mu.Lock()
+	knownClientID := q.clientID
+	q.mu.Unlock()
+	clientIDs := []string{}
+	if knownClientID != "" {
+		clientIDs = append(clientIDs, knownClientID)
+	}
+	if aud := idTokenAudience(file.IDToken); aud != "" && aud != knownClientID {
+		clientIDs = append(clientIDs, aud)
+	}
+	// agy 1.5.x file credentials can omit id_token entirely (only id_token_email
+	// remains). The installed-application client ids are public metadata embedded
+	// in the same binary as the client secrets; try them instead of declaring the
+	// credential unreadable once the hourly access token expires.
+	moreIDs, idScanErr := q.clientIDCandidates(cmd)
+	for _, id := range moreIDs {
+		duplicate := false
+		for _, existing := range clientIDs {
+			duplicate = duplicate || existing == id
+		}
+		if !duplicate {
+			clientIDs = append(clientIDs, id)
+		}
+	}
+	if len(clientIDs) == 0 {
+		if idScanErr != nil {
+			return "", idScanErr
+		}
+		return "", errors.New("antigravity: cannot determine OAuth client id")
 	}
 
 	var candidates []string
@@ -463,20 +497,26 @@ func (q *quotaState) accessToken(ctx context.Context, raw []byte, account, cmd s
 	}
 
 	var lastErr error
-	for _, secret := range candidates {
-		tok, exp, err := q.refreshToken(ctx, clientID, secret, file.Token.RefreshToken)
-		if err != nil {
-			lastErr = err
-			if ctx.Err() != nil {
-				break
+	for _, clientID := range clientIDs {
+		for _, secret := range candidates {
+			tok, exp, err := q.refreshToken(ctx, clientID, secret, file.Token.RefreshToken)
+			if err != nil {
+				lastErr = err
+				if ctx.Err() != nil {
+					break
+				}
+				continue
 			}
-			continue
+			q.mu.Lock()
+			q.secret = secret
+			q.clientID = clientID
+			q.mu.Unlock()
+			q.setToken(tok, exp, account)
+			return tok, nil
 		}
-		q.mu.Lock()
-		q.secret = secret
-		q.mu.Unlock()
-		q.setToken(tok, exp, account)
-		return tok, nil
+		if ctx.Err() != nil {
+			break
+		}
 	}
 	return "", lastErr
 }
@@ -525,6 +565,40 @@ func (q *quotaState) refreshToken(ctx context.Context, clientID, secret, refresh
 		return "", time.Time{}, errors.New("antigravity: token refresh returned no access_token")
 	}
 	return out.AccessToken, q.clock().Add(time.Duration(out.ExpiresIn) * time.Second), nil
+}
+
+// clientIDCandidates scans the agy binary once (per path) for Google's public
+// installed-application OAuth client ids.
+func (q *quotaState) clientIDCandidates(cmd string) ([]string, error) {
+	path := q.binaryPath
+	if path == "" {
+		p, err := exec.LookPath(cmd)
+		if err != nil {
+			return nil, fmt.Errorf("antigravity: locate %q: %w", cmd, err)
+		}
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			p = real
+		}
+		path = p
+	}
+	q.mu.Lock()
+	if s, ok := q.binClientID[path]; ok {
+		q.mu.Unlock()
+		return s, nil
+	}
+	q.mu.Unlock()
+
+	found, err := scanFileForPattern(path, googleClientIDRe, googleClientIDLen)
+	if err != nil {
+		return nil, err
+	}
+	q.mu.Lock()
+	if q.binClientID == nil {
+		q.binClientID = map[string][]string{}
+	}
+	q.binClientID[path] = found
+	q.mu.Unlock()
+	return found, nil
 }
 
 // secretCandidates scans the agy binary once (per path) for Google OAuth

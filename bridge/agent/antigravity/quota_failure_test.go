@@ -380,3 +380,34 @@ func TestNativeTrajectoryQuotaResetBounds(t *testing.T) {
 		}
 	}
 }
+
+// agy 1.5.x omits result.conversation_id on these refusals. The stream process
+// is already bound to one conversation, so the typed native refusal must still
+// classify instead of collapsing to the bare ERROR.
+func TestStreamSession_QuotaRefusalResultWithoutConversationID(t *testing.T) {
+	info := quotaErrorInfo("QUOTA_EXHAUSTED", "gemini-4-neon-high", "119h44m34.368678793s", "2026-12-04T17:41:23Z")
+	trajectory := liveQuotaTrajectory("fixture-conversation", liveQuotaRecord(429, info, quotaRetryInfo))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, trajectory)
+	}))
+	t.Cleanup(server.Close)
+	base, err := newAntigravitySession(context.Background(), "echo", nil, t.TempDir(), "", "plan", "fixture-conversation", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = base.Close() })
+	s := &streamSession{antigravitySession: base, busy: true, quota: &nativeQuota{pid: 123, address: server.URL, csrf: "fixture-csrf"}}
+	for _, raw := range []string{
+		`{"event":"step_update","step_update":{"conversation_id":"fixture-conversation","step_index":0,"state":"DONE","step_type":"user_input"}}`,
+		`{"event":"step_update","step_update":{"conversation_id":"fixture-conversation","step_index":1,"state":"ERROR","step_type":"error_message"}}`,
+		`{"event":"result","result":{"status":"ERROR","response":"","error":"provider prose stays unread"}}`,
+	} {
+		var ev agyStreamEvent
+		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
+			t.Fatal(err)
+		}
+		s.handleStreamEvent(ev)
+	}
+	terminal := <-s.events
+	assertQuotaNotice(t, terminal, "119h44m34s")
+}

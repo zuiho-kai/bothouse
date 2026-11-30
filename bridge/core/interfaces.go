@@ -983,6 +983,16 @@ type AgentSessionRestartCloser interface {
 	CloseForRestart() error
 }
 
+// SessionRecycleChecker is an optional interface for agent sessions whose
+// running process should be replaced before the next idle turn (for example,
+// when a file-backed login credential changed). NeedsRecycle must not acquire
+// locks that can block on event delivery and must not close the process itself;
+// the engine closes the old process and starts a replacement resuming the saved
+// conversation ID.
+type SessionRecycleChecker interface {
+	NeedsRecycle() bool
+}
+
 // LiveModeSwitcher is an optional interface for running agent sessions that can
 // apply a mode change immediately without restarting the process.
 type LiveModeSwitcher interface {

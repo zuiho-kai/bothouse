@@ -37,7 +37,12 @@ type streamSession struct {
 	activeTools  map[int]bool
 	tempFiles    []string
 	quota        *nativeQuota
+	// processCredentialIdentity is the file-backed login this process started with.
+	// Immutable after construction so NeedsRecycle never needs s.mu.
+	processCredentialIdentity string
 }
+
+var _ core.SessionRecycleChecker = (*streamSession)(nil)
 
 type agyStreamEvent struct {
 	Event          string `json:"event"`
@@ -68,6 +73,7 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 	}
 	processCtx, cancel := context.WithCancel(base.ctx)
 	s := &streamSession{antigravitySession: base, cancelProcess: cancel, stallTimeout: stallTimeout}
+	s.processCredentialIdentity = quotaTokenFileIdentity("")
 	s.quota, err = newNativeQuota()
 	if err != nil {
 		cancel()
@@ -125,6 +131,19 @@ func newStreamSession(ctx context.Context, cmd string, extraArgs []string, workD
 // which only works for the one-process-per-turn transport.
 func (s *streamSession) CancelTurn() error {
 	return fmt.Errorf("antigravity: stream transport cannot cancel a single turn")
+}
+
+// NeedsRecycle implements core.SessionRecycleChecker. It reports whether a
+// file-backed login changed to a different account after this stream process
+// started. Lock-free and side-effect-free: Alive() only reports liveness, and
+// the engine closes the idle process and resumes the saved conversation ID.
+func (s *streamSession) NeedsRecycle() bool {
+	initial := s.processCredentialIdentity
+	if initial == "" {
+		return false
+	}
+	current := quotaTokenFileIdentity("")
+	return current != "" && current != initial
 }
 
 func (s *streamSession) Send(prompt, _ string, images []core.ImageAttachment, files []core.FileAttachment) error {
@@ -258,10 +277,11 @@ func (s *streamSession) readStream(proc *exec.Cmd, stdout io.ReadCloser) {
 // trackToolLocked surfaces agy tool steps as progress so a long autonomous
 // turn is visible and keeps the engine's idle timer alive. Tool output is not
 // forwarded: it may contain credentials and the final answer summarizes it.
-func (s *streamSession) trackToolLocked(ev agyStreamEvent) {
+// Returns the event to emit after the caller releases s.mu.
+func (s *streamSession) trackToolLocked(ev agyStreamEvent) (core.Event, bool) {
 	step := ev.Step
 	if step.Type != "tool" || step.Index == nil {
-		return
+		return core.Event{}, false
 	}
 	idx := *step.Index
 	name := step.ToolName
@@ -270,7 +290,7 @@ func (s *streamSession) trackToolLocked(ev agyStreamEvent) {
 	}
 	if step.State == "ACTIVE" {
 		if s.activeTools[idx] {
-			return
+			return core.Event{}, false
 		}
 		if s.activeTools == nil {
 			s.activeTools = make(map[int]bool)
@@ -280,8 +300,7 @@ func (s *streamSession) trackToolLocked(ev agyStreamEvent) {
 		if params == nil {
 			params = map[string]any{}
 		}
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: name, ToolInput: formatAgyToolInput(params), ToolInputRaw: params, SessionID: s.CurrentSessionID()})
-		return
+		return core.Event{Type: core.EventToolUse, ToolName: name, ToolInput: formatAgyToolInput(params), ToolInputRaw: params, SessionID: s.CurrentSessionID()}, true
 	}
 	wasActive := s.activeTools[idx]
 	delete(s.activeTools, idx)
@@ -289,69 +308,81 @@ func (s *streamSession) trackToolLocked(ev agyStreamEvent) {
 		// Report completion (DONE → success) so progress cards can mark the
 		// step 成功/失败 like other agents; the output itself stays private.
 		ok := step.State == "DONE"
-		s.emit(core.Event{Type: core.EventToolResult, ToolName: name, ToolStatus: strings.ToLower(step.State), ToolSuccess: &ok, SessionID: s.CurrentSessionID()})
+		return core.Event{Type: core.EventToolResult, ToolName: name, ToolStatus: strings.ToLower(step.State), ToolSuccess: &ok, SessionID: s.CurrentSessionID()}, true
 	}
+	return core.Event{}, false
 }
 
 func (s *streamSession) handleStreamEvent(ev agyStreamEvent) {
 	if ev.ConversationID != "" {
 		s.chatID.Store(ev.ConversationID)
 	}
+	var outgoing [2]core.Event
+	n := 0
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.touchLocked()
 	switch ev.Event {
 	case "init":
-		s.emit(core.Event{Type: core.EventText, SessionID: s.CurrentSessionID()})
+		outgoing[n] = core.Event{Type: core.EventText, SessionID: s.CurrentSessionID()}
+		n++
 	case "step_update":
 		if s.busy {
 			s.turn.observe(ev)
-			s.trackToolLocked(ev)
+			if toolEv, ok := s.trackToolLocked(ev); ok {
+				outgoing[n] = toolEv
+				n++
+			}
 		}
 		if s.busy && ev.Step.Type == "agent_response" && ev.Step.TextDelta != "" {
 			if strings.TrimSpace(ev.Step.TextDelta) != "" {
 				s.streamed = true
 			}
-			s.emit(core.Event{Type: core.EventText, Content: ev.Step.TextDelta, SessionID: s.CurrentSessionID()})
+			outgoing[n] = core.Event{Type: core.EventText, Content: ev.Step.TextDelta, SessionID: s.CurrentSessionID()}
+			n++
 		}
 	case "result":
-		if !s.busy {
-			return
-		}
-		if ev.Result.ConversationID != "" {
-			s.chatID.Store(ev.Result.ConversationID)
-		}
-		content := ev.Result.Response
-		if s.streamed {
-			content = "" // the result repeats the streamed answer
-		}
-		succeeded := ev.Result.Status == "SUCCESS"
-		var failure error
-		if !succeeded {
-			succeeded, failure = s.verifyFailedTurn(ev)
-			if succeeded {
-				slog.Warn("antigravity: CLI reported failure but the native turn completed cleanly; treating as success", "turn_start", s.turn.start, "turn_end", s.turn.last)
+		if s.busy {
+			if ev.Result.ConversationID != "" {
+				s.chatID.Store(ev.Result.ConversationID)
+			}
+			content := ev.Result.Response
+			if s.streamed {
+				content = "" // the result repeats the streamed answer
+			}
+			succeeded := ev.Result.Status == "SUCCESS"
+			var failure error
+			if !succeeded {
+				succeeded, failure = s.verifyFailedTurn(ev)
+				if succeeded {
+					slog.Warn("antigravity: CLI reported failure but the native turn completed cleanly; treating as success", "turn_start", s.turn.start, "turn_end", s.turn.last)
+				}
+			}
+			streamed := s.streamed
+			s.finishTurnLocked()
+			if !succeeded {
+				event := core.Event{Type: core.EventError, Error: failure, Content: ev.Result.Response, SessionID: s.CurrentSessionID()}
+				if reset, ok := quotaFailureOf(failure); ok {
+					// The provider's own record says this turn was refused for a spent
+					// quota: hand the engine the typed fact (reset time, upstream
+					// status) instead of leaving it to guess from the error text.
+					// Permanent: a re-send of the same turn gets the same refusal.
+					event.Metadata = core.WithQuotaExhausted(nil, reset)
+					event.ErrorKind = core.ErrorKindPermanent
+					event.ErrorStatus = providerStatusTooManyRequests
+				}
+				outgoing[n] = event
+				n++
+			} else if !streamed && strings.TrimSpace(content) == "" {
+				outgoing[n] = core.Event{Type: core.EventError, Error: core.ErrEmptyAgentResponse, SessionID: s.CurrentSessionID()}
+				n++
+			} else {
+				outgoing[n] = core.Event{Type: core.EventResult, Content: content, SessionID: s.CurrentSessionID(), Done: true}
+				n++
 			}
 		}
-		s.finishTurnLocked()
-		if !succeeded {
-			event := core.Event{Type: core.EventError, Error: failure, Content: ev.Result.Response, SessionID: s.CurrentSessionID()}
-			if reset, ok := quotaFailureOf(failure); ok {
-				// The provider's own record says this turn was refused for a spent
-				// quota: hand the engine the typed fact (reset time, upstream
-				// status) instead of leaving it to guess from the error text.
-				// Permanent: a re-send of the same turn gets the same refusal.
-				event.Metadata = core.WithQuotaExhausted(nil, reset)
-				event.ErrorKind = core.ErrorKindPermanent
-				event.ErrorStatus = providerStatusTooManyRequests
-			}
-			s.emit(event)
-			return
-		}
-		if !s.streamed && strings.TrimSpace(content) == "" {
-			s.emit(core.Event{Type: core.EventError, Error: core.ErrEmptyAgentResponse, SessionID: s.CurrentSessionID()})
-			return
-		}
-		s.emit(core.Event{Type: core.EventResult, Content: content, SessionID: s.CurrentSessionID(), Done: true})
+	}
+	s.mu.Unlock()
+	for i := 0; i < n; i++ {
+		s.emit(outgoing[i])
 	}
 }

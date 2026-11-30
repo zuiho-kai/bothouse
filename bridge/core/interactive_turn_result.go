@@ -737,6 +737,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	// Check for queued messages — if present, continue the event loop
 	// for the next turn instead of returning.
 	noTask := workspaceHoldsNoTask(e, turn.sessionKey) // before state.mu: it reads the workspace record
+	needsRecycle := agentSessionNeedsRecycle(turn.agentSession)
 	turn.state.mu.Lock()
 	// A time limit that claimed the turn that just ended finishes first: a stop that
 	// closed the session dropped the queue, so no next turn starts on a dead session.
@@ -763,8 +764,9 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			"dropped", droppedStale,
 		)
 	}
-	// maomao fork: during a capacity cooldown leave the queue to the drain loop, which defers it.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 {
+	// maomao fork: during a capacity cooldown or a session recycle, leave the
+	// queue to the drain loop, which defers it or restarts the process cleanly.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
