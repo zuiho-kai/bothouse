@@ -105,6 +105,10 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		return false
 	}
 
+	// Count the turn for the bot-loop pause before its reply goes out, so the teammate's answer
+	// to it is judged on the new count (bot_loop_pause.go).
+	e.noteBotLoopTurn(turn.sessionKey, turn.toolCount)
+
 	// Mark clean exit so unsolicited reader preserves buffered events.
 	turn.state.mu.Lock()
 	turn.state.eventsNeedResync = false
