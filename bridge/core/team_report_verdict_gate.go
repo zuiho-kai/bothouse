@@ -33,16 +33,34 @@ var (
 // report (Waiting) and a batch delivery are not final: their verifier may legitimately report a
 // partial check or a question, so the gate only applies to a final report.
 func verdictGateProblem(rec *pendingReport, verdict string) string {
+	return verdictGateProblemWithScope(rec, verdict, false, "")
+}
+
+// verdictGateProblemWithScope enforces outcome checks (deferred/unmet) on both verdict and
+// unverified, while checking incomplete-review wording only against verdict when scopeChecked is
+// false so out-of-scope disclosures in unverified and explicit --scope-checked passes are not
+// misclassified.
+func verdictGateProblemWithScope(rec *pendingReport, verdict string, scopeChecked bool, unverified string) string {
 	if rec == nil || rec.Waiting || rec.Batch {
 		return ""
 	}
 	board := rec.Board
-	for _, sentence := range verdictSentences(verdict) {
-		sentence = strings.TrimSpace(sentence)
-		if sentence == "" {
-			continue
+	if why := verdictOutcomeProblem(board, verdict); why != "" {
+		return why
+	}
+	if strings.TrimSpace(unverified) != "" {
+		if why := verdictOutcomeProblem(board, unverified); why != "" {
+			return why
 		}
-		sentence = verdictAbsolveRe.ReplaceAllString(sentence, "")
+	}
+	if scopeChecked {
+		return ""
+	}
+	return verdictIncompleteProblem(board, verdict)
+}
+
+func verdictOutcomeProblem(board int, text string) string {
+	for _, sentence := range cleanVerdictSentences(text) {
 		if m := verdictDeferRe.FindString(sentence); m != "" {
 			return fmt.Sprintf("验收结论把决定留给了别人（「%s」），这件活不能这样收口，任务没有关。"+
 				"二选一：你能定的，直接把结论写进 --verdict 再放行；要用户定的，先在本频道用 "+
@@ -53,12 +71,39 @@ func verdictGateProblem(rec *pendingReport, verdict string) string {
 			return fmt.Sprintf("验收结论说用户原话要的目标没达到（「%s」），不能按做完收，任务没有关。"+
 				"没做到就 ws-forward --id %d \"打回：哪条没做到、要补什么\"，或者接着派下一轮；做到了再放行。", m, board)
 		}
+	}
+	return ""
+}
+
+func verdictIncompleteProblem(board int, verdict string) string {
+	for _, sentence := range cleanVerdictSentences(verdict) {
 		if m := verdictIncompleteRe.FindString(sentence); m != "" {
-			return fmt.Sprintf("验收结论自己说没看完/没核（「%s」），这不算验收，任务没有关。"+
-				"把交接里用户原话要的结果逐条核完，再写 --verdict 放行；核不了就 ws-forward --id %d 打回让工作区补证据。", m, board)
+			return fmt.Sprintf("验收结论自己说没看完/没核（「%s」），默认规则不能放行，任务没有关。"+
+				"若确实没核完，核完再放行或 ws-forward --id %d 打回让工作区补证据；"+
+				"若指派范围内已核完、仅需如实说明范围外未验项，请把范围外未验项改写进 --unverified \"<说明>\"；"+
+				"若范围内已全核、仅因描述根因或引用字眼带到该词，放行时加 --scope-checked 显式确认。", m, board)
 		}
 	}
 	return ""
+}
+
+func cleanVerdictSentences(text string) []string {
+	var out []string
+	for _, sentence := range verdictSentences(text) {
+		sentence = strings.TrimSpace(verdictAbsolveRe.ReplaceAllString(strings.TrimSpace(sentence), ""))
+		if sentence != "" {
+			out = append(out, sentence)
+		}
+	}
+	return out
+}
+
+func formatStoredVerdict(verdict, unverified string) string {
+	unverified = strings.TrimSpace(unverified)
+	if unverified == "" {
+		return verdict
+	}
+	return verdict + "\n未验（范围外）：" + unverified
 }
 
 // verdictSentences splits a verdict at sentence ends so an absolved clause (「没看的部分：无」)

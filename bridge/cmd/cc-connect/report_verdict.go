@@ -23,6 +23,8 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	reason := fs.String("reason", "", "reject: why it goes back")
 	carried := fs.Bool("with-files", false, "pass: the caller sends the deliverables with this pass itself")
 	noVideo := fs.Bool("no-video", false, "pass: explicitly declare this task delivers no video")
+	scopeChecked := fs.Bool("scope-checked", false, "pass: explicitly declare all assigned expectations were verified")
+	unverified := fs.String("unverified", "", "pass: out-of-scope items disclosed as unverified")
 	var sums []string
 	fs.Func("carries", "pass: a file the caller sends with this pass; the report does not post its own copy (repeatable)", func(path string) error {
 		b, err := os.ReadFile(path)
@@ -36,20 +38,25 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 		return 2
 	}
 	if *id <= 0 {
-		fmt.Fprintf(stderr, "usage: bothouse report %s --id <board item> [--verdict ...|--reason ...] [--no-video]\n", action)
+		fmt.Fprintf(stderr, "usage: bothouse report %s --id <board item> [--verdict ...|--reason ...] [--no-video] [--scope-checked] [--unverified ...]\n", action)
 		return 2
 	}
 	text := *verdict
+	outOfScope := ""
 	if action == "reject" {
 		text = *reason
+	} else {
+		outOfScope = strings.TrimSpace(*unverified)
 	}
 	body, _ := json.Marshal(map[string]any{
-		"board":        *id,
-		"action":       action,
-		"verdict":      text,
-		"carried":      *carried,
-		"carried_sums": sums,
-		"no_video":     action == "pass" && *noVideo,
+		"board":         *id,
+		"action":        action,
+		"verdict":       text,
+		"carried":       *carried,
+		"carried_sums":  sums,
+		"no_video":      action == "pass" && *noVideo,
+		"scope_checked": action == "pass" && *scopeChecked,
+		"unverified":    outOfScope,
 	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)
 	if err != nil {
