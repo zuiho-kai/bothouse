@@ -8,6 +8,41 @@ import json, os, re, sqlite3, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# never the real home: ingest/manuals read HOME and WIKI_DIR at import, so both point at a temp dir before the import,
+# and a guard fails the test at once if anything still writes under the real home or starts a real model CLI
+import pwd
+REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+_HOME = tempfile.mkdtemp(prefix="ingest-test-home-")
+os.environ.update({"HOME": _HOME, "WIKI_DIR": os.path.join(_HOME, "wiki"),
+                   "MANUALS_SKILLS": os.path.join(_HOME, "skills"), "MANUALS_LINKS": os.path.join(_HOME, "links"),
+                   "MANUALS_STATE": os.path.join(_HOME, "manuals.json"),
+                   "MANUALS_PENDING_DIR": os.path.join(_HOME, "pending")})
+_OK = tuple(os.path.realpath(d) + os.sep for d in (_HOME, tempfile.gettempdir()))
+_WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+
+def _real_home(path):
+    if isinstance(path, int):
+        return False
+    path = os.path.realpath(os.fsdecode(path))
+    return (path + os.sep).startswith(REAL_HOME + os.sep) and not path.startswith(_OK) and "__pycache__" not in path
+
+
+def _guard(event, args):
+    if event == "open":
+        path, mode, flags = args
+        if (any(c in (mode or "") for c in "wax+") or (flags or 0) & _WRITE) and _real_home(path):
+            raise PermissionError(f"test wrote under the real home: {path}")
+    elif event in ("os.remove", "os.rename", "os.replace", "os.mkdir", "os.rmdir", "shutil.rmtree", "shutil.move"):
+        if _real_home(args[0]) or (event in ("os.rename", "os.replace") and _real_home(args[1])):
+            raise PermissionError(f"test {event} under the real home: {args[:2]}")
+    elif event == "subprocess.Popen":
+        argv = args[1] if isinstance(args[1], (list, tuple)) else [args[1] or args[0]]
+        if argv and os.path.basename(os.fsdecode(str(argv[0]))) in ("codex", "claude"):
+            raise PermissionError(f"test started a real model CLI: {argv[:3]}")
+
+
+sys.addaudithook(_guard)
 # never the real session record: a test that reaches sessionlog.sync() reads and writes a temp store
 os.environ["AGENT_SESSIONS_DIR"] = tempfile.mkdtemp(prefix="sessionlog-test-")
 os.environ["WIKI_BRIDGE_CONFIG"] = "/nonexistent-bridge-config"  # the four fallback bots, not the machine's roster
@@ -36,7 +71,7 @@ def put_lint(bin_dir):
 
 
 def tearDownModule():
-    subprocess.run(["rm", "-rf", _LOG_DIR])
+    subprocess.run(["rm", "-rf", _LOG_DIR, _HOME])
 
 
 import lint
@@ -109,6 +144,145 @@ class Fake(unittest.TestCase):
         sh(self.w, "git", "add", "-A")
         sh(self.w, "git", "commit", "-qm", msg)
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.w, capture_output=True, text=True).stdout.strip()
+
+
+H3 = """---
+name: h3
+description: fixture
+---
+# H3 本机出视频
+
+## 现状
+- H3 原版 11-29 重下后能出片，入口 ~/ai/h3/h3batch.sh，每镜 77–94 秒。
+- FastH3 蒸馏版本机能跑，四步出 5 秒。
+- SANA-WM 只出图不出视频。
+
+## 关键事实
+- 权重在 ~/ai/h3/weights，共 41 GB。
+- 测速基线：M3 Ultra 单镜 77 秒。
+- Metal 引擎比 MPS 快 18%。
+
+## 历史
+- 11-20 以为 H3 不能出片。
+"""
+
+
+def h3_tagged(split_at=None):
+    """ai/h3.md 落过帖：整页一帖（结论 = 第一条现状楼）；split_at = n 时前 n 楼一帖、其余一帖。"""
+    import forum_rules
+    ls = H3.split("\n")
+    fl = [("ai/h3.md", f["ln"]) for f in forum_rules.floors(ls)]
+    parts = [fl] if split_at is None else [fl[:split_at], fl[split_at:]]
+    plan = [{"title": t, "desc": "本机 H3", "floors": ps, "conclusion": ps[0]}
+            for t, ps in zip(("H3 本机出视频", "H3 权重和测速"), parts)]
+    return forum_rules.place({"ai/h3.md": ls}, plan)["ai/h3.md"]
+
+
+class ForumPlace(Fake):
+    """ingest 落帖（forum_place）：推翻旧行的新行接旧行的帖和结论；其余交 plan 在同主题已有帖里挑；没分过帖的主题不动。"""
+
+    def setUp(self):
+        super().setUp()
+        import forum_rules
+        self.fr = forum_rules
+        self.real_invalidate = self.invalidate.temp_original
+        (self.w / "ai").mkdir()
+
+    def write(self, ls):
+        (self.w / "ai/h3.md").write_text("\n".join(ls))
+
+    def insert(self, ls, after, text):
+        k = next(i for i, x in enumerate(ls) if x.startswith(after))
+        return ls[:k + 1] + [text] + ls[k + 1:]
+
+    def test_overturn_takes_old_thread_and_conclusion(self):
+        ls = h3_tagged()
+        old = next(self.fr.parse(x) for x in ls if "11-29 重下后能出片" in x)
+        self.assertTrue(old.conclusion)
+        self.write(ls)
+        self.commit("h3")
+        newline = "- H3 原版 11-30 换 Metal 引擎后每镜 60 秒，入口不变。"
+        self.write(self.insert(ls, "## 现状", newline))
+
+        def ask(prompt):  # invalidate：新行 n=0 推翻旧结论行
+            block = prompt.split("## GROUP 0")[1]
+            idx = int(block.split("11-29 重下后能出片")[0].rsplit("idx=", 1)[1].split(",", 1)[0])
+            return json.dumps({"results": [{"g": 0, "n": 0, "contradicted_facts": [idx]}]})
+
+        links = []
+        moved, _, _ = self.real_invalidate(self.w, ask=ask, log=lambda m: None, links=links)
+        self.assertEqual(moved, 1)
+        self.assertEqual([(r, n) for r, _, n in links], [("ai/h3.md", newline)])
+        self.assertEqual(self.fr.parse(links[0][1]).tid, old.tid)
+        logs = []
+        done = I.forum_place(self.w, links, ask=lambda _: (_ for _ in ()).throw(AssertionError("不该问模型")),
+                             log=logs.append)
+        self.assertEqual(done, 1, logs)
+        out = (self.w / "ai/h3.md").read_text().split("\n")
+        t = next(self.fr.parse(x) for x in out if x.startswith(newline))
+        self.assertEqual((t.tid, t.conclusion, t.floor), (old.tid, True, 1))
+        hist = out[out.index("## 历史"):]
+        h = next(self.fr.parse(x) for x in hist if "11-29 重下后能出片" in x)
+        self.assertEqual((h.tid, h.conclusion), (old.tid, False))
+        self.assertEqual(sum(1 for x in out if (p := self.fr.parse(x)) and p.tid == old.tid and p.conclusion), 1)
+
+    def test_other_line_joins_thread_by_plan(self):
+        ls = h3_tagged(split_at=3)
+        self.write(ls)
+        self.commit("h3")
+        newline = "- H3 显存峰值 48 GB，开两路会 OOM。"
+        self.write(self.insert(ls, "## 关键事实", newline))
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            return json.dumps({"threads": [{"thread": 1, "items": [0], "conclusion": None}]})
+
+        self.assertEqual(I.forum_place(self.w, [], ask=ask, log=lambda m: None), 1)
+        out = (self.w / "ai/h3.md").read_text().split("\n")
+        t = next(self.fr.parse(x) for x in out if x.startswith(newline))
+        want = {self.fr.parse(x).tid for x in ls if self.fr.parse(x) and self.fr.parse(x).title == "H3 权重和测速"}
+        self.assertEqual({t.tid}, want)
+        self.assertFalse(t.conclusion)
+        self.assertEqual(len(asked), 1)
+
+    def test_untagged_topic_left_for_sweep_and_errors_not_fatal(self):
+        self.write(H3.split("\n"))
+        self.commit("h3")
+        self.write(self.insert(H3.split("\n"), "## 关键事实", "- H3 显存峰值 48 GB。"))
+        logs = []
+        self.assertEqual(I.forum_place(self.w, [], ask=lambda _: 1 / 0, log=logs.append), 0)
+        self.assertTrue(any("06:00 扫尾" in m for m in logs), logs)
+        self.write(self.insert(h3_tagged(), "## 关键事实", "- H3 显存峰值 48 GB。"))
+        logs = []
+        self.assertEqual(I.forum_place(self.w, [], ask=lambda _: 1 / 0, log=logs.append), 0)  # 模型挂了：只记日志
+        self.assertTrue(any("落帖失败" in m or "模型" in m for m in logs), logs)
+
+
+class ThreadWhole(Fake):
+    """SPLIT 验收：拆之前一页上的帖，拆完还在一页上（整帖搬）。"""
+
+    def test_cut_thread_rejected_whole_thread_ok(self):
+        (self.w / "ai").mkdir()
+        ls = h3_tagged(split_at=3)
+        (self.w / "ai/h3.md").write_text("\n".join(ls))
+        self.commit("h3")
+        import forum_rules
+        tags = [(i, forum_rules.parse(x)) for i, x in enumerate(ls) if forum_rules.parse(x)]
+        a = {t.tid for _, t in tags if t.title == "H3 本机出视频"}.pop()
+        head = "---\nname: {n}\ndescription: d\n---\n# {n}\n\n"
+        (self.w / "ai/h3").mkdir()
+        first = [ls[i] for i, t in tags if t.tid == a]
+        rest = [ls[i] for i, t in tags if t.tid != a]
+        (self.w / "ai/h3/run.md").write_text(head.format(n="run") + "\n".join(first) + "\n")
+        (self.w / "ai/h3/weights.md").write_text(head.format(n="weights") + "\n".join(rest) + "\n")
+        (self.w / "ai/h3.md").write_text(head.format(n="h3") + "- 见 [run](h3/run.md)、[weights](h3/weights.md)\n")
+        self.assertEqual(I.thread_whole(["ai/h3.md"]), "")
+        (self.w / "ai/h3/run.md").write_text(head.format(n="run") + "\n".join(first[:1]) + "\n")
+        (self.w / "ai/h3/weights.md").write_text(head.format(n="weights") + "\n".join(first[1:] + rest) + "\n")
+        msg = I.thread_whole(["ai/h3.md"])
+        self.assertIn(a, msg)
+        self.assertIn("move whole threads", msg)
 
 
 class Speakers(unittest.TestCase):
@@ -2104,7 +2278,11 @@ class MainLoop(unittest.TestCase):
                 with mock.patch.multiple(I, LOCK=d / "lock", QUEUE=queue, MIRROR_TO=None, pull=lambda: None, prepare=lambda: None,
                                          push=lambda: None, state=lambda: sqlite3.connect(":memory:"),
                                          lint_pass=lambda db: calls.append("lint_pass"), ready=ready, run=run, dream=dream,
-                                         split_pass=lambda *x: None, review=lambda *x: calls.append("review")), \
+                                         split_pass=lambda *x: None, review=lambda *x: calls.append("review"),
+                                         # every other nightly stage is stubbed too: a real one ran on the machine's
+                                         # wiki and model CLIs (restate_pass, manuals.run, scold_pass)
+                                         scold_pass=lambda: None, restate_pass=lambda: None), \
+                        mock.patch("manuals.run", lambda **kw: None), \
                         mock.patch.object(sys, "argv", ["ingest.py", flag]), \
                         mock.patch.dict(os.environ, {"WIKI_INGEST": ""}):
                     try:
