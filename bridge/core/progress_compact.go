@@ -774,8 +774,9 @@ func (w *compactProgressWriter) mirrorWriter() *compactProgressWriter {
 	return w.mirror
 }
 
-// moveToMirror starts the thread copy with the steps shown so far, then takes this card down so
-// the thread's card is the only one. A platform that cannot delete keeps both.
+// moveToMirror starts the thread copy with the steps shown so far. This card stays where it is:
+// the workspace keeps its card and the task post holds a copy (workspace_display.go; user 11-30
+// 「我任务卡也没了」 — the 10-30 move took the workspace's card down).
 func (w *compactProgressWriter) moveToMirror() {
 	m := w.mirror
 	if w.style != progressStyleCard || m.style != progressStyleCard {
@@ -785,24 +786,10 @@ func (w *compactProgressWriter) moveToMirror() {
 		m.items = append([]ProgressCardEntry(nil), w.items...)
 		m.entries = append([]string(nil), w.entries...)
 		m.steps, m.truncated, m.startedAt = w.steps, w.truncated, w.startedAt
-		if !m.renderCard() || !m.push() {
-			return
+		if m.renderCard() {
+			m.push()
 		}
 	}
-	if w.handle != nil {
-		cleaner, ok := w.platform.(PreviewCleaner)
-		if !ok {
-			return
-		}
-		callCtx, cancel := w.withAPITimeout()
-		err := authorizedOutput(callCtx, func() error { return cleaner.DeletePreviewMessage(callCtx, w.handle) })
-		cancel()
-		if err != nil {
-			slog.Warn("progress writer: taking the card down for its thread copy failed", "platform", w.platform.Name(), "error", err)
-			return
-		}
-	}
-	w.moved = true
 }
 
 // Active reports whether this writer renders progress in place (maomao fork).
