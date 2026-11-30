@@ -223,8 +223,12 @@ func TestNoVideoDoesNotBypassReviewAsk(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("status = %d %q, want 200", w.Code, w.Body.String())
 		}
-		if got := p.sentTo("discord:chat1"); len(got) != 1 {
-			t.Fatalf("passed report posts = %d, want 1", len(got))
+		got := p.sentTo("discord:chat1")
+		if len(got) != 2 || !strings.HasPrefix(got[0], "🔍 验收中 #1") {
+			t.Fatalf("posts = %q, want the 验收中 post (the link is a product) then the passed report", got)
+		}
+		if passed := got[1:]; len(passed) != 1 || !strings.HasPrefix(passed[0], "#1 验收通过") {
+			t.Fatalf("passed report posts = %q, want 1 starting with 「#1 验收通过」", passed)
 		}
 	})
 }
