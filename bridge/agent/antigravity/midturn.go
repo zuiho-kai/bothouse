@@ -154,7 +154,7 @@ func (as *antigravitySession) SendMidTurn(prompt, _ string, images []core.ImageA
 // SendMidTurn for the persistent stream transport: a turn is running while busy.
 func (s *streamSession) SendMidTurn(prompt, _ string, images []core.ImageAttachment, files []core.FileAttachment) error {
 	s.mu.Lock()
-	busy := s.busy && s.antigravitySession.Alive()
+	busy := s.busy && s.Alive()
 	s.mu.Unlock()
 	if !busy {
 		return fmt.Errorf("antigravity: no stream turn running")
