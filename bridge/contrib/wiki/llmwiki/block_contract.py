@@ -14,6 +14,7 @@ import re
 import subprocess
 import tarfile
 
+import functools
 import posixpath
 import sys
 
@@ -21,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from forum_rules import FLOOR_TAG  # noqa: E402  forum thread tag at line end: metadata, like lossless
 
 
+@functools.lru_cache(maxsize=1 << 16)  # check() compares every old block with every final one: a regex per pair was minutes
 def key(text):
     """Block text with forum thread tags removed: placing a line in a thread, renumbering floors or moving the
     conclusion only rewrites line-end tags, so coverage compares the facts, not the tags (lossless does the same)."""
@@ -390,6 +392,9 @@ def check(repo, coverage, files, kind='ingest'):
     final = pages(files, indexed=True)
     rows = [row for path, text in final.items() for row in blocks(path, text)]
     counts = Counter(key(row['text']) for row in rows)
+    # set lookups, not a scan of every final block per old block (O(old x final) made a fresh clone's recovery hang)
+    on_page = {(row['path'], key(row['text'])) for row in rows}
+    placed = {(row['path'], row['section'], key(row['text'])) for row in rows}
     updates = {intent['block']: intent for intent in coverage['plan']['updates']}
     edits = {intent['block']: intent for intent in coverage['plan'].get('edits', ())}
     # Old pending sources keep immutable provenance, but an accepted intervening
@@ -448,8 +453,7 @@ def check(repo, coverage, files, kind='ingest'):
                     if destination not in locations:
                         locations.add(destination)
                         todo.append(destination)
-            at_source = any(key(row['text']) == key(old['text']) and row['path'] == old['path'] for row in rows) or any(
-                (row['path'], row['section'], key(row['text'])) in locations for row in rows)
+            at_source = (old['path'], key(old['text'])) in on_page or not locations.isdisjoint(placed)
             if not at_source:
                 errors.append(f"block coverage: {old['path']}:{old['line']} ({old['id']}) has no declared searchable destination")
     for text, count in (required - counts).items():
