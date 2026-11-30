@@ -18,8 +18,11 @@ func init() {
 // gate_url points at it or DSH-native members are set up (they have no project, so a config with
 // only them runs in setup mode and starts the gate there too), and a wizard run in this process
 // reloads it.
-func startGate(cfg *config.Config) *core.GateSupervisor {
+func startGate(cfg *config.Config) (*core.GateSupervisor, error) {
 	core.SetLocalGatePort(cfg.Gate.Port)
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		return nil, err
+	}
 	core.PersistGatePort = config.SetGatePort
 	want := core.DSHRouteConfigured()
 	for _, p := range cfg.Projects {
@@ -34,5 +37,25 @@ func startGate(cfg *config.Config) *core.GateSupervisor {
 	gs.SetVectorURL(cfg.Gate.GateVectorURL())
 	core.SetActiveGateSupervisor(gs)
 	gs.Run(want)
-	return gs
+	return gs, nil
+}
+
+func syncConfiguredGateTeam(cfg *config.Config) error {
+	snapshot := core.WizardSnapshot{}
+	fallback, fallbackCount := "", 0
+	for _, p := range cfg.Projects {
+		workDir, _ := p.Agent.Options["work_dir"].(string)
+		snapshot.Projects = append(snapshot.Projects, core.WizardExistingProject{
+			Name: p.Name, DisplayName: p.TeamName, AgentType: p.Agent.Type,
+			WorkDir: workDir, Platforms: platformOptsByType(p.Platforms), GateURL: p.GateURL,
+		})
+		if _, _, primary := projectTeamStatus(cfg.DataDir, p); primary {
+			fallback, fallbackCount = p.Name, fallbackCount+1
+		}
+	}
+	if fallbackCount != 1 {
+		fallback = ""
+	}
+	_, err := core.SyncGateTeam(cfg.DataDir, snapshot, fallback)
+	return err
 }
