@@ -2028,7 +2028,10 @@ def claude(instruction, stdin="", label="?", context=None, model=None, api=False
             raise ClaudeModelError(error)
     else:
         out, cost = (r.stdout or r.stderr)[-500:], 0
-    if r.returncode and not api and any(q in out.lower() for q in QUOTA_TEXT):
+    # Every subscription window ("hit your 5-hour / weekly / session limit") is a quota refusal, not a model failure:
+    # counting it as one opened a self-fix pause on 21 sessions (wiki .ingest.log 2026-11-27 15:58–16:02).
+    refused = r.returncode or (res is not None and res.get("is_error"))
+    if refused and not api and (QUOTA_RE.search(out.lower()) or any(q in out.lower() for q in QUOTA_TEXT)):
         global quota_hit
         quota_hit = True
     return r.returncode == 0 and not res.get("is_error"), out.strip(), cost
