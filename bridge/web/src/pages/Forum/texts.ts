@@ -16,6 +16,8 @@ export interface ForumTexts {
   moreHits: (n: number) => string
   onlyHits: (n: number, q: string) => string
   showAll: (n: number) => string
+  shown: (n: number, all: number) => string
+  loadMore: string
   posts: string
   gone: (n: number) => string
   score: string
@@ -55,6 +57,8 @@ const zh: ForumTexts = {
   moreHits: (n) => `另 ${n} 楼命中`,
   onlyHits: (n, q) => `只列了命中「${q}」的 ${n} 楼`,
   showAll: (n) => `显示全部 ${n} 楼`,
+  shown: (n, all) => `已显示 ${n} / ${all} 帖`,
+  loadMore: '加载更多',
   posts: '帖子',
   gone: (n) => `页里已改动或删掉的 ${n} 条（显示推送时的原文）`,
   score: '分',
@@ -95,6 +99,8 @@ const en: ForumTexts = {
   moreHits: (n) => `${n} more match`,
   onlyHits: (n, q) => `showing the ${n} ${n === 1 ? 'answer' : 'answers'} matching "${q}"`,
   showAll: (n) => `show all ${n}`,
+  shown: (n, all) => `Showing ${n} of ${all} threads`,
+  loadMore: 'Load more',
   posts: 'Posts',
   gone: (n) => `${n} edited or removed from their page (shown as pushed)`,
   score: 'score',
@@ -130,6 +136,8 @@ const ja: ForumTexts = {
   moreHits: (n) => `ほか ${n} 件ヒット`,
   onlyHits: (n, q) => `「${q}」にヒットした ${n} 件だけ表示`,
   showAll: (n) => `全 ${n} 件を表示`,
+  shown: (n, all) => `${all} スレッド中 ${n} 件を表示`,
+  loadMore: 'さらに読み込む',
 }
 
 const all: Record<string, ForumTexts> = { zh, en, ja }

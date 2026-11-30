@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { MessagesSquare, RotateCw } from 'lucide-react';
 import { Button, LoadingState, PageHeader } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { getForum, type ForumPost, type ForumResp, type ForumThread, type ForumVoter } from '@/api/forum';
+import { getForum, type ForumData, type ForumPost, type ForumResp, type ForumThread, type ForumVoter } from '@/api/forum';
 import { forumTexts, type ForumTexts } from './texts';
-import { buildIndex, parseQuery, queryEmpty, searchForum, type ThreadHit } from './forumSearch';
+import { buildIndex, parseQuery, postKey, queryEmpty, searchForum, type ThreadHit } from './forumSearch';
 
 /**
  * 记忆论坛 (#1143): the memories each role gets per turn, as forum posts — a one-line title, up/down
@@ -87,66 +87,163 @@ function Post({ p, rank, T, tags }: { p: ForumPost; rank: number | null; T: Foru
   );
 }
 
+const LIMIT = 50;
+const DEBOUNCE_MS = 250;
+
+/** A new gate answers /forum?q=&offset=&limit= itself (page(), 4541 threads); an old one ignores the
+ * params, sends the whole forum without total_threads, and the page searches it here (forumSearch). */
+const isServer = (f?: ForumData) => typeof f?.total_threads === 'number';
+
+/** one list row: the thread, its hit floors (most relevant first) and floor counts */
+interface Row {
+  thread: ForumThread;
+  hits: ForumPost[];
+  nHits: number;
+  nAll: number;
+}
+
+const keyMap = (posts: ForumPost[]) => new Map(posts.map((p) => [postKey(p), p] as const));
+
 export default function ForumPage() {
   const { i18n } = useTranslation();
   const T = forumTexts(i18n.language || 'en');
   const [data, setData] = useState<ForumResp | null>(null);
+  const [more, setMore] = useState<ForumData[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [q, setQ] = useState('');
+  const [dq, setDq] = useState('');
+  // old gate seen: search locally from then on, no request per keystroke
+  const [client, setClient] = useState(false);
+  const seq = useRef(0);
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    const id = setTimeout(() => setDq(q.trim()), DEBOUNCE_MS);
+    return () => clearTimeout(id);
+  }, [q]);
+  const serverQ = client ? '' : dq;
+
+  const load = useCallback(async (query: string) => {
+    const n = ++seq.current;
     setLoading(true);
     try {
-      setData(await getForum());
+      const r = await getForum({ q: query, offset: 0, limit: LIMIT });
+      if (n !== seq.current) return;
+      setData(r);
+      setMore([]);
       setError('');
+      if (r.running && r.forum && !isServer(r.forum)) setClient(true);
     } catch (e: any) {
-      setError(e?.message || String(e));
+      if (n === seq.current) setError(e?.message || String(e));
     } finally {
-      setLoading(false);
+      if (n === seq.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(serverQ); }, [load, serverQ]);
 
   const forum = data?.forum;
+  const server = isServer(forum);
   const [params, setParams] = useSearchParams();
   const open = params.get('t') || '';
   const [showAll, setShowAll] = useState(false);
-  const query = useMemo(() => parseQuery(q), [q]);
-  const searching = !queryEmpty(query);
-  const ix = useMemo(() => buildIndex(forum?.posts ?? [], forum?.threads), [forum]);
-  const byKey = ix.byKey;
-  const threads = ix.threads;
-  // 搜索 (user 11-30): whole words, titles before body, only hit floors shown
-  const result = useMemo(() => (searching ? searchForum(ix, query) : null), [ix, query, searching]);
-  const { live, gone } = useMemo(() => {
-    const all: ThreadHit[] = result
-      ? result.threads
-      : threads.map((t) => ({ thread: t, floors: [], score: 0 }));
-    return { live: all.filter((h) => h.thread.alive), gone: all.filter((h) => !h.thread.alive) };
-  }, [result, threads]);
-  const liveTotal = useMemo(() => threads.filter((t) => t.alive).length, [threads]);
   const go = (tid: string) => {
     setShowAll(false);
     setParams(tid ? { t: tid } : {});
   };
 
-  const row = (h: ThreadHit, rank: number | null) => {
-    const t = h.thread;
+  // ---- server mode: pages of threads, each with its own posts
+  const pages = useMemo(() => (server && forum ? [forum, ...more] : []), [server, forum, more]);
+  const srvPosts = useMemo(() => keyMap(pages.flatMap((f) => f.posts)), [pages]);
+  const srvThreads = useMemo(() => pages.flatMap((f) => f.threads ?? []), [pages]);
+  const hasMore = pages.length > 0 && !!pages[pages.length - 1].has_more;
+
+  const loadMore = async () => {
+    const n = seq.current;
+    setLoadingMore(true);
+    try {
+      const r = await getForum({ q: serverQ, offset: srvThreads.length, limit: LIMIT });
+      if (n !== seq.current || !r.forum) return;
+      setMore((m) => [...m, r.forum!]);
+    } catch (e: any) {
+      if (n === seq.current) setError(e?.message || String(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  // ---- client mode (old gate): the whole forum, searched here
+  const query = useMemo(() => parseQuery(dq), [dq]);
+  const searching = server ? !!dq : !queryEmpty(query);
+  const ix = useMemo(() => buildIndex(server ? [] : forum?.posts ?? [], server ? [] : forum?.threads), [forum, server]);
+  const result = useMemo(() => (!server && searching ? searchForum(ix, query) : null), [server, ix, query, searching]);
+
+  const rows: Row[] = useMemo(() => {
+    if (server)
+      return srvThreads.map((t) => {
+        const keys = dq ? t.hits ?? [] : [];
+        return {
+          thread: t,
+          hits: keys.map((k) => srvPosts.get(k)).filter((p): p is ForumPost => !!p),
+          nHits: keys.length,
+          nAll: t.n ?? t.floors.length,
+        };
+      });
+    const all: ThreadHit[] = result ? result.threads : ix.threads.map((t) => ({ thread: t, floors: [], score: 0 }));
+    return all.map((h) => ({ thread: h.thread, hits: h.floors.map((f) => f.post), nHits: h.floors.length, nAll: h.thread.floors.length }));
+  }, [server, srvThreads, srvPosts, dq, result, ix]);
+  const live = rows.filter((r) => r.thread.alive);
+  const gone = rows.filter((r) => !r.thread.alive);
+  const byKey = server ? srvPosts : ix.byKey;
+
+  // ---- open thread: server mode fetches it whole (?t=<tid>&q=), with its hit floors
+  const [detail, setDetail] = useState<{ tid: string; q: string; forum?: ForumData; error?: string } | null>(null);
+  const dseq = useRef(0);
+  useEffect(() => {
+    if (!server || !open) return;
+    const n = ++dseq.current;
+    getForum({ t: open, q: dq })
+      .then((r) => {
+        if (n === dseq.current) setDetail({ tid: open, q: dq, forum: r.forum, error: r.error });
+      })
+      .catch((e: any) => {
+        if (n === dseq.current) setDetail({ tid: open, q: dq, error: e?.message || String(e) });
+      });
+  }, [server, open, dq]);
+  const detailReady = !!detail && detail.tid === open && detail.q === dq;
+
+  let cur: ForumThread | undefined;
+  let curPosts: Map<string, ForumPost> = byKey;
+  let curHits: string[] | undefined;
+  if (server) {
+    if (detailReady) {
+      cur = detail!.forum?.threads?.find((t) => t.tid === open);
+      curPosts = keyMap(detail!.forum?.posts ?? []);
+      curHits = dq ? cur?.hits : undefined;
+    }
+  } else {
+    cur = open ? ix.threads.find((t) => t.tid === open) : undefined;
+    curHits = cur && result ? result.threads.find((h) => h.thread.tid === cur!.tid)?.floors.map((f) => f.key) : undefined;
+  }
+  const onlyHits = !!curHits?.length && !showAll;
+  const curFloors = cur ? (onlyHits ? curHits! : cur.floors) : [];
+
+  const row = (r: Row, rank: number | null) => {
+    const t = r.thread;
     // searching: show the best hit floor, not the thread's top-voted one
-    const top = h.floors.length ? h.floors[0].post : byKey.get(t.top);
+    const top = r.hits[0] ?? byKey.get(t.top);
     return (
       <button
         key={t.tid}
         type="button"
         onClick={() => go(t.tid)}
         data-testid="forum-thread"
-        data-hit={h.floors.map((f) => f.post.id).join(' ') || undefined}
+        data-hit={r.hits.map((p) => p.id).join(' ') || undefined}
         className={cn('flex w-full gap-3 rounded-card bg-surface-raised px-3 py-2.5 text-left ring-1 ring-hairline hover:ring-accent-text', top?.folded && 'opacity-55')}
       >
         <div className="flex min-w-[52px] flex-col items-center text-[13px] tabular-nums">
-          <b className="text-ink">{h.floors.length ? T.hitFloors(h.floors.length, t.floors.length) : T.floors(t.floors.length)}</b>
+          <b className="text-ink">{r.nHits ? T.hitFloors(r.nHits, r.nAll) : T.floors(r.nAll)}</b>
           <span className="text-xs text-green-700 dark:text-green-400">▲ {t.ups}</span>
           <span className="text-xs text-red-700 dark:text-red-400">▼ {t.downs}</span>
         </div>
@@ -159,15 +256,15 @@ export default function ForumPage() {
           {t.desc && <div className="mt-0.5 text-sm text-ink-soft">{t.desc}</div>}
           {top && (
             <div className="mt-1 truncate text-sm text-ink-soft">
-              <span className="text-ink-mute">{h.floors.length ? T.hit : T.best} · {T.floorNo(top.floor)}：</span>
+              <span className="text-ink-mute">{r.hits.length ? T.hit : T.best} · {T.floorNo(top.floor)}：</span>
               {top.title}
             </div>
           )}
-          {h.floors.length > 0 && top?.rest && <div className="mt-0.5 line-clamp-2 text-xs text-ink-soft">{top.rest}</div>}
-          {h.floors.length > 1 && (
+          {r.hits.length > 0 && top?.rest && <div className="mt-0.5 line-clamp-2 text-xs text-ink-soft">{top.rest}</div>}
+          {r.hits.length > 1 && (
             <div className="mt-0.5 truncate text-xs text-ink-mute">
-              {h.floors.slice(1, 3).map((f) => `${T.floorNo(f.post.floor)}：${f.post.title}`).join(' · ')}
-              {h.floors.length > 3 && ` · ${T.moreHits(h.floors.length - 3)}`}
+              {r.hits.slice(1, 3).map((p) => `${T.floorNo(p.floor)}：${p.title}`).join(' · ')}
+              {r.nHits > 3 && ` · ${T.moreHits(r.nHits - 3)}`}
             </div>
           )}
           <div className="mt-0.5 text-xs text-ink-mute">{T.threadStats(t.pushed, when(t.last))}</div>
@@ -176,24 +273,38 @@ export default function ForumPage() {
     );
   };
 
-  const cur = open ? threads.find((t) => t.tid === open) : undefined;
-  const curHits = cur && result ? result.threads.find((h) => h.thread.tid === cur.tid)?.floors : undefined;
-  const onlyHits = !!curHits?.length && !showAll;
-  const curFloors = cur ? (onlyHits ? curHits!.map((f) => f.key) : cur.floors) : [];
+  const hitsLabel = server
+    ? searching && forum
+      ? T.hits(forum.matched_threads ?? 0, forum.matched_floors ?? 0)
+      : ''
+    : result
+      ? T.hits(result.matched_threads, result.matched_floors)
+      : '';
+  const summary = !forum
+    ? ''
+    : server
+      ? T.threadsSummary(forum.total_threads ?? 0, forum.total_posts ?? 0, forum.rounds, forum.ups, forum.downs, when(forum.last_vote))
+      : T.threadsSummary(ix.threads.filter((t) => t.alive).length, forum.posts.filter((p) => p.alive).length, forum.rounds, forum.ups, forum.downs, when(forum.last_vote));
+  const empty = !forum ? true : server ? (forum.total_posts ?? 0) === 0 : !forum.posts.length;
+  const listTotal = server && forum ? (searching ? forum.matched_threads ?? 0 : forum.total_threads ?? 0) : rows.length;
 
   let body;
   if (loading && !data) body = <LoadingState label={T.loading} />;
-  else if (error) body = <p className="text-sm text-red-600">{T.loadFailed}：{error}</p>;
+  else if (error && !data) body = <p className="text-sm text-red-600">{T.loadFailed}：{error}</p>;
   else if (!data?.running) body = <p className="text-sm text-ink-soft">{T.notRunning}</p>;
   else if (data.error || !forum) body = <p className="text-sm text-red-600">{T.loadFailed}：{data.error}</p>;
-  else if (!forum.posts.length) body = <p className="text-sm text-ink-soft">{T.noData}</p>;
+  else if (empty) body = <p className="text-sm text-ink-soft">{T.noData}</p>;
   else if (open)
     body = (
       <>
         <button type="button" onClick={() => go('')} className="text-sm text-accent-text hover:underline">
           {T.back}
         </button>
-        {!cur ? (
+        {server && !detailReady ? (
+          <LoadingState label={T.loading} />
+        ) : server && detail?.error ? (
+          <p className="text-sm text-red-600">{T.loadFailed}：{detail.error}</p>
+        ) : !cur ? (
           <p className="text-sm text-ink-soft">{T.threadMissing}</p>
         ) : (
           <>
@@ -204,17 +315,17 @@ export default function ForumPage() {
               {!!curHits?.length && (
                 <label className="mt-1 flex items-center gap-1.5 text-xs text-ink-soft">
                   <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} data-testid="forum-show-all" />
-                  {onlyHits ? T.onlyHits(curHits.length, q.trim()) + ' · ' : ''}
+                  {onlyHits ? T.onlyHits(curHits.length, dq) + ' · ' : ''}
                   {T.showAll(cur.floors.length)}
                 </label>
               )}
             </div>
             <div className="space-y-2">
               {curFloors.map((k) => {
-                const p = byKey.get(k);
+                const p = curPosts.get(k);
                 if (!p) return null;
                 const tags = [T.floorNo(p.floor)];
-                if (k === cur.latest && cur.floors.length > 1) tags.push(T.latest);
+                if (k === cur!.latest && cur!.floors.length > 1) tags.push(T.latest);
                 return <Post key={k} p={p} rank={null} T={T} tags={tags} />;
               })}
             </div>
@@ -225,8 +336,8 @@ export default function ForumPage() {
   else
     body = (
       <>
-        <div className="text-[13px] leading-relaxed text-ink-soft">
-          {T.threadsSummary(liveTotal, forum.posts.filter((p) => p.alive).length, forum.rounds, forum.ups, forum.downs, when(forum.last_vote))}
+        <div className="text-[13px] leading-relaxed text-ink-soft" data-testid="forum-summary">
+          {summary}
           <br />
           {T.howRanked}
         </div>
@@ -238,14 +349,25 @@ export default function ForumPage() {
           autoFocus
           className="w-full rounded-card border border-hairline-strong bg-surface-raised px-3 py-2.5 text-base text-ink outline-none focus:ring-2 focus:ring-accent-text"
         />
-        {result && <div className="-mt-2 px-0.5 text-xs text-ink-mute" data-testid="forum-hits">{T.hits(result.matched_threads, result.matched_floors)}</div>}
+        {hitsLabel && <div className="-mt-2 px-0.5 text-xs text-ink-mute" data-testid="forum-hits">{hitsLabel}</div>}
+        {error && <p className="text-sm text-red-600">{T.loadFailed}：{error}</p>}
         <h2 className="text-base font-semibold text-ink">{T.posts}</h2>
-        <div className="space-y-2">{live.map((h, i) => row(h, i + 1))}</div>
+        <div className="space-y-2">{live.map((r, i) => row(r, i + 1))}</div>
         {gone.length > 0 && (
           <details open={searching}>
             <summary className="cursor-pointer text-sm text-ink-soft">{T.gone(gone.length)}</summary>
-            <div className="mt-2 space-y-2">{gone.map((h) => row(h, null))}</div>
+            <div className="mt-2 space-y-2">{gone.map((r) => row(r, null))}</div>
           </details>
+        )}
+        {server && (
+          <div className="flex items-center gap-3 text-xs text-ink-mute" data-testid="forum-shown">
+            {T.shown(rows.length, listTotal)}
+            {hasMore && (
+              <Button variant="secondary" size="sm" onClick={loadMore} disabled={loadingMore} data-testid="forum-more">
+                {loadingMore ? T.loading : T.loadMore}
+              </Button>
+            )}
+          </div>
         )}
       </>
     );
@@ -257,7 +379,7 @@ export default function ForumPage() {
         description={T.subtitle}
         icon={MessagesSquare}
         actions={
-          <Button variant="secondary" size="sm" onClick={load} disabled={loading}>
+          <Button variant="secondary" size="sm" onClick={() => load(serverQ)} disabled={loading}>
             <RotateCw size={14} className={cn(loading && 'animate-spin')} /> {T.refresh}
           </Button>
         }
