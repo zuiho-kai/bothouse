@@ -2,7 +2,9 @@ package team
 
 import (
 	"bytes"
+	"encoding/json"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +99,28 @@ func TestWaitExternalOnEventNoBlindRetry(t *testing.T) {
 	} {
 		if _, got, _, ok := waitExternal(c.body, now); !ok || got != c.want {
 			t.Errorf("%q: got %v ok=%v, want %v", c.body, got, ok, c.want)
+		}
+	}
+}
+
+// TestWaitExternalSharedCases: the cases board.py (test_board.py) runs too, so the two readings of a
+// 「等外部：」 line cannot drift apart again (#2219).
+func TestWaitExternalSharedCases(t *testing.T) {
+	raw, err := os.ReadFile("testdata/wait_external_cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Why   string `json:"why"`
+		Body  string `json:"body"`
+		Waits bool   `json:"waits"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		if _, _, ok := WaitExternalOf(c.Body); ok != c.Waits {
+			t.Errorf("%s: waits=%v, want %v\n%s", c.Why, ok, c.Waits, c.Body)
 		}
 	}
 }
