@@ -77,7 +77,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if e.ctx.Err() != nil {
 		return
 	}
-	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg)); why != "" {
+	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
 		return
