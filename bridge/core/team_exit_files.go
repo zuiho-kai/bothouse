@@ -441,8 +441,9 @@ func exitVideoAttached(sessionKey, body string, item *teamTaskBoardItem) bool {
 // cut to watch, a sample to pick).
 var reportReviewAskRe = regexp.MustCompile(`审|看|过目|挑|试听|试玩|读一?下|核对`)
 
-// reviewPassedRe: 「待审稿通过后再……」 waits for the reviewer, it asks the user for no review.
-var reviewPassedRe = regexp.MustCompile(`待审稿?(通过|完)`)
+// reviewPassedRe: a clause opening with 「待审稿通过后」 waits for the reviewer, it asks the user for no
+// review. Elsewhere in a clause 「待审稿」 may be the draft the user is to pass (「请将待审稿通过或退回」).
+var reviewPassedRe = regexp.MustCompile(`(^|[，,。；;：:\n])\s*待审稿?(?:通过|完成?)(?:并[^，,。；;\n]*?)?之?后`)
 
 // heldReportReviewProblem: why the lead may not pass held report key as text alone, "" when it may.
 // #1097 (11-24): #1095's 「要你做的：审两份定稿」 went out as text, the drafts stayed with the lead
@@ -462,7 +463,7 @@ func (e *Engine) heldReportReviewProblem(rec *pendingReport) string {
 		}
 	}
 	todo := team.UserTodo(head)
-	m := reportReviewAskRe.FindString(reviewPassedRe.ReplaceAllString(todo, ""))
+	m := reportReviewAskRe.FindString(reviewPassedRe.ReplaceAllString(todo, "$1"))
 	// #1982 (11-25): #1981 said 「新网页已上线」「要你做的：打开网页看一眼」 with the address only in its
 	// details; the chat gets the four parts (and the 「材料逐条」 block), the details go to the forum
 	// post, so the user asked 「为什么没给我网页？」. A link counts only where the user reads it.

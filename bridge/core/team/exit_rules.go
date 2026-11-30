@@ -292,18 +292,21 @@ func summaryProblems(summary string) []string {
 	return problems
 }
 
-// DonePart: what the part for the user says was done — after its 「背景：」 line, before 「要你做的：」.
-func DonePart(summary string) string {
-	lines := strings.Split(summary, "\n")
-	if ExitRules.background.MatchString(strings.TrimSpace(lines[0])) {
-		lines = lines[1:]
+// SplitBackground splits the part for the user into its 「背景：」 line ("" when it has none) and the rest,
+// without the 「要你做的」 label.
+func SplitBackground(summary string) (background, rest string) {
+	first, after, _ := strings.Cut(summary, "\n")
+	if !ExitRules.background.MatchString(strings.TrimSpace(first)) {
+		return "", summary
 	}
+	lines := strings.Split(after, "\n")
 	for i, l := range lines {
 		if loc := ExitRules.todo.FindStringIndex(l); loc != nil {
-			return strings.Join(append(lines[:i:i], l[:loc[0]]), "\n")
+			lines[i] = l[:loc[0]] + "\n" + l[loc[1]:]
+			break
 		}
 	}
-	return strings.Join(lines, "\n")
+	return first, strings.Join(lines, "\n")
 }
 
 // GiveLine: the value of the part for the user's 「给你的：」 line (#1982) and whether it has one.

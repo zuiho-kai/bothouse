@@ -53,30 +53,60 @@ func TestReportVideoClaimNeedsTheCut(t *testing.T) {
 	}
 }
 
-// A code fix whose 「背景」 only mentions videos delivers no video; a cut named in 「背景」 alone is still one.
+// A code fix whose 「背景」 only mentions videos delivers no video. Its handoff must show that: a base branch
+// and no video asked for. A report without that evidence, and any video the task makes, is still held.
 func TestVideoInBackgroundIsNotAClaim(t *testing.T) {
-	e := NewEngine("orange", &stubAgent{}, nil, "", LangEnglish)
-	const tail = "\n给你的：无\n我加的：无\n细节：\n"
-	const codeRef = "- 根因是 `src/player.ts:12`\n"
-	// The report names its cut in the background and in its file list only.
-	const cutInBackground = "#1 背景：改片尾，共两项：换字幕、做一条样片。\n两项都好了，全长一分钟。\n要你做的：没有。"
+	const (
+		codeNotes = "## 总目标\n修首页排版。\n底分支：develop\n"
+		tail      = "\n给你的：无\n我加的：无\n细节：\n"
+		codeRef   = "- 根因是 `src/player.ts:12`\n"
+		mention   = "#1 背景：首页改版，导出的短片原来排在第二屏。\n首页排版已改好。\n要你做的：没有。" + tail
+		// The report names its cut in the background only.
+		cut   = "#1 背景：修片长脚本，并做一条样片。\n两项都好了。\n要你做的：没有。" + tail
+		asked = "#1 背景：修片长脚本，看合成的短片。\n两项都好了。\n要你做的：没有。" + tail
+	)
 	cases := []struct {
-		name, body string
-		hold       bool
+		name, notes, body string
+		hold              bool
 	}{
-		{"fix, background mentions videos", "#1 背景：首页改版，导出的短片原来排在第二屏。\n首页排版已改好。\n要你做的：没有。" + tail + codeRef, false},
-		{"fix, waits for the reviewer", "#1 背景：合成视频的上传按钮没有反应。\n按钮已修好。\n要你做的：暂无，待审稿通过后再点一次按钮。" + tail + codeRef, false},
-		{"fix by pull request", "#1 背景：合成视频的上传按钮没有反应。\n按钮已修好。\n要你做的：没有。" + tail + "- PR /pull/7\n", false},
-		{"cut, background only", cutInBackground + tail, true},
-		{"cut, background and file list", cutInBackground + tail + "片名-成片-1080p.mp4: h264 1080x1920\n", true},
-		{"cut, no give line", cutInBackground + "\n我加的：无\n细节：\n片名-成片-720p.mp4: h264 720x1280\n", true},
-		{"cut, file list beside code", cutInBackground + tail + codeRef + "片名-成片-1080p.mp4: h264 1080x1920\n", true},
-		{"fix saying it made a cut", "#1 背景：修出片脚本。\n脚本修好了，样片已出。\n要你做的：没有。" + tail + codeRef, true},
+		{"fix, background mentions a video", codeNotes, mention + codeRef, false},
+		{"fix by pull request", codeNotes, mention + "- PR /pull/7\n", false},
+		{"fix, handoff mentions a video", "让导出的短片排在首屏。\n底分支：develop\n", mention + codeRef, false},
+		{"fix, video words in appended sections only", codeNotes + "## 旧定案\n剪一条样片\n## 手里现成的\n剪成片的做法 a.mp4\n", mention + codeRef, false},
+		{"fix, todo label before a video", codeNotes, "#1 背景：修播放。\n已修好。\n要你做的：刷新视频页。" + tail + codeRef, false},
+		{"fix, waits for the reviewer", codeNotes, "#1 背景：导出的短片没有排好。\n按钮已修好。\n要你做的：暂无，待审稿通过并上线后再点一次按钮。" + tail + codeRef, false},
+		{"no handoff", "", mention + codeRef, true},
+		{"handoff without a base branch", "修首页排版。\n", mention + codeRef, true},
+		{"base branch left open", "修首页排版。\n底分支：无\n", mention + codeRef, true},
+		{"no code reference", codeNotes, mention, true},
+		{"handoff asks for a cut too", "交付一条样片，并修片长脚本。\n底分支：develop\n", asked + codeRef, true},
+		{"handoff asks for a made cut", "交付剪好的样片，并修片长脚本。\n底分支：develop\n", asked + codeRef, true},
+		{"handoff asks after an appended section", codeNotes + "## 手里现成的\n- 无\n## 转交结果\n再剪一条样片\n", asked + codeRef, true},
+		{"handoff names a video file", codeNotes + "交付 片名.mp4\n", asked + codeRef, true},
+		{"cut in background, code reference", "交付一条样片，并修片长脚本。\n", cut + codeRef, true},
+		{"cut in background, pull request", "交付一条样片，并修片长脚本。\n", cut + "- PR /pull/7\n", true},
+		{"cut in background, handoff says code", codeNotes, cut + codeRef, true},
+		{"cut beside a mentioned video", codeNotes, "#1 背景：做一条样片，参考生成的短片。\n好了。\n要你做的：没有。" + tail + codeRef, true},
+		{"cut, file list beside code", codeNotes, cut + codeRef + "片名-成片-1080p.mp4: h264 1080x1920\n", true},
+		{"fix saying it made a cut", codeNotes, "#1 背景：修出片脚本。\n脚本修好了，样片已出。\n要你做的：没有。" + tail + codeRef, true},
+		{"made cut in what was done", codeNotes, "#1 背景：修出片脚本。\n脚本修好了，附剪好的样片。\n要你做的：没有。" + tail + codeRef, true},
+		{"made cut in the give line", codeNotes, "#1 背景：修出片脚本。\n脚本修好了。\n要你做的：没有。\n给你的：剪好的样片\n我加的：无\n细节：\n" + codeRef, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			exit := len(reportDeliverableProblems("discord:ws", c.body, nil)) > 0
-			why := e.heldReportReviewProblem(&pendingReport{Key: c.name, Session: "discord:ws", Body: c.body})
+			e := NewEngine("orange", &stubAgent{}, nil, "", LangEnglish)
+			t.Cleanup(e.cancel)
+			e.SetTeam(t.TempDir(), "orange", true)
+			item := teamTaskBoardItem{ID: 1}
+			if c.notes != "" {
+				item.Where = filepath.Join(t.TempDir(), "h.md")
+				if err := os.WriteFile(item.Where, []byte(c.notes), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeReviewBoard(t, e, item)
+			exit := len(reportDeliverableProblems("discord:ws", c.body, &item)) > 0
+			why := e.heldReportReviewProblem(&pendingReport{Key: c.name, Session: "discord:ws", Body: c.body, Board: 1})
 			if !c.hold && why != "" {
 				t.Fatalf("code fix held: %s", why)
 			}
@@ -87,16 +117,22 @@ func TestVideoInBackgroundIsNotAClaim(t *testing.T) {
 	}
 }
 
-// A handoff that names a video file wants one: its report is read whole even when it points at code.
-func TestVideoInHandoffKeepsTheClaim(t *testing.T) {
-	notes := filepath.Join(t.TempDir(), "h.md")
-	body := "#1 背景：出样片。\n新版一分钟。\n要你做的：没有。\n给你的：无\n我加的：无\n细节：\n- 片长改在 src/Film.tsx:12\n"
-	for text, want := range map[string]bool{"交付 片名.mp4": true, "修片长": false} {
-		if err := os.WriteFile(notes, []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if got := reportVideoClaim(body, &teamTaskBoardItem{Where: notes}) != ""; got != want {
-			t.Fatalf("handoff %q: claim=%v, want %v", text, got, want)
+// 「待审稿通过后」 opening a clause waits for the reviewer; a pending draft the user is to pass is an ask.
+func TestWaitingForReviewIsNotAnAsk(t *testing.T) {
+	e := NewEngine("orange", &stubAgent{}, nil, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	for todo, hold := range map[string]bool{
+		"暂无，待审稿通过后再点一次按钮。":  false,
+		"待审通过后刷新页面。":        false,
+		"待审稿通过并上线后刷新页面。":    false,
+		"请将待审稿通过或退回。":       true,
+		"请把待审稿通过后告诉我。":      true,
+		"待审稿通过或退回。":         true,
+		"待审稿通过后再发，请先审一下文稿。": true,
+	} {
+		body := "#1 背景：复核候选文稿。\n文字已调整。\n要你做的：" + todo + "\n给你的：无\n我加的：无\n"
+		if why := e.heldReportReviewProblem(&pendingReport{Key: "k", Session: "discord:ws", Body: body}); (why != "") != hold {
+			t.Errorf("%s: problem %q, want held=%v", todo, why, hold)
 		}
 	}
 }
