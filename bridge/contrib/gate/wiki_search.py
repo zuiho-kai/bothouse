@@ -64,9 +64,20 @@ def _pages(root):
             yield rel.as_posix(), p.read_text(encoding="utf-8-sig", errors="ignore").split("\n")
 
 
+# 楼层帖标注（同 forum_scores.TAG，这里只取帖编号和一楼带的题、述；本文件要能单独装，不 import forum_scores）
+_TAG = re.compile(r"\s*<!-- 帖 (t[0-9a-f]{10})·\d+楼(?: 题「(.*?)」(?= 述「| 结论「| -->))?(?: 述「(.*?)」(?= 结论「| -->))?.*?-->\s*$")
+
+
 class Index:
+    """逐行 BM25，外加一个「帖」字段：帖标题和帖说明也参加检索（用户 11-30「改检索：帖标题和帖说明也参加检索」）。
+    行 = 楼；帖 = 行尾标注的 t编号（题、述写在一楼那行，同库别的页上的楼也认）；没归帖的行按「一页一帖」兜底，
+    帖标题 = 页的第一个「# 」标题、没有说明（同 forum_page 全量论坛的兜底帖）。
+    帖字段单独算 BM25（每帖一篇文档，自己的词频表），加到这帖每一楼的分上：命中帖标题/说明时帖里的楼都进候选，
+    同帖的楼之间仍按正文分和日期降分排先后。行的正文分按去掉标注后的行算（一楼那行的题、述不再重复算一次）。"""
+
     def __init__(self, root):
         self.lines, self.desc = [], {}
+        heads, raw = {}, []
         for rel, txt in _pages(Path(root)):
             start = 0
             if txt and txt[0] == "---":
@@ -76,9 +87,24 @@ class Index:
                         break
             m = re.search(r"^description:\s*(.+)$", "\n".join(txt[:start]), re.M)
             self.desc[rel] = m.group(1).strip().strip('"') if m else ""
+            heads[rel] = next((x[2:].strip() for x in txt[start:] if x.startswith("# ")), "")
             for k in range(start, len(txt)):
                 if len(txt[k].strip()) >= MIN_LINE:
-                    self.lines.append((rel, k + 1, txt[k], toks(txt[k])))
+                    raw.append((rel, k + 1, txt[k]))
+        th_text, self.thread = {}, []  # 帖 → 帖标题 + 帖说明；每行所在的帖
+        for rel, ln, line in raw:
+            m = _TAG.search(line)
+            if m:
+                th = m.group(1)
+                if m.group(2) or m.group(3):
+                    th_text[th] = f"{m.group(2) or ''} {m.group(3) or ''}".strip()
+                body = line[:m.start()]
+            else:
+                th, body = "page:" + rel, line
+                th_text.setdefault(th, heads.get(rel, ""))
+            self.thread.append(th)
+            self.lines.append((rel, ln, line, toks(body)))
+        self.thread_title = th_text
         today = datetime.date.today()
         self.decay = [decay(l[2], today) for l in self.lines]
         n = max(len(self.lines), 1)
@@ -89,18 +115,47 @@ class Index:
         for i, l in enumerate(self.lines):
             for t, c in collections.Counter(l[3]).items():
                 self.inv[t].append((i, c))
+        # 帖字段：同一套 BM25（K1、B），文档 = 帖标题 + 帖说明
+        self.floors = collections.defaultdict(list)
+        for i, th in enumerate(self.thread):
+            self.floors[th].append(i)
+        tt = {th: toks(th_text.get(th, "")) for th in self.floors}
+        tn = max(len(tt), 1)
+        self.tavg = sum(len(v) for v in tt.values()) / tn or 1
+        self.tlen = {th: len(v) for th, v in tt.items()}
+        tdf = collections.Counter(t for v in tt.values() for t in set(v))
+        self.tidf = {t: math.log(1 + (tn - c + .5) / (c + .5)) for t, c in tdf.items()}
+        self.tinv = collections.defaultdict(list)
+        for th, v in tt.items():
+            for t, c in collections.Counter(v).items():
+                self.tinv[t].append((th, c))
 
     def search(self, query, k=TOP):
         """前 k 行：(相对 wiki 的路径, 行号（从 1 起）, 原文)。"""
         return [self.lines[i][:3] for i in self.rank(query, k)]
 
+    def heads(self):
+        """{(页, 行号): 这行所在帖的标题 + 说明}（没归帖的是页标题）；重排模型判相关时和行一起看。"""
+        if getattr(self, "_heads", None) is None:
+            self._heads = {(l[0], l[1]): self.thread_title.get(th, "") for l, th in zip(self.lines, self.thread)}
+        return self._heads
+
     def rank(self, query, k=TOP):
         """前 k 行在 self.lines 里的下标（向量合并要按行对上两路名单，vector_search.py）。"""
         sc = collections.defaultdict(float)
-        for t in set(toks(query)):
+        qt = set(toks(query))
+        for t in qt:
             for i, c in self.inv.get(t, ()):
                 dl = len(self.lines[i][3])
                 sc[i] += self.idf[t] * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.avg))
+        ts = collections.defaultdict(float)
+        for t in qt:
+            for th, c in self.tinv.get(t, ()):
+                dl = self.tlen[th]
+                ts[th] += self.tidf[t] * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.tavg))
+        for th, s in ts.items():
+            for i in self.floors[th]:
+                sc[i] += s
         for i in sc:
             sc[i] *= self.decay[i]
         return [i for i, _ in sorted(sc.items(), key=lambda x: -x[1])[:k]]

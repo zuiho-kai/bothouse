@@ -112,9 +112,10 @@ def page_key(rel, root=None):
     return "~/" + full.relative_to(h).as_posix() if full.is_relative_to(h) else full.as_posix()
 
 
-# 楼层帖标注（#1177，用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）：行尾 <!-- 帖 t编号·N楼 题「…」 述「…」 -->，
-# 题、述只写在一楼那行。编号、票按去掉标注后的行算，加标注不动旧编号和旧票。
-TAG = re.compile(r"\s*<!-- 帖 (t[0-9a-f]{10})·(\d+)楼(?: 题「(.*?)」(?= 述「| -->))?(?: 述「(.*?)」(?= -->))? -->\s*$")  # 题、述里可以有「」
+# 楼层帖标注（#1177，用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）：行尾 <!-- 帖 t编号·N楼 题「…」 述「…」 结论「…」 -->，
+# 题、述、结论只写在一楼那行；结论是这帖现在的结论（重建帖子时写，可以没有），命中这帖时推它。编号、票按去掉标注后的行算，加标注不动旧编号和旧票。
+TAG = re.compile(r"\s*<!-- 帖 (t[0-9a-f]{10})·(\d+)楼(?: 题「(.*?)」(?= 述「| 结论「| -->))?(?: 述「(.*?)」(?= 结论「| -->))?"
+                 r"(?: 结论「(.*?)」(?= -->))? -->\s*$")  # 题、述里可以有「」
 
 
 def bare(line):
@@ -164,7 +165,7 @@ def date_of(text):
 
 
 def scan():
-    """读各库 wiki 行尾的标注 → [帖子 {tid, title, desc, floors: [{floor, id: 页#哈希, date}], pages}]，楼按楼号排。"""
+    """读各库 wiki 行尾的标注 → [帖子 {tid, title, desc, conclusion, floors: [{floor, id: 页#哈希, date}], pages}]，楼按楼号排。"""
     by = {}
     for r, f in md_files():
         try:
@@ -180,9 +181,9 @@ def scan():
                 continue
             page = page or page_key(f.relative_to(r).as_posix(), r)
             cid = f"{page}#{hashlib.sha1(bare(line).encode()).hexdigest()[:10]}"
-            th = by.setdefault(m.group(1), {"tid": m.group(1), "title": "", "desc": "", "floors": []})
-            if m.group(3):
-                th["title"], th["desc"] = m.group(3), m.group(4) or ""
+            th = by.setdefault(m.group(1), {"tid": m.group(1), "title": "", "desc": "", "conclusion": "", "floors": []})
+            if m.group(3) or m.group(5):
+                th["title"], th["desc"], th["conclusion"] = m.group(3) or "", m.group(4) or "", m.group(5) or ""
             if all(x["id"] != cid for x in th["floors"]):
                 th["floors"].append({"floor": int(m.group(2)), "id": cid, "date": date_of(bare(line))})
     for th in by.values():

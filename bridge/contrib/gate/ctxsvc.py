@@ -574,13 +574,17 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     if key and _same(root, WIKI):  # 按项目排序只对主 wiki（角色 wiki 是各角色自己的经验，不分项目）
         # 要判相关时就不再按「和这句有没有共同字」往前提：那正是字面撞词（「颗粒度」→ 壁纸行）的来路（#2031）
         hits = _by_project(hits, _profiles().get(key, ()), any(x in q for x in RULE_HINTS), "" if need else focus)
+    # 被取代挪进历史的、被踩到折叠的不推（#1978）；论坛页和手动搜照样看得到。在判相关之前去掉：
+    # 不然它们占着 RERANK_ENOUGH 的名额，判够了数后面对题的行就没机会判（11-30 查「h3 生视频」：前两名是历史节的旧行）
+    hits = [h for h in hits if not (in_history(h[0], h[1], root) or (FORUM and FORUM.collapsed(
+        FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
-        hits = relevant(need, hits, q, lambda h: h[2], RERANK_ENOUGH)
+        # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
+        heads = idx.heads() if hasattr(idx, "heads") else {}
+        hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
     shown_th = set()
     weak_of = [False] * len(hits)
     for (rel, ln, line), weak in zip(hits, weak_of):  # 按首次出现排页
-        if in_history(rel, ln, root) or (FORUM and FORUM.collapsed(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root))):
-            continue  # 被取代挪进历史的、被踩到折叠的不推（#1978）；论坛页和手动搜照样看得到
         th = _thread(rel, line, root)
         if th and th["tid"] in shown_th:
             continue  # 同一帖的别的楼已经推过标题和最高分楼
@@ -624,6 +628,11 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     return [_render(dict(it, path=_shown(rel, root))) for rel, it in items]
 
 
+def _with_head(head, line):
+    """重排模型判相关用的文本：帖标题（没归帖的是页标题）+ 这一楼；没有帖标题就是这一楼。"""
+    return f"{head}：{line}" if head else line
+
+
 def _thread(rel, line, root):
     """命中行所在的楼层帖（#1177）；只有一楼、或没装归帖表（forum_scores 旧版）时 None，照旧推这一行。"""
     if not FORUM or not hasattr(FORUM, "thread_of"):
@@ -650,7 +659,7 @@ def _floor_line(cid):
 
 
 def _thread_rows(th, rel, root, hit=None, mark="", need=""):
-    """楼层帖推一行「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
+    """楼层帖推一行「帖标题：帖的现结论 [#编号]」，没结论推「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
     一句 = 那楼里和这轮的话最相关的整句（one_sentence，11-30 用户批准，推翻 11-23 只推标题）。别的页上的楼写出页路径。"""
     floors = {f["id"]: f for f in th["floors"]}
     found = [(f, _floor_line(f["id"])) for f in FORUM.floors_ranked(th)]
@@ -673,7 +682,8 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
         fm = "【旧】" + fm
     title = scrub(th.get("title") or _title(line))  # 帖标题整行，不截（11-07 括号内断开的坏标题清过 619 个）；路径、哈希同楼句一样去掉
     # 帖标题 + 那楼的一句 + [#编号]（用户 11-30 批准「帖标题 + 命中那一楼的一句」）；整楼原文按编号存进正文库
-    said = one_sentence(line, need)
+    # 帖有现结论就推结论（命中任一楼、帖标题或说明都一样，用户 11-30「都做」），没有才推命中那楼的一句
+    said = th["conclusion"].strip() if th.get("conclusion") else one_sentence(line, need)  # 结论原样推，入口路径不去掉
     body = title if not said or scrub(said).rstrip(_ENDS) == title.rstrip(_ENDS) else f"{title}：{said}"
     return [_row(file.as_posix(), line, f"{where}: {fm}{FORUM.label(f['id'])}【帖·{len(floors)}楼】{body}{exp_tag(rel, line)}",
                  root=Path("/"), ln=n)]
