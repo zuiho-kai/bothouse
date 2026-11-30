@@ -414,6 +414,8 @@ export async function apply(ctx, rawConfig) {
         max_text_chars: MAX_TEXT, guests: guestsView(),
         // #2185: run without DSH (standalone.mjs): the page does not label members DSH and is called bothouse.
         standalone: config.standalone,
+        // #2186 审稿 11: the page at this machine links to 「其他电脑」 (invite, phones); a remote phone can not open it.
+        local: !req[REMOTE_OWNER],
         // #2186 审稿 7: friends waiting for the owner's yes (only this machine's own page can answer).
         joins: req[REMOTE_OWNER] ? [] : phoneRemote.joinList() });
     }

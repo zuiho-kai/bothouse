@@ -622,6 +622,7 @@
     </button>
     <h1 class="title" id="title">#</h1>
     <span class="spacer"></span>
+    <a id="devicesLink" class="mode" href="devices" hidden>邀请朋友 / 手机</a>
     <select id="mode" class="mode" aria-label="派活方式">
       <option value="mixed">混合</option>
       <option value="solo">单模型多进程</option>
@@ -1346,6 +1347,8 @@ $('form').addEventListener('submit', async (e) => {
   Object.assign(state, { me: s.me, guest: s.guest === true, guests: s.guests || [], rooms: s.rooms, members: s.members, thinking: s.thinking });
   // #2186 审稿 P0-1/截图 2：朋友看不到、也改不了派活方式这类主人设置。
   if (state.guest) $('mode').hidden = true;
+  // #2186 审稿 11：独立网页版没有别的入口进「其他电脑」，在频道页头上给本机主人留一个。
+  if (s.local && !state.guest) { $('devicesLink').href = ROOT + '/collab/devices'; $('devicesLink').hidden = false; }
   renderJoins(s.joins || []);
   connect();
   await openRoom(s.rooms[0].id);

@@ -167,6 +167,8 @@ export class PhoneRemote {
 
   /** #2186: a fresh invite link for a friend; none while our server can't be reached (#2186 审稿 9). */
   async invite() {
+    // #2186 审稿 11: a build without the direct-link library (node-datachannel) can not let a friend in; say so instead of a dead link.
+    try { await this.rtc(); } catch { return { error: '这个版本还不能邀请朋友（缺直连组件），请用装了 DSH 的完整版。', code: 'no-rtc' }; }
     const { secret, expires_at } = this.host.newInvite();
     this.check();
     if (!await this.whenReady(3000)) {
