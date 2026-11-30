@@ -48,6 +48,9 @@ var (
 	channelPagePoll = 200 * time.Millisecond
 	// 来源：沿用 dsh_web_supervisor.go 的 5 秒复查间隔。
 	channelPageKeepEvery = 5 * time.Second
+	// 来源：沿用 gate_proc.go 的 gateMaxBackoff（方案「退出后按指数退避重启（上限 60s）」）：起不来时
+	// 复查间隔从 channelPageKeepEvery 翻倍到这个上限，不再每 5 秒重试刷日志（#2190 审查 10）。
+	channelPageKeepMax = 60 * time.Second
 )
 
 // ChannelPage is a running standalone page.
@@ -65,21 +68,51 @@ func ChannelPageWanted() bool {
 	return err == nil
 }
 
-// runningChannelPage: the recorded page, when its process is alive and the page answers.
-func runningChannelPage() (ChannelPage, bool) {
+// recordedChannelPage: what standalone.mjs last wrote (the process may be gone).
+func recordedChannelPage() (ChannelPage, bool) {
 	var p ChannelPage
 	b, err := os.ReadFile(channelPagePath(channelPageState))
-	if err != nil || json.Unmarshal(b, &p) != nil || p.PID <= 0 || p.Port <= 0 || !processAlive(p.PID) {
+	if err != nil || json.Unmarshal(b, &p) != nil || p.PID <= 0 || p.Port <= 0 {
+		return ChannelPage{}, false
+	}
+	return p, true
+}
+
+// runningChannelPage: the recorded page, when its process is alive and the page answers.
+func runningChannelPage() (ChannelPage, bool) {
+	p, ok := recordedChannelPage()
+	if !ok || !processAlive(p.PID) {
 		return ChannelPage{}, false
 	}
 	return p, channelPageAnswers(p.Port)
 }
 
-// channelPageAlive: the recorded page's process is there (answering or not: a busy page is not started twice).
-func channelPageAlive() bool {
-	var p ChannelPage
-	b, err := os.ReadFile(channelPagePath(channelPageState))
-	return err == nil && json.Unmarshal(b, &p) == nil && p.PID > 0 && processAlive(p.PID)
+// channelPageDown: KeepChannelPage should start the page again. A live PID alone does not keep the page
+// up: after a crash or a reboot the recorded PID can belong to another process (#2190 审查 11). A live
+// PID whose port does not answer gets the same time a page gets to start (channelPageStartWait), so a
+// page that is still starting, or busy for a moment, is not started a second time. missSince carries
+// the first unanswered check between calls. The old PID is not killed: it may not be the page.
+func channelPageDown(missSince *time.Time, now time.Time) bool {
+	p, ok := recordedChannelPage()
+	if !ok || !processAlive(p.PID) {
+		*missSince = time.Time{}
+		return true
+	}
+	if channelPageAnswers(p.Port) {
+		*missSince = time.Time{}
+		return false
+	}
+	if missSince.IsZero() {
+		*missSince = now
+		return false
+	}
+	if now.Sub(*missSince) < channelPageStartWait {
+		return false
+	}
+	slog.Warn("channel page: the recorded process is there but the page has not answered, starting it again",
+		"pid", p.PID, "port", p.Port, "for", now.Sub(*missSince).Round(time.Second))
+	*missSince = time.Time{}
+	return true
 }
 
 func channelPageAnswers(port int) bool {
@@ -123,17 +156,17 @@ func StartChannelPage(ctx context.Context, configPath string) (ChannelPage, erro
 	channelPageMu.Lock()
 	defer channelPageMu.Unlock()
 	if p, ok := runningChannelPage(); ok {
+		markChannelPage()
 		return p, nil
 	}
 	node, err := channelPageNode()
 	if err != nil {
 		return ChannelPage{}, err
 	}
-	script, err := ExtractEmbeddedDSH("")
+	host, err := channelPageHost()
 	if err != nil {
 		return ChannelPage{}, err
 	}
-	host := filepath.Join(filepath.Dir(script), "collab", "standalone.mjs")
 	data := collabDataDir()
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return ChannelPage{}, err
@@ -159,9 +192,6 @@ func StartChannelPage(ctx context.Context, configPath string) (ChannelPage, erro
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
-	if err := os.WriteFile(channelPagePath(channelPageMarker), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600); err != nil {
-		slog.Warn("channel page: marker not written", "error", err)
-	}
 	deadline := time.NewTimer(channelPageStartWait)
 	defer deadline.Stop()
 	tick := time.NewTicker(channelPagePoll)
@@ -177,6 +207,9 @@ func StartChannelPage(ctx context.Context, configPath string) (ChannelPage, erro
 			return ChannelPage{}, fmt.Errorf("the channel page did not answer in time (log %s)", channelPagePath(channelPageLog))
 		case <-tick.C:
 			if p, ok := runningChannelPage(); ok {
+				// The marker only once the page answers: a page that never came up must not make
+				// KeepChannelPage retry it for good, or win over DSH later (#2190 审查 10).
+				markChannelPage()
 				slog.Info("channel page started", "url", p.URL, "pid", p.PID)
 				return p, nil
 			}
@@ -184,12 +217,79 @@ func StartChannelPage(ctx context.Context, configPath string) (ChannelPage, erro
 	}
 }
 
+// markChannelPage: this machine uses the standalone page (KeepChannelPage keeps it up).
+func markChannelPage() {
+	if err := os.WriteFile(channelPagePath(channelPageMarker), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		slog.Warn("channel page: marker not written", "error", err)
+	}
+}
+
+// ChannelPageYieldsToDSH: DSH serves this machine's channels, so the standalone page is not started:
+// the wizard set up DSH members, or a process other than the standalone page holds the channel data
+// (standalone.mjs records itself as the owner too, so its own record does not count).
+func ChannelPageYieldsToDSH() bool {
+	if DSHRouteConfigured() {
+		return true
+	}
+	if _, ok := FindLocalDSHHost(); !ok {
+		return false
+	}
+	var owner struct {
+		PID int `json:"pid"`
+	}
+	b, err := os.ReadFile(filepath.Join(collabDataDir(), "collab.owner.json"))
+	if err != nil || json.Unmarshal(b, &owner) != nil {
+		return false
+	}
+	p, ok := recordedChannelPage()
+	return !ok || owner.PID != p.PID
+}
+
+// DropChannelPage removes the marker: this machine no longer uses the standalone page, so
+// KeepChannelPage stops starting it. Before, nothing ever removed it, and a machine that once had the
+// page kept it over a DSH set up later (#2190 审查 10). A running page is left alone (it may hold
+// a conversation); it is not started again once it stops.
+func DropChannelPage(why string) {
+	err := os.Remove(channelPagePath(channelPageMarker))
+	if err == nil {
+		slog.Info("channel page: no longer kept up", "why", why)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("channel page: marker not removed", "error", err)
+	}
+}
+
+// channelPageHost: standalone.mjs of the installed plugin. An existing install is only refreshed the
+// way startup refreshes it (RefreshEmbeddedDSH: only over a provably older version, keeping the
+// user's cordis.patch.yml / .env); before, every start unpacked over it (#2190 审查 13). Only a machine
+// with no install at all gets one unpacked.
+func channelPageHost() (string, error) {
+	dir, err := embeddedDSHDir()
+	if err != nil {
+		return "", err
+	}
+	host := filepath.Join(dir, "collab", "standalone.mjs")
+	if _, err := os.Stat(filepath.Join(dir, "install.sh")); err == nil {
+		if _, err := RefreshEmbeddedDSH(dir, CurrentVersion); err != nil {
+			slog.Warn("channel page: plugin refresh failed, using the installed one", "dir", dir, "error", err)
+		}
+		if _, err := os.Stat(host); err != nil {
+			return "", fmt.Errorf("the installed DSH plugin at %s has no collab/standalone.mjs (an older version; update bothouse)", dir)
+		}
+		return host, nil
+	}
+	if _, err := ExtractEmbeddedDSH(dir); err != nil {
+		return "", err
+	}
+	return host, nil
+}
+
 // channelPageEnv: the page's `bothouse setup apply` must reach this bridge and its config, also when
 // bothouse is not on PATH (run by its full path).
 func channelPageEnv(configPath string) []string {
 	env := os.Environ()
 	// the page looks for claude / codex / gemini with `which`: give it the usual install places too
-	path := AppendPathDirs(os.Getenv("PATH"), ExtraBinDirs()...)
+	// (Windows: also the PATH saved in the registry, like detectCLIs; #2190 审查 13)
+	path := AppendPathDirs(os.Getenv("PATH"), append(savedPathDirs(), ExtraBinDirs()...)...)
 	if exe, err := os.Executable(); err == nil {
 		path = filepath.Dir(exe) + string(os.PathListSeparator) + path
 	}
@@ -209,21 +309,61 @@ func KeepChannelPage(configPath string) func() {
 		defer close(done)
 		t := time.NewTimer(0)
 		defer t.Stop()
+		var missSince time.Time
+		wait := channelPageKeepEvery
+		failing := false
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if ChannelPageWanted() {
-					if !channelPageAlive() {
-						if _, err := StartChannelPage(ctx, configPath); err != nil && ctx.Err() == nil {
-							slog.Warn("channel page: start again failed", "error", err)
-						}
-					}
+				err := keepChannelPageOnce(ctx, configPath, &missSince)
+				if ctx.Err() != nil {
+					return
 				}
-				t.Reset(channelPageKeepEvery)
+				if err == nil {
+					if failing {
+						slog.Info("channel page: running again")
+					}
+					failing, wait = false, channelPageKeepEvery
+				} else {
+					wait = nextChannelPageWait(wait, failing)
+					// said when it starts failing and when the retries reach the slowest pace, not on every try
+					if !failing || wait == channelPageKeepMax {
+						slog.Warn("channel page: start again failed", "error", err, "next_try_in", wait)
+					}
+					failing = true
+				}
+				t.Reset(wait)
 			}
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// keepChannelPageOnce is one KeepChannelPage check: nil when there is nothing to do or the page runs.
+func keepChannelPageOnce(ctx context.Context, configPath string, missSince *time.Time) error {
+	if !ChannelPageWanted() {
+		return nil
+	}
+	if ChannelPageYieldsToDSH() {
+		DropChannelPage("DSH serves this machine's channels now")
+		return nil
+	}
+	if !channelPageDown(missSince, time.Now()) {
+		return nil
+	}
+	_, err := StartChannelPage(ctx, configPath)
+	return err
+}
+
+// nextChannelPageWait: after a failed start the next check waits twice as long, up to channelPageKeepMax.
+func nextChannelPageWait(wait time.Duration, failing bool) time.Duration {
+	if !failing {
+		wait = channelPageKeepEvery
+	}
+	if wait*2 > channelPageKeepMax {
+		return channelPageKeepMax
+	}
+	return wait * 2
 }
