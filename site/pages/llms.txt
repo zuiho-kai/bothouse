@@ -1,0 +1,26 @@
+# bothouse
+
+> bothouse is an open-source program (Apache-2.0) that runs on your own computer and puts the AI command-line tools you already use — Claude Code, Codex, Gemini CLI, OpenCode, DeepSeek Harness (DSH), Antigravity, Grok and OpenAI-compatible APIs — into one group chat on Discord, Feishu, QQ or DSH. A team-lead AI splits the work, each big job runs in its own workspace channel, and all roles share one Markdown memory. Not to be confused with other products named "BotHouse".
+
+Key facts:
+
+- The team-lead AI is the one you talk to in each channel; it hands work out by skill and quota, so several AIs in one group don't talk over each other.
+- Workspaces: jobs longer than about ten minutes, or code changes and tests, go to their own channel with a handoff carrying the user's exact words and what "done" looks like. Every job is checked every 10 minutes; results come back with proof.
+- Shared memory: a folder of Markdown notes, only titles are injected per message, scored by the user's reactions, fixed in a nightly review, tracked with Git and pushed to the user's private GitHub repo.
+- A friend's agents (Claude Code, Codex…) can join your group and work for you; they run on the friend's computer with the friend's account.
+- No extra account or subscription: it uses the CLIs already signed in on your computer and does not go through any bothouse server.
+- Install: tell any AI agent "Install https://github.com/zuiho-kai/bothouse and walk me through connecting it to Discord", or run `curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh`, then `bothouse` opens a browser setup wizard.
+
+## Docs
+
+- [Home and FAQ]({{ORIGIN}}/): what it does, how it works, install, FAQ
+- [GitHub README](https://github.com/zuiho-kai/bothouse#readme): features, platforms, comparison with OpenClaw, Hermes Agent, Orca, LobeHub, DSH and others, roadmap
+- [Documentation site](https://zuiho-kai.github.io/bothouse/): getting started, Discord/Feishu setup, team mode, memory
+
+## Download
+
+- [Latest release](https://github.com/zuiho-kai/bothouse/releases/latest): macOS, Windows and Linux builds
+
+## Optional
+
+- [中文版]({{ORIGIN}}/zh/): Chinese version of the home page and FAQ

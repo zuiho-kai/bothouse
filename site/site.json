@@ -1,0 +1,20 @@
+{
+  "origin": "https://bothouse.pages.dev",
+  "assets": {
+    "logo.svg": "docs-site/public/img/logo.svg",
+    "demo-flow.en.gif": "docs/assets/readme/demo-flow.en.gif",
+    "demo-flow.zh.gif": "docs/assets/readme/demo-flow.zh.gif",
+    "flow-en-day.jpg": "docs/assets/readme/info/flow-en-day.jpg",
+    "flow-zh-day.jpg": "docs/assets/readme/info/flow-zh-day.jpg",
+    "promo-cover.en.jpg": "docs/assets/readme/promo-cover.en.jpg",
+    "promo-cover.zh.jpg": "docs/assets/readme/promo-cover.zh.jpg",
+    "shot-handoff.en.png": "docs/assets/readme/shot-handoff.en.png",
+    "shot-handoff.zh.png": "docs/assets/readme/shot-handoff.zh.png",
+    "shot-workspace.en.png": "docs/assets/readme/shot-workspace.en.png",
+    "shot-workspace.zh.png": "docs/assets/readme/shot-workspace.zh.png",
+    "shot-desk.png": "docs/assets/readme/shot-desk.png",
+    "shot-roles.en.jpg": "docs/assets/readme/shot-roles.en.jpg",
+    "shot-roles.zh.jpg": "docs/assets/readme/shot-roles.zh.jpg",
+    "shot-forum.zh.png": "docs/assets/readme/shot-forum.zh.png"
+  }
+}
