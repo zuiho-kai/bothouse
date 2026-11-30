@@ -702,6 +702,8 @@ const (
 	MsgTurnTimeWarn             MsgKey = "turn_time_warn"  // told to the running turn, not to the chat
 	MsgWatchParkedNotice        MsgKey = "watch_parked_notice"
 	MsgWatchIdleEscalate        MsgKey = "watch_idle_escalate"
+	MsgBotLoopPaused            MsgKey = "bot_loop_paused"    // posted in the chat when bots only confirmed each other
+	MsgBotLoopLeadWake          MsgKey = "bot_loop_lead_wake" // told to the lead's turn, not to the chat
 	MsgWatchUntitledAccept      MsgKey = "watch_untitled_accept"
 	MsgWatchFailEscalate        MsgKey = "watch_fail_escalate"
 	MsgWatchCantDoEscalate      MsgKey = "watch_cantdo_escalate"
@@ -1195,6 +1197,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "上一輪接下的活",
 		LangJapanese:           "前のターンで引き受けた作業",
 		LangSpanish:            "el trabajo aceptado en el turno anterior",
+	},
+	MsgBotLoopPaused: {
+		LangEnglish:            "[System] The bots here took %d turns in a row only answering each other, with no tool used. The bridge stopped passing it on; the primary role %s decides what happens next.",
+		LangChinese:            "【系统】队友之间已连续 %d 轮只互相回话、没有动手（没用工具），桥先停下不再接力，交给主角色%s拍板。",
+		LangTraditionalChinese: "【系統】隊友之間已連續 %d 輪只互相回話、沒有動手（沒用工具），橋先停下不再接力，交給主角色%s拍板。",
+		LangJapanese:           "【システム】チームメイト同士が %d ターン続けて返事をし合うだけで、ツールを使っていません。ブリッジは中継を止めました。次の判断は主担当%sに任せます。",
+		LangSpanish:            "[Sistema] Los bots llevan %d turnos seguidos solo respondiéndose entre sí, sin usar ninguna herramienta. El puente dejó de pasar el turno; decide el rol principal %s.",
+	},
+	MsgBotLoopLeadWake: {
+		LangEnglish:            "[System] In this channel your teammates took %d turns in a row only answering each other, with no tool used, so the bridge stopped passing the conversation on. Read what they said above and decide: settle it and @ the teammate who should act, or ask the user if you cannot decide.",
+		LangChinese:            "【系统】本频道队友之间已连续 %d 轮只互相回话、没用工具，桥已停下不再接力。看上面她们说了什么，由你拍板：直接定方案并 @ 该动手的队友；拿不准就问用户。",
+		LangTraditionalChinese: "【系統】本頻道隊友之間已連續 %d 輪只互相回話、沒用工具，橋已停下不再接力。看上面她們說了什麼，由你拍板：直接定方案並 @ 該動手的隊友；拿不準就問用戶。",
+		LangJapanese:           "【システム】このチャンネルでチームメイト同士が %d ターン続けて返事をし合うだけでツールを使っていないため、ブリッジは中継を止めました。上のやり取りを読んで判断してください：方針を決めて担当のチームメイトを @ するか、決められなければユーザーに聞いてください。",
+		LangSpanish:            "[Sistema] En este canal tus compañeros llevan %d turnos seguidos solo respondiéndose, sin usar herramientas, así que el puente dejó de pasar la conversación. Lee lo que dijeron arriba y decide: fija el plan y menciona con @ a quien deba actuar, o pregunta al usuario si no puedes decidir.",
 	},
 	MsgWatchIdleEscalate: {
 		LangEnglish:            "Watch: %s has not resumed %s after two wakeups. Primary role, please take over.",
