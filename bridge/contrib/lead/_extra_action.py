@@ -48,10 +48,11 @@ _POST_NEG_PIVOT = re.compile(r"再|后|并|就|然后")
 # 只读审稿/核查/调研语境：只放明确的不执行动词，避免把「说明/报告」等名词误当引导动词
 _RO_VERB = re.compile(
     r"(?:只读(?:审[阅查稿]?|核[对查]?|检[查验]?|看)?"
-    r"|审[阅查稿核]|复[审查核]|核[对查验]|检[查验]|查[看找阅询]|调[研查]|排[查错]|分[析剖]|评[估审]"
+    r"|审[阅查稿核]|复[审查核]|核[对查验]|检[查验]|查[看找阅询]|调[研查]|排[查错]|分[析剖]|评[估审]|诊[断]?|定位"
     r"|盘点|梳理|对照|对比|比对|阅读|读[取过]?|列[出举]|统计|回顾|复盘"
     r"|确认(?:是否|有无|有没有))"
 )
+_RO_DIAG_VERB = re.compile(r"^(?:排[查错]|分[析剖]|诊[断]?|复盘)$")
 _RO_HDR = re.compile(
     r"^\s*(?:[-*•]\s*)?(?:只读)?(?:审[阅查稿核]|复[审查核]|核[对查验]|检[查验]|调[研查]|排[查错]|分[析剖])[^：:\n]{0,8}[：:]"
 )
@@ -62,26 +63,54 @@ _RO_BREAK = re.compile(
     r"|然后|接着|随后"
     r"|(?:再|顺便)\s*(?:去|直接|实际|真|动手|执行|运行|跑|调用|触发|发起|操作|更新|修改|更改|调整|开通|登录|登号|充值|付费|付款|购买|下单|出图|出视频|生图|生视频|出成品|成片|样片)"
     r"|(?:立即|马上|直接|赶紧|去(?!除|掉))"
-    r"|(?:改为|改成|变成|还要|也要|并)"
+    r"|(?:改为|改成|变成|还要|也要|并(?!发|行|非|列|入|购|存))"
 )
 _EXEC_VERB = re.compile(
     r"(?:执行|运行|跑通|跑一遍|跑|调用|触发|请求|发起|操作|实施|启用|开启|打开|点击|测试|实测|压测|试跑|真跑|真去|实际|进行|完成|接成|拼成|剪成|去做|去(?!除|掉)"
-    r"|(?<![已未无没被所])(?:更新|更改|调整|编辑|新增|添加|补充|写入|重写|覆盖|删除|删掉|移除|清理|清除|关闭|禁用|停用|重跑|重做|重启|部署|发布|推送|提交|上线)(?!的)"
-    r"|(?<![已未无没被所])(?:修改|改动|变更)(?=[\u4e00-\u9fffA-Za-z0-9_]{0,6}(?:配置|设置|参数|字段|开关|规则|逻辑|代码|源码|实现|函数|方法|接口|端点|路由|页面|页|弹窗|表单|按钮|组件|功能|模块|状态|数据|内容)))"
+    r"|(?<![已未无没被所])(?:更新|更改|调整|编辑|新增|添加|补充|写入|重写|覆盖|删除|删掉|移除|清理|清除|关闭|禁用|停用|重跑|重做|重启|部署|发布|推送|提交|上线)(?!(?:的|记录|日志|历史|说明|列表|清单|摘要|详情|情况|范围|时间|频率|方式|原因))"
+    r"|(?<![已未无没被所])(?:修改|改动|变更)(?=[\u4e00-\u9fffA-Za-z0-9_]{0,6}(?:配置|设置|参数|字段|开关|规则|逻辑|代码|源码|实现|函数|方法|接口|端点|路由|页面|页|弹窗|表单|按钮|组件|功能|模块|状态|数据|内容))"
+    r"|(?<![已未无没被所])设置(?=[\u4e00-\u9fffA-Za-z0-9_]{0,4}(?:参数|值|价格|金额|比例|系数|上限|阈值|额度)))"
+)
+_STATIC_NOUN_TAIL = (
+    r"配置|参数|字段|开关|规则|逻辑|代码|源码|实现|函数|方法|接口|端点|路由|页面|页|弹窗|表单|按钮|组件|卡片|样式|文案|提示"
+    r"|边界|限制|上限|策略|机制|流程|状态|态|记录|日志|列表|目录|文档|说明|校验|检查|保护|拦截|门禁"
+    r"|问题|缺陷|bug|异常|报错|告警|功能|模块|能力|权限|选项|条件|方案|设计"
+    r"|原因|故障|错误|失误|超时|失败|卡顿|阻塞|冲突|漏拦|误拦|回归|情况|结果|过程|现象|细节|详情|表现"
+    r"|链路|路径|环节|步骤|历史|摘要|清单|报告|统计|数据|信息|内容|来源|依据|时机|场景|范围|渠道|入口|位置|方式|时间|频率|明细|凭证|流水|耗时|跳转|重定向|鉴权|回调|成本|金额|余额|费用|价格"
 )
 _STATIC_NOUN = re.compile(
     r"^(?:(?:(?!(?:把|将|去(?!除|掉)|来|用|拿|从|往|向|对|给|让|叫|使|改|写|删|跑|做|发|出|生|画|登|充|付|买|开(?!关|发|放)|领|租|测|试"
-    r"|更新(?!的)|更改(?!的)|调整(?!的)|编辑(?!的)|新增(?!的)|添加(?!的)|补充(?!的)|写入(?!的)|重写(?!的)|覆盖(?!的)"
+    r"|更新(?!(?:的|记录|日志|历史|说明|列表|清单|摘要|详情|情况|范围|时间|频率|方式|原因))|更改(?!(?:的|记录|日志|历史|说明|列表|清单|摘要|详情|情况))|调整(?!(?:的|记录|日志|历史|说明|列表|清单|摘要|详情|情况))|编辑(?!的)|新增(?!的)|添加(?!的)|补充(?!的)|写入(?!的)|重写(?!的)|覆盖(?!的)"
     r"|删除|删掉|移除|清理(?!逻辑|策略|规则)|清除|关闭|禁用|停用|启用|开启|重跑|重做|重启|部署|发布|推送(?!逻辑|规则)|提交|上线"
     r"|修改(?!(?:的|记录|日志|历史|说明|列表|清单|摘要|详情))|改动(?!(?:的|记录|日志|历史|说明|列表|清单|摘要|详情))|变更(?!(?:的|记录|日志|历史|说明|列表|清单|摘要|详情))"
-    r"))[\u4e00-\u9fffA-Za-z0-9_、和与及/]){0,10}?"
-    r"(?:配置|参数|字段|开关|规则|逻辑|代码|源码|实现|函数|方法|接口|端点|路由|页面|页|弹窗|表单|按钮|组件|卡片|样式|文案|提示|边界|限制|上限|策略|机制|流程|状态|态|记录|日志|列表|目录|文档|说明|校验|检查|保护|拦截|门禁|问题|缺陷|bug|异常|报错|告警|功能|模块|能力|权限|选项|条件|方案|设计"
+    r"|设置(?=[\u4e00-\u9fffA-Za-z0-9_]{0,4}(?:参数|值|价格|金额|比例|系数|上限|阈值|额度))"
+    r"))[\u4e00-\u9fffA-Za-z0-9_、和与及/的]){0,12}?"
+    rf"(?:{_STATIC_NOUN_TAIL}"
     r"|设置(?=$|[\s，,。；;！？!?\n：:、和与及或的]|(?:项|页面|页|弹窗|表单|按钮|开关|入口|权限|规则|逻辑|代码|边界|上限|字段|说明|文档|问题|缺陷|bug|异常|报错|告警|位置|在哪))"
     r"|(?:改动|修改|变更)(?=$|[\s，,。；;！？!?\n：:、和与及或的]|(?:记录|日志|历史|说明|列表|清单|摘要|详情|情况|范围))))"
 )
-_RO_QUESTION = re.compile(r"(?:是否|有无|有没有|能否|可否|为什么|为何)[\u4e00-\u9fffA-Za-z0-9_]{0,6}$")
+_RO_QUESTION = re.compile(r"(?:是否|有无|有没有|能否|可否|要不要|需不需要|会不会|是不是|应不应该|为什么|为何|如何|怎么|怎样)[\u4e00-\u9fffA-Za-z0-9_]{0,6}$")
+_RO_QUESTION_POST = re.compile(
+    r"^[\u4e00-\u9fffA-Za-z0-9_]{0,6}(?:是否|有无|有没有|能否|可否|能不能|可不可以|要不要|需不需要|会不会|是不是|应不应该|为什么|为何|如何|怎么|怎样|何时|什么时候|哪[里儿个])"
+)
 _OPEN_ACTION_OBJ = re.compile(r"^(?:功能|能力|权限|选项|模块)(?=$|[\s，,。；;！？!?\n：:、和与及或])")
-_QUESTION_MOD = re.compile(r"(?:是否|有无|有没有|能否|可否|已|未)$")
+_QUESTION_MOD = re.compile(r"(?:是否|有无|有没有|能否|可否|要不要|需不需要|已|未)(?:需要|要|能|可|会|应该|应当|已经|曾)?$")
+_POST_BREAK = re.compile(
+    r"^(?:(?:之后|以后)(?!的)"
+    r"|后(?!的|面|边|续|果|台|端|门|备|期|置|缀|半|者|方|移|退|撤|悔)"
+    r"|然后|接着|随后|再去?|去(?!除|掉)"
+    r"|并(?!发|行|非|列|入|购|存)"
+    r"|改为|改成|变成|立即|马上|直接|赶紧|还要|也要)"
+)
+_POST_SEG_SPLIT = re.compile(r"(?:并(?!发|行|非|列|入|购|存)|然后|接着|随后|再去?)")
+_SEG_QUESTION = re.compile(
+    r"^[\u4e00-\u9fffA-Za-z0-9_]{0,4}?(?:是否|有无|有没有|能否|可否|能不能|可不可以|要不要|需不需要|会不会|是不是|应不应该|为什么|为何|如何|怎么|怎样|何时|什么时候|哪[里儿个])"
+)
+_SEG_QUESTION_BREAK = re.compile(r"(?:立即|马上|直接|赶紧|改为|改成|而是|反而)")
+_SEG_NOMINAL_DE = re.compile(
+    rf"^的(?:[\u4e00-\u9fffA-Za-z0-9_、和与及/]{{0,20}}?(?:{_STATIC_NOUN_TAIL}|脚本|事件|效果|更新|修改|改动|变更))$"
+)
+_SEG_NOMINAL_FORBID = re.compile(r"(?:立即|马上|直接|赶紧|实际|跑一遍|去(?!除|掉))")
 NEG_ANY = re.compile(r"不|别|没|停|暂停|免得")
 QUOTED = re.compile(r"「[^」]*」|“[^”]*”|\"[^\"]*\"|『[^』]*』")
 
@@ -109,22 +138,35 @@ def _is_negated(pre, post, sent_pre):
     return False
 
 
+def _has_action_exec(text, question_pre=False):
+    """检查后缀片段是否包含独立执行动作，排除疑问谓语与「的…」静态名词修饰。"""
+    for idx, seg in enumerate(_POST_SEG_SPLIT.split(text)):
+        if not seg:
+            continue
+        if not _SEG_QUESTION_BREAK.search(seg):
+            if (question_pre and idx == 0) or _SEG_QUESTION.match(seg):
+                continue
+            if _SEG_NOMINAL_DE.match(seg) and not _SEG_NOMINAL_FORBID.search(seg):
+                continue
+        if _EXEC_VERB.search(seg):
+            return True
+    return False
+
+
 def _is_readonly_mention(hit_text, pre, post, sent_pre):
-    """命中词仅在只读审稿/核查语境中作为静态对象或诊断疑问出现时返回 True。"""
-    sm = _STATIC_NOUN.match(post)
-    if sm and hit_text == "开通" and _OPEN_ACTION_OBJ.match(post) and not _QUESTION_MOD.search(pre):
-        sm = None
-    ro_question = bool(_RO_QUESTION.search(pre))
-    if not sm and not ro_question:
+    """命中词仅在只读审稿/核查语境中作为静态或排查对象、名词修饰或诊断疑问出现时返回 True。"""
+    if hit_text == "开通" and _OPEN_ACTION_OBJ.match(post) and not _QUESTION_MOD.search(pre):
         return False
-    if sm:
-        tail = re.split(r"(?:并|然后|接着|随后|再去?)", post[sm.end():])[0]
-        if _EXEC_VERB.search(tail):
-            return False
-    elif _EXEC_VERB.search(post):
+    if _POST_BREAK.match(post):
+        return False
+    sm = _STATIC_NOUN.match(post)
+    ro_question_pre = bool(_RO_QUESTION.search(pre))
+    ro_question = ro_question_pre or bool(_RO_QUESTION_POST.match(post))
+    tail = post[sm.end():] if sm else post
+    if _has_action_exec(tail, question_pre=ro_question_pre):
         return False
     ro_hdr = _RO_HDR.match(sent_pre)
-    if ro_hdr and not _RO_BREAK.search(sent_pre[ro_hdr.end():]) and not _EXEC_VERB.search(pre):
+    if (sm or ro_question) and ro_hdr and not _RO_BREAK.search(sent_pre[ro_hdr.end():]) and not _EXEC_VERB.search(pre):
         return True
     last = None
     for last in _RO_VERB.finditer(pre):
@@ -132,11 +174,12 @@ def _is_readonly_mention(hit_text, pre, post, sent_pre):
     if last:
         between = pre[last.end():]
         if not _RO_BREAK.search(between) and not _EXEC_VERB.search(between):
-            return True
+            if sm or ro_question or _RO_DIAG_VERB.match(last.group(0)):
+                return True
     if sm and not _EXEC_VERB.search(pre):
         rest = post[sm.end():]
         ro_after = _RO_VERB.search(rest)
-        if ro_after and not _RO_BREAK.search(rest[:ro_after.start()]) and not _EXEC_VERB.search(rest):
+        if ro_after and not _RO_BREAK.search(rest[:ro_after.start()]) and not _has_action_exec(rest, question_pre=ro_question_pre):
             return True
     return False
 
