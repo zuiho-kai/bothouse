@@ -28,7 +28,8 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		Board   int    `json:"board"`
 		Action  string `json:"action"`
 		Verdict string `json:"verdict"`
-		Carried bool   `json:"carried"` // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
+		Carried bool   `json:"carried"`  // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
+		NoVideo bool   `json:"no_video"` // pass: the lead explicitly declares no video deliverable is due (ws-pass --no-video)
 		// CarriedSums: content hashes of those files; the report leaves its copies of them out
 		CarriedSums []string `json:"carried_sums"`
 	}
@@ -90,7 +91,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		owner.rejectHeldReport(rec.Key, req.Verdict)
 	} else {
 		if !req.Carried {
-			if why := owner.heldReportReviewProblem(rec); why != "" {
+			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)
 				return
 			}

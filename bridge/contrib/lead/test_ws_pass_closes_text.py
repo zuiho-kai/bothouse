@@ -16,6 +16,8 @@ if sys.argv[1:3] == ["report", "pass"]:
     nid = sys.argv[sys.argv.index("--id") + 1]
     if st.get(nid) == "doubt":
         sys.stderr.write("report pass: 对题检查有疑点，verdict 要引用户原话\n"); sys.exit(1)
+    if st.get(nid) == "review_block":
+        sys.stderr.write("report pass: 汇报「要你做的」要用户审，没有附件或链接\n"); sys.exit(1)
     if st.get(nid) != "held":
         sys.stderr.write(f"report pass: #{nid} 没有等主角色验收的文字汇报\n"); sys.exit(3)
     st[nid] = "posted"; held.write_text(json.dumps(st))
@@ -106,6 +108,24 @@ class PassClosesTextTest(unittest.TestCase):
         r = self.run_pass("--notes", str(self.notes), "--verdict", VERDICT, str(self.shot), "成片给你看")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("--mention-assigner", self.send_args())
+
+    def test_no_video_flag_forwarded_to_report_pass(self):
+        self.state("held")
+        r = self.run_pass("--id", "1398", "--no-video", "--verdict", VERDICT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sent()[0][2:], ["--id", "1398", "--verdict", VERDICT, "--no-video"])
+
+    def test_default_text_pass_omits_no_video_flag(self):
+        self.state("held")
+        r = self.run_pass("--id", "1398", "--verdict", VERDICT)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sent()[0][2:], ["--id", "1398", "--verdict", VERDICT])
+
+    def test_no_video_propagates_review_block(self):
+        self.state("review_block")
+        r = self.run_pass("--id", "1398", "--no-video", "--verdict", VERDICT)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("要你做的", r.stderr)
 
 
 if __name__ == "__main__":
