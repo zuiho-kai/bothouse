@@ -467,7 +467,8 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	// While idle it skips the gate (nothing to judge). While a turn is running it goes through
 	// the gate like a group @-mention, so "stop / do X instead" aborts the turn and anything
 	// else is inserted, the same as in a group. DMs from anyone else always go through the gate.
-	ownerDM := msg.Direct && !msg.FromBot && e.isDMOwner(msg.UserID)
+	_, projectChat := p.(projectChatPlatform)
+	ownerDM := msg.Direct && !msg.FromBot && (projectChat || e.isDMOwner(msg.UserID))
 	if ownerDM {
 		msg.Mentioned = true
 	}
