@@ -1384,7 +1384,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 			// a new role gets the small tools (peek, watchvid, websearch) and their lines in its persona; a failure
 			// here is reported but does not undo the role ("cc-connect setup tools on" later)
 			ts := fmt.Sprintf("role %d tools", i+1)
-			if t, err := EnableAgentTools(AgentToolOptions{DataDir: env.DataDir, WorkDir: r.workDir, AgentType: r.AgentType, Lang: r.ReplyLanguage}); err != nil {
+			if t, err := EnableAgentTools(AgentToolOptions{DataDir: env.DataDir, WorkDir: r.workDir, AgentType: r.AgentType, Lang: r.ReplyLanguage, NoDownload: true}); err != nil {
 				addStep(res, ts, err, "")
 			} else {
 				addStep(res, ts, nil, stepToolsOn(req.Language, t.Enabled, t.PersonaFile))

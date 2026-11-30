@@ -128,29 +128,58 @@ export function AttachmentList({ attachments, t }: { readonly attachments?: read
 /** Files carried by a paste or drop event (empty when it is plain text). */
 const eventFiles = (list: DataTransfer | null): File[] => (list === null ? [] : Array.from(list.files))
 
+/** Whether a drag event carries files rather than a plain text selection. */
+const hasEventFiles = (list: DataTransfer | null): boolean =>
+  list !== null && (Array.from(list.types ?? []).includes('Files') || list.files.length > 0)
+
 /**
  * Composer helpers: an attach button with its hidden file input, the pending
- * list with remove buttons, and paste/drop handlers for the textarea.
+ * list with remove buttons, and paste/drop handlers (for the whole channel pane).
  */
-export function useComposerAttachments(add: (files: File[]) => void) {
+export function useComposerAttachments(add: (files: File[]) => void, disabled = false) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const dragDepth = useRef(0)
+  const [dragging, setDragging] = useState(false)
+  const resetDrag = (): void => {
+    dragDepth.current = 0
+    setDragging(false)
+  }
+  useEffect(() => {
+    if (disabled && dragging) resetDrag()
+  }, [disabled, dragging])
   const take = (files: File[]): void => {
-    if (files.length === 0) return
+    if (disabled || files.length === 0) return
     add(files)
   }
   return {
+    dragging,
     onPaste(event: ClipboardEvent<HTMLTextAreaElement>): void {
       const files = eventFiles(event.clipboardData)
       if (files.length === 0) return
       event.preventDefault()
       take(files)
     },
-    onDragOver(event: DragEvent<HTMLTextAreaElement>): void {
-      if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+    onDragEnter(event: DragEvent<HTMLElement>): void {
+      if (disabled || !hasEventFiles(event.dataTransfer)) return
+      event.preventDefault()
+      dragDepth.current += 1
+      if (!dragging) setDragging(true)
     },
-    onDrop(event: DragEvent<HTMLTextAreaElement>): void {
+    onDragOver(event: DragEvent<HTMLElement>): void {
+      if (disabled || !hasEventFiles(event.dataTransfer)) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'copy'
+      if (!dragging) setDragging(true)
+    },
+    onDragLeave(event: DragEvent<HTMLElement>): void {
+      if (dragDepth.current <= 0) return
+      dragDepth.current -= 1
+      if (dragDepth.current <= 0 || event.relatedTarget === null) resetDrag()
+    },
+    onDrop(event: DragEvent<HTMLElement>): void {
       const files = eventFiles(event.dataTransfer)
-      if (files.length === 0) return
+      resetDrag()
+      if (disabled || files.length === 0) return
       event.preventDefault()
       take(files)
     },

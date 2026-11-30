@@ -4,7 +4,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
-import { chipsOf, compactBrief, OUTPUT_LINES, StepChips, stepKind, stepLine } from '../src/client/StepChips.tsx'
+import { chipsOf, compactBrief, OUTPUT_LINES, progressNarrationsOf, StepChips, stepKind, stepLine } from '../src/client/StepChips.tsx'
 import { readFileSync } from 'node:fs'
 import css from '../src/client/ChannelsPage.module.css'
 import type { ChannelMessage, ChannelSnapshot } from '../src/client/channel-source.ts'
@@ -38,11 +38,11 @@ const base: ChannelSnapshot = {
   phase: 'ready', error: undefined, rooms: [{ id: 1, name: 'general', kind: 'chat' }], roomId: 1,
   members: [{ id: 'ju', name: '橘', kind: 'bot', online: true }], thinking: {}, leadId: 'ju', effectiveLeadId: 'ju', messages: [],
 }
-function props(state: ChannelSnapshot): ChannelsPageProps {
+function props(state: ChannelSnapshot, over: Partial<ChannelsPageProps> = {}): ChannelsPageProps {
   return {
     useChannels: (select: (s: ChannelSnapshot) => unknown) => select(state),
     selectRoom: vi.fn(), send: vi.fn(async () => {}), openModelSettings: () => false, decidePermission: vi.fn(async () => {}), retryMessage: vi.fn(async () => {}),
-    t: tr,
+    t: tr, ...over,
   } as unknown as ChannelsPageProps
 }
 const group = () => screen.getByRole('group', { name: zh.stepChips })
@@ -239,4 +239,38 @@ it('shows an open step of a finished or cancelled run as having no result, not r
     expect(within(group()).queryByRole('button', { name: `${READ} · ${zh.stepRunning}` })).toBeNull()
     cleanup()
   }
+})
+
+it('extracts and renders mid-turn prose narration alongside step chips while skipping tool results', () => {
+  const sample = [
+    '第 3 步 · 42秒',
+    '• run_command — 🧾 run_command 🟢 状态: done _无输出_',
+    '• 找到原文了，先读一下噪声诊断摘要。',
+    '🔧 read_file — main.tex',
+    '• 正在整理最终结论。',
+  ].join('\n')
+  expect(progressNarrationsOf(sample)).toEqual([
+    '找到原文了，先读一下噪声诊断摘要。',
+    '正在整理最终结论。',
+  ])
+  // A result with no output is a bare tool name; non-ASCII tool names are skipped via the chips.
+  expect(progressNarrationsOf('• Bash\n• 读文件 — ok\n• 好了。', [{ tool: 'Bash', state: 'ok' }, { tool: '读文件', state: 'ok' }])).toEqual(['好了。'])
+  render(<ChannelsPage {...props({ ...base, messages: [{ ...run(), text: sample }] })} />)
+  expect(group()).toBeTruthy()
+  const row = document.querySelector('[data-message-id="5"]')!
+  expect(row.textContent).toContain('找到原文了，先读一下噪声诊断摘要。')
+  expect(row.textContent).toContain('正在整理最终结论。')
+  expect(row.textContent).not.toContain('run_command — 🧾')
+})
+
+it('accepts dropped files anywhere on the channel pane and shows the drop overlay', async () => {
+  const uploadAttachment = vi.fn(async (file: File) => ({ id: 'u1', name: file.name, mime: file.type || 'text/plain', size: file.size }))
+  render(<ChannelsPage {...props({ ...base, messages: [] }, { uploadAttachment })} />)
+  const log = screen.getByRole('log')
+  const file = new File(['hello'], 'notes.txt', { type: 'text/plain' })
+  fireEvent.dragEnter(log, { dataTransfer: { types: ['Files'], files: [file] } })
+  expect(screen.getByText(zh.dropFilesHint)).toBeTruthy()
+  fireEvent.drop(log, { dataTransfer: { types: ['Files'], files: [file] } })
+  expect(screen.queryByText(zh.dropFilesHint)).toBeNull()
+  expect(uploadAttachment).toHaveBeenCalledWith(file, expect.any(Function), expect.any(AbortSignal))
 })

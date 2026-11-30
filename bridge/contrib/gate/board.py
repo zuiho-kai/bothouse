@@ -1116,7 +1116,7 @@ def _pr_query(url):
     owner, name, num = PR_URL.fullmatch(url).groups()
     try:
         p = subprocess.run([_gh(), "api", "graphql", "-f", "query=" + PR_EVENTS_QUERY % (owner, name, num)],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         if p.returncode != 0:
             return None
         return json.loads(p.stdout)["data"]["repository"]["pullRequest"]
@@ -1306,7 +1306,7 @@ def _park_once(cc, sk, chat, bound=None, stop=False, raise_on_err=False):
     timeout = WS_PARK_TIMEOUT if stop else WS_TIMEOUT
     try:
         p = subprocess.run(args + ["--json"],
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         err = f"工作区没放回（{e}）"
         if raise_on_err:
@@ -1356,12 +1356,23 @@ def park_workspace(it, stop=False, raise_on_err=False):
 STALE_AFTER = 60 * 60
 
 
-def _timer_command():
+def _ps_quote(s):
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def _timer_command(windows=None):
     """定时跑的 board refresh：桥用自己的环境跑，钉住板子目录和 PR 仓库（开关、门槛在板子目录里，见 prune_conf）。"""
+    script = str(Path(__file__).resolve())
+    if (os.name == "nt") if windows is None else windows:
+        # 桥在 Windows 上通过 powershell.exe -Command 跑 --exec（core/engine_sched.go），不能用 Unix 的 env 语法。
+        assigns = [f"$env:BOARD_DIR={_ps_quote(DIR)}"]
+        if os.environ.get("BOARD_PR_REPO"):
+            assigns.append(f"$env:BOARD_PR_REPO={_ps_quote(os.environ['BOARD_PR_REPO'])}")
+        return f"{'; '.join(assigns)}; & {_ps_quote(sys.executable)} -X utf8 {_ps_quote(script)} refresh"
     env = [f"BOARD_DIR={shlex.quote(str(DIR))}"]
     if os.environ.get("BOARD_PR_REPO"):
         env.append(f"BOARD_PR_REPO={shlex.quote(os.environ['BOARD_PR_REPO'])}")
-    return f"env {' '.join(env)} {shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} refresh"
+    return f"env {' '.join(env)} {shlex.quote(sys.executable)} {shlex.quote(script)} refresh"
 
 
 def schedule_stale_check(it, delay="60m"):
@@ -1372,7 +1383,7 @@ def schedule_stale_check(it, delay="60m"):
     _del_timer(it.get("stale_timer"))
     r = subprocess.run([_cc_bin(), "timer", "add", "--session-key", it["sk"], "--delay", delay,
                         "--exec", command, "--mute", "--desc", f"检查任务 #{it['id']} 是否停滞"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
         print(f"board: #{it['id']} 自动停滞检查未安排：{r.stderr.strip()[:200]}", file=sys.stderr)
         return
@@ -1409,7 +1420,7 @@ def _del_timer(tid):
     if not tid or not cc:
         return
     try:
-        p = subprocess.run([cc, "timer", "del", tid], capture_output=True, text=True, timeout=WS_TIMEOUT)
+        p = subprocess.run([cc, "timer", "del", tid], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"board: 兜底定时器 {tid} 没撤掉（{e}）", file=sys.stderr)
         return
@@ -1439,7 +1450,7 @@ def arm_guard(nid, delay=None):
     try:
         p = subprocess.run([cc, "timer", "add", "-s", it["chat"], "--delay", delay, "--timeout-mins", "0",
                             "--silent", "--guard", "--desc", f"兜底 #{nid}：工作区 {delay} 没交回就查", "--prompt", _guard_prompt(it, delay)],
-                           capture_output=True, text=True, timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"board: #{nid} 兜底定时器没挂上（{e}）", file=sys.stderr)
         return None
@@ -1469,7 +1480,7 @@ def _ws_id_by_name(cc, chat, name):
     """chat 所在分类的共享池里叫 name 的工作区 → <平台>:<id>；查询失败抛错，不能当成改派依据。"""
     try:
         p = subprocess.run([cc, "workspace", "list", "--session-key", chat, "--json"],
-                           capture_output=True, text=True, timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         raise ValueError(f"查询工作区列表失败（{e}）") from e
     if p.returncode != 0:
@@ -1496,7 +1507,7 @@ def reoccupy(it, ws):
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
         p = subprocess.run([cc, "workspace", "claim", ws.split(":", 1)[-1], "--session-key", chat, "--board", str(it["id"])],
-                           capture_output=True, text=True, timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         return f"问不到桥这个工作区眼下归谁（{e}）"
     if p.returncode != 0:
@@ -1542,7 +1553,7 @@ def reconcile_merged_prs():
             continue
         try:
             result = subprocess.run(["gh", "pr", "view", str(binding["number"]), "--repo", binding["repo"],
-                                     "--json", "state,mergedAt,mergeCommit,statusCheckRollup"], capture_output=True, text=True, timeout=30)
+                                     "--json", "state,mergedAt,mergeCommit,statusCheckRollup"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             if result.returncode != 0:
                 print(f"board: #{item['id']} PR 查询失败，保留原状态", file=sys.stderr)
                 continue
@@ -1602,7 +1613,7 @@ def _deploy_contains(repo, merge, deployed):
     """部署的提交是否已含合并提交：GitHub compare base...head，head 领先或相同即含。None = 查不到。"""
     try:
         result = subprocess.run(["gh", "api", f"repos/{repo}/compare/{merge}...{deployed}", "--jq", ".status"],
-                                capture_output=True, text=True, timeout=GH_TIMEOUT)
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -1808,7 +1819,7 @@ def _ask_rework_cap(it):
     binp = os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect") or "cc-connect"
     try:
         r = subprocess.run([binp, "send", "-p", proj, "-s", chat, "--message", text.replace("<@", "<\u200b@")],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or r.stdout.strip() or f"exit {r.returncode}")
     except Exception as e:
@@ -2232,7 +2243,7 @@ def pr_final(numbers, now=None, repo=None):
         got = None
         try:
             p = subprocess.run(["gh", "api", "graphql", "-f", f'query=query{{repository(owner:"{owner}",name:"{name}"){{{fields}}}}}'],
-                               capture_output=True, text=True, timeout=GH_TIMEOUT)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
             got = json.loads(p.stdout)["data"]["repository"]
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             pass
@@ -2381,7 +2392,7 @@ def schedule_prune_check(it):
         try:
             r = subprocess.run([cc, "timer", "add", "--session-key", sk, "--delay", f"{minutes}m",
                                 "--exec", command, "--mute", "--desc", f"检查暂停的任务 #{it['id']} 要不要自动收起"],
-                               capture_output=True, text=True, timeout=WS_TIMEOUT)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             print(f"board: #{it['id']} 自动收起检查未安排：{e}", file=sys.stderr)
             return
@@ -2408,7 +2419,7 @@ def task_state(nid, to, why="", in_workspace_ok=False, reopen=False):
         sys.exit("board: 找不到 bothouse 命令，状态归桥，没改")
     args = [cc, "workspace", "transition", "--board", str(nid), "--to", to] + (["--why", why] if why else []) + (["--reopen"] if reopen else [])
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=WS_TIMEOUT)
+        p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         sys.exit(f"board: 桥没回（{e}），#{nid} 的状态没改，板也没动")
     if p.returncode != 0:
@@ -2455,7 +2466,7 @@ def open_pr_hint():
         return None
     try:
         p = subprocess.run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--author", "@me", "--limit", "100",
-                            "--json", "number"], capture_output=True, text=True, timeout=GH_TIMEOUT)
+                            "--json", "number"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
         prs = json.loads(p.stdout) if p.returncode == 0 else []
     except (OSError, subprocess.SubprocessError, ValueError):
         return None

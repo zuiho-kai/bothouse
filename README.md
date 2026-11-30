@@ -70,7 +70,15 @@ This repo is built the same way: I hand out work in the group, the agents each t
 
 ## Install
 
-**Recommended: let an AI agent install it for you.** Give Claude Code, Codex or any agent CLI this line; it reads this repo and does the install and the Discord setup with you (its steps are in [AGENTS.md](AGENTS.md#用户说配-discord--飞书把这个配好接上-discord)):
+**Fastest: download, open, chat.** No Discord bot, no platform setup:
+
+| macOS | Windows | Linux |
+| --- | --- | --- |
+| [Download dmg](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg) | [Download exe](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe) | [x64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64) · [arm64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64) |
+
+On first launch your browser opens the Channels page: each signed-in local CLI (Claude Code, Codex, Gemini) becomes a member, and you type and @mention them right there. Needs one signed-in AI CLI and Node 22.5 or later.
+
+**Into a Discord group (full team mode): let an AI agent install it for you.** Give Claude Code, Codex or any agent CLI this line; it reads this repo and does the install and the Discord setup with you (its steps are in [AGENTS.md](AGENTS.md#用户说配-discord--飞书把这个配好接上-discord)):
 
 ```text
 Install https://github.com/zuiho-kai/bothouse and walk me through connecting it to Discord.
@@ -205,14 +213,14 @@ QQ via OneBot/NapCat can also [watch selected groups silently](docs/platforms/qq
 People often ask: DeepSeek now ships its own agent, and there are Tobs, DS Bot, OpenClaw and more — how is bothouse different?
 
 - **DeepSeek Harness (DSH)** is DeepSeek's official open-source agent framework, still a developer preview: agent teams are experimental, and there's no built-in long-term memory unless you plug one in. bothouse's assignment, task board and shared memory are in daily use already — and DSH itself can join as one of the teammates.
-- **Tobs and DS Bot** are community bot projects built on DSH; every bot in the team runs on DSH. bothouse isn't tied to one agent: Claude Code, Codex, Gemini CLI, OpenCode and DSH each take their own jobs in the same group.
+- **Tobs and DS Bot** are community bot projects built on DSH. DS Bot can now run Claude Code or Codex as bots, but those CLIs don't get its shared tools; in bothouse every CLI is a full member — the same task board, the same memory, the same checked handbacks.
 
 | | What it is | Which AIs | How several AIs work together | Memory | Where you chat |
 | --- | --- | --- | --- | --- | --- |
 | **bothouse** | **A coordination layer on your own computer + web panel** | **Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, DSH; Grok and more; OpenAI-compatible APIs** | **The lead role hands work to separate workspaces; task board; one thread per job** | **One shared Markdown wiki, reviewed nightly** | Discord, self-hosted web, Feishu, QQ, DSH web (experimental) |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek's official agent framework (developer preview) | DeepSeek by default; other providers can be added | Subagents; agent teams are experimental | No built-in long-term memory; memory plugins can be added | Its own desktop app and web UI |
 | [Tobs](https://github.com/BotHarness/DeepSeekBot) | Bot plugin built on DSH | Models configured in DSH | @ whoever you need; assignments | One Git repo per bot | Feishu, Slack, Discord, QQ, WeChat |
-| [DS Bot](https://github.com/Fei2411/DS-Bot) | Desktop app / plugin / Docker built on DSH | Models configured in DSH | A chief bot runs the team; group admins coordinate | Memory per bot and per group | In the app |
+| [DS Bot](https://github.com/Fei-Craft/DS-Bot) | DSH-based desktop app (Win/mac/Linux), Android, DSH plugin, Docker | Models configured in DSH; local CLIs such as Claude Code and Codex can also run as bots (without its shared tools and connectors) | A chief bot runs the team; group goals in stages; one inbox | Memory per bot and per group | In the app; WeChat, Feishu, DingTalk, WeCom, QQ, Telegram, Discord, Slack |
 
 Mature personal assistants and coding tools get compared too:
 
