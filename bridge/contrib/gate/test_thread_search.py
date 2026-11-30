@@ -90,6 +90,27 @@ class Conclusion(unittest.TestCase):
         self.assertIn("【帖·2楼】[H3] 生视频现状：一进程出完自动退出", got[0])
 
 
+class TitleKeepsOnePath(unittest.TestCase):
+    """帖标题、楼标题允许带一个入口路径（用户 11-30 放行）：推送时第一个路径留着，后面的、哈希照样去掉。"""
+
+    def test_scrub_keep_first_path(self):
+        t = "[H3] 批量出片走 ~/ai/h3/h3batch.sh 列表.tsv，日志见 ~/ai/h3/logs/x.log，提交 3f2a9c1b8d"
+        self.assertEqual(ctxsvc.scrub(t, keep_path=True), "[H3] 批量出片走 ~/ai/h3/h3batch.sh 列表.tsv，日志")
+        self.assertEqual(ctxsvc.scrub(t), "[H3] 批量出片走列表.tsv，日志")  # 不留路径时照旧全去掉
+        self.assertEqual(ctxsvc.scrub("[H3] 生视频现状", keep_path=True), "[H3] 生视频现状")
+        self.assertEqual(ctxsvc.scrub("看 https://x.com/a/b.md 和 bridge/core/gate.go:120", keep_path=True),
+                         "看 https://x.com/a/b.md 和 bridge/core/gate.go:120")  # 网址不算那一个路径
+
+    def test_thread_row_title_keeps_path(self):
+        got = Conclusion.rows(self, {"tid": "t0123456789", "title": "[H3] 批量出片入口 ~/ai/h3/h3batch.sh（日志 ~/ai/h3/logs/）"},
+                              need="自动退出")
+        self.assertIn("【帖·2楼】[H3] 批量出片入口 ~/ai/h3/h3batch.sh（日志）：一进程出完自动退出", got[0])
+
+    def test_untitled_thread_floor_title_keeps_path(self):
+        got = Conclusion.rows(self, {"tid": "t0123456789"}, need="自动退出")  # 没帖标题用楼标题（那楼原文）
+        self.assertIn("【帖·2楼】批量入口走常驻列表。一进程出完自动退出", got[0])
+
+
 class HistoryBeforeRerank(unittest.TestCase):
     """历史节的旧行在判相关之前去掉，不占 RERANK_ENOUGH 名额（11-30「h3 生视频」前两名是历史节旧行）。"""
 

@@ -91,11 +91,17 @@ def _path_mark(m):
     return p
 
 
-def scrub(text):
-    """去掉推送里的内部记号（路径、哈希、编号、反引号），网址原样留着。"""
+def scrub(text, keep_path=False):
+    """去掉推送里的内部记号（路径、哈希、编号、反引号），网址原样留着。
+    keep_path：第一个路径留着（帖标题、楼标题允许带一个入口路径，用户 11-30 放行），后面的照样去掉。"""
     urls = []
     t = _URL.sub(lambda m: urls.append(m.group(0)) or f"\0{len(urls) - 1}\0", _bare(text))
     t = _IDREF.sub("", t.replace("`", "").replace("**", ""))
+    if keep_path:  # 留下的路径和网址一样先换成占位，不让后面去哈希、去「见」把它吃掉
+        m = next((m for m in _PATH.finditer(t) if _path_mark(m) == "\x01"), None)
+        if m:
+            urls.append(m.group(0))
+            t = f"{t[:m.start()]}\0{len(urls) - 1}\0{t[m.end():]}"
     t = _GONE.sub(lambda m: " " if re.match(r"[A-Za-z0-9]", m.string[m.end():m.end() + 1])
                   and re.search(r"[A-Za-z0-9]$", m.string[:m.start()]) else "", _HASH.sub("\x01", _PATH.sub(_path_mark, t)))  # 记号连同前面的「见」「提交」一起去掉
     for _ in range(2):
@@ -680,7 +686,8 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
     fm = cred(file, n, line, root)  # 逐楼判：楼本身在历史节或写着「曾以为…→」也算旧
     if "【旧】" in mark and "【旧】" not in fm:
         fm = "【旧】" + fm
-    title = scrub(th.get("title") or _title(line))  # 帖标题整行，不截（11-07 括号内断开的坏标题清过 619 个）；路径、哈希同楼句一样去掉
+    # 帖标题整行，不截（11-07 括号内断开的坏标题清过 619 个）；哈希去掉，入口路径留第一个（用户 11-30 放行「楼标题允许带一个入口路径」）
+    title = scrub(th.get("title") or _title(line), keep_path=True)
     # 帖标题 + 那楼的一句 + [#编号]（用户 11-30 批准「帖标题 + 命中那一楼的一句」）；整楼原文按编号存进正文库
     # 帖有现结论就推结论（命中任一楼、帖标题或说明都一样，用户 11-30「都做」），没有才推命中那楼的一句
     said = th["conclusion"].strip() if th.get("conclusion") else one_sentence(line, need)  # 结论原样推，入口路径不去掉
