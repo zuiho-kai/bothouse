@@ -219,6 +219,8 @@ jobs:
           python3 -I contrib/lead/test_handoff_rules.py
           python3 -I contrib/lead/test_ref_source.py
           python3 -I contrib/lead/test_added_judge.py
+          python3 -I contrib/lead/test_ws_forward_user_change.py
+          python3 -I contrib/lead/test_ws_forward_routing.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
           python3 -I contrib/lead/test_ws_pass_compare.py
