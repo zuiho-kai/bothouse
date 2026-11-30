@@ -72,7 +72,12 @@
     <section id="host">
       <h2>让手机或别的电脑连我</h2>
       <p class="hint">手机点「让手机连我」扫码；另一台电脑点「生成数字」，到那台的 DSH 里输入。连上后能看到并操作这台的频道。</p>
-      <div id="hostIdle"><button class="primary" id="newPhone">让手机连我</button> <button id="newCode">生成数字</button></div>
+      <div id="hostIdle"><button class="primary" id="newPhone">让手机连我</button> <button id="newCode">生成数字</button> <button id="newInvite">邀请朋友</button></div>
+      <div id="inviteBox" hidden>
+        <p>把这个链接发给朋友（微信、QQ 都行），朋友在哪都能打开。朋友打开后这里会问你同不同意；链接 10 分钟内有效、只能用一次。</p>
+        <p><input id="inviteUrl" readonly style="width:100%"></p>
+        <div class="center"><button class="primary" id="copyInvite">复制链接</button> <button id="closeInvite">收起</button></div>
+      </div>
       <div id="hostCode" hidden>
         <div id="phoneBox" hidden>
           <div id="phoneQR"></div>
@@ -238,7 +243,7 @@ function renderDevices(devices) {
   if (!devices.length) { ul.append(el('li', { class: 'empty' }, '还没有别的电脑连进来')); return; }
   for (const d of devices) {
     ul.append(el('li', { 'data-id': d.id },
-      el('div', { class: 'grow' }, el('div', { class: 'name' }, d.name), el('div', { class: 'muted' }, `${lasts(d)} · 最近活动 ${ago(d.last_seen)}`)),
+      el('div', { class: 'grow' }, el('div', { class: 'name' }, d.guest ? `${d.name}（朋友）` : d.name), el('div', { class: 'muted' }, `${lasts(d)} · 最近活动 ${ago(d.last_seen)}`)),
       el('button', { class: 'danger', onclick: async () => {
         if (!confirm(`踢掉「${d.name}」？它要重新输数字才能再连。`)) return;
         try { await del(`api/pair/devices/${d.id}`); loadDevices(); } catch (e) { $('hostErr').textContent = e.message; }
@@ -248,6 +253,39 @@ function renderDevices(devices) {
 async function loadDevices() {
   try { renderDevices((await api('api/pair/devices')).devices); } catch (e) { $('hostErr').textContent = e.message; }
 }
+
+// ---- #2186 邀请朋友 ----
+$('newInvite').onclick = async () => {
+  $('hostErr').textContent = '';
+  try {
+    const r = await post('api/pair/invite');
+    $('inviteUrl').value = r.url;
+    $('inviteBox').hidden = false;
+    $('inviteUrl').select();
+  } catch (e) { $('hostErr').textContent = e.message; }
+};
+$('copyInvite').onclick = async () => {
+  try { await navigator.clipboard.writeText($('inviteUrl').value); $('copyInvite').textContent = '已复制'; }
+  catch { $('inviteUrl').select(); document.execCommand('copy'); $('copyInvite').textContent = '已复制'; }
+};
+$('closeInvite').onclick = () => { $('inviteBox').hidden = true; $('copyInvite').textContent = '复制链接'; };
+// 朋友打开邀请链接后，电脑要主人点同意才放进来（长轮询，有请求立刻回来）。
+const asked = new Set();
+async function watchJoins() {
+  for (;;) {
+    let joins = [];
+    try { joins = (await api('api/pair/joins?wait=1')).joins; }
+    catch { await new Promise(r => setTimeout(r, 5000)); continue; }
+    for (const j of joins) {
+      if (asked.has(j.id)) continue;
+      asked.add(j.id);
+      const yes = confirm(`「${j.name}」想通过邀请链接加入你的频道，同意吗？\n同意后对方能看频道、发消息；以后在「已连接的设备」里可以踢掉。`);
+      try { await post(`api/pair/joins/${j.id}`, { approve: yes }); } catch (e) { $('hostErr').textContent = e.message; }
+      if (yes) { $('inviteBox').hidden = true; loadDevices(); }
+    }
+  }
+}
+watchJoins();
 
 // ---- 连到另一台电脑 ----
 function peerTag(p) {

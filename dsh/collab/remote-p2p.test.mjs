@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import nodeDataChannel from 'node-datachannel';
 import { RTCPeerConnection } from 'node-datachannel/polyfill';
 import { PairHost, hostHandler } from './pairing.mjs';
-import { PhoneRemote, answerText, offerText, outsideURL } from './remote-p2p.mjs';
+import { PhoneRemote, answerText, joinText, joinedText, offerText, outsideURL } from './remote-p2p.mjs';
 
 // libdatachannel keeps native threads until told to stop.
 after(() => nodeDataChannel.cleanup());
@@ -68,4 +68,45 @@ test('wrong signature and a kicked phone are refused before any connection', asy
   assert.equal(kicked.j.code, 'revoked');
   kicked.pc.close();
   await s.remote.stop();
+});
+
+test('a friend on an invite link waits for the owner, then joins with its own credential as a guest', async () => {
+  const { host, remote } = await setup();
+  const { url } = remote.invite();
+  const secret = new URLSearchParams(url.split('#')[1]).get('i');
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  const inv = sha(secret), t = 'friend-made-credential', th = sha(t), name = '小王', ts = Date.now();
+  const mac = hmac(secret, joinText({ h: remote.hostId, inv, th, name, ts }));
+  // A forged signature is refused at once.
+  assert.equal((await remote.answer(JSON.stringify({ join: { inv, th, name }, ts, mac: '0'.repeat(64) }))).code, 'bad-sign');
+  const pending = remote.answer(JSON.stringify({ join: { inv, th, name }, ts, mac }));
+  const asks = await remote.waitJoins(true);
+  assert.deepEqual(asks.map(a => [a.id, a.name]), [[th, name]]);
+  assert.equal(remote.decide(th, true), true);
+  const j = await pending;
+  assert.equal(j.mac, hmac(secret, joinedText({ h: remote.hostId, th, d: j.d, ts })));
+  const dev = host.verify(t);
+  assert.equal(dev.id, j.d);
+  assert.equal(dev.guest, true);
+  assert.equal(dev.name, name);
+  // The same link cannot let a second person in.
+  const other = sha('someone-else');
+  const r2 = await remote.answer(JSON.stringify({ join: { inv, th: other, name: 'x' }, ts, mac: hmac(secret, joinText({ h: remote.hostId, inv, th: other, name: 'x', ts })) }));
+  assert.equal(r2.code, 'invite-gone');
+  // Asking again after the yes (relay timed out meanwhile) gets the same device, not a new one.
+  assert.equal((await remote.answer(JSON.stringify({ join: { inv, th, name }, ts, mac }))).d, j.d);
+  await remote.stop();
+});
+
+test('a friend the owner turns down is not let in', async () => {
+  const { host, remote } = await setup();
+  const secret = new URLSearchParams(remote.invite().url.split('#')[1]).get('i');
+  const sha = s => createHash('sha256').update(s).digest('hex');
+  const inv = sha(secret), th = sha('t2'), ts = Date.now();
+  const pending = remote.answer(JSON.stringify({ join: { inv, th, name: 'n' }, ts, mac: hmac(secret, joinText({ h: remote.hostId, inv, th, name: 'n', ts })) }));
+  await remote.waitJoins(true);
+  remote.decide(th, false);
+  assert.equal((await pending).code, 'denied');
+  assert.equal(host.verify('t2'), undefined);
+  await remote.stop();
 });

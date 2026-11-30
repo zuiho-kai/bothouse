@@ -1003,10 +1003,12 @@ function messageNode(m) {
     return row;
   }
   const member = state.members.find(x => x.id === m.author);
-  row.append(avatar(m.author, m.name));
+  // #2186 多人：朋友看主人的消息，主人默认名「我」会被看成自己，改叫「主人」。
+  const shown = m.author === 'owner' && state.me !== 'owner' && m.name === '我' ? '主人' : m.name;
+  row.append(avatar(m.author, shown));
   const col = el('div');
   const head = el('div', 'head');
-  const who = el('span', 'who', m.name);
+  const who = el('span', 'who', shown);
   if (member && kindLabel[member.kind]) who.append(el('span', 'tag', kindLabel[member.kind]));
   head.append(who, el('span', 'when', fmtTime(m.created_at)));
   col.append(head);

@@ -28,7 +28,7 @@ import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
-import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
+import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
 import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
@@ -245,6 +245,11 @@ export async function apply(ctx, rawConfig) {
 
   // #131: a request the tailnet pairing listener authenticated with a device credential acts as
   // the owner; everything else still needs this DSH's own sign-in.
+  // #2186 多人：朋友（主人邀请进来的设备）发的消息署朋友自己的名字，不显示成主人。
+  const speaker = req => {
+    const d = req[REMOTE_DEVICE];
+    return d?.guest === true ? { author: `guest-${d.id.slice(0, 8)}`, name: d.name } : { author: OWNER, name: config.ownerName };
+  };
   const owner = req => req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined;
   // Test-only overrides (same-machine two-instance check): address and port of the pairing listener.
   const pairAddr = String(process.env.CONEST_COLLAB_PAIR_ADDR ?? '').trim();
@@ -267,7 +272,7 @@ export async function apply(ctx, rawConfig) {
   // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
   const phoneRelay = String(process.env.CONEST_COLLAB_PHONE_RELAY ?? '').trim() || DEFAULT_RELAY;
   const phoneRemote = r.phoneRemote = new PhoneRemote({
-    host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger,
+    host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger, name: computerName(),
     handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: true, lan }),
   });
   const phoneOutside = (token, device) => {
@@ -354,7 +359,7 @@ export async function apply(ctx, rawConfig) {
     // #131: pairing (this machine lets others in) and remote links (this machine drives others).
     if (!req[REMOTE_OWNER]) {
       if (path === '/collab/devices' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', DEVICES_PAGE);
-      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan });
+      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan, remote: phoneRemote });
       if (paired !== undefined) return paired;
       const remote = remoteProxyRoute(req, res, url, { client: pairClient });
       if (remote !== undefined) return remote;
@@ -362,7 +367,7 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
     if (path === '/collab/api/personas' && req.method === 'GET') return r.bridge.personas(url.searchParams.get('lang') ?? 'zh').then(list => json(res, 200, list));
     if (path === '/collab/api/state' && req.method === 'GET') {
-      return json(res, 200, { me: OWNER, lead_id: hub.selectedPrimaryMember()?.id ?? null,
+      return json(res, 200, { me: speaker(req).author, lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null,
         rooms: store.roomsView().map(r => ({ ...r, lead_id: store.leadId(r.id), effective_lead_id: hub.defaultReplyIn(r.id)?.id ?? null,
           workspace_path: store.workspacePath(r.id, config.workspacePath) })), members: hub.memberView(),
@@ -455,7 +460,7 @@ export async function apply(ctx, rawConfig) {
         if (store.room(roomId) === undefined) throw new CollabError('room-missing', `room ${roomId} does not exist`);
         // #197: ids from the streamed upload endpoint, or base64 from an older client/bot.
         const attachments = files.receive(body?.attachments);
-        const { message } = hub.post(roomId, { authorKind: 'user', author: OWNER, name: config.ownerName, text: String(body?.text ?? ''), clientKey,
+        const { message } = hub.post(roomId, { authorKind: 'user', ...speaker(req), text: String(body?.text ?? ''), clientKey,
           replyTo: Number.isInteger(body?.reply_to) ? body.reply_to : undefined, attachments });
         return { message: publicMessage(message, store) };
       }, true, MAX_MESSAGE_BODY);

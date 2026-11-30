@@ -26,7 +26,7 @@
   #tips p:last-child { margin: 0; }
   button { display: block; width: 100%; font-size: 18px; padding: 12px; margin-top: 16px; }
   #app { flex: 1; width: 100%; border: 0; }
-  #app[hidden], #home[hidden] { display: none; }
+  #app[hidden], #home[hidden], #joinForm[hidden] { display: none; }
   #home { order: -1; display: flex; gap: 8px; align-items: center; padding: 8px 12px; font-size: 14px; background: #2b6cb0; color: #fff; }
   #home span { flex: 1; }
   #home button { width: auto; margin: 0; padding: 4px 10px; font-size: 14px; }
@@ -36,6 +36,11 @@
   <h1 id="title">连到家里的电脑</h1>
   <p id="status">正在连接…</p>
   <div id="tips" hidden></div>
+  <form id="joinForm" hidden>
+    <p>朋友邀请你加入 bothouse 频道。填个名字，主人同意后就能聊天。</p>
+    <input id="joinName" maxlength="40" placeholder="你的名字" style="width:100%;box-sizing:border-box;font-size:18px;padding:10px">
+    <button type="submit">加入</button>
+  </form>
   <button id="retry" type="button" hidden>再试一次</button>
 </div>
 <iframe id="app" hidden title="频道"></iframe>
@@ -52,6 +57,13 @@ const KEEP = 'bothouse-phone';
 function readTarget() {
   const q = new URLSearchParams(location.hash.slice(1));
   let t = { h: q.get('h'), d: q.get('d'), t: q.get('t'), n: q.get('n') };
+  if (q.get('g')) t.g = '1';
+  // #2186: an invite link (h + i): this browser joins as a friend first, then keeps what it got.
+  if (t.h && q.get('i') && !t.d) {
+    let kept = null; try { kept = JSON.parse(localStorage.getItem(KEEP) || 'null'); } catch {}
+    if (kept && kept.h === t.h && kept.d && kept.t) { history.replaceState(null, '', '#' + new URLSearchParams(kept)); return kept; }
+    return { h: t.h, i: q.get('i'), n: t.n };
+  }
   if (t.h && t.d && t.t) { try { localStorage.setItem(KEEP, JSON.stringify(t)); } catch {} return t; }
   try { t = JSON.parse(localStorage.getItem(KEEP) || 'null'); } catch { t = null; }
   if (t && t.h && t.d && t.t) { history.replaceState(null, '', '#' + new URLSearchParams(t)); return t; }
@@ -206,8 +218,48 @@ function reply(dc) {
   });
 }
 
+// ---- #2186 joining by invite ---------------------------------------------------------------
+const sha = async text => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+async function join(name) {
+  $('joinForm').hidden = true; $('retry').hidden = true; $('tips').hidden = true;
+  $('status').textContent = '已发出请求，等 ' + (target.n || '主人') + ' 的主人在电脑上点同意…';
+  if (!target.t) {
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    target.t = btoa(String.fromCharCode(...raw)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  const inv = await sha(target.i), th = await sha(target.t);
+  const key = await crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', new TextEncoder().encode(target.i)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = async text => hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)));
+  for (;;) {
+    const ts = Date.now();
+    let r;
+    try {
+      r = await fetch('/h/' + target.h + '/signal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ join: { inv, th, name }, ts, mac: await sig(`${target.h}|join|${inv}|${th}|${ts}|${name}`) }) });
+    } catch { return fail('手机现在上不了网。', '<p>网络好了再点「再试一次」。</p>'); }
+    // 中继等太久会先放弃（504），主人还没点：接着等。
+    if (r.status === 504 || r.status === 524) continue;
+    if (r.status === 503) return fail('主人的电脑现在不在线。', '<p>请主人打开电脑上的 bothouse 后，再点「再试一次」。</p>');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) return fail(j.error || ('加入失败（' + r.status + '）'));
+    if (j.mac !== await sig(`${target.h}|joined|${th}|${j.d}|${ts}`)) return fail('收到的连接信息校验没通过，已拒绝。');
+    const kept = { h: target.h, d: j.d, t: target.t, n: target.n || '', g: '1' };
+    try { localStorage.setItem(KEEP, JSON.stringify(kept)); } catch {}
+    history.replaceState(null, '', '#' + new URLSearchParams(kept));
+    Object.assign(target, kept); delete target.i;
+    $('retry').onclick = () => connect();
+    return connect();
+  }
+}
+$('joinForm').onsubmit = e => { e.preventDefault(); const n = $('joinName').value.trim(); if (!n) return $('joinName').focus(); join(n); };
+
 async function connect() {
   if (busy) return;
+  if (target && target.i) {
+    $('status').textContent = '';
+    $('joinForm').hidden = false; $('retry').hidden = true;
+    $('retry').onclick = () => { $('joinForm').hidden = false; $('retry').hidden = true; $('tips').hidden = true; $('status').textContent = ''; };
+    return;
+  }
   if (target === null) return fail('这个图标还没和电脑配对。', '<p>先回家连上 WiFi，在电脑 bothouse 的「其他电脑」里点「让手机连我」，用手机相机扫二维码。</p>');
   busy = true;
   $('retry').hidden = true; $('tips').hidden = true;
@@ -226,6 +278,7 @@ async function connect() {
     } catch { busy = false; return fail('手机现在上不了网。', '<p>网络好了再点「再试一次」。</p>'); }
     if (r.status === 503) { busy = false; return fail('家里的电脑现在不在线。', '<p>电脑可能关机、睡眠了，或者 bothouse 没开。打开后再点「再试一次」。</p>'); }
     const j = await r.json().catch(() => ({}));
+    if (j.code === 'revoked' && target.g) { busy = false; return fail('主人已把你移出频道。', '<p>要再加入，请向主人要新的邀请链接。</p>'); }
     if (!r.ok || j.error) { busy = false; return fail(j.error || ('连接失败（' + r.status + '）')); }
     if (j.mac !== await mac(`${target.h}|${target.d}|${ts}|answer|${j.sdp}`)) { busy = false; return fail('收到的连接信息校验没通过，已拒绝。'); }
     await p.setRemoteDescription({ type: 'answer', sdp: j.sdp });
@@ -240,13 +293,14 @@ async function connect() {
     await showApp();
   } catch (err) {
     busy = false;
+    if (String(err && err.message) === 'auth' && target.g) return fail('主人已把你移出频道。', '<p>要再加入，请向主人要新的邀请链接。</p>');
     if (String(err && err.message) === 'auth') return fail('这台手机已被电脑断开。', '<p>要再连，请回家连上 WiFi，在电脑上点「让手机连我」重新扫码。</p>');
     return fail('连不上家里的电脑。', OUTSIDE);
   }
 }
 // Back from the lock screen or another app: reconnect if the link dropped meanwhile.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && (T.dc === null || T.dc.readyState !== 'open')) connect(); });
-if (target && target.n) { document.title = target.n; $('title').textContent = '连到 ' + target.n; }
+if (target && target.n) { document.title = target.n; $('title').textContent = (target.i ? '加入 ' : '连到 ') + target.n; }
 connect();
 </script>
 </body>

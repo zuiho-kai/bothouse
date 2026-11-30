@@ -35,6 +35,11 @@ const sameHex = (a, b) => typeof a === 'string' && typeof b === 'string' && a.le
 /** What the phone signs, and what this computer signs back (the phone page builds the same strings). */
 export const offerText = ({ h, d, ts, sdp }) => `${h}|${d}|${ts}|offer|${sdp}`;
 export const answerText = ({ h, d, ts, sdp }) => `${h}|${d}|${ts}|answer|${sdp}`;
+/** #2186 多人：朋友的加入请求和电脑的答复（HMAC 键 = sha256(邀请秘密)，即电脑存的邀请哈希的原始字节）。 */
+export const joinText = ({ h, inv, th, name, ts }) => `${h}|join|${inv}|${th}|${ts}|${name}`;
+export const joinedText = ({ h, th, d, ts }) => `${h}|joined|${th}|${d}|${ts}`;
+// 主人页长轮询一次最多挂这么久，来源：沿用中继 requestTimeoutMs 的量级再留余量（低于常见代理 60 秒空闲断开）。
+const JOIN_WAIT_MS = 25_000;
 
 /** This computer's relay identity, made once and kept owner-only next to pair-devices.json. */
 export function loadIdentity(file) {
@@ -47,6 +52,12 @@ export function loadIdentity(file) {
   const privateKey = createPrivateKey({ key: Buffer.from(saved.privateKey, 'base64'), format: 'der', type: 'pkcs8' });
   const der = createPublicKey(privateKey).export({ format: 'der', type: 'spki' });
   return { privateKey, publicKey: der.toString('base64'), hostId: createHash('sha256').update(der).digest('hex') };
+}
+
+/** #2186: the link the owner sends a friend (secret in the fragment, never sent to the server). */
+export function inviteURL({ relay, hostId, secret, name }) {
+  const q = new URLSearchParams({ h: hostId, i: secret, n: name });
+  return `${relay.replace(/\/+$/, '')}/m#${q}`;
 }
 
 /** The address a paired phone keeps as its home-screen icon: our page, with what it needs in the fragment (never sent to the server). */
@@ -64,7 +75,11 @@ export class PhoneRemote {
   /**
    * @param {{ host: import('./pairing.mjs').PairHost, handler: Function, identityFile: string, relay?: string, logger?: any, rtc?: () => Promise<any> }} opts
    */
-  constructor({ host, handler, identityFile, relay = DEFAULT_RELAY, logger, rtc = () => import('node-datachannel') }) {
+  constructor({ host, handler, identityFile, relay = DEFAULT_RELAY, logger, rtc = () => import('node-datachannel'), name = 'bothouse' }) {
+    this.name = name;
+    // #2186 多人：等主人同意的加入请求，按朋友凭证哈希；主人页长轮询的等待者。
+    this.joins = new Map();
+    this.joinWaiters = new Set();
     this.host = host;
     this.handler = handler;
     this.identity = loadIdentity(identityFile);
@@ -82,7 +97,66 @@ export class PhoneRemote {
 
   get hostId() { return this.identity.hostId; }
 
-  wanted() { return this.host.list().some(d => d.mode === 'remember' && d.kind === 'browser'); }
+  wanted() { return this.host.invitesLive() || this.host.list().some(d => d.mode === 'remember' && d.kind === 'browser'); }
+
+  /** #2186: a fresh invite link for a friend. */
+  invite() {
+    const { secret, expires_at } = this.host.newInvite();
+    this.check();
+    return { url: inviteURL({ relay: this.relay, hostId: this.hostId, secret, name: this.name }), expires_at };
+  }
+
+  joinList() { return [...this.joins.entries()].map(([id, j]) => ({ id, name: j.name, at: j.at })); }
+
+  /** The owner page's long poll: pending join requests now, or as soon as one arrives. */
+  waitJoins(wait, res) {
+    const now = this.joinList();
+    if (!wait || now.length > 0) return Promise.resolve(now);
+    return new Promise(resolve => {
+      const done = () => { clearTimeout(t); this.joinWaiters.delete(done); resolve(this.joinList()); };
+      const t = setTimeout(done, JOIN_WAIT_MS);
+      this.joinWaiters.add(done);
+      res?.on?.('close', done);
+    });
+  }
+
+  decide(id, approve) {
+    const j = this.joins.get(id);
+    if (j === undefined) return false;
+    this.joins.delete(id);
+    j.resolve(approve);
+    return true;
+  }
+
+  /** A friend's signed join: waits for the owner's yes, then lets the friend's own credential in. */
+  async join(o) {
+    const { inv, th, name } = o.join ?? {};
+    const record = this.host.invite(inv);
+    if (record === undefined) return { error: '这个邀请链接已过期或无效，请向主人要新的。', code: 'invite-gone' };
+    const key = Buffer.from(String(inv), 'hex');
+    const nm = String(name ?? '').trim().slice(0, 40);
+    if (!/^[0-9a-f]{64}$/.test(String(th)) || !sameHex(o.mac, hmacHex(key, joinText({ h: this.hostId, inv, th, name: nm, ts: o.ts })))) return { error: '连接信息校验没通过', code: 'bad-sign' };
+    const reply = d => ({ d, mac: hmacHex(key, joinedText({ h: this.hostId, th, d, ts: o.ts })) });
+    // The relay gives up on a held request after a while and the friend's page asks again: the same
+    // friend (same credential hash) finds the request still pending, or the yes already given.
+    const already = [...this.host.devices.values()].find(d => d.token_hash === th && d.guest === true);
+    if (already !== undefined) return reply(already.id);
+    if (record.device !== undefined) return { error: '这个邀请链接已用过，请向主人要新的。', code: 'invite-gone' };
+    let j = this.joins.get(th);
+    if (j === undefined) {
+      let resolve;
+      const decided = new Promise(r => { resolve = r; });
+      j = { name: nm || '朋友', at: Date.now(), resolve, decided };
+      this.joins.set(th, j);
+      for (const w of [...this.joinWaiters]) w();
+      this.logger?.info?.('conest-collab: %s asks to join', j.name);
+    }
+    const yes = await j.decided;
+    if (!yes) return { error: '主人没有同意你加入。', code: 'denied' };
+    const d = [...this.host.devices.values()].find(x => x.token_hash === th) ?? this.host.admit(inv, { token_hash: th, name: j.name });
+    this.check();
+    return reply(d.id);
+  }
 
   /** Connect or disconnect to match whether a remembered phone exists. */
   check() {
@@ -152,6 +226,7 @@ export class PhoneRemote {
   /** Check a phone's signed offer and return this computer's signed answer. */
   async answer(text) {
     const o = JSON.parse(text);
+    if (o?.join !== undefined) return this.join(o);
     const d = this.host.devices.get(String(o?.d ?? ''));
     if (d === undefined || d.mode !== 'remember') return { error: '这台手机没有和电脑配对，或已被电脑断开。请回家连上同一个 WiFi，在电脑上点「让手机连我」重新扫码。', code: 'revoked' };
     const key = Buffer.from(d.token_hash, 'hex');
