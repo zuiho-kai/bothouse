@@ -29,8 +29,14 @@ const (
 	WaitExternalMax = 7 * 24 * time.Hour
 )
 
+// waitNone: a 「等外部：」 reason that says there is nothing outside — 「无」「无。」「没有（…）」「不用」 — but not
+// 「无法推送」「没空卡」, which are blockers. board.py WAIT_NONE is the same pattern; both run the same cases
+// (testdata/wait_external_cases.json). Before #2219 only a bare 「无」「没有」 counted, and 「无。」 parked #2050,
+// #2082 and #2217 after they were done.
+var waitNone = regexp.MustCompile(`(?i)^(?:无|没有|没|不用|不需要|无需|暂无|none|n/?a)(?:$|[\s。．.，,；;：:（(、!！\-—])`)
+
 var (
-	waitExternalLine = regexp.MustCompile(`(?m)^[\s>*\-【\[]*等外部[】\]]?\s*[：:]\s*(.+?)\s*$`)
+	waitExternalLine = regexp.MustCompile(`(?m)^[\s>*\-【\[]*等外部[】\]]?[ \t]*[：:][ \t]*(.+?)\s*$`)
 	waitAgainLine    = regexp.MustCompile(`(?m)^[\s>*\-【\[]*再看[】\]]?\s*[：:]\s*(.+?)\s*$`)
 	// waitAgainInline: 「再看：」 written on the 「等外部：」 line itself (#1815: 「等外部：X。再看：7h」 fell to the 1h default).
 	waitAgainInline = regexp.MustCompile(`再看[】\]]?\s*[：:]\s*(.+)$`)
@@ -96,14 +102,20 @@ func waitExternal(body string, now time.Time) (why string, after time.Duration, 
 		return "", 0, "", false
 	}
 	why = strings.TrimSpace(m[1])
-	if why == "" || why == "无" || why == "没有" {
-		return "", 0, "", false
-	}
-	after = WaitExternalDefault
 	a := waitAgainLine.FindStringSubmatch(body)
 	if a == nil {
 		a = waitAgainInline.FindStringSubmatch(why)
 	}
+	if why == "" || waitNone.MatchString(why) {
+		// #2219: 「等外部：无。」 answers the skeleton's question with no — a finished task, accepted as a
+		// final report. With a 「再看：」 (#2011 「等外部：无；再看：…约 1h」) it is not finished and wants a new
+		// session then: parked and resumed at that time, as before.
+		if a == nil {
+			return "", 0, "", false
+		}
+		why = "本件没做完，到点换会话接着做（" + why + "）"
+	}
+	after = WaitExternalDefault
 	if a != nil {
 		if at, read := parseWaitClock(a[1], now); read {
 			if d := at.Sub(now); d > 0 {

@@ -293,7 +293,8 @@ def _status_awaits_release(status):
     for text in (s, s.replace(" ", "")):
         m = _RELEASE_LEAD.match(text)
         if m:
-            return not text[m.end():].lstrip("：:，,、 ").startswith(("会", "后"))
+            rest = text[m.end():].lstrip("：:，,、 ")
+            return not (rest.startswith(("会", "后")) or WAIT_NONE.match(rest))  # 「等发布：无」不是在等（#2219）
     return any(_RELEASE_ANY.search(c) and "发布会" not in c for c in re.split(r"[，,；;。]", s))
 
 
@@ -306,12 +307,18 @@ def wait_kind_of(it):
             return "external"
         if why.startswith(ASK_LEAD_WHY):
             return "lead"  # 提问先到主角色：不算等用户，帖子不标「等你」、不 @ 用户
-        if WAIT_USER_RE.search(why):
+        if says_wait(WAIT_USER_RE, why):
             return _user_or_lead(it)
         return ""
     if it.get("await_deploy") or _status_awaits_release(it.get("status")):
         return "release"
-    return _user_or_lead(it) if WAIT_STATUS_RE.search(it.get("status") or "") else ""
+    return _user_or_lead(it) if says_wait(WAIT_STATUS_RE, it.get("status")) else ""
+
+
+def says_wait(rx, text):
+    """text 里写着 rx（等用户、待用户）且后面不是「：无」「：没有」这类没在等的话（#2219 同 WAIT_NONE）。"""
+    text = text or ""
+    return any(not WAIT_NONE.match(text[m.end():].lstrip("：: ")) for m in rx.finditer(text))
 
 
 def _user_or_lead(it):
@@ -1144,14 +1151,31 @@ def _head_checks(pr):
     return commit["oid"], out
 
 
-WAIT_EXT_LINE = re.compile(r"(?m)^[\s>*\-【\[]*等外部[】\]]?\s*[：:]\s*\S")  # 同桥 core/team/wait_external.go waitExternalLine
+WAIT_EXT_LINE = re.compile(r"(?m)^[\s>*\-【\[]*等外部[】\]]?[ \t]*[：:][ \t]*(.+?)\s*$")  # 同桥 core/team/wait_external.go waitExternalLine
+WAIT_AGAIN_LINE = re.compile(r"(?m)^[\s>*\-【\[]*再看[】\]]?\s*[：:]\s*\S")
+WAIT_AGAIN_INLINE = re.compile(r"再看[】\]]?\s*[：:]\s*\S")
+# 「等外部：无。」「没有（…）」「不用」说的是没在等，「无法推送」「没空卡」才是卡住（#2219：#2050、#2082、#2217 做完了
+# 写「无。」被当成等外部暂停、到点空派）。同桥 waitNone；两边跑同一份样例 core/team/testdata/wait_external_cases.json。
+WAIT_NONE = re.compile(r"^(?:无|没有|没|不用|不需要|无需|暂无|none|n/?a)(?:$|[\s。．.，,；;：:（(、!！\-—])", re.I)
+
+
+def report_waits_outside(text):
+    """交回正文是不是在等外部（同桥 core/team/wait_external.go waitExternal 的 ok）：有「等外部：」行且不是「无」；
+    写「无」又带「再看：」的是本件没做完、到点换会话接着做，照旧算等。"""
+    m = WAIT_EXT_LINE.search(text or "")
+    if not m:
+        return False
+    why = m.group(1).strip()
+    if why and not WAIT_NONE.match(why):
+        return True
+    return bool(WAIT_AGAIN_LINE.search(text) or WAIT_AGAIN_INLINE.search(why))
 
 
 def wait_report_pr_problem(text):
     """工作区交回写了「等外部」又带合并请求链接时，先核它当前提交的检查（ws-up --report 调）：一项都没出结论
     （刚推完就交）不收；有失败而交回里没点名的不收。返回退回理由，没问题返回空串；gh 查不到不拦。
     来源：#1855 主角色 11-21 定「刚推提交且该提交检查无结论时拒收等外部」——#1850 推完没等，格式检查 20 秒就红。"""
-    if not WAIT_EXT_LINE.search(text):
+    if not report_waits_outside(text):
         return ""
     for url in dict.fromkeys(m.group(0) for m in PR_URL.finditer(text)):
         pr = _pr_query(url)
@@ -2221,7 +2245,7 @@ _asking = asking
 
 
 def _waiting_user(i):
-    return bool(WAIT_USER_RE.search(i.get("pause_why") or ""))
+    return says_wait(WAIT_USER_RE, i.get("pause_why"))
 
 
 def _pr_ref_re(repo):
