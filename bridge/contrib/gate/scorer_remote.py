@@ -6,7 +6,7 @@
   3. 都没有 → gate 启动时报错退出，提示去向导填 jev
 不打日志、不记 key。
 """
-import json, math, re, time, urllib.error, urllib.request
+import http.client, io, json, math, os, re, ssl, threading, time, urllib.error, urllib.parse, urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,15 +38,150 @@ TOP_LOGPROBS = 20
 # 来源：沿用 cc-connect gate_timeout_ms 默认 3000ms（core/gate.go SetGate），打分要比它快才有意义。
 TIMEOUT_S = 2.5
 
+# 空闲长连接保活上限：短于常见反代 60s idle timeout，避免撞半开连接。
+POOL_MAX_IDLE = 4
+POOL_IDLE_TTL_S = 55.0
 
 # 服务在 400 里写明的 top_logprobs 上限（mlx_lm.server："top_logprobs must be at most 11"）。
 TOP_LIMIT = re.compile(r"top_logprobs[^0-9]*(?:at most|<=|maximum(?: of)?|max(?:imum)?)\s*(\d+)", re.I)
 
 
+class _KeepAliveResponse(io.BytesIO):
+    """Wrap raw response bytes with context-manager API compatible with urllib.request.urlopen."""
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _KeepAlivePool:
+    """Thread-safe HTTP/HTTPS 1.1 Keep-Alive connection pool using stdlib http.client only.
+
+    Eliminates repeated TCP + TLS handshakes on every gate scoring call while keeping
+    zero third-party dependencies. Falls back to urllib.request.urlopen if a proxy is
+    configured for the target scheme.
+    """
+    def __init__(self, url, max_idle=POOL_MAX_IDLE, idle_ttl=POOL_IDLE_TTL_S):
+        parsed = urllib.parse.urlsplit(url)
+        self.scheme = parsed.scheme.lower()
+        self.host = parsed.hostname or ""
+        self.port = parsed.port or (443 if self.scheme == "https" else 80)
+        self.path = parsed.path or "/"
+        if parsed.query:
+            self.path += "?" + parsed.query
+        self.max_idle = max_idle
+        self.idle_ttl = idle_ttl
+        self._lock = threading.Lock()
+        self._idle = []  # [(conn, last_used_monotonic), ...]
+        self._ssl_ctx = ssl.create_default_context() if self.scheme == "https" else None
+
+    def _has_proxy(self):
+        if self.scheme not in ("http", "https"):
+            return True
+        proxies = urllib.request.getproxies()
+        return bool(proxies.get(self.scheme) or proxies.get("all"))
+
+    def _new_conn(self, timeout):
+        if self.scheme == "https":
+            return http.client.HTTPSConnection(self.host, self.port, timeout=timeout, context=self._ssl_ctx)
+        return http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+
+    def _acquire(self, timeout):
+        now = time.monotonic()
+        stale = []
+        chosen = None
+        with self._lock:
+            while self._idle:
+                conn, ts = self._idle.pop()
+                if now - ts <= self.idle_ttl and conn.sock is not None:
+                    chosen = conn
+                    break
+                stale.append(conn)
+        for conn in stale:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if chosen is not None:
+            chosen.timeout = timeout
+            try:
+                if chosen.sock is not None:
+                    chosen.sock.settimeout(timeout)
+            except OSError:
+                try:
+                    chosen.close()
+                except Exception:
+                    pass
+                return self._new_conn(timeout), False
+            return chosen, True
+        return self._new_conn(timeout), False
+
+    def _release(self, conn):
+        now = time.monotonic()
+        drop = None
+        with self._lock:
+            if len(self._idle) >= self.max_idle:
+                drop = self._idle.pop(0)[0]
+            self._idle.append((conn, now))
+        if drop is not None:
+            try:
+                drop.close()
+            except Exception:
+                pass
+
+    def close_all(self):
+        with self._lock:
+            conns = [c for c, _ in self._idle]
+            self._idle.clear()
+        for c in conns:
+            try:
+                c.close()
+            except Exception:
+                pass
+
+    def __call__(self, req, timeout=TIMEOUT_S):
+        if self._has_proxy():
+            return urllib.request.urlopen(req, timeout=timeout)
+        headers = dict(req.header_items())
+        headers.setdefault("Connection", "keep-alive")
+        body = req.data or b""
+        for attempt in range(2):
+            conn, reused = self._acquire(timeout)
+            try:
+                conn.request("POST", self.path, body=body, headers=headers)
+                resp = conn.getresponse()
+                data = resp.read()
+                status, reason = resp.status, resp.reason
+                will_close = resp.will_close
+            except (http.client.HTTPException, OSError):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if reused and attempt == 0:
+                    # Stale keep-alive socket closed by server: retry once on a fresh connection.
+                    continue
+                raise
+            if will_close:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                self._release(conn)
+            if status >= 400:
+                raise urllib.error.HTTPError(req.full_url, status, reason, resp.headers, io.BytesIO(data))
+            return _KeepAliveResponse(data)
+        raise http.client.RemoteDisconnected("keep-alive retry exhausted")
+
+
 class RemoteScorer:
-    def __init__(self, jev, opener=urllib.request.urlopen):
+    def __init__(self, jev, opener=None):
         self.url = jev["url"].rstrip("/") + "/chat/completions"
-        self.key, self.model, self.open = jev.get("api_key", ""), jev.get("model", ""), opener
+        self.key, self.model = jev.get("api_key", ""), jev.get("model", "")
+        self._pool = _KeepAlivePool(self.url) if opener is None else None
+        self.open = self._pool if opener is None else opener
         # 安装向导测试时找到的请求参数（jev.json），和 cc-connect 的 TestJevEndpoint 一致：
         # top_logprobs 用服务允许的数；no_thinking = 传 chat_template_kwargs enable_thinking=false，
         # Qwen3 类模板否则先出 <think>，第一个 token 不是选项。
