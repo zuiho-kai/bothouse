@@ -52,9 +52,40 @@ class Extra(unittest.TestCase):
         self.assertIsNone(X.check("出一段样片", p))  # 原话里有样片
         p2 = os.path.join(d, "h2.md")
         Path(p2).write_text("# t\n\n## 用户原话\n\n甲：\n跑通就行\n", encoding="utf-8")
-        self.assertIn("出成品", X.check("接成样片", p2))
-        self.assertIn("不在用户原话里", X.check("接成样片", p2, ["你给我拼个样片"]))
-        self.assertIn("出成品", X.check("接成样片", p2, ["跑通就行"]))  # 引的原话没提样片，照拦
+        self.assertIsNone(X.check("接成样片", p2))  # #2415：出成品只标记，不退回
+        self.assertIn("不在用户原话里", X.check("先登录五个号", p2, ["你给我拼个样片"]))
+        self.assertIn("登号", X.check("先登录五个号", p2, ["跑通就行"]))  # 引的原话没提登录，照拦
+
+    def test_only_account_and_cost_block(self):
+        # #2415：只有账号和花费两类退回，其余原话外动作只标记放行
+        import tempfile, os, io, contextlib
+        p = os.path.join(tempfile.mkdtemp(), "h.md")
+        Path(p).write_text("# t\n\n## 用户原话\n\n甲：\n跑通就行\n", encoding="utf-8")
+        for text, kind in (("先登录五个号", "登号"), ("充值开一台机器", "花钱"),
+                           ("换绑几个号", "登号"), ("下一单订阅", "花钱")):
+            with self.subTest(text=text):
+                err = X.check(text, p)
+                self.assertIsNotNone(err)
+                self.assertIn(kind, err)
+        for text in ("接成样片", "批量跑一遍", "先生成视频再出图"):
+            with self.subTest(text=text):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertIsNone(X.check(text, p))
+                self.assertIn("标记", err.getvalue())
+                self.assertIn("不退回", err.getvalue())
+
+    def test_block_list_covers_only_account_and_cost(self):
+        self.assertEqual(set(X.BLOCK), {"登号", "花钱"})
+        self.assertTrue(set(X.BLOCK) <= {k for k, _ in X.KINDS})
+
+    def test_user_words_still_authorize_blocked_kinds(self):
+        # 这两类只认本任务原话和 --user-said：原话里有就能过
+        import tempfile, os
+        p = os.path.join(tempfile.mkdtemp(), "h.md")
+        Path(p).write_text("# t\n\n## 用户原话\n\n甲：\n把五个号都登录好，再充值\n", encoding="utf-8")
+        self.assertIsNone(X.check("先登录五个号", p))
+        self.assertIsNone(X.check("充值开机器", p))
 
     def test_lead_text_skips_quote_sections(self):
         notes = "# 活\n\n## 用户原话\n\n出个样片\n\n## 主角色的话（只作参考）\n\n先登录五个号\n"
