@@ -123,6 +123,8 @@ AI 调用工具或说完一轮时，先过一遍检查（Hooks），不合规就
 
 另外还有：[团队工作台](docs/readme-details.md#团队工作台)——一间像素办公室，看着团队干活；[远程配对](docs/readme-details.md#远程配对)——输 6 位数字，在别的电脑或手机上指挥；[按频道换模型和推理档位](docs/model-and-reasoning.md)；[角色包和头像](docs/readme-details.md#角色和头像)。
 
+桌宠对话为每个绑定角色保留独立会话，沿用角色平时的会话设置。[桌宠指南](docs/plugins/desktop-pet.md)
+
 <a id="screenshots"></a>
 
 <table>

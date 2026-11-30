@@ -1696,6 +1696,9 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 // false: the message ends here (no workspace bound and the init flow took it, or an error was
 // replied).
 func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (messageRoute, bool) {
+	if _, ok := p.(projectChatPlatform); ok {
+		return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: msg.SessionKey}, true
+	}
 	// Multi-workspace resolution
 	var wsAgent Agent
 	var wsSessions *SessionManager

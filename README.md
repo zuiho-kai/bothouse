@@ -141,6 +141,8 @@ More detail — who replies when nobody is named, the nightly review, guardrails
 
 Also: [team desk](docs/readme-details.en.md#team-desk) — a pixel office that shows the team at work; [remote pairing](docs/readme-details.en.md#remote-pairing) — run your team from another computer or your phone with a six-digit code; [per-channel model and reasoning](docs/model-and-reasoning.md); [role packs and avatars](docs/readme-details.en.md#roles-and-avatars); [optional image generation](docs/readme-details.en.md#image-generation).
 
+Desktop pet chat gives each bound role its own conversation and follows the role’s usual session settings. [Desktop pet guide](docs/plugins/desktop-pet.md)
+
 <a id="screenshots"></a>
 
 <table>

@@ -175,6 +175,7 @@ PetSprite.prototype.applyWhisperHold = function applyWhisperHold(event) {
 PetSprite.prototype.clearWhisper = function clearWhisper() {
   this.whisperText = '';
   this.whisperView = null;
+  this.whisperIsChatReply = false;
   this.whisperImage = '';
   this.whisperUrl = '';
   this.applyWhisperHold({ kind: 'clear' });
@@ -185,7 +186,7 @@ PetSprite.prototype.clearWhisper = function clearWhisper() {
 // 由字段名区分、不靠嗅探。anim === false 时整段跳过动画联动（不查池、不换源、不 stopMove），
 // 于是缺 events.whisper 时只弹气泡也走得通。duration === 0 表示这一条不显示，且不动当前气泡
 // （要收起请用 POST /bubble/clear，两件事不重叠）。
-PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim) {
+PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim, chatReply) {
   let name = null;
   if (anim !== false) {
     const pool = this.animations.events?.whisper;
@@ -216,6 +217,7 @@ PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duratio
   if (duration === 0) return;
   this.whisperView = S.whisperBubbleView({ ok: true, text, ts: 0 });
   this.whisperText = text;
+  this.whisperIsChatReply = chatReply === true;
   this.whisperImage = typeof image === 'string' ? image : '';
   this.whisperUrl = typeof url === 'string' ? url : '';
   // 收起时机交给收起计划：这句要念时，随后的语音开始事件会把它挂起（见 applyWhisperHold）。
@@ -330,7 +332,7 @@ function applySayLeaf(petId, leaf) {
       s.clearWhisper();
       continue;
     }
-    s.showWhisper(said.text, said.image, said.url, said.duration, said.anim);
+    s.showWhisper(said.text, said.image, said.url, said.duration, said.anim, said.chatReply);
     // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。
     // 必须留在按 petId 过滤的循环里：每个窗口都收到全部叶子（全局计数器唤醒所有窗口），
     // 放到循环外会让没装这只宠物的窗口跟着一起念，N 只桌面宠物就是 N 份语音。
