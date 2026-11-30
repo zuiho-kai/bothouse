@@ -18,6 +18,11 @@ import { buildIndex, parseQuery, postKey, queryEmpty, searchForum, type ThreadHi
  * 楼层帖 (#1177, user 11-07: one thread per question, every answer under it carries its own weight):
  * the list shows threads; opening one (?t=<tid>) shows its answers ranked by votes, each with its floor
  * number (by time), date and source page. Threads come from the gate (forum_page.threads).
+ *
+ * 集中帖 (user 11-30: one thread per feature/project/module, 1 楼置顶当前结论): a row is title + the
+ * conclusion in one line + floors + newest date, with its board as a small tag; inside, the conclusion
+ * floor is pinned, the body floors follow in the gate's order and the 历史 section's floors fold into
+ * 「旧说法 N 条」 at the bottom. Old gates send none of these fields; their threads look as before.
  */
 
 /** unix seconds → "11-06 13:33" in the viewer's time zone (like the static page's 北京时间). */
@@ -32,7 +37,24 @@ function voterLabel(T: ForumTexts, v: ForumVoter) {
   return v.who === 'outcome' ? T.outcome : T.self(v.who.replace(/^self:/, ''));
 }
 
-function Post({ p, rank, T, tags }: { p: ForumPost; rank: number | null; T: ForumTexts; tags?: string[] }) {
+/** old claims (hist) after the rest, otherwise in the given order */
+const histLast = (ps: ForumPost[]) => [...ps].sort((a, b) => Number(!!a.hist) - Number(!!b.hist));
+const hitLabel = (T: ForumTexts, p: ForumPost) => `${p.hist ? T.oldTag : ''}${T.floorNo(p.floor)}：${p.title}`;
+
+function Tag({ children, strong }: { children: string; strong?: boolean }) {
+  return (
+    <span
+      className={cn(
+        'rounded px-1.5 text-[11px] ring-1',
+        strong ? 'bg-accent-text/10 font-semibold text-accent-text ring-accent-text/40' : 'bg-surface-sunken text-ink-soft ring-hairline',
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+function Post({ p, rank, T, tags, pinned }: { p: ForumPost; rank: number | null; T: ForumTexts; tags?: string[]; pinned?: boolean }) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
     navigator.clipboard?.writeText(p.id).then(() => {
@@ -42,8 +64,14 @@ function Post({ p, rank, T, tags }: { p: ForumPost; rank: number | null; T: Foru
   };
   return (
     <div
-      className={cn('flex gap-3 rounded-card bg-surface-raised px-3 py-2.5 ring-1 ring-hairline', p.folded && 'opacity-55')}
+      className={cn(
+        'flex gap-3 rounded-card bg-surface-raised px-3 py-2.5 ring-1',
+        pinned ? 'ring-2 ring-accent-text/60' : 'ring-hairline',
+        (p.folded || p.hist) && 'opacity-55',
+      )}
       data-testid="forum-post"
+      data-conclusion={p.conclusion || undefined}
+      data-hist={p.hist || undefined}
     >
       <div className="flex min-w-[52px] flex-col items-center text-[13px] tabular-nums">
         <b className="text-green-700 dark:text-green-400">▲ {p.ups}</b>
@@ -53,10 +81,9 @@ function Post({ p, rank, T, tags }: { p: ForumPost; rank: number | null; T: Foru
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-2">
           {rank !== null && <span className="text-xs text-ink-mute">{rank}</span>}
-          {tags?.map((t) => (
-            <span key={t} className="rounded bg-surface-sunken px-1.5 text-[11px] text-ink-soft ring-1 ring-hairline">{t}</span>
-          ))}
-          <span className="text-base font-semibold text-ink">{p.title || T.noText}</span>
+          {pinned && <Tag strong>{T.conclusion}</Tag>}
+          {tags?.map((t) => <Tag key={t}>{t}</Tag>)}
+          <span className="text-base font-semibold text-ink" data-testid="forum-post-title">{p.title || T.noText}</span>
           <button
             type="button"
             onClick={copy}
@@ -228,9 +255,67 @@ export default function ForumPage() {
   }
   const onlyHits = !!curHits?.length && !showAll;
   const curFloors = cur ? (onlyHits ? curHits! : cur.floors) : [];
+  // 集中帖: conclusion pinned, body floors in the gate's order (its posts array), old claims folded last
+  const board = cur?.conclusion !== undefined;
+  const order = new Map([...curPosts.keys()].map((k, i) => [k, i] as const));
+  const shownPosts = curFloors
+    .map((k) => curPosts.get(k))
+    .filter((p): p is ForumPost => !!p)
+    .map((p, i) => ({ p, k: postKey(p), i }));
+  if (board) {
+    const group = (p: ForumPost) => (p.conclusion ? 0 : p.hist ? 2 : 1);
+    shownPosts.sort((a, b) => group(a.p) - group(b.p) || (order.get(a.k) ?? a.i) - (order.get(b.k) ?? b.i));
+  } else if (onlyHits) shownPosts.sort((a, b) => Number(!!a.p.hist) - Number(!!b.p.hist));
+  const oldPosts = board ? shownPosts.filter((x) => x.p.hist) : [];
+  const mainPosts = board ? shownPosts.filter((x) => !x.p.hist) : shownPosts;
+  const liveFloors = cur ? (cur.n ?? cur.floors.length) - (cur.old ?? 0) : 0;
+
+  /** 集中帖 row (new gate): title, conclusion line, live floors, newest date; board as a tag */
+  const boardRow = (r: Row, rank: number | null) => {
+    const t = r.thread;
+    const hits = histLast(r.hits);
+    const live = (t.n ?? t.floors.length) - (t.old ?? 0);
+    return (
+      <button
+        key={t.tid}
+        type="button"
+        onClick={() => go(t.tid)}
+        data-testid="forum-thread"
+        data-hit={hits.map((p) => p.id).join(' ') || undefined}
+        className="block w-full rounded-card bg-surface-raised px-3 py-2.5 text-left ring-1 ring-hairline hover:ring-accent-text"
+      >
+        <div className="flex items-baseline gap-2">
+          {rank !== null && <span className="text-xs text-ink-mute">{rank}</span>}
+          {t.board_title && (
+            <span title={t.board} data-testid="forum-board">
+              <Tag>{t.board_title}</Tag>
+            </span>
+          )}
+          <span className="min-w-0 truncate text-base font-semibold text-ink">{t.title || T.noText}</span>
+          <span className="ml-auto shrink-0 text-xs tabular-nums text-ink-mute" data-testid="forum-thread-meta">
+            {r.nHits ? T.hitFloors(r.nHits, r.nAll) : T.floors(live)}
+            {t.date && ` · ${T.recent(t.date)}`}
+          </span>
+        </div>
+        {t.conclusion && (
+          <div className="mt-0.5 truncate text-sm text-ink-soft" data-testid="forum-conclusion">
+            {t.conclusion}
+          </div>
+        )}
+        {hits.length > 0 && (
+          <div className="mt-0.5 truncate text-xs text-ink-mute" data-testid="forum-row-hits">
+            <span>{T.hit} · </span>
+            {hits.slice(0, 3).map((p) => hitLabel(T, p)).join(' · ')}
+            {r.nHits > 3 && ` · ${T.moreHits(r.nHits - 3)}`}
+          </div>
+        )}
+      </button>
+    );
+  };
 
   const row = (r: Row, rank: number | null) => {
     const t = r.thread;
+    if (t.conclusion !== undefined) return boardRow(r, rank);
     // searching: show the best hit floor, not the thread's top-voted one
     const top = r.hits[0] ?? byKey.get(t.top);
     return (
@@ -263,7 +348,7 @@ export default function ForumPage() {
           {r.hits.length > 0 && top?.rest && <div className="mt-0.5 line-clamp-2 text-xs text-ink-soft">{top.rest}</div>}
           {r.hits.length > 1 && (
             <div className="mt-0.5 truncate text-xs text-ink-mute">
-              {r.hits.slice(1, 3).map((p) => `${T.floorNo(p.floor)}：${p.title}`).join(' · ')}
+              {r.hits.slice(1, 3).map((p) => hitLabel(T, p)).join(' · ')}
               {r.nHits > 3 && ` · ${T.moreHits(r.nHits - 3)}`}
             </div>
           )}
@@ -311,7 +396,16 @@ export default function ForumPage() {
             <div data-testid="forum-thread-head">
               <h2 className="text-lg font-semibold text-ink">{cur.title}</h2>
               {cur.desc && <p className="mt-1 text-sm text-ink-soft">{cur.desc}</p>}
-              <p className="mt-1 text-xs text-ink-mute">{T.floors(cur.floors.length)} · ▲ {cur.ups} ▼ {cur.downs}</p>
+              <p className="mt-1 text-xs text-ink-mute">
+                {board && cur.board_title && (
+                  <span title={cur.board} className="mr-1.5">
+                    <Tag>{cur.board_title}</Tag>
+                  </span>
+                )}
+                {board ? T.floors(liveFloors) : T.floors(cur.floors.length)}
+                {board && !!cur.old && ` · ${T.oldN(cur.old)}`}
+                {board && cur.date && ` · ${T.recent(cur.date)}`} · ▲ {cur.ups} ▼ {cur.downs}
+              </p>
               {!!curHits?.length && (
                 <label className="mt-1 flex items-center gap-1.5 text-xs text-ink-soft">
                   <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} data-testid="forum-show-all" />
@@ -321,14 +415,23 @@ export default function ForumPage() {
               )}
             </div>
             <div className="space-y-2">
-              {curFloors.map((k) => {
-                const p = curPosts.get(k);
-                if (!p) return null;
+              {mainPosts.map(({ p, k }) => {
                 const tags = [T.floorNo(p.floor)];
-                if (k === cur!.latest && cur!.floors.length > 1) tags.push(T.latest);
-                return <Post key={k} p={p} rank={null} T={T} tags={tags} />;
+                if (p.hist) tags.unshift(T.oldTag);
+                if (!board && k === cur!.latest && cur!.floors.length > 1) tags.push(T.latest);
+                return <Post key={k} p={p} rank={null} T={T} tags={tags} pinned={board && !!p.conclusion} />;
               })}
             </div>
+            {oldPosts.length > 0 && (
+              <details open={onlyHits} data-testid="forum-old">
+                <summary className="cursor-pointer text-sm text-ink-soft">{T.oldN(oldPosts.length)}</summary>
+                <div className="mt-2 space-y-2">
+                  {oldPosts.map(({ p, k }) => (
+                    <Post key={k} p={p} rank={null} T={T} tags={[T.oldTag, T.floorNo(p.floor)]} />
+                  ))}
+                </div>
+              </details>
+            )}
           </>
         )}
       </>

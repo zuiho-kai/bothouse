@@ -148,3 +148,79 @@ describe('ForumPage server mode', () => {
     expect(el.querySelectorAll('[data-testid=forum-post]')).toHaveLength(2);
   });
 });
+
+// ---- 集中帖 (11-30): conclusion pinned, live floors + date in the row, 旧说法 folded at the bottom
+
+const b1 = [
+  post('c000000001', 'ai/media-gen/engines/wan.md', { title: 'Wan2.2 用 ComfyUI 跑', tid: 'b1', floor: 3, conclusion: true, hist: false }),
+  post('b000000001', 'ai/media-gen/engines/wan.md', { title: '首尾帧要 fp8', tid: 'b1', floor: 2, ups: 3, hist: false, conclusion: false }),
+  post('o000000001', 'ai/media-gen/engines/wan.md', { title: '旧：H3 跑不动', tid: 'b1', floor: 1, hist: true, conclusion: false }),
+];
+const bk = b1.map(k);
+const boardThread = (o: Partial<ForumThread> = {}) =>
+  thread('b1', [bk[1], bk[0], bk[2]], {
+    title: 'Wan 图生视频', n: 3, old: 1, board: 'ai/media-gen/engines', board_title: '生成引擎',
+    conclusion: 'Wan2.2 用 ComfyUI 跑', conclusion_id: bk[0], date: '2026-11-29', ...o,
+  });
+
+function boardAnswer(p: ForumParams = {}): ForumResp {
+  const head = { ...base, total_threads: 1, total_posts: 3, has_more: false };
+  if (p.t === 'b1')
+    return { running: true, forum: { ...head, q: p.q ?? '', posts: b1, threads: [boardThread({ hits: p.q ? [bk[2], bk[1]] : [] })] } };
+  if (p.q)
+    return { running: true, forum: { ...head, q: p.q, matched_threads: 1, matched_floors: 2, posts: [b1[2], b1[1]], threads: [boardThread({ hits: [bk[2], bk[1]] })] } };
+  return { running: true, forum: { ...head, q: '', posts: [b1[0]], threads: [boardThread()] } };
+}
+
+async function mountBoard() {
+  vi.mocked(getForum).mockReset();
+  vi.mocked(getForum).mockImplementation(async (p?: ForumParams) => boardAnswer(p) as never);
+  const el = document.createElement('div');
+  document.body.appendChild(el);
+  root = createRoot(el);
+  await act(async () => { root!.render(<MemoryRouter><ForumPage /></MemoryRouter>); });
+  return el;
+}
+
+describe('ForumPage 集中帖', () => {
+  it('row: title, board tag, conclusion line, live floors and date', async () => {
+    const el = await mountBoard();
+    const row = el.querySelector('[data-testid=forum-thread]')!;
+    expect(row.querySelector('.font-semibold')?.textContent).toBe('Wan 图生视频');
+    expect(row.querySelector('[data-testid=forum-board]')?.textContent).toBe('生成引擎');
+    expect(row.querySelector('[data-testid=forum-conclusion]')?.textContent).toBe('Wan2.2 用 ComfyUI 跑');
+    expect(row.querySelector('[data-testid=forum-thread-meta]')?.textContent).toBe('2 楼 · 最近 2026-11-29');
+  });
+
+  it('thread: conclusion pinned, body next, 旧说法 folded at the bottom', async () => {
+    const el = await mountBoard();
+    await act(async () => { (el.querySelector('[data-testid=forum-thread]') as HTMLButtonElement).click(); });
+    const posts = [...el.querySelectorAll('[data-testid=forum-post]')];
+    expect(posts.map((p) => p.querySelector('[data-testid=forum-post-title]')?.textContent)).toEqual(['Wan2.2 用 ComfyUI 跑', '首尾帧要 fp8', '旧：H3 跑不动']);
+    expect(posts[0].getAttribute('data-conclusion')).toBe('true');
+    expect(posts[0].textContent).toContain('结论');
+    const old = el.querySelector('[data-testid=forum-old]') as HTMLDetailsElement;
+    expect(old.open).toBe(false);
+    expect(old.querySelector('summary')?.textContent).toBe('旧说法 1 条');
+    expect(old.querySelectorAll('[data-testid=forum-post]')).toHaveLength(1);
+    expect(old.textContent).toContain('【旧】');
+  });
+
+  it('search hits: old claims tagged 【旧】 and last', async () => {
+    const el = await mountBoard();
+    await type(el, 'wan');
+    const hits = el.querySelector('[data-testid=forum-row-hits]')?.textContent ?? '';
+    expect(hits).toContain('首尾帧要 fp8');
+    expect(hits.indexOf('【旧】')).toBeGreaterThan(hits.indexOf('首尾帧要 fp8'));
+    expect(el.querySelector('[data-testid=forum-thread-meta]')?.textContent).toContain('命中 2/3 楼');
+  });
+});
+
+describe('ForumPage old gate fields', () => {
+  it('a thread without the new fields keeps the old row', async () => {
+    const el = await mountServer();
+    const row = el.querySelector('[data-testid=forum-thread]')!;
+    expect(row.querySelector('[data-testid=forum-conclusion]')).toBeNull();
+    expect(row.textContent).toContain('最高分');
+  });
+});
