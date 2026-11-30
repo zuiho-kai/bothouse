@@ -174,12 +174,33 @@ def reject_first(nid, path, recs=()):
     return ids
 
 
-def reject_on_board(it: dict, summary: str, user_change=False, fresh=()):
+def in_work_ws(task) -> str:
+    """Authoritative active workspace from bridge task state when the task is dispatched or working."""
+    if (task or {}).get("state") in ("dispatched", "working") and (task or {}).get("ws"):
+        return str(task["ws"])
+    return ""
+
+
+def active_return(it, task=None) -> bool:
+    """True only when the task is currently awaiting review acceptance, not when a stale returned_at lingers."""
+    state = (task or {}).get("state") or ""
+    if state == "returned":
+        return True
+    if state:
+        return False
+    if not it or not it.get("returned_at") or it.get("paused"):
+        return False
+    if it.get("ws") and board._ts_before(it.get("returned_at"), it.get("bound")):
+        return False
+    return True
+
+
+def reject_on_board(it: dict, summary: str, user_change=False, fresh=(), task=None):
     """交回待验收的活被主角色转话＝打回：走 ws-handoff --resume 前先在任务板记退回（board reject），
     记下退回原因、算返工次数、第二次退回按上限停下（#1492 L2：桥的 report reject 只丢扣着的汇报，不改任务板；
     --resume 的 rebind 又清掉 returned_at，退回原因、返工次数都没记上）。没交回就什么都不做。
     记不上就如实退出、不续做；到上限返回 True（board 已停下并发 [ask]，不再 --resume）。"""
-    if not it.get("returned_at"):
+    if not active_return(it, task):
         return False
     # 改要求还是没做到，只有转话的人清楚：她写明 --user-change 才不算返工次数、不触上限。
     change = ["--user-change"] if user_change else []
@@ -273,12 +294,12 @@ def ask_user(last: dict, nid: int, kind: str, plain: str = ""):
           f"用户答了用 ws-forward --id {it['id']} \"<用户的答复，附原话>\" 转回", file=sys.stderr)
 
 
-def early_check(last: dict, live, model, effort):
+def early_check(last: dict, live, model, effort, active_ws=""):
     """活还在原工作区做着：按接活项目（recipient_project）和那个工作区会话的模型列表核，不对就不转。
     已交回、暂停让出工作区的活由 ws-handoff --resume 新认领，接活项目那时才定，桥切模型时按它核。"""
     if live is None and paused_hit(last["file"], task_ids(last)):
         return
-    ws = str(live["ws"] if live is not None else last["channel"])
+    ws = str(active_ws or (live.get("ws") if live is not None else "") or last["channel"])
     try:
         project = recipient_project(last, live)
     except ValueError as exc:
@@ -365,7 +386,8 @@ def main(argv):
     if blocked:
         sys.exit(f"ws-forward: {blocked}")
     live = find_live(last)
-    task = (board.workspace_state().get("tasks") or {}).get(str(live["id"]), {}) if live else {}
+    ws_tasks = board.workspace_state().get("tasks") or {}
+    task = ws_tasks.get(str(live["id"]), {}) if live else {}
     if task.get("state") == "closed":
         sys.exit(f"ws-forward: #{live['id']} 已结束，工作区已清空。要接着做就用 ws-handoff --resume {live['id']}")
     # #2167 往下传之前先补导聊天频道的新原话，再拿主角色这句对用户原话：原话里没有的账号、花费退回（#2415），
@@ -377,12 +399,14 @@ def main(argv):
         if bad:
             sys.exit(f"ws-forward: 没转。{bad}")
     returned = task.get("state") == "returned"
-    if live is not None and (returned or live.get("returned_at")) and not user_change and argv[0].lstrip().startswith(_source.BRIDGE_RAW):
+    live_returned = active_return(live, task) if live is not None else False
+    active_ws = in_work_ws(task)
+    if live is not None and live_returned and not user_change and argv[0].lstrip().startswith(_source.BRIDGE_RAW):
         sys.exit(f"ws-forward: 没转。#{live['id']} 已交回，用户这条回复是改要求还是没做到没人判过：主角色看内容，"
                  f"改要求用 ws-forward --user-change --id {live['id']} \"<摘要>\"，没做到不加 --user-change（计一次返工）")
-    needs_resume = live is not None and (returned or live.get("returned_at") or not live.get("ws"))
+    needs_resume = live is not None and not active_ws and (live_returned or not live.get("ws"))
     if model and not needs_resume:  # 先核模型再动任何东西（打回扣着的汇报、记任务板）
-        early_check(last, live, model, effort)
+        early_check(last, live, model, effort, active_ws)
     for i in reject_first(nid, last.get("file"), [last]):
         reject_held_report(last.get("file") or "", argv[0], i)
     done = find_done(last)
@@ -396,7 +420,8 @@ def main(argv):
         # 提问后工作区已让出（board ask / ws-up --ask）：答复交 ws-handoff --resume 找空工作区接着做，不发去旧工作区。
         # 「等外部」暂停（board wait）同样已让出工作区：转话就是叫它现在接着做（#1378：11-10 #1376 走到下面「没转」，
         # 扣着的中间进度 10 分钟后照贴成「主角色未验收」）
-        if reject_on_board(hit, argv[0], user_change, fresh):
+        hit_task = ws_tasks.get(str(hit["id"]), {})
+        if reject_on_board(hit, argv[0], user_change, fresh, hit_task):
             sys.exit(0)
         if model:  # 换的模型记上任务板，接回时照它切：接活工作区的项目这时才定，由桥按它核（ws-handoff start）
             board.set_model(hit["id"], model, effort)
@@ -408,11 +433,14 @@ def main(argv):
         sys.exit(r.returncode)
     if needs_resume:
         # Reconcile the stale row before board reject so it records this rework.
-        if returned and not live.get("returned_at"):
-            if not board.returned(live["id"], live.get("dispatcher") or "", at=task.get("since")):
+        if returned and (not live.get("returned_at") or (live.get("ws") and board._ts_before(live.get("returned_at"), live.get("bound")))):
+            return_at = task.get("since")
+            if return_at and board._ts_before(return_at, live.get("bound")):
+                return_at = None
+            if not board.returned(live["id"], live.get("dispatcher") or "", at=return_at):
                 sys.exit(f"ws-forward: #{live['id']} 无法登记已交回，没转、没续做")
-            live = {**live, "returned_at": task.get("since") or True}
-        if reject_on_board(live, argv[0], user_change, fresh):
+            live = {**live, "returned_at": return_at or True}
+        if reject_on_board(live, argv[0], user_change, fresh, task):
             sys.exit(0)
         if model:  # 换的模型记上任务板，接回时照它切：接活工作区的项目这时才定，由桥按它核（ws-handoff start）
             board.set_model(live["id"], model, effort)
@@ -422,8 +450,9 @@ def main(argv):
         elif model:  # 没接回（含模型没切成）：任务板的模型退回原来的，不留一个没生效的
             board.set_model(live["id"], live.get("model"), live.get("effort"))
         sys.exit(r.returncode)
-    if live is not None and str(live.get("ws") or "").split(":")[-1] != str(last["channel"]).split(":")[-1]:
-        last["channel"] = live["ws"]  # 这件活换了工作区：转到它现在所在的那个
+    target_ws = active_ws or (live.get("ws") if live is not None else "")
+    if target_ws and str(target_ws).split(":")[-1] != str(last["channel"]).split(":")[-1]:
+        last["channel"] = target_ws  # 这件活换了工作区：转到它现在所在的那个
     if live is None:
         other = other_chat_work(last)
         if other is not None:

@@ -890,6 +890,8 @@ def pause(nid, why=None, ordered=False):
             hit.pop(k, None)  # 暂停比待办更急：从待办挪出来，进团队板的「暂停」块
         hit.pop("unpruned", None)  # 重新暂停：自动收起按新的暂停重新判（见 prune_why）
         hit.pop("wait_until", None)  # 新的暂停盖掉旧的到点重试（#1976：改成等用户后还挂着 09:59 重跑）；wait_external 随后重设
+        hit.pop("returned_at", None)
+        hit.pop("reviewer", None)
         ws = hit.pop("ws", None)  # 交接已放回桥（main 里 park）；ws_was 留着，resume 时向桥收回（reoccupy）
         if ws:
             hit["ws_was"] = ws
@@ -1504,10 +1506,11 @@ def reoccupy(it, ws):
     cc, chat = _cc_bin(), it.get("chat")
     if not cc or not chat or not ws:
         return None
+    env = dict(os.environ, CC_PROJECT=it["dispatcher"]) if it.get("dispatcher") else None
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
         p = subprocess.run([cc, "workspace", "claim", ws.split(":", 1)[-1], "--session-key", chat, "--board", str(it["id"])],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         return f"问不到桥这个工作区眼下归谁（{e}）"
     if p.returncode != 0:
@@ -1700,6 +1703,21 @@ def set_tier(nid, tier):
     return True
 
 
+def _iso_ts(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(re.sub(r"\.\d+", lambda m: m[0][:7].ljust(7, "0"), value.strip()).replace("Z", "+00:00"))
+        return dt.timestamp(), dt.tzinfo is not None
+    except ValueError:
+        return None
+
+
+def _ts_before(left, right):
+    a, b = _iso_ts(left), _iso_ts(right)
+    return a is not None and b is not None and a[1] == b[1] and a[0] < b[0]
+
+
 def returned(nid, reviewer, at=None, bound=None, receipt=None):
     """Record a delivered report, not acceptance. Repeated reports keep the deadline."""
     with _locked():
@@ -1728,7 +1746,9 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
             for key in ("done_at", "auto_pruned", "returned_at"):
                 hit.pop(key, None)
             cur.append(hit)
-        if hit.get("returned_at"):
+        if at and _ts_before(at, hit.get("bound")):
+            return False
+        if hit.get("returned_at") and not (hit.get("ws") and _ts_before(hit["returned_at"], hit.get("bound"))):
             if bound is not None:
                 _write(cur)
             return True
@@ -1969,7 +1989,11 @@ def resume(nid):
         hit.pop("pr_news", None)  # 合并请求新动静已随交回带走（pr_seen 留着，不重复叫）
         hit.pop("backlog", None)
         hit.pop("backlog_why", None)
-        # Resuming continues work, not the deployment that was already verified (#985 review 2.2).
+        # Resuming continues work, not the deployment or handback from an earlier round.
+        # Keep review_rejected until rebind() advances bound, so reconcileTaskReviews cannot
+        # replay an older delivered-report receipt during the resume-to-rebind window.
+        hit.pop("returned_at", None)
+        hit.pop("reviewer", None)
         hit.pop("await_deploy", None)
         hit.pop("deployed", None)
         hit["at"] = _now()
