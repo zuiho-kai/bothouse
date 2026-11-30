@@ -209,7 +209,7 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	}
 	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH()
 	// #2185: a fresh install opens the channel page and is chatting at once; the wizard stays for Discord and the rest.
-	if page, err := startChannelPageFirst(configPath); err == nil {
+	if page, err := startChannelPageFn(configPath); err == nil {
 		announceChannelPage(page.URL, linkFile, tryBrowser)
 	} else {
 		if err != errChannelPageNotFresh {
@@ -258,6 +258,9 @@ func setupLinkFile(configPath string) string {
 }
 
 var errChannelPageNotFresh = errors.New("not a fresh install")
+
+// startChannelPageFn is swapped in tests (they do not start node).
+var startChannelPageFn = startChannelPageFirst
 
 // startChannelPageFirst: on a fresh install (no DSH set up for this machine), start the standalone channel page.
 func startChannelPageFirst(configPath string) (core.ChannelPage, error) {
