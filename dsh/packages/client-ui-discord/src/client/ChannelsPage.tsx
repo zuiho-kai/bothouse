@@ -519,7 +519,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   const progressFolded = role === 'progress' && cardView === 'brief' && card?.state === 'completed'
   const chips = role === 'progress' ? chipsOf(card) : undefined
   const failedSteps = chips?.filter(chip => chip.state === 'failed').length ?? 0
-  const progressNarrations = role === 'progress' && chips !== undefined ? progressNarrationsOf(message.text) : []
+  const progressNarrations = role === 'progress' && chips !== undefined ? progressNarrationsOf(message.text, chips) : []
   // System notices and progress cards are not conversation turns, so they take no reply.
   // #1016: hover toolbar — copy the Markdown, reply with a quote, put the message on the task board.
   const tools = message.author_kind !== 'system' && card === undefined

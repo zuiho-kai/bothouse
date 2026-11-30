@@ -253,6 +253,8 @@ it('extracts and renders mid-turn prose narration alongside step chips while ski
     '找到原文了，先读一下噪声诊断摘要。',
     '正在整理最终结论。',
   ])
+  // A result with no output is a bare tool name; non-ASCII tool names are skipped via the chips.
+  expect(progressNarrationsOf('• Bash\n• 读文件 — ok\n• 好了。', [{ tool: 'Bash', state: 'ok' }, { tool: '读文件', state: 'ok' }])).toEqual(['好了。'])
   render(<ChannelsPage {...props({ ...base, messages: [{ ...run(), text: sample }] })} />)
   expect(group()).toBeTruthy()
   const row = document.querySelector('[data-message-id="5"]')!
