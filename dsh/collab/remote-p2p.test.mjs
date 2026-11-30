@@ -232,3 +232,16 @@ test('review 3: pieces out of range or too many half-built messages are dropped'
   // one the table had no room for never completes
   assert.equal(join({ t: 'frag', f: 99, i: 1, n: 2, s: 'b' }), undefined);
 });
+
+// #2186 二审 P1-4：和中继断了（或停掉）时，还在等回音的请求全部作废，朋友的加入申请按「走了」处理、过一会撤回。
+test('relay link gone: every waiting relayed ask is aborted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'p2p-abort-'));
+  const host = new PairHost({ file: join(dir, 'd.json') });
+  const remote = new PhoneRemote({ host, relay: 'http://127.0.0.1:9', identityFile: join(dir, 'id.json'), handler: () => {} });
+  const a = new AbortController(), b = new AbortController();
+  remote.signals.set('1', a);
+  remote.signals.set('2', b);
+  await remote.stop();
+  assert.equal(a.signal.aborted && b.signal.aborted, true);
+  assert.equal(remote.signals.size, 0);
+});

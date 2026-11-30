@@ -273,7 +273,7 @@ const replyAnswerPrefix = "用户在聊天频道答复了这件活的提问（�
 // channel; the workspace built the old version). The chat lead's turn still runs and is told the
 // words were handed over. Only the lead forwards, and only replies made in a chat channel.
 func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
-	if msg == nil || msg.FromBot || p == nil || msg.Reference == nil || msg.Reference.task == nil {
+	if !msg.steersWork() || p == nil || msg.Reference == nil || msg.Reference.task == nil {
 		return
 	}
 	t := msg.Reference.task

@@ -231,6 +231,8 @@
     max-width: 190px;
   }
   .mode:hover { background: var(--hover); }
+  /* #2186 二审 P2-4: the invite entry is a link styled as a header button: no underline, one line. */
+  a.mode { text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; flex-shrink: 0; }
 
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-4) 0 var(--sp-6); scrollbar-gutter: stable; }
 
@@ -1308,6 +1310,7 @@ function connect() {
     if (ev.type === 'message') upsert(ev.message);
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
     else if (ev.type === 'members') { state.members = ev.members; renderMembers(); }
+    else if (ev.type === 'guests') { state.guests = ev.guests || []; renderMembers(); } // #2186 二审 P2-2: friends show at once
     else if (ev.type === 'joins') renderJoins(ev.joins || []);
     else if (ev.type === 'thinking') { state.thinking[ev.room_id] = ev.members; renderMembers(); }
   };

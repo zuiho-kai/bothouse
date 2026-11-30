@@ -46,9 +46,14 @@ export function trackLive(tracker: LiveTracker, roomId: number | undefined, mess
   return tracker.fresh
 }
 
+/** #2186 审稿 10: the owner's own row. A friend the owner invited is also author_kind 'user' (author guest-…). */
+export function fromOwner(m: ChannelMessage): boolean {
+  return m.author_kind === 'user' && m.author === 'owner'
+}
+
 /** Rows from `fromId` on that someone else wrote: what the "back to latest" pill counts. */
 export function unreadCount(messages: readonly ChannelMessage[], fromId: number): number {
-  return messages.filter(m => m.id >= fromId && m.author_kind !== 'user').length
+  return messages.filter(m => m.id >= fromId && !fromOwner(m)).length
 }
 
 /** The last message you wrote that can still be edited (no card, not being withdrawn). */
@@ -56,7 +61,7 @@ export function lastOwnEditable(messages: readonly ChannelMessage[], skipId: num
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i] as ChannelMessage
     // #2186 审稿 10: a friend's message (author guest-…) is not yours to edit.
-    if (m.author_kind === 'user' && m.author === 'owner' && m.card === null && m.id !== skipId) return m
+    if (fromOwner(m) && m.card === null && m.id !== skipId) return m
   }
   return undefined
 }

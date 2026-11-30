@@ -62,7 +62,9 @@ function readTarget() {
   // #2186: an invite link (h + i): this browser joins as a friend first, then keeps what it got.
   if (t.h && q.get('i') && !t.d) {
     let kept = null; try { kept = JSON.parse(localStorage.getItem(KEEP) || 'null'); } catch {}
-    if (kept && kept.h === t.h && kept.d && kept.t) { history.replaceState(null, '', '#' + new URLSearchParams(kept)); return kept; }
+    // #2186 二审 P1-5: try what this browser kept, but hold on to the new invite — if the owner removed
+    // this browser meanwhile (page closed, never saw it), kicked() joins with the new link instead.
+    if (kept && kept.h === t.h && kept.d && kept.t) return { ...kept, invite: q.get('i') };
     return { h: t.h, i: q.get('i'), n: t.n };
   }
   if (t.h && t.d && t.t) { try { localStorage.setItem(KEEP, JSON.stringify(t)); } catch {} return t; }
@@ -255,6 +257,12 @@ $('homeOk').onclick = () => { $('home').hidden = true; try { localStorage.setIte
 // 被主人移出：忘掉这台电脑的旧凭证，主人再发的新邀请链接才进得来（#2186 审稿 P1-5）；收起「加到主屏幕」提示，标题改回来（审稿 11）。
 function kicked(fail) {
   try { localStorage.removeItem(KEEP); } catch {}
+  // #2186 二审 P1-5: opened from a new invite link: join with it right away rather than report the old removal.
+  if (target && target.invite) {
+    history.replaceState(null, '', '#' + new URLSearchParams({ h: target.h, i: target.invite, ...(target.n ? { n: target.n } : {}) }));
+    location.reload();
+    return;
+  }
   $('home').hidden = true;
   if (target && target.n) $('title').textContent = '连到 ' + target.n;
   return fail('主人已把你移出频道。', '<p>要再加入，请向主人要新的邀请链接。</p>');
@@ -384,6 +392,8 @@ async function connect() {
     dc.onclose = () => { if (T.dc === dc) { T.dc = null; tunnelDown(); connect(); } };
     T.dc = made = dc;
     busy = false;
+    // The kept credential still works: the icon keeps it, not the invite it was opened with (#2186 二审 P1-5).
+    if (target.invite) { delete target.invite; history.replaceState(null, '', '#' + new URLSearchParams(target)); }
     await showApp();
   } catch (err) {
     busy = false;

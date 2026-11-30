@@ -58,6 +58,9 @@ export function unframer() {
   return m => {
     // #2186 审稿 3: a piece out of range, or too many messages half-built, is dropped (no unbounded memory).
     if (!Number.isInteger(m.n) || m.n < 1 || m.n > FRAG_MAX_PARTS || !Number.isInteger(m.i) || m.i < 0 || m.i >= m.n) return undefined;
+    // #2186 二审 P1-4 小边角: a piece is text and never bigger than one frames() chunk; reject the rest
+    // before it is stored, so 1024 slots can not be filled with arbitrarily large strings.
+    if (typeof m.s !== 'string' || Buffer.byteLength(m.s) > FRAG_PART_MAX) return undefined;
     let p = parts.get(m.f);
     if (p === undefined) {
       if (parts.size >= FRAG_MAX_OPEN) return undefined;
@@ -87,6 +90,9 @@ const JOIN_IDLE_MS = 30_000;
 // 分片拼装：一条消息最多这么多段、同时最多拼这么多条（#2186 审稿 3）。12 KiB 一段 × 1024 段 ≈ 12 MiB，够上限内的附件。
 const FRAG_MAX_PARTS = 1024;
 const FRAG_MAX_OPEN = 16;
+// 单段 m.s 的上限（#2186 二审 P1-4 小边角）：frames() 按 12 KiB 的 1/4 字符切，最坏全 CJK 也只有 9 KiB
+// 左右；这里放到 FRAME_MAX 本身，正常大文件/长消息不受影响，认证后的手机也没法用一段塞爆内存。
+const FRAG_PART_MAX = FRAME_MAX;
 
 /** This computer's relay identity, made once and kept owner-only next to pair-devices.json. */
 export function loadIdentity(file) {
@@ -298,6 +304,10 @@ export class PhoneRemote {
     this.timer = undefined;
     if (this.stopped) return;
     const ws = this.ws = new WebSocket(new URL('/v1/host', this.relay.replace(/^http/, 'ws')));
+    // #2186 二审 P1-4: the asks this socket is holding. If it drops, only these are aborted and removed;
+    // a controller made by the connection opened next is not in this map, so a late close can not
+    // withdraw a request that already arrived on the new socket. AbortController.abort() is idempotent.
+    const held = new Map();
     ws.on('error', () => {});
     ws.on('message', raw => {
       let m;
@@ -313,21 +323,28 @@ export class PhoneRemote {
       } else if (m.type === 'signal' && typeof m.id === 'string') {
         const ac = new AbortController();
         this.signals.set(m.id, ac);
+        held.set(m.id, ac);
         this.answer(Buffer.from(String(m.body), 'base64').toString('utf8'), ac.signal)
           .catch(err => ({ error: String(err?.message ?? err) }))
           .then(reply => {
-            this.signals.delete(m.id);
+            held.delete(m.id);
+            if (this.signals.get(m.id) === ac) this.signals.delete(m.id);
             if (!ac.signal.aborted && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'signal-reply', id: m.id, body: Buffer.from(JSON.stringify(reply)).toString('base64') }));
           });
       } else if (m.type === 'cancel' && typeof m.id === 'string') {
         // #2186 审稿 8: the asker went away (closed the page, or the relay stopped waiting).
         this.signals.get(m.id)?.abort();
         this.signals.delete(m.id);
+        held.delete(m.id);
       }
     });
     ws.on('close', () => {
       if (this.ws === ws) this.ws = undefined;
       this.ready = false;
+      // #2186 二审 P1-4: no answer can reach the relay any more; let every ask this socket held end,
+      // so a friend's pending join counts as left and is withdrawn after JOIN_IDLE_MS.
+      for (const [id, ac] of held) { ac.abort(); if (this.signals.get(id) === ac) this.signals.delete(id); }
+      held.clear();
       if (this.stopped || !this.wanted()) return;
       this.timer = setTimeout(() => this.connect(), this.backoff);
       this.timer.unref?.();
@@ -343,8 +360,15 @@ export class PhoneRemote {
     ws?.close();
   }
 
+  /** End every relayed ask still waiting for an answer. */
+  abortSignals() {
+    for (const ac of this.signals.values()) ac.abort();
+    this.signals.clear();
+  }
+
   async stop() {
     this.stopped = true;
+    this.abortSignals();
     this.disconnect();
     for (const pc of this.peers) { try { pc.close(); } catch { /* gone */ } }
     this.peers.clear();
@@ -486,8 +510,8 @@ export class PhoneRemote {
           }
           if (full()) { res.pause(); paused.add(res); }
         });
-        res.on('end', () => { open.delete(m.id); out({ t: 'end', id: m.id }); });
-        res.on('error', () => { open.delete(m.id); out({ t: 'end', id: m.id }); });
+        res.on('end', () => { paused.delete(res); open.delete(m.id); out({ t: 'end', id: m.id }); });
+        res.on('error', () => { paused.delete(res); open.delete(m.id); out({ t: 'end', id: m.id }); });
       });
       up.on('error', () => { open.delete(m.id); out({ t: 'head', id: m.id, status: BAD_GATEWAY, headers: {} }); out({ t: 'end', id: m.id }); });
       open.set(m.id, up);

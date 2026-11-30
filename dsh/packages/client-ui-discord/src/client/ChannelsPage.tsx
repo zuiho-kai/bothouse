@@ -32,7 +32,7 @@ import { HeadTeam, headTeam } from './HeadTeam.tsx'
 import { PermissionCard, type PermissionCardData } from './PermissionCard.tsx'
 import { DecideTray, openQuestions } from './DecideTray.tsx'
 import type { NS } from './locales.ts'
-import { createLiveTracker, ENTER_STAGGER_MS, lastOwnEditable, prefersReducedMotion, trackLive, unreadCount, WITHDRAW_UNDO_MS } from './chat-motion.ts'
+import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefersReducedMotion, trackLive, unreadCount, WITHDRAW_UNDO_MS } from './chat-motion.ts'
 import css from './ChannelsPage.module.css'
 import { setScheme, useScheme } from './scheme.ts'
 
@@ -456,8 +456,8 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
 
   // #115: a row that arrived live rises in once (yours from the composer); history never animates.
   // #2186 审稿 10: a friend the owner invited is also author_kind 'user'; only the owner's own rows are "mine".
-  const own = message.author_kind === 'user' && message.author === 'owner'
-  const enterClass = enter === undefined ? '' : own ? css.enterOwn : css.enter
+  const mine = fromOwner(message)
+  const enterClass = enter === undefined ? '' : mine ? css.enterOwn : css.enter
   const enterStyle = enter ? { animationDelay: `${enter * ENTER_STAGGER_MS}ms` } : undefined
 
   // #113: a system notice (task reminders, joins) is a centered divider, not a member speaking;
@@ -501,7 +501,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   }
 
   const classes = [
-    css.message, grouped ? css.grouped : '', own ? css.own : '', focused ? css.focused : '',
+    css.message, grouped ? css.grouped : '', mine ? css.own : '', focused ? css.focused : '',
     enterClass, enter !== undefined && message.author_kind !== 'user' ? css.enterGlow : '',
   ].filter(Boolean).join(' ')
   // A task opened from this message (an @ dispatch, a handoff) shows its card here: the server posts
@@ -1142,7 +1142,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     const log = logRef.current
     if (log !== null && stickRef.current) { log.scrollTop = log.scrollHeight; return }
     if (roomId === undefined) return
-    const first = visibleMessages.find(m => m.id > since && fresh.has(m.id) && m.author_kind !== 'user')
+    const first = visibleMessages.find(m => m.id > since && fresh.has(m.id) && !fromOwner(m))
     if (first !== undefined && (unread === undefined || unread.roomId !== roomId || unread.seen)) setUnread({ roomId, fromId: first.id, seen: false })
   }, [state.messages, state.roomId, visibleMessages])
 
@@ -1277,7 +1277,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // A progress update may hide the original unread row; place the divider at
   // the next visible unread message without losing the original reading boundary.
   const firstUnread = unread !== undefined && unread.roomId === state.roomId
-    ? visibleMessages.find(m => m.id >= unread.fromId && m.author_kind !== 'user')?.id : undefined
+    ? visibleMessages.find(m => m.id >= unread.fromId && !fromOwner(m))?.id : undefined
   const visibleUnreadCount = unread !== undefined && unread.roomId === state.roomId && !unread.seen
     ? unreadCount(visibleMessages, unread.fromId) : 0
   const typingNames = (state.roomId === undefined ? [] : state.thinking[String(state.roomId)] ?? []).map(id => byId.get(id)?.name ?? id)
@@ -1421,7 +1421,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   }
 
   const ownActions = (m: ChannelMessage): OwnActions | undefined => {
-    if (m.author_kind !== 'user' || m.card !== null) return undefined
+    if (!fromOwner(m) || m.card !== null) return undefined
     return {
       editing: editing?.id === m.id ? editing.text : undefined,
       editingOther: editing !== undefined && editing.id !== m.id,

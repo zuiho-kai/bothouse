@@ -410,7 +410,7 @@ func (p *Platform) handleMessage(raw []byte) {
 		return
 	}
 	// "/stop all" from a user reaches every bot in the chat, mentioned or not.
-	stopAll := !m.FromBot && core.IsStopAllCommand(m.Content)
+	stopAll := !m.FromBot && !m.Guest && core.IsStopAllCommand(m.Content) // #2186 二审: a guest stops nothing
 	// #1662: a gateway that sends the room's members leaves the @ rule to this platform.
 	addressedElsewhere := false
 	if len(m.Members) > 0 {

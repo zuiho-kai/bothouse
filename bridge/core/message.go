@@ -672,3 +672,11 @@ type AgentSessionInfo struct {
 	ModifiedAt   time.Time
 	GitBranch    string
 }
+
+// steersWork (#2186 二审 P1-2): a person the bridge answers to — not a teammate bot and not a
+// guest a host let in. Only such a sender can stop or redirect turns, answer a workspace [ask],
+// hand words into a running workspace, run commands or finish a pending config step. A guest
+// only talks; every control path checks this one predicate instead of FromBot alone.
+func (m *Message) steersWork() bool {
+	return m != nil && !m.FromBot && !m.Guest
+}

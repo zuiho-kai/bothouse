@@ -272,10 +272,15 @@ export async function apply(ctx, rawConfig) {
   const owner = req => req[REMOTE_GUEST] !== true && (req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined);
   const guest = req => req[REMOTE_GUEST] === true;
   const isDm = roomId => store.dmMember(roomId) !== undefined;
+  // #2186 二审 P1-3: rooms a friend never sees — private chats with a role and the owner's workspaces
+  // (task handoffs, paths, command output). One predicate for state, routes and the event stream.
+  const guestHidden = roomId => isDm(roomId) || store.room(Number(roomId))?.kind === 'workspace';
   // Test-only overrides (same-machine two-instance check): address and port of the pairing listener.
   const pairAddr = String(process.env.CONEST_COLLAB_PAIR_ADDR ?? '').trim();
   const pairPort = Number(process.env.CONEST_COLLAB_PAIR_PORT) || PAIR_PORT;
   const pairHost = new PairHost({ file: join(config.dataDir, 'pair-devices.json') });
+  // #2186 二审 P2-2: a friend let in, kicked, coming online or leaving shows in every open member list at once.
+  pairHost.onChange = () => hub.emit({ type: 'guests', guests: guestsView() });
   const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort });
   // #2183: how a phone on the same Wi-Fi finds this machine — today's IP for the QR, the .local
   // name it can keep using after the IP changes, and a per-run id the phone page checks so it only
@@ -373,7 +378,7 @@ export async function apply(ctx, rawConfig) {
     const url = new URL(req.url ?? '/', 'http://collab.invalid');
     const path = url.pathname.replace(/\/+$/, '');
     if (guest(req)) {
-      if (!guestMay(req.method, path, isDm)) return json(res, 403, { error: '朋友只能看频道、发消息、撤回自己的消息' });
+      if (!guestMay(req.method, path, guestHidden)) return json(res, 403, { error: '朋友只能看频道、发消息、撤回自己的消息' });
     } else if (!owner(req)) {
       if ((path === '/collab' || path === '/collab/desk' || path === '/collab/wiki-galaxy') && req.method === 'GET') return text(res, 401, 'text/plain; charset=utf-8', '请先在同一个浏览器打开 DSH 网页登录，再回到 /collab。');
       return refuse(req, res);
@@ -398,8 +403,8 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab/api/state' && req.method === 'GET') {
       if (guest(req)) {
         return json(res, 200, { me: speaker(req).author, guest: true, lead_id: null, effective_lead_id: null,
-          rooms: store.roomsView().filter(r => !isDm(r.id)).map(r => ({ ...r, lead_id: null, effective_lead_id: null })),
-          members: hub.memberView(), guests: guestsView(), thinking: Object.fromEntries([...hub.thinking].filter(([k]) => !isDm(Number(k))).map(([k, v]) => [k, [...v]])),
+          rooms: store.roomsView().filter(r => !guestHidden(r.id)).map(guestRoom),
+          members: hub.memberView().map(guestMember), guests: guestsView(), thinking: Object.fromEntries([...hub.thinking].filter(([k]) => !guestHidden(Number(k))).map(([k, v]) => [k, [...v]])),
           queued: {}, max_upload_bytes: config.maxUploadBytes, max_text_chars: MAX_TEXT });
       }
       return json(res, 200, { me: speaker(req).author, lead_id: hub.selectedPrimaryMember()?.id ?? null,
@@ -419,7 +424,8 @@ export async function apply(ctx, rawConfig) {
         // #2186 审稿 7: friends waiting for the owner's yes (only this machine's own page can answer).
         joins: req[REMOTE_OWNER] ? [] : phoneRemote.joinList() });
     }
-    if (path === '/collab/api/events' && req.method === 'GET') return events(req, res, guest(req) ? guestEvent(isDm) : e => e);
+    // #2186 二审 P2-3: only this machine's own page can approve a friend, so a remote owner's phone gets no joins.
+    if (path === '/collab/api/events' && req.method === 'GET') return events(req, res, guest(req) ? guestEvent(guestHidden) : req[REMOTE_OWNER] ? e => (e?.type === 'joins' ? undefined : e) : e => e);
     if (path === '/collab/api/lead' && req.method === 'GET') {
       return json(res, 200, { lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null });
@@ -652,23 +658,42 @@ export async function apply(ctx, rawConfig) {
  * checks the author), attachments and avatars. Everything else (panel, wiki, desk, settings,
  * members, private chats, permission cards, retry, pairing) is the owner's.
  */
-export function guestMay(method, path, isDm) {
+export function guestMay(method, path, hidden) {
   if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
   if (method === 'GET' && (/^\/collab\/avatars\/(uploads\/)?[a-z0-9_-]+\.png$/.test(path) || /^\/collab\/api\/attachments\/[0-9a-f-]{36}$/.test(path))) return true;
   if (method === 'POST' && path === '/collab/api/attachments') return true;
   const room = /^\/collab\/api\/rooms\/(\d+)\/(messages|mode)$/.exec(path);
-  if (room !== null) return (method === 'GET' || (method === 'POST' && room[2] === 'messages')) && !isDm(Number(room[1]));
+  if (room !== null) return (method === 'GET' || (method === 'POST' && room[2] === 'messages')) && !hidden(Number(room[1]));
   if (/^\/collab\/api\/messages\/\d+$/.test(path)) return method === 'PATCH' || method === 'DELETE';
   return false;
 }
 
-/** #2186 审稿 P0-1: the event stream a friend sees — nothing from private chats or channel settings. */
-export function guestEvent(isDm) {
+/** #2186 二审 P1-3: a room as a friend sees it — no path on this machine, no lead settings. */
+export function guestRoom(room) {
+  const { workspace_path: _path, lead_id: _lead, effective_lead_id: _effective, ...rest } = room;
+  return { ...rest, lead_id: null, effective_lead_id: null };
+}
+
+/** #2186 二审 P1-3: a member as a friend sees it — name, face and online; not its persona, login command or current work. */
+export function guestMember(m) {
+  return { id: m.id, name: m.name, kind: m.kind, online: m.online, ...(m.external ? { external: true } : {}),
+    ...(m.avatar ? { avatar: m.avatar, ...(m.avatarVersion ? { avatarVersion: m.avatarVersion } : {}) } : {}) };
+}
+
+/** Event types a friend's stream carries; anything else (task board, queue, settings, joins, a type added later) stays the owner's. */
+const GUEST_EVENTS = new Set(['message', 'deleted', 'members', 'thinking', 'rooms', 'guests']);
+
+/**
+ * #2186 审稿 P0-1 / 二审 P1-3: the event stream a friend sees — a whitelist of event types, nothing
+ * from a hidden room (private chats, workspaces), rooms and members trimmed to what the page shows.
+ */
+export function guestEvent(hidden) {
   return event => {
-    if (event?.type === 'room-settings' || event?.type === 'lead' || event?.type === 'joins') return undefined;
-    if (event?.type === 'rooms') return { ...event, rooms: (event.rooms ?? []).filter(r => !isDm(r.id)) };
-    const room = event?.room_id ?? event?.message?.room_id;
-    if (room !== undefined && isDm(Number(room))) return undefined;
+    if (!GUEST_EVENTS.has(event?.type)) return undefined;
+    if (event.type === 'rooms') return { ...event, rooms: (event.rooms ?? []).filter(r => !hidden(r.id)).map(guestRoom) };
+    if (event.type === 'members') return { ...event, members: (event.members ?? []).map(guestMember) };
+    const room = event.room_id ?? event.message?.room_id;
+    if (room !== undefined && hidden(Number(room))) return undefined;
     return event;
   };
 }

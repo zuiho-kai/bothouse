@@ -270,6 +270,7 @@ export class PairHost {
     this.devices.set(device.id, device);
     inv.device = device.id;
     this.save();
+    this.onChange?.();
     return device;
   }
 
@@ -340,9 +341,13 @@ export class PairHost {
   /** Remember a response a device has open, until it closes. */
   hold(id, res) {
     let set = this.open.get(id);
-    if (set === undefined) this.open.set(id, set = new Set());
+    // #2186 二审 P2-2: a device coming online or going offline changes the member list everyone sees.
+    if (set === undefined) { this.open.set(id, set = new Set()); this.onChange?.(); }
     set.add(res);
-    res.on('close', () => { set.delete(res); if (set.size === 0 && this.open.get(id) === set) this.open.delete(id); });
+    res.on('close', () => {
+      set.delete(res);
+      if (set.size === 0 && this.open.get(id) === set) { this.open.delete(id); this.onChange?.(); }
+    });
   }
 
   /** Forget a device and end every response it still has open. */
@@ -353,6 +358,7 @@ export class PairHost {
     const set = this.open.get(id);
     this.open.delete(id);
     for (const res of set ?? []) res.destroy();
+    this.onChange?.();
   }
 
   /** Whether the tailnet listener has anything to serve. */

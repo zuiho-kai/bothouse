@@ -2,6 +2,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { guestEvent, guestMay } from './plugin.mjs';
+import { PairHost, inviteId } from './pairing.mjs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const isDm = id => id === 9;
 
@@ -27,5 +31,41 @@ test('a friend\'s event stream drops private chats, settings and join requests',
   assert.equal(shown({ type: 'room-settings', room_id: 1 }), undefined);
   assert.equal(shown({ type: 'joins', joins: [] }), undefined);
   assert.deepEqual(shown({ type: 'message', message: { room_id: 1 } }), { type: 'message', message: { room_id: 1 } });
-  assert.deepEqual(shown({ type: 'rooms', rooms: [{ id: 1 }, { id: 9 }] }).rooms, [{ id: 1 }]);
+  assert.deepEqual(shown({ type: 'rooms', rooms: [{ id: 1 }, { id: 9 }] }).rooms.map(r => r.id), [1]);
+});
+
+// #2186 二审 P1-3：事件流只放白名单类型；工作区（hidden）整间不给；房间不带本机路径，成员不带人设、登录命令和在干的活。
+test('a friend\'s event stream is a whitelist: no task board, no workspace, no path, no persona', () => {
+  const hidden = id => id === 9 || id === 7; // 9 = a private chat, 7 = a workspace
+  const shown = guestEvent(hidden);
+  assert.equal(shown({ type: 'task', task: { id: 1, title: 'secret' } }), undefined);
+  assert.equal(shown({ type: 'queue', room_id: 1 }), undefined);
+  assert.equal(shown({ type: 'lead', lead_id: 'x' }), undefined);
+  assert.equal(shown({ type: 'some-later-type' }), undefined);
+  assert.equal(shown({ type: 'message', message: { room_id: 7 } }), undefined);
+  assert.equal(shown({ type: 'deleted', id: 3, room_id: 7 }), undefined);
+  const rooms = shown({ type: 'rooms', rooms: [{ id: 1, name: 'a', kind: 'chat', workspace_path: '/Users/me/x', lead_id: 'claude', effective_lead_id: 'claude' }, { id: 7, kind: 'workspace' }] }).rooms;
+  assert.deepEqual(rooms, [{ id: 1, name: 'a', kind: 'chat', lead_id: null, effective_lead_id: null }]);
+  const members = shown({ type: 'members', members: [{ id: 'c', name: 'Claude', kind: 'dsh', online: true, persona: 'p', login: 'claude login', cli: 'claude', doing: 'x', model: 'm' }] }).members;
+  assert.deepEqual(members, [{ id: 'c', name: 'Claude', kind: 'dsh', online: true }]);
+  assert.deepEqual(shown({ type: 'guests', guests: [{ id: 'guest-1' }] }), { type: 'guests', guests: [{ id: 'guest-1' }] });
+});
+
+// #2186 二审 P2-2：朋友被放进来、上线、下线、被踢，都通知一次，成员栏当场变。
+test('pair host tells when a friend is let in, comes online, goes offline or is removed', async () => {
+  const host = new PairHost({ file: join(mkdtempSync(join(tmpdir(), 'g2186-')), 'd.json') });
+  let n = 0;
+  host.onChange = () => { n += 1; };
+  const { secret } = host.newInvite();
+  const device = host.admit(inviteId(secret), { token_hash: 'a'.repeat(64), name: 'f' });
+  assert.equal(n, 1, 'let in');
+  const before = n;
+  const listeners = [];
+  const res = { on: (ev, fn) => { if (ev === 'close') listeners.push(fn); }, destroy: () => listeners.forEach(f => f()) };
+  host.hold(device.id, res);
+  assert.equal(n, before + 1, 'online');
+  listeners.forEach(f => f());
+  assert.equal(n, before + 2, 'offline');
+  host.drop(device.id);
+  assert.equal(n, before + 3, 'removed');
 });
