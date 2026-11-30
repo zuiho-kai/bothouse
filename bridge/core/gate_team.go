@@ -33,6 +33,7 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		return false, fmt.Errorf("read gate team: %w", err)
 	}
 	oldLead, _ := prev["lead"].(map[string]any)
+	oldLeadAliases, _ := oldLead["aliases"].([]any)
 	oldSubs, _ := prev["subs"].(map[string]any)
 	// Keep the canonical empty key stable across runtime lead switches.
 	root := ""
@@ -67,7 +68,10 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 	team["subs"] = subs
 	for _, p := range projects {
 		old, _ := oldSubs[p.Name].(map[string]any)
-		if p.Name == root && oldLead != nil && !isDSHEntry(oldLead) {
+		// A promoted sub keeps its own identity; only reuse a matching or legacy lead.
+		if old == nil && p.Name == root && oldLead != nil && !isDSHEntry(oldLead) &&
+			(p.DisplayName != "" && p.DisplayName == oldLead["name"] ||
+				p.Name == oldLead["name"] || gateMemberAlias(oldLead, p.Name) || len(oldLeadAliases) == 0) {
 			old = oldLead
 		}
 		member := map[string]any{}

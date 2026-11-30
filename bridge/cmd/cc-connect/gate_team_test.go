@@ -64,6 +64,38 @@ func TestGateRosterPreservesDisplayNames(t *testing.T) {
 	}
 }
 
+func TestGateRosterPromotedSubKeepsIdentity(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gate-team.json")
+	stale := []byte(`{"lead":{"name":"Alice","id":"1001","aliases":["alice","Former lead"],"wt":"alice-worktree"},"subs":{"bob":{"name":"Bob","id":"1002","aliases":["bob","Original Bob"],"wt":"bob-worktree"}}}`)
+	if err := os.WriteFile(path, stale, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{DataDir: dir, Projects: []config.ProjectConfig{
+		{Name: "bob", TeamName: "Bob", GateURL: "http://127.0.0.1:9930/decide"},
+	}}
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var team map[string]any
+	if err := json.Unmarshal(b, &team); err != nil {
+		t.Fatal(err)
+	}
+	lead := team["lead"].(map[string]any)
+	if lead["name"] != "Bob" || lead["id"] != "1002" || lead["wt"] != "bob-worktree" ||
+		!coreAliasesContain(lead, "bob") || !coreAliasesContain(lead, "Original Bob") ||
+		coreAliasesContain(lead, "alice") || coreAliasesContain(lead, "Former lead") || coreAliasesContain(lead, "Alice") {
+		t.Fatalf("promoted member inherited removed lead identity: %s", b)
+	}
+	if len(team["subs"].(map[string]any)) != 0 {
+		t.Fatalf("removed lead or promoted member remains in subs: %s", b)
+	}
+}
+
 func TestGateRosterCorruptStartup(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "gate-team.json")
