@@ -419,11 +419,17 @@ def _stamp():
     return tuple(out) + tuple(fs._mtime(EXP / n) for n in ("push.jsonl", "votes.jsonl"))
 
 
+STAMP_EVERY = 5  # 秒：这么久内的请求直接用现有索引，不重查页和记录有没有变（翻页、打字搜索连着来）
+
+
 def _index():
     """全量索引，旧的先用（stale-while-revalidate）：有缓存就直接回，记录或页变了在后台线程重建，下一次请求拿新的；
     只有 gate 刚起、还没建过时同步建（gate 启动时 warm() 已在后台先建一份）。推送每轮都写 push.jsonl，
     不看论坛就不重建，免得和 /context 抢 CPU。"""
+    if "idx" in _built and time.time() - _built.get("checked", 0) < STAMP_EVERY:
+        return _built["idx"]  # 刚查过没变：不每次请求都走一遍全库（.ingest-archives 堆满时一次 2.6 s，11-30 实测）
     stamp = _stamp()
+    _built["checked"] = time.time()
     if "idx" in _built:
         if _built.get("idx_stamp") != stamp and not _built.get("busy"):
             _built["busy"] = True
@@ -469,7 +475,7 @@ def _build(stamp):
         page = post["page"]
         tid, ttitle, tdesc, floor = table.get(cid) or ("g" + _hid(page), heads.get(page, {}).get("title") or post["page_title"], "", 0)
         th = thread(tid, ttitle or post["title"], tdesc, page)
-        post["tid"], post["floor"], post["ln"] = tid, floor or ln, ln
+        post["tid"], post["floor"], post["ln"], post["_tf"] = tid, floor, ln, floor
         th["_f"].append(post)
         posts[cid] = post
 
@@ -493,6 +499,9 @@ def _build(stamp):
     for th in threads_.values():
         fl = th.pop("_f")
         fl.sort(key=lambda p: (rank.get(f"{p['page']}#{p['id']}", base), p["ln"]))
+        for k, p in enumerate(fl, 1):  # 没归帖的行（一页一帖兜底、页里已没有的行）按帖内顺序编楼号，不拿行号/排序哨兵当楼号
+            if not p["_tf"]:
+                p["floor"] = k
         th["_posts"] = fl
         th["floors"] = [f"{p['page']}#{p['id']}" for p in fl]
         th["n"] = len(fl)
@@ -510,7 +519,7 @@ def _build(stamp):
                 names[p["page"]] = _Field(f"{info.get('title') or p['page_title']} {Path(p['page']).stem}")
             p["_n"] = names[p["page"]]
     order = sorted(threads_.values(), key=lambda t: (not t["alive"], t["_rank"], -t["pushed"], t["tid"]))
-    _built.update(idx_stamp=stamp, idx=(order, threads_, sig))
+    _built.update(idx_stamp=stamp, idx=(order, threads_, sig), checked=time.time())
 
 
 def search(order, q):

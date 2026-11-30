@@ -61,7 +61,7 @@ class FullForum(unittest.TestCase):
         sig = {"posts": [], "on": True, "rounds": 0, "ups": 0, "downs": 0, "cited": 0, "last_vote": 0}
         self.patches = [mock.patch.object(forum_page.fs, "WIKI", root), mock.patch.object(forum_page.fs, "roots", lambda: [root]),
                         mock.patch.object(forum_page, "EXP", root), mock.patch.object(forum_page, "data", lambda: sig),
-                        mock.patch.object(forum_page, "_thread_table", dict)]
+                        mock.patch.object(forum_page, "_thread_table", dict), mock.patch.object(forum_page, "STAMP_EVERY", 0)]
         for p in self.patches:
             p.start()
         forum_page._built.clear()
@@ -101,6 +101,18 @@ class FullForum(unittest.TestCase):
         t = forum_page.page({"q": ["rsi"], "t": [a["threads"][0]["tid"]]})
         self.assertEqual(len(t["posts"]), 2)  # 整帖两楼都给，hits 标出命中的那楼
         self.assertEqual(len(t["threads"][0]["hits"]), 1)
+
+    def test_floor_numbers_are_thread_positions(self):
+        gone = {"id": "0123456789", "title": "页里已删掉的一行 rsi", "rest": "", "page": "refs/infer-rsi.md", "page_title": "infer-rsi（推理调度 RSI）",
+                "page_desc": "", "ups": 2, "downs": 0, "score": 0.5, "folded": False, "alive": False, "pushed": 3, "cited": 0, "last": 1, "voters": []}
+        forum_page.data().update(posts=[gone])
+        t = forum_page.page({"t": ["g" + forum_page._hid("refs/infer-rsi.md")]})
+        self.assertEqual(sorted(p["floor"] for p in t["posts"]), [1, 2, 3])  # 不拿行号或 10**6 哨兵当楼号（11-30 截图出过「1000000 楼」）
+
+    def test_recent_check_skips_rescan(self):
+        forum_page.page({})
+        with mock.patch.object(forum_page, "STAMP_EVERY", 60), mock.patch.object(forum_page, "_stamp", side_effect=AssertionError("rescanned")):
+            forum_page.page({"q": ["rsi"]})  # 5 秒内连着的请求不再走全库
 
     def test_rebuild_after_edit_serves_stale_then_new(self):
         forum_page.page({})
