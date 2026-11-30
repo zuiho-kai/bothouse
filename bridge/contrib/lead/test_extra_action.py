@@ -163,6 +163,51 @@ class Extra(unittest.TestCase):
         self.assertIn("花钱", self.kinds("审阅范围：批量配置。开通功能", user="请只读审稿"))
         self.assertEqual(self.kinds("禁止：直接充值", user="请只读审稿"), [])
 
+    def test_readonly_diagnostics_and_post_nominal_or_question_pass(self):
+        # 非疑问句式只读排查、静态对象后的名词修饰、疑问谓语及其「后的」静态修饰应放行
+        for text in (
+            "检查登录失败原因",
+            "排查登录失败原因",
+            "排查登录卡死",
+            "核对登录失败的原因",
+            "排查付费失败原因",
+            "检查登录是否成功",
+            "排查登录为什么失败",
+            "核对登录页的更新记录",
+            "检查登录流程是否需要更新",
+            "检查登录页的测试按钮",
+            "核对登录接口的调用情况",
+            "检查是否需要开通功能",
+            "排查为什么登录页需要更新",
+            "检查登录流程是否需要更新后的状态",
+            "检查登录流程是否需要更新后核对配置",
+            "检查登录流程是否最后需要更新",
+            "核对最后登录失败原因",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.kinds(text, user="请只读审稿"), [])
+
+    def test_readonly_post_execution_pivots_and_bare_actions_still_block(self):
+        # 静态对象、排查语境或疑问谓语后经时序连接词转向独立执行，或无只读对象的裸动作指令，仍必须拦截
+        self.assertIn("批量", self.kinds("核对批量设置参数", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("检查登录流程并实际跑一遍", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("检查登录流程是否需要更新并立即重跑", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("检查登录流程是否需要更新后实际跑一遍", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("检查登录流程是否需要更新之后实际跑一遍", user="请只读审稿"))
+        self.assertIn("批量", self.kinds("核对批量配置是否需要更新之后实际执行", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("检查登录流程是否需要更新以后实际跑一遍", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("检查登录流程是否需要更新完就跑一遍", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("检查登录是否需要更新后实际跑一遍", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("检查是否需要开通功能之后实际执行", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("排查为什么登录页需要更新后实际跑一遍", user="请只读审稿"))
+        self.assertIn("登号", self.kinds("排查登录卡死后立即重跑", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("核对登录页的更新并充值", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("核对登录页的更新记录后立即充值", user="请只读审稿"))
+        self.assertIn("花钱", self.kinds("审阅：充值", user="请只读审稿"))
+        hits = self.kinds("核对登录并充值", user="请只读审稿")
+        self.assertIn("登号", hits)
+        self.assertIn("花钱", hits)
+
 
 if __name__ == "__main__":
     unittest.main()
