@@ -181,7 +181,8 @@ def date_of(text):
 
 
 def scan():
-    """读各库 wiki 行尾的标注 → [帖子 {tid, title, desc, floors: [{floor, id: 页#哈希, date, conclusion}], pages}]，楼按楼号排。"""
+    """读各库 wiki 行尾的标注 → [帖子 {tid, title, desc, conclusion, floors: [{floor, id: 页#哈希, date, conclusion}], pages}]，楼按楼号排。
+    帖的 conclusion = 标了「结论」那楼的原文（去标注、去列表符）；没标结论楼的帖是空串。"""
     by = {}
     for r, f in md_files():
         try:
@@ -197,9 +198,11 @@ def scan():
                 continue
             page = page or page_key(f.relative_to(r).as_posix(), r)
             cid = f"{page}#{rules.line_hash(line)}"
-            th = by.setdefault(m.tid, {"tid": m.tid, "title": "", "desc": "", "floors": []})
+            th = by.setdefault(m.tid, {"tid": m.tid, "title": "", "desc": "", "conclusion": "", "floors": []})
             if m.title:
                 th["title"], th["desc"] = m.title, m.desc
+            if m.conclusion:
+                th["conclusion"] = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", bare(line))
             if all(x["id"] != cid for x in th["floors"]):
                 th["floors"].append({"floor": m.floor, "id": cid, "date": date_of(bare(line)), "conclusion": m.conclusion})
     for th in by.values():
