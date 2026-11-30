@@ -33,8 +33,9 @@ if (!wsHave()) {
   const tmp = mkdtempSync(join(tmpdir(), 'dshbundle-ws-'))
   execSync(`npm pack ws@${wsVersion} --silent`, { cwd: tmp, stdio: ['ignore', 'ignore', 'inherit'] })
   // #2190 审查 13: the tarball must be the one collab/pnpm-lock.yaml recorded (its sha512), not whatever the registry gives today.
+  // \r?\n: a Windows checkout (core.autocrlf) gives the lock file CRLF line ends.
   const lock = readFileSync(join(dsh, 'collab/pnpm-lock.yaml'), 'utf8')
-  const want = new RegExp(`\\n  ws@${wsVersion.replace(/\./g, '\\.')}:\\n    resolution: \\{integrity: (sha512-[^}\\s]+)\\}`).exec(lock)?.[1]
+  const want = new RegExp(`\\r?\\n  ws@${wsVersion.replace(/\./g, '\\.')}:\\r?\\n    resolution: \\{integrity: (sha512-[^}\\s]+)\\}`).exec(lock)?.[1]
   const got = `sha512-${createHash('sha512').update(readFileSync(join(tmp, `ws-${wsVersion}.tgz`))).digest('base64')}`
   if (want === undefined || got !== want) throw new Error(`dshbundle: ws ${wsVersion} tarball ${got} does not match collab/pnpm-lock.yaml (${want ?? 'not recorded'})`)
   execSync(`tar -xzf ws-${wsVersion}.tgz`, { cwd: tmp, stdio: 'inherit' })
