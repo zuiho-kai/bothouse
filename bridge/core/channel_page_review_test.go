@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -231,5 +232,60 @@ func TestChannelPageHostUnpacksWhenNotInstalled(t *testing.T) {
 	}
 	if _, err := os.Stat(got); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// windows-e2e run 46436925904: the page held the channel data, so the dsh web started beside it never
+// imported the wizard's roles and openDSHWeb restarted it forever. DSH starting stops the page, but
+// only a page that answers and is the recorded owner of the data.
+func TestStopChannelPageForDSH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in page is sleep")
+	}
+	_, collab := channelPageTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collab/api/state" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	port, _ := strconv.Atoi(srv.URL[len("http://127.0.0.1:"):])
+	page := exec.Command("sleep", "60")
+	if err := page.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	go func() { _ = page.Wait(); close(exited) }()
+	t.Cleanup(func() { _ = page.Process.Kill() })
+	pid := page.Process.Pid
+	writeChannelPageState(t, collab, ChannelPage{PID: pid, Port: port})
+	writeTestFile(t, filepath.Join(collab, channelPageMarker), "x\n")
+	owner := func(pid int) {
+		writeTestFile(t, filepath.Join(collab, "collab.owner.json"), fmt.Sprintf(`{"pid":%d}`, pid))
+	}
+
+	owner(os.Getpid()) // someone else holds the data: the page is not the one in the way
+	if err := StopChannelPageForDSH(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+		t.Fatal("a page that does not hold the channel data was stopped")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	owner(pid)
+	if err := StopChannelPageForDSH(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the page holding the channel data was not stopped")
+	}
+	if ChannelPageWanted() {
+		t.Fatal("marker kept: KeepChannelPage would start the page again beside DSH")
 	}
 }

@@ -524,6 +524,9 @@ func openDSHWeb(ctx context.Context, configuredDataDir string) (DSHWeb, error) {
 			return DSHWeb{}, err
 		}
 	}
+	if err := StopChannelPageForDSH(); err != nil {
+		return DSHWeb{}, err
+	}
 	logPath := filepath.Join(filepath.Dir(statePath), "dsh-web.log")
 	// The same candidates the self-heal reads (dshWebLogPaths): a release update leaves the running
 	// host's announcement in the recorded release log, while the default log keeps a previous

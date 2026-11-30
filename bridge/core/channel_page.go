@@ -247,8 +247,8 @@ func ChannelPageYieldsToDSH() bool {
 
 // DropChannelPage removes the marker: this machine no longer uses the standalone page, so
 // KeepChannelPage stops starting it. Before, nothing ever removed it, and a machine that once had the
-// page kept it over a DSH set up later (#2190 审查 10). A running page is left alone (it may hold
-// a conversation); it is not started again once it stops.
+// page kept it over a DSH set up later (#2190 审查 10). A running page is left alone here; it is
+// stopped when DSH itself starts (StopChannelPageForDSH), and not started again once it stops.
 func DropChannelPage(why string) {
 	err := os.Remove(channelPagePath(channelPageMarker))
 	if err == nil {
@@ -256,6 +256,35 @@ func DropChannelPage(why string) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		slog.Warn("channel page: marker not removed", "error", err)
 	}
+}
+
+// StopChannelPageForDSH stops the running standalone page before DSH starts on this machine. The page
+// holds the channel data (collab.owner.json), so the dsh web started beside it could not own the data
+// and never imported the wizard's roles: openDSHWeb then saw them still waiting and started dsh web
+// over and over (windows-e2e run 46436925904). DSH serves the same channel data, so no conversation is
+// lost. Only a page that answers on its recorded port and is the recorded owner of the data is stopped:
+// a recorded PID alone may belong to another process by now (#2190 审查 11).
+func StopChannelPageForDSH() error {
+	p, ok := runningChannelPage()
+	if !ok {
+		return nil
+	}
+	var owner struct {
+		PID int `json:"pid"`
+	}
+	b, err := os.ReadFile(filepath.Join(collabDataDir(), "collab.owner.json"))
+	if err != nil || json.Unmarshal(b, &owner) != nil || owner.PID != p.PID {
+		return nil
+	}
+	DropChannelPage("DSH starts on this machine")
+	stopProcess(p.PID)
+	for deadline := time.Now().Add(dshWebStopWait); processAlive(p.PID); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("频道页（pid %d）没有退出，DSH 拿不到频道数据：结束它后再打开一次", p.PID)
+		}
+	}
+	slog.Info("channel page: stopped, DSH serves the channels now", "pid", p.PID)
+	return nil
 }
 
 // channelPageHost: standalone.mjs of the installed plugin. An existing install is only refreshed the
