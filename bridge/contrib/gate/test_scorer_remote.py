@@ -79,6 +79,95 @@ class T(unittest.TestCase):
         self.assertEqual(sr.load_jev(d / "j.json")["model"], "x")
         self.assertIsNone(sr.load_jev(d / "missing.json"))
 
+    def test_keepalive_pool_reuses_connection_and_recovers_stale_socket(self):
+        import http.server, threading, unittest.mock as mock
+
+        accepted = []
+
+        class CountingServer(http.server.ThreadingHTTPServer):
+            def get_request(self):
+                conn, addr = super().get_request()
+                accepted.append(addr)
+                return conn, addr
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length:
+                    self.rfile.read(length)
+                payload = json.dumps({"choices": [{"logprobs": {"content": [{"top_logprobs": [{"token": "A", "logprob": -0.05}]}]}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                self.wfile.write(payload)
+            def log_message(self, *a):
+                pass
+
+        srv = CountingServer(("127.0.0.1", 0), Handler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with mock.patch("urllib.request.getproxies", return_value={}):
+                s = sr.RemoteScorer({"url": f"http://127.0.0.1:{port}/v1", "model": "qwen"})
+                task = s.prepare("问题", ["A", "B"])
+                try:
+                    for _ in range(3):
+                        self.assertEqual(task.score("消息").choice, 0)
+                    # All 3 requests must reuse the same persistent TCP socket
+                    self.assertEqual(len(accepted), 1)
+                    # Simulate server closing the idle keep-alive socket; pool must transparently reconnect
+                    with s._pool._lock:
+                        s._pool._idle[-1][0].sock.close()
+                    self.assertEqual(task.score("断线重连").choice, 0)
+                    self.assertEqual(len(accepted), 2)
+                finally:
+                    s._pool.close_all()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+    def test_keepalive_pool_does_not_retry_timeout(self):
+        """A slow reply on a reused socket must fail once, not wait a second timeout on a new socket."""
+        import http.server, time, urllib.request, threading, unittest.mock as mock
+
+        hits = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                hits.append(body)
+                if b"slow" in body:
+                    time.sleep(0.6)
+                payload = b"{}"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            def log_message(self, *a):
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{srv.server_address[1]}/v1/chat/completions"
+        pool = sr._KeepAlivePool(url)
+        try:
+            with mock.patch("urllib.request.getproxies", return_value={}):
+                pool(urllib.request.Request(url, b"fast"), timeout=2).read()
+                t0 = time.monotonic()
+                with self.assertRaises(TimeoutError):
+                    pool(urllib.request.Request(url, b"slow"), timeout=0.2)
+                self.assertLess(time.monotonic() - t0, 0.4)
+                self.assertEqual(hits.count(b"slow"), 1)
+        finally:
+            pool.close_all()
+            srv.shutdown()
+            srv.server_close()
 
 def load_gate(setup_dir, local_scorer=True, model=None):
     """setup_dir 里放向导写的文件；local_scorer=False 模拟没装 mlx；model = GATE_MODEL（None = 不设）。"""
