@@ -69,7 +69,7 @@ function macKey() {
 }
 const mac = async text => hex(await crypto.subtle.sign('HMAC', await macKey(), new TextEncoder().encode(text)));
 
-const OUTSIDE = '<p>在外面打不通家里的电脑：手机和家里的网络这次不让两边直接连。</p><p>回家连上 WiFi 后点这个图标就能用。</p><p>想在外面也稳定能用：在手机和电脑上都装 Tailscale（高阶）。</p>';
+const OUTSIDE = '<p>在外面连不上家里的电脑：回家连上 WiFi 再点图标，或装 Tailscale（高阶）。</p>';
 function fail(text, tips) {
   $('app').hidden = true;
   $('cover').hidden = false;
