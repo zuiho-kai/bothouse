@@ -10,11 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -96,6 +98,45 @@ func agentToolUV(dataDir string) string {
 	return uv
 }
 
+// agentToolUVNoWait: uv on PATH, else where bothouse keeps its own (there already, or once EnsureToolsUV
+// has downloaded it); "" only when there is no uv build for this machine.
+func agentToolUVNoWait(dataDir string) string {
+	if uv := FindUV(); uv != "" || dataDir == "" {
+		return uv
+	}
+	if uvAsset(runtime.GOOS, runtime.GOARCH) == "" {
+		return ""
+	}
+	return ownUV(dataDir)
+}
+
+// EnsureToolsUV downloads bothouse's own uv when the agent tools are installed and the machine has none: the
+// setup wizard named its path without waiting for it (AgentToolOptions.NoDownload). Run it off the start path.
+func EnsureToolsUV(dataDir string) {
+	if dataDir == "" || FindUV() != "" || !dirExists(AgentToolsDir(dataDir)) {
+		return
+	}
+	if _, err := ensureUV(dataDir); err != nil {
+		slog.Warn("agent tools: uv download failed; the tools need uv", "error", err)
+	}
+}
+
+// PrefetchFirstRunTools starts what the first setup apply needs from the network (uv, a Python ≥3.12) as soon
+// as a fresh install starts, so it is there or nearly by the time the channel page applies the members.
+func PrefetchFirstRunTools(dataDir string) {
+	if dataDir == "" {
+		return
+	}
+	if _, err := ProductPython(dataDir); err != nil {
+		slog.Warn("first run: Python prefetch failed", "error", err)
+	}
+	if FindUV() == "" && uvAsset(runtime.GOOS, runtime.GOARCH) != "" {
+		if _, err := ensureUV(dataDir); err != nil {
+			slog.Warn("first run: uv prefetch failed", "error", err)
+		}
+	}
+}
+
 // AgentToolOptions says which role and which tools.
 type AgentToolOptions struct {
 	DataDir   string   // cc-connect data_dir: scripts go to <data_dir>/tools
@@ -103,6 +144,9 @@ type AgentToolOptions struct {
 	AgentType string   // the role's agent type (claudecode, codex, acp, …): picks the persona file (PersonaFilePath)
 	Lang      string   // language of the persona block (zh* = Chinese, else English); "" = the persona's reply language, else system
 	Only      []string // tools to switch on/off; empty = all
+	// NoDownload: never wait for a uv download (the setup wizard, #2195): with no uv here the tools name the
+	// path bothouse keeps its own at (ownUV), which the bridge fills in the background (EnsureToolsUV).
+	NoDownload bool
 }
 
 // AgentToolResult is what was written.
@@ -169,7 +213,12 @@ func EnableAgentTools(o AgentToolOptions) (*AgentToolResult, error) {
 			on = append(on, n)
 		}
 	}
-	uv := agentToolUV(o.DataDir)
+	uv := ""
+	if o.NoDownload {
+		uv = agentToolUVNoWait(o.DataDir)
+	} else {
+		uv = agentToolUV(o.DataDir)
+	}
 	if err := writeToolRules(persona, o.Lang, on, uv, dir); err != nil {
 		return nil, err
 	}

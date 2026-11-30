@@ -488,6 +488,8 @@ func runMain() {
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
+	// the setup wizard named bothouse's own uv for the agent tools without waiting for its download (#2195)
+	go core.EnsureToolsUV(cfg.DataDir)
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
