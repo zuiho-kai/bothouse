@@ -260,6 +260,12 @@ STATE = WIKI / ".ingest.sqlite"
 LOG = WIKI / ".ingest.log"
 LOCK = WIKI / ".ingest.lock"
 QUEUE = WIKI / ".ingest.queue"  # sessions closed while a run held the lock; that run picks them up before exiting
+HOLDER = WIKI / ".ingest.running"  # {"pid", "since", "argv"} of the run holding LOCK (take_lock); already gitignored
+# 用户 2026-11-30「整理锁加超时，占锁太久的报警并跳过这一轮」: 11-30 00:15 a run stuck on a dead network mount held LOCK
+# 18 h, unseen, and every waiter waited with it. Limits from .ingest.log 11-16..11-30, one round = up to its 「pushed」:
+# day rounds median 11 min, p95 100 min, p99 178 min; nightly (02-04 h start) longest 371 min.
+LOCK_WAIT = 3 * 3600  # a waiter (nightly/lint, --selffix-done, --make-room) skips its round after this: > day p99
+LOCK_STUCK = 8 * 3600  # a holder this long is reported stuck (alert()): > the longest nightly round
 USAGE = WIKI / ".ingest-usage.tsv"  # per model pass: token breakdown (subscription quota, not money)
 USAGE_COLS = ["time", "label", "model", "turns", "input", "cache_read", "cache_write", "output", "thinking", "est_usd"]
 IDLE_MIN = 30
@@ -4791,6 +4797,64 @@ def alert(db, kinds, text):
         db.commit()
 
 
+def lock_holder():
+    """HOLDER's record if that process still runs, else None (an old run, or one from before HOLDER existed)."""
+    try:
+        h = json.loads(HOLDER.read_text())
+        pid, since = int(h["pid"]), float(h["since"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if os.name != "nt":  # Windows: os.kill(pid, 0) would send CTRL_C_EVENT, so the record is trusted there
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None
+        except PermissionError:
+            pass
+    return {**h, "pid": pid, "since": since}
+
+
+def check_stuck():
+    """LOCK is busy: if its holder has had it LOCK_STUCK or longer, log it and alert (once a day per holder). True then."""
+    h = lock_holder()
+    hours = (time.time() - h["since"]) / 3600 if h else 0
+    if not h or hours * 3600 < LOCK_STUCK:
+        return False
+    what = " ".join(map(str, h.get("argv") or [])) or "ingest"
+    log(f"lock STUCK: pid {h['pid']} ({what}) has held {LOCK.name} {hours:.1f} h (limit {LOCK_STUCK // 3600} h); "
+        "this round skipped")
+    try:
+        alert(state(), [f"lock_stuck:{h['pid']}"],
+              f"wiki 自动整理卡住了：进程 {h['pid']}（{what}）占着整理锁已 {hours:.0f} 小时（正常一轮最长约 6 小时），"
+              f"之后的整理都在跳过。kill -9 杀不掉的话多半卡在网络盘上，要重启 Mac；看 {LOG} 最后几行。")
+    except Exception as e:  # sqlite busy, …: the log line above stays
+        log(f"lock STUCK alert FAILED: {type(e).__name__}: {e}")
+    return True
+
+
+def take_lock(lk, wait, what):
+    """Lock LOCK (open file lk) and record this process in HOLDER. Busy: a holder past LOCK_STUCK is alerted
+    (check_stuck); wait=False or a stuck holder raises BlockingIOError at once; wait=True waits up to LOCK_WAIT, then
+    logs and raises BlockingIOError too (this round is skipped, never waited out for ever)."""
+    try:
+        filelock.lock(lk, False)
+    except BlockingIOError:
+        if check_stuck() or not wait:
+            raise
+        try:
+            filelock.lock(lk, timeout=LOCK_WAIT)
+        except TimeoutError:
+            h = lock_holder()
+            log(f"lock: {what} waited {LOCK_WAIT // 60} min for "
+                f"{'pid %s' % h['pid'] if h else 'another run'}; skipping this round")
+            check_stuck()
+            raise BlockingIOError(f"{LOCK} still held after {LOCK_WAIT} s") from None
+    try:
+        HOLDER.write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "argv": sys.argv[1:]}))
+    except OSError as e:
+        log(f"lock: could not write {HOLDER.name}: {e}")
+
+
 def alerted(db, kind):
     return bool(db.execute("select 1 from alerts where kind=? and day=?", (kind, time.strftime("%F"))).fetchone())
 
@@ -6270,7 +6334,7 @@ def main():
     if a.status:
         with open(LOCK, "w") as lk:
             try:
-                filelock.lock(lk, False)
+                take_lock(lk, False, "--status")
                 prepare()
             except BlockingIOError:
                 print("(an ingest run holds the lock: as of its last read of the session record)")
@@ -6283,16 +6347,24 @@ def main():
         return
     if a.selffix_done:
         with open(LOCK, "w") as lk:
-            filelock.lock(lk)  # a running pass may be writing the same tables
+            try:
+                take_lock(lk, True, "--selffix-done")  # a running pass may be writing the same tables
+            except BlockingIOError:
+                print(f"an ingest run still holds the lock (see {LOG}); nothing closed, run this again later")
+                sys.exit(1)
             print("self-fix closed: %d, sessions unpaused: %d" % selffix_done(state()))
         return
     if a.make_room:
         with open(LOCK, "w") as lk:
             try:
-                filelock.lock(lk, False)
+                take_lock(lk, False, "--make-room")
             except BlockingIOError:
                 print("an ingest run holds the lock; waiting for it to finish…", flush=True)
-                filelock.lock(lk)
+                try:
+                    take_lock(lk, True, "--make-room")
+                except BlockingIOError:
+                    print(f"the lock is still held (see {LOG}); nothing split, run this again later")
+                    sys.exit(1)
             pull()
             rc = make_room(a.make_room)
             push()
@@ -6303,7 +6375,8 @@ def main():
         with open(LOCK, "w") as lk:
             try:
                 # scheduled night/week runs wait for a day run to finish; day runs never wait
-                filelock.lock(lk, a.nightly or a.lint)
+                take_lock(lk, a.nightly or a.lint, "nightly" if a.nightly else "lint" if a.lint else
+                          "--pending" if a.pending else "--session" if a.session else "run")
             except BlockingIOError:
                 if a.session:  # a run is going: leave the closed session for it instead of queueing a process
                     with open(QUEUE, "a") as q:
