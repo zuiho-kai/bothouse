@@ -224,7 +224,7 @@ func ExitSplit(body string) (summary, detail string) {
 	// #1982: 「给你的：」 goes to the user with the four parts, also when written after 「我加的：」.
 	for i := end + 1; end >= 0 && i < len(lines) && i <= end+2; i++ {
 		if ExitRules.give.MatchString(lines[i]) {
-			end = i
+			end = giveBlockEnd(lines, i) - 1
 			break
 		}
 		if strings.TrimSpace(lines[i]) != "" {
@@ -292,36 +292,77 @@ func summaryProblems(summary string) []string {
 	return problems
 }
 
-// GiveLine: the value of the part for the user's 「给你的：」 line (#1982) and whether it has one.
+// isGiveStopLine reports whether a line ends a multi-line 「给你的：」 block (blank line or
+// another summary/detail section header).
+func isGiveStopLine(l string) bool {
+	t := strings.TrimSpace(l)
+	return t == "" ||
+		ExitRules.detail.MatchString(t) ||
+		ExitRules.added.MatchString(l) ||
+		ExitRules.todo.MatchString(l) ||
+		ExitRules.background.MatchString(t) ||
+		ExitRules.give.MatchString(l)
+}
+
+// giveBlockEnd returns the exclusive end line index of the 「给你的：」 block starting at start.
+func giveBlockEnd(lines []string, start int) int {
+	end := start + 1
+	for end < len(lines) && !isGiveStopLine(lines[end]) {
+		end++
+	}
+	return end
+}
+
+// GiveLine: the value of the part for the user's 「给你的：」 block (same-line or
+// newline-continued items) and whether it has one.
 func GiveLine(summary string) (string, bool) {
-	for _, l := range strings.Split(summary, "\n") {
-		if loc := ExitRules.give.FindStringIndex(l); loc != nil {
-			return strings.TrimSpace(l[loc[1]:]), true
+	lines := strings.Split(strings.ReplaceAll(summary, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		loc := ExitRules.give.FindStringIndex(l)
+		if loc == nil {
+			continue
 		}
+		end := giveBlockEnd(lines, i)
+		var parts []string
+		if first := strings.TrimSpace(l[loc[1]:]); first != "" {
+			parts = append(parts, first)
+		}
+		for j := i + 1; j < end; j++ {
+			if t := strings.TrimSpace(lines[j]); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "\n"), true
 	}
 	return "", false
 }
 
-// withoutGive: the part for the user without its 「给你的：」 line, which may carry paths and links
-// and is not one of the parts the sentence limit counts.
+// withoutGive: the part for the user without its 「给你的：」 block (including newline
+// continuation lines), which may carry paths and links and is not counted against sentence limits.
 func withoutGive(summary string) string {
+	lines := strings.Split(strings.ReplaceAll(summary, "\r\n", "\n"), "\n")
 	var keep []string
-	for _, l := range strings.Split(summary, "\n") {
-		if !ExitRules.give.MatchString(l) {
-			keep = append(keep, l)
+	for i := 0; i < len(lines); {
+		if ExitRules.give.MatchString(lines[i]) {
+			i = giveBlockEnd(lines, i)
+			continue
 		}
+		keep = append(keep, lines[i])
+		i++
 	}
 	return strings.Join(keep, "\n")
 }
 
-// GiveProblems: a report's part for the user has no 「给你的：」 line, or one that names neither a
+// GiveProblems: a report's part for the user has no 「给你的：」 block, or one that names neither a
 // link nor a file path nor 「无」 (#1982, user 11-25 「加一个栏目就是返回给用户的东西没有可以填无」).
 func GiveProblems(summary string) []string {
 	v, ok := GiveLine(summary)
 	if !ok {
 		return []string{ExitRules.Summary.MissingGive}
 	}
-	if ExitRules.giveNone.MatchString(v) || ExitRules.giveItem.MatchString(" "+v) {
+	trimmed := strings.TrimSpace(strings.TrimLeft(v, "-*•"))
+	if ExitRules.giveNone.MatchString(v) || (!strings.Contains(v, "\n") && ExitRules.giveNone.MatchString(trimmed)) ||
+		ExitRules.giveItem.MatchString(" "+v) {
 		return nil
 	}
 	return []string{strings.ReplaceAll(ExitRules.Summary.BadGive, "{v}", v)}

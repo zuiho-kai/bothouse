@@ -672,19 +672,34 @@ func heldMediaPrompt(paths []string) string {
 func chatDoneText(name, full string, unchecked, waiting bool) string {
 	var did, ask, added, give string
 	var rest []string
+	inGive := false
 	for _, l := range strings.Split(full, "\n") {
 		t := strings.TrimSpace(l)
 		switch {
-		case t == "" || strings.HasPrefix(t, exitPrefix) || strings.HasPrefix(t, "【背景】"):
+		case t == "":
+			inGive = false
+		case strings.HasPrefix(t, exitPrefix) || strings.HasPrefix(t, "【背景】"):
+			inGive = false
 		case strings.HasPrefix(t, "【做了什么】"):
+			inGive = false
 			did = strings.TrimSpace(strings.TrimPrefix(t, "【做了什么】"))
 		case strings.HasPrefix(t, "【要你做的】"):
+			inGive = false
 			ask = strings.TrimSpace(strings.TrimPrefix(t, "【要你做的】"))
 		case strings.HasPrefix(t, "【我加的】"):
+			inGive = false
 			added = strings.TrimSpace(strings.TrimPrefix(t, "【我加的】"))
 		case strings.HasPrefix(t, "【给你的】"):
+			inGive = true
 			give = strings.TrimSpace(strings.TrimPrefix(t, "【给你的】"))
+		case inGive && !strings.HasPrefix(t, "（"):
+			if give == "" {
+				give = t
+			} else {
+				give += "\n" + t
+			}
 		default:
+			inGive = false
 			rest = append(rest, t)
 		}
 	}
@@ -700,14 +715,18 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 		out = head + "【" + name + "】（" + leadUncheckedMark + "）" + did
 	}
 	nothing := func(s string) bool {
-		s = strings.Trim(strings.TrimSpace(s), "。.！!")
+		s = strings.Trim(strings.TrimSpace(strings.TrimLeft(s, "-*• ")), "。.！!")
 		return s == "" || s == "没有" || s == "无"
 	}
 	if !nothing(ask) {
 		out += "\n要你做的：" + ask
 	}
 	if !nothing(give) {
-		out += "\n给你的：" + give
+		if strings.Contains(give, "\n") {
+			out += "\n给你的：\n" + give
+		} else {
+			out += "\n给你的：" + give
+		}
 	}
 	if !nothing(added) {
 		out += "\n我加的：" + added

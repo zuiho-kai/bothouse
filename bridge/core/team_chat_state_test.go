@@ -19,6 +19,17 @@ func TestChatDoneTextKeepsResultDropsBackground(t *testing.T) {
 	if got != want {
 		t.Fatalf("half = %q", got)
 	}
+	full = spaceExitLines(exitHeadlineText("report", "预览", "背景：更新页面。\n新页面已部署。\n要你做的：打开确认。\n给你的：\n- https://example.com/a\n- https://example.com/b\n我加的：无", ""))
+	got = chatDoneText("预览", full, false, false)
+	want = "③做完【预览】新页面已部署。\n要你做的：打开确认。\n给你的：\n- https://example.com/a\n- https://example.com/b"
+	if got != want {
+		t.Fatalf("multiline give = %q", got)
+	}
+	full = spaceExitLines(exitHeadlineText("report", "空交付", "背景：修好问题。\n已经改完。\n要你做的：没有。\n给你的：\n无\n我加的：无", ""))
+	got = chatDoneText("空交付", full, false, false)
+	if got != "③做完【空交付】已经改完。" {
+		t.Fatalf("multiline none = %q", got)
+	}
 }
 
 type fakeNotePoster struct {

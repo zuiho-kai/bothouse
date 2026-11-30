@@ -773,13 +773,15 @@ var exitPartLabels = []struct{ from, to string }{
 }
 
 // spaceExitLines puts one blank line between the non-empty lines of a post and labels each
-// part 【…】; the first unlabeled line after 【背景】 is what was done.
+// part 【…】; the first unlabeled line after 【背景】 is what was done. Multi-line 「给你的：」
+// items stay grouped under 【给你的】.
 func spaceExitLines(s string) string {
 	var out []string
-	afterBg, doneLabeled := false, false
+	afterBg, doneLabeled, inGive := false, false, false
 	for _, l := range strings.Split(s, "\n") {
 		t := strings.TrimSpace(l)
 		if t == "" {
+			inGive = false
 			continue
 		}
 		labeled := false
@@ -787,10 +789,20 @@ func spaceExitLines(s string) string {
 			if strings.HasPrefix(t, lb.from) {
 				l, labeled = lb.to+strings.TrimPrefix(t, lb.from), true
 				afterBg = lb.from == "背景："
+				inGive = lb.from == "给你的："
 				break
 			}
 		}
-		if !labeled && afterBg && !doneLabeled {
+		if labeled {
+			out = append(out, l)
+			continue
+		}
+		if inGive && len(out) > 0 && !strings.HasPrefix(t, "（") {
+			out[len(out)-1] += "\n" + t
+			continue
+		}
+		inGive = false
+		if afterBg && !doneLabeled {
 			l, doneLabeled = "【做了什么】"+t, true
 		}
 		out = append(out, l)

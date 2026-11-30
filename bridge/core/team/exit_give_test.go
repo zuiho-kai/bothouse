@@ -19,6 +19,14 @@ func TestReportGiveLine(t *testing.T) {
 		{"give line after 我加的", head + "我加的：无\n给你的：~/work/readme.html\n细节：\n入口自验：看过\n", false, "~/work/readme.html"},
 		{"nothing to give", head + "给你的：无\n我加的：无\n细节：\n入口自验：看过\n", false, "给你的：无"},
 		{"give line with words only", head + "给你的：新网页\n我加的：无\n细节：\n入口自验：看过\n", true, ""},
+		{"newline single path before 我加的", head + "给你的：\n/tmp/demo/output.mp4\n我加的：无\n细节：\n入口自验：看过\n", false, "/tmp/demo/output.mp4"},
+		{"newline list items before 我加的", head + "给你的：\n- /tmp/demo/output.mp4\n- https://example.com/preview\n我加的：无\n细节：\n入口自验：看过\n", false, "- https://example.com/preview"},
+		{"newline list items after 我加的", head + "我加的：无\n给你的：\n- ~/work/readme.html\n- https://example.com/pr/1\n细节：\n入口自验：看过\n", false, "- https://example.com/pr/1"},
+		{"newline none value", head + "给你的：\n无\n我加的：无\n细节：\n入口自验：看过\n", false, "给你的：\n无"},
+		{"newline empty before 我加的", head + "给你的：\n我加的：无\n细节：\n入口自验：看过\n", true, ""},
+		{"newline blank before 我加的", head + "给你的：\n\n我加的：无\n细节：\n入口自验：看过\n", true, ""},
+		{"newline empty before 细节 after 我加的", head + "我加的：无\n给你的：\n细节：\n入口自验：看过\n", true, ""},
+		{"newline words only rejected", head + "给你的：\n- 说明文字\n我加的：无\n细节：\n入口自验：看过\n", true, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -37,8 +45,15 @@ func TestReportGiveLine(t *testing.T) {
 			if !c.bad && len(v.Problems) > 0 {
 				t.Fatalf("a path or link in 「给你的」 must not trip the plain-language checks: %q", v.Problems)
 			}
-			if sum, _ := ExitSplit(body); c.inSummary != "" && !strings.Contains(sum, c.inSummary) {
+			sum, detail := ExitSplit(body)
+			if c.inSummary != "" && !strings.Contains(sum, c.inSummary) {
 				t.Fatalf("「给你的」 must be in the part posted to the user, got %q", sum)
+			}
+			if !c.bad && strings.Contains(detail, "给你的") {
+				t.Fatalf("「给你的」 leaked into detail: %q", detail)
+			}
+			if !c.bad && strings.Contains(detail, "example.com/pr/1") {
+				t.Fatalf("continuation item leaked into detail: %q", detail)
 			}
 		})
 	}
