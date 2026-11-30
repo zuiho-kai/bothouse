@@ -232,7 +232,16 @@
   }
   .mode:hover { background: var(--hover); }
   /* #2186 二审 P2-4: the invite entry is a link styled as a header button: no underline, one line. */
-  a.mode { text-decoration: none; white-space: nowrap; display: inline-flex; align-items: center; flex-shrink: 0; }
+  a.mode {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 5px var(--sp-3);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  /* a.mode's own display would beat the browser's [hidden] rule, so the entry would show on a phone. */
+  a.mode[hidden] { display: none; }
 
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-4) 0 var(--sp-6); scrollbar-gutter: stable; }
 

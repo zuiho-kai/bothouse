@@ -108,9 +108,9 @@ function drained(dc) {
   dc.bufferedAmountLowThreshold = HIGH_WATER >> 2;
   // 断了也要放行，不然发到一半的 T.send 永远挂着（#2186 审稿 3）。
   return new Promise((resolve, reject) => {
-    const done = () => { dc.removeEventListener('bufferedamountlow', ok); dc.removeEventListener('close', bad); };
+    const done = () => { dc.removeEventListener('bufferedamountlow', ok); dc.removeEventListener('close', bad); dc.removeEventListener('error', bad); };
     const ok = () => { done(); resolve(); }, bad = () => { done(); reject(new TypeError('Failed to fetch')); };
-    dc.addEventListener('bufferedamountlow', ok); dc.addEventListener('close', bad);
+    dc.addEventListener('bufferedamountlow', ok); dc.addEventListener('close', bad); dc.addEventListener('error', bad);
   });
 }
 T.send = async m => {
@@ -120,11 +120,20 @@ T.send = async m => {
   for (let i = 0; i < n; i++) { await drained(dc); dc.send(JSON.stringify({ t: 'frag', f, i, n, s: text.slice(i * step, (i + 1) * step) })); }
 };
 const frags = new Map();
+// 同电脑端 remote-p2p.mjs FRAG_MAX_PARTS/FRAG_MAX_OPEN/FRAG_PART_MAX（#2186 二审 P1-4 小边角）。
+const FRAG_MAX_PARTS = 1024, FRAG_MAX_OPEN = 16;
 function unframe(m) {
+  // 分片序号/总数越界、单段不是字符串或大过一段正常分片：直接丢掉，不建表、不存（#2186 二审小边角）。
+  if (!Number.isInteger(m.n) || m.n < 1 || m.n > FRAG_MAX_PARTS || !Number.isInteger(m.i) || m.i < 0 || m.i >= m.n) return undefined;
+  if (typeof m.s !== 'string' || bytes(m.s) > FRAME_MAX) return undefined;
   let p = frags.get(m.f);
-  if (p === undefined) frags.set(m.f, p = { got: 0, s: [] });
+  if (p === undefined) {
+    if (frags.size >= FRAG_MAX_OPEN) return undefined;
+    frags.set(m.f, p = { got: 0, n: m.n, s: [] });
+  }
+  if (p.n !== m.n) return undefined;
   if (p.s[m.i] === undefined) p.got++;
-  p.s[m.i] = String(m.s);
+  p.s[m.i] = m.s;
   if (p.got < m.n) return undefined;
   frags.delete(m.f);
   return p.s.join('');
@@ -225,7 +234,7 @@ const SHIM = `<script>(()=>{const T=parent.__tunnel;
 window.fetch=(i,o)=>T.fetch(typeof i==='string'?i:String(i.url||i),o||{});
 window.EventSource=class{constructor(u){this.url=String(u);this.readyState=0;this.onopen=null;this.onmessage=null;this.onerror=null;this._l={};T.stream(this.url,this)}
 addEventListener(t,f){(this._l[t]||(this._l[t]=[])).push(f)}removeEventListener(t,f){this._l[t]=(this._l[t]||[]).filter(x=>x!==f)}
-_emit(t,e){try{this['on'+t]&&this['on'+t](e)}catch(x){console.warn(x)}for(const f of this._l[t]||[])f(e)}close(){this.readyState=2;T.streams.delete(this);this._cancel&&this._cancel()}};
+_emit(t,e){try{this['on'+t]&&this['on'+t](e)}catch(x){console.warn(x)}for(const f of this._l[t]||[])f(e)}close(){this.readyState=2;T.streams.delete(this);clearTimeout(this._retry);this._retry=undefined;this._cancel&&this._cancel()}};
 const d=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');const sa=Element.prototype.setAttribute;
 const load=(n,s)=>{T.blob(s).then(u=>{const f=()=>setTimeout(()=>URL.revokeObjectURL(u),60000);n.addEventListener('load',f,{once:true});n.addEventListener('error',f,{once:true});d.set.call(n,u)}).catch(()=>{n.dispatchEvent(new Event('error'))})};
 Object.defineProperty(HTMLImageElement.prototype,'src',{configurable:true,get(){return d.get.call(this)},set(v){const s=String(v);if(s.startsWith('/collab/'))load(this,s);else d.set.call(this,v)}});
@@ -233,8 +242,10 @@ Element.prototype.setAttribute=function(k,v){if(this instanceof HTMLImageElement
 const fix=n=>{if(n.tagName!=='IMG')return;const s=n.getAttribute('src');if(!s||!s.startsWith('/collab/'))return;n.removeAttribute('src');load(n,s)};
 new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes){if(n.nodeType!==1)continue;fix(n);n.querySelectorAll&&n.querySelectorAll('img').forEach(fix)}}).observe(document,{subtree:true,childList:true});
 document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href^="/collab/"]');if(!a)return;e.preventDefault();const w=a.getAttribute('download');
-const win=w===null?window.open('','_blank'):null;
-T.fetch(a.getAttribute('href')).then(r=>{if(!r.ok)throw 0;return r.blob()}).then(b=>{const u=URL.createObjectURL(b);if(win){win.location.href=u}else{const x=document.createElement('a');x.href=u;if(w!==null)x.download=w||'';else x.target='_blank';document.body.append(x);x.click();x.remove()}setTimeout(()=>URL.revokeObjectURL(u),60000)}).catch(()=>{try{win&&win.close()}catch(_){}alert('打开失败')})},true);
+// 先同步开窗保住点击手势（#2186 二审小边角：带 download 的非图片附件也一样）；拿到 blob 后
+// 普通链接直接导航过去，附件在那个手势开出的窗口里用 download 锚点触发，文件名不丢。
+const win=window.open('','_blank');
+T.fetch(a.getAttribute('href')).then(r=>{if(!r.ok)throw 0;return r.blob()}).then(b=>{const u=URL.createObjectURL(b);if(w===null){if(win)win.location.href=u;else{const x=document.createElement('a');x.href=u;x.target='_blank';document.body.append(x);x.click();x.remove()}}else{const d=win&&win.document&&win.document.body?win.document:document;const x=d.createElement('a');x.href=u;x.download=w||'';d.body.append(x);x.click();x.remove();if(win)setTimeout(()=>{try{win.close()}catch(_){}},1000)}setTimeout(()=>URL.revokeObjectURL(u),60000)}).catch(()=>{try{win&&win.close()}catch(_){}alert('打开失败')})},true);
 })()<\/script>`;
 
 let loaded = false;

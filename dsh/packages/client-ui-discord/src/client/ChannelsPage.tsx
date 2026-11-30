@@ -502,7 +502,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
 
   const classes = [
     css.message, grouped ? css.grouped : '', mine ? css.own : '', focused ? css.focused : '',
-    enterClass, enter !== undefined && message.author_kind !== 'user' ? css.enterGlow : '',
+    enterClass, enter !== undefined && !mine ? css.enterGlow : '',
   ].filter(Boolean).join(' ')
   // A task opened from this message (an @ dispatch, a handoff) shows its card here: the server posts
   // no 派活 record beside it (dsh/collab/tasks.mjs assign). A task record carries its own card, and a
@@ -1865,14 +1865,14 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                 pendingWithdraw?.id === m.id
                   ? <div key={m.id} className={css.withdrawnRow} data-message-id={m.id}>{t('withdrawPending')}</div>
                   : answerIds.has(m.id) ? null
-                  : m.author_kind === 'user' && m.card === null && commandLine(m.text) !== undefined
+                  : fromOwner(m) && m.card === null && commandLine(m.text) !== undefined
                   ? <CommandRow key={m.id} message={m} target={commandLine(m.text)?.target} command={commandLine(m.text)?.command ?? ''} answer={answers.get(m.id)} t={t} />
                   : <MessageRow
                   key={m.id}
                   enter={fresh.get(m.id)}
                   message={m}
                   // #1017: a command line or its folded answer above is no bubble to group under.
-                  grouped={continues(visibleMessages[index - 1], m) && !answerIds.has(visibleMessages[index - 1]?.id ?? -1) && !(visibleMessages[index - 1]?.author_kind === 'user' && commandLine(visibleMessages[index - 1]?.text ?? '') !== undefined)}
+                  grouped={continues(visibleMessages[index - 1], m) && !answerIds.has(visibleMessages[index - 1]?.id ?? -1) && !(fromOwner(visibleMessages[index - 1]) && commandLine(visibleMessages[index - 1]?.text ?? '') !== undefined)}
                   member={byId.get(m.author)}
                   members={visibleMembers}
                   t={t}

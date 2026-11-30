@@ -47,8 +47,8 @@ export function trackLive(tracker: LiveTracker, roomId: number | undefined, mess
 }
 
 /** #2186 审稿 10: the owner's own row. A friend the owner invited is also author_kind 'user' (author guest-…). */
-export function fromOwner(m: ChannelMessage): boolean {
-  return m.author_kind === 'user' && m.author === 'owner'
+export function fromOwner(m: ChannelMessage | undefined): boolean {
+  return m !== undefined && m.author_kind === 'user' && m.author === 'owner'
 }
 
 /** Rows from `fromId` on that someone else wrote: what the "back to latest" pill counts. */

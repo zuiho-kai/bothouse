@@ -69,3 +69,12 @@ test('pair host tells when a friend is let in, comes online, goes offline or is 
   host.drop(device.id);
   assert.equal(n, before + 3, 'removed');
 });
+
+// #2186 二审 P1-3③：hidden（私聊 / 工作区）也挡在路由这一层，历史、发消息、派活方式都不能走。
+test('a friend cannot read, post or change settings in a hidden workspace room', () => {
+  const hidden = id => id === 9 || id === 7;
+  for (const [m, p] of [['GET', '/collab/api/rooms/7/messages'], ['POST', '/collab/api/rooms/7/messages'], ['GET', '/collab/api/rooms/7/mode']]) {
+    assert.equal(guestMay(m, p, hidden), false, `${m} ${p}`);
+  }
+  assert.equal(guestMay('GET', '/collab/api/rooms/1/messages', hidden), true);
+});
