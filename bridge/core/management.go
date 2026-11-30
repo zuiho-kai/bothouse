@@ -731,6 +731,22 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
 		return
 	}
+	// Setup mode (runSetupOnly: no project runs and nothing can hot-load) used to answer 200 here and
+	// load nothing, so the channel page's `bothouse setup apply` took it as done and the bridge stayed in
+	// the wizard with 0 projects (#2190 审查 12). The page would start a new bridge on a non-2xx answer,
+	// but that one exits on this bridge's lock: a restart is what loads the new projects.
+	m.mu.RLock()
+	setupMode := m.hotLoad == nil && len(m.engines) == 0
+	m.mu.RUnlock()
+	if setupMode {
+		select {
+		case RestartCh <- RestartRequest{}:
+			mgmtJSON(w, http.StatusOK, map[string]any{"message": "no project was running: restarting to load the config", "restart": true})
+		default:
+			mgmtError(w, http.StatusConflict, "restart already in progress")
+		}
+		return
+	}
 
 	var updated []string
 	var reloadErr error

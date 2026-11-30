@@ -14,7 +14,7 @@ import { localConnection, isLocalOwner, mountSharedHost, refuse } from './local-
 import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
-import { Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
+import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
 import { selfUpdate } from './update.mjs';
 import { Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
@@ -155,6 +155,7 @@ export async function apply(ctx, rawConfig) {
     r.bridge?.close();
     r.gateway?.closeAll();
     clearInterval(r.pairSweep);
+    clearInterval(r.seedAgain);
     clearInterval(r.aliveSweep);
     await r.pairListener?.close();
     await r.phoneRemote?.stop();
@@ -199,6 +200,9 @@ export async function apply(ctx, rawConfig) {
     else if (prep.text !== text) prep = hub.edit(prep.id, 'system', 'system', text) ?? prep;
     gateway.releaseOnAdmit = false; // preparing: held messages wait for its end
     if (p.stage === 'done' || p.stage === 'stopped') { prep = undefined; gateway.release(); }
+    // #2190 审查 8: waiting for the rest of the members (up to the self-check's 90 s): the bridge has been
+    // (re)started by now, so a member already online answers the held messages instead of waiting with them.
+    else if (p.stage === 'members' && p.online > 0) gateway.release();
     else gateway.hold();
   };
   // #1798: a member whose CLI is not logged in shows 需登录, not online (the apply's blocking warnings).
@@ -239,13 +243,31 @@ export async function apply(ctx, rawConfig) {
   if (store.members().length === 0) { gateway.hold(); gateway.releaseOnAdmit = true; }
   bridge.sync();
   // First start of a plugin-only install: a DSH member plus one per local CLI found (in the background).
-  roster.seedDefaults(join(config.dataDir, 'default-members.json'), () => detectClis(), ctx.logger, leadState, { dsh: !config.standalone })
+  // #2190 审查 4: with the login state of each CLI, so a logged-in one becomes the primary role.
+  const detectWithLogin = async () => {
+    const [found, logins] = await Promise.all([detectClis(), bridge.cliLogins().catch(() => ({}))]);
+    return found.map(c => ({ ...c, login: logins[AGENT_TYPES[c.cli]] }));
+  };
+  const seed = () => roster.seedDefaults(join(config.dataDir, 'default-members.json'), detectWithLogin, ctx.logger, leadState, { dsh: !config.standalone });
+  seed()
     .then(seeded => {
       if (seeded.length) ctx.logger.info('conest-collab: added default members %s', seeded.join(', '));
       // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
       else if (config.standalone && store.members().length === 0) {
         hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
-          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，再点右上角成员按钮添加。' });
+          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
+        // #2190 审查 9: the page has no add-member form: look again until one is installed.
+        // 来源：与配对清理 pairSweep 同一节奏（每分钟一次）。
+        const again = r.seedAgain = setInterval(() => {
+          if (store.members().length > 0) { clearInterval(again); return; }
+          seed().then(added => {
+            if (!added.length) return;
+            clearInterval(again);
+            ctx.logger.info('conest-collab: added default members %s', added.join(', '));
+            hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text: `找到了 ${added.join('、')}，已加为成员，稍等它上线就能聊。` });
+          }).catch(() => {});
+        }, 60_000);
+        again.unref?.();
       }
     })
     .catch(error => ctx.logger.warn('conest-collab: default members not added: %s', error?.message ?? error));
