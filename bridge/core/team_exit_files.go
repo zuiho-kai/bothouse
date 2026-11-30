@@ -391,7 +391,7 @@ var reportDocClaimRe = regexp.MustCompile(`(?i)(产出|写了|写好|写成|写�
 func reportDeliverableProblems(sessionKey, body string, item *teamTaskBoardItem) []string {
 	head, _ := team.ExitSplit(body)
 	var problems []string
-	if m := reportDocClaimRe.FindString(head); m != "" {
+	if m := reportDocClaimRe.FindString(reportClaimText(head)); m != "" {
 		if !(exitURLRe.MatchString(body) || len(exitDocPaths(body, item)) > 0 ||
 			len(takeWorkspaceFiles(sessionKey, boundTime(item), true)) > 0) {
 			problems = append(problems, "汇报说「"+m+"」，但没带上成品：本机文件写出完整路径（桥会作为附件一起发到聊天频道），已发到 PR 或网页的写出链接")
@@ -399,7 +399,7 @@ func reportDeliverableProblems(sessionKey, body string, item *teamTaskBoardItem)
 	}
 	// #2157: a report that says a video was made carries the cut itself (a local path, a sent
 	// video, or a link). A path the user cannot open is not a delivered video.
-	if m := reportVideoClaimRe.FindString(head); m != "" {
+	if m := reportVideoClaimRe.FindString(reportClaimText(head)); m != "" {
 		if !(exitURLRe.MatchString(body) || exitVideoAttached(sessionKey, body, item)) {
 			problems = append(problems, "汇报说「"+m+"」，但没带上成品视频：本机文件写出完整路径（桥会压到能上传的大小一起发到聊天频道），已发到 B 站或网页的写出链接")
 		}
@@ -462,7 +462,7 @@ func heldReportReviewProblemWithNoVideo(e *Engine, rec *pendingReport, noVideo b
 	// is attached or the part the user reads links it. The exit check already tells the lead;
 	// this keeps a lead that misses the note from shipping a path the user cannot open again.
 	if !noVideo {
-		if claim := reportVideoClaimRe.FindString(head); claim != "" {
+		if claim := reportVideoClaimRe.FindString(reportClaimText(head)); claim != "" {
 			linked := exitURLRe.MatchString(head + "\n" + rec.Headline + "\n" + strings.Join(chatItems(rec.Body), "\n"))
 			if !linked && !heldReportCarriesVideo(e, rec) {
 				return "汇报说「" + claim + "」，但成品视频没随交回，贴给用户的那几段里也没有链接（只写在细节里的用户看不到）：" +

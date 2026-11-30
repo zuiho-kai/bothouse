@@ -17,6 +17,8 @@
 #   --user-change 用户在交回后改了要求（不是没做到原要求）：退回续做、不计返工。由转话的人写明，不从文字推断；不写按打回计。
 #     桥原样转来的用户回复没人判过是哪种，活已交回时不转，由聊天频道的主角色看内容再转。
 # 已交回的活转话＝打回，计一次返工；带 --user-change 不计。
+# 打回（以「打回」开头，或活已交回）理由里要引一句「用户原话或验收标准」，程序核它真在这件活的交接里（_bounce.py）；
+# 同一理由第二次打回不发工作区，转用户定（board.py reject）。用户 12-01「打回要立规矩」。
 # 最近一次交接记在 <GATE_SETUP_DIR>/ws-handoff-last.json（ws-handoff 写，见 _team.py）。
 # 来源：用户 2026-10-23「如果你觉得已经开始管不过来了，你可以去开新的频道，就叫工作区……」「方便任意人当主角色，并且也能放到仓库」。
 import json, os, re, subprocess, sys, time
@@ -29,6 +31,7 @@ import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collabora
 import _model  # noqa: E402  交活指定模型（_model.py，#2075）
 import _source  # noqa: E402  聊天频道新原话补导、转话文本（_source.py）
 import _extra_action  # noqa: E402  #2167 转话里用户原话没有的动作（出成品、登号、花钱……）拦下
+import _bounce  # noqa: E402  打回要引用户原话或验收标准（_bounce.py，用户 12-01）
 
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
 import board  # noqa: E402  转交结果节的插入和暂停状态都以任务板为准（../gate/board.py）
@@ -404,6 +407,13 @@ def main(argv):
     if live is not None and live_returned and not user_change and argv[0].lstrip().startswith(_source.BRIDGE_RAW):
         sys.exit(f"ws-forward: 没转。#{live['id']} 已交回，用户这条回复是改要求还是没做到没人判过：主角色看内容，"
                  f"改要求用 ws-forward --user-change --id {live['id']} \"<摘要>\"，没做到不加 --user-change（计一次返工）")
+    # 打回要有依据（用户 12-01 批的规矩，_bounce.py）：打回已交回的活，理由里引一句用户原话或验收标准；
+    # 引不出就不发，这时还什么都没动（没打回扣着的汇报、没记任务板）。改要求（--user-change）、桥原样转的用户原话不算打回。
+    bouncing = argv[0].lstrip().startswith("打回") or live_returned or bool(find_done(last))
+    if bouncing and not user_change and not argv[0].lstrip().startswith(_source.BRIDGE_RAW):
+        bad = _bounce.problem(argv[0], last.get("file") or "")
+        if bad:
+            sys.exit(f"ws-forward: 没转。{bad}")
     needs_resume = live is not None and not active_ws and (live_returned or not live.get("ws"))
     if model and not needs_resume:  # 先核模型再动任何东西（打回扣着的汇报、记任务板）
         early_check(last, live, model, effort, active_ws)

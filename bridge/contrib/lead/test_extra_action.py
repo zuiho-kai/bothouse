@@ -209,5 +209,30 @@ class Extra(unittest.TestCase):
         self.assertIn("花钱", hits)
 
 
+# #2167 交回的四段原文（只取四段，后面的材料里有账号，不进仓库）。讲规矩的举例、「…会被拦」不算要做的动作。
+REPORT_2167 = """[report] #2167 背景：用户骂完那件多账号工作流的活，批了橘复盘的三条通用修法「可以先试一下」：按原话最小意思做、验收只要最少证据、往下传话前程序比对用户原话拦多出来的动作。
+三条都已上线：守则里「授权做到底」那条改成按原话最小意思做、原话外花钱耗额度动账号先问、验收只要成了的最少证据；派活、转话、答提问、开工复述四处往下传前程序对原话，多出来的动作（比如生成图片视频、登号、批量、花钱）会被拦。
+要你做的：没有。另报一个事故：我实测时有一条多写了动作的开工复述没被拦，真发进了聊天频道，原因是卖号单里的一个词被当成用户要过这个动作，已修好重装。
+给你的：无
+我加的：用户点过头时可以引他那句原话放行，引的话程序会核是不是真在原话里；多出来的动作只认六类，词表认不出的照旧漏。"""
+
+
+class ExamplesAndRules(unittest.TestCase):
+    USER = "反思复盘一下什么问题？\n再思考一下，根因，更通用的\n可以先试一下"
+
+    def test_2167_report_passes(self):
+        self.assertEqual(X.extra(REPORT_2167, self.USER), [])
+
+    def test_example_and_rule_description_pass(self):
+        for text in ("多出来的动作（比如生成图片视频、登号、批量、花钱）会被拦",
+                     "像是登号、花钱这类，例如充值，都得先问",
+                     "原话外的出视频会被拦下，改检查程序"):
+            self.assertEqual(X.extra(text, self.USER), [], text)
+
+    def test_real_actions_next_to_examples_still_block(self):
+        self.assertEqual([k for k, _ in X.extra("再用 Muse 出一段样片给你看效果，比如三十秒", self.USER)], ["出成品"])
+        self.assertEqual([k for k, _ in X.extra("顺手把号登上，比如第一个号", self.USER)], ["登号"])
+
+
 if __name__ == "__main__":
     unittest.main()

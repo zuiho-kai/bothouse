@@ -447,3 +447,23 @@ func TestTranscodeRealCutOptIn(t *testing.T) {
 	t.Logf("%s: %d -> %d bytes (%.1f MiB -> %.1f MiB) in %s", filepath.Base(in),
 		len(data), len(small), float64(len(data))/(1<<20), float64(len(small))/(1<<20), time.Since(start).Round(time.Millisecond))
 }
+
+// #2167: a report that describes the rule ("多出来的动作（比如生成图片视频…）会被拦") or quotes
+// someone is not a claim that a video was delivered; real claims still count.
+func TestReportClaimTextDropsExamplesAndRules(t *testing.T) {
+	notClaims := []string{
+		"派活、转话、答提问、开工复述四处往下传前程序对原话，多出来的动作（比如生成图片视频、登号、批量、花钱）会被拦。",
+		"用户说「出图出视频出成品」时才算要出片",
+	}
+	for _, s := range notClaims {
+		if reportVideoClaimRe.MatchString(reportClaimText(s)) {
+			t.Fatalf("description counted as video claim: %q -> %q", s, reportClaimText(s))
+		}
+	}
+	claims := []string{"视频已出好，放在 out/a.mp4", "做了宣传片，成片 30 秒"}
+	for _, s := range claims {
+		if !reportVideoClaimRe.MatchString(reportClaimText(s)) {
+			t.Fatalf("real claim missed: %q", s)
+		}
+	}
+}

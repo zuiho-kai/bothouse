@@ -661,7 +661,8 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
             it = next((i for i in board.items() if i["id"] == nid), None)
     if it is None or not it.get("chat") or not os.path.isfile(it.get("where") or ""):
         sys.exit(f"ws-handoff: #{nid} 不是 ws-handoff 交的活，没法接回")
-    if not back and it.get("rework_cap") and it.get("paused"):
+    if not back and it.get("rework_cap") and it.get("paused") and not board.asking(it):
+        # 同一理由第二次打回已转给用户（board.reject 标成等待用户答复）：用户的答复照提问接回，不拦。
         # 返工上限（board.reject 第二次退回）：不再续做，等用户定；用户定了接着改，按用户的标准另交一次。
         sys.exit(f"ws-handoff: #{nid} {board.REWORK_CAP_WHY}，不再续做。先问用户（聊天频道已发 [ask]）；"
                  "用户定了接着改，把用户定的标准写进交接，用 ws-handoff 另交一次")
