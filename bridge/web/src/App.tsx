@@ -29,6 +29,7 @@ import ImageGenPage from '@/pages/ImageGen/ImageGenPage';
 import GateSettingsPage from '@/pages/Gate/GateSettings';
 import FeaturesPage from '@/pages/Features/FeaturesPage';
 import ForumPage from '@/pages/Forum/ForumPage';
+import TaskTracker from '@/pages/TaskTracker/TaskTracker';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -70,6 +71,7 @@ export default function App() {
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route index element={<Dashboard />} />
         <Route path="usage" element={<Usage />} />
+        <Route path="task-tracker" element={<TaskTracker />} />
         <Route path="setup" element={<SetupRoute />} />
         <Route path="roles" element={<RoleList />} />
         <Route path="devices" element={<DeviceList />} />
