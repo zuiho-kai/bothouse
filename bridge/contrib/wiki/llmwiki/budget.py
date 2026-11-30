@@ -1,5 +1,6 @@
 """Use the scheduler's existing deadline without detaching model descendants."""
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -89,6 +90,9 @@ def run(cmd, **kw):
         if left <= 0:
             raise subprocess.TimeoutExpired(cmd, 0)
         timeout = min(timeout, left) if timeout is not None else left
+    if os.name == "nt" and cmd and not os.path.dirname(cmd[0]):
+        # npm installs codex/claude/gemini as .cmd shims; CreateProcess finds only .exe by bare name (WinError 2, #2184)
+        cmd = [shutil.which(cmd[0]) or cmd[0], *cmd[1:]]
     # Stay in the cron shell's group: its hard cancellation must still reach us.
     with subprocess.Popen(cmd, **kw) as proc:
         try:

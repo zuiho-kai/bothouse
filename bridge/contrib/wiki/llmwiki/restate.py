@@ -13,7 +13,7 @@
       PAGE 不给 = lint 页预算报告里的页（lint.check 的 warns，≥ lint.WARN 的页），上次跑过后没改的跳过（--all 不跳）
       --dry 只打印合并样例，不写文件
 """
-import hashlib, json, os, re, subprocess, sys, tempfile, time
+import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -52,15 +52,15 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["groups"
 
 def codex_ask(prompt):
     """同 invalidate.codex_ask，换成本脚本的 schema。"""
-    with tempfile.NamedTemporaryFile("w", suffix=".json") as sf, tempfile.NamedTemporaryFile("r", suffix=".txt") as out:
-        json.dump(SCHEMA, sf)
-        sf.flush()
-        r = subprocess.run(["codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
-                            "-s", "read-only", "--output-schema", sf.name, "-o", out.name, "-"],
+    with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
+        sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
+        sf.write_text(json.dumps(SCHEMA), encoding="utf-8")
+        r = subprocess.run([shutil.which("codex") or "codex", "exec", "-m", os.environ.get("WIKI_CODEX_MODEL", "gpt-6-luna"), "-c", "notify=[]", "--skip-git-repo-check",
+                            "-s", "read-only", "--output-schema", str(sf), "-o", str(out), "-"],
                            input=prompt, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
-        return Path(out.name).read_text(encoding="utf-8")
+        return out.read_text(encoding="utf-8")
 
 
 def claude_ask(prompt, model="sonnet"):
