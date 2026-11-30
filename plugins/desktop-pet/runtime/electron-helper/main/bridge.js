@@ -95,7 +95,13 @@ function createBridge({ isBridge, prefix, origin, token }) {
       body = await request.text();
     }
     // 装推荐形象要从作者仓库逐个下文件（宿主每个文件限 120s），常要一两分钟：45s 会先报「没装上」，宿主其实还在装
-    const timeoutMs = url.pathname.endsWith('/skins/install') ? 15 * 60000 : undefined;
+    let timeoutMs;
+    if (url.pathname.endsWith('/skins/install')) {
+      timeoutMs = 15 * 60000;
+    } else if (method === 'POST' && url.pathname.endsWith('/chat')) {
+      // A chat command can wait for the previous agent process to close.
+      timeoutMs = 6 * 60000 + 2000;
+    }
     const resp = await bridgeRequest(method, url.pathname + url.search, body, timeoutMs);
     const headers = { 'access-control-allow-origin': '*' }; // 渲染端页面是 file:// 源，scheme 跨源需 CORS
     if (resp.contentType) headers['content-type'] = resp.contentType;

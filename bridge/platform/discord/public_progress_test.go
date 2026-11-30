@@ -633,3 +633,53 @@ func TestPublicTaskThreadLastActivityUsesArchiveTimestamp(t *testing.T) {
 		t.Fatalf("last activity = %s, want ArchiveTimestamp %s", got, reopened)
 	}
 }
+
+// #2181: forum-backed tasks keep their workspace task card in task.ChannelID and point
+// task.CardURL to that card without opening a second legacy thread under the card.
+func TestEnsureTaskCardForumPostPostsWorkspaceCardWithoutSecondThread(t *testing.T) {
+	transport := &progressREST{
+		messages: map[string][]*discordgo.Message{},
+		botID:    "bot",
+		guild:    "g1",
+	}
+	session, _ := discordgo.New("Bot fixture")
+	session.Client = &http.Client{Transport: transport}
+	session.MaxRestRetries = 0
+	p := &Platform{session: session, botID: "bot"}
+	task := &model.Task{
+		ID:             "task-forum-card",
+		ChannelID:      "ws-room",
+		Title:          "任务卡回归",
+		State:          model.TaskStateInProgress,
+		LatestProgress: "正在验证",
+		ForumPost:      true,
+		ThreadID:       "forum-post-1",
+		CardURL:        "https://discord.com/channels/g1/forum-post-1/forum-post-1",
+	}
+	if err := p.EnsureTaskCard(context.Background(), task, core.LangChinese); err != nil {
+		t.Fatalf("EnsureTaskCard(forum): %v", err)
+	}
+	if len(transport.messages["ws-room"]) != 1 || task.MessageID != "101" {
+		t.Fatalf("workspace messages=%d messageID=%q, want 1 message and ID=101", len(transport.messages["ws-room"]), task.MessageID)
+	}
+	if want := "https://discord.com/channels/g1/ws-room/101"; task.CardURL != want {
+		t.Fatalf("CardURL = %q, want %q", task.CardURL, want)
+	}
+	if !task.ForumPost || task.ThreadID != "forum-post-1" {
+		t.Fatalf("forum binding changed unexpectedly: ForumPost=%v ThreadID=%q", task.ForumPost, task.ThreadID)
+	}
+	if len(transport.threadCreates) != 0 || len(transport.renames) != 0 {
+		t.Fatalf("forum-backed card must not create or rename a legacy thread: creates=%v renames=%v", transport.threadCreates, transport.renames)
+	}
+
+	task.LatestProgress = "第二步"
+	if err := p.EnsureTaskCard(context.Background(), task, core.LangChinese); err != nil {
+		t.Fatalf("EnsureTaskCard(forum update): %v", err)
+	}
+	if transport.sends != 1 || len(transport.edits) != 2 || len(transport.threadCreates) != 0 {
+		t.Fatalf("update should edit existing card without reposting: sends=%d edits=%d creates=%v", transport.sends, len(transport.edits), transport.threadCreates)
+	}
+	if want := "https://discord.com/channels/g1/ws-room/101"; task.CardURL != want {
+		t.Fatalf("CardURL after update = %q, want %q", task.CardURL, want)
+	}
+}

@@ -150,8 +150,21 @@ main() {
     say "Until then, use the full path: $INSTALL_DIR/bothouse"
   fi
   say ""
+  # #2185: a fresh install starts bothouse at once, and it opens the channel page in the browser: chat
+  # right there, nothing to configure. Only for a person at a terminal on a desktop (the DSH plugin runs this
+  # script with its output piped and starts bothouse itself); an existing setup is left alone.
+  data="${BOTHOUSE_DATA_DIR:-$HOME/.bothouse}"
+  if [ -t 1 ] && [ -z "${SSH_CONNECTION:-}" ] && [ ! -e "$data/config.toml" ] &&
+     { [ "$(uname -s)" = Darwin ] || [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; }; then
+    mkdir -p "$data"
+    nohup "$INSTALL_DIR/bothouse" >>"$data/first-run.log" 2>&1 </dev/null &
+    say "Started bothouse: the channel page opens in your browser, type a message there to chat."
+    say "Its output: $data/first-run.log   Discord, Feishu and the rest: the setup wizard (link in $data/setup-link.txt)."
+    say "Guide (for this version): https://github.com/$REPO/blob/$tag/docs/GETTING_STARTED.md"
+    return 0
+  fi
   say "Next: run   $run"
-  say "It opens the setup wizard in your browser. Guide (for this version): https://github.com/$REPO/blob/$tag/docs/GETTING_STARTED.md"
+  say "It opens the channel page in your browser. Guide (for this version): https://github.com/$REPO/blob/$tag/docs/GETTING_STARTED.md"
 }
 
 main "$@"

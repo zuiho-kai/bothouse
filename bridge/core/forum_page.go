@@ -30,7 +30,11 @@ func (m *ManagementServer) handleForum(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := &http.Client{Timeout: forumGateTimeout}
-	resp, err := c.Get("http://" + localGateAddr() + "/forum")
+	u := "http://" + localGateAddr() + "/forum"
+	if r.URL.RawQuery != "" { // q/offset/limit/t 原样转给 gate（服务端搜索、分页）
+		u += "?" + r.URL.RawQuery
+	}
+	resp, err := c.Get(u)
 	if err != nil {
 		mgmtJSON(w, http.StatusOK, forumResp{Running: true, Error: err.Error()})
 		return

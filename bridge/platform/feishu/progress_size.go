@@ -79,7 +79,7 @@ func (detail progressDetailEntry) render(lang string, lineLen int) map[string]an
 	return buildProgressPanel(buildToolDisplay(items[0].Tool, items[0].Text).Title, false, rows)
 }
 
-func buildProgressViews(items []model.ProgressCardEntry, lang string) (brief, details map[string]any, clipped bool) {
+func buildProgressViews(items []model.ProgressCardEntry, lang string, detailOpen bool) (brief, details map[string]any, clipped bool) {
 	latest := items[len(items)-1]
 	for i := len(items) - 1; i >= 0; i-- {
 		kind := items[i].Kind
@@ -111,7 +111,7 @@ func buildProgressViews(items []model.ProgressCardEntry, lang string) (brief, de
 	if isZhLikeProgressLang(lang) {
 		label = "细节"
 	}
-	return brief, buildProgressPanel(label, false, elements), len(elements) < len(entries)
+	return brief, buildProgressPanel(label, detailOpen, elements), len(elements) < len(entries)
 }
 
 // progressIntOpt reads a TOML integer option (int64 from the decoder; int in

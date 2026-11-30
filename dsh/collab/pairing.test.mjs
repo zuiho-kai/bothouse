@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ALIVE_EVERY_MS, CODE_TTL_MS, MAX_ATTEMPTS, UNTIL_GRACE_MS, tempDuration, PairClient, PairError, PairHost, PairListener, REMOTE_OWNER, hostHandler, isTailnetAddress,
-  pairApiRoute, remoteProxyRoute, rewriteRemoteHTML, tailnetPeers, PAIR_COOKIE,
+  pairApiRoute, remoteProxyRoute, rewriteRemoteHTML, tailnetPeers, PAIR_COOKIE, isLANAddress, isOnLink, computerName, lanAddress, lanName, phoneName,
 } from './pairing.mjs';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'collab-pair-'));
@@ -604,4 +604,80 @@ test('phone browser: addresses outside the tailnet get 403, cookie or not', asyn
   assert.equal((await get(port, '/', { headers: { accept: 'text/html' } })).status, 403);
   assert.equal((await get(port, '/collab/pair/browser', { method: 'POST', body: { code: '123456' } })).status, 403);
   assert.equal((await get(port, '/collab', { headers: { cookie: `${PAIR_COOKIE}=${token}` } })).status, 403);
+});
+
+// ---- #2183: a phone on the same Wi-Fi, no Tailscale ----
+
+test('home-network addresses count as LAN; public and tailnet ones do not', () => {
+  for (const a of ['192.168.31.111', '::ffff:10.0.0.5', '172.16.0.1', '172.31.255.1', 'fe80::1c2b:3a', 'fd12:3456::1']) assert.equal(isLANAddress(a), true, a);
+  for (const a of ['8.8.8.8', '172.32.0.1', '100.78.136.32', '127.0.0.1', '2001:db8::1']) assert.equal(isLANAddress(a), false, a);
+  assert.equal(lanAddress({ lo0: [{ address: '127.0.0.1', family: 'IPv4', internal: true }], utun: [{ address: '100.92.234.51', family: 'IPv4', internal: false }], en0: [{ address: '192.168.31.111', family: 'IPv4', internal: false }] }), '192.168.31.111');
+  assert.equal(lanAddress({ en0: [{ address: '8.8.8.8', family: 'IPv4', internal: false }] }), undefined);
+  assert.equal(lanName({ platform: 'darwin', run: () => 'zuihodeMac-Studio\n' }), 'zuihodeMac-Studio.local');
+  assert.equal(lanName({ platform: 'win32', host: 'DESKTOP-AB12.lan' }), 'DESKTOP-AB12.local');
+  assert.equal(phoneName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)'), 'iPhone');
+  assert.equal(phoneName('Mozilla/5.0 (Linux; Android 15; SM-S938B Build/AP3A) Chrome/131'), '安卓手机 SM-S938B');
+  assert.equal(phoneName('Mozilla/5.0 (Linux; Android 10; K) Chrome/131'), '安卓手机');
+  assert.equal(computerName({ platform: 'darwin', run: () => 'zuiho的Mac Studio\n' }), 'zuiho的Mac Studio');
+  assert.equal(computerName({ platform: 'linux', host: 'box.tail5b89bb.ts.net' }), 'box');
+});
+
+test('a phone on a home network with global IPv6 is on-link; the same prefix from elsewhere is not', () => {
+  const ifaces = { en0: [
+    { address: '2409:8a55:2e50:5350::8c8', family: 'IPv6', internal: false, cidr: '2409:8a55:2e50:5350::8c8/64' },
+    { address: '192.168.31.111', family: 'IPv4', internal: false, cidr: '192.168.31.111/24' },
+  ], lo0: [{ address: '::1', family: 'IPv6', internal: true, cidr: '::1/128' }] };
+  assert.equal(isOnLink('2409:8a55:2e50:5350:78:b2bc:1852:6f1c', ifaces), true);
+  assert.equal(isOnLink('2409:8a55:2e50:5351::1', ifaces), false);
+  assert.equal(isOnLink('::ffff:192.168.31.40', ifaces), true);
+  assert.equal(isOnLink('192.168.32.40', ifaces), false);
+  assert.equal(isOnLink('::1', ifaces), false);
+  assert.equal(isOnLink('not an ip', ifaces), false);
+});
+
+test('LAN phone: QR opens the page, the page pairs by itself and remembers the phone, events reach it', async t => {
+  const ip = lanAddress();
+  if (ip === undefined) return t.skip('no private IPv4 on this machine');
+  const host = new PairHost({ file: join(dir(), 'd.json') });
+  const lan = () => ({ ip, name: 'box.local', port: listener.port, id: 'run-1' });
+  const listener = new PairListener({ host, port: 0, handler: hostHandler({ host, name: 'box', lan, route: (req, res) => {
+    if (req.url === '/collab/api/events') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: hi\n\n'); return; }
+    res.writeHead(200, { 'content-type': 'text/html' }); res.end('<body>channel</body>');
+  } }) });
+  // port 0 → ask the OS; the listener reports what it bound.
+  await listener.ensure();
+  listener.port = Number(listener.server.address().port);
+  t.after(() => listener.close());
+  assert.equal(listener.any(), true, 'binds every interface by default');
+  const api = (method, path) => new Promise(resolve => {
+    const res = { headers: {}, writeHead(s, h) { this.status = s; Object.assign(this.headers, h); }, end(b) { this.body = JSON.parse(b); resolve(this); }, setHeader() {} };
+    pairApiRoute({ method, headers: {} }, res, new URL(path, 'http://x'), { host, client: {}, listener, lan, tailnet: async () => { throw new Error('no tailscale'); } });
+  });
+  const made = await api('POST', '/collab/api/pair/code');
+  assert.equal(made.body.phone.url, `http://${ip}:${listener.port}/#c=${made.body.code}`);
+  assert.match(made.body.phone.qr, /^<svg /);
+  assert.equal(made.body.listening, null);
+  const at = (path, opts = {}) => new Promise((resolve, reject) => {
+    const payload = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+    const req = request({ host: ip, port: listener.port, path, method: opts.method ?? 'GET', headers: { ...(payload ? { 'content-type': 'application/json' } : {}), ...opts.headers } }, res => {
+      let text = ''; res.on('data', c => { text += c; if (opts.first) { res.destroy(); resolve({ status: res.statusCode, text }); } });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+    });
+    req.on('error', reject); req.end(payload);
+  });
+  const hello = await at('/collab/pair/hello');
+  assert.equal(hello.headers['access-control-allow-origin'], '*');
+  assert.equal(JSON.parse(hello.text).id, 'run-1');
+  const page = await at('/', { headers: { accept: 'text/html' } });
+  assert.equal(page.status, 200);
+  assert.match(page.text, /"name":"box.local"/);
+  const ua = 'Mozilla/5.0 (Linux; Android 15; SM-S938B Build/AP3A) Chrome/131';
+  const paired = await at('/collab/pair/browser', { method: 'POST', body: { code: made.body.code, remember: true }, headers: { 'user-agent': ua } });
+  assert.equal(paired.status, 200, paired.text);
+  const cookie = String(paired.headers['set-cookie']).split(';')[0];
+  assert.match(String(paired.headers['set-cookie']), /Max-Age=/, 'remembered across browser restarts');
+  assert.equal(host.list()[0].name, '安卓手机 SM-S938B');
+  assert.equal(host.list()[0].mode, 'remember');
+  assert.match((await at('/collab', { headers: { cookie, accept: 'text/html' } })).text, /channel/);
+  assert.match((await at('/collab/api/events', { headers: { cookie }, first: true })).text, /data: hi/);
 });

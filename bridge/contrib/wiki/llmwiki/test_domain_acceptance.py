@@ -25,7 +25,7 @@ class DomainAcceptance(unittest.TestCase):
 
     def prepare(self):
         (self.repo / "bin").mkdir()
-        for f in ("lint.py", "wikiroot.py"):  # setup_wiki.py copies every llmwiki/*.py
+        for f in ("lint.py", "wikiroot.py", "forum_rules.py"):  # setup_wiki.py copies every llmwiki/*.py
             (self.repo / "bin" / f).write_text((Path(I.__file__).parent / f).read_text())
         for name in ("source", "second", "third", "fourth"):
             (self.repo / f"misc/{name}.md").write_text(

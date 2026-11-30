@@ -22,13 +22,21 @@
 
 ## 上手
 
-**推荐：直接让 AI 照这个仓库装。** 把这句话丢给你的 Claude Code、Codex 或任何本地 Agent：
+**最快：下载，打开，直接聊。** 不用建 Discord 机器人，不用配平台：
+
+| macOS | Windows | Linux |
+| --- | --- | --- |
+| [下载 dmg](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg) | [下载 exe](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe) | [x64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64) · [arm64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64) |
+
+装好第一次打开，浏览器自动开出频道页：本机已登录的 Claude Code、Codex、Gemini 各自成为一个成员，在页里直接打字、@ 它们派活。要求：本机有一个已登录的 AI CLI，和 Node 22.5 以上。
+
+**接进 Discord 群（完整团队模式）：直接让 AI 照这个仓库装。** 把这句话丢给你的 Claude Code、Codex 或任何本地 Agent：
 
 ```text
 帮我安装 https://github.com/zuiho-kai/bothouse 并引导我接入 Discord。
 ```
 
-或者自己跑一行，会打开浏览器里的配置向导：
+或者自己跑一行（macOS / Linux）：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh
@@ -115,6 +123,8 @@ AI 调用工具或说完一轮时，先过一遍检查（Hooks），不合规就
 
 另外还有：[团队工作台](docs/readme-details.md#团队工作台)——一间像素办公室，看着团队干活；[远程配对](docs/readme-details.md#远程配对)——输 6 位数字，在别的电脑或手机上指挥；[按频道换模型和推理档位](docs/model-and-reasoning.md)；[角色包和头像](docs/readme-details.md#角色和头像)。
 
+桌宠对话为每个绑定角色保留独立会话，沿用角色平时的会话设置。[桌宠指南](docs/plugins/desktop-pet.md)
+
 <a id="screenshots"></a>
 
 <table>
@@ -182,14 +192,14 @@ QQ 走 OneBot/NapCat、用 Tailscale 在手机上远程管理、给角色装个�
 <summary><b>更多对比：DeepSeek Harness、LobeHub、Raft 等</b></summary>
 
 - **DeepSeek Harness（DSH）** 是 DeepSeek 官方开源的 agent 框架，目前还是开发者预览：团队模式在实验，默认不带长期记忆，要自己接记忆插件。bothouse 的派活、任务板和共享记忆已经每天在用，而且 DSH 本身也能接进来，当团队里的一个队友。
-- **Tobs 和 DS Bot** 是基于 DSH 的社区 Bot 项目，团队里的 Bot 都跑在 DSH 上。bothouse 不绑定某一个 agent：Claude Code、Codex、Gemini CLI、OpenCode、DSH 能在同一个群里各干各的活。
+- **Tobs 和 DS Bot** 是基于 DSH 的社区 Bot 项目。DS Bot 现在也能把 Claude Code、Codex 接成 Bot，但这些 CLI 用不到它的共享能力；bothouse 里每个 CLI 都是一等成员：同一个任务板派活、同一份记忆、同样交回验收。
 
 | | 是什么 | 接哪些 AI | 几个 AI 怎么协作 | 记忆 | 在哪聊 |
 | --- | --- | --- | --- | --- | --- |
 | **bothouse** | **跑在你电脑上的调度层 + 网页面板** | **Claude Code、Codex、Antigravity、Gemini CLI、OpenCode、DSH；Grok 等；OpenAI 兼容接口** | **主角色派活到独立工作区，任务板，每件活一个子话题** | **全员共用一份 Markdown Wiki，每晚复盘** | Discord（完整团队）、飞书、QQ、DSH web（实验） |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek 官方 agent 框架（开发者预览） | 默认 DeepSeek，也能加其他模型提供商 | 子 agent；团队模式在实验 | 没有内置长期记忆，可接记忆插件 | 自带桌面端和网页 |
 | [Tobs](https://github.com/BotHarness/DeepSeekBot) | 基于 DSH 的 Bot 插件 | DSH 里配的模型 | 群里 @ 谁谁回，任务委派 | 每个 Bot 一个 Git 仓库 | 飞书、Slack、Discord、QQ、微信 |
-| [DS Bot](https://github.com/Fei2411/DS-Bot) | 基于 DSH 的桌面 App / 插件 / Docker | DSH 里配的模型 | 主 Bot 带团队，群管理员统筹 | 每个 Bot、每个群各有记忆 | App 内 |
+| [DS Bot](https://github.com/Fei-Craft/DS-Bot) | 基于 DSH 的桌面 App（Win/mac/Linux）、Android、DSH 插件、Docker | DSH 里配的模型；也能把 Claude Code、Codex 等本地 CLI 接成 Bot（CLI 用不到它的共享能力和连接器） | 主 Bot 带团队，群目标拆阶段，统一收件箱 | 每个 Bot、每个群各有记忆 | App 内；微信、飞书、钉钉、企微、QQ、Telegram、Discord、Slack |
 
 另一类是成熟的个人助手和编程工具，也常被拿来比：
 

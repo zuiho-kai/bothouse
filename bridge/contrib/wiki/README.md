@@ -190,9 +190,12 @@ python3 -I bin/block_contract.py approve --repo /path/to/wiki --candidate <SHA> 
 
 候选 refs 是输出，不会再次加入搬移前的来源清单；主库前进只增加新的主库来源并合并候选。
 文本冲突时两侧保留，日志标明 pending，留给维护者处理，不能当作已交付。
-失败回退、重启同步或交付冲突需要换工作树时，程序通过 Git 把旧树移到
-`.ingest-archives/<唯一目录>/worktree`，保留 HEAD、暂存区、未跟踪文件及忽略的原块证据，
+重启同步时，旧工作树只是落后于主库（没有未提交改动、没有主库里找不到同补丁同说明的提交、
+没有进行中的 cherry-pick/merge/rebase，忽略文件只有每轮重新生成的 `.ingest-work/block-sources.json`），
+就原地切到主库 HEAD 并删掉这份旧目录清单，不存档。
+失败回退、交付冲突，或重启同步时旧树还有上面任一种未交付内容，需要换工作树时，程序通过 Git 把旧树移到
+`.ingest-archives/<存档时刻秒数>-<随机>/worktree`，保留 HEAD、暂存区、未跟踪文件及忽略的原块证据，
 再创建干净工作树，不清空旧目录。日志给出保留位置；归档不参与断点恢复或自动充当原块来源，
-创建新工作树失败时原候选仍保留，下次同步可继续。归档不自动清理，维护者须按本机删除规则处理。
+创建新工作树失败时原候选仍保留，下次同步可继续。默认保护最近 24 小时归档（存档多久按目录名里的存档时刻算，不看文件修改时间；旧格式目录按外层目录的修改时间算；`config.json` `archive_retention_hours` 可配），正常整理末尾及 `ingest.py --clean-archives [--dry-run] [--max-age-hours H]` 在持有 `.ingest.lock` 时仅用 `git worktree remove --force` / `git worktree prune` 卸载超期废弃工作树，严格跳过 `block-reviews/` 等非工作树目录与近期/加锁工作树。
 交付提交记录同批次的完整/分片进度；Git 成功而 SQLite 尚未写入时，下次 state 装载先验证契约再恢复断点。
 所有来源、候选和回执保留在对应 wiki 内，不随软件代码推送。

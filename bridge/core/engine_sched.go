@@ -1272,7 +1272,7 @@ func (e *Engine) finishCronShell(p Platform, replyCtx any, cmd *exec.Cmd, mu *sy
 				}
 				e.recordExternalSend(p, sessionKey, workDir, finalMsg, "定时脚本")
 				if !exitOK {
-					return fmt.Errorf("shell: exit code %d", cmd.ProcessState.ExitCode())
+					return shellExitError(cmd.ProcessState.ExitCode(), output)
 				}
 				return nil
 			}
@@ -1286,9 +1286,39 @@ func (e *Engine) finishCronShell(p Platform, replyCtx any, cmd *exec.Cmd, mu *sy
 		e.recordExternalSend(p, sessionKey, workDir, finalMsg, "定时脚本")
 	}
 	if !exitOK {
-		return fmt.Errorf("shell: exit code %d", cmd.ProcessState.ExitCode())
+		return shellExitError(cmd.ProcessState.ExitCode(), output)
 	}
 	return nil
+}
+
+// shellExitError is the error a failed scheduled shell command returns. It carries the last lines of the
+// command's output: a muted job (the wiki and memory-forum jobs) posts nothing but the failure notice
+// built from this error, and "shell: exit code 1" alone told neither the user nor us why (#2184).
+func shellExitError(code int, output string) error {
+	tail := outputTail(output, 5, 400)
+	if tail == "" {
+		return fmt.Errorf("shell: exit code %d", code)
+	}
+	return fmt.Errorf("shell: exit code %d\n%s", code, tail)
+}
+
+// outputTail: the last n non-empty lines of output, at most max runes (cut from the front, where a
+// traceback's least useful part is).
+func outputTail(output string, n, max int) string {
+	var lines []string
+	for _, ln := range strings.Split(strings.ReplaceAll(output, "\r\n", "\n"), "\n") {
+		if strings.TrimSpace(ln) != "" {
+			lines = append(lines, strings.TrimRight(ln, " \t\r"))
+		}
+	}
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	r := []rune(strings.Join(lines, "\n"))
+	if len(r) > max {
+		return "…" + string(r[len(r)-max:])
+	}
+	return string(r)
 }
 
 // ExecuteHeartbeat runs a heartbeat check by injecting a synthetic message

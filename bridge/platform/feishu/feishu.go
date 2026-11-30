@@ -4297,6 +4297,12 @@ func buildProgressCardJSONFromPayload(payload *core.ProgressCardPayload) string 
 }
 
 func buildProgressCardJSON(payload *core.ProgressCardPayload, showBrief bool) string {
+	return buildProgressCardJSONView(payload, showBrief, false)
+}
+
+// buildProgressCardJSONView: detailOpen opens the 细节 panel (a workspace's card, core
+// workspace_display.go: the steps show from the first one).
+func buildProgressCardJSONView(payload *core.ProgressCardPayload, showBrief, detailOpen bool) string {
 	items := normalizeProgressItems(payload)
 	if len(items) == 0 {
 		return buildCardJSON(" ")
@@ -4309,7 +4315,7 @@ func buildProgressCardJSON(payload *core.ProgressCardPayload, showBrief bool) st
 	elements := make([]map[string]any, 0, 6)
 	truncated := payload.Truncated
 	if showBrief {
-		brief, details, clipped := buildProgressViews(items, payload.Lang)
+		brief, details, clipped := buildProgressViews(items, payload.Lang, detailOpen)
 		elements = append(elements, brief, details)
 		truncated = truncated || clipped
 	} else {
@@ -4365,8 +4371,12 @@ func buildProgressCardJSON(payload *core.ProgressCardPayload, showBrief bool) st
 }
 
 func buildPreviewCardJSON(content string) string {
+	return buildPreviewCardJSONView(content, false)
+}
+
+func buildPreviewCardJSONView(content string, detailOpen bool) string {
 	if payload, ok := core.ParseProgressCardPayload(content); ok {
-		return buildProgressCardJSON(payload, true)
+		return buildProgressCardJSONView(payload, true, detailOpen)
 	}
 	if payload, ok := core.ParseSubTaskTablePayload(content); ok {
 		return buildFeishuSubTaskCardJSON(payload)
@@ -4425,7 +4435,7 @@ func (p *Platform) SendPreviewStart(ctx context.Context, rctx any, content strin
 			sendContent = cardJSON
 		}
 	} else {
-		cardJSON = buildPreviewCardJSON(content)
+		cardJSON = buildPreviewCardJSONView(content, p.cardsDetailed(chatID))
 		sendContent = cardJSON
 	}
 
@@ -4616,7 +4626,7 @@ func (p *Platform) UpdateMessage(ctx context.Context, previewHandle any, content
 		h.lastContent = content
 		h.mu.Unlock()
 	} else if payload, ok := core.ParseProgressCardPayload(content); ok {
-		cardJSON = buildProgressCardJSON(payload, true)
+		cardJSON = buildProgressCardJSONView(payload, true, p.cardsDetailed(h.chatID))
 	} else if payload, ok := core.ParseSubTaskTablePayload(content); ok {
 		cardJSON = buildFeishuSubTaskCardJSON(payload)
 	} else {

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -126,5 +127,38 @@ func TestCronFailureNotice_DMFailureIsLoggedNotPostedToGroup(t *testing.T) {
 		if !strings.Contains(logs, want) {
 			t.Fatalf("log should mention %q, got:\n%s", want, logs)
 		}
+	}
+}
+
+// #2184: a muted shell job that fails posts only the failure notice, so the notice carries the last lines
+// of the command's output (a Python traceback's last line names the error), not just "exit code 1".
+func TestCronFailureNotice_ShellJobCarriesOutputTail(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sh syntax")
+	}
+	cs, p := newCronFailureFixture(t, nil)
+	e := cs.engines["p"]
+	job := &CronJob{ID: "j5", Project: "p", SessionKey: "qq:777", Description: "记忆论坛每轮反思", Mute: true,
+		Exec: `echo 'Traceback (most recent call last):' >&2; echo '  File "reflector.py", line 1' >&2; echo 'KeyError: key' >&2; exit 1`}
+	err := e.ExecuteCronJob(job)
+	if err == nil || !strings.Contains(err.Error(), "shell: exit code 1") || !strings.HasSuffix(err.Error(), "KeyError: key") {
+		t.Fatalf("ExecuteCronJob() = %v, want exit code plus the output tail", err)
+	}
+	cs.notifyFailure(job, err)
+	got := p.getSent()
+	if len(got) == 0 || !strings.Contains(got[len(got)-1], "失败：shell: exit code 1\n") || !strings.HasSuffix(got[len(got)-1], "KeyError: key") {
+		t.Fatalf("sent = %q, want the notice to end with the traceback's last line", got)
+	}
+}
+
+func TestOutputTail(t *testing.T) {
+	if got := outputTail("a\r\n\r\nb\nc\nd\ne\nf\n", 3, 400); got != "d\ne\nf" {
+		t.Fatalf("outputTail last 3 = %q", got)
+	}
+	if got := outputTail("0123456789", 5, 4); got != "…6789" {
+		t.Fatalf("outputTail cut = %q", got)
+	}
+	if got := outputTail(" \n", 5, 400); got != "" {
+		t.Fatalf("outputTail blank = %q", got)
 	}
 }

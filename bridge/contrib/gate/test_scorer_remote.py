@@ -109,12 +109,12 @@ def load_gate(setup_dir, local_scorer=True, model=None):
 class GateSelection(unittest.TestCase):
     def test_wizard_files_pick_team_and_jev(self):
         d = Path(tempfile.mkdtemp())
-        (d / "gate-team.json").write_text(json.dumps({"lead": {"name": "鲸鱼娘", "aliases": ["whale"]},
-                                                       "subs": {"juzi": {"name": "橘", "aliases": []}}}, ensure_ascii=False))
+        (d / "gate-team.json").write_text(json.dumps({"lead": {"name": "领队", "aliases": ["alpha"]},
+                                                       "subs": {"helper": {"name": "助手", "aliases": []}}}, ensure_ascii=False))
         (d / "jev.json").write_text(json.dumps({"url": "http://m/v1", "model": "q", "logprobs": True}))
         g = load_gate(d)
-        self.assertEqual(g.LEAD, "鲸鱼娘")
-        self.assertEqual(set(g.SUBS), {"juzi"})
+        self.assertEqual(g.LEAD, "领队")
+        self.assertEqual(set(g.SUBS), {"helper"})
         self.assertEqual(g.SCORER_KIND, "jev")
 
     def test_no_jev_runs_without_scoring_and_hints(self):  # 用户原话「这种直接报错，直接说没填jev模型，推荐本地下载0.6b或者用免费小模型」；#597 起 gate 照起只供 /context /lead，提示照打

@@ -41,7 +41,7 @@ bothouse is a team coordination layer that runs on your own computer: it puts th
 | **bothouse** | **A coordination layer on your own computer + web panel** | **Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, DSH; Grok, JiuwenSwarm and others over ACP; OpenAI-compatible APIs** | **The lead role hands work to separate workspaces; task board; one thread per job** | **One shared Markdown wiki, reviewed nightly** | Discord, Feishu, QQ, DSH web (experimental) |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek's official agent framework (developer preview) | DeepSeek by default; other providers can be added | Subagents; agent teams are experimental | No built-in long-term memory; memory plugins can be added | Its own desktop app and web UI |
 | [Tobs](https://github.com/BotHarness/DeepSeekBot) | Bot plugin built on DSH | Models configured in DSH | @ whoever you need; assignments | One Git repo per bot | Feishu, Slack, Discord, QQ, WeChat |
-| [DS Bot](https://github.com/Fei2411/DS-Bot) | Desktop app / plugin / Docker built on DSH | Models configured in DSH | A chief bot runs the team; group admins coordinate | Memory per bot and per group | In the app |
+| [DS Bot](https://github.com/Fei-Craft/DS-Bot) | DSH-based desktop app (Win/mac/Linux), Android, DSH plugin, Docker | Models configured in DSH; local CLIs such as Claude Code and Codex can also run as bots (without its shared tools and connectors) | A chief bot runs the team; group goals in stages; one inbox | Memory per bot and per group | In the app; WeChat, Feishu, DingTalk, WeCom, QQ, Telegram, Discord, Slack |
 
 Mature personal assistants, workspaces and coding tools:
 

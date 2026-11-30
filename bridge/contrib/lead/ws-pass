@@ -107,7 +107,7 @@ def stitch(ref: str, shots: list) -> Path:
     chain = ";".join(f"[{i}:v]scale=-2:720,setsar=1[v{i}]" for i in range(len(srcs)))
     chain += ";" + "".join(f"[v{i}]" for i in range(len(srcs))) + f"hstack=inputs={len(srcs)}[out]"
     args += ["-filter_complex", chain, "-map", "[out]", "-frames:v", "1", str(out)]
-    r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode != 0 or not out.is_file():
         sys.exit(f"ws-pass: 拼并排图失败：{r.stderr.strip()[-500:]}")
     return out
@@ -162,7 +162,7 @@ def thumbs(shots: list) -> Path:
     chain = ";".join(f"[{i}:v]scale=320:-2,pad=320:240:(ow-iw)/2:(oh-ih)/2,setsar=1[v{i}]" for i in range(len(shots)))
     chain += ";" + "".join(f"[v{i}]" for i in range(len(shots))) + (f"hstack=inputs={len(shots)}[out]" if len(shots) > 1 else "null[out]")
     args += ["-filter_complex", chain, "-map", "[out]", "-frames:v", "1", str(out)]
-    r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode != 0 or not out.is_file():
         sys.exit(f"ws-pass: 拼缩略图失败：{r.stderr.strip()[-500:]}")
     return out
@@ -222,7 +222,7 @@ def say_diffs(rec, text):
         print(f"ws-pass: 三处差别没发出去（#{nid or '?'} 没记归属频道），手动补发：\n{text}", file=sys.stderr)
         return
     r = subprocess.run([cc_bin(), "send", "-p", _team.project(), "-s", chat, "--message", text],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if r.returncode != 0:
         print(f"ws-pass: 三处差别没发出去（{(r.stderr or r.stdout).strip()}），手动补发：\n{text}", file=sys.stderr)
 
@@ -237,7 +237,7 @@ def pass_text(rec, path, verdict, nid=0):
     body = held_body(nid)  # 桥上没有挂着的就没有东西要交给用户，对照件不查，下面 report pass 自己会说
     diffs = compare_gate(nid, [], body) if body is not None else ""
     r = subprocess.run([cc_bin(), "report", "pass", "--id", str(nid), "--verdict", verdict],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode != 0:
         sys.exit(f"ws-pass: 放行 #{nid} 的文字汇报失败：{(r.stderr or r.stdout).strip()}")
     print(f"ws-pass: #{nid} 的文字汇报已放行，桥已贴到聊天频道", file=sys.stderr)
@@ -254,7 +254,7 @@ def close_text(rec, path, verdict, nid=0):
         return
     # --with-files：这次放行自己带着成品，桥不再拦「要用户审却没东西」（#1097）
     r = subprocess.run([cc_bin(), "report", "pass", "--id", str(nid), "--verdict", verdict, "--with-files"],
-                       capture_output=True, text=True, timeout=120)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode == 0:
         print(f"ws-pass: #{nid} 挂着的文字汇报一并放行，桥已照原文贴出", file=sys.stderr)
         return True
@@ -394,7 +394,7 @@ def main(argv):
         args += ["--label", lbl]
     for p in shots:
         args += ["--image" if p.lower().endswith(IMG) else "--file", p]
-    r = subprocess.run(args + ["--message", msg], capture_output=True, text=True, timeout=300)
+    r = subprocess.run(args + ["--message", msg], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if r.returncode != 0:
         sys.exit(f"ws-pass: 发到 {chat} 失败：{r.stderr.strip() or r.stdout.strip()}")
     print(f"ws-pass: 已发到聊天频道 {chat}（{len(shots)} 个附件）", file=sys.stderr)

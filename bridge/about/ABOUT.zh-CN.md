@@ -41,7 +41,7 @@ bothouse 是跑在你自己电脑上的团队协作层：把你已经登录好�
 | **bothouse** | **跑在你电脑上的调度层 + 网页面板** | **Claude Code、Codex、Antigravity、Gemini CLI、OpenCode、DSH；Grok、JiuwenSwarm 等走 ACP；OpenAI 兼容接口** | **主角色派活到独立工作区，任务板，每件活一个子话题** | **全员共用一份 Markdown Wiki，每晚复盘** | Discord、飞书、QQ、DSH web（实验） |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek 官方 agent 框架（开发者预览） | 默认 DeepSeek，也能加其他模型提供商 | 子 agent；团队模式在实验 | 没有内置长期记忆，可接记忆插件 | 自带桌面端和网页 |
 | [Tobs](https://github.com/BotHarness/DeepSeekBot) | 基于 DSH 的 Bot 插件 | DSH 里配的模型 | 群里 @ 谁谁回，任务委派 | 每个 Bot 一个 Git 仓库 | 飞书、Slack、Discord、QQ、微信 |
-| [DS Bot](https://github.com/Fei2411/DS-Bot) | 基于 DSH 的桌面 App / 插件 / Docker | DSH 里配的模型 | 主 Bot 带团队，群管理员统筹 | 每个 Bot、每个群各有记忆 | App 内 |
+| [DS Bot](https://github.com/Fei-Craft/DS-Bot) | 基于 DSH 的桌面 App（Win/mac/Linux）、Android、DSH 插件、Docker | DSH 里配的模型；也能把 Claude Code、Codex 等本地 CLI 接成 Bot（CLI 用不到它的共享能力和连接器） | 主 Bot 带团队，群目标拆阶段，统一收件箱 | 每个 Bot、每个群各有记忆 | App 内；微信、飞书、钉钉、企微、QQ、Telegram、Discord、Slack |
 
 成熟的个人助手、工作台和编程工具：
 

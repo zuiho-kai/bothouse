@@ -124,6 +124,10 @@ jobs:
         run: PNPM="npx -y pnpm@10.34.7" node dsh/scripts/bundle.mjs
       - run: node --test ../dsh/collab/*.test.mjs ../dsh/packages/bothouse-embeds/*.test.mjs
         if: ${{ !cancelled() }}
+      # #2186: the phone relay (only introduces a phone to its computer) has its own tests.
+      - run: npm ci --no-audit --no-fund && node --test test/*.test.mjs
+        if: ${{ !cancelled() }}
+        working-directory: tunnel-relay
       - run: python3 -I contrib/lead/test_bgrun.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/hooks/test_hooks.py
@@ -172,11 +176,17 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_deadline.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/wiki/llmwiki/test_ingest_lock.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_manual_numbers.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/wiki/llmwiki/test_forum_rules.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/hooks/test_global_hooks.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/tools/test_watchvid_adapters.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/tools/test_websearch_keenable.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/routine/test_newsdigest.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
@@ -229,6 +239,8 @@ jobs:
       - run: python3 -I contrib/gate/test_score_night.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/gate/test_forum_page.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/gate/test_thread_search.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - name: Install channel test dependencies
         if: ${{ !cancelled() }}

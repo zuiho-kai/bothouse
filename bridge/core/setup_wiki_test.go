@@ -232,3 +232,51 @@ func TestEnsureWizardWikiCronAddsThreadsOnce(t *testing.T) {
 		t.Fatalf("second start added %v err %v", added, err)
 	}
 }
+
+// #2184: wiki / memory-forum jobs made with whatever python3 was first on PATH (3.8 on an outside user's
+// machine: reflector.py crashed every minute) get the product Python on the next start; only their
+// interpreter changes, and a user's own job is left alone.
+func TestRefreshWikiCronPython(t *testing.T) {
+	stubPythonEnv(t)
+	pathPython312 = func() string { return "/opt/py/bin/python3.12" }
+	dataDir := t.TempDir()
+	st, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := shellRun("/usr/bin/python3", "-X", "utf8", "-I", cmdQuote("/d/gate/reflector.py"))
+	refl := &CronJob{ID: "r1", Project: "p", SessionKey: "discord:1", CronExpr: "* * * * *", Exec: "GATE_DEFAULT_BOT='p' " + old,
+		Description: reflectorCronDesc, Enabled: false, Mute: true}
+	ingest := &CronJob{ID: "w1", Project: "p", SessionKey: "discord:1", CronExpr: "*/30 * * * *", Description: "wiki ingest",
+		Exec: shellRun("/usr/bin/python3", "-X", "utf8", "-I", cmdQuote("/w/bin/ingest.py"), "--pending") + "; " + subWikiCommand("/usr/bin/python3", "/s/sub-wiki.py", "pending")}
+	mine := &CronJob{ID: "u1", Project: "p", SessionKey: "discord:1", CronExpr: "0 * * * *", Description: "my job", Exec: old}
+	for _, j := range []*CronJob{refl, ingest, mine} {
+		if err := st.Add(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed, err := RefreshWikiCronPython(dataDir, storeCron{st})
+	if err != nil || len(changed) != 2 {
+		t.Fatalf("changed %v, %v; want the reflector and the ingest job", changed, err)
+	}
+	py := cmdQuote("/opt/py/bin/python3.12") + " -X utf8 -I "
+	for _, j := range st.List() {
+		switch j.ID {
+		case "r1":
+			if j.Exec != "GATE_DEFAULT_BOT='p' "+strings.Replace(old, cmdQuote("/usr/bin/python3")+" -X utf8 -I ", py, 1) || j.Enabled {
+				t.Fatalf("reflector job: %q enabled=%v", j.Exec, j.Enabled)
+			}
+		case "w1":
+			if strings.Contains(j.Exec, "/usr/bin/python3") || strings.Count(j.Exec, py) != 2 {
+				t.Fatalf("ingest job: %q", j.Exec)
+			}
+		case "u1":
+			if j.Exec != old {
+				t.Fatalf("user's job changed: %q", j.Exec)
+			}
+		}
+	}
+	if changed, err := RefreshWikiCronPython(dataDir, storeCron{st}); err != nil || len(changed) != 0 {
+		t.Fatalf("second refresh changed %v, %v", changed, err)
+	}
+}

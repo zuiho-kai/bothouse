@@ -45,6 +45,7 @@ let savedElectron: string | undefined;
 const disposers: Array<() => void> = [];
 /** apply() 通过 ctx.provide 挂出去的服务（宿主半侧的对外 Cordis 面） */
 const provided = new Map<string, unknown>();
+const subscribedEvents = new Set<string>();
 
 /** 最小响应桩：writeHead 记状态码，Writable 收集 body（sendFile 经 pipe 写入） */
 class FakeRes extends Writable {
@@ -110,7 +111,10 @@ before(() => {
       provided.set(name, value);
       return noop;
     },
-    on: () => noop,
+    on: (event: string) => {
+      subscribedEvents.add(event);
+      return noop;
+    },
     webServer: { register: (spec: { handler: typeof handler }) => ((handler = spec.handler), noop) },
     commands: { register: () => noop },
     logger: { warn: () => {}, info: () => {}, debug: () => {}, error: () => {} },
@@ -771,6 +775,10 @@ describe('/pet-display —— 业务失败 200 + 实体，协议失败用真实�
 describe('/work-status —— 外部写入工作状态', () => {
   type StateBody = { sections: { workStatus: { data: { state: string | null; task: string | null } } } };
   const work = async () => JSON.parse((await call('/dsh-pet-7340/state')).body) as StateBody;
+
+  test('bothouse 桌宠无需订阅 DSH 的会话事件', () => {
+    assert.equal(subscribedEvents.has('session/event'), false);
+  });
 
   test('POST 写入 state/task，/state 同步可见', async () => {
     const r = await call('/dsh-pet-7340/work-status', 'POST', JSON.stringify({ state: 'working', task: '编译中' }));
