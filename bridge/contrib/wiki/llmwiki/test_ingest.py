@@ -296,6 +296,32 @@ class ForumPlace(Fake):
         self.assertTrue(any("落帖失败" in m or "模型" in m for m in logs), logs)
 
 
+    def test_legacy_bad_title_warns_but_new_line_lands(self):
+        """已有帖的旧坏标题（[版块] 前缀、超 24 字）不挡增量落帖：只警告，新行照落进那帖，题不改（11-30 真库 delphi 主题卡住）。"""
+        bad = "[H3] 本机出视频这件事的全部记录和踩坑合集"
+        ls = [x.replace("题「H3 本机出视频」", f"题「{bad}」") for x in h3_tagged(split_at=3)]
+        self.assertTrue(any(bad in x for x in ls))
+        self.write(ls)
+        self.commit("h3 legacy title")
+        newline = "- H3 显存峰值 48 GB，开两路会 OOM。"
+        self.write(self.insert(ls, "## 关键事实", newline))
+        tids = [self.fr.parse(x) for x in ls if self.fr.parse(x) and self.fr.parse(x).title == bad]
+        prompts = []
+
+        def ask(prompt):
+            prompts.append(prompt)
+            k = int(prompt.split(bad)[0].rsplit("[", 1)[1].split("]", 1)[0])
+            return json.dumps({"threads": [{"thread": k, "items": [0], "conclusion": None}]})
+
+        logs = []
+        self.assertEqual(I.forum_place(self.w, [], ask=ask, log=logs.append), 1, logs)
+        out = (self.w / "ai/h3.md").read_text().split("\n")
+        t = next(self.fr.parse(x) for x in out if x.startswith(newline))
+        self.assertEqual(t.tid, tids[0].tid)
+        self.assertTrue(any("只警告" in m for m in logs), logs)
+        self.assertEqual(sum(1 for x in out if bad in x), 1)  # 题原样留着，交夜里 repair
+
+
 class ThreadWhole(Fake):
     """SPLIT 验收：拆之前一页上的帖，拆完还在一页上（整帖搬）。"""
 

@@ -250,14 +250,22 @@ def place(pages, plan):
 
 
 # ---- 机器验：回填、夜里整理写回前都过这一关 ----
-def check(old, new, topic_pages=None, tids=None, sizes=True, untagged=False):
+def check(old, new, topic_pages=None, tids=None, sizes=True, untagged=False, legacy_titles=False):
     """old/new = {页: [行]}。返回问题列表（空 = 通过）：
     1 原文逐行不变（只许改行尾标注）；2 每楼恰在一帖（顶格楼都有合法标注，跟随行不带标注）；
     3 每帖恰一个结论楼、结论不在历史节、楼号 1..N 不重不缺、题只在一行；4 每帖非历史楼 ≥ MIN_FLOORS
    （主题非历史楼总数不够时只许一帖）；5 标题合规；6 帖不跨主题（topic_pages = {页: 主题}，不给就不查）。
     增量落帖（ingest、06:00 扫尾）只验这次动过的帖：tids = 这些帖编号（其余帖的旧问题归夜里整理修）；
-    sizes=False 不查 4（新行进小帖、总览帖还不够条数时交夜里 restate_pass 并帖）；untagged=True 不查没标注的楼（留给扫尾）。"""
+    sizes=False 不查 4（新行进小帖、总览帖还不够条数时交夜里 restate_pass 并帖）；untagged=True 不查没标注的楼（留给扫尾）；
+    legacy_titles=True 不查 5 里已有帖原样沿用的旧标题（增量落帖不改题，旧坏题挡住新行就永远落不上，交夜里 repair 重分）。"""
     errs, by = [], {}
+    old_title = {}
+    if legacy_titles:
+        for ls in old.values():
+            for ln in ls:
+                t = parse(ln)
+                if t and t.title:
+                    old_title[t.tid] = t.title
     for p, ls in new.items():
         ol = old.get(p, [])
         if len(ol) != len(ls):
@@ -297,7 +305,7 @@ def check(old, new, topic_pages=None, tids=None, sizes=True, untagged=False):
             errs.append(f"帖 {tid}「{name}」楼号不是 1..{len(fl)}：{nums[:12]}")
         if sum(1 for *_, t in fl if t.title) != 1:
             errs.append(f"帖 {tid} 题写在 {sum(1 for *_, t in fl if t.title)} 行（要恰 1 行）")
-        for b in title_problems(name):
+        for b in ([] if legacy_titles and old_title.get(tid) == name else title_problems(name)):
             errs.append(f"帖 {tid}「{name}」坏标题：{b}")
         if topic_pages is not None:
             ts = {topic_pages.get(p, "") for p, *_ in fl}
@@ -621,7 +629,10 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                     fixes.append(f"{p}:{k + 1} 跟随行的旧标注去掉")
     tids = {parse(out[c[0]][c[1]]).tid for c in (x["conclusion"] for x in plan_)}
     errs = check(lines, out, {p: topic for p in lines}, tids=tids, sizes=mode == "repair",
-                 untagged=bool(rep["errors"]) or mode == "links")
+                 untagged=bool(rep["errors"]) or mode == "links", legacy_titles=mode != "repair")
+    legacy = sorted({f"「{x['title']}」" for x in plan_ if x.get("tid") and title_problems(x["title"])})
+    if legacy and not errs:
+        say(f"forum {topic}: 旧帖坏标题 {'、'.join(legacy[:3])} 只警告、新行照落（夜里 repair 重分时改题）")
     rep["touched"] = [x["title"] for x in plan_]
     if errs:
         rep["errors"] += errs
