@@ -1,0 +1,333 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// The panel's inbox: everything that waits on the user, from every bot and chat, on one page.
+// Two sources, both existing state: board items paused on a question the lead passed to the user
+// (board.jsonl + asks/<id>.md, the same rows the 「等你看」 board line shows) and the permission
+// prompts a running turn is blocked on (interactiveState.pending, memory only). Answering goes the
+// same way as answering in the channel: deliverAskAnswer for a question, handlePendingPermission
+// for a prompt.
+//
+//	GET  /api/v1/team/inbox          → {"items": [inboxItem…]}
+//	POST /api/v1/team/inbox/answer   {"id": "ask:<board id>", "answer": "…"}
+//	POST /api/v1/team/inbox/answer   {"id": "perm:<approval id>", "decision": "allow"|"deny"} or {"answer": "…"} for a question card
+
+type inboxItem struct {
+	ID          string `json:"id"`   // "ask:<board id>" or "perm:<approval id>"
+	Kind        string `json:"kind"` // "ask", "permission", "question"
+	Project     string `json:"project"`
+	Title       string `json:"title"`
+	Text        string `json:"text"`
+	Channel     string `json:"channel"` // "<platform>:<id>"
+	ChannelName string `json:"channel_name"`
+	Who         string `json:"who,omitempty"`
+	At          string `json:"at,omitempty"`
+}
+
+func (m *ManagementServer) inboxEngines() []*Engine {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	names := make([]string, 0, len(m.engines))
+	for name := range m.engines {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]*Engine, 0, len(names))
+	for _, name := range names {
+		if e := m.engines[name]; e != nil {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// inboxChannelName: the channel's name for people ("#name"), or its id when the platform cannot tell.
+func (e *Engine) inboxChannelName(chat string) string {
+	plat, id, ok := strings.Cut(chatOf(chat), ":")
+	if !ok || id == "" {
+		return chat
+	}
+	if r, isResolver := e.platformForName(plat).(ChannelNameResolver); isResolver {
+		if name, err := r.ResolveChannelName(id); err == nil && name != "" && name != id {
+			return "#" + strings.TrimPrefix(name, "#")
+		}
+	}
+	return id
+}
+
+// inboxAsks: the board items that wait on the user's answer.
+func inboxAsks(engines []*Engine) []inboxItem {
+	var lead *Engine
+	for _, e := range engines {
+		if e.team != nil && e.team.dir != "" {
+			lead = e
+			break
+		}
+	}
+	if lead == nil {
+		return nil
+	}
+	var out []inboxItem
+	for _, it := range readTeamTaskBoard(lead.team.dir) {
+		if it.Backlog != "" || it.statusClosed() || !it.waitsUser() {
+			continue
+		}
+		title := it.askTitle()
+		if title == "" {
+			title = strings.TrimSpace(it.Short)
+		}
+		if title == "" {
+			title = strings.TrimSpace(it.What)
+		}
+		text := it.askText
+		if text == "" {
+			text = strings.TrimSpace(it.PauseWhy)
+		}
+		chat := it.Chat
+		if chat == "" {
+			chat = it.SK
+		}
+		out = append(out, inboxItem{
+			ID: "ask:" + strconv.Itoa(it.ID), Kind: "ask", Project: lead.name,
+			Title: "#" + strconv.Itoa(it.ID) + " " + title, Text: text,
+			Channel: chatOf(chat), ChannelName: lead.inboxChannelName(chat),
+			Who: it.Who, At: it.PausedAt,
+		})
+	}
+	return out
+}
+
+// inboxPending: the permission prompts and question cards e's running turns wait on.
+func (e *Engine) inboxPending() []inboxItem {
+	e.interactiveMu.Lock()
+	keys := make([]string, 0, len(e.interactiveStates))
+	states := make(map[string]*interactiveState, len(e.interactiveStates))
+	for k, s := range e.interactiveStates {
+		keys = append(keys, k)
+		states[k] = s
+	}
+	e.interactiveMu.Unlock()
+	sort.Strings(keys)
+	var out []inboxItem
+	for _, k := range keys {
+		s := states[k]
+		s.mu.Lock()
+		p := s.pending
+		s.mu.Unlock()
+		if p == nil || p.ApprovalID == "" {
+			continue
+		}
+		it := inboxItem{ID: "perm:" + p.ApprovalID, Project: e.name, Channel: chatOf(k), ChannelName: e.inboxChannelName(k)}
+		if len(p.Questions) > 0 {
+			it.Kind = "question"
+			qi := p.CurrentQuestion
+			if qi < 0 || qi >= len(p.Questions) {
+				qi = 0
+			}
+			q := p.Questions[qi]
+			it.Title = q.Question
+			var b strings.Builder
+			b.WriteString(q.Question)
+			for i, o := range q.Options {
+				b.WriteString("\n" + strconv.Itoa(i+1) + ". " + o.Label)
+				if o.Description != "" {
+					b.WriteString(" — " + o.Description)
+				}
+			}
+			it.Text = b.String()
+		} else {
+			it.Kind = "permission"
+			it.Title = p.ToolName
+			it.Text = p.InputPreview
+		}
+		out = append(out, it)
+	}
+	return out
+}
+
+// findPendingByApproval: the interactive key and state whose pending prompt has this approval id.
+func (e *Engine) findPendingByApproval(approvalID string) (string, *interactiveState, *pendingPermission) {
+	e.interactiveMu.Lock()
+	keys := make([]string, 0, len(e.interactiveStates))
+	for k := range e.interactiveStates {
+		keys = append(keys, k)
+	}
+	e.interactiveMu.Unlock()
+	for _, k := range keys {
+		s, p := e.lookupPending(k)
+		if s != nil && p != nil && p.ApprovalID == approvalID {
+			return k, s, p
+		}
+	}
+	return "", nil, nil
+}
+
+// answerPendingFromPanel answers a pending prompt the way a button click in its channel does.
+func (e *Engine) answerPendingFromPanel(approvalID, content string) error {
+	key, s, _ := e.findPendingByApproval(approvalID)
+	if s == nil {
+		return errInboxGone
+	}
+	s.mu.Lock()
+	p, rc := s.platform, s.replyCtx
+	s.mu.Unlock()
+	if p == nil {
+		return errors.New("the prompt's chat is not reachable")
+	}
+	msg := &Message{Platform: p.Name(), SessionKey: key, ReplyCtx: rc, Content: content, IsPermissionResponse: true}
+	if !e.handlePendingPermission(p, msg, content, key) {
+		return errInboxGone
+	}
+	return nil
+}
+
+// askForBoard: the forwarded ask of board item id this engine holds, nil when none.
+func (e *Engine) askForBoard(id int) *teamAsk {
+	e.teamExit.mu.Lock()
+	defer e.teamExit.mu.Unlock()
+	e.loadAsksLocked()
+	var best *teamAsk
+	for _, a := range e.teamExit.asks {
+		if a.Board == id && (best == nil || a.At.After(best.At)) {
+			best = a
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	c := *best
+	return &c
+}
+
+var errInboxGone = errors.New("already answered or no longer waiting")
+
+// answerAskFromPanel hands the user's panel answer to board item id: through its forwarded ask
+// when one is open (taken, as a reply in the channel takes it), else straight to a free workspace.
+func answerAskFromPanel(engines []*Engine, id int, answer string) error {
+	for _, e := range engines {
+		a := e.askForBoard(id)
+		if a == nil {
+			continue
+		}
+		taken := e.takeAsk(a.ID, a.Platform, a.Parent)
+		if taken == nil {
+			return errInboxGone
+		}
+		p := e.platformForName(taken.Platform)
+		if e.deliverAskAnswer(p, taken, "", answer, Message{Platform: taken.Platform, UserName: "用户"}) {
+			return nil
+		}
+		e.putAsk(taken) // nothing took it: keep it open for the channel and the next try
+		return errors.New("could not hand the answer to a workspace")
+	}
+	for _, e := range engines {
+		if e.team == nil || e.team.dir == "" {
+			continue
+		}
+		for _, it := range readTeamTaskBoard(e.team.dir) {
+			if it.ID != id {
+				continue
+			}
+			if !it.waitsUser() {
+				return errInboxGone
+			}
+			chat := it.Chat
+			if chat == "" {
+				chat = it.SK
+			}
+			if e.resumeAskedTask(chatOf(chat), id, answer) {
+				return nil
+			}
+			return errors.New("could not hand the answer to a workspace")
+		}
+		return errInboxGone
+	}
+	return errInboxGone
+}
+
+func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+		return
+	}
+	engines := m.inboxEngines()
+	items := []inboxItem{}
+	items = append(items, inboxAsks(engines)...)
+	for _, e := range engines {
+		items = append(items, e.inboxPending()...)
+	}
+	mgmtJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		mgmtError(w, http.StatusMethodNotAllowed, "POST only")
+		return
+	}
+	var body struct {
+		ID       string `json:"id"`
+		Answer   string `json:"answer"`
+		Decision string `json:"decision"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		mgmtError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	answer := strings.TrimSpace(body.Answer)
+	engines := m.inboxEngines()
+	var err error
+	switch kind, ref, _ := strings.Cut(body.ID, ":"); kind {
+	case "ask":
+		id, convErr := strconv.Atoi(ref)
+		if convErr != nil || id <= 0 {
+			mgmtError(w, http.StatusBadRequest, "bad id")
+			return
+		}
+		if answer == "" {
+			mgmtError(w, http.StatusBadRequest, "answer is empty")
+			return
+		}
+		err = answerAskFromPanel(engines, id, answer)
+	case "perm":
+		content := answer
+		switch body.Decision {
+		case "allow", "deny":
+			content = body.Decision
+		case "":
+		default:
+			mgmtError(w, http.StatusBadRequest, "decision must be allow or deny")
+			return
+		}
+		if content == "" {
+			mgmtError(w, http.StatusBadRequest, "answer is empty")
+			return
+		}
+		err = errInboxGone
+		for _, e := range engines {
+			if _, s, _ := e.findPendingByApproval(ref); s != nil {
+				err = e.answerPendingFromPanel(ref, content)
+				break
+			}
+		}
+	default:
+		mgmtError(w, http.StatusBadRequest, "bad id")
+		return
+	}
+	if errors.Is(err, errInboxGone) {
+		mgmtError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if err != nil {
+		mgmtError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	mgmtOK(w, "answered")
+}

@@ -1,0 +1,202 @@
+package core
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
+	"github.com/chenhg5/cc-connect/tests/testutil"
+)
+
+type inboxNamedPlatform struct {
+	stubPlatformEngine
+	names map[string]string
+}
+
+func (p *inboxNamedPlatform) ResolveChannelName(id string) (string, error) { return p.names[id], nil }
+
+type inboxFixture struct {
+	t       *testing.T
+	e       *Engine
+	p       *inboxNamedPlatform
+	session *incidentPermissionSession
+	handler http.Handler
+}
+
+func newInboxFixture(t *testing.T) *inboxFixture {
+	t.Helper()
+	testutil.SetHome(t, t.TempDir())
+	p := &inboxNamedPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}, names: map[string]string{"chat1": "秘书", "chat2": "后宅"}}
+	e := newTestEngine()
+	e.name = "maomao"
+	e.platforms = []Platform{p}
+	e.dataDir = t.TempDir()
+	e.SetTeam(t.TempDir(), "橘", false)
+	m := NewManagementServer(0, "inbox-test-token", nil)
+	m.RegisterEngine("maomao", e)
+	return &inboxFixture{t: t, e: e, p: p, session: &incidentPermissionSession{}, handler: m.buildHandler(http.NewServeMux())}
+}
+
+// askRow puts board item id on the board, paused on a question the lead passed to the user.
+func (f *inboxFixture) askRow(id int, title, text, chat string) {
+	f.t.Helper()
+	row := map[string]any{"id": id, "what": "做收件箱", "short": "收件箱", "status": "等你看", "who": "龙娘",
+		"chat": chat, "paused": "11-30 23:00", "pause_why": "等用户定：" + title, "wait_kind": "user",
+		"ask": map[string]string{"title": title, "to": "user", "kind": "方向"}}
+	b, _ := json.Marshal(row)
+	path := filepath.Join(f.e.team.dir, team.TaskBoardFile)
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	fh.Write(append(b, '\n'))
+	fh.Close()
+	if err := os.MkdirAll(filepath.Join(f.e.team.dir, "asks"), 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.e.team.dir, "asks", jsonInt(id)+".md"), []byte(text), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func jsonInt(n int) string { b, _ := json.Marshal(n); return string(b) }
+
+// permission blocks a turn in key on a Bash permission prompt.
+func (f *inboxFixture) permission(key, approval string) *pendingPermission {
+	pp := &pendingPermission{ApprovalID: approval, RequestID: "req-" + approval, ToolName: "Bash", InputPreview: "rm -rf build", Resolved: make(chan struct{})}
+	f.e.interactiveMu.Lock()
+	f.e.interactiveStates[key] = &interactiveState{agentSession: f.session, platform: f.p, replyCtx: key, pending: pp}
+	f.e.interactiveMu.Unlock()
+	return pp
+}
+
+func (f *inboxFixture) do(method, path, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer inbox-test-token")
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func (f *inboxFixture) list() []inboxItem {
+	f.t.Helper()
+	rec := f.do(http.MethodGet, "/api/v1/team/inbox", "")
+	if rec.Code != http.StatusOK {
+		f.t.Fatalf("GET inbox: %d %s", rec.Code, rec.Body.String())
+	}
+	var env struct {
+		Data struct{ Items []inboxItem }
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		f.t.Fatal(err)
+	}
+	return env.Data.Items
+}
+
+func TestInboxListsUserAsksAndPermissionPrompts(t *testing.T) {
+	f := newInboxFixture(t)
+	f.askRow(41, "走 A 还是走 B", "问题：走 A 还是走 B\n选项与推荐：\n- A\n- B\n推荐：B", "discord:chat1")
+	// a question still with the lead, and a row in work: neither waits on the user
+	lead := map[string]any{"id": 42, "what": "x", "status": "等主角色", "paused": "x", "wait_kind": "user", "ask": map[string]string{"title": "q", "to": "lead"}}
+	b, _ := json.Marshal(lead)
+	fh, _ := os.OpenFile(filepath.Join(f.e.team.dir, team.TaskBoardFile), os.O_APPEND|os.O_WRONLY, 0o600)
+	fh.Write(append(b, '\n'))
+	fh.WriteString(`{"id":43,"what":"y","status":"在做","wait_kind":""}` + "\n")
+	fh.Close()
+	f.permission("discord:chat2:u1", "appr1")
+
+	items := f.list()
+	if len(items) != 2 {
+		t.Fatalf("items = %+v, want the user ask and the prompt", items)
+	}
+	ask, perm := items[0], items[1]
+	if ask.ID != "ask:41" || ask.Kind != "ask" || ask.ChannelName != "#秘书" || !strings.Contains(ask.Text, "推荐：B") || !strings.Contains(ask.Title, "走 A 还是走 B") {
+		t.Errorf("ask row = %+v", ask)
+	}
+	if perm.ID != "perm:appr1" || perm.Kind != "permission" || perm.ChannelName != "#后宅" || perm.Title != "Bash" || perm.Text != "rm -rf build" {
+		t.Errorf("permission row = %+v", perm)
+	}
+}
+
+func TestInboxApproveGoesThroughThePermissionPath(t *testing.T) {
+	f := newInboxFixture(t)
+	pp := f.permission("discord:chat2:u1", "appr1")
+	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"perm:appr1","decision":"allow"}`); rec.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-pp.Resolved:
+	case <-time.After(time.Second):
+		t.Fatal("the blocked turn was not released")
+	}
+	if n := f.session.calls.Load(); n != 1 {
+		t.Errorf("RespondPermission calls = %d, want 1", n)
+	}
+	if len(f.p.getSent()) == 0 {
+		t.Error("the channel got no acknowledgement")
+	}
+	if items := f.list(); len(items) != 0 {
+		t.Errorf("approved prompt still listed: %+v", items)
+	}
+	// a second click answers nothing
+	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"perm:appr1","decision":"allow"}`); rec.Code != http.StatusConflict {
+		t.Errorf("second approve: %d, want 409", rec.Code)
+	}
+	if n := f.session.calls.Load(); n != 1 {
+		t.Errorf("RespondPermission calls after the second click = %d, want 1", n)
+	}
+}
+
+func TestInboxRejectsBadDecision(t *testing.T) {
+	f := newInboxFixture(t)
+	f.permission("discord:chat2:u1", "appr1")
+	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"perm:appr1","decision":"maybe"}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("bad decision: %d, want 400", rec.Code)
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"ask:41","answer":"  "}`); rec.Code != http.StatusBadRequest {
+		t.Errorf("empty answer: %d, want 400", rec.Code)
+	}
+}
+
+// The answer goes the way a reply in the chat channel goes: the forwarded ask is taken and the
+// task handed to a workspace again with ws-handoff --resume <id> <answer>.
+func TestInboxAnswerResumesTheAskedTask(t *testing.T) {
+	f := newInboxFixture(t)
+	f.askRow(41, "走 A 还是走 B", "问题：走 A 还是走 B", "discord:chat1")
+	f.e.putAsk(&teamAsk{ID: "ask-0000abcd", Platform: "discord", Workspace: "ws1", Parent: "chat1", SessionKey: "discord:ws1:u1", Board: 41, Bot: "龙娘", At: time.Now()})
+	argsFile := filepath.Join(f.e.dataDir, "ws-handoff.args")
+	bin := filepath.Join(f.e.dataDir, "collaboration", "runtime", "lead", "ws-handoff")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsFile+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"ask:41","answer":"走 B"}`); rec.Code != http.StatusOK {
+		t.Fatalf("answer: %d %s", rec.Code, rec.Body.String())
+	}
+	got, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("ws-handoff not run: %v", err)
+	}
+	if string(got) != "--resume\n41\n走 B\n" {
+		t.Errorf("ws-handoff args = %q", got)
+	}
+	if f.e.askForBoard(41) != nil {
+		t.Error("the forwarded ask is still open after the answer")
+	}
+}
+
+func TestInboxAnswerToAnAnsweredAskConflicts(t *testing.T) {
+	f := newInboxFixture(t)
+	if rec := f.do(http.MethodPost, "/api/v1/team/inbox/answer", `{"id":"ask:99","answer":"好"}`); rec.Code != http.StatusConflict {
+		t.Errorf("answer to a missing row: %d, want 409", rec.Code)
+	}
+}
