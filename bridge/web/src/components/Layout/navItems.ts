@@ -2,6 +2,7 @@ import {
   LayoutDashboard,
   Activity,
   FolderKanban,
+  Workflow,
   MessageSquare,
   MessagesSquare,
   Clock,
@@ -50,6 +51,7 @@ export const navGroups: NavGroup[] = [
   {
     key: 'collab',
     items: [
+      { key: 'taskTracker', path: '/task-tracker', icon: Workflow },
       { key: 'projects', path: '/projects', icon: FolderKanban },
       // 会话: every underlying session record, a log for looking things up rather than a daily page
       { key: 'sessions', path: '/sessions', icon: MessagesSquare },
