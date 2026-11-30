@@ -32,6 +32,23 @@ Object.assign(PetSprite.prototype, {
     // 交互/移动
     this.dragState = { active: false, dragging: false, sx: 0, sy: 0, petX: 0, petY: 0 };
     this.justDragged = false;
+    this.gestures = S.createMouseGestures({
+      playPokeSound: playClickSound,
+      reactionAnim: (reaction) =>
+        this.sleeping || this.frozen || this.menuOpen || this.chatOpen || this.todoOpen
+          ? undefined
+          : S.mouseReactionAnim(this.animations, reaction),
+      playReaction: (name) => {
+        this.stopMove();
+        this.pendingSquash = true;
+        this.playOnce(name);
+      },
+      playSingle: () => {
+        if (!this.animations.clicks.length) return;
+        this.pendingSquash = true;
+        this.playOnce(S.pick(this.animations.clicks));
+      },
+    });
     // 上一次按下的时刻（0 = 还没记过）：弹弓的判定依据是两次按下之间隔了多久，与松手时间无关。
     this.lastPressAt = 0;
     this._interactive = null; // 已上报的可交互状态（setInteractive 去重用）
@@ -166,6 +183,9 @@ Object.assign(PetSprite.prototype, {
     this.hit.style.top = (S.HIT_BOX.y0 / 360) * 100 + '%';
     this.hit.style.width = ((S.HIT_BOX.x1 - S.HIT_BOX.x0) / 640) * 100 + '%';
     this.hit.style.height = ((S.HIT_BOX.y1 - S.HIT_BOX.y0) / 360) * 100 + '%';
+    const crown = document.createElement('span');
+    Object.assign(crown.style, S.PET_CROWN_STYLE);
+    this.hit.appendChild(crown);
     // 命中层挂 aria-label：原生 title 已换成自绘浮层，但无障碍名称不能跟着丢
     this.hit.setAttribute('aria-label', this.pet.name);
     this.bubble = document.createElement('div');
@@ -208,6 +228,13 @@ Object.assign(PetSprite.prototype, {
     this.inputRegionElements = new Set();
     this.inputRegionMutation = new MutationObserver(() => this.syncInputRegions());
     this.inputRegionMutation.observe(document.body, { childList: true, subtree: true });
+    this.hit.addEventListener(
+      'pointerenter',
+      (e) => {
+        if (e.pointerType === 'mouse' && e.buttons === 0) this.onMouseMove(e);
+      },
+      { signal: ac.signal },
+    );
     this.hit.addEventListener('pointerdown', (e) => this.onPointerDown(e), { signal: ac.signal });
     this.hit.addEventListener('pointermove', (e) => this.onPointerMove(e), { signal: ac.signal });
     this.hit.addEventListener('click', (e) => this.onClick(e), { signal: ac.signal });
@@ -243,6 +270,7 @@ Object.assign(PetSprite.prototype, {
     window.addEventListener(
       'blur',
       () => {
+        this.gestures.cancel();
         // 切到其它应用后旧菜单不该继续占着透明窗口；丢失松手时也释放拖拽。
         this.closeMenu();
         // 切走时松手收不到 keyup：不在这里收尾，录音会一直开到 24 秒上限
@@ -255,6 +283,9 @@ Object.assign(PetSprite.prototype, {
     window.addEventListener(
       'mouseleave',
       () => {
+        this.gestures.hover(false);
+        this.setTip(false);
+        this.hoverBody = false;
         // 光标离开窗口：菜单若开着立刻收起（窗口内 DOM，离开即不可达），再恢复穿透。
         // 拖拽中与对话弹窗开着都不恢复：前者会绕过 busy 并丢失 pointerup，后者要留光标回来点输入框。
         this.closeMenu();

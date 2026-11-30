@@ -146,7 +146,7 @@
   "horizontalMargin": "Horizontal margin (px)",
   "testFailed": "Connection test failed",
   "imageResizeUnsupported": "The browser could not resize this image.",
-  "clickSoundHint": "Play the built-in sound when the pet is clicked.",
+  "clickSoundHint": "Play a sound when rapid clicks on the face or body startle the pet. Single clicks and head pats are silent.",
   "clickSound": "Click sound",
   "restoreDefaultsWarning": "This replaces your entire pet configuration and cannot be undone.",
   "restoreDefaults": "Restore built-in defaults",

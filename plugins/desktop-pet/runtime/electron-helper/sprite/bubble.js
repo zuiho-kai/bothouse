@@ -8,6 +8,17 @@
 'use strict';
 
 Object.assign(PetSprite.prototype, {
+  updateNameTip(region, wx, wy) {
+    if (region !== 'body') {
+      this.setTip(false);
+      return;
+    }
+    // 窗口会随宠物移动，记住光标的视口坐标，供 renderTip 按当前窗口原点摆位。
+    this.tipCursor = { x: this.pos.x - this.winOffset.x + wx, y: this.pos.y - this.winOffset.y + wy };
+    if (this.tipOn) this.renderTip();
+    else this.setTip(true);
+  },
+
   setTip(on) {
     const next = !!on;
     if (next === this.tipOn) return;

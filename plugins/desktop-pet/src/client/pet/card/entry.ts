@@ -87,7 +87,7 @@ export interface CardEntry {
   openChat: (image?: File) => void;
   /** 打开待办面板（右键菜单入口）。 */
   openTodo: () => void;
-  /** 指针进入：先摆位再显示。 */
+  /** 指针进入：启用悬停快捷键并处理头部或身体的反馈。 */
   onPointerEnter: (e: ReactNS.PointerEvent<HTMLDivElement>) => void;
   /** 指针离开：收起提示。 */
   onPointerLeave: () => void;
@@ -350,7 +350,6 @@ export function createCardEntry(rt: CardEntryRuntime) {
     }, []);
     // 菜单的动作面里含「对话」一条，回调注册一次即可：弹窗句柄在闭包里。
     live.current.placeTip = placeTip;
-    live.current.tipOn = () => card.state.tipOn;
 
     /** 打开右键菜单。 */
     const handleContextMenu = (e: ReactNS.MouseEvent<HTMLDivElement>): void => {
@@ -415,11 +414,11 @@ export function createCardEntry(rt: CardEntryRuntime) {
       handleContextMenu,
       onPointerEnter: (e) => {
         hoverRef.current = true;
-        placeTip(e.clientX, e.clientY); // 先摆位再显示，否则会先在兜底坐标闪一帧。
-        card.actions.setTipOn(true);
+        drag.onPointerEnter(e);
       },
       onPointerLeave: () => {
         hoverRef.current = false;
+        drag.leave();
         card.actions.setTipOn(false);
       },
       openChat,

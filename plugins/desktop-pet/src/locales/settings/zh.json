@@ -146,7 +146,7 @@
   "horizontalMargin": "水平边距（px）",
   "testFailed": "测试失败",
   "imageResizeUnsupported": "浏览器不支持缩放这张图",
-  "clickSoundHint": "点击宠物时播放内置音效。",
+  "clickSoundHint": "快速连点脸或身体触发受惊时响一声。单击和摸头时静音。",
   "clickSound": "点击音效",
   "restoreDefaultsWarning": "现有的用户配置会被整份替换，这个操作不能撤销。",
   "restoreDefaults": "用内置默认覆盖用户配置",
