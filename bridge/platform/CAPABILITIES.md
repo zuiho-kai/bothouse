@@ -72,6 +72,15 @@ Supplies model formatting guidance once per agent context. The Cloud Web adapter
 - discord: 不支持：The DSH currency and math guidance is specific to the Channels renderer.
 - feishu: 不支持：The DSH currency and math guidance is specific to the Channels renderer.
 
+## LocalDSHRoomResolver
+
+Maps a bridge session to its native DSH room so the management Activity page can group bridge rows with DSH rooms. Only the local DSH connection shares DSH room IDs.
+
+- cloud-web: 已接
+- dsh: 已接
+- discord: 不支持：Discord channels are not DSH rooms.
+- feishu: 不支持：Feishu chats are not DSH rooms.
+
 ## PlatformNoticer
 
 平台有要用户去修的事时，面板角色页在该平台下显示一行提醒（core/member_events.go，#1058）；Discord 用它提醒没开 Server Members Intent。平台事件（进群、表情回应、频道、语音、置顶）的平台支持见 docs/usage.zh-CN.md「平台事件触发器」。

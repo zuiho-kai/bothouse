@@ -498,6 +498,9 @@ paths:
                     是否联动一次 `events.whisper` 动画。缺省 `true`（老行为）。
                     **只有严格 `false` 才关闭**——其余值（含 `"false"` 字符串）一律按"要联动"处理。
                   example: false
+                chatReply:
+                  type: boolean
+                  description: 设为 `true` 时，桌面端优先展示这条对话回复。
                 speak:
                   type: boolean
                   default: false
@@ -4300,6 +4303,9 @@ components:
             显式 `false` = 只弹气泡，不查动画池、不换源。
             同样只有 `POST /broadcast` 会写；碎碎念与对话回复不写。
           example: true
+        chatReply:
+          type: boolean
+          description: 为 `true` 时，桌面端在任务结束提示前显示这条对话回复。
         voiceTo:
           type: string
           enum: [web, desktop]

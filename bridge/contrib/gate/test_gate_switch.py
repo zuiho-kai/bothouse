@@ -20,7 +20,17 @@ WIKI = TMP / "wiki"
 os.environ["GATE_WIKI"] = str(WIKI)
 switch = importlib.import_module("gate_switch")
 ctxsvc = sys.modules["ctxsvc"]
-PAGE = {"path": str(WIKI / "infra/vps.md"), "desc": "VPS 一览 | 6: - 代理端口 7890"}
+PAGE = str(WIKI / "infra/vps.md")
+
+
+def local_page(out):
+    """回答里本机 wiki 那一页。/context 的回答不只 wiki 页：11-03 起加记忆投票提示（30fddfff1），11-04 起材料折成目录、
+    前面一条【取正文】说明、命中行带 [#编号]（0daffaff0）。这里只核本机页在、命中那行在，不核整份回答。"""
+    paths = [w.get("path") for w in out["wiki"]]
+    assert "remote.md" not in paths, paths
+    hit = next((w for w in out["wiki"] if w.get("path") == PAGE), None)
+    assert hit is not None and "代理端口 7890" in hit["desc"], out
+    return hit
 
 
 def local_imports(module, seen=None):
@@ -102,12 +112,12 @@ class ContextRoute(unittest.TestCase):
 
     def test_gpu_mode_answers_from_the_local_wiki_without_forwarding(self):
         out = post(self.port, "/context?bot=sub1", {"key": "discord:1", "text": "代理端口多少", "bot": "sub1"})
-        self.assertEqual(out, {"wiki": [PAGE]})
+        local_page(out)
         self.assertEqual(Upstream.seen, [], "/context 不该转给远端闸门")
 
     def test_gate_off_still_answers_from_the_local_wiki(self):
         switch.state["upstream_ok"] = False
-        self.assertEqual(post(self.port, "/context", {"key": "k", "text": "代理端口"}), {"wiki": [PAGE]})
+        local_page(post(self.port, "/context", {"key": "k", "text": "代理端口"}))
 
     def test_missing_wiki_answers_no_pages(self):
         ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = TMP / "nope", {}, {}
@@ -130,9 +140,9 @@ class ContextRoute(unittest.TestCase):
         self.assertEqual(caught.exception.code, 404)
 
     def test_context_requests_are_logged_with_their_route(self):
-        post(self.port, "/context", {"key": "k", "text": "代理端口"})
+        out = post(self.port, "/context", {"key": "k", "text": "代理端口"})
         last = json.loads(Path(os.environ["SWITCH_LOG"]).read_text(encoding="utf-8").splitlines()[-1])
-        self.assertEqual((last["event"], last["route"], last["pages"]), ("context", "local", 1))
+        self.assertEqual((last["event"], last["route"], last["pages"]), ("context", "local", len(out["wiki"])))
 
 
 if __name__ == "__main__":

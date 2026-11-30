@@ -139,6 +139,7 @@ export interface PetRouteDeps {
   ) => Promise<GeneratedReply>;
   /** 读取对话记忆文件。 */
   readonly readMemory: () => Promise<Record<string, Record<string, { messages: ChatMemoryMessage[] }>>>;
+  readonly readChatHistory: (petId: string, entry: string) => Promise<ChatMemoryMessage[] | undefined>;
   /** 对话记忆文件路径。 */
   readonly memoryPath: string;
   /** 单次对话保留的轮数。 */

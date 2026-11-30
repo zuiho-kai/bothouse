@@ -17,7 +17,7 @@ type ImageAdmission =
 
 /** 对话领域：未命中返回 undefined，命中返回应答。 */
 export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): Promise<RouteResult | undefined> {
-  const { configPaths, log, memoryPath, memoryRounds, readMemory, requirePet } = deps;
+  const { configPaths, log, memoryPath, memoryRounds, readChatHistory, requirePet } = deps;
   const { body, method, rest, url } = input;
 
   // 已删宠物的残留历史：配置里已经没有这只宠物，GET /chat 读不到它，也就清不掉。
@@ -34,7 +34,7 @@ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): P
 
   // 对话：GET /chat 读最近记忆窗口（截尾 chatMemoryRounds 轮，一次读、不是轮询），
   // POST /chat 携带历史生成回复并写入记忆，DELETE /chat 删除记忆（按轮或整只）。
-  // 记忆唯一读写方是 host（memory.json），浏览器与桌面天然共享同一份。
+  // 宿主使用 memory.json；接入 bothouse 时由桥接服务保存对话，DELETE 只隐藏已选记录。
   if (rest === 'chat') {
     if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') return methodNotAllowed();
     try {
@@ -66,8 +66,7 @@ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): P
       if (!who.ok) return who.res;
       const petId = who.petId;
       if (method === 'GET') {
-        const mem = await readMemory();
-        const rawMessages = mem[who.entry]?.[petId]?.messages;
+        const rawMessages = await readChatHistory(petId, who.entry);
         // 记忆文件是合法 JSON 但 messages 不是数组时，slice() 会抛 slice is not a function：
         // 按空历史处理并记一行日志，不因为一条坏数据让整个历史接口报错。
         const list = Array.isArray(rawMessages) ? rawMessages.filter((m) => m && typeof m.content === 'string') : [];

@@ -268,14 +268,13 @@ var errChannelPageNotFresh = errors.New("not a fresh install")
 var startChannelPageFn = startChannelPageFirst
 
 // startChannelPageFirst: on a fresh install (no DSH set up for this machine), start the standalone channel page.
+// DSH is checked first also when the marker is there: a machine that once ran the page and has DSH set up
+// since (or a DSH holding the channels) keeps DSH; the marker is dropped so the page is not kept up beside
+// it (#2190 审查 10).
 func startChannelPageFirst(configPath string) (core.ChannelPage, error) {
-	if !core.ChannelPageWanted() {
-		if core.DSHRouteConfigured() {
-			return core.ChannelPage{}, errChannelPageNotFresh
-		}
-		if _, ok := core.FindLocalDSHHost(); ok { // DSH already serves this machine's channels
-			return core.ChannelPage{}, errChannelPageNotFresh
-		}
+	if core.ChannelPageYieldsToDSH() {
+		core.DropChannelPage("DSH serves this machine's channels")
+		return core.ChannelPage{}, errChannelPageNotFresh
 	}
 	return core.StartChannelPage(context.Background(), configPath)
 }

@@ -13,7 +13,12 @@
 // WebRTC on the computer side: node-datachannel (libdatachannel bindings, MPL-2.0, prebuilt for
 // macOS, Windows and Linux).
 import { createHash, createHmac, createPrivateKey, createPublicKey, generateKeyPairSync, sign, timingSafeEqual } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
 import WebSocket from 'ws';
 import { loadJSON, saveJSON } from './pairing.mjs';
 
@@ -56,6 +61,41 @@ export function outsideURL({ relay, hostId, device, token, name }) {
 }
 
 /**
+ * #2190 审查 3: node-datachannel is a native module (one build per OS and CPU), so the page bothouse runs
+ * without DSH (dsh_bundle, standalone.mjs) does not carry it. The first time a phone calls from outside it is
+ * installed next to the page with the npm that came with this node (the version collab/package.json pins),
+ * then loaded; DSH's own install already has it and loads it at once.
+ */
+export async function loadDatachannel({ logger, install = installDatachannel, dir = RTC_DIR } = {}) {
+  try {
+    return await import('node-datachannel');
+  } catch (error) {
+    if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+  }
+  const fromSide = () => import(pathToFileURL(createRequire(join(dir, 'package.json')).resolve('node-datachannel')).href);
+  try { return await fromSide(); } catch { /* not installed yet */ }
+  installing ??= install(dir, logger).finally(() => { installing = undefined; });
+  await installing;
+  return fromSide();
+}
+let installing;
+// Its own directory next to collab/: an npm install into <dsh>/node_modules would prune ws (not in a package.json there).
+const RTC_DIR = join(dirname(dirname(fileURLToPath(import.meta.url))), 'rtc');
+
+function installDatachannel(dir, logger) {
+  const version = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).dependencies['node-datachannel'];
+  const win = process.platform === 'win32';
+  const npm = join(dirname(process.execPath), win ? 'npm.cmd' : 'npm');
+  logger?.info?.('conest-collab: installing node-datachannel@%s into %s (phone from outside)', version, dir);
+  return new Promise((resolve, reject) => {
+    // 来源：npm install 首次下载预编译包，本机实测约 2 秒；给 5 分钟上限防网络慢。
+    execFile(npm, ['install', '--no-save', '--no-package-lock', '--no-audit', '--no-fund', '--prefix', dir, `node-datachannel@${version}`],
+      { timeout: 5 * 60_000, windowsHide: true, shell: win, env: { ...process.env, PATH: `${dirname(process.execPath)}${win ? ';' : ':'}${process.env.PATH ?? ''}` } },
+      (error, _out, err) => error ? reject(new Error(`npm install node-datachannel failed: ${String(err || error.message).trim().slice(-300)}`)) : resolve());
+  });
+}
+
+/**
  * Keeps one WebSocket to the relay while a remembered phone exists, answers phones' offers and
  * serves each phone's data channel by replaying its requests on a loopback copy of the pairing
  * listener's handler (same device checks as on the Wi-Fi).
@@ -64,7 +104,7 @@ export class PhoneRemote {
   /**
    * @param {{ host: import('./pairing.mjs').PairHost, handler: Function, identityFile: string, relay?: string, logger?: any, rtc?: () => Promise<any> }} opts
    */
-  constructor({ host, handler, identityFile, relay = DEFAULT_RELAY, logger, rtc = () => import('node-datachannel') }) {
+  constructor({ host, handler, identityFile, relay = DEFAULT_RELAY, logger, rtc = () => loadDatachannel({ logger }) }) {
     this.host = host;
     this.handler = handler;
     this.identity = loadIdentity(identityFile);
@@ -87,7 +127,11 @@ export class PhoneRemote {
   /** Connect or disconnect to match whether a remembered phone exists. */
   check() {
     if (this.stopped) return;
-    if (this.wanted()) { if (this.ws === undefined && this.timer === undefined) this.connect(); }
+    if (this.wanted()) {
+      // #2190 审查 3: load (install once, without DSH) the WebRTC module now, not while a phone waits for its answer.
+      this.rtcReady ??= this.rtc().catch(error => { this.rtcReady = undefined; this.logger?.warn?.('conest-collab: phone from outside unavailable: %s', error?.message ?? error); });
+      if (this.ws === undefined && this.timer === undefined) this.connect();
+    }
     else this.disconnect();
   }
 
