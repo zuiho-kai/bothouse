@@ -42,8 +42,8 @@ class Held:
 class LockTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ingest-lock-"))
-        self.keep = {k: getattr(I, k) for k in ("LOCK", "HOLDER", "LOG", "STATE", "LOCK_WAIT", "LOCK_STUCK")}
-        I.LOCK, I.HOLDER = self.tmp / ".ingest.lock", self.tmp / ".ingest.running"
+        self.keep = {k: getattr(I, k) for k in ("LOCK", "LOG", "STATE", "LOCK_WAIT", "LOCK_STUCK")}
+        I.LOCK = self.tmp / ".ingest.lock"
         I.LOG, I.STATE = self.tmp / "ingest.log", self.tmp / "s.sqlite"
         self.held = Held(I.LOCK)
 
@@ -72,7 +72,7 @@ class LockTest(unittest.TestCase):
 
     def test_stuck_holder_alerted(self):
         """A holder past LOCK_STUCK: logged and alerted once per holder, the round skipped at once (no wait)."""
-        I.HOLDER.write_text(json.dumps({"pid": self.held.pid, "since": time.time() - 9 * 3600,
+        I.holder().write_text(json.dumps({"pid": self.held.pid, "since": time.time() - 9 * 3600,
                                         "argv": ["--session", "0aa094a7"]}))
         I.LOCK_WAIT = 30  # would be waited out if the stuck holder were not noticed first
         with mock.patch.object(I, "alert") as alert, mock.patch.object(I, "state", return_value=None), \
@@ -87,7 +87,7 @@ class LockTest(unittest.TestCase):
 
     def test_young_or_gone_holder_not_alerted(self):
         for since, pid in ((time.time() - 3600, self.held.pid), (time.time() - 20 * 3600, 2 ** 22 + 12345)):
-            I.HOLDER.write_text(json.dumps({"pid": pid, "since": since, "argv": []}))
+            I.holder().write_text(json.dumps({"pid": pid, "since": since, "argv": []}))
             with mock.patch.object(I, "alert") as alert, open(I.LOCK, "w") as f:
                 with self.assertRaises(BlockingIOError):
                     I.take_lock(f, False, "--pending")
@@ -99,9 +99,10 @@ class LockTest(unittest.TestCase):
         self.held = Held(self.tmp / "other.lock")
         with open(I.LOCK, "w") as f:
             I.take_lock(f, True, "--pending")
-            h = json.loads(I.HOLDER.read_text())
+            h = json.loads(I.holder().read_text())
         self.assertEqual(h["pid"], os.getpid())
         self.assertLess(time.time() - h["since"], 60)
+        self.assertEqual(I.holder(), self.tmp / ".ingest.running")  # beside LOCK, never the real wiki's
 
     def test_selffix_done_gives_up(self):
         """--selffix-done used to wait for ever behind a stuck run (pid 88824, 2026-11-30); now it exits 1."""

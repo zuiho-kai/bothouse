@@ -260,7 +260,7 @@ STATE = WIKI / ".ingest.sqlite"
 LOG = WIKI / ".ingest.log"
 LOCK = WIKI / ".ingest.lock"
 QUEUE = WIKI / ".ingest.queue"  # sessions closed while a run held the lock; that run picks them up before exiting
-HOLDER = WIKI / ".ingest.running"  # {"pid", "since", "argv"} of the run holding LOCK (take_lock); already gitignored
+HOLDER = ".ingest.running"  # next to LOCK: {"pid", "since", "argv"} of the run holding it (take_lock); already gitignored
 # 用户 2026-11-30「整理锁加超时，占锁太久的报警并跳过这一轮」: 11-30 00:15 a run stuck on a dead network mount held LOCK
 # 18 h, unseen, and every waiter waited with it. Limits from .ingest.log 11-16..11-30, one round = up to its 「pushed」:
 # day rounds median 11 min, p95 100 min, p99 178 min; nightly (02-04 h start) longest 371 min.
@@ -4797,10 +4797,15 @@ def alert(db, kinds, text):
         db.commit()
 
 
+def holder():
+    """The holder record beside LOCK, so a test (or WIKI_DIR) that moves LOCK moves it too."""
+    return Path(LOCK).with_name(HOLDER)
+
+
 def lock_holder():
     """HOLDER's record if that process still runs, else None (an old run, or one from before HOLDER existed)."""
     try:
-        h = json.loads(HOLDER.read_text())
+        h = json.loads(holder().read_text())
         pid, since = int(h["pid"]), float(h["since"])
     except (OSError, ValueError, TypeError, KeyError):
         return None
@@ -4850,9 +4855,9 @@ def take_lock(lk, wait, what):
             check_stuck()
             raise BlockingIOError(f"{LOCK} still held after {LOCK_WAIT} s") from None
     try:
-        HOLDER.write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "argv": sys.argv[1:]}))
+        holder().write_text(json.dumps({"pid": os.getpid(), "since": time.time(), "argv": sys.argv[1:]}))
     except OSError as e:
-        log(f"lock: could not write {HOLDER.name}: {e}")
+        log(f"lock: could not write {HOLDER}: {e}")
 
 
 def alerted(db, kind):
