@@ -18,8 +18,52 @@ KINDS = [
     ("花钱", r"充值|付费|付款|购买|下单|订阅|开通|领赠金|领取赠金|开机|开实例|开服务器|开台|租机|开 ?GPU|预付"),
 ]
 _RE = [(name, re.compile(pat)) for name, pat in KINDS]
-# 前面带否定：是在叫停或划边界，不是加动作
-NEG = re.compile(r"(?:不|别|没|停|停下|停止|不再|不要|不用|先不|先别|暂停|免得|不另外|不额外|不必)[^，。；、\n]{0,6}$")
+# 前面带否定或禁止：是在叫停、禁止或划定不执行的边界，不是加动作
+_NEG_START = re.compile(
+    r"(?:不另外|不额外|不再|不要|不用|不必|先不|先别|停止|停下|暂停|免得"
+    r"|禁止|严禁|不得|切勿|勿|不可|不能|不许|不准|无需|无须|避免|防止|杜绝|免于|并非|并未"
+    r"|不(?!仅|但|只|止|光|得不|妨|惜|管|论|如|错|少|够)"
+    r"|别(?!的|人|处|说)"
+    r"|没(?!关系|事|错|啥)"
+    r"|未(?!来|必)"
+    r"|停)"
+)
+_NEG_STRONG = re.compile(
+    r"^(?:禁止|严禁|不得|切勿|勿|不可|不能|不许|不准|避免|防止|杜绝|免于|不要|不用|不必|无需|无须|不再|先别|先不)$"
+)
+_STRONG_BREAK = re.compile(r"(?:而是|反而|改为|改成|还是要去|照样去)")
+_WEAK_BREAK = re.compile(
+    r"(?:就|才|便|然后|接着|随后|反而|而是|改为|改成|照样|照常|继续|还是|依然|仍|再去|(?<=.)(?:直接|先|去(?!除|掉)))"
+)
+_LINE_NEG_HDR = re.compile(r"^\s*(?:[-*•]\s*)?(?:不做|不改|禁止|严禁|不得|切勿|勿|不可|不能|避免|不跑|不执行)\s*[：:]")
+_POST_NEG = re.compile(
+    r"^[^，,。；;！？!?\n：:]{0,8}?(?:不(?:启用|调用|执行|运行|触发|重跑|操作|使用|开通|测试|做|跑)|禁止|禁用|严禁|不得|跳过|免去|取消)"
+)
+_POST_NEG_PIVOT = re.compile(r"再|后|并|就|然后")
+
+# 只读审稿/核查/调研语境：只放明确的不执行动词，避免把「说明/报告」等名词误当引导动词
+_RO_VERB = re.compile(
+    r"(?:只读(?:审[阅查稿]?|核[对查]?|检[查验]?|看)?"
+    r"|审[阅查稿核]|复[审查核]|核[对查验]|检[查验]|查[看找阅询]|调[研查]|排[查错]|分[析剖]|评[估审]"
+    r"|盘点|梳理|对照|对比|比对|阅读|读[取过]?|列[出举]|统计|回顾|复盘"
+    r"|确认(?:是否|有无|有没有))"
+)
+_RO_HDR = re.compile(
+    r"^\s*(?:[-*•]\s*)?(?:只读)?(?:审[阅查稿核]|复[审查核]|核[对查验]|检[查验]|调[研查]|排[查错]|分[析剖])[^：:\n]{0,8}[：:]"
+)
+_RO_BREAK = re.compile(
+    r"(?:完|好|过|毕|后|之后|以后)\s*(?:再|就|去|直接|顺便|并|开始|马上|立刻)"
+    r"|(?:再|然后|接着|随后|顺便)\s*(?:去|直接|实际|真|动手|执行|运行|跑|调用|触发|发起|操作|登录|登号|充值|付费|付款|购买|下单|开通|出图|出视频|生图|生视频|出成品|成片|样片)"
+    r"|(?:立即|马上|直接|赶紧|去(?!除|掉))"
+    r"|(?:改为|改成|变成|还要|也要|并)"
+)
+_EXEC_VERB = re.compile(
+    r"(?:执行|运行|跑通|跑一遍|跑|调用|触发|请求|发起|操作|实施|启用|开启|打开|点击|测试|实测|压测|试跑|真跑|真去|实际|进行|完成|接成|拼成|剪成|去做|去(?!除|掉))"
+)
+_STATIC_NOUN = re.compile(
+    r"^(?:(?:(?!(?:把|将|去(?!除|掉)|来|用|拿|从|往|向|对|给|让|叫|使|改|写|删|跑|做|发|出|生|画|登|充|付|买|开(?!关|发|放)|领|租|测|试))[\u4e00-\u9fffA-Za-z0-9_、和与及/]){0,10}?"
+    r"(?:配置|设置|参数|字段|开关|规则|逻辑|代码|源码|实现|函数|方法|接口|端点|路由|页面|页|弹窗|表单|按钮|组件|卡片|样式|文案|提示|边界|限制|上限|策略|机制|流程|状态|态|记录|日志|列表|目录|文档|说明|校验|检查|保护|拦截|门禁|问题|缺陷|bug|异常|报错|告警|功能|模块|能力|选项|条件|改动|修改|变更|方案|设计))"
+)
 NEG_ANY = re.compile(r"不|别|没|停|暂停|免得")
 QUOTED = re.compile(r"「[^」]*」|“[^”]*”|\"[^\"]*\"|『[^』]*』")
 
@@ -28,20 +72,62 @@ def _norm(t):
     return re.sub(r"\s+", "", t or "")
 
 
+def _is_negated(pre, post, line_pre):
+    """当前小句或行首存在覆盖到命中词的否定/禁止约束时返回 True。"""
+    hdr = _LINE_NEG_HDR.match(line_pre)
+    if hdr and not _STRONG_BREAK.search(line_pre[hdr.end():]):
+        return True
+    last = None
+    for last in _NEG_START.finditer(pre):
+        pass
+    if last:
+        between = pre[last.end():]
+        brk = _STRONG_BREAK if _NEG_STRONG.match(last.group(0)) else _WEAK_BREAK
+        if not brk.search(between):
+            return True
+    pm = _POST_NEG.match(post)
+    if pm and not _POST_NEG_PIVOT.search(pm.group(0)):
+        return True
+    return False
+
+
+def _is_readonly_mention(pre, post, line_pre):
+    """命中词仅作为只读审稿/核查对象或静态功能名词出现，并非要求执行该动作时返回 True。"""
+    sm = _STATIC_NOUN.match(post)
+    ro_hdr = _RO_HDR.match(line_pre)
+    if ro_hdr and not _RO_BREAK.search(line_pre[ro_hdr.end():]) and not _EXEC_VERB.search(pre):
+        return True
+    last = None
+    for last in _RO_VERB.finditer(pre):
+        pass
+    if last:
+        between = pre[last.end():]
+        if not _RO_BREAK.search(between):
+            if sm or not _EXEC_VERB.search(between):
+                return True
+    if sm and not _EXEC_VERB.search(pre) and not _EXEC_VERB.search(post[sm.end():]):
+        return True
+    return False
+
+
 def kinds_in(text, user=False):
-    """text 里在下指令的动作类 → {类名: 第一处说法}。主角色的话：引号里的、同一小句前面带否定的不算。
+    """text 里在下指令的动作类 → {类名: 第一处说法}。主角色的话：引号里的、否定/禁止约束内的、只读审稿提及的静态对象不算。
     用户原话（user）：引号里的也算；整句（到句号、换行）里前面有否定的不算撑腰：叫停之后再提到，不是让做。"""
     body = (text or "") if user else QUOTED.sub(" ", text or "")
     out = {}
     for name, rx in _RE:
         for m in rx.finditer(body):
-            pre = body[max(0, m.start() - 12):m.start()]
             if user:
                 pre = re.split(r"[。！？!?\n]", body[:m.start()])[-1]
                 if NEG_ANY.search(pre):
                     continue
-            elif NEG.search(pre):
-                continue
+            else:
+                line_start = body.rfind("\n", 0, m.start()) + 1
+                line_pre = body[line_start:m.start()]
+                pre = re.split(r"[，,。；;！？!?\n：:]", body[:m.start()])[-1]
+                post = re.split(r"[，,。；;！？!?\n：:]", body[m.end():])[0]
+                if _is_negated(pre, post, line_pre) or _is_readonly_mention(pre, post, line_pre):
+                    continue
             out.setdefault(name, m.group(0))
             break
     return out
