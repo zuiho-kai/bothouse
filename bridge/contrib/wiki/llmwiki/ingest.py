@@ -41,6 +41,7 @@ import consolidate  # shared family merge/split rules
 import lossless  # reject writes that forget existing facts
 import lint  # MAX_TOPICS and README topic counting: split_pass must count topics exactly as lint does
 import sessionlog  # the unified session record: every runtime's sessions, one format (sessionlog.py docstring)
+import forum_rules  # memory forum: thread/floor tags; new lines are placed in threads right after invalidate
 import invalidate  # write-time contradiction check (Graphiti): superseded lines → the page's 「## 历史」
 import block_contract  # immutable source blocks, program-owned moves and reviewed replacements
 import restate  # nightly: one page's old and new statements of the same thing → one current line, old lines → 「## 历史」
@@ -585,6 +586,8 @@ R4 只改 MEMORY.md、log.md、各域目录里的 *.md（含子域子目录）�
 1. 读 CLAUDE.md、下列每个页面所在目录的 README、下列每个页面。
 2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：保留现状要点，加一行指向各分页的 [[链接]]）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
    按原页的小节或子主题把其余行原样搬进同目录的分页（完整 frontmatter：name、description、metadata.scope），各页都降到预算 @SPLIT_TARGET@ 以下。
+   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行是记忆论坛的一个帖，按帖编号分组，同一帖的行（连同标注原样）搬进同一页，不拆帖；
+   一帖就是一个子主题，先按帖分页，没标注的行再按小节归到最近的帖所在页。脚本核对，一帖散到两页整次回滚。
 3. 写 `<d>/<X>/README.md`（标题行 + 每页一行 `- [名](名.md) — 描述`）；父目录 README 里原来那一行改成目录行 `- [<X>](<X>/README.md) — <描述>`，不新增父目录条目（页面已是总览时只在 `<d>/<X>/README.md` 加分页行）。
 4. grep 全库 `[[<X>]]`，指向已搬到分页内容的改成分页名；相对路径链接 `](…<X>.md)` 改到新位置。
 5. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md，如 refs/papers/x>`，下面每页一行说明搬了什么。
@@ -607,6 +610,7 @@ R4 只改下列页面、它同目录的已有页面和 log.md（只追加）；�
 ## SOP
 1. 读 CLAUDE.md、页面所在目录的 README 和目录里每一页。
 2. 按子主题挑出原页里能归到某张同目录页的整段，原样搬过去；原页降到预算 @SPLIT_TARGET@ 以下，接收的页不超过预算 @WARN@（下面列了各页余量）。
+   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行，同一帖编号的行要么都留下、要么一起搬进同一页（标注原样），不拆帖（脚本核对）。
 3. 原页「现状」里加一行，用 [[链接]] 指向接收了内容的页；接收页的 description 必要时补一句新主题（不改其他行）。
 4. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md>`，下面每页一行说明搬了什么去哪。
 5. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出原页。
@@ -2203,6 +2207,40 @@ def lint_errors():
     return "" if r.returncode == 0 else (r.stdout.strip() or r.stderr.strip()[-500:] or f"lint exit {r.returncode}")
 
 
+def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
+    """落帖（用户 11-30「我们要搭好框架……要全量做完」）：这一轮改过的事实页所在主题里，没标注的楼落进帖。
+    links = invalidate.run(links=…) 交回的 [(页, 旧行原文, 推翻它的新行原文)]：新行接旧行的帖号，旧行是结论楼则新行接任结论。
+    没推翻的交 forum_rules.plan 在同主题已有帖里挑，拿不准进总览帖，新名字对象才开新帖；模型走免费号池（forum_rules.free_ask）。
+    主题还没分过帖的不在这里整主题分（一轮 ingest 不替整主题重标），留给 06:00 扫尾（forum_threads.py assign）。
+    出错只记日志：落帖不挡这一轮入库，没落上的行 06:00 扫尾再落。返回落过的主题数。"""
+    root = Path(root)
+    exists = lambda rel: (root / rel).is_file()
+    done = 0
+    for topic in forum_rules.group_topics(invalidate.changed(root, head), exists):
+        try:
+            rels = forum_rules.topic_pages(root, topic)
+            pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
+            if not forum_rules.threads(pages):
+                if forum_rules.untagged(pages):
+                    log(f"forum {topic}: 主题还没分帖，新行留给 06:00 扫尾")
+                continue
+            lk = []
+            for rel, old, new in links:
+                tag = forum_rules.parse(old)
+                if rel in pages and tag:
+                    k = next((i for i, line in enumerate(pages[rel]) if line.strip() == new.strip()), None)
+                    if k is not None:
+                        lk.append((rel, k, tag))
+            out, _ = forum_rules.plan(topic, pages, ask or forum_rules.free_ask, lk, mode="ingest", log=log)
+            for rel, ls in (out or {}).items():
+                if ls != pages[rel]:
+                    (root / rel).write_text("\n".join(ls), encoding="utf-8")
+            done += out is not None
+        except Exception as e:  # noqa: BLE001 — 落帖不挡入库；06:00 扫尾兜底
+            log(f"forum {topic}: 落帖失败 {type(e).__name__}: {e}"[:300])
+    return done
+
+
 def acceptance(sids=(), max_delete=None, kind="ingest", coverage=None):
     """Checks run() does itself, whatever the model claims: lint (A1), a log.md entry per session (A2),
     only wiki pages touched (R9), no old line lost (lossless), no mass deletion. Models never commit, so their work is exactly the
@@ -2473,7 +2511,12 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         log(f"{label} part {n}/{len(extra_contexts) + 1} ${c2:.3f}: {out[-400:]}")
     out = combined() if ok else out
 
-    asked = {}
+    asked, placed = {}, {}
+
+    def thread_ask(prompt):  # 落帖走免费号池；accept() 会跑多次（修正轮、合并后重验），同一份输入只问一次
+        if prompt not in placed:
+            placed[prompt] = forum_rules.free_ask(prompt)
+        return placed[prompt]
 
     def ask(prompt):  # 过时检测用这一轮自己的引擎；同一份输入（修正轮、合并后重验）只问一次
         if prompt not in asked:
@@ -2487,11 +2530,14 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         if error:
             return error
         # Pure structure changes do not ask a model to reinterpret old facts.
+        # Reviewed replacements bind the exact final tree: neither invalidate nor thread placement touches them.
         if kind != "restructure" and not coverage["plan"]["updates"]:
+            links = []
             try:
-                invalidate.run(WIKI, ask=ask, log=lambda m: log(f"{label} {m}"))
+                invalidate.run(WIKI, ask=ask, log=lambda m: log(f"{label} {m}"), links=links)
             except Exception as e:  # noqa: BLE001 — preserve the product's existing diagnostic behavior
                 log(f"{label} invalidate failed: {type(e).__name__}: {e}")
+            forum_place(WIKI, links, thread_ask, log=lambda m: log(f"{label} {m}"))
         return "\n".join(e for e in (acceptance(sids, max_delete, kind, coverage=coverage), check and check()) if e)
 
     def settle(answer):
@@ -2863,9 +2909,34 @@ def split_check(pages):
     if fam:
         out.append(f"SPLIT: family name(s): {', '.join(fam)} — a part may not be named <X>-… next to <X> (or <X> next "
                    "to <X>-…): the family merge would put it back; name parts by their subtopic")
-    return "\n".join(out)
+    return "\n".join(out + [x for x in [thread_whole(pages)] if x])
 
 
+def thread_whole(pages):
+    """SPLIT 整帖搬（用户 11-30「做梦那个也要改」，记忆论坛一帖一个对象）：拆之前只在一页上的帖（HEAD 里看），
+    拆完还得只在一页上（原页目录、split_home 里找）。帖编号、标注语法见 forum_rules。返回违规说明，"" = 过。"""
+    before = {}
+    for p in pages:
+        for ln in git("show", f"HEAD:{p}").split("\n"):
+            t = forum_rules.parse(ln)
+            if t:
+                before.setdefault(t.tid, set()).add(p)
+    want = {tid for tid, ps in before.items() if len(ps) == 1}
+    if not want:
+        return ""
+    where = {}
+    for d in sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages}):
+        for f in sorted((WIKI / d).glob("*.md")) if (WIKI / d).is_dir() else []:
+            rel = f.relative_to(WIKI).as_posix()
+            for ln in f.read_text(encoding="utf-8", errors="replace").split("\n"):
+                t = forum_rules.parse(ln)
+                if t and t.tid in want:
+                    where.setdefault(t.tid, set()).add(rel)
+    bad = sorted((tid, sorted(ps)) for tid, ps in where.items() if len(ps) > 1)
+    if not bad:
+        return ""
+    return ("SPLIT: thread(s) cut across pages: " + "; ".join(f"{tid} → {', '.join(ps)}" for tid, ps in bad[:5])
+            + " — move whole threads: every line tagged with one 帖 id goes to the same page")
 
 
 def no_new_pages():
@@ -2974,7 +3045,8 @@ def split_pass(db, at=SPLIT_AT):
         log(f"split: {p} sits in a full README at MAX_DEPTH {MAX_DEPTH} → move lines into its directory's pages ({SPLIT_ENGINE})")
         sync_work()
         res = model_pass("split-full", SOP_SPLIT_FULL + "\n" + line + "\n同目录各页余量：\n" + sibling_room(p),
-                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure", check=no_new_pages)
+                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure",
+                         check=lambda: "\n".join(x for x in (no_new_pages(), thread_whole([p])) if x))
         remember(db, [p], res)
 
 
@@ -3531,7 +3603,9 @@ def propose_pass(label, it, text, sids, sources, engine):
                 return json.dumps(answer)
             order = {lossless.norm(line): min(op["facts"]) for op, _ in plan.done
                      for line in plan.quoted(op, op["lines"])}
-            invalidate.run(WORK, ask=ask, log=lambda msg: log(f"{label} {msg}"), order=order)
+            links = []
+            invalidate.run(WORK, ask=ask, log=lambda msg: log(f"{label} {msg}"), order=order, links=links)
+            forum_place(WORK, links, log=lambda msg: log(f"{label} {msg}"))
         summary = None if failed else propose.ingest(WORK, text, it["id"][:8], it["date"], rules, call, label, prepared,
                                                      cache=PROPOSE_DIR / "facts",
                                                      sessions=it.get("_sessions"), finish=finish,
@@ -4115,6 +4189,7 @@ def restate_pass():
         ok, summary, _ = ((True, "resumed candidate", []) if pending else
                           restate.restate(WIKI, commit=True, label=label,
                                           ask=lambda prompt: json.dumps(profile_ask(prompt), ensure_ascii=False),
+                                          thread_ask=forum_rules.free_ask,  # 按帖修：免费号池（用户 11-30）
                                           log=lambda m: log(f"{label}: {m}")))
     except Exception as e:
         log(f"{label} failed: {type(e).__name__}: {e}")
@@ -4192,6 +4267,21 @@ def lint_pass(db):
     if model_pass("lint", prompt, engine=LINT_ENGINE, max_delete=MAX_NET_DELETE * 3):
         db.execute("insert or replace into ingested values ('__lint__', 0, ?)", (time.time(),))
         db.commit()
+    forum_lint()
+
+
+def forum_lint():
+    """周 lint 的记忆论坛四项（lint.forum_warns：每行有帖、帖大小、一帖一结论、标题）：只记日志不拦（回填没跑完前大半主题没帖，
+    见 lint.FORUM_KINDS 旁的说明）；修是 06:00 扫尾和夜里 restate 修帖的事，不交 lint 模型手改标注。"""
+    try:
+        warns = lint.forum_warns(WIKI)
+    except Exception as e:  # noqa: BLE001 — 周检只是报数，坏了不挡 lint
+        log(f"lint forum: {type(e).__name__}: {e}")
+        return []
+    n = lint.forum_summary(warns)
+    log("lint forum (warn only): " + ", ".join(f"{k} {v}" for k, v in n.items())
+        + (f"; e.g. {warns[0][:200]}" if warns else ""))
+    return warns
 
 
 def dialog(path, offset, after=0, before=0, citations=None):
