@@ -74,8 +74,8 @@ kbd { font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border
 /* film card (dark frosted, right of the hero copy) */
 .film { position: relative; display: block; border-radius: 18px; overflow: hidden; background: var(--dark); color: #fff; box-shadow: 0 30px 60px -30px rgba(17,17,16,.45), 0 0 0 1px rgba(17,17,16,.1); transform: rotate(1.2deg); transition: transform .3s; }
 .film:hover { transform: rotate(0) translateY(-3px); }
-.film img { width: 100%; aspect-ratio: 16/10; object-fit: cover; opacity: .62; filter: saturate(.9); }
-.film .cap { position: absolute; left: 14px; right: 14px; bottom: 14px; display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(20,21,24,.55); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.12); }
+.film img { width: 100%; display: block; }
+.film .cap { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-top: 1px solid var(--dline); }
 .film .play { flex: none; width: 38px; height: 38px; border-radius: 50%; background: var(--acc); display: grid; place-items: center; }
 .film .play::after { content: ""; border-left: 11px solid #fff; border-top: 7px solid transparent; border-bottom: 7px solid transparent; margin-left: 3px; }
 .film b { display: block; font-weight: 500; font-size: 15px; }
@@ -103,7 +103,9 @@ kbd { font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border
 .phone .ph { display: flex; align-items: center; gap: 8px; padding: 6px 8px 12px; border-bottom: 1px solid var(--dline); font-size: 13px; }
 .phone .ph b { font-weight: 500; }
 .phone .ph small { margin-left: auto; color: var(--dmute); font: 11px var(--mono); }
-.msgs { flex: 1; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; gap: 10px; padding: 12px 4px 16px; min-height: 0; }
+/* overflow must spill at the bottom (not the top) so site.js can see it and drop the oldest whole message */
+.msgs { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 10px; padding: 12px 4px 16px; min-height: 0; }
+.msgs > :first-child { margin-top: auto; }
 .msg { display: flex; gap: 8px; align-items: flex-start; animation: pop .35s cubic-bezier(.2,.8,.2,1.2) both; }
 @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.98); } }
 .msg .av { flex: none; width: 26px; height: 26px; border-radius: 8px; background: #2a2c31 center/cover; display: grid; place-items: center; font-size: 11px; }
@@ -198,7 +200,16 @@ kbd { font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border
 .step p { color: var(--mute); font-size: 16px; max-width: 420px; }
 .step .scr { display: none; }
 .view { position: sticky; top: 15vh; height: 70vh; min-height: 460px; border-radius: 18px; background: var(--bg2); border: 1px solid var(--line); overflow: hidden; }
-.view .scr { position: absolute; inset: 0; display: grid; place-items: center; padding: 28px; opacity: 0; transform: translateY(14px) scale(.985); transition: opacity .5s, transform .5s; }
+.view .scr { position: absolute; inset: 0; display: grid; padding: 32px; opacity: 0; transform: translateY(14px) scale(.985); transition: opacity .5s, transform .5s; }
+.view .win { max-width: none; display: flex; flex-direction: column; }
+.view .wc { flex: 1; align-content: space-evenly; padding: 22px 24px; gap: 14px; }
+.view .msg .t { font-size: 15px; }
+.view .msg .av { width: 32px; height: 32px; }
+.view .msg.sys .t { font-size: 12.5px; }
+.view .room { padding: 18px; font-size: 14px; }
+.view .room .av { width: 36px; height: 36px; }
+.view .room ul { gap: 11px; font-size: 12.5px; margin-top: 18px; }
+.view .room .pg { margin-top: 22px; }
 .view .scr.on { opacity: 1; transform: none; }
 .win { width: 100%; max-width: 470px; background: var(--dark); color: #e9e9ec; border-radius: 14px; box-shadow: 0 30px 60px -30px rgba(17,17,16,.5); overflow: hidden; }
 .win .wb { padding: 10px 14px; border-bottom: 1px solid var(--dline); font: 11.5px var(--mono); color: var(--dmute); display: flex; gap: 8px; }
@@ -220,6 +231,32 @@ kbd { font: 500 11px/1 var(--mono); padding: 3px 5px; border-radius: 4px; border
 .notif img { width: 34px; height: 34px; border-radius: 9px; }
 .notif b { display: block; font-size: 13px; }
 .notif small { color: var(--mute); font-size: 13px; }
+
+.disp { display: grid; gap: 6px; margin-left: 34px; padding: 10px; border-left: 2px solid var(--acc); background: var(--dark2); border-radius: 4px 10px 10px 4px; }
+.disp > div { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.disp .av { width: 22px; height: 22px; border-radius: 6px; background: center/cover; flex: none; }
+.disp b { font-weight: 500; }
+.disp em { margin-left: auto; font: normal 11px var(--mono); color: #7fd6a8; border: 1px solid rgba(127,214,168,.35); padding: 1px 7px; border-radius: 999px; }
+.room ul { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 5px; font: 11px var(--mono); color: var(--dmute); }
+.room li::before { content: "○ "; }
+.room li.ok { color: #c9cbd1; } .room li.ok::before { content: "✓ "; color: #7fd6a8; }
+.room li.run { color: #ffb08f; } .room li.run::before { content: "● "; color: var(--acc); }
+.qs { display: grid; gap: 9px; padding: 14px; border-radius: 10px; background: var(--dark2); }
+.qs > div { display: grid; grid-template-columns: 22px 78px 1fr 40px; align-items: center; gap: 10px; font-size: 12.5px; }
+.qs img { width: 22px; height: 22px; border-radius: 6px; }
+.qs .b { height: 6px; border-radius: 3px; background: #2a2c31; overflow: hidden; }
+.qs .b i { display: block; height: 100%; background: #7fd6a8; border-radius: 3px; }
+.qs .p { font: 11px var(--mono); color: var(--dmute); text-align: right; }
+.qs .out span:nth-child(2), .qs .out .p { color: #ff6b5b; }
+.memrev { display: grid; gap: 6px; padding: 12px 14px; border-radius: 10px; background: var(--dark2); font-size: 13px; }
+.memrev h6 { margin: 0 0 4px; font: 500 11px var(--mono); color: var(--dmute); }
+.memrev b { display: inline-block; width: 20px; color: #7fd6a8; font-family: var(--mono); }
+.pr { padding: 14px; border-radius: 12px; background: var(--dark2); display: grid; gap: 8px; font-size: 13px; }
+.pr h6 { margin: 0 0 4px; font-size: 14px; font-weight: 500; color: #fff; }
+.pr > div { display: flex; justify-content: space-between; color: var(--dmute); }
+.pr em { font: normal 12px var(--mono); color: #7fd6a8; }
+.win .notif { max-width: none; }
+.notif.done { justify-content: center; } .notif.done span { color: var(--ok); font-size: 18px; }
 
 /* ---------- 04 bento ---------- */
 .bento { display: grid; grid-template-columns: 1.15fr 1fr; grid-template-rows: auto auto; gap: 16px; margin-top: 56px; }

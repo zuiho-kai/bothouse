@@ -161,8 +161,11 @@ const FLOW = STEP / 2; // the dispatch light lands within half a step, before th
 
 // ---------- night timeline: step list drives the sticky viewport (diabrowser.com-style) ----------
 (function () {
-  const steps = $$(".step"), scrs = $$(".view .scr");
+  const steps = $$(".step"), view = $(".night .view");
   if (!steps.length) return;
+  // one copy of each screen lives in its step (shown inline on phones); the desktop viewport shows clones of them
+  if (view) steps.forEach((s) => { const c = $(".scr", s); if (c) view.appendChild(c.cloneNode(true)); });
+  const scrs = $$(".view .scr");
   const io = new IntersectionObserver((es) => es.forEach((e) => {
     if (!e.isIntersecting) return;
     const i = steps.indexOf(e.target);

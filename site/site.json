@@ -17,6 +17,8 @@
     "brand-claude.png": "bridge/web/public/avatars/brand-claude.png",
     "brand-openai.png": "bridge/web/public/avatars/brand-openai.png",
     "brand-gemini.png": "bridge/web/public/avatars/brand-gemini.png",
-    "brand-deepseek.png": "bridge/web/public/avatars/brand-deepseek.png"
+    "brand-deepseek.png": "bridge/web/public/avatars/brand-deepseek.png",
+    "promo-clean.en.jpg": "site/assets/promo-clean.en.jpg",
+    "promo-clean.zh.jpg": "site/assets/promo-clean.zh.jpg"
   }
 }
