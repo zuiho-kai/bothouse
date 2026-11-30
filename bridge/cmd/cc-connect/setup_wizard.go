@@ -212,6 +212,8 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	}
 	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH()
 	// #2185: a fresh install opens the channel page and is chatting at once; the wizard stays for Discord and the rest.
+	// #2195: start the downloads the first apply needs (uv, Python) now, not when the page applies the members
+	go core.PrefetchFirstRunTools(cfg.DataDir)
 	if page, err := startChannelPageFn(configPath); err == nil {
 		announceChannelPage(page.URL, linkFile, tryBrowser)
 	} else {
