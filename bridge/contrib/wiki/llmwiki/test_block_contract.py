@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -778,21 +779,53 @@ class ArchiveRotation(unittest.TestCase):
             (I.WORK / "misc/source.md").write_text(PAGE + FACT + "- dirty rejected\n", encoding="utf-8")
             (I.WORK / "untracked.md").write_text("untracked\n", encoding="utf-8")
         head = self.git("rev-parse", "HEAD")
+        before = set(self.archives_now())
         I.replace_work(head)
-        archived = next(p for p in (self.repo / ".ingest-archives").glob("*/worktree") if p != I.WORK)
-        # Keep the newest newly archived one when multiple exist
-        archives = sorted((self.repo / ".ingest-archives").glob("*/worktree"),
-                          key=lambda p: (p / ".git").stat().st_mtime, reverse=True)
-        archived = archives[0]
+        archived, = set(self.archives_now()) - before
         if extra_sibling:
             (archived.parent / "keep-sibling.txt").write_text("do not delete parent\n", encoding="utf-8")
+        if age_hours:  # back-date the stamp replace_work() wrote into the wrapper name
+            stamp, rest = archived.parent.name.split("-", 1)
+            older = archived.parent.with_name(f"{int(stamp) - int(age_hours * 3600)}-{rest}")
+            older.mkdir()
+            self.git("worktree", "move", str(archived), str(older / "worktree"))
+            for leftover in archived.parent.iterdir():
+                leftover.rename(older / leftover.name)
+            archived.parent.rmdir()
+            archived = older / "worktree"
         if locked:
             self.git("worktree", "lock", str(archived))
-        if age_hours:
-            ts = (archived / ".git").stat().st_mtime - age_hours * 3600
-            os.utime(archived, (ts, ts))
-            os.utime(archived / ".git", (ts, ts))
         return archived
+
+    def archives_now(self):
+        return list((self.repo / ".ingest-archives").glob("*/worktree"))
+
+    def test_archive_age_counts_from_archiving_not_from_work_creation(self):
+        # WORK made 48h ago, archived just now: the archive is fresh and survives this round's cleanup,
+        # whether or not this Git's `worktree move` rewrites .git (it did not before 2.48).
+        I.sync_work()
+        (I.WORK / "untracked.md").write_text("candidate\n", encoding="utf-8")
+        old = time.time() - 48 * 3600
+        for p in (I.WORK, I.WORK / ".git", I.WORK / "untracked.md"):
+            os.utime(p, (old, old))
+        real_move = I.block_contract.git
+
+        def move_keeping_mtimes(cwd, *args):
+            out = real_move(cwd, *args)
+            if args[:2] == ("worktree", "move"):
+                os.utime(Path(args[3]) / ".git", (old, old))
+                os.utime(Path(args[3]), (old, old))
+            return out
+        with patch.object(I.block_contract, "git", move_keeping_mtimes):
+            I.replace_work(self.git("rev-parse", "HEAD"))
+        archived, = self.archives_now()
+        summary = I.clean_archives(auto=True)
+        self.assertEqual(summary["removed"], 0)
+        self.assertEqual(summary["kept_recent"], 1)
+        self.assertTrue((archived / "untracked.md").exists())
+        # A day later it is expired by the same stamp.
+        self.assertEqual(I.clean_archives(now=time.time() + 25 * 3600)["removed"], 1)
+        self.assertFalse(archived.parent.exists())
 
     def _run_cli(self, *args):
         env = {
