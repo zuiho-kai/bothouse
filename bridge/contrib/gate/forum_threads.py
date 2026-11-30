@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """记忆论坛楼层帖（#1177）：新内容先找同题帖跟楼，没有才开新帖；手工合帖、挪楼。
 
-归帖就写在 wiki 行尾（forum_scores.TAG：<!-- 帖 t编号·N楼 -->，一楼那行另带 题「…」 述「…」），不另存表
+归帖就写在 wiki 行尾（forum_scores.TAG：<!-- 帖 t编号·N楼 -->，一楼那行另带 题「…」 述「…」 结论「…」），不另存表
 （用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）。编号、票按去掉标注后的行算，所以加标注不动旧票。
 读它的是 forum_scores.thread_of（推送）和 forum_page（网页）。改了主 wiki 就提交。
 
@@ -56,10 +56,6 @@ def load():
     return {"version": 2, "threads": fs.scan()}
 
 
-def _clean(x):
-    return re.sub(r"\s+", " ", (x or "").replace("-->", "->")).strip()
-
-
 def title_for(th, line):
     """帖子标题写回前重算（#1187）：从一楼原文截出来的标题（是原文开头一段，不是模型起的问句）按 forum_page.title_of 重截，
     这样括号、引号、网址、时间里不会断开；模型起的标题原样留。"""
@@ -72,10 +68,10 @@ def title_for(th, line):
 
 
 def tag_of(th, f, line=""):
-    t = f" <!-- 帖 {th['tid']}·{f['floor']}楼"
-    if f["floor"] == 1 and (th.get("title") or th.get("desc")):
-        t += f" 题「{_clean(title_for(th, line))}」" + (f" 述「{_clean(th['desc'])}」" if th.get("desc") else "")
-    return t + " -->"
+    """标注文字（语法在 forum_rules.render）；结论楼标记跟着楼走，重排楼号不丢。"""
+    one = f["floor"] == 1 and (th.get("title") or th.get("desc"))
+    return fs.rules.render(th["tid"], f["floor"], conclusion=bool(f.get("conclusion")),
+                           title=title_for(th, line) if one else "", desc=th.get("desc", "") if one else "")
 
 
 def save(t):

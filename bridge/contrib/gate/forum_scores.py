@@ -112,13 +112,30 @@ def page_key(rel, root=None):
     return "~/" + full.relative_to(h).as_posix() if full.is_relative_to(h) else full.as_posix()
 
 
-# 楼层帖标注（#1177，用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）：行尾 <!-- 帖 t编号·N楼 题「…」 述「…」 -->，
-# 题、述只写在一楼那行。编号、票按去掉标注后的行算，加标注不动旧编号和旧票。
-TAG = re.compile(r"\s*<!-- 帖 (t[0-9a-f]{10})·(\d+)楼(?: 题「(.*?)」(?= 述「| -->))?(?: 述「(.*?)」(?= -->))? -->\s*$")  # 题、述里可以有「」
+# 楼层帖标注（#1177，用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）：语法、正则、去标注都在 wiki 程序的
+# forum_rules.py（llmwiki/，写标注的 ingest/整理和读标注的 lint/lossless 共用一份）。编号、票按去掉标注后的行算。
+def _rules():
+    """载入 forum_rules：本目录 → 仓库检出/装好的数据目录旁的 wiki/llmwiki → wiki-programs/llmwiki → 主 wiki 的 bin。
+    都没有就报错，不各自再抄一份正则（以前四份各写各的）。"""
+    import importlib.util, sys
+    if "forum_rules" in sys.modules:
+        return sys.modules["forum_rules"]
+    here = Path(__file__).resolve().parent
+    for d in (here, here.parent / "wiki" / "llmwiki", here.parent / "wiki-programs" / "llmwiki", WIKI / "bin"):
+        f = d / "forum_rules.py"
+        if f.is_file():
+            spec = importlib.util.spec_from_file_location("forum_rules", f)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["forum_rules"] = mod
+            spec.loader.exec_module(mod)
+            return mod
+    raise ImportError(f"找不到 forum_rules.py（找过 {here}、{here.parent}/wiki/llmwiki、{here.parent}/wiki-programs/llmwiki、"
+                      f"{WIKI}/bin）：桥装 wiki 程序时会放到 <数据目录>/wiki/llmwiki/")
 
 
-def bare(line):
-    return TAG.sub("", line).strip()
+rules = _rules()
+TAG = rules.TAG  # 严格：编号、楼号、结论、题、述
+bare = rules.bare
 
 
 def entry_id(rel, line, root=None):
@@ -164,7 +181,8 @@ def date_of(text):
 
 
 def scan():
-    """读各库 wiki 行尾的标注 → [帖子 {tid, title, desc, floors: [{floor, id: 页#哈希, date}], pages}]，楼按楼号排。"""
+    """读各库 wiki 行尾的标注 → [帖子 {tid, title, desc, conclusion, floors: [{floor, id: 页#哈希, date, conclusion}], pages}]，楼按楼号排。
+    帖的 conclusion = 标了「结论」那楼的原文（去标注、去列表符）；没标结论楼的帖是空串。"""
     by = {}
     for r, f in md_files():
         try:
@@ -175,16 +193,18 @@ def scan():
             continue
         page = None
         for line in text.split("\n"):
-            m = TAG.search(line)
+            m = rules.parse(line)
             if not m:
                 continue
             page = page or page_key(f.relative_to(r).as_posix(), r)
-            cid = f"{page}#{hashlib.sha1(bare(line).encode()).hexdigest()[:10]}"
-            th = by.setdefault(m.group(1), {"tid": m.group(1), "title": "", "desc": "", "floors": []})
-            if m.group(3):
-                th["title"], th["desc"] = m.group(3), m.group(4) or ""
+            cid = f"{page}#{rules.line_hash(line)}"
+            th = by.setdefault(m.tid, {"tid": m.tid, "title": "", "desc": "", "conclusion": "", "floors": []})
+            if m.title:
+                th["title"], th["desc"] = m.title, m.desc
+            if m.conclusion:
+                th["conclusion"] = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", bare(line))
             if all(x["id"] != cid for x in th["floors"]):
-                th["floors"].append({"floor": int(m.group(2)), "id": cid, "date": date_of(bare(line))})
+                th["floors"].append({"floor": m.floor, "id": cid, "date": date_of(bare(line)), "conclusion": m.conclusion})
     for th in by.values():
         th["floors"].sort(key=lambda x: x["floor"])
         th["pages"] = sorted({x["id"].partition("#")[0] for x in th["floors"]})

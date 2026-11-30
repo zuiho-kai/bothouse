@@ -24,7 +24,7 @@ WARN = 0.8
 # a page this full (lines or chars) is split by ingest's split_pass; family merges stay below it (SOP v2 2026-10-25 relay
 # A2: 「每周整理的拆分线从 0.8 改成 0.9，避免合并后的页又被拆」)
 SPLIT_AT = 0.9
-FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # forum thread/floor tag (#1177, forum_scores.TAG): not counted, never split
+from forum_rules import FLOOR_TAG  # noqa: E402  forum thread/floor tag (#1177): not counted, never split; one regex for all (forum_rules)
 BODY_LINE = 300  # one bullet = one fact; longer lines dodge PAGE_LINES and are unreadable
 SECTIONS = ("现状", "关键事实", "决策与踩坑", "待办", "历史")  # 历史 optional: superseded lines kept verbatim (SOP v2)
 # verification bookkeeping that leaked onto a page instead of fixing the fact
@@ -38,7 +38,6 @@ UNANSWERED = re.compile(r"未答复")  # 「已提议，用户未答复」「橘
 SPECIAL = {"misc"}
 LINK = re.compile(r"\]\(([^)]+)\)")
 WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
-FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")
 FENCE = re.compile(r"\s*(```|~~~)")
 
 

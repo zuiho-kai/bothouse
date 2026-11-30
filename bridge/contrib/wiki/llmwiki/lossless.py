@@ -33,7 +33,7 @@ STRUCTURE = re.compile(r"\s*(#|```|~~~|\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?
 ENTRY = re.compile(r"\s*- \[[^\]]*\]\([^)]*\)")
 MDLINK = re.compile(r"\]\([^)]*\)")
 WIKILINK = re.compile(r"\[\[[^\]]*\]\]")
-FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # 论坛楼层帖标注（同 lint.FLOOR_TAG）：元数据，改标题、楼号不算丢内容
+from forum_rules import FLOOR_TAG  # noqa: E402  论坛楼层帖标注（共用 forum_rules）：元数据，改标题、楼号不算丢内容
 # 行尾四类标记（推论/推断/判断/推测，#1486）：元数据，补标、改标不算丢内容；剥掉再比，其余字照旧逐字比
 TAG = re.compile(r"(?:[。．.]\s*)?[（(](?:推论|推断|判断|推测)[）)]\s*[。．.]?\s*$")
 

@@ -274,6 +274,12 @@ def _thread_table():
             for th in {id(t): t for t in fs.thread_table().values()}.values() for f in th.get("floors", [])}
 
 
+def _conclusions():
+    """标了「结论」的楼（forum_rules.TAG）的 页#哈希 集合。"""
+    return {f["id"] for th in {id(t): t for t in fs.thread_table().values()}.values()
+            for f in th.get("floors", []) if f.get("conclusion")}
+
+
 def threads(posts):
     """帖子列表：每帖 {tid, title, desc, floors: [楼的 页#哈希…按票排], top, latest, …汇总}；posts 已按 forum_scores 排好，
     帖内保持这个顺序，帖子之间按最好那楼排（posts 里先出现的帖子在前）。每楼（posts 里那条）补上 tid 和楼号 floor
@@ -365,6 +371,35 @@ def _wiki_pages():
             yield r, f
 
 
+def _board(rel, root):
+    """版块 = 页所属主题（forum_rules.topic_of：按节拆的兄弟页同一主题）的上一级目录；顶层页的版块是它自己那级目录。
+    版块只按页路径算，不让模型起名（11-30 放行的设计）。"""
+    topic = fs.rules.topic_of(rel, lambda p: (root / p).is_file())
+    return topic.rpartition("/")[0]
+
+
+_btitles = {}
+
+
+def _board_title(root, board):
+    """版块显示名：那个目录 README.md 的第一个「# 」标题，没有就用目录名。"""
+    key = (root, board)
+    if key not in _btitles:
+        t = ""
+        try:
+            for x in (root / board / "README.md").read_text(encoding="utf-8", errors="ignore").splitlines()[:40]:
+                if x.startswith("# "):
+                    t = x[2:].strip()
+                    break
+        except OSError:
+            pass
+        name = t.split(" — ")[0].strip()
+        if not name or name == board:  # 目录 README 标题常写成「路径 — 说明」：只剩路径时用目录名
+            name = board.rpartition("/")[2] or board
+        _btitles[key] = name
+    return _btitles[key]
+
+
 def _read_file(root, f):
     try:
         st = f.stat()
@@ -381,7 +416,7 @@ def _read_file(root, f):
     ls = text.split("\n")
     m = re.search(r"^description:\s*(.+)$", "\n".join(ls[:40]), re.M)  # 同 _Pages.head
     ptitle = next((x[2:].strip() for x in ls if x.startswith("# ")), "") or f.stem
-    rows, fence, front = [], False, bool(ls and ls[0].strip() == "---")
+    rows, fence, front, sec = [], False, bool(ls and ls[0].strip() == "---"), ""
     for n, ln in enumerate(ls, 1):
         st_ = ln.strip()
         if front:
@@ -390,13 +425,18 @@ def _read_file(root, f):
         if st_.startswith("```"):
             fence = not fence
             continue
+        if not fence and ln.startswith("## "):  # 分节同 forum_rules.floors：只有「## 」换节
+            sec = ln[3:].strip()
         if fence or not is_item(ln):
             continue
         line = fs.bare(ln)
         title, rest = title_of(line)
-        rows.append((n, _hid(ln), title, rest, _Field(title), _Field(rest)))  # 标题、搜索字段随文件缓存，推送变了不重算
+        # 标题、搜索字段随文件缓存，推送变了不重算；历史节的行 = 旧说法（帖里折叠在最后、搜索排最后）
+        rows.append((n, _hid(ln), title, rest, _Field(title), _Field(rest), fs.rules.is_history(sec), fs.date_of(line)))
+    rel = f.relative_to(root).as_posix()
+    board = _board(rel, root)
     info = {"page": page, "title": ptitle, "desc": m.group(1).strip().strip('"') if m else "",
-            "stem": f.stem, "rows": rows}
+            "stem": f.stem, "rows": rows, "board": board, "board_title": _board_title(root, board)}
     _files[f] = ((st.st_mtime, st.st_size), info)
     return info
 
@@ -462,13 +502,16 @@ def _build(stamp):
     infos = [i for r, f in _wiki_pages() if (i := _read_file(r, f))]
     sig = data()
     table = _thread_table()
+    concl = _conclusions()
     known = {f"{p['page']}#{p['id']}": p for p in sig["posts"]}
     heads = {i["page"]: i for i in infos}
     threads_, posts, names = {}, {}, {}
 
     def thread(tid, title, desc, page):
         if tid not in threads_:
-            threads_[tid] = {"tid": tid, "title": title, "desc": desc, "page": page, "_f": []}
+            h = heads.get(page, {})
+            threads_[tid] = {"tid": tid, "title": title, "desc": desc, "page": page, "board": h.get("board", ""),
+                             "board_title": h.get("board_title", ""), "_f": []}
         return threads_[tid]
 
     def add(cid, post, ln):
@@ -480,7 +523,7 @@ def _build(stamp):
         posts[cid] = post
 
     for i in infos:
-        for n, h, title, rest, ft, fr in i["rows"]:
+        for n, h, title, rest, ft, fr, hist, date in i["rows"]:
             cid = f"{i['page']}#{h}"
             if cid in posts:
                 continue
@@ -489,29 +532,35 @@ def _build(stamp):
                 p = {"id": h, "title": title, "rest": rest, "page": i["page"], "page_title": i["title"],
                      "page_desc": i["desc"], "ups": fs.SELF_UPS, "downs": 0, "score": fs.confidence(fs.SELF_UPS, 0),
                      "folded": False, "alive": True, "pushed": 0, "cited": 0, "last": 0, "voters": []}
-            p = dict(p, _t=ft, _r=fr)
+            p = dict(p, _t=ft, _r=fr, _date=date, hist=hist, conclusion=cid in concl and not hist)
             add(cid, p, n)
     for cid, p in known.items():  # 页里已没有的行（推送时存的原文）：挂回它那页的帖
         if cid not in posts:
-            add(cid, dict(p, _t=_Field(p["title"]), _r=_Field(p["rest"])), 10 ** 6)
+            add(cid, dict(p, _t=_Field(p["title"]), _r=_Field(p["rest"]), _date="", hist=False, conclusion=False), 10 ** 6)
     rank = {f"{p['page']}#{p['id']}": k for k, p in enumerate(sig["posts"])}  # data() 的排序（票、用户轮推送）
     base = len(rank)
     for th in threads_.values():
         fl = th.pop("_f")
-        fl.sort(key=lambda p: (rank.get(f"{p['page']}#{p['id']}", base), p["ln"]))
+        # 1 楼结论置顶，正文楼按票（data() 的排序），历史节的旧说法在最后（11-30 放行的显示）
+        fl.sort(key=lambda p: (not p["conclusion"], p["hist"], rank.get(f"{p['page']}#{p['id']}", base), p["ln"]))
         for k, p in enumerate(fl, 1):  # 没归帖的行（一页一帖兜底、页里已没有的行）按帖内顺序编楼号，不拿行号/排序哨兵当楼号
             if not p["_tf"]:
                 p["floor"] = k
         th["_posts"] = fl
         th["floors"] = [f"{p['page']}#{p['id']}" for p in fl]
         th["n"] = len(fl)
+        th["old"] = sum(p["hist"] for p in fl)  # 旧说法 N 条
+        c = next((p for p in fl if p["conclusion"]), None)
+        th["conclusion"] = c["title"] if c else ""  # 列表里的「结论一句」= 结论楼的第一句（title_of）
+        th["conclusion_id"] = f"{c['page']}#{c['id']}" if c else ""
+        th["date"] = max((p["_date"] for p in fl), default="")  # 最近日期：各楼文字里最新的日期
         th["top"] = th["floors"][0]
         th["latest"] = max(fl, key=lambda f: f["floor"])
         th["latest"] = f"{th['latest']['page']}#{th['latest']['id']}"
         th["ups"], th["downs"] = sum(f["ups"] for f in fl), sum(f["downs"] for f in fl)
         th["pushed"], th["last"] = sum(f["pushed"] for f in fl), max(f["last"] for f in fl)
         th["alive"] = any(f["alive"] for f in fl)
-        th["_rank"] = rank.get(th["top"], base)
+        th["_rank"] = min((rank.get(c, base) for c in th["floors"]), default=base)  # 帖按它最好那楼排（一楼现在是结论楼）
         th["_title"], th["_desc"] = _Field(th["title"]), _Field(th["desc"])
         for p in fl:
             if p["page"] not in names:  # 页名 = 页标题 + 文件名（目录、页描述不算，用户 11-30 定）
@@ -555,12 +604,12 @@ def search(order, q):
                 strong |= in_t
             if ok and mine:
                 sc = 2 if strong else 1
-                hits.append((not p["alive"], -sc, p))
+                hits.append((not p["alive"], p["hist"], -sc, p))  # 旧说法（历史节）排最后
                 best = max(best, sc)
         if not hits and not (name_all and any(k[0] != "id" for k in toks)):
             continue
-        hits.sort(key=lambda x: (x[0], x[1]))
-        out.append((th, 3 if name_all else best, [h[2] for h in hits]))
+        hits.sort(key=lambda x: x[:3])
+        out.append((th, 3 if name_all else best, [h[3] for h in hits]))
     out.sort(key=lambda x: (not x[0]["alive"], -x[1], -len(x[2]), x[0]["_rank"]))
     return out
 

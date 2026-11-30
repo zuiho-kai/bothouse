@@ -127,5 +127,73 @@ class FullForum(unittest.TestCase):
         self.assertIn("描述页", self.titles(forum_page.page({"q": ["rsi"]})))
 
 
+class Sections(unittest.TestCase):
+    """读页分节：历史节的楼标 hist、排最后、不算正文楼；结论楼置顶；帖带版块、结论一句、最近日期、旧说法条数。"""
+    PAGES = {
+        "proj/README.md": "# proj — 项目目录说明\n",
+        "proj/h3/README.md": "# H3 出视频\n",
+        "proj/h3/video.md": "# H3 本机出视频\n\n## 现状\n- 11-29 重下权重以后本机能出片，每镜 77–94 秒。\n"
+                            "## 关键事实\n- 11-20 批量脚本 h3batch.sh 读列表文件，一行一镜。\n"
+                            "## 历史\n- 11-10 当时权重坏了，本机不能出片，记下来备查。\n",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        for rel, text in self.PAGES.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        sig = {"posts": [], "on": True, "rounds": 0, "ups": 0, "downs": 0, "cited": 0, "last_vote": 0}
+        self.concl = set()
+        self.patches = [mock.patch.object(forum_page.fs, "WIKI", root), mock.patch.object(forum_page.fs, "roots", lambda: [root]),
+                        mock.patch.object(forum_page, "EXP", root), mock.patch.object(forum_page, "data", lambda: sig),
+                        mock.patch.object(forum_page, "_thread_table", dict), mock.patch.object(forum_page, "STAMP_EVERY", 0),
+                        mock.patch.object(forum_page, "_conclusions", lambda: self.concl)]
+        for p in self.patches:
+            p.start()
+        forum_page._built.clear()
+        forum_page._files.clear()
+        forum_page._btitles.clear()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        forum_page._built.clear()
+        forum_page._files.clear()
+        forum_page._btitles.clear()
+        self.tmp.cleanup()
+
+    def whole(self):
+        out = forum_page.page({"limit": ["50"]})
+        th = out["threads"][0]
+        return th, forum_page.page({"t": [th["tid"]]})["posts"]
+
+    def test_history_folded_board_and_date(self):
+        th, posts = self.whole()
+        self.assertEqual((th["n"], th["old"]), (3, 1))
+        self.assertEqual((th["board"], th["board_title"]), ("proj/h3", "H3 出视频"))
+        self.assertTrue(th["date"].endswith("11-29"), th["date"])  # 楼里最新的日期（date_of 补年份）
+        self.assertEqual(th["conclusion"], "")  # 还没回填结论标记
+        self.assertEqual([p["hist"] for p in posts], [False, False, True])  # 历史节的楼排最后
+        self.assertIn("不能出片", posts[-1]["title"])
+
+    def test_conclusion_floor_pinned(self):
+        _, posts = self.whole()
+        fact = next(p for p in posts if "h3batch" in p["title"])
+        old = next(p for p in posts if p["hist"])
+        self.concl.update({f"{fact['page']}#{fact['id']}", f"{old['page']}#{old['id']}"})  # 历史节的结论标记不算
+        forum_page._built.clear()
+        th, posts = self.whole()
+        self.assertTrue(posts[0]["conclusion"])
+        self.assertIn("h3batch", posts[0]["title"])
+        self.assertIn("h3batch", th["conclusion"])
+        self.assertFalse(posts[-1]["conclusion"])
+
+    def test_history_hits_last(self):
+        out = forum_page.page({"q": ["出片"]})
+        hits = {p["page"] + "#" + p["id"]: p for p in out["posts"]}
+        self.assertEqual([hits[h]["hist"] for h in out["threads"][0]["hits"]], [False, True])
+
+
 if __name__ == "__main__":
     unittest.main()
