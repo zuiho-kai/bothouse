@@ -1298,12 +1298,10 @@ def replace_work(head):
     if (WORK / ".git").exists():
         archives = REPO / ".ingest-archives"
         archives.mkdir(exist_ok=True)
-        archived = Path(tempfile.mkdtemp(dir=archives)) / "worktree"
+        # The archive time is written into the wrapper name; clean_archives() reads it back.
+        # File mtimes are not a record: whether `git worktree move` rewrites .git depends on the Git version.
+        archived = Path(tempfile.mkdtemp(prefix=f"{int(time.time())}-", dir=archives)) / "worktree"
         block_contract.git(REPO, "worktree", "move", str(WORK), str(archived))
-        try:
-            os.utime(archived, None)
-        except OSError:
-            pass
         log(f"retained worktree: {archived}")
     block_contract.git(REPO, "worktree", "add", "--detach", str(WORK), head)
 
@@ -1339,6 +1337,22 @@ def _remove_empty_archive_parent(wt_path, archives_dir):
             parent.rmdir()
         except OSError:
             pass
+
+
+ARCHIVE_STAMP = re.compile(r"(\d{10,})-")
+
+
+def _archived_at(wt_path, archives_dir):
+    """When replace_work() archived `wt_path`: the epoch in its wrapper name.
+
+    Wrappers from before the stamp: the wrapper's own mtime, set once when the worktree moved into it.
+    Never the worktree's .git or its files: those carry the time WORK was created or last edited.
+    """
+    parent = wt_path.parent
+    if parent == archives_dir:
+        return wt_path.stat().st_mtime
+    m = ARCHIVE_STAMP.match(parent.name)
+    return int(m.group(1)) if m else parent.stat().st_mtime
 
 
 def clean_archives(max_age_hours=None, dry_run=False, now=None, auto=False):
@@ -1381,9 +1395,7 @@ def clean_archives(max_age_hours=None, dry_run=False, now=None, auto=False):
         if is_prunable or not wt_path.exists():
             prunable_targets.append(wt_path)
             continue
-        marker = wt_path / ".git"
-        stat_target = marker if marker.exists() else wt_path
-        if stat_target.stat().st_mtime > cutoff:
+        if _archived_at(wt_path, archives_dir) > cutoff:
             summary["kept_recent"] += 1
             continue
         if dry_run:
