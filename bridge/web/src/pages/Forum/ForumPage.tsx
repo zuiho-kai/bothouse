@@ -6,6 +6,7 @@ import { Button, LoadingState, PageHeader } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { getForum, type ForumPost, type ForumResp, type ForumThread, type ForumVoter } from '@/api/forum';
 import { forumTexts, type ForumTexts } from './texts';
+import { buildIndex, parseQuery, queryEmpty, searchForum, type ThreadHit } from './forumSearch';
 
 /**
  * 记忆论坛 (#1143): the memories each role gets per turn, as forum posts — a one-line title, up/down
@@ -18,21 +19,6 @@ import { forumTexts, type ForumTexts } from './texts';
  * the list shows threads; opening one (?t=<tid>) shows its answers ranked by votes, each with its floor
  * number (by time), date and source page. Threads come from the gate (forum_page.threads).
  */
-
-/** Same tokens as wiki_search.toks / forum.py: CJK bigrams, latin words >= 2, numbers >= 3, #ids. */
-export function toks(text: string): string[] {
-  const t = text.toLowerCase();
-  const out: string[] = [];
-  for (const s of t.match(/[一-鿿]+/g) || []) {
-    if (s.length === 1) out.push(s);
-    for (let i = 0; i < s.length - 1; i++) out.push(s.slice(i, i + 2));
-  }
-  for (const w of t.match(/[a-z][a-z0-9_.-]{1,}|\d{3,}|#[0-9a-f]{4,}/g) || []) out.push(w);
-  return out;
-}
-
-const haystack = (p: ForumPost) =>
-  [p.title, p.rest, p.page, p.page_title, p.page_desc, '#' + p.id].join(' ').toLowerCase();
 
 /** unix seconds → "11-06 13:33" in the viewer's time zone (like the static page's 北京时间). */
 export function when(sec: number): string {
@@ -126,45 +112,41 @@ export default function ForumPage() {
   const forum = data?.forum;
   const [params, setParams] = useSearchParams();
   const open = params.get('t') || '';
-  const ts = useMemo(() => toks(q), [q]);
-  const byKey = useMemo(() => {
-    const m = new Map<string, ForumPost>();
-    for (const p of forum?.posts ?? []) m.set(p.page + '#' + p.id, p);
-    return m;
-  }, [forum]);
-  // old gate without threads: every answer is its own thread
-  const threads: ForumThread[] = useMemo(
-    () =>
-      forum?.threads ??
-      (forum?.posts ?? []).map((p) => {
-        const k = p.page + '#' + p.id;
-        return { tid: 'p' + k, title: p.title, desc: '', floors: [k], top: k, latest: k, ups: p.ups, downs: p.downs, pushed: p.pushed, last: p.last, alive: p.alive };
-      }),
-    [forum],
-  );
+  const [showAll, setShowAll] = useState(false);
+  const query = useMemo(() => parseQuery(q), [q]);
+  const searching = !queryEmpty(query);
+  const ix = useMemo(() => buildIndex(forum?.posts ?? [], forum?.threads), [forum]);
+  const byKey = ix.byKey;
+  const threads = ix.threads;
+  // 搜索 (user 11-30): whole words, titles before body, only hit floors shown
+  const result = useMemo(() => (searching ? searchForum(ix, query) : null), [ix, query, searching]);
   const { live, gone } = useMemo(() => {
-    const hit = threads.filter((t) => {
-      if (!ts.length) return true;
-      const h = [t.title, t.desc, ...t.floors.map((k) => (byKey.get(k) ? haystack(byKey.get(k)!) : ''))].join(' ').toLowerCase();
-      return ts.every((x) => h.includes(x));
-    });
-    return { live: hit.filter((t) => t.alive), gone: hit.filter((t) => !t.alive) };
-  }, [threads, byKey, ts]);
+    const all: ThreadHit[] = result
+      ? result.threads
+      : threads.map((t) => ({ thread: t, floors: [], score: 0 }));
+    return { live: all.filter((h) => h.thread.alive), gone: all.filter((h) => !h.thread.alive) };
+  }, [result, threads]);
   const liveTotal = useMemo(() => threads.filter((t) => t.alive).length, [threads]);
-  const go = (tid: string) => setParams(tid ? { t: tid } : {});
+  const go = (tid: string) => {
+    setShowAll(false);
+    setParams(tid ? { t: tid } : {});
+  };
 
-  const row = (t: ForumThread, rank: number | null) => {
-    const top = byKey.get(t.top);
+  const row = (h: ThreadHit, rank: number | null) => {
+    const t = h.thread;
+    // searching: show the best hit floor, not the thread's top-voted one
+    const top = h.floors.length ? h.floors[0].post : byKey.get(t.top);
     return (
       <button
         key={t.tid}
         type="button"
         onClick={() => go(t.tid)}
         data-testid="forum-thread"
+        data-hit={h.floors.map((f) => f.post.id).join(' ') || undefined}
         className={cn('flex w-full gap-3 rounded-card bg-surface-raised px-3 py-2.5 text-left ring-1 ring-hairline hover:ring-accent-text', top?.folded && 'opacity-55')}
       >
         <div className="flex min-w-[52px] flex-col items-center text-[13px] tabular-nums">
-          <b className="text-ink">{T.floors(t.floors.length)}</b>
+          <b className="text-ink">{h.floors.length ? T.hitFloors(h.floors.length, t.floors.length) : T.floors(t.floors.length)}</b>
           <span className="text-xs text-green-700 dark:text-green-400">▲ {t.ups}</span>
           <span className="text-xs text-red-700 dark:text-red-400">▼ {t.downs}</span>
         </div>
@@ -177,8 +159,15 @@ export default function ForumPage() {
           {t.desc && <div className="mt-0.5 text-sm text-ink-soft">{t.desc}</div>}
           {top && (
             <div className="mt-1 truncate text-sm text-ink-soft">
-              <span className="text-ink-mute">{T.best} · {T.floorNo(top.floor)}：</span>
+              <span className="text-ink-mute">{h.floors.length ? T.hit : T.best} · {T.floorNo(top.floor)}：</span>
               {top.title}
+            </div>
+          )}
+          {h.floors.length > 0 && top?.rest && <div className="mt-0.5 line-clamp-2 text-xs text-ink-soft">{top.rest}</div>}
+          {h.floors.length > 1 && (
+            <div className="mt-0.5 truncate text-xs text-ink-mute">
+              {h.floors.slice(1, 3).map((f) => `${T.floorNo(f.post.floor)}：${f.post.title}`).join(' · ')}
+              {h.floors.length > 3 && ` · ${T.moreHits(h.floors.length - 3)}`}
             </div>
           )}
           <div className="mt-0.5 text-xs text-ink-mute">{T.threadStats(t.pushed, when(t.last))}</div>
@@ -188,6 +177,9 @@ export default function ForumPage() {
   };
 
   const cur = open ? threads.find((t) => t.tid === open) : undefined;
+  const curHits = cur && result ? result.threads.find((h) => h.thread.tid === cur.tid)?.floors : undefined;
+  const onlyHits = !!curHits?.length && !showAll;
+  const curFloors = cur ? (onlyHits ? curHits!.map((f) => f.key) : cur.floors) : [];
 
   let body;
   if (loading && !data) body = <LoadingState label={T.loading} />;
@@ -209,9 +201,16 @@ export default function ForumPage() {
               <h2 className="text-lg font-semibold text-ink">{cur.title}</h2>
               {cur.desc && <p className="mt-1 text-sm text-ink-soft">{cur.desc}</p>}
               <p className="mt-1 text-xs text-ink-mute">{T.floors(cur.floors.length)} · ▲ {cur.ups} ▼ {cur.downs}</p>
+              {!!curHits?.length && (
+                <label className="mt-1 flex items-center gap-1.5 text-xs text-ink-soft">
+                  <input type="checkbox" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} data-testid="forum-show-all" />
+                  {onlyHits ? T.onlyHits(curHits.length, q.trim()) + ' · ' : ''}
+                  {T.showAll(cur.floors.length)}
+                </label>
+              )}
             </div>
             <div className="space-y-2">
-              {cur.floors.map((k) => {
+              {curFloors.map((k) => {
                 const p = byKey.get(k);
                 if (!p) return null;
                 const tags = [T.floorNo(p.floor)];
@@ -239,13 +238,13 @@ export default function ForumPage() {
           autoFocus
           className="w-full rounded-card border border-hairline-strong bg-surface-raised px-3 py-2.5 text-base text-ink outline-none focus:ring-2 focus:ring-accent-text"
         />
-        {ts.length > 0 && <div className="-mt-2 px-0.5 text-xs text-ink-mute">{T.hits(live.length + gone.length)}</div>}
+        {result && <div className="-mt-2 px-0.5 text-xs text-ink-mute" data-testid="forum-hits">{T.hits(result.matched_threads, result.matched_floors)}</div>}
         <h2 className="text-base font-semibold text-ink">{T.posts}</h2>
-        <div className="space-y-2">{live.map((t, i) => row(t, i + 1))}</div>
+        <div className="space-y-2">{live.map((h, i) => row(h, i + 1))}</div>
         {gone.length > 0 && (
-          <details open={ts.length > 0}>
+          <details open={searching}>
             <summary className="cursor-pointer text-sm text-ink-soft">{T.gone(gone.length)}</summary>
-            <div className="mt-2 space-y-2">{gone.map((t) => row(t, null))}</div>
+            <div className="mt-2 space-y-2">{gone.map((h) => row(h, null))}</div>
           </details>
         )}
       </>
