@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	ccconnect "github.com/chenhg5/cc-connect"
 )
@@ -17,7 +18,8 @@ import (
 // A file belongs to a workspace task when it sits in that task's work folder: the handoff file
 // without its ".handoff.md" (or ".md") suffix, e.g. notes/code-art-metaphor-video-20261125/deliver/…
 // for notes/code-art-metaphor-video-20261125.handoff.md (ws-handoff-last.json records each task's chat).
-// Sending it to a conversation other than that task's chat or its workspace is refused.
+// Sending it to a conversation other than that task's chat, its workspace, or a workspace now
+// holding another task of the same chat is refused.
 func foreignMediaProblem(dataDir, target string, paths []string) string {
 	target = chatOf(target)
 	if target == "" || len(paths) == 0 {
@@ -38,6 +40,7 @@ func foreignMediaProblem(dataDir, target string, paths []string) string {
 	if json.Unmarshal(raw, &last) != nil {
 		return ""
 	}
+	holds := workspaceTaskChat(sendDataDir(dataDir), target)
 	for _, p := range paths {
 		abs, err := filepath.Abs(p)
 		if err != nil {
@@ -65,7 +68,7 @@ func foreignMediaProblem(dataDir, target string, paths []string) string {
 			if !strings.HasPrefix(abs, dir+string(filepath.Separator)) {
 				continue
 			}
-			if chatOf(t.Chat) == target || chatOf(t.WSKey) == target {
+			if chatOf(t.Chat) == target || chatOf(t.WSKey) == target || (holds != "" && chatOf(t.Chat) == holds) {
 				allowed = true
 				break
 			}
@@ -84,6 +87,34 @@ func foreignMediaProblem(dataDir, target string, paths []string) string {
 		}
 		sort.Strings(list)
 		return fmt.Sprintf("附件 %s 是别的频道那件活 %s 的成品，不能发到 %s；自测、探针请用自己做的测试素材", p, strings.Join(list, "、"), target)
+	}
+	return ""
+}
+
+// workspaceTaskChat is the chat of the task the workspace session holds now, "" when target is not
+// a workspace or holds nothing. A task continuing an earlier one of the same chat often writes into
+// that task's folder; the workspace's own record decides, not the folder's first owner.
+func workspaceTaskChat(dataDir, target string) string {
+	raw, err := os.ReadFile(filepath.Join(dataDir, "team_workspaces.json"))
+	if err != nil {
+		return ""
+	}
+	var st struct {
+		Handoffs map[string][]struct {
+			Chat   string    `json:"chat"`
+			Closed time.Time `json:"closed"`
+			Parked time.Time `json:"parked"`
+		} `json:"handoffs"`
+	}
+	if json.Unmarshal(raw, &st) != nil {
+		return ""
+	}
+	hs := st.Handoffs[target]
+	if len(hs) == 0 {
+		return ""
+	}
+	if last := hs[len(hs)-1]; last.Closed.IsZero() && last.Parked.IsZero() {
+		return chatOf(last.Chat)
 	}
 	return ""
 }
