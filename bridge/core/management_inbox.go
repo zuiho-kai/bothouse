@@ -50,7 +50,7 @@ func (m *ManagementServer) inboxEngines() []*Engine {
 }
 
 // inboxChannelName: the channel's name for people ("#name"), or its id when the platform cannot tell.
-func (e *Engine) inboxChannelName(chat string) string {
+func inboxChannelName(e *Engine, chat string) string {
 	plat, id, ok := strings.Cut(chatOf(chat), ":")
 	if !ok || id == "" {
 		return chat
@@ -71,7 +71,7 @@ func inboxAsks(engines []*Engine) []inboxItem {
 	}
 	var out []inboxItem
 	for _, it := range readTeamTaskBoard(lead.team.dir) {
-		if it.Backlog != "" || it.statusClosed() || !it.waitsUser() || lead.inboxAnswered(it.ID, it.Paused) {
+		if it.Backlog != "" || it.statusClosed() || !it.waitsUser() || inboxAnswered(lead, it.ID, it.Paused) {
 			continue
 		}
 		title := it.askTitle()
@@ -92,7 +92,7 @@ func inboxAsks(engines []*Engine) []inboxItem {
 		out = append(out, inboxItem{
 			ID: "ask:" + strconv.Itoa(it.ID), Kind: "ask", Project: lead.name,
 			Title: "#" + strconv.Itoa(it.ID) + " " + title, Text: text,
-			Channel: chatOf(chat), ChannelName: lead.inboxChannelName(chat),
+			Channel: chatOf(chat), ChannelName: inboxChannelName(lead, chat),
 			Who: it.Who, At: it.PausedAt,
 		})
 	}
@@ -110,7 +110,7 @@ func inboxLead(engines []*Engine) *Engine {
 }
 
 // markInboxAnswered records that board row id, paused at stamp, got its answer from the panel.
-func (e *Engine) markInboxAnswered(id int, stamp string) {
+func markInboxAnswered(e *Engine, id int, stamp string) {
 	e.teamExit.mu.Lock()
 	defer e.teamExit.mu.Unlock()
 	if e.teamExit.answered == nil {
@@ -121,7 +121,7 @@ func (e *Engine) markInboxAnswered(id int, stamp string) {
 
 // inboxAnswered: row id was answered from the panel while paused at stamp. A row paused again
 // later (a new question) has a new stamp and shows up again.
-func (e *Engine) inboxAnswered(id int, stamp string) bool {
+func inboxAnswered(e *Engine, id int, stamp string) bool {
 	e.teamExit.mu.Lock()
 	defer e.teamExit.mu.Unlock()
 	got, ok := e.teamExit.answered[id]
@@ -135,14 +135,14 @@ func inboxAskRow(lead *Engine, id int) (teamTaskBoardItem, bool) {
 	}
 	for _, it := range readTeamTaskBoard(lead.team.dir) {
 		if it.ID == id {
-			return it, it.waitsUser() && !lead.inboxAnswered(it.ID, it.Paused)
+			return it, it.waitsUser() && !inboxAnswered(lead, it.ID, it.Paused)
 		}
 	}
 	return teamTaskBoardItem{}, false
 }
 
 // inboxPending: the permission prompts and question cards e's running turns wait on.
-func (e *Engine) inboxPending() []inboxItem {
+func inboxPending(e *Engine) []inboxItem {
 	e.interactiveMu.Lock()
 	keys := make([]string, 0, len(e.interactiveStates))
 	states := make(map[string]*interactiveState, len(e.interactiveStates))
@@ -161,7 +161,7 @@ func (e *Engine) inboxPending() []inboxItem {
 		if p == nil || p.ApprovalID == "" {
 			continue
 		}
-		it := inboxItem{ID: "perm:" + p.ApprovalID, Project: e.name, Channel: chatOf(k), ChannelName: e.inboxChannelName(k)}
+		it := inboxItem{ID: "perm:" + p.ApprovalID, Project: e.name, Channel: chatOf(k), ChannelName: inboxChannelName(e, k)}
 		if len(p.Questions) > 0 {
 			it.Kind = "question"
 			qi := p.CurrentQuestion
@@ -190,7 +190,7 @@ func (e *Engine) inboxPending() []inboxItem {
 }
 
 // findPendingByApproval: the interactive key and state whose pending prompt has this approval id.
-func (e *Engine) findPendingByApproval(approvalID string) (string, *interactiveState, *pendingPermission) {
+func findPendingByApproval(e *Engine, approvalID string) (string, *interactiveState, *pendingPermission) {
 	e.interactiveMu.Lock()
 	keys := make([]string, 0, len(e.interactiveStates))
 	for k := range e.interactiveStates {
@@ -207,8 +207,8 @@ func (e *Engine) findPendingByApproval(approvalID string) (string, *interactiveS
 }
 
 // answerPendingFromPanel answers a pending prompt the way a button click in its channel does.
-func (e *Engine) answerPendingFromPanel(approvalID, content string) error {
-	key, s, _ := e.findPendingByApproval(approvalID)
+func answerPendingFromPanel(e *Engine, approvalID, content string) error {
+	key, s, _ := findPendingByApproval(e, approvalID)
 	if s == nil {
 		return errInboxGone
 	}
@@ -226,7 +226,7 @@ func (e *Engine) answerPendingFromPanel(approvalID, content string) error {
 }
 
 // askForBoard: the forwarded ask of board item id this engine holds, nil when none.
-func (e *Engine) askForBoard(id int) *teamAsk {
+func askForBoard(e *Engine, id int) *teamAsk {
 	e.teamExit.mu.Lock()
 	defer e.teamExit.mu.Unlock()
 	e.loadAsksLocked()
@@ -251,7 +251,7 @@ func answerAskFromPanel(engines []*Engine, id int, answer string) error {
 	lead := inboxLead(engines)
 	row, waiting := inboxAskRow(lead, id)
 	for _, e := range engines {
-		a := e.askForBoard(id)
+		a := askForBoard(e, id)
 		if a == nil {
 			continue
 		}
@@ -260,9 +260,9 @@ func answerAskFromPanel(engines []*Engine, id int, answer string) error {
 			return errInboxGone
 		}
 		p := e.platformForName(taken.Platform)
-		if e.deliverAskAnswer(p, taken, "", answer, Message{Platform: taken.Platform, UserName: "用户"}) {
+		if deliverAskAnswer(e, p, taken, "", answer, Message{Platform: taken.Platform, UserName: "用户"}) {
 			if waiting {
-				lead.markInboxAnswered(id, row.Paused)
+				markInboxAnswered(lead, id, row.Paused)
 			}
 			return nil
 		}
@@ -277,7 +277,7 @@ func answerAskFromPanel(engines []*Engine, id int, answer string) error {
 		chat = row.SK
 	}
 	if lead.resumeAskedTask(chatOf(chat), id, answer) {
-		lead.markInboxAnswered(id, row.Paused)
+		markInboxAnswered(lead, id, row.Paused)
 		return nil
 	}
 	return errors.New("could not hand the answer to a workspace")
@@ -292,7 +292,7 @@ func (m *ManagementServer) handleInbox(w http.ResponseWriter, r *http.Request) {
 	items := []inboxItem{}
 	items = append(items, inboxAsks(engines)...)
 	for _, e := range engines {
-		items = append(items, e.inboxPending()...)
+		items = append(items, inboxPending(e)...)
 	}
 	mgmtJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -342,8 +342,8 @@ func (m *ManagementServer) handleInboxAnswer(w http.ResponseWriter, r *http.Requ
 		}
 		err = errInboxGone
 		for _, e := range engines {
-			if _, s, _ := e.findPendingByApproval(ref); s != nil {
-				err = e.answerPendingFromPanel(ref, content)
+			if _, s, _ := findPendingByApproval(e, ref); s != nil {
+				err = answerPendingFromPanel(e, ref, content)
 				break
 			}
 		}

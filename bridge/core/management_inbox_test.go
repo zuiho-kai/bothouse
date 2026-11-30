@@ -189,7 +189,7 @@ func TestInboxAnswerResumesTheAskedTask(t *testing.T) {
 	if string(got) != "--resume\n41\n走 B\n" {
 		t.Errorf("ws-handoff args = %q", got)
 	}
-	if f.e.askForBoard(41) != nil {
+	if askForBoard(f.e, 41) != nil {
 		t.Error("the forwarded ask is still open after the answer")
 	}
 	// the board row still says paused until the workspace's turn updates it: the inbox drops it anyway
