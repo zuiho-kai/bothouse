@@ -363,7 +363,11 @@ footer a:hover { color: var(--ink); }
   .theater { margin: 48px -8px 0; padding: 10px 10px 0; }
   .stage { grid-template-columns: 1fr; height: auto; }
   .phone { height: 360px; border-radius: 20px; border-bottom: 1px solid #000; }
-  .desk { grid-template-rows: auto auto 170px; }
+  .desk { grid-template-rows: auto auto auto; }
+  .office { aspect-ratio: 956 / 538; }
+  .office .in { top: 0; transform: none; }
+  .pix { height: auto; }
+  .pix img.room { height: auto; display: block; }
   .desk .mid { grid-template-columns: 1fr; }
   .pane + .pane { border-left: 0; border-top: 1px solid var(--dline); }
   .flow { display: none; }
