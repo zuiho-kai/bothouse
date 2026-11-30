@@ -50,7 +50,7 @@ func (e *Engine) addresseeOf(p Platform, msg *Message) Addressee {
 		slog.Info("gate: a teammate's call in a workspace is not this role's task; listening only",
 			"session", msg.SessionKey, "project", e.name, "from", msg.UserName)
 		return AddrOther
-	case msg.Mentioned && msg.FromBot && e.botLoopHalted(p, msg):
+	case msg.Mentioned && msg.FromBot && botLoopHalted(e, p, msg):
 		// Bots took botLoopMaxIdleRounds turns in a row with no tool: the lead decides now.
 		return AddrOther
 	case msg.Mentioned:

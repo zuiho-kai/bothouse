@@ -54,9 +54,9 @@ func noteBotLoopMessage(msg *Message) {
 	resetBotLoop(msg.SessionKey)
 }
 
-// noteBotLoopTurn counts a finished turn. Who started it comes from noteCallerTurn, recorded
-// when the turn was sent.
-func (e *Engine) noteBotLoopTurn(sessionKey string, tools int) {
+// noteBotLoopTurn counts a finished turn of role e. Who started it comes from noteCallerTurn,
+// recorded when the turn was sent. Package functions, not Engine methods (engine_shape_test.go).
+func noteBotLoopTurn(e *Engine, sessionKey string, tools int) {
 	key := botLoopKey(sessionKey)
 	if key == "" {
 		return
@@ -84,7 +84,7 @@ func (e *Engine) noteBotLoopTurn(sessionKey string, tools int) {
 // botLoopHalted reports whether a bot's call in msg's channel must not start a turn because the
 // channel already ran botLoopMaxIdleRounds bot-started turns without a tool. The first call that
 // is held posts the notice and wakes the lead; later ones are held quietly.
-func (e *Engine) botLoopHalted(p Platform, msg *Message) bool {
+func botLoopHalted(e *Engine, p Platform, msg *Message) bool {
 	key := botLoopKey(msg.SessionKey)
 	if key == "" {
 		return false
@@ -102,7 +102,7 @@ func (e *Engine) botLoopHalted(p Platform, msg *Message) bool {
 	slog.Info("team: bots only confirmed each other; call held for the lead",
 		"chat", key, "project", e.name, "from", msg.UserName, "idle_rounds", n, "announce", announce)
 	if announce {
-		e.announceBotLoopPause(p, msg, n)
+		announceBotLoopPause(e, p, msg, n)
 	}
 	return true
 }
@@ -110,7 +110,7 @@ func (e *Engine) botLoopHalted(p Platform, msg *Message) bool {
 // announceBotLoopPause posts the system notice in the channel and queues one turn of the team
 // lead there, so it decides what happens next. The notice names the lead without @ (an @ from a
 // bot would only be held again). The lead's turn is a scheduled one, so it clears the count.
-func (e *Engine) announceBotLoopPause(p Platform, msg *Message, rounds int) {
+func announceBotLoopPause(e *Engine, p Platform, msg *Message, rounds int) {
 	var lead *Engine
 	for _, x := range e.watchEngines() {
 		if x.isTeamLead() && x.lookupReadyPlatform(p.Name()) != nil {
