@@ -10,11 +10,12 @@
 // the number only has to prove "the person at both screens"; a PAKE (SPAKE2, magic-wormhole) is
 // not needed on top. The host listener refuses addresses outside the tailnet ranges.
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
-import { hostname } from 'node:os';
+import { hostname, networkInterfaces } from 'node:os';
 import { dirname } from 'node:path';
+import { renderQRSvg } from './qr-svg.mjs';
 
 // 来源：用户 11-04 16:4x 认可的 C酱 方案，示例码「482 913」为 6 位数字、只能用一次。
 export const CODE_DIGITS = 6;
@@ -78,6 +79,98 @@ export function isTailnetAddress(addr) {
   if (v4) return Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127;
   return a.toLowerCase().startsWith('fd7a:115c:a1e0:');
 }
+/**
+ * #2183: a phone on the same Wi-Fi. Private IPv4 ranges (RFC 1918) and IPv6 link-local / unique
+ * local (RFC 4291, RFC 4193). Public addresses stay refused even though the listener binds all
+ * interfaces.
+ */
+export function isLANAddress(addr) {
+  const a = String(addr ?? '').replace(/^::ffff:/, '').toLowerCase();
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(a);
+  if (v4) {
+    const [x, y] = [Number(v4[1]), Number(v4[2])];
+    return x === 10 || (x === 172 && y >= 16 && y <= 31) || (x === 192 && y === 168);
+  }
+  return /^fe[89ab][0-9a-f]:/.test(a) || /^f[cd][0-9a-f]{2}:/.test(a);
+}
+
+/** Address → bytes (IPv4 4, IPv6 16), or undefined. */
+function ipBytes(addr) {
+  const a = String(addr ?? '').replace(/^::ffff:(?=\d+\.)/, '').replace(/%.*$/, '').toLowerCase();
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(a);
+  if (v4) return v4.slice(1).map(Number);
+  if (!a.includes(':')) return undefined;
+  const [head, tail = ''] = a.split('::');
+  const part = x => (x === '' ? [] : x.split(':'));
+  const h = part(head), t = part(a.includes('::') ? tail : '');
+  const groups = a.includes('::') ? [...h, ...Array(8 - h.length - t.length).fill('0'), ...t] : h;
+  if (groups.length !== 8) return undefined;
+  return groups.flatMap(g => { const n = parseInt(g, 16); return [n >> 8, n & 255]; });
+}
+
+/**
+ * #2183: whether `addr` sits in the same subnet as one of this machine's own interfaces. A home
+ * router that hands out global IPv6 (common on Chinese ISPs) puts the phone on a public-looking
+ * address; the phone is still on the same Wi-Fi when it shares the interface's prefix.
+ */
+export function isOnLink(addr, ifaces = networkInterfaces()) {
+  const a = ipBytes(addr);
+  if (a === undefined) return false;
+  for (const list of Object.values(ifaces)) {
+    for (const i of list ?? []) {
+      if (i.internal) continue;
+      const own = ipBytes(i.address);
+      const bits = Number(String(i.cidr ?? '').split('/')[1]);
+      if (own === undefined || own.length !== a.length || !Number.isInteger(bits) || bits <= 0) continue;
+      let ok = true;
+      for (let k = 0; k < bits && ok; k++) ok = ((own[k >> 3] >> (7 - (k & 7))) & 1) === ((a[k >> 3] >> (7 - (k & 7))) & 1);
+      if (ok) return true;
+    }
+  }
+  return false;
+}
+
+/** How this computer calls itself to people (macOS ComputerName), else its host name. */
+export function computerName({ platform = process.platform, run = execFileSync, host = hostname() } = {}) {
+  if (platform === 'darwin') { try { const n = String(run('scutil', ['--get', 'ComputerName'], { timeout: 2000 })).trim(); if (n !== '') return n; } catch { /* fall back */ } }
+  return String(host).split('.')[0] || String(host);
+}
+
+/** This machine's address on the home network (first private IPv4 that is not the tailnet). */
+export function lanAddress(ifaces = networkInterfaces()) {
+  for (const list of Object.values(ifaces)) {
+    for (const i of list ?? []) {
+      if (i.internal || i.family !== 'IPv4' && i.family !== 4) continue;
+      if (isLANAddress(i.address) && !isTailnetAddress(i.address)) return i.address;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The name phones on the same Wi-Fi find this machine by (Bonjour/mDNS `<name>.local`), so the
+ * phone does not depend on today's IP. macOS answers for its LocalHostName; elsewhere the host
+ * name is the usual mDNS name (Windows 10+, Linux with Avahi).
+ */
+export function lanName({ platform = process.platform, run = execFileSync, host = hostname() } = {}) {
+  let n = '';
+  if (platform === 'darwin') { try { n = String(run('scutil', ['--get', 'LocalHostName'], { timeout: 2000 })).trim(); } catch { /* fall back */ } }
+  if (n === '') n = String(host).split('.')[0];
+  n = n.replace(/[^A-Za-z0-9-]/g, '');
+  return n === '' ? undefined : `${n}.local`;
+}
+
+/** A readable name for a phone that paired over the LAN (no tailnet whois there). */
+export function phoneName(ua) {
+  const u = String(ua ?? '');
+  if (/iPhone/.test(u)) return 'iPhone';
+  if (/iPad/.test(u)) return 'iPad';
+  const m = /Android[^;)]*;\s*([^;)]+?)\s*(?:Build|\))/.exec(u);
+  if (m && m[1] !== 'K') return `安卓手机 ${m[1]}`.slice(0, 80);
+  if (/Android/.test(u)) return '安卓手机';
+  return '手机浏览器';
+}
+
 export function isLoopback(addr) {
   const a = String(addr ?? '').replace(/^::ffff:/, '');
   return a === '::1' || a.startsWith('127.');
@@ -544,36 +637,71 @@ const CLEAR_COOKIE = `${PAIR_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Ag
 
 const wantsHTML = req => req.method === 'GET' && String(req.headers.accept ?? '').includes('text/html');
 
-/** The number page a phone sees at http://<tailnet address>:3082/. Plain on purpose (#1327 范围收窄). */
-export function phonePairPage({ name, kicked = false }) {
+/**
+ * The page a phone sees at http://<this machine>:3082/. Plain on purpose (#1327 范围收窄).
+ * #2183: the QR on this machine's devices page opens it as /#c=<number>; the page then pairs by
+ * itself ("记住这台手机") so scanning once is all the phone does. When the phone came in by IP and
+ * can also reach this machine by its .local name, it moves there first, so the remembered phone
+ * keeps working after the router hands out a new IP.
+ */
+export function phonePairPage({ name, kicked = false, lan }) {
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const note = kicked ? '<p id="note">这台手机已被那台电脑断开。要再看，请在那台电脑上重新生成数字，在这里输入。</p>' : '';
+  const note = kicked ? '<p id="note">这台手机已被那台电脑断开。要再连，请在那台电脑上点「让手机连我」，用手机重新扫码。</p>' : '';
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>连到 ${esc(name)}</title>
-<style>:root{color-scheme:light dark}body{font:16px/1.6 -apple-system,"PingFang SC",sans-serif;margin:0;padding:24px 16px;max-width:420px;margin-inline:auto}input[type=text]{box-sizing:border-box;width:100%;font-size:28px;letter-spacing:6px;text-align:center;padding:10px}button{width:100%;font-size:18px;padding:12px;margin-top:12px}#msg{min-height:1.6em;color:#c0392b}label{display:block;margin-top:12px}</style>
+<style>:root{color-scheme:light dark}body{font:16px/1.6 -apple-system,"PingFang SC",sans-serif;margin:0;padding:24px 16px;max-width:420px;margin-inline:auto}input[type=text]{box-sizing:border-box;width:100%;font-size:28px;letter-spacing:6px;text-align:center;padding:10px}button,a.btn{display:block;box-sizing:border-box;text-align:center;text-decoration:none;width:100%;font-size:18px;padding:12px;margin-top:12px}#msg{min-height:1.6em;color:#c0392b}label{display:block;margin-top:12px}code{word-break:break-all}</style>
 <body><h1 style="font-size:20px">连到 ${esc(name)}</h1>${note}
-<p>在那台电脑的「已连接的设备」里点「让别的电脑连我」，把显示的 6 位数字输到这里。</p>
-<form id="f"><input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
-<label><input id="remember" type="checkbox"> 记住这台手机（不勾就是临时，关掉浏览器就断）</label>
-<button type="submit">连接</button><p id="msg" role="alert"></p></form>
+<div id="auto" hidden><p id="autoText">正在连接这台电脑…</p></div>
+<div id="done" hidden><p>已连上 <b>${esc(name)}</b>，这台手机已被记住，以后不用再扫码。</p>
+<p>以后在手机浏览器打开 <code id="addr"></code> 就能直接进；也可以现在把这一页加到主屏幕。</p><a class="btn" href="/collab">进入频道</a></div>
+<form id="f"><p>在那台电脑的「其他电脑」里点「让手机连我」，用手机相机扫二维码；或者把显示的 6 位数字输到这里。</p>
+<input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
+<label><input id="remember" type="checkbox" checked> 记住这台手机（不勾就是临时，关掉浏览器就断）</label>
+<button type="submit">连接</button></form><p id="msg" role="alert"></p>
 <script>
-document.getElementById('f').addEventListener('submit', async e => {
-  e.preventDefault();
-  const msg = document.getElementById('msg');
-  msg.textContent = '';
+const LAN = ${JSON.stringify(lan ?? null)};
+const $ = id => document.getElementById(id);
+const OFFLINE = '连不上那台电脑。请确认手机和电脑连的是同一个 WiFi（访客 WiFi 不行），电脑开着、没睡眠。';
+async function pair(code, remember) {
+  $('msg').textContent = '';
   try {
     const r = await fetch('/collab/pair/browser', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin',
-      body: JSON.stringify({ code: document.getElementById('code').value, remember: document.getElementById('remember').checked }) });
+      body: JSON.stringify({ code, remember }) });
     const j = await r.json().catch(() => ({}));
-    if (r.ok) { location.href = '/collab'; return; }
-    msg.textContent = j.error || ('连接失败（' + r.status + '）');
-  } catch { msg.textContent = '连不上那台电脑，请确认手机的 Tailscale 开着'; }
-});
+    if (r.ok) {
+      history.replaceState(null, '', '/');
+      $('f').hidden = true; $('auto').hidden = true; $('done').hidden = false; $('addr').textContent = location.origin;
+      setTimeout(() => location.replace('/collab'), 4000);
+      return;
+    }
+    $('msg').textContent = j.error || ('连接失败（' + r.status + '）');
+  } catch { $('msg').textContent = OFFLINE; }
+  $('auto').hidden = true; $('f').hidden = false;
+}
+// Came in by IP but the .local name answers too: pair under the name, which survives IP changes.
+async function preferName(code) {
+  if (!LAN || !LAN.name || location.hostname === LAN.name) return false;
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 1500);
+  try {
+    const r = await fetch('http://' + LAN.name + ':' + LAN.port + '/collab/pair/hello', { signal: ctl.signal, cache: 'no-store' });
+    const j = await r.json();
+    if (j && j.app === 'dsh-collab' && j.id === LAN.id) { location.replace('http://' + LAN.name + ':' + LAN.port + '/#c=' + code); return true; }
+  } catch { /* the phone cannot resolve .local names: stay on the IP */ } finally { clearTimeout(t); }
+  return false;
+}
+const scanned = /[#&]c=(\\d{6})/.exec(location.hash);
+if (scanned) {
+  $('f').hidden = true; $('auto').hidden = false;
+  history.replaceState(null, '', '/');
+  preferName(scanned[1]).then(moved => { if (!moved) pair(scanned[1], true); });
+}
+$('f').addEventListener('submit', e => { e.preventDefault(); pair($('code').value, $('remember').checked); });
 </script></body></html>`;
 }
 
 // Added to pages a phone opens: when the host kicks it, say so in words instead of a page that
 // quietly stops updating. Asks the same whoami the controller DSH asks, at its heartbeat pace.
-const KICK_WATCH = `<script>(()=>{const t=setInterval(async()=>{let r;try{r=await fetch('/collab/pair/whoami',{credentials:'same-origin',cache:'no-store'})}catch{return}if(r.status!==401)return;clearInterval(t);document.body.innerHTML='<div style="font:16px/1.6 -apple-system,sans-serif;padding:24px 16px"><p>这台手机已被那台电脑断开。</p><p><a href="/">重新输数字连接</a></p></div>'},${ALIVE_EVERY_MS})})();</script>`;
+const KICK_WATCH = `<script>(()=>{const t=setInterval(async()=>{let r;try{r=await fetch('/collab/pair/whoami',{credentials:'same-origin',cache:'no-store'})}catch{return}if(r.status!==401)return;clearInterval(t);document.body.innerHTML='<div style="font:16px/1.6 -apple-system,sans-serif;padding:24px 16px"><p>这台手机已被那台电脑断开。</p><p><a href="/">重新连接</a></p></div>'},${ALIVE_EVERY_MS})})();</script>`;
 
 /** Append a snippet to an HTML response the route writes (only HTML; streams and JSON pass). */
 function withHTMLTail(res, tail) {
@@ -606,19 +734,24 @@ function withHTMLTail(res, tail) {
  * under /collab only with a device credential, handed to the plugin's own route as the owner.
  * @param {{ host: PairHost, name: string, route: (req, res) => any, whois?: (ip: string) => Promise<string|undefined>, allowLoopback?: boolean }} deps
  */
-export function hostHandler({ host, name, route, whois = whoisName, allowLoopback = false }) {
+export function hostHandler({ host, name, route, whois = whoisName, allowLoopback = false, lan, onLink = isOnLink }) {
   return async (req, res) => {
     const peer = req.socket.remoteAddress;
-    if (!isTailnetAddress(peer) && !(allowLoopback && isLoopback(peer))) return sendJSON(res, 403, { error: 'tailnet only' });
+    // #2183: phones on the same Wi-Fi come in by a private address or one in this machine's own
+    // subnet (global IPv6 at home); tailnet machines as before.
+    if (!isTailnetAddress(peer) && !isLANAddress(peer) && !onLink(peer) && !(allowLoopback && isLoopback(peer))) return sendJSON(res, 403, { error: 'home network or tailnet only' });
     const url = new URL(req.url ?? '/', 'http://pair.invalid');
     try {
       if (url.pathname === '/collab/pair/hello' && req.method === 'GET') {
-        return sendJSON(res, 200, { app: 'dsh-collab', name, waiting: host.codeLive() });
+        // Readable cross-origin: the phone page opened by IP asks the .local name whether it is
+        // this same machine (lan.id) before moving there. Carries nothing a device could misuse.
+        res.setHeader('access-control-allow-origin', '*');
+        return sendJSON(res, 200, { app: 'dsh-collab', name, id: lan?.()?.id, waiting: host.codeLive() });
       }
       // #1327: a phone browser pairs here directly and keeps the credential as a cookie.
       if (url.pathname === '/collab/pair/browser' && req.method === 'POST') {
         const body = await readBody(req);
-        const named = isTailnetAddress(peer) ? await whois(String(peer).replace(/^::ffff:/, '')) : undefined;
+        const named = isTailnetAddress(peer) ? await whois(String(peer).replace(/^::ffff:/, '')) : phoneName(req.headers['user-agent']);
         const { token, device } = host.claim({ code: body?.code, mode: body?.remember === true ? 'remember' : 'temp', name: named, address: peer, kind: 'browser' });
         res.setHeader('set-cookie', pairCookie(token, device));
         return sendJSON(res, 200, { ok: true, device, host_name: name, to: '/collab' });
@@ -637,7 +770,7 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
         if (fromCookie !== undefined) headers['set-cookie'] = CLEAR_COOKIE;
         res.writeHead(200, headers);
-        return res.end(phonePairPage({ name, kicked: fromCookie !== undefined }));
+        return res.end(phonePairPage({ name, kicked: fromCookie !== undefined, lan: lan?.() }));
       }
       if (url.pathname === '/collab/pair/whoami' && req.method === 'GET') {
         // Answers with the device's own view, so a controller whose link was kicked can tell
@@ -678,12 +811,16 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
   };
 }
 
+const ANY = new Set(['::', '0.0.0.0']);
+
 /**
  * Starts and stops the host listener on demand: on while a number is live or a device is
  * paired, off otherwise, so an idle DSH opens no port.
+ * #2183: by default it binds every interface so a phone on the same Wi-Fi reaches it without
+ * Tailscale; hostHandler still refuses anyone outside the private ranges and the tailnet.
  */
 export class PairListener {
-  constructor({ host, handler, address = () => tailnetAddress(), port = PAIR_PORT, logger }) {
+  constructor({ host, handler, address = () => '::', port = PAIR_PORT, logger }) {
     this.host = host;
     this.handler = handler;
     this.address = address;
@@ -696,18 +833,30 @@ export class PairListener {
   /** Make sure the listener runs; returns the address it is bound to. */
   async ensure() {
     if (this.server !== undefined) return this.bound;
-    const ip = await this.address();
-    const server = createServer(this.handler);
-    await new Promise((resolve, reject) => {
-      server.once('error', err => reject(err.code === 'EADDRINUSE'
-        ? new PairError('tailnet', `端口 ${this.port} 被别的程序占着，配对用不了`) : err));
-      server.listen(this.port, ip, resolve);
-    });
+    let ip = await this.address();
+    const listen = at => {
+      const server = createServer(this.handler);
+      return new Promise((resolve, reject) => {
+        server.once('error', err => reject(err));
+        server.listen(this.port, at, () => resolve(server));
+      });
+    };
+    let server;
+    try { server = await listen(ip); } catch (err) {
+      // A machine with IPv6 turned off cannot bind '::'; every IPv4 interface is what a phone needs.
+      if (ip === '::' && (err.code === 'EAFNOSUPPORT' || err.code === 'EADDRNOTAVAIL')) server = await listen(ip = '0.0.0.0').catch(e => { throw this.busy(e); });
+      else throw this.busy(err);
+    }
     this.server = server;
     this.bound = `${ip}:${this.port}`;
     this.logger?.info?.('conest-collab: pairing listener on %s', this.bound);
     return this.bound;
   }
+
+  busy(err) { return err.code === 'EADDRINUSE' ? new PairError('tailnet', `端口 ${this.port} 被别的程序占着，配对用不了`) : err; }
+
+  /** Bound to every interface (the default) rather than one address. */
+  any() { return this.bound !== undefined && ANY.has(this.bound.slice(0, this.bound.lastIndexOf(':'))); }
 
   /** Stop when nothing is left to serve. */
   async settle() {
@@ -730,14 +879,23 @@ export class PairListener {
  * Owner routes on this machine's own DSH (/collab/api/pair/* host side, /collab/api/remote/*
  * controller side). The caller checks the owner first.
  */
-export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody }) {
+export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody, lan, tailnet = () => tailnetAddress() }) {
   const p = url.pathname.replace(/\/+$/, '');
   if (!p.startsWith('/collab/api/pair') && !p.startsWith('/collab/api/remote')) return undefined;
   const run = async () => {
     try {
       if (p === '/collab/api/pair/code' && req.method === 'POST') {
         const bound = await listener.ensure();
-        return sendJSON(res, 200, { ...host.newCode(), listening: bound });
+        const fresh = host.newCode();
+        // Bound to every interface: the tailnet address (if any) is what a Tailscale phone opens.
+        const tip = listener.any() ? await tailnet().catch(() => undefined) : undefined;
+        const listening = listener.any() ? (tip === undefined ? null : `${tip}:${listener.port}`) : bound;
+        // #2183: the QR a phone on the same Wi-Fi scans. Today's IP so the first scan always opens;
+        // the phone page then moves to the .local name when the phone can resolve it.
+        const l = listener.any() ? lan?.() : undefined;
+        const phone = l?.ip === undefined ? null : { url: `http://${l.ip}:${listener.port}/#c=${fresh.code}`, name: l.name ?? null };
+        if (phone !== null) phone.qr = renderQRSvg(phone.url);
+        return sendJSON(res, 200, { ...fresh, listening, phone });
       }
       if (p === '/collab/api/pair/code' && req.method === 'DELETE') {
         host.cancelCode();
