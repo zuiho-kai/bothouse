@@ -103,18 +103,62 @@ class RawHandoffTest(unittest.TestCase):
         self.assertNotIn("我理解做完是这样", self.kickoff(path))  # 不知道聊天频道也不发
 
     def test_skeleton_lists_each_user_sentence(self):
-        path = self.write(LEAD_NOTES, DUMP)
+        long_quote = "长" * 80
+        notes = LEAD_NOTES.replace("- 11-24 13:09「把首页那句话改掉」", f"- 11-24 13:09「把首页那句话改掉」\n- 11-24 13:12「{long_quote}」")
+        path = self.write(notes, DUMP)
         done = subprocess.CompletedProcess([], 0, "[report] #7 背景：（待填）\n细节：\n入口自验：（待填）\n", "")
         with patch.object(wsh, "cc_bin", return_value="bothouse"), patch.object(wsh.subprocess, "run", return_value=done):
             self.assertTrue(wsh.append_skeleton(path, 7))
         text = self.notes.read_text(encoding="utf-8")
         sk = text[text.index("## 交回骨架"):]
         self.assertIn("用户原话逐条：", sk)
-        self.assertIn("- 「把首页那句话改掉」—— （待填", sk)
+        self.assertIn("- 「11-24 13:09「把首页那句话改掉」」—— （待填", sk)
         self.assertEqual(sk.count("把首页那句话改掉"), 1)  # 交接里引的同一句不重复列
-        self.assertIn("- 「" + "长" * 80 + "」—— （待填", sk)  # 长句原话全文照列，不截断
+        self.assertIn(f"- 「11-24 13:12「{long_quote}」」—— （待填", sk)  # 长句原话全文照列，不截断
         self.assertNotIn("是改标题吗", sk)  # 主角色的问句不进逐条
         self.assertNotIn("每条「改」都要逐条写到", sk)
+
+    def test_skeleton_excludes_other_tasks_and_bot_messages_in_dump(self):
+        dump = (DUMP
+                + "### 11-24 13:13 alice\n另一个无关任务的消息\n\n"
+                + "### 11-24 13:14 用户\n【helper-bot】【接】已转入处理\n\n")
+        path = self.write(LEAD_NOTES, dump)
+        done = subprocess.CompletedProcess([], 0, "[report] #7 背景：（待填）\n细节：\n入口自验：（待填）\n", "")
+        with patch.object(wsh, "cc_bin", return_value="bothouse"), patch.object(wsh.subprocess, "run", return_value=done):
+            self.assertTrue(wsh.append_skeleton(path, 7))
+        sk = self.notes.read_text(encoding="utf-8").split("## 交回骨架", 1)[1]
+        self.assertIn("把首页那句话改掉", sk)
+        self.assertNotIn("长" * 80, sk)
+        self.assertNotIn("另一个无关任务的消息", sk)
+        self.assertNotIn("已转入处理", sk)
+
+    def test_auto_handoff_skeleton_keeps_dump_and_filters_bots(self):
+        auto = self.tmp / f"{_source._AUTO_HANDOFF}1124-131500.md"
+        auto.write_text("# 一句话活\n\n## 用户原话\nalice（11-24 13:09，原样）：\n把首页那句话改掉\n", encoding="utf-8")
+        dump = DUMP + "### 11-24 13:14 用户\n【helper-bot】【接】已转入处理\n\n### 11-24 13:15 用户\n@helper-bot(你)\n\n"
+        Path(_source.dump_path(str(auto))).write_text(dump, encoding="utf-8")
+        rows = "\n".join(wsh.word_rows(str(auto)))
+        self.assertIn("把首页那句话改掉", rows)
+        self.assertIn("长" * 80, rows)
+        self.assertNotIn("已转入处理", rows)
+        self.assertNotIn("@helper-bot(你)", rows)
+
+    def test_discussion_attributes_leading_bot_and_strips_task_fact(self):
+        now = dt.datetime.now().astimezone()
+        start = now - dt.timedelta(minutes=30)
+        msgs = [
+            ((now - dt.timedelta(minutes=10)).isoformat(), "user",
+             "（最新，回这条）\n【lead-bot】【退】请换人复核"),
+            ((now - dt.timedelta(minutes=5)).isoformat(), "user",
+             "[任务帖事实，由桥提供]\n这是任务帖 #9 里的真人回话\n[/任务帖事实]\n[replying to bot: 确认吗]\n就按这个改"),
+        ]
+        out = _source._discussion(msgs, [], start)
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0][1], "lead-bot（bot）")
+        self.assertFalse(_source.is_user(out[0][1], out[0][2]))
+        self.assertEqual(out[1][1], "用户")
+        self.assertEqual(out[1][2], "就按这个改")
+        self.assertTrue(_source.is_user(out[1][1], out[1][2]))
 
     def test_relay_text(self):
         fresh = [("11-24 15:00", "zuiho", "标题别动")]

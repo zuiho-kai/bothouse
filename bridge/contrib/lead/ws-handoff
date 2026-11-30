@@ -435,7 +435,7 @@ SKELETON = "交回骨架"
 def word_rows(path):
     """交回骨架的「用户原话逐条」：每句一行待填；没有原话可列时返回 []。"""
     rows = []
-    for _, said in _source.user_words(path):
+    for _, said in _source.user_words(path, include_appended=False):
         said = " ".join(said.split())
         rows.append(f"- 「{said}」—— （待填：做到没有、证据；和这件活无关写「无关」）")
     return ["用户原话逐条："] + rows if rows else []
