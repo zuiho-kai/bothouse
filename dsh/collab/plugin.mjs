@@ -111,7 +111,9 @@ export function resolveConfig(config, env = process.env) {
   // #105 侧栏「bothouse」：读这份主桥配置的 [management] 段，在服务端转发管理面板（令牌不进浏览器）。
   const bridgeConfig = String(c.bridgeConfig ?? '').trim() || defaultBridgeConfig(env);
   if (!isAbsolute(bridgeConfig)) throw Error('conest-collab: bridgeConfig must be an absolute path');
-  return { dataDir: c.dataDir, workspacePath: c.workspacePath, leadFile, fallbackLead, boardDir, teamStatusDir, wikiDir, bridgeConfig, rooms, dshMembers: members, maxRelay, maxUploadBytes, botTokenEnv, botToken, botPort, ownerName: c.ownerName ?? '我' };
+  return { dataDir: c.dataDir, workspacePath: c.workspacePath, leadFile, fallbackLead, boardDir, teamStatusDir, wikiDir, bridgeConfig, rooms, dshMembers: members, maxRelay, maxUploadBytes, botTokenEnv, botToken, botPort, ownerName: c.ownerName ?? '我',
+    // #2185: run by standalone.mjs (no DSH): no DSH member, the members are local CLIs only.
+    standalone: c.standalone === true };
 }
 
 export async function apply(ctx, rawConfig) {
@@ -229,10 +231,20 @@ export async function apply(ctx, rawConfig) {
   roster.load(config.dshMembers);
   const wizard = await roster.importWizard(join(config.dataDir, 'wizard-members.json'), ctx.logger);
   if (wizard.length) ctx.logger.info('conest-collab: added wizard members %s', wizard.join(', '));
+  // #2185: a fresh install has no member yet (they are being added, then dial in): a message sent before
+  // then waits for the first one online instead of reaching no one.
+  if (store.members().length === 0) gateway.hold();
   bridge.sync();
   // First start of a plugin-only install: a DSH member plus one per local CLI found (in the background).
-  roster.seedDefaults(join(config.dataDir, 'default-members.json'), () => detectClis(), ctx.logger, leadState)
-    .then(seeded => { if (seeded.length) ctx.logger.info('conest-collab: added default members %s', seeded.join(', ')); })
+  roster.seedDefaults(join(config.dataDir, 'default-members.json'), () => detectClis(), ctx.logger, leadState, { dsh: !config.standalone })
+    .then(seeded => {
+      if (seeded.length) ctx.logger.info('conest-collab: added default members %s', seeded.join(', '));
+      // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
+      else if (config.standalone && store.members().length === 0) {
+        hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
+          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，再点右上角成员按钮添加。' });
+      }
+    })
     .catch(error => ctx.logger.warn('conest-collab: default members not added: %s', error?.message ?? error));
   // #876: only the plugin's own tail touches board-events.jsonl; board.py writes it.
   const desk = r.desk = new DeskEvents(hub, { boardDir: config.boardDir, logger: ctx.logger });

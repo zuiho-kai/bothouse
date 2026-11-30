@@ -416,9 +416,10 @@ test('cloud-web #1798: a message sent while the first start is prepared is held,
   await tick();
   assert.match(hub.store.page(1, undefined, 1)[0].text, /还在准备，准备好会接着回这条/);
   const ju = connect(gw, 'bot=ju&name=橘');
-  assert.equal(ju.of('message').length, 0);
-  gw.release();
+  // #2185: the first member online takes the held message at once, not only when the start is over.
   assert.equal(ju.of('message').at(-1).content, '在吗', 'the held message is delivered once a member is online');
+  gw.release();
+  assert.equal(ju.of('message').filter(m => m.content === '在吗').length, 1, 'delivered once');
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '再问一句' });
   await tick();
   assert.equal(ju.of('message').at(-1).content, '再问一句', 'not held after the start');

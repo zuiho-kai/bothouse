@@ -333,6 +333,8 @@ export class CloudWebGateway {
     this.hub.setMember(member);
     // #1662: who is who, so the bridge shows its bot's @ as names (bridge hub_message.go displayMentions).
     send(ws, { type: 'roster', members: wireMembers(this.hub.routable()) });
+    // #2185: messages held because no member was online yet go out as soon as one is.
+    if (this.held?.length) this.release();
     // A reconnect means a restarted cc-connect; its last typing_stop may be lost.
     for (const room of this.hub.thinking.keys()) this.hub.setThinking(room, id, false);
     // ...and its half-streamed text previews (also those left by a hub restart) will never be committed.

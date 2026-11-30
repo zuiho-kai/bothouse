@@ -488,6 +488,8 @@ func runMain() {
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
+	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
+	defer core.KeepChannelPage(configPath)()
 
 	usageLedger := core.NewUsageLedger(cfg.DataDir, core.UsagePricesWithDefaults(cfg.UsagePrices))
 	core.SetTeamReviewPrices(core.UsagePricesWithDefaults(cfg.UsagePrices)) // stand-in reviewers ranked by the same rates

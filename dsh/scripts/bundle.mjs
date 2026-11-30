@@ -9,7 +9,8 @@
 //
 // PNPM overrides the pnpm command (CI: PNPM="npx -y pnpm@10.34.7").
 import { execSync, spawnSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 const dsh = join(import.meta.dirname, '..')
@@ -18,6 +19,23 @@ const out = join(core, 'dsh_bundle')
 const pnpm = process.env.PNPM || 'pnpm'
 
 for (const dir of ['collab', 'packages']) rmSync(join(out, dir), { recursive: true, force: true })
+
+// #2185: the channel page bothouse runs without DSH (collab/standalone.mjs) needs the plugin's one npm
+// dependency, ws, next to it: node_modules/ws here is found from collab/ by node's lookup, so a fresh
+// machine needs no npm install. The version is the one collab/package.json pins; npm pack when no checkout has it.
+const wsVersion = JSON.parse(readFileSync(join(dsh, 'collab/package.json'), 'utf8')).dependencies.ws
+const wsOut = join(out, 'node_modules/ws')
+const wsHave = () => { try { return JSON.parse(readFileSync(join(wsOut, 'package.json'), 'utf8')).version === wsVersion } catch { return false } }
+if (!wsHave()) {
+  rmSync(wsOut, { recursive: true, force: true })
+  const tmp = mkdtempSync(join(tmpdir(), 'dshbundle-ws-'))
+  execSync(`npm pack ws@${wsVersion} --silent`, { cwd: tmp, stdio: ['ignore', 'ignore', 'inherit'] })
+  execSync(`tar -xzf ws-${wsVersion}.tgz`, { cwd: tmp, stdio: 'inherit' })
+  mkdirSync(join(out, 'node_modules'), { recursive: true })
+  cpSync(join(tmp, 'package'), wsOut, { recursive: true })
+  rmSync(tmp, { recursive: true, force: true })
+  if (!wsHave()) throw new Error(`dshbundle: ws ${wsVersion} not unpacked into ${wsOut}`)
+}
 
 // collab: everything the plugin runs or serves; tests, their fixtures and install leftovers stay out.
 const skipDirs = new Set(['node_modules', 'test', 'ui-snap', 'desk-e2e'])

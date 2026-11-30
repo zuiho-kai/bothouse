@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	ccconnect "github.com/chenhg5/cc-connect"
@@ -206,7 +207,18 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	if err := os.WriteFile(linkFile, []byte(link+"\n"), 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "cannot write %s: %v\n", linkFile, err)
 	}
-	announceSetupWizard(link, linkFile, port, os.Getenv("CC_LOG_FILE") == "" && !overSSH())
+	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH()
+	// #2185: a fresh install opens the channel page and is chatting at once; the wizard stays for Discord and the rest.
+	if page, err := startChannelPageFirst(configPath); err == nil {
+		announceChannelPage(page.URL, linkFile, tryBrowser)
+	} else {
+		if err != errChannelPageNotFresh {
+			fmt.Fprintf(os.Stderr, "channel page not started (%v); opening the setup wizard instead\n", err)
+		}
+		announceSetupWizard(link, linkFile, port, tryBrowser)
+	}
+	stopChannelPage := core.KeepChannelPage(configPath)
+	defer stopChannelPage()
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
@@ -243,6 +255,41 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 
 func setupLinkFile(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "setup-link.txt")
+}
+
+var errChannelPageNotFresh = errors.New("not a fresh install")
+
+// startChannelPageFirst: on a fresh install (no DSH set up for this machine), start the standalone channel page.
+func startChannelPageFirst(configPath string) (core.ChannelPage, error) {
+	if !core.ChannelPageWanted() {
+		if core.DSHRouteConfigured() {
+			return core.ChannelPage{}, errChannelPageNotFresh
+		}
+		if _, ok := core.FindLocalDSHHost(); ok { // DSH already serves this machine's channels
+			return core.ChannelPage{}, errChannelPageNotFresh
+		}
+	}
+	return core.StartChannelPage(context.Background(), configPath)
+}
+
+// announceChannelPage opens the channel page and prints where it is, and where the wizard is.
+func announceChannelPage(pageURL, linkFile string, tryBrowser bool) {
+	opened := tryBrowser && openBrowserFn(pageURL) == nil
+	if core.SystemLanguage() == "zh" {
+		if opened {
+			fmt.Print("已在浏览器打开频道页，直接在里面发消息就能聊（本机的 Claude Code / Codex / Gemini 会自动成为成员）。没看到就打开：\n")
+		} else {
+			fmt.Print("频道页已经起好，在浏览器打开下面的地址直接聊（本机的 Claude Code / Codex / Gemini 会自动成为成员）：\n")
+		}
+		fmt.Printf("\n  %s\n\n要接 Discord、飞书等，打开安装向导（链接在 %s）。\n", pageURL, linkFile)
+		return
+	}
+	if opened {
+		fmt.Print("Opened the channel page in your browser: type a message there to chat (this machine's Claude Code / Codex / Gemini join as members). Not there? Open:\n")
+	} else {
+		fmt.Print("The channel page is up. Open this address in a browser and chat (this machine's Claude Code / Codex / Gemini join as members):\n")
+	}
+	fmt.Printf("\n  %s\n\nFor Discord, Feishu and the rest, open the setup wizard (link in %s).\n", pageURL, linkFile)
 }
 
 // openBrowserFn is swapped in tests.
