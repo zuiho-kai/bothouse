@@ -6,6 +6,7 @@
  * @module dsh-pet/src/client/pet/motion/walk
  */
 import { planMoveAction, type PendingMove } from './move-action.ts';
+import { createWalkProgress } from '../../../shared/motion.ts';
 import type { BoxPoint } from './geometry.ts';
 import type { MovesConfig } from '../../../shared/types.ts';
 
@@ -57,9 +58,6 @@ export interface Walk {
   stop(): void;
 }
 
-/** 元数据未就绪时的兜底时长（秒）：取内置走路素材的常见时长，避免除零。 */
-const FALLBACK_DURATION_SEC = 10.09;
-
 /**
  * 造走位驱动。
  *
@@ -80,20 +78,14 @@ export function createWalk(deps: WalkDeps): Walk {
     if (pending === null || frame !== null) return;
     const move = pending;
     pending = null;
-    const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : FALLBACK_DURATION_SEC;
-    const travelWindow = Math.max(0.1, duration - move.leadSec - move.tailSec);
+    const progressAt = createWalkProgress(el.duration, move.leadSec, move.tailSec);
     const own = ++token;
     const step = (): void => {
       if (token !== own) return;
-      const t = el.currentTime || 0;
+      const progress = progressAt(el.currentTime);
       const { halfW, halfH } = deps.metrics();
       const { width: W, height: H } = deps.viewport();
-      let ratioX: number;
-      if (t <= move.leadSec) ratioX = move.startRatio;
-      else if (t >= duration - move.tailSec) ratioX = move.targetRatio;
-      // 按规划落点插值而不是 dir × 距离：minDist/maxDist 为负时符号必须保留，
-      // 否则规划往左、驱动往右，走完再跳回原本的方向。
-      else ratioX = move.startRatio + (move.targetRatio - move.startRatio) * ((t - move.leadSec) / travelWindow);
+      const ratioX = move.startRatio + (move.targetRatio - move.startRatio) * progress;
       const box = { x: ratioX * W - halfW, y: move.startYRatio * H - halfH };
       const rootEl = deps.root();
       if (rootEl) {
@@ -104,7 +96,7 @@ export function createWalk(deps: WalkDeps): Walk {
       }
       // 回写包围盒：走完一段后抛掷起点与互撞矩形都读它，不回写就会用到上一次拖拽/飞行的位置。
       deps.setBox(box);
-      if (t < duration - move.tailSec) frame = requestAnimationFrame(step);
+      if (progress < 1) frame = requestAnimationFrame(step);
       else {
         frame = null;
         deps.commit({ rx: move.targetRatio, ry: move.startYRatio });

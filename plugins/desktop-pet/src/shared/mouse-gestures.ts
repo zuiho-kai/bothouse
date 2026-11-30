@@ -68,12 +68,6 @@ export function createMouseGestures(actions: MouseActions) {
     actions.playReaction(name);
   }
   return {
-    /** 松手前仍在播放的手势片段，由实际视频的 ended 消费。 */
-    get playing() {
-      return playing;
-    },
-    play,
-
     hover(head: boolean): void {
       if (head === overHead) return;
       overHead = head;

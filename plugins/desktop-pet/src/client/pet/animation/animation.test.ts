@@ -202,6 +202,19 @@ describe('createOwnAnimation —— 换源与回执', () => {
     assert.equal(h.videoB.src, 'blob:fresh');
   });
 
+  test('松手切回待机时，迟到的拖拽首帧不能冒充待机首帧', () => {
+    const h = harness();
+    h.anim.switchTo('drag1', false, null);
+    h.loader.requests[0].handlers.onObjectUrl('blob:drag');
+    h.anim.switchTo('idle1', true, null);
+    h.videoB.fire('loadeddata');
+    assert.equal(h.ready.length, 0);
+    h.loader.requests[1].handlers.onObjectUrl('blob:idle');
+    h.videoB.fire('loadeddata');
+    assert.equal(h.ready.length, 1);
+    assert.equal(h.anim.frontVideo()?.src, 'blob:idle');
+  });
+
   test('素材加载失败：点播回 failed，且释放挂起的换源', () => {
     const h = harness();
     h.anim.switchTo('idle1', true, 'pb-1');

@@ -65,8 +65,8 @@ Object.assign(PetSprite.prototype, {
     const onReady = () => {
       el.removeEventListener('loadeddata', onReady);
       window.clearTimeout(loadTimer);
+      if (this.pending?.gen !== gen) return;
       el.onerror = null;
-      if (this.pending && this.pending.gen !== gen) return;
       const old = this.front === 0 ? this.videoA : this.videoB;
       el.classList.add('is-front');
       if (old && old !== el) {

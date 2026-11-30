@@ -38,9 +38,10 @@ test(
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify({ main: config }));
       } else if (path.includes('/thumb/')) {
-        // bothouse fork：包里不带上游 assets/webm，缺的动画用默认形象的待机动画
+        // bothouse fork：包里不带上游 assets/webm，拖拽和待机用默认形象对应的片段。
         const up = join(root, 'assets/webm', basename(path));
-        const file = existsSync(up) ? up : join(root, 'assets/roles/maomao/idle.webm');
+        const state = config.animations.drag.includes(basename(path, '.webm')) ? 'drag' : 'idle';
+        const file = existsSync(up) ? up : join(root, 'assets/roles/maomao', state + '.webm');
         if (!existsSync(file)) {
           res.writeHead(404);
           res.end();
@@ -105,6 +106,75 @@ test(
         assert.equal(actual.focused, false, 'starting the pet must not activate its window');
       });
 
+      await t.test('switching idle clips keeps a decoded frame fully visible', async () => {
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await page.waitForFunction(() => {
+          const front = document.querySelector('video.is-front');
+          return front?.readyState >= 2 && getComputedStyle(front).opacity === '1';
+        });
+        const visible = await page.evaluate(`(async () => {
+          const pet = sprites[0];
+          const videos = [pet.videoA, pet.videoB];
+          const next = videos[1 - pet.front];
+          const ready = new Promise(resolve => next.addEventListener('loadeddata', resolve, { once: true }));
+          pet.playOnce(pet.animations.idle[0]);
+          await ready;
+          for (let i = 0; i < 12; i++) {
+            await new Promise(requestAnimationFrame);
+            if (!videos.some(el => {
+              const style = getComputedStyle(el);
+              return el.readyState >= 2 && style.visibility === 'visible' && style.opacity === '1';
+            })) return false;
+          }
+          return videos[pet.front] === next;
+        })()`);
+        assert.ok(visible, 'the new clip should take over with a decoded frame fully visible throughout');
+      });
+
+      await t.test('an idle pet stays painted between clips', async () => {
+        await page.evaluate(() => (document.documentElement.style.backgroundColor = 'lime'));
+        const painted = await app.evaluate(async ({ BrowserWindow }) => {
+          const contents = BrowserWindow.getAllWindows()[0].webContents;
+          const samples = [];
+          contents.beginFrameSubscription((image) => {
+            const bitmap = image.resize({ width: 96 }).toBitmap();
+            let bodyPixels = 0;
+            for (let i = 0; i < bitmap.length; i += 4) {
+              if (bitmap[i + 3] > 128 && (bitmap[i] > 48 || bitmap[i + 2] > 48 || bitmap[i + 1] < 180)) bodyPixels++;
+            }
+            samples.push(bodyPixels);
+          });
+          try {
+            await contents.executeJavaScript(`(async () => {
+              const pet = sprites[0], videos = [pet.videoA, pet.videoB];
+              const weights = pet.weights;
+              let swaps = 0;
+              const speedUp = (event) => { event.target.playbackRate = 8; swaps++; };
+              try {
+                pet.weights = { idle: 100, turn: 0, move: 0 };
+                for (const video of videos) video.addEventListener('loadeddata', speedUp);
+                videos[pet.front].playbackRate = 8;
+                const deadline = performance.now() + 7000;
+                while (swaps < 6 && performance.now() < deadline) await new Promise(requestAnimationFrame);
+                if (swaps < 6) throw new Error('idle clips did not advance');
+              } finally {
+                pet.weights = weights;
+                for (const video of videos) {
+                  video.removeEventListener('loadeddata', speedUp);
+                  video.playbackRate = 1;
+                }
+              }
+            })()`);
+          } finally {
+            contents.endFrameSubscription();
+          }
+          return samples;
+        });
+        await page.evaluate(() => document.documentElement.style.removeProperty('background-color'));
+        assert.ok(painted.length > 8 && Math.max(...painted) > 20, 'expected to capture the moving pet');
+        assert.ok(Math.min(...painted) > Math.max(...painted) / 2, 'an idle frame lost the character');
+      });
+
       await t.test('throw ceiling and negative margin retain the physical top coordinate', async () => {
         const geometry = await page.evaluate(`(() => {
         const s = sprites[0];
@@ -152,7 +222,7 @@ test(
         await page.mouse.click(x, y);
         const startedAt = await page.evaluate('lastClickSoundAt');
         assert.ok(startedAt > 0);
-        assert.equal(await page.evaluate('sprites[0].gestures.playing'), '被吓一跳');
+        assert.equal(await page.evaluate('sprites[0].anim'), '被吓一跳');
         await page.waitForTimeout(125);
         await page.mouse.click(x, y);
         assert.equal(await page.evaluate('lastClickSoundAt'), startedAt);
@@ -287,7 +357,7 @@ test(
           app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].testIgnoring),
         );
         assert.equal(await page.evaluate('sprites[0].chatOpen'), true);
-        await page.evaluate('sprites[0].chatClose()');
+        await page.keyboard.press('Escape');
         assert.equal(await page.evaluate('sprites[0].inputBusy()'), false);
       });
 
@@ -311,6 +381,55 @@ test(
         await assertEventually(async () =>
           app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].testIgnoring),
         );
+      });
+
+      await t.test('an interrupted walk starts its next step from the visible position', async () => {
+        const start = await page.evaluate(`(() => {
+          const pet = sprites[0];
+          const area = PRIMARY_AREA;
+          pet.moveToCenter((area.x + area.width / 2) / VIEW.w, (area.y + area.height / 2) / VIEW.h, 'instant');
+          pet.facing = 'right';
+          pet.tryMove(pet.animations.moves.actions[0].name);
+          return pet.pos.x;
+        })()`);
+        await page.waitForFunction((x) => window.__dshPetDebug.dragPos.x >= x + 8, start, { timeout: 6000 });
+        const offset = await page.evaluate(`(() => {
+          const pet = sprites[0];
+          pet.stopMove();
+          pet.tryMove(pet.animations.moves.actions[0].name);
+          return pet.pendingMove.startRatio * VIEW.w - pet.halfW - pet.pos.x;
+        })()`);
+        assert.ok(Math.abs(offset) <= 1, `the next walk jumped back by ${offset}px`);
+      });
+
+      await t.test('holding through a drag loop and moving again keeps the clip until release', async () => {
+        const result = await page.evaluate(`(async () => {
+          const pet = sprites[0], videos = [pet.videoA, pet.videoB];
+          const pointer = (type, x) => {
+            const hit = pet.hit.getBoundingClientRect();
+            pet.hit.dispatchEvent(new PointerEvent(type, {
+              bubbles: true, pointerType: 'mouse', pointerId: 7, button: 0, buttons: type === 'pointerup' ? 0 : 1,
+              clientX: hit.x + hit.width / 2, clientY: hit.y + hit.height * 0.75, screenX: x, screenY: 400,
+            }));
+          };
+          pointer('pointerdown', 400);
+          pointer('pointermove', 480);
+          while (pet.pending) await new Promise(requestAnimationFrame);
+          const clip = videos[pet.front];
+          const wrapped = new Promise(resolve => {
+            clip.addEventListener('seeked', () => resolve(true), { once: true });
+            clip.addEventListener('ended', () => resolve(false), { once: true });
+          });
+          clip.playbackRate = 8;
+          const looped = await wrapped;
+          clip.playbackRate = 1;
+          pointer('pointermove', 520);
+          const sameClip = !pet.pending && videos[pet.front] === clip && !clip.ended;
+          pointer('pointerup', 520);
+          const idle = pet.animations.idle.includes(pet.anim);
+          return { looped, sameClip, idle };
+        })()`);
+        assert.deepEqual(result, { looped: true, sameClip: true, idle: true });
       });
     } finally {
       if (app) await app.close();

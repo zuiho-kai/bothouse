@@ -11,7 +11,7 @@ import { decideEndedCue, type EndedCue, type FreezeCue } from './cues.ts';
 import type { ReportableStatus } from '../../../shared/playback.ts';
 import type { Animations } from '../../../shared/types.ts';
 import type { WorkStatusSnapshot } from '../../../shared/work-status.ts';
-import { createAssetLoader, type AssetLoader } from './asset-loader.ts';
+import { createAssetLoader, type AssetHandlers, type AssetLoader } from './asset-loader.ts';
 import { animationAssetUrl } from './assets.ts';
 import { thumbExt } from './media.ts';
 
@@ -167,7 +167,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
       anim: next,
       ext: thumbExt(),
     });
-    loader.load(assetUrl, {
+    const handlers: AssetHandlers = {
       onObjectUrl: (objectUrl) => {
         if (!mounted) {
           loader.release(objectUrl); // 已卸载：不留无人回收的地址。
@@ -181,6 +181,8 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
         const previous = blobUrl[slot];
         if (previous !== null) loader.release(previous);
         blobUrl[slot] = objectUrl;
+        // 请求下一段时后台槽可能还在解码上一段，只有换成这次的源才能接它的首帧。
+        el.addEventListener('loadeddata', onReady);
         el.src = objectUrl;
         el.load();
       },
@@ -199,7 +201,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
             '（已释放本次切换）',
         );
       },
-    });
+    };
     const onReady = (): void => {
       el.removeEventListener('loadeddata', onReady);
       if (pending?.gen !== swapGen) return;
@@ -228,7 +230,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
         });
       deps.onFrontReady(el);
     };
-    el.addEventListener('loadeddata', onReady);
+    loader.load(assetUrl, handlers);
   };
 
   const handleEnded = (event?: Event, name = deps.currentAnim()): EndedCue => {

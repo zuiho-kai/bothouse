@@ -152,7 +152,7 @@ function harness(extra: Partial<DragCard> = {}) {
     bumpSeq: () => {
       calls.seqs++;
     },
-    markSquash: () => {
+    squash: () => {
       calls.squashes++;
     },
     resumeWork: () => false,
@@ -514,7 +514,7 @@ describe('createDrag —— 点击', () => {
     }
   });
 
-  test('快甩后立即松手仍起飞，甩动反馈不会在首帧前被 idle 盖掉', () => {
+  test('快甩后松手立即请求待机，抛掷和一次快甩反馈照常触发', () => {
     const clock = withFakeFrames();
     try {
       const { drag, el, calls } = harness();
@@ -526,29 +526,49 @@ describe('createDrag —— 点击', () => {
       drag.onPointerUp(pointer(el, 610, 370));
       assert.equal(calls.flights.length, 1);
       assert.equal(calls.squashes, 1);
-      assert.equal(calls.plays[calls.plays.length - 1], 'drag1');
+      assert.deepEqual(calls.plays, ['drag1', 'idle1']);
     } finally {
       clock.restore();
     }
   });
 
-  test('快甩后继续按住，反馈已经播完再慢放，宠物原地恢复待机', () => {
+  test('拖动时循环播放，按住停顿后继续移动沿用同一段，慢放时原地恢复待机', () => {
     const clock = withFakeFrames();
     try {
-      const { drag, el, calls } = harness();
+      const modes: boolean[] = [];
+      const { drag, el, calls } = harness({ setOnce: (once) => modes.push(once) });
       drag.onPointerDown(pointer(el, 500, 370));
+      clock.advance(200);
+      drag.onPointerMove(pointer(el, 510, 370));
+      clock.advance(3000);
+      drag.onPointerMove(pointer(el, 520, 370));
       clock.advance(25);
-      drag.onPointerMove(pointer(el, 550, 370));
-      assert.equal(drag.finishReaction('idle1'), false);
-      assert.equal(drag.finishReaction('drag1'), true);
+      drag.onPointerMove(pointer(el, 580, 370));
+      assert.deepEqual(calls.plays, ['drag1']);
+      assert.deepEqual(modes, [false]);
+      assert.equal(calls.squashes, 1);
       clock.advance(600);
-      drag.onPointerUp(pointer(el, 550, 370));
+      drag.onPointerUp(pointer(el, 580, 370));
       assert.equal(calls.places.length, 1);
       assert.equal(calls.flights.length, 0);
       assert.equal(calls.plays[calls.plays.length - 1], 'idle1');
+      assert.deepEqual(modes, [false, true]);
     } finally {
       clock.restore();
     }
+  });
+
+  test('自定义形象没有待机片段时，松手不会留下永久循环', (t) => {
+    const clock = withFakeFrames();
+    t.after(clock.restore);
+    const modes: boolean[] = [];
+    const { drag, el, calls } = harness({ idleAnims: [], setOnce: (once) => modes.push(once) });
+    drag.onPointerDown(pointer(el, 500, 370));
+    clock.advance(100);
+    drag.onPointerMove(pointer(el, 510, 370));
+    drag.onPointerUp(pointer(el, 510, 370));
+    assert.deepEqual(modes, [true]);
+    assert.deepEqual(calls.plays, ['drag1']);
   });
 
   test('形象没有拖拽片段时，拖过身体也会打断连续轻点', (t) => {

@@ -140,10 +140,10 @@ Object.assign(PetSprite.prototype, {
     this.dragTrail.push({ t: now, x: toLocal(e.screenX), y: toLocal(e.screenY) });
     this.dragTrail = S.trimTrail(this.dragTrail, now);
     if (this.gestures.fling(this.dragTrail, d.sling) && d.dragAnim) {
-      this.gestures.play(d.dragAnim);
-    } else if (starting && d.dragAnim) {
-      this.playOnce(d.dragAnim);
+      if (starting || this.pending?.anim === d.dragAnim) this.pendingSquash = true;
+      else this.startSquash(this.front === 0 ? this.videoA : this.videoB);
     }
+    if (starting && d.dragAnim) this.switchTo(d.dragAnim, this.animations.idle.length === 0);
     // 弹簧目标 = 按下时的宠物位置 + 指针屏幕增量（窗口怎么动都不影响坐标），由 rAF 逐帧追赶
     this.dragTarget = { x: d.petX + dx, y: d.petY + dy };
     this.startDragFollow();
@@ -180,8 +180,7 @@ Object.assign(PetSprite.prototype, {
       // 拖拽松手：非终态工作状态恢复档位循环，否则回 idle。必须用 playOnce：switchTo(idle,false)
       // 会 loop 播放、ended 永不触发，随机链就再也回不来。
       // 睡觉：拖拽期间没换过动画、睡姿照播，这里不接回 idle，否则会把睡姿顶掉。
-      const finishingFling = d.dragAnim && this.gestures.playing === d.dragAnim;
-      if (!finishingFling && !this.sleeping && !this.resumeWorkStatusAnim()) {
+      if (!this.sleeping && !this.resumeWorkStatusAnim()) {
         if (this.animations.idle.length) this.playOnce(S.pick(this.animations.idle, this.anim));
       }
       // 释放位置 = 弹簧跟随后的实际包围盒左上角（不是指针目标：滞后时落点应跟随宠物实际位置）

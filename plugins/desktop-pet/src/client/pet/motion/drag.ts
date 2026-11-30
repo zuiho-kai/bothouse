@@ -78,8 +78,8 @@ export interface DragCard {
   playAnim: (anim: string) => void;
   /** 递增换源序号，强制 switchTo 走一遍。 */
   bumpSeq: () => void;
-  /** 标记「等新首帧就位后压 Q 弹」。 */
-  markSquash: () => void;
+  /** 在当前画面上做 Q 弹，或等本次换片就绪再做。 */
+  squash: (target: 'current' | 'next') => void;
   /** 恢复非终态工作循环；返回 false 表示没有可恢复的状态。 */
   resumeWork: () => boolean;
   /** 停走位与位置跟随。 */
@@ -208,7 +208,7 @@ export function createDrag(card: () => DragCard): Drag {
     playReaction(name) {
       const c = card();
       c.stopAutonomy();
-      c.markSquash();
+      c.squash('next');
       c.setOnce(true);
       c.bumpSeq();
       c.playAnim(name);
@@ -219,7 +219,7 @@ export function createDrag(card: () => DragCard): Drag {
       if (!c.clickAnims.length) return;
       const name = pick(c.clickAnims);
       log(c.petId, '-> [CLICK] ' + name);
-      c.markSquash();
+      c.squash('next');
       c.bumpSeq();
       c.playAnim(name);
     },
@@ -372,16 +372,16 @@ export function createDrag(card: () => DragCard): Drag {
     if (starting) {
       if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
       press.dragging = true;
-      c.setOnce(true);
       dragAnim = c.dragAnims.length ? pick(c.dragAnims) : undefined;
     }
     // 记录指针轨迹，供初速估算。
     const now = performance.now();
     trail = trimTrail([...trail, { t: now, x: e.clientX, y: e.clientY }], now);
-    if (gestures.fling(trail, press.sling) && dragAnim) {
-      gestures.play(dragAnim);
-    } else if (starting && dragAnim) {
+    if (gestures.fling(trail, press.sling) && dragAnim) c.squash(starting ? 'next' : 'current');
+    if (starting && dragAnim) {
       log(c.petId, '-> [DRAG] ' + dragAnim);
+      // 自定义形象可以没有待机片段，松手无片可切时沿用单次播放。
+      c.setOnce(c.idleAnims.length === 0);
       c.playAnim(dragAnim);
     }
     // 弹簧目标是包围盒左上角，跟随循环逐帧追赶。
@@ -456,10 +456,9 @@ export function createDrag(card: () => DragCard): Drag {
       justDraggedUntil = performance.now() + JUST_DRAGGED_MS;
       // 拖拽松手：非终态恢复工作循环，否则播一遍待机后回随机链。
       // once 必须为 true，否则 ended 不触发，随机链回不来。
-      const finishingFling = dragAnim !== undefined && gestures.playing === dragAnim;
-      if (!finishingFling && !c.resumeWork()) {
-        if (c.idleAnims.length) c.playAnim(pick(c.idleAnims, c.currentAnim));
+      if (!c.resumeWork() && c.idleAnims.length) {
         c.setOnce(true);
+        c.playAnim(pick(c.idleAnims, c.currentAnim));
       }
       settleRelease(c, point);
     }

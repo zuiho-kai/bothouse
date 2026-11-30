@@ -248,11 +248,9 @@ class PetSprite {
   }
 
   currentCenterX() {
-    if (this.customPos) return this.customPos.rx * VIEW.w;
     return this.pos.x + this.halfW;
   }
   currentCenterY() {
-    if (this.customPos) return this.customPos.ry * VIEW.h;
     return this.pos.y + this.halfH;
   }
 

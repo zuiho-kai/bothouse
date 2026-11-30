@@ -83,8 +83,12 @@ export function createCardDrag(rt: CardDragRuntime) {
         setOnce: (on) => setOnce(on),
         playAnim: (name) => setAnim(name),
         bumpSeq: () => bumpSeq(),
-        markSquash: () => {
-          pendingSquash.current = true;
+        squash: (target) => {
+          if (target === 'next') pendingSquash.current = true;
+          else {
+            const front = live.current.ownAnim.frontVideo();
+            if (front) live.current.squash.start(front);
+          }
         },
         resumeWork: () => live.current.flow?.resumeWorkStatusAnim() ?? false,
         stopAutonomy: () => motion.stopMove(),
