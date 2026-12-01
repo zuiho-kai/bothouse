@@ -283,6 +283,18 @@ class ForumPlace(Fake):
         self.assertFalse(t.conclusion)
         self.assertEqual(len(asked), 1)
 
+    def test_no_topic_placed_after_deadline(self):
+        ls = h3_tagged(split_at=3)
+        self.write(ls)
+        self.commit("h3")
+        self.write(self.insert(ls, "## 关键事实", "- H3 显存峰值 48 GB，开两路会 OOM。"))
+        logs = []
+        with mock.patch.dict(os.environ, CC_JOB_DEADLINE=str(time.time() - 1)):
+            done = I.forum_place(self.w, [], ask=lambda _: (_ for _ in ()).throw(AssertionError("不该问模型")),
+                                 log=logs.append)
+        self.assertEqual(done, 0)
+        self.assertTrue(any("到期限" in m for m in logs), logs)
+
     def test_untagged_topic_left_for_sweep_and_errors_not_fatal(self):
         self.write(H3.split("\n"))
         self.commit("h3")

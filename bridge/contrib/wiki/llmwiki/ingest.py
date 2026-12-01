@@ -2212,6 +2212,13 @@ def lint_errors():
     return "" if r.returncode == 0 else (r.stdout.strip() or r.stderr.strip()[-500:] or f"lint exit {r.returncode}")
 
 
+def free_ask(prompt):
+    """forum_rules.free_ask within this run's hard deadline (nightly caps it at stop_at): none after it, none, retries
+    included, running past it. A soft WIKI_STOP_AT alone still lets an admitted pass finish placing its threads."""
+    left = budget.remaining()
+    return forum_rules.free_ask(prompt, deadline=None if left is None else time.time() + left)
+
+
 def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
     """落帖（用户 11-30「我们要搭好框架……要全量做完」）：这一轮改过的事实页所在主题里，没标注的楼落进帖。
     links = invalidate.run(links=…) 交回的 [(页, 旧行原文, 推翻它的新行原文)]：新行接旧行的帖号，旧行是结论楼则新行接任结论。
@@ -2222,6 +2229,9 @@ def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
     exists = lambda rel: (root / rel).is_file()
     done = 0
     for topic in forum_rules.group_topics(invalidate.changed(root, head), exists):
+        if budget.exhausted():  # 12-01: 150 topics placed one by one ran 2 h past the night's deadline
+            log("forum: 到期限，余下主题留给 06:00 扫尾")
+            break
         try:
             rels = forum_rules.topic_pages(root, topic)
             pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
@@ -2236,7 +2246,7 @@ def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
                     k = next((i for i, line in enumerate(pages[rel]) if line.strip() == new.strip()), None)
                     if k is not None:
                         lk.append((rel, k, tag))
-            out, _ = forum_rules.plan(topic, pages, ask or forum_rules.free_ask, lk, mode="ingest", log=log)
+            out, _ = forum_rules.plan(topic, pages, ask or free_ask, lk, mode="ingest", log=log)
             for rel, ls in (out or {}).items():
                 if ls != pages[rel]:
                     (root / rel).write_text("\n".join(ls), encoding="utf-8")
@@ -2520,7 +2530,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
 
     def thread_ask(prompt):  # 落帖走免费号池；accept() 会跑多次（修正轮、合并后重验），同一份输入只问一次
         if prompt not in placed:
-            placed[prompt] = forum_rules.free_ask(prompt)
+            placed[prompt] = free_ask(prompt)
         return placed[prompt]
 
     def ask(prompt):  # 过时检测用这一轮自己的引擎；同一份输入（修正轮、合并后重验）只问一次
@@ -4194,7 +4204,7 @@ def restate_pass():
         ok, summary, _ = ((True, "resumed candidate", []) if pending else
                           restate.restate(WIKI, commit=True, label=label,
                                           ask=lambda prompt: json.dumps(profile_ask(prompt), ensure_ascii=False),
-                                          thread_ask=forum_rules.free_ask,  # 按帖修：免费号池（用户 11-30）
+                                          thread_ask=free_ask,  # 按帖修：免费号池（用户 11-30）
                                           log=lambda m: log(f"{label}: {m}")))
     except Exception as e:
         log(f"{label} failed: {type(e).__name__}: {e}")
@@ -4232,13 +4242,28 @@ def nightly(a):
     if left is not None:
         deadline = min(deadline, time.time() + left)
     log(f"nightly: shared stop_at={os.environ['WIKI_STOP_AT']} scheduler={os.environ.get('CC_JOB_DEADLINE', '')}")
+    # The night's deadline is also every model call's hard limit (budget.run, codex_retry admission, free_ask), not only
+    # a check between batches: 12-01 a review fix round admitted at 07:31 placed forum threads until 10:25 (stop_at 08:21).
+    with budget.cap(deadline):
+        night_stages(a, deadline)
+    log(f"nightly: ended stopped={budget.stopped()}")
+
+
+def night_stages(a, deadline):
+    def stage(name):  # no new stage once the deadline is reached; what is left runs the next night
+        stopped = budget.stopped()
+        log(f"nightly: stage={name} stopped={stopped}")
+        return not stopped
+
     log("nightly: stage=ingest")
     run(a, engines=[NIGHT_ENGINE])
     if ROUTE_DOWN:
         return  # the outage ends this round, including paid maintenance
-    log(f"nightly: stage=split stopped={budget.stopped()}")
+    if not stage("split"):
+        return
     split_pass(state())
-    log(f"nightly: stage=dream stopped={budget.stopped()}")
+    if not stage("dream"):
+        return
     dream(state(), deadline)  # before review: review backlog can eat the whole budget
     data_dir = bridge_data_dir()
     import manuals
@@ -4253,15 +4278,18 @@ def nightly(a):
         manuals.LINKS = []
         manuals.PENDING = data_dir / "skills" / "pending" / role
         manuals.ROLE = role
-    log(f"nightly: stage=manuals stopped={budget.stopped()}")
+    if not stage("manuals"):
+        return
     manuals.run(deadline=deadline, ask_fn=profile_ask, transcripts=ROOT)
-    log(f"nightly: stage=review stopped={budget.stopped()}")
+    if not stage("review"):
+        return
     review(state(), deadline)
-    log(f"nightly: stage=scold stopped={budget.stopped()}")
+    if not stage("scold"):
+        return
     scold_pass()
-    log(f"nightly: stage=restate stopped={budget.stopped()}")
+    if not stage("restate"):
+        return
     restate_pass()  # last: whatever budget is left; a skipped night just runs it the next night
-    log(f"nightly: ended stopped={budget.stopped()}")
 
 
 def lint_pass(db):
