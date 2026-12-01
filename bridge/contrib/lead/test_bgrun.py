@@ -243,6 +243,24 @@ class BgrunTest(unittest.TestCase):
         self.assertNotIn("never", (run / "log").read_text())
         self.assertIn("退出码 3", self.wait_calls(1)[0][-1])
 
+    def test_trailing_then_is_refused_not_swallowed(self):
+        # #2241 复现：`sh -c '…' --then 'gh pr merge …'` 里 --then 被 sh 当 $0，
+        # 合并那步整条没跑、退出码还是 0，被当成成功。这种写法现在当场报错、整条不跑。
+        result = self.run_cli("/bin/sh", "-c", "exit 0", "--then", "exit 3")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("--then 写在命令后面", result.stderr)
+        self.assertIn("整条没跑", result.stderr)
+        self.assertFalse((self.home / ".bothouse/runs").exists())
+
+    def test_double_dash_keeps_literal_then_for_command(self):
+        # 命令自己要用 --then 这个词时用 -- 隔开，别被当成 bgrun 的接续选项。
+        result = self.run_cli("--", "/bin/sh", "-c", "printf '%s' \"$*\"", "sh", "--then", "literal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.assertEqual((run / "log").read_text().strip(), "--then literal")
+        self.assertFalse((run / "chain.json").exists())
+
     def test_after_waits_for_another_run(self):
         self.run_cli("/bin/sh", "-c", "sleep 0.5; echo first")
         first = self.run_dir()
