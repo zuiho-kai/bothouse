@@ -31,11 +31,21 @@ export function geminiChooseGoogle(home) {
   return true;
 }
 
+/**
+ * The login command as typed in a terminal. #2230: an added account logs in into its own directory (vars:
+ * CLAUDE_CONFIG_DIR / CODEX_HOME), set in front of the command since the window's shell does not inherit ours.
+ */
+export function typedLogin(cli, vars = {}, platform = process.platform) {
+  const sets = Object.entries(vars).map(([k, v]) => platform === 'win32' ? `set "${k}=${v}" && ` : `${k}='${String(v).replace(/'/g, `'\\''`)}' `);
+  return sets.join('') + LOGIN_TYPED[cli];
+}
+
 /** Open a terminal window with the login command typed in (macOS Terminal, Windows cmd). false where there is none. */
 export function openTerminal(command, { spawn = nodeSpawn, platform = process.platform, env = process.env } = {}) {
   let child;
   if (platform === 'darwin') {
-    child = spawn('osascript', ['-e', `tell application "Terminal" to do script "${command}"`, '-e', 'tell application "Terminal" to activate'], { stdio: 'ignore', env });
+    const script = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    child = spawn('osascript', ['-e', `tell application "Terminal" to do script "${script}"`, '-e', 'tell application "Terminal" to activate'], { stdio: 'ignore', env });
   } else if (platform === 'win32') {
     child = spawn('cmd.exe', ['/d', '/c', `start "" cmd /k ${command}`], { stdio: 'ignore', env, windowsVerbatimArguments: true });
   } else return false;
@@ -63,10 +73,13 @@ export class CliLogin {
    * no terminal to open either.
    */
   start(cli, hooks = {}) {
-    const going = this.running.get(cli);
+    // #2230 hooks.vars: log in into an added account's own directory (CLAUDE_CONFIG_DIR / CODEX_HOME), with
+    // hooks.check asking that account; one login per CLI and directory.
+    const key = `${cli}\0${JSON.stringify(hooks.vars ?? {})}`;
+    const going = this.running.get(key);
     if (going) return going;
-    const p = this.#run(cli, hooks).finally(() => this.running.delete(cli));
-    this.running.set(cli, p);
+    const p = this.#run(cli, hooks).finally(() => this.running.delete(key));
+    this.running.set(key, p);
     return p;
   }
 
@@ -80,11 +93,12 @@ export class CliLogin {
     } catch {}
   }
 
-  #loggedIn(cli) {
-    return Promise.resolve().then(() => this.check()).catch(() => ({})).then(l => l?.[AGENT[cli]] === 'logged_in');
+  #loggedIn(cli, check = this.check) {
+    return Promise.resolve().then(() => check()).catch(() => ({})).then(l => l?.[AGENT[cli]] === 'logged_in');
   }
 
-  #run(cli, { onTerminal } = {}) {
+  #run(cli, { onTerminal, vars, check } = {}) {
+    const env = vars ? { ...this.env, ...vars } : this.env;
     return new Promise((resolve) => {
       let child;
       let done = false;
@@ -96,22 +110,22 @@ export class CliLogin {
         this.#stop(child);
         resolve(result);
       };
-      const ask = () => this.#loggedIn(cli).then(ok => { if (ok) finish('logged_in'); return ok; });
+      const ask = () => this.#loggedIn(cli, check).then(ok => { if (ok) finish('logged_in'); return ok; });
       const poll = setInterval(ask, this.pollMs);
       poll.unref?.();
       const fallBack = (why) => {
         if (fellBack || done) return;
         fellBack = true;
         this.logger?.warn?.('conest-collab: %s login in the background did not work (%s); opening a terminal', cli, why);
-        if (this.terminal(LOGIN_TYPED[cli], { spawn: this.spawn, platform: this.platform, env: this.env })) onTerminal?.();
+        if (this.terminal(typedLogin(cli, vars, this.platform), { spawn: this.spawn, platform: this.platform, env })) onTerminal?.();
         else finish('failed');
       };
       if (cli === 'gemini') {
-        try { geminiChooseGoogle(this.env.HOME || this.env.USERPROFILE); } catch {}
+        try { geminiChooseGoogle(env.GEMINI_CLI_HOME || env.HOME || env.USERPROFILE); } catch {}
       }
       try {
         // Windows: the CLIs are npm .cmd shims, started through the shell (fixed arguments, nothing from the user).
-        child = this.spawn(cli, LOGIN_ARGS[cli], { stdio: ['pipe', 'ignore', 'ignore'], env: this.env, windowsHide: true, shell: this.platform === 'win32' });
+        child = this.spawn(cli, LOGIN_ARGS[cli], { stdio: ['pipe', 'ignore', 'ignore'], env, windowsHide: true, shell: this.platform === 'win32' });
       } catch (error) {
         fallBack(error?.message ?? error);
         return;

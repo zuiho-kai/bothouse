@@ -693,6 +693,16 @@ type ProviderConfig struct {
 	APIFormat string
 }
 
+// AccountHomeSwitcher is an optional interface for agents whose CLI keeps its login in a directory
+// it can be pointed at (Claude Code: CLAUDE_CONFIG_DIR, Codex: CODEX_HOME). #2230: one CLI, several
+// logged-in accounts, each in its own directory; "" = the CLI's own default login, left untouched.
+type AccountHomeSwitcher interface {
+	AccountHome() string
+	SetAccountHome(dir string)
+	// AccountHomeOption is the agent option that keeps the directory in config.toml.
+	AccountHomeOption() string
+}
+
 // ProviderSwitcher is an optional interface for agents that support multiple API providers.
 type ProviderSwitcher interface {
 	SetProviders(providers []ProviderConfig)

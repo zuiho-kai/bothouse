@@ -968,3 +968,19 @@ func (a *Agent) PermissionModes() []core.PermissionModeInfo {
 // SupportsMidTurnInput reports whether Send during a running turn is folded into that turn.
 // Only the app-server backend can (turn/steer); codex exec would start a second process.
 func (a *Agent) SupportsMidTurnInput() bool { return a.backend == "app_server" }
+
+// AccountHome implements core.AccountHomeSwitcher (#2230): the account's CODEX_HOME ("" = the default login).
+func (a *Agent) AccountHome() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.codexHome
+}
+
+// SetAccountHome points the sessions started from now on at another CODEX_HOME.
+func (a *Agent) SetAccountHome(dir string) {
+	a.mu.Lock()
+	a.codexHome = strings.TrimSpace(dir)
+	a.mu.Unlock()
+}
+
+func (a *Agent) AccountHomeOption() string { return "codex_home" }
