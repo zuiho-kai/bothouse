@@ -27,6 +27,10 @@ except ImportError:
     board = None
 import wiki_search as search
 try:
+    import forum_engine  # 新论坛开关和查询（#2224）；hooks/wiki-context.py 只装了 ctxsvc + wiki_search，没有就走旧路
+except ImportError:
+    forum_engine = None
+try:
     import vector_search as vector  # 可选的向量一路（GATE_VECTOR，默认关）；hooks/wiki-context.py 没装它，只走关键词
 except ImportError:
     vector = None
@@ -647,6 +651,35 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     return [_render(dict(it, path=_shown(rel, root))) for rel, it in items]
 
 
+# ---- 新论坛（#2224 切线上，用户 12-01 20:25「切」；方案 13:57「角色搜索和每轮推送改成查这个论坛」）----
+# 开了开关（<wiki>/bin/forum-engine.url）主 wiki 那一路改查新论坛的搜索引擎；角色 wiki、经验、定案、任务板照旧。
+FORUM_POOL = 32  # 实测：精排 32 条一次约 0.4 秒、对题结果同 128 条；128 条要 1 秒，挤爆本轮 1.5 秒预算（CONTEXT_BUDGET）
+FORUM_ROWS = 5  # 沿用：推页最多 5 行（RERANK_ENOUGH 注释）
+FORUM_CE_MIN = 0  # 实测 bge 精排分：对题的约 2.5–6.5，不对题的 -1.9 到 -7.7（12-01 引擎上量的）
+
+
+def forum_items(tq):
+    """新论坛命中折成一块推送：「问题标题：命中回答里和这轮最相关的一句 链接」。
+    引擎没答（挂了、超时）这轮不推论坛条，不再回头跑旧路：整轮只有 1.5 秒（CONTEXT_BUDGET）。"""
+    left = (_deadline.at - time.time()) if getattr(_deadline, "at", None) else CONTEXT_BUDGET
+    hits = forum_engine.search(WIKI, tq, size=FORUM_ROWS * 2, kind="answer", timeout=max(0.1, left - 0.3), pool=FORUM_POOL)  # 2 倍：同帖多条回答去重后要补位；0.3 秒留给其余步骤
+    seen, rows = set(), []
+    for h in hits or []:
+        if h.get("ce") is None or h["ce"] <= FORUM_CE_MIN or h.get("qid") in seen:
+            continue
+        seen.add(h.get("qid"))
+        cid = hashlib.sha1(str(h.get("url")).encode()).hexdigest()[:10]
+        said = one_sentence(h.get("snippet") or "", tq) or (h.get("snippet") or "")
+        # 不带 [#编号]：论坛帖的权重靠论坛自己的赞踩（用户 14:02「权重是你做梦的时候整理，或者说你异步的时候去做投票」），
+        # 不进 memvote；id 只给推过不重推（only_new）用。全文点链接看。
+        rows.append({"id": "#" + cid, "text": f"{h.get('title')}：{said.strip()} {h.get('url')}", "group": ""})
+        if len(rows) == FORUM_ROWS:
+            break
+    if not rows:
+        return []
+    return [_render({"path": "论坛", "head": "论坛（问答帖，点链接看全文）", "sep": " | ", "rows": rows})]
+
+
 def _with_head(head, line):
     """重排模型判相关用的文本：帖标题（没归帖的是页标题）+ 这一楼；没有帖标题就是这一楼。"""
     return f"{head}：{line}" if head else line
@@ -745,7 +778,7 @@ def _context(req):
     dec = decision_items(text, key, notices)
     out = {"wiki": [x for x in (who, pb, dm) if x] + memory_caps(roots, own) + standing_items(roots) + profile_items(roots, req.get("sender"), bot) + corrected_items(bot, key) + board_items(key)
            + proposal_items(text, bot, key)
-           + with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec}  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+           + with_lessons(forum_items(tq) if forum_engine and forum_engine.url(WIKI) else match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec}  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
