@@ -31,6 +31,14 @@ func (p *Platform) handleTaskForumReply(s *discordgo.Session, m *discordgo.Messa
 	parent := channelParent(s, m.ChannelID)
 	r, known := h.ResolveTaskForumReply(p.Name(), m.GuildID, parent, m.ChannelID)
 	if !known {
+		// Opening messages of newly created forum posts can arrive before the post map is saved.
+		// Consume bot/webhook messages whose parent is a persisted task forum, while leaving
+		// human messages and threads in ordinary/private channels untouched.
+		isBot := m.Author != nil && m.Author.Bot && !(m.WebhookID != "" && p.testWebhookPeople[m.WebhookID])
+		isNonTestWebhook := m.WebhookID != "" && !p.testWebhookPeople[m.WebhookID]
+		if (isBot || isNonTestWebhook) && parent != "" && h.IsTaskForum(p.Name(), m.GuildID, parent) {
+			return true
+		}
 		return false
 	}
 	// Webhooks stay out unless test_webhook_people names them (asTestPerson already cleared

@@ -438,3 +438,37 @@ func TestTaskForumOpenBackoffPerChat(t *testing.T) {
 		t.Fatal("a success clears the wait")
 	}
 }
+
+func TestTaskForumIsTaskForum(t *testing.T) {
+	e, _, dir := forumTestEngine(t)
+	state := taskForumState{
+		Forums: map[string]TaskForum{
+			"discord:g:catA":       {ID: "forumA", GuildID: "g", CategoryID: "catA"},
+			"discord:g":            {ID: "forumLegacy", GuildID: "g"},
+			"discord:g:catB:extra": {ID: "forumB", GuildID: "g", CategoryID: "catB"},
+			"discord:g:catP:priv":  {ID: "priv", GuildID: "g", CategoryID: "catP", Channel: "priv"},
+		},
+	}
+	raw, _ := json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(dir, taskForumFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, platform, guild, channel string
+		want                           bool
+	}{
+		{"category forum", "discord", "g", "forumA", true},
+		{"legacy key forum", "discord", "g", "forumLegacy", true},
+		{"extra suffix forum", "discord", "g", "forumB", true},
+		{"private channel excluded", "discord", "g", "priv", false},
+		{"other guild", "discord", "g2", "forumA", false},
+		{"other platform", "feishu", "g", "forumA", false},
+		{"unknown channel", "discord", "g", "ordinary", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := e.IsTaskForum(tc.platform, tc.guild, tc.channel); got != tc.want {
+				t.Fatalf("IsTaskForum(%q,%q,%q)=%v, want %v", tc.platform, tc.guild, tc.channel, got, tc.want)
+			}
+		})
+	}
+}

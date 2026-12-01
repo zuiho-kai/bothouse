@@ -1,18 +1,32 @@
 package discord
 
 import (
-	"github.com/bwmarrin/discordgo"
-	"github.com/chenhg5/cc-connect/core"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/bwmarrin/discordgo"
+	"github.com/chenhg5/cc-connect/core"
 )
 
 type forumInboundEngine struct {
 	secondary bool
 	notOwned  bool
+	forums    map[string]bool
 }
 
 func (*forumInboundEngine) OnPlatformEvent(core.Platform, core.PlatformEvent) {}
+func (h *forumInboundEngine) IsTaskForum(platform, guild, channel string) bool {
+	if platform != "discord" || guild != "guild" {
+		return false
+	}
+	if h.forums != nil {
+		return h.forums[channel]
+	}
+	return channel == "forum"
+}
 func (h *forumInboundEngine) ResolveTaskForumReply(platform, guild, parent, thread string) (*core.TaskForumReply, bool) {
 	if platform != "discord" || guild != "guild" || thread != "post" || (parent != "" && parent != "forum") {
 		return nil, false
@@ -165,6 +179,90 @@ func TestTaskForumInboundRoutesOnlyOwnerOnUnmentionedComment(t *testing.T) {
 			peer.handleMessageCreate(s, m)
 			if len(ownerMsgs) != tc.wantOwner || len(peerMsgs) != tc.wantPeer {
 				t.Fatalf("got owner=%d peer=%d, want owner=%d peer=%d", len(ownerMsgs), len(peerMsgs), tc.wantOwner, tc.wantPeer)
+			}
+		})
+	}
+}
+
+func TestTaskForumUnmappedPostInboundRouting(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		parent    string
+		bot       bool
+		webhookID string
+		testHook  bool
+		content   string
+		want      int
+	}{
+		{name: "bot opening card with mention in unmapped forum post is ignored", parent: "forum", bot: true, content: "<@111> body", want: 0},
+		{name: "bot opening card with leading name in unmapped forum post is ignored", parent: "forum", bot: true, content: "lead，body", want: 0},
+		{name: "human message mentioning bot in unmapped forum post still dispatches", parent: "forum", bot: false, content: "<@111> hello", want: 1},
+		{name: "test webhook person mentioning bot in unmapped forum post still dispatches", parent: "forum", bot: false, webhookID: "wh1", testHook: true, content: "<@111> hello", want: 1},
+		{name: "bot mention in ordinary parent thread still dispatches", parent: "ordinary-chan", bot: true, content: "<@111> hello", want: 1},
+		{name: "bot mention in private channel thread (Channel != empty) still dispatches", parent: "priv-chan", bot: true, content: "<@111> hello", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deliveredCh := make(chan *core.Message, 2)
+			var delivered []*core.Message
+			p := &Platform{
+				botID:             "111",
+				botName:           "lead",
+				allowFrom:         "*",
+				allowBots:         "*",
+				threadIsolation:   true,
+				testWebhookPeople: map[string]bool{},
+			}
+			if tc.testHook && tc.webhookID != "" {
+				p.testWebhookPeople[tc.webhookID] = true
+			}
+			p.botRoleIDs.Store("guild", "role-bot")
+			p.SetPlatformEventHandler(&forumInboundEngine{forums: map[string]bool{"forum": true}})
+			p.handler = func(_ core.Platform, msg *core.Message) {
+				delivered = append(delivered, msg)
+				deliveredCh <- msg
+			}
+
+			s, _ := discordgo.New("Bot test")
+			s.Client = &http.Client{Transport: forumRoundTrip(func(req *http.Request) (*http.Response, error) {
+				body := `{}`
+				if strings.HasSuffix(req.URL.Path, "/messages") {
+					body = `[]`
+				}
+				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+			})}
+			parentType := discordgo.ChannelTypeGuildText
+			if tc.parent == "forum" {
+				parentType = discordgo.ChannelTypeGuildForum
+			}
+			if err := s.State.GuildAdd(&discordgo.Guild{
+				ID:       "guild",
+				Channels: []*discordgo.Channel{{ID: tc.parent, GuildID: "guild", Type: parentType}},
+				Threads:  []*discordgo.Channel{{ID: "unmapped-thread", GuildID: "guild", ParentID: tc.parent, Type: discordgo.ChannelTypeGuildPublicThread}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p.session = s
+			m := &discordgo.MessageCreate{Message: &discordgo.Message{
+				ID:        "msg-1",
+				GuildID:   "guild",
+				ChannelID: "unmapped-thread",
+				Timestamp: time.Now(),
+				WebhookID: tc.webhookID,
+				Author:    &discordgo.User{ID: "sender", Bot: tc.bot},
+				Content:   tc.content,
+			}}
+			p.handleMessageCreate(s, m)
+			if tc.want > 0 && tc.bot {
+				select {
+				case <-deliveredCh:
+				case <-time.After(botBurstWindow + 2*time.Second):
+				}
+			}
+			if len(delivered) != tc.want {
+				t.Fatalf("delivered=%d, want=%d", len(delivered), tc.want)
+			}
+			if tc.want == 0 && len(p.botBursts) != 0 {
+				t.Fatalf("ignored bot message buffered into botBursts: %d", len(p.botBursts))
 			}
 		})
 	}

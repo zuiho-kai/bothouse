@@ -31,6 +31,7 @@ func sameTaskForumPost(a, b *TaskForumReply) bool {
 // is this bot (r.Owned).
 type TaskForumInboundHandler interface {
 	ResolveTaskForumReply(platform, guild, parent, thread string) (*TaskForumReply, bool)
+	IsTaskForum(platform, guild, channel string) bool
 }
 
 // ChannelSessionKeyer preserves a platform's shared/per-user policy when a
@@ -80,6 +81,22 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
 	}
 	return &TaskForumReply{Board: board, Thread: thread, Chat: firstNonEmpty(chat, taskForumChat(*it)), Owned: owned}, true
+}
+
+// IsTaskForum reports whether channel is a persisted category task forum for platform and guild.
+// Private-channel task hosts (Channel != "") are excluded because other threads in them are ordinary chat.
+func (e *Engine) IsTaskForum(platform, guild, channel string) bool {
+	if e.team == nil || platform == "" || guild == "" || channel == "" {
+		return false
+	}
+	s := e.taskForumReadSaved()
+	prefix := platform + ":"
+	for key, f := range s.Forums {
+		if strings.HasPrefix(key, prefix) && f.GuildID == guild && f.ID == channel && f.Channel == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // taskForumPostOwned reports whether this engine owns the task post for unaddressed
