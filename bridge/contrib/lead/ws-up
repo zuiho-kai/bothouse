@@ -12,6 +12,7 @@
 #     「两个防火墙你都给他啊，绕过了」）：主角色对照参考看过，用 ws-pass 发给用户，或 ws-forward 打回。
 #   附件没有直发聊天频道的路（--direct 已删，#2137：桥拒绝工作区往聊天频道直发图、文件、音视频）。
 #   --report 时正文写了路径、这件活期间写出的成品文档自动当 --file 带上（#1097，见 named_deliverables）。
+#   --report（不是 --failed）交回前先和原件比（#2225，gate/deliver.py handback_block）：差别落在用户点名的东西上就不交回，接着修。
 #   不给时：交给本工作区（CC_SESSION_KEY）的活只来自一个聊天频道就报给它；来自多个就报错列出可选项，不猜。
 #   老格式（没有 tasks）只认顶层 channel/chat。
 #   叫醒的身份是调用者自己的 CC_PROJECT（即正在当主的那位，见 _team.py），平台/频道 ID 都不写死。
@@ -377,6 +378,10 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
         files = without_linked_docs(list(files), Path(draft).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         files = list(files)
+    if not failed and headline:
+        why = compare_block(int(headline[1]), [files[i + 1] for i in range(0, len(files) - 1, 2)])
+        if why:
+            sys.exit(f"ws-up: 没有交回，成品和原件比出的差别落在用户点名的东西上，接着修（草稿在 {draft}）：\n{why}")
     if files:
         # #1729：--report 带的 --image/--file 以前被直接丢掉（main 只把它们交给提问和进度那两条路），成品只剩草稿里
         # 一条本机路径，用户打不开（11-17 用户转来的复盘：「交回频道时只发了一条服务器路径，既不是附件，也不好点开」）。
@@ -395,6 +400,20 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     print(r.stdout.strip())
     print("ws-up: 已交回，等主角色验收", file=sys.stderr)
     fill_map(draft, key)
+
+
+def compare_block(nid, files):
+    """#2225 用户 12-01「你都知道问题了，你妈还搞」：对照原来只在验收放行（ws-pass）时跑，比出的差别原样带给用户、不拦。
+    现在交回前就比（gate/deliver.py handback_block，没对照件当场比一次）：差别落在用户点名的东西上就退回工作区。
+    deliver.py 载不了按比不出放行。"""
+    try:
+        import deliver
+    except Exception as e:  # noqa: BLE001
+        print(f"ws-up: 对照检查没跑成（{type(e).__name__}: {e}），按比不出交回", file=sys.stderr)
+        return ""
+    if getattr(board, "is_probe", lambda _: False)([nid]):
+        return ""
+    return deliver.handback_block(nid, files)
 
 
 def send_kickoff(text, notes, user_said):
