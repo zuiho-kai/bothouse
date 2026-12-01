@@ -271,13 +271,44 @@ class BgrunTest(unittest.TestCase):
         self.assertIn("不存在", result.stderr)
 
     def test_supervisor_sigterm_writes_exit_and_wakes(self):
-        self.run_cli("/bin/sh", "-c", "sleep 30")
+        env = dict(self.env, CC_HANDOFF="handoff-42")
+        result = subprocess.run([str(HERE / "bgrun"), "probe", "10", "/bin/sh", "-c", "sleep 30"],
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
         run = self.run_dir()
         pid = int(self.wait_file(run / "pid"))
         time.sleep(0.3)
         os.kill(pid, signal.SIGTERM)
         self.assertEqual(self.wait_file(run / "exit").strip(), "143")
         self.assertIn("退出码 143", self.wait_calls(1)[0][-1])
+        self.assertEqual((run / "project").read_text().strip(), "isolated")
+        self.assertEqual((run / "handoff").read_text().strip(), "handoff-42")
+        self.assertEqual(self.wait_file(run / "wake-sent").strip(), "143")
+
+    def test_failed_wake_does_not_mark_wake_sent_and_stops_when_already_recovered(self):
+        bridge = Path(self.env["CC_BIN"])
+        bridge.write_text(f"#!{sys.executable}\nimport sys\n"
+                          f"with open({str(self.calls)!r}, 'a') as f: print('called', file=f)\n"
+                          f"sys.exit(1)\n")
+        bridge.chmod(0o755)
+        self.run_cli("/bin/sh", "-c", "sleep 0.2")
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.wait_file(self.calls)
+        self.assertFalse((run / "wake-sent").exists())
+        # Bridge startup recovery writes wake-sent; retry loop must stop without extra calls.
+        (run / "wake-sent").write_text("recovered\n")
+        deadline = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            if not (run / "wake").exists():
+                time.sleep(0.05)
+                continue
+            try:
+                os.kill(int((run / "pid").read_text().strip()), 0)
+                time.sleep(0.05)
+            except (ProcessLookupError, OSError, ValueError):
+                break
+        self.assertLess(len(self.calls.read_text().splitlines()), 3)
 
 
 if __name__ == "__main__":

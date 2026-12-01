@@ -543,6 +543,7 @@ func (ts *TimerScheduler) Start() error {
 		// report pending; post it now instead of waiting for another handback.
 		e.recoverPendingReports(false)
 	}
+	ts.recoverBackgroundRuns()
 	slog.Info("timer: scheduler started", "scheduled", scheduled, "missed_fired", missed, "skipped_stale", skipped, "total", len(jobs))
 	ts.mu.Lock()
 	if !ts.stopped && !ts.pruneStarted {
