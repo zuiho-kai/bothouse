@@ -539,6 +539,26 @@ else:
         db.close()
 
 
+    def test_main_wiki_session_run_gets_the_session_window(self):
+        """12-01: a hook-started --session on the main wiki had no deadline, took the whole queue and held
+        .ingest.lock 2.5h. Every entry without a scheduler deadline now arms a fallback; --session gets 30 min."""
+        seen = []
+
+        class Stop(Exception):
+            pass
+
+        def window(seconds=None):
+            seen.append(seconds)
+            raise Stop
+
+        env = {k: v for k, v in os.environ.items() if k not in ("CC_JOB_DEADLINE", "WIKI_INGEST")}
+        with patch.dict(os.environ, env, clear=True), patch.object(I, "ROLE_WIKI", False), \
+                patch.object(I.budget, "window", window), patch.object(sys, "argv", ["ingest.py", "--session", "abc"]):
+            with self.assertRaises(Stop):
+                I.main()
+        self.assertEqual(seen, [I.budget.FALLBACK_NIGHT_WINDOW])
+
+
 if __name__ == "__main__":
     print(f"Isolated artifacts: {ROOT}", flush=True)
     unittest.main()

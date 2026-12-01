@@ -6671,8 +6671,10 @@ def main():
             rc = make_room(a.make_room)
             push()
         sys.exit(rc)
-    if ROLE_WIKI:  # 角色 wiki 的直接入口（手工触发、hook-run）也受同一兜底约束：没传期限就自设，见 budget.py
-        budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint else None)
+    # 没传期限的入口（SessionEnd hook 起的 --session、手工触发）都自设兜底时限，见 budget.py。原先只管角色 wiki：
+    # 12-01 主 wiki 的一个 --session 接手了夜里积下的整条队列，跑完又见新排队就再来一轮，10:53 起占 ingest 锁
+    # 两个半小时，回填一直等锁。白天单会话按 cron 默认的 30 分钟收；没做完的会话留着读取位置，下一轮 --pending 接着做。
+    budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint or a.session else None)
     while not budget.stopped():
         with open(LOCK, "w") as lk:
             try:
