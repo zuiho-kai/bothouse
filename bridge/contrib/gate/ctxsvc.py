@@ -648,17 +648,34 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
 
 
 # ---- 新论坛（#2224 切线上，用户 12-01 20:25「切」；方案 13:57「角色搜索和每轮推送改成查这个论坛」）----
-# 开了开关（<wiki>/bin/forum-engine.url）主 wiki 那一路改查新论坛的搜索引擎；角色 wiki、经验、定案、任务板照旧。
+# 开了开关（<wiki>/bin/forum-engine.url）在 wiki 推送后面附一块论坛帖（「【」开头的块，不占 TURN_ROWS 名额，不挤掉 wiki 行）。
+# 12-01 先试过主 wiki 那一路整个换成论坛：213 题盲判第一条对题 58.7%→29.6%（论坛帖只覆盖部分 wiki 事实），退回附加。
 FORUM_POOL = 32  # 实测：精排 32 条一次约 0.4 秒、对题结果同 128 条；128 条要 1 秒，挤爆本轮 1.5 秒预算（CONTEXT_BUDGET）
 FORUM_ROWS = 5  # 沿用：推页最多 5 行（RERANK_ENOUGH 注释）
-FORUM_CE_MIN = 0  # 实测 bge 精排分：对题的约 2.5–6.5，不对题的 -1.9 到 -7.7（12-01 引擎上量的）
+FORUM_CE_MIN = 0.7  # 12-01 213 题盲判按精排分分段：>0.7 的论坛条对题 41.6%，首个不低于旧推送行的 39.4%（push-hit-1201.md）；用这条线整轮 59.2%/75.1% 不低于切换前 58.7%/73.7%
 
 
-def forum_items(tq):
-    """新论坛命中折成一块推送：「问题标题：命中回答里和这轮最相关的一句 链接」。
-    引擎没答（挂了、超时）这轮不推论坛条，不再回头跑旧路：整轮只有 1.5 秒（CONTEXT_BUDGET）。"""
+_forum_pool = None
+
+
+def forum_start(tq):
+    """和 wiki 推送同时查论坛（整轮只有 1.5 秒，CONTEXT_BUDGET；排在 match_wiki 后面常超时）：返回 Future，forum_items 收结果。"""
+    global _forum_pool
+    if _forum_pool is None:
+        import concurrent.futures
+        _forum_pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="forum")  # 默认线程数：gate 每个请求一个线程，同时最多几个角色
     left = (_deadline.at - time.time()) if getattr(_deadline, "at", None) else CONTEXT_BUDGET
-    hits = forum_engine.search(WIKI, tq, size=FORUM_ROWS * 2, kind="answer", timeout=max(0.1, left - 0.3), pool=FORUM_POOL)  # 2 倍：同帖多条回答去重后要补位；0.3 秒留给其余步骤
+    # 2 倍：同帖多条回答去重后要补位；0.3 秒留给拼装等其余步骤
+    return _forum_pool.submit(forum_engine.search, WIKI, tq, FORUM_ROWS * 2, "answer", max(0.1, left - 0.3), FORUM_POOL)
+
+
+def forum_items(tq, fut):
+    """论坛命中折成一块附在推送最后：「问题标题：命中回答里和这轮最相关的一句 链接」。引擎没答（挂了、超时）这轮不附。"""
+    left = (_deadline.at - time.time()) if getattr(_deadline, "at", None) else CONTEXT_BUDGET
+    try:
+        hits = fut.result(timeout=max(0.0, left - 0.05))  # 0.05 秒留给返回
+    except Exception:
+        hits = None
     seen, rows = set(), []
     for h in hits or []:
         if h.get("ce") is None or h["ce"] <= FORUM_CE_MIN or h.get("qid") in seen:
@@ -673,7 +690,7 @@ def forum_items(tq):
             break
     if not rows:
         return []
-    return [_render({"path": "论坛", "head": "论坛（问答帖，点链接看全文）", "sep": " | ", "rows": rows})]
+    return [_render({"path": "【论坛】", "head": "【论坛】问答帖，点链接看全文", "sep": " | ", "rows": rows})]
 
 
 def _with_head(head, line):
@@ -770,11 +787,13 @@ def _context(req):
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(req.get("key") or "")}, req)
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
+    ffut = forum_start(tq) if forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
     notices = []
     dec = decision_items(text, key, notices)
     out = {"wiki": [x for x in (who, pb, dm) if x] + memory_caps(roots, own) + standing_items(roots) + profile_items(roots, req.get("sender"), bot) + corrected_items(bot, key) + board_items(key)
            + proposal_items(text, bot, key)
-           + with_lessons(forum_items(tq) if forum_engine and forum_engine.url(WIKI) else match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec}  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+           + with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec
+           + (forum_items(tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
