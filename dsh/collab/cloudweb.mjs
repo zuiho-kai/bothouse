@@ -331,6 +331,8 @@ export class CloudWebGateway {
     const capabilities = [...CAPABILITIES, ...(this.files ? MEDIA_CAPABILITIES : []), ...(supportsWorkspaces(this.hub.store) ? [CAP_TEAM_WORKSPACE] : [])];
     send(ws, { type: 'register_ack', ok: true, capabilities, server: { name: 'conest-dsh-collab' } });
     this.hub.setMember(member);
+    // #2230: its role runs with the account picked for its CLI (a role added or restarted since the pick).
+    this.onAdmit?.(member);
     // #1662: who is who, so the bridge shows its bot's @ as names (bridge hub_message.go displayMentions).
     send(ws, { type: 'roster', members: wireMembers(this.hub.routable()) });
     // #2185: held at a fresh start that has no first-start preparation (a bridge already running): the first

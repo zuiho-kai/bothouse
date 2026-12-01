@@ -246,6 +246,8 @@ export async function apply(ctx, rawConfig) {
   const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
     onChange: () => hub.emit({ type: 'accounts' }) });
   const pushAccount = (m) => { if (ACCOUNT_CLIS[m.cli]) bridge.accountHome(m.id, accounts.activeHome(m.cli)).catch(() => {}); };
+  gateway.onAdmit = (m) => { if (m.kind === 'dsh' || m.kind === undefined) { const row = store.members().find(x => x.id === m.id); if (row) pushAccount(row); } };
+  const usedClis = () => [...new Set(store.members().map(x => x.cli).filter(c => ACCOUNT_CLIS[c]))];
   const loginWaiting = new Map(); // member id → messages waiting for its login
   const sendHeld = (m, held) => {
     for (const x of held) {
@@ -628,6 +630,27 @@ export async function apply(ctx, rawConfig) {
       }, false);
     }
     if (path === '/collab/api/clis') return clisHandler(req, res);
+    // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.
+    if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });
+    if (path === '/collab/api/accounts/add' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code 和 Codex 能加账号');
+      const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
+      const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
+      r.accounts.add(cli).then(
+        a => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 加好了账号 ${a.email || '（未取到邮箱）'}。在成员栏「账号」里选它，就切过去了。`),
+        e => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 没加上账号：${e?.message ?? e}。`));
+      return { adding: true };
+    });
+    if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code 和 Codex 能切账号');
+      let dir;
+      try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
+      const members = store.members().filter(x => x.cli === cli);
+      const took = await Promise.all(members.map(x => r.bridge.accountHome(x.id, dir)));
+      return { cli, active: body?.id || null, members: members.length, applied: took.filter(Boolean).length };
+    });
     if (path === '/collab/api/panel/members' && req.method === 'GET') return json(res, 200, { members: managementMembers(roster, hub) });
     if (path === '/collab/api/panel/members' && req.method === 'POST') return withBody(req, res, async body => ({ member: await managementCreate(roster, body, b => managementOptions(roster, b, config.workspacePath)) }));
     const panelMember = /^\/collab\/api\/panel\/members\/([^/]+)$/.exec(path);
