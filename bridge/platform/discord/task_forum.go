@@ -53,7 +53,7 @@ func (p *Platform) TaskForumScope(ctx context.Context, chat string) (model.TaskF
 		ch, err = session.Channel(chat, discordgo.WithContext(ctx))
 	}
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if ch.IsThread() {
 		parent := ch.ParentID
@@ -62,7 +62,7 @@ func (p *Platform) TaskForumScope(ctx context.Context, chat string) (model.TaskF
 			ch, err = session.Channel(parent, discordgo.WithContext(ctx))
 		}
 		if err != nil {
-			return model.TaskForum{}, err
+			return model.TaskForum{}, unrecoverableErr(err)
 		}
 	}
 	var cat *discordgo.Channel
@@ -117,14 +117,14 @@ func (p *Platform) TaskForumForPost(ctx context.Context, thread string, tags []s
 	}
 	ch, err := api.Channel(thread, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if !ch.IsThread() {
 		return model.TaskForum{}, fmt.Errorf("discord: task post %s is not a thread", thread)
 	}
 	forum, err := api.Channel(ch.ParentID, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if forum.Type == discordgo.ChannelTypeGuildText {
 		return model.TaskForum{ID: forum.ID, GuildID: forum.GuildID, CategoryID: forum.ParentID, Channel: forum.ID}, nil
@@ -134,7 +134,7 @@ func (p *Platform) TaskForumForPost(ctx context.Context, thread string, tags []s
 	}
 	ids, err := ensureForumTags(api, forum, tags, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(p.missingPermissionErrIn(err, permManageChannels, forum.ID))
 	}
 	return model.TaskForum{ID: forum.ID, GuildID: forum.GuildID, CategoryID: forum.ParentID, Tags: ids}, nil
 }
@@ -146,7 +146,7 @@ func (p *Platform) EnsureTaskForum(ctx context.Context, chatChannelID, remembere
 		return model.TaskForum{}, err
 	}
 	f, err := p.ensureTaskForum(api, chatChannelID, remembered, tags, discordgo.WithContext(ctx))
-	return f, workspaceErr(p.missingPermissionErrIn(err, permManageChannels, chatChannelID))
+	return f, unrecoverableErr(workspaceErr(p.missingPermissionErrIn(err, permManageChannels, chatChannelID)))
 }
 
 func (p *Platform) ensureTaskForum(api taskForumAPI, chatChannelID, remembered string, tags []string, options ...discordgo.RequestOption) (model.TaskForum, error) {
@@ -351,7 +351,7 @@ func (p *Platform) UpdateTaskPost(ctx context.Context, forum model.TaskForum, th
 		return err
 	}
 	err = p.updateTaskPost(api, forum, threadID, post, discordgo.WithContext(ctx))
-	return unrecoverableErr(p.missingPermissionErrIn(err, core.PermSendMessages, forum.ID))
+	return taskForumUnrecoverableErr(p.missingPermissionErrIn(err, core.PermSendMessages, forum.ID))
 }
 
 func (p *Platform) updateTaskPost(api taskForumAPI, forum model.TaskForum, threadID string, post model.TaskForumPost, options ...discordgo.RequestOption) error {
@@ -423,23 +423,42 @@ func (p *Platform) PostTaskNode(ctx context.Context, threadID, text string) erro
 	if err != nil {
 		return err
 	}
-	err = postTaskNode(api, threadID, text, discordgo.WithContext(ctx))
-	if isArchivedThreadError(err) {
-		archived := false
-		if _, rerr := api.ChannelEdit(threadID, &discordgo.ChannelEdit{Archived: &archived}, discordgo.WithContext(ctx)); rerr == nil {
-			err = postTaskNode(api, threadID, text, discordgo.WithContext(ctx))
-		}
-	}
-	return unrecoverableErr(err)
+	parts := core.SplitMessageCodeFenceAware(text, maxDiscordLen)
+	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, nil, discordgo.WithContext(ctx)))
 }
 
-func postTaskNode(api taskForumAPI, threadID, text string, options ...discordgo.RequestOption) error {
-	for _, part := range core.SplitMessageCodeFenceAware(text, maxDiscordLen) {
-		if _, err := api.ChannelMessageSendComplex(threadID, &discordgo.MessageSend{Content: part, AllowedMentions: noMentions()}, options...); err != nil {
+func postTaskNodeParts(api taskForumAPI, threadID string, parts []string, firstMentions *discordgo.MessageAllowedMentions, options ...discordgo.RequestOption) error {
+	for i, part := range parts {
+		mentions := noMentions()
+		if i == 0 && firstMentions != nil {
+			mentions = firstMentions
+		}
+		if err := postTaskNodePart(api, threadID, part, mentions, options...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func postTaskNodePart(api taskForumAPI, threadID, part string, mentions *discordgo.MessageAllowedMentions, options ...discordgo.RequestOption) error {
+	msg := &discordgo.MessageSend{Content: part, AllowedMentions: mentions}
+	_, err := api.ChannelMessageSendComplex(threadID, msg, options...)
+	if isArchivedThreadError(err) {
+		if rerr := reopenArchivedTaskThread(api, threadID, options...); rerr != nil {
+			return rerr
+		}
+		_, err = api.ChannelMessageSendComplex(threadID, msg, options...)
+	}
+	return err
+}
+
+// taskForumUnrecoverableErr keeps reopenable archived-thread errors (50083) retryable so
+// transient failures while reopening or posting do not permanently give up on a task post.
+func taskForumUnrecoverableErr(err error) error {
+	if isArchivedThreadError(err) {
+		return err
+	}
+	return unrecoverableErr(err)
 }
 
 // TaskPostLimit implements model.TaskForumPoster: the 现状卡 is one Discord message, held to the
@@ -455,7 +474,7 @@ func (p *Platform) OwnsTaskPost(ctx context.Context, threadID string) (bool, err
 	}
 	th, err := api.Channel(threadID, discordgo.WithContext(ctx))
 	if err != nil {
-		return false, err
+		return false, unrecoverableErr(err)
 	}
 	return th != nil && th.OwnerID != "" && th.OwnerID == p.selfID(), nil
 }
@@ -474,15 +493,6 @@ func (p *Platform) PostTaskUserNode(ctx context.Context, threadID, text, user st
 		return err
 	}
 	parts := core.SplitMessageCodeFenceAware("<@"+user+"> "+text, maxDiscordLen)
-	for i, part := range parts {
-		mentions := noMentions()
-		if i == 0 {
-			mentions = &discordgo.MessageAllowedMentions{Users: []string{user}}
-		}
-		_, err := api.ChannelMessageSendComplex(threadID, &discordgo.MessageSend{Content: part, AllowedMentions: mentions}, discordgo.WithContext(ctx))
-		if err != nil {
-			return unrecoverableErr(err)
-		}
-	}
-	return nil
+	firstMentions := &discordgo.MessageAllowedMentions{Users: []string{user}}
+	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, firstMentions, discordgo.WithContext(ctx)))
 }

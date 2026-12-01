@@ -103,6 +103,7 @@ type archivedPostAPI struct {
 	title     string
 	tags      []string
 	card      string
+	sent      []string
 	ops       []string
 	reopenErr error
 }
@@ -113,6 +114,15 @@ func archivedThreadRESTError() error {
 		ResponseBody: []byte(`{"message": "Thread is archived", "code": 50083}`),
 		Message:      &discordgo.APIErrorMessage{Code: discordgo.ErrCodePerformedOperationOnArchivedThread, Message: "Thread is archived"},
 	}
+}
+
+func (a *archivedPostAPI) ChannelMessageSendComplex(_ string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	if a.archived {
+		return nil, archivedThreadRESTError()
+	}
+	a.sent = append(a.sent, data.Content)
+	a.ops = append(a.ops, "message-send")
+	return &discordgo.Message{ID: "msg"}, nil
 }
 
 func (a *archivedPostAPI) ChannelEdit(id string, edit *discordgo.ChannelEdit, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
@@ -200,6 +210,26 @@ func TestTaskForumUpdateArchivedPostReturnsReopenError(t *testing.T) {
 		t.Fatalf("err = %v, want %v", err, transient)
 	}
 	if errors.Is(unrecoverableErr(err), core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("transient reopen failure classified as unrecoverable: %v", err)
+	}
+}
+
+func TestTaskForumPostNodeArchivedReopensAndPreservesReopenErr(t *testing.T) {
+	api := &archivedPostAPI{archived: true}
+	if err := postTaskNodeParts(api, "thread-1", []string{"node"}, nil); err != nil {
+		t.Fatalf("postTaskNodeParts failed on archived thread: %v", err)
+	}
+	if api.archived || !slices.Equal(api.sent, []string{"node"}) || !slices.Equal(api.ops, []string{"reopen", "channel-edit", "message-send"}) {
+		t.Fatalf("unexpected post state: archived=%v sent=%v ops=%v", api.archived, api.sent, api.ops)
+	}
+
+	transient := errors.New("HTTP 502 Bad Gateway")
+	api = &archivedPostAPI{archived: true, reopenErr: transient}
+	err := taskForumUnrecoverableErr(postTaskNodeParts(api, "thread-1", []string{"node"}, &discordgo.MessageAllowedMentions{Users: []string{"u1"}}))
+	if !errors.Is(err, transient) {
+		t.Fatalf("err = %v, want %v", err, transient)
+	}
+	if errors.Is(err, core.ErrDeliveryUnrecoverable) {
 		t.Fatalf("transient reopen failure classified as unrecoverable: %v", err)
 	}
 }
