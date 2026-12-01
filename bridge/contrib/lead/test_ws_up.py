@@ -440,6 +440,27 @@ class WsUpTest(unittest.TestCase):
         self.assertTrue(argv[argv.index("--prompt") + 1].startswith("打断：用户改了要求"))
         self.assertIn("验收改成选免费模型就不显示按钮", Path(notes[0]).read_text(encoding="utf-8"))
 
+    def test_report_collapses_duplicate_cache_records_and_keeps_notes_ref_on_retry(self):
+        notes, draft = self.tmp / "notes.md", self.tmp / "report.md"
+        notes.write_text("# task\n", encoding="utf-8")
+        draft.write_text("[report] #831 背景：b。\n做了\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：已看\n", encoding="utf-8")
+        self.write_last({
+            str(notes): dict(channel="900", chat="test:100", board=[831]),
+            str(notes) + "@ws900": dict(file=str(notes), channel="900", chat="test:100", board=[831]),
+        })
+        r = self.run_tool("ws-up", "--notes", str(notes), "--report", str(draft), key="test:900")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # When report check fails with a disambiguated @ws record, the retry hint must keep @ws.
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(f"#!{sys.executable}\nimport sys\n"
+                        "if sys.argv[1:3] == ['report', 'check']: print('bad draft'); sys.exit(1)\n"
+                        "sys.exit(0)\n")
+        fake.chmod(0o755)
+        r = self.run_tool("ws-up", "--notes", str(notes) + "@ws900", "--report", str(draft), key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"--notes {notes}@ws900", r.stderr)
+
 
 
 FAKE_POOL = r"""

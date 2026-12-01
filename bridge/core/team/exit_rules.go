@@ -618,7 +618,7 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 				fence = !fence
 				continue
 			}
-			if !fence && (t == "" || ExitRules.entryLabel.MatchString(lines[j])) {
+			if !fence && entrySectionBoundary(lines[j]) {
 				break
 			}
 			block = append(block, lines[j])
@@ -647,6 +647,31 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 		return []string{ExitRules.Entry.Missing}
 	}
 	return nil
+}
+
+// entrySectionBoundary reports whether line opens a new report section (so EntryReportProblems stops
+// scanning before subsequent sections such as 「用户原话逐条：」 when no blank line separates them).
+func entrySectionBoundary(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "#") {
+		return true
+	}
+	for _, re := range []*regexp.Regexp{
+		ExitRules.entryLabel,
+		ExitRules.saidList,
+		ExitRules.detail,
+		ExitRules.todo,
+		ExitRules.added,
+		ExitRules.give,
+		ExitRules.background,
+		ExitRules.srEnd,
+	} {
+		if re != nil && re.MatchString(line) {
+			return true
+		}
+	}
+	return strings.HasPrefix(t, "交接范围逐项：") || strings.HasPrefix(t, "交接范围逐项:") ||
+		strings.HasPrefix(t, WaitExternalWhy) || strings.HasPrefix(t, "再看：") || strings.HasPrefix(t, "再看:")
 }
 
 // GenericReportProblems: a [report] whose 「我加的：」 line says a product capability was made for
