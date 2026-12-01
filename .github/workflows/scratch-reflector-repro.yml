@@ -8,7 +8,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest]
-        ref: [v0.1.97, fix/reflector-cron-exit1]
+        ref: [v0.1.97, v0.1.100]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
