@@ -192,10 +192,14 @@ def approve(nid, file, quote, locked=()):
     return _change(nid, lambda rec: rec.setdefault("approvals", []).append(one))
 
 
-def add_compare(nid, product, against, diffs):
-    """记一份对照件：成品 product 对着原件或认可样 against 比出的差别 diffs（最大的三处），追加到 compares。"""
+def add_compare(nid, product, against, diffs, said=()):
+    """记一份对照件：成品 product 对着原件或认可样 against 比出的差别 diffs（最大的三处），追加到 compares。
+    said 和 diffs 一一对应：这处差别落在用户原话点名要的东西上时，是那句原话片段；不是就空串（#2225）。"""
+    said = list(said or [])
+    pairs = [(str(d).strip(), str(said[k] if k < len(said) else "").strip()) for k, d in enumerate(diffs)]
+    pairs = [x for x in pairs if x[0]]
     one = {"product": _norm(product), "sha256": sha256_of(product), "against": _norm(against),
-           "diffs": [str(d).strip() for d in diffs if str(d).strip()], "at": _now()}
+           "diffs": [d for d, _ in pairs], "said": [w for _, w in pairs], "at": _now()}
     return _change(nid, lambda rec: rec.setdefault("compares", []).append(one))
 
 
@@ -216,8 +220,11 @@ SYSTEM = """你是交付前的对照人。你手上只有三样东西：用户�
 2. 先看用户原话要的是什么：原话要、成品没做到的差别排最前。
 3. 只写差别。不评价好坏，不给修改建议，不写客套话。
 4. 两份几乎一样、找不出三处时，有几处写几处；一处也找不出就只写一条「没看出差别」。
+5. said 和 diffs 一一对应，标这处差别落没落在用户原话提到的东西上：差别讲的那样东西（标题、内容、回答、页面、画面、字幕、配乐……）
+   用户原话里提到过，就照抄原话里提到它的那一小段（不超过 40 字）；只有原话完全没提到这样东西、或原话明说这里可以不一样，才写空串 ""。
+   拿不准时照抄，不写空串。「没看出差别」那条写空串。
 
-只输出一个 JSON 对象，不要别的字：{"diffs":["差别1","差别2","差别3"]}"""
+只输出一个 JSON 对象，不要别的字：{"diffs":["差别1","差别2","差别3"],"said":["点到差别1的原话片段","",""]}"""
 
 
 def _ffmpeg(name="ffmpeg"):
@@ -292,7 +299,7 @@ def _material(label, src):
 
 def _ask_model(content):
     """不带工具、不读设置、不挂 hook 的 claude -p 问一次（写法同 lead/_added_judge.py；有图所以走 stream-json）。
-    返回差别列表；没装 claude、超时、输出读不出都算没比成（Refused），不编差别。"""
+    返回 (差别列表, 每条点到的用户原话片段)；没装 claude、超时、输出读不出都算没比成（Refused），不编差别。"""
     msg = {"type": "user", "message": {"role": "user", "content": content}}
     try:
         p = subprocess.run(["claude", "-p", "--model", MODEL, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
@@ -310,11 +317,14 @@ def _ask_model(content):
             raise RuntimeError(f"claude 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[-200:]}")
         txt = (res.get("result") or "").strip()
         j = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
-        diffs = [" ".join(str(d).split()) for d in (j.get("diffs") if isinstance(j, dict) else None) or []]
-        diffs = [d for d in diffs if d][:3]
-        if not diffs:
+        raw = (j.get("diffs") if isinstance(j, dict) else None) or []
+        said = (j.get("said") if isinstance(j, dict) else None) or []
+        pairs = [(" ".join(str(d).split()), " ".join(str(said[k] if k < len(said) else "").split()))
+                 for k, d in enumerate(raw)]
+        pairs = [x for x in pairs if x[0]][:3]
+        if not pairs:
             raise ValueError("结果里没有 diffs")
-        return diffs
+        return [d for d, _ in pairs], [w for _, w in pairs]
     except Refused:
         raise
     except Exception as e:  # noqa: BLE001
@@ -432,14 +442,31 @@ def compare(nid, product=None, quotes=()):
     kind = "原件" if against in (rec.get("refs") or []) else "用户认可过的样品"
     content = [{"type": "text", "text": "【用户原话】\n" + "\n".join(dict.fromkeys(said))}]
     content += _material(kind, against) + _material("成品", product)
-    diffs = _ask_model(content)
-    return add_compare(nid, product, against, diffs)
+    diffs, said = _ask_model(content)
+    return add_compare(nid, product, against, diffs, said)
 
 
 def diff_text(c):
     """一份对照件写成跟成品一起交给用户的那段话。"""
     return (f"和「{os.path.basename(str(c.get('against') or '')) or '原件'}」并排比，最大的差别：\n"
             + "\n".join(f"{k}. {d}" for k, d in enumerate(c.get("diffs") or [], 1)))
+
+
+def hits(c):
+    """对照件里落在用户点名要的东西上的差别：[(差别, 点到它的原话片段)]。"""
+    said = c.get("said") or []
+    return [(d, said[k]) for k, d in enumerate(c.get("diffs") or []) if k < len(said) and str(said[k]).strip()]
+
+
+def hit_problem(name, rec, c, sha):
+    """对照件比出的差别落在用户点名的东西上、这份成品又没被用户认可过 → 一句拦下的理由；不拦返回空串（#2225）。
+    用户 12-01「你都知道问题了，你妈还搞」：#2223 比出三处差别全落在用户点名的标题、内容上，仍被放行给了用户。"""
+    got = hits(c)
+    last = latest_approval(rec) or {}
+    if not got or (sha and last.get("sha256") == sha):
+        return ""
+    return (f"【对照比出用户点名的差别】{name}：\n    " + "\n    ".join(f"{d}（用户原话：「{w}」）" for d, w in got)
+            + "\n  改完重比（board compare 会自动按新成品重跑）；用户看过明说就这样，用 board approve 记下他的原话和这份成品再交")
 
 
 def _squash(s):
@@ -500,6 +527,12 @@ def exit_check(files, msg="", nid=None):
             return problems + [f"【有原件没登记成品】#{nid} 登记了原件，没登记成品：board stage {nid} "
                                f"{rec.get('stage') or '样'} --product <成品>，再 board compare {nid}"], passed
         todo[str(nid)] = (dict(rec, id=str(nid)), ours[0])
+    elif nid is not None and str(nid) not in todo:
+        # #2225：知道是哪件活、登记了原件或认可样却没登记成品（#2223 只记了原件）时，拿带的第一个本机文件当成品查
+        rec = load(nid) or {}
+        ours = [f for f in files if not _is_link(f) and Path(f).expanduser().is_file()]
+        if (rec.get("refs") or rec.get("approvals")) and ours:
+            todo[str(nid)] = (dict(rec, id=str(nid)), ours[0])
     for rid, (rec, f) in todo.items():
         name = f"#{rid}「{rec.get('title') or ''}」的成品 {f}"
         if rows and rid == str(nid):
@@ -514,13 +547,48 @@ def exit_check(files, msg="", nid=None):
                                 f"--ref <原件> 登记，再跑 board compare {rid}")
             continue
         sha = sha256_of(f)
-        fresh = [c for c in rec.get("compares") or [] if sha and c.get("sha256") == sha and c.get("diffs")]
+        # 没有 said 的是 #2225 以前的旧对照件，分不出差别落没落在用户点名的东西上，按没比过算，重比
+        fresh = [c for c in rec.get("compares") or [] if sha and c.get("sha256") == sha and c.get("diffs") and "said" in c]
         if not fresh:
             problems.append(f"【没有对照件】{name}：有原件或用户认可过的样，但还没有和现在这份一致的对照件（成品改过要重比）。"
                             f"先跑 board compare {rid}（干净模型只看用户原话、原件、成品，写最大的三处差别），再发")
             continue
+        bad = hit_problem(name, rec, fresh[-1], sha)
+        if bad:
+            problems.append(bad)
+            continue
         passed.append({"id": rid, "file": f, "compare": fresh[-1], "text": diff_text(fresh[-1])})
     return problems, passed
+
+
+def handback_block(nid, files=()):
+    """#2225 工作区交回（ws-up --report）前的对照：比出的差别落在用户点名的东西上就退回工作区，到不了验收人和用户。
+    成品取登记的 product，没登记就取交回带的第一个本机文件；没有对照件就当场跑一次 compare。
+    没原件也没认可样、或对照没跑成（比不出）：放行，打一行提示。返回拦下的理由，不拦返回空串。"""
+    nid = int(str(nid).lstrip("#"))
+    rec = load(nid) or {}
+    rows = handoff_orig_rows(nid)
+    if not (rec.get("refs") or rec.get("approvals") or rows):
+        return ""
+    ours = [f for f in files if f and not _is_link(f) and Path(f).expanduser().is_file()]
+    prod = rec.get("product") or ""
+    prod = prod if prod and not _is_link(prod) and Path(prod).expanduser().is_file() else (ours[0] if ours else "")
+    if not prod:
+        if rows:
+            return (f"#{nid} 交接「原件」节写了照原件做，交回没登记也没带成品，比不了：board stage {nid} "
+                    f"{rec.get('stage') or '样'} --product <成品>，或交回时 --file/--image 带上成品")
+        return ""
+    problems, _ = exit_check([prod], "？", nid)
+    stale = [p for p in problems if p.startswith("【没有对照件】") or p.startswith("【有原件没登记成品】")]
+    if stale and len(stale) == len(problems):
+        try:
+            print(f"deliver: #{nid} 正在把成品 {prod} 和原件并排比（干净模型，最多 {TIMEOUT // 60} 分钟）…", file=sys.stderr)
+            compare(nid, prod)
+        except Refused as e:
+            print(f"deliver: #{nid} 对照没比成，按比不出放行：{e}", file=sys.stderr)
+            return ""
+        problems, _ = exit_check([prod], "？", nid)
+    return "\n".join(problems)
 
 
 def _pop_opts(argv, single=(), multi=()):

@@ -253,7 +253,7 @@ class DeliveryCheckTest(unittest.TestCase):
         bindir.mkdir(exist_ok=True)
         fake = bindir / "claude"
         fake.write_text("#!%s\nimport json, sys\nsys.stdin.read()\nprint(json.dumps({'type': 'result', 'result': "
-                        "json.dumps({'diffs': %r})}))\n" % (sys.executable, self.DIFFS), encoding="utf-8")
+                        "json.dumps({'diffs': %r, 'said': ['' for _ in %r]})}))\n" % (sys.executable, self.DIFFS, self.DIFFS), encoding="utf-8")
         fake.chmod(0o755)
         env = dict(self.env, PATH="%s:%s" % (bindir, self.env.get("PATH", "")), GATE_SETUP_DIR=str(self.role), CC_BIN="/usr/bin/false")
         r = subprocess.run([sys.executable, "-I", str(HERE.parent / "gate" / "board.py"), "compare", "1904", "--quote", "照原件做"],

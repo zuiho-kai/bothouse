@@ -125,6 +125,37 @@ class WsUpTest(unittest.TestCase):
         self.assertIn(str(shot), sent)
         self.assertIn("文档附件不发", r.stderr)
 
+    def test_report_bounced_when_compare_hits_what_user_named(self):
+        """#2225 用户 12-01「你都知道问题了，你妈还搞」：交回前就和原件比，差别落在用户点名的东西上当场退回，
+        不交给验收人；差别没落在点名的东西上才交回。"""
+        import hashlib
+        self.write_last({"/n/a.md": {"channel": "900", "chat": "test:100", "task": "A", "board": [1]}})
+        made, orig, draft = self.tmp / "made.md", self.tmp / "orig.md", self.tmp / "d.md"
+        made.write_text("标题：求助 H3 生成视频", encoding="utf-8"); orig.write_text("标题：5090 跑 H3 爆显存", encoding="utf-8")
+        draft.write_text("[report] #1 背景：样板做完了\n", encoding="utf-8")
+        (self.setup / "team" / "deliver").mkdir(parents=True, exist_ok=True)
+
+        def rec(said):
+            (self.setup / "team" / "deliver" / "1.json").write_text(json.dumps({
+                "id": "1", "title": "A", "chat": "test:100", "stage": "样", "product": str(made), "refs": [str(orig)],
+                "approvals": [], "compares": [{"product": str(made), "sha256": hashlib.sha256(made.read_bytes()).hexdigest(),
+                                               "against": str(orig), "diffs": ["标题硬塞关键词", "作者全一样"],
+                                               "said": said, "at": "2026-12-01T15:13:00+09:00"}]},
+                ensure_ascii=False), encoding="utf-8")
+        rec(["标题要像贴吧那样", ""])
+        r = self.run_tool("ws-up", "--notes", "/n/a.md", "--report", str(draft), key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("标题硬塞关键词", r.stderr)
+        self.assertNotIn("作者全一样", r.stderr)
+        self.assertFalse(any(c[:2] == ["workspace", "exit"] for c in self.timers()))  # 没交到验收人
+        r = self.run_tool("ws-up", "--notes", "/n/a.md", "--report", str(draft), "--failed", key="test:900")
+        self.assertEqual(r.returncode, 0, r.stderr)  # 交失败不比
+        self.calls.unlink()
+        rec(["", ""])
+        r = self.run_tool("ws-up", "--notes", "/n/a.md", "--report", str(draft), key="test:900")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(c[:2] == ["workspace", "exit"] for c in self.timers()))
+
     def test_ask_is_stored_once_and_goes_to_the_lead_first(self):
         """提问原文按任务编号只存一份（asks/<编号>.md），任务板行只留短标题和去向；暂停原因只写「等主角色定」，
         不算等用户（11-17 #1727：原文塞进暂停原因被截成半句，帖子还直接标了「等你」）。"""
