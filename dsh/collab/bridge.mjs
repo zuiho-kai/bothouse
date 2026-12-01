@@ -524,9 +524,9 @@ export class Bridge {
     if (body !== undefined) headers['content-type'] = 'application/json';
     try {
       const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
-      let body;
-      try { body = await res.json(); } catch { body = undefined; }
-      return { ok: res.ok, status: res.status, data: body?.data };
+      let answer;
+      try { answer = await res.json(); } catch { answer = undefined; }
+      return { ok: res.ok, status: res.status, data: answer?.data };
     } catch {
       return undefined;
     }
