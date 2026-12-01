@@ -588,6 +588,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		// routing model, is never queued and gets no 📬 notice (addresseeOf, #1453).
 		g.bufferContext(interactiveKey, msg)
 		slog.Info("gate: message calls someone else; listening only", "session", msg.SessionKey, "project", e.name)
+		noticeWorkspaceNonOwnerCall(e, p, msg)
 		return true
 	case AddrSelf:
 		e.noteCalled(msg.SessionKey)

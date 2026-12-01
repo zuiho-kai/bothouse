@@ -704,6 +704,8 @@ const (
 	MsgWatchIdleEscalate        MsgKey = "watch_idle_escalate"
 	MsgBotLoopPaused            MsgKey = "bot_loop_paused"    // posted in the chat when bots only confirmed each other
 	MsgBotLoopLeadWake          MsgKey = "bot_loop_lead_wake" // told to the lead's turn, not to the chat
+	MsgWorkspaceNonOwnerMentionHint MsgKey = "workspace_non_owner_mention_hint" // posted when a bot mentions a non-owner in an occupied workspace
+	MsgWorkspaceNonOwnerMentionWake MsgKey = "workspace_non_owner_mention_wake" // told to the workspace owner when its mention was ignored
 	MsgWatchUntitledAccept      MsgKey = "watch_untitled_accept"
 	MsgWatchFailEscalate        MsgKey = "watch_fail_escalate"
 	MsgWatchCantDoEscalate      MsgKey = "watch_cantdo_escalate"
@@ -1211,6 +1213,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "【系統】本頻道隊友之間已連續 %d 輪只互相回話、沒用工具，橋已停下不再接力。看上面她們說了什麼，由你拍板：直接定方案並 @ 該動手的隊友；拿不準就問用戶。",
 		LangJapanese:           "【システム】このチャンネルでチームメイト同士が %d ターン続けて返事をし合うだけでツールを使っていないため、ブリッジは中継を止めました。上のやり取りを読んで判断してください：方針を決めて担当のチームメイトを @ するか、決められなければユーザーに聞いてください。",
 		LangSpanish:            "[Sistema] En este canal tus compañeros llevan %d turnos seguidos solo respondiéndose, sin usar herramientas, así que el puente dejó de pasar la conversación. Lee lo que dijeron arriba y decide: fija el plan y menciona con @ a quien deba actuar, o pregunta al usuario si no puedes decidir.",
+	},
+	MsgWorkspaceNonOwnerMentionHint: {
+		LangEnglish:            "[System] This workspace task is held by its owner; mentioning a non-owner role (%s) here is treated as listen-only and will not wake it. Use relay instead: bothouse relay send --to %s \"<message>\"",
+		LangChinese:            "【系统】当前工作区正在由负责人处理任务，在工作区直接点名非负责人（%s）会被判旁听忽略，不会唤醒对方。需要队友协作请改用转发通道 relay：bothouse relay send --to %s \"<内容>\"",
+		LangTraditionalChinese: "【系統】目前工作區正由負責人處理任務，在工作區直接點名非負責人（%s）會被判旁聽忽略，不會喚醒對方。需要隊友協作請改用轉發通道 relay：bothouse relay send --to %s \"<內容>\"",
+		LangJapanese:           "【システム】このワークスペースの作業は担当ロールが保持しています。非担当ロール（%s）へのメンションは傍聴扱いとなり起動しません。連携には relay を使ってください：bothouse relay send --to %s \"<内容>\"",
+		LangSpanish:            "[Sistema] La tarea de este espacio de trabajo pertenece a su responsable; mencionar aquí a un rol no responsable (%s) se trata como solo escucha y no lo despierta. Usa relay en su lugar: bothouse relay send --to %s \"<mensaje>\"",
+	},
+	MsgWorkspaceNonOwnerMentionWake: {
+		LangEnglish:            "[System] Your mention of non-owner teammate (%s) in this workspace was treated as listen-only and did not wake it. Use relay instead: bothouse relay send --to %s \"<message>\"",
+		LangChinese:            "【系统】你在工作区直接点名了非当前负责人的队友（%s），该消息已被桥判为旁听忽略，对方不会唤醒。需要该队友协助请改用转发通道 relay：bothouse relay send --to %s \"<内容>\"",
+		LangTraditionalChinese: "【系統】你在工作區直接點名了非目前負責人的隊友（%s），該訊息已被橋判為旁聽忽略，對方不會喚醒。需要該隊友協助請改用轉發通道 relay：bothouse relay send --to %s \"<內容>\"",
+		LangJapanese:           "【システム】このワークスペースで非担当ロール（%s）をメンションしたメッセージは傍聴扱いとなり相手は起動しませんでした。連携には relay を使ってください：bothouse relay send --to %s \"<内容>\"",
+		LangSpanish:            "[Sistema] Tu mención al rol no responsable (%s) en este espacio de trabajo se trató como solo escucha y no lo despertó. Usa relay en su lugar: bothouse relay send --to %s \"<mensaje>\"",
 	},
 	MsgWatchIdleEscalate: {
 		LangEnglish:            "Watch: %s has not resumed %s after two wakeups. Primary role, please take over.",
