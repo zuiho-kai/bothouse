@@ -27,10 +27,6 @@ except ImportError:
     board = None
 import wiki_search as search
 try:
-    import forum_engine  # 新论坛开关和查询（#2224）；hooks/wiki-context.py 只装了 ctxsvc + wiki_search，没有就走旧路
-except ImportError:
-    forum_engine = None
-try:
     import vector_search as vector  # 可选的向量一路（GATE_VECTOR，默认关）；hooks/wiki-context.py 没装它，只走关键词
 except ImportError:
     vector = None
@@ -1347,6 +1343,10 @@ def _forum():
 
 
 FORUM = _forum()
+try:  # 新论坛开关和查询（#2224）：在 wiki 程序目录（同 forum_rules），gate 和角色搜索 search.py 共用一份；找不到就走旧路
+    forum_engine = FORUM.wiki_module("forum_engine") if FORUM and hasattr(FORUM, "wiki_module") else None
+except ImportError:
+    forum_engine = None
 EXISTING = _existing_mod()
 EXP_INIT = 2  # ExpeL §4.2「initial importance count of two」
 
