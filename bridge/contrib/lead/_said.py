@@ -40,9 +40,8 @@ def own_words(text):
     s = (text or "").strip()
     if not _REPLY.match(s):
         return s
-    cut = s.find("…]")
-    end = cut + 2 if cut >= 0 else s.rfind("]") + 1
-    return s[end:].strip() if end > 0 else ""
+    quoted, body = _source.reply_parts(s)
+    return body.strip() if quoted else ""
 
 
 def rows(path):
