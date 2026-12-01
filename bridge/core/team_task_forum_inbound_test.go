@@ -439,7 +439,7 @@ func TestTaskForumOpenBackoffPerChat(t *testing.T) {
 	}
 }
 
-func TestTaskForumIsTaskForum(t *testing.T) {
+func TestTaskForumReplyUnsavedPostInForum(t *testing.T) {
 	e, _, dir := forumTestEngine(t)
 	state := taskForumState{
 		Forums: map[string]TaskForum{
@@ -464,10 +464,12 @@ func TestTaskForumIsTaskForum(t *testing.T) {
 		{"other guild", "discord", "g2", "forumA", false},
 		{"other platform", "feishu", "g", "forumA", false},
 		{"unknown channel", "discord", "g", "ordinary", false},
+		{"unknown parent", "discord", "g", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := e.IsTaskForum(tc.platform, tc.guild, tc.channel); got != tc.want {
-				t.Fatalf("IsTaskForum(%q,%q,%q)=%v, want %v", tc.platform, tc.guild, tc.channel, got, tc.want)
+			r, known := e.ResolveTaskForumReply(tc.platform, tc.guild, tc.channel, "new-thread")
+			if known || (r != nil) != tc.want {
+				t.Fatalf("ResolveTaskForumReply = %+v, %v; want in forum %v, known false", r, known, tc.want)
 			}
 		})
 	}
