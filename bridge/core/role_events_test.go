@@ -120,7 +120,7 @@ func TestRoleEventsWorkActivitySurvivesSnapshotAndClears(t *testing.T) {
 		}
 	}
 
-	e.publishRoleActivity(sessionKey, "working", "", RoleActivityWaiting)
+	publishRoleActivity(e, sessionKey, "working", "", RoleActivityWaiting)
 	wait := <-events
 	role := m.bridgeRoleStates()[0]
 	if role.Activity != RoleActivityWaiting || role.BusyCount != 1 || wait.Activity != RoleActivityWaiting {

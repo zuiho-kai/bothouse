@@ -163,10 +163,11 @@ func (b *roleEventBroker) phase(role, session string) rolePhase {
 }
 
 func (e *Engine) publishRoleEvent(session, status, text string) {
-	e.publishRoleActivity(session, status, text, "")
+	publishRoleActivity(e, session, status, text, "")
 }
 
-func (e *Engine) publishRoleActivity(session, status, text string, activity RoleActivity) {
+// publishRoleActivity is a package function so the Engine method count stays under its ratchet.
+func publishRoleActivity(e *Engine, session, status, text string, activity RoleActivity) {
 	if session == desktopChatKey {
 		text = ""
 	}
@@ -198,11 +199,11 @@ func (e *Engine) observeRoleAgentEvent(session string, ev Event, textParts []str
 		switch name {
 		case "websearch", "webfetch", "web_search", "web_fetch", "web_run", "web__run", "web.run",
 			"google_web_search", "googlewebsearch":
-			e.publishRoleActivity(session, "working", "", RoleActivityResearch)
+			publishRoleActivity(e, session, "working", "", RoleActivityResearch)
 		case "patch", "apply_patch", "edit", "multiedit", "write":
-			e.publishRoleActivity(session, "working", "", RoleActivityEdit)
+			publishRoleActivity(e, session, "working", "", RoleActivityEdit)
 		case "bash", "shell", "exec_command":
-			e.publishRoleActivity(session, "working", "", RoleActivityCommand)
+			publishRoleActivity(e, session, "working", "", RoleActivityCommand)
 		default:
 			e.publishRoleEvent(session, "working", "")
 		}

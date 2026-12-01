@@ -1005,7 +1005,7 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 	turn.state.mu.Lock()
 	turn.state.pending = pending
 	turn.state.mu.Unlock()
-	e.publishRoleActivity(turn.sessionKey, "working", "", RoleActivityWaiting)
+	publishRoleActivity(e, turn.sessionKey, "working", "", RoleActivityWaiting)
 
 	turn.state.mu.Lock()
 	permissionPlatform := turn.state.platform
