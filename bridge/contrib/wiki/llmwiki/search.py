@@ -25,7 +25,7 @@ def _bare(s):
 
 
 def _load_scores(name="forum_scores"):
-    """Load a shared gate module (the forum ranker; forum_engine = the new forum's search, #2224): WIKI_GATE_DIR, else one
+    """Load a shared module (the gate forum ranker; forum_engine = the new forum's switch and search, #2224, lives right here): WIKI_GATE_DIR, else one
     next to this file (a wiki that keeps its own ranker in bin/), else the source checkout's gate/, else a bothouse data
     directory's gate/."""
     configured = os.environ.get("WIKI_GATE_DIR")

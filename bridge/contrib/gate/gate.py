@@ -817,8 +817,8 @@ class H(BaseHTTPRequestHandler):
             return self._json({"ok": True, "data_dir": str(datadir.data_dir().resolve()), "port": PORT})
         url = urllib.parse.urlsplit(self.path)
         if url.path == "/forum":  # 管理页「记忆论坛」（core/forum_page.go 转过来）
-            import forum_engine  # 开了新论坛（<wiki>/bin/forum-engine.url）：管理页整页跳过去，旧论坛页留着、关开关就回来（#2224）
-            site = forum_engine.site(ctxsvc.WIKI, timeout=2) if forum_engine.url(ctxsvc.WIKI) else ""  # 2 秒：实测 /health 不到 1 毫秒，限时只防引擎卡死；在桥转发的 10 秒内（core/forum_page.go forumGateTimeout）
+            fe = ctxsvc.forum_engine  # 开了新论坛（<wiki>/bin/forum-engine.url）：管理页整页跳过去，旧论坛页留着、关开关就回来（#2224）
+            site = fe.site(ctxsvc.WIKI, timeout=2) if fe and fe.url(ctxsvc.WIKI) else ""  # 2 秒：实测 /health 不到 1 毫秒，限时只防引擎卡死；在桥转发的 10 秒内（core/forum_page.go forumGateTimeout）
             if site:
                 return self._json({"site": site})
             import forum_page
