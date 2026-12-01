@@ -176,6 +176,16 @@ const timerPruneBackupSuffix = ".pre-prune.bak"
 // Source: 沿用每小时收口周期 teamWorkspaceReconcileEvery（1 小时），与 roundup 过期粒度一致。
 var timerPruneInterval = teamWorkspaceReconcileEvery
 
+// shouldStripFiredPrompt reports whether a fired job's Prompt should be cleared. Keeping Prompt
+// for timerPruneInterval (1h, matching teamWorkspaceReconcileEvery) preserves it for in-flight or
+// queued turns and immediate post-fire readers; records with a zero FiredAt are stripped at once.
+func shouldStripFiredPrompt(j *TimerJob, now time.Time) bool {
+	if j == nil || !j.Fired || j.Prompt == "" {
+		return false
+	}
+	return j.FiredAt.IsZero() || now.Sub(j.FiredAt) > timerPruneInterval
+}
+
 func shouldPruneFiredJob(j *TimerJob, now time.Time, keepReview func(*TimerJob) bool) bool {
 	if j == nil || !j.Fired {
 		return false
@@ -228,12 +238,12 @@ func (s *TimerStore) ensurePruneBackupLocked(raw []byte) error {
 	return nil
 }
 
-// pruneJobsLocked strips Prompt from fired jobs and drops expired fired receipts. If anything
-// would change, it writes the one-time backup first and skips cleanup if the backup fails.
+// pruneJobsLocked strips expired Prompts from fired jobs and drops expired fired receipts. If
+// anything would change, it writes the one-time backup first and skips cleanup if the backup fails.
 func (s *TimerStore) pruneJobsLocked(now time.Time, raw []byte, keepReview func(*TimerJob) bool) (changed bool, pruned int) {
 	needsChange := false
 	for _, j := range s.jobs {
-		if shouldPruneFiredJob(j, now, keepReview) || (j != nil && j.Fired && j.Prompt != "") {
+		if shouldPruneFiredJob(j, now, keepReview) || shouldStripFiredPrompt(j, now) {
 			needsChange = true
 			break
 		}
@@ -251,7 +261,7 @@ func (s *TimerStore) pruneJobsLocked(now time.Time, raw []byte, keepReview func(
 			pruned++
 			continue
 		}
-		if j != nil && j.Fired && j.Prompt != "" {
+		if shouldStripFiredPrompt(j, now) {
 			cp := *j
 			cp.Prompt = ""
 			j = &cp
@@ -350,19 +360,17 @@ func (s *TimerStore) MarkFired(id string, err error) {
 	defer s.mu.Unlock()
 	for i, j := range s.jobs {
 		if j != nil && j.ID == id {
-			// Replace with a copy rather than mutating in place: a timed-out execution
-			// goroutine or Start's noticeMissed may still read the prior pointer's Prompt.
+			// Replace with a copy rather than mutating in place so in-flight readers
+			// (timed-out runs, Start's noticeMissed) keep seeing their captured struct.
 			cp := *j
 			cp.Fired = true
 			cp.FiredAt = time.Now()
-			cp.Prompt = ""
 			if err != nil {
 				cp.LastError = err.Error()
 			} else {
 				cp.LastError = ""
 			}
 			s.jobs[i] = &cp
-			s.pruneJobsLocked(cp.FiredAt, nil, nil)
 			if saveErr := s.save(); saveErr != nil {
 				slog.Warn("timer: failed to save after mark fired", "error", saveErr)
 			}

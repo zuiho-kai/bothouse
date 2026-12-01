@@ -30,7 +30,7 @@ func writeTimerJobsFile(t *testing.T, dir string, jobs []*TimerJob) (string, []b
 	return path, data
 }
 
-func TestTimerStore_MarkFiredStripsPromptWithoutMutatingOldPointer(t *testing.T) {
+func TestTimerStore_MarkFiredKeepsPromptAndDoesNotMutateOldPointer(t *testing.T) {
 	dir := t.TempDir()
 	store, err := NewTimerStore(dir)
 	if err != nil {
@@ -65,20 +65,23 @@ func TestTimerStore_MarkFiredStripsPromptWithoutMutatingOldPointer(t *testing.T)
 	if got == nil || !got.Fired || got.FiredAt.IsZero() {
 		t.Fatalf("expected fired job, got %+v", got)
 	}
-	if got.Prompt != "" {
-		t.Fatalf("expected stripped Prompt after MarkFired, got %q", got.Prompt)
+	if got.Prompt != "very long prompt payload" {
+		t.Fatalf("expected fresh fired Prompt preserved within 1h, got %q", got.Prompt)
 	}
 	if got.ID != "strip-1" || got.ReportID != "rep-1" || got.Description != "short desc" ||
 		got.TimeoutMins == nil || *got.TimeoutMins != 15 || got.TaskReview == nil || got.TaskReview.Board != 7 {
 		t.Fatalf("post-fire metadata lost: %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "timers", "jobs.json"+timerPruneBackupSuffix)); !os.IsNotExist(err) {
+		t.Fatalf("MarkFired should not trigger backup/prune, stat err=%v", err)
 	}
 
 	reloaded, err := NewTimerStore(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if disk := reloaded.Get(job.ID); disk == nil || disk.Prompt != "" || !disk.Fired {
-		t.Fatalf("reloaded job should keep stripped Prompt: %+v", disk)
+	if disk := reloaded.Get(job.ID); disk == nil || disk.Prompt != "very long prompt payload" || !disk.Fired {
+		t.Fatalf("reloaded fresh fired job should keep Prompt within 1h: %+v", disk)
 	}
 }
 
@@ -87,15 +90,36 @@ func TestTimerStore_LoadStripsFiredPromptsAndBacksUpOnce(t *testing.T) {
 	now := time.Now()
 	jobs := []*TimerJob{
 		{
+			ID:          "fired-fresh",
+			Project:     "p",
+			SessionKey:  "discord:c1",
+			ScheduledAt: now.Add(-10 * time.Minute),
+			CreatedAt:   now.Add(-20 * time.Minute),
+			Prompt:      "fresh prompt stays",
+			Description: "fresh fired",
+			Fired:       true,
+			FiredAt:     now.Add(-10 * time.Minute),
+		},
+		{
 			ID:          "fired-recent",
 			Project:     "p",
 			SessionKey:  "discord:c1",
-			ScheduledAt: now.Add(-time.Hour),
-			CreatedAt:   now.Add(-2 * time.Hour),
+			ScheduledAt: now.Add(-2 * time.Hour),
+			CreatedAt:   now.Add(-3 * time.Hour),
 			Prompt:      "large fired prompt",
 			Description: "recent fired",
 			Fired:       true,
-			FiredAt:     now.Add(-time.Hour),
+			FiredAt:     now.Add(-2 * time.Hour),
+		},
+		{
+			ID:          "fired-zero-at",
+			Project:     "p",
+			SessionKey:  "discord:c1",
+			ScheduledAt: now.Add(-time.Minute),
+			CreatedAt:   now.Add(-2 * time.Minute),
+			Prompt:      "zero fired_at prompt",
+			Description: "zero fired_at",
+			Fired:       true,
 		},
 		{
 			ID:          "fired-expired",
@@ -136,16 +160,24 @@ func TestTimerStore_LoadStripsFiredPromptsAndBacksUpOnce(t *testing.T) {
 	if store.Get("fired-expired") != nil {
 		t.Fatal("expired fired job should be pruned on load")
 	}
+	fresh := store.Get("fired-fresh")
+	if fresh == nil || fresh.Prompt != "fresh prompt stays" {
+		t.Fatalf("fired job within 1h should keep Prompt: %+v", fresh)
+	}
 	recent := store.Get("fired-recent")
 	if recent == nil || recent.Prompt != "" || recent.Description != "recent fired" {
-		t.Fatalf("recent fired job should keep receipt without Prompt: %+v", recent)
+		t.Fatalf("fired job past 1h should keep receipt without Prompt: %+v", recent)
+	}
+	zeroAt := store.Get("fired-zero-at")
+	if zeroAt == nil || zeroAt.Prompt != "" || zeroAt.Description != "zero fired_at" {
+		t.Fatalf("fired job with zero FiredAt should strip Prompt: %+v", zeroAt)
 	}
 	pending := store.Get("pending-keep")
 	if pending == nil || pending.Fired || pending.Prompt != "pending prompt must stay" {
 		t.Fatalf("pending job must stay intact: %+v", pending)
 	}
 
-	// Second load with nothing left to clean must not rewrite jobs.json or touch backup.
+	// Second load with nothing left past 1h to clean must not rewrite jobs.json or touch backup.
 	beforeBytes, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -418,6 +450,10 @@ func TestTurnSpendWatch_FiredQueuedTimerWithoutDescription(t *testing.T) {
 		t.Fatal(err)
 	}
 	store.MarkFired(job.ID, nil)
+	store.Prune(time.Now().Add(2*time.Hour), nil)
+	if got := store.Get(job.ID); got == nil || got.Prompt != "" {
+		t.Fatalf("expected stripped Prompt after 1h prune, got %+v", got)
+	}
 
 	p := &stubPlatformEngine{n: "discord"}
 	e := NewEngine("p", &stubAgent{}, []Platform{p}, "", LangEnglish)
