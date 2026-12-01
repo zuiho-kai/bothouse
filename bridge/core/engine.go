@@ -391,6 +391,7 @@ type Engine struct {
 
 	platformLifecycleMu sync.Mutex
 	platformReady       map[Platform]bool
+	platformEverReady   map[Platform]bool
 	platformConnectErr  map[Platform]error // last connect error an async platform reported (WaitPlatformsReady)
 	stopping            bool
 	messageWorkers      sync.WaitGroup // admission is serialized with Stop by platformLifecycleMu
@@ -828,6 +829,7 @@ func NewEngine(name string, ag Agent, platforms []Platform, sessionStorePath str
 		interactiveStates:     make(map[string]*interactiveState),
 		sendWorkDirs:          make(map[string]string),
 		platformReady:         make(map[Platform]bool),
+		platformEverReady:     make(map[Platform]bool),
 		platformConnectErr:    make(map[Platform]error),
 		startedAt:             time.Now(),
 		streamPreview:         DefaultStreamPreviewCfg(),
@@ -1020,7 +1022,8 @@ func (e *Engine) ReceiveMessage(p Platform, msg *Message) {
 }
 
 func (e *Engine) onPlatformReady(p Platform) {
-	if !e.markPlatformReady(p) {
+	ready, reconnected := e.markPlatformReadyState(p)
+	if !ready {
 		return
 	}
 	slog.Info("platform ready", "project", e.name, "platform", p.Name())
@@ -1034,21 +1037,36 @@ func (e *Engine) onPlatformReady(p Platform) {
 		skip := e.missedSkip
 		e.startMessageWorker(func() { e.catchUpMissed(p, skip) })
 	}
+	if reconnected {
+		// Platform reconnected after being unavailable: immediately retry pending
+		// team reports instead of waiting for the next team watch interval.
+		e.startMessageWorker(func() { e.recoverPendingReports(true) })
+	}
 	e.releaseHoldOnce.Do(func() { e.startMessageWorker(e.resumeReleaseHolds) })
 }
 
 func (e *Engine) markPlatformReady(p Platform) bool {
+	ready, _ := e.markPlatformReadyState(p)
+	return ready
+}
+
+func (e *Engine) markPlatformReadyState(p Platform) (ready bool, reconnected bool) {
 	e.platformLifecycleMu.Lock()
 	defer e.platformLifecycleMu.Unlock()
 
 	if e.stopping || e.ctx.Err() != nil {
-		return false
+		return false, false
 	}
 	if e.platformReady[p] {
-		return false
+		return false, false
 	}
+	if e.platformEverReady == nil {
+		e.platformEverReady = make(map[Platform]bool)
+	}
+	reconnected = e.platformEverReady[p]
 	e.platformReady[p] = true
-	return true
+	e.platformEverReady[p] = true
+	return true, reconnected
 }
 
 func (e *Engine) markPlatformUnavailable(p Platform) bool {
@@ -1061,6 +1079,10 @@ func (e *Engine) markPlatformUnavailable(p Platform) bool {
 	if !e.platformReady[p] {
 		return false
 	}
+	if e.platformEverReady == nil {
+		e.platformEverReady = make(map[Platform]bool)
+	}
+	e.platformEverReady[p] = true
 	e.platformReady[p] = false
 	return true
 }
