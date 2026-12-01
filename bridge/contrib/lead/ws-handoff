@@ -36,6 +36,7 @@ import _narrow_gate  # noqa: E402  缩范围句要有原话撑腰
 import _model  # noqa: E402  交活指定模型（_model.py）
 import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collaboration/local/hooks.py，没有就跳过）
 import _source  # noqa: E402  讨论原文导出、续派补导、转话文本（_source.py）
+import _said  # noqa: E402  用户原话清单：骨架逐条、新原话加行（_said.py）
 import _extra_action  # noqa: E402  --resume 的答复里用户原话没有的动作（出成品、登号、花钱……）拦下
 USER_SAID = []  # --user-said：用户点过头的原话片段（--resume 的 _extra_action.check 放行用；首次交活收下但不起作用）
 _QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
@@ -430,12 +431,10 @@ SKELETON = "交回骨架"
 
 
 def word_rows(path):
-    """交回骨架的「用户原话逐条」：每句一行待填；没有原话可列时返回 []。"""
-    rows = []
-    for _, said in _source.user_words(path, include_appended=False):
-        said = " ".join(said.split())
-        rows.append(f"- 「{said}」—— （待填：做到没有、证据；和这件活无关写「无关」）")
-    return ["用户原话逐条："] + rows if rows else []
+    """交回骨架的「用户原话逐条」：这件活的用户原话清单（_said.rows：只取用户自己说的，回复时引的别人的话不进行），
+    每句一行待填；没有原话可列时返回 []。后来新说的由续派、转话追加成新行，打回挂在行下（_said.py）。"""
+    rows = _said.lines(_said.rows(path))
+    return [_said.LIST] + rows if rows else []
 
 
 def register_refs(nid):

@@ -32,6 +32,7 @@ import _model  # noqa: E402  交活指定模型（_model.py，#2075）
 import _source  # noqa: E402  聊天频道新原话补导、转话文本（_source.py）
 import _extra_action  # noqa: E402  #2167 转话里用户原话没有的动作（出成品、登号、花钱……）拦下
 import _bounce  # noqa: E402  打回要引用户原话或验收标准（_bounce.py，用户 12-01）
+import _said  # noqa: E402  打回挂在用户原话清单某一行后面（_said.py，用户 12-01 16:25）
 
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
 import board  # noqa: E402  转交结果节的插入和暂停状态都以任务板为准（../gate/board.py）
@@ -410,8 +411,13 @@ def main(argv):
     # 打回要有依据（用户 12-01 批的规矩，_bounce.py）：打回已交回的活，理由里引一句用户原话或验收标准；
     # 引不出就不发，这时还什么都没动（没打回扣着的汇报、没记任务板）。改要求（--user-change）、桥原样转的用户原话不算打回。
     bouncing = argv[0].lstrip().startswith("打回") or live_returned or bool(find_done(last))
+    # 交接有用户原话清单时，打回要一段段挂在清单某一行后面（_said.hang，用户 12-01 16:25「以后打回也就是在原画后面加」），
+    # 挂不上的段落（原话里没有的新要求）不发；挂上的在转出前写到那一行下面。没有清单的旧交接照旧只核引了原话（_bounce）。
+    hung = None
     if bouncing and not user_change and not argv[0].lstrip().startswith(_source.BRIDGE_RAW):
-        bad = _bounce.problem(argv[0], last.get("file") or "")
+        hung, bad = _said.hang(argv[0], last.get("file") or "")
+        if hung is None:
+            bad = _bounce.problem(argv[0], last.get("file") or "")
         if bad:
             sys.exit(f"ws-forward: 没转。{bad}")
     needs_resume = live is not None and not active_ws and (live_returned or not live.get("ws"))
@@ -419,6 +425,8 @@ def main(argv):
         early_check(last, live, model, effort, active_ws)
     for i in reject_first(nid, last.get("file"), [last]):
         reject_held_report(last.get("file") or "", argv[0], i)
+    if hung and not _said.attach(last.get("file") or "", hung):
+        print("ws-forward: 打回没写进用户原话清单（交接文件写不了），下一轮交回不会按它查", file=sys.stderr)
     done = find_done(last)
     if done:  # 已交回：工作区会话已清空、放回池子，话发过去没人接（用户 10-30「他那边不是返回了吗？为什么没感知」）
         # 交回的汇报还扣着等验收时，转话也算打回，否则 10 分钟后照贴（用户 11-09「为什么会超过10分钟」，#1261）
