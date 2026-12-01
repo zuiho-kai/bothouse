@@ -69,6 +69,23 @@ class T(unittest.TestCase):
             self.assertEqual(len(S.Index(Path(d)).search("代理端口")), 10)
 
 
+    def test_section_whole_heading_block(self):
+        # #2243：搜一次就给命中行所在整节（上面最近的标题到下一个同级或更高标题），代码块里的 # 不算标题，超长截在行尾给剩余区间
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "infra/README.md", "x")
+            put(d, "infra/vps.md", "---\nname: v\ndescription: d\n---\n# T\n## 甲\n- 一\n### 甲子\n- 二\n```\n# 不是标题\n```\n- 代理端口三\n\n## 乙\n- 四\n")
+            a, b, rows = S.section(Path(d) / "infra/vps.md", 13)
+            self.assertEqual((a, b, rows[0], rows[-1]), (8, 13, "### 甲子", "- 代理端口三"))
+            a, b, rows = S.section(Path(d) / "infra/vps.md", 7)
+            self.assertEqual((a, b), (6, 13), "## 甲 包住下级 ### 甲子，到 ## 乙 之前")
+            old = S.SECTION_CHARS
+            S.SECTION_CHARS = 5
+            try:
+                out = S.show_section(Path(d) / "infra/vps.md", "~/w/infra/vps.md", 7)
+            finally:
+                S.SECTION_CHARS = old
+            self.assertIn("sed -n '7,13p' ~/w/infra/vps.md", out)
+
     def test_pages_fold_page_and_family(self):
         with tempfile.TemporaryDirectory() as d:
             put(d, "infra/README.md", "x")

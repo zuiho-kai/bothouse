@@ -133,6 +133,23 @@ class T(unittest.TestCase):
             got = ctxsvc.match_wiki("代理端口多少")
             self.assertEqual(got, [vps_page(Path(d))])
 
+    def test_hits_only_on_opening_turn(self):
+        # #2243 用户 12-02「先把它干掉，还是不推了」：按这轮话搜出的 wiki 命中只在会话开场那轮推，之后角色自己搜；
+        # 换会话（新 epoch）再推一次；GATE_PUSH_EVERY_TURN=1 开回每轮推
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+            req = {"key": "discord:opening", "bot": "a", "text": "代理端口多少", "epoch": "o1"}
+            self.assertEqual(ctxsvc.context(req), {"wiki": [vps_page(Path(d))]}, "开场那轮照推")
+            with (Path(d) / "infra" / "vps.md").open("a", encoding="utf-8") as f:
+                f.write("- 代理端口 7891 备用\n")
+            ctxsvc._idx = {}
+            self.assertEqual(ctxsvc.context(req), {"wiki": []}, "第二轮起不按这轮话推，新写的条也不推")
+            self.assertTrue(ctxsvc.context(dict(req, epoch="o2"))["wiki"], "新会话开场再推一次")
+            with patch.object(ctxsvc, "PUSH_EVERY_TURN", True):
+                self.assertTrue(ctxsvc.context(req)["wiki"], "开回每轮推：新条照推")
+
+    @patch.object(ctxsvc, "PUSH_EVERY_TURN", True)  # 测的是每轮推时的去重（GATE_PUSH_EVERY_TURN=1）
     def test_only_new_by_entry_id_and_epoch(self):
         # 去重只在 ctxsvc 按（key, bot, epoch）记条目编号（用户 11-03「按标题为粒度…出现过就不再推这个标题，除非开了新会话」）：
         # 同页的新条照推，推过的条同一代号不再推，换代号整页重推
@@ -254,6 +271,7 @@ class T(unittest.TestCase):
             self.assertTrue(all(p.startswith(wa.as_posix()) for p in got[1:]))
             self.assertEqual(sum(len(w["rows"]) for w in out), ctxsvc.TURN_ROWS, "一轮最多推 TURN_ROWS 条")
 
+    @patch.object(ctxsvc, "PUSH_EVERY_TURN", True)  # 测的是每轮推时的去重（GATE_PUSH_EVERY_TURN=1）
     def test_turn_cap_and_no_heading(self):
         with tempfile.TemporaryDirectory() as d:
             main, wa, _ = self._team(d)
@@ -266,6 +284,7 @@ class T(unittest.TestCase):
             again = ctxsvc.context(req)["wiki"]  # 第一轮超额没推的，下一轮接着推
             self.assertTrue(again and all(r["text"] not in texts for w in again for r in w.get("rows", [])))
 
+    @patch.object(ctxsvc, "PUSH_EVERY_TURN", True)  # 测的是每轮推时的去重（GATE_PUSH_EVERY_TURN=1）
     def test_main_rows_do_not_starve_role_after_dedup(self):
         with tempfile.TemporaryDirectory() as d:
             main, own, _ = self._team(d)
