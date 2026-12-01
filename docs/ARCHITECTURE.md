@@ -36,7 +36,7 @@
 | `dsh/` | 1.8 万 | DSH 插件：collab 协作网关与成员（`collab/`）、聊天页（`packages/client-ui-discord`） | `collab/plugin.mjs` | 打包副本在 `bridge/core/dsh_bundle`，改 `dsh/` 后同步 |
 | `plugins/` | 5.7 万 | desktop-pet 桌宠（Electron 应用，5.6 万）、bothouse-role-* 角色事件样例、template | 样例插件 `index.mjs`；桌宠见其 README | 读桥的角色事件 SSE |
 | `role-household/rh` | 0.5 万 | 自建网页频道 hub，经 cloud_web WebSocket 接角色 | `rh/hub.py` | 发版时 `make hubsrc` 嵌进二进制 |
-| `integrations/`、`jiuwenswarm/`、`patches/` | 0.2 万 | DSH/QQ 集成补丁、九问 swarm 插件包 | — | — |
+| `integrations/`、`jiuwenswarm/`、`patches/` | 0.2 万 | DSH/QQ 集成补丁、[Muse 的 ACP 外壳](../integrations/muse-acp/README.md)、九问 swarm 插件包 | — | — |
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
@@ -54,7 +54,10 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 
 管理 API 的角色 SSE 聚合桥接实际会话忙闲/智能体事件与 DSH 原生状态/事件流，角色键按来源隔离；连接先发快照，重连恢复当前状态。角色插件绑定独立存入数据目录 plugins/role-bindings.json，不改变 DSH 的全局插件加载和开关，不内置形象素材。字段、多会话规则及实测边界见 [角色事件接口](plugins/role-events.md)。
 
+桌宠对话按绑定的 bridge 角色在项目会话存储里使用独立键。桌宠宿主通过带令牌的本机接口转接到 bridge socket，桌面适配器把消息交给普通聊天入口，沿用命令、审批、排队、空闲重置和上下文续接。适配器将普通文本输出通过本机事件流送回桌宠，角色事件流保留工作状态。历史由 bridge 会话提供，桌宠设置中的删除只隐藏显示记录。
+
 管理 API [`GET /api/v1/activity`](../bridge/docs/management-api.md#get-apiv1activity) 为任务追踪插件提供当前运行状态的快照。桥接项目汇总主会话、工作区会话和正在执行的转交任务；DSH 按频道列出正在工作的成员。接口返回活动元数据，DSH 读取失败时仍返回桥接项目的状态。
+管理面板的任务追踪页轮询该接口，按不透明频道标识汇总会话，并用桥接转交的来源与执行频道绘制方向。
 
 ## 原生引用回复
 
@@ -127,6 +130,8 @@ core 通过接口使用后端能力；agent 与 platform 适配器不互相导�
 工作区编号全局唯一（整个池子里不重号），但复用只在本频道内：空闲的工作区仍属于它的聊天频道（DSH 按 `rooms.parent_id`，Discord/飞书按最近一次交接的频道），只有这个频道能再认领；别的频道派活时新建或排队，不改挂（#762）。
 
 ## 团队与记忆
+
+本机 gate 的桥成员表由已加载配置里的本机 gate 项目生成：启动、配置重载和角色热加载时同步到 gate-team.json。成员名、项目别名、工作目录和可从平台配置解析的身份跟随项目；已有手工别名、协作字段及 DSH 原生成员保留，已移除的桥项目退出名单。gate 的候选列表、历史作者识别和判定入口共读这份表；名单有变化时重载本进程管理的 gate。
 
 Discord 任务论坛以服务器与来源聊天频道的现有类别寻址，同类频道共用论坛，未归类时只提示归类并保留任务板。共享的 task_forum.json 将任务编号绑定到帖子、父论坛、创建角色和原聊天频道；频道移动只影响新任务的发帖位置，旧帖依保存的身份继续更新、回话和归档。历史服务器级论坛映射保留供旧帖恢复。入站消息保留原频道会话与帖子回执的不同目标。类别帖的收口按实际论坛归属计算；旧全服论坛中的待拍板帖按保存的原来源频道当前类别计数，并附原帖链接，来源不存在或未归类时不计入类别汇总。状态仍只来自任务板。
 

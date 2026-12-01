@@ -31,6 +31,8 @@ export interface StandaloneServerOptions {
   security?: RequestSecurity;
   /** 设置服务。 */
   ai?: StandaloneSettingsService;
+  /** 读取用户保存的界面语言。 */
+  readSettingsLocale?: () => unknown;
   /** 正文读取时限，仅供超时测试覆盖。 */
   bodyTimeoutMs?: number;
 }

@@ -13,23 +13,17 @@ Object.assign(PetSprite.prototype, {
     if (!pm || this.moveRef !== null) return;
     this.pendingMove = null;
     const { startRatio, startYRatio, targetRatio, leadSec, tailSec } = pm;
-    const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 10.09;
-    const travelWindow = Math.max(0.1, duration - leadSec - tailSec);
+    const progressAt = S.createWalkProgress(el.duration, leadSec, tailSec);
     const token = ++this.moveToken;
     const W = VIEW.w;
     const H = VIEW.h;
     const step = () => {
       if (this.moveToken !== token) return;
-      const t = el.currentTime || 0;
-      let ratioX;
-      if (t <= leadSec) ratioX = startRatio;
-      else if (t >= duration - tailSec) ratioX = targetRatio;
-      // 按规划落点插值而不是 dir × 距离：minDist/maxDist 为负时符号必须保留，
-      // 否则规划往左、驱动往右，走完再跳回原本的方向。
-      else ratioX = startRatio + (targetRatio - startRatio) * ((t - leadSec) / travelWindow);
+      const progress = progressAt(el.currentTime);
+      const ratioX = startRatio + (targetRatio - startRatio) * progress;
       // 移动的是窗口（宠物包围盒跟随）；本体在窗口内的偏移由 sendBounds 按钳制情况算
       this.sendBounds(ratioX * W - this.halfW, startYRatio * H - this.halfH);
-      if (t < duration - tailSec) {
+      if (progress < 1) {
         this.moveRef = requestAnimationFrame(step);
       } else {
         this.moveRef = null;

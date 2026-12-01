@@ -10,6 +10,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import type { Language, LocalePreference } from '../../locales/index.ts';
 import type { PetImageRef, PetImageSink } from '../image-attachment.ts';
 import type { PetRouteDeps, RouteInput } from './types.ts';
 import { handleChatRoutes } from './chat.ts';
@@ -22,22 +23,24 @@ const PNG_BASE64 = PNG_BYTES.toString('base64');
 type ChatCall = { petId: string; text: string; image?: PetImageRef };
 
 /** 造最小路由依赖；只有 chat 分支用到的成员是真的，其余按接口形状占位。 */
-function makeDeps(sink?: PetImageSink): { deps: PetRouteDeps; calls: ChatCall[] } {
+function makeDeps(sink?: PetImageSink, locale?: LocalePreference) {
   const calls: ChatCall[] = [];
+  const languages: (Language | undefined)[] = [];
   const deps = {
     configPaths: {},
     log: { error: () => {}, info: () => {}, warn: () => {}, debug: () => {} },
     memoryPath: '/tmp/dsh-pet-memory.json',
     memoryRounds: () => 5,
     readMemory: async () => ({}),
-    requirePet: () => ({ ok: true, petId: 'main', entry: 'main', conf: {} }),
+    requirePet: () => ({ ok: true, petId: 'main', entry: 'main', conf: {}, locale }),
     optionalService: (name: string) => (name === 'attachments' ? sink : undefined),
-    chatWithPet: async (petId: string, text: string, image?: PetImageRef) => {
+    chatWithPet: async (petId: string, text: string, image?: PetImageRef, language?: Language) => {
       calls.push({ petId, text, image });
+      languages.push(language);
       return { ok: true as const, text: '嗯' };
     },
   } as unknown as PetRouteDeps;
-  return { deps, calls };
+  return { deps, calls, languages };
 }
 
 /** 造附件服务桩；`saved` 记录实际交进来的字节，`overrides` 用来构造超限/抛错分支。 */
@@ -188,4 +191,18 @@ describe('POST /chat 的 attachment', () => {
     assert.equal(body.reason, 'bad-request');
     assert.equal(calls.length, 0);
   });
+});
+
+test('chat forwards the saved language or the preferred language of the calling surface', async () => {
+  for (const [preference, systemLanguage, wanted] of [
+    ['en', 'zh-TW, en;q=0.8', 'en'],
+    ['zh', 'en-GB', 'zh'],
+    ['system', 'zh-TW, en;q=0.8', 'zh'],
+    ['system', 'fr-FR', 'en'],
+  ] as const) {
+    const { deps, languages } = makeDeps(undefined, preference);
+    const result = await handleChatRoutes(deps, { ...postChat({ text: 'hello' }), systemLanguage });
+    assert.equal(jsonBody(result).ok, true);
+    assert.deepEqual(languages, [wanted]);
+  }
 });

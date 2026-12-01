@@ -6,6 +6,7 @@
  * @module dsh-pet/src/client/pet/card/view
  */
 import { PET_HIT_STYLE } from '../motion/geometry.ts';
+import { PET_CROWN_STYLE } from '../../../shared/mouse-gestures.ts';
 import { TOOLTIP_CLASS } from '../../../shared/tooltip.ts';
 import type { CSSProperties, ReactNode } from 'react';
 import type * as ReactNS from 'react';
@@ -116,6 +117,7 @@ export function makeCardView(rt: { h: typeof jsx }) {
               onContextMenu: props.onContextMenu,
               // 原生 title 换成自绘浮层后，无障碍名称仍要保留。
               'aria-label': props.name,
+              children: h('span', { style: PET_CROWN_STYLE, 'aria-hidden': true }),
             }),
           ],
         }),

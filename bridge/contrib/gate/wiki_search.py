@@ -11,6 +11,10 @@ from pathlib import Path
 TOP = 10  # 来源：原 search.py，作者回放评测测的是「前 10 行含目标页」
 MIN_LINE = 6  # 来源：原 search.py，短于 6 字的行（空行、标题碎片）不进索引
 K1, B = 1.2, 0.75  # 来源：原 search.py（BM25 常用默认值）
+# 帖分加在帖里每一楼上，正文一个词没中的楼也拿到同样的分：一个 50 楼的兜底帖（页标题带「能不能」）就能占满候选，
+# 对题的行进不来（11-30 eval-b「能不能搞搞rsi和开销降低」前 20 条全是家规盘点页）。推送同一帖只推一楼，
+# 只靠帖标题进来的楼留前 3 楼就够重排判；正文命中的楼不限。
+HEAD_ONLY_PER_THREAD = 3
 # 旧行降分：行里写的日期越旧分越低（用户 2026-10-28 定「给记忆推送按日期和重要度降权」；推送前 10 行 22% 早于 7 天）
 GRACE, HALF, FLOOR = 7, 14, 0.3  # 7 天内不降；之后每 14 天减半；最低留 3 成，旧事实仍搜得到
 _DATE = re.compile(r"(?<![\d-])(?:(20\d\d)-)?(1[0-2]|0?[1-9])-([0-2]?\d|3[01])(?![\d-])")
@@ -154,12 +158,23 @@ class Index:
             for th, c in self.tinv.get(t, ()):
                 dl = self.tlen[th]
                 ts[th] += self.tidf[t] * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.tavg))
+        body = set(sc)  # 正文命中的楼
         for th, s in ts.items():
             for i in self.floors[th]:
                 sc[i] += s
         for i in sc:
             sc[i] *= self.decay[i]
-        return [i for i, _ in sorted(sc.items(), key=lambda x: -x[1])[:k]]
+        out, only_head = [], collections.Counter()
+        for i, _ in sorted(sc.items(), key=lambda x: -x[1]):
+            if i not in body:  # 只靠帖标题/说明进来的楼，每帖最多 HEAD_ONLY_PER_THREAD 楼（同 ES collapse、搜索引擎同站限条）
+                th = self.thread[i]
+                if only_head[th] >= HEAD_ONLY_PER_THREAD:
+                    continue
+                only_head[th] += 1
+            out.append(i)
+            if len(out) >= k:
+                break
+        return out
 
 
 if __name__ == "__main__":

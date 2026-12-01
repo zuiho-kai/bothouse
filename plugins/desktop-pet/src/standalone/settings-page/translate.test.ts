@@ -6,7 +6,7 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createTranslator } from './translate.ts';
+import { createTranslator } from '../../locales/translate.ts';
 
 /** 只含测试用键的最小字典，不依赖面板完整键集。 */
 const dict = {

@@ -230,5 +230,311 @@ class PlaceCheck(unittest.TestCase):
             fr.place(old, pl)
 
 
+def tagged(t=PAGE, title="H3 本机出视频"):
+    """整页一帖，结论 = 第一条现状楼（落帖后的样子）。"""
+    ls = lines(t)
+    fl = fr.floors(ls)
+    return fr.place({"ai/h3.md": ls}, [{"title": title, "desc": "本机 H3", "floors": [("ai/h3.md", f["ln"]) for f in fl],
+                                         "conclusion": ("ai/h3.md", fl[0]["ln"])}])["ai/h3.md"]
+
+
+def no_ask(_):
+    raise AssertionError("这一步不该问模型")
+
+
+def reply(*threads):
+    return lambda _: json.dumps({"threads": list(threads)}, ensure_ascii=False)
+
+
+def insert(ls, after, text):
+    k = next(i for i, x in enumerate(ls) if x.startswith(after))
+    return ls[:k + 1] + [text] + ls[k + 1:], k + 1
+
+
+class Plan(unittest.TestCase):
+    """增量落帖 fr.plan：ingest 新行、06:00 扫尾、夜里修帖共用。"""
+
+    def test_overturn_takes_thread_and_conclusion(self):
+        ls = tagged()
+        old_k = next(i for i, x in enumerate(ls) if "11-29 重下后能出片" in x)
+        old = fr.parse(ls[old_k])
+        self.assertTrue(old.conclusion)
+        # invalidate 把旧结论行原样挪进历史节，新行写在现状
+        moved = ls[old_k]
+        ls = ls[:old_k] + ls[old_k + 1:]
+        ls, nk = insert(ls, "## 现状", "- H3 原版 11-30 换 Metal 引擎后每镜 60 秒，入口不变。")
+        ls.append(moved)
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, no_ask, links=[("ai/h3.md", nk, old)], mode="ingest")
+        out = new["ai/h3.md"]
+        t = fr.parse(out[nk])
+        self.assertEqual((t.tid, t.floor, t.conclusion, t.title), (old.tid, 1, True, "H3 本机出视频"))
+        h = fr.parse(out[-1])
+        self.assertEqual(h.tid, old.tid)
+        self.assertFalse(h.conclusion)
+        self.assertEqual(rep["calls"], 0)
+        self.assertEqual(fr.check({"ai/h3.md": ls}, new, {"ai/h3.md": "ai/h3"}), [])
+
+    def test_new_line_joins_existing_thread(self):
+        ls, nk = insert(tagged(), "## 关键事实", "- H3 显存峰值 48 GB，开两路会 OOM。")
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, reply({"thread": 0, "items": [0], "conclusion": None}), mode="ingest")
+        t = fr.parse(new["ai/h3.md"][nk])
+        self.assertEqual(t.tid, fr.parse(tagged()[7]).tid)
+        self.assertEqual(rep["calls"], 1)
+        self.assertEqual(fr.check({"ai/h3.md": ls}, new, {"ai/h3.md": "ai/h3"}), [])
+
+    def test_unsure_or_small_new_object_goes_to_overview(self):
+        ls, nk = insert(tagged(), "## 关键事实", "- Wan2.2 首尾帧也能在本机跑，走 ComfyUI。")
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls},
+                           reply({"thread": None, "title": "Wan2.2 首尾帧", "desc": "x", "items": [0], "conclusion": 0}),
+                           mode="ingest")
+        t = fr.parse(new["ai/h3.md"][nk])
+        self.assertEqual(t.tid, fr.parse(tagged()[7]).tid)  # 总览帖 = 标题同主题主页标题的那帖；一条不够开新帖
+        self.assertTrue(any("并进总览帖" in f for f in rep["fixes"]))
+
+    def test_new_named_object_opens_thread(self):
+        ls = tagged()
+        ks = []
+        for text in ("- Wan2.2 首尾帧走 ComfyUI，模型在 ~/ComfyUI/models。", "- Wan2.2 五秒片 4 分钟。",
+                     "- Wan2.2 gguf 放 unet 目录。"):
+            ls, k = insert(ls, "## 关键事实", text)
+            ks.append(k)
+        new, _ = fr.plan("ai/h3", {"ai/h3.md": ls},
+                         reply({"thread": None, "title": "Wan2.2 首尾帧", "desc": "本机 Wan", "items": [0, 1, 2], "conclusion": 2}),
+                         mode="sweep")
+        ts = {fr.parse(new["ai/h3.md"][k]).tid for k in ks}
+        self.assertEqual(len(ts), 1)
+        self.assertNotEqual(ts, {fr.parse(tagged()[7]).tid})
+        self.assertEqual(fr.check({"ai/h3.md": ls}, new, {"ai/h3.md": "ai/h3"}, sizes=True), [])
+
+    def test_bad_new_title_retried(self):
+        ls = tagged()
+        for text in ("- Wan2.2 首尾帧走 ComfyUI，模型在 ~/ComfyUI/models。", "- Wan2.2 五秒片 4 分钟。",
+                     "- Wan2.2 gguf 放 unet 目录。"):
+            ls, _ = insert(ls, "## 关键事实", text)
+        answers = iter([{"thread": None, "title": "Wan2.2 现在能跑吗？", "items": [0, 1, 2], "conclusion": 0},
+                        {"thread": None, "title": "Wan2.2 首尾帧", "items": [0, 1, 2], "conclusion": 0}])
+        seen = []
+
+        def ask(p):
+            seen.append(p)
+            return json.dumps({"threads": [next(answers)]}, ensure_ascii=False)
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, ask, mode="sweep")
+        self.assertEqual(rep["calls"], 2)
+        self.assertIn("不合规", seen[1])
+        self.assertIsNotNone(new)
+
+    def test_model_error_keeps_links_only(self):
+        ls = tagged()
+        old_k = next(i for i, x in enumerate(ls) if "四步出 5 秒" in x)
+        old = fr.parse(ls[old_k])
+        ls, nk = insert(ls, "## 现状", "- FastH3 蒸馏版改成两步出 5 秒。")
+        ls, other = insert(ls, "## 关键事实", "- 另一条新事实，模型不通时等扫尾。")
+
+        def boom(_):
+            raise OSError("connection refused")
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, boom, links=[("ai/h3.md", nk, old)], mode="ingest")
+        self.assertEqual(fr.parse(new["ai/h3.md"][nk]).tid, old.tid)
+        self.assertIsNone(fr.parse(new["ai/h3.md"][other]))
+        self.assertTrue(rep["errors"])
+
+    def test_model_error_without_links_writes_nothing(self):
+        ls, _ = insert(tagged(), "## 关键事实", "- 新事实一条。")
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, lambda _: "not json", mode="sweep")
+        self.assertIsNone(new)
+
+    def test_already_tagged_is_noop(self):
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": tagged()}, no_ask, mode="sweep")
+        self.assertIsNone(new)
+
+    def test_whole_topic_when_no_threads(self):
+        ls = lines()
+        n = len(fr.floors(ls))
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls},
+                           reply({"thread": None, "title": "H3 本机出视频", "desc": "d", "items": list(range(n)), "conclusion": 0}))
+        self.assertEqual(fr.untagged(new), [])
+        self.assertEqual(fr.check({"ai/h3.md": ls}, new, {"ai/h3.md": "ai/h3"}), [])
+
+    def test_adopt_restate_merge(self):
+        ls = tagged()
+        old_k = next(i for i, x in enumerate(ls) if "11-29 重下后能出片" in x)
+        old = fr.parse(ls[old_k])
+        ls.append(ls[old_k])  # restate.apply：旧行带着标注挪进历史节，合并出的新行写在原位
+        ls[old_k] = "- H3 原版能出片（合并后的一行）。"
+        new, rep = fr.adopt("ai/h3", {"ai/h3.md": ls}, [("ai/h3.md", old_k, old)])
+        t = fr.parse(new["ai/h3.md"][old_k])
+        self.assertEqual((t.tid, t.conclusion), (old.tid, True))
+
+
+class Repair(unittest.TestCase):
+    def test_problems_and_machine_fix(self):
+        ls = tagged()
+        k = next(i for i, x in enumerate(ls) if "四步出 5 秒" in x)
+        t = fr.parse(ls[k])
+        ls[k] = fr.with_tag(ls[k], fr.render(t.tid, t.floor, conclusion=True))  # 两个结论
+        self.assertTrue(any(b.startswith("结论楼 2") for b in fr.problems({"ai/h3.md": ls})[t.tid]))
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, no_ask, mode="repair")
+        self.assertEqual(fr.problems(new), {})
+        self.assertEqual(fr.check({"ai/h3.md": ls}, new, {"ai/h3.md": "ai/h3"}), [])
+
+    def test_bad_title_dissolved_and_replanned(self):
+        ls = tagged(title="H3 现在能出片吗？")
+        n = len(fr.floors(ls))
+        self.assertTrue(any(b.startswith("坏标题") for b in next(iter(fr.problems({"ai/h3.md": ls}).values()))))
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls},
+                           reply({"thread": None, "title": "H3 本机出视频", "desc": "d", "items": list(range(n)), "conclusion": 0}),
+                           mode="repair")
+        self.assertEqual(fr.problems(new), {})
+
+    def test_too_big(self):
+        ls = lines()
+        for i in range(fr.SPLIT_FLOORS):
+            ls, _ = insert(ls, "## 关键事实", f"- 第 {i} 条测速记录，单镜若干秒。")
+        fl = fr.floors(ls)
+        ls = fr.place({"ai/h3.md": ls}, [{"title": "H3 本机出视频", "desc": "", "floors": [("ai/h3.md", f["ln"]) for f in fl],
+                                          "conclusion": ("ai/h3.md", fl[0]["ln"])}])["ai/h3.md"]
+        self.assertTrue(any(b.startswith("太大") for b in next(iter(fr.problems({"ai/h3.md": ls}).values()))))
+
+
+class Pages(unittest.TestCase):
+    def test_fact_pages_and_topics(self):
+        self.assertTrue(fr.is_fact_page("ai/h3.md"))
+        for r in ("README.md", "ai/README.md", "ai/log.md", "bin/x.md", ".git/x.md", "MEMORY.md"):
+            self.assertFalse(fr.is_fact_page(r), r)
+        have = {"ai/h3/h3.md", "ai/h3/engines.md", "ai/x.md"}
+        got = fr.group_topics(["ai/h3/h3.md", "ai/h3/engines.md", "ai/x.md", "ai/README.md"], have.__contains__)
+        self.assertEqual(got, {"ai/h3": ["ai/h3/h3.md", "ai/h3/engines.md"], "ai/x": ["ai/x.md"]})
+
+    def test_topic_pages(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "ai/h3/sub").mkdir(parents=True)
+            for r in ("ai/h3/h3.md", "ai/h3/engines.md", "ai/h3/README.md", "ai/h3/sub/deep.md", "ai/x.md"):
+                (root / r).write_text("# t\n")
+            self.assertEqual(fr.topic_pages(root, "ai/h3"), ["ai/h3/engines.md", "ai/h3/h3.md"])
+            self.assertEqual(fr.topic_pages(root, "ai/x"), ["ai/x.md"])
+
+    def test_free_ask_unreachable_raises(self):
+        import os
+        old = os.environ.get("FORUM_THREADS_BASE")
+        os.environ["FORUM_THREADS_BASE"] = "http://127.0.0.1:9/v1"
+        try:
+            with self.assertRaises(OSError):
+                fr.free_ask("{}", timeout=2, tries=1)
+        finally:
+            os.environ.pop("FORUM_THREADS_BASE") if old is None else os.environ.__setitem__("FORUM_THREADS_BASE", old)
+
+
+class Restate(unittest.TestCase):
+    """夜里 restate 按帖合并（restate.py）：只合同一帖的行，合出来的现行说法接旧行的帖和结论；repair 修坏帖。"""
+
+    def setUp(self):
+        import tempfile, subprocess
+        import restate
+        self.rs = restate
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        (self.root / "ai").mkdir()
+        self.git = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, text=True, check=True)
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@t")
+        self.git("config", "user.name", "t")
+
+        self.lint = restate.lint.check
+        restate.lint.check = lambda root: ([], [])  # 整库 lint 不是这里测的（夹具没有 MEMORY.md 等索引页）
+
+    def tearDown(self):
+        self.rs.lint.check = self.lint
+        self.tmp.cleanup()
+
+    def write(self, ls):
+        (self.root / "ai/h3.md").write_text("\n".join(ls), encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "x")
+
+    def test_render_labels_thread_and_valid_rejects_cross_thread(self):
+        ls = tagged()
+        ls, k = insert(ls, "- SANA-WM", "- 另起的一条没标帖的记录写在这里。")
+        text = "\n".join(ls)
+        r = self.rs.render(0, "ai/h3.md", text)
+        self.assertIn("〔帖 t", r)
+        self.assertNotIn("<!--", r)
+        ents = self.rs.entries(text)
+        i = next(n for n, e in enumerate(ents) if e[0] == k)
+        j = next(n for n, e in enumerate(ents) if e[0] != k and ents[n][1] == ents[i][1])
+        self.assertEqual(self.rs.valid({"lines": [i, j], "now": "- 合起来"}, ents, ls), "跨帖")
+        j2 = next(n for n, e in enumerate(ents) if n not in (i, j) and e[1] == ents[i][1] and e[0] != k)
+        self.assertIn("标注", self.rs.valid({"lines": [j, j2], "now": "- 合起来 <!-- 帖 t0123456789·1楼 -->"}, ents, ls))
+
+    def test_merge_takes_conclusion(self):
+        ls = tagged()
+        con = next(x for x in ls if (fr.parse(x) or fr.Tag("", 0, False, "", "")).conclusion)
+        tid = fr.parse(con).tid
+        self.write(ls)
+        ents = self.rs.entries("\n".join(ls))
+        a = next(n for n, e in enumerate(ents) if ls[e[0]] == con)
+        b = next(n for n, e in enumerate(ents) if "四步出 5 秒" in ls[e[0]])
+        now = "- H3 原版和 FastH3 都能在本机出片，入口 ~/ai/h3/h3batch.sh。"
+        ask = lambda _: json.dumps({"groups": [{"p": 0, "lines": [a, b], "now": now}]}, ensure_ascii=False)
+        ok, summary, _ = self.rs.restate(self.root, ["ai/h3.md"], ask=ask, commit=True)
+        self.assertTrue(ok, summary)
+        new = (self.root / "ai/h3.md").read_text(encoding="utf-8").split("\n")
+        row = next(x for x in new if x.startswith(now))
+        t = fr.parse(row)
+        self.assertEqual((t.tid, t.conclusion), (tid, True), row)
+        self.assertEqual(fr.problems({"ai/h3.md": new}), {})
+        self.assertEqual(sum(1 for x in new if (fr.parse(x) or fr.Tag("", 0, False, "", "")).conclusion), 1)
+
+    def test_repair_fixes_two_conclusions(self):
+        ls = tagged()
+        k = next(i for i, x in enumerate(ls) if "四步出 5 秒" in x)
+        t = fr.parse(ls[k])
+        ls[k] = fr.with_tag(ls[k], fr.render(t.tid, t.floor, conclusion=True))
+        self.write(ls)
+        ok, summary, _ = self.rs.restate(self.root, ["ai/h3.md"], ask=lambda _: '{"groups": []}', commit=True,
+                                         thread_ask=no_ask)
+        self.assertTrue(ok, summary)
+        self.assertIn("threads repaired", summary)
+        new = (self.root / "ai/h3.md").read_text(encoding="utf-8").split("\n")
+        self.assertEqual(fr.problems({"ai/h3.md": new}), {})
+        self.assertIn("restructure", self.git("log", "-1", "--format=%s").stdout)
+
+
+class LintForum(unittest.TestCase):
+    """周 lint 四项（lint.forum_warns）：每行有帖、帖大小、一帖一结论、标题；只出 warn。"""
+
+    def test_four_checks(self):
+        import os, tempfile
+        import lint
+        with tempfile.TemporaryDirectory() as d:
+            W = Path(d)
+            (W / "ai").mkdir()
+            (W / ".ingest-archives").mkdir()
+            (W / ".ingest-archives/x.md").write_text(PAGE, encoding="utf-8")  # 隐藏目录不查
+            ok = tagged()
+            (W / "ai/ok.md").write_text("\n".join(ok), encoding="utf-8")
+            (W / "ai/loose.md").write_text(PAGE, encoding="utf-8")
+            bad = tagged(title="H3 现在能出片吗？")
+            k = next(i for i, x in enumerate(bad) if "四步出 5 秒" in x)
+            t = fr.parse(bad[k])
+            bad[k] = fr.with_tag(bad[k], fr.render(t.tid, t.floor, conclusion=True))
+            (W / "ai/bad.md").write_text("\n".join(bad), encoding="utf-8")
+            warns = lint.forum_warns(W)
+            self.assertFalse(any(w.startswith("ai/ok") for w in warns), warns)
+            self.assertFalse(any(".ingest-archives" in w for w in warns), warns)
+            n = lint.forum_summary(warns)
+            self.assertEqual(n["没帖"], 1, warns)
+            self.assertGreaterEqual(n["结论"], 1, warns)
+            self.assertGreaterEqual(n["标题"], 1, warns)
+            big = lines()
+            for i in range(fr.SPLIT_FLOORS):
+                big, _ = insert(big, "## 关键事实", f"- 第 {i} 条测速记录，单镜若干秒。")
+            fl = fr.floors(big)
+            big = fr.place({"ai/big.md": big}, [{"title": "H3 本机出视频", "desc": "", "floors": [("ai/big.md", f["ln"]) for f in fl],
+                                                 "conclusion": ("ai/big.md", fl[0]["ln"])}])["ai/big.md"]
+            (W / "ai/big.md").write_text("\n".join(big), encoding="utf-8")
+            self.assertEqual(lint.forum_summary(lint.forum_warns(W))["大小"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

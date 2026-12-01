@@ -26,6 +26,7 @@ func ReportPreflight(draft, notes string) []string {
 	if kind == ExitKindReport {
 		problems = append(problems, ArtReportProblems(notes, body, LocalFileExists)...)
 		problems = append(problems, ScopeReportProblems(notes, body)...)
+		problems = append(problems, SaidRowsReportProblems(notes, body)...)
 		problems = append(problems, GenericReportProblems(body)...)
 		problems = append(problems, EntryReportProblems(body, LocalFileExists)...)
 		problems = append(problems, ResponsibilityReportProblems(body)...)

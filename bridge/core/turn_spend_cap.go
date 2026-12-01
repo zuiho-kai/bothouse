@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -253,6 +254,9 @@ func (e *Engine) newTurnSpendWatch(state *interactiveState, session *Session, iK
 	state.spendWatch = w.tok
 	if w.kind == turnSpendWorkspace {
 		w.name = state.turnDesc
+	} else if w.kind == turnSpendTimer && w.name == "" {
+		// Fired queued timers strip Prompt on MarkFired; fall back to the queued turn's boardDesc.
+		w.name = strings.TrimPrefix(strings.TrimPrefix(state.turnDesc, "⏰ "), "♻️ ")
 	}
 	state.mu.Unlock()
 	return w

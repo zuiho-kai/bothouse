@@ -21,8 +21,10 @@ work_dir say which session log to read. Nothing is written and no bot is disturb
   antigravity  only whether the newest conversation file changed recently (it is protobuf in sqlite)
   others       not supported yet (the bot is listed as such)
 
-Config: --config, else $CC_CONNECT_CONFIG, else ./config.toml, else ~/.bothouse/config.toml (bothouse's own
-order), else config.toml in the data dir this script is installed under (<data_dir>/tools/peek.py).
+Config: --config, else $CC_CONFIG_PATH / $BOTHOUSE_CONFIG / $CC_CONNECT_CONFIG, else
+$BOTHOUSE_DATA_DIR / $GATE_SETUP_DIR / $CC_DATA_DIR (<dir>/config.toml or <dir>/../config.toml),
+else ./config.toml, else the instance this script is installed under (<data_dir>/config.toml or
+<data_dir>/../config.toml), else ~/.bothouse/config.toml (or ~/.cc-connect/config.toml).
 """
 import glob
 import json
@@ -45,10 +47,32 @@ OPEN_TURN_SECS = 900  # 沿用原版 peek：最后活动 15 分钟内算「还�
 
 # ---- config → bots ----
 
+def _config_in_data_dir(d):
+    d = os.path.abspath(os.path.expanduser(d))
+    return (os.path.join(d, "config.toml"), os.path.join(os.path.dirname(d), "config.toml"))
+
+
 def config_path(explicit=None):
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for p in (explicit, os.environ.get("CC_CONNECT_CONFIG"), "config.toml",
-              os.path.join(HOME, ".bothouse" if os.path.exists(os.path.join(HOME, ".bothouse")) or not os.path.isdir(os.path.join(HOME, ".cc-connect")) else ".cc-connect", "config.toml"), os.path.join(here, "config.toml")):
+    if explicit:
+        p = os.path.expanduser(explicit)
+        return p if os.path.isfile(p) else None
+    home = os.path.expanduser("~")
+    script = os.path.realpath(__file__)
+    here = os.path.dirname(os.path.dirname(script))
+    candidates = [
+        os.path.expanduser(os.environ[k])
+        for k in ("CC_CONFIG_PATH", "BOTHOUSE_CONFIG", "CC_CONNECT_CONFIG")
+        if os.environ.get(k)
+    ]
+    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
+        if os.environ.get(k):
+            candidates.extend(_config_in_data_dir(os.environ[k]))
+    candidates.append("config.toml")
+    if os.path.basename(os.path.dirname(script)) == "tools":
+        candidates.extend(_config_in_data_dir(here))
+    default_dir = ".bothouse" if os.path.exists(os.path.join(home, ".bothouse")) or not os.path.isdir(os.path.join(home, ".cc-connect")) else ".cc-connect"
+    candidates.append(os.path.join(home, default_dir, "config.toml"))
+    for p in candidates:
         if p and os.path.isfile(p):
             return p
     return None
@@ -407,7 +431,8 @@ def main(argv):
                 cfg = v
     path = config_path(cfg)
     if not path:
-        print("no bothouse config.toml found (pass --config <file> or set CC_CONNECT_CONFIG)", file=sys.stderr)
+        msg = f"{cfg} not found" if cfg else "no bothouse config.toml found (pass --config <file> or set CC_CONFIG_PATH)"
+        print(msg, file=sys.stderr)
         return 2
     bots = load_bots(path)
     if not bots:

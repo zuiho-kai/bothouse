@@ -543,6 +543,11 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 		return nil, nil, fmt.Errorf("create workspace agent for %s: %w", workspace, err)
 	}
 
+	// #2230: the account picked for the project, also when switched after start.
+	if s, ok := agent.(AccountHomeSwitcher); ok {
+		s.SetAccountHome(accountHomeOf(e.agent))
+	}
+
 	// Wire providers if original agent has them
 	if ps, ok := e.agent.(ProviderSwitcher); ok {
 		if ps2, ok2 := agent.(ProviderSwitcher); ok2 {
@@ -701,6 +706,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		// If wantID is empty (/new, cleared session) but the process already has
 		// a concrete ID, reusing would keep --resume context — recycle (#238).
 		needRecycle := (currentID != "" && (wantID == "" || wantID != currentID)) || state.modelSettings != settings
+		// #2230: the account was switched since this process started: its reply has ended, the next turn
+		// starts under the new login (same conversation, resumed).
+		needRecycle = needRecycle || state.accountHome != accountHomeOf(state.agent)
 		if input != nil {
 			_, supported := state.agentSession.(StrictResumeSession)
 			if !supported || currentID != input.expectedID {
@@ -862,6 +870,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	startDone := make(chan struct{})
 	placeholder := &interactiveState{
 		modelSettings:    settings,
+		accountHome:      accountHomeOf(agent),
 		handoffID:        handoffID,
 		agentStartDone:   startDone,
 		platform:         p,
@@ -1008,6 +1017,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 	newState := &interactiveState{
 		modelSettings:    settings,
+		accountHome:      placeholder.accountHome,
 		handoffID:        handoffID,
 		agentSession:     agentSession,
 		processClaimed:   true,

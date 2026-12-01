@@ -498,7 +498,7 @@ RERANK_WAIT = 2  # 秒；同推送判定的 2 秒限时，超了按词法判
 # 整轮 /context 的重排总预算。桥（core/gate.go turnContext）只等 2 秒，超了整块不推、连 VOTE_ITEM 也没有，
 # 但 gate 照样记一条推送（push.jsonl）。11-26 换 4B 重排后一轮要判好几批、每批最多等 RERANK_WAIT，
 # 桥日志「context fetch failed … deadline exceeded」从 11-23 的 14% 涨到 11-28 的 90%，角色自报引用跟着掉。
-# 留 0.5 秒给建索引外的其余步骤；预算用完的批次按词法判。
+# 留 0.5 秒给建索引外的其余步骤；预算用完的批次：这轮重排答过就算不相关，没答过（服务没起）才按词法判。
 CONTEXT_BUDGET = 1.5
 _deadline = threading.local()
 
@@ -533,13 +533,19 @@ def weak_lines(need, lines, topic=""):
                 lo = RERANK_MIN_OF.get(str(got.get("model") or ""), RERANK_MIN)
                 with _rr_lock:
                     for d, p in zip(todo, got["p"]):
-                        _rr_memo[(q, d)] = p < lo
+                        _rr_memo[(q, d)] = p - lo  # 高出门槛多少：<0 不相关；relevant 按它给留下的行排先后
                     while len(_rr_memo) > RR_MEMO_KEEP:
                         _rr_memo.popitem(last=False)
+            _deadline.rr_ok = True  # 这轮重排答过（含整批都记住了分）
             with _rr_lock:
-                return [_rr_memo[(q, d)] for d in docs]
+                return [_rr_memo[(q, d)] < 0 for d in docs]
         except Exception:  # 服务没起是立刻连接被拒，不等；卡住的最多等 RERANK_WAIT
-            pass
+            # 这一轮重排已经答过（服务在、只是预算用完或这批超时）：判过的照记住的分，没判的算不相关，不走词法退路。
+            # 词法退路「一个共同词就算相关」会把预算外的行全放进来，推送还随重排快慢变（11-30 查 eval-b：
+            # 「我现在需要 h3 生视频」两次推送不同、「能不能搞搞rsi和开销降低」推出整页家规盘点）。
+            if getattr(_deadline, "rr_ok", False):
+                with _rr_lock:
+                    return [_rr_memo.get((q, d), -1) < 0 for d in docs]
     nt = set(search.toks(need))
     return [bool(nt) and not (nt & set(search.toks(d))) for d in docs]
 
@@ -552,6 +558,13 @@ def relevant(need, hits, topic, line_of, enough):
         keep += [h for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic)) if not weak]
         if len(keep) >= enough:
             break
+    # 留下的行按重排分排先后（同分照原顺序）：关键词排第 13 的行重排判得最对题，也该排第一（11-30 查「h3 生视频」：
+    # 最对题的 h3-video-sana.md:47 重排 0.969，按关键词顺序推不到第一）。只有词法判的（重排没答）照原顺序。
+    q = (topic or need)[:RERANK_Q]
+    with _rr_lock:
+        sc = [_rr_memo.get((q, _bare(line_of(h)))) for h in keep]
+    if keep and None not in sc:
+        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -x[0])]
     return keep
 
 
@@ -634,6 +647,52 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     return [_render(dict(it, path=_shown(rel, root))) for rel, it in items]
 
 
+# ---- 新论坛（#2224 切线上，用户 12-01 20:25「切」；方案 13:57「角色搜索和每轮推送改成查这个论坛」）----
+# 开了开关（<wiki>/bin/forum-engine.url）在 wiki 推送后面附一块论坛帖（「【」开头的块，不占 TURN_ROWS 名额，不挤掉 wiki 行）。
+# 12-01 先试过主 wiki 那一路整个换成论坛：213 题盲判第一条对题 58.7%→29.6%（论坛帖只覆盖部分 wiki 事实），退回附加。
+FORUM_POOL = 32  # 实测：精排 32 条一次约 0.4 秒、对题结果同 128 条；128 条要 1 秒，挤爆本轮 1.5 秒预算（CONTEXT_BUDGET）
+FORUM_ROWS = 5  # 沿用：推页最多 5 行（RERANK_ENOUGH 注释）
+FORUM_CE_MIN = 0.7  # 12-01 213 题盲判按精排分分段：>0.7 的论坛条对题 41.6%，首个不低于旧推送行的 39.4%（push-hit-1201.md）；用这条线整轮 59.2%/75.1% 不低于切换前 58.7%/73.7%
+
+
+_forum_pool = None
+
+
+def forum_start(tq):
+    """和 wiki 推送同时查论坛（整轮只有 1.5 秒，CONTEXT_BUDGET；排在 match_wiki 后面常超时）：返回 Future，forum_items 收结果。"""
+    global _forum_pool
+    if _forum_pool is None:
+        import concurrent.futures
+        _forum_pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="forum")  # 默认线程数：gate 每个请求一个线程，同时最多几个角色
+    left = (_deadline.at - time.time()) if getattr(_deadline, "at", None) else CONTEXT_BUDGET
+    # 2 倍：同帖多条回答去重后要补位；0.3 秒留给拼装等其余步骤
+    return _forum_pool.submit(forum_engine.search, WIKI, tq, FORUM_ROWS * 2, "answer", max(0.1, left - 0.3), FORUM_POOL)
+
+
+def forum_items(tq, fut):
+    """论坛命中折成一块附在推送最后：「问题标题：命中回答里和这轮最相关的一句 链接」。引擎没答（挂了、超时）这轮不附。"""
+    left = (_deadline.at - time.time()) if getattr(_deadline, "at", None) else CONTEXT_BUDGET
+    try:
+        hits = fut.result(timeout=max(0.0, left - 0.05))  # 0.05 秒留给返回
+    except Exception:
+        hits = None
+    seen, rows = set(), []
+    for h in hits or []:
+        if h.get("ce") is None or h["ce"] <= FORUM_CE_MIN or h.get("qid") in seen:
+            continue
+        seen.add(h.get("qid"))
+        cid = hashlib.sha1(str(h.get("url")).encode()).hexdigest()[:10]
+        said = one_sentence(h.get("snippet") or "", tq) or (h.get("snippet") or "")
+        # 不带 [#编号]：论坛帖的权重靠论坛自己的赞踩（用户 14:02「权重是你做梦的时候整理，或者说你异步的时候去做投票」），
+        # 不进 memvote；id 只给推过不重推（only_new）用。全文点链接看。
+        rows.append({"id": "#" + cid, "text": f"{h.get('title')}：{said.strip()} {h.get('url')}", "group": ""})
+        if len(rows) == FORUM_ROWS:
+            break
+    if not rows:
+        return []
+    return [_render({"path": "【论坛】", "head": "【论坛】问答帖，点链接看全文", "sep": " | ", "rows": rows})]
+
+
 def _with_head(head, line):
     """重排模型判相关用的文本：帖标题（没归帖的是页标题）+ 这一楼；没有帖标题就是这一楼。"""
     return f"{head}：{line}" if head else line
@@ -702,10 +761,12 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
 
 def context(req):
     _deadline.at = time.time() + CONTEXT_BUDGET
+    _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     try:
         return _context(req)
     finally:
         _deadline.at = None
+        _deadline.rr_ok = False
 
 
 def _context(req):
@@ -726,11 +787,13 @@ def _context(req):
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(req.get("key") or "")}, req)
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
+    ffut = forum_start(tq) if forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
     notices = []
     dec = decision_items(text, key, notices)
     out = {"wiki": [x for x in (who, pb, dm) if x] + memory_caps(roots, own) + standing_items(roots) + profile_items(roots, req.get("sender"), bot) + corrected_items(bot, key) + board_items(key)
            + proposal_items(text, bot, key)
-           + with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec}  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+           + with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec
+           + (forum_items(tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
@@ -1299,6 +1362,10 @@ def _forum():
 
 
 FORUM = _forum()
+try:  # 新论坛开关和查询（#2224）：在 wiki 程序目录（同 forum_rules），gate 和角色搜索 search.py 共用一份；找不到就走旧路
+    forum_engine = FORUM.wiki_module("forum_engine") if FORUM and hasattr(FORUM, "wiki_module") else None
+except ImportError:
+    forum_engine = None
 EXISTING = _existing_mod()
 EXP_INIT = 2  # ExpeL §4.2「initial importance count of two」
 

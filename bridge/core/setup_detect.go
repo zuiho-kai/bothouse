@@ -70,16 +70,45 @@ func jsonHasKey(path, key string) bool {
 	return ok && string(v) != "null"
 }
 
-// claudeEnvLogin: Claude Code is logged in through this process's environment (API key, or the
-// token from `claude setup-token`). Values are never logged or returned.
+// claudeEnvLogin: Claude Code is logged in through this process's environment (API key, a relay's
+// bearer token, or the token from `claude setup-token`). Values are never logged or returned.
 func claudeEnvLogin() bool {
-	return os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != ""
+	return os.Getenv("ANTHROPIC_API_KEY") != "" || os.Getenv("ANTHROPIC_AUTH_TOKEN") != "" ||
+		os.Getenv("CLAUDE_CODE_OAUTH_TOKEN") != ""
 }
 
-// claudeFileLogin: Claude Code's own login on disk, which a daemon-started claude also sees.
+// claudeFileLogin: Claude Code's own login on disk, which a daemon-started claude also sees: the credential
+// file, the account in the global config, or a key in the "env" block of the user settings (relay / CC Switch
+// setups write ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY there; claude applies that block itself).
+// CLAUDE_CONFIG_DIR moves all three: <dir>/.credentials.json, <dir>/.claude.json, <dir>/settings.json
+// (same dir as ClaudeUserDir; agent/claudecode/quota_scope.go reads credentials from it the same way).
 func claudeFileLogin(h string) bool {
-	return fileExists(filepath.Join(h, ".claude", ".credentials.json")) ||
-		jsonHasKey(filepath.Join(h, ".claude.json"), "oauthAccount")
+	dir, global := filepath.Join(h, ".claude"), filepath.Join(h, ".claude.json")
+	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
+		dir, global = d, filepath.Join(d, ".claude.json")
+	}
+	return fileExists(filepath.Join(dir, ".credentials.json")) || jsonHasKey(global, "oauthAccount") ||
+		claudeSettingsEnvLogin(filepath.Join(dir, "settings.json"))
+}
+
+// claudeSettingsEnvLogin: the settings file's "env" block sets a non-empty API key or auth token.
+func claudeSettingsEnvLogin(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var st struct {
+		Env map[string]any `json:"env"`
+	}
+	if json.Unmarshal(b, &st) != nil {
+		return false
+	}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		if v, ok := st.Env[k].(string); ok && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // loginEnvOnly: a logged-in Claude Code whose login comes only from this process's environment.
@@ -102,6 +131,105 @@ func agyLogin(home string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // 来源：沿用本文件 --version 探测的 5 秒
 	defer cancel()
 	return loginIf(exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity").Run() == nil)
+}
+
+// geminiLogin follows Gemini CLI's own auth check (read from @google/gemini-cli 0.63.0, bundle:
+// getAuthTypeFromEnv, validateAuthMethod, findEnvFile, fetchCachedCredentialsList, loadApiKey):
+//   - the method is settings.json security.auth.selectedType (older CLIs: top-level selectedAuthType),
+//     else picked from the environment (GOOGLE_GENAI_USE_GCA / GOOGLE_GENAI_USE_VERTEXAI /
+//     GOOGLE_GEMINI_BASE_URL / GEMINI_API_KEY / CLOUD_SHELL, GEMINI_CLI_USE_COMPUTE_ADC);
+//   - the environment is this process's, then the home .env the CLI loads (~/.gemini/.env, else ~/.env;
+//     a set variable is not overridden by the file);
+//   - gemini-api-key: GEMINI_API_KEY, or a key saved by the CLI (keychain "gemini-cli-api-key");
+//     vertex-ai: GOOGLE_CLOUD_PROJECT + GOOGLE_CLOUD_LOCATION, or GOOGLE_API_KEY (express mode);
+//     oauth-personal: ~/.gemini/oauth_creds.json or GOOGLE_APPLICATION_CREDENTIALS's file; with
+//     GEMINI_FORCE_ENCRYPTED_FILE_STORAGE=true the CLI keeps it in the keychain ("gemini-cli-oauth") or,
+//     without one, ~/.gemini/gemini-credentials.json; compute ADC / cloud shell / gateway need nothing more.
+//
+// GEMINI_CLI_HOME replaces the home dir, as in the CLI. No method at all (an API key would have picked one): the OAuth
+// file of a CLI that predates selectedType still counts, as before. Keychain items are checked for presence only.
+func geminiLogin(h string) string {
+	if d := os.Getenv("GEMINI_CLI_HOME"); d != "" {
+		h = d
+	}
+	dir := filepath.Join(h, ".gemini")
+	envFile := filepath.Join(dir, ".env")
+	if !fileExists(envFile) {
+		envFile = filepath.Join(h, ".env")
+	}
+	env := func(k string) string {
+		if v := os.Getenv(k); v != "" {
+			return v
+		}
+		return dotenvValue(envFile, k)
+	}
+	file := func(p string) bool { return p != "" && fileExists(p) }
+	oauthFile := file(filepath.Join(dir, "oauth_creds.json")) || file(env("GOOGLE_APPLICATION_CREDENTIALS"))
+	encrypted := env("GEMINI_FORCE_ENCRYPTED_FILE_STORAGE") == "true"
+	switch geminiAuthType(dir, env) {
+	case "gemini-api-key":
+		return loginIf(env("GEMINI_API_KEY") != "" || geminiKeychainHas("gemini-cli-api-key", "default-api-key") ||
+			file(filepath.Join(dir, "gemini-credentials.json")))
+	case "vertex-ai":
+		return loginIf(env("GOOGLE_CLOUD_PROJECT") != "" && env("GOOGLE_CLOUD_LOCATION") != "" || env("GOOGLE_API_KEY") != "")
+	case "oauth-personal":
+		if encrypted {
+			return loginIf(geminiKeychainHas("gemini-cli-oauth", "main-account") ||
+				file(filepath.Join(dir, "gemini-credentials.json")) || file(env("GOOGLE_APPLICATION_CREDENTIALS")))
+		}
+		return loginIf(oauthFile)
+	case "compute-default-credentials", "cloud-shell", "gateway":
+		return "logged_in"
+	case "":
+		return loginIf(oauthFile)
+	}
+	return "unknown" // a method this check does not know: the CLI decides
+}
+
+// geminiAuthType: the auth method Gemini CLI uses (see geminiLogin).
+func geminiAuthType(dir string, env func(string) string) string {
+	if b, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
+		var st struct {
+			Security struct {
+				Auth struct {
+					SelectedType string `json:"selectedType"`
+				} `json:"auth"`
+			} `json:"security"`
+			SelectedAuthType string `json:"selectedAuthType"`
+		}
+		if json.Unmarshal(b, &st) == nil {
+			if t := st.Security.Auth.SelectedType; t != "" {
+				return t
+			}
+			if st.SelectedAuthType != "" {
+				return st.SelectedAuthType
+			}
+		}
+	}
+	switch {
+	case env("GOOGLE_GENAI_USE_GCA") == "true":
+		return "oauth-personal"
+	case env("GOOGLE_GENAI_USE_VERTEXAI") == "true":
+		return "vertex-ai"
+	case env("GOOGLE_GEMINI_BASE_URL") != "":
+		return "gateway"
+	case env("GEMINI_API_KEY") != "":
+		return "gemini-api-key"
+	case env("CLOUD_SHELL") == "true" || env("GEMINI_CLI_USE_COMPUTE_ADC") == "true":
+		return "compute-default-credentials"
+	}
+	return ""
+}
+
+// geminiKeychainHas: the macOS keychain holds Gemini CLI's item (presence only, as agyLogin: the
+// secret is not read and no prompt opens). Tests swap it.
+var geminiKeychainHas = func(service, account string) bool {
+	if runtime.GOOS != "darwin" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // 来源：沿用 agyLogin 的 5 秒
+	defer cancel()
+	return exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", service, "-a", account).Run() == nil
 }
 
 // cursorLogin asks the CLI itself: Cursor keeps its login in the system keychain, not in a file.
@@ -140,9 +268,7 @@ var cliSpecs = []cliSpec{
 		}
 		return loginIf(os.Getenv("OPENAI_API_KEY") != "" || fileExists(filepath.Join(dir, "auth.json")))
 	}, ""},
-	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, func(h string) string {
-		return loginIf(os.Getenv("GEMINI_API_KEY") != "" || fileExists(filepath.Join(h, ".gemini", "oauth_creds.json")))
-	}, ""},
+	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, geminiLogin, ""},
 	{"opencode", "OpenCode", []string{"opencode"}, ProtocolOpenAIChat, func(h string) string {
 		return loginIf(fileExists(filepath.Join(h, ".local", "share", "opencode", "auth.json")))
 	}, ""},
