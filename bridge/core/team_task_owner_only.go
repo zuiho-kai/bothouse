@@ -204,11 +204,8 @@ func wakeWorkspaceOwnerOnNonOwnerMention(e *Engine, plat, chatKey, handoffID str
 	}
 	jobID := ""
 	if msg.MessageID != "" {
-		sum := sha256.Sum256([]byte(chatKey + "\x00" + handoffID + "\x00" + msg.MessageID))
+		sum := sha256.Sum256([]byte(chatKey + "\x00" + handoffID + "\x00" + e.name + "\x00" + msg.MessageID))
 		jobID = fmt.Sprintf("ws-mention-%x", sum[:10])
-		if owner.timerScheduler.Store().Get(jobID) != nil {
-			return
-		}
 	} else {
 		jobID = GenerateTimerID()
 	}
@@ -226,7 +223,7 @@ func wakeWorkspaceOwnerOnNonOwnerMention(e *Engine, plat, chatKey, handoffID str
 		TaskHandoff:  handoffID,
 		CreatedAt:    time.Now(),
 	}
-	if err := owner.timerScheduler.AddJob(job); err != nil {
+	if err := owner.timerScheduler.addJob(job, true); err != nil {
 		slog.Warn("team workspace: queue owner wake for non-owner mention failed", "owner", owner.name, "target", e.name, "error", err)
 	}
 }

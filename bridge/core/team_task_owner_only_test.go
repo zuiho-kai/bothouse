@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -376,5 +377,123 @@ func TestWorkspaceNonOwnerMentionHint_NonOwnerCallerAndPassThrough(t *testing.T)
 	}
 	if got := len(pBeta.sentTo("discord:chat-room")); got != 0 {
 		t.Fatalf("non-workspace call must not send hint, got %v", pBeta.sentTo("discord:chat-room"))
+	}
+}
+
+func TestWorkspaceNonOwnerMentionHint_ConcurrentMultiTarget(t *testing.T) {
+	// Verify that one owner message mentioning multiple non-owner teammates concurrently
+	// schedules distinct atomic wake jobs (one per target) with zero dropped targets,
+	// zero duplicate job IDs, and zero leftover pending jobs.
+	for iter := 0; iter < 5; iter++ {
+		engines, agents, platforms, ts, wsSession := workspaceMentionFixture(t, false)
+
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for _, target := range []string{"beta", "gamma"} {
+			e, p := engines[target], platforms[target]
+			s := e.sessions.GetOrCreateActive(wsSession)
+			msg := &Message{
+				SessionKey: wsSession,
+				ChannelID:  "ws-room",
+				Platform:   "discord",
+				MessageID:  "msg-multi",
+				UserID:     "bot-alpha",
+				UserName:   "Alpha",
+				Content:    "<@bot-beta> <@bot-gamma> please review",
+				Mentioned:  true,
+				FromBot:    true,
+				ReplyCtx:   "discord:ws-room",
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if !e.applyGate(p, msg, s, wsSession) {
+					t.Errorf("iter %d: non-owner %s unexpectedly woke", iter, e.name)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		seenTargets := map[string]bool{}
+		deadline := time.After(2 * time.Second)
+		for len(seenTargets) < 2 {
+			select {
+			case prompt := <-agents["alpha"].session.prompts:
+				for _, target := range []string{"beta", "gamma"} {
+					if strings.Contains(prompt, "relay send --to "+target) {
+						seenTargets[target] = true
+					}
+				}
+				agents["alpha"].session.events <- Event{Type: EventResult, Content: "ok", Done: true}
+			case <-deadline:
+				t.Fatalf("iter %d: timed out waiting for owner wakes, got %v", iter, seenTargets)
+			}
+		}
+
+		// Wait briefly for the timer scheduler to mark both jobs fired.
+		var pending int
+		for wait := 0; wait < 40; wait++ {
+			pending = len(ts.store.ListPending())
+			if pending == 0 {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if pending != 0 {
+			t.Fatalf("iter %d: expected 0 pending wake jobs, got %d", iter, pending)
+		}
+		jobs := ts.store.List()
+		if len(jobs) != 2 {
+			t.Fatalf("iter %d: expected 2 wake jobs (one per target), got %d", iter, len(jobs))
+		}
+		if jobs[0].ID == jobs[1].ID {
+			t.Fatalf("iter %d: expected distinct wake job IDs, got duplicate %q", iter, jobs[0].ID)
+		}
+	}
+
+	// Concurrent wake calls for the same target and MessageID must add only one job via addJob(job, true).
+	engines, agents, _, ts, wsSession := workspaceMentionFixture(t, false)
+	beta := engines["beta"]
+	h, plat, ok := workspaceNonOwnerHandoff(beta, nil, wsSession, 0)
+	if !ok {
+		t.Fatal("expected active workspace handoff")
+	}
+	chatKey := teamChatKey(wsSession)
+	handoffID := teamHandoffID(h)
+	who := workspaceRoleLabel(beta)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		msg := &Message{
+			SessionKey: wsSession,
+			ChannelID:  "ws-room",
+			Platform:   "discord",
+			MessageID:  "msg-same-target",
+			UserID:     "bot-alpha",
+			UserName:   "Alpha",
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			wakeWorkspaceOwnerOnNonOwnerMention(beta, plat, chatKey, handoffID, h, msg, who)
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	select {
+	case prompt := <-agents["alpha"].session.prompts:
+		if !strings.Contains(prompt, "relay send --to beta") {
+			t.Fatalf("unexpected wake prompt: %q", prompt)
+		}
+		agents["alpha"].session.events <- Event{Type: EventResult, Content: "ok", Done: true}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for deduplicated owner wake")
+	}
+	if jobs := ts.store.List(); len(jobs) != 1 {
+		t.Fatalf("expected 1 deduplicated wake job, got %d", len(jobs))
 	}
 }
