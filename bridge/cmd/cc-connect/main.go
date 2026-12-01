@@ -1462,6 +1462,9 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 	engine.SetProviderSaveFunc(func(providerName string) error {
 		return config.SaveActiveProvider(projName, providerName)
 	})
+	engine.SetAccountHomeSaveFunc(func(option, dir string) error {
+		return config.SaveAgentOption(projName, option, dir)
+	})
 	engine.SetProviderAddSaveFunc(func(p core.ProviderConfig) error {
 		cp := config.ProviderConfig{
 			Name: p.Name, APIKey: p.APIKey, BaseURL: p.BaseURL,

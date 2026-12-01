@@ -16,6 +16,7 @@ import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
 import { CliLogin } from './cli-login.mjs';
+import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
 import { Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
@@ -208,7 +209,12 @@ export async function apply(ctx, rawConfig) {
   };
   // #1798: a member whose CLI is not logged in shows 需登录, not online (the apply's blocking warnings).
   bridge.onBlocking = (items) => {
-    for (const m of store.members()) hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
+    for (const m of store.members()) {
+      // #2230: the bridge checked the default login; a member on an added account is asked about that one.
+      const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
+      if (hooks.check) hooks.check().then(l => hub.setLogin(m.id, l[AGENT_TYPES[m.cli]] === 'logged_in' ? undefined : '发消息叫它时会自动打开登录页，在浏览器里确认账号就行')).catch(() => {});
+      else hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
+    }
   };
   // #1797: someone called a member whose role is not connected: apply again (starts a stopped bridge, picks up
   // a key saved since) and say in the channel what is missing; the card's 重试 sends the message again.
@@ -225,7 +231,8 @@ export async function apply(ctx, rawConfig) {
   // #2226: someone called a member whose CLI is not logged in (需登录). Ask the CLI again first (the user may
   // have logged in since the last apply): logged in now, the message goes to it.
   const loggedInNow = async (m) => {
-    const logins = await bridge.cliLogins().catch(() => ({}));
+    const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
+    const logins = await (hooks.check ?? (() => bridge.cliLogins()))().catch(() => ({}));
     if (logins[AGENT_TYPES[m.cli]] !== 'logged_in') return false;
     hub.setLogin(m.id, undefined);
     bridge.sync();
@@ -235,6 +242,10 @@ export async function apply(ctx, rawConfig) {
   // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
   // in they go to it, and the line in the channel says so.
   const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
+  const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
+    onChange: () => hub.emit({ type: 'accounts' }) });
+  const pushAccount = (m) => { if (ACCOUNT_CLIS[m.cli]) bridge.accountHome(m.id, accounts.activeHome(m.cli)).catch(() => {}); };
   const loginWaiting = new Map(); // member id → messages waiting for its login
   const sendHeld = (m, held) => {
     for (const x of held) {
@@ -253,6 +264,7 @@ export async function apply(ctx, rawConfig) {
       if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
       let line = loginLine(msg.room_id, `${m.name} 还没登录：已在浏览器里打开它的登录页，确认账号后会自动接着回这条。`);
       cliLogin.start(m.cli, {
+        ...(ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {}),
         onTerminal: () => { line = loginLine(msg.room_id, `${m.name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录；登好会自动接着回这条。`, line); },
       }).then(result => {
         const held = loginWaiting.get(m.id) ?? [];

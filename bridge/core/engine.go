@@ -182,6 +182,7 @@ type Engine struct {
 	startedAt             time.Time
 
 	providerSaveFunc        func(providerName string) error
+	accountHomeSaveFunc     func(option, dir string) error
 	providerAddSaveFunc     func(p ProviderConfig) error
 	providerRemoveSaveFunc  func(name string) error
 	providerModelSaveFunc   func(providerName, model string) error
@@ -497,6 +498,7 @@ type queuedMessage struct {
 // interactiveState tracks a running interactive agent session and its permission state.
 type interactiveState struct {
 	modelSettings SessionSettings // immutable startup selection; effort-only changes also recycle
+	accountHome   string          // immutable: the login directory the process was started with (#2230)
 	handoffID     string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
 	quotaScope    quotaScope      // immutable attribution captured at session creation
 	authorization *AuthorizationTurn

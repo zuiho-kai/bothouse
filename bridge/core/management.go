@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -965,6 +966,8 @@ func (m *ManagementServer) handleProjectRoutes(w http.ResponseWriter, r *http.Re
 		m.handleProjectUsers(w, r, engine)
 	case "persona":
 		m.handleProjectPersona(w, r, engine)
+	case "account-home":
+		m.handleProjectAccountHome(w, r, engine)
 	default:
 		mgmtError(w, http.StatusNotFound, "not found")
 	}
@@ -2514,4 +2517,42 @@ func (m *ManagementServer) handleSkillPresets(w http.ResponseWriter, r *http.Req
 		return
 	}
 	mgmtJSON(w, http.StatusOK, data)
+}
+
+// handleProjectAccountHome: GET the login directory the project's agent runs with, POST {"home": dir}
+// to switch it ("" = the CLI's default login). #2230
+func (m *ManagementServer) handleProjectAccountHome(w http.ResponseWriter, r *http.Request, e *Engine) {
+	switch r.Method {
+	case http.MethodGet:
+		home, err := e.AccountHome()
+		if err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		mgmtJSON(w, http.StatusOK, map[string]any{"home": home})
+	case http.MethodPost:
+		var body struct {
+			Home *string `json:"home"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Home == nil {
+			mgmtError(w, http.StatusBadRequest, `body must be {"home": "<dir>"} ("" = the CLI's default login)`)
+			return
+		}
+		if h := strings.TrimSpace(*body.Home); h != "" && !filepath.IsAbs(h) {
+			mgmtError(w, http.StatusBadRequest, "home must be an absolute path")
+			return
+		}
+		changed, err := e.SwitchAccountHome(*body.Home)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, ErrNoAccountHome) {
+				status = http.StatusBadRequest
+			}
+			mgmtError(w, status, err.Error())
+			return
+		}
+		mgmtJSON(w, http.StatusOK, map[string]any{"home": strings.TrimSpace(*body.Home), "changed": changed})
+	default:
+		mgmtError(w, http.StatusMethodNotAllowed, "GET or POST only")
+	}
 }

@@ -38,6 +38,7 @@ type Agent struct {
 	voiceStream      bool     // opt-in partial public text for local voice
 	cliExtraArgs     []string // extra args parsed from cmd (e.g. ["code", "-t", "foo"])
 	configEnv        []string // env vars from [projects.agent.options.env] — persists across SetSessionEnv calls
+	accountHome      string   // #2230 account_home option: CLAUDE_CONFIG_DIR of the account picked ("" = the default login)
 	cmdArgsFlag      string   // if set, claude args are passed as a single string via this flag (e.g. "-a")
 	model            string
 	reasoningEffort  string // "low" | "medium" | "high" | "max"
@@ -155,6 +156,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	model, _ := opts["model"].(string)
 	reasoningEffort, _ := opts["reasoning_effort"].(string)
 	mode, _ := opts["mode"].(string)
+	accountHomeOpt, _ := opts["account_home"].(string)
 	mode = normalizePermissionMode(mode)
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendSystemPrompt, _ := opts["append_system_prompt"].(string)
@@ -275,6 +277,7 @@ func New(opts map[string]any) (core.Agent, error) {
 		disallowedTools:  disallowedTools,
 		maxContextTokens: maxContextTokens,
 		configEnv:        configEnv,
+		accountHome:      strings.TrimSpace(accountHomeOpt),
 		activeIdx:        -1,
 		routerURL:        routerURL,
 		routerAPIKey:     routerAPIKey,
@@ -906,6 +909,9 @@ func (a *Agent) WorkspaceAgentOptions() map[string]any {
 		}
 		opts["env"] = envMap
 	}
+	if a.accountHome != "" {
+		opts["account_home"] = a.accountHome
+	}
 	if a.voiceStream {
 		opts["voice_stream"] = true
 	}
@@ -1382,6 +1388,9 @@ func (a *Agent) runtimeEnvLocked() []string {
 	// overwrite sessionEnv). Prepend it so later entries win on conflict.
 	env := append([]string{}, compactionEnv...)
 	env = append(env, a.configEnv...)
+	if a.accountHome != "" {
+		env = append(env, "CLAUDE_CONFIG_DIR="+a.accountHome)
+	}
 	env = append(env, a.providerEnvLocked()...)
 	env = append(env, a.sessionEnv...)
 
@@ -1659,3 +1668,19 @@ func findProjectDir(homeDir, absWorkDir string) string {
 
 	return ""
 }
+
+// AccountHome implements core.AccountHomeSwitcher (#2230).
+func (a *Agent) AccountHome() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.accountHome
+}
+
+// SetAccountHome points the sessions started from now on at another login directory.
+func (a *Agent) SetAccountHome(dir string) {
+	a.mu.Lock()
+	a.accountHome = strings.TrimSpace(dir)
+	a.mu.Unlock()
+}
+
+func (a *Agent) AccountHomeOption() string { return "account_home" }

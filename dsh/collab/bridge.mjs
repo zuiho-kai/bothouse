@@ -241,6 +241,12 @@ export class Bridge {
    * one setup apply warns with): { claudecode: 'logged_in' | 'not_logged_in' | 'unknown', … }. {} when there is
    * no bothouse yet or it does not answer (the CLIs are then taken in their usual order).
    */
+  /** #2230: run a member's role with the login in dir ('' = the CLI's default login); true when the bridge took it. */
+  async accountHome(memberId, dir) {
+    const r = await this.api('POST', `projects/${encodeURIComponent(memberId)}/account-home`, { home: dir });
+    return r?.ok === true;
+  }
+
   async cliLogins() {
     const bin = bridgeBinary(this.env);
     if (bin === undefined) return {};
@@ -510,12 +516,14 @@ export class Bridge {
    * <method> /api/v1/<what> on the running bridge's management server: { ok, status, data } (data: the
    * answer's "data", mgmtJSON), or undefined when it is not configured or not reachable.
    */
-  async api(method, what) {
+  async api(method, what, body) {
     let s;
     try { s = managementSettings(readFileSync(this.configFile, 'utf8')); } catch { return undefined; }
     if (!s.enabled) return undefined;
+    const headers = s.token ? { authorization: `Bearer ${s.token}` } : {};
+    if (body !== undefined) headers['content-type'] = 'application/json';
     try {
-      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers: s.token ? { authorization: `Bearer ${s.token}` } : {}, signal: AbortSignal.timeout(10_000) });
+      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
       let body;
       try { body = await res.json(); } catch { body = undefined; }
       return { ok: res.ok, status: res.status, data: body?.data };
