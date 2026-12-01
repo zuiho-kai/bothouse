@@ -150,8 +150,16 @@ func (s *TimerStore) load() {
 	}
 	if err := json.Unmarshal(data, &s.jobs); err != nil {
 		slog.Error("timer: failed to load jobs", "path", s.path, "error", err)
+		return
 	}
-	s.pruneFiredLocked(time.Now())
+	changed, pruned := s.pruneJobsLocked(time.Now(), data, nil)
+	if changed {
+		if err := s.save(); err != nil {
+			slog.Warn("timer: failed to save after startup prune", "error", err)
+		} else {
+			slog.Info("timer: pruned loaded jobs", "pruned", pruned, "remaining", len(s.jobs))
+		}
+	}
 }
 
 // firedTimerKeep is how long a fired job stays in the store. A fired job is only read as a
@@ -160,18 +168,118 @@ func (s *TimerStore) load() {
 // The store used to keep every fired job for good and rewrote the whole file on each change.
 const firedTimerKeep = 7 * 24 * time.Hour
 
-// pruneFiredLocked drops fired jobs older than firedTimerKeep. A task-review receipt stays:
-// its id is the task's handback, and a task can wait for its verdict longer than a week.
-func (s *TimerStore) pruneFiredLocked(now time.Time) {
+// timerPruneBackupSuffix names the one-time backup kept beside jobs.json before existing fired
+// records are first stripped or pruned.
+const timerPruneBackupSuffix = ".pre-prune.bak"
+
+// timerPruneInterval is how often TimerScheduler sweeps expired fired records.
+// Source: 沿用每小时收口周期 teamWorkspaceReconcileEvery（1 小时），与 roundup 过期粒度一致。
+var timerPruneInterval = teamWorkspaceReconcileEvery
+
+func shouldPruneFiredJob(j *TimerJob, now time.Time, keepReview func(*TimerJob) bool) bool {
+	if j == nil || !j.Fired {
+		return false
+	}
+	if j.TaskReview == nil {
+		return !j.FiredAt.IsZero() && now.Sub(j.FiredAt) > firedTimerKeep
+	}
+	if j.TaskReview.Stage == "roundup" {
+		// Roundups expire by hour in prepareTaskReview (teamWorkspaceReconcileEvery), so after
+		// firedTimerKeep they never deduplicate another run.
+		firedAt := j.FiredAt
+		if firedAt.IsZero() {
+			firedAt = j.TaskReview.Hour
+		}
+		return !firedAt.IsZero() && now.Sub(firedAt) > firedTimerKeep
+	}
+	if j.FiredAt.IsZero() || now.Sub(j.FiredAt) <= firedTimerKeep {
+		return false
+	}
+	if keepReview == nil {
+		return false
+	}
+	return !keepReview(j)
+}
+
+func (s *TimerStore) ensurePruneBackupLocked(raw []byte) error {
+	bak := s.path + timerPruneBackupSuffix
+	if info, err := os.Stat(bak); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("timer backup path %s is not a regular file", bak)
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat timer backup %s: %w", bak, err)
+	}
+	if raw == nil {
+		var readErr error
+		raw, readErr = os.ReadFile(s.path)
+		if readErr != nil {
+			if os.IsNotExist(readErr) {
+				return nil
+			}
+			return fmt.Errorf("read timer store for backup %s: %w", s.path, readErr)
+		}
+	}
+	if err := AtomicWriteFile(bak, raw, 0o644); err != nil {
+		return fmt.Errorf("write timer backup %s: %w", bak, err)
+	}
+	slog.Info("timer: backed up jobs before pruning", "path", bak)
+	return nil
+}
+
+// pruneJobsLocked strips Prompt from fired jobs and drops expired fired receipts. If anything
+// would change, it writes the one-time backup first and skips cleanup if the backup fails.
+func (s *TimerStore) pruneJobsLocked(now time.Time, raw []byte, keepReview func(*TimerJob) bool) (changed bool, pruned int) {
+	needsChange := false
+	for _, j := range s.jobs {
+		if shouldPruneFiredJob(j, now, keepReview) || (j != nil && j.Fired && j.Prompt != "") {
+			needsChange = true
+			break
+		}
+	}
+	if !needsChange {
+		return false, 0
+	}
+	if err := s.ensurePruneBackupLocked(raw); err != nil {
+		slog.Error("timer: backup failed, skipping prune", "error", err)
+		return false, 0
+	}
 	kept := s.jobs[:0]
 	for _, j := range s.jobs {
-		if j != nil && j.Fired && j.TaskReview == nil && !j.FiredAt.IsZero() && now.Sub(j.FiredAt) > firedTimerKeep {
+		if shouldPruneFiredJob(j, now, keepReview) {
+			pruned++
 			continue
+		}
+		if j != nil && j.Fired && j.Prompt != "" {
+			cp := *j
+			cp.Prompt = ""
+			j = &cp
+			changed = true
 		}
 		kept = append(kept, j)
 	}
+	if pruned > 0 {
+		changed = true
+	}
 	clear(s.jobs[len(kept):])
 	s.jobs = kept
+	return changed, pruned
+}
+
+// Prune strips prompts from fired jobs, removes expired fired receipts (keeping TaskReview
+// receipts still active on the task board per keepReview), and saves only when something changed.
+func (s *TimerStore) Prune(now time.Time, keepReview func(*TimerJob) bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed, pruned := s.pruneJobsLocked(now, nil, keepReview)
+	if !changed {
+		return 0
+	}
+	if err := s.save(); err != nil {
+		slog.Warn("timer: failed to save after prune", "error", err)
+	}
+	return pruned
 }
 
 func (s *TimerStore) save() error {
@@ -240,16 +348,21 @@ func (s *TimerStore) SetMute(id string, mute bool) bool {
 func (s *TimerStore) MarkFired(id string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, j := range s.jobs {
-		if j.ID == id {
-			j.Fired = true
-			j.FiredAt = time.Now()
+	for i, j := range s.jobs {
+		if j != nil && j.ID == id {
+			// Replace with a copy rather than mutating in place: a timed-out execution
+			// goroutine or Start's noticeMissed may still read the prior pointer's Prompt.
+			cp := *j
+			cp.Fired = true
+			cp.FiredAt = time.Now()
+			cp.Prompt = ""
 			if err != nil {
-				j.LastError = err.Error()
+				cp.LastError = err.Error()
 			} else {
-				j.LastError = ""
+				cp.LastError = ""
 			}
-			s.pruneFiredLocked(j.FiredAt)
+			s.jobs[i] = &cp
+			s.pruneJobsLocked(cp.FiredAt, nil, nil)
 			if saveErr := s.save(); saveErr != nil {
 				slog.Warn("timer: failed to save after mark fired", "error", saveErr)
 			}
@@ -323,6 +436,8 @@ type TimerScheduler struct {
 	timers             map[string]*time.Timer // job ID → active timer
 	callbacks          sync.WaitGroup         // scheduled callbacks, including in-flight store writers
 	stopped            bool
+	pruneStarted       bool
+	pruneInterval      time.Duration
 	stopCh             chan struct{}
 	defaultSilent      bool
 	defaultSessionMode string
@@ -376,6 +491,7 @@ func (ts *TimerScheduler) UsesNewSession(job *TimerJob) bool {
 }
 
 func (ts *TimerScheduler) Start() error {
+	ts.pruneFired(time.Now())
 	jobs := ts.store.List()
 	now := time.Now()
 	var scheduled, missed, skipped int
@@ -420,7 +536,99 @@ func (ts *TimerScheduler) Start() error {
 		e.recoverPendingReports(false)
 	}
 	slog.Info("timer: scheduler started", "scheduled", scheduled, "missed_fired", missed, "skipped_stale", skipped, "total", len(jobs))
+	ts.mu.Lock()
+	if !ts.stopped && !ts.pruneStarted {
+		ts.pruneStarted = true
+		interval := ts.pruneInterval
+		if interval <= 0 {
+			interval = timerPruneInterval
+		}
+		ts.callbacks.Add(1)
+		go ts.pruneLoop(interval)
+	}
+	ts.mu.Unlock()
 	return nil
+}
+
+func (ts *TimerScheduler) pruneLoop(interval time.Duration) {
+	defer ts.callbacks.Done()
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ts.stopCh:
+			return
+		case <-ticker.C:
+			ts.pruneFired(time.Now())
+		}
+	}
+}
+
+func (ts *TimerScheduler) pruneFired(now time.Time) {
+	if ts.store == nil {
+		return
+	}
+	pruned := ts.store.Prune(now, ts.taskReviewKeeper())
+	if pruned > 0 {
+		slog.Info("timer: pruned expired jobs", "pruned", pruned)
+	}
+}
+
+// taskReviewKeeper reports whether an expired TaskReview receipt still matches an open
+// handback on board.jsonl (ID + ReturnedAt, or Paused key for legacy paused-question receipts).
+// Unlike taskReviewPending, paused items with the same ReturnedAt stay protected so resuming
+// them does not re-emit reminders. Returns nil when no board is registered or a board fails to read.
+func (ts *TimerScheduler) taskReviewKeeper() func(*TimerJob) bool {
+	ts.mu.RLock()
+	var dirs []string
+	seen := make(map[string]bool)
+	for _, e := range ts.engines {
+		if e != nil && e.team != nil && e.team.dir != "" {
+			d := filepath.Clean(e.team.dir)
+			if !seen[d] {
+				seen[d] = true
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	ts.mu.RUnlock()
+	if len(dirs) == 0 {
+		return nil
+	}
+	var open []teamTaskBoardItem
+	for _, dir := range dirs {
+		items, err := readTeamTaskBoardStrict(dir)
+		if err != nil {
+			slog.Warn("timer: cannot read task board during prune; keeping review receipts", "dir", dir, "error", err)
+			return nil
+		}
+		open = append(open, items...)
+	}
+	return func(j *TimerJob) bool {
+		if j == nil || j.TaskReview == nil {
+			return false
+		}
+		ref := j.TaskReview
+		for _, it := range open {
+			if it.ID != ref.Board {
+				continue
+			}
+			if !ref.ReturnedAt.IsZero() {
+				if it.ReturnedAt.Equal(ref.ReturnedAt) {
+					return true
+				}
+				continue
+			}
+			if ref.Paused != "" {
+				if it.Paused != "" && taskPauseKey(it) == ref.Paused {
+					return true
+				}
+				continue
+			}
+			return true
+		}
+		return false
+	}
 }
 
 func (ts *TimerScheduler) Stop() {

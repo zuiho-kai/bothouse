@@ -268,7 +268,7 @@ func TestCUJ_AskInTurnCLI(t *testing.T) {
 			return true
 		}
 		for _, j := range f.lead.timerScheduler.store.List() {
-			if j.Handoff && j.Fired && strings.Contains(j.Prompt, "定案：走 B") {
+			if j.Handoff && j.Fired && strings.HasPrefix(j.Description, "工作区接回：") {
 				return true
 			}
 		}
