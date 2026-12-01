@@ -634,7 +634,7 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });
     if (path === '/collab/api/accounts/add' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code 和 Codex 能加账号');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能加账号');
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
       const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
       r.accounts.add(cli).then(
@@ -644,7 +644,7 @@ export async function apply(ctx, rawConfig) {
     });
     if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code 和 Codex 能切账号');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能切账号');
       let dir;
       try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
       const members = store.members().filter(x => x.cli === cli);

@@ -35,6 +35,7 @@ type Agent struct {
 	cmd          string   // CLI binary name, default "gemini"
 	cliExtraArgs []string // extra args from cmd after the binary name
 	configEnv    []string // env vars from [projects.agent.options.env]
+	accountHome  string   // #2230 account_home option: GEMINI_CLI_HOME of the account picked ("" = the default login)
 	timeout      time.Duration
 	providers    []core.ProviderConfig
 	activeIdx    int
@@ -78,6 +79,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	}
 	cmd = resolved
 
+	accountHomeOpt, _ := opts["account_home"].(string)
 	return &Agent{
 		workDir:      workDir,
 		model:        model,
@@ -85,6 +87,7 @@ func New(opts map[string]any) (core.Agent, error) {
 		cmd:          cmd,
 		cliExtraArgs: extraArgs,
 		configEnv:    core.ParseConfigEnv(opts),
+		accountHome:  strings.TrimSpace(accountHomeOpt),
 		timeout:      timeout,
 		activeIdx:    -1,
 	}, nil
@@ -217,6 +220,9 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 	workDir := a.workDir
 	timeout := a.timeout
 	extraEnv := append([]string(nil), a.configEnv...)
+	if a.accountHome != "" {
+		extraEnv = append(extraEnv, "GEMINI_CLI_HOME="+a.accountHome)
+	}
 	extraEnv = append(extraEnv, a.providerEnvLocked()...)
 	extraEnv = append(extraEnv, a.sessionEnv...)
 	if a.activeIdx >= 0 && a.activeIdx < len(a.providers) {
@@ -614,3 +620,19 @@ func extractSessionSummary(sf *sessionFile) string {
 	}
 	return sf.SessionID
 }
+
+// AccountHome implements core.AccountHomeSwitcher (#2230): the account's GEMINI_CLI_HOME ("" = the default login).
+func (a *Agent) AccountHome() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.accountHome
+}
+
+// SetAccountHome points the sessions started from now on at another GEMINI_CLI_HOME.
+func (a *Agent) SetAccountHome(dir string) {
+	a.mu.Lock()
+	a.accountHome = strings.TrimSpace(dir)
+	a.mu.Unlock()
+}
+
+func (a *Agent) AccountHomeOption() string { return "account_home" }

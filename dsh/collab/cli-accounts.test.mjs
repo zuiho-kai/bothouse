@@ -91,3 +91,21 @@ test('add fails cleanly when the login does not finish', async () => {
   await assert.rejects(acc.add('claude'), /登录没有完成/);
   assert.equal(acc.view(['claude'])[0].accounts.length, 0);
 });
+
+test('gemini: its home holds .gemini; the login stays private, chats and settings shared', async () => {
+  const home = tmp();
+  const g = join(home, '.gemini');
+  mkdirSync(join(g, 'tmp'), { recursive: true });
+  writeFileSync(join(g, 'settings.json'), '{}');
+  writeFileSync(join(g, 'oauth_creds.json'), 'SECRET');
+  const acct = join(home, 'acct');
+  shareDefault('gemini', acct, { HOME: home }, 'darwin');
+  assert.ok(lstatSync(join(acct, '.gemini', 'tmp')).isSymbolicLink());
+  assert.ok(existsSync(join(acct, '.gemini', 'settings.json')));
+  assert.ok(!existsSync(join(acct, '.gemini', 'oauth_creds.json')));
+  const acc = new CliAccounts({ dataDir: join(home, 'd'), env: { HOME: home }, platform: 'darwin' });
+  assert.equal(await acc.who('gemini', acct), undefined);
+  writeFileSync(join(acct, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'r' }));
+  writeFileSync(join(acct, '.gemini', 'google_accounts.json'), JSON.stringify({ active: 'g@x' }));
+  assert.deepEqual(await acc.who('gemini', acct), { email: 'g@x', org: '' });
+});

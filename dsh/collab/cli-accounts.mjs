@@ -32,6 +32,12 @@ export const ACCOUNT_CLIS = {
       'statsig', 'telemetry', 'ide', 'sessions', 'daemon', 'local', 'stats-cache.json',
       'history.jsonl', 'policy-limits.json', 'remote-settings.json', 'mcp-needs-auth-cache.json', 'downloads', 'image-cache']),
   },
+  // GEMINI_CLI_HOME stands for the home directory: the login is in <it>/.gemini (sub).
+  gemini: {
+    label: 'Gemini', agent: 'gemini', var: 'GEMINI_CLI_HOME', sub: '.gemini',
+    defaultDir: env => env.GEMINI_CLI_HOME || home(env),
+    private: new Set(['oauth_creds.json', 'google_accounts.json', 'installation_id', 'user_id', 'mcp-oauth-tokens.json', 'antigravity-cli', 'users']),
+  },
   codex: {
     label: 'Codex', agent: 'codex', var: 'CODEX_HOME',
     defaultDir: env => env.CODEX_HOME || join(home(env), '.codex'),
@@ -52,8 +58,10 @@ const isPrivate = (cli, name) => ACCOUNT_CLIS[cli].private.has(name) || name.sta
  * skill or setting added since reaches it too.
  */
 export function shareDefault(cli, accountHome, env = process.env, platform = process.platform) {
-  const src = ACCOUNT_CLIS[cli].defaultDir(env);
+  const sub = ACCOUNT_CLIS[cli].sub;
+  const src = sub ? join(ACCOUNT_CLIS[cli].defaultDir(env), sub) : ACCOUNT_CLIS[cli].defaultDir(env);
   mkdirSync(accountHome, { recursive: true });
+  if (sub) { mkdirSync(join(accountHome, sub), { recursive: true }); accountHome = join(accountHome, sub); }
   let names = [];
   try { names = readdirSync(src); } catch { return; }
   for (const name of names) {
@@ -176,6 +184,15 @@ export class CliAccounts {
       let auth = {};
       try { auth = JSON.parse(readFileSync(join(dir, 'auth.json'), 'utf8')); } catch {}
       return { email: jwtEmail(auth?.tokens?.id_token), org: auth?.tokens?.account_id ?? '' };
+    }
+    if (cli === 'gemini') {
+      // No status command: logged in with Google = its credentials file, the account in google_accounts.json.
+      let creds;
+      try { creds = JSON.parse(readFileSync(join(dir, '.gemini', 'oauth_creds.json'), 'utf8')); } catch { return undefined; }
+      if (!creds?.refresh_token && !creds?.access_token) return undefined;
+      let acct = {};
+      try { acct = JSON.parse(readFileSync(join(dir, '.gemini', 'google_accounts.json'), 'utf8')); } catch {}
+      return { email: acct?.active ?? '', org: '' };
     }
     return undefined;
   }
