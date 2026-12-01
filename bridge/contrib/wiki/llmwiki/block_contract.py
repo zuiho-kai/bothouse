@@ -14,7 +14,19 @@ import re
 import subprocess
 import tarfile
 
+import functools
 import posixpath
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from forum_rules import FLOOR_TAG  # noqa: E402  forum thread tag at line end: metadata, like lossless
+
+
+@functools.lru_cache(maxsize=1 << 16)  # check() compares every old block with every final one: a regex per pair was minutes
+def key(text):
+    """Block text with forum thread tags removed: placing a line in a thread, renumbering floors or moving the
+    conclusion only rewrites line-end tags, so coverage compares the facts, not the tags (lossless does the same)."""
+    return '\n'.join(FLOOR_TAG.sub('', line) for line in text.split('\n'))
 
 
 TRAILER = 'Wiki-Block-Coverage: '
@@ -242,7 +254,7 @@ def render(repo, coverage, files, kind):
     source = git(repo, 'cat-file', 'blob', coverage['input']).decode().splitlines()
     destinations = pages(files, indexed=True)
     # Source: frozen snapshots are alternative versions, not additive copies.
-    location = lambda row: (row['path'], row['section'], row['text'])
+    location = lambda row: (row['path'], row['section'], key(row['text']))
     expected = Counter()
     for snapshot in snapshots:
         expected |= Counter(location(row) for row in snapshot)
@@ -277,27 +289,32 @@ def render(repo, coverage, files, kind):
                 replacement = blocks(target, raw) if isinstance(raw, str) else []
                 if len(replacement) != 1 or replacement[0]['text'] != raw:
                     raise ValueError('block plan: replacement must be exactly one body block')
-            origin, destination = location(old), (target, section, raw)
+            origin, destination = location(old), (target, section, key(raw))
             expected[origin] -= 1
             expected[destination] += 1
             affected.update((origin, destination))
     # Render counts together so identical source blocks retain their multiplicity.
     # Re-rendering the final tree is idempotent, including same-page section moves.
-    for path, section, raw in sorted(affected):
+    raws = {}
+    for operation in ('moves', 'updates', 'edits'):
+        for intent in plan.get(operation, ()):
+            text = intent.get('text') if operation != 'moves' else by_id[intent['block']]['text']
+            raws.setdefault(key(text), text)
+    for path, section, bare in sorted(affected):
         matches = [row for row in blocks(path, result.get(path, ''))
-                   if row['text'] == raw and row['section'] == section]
-        desired = expected[(path, section, raw)]
+                   if key(row['text']) == bare and row['section'] == section]
+        desired = expected[(path, section, bare)]
         for row in reversed(matches[desired:]):
             result[path] = remove_block(result[path], row)
         for _ in range(max(0, desired - len(matches))):
-            result[path] = append_block(result[path], section, raw)
+            result[path] = append_block(result[path], section, raws.get(bare, bare))
     return result
 
 
 def lost_lines(old, page):
     """Non-blank lines of an old block that no longer appear (stripped) anywhere on the page."""
-    have = {line.strip() for line in page.splitlines()}
-    return [line for line in old.splitlines() if line.strip() and line.strip() not in have]
+    have = {FLOOR_TAG.sub('', line).strip() for line in page.splitlines()}
+    return [line for line in old.splitlines() if line.strip() and FLOOR_TAG.sub('', line).strip() not in have]
 
 
 def scripted_moves(repo, coverage, files, edits=()):
@@ -310,7 +327,7 @@ def scripted_moves(repo, coverage, files, edits=()):
     effect line of a lesson); recorded only when every old line stays on that page.
     """
     by_id, snapshots = inventory(repo, coverage['sources'])
-    location = lambda row: (row['path'], row['section'], row['text'])
+    location = lambda row: (row['path'], row['section'], key(row['text']))
     before = Counter()
     for snapshot in snapshots:
         before |= Counter(location(row) for row in snapshot)
@@ -318,9 +335,9 @@ def scripted_moves(repo, coverage, files, edits=()):
     missing, extra = before - after, after - before
     moves, edited = [], []
     for path, old, new in edits:
-        row = next((r for r in by_id.values() if r['path'] == path and r['text'] == old
+        row = next((r for r in by_id.values() if r['path'] == path and key(r['text']) == key(old)
                     and missing[location(r)] and r['id'] not in {e['block'] for e in edited}), None)
-        destination = next((loc for loc in sorted(extra) if extra[loc] and loc[:1] == (path,) and loc[2] == new), None)
+        destination = next((loc for loc in sorted(extra) if extra[loc] and loc[:1] == (path,) and loc[2] == key(new)), None)
         if row and destination and not lost_lines(old, files.get(path, '')):
             edited.append(dict(block=row['id'], to=path, section=destination[1], text=new))
             missing[location(row)] -= 1
@@ -329,7 +346,7 @@ def scripted_moves(repo, coverage, files, edits=()):
         origin = location(row)
         if not missing[origin]:
             continue
-        destination = next((loc for loc in sorted(extra) if extra[loc] and loc[2] == row['text']), None)
+        destination = next((loc for loc in sorted(extra) if extra[loc] and loc[2] == key(row['text'])), None)
         if destination:
             moves.append(dict(block=row['id'], to=destination[0], section=destination[1]))
             missing[origin] -= 1
@@ -374,7 +391,10 @@ def check(repo, coverage, files, kind='ingest'):
     by_id, snapshots = inventory(repo, coverage['sources'])
     final = pages(files, indexed=True)
     rows = [row for path, text in final.items() for row in blocks(path, text)]
-    counts = Counter(row['text'] for row in rows)
+    counts = Counter(key(row['text']) for row in rows)
+    # set lookups, not a scan of every final block per old block (O(old x final) made a fresh clone's recovery hang)
+    on_page = {(row['path'], key(row['text'])) for row in rows}
+    placed = {(row['path'], row['section'], key(row['text'])) for row in rows}
     updates = {intent['block']: intent for intent in coverage['plan']['updates']}
     edits = {intent['block']: intent for intent in coverage['plan'].get('edits', ())}
     # Old pending sources keep immutable provenance, but an accepted intervening
@@ -386,8 +406,8 @@ def check(repo, coverage, files, kind='ingest'):
     # the declared destination still includes its section and counts stay exact.
     for intent in coverage['plan']['moves']:
         row = by_id[intent['block']]
-        relocated.setdefault((row['path'], row['text']), set()).add(
-            (intent['to'], intent['section'], row['text']))
+        relocated.setdefault((row['path'], key(row['text'])), set()).add(
+            (intent['to'], intent['section'], key(row['text'])))
     if len(coverage['sources']) > 1:
         commits = git(repo, 'rev-list', '--reverse', '--ancestry-path',
                       coverage['sources'][0] + '..' + coverage['sources'][-1]).decode().splitlines()
@@ -398,8 +418,8 @@ def check(repo, coverage, files, kind='ingest'):
             original, _ = inventory(repo, delivered['sources'])
             for intent in delivered['plan']['moves']:
                 row = original[intent['block']]
-                origin = (row['path'], row['text'])
-                destination = (intent['to'], intent['section'], row['text'])
+                origin = (row['path'], key(row['text']))
+                destination = (intent['to'], intent['section'], key(row['text']))
                 relocated.setdefault(origin, set()).add(destination)
     errors, required = [], Counter()
     # Direct acceptance/deliver/recovery may not bypass the program-owned writer.
@@ -413,44 +433,43 @@ def check(repo, coverage, files, kind='ingest'):
     # Only text main no longer has anywhere is exempt (a block main merely relocated still needs a declared move), and
     # only for an ancestor of the newest source: a saved candidate's own tree still counts in full.
     newest = coverage['sources'][-1]
-    current = Counter(row['text'] for row in snapshots[-1])
+    current = Counter(key(row['text']) for row in snapshots[-1])
     for sha, snapshot in zip(coverage['sources'], snapshots):
         superseded = sha != newest and subprocess.run(['git', 'merge-base', '--is-ancestor', sha, newest], cwd=repo,
                                                       capture_output=True).returncode == 0
         if superseded:
-            snapshot = [row for row in snapshot if row['text'] in current]
-        expected = Counter(row['text'] for row in snapshot if row['id'] not in updates and row['id'] not in edits)
+            snapshot = [row for row in snapshot if key(row['text']) in current]
+        expected = Counter(key(row['text']) for row in snapshot if row['id'] not in updates and row['id'] not in edits)
         if superseded:  # an occurrence main itself dropped is not owed either
             expected &= current
         required |= expected
         for old in snapshot:
             if old['id'] in updates or old['id'] in edits:
                 continue
-            locations = {(old['path'], old['section'], old['text'])}
+            locations = {(old['path'], old['section'], key(old['text']))}
             todo = list(locations)
             for origin in todo:
                 for destination in relocated.get((origin[0], origin[2]), ()):
                     if destination not in locations:
                         locations.add(destination)
                         todo.append(destination)
-            at_source = any(row['text'] == old['text'] and row['path'] == old['path'] for row in rows) or any(
-                (row['path'], row['section'], row['text']) in locations for row in rows)
+            at_source = (old['path'], key(old['text'])) in on_page or not locations.isdisjoint(placed)
             if not at_source:
                 errors.append(f"block coverage: {old['path']}:{old['line']} ({old['id']}) has no declared searchable destination")
     for text, count in (required - counts).items():
         errors.append(f'block coverage: {count} original block occurrence(s) missing: {text}')
     for intent in updates.values():
         if not any(row['path'] == intent['to'] and row['section'] == intent['section']
-                   and row['text'] == intent['text'] for row in rows):
+                   and key(row['text']) == key(intent['text']) for row in rows):
             errors.append('block coverage: reviewed replacement is absent')
         old = by_id[intent['block']]
         if any(row['path'] == old['path'] and row['section'] == old['section']
-               and row['text'] == old['text'] for row in rows):
+               and key(row['text']) == key(old['text']) for row in rows):
             errors.append('block coverage: superseded block is still presented as current at its source')
     for block, intent in edits.items():
         old = by_id[block]
         if not any(row['path'] == intent['to'] == old['path'] and row['section'] == intent['section']
-                   and row['text'] == intent['text'] for row in rows):
+                   and key(row['text']) == key(intent['text']) for row in rows):
             errors.append(f"block coverage: {old['path']}:{old['line']} ({block}) program edit is absent")
         elif lost_lines(old['text'], files.get(old['path'], '')):
             errors.append(f"block coverage: {old['path']}:{old['line']} ({block}) program edit dropped old lines")

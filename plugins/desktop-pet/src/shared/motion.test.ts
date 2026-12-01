@@ -7,6 +7,138 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { anchorPixel, fitWindowInArea } from './motion.ts';
+import { createMouseGestures, mouseReactionAnim, petHitRegion } from './mouse-gestures.ts';
+
+function mouseHarness(playPokeSound = () => {}) {
+  const clips: string[] = [];
+  const mouse = createMouseGestures({
+    reactionAnim: (reaction) => reaction,
+    playReaction: (name) => clips.push(name),
+    playSingle: () => clips.push('single'),
+    playPokeSound,
+  });
+  return { mouse, clips };
+}
+
+describe('鼠标分区互动', () => {
+  test('橘的发顶、刘海、眼睛与衣领在不同尺寸都命中对应部位', () => {
+    for (const size of [260, 350, 520]) {
+      const scale = size / 640;
+      // assets/roles/maomao/idle.webm 的 640×360 原画坐标；身体框从 (200, 50) 开始。
+      const region = (x: number, y: number) =>
+        petHitRegion((x - 200) * scale, (y - 50) * scale, 240 * scale, 285 * scale);
+      assert.equal(region(320, 46), 'head');
+      assert.equal(region(320, 99), 'head');
+      assert.equal(region(294, 126), 'body');
+      assert.equal(region(320, 175), 'body');
+      assert.equal(region(222, 46), null);
+      assert.equal(region(320, 12), null);
+    }
+  });
+
+  test('头顶悬停一次只回应一次，离开或按下可取消，静止也能触发', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { mouse, clips } = mouseHarness();
+    mouse.hover(true);
+    t.mock.timers.tick(300);
+    mouse.hover(false);
+    t.mock.timers.tick(200);
+    assert.deepEqual(clips, []);
+    mouse.hover(true);
+    t.mock.timers.tick(250);
+    mouse.hover(true);
+    t.mock.timers.tick(150);
+    mouse.hover(true);
+    t.mock.timers.tick(1000);
+    assert.deepEqual(clips, ['pat']);
+    mouse.hover(false);
+    mouse.hover(true);
+    mouse.press('head', 25, 10, 0);
+    mouse.tap('head', 80);
+    mouse.hover(true);
+    t.mock.timers.tick(500);
+    assert.deepEqual(clips, ['pat', 'pat']);
+  });
+
+  test('戳脸只计算完成的轻点，长按与跨区松手仍是普通点击', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { mouse, clips } = mouseHarness();
+    mouse.press('head', 0, 0, 0);
+    mouse.tap('body', 40);
+    assert.deepEqual(clips, ['single']);
+    mouse.press('body', 0, 0, 70);
+    mouse.tap('body', 120);
+    mouse.press('body', 0, 0, 190);
+    mouse.tap('body', 260);
+    assert.deepEqual(clips, ['single', 'poke']);
+    mouse.press('body', 0, 0, 300);
+    mouse.tap('body', 710);
+    mouse.press('body', 0, 0, 730);
+    mouse.tap('body', 770);
+    t.mock.timers.tick(300);
+    assert.deepEqual(clips, ['single', 'poke', 'single', 'single']);
+    mouse.press('body', 0, 0, 1200);
+    mouse.tap('body', 1210);
+    mouse.cancel();
+    t.mock.timers.tick(300);
+    assert.equal(clips.length, 4);
+  });
+
+  test('单点静音，每串连点的第二下同步触发一次受惊和音效', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sound = t.mock.fn();
+    const { mouse, clips } = mouseHarness(sound);
+    const tap = (time: number) => {
+      mouse.press('body', 25, 30, time);
+      mouse.tap('body', time + 20);
+    };
+    tap(0);
+    t.mock.timers.tick(300);
+    assert.deepEqual(clips, ['single']);
+    assert.equal(sound.mock.callCount(), 0);
+    tap(600);
+    tap(720);
+    assert.deepEqual(clips, ['single', 'poke']);
+    assert.equal(sound.mock.callCount(), 1);
+    mouse.finish('poke');
+    tap(850);
+    assert.deepEqual(clips, ['single', 'poke']);
+    assert.equal(sound.mock.callCount(), 1);
+    tap(1300);
+    tap(1400);
+    assert.deepEqual(clips, ['single', 'poke', 'poke']);
+    assert.equal(sound.mock.callCount(), 2);
+  });
+
+  test('快甩按近期速度判定，一次拖动只触发一次；另一次也要等本宠物冷却', () => {
+    const { mouse: a } = mouseHarness();
+    const { mouse: b } = mouseHarness();
+    const sample = (x: number, t: number) => ({ x, y: 0, t });
+    a.press('body', 0, 0, 0);
+    assert.equal(a.fling([sample(20, 200)], false), false);
+    assert.equal(a.fling([sample(20, 200), sample(55, 220)], false), true);
+    assert.equal(a.fling([sample(400, 2000), sample(500, 2020)], false), false);
+    a.press('body', 0, 0, 2040);
+    assert.equal(a.fling([sample(50, 2060)], true), false, '弹弓只按拉距结算');
+    a.press('body', 0, 0, 2100);
+    assert.equal(a.fling([sample(50, 2120)], false), true);
+    a.press('body', 0, 0, 2200);
+    b.press('body', 0, 0, 2200);
+    assert.equal(a.fling([sample(50, 2220)], false), false);
+    assert.equal(b.fling([sample(50, 2220)], false), true);
+  });
+
+  test('按宠物的动作清单选片，兼容自定义八态名字和没有对应素材的老包', () => {
+    const animations = {
+      clicks: ['点击回应-开心跃动'],
+      categories: [{ id: '小动作', weight: 1, actions: ['被吓一跳'] }],
+    };
+    assert.equal(mouseReactionAnim(animations, 'pat'), '点击回应-开心跃动');
+    assert.equal(mouseReactionAnim(animations, 'poke'), '被吓一跳');
+    assert.equal(mouseReactionAnim({ clicks: ['happy', 'surprise'], categories: [] }, 'poke'), 'surprise');
+    assert.equal(mouseReactionAnim({ clicks: ['挥手'], categories: [] }, 'poke'), undefined);
+  });
+});
 
 /** 实测窗口尺寸：左右余量 0.5×size，上余量取气泡/待办面板高度的最大值。 */
 const WINDOW = { width: 880, height: 782 };

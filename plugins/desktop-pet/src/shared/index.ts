@@ -12,6 +12,7 @@ export * from './constants.ts';
 export * from './pickers.ts';
 export * from './displays.ts';
 export * from './motion.ts';
+export * from './mouse-gestures.ts';
 export * from './balance/index.ts';
 export * from './whisper.ts';
 export * from './config.ts';

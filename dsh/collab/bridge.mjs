@@ -28,7 +28,7 @@ const WORKSPACE_TIMEOUT_MS = 30_000;
 const TOKEN_FILE = 'bot-token';
 // 来源：装桥后首次起后台、gate 导入 scorer、各成员拨进频道，隔离 HOME 实测一分钟内（install-walk-1119）；给 90 秒。
 const CHECK_WAIT_MS = 90_000;
-const CHECK_POLL_MS = 3_000;
+export const CHECK_POLL_MS = 3_000;
 /** #1884: after a member's connection drops, wait this long before asking the bridge (a restart we asked for comes back). */
 const REVIVE_WAIT_MS = 5_000;
 /** Why the gate did not start (POST /setup/gate/start reason, bridge core/gate_proc.go), in plain words. */
@@ -102,9 +102,10 @@ export function wikiProblem(steps) {
 
 /** How to log in each local CLI, in plain words (the bridge's own fix text is long and points at bothouse commands). */
 const LOGIN_HINTS = {
-  claude: '在终端运行 claude，按提示登录一次',
-  codex: '在终端运行 codex login，按提示登录一次',
-  gemini: '在终端运行 gemini，选 Login with Google 登录一次',
+  // #2228: the plugin opens their login itself (cli-login.mjs) when one is called.
+  claude: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
+  codex: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
+  gemini: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
   dsh: '在 设置 → 模型 里填 DeepSeek API Key',
 };
 
@@ -174,14 +175,14 @@ export function checkPoster(hub, roomId, stateFile) {
   };
 }
 
-function run(cmd, args, { input, timeout, log, env }) {
+function run(cmd, args, { input, timeout, log, env, stdoutOnly = false }) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     let out = '';
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeout);
     child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { out += d; });
+    child.stderr.on('data', d => { if (!stdoutOnly) out += d; });
     child.on('error', error => { clearTimeout(timer); resolve({ code: -1, out: String(error?.message ?? error) }); });
     child.on('close', code => { clearTimeout(timer); if (log) writeFileSync(log, out, { mode: 0o600 }); resolve({ code, out, timedOut }); });
     // A child that exits before reading its input breaks the pipe; its exit code and output still tell the result.
@@ -233,6 +234,27 @@ export class Bridge {
     if (bin !== undefined) return Promise.resolve(bin);
     this.installing ??= this.install().finally(() => { this.installing = undefined; });
     return this.installing;
+  }
+
+  /**
+   * #2190 审查 4: which local CLIs are logged in, from the bridge's own check (`bothouse setup clis`, the same
+   * one setup apply warns with): { claudecode: 'logged_in' | 'not_logged_in' | 'unknown', … }. {} when there is
+   * no bothouse yet or it does not answer (the CLIs are then taken in their usual order).
+   */
+  /** #2230: run a member's role with the login in dir ('' = the CLI's default login); true when the bridge took it. */
+  async accountHome(memberId, dir) {
+    const r = await this.api('POST', `projects/${encodeURIComponent(memberId)}/account-home`, { home: dir });
+    return r?.ok === true;
+  }
+
+  async cliLogins() {
+    const bin = bridgeBinary(this.env);
+    if (bin === undefined) return {};
+    const r = await run(bin, this.cli(['setup', 'clis']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
+    let list;
+    try { list = JSON.parse(r.out); } catch { list = undefined; }
+    if (!Array.isArray(list)) return {};
+    return Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login]));
   }
 
   /**
@@ -361,6 +383,10 @@ export class Bridge {
     // the bridge, the gate, members dialling in); say each step in #general instead of a silent minute.
     // #2185: a bridge still in setup mode (no roles yet, projects_count 0) answers status too; it is not ready either,
     // and a message sent meanwhile was dropped with no member online instead of held.
+    // No member yet (the default one is still being added, or this machine has no CLI): nothing to hand over;
+    // setup apply refuses an empty list. Checked before preparing starts (#2190 审查 9: preparing set here and
+    // never ended held every later message on 「还在准备」).
+    if (this.members().length === 0 && this.removed.size === 0) return;
     const status = this.first && !this.preparing ? await this.api('GET', 'status') : undefined;
     if (this.first && !this.preparing && (status?.ok !== true || status.data?.projects_count === 0)) {
       this.preparing = true;
@@ -371,8 +397,7 @@ export class Bridge {
     if (bin === undefined) return;
     const remove = [...this.removed];
     const members = this.members();
-    // No member yet (the default one is still being added): nothing to hand over; setup apply refuses an empty list.
-    if (members.length === 0 && remove.length === 0) return;
+    if (members.length === 0 && remove.length === 0) { this.endPrep({ stage: 'stopped' }); return; }
     this.progress({ stage: 'apply' });
     const req = applyRequest(members, { url, token: this.token, lead: this.lead(), remove });
     const before = this.configText();
@@ -491,15 +516,17 @@ export class Bridge {
    * <method> /api/v1/<what> on the running bridge's management server: { ok, status, data } (data: the
    * answer's "data", mgmtJSON), or undefined when it is not configured or not reachable.
    */
-  async api(method, what) {
+  async api(method, what, body) {
     let s;
     try { s = managementSettings(readFileSync(this.configFile, 'utf8')); } catch { return undefined; }
     if (!s.enabled) return undefined;
+    const headers = s.token ? { authorization: `Bearer ${s.token}` } : {};
+    if (body !== undefined) headers['content-type'] = 'application/json';
     try {
-      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers: s.token ? { authorization: `Bearer ${s.token}` } : {}, signal: AbortSignal.timeout(10_000) });
-      let body;
-      try { body = await res.json(); } catch { body = undefined; }
-      return { ok: res.ok, status: res.status, data: body?.data };
+      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+      let answer;
+      try { answer = await res.json(); } catch { answer = undefined; }
+      return { ok: res.ok, status: res.status, data: answer?.data };
     } catch {
       return undefined;
     }

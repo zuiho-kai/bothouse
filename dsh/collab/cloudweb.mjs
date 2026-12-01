@@ -331,6 +331,8 @@ export class CloudWebGateway {
     const capabilities = [...CAPABILITIES, ...(this.files ? MEDIA_CAPABILITIES : []), ...(supportsWorkspaces(this.hub.store) ? [CAP_TEAM_WORKSPACE] : [])];
     send(ws, { type: 'register_ack', ok: true, capabilities, server: { name: 'conest-dsh-collab' } });
     this.hub.setMember(member);
+    // #2230: its role runs with the account picked for its CLI (a role added or restarted since the pick).
+    this.onAdmit?.(member);
     // #1662: who is who, so the bridge shows its bot's @ as names (bridge hub_message.go displayMentions).
     send(ws, { type: 'roster', members: wireMembers(this.hub.routable()) });
     // #2185: held at a fresh start that has no first-start preparation (a bridge already running): the first
@@ -405,7 +407,11 @@ export class CloudWebGateway {
     if (msg.author_kind === 'system' || msg.card !== null) return;
     if (this.held !== undefined && msg.author_kind === 'user' && !this.hub.routableIn(msg.room_id).some(m => this.bots.has(m.id))) {
       this.held.push(msg.id);
-      this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text: '还在准备，准备好会接着回这条。' });
+      // #2226: no member at all (no CLI found on this machine): 「还在准备」 read as if one were coming by itself.
+      const text = this.hub.routableIn(msg.room_id).length === 0
+        ? '这条先记着：现在还没有成员能回话（见上面那条）。装好并登录一个命令行后，成员会自动加进来并回这条。'
+        : '还在准备，准备好会接着回这条。';
+      this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text });
       return;
     }
     // #321: a person calls an external member that is not connected: say so in the channel.
@@ -444,8 +450,17 @@ export class CloudWebGateway {
     const defaultReply = fromAgent ? undefined : this.hub.defaultReplyIn(msg.room_id)?.id;
     // #1662: the raw text and the room's members go to every bot in the room; the bridge decides who
     // the message calls and how each bot reads it (bridge/platform/cloud-web/hub_message.go).
+    // #2226: a member whose CLI is not logged in (需登录, hub.setLogin) would answer with the CLI's raw 401:
+    // it is not given the message; when it is the one called, the plugin says how to log in (onLoginNeeded).
+    const needLogin = new Set(members.filter(m => m.login && !m.external).map(m => m.id));
+    if (needLogin.size) {
+      const mentioned = members.filter(m => mentionsMember(text, m));
+      const called = mentioned.length ? mentioned : members.filter(m => m.id === defaultReply);
+      for (const m of called) if (needLogin.has(m.id) && this.bots.has(m.id)) this.onLoginNeeded?.(m, msg);
+    }
     for (const { ws, member } of this.bots.values()) {
       if (!members.some(m => m.id === member.id)) continue;
+      if (needLogin.has(member.id)) continue;
       if (fromAgent && msg.author === member.id) continue;
       if (answered.has(member.id)) continue;
       const frame = {

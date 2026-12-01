@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1060,5 +1062,26 @@ func TestWatchResumesOnceBeforeParking(t *testing.T) {
 	chat := strings.Join(p.sentTo("discord:chatA"), "\n")
 	if !strings.Contains(chat, e.i18n.Tf(MsgWatchParkedNotice, "<#ws1>", "叠板")) {
 		t.Fatalf("the chat must be told the task is paused, got %q", chat)
+	}
+}
+
+func TestWatchRenewLogReportsTrueBusyWhenSessionProducesEvents(t *testing.T) {
+	e, _, w, h := progressFixture(t, "")
+	defer beginTeamTurn(teamTurnFact{Chat: "discord:ws1"})()
+	state := &interactiveState{}
+	state.lastEventAt.Store(h.At.Add(time.Minute).UnixNano())
+	e.interactiveStates["discord:ws1"] = state
+
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+
+	if next := w.tick(h.Due); next.IsZero() {
+		t.Fatal("expected watch renewal while active turn produces events")
+	}
+	logged := buf.String()
+	if !strings.Contains(logged, `msg="team watch: progress, renewed"`) || !strings.Contains(logged, "busy=true") {
+		t.Fatalf("expected renew log to report busy=true for running turn, got:\n%s", logged)
 	}
 }

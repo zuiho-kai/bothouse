@@ -15,14 +15,16 @@ import { test } from 'node:test';
 
 const require = createRequire(import.meta.url);
 
+type LoadedWindow = { loaded?: { file: string; query: Record<string, string> } };
+
 /** 替身 electron：任意未实现的方法都当空函数，避免逐个补齐。 */
-function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unknown {
+function createFakeElectron(created: LoadedWindow[]): unknown {
   const noop = (): void => {};
   const makeWindow = (): unknown => {
     const win = {
       id: created.length + 1,
-      loadFile: async (file: string) => {
-        record.loaded = { file };
+      loadFile: async (file: string, options: { query: Record<string, string> }) => {
+        record.loaded = { file, query: options.query };
       },
       isDestroyed: () => false,
       isVisible: () => false,
@@ -30,7 +32,7 @@ function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unkn
       getContentBounds: () => ({ x: 0, y: 0, width: 640, height: 360 }),
       webContents: new Proxy({ executeJavaScript: async () => ({}) }, { get: () => noop }),
     };
-    const record = win as unknown as { loaded?: { file: string } };
+    const record = win as unknown as LoadedWindow;
     created.push(record);
     return new Proxy(win, { get: (target, prop) => (prop in target ? target[prop as keyof typeof target] : noop) });
   };
@@ -45,6 +47,7 @@ function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unkn
       whenReady: () => Promise.resolve(),
       getPath: () => tmpdir(),
       getAppPath: () => process.cwd(),
+      getPreferredSystemLanguages: () => ['en-US'],
       requestSingleInstanceLock: () => true,
       isPackaged: false,
       commandLine: { appendSwitch: noop },
@@ -77,7 +80,7 @@ function createFakeElectron(created: Array<{ loaded?: { file: string } }>): unkn
 }
 
 test('给定一只宠物：主进程会建窗，并加载存在的 index.html', async () => {
-  const created: Array<{ loaded?: { file: string } }> = [];
+  const created: LoadedWindow[] = [];
   const originalLoad = (Module as unknown as { _load: (...args: unknown[]) => unknown })._load;
   const originalSetInterval = globalThis.setInterval;
   const originalEnv = { ...process.env };
@@ -92,6 +95,7 @@ test('给定一只宠物：主进程会建窗，并加载存在的 index.html', 
   };
   process.env.DSH_PET_PETS = JSON.stringify([{ id: 'main', size: 462 }]);
   process.env.DSH_PET_ELECTRON_PATH = process.execPath;
+  process.env.BOTHOUSE_ADMIN_URL = 'http://127.0.0.1:9820/';
   delete process.env.DSH_PET_BRIDGE;
   delete process.env.DSH_PET_APP_MODE;
 
@@ -110,4 +114,5 @@ test('给定一只宠物：主进程会建窗，并加载存在的 index.html', 
   assert.ok(loaded, '窗口必须调用 loadFile（否则窗口是空的）');
   assert.match(loaded.file, /index\.html$/, '加载的必须是渲染端页面');
   assert.ok(existsSync(loaded.file), '页面文件必须真实存在');
+  assert.equal(loaded.query.opensBothouseDashboard, '1');
 });

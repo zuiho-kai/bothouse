@@ -408,6 +408,8 @@ func runMain() {
 	}
 
 	config.ConfigPath = configPath
+	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
+	core.SetBridgeDataDir(cfg.DataDir)
 	// Roles inherit this env: `bothouse about` reads the same config the bridge runs with,
 	// wherever --config put it (doctor already reads CC_CONFIG_PATH).
 	if abs, err := filepath.Abs(configPath); err == nil {
@@ -488,6 +490,8 @@ func runMain() {
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
+	// the setup wizard named bothouse's own uv for the agent tools without waiting for its download (#2195)
+	go core.EnsureToolsUV(cfg.DataDir)
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
@@ -704,6 +708,7 @@ func runMain() {
 			port = 9820
 		}
 		mgmtSrv = core.NewManagementServer(port, cfg.Management.Token, cfg.Management.CORSOrigins)
+		mgmtSrv.SetAccountHomeSave(config.SaveAgentOption) // #2230
 		mgmtSrv.SetHost(cfg.Management.Host)
 		mgmtSrv.SetUsageLedger(usageLedger)
 		mgmtSrv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageSources...))
@@ -931,7 +936,10 @@ func runMain() {
 		apiSrv.Start()
 	}
 
-	gateSup := startGate(cfg)
+	gateSup, err := startGate(cfg)
+	if err != nil {
+		slog.Error("gate team synchronization failed; local gate not started, other projects continue", "error", err)
+	}
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
@@ -2091,6 +2099,9 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	// Re-apply process-global hot-reloadable settings.
 	core.SetLocalGatePort(cfg.Gate.Port)
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		return nil, fmt.Errorf("reload gate team: %w", err)
+	}
 	if globalAPIServer != nil {
 		globalAPIServer.SetMaxAttachmentSize(resolveMaxAttachmentSize(cfg))
 	}

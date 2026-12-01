@@ -82,10 +82,23 @@ class MergeGate(unittest.TestCase):
         self.assertEqual(self.guard('curl -X PUT "https://api.gitcode.com/api/v5/repos/openJiuwen/jiuwenswarm/pulls/$N/merge"'), 1)
 
     def test_gh_pr_merge(self):
-        self.assertEqual(mg.gh_merges('cd x && gh pr merge 12 --squash -R Kuddev/bothouse', None), [('Kuddev/bothouse', '12')])
-        self.assertEqual(self.guard('gh pr merge 12 --squash'), 1)
+        self.assertEqual(mg.gh_merges(f'cd x && gh pr merge 12 --squash -R Kuddev/bothouse --match-head-commit {SHA}', None),
+                         [('Kuddev/bothouse', '12', SHA, False)])
+        self.assertEqual(self.guard(f'gh pr merge 12 --squash --match-head-commit {SHA}'), 1)
         self.record(pr='github:Kuddev/bothouse#12')
-        self.assertEqual(self.guard('gh pr merge 12 --squash'), 0)
+        self.assertEqual(self.guard(f'gh pr merge 12 --squash --match-head-commit={SHA}'), 0)
+
+    def test_gh_merge_must_pin_reviewed_head(self):
+        # 原事故：#2414 审完后作者又推了新提交，合进 develop 的不是审过的内容
+        mg.gh_resolve = lambda repo, sel, cwd: ('github', 'Kuddev/bothouse', 2414)
+        reviewed, pushed = 'a' * 40, 'b' * 40
+        mg.fetch = lambda h, r, n: ('develop', pushed, False)
+        self.assertEqual(self.guard('gh pr merge 2414 --squash -R Kuddev/bothouse'), 1)  # 没钉
+        self.assertEqual(self.guard('gh pr merge 2414 --squash --match-head-commit aaaaaaa'), 1)  # 短 sha
+        self.assertEqual(self.guard(f'gh pr merge 2414 --squash --match-head-commit {reviewed}'), 1)  # 头变了
+        self.assertIn('重新复审', mg.pinned('github', 'Kuddev/bothouse', 2414, reviewed))
+        self.assertEqual(self.guard(f'gh pr merge 2414 --squash --match-head-commit {pushed}'), 0)  # 重审后用新 sha
+        self.assertEqual(self.guard('gh pr merge 2414 --disable-auto'), 0)
 
     def test_release_pattern(self):
         for b in ('0.2.8', 'v1.2', 'release/0.3'):
@@ -162,7 +175,7 @@ class Reverts(unittest.TestCase):
         mg.reverts = lambda repo, n, cwd=None: '会把已合的提交退回去'
         try:
             with self.assertRaises(SystemExit) as e:
-                mg.cmd_guard(Args(cmd='gh pr merge 2206 --squash -R Kuddev/bothouse', cwd=None))
+                mg.cmd_guard(Args(cmd=f'gh pr merge 2206 --squash -R Kuddev/bothouse --match-head-commit {"f" * 40}', cwd=None))
             self.assertEqual(e.exception.code, 1)
         finally:
             mg.reverts = REVERTS

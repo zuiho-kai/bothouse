@@ -10,6 +10,8 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { AVATAR_MAX_SIDE_PX as CLIENT_AVATAR_MAX_SIDE_PX } from '../../../client/settings/avatar-upload.ts';
 import { AVATAR_MAX_SIDE_PX } from '../../settings-page.ts';
+import { settingsDicts } from '../../../locales/settings/index.ts';
+import { createTranslator } from '../../../locales/translate.ts';
 import { avatarScript } from './avatar.ts';
 
 const LOGO = '/dsh-pet-7340/logo';
@@ -79,6 +81,7 @@ function harness(options: { width?: number; height?: number; reply?: unknown } =
     API,
     TOKEN: 'test-token',
     state: { entry: 'shuai', petIndex: 0 },
+    t: createTranslator(settingsDicts.zh),
     make,
     setStatus(node: FakeNode, text: string, kind?: string) {
       node.textContent = text;

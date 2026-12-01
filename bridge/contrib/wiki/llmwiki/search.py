@@ -24,30 +24,33 @@ def _bare(s):
 
 
 
-def _load_scores():
-    """Load the one shared forum ranker: WIKI_GATE_DIR, else a forum_scores.py next to this file (a wiki that keeps its
-    own ranker in bin/), else the source checkout's gate/, else a bothouse data directory's gate/."""
+def _load_scores(name="forum_scores"):
+    """Load a shared module (the gate forum ranker; forum_engine = the new forum's switch and search, #2224, lives right here): WIKI_GATE_DIR, else one
+    next to this file (a wiki that keeps its own ranker in bin/), else the source checkout's gate/, else a bothouse data
+    directory's gate/."""
     configured = os.environ.get("WIKI_GATE_DIR")
     here = Path(__file__).resolve()
-    paths = [Path(configured).expanduser() / "forum_scores.py"] if configured else [
-        here.parent / "forum_scores.py", here.parents[2] / "gate" / "forum_scores.py",
-        Path.home() / ".bothouse" / "gate" / "forum_scores.py"]
+    paths = [Path(configured).expanduser() / f"{name}.py"] if configured else [
+        here.parent / f"{name}.py", here.parents[2] / "gate" / f"{name}.py",
+        Path.home() / ".bothouse" / "gate" / f"{name}.py"]
     path = next((p for p in paths if p.exists()), None)
     if path is None:
         return None
-    spec = importlib.util.spec_from_file_location("forum_scores", path)
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 forum_scores = _load_scores()
+forum_engine = _load_scores("forum_engine")
 
 WIKI = Path.home() / "wiki"
 SHARED_TOOL = 1  # marker: this search.py takes --root; teammate/ shims refuse a tool without it
 TOP = 10  # 来源：report.md 测的是「前 10 行含目标页」（46%），所以输出前 10 行（按页折叠后为前 10 页/族）
 MIN_LINE = 6  # 沿用 report 的 bm25.py：短于 6 字的行（空行、标题碎片）不进索引
 K1, B = 1.2, 0.75  # 沿用 report 的 bm25.py（BM25 常用默认值）
+FORUM_WAIT = 5  # 秒：引擎冷查询实测约 1 秒（精排 128 条），首查要加载模型；超了只出 wiki 行
 
 
 def toks(text):
@@ -165,8 +168,11 @@ def main():
         if not found:
             print("(no hits)")
         return
+    posts = forum_engine.search(root, q, size=TOP, kind="all", timeout=FORUM_WAIT) if forum_engine else None
+    for h in posts or []:  # 开了新论坛（<wiki>/bin/forum-engine.url，#2224）：论坛问答帖在前，wiki 原行照旧在后
+        print(f"【论坛】{h.get('title')}  {h.get('url')}\n    — {h.get('snippet') or ''}")
     hits = idx.search_pages(q)
-    if not hits:
+    if not hits and not posts:
         print("(no hits)")
     shown = "~/" + str(root.relative_to(Path.home())) if root.is_relative_to(Path.home()) else str(root)
     for rel, ln, text, count, family in hits:

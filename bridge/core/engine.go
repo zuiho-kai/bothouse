@@ -497,6 +497,7 @@ type queuedMessage struct {
 // interactiveState tracks a running interactive agent session and its permission state.
 type interactiveState struct {
 	modelSettings SessionSettings // immutable startup selection; effort-only changes also recycle
+	accountHome   string          // immutable: the login directory the process was started with (#2230)
 	handoffID     string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
 	quotaScope    quotaScope      // immutable attribution captured at session creation
 	authorization *AuthorizationTurn
@@ -1696,6 +1697,9 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 // false: the message ends here (no workspace bound and the init flow took it, or an error was
 // replied).
 func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (messageRoute, bool) {
+	if _, ok := p.(projectChatPlatform); ok {
+		return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: msg.SessionKey}, true
+	}
 	// Multi-workspace resolution
 	var wsAgent Agent
 	var wsSessions *SessionManager

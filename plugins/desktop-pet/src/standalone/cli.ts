@@ -10,7 +10,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { flattenPetList, readAllConfig } from '../host/config.ts';
+import { flattenPetList, readAllConfig, readUserConfig } from '../host/config.ts';
 import { dshHomeDir, packageRoot } from '../host/helper-process.ts';
 import { apply } from '../host/index.ts';
 import { defaultLog, setDefaultLogger } from '../host/log-file.ts';
@@ -62,6 +62,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
     port: options.port,
     security,
     ai,
+    readSettingsLocale: () => readUserConfig(paths)?.locale,
     status: () => ({
       name: 'dsh-pet-standalone',
       pid: process.pid,
@@ -139,7 +140,7 @@ async function run(logger: StandaloneLogger, options: { port: number }): Promise
       : `  桌面小窗    ${desktopVisible.length} 只`,
     ai.isReady()
       ? '  AI          本机 API 已启用；自动碎碎念遵循设置页开关'
-      : '  AI          未配置或未启用，不发送模型请求；右键“打开 AI 设置”后在本机填写',
+      : '  AI          未配置或未启用，不发送模型请求；独立模式可右键“打开桌宠设置”后在本机填写',
     ai.getSettings().balanceProvider
       ? `  余额        已选 ${ai.getSettings().balanceProvider}，设置页点「查询余额」取数`
       : '  余额        未选服务商；设置页「AI 服务商」→「余额查询服务商」里选一家',

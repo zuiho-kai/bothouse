@@ -10,7 +10,7 @@ import { flattenConfigPets, isWebVisible } from '../../shared/config.ts';
 import { decideBalanceNotice } from '../../shared/balance/index.ts';
 import { ROUTE_PATH } from '../../shared/constants.ts';
 import { readFocusSession } from '../../shared/focus-session.ts';
-import { readMenuItems } from '../../shared/menu.ts';
+import { getMenuText, readMenuItems } from '../../shared/menu.ts';
 import {
   fetchState,
   flattenCounters,
@@ -69,6 +69,8 @@ export function createPetMulti(
   return function PetMulti() {
     const [pets, setPets] = useState<Pet[]>([]);
     const [ready, setReady] = useState(false);
+    const menuLocale = useRef<unknown>(undefined);
+    const getMenuTextForPage = () => getMenuText(menuLocale.current, navigator.language);
     // 碰撞站场：每只 PetCard 注册槽位，纯 ref 同步，不触发重渲染。
     const arenaRef = useRef<{ slots: Record<string, PetCollisionSlot> }>({ slots: {} });
     // 余额状态：容器统一拉取，PetCard 共享；两个 tick 分别驱动动画与文字说明。
@@ -130,6 +132,7 @@ export function createPetMulti(
         setVoiceConfig(main.voiceName, main.voiceVolume);
         setVoiceNotifyEnabled(main.voiceNotifyEnabled);
         const flattened = flattenConfigPets(merged);
+        menuLocale.current = main.locale;
         petBridge.current = flattened;
         // 「添加宠物」模板取 main 条目的 pets[0]。
         petBridge.template = Array.isArray(main.pets) ? ((main.pets as Pet[])[0] ?? undefined) : undefined;
@@ -381,6 +384,7 @@ export function createPetMulti(
           return h(Card, {
             key: p.id,
             cfg: p as RuntimePet,
+            getMenuText: getMenuTextForPage,
             balance,
             balanceTick,
             balanceNoticeTick,

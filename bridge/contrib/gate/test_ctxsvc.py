@@ -522,6 +522,24 @@ class T(unittest.TestCase):
             ctxsvc.relevant("q", hits[:4], "q", lambda h: h[2], 8)
             self.assertEqual(calls, [8])
 
+    def test_relevant_orders_kept_by_rerank_score(self):
+        # 11-30 查「h3 生视频」：关键词排后面的行重排判得最对题，留下的行按重排分排先后（同分照原顺序）
+        class Resp:
+            def __init__(self, p): self.p = p
+            def read(self): return json.dumps({"p": self.p, "model": "Qwen3-Reranker-4B"}).encode()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        hits = [("a.md", i, f"- line {i}") for i in range(4)]
+        with patch.object(ctxsvc, "RERANK_URL", "http://x"), patch.object(ctxsvc, "_rr_memo", __import__("collections").OrderedDict()), \
+                patch("urllib.request.urlopen", lambda *a, **k: Resp([0.6, 0.2, 0.97, 0.6])):
+            self.assertEqual([h[1] for h in ctxsvc.relevant("q", hits, "q", lambda h: h[2], 8)], [2, 0, 3])
+
+    def test_relevant_lexical_keeps_order(self):
+        # 重排没开（只按词法判）：没有分，照原顺序
+        hits = [("a.md", i, f"- alpha {i}") for i in range(3)]
+        with patch.object(ctxsvc, "RERANK_URL", ""):
+            self.assertEqual([h[1] for h in ctxsvc.relevant("alpha", hits, "alpha", lambda h: h[2], 8)], [0, 1, 2])
+
     def test_refs_record_cross_page_and_headless_rows(self):
         # #2031：别的页的楼写成「| 路径:行号: 」、页头为空时第一行前没有「| 」，推送记录原来漏记这两类。
         with tempfile.TemporaryDirectory() as d:
@@ -641,6 +659,43 @@ class Budget(unittest.TestCase):
             self.assertLessEqual(ctxsvc._rerank_wait(), 0)
         finally:
             ctxsvc._deadline.at = None
+
+    def test_budget_out_after_rerank_answered_is_not_lexical(self):
+        # 11-30 eval-b：第一批重排判过、第二批预算用完时，第二批不再按「有共同词就相关」放进来（推送不随重排快慢变）
+        import time, collections
+
+        class Resp:
+            def __init__(self, n): self.n = n
+            def read(self): return json.dumps({"p": [0.9] * self.n, "model": "Qwen3-Reranker-4B"}).encode()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        calls = []
+
+        def fake(req, timeout=0):
+            n = len(json.loads(req.data)["docs"])
+            calls.append(n)
+            ctxsvc._deadline.at = time.time() - 1  # 第一批答完预算就用完了
+            return Resp(n)
+        hits = [("a.md", i, f"- rsi line {i}") for i in range(16)]
+        with patch.object(ctxsvc, "RERANK_URL", "http://x"), patch.object(ctxsvc, "_rr_memo", collections.OrderedDict()), \
+                patch("urllib.request.urlopen", fake):
+            ctxsvc._deadline.at, ctxsvc._deadline.rr_ok = time.time() + 1, False
+            try:
+                got = ctxsvc.relevant("rsi", hits, "rsi", lambda h: h[2], 99)
+            finally:
+                ctxsvc._deadline.at, ctxsvc._deadline.rr_ok = None, False
+        self.assertEqual(calls, [8])
+        self.assertEqual([h[1] for h in got], list(range(8)))  # 第二批全有共同词「rsi」，旧做法会全推
+
+    def test_budget_out_without_rerank_answer_falls_back_lexical(self):
+        # 这轮重排一次都没答过（服务没起、第一批就超时）：照旧按词法判，不是什么都不推
+        import time, collections
+        with patch.object(ctxsvc, "RERANK_URL", "http://x"), patch.object(ctxsvc, "_rr_memo", collections.OrderedDict()):
+            ctxsvc._deadline.at, ctxsvc._deadline.rr_ok = time.time() - 1, False
+            try:
+                self.assertEqual(ctxsvc.weak_lines("rsi 调度", ["- rsi 调度很慢", "- 壁纸颜色"]), [False, True])
+            finally:
+                ctxsvc._deadline.at = None
 
 
 class SenderUser(unittest.TestCase):

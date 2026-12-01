@@ -82,7 +82,11 @@ class T(unittest.TestCase):
         ex = json.loads((HERE / "team.example.json").read_text(encoding="utf-8"))
         self.assertEqual(g.LEAD, ex["lead"]["name"])
         self.assertEqual(set(g.SUBS), set(ex["subs"]))
-        self.assertNotIn("橘", g.PROMPT)   # 提示词里的占位名字换成了当前团队
+        for text in (g.PROMPT, g.SUB_PROMPT, g.NAMED_PROMPT):
+            for legacy in ("橘", "龙娘", "鲸鱼娘", "彩虹猫"):
+                self.assertNotIn(legacy, text)
+            for placeholder in ("{lead}", "{others}", "{members}"):
+                self.assertNotIn(placeholder, text)
 
     def test_team_file_and_context_route(self):
         d = Path(tempfile.mkdtemp())

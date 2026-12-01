@@ -545,11 +545,12 @@ func AddForumCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string)
 // threadsCronDesc: the nightly memory-forum threading (contrib/gate/forum_threads.py assign). Same description = same job.
 const threadsCronDesc = "记忆论坛夜间归帖"
 
-// AddThreadsCronJob adds the nightly `forum_threads.py assign` unless it is there: new forum entries are put, one model
-// call per wiki page, under the thread that asks the same thing (a new floor) or open a new thread, so the forum page
-// shows one thread per question instead of one per entry. 06:00 = the author's launchd job (com.zuiho.gate-exp-threads),
-// after the 05:30 settlement. It runs `claude -p` on the bridge's own credentials; the first night threads every
-// entry, later nights only the new ones. Muted. User 11-24 「1+2」: agentm and every install thread nightly.
+// AddThreadsCronJob adds the nightly `forum_threads.py assign` unless it is there: the 06:00 sweep puts every wiki line
+// that has no thread tag yet into a thread of its topic, with the same placement function ingest uses
+// (forum_rules.plan: join a thread of the same object, unsure → the overview thread, a new name → a new thread).
+// 06:00 = the author's launchd job (com.zuiho.gate-exp-threads), after the 05:30 settlement. It asks the free model pool
+// (forum_rules.FREE_BASE, user 11-25 「用ds去做，不要钱」); topics it could not place wait for the next night. Muted.
+// User 11-24 「1+2」: agentm and every install thread nightly; 11-30 「定时总结也要改」.
 func AddThreadsCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string) (bool, error) {
 	jobs, err := c.List()
 	if err != nil {

@@ -15,6 +15,10 @@
   merge-gate guard --cmd '<shell 命令>' [--cwd <目录>]
       给 ~/.claude/hooks/bash-guard.py 用：命令里有合并、转非草稿、/lgtm /approve /merge 评论、建非草稿发布分支 PR，
       就按上面检查；gh pr merge 另查 reverts；不该放行时把原因打到 stdout、exit 1。
+钉住审过的提交：gh pr merge（任何目标分支，含 develop）必须带 --match-head-commit <审过的完整 sha>，PR 当前头不是它就拒绝、
+提示重审。GitHub 合并时也按这个 sha 再比一次（原子），审完之后作者再推的提交合不进去。照抄 magpie 的做法
+（wiki refs/agents/magpie/magpie-dev-workflow.md:13）。出处：11-30 #2414 审完后作者又推新提交，合进 develop 的不是审过的内容，
+复审在合并之后才做，漏洞已经上了开发线。--disable-auto（取消自动合并）不查。
 退回检查：PR 改到的文件上，目标分支每个已合的提交（只看这些文件那部分）在目标分支上还在、在 PR 头上却正好被改回提交前的样子，
 就算这个 PR 会退回它。出处：#2206 在分支上 git reset --soft 到已含 #2205 的 develop 再提交，旧工作区把 #2205 原样删了，
 合并时没人发现。确实要退回的，PR 标题或正文写「Reverts <提交 sha 前 7 位或它的 PR 号>」就放行。
@@ -143,7 +147,7 @@ def gitcode_actions(cmd):
 
 
 def gh_merges(cmd, cwd):
-    """gh pr merge [<号|链接|分支>] [-R repo]：[(repo 或 None, 选择子)]。"""
+    """gh pr merge [<号|链接|分支>] [-R repo] [--match-head-commit sha]：[(repo 或 None, 选择子, 钉住的 sha 或 None, 是否 --disable-auto)]。"""
     out = []
     for seg in re.split(r'\|\||&&|[;\n|]', cmd):
         try:
@@ -154,18 +158,42 @@ def gh_merges(cmd, cwd):
             t = t[1:]
         if t[:3] != ['gh', 'pr', 'merge']:
             continue
-        repo, sel, it = None, None, iter(t[3:])
+        repo, sel, head, off, it = None, None, None, False, iter(t[3:])
         for x in it:
             if x in ('-R', '--repo'):
                 repo = next(it, None)
             elif x.startswith('--repo='):
                 repo = x.split('=', 1)[1]
-            elif x in ('-t', '--subject', '-b', '--body', '-F', '--body-file', '--match-head-commit', '-A', '--author-email'):
+            elif x == '--match-head-commit':
+                head = next(it, None)
+            elif x.startswith('--match-head-commit='):
+                head = x.split('=', 1)[1]
+            elif x == '--disable-auto':
+                off = True
+            elif x in ('-t', '--subject', '-b', '--body', '-F', '--body-file', '-A', '--author-email'):
                 next(it, None)
             elif not x.startswith('-') and sel is None:
                 sel = x
-        out.append((repo, sel))
+        out.append((repo, sel, head, off))
     return out
+
+
+def pinned(host, repo, n, want):
+    """None = 命令钉住的就是 PR 当前头；否则返回拒绝原因（没钉、钉的不是完整 sha、审完后头变了）。"""
+    pr = name(host, repo, n)
+    if not want:
+        return (f'合并 {pr} 要钉住审过的提交：加 --match-head-commit <你审过的完整 sha>。'
+                '审完之后作者再推的提交，GitHub 会拒绝合并。出处：11-30 #2414 审完又被推了新提交，合进去的不是审过的内容。')
+    if not re.fullmatch(r'[0-9a-f]{40}', want):
+        return f'--match-head-commit 要写完整 40 位 sha（审过的那个），「{want}」不是。'
+    try:
+        sha = fetch(host, repo, n)[1]
+    except RuntimeError as e:
+        return f'合并 {pr} 前要核对 PR 头是不是审过的提交，但{e}。查不到就不合。'
+    if sha != want:
+        return (f'{pr} 的头已从审过的 {want[:10]} 变成 {sha[:10]}：审完之后又推了新提交。\n'
+                f'先重新复审新提交（git diff {want[:10]}..{sha[:10]}），审完用新 sha 合：--match-head-commit {sha}')
+    return None
 
 
 def gh_resolve(repo, sel, cwd):
@@ -277,13 +305,15 @@ def cmd_guard(a):
         if why:
             print(why)
             sys.exit(1)
-    for repo, sel in gh_merges(cmd, a.cwd):
+    for repo, sel, head, off in gh_merges(cmd, a.cwd):
+        if off:
+            continue
         try:
             host, r, n = gh_resolve(repo, sel, a.cwd)
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             print(f'gh pr merge 前要核对真实入口验证，但查不到是哪个 PR：{e}')
             sys.exit(1)
-        why = check(host, r, n) or (reverts(r, n, a.cwd) if host == 'github' else None)
+        why = pinned(host, r, n, head) or check(host, r, n) or (reverts(r, n, a.cwd) if host == 'github' else None)
         if why:
             print(why)
             sys.exit(1)

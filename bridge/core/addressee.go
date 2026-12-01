@@ -42,12 +42,16 @@ func (a Addressee) String() string {
 // line start), AddressedOther (another bot or a person was @-ed, replied to or named), Direct and
 // PrivateRoom. A message that calls this role and someone else calls this role.
 func (e *Engine) addresseeOf(p Platform, msg *Message) Addressee {
+	noteBotLoopMessage(msg) // a person speaking ends a run of bot-only turns (bot_loop_pause.go)
 	switch {
 	case msg.Mentioned && msg.FromBot && notWorkspaceOwner(e, p, msg.SessionKey, 0):
 		// In a workspace only the task's owner takes a teammate's call (#2094: a progress post
 		// that quoted @鲸鱼娘 @橘 woke both, and the work was taken from the owner).
 		slog.Info("gate: a teammate's call in a workspace is not this role's task; listening only",
 			"session", msg.SessionKey, "project", e.name, "from", msg.UserName)
+		return AddrOther
+	case msg.Mentioned && msg.FromBot && botLoopHalted(e, p, msg):
+		// Bots took botLoopMaxIdleRounds turns in a row with no tool: the lead decides now.
 		return AddrOther
 	case msg.Mentioned:
 		return AddrSelf
@@ -108,6 +112,7 @@ func (e *Engine) suppressUnaddressedGroup(p Platform, msg *Message) bool {
 	case AddrOther:
 		slog.Info("team: message calls someone else; listening only",
 			"session", msg.SessionKey, "project", e.name)
+		noticeWorkspaceNonOwnerCall(e, p, msg)
 		return true
 	}
 	// Calls no one. A team without a routing model has nothing that can tell a message meant
