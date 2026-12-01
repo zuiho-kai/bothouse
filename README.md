@@ -1,25 +1,25 @@
 <!-- bothouse-readme-status:v1 -->
 # bothouse repository status / 仓库状态
 
-Last successful update / 最后成功更新: **2026-11-30T08:23:15Z**
+Last successful update / 最后成功更新: **2026-12-01T02:03:22Z**
 
 | Metric / 指标 | Value / 数值 |
 | --- | ---: |
-| Stars | 330 |
-| Forks | 51 |
-| Open issues / 未关闭 Issues | 11 |
-| Open PRs / 未关闭 PR | 15 |
-| Closed PRs in 30 days / 30 天内关闭 PR | 1350 |
-| Commits in 30 days / 30 天内提交 | 2486 |
-| Latest release / 最新版本 | v0.1.97 |
+| Stars | 336 |
+| Forks | 53 |
+| Open issues / 未关闭 Issues | 6 |
+| Open PRs / 未关闭 PR | 11 |
+| Closed PRs in 30 days / 30 天内关闭 PR | 1371 |
+| Commits in 30 days / 30 天内提交 | 2563 |
+| Latest release / 最新版本 | v0.1.100 |
 
-Window / 统计窗口（UTC）: 2026-10-31T08:23:15Z → 2026-11-30T08:23:15Z.
+Window / 统计窗口（UTC）: 2026-11-01T02:03:22Z → 2026-12-01T02:03:22Z.
 
 Closed PRs include merged PRs. Commits count all history reachable from the default branch, including merge and bot commits. GitHub search can lag behind recent events.
 
 关闭 PR 包含已合并 PR。提交按默认分支所有可达历史统计，包含合并提交和机器人提交。GitHub 搜索可能有延迟。
 
-Default branch / 默认分支: [main at c3457b51c854e92342ef5a6fe348dfbb1ded98aa](https://github.com/zuiho-kai/bothouse/commit/c3457b51c854e92342ef5a6fe348dfbb1ded98aa).
+Default branch / 默认分支: [main at 8fb773658600a877e129071470c5ab9e3398c7e4](https://github.com/zuiho-kai/bothouse/commit/8fb773658600a877e129071470c5ab9e3398c7e4).
 
 Updated every six hours. A failed run keeps the last successful snapshot. / 每六小时更新，任务失败时保留上次成功结果。
 
