@@ -36,6 +36,16 @@ class SameReason(unittest.TestCase):
         # 「视频」两个字原话里到处都有，不算引了同一句（#2167 两次打回都在改「视频」字眼）
         self.assertFalse(board.same_reason("打回：四段里「视频」改掉，换个说法再交", "打回：「视频」还在，入口自验缺第二段输出"))
 
+    def test_ui_names_and_search_terms_are_not_the_reason(self):
+        # #2221 两次打回原文：都引了界面名「你的回答」和搜索词「h3 生成视频」，依据却是两句不同的用户原话（方向还相反）
+        a = ("打回：①用户原话「我们不需要很重什么注册乱七八糟的，理论上只需要那个展示，还有那个权重，还有整个UI」："
+             "底部「你的回答」输入框和提交按钮还在，要去干净。④搜「h3 生成视频」同一个帖出现两次。")
+        b = ("打回：①用户 12-01 14:29 原话「回答输入框可以保留」：v2 帖内页底部「你的回答」输入框被去掉了，要放回来。"
+             "②搜「h3 生成视频」的结果里十三个帖有十二个写「0 个回答」。")
+        self.assertFalse(board.same_reason(a, b))
+        # 同一句原话再引一次，才是同一理由
+        self.assertTrue(board.same_reason(b, "打回：「回答输入框可以保留」还是没做到，帖内页底部没有输入框"))
+
 
 class SameReasonCli(unittest.TestCase):
     def run_reject(self, first, second):

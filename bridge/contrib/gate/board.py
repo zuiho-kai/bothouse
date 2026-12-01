@@ -1876,15 +1876,23 @@ def _reason_norm(s):
     return re.sub(r"[\W_]+", "", s or "")
 
 
-def _reason_quotes(s):
-    qs = re.findall(r"「([^」]*)」|“([^”]*)”|『([^』]*)』", s or "")
+_QUOTE = r"「([^」]*)」|“([^”]*)”|『([^』]*)』"
+# 标明是依据的引句：紧跟在「原话」「验收标准」后面的那一句（「用户 12-01 14:29 原话「…」」「验收标准「…」」）。
+_CITED = re.compile(r"(?:原话|验收标准)[：:\s]*(?:" + _QUOTE + ")")
+
+
+def _reason_quotes(s, pat=_QUOTE):
+    qs = re.findall(pat, s or "")
     return {n for g in qs for n in [_reason_norm("".join(g))] if len(n) >= SAME_QUOTE_MIN}
 
 
 def same_reason(a, b):
-    """两次打回是不是同一个理由：引了同一句（原话或验收标准，去标点后相同且至少 SAME_QUOTE_MIN 字），
-    或去标点后字符 bigram 的 Jaccard ≥ SAME_JACCARD。"""
-    if _reason_quotes(a) & _reason_quotes(b):
+    """两次打回是不是同一个理由：引了同一句依据（去标点后相同且至少 SAME_QUOTE_MIN 字，且至少一次标明是
+    「原话」或「验收标准」），或去标点后字符 bigram 的 Jaccard ≥ SAME_JACCARD。
+    只认标明的依据：打回里还会给界面上的名字、搜索词打引号（#2221 两次都写了「你的回答」「h3 生成视频」），
+    那是在说问题出在哪，不是理由；两次依据是「我们不需要很重什么注册…」和「回答输入框可以保留」，方向相反，
+    却被当成同一理由转给用户（用户 12-01「为什么同一理由这不是不一样吗」）。"""
+    if (_reason_quotes(a) & _reason_quotes(b)) & (_reason_quotes(a, _CITED) | _reason_quotes(b, _CITED)):
         return True
     na, nb = _reason_norm(a), _reason_norm(b)
     ga = {na[i:i + 2] for i in range(len(na) - 1)}
