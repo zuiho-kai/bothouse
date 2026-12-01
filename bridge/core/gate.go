@@ -588,6 +588,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		// routing model, is never queued and gets no 📬 notice (addresseeOf, #1453).
 		g.bufferContext(interactiveKey, msg)
 		slog.Info("gate: message calls someone else; listening only", "session", msg.SessionKey, "project", e.name)
+		noticeWorkspaceNonOwnerCall(e, p, msg)
 		return true
 	case AddrSelf:
 		e.noteCalled(msg.SessionKey)
@@ -641,6 +642,10 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	}
 	e.teamNoteTurn(msg, session)
 
+	if dec.Action == "abort" && msg.Guest {
+		// #2186 二审: a guest cannot call off the owner's turn; their words queue as a reply.
+		dec.Action = "reply"
+	}
 	if dec.Action == "abort" {
 		// maomao fork: "stop / pause / do X instead" while busy must not wait for the turn to end.
 		if busy && e.turnCancelKeepsQueue(interactiveKey) && e.turnIdleFor(interactiveKey) < deadTurnAfter {

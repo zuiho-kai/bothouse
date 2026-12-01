@@ -112,6 +112,7 @@ func (e *Engine) suppressUnaddressedGroup(p Platform, msg *Message) bool {
 	case AddrOther:
 		slog.Info("team: message calls someone else; listening only",
 			"session", msg.SessionKey, "project", e.name)
+		noticeWorkspaceNonOwnerCall(e, p, msg)
 		return true
 	}
 	// Calls no one. A team without a routing model has nothing that can tell a message meant

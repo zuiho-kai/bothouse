@@ -380,6 +380,11 @@ jobs:
         run: |
           auto=$(grep -ho '^func Test[A-Za-z0-9_]*' core/*_windows_test.go cmd/cc-connect/*_windows_test.go | sed 's/^func //' | paste -sd'|' -)
           go test -tags no_web -count=1 -timeout 10m -run "^(TestProcessAliveWindows|TestDSHWebParentPIDWindows|TestDSHWebCommandLineNativeWindows|TestDSHWebOwnedWhenTheRecordedPIDLaunchedTheListener|TestDSHWebListenersWindows|TestWindowsLeadArgvRunsScripts|TestLeadShimsRunByName|TestStartOldThenExit|TestPythonChildUsesUTF8|TestDSHProxy.*|TestWriteYAMLWindows.*|TestRenameDSHYAMLWindows.*|TestManagementDSHConfigureWindowsLocks|TestPluginsUninstallWindowsTimeoutStopsTreeBeforeUnlock|TestPluginsUninstallWindowsJobWaitGivesUp|$auto)$" ./core ./cmd/cc-connect
+      - name: Antigravity mid-turn inbox on Windows
+        # #2480: the inbox lock and the cmd.exe hook commands only mean something when run on Windows.
+        run: |
+          go test -tags no_web -count=1 -timeout 5m ./agent/antigravityhook/
+          go test -tags no_web -count=1 -timeout 5m -run '^(TestInboxHookWindowsCommandExec|TestInboxHookSpecForOS|TestEnsureInboxHookPreservesExistingHooks|TestPermissionHookCommandForOS)$' ./agent/antigravity/
       - name: QQ package and candidate CLI (ACP media and receipts)
         # #1749: run on Windows, including the real candidate binary, rather than only cross-compile.
         env:

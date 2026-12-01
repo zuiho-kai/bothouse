@@ -46,12 +46,13 @@ func resetBotLoop(sessionKey string) {
 }
 
 // noteBotLoopMessage sees every message that reaches routing (addresseeOf): one from a person
-// ends the run of bot-only turns.
+// ends the run of bot-only turns and resets workspace non-owner mention hint cooldowns.
 func noteBotLoopMessage(msg *Message) {
 	if msg == nil || msg.FromBot {
 		return
 	}
 	resetBotLoop(msg.SessionKey)
+	resetWorkspaceMentionHints(msg.SessionKey)
 }
 
 // noteBotLoopTurn counts a finished turn of role e. Who started it comes from noteCallerTurn,

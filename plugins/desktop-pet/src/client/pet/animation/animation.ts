@@ -157,8 +157,6 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     el.autoplay = true;
     el.playsInline = true;
     el.onended = nextOnce ? (event: Event) => deps.onEnded(handleEnded(event, next)) : null;
-    // 元素级解码失败只补一条回执，不改播放控制；换源时与 onended 一起清掉。
-    el.onerror = cuePlaybackId === null ? null : () => reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
     // fetch + blob 一次拿全文件，绕开 video 流式加载在 DSH WebServer 上偶发的 stalled。
     const assetUrl = animationAssetUrl({
       cueUrl: url,
@@ -181,6 +179,16 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
         const previous = blobUrl[slot];
         if (previous !== null) loader.release(previous);
         blobUrl[slot] = objectUrl;
+        el.onerror = () => {
+          if (pending?.gen === swapGen) {
+            pending = null;
+            el.removeEventListener('loadeddata', onReady);
+          } else if (!el.classList.contains('is-front')) {
+            return;
+          }
+          el.onerror = null;
+          if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
+        };
         // 请求下一段时后台槽可能还在解码上一段，只有换成这次的源才能接它的首帧。
         el.addEventListener('loadeddata', onReady);
         el.src = objectUrl;
@@ -205,30 +213,33 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     const onReady = (): void => {
       el.removeEventListener('loadeddata', onReady);
       if (pending?.gen !== swapGen) return;
-      const outgoing = elementOf(front);
-      el.classList.add('is-front');
-      if (outgoing !== null && outgoing !== el) {
-        outgoing.classList.remove('is-front');
-        // 降级为背景的视频若继续播完，残留的 onended 会掐断当前前台动画：清 handler 并停播。
-        outgoing.onended = null;
-        outgoing.onerror = null;
-        outgoing.pause();
-        // 被换下的点播若没播完，如实回 cancelled（补的是点击、拖拽这类非点播打断）。
-        if (playing !== null && playing !== cuePlaybackId) reportOnce(playing, 'cancelled', REASON_SUPERSEDED);
-      }
-      front = front === 0 ? 1 : 0;
-      pending = null;
-      playing = cuePlaybackId;
-      el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
-      el.play()
-        .then(() => {
-          // 只有 play() 兑现才代表确实开始出画，loadeddata 只代表可解码。
+      // Keep the current clip visible while the back video starts playback.
+      void el.play().then(
+        () => {
+          if (pending?.gen !== swapGen) return;
+          const outgoing = elementOf(front);
+          el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
+          el.classList.add('is-front');
+          if (outgoing !== null && outgoing !== el) {
+            outgoing.classList.remove('is-front');
+            outgoing.onended = null;
+            outgoing.onerror = null;
+            outgoing.pause();
+            if (playing !== null && playing !== cuePlaybackId) reportOnce(playing, 'cancelled', REASON_SUPERSEDED);
+          }
+          front = targetIndex;
+          pending = null;
+          playing = cuePlaybackId;
           if (cuePlaybackId !== null) deps.report(cuePlaybackId, 'playing');
-        })
-        .catch(() => {
+          deps.onFrontReady(el);
+        },
+        () => {
+          if (pending?.gen !== swapGen) return;
+          pending = null;
+          el.onerror = null;
           if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_PLAY_REJECTED);
-        });
-      deps.onFrontReady(el);
+        },
+      );
     };
     loader.load(assetUrl, handlers);
   };
@@ -270,6 +281,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     switchTo,
     handleEnded,
     stopLoopingFront: () => {
+      pending = null;
       const el = frontVideo();
       if (el === null) return;
       el.loop = false;
@@ -294,6 +306,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     playingPlayback: () => playing,
     dispose: () => {
       mounted = false;
+      pending = null;
       loader.abortAll();
       if (blobUrl.a !== null) loader.release(blobUrl.a);
       if (blobUrl.b !== null) loader.release(blobUrl.b);

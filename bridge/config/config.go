@@ -1784,6 +1784,13 @@ func SaveAgentModel(projectName, model string) error {
 	return patchProjectAgentOption(projectName, "model", model)
 }
 
+// SaveAgentOption persists one string option of a project's agent (#2230: account_home, codex_home).
+func SaveAgentOption(projectName, key, value string) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	return patchProjectAgentOption(projectName, key, value)
+}
+
 // SaveAgentReasoningEffort persists the project agent's reasoning effort.
 func SaveAgentReasoningEffort(projectName, effort string) error {
 	configMu.Lock()

@@ -15,6 +15,8 @@ import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
+import { CliLogin } from './cli-login.mjs';
+import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
 import { Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
@@ -28,7 +30,7 @@ import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
 import { TeamStatus } from './team-status.mjs';
-import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
+import { ALIVE_EVERY_MS, PairClient, PairHost, PairListener, PAIR_PORT, REMOTE_DEVICE, REMOTE_GUEST, REMOTE_OWNER, computerName, hostHandler, isLoopback, lanAddress, lanName, pairApiRoute, remoteProxyRoute } from './pairing.mjs';
 import { DEFAULT_RELAY, PhoneRemote, outsideURL } from './remote-p2p.mjs';
 import { homedir, hostname } from 'node:os';
 import { migratePageRows } from './pages-migrate.mjs';
@@ -48,6 +50,8 @@ const MAX_BODY = 256 * 1024;
 // that forwards it to a bot.
 const MAX_MESSAGE_BODY = 8 * 1024 * 1024;
 const OWNER = 'owner';
+/** #2186: how a friend's device signs messages (never 'owner'). */
+const guestAuthor = d => `guest-${d.id.slice(0, 8)}`;
 /** Validate the overlay config; misconfiguration fails at load. */
 export function resolveConfig(config, env = process.env) {
   const c = config ?? {};
@@ -207,7 +211,12 @@ export async function apply(ctx, rawConfig) {
   };
   // #1798: a member whose CLI is not logged in shows 需登录, not online (the apply's blocking warnings).
   bridge.onBlocking = (items) => {
-    for (const m of store.members()) hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
+    for (const m of store.members()) {
+      // #2230: the bridge checked the default login; a member on an added account is asked about that one.
+      const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
+      if (hooks.check) hooks.check().then(l => hub.setLogin(m.id, l[AGENT_TYPES[m.cli]] === 'logged_in' ? undefined : '发消息叫它时会自动打开登录页，在浏览器里确认账号就行')).catch(() => {});
+      else hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
+    }
   };
   // #1797: someone called a member whose role is not connected: apply again (starts a stopped bridge, picks up
   // a key saved since) and say in the channel what is missing; the card's 重试 sends the message again.
@@ -220,6 +229,60 @@ export async function apply(ctx, rawConfig) {
       : `${m.name} 现在不在线：后台服务没在运行，正在重新启动。十几秒后点「重试」。`;
     hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text,
       card: JSON.stringify({ title: '成员出错', state: 'failed', ...(bridge.noKey ? { action: 'configure-model' } : {}), member_id: m.id, trigger_id: msg.id }) });
+  };
+  // #2226: someone called a member whose CLI is not logged in (需登录). Ask the CLI again first (the user may
+  // have logged in since the last apply): logged in now, the message goes to it.
+  const loggedInNow = async (m) => {
+    const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
+    const logins = await (hooks.check ?? (() => bridge.cliLogins()))().catch(() => ({}));
+    if (logins[AGENT_TYPES[m.cli]] !== 'logged_in') return false;
+    hub.setLogin(m.id, undefined);
+    bridge.sync();
+    return true;
+  };
+  // #2228: still not logged in: the plugin runs the CLI's own login itself (it opens the browser's sign-in page;
+  // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
+  // in they go to it, and the line in the channel says so.
+  const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
+  const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
+    onChange: () => hub.emit({ type: 'accounts' }) });
+  const pushAccount = (m) => { if (ACCOUNT_CLIS[m.cli]) bridge.accountHome(m.id, accounts.activeHome(m.cli)).catch(() => {}); };
+  gateway.onAdmit = (m) => { if (m.kind === 'dsh' || m.kind === undefined) { const row = store.members().find(x => x.id === m.id); if (row) pushAccount(row); } };
+  const usedClis = () => [...new Set(store.members().map(x => x.cli).filter(c => ACCOUNT_CLIS[c]))];
+  const loginWaiting = new Map(); // member id → messages waiting for its login
+  const sendHeld = (m, held) => {
+    for (const x of held) {
+      hub.setThinking(x.room_id, m.id, true);
+      if (!gateway.retry(m.id, x)) hub.setThinking(x.room_id, m.id, false);
+    }
+  };
+  const loginLine = (room, text, line) => line === undefined
+    ? hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text }).message
+    : (hub.edit(line.id, 'system', 'system', text) ?? line);
+  gateway.onLoginNeeded = (m, msg) => {
+    const waiting = loginWaiting.get(m.id);
+    if (waiting) { waiting.push(msg); return; }
+    loginWaiting.set(m.id, [msg]);
+    loggedInNow(m).then(ok => {
+      if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
+      let line = loginLine(msg.room_id, `${m.name} 还没登录：已在浏览器里打开它的登录页，确认账号后会自动接着回这条。`);
+      cliLogin.start(m.cli, {
+        ...(ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {}),
+        onTerminal: () => { line = loginLine(msg.room_id, `${m.name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录；登好会自动接着回这条。`, line); },
+      }).then(result => {
+        const held = loginWaiting.get(m.id) ?? [];
+        loginWaiting.delete(m.id);
+        if (result !== 'logged_in') {
+          line = loginLine(msg.room_id, `${m.name} 的登录没能自动打开，这条消息没交给它。`, line);
+          return;
+        }
+        hub.setLogin(m.id, undefined);
+        bridge.sync();
+        line = loginLine(msg.room_id, `${m.name} 已登录，接着回刚才的消息。`, line);
+        sendHeld(m, held);
+      });
+    });
   };
   // #1884: a member's connection dropped: when the bridge is gone (killed, crashed), start it again.
   gateway.onMemberLost = () => { bridge.revive(); };
@@ -280,11 +343,27 @@ export async function apply(ctx, rawConfig) {
 
   // #131: a request the tailnet pairing listener authenticated with a device credential acts as
   // the owner; everything else still needs this DSH's own sign-in.
-  const owner = req => req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined;
+  // #2186 多人：朋友（主人邀请进来的设备）发的消息署朋友自己的名字，不显示成主人。
+  const speaker = req => {
+    const d = req[REMOTE_DEVICE];
+    return d?.guest === true ? { author: guestAuthor(d), name: d.name } : { author: OWNER, name: config.ownerName };
+  };
+  // #2186 审稿 10: friends show in the member list (online = their page holds an open stream here).
+  const guestsView = () => [...pairHost.devices.values()].filter(d => d.guest === true)
+    .map(d => ({ id: guestAuthor(d), name: d.name, kind: 'human', online: pairHost.open.has(d.id) }));
+  // #2186 审稿 P0-1: a friend's device is never the owner, whatever else the request carries.
+  const owner = req => req[REMOTE_GUEST] !== true && (req[REMOTE_OWNER] === true || isLocalOwner(req, local) || ctx.connection.requestRejection(req) === undefined);
+  const guest = req => req[REMOTE_GUEST] === true;
+  const isDm = roomId => store.dmMember(roomId) !== undefined;
+  // #2186 二审 P1-3: rooms a friend never sees — private chats with a role and the owner's workspaces
+  // (task handoffs, paths, command output). One predicate for state, routes and the event stream.
+  const guestHidden = roomId => isDm(roomId) || store.room(Number(roomId))?.kind === 'workspace';
   // Test-only overrides (same-machine two-instance check): address and port of the pairing listener.
   const pairAddr = String(process.env.CONEST_COLLAB_PAIR_ADDR ?? '').trim();
   const pairPort = Number(process.env.CONEST_COLLAB_PAIR_PORT) || PAIR_PORT;
   const pairHost = new PairHost({ file: join(config.dataDir, 'pair-devices.json') });
+  // #2186 二审 P2-2: a friend let in, kicked, coming online or leaving shows in every open member list at once.
+  pairHost.onChange = () => hub.emit({ type: 'guests', guests: guestsView() });
   const pairClient = new PairClient({ file: join(config.dataDir, 'pair-links.json'), port: pairPort });
   // #2183: how a phone on the same Wi-Fi finds this machine — today's IP for the QR, the .local
   // name it can keep using after the IP changes, and a per-run id the phone page checks so it only
@@ -302,13 +381,19 @@ export async function apply(ctx, rawConfig) {
   // introduces them, the chat runs phone <-> computer directly (remote-p2p.mjs).
   const phoneRelay = String(process.env.CONEST_COLLAB_PHONE_RELAY ?? '').trim() || DEFAULT_RELAY;
   const phoneRemote = r.phoneRemote = new PhoneRemote({
-    host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger,
+    host: pairHost, relay: phoneRelay, identityFile: join(config.dataDir, 'phone-remote.json'), logger: ctx.logger, name: computerName(),
     handler: hostHandler({ host: pairHost, name: computerName(), route: (req, res) => browserRoute(req, res), allowLoopback: true, lan }),
   });
-  const phoneOutside = (token, device) => {
+  // #2186 审稿 11: only send a freshly paired phone to the outside page when our server answers;
+  // otherwise it stays on the home-Wi-Fi page that already works. 等多久：沿用 pairing.mjs 手机页探 .local 名的量级。
+  const phoneOutside = async (token, device) => {
     phoneRemote.check();
+    if (!await phoneRemote.whenReady(3000)) return undefined;
     return outsideURL({ relay: phoneRelay, hostId: phoneRemote.hostId, device, token, name: computerName() });
   };
+  pairHost.onDrop = id => phoneRemote.dropDevice(id);
+  // #2186 审稿 7: a friend asking to join shows on the channel page too, not only on 「其他电脑」.
+  phoneRemote.onJoins = joins => hub.emit({ type: 'joins', joins });
   phoneRemote.check();
   if (pairHost.list().length > 0) pairListener.ensure().catch(err => ctx.logger.warn('conest-collab: pairing listener: %s', err.message));
   // 来源：码有效期按分钟计（pairing.mjs CODE_TTL_MS），每分钟收一次没人用的配对监听。
@@ -375,7 +460,9 @@ export async function apply(ctx, rawConfig) {
   async function browserRoute(req, res) {
     const url = new URL(req.url ?? '/', 'http://collab.invalid');
     const path = url.pathname.replace(/\/+$/, '');
-    if (!owner(req)) {
+    if (guest(req)) {
+      if (!guestMay(req.method, path, guestHidden)) return json(res, 403, { error: '朋友只能看频道、发消息、撤回自己的消息' });
+    } else if (!owner(req)) {
       if ((path === '/collab' || path === '/collab/desk' || path === '/collab/wiki-galaxy') && req.method === 'GET') return text(res, 401, 'text/plain; charset=utf-8', '请先在同一个浏览器打开 DSH 网页登录，再回到 /collab。');
       return refuse(req, res);
     }
@@ -389,7 +476,7 @@ export async function apply(ctx, rawConfig) {
     // #131: pairing (this machine lets others in) and remote links (this machine drives others).
     if (!req[REMOTE_OWNER]) {
       if (path === '/collab/devices' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', DEVICES_PAGE);
-      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan });
+      const paired = pairApiRoute(req, res, url, { host: pairHost, client: pairClient, listener: pairListener, lan, remote: phoneRemote });
       if (paired !== undefined) return paired;
       const remote = remoteProxyRoute(req, res, url, { client: pairClient });
       if (remote !== undefined) return remote;
@@ -397,7 +484,13 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
     if (path === '/collab/api/personas' && req.method === 'GET') return r.bridge.personas(url.searchParams.get('lang') ?? 'zh').then(list => json(res, 200, list));
     if (path === '/collab/api/state' && req.method === 'GET') {
-      return json(res, 200, { me: OWNER, lead_id: hub.selectedPrimaryMember()?.id ?? null,
+      if (guest(req)) {
+        return json(res, 200, { me: speaker(req).author, guest: true, lead_id: null, effective_lead_id: null,
+          rooms: store.roomsView().filter(r => !guestHidden(r.id)).map(guestRoom),
+          members: hub.memberView().map(guestMember), guests: guestsView(), thinking: Object.fromEntries([...hub.thinking].filter(([k]) => !guestHidden(Number(k))).map(([k, v]) => [k, [...v]])),
+          queued: {}, max_upload_bytes: config.maxUploadBytes, max_text_chars: MAX_TEXT });
+      }
+      return json(res, 200, { me: speaker(req).author, lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null,
         rooms: store.roomsView().map(r => ({ ...r, lead_id: store.leadId(r.id), effective_lead_id: hub.defaultReplyIn(r.id)?.id ?? null,
           workspace_path: store.workspacePath(r.id, config.workspacePath) })), members: hub.memberView(),
@@ -406,11 +499,16 @@ export async function apply(ctx, rawConfig) {
         max_upload_bytes: config.maxUploadBytes,
         // #1445: the text cap in the unit the store compares (characters), so the panel checks a
         // typed message against the same number instead of keeping a second copy of it.
-        max_text_chars: MAX_TEXT,
+        max_text_chars: MAX_TEXT, guests: guestsView(),
         // #2185: run without DSH (standalone.mjs): the page does not label members DSH and is called bothouse.
-        standalone: config.standalone });
+        standalone: config.standalone,
+        // #2186 审稿 11: the page at this machine links to 「其他电脑」 (invite, phones); a remote phone can not open it.
+        local: !req[REMOTE_OWNER],
+        // #2186 审稿 7: friends waiting for the owner's yes (only this machine's own page can answer).
+        joins: req[REMOTE_OWNER] ? [] : phoneRemote.joinList() });
     }
-    if (path === '/collab/api/events' && req.method === 'GET') return events(req, res);
+    // #2186 二审 P2-3: only this machine's own page can approve a friend, so a remote owner's phone gets no joins.
+    if (path === '/collab/api/events' && req.method === 'GET') return events(req, res, guest(req) ? guestEvent(guestHidden) : req[REMOTE_OWNER] ? e => (e?.type === 'joins' ? undefined : e) : e => e);
     if (path === '/collab/api/lead' && req.method === 'GET') {
       return json(res, 200, { lead_id: hub.selectedPrimaryMember()?.id ?? null,
         effective_lead_id: hub.primaryMember()?.id ?? null });
@@ -492,12 +590,12 @@ export async function apply(ctx, rawConfig) {
         if (store.room(roomId) === undefined) throw new CollabError('room-missing', `room ${roomId} does not exist`);
         // #197: ids from the streamed upload endpoint, or base64 from an older client/bot.
         const attachments = files.receive(body?.attachments);
-        const { message } = hub.post(roomId, { authorKind: 'user', author: OWNER, name: config.ownerName, text: String(body?.text ?? ''), clientKey,
+        const { message } = hub.post(roomId, { authorKind: 'user', ...speaker(req), text: String(body?.text ?? ''), clientKey,
           replyTo: Number.isInteger(body?.reply_to) ? body.reply_to : undefined, attachments });
         return { message: publicMessage(message, store) };
       }, true, MAX_MESSAGE_BODY);
     }
-    const edited = ownMessageRoute(req, res, path, { store, hub, gateway });
+    const edited = ownMessageRoute(req, res, path, { store, hub, gateway, author: speaker(req).author });
     if (edited !== undefined) return edited;
     // #120/#557: owner-only (checked above) decision on a permission card (cloud-web bot or DSH member).
     const pm = /^\/collab\/api\/messages\/(\d+)\/permission$/.exec(path);
@@ -507,7 +605,7 @@ export async function apply(ctx, rawConfig) {
     // #146: owner-only (checked above) retry on a failed message or error card.
     const rm = /^\/collab\/api\/messages\/(\d+)\/retry$/.exec(path);
     if (rm !== null && req.method === 'POST') {
-      return withBody(req, res, () => {
+      return withBody(req, res, async () => {
         const messageId = Number(rm[1]);
         const message = store.message(messageId);
         if (message === undefined) throw new CollabError('not-found', 'message not found');
@@ -545,6 +643,13 @@ export async function apply(ctx, rawConfig) {
         if (member.online === false) {
           throw new CollabError('offline', `${member.name} 当前不在线，无法重试`);
         }
+        // #2226: still not logged in: the retry would only bring back the CLI's raw 401.
+        // #2228: instead, its login is opened and the message goes to it once that is done.
+        if (member.login && !(await loggedInNow(member))) {
+          gateway.onLoginNeeded(member, trigger);
+          if (card && card.state === 'failed') hub.edit(message.id, message.author_kind, message.author, message.text, JSON.stringify({ ...card, state: 'retried' }));
+          return { ok: true, member_id: memberId, trigger_id: triggerId, login: true };
+        }
         hub.setError(memberId, undefined);
         hub.setThinking(message.room_id, memberId, true);
         const retried = gateway.retry(memberId, trigger);
@@ -562,6 +667,27 @@ export async function apply(ctx, rawConfig) {
       }, false);
     }
     if (path === '/collab/api/clis') return clisHandler(req, res);
+    // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.
+    if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });
+    if (path === '/collab/api/accounts/add' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能加账号');
+      const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
+      const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
+      r.accounts.add(cli).then(
+        a => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 加好了账号 ${a.email || '（未取到邮箱）'}。在成员栏「账号」里选它，就切过去了。`),
+        e => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 没加上账号：${e?.message ?? e}。`));
+      return { adding: true };
+    });
+    if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能切账号');
+      let dir;
+      try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
+      const members = store.members().filter(x => x.cli === cli);
+      const took = await Promise.all(members.map(x => r.bridge.accountHome(x.id, dir)));
+      return { cli, active: body?.id || null, members: members.length, applied: took.filter(Boolean).length };
+    });
     if (path === '/collab/api/panel/members' && req.method === 'GET') return json(res, 200, { members: managementMembers(roster, hub) });
     if (path === '/collab/api/panel/members' && req.method === 'POST') return withBody(req, res, async body => ({ member: await managementCreate(roster, body, b => managementOptions(roster, b, config.workspacePath)) }));
     const panelMember = /^\/collab\/api\/panel\/members\/([^/]+)$/.exec(path);
@@ -622,15 +748,65 @@ export async function apply(ctx, rawConfig) {
     return json(res, 404, { error: 'not found' });
   }
 
-  function events(req, res) {
+  function events(req, res, shown) {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
     res.write(': connected\n\n');
-    const unsubscribe = hub.subscribe(event => res.write(`data: ${JSON.stringify(event)}\n\n`));
+    const unsubscribe = hub.subscribe(event => {
+      const e = shown(event);
+      if (e !== undefined) res.write(`data: ${JSON.stringify(e)}\n\n`);
+    });
     const ping = setInterval(() => res.write(': ping\n\n'), 25_000);
     const end = () => { clearInterval(ping); unsubscribe(); streams.delete(end); res.end(); };
     streams.add(end);
     req.on('close', end);
   }
+}
+
+/**
+ * #2186 审稿 P0-1: what a friend's device may do — a whitelist, so a route added later stays the
+ * owner's until it is listed here. Read the chat page, its state and events, a channel's messages
+ * (not a private chat with a role), post there, edit or withdraw their own message (ownMessageRoute
+ * checks the author), attachments and avatars. Everything else (panel, wiki, desk, settings,
+ * members, private chats, permission cards, retry, pairing) is the owner's.
+ */
+export function guestMay(method, path, hidden) {
+  if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
+  if (method === 'GET' && (/^\/collab\/avatars\/(uploads\/)?[a-z0-9_-]+\.png$/.test(path) || /^\/collab\/api\/attachments\/[0-9a-f-]{36}$/.test(path))) return true;
+  if (method === 'POST' && path === '/collab/api/attachments') return true;
+  const room = /^\/collab\/api\/rooms\/(\d+)\/(messages|mode)$/.exec(path);
+  if (room !== null) return (method === 'GET' || (method === 'POST' && room[2] === 'messages')) && !hidden(Number(room[1]));
+  if (/^\/collab\/api\/messages\/\d+$/.test(path)) return method === 'PATCH' || method === 'DELETE';
+  return false;
+}
+
+/** #2186 二审 P1-3: a room as a friend sees it — no path on this machine, no lead settings. */
+export function guestRoom(room) {
+  const { workspace_path: _path, lead_id: _lead, effective_lead_id: _effective, ...rest } = room;
+  return { ...rest, lead_id: null, effective_lead_id: null };
+}
+
+/** #2186 二审 P1-3: a member as a friend sees it — name, face and online; not its persona, login command or current work. */
+export function guestMember(m) {
+  return { id: m.id, name: m.name, kind: m.kind, online: m.online, ...(m.external ? { external: true } : {}),
+    ...(m.avatar ? { avatar: m.avatar, ...(m.avatarVersion ? { avatarVersion: m.avatarVersion } : {}) } : {}) };
+}
+
+/** Event types a friend's stream carries; anything else (task board, queue, settings, joins, a type added later) stays the owner's. */
+const GUEST_EVENTS = new Set(['message', 'deleted', 'members', 'thinking', 'rooms', 'guests']);
+
+/**
+ * #2186 审稿 P0-1 / 二审 P1-3: the event stream a friend sees — a whitelist of event types, nothing
+ * from a hidden room (private chats, workspaces), rooms and members trimmed to what the page shows.
+ */
+export function guestEvent(hidden) {
+  return event => {
+    if (!GUEST_EVENTS.has(event?.type)) return undefined;
+    if (event.type === 'rooms') return { ...event, rooms: (event.rooms ?? []).filter(r => !hidden(r.id)).map(guestRoom) };
+    if (event.type === 'members') return { ...event, members: (event.members ?? []).map(guestMember) };
+    const room = event.room_id ?? event.message?.room_id;
+    if (room !== undefined && hidden(Number(room))) return undefined;
+    return event;
+  };
 }
 
 /** Owner-only channel settings; workspaces inherit their parent channel. */
@@ -755,13 +931,13 @@ export function renameRoomRoute(req, res, path, { store, hub }) {
  *   PATCH  /collab/api/messages/{id}  { text }
  *   DELETE /collab/api/messages/{id}  -> { recalled: [bot ids], stopped: [names], still_running: [names] }
  */
-export function ownMessageRoute(req, res, path, { store, hub, gateway }) {
+export function ownMessageRoute(req, res, path, { store, hub, gateway, author = OWNER }) {
   const m = /^\/collab\/api\/messages\/(\d+)$/.exec(path);
   if (m === null) return undefined;
   const id = Number(m[1]);
   if (req.method === 'PATCH') {
     return withBody(req, res, (body) => {
-      const row = store.editUser(id, OWNER, body?.text);
+      const row = store.editUser(id, author, body?.text);
       if (row === undefined) throw new CollabError('forbidden', 'only your own plain messages can be edited');
       const message = publicMessage(row, store); // with the store, so a reply keeps its quote
       hub.emit({ type: 'message', message });
@@ -770,7 +946,7 @@ export function ownMessageRoute(req, res, path, { store, hub, gateway }) {
   }
   if (req.method === 'DELETE') {
     return withBody(req, res, () => {
-      const row = hub.remove(id, 'user', OWNER);
+      const row = hub.remove(id, 'user', author);
       if (row === undefined) throw new CollabError('forbidden', 'only your own messages can be withdrawn');
       return { ok: true, recalled: gateway.recall(row.id), stopped: [], still_running: [] };
     }, false);

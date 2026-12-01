@@ -73,7 +73,7 @@ class UserChange(unittest.TestCase):
     def test_bridge_relayed_reply(self):
         """桥原样转来的回复没人判过：活已交回就不转、条目不动；主角色看内容转，没做到计次，改要求不计。"""
         for n, (reply, said, flags) in enumerate((
-                ("底色用绿的，还是没做对", "打回：底色仍不是绿的", ()),
+                ("底色用绿的，还是没做对", "打回：用户说「底色用绿的」，底色仍不是绿的", ()),  # 打回要引原话（_bounce.py）
                 ("底色换成蓝的", "底色换成蓝的", ("--user-change",)))):
             for prefix in _source.BRIDGE_RAW:
                 with self.subTest(prefix + reply):
@@ -109,6 +109,72 @@ class UserChange(unittest.TestCase):
         argv = [c for c in map(json.loads, Path(str(self.fake) + ".calls").read_text().splitlines())
                 if c[:2] == ["timer", "add"] and "工作区转交" in c][-1]
         self.assertEqual(argv[argv.index("-s") + 1], "test:2")
+
+    def test_active_reclaimed_task_with_stale_returned_at_does_not_hit_rework_cap(self):
+        """Active task in bridge workspace_state with stale returned_at forwards directly without counting a rework round."""
+        self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
+        notes = self.note("reclaimed")
+        self.handoff(notes, "reclaimed", force=True)
+        rows = self.items()
+        nid = rows[-1]["id"]
+        rows[-1].update(
+            ws="test:1",
+            bound="2026-01-02T10:00:00+00:00",
+            returned_at="2026-01-02T09:00:00+00:00",
+            reject_reasons=["第一次：缺截图"],
+        )
+        (self.tmp / "board" / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        (self.tmp / "setup" / "team_workspaces.json").write_text(json.dumps({
+            "tasks": {str(nid): {"id": nid, "state": "dispatched", "ws": "test:1", "since": "2026-01-02T10:00:00+00:00"}}
+        }))
+        self.send(notes, "归属已恢复，继续交回")
+        it = self.items()[-1]
+        self.assertEqual(it["reject_reasons"], ["第一次：缺截图"])
+        self.assertNotIn("rework_cap", it)
+        self.assertNotIn("paused", it)
+        argv = [c for c in map(json.loads, Path(str(self.fake) + ".calls").read_text().splitlines())
+                if c[:2] == ["timer", "add"] and "工作区转交" in c][-1]
+        self.assertEqual(argv[argv.index("-s") + 1], "test:1")
+
+    def test_real_second_return_in_bridge_still_hits_rework_cap(self):
+        """Real returned state in bridge still increments reject_reasons and pauses at REWORK_CAP."""
+        self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
+        notes = self.note("realcap")
+        self.handoff(notes, "realcap", force=True)
+        rows = self.items()
+        nid = rows[-1]["id"]
+        rows[-1].pop("ws", None)
+        rows[-1].update(
+            bound="2026-01-02T10:00:00+00:00",
+            returned_at="2026-01-02T10:05:00+00:00",
+            reject_reasons=["第一次：缺截图"],
+        )
+        (self.tmp / "board" / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        (self.tmp / "setup" / "team_workspaces.json").write_text(json.dumps({
+            "tasks": {str(nid): {"id": nid, "state": "returned", "since": "2026-01-02T10:05:00+00:00"}}
+        }))
+        self.send(notes, "打回：仍未修复")
+        self.assert_second_reject("打回：仍未修复")
+
+    def test_bridge_returned_with_since_before_bound_reconciles_end_to_end(self):
+        """Bridge state=returned with since < bound still reconciles board.returned and runs reject instead of dead-exiting."""
+        self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
+        notes = self.note("sincebeforebound")
+        self.handoff(notes, "sincebeforebound", force=True)
+        rows = self.items()
+        nid = rows[-1]["id"]
+        rows[-1].pop("returned_at", None)
+        rows[-1].update(
+            ws="test:1",
+            bound="2026-01-02T10:00:00+00:00",
+            reject_reasons=["第一次：缺截图"],
+        )
+        (self.tmp / "board" / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        (self.tmp / "setup" / "team_workspaces.json").write_text(json.dumps({
+            "tasks": {str(nid): {"id": nid, "state": "returned", "since": "2026-01-02T09:50:00+00:00"}}
+        }))
+        self.send(notes, "打回：仍未修复")
+        self.assert_second_reject("打回：仍未修复")
 
 
 if __name__ == "__main__":

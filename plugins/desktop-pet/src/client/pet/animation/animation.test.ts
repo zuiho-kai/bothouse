@@ -26,6 +26,7 @@ class FakeVideo {
   paused = true;
   listeners = new Map<string, Array<(event: Event) => void>>();
   playCalls = 0;
+  playResult = Promise.resolve();
   loadCalls = 0;
   private readonly classes = new Set<string>();
 
@@ -59,7 +60,7 @@ class FakeVideo {
   play(): Promise<void> {
     this.playCalls += 1;
     this.paused = false;
-    return Promise.resolve();
+    return this.playResult;
   }
 
   pause(): void {
@@ -202,7 +203,7 @@ describe('createOwnAnimation —— 换源与回执', () => {
     assert.equal(h.videoB.src, 'blob:fresh');
   });
 
-  test('松手切回待机时，迟到的拖拽首帧不能冒充待机首帧', () => {
+  test('松手切回待机时，迟到的拖拽首帧不能冒充待机首帧', async () => {
     const h = harness();
     h.anim.switchTo('drag1', false, null);
     h.loader.requests[0].handlers.onObjectUrl('blob:drag');
@@ -211,8 +212,46 @@ describe('createOwnAnimation —— 换源与回执', () => {
     assert.equal(h.ready.length, 0);
     h.loader.requests[1].handlers.onObjectUrl('blob:idle');
     h.videoB.fire('loadeddata');
+    await Promise.resolve();
     assert.equal(h.ready.length, 1);
     assert.equal(h.anim.frontVideo()?.src, 'blob:idle');
+  });
+
+  test('keeps the working clip visible while the waiting clip starts, including on failure', async () => {
+    const h = harness();
+    h.anim.switchTo('work', false, null);
+    h.loader.requests[0].handlers.onObjectUrl('blob:work');
+    h.videoB.fire('loadeddata');
+    await Promise.resolve();
+
+    let finishPlay!: () => void;
+    let rejectPlay!: (error: Error) => void;
+    h.videoA.playResult = new Promise<void>((resolve, reject) => {
+      finishPlay = resolve;
+      rejectPlay = reject;
+    });
+    h.anim.switchTo('wait', false, 'pb-wait');
+    h.loader.requests[1].handlers.onObjectUrl('blob:waiting');
+    h.videoA.fire('loadeddata');
+    assert.equal(h.videoB.classList.contains('is-front'), true);
+    assert.equal(h.videoB.paused, false);
+    assert.equal(h.videoA.classList.contains('is-front'), false);
+    rejectPlay(new Error('play failed'));
+    await Promise.resolve();
+    assert.equal(h.anim.frontVideo(), h.videoB);
+    assert.equal(h.reports[h.reports.length - 1]?.status, 'failed');
+
+    h.videoA.playResult = new Promise<void>((resolve) => {
+      finishPlay = resolve;
+    });
+    h.anim.switchTo('wait', false, null);
+    h.loader.requests[2].handlers.onObjectUrl('blob:retry');
+    h.videoA.fire('loadeddata');
+    assert.equal(h.anim.frontVideo(), h.videoB);
+    finishPlay();
+    await Promise.resolve();
+    assert.equal(h.anim.frontVideo(), h.videoA);
+    assert.equal(h.videoB.paused, true);
   });
 
   test('素材加载失败：点播回 failed，且释放挂起的换源', () => {
@@ -242,11 +281,12 @@ describe('createOwnAnimation —— 换源与回执', () => {
 });
 
 describe('createOwnAnimation —— 播完与冻结', () => {
-  test('播完先回 ended，再按动画池给判定', () => {
+  test('播完先回 ended，再按动画池给判定', async () => {
     const h = harness();
     h.anim.switchTo('idle1', true, 'pb-1');
     h.loader.requests[0].handlers.onObjectUrl('blob:1');
     h.videoB.fire('loadeddata');
+    await Promise.resolve();
     h.setCurrentAnim('idle1');
     const cue = h.anim.handleEnded({ currentTarget: h.videoB } as unknown as Event);
     assert.deepEqual(h.reports[h.reports.length - 1], { id: 'pb-1', status: 'ended', reason: undefined });
@@ -259,7 +299,7 @@ describe('createOwnAnimation —— 播完与冻结', () => {
     assert.deepEqual(cue, { kind: 'ignore' });
   });
 
-  test('戳脸片段正在加载时，上一段播完也要等戳脸出画并播完才接回待机', () => {
+  test('戳脸片段正在加载时，上一段播完也要等戳脸出画并播完才接回待机', async () => {
     const finished: string[] = [];
     const h = harness({
       finishReaction: (name) => {
@@ -270,32 +310,36 @@ describe('createOwnAnimation —— 播完与冻结', () => {
     h.anim.switchTo('click1', true, null);
     h.loader.requests[0].handlers.onObjectUrl('blob:click');
     h.videoB.fire('loadeddata');
+    await Promise.resolve();
     h.setCurrentAnim('surprise');
     h.anim.switchTo('surprise', true, null);
     h.videoB.onended?.({ currentTarget: h.videoB } as unknown as Event);
     h.loader.requests[1].handlers.onObjectUrl('blob:surprise');
     h.videoA.fire('loadeddata');
+    await Promise.resolve();
     h.videoA.onended?.({ currentTarget: h.videoA } as unknown as Event);
     assert.deepEqual(h.ended, [{ kind: 'ignore' }, { kind: 'interaction-done' }]);
     assert.deepEqual(finished, ['surprise']);
   });
 
-  test('拖拽中不推进动画链（但回执照旧）', () => {
+  test('拖拽中不推进动画链（但回执照旧）', async () => {
     const h = harness();
     h.anim.switchTo('idle1', true, 'pb-1');
     h.loader.requests[0].handlers.onObjectUrl('blob:1');
     h.videoB.fire('loadeddata');
+    await Promise.resolve();
     h.setDragging(true);
     const cue = h.anim.handleEnded({ currentTarget: h.videoB } as unknown as Event);
     assert.deepEqual(cue, { kind: 'ignore' });
     assert.deepEqual(h.reports[h.reports.length - 1], { id: 'pb-1', status: 'ended', reason: undefined });
   });
 
-  test('冻结：暂停前台并如实回 cancelled；解冻只翻转状态', () => {
+  test('冻结：暂停前台并如实回 cancelled；解冻只翻转状态', async () => {
     const h = harness();
     h.anim.switchTo('idle1', true, 'pb-1');
     h.loader.requests[0].handlers.onObjectUrl('blob:1');
     h.videoB.fire('loadeddata');
+    await Promise.resolve();
     const frozen = h.anim.setFrozen(true);
     assert.deepEqual(frozen, { kind: 'frozen' });
     assert.equal(h.videoB.paused, true, '冻结要把前台暂停');

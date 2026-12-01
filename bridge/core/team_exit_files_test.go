@@ -308,8 +308,9 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			e.noteWorkspaceFiles(exitWSKey, c.sent)
 			exitByCommand(t, e, exitWSKey, c.body)
 			inputWait(t, func() bool { return e.heldReportFor(7) != nil })
-			if got := p.filesTo("discord:chat1"); len(got) != 0 {
-				t.Fatalf("files reached the chat before the lead passed the report: %v", got)
+			// 12-01 「所有成品一出来就先贴给你，标『验收中』」: the files reach the chat at hold, before the verdict.
+			if got := p.filesTo("discord:chat1"); strings.Join(got, ",") != strings.Join(c.files, ",") {
+				t.Fatalf("files shown 验收中 at hold = %v, want %v", got, c.files)
 			}
 			if why := e.heldReportReviewProblem(e.heldReportFor(7)); (why != "") != c.block {
 				t.Fatalf("review problem = %q, want blocked=%v", why, c.block)
@@ -321,11 +322,13 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 				t.Fatal(err)
 			}
 			inputWait(t, func() bool { return len(p.sentTo("discord:chat1")) >= 1 })
-			t.Logf("chat post:\n%s", p.sentTo("discord:chat1")[0])
+			posts := p.sentTo("discord:chat1")
+			passed := posts[len(posts)-1]
+			t.Logf("chat post:\n%s", passed)
 			// #1982: what 「给你的」 names reaches the user in the post itself, not only the forum details.
 			if _, give, ok := strings.Cut(c.body, "给你的："); ok {
-				if u := exitURLRe.FindString(strings.SplitN(give, "\n", 2)[0]); u != "" && !strings.Contains(p.sentTo("discord:chat1")[0], u) {
-					t.Fatalf("the chat post lacks 「给你的」 %s: %q", u, p.sentTo("discord:chat1")[0])
+				if u := exitURLRe.FindString(strings.SplitN(give, "\n", 2)[0]); u != "" && !strings.Contains(passed, u) {
+					t.Fatalf("the chat post lacks 「给你的」 %s: %q", u, passed)
 				}
 			}
 			if len(c.files) > 0 {

@@ -84,6 +84,14 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		slog.Warn("team exit: refused, the caller is not the task's owner", "workspace", res.Workspace, "board", res.Board, "caller", e.name)
 		return res, fmt.Errorf("workspace exit: %s #%d: %w", res.Workspace, res.Board, ErrWorkspaceExitNotOwner)
 	}
+	if kind != exitKindFailed {
+		// products on disk, PR checks green: refused here, before the state moves and before the
+		// lead is woken (team_report_precheck.go). A failed report says what did not come out.
+		if pp := reportPrecheckProblems(ctx, body); pp != nil {
+			slog.Info("team exit: handback refused by the precheck", "workspace", res.Workspace, "board", res.Board, "problems", strings.Join(pp, " / "))
+			return res, fmt.Errorf("workspace exit: %w：\n- %s", ErrWorkspaceExitPrecheck, strings.Join(pp, "\n- "))
+		}
+	}
 
 	// The draft's headline is also the forwarding path's task identity. Never select
 	// a newer task from the workspace: an older report must not return that task.

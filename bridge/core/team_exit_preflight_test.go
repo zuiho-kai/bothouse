@@ -56,6 +56,8 @@ func TestEntryReportProblems(t *testing.T) {
 		{"command output", head + "入口自验：装好的发布包里跑\n```\n$ bothouse --version\nv1\n```\n", true, ""},
 		{"missing file", head + "入口自验：截图 /Users/x/nope.png\n", false, "/Users/x/nope.png"},
 		{"after blank line not evidence", head + "入口自验：看过\n\n/Users/x/shot.png\n", false, "入口自验"},
+		{"stops at said list without blank line", head + "入口自验：已跑通\n```\n$ ok\n```\n用户原话逐条：\n- 「q」—— 无关（/Users/x/nope.png）\n", true, ""},
+		{"stops at scope list without blank line", head + "入口自验：/Users/x/shot.png\n交接范围逐项：\n- 改：a —— 已改（不含 /Users/x/nope.png）\n", true, ""},
 		{"waiting outside", head + "等外部：没空卡\n再看：2h\n", true, ""},
 	} {
 		p := team.EntryReportProblems(c.body, have)

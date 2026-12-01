@@ -36,6 +36,7 @@ import _narrow_gate  # noqa: E402  缩范围句要有原话撑腰
 import _model  # noqa: E402  交活指定模型（_model.py）
 import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collaboration/local/hooks.py，没有就跳过）
 import _source  # noqa: E402  讨论原文导出、续派补导、转话文本（_source.py）
+import _said  # noqa: E402  用户原话清单：骨架逐条、新原话加行（_said.py）
 import _extra_action  # noqa: E402  --resume 的答复里用户原话没有的动作（出成品、登号、花钱……）拦下
 USER_SAID = []  # --user-said：用户点过头的原话片段（--resume 的 _extra_action.check 放行用；首次交活收下但不起作用）
 _QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
@@ -46,6 +47,7 @@ import board  # noqa: E402  任务板：交活时建条目、绑工作区（../g
 USAGE = ('用法：ws-handoff "<一句话任务>" --short 活名（≤20 字）    默认用这条，一句话交活：交接文件、原话、讨论原文都由程序写\n'
          '      ws-handoff <交接文件> "<一句话任务>" --short 活名（≤20 字） [--model <id> [--effort <级别>]]\n'
          '      ws-handoff --resume <编号> "<补充>"    任务板上已有的活（暂停、等你、等外部、已完成要返工）接着交给工作区\n'
+         '      --quote "MM-DD HH:MM" 一句话交活时点名更早的用户消息，可重复；本日可只写 HH:MM\n'
          '      --user-said "<用户原话>" 只对 --resume 的答复有用；首次交活收下但不起作用：要不要先问由工作区读原话定\n'
          "交接文件写在当前目录（角色目录）的 notes/<名>.md，不放 /tmp 这类公共目录：隔离和清理都管不到那里。\n"
          "交活是聊天频道收到大活后的第一步：不用先读 README 或本脚本源码。")
@@ -338,7 +340,10 @@ def kickoff_long():
     for p in (Path(__file__).resolve().parent / "bgrun", Path.home() / "im-bridge" / "bin" / "bgrun"):
         if p.is_file():
             return (f"超过 2 分钟的命令用 {p} <名字> <超时秒> <命令…> 起，结束会自动叫醒你：起完做不依赖它的部分，"
-                    "只剩等就结束本轮，不 sleep、不轮询、不另挂定时，也不把等它的事交给后台子 agent。")
+                    "只剩等就结束本轮，不 sleep、不轮询、不另挂定时，也不把等它的事交给后台子 agent。"
+                    # #2216 用户 12-01「后台的事一结束，程序直接推下一步…不等模型醒来」
+                    "下一步不用判断的（渲完压缩、CI 绿了合并）用 --then \"<下一条命令>\" 挂在同一条上，程序接着跑，"
+                    "整条跑完或失败才叫醒你；推完 PR 就挂 sh -c 'sleep 30; gh pr checks <号> --watch'（刚推完 CI 还没登记，直接 watch 会立刻报没有检查）。")
     return ""
 
 
@@ -427,12 +432,10 @@ SKELETON = "交回骨架"
 
 
 def word_rows(path):
-    """交回骨架的「用户原话逐条」：每句一行待填；没有原话可列时返回 []。"""
-    rows = []
-    for _, said in _source.user_words(path, include_appended=False):
-        said = " ".join(said.split())
-        rows.append(f"- 「{said}」—— （待填：做到没有、证据；和这件活无关写「无关」）")
-    return ["用户原话逐条："] + rows if rows else []
+    """交回骨架的「用户原话逐条」：这件活的用户原话清单（_said.rows：只取用户自己说的，回复时引的别人的话不进行），
+    每句一行待填；没有原话可列时返回 []。后来新说的由续派、转话追加成新行，打回挂在行下（_said.py）。"""
+    rows = _said.lines(_said.rows(path))
+    return [_said.LIST] + rows if rows else []
 
 
 def register_refs(nid):
@@ -545,6 +548,7 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
               f"它先检查再交；被退回就改 {draft}，把命令里的 - 换成它重交。回复里写的 [report] 桥不认。"
               f"被外部条件卡住做不下去：做完不依赖它的部分照常交回，细节里写「等外部：卡在什么」：等另一件任务板的活就写它的 #编号、等合并请求就贴链接，"
               f"不写「再看」——那件交回或收口、合并请求有动静，桥当场叫醒接着做（同 core/team/wait_external.go WaitAgainHint）；只有等时间（额度几点恢复）才加一行「再看：<最早能好的时候，如 2h、11-23 18:00>」。"
+              f"做完了不写这行（写「等外部：无」也按做完收）；本件自己没做完、要换会话接着做的，写「等外部：无」再加一行「再看：<多久后>」（#2219）。"
               + (f"\n\n【交接全文 {path}】\n{note.rstrip()}" if inline else ""))
     key = ws if ":" in ws else f"discord:{ws}"
     return [cc_bin(), "timer", "add", "-p", project or _team.project(), "-s", key, "--delay", KICKOFF_DELAY, "--timeout-mins", "0",
@@ -658,7 +662,8 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
             it = next((i for i in board.items() if i["id"] == nid), None)
     if it is None or not it.get("chat") or not os.path.isfile(it.get("where") or ""):
         sys.exit(f"ws-handoff: #{nid} 不是 ws-handoff 交的活，没法接回")
-    if not back and it.get("rework_cap") and it.get("paused"):
+    if not back and it.get("rework_cap") and it.get("paused") and not board.asking(it):
+        # 同一理由第二次打回已转给用户（board.reject 标成等待用户答复）：用户的答复照提问接回，不拦。
         # 返工上限（board.reject 第二次退回）：不再续做，等用户定；用户定了接着改，按用户的标准另交一次。
         sys.exit(f"ws-handoff: #{nid} {board.REWORK_CAP_WHY}，不再续做。先问用户（聊天频道已发 [ask]）；"
                  "用户定了接着改，把用户定的标准写进交接，用 ws-handoff 另交一次")
@@ -728,24 +733,28 @@ SHORT_HOW = ("活名是任务帖标题、置顶任务表和汇报里这件活的
              "比如 --short 帖子标题改成人话；不写编号、代号和只有你懂的叫法")
 
 
-def auto_notes(task: str) -> str:
-    """一句话交活：主角色只给一句话，交接文件由程序写进当前目录 notes/：原话节是交活前 3 小时这个聊天频道里
-    用户自己说的每条（桥的会话记录导出，同讨论原文 _source._history、is_user），那句话放进参考节。返回交接文件路径；
-    导出不到用户的话就退出，不交空交接。"""
+def auto_notes(task: str, stamps=()) -> str:
+    """一句话交活：原话只选当前用户轮次及显式点名；讨论全文单独保留。"""
     chat = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
     project = os.environ.get("CC_PROJECT", "")
     if ":" not in chat or not project:
         sys.exit("ws-handoff: 一句话交活要在桥的会话里跑（读 CC_SESSION_KEY、CC_PROJECT 导出原话）；不在桥里就写交接文件：\n" + USAGE)
-    start = _source._window_start("")
-    msgs, _ = _source._history(chat, project, start)
-    quotes = [(ts, who, c.strip()) for ts, who, c in msgs if _source.is_user(who, c or "")]
-    if not quotes:
-        sys.exit(f"ws-handoff: 这个聊天频道 {start:%H:%M} 以来没导出到用户的话，交接里没有原话；写交接文件再交：\n" + USAGE)
-    rows = [f"{who}（{ts[5:10]} {ts[11:16]}，原样）：\n{c}\n" for ts, who, c in quotes]
+    import _task_quotes
+    try:
+        quotes, start, omitted = _task_quotes.select(chat, project, stamps)
+    except ValueError as exc:
+        sys.exit(f"ws-handoff: {exc}")
+    # 原话中的 Markdown 标题不能变成交接小节；加一层引用，读取时按标记还原。
+    rows = [f"{who}（{ts[5:10]} {ts[11:16]}，原样）：\n{_source.AUTO_BODY}\n" +
+            "\n".join("> " + line for line in c.splitlines()) + "\n" for ts, who, c in quotes]
     d = Path.cwd() / "notes"
     d.mkdir(exist_ok=True)
     path = d / f"handoff-auto-{datetime.now():%m%d-%H%M%S}.md"
     path.write_text(f"# {task}\n\n## {_QUOTE_SEC}\n\n" + "\n".join(rows) + f"\n## {_source.LEAD_SAYS}\n\n{task}\n", encoding="utf-8")
+    append_source(str(path), chat, project, start=start)
+    if omitted:
+        print("ws-handoff: 以下用户消息只留作背景；属于本活的请用 --quote 点名：\n" +
+              "\n".join(f"  {ts[5:16].replace('T', ' ')} {text.splitlines()[0]}" for ts, _, text in omitted), file=sys.stderr)
     print(f"ws-handoff: 交接文件程序写好了 {path}（原话 {len(quotes)} 条，{start:%m-%d %H:%M} 起）", file=sys.stderr)
     return str(path)
 
@@ -801,11 +810,21 @@ def main(argv):
         k = argv.index("--short")
         short_name = argv[k + 1] if k + 1 < len(argv) else None
         argv = argv[:k] + argv[k + 2:]
+    stamps = []
+    while "--quote" in argv:
+        k = argv.index("--quote")
+        if k + 1 >= len(argv) or argv[k + 1].startswith("--"):
+            sys.exit("ws-handoff: --quote 后面要跟 MM-DD HH:MM 或 HH:MM")
+        stamps.append(argv[k + 1])
+        argv = argv[:k] + argv[k + 2:]
     bad = [a for a in argv if a.startswith("--")]  # 点名不认的参数：只打整段用法看不出错在哪个
     if bad:
         sys.exit("ws-handoff: 不认这些参数或后面缺值：" + "、".join(bad) + "。去掉它们和后面跟的值再交；要写的内容放进交接或任务句。\n" + USAGE)
-    if len(argv) == 1 and argv[0].strip():  # 一句话交活，交接文件程序写
-        argv = [auto_notes(argv[0]), argv[0]]
+    auto = len(argv) == 1 and bool(argv[0].strip())
+    if auto:  # 一句话交活，交接文件程序写
+        argv = [auto_notes(argv[0], stamps), argv[0]]
+    elif stamps:
+        sys.exit("ws-handoff: --quote 只用于一句话交活；显式交接请直接写用户原话节")
     if len(argv) != 2 or not argv[1].strip():
         sys.exit(USAGE)
     # 活名由交活人写，不再从任务句截字（没写就退回让写）。
@@ -878,7 +897,9 @@ def main(argv):
     # 交活前按原话和总目标搜旧定案，追加成交接的「旧定案（程序搜出）」节；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
     # 并照实打印（接回时重搜），都不拦交活
     recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
-    if append_source(path, said):
+    if auto:  # auto_notes 已保存同一份背景，不能立即再把背景追加成用户的新要求。
+        pass
+    elif append_source(path, said):
         print(f"ws-handoff: 已附「{SOURCE}」", file=sys.stderr)
     else:  # 这份交接交过（原话文件已在）：只把上次导出之后聊天频道里新说的补进去
         _source.append_new(path, said)

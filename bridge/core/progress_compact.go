@@ -226,9 +226,14 @@ type compactProgressWriter struct {
 	// moved: the card now lives only in that thread; this one was taken down (user 10-30: one
 	// task's three cards become the one in its thread). Steps still feed onStep.
 	moved bool
-	// maomao fork: the "等子 agent" line currently in items/entries ("" = none).
-	waitText     string
-	waitFallback string
+	// maomao fork: the "等子 agent" line currently in items/entries ("" = none), plus the
+	// snapshot saved before entering wait state so ClearSubAgentWait can restore items evicted
+	// by maxEntries=1 instead of leaving an empty payload.
+	waitText         string
+	waitFallback     string
+	preWaitItems     []ProgressCardEntry
+	preWaitEntries   []string
+	preWaitTruncated bool
 
 	// Throttle message edits to avoid platform rate limits (e.g. Discord ~5 edits/5s).
 	minUpdateInterval time.Duration
@@ -461,6 +466,9 @@ func (w *compactProgressWriter) appendEntry(item ProgressCardEntry, fallback str
 
 	switch w.style {
 	case progressStyleCard:
+		if postKind != taskPostLive {
+			w.preWaitItems, w.preWaitEntries, w.preWaitTruncated = nil, nil, false
+		}
 		if item.Kind == ProgressEntryToolUse {
 			w.steps++
 		}
@@ -576,7 +584,13 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 	if !w.enabled || w.failed || w.style != progressStyleCard {
 		return false
 	}
-	w.removeWaitLine()
+	if w.waitText == "" {
+		w.preWaitItems = append([]ProgressCardEntry(nil), w.items...)
+		w.preWaitEntries = append([]string(nil), w.entries...)
+		w.preWaitTruncated = w.truncated
+	} else {
+		w.removeWaitLine()
+	}
 	// The wait line is state redrawn in place on every tick (#2121/#2133, user 11-29 「每秒都记一次数」).
 	ok := w.appendEntry(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text, taskPostLive)
 	if ok && len(w.items) > 0 && len(w.entries) > 0 {
@@ -596,6 +610,18 @@ func (w *compactProgressWriter) ClearSubAgentWait() bool {
 	}
 	if w.waitText != "" {
 		w.removeWaitLine()
+		if len(w.items) == 0 && len(w.preWaitItems) > 0 {
+			w.items = w.preWaitItems
+			w.entries = w.preWaitEntries
+			w.truncated = w.preWaitTruncated
+		}
+		w.preWaitItems, w.preWaitEntries, w.preWaitTruncated = nil, nil, false
+		if len(w.items) == 0 {
+			// Wait line was the only item on the card (initial wait before the first step).
+			// Keep the card alive so subsequent steps update it (or DropEmpty deletes a
+			// 0-step card) instead of failing renderCard() on an empty payload.
+			return true
+		}
 		if !w.renderCard() {
 			return false
 		}

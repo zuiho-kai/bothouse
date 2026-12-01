@@ -471,3 +471,66 @@ func TestCompactProgressWaitLineNotCopiedAsNote(t *testing.T) {
 		t.Fatalf("notes copied to the post = %q", notes)
 	}
 }
+
+func TestClearSubAgentWaitAtStepZeroKeepsCardAlive(t *testing.T) {
+	p := &stubCompactProgressPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "cloud_web"},
+		style:              "card",
+		supportPayload:     true,
+	}
+	w := newCompactProgressWriter(context.Background(), p, "ctx", "antigravity", LangChinese, nil)
+	if !w.ShowSubAgentWait("在等模型 24 秒") {
+		t.Fatal("ShowSubAgentWait = false, want true")
+	}
+	if !w.ClearSubAgentWait() {
+		t.Fatal("ClearSubAgentWait at step 0 = false, want true")
+	}
+	if w.failed {
+		t.Fatal("ClearSubAgentWait at step 0 marked card failed (freezes card at step 0)")
+	}
+	if !w.AppendEvent(ProgressEntryToolUse, "ls", "Bash", "🔧 Bash") {
+		t.Fatal("AppendEvent after ClearSubAgentWait = false, want true")
+	}
+	if !w.Finalize(ProgressCardStateCompleted) {
+		t.Fatal("Finalize after ClearSubAgentWait = false, want true")
+	}
+	p.previewMu.Lock()
+	last := p.previewEdits[len(p.previewEdits)-1]
+	p.previewMu.Unlock()
+	payload, ok := ParseProgressCardPayload(last)
+	if !ok || payload.State != ProgressCardStateCompleted || payload.Steps != 1 {
+		t.Fatalf("final payload = %+v (ok=%v), want completed steps=1", payload, ok)
+	}
+}
+
+func TestClearSubAgentWaitWithMaxEntriesOneRestoresPreviousItem(t *testing.T) {
+	p := &stubCompactProgressPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "cloud_web"},
+		style:              "card",
+		supportPayload:     true,
+	}
+	w := newCompactProgressWriter(context.Background(), p, "ctx", "codex", LangChinese, nil)
+	w.maxEntries = 1
+	if !w.AppendEvent(ProgressEntryToolUse, "read report", "Read", "🔧 Read") {
+		t.Fatal("initial AppendEvent = false, want true")
+	}
+	if !w.ShowSubAgentWait("在等模型 24 秒") || !w.ShowSubAgentWait("在等模型 26 秒") {
+		t.Fatal("ShowSubAgentWait ticks failed")
+	}
+	if !w.ClearSubAgentWait() {
+		t.Fatal("ClearSubAgentWait after maxEntries=1 eviction = false, want true")
+	}
+	if w.failed {
+		t.Fatal("ClearSubAgentWait marked card failed after maxEntries=1 eviction")
+	}
+	if !w.Finalize(ProgressCardStateCompleted) {
+		t.Fatal("Finalize without further tools = false, want true")
+	}
+	p.previewMu.Lock()
+	last := p.previewEdits[len(p.previewEdits)-1]
+	p.previewMu.Unlock()
+	payload, ok := ParseProgressCardPayload(last)
+	if !ok || payload.State != ProgressCardStateCompleted || payload.Steps != 1 || len(payload.Items) == 0 || payload.Items[0].Tool != "Read" {
+		t.Fatalf("final payload = %+v (ok=%v), want completed steps=1 with restored Read item", payload, ok)
+	}
+}

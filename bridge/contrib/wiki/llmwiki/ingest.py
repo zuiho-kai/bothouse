@@ -748,6 +748,9 @@ R3 只写今天真发生的问题。某一类没有问题就写「无」，不�
 R4 每条反思给一个具体改法（改哪个脚本/流程/子 agent 定义/派活方式/wiki 页，改成什么），并标类别：
    a = {assistant}自己能改的（脚本、流水线提速、子 agent 定义、派活方式、wiki）；
    b = 要改常驻规则（{rules}、人设）。
+   提改法前先在 wiki 根目录跑 `python3 bin/search.py <改法的关键词>` 查同主题的旧决定（只读命中段）。命中用户已定的
+   结论且与改法相反时，不提相反改法，改成照写既定结论（如「维持 <既定结论>，不再重提」）（11-28 今日反思：11-26 提
+   「换新会话的线从 250k 降到 200k」，用户 10-24 早否过，11-28 又说「新的话他会等于重新读一遍…反而更浪费」）。
 R5 只改 {page}、{rc_page}、它们所在的 README、MEMORY.md、log.md。只读、不改：{rules}。不运行 git，不改 bin/、隐藏文件、其他页面。
 R6 b 类不自己改规则，只在 {rc_page} 写候选，由用户拍板。a 类也不在这里动手，写进「明早待办」，由{assistant}白天做。
 R7 资料可能分批送来。先读工作区已写的今天反思：本批增补、纠正并合并同一问题，保留前批仍有依据的结论和来源。
@@ -812,10 +815,12 @@ QUOTE = re.compile(r"(\d{2}-\d{2} (?:[0-9a-f]{8}|\d{2}:\d{2} [^\s「」『』]+)
 SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚本代写，你不改文件）只改") + """
 ## 交付（只交内容，不改任何文件；读文件可以用 cat、rg 这类只读命令；页面、待办、日志、篇幅都由脚本写）
 只输出一个 JSON 对象，不要别的文字：
-{"钱": {"无": true} 或 {"问题": "…", "来源": "…", "根因": "…", "改法": [{"类": "a", "内容": "…"}, {"类": "b", "内容": "规则草稿", "规则": "<文件>/<节>"}]},
+{"钱": {"无": true} 或 {"问题": "…", "来源": "…", "根因": "…", "改法": [{"类": "a", "内容": "…", "旧决定": "…"}, {"类": "b", "内容": "规则草稿", "规则": "<文件>/<节>", "旧决定": "…"}]},
  "慢": …, "返工": …, "答应了没做": …（同上）,
  "昨日对照": "<上一次的改法> → <对照数字>，生效/没生效/无对照"}
 - 「来源」是单独的字段，每个问题都要有；「问题」只写问题本身，不写「来源：…」。
+- 每条改法必填「旧决定」（R4，缺了打回）：写搜过的词和命中的同主题已定结论，格式「搜「<词>」：<页>:<行>「<原文短摘>」」；
+  没有同主题旧决定写「搜「<词>」：无」。脚本把非「无」的旧决定接在改法行后（「既定：…」）。
 - 来源里引用户的话只写 USER 行上的 U 编号（如 U17），脚本回填；数据包原句用『』逐字照抄，$ 数字照抄。
 - 一类有几个问题就写成数组 [{…}, {…}]。没有问题写 {"无": true}；证据不足写 {"无法判断": "原因"}。
 
@@ -2207,6 +2212,13 @@ def lint_errors():
     return "" if r.returncode == 0 else (r.stdout.strip() or r.stderr.strip()[-500:] or f"lint exit {r.returncode}")
 
 
+def free_ask(prompt):
+    """forum_rules.free_ask within this run's hard deadline (nightly caps it at stop_at): none after it, none, retries
+    included, running past it. A soft WIKI_STOP_AT alone still lets an admitted pass finish placing its threads."""
+    left = budget.remaining()
+    return forum_rules.free_ask(prompt, deadline=None if left is None else time.time() + left)
+
+
 def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
     """落帖（用户 11-30「我们要搭好框架……要全量做完」）：这一轮改过的事实页所在主题里，没标注的楼落进帖。
     links = invalidate.run(links=…) 交回的 [(页, 旧行原文, 推翻它的新行原文)]：新行接旧行的帖号，旧行是结论楼则新行接任结论。
@@ -2217,6 +2229,9 @@ def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
     exists = lambda rel: (root / rel).is_file()
     done = 0
     for topic in forum_rules.group_topics(invalidate.changed(root, head), exists):
+        if budget.exhausted():  # 12-01: 150 topics placed one by one ran 2 h past the night's deadline
+            log("forum: 到期限，余下主题留给 06:00 扫尾")
+            break
         try:
             rels = forum_rules.topic_pages(root, topic)
             pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
@@ -2231,7 +2246,7 @@ def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
                     k = next((i for i, line in enumerate(pages[rel]) if line.strip() == new.strip()), None)
                     if k is not None:
                         lk.append((rel, k, tag))
-            out, _ = forum_rules.plan(topic, pages, ask or forum_rules.free_ask, lk, mode="ingest", log=log)
+            out, _ = forum_rules.plan(topic, pages, ask or free_ask, lk, mode="ingest", log=log)
             for rel, ls in (out or {}).items():
                 if ls != pages[rel]:
                     (root / rel).write_text("\n".join(ls), encoding="utf-8")
@@ -2515,7 +2530,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
 
     def thread_ask(prompt):  # 落帖走免费号池；accept() 会跑多次（修正轮、合并后重验），同一份输入只问一次
         if prompt not in placed:
-            placed[prompt] = forum_rules.free_ask(prompt)
+            placed[prompt] = free_ask(prompt)
         return placed[prompt]
 
     def ask(prompt):  # 过时检测用这一轮自己的引擎；同一份输入（修正轮、合并后重验）只问一次
@@ -4189,7 +4204,7 @@ def restate_pass():
         ok, summary, _ = ((True, "resumed candidate", []) if pending else
                           restate.restate(WIKI, commit=True, label=label,
                                           ask=lambda prompt: json.dumps(profile_ask(prompt), ensure_ascii=False),
-                                          thread_ask=forum_rules.free_ask,  # 按帖修：免费号池（用户 11-30）
+                                          thread_ask=free_ask,  # 按帖修：免费号池（用户 11-30）
                                           log=lambda m: log(f"{label}: {m}")))
     except Exception as e:
         log(f"{label} failed: {type(e).__name__}: {e}")
@@ -4227,13 +4242,28 @@ def nightly(a):
     if left is not None:
         deadline = min(deadline, time.time() + left)
     log(f"nightly: shared stop_at={os.environ['WIKI_STOP_AT']} scheduler={os.environ.get('CC_JOB_DEADLINE', '')}")
+    # The night's deadline is also every model call's hard limit (budget.run, codex_retry admission, free_ask), not only
+    # a check between batches: 12-01 a review fix round admitted at 07:31 placed forum threads until 10:25 (stop_at 08:21).
+    with budget.cap(deadline):
+        night_stages(a, deadline)
+    log(f"nightly: ended stopped={budget.stopped()}")
+
+
+def night_stages(a, deadline):
+    def stage(name):  # no new stage once the deadline is reached; what is left runs the next night
+        stopped = budget.stopped()
+        log(f"nightly: stage={name} stopped={stopped}")
+        return not stopped
+
     log("nightly: stage=ingest")
     run(a, engines=[NIGHT_ENGINE])
     if ROUTE_DOWN:
         return  # the outage ends this round, including paid maintenance
-    log(f"nightly: stage=split stopped={budget.stopped()}")
+    if not stage("split"):
+        return
     split_pass(state())
-    log(f"nightly: stage=dream stopped={budget.stopped()}")
+    if not stage("dream"):
+        return
     dream(state(), deadline)  # before review: review backlog can eat the whole budget
     data_dir = bridge_data_dir()
     import manuals
@@ -4248,15 +4278,18 @@ def nightly(a):
         manuals.LINKS = []
         manuals.PENDING = data_dir / "skills" / "pending" / role
         manuals.ROLE = role
-    log(f"nightly: stage=manuals stopped={budget.stopped()}")
+    if not stage("manuals"):
+        return
     manuals.run(deadline=deadline, ask_fn=profile_ask, transcripts=ROOT)
-    log(f"nightly: stage=review stopped={budget.stopped()}")
+    if not stage("review"):
+        return
     review(state(), deadline)
-    log(f"nightly: stage=scold stopped={budget.stopped()}")
+    if not stage("scold"):
+        return
     scold_pass()
-    log(f"nightly: stage=restate stopped={budget.stopped()}")
+    if not stage("restate"):
+        return
     restate_pass()  # last: whatever budget is left; a skipped night just runs it the next night
-    log(f"nightly: ended stopped={budget.stopped()}")
 
 
 def lint_pass(db):
@@ -6275,6 +6308,15 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
     except ValueError as e:
         return f"REFLECT: answer is not the JSON object asked for ({e}); output only that JSON"
     fill = make_fill(citations, day)
+    # every fix carries 旧决定 (the search.py words and the settled conclusion it hit, or 无) before anything is written:
+    # a missing one goes back to the fix round (11-28 今日反思: 11-26 re-proposed a switch line the user refused 10-24)
+    nodec = [f"{cat}「{str(fx.get('内容') if isinstance(fx, dict) else fx)[:30]}」"
+             for cat in CATS for it in reflect_items(data.get(cat)) if not (it.get("无") and not it.get("问题"))
+             and not it.get("无法判断") for fx in as_list(it.get("改法"))
+             if not (isinstance(fx, dict) and str(fx.get("旧决定") or "").strip())]
+    if nodec:
+        return ("REFLECT R4: every 改法 needs 「旧决定」 — run `python3 bin/search.py <words>` and write "
+                "「搜「<词>」：<页>:<行>「<原文短摘>」」 or 「搜「<词>」：无」: " + "、".join(nodec))
     unsure = lambda cat: f"  - {cat}：无法判断（有数字或数据包原句对不上，见 .ingest.log）"  # not echoed: pack_misquotes
     body, todos, cands = [f"- {day} 反思"], [], []
     for cat in CATS:
@@ -6304,9 +6346,11 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
                 if not what:
                     log(f"reflect {day}: empty 改法 skipped in {cat}: {fx}")
                     continue
-                lines_.append(f"    - 改法 {kind}：{what}")
+                prior = fill(fx.get("旧决定"))  # a hit is shown with the fix, so the next day sees what was settled
+                shown = what if not prior or re.fullmatch(r"(?:.*[：:])?\s*无[。.]?", prior) else f"{what}（既定：{prior}）"
+                lines_.append(f"    - 改法 {kind}：{shown}")
                 if kind == "a":
-                    todos_.append((f"- 明早待办（{day} 反思，a 类）：{what}", f"（来源：{src}）"))
+                    todos_.append((f"- 明早待办（{day} 反思，a 类）：{shown}", f"（来源：{src}）"))
                 else:
                     rule = fill(fx.get("规则")) or "常驻规则"
                     cands_.append(f"- 是否把「{what}」加进 {rule}：{day} 今日反思（{src}）；dream 建议，用户未答复")
@@ -6627,8 +6671,10 @@ def main():
             rc = make_room(a.make_room)
             push()
         sys.exit(rc)
-    if ROLE_WIKI:  # 角色 wiki 的直接入口（手工触发、hook-run）也受同一兜底约束：没传期限就自设，见 budget.py
-        budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint else None)
+    # 没传期限的入口（SessionEnd hook 起的 --session、手工触发）都自设兜底时限，见 budget.py。原先只管角色 wiki：
+    # 12-01 主 wiki 的一个 --session 接手了夜里积下的整条队列，跑完又见新排队就再来一轮，10:53 起占 ingest 锁
+    # 两个半小时，回填一直等锁。白天单会话按 cron 默认的 30 分钟收；没做完的会话留着读取位置，下一轮 --pending 接着做。
+    budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint or a.session else None)
     while not budget.stopped():
         with open(LOCK, "w") as lk:
             try:

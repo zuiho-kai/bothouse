@@ -26,11 +26,13 @@ fi
 at=$(python3 -c 'import datetime,sys;print((datetime.datetime.now()+datetime.timedelta(minutes=int(sys.argv[1]))).strftime("%H:%M"))' "$mins")
 gate=${GATE_DIR:-$here/../gate}
 # setnext <编号> <几点> | setnext <编号> --restore '<JSON>'：只改「下次看」并重画置顶卡；
-#   打印两行：改前的 next 记录（JSON，回滚用）、条目的事情（定时描述要等于它，任务板靠它对上定时）
+#   打印两行：改前的 next 记录（JSON，回滚用）、条目的短名
 setnext() { BOARD_LATER=1 python3 -I "$gate/board.py" next "$@"; }
 out=$(setnext "$id" "$at") || exit 1
 prev=$(printf '%s\n' "$out" | sed -n 1p)
-what=$(printf '%s\n' "$out" | sed -n 2p)
+name=$(printf '%s\n' "$out" | sed -n 2p)
+# 到点时频道里那条「⏰ …」就是这个描述：写这次回来做什么，不原样重复交接长标题（12-01 #2231）
+what="到点回来看 #${id} ${name}：${todo}"
 # 卡片上有「下次看」⇔ 定时真挂上了：timer 失败就把 next 改回原值再报错
 "$cc" timer add -p "$proj" -s "$sk" --delay "$delay" --desc "$what" --prompt "【later 到点】任务板 #${id}：${todo}；做完：在工作区里用 ws-up --report 交回（交回后系统自动标完成，工作区里 board done 会被拒），在聊天频道收口才用 board done $id <返工次数> [原因]；没做完 later $id <延时> \"<到点要做什么>\" 再挂。" >/dev/null || {
   setnext "$id" --restore "$prev" >/dev/null || true

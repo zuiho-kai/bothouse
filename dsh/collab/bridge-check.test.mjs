@@ -90,7 +90,7 @@ test('#1798 self-check: a blocking apply warning (CLI not logged in) is where it
     const posted = [];
     checkPoster({ post: (_room, m) => posted.push(m.text) }, () => 1, join(f.dir, 'self-check.json'))(r);
     assert.match(posted[0], /^还没完全装好/);
-    assert.match(posted[0], /- Claude Code 还没登录：在终端运行 claude，按提示登录一次/);
+    assert.match(posted[0], /- Claude Code 还没登录：发消息叫它时会自动打开登录页，在浏览器里确认账号就行/);
     assert.doesNotMatch(posted[0], /装好了：|都已在线|reply language/);
   } finally { f.close(); }
   // Unknown codes and members fall back to the bridge's own words, cut to the first sentence.
@@ -100,7 +100,7 @@ test('#1798 self-check: a blocking apply warning (CLI not logged in) is where it
 test('#1798 blockingItems: one login item per member named in the warning, with its id and hint', () => {
   const ms = [{ id: 'cx', name: 'Codex', cli: 'codex' }, { id: 'cx2', name: '小码', cli: 'codex' }];
   const items = blockingItems([{ code: 'agent_not_logged_in', project: 'Codex,小码', blocking: true, message: 'x', fix: 'y' }], ms);
-  assert.deepEqual(items.map(i => [i.member, i.hint]), [['cx', '在终端运行 codex login，按提示登录一次'], ['cx2', '在终端运行 codex login，按提示登录一次']]);
+  assert.deepEqual(items.map(i => [i.member, i.hint]), [['cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行'], ['cx2', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行']]);
 });
 
 // The stand-in bothouse is a /bin/sh script, which Windows cannot spawn.

@@ -28,7 +28,7 @@ const WORKSPACE_TIMEOUT_MS = 30_000;
 const TOKEN_FILE = 'bot-token';
 // 来源：装桥后首次起后台、gate 导入 scorer、各成员拨进频道，隔离 HOME 实测一分钟内（install-walk-1119）；给 90 秒。
 const CHECK_WAIT_MS = 90_000;
-const CHECK_POLL_MS = 3_000;
+export const CHECK_POLL_MS = 3_000;
 /** #1884: after a member's connection drops, wait this long before asking the bridge (a restart we asked for comes back). */
 const REVIVE_WAIT_MS = 5_000;
 /** Why the gate did not start (POST /setup/gate/start reason, bridge core/gate_proc.go), in plain words. */
@@ -102,9 +102,10 @@ export function wikiProblem(steps) {
 
 /** How to log in each local CLI, in plain words (the bridge's own fix text is long and points at bothouse commands). */
 const LOGIN_HINTS = {
-  claude: '在终端运行 claude，按提示登录一次',
-  codex: '在终端运行 codex login，按提示登录一次',
-  gemini: '在终端运行 gemini，选 Login with Google 登录一次',
+  // #2228: the plugin opens their login itself (cli-login.mjs) when one is called.
+  claude: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
+  codex: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
+  gemini: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
   dsh: '在 设置 → 模型 里填 DeepSeek API Key',
 };
 
@@ -240,6 +241,12 @@ export class Bridge {
    * one setup apply warns with): { claudecode: 'logged_in' | 'not_logged_in' | 'unknown', … }. {} when there is
    * no bothouse yet or it does not answer (the CLIs are then taken in their usual order).
    */
+  /** #2230: run a member's role with the login in dir ('' = the CLI's default login); true when the bridge took it. */
+  async accountHome(memberId, dir) {
+    const r = await this.api('POST', `projects/${encodeURIComponent(memberId)}/account-home`, { home: dir });
+    return r?.ok === true;
+  }
+
   async cliLogins() {
     const bin = bridgeBinary(this.env);
     if (bin === undefined) return {};
@@ -509,15 +516,17 @@ export class Bridge {
    * <method> /api/v1/<what> on the running bridge's management server: { ok, status, data } (data: the
    * answer's "data", mgmtJSON), or undefined when it is not configured or not reachable.
    */
-  async api(method, what) {
+  async api(method, what, body) {
     let s;
     try { s = managementSettings(readFileSync(this.configFile, 'utf8')); } catch { return undefined; }
     if (!s.enabled) return undefined;
+    const headers = s.token ? { authorization: `Bearer ${s.token}` } : {};
+    if (body !== undefined) headers['content-type'] = 'application/json';
     try {
-      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers: s.token ? { authorization: `Bearer ${s.token}` } : {}, signal: AbortSignal.timeout(10_000) });
-      let body;
-      try { body = await res.json(); } catch { body = undefined; }
-      return { ok: res.ok, status: res.status, data: body?.data };
+      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+      let answer;
+      try { answer = await res.json(); } catch { answer = undefined; }
+      return { ok: res.ok, status: res.status, data: answer?.data };
     } catch {
       return undefined;
     }

@@ -497,6 +497,7 @@ type queuedMessage struct {
 // interactiveState tracks a running interactive agent session and its permission state.
 type interactiveState struct {
 	modelSettings SessionSettings // immutable startup selection; effort-only changes also recycle
+	accountHome   string          // immutable: the login directory the process was started with (#2230)
 	handoffID     string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
 	quotaScope    quotaScope      // immutable attribution captured at session creation
 	authorization *AuthorizationTurn
@@ -1020,6 +1021,10 @@ func (e *Engine) ReceiveMessage(p Platform, msg *Message) {
 }
 
 func (e *Engine) onPlatformReady(p Platform) {
+	// A key in platformReady means p was ready before: markPlatformUnavailable keeps it as false.
+	e.platformLifecycleMu.Lock()
+	_, reconnected := e.platformReady[p]
+	e.platformLifecycleMu.Unlock()
 	if !e.markPlatformReady(p) {
 		return
 	}
@@ -1033,6 +1038,10 @@ func (e *Engine) onPlatformReady(p Platform) {
 	if _, done := e.missedCaughtUp.LoadOrStore(p, true); !done {
 		skip := e.missedSkip
 		e.startMessageWorker(func() { e.catchUpMissed(p, skip) })
+	}
+	if reconnected {
+		// A report whose post failed while p was down goes out now, not at the next team watch tick.
+		e.startMessageWorker(func() { e.recoverPendingReports(true) })
 	}
 	e.releaseHoldOnce.Do(func() { e.startMessageWorker(e.resumeReleaseHolds) })
 }
@@ -1460,8 +1469,9 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		// lead-only board/workspace services before handling the next message.
 		e.setDynamicTeamLead(e.isTeamLead())
 	}
-	if msg.authorization == nil && msg.TaskForum == nil {
+	if msg.authorization == nil && msg.TaskForum == nil && !msg.Guest {
 		// #139 C: a user reply to a forwarded workspace [ask] goes back to that workspace.
+		// #2186 二审: a guest's reply never answers the owner's [ask] nor reaches a workspace.
 		if e.routeWorkspaceAnswer(p, msg) {
 			return
 		}
@@ -1478,7 +1488,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	// "/stop all" stops this bot's work in the whole channel. It runs before
 	// any mention/gate filtering so every bot in the channel honours it.
 	// A stop word that calls no bot (no @, no reply) means the same.
-	if msg.TaskForum == nil && !msg.FromBot && len(msg.Images) == 0 && (IsStopAllCommand(msg.Content) || e.isUnaddressedStop(msg)) {
+	if msg.TaskForum == nil && msg.steersWork() && len(msg.Images) == 0 && (IsStopAllCommand(msg.Content) || e.isUnaddressedStop(msg)) {
 		e.cmdStopAll(p, msg)
 		return
 	}
@@ -1547,7 +1557,8 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	}
 	interactiveKey := route.interactiveKey
 
-	if len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
+	// #2186: a guest's "/…", "!…" and "允许" are plain text for the role, never commands or a decision.
+	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
 		if e.handleCommand(p, msg, content) {
 			return
 		}
@@ -1556,13 +1567,13 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 
 	// Permission responses bypass the session lock.
 	// Must be after workspace resolution so interactiveKey is correct.
-	if e.handlePendingPermission(p, msg, content, interactiveKey) {
+	if !msg.Guest && e.handlePendingPermission(p, msg, content, interactiveKey) {
 		return
 	}
 
 	// "!" prefix: treat as shell command (same as /shell)
 	// Placed after permission handling so "!yes" doesn't hijack permission responses.
-	if len(msg.Images) == 0 && strings.HasPrefix(content, "!") {
+	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "!") {
 		shellCmd := strings.TrimSpace(content[1:])
 		if shellCmd != "" {
 			// Check disabled / admin just like handleCommand does for "shell"
@@ -1591,8 +1602,8 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		}
 	}
 
-	// Pending provider add (card-driven multi-step flow)
-	if e.handlePendingProviderAdd(p, msg, content, interactiveKey) {
+	// Pending provider add (card-driven multi-step flow); a guest's words never fill it (#2186 二审).
+	if !msg.Guest && e.handlePendingProviderAdd(p, msg, content, interactiveKey) {
 		return
 	}
 

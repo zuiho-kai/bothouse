@@ -102,6 +102,118 @@ class CompletedTaskResume(unittest.TestCase):
         self.assertEqual(row["post"], rec["post"])
         self.assertEqual(self.post_map.read_bytes(), self.original_map)
 
+    def test_resume_preserves_dispatcher_project_on_reoccupy_and_clears_stale_returned_at(self):
+        """board resume passes the task's dispatcher as CC_PROJECT to workspace claim and clears stale returned_at."""
+        claim_log = self.root / "claim.log"
+        bridge = self.root / "ok-bridge"
+        bridge.write_text(
+            "#!/bin/sh\n"
+            f"if [ \"$2\" = claim ]; then printf '%s %s\\n' \"$CC_PROJECT\" \"$*\" >> '{claim_log}'; fi\n"
+            "printf '{}\\n'\n"
+        )
+        bridge.chmod(0o755)
+        env = {**self.env, "CC_BIN": str(bridge), "CC_PROJECT": "lead_caller"}
+        rec = {
+            "id": 780, "what": "ownership resume", "who": "工作区3worker",
+            "dispatcher": "worker_proj", "status": "暂停", "paused": "12-01 05:00",
+            "where": str(self.root / "handoff.md"), "chat": "discord:chat-1",
+            "ws_was": "discord:ws-old", "returned_at": "2026-12-01T04:00:00+00:00",
+            "reviewer": "lead_caller",
+        }
+        self.active.write_text(json.dumps(rec) + "\n")
+        p = subprocess.run([sys.executable, "-I", str(HERE / "board.py"), "resume", "780"],
+                           env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("worker_proj workspace claim ws-old", claim_log.read_text())
+        row = json.loads(self.active.read_text())
+        self.assertEqual(row.get("ws"), "discord:ws-old")
+        self.assertNotIn("returned_at", row)
+        self.assertNotIn("reviewer", row)
+
+    def test_resume_without_rebind_and_pause_clear_stale_returned_at(self):
+        """Both board resume (even without workspace rebind) and board pause clear stale returned_at."""
+        rec = {
+            "id": 781, "what": "stale returned", "who": "worker",
+            "status": "已交回待验收", "where": str(self.root / "handoff.md"),
+            "chat": "discord:chat-1", "returned_at": "2026-12-01T04:00:00+00:00",
+            "reviewer": "lead",
+        }
+        self.active.write_text(json.dumps(rec) + "\n")
+        p = self.cli("pause", "781", "hold")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        paused_row = json.loads(self.active.read_text())
+        self.assertNotIn("returned_at", paused_row)
+        self.assertNotIn("reviewer", paused_row)
+        # Re-inject stale returned_at onto paused row without ws_was so resume runs without rebind.
+        paused_row["returned_at"] = "2026-12-01T04:00:00+00:00"
+        paused_row["reviewer"] = "lead"
+        self.active.write_text(json.dumps(paused_row) + "\n")
+        p = self.cli("resume", "781")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        resumed_row = json.loads(self.active.read_text())
+        self.assertNotIn("returned_at", resumed_row)
+        self.assertNotIn("reviewer", resumed_row)
+
+    def test_returned_ignores_timestamp_older_than_bound_and_accepts_newer(self):
+        """A delayed board returned with at < bound is rejected; at >= bound records normally."""
+        rec = {
+            "id": 782, "what": "late return", "who": "工作区3worker",
+            "status": "已交接", "where": str(self.root / "handoff.md"),
+            "chat": "discord:chat-1", "ws": "discord:ws-new",
+            "bound": "2026-12-01T05:00:00+00:00",
+        }
+        self.active.write_text(json.dumps(rec) + "\n")
+        stale = self.cli("returned", "782", "lead", "2026-12-01T04:50:00+00:00")
+        self.assertNotEqual(stale.returncode, 0)
+        row = json.loads(self.active.read_text())
+        self.assertEqual(row.get("ws"), "discord:ws-new")
+        self.assertNotIn("returned_at", row)
+
+        fresh = self.cli("returned", "782", "lead", "2026-12-01T05:05:00+00:00")
+        self.assertEqual(fresh.returncode, 0, fresh.stdout + fresh.stderr)
+        row = json.loads(self.active.read_text())
+        self.assertNotIn("ws", row)
+        self.assertEqual(row.get("returned_at"), "2026-12-01T05:05:00+00:00")
+
+    def test_resume_keeps_review_rejected_until_rebind(self):
+        """After board reject, board resume keeps review_rejected intact when bound has not changed; rebind clears it."""
+        rec = {
+            "id": 783, "what": "reject then resume", "who": "worker",
+            "status": "已交回待验收", "where": str(self.root / "handoff.md"),
+            "chat": "discord:chat-1",
+            "bound": "2026-12-01T04:00:00+00:00",
+            "returned_at": "2026-12-01T04:05:00+00:00",
+            "reviewer": "lead",
+        }
+        self.active.write_text(json.dumps(rec) + "\n")
+        rej = self.cli("reject", "783", "missing evidence")
+        self.assertEqual(rej.returncode, 0, rej.stdout + rej.stderr)
+        rejected = json.loads(self.active.read_text())
+        self.assertEqual(rejected.get("review_rejected"), "missing evidence")
+        self.assertEqual(rejected.get("bound"), "2026-12-01T04:00:00+00:00")
+
+        # Resume without workspace rebind: review_rejected must remain while bound is unchanged.
+        res = self.cli("resume", "783")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        resumed = json.loads(self.active.read_text())
+        self.assertEqual(resumed.get("review_rejected"), "missing evidence")
+        self.assertEqual(resumed.get("bound"), "2026-12-01T04:00:00+00:00")
+        self.assertNotIn("paused", resumed)
+
+        # Once rebind replaces bound atomically, review_rejected is cleared.
+        bridge = self.root / "rebind-bridge"
+        bridge.write_text("#!/bin/sh\nprintf '{}\\n'\n")
+        bridge.chmod(0o755)
+        resumed.update(paused="12-01 05:00", who="工作区3worker", ws_was="discord:ws-rebind")
+        self.active.write_text(json.dumps(resumed) + "\n")
+        res2 = subprocess.run([sys.executable, "-I", str(HERE / "board.py"), "resume", "783"],
+                              env={**self.env, "CC_BIN": str(bridge)}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(res2.returncode, 0, res2.stdout + res2.stderr)
+        rebound = json.loads(self.active.read_text())
+        self.assertNotIn("review_rejected", rebound)
+        self.assertNotEqual(rebound.get("bound"), "2026-12-01T04:00:00+00:00")
+        self.assertEqual(rebound.get("ws"), "discord:ws-rebind")
+
 
 if __name__ == "__main__":
     unittest.main()

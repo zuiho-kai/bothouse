@@ -113,6 +113,10 @@
   }
   button { font: inherit; color: inherit; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .joins:empty { display: none; }
+  .join-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line, #ddd); }
+  .join-ask button { padding: 4px 12px; border-radius: 6px; border: 1px solid var(--line, #ccc); background: none; color: inherit; cursor: pointer; }
+  .join-ask button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 
   /* ---------- 侧栏 ---------- */
   aside {
@@ -228,6 +232,17 @@
     max-width: 190px;
   }
   .mode:hover { background: var(--hover); }
+  /* #2186 二审 P2-4: the invite entry is a link styled as a header button: no underline, one line. */
+  a.mode {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 5px var(--sp-3);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  /* a.mode's own display would beat the browser's [hidden] rule, so the entry would show on a phone. */
+  a.mode[hidden] { display: none; }
 
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-4) 0 var(--sp-6); scrollbar-gutter: stable; }
 
@@ -414,6 +429,14 @@
     letter-spacing: .06em;
   }
   .member { display: flex; align-items: center; gap: var(--sp-3); padding: 5px var(--pad-x); border-radius: var(--r-sm); margin: 0 var(--sp-2); }
+  /* #2230 账号：每个命令行一行下拉，一键切换 */
+  .account { display: flex; flex-direction: column; gap: 4px; padding: 5px var(--pad-x); margin: 0 var(--sp-2); }
+  .account label { font-size: var(--fs-sm); color: var(--muted, var(--text)); }
+  .account select {
+    width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 5px var(--sp-2);
+    background: var(--input); color: var(--text); font: var(--fs-sm)/1.2 system-ui, -apple-system, "PingFang SC", sans-serif;
+  }
+  .account .status { font-size: var(--fs-xs); color: var(--faint); }
   .member:hover { background: var(--hover-soft); }
   .member .avatar { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--fs-sm); }
   .member-info { min-width: 0; }
@@ -619,6 +642,7 @@
     </button>
     <h1 class="title" id="title">#</h1>
     <span class="spacer"></span>
+    <a id="devicesLink" class="mode" href="devices" hidden>邀请朋友 / 手机</a>
     <select id="mode" class="mode" aria-label="派活方式">
       <option value="mixed">混合</option>
       <option value="solo">单模型多进程</option>
@@ -631,6 +655,7 @@
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M17 3.13a4 4 0 0 1 0 7.75"/></svg>
     </button>
   </div>
+  <div id="joins" class="joins"></div>
   <div id="log" role="log" aria-live="polite" aria-busy="true"></div>
   <div id="thinking"></div>
   <form id="form" class="composer"><textarea id="input" rows="1" placeholder="发消息，@成员 让它干活（Enter 发送，Shift+Enter 换行）" disabled></textarea></form>
@@ -703,6 +728,23 @@ $('scrim').addEventListener('click', closeDrawer);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.dataset.drawer) closeDrawer(); });
 narrow.addEventListener('change', closeDrawer);
 
+// #2186 审稿 7：朋友点邀请链接后，主人在频道页也能直接点同意，不用守在「其他电脑」页。
+function renderJoins(joins) {
+  $('joins').replaceChildren(...joins.map(j => {
+    const row = el('div', 'join-ask');
+    row.append(el('span', '', `「${j.name}」想通过邀请链接加入频道，同意后能看频道、发消息。`));
+    const yes = el('button', 'primary', '同意'), no = el('button', '', '不同意');
+    const decide = approve => {
+      yes.disabled = no.disabled = true;
+      api(`${ROOT}/collab/api/pair/joins/${j.id}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ approve }) })
+        .catch(err => { yes.disabled = no.disabled = false; alert(err.message.includes('403') ? '要在这台电脑上点同意' : err.message); });
+    };
+    yes.onclick = () => decide(true); no.onclick = () => decide(false);
+    row.append(yes, no);
+    return row;
+  }));
+}
+
 function renderRooms() {
   $('rooms').replaceChildren(...state.rooms.map(r => {
     const b = el('button', '', '');
@@ -721,7 +763,10 @@ function renderMembers() {
   const room = state.rooms.find(r => r.id === state.room);
   const channel = room?.parent_id ?? room?.id;
   const visible = state.members.filter(m => !m.rooms?.length || m.rooms.includes(channel));
-  const groups = [['Agent', visible.filter(m => m.kind !== 'human')], ['真人', visible.filter(m => m.kind === 'human')]];
+  // #2186 审稿 10：真人里也列出主人邀请进来的朋友；朋友看主人，叫「主人」不叫「我」。
+  const people = [...visible.filter(m => m.kind === 'human'), ...(state.guests || [])]
+    .map(m => ({ ...m, name: m.id === state.me && m.id !== 'owner' ? m.name + '（我）' : (m.id === 'owner' && state.me !== 'owner' && m.name === '我' ? '主人' : m.name) }));
+  const groups = [['Agent', visible.filter(m => m.kind !== 'human')], ['真人', people]];
   const nodes = [el('div', 'pane-head', '成员')];
   for (const [title, list] of groups) {
     if (!list.length) continue;
@@ -737,9 +782,44 @@ function renderMembers() {
       nodes.push(row);
     }
   }
+  nodes.push(...accountNodes());
   $('members').replaceChildren(...nodes);
   const names = visible.filter(m => busy.has(m.id)).map(m => m.name);
   $('thinking').textContent = names.length ? `${names.join('、')} 正在处理…` : '';
+}
+
+// #2230 账号：同一个命令行可以加好几个账号，选哪个，用它的成员下一条消息起就走哪个（正在回的那条先回完）。
+const ADD = '__add';
+function accountNodes() {
+  const list = state.accounts || [];
+  if (!list.length) return [];
+  const nodes = [el('h3', '', '账号')];
+  for (const c of list) {
+    const box = el('div', 'account');
+    const id = 'acct-' + c.cli;
+    const label = el('label', '', c.label); label.htmlFor = id;
+    const sel = el('select'); sel.id = id;
+    const opt = (value, text) => { const o = el('option', '', text); o.value = value; return o; };
+    sel.append(opt('', '本机默认登录'), ...c.accounts.map(a => opt(a.id, a.email || a.id)), opt(ADD, c.adding ? '正在登录新账号…' : '＋ 加一个账号'));
+    sel.value = c.active || '';
+    sel.disabled = !!c.adding;
+    const status = el('div', 'status', c.adding ? '浏览器里已打开登录页，用另一个账号登录' : '');
+    sel.onchange = async () => {
+      const v = sel.value;
+      try {
+        if (v === ADD) { sel.value = c.active || ''; await api(ROOT + '/collab/api/accounts/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, room_id: state.room }) }); }
+        else { await api(ROOT + '/collab/api/accounts/select', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, id: v || null }) }); status.textContent = '已切换：下一条消息起用这个账号'; }
+      } catch (e) { status.textContent = '没切成：' + e.message; sel.value = c.active || ''; }
+      loadAccounts();
+    };
+    box.append(label, sel, status);
+    nodes.push(box);
+  }
+  return nodes;
+}
+async function loadAccounts() {
+  try { state.accounts = (await api(ROOT + '/collab/api/accounts')).clis; } catch { state.accounts = []; }
+  renderMembers();
 }
 
 // ---- 消息正文渲染 ----
@@ -886,7 +966,9 @@ function attachmentList(list) {
 function replyQuote(q) {
   const box = el('button', 'reply-quote'); box.type = 'button';
   if (q.deleted) { box.append(el('span', 'rq-text', '原消息已撤回')); box.disabled = true; return box; }
-  box.append(el('span', 'rq-who', q.name), el('span', 'rq-text', q.text));
+  // #2186 审稿 10：朋友引用主人的消息，显示「主人」不显示「我」。
+  const who = q.author === 'owner' && state.me !== 'owner' && q.name === '我' ? '主人' : q.name;
+  box.append(el('span', 'rq-who', who), el('span', 'rq-text', q.text));
   box.onclick = () => {
     const target = $('log').querySelector(`.msg[data-id="${q.id}"]`);
     if (!target) return;
@@ -1007,10 +1089,12 @@ function messageNode(m) {
     return row;
   }
   const member = state.members.find(x => x.id === m.author);
-  row.append(avatar(m.author, m.name));
+  // #2186 多人：朋友看主人的消息，主人默认名「我」会被看成自己，改叫「主人」。
+  const shown = m.author === 'owner' && state.me !== 'owner' && m.name === '我' ? '主人' : m.name;
+  row.append(avatar(m.author, shown));
   const col = el('div');
   const head = el('div', 'head');
-  const who = el('span', 'who', m.name);
+  const who = el('span', 'who', shown);
   if (member && kindLabel[member.kind]) who.append(el('span', 'tag', kindLabel[member.kind]));
   head.append(who, el('span', 'when', fmtTime(m.created_at)));
   col.append(head);
@@ -1025,7 +1109,7 @@ function messageNode(m) {
     if (label) titleRow.append(el('span', 'chip', label));
     card.append(titleRow, isProgressMeta(meta) ? progressBody(m.text, meta.state) : renderBody(m.text, 'body'));
     // Pending permission card: one button per action, posting the decision (same route as a text reply).
-    if (meta.kind === 'permission' && meta.state === 'pending' && Array.isArray(meta.actions)) {
+    if (!state.guest && meta.kind === 'permission' && meta.state === 'pending' && Array.isArray(meta.actions)) {
       const bar = el('div', 'actions');
       for (const a of meta.actions) {
         const b = el('button', '', a.label);
@@ -1035,7 +1119,7 @@ function messageNode(m) {
       card.append(bar);
     }
     // 与原生频道页共用重试接口；后端把已受理的失败卡更新成 retried。
-    if (meta.state === 'failed') {
+    if (!state.guest && meta.state === 'failed') {
       const bar = el('div', 'actions');
       const retry = el('button', '', '重试');
       retry.type = 'button';
@@ -1276,12 +1360,15 @@ async function catchUp() {
 
 function connect() {
   const es = new EventSource(ROOT + '/collab/api/events');
-  es.onopen = () => catchUp().catch(console.warn);
+  es.onopen = () => { catchUp().catch(console.warn); loadAccounts(); };
   es.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'message') upsert(ev.message);
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
-    else if (ev.type === 'members') { state.members = ev.members; renderMembers(); }
+    else if (ev.type === 'members') { const grew = ev.members.length !== state.members.length; state.members = ev.members; renderMembers(); if (grew) loadAccounts(); }
+    else if (ev.type === 'accounts') loadAccounts();
+    else if (ev.type === 'guests') { state.guests = ev.guests || []; renderMembers(); } // #2186 二审 P2-2: friends show at once
+    else if (ev.type === 'joins') renderJoins(ev.joins || []);
     else if (ev.type === 'thinking') { state.thinking[ev.room_id] = ev.members; renderMembers(); }
   };
 }
@@ -1319,7 +1406,12 @@ $('form').addEventListener('submit', async (e) => {
   // #2190 审查 3: without DSH the page is the only way to pair a phone (DSH has its own devices page): on this computer, show 让手机连我.
   if (s.standalone && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) { const a = document.getElementById('phoneLink'); a.href = `${ROOT}/collab/devices`; a.hidden = false; }
   if (s.standalone) { kindLabel.dsh = ''; document.title = 'bothouse 频道'; document.querySelector('.pane-head').lastChild.textContent = 'bothouse'; document.querySelector('.pane-head .brand').textContent = 'b'; }
-  Object.assign(state, { me: s.me, rooms: s.rooms, members: s.members, thinking: s.thinking });
+  Object.assign(state, { me: s.me, guest: s.guest === true, guests: s.guests || [], rooms: s.rooms, members: s.members, thinking: s.thinking });
+  // #2186 审稿 P0-1/截图 2：朋友看不到、也改不了派活方式这类主人设置。
+  if (state.guest) $('mode').hidden = true;
+  // #2186 审稿 11：独立网页版没有别的入口进「其他电脑」，在频道页头上给本机主人留一个。
+  if (s.local && !state.guest) { $('devicesLink').href = ROOT + '/collab/devices'; $('devicesLink').hidden = false; }
+  renderJoins(s.joins || []);
   connect();
   await openRoom(s.rooms[0].id);
 })().catch(err => {

@@ -26,7 +26,8 @@
   #tips p:last-child { margin: 0; }
   button { display: block; width: 100%; font-size: 18px; padding: 12px; margin-top: 16px; }
   #app { flex: 1; width: 100%; border: 0; }
-  #app[hidden], #home[hidden] { display: none; }
+  /* 按钮写了 display:block，会盖掉 hidden，统一压回去。 */
+  [hidden] { display: none !important; }
   #home { order: -1; display: flex; gap: 8px; align-items: center; padding: 8px 12px; font-size: 14px; background: #2b6cb0; color: #fff; }
   #home span { flex: 1; }
   #home button { width: auto; margin: 0; padding: 4px 10px; font-size: 14px; }
@@ -36,6 +37,11 @@
   <h1 id="title">连到家里的电脑</h1>
   <p id="status">正在连接…</p>
   <div id="tips" hidden></div>
+  <form id="joinForm" hidden>
+    <p>朋友邀请你加入 bothouse 频道。填个名字，主人同意后就能聊天。</p>
+    <input id="joinName" maxlength="40" placeholder="你的名字" style="width:100%;box-sizing:border-box;font-size:18px;padding:10px">
+    <button type="submit">加入</button>
+  </form>
   <button id="retry" type="button" hidden>再试一次</button>
 </div>
 <iframe id="app" hidden title="频道"></iframe>
@@ -52,6 +58,15 @@ const KEEP = 'bothouse-phone';
 function readTarget() {
   const q = new URLSearchParams(location.hash.slice(1));
   let t = { h: q.get('h'), d: q.get('d'), t: q.get('t'), n: q.get('n') };
+  if (q.get('g')) t.g = '1';
+  // #2186: an invite link (h + i): this browser joins as a friend first, then keeps what it got.
+  if (t.h && q.get('i') && !t.d) {
+    let kept = null; try { kept = JSON.parse(localStorage.getItem(KEEP) || 'null'); } catch {}
+    // #2186 二审 P1-5: try what this browser kept, but hold on to the new invite — if the owner removed
+    // this browser meanwhile (page closed, never saw it), kicked() joins with the new link instead.
+    if (kept && kept.h === t.h && kept.d && kept.t) return { ...kept, invite: q.get('i') };
+    return { h: t.h, i: q.get('i'), n: t.n };
+  }
   if (t.h && t.d && t.t) { try { localStorage.setItem(KEEP, JSON.stringify(t)); } catch {} return t; }
   try { t = JSON.parse(localStorage.getItem(KEEP) || 'null'); } catch { t = null; }
   if (t && t.h && t.d && t.t) { history.replaceState(null, '', '#' + new URLSearchParams(t)); return t; }
@@ -70,7 +85,7 @@ function macKey() {
 const mac = async text => hex(await crypto.subtle.sign('HMAC', await macKey(), new TextEncoder().encode(text)));
 
 const OUTSIDE = '<p>在外面连不上家里的电脑：回家连上 WiFi 再点图标，或装 Tailscale（高阶）。</p>';
-function fail(text, tips) {
+function showFail(text, tips) {
   $('app').hidden = true;
   $('cover').hidden = false;
   $('status').textContent = text;
@@ -82,7 +97,47 @@ $('retry').onclick = () => connect();
 
 // ---- HTTP over the data channel -------------------------------------------------------------
 const T = window.__tunnel = { dc: null, n: 0, reqs: new Map(), streams: new Set() };
-T.send = m => T.dc.send(JSON.stringify(m));
+// 和电脑端 remote-p2p.mjs FRAME_MAX 同一份：一条超过 12 KiB 就拆段发（#2186 审稿 3，跨浏览器 16 KiB 以内才稳）。
+const FRAME_MAX = 12 * 1024;
+// 发送缓冲超过 1 MiB 先等它降下来再发（#2186 审稿 3 背压），同电脑端 HIGH_WATER。
+const HIGH_WATER = 1024 * 1024;
+let fid = 0;
+const bytes = t => new TextEncoder().encode(t).length;
+function drained(dc) {
+  if (dc.bufferedAmount <= HIGH_WATER) return Promise.resolve();
+  dc.bufferedAmountLowThreshold = HIGH_WATER >> 2;
+  // 断了也要放行，不然发到一半的 T.send 永远挂着（#2186 审稿 3）。
+  return new Promise((resolve, reject) => {
+    const done = () => { dc.removeEventListener('bufferedamountlow', ok); dc.removeEventListener('close', bad); dc.removeEventListener('error', bad); };
+    const ok = () => { done(); resolve(); }, bad = () => { done(); reject(new TypeError('Failed to fetch')); };
+    dc.addEventListener('bufferedamountlow', ok); dc.addEventListener('close', bad); dc.addEventListener('error', bad);
+  });
+}
+T.send = async m => {
+  const dc = T.dc, text = JSON.stringify(m);
+  if (bytes(text) <= FRAME_MAX) { dc.send(text); return; }
+  const step = FRAME_MAX >> 2, n = Math.ceil(text.length / step), f = ++fid;
+  for (let i = 0; i < n; i++) { await drained(dc); dc.send(JSON.stringify({ t: 'frag', f, i, n, s: text.slice(i * step, (i + 1) * step) })); }
+};
+const frags = new Map();
+// 同电脑端 remote-p2p.mjs FRAG_MAX_PARTS/FRAG_MAX_OPEN/FRAG_PART_MAX（#2186 二审 P1-4 小边角）。
+const FRAG_MAX_PARTS = 1024, FRAG_MAX_OPEN = 16;
+function unframe(m) {
+  // 分片序号/总数越界、单段不是字符串或大过一段正常分片：直接丢掉，不建表、不存（#2186 二审小边角）。
+  if (!Number.isInteger(m.n) || m.n < 1 || m.n > FRAG_MAX_PARTS || !Number.isInteger(m.i) || m.i < 0 || m.i >= m.n) return undefined;
+  if (typeof m.s !== 'string' || bytes(m.s) > FRAME_MAX) return undefined;
+  let p = frags.get(m.f);
+  if (p === undefined) {
+    if (frags.size >= FRAG_MAX_OPEN) return undefined;
+    frags.set(m.f, p = { got: 0, n: m.n, s: [] });
+  }
+  if (p.n !== m.n) return undefined;
+  if (p.s[m.i] === undefined) p.got++;
+  p.s[m.i] = m.s;
+  if (p.got < m.n) return undefined;
+  frags.delete(m.f);
+  return p.s.join('');
+}
 function b64(buf) { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); }
 function unb64(s) { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; }
 async function encode(path, init) {
@@ -101,7 +156,7 @@ async function encode(path, init) {
 function open(req, handler) {
   const id = ++T.n;
   T.reqs.set(id, handler);
-  T.send({ t: 'req', id, ...req });
+  T.send({ t: 'req', id, ...req }).catch(() => handler.gone());
   return id;
 }
 T.fetch = async (path, init = {}) => {
@@ -112,17 +167,31 @@ T.fetch = async (path, init = {}) => {
     const id = open(req, {
       head: m => { head = m; },
       data: m => parts.push(unb64(m.b)),
-      end: () => resolve(new Response(head.status === 204 ? null : new Blob(parts), { status: head.status, headers: { 'content-type': head.headers['content-type'] || '' } })),
+      // 204/205/304 不能带内容（Response 构造器会抛错）；没收到头当 502（#2186 审稿 10）。
+      end: () => {
+        if (head === undefined || head.status < 200 || head.status > 599) return resolve(new Response(null, { status: 502 }));
+        const empty = [204, 205, 304].includes(head.status);
+        resolve(new Response(empty ? null : new Blob(parts), { status: head.status, headers: head.headers || {} }));
+      },
       gone: () => reject(new TypeError('Failed to fetch')),
     });
-    init.signal?.addEventListener('abort', () => { T.reqs.delete(id); T.send({ t: 'cancel', id }); reject(new DOMException('Aborted', 'AbortError')); });
+    init.signal?.addEventListener('abort', () => { T.reqs.delete(id); T.send({ t: 'cancel', id }).catch(() => {}); reject(new DOMException('Aborted', 'AbortError')); });
   });
 };
-T.blob = async path => URL.createObjectURL(await (await T.fetch(path)).blob());
+T.blob = async path => {
+  const r = await T.fetch(path);
+  if (!r.ok) throw new Error('blob ' + r.status);
+  return URL.createObjectURL(await r.blob());
+};
+// 浏览器 EventSource 默认重连间隔约 3 秒（HTML 标准 server-sent events「reconnection time」实现常见值）。
+const SSE_RETRY_MS = 3000;
 // An EventSource lookalike: opens the stream now and again after every reconnect.
 T.stream = (path, es) => {
   T.streams.add(es);
   es._start = () => {
+    // 只留一条流：先撤掉排着的重连和旧流（#2186 审稿 4）。
+    clearTimeout(es._retry); es._retry = undefined;
+    es._cancel?.(); es._cancel = undefined;
     if (es.readyState === 2 || T.dc === null || T.dc.readyState !== 'open') return;
     const dec = new TextDecoder();
     let buf = '';
@@ -137,16 +206,18 @@ T.stream = (path, es) => {
           if (data !== '' || /^data:/m.test(block)) es._emit('message', new MessageEvent('message', { data }));
         }
       },
-      end: () => { es.readyState = 0; es._emit('error', new Event('error')); },
-      gone: () => { es.readyState = 0; es._emit('error', new Event('error')); },
+      // 像浏览器自带的 EventSource 一样，流断了过几秒自己重连（#2186 审稿 4）；整条直连断了由 connect() 重连后统一重开。
+      end: () => { es._cancel = undefined; es.readyState = 0; es._emit('error', new Event('error')); es._retry = setTimeout(() => es._start(), SSE_RETRY_MS); },
+      gone: () => { es._cancel = undefined; es.readyState = 0; es._emit('error', new Event('error')); },
     });
-    es._cancel = () => { T.reqs.delete(id); try { T.send({ t: 'cancel', id }); } catch {} };
+    es._cancel = () => { T.reqs.delete(id); try { T.send({ t: 'cancel', id }).catch(() => {}); } catch {} };
   };
   es._start();
 };
 function onTunnel(raw) {
   let m; try { m = JSON.parse(raw); } catch { return; }
-  const h = T.reqs.get(m.id);
+  const h = m.t === 'frag' ? undefined : T.reqs.get(m.id);
+  if (m.t === 'frag') { const whole = unframe(m); if (whole === undefined) return; return onTunnel(whole); }
   if (h === undefined) return;
   if (m.t === 'head') h.head(m);
   else if (m.t === 'data') h.data(m);
@@ -155,6 +226,7 @@ function onTunnel(raw) {
 function tunnelDown() {
   for (const h of T.reqs.values()) h.gone();
   T.reqs.clear();
+  frags.clear();
 }
 
 // Runs inside the frame before the channel page's own script.
@@ -162,14 +234,24 @@ const SHIM = `<script>(()=>{const T=parent.__tunnel;
 window.fetch=(i,o)=>T.fetch(typeof i==='string'?i:String(i.url||i),o||{});
 window.EventSource=class{constructor(u){this.url=String(u);this.readyState=0;this.onopen=null;this.onmessage=null;this.onerror=null;this._l={};T.stream(this.url,this)}
 addEventListener(t,f){(this._l[t]||(this._l[t]=[])).push(f)}removeEventListener(t,f){this._l[t]=(this._l[t]||[]).filter(x=>x!==f)}
-_emit(t,e){try{this['on'+t]&&this['on'+t](e)}catch(x){console.warn(x)}for(const f of this._l[t]||[])f(e)}close(){this.readyState=2;T.streams.delete(this);this._cancel&&this._cancel()}};
-const fix=n=>{if(n.tagName!=='IMG')return;const s=n.getAttribute('src');if(!s||!s.startsWith('/collab/'))return;n.removeAttribute('src');T.blob(s).then(u=>{n.src=u}).catch(()=>{})};
-new MutationObserver(ms=>{for(const m of ms){if(m.type==='attributes')fix(m.target);else for(const n of m.addedNodes){if(n.nodeType!==1)continue;fix(n);n.querySelectorAll&&n.querySelectorAll('img').forEach(fix)}}}).observe(document,{subtree:true,childList:true,attributes:true,attributeFilter:['src']});
+_emit(t,e){try{this['on'+t]&&this['on'+t](e)}catch(x){console.warn(x)}for(const f of this._l[t]||[])f(e)}close(){this.readyState=2;T.streams.delete(this);clearTimeout(this._retry);this._retry=undefined;this._cancel&&this._cancel()}};
+const d=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'src');const sa=Element.prototype.setAttribute;
+const load=(n,s)=>{T.blob(s).then(u=>{const f=()=>setTimeout(()=>URL.revokeObjectURL(u),60000);n.addEventListener('load',f,{once:true});n.addEventListener('error',f,{once:true});d.set.call(n,u)}).catch(()=>{n.dispatchEvent(new Event('error'))})};
+Object.defineProperty(HTMLImageElement.prototype,'src',{configurable:true,get(){return d.get.call(this)},set(v){const s=String(v);if(s.startsWith('/collab/'))load(this,s);else d.set.call(this,v)}});
+Element.prototype.setAttribute=function(k,v){if(this instanceof HTMLImageElement&&String(k).toLowerCase()==='src'&&String(v).startsWith('/collab/'))return load(this,String(v));return sa.call(this,k,v)};
+const fix=n=>{if(n.tagName!=='IMG')return;const s=n.getAttribute('src');if(!s||!s.startsWith('/collab/'))return;n.removeAttribute('src');load(n,s)};
+new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes){if(n.nodeType!==1)continue;fix(n);n.querySelectorAll&&n.querySelectorAll('img').forEach(fix)}}).observe(document,{subtree:true,childList:true});
+document.addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a[href^="/collab/"]');if(!a)return;e.preventDefault();const w=a.getAttribute('download');
+// 先同步开窗保住点击手势（#2186 二审小边角：带 download 的非图片附件也一样）；拿到 blob 后
+// 普通链接直接导航过去，附件在那个手势开出的窗口里用 download 锚点触发，文件名不丢。
+const win=window.open('','_blank');
+T.fetch(a.getAttribute('href')).then(r=>{if(!r.ok)throw 0;return r.blob()}).then(b=>{const u=URL.createObjectURL(b);if(w===null){if(win)win.location.href=u;else{const x=document.createElement('a');x.href=u;x.target='_blank';document.body.append(x);x.click();x.remove()}}else{const d=win&&win.document&&win.document.body?win.document:document;const x=d.createElement('a');x.href=u;x.download=w||'';d.body.append(x);x.click();x.remove();if(win)setTimeout(()=>{try{win.close()}catch(_){}},1000)}setTimeout(()=>URL.revokeObjectURL(u),60000)}).catch(()=>{try{win&&win.close()}catch(_){}alert('打开失败')})},true);
 })()<\/script>`;
 
 let loaded = false;
 async function showApp() {
-  if (loaded) { for (const es of T.streams) es._start(); return; }
+  // 重连成功：把出错时盖上的遮罩撤掉，回到聊天（#2186 审稿 2）。
+  if (loaded) { $('cover').hidden = true; $('app').hidden = false; for (const es of T.streams) es._start(); return; }
   const r = await T.fetch('/collab', { headers: { accept: 'text/html' } });
   if (!r.ok) throw new Error('page ' + r.status);
   const html = await r.text();
@@ -182,6 +264,20 @@ async function showApp() {
   try { if (!standalone && !localStorage.getItem(KEEP + '-home')) $('home').hidden = false; } catch {}
 }
 $('homeOk').onclick = () => { $('home').hidden = true; try { localStorage.setItem(KEEP + '-home', '1'); } catch {} };
+
+// 被主人移出：忘掉这台电脑的旧凭证，主人再发的新邀请链接才进得来（#2186 审稿 P1-5）；收起「加到主屏幕」提示，标题改回来（审稿 11）。
+function kicked(fail) {
+  try { localStorage.removeItem(KEEP); } catch {}
+  // #2186 二审 P1-5: opened from a new invite link: join with it right away rather than report the old removal.
+  if (target && target.invite) {
+    history.replaceState(null, '', '#' + new URLSearchParams({ h: target.h, i: target.invite, ...(target.n ? { n: target.n } : {}) }));
+    location.reload();
+    return;
+  }
+  $('home').hidden = true;
+  if (target && target.n) $('title').textContent = '连到 ' + target.n;
+  return fail('主人已把你移出频道。', '<p>要再加入，请向主人要新的邀请链接。</p>');
+}
 
 // ---- connecting ------------------------------------------------------------------------------
 let pc = null, busy = false;
@@ -197,56 +293,133 @@ function iceDone(p) {
 function opened(p, dc) {
   return new Promise((resolve, reject) => {
     dc.onopen = () => resolve();
-    p.addEventListener('connectionstatechange', () => { if (p.connectionState === 'failed') reject(new Error('p2p')); });
+    const bad = () => { if (['failed', 'closed'].includes(p.connectionState) || ['failed', 'closed'].includes(p.iceConnectionState)) reject(new Error('p2p')); };
+    p.addEventListener('connectionstatechange', bad);
+    p.addEventListener('iceconnectionstatechange', bad);
   });
 }
 function reply(dc) {
   return new Promise((resolve, reject) => {
     dc.onmessage = e => { try { const m = JSON.parse(e.data); if (m.t === 'auth-ok') resolve(); else reject(new Error('auth')); } catch { reject(new Error('auth')); } };
+    dc.onclose = () => reject(new Error('p2p'));
   });
 }
+// 每一步最多等这么久，超时按连不上处理，不再卡死在「正在连接」（#2186 审稿 6）。
+// 收集地址同电脑端 GATHER_MAX_MS；打通加认证给 20 秒：实测外网直连 3～5 秒（#2186 走查）。
+const GATHER_MAX_MS = 5000, OPEN_MAX_MS = 20000;
+const within = (pr, ms, ok) => Promise.race([pr, new Promise((resolve, reject) => setTimeout(() => ok ? resolve() : reject(new Error('p2p')), ms))]);
+
+// ---- #2186 joining by invite ---------------------------------------------------------------
+const sha = async text => hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+const utf8 = t => new TextEncoder().encode(t);
+// 邀请秘密分两份（#2186 审稿 P0-2，同电脑端 pairing.mjs inviteId/inviteKey）：编号经我们服务器找邀请，签名钥匙只在两头，不上网。
+const inviteId = secret => sha('bh-invite-id|' + secret);
+async function inviteKey(secret) {
+  const base = await crypto.subtle.importKey('raw', utf8(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const raw = await crypto.subtle.sign('HMAC', base, utf8('bh-invite-key'));
+  return crypto.subtle.importKey('raw', raw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+}
+// 等主人点同意期间切后台再回来，不重置表单、不再发第二份请求（#2186 审稿 8）。
+let joining = false;
+async function join(name) {
+  if (joining) return;
+  joining = true;
+  try { await joinOnce(name); } finally { joining = false; }
+}
+// 中继最长等 120 秒（tunnel-relay requestTimeoutMs），再多等 10 秒才算手机这边的网断了。
+const JOIN_FETCH_MS = 130000;
+async function joinOnce(name) {
+  $('joinForm').hidden = true; $('retry').hidden = true; $('tips').hidden = true;
+  $('status').textContent = '已发出请求，等 ' + (target.n || '主人') + ' 的主人在电脑上点同意…';
+  if (!target.t) {
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    target.t = btoa(String.fromCharCode(...raw)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  const inv = await inviteId(target.i), th = await sha(target.t);
+  const key = await inviteKey(target.i);
+  const sig = async text => hex(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)));
+  for (;;) {
+    const ts = Date.now();
+    let r;
+    try {
+      r = await fetch('/h/' + target.h + '/signal', { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(JOIN_FETCH_MS), body: JSON.stringify({ join: { inv, th, name }, ts, mac: await sig(`${target.h}|join|${inv}|${th}|${ts}|${name}`) }) });
+    } catch { return showFail('手机现在上不了网。', '<p>网络好了再点「再试一次」。</p>'); }
+    // 中继等太久会先放弃（504），主人还没点：接着等。
+    if (r.status === 504 || r.status === 524) continue;
+    if (r.status === 503) return showFail('主人的电脑现在不在线。', '<p>请主人打开电脑上的 bothouse 后，再点「再试一次」。</p>');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) return showFail(j.error || ('加入失败（' + r.status + '）'));
+    if (j.mac !== await sig(`${target.h}|joined|${th}|${j.d}|${ts}`)) return showFail('收到的连接信息校验没通过，已拒绝。');
+    const kept = { h: target.h, d: j.d, t: target.t, n: target.n || '', g: '1' };
+    try { localStorage.setItem(KEEP, JSON.stringify(kept)); } catch {}
+    history.replaceState(null, '', '#' + new URLSearchParams(kept));
+    Object.assign(target, kept); delete target.i;
+    $('retry').onclick = () => connect();
+    joining = false;
+    return connect();
+  }
+}
+$('joinForm').onsubmit = e => { e.preventDefault(); const n = $('joinName').value.trim(); if (!n) return $('joinName').focus(); join(n); };
 
 async function connect() {
-  if (busy) return;
-  if (target === null) return fail('这个图标还没和电脑配对。', '<p>先回家连上 WiFi，在电脑 bothouse 的「其他电脑」里点「让手机连我」，用手机相机扫二维码。</p>');
+  if (busy || joining) return;
+  if (target && target.i) {
+    $('status').textContent = '';
+    $('joinForm').hidden = false; $('retry').hidden = true;
+    $('retry').onclick = () => { $('joinForm').hidden = false; $('retry').hidden = true; $('tips').hidden = true; $('status').textContent = ''; };
+    return;
+  }
+  if (target === null) return showFail('这个图标还没和电脑配对。', '<p>先回家连上 WiFi，在电脑 bothouse 的「其他电脑」里点「让手机连我」，用手机相机扫二维码。</p>');
   busy = true;
   $('retry').hidden = true; $('tips').hidden = true;
   if (!loaded) { $('cover').hidden = false; $('status').textContent = '正在连接 ' + (target.n || '家里的电脑') + '…'; }
   try { pc?.close(); } catch {}
   const p = pc = new RTCPeerConnection({ iceServers: STUN.map(urls => ({ urls })) });
+  // 没连成的这一次，关掉它占的连接（#2186 审稿 6）。
+  const fail = (text, tips) => { try { p.close(); } catch {} return showFail(text, tips); };
+  let made = null;
   try {
     const dc = p.createDataChannel('dsh', { ordered: true });
     await p.setLocalDescription(await p.createOffer());
-    await iceDone(p);
+    await within(iceDone(p), GATHER_MAX_MS, true);
     const sdp = p.localDescription.sdp;
     const ts = Date.now();
     let r;
     try {
-      r = await fetch('/h/' + target.h + '/signal', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ d: target.d, ts, sdp, mac: await mac(`${target.h}|${target.d}|${ts}|offer|${sdp}`) }) });
+      // 手机网半开时别一直卡在「正在连接」（#2186 审稿 6）。
+      r = await fetch('/h/' + target.h + '/signal', { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(OPEN_MAX_MS), body: JSON.stringify({ d: target.d, ts, sdp, mac: await mac(`${target.h}|${target.d}|${ts}|offer|${sdp}`) }) });
     } catch { busy = false; return fail('手机现在上不了网。', '<p>网络好了再点「再试一次」。</p>'); }
     if (r.status === 503) { busy = false; return fail('家里的电脑现在不在线。', '<p>电脑可能关机、睡眠了，或者 bothouse 没开。打开后再点「再试一次」。</p>'); }
     const j = await r.json().catch(() => ({}));
+    if (j.code === 'revoked' && target.g) { busy = false; return kicked(fail); }
     if (!r.ok || j.error) { busy = false; return fail(j.error || ('连接失败（' + r.status + '）')); }
     if (j.mac !== await mac(`${target.h}|${target.d}|${ts}|answer|${j.sdp}`)) { busy = false; return fail('收到的连接信息校验没通过，已拒绝。'); }
     await p.setRemoteDescription({ type: 'answer', sdp: j.sdp });
-    await opened(p, dc);
+    await within(opened(p, dc), OPEN_MAX_MS);
     const ok = reply(dc);
     dc.send(JSON.stringify({ t: 'auth', token: target.t }));
-    await ok;
+    await within(ok, OPEN_MAX_MS);
     dc.onmessage = e => onTunnel(e.data);
     dc.onclose = () => { if (T.dc === dc) { T.dc = null; tunnelDown(); connect(); } };
-    T.dc = dc;
+    T.dc = made = dc;
     busy = false;
+    // The kept credential still works: the icon keeps it, not the invite it was opened with (#2186 二审 P1-5).
+    if (target.invite) { delete target.invite; history.replaceState(null, '', '#' + new URLSearchParams(target)); }
     await showApp();
   } catch (err) {
     busy = false;
+    // 首次拉页面失败时别让 onclose 又触发重连、盖掉这条提示（#2186 审稿 6）。
+    if (made !== null && T.dc === made) { made.onclose = null; T.dc = null; tunnelDown(); }
+    if (String(err && err.message) === 'auth' && target.g) return kicked(fail);
     if (String(err && err.message) === 'auth') return fail('这台手机已被电脑断开。', '<p>要再连，请回家连上 WiFi，在电脑上点「让手机连我」重新扫码。</p>');
     return fail('连不上家里的电脑。', OUTSIDE);
   }
 }
+// 页面开着时又点了主人新发的邀请链接（只有 # 后面变了，浏览器不会重新载入）：重新载入按新链接走（#2186 审稿 P1-5）。
+window.addEventListener('hashchange', () => location.reload());
 // Back from the lock screen or another app: reconnect if the link dropped meanwhile.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && (T.dc === null || T.dc.readyState !== 'open')) connect(); });
-if (target && target.n) { document.title = target.n; $('title').textContent = '连到 ' + target.n; }
+if (target && target.n) { document.title = target.n; $('title').textContent = (target.i ? '加入 ' : '连到 ') + target.n; }
 connect();
 </script>
 </body>

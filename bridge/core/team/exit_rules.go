@@ -65,6 +65,19 @@ type teamExitRulesDoc struct {
 		Sep       string `json:"sep"`
 		Missing   string `json:"missing"`
 	} `json:"scope"`
+	Said struct {
+		ListRe        string `json:"list_re"`
+		RowRe         string `json:"row_re"`
+		BounceRe      string `json:"bounce_re"`
+		NoEvidenceOK  string `json:"no_evidence_ok_re"`
+		IrrelevantRe  string `json:"irrelevant_re"`
+		EvidenceRe    string `json:"evidence_re"`
+		QuoteRunes    int    `json:"quote_runes"`
+		Sep           string `json:"sep"`
+		Missing       string `json:"missing"`
+		NoEvidence    string `json:"no_evidence"`
+		BouncedIgnore string `json:"bounced_irrelevant"`
+	} `json:"said"`
 	Entry struct {
 		LabelRe     string `json:"label_re"`
 		PathRe      string `json:"path_re"`
@@ -110,6 +123,7 @@ type teamExitRules struct {
 	background, todo, detail, added, give, giveNone, giveItem                          *regexp.Regexp
 	artNotes, artCompare, artImage                                                     *regexp.Regexp
 	scopeSection, scopeItem, scopeKeyStop                                              *regexp.Regexp
+	saidList, saidRow, saidBounce, saidSkip, saidIrrelevant, saidEvidence              *regexp.Regexp
 	ccOnly, ccSource                                                                   *regexp.Regexp
 	entryLabel, entryPath, entryFile, entryURL                                         *regexp.Regexp
 	srTodo, srEnd, srNone, srAskLine, srHand, srMine, srNeg, srOnlyUser                *regexp.Regexp
@@ -142,6 +156,8 @@ func parseTeamExitRules(b []byte) (*teamExitRules, error) {
 		{&r.giveItem, r.Summary.GiveItemRe},
 		{&r.artNotes, r.Art.NotesRe}, {&r.artCompare, r.Art.CompareRe}, {&r.artImage, r.Art.ImageRe},
 		{&r.scopeSection, r.Scope.SectionRe}, {&r.scopeItem, r.Scope.ItemRe}, {&r.scopeKeyStop, r.Scope.KeyStopRe},
+		{&r.saidList, r.Said.ListRe}, {&r.saidRow, r.Said.RowRe}, {&r.saidBounce, r.Said.BounceRe},
+		{&r.saidSkip, r.Said.NoEvidenceOK}, {&r.saidIrrelevant, r.Said.IrrelevantRe}, {&r.saidEvidence, r.Said.EvidenceRe},
 		{&r.ccOnly, r.Generic.CCOnlyRe}, {&r.ccSource, r.Generic.SourceRe},
 		{&r.entryLabel, r.Entry.LabelRe}, {&r.entryPath, r.Entry.PathRe}, {&r.entryFile, r.Entry.FileRe},
 		{&r.entryURL, r.Entry.URLRe},
@@ -602,7 +618,7 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 				fence = !fence
 				continue
 			}
-			if !fence && (t == "" || ExitRules.entryLabel.MatchString(lines[j])) {
+			if !fence && entrySectionBoundary(lines[j]) {
 				break
 			}
 			block = append(block, lines[j])
@@ -631,6 +647,31 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 		return []string{ExitRules.Entry.Missing}
 	}
 	return nil
+}
+
+// entrySectionBoundary reports whether line opens a new report section (so EntryReportProblems stops
+// scanning before subsequent sections such as 「用户原话逐条：」 when no blank line separates them).
+func entrySectionBoundary(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "#") {
+		return true
+	}
+	for _, re := range []*regexp.Regexp{
+		ExitRules.entryLabel,
+		ExitRules.saidList,
+		ExitRules.detail,
+		ExitRules.todo,
+		ExitRules.added,
+		ExitRules.give,
+		ExitRules.background,
+		ExitRules.srEnd,
+	} {
+		if re != nil && re.MatchString(line) {
+			return true
+		}
+	}
+	return strings.HasPrefix(t, "交接范围逐项：") || strings.HasPrefix(t, "交接范围逐项:") ||
+		strings.HasPrefix(t, WaitExternalWhy) || strings.HasPrefix(t, "再看：") || strings.HasPrefix(t, "再看:")
 }
 
 // GenericReportProblems: a [report] whose 「我加的：」 line says a product capability was made for

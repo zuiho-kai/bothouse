@@ -185,6 +185,10 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 			if sc := team.ScopeReportProblems(notes, body); sc != nil {
 				problems, legacy = append(problems, sc...), false
 			}
+			// every row of the user-words checklist answered again, 做到 with evidence (team/said_rows.go)
+			if sr := team.SaidRowsReportProblems(notes, body); sr != nil {
+				problems, legacy = append(problems, sr...), false
+			}
 			// a report that says it produced a document carries it: a file or a link (team_exit_files.go)
 			if dp := reportDeliverableProblems(sessionKey, body, item); dp != nil {
 				problems, legacy = append(problems, dp...), false
@@ -612,7 +616,7 @@ var askRef = regexp.MustCompile(`\bask-[0-9a-f]{8}\b`)
 // [ask]: the answer is posted in the workspace and handed to the asking bot's
 // workspace session. It returns true when the message was consumed.
 func (e *Engine) routeWorkspaceAnswer(p Platform, msg *Message) bool {
-	if msg == nil || msg.FromBot || p == nil {
+	if !msg.steersWork() || p == nil {
 		return false
 	}
 	ch := msg.ChannelID

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/config"
+	"github.com/chenhg5/cc-connect/core"
 )
 
 const petUsage = `Usage: bothouse pet <start|stop|status|skin>
@@ -438,17 +439,19 @@ func newDshPetClient(port int) *dshPetClient {
 	return &dshPetClient{base: fmt.Sprintf("http://127.0.0.1:%d/dsh-pet-7340", port), port: port, http: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// petWorkState maps a bothouse role status to a dsh-pet work-status tier ("" = idle → clear the slot).
-func petWorkState(status string) string {
+// petWorkState keeps one value per pet update, including activities that share an animation.
+func petWorkState(status string, activity core.RoleActivity) string {
 	switch status {
-	case "thinking":
-		return "thinking"
+	case "thinking", "error":
+		return status
 	case "working":
+		switch activity {
+		case core.RoleActivityResearch, core.RoleActivityEdit, core.RoleActivityCommand, core.RoleActivityWaiting:
+			return string(activity)
+		}
 		return "working"
 	case "celebrate":
 		return "success"
-	case "error":
-		return "error"
 	}
 	return ""
 }
@@ -461,10 +464,10 @@ type petRelay struct {
 
 	mu     sync.Mutex
 	bound  map[string]string    // role_key → avatar pack ("" = none) of the roles bound to dsh-pet and enabled
-	status map[string]string    // role_key → role status
+	status map[string]string    // role_key → pet update
 	names  map[string]string    // role_key → display name
 	assign map[string]petAssign // role_key → its pet (one role, one pet, #549)
-	sent   map[string]string    // pet id → last work-status sent ("" = cleared)
+	sent   map[string]string    // pet id → last update sent ("" = cleared)
 	talk   *petTalk             // sessions, recent lines and pending 对话 of the bound roles (pet_api.go)
 	logf   func(string, ...any)
 	// out replaces the HTTP calls in tests: pet is the pet id, kind a work-status tier, "" (clear) or "speech".
@@ -498,10 +501,11 @@ func (r *petRelay) roleOf(pet string) string {
 }
 
 type petRole struct {
-	RoleKey     string `json:"role_key"`
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name"`
-	Status      string `json:"status"`
+	RoleKey     string            `json:"role_key"`
+	Name        string            `json:"name"`
+	DisplayName string            `json:"display_name"`
+	Status      string            `json:"status"`
+	Activity    core.RoleActivity `json:"activity"`
 }
 
 type petEvent struct {
@@ -680,7 +684,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 		r.mu.Lock()
 		r.status = map[string]string{}
 		for _, role := range snap.Roles {
-			r.status[role.RoleKey] = role.Status
+			r.status[role.RoleKey] = petWorkState(role.Status, role.Activity)
 			r.names[role.RoleKey] = petRoleName(role)
 		}
 		r.mu.Unlock()
@@ -698,7 +702,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 	_, bound := r.bound[ev.RoleKey]
 	r.names[ev.RoleKey] = petRoleName(ev.Role)
 	if ev.Role.Status != "" {
-		r.status[ev.RoleKey] = ev.Role.Status
+		r.status[ev.RoleKey] = petWorkState(ev.Role.Status, ev.Role.Activity)
 	}
 	r.mu.Unlock()
 	if !bound {
@@ -717,7 +721,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 		r.mu.Lock()
 		pet := r.petOf(ev.RoleKey)
 		r.mu.Unlock()
-		r.send(pet, petWorkState(ev.Type))
+		r.send(pet, petWorkState(ev.Type, ""))
 	default:
 		r.apply()
 	}
@@ -739,7 +743,7 @@ func (r *petRelay) apply() {
 	r.mu.Lock()
 	var list []one
 	for role := range r.bound {
-		list = append(list, one{r.petOf(role), petWorkState(r.status[role])})
+		list = append(list, one{r.petOf(role), r.status[role]})
 	}
 	r.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].pet < list[j].pet })
@@ -768,12 +772,19 @@ func (r *petRelay) send(pet, state string) {
 
 // emit must be called with r.mu held. ?pet= writes that pet's own work-status slot (bothouse fork of
 // dsh-pet, src/host/routes/state.ts), so the pets of different roles move on their own.
-// task is always null: the role's name over its own pet's head said nothing new and stayed up the whole
-// time the role worked (user 11-26「头上一直有他们名字的气泡 感觉没必要」); null also clears a name an
-// older relay left in the slot. The work animation is unchanged.
-func (r *petRelay) emit(pet, state string) {
+// task is null to clear any old role name. The renderer localizes the activity hint.
+func (r *petRelay) emit(pet, update string) {
+	state, activity := update, ""
+	switch core.RoleActivity(update) {
+	case core.RoleActivityResearch:
+		state, activity = "thinking", update
+	case core.RoleActivityEdit, core.RoleActivityCommand:
+		state, activity = "working", update
+	case core.RoleActivityWaiting:
+		activity = update
+	}
 	if r.out != nil {
-		r.out(pet, state, "")
+		r.out(pet, state, activity)
 		return
 	}
 	var err error
@@ -781,7 +792,7 @@ func (r *petRelay) emit(pet, state string) {
 	if state == "" {
 		err = r.pet.do("DELETE", q, nil)
 	} else {
-		err = r.pet.do("POST", q, map[string]any{"state": state, "task": nil})
+		err = r.pet.do("POST", q, map[string]any{"state": state, "task": nil, "activity": activity})
 	}
 	if err != nil {
 		r.logf("work-status %s %q: %v", pet, state, err)

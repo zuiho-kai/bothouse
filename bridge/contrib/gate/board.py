@@ -293,7 +293,8 @@ def _status_awaits_release(status):
     for text in (s, s.replace(" ", "")):
         m = _RELEASE_LEAD.match(text)
         if m:
-            return not text[m.end():].lstrip("：:，,、 ").startswith(("会", "后"))
+            rest = text[m.end():].lstrip("：:，,、 ")
+            return not (rest.startswith(("会", "后")) or WAIT_NONE.match(rest))  # 「等发布：无」不是在等（#2219）
     return any(_RELEASE_ANY.search(c) and "发布会" not in c for c in re.split(r"[，,；;。]", s))
 
 
@@ -306,12 +307,18 @@ def wait_kind_of(it):
             return "external"
         if why.startswith(ASK_LEAD_WHY):
             return "lead"  # 提问先到主角色：不算等用户，帖子不标「等你」、不 @ 用户
-        if WAIT_USER_RE.search(why):
+        if says_wait(WAIT_USER_RE, why):
             return _user_or_lead(it)
         return ""
     if it.get("await_deploy") or _status_awaits_release(it.get("status")):
         return "release"
-    return _user_or_lead(it) if WAIT_STATUS_RE.search(it.get("status") or "") else ""
+    return _user_or_lead(it) if says_wait(WAIT_STATUS_RE, it.get("status")) else ""
+
+
+def says_wait(rx, text):
+    """text 里写着 rx（等用户、待用户）且后面不是「：无」「：没有」这类没在等的话（#2219 同 WAIT_NONE）。"""
+    text = text or ""
+    return any(not WAIT_NONE.match(text[m.end():].lstrip("：: ")) for m in rx.finditer(text))
 
 
 def _user_or_lead(it):
@@ -640,7 +647,8 @@ class LaterLimit(Exception):
 
 def set_next(nid, nxt=None, restore=None):
     """later 用：只改条目的「下次看」。nxt 给几点就设上；restore 给改前的记录（{} = 原来没有）就原样放回。
-    返回 (改前的 next 记录, 事情)；没这个编号返回 None。本角色 24 小时内已挂满 LATER_MAX 次抛 LaterLimit（带次数）。"""
+    返回 (改前的 next 记录, 短名)；没这个编号返回 None。短名进到点提醒，不用整条事情：
+    12-01 #2231 用户看不懂每半小时那条把交接长标题原样重复的提醒（「根本看不懂全量是什么意思」）。本角色 24 小时内已挂满 LATER_MAX 次抛 LaterLimit（带次数）。"""
     keys = ("next", "next_ts", "later_at")
     with _locked():
         cur = _read_locked()
@@ -664,7 +672,7 @@ def set_next(nid, nxt=None, restore=None):
         if not hit.get("ch") and _cur_channel():
             hit["ch"] = _cur_channel()
         _write(cur)
-    return prev, hit.get("what", "")
+    return prev, short(hit)
 
 
 def _moves_ws(old_who, new_who):
@@ -890,6 +898,8 @@ def pause(nid, why=None, ordered=False):
             hit.pop(k, None)  # 暂停比待办更急：从待办挪出来，进团队板的「暂停」块
         hit.pop("unpruned", None)  # 重新暂停：自动收起按新的暂停重新判（见 prune_why）
         hit.pop("wait_until", None)  # 新的暂停盖掉旧的到点重试（#1976：改成等用户后还挂着 09:59 重跑）；wait_external 随后重设
+        hit.pop("returned_at", None)
+        hit.pop("reviewer", None)
         ws = hit.pop("ws", None)  # 交接已放回桥（main 里 park）；ws_was 留着，resume 时向桥收回（reoccupy）
         if ws:
             hit["ws_was"] = ws
@@ -1142,14 +1152,31 @@ def _head_checks(pr):
     return commit["oid"], out
 
 
-WAIT_EXT_LINE = re.compile(r"(?m)^[\s>*\-【\[]*等外部[】\]]?\s*[：:]\s*\S")  # 同桥 core/team/wait_external.go waitExternalLine
+WAIT_EXT_LINE = re.compile(r"(?m)^[\s>*\-【\[]*等外部[】\]]?[ \t]*[：:][ \t]*(.+?)\s*$")  # 同桥 core/team/wait_external.go waitExternalLine
+WAIT_AGAIN_LINE = re.compile(r"(?m)^[\s>*\-【\[]*再看[】\]]?\s*[：:]\s*\S")
+WAIT_AGAIN_INLINE = re.compile(r"再看[】\]]?\s*[：:]\s*\S")
+# 「等外部：无。」「没有（…）」「不用」说的是没在等，「无法推送」「没空卡」才是卡住（#2219：#2050、#2082、#2217 做完了
+# 写「无。」被当成等外部暂停、到点空派）。同桥 waitNone；两边跑同一份样例 core/team/testdata/wait_external_cases.json。
+WAIT_NONE = re.compile(r"^(?:无|没有|没|不用|不需要|无需|暂无|none|n/?a)(?:$|[\s。．.，,；;：:（(、!！\-—])", re.I)
+
+
+def report_waits_outside(text):
+    """交回正文是不是在等外部（同桥 core/team/wait_external.go waitExternal 的 ok）：有「等外部：」行且不是「无」；
+    写「无」又带「再看：」的是本件没做完、到点换会话接着做，照旧算等。"""
+    m = WAIT_EXT_LINE.search(text or "")
+    if not m:
+        return False
+    why = m.group(1).strip()
+    if why and not WAIT_NONE.match(why):
+        return True
+    return bool(WAIT_AGAIN_LINE.search(text) or WAIT_AGAIN_INLINE.search(why))
 
 
 def wait_report_pr_problem(text):
     """工作区交回写了「等外部」又带合并请求链接时，先核它当前提交的检查（ws-up --report 调）：一项都没出结论
     （刚推完就交）不收；有失败而交回里没点名的不收。返回退回理由，没问题返回空串；gh 查不到不拦。
     来源：#1855 主角色 11-21 定「刚推提交且该提交检查无结论时拒收等外部」——#1850 推完没等，格式检查 20 秒就红。"""
-    if not WAIT_EXT_LINE.search(text):
+    if not report_waits_outside(text):
         return ""
     for url in dict.fromkeys(m.group(0) for m in PR_URL.finditer(text)):
         pr = _pr_query(url)
@@ -1504,10 +1531,11 @@ def reoccupy(it, ws):
     cc, chat = _cc_bin(), it.get("chat")
     if not cc or not chat or not ws:
         return None
+    env = dict(os.environ, CC_PROJECT=it["dispatcher"]) if it.get("dispatcher") else None
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
         p = subprocess.run([cc, "workspace", "claim", ws.split(":", 1)[-1], "--session-key", chat, "--board", str(it["id"])],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         return f"问不到桥这个工作区眼下归谁（{e}）"
     if p.returncode != 0:
@@ -1700,6 +1728,21 @@ def set_tier(nid, tier):
     return True
 
 
+def _iso_ts(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(re.sub(r"\.\d+", lambda m: m[0][:7].ljust(7, "0"), value.strip()).replace("Z", "+00:00"))
+        return dt.timestamp(), dt.tzinfo is not None
+    except ValueError:
+        return None
+
+
+def _ts_before(left, right):
+    a, b = _iso_ts(left), _iso_ts(right)
+    return a is not None and b is not None and a[1] == b[1] and a[0] < b[0]
+
+
 def returned(nid, reviewer, at=None, bound=None, receipt=None):
     """Record a delivered report, not acceptance. Repeated reports keep the deadline."""
     with _locked():
@@ -1728,7 +1771,9 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
             for key in ("done_at", "auto_pruned", "returned_at"):
                 hit.pop(key, None)
             cur.append(hit)
-        if hit.get("returned_at"):
+        if at and _ts_before(at, hit.get("bound")):
+            return False
+        if hit.get("returned_at") and not (hit.get("ws") and _ts_before(hit["returned_at"], hit.get("bound"))):
             if bound is not None:
                 _write(cur)
             return True
@@ -1792,7 +1837,15 @@ def reject(nid, reason, user_change=False):
         hit["reject_reasons"] = rounds
         # 返工上限（11-06 用户：评审死循环）：第二次退回不再续做，停下等用户定；ws-handoff --resume 会拒。
         capped = len(rounds) >= REWORK_CAP
-        if capped:
+        same = capped and any(same_reason(reason, r) for r in rounds[:-1])
+        if same:
+            # 同一个理由打回第二次（用户 12-01「同一个理由第二次打回，直接转给你定，不再打第三圈」）：
+            # 不再在主角色和工作区之间转圈，直接等用户答复（ask.to=user：任务帖标「等你」并 @ 用户），用户答了照提问接回。
+            hit["rework_cap"] = True
+            hit.pop("review_rejected", None)
+            hit["ask"] = {"title": f"两次打回同一个理由：{_reason_gist(reason)}", "to": "user", "kind": "成品", "at": _bound_now()}
+            hit["pause_why"] = f"{ASK_WHY}：两次打回同一个理由"
+        elif capped:
             hit["rework_cap"] = True
             hit["pause_why"] = f"{REWORK_CAP_WHY}：" + reason
         else:
@@ -1803,31 +1856,98 @@ def reject(nid, reason, user_change=False):
         snap = dict(hit)
     if capped:
         # 只有真发出去才说「已发」（#1492 常识：做了才记做过）
+        if same:
+            return "same" if _ask_rework_cap(snap, same=True) else "same_unsent"
         return "capped" if _ask_rework_cap(snap) else "capped_unsent"
     return True
 
 
 REWORK_CAP = 2
 REWORK_CAP_WHY = "两轮未过，等用户"
+SAME_QUOTE_MIN = 4  # 引号里去标点后至少几个字才算引了同一句：一两个字（「视频」）到处都有，不算
+# 两次理由算「高度相近」的门槛：去标点后的字符 bigram Jaccard ≥ 0.6。
+# 为什么是 0.6：中文没有分词，字符 bigram 是最便宜的近似。主要靠「引了同一句」认同一理由（打回必须引原话，
+# ../lead/_bounce.py）；这个门槛只兜「几乎原样再打一次」：只换几个字、加一句客气话的两句在 0.75 上下，
+# 换了一条真不同的理由在 0.3 以下（#2167 两次打回措辞不同，算出 0.26，测试里的两条不同理由 0.03），0.6 两边都留了余量。
+# #2167 那种只改字眼的打回，在新规矩下第一次就过不了 _bounce（没引原话），轮不到这里。
+SAME_JACCARD = 0.6
 
 
-def _ask_rework_cap(it):
+def _reason_norm(s):
+    return re.sub(r"[\W_]+", "", s or "")
+
+
+_QUOTE = r"「([^」]*)」|“([^”]*)”|『([^』]*)』"
+# 标明是依据的引句：紧跟在「原话」「验收标准」后面的那一句（「用户 12-01 14:29 原话「…」」「验收标准「…」」）。
+_CITED = re.compile(r"(?:原话|验收标准)[：:\s]*(?:" + _QUOTE + ")")
+
+
+def _reason_quotes(s, pat=_QUOTE):
+    qs = re.findall(pat, s or "")
+    return {n for g in qs for n in [_reason_norm("".join(g))] if len(n) >= SAME_QUOTE_MIN}
+
+
+def same_reason(a, b):
+    """两次打回是不是同一个理由：引了同一句依据（去标点后相同且至少 SAME_QUOTE_MIN 字，且至少一次标明是
+    「原话」或「验收标准」），或去标点后字符 bigram 的 Jaccard ≥ SAME_JACCARD。
+    只认标明的依据：打回里还会给界面上的名字、搜索词打引号（#2221 两次都写了「你的回答」「h3 生成视频」），
+    那是在说问题出在哪，不是理由；两次依据是「我们不需要很重什么注册…」和「回答输入框可以保留」，方向相反，
+    却被当成同一理由转给用户（用户 12-01「为什么同一理由这不是不一样吗」）。"""
+    if (_reason_quotes(a) & _reason_quotes(b)) & (_reason_quotes(a, _CITED) | _reason_quotes(b, _CITED)):
+        return True
+    na, nb = _reason_norm(a), _reason_norm(b)
+    ga = {na[i:i + 2] for i in range(len(na) - 1)}
+    gb = {nb[i:i + 2] for i in range(len(nb) - 1)}
+    if not ga or not gb:
+        return na == nb and bool(na)
+    return len(ga & gb) / len(ga | gb) >= SAME_JACCARD
+
+
+def _reason_gist(reason, cap=60):
+    """给用户看的理由：引了原话就用那句，没引就取理由前 cap 字（去掉开头的「打回」）。"""
+    q = re.search(r"「([^」]+)」|“([^”]+)”|『([^』]+)』", reason or "")
+    if q:
+        return "「" + next(g for g in q.groups() if g) + "」"
+    s = re.sub(r"^\s*打回[^：:]{0,30}[：:]?\s*", "", reason or "").strip()
+    return s[:cap] + ("…" if len(s) > cap else "")
+
+
+def _handed_in(it, cap=80):
+    """工作区这次交的是什么：交回草稿（<交接>.report.md）第一行，去掉「[report] #N」，截到 cap 字；没有返回空。"""
+    try:
+        first = Path(it.get("where") or "").with_suffix(".report.md").read_text(encoding="utf-8").strip().splitlines()[0]
+    except (OSError, IndexError):
+        return ""
+    first = re.sub(r"^\s*\[report\]\s*(?:#\d+\s*)?", "", first).strip()
+    return first[:cap] + ("…" if len(first) > cap else "")
+
+
+def _ask_rework_cap(it, same=False):
     """第二次退回：交接里记一笔，并在聊天频道发 [ask] 让用户定（失败只写 stderr，不拦退回）。
+    same：两次是同一个理由，用问用户通道（send --ask-user，@ 用户），说清理由和工作区交了什么。
     返回 [ask] 真发出去没有。"""
     nid, rounds = it["id"], it.get("reject_reasons") or []
     # 用户只看一两句大白话：哪件活、卡在哪、回什么词（11-29「说人话呀」「那么长是根本不想看」#2138）。
     # 打回原文是验收方写给工作区的内部话，不贴给用户；原文在交接和任务板里，主角色要细说自己讲。
-    text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"
-            "回「接着改」就接着做，回「就这样」按现在的收。")
+    if same:
+        got = _handed_in(it)
+        text = (f"「{short(it)}」两次打回同一个理由：{_reason_gist(rounds[-1])}，"
+                f"工作区交的是：{got or '（交回草稿没找到，见任务帖）'}。要你定：\n"
+                "回「接着改」就接着做，回「就这样」按现在的收。")
+    else:
+        text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"
+                "回「接着改」就接着做，回「就这样」按现在的收。")
     if it.get("where") and os.path.isfile(it["where"]):
-        append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；ws-handoff --resume 已停用，等用户定。")
+        tail = "同一个理由，已转用户定，用户答了照提问接回" if same else "ws-handoff --resume 已停用，等用户定"
+        append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；{tail}。")
     chat, proj = it.get("chat") or it.get("sk") or "", it.get("project") or os.environ.get("CC_PROJECT", "")
     if not chat or not proj:
         print(f"board: #{nid} 没有聊天频道或项目，[ask] 没发：\n{text}", file=sys.stderr)
         return False
     binp = os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect") or "cc-connect"
     try:
-        r = subprocess.run([binp, "send", "-p", proj, "-s", chat, "--message", text.replace("<@", "<\u200b@")],
+        r = subprocess.run([binp, "send", "-p", proj, "-s", chat, *(["--ask-user"] if same else []),
+                            "--message", text.replace("<@", "<\u200b@")],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or r.stdout.strip() or f"exit {r.returncode}")
@@ -1969,7 +2089,11 @@ def resume(nid):
         hit.pop("pr_news", None)  # 合并请求新动静已随交回带走（pr_seen 留着，不重复叫）
         hit.pop("backlog", None)
         hit.pop("backlog_why", None)
-        # Resuming continues work, not the deployment that was already verified (#985 review 2.2).
+        # Resuming continues work, not the deployment or handback from an earlier round.
+        # Keep review_rejected until rebind() advances bound, so reconcileTaskReviews cannot
+        # replay an older delivered-report receipt during the resume-to-rebind window.
+        hit.pop("returned_at", None)
+        hit.pop("reviewer", None)
         hit.pop("await_deploy", None)
         hit.pop("deployed", None)
         hit["at"] = _now()
@@ -2197,7 +2321,7 @@ _asking = asking
 
 
 def _waiting_user(i):
-    return bool(WAIT_USER_RE.search(i.get("pause_why") or ""))
+    return says_wait(WAIT_USER_RE, i.get("pause_why"))
 
 
 def _pr_ref_re(repo):
@@ -2597,7 +2721,11 @@ def main(argv):
             if user_change:
                 print("已记录用户新要求（不算验收退回）；用 ws-handoff --resume <编号> <要求> 续办")
                 return
-            if got == "capped":
+            if got == "same":
+                print("第二次退回、同一个理由：没发给工作区，已在聊天频道问用户定（任务帖标「等你」）；用户答了照提问接回")
+            elif got == "same_unsent":
+                print("第二次退回、同一个理由：没发给工作区，任务板已标等用户，但问用户的话没发出去（原文见上面的报错），请你转给用户")
+            elif got == "capped":
                 print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，已在聊天频道发 [ask] 请用户定；ws-handoff --resume 不再续做")
             elif got == "capped_unsent":
                 print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，但 [ask] 没发出去（原文见上面的报错），请你转给用户；ws-handoff --resume 不再续做")
