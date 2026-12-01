@@ -639,19 +639,23 @@ export class CloudWebGateway {
         for (let i = 0; i < whole.length; i += MAX_TEXT) parts.push(whole.slice(i, i + MAX_TEXT));
         if (parts.length > 1) console.warn(`[collab] reply from ${member.id} is ${whole.length} chars (> ${MAX_TEXT}): posted as ${parts.length} messages`);
         const [text, ...rest] = parts;
+        const refKey = typeof d.ref_id === 'string' && d.ref_id ? `reply:${member.id}:${d.ref_id}` : undefined;
         const postRest = () => {
           let id;
-          for (const t of rest) id = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text: t, fromTurn: d.agent === true }).message.id;
+          for (let i = 0; i < rest.length; i++) {
+            const clientKey = refKey ? `${refKey}:${i + 1}` : undefined;
+            id = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text: rest[i], fromTurn: d.agent === true, clientKey }).message.id;
+          }
           return id;
         };
         // reply_in_place (#121): the streamed preview becomes this reply; fall back to a new row if it is gone.
-        // A frame with ref_id asks for the posted row's id back (bridge SentMessageRecorder).
+        // A frame with ref_id is deduplicated by clientKey (matching preview_start) and acked with the posted row's id.
         const h = d.preview_handle;
         if (typeof h === 'string' && /^\d+$/.test(h)) {
           const row = this.hub.commit(Number(h), 'role', member.id, text, d.agent === true);
           if (row !== undefined) { sendPostedMessageAck(bot.ws, d.ref_id, postRest() ?? row.id); return; }
         }
-        const { message } = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text, fromTurn: d.agent === true });
+        const { message } = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text, fromTurn: d.agent === true, clientKey: refKey });
         sendPostedMessageAck(bot.ws, d.ref_id, postRest() ?? message.id);
         return;
       }

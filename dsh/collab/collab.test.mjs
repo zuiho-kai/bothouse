@@ -1080,6 +1080,44 @@ test('cloud-web reply ids: a reply to a task card carries the card id (reply_to_
   assert.equal(ju.of('preview_ack').length, acks, 'no ref_id, no ack (wire unchanged)');
 });
 
+test('cloud-web reply idempotency: repeated reply frames with the same ref_id keep one row, fan out once, and re-ack the original id', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const ju = connect(gw, 'bot=ju&name=橘&mention_id=111');
+  const whale = connect(gw, 'bot=whale&name=鲸鱼娘');
+
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'task-1:1:d1:0', content: '交付完成 @鲸鱼娘', agent: true });
+  await tick(); await tick();
+  const firstAck = ju.of('preview_ack').at(-1);
+  assert.equal(firstAck.ref_id, 'task-1:1:d1:0');
+  assert.match(firstAck.preview_handle, /^\d+$/);
+  assert.equal(whale.of('message').length, 1);
+
+  // Retry after lost ACK: must not insert a duplicate row or notify teammates again.
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'task-1:1:d1:0', content: '交付完成 @鲸鱼娘', agent: true });
+  await tick(); await tick();
+  const retryAck = ju.of('preview_ack').at(-1);
+  assert.equal(retryAck.ref_id, 'task-1:1:d1:0');
+  assert.equal(retryAck.preview_handle, firstAck.preview_handle, 'retry ack returns existing row id');
+  assert.equal(hub.store.page(1, undefined, 20).filter(m => m.text === '交付完成 @鲸鱼娘').length, 1);
+  assert.equal(whale.of('message').length, 1, 'retry must not fan out to teammates twice');
+
+  // Multi-part (> MAX_TEXT) reply with ref_id is also idempotent across all chunks.
+  const longText = 'A'.repeat(MAX_TEXT) + 'B'.repeat(40);
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'long-reply-1', content: longText, agent: true });
+  const firstLongAck = ju.of('preview_ack').at(-1);
+  const rowsAfterFirst = hub.store.page(1, undefined, 20).filter(m => m.author === 'ju').length;
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'long-reply-1', content: longText, agent: true });
+  const retryLongAck = ju.of('preview_ack').at(-1);
+  assert.equal(retryLongAck.preview_handle, firstLongAck.preview_handle, 'multi-part retry returns original last chunk id');
+  assert.equal(hub.store.page(1, undefined, 20).filter(m => m.author === 'ju').length, rowsAfterFirst, 'multi-part retry inserts no extra rows');
+
+  // Plain replies without ref_id remain non-deduplicated.
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '普通消息' });
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '普通消息' });
+  assert.equal(hub.store.page(1, undefined, 20).filter(m => m.text === '普通消息').length, 2);
+});
+
 test('cloud-web reply_in_place: a text preview is a draft; the reply with its handle commits that row and is forwarded once', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });

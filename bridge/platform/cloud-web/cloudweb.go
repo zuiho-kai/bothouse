@@ -637,8 +637,14 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	return p.sendRecorded(ctx, rc, frame)
 }
 
-// replyRefSeq numbers the ref_id of recorded replies and file receipts.
-var replyRefSeq atomic.Uint64
+// replyRefSeq numbers the ref_id of recorded replies and file receipts. replyRefEpoch keeps the
+// ids of one process apart from the last one's: the gateway keeps a reply's ref_id as its
+// clientKey for good (dsh/collab/cloudweb.mjs), so a counter that restarts at 1 would match a
+// row from before the restart and the new reply would be dropped.
+var (
+	replyRefSeq   atomic.Uint64
+	replyRefEpoch = time.Now().UnixNano()
+)
 
 // RecordSentMessages implements core.SentMessageRecorder: record gets the gateway id of every
 // reply posted with the returned context. The gateway acks a reply frame that has a ref_id with
@@ -665,7 +671,7 @@ func (p *Platform) sendRecorded(ctx context.Context, rc replyContext, frame map[
 	if rc.recordSent == nil || !ok {
 		return p.sendWire(ctx, frame)
 	}
-	refID := fmt.Sprintf("reply-%d", replyRefSeq.Add(1))
+	refID := fmt.Sprintf("reply-%d-%d", replyRefEpoch, replyRefSeq.Add(1))
 	frame["ref_id"] = refID
 	wait := waiter.expectPreviewAck(refID)
 	if err := p.sendWire(ctx, frame); err != nil {
@@ -923,7 +929,7 @@ func (p *Platform) SendFile(ctx context.Context, replyCtx any, file core.FileAtt
 	if !ok {
 		return fmt.Errorf("cloud_web: transport does not support file receipts")
 	}
-	refID := fmt.Sprintf("file-%d", replyRefSeq.Add(1))
+	refID := fmt.Sprintf("file-%d-%d", replyRefEpoch, replyRefSeq.Add(1))
 	frame["ref_id"] = refID
 	wait := waiter.expectPreviewAck(refID)
 	if err := p.sendWire(ctx, frame); err != nil {
