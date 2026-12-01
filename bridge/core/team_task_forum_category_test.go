@@ -327,3 +327,40 @@ func TestTaskForumPrivateChannelsHaveOwnScope(t *testing.T) {
 		t.Fatalf("scopes a=%s b=%s category=%s", a, b, cat)
 	}
 }
+
+func TestTaskForumPrivateChatTransitionPreservesOldThreadAndRoutesNewToForum(t *testing.T) {
+	e, p, dir := forumRoutingEngine(t)
+	// Initially the private chat falls back to channel-thread scope (Channel != "").
+	p.scopes = map[string]TaskForum{
+		"priv": {ID: "priv", GuildID: "g1", CategoryID: "C", Channel: "priv"},
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, categoryTestRows("priv"))
+	e.syncTaskForum()
+	before := readForumTestState(t, e)
+	oldPost := before.Posts["1"]
+	if oldPost == nil || oldPost.Forum != "priv" || before.Chats["discord:priv"] != "discord:g1:C:priv" {
+		t.Fatalf("unexpected initial channel-thread state: post=%+v chats=%+v", oldPost, before.Chats)
+	}
+
+	// Once a matching private category forum exists, scope switches to the category forum.
+	p.scopes["priv"] = TaskForum{ID: "priv-forum", GuildID: "g1", CategoryID: "C"}
+	writeTaskBoard(t, dir, team.TaskBoardFile, categoryTestRows("priv", "priv"))
+	e.syncTaskForum()
+	after := readForumTestState(t, e)
+	if after.Posts["1"].Thread != oldPost.Thread || after.Posts["1"].Forum != "priv" {
+		t.Fatalf("existing channel thread must stay untouched: before=%+v after=%+v", oldPost, after.Posts["1"])
+	}
+	if after.Posts["2"] == nil || after.Posts["2"].Forum != "priv-forum" {
+		t.Fatalf("new task must open in private category forum: %+v", after.Posts["2"])
+	}
+	if after.Chats["discord:priv"] != "discord:g1:C" {
+		t.Fatalf("chat scope cache not updated: %+v", after.Chats)
+	}
+	// Inbound replies work for both the old channel thread and the new private forum post.
+	if r, ok := e.ResolveTaskForumReply("discord", "g1", "priv", after.Posts["1"].Thread); !ok || r == nil || r.Board != 1 || r.Chat != "discord:priv" {
+		t.Fatalf("old thread reply failed: %+v ok=%v", r, ok)
+	}
+	if r, ok := e.ResolveTaskForumReply("discord", "g1", "priv-forum", after.Posts["2"].Thread); !ok || r == nil || r.Board != 2 || r.Chat != "discord:priv" {
+		t.Fatalf("new forum post reply failed: %+v ok=%v", r, ok)
+	}
+}

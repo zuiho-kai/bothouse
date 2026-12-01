@@ -73,12 +73,17 @@ func (p *Platform) TaskForumScope(ctx context.Context, chat string) (model.TaskF
 			cat, _ = session.Channel(ch.ParentID, discordgo.WithContext(ctx))
 		}
 	}
-	return taskForumScope(ch, cat)
+	var forum *discordgo.Channel
+	var botRoles botRoleMap
+	if privateChannel(ch) && ch.ParentID != "" && (cat == nil || cat.Name != workspaceCategoryName) {
+		forum, botRoles = statePrivateForumContext(session, ch.GuildID, ch.ParentID, "")
+	}
+	return taskForumScope(ch, cat, forum, botRoles)
 }
 
-// The workspace category never gets a task forum (user 2026-11-16「工作区不应该开任务论坛，聊天区按分类开」):
-// a source resolving there is reported as ErrTaskForumWorkspaceCategory so core uses a chat channel instead.
-func taskForumScope(ch, cat *discordgo.Channel) (model.TaskForum, error) {
+// The workspace category never gets a task forum: a source resolving there is
+// reported as ErrTaskForumWorkspaceCategory so core uses a chat channel instead.
+func taskForumScope(ch, cat, forum *discordgo.Channel, botRoles botRoleMap) (model.TaskForum, error) {
 	if ch.GuildID == "" {
 		return model.TaskForum{}, core.ErrNotTeamChannel
 	}
@@ -86,6 +91,9 @@ func taskForumScope(ch, cat *discordgo.Channel) (model.TaskForum, error) {
 		return model.TaskForum{}, core.ErrTaskForumWorkspaceCategory
 	}
 	if privateChannel(ch) {
+		if privateForumFitsChannel(ch, forum, botRoles) {
+			return model.TaskForum{GuildID: ch.GuildID, CategoryID: ch.ParentID}, nil
+		}
 		return model.TaskForum{GuildID: ch.GuildID, CategoryID: ch.ParentID, Channel: ch.ID}, nil
 	}
 	if ch.ParentID == "" {
@@ -94,20 +102,194 @@ func taskForumScope(ch, cat *discordgo.Channel) (model.TaskForum, error) {
 	return model.TaskForum{GuildID: ch.GuildID, CategoryID: ch.ParentID}, nil
 }
 
-// privateChannel: @everyone may not view the channel. Its posts become threads in the channel
-// itself: a category forum is shared by every channel of the category and a forum post cannot
-// be private, while a thread follows its channel's permissions (user 11-24「把帖子变成私密帖吧，
-// 如果是那种私人频道的话」).
-func privateChannel(ch *discordgo.Channel) bool {
-	if ch == nil || ch.Type != discordgo.ChannelTypeGuildText {
+// channelDeniesEveryoneView reports whether @everyone is explicitly denied
+// PermissionViewChannel (without also allowing it) on ch.
+func channelDeniesEveryoneView(ch *discordgo.Channel) bool {
+	if ch == nil || ch.GuildID == "" {
 		return false
 	}
 	for _, o := range ch.PermissionOverwrites {
-		if o != nil && o.Type == discordgo.PermissionOverwriteTypeRole && o.ID == ch.GuildID && o.Deny&discordgo.PermissionViewChannel != 0 {
-			return true
+		if o != nil && o.Type == discordgo.PermissionOverwriteTypeRole && o.ID == ch.GuildID {
+			return o.Deny&discordgo.PermissionViewChannel != 0 && o.Allow&discordgo.PermissionViewChannel == 0
 		}
 	}
 	return false
+}
+
+// privateChannel reports whether a text channel denies @everyone ViewChannel.
+// Its posts fall back to threads in the channel itself unless the category
+// already has a private task forum whose viewable audience is no wider.
+func privateChannel(ch *discordgo.Channel) bool {
+	return ch != nil && ch.Type == discordgo.ChannelTypeGuildText && channelDeniesEveryoneView(ch)
+}
+
+type botRoleMap struct {
+	roleToBot map[string]string
+	botToRole map[string][]string
+}
+
+func indexBotManagedRoles(roles []*discordgo.Role, members []*discordgo.Member) botRoleMap {
+	if len(roles) == 0 || len(members) == 0 {
+		return botRoleMap{}
+	}
+	managed := make(map[string]bool)
+	for _, r := range roles {
+		if r != nil && r.Managed {
+			managed[r.ID] = true
+		}
+	}
+	if len(managed) == 0 {
+		return botRoleMap{}
+	}
+	owner := make(map[string]string)
+	for _, m := range members {
+		if m == nil || m.User == nil || !m.User.Bot {
+			continue
+		}
+		for _, rid := range m.Roles {
+			if !managed[rid] {
+				continue
+			}
+			if prev, exists := owner[rid]; !exists {
+				owner[rid] = m.User.ID
+			} else if prev != m.User.ID {
+				owner[rid] = ""
+			}
+		}
+	}
+	// Exclude any managed role also held by a non-bot member (e.g. booster roles).
+	for _, m := range members {
+		if m == nil || m.User == nil || m.User.Bot {
+			continue
+		}
+		for _, rid := range m.Roles {
+			if _, ok := owner[rid]; ok {
+				owner[rid] = ""
+			}
+		}
+	}
+	var out botRoleMap
+	for rid, uid := range owner {
+		if uid == "" {
+			continue
+		}
+		if out.roleToBot == nil {
+			out.roleToBot = make(map[string]string)
+			out.botToRole = make(map[string][]string)
+		}
+		out.roleToBot[rid] = uid
+		out.botToRole[uid] = append(out.botToRole[uid], rid)
+	}
+	return out
+}
+
+func statePrivateForumContext(s *discordgo.Session, guildID, categoryID, remembered string) (*discordgo.Channel, botRoleMap) {
+	if s == nil || s.State == nil || guildID == "" {
+		return nil, botRoleMap{}
+	}
+	s.State.RLock()
+	defer s.State.RUnlock()
+	var g *discordgo.Guild
+	for _, candidate := range s.State.Guilds {
+		if candidate != nil && candidate.ID == guildID {
+			g = candidate
+			break
+		}
+	}
+	if g == nil {
+		return nil, botRoleMap{}
+	}
+	var forum *discordgo.Channel
+	if f := findTaskForum(g.Channels, categoryID, remembered); f != nil {
+		cp := *f
+		forum = &cp
+	}
+	return forum, indexBotManagedRoles(g.Roles, g.Members)
+}
+
+func viewOverwriteSets(ch *discordgo.Channel) (allowRoles, allowMembers, denyMembers map[string]bool) {
+	allowRoles = make(map[string]bool)
+	allowMembers = make(map[string]bool)
+	denyMembers = make(map[string]bool)
+	for _, o := range ch.PermissionOverwrites {
+		if o == nil {
+			continue
+		}
+		switch o.Type {
+		case discordgo.PermissionOverwriteTypeRole:
+			if o.ID != ch.GuildID && o.Allow&discordgo.PermissionViewChannel != 0 {
+				allowRoles[o.ID] = true
+			}
+		case discordgo.PermissionOverwriteTypeMember:
+			if o.Allow&discordgo.PermissionViewChannel != 0 {
+				allowMembers[o.ID] = true
+			} else if o.Deny&discordgo.PermissionViewChannel != 0 {
+				denyMembers[o.ID] = true
+			}
+		}
+	}
+	return allowRoles, allowMembers, denyMembers
+}
+
+// privateForumFitsChannel reports whether forum is an existing private task forum
+// in ch's category whose viewable set is a subset of (or equal to) ch's.
+func privateForumFitsChannel(ch, forum *discordgo.Channel, botRoles botRoleMap) bool {
+	if ch == nil || forum == nil || ch.GuildID == "" || ch.ParentID == "" {
+		return false
+	}
+	if forum.Type != discordgo.ChannelTypeGuildForum || forum.GuildID != ch.GuildID || forum.ParentID != ch.ParentID {
+		return false
+	}
+	if !channelDeniesEveryoneView(ch) || !channelDeniesEveryoneView(forum) {
+		return false
+	}
+	chAllowRoles, chAllowMembers, chDenyMembers := viewOverwriteSets(ch)
+	forumAllowRoles, forumAllowMembers, forumDenyMembers := viewOverwriteSets(forum)
+
+	memberCanViewChat := func(uid string) bool {
+		if chAllowMembers[uid] {
+			return true
+		}
+		if chDenyMembers[uid] {
+			return false
+		}
+		for _, rid := range botRoles.botToRole[uid] {
+			if chAllowRoles[rid] {
+				return true
+			}
+		}
+		return false
+	}
+
+	for rid := range forumAllowRoles {
+		if chAllowRoles[rid] {
+			continue
+		}
+		if botID := botRoles.roleToBot[rid]; botID != "" && memberCanViewChat(botID) {
+			continue
+		}
+		return false
+	}
+	for uid := range forumAllowMembers {
+		if !memberCanViewChat(uid) {
+			return false
+		}
+	}
+	for uid := range chDenyMembers {
+		if forumAllowMembers[uid] {
+			return false
+		}
+		if forumDenyMembers[uid] {
+			continue
+		}
+		for rid := range forumAllowRoles {
+			if botID := botRoles.roleToBot[rid]; botID != "" && botID != uid {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 // TaskForumForPost recovers a persisted post's actual parent, independently of
@@ -182,7 +364,35 @@ func (p *Platform) ensureTaskForum(api taskForumAPI, chatChannelID, remembered s
 			}
 		}
 	}
-	scope, err := taskForumScope(ch, cat)
+	var forum *discordgo.Channel
+	var botRoles botRoleMap
+	if privateChannel(ch) && ch.ParentID != "" && (cat == nil || cat.Name != workspaceCategoryName) {
+		forum, botRoles = statePrivateForumContext(p.boardSession(), ch.GuildID, ch.ParentID, remembered)
+		if forum != nil {
+			fresh, err := api.Channel(forum.ID, options...)
+			switch {
+			case err == nil:
+				forum = fresh
+			case isUnknownChannel(err):
+				forum = nil
+			default:
+				return model.TaskForum{}, err
+			}
+		} else if remembered != "" && remembered != ch.ID {
+			c, err := api.Channel(remembered, options...)
+			switch {
+			case err == nil:
+				if c.Type == discordgo.ChannelTypeGuildForum && c.ParentID == ch.ParentID {
+					forum = c
+				}
+			case !isUnknownChannel(err):
+				return model.TaskForum{}, err
+			}
+		} else if list != nil {
+			forum = findTaskForum(list, ch.ParentID, remembered)
+		}
+	}
+	scope, err := taskForumScope(ch, cat, forum, botRoles)
 	if err != nil {
 		return model.TaskForum{}, err
 	}
@@ -190,33 +400,35 @@ func (p *Platform) ensureTaskForum(api taskForumAPI, chatChannelID, remembered s
 		scope.ID = scope.Channel
 		return scope, nil
 	}
-	if list == nil {
-		if list, err = api.GuildChannels(ch.GuildID, options...); err != nil {
-			return model.TaskForum{}, err
-		}
-	}
-	forum := findTaskForum(list, scope.CategoryID, remembered)
-	if forum == nil && remembered != "" {
-		// A forum the bot cannot view is left out of GuildChannels. Creating another one then
-		// repeats every round until the category is full (agentm 11-23: 47 forums in one
-		// category), so the remembered forum is asked for by ID and only a deleted one is replaced.
-		c, err := api.Channel(remembered, options...)
-		switch {
-		case err == nil:
-			if c.Type == discordgo.ChannelTypeGuildForum && c.ParentID == scope.CategoryID {
-				forum = c
-			}
-		case !isUnknownChannel(err):
-			return model.TaskForum{}, err
-		}
-	}
 	if forum == nil {
-		forum, err = api.GuildChannelCreateComplex(ch.GuildID, discordgo.GuildChannelCreateData{
-			Name: taskForumName, Type: discordgo.ChannelTypeGuildForum, ParentID: scope.CategoryID,
-			Topic: taskForumTopic,
-		}, options...)
-		if err != nil {
-			return model.TaskForum{}, err
+		if list == nil {
+			if list, err = api.GuildChannels(ch.GuildID, options...); err != nil {
+				return model.TaskForum{}, err
+			}
+		}
+		forum = findTaskForum(list, scope.CategoryID, remembered)
+		if forum == nil && remembered != "" {
+			// A forum the bot cannot view is left out of GuildChannels. Creating another one then
+			// repeats every round until the category is full, so the remembered forum is asked for
+			// by ID and only a deleted one is replaced.
+			c, err := api.Channel(remembered, options...)
+			switch {
+			case err == nil:
+				if c.Type == discordgo.ChannelTypeGuildForum && c.ParentID == scope.CategoryID {
+					forum = c
+				}
+			case !isUnknownChannel(err):
+				return model.TaskForum{}, err
+			}
+		}
+		if forum == nil {
+			forum, err = api.GuildChannelCreateComplex(ch.GuildID, discordgo.GuildChannelCreateData{
+				Name: taskForumName, Type: discordgo.ChannelTypeGuildForum, ParentID: scope.CategoryID,
+				Topic: taskForumTopic,
+			}, options...)
+			if err != nil {
+				return model.TaskForum{}, err
+			}
 		}
 	}
 	ids, err := ensureForumTags(api, forum, tags, options...)
