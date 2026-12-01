@@ -859,7 +859,11 @@ def memory_caps(roots, own):
                     f"查：`{_search_cmd(root)}`")
     if not rows:
         return []
-    rows.append("- 每轮记忆推送：桥每轮按话题从 wiki 推相关页、定案和经验，只给标题和行尾 [#编号]，正文按页路径和行号读")
+    if PUSH_EVERY_TURN:
+        rows.append("- 每轮记忆推送：桥每轮按话题从 wiki 推相关页、定案和经验，只给标题和行尾 [#编号]，正文按页路径和行号读")
+    else:  # #2243：只开场推，别让角色以为每轮都会推、不用自己搜
+        rows.append("- 记忆推送：只在会话开场那一轮按话题推一次相关页（标题和行尾 [#编号]），之后不再推；"
+                    "上下文里没有的、用户提到以前的事，自己跑上面的查询命令，前 3 条命中直接带整节正文")
     if MEMVOTE.exists():
         night = "；每天 05:30 夜间结算：看引用那轮用户下一句是不是纠正，记成败" if FORUM_NIGHT else ""
         rows.append(f"- 记忆论坛：推送的定案、经验条行尾带 10 位编号，用到哪条就 `python3 {_shown(MEMVOTE, Path('/'))} +编号` 记引用（页面和卡片的 8 位编号是取正文用的，不投）{night}；"
