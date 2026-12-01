@@ -93,6 +93,8 @@ func taskForumScopeKey(f TaskForum, platform string) string {
 	}
 	if f.Channel != "" {
 		key += ":" + f.Channel
+	} else if f.Private && f.ID != "" {
+		key += ":private:" + f.ID
 	}
 	return key
 }
@@ -740,11 +742,14 @@ func (e *Engine) taskForumForumLocked(ctx context.Context, s *taskForumState, po
 		e.taskForumSaveLocked()
 	}
 	if !again {
-		if f, ok := s.Forums[g]; ok && f.ID != "" && e.taskForumRT().checkedForums[f.ID] {
+		if f, ok := s.Forums[g]; ok && f.ID != "" && (scope.ID == "" || f.ID == scope.ID) && e.taskForumRT().checkedForums[f.ID] {
 			return f, nil
 		}
 	}
 	remembered := s.Forums[g].ID
+	if scope.ID != "" {
+		remembered = scope.ID
+	}
 	f, err := poster.EnsureTaskForum(ctx, id, remembered, taskForumTags)
 	if err != nil {
 		return TaskForum{}, err

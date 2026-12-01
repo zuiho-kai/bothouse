@@ -2,6 +2,11 @@ package discord
 
 import (
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/chenhg5/cc-connect/core/model"
@@ -54,19 +59,19 @@ func (a *privateThreadAPI) ChannelMessageEditComplex(m *discordgo.MessageEdit, _
 	return &discordgo.Message{}, nil
 }
 
-// User 11-24「把帖子变成私密帖吧，如果是那种私人频道的话」: a channel @everyone cannot view gets its
-// posts as threads in itself, never the category forum other private channels share.
+// A private text channel without a matching private category task forum posts
+// tasks as threads in itself and never lists guild channels.
 func TestTaskForumPrivateChannelPostsInItself(t *testing.T) {
 	hidden := []*discordgo.PermissionOverwrite{{ID: "g", Type: discordgo.PermissionOverwriteTypeRole, Deny: discordgo.PermissionViewChannel | 1048576}}
 	api := &privateThreadAPI{categoryForumAPI: categoryForumAPI{channels: map[string]*discordgo.Channel{
-		"C":    {ID: "C", GuildID: "g", Type: discordgo.ChannelTypeGuildCategory, Name: "小群", PermissionOverwrites: hidden},
+		"C":    {ID: "C", GuildID: "g", Type: discordgo.ChannelTypeGuildCategory, Name: "cat", PermissionOverwrites: hidden},
 		"mine": {ID: "mine", GuildID: "g", ParentID: "C", Type: discordgo.ChannelTypeGuildText, PermissionOverwrites: hidden},
 		"open": {ID: "open", GuildID: "g", ParentID: "C", Type: discordgo.ChannelTypeGuildText},
 		"solo": {ID: "solo", GuildID: "g", Type: discordgo.ChannelTypeGuildText, PermissionOverwrites: hidden},
 	}}}
 	p := &Platform{}
 	f, err := p.ensureTaskForum(api, "mine", "", []string{core.TaskForumTagRunning})
-	// agentm 11-24: the guild channel list was closed for hours; a private channel must not need it.
+	// A private channel without a category forum must not depend on GuildChannels.
 	if err != nil || f.ID != "mine" || f.Channel != "mine" || len(api.created) != 0 || api.listed != 0 {
 		t.Fatalf("private channel: %+v %v created=%v", f, err, api.created)
 	}
@@ -201,12 +206,12 @@ func TestTaskForumPrivateChannelUsesMatchingOrStricterPrivateForum(t *testing.T)
 
 	for _, chID := range []string{exactCh.ID, broaderCh.ID, equivBotCh.ID} {
 		scope, err := p.TaskForumScope(context.Background(), chID)
-		if err != nil || scope.CategoryID != "C" || scope.Channel != "" {
-			t.Fatalf("%s scope: got %+v err=%v, want category scope without Channel", chID, scope, err)
+		if err != nil || scope.CategoryID != "C" || scope.Channel != "" || scope.ID != forum.ID || !scope.Private {
+			t.Fatalf("%s scope: got %+v err=%v, want private category scope pinned to %s", chID, scope, err, forum.ID)
 		}
-		f, err := p.ensureTaskForum(api, chID, "", []string{core.TaskForumTagRunning})
-		if err != nil || f.ID != forum.ID || f.Channel != "" {
-			t.Fatalf("%s ensureTaskForum: got %+v err=%v, want forum %s", chID, f, err, forum.ID)
+		f, err := p.ensureTaskForum(api, chID, scope.ID, []string{core.TaskForumTagRunning})
+		if err != nil || f.ID != forum.ID || f.Channel != "" || !f.Private {
+			t.Fatalf("%s ensureTaskForum: got %+v err=%v, want private forum %s", chID, f, err, forum.ID)
 		}
 	}
 	if api.listed != 0 || len(api.created) != 0 {
@@ -401,4 +406,295 @@ func TestTaskForumPrivateChannelWithoutForumFallsBackWithoutCreating(t *testing.
 	if err != nil || f.ID != chat.ID || f.Channel != chat.ID || len(api.created) != 0 || api.listed != 0 {
 		t.Fatalf("expected channel fallback without forum creation or list: f=%+v err=%v created=%d listed=%d", f, err, len(api.created), api.listed)
 	}
+}
+
+func TestTaskForumPrivateChannelRequiresBotForumPermissions(t *testing.T) {
+	const everyoneBase = discordgo.PermissionViewChannel | discordgo.PermissionSendMessages | discordgo.PermissionSendMessagesInThreads
+	cat := &discordgo.Channel{ID: "C", GuildID: "g", Type: discordgo.ChannelTypeGuildCategory, Name: "cat"}
+	chat := &discordgo.Channel{
+		ID:       "priv",
+		GuildID:  "g",
+		ParentID: "C",
+		Type:     discordgo.ChannelTypeGuildText,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{
+			owRoleDenyView("g"),
+			owMemberAllowView("u-self"),
+			owMemberAllowView("u-other"),
+		},
+	}
+
+	cases := []struct {
+		name      string
+		roles     []*discordgo.Role
+		forumOW   []*discordgo.PermissionOverwrite
+		wantForum bool
+	}{
+		{
+			name: "bot excluded from narrower private forum falls back to channel thread",
+			roles: []*discordgo.Role{
+				{ID: "g", Permissions: everyoneBase},
+			},
+			forumOW: []*discordgo.PermissionOverwrite{
+				owRoleDenyView("g"),
+				owMemberAllowView("u-other"),
+			},
+			wantForum: false,
+		},
+		{
+			name: "bot denied SendMessages on private forum falls back to channel thread",
+			roles: []*discordgo.Role{
+				{ID: "g", Permissions: everyoneBase},
+			},
+			forumOW: []*discordgo.PermissionOverwrite{
+				owRoleDenyView("g"),
+				{ID: "u-self", Type: discordgo.PermissionOverwriteTypeMember, Allow: discordgo.PermissionViewChannel, Deny: discordgo.PermissionSendMessages},
+			},
+			wantForum: false,
+		},
+		{
+			name: "bot denied SendMessagesInThreads on private forum falls back to channel thread",
+			roles: []*discordgo.Role{
+				{ID: "g", Permissions: everyoneBase},
+			},
+			forumOW: []*discordgo.PermissionOverwrite{
+				owRoleDenyView("g"),
+				{ID: "u-self", Type: discordgo.PermissionOverwriteTypeMember, Allow: discordgo.PermissionViewChannel, Deny: discordgo.PermissionSendMessagesInThreads},
+			},
+			wantForum: false,
+		},
+		{
+			name: "bot with view and posting permissions uses private forum",
+			roles: []*discordgo.Role{
+				{ID: "g", Permissions: everyoneBase},
+			},
+			forumOW: []*discordgo.PermissionOverwrite{
+				owRoleDenyView("g"),
+				owMemberAllowView("u-self"),
+			},
+			wantForum: true,
+		},
+		{
+			name: "administrator bot uses narrower private forum",
+			roles: []*discordgo.Role{
+				{ID: "g", Permissions: 0},
+				{ID: "r-admin", Permissions: discordgo.PermissionAdministrator},
+			},
+			forumOW: []*discordgo.PermissionOverwrite{
+				owRoleDenyView("g"),
+				owMemberAllowView("u-other"),
+			},
+			wantForum: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			memberRoles := []string{}
+			for _, r := range tc.roles {
+				if r.ID != "g" {
+					memberRoles = append(memberRoles, r.ID)
+				}
+			}
+			guild := &discordgo.Guild{
+				ID:    "g",
+				Roles: tc.roles,
+				Members: []*discordgo.Member{
+					{User: &discordgo.User{ID: "u-self", Bot: true}, Roles: memberRoles},
+				},
+			}
+			forum := &discordgo.Channel{
+				ID:                   "priv-forum",
+				GuildID:              "g",
+				ParentID:             "C",
+				Type:                 discordgo.ChannelTypeGuildForum,
+				Name:                 taskForumName,
+				PermissionOverwrites: tc.forumOW,
+			}
+			session := newPrivateForumTestSession(guild, cat, chat, forum)
+			api := &privateThreadAPI{categoryForumAPI: categoryForumAPI{channels: map[string]*discordgo.Channel{
+				cat.ID:   cat,
+				chat.ID:  chat,
+				forum.ID: forum,
+			}}}
+			p := &Platform{session: session, botID: "u-self"}
+
+			scope, err := p.TaskForumScope(context.Background(), chat.ID)
+			if err != nil {
+				t.Fatalf("TaskForumScope error: %v", err)
+			}
+			f, err := p.ensureTaskForum(api, chat.ID, scope.ID, []string{core.TaskForumTagRunning})
+			if err != nil {
+				t.Fatalf("ensureTaskForum error: %v", err)
+			}
+			if tc.wantForum {
+				if scope.Channel != "" || scope.ID != forum.ID || !scope.Private || f.ID != forum.ID || !f.Private {
+					t.Fatalf("expected private forum: scope=%+v ensure=%+v", scope, f)
+				}
+			} else {
+				if scope.Channel != chat.ID || f.ID != chat.ID || f.Channel != chat.ID {
+					t.Fatalf("expected channel fallback: scope=%+v ensure=%+v", scope, f)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskForumPrivateChannelForbiddenRefreshFallsBack(t *testing.T) {
+	cat := &discordgo.Channel{ID: "C", GuildID: "g", Type: discordgo.ChannelTypeGuildCategory, Name: "cat"}
+	chat := &discordgo.Channel{
+		ID:                   "priv",
+		GuildID:              "g",
+		ParentID:             "C",
+		Type:                 discordgo.ChannelTypeGuildText,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owMemberAllowView("u-self")},
+	}
+	forum := &discordgo.Channel{
+		ID:                   "priv-forum",
+		GuildID:              "g",
+		ParentID:             "C",
+		Type:                 discordgo.ChannelTypeGuildForum,
+		Name:                 taskForumName,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owMemberAllowView("u-self")},
+	}
+	session := newPrivateForumTestSession(&discordgo.Guild{ID: "g"}, cat, chat, forum)
+	api := &hiddenForumAPI{
+		categoryForumAPI: categoryForumAPI{channels: map[string]*discordgo.Channel{
+			cat.ID:   cat,
+			chat.ID:  chat,
+			forum.ID: forum,
+		}},
+		hidden: map[string]bool{forum.ID: true},
+	}
+	p := &Platform{session: session}
+	f, err := p.ensureTaskForum(api, chat.ID, forum.ID, []string{core.TaskForumTagRunning})
+	if err != nil || f.ID != chat.ID || f.Channel != chat.ID {
+		t.Fatalf("403 refresh on private forum must fall back to channel thread: f=%+v err=%v", f, err)
+	}
+}
+
+func TestTaskForumPrivateAndRenamedPublicForumCoexist(t *testing.T) {
+	cat := &discordgo.Channel{ID: "C", GuildID: "g", Type: discordgo.ChannelTypeGuildCategory, Name: "cat"}
+	pubCh := &discordgo.Channel{ID: "pub", GuildID: "g", ParentID: "C", Type: discordgo.ChannelTypeGuildText}
+	privCh := &discordgo.Channel{
+		ID:                   "priv",
+		GuildID:              "g",
+		ParentID:             "C",
+		Type:                 discordgo.ChannelTypeGuildText,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owRoleAllowView("r1")},
+	}
+	pubForum := &discordgo.Channel{
+		ID:       "pub-forum",
+		GuildID:  "g",
+		ParentID: "C",
+		Type:     discordgo.ChannelTypeGuildForum,
+		Name:     "renamed-public",
+	}
+	privForum := &discordgo.Channel{
+		ID:                   "priv-forum",
+		GuildID:              "g",
+		ParentID:             "C",
+		Type:                 discordgo.ChannelTypeGuildForum,
+		Name:                 taskForumName,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owRoleAllowView("r1")},
+	}
+	session := newPrivateForumTestSession(&discordgo.Guild{ID: "g"}, cat, pubCh, privCh, pubForum, privForum)
+	api := &privateThreadAPI{categoryForumAPI: categoryForumAPI{channels: map[string]*discordgo.Channel{
+		cat.ID:       cat,
+		pubCh.ID:     pubCh,
+		privCh.ID:    privCh,
+		pubForum.ID:  pubForum,
+		privForum.ID: privForum,
+	}}}
+	p := &Platform{session: session}
+
+	privScope, err := p.TaskForumScope(context.Background(), privCh.ID)
+	if err != nil || privScope.ID != privForum.ID || !privScope.Private || privScope.Channel != "" {
+		t.Fatalf("private scope mismatch: %+v %v", privScope, err)
+	}
+	// Passing privScope.ID as remembered routes to priv-forum; public channel keeps remembered pub-forum.
+	gotPriv, err := p.ensureTaskForum(api, privCh.ID, privScope.ID, []string{core.TaskForumTagRunning})
+	if err != nil || gotPriv.ID != privForum.ID || !gotPriv.Private {
+		t.Fatalf("private ensure mismatch: %+v %v", gotPriv, err)
+	}
+	gotPub, err := p.ensureTaskForum(api, pubCh.ID, pubForum.ID, []string{core.TaskForumTagRunning})
+	if err != nil || gotPub.ID != pubForum.ID || gotPub.Private {
+		t.Fatalf("public ensure mismatch: %+v %v", gotPub, err)
+	}
+
+	// TaskForumForPost sets Private according to the forum's own @everyone deny bit.
+	session.Client = &http.Client{Transport: forumRoundTrip(func(req *http.Request) (*http.Response, error) {
+		var ch discordgo.Channel
+		switch req.URL.Path {
+		case "/api/v9/channels/th-priv":
+			ch = discordgo.Channel{ID: "th-priv", GuildID: "g", ParentID: privForum.ID, Type: discordgo.ChannelTypeGuildPublicThread}
+		case "/api/v9/channels/" + privForum.ID:
+			ch = *privForum
+			ch.Topic = taskForumTopic
+		case "/api/v9/channels/th-pub":
+			ch = discordgo.Channel{ID: "th-pub", GuildID: "g", ParentID: pubForum.ID, Type: discordgo.ChannelTypeGuildPublicThread}
+		case "/api/v9/channels/" + pubForum.ID:
+			ch = *pubForum
+			ch.Topic = taskForumTopic
+		default:
+			return nil, &discordgo.RESTError{Response: &http.Response{StatusCode: http.StatusNotFound}}
+		}
+		raw, _ := json.Marshal(ch)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(raw))), Request: req}, nil
+	})}
+	fpPriv, err := p.TaskForumForPost(context.Background(), "th-priv", nil)
+	if err != nil || fpPriv.ID != privForum.ID || !fpPriv.Private {
+		t.Fatalf("private post parent: %+v %v", fpPriv, err)
+	}
+	fpPub, err := p.TaskForumForPost(context.Background(), "th-pub", nil)
+	if err != nil || fpPub.ID != pubForum.ID || fpPub.Private {
+		t.Fatalf("public post parent: %+v %v", fpPub, err)
+	}
+}
+
+func TestTaskForumScopeConcurrentStateUpdatesRaceSafe(t *testing.T) {
+	cat := &discordgo.Channel{ID: "C", GuildID: "g", Type: discordgo.ChannelTypeGuildCategory, Name: "cat"}
+	chat := &discordgo.Channel{
+		ID:                   "priv",
+		GuildID:              "g",
+		ParentID:             "C",
+		Type:                 discordgo.ChannelTypeGuildText,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owRoleAllowView("r1")},
+	}
+	forum := &discordgo.Channel{
+		ID:                   "priv-forum",
+		GuildID:              "g",
+		ParentID:             "C",
+		Type:                 discordgo.ChannelTypeGuildForum,
+		Name:                 taskForumName,
+		PermissionOverwrites: []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owRoleAllowView("r1")},
+	}
+	session := newPrivateForumTestSession(&discordgo.Guild{ID: "g"}, cat, chat, forum)
+	p := &Platform{session: session}
+	chatTemplate := *chat
+	chatID := chat.ID
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			updated := chatTemplate
+			if i%2 == 0 {
+				updated.PermissionOverwrites = []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owRoleAllowView("r1")}
+			} else {
+				updated.PermissionOverwrites = []*discordgo.PermissionOverwrite{owRoleDenyView("g"), owRoleAllowView("r1"), owRoleAllowView("r2")}
+			}
+			_ = session.State.ChannelAdd(&updated)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			if _, err := p.TaskForumScope(context.Background(), chatID); err != nil {
+				t.Errorf("TaskForumScope failed: %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
