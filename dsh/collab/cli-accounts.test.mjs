@@ -1,0 +1,111 @@
+// #2230: accounts per CLI, each in its own login directory (cli-accounts.mjs).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CliAccounts, jwtEmail, shareDefault } from './cli-accounts.mjs';
+import { typedLogin } from './cli-login.mjs';
+
+const tmp = () => mkdtempSync(join(tmpdir(), 'acct-'));
+
+test('shareDefault links folders, copies files, leaves the login and the default dir alone', () => {
+  const home = tmp();
+  const def = join(home, '.claude');
+  mkdirSync(join(def, 'projects', 'p'), { recursive: true });
+  mkdirSync(join(def, 'skills'), { recursive: true });
+  writeFileSync(join(def, 'settings.json'), '{"a":1}');
+  writeFileSync(join(def, '.credentials.json'), 'SECRET');
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { x: {} }, oauthAccount: { emailAddress: 'me@x' } }));
+  const acct = join(home, 'acct');
+  shareDefault('claude', acct, { HOME: home }, 'darwin');
+  assert.ok(lstatSync(join(acct, 'projects')).isSymbolicLink());
+  assert.equal(readlinkSync(join(acct, 'skills')), join(def, 'skills'));
+  assert.equal(readFileSync(join(acct, 'settings.json'), 'utf8'), '{"a":1}');
+  assert.ok(!existsSync(join(acct, '.credentials.json')));
+  const st = JSON.parse(readFileSync(join(acct, '.claude.json'), 'utf8'));
+  assert.deepEqual(st.mcpServers, { x: {} });
+  assert.equal(st.oauthAccount, undefined); // the login is not shared
+  shareDefault('claude', acct, { HOME: home }, 'darwin'); // again: nothing breaks
+  assert.ok(lstatSync(join(acct, 'projects')).isSymbolicLink());
+});
+
+test('typedLogin sets the account directory before the command', () => {
+  assert.equal(typedLogin('claude', { CLAUDE_CONFIG_DIR: "/a b/it's" }, 'darwin'), "CLAUDE_CONFIG_DIR='/a b/it'\\''s' claude auth login");
+  assert.equal(typedLogin('codex', { CODEX_HOME: 'C:\\x y' }, 'win32'), 'set "CODEX_HOME=C:\\x y" && codex login');
+  assert.equal(typedLogin('codex', {}, 'darwin'), 'codex login');
+});
+
+test('jwtEmail reads the e-mail of a Codex id_token', () => {
+  const tok = ['x', Buffer.from(JSON.stringify({ email: 'a@b.c' })).toString('base64url'), 'y'].join('.');
+  assert.equal(jwtEmail(tok), 'a@b.c');
+  assert.equal(jwtEmail('bad'), '');
+});
+
+// A fake `claude auth status`: logged in as the e-mail written in <CLAUDE_CONFIG_DIR>/who.
+const fakeSpawn = (cmd, args, opts) => {
+  const child = new EventEmitter();
+  child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+  setImmediate(() => {
+    const f = join(opts.env.CLAUDE_CONFIG_DIR ?? '/nonexistent', 'who');
+    const email = existsSync(f) ? readFileSync(f, 'utf8') : '';
+    child.stdout.emit('data', JSON.stringify(email ? { loggedIn: true, email, orgId: 'o' } : { loggedIn: false }));
+    child.emit('close', email ? 0 : 1);
+  });
+  return child;
+};
+
+test('add logs in into a new directory, refuses the same account twice; select picks it', async () => {
+  const home = tmp();
+  const data = join(home, 'data');
+  let next = 'b@x';
+  const starts = [];
+  const login = { start: async (cli, hooks) => {
+    starts.push(hooks.vars);
+    writeFileSync(join(hooks.vars.CLAUDE_CONFIG_DIR, 'who'), next);
+    return (await hooks.check()).claudecode === 'logged_in' ? 'logged_in' : 'failed';
+  } };
+  let changes = 0;
+  const acc = new CliAccounts({ dataDir: data, login, env: { HOME: home }, spawn: fakeSpawn, platform: 'darwin', onChange: () => changes++ });
+  const a = await acc.add('claude');
+  assert.equal(a.email, 'b@x');
+  assert.ok(starts[0].CLAUDE_CONFIG_DIR.startsWith(join(data, 'cli-accounts', 'claude')));
+  assert.equal(acc.activeHome('claude'), ''); // adding does not switch
+  await assert.rejects(acc.add('claude'), /已经加过了/);
+  assert.equal(acc.view(['claude'])[0].accounts.length, 1);
+  assert.equal(acc.select('claude', a.id), acc.homeOf('claude', a.id));
+  assert.equal(acc.loginHooks('claude').vars.CLAUDE_CONFIG_DIR, acc.homeOf('claude', a.id));
+  // kept across a restart
+  const again = new CliAccounts({ dataDir: data, login, env: { HOME: home }, spawn: fakeSpawn, platform: 'darwin' });
+  assert.equal(again.view(['claude'])[0].active, a.id);
+  assert.equal(again.select('claude', null), '');
+  assert.deepEqual(again.loginHooks('claude'), {});
+  assert.ok(changes > 0);
+});
+
+test('add fails cleanly when the login does not finish', async () => {
+  const home = tmp();
+  const data = join(home, 'data');
+  const acc = new CliAccounts({ dataDir: data, login: { start: async () => 'failed' }, env: { HOME: home }, spawn: fakeSpawn, platform: 'darwin' });
+  await assert.rejects(acc.add('claude'), /登录没有完成/);
+  assert.equal(acc.view(['claude'])[0].accounts.length, 0);
+});
+
+test('gemini: its home holds .gemini; the login stays private, chats and settings shared', async () => {
+  const home = tmp();
+  const g = join(home, '.gemini');
+  mkdirSync(join(g, 'tmp'), { recursive: true });
+  writeFileSync(join(g, 'settings.json'), '{}');
+  writeFileSync(join(g, 'oauth_creds.json'), 'SECRET');
+  const acct = join(home, 'acct');
+  shareDefault('gemini', acct, { HOME: home }, 'darwin');
+  assert.ok(lstatSync(join(acct, '.gemini', 'tmp')).isSymbolicLink());
+  assert.ok(existsSync(join(acct, '.gemini', 'settings.json')));
+  assert.ok(!existsSync(join(acct, '.gemini', 'oauth_creds.json')));
+  const acc = new CliAccounts({ dataDir: join(home, 'd'), env: { HOME: home }, platform: 'darwin' });
+  assert.equal(await acc.who('gemini', acct), undefined);
+  writeFileSync(join(acct, '.gemini', 'oauth_creds.json'), JSON.stringify({ refresh_token: 'r' }));
+  writeFileSync(join(acct, '.gemini', 'google_accounts.json'), JSON.stringify({ active: 'g@x' }));
+  assert.deepEqual(await acc.who('gemini', acct), { email: 'g@x', org: '' });
+});

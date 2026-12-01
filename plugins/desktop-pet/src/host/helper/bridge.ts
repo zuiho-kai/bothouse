@@ -18,6 +18,7 @@ export interface BridgeRequest {
   url: string;
   body?: string;
   cb?: string;
+  systemLanguage?: string;
 }
 
 /** 宿主对一次请求的应答：json/text 走 body；素材走 file（文件绝对路径，main.js 自行读盘）。 */

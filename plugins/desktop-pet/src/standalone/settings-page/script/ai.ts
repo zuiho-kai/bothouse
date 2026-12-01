@@ -25,9 +25,9 @@ async function aiRequest(method, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!response.ok) {
-    if (response.status === 403) throw new Error('打开凭据已失效。请从桌宠菜单重新打开设置。');
-    if (response.status === 429) throw new Error('保存过于频繁，请稍等一分钟再试。');
-    throw new Error('设置未保存。请检查接口地址、模型名称与密钥，再重试。');
+    if (response.status === 403) throw new Error(t('sessionExpired'));
+    if (response.status === 429) throw new Error(t('rateLimited'));
+    throw new Error(t('aiSaveFailed'));
   }
   return response.json();
 }
@@ -39,7 +39,7 @@ function populateAi(data) {
   }
   if (data.balanceProvider !== undefined && balanceSelect) balanceSelect.setValue(String(data.balanceProvider));
   byId('balance-btn').disabled = !balanceSelect || balanceSelect.getValue() === '';
-  byId('key-state').textContent = data.hasKey ? '已保存 · 不回显' : '尚未设置';
+  byId('key-state').textContent = data.hasKey ? t('keySaved') : t('keyNotSet');
   byId('key-actions').hidden = data.hasKey !== true;
   byId('apiKey').value = '';
   byId('apiKey').disabled = false;
@@ -48,9 +48,9 @@ function populateAi(data) {
 /** 把余额结果翻成一行可读文案；失败一律说明原因，不显示伪造数字。 */
 function describeBalance(data) {
   if (!data || data.ok !== true) {
-    if (data && data.reason === 'credential-missing') return '缺少密钥：请先保存所选服务商的 API 密钥。';
-    if (data && data.reason === 'unsupported') return '该服务商不提供余额查询。';
-    return data && data.message ? '查询失败：' + data.message : '查询失败，请稍后重试。';
+    if (data && data.reason === 'credential-missing') return t('balanceNeedsKey');
+    if (data && data.reason === 'unsupported') return t('balanceUnsupported');
+    return data && data.message ? t('balanceFailedDetail', { detail: data.message }) : t('balanceFailed');
   }
   const payload = data.data || {};
   if (data.shape === 'money' && payload.wallets) {
@@ -61,8 +61,8 @@ function describeBalance(data) {
       .join(' / ');
   }
   if (data.shape === 'points') return payload.total + ' ' + payload.unit;
-  if (data.shape === 'windows') return '月度已用 ' + payload.monthly + '%';
-  return '已取到余额数据。';
+  if (data.shape === 'windows') return t('monthlyUsage', { percent: payload.monthly });
+  return t('balanceReceived');
 }
 
 function wireBalanceQuery() {
@@ -73,7 +73,7 @@ function wireBalanceQuery() {
     result.className = 'status';
     result.dataset.ok = '';
     result.dataset.error = '';
-    result.textContent = '正在查询余额…';
+    result.textContent = t('checkingBalance');
     try {
       const response = await fetch(AI_BALANCE_URL, {
         method: 'POST',
@@ -81,7 +81,7 @@ function wireBalanceQuery() {
         cache: 'no-store',
         headers: { 'X-DSH-Pet-Token': TOKEN },
       });
-      if (!response.ok) throw new Error('查询被拒绝（HTTP ' + response.status + '）');
+      if (!response.ok) throw new Error(t('balanceRejected', { status: response.status }));
       const data = await response.json();
       const ok = data && data.ok === true;
       if (ok) result.dataset.ok = 'true';
@@ -99,16 +99,16 @@ function wireBalanceQuery() {
 function wireKeyDelete(status) {
   byId('key-delete').addEventListener('click', async () => {
     const confirmed = await confirmDialog({
-      title: '删除已保存的密钥',
-      text: '删除后桌宠将无法再调用模型，需要重新填写密钥才能恢复。',
-      confirmLabel: '删除',
+      title: t('deleteSavedKey'),
+      text: t('deleteKeyWarning'),
+      confirmLabel: t('delete'),
       danger: true,
     });
     if (!confirmed) return;
-    setStatus(status, '正在删除密钥…');
+    setStatus(status, t('deletingKey'));
     try {
       populateAi(await aiRequest('POST', { clearApiKey: true }));
-      setStatus(status, '已删除保存的密钥。', 'ok');
+      setStatus(status, t('savedKeyDeleted'), 'ok');
     } catch (error) {
       setStatus(status, error && error.message ? error.message : String(error), 'error');
     }
@@ -119,7 +119,7 @@ function wireTest(testBtn, testResult) {
   testBtn.addEventListener('click', async () => {
     testBtn.disabled = true;
     testResult.className = 'status';
-    testResult.textContent = '正在测试连接，请稍候…';
+    testResult.textContent = t('testingConnection');
     const input = {
       protocol: protocolSelect ? protocolSelect.getValue() : 'openai-compatible',
       baseUrl: byId('baseUrl').value.trim(),
@@ -139,16 +139,16 @@ function wireTest(testBtn, testResult) {
         testResult.className = 'status';
         testResult.dataset.ok = 'true';
         testResult.textContent = '✓ ' + data.message;
-        if (data.reply) testResult.textContent += '；回复：' + data.reply;
+        if (data.reply) testResult.textContent += ' · ' + t('testReply', { reply: data.reply });
       } else {
         testResult.className = 'status';
         testResult.dataset.error = 'true';
-        testResult.textContent = '✗ ' + (data.message || data.error || '测试失败');
+        testResult.textContent = '✗ ' + (data.message || data.error || t('testFailed'));
       }
     } catch (error) {
       testResult.className = 'status';
       testResult.dataset.error = 'true';
-      testResult.textContent = '✗ 请求异常：' + (error && error.message ? error.message : String(error));
+      testResult.textContent = '✗ ' + t('testError', { detail: error && error.message ? error.message : String(error) });
     } finally {
       testBtn.disabled = false;
     }
@@ -160,7 +160,7 @@ function wireSave(form, save, status) {
     event.preventDefault();
     if (!form.reportValidity()) return;
     save.disabled = true;
-    setStatus(status, '正在保存到本机…');
+    setStatus(status, t('savingLocally'));
     const input = {
       protocol: protocolSelect ? protocolSelect.getValue() : 'openai-compatible',
       baseUrl: byId('baseUrl').value.trim(),
@@ -171,7 +171,7 @@ function wireSave(form, save, status) {
     byId('apiKey').value = '';
     try {
       populateAi(await aiRequest('POST', input));
-      setStatus(status, '已保存到本机。', 'ok');
+      setStatus(status, t('savedLocally'), 'ok');
     } catch (error) {
       setStatus(status, error && error.message ? error.message : String(error), 'error');
     } finally {

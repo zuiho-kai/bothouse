@@ -57,6 +57,10 @@ type teamExitState struct {
 	resolver WorkspaceParentResolver
 	asks     map[string]*teamAsk
 	loaded   bool
+	// answered holds the board rows answered from the panel's inbox (id -> the row's paused stamp
+	// then), so the row leaves the inbox at once even when the answer went to the workspace's
+	// session and the board still says paused until that turn updates it (management_inbox.go).
+	answered map[int]string
 	bounces  map[string]int // session key -> consecutive [ask] bounces (team_ask_evidence.go)
 	// reports are the workspace handbacks still waiting for a user-visible post
 	// (team_report_delivery.go); the same mutex guards them.
@@ -180,6 +184,10 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 			// every 「改」 item of the handoff's scope must show up in the report, done or why not
 			if sc := team.ScopeReportProblems(notes, body); sc != nil {
 				problems, legacy = append(problems, sc...), false
+			}
+			// every row of the user-words checklist answered again, 做到 with evidence (team/said_rows.go)
+			if sr := team.SaidRowsReportProblems(notes, body); sr != nil {
+				problems, legacy = append(problems, sr...), false
 			}
 			// a report that says it produced a document carries it: a file or a link (team_exit_files.go)
 			if dp := reportDeliverableProblems(sessionKey, body, item); dp != nil {
@@ -629,6 +637,13 @@ func (e *Engine) routeWorkspaceAnswer(p Platform, msg *Message) bool {
 		return false
 	}
 	answer := stripForwardQuote(msg.Content, ask.Forwarded)
+	return deliverAskAnswer(e, p, ask, msg.UserName, answer, *msg)
+}
+
+// deliverAskAnswer hands answer to the task that asked: to a free workspace when the asking one
+// was given up (resumeAskedTask), else into the asking workspace as a turn built on base. Shared by
+// a reply in the chat channel (routeWorkspaceAnswer) and the panel's inbox (management_inbox.go).
+func deliverAskAnswer(e *Engine, p Platform, ask *teamAsk, who, answer string, base Message) bool {
 	if e.resumeAskedTask(p.Name()+":"+ask.Parent, ask.Board, answer) {
 		return true
 	}
@@ -641,7 +656,6 @@ func (e *Engine) routeWorkspaceAnswer(p Platform, msg *Message) bool {
 		slog.Warn("team exit: workspace unreachable", "ask", ask.ID, "error", err)
 		return false
 	}
-	who := msg.UserName
 	if who == "" {
 		who = "用户"
 	}
@@ -652,7 +666,7 @@ func (e *Engine) routeWorkspaceAnswer(p Platform, msg *Message) bool {
 			break
 		}
 	}
-	turn := *msg
+	turn := base
 	turn.SessionKey = ask.SessionKey
 	turn.ChannelID = ask.Workspace
 	turn.ChannelKey = ""
@@ -763,24 +777,41 @@ var exitPartLabels = []struct{ from, to string }{
 }
 
 // spaceExitLines puts one blank line between the non-empty lines of a post and labels each
-// part 【…】; the first unlabeled line after 【背景】 is what was done.
+// part 【…】; the first unlabeled line after 【背景】 is what was done. Multi-line 「给你的：」
+// items stay grouped under 【给你的】.
 func spaceExitLines(s string) string {
 	var out []string
-	afterBg, doneLabeled := false, false
+	afterBg, doneLabeled, inGive := false, false, false
+	var giveBlock team.GiveBlock
 	for _, l := range strings.Split(s, "\n") {
 		t := strings.TrimSpace(l)
 		if t == "" {
+			inGive = false
 			continue
 		}
 		labeled := false
 		for _, lb := range exitPartLabels {
 			if strings.HasPrefix(t, lb.from) {
-				l, labeled = lb.to+strings.TrimPrefix(t, lb.from), true
+				rest := strings.TrimPrefix(t, lb.from)
+				l, labeled = lb.to+rest, true
 				afterBg = lb.from == "背景："
+				inGive = lb.from == "给你的："
+				if inGive {
+					giveBlock = team.NewGiveBlock(rest)
+				}
 				break
 			}
 		}
-		if !labeled && afterBg && !doneLabeled {
+		if labeled {
+			out = append(out, l)
+			continue
+		}
+		if inGive && len(out) > 0 && giveBlock.Accept(t) {
+			out[len(out)-1] += "\n" + t
+			continue
+		}
+		inGive = false
+		if afterBg && !doneLabeled {
 			l, doneLabeled = "【做了什么】"+t, true
 		}
 		out = append(out, l)

@@ -4,11 +4,13 @@ package main
 // chat lead (core/team_report_accept.go). ws-pass calls pass, ws-forward calls reject.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 )
 
@@ -20,19 +22,42 @@ func reportVerdictCommand(action string, args []string, stdout, stderr io.Writer
 	verdict := fs.String("verdict", "", "pass: item by item, which expectation is met and the evidence")
 	reason := fs.String("reason", "", "reject: why it goes back")
 	carried := fs.Bool("with-files", false, "pass: the caller sends the deliverables with this pass itself")
+	noVideo := fs.Bool("no-video", false, "pass: explicitly declare this task delivers no video")
+	scopeChecked := fs.Bool("scope-checked", false, "pass: explicitly declare all assigned expectations were verified")
+	unverified := fs.String("unverified", "", "pass: out-of-scope items disclosed as unverified")
+	var sums []string
+	fs.Func("carries", "pass: a file the caller sends with this pass; the report does not post its own copy (repeatable)", func(path string) error {
+		b, err := os.ReadFile(path)
+		if err == nil {
+			sums = append(sums, fmt.Sprintf("%x", sha256.Sum256(b)))
+		}
+		return err
+	})
 	dataDir := fs.String("data-dir", "", "data directory (default: $CC_DATA_DIR or ~/.bothouse)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if *id <= 0 {
-		fmt.Fprintf(stderr, "usage: bothouse report %s --id <board item> [--verdict ...|--reason ...]\n", action)
+		fmt.Fprintf(stderr, "usage: bothouse report %s --id <board item> [--verdict ...|--reason ...] [--no-video] [--scope-checked] [--unverified ...]\n", action)
 		return 2
 	}
 	text := *verdict
+	outOfScope := ""
 	if action == "reject" {
 		text = *reason
+	} else {
+		outOfScope = strings.TrimSpace(*unverified)
 	}
-	body, _ := json.Marshal(map[string]any{"board": *id, "action": action, "verdict": text, "carried": *carried})
+	body, _ := json.Marshal(map[string]any{
+		"board":         *id,
+		"action":        action,
+		"verdict":       text,
+		"carried":       *carried,
+		"carried_sums":  sums,
+		"no_video":      action == "pass" && *noVideo,
+		"scope_checked": action == "pass" && *scopeChecked,
+		"unverified":    outOfScope,
+	})
 	resp, err := apiPost(resolveSocketPath(*dataDir), "/team/report/verdict", body)
 	if err != nil {
 		fmt.Fprintf(stderr, "report %s: %v\n", action, err)

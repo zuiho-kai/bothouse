@@ -6,6 +6,8 @@
  * @module dsh-pet/src/standalone/settings-page/script/pets
  */
 
+import { languageOptions } from '../../../locales/index.ts';
+
 /** 生成宠物面板片段。 */
 export function petsScript(): string {
   return `
@@ -39,6 +41,7 @@ function pickGlobals(main) {
     chatAnimationEnabled: source.chatAnimationEnabled === true,
     confineToScreen: source.confineToScreen === true,
     trayEnabled: source.trayEnabled !== false,
+    locale: source.locale ?? 'system',
     voiceEnabled: source.voiceEnabled === true,
     voiceName: typeof source.voiceName === 'string' && source.voiceName ? source.voiceName : (VOICES[1] ? VOICES[1].id : ''),
     voiceVolume: typeof source.voiceVolume === 'number' ? source.voiceVolume : 1,
@@ -79,7 +82,7 @@ function currentPet() {
 }
 
 function entryTabs(keys) {
-  const tabs = keys.map((key) => tabButton(key === 'main' ? '默认条目' : key, key === state.entry, () => {
+  const tabs = keys.map((key) => tabButton(key === 'main' ? t('defaultEntry') : key, key === state.entry, () => {
     state.entry = key;
     state.petIndex = 0;
     renderPetsPanel();
@@ -88,8 +91,8 @@ function entryTabs(keys) {
 }
 
 function packNote() {
-  return card('条目说明', null, [
-    make('p', { class: 'cardHint', text: '这个条目来自文件宠物，只保存它自己的实例；全局开关与语音外观在「默认条目」里改。' }),
+  return card(t('entryDetails'), null, [
+    make('p', { class: 'cardHint', text: t('packEntryHint') }),
   ]);
 }
 
@@ -102,6 +105,11 @@ function renderPetsPanel() {
   host.append(petCard());
   if (state.entry === 'main') {
     for (const builder of globalCards()) host.append(builder());
+    host.append(selectField(
+      'g-locale', t('language'), state.globals.locale,
+      [{ value: 'system', label: t('followSystem') }, ...${JSON.stringify(languageOptions)}],
+      (value) => setGlobal('locale', value),
+    ));
   } else {
     host.append(packNote());
   }
@@ -125,6 +133,7 @@ function petsBody() {
     chatAnimationEnabled: state.globals.chatAnimationEnabled,
     confineToScreen: state.globals.confineToScreen,
     trayEnabled: state.globals.trayEnabled,
+    locale: state.globals.locale,
     voiceEnabled: state.globals.voiceEnabled,
     voiceName: state.globals.voiceName,
     voiceVolume: state.globals.voiceVolume,
@@ -143,25 +152,25 @@ async function savePets() {
   const status = byId('pet-status');
   const saveBtn = byId('pet-save');
   if (state.entry === 'main' && currentPets().length === 0) {
-    setStatus(status, '默认条目至少要保留一只宠物，否则宿主会拒绝保存。', 'error');
+    setStatus(status, t('mainPetRequired'), 'error');
     return;
   }
   saveBtn.disabled = true;
-  setStatus(status, '正在保存…');
+  setStatus(status, t('saving'));
   try {
     let merged;
     if (state.entry === 'main') {
       merged = await callApi('PUT', '/config', petsBody());
       if (merged && merged.ok === false && merged.reason === 'user-config-unparsable') {
-        const file = merged.userFile ? String(merged.userFile) : '用户配置';
+        const file = merged.userFile ? String(merged.userFile) : t('userConfig');
         const confirmed = await confirmDialog({
-          title: '配置文件无法解析',
-          text: file + '\\n继续保存会按白名单重建这个文件，里面其它内容会丢失。',
-          confirmLabel: '覆盖保存',
+          title: t('configInvalid'),
+          text: file + '\\n' + t('configOverwriteWarning'),
+          confirmLabel: t('overwriteAndSave'),
           danger: true,
         });
         if (!confirmed) {
-          setStatus(status, '已取消保存。', 'error');
+          setStatus(status, t('saveCancelled'), 'error');
           return;
         }
         merged = await callApi('PUT', '/config?force=1', petsBody());
@@ -170,13 +179,15 @@ async function savePets() {
       merged = await callApi('POST', '/pet-config', { entry: state.entry, pets: currentPets() });
     }
     if (!merged || merged.ok === false) {
-      setStatus(status, (merged && (merged.message || merged.reason)) || '宿主拒绝了这次保存。', 'error');
+      setStatus(status, (merged && (merged.message || merged.reason)) || t('saveRejected'), 'error');
       return;
     }
+    const languageChanged = merged.main.locale !== state.config.main.locale;
     initDrafts(merged);
     markDirty(false);
     renderPetsPanel();
-    setStatus(status, '已保存到本机。', 'ok');
+    if (languageChanged) history.replaceState(null, '', location.pathname + '?section=menu-language');
+    setStatus(status, t(languageChanged ? 'localeSaved' : 'savedLocally'), 'ok');
   } catch (error) {
     setStatus(status, error && error.message ? error.message : String(error), 'error');
   } finally {

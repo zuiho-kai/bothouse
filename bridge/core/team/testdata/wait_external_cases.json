@@ -1,0 +1,22 @@
+[
+  {"why": "#2217 done, nothing outside", "body": "[report] #2217 修好了\n细节：\n- 等外部：无。\n入口自验：…", "waits": false},
+  {"why": "#2082", "body": "- 等外部：无。", "waits": false},
+  {"why": "#2050 with a note", "body": "等外部：无。拍脑袋设定不在这件，由 #2047/#2051 线处理。", "waits": false},
+  {"why": "#2061 not done but no 再看: final, the lead sends it back", "body": "等外部：无（剩下的是本件自己没做完的，上下文到线换会话接着做）", "waits": false},
+  {"why": "bare 无", "body": "等外部：无", "waits": false},
+  {"why": "没有", "body": "等外部：没有", "waits": false},
+  {"why": "不用", "body": "等外部：不用，已合已装", "waits": false},
+  {"why": "none", "body": "等外部: None.", "waits": false},
+  {"why": "empty", "body": "等外部：", "waits": false},
+  {"why": "#2011 not done, new session at 再看", "body": "等外部：无；再看：接着由新会话按 PROGRESS.md 第 1 步做，约 1h", "waits": true},
+  {"why": "#2013 not done, 再看 inline", "body": "等外部：无，卡在本轮时限。再看：0h（下一轮接着改剩下 6 个测试）", "waits": true},
+  {"why": "无 with 再看 on its own line", "body": "等外部：无\n再看：2h", "waits": true},
+  {"why": "another board item", "body": "等外部：#2179 12-01 09:30 盘前真跑", "waits": true},
+  {"why": "a pull request", "body": "等外部：https://github.com/zuiho-kai/bothouse/pull/2457 的检查", "waits": true},
+  {"why": "a time", "body": "等外部：额度 11-27 14:00 才恢复", "waits": true},
+  {"why": "无法 is a blocker", "body": "等外部：无法推送，GitHub 连不上", "waits": true},
+  {"why": "没空 is a blocker", "body": "等外部：没空卡，八张都被占", "waits": true},
+  {"why": "无人 is a blocker", "body": "等外部：无人值守的 CI 还在跑", "waits": true},
+  {"why": "empty reason does not take the next line", "body": "等外部：\n入口自验：见下", "waits": false},
+  {"why": "no line at all", "body": "[report] #1 做完了", "waits": false}
+]

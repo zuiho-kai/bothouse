@@ -13,6 +13,8 @@ const path = require('node:path');
  * 造托盘能力。
  *
  * @param deps.app - Electron app（退出）。
+ * @param deps.systemLanguage - 系统首选语言，与右键菜单一致。
+ * @param deps.getMenuText - 解析已保存的语言与系统语言，返回菜单文案。
  * @param deps.Tray - Electron Tray 构造器。
  * @param deps.Menu - Electron Menu（模板 → 菜单）。
  * @param deps.nativeImage - Electron nativeImage（图标）。
@@ -26,6 +28,8 @@ const path = require('node:path');
  */
 function createTray({
   app,
+  systemLanguage,
+  getMenuText,
   Tray,
   Menu,
   nativeImage,
@@ -106,6 +110,7 @@ function createTray({
       }))
       .filter((pet) => pet.id);
     if (!pets.length) return null; // 配置里没有任何宠物：没有可切换的对象，不建托盘
+    const text = getMenuText(merged.main?.locale, systemLanguage());
     const canQuit = await canQuitSelf();
     const quitApp = () => {
       if (!isBridge || appMode) {
@@ -117,15 +122,16 @@ function createTray({
         console.error('[dsh-pet-desktop-helper] tray quit failed:', String(e && e.message ? e.message : e));
       });
     };
-    return Menu.buildFromTemplate([
+    const menu = Menu.buildFromTemplate([
       ...pets.map((pet) => ({
         label: pet.name || pet.id,
         type: 'checkbox',
         checked: isDesktopDisplay(pet.display),
         click: () => traySetPetDisplay(pet.id, toggleDisplay(pet.display)),
       })),
-      ...(canQuit ? [{ type: 'separator' }, { label: '退出', click: quitApp }] : []),
+      ...(canQuit ? [{ type: 'separator' }, { label: text.quit, click: quitApp }] : []),
     ]);
+    return { menu, toolTip: text.trayTooltip };
   }
 
   /**
@@ -138,11 +144,11 @@ function createTray({
       for (let i = 0; isBridge && !callbackUrl() && i < 100; i += 1) {
         await new Promise((r) => setTimeout(r, 20));
       }
-      const menu = await buildMenu();
-      if (menu === null) return;
+      const result = await buildMenu();
+      if (result === null) return;
       tray = new Tray(trayIcon());
-      tray.setToolTip('dsh-pet 桌面宠物');
-      tray.setContextMenu(menu);
+      tray.setToolTip(result.toolTip);
+      tray.setContextMenu(result.menu);
       // Windows 上 setContextMenu 只接管右键，左键默认什么都不做（macOS 相反：左键即弹菜单）
       if (platform.leftClickPopsMenu) tray.on('click', () => tray.popUpContextMenu());
     } catch (e) {
@@ -154,8 +160,11 @@ function createTray({
   async function refreshTray() {
     if (!tray) return;
     try {
-      const menu = await buildMenu();
-      if (menu !== null) tray.setContextMenu(menu);
+      const result = await buildMenu();
+      if (result !== null) {
+        tray.setToolTip(result.toolTip);
+        tray.setContextMenu(result.menu);
+      }
     } catch (e) {
       console.error('[dsh-pet-desktop-helper] tray refresh failed:', String(e && e.message ? e.message : e));
     }

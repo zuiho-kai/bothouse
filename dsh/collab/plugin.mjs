@@ -14,7 +14,9 @@ import { localConnection, isLocalOwner, mountSharedHost, refuse } from './local-
 import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
-import { Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
+import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
+import { CliLogin } from './cli-login.mjs';
+import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
 import { Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
@@ -157,6 +159,7 @@ export async function apply(ctx, rawConfig) {
     r.bridge?.close();
     r.gateway?.closeAll();
     clearInterval(r.pairSweep);
+    clearInterval(r.seedAgain);
     clearInterval(r.aliveSweep);
     await r.pairListener?.close();
     await r.phoneRemote?.stop();
@@ -201,11 +204,19 @@ export async function apply(ctx, rawConfig) {
     else if (prep.text !== text) prep = hub.edit(prep.id, 'system', 'system', text) ?? prep;
     gateway.releaseOnAdmit = false; // preparing: held messages wait for its end
     if (p.stage === 'done' || p.stage === 'stopped') { prep = undefined; gateway.release(); }
+    // #2190 审查 8: waiting for the rest of the members (up to the self-check's 90 s): the bridge has been
+    // (re)started by now, so a member already online answers the held messages instead of waiting with them.
+    else if (p.stage === 'members' && p.online > 0) gateway.release();
     else gateway.hold();
   };
   // #1798: a member whose CLI is not logged in shows 需登录, not online (the apply's blocking warnings).
   bridge.onBlocking = (items) => {
-    for (const m of store.members()) hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
+    for (const m of store.members()) {
+      // #2230: the bridge checked the default login; a member on an added account is asked about that one.
+      const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
+      if (hooks.check) hooks.check().then(l => hub.setLogin(m.id, l[AGENT_TYPES[m.cli]] === 'logged_in' ? undefined : '发消息叫它时会自动打开登录页，在浏览器里确认账号就行')).catch(() => {});
+      else hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
+    }
   };
   // #1797: someone called a member whose role is not connected: apply again (starts a stopped bridge, picks up
   // a key saved since) and say in the channel what is missing; the card's 重试 sends the message again.
@@ -218,6 +229,60 @@ export async function apply(ctx, rawConfig) {
       : `${m.name} 现在不在线：后台服务没在运行，正在重新启动。十几秒后点「重试」。`;
     hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text,
       card: JSON.stringify({ title: '成员出错', state: 'failed', ...(bridge.noKey ? { action: 'configure-model' } : {}), member_id: m.id, trigger_id: msg.id }) });
+  };
+  // #2226: someone called a member whose CLI is not logged in (需登录). Ask the CLI again first (the user may
+  // have logged in since the last apply): logged in now, the message goes to it.
+  const loggedInNow = async (m) => {
+    const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
+    const logins = await (hooks.check ?? (() => bridge.cliLogins()))().catch(() => ({}));
+    if (logins[AGENT_TYPES[m.cli]] !== 'logged_in') return false;
+    hub.setLogin(m.id, undefined);
+    bridge.sync();
+    return true;
+  };
+  // #2228: still not logged in: the plugin runs the CLI's own login itself (it opens the browser's sign-in page;
+  // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
+  // in they go to it, and the line in the channel says so.
+  const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
+  const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
+    onChange: () => hub.emit({ type: 'accounts' }) });
+  const pushAccount = (m) => { if (ACCOUNT_CLIS[m.cli]) bridge.accountHome(m.id, accounts.activeHome(m.cli)).catch(() => {}); };
+  gateway.onAdmit = (m) => { if (m.kind === 'dsh' || m.kind === undefined) { const row = store.members().find(x => x.id === m.id); if (row) pushAccount(row); } };
+  const usedClis = () => [...new Set(store.members().map(x => x.cli).filter(c => ACCOUNT_CLIS[c]))];
+  const loginWaiting = new Map(); // member id → messages waiting for its login
+  const sendHeld = (m, held) => {
+    for (const x of held) {
+      hub.setThinking(x.room_id, m.id, true);
+      if (!gateway.retry(m.id, x)) hub.setThinking(x.room_id, m.id, false);
+    }
+  };
+  const loginLine = (room, text, line) => line === undefined
+    ? hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text }).message
+    : (hub.edit(line.id, 'system', 'system', text) ?? line);
+  gateway.onLoginNeeded = (m, msg) => {
+    const waiting = loginWaiting.get(m.id);
+    if (waiting) { waiting.push(msg); return; }
+    loginWaiting.set(m.id, [msg]);
+    loggedInNow(m).then(ok => {
+      if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
+      let line = loginLine(msg.room_id, `${m.name} 还没登录：已在浏览器里打开它的登录页，确认账号后会自动接着回这条。`);
+      cliLogin.start(m.cli, {
+        ...(ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {}),
+        onTerminal: () => { line = loginLine(msg.room_id, `${m.name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录；登好会自动接着回这条。`, line); },
+      }).then(result => {
+        const held = loginWaiting.get(m.id) ?? [];
+        loginWaiting.delete(m.id);
+        if (result !== 'logged_in') {
+          line = loginLine(msg.room_id, `${m.name} 的登录没能自动打开，这条消息没交给它。`, line);
+          return;
+        }
+        hub.setLogin(m.id, undefined);
+        bridge.sync();
+        line = loginLine(msg.room_id, `${m.name} 已登录，接着回刚才的消息。`, line);
+        sendHeld(m, held);
+      });
+    });
   };
   // #1884: a member's connection dropped: when the bridge is gone (killed, crashed), start it again.
   gateway.onMemberLost = () => { bridge.revive(); };
@@ -241,13 +306,31 @@ export async function apply(ctx, rawConfig) {
   if (store.members().length === 0) { gateway.hold(); gateway.releaseOnAdmit = true; }
   bridge.sync();
   // First start of a plugin-only install: a DSH member plus one per local CLI found (in the background).
-  roster.seedDefaults(join(config.dataDir, 'default-members.json'), () => detectClis(), ctx.logger, leadState, { dsh: !config.standalone })
+  // #2190 审查 4: with the login state of each CLI, so a logged-in one becomes the primary role.
+  const detectWithLogin = async () => {
+    const [found, logins] = await Promise.all([detectClis(), bridge.cliLogins().catch(() => ({}))]);
+    return found.map(c => ({ ...c, login: logins[AGENT_TYPES[c.cli]] }));
+  };
+  const seed = () => roster.seedDefaults(join(config.dataDir, 'default-members.json'), detectWithLogin, ctx.logger, leadState, { dsh: !config.standalone });
+  seed()
     .then(seeded => {
       if (seeded.length) ctx.logger.info('conest-collab: added default members %s', seeded.join(', '));
       // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
       else if (config.standalone && store.members().length === 0) {
         hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
-          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，再点右上角成员按钮添加。' });
+          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
+        // #2190 审查 9: the page has no add-member form: look again until one is installed.
+        // 来源：与配对清理 pairSweep 同一节奏（每分钟一次）。
+        const again = r.seedAgain = setInterval(() => {
+          if (store.members().length > 0) { clearInterval(again); return; }
+          seed().then(added => {
+            if (!added.length) return;
+            clearInterval(again);
+            ctx.logger.info('conest-collab: added default members %s', added.join(', '));
+            hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text: `找到了 ${added.join('、')}，已加为成员，稍等它上线就能聊。` });
+          }).catch(() => {});
+        }, 60_000);
+        again.unref?.();
       }
     })
     .catch(error => ctx.logger.warn('conest-collab: default members not added: %s', error?.message ?? error));
@@ -522,7 +605,7 @@ export async function apply(ctx, rawConfig) {
     // #146: owner-only (checked above) retry on a failed message or error card.
     const rm = /^\/collab\/api\/messages\/(\d+)\/retry$/.exec(path);
     if (rm !== null && req.method === 'POST') {
-      return withBody(req, res, () => {
+      return withBody(req, res, async () => {
         const messageId = Number(rm[1]);
         const message = store.message(messageId);
         if (message === undefined) throw new CollabError('not-found', 'message not found');
@@ -560,6 +643,13 @@ export async function apply(ctx, rawConfig) {
         if (member.online === false) {
           throw new CollabError('offline', `${member.name} 当前不在线，无法重试`);
         }
+        // #2226: still not logged in: the retry would only bring back the CLI's raw 401.
+        // #2228: instead, its login is opened and the message goes to it once that is done.
+        if (member.login && !(await loggedInNow(member))) {
+          gateway.onLoginNeeded(member, trigger);
+          if (card && card.state === 'failed') hub.edit(message.id, message.author_kind, message.author, message.text, JSON.stringify({ ...card, state: 'retried' }));
+          return { ok: true, member_id: memberId, trigger_id: triggerId, login: true };
+        }
         hub.setError(memberId, undefined);
         hub.setThinking(message.room_id, memberId, true);
         const retried = gateway.retry(memberId, trigger);
@@ -577,6 +667,27 @@ export async function apply(ctx, rawConfig) {
       }, false);
     }
     if (path === '/collab/api/clis') return clisHandler(req, res);
+    // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.
+    if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });
+    if (path === '/collab/api/accounts/add' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能加账号');
+      const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
+      const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
+      r.accounts.add(cli).then(
+        a => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 加好了账号 ${a.email || '（未取到邮箱）'}。在成员栏「账号」里选它，就切过去了。`),
+        e => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 没加上账号：${e?.message ?? e}。`));
+      return { adding: true };
+    });
+    if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能切账号');
+      let dir;
+      try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
+      const members = store.members().filter(x => x.cli === cli);
+      const took = await Promise.all(members.map(x => r.bridge.accountHome(x.id, dir)));
+      return { cli, active: body?.id || null, members: members.length, applied: took.filter(Boolean).length };
+    });
     if (path === '/collab/api/panel/members' && req.method === 'GET') return json(res, 200, { members: managementMembers(roster, hub) });
     if (path === '/collab/api/panel/members' && req.method === 'POST') return withBody(req, res, async body => ({ member: await managementCreate(roster, body, b => managementOptions(roster, b, config.workspacePath)) }));
     const panelMember = /^\/collab\/api\/panel\/members\/([^/]+)$/.exec(path);

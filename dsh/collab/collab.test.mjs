@@ -411,6 +411,7 @@ test('cloud-web: a person\'s message carries the room\'s default reply member; a
 test('cloud-web #1798: a message sent while the first start is prepared is held, answered, and delivered after', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  hub.setMember({ id: 'ju', name: '橘', kind: 'dsh', online: false });
   gw.hold();
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
   await tick();
@@ -437,11 +438,63 @@ test('cloud-web #2185: held at a fresh start with no preparation, the first memb
   assert.equal(ju.of('message').filter(m => m.content === '在吗').length, 1, 'delivered once');
 });
 
+test('cloud-web #2226: held with no member at all, the note says no one can answer yet instead of 还在准备', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.hold();
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
+  await tick();
+  const note = hub.store.page(1, undefined, 1)[0].text;
+  assert.doesNotMatch(note, /还在准备/);
+  assert.match(note, /还没有成员能回话.*装好并登录一个命令行/);
+});
+
+test('cloud-web #2226: a member marked 需登录 is not given the message; being called, the plugin is told to say how to log in', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const told = [];
+  gw.onLoginNeeded = (m, msg) => told.push([m.id, msg.text]);
+  hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: false });
+  const cx = connect(gw, 'bot=cx&name=Codex');
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '你好' });
+  await tick();
+  assert.equal(cx.of('message').length, 0, 'its CLI would only answer with a raw 401');
+  assert.deepEqual(told, [['cx', '你好']], 'the only member, so the one called');
+  hub.setLogin('cx', undefined);
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '再来' });
+  await tick();
+  assert.equal(cx.of('message').at(-1).content, '再来', 'logged in: delivered again');
+  assert.equal(told.length, 1);
+});
+
+test('cloud-web #2226: with a logged-in member too, it takes the default messages instead of the one needing login', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const told = [];
+  gw.onLoginNeeded = (m) => told.push(m.id);
+  hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: false });
+  hub.setMember({ id: 'cc', name: 'Claude', kind: 'dsh', cli: 'claude', online: false });
+  const cx = connect(gw, 'bot=cx&name=Codex');
+  const cc = connect(gw, 'bot=cc&name=Claude');
+  hub.store.setLead(1, 'cx');
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
+  await tick();
+  assert.equal(cc.of('message').at(-1).default_reply, 'cc');
+  assert.equal(cx.of('message').length, 0);
+  assert.deepEqual(told, [], 'nobody needing login was called');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '@Codex 你在吗' });
+  await tick();
+  assert.equal(cx.of('message').length, 0);
+  assert.deepEqual(told, ['cx'], 'called by name: told how to log in');
+});
+
 test('hub #1798: a member whose CLI is not logged in shows 需登录 (login), not online', () => {
   const hub = makeHub();
   hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: true });
-  hub.setLogin('cx', '在终端运行 codex login，按提示登录一次');
-  assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: false, login: '在终端运行 codex login，按提示登录一次' });
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
+  assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: false, login: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行' });
   hub.setLogin('cx', undefined);
   assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: true });
   function pick(m) { return { online: m.online, ...(m.login ? { login: m.login } : {}) }; }

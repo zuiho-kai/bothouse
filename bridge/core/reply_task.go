@@ -404,7 +404,7 @@ func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 		case t.forwarded:
 			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。用户这条已由系统原样转过去并标了「打断：按新要求做」，不要再 ws-forward；用一句话告诉用户已转给在做的那边。")
 		case t.fwdFailed:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 ws-forward --interrupt 转过去。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 ws-forward --interrupt 转过去（已交回的活：用户改了要求加 --user-change，原要求没做到不加）。")
 		default:
 			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中，追加要求用 ws-forward 转过去。")
 		}

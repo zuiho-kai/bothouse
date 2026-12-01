@@ -115,6 +115,8 @@ type FileAttachment struct {
 	MimeType string // e.g. "application/pdf", "text/plain"
 	Data     []byte // raw file bytes
 	FileName string // original filename
+
+	sum string // content hash of the original, set while a task posts it (team_posted_media.go)
 }
 
 // SaveFilesToDisk saves file attachments to disk and returns the list of

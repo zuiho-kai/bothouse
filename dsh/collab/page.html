@@ -220,6 +220,7 @@
     cursor: pointer;
   }
   .icon-btn:hover { background: var(--hover); }
+  #phoneLink:not([hidden]) { display: inline-grid; } /* 让手机连我: also on a wide screen */
   .icon-btn svg { width: 18px; height: 18px; }
   .mode {
     border: 1px solid var(--line);
@@ -428,6 +429,14 @@
     letter-spacing: .06em;
   }
   .member { display: flex; align-items: center; gap: var(--sp-3); padding: 5px var(--pad-x); border-radius: var(--r-sm); margin: 0 var(--sp-2); }
+  /* #2230 账号：每个命令行一行下拉，一键切换 */
+  .account { display: flex; flex-direction: column; gap: 4px; padding: 5px var(--pad-x); margin: 0 var(--sp-2); }
+  .account label { font-size: var(--fs-sm); color: var(--muted, var(--text)); }
+  .account select {
+    width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 5px var(--sp-2);
+    background: var(--input); color: var(--text); font: var(--fs-sm)/1.2 system-ui, -apple-system, "PingFang SC", sans-serif;
+  }
+  .account .status { font-size: var(--fs-xs); color: var(--faint); }
   .member:hover { background: var(--hover-soft); }
   .member .avatar { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--fs-sm); }
   .member-info { min-width: 0; }
@@ -639,6 +648,9 @@
       <option value="solo">单模型多进程</option>
       <option value="team">完全团队</option>
     </select>
+    <a class="icon-btn" id="phoneLink" href="#" hidden aria-label="让手机连我" title="让手机连我">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
+    </a>
     <button class="icon-btn" id="openMembers" type="button" aria-label="打开成员列表" aria-controls="members" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M17 3.13a4 4 0 0 1 0 7.75"/></svg>
     </button>
@@ -770,9 +782,44 @@ function renderMembers() {
       nodes.push(row);
     }
   }
+  nodes.push(...accountNodes());
   $('members').replaceChildren(...nodes);
   const names = visible.filter(m => busy.has(m.id)).map(m => m.name);
   $('thinking').textContent = names.length ? `${names.join('、')} 正在处理…` : '';
+}
+
+// #2230 账号：同一个命令行可以加好几个账号，选哪个，用它的成员下一条消息起就走哪个（正在回的那条先回完）。
+const ADD = '__add';
+function accountNodes() {
+  const list = state.accounts || [];
+  if (!list.length) return [];
+  const nodes = [el('h3', '', '账号')];
+  for (const c of list) {
+    const box = el('div', 'account');
+    const id = 'acct-' + c.cli;
+    const label = el('label', '', c.label); label.htmlFor = id;
+    const sel = el('select'); sel.id = id;
+    const opt = (value, text) => { const o = el('option', '', text); o.value = value; return o; };
+    sel.append(opt('', '本机默认登录'), ...c.accounts.map(a => opt(a.id, a.email || a.id)), opt(ADD, c.adding ? '正在登录新账号…' : '＋ 加一个账号'));
+    sel.value = c.active || '';
+    sel.disabled = !!c.adding;
+    const status = el('div', 'status', c.adding ? '浏览器里已打开登录页，用另一个账号登录' : '');
+    sel.onchange = async () => {
+      const v = sel.value;
+      try {
+        if (v === ADD) { sel.value = c.active || ''; await api(ROOT + '/collab/api/accounts/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, room_id: state.room }) }); }
+        else { await api(ROOT + '/collab/api/accounts/select', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, id: v || null }) }); status.textContent = '已切换：下一条消息起用这个账号'; }
+      } catch (e) { status.textContent = '没切成：' + e.message; sel.value = c.active || ''; }
+      loadAccounts();
+    };
+    box.append(label, sel, status);
+    nodes.push(box);
+  }
+  return nodes;
+}
+async function loadAccounts() {
+  try { state.accounts = (await api(ROOT + '/collab/api/accounts')).clis; } catch { state.accounts = []; }
+  renderMembers();
 }
 
 // ---- 消息正文渲染 ----
@@ -1313,12 +1360,13 @@ async function catchUp() {
 
 function connect() {
   const es = new EventSource(ROOT + '/collab/api/events');
-  es.onopen = () => catchUp().catch(console.warn);
+  es.onopen = () => { catchUp().catch(console.warn); loadAccounts(); };
   es.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.type === 'message') upsert(ev.message);
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
-    else if (ev.type === 'members') { state.members = ev.members; renderMembers(); }
+    else if (ev.type === 'members') { const grew = ev.members.length !== state.members.length; state.members = ev.members; renderMembers(); if (grew) loadAccounts(); }
+    else if (ev.type === 'accounts') loadAccounts();
     else if (ev.type === 'guests') { state.guests = ev.guests || []; renderMembers(); } // #2186 二审 P2-2: friends show at once
     else if (ev.type === 'joins') renderJoins(ev.joins || []);
     else if (ev.type === 'thinking') { state.thinking[ev.room_id] = ev.members; renderMembers(); }
@@ -1355,6 +1403,8 @@ $('form').addEventListener('submit', async (e) => {
 
 (async () => {
   const s = await api(ROOT + '/collab/api/state');
+  // #2190 审查 3: without DSH the page is the only way to pair a phone (DSH has its own devices page): on this computer, show 让手机连我.
+  if (s.standalone && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) { const a = document.getElementById('phoneLink'); a.href = `${ROOT}/collab/devices`; a.hidden = false; }
   if (s.standalone) { kindLabel.dsh = ''; document.title = 'bothouse 频道'; document.querySelector('.pane-head').lastChild.textContent = 'bothouse'; document.querySelector('.pane-head .brand').textContent = 'b'; }
   Object.assign(state, { me: s.me, guest: s.guest === true, guests: s.guests || [], rooms: s.rooms, members: s.members, thinking: s.thinking });
   // #2186 审稿 P0-1/截图 2：朋友看不到、也改不了派活方式这类主人设置。

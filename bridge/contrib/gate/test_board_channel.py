@@ -31,7 +31,11 @@ class Channel(unittest.TestCase):
     def setUp(self):
         Path(NOTES).write_text("# h\n", encoding="utf-8")
         Path(TMP, "ws-handoff-last.json").write_text(json.dumps({"tasks": {}}), encoding="utf-8")
-        Path(TMP, "board.jsonl").write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in ITEMS), encoding="utf-8")
+        # #834 的暂停时刻取现在：写死 11-17 00:58 的话，过了闲置门槛（24 小时）每个 board 命令顺带的自动收起
+        # （board.prune_why ③，b7c52fc7e #457）会把它收进 board-done.jsonl，测的就不是频道过滤了
+        now = board._now()
+        its = [dict(i, paused=now, at=now) if i.get("paused") else i for i in ITEMS]
+        Path(TMP, "board.jsonl").write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in its), encoding="utf-8")
 
     def test_list_only_this_channel(self):
         out = run("board", "list").stdout

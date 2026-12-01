@@ -2,6 +2,7 @@ import {
   LayoutDashboard,
   Activity,
   FolderKanban,
+  Workflow,
   MessageSquare,
   MessagesSquare,
   Clock,
@@ -19,6 +20,7 @@ import {
   ToggleRight,
   Award,
   Sparkles,
+  Inbox,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -38,6 +40,8 @@ export interface NavGroup {
 // the "all features" launcher, grouped by what the owner is doing. Every route is still listed.
 export const primaryNav: NavItem[] = [
   { key: 'dashboard', path: '/', icon: LayoutDashboard },
+  // 收件箱: questions passed to the owner and permission prompts, from every role and chat
+  { key: 'inbox', path: '/inbox', icon: Inbox },
   { key: 'roles', path: '/roles', icon: Users },
   { key: 'chat', path: '/chat', icon: MessageSquare },
   { key: 'usage', path: '/usage', icon: Activity },
@@ -47,6 +51,7 @@ export const navGroups: NavGroup[] = [
   {
     key: 'collab',
     items: [
+      { key: 'taskTracker', path: '/task-tracker', icon: Workflow },
       { key: 'projects', path: '/projects', icon: FolderKanban },
       // 会话: every underlying session record, a log for looking things up rather than a daily page
       { key: 'sessions', path: '/sessions', icon: MessagesSquare },

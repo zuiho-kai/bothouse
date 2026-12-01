@@ -1,4 +1,5 @@
 """Use the scheduler's existing deadline without detaching model descendants."""
+import contextlib
 import os
 import shutil
 import signal
@@ -36,6 +37,30 @@ def window(seconds=None):
         _fallback_end = time.time() + (seconds or FALLBACK_WINDOW)
     os.environ["CC_JOB_DEADLINE"] = os.environ[FALLBACK_ENV] = f"{_fallback_end:.3f}"
     return _fallback_end
+
+
+@contextlib.contextmanager
+def cap(until):
+    """Lower this run's hard deadline to `until` (epoch) inside the block, so every budget.run, model call and stopped()
+    check there shares it (nightly: its stop_at; 12-01 a review pass ran 2 h past it because only admission saw the
+    soft stop). A later or missing deadline is replaced; an earlier one stays. A scheduler deadline keeps owning the
+    process group; otherwise the cap is marked as a fallback, which only bounds time (see FALLBACK_ENV). Both variables
+    are restored on exit, so the git push and mirror after the block keep the run's own limit."""
+    saved = {k: os.environ.get(k) for k in ("CC_JOB_DEADLINE", FALLBACK_ENV)}
+    current = saved["CC_JOB_DEADLINE"]
+    if not current or float(current) > until:
+        owned = scheduler_deadline()
+        os.environ["CC_JOB_DEADLINE"] = f"{until:.3f}"
+        if not owned:
+            os.environ[FALLBACK_ENV] = os.environ["CC_JOB_DEADLINE"]
+    try:
+        yield
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def scheduler_deadline():

@@ -31,7 +31,8 @@ d = Path(sys.argv[0]).parent
 if (d / "fail").exists():
     sys.stderr.write("API Error: overloaded\n"); sys.exit(1)
 print(json.dumps({"type": "system", "subtype": "init"}))
-print(json.dumps({"type": "result", "result": json.dumps({"diffs": json.loads((d / "diffs.json").read_text())}), "total_cost_usd": 0.01}))
+said = json.loads((d / "said.json").read_text()) if (d / "said.json").exists() else []
+print(json.dumps({"type": "result", "result": json.dumps({"diffs": json.loads((d / "diffs.json").read_text()), "said": said}), "total_cost_usd": 0.01}))
 '''
 BIN = Path(TMP, "bin")
 
@@ -107,7 +108,7 @@ class Deliver(unittest.TestCase):
         self.assertEqual((a["file"], a["quote"], a["locked"]), (str(self.sample.resolve()), "可以", ["开头三秒"]))
         self.assertEqual(a["sha256"], hashlib.sha256(b"sample-15s").hexdigest())
         c = rec["compares"][0]
-        self.assertEqual(set(c), {"product", "sha256", "against", "diffs", "at"})
+        self.assertEqual(set(c), {"product", "sha256", "against", "diffs", "said", "at"})
         self.assertEqual((c["against"], len(c["diffs"]), c["sha256"]), (str(self.ref.resolve()), 3, a["sha256"]))
         from datetime import datetime
         for at in (a["at"], c["at"]):
@@ -170,7 +171,7 @@ class Deliver(unittest.TestCase):
         self.assertNotIn("宣传片", text)  # 活名、任务板上派活人写的话都不喂
         self.assertEqual(kinds, ["text", "text", "text"])  # 原话、原件、成品，各一块
         c = record(1904)["compares"][-1]
-        self.assertEqual(set(c), {"product", "sha256", "against", "diffs", "at"})
+        self.assertEqual(set(c), {"product", "sha256", "against", "diffs", "said", "at"})
         self.assertEqual((c["product"], c["against"], c["diffs"]), (str(self.made.resolve()), str(self.orig.resolve()), DIFFS))
         self.assertEqual(c["sha256"], hashlib.sha256(self.made.read_bytes()).hexdigest())
 
@@ -248,6 +249,58 @@ class Deliver(unittest.TestCase):
         self.assertEqual(passed, [])
         self.assertIn("没有对照件", problems[0])
         self.assertIn("没有对照件", deliver.exit_check([], "做好了", nid=1904)[0][0])
+
+    def test_hit_diffs_block(self):
+        """#2225 用户 12-01「你都知道问题了，你妈还搞」：比出的差别落在用户点名的东西上，出口一律拦，用户认可了这份才放。"""
+        run("stage", "1904", "样", "--product", str(self.made), "--ref", str(self.orig))
+        (BIN / "said.json").write_text(json.dumps(["", "标题要像贴吧那样", ""]), encoding="utf-8")
+        self.assertEqual(run("compare", "1904", "--quote", "标题要像贴吧那样").returncode, 0)
+        self.assertEqual(record(1904)["compares"][-1]["said"], ["", "标题要像贴吧那样", ""])
+        problems, passed = deliver.exit_check([str(self.made)], "做好了")
+        self.assertEqual(passed, [])
+        self.assertIn("用户点名", problems[0])
+        self.assertIn(DIFFS[1], problems[0])
+        self.assertNotIn(DIFFS[0], problems[0])  # 原话没点到的差别不拦
+        run("approve", "1904", "--file", str(self.made), "--quote", "就这样，可以")  # 用户看过明说就这样
+        self.assertEqual(deliver.exit_check([str(self.made)], "做好了")[0], [])
+        self.made.write_text("又改了一版", encoding="utf-8")  # 认的是上一份，这份没认过
+        self.assertEqual(run("compare", "1904", "--quote", "标题要像贴吧那样").returncode, 0)
+        self.assertIn("用户点名", deliver.exit_check([str(self.made)], "做好了")[0][0])
+
+    def test_old_compare_without_said_is_stale(self):
+        """#2225 以前的对照件没有 said，分不出落没落在用户点名的东西上：当没比过，重比。"""
+        run("stage", "1904", "样", "--product", str(self.made), "--ref", str(self.orig))
+        rec = record(1904)
+        rec["compares"] = [{"product": str(self.made.resolve()), "sha256": deliver.sha256_of(str(self.made)),
+                            "against": str(self.orig.resolve()), "diffs": DIFFS, "at": "2026-11-30T10:00:00+09:00"}]
+        Path(TMP, "deliver", "1904.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        self.assertIn("没有对照件", deliver.exit_check([str(self.made)], "做好了")[0][0])
+
+    def test_handback_block(self):
+        """#2225 工作区交回前就比：没对照件当场比一次，差别落在用户点名的东西上退回；比不出放行。"""
+        env = {"PATH": f"{BIN}:{os.environ.get('PATH', '')}"}
+        old = os.environ.get("PATH", "")
+        os.environ.update(env)
+        try:
+            self.assertEqual(deliver.handback_block(1904, [str(self.made)]), "")  # 没原件没认可样：不比，放行
+            notes = Path(TMP, "handoff.md")
+            notes.write_text("# 交接\n## 用户原话\n- 标题要像贴吧那样\n", encoding="utf-8")
+            Path(TMP, "board.jsonl").write_text(json.dumps(dict(ITEMS[0], where=str(notes)), ensure_ascii=False) + "\n",
+                                                encoding="utf-8")
+            run("stage", "1904", "样", "--ref", str(self.orig))  # 像 #2223：只登记了原件，成品随交回带
+            (BIN / "said.json").write_text(json.dumps(["标题要像贴吧那样", "", ""]), encoding="utf-8")
+            why = deliver.handback_block(1904, [str(self.made)])
+            self.assertIn("用户点名", why)
+            self.assertIn(DIFFS[0], why)
+            self.assertEqual(record(1904)["compares"][-1]["product"], str(self.made.resolve()))  # 当场比过，记下了
+            self.made.write_text("成品修过：标题照贴吧写了", encoding="utf-8")
+            (BIN / "said.json").write_text(json.dumps(["", "", ""]), encoding="utf-8")
+            self.assertEqual(deliver.handback_block(1904, [str(self.made)]), "")  # 修完重比，没落在点名的东西上：放行
+            self.made.write_text("再改一版", encoding="utf-8")
+            (BIN / "fail").write_text("1")
+            self.assertEqual(deliver.handback_block(1904, [str(self.made)]), "")  # 比不出：放行
+        finally:
+            os.environ["PATH"] = old
 
     def handoff_item(self, rows):
         """#1906：交接写了「原件」节的活（任务板路径栏是这份交接）。"""

@@ -18,7 +18,7 @@ import { useCollabUrl } from './collab-url.ts'
 import { boardGroupOf, isLiveTask } from './task-board.ts'
 import { TaskBoard, TaskCard } from './TaskBoard.tsx'
 import { ProgressCard, channelProgress, loadProgressFolded, saveProgressFolded } from './ProgressCard.tsx'
-import { CHAT_RUN_STEPS, StepChips, chipsOf, compactBrief, stepKind, stepLine, type StepChip } from './StepChips.tsx'
+import { CHAT_RUN_STEPS, StepChips, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
 import { hasExitMark, tidyNotice, withoutExitMark } from './notice-tidy.ts'
 import { CapabilityList } from './CapabilityList.tsx'
 import { SlashMenu } from './SlashMenu.tsx'
@@ -521,6 +521,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   const progressFolded = role === 'progress' && cardView === 'brief' && card?.state === 'completed'
   const chips = role === 'progress' ? chipsOf(card) : undefined
   const failedSteps = chips?.filter(chip => chip.state === 'failed').length ?? 0
+  const progressNarrations = role === 'progress' && chips !== undefined ? progressNarrationsOf(message.text, chips) : []
   // System notices and progress cards are not conversation turns, so they take no reply.
   // #1016: hover toolbar — copy the Markdown, reply with a quote, put the message on the task board.
   const tools = message.author_kind !== 'system' && card === undefined
@@ -641,6 +642,13 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
                     </div>
                   )}
                 </div>
+                {progressNarrations.length > 0 && (
+                  <div className={css.runNarration} data-state={card.state ?? 'running'}>
+                    {(card.state === 'running' ? progressNarrations.slice(-2) : progressNarrations.slice(-1)).map((line, i) => (
+                      <div key={i} className={css.runNarrationLine} title={line}>{line}</div>
+                    ))}
+                  </div>
+                )}
                 {/* #125: the brief view shows step chips when the card carries them; older cards keep the lines. */}
                 {chips !== undefined
                   ? <StepChips chips={chips} runState={card.state} t={t} latest={foldSteps ? CHAT_RUN_STEPS : undefined} />
@@ -869,7 +877,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       }).finally(() => { uploading.current.delete(entry.key) })
       uploading.current.set(entry.key, { done, controller })
     })
-  })
+  }, state.roomId === undefined || sending[state.roomId] === true)
   const removeFile = (roomId: number, key: string): void => {
     const gone = (pendingRef.current[roomId] ?? []).find(file => file.key === key)
     if (gone?.preview !== undefined) URL.revokeObjectURL(gone.preview)
@@ -1804,7 +1812,20 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           )
         })}
       </nav>
-      <section ref={chatRef} className={css.chat}>
+      <section
+        ref={chatRef}
+        className={css.chat}
+        data-dragging={attach.dragging ? 'true' : undefined}
+        onDragEnter={attach.onDragEnter}
+        onDragOver={attach.onDragOver}
+        onDragLeave={attach.onDragLeave}
+        onDrop={attach.onDrop}
+      >
+        {attach.dragging && (
+          <div className={css.dropOverlay} role="status" aria-live="polite">
+            <div className={css.dropCard}>{t('dropFilesHint')}</div>
+          </div>
+        )}
         <header className={css.chatHead}>
           <button ref={roomsToggleRef} type="button" className={css.mobileButton} aria-label={t('showRooms')} aria-expanded={drawer === 'rooms'} onClick={() => setDrawer(drawer === 'rooms' ? undefined : 'rooms')}>☰</button>
           <button type="button" className={css.panelToggle} title={t(roomsHidden ? 'expandRooms' : 'collapseRooms')} aria-label={t(roomsHidden ? 'expandRooms' : 'collapseRooms')} aria-expanded={!roomsHidden} onClick={() => { setRoomsHidden(!roomsHidden) }}>{roomsHidden ? '»' : '«'}</button>
@@ -2022,8 +2043,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                 onCompositionEnd={() => setComposing(false)}
                 onKeyDown={onKeyDown}
                 onPaste={attach.onPaste}
-                onDragOver={attach.onDragOver}
-                onDrop={attach.onDrop}
               />
               <div ref={inputHighlightsRef} className={css.inputHighlights} data-composer-highlights aria-hidden="true">
                 {splitMentions(draft, visibleMembers).map((segment, index) => segment.member

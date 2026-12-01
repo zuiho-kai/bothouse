@@ -175,6 +175,10 @@ func (rt *projectRuntime) HotLoad() core.HotLoadResult {
 		res.Error = fmt.Sprintf("load config: %v", err)
 		return res
 	}
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		res.Error = fmt.Sprintf("sync gate team: %v", err)
+		return res
+	}
 	for _, proj := range cfg.Projects {
 		if _, running := rt.engines[proj.Name]; running {
 			continue

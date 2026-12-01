@@ -112,6 +112,52 @@ class WindowsCompat(unittest.TestCase):
         self.assertEqual(len(rows), n, lines)
         self.assertEqual(len(set(ids)), n, ids)
 
+    def test_timer_command_windows_uses_powershell_syntax(self):
+        code = textwrap.dedent("""
+            import os, sys
+            sys.path.insert(0, sys.argv[1])
+            import board
+            os.environ["BOARD_PR_REPO"] = "org/repo"
+            print(board._timer_command(windows=True))
+        """)
+        r = subprocess.run([sys.executable, "-X", "utf8", "-I", "-c", code, str(HERE)], env=_env(self.tmp),
+                           capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmd = r.stdout.strip()
+        self.assertNotIn("env BOARD_DIR=", cmd)
+        self.assertIn("$env:BOARD_DIR=", cmd)
+        self.assertIn("$env:BOARD_PR_REPO='org/repo'", cmd)
+        self.assertIn("-X utf8", cmd)
+        self.assertTrue(cmd.endswith(" refresh"))
+
+    def test_timer_command_posix_keeps_env_syntax(self):
+        code = textwrap.dedent("""
+            import os, sys
+            sys.path.insert(0, sys.argv[1])
+            import board
+            os.environ.pop("BOARD_PR_REPO", None)
+            print(board._timer_command(windows=False))
+        """)
+        r = subprocess.run([sys.executable, "-X", "utf8", "-I", "-c", code, str(HERE)], env=_env(self.tmp),
+                           capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cmd = r.stdout.strip()
+        self.assertTrue(cmd.startswith("env BOARD_DIR="))
+        self.assertTrue(cmd.endswith(" refresh"))
+
+    def test_board_and_ws_pass_subprocess_text_enforce_utf8(self):
+        import ast
+        for target in (HERE / "board.py", HERE.parent / "lead" / "ws-pass"):
+            tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
+            missing = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                    if isinstance(node.func.value, ast.Name) and node.func.value.id == "subprocess" and node.func.attr in ("run", "Popen"):
+                        kw_names = {kw.arg for kw in node.keywords}
+                        if "text" in kw_names and "encoding" not in kw_names:
+                            missing.append(node.lineno)
+            self.assertEqual(missing, [], f"{target.name} subprocess(text=True) missing encoding=utf-8 at lines {missing}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

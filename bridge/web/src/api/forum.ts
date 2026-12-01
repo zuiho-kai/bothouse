@@ -86,6 +86,8 @@ export interface ForumData {
   matched_threads?: number;
   matched_floors?: number;
   has_more?: boolean;
+  /** the new forum is switched on (gate forum_engine, #2224): the gate answers only this, the page goes there */
+  site?: string;
 }
 
 export interface ForumResp {
