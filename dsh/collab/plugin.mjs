@@ -221,6 +221,24 @@ export async function apply(ctx, rawConfig) {
     hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text,
       card: JSON.stringify({ title: '成员出错', state: 'failed', ...(bridge.noKey ? { action: 'configure-model' } : {}), member_id: m.id, trigger_id: msg.id }) });
   };
+  // #2226: someone called a member whose CLI is not logged in (需登录). Ask the CLI again first (the user may
+  // have logged in since the last apply): logged in now, the message goes to it; still not, the channel says
+  // which command logs it in, and the card's 重试 sends the message again once it is done.
+  const loggedInNow = async (m) => {
+    const logins = await bridge.cliLogins().catch(() => ({}));
+    if (logins[AGENT_TYPES[m.cli]] !== 'logged_in') return false;
+    hub.setLogin(m.id, undefined);
+    bridge.sync();
+    return true;
+  };
+  gateway.onLoginNeeded = (m, msg) => {
+    loggedInNow(m).then(ok => {
+      if (ok) { gateway.retry(m.id, msg); return; }
+      hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统',
+        text: `${m.name} 还没登录，这条消息没交给它。${m.login}；登录好回到这里点「重试」，这条会重新发给它。`,
+        card: JSON.stringify({ title: '成员需登录', state: 'failed', member_id: m.id, trigger_id: msg.id }) });
+    });
+  };
   // #1884: a member's connection dropped: when the bridge is gone (killed, crashed), start it again.
   gateway.onMemberLost = () => { bridge.revive(); };
   const avatarUploads = new AvatarUploads(join(config.dataDir, 'avatars'));
@@ -507,7 +525,7 @@ export async function apply(ctx, rawConfig) {
     // #146: owner-only (checked above) retry on a failed message or error card.
     const rm = /^\/collab\/api\/messages\/(\d+)\/retry$/.exec(path);
     if (rm !== null && req.method === 'POST') {
-      return withBody(req, res, () => {
+      return withBody(req, res, async () => {
         const messageId = Number(rm[1]);
         const message = store.message(messageId);
         if (message === undefined) throw new CollabError('not-found', 'message not found');
@@ -544,6 +562,10 @@ export async function apply(ctx, rawConfig) {
         }
         if (member.online === false) {
           throw new CollabError('offline', `${member.name} 当前不在线，无法重试`);
+        }
+        // #2226: still not logged in: the retry would only bring back the CLI's raw 401.
+        if (member.login && !(await loggedInNow(member))) {
+          throw new CollabError('offline', `${member.name} 还没登录：${member.login}；登录好再点「重试」`);
         }
         hub.setError(memberId, undefined);
         hub.setThinking(message.room_id, memberId, true);
