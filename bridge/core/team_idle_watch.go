@@ -539,6 +539,11 @@ func (e *Engine) backgroundRunsDir() string {
 // however quiet its log (#1972: a long build or test that prints nothing for ten minutes was taken
 // for idle and the workspace was told to carry on; 11-20 #1807 got 35 such wakes in 15 minutes).
 // bgrun's own timeout ends a hung command, and its exit wakes the session.
+// A run bgrun marked stalled (its log stopped growing, or fell under a tenth of its best rate over
+// ten minutes; contrib/lead/bgrun _stall_watch) is not running work: 12-01 #2231, a vote job's
+// output fell from 3000 lines per ten minutes to 11, the live process renewed the ten-minute
+// check for half an hour and nobody was told. bgrun wakes the session once; from then on the
+// watch judges the workspace as if nothing ran, and its nudge and escalation follow as usual.
 func (e *Engine) watchBackgroundRun(key string) string {
 	dir := e.backgroundRunsDir()
 	runs, err := os.ReadDir(dir)
@@ -552,6 +557,9 @@ func (e *Engine) watchBackgroundRun(key string) string {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(d, "exit")); err == nil {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(d, "stalled")); err == nil {
 			continue
 		}
 		raw, _ := os.ReadFile(filepath.Join(d, "pid"))

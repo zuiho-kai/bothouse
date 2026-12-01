@@ -126,6 +126,41 @@ class BgrunTest(unittest.TestCase):
         self.wait_file(self.calls)
         self.assertFalse((self.home / ".bothouse/runs").exists())
 
+    def stall_run(self, script, seconds=20):
+        self.env["BGRUN_STALL_SECS"] = "1"
+        result = subprocess.run([str(HERE / "bgrun"), "stall", str(seconds), "/bin/sh", "-c", script],
+                                env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        deadline = time.monotonic() + seconds + 5
+        while time.monotonic() < deadline and not (run / "exit").exists():
+            time.sleep(0.1)
+        time.sleep(0.3)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        return run, [c for c in calls if c[c.index("--desc") + 1].startswith("bgrun 疑似卡住")]
+
+    def test_running_but_silent_wakes_once(self):
+        # #2231：进程活着、日志不涨，没人被叫醒；现在叫醒一次，写 stalled 给桥的看门看
+        run, stalls = self.stall_run("echo start; sleep 4; echo end")
+        self.assertEqual(len(stalls), 1, stalls)
+        prompt = stalls[0][stalls[0].index("--prompt") + 1]
+        self.assertIn("一点没长", prompt)
+        self.assertIn("kill -TERM", prompt)
+        self.assertIn("疑似卡住", (run / "log").read_text())
+
+    def test_output_rate_collapse_wakes(self):
+        # 12-01 投票：十分钟三千行掉到五十行，日志还在长，也算卡住
+        run, stalls = self.stall_run(
+            "i=0; while [ $i -lt 30 ]; do printf '%0200d\\n' $i; i=$((i+1)); sleep 0.1; done;"
+            " j=0; while [ $j -lt 5 ]; do echo x; j=$((j+1)); sleep 1; done")
+        self.assertEqual(len(stalls), 1, stalls)
+        self.assertIn("之前最快时", stalls[0][stalls[0].index("--prompt") + 1])
+
+    def test_steady_slow_output_is_not_stalled(self):
+        run, stalls = self.stall_run("i=0; while [ $i -lt 10 ]; do echo $i; i=$((i+1)); sleep 0.3; done")
+        self.assertEqual(stalls, [])
+        self.assertFalse((run / "stalled").exists())
+
     def test_timeout_writes_exit_and_wakes(self):
         result = subprocess.run([str(HERE / "bgrun"), "timeout", "1", "/bin/sh", "-c", "sleep 10"],
                                 env=self.env, capture_output=True, text=True, timeout=5)

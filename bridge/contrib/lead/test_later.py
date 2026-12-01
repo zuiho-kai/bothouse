@@ -45,7 +45,8 @@ class LaterTest(unittest.TestCase):
         self.assertIn("任务板 #1", r.stdout)
         argv = [c["cc"] for c in self.calls_() if c["cc"][:2] == ["timer", "add"]][0]
         self.assertEqual(argv[:7], ["timer", "add", "-p", "p", "-s", "test:1", "--delay"])
-        self.assertEqual(argv[argv.index("--desc") + 1], "修登录页")  # 定时描述 = 条目的事情
+        # 到点提醒写短名和这次回来做什么，不重复整条事情（#2231）
+        self.assertEqual(argv[argv.index("--desc") + 1], "到点回来看 #1 修登录页：看 CI")
         self.assertIn("看 CI", argv[argv.index("--prompt") + 1])
         rows = self.rows()
         self.assertEqual(len(rows), 1)  # 没新建回看条目

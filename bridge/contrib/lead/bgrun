@@ -12,6 +12,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gate"))
@@ -56,7 +57,6 @@ def wake_session(run, rc):
     session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION")
     if not (os.environ.get("CC_PROJECT") and session) or os.environ.get("BGRUN_NO_WAKE") == "1":
         return
-    bridge = os.environ.get("CC_BIN") or shutil.which("bothouse") or "/Applications/Bothouse.app/Contents/MacOS/bothouse"
     import fcntl
     lock = os.open(run.parent, os.O_RDONLY)  # 锁运行目录本身，不在里面另放锁文件
     try:
@@ -76,12 +76,17 @@ def wake_session(run, rc):
     earlier = "".join(f"先结束的：运行号 {o.name}，退出码 {(o / 'exit').read_text().strip()}，日志 {o}/log\n" for o in held)
     message = (f"后台命令结束：运行号 {run.name}，退出码 {rc}（142 是超时）。日志 {run}/log 末尾：\n"
                f"{tail}\n{earlier}接着做依赖它的下一步；没有要做的就不用回复。")
+    _post_wake(run, session, f"bgrun 结束：{run.name} exit={rc}", message)
+
+
+def _post_wake(run, session, desc, message):
+    bridge = os.environ.get("CC_BIN") or shutil.which("bothouse") or "/Applications/Bothouse.app/Contents/MacOS/bothouse"
     with (run / "wake").open("a") as output:
         for attempt in range(1, 4):  # 来源：原 bgrun 叫醒最多 3 次。
             try:
                 result = subprocess.run([bridge, "timer", "add", "-p", os.environ["CC_PROJECT"],
                                          "-s", session, "--delay", "1s", "--inject-if-busy", "--forward",
-                                         "--desc", f"bgrun 结束：{run.name} exit={rc}", "--prompt", message],
+                                         "--desc", desc, "--prompt", message],
                                         stdout=output, stderr=output)
                 if result.returncode == 0:
                     output.write(f"叫醒成功（第 {attempt} 次）\n")
@@ -90,6 +95,63 @@ def wake_session(run, rc):
                 output.write(f"叫醒失败：{error}\n")
             time.sleep(5)  # 来源：沿用原 bgrun 叫醒重试间隔。
         output.write("叫醒失败 3 次\n")
+
+
+# 命令跑着但几乎不出结果，也要叫醒发起它的会话（12-01 #2231：论坛投票 19:50 档十分钟出 3000 多行，
+# 20:10 档掉到 50 行、20:20 档 11 行，进程活着，结束才叫醒的约定让它干挂到用户自己问出来）。
+# 最近 STALL_WINDOW 秒日志一点没长，或长的量不到此前最快一个窗口的十分之一，算卡住：叫醒一次，写 stalled
+# （桥的看门见到它不再把这条命令当成进展，core/team_idle_watch.go watchBackgroundRun）；出量恢复就撤掉，
+# 以后再卡再叫。窗口沿用十分钟看门（core watchCheckAfter）；BGRUN_STALL_SECS 只给测试缩短。
+STALL_WINDOW = int(os.environ.get("BGRUN_STALL_SECS") or 600)
+STALL_RATIO = 10
+
+
+def _log_size(run):
+    try:
+        return (run / "log").stat().st_size
+    except OSError:
+        return 0
+
+
+def _stall_watch(run, stop, pid_of):
+    session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION")
+    step = max(1, STALL_WINDOW // 10)
+    own = 0  # 自己写进日志的那行不算命令的出量
+    samples = [(time.monotonic(), _log_size(run))]
+    best = 0
+    while not stop.wait(step):
+        now, size = time.monotonic(), _log_size(run) - own
+        samples.append((now, size))
+        old = [s for s in samples if now - s[0] >= STALL_WINDOW]
+        if not old:
+            continue
+        samples = samples[samples.index(old[-1]):]
+        grew = size - old[-1][1]
+        stalled = grew == 0 or grew * STALL_RATIO < best
+        best = max(best, grew)
+        marker = run / "stalled"
+        if not stalled:
+            marker.unlink(missing_ok=True)
+            continue
+        if marker.exists() or stop.is_set():
+            continue
+        minutes = STALL_WINDOW // 60 or 1
+        how = (f"最近 {minutes} 分钟日志一点没长" if grew == 0 else
+               f"最近 {minutes} 分钟日志只长了 {grew} 字节，之前最快时 {minutes} 分钟长 {best} 字节")
+        marker.write_text(how + "\n")
+        line = f"[bgrun] 疑似卡住：{how}，已叫醒发起的会话\n"
+        with (run / "log").open("a") as log:
+            log.write(line)
+        own += len(line.encode())
+        if not (os.environ.get("CC_PROJECT") and session) or os.environ.get("BGRUN_NO_WAKE") == "1":
+            continue
+        tail = subprocess.check_output(["tail", "-n", "5", str(run / "log")], text=True, errors="replace")
+        pid = pid_of()
+        message = (f"后台命令还在跑，但几乎不出结果了：运行号 {run.name}，{how}。日志 {run}/log 末尾：\n{tail}\n"
+                   f"看一下是不是卡住了（比如调用的模型或服务不通）。卡住就停掉它"
+                   f"{f'（kill -TERM -{pid}）' if pid else ''}、换路接着做，并在汇报里说清卡在哪；"
+                   "确认是正常的慢就不用回复，出量恢复后这条标记会自己撤掉。")
+        _post_wake(run, session.strip(), f"bgrun 疑似卡住：{run.name}", message)
 
 
 def _wait_other(run, other, deadline, output):
@@ -149,7 +211,10 @@ def supervise(run, seconds, ready_fd, command):
             acked = True
             rc = _wait_other(run, run.parent / after, deadline, output)
             output.flush()
+        stop = threading.Event()
         if rc is None:
+            threading.Thread(target=_stall_watch, daemon=True,
+                             args=(run, stop, lambda: current["task"].pid if current["task"] else 0)).start()
             for index, step in enumerate(steps):
                 if labelled:
                     output.write(f"[bgrun] 第 {index + 1}/{len(steps)} 步：{shlex.join(step) if index == 0 else thens[index - 1]}\n")
@@ -201,6 +266,7 @@ def supervise(run, seconds, ready_fd, command):
                     output.flush()
                 if rc != 0:
                     break
+        stop.set()
         if not acked:
             ready.write(json.dumps({"error": "", "rc": 0}) + "\n")
             ready.flush()
