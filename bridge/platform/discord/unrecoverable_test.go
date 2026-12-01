@@ -248,4 +248,16 @@ func TestTaskForumPlatformUnrecoverable(t *testing.T) {
 	if _, err := p502.OwnsTaskPost(ctx, "thread"); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
 		t.Fatalf("OwnsTaskPost 502: %v", err)
 	}
+
+	// Reopenable archived-thread refusal (50083) is excluded from unrecoverable classification on task forum writes.
+	p50083, _ := statusPlatform(400, discordgo.ErrCodePerformedOperationOnArchivedThread)
+	if err := p50083.PostTaskNode(ctx, "thread", "node"); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("PostTaskNode 50083: %v", err)
+	}
+	if err := p50083.PostTaskUserNode(ctx, "thread", "node", "user"); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("PostTaskUserNode 50083: %v", err)
+	}
+	if err := p50083.UpdateTaskPost(ctx, forum, "thread", post); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("UpdateTaskPost 50083: %v", err)
+	}
 }

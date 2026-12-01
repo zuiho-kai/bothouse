@@ -37,6 +37,7 @@ type stubForumPlatform struct {
 	prefix       string   // thread id prefix: posts of different bots never share an id
 	limit        int
 	scopes       map[string]TaskForum
+	scopeErrs    map[string]error
 }
 
 func newStubForumPlatform() *stubForumPlatform {
@@ -46,6 +47,9 @@ func newStubForumPlatform() *stubForumPlatform {
 func (p *stubForumPlatform) TaskForumScope(_ context.Context, chat string) (TaskForum, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := p.scopeErrs[chat]; err != nil {
+		return TaskForum{}, err
+	}
 	if scope, ok := p.scopes[chat]; ok {
 		if scope.CategoryID == "" {
 			return TaskForum{}, ErrTaskForumCategoryRequired
@@ -644,5 +648,153 @@ func TestTaskForumRunTeamBoardUnrecoverableStops(t *testing.T) {
 	p.mu.Unlock()
 	if updates != 2 {
 		t.Fatalf("runTeamBoard retried unrecoverable post across ticks: updates=%d, want 2", updates)
+	}
+}
+
+func TestTaskForumReopenedDoneUnrecoverableStopsRetrying(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	item := `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}` + "\n"
+	writeTaskBoard(t, dir, team.TaskBoardFile, item)
+	e.syncTaskForum()
+
+	// Finish and archive while access is intact.
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, item)
+	e.syncTaskForum()
+	if fp := p.post("th1"); fp.tag != TaskForumTagDone || !fp.archived {
+		t.Fatalf("done post = %+v", fp)
+	}
+	updatesBefore := p.updates
+
+	// Reopen the item after access is revoked: only one probe attempt is allowed.
+	p.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir, team.TaskBoardFile, item)
+	logs, restore := captureSlog(t)
+	for i := 0; i < 6; i++ {
+		e.syncTaskForum()
+	}
+	restore()
+
+	if got := p.updates - updatesBefore; got != 1 {
+		t.Fatalf("reopened done post retried across ticks: updates=%d, want 1", got)
+	}
+	if n := strings.Count(logs.String(), "giving up until new activity"); n != 1 {
+		t.Fatalf("give-up warning count = %d, want 1:\n%s", n, logs)
+	}
+}
+
+func TestTaskForumTagMoveProbesCappedAndHealsWithoutActivity(t *testing.T) {
+	// Part 1: permission recovers before tag moves to Done — heals without user activity.
+	e, p, dir := forumTestEngine(t)
+	item := func(extra string) string {
+		return `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"` + extra + "}\n"
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(""))
+	e.syncTaskForum()
+
+	p.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(`,"status":"已交回待验收","returned_at":"2026-11-14T08:00:00Z"`))
+	e.syncTaskForum()
+	e.syncTaskForum()
+	if p.updates != 2 {
+		t.Fatalf("initial give-up updates = %d, want 2", p.updates)
+	}
+
+	// Restore access with no new user activity; transitioning to Done probes once and archives.
+	p.updateErr = nil
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, item(""))
+	e.syncTaskForum()
+	if fp := p.post("th1"); fp.tag != TaskForumTagDone || !fp.archived || p.updates != 4 {
+		t.Fatalf("post did not heal and archive on tag move: updates=%d post=%+v", p.updates, fp)
+	}
+
+	// Part 2: while refusal persists, tag-change probes stop after taskForumMaxGaveUpTries.
+	e2, p2, dir2 := forumTestEngine(t)
+	writeTaskBoard(t, dir2, team.TaskBoardFile, item(""))
+	e2.syncTaskForum()
+	p2.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+
+	moves := []string{
+		item(`,"status":"已交回待验收","returned_at":"2026-11-14T08:00:00Z"`),
+		item(`,"paused":"11-14 11:00","pause_why":"wait"`),
+		item(`,"paused":"11-14 11:00","pause_why":"等待用户答复：choose"`),
+		item(`,"status":"等发布：#1"`),
+		item(`,"status":"在做"`),
+	}
+	for _, m := range moves {
+		writeTaskBoard(t, dir2, team.TaskBoardFile, m)
+		e2.syncTaskForum()
+		e2.syncTaskForum()
+	}
+	wantUpdates := 1 + 1 + taskForumMaxGaveUpTries
+	if p2.updates != wantUpdates {
+		t.Fatalf("probe count exceeded cap: updates=%d, want %d", p2.updates, wantUpdates)
+	}
+}
+
+func TestTaskForumWorkspaceFallbackBackoffKeyConsistent(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	e.dataDir = dir
+	writeTaskBoard(t, dir, setupStateFile, `{"platform":"discord","channel_id":"555"}`)
+	p.scopeErrs = map[string]error{"222": ErrTaskForumWorkspaceCategory}
+	p.ensureErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:222","chat":"discord:222"}`+"\n")
+	e.syncTaskForum()
+	e.syncTaskForum()
+	e.syncTaskForum()
+	if p.ensures != 1 {
+		t.Fatalf("workspace fallback retried main forum open: ensures=%d, want 1", p.ensures)
+	}
+
+	p.ensureErr = nil
+	sess := e.sessions.GetOrCreateActive("discord:555")
+	sess.mu.Lock()
+	sess.LastUserActivity = time.Now().Add(time.Second)
+	sess.mu.Unlock()
+	e.syncTaskForum()
+	if p.ensures != 2 || p.opens != 1 {
+		t.Fatalf("workspace fallback did not heal after main chat activity: ensures=%d opens=%d", p.ensures, p.opens)
+	}
+}
+
+func TestTaskForumActivityLookupOnlyWhenGivenUp(t *testing.T) {
+	oldFn := taskForumActivityFn
+	calls := 0
+	taskForumActivityFn = func(e *Engine, owner, chat string) time.Time {
+		calls++
+		return oldFn(e, owner, chat)
+	}
+	defer func() { taskForumActivityFn = oldFn }()
+
+	e, p, dir := forumTestEngine(t)
+	item := func(extra string) string {
+		return `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"` + extra + "}\n"
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(""))
+	e.syncTaskForum()
+	e.syncTaskForum()
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(`,"status":"已交回待验收","returned_at":"2026-11-14T08:00:00Z"`))
+	e.syncTaskForum()
+	if calls != 0 {
+		t.Fatalf("normal sync queried user activity %d times, want 0", calls)
+	}
+
+	// Transient error must not query user activity either.
+	p.updateErr = fmt.Errorf("HTTP 502 Bad Gateway")
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(`,"status":"在做"`))
+	e.syncTaskForum()
+	e.syncTaskForum()
+	if calls != 0 {
+		t.Fatalf("transient failure queried user activity %d times, want 0", calls)
+	}
+
+	// Only permanent refusal triggers activity lookup.
+	e.taskForumRT().failedSync = nil
+	p.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	e.syncTaskForum()
+	if calls == 0 {
+		t.Fatal("permanent refusal did not query user activity")
 	}
 }
