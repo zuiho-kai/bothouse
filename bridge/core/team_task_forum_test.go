@@ -22,15 +22,21 @@ type fakeForumPost struct {
 
 type stubForumPlatform struct {
 	stubPlatformEngine
-	mu        sync.Mutex
-	ensures   int
-	opens     int
-	posts     map[string]*fakeForumPost
-	ensureErr error
-	sendCtx   []string // permission notices posted (Send)
-	prefix    string   // thread id prefix: posts of different bots never share an id
-	limit     int
-	scopes    map[string]TaskForum
+	mu           sync.Mutex
+	ensures      int
+	opens        int
+	updates      int
+	ownsCalls    int
+	posts        map[string]*fakeForumPost
+	ensureErr    error
+	openErr      error
+	updateErr    error
+	ownsErr      error
+	postForumErr error
+	sendCtx      []string // permission notices posted (Send)
+	prefix       string   // thread id prefix: posts of different bots never share an id
+	limit        int
+	scopes       map[string]TaskForum
 }
 
 func newStubForumPlatform() *stubForumPlatform {
@@ -51,6 +57,9 @@ func (p *stubForumPlatform) TaskForumScope(_ context.Context, chat string) (Task
 func (p *stubForumPlatform) TaskForumForPost(_ context.Context, thread string, _ []string) (TaskForum, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.postForumErr != nil {
+		return TaskForum{}, p.postForumErr
+	}
 	if post := p.posts[thread]; post != nil {
 		if post.forum.ID != "" {
 			return post.forum, nil
@@ -82,6 +91,9 @@ func (p *stubForumPlatform) OpenTaskPost(_ context.Context, f TaskForum, post Ta
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.opens++
+	if p.openErr != nil {
+		return "", p.openErr
+	}
 	id := fmt.Sprintf("%sth%d", p.prefix, p.opens)
 	p.edited(id, post)
 	p.posts[id] = &fakeForumPost{title: post.Title, card: post.Card, tag: post.Tag, forum: f}
@@ -91,6 +103,10 @@ func (p *stubForumPlatform) OpenTaskPost(_ context.Context, f TaskForum, post Ta
 func (p *stubForumPlatform) UpdateTaskPost(_ context.Context, f TaskForum, id string, post TaskForumPost) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.updates++
+	if p.updateErr != nil {
+		return p.updateErr
+	}
 	fp := p.posts[id]
 	if fp == nil {
 		return errForumGone
@@ -116,6 +132,10 @@ func (p *stubForumPlatform) TaskPostGone(err error) bool { return err == errForu
 func (p *stubForumPlatform) OwnsTaskPost(_ context.Context, id string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.ownsCalls++
+	if p.ownsErr != nil {
+		return false, p.ownsErr
+	}
 	return p.posts[id] != nil, nil
 }
 
@@ -425,5 +445,204 @@ func TestTaskForumNodeFacts(t *testing.T) {
 	fp := p.post("th1")
 	if len(fp.nodes) != 2 || fp.nodes[0] != "🔀 PR 已合并" || fp.nodes[1] != "🚀 已上线，等上线验收" {
 		t.Fatalf("fact nodes = %q (card was %q, now %q)", fp.nodes, card, fp.card)
+	}
+}
+
+func TestTaskForumExistingPostUnrecoverableStopsRetrying(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	item := func(extra string) string {
+		return `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"` + extra + "}\n"
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(""))
+	e.syncTaskForum()
+	if p.opens != 1 || p.updates != 1 {
+		t.Fatalf("initial sync: opens=%d updates=%d", p.opens, p.updates)
+	}
+
+	// Access is revoked: one failed update gives up and does not retry on every sync or restart.
+	p.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(`,"status":"已交回待验收","returned_at":"2026-11-14T08:00:00Z"`))
+	logs, restore := captureSlog(t)
+	e.syncTaskForum()
+	e.syncTaskForum()
+	e.syncTaskForum()
+	restore()
+	if p.updates != 2 {
+		t.Fatalf("unrecoverable post retried on subsequent ticks: updates=%d, want 2", p.updates)
+	}
+	if n := strings.Count(logs.String(), "giving up until new activity"); n != 1 {
+		t.Fatalf("give-up warning count = %d, want 1:\n%s", n, logs)
+	}
+	if strings.Contains(logs.String(), "task forum: sync failed") {
+		t.Fatalf("unrecoverable refusal logged as sync failed:\n%s", logs)
+	}
+
+	// Restart (fresh runtime) still skips the given-up post until newer owner activity.
+	taskForumRuntimes.Delete(dir)
+	e2 := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	e2.team = &teamState{dir: dir, board: true, inject: true}
+	e2.syncTaskForum()
+	if p.updates != 2 {
+		t.Fatalf("restart retried given-up post without new activity: updates=%d, want 2", p.updates)
+	}
+
+	// Newer activity in the chat for the owner triggers one recovery attempt.
+	p.updateErr = nil
+	sess := e2.sessions.GetOrCreateActive("discord:111")
+	sess.mu.Lock()
+	sess.LastUserActivity = time.Now().Add(time.Second)
+	sess.mu.Unlock()
+	e2.syncTaskForum()
+	if p.updates != 3 || p.post("th1").tag != TaskForumTagReview {
+		t.Fatalf("post did not heal after owner activity: updates=%d post=%+v", p.updates, p.post("th1"))
+	}
+}
+
+func TestTaskForumArchiveUnrecoverableStopsRetrying(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	item := `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}` + "\n"
+	writeTaskBoard(t, dir, team.TaskBoardFile, item)
+	e.syncTaskForum()
+
+	// Item finishes and moves to done, while access is revoked before tag/archive updates.
+	p.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir, team.TaskBoardDoneFile, item)
+	e.syncTaskForum()
+	e.syncTaskForum()
+	e.syncTaskForum()
+	if p.updates != 2 {
+		t.Fatalf("done item retried on every tick: updates=%d, want 2", p.updates)
+	}
+
+	// Also verify when tag was already Done and only archive failed permanently.
+	taskForumRuntimes.Delete(dir)
+	e2, p2, dir2 := forumTestEngine(t)
+	writeTaskBoard(t, dir2, team.TaskBoardFile, item)
+	e2.syncTaskForum()
+	rt := e2.taskForumRT()
+	rt.mu.Lock()
+	s := e2.taskForumLoadLocked()
+	s.Posts["5"].Tag = TaskForumTagDone
+	e2.taskForumSaveLocked()
+	rt.mu.Unlock()
+	p2.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir2, team.TaskBoardFile, "")
+	writeTaskBoard(t, dir2, team.TaskBoardDoneFile, item)
+	e2.syncTaskForum()
+	e2.syncTaskForum()
+	if p2.updates != 2 {
+		t.Fatalf("archive retried on every tick: updates=%d, want 2", p2.updates)
+	}
+}
+
+func TestTaskForumExistingPostTransientBacksOff(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	item := func(extra string) string {
+		return `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"` + extra + "}\n"
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(""))
+	e.syncTaskForum()
+
+	p.updateErr = fmt.Errorf("HTTP 502 Bad Gateway")
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(`,"status":"已交回待验收","returned_at":"2026-11-14T08:00:00Z"`))
+	e.syncTaskForum()
+	e.syncTaskForum()
+	if p.updates != 2 {
+		t.Fatalf("transient update failure retried immediately: updates=%d, want 2", p.updates)
+	}
+
+	// Once backoff expires, transient failure retries and succeeds.
+	p.updateErr = nil
+	e.taskForumRT().failedSync = nil
+	e.syncTaskForum()
+	if p.updates != 3 || p.post("th1").tag != TaskForumTagReview {
+		t.Fatalf("post did not recover after transient backoff: updates=%d post=%+v", p.updates, p.post("th1"))
+	}
+}
+
+func TestTaskForumAdoptUnrecoverableStopsRetrying(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	p.ownsErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111","post":"https://discord.com/channels/g1/th1/th1"}`+"\n")
+	e.syncTaskForum()
+	e.syncTaskForum()
+	e.syncTaskForum()
+	if p.ownsCalls != 1 {
+		t.Fatalf("adopt with permanent error retried every tick: ownsCalls=%d, want 1", p.ownsCalls)
+	}
+}
+
+func TestTaskForumOpenPostUnrecoverableStopsUntilActivity(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	p.ensureErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"}`+"\n")
+	e.syncTaskForum()
+	if p.ensures != 1 {
+		t.Fatalf("initial ensures = %d, want 1", p.ensures)
+	}
+
+	// Simulate two hours passing with no new chat activity: permanent failure must not retry.
+	rt := e.taskForumRT()
+	rt.mu.Lock()
+	if f, ok := rt.failedOpen["discord:111"]; ok {
+		f.at = f.at.Add(-2 * time.Hour)
+		rt.failedOpen["discord:111"] = f
+	}
+	rt.mu.Unlock()
+	e.syncTaskForum()
+	if p.ensures != 1 {
+		t.Fatalf("permanent open failure retried after 2h without activity: ensures=%d, want 1", p.ensures)
+	}
+
+	// Newer activity in the chat triggers a retry and opens the post once access returns.
+	p.ensureErr = nil
+	sess := e.sessions.GetOrCreateActive("discord:111")
+	sess.mu.Lock()
+	sess.LastUserActivity = time.Now().Add(time.Second)
+	sess.mu.Unlock()
+	e.syncTaskForum()
+	if p.ensures != 2 || p.opens != 1 {
+		t.Fatalf("open did not recover after owner activity: ensures=%d opens=%d", p.ensures, p.opens)
+	}
+}
+
+func TestTaskForumRunTeamBoardUnrecoverableStops(t *testing.T) {
+	oldInterval := teamBoardInterval
+	oldFileCheck := teamBoardFileCheck
+	teamBoardInterval = 5 * time.Millisecond
+	teamBoardFileCheck = 5 * time.Millisecond
+	defer func() {
+		teamBoardInterval = oldInterval
+		teamBoardFileCheck = oldFileCheck
+	}()
+
+	e, p, dir := forumTestEngine(t)
+	item := func(extra string) string {
+		return `{"id":5,"what":"fix login","status":"在做","who":"dev","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"` + extra + "}\n"
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(""))
+	e.syncTaskForum()
+	if p.updates != 1 {
+		t.Fatalf("initial updates = %d, want 1", p.updates)
+	}
+
+	p.updateErr = fmt.Errorf("%w: HTTP 403 Forbidden, {\"message\": \"Missing Access\", \"code\": 50001}", ErrDeliveryUnrecoverable)
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(`,"status":"已交回待验收","returned_at":"2026-11-14T08:00:00Z"`))
+
+	done := make(chan struct{})
+	go func() {
+		e.runTeamBoard(0)
+		close(done)
+	}()
+	time.Sleep(80 * time.Millisecond)
+	e.cancel()
+	<-done
+
+	p.mu.Lock()
+	updates := p.updates
+	p.mu.Unlock()
+	if updates != 2 {
+		t.Fatalf("runTeamBoard retried unrecoverable post across ticks: updates=%d, want 2", updates)
 	}
 }

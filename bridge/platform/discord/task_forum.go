@@ -53,7 +53,7 @@ func (p *Platform) TaskForumScope(ctx context.Context, chat string) (model.TaskF
 		ch, err = session.Channel(chat, discordgo.WithContext(ctx))
 	}
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if ch.IsThread() {
 		parent := ch.ParentID
@@ -62,7 +62,7 @@ func (p *Platform) TaskForumScope(ctx context.Context, chat string) (model.TaskF
 			ch, err = session.Channel(parent, discordgo.WithContext(ctx))
 		}
 		if err != nil {
-			return model.TaskForum{}, err
+			return model.TaskForum{}, unrecoverableErr(err)
 		}
 	}
 	var cat *discordgo.Channel
@@ -117,14 +117,14 @@ func (p *Platform) TaskForumForPost(ctx context.Context, thread string, tags []s
 	}
 	ch, err := api.Channel(thread, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if !ch.IsThread() {
 		return model.TaskForum{}, fmt.Errorf("discord: task post %s is not a thread", thread)
 	}
 	forum, err := api.Channel(ch.ParentID, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if forum.Type == discordgo.ChannelTypeGuildText {
 		return model.TaskForum{ID: forum.ID, GuildID: forum.GuildID, CategoryID: forum.ParentID, Channel: forum.ID}, nil
@@ -134,7 +134,7 @@ func (p *Platform) TaskForumForPost(ctx context.Context, thread string, tags []s
 	}
 	ids, err := ensureForumTags(api, forum, tags, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(p.missingPermissionErrIn(err, permManageChannels, forum.ID))
 	}
 	return model.TaskForum{ID: forum.ID, GuildID: forum.GuildID, CategoryID: forum.ParentID, Tags: ids}, nil
 }
@@ -146,7 +146,7 @@ func (p *Platform) EnsureTaskForum(ctx context.Context, chatChannelID, remembere
 		return model.TaskForum{}, err
 	}
 	f, err := p.ensureTaskForum(api, chatChannelID, remembered, tags, discordgo.WithContext(ctx))
-	return f, workspaceErr(p.missingPermissionErrIn(err, permManageChannels, chatChannelID))
+	return f, unrecoverableErr(workspaceErr(p.missingPermissionErrIn(err, permManageChannels, chatChannelID)))
 }
 
 func (p *Platform) ensureTaskForum(api taskForumAPI, chatChannelID, remembered string, tags []string, options ...discordgo.RequestOption) (model.TaskForum, error) {
@@ -455,7 +455,7 @@ func (p *Platform) OwnsTaskPost(ctx context.Context, threadID string) (bool, err
 	}
 	th, err := api.Channel(threadID, discordgo.WithContext(ctx))
 	if err != nil {
-		return false, err
+		return false, unrecoverableErr(err)
 	}
 	return th != nil && th.OwnerID != "" && th.OwnerID == p.selfID(), nil
 }

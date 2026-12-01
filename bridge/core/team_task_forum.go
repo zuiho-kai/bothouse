@@ -130,6 +130,9 @@ type taskForumPostState struct {
 	// post 「❓ 等你」+「⏸️ 暂停」 again on every flip.
 	Pause string   `json:"pause,omitempty"`
 	Said  []string `json:"said,omitempty"`
+	// GaveUpAt is when the platform permanently refused access/edits for this post.
+	// Until its owner sees newer activity in the post's chat, the post is left alone.
+	GaveUpAt time.Time `json:"gave_up_at,omitzero"`
 }
 
 type taskForumState struct {
@@ -146,31 +149,73 @@ type taskForumRuntime struct {
 	checkedForums map[string]bool // reconciled once per process, including forums remembered before this version
 	mu            sync.Mutex
 	state         taskForumState
-	// failedOpen: chat → its last failed post open. A chat whose posts cannot be opened waits
-	// 1, 2, 4 … up to 60 minutes before the next try, so it does not hit Discord every pass and
-	// never holds up the other chats (user 11-24「人多了迟早会炸」).
+	// failedOpen / failedSync track chats that failed to open a post and existing posts that hit
+	// transient sync errors. Transient errors back off 1, 2, 4 … up to 60 minutes; permanent
+	// refusals in failedOpen stop until newer chat activity (existing posts persist GaveUpAt).
 	failedOpen map[string]taskForumOpenFailure
+	failedSync map[string]taskForumOpenFailure
 }
 
 type taskForumOpenFailure struct {
-	at    time.Time
-	times int
+	at        time.Time
+	times     int
+	permanent bool
+}
+
+func taskForumInBackoff(m map[string]taskForumOpenFailure, key string, now, lastActive time.Time) bool {
+	f, ok := m[key]
+	if !ok {
+		return false
+	}
+	if f.permanent {
+		if lastActive.After(f.at) {
+			delete(m, key)
+			return false
+		}
+		return true
+	}
+	return now.Before(f.at.Add(taskForumOpenWait(f.times)))
+}
+
+func taskForumRecordFailure(m *map[string]taskForumOpenFailure, key string, now, lastActive time.Time, permanent bool) {
+	if *m == nil {
+		*m = map[string]taskForumOpenFailure{}
+	}
+	f := (*m)[key]
+	at := now
+	if permanent && lastActive.After(at) {
+		at = lastActive
+	}
+	(*m)[key] = taskForumOpenFailure{at: at, times: f.times + 1, permanent: permanent}
 }
 
 func (t *taskForumRuntime) openBackoff(chat string, now time.Time) bool {
-	f, ok := t.failedOpen[chat]
-	return ok && now.Before(f.at.Add(taskForumOpenWait(f.times)))
+	return taskForumInBackoff(t.failedOpen, chat, now, time.Time{})
+}
+
+func (t *taskForumRuntime) openBackoffAt(chat string, now, lastActive time.Time) bool {
+	return taskForumInBackoff(t.failedOpen, chat, now, lastActive)
 }
 
 func (t *taskForumRuntime) openFailed(chat string, now time.Time) {
-	if t.failedOpen == nil {
-		t.failedOpen = map[string]taskForumOpenFailure{}
-	}
-	f := t.failedOpen[chat]
-	t.failedOpen[chat] = taskForumOpenFailure{at: now, times: f.times + 1}
+	taskForumRecordFailure(&t.failedOpen, chat, now, time.Time{}, false)
+}
+
+func (t *taskForumRuntime) openFailedErr(chat string, now, lastActive time.Time, permanent bool) {
+	taskForumRecordFailure(&t.failedOpen, chat, now, lastActive, permanent)
 }
 
 func (t *taskForumRuntime) openOK(chat string) { delete(t.failedOpen, chat) }
+
+func (t *taskForumRuntime) syncBackoff(thread string, now time.Time) bool {
+	return taskForumInBackoff(t.failedSync, thread, now, time.Time{})
+}
+
+func (t *taskForumRuntime) syncFailed(thread string, now time.Time) {
+	taskForumRecordFailure(&t.failedSync, thread, now, time.Time{}, false)
+}
+
+func (t *taskForumRuntime) syncOK(thread string) { delete(t.failedSync, thread) }
 
 func taskForumOpenWait(times int) time.Duration {
 	wait := time.Minute
@@ -650,7 +695,6 @@ func (e *Engine) syncTaskForum() {
 			continue
 		}
 		if ps.Tag != TaskForumTagDone {
-			ps.DoneAt = now
 			updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, "已完成", now)
 			if updated {
 				changed = true
@@ -778,15 +822,22 @@ var taskForumPostURL = regexp.MustCompile(`^https://discord\.com/channels/([^/\s
 
 // taskForumAdoptLocked: an item whose post is not in the state file (it was lost or written
 // elsewhere) but whose board entry carries the post link finds that post again and its owner,
-// instead of opening a second one. ok is false when the owner cannot be told now (try again next
-// pass); a nil state with ok means no post to adopt (none linked, or it is gone).
-func (e *Engine) taskForumAdoptLocked(ctx context.Context, it teamTaskBoardItem) (*taskForumPostState, bool) {
+// instead of opening a second one. ok is false when the owner cannot be told now; a nil state with
+// ok means no post to adopt (none linked, or it is gone).
+func (e *Engine) taskForumAdoptLocked(ctx context.Context, it teamTaskBoardItem, chat string, now time.Time) (*taskForumPostState, bool) {
 	m := taskForumPostURL.FindStringSubmatch(strings.TrimSpace(it.Post))
 	if m == nil {
 		return nil, true
 	}
 	guild, thread := m[1], m[2]
+	adoptKey := "adopt:" + thread
+	openActive := taskForumChatActivity(e, e.name, chat)
+	rt := e.taskForumRT()
+	if taskForumInBackoff(rt.failedSync, adoptKey, now, openActive) {
+		return nil, false
+	}
 	gone := false
+	var lastErr error
 	for _, o := range e.taskForumPeers() {
 		_, poster, ok := o.taskForumPoster("discord")
 		if !ok {
@@ -798,20 +849,33 @@ func (e *Engine) taskForumAdoptLocked(ctx context.Context, it teamTaskBoardItem)
 				gone = true
 				break
 			}
+			lastErr = err
+			if taskForumPermanentErr(err) {
+				continue
+			}
 			slog.Warn("task forum: linked post owner unknown", "board_item", it.ID, "thread", thread, "project", o.name, "error", err)
+			taskForumRecordFailure(&rt.failedSync, adoptKey, now, openActive, false)
 			return nil, false
 		}
 		if owned {
+			delete(rt.failedSync, adoptKey)
 			slog.Info("task forum: linked post adopted", "board_item", it.ID, "thread", thread, "owner", o.name)
 			return &taskForumPostState{Owner: o.name, Platform: "discord", Guild: guild, Thread: thread, Linked: true,
 				Rejected: it.ReviewRejected, Deployed: it.Deployed != nil, Merged: taskForumMerged(it)}, true
 		}
 	}
 	if !gone {
+		taskForumRecordFailure(&rt.failedSync, adoptKey, now, openActive, taskForumPermanentErr(lastErr))
+		if lastErr != nil {
+			p, _, _ := e.taskForumPoster("discord")
+			e.taskForumFailed(ctx, p, chat, it, lastErr)
+			return nil, false
+		}
 		// Opened by a bot not running here: editing it is not ours to do; leave it.
 		slog.Warn("task forum: linked post owned by no bot here; left as it is", "board_item", it.ID, "thread", thread)
 		return nil, false
 	}
+	delete(rt.failedSync, adoptKey)
 	return nil, true
 }
 
@@ -825,7 +889,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 	defer cancel()
 	adopted := false
 	if ps == nil && it.Post != "" {
-		found, ok := e.taskForumAdoptLocked(ctx, it)
+		found, ok := e.taskForumAdoptLocked(ctx, it, chat, now)
 		if !ok {
 			return false, false
 		}
@@ -853,6 +917,27 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 	if ps != nil && ps.Chat != "" {
 		chat, it.Chat = ps.Chat, ps.Chat
 	}
+	var lastActive time.Time
+	if ps != nil && ps.Thread != "" {
+		lastActive = taskForumChatActivity(e, ps.Owner, chat)
+		if !ps.GaveUpAt.IsZero() {
+			if ps.Tag == TaskForumTagDone && tag != TaskForumTagDone {
+				// Explicit reopen from Done earns one try even without prior chat activity.
+				ps.GaveUpAt = time.Time{}
+				adopted = true
+			} else if !lastActive.After(ps.GaveUpAt) {
+				return adopted, false
+			} else {
+				ps.GaveUpAt = time.Time{}
+				adopted = true
+			}
+		}
+		if e.taskForumRT().syncBackoff(ps.Thread, now) {
+			return adopted, false
+		}
+	} else {
+		lastActive = taskForumChatActivity(e, e.name, chat)
+	}
 	if ps != nil {
 		it.forumResult = ps.Result
 	}
@@ -875,19 +960,25 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			return true, false
 		}
 	} else {
-		if e.taskForumRT().openBackoff(chat, now) {
+		if e.taskForumRT().openBackoffAt(chat, now, lastActive) {
 			return adopted, false // this chat failed to open a post a moment ago: other chats go on
 		}
 		forum, err = e.taskForumForumLocked(ctx, s, poster, plat, chat, false)
 		if main := chatOf(teamMainChat(e.dataDir)); errors.Is(err, ErrTaskForumWorkspaceCategory) && main != "" && main != chat {
 			// No source chat recorded, only its workspace: post in the main chat's category forum.
 			chat = main
+			lastActive = taskForumChatActivity(e, e.name, chat)
 			forum, err = e.taskForumForumLocked(ctx, s, poster, plat, chat, false)
 		}
 	}
 	if err != nil {
 		if ps == nil || ps.Thread == "" {
-			e.taskForumRT().openFailed(chat, now)
+			e.taskForumRT().openFailedErr(chat, now, lastActive, taskForumPermanentErr(err))
+			e.taskForumFailed(ctx, p, chat, it, err)
+			return adopted, false
+		}
+		if taskForumHandlePostErrLocked(e, ctx, p, chat, it, ps, err, now, lastActive) {
+			return true, false
 		}
 		e.taskForumFailed(ctx, p, chat, it, err)
 		return adopted, false
@@ -899,7 +990,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 	if ps == nil || ps.Thread == "" {
 		id, err := poster.OpenTaskPost(ctx, forum, post)
 		if err != nil {
-			e.taskForumRT().openFailed(chat, now)
+			e.taskForumRT().openFailedErr(chat, now, lastActive, taskForumPermanentErr(err))
 			e.taskForumFailed(ctx, p, chat, it, err)
 			return false, false
 		}
@@ -937,9 +1028,14 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 				delete(s.Posts, key)
 				return true, false
 			}
+			if taskForumHandlePostErrLocked(e, ctx, p, chat, it, ps, err, now, lastActive) {
+				return true, false
+			}
 			e.taskForumFailed(ctx, p, chat, it, err)
 			return adopted, false
 		}
+		e.taskForumRT().syncOK(ps.Thread)
+		e.clearPermissionNotice(chat, PermSendMessages)
 	}
 	pause := firstNonEmpty(it.PausedAt, it.Paused)
 	if pause != ps.Pause {
@@ -974,9 +1070,21 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			err = poster.PostTaskNode(ctx, ps.Thread, node)
 		}
 		if err != nil {
+			if poster.TaskPostGone(err) {
+				delete(s.Posts, key)
+				return true, false
+			}
+			if taskForumHandlePostErrLocked(e, ctx, p, chat, it, ps, err, now, lastActive) {
+				ps.Tag, ps.Title, ps.Card, ps.Archived = tag, title, card, false
+				ps.Rejected, ps.Deployed, ps.Merged = it.ReviewRejected, it.Deployed != nil, taskForumMerged(it)
+				return true, false
+			}
 			slog.Warn("task forum: key move not posted", "board_item", it.ID, "thread", ps.Thread, "error", err)
-		} else if pause != "" {
-			ps.Said = append(ps.Said, node)
+		} else {
+			e.taskForumRT().syncOK(ps.Thread)
+			if pause != "" {
+				ps.Said = append(ps.Said, node)
+			}
 		}
 	}
 	if tag == TaskForumTagDone && ps.Tag != TaskForumTagDone {
@@ -1022,22 +1130,47 @@ func taskForumFactsMoved(ps *taskForumPostState, it teamTaskBoardItem) bool {
 }
 
 func (e *Engine) taskForumArchiveLocked(s *taskForumState, it teamTaskBoardItem, ps *taskForumPostState, now time.Time) bool {
-	_, poster, ok := e.taskForumPosterOf(ps)
+	p, poster, ok := e.taskForumPosterOf(ps)
 	if !ok {
+		return false
+	}
+	chat := firstNonEmpty(ps.Chat, taskForumChat(it))
+	lastActive := taskForumChatActivity(e, ps.Owner, chat)
+	clearedGaveUp := false
+	if !ps.GaveUpAt.IsZero() {
+		if !lastActive.After(ps.GaveUpAt) {
+			return false
+		}
+		ps.GaveUpAt = time.Time{}
+		clearedGaveUp = true
+	}
+	if e.taskForumRT().syncBackoff(ps.Thread, now) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second) // source: 沿用 taskForumApplyLocked
 	defer cancel()
 	f, err := e.taskForumPostForumLocked(ctx, s, poster, ps)
 	if err != nil {
+		if poster.TaskPostGone(err) {
+			ps.Archived = true
+			return true
+		}
+		if taskForumHandlePostErrLocked(e, ctx, p, chat, it, ps, err, now, lastActive) {
+			return true
+		}
 		slog.Warn("task forum: archive parent lookup failed", "thread", ps.Thread, "error", err)
-		return false
+		return clearedGaveUp
 	}
 	post := TaskForumPost{Marker: taskForumMarker(it.ID), Title: ps.Title, Card: taskForumStamped(ps.Card, now), Tag: TaskForumTagDone, Archived: true}
 	if err := poster.UpdateTaskPost(ctx, f, ps.Thread, post); err != nil && !poster.TaskPostGone(err) {
+		if taskForumHandlePostErrLocked(e, ctx, p, chat, it, ps, err, now, lastActive) {
+			return true
+		}
 		slog.Warn("task forum: archive failed", "board_item", it.ID, "thread", ps.Thread, "error", err)
-		return false
+		return clearedGaveUp
 	}
+	e.taskForumRT().syncOK(ps.Thread)
+	e.clearPermissionNotice(chat, PermSendMessages)
 	ps.Archived = true
 	slog.Info("task forum: post archived", "board_item", it.ID, "thread", ps.Thread)
 	return true
@@ -1062,8 +1195,69 @@ func (e *Engine) taskForumLinkLocked(ps *taskForumPostState, it teamTaskBoardIte
 	return true
 }
 
+func taskForumPermanentErr(err error) bool {
+	var mp *MissingPermissionError
+	return errors.Is(err, ErrDeliveryUnrecoverable) ||
+		errors.Is(err, ErrTeamWorkspacePermanent) ||
+		errors.As(err, &mp)
+}
+
+func taskForumChatActivity(e *Engine, owner, chat string) time.Time {
+	key := teamChatKey(chat)
+	if key == "" {
+		return time.Time{}
+	}
+	target := e
+	if owner != "" && owner != e.name {
+		target = nil
+		for _, o := range e.taskForumPeers() {
+			if o.name == owner {
+				target = o
+				break
+			}
+		}
+	}
+	if target == nil {
+		return time.Time{}
+	}
+	var last time.Time
+	for _, manager := range target.allSessionManagers() {
+		for _, k := range manager.UserKeys() {
+			if teamChatKey(k) != key {
+				continue
+			}
+			for _, s := range manager.ListSessions(k) {
+				if t := s.GetLastUserActivity(); t.After(last) {
+					last = t
+				}
+			}
+		}
+	}
+	return last
+}
+
+// taskForumHandlePostErrLocked records permanent give-up or transient backoff for an existing
+// post error; it returns true when ps.GaveUpAt was set and persisted state should be saved.
+func taskForumHandlePostErrLocked(e *Engine, ctx context.Context, p Platform, chat string, it teamTaskBoardItem, ps *taskForumPostState, err error, now, lastActive time.Time) bool {
+	if taskForumPermanentErr(err) {
+		ps.GaveUpAt = now
+		if lastActive.After(ps.GaveUpAt) {
+			ps.GaveUpAt = lastActive
+		}
+		e.taskForumRT().syncOK(ps.Thread)
+		e.permissionNotice(ctx, p, chat, err)
+		slog.Warn("task forum: post unrecoverable, giving up until new activity", "chat", chat, "board_item", it.ID, "thread", ps.Thread, "error", err)
+		return true
+	}
+	if !errors.Is(err, ErrPlatformNotReady) {
+		e.taskForumRT().syncFailed(ps.Thread, now)
+	}
+	return false
+}
+
 // taskForumFailed: a missing permission is told once in the item's chat channel (the rest of the
-// bridge works as before); other errors are logged and retried on the next pass.
+// bridge works as before); permanent refusals are logged once, and transient errors are retried
+// with backoff.
 func (e *Engine) taskForumFailed(ctx context.Context, p Platform, chat string, it teamTaskBoardItem, err error) {
 	if errors.Is(err, ErrTaskForumCategoryRequired) {
 		s := &e.taskForumRT().state
@@ -1096,6 +1290,10 @@ func (e *Engine) taskForumFailed(ctx context.Context, p Platform, chat string, i
 	if errors.Is(err, ErrPlatformNotReady) {
 		// Not connected yet: every item fails alike until it is; the next sync retries.
 		slog.Debug("task forum: sync waits for the platform", "chat", chat, "board_item", it.ID, "error", err)
+		return
+	}
+	if taskForumPermanentErr(err) {
+		slog.Warn("task forum: destination unrecoverable, giving up until new activity", "chat", chat, "board_item", it.ID, "error", err)
 		return
 	}
 	slog.Warn("task forum: sync failed", "chat", chat, "board_item", it.ID, "error", err)
