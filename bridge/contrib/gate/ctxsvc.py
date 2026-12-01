@@ -652,7 +652,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
 # 12-01 先试过主 wiki 那一路整个换成论坛：213 题盲判第一条对题 58.7%→29.6%（论坛帖只覆盖部分 wiki 事实），退回附加。
 FORUM_POOL = 32  # 实测：精排 32 条一次约 0.4 秒、对题结果同 128 条；128 条要 1 秒，挤爆本轮 1.5 秒预算（CONTEXT_BUDGET）
 FORUM_ROWS = 5  # 沿用：推页最多 5 行（RERANK_ENOUGH 注释）
-FORUM_CE_MIN = 0  # 实测 bge 精排分：对题的约 2.5–6.5，不对题的 -1.9 到 -7.7（12-01 引擎上量的）
+FORUM_CE_MIN = 0.7  # 12-01 213 题盲判按精排分分段：>0.7 的论坛条对题 41.6%，首个不低于旧推送行的 39.4%（push-hit-1201.md）；用这条线整轮 59.2%/75.1% 不低于切换前 58.7%/73.7%
 
 
 _forum_pool = None
