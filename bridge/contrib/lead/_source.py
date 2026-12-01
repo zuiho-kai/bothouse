@@ -66,7 +66,7 @@ _BOT_STANCE = re.compile(r"^【[^】\n]{1,32}】【(?:接|问|退|升)】")
 
 def reply_parts(text):
     """拆开桥的回复引文和正文；引文可含嵌套方括号。截断引文仍沿用旧匹配。"""
-    if not text.startswith("[replying to "):
+    if not text.startswith(("[replying to ", "[回复 ")):
         return "", text
     depth = 0
     for i, char in enumerate(text):
@@ -74,10 +74,32 @@ def reply_parts(text):
             depth += 1
         elif char == "]":
             depth -= 1
-            if depth == 0 and text[i + 1:i + 2] == "\n":
-                return text[:i + 1], text[i + 2:]
+            if depth == 0:
+                return text[:i + 1], text[i + 1:].lstrip()
+    # 来源：频道历史与 ref.Short 按字符截断引文，可能留下未闭合的内部方括号。
+    for ending in ("（你自己的上一条，已在上文）]", "…]"):
+        at = text.find(ending)
+        if at >= 0:
+            end = at + len(ending)
+            return text[:end], text[end:].lstrip()
     old = _REPLYING.match(text)
     return (old.group().rstrip(), text[old.end():]) if old else ("", text)
+
+
+def latest_parts(body):
+    """读取桥发送者头或群聊署名，不根据邻居或正文相似度猜发言人。"""
+    marker = _LATEST.search(body)
+    if not marker:
+        return None, "", ""
+    tail = _SYS_TAIL.sub("", _TASK_FACT.sub("", body[marker.end():])).strip()
+    header = _HDR.match(body)
+    who = header.group(2) if header else None
+    # 来源：core/engine_bind.go senderText 只为群聊真人添加「名字：」前缀。
+    label = re.match(r"([^：\n\[]+)：", tail) if "[Chat identity: type=group " in body[:marker.start()] else None
+    if label and (not who or who == label.group(1)):
+        who, tail = label.group(1), tail[label.end():]
+    quoted, text = reply_parts(tail)
+    return who, quoted, text.strip()
 
 
 def _leading_bot(text):
@@ -93,7 +115,7 @@ def _leading_bot(text):
 
 
 def _split_bridge(body, when):
-    """桥包好的一条用户消息拆成频道里的每句话：[(时刻, 谁, 原文)]。谁 = None 表示最新那条（桥的记录里不带名字）。
+    """桥包好的一条用户消息拆成频道里的每句话：[(时刻, 谁, 原文)]。谁 = None 表示最新那条没有结构化署名。
     没 @ 到主角色的话在「频道里你上次看到之后的消息」那段（行头「[时:分，…] 名字: 」），主角色做事时插进来的在
     「[回复 名字：原文] ↪ 已插入」，最新一条在「（最新，回这条）」之后。没有这些包装就返回 []（由调用方原样留一条）。"""
     import datetime as dt
@@ -120,8 +142,8 @@ def _split_bridge(body, when):
                 continue  # 主角色自己账号发的（定时任务输出等），不是讨论
             out.append((t, who, seg))
     if lm:
-        tail = _TASK_FACT.sub("", body[lm.end():])
-        out.append((when, None, reply_parts(_SYS_TAIL.sub("", tail))[1].strip()))
+        who, _, text = latest_parts(body)
+        out.append((when, who, text))
     elif body.lstrip().startswith("[任务帖事实，由桥提供]"):
         stripped = reply_parts(_TASK_FACT.sub("", body.lstrip()))[1].strip()
         if stripped:
@@ -165,9 +187,9 @@ def _transcript_names(agent_ids, start):
                 when = dt.datetime.fromisoformat(o["timestamp"].replace("Z", "+00:00")).astimezone()
                 if when < start:
                     continue
-                for _, who, t in _split_bridge(text[m.end():], when):
-                    if who is None and t:
-                        pairs.append((t, m.group(2)))
+                _, _, own = latest_parts(text[m.end():])
+                if own:
+                    pairs.append((own, m.group(2)))
     return _unique_senders(pairs)
 
 
@@ -193,7 +215,7 @@ def _channel_senders(chat, project):
     return _unique_senders(pairs)
 
 
-def _discussion(msgs, agent_ids, start, extra_names=None, *, per_message=False):
+def _discussion(msgs, agent_ids, start, extra_names=None, *, per_message=False, message_names=None):
     """桥的记录 [(时刻 iso, role, content)] → 讨论原文 [(时刻 iso, 谁, 原文)]：用户消息拆成每句并标发言人，
     主角色的话标「只作参考」，同一句只留一次；同一分钟里按出现先后（频道旧消息只记到分钟）。"""
     import datetime as dt
@@ -226,7 +248,7 @@ def _discussion(msgs, agent_ids, start, extra_names=None, *, per_message=False):
             continue
         for t, who, text in parts:
             if t >= start:
-                resolved = who or names.get(text)
+                resolved = who or (message_names or {}).get((t.isoformat(), text)) or names.get(text)
                 if not resolved:
                     bot = _leading_bot(text)
                     resolved = f"{bot}（bot）" if bot else "用户"

@@ -33,9 +33,10 @@ class TaskQuotesTest(unittest.TestCase):
         self.transcripts.start()
         self.addCleanup(self.transcripts.stop)
 
-    def add(self, minutes, text, role="user", latest=True):
+    def add(self, minutes, text, role="user", latest=True, author="alice"):
         stamp = self.now - dt.timedelta(minutes=minutes)
-        content = "（最新，回这条）\n" + text if role == "user" and latest else text
+        content = (f'[bothouse sender_id={author} sender_name="{author}"]\n（最新，回这条）\n' + text
+                   if role == "user" and latest else text)
         self.messages.append({"timestamp": stamp.isoformat(), "role": role, "content": content})
         return stamp
 
@@ -96,6 +97,102 @@ class TaskQuotesTest(unittest.TestCase):
         self.add(19, "Continue with this?", role="assistant")
         self.add(2, "[replying to helper: Card [status] with text]\nFix this selection")
         self.assertEqual(self.words(), ["Fix this selection"])
+
+    def test_shortened_bridge_reply_includes_the_original_task(self):
+        self.add(40, "Fix the export button")
+        answer = "I can preserve the label and keep the exported file compatible. " * 3
+        self.add(39, answer, role="assistant")
+        self.add(20, "Check another page")
+        self.add(19, "Done.", role="assistant")
+        self.add(2, f"[replying to lead: {answer[:80]}（你自己的上一条，已在上文）]\nDo that")
+        self.assertEqual(self.words(), ["Fix the export button", "Do that"])
+
+    def test_reply_on_later_message_of_batch_includes_the_original_task(self):
+        self.add(40, "Fix the export button")
+        self.add(39, "I can preserve the label.", role="assistant")
+        self.add(20, "Check another page")
+        self.add(19, "Done.", role="assistant")
+        self.add(3, "One more detail")
+        self.add(2, "[replying to lead: I can preserve the label.]\nDo that")
+        self.assertEqual(self.words(), ["Fix the export button", "One more detail", "Do that"])
+
+    def test_sender_label_recovers_batch_without_live_or_backend_transcript(self):
+        content = ('[Chat identity: type=group platform=discord]\n（频道里你上次看到之后的消息）\n'
+                   f'[{self.now - dt.timedelta(minutes=3):%H:%M}，3 分钟前] alice: First request\n'
+                   '\n（最新，回这条）\nalice：Keep <@123> visible')
+        self.add(1, content, latest=False)
+        self.assertEqual(self.words(), ["First request", "Keep <@123> visible"])
+
+    def test_sender_header_disambiguates_repeated_short_text(self):
+        self.add(20, "Yes", author="bob")
+        self.add(19, "Recorded.", role="assistant")
+        content = (f'[bothouse sender_id=alice sender_name="alice"]\n'
+                   '（频道里你上次看到之后的消息）\n'
+                   f'[{self.now - dt.timedelta(minutes=3):%H:%M}，3 分钟前] alice: First request\n'
+                   '\n（最新，回这条）\nYes')
+        self.add(1, content, latest=False)
+        self.assertEqual(self.words(), ["First request", "Yes"])
+
+    def test_message_id_recovers_author_despite_mention_replacement(self):
+        content = ('[Message IDs: current=m2]\n（频道里你上次看到之后的消息）\n'
+                   f'[{self.now - dt.timedelta(minutes=3):%H:%M}，3 分钟前] alice: First request\n'
+                   '\n（最新，回这条）\nKeep <@123> visible')
+        self.add(1, content, latest=False)
+        self.live_mock.return_value = [{"id": "m2", "author_name": "alice", "author_id": "alice",
+                                       "content": "Keep @helper visible"}]
+        self.assertEqual(self.words(), ["First request", "Keep <@123> visible"])
+
+    def test_unknown_sender_does_not_inherit_a_named_neighbour(self):
+        content = ('（频道里你上次看到之后的消息）\n'
+                   f'[{self.now - dt.timedelta(minutes=3):%H:%M}，3 分钟前] bob: Other request\n'
+                   '\n（最新，回这条）\nCurrent request')
+        self.add(1, content, latest=False)
+        self.assertEqual(self.words(), ["Current request"])
+
+    def test_two_unknown_senders_are_not_assumed_to_be_the_same_person(self):
+        self.add(3, "First unknown")
+        self.add(1, "Second unknown")
+        for message in self.messages:
+            message["content"] = message["content"].split("\n", 1)[1]
+        self.assertEqual(self.words(), ["Second unknown"])
+
+    def test_live_steering_stops_at_other_author_or_bot(self):
+        for author, bot in (("bob", False), ("helper", True)):
+            with self.subTest(author=author):
+                self.messages = []
+                self.add(4, "Fix the export button")
+                self.live_mock.return_value = [
+                    {"time": (self.now - dt.timedelta(minutes=3)).isoformat(),
+                     "author_name": author, "author_id": author, "content": "Another topic", "is_bot": bot},
+                    {"time": (self.now - dt.timedelta(minutes=2)).isoformat(),
+                     "author_name": "alice", "author_id": "alice", "content": "Later topic"},
+                ]
+                self.assertEqual(self.words(), ["Fix the export button"])
+
+    def test_chinese_reply_preserves_brackets_in_user_body(self):
+        text = "[回复 helper：Card [ready]] Keep [this] label"
+        self.assertEqual(wsh._said.own_words(text), "Keep [this] label")
+
+    def test_truncated_reply_with_unclosed_inner_bracket_keeps_body(self):
+        for quoted in ("[replying to lead: A [long（你自己的上一条，已在上文）]\n",
+                       "[回复 helper：A [long…] "):
+            self.assertEqual(wsh._said.own_words(quoted + "Keep [this] label"), "Keep [this] label")
+
+    def test_group_reply_does_not_treat_quote_author_as_sender_label(self):
+        content = ('[Chat identity: type=group platform=discord]\n'
+                   '（最新，回这条）\n[回复 helper：Card [ready]] Keep [this] label')
+        self.add(1, content, latest=False)
+        self.assertEqual(self.words(), ["Keep [this] label"])
+
+    def test_explicit_leap_day_selection_uses_a_real_year(self):
+        self.now = dt.datetime(2024, 2, 29, 12, 1).astimezone()
+        self.add(1, "Leap day requirement")
+        self.add(0, "Scheduled check\n\n[系统定时消息，不是用户发的]", latest=False)
+        with patch.object(_task_quotes.dt, "datetime", wraps=dt.datetime) as clock:
+            clock.now.return_value = self.now
+            self.assertEqual(self.words("02-29 12:00"), ["Leap day requirement"])
+            clock.now.return_value = self.now.replace(year=2025, month=3, day=1)
+            self.assertEqual(self.words("02-29 12:00"), ["Leap day requirement"])
 
     def test_system_turn_requires_explicit_selection(self):
         stamp = self.add(20, "Fix the export button")

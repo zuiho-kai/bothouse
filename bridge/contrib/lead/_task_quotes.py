@@ -41,10 +41,21 @@ def select(chat, project, stamps=()):
         if role == "user":
             pairs.extend((text, who) for _, who, text in _source._split_bridge(content, _when(ts)) if who)
     names = _source._unique_senders(pairs)
+    message_names = {}
+    for ts, role, content in raw:
+        if role != "user":
+            continue
+        _, _, text = _source.latest_parts(content)
+        # 来源：core/engine.go 保存的 Message IDs 与频道历史 id 相同，正文提及替换不改变 id。
+        mid = re.search(r"^\[Message IDs: current=(\S+?)(?: |\])", content, re.M)
+        hits = [m for m in live if mid and m.get("id") == mid.group(1)]
+        if len(hits) == 1:
+            m = hits[0]
+            message_names[(ts, text)] = m.get("author_name", "") + ("（bot）" if m.get("is_bot") or m.get("is_self") else "")
     oldest = min((_when(ts) for ts, _, _ in raw), default=start)
     oldest = min([oldest] + [when for ts, role, content in raw if role == "user"
                              for when, _, _ in _source._split_bridge(content, _when(ts))])
-    events = _source._discussion(raw, agents, oldest, names, per_message=True)
+    events = _source._discussion(raw, agents, oldest, names, per_message=True, message_names=message_names)
     # 只从频道历史补入当前轮开始后尚未记入会话的消息，不把另一个角色的历史当成任务。
     latest = next(((ts, c) for ts, role, c in reversed(raw) if role == "user"), None)
     if latest:
@@ -74,15 +85,14 @@ def select(chat, project, stamps=()):
     for ts, role, content in raw:
         marker = _source._LATEST.search(content) if role == "user" else None
         if marker:
-            tail = _source._TASK_FACT.sub("", content[marker.end():])
-            quoted, text = _source.reply_parts(_source._SYS_TAIL.sub("", tail))
+            _, quoted, text = _source.latest_parts(content)
             if quoted:
-                replies[(ts, text.strip())] = re.sub(r"^\[replying to [^:：\n]+[:：]\s*", "", quoted)[:-1]
+                replies[(ts, text.strip())] = re.sub(r"^\[(?:replying to|回复) [^:：\n]+[:：]\s*", "", quoted)[:-1]
 
     def batch(index):
         first = index
         who = events[index][1]
-        while first and first - 1 in users and events[first - 1][1] == who:
+        while who != "用户" and first and first - 1 in users and events[first - 1][1] == who:
             first -= 1
         return first
 
@@ -91,43 +101,55 @@ def select(chat, project, stamps=()):
         if index in chosen:
             return
         chosen.update(range(first, index + 1))
-        quoted = replies.get((events[first][0], events[first][2]))
-        previous = first - 1
-        if quoted:
-            target = _source._norm(quoted).rstrip("…")
-            previous = next((i for i in range(first - 1, -1, -1)
-                             if events[i][1] == _source._LEAD_WHO and
-                             (_source._norm(events[i][2]) == target or
-                              (quoted.endswith("…") and target and _source._norm(events[i][2]).startswith(target)))), -1)
-        elif previous < 0 or events[previous][1] != _source._LEAD_WHO or not _source._lead_asks(events[previous][2]):
-            return
-        if previous >= 0 and events[previous][1] == _source._LEAD_WHO:
+        linked = []
+        for current in range(first, index + 1):
+            quoted = replies.get((events[current][0], events[current][2]))
+            previous = first - 1
+            if quoted:
+                # 来源：platform/discord/discord.go messageReference 的 ref.Short 后缀。
+                suffix = "（你自己的上一条，已在上文）"
+                short = quoted.endswith(("…", suffix))
+                target = _source._norm(quoted.removesuffix(suffix).removesuffix("…"))
+                hits = [i for i in range(current) if events[i][1] == _source._LEAD_WHO and
+                        (_source._norm(events[i][2]) == target or
+                         (short and target and _source._norm(events[i][2]).startswith(target)))]
+                if len(hits) == 1:
+                    linked.append(hits[0])
+            elif current == first and previous >= 0 and events[previous][1] == _source._LEAD_WHO and _source._lead_asks(events[previous][2]):
+                linked.append(previous)
+        for previous in linked:
             prior = next((i for i in range(previous - 1, -1, -1) if i in users), None)
             if prior is not None:
                 include(prior)
 
     if latest and _source._LATEST.search(latest[1]):
-        marker = _source._LATEST.search(latest[1])
-        text = _source.reply_parts(_source._SYS_TAIL.sub("", _source._TASK_FACT.sub("", latest[1][marker.end():])))[1].strip()
+        _, _, text = _source.latest_parts(latest[1])
         anchor = next((i for i in reversed(users) if events[i][0] == latest[0] and events[i][2] == text), None)
         if anchor is not None:
             include(anchor)
-            chosen.update(i for i in users if i > anchor)
+            if events[anchor][1] == "用户":
+                print("ws-handoff: 当前消息的发送者无法确认，未猜测合并相邻消息；同批原话请用 --quote 点名", file=sys.stderr)
+            for i in range(anchor + 1, len(events)):
+                if i not in users or events[i][1] != events[anchor][1] or events[i][1] == "用户":
+                    break
+                include(i)
     if not chosen and not stamps:
         raise ValueError("本轮不是用户发起的或没有可用用户原话；请用 --quote 点名：\n" + candidates())
     for stamp in stamps:
         now = dt.datetime.now().astimezone()
         try:
             fmt = "%m-%d %H:%M" if " " in stamp.strip() else "%H:%M"
-            parsed = dt.datetime.strptime(stamp.strip(), fmt)
-            wanted = now.replace(hour=parsed.hour, minute=parsed.minute, second=0, microsecond=0)
-            if fmt.startswith("%m"):
-                wanted = wanted.replace(month=parsed.month, day=parsed.day)
-                if wanted > now:
-                    wanted = wanted.replace(year=wanted.year - 1)
+            # 来源：公历 2000 年可被 400 整除，校验月日时允许 02-29；实际年份取已有消息。
+            parsed = dt.datetime.strptime("2000-" + stamp.strip(), "%Y-" + fmt)
         except ValueError:
             raise ValueError(f"--quote 时刻不合法：{stamp}；写 MM-DD HH:MM 或 HH:MM\n" + candidates()) from None
-        hits = [i for i in users if _when(events[i][0]).replace(second=0, microsecond=0) == wanted]
+        dates = [(i, _when(events[i][0])) for i in users]
+        hits = [i for i, when in dates if when <= now and
+                (when.hour, when.minute) == (parsed.hour, parsed.minute) and
+                ((when.month, when.day) == (parsed.month, parsed.day) if fmt.startswith("%m") else when.date() == now.date())]
+        if hits:
+            day = max(_when(events[i][0]).date() for i in hits)
+            hits = [i for i in hits if _when(events[i][0]).date() == day]
         if not hits:
             raise ValueError(f"--quote {stamp} 没找到用户消息，请核对候选：\n" + candidates())
         chosen.update(hits)

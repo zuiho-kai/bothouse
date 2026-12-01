@@ -820,7 +820,8 @@ def main(argv):
     bad = [a for a in argv if a.startswith("--")]  # 点名不认的参数：只打整段用法看不出错在哪个
     if bad:
         sys.exit("ws-handoff: 不认这些参数或后面缺值：" + "、".join(bad) + "。去掉它们和后面跟的值再交；要写的内容放进交接或任务句。\n" + USAGE)
-    if len(argv) == 1 and argv[0].strip():  # 一句话交活，交接文件程序写
+    auto = len(argv) == 1 and bool(argv[0].strip())
+    if auto:  # 一句话交活，交接文件程序写
         argv = [auto_notes(argv[0], stamps), argv[0]]
     elif stamps:
         sys.exit("ws-handoff: --quote 只用于一句话交活；显式交接请直接写用户原话节")
@@ -896,7 +897,9 @@ def main(argv):
     # 交活前按原话和总目标搜旧定案，追加成交接的「旧定案（程序搜出）」节；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
     # 并照实打印（接回时重搜），都不拦交活
     recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
-    if append_source(path, said):
+    if auto:  # auto_notes 已保存同一份背景，不能立即再把背景追加成用户的新要求。
+        pass
+    elif append_source(path, said):
         print(f"ws-handoff: 已附「{SOURCE}」", file=sys.stderr)
     else:  # 这份交接交过（原话文件已在）：只把上次导出之后聊天频道里新说的补进去
         _source.append_new(path, said)
