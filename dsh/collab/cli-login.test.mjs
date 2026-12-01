@@ -87,3 +87,20 @@ test('#2228: logged in while the login still runs (the check says so): it is clo
   assert.equal(await login.start('gemini'), 'logged_in');
   assert.equal(killed, 1);
 });
+
+test('#2228: on Windows the login is closed with its whole process tree (the CLI under cmd.exe kept port 1455)', async () => {
+  const calls = [];
+  let logged = false;
+  const spawn = (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.pid = 4321;
+    child.stdin = Object.assign(new EventEmitter(), { write() {} });
+    child.kill = () => assert.fail('cmd.exe alone must not be the one killed');
+    calls.push([cmd, args]);
+    if (cmd === 'codex') setTimeout(() => { logged = true; }, 10);
+    return child;
+  };
+  const login = new CliLogin({ check: () => ({ codex: logged ? 'logged_in' : 'not_logged_in' }), spawn, platform: 'win32', pollMs: 5 });
+  assert.equal(await login.start('codex'), 'logged_in');
+  assert.deepEqual(calls[1], ['taskkill', ['/pid', '4321', '/T', '/F']]);
+});

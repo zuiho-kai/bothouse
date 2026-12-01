@@ -70,6 +70,16 @@ export class CliLogin {
     return p;
   }
 
+  // Windows: child is the cmd.exe the shell started; killing it leaves the CLI under it running (and codex
+  // holding its callback port 1455, seen on winlocal #2228), so the whole tree goes.
+  #stop(child) {
+    if (child?.pid === undefined) return;
+    try {
+      if (this.platform === 'win32') this.spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+      else child.kill();
+    } catch {}
+  }
+
   #loggedIn(cli) {
     return Promise.resolve().then(() => this.check()).catch(() => ({})).then(l => l?.[AGENT[cli]] === 'logged_in');
   }
@@ -83,7 +93,7 @@ export class CliLogin {
         if (done) return;
         done = true;
         clearInterval(poll);
-        try { child?.kill(); } catch {}
+        this.#stop(child);
         resolve(result);
       };
       const ask = () => this.#loggedIn(cli).then(ok => { if (ok) finish('logged_in'); return ok; });
