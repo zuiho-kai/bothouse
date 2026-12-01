@@ -6,6 +6,25 @@
  * @module dsh-pet/src/shared/work-status
  */
 
+import type { MenuText } from '../locales/menu/index.ts';
+
+const WORK_ACTIVITY_TEXT = {
+  research: 'workResearch',
+  edit: 'workEdit',
+  command: 'workCommand',
+  waiting: 'workWaiting',
+} as const;
+export type WorkActivity = keyof typeof WORK_ACTIVITY_TEXT;
+
+export function readWorkActivity(raw: unknown): WorkActivity | undefined {
+  if (typeof raw === 'string' && Object.prototype.hasOwnProperty.call(WORK_ACTIVITY_TEXT, raw))
+    return raw as WorkActivity;
+}
+
+export function workActivityText(activity: WorkActivity | undefined, text: MenuText): string | undefined {
+  return activity ? text[WORK_ACTIVITY_TEXT[activity]] : undefined;
+}
+
 /** 工作状态档位（对应 animations.events.workStatus 数组索引，顺序即档位，勿在中间插入新档）。 */
 export const WORK_STATUS_STATES = ['thinking', 'working', 'result', 'waiting', 'success', 'error'] as const;
 export type WorkStatusState = (typeof WORK_STATUS_STATES)[number];
@@ -28,7 +47,7 @@ export interface WorkStatusSnapshot {
   /** 当前展示条目所属会话；空闲 / 外部槽 / 老版本宿主缺该字段时都不出现，气泡因此不可点。 */
   sessionId?: string | null;
   /** bothouse fork：各宠物自己的槽（宿主 POST /work-status?pet=<id>）；写过的宠物只看自己这份。 */
-  pets?: Record<string, { state: WorkStatusState | null; task: string | null }>;
+  pets?: Record<string, { state: WorkStatusState | null; task: string | null; activity?: WorkActivity }>;
 }
 
 /** 快照解析：档位不认识 → 归一成 null（空闲）；形状非法 → null，消费端跳过这一拍。 */
@@ -47,7 +66,10 @@ export function toWorkStatus(raw: unknown): WorkStatusSnapshot | null {
     snap.pets = {};
     for (const [id, slot] of Object.entries(pets as Record<string, unknown>)) {
       const one = toWorkStatus(slot);
-      if (one) snap.pets[id] = { state: one.state, task: one.task };
+      if (one) {
+        const activity = readWorkActivity((slot as { activity?: unknown }).activity);
+        snap.pets[id] = { state: one.state, task: one.task, ...(activity && { activity }) };
+      }
     }
   }
   return snap;

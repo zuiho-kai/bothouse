@@ -1005,6 +1005,7 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 	turn.state.mu.Lock()
 	turn.state.pending = pending
 	turn.state.mu.Unlock()
+	publishRoleActivity(e, turn.sessionKey, "working", "", RoleActivityWaiting)
 
 	turn.state.mu.Lock()
 	permissionPlatform := turn.state.platform
@@ -1041,13 +1042,17 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 	select {
 	case <-pending.Resolved:
 	case <-turn.stopCh:
+		e.publishRoleEvent(turn.sessionKey, "idle", "")
 		return turnFlowReturn
 	case <-e.ctx.Done():
+		e.publishRoleEvent(turn.sessionKey, "idle", "")
 		return turnFlowReturn
 	}
 	if e.ctx.Err() != nil || turn.state.isStopped() {
+		e.publishRoleEvent(turn.sessionKey, "idle", "")
 		return turnFlowReturn
 	}
+	e.publishRoleEvent(turn.sessionKey, "working", "")
 	turn.handlingSince.Store(time.Now().UnixNano())
 	slog.Info("permission resolved", "request_id", event.RequestID)
 

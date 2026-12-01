@@ -246,6 +246,10 @@ paths:
                 state:
                   type: string
                   enum: [thinking, working, result, waiting, success, error]
+                activity:
+                  type: string
+                  enum: [research, edit, command, waiting]
+                  description: Optional hint for the selected pet. The hint is included in its work-status snapshot and supplies localized bubble text when task text is absent.
                 task:
                   description: |
                     任务详情文案，气泡里显示。`trim()` 后最多 40 个码点；

@@ -535,6 +535,7 @@ const (
 	EventError             EventType = "error"              // error occurred
 	EventPermissionRequest EventType = "permission_request" // agent requests permission via stdio protocol
 	EventThinking          EventType = "thinking"           // thinking/processing status
+	EventActivity          EventType = "activity"           // status-only thinking, or tool activity when ToolName is set
 )
 
 // UserQuestion represents a structured question from AskUserQuestion.
@@ -570,7 +571,7 @@ type Event struct {
 	// summaries; the remaining suffix is new text. Zero keeps Content as a
 	// standalone final answer/rewrite/error, or uses EventText when Content is empty.
 	StreamedContentBytes int
-	ToolName             string         // populated for EventToolUse, EventPermissionRequest
+	ToolName             string         // tool display name or status-only activity name
 	ToolInput            string         // human-readable summary of tool input
 	ToolInputRaw         map[string]any // raw tool input (for EventPermissionRequest, used in allow response)
 	ToolResult           string         // populated for EventToolResult
@@ -606,6 +607,9 @@ const MetaResultIsError = "result_is_error"
 // MetaContextCompacted marks an Event (Metadata key, bool) reporting that the
 // agent compacted its context (maomao fork).
 const MetaContextCompacted = "context_compacted"
+
+// MetaToolIdentifier preserves a tool's structured name when ToolName is a generic display label.
+const MetaToolIdentifier = "tool_identifier"
 
 // MetaModelRetry marks an Event (Metadata key, string: the agent's retry message) sent when the
 // agent has sat in its own model retry for a while with nothing else to show (#1536: codex backing
