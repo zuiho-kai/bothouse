@@ -26,7 +26,10 @@ try:
 except ImportError:
     board = None
 import wiki_search as search
-import forum_engine  # 新论坛开关和查询（#2224）
+try:
+    import forum_engine  # 新论坛开关和查询（#2224）；hooks/wiki-context.py 只装了 ctxsvc + wiki_search，没有就走旧路
+except ImportError:
+    forum_engine = None
 try:
     import vector_search as vector  # 可选的向量一路（GATE_VECTOR，默认关）；hooks/wiki-context.py 没装它，只走关键词
 except ImportError:
@@ -775,7 +778,7 @@ def _context(req):
     dec = decision_items(text, key, notices)
     out = {"wiki": [x for x in (who, pb, dm) if x] + memory_caps(roots, own) + standing_items(roots) + profile_items(roots, req.get("sender"), bot) + corrected_items(bot, key) + board_items(key)
            + proposal_items(text, bot, key)
-           + with_lessons(forum_items(tq) if forum_engine.url(WIKI) else match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec}  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+           + with_lessons(forum_items(tq) if forum_engine and forum_engine.url(WIKI) else match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) + mine + dec}  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
