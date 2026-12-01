@@ -10,6 +10,7 @@ import { CliLogin, geminiChooseGoogle } from './cli-login.mjs';
 function fakeSpawn(calls, behave) {
   return (cmd, args, opts) => {
     const child = new EventEmitter();
+    child.pid = 1000 + calls.length;
     child.stdin = Object.assign(new EventEmitter(), { written: '', write(s) { this.written += s; } });
     child.kill = () => {};
     calls.push({ cmd, args, opts, child });
