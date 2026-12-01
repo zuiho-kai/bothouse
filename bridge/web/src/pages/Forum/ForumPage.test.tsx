@@ -192,6 +192,19 @@ describe('ForumPage 集中帖', () => {
     expect(row.querySelector('[data-testid=forum-thread-meta]')?.textContent).toBe('2 楼 · 最近 2026-11-29');
   });
 
+  it('row: gate-built "[版块] 对象" title shows no extra board tag', async () => {
+    vi.mocked(getForum).mockReset();
+    const t = boardThread({ title: '[生成引擎] Wan 图生视频', name: 'Wan 图生视频' });
+    vi.mocked(getForum).mockImplementation(async () => ({ running: true, forum: { ...base, total_threads: 1, total_posts: 3, has_more: false, q: '', posts: [b1[0]], threads: [t] } }) as never);
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => { root!.render(<MemoryRouter><ForumPage /></MemoryRouter>); });
+    const row = el.querySelector('[data-testid=forum-thread]')!;
+    expect(row.querySelector('.font-semibold')?.textContent).toBe('[生成引擎] Wan 图生视频');
+    expect(row.querySelector('[data-testid=forum-board]')).toBeNull();
+  });
+
   it('thread: conclusion pinned, body next, 旧说法 folded at the bottom', async () => {
     const el = await mountBoard();
     await act(async () => { (el.querySelector('[data-testid=forum-thread]') as HTMLButtonElement).click(); });

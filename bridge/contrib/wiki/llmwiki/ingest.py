@@ -2228,7 +2228,12 @@ def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
     root = Path(root)
     exists = lambda rel: (root / rel).is_file()
     done = 0
-    for topic in forum_rules.group_topics(invalidate.changed(root, head), exists):
+    changed = invalidate.changed(root, head)
+    try:  # 新目录补版块名（12-01「先定全局版块表」）：同 06:00 扫尾和回填的 forum_rules.ensure_boards，起不出名不挡落帖
+        forum_rules.ensure_boards(root, changed, ask or free_ask, log=log)
+    except Exception as e:  # noqa: BLE001
+        log(f"forum boards: 补版块名失败 {type(e).__name__}: {e}"[:300])
+    for topic in forum_rules.group_topics(changed, exists):
         if budget.exhausted():  # 12-01: 150 topics placed one by one ran 2 h past the night's deadline
             log("forum: 到期限，余下主题留给 06:00 扫尾")
             break

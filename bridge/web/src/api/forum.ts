@@ -59,6 +59,8 @@ export interface ForumThread {
    * board: the topic dir the page sits in (e.g. "ai/media-gen/engines"); board_title: its display name */
   board?: string;
   board_title?: string;
+  /** the object name alone; title is then "[board_title] name" (gate builds it, 11-24 NGA-style titles) */
+  name?: string;
   /** the conclusion floor as one clean line ('' = none) and its "page#id" */
   conclusion?: string;
   conclusion_id?: string;

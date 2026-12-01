@@ -1,5 +1,5 @@
 """记忆论坛页的帖子标题（forum_page.title_of）、楼层帖一楼标题重算（forum_threads.title_for）、全量论坛的搜索和分页（forum_page.page）：python3 -I contrib/gate/test_forum_page.py"""
-import sys, tempfile, unittest
+import json, os, sys, tempfile, unittest
 from unittest import mock
 from pathlib import Path
 
@@ -61,7 +61,8 @@ class FullForum(unittest.TestCase):
         sig = {"posts": [], "on": True, "rounds": 0, "ups": 0, "downs": 0, "cited": 0, "last_vote": 0}
         self.patches = [mock.patch.object(forum_page.fs, "WIKI", root), mock.patch.object(forum_page.fs, "roots", lambda: [root]),
                         mock.patch.object(forum_page, "EXP", root), mock.patch.object(forum_page, "data", lambda: sig),
-                        mock.patch.object(forum_page, "_thread_table", dict), mock.patch.object(forum_page, "STAMP_EVERY", 0)]
+                        mock.patch.object(forum_page, "_thread_table", dict), mock.patch.object(forum_page, "STAMP_EVERY", 0),
+                        mock.patch.dict(os.environ, FORUM_BOARDS=str(root / ".boards.json"))]  # 版块表用临时文件
         for p in self.patches:
             p.start()
         forum_page._built.clear()
@@ -79,13 +80,14 @@ class FullForum(unittest.TestCase):
 
     def test_fallback_one_page_one_thread(self):
         out = forum_page.page({"limit": ["50"]})
-        self.assertEqual(sorted(self.titles(out)), ["infer-rsi（推理调度 RSI）", "描述页", "版本号"])  # 顶层、README、没 README 的目录不收
+        self.assertEqual(sorted(self.titles(out)), ["[参考] infer-rsi", "[参考] 描述页", "[参考] 版本号"])  # 顶层、README、没 README 的目录不收
+        # 没分帖的页一页一帖：标题「[版块] 对象」，对象 = 页标题去括号说明（forum_rules.fallback_title），版块表没有时用目录 README 标题
         self.assertEqual(out["total_threads"], 3)
         self.assertEqual(out["total_posts"], 5)
 
     def test_search_whole_word_title_first(self):
         out = forum_page.page({"q": ["rsi"]})
-        self.assertEqual(self.titles(out), ["infer-rsi（推理调度 RSI）", "版本号"])  # 页名命中在前；页描述不算
+        self.assertEqual(self.titles(out), ["[参考] infer-rsi", "[参考] 版本号"])  # 页名命中在前；页描述不算
         self.assertEqual((out["matched_threads"], out["matched_floors"]), (2, 2))
         hits = {p["page"] + "#" + p["id"]: p for p in out["posts"]}
         first, second = out["threads"]
@@ -96,8 +98,8 @@ class FullForum(unittest.TestCase):
     def test_paging_and_whole_thread(self):
         a = forum_page.page({"q": ["rsi"], "limit": ["1"]})
         b = forum_page.page({"q": ["rsi"], "limit": ["1"], "offset": ["1"]})
-        self.assertEqual((self.titles(a), a["has_more"]), (["infer-rsi（推理调度 RSI）"], True))
-        self.assertEqual((self.titles(b), b["has_more"]), (["版本号"], False))
+        self.assertEqual((self.titles(a), a["has_more"]), (["[参考] infer-rsi"], True))
+        self.assertEqual((self.titles(b), b["has_more"]), (["[参考] 版本号"], False))
         t = forum_page.page({"q": ["rsi"], "t": [a["threads"][0]["tid"]]})
         self.assertEqual(len(t["posts"]), 2)  # 整帖两楼都给，hits 标出命中的那楼
         self.assertEqual(len(t["threads"][0]["hits"]), 1)
@@ -124,7 +126,7 @@ class FullForum(unittest.TestCase):
                 break
             import time
             time.sleep(0.02)
-        self.assertIn("描述页", self.titles(forum_page.page({"q": ["rsi"]})))
+        self.assertIn("[参考] 描述页", self.titles(forum_page.page({"q": ["rsi"]})))
 
 
 class Sections(unittest.TestCase):
@@ -148,7 +150,8 @@ class Sections(unittest.TestCase):
         self.patches = [mock.patch.object(forum_page.fs, "WIKI", root), mock.patch.object(forum_page.fs, "roots", lambda: [root]),
                         mock.patch.object(forum_page, "EXP", root), mock.patch.object(forum_page, "data", lambda: sig),
                         mock.patch.object(forum_page, "_thread_table", dict), mock.patch.object(forum_page, "STAMP_EVERY", 0),
-                        mock.patch.object(forum_page, "_conclusions", lambda: self.concl)]
+                        mock.patch.object(forum_page, "_conclusions", lambda: self.concl),
+                        mock.patch.dict(os.environ, FORUM_BOARDS=str(root / ".boards.json"))]  # 版块表用临时文件
         for p in self.patches:
             p.start()
         forum_page._built.clear()
@@ -176,6 +179,24 @@ class Sections(unittest.TestCase):
         self.assertEqual(th["conclusion"], "")  # 还没回填结论标记
         self.assertEqual([p["hist"] for p in posts], [False, False, True])  # 历史节的楼排最后
         self.assertIn("不能出片", posts[-1]["title"])
+
+    def test_board_name_from_table(self):
+        """版块显示名先查全局版块表（12-01「先定全局版块表」），表改了重建；标题拼成「[版块] 对象」，name 是对象名。"""
+        th, _ = self.whole()
+        self.assertEqual((th["title"], th["name"]), ("[H3 出视频] H3 本机出视频", "H3 本机出视频"))
+        (Path(self.tmp.name) / ".boards.json").write_text(json.dumps({"proj/h3": "H3 视频"}), encoding="utf-8")
+        forum_page._built.clear()
+        th, _ = self.whole()
+        self.assertEqual((th["board"], th["board_title"], th["title"]), ("proj/h3", "H3 视频", "[H3 视频] H3 本机出视频"))
+
+    def test_untitled_thread_uses_page_title_not_first_floor(self):
+        """标注里没题的帖（题丢了）：用页标题（fallback_title），不拿楼的第一句当题（12-01 真库 56 帖）。"""
+        _, posts = self.whole()
+        cid = f"{posts[0]['page']}#{posts[0]['id']}"
+        with mock.patch.object(forum_page, "_thread_table", lambda: {cid: ("t0123456789", "", "", 1)}):
+            forum_page._built.clear()
+            th = forum_page.page({"t": ["t0123456789"]})["threads"][0]
+        self.assertEqual(th["title"], "[H3 出视频] H3 本机出视频")
 
     def test_conclusion_floor_pinned(self):
         _, posts = self.whole()

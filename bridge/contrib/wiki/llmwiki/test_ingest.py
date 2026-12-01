@@ -224,6 +224,12 @@ class ForumPlace(Fake):
         self.fr = forum_rules
         self.real_invalidate = self.invalidate.temp_original
         (self.w / "ai").mkdir()
+        self.boards = self.w.parent / (self.w.name + "-boards.json")  # 版块表放库外临时文件；ai 已有名，不问模型
+        self.boards.write_text(json.dumps({"ai": "AI"}), encoding="utf-8")
+        self.addCleanup(lambda: self.boards.unlink(missing_ok=True))
+        p = mock.patch.dict(os.environ, FORUM_BOARDS=str(self.boards))
+        p.start()
+        self.addCleanup(p.stop)
 
     def write(self, ls):
         (self.w / "ai/h3.md").write_text("\n".join(ls))
@@ -307,6 +313,16 @@ class ForumPlace(Fake):
         self.assertEqual(I.forum_place(self.w, [], ask=lambda _: 1 / 0, log=logs.append), 0)  # 模型挂了：只记日志
         self.assertTrue(any("落帖失败" in m or "模型" in m for m in logs), logs)
 
+
+    def test_new_board_named(self):
+        """改过的页在新目录：ingest 落帖前用 forum_rules.ensure_boards 补版块名（12-01「先定全局版块表」）；起名挂了不挡。"""
+        (self.w / "mac").mkdir()
+        (self.w / "mac/disp.md").write_text("# 显示器\n\n## 现状\n- 显示器 4K\n")
+        logs = []
+        I.forum_place(self.w, [], ask=lambda _: 1 / 0, log=logs.append)
+        self.assertTrue(any("forum boards" in m for m in logs), logs)
+        I.forum_place(self.w, [], ask=lambda p: json.dumps({"boards": {"mac": "Mac 设置"}}), log=logs.append)
+        self.assertEqual(self.fr.load_boards(self.boards)["mac"], "Mac 设置")
 
     def test_legacy_bad_title_warns_but_new_line_lands(self):
         """已有帖的旧坏标题（[版块] 前缀、超 24 字）不挡增量落帖：只警告，新行照落进那帖，题不改（11-30 真库 delphi 主题卡住）。"""

@@ -372,17 +372,32 @@ def _wiki_pages():
 
 
 def _board(rel, root):
-    """版块 = 页所属主题（forum_rules.topic_of：按节拆的兄弟页同一主题）的上一级目录；顶层页的版块是它自己那级目录。
-    版块只按页路径算，不让模型起名（11-30 放行的设计）。"""
-    topic = fs.rules.topic_of(rel, lambda p: (root / p).is_file())
-    return topic.rpartition("/")[0]
+    """版块 = forum_rules.board_of：页所属主题的上一级目录，顶层主题就是它自己。只按页路径算（11-30 放行的设计），
+    ingest、06:00 扫尾、回填补版块表用的同一个函数。"""
+    return fs.rules.board_of(rel, lambda p: (root / p).is_file())
+
+
+def _split_key(page):
+    """页键（fs.page_key）→ (库根, 库内相对路径)：页删了、只剩推送记录时按路径算版块用。"""
+    best, n = (fs.WIKI, page), 0
+    for r in fs.roots()[1:]:
+        pre = fs.page_key(".", r).rstrip("/.") + "/"
+        if page.startswith(pre) and len(pre) > n:
+            best, n = (r, page[len(pre):]), len(pre)
+    return best
 
 
 _btitles = {}
 
 
-def _board_title(root, board):
-    """版块显示名：那个目录 README.md 的第一个「# 」标题，没有就用目录名。"""
+def _board_title(root, board, table=None):
+    """版块显示名：先查全局版块表（forum_rules.board_name，12-01「先定全局版块表」，名字由 name_boards 起）；
+    表里还没有（新目录等扫尾补名）才用那个目录 README.md 的第一个「# 」标题，再没有用目录名。"""
+    if not board:
+        return ""
+    name = fs.rules.board_name(board, table)
+    if name:
+        return name
     key = (root, board)
     if key not in _btitles:
         t = ""
@@ -436,7 +451,7 @@ def _read_file(root, f):
     rel = f.relative_to(root).as_posix()
     board = _board(rel, root)
     info = {"page": page, "title": ptitle, "desc": m.group(1).strip().strip('"') if m else "",
-            "stem": f.stem, "rows": rows, "board": board, "board_title": _board_title(root, board)}
+            "stem": f.stem, "rows": rows, "board": board, "root": root}  # 版块显示名建索引时查表（表会变，不随文件缓存）
     _files[f] = ((st.st_mtime, st.st_size), info)
     return info
 
@@ -456,7 +471,7 @@ def _stamp():
             out.append((f, st.st_mtime, st.st_size))
         except OSError:
             pass
-    return tuple(out) + tuple(fs._mtime(EXP / n) for n in ("push.jsonl", "votes.jsonl"))
+    return tuple(out) + tuple(fs._mtime(EXP / n) for n in ("push.jsonl", "votes.jsonl")) + (fs._mtime(fs.rules.boards_path()),)
 
 
 STAMP_EVERY = 5  # 秒：这么久内的请求直接用现有索引，不重查页和记录有没有变（翻页、打字搜索连着来）
@@ -506,18 +521,29 @@ def _build(stamp):
     known = {f"{p['page']}#{p['id']}": p for p in sig["posts"]}
     heads = {i["page"]: i for i in infos}
     threads_, posts, names = {}, {}, {}
+    btable = fs.rules.load_boards()
 
-    def thread(tid, title, desc, page):
+    def thread(tid, name, desc, page):
         if tid not in threads_:
-            h = heads.get(page, {})
-            threads_[tid] = {"tid": tid, "title": title, "desc": desc, "page": page, "board": h.get("board", ""),
-                             "board_title": h.get("board_title", ""), "_f": []}
+            h = heads.get(page)
+            if h:
+                root, board = h["root"], h["board"]
+            else:  # 页删了：版块照路径算
+                root, rel = _split_key(page)
+                board = fs.rules.board_of(rel, lambda p: False)
+            bt = _board_title(root, board, btable)
+            # 标题「[版块] 对象」（11-24「标题应该类似知乎nga论坛的样子」）：wiki 只存对象名，前缀这里拼；name 是对象名
+            threads_[tid] = {"tid": tid, "title": fs.rules.display_title(bt, name), "name": name, "desc": desc, "page": page,
+                             "board": board, "board_title": bt, "_f": []}
         return threads_[tid]
 
     def add(cid, post, ln):
         page = post["page"]
-        tid, ttitle, tdesc, floor = table.get(cid) or ("g" + _hid(page), heads.get(page, {}).get("title") or post["page_title"], "", 0)
-        th = thread(tid, ttitle or post["title"], tdesc, page)
+        h = heads.get(page, {})
+        tid, ttitle, tdesc, floor = table.get(cid) or ("g" + _hid(page), "", "", 0)
+        if not ttitle:  # 页还没分帖、题丢了：用页标题去掉说明和日期（forum_rules.fallback_title），不拿楼的第一句当题
+            ttitle = fs.rules.fallback_title(h.get("title") or post["page_title"], h.get("stem") or Path(page).stem)
+        th = thread(tid, ttitle, tdesc, page)
         post["tid"], post["floor"], post["ln"], post["_tf"] = tid, floor, ln, floor
         th["_f"].append(post)
         posts[cid] = post
@@ -561,7 +587,7 @@ def _build(stamp):
         th["pushed"], th["last"] = sum(f["pushed"] for f in fl), max(f["last"] for f in fl)
         th["alive"] = any(f["alive"] for f in fl)
         th["_rank"] = min((rank.get(c, base) for c in th["floors"]), default=base)  # 帖按它最好那楼排（一楼现在是结论楼）
-        th["_title"], th["_desc"] = _Field(th["title"]), _Field(th["desc"])
+        th["_title"], th["_desc"] = _Field(th["name"]), _Field(th["desc"])  # 搜帖名只看对象名，版块前缀不算
         for p in fl:
             if p["page"] not in names:  # 页名 = 页标题 + 文件名（目录、页描述不算，用户 11-30 定）
                 info = heads.get(p["page"]) or {}

@@ -1,6 +1,6 @@
 """06:00 扫尾（forum_threads.assign）：没标帖的楼用 ingest 同一个落帖函数（forum_rules.plan）分进帖（用户 11-30「定时总结也要改」）：
 python3 -I contrib/gate/test_forum_sweep.py"""
-import json, subprocess, sys, tempfile, unittest
+import json, os, subprocess, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -36,7 +36,11 @@ class Sweep(unittest.TestCase):
         self.git("config", "user.name", "t")
         self.git("add", "-A")
         self.git("commit", "-qm", "init")
-        for p in (patch.object(fs, "WIKI", self.d), patch.object(fs, "roots", lambda: [self.d])):
+        self.boards = self.d.parent / (self.d.name + "-boards.json")  # 版块表放库外临时文件，不碰线上表
+        self.addCleanup(lambda: self.boards.unlink(missing_ok=True))
+        self.boards.write_text(json.dumps({"ai": "AI"}), encoding="utf-8")
+        for p in (patch.object(fs, "WIKI", self.d), patch.object(fs, "roots", lambda: [self.d]),
+                  patch.dict(os.environ, {"FORUM_BOARDS": str(self.boards)})):
             p.start()
             self.addCleanup(p.stop)
 
@@ -70,6 +74,27 @@ class Sweep(unittest.TestCase):
     def test_limit(self):
         stat = forum_threads.assign(limit=0, ask_fn=no_ask)
         self.assertEqual((stat["asked"], stat["left"]), (0, 1))
+
+    def test_new_board_named_once(self):
+        """新目录出现：扫尾用 forum_rules.ensure_boards 补版块名（12-01「先定全局版块表」），表里有的不再问。"""
+        (self.d / "mac").mkdir()
+        (self.d / "mac/README.md").write_text("# Mac 和家里设备\n", encoding="utf-8")
+        (self.d / "mac/disp.md").write_text("# 显示器\n\n## 现状\n- 显示器 4K <!-- 帖 t1111111111·1楼 结论 题「显示器」 -->\n", encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "mac")
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            if prompt.startswith("给记忆论坛的版块起中文名"):
+                return json.dumps({"boards": {"mac": "Mac 设置"}})
+            return json.dumps({"threads": [{"thread": 0, "items": [0], "conclusion": None}]})
+        forum_threads.assign(ask_fn=ask)
+        self.assertEqual(R.load_boards(self.boards), {"ai": "AI", "mac": "Mac 设置"})
+        self.assertEqual(sum("mac｜Mac 和家里设备｜显示器" in x for x in asked), 1, asked)
+        asked.clear()
+        forum_threads.assign(ask_fn=ask)
+        self.assertFalse([x for x in asked if x.startswith("给记忆论坛的版块起中文名")])
 
     def test_default_route_is_free_pool(self):
         self.assertEqual(R.FREE_MODEL, "oracle/deepseek-v4.1-flash")

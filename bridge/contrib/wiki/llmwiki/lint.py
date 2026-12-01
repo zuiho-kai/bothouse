@@ -311,7 +311,7 @@ def check(root=None):
 # 标题合规则。只出 warn，不进 errs：全库回填还没跑完，现在大半主题没帖，进 errs 会让每次 lint、每次 ingest 验收都失败；
 # 回填跑完、06:00 扫尾和夜里修帖把存量清零后再改成 errs。修法都在程序里（06:00 forum_threads assign、夜里 restate repair），
 # 不交 lint 模型手改标注。不放进 check() 的 warns：restate.budget_pages 把 warns 里的页都当超预算页。
-FORUM_KINDS = {"没帖": (), "大小": ("太小", "太大", "只能一帖"), "结论": ("结论", "楼号"), "标题": ("坏标题", "题")}
+FORUM_KINDS = {"没帖": (), "大小": ("太小", "太大", "只能一帖"), "结论": ("结论", "楼号"), "标题": ("坏标题", "坏述", "题")}
 
 
 def forum_kind(reason):

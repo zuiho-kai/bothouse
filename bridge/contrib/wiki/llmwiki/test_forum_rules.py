@@ -138,6 +138,74 @@ class Titles(unittest.TestCase):
             self.assertTrue(fr.title_problems(t), t)
 
 
+class BoardsDescs(unittest.TestCase):
+    def test_desc_problems(self):
+        for d in ["主题下不足三条非历史行或无法归入具体对象的记录。", "收不够三行的对象和拿不准归帖的零散行。",
+                  "总览帖：三篇已发知乎文章", "美股交易方案中未归入专题的记录。", "H3：没单独成帖的记录"]:
+            self.assertTrue(fr.desc_problems(d), d)
+        for d in ["", "本机 H3 原版出短视频：能不能出、怎么起、多快", "这帖管 2026-11-05 第一批三条竖屏成片的制作", "兜底定时器的做法"]:
+            self.assertEqual(fr.desc_problems(d), [], d)
+
+    def test_board_problems(self):
+        for n in ["模拟盘", "AI 生成", "Mac 设置", "桥发版", "Bothouse 发版"]:
+            self.assertEqual(fr.board_problems(n), [], n)
+        for n in ["", "media-gen", "生成（引擎）", "ai/媒体", "一个特别特别长的版块名字", "AI 生成？"]:
+            self.assertTrue(fr.board_problems(n), n)
+
+    def test_board_of(self):
+        ex = {"ai/media-gen/engines/wan.md", "ai/h3/h3.md", "ai/h3/speed.md", "infra/infra.md"}.__contains__
+        self.assertEqual(fr.board_of("ai/media-gen/engines/wan.md", ex), "ai/media-gen/engines")
+        self.assertEqual(fr.board_of("ai/h3/speed.md", ex), "ai")  # 目录主题 ai/h3 的版块是 ai
+        self.assertEqual(fr.board_of("infra/infra.md", ex), "infra")  # 顶层目录主题：版块就是自己
+        self.assertEqual(fr.board_of("gone/deleted.md", ex), "gone")  # 页删了也按路径算
+
+    def test_display_and_fallback(self):
+        self.assertEqual(fr.display_title("模拟盘", "SOXL 回放"), "[模拟盘] SOXL 回放")
+        self.assertEqual(fr.display_title("", "SOXL 回放"), "SOXL 回放")
+        self.assertEqual(fr.fallback_title("H3 本机出视频（11-29 重下）：入口和速度", "h3"), "H3 本机出视频")
+        self.assertEqual(fr.fallback_title("现在 H3 能不能出片？", "h3"), "h3")
+        self.assertEqual(fr.fallback_title("", "h3"), "h3")
+
+    def test_name_boards_and_table(self):
+        import os, tempfile
+        d = tempfile.mkdtemp()
+        root = Path(d) / "wiki"
+        (root / "ai" / "media-gen").mkdir(parents=True)
+        (root / "ai" / "media-gen" / "README.md").write_text("# ai/media-gen — 出图出视频\n", encoding="utf-8")
+        (root / "ai" / "media-gen" / "wan.md").write_text("# Wan 图生视频\n", encoding="utf-8")
+        (root / "ai" / "media-gen" / "h3.md").write_text("# H3 出视频\n", encoding="utf-8")
+        table = Path(d) / "boards.json"
+        answers = iter([{"boards": {"ai/media-gen": "media-gen"}}, {"boards": {"ai/media-gen": "AI 生成"}}])
+        seen = []
+
+        def ask(p):
+            seen.append(p)
+            return json.dumps(next(answers), ensure_ascii=False)
+        n = fr.ensure_boards(root, ["ai/media-gen/wan.md", "ai/media-gen/h3.md"], ask, path=table)
+        self.assertEqual(n, 1)
+        self.assertIn("Wan 图生视频", seen[0])
+        self.assertIn("不合规", seen[1])
+        self.assertEqual(fr.load_boards(table), {"ai/media-gen": "AI 生成"})
+        self.assertEqual(fr.ensure_boards(root, ["ai/media-gen/wan.md"], no_ask, path=table), 0)  # 表里有了不再问
+        os.environ["FORUM_BOARDS"] = str(table)
+        try:
+            self.assertEqual(fr.board_name("ai/media-gen"), "AI 生成")
+        finally:
+            del os.environ["FORUM_BOARDS"]
+
+    def test_new_thread_bad_desc_blanked_and_overview_desc(self):
+        ls = tagged()
+        for text in ("- Wan2.2 首尾帧走 ComfyUI，模型在 ~/ComfyUI/models。", "- Wan2.2 五秒片 4 分钟。",
+                     "- Wan2.2 gguf 放 unet 目录。"):
+            ls, _ = insert(ls, "## 关键事实", text)
+        bad = {"thread": None, "title": "Wan2.2 首尾帧", "desc": "不足三条的零散记录", "items": [0, 1, 2], "conclusion": 0}
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, reply(bad), mode="sweep")
+        self.assertEqual(rep["calls"], 3)  # 述不合规也带反馈重问
+        descs = [fr.parse(x).desc for x in new["ai/h3.md"] if fr.parse(x) and fr.parse(x).title]
+        self.assertFalse(any(fr.desc_problems(d) for d in descs), descs)
+        self.assertEqual(fr.overview_desc("ai/h3", {"ai/h3.md": ls}), "fixture")
+
+
 class Prompt(unittest.TestCase):
     def test_prompt_and_reply(self):
         p = fr.prompt("ai/h3-short-video", "H3 短视频",
@@ -376,14 +444,47 @@ class Repair(unittest.TestCase):
         self.assertEqual(fr.problems(new), {})
         self.assertEqual(fr.check({"ai/h3.md": ls}, new, {"ai/h3.md": "ai/h3"}), [])
 
-    def test_bad_title_dissolved_and_replanned(self):
-        ls = tagged(title="H3 现在能出片吗？")
-        n = len(fr.floors(ls))
-        self.assertTrue(any(b.startswith("坏标题") for b in next(iter(fr.problems({"ai/h3.md": ls}).values()))))
-        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls},
-                           reply({"thread": None, "title": "H3 本机出视频", "desc": "d", "items": list(range(n)), "conclusion": 0}),
-                           mode="repair")
+    def test_bad_title_retitled_not_dissolved(self):
+        """12-01：只是标题、述坏的帖只改题和述（retitle），楼、帖号、楼号都不动；旧 [..] 前缀当提示交给模型。"""
+        ls = tagged(title="[H3] 现在能出片吗？")
+        tid = fr.parse(next(x for x in ls if "题「" in x)).tid
+        self.assertTrue(any(b.startswith("坏标题") for b in fr.problems({"ai/h3.md": ls})[tid]))
+        seen = []
+        answers = iter([[{"i": 0, "title": "H3 现在能出片", "desc": "本机 H3"}],  # 带状态词：重起
+                        [{"i": 0, "title": "H3 本机出视频", "desc": "本机 H3 原版出片的入口和速度"}]])
+
+        def ask(p):
+            seen.append(p)
+            return json.dumps({"threads": next(answers)}, ensure_ascii=False)
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, ask, mode="repair")
+        self.assertIn("[H3] 现在能出片吗？", seen[0])
+        self.assertIn("不合规", seen[1])
         self.assertEqual(fr.problems(new), {})
+        got = [fr.parse(x) for x in new["ai/h3.md"]]
+        was = [fr.parse(x) for x in ls]
+        self.assertEqual([(t.tid, t.floor, t.conclusion) for t in got if t], [(t.tid, t.floor, t.conclusion) for t in was if t])
+        self.assertEqual([fr.bare(x) for x in new["ai/h3.md"]], [fr.bare(x) for x in ls])
+        self.assertEqual(next(t for t in got if t and t.title).title, "H3 本机出视频")
+
+    def test_bad_desc_retitled(self):
+        ls = tagged()
+        k = next(i for i, x in enumerate(ls) if "题「" in x)
+        t = fr.parse(ls[k])
+        ls[k] = fr.with_tag(ls[k], fr.render(t.tid, t.floor, True, t.title, "主题下不足三条或拿不准归哪的记录"))
+        self.assertTrue(any(b.startswith("坏述") for b in fr.problems({"ai/h3.md": ls})[t.tid]))
+        new, _ = fr.plan("ai/h3", {"ai/h3.md": ls},
+                         lambda _: json.dumps({"threads": [{"i": 0, "title": "H3 本机出视频", "desc": "本机 H3 出片"}]},
+                                              ensure_ascii=False), mode="repair")
+        self.assertEqual(fr.parse(new["ai/h3.md"][k]).desc, "本机 H3 出片")
+        self.assertEqual(fr.problems(new), {})
+
+    def test_retitle_model_down_leaves_page(self):
+        ls = tagged(title="[H3] 出视频")
+
+        def down(_):
+            raise OSError("pool down")
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, down, mode="repair")
+        self.assertIsNone(new)
 
     def test_too_big(self):
         ls = lines()

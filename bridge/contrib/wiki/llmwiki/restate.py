@@ -283,7 +283,7 @@ REPAIR_MAX = 30  # 一夜最多修几个主题的帖（问模型的那些；号�
 
 def repair(root, ask, log=print, limit=REPAIR_MAX):
     """夜里修帖（用户 11-30「做梦那个也要改」）：每个已分帖的主题查 forum_rules.problems（无结论、多结论、结论在历史、
-    楼号乱、太小、太大、坏标题），有毛病的交 forum_rules.plan(mode="repair")：结论楼号机器修，太小太大坏标题拆散重分。
+    楼号乱、太小、太大、坏标题、坏述），有毛病的交 forum_rules.plan(mode="repair")：结论楼号机器修，太小太大拆散重分，坏标题坏述改题。
     返回 [(主题, 改了的页, 修补说明)]。"""
     root = Path(root)
     exists = lambda r: (root / r).is_file()

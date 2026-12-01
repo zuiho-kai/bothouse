@@ -176,6 +176,200 @@ def title_problems(title):
     return bad
 
 
+# 述（desc）= 这帖管什么。12-01 管理页 194 条述漏出归帖规则原文（「主题下不足三条的零散记录」「拿不准归哪的行」）：
+# 模型把提示词第 3 条抄进了述，plan() 自己给总览帖写的「…：没单独成帖的记录」也是这类。述不许复述分帖规则。
+_RULE_ECHO = re.compile(r"不足\s*[三3两]|不够\s*[三3两]|凑够|无法归入|未归入|没归入|归不[到进入了]|难以归|拿不准|归属不确定"
+                        r"|单独成帖|独立成帖|未成帖|没成帖|总览帖|非历史|零散(?:记录|的行|行|对象)|未分帖|没分帖")
+
+
+def desc_problems(desc):
+    """述的检查：可以空；不能复述分帖规则（不足三条、拿不准、总览帖…）。返回问题列表，合规为空。"""
+    m = _RULE_ECHO.search(desc or "")
+    return [f"复述了分帖规则「{m.group(0)}」（述只写这帖管什么）"] if m else []
+
+
+def fallback_title(page_title, stem):
+    """没标题的帖（页还没分帖、题丢了）显示用的对象名：页「# 」标题去掉括号说明、冒号破折号后的说明和日期；
+    还不合规就用文件名。都不合规返回文件名（显示总得有个名字）。"""
+    t = re.sub(r"（[^）]*）|\([^)]*\)|【[^】]*】|\[[^\]]*\]", "", page_title or "")
+    t = re.split(r"[：:—]| - ", t)[0]
+    t = _DATE.sub("", t).strip(" -·,，")
+    for c in (t, stem or ""):
+        if c and not title_problems(c):
+            return c
+    return stem or t or "（无题）"
+
+
+# ---- 版块：按页路径算（11-30「版块按页路径算，不让模型起名」），显示名查全局版块表（12-01「先定全局版块表」） ----
+# 版块名最多几个字（中文一字算 1，一串英文或数字算 1）：沿用 12-01 派活验收标准「规则检查 ≤8 字」
+BOARD_MAX = 8
+_BOARD_BAD = re.compile(r"[\[\]【】［］〔〕（）()「」《》<>？?！!。，,；;：:/\\|]")
+
+
+def board_of(rel, exists):
+    """页（库内相对路径）→ 版块 = 所属主题（topic_of）的上一级目录；主题在顶层（「infra」这种目录主题）时就是主题自己。
+    页删了也能算（exists 返回 False 时主题 = 页自己）。"""
+    topic = topic_of(rel, exists)
+    return topic.rpartition("/")[0] or topic
+
+
+def boards_path():
+    """全局版块表文件：FORUM_BOARDS，否则 <数据目录>/wiki/forum-boards.json（数据目录 = CC_DATA_DIR 或 ~/.bothouse）。
+    表是 {目录相对路径: 版块名}，主 wiki 和角色 wiki 同一个目录名共用一个名字。"""
+    import os
+    from pathlib import Path
+    if os.environ.get("FORUM_BOARDS"):
+        return Path(os.environ["FORUM_BOARDS"]).expanduser()
+    return Path(os.environ.get("CC_DATA_DIR") or Path.home() / ".bothouse").expanduser() / "wiki" / "forum-boards.json"
+
+
+_boards = {}
+
+
+def load_boards(path=None):
+    """读版块表（按文件 mtime 缓存）；没有或坏了返回 {}。"""
+    p = path or boards_path()
+    try:
+        st = p.stat()
+    except OSError:
+        return {}
+    hit = _boards.get(str(p))
+    if hit and hit[0] == (st.st_mtime, st.st_size):
+        return hit[1]
+    try:
+        got = json.loads(p.read_text(encoding="utf-8"))
+        got = {k: v for k, v in got.items() if isinstance(v, str)} if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        got = {}
+    _boards[str(p)] = ((st.st_mtime, st.st_size), got)
+    return got
+
+
+def save_boards(table, path=None):
+    """写版块表（先写临时文件再换名，读的人不会读到半个文件）。"""
+    import os
+    p = path or boards_path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(p.name + ".tmp")
+    tmp.write_text(json.dumps(dict(sorted(table.items())), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def board_len(name):
+    """版块名长度：中文一字算 1，一串连着的英文字母或数字算 1（「AI 生成」= 3）。"""
+    return len(re.findall(r"[A-Za-z0-9][A-Za-z0-9.+_-]*|[^\sA-Za-z0-9]", name or ""))
+
+
+def board_problems(name):
+    """版块名检查：短中文名，≤ BOARD_MAX，要有中文，不带括号、标点、路径、日期、问句。"""
+    t = (name or "").strip()
+    if not t:
+        return ["没有名字"]
+    bad = []
+    if not re.search(r"[一-鿿]", t):
+        bad.append("没有中文（要短中文名，不用目录英文名）")
+    if _BOARD_BAD.search(t):
+        bad.append("带括号、标点或斜杠")
+    if board_len(t) > BOARD_MAX:
+        bad.append(f"{board_len(t)} 字，超过 {BOARD_MAX} 字")
+    if _QUESTION.search(t) or _DATE.search(t):
+        bad.append("是问句或带日期")
+    return bad
+
+
+def board_name(board, table=None):
+    """版块 → 显示名：查版块表；表里没有返回空串（显示处自己退回 README 标题或目录名，补名交 name_boards）。"""
+    return (load_boards() if table is None else table).get(board, "")
+
+
+def display_title(board_title, name):
+    """管理页帖标题「[版块] 对象」（11-24「标题应该类似知乎nga论坛的样子」）。wiki 里的题只存对象名，前缀显示时拼。"""
+    name = (name or "").strip()
+    return f"[{board_title}] {name}" if board_title else name
+
+
+BOARD_PROMPT = """给记忆论坛的版块起中文名。版块 = wiki 里的一个目录，下面每行是目录路径｜目录说明｜里面各页的标题。
+要求：每个版块一个短中文名，最多 {bmax} 字（英文词或数字串算 1 字），像论坛版块名（例：「模拟盘」「AI 生成」「Mac 设置」「桥发版」）。
+不带括号、标点、斜杠、日期；同一批里不能重名，也不能和已有名字重名：{taken}。
+{items}
+只输出 JSON：{{"boards":{{"<目录路径>":"<版块名>",…}}}}"""
+
+
+# tries：沿用 plan() 新帖标题的重试次数（3）
+def name_boards(boards, ask, taken=(), tries=3, log=None):
+    """{目录: {"readme": 目录说明, "pages": [页标题…]}} → {目录: 版块名}（只交回过了 board_problems、不重名的）。
+    ask 走免费号池（free_ask）。新目录出现时 ingest、06:00 扫尾、回填脚本都调它补表。"""
+    say = log or (lambda m: None)
+    used, out, left, fb = set(taken), {}, dict(boards), ""
+    for _ in range(tries):
+        if not left:
+            break
+        items = "\n".join(f"- {b}｜{v.get('readme') or ''}｜" + "、".join(v.get("pages") or []) for b, v in left.items())
+        try:
+            text = ask(BOARD_PROMPT.format(bmax=BOARD_MAX, taken="、".join(sorted(used)) or "（无）", items=items) + fb)
+            a, b = text.find("{"), text.rfind("}")
+            got = json.loads(text[a:b + 1]).get("boards") or {}
+        except Exception as e:  # noqa: BLE001 — 起名失败：这一轮不补，显示处退回 README 标题
+            say(f"forum boards: 起名出错 {type(e).__name__}: {e}"[:300])
+            continue
+        bad = []
+        for b in list(left):
+            n = got.get(b).strip() if isinstance(got.get(b), str) else ""
+            why = board_problems(n) or (["和别的版块重名"] if n in used else [])
+            if why:
+                bad.append(f"{b}「{n}」{'、'.join(why)}")
+                continue
+            out[b] = n
+            used.add(n)
+            left.pop(b)
+        fb = ("\n\n上一次这些名字不合规，重起：" + "；".join(bad)) if bad else ""
+    if left:
+        say(f"forum boards: {len(left)} 个版块没起出合规名：{'、'.join(list(left))}"[:300])
+    return out
+
+
+def board_info(root, board):
+    """起名材料：目录 README 的「# 」标题、目录里各事实页的「# 」标题。"""
+    from pathlib import Path
+    d = Path(root) / board
+    try:
+        pages = [_head(f) or f.stem for f in sorted(d.glob("*.md")) if f.name not in NOT_FACT]
+    except OSError:
+        pages = []
+    return {"readme": _head(d / "README.md"), "pages": pages}
+
+
+def ensure_boards(root, rels, ask, log=None, path=None):
+    """这些页（库内相对路径）的版块不在表里的，起名补进表。返回补了几个。ingest 落帖、06:00 扫尾调。"""
+    from pathlib import Path
+    root = Path(root)
+    table = dict(load_boards(path))
+    want = {}
+    for r in rels:
+        b = board_of(r, lambda p: (root / p).is_file())
+        if b and b not in table and b not in want:
+            want[b] = board_info(root, b)
+    if not want:
+        return 0
+    got = name_boards(want, ask, taken=table.values(), log=log)
+    if got:
+        table = dict(load_boards(path))  # 起名期间别人补过表：在最新的表上加
+        table.update({b: n for b, n in got.items() if b not in table})
+        save_boards(table, path)
+    return len(got)
+
+
+def _head(f):
+    """页的第一个「# 」标题（frontmatter 之后），没有返回空串。"""
+    try:
+        for x in f.read_text(encoding="utf-8", errors="ignore").split("\n"):
+            if x.startswith("# "):
+                return x[2:].strip()
+    except OSError:
+        pass
+    return ""
+
+
 # ---- 归帖提示词：ingest 新行、06:00 扫尾、夜里整理、回填都用这一份 ----
 PROMPT = """记忆论坛照 NGA 集中帖：一帖讲一个有名字的对象（项目、功能、模块、版本、实验、论文），下面每楼是关于它的一条记录。
 你要把下面这个主题里的行分到帖里。
@@ -198,7 +392,7 @@ PROMPT = """记忆论坛照 NGA 集中帖：一帖讲一个有名字的对象（
 要分的行（序号、所在页和节、原文）：
 {items}
 
-只输出 JSON：{{"threads":[{{"thread":<已有帖序号，新帖填 null>,"title":"<新帖标题；已有帖可不填>","desc":"<新帖一句话：这帖管什么，不写结论>",
+只输出 JSON：{{"threads":[{{"thread":<已有帖序号，新帖填 null>,"title":"<新帖标题；已有帖可不填>","desc":"<新帖一句话：这个对象是什么、帖里讲它哪些方面；不写结论，不复述上面的分帖规则（不写不足几条、拿不准、总览帖这类话）>",
 "items":[<行序号>…],"conclusion":<当结论的行序号；已有帖结论不变填 null>}}]}}"""
 
 
@@ -254,18 +448,19 @@ def check(old, new, topic_pages=None, tids=None, sizes=True, untagged=False, leg
     """old/new = {页: [行]}。返回问题列表（空 = 通过）：
     1 原文逐行不变（只许改行尾标注）；2 每楼恰在一帖（顶格楼都有合法标注，跟随行不带标注）；
     3 每帖恰一个结论楼、结论不在历史节、楼号 1..N 不重不缺、题只在一行；4 每帖非历史楼 ≥ MIN_FLOORS
-   （主题非历史楼总数不够时只许一帖）；5 标题合规；6 帖不跨主题（topic_pages = {页: 主题}，不给就不查）。
+   （主题非历史楼总数不够时只许一帖）；5 标题合规（title_problems）、述不复述分帖规则（desc_problems）；6 帖不跨主题（topic_pages = {页: 主题}，不给就不查）。
     增量落帖（ingest、06:00 扫尾）只验这次动过的帖：tids = 这些帖编号（其余帖的旧问题归夜里整理修）；
     sizes=False 不查 4（新行进小帖、总览帖还不够条数时交夜里 restate_pass 并帖）；untagged=True 不查没标注的楼（留给扫尾）；
-    legacy_titles=True 不查 5 里已有帖原样沿用的旧标题（增量落帖不改题，旧坏题挡住新行就永远落不上，交夜里 repair 重分）。"""
+    legacy_titles=True 不查 5 里已有帖原样沿用的旧标题、旧述（增量落帖不改题，旧坏题挡住新行就永远落不上；
+    旧坏题交夜里 repair 的 retitle 和批量重起改）。改过的题、述照查。"""
     errs, by = [], {}
-    old_title = {}
+    old_title, old_desc = {}, {}
     if legacy_titles:
         for ls in old.values():
             for ln in ls:
                 t = parse(ln)
                 if t and t.title:
-                    old_title[t.tid] = t.title
+                    old_title[t.tid], old_desc[t.tid] = t.title, t.desc
     for p, ls in new.items():
         ol = old.get(p, [])
         if len(ol) != len(ls):
@@ -307,6 +502,9 @@ def check(old, new, topic_pages=None, tids=None, sizes=True, untagged=False, leg
             errs.append(f"帖 {tid} 题写在 {sum(1 for *_, t in fl if t.title)} 行（要恰 1 行）")
         for b in ([] if legacy_titles and old_title.get(tid) == name else title_problems(name)):
             errs.append(f"帖 {tid}「{name}」坏标题：{b}")
+        desc = next((t.desc for _, _, _, t in fl if t.title), "")
+        for b in ([] if legacy_titles and old_desc.get(tid) == desc and tid in old_title else desc_problems(desc)):
+            errs.append(f"帖 {tid}「{name}」坏述：{b}")
         if topic_pages is not None:
             ts = {topic_pages.get(p, "") for p, *_ in fl}
             if len(ts) > 1:
@@ -434,11 +632,11 @@ def untagged(pages):
     return [(p, f["ln"]) for p, ls in pages.items() for f in floors(ls) if not parse(ls[f["ln"]])]
 
 
-SIZE = ("太小", "太大", "坏标题", "只能一帖")  # 这些毛病要重新分帖；其余（结论、楼号、题）机器就能修
+SIZE = ("太小", "太大", "只能一帖")  # 这些毛病要重新分帖；坏标题、坏述交 retitle 改题；其余（结论、楼号、题）机器就能修
 
 
 def problems(pages):
-    """一个主题的页 → {tid: [毛病]}。毛病开头是 SIZE 里的词或「结论」「楼号」「题」。lint 周检、夜里 restate_pass 修帖共用。"""
+    """一个主题的页 → {tid: [毛病]}。毛病开头是 SIZE 里的词或「坏标题」「坏述」「结论」「楼号」「题」。lint 周检、夜里 restate_pass 修帖共用。"""
     th = threads(pages)
     live_total = sum(1 for ls in pages.values() for f in floors(ls) if not f["hist"])
     out = {}
@@ -459,6 +657,8 @@ def problems(pages):
             bad.append(f"太大：非历史楼 {live} 条，超过 {SPLIT_FLOORS}")
         for b in title_problems(t["title"]):
             bad.append(f"坏标题「{t['title']}」：{b}")
+        for b in desc_problems(t["desc"]):
+            bad.append(f"坏述「{t['desc'][:30]}」：{b}")
         if bad:
             out[tid] = bad
     if live_total < MIN_FLOORS and len(th) > 1:
@@ -469,6 +669,77 @@ def problems(pages):
     return out
 
 
+# ---- 改题：已有帖的标题、述不合规时只改题和述，楼不动（夜里 repair、批量重起共用） ----
+RETITLE_PROMPT = """记忆论坛照 NGA 集中帖：一帖讲一个有名字的对象（项目、功能、模块、版本、实验、论文），下面每楼是关于它的一条记录。
+下面这些帖的标题或述不合规，给每帖重起标题和述。
+标题 = 对象名，名词，最多 {tmax} 字：不带 [版块] 前缀（版块按目录另算，旧标题里的 [..] 前缀只当提示用），不是问句，
+不写结论、状态（现在/不能/已经/失败…）和日期，句末不带标点。
+   好：「H3 本机出视频」「InferRSI 仓库和 PR」「MindIE 插件 PR #83」「相关论文」。
+   坏：「[H3] 出视频」「H3 现在能出片吗」「11-29 重下 H3」「H3 不能出片的原因」。
+述 = 一句话：这个对象是什么、帖里讲它哪些方面；不写结论，不复述分帖规则（不写不足几条、拿不准、总览帖、零散记录这类话）。
+旧标题合规就原样交回；旧述合规就原样交回。各帖标题互不重名，也不和本主题已有的帖重名：{taken}
+
+主题：{topic}
+要改的帖（序号、旧标题、旧述、楼）：
+{items}
+
+只输出 JSON：{{"threads":[{{"i":<序号>,"title":"<标题>","desc":"<述>"}}]}}"""
+
+
+def retitle(topic, ths, ask, taken=(), tries=3, log=None):
+    """ths = [{title, desc, conclusion: 结论楼原文, floors: [楼原文…]}] → {序号: (新标题, 新述)}：只交回过了
+    title_problems、desc_problems、不重名的。旧标题（含旧 [..] 前缀）当提示给模型。tries 沿用 plan() 新帖标题的 3 次重试。"""
+    say = log or (lambda m: None)
+    used = set(taken)
+    out, fb = {}, ""
+    for _ in range(tries):
+        left = [i for i in range(len(ths)) if i not in out]
+        if not left:
+            break
+        items = "\n".join(f"[{i}] 旧标题「{ths[i]['title']}」 旧述「{ths[i]['desc']}」\n" +
+                          "\n".join(("  结论：" if bare(x) == bare(ths[i].get("conclusion") or "") else "  - ") + bare(x)
+                                    for x in ths[i]["floors"]) for i in left)
+        try:
+            text = ask(RETITLE_PROMPT.format(tmax=TITLE_MAX, topic=topic, taken="、".join(sorted(used)) or "（无）",
+                                             items=items) + fb)
+            got = parse_reply(text)
+        except Exception as e:  # noqa: BLE001 — 号池不通、回答坏：这一轮不改，下次再改
+            say(f"forum {topic}: 改题模型出错 {type(e).__name__}: {e}"[:300])
+            continue
+        bad = []
+        for g in got:
+            i = g.get("i") if isinstance(g, dict) else None
+            if not isinstance(i, int) or isinstance(i, bool) or i not in left:
+                continue
+            t, d = (g.get("title") or "").strip(), (g.get("desc") or "").strip()
+            why = title_problems(t) + desc_problems(d) + (["和别的帖重名"] if t in used else [])
+            if why:
+                bad.append(f"[{i}]「{t}」{'、'.join(why)}")
+                continue
+            out[i] = (t, d)
+            used.add(t)
+        fb = ("\n\n上一次这些不合规，重起：" + "；".join(bad)) if bad else ""
+    if len(out) < len(ths):
+        say(f"forum {topic}: {len(ths) - len(out)} 帖没改出合规标题")
+    return out
+
+
+def overview_desc(topic, pages):
+    """总览帖的述 = 主题主页 frontmatter 的 description（页本身就是讲这个主题的）；没有或不合规就空着，不写兜底说明。"""
+    name = topic.rsplit("/", 1)[-1]
+    main = next((p for p in (topic + ".md", f"{topic}/{name}.md") if p in pages), None)
+    ls = pages.get(main) or []
+    if ls and ls[0].strip() == "---":
+        for x in ls[1:]:
+            if x.strip() == "---":
+                break
+            m = re.match(r"description:\s*(.+)$", x)
+            if m:
+                d = m.group(1).strip().strip('"\'')
+                return "" if desc_problems(d) else d
+    return ""
+
+
 # ---- 增量落帖：ingest 写完新行、06:00 扫尾、夜里修帖都用这一个 ----
 def plan(topic, pages, ask, links=(), mode="sweep", log=None):
     """一个主题的页 {页: [行]} → (新页 {页: [行]} 或 None, 报告 {touched, fixes, errors, calls, placed})。只换行尾标注。
@@ -476,7 +747,8 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
       落帖时重编楼号，旧行的「结论」标去掉）。
     2 其余没标注的楼交模型（prompt，已有帖列出来）：跟已有帖、拿不准进总览帖（标题 = 主题名）、新名字的对象才开新帖。
       主题还没有帖时整个主题一起分（同回填）。
-    3 mode="repair"（夜里）：problems() 里太小、太大、坏标题、只能一帖的帖拆散重分；结论、楼号、题的毛病机器修。
+    3 mode="repair"（夜里）：problems() 里太小、太大、只能一帖的帖拆散重分；只是标题、述坏的帖交 retitle 改题（不拆）；
+      结论、楼号、题的毛病机器修。
     4 机器修补（同回填 plan_topic）：漏分的进总览帖；新帖不够 MIN_FLOORS 条非历史楼并进总览帖；主题不够只许一帖；
       结论落在历史节或没给，换成该帖第一条「现状」楼（没有就第一条非历史楼）；跟随行上的旧标注去掉。
     5 只重写动过的帖（已有帖保留编号、题、述），check(tids=动过的帖) 过了才返回新页。
@@ -487,6 +759,7 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
     order = list(info)
     th = threads(lines)
     over = overview_title(topic, lines)
+    over_desc = overview_desc(topic, lines)
     rep = {"touched": [], "fixes": [], "errors": [], "calls": 0, "placed": 0}
     fixes = rep["fixes"]
     T = {tid: {"tid": tid, "title": t["title"], "desc": t["desc"], "floors": [(p, k) for p, k, _ in t["floors"]],
@@ -494,6 +767,7 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
     touched = set()
     hint = ""
     if mode == "repair":
+        names = []  # 只是标题、述坏的帖：改题（retitle），不拆散重分（12-01：拆散会把 813 个旧前缀帖全部重分）
         for tid, bad in problems(lines).items():
             if any(b.startswith(SIZE) for b in bad):
                 t = T.pop(tid)
@@ -503,8 +777,22 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                 elif t["title"] == over:
                     hint += f"\n\n其中原来在总览帖「{over}」的行，总览帖不够 {MIN_FLOORS} 条：尽量放进已有帖。"
             else:
-                touched.add(tid)
-                fixes.append(f"帖「{T[tid]['title']}」机器修：{'；'.join(bad)}")
+                if any(b.startswith(("坏标题", "坏述")) for b in bad):
+                    names.append(tid)
+                if any(not b.startswith(("坏标题", "坏述")) for b in bad):
+                    touched.add(tid)
+                    fixes.append(f"帖「{T[tid]['title']}」机器修：{'；'.join(bad)}")
+        if names:
+            new_names = retitle(topic, [{"title": T[x]["title"], "desc": T[x]["desc"],
+                                         "floors": [lines[p][k] for p, k in T[x]["floors"]],
+                                         "conclusion": lines[T[x]["con"][0]][T[x]["con"][1]] if T[x]["con"] else ""}
+                                        for x in names], ask, taken=[T[x]["title"] for x in T if x not in names], log=say)
+            rep["calls"] += 1
+            for i, x in enumerate(names):
+                if i in new_names:
+                    fixes.append(f"帖「{T[x]['title']}」改题「{new_names[i][0]}」")
+                    T[x]["title"], T[x]["desc"] = new_names[i]
+                    touched.add(x)
     for p, k, old in links:  # 1 推翻旧行的新行接旧行的帖
         if (p, k) not in info or parse(lines[p][k]) or old is None or old.tid not in T:
             continue
@@ -528,12 +816,12 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                     {"title": T[x]["title"], "floors": len(T[x]["floors"]),
                      "conclusion": lines[T[x]["con"][0]][T[x]["con"][1]] if T[x]["con"] else ""} for x in ex], xs)
                     + hint + feedback))
-                bad = [(g.get("title"), title_problems(g.get("title") or "")) for g in got
-                       if not isinstance(g.get("thread"), int) and (g.get("title") or "") != over]
+                bad = [(g.get("title"), title_problems(g.get("title") or "") + desc_problems(g.get("desc") or ""))
+                       for g in got if not isinstance(g.get("thread"), int) and (g.get("title") or "") != over]
                 bad = [(a, b) for a, b in bad if b]
                 if not bad:
                     break
-                feedback = "\n\n上一次这些新帖标题不合规，请改成对象名重出：" + "；".join(f"「{a}」{'、'.join(b)}" for a, b in bad)
+                feedback = "\n\n上一次这些新帖标题或述不合规，请改成对象名、述只写这帖管什么，重出：" + "；".join(f"「{a}」{'、'.join(b)}" for a, b in bad)
         except Exception as e:  # noqa: BLE001 — 模型不通、回答坏：只落 links，其余等 06:00 扫尾
             say(f"forum {topic}: 落帖模型出错 {type(e).__name__}: {e}"[:300])
             rep["errors"].append(f"模型出错：{type(e).__name__}")
@@ -546,7 +834,7 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                     (x for x in new if new[x]["title"] == over), None)
                 if k is None:
                     k = ("new", len(new))
-                    new[k] = {"title": over, "desc": f"{over}：没单独成帖的记录", "floors": [], "con": None}
+                    new[k] = {"title": over, "desc": over_desc, "floors": [], "con": None}
                 return k
 
             for g in got:
@@ -571,7 +859,8 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                     continue
                 c = g.get("conclusion")
                 key = ("new", len(new))
-                new[key] = {"title": title, "desc": (g.get("desc") or "").strip(), "floors": [items[i] for i in idx],
+                d = (g.get("desc") or "").strip()
+                new[key] = {"title": title, "desc": "" if desc_problems(d) else d, "floors": [items[i] for i in idx],
                             "con": items[c] if isinstance(c, int) and c in idx else None}
             miss = [items[i] for i in range(len(items)) if i not in seen]
             if miss:
@@ -632,11 +921,12 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                     out[p][k] = with_tag(out[p][k], "")
                     fixes.append(f"{p}:{k + 1} 跟随行的旧标注去掉")
     tids = {parse(out[c[0]][c[1]]).tid for c in (x["conclusion"] for x in plan_)}
+    # 旧坏题一律只警告：repair 已把能改的交 retitle 改过，改不出的（号池不通）不挡这一夜别的修补
     errs = check(lines, out, {p: topic for p in lines}, tids=tids, sizes=mode == "repair",
-                 untagged=bool(rep["errors"]) or mode == "links", legacy_titles=mode != "repair")
+                 untagged=bool(rep["errors"]) or mode == "links", legacy_titles=True)
     legacy = sorted({f"「{x['title']}」" for x in plan_ if x.get("tid") and title_problems(x["title"])})
     if legacy and not errs:
-        say(f"forum {topic}: 旧帖坏标题 {'、'.join(legacy[:3])} 只警告、新行照落（夜里 repair 重分时改题）")
+        say(f"forum {topic}: 旧帖坏标题 {'、'.join(legacy[:3])} 只警告、新行照落（夜里 repair 改题）")
     rep["touched"] = [x["title"] for x in plan_]
     if errs:
         rep["errors"] += errs

@@ -38,6 +38,8 @@ function voterLabel(T: ForumTexts, v: ForumVoter) {
 }
 
 /** old claims (hist) after the rest, otherwise in the given order */
+// gate 已把版块拼进标题「[版块] 对象」时不再另显版块 Tag（旧 gate 只给 board_title，照旧显 Tag）
+const boardTag = (t: { title?: string; board_title?: string }) => !!t.board_title && !(t.title ?? '').startsWith(`[${t.board_title}]`);
 const histLast = (ps: ForumPost[]) => [...ps].sort((a, b) => Number(!!a.hist) - Number(!!b.hist));
 const hitLabel = (T: ForumTexts, p: ForumPost) => `${p.hist ? T.oldTag : ''}${T.floorNo(p.floor)}：${p.title}`;
 
@@ -286,9 +288,9 @@ export default function ForumPage() {
       >
         <div className="flex items-baseline gap-2">
           {rank !== null && <span className="text-xs text-ink-mute">{rank}</span>}
-          {t.board_title && (
+          {boardTag(t) && (
             <span title={t.board} data-testid="forum-board">
-              <Tag>{t.board_title}</Tag>
+              <Tag>{t.board_title ?? ''}</Tag>
             </span>
           )}
           <span className="min-w-0 truncate text-base font-semibold text-ink">{t.title || T.noText}</span>
@@ -397,9 +399,9 @@ export default function ForumPage() {
               <h2 className="text-lg font-semibold text-ink">{cur.title}</h2>
               {cur.desc && <p className="mt-1 text-sm text-ink-soft">{cur.desc}</p>}
               <p className="mt-1 text-xs text-ink-mute">
-                {board && cur.board_title && (
+                {board && boardTag(cur) && (
                   <span title={cur.board} className="mr-1.5">
-                    <Tag>{cur.board_title}</Tag>
+                    <Tag>{cur.board_title ?? ''}</Tag>
                   </span>
                 )}
                 {board ? T.floors(liveFloors) : T.floors(cur.floors.length)}
