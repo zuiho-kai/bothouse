@@ -6674,7 +6674,13 @@ def main():
     # 没传期限的入口（SessionEnd hook 起的 --session、手工触发）都自设兜底时限，见 budget.py。原先只管角色 wiki：
     # 12-01 主 wiki 的一个 --session 接手了夜里积下的整条队列，跑完又见新排队就再来一轮，10:53 起占 ingest 锁
     # 两个半小时，回填一直等锁。白天单会话按 cron 默认的 30 分钟收；没做完的会话留着读取位置，下一轮 --pending 接着做。
-    budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint or a.session else None)
+    # 主 wiki 的 --nightly/--lint 由 launchd 在 03:00 起，没有调度器期限，也不是 cron 的 30 分钟任务：兜底用夜间预算
+    # NIGHT_BUDGET（nightly() 本来就按它收）。12-02 #2213：上一行对主 wiki 也给 30 分钟后，03:06 拿到锁、03:30 就到期，
+    # dream/反思一轮没跑就「night budget used up」。
+    if (a.nightly or a.lint) and not ROLE_WIKI:
+        budget.window(NIGHT_BUDGET)
+    else:
+        budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint or a.session else None)
     while not budget.stopped():
         with open(LOCK, "w") as lk:
             try:

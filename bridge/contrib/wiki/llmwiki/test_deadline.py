@@ -559,6 +559,32 @@ else:
         self.assertEqual(seen, [I.budget.FALLBACK_NIGHT_WINDOW])
 
 
+    def test_main_wiki_nightly_gets_the_night_budget(self):
+        """12-02 #2213: the main wiki's launchd --nightly (no scheduler deadline) got the 30-minute fallback after
+        #2470, so dream and reflect found 0 s left at 03:30. Main-wiki --nightly/--lint fall back to NIGHT_BUDGET;
+        a role wiki's nightly keeps its cron's 30 minutes."""
+        class Stop(Exception):
+            pass
+
+        def run(argv, role):
+            seen = []
+
+            def window(seconds=None):
+                seen.append(seconds)
+                raise Stop
+
+            env = {k: v for k, v in os.environ.items() if k not in ("CC_JOB_DEADLINE", "WIKI_INGEST")}
+            with patch.dict(os.environ, env, clear=True), patch.object(I, "ROLE_WIKI", role), \
+                    patch.object(I.budget, "window", window), patch.object(sys, "argv", ["ingest.py", *argv]):
+                with self.assertRaises(Stop):
+                    I.main()
+            return seen
+
+        self.assertEqual(run(["--nightly"], False), [I.NIGHT_BUDGET])
+        self.assertEqual(run(["--lint"], False), [I.NIGHT_BUDGET])
+        self.assertEqual(run(["--nightly"], True), [I.budget.FALLBACK_NIGHT_WINDOW])
+
+
 if __name__ == "__main__":
     print(f"Isolated artifacts: {ROOT}", flush=True)
     unittest.main()
