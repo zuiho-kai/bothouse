@@ -36,7 +36,7 @@
 | `dsh/` | 1.8 万 | DSH 插件：collab 协作网关与成员（`collab/`）、聊天页（`packages/client-ui-discord`） | `collab/plugin.mjs` | 打包副本在 `bridge/core/dsh_bundle`，改 `dsh/` 后同步 |
 | `plugins/` | 5.7 万 | desktop-pet 桌宠（Electron 应用，5.6 万）、bothouse-role-* 角色事件样例、template | 样例插件 `index.mjs`；桌宠见其 README | 读桥的角色事件 SSE |
 | `role-household/rh` | 0.5 万 | 自建网页频道 hub，经 cloud_web WebSocket 接角色 | `rh/hub.py` | 发版时 `make hubsrc` 嵌进二进制 |
-| `integrations/`、`jiuwenswarm/`、`patches/` | 0.2 万 | DSH/QQ 集成补丁、九问 swarm 插件包 | — | — |
+| `integrations/`、`jiuwenswarm/`、`patches/` | 0.2 万 | DSH/QQ 集成补丁、[Muse 的 ACP 外壳](../integrations/muse-acp/README.md)、九问 swarm 插件包 | — | — |
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
