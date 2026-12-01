@@ -1,0 +1,89 @@
+// #2228: a member's CLI not logged in: its own login runs in the background, then the held messages go to it.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CliLogin, geminiChooseGoogle } from './cli-login.mjs';
+
+function fakeSpawn(calls, behave) {
+  return (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.stdin = Object.assign(new EventEmitter(), { written: '', write(s) { this.written += s; } });
+    child.kill = () => {};
+    calls.push({ cmd, args, opts, child });
+    queueMicrotask(() => behave(child, cmd, args));
+    return child;
+  };
+}
+
+test('#2228: the CLI\'s own login runs with no terminal; when it ends logged in the result is logged_in', async () => {
+  const calls = [];
+  let logged = false;
+  const login = new CliLogin({ check: () => ({ codex: logged ? 'logged_in' : 'not_logged_in' }), spawn: fakeSpawn(calls, c => { logged = true; c.emit('exit', 0); }), platform: 'darwin', terminal: () => assert.fail('no terminal') });
+  assert.equal(await login.start('codex'), 'logged_in');
+  assert.deepEqual([calls[0].cmd, calls[0].args], ['codex', ['login']]);
+});
+
+test('#2228: claude uses its auth login; a second call while one runs joins it (one browser page)', async () => {
+  const calls = [];
+  let end;
+  const login = new CliLogin({ check: () => ({ claudecode: 'logged_in' }), spawn: fakeSpawn(calls, c => { end = () => c.emit('exit', 0); }), platform: 'darwin' });
+  const a = login.start('claude');
+  const b = login.start('claude');
+  await new Promise(r => setImmediate(r));
+  end();
+  assert.deepEqual(await Promise.all([a, b]), ['logged_in', 'logged_in']);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].args, ['auth', 'login']);
+});
+
+test('#2228: gemini is answered Y to open its sign-in page; Windows starts the .cmd shims through the shell', async () => {
+  const calls = [];
+  const home = mkdtempSync(join(tmpdir(), 'gem-'));
+  const login = new CliLogin({ check: () => ({ gemini: 'logged_in' }), env: { HOME: home }, spawn: fakeSpawn(calls, c => c.emit('exit', 0)), platform: 'win32' });
+  assert.equal(await login.start('gemini'), 'logged_in');
+  assert.equal(calls[0].child.stdin.written, 'Y\n');
+  assert.equal(calls[0].opts.shell, true);
+  assert.equal(JSON.parse(readFileSync(join(home, '.gemini', 'settings.json'), 'utf8')).security.auth.selectedType, 'oauth-personal');
+});
+
+test('#2228: gemini settings: an auth method already chosen is left as it is', () => {
+  const home = mkdtempSync(join(tmpdir(), 'gem-'));
+  mkdirSync(join(home, '.gemini'));
+  writeFileSync(join(home, '.gemini', 'settings.json'), JSON.stringify({ security: { auth: { selectedType: 'gemini-api-key' } }, ui: { theme: 'x' } }));
+  assert.equal(geminiChooseGoogle(home), false);
+  assert.equal(JSON.parse(readFileSync(join(home, '.gemini', 'settings.json'), 'utf8')).security.auth.selectedType, 'gemini-api-key');
+});
+
+test('#2228: the background login cannot start: a terminal window with the command opens, then the check is asked until logged in', async () => {
+  let logged = false;
+  const opened = [];
+  let told = 0;
+  const login = new CliLogin({
+    check: () => ({ claudecode: logged ? 'logged_in' : 'not_logged_in' }),
+    spawn: fakeSpawn([], c => c.emit('error', new Error('spawn claude ENOENT'))),
+    platform: 'darwin', pollMs: 5,
+    terminal: (cmd) => { opened.push(cmd); setTimeout(() => { logged = true; }, 20); return true; },
+  });
+  assert.equal(await login.start('claude', { onTerminal: () => told++ }), 'logged_in');
+  assert.deepEqual(opened, ['claude auth login']);
+  assert.equal(told, 1);
+});
+
+test('#2228: no terminal either: failed', async () => {
+  const login = new CliLogin({ check: () => ({}), spawn: fakeSpawn([], c => c.emit('exit', 1)), platform: 'linux', terminal: () => false });
+  assert.equal(await login.start('codex'), 'failed');
+});
+
+test('#2228: logged in while the login still runs (the check says so): it is closed and the result is logged_in', async () => {
+  let killed = 0;
+  let logged = false;
+  const login = new CliLogin({
+    check: () => ({ gemini: logged ? 'logged_in' : 'not_logged_in' }), env: { HOME: mkdtempSync(join(tmpdir(), 'gem-')) }, pollMs: 5, platform: 'darwin',
+    spawn: fakeSpawn([], c => { c.kill = () => { killed++; }; setTimeout(() => { logged = true; }, 15); }),
+  });
+  assert.equal(await login.start('gemini'), 'logged_in');
+  assert.equal(killed, 1);
+});

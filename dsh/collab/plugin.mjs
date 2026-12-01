@@ -15,6 +15,7 @@ import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
+import { CliLogin } from './cli-login.mjs';
 import { selfUpdate } from './update.mjs';
 import { Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
@@ -222,8 +223,7 @@ export async function apply(ctx, rawConfig) {
       card: JSON.stringify({ title: '成员出错', state: 'failed', ...(bridge.noKey ? { action: 'configure-model' } : {}), member_id: m.id, trigger_id: msg.id }) });
   };
   // #2226: someone called a member whose CLI is not logged in (需登录). Ask the CLI again first (the user may
-  // have logged in since the last apply): logged in now, the message goes to it; still not, the channel says
-  // which command logs it in, and the card's 重试 sends the message again once it is done.
+  // have logged in since the last apply): logged in now, the message goes to it.
   const loggedInNow = async (m) => {
     const logins = await bridge.cliLogins().catch(() => ({}));
     if (logins[AGENT_TYPES[m.cli]] !== 'logged_in') return false;
@@ -231,12 +231,41 @@ export async function apply(ctx, rawConfig) {
     bridge.sync();
     return true;
   };
+  // #2228: still not logged in: the plugin runs the CLI's own login itself (it opens the browser's sign-in page;
+  // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
+  // in they go to it, and the line in the channel says so.
+  const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  const loginWaiting = new Map(); // member id → messages waiting for its login
+  const sendHeld = (m, held) => {
+    for (const x of held) {
+      hub.setThinking(x.room_id, m.id, true);
+      if (!gateway.retry(m.id, x)) hub.setThinking(x.room_id, m.id, false);
+    }
+  };
+  const loginLine = (room, text, line) => line === undefined
+    ? hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text }).message
+    : (hub.edit(line.id, 'system', 'system', text) ?? line);
   gateway.onLoginNeeded = (m, msg) => {
+    const waiting = loginWaiting.get(m.id);
+    if (waiting) { waiting.push(msg); return; }
+    loginWaiting.set(m.id, [msg]);
     loggedInNow(m).then(ok => {
-      if (ok) { gateway.retry(m.id, msg); return; }
-      hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统',
-        text: `${m.name} 还没登录，这条消息没交给它。${m.login}；登录好回到这里点「重试」，这条会重新发给它。`,
-        card: JSON.stringify({ title: '成员需登录', state: 'failed', member_id: m.id, trigger_id: msg.id }) });
+      if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
+      let line = loginLine(msg.room_id, `${m.name} 还没登录：已在浏览器里打开它的登录页，确认账号后会自动接着回这条。`);
+      cliLogin.start(m.cli, {
+        onTerminal: () => { line = loginLine(msg.room_id, `${m.name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录；登好会自动接着回这条。`, line); },
+      }).then(result => {
+        const held = loginWaiting.get(m.id) ?? [];
+        loginWaiting.delete(m.id);
+        if (result !== 'logged_in') {
+          line = loginLine(msg.room_id, `${m.name} 的登录没能自动打开，这条消息没交给它。`, line);
+          return;
+        }
+        hub.setLogin(m.id, undefined);
+        bridge.sync();
+        line = loginLine(msg.room_id, `${m.name} 已登录，接着回刚才的消息。`, line);
+        sendHeld(m, held);
+      });
     });
   };
   // #1884: a member's connection dropped: when the bridge is gone (killed, crashed), start it again.
@@ -564,8 +593,11 @@ export async function apply(ctx, rawConfig) {
           throw new CollabError('offline', `${member.name} 当前不在线，无法重试`);
         }
         // #2226: still not logged in: the retry would only bring back the CLI's raw 401.
+        // #2228: instead, its login is opened and the message goes to it once that is done.
         if (member.login && !(await loggedInNow(member))) {
-          throw new CollabError('offline', `${member.name} 还没登录：${member.login}；登录好再点「重试」`);
+          gateway.onLoginNeeded(member, trigger);
+          if (card && card.state === 'failed') hub.edit(message.id, message.author_kind, message.author, message.text, JSON.stringify({ ...card, state: 'retried' }));
+          return { ok: true, member_id: memberId, trigger_id: triggerId, login: true };
         }
         hub.setError(memberId, undefined);
         hub.setThinking(message.room_id, memberId, true);

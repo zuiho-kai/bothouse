@@ -456,7 +456,7 @@ test('cloud-web #2226: a member marked 需登录 is not given the message; being
   gw.onLoginNeeded = (m, msg) => told.push([m.id, msg.text]);
   hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: false });
   const cx = connect(gw, 'bot=cx&name=Codex');
-  hub.setLogin('cx', '在终端运行 codex login，按提示登录一次');
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '你好' });
   await tick();
   assert.equal(cx.of('message').length, 0, 'its CLI would only answer with a raw 401');
@@ -478,7 +478,7 @@ test('cloud-web #2226: with a logged-in member too, it takes the default message
   const cx = connect(gw, 'bot=cx&name=Codex');
   const cc = connect(gw, 'bot=cc&name=Claude');
   hub.store.setLead(1, 'cx');
-  hub.setLogin('cx', '在终端运行 codex login，按提示登录一次');
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
   await tick();
   assert.equal(cc.of('message').at(-1).default_reply, 'cc');
@@ -493,8 +493,8 @@ test('cloud-web #2226: with a logged-in member too, it takes the default message
 test('hub #1798: a member whose CLI is not logged in shows 需登录 (login), not online', () => {
   const hub = makeHub();
   hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: true });
-  hub.setLogin('cx', '在终端运行 codex login，按提示登录一次');
-  assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: false, login: '在终端运行 codex login，按提示登录一次' });
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
+  assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: false, login: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行' });
   hub.setLogin('cx', undefined);
   assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: true });
   function pick(m) { return { online: m.online, ...(m.login ? { login: m.login } : {}) }; }
