@@ -295,8 +295,23 @@ func uvPython(dataDir string) (string, error) {
 	if p := uvFind(uv, dataDir, own); p != "" { // one bothouse installed before
 		return p, nil
 	}
-	if out, err := uvRun(productPythonTimeout, uv, dataDir, own, "python", "install", "3.12"); err != nil {
-		return "", fmt.Errorf("uv python install 3.12: %w: %s", err, lastLines(out, 400))
+	// GitHub or npmmirror first (pythonInstallSources), the other when that fails
+	var errs []error
+	sources := pythonInstallSources()
+	for i, src := range sources {
+		limit := productPythonTimeout
+		if i < len(sources)-1 { // a source that passed the probe and then crawls gives way to the next one
+			limit = pythonFirstTryLimit
+		}
+		out, err := uvRun(limit, uv, dataDir, append(append([]string{}, own...), src...), "python", "install", "3.12")
+		if err == nil {
+			errs = nil
+			break
+		}
+		errs = append(errs, fmt.Errorf("uv python install 3.12: %w: %s", err, lastLines(out, 400)))
+	}
+	if len(errs) > 0 {
+		return "", errors.Join(errs...)
 	}
 	if p := uvFind(uv, dataDir, own); p != "" {
 		return p, nil
@@ -370,25 +385,19 @@ func uvAsset(goos, goarch string) string {
 // fetchUV is swappable in tests: the release file and its .sha256.
 var fetchUV = func(url string) ([]byte, error) { return downloadFile(url) }
 
-// downloadUV puts uv's standalone binary at dst, checked against the release's .sha256.
+// downloadUV puts uv's standalone binary at dst: from its GitHub release (checked against the release's
+// .sha256) or its wheel on a PyPI mirror (checked against the index's sha256), whichever side goes first
+// here (mirrorsFirst, download_mirror.go), the other when that fails.
 func downloadUV(dst string) error {
 	asset := uvAsset(runtime.GOOS, runtime.GOARCH)
 	if asset == "" {
 		return fmt.Errorf("no uv build for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
-	url := uvDownloadBase + uvVersion + "/" + asset
-	data, err := fetchUV(url)
-	if err != nil {
-		return fmt.Errorf("%s: %w", url, err)
+	first, second := func() ([]byte, error) { return uvFromGitHub(asset) }, uvFromPyPIMirrors
+	if mirrorsFirst() {
+		first, second = second, first
 	}
-	sum, err := fetchUV(url + ".sha256")
-	if err != nil {
-		return fmt.Errorf("%s.sha256: %w", url, err)
-	}
-	if err := VerifyReleaseChecksum(data, sum, asset); err != nil {
-		return err
-	}
-	bin, err := extractNamed(data, asset, uvExe())
+	bin, err := hedged(first, second, uvHedgeAfter)
 	if err != nil {
 		return err
 	}

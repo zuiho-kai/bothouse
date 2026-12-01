@@ -65,6 +65,19 @@ type teamExitRulesDoc struct {
 		Sep       string `json:"sep"`
 		Missing   string `json:"missing"`
 	} `json:"scope"`
+	Said struct {
+		ListRe        string `json:"list_re"`
+		RowRe         string `json:"row_re"`
+		BounceRe      string `json:"bounce_re"`
+		NoEvidenceOK  string `json:"no_evidence_ok_re"`
+		IrrelevantRe  string `json:"irrelevant_re"`
+		EvidenceRe    string `json:"evidence_re"`
+		QuoteRunes    int    `json:"quote_runes"`
+		Sep           string `json:"sep"`
+		Missing       string `json:"missing"`
+		NoEvidence    string `json:"no_evidence"`
+		BouncedIgnore string `json:"bounced_irrelevant"`
+	} `json:"said"`
 	Entry struct {
 		LabelRe     string `json:"label_re"`
 		PathRe      string `json:"path_re"`
@@ -110,6 +123,7 @@ type teamExitRules struct {
 	background, todo, detail, added, give, giveNone, giveItem                          *regexp.Regexp
 	artNotes, artCompare, artImage                                                     *regexp.Regexp
 	scopeSection, scopeItem, scopeKeyStop                                              *regexp.Regexp
+	saidList, saidRow, saidBounce, saidSkip, saidIrrelevant, saidEvidence              *regexp.Regexp
 	ccOnly, ccSource                                                                   *regexp.Regexp
 	entryLabel, entryPath, entryFile, entryURL                                         *regexp.Regexp
 	srTodo, srEnd, srNone, srAskLine, srHand, srMine, srNeg, srOnlyUser                *regexp.Regexp
@@ -142,6 +156,8 @@ func parseTeamExitRules(b []byte) (*teamExitRules, error) {
 		{&r.giveItem, r.Summary.GiveItemRe},
 		{&r.artNotes, r.Art.NotesRe}, {&r.artCompare, r.Art.CompareRe}, {&r.artImage, r.Art.ImageRe},
 		{&r.scopeSection, r.Scope.SectionRe}, {&r.scopeItem, r.Scope.ItemRe}, {&r.scopeKeyStop, r.Scope.KeyStopRe},
+		{&r.saidList, r.Said.ListRe}, {&r.saidRow, r.Said.RowRe}, {&r.saidBounce, r.Said.BounceRe},
+		{&r.saidSkip, r.Said.NoEvidenceOK}, {&r.saidIrrelevant, r.Said.IrrelevantRe}, {&r.saidEvidence, r.Said.EvidenceRe},
 		{&r.ccOnly, r.Generic.CCOnlyRe}, {&r.ccSource, r.Generic.SourceRe},
 		{&r.entryLabel, r.Entry.LabelRe}, {&r.entryPath, r.Entry.PathRe}, {&r.entryFile, r.Entry.FileRe},
 		{&r.entryURL, r.Entry.URLRe},
@@ -224,7 +240,7 @@ func ExitSplit(body string) (summary, detail string) {
 	// #1982: 「给你的：」 goes to the user with the four parts, also when written after 「我加的：」.
 	for i := end + 1; end >= 0 && i < len(lines) && i <= end+2; i++ {
 		if ExitRules.give.MatchString(lines[i]) {
-			end = i
+			end = giveBlockEnd(lines, i) - 1
 			break
 		}
 		if strings.TrimSpace(lines[i]) != "" {
@@ -292,36 +308,135 @@ func summaryProblems(summary string) []string {
 	return problems
 }
 
-// GiveLine: the value of the part for the user's 「给你的：」 line (#1982) and whether it has one.
-func GiveLine(summary string) (string, bool) {
-	for _, l := range strings.Split(summary, "\n") {
-		if loc := ExitRules.give.FindStringIndex(l); loc != nil {
-			return strings.TrimSpace(l[loc[1]:]), true
+var (
+	giveListPrefixRe = regexp.MustCompile(`^(?:[-*•·][\t 　]*|[0-9]{1,3}[.)、][\t 　]+)`)
+	giveItemLineRe   = regexp.MustCompile(`^(?:https?://[^\s<>"'` + "`" + `「」，。；！？、]+|(?:~/|/)[^\s/<>"'` + "`" + `「」，。；！？、][^\s<>"'` + "`" + `「」，。；！？、]*)(?:[\t 　，,；;、]+(?:https?://[^\s<>"'` + "`" + `「」，。；！？、]+|(?:~/|/)[^\s/<>"'` + "`" + `「」，。；！？、][^\s<>"'` + "`" + `「」，。；！？、]*))*[\t 　]*$`)
+)
+
+func isGiveItemLine(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "【") || strings.HasPrefix(t, "（") || strings.HasPrefix(t, "(") ||
+		strings.HasPrefix(t, ">") || strings.HasPrefix(t, "```") {
+		return false
+	}
+	if ExitRules.detail.MatchString(t) || ExitRules.added.MatchString(t) ||
+		ExitRules.todo.MatchString(t) || ExitRules.background.MatchString(t) ||
+		ExitRules.give.MatchString(t) || ExitRules.entryLabel.MatchString(t) {
+		return false
+	}
+	rest := strings.TrimSpace(giveListPrefixRe.ReplaceAllString(t, ""))
+	return giveItemLineRe.MatchString(rest)
+}
+
+// GiveBlock tracks continuation lines of a 「给你的：」 block: when the header line is empty,
+// the first following line may be 「无」/「没有」 (ending the block) or a URL/path item; when the
+// header line already carries a URL/path item, subsequent URL/path items continue the block.
+// Any other line stops the block immediately.
+type GiveBlock struct {
+	allowMore bool
+	allowNone bool
+}
+
+// NewGiveBlock initializes a GiveBlock from the text on the 「给你的：」 header line.
+func NewGiveBlock(first string) GiveBlock {
+	t := strings.TrimSpace(first)
+	if t == "" {
+		return GiveBlock{allowMore: true, allowNone: true}
+	}
+	return GiveBlock{allowMore: isGiveItemLine(t)}
+}
+
+// Accept reports whether line continues this 「给你的：」 block and advances the block state.
+func (g *GiveBlock) Accept(line string) bool {
+	if !g.allowMore {
+		return false
+	}
+	t := strings.TrimSpace(line)
+	if t == "" {
+		g.allowMore = false
+		return false
+	}
+	if g.allowNone {
+		g.allowNone = false
+		trimmed := strings.TrimSpace(giveListPrefixRe.ReplaceAllString(t, ""))
+		if ExitRules.giveNone.MatchString(t) || ExitRules.giveNone.MatchString(trimmed) {
+			g.allowMore = false
+			return true
 		}
+	}
+	if isGiveItemLine(t) {
+		g.allowNone = false
+		return true
+	}
+	g.allowMore = false
+	return false
+}
+
+// giveBlockEnd returns the exclusive end line index of the 「给你的：」 block starting at start.
+func giveBlockEnd(lines []string, start int) int {
+	loc := ExitRules.give.FindStringIndex(lines[start])
+	first := ""
+	if loc != nil {
+		first = lines[start][loc[1]:]
+	}
+	gb := NewGiveBlock(first)
+	end := start + 1
+	for end < len(lines) && gb.Accept(lines[end]) {
+		end++
+	}
+	return end
+}
+
+// GiveLine: the value of the part for the user's 「给你的：」 block (same-line or
+// newline-continued items) and whether it has one.
+func GiveLine(summary string) (string, bool) {
+	lines := strings.Split(strings.ReplaceAll(summary, "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		loc := ExitRules.give.FindStringIndex(l)
+		if loc == nil {
+			continue
+		}
+		end := giveBlockEnd(lines, i)
+		var parts []string
+		if first := strings.TrimSpace(l[loc[1]:]); first != "" {
+			parts = append(parts, first)
+		}
+		for j := i + 1; j < end; j++ {
+			if t := strings.TrimSpace(lines[j]); t != "" {
+				parts = append(parts, t)
+			}
+		}
+		return strings.Join(parts, "\n"), true
 	}
 	return "", false
 }
 
-// withoutGive: the part for the user without its 「给你的：」 line, which may carry paths and links
-// and is not one of the parts the sentence limit counts.
+// withoutGive: the part for the user without its 「给你的：」 block (including newline
+// continuation lines), which may carry paths and links and is not counted against sentence limits.
 func withoutGive(summary string) string {
+	lines := strings.Split(strings.ReplaceAll(summary, "\r\n", "\n"), "\n")
 	var keep []string
-	for _, l := range strings.Split(summary, "\n") {
-		if !ExitRules.give.MatchString(l) {
-			keep = append(keep, l)
+	for i := 0; i < len(lines); {
+		if ExitRules.give.MatchString(lines[i]) {
+			i = giveBlockEnd(lines, i)
+			continue
 		}
+		keep = append(keep, lines[i])
+		i++
 	}
 	return strings.Join(keep, "\n")
 }
 
-// GiveProblems: a report's part for the user has no 「给你的：」 line, or one that names neither a
+// GiveProblems: a report's part for the user has no 「给你的：」 block, or one that names neither a
 // link nor a file path nor 「无」 (#1982, user 11-25 「加一个栏目就是返回给用户的东西没有可以填无」).
 func GiveProblems(summary string) []string {
 	v, ok := GiveLine(summary)
 	if !ok {
 		return []string{ExitRules.Summary.MissingGive}
 	}
-	if ExitRules.giveNone.MatchString(v) || ExitRules.giveItem.MatchString(" "+v) {
+	trimmed := strings.TrimSpace(strings.TrimLeft(v, "-*•"))
+	if ExitRules.giveNone.MatchString(v) || (!strings.Contains(v, "\n") && ExitRules.giveNone.MatchString(trimmed)) ||
+		ExitRules.giveItem.MatchString(" "+v) {
 		return nil
 	}
 	return []string{strings.ReplaceAll(ExitRules.Summary.BadGive, "{v}", v)}
@@ -503,7 +618,7 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 				fence = !fence
 				continue
 			}
-			if !fence && (t == "" || ExitRules.entryLabel.MatchString(lines[j])) {
+			if !fence && entrySectionBoundary(lines[j]) {
 				break
 			}
 			block = append(block, lines[j])
@@ -532,6 +647,31 @@ func EntryReportProblems(body string, exists func(string) bool) []string {
 		return []string{ExitRules.Entry.Missing}
 	}
 	return nil
+}
+
+// entrySectionBoundary reports whether line opens a new report section (so EntryReportProblems stops
+// scanning before subsequent sections such as 「用户原话逐条：」 when no blank line separates them).
+func entrySectionBoundary(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" || strings.HasPrefix(t, "#") {
+		return true
+	}
+	for _, re := range []*regexp.Regexp{
+		ExitRules.entryLabel,
+		ExitRules.saidList,
+		ExitRules.detail,
+		ExitRules.todo,
+		ExitRules.added,
+		ExitRules.give,
+		ExitRules.background,
+		ExitRules.srEnd,
+	} {
+		if re != nil && re.MatchString(line) {
+			return true
+		}
+	}
+	return strings.HasPrefix(t, "交接范围逐项：") || strings.HasPrefix(t, "交接范围逐项:") ||
+		strings.HasPrefix(t, WaitExternalWhy) || strings.HasPrefix(t, "再看：") || strings.HasPrefix(t, "再看:")
 }
 
 // GenericReportProblems: a [report] whose 「我加的：」 line says a product capability was made for

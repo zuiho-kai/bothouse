@@ -19,6 +19,17 @@ func (p *Platform) ChannelReplyGuidance() string {
 	return ""
 }
 
+// LocalDSHRoomID matches this connection's room to the native DSH activity
+// feed. An independently configured Cloud Web gateway has its own room IDs.
+func (p *Platform) LocalDSHRoomID(sessionKey string) string {
+	if p.localDSH {
+		if room, ok := p.roomFromSessionKey(sessionKey); ok {
+			return room[len("room-"):]
+		}
+	}
+	return ""
+}
+
 func findLocalDSHGateway() (origin, token string, err error) {
 	host, ok := core.FindLocalDSHHost()
 	if !ok {

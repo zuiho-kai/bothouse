@@ -228,7 +228,9 @@ func TestHeldReportPassPostsSingleFinalVideoAndClearsStaleHeldMedia(t *testing.T
 	}
 	var heldNames []string
 	for _, ent := range entries {
-		heldNames = append(heldNames, ent.Name())
+		if ent.Name() != shownMark { // the 验收中 post's mark for _show.py
+			heldNames = append(heldNames, ent.Name())
+		}
 	}
 	for _, name := range heldNames {
 		if strings.Contains(name, "v9") {
@@ -247,7 +249,11 @@ func TestHeldReportPassPostsSingleFinalVideoAndClearsStaleHeldMedia(t *testing.T
 		t.Fatalf("deliver v10 report: %v", err)
 	}
 	got := p.sentMedia()
+	// each round's product was shown 验收中 at hold (v9, then v10); the pass posts nothing again,
+	// and never the numbered review sample.
 	want := []string{
+		"discord:111 黎曼猜想xClaude-v9-抽帧拼图.jpg",
+		"discord:111 1061_1_xClaude_v9_720p.mp4",
 		"discord:111 黎曼猜想xClaude-v10-抽帧拼图.jpg",
 		"discord:111 1061_1_xClaude_v10_720p.mp4",
 	}

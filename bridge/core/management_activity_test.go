@@ -41,7 +41,7 @@ func TestManagementActivityTracksRunningSessions(t *testing.T) {
 	if !ordinary.TryLock() || !side.TryLock() || !workspace.TryLock() {
 		t.Fatal("could not start fixture turns")
 	}
-	_, finishRelay := engine.teamBeginRelay(key)
+	_, finishRelay := engine.teamBeginRelay("idle", key+":private-user", "discord:workspace")
 	t.Cleanup(func() { finishRelay(teamWorkUnconfirmed) })
 
 	handler := m.buildHandler(http.NewServeMux())
@@ -62,7 +62,7 @@ func TestManagementActivityTracksRunningSessions(t *testing.T) {
 			t.Fatalf("activity response: %d, %v", rec.Code, rec.Header())
 		}
 		if body := rec.Body.String(); strings.Contains(body, "private conversation body") ||
-			strings.Contains(body, "activity-dsh-test-token") {
+			strings.Contains(body, "activity-dsh-test-token") || strings.Contains(body, "private-user") {
 			t.Fatal("activity included conversation history or the DSH credential")
 		}
 		var envelope struct{ Data activitySnapshot }
@@ -87,6 +87,12 @@ func TestManagementActivityTracksRunningSessions(t *testing.T) {
 		sessions[2].SessionID != side.ID || sessions[3].Name != "Workspace review" || sessions[3].SessionID != "" {
 		t.Fatalf("sessions = %+v", sessions)
 	}
+	relay, main, scheduled, workspaceRow := sessions[0], sessions[1], sessions[2], sessions[3]
+	if main.ChannelKey == "" || main.ChannelKey != scheduled.ChannelKey || main.ChannelName != "Review channel" ||
+		relay.ChannelKey != workspaceRow.ChannelKey || relay.ChannelKey == main.ChannelKey ||
+		relay.RelayFrom == nil || relay.RelayFrom.ChannelKey != main.ChannelKey || relay.RelayFrom.DisplayName != idle.DisplayName() {
+		t.Fatalf("activity routing: relay=%+v, main=%+v, side=%+v, workspace=%+v", relay, main, scheduled, workspaceRow)
+	}
 
 	ordinary.Unlock()
 	side.Unlock()
@@ -96,7 +102,7 @@ func TestManagementActivityTracksRunningSessions(t *testing.T) {
 		t.Fatalf("completed work remained in tracker: %+v", out.Projects)
 	}
 
-	teamKey, finishStandalone := idle.teamBeginRelay(key)
+	teamKey, finishStandalone := idle.teamBeginRelay("test", key, key)
 	t.Cleanup(func() { finishStandalone(teamWorkUnconfirmed) })
 	if teamKey != "" {
 		t.Fatalf("relay registered a team event without team mode: %q", teamKey)
@@ -127,5 +133,62 @@ func TestDSHActivityUsesRunningMembersByRoom(t *testing.T) {
 	if len(rows) != 2 || rows[0].Name != "general" || rows[1].Name != "review" ||
 		strings.Join(rows[0].Members, ",") != "Reviewer" || strings.Join(rows[1].Members, ",") != "Remote bridge,Reviewer" {
 		t.Fatalf("active DSH channels = %+v", rows)
+	}
+}
+
+func TestActivityChannelLeadsUseTeamScopeAndSelection(t *testing.T) {
+	dir := t.TempDir()
+	team := t.TempDir()
+	lead, worker, outside := newTestEngine(), newTestEngine(), newTestEngine()
+	lead.name, worker.name, outside.name = "lead", "worker", "outside"
+	for _, e := range []*Engine{lead, worker, outside} {
+		e.platforms = []Platform{&stubPlatformEngine{n: "discord"}}
+	}
+	lead.dataDir, worker.dataDir = dir, dir
+	lead.SetTeam(team, "Idle primary", true)
+	worker.SetTeam(team, "Working role", false)
+	outside.SetTeam(t.TempDir(), "Different team", true)
+	run := activityChannelKey("discord:workspace")
+	other := activityChannelKey("discord:unknown")
+	engines := map[string]*Engine{"lead": lead, "worker": worker, "outside": outside}
+	snapshot := &activitySnapshot{Projects: []activityProject{
+		{Name: "worker", Sessions: []activitySession{{ChannelKey: run, Platform: "discord"}}},
+		{Name: "unaffiliated", Sessions: []activitySession{{ChannelKey: other, Platform: "discord"}}},
+	}}
+
+	if got := activityChannelLeads(snapshot, nil, engines); got[run].Name != "Idle primary" || len(got) != 1 {
+		t.Fatalf("configured channel lead = %+v", got)
+	}
+	if err := os.WriteFile(lead.leadStatePath(), []byte(`{"lead":"worker"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := activityChannelLeads(snapshot, nil, engines); got[run].Name != "Working role" || len(got) != 1 {
+		t.Fatalf("channel lead after switch = %+v", got)
+	}
+}
+
+type activityLocalDSH struct{ stubPlatformEngine }
+
+func (*activityLocalDSH) LocalDSHRoomID(string) string { return "1" }
+
+func TestActivityChannelLeadsUseNativeDSHRoomLead(t *testing.T) {
+	st := dshStateFromJSON(t, `{
+		"rooms":[{"id":1,"name":"general","effective_lead_id":"lead"}],
+		"members":[
+			{"id":"lead","name":"Idle host","kind":"dsh","cli":"gemini","model":{"model":"Gemini 3"}},
+			{"id":"worker","name":"Worker","kind":"dsh","online":true}
+		],
+		"thinking":{"1":["worker"]}
+	}`)
+	bridge := newTestEngine()
+	bridge.platforms = []Platform{&activityLocalDSH{stubPlatformEngine{n: "cloud_web"}}}
+	key, platform := activityChannelFor(bridge, "cloud_web:room-1")
+	channels := dshWorkingChannels(&st, nil)
+	if len(channels) != 1 || key != channels[0].ChannelKey || platform != "dsh" {
+		t.Fatalf("local bridge room identity = %q (%s), DSH rows = %+v", key, platform, channels)
+	}
+	snapshot := &activitySnapshot{DSHChannels: channels}
+	if lead := activityChannelLeads(snapshot, &st, nil)[key]; lead.Name != "Idle host" || lead.AgentType != "gemini" || lead.Model != "Gemini 3" {
+		t.Fatalf("effective DSH lead = %+v", lead)
 	}
 }

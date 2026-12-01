@@ -306,7 +306,7 @@ class Board(unittest.TestCase):
         env = {**os.environ, "BOARD_DIR": TMP, "BOARD_LATER": "1"}
         p = subprocess.run([str(HERE.parent / "lead" / "board"), "next", "1", "14:30"], capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.splitlines(), ["{}", "x"])
+        self.assertEqual(p.stdout.splitlines(), ["{}", board.short(board.items()[0])])  # 第二行是短名（#2231）
         self.assertEqual(board.items()[0]["next"], "14:30")
         p = subprocess.run([str(HERE.parent / "lead" / "board"), "next", "1", "--restore", "{}"], capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -995,6 +995,23 @@ class WriteAtomic(unittest.TestCase):
         self.assertGreater(len(calls), 1, "应当重试多次才放弃")
         self.assertEqual([p.name for p in Path(TMP).glob("board.jsonl.*.tmp")], [])
         self.assertEqual([r["short"] for r in board._read()], ["A"])
+
+
+
+class WaitNoneTest(unittest.TestCase):
+    """#2219：「等外部：无。」不是在等；和桥跑同一份样例（core/team/testdata/wait_external_cases.json）。"""
+
+    def test_shared_cases(self):
+        cases = json.loads((Path(__file__).resolve().parents[2] / "core/team/testdata/wait_external_cases.json").read_text(encoding="utf-8"))
+        for c in cases:
+            self.assertEqual(board.report_waits_outside(c["body"]), c["waits"], c["why"])
+
+    def test_user_and_release_none(self):
+        self.assertFalse(board._status_awaits_release("等发布：无"))
+        self.assertTrue(board._status_awaits_release("等发布：随 #133 上线"))
+        self.assertEqual(board.wait_kind_of({"status": "等用户：无，已做完"}), "")
+        self.assertEqual(board.wait_kind_of({"status": "等用户看片"}), "lead")
+        self.assertEqual(board.wait_kind_of({"status": "等用户没回"}), "lead")
 
 
 if __name__ == "__main__":

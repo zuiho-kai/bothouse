@@ -28,14 +28,29 @@ func (p *Platform) handleTaskForumReply(s *discordgo.Session, m *discordgo.Messa
 	if !ok {
 		return false
 	}
-	parent := channelParent(s, m.ChannelID)
-	r, known := h.ResolveTaskForumReply(p.Name(), m.GuildID, parent, m.ChannelID)
-	if !known {
-		return false
-	}
 	// Webhooks stay out unless test_webhook_people names them (asTestPerson already cleared
 	// Author.Bot for those, as on every other route): test servers have no second human account.
-	if r == nil || m.Author.Bot || (m.WebhookID != "" && !p.testWebhookPeople[m.WebhookID]) {
+	fromBot := m.Author.Bot || (m.WebhookID != "" && !p.testWebhookPeople[m.WebhookID])
+	parent := channelParent(s, m.ChannelID)
+	if parent == "" && fromBot && m.ID == m.ChannelID {
+		// A forum post's opening message has the post's own ID; the post itself may not be in
+		// gateway state yet.
+		if api := p.boardSession(); api != nil {
+			ch, err := api.Channel(m.ChannelID)
+			if err != nil {
+				slog.Warn("discord: forum post parent lookup failed", "channel", m.ChannelID, "error", err)
+			} else {
+				parent = ch.ParentID
+			}
+		}
+	}
+	r, known := h.ResolveTaskForumReply(p.Name(), m.GuildID, parent, m.ChannelID)
+	if !known {
+		// The opening message arrives before the post is saved: r says the thread is in a task
+		// forum, where a bot's message calls no one. People's messages go the ordinary route.
+		return r != nil && fromBot
+	}
+	if r == nil || fromBot {
 		return true
 	}
 	mentioned, accept := p.humanReplyRoute(m, botRoleID, isDiscordBotMention(m, p.selfID(), botRoleID, p.respondToAtEveryoneAndHere))

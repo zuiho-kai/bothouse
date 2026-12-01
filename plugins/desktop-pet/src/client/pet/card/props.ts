@@ -5,6 +5,7 @@
  * @module dsh-pet/src/client/pet/card/props
  */
 import type * as ReactNS from 'react';
+import type { MenuText } from '../../../locales/menu/index.ts';
 import type { BalanceState } from '../../../shared/balance/index.ts';
 import type { PetCollisionSlot } from '../../../shared/physics.ts';
 import type { LockState, PositionMode, SayCue, PetFacing, SleepState } from '../../../shared/state.ts';
@@ -16,6 +17,8 @@ import type { RuntimePet } from '../types.ts';
 export interface PetCardProps {
   /** 成品配置。 */
   cfg: RuntimePet;
+  /** 范围为整个页面的菜单文案。 */
+  getMenuText: () => MenuText;
   /** 最近一次余额结果。 */
   balance: BalanceState | null;
   /** 余额成功拉取次数，变化时播档位动画。 */

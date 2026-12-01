@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/chenhg5/cc-connect/core/model"
 
@@ -53,7 +55,7 @@ func (p *Platform) TaskForumScope(ctx context.Context, chat string) (model.TaskF
 		ch, err = session.Channel(chat, discordgo.WithContext(ctx))
 	}
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if ch.IsThread() {
 		parent := ch.ParentID
@@ -62,7 +64,7 @@ func (p *Platform) TaskForumScope(ctx context.Context, chat string) (model.TaskF
 			ch, err = session.Channel(parent, discordgo.WithContext(ctx))
 		}
 		if err != nil {
-			return model.TaskForum{}, err
+			return model.TaskForum{}, unrecoverableErr(err)
 		}
 	}
 	var cat *discordgo.Channel
@@ -117,14 +119,14 @@ func (p *Platform) TaskForumForPost(ctx context.Context, thread string, tags []s
 	}
 	ch, err := api.Channel(thread, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if !ch.IsThread() {
 		return model.TaskForum{}, fmt.Errorf("discord: task post %s is not a thread", thread)
 	}
 	forum, err := api.Channel(ch.ParentID, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(err)
 	}
 	if forum.Type == discordgo.ChannelTypeGuildText {
 		return model.TaskForum{ID: forum.ID, GuildID: forum.GuildID, CategoryID: forum.ParentID, Channel: forum.ID}, nil
@@ -134,7 +136,7 @@ func (p *Platform) TaskForumForPost(ctx context.Context, thread string, tags []s
 	}
 	ids, err := ensureForumTags(api, forum, tags, discordgo.WithContext(ctx))
 	if err != nil {
-		return model.TaskForum{}, err
+		return model.TaskForum{}, unrecoverableErr(p.missingPermissionErrIn(err, permManageChannels, forum.ID))
 	}
 	return model.TaskForum{ID: forum.ID, GuildID: forum.GuildID, CategoryID: forum.ParentID, Tags: ids}, nil
 }
@@ -146,7 +148,7 @@ func (p *Platform) EnsureTaskForum(ctx context.Context, chatChannelID, remembere
 		return model.TaskForum{}, err
 	}
 	f, err := p.ensureTaskForum(api, chatChannelID, remembered, tags, discordgo.WithContext(ctx))
-	return f, workspaceErr(p.missingPermissionErrIn(err, permManageChannels, chatChannelID))
+	return f, unrecoverableErr(workspaceErr(p.missingPermissionErrIn(err, permManageChannels, chatChannelID)))
 }
 
 func (p *Platform) ensureTaskForum(api taskForumAPI, chatChannelID, remembered string, tags []string, options ...discordgo.RequestOption) (model.TaskForum, error) {
@@ -310,7 +312,7 @@ func (p *Platform) openTaskPost(api taskForumAPI, forum model.TaskForum, post mo
 	if forum.Channel != "" {
 		// The 现状卡 is a message in the private channel and the post is the thread on it, so the
 		// thread's ID is the card's, as in a forum.
-		card, err := api.ChannelMessageSendComplex(forum.Channel, &discordgo.MessageSend{Content: post.Card, AllowedMentions: noMentions()}, options...)
+		card, err := api.ChannelMessageSendComplex(forum.Channel, &discordgo.MessageSend{Content: plainTaskMentions(post.Card), AllowedMentions: noMentions()}, options...)
 		if err != nil {
 			return "", err
 		}
@@ -328,7 +330,7 @@ func (p *Platform) openTaskPost(api taskForumAPI, forum model.TaskForum, post mo
 		AppliedTags:         forumTagIDs(forum, post.Tag),
 	}
 	th, err := api.ForumThreadStartComplex(forum.ID, start, &discordgo.MessageSend{
-		Content: post.Card, AllowedMentions: noMentions(),
+		Content: plainTaskMentions(post.Card), AllowedMentions: noMentions(),
 	}, options...)
 	if err != nil {
 		return "", err
@@ -351,7 +353,7 @@ func (p *Platform) UpdateTaskPost(ctx context.Context, forum model.TaskForum, th
 		return err
 	}
 	err = p.updateTaskPost(api, forum, threadID, post, discordgo.WithContext(ctx))
-	return unrecoverableErr(p.missingPermissionErrIn(err, core.PermSendMessages, forum.ID))
+	return taskForumUnrecoverableErr(p.missingPermissionErrIn(err, core.PermSendMessages, forum.ID))
 }
 
 func (p *Platform) updateTaskPost(api taskForumAPI, forum model.TaskForum, threadID string, post model.TaskForumPost, options ...discordgo.RequestOption) error {
@@ -385,18 +387,35 @@ func (p *Platform) editTaskPost(api taskForumAPI, forum model.TaskForum, threadI
 			return err
 		}
 		// Discord archived it on its own: reopen, then apply the same edit.
-		archived := false
-		if _, rerr := api.ChannelEdit(threadID, &discordgo.ChannelEdit{Archived: &archived}, options...); rerr != nil {
+		if rerr := reopenArchivedTaskThread(api, threadID, options...); rerr != nil {
 			return rerr
 		}
 		if _, err := api.ChannelEdit(threadID, edit, options...); err != nil {
 			return err
 		}
 	}
-	content := post.Card
-	_, err := api.ChannelMessageEditComplex(&discordgo.MessageEdit{
+	content := plainTaskMentions(post.Card)
+	msg := &discordgo.MessageEdit{
 		ID: threadID, Channel: cardChannel, Content: &content, AllowedMentions: noMentions(),
-	}, options...)
+	}
+	if _, err := api.ChannelMessageEditComplex(msg, options...); err != nil {
+		if !isArchivedThreadError(err) {
+			return err
+		}
+		// ChannelEdit leaves an already-archived thread closed when metadata is unchanged.
+		if rerr := reopenArchivedTaskThread(api, threadID, options...); rerr != nil {
+			return rerr
+		}
+		if _, err := api.ChannelMessageEditComplex(msg, options...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reopenArchivedTaskThread(api taskForumAPI, threadID string, options ...discordgo.RequestOption) error {
+	archived := false
+	_, err := api.ChannelEdit(threadID, &discordgo.ChannelEdit{Archived: &archived}, options...)
 	return err
 }
 
@@ -406,23 +425,42 @@ func (p *Platform) PostTaskNode(ctx context.Context, threadID, text string) erro
 	if err != nil {
 		return err
 	}
-	err = postTaskNode(api, threadID, text, discordgo.WithContext(ctx))
-	if isArchivedThreadError(err) {
-		archived := false
-		if _, rerr := api.ChannelEdit(threadID, &discordgo.ChannelEdit{Archived: &archived}, discordgo.WithContext(ctx)); rerr == nil {
-			err = postTaskNode(api, threadID, text, discordgo.WithContext(ctx))
-		}
-	}
-	return unrecoverableErr(err)
+	parts := core.SplitMessageCodeFenceAware(plainTaskMentions(text), maxDiscordLen)
+	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, nil, discordgo.WithContext(ctx)))
 }
 
-func postTaskNode(api taskForumAPI, threadID, text string, options ...discordgo.RequestOption) error {
-	for _, part := range core.SplitMessageCodeFenceAware(text, maxDiscordLen) {
-		if _, err := api.ChannelMessageSendComplex(threadID, &discordgo.MessageSend{Content: part, AllowedMentions: noMentions()}, options...); err != nil {
+func postTaskNodeParts(api taskForumAPI, threadID string, parts []string, firstMentions *discordgo.MessageAllowedMentions, options ...discordgo.RequestOption) error {
+	for i, part := range parts {
+		mentions := noMentions()
+		if i == 0 && firstMentions != nil {
+			mentions = firstMentions
+		}
+		if err := postTaskNodePart(api, threadID, part, mentions, options...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func postTaskNodePart(api taskForumAPI, threadID, part string, mentions *discordgo.MessageAllowedMentions, options ...discordgo.RequestOption) error {
+	msg := &discordgo.MessageSend{Content: part, AllowedMentions: mentions}
+	_, err := api.ChannelMessageSendComplex(threadID, msg, options...)
+	if isArchivedThreadError(err) {
+		if rerr := reopenArchivedTaskThread(api, threadID, options...); rerr != nil {
+			return rerr
+		}
+		_, err = api.ChannelMessageSendComplex(threadID, msg, options...)
+	}
+	return err
+}
+
+// taskForumUnrecoverableErr keeps reopenable archived-thread errors (50083) retryable so
+// transient failures while reopening or posting do not permanently give up on a task post.
+func taskForumUnrecoverableErr(err error) error {
+	if isArchivedThreadError(err) {
+		return err
+	}
+	return unrecoverableErr(err)
 }
 
 // TaskPostLimit implements model.TaskForumPoster: the 现状卡 is one Discord message, held to the
@@ -438,7 +476,7 @@ func (p *Platform) OwnsTaskPost(ctx context.Context, threadID string) (bool, err
 	}
 	th, err := api.Channel(threadID, discordgo.WithContext(ctx))
 	if err != nil {
-		return false, err
+		return false, unrecoverableErr(err)
 	}
 	return th != nil && th.OwnerID != "" && th.OwnerID == p.selfID(), nil
 }
@@ -456,16 +494,55 @@ func (p *Platform) PostTaskUserNode(ctx context.Context, threadID, text, user st
 	if err != nil {
 		return err
 	}
-	parts := core.SplitMessageCodeFenceAware("<@"+user+"> "+text, maxDiscordLen)
-	for i, part := range parts {
-		mentions := noMentions()
-		if i == 0 {
-			mentions = &discordgo.MessageAllowedMentions{Users: []string{user}}
+	parts := core.SplitMessageCodeFenceAware("<@"+user+"> "+plainTaskMentions(text), maxDiscordLen)
+	firstMentions := &discordgo.MessageAllowedMentions{Users: []string{user}}
+	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, firstMentions, discordgo.WithContext(ctx)))
+}
+
+var taskForumMentionRe = regexp.MustCompile(`<@([!&]?)(\d+)>`)
+
+// plainTaskMentions writes user and role mentions as plain text: task posts call no one, and a bot
+// message is read as a call by its text, whatever its allowed_mentions say. The result is never
+// longer than text, since a card may already fill the platform limit: a name that would make it
+// longer stays an ID.
+func plainTaskMentions(text string) string {
+	return taskForumMentionRe.ReplaceAllStringFunc(text, func(tok string) string {
+		m := taskForumMentionRe.FindStringSubmatch(tok)
+		if name := taskMentionName(m[1] == "&", m[2]); name != "" && utf8.RuneCountInString(name) < utf8.RuneCountInString(tok) {
+			return "@" + name
 		}
-		_, err := api.ChannelMessageSendComplex(threadID, &discordgo.MessageSend{Content: part, AllowedMentions: mentions}, discordgo.WithContext(ctx))
-		if err != nil {
-			return unrecoverableErr(err)
+		return "@" + m[2]
+	})
+}
+
+// taskMentionName is the name this process knows for a user or a bot's managed role; "" when unknown.
+func taskMentionName(role bool, id string) string {
+	name := ""
+	teamPlatforms.Range(func(k, v any) bool {
+		tp, _ := v.(*Platform)
+		if tp == nil {
+			return true
 		}
+		match := !role && k == id
+		if role {
+			tp.botRoleIDs.Range(func(_, r any) bool {
+				match = r == id
+				return !match
+			})
+		}
+		if match {
+			name = tp.botName
+		}
+		return !match
+	})
+	if name != "" || role {
+		return name
 	}
-	return nil
+	personNames.Range(func(k, v any) bool {
+		if n, _ := k.(string); v == id && (name == "" || n < name) {
+			name = n
+		}
+		return true
+	})
+	return name
 }

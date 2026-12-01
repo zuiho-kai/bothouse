@@ -8,7 +8,7 @@
 import { createRequestSecurity, rejectRequest, secureResponse, type RequestSecurity } from '../request-security.ts';
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { settingsPage, settingsScript, settingsStyle } from '../settings-page.ts';
+import { resolveSettingsLanguage, settingsPage, settingsScript, settingsStyle } from '../settings-page.ts';
 import { readChatPanelScript } from '../chat-panel-asset.ts';
 import { readSettingsIcon } from '../icon.ts';
 import { MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES, boundedRequest } from '../request-body.ts';
@@ -24,9 +24,11 @@ function dispatch(
   shutdownSecurity?: RequestSecurity,
 ): (req: IncomingMessage, res: ServerResponse, pathname: string) => void {
   const settings = settingsHandler(options.ai);
-  const tester = testHandler(options.ai);
-  const models = modelsHandler(options.ai);
-  const balance = balanceHandler(options.ai);
+  const readLanguage = (req: IncomingMessage) =>
+    resolveSettingsLanguage(options.readSettingsLocale?.(), req.headers['accept-language']);
+  const tester = testHandler(options.ai, readLanguage);
+  const models = modelsHandler(options.ai, readLanguage);
+  const balance = balanceHandler(options.ai, readLanguage);
   return (req, res, pathname) => {
     const method = req.method ?? 'GET';
     if (method === 'OPTIONS') {
@@ -63,7 +65,6 @@ function dispatch(
       return;
     }
     const assets: Record<string, readonly [string, string]> = {
-      '/standalone-ai/': [settingsPage, 'text/html'],
       '/standalone-ai/settings.js': [settingsScript, 'text/javascript'],
       '/standalone-ai/settings.css': [settingsStyle, 'text/css'],
     };
@@ -94,13 +95,19 @@ function dispatch(
       sendAsset(res, chatPanel, 'text/javascript');
       return;
     }
+    const page = pathname === '/standalone-ai/';
     const asset = assets[pathname];
-    if (asset) {
+    if (page || asset) {
       if (method !== 'GET' && method !== 'HEAD') {
         rejectRequest(res, 405, '仅支持 GET');
         return;
       }
-      sendAsset(res, asset[0], asset[1]);
+      if (page) {
+        res.setHeader('cache-control', 'no-store');
+        sendAsset(res, settingsPage(options.readSettingsLocale?.(), req.headers['accept-language']), 'text/html');
+      } else {
+        sendAsset(res, asset[0], asset[1]);
+      }
       return;
     }
     if (pathname === '/standalone-ai/settings') {

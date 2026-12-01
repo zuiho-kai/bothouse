@@ -98,7 +98,7 @@ const scriptGlobals = {
   loopsStarted: 'writable',
   // sprite.js
   PetSprite: 'readonly',
-  OPEN_SHORTCUT_HINT: 'readonly',
+  OPEN_SHORTCUT_MODIFIER: 'readonly',
   isOpenShortcut: 'readonly',
   playClickSound: 'readonly',
   // events.js

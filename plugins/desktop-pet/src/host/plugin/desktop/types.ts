@@ -8,7 +8,7 @@ import type { BalancePoll } from '../balance-poll.ts';
 import type { DownloadReport } from '../download-report.ts';
 import type { HostSetup } from '../setup.ts';
 import type { HostContext } from '../context.ts';
-import type { RouteResult } from '../../http.ts';
+import type { HttpRouteHandler } from '../http-route.ts';
 
 /** 桌面 Helper 生命周期的输入。 */
 export type DesktopHelperDeps = Pick<HostSetup, 'configPaths' | 'log' | 'thumbUserRoot'> &
@@ -20,5 +20,5 @@ export type DesktopHelperDeps = Pick<HostSetup, 'configPaths' | 'log' | 'thumbUs
      * 路由处理器（惰性取用）：Helper 启动时才需要转发请求，因此这里拿的是"以后能取到处理器"的承诺，
      * 而不是处理器本身——否则它与路由装配会构成构造期循环。
      */
-    getHandlePetRoute: () => (url: string, method: string, body?: string, signal?: AbortSignal) => Promise<RouteResult>;
+    getHandlePetRoute: () => HttpRouteHandler;
   };

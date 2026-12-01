@@ -50,8 +50,8 @@ contextBridge.exposeInMainWorld('petBridge', {
     ipcRenderer.send('pet:request-keyboard-focus');
   },
   // 右键菜单「打开网站」：去向由主进程按宿主形态决定——桌面应用宿主唤起主窗口，否则用系统浏览器打开站点。
-  openDshSite(url) {
-    ipcRenderer.send('pet:open-site', { url });
+  openDshSite(url, section) {
+    ipcRenderer.send('pet:open-site', { url, section });
   },
   // 只把 DSH 主窗口提到前台：走应用自注册的 dsh:// 协议（单实例锁会让它聚焦），被别的窗口挡住也有效。
   // 主进程按宿主形态门控：只有桌面应用宿主才真发，web 形态下发它会把桌面版拉起来。

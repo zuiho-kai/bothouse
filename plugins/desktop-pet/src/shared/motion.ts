@@ -17,6 +17,18 @@ export interface MovePlan {
   totalRatio: number;
 }
 
+/** 按视频时间计算走位进度。短片段放不下起步和收脚停顿时，按原比例缩短两端，留半段给行走。 */
+export function createWalkProgress(clipDuration: number, leadSec: number, tailSec: number): (time: number) => number {
+  // 视频暂时没有时长时，沿用走路素材原本的 10.09 秒。
+  const duration = Number.isFinite(clipDuration) && clipDuration > 0 ? clipDuration : 10.09;
+  const pauses = leadSec + tailSec;
+  const minTravel = Math.min(0.1, duration / 2);
+  const scale = duration - pauses < minTravel ? duration / (2 * pauses) : 1;
+  const start = leadSec * scale;
+  const travel = duration - tailSec * scale - start;
+  return (time) => Math.max(0, Math.min(1, (time - start) / travel));
+}
+
 /** 计算一次移动的起点/终点比例坐标；目标越出边界（含边距）时返回 null。
  *  sideAllow = 左右透明边余量：边界按身体贴边而不是按整个视频盒贴边，宠物能走到屏幕边缘、身体不越界。
  *  areas 传入时（桌面多显示器）改判工作区并集：缝隙两侧都有屏即可骑缝走过，外接矩形的空洞走不进去；

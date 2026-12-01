@@ -28,7 +28,8 @@ func sameTaskForumPost(a, b *TaskForumReply) bool {
 // event handler. A known post is consumed by every bot and every bot gets a reply
 // descriptor; the platform wakes a bot when the message @-s or replies to it
 // (#2121), or when a person posts an unaddressed comment in the post whose owner
-// is this bot (r.Owned).
+// is this bot (r.Owned). A thread of a task forum that is not a known post (one just opened, its
+// post not saved yet) gets a descriptor with no Board and false.
 type TaskForumInboundHandler interface {
 	ResolveTaskForumReply(platform, guild, parent, thread string) (*TaskForumReply, bool)
 }
@@ -65,6 +66,9 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		}
 	}
 	if board <= 0 {
+		if taskForumHosts(&s, platform, guild, parent) {
+			return &TaskForumReply{Thread: thread}, false
+		}
 		return nil, false
 	}
 	it := e.taskForumReplyItem(board)
@@ -80,6 +84,17 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
 	}
 	return &TaskForumReply{Board: board, Thread: thread, Chat: firstNonEmpty(chat, taskForumChat(*it)), Owned: owned}, true
+}
+
+// taskForumHosts reports whether channel is a saved task forum. A private channel that hosts posts
+// as threads (Channel != "") is not one: its other threads are ordinary chat.
+func taskForumHosts(s *taskForumState, platform, guild, channel string) bool {
+	for key, f := range s.Forums {
+		if channel != "" && strings.HasPrefix(key, platform+":") && f.GuildID == guild && f.ID == channel && f.Channel == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // taskForumPostOwned reports whether this engine owns the task post for unaddressed

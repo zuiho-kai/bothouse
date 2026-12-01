@@ -150,3 +150,47 @@ func TestBackgroundRunWatchEntries(t *testing.T) {
 		})
 	}
 }
+
+// #2231: a live run whose output stalled is not running work for the watch. The real bgrun marks
+// it (window shortened to a second); from then the watcher no longer reports it.
+func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("bgrun is a POSIX collaboration helper")
+	}
+	if _, err := testutil.LookPathReal("python3"); err != nil {
+		t.Skip("no real python3")
+	}
+	e := NewEngine("isolated", &stubAgent{}, nil, "", LangEnglish)
+	data, _ := roleEnvFixture(t, e)
+	cmd := exec.Command(filepath.Join(data, "collaboration", "runtime", "lead", "bgrun"), "stall", "20",
+		"/bin/sh", "-c", "echo start; sleep 8")
+	cmd.Env = MergeEnv(os.Environ(), e.roleSessionEnv("test:workspace"))
+	cmd.Env = MergeEnv(cmd.Env, []string{"HOME=" + t.TempDir(), "CC_BIN=/usr/bin/true", "BGRUN_STALL_SECS=1"})
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("bgrun: %v: %s", err, out)
+	}
+	run := e.watchBackgroundRun("test:workspace")
+	if run == "" {
+		t.Fatalf("watcher cannot see the fresh run: %s", out)
+	}
+	t.Cleanup(func() {
+		if raw, err := os.ReadFile(filepath.Join(e.backgroundRunsDir(), run, "pid")); err == nil {
+			if pid, _ := strconv.Atoi(strings.TrimSpace(string(raw))); pid > 0 {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Kill() // the sleeping child ends on its own within seconds
+				}
+			}
+		}
+	})
+	deadline := time.Now().Add(6 * time.Second)
+	for e.watchBackgroundRun("test:workspace") != "" {
+		if time.Now().After(deadline) {
+			t.Fatal("a run with no output for the whole window still counts as progress")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(e.backgroundRunsDir(), run, "exit")); err == nil {
+		t.Fatal("the run ended before the stall was observed")
+	}
+}
