@@ -667,7 +667,10 @@ def append_new(path, chat, project=None):
                 fh.write(head + _entries(full))
         with open(dump, "a", encoding="utf-8") as fh:
             fh.write(f"# 追加：{start:%m-%d %H:%M} 之后聊天频道里新说的（{len(msgs)} 条，程序导出；主角色的话照样只留问句）\n\n" + _entries(msgs))
-        return [(ts[5:16].replace("T", " "), who, text) for ts, who, text in msgs if is_user(who, text)]
+        said = [(ts[5:16].replace("T", " "), who, text) for ts, who, text in msgs if is_user(who, text)]
+        import _said  # 用户新说的话追加成用户原话清单的新行（_said.add_rows；交接没有清单就不加）
+        _said.add_rows(path, [t for _, _, t in said])
+        return said
     except Exception:  # noqa: BLE001
         return []
 
