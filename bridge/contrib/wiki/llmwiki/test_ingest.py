@@ -1942,6 +1942,37 @@ class LintBaseline(Fake):
         self.assertIn("boom", I.new_lint_errors())
 
 
+class MovedLongLine(Fake):
+    """Splitting a page moves its old blocks verbatim; an over-long line follows its block into the new page. The same
+    line already sits on HEAD on the source page, so the move adds no lint error (12-02: paper-trade → monitoring.md
+    was rejected every half hour for 360/310-char lines it could not reword without breaking block coverage)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.w / "bin").mkdir()
+        put_lint(self.w / "bin")
+        (self.w / "tooling" / "README.md").write_text("# tooling\n\n- [long](long.md) — 长页\n- [other](other.md) — 别的\n")
+        self.line = "- " + "旧" * 320  # over 300 chars
+        self.page("tooling/long.md", self.line + "\n- 第二条")
+        self.page("tooling/other.md", "- 乙事实")
+        self.commit("base with an over-long line")
+
+    def move_to_subpage(self):
+        # The block (with its over-long line) moves to another page; the line is unchanged.
+        self.page("tooling/long.md", "- 只剩短行")
+        self.page("tooling/other.md", self.line + "\n- 乙事实")
+
+    def test_moved_over_long_line_is_not_blamed_on_the_new_page(self):
+        self.move_to_subpage()
+        self.assertNotIn("chars > 300", I.new_lint_errors())
+        self.assertIn("moved verbatim", I.LOG.read_text())
+
+    def test_new_over_long_line_still_rejects(self):
+        self.page("tooling/other.md", "- 乙事实\n- " + "新" * 320)
+        self.assertIn("tooling/other.md", I.new_lint_errors())
+        self.assertIn("chars > 300", I.new_lint_errors())
+
+
 class Deliver(Fake):
     """A pass's commit conflicts with a commit someone made on the same page while it ran: the conflicted files are
     merged in the same pass and delivered (dispatch 2026-10-18 「在同一轮里当场合并后送达」); a merge that fails

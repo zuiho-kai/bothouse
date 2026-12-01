@@ -6051,6 +6051,44 @@ def lint_key(line):
     return re.sub(r"\d+", "#", line)
 
 
+BODY_LINE_ERROR = re.compile(r"(?P<path>.+?\.md): body line (?P<line>\d+) is \d+ chars > \d+;")
+
+
+def moved_long_line(diagnostic, baseline):
+    """True when `diagnostic` is an over-long body line this pass only moved: the identical line already sits in
+    `base`, on another page. A split moves old blocks verbatim and the block contract forbids rewording them, so an
+    old over-long line follows its block into the new page; comparing diagnostics by page name blamed that page and
+    rejected the same split on every run (12-02: paper-trade.md -> monitoring.md, 360/310 chars, every half hour)."""
+    m = BODY_LINE_ERROR.match(diagnostic)
+    if not m:
+        return False
+    try:
+        text = (WIKI / m["path"]).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    body = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
+    body_lines = body.splitlines()
+    n = int(m["line"])
+    return 1 <= n <= len(body_lines) and forum_rules.FLOOR_TAG.sub("", body_lines[n - 1]).strip() in baseline
+
+
+def baseline_lines(tree):
+    """Stripped body lines of every topic page in an extracted baseline tree: what a pass cannot have added."""
+    out = set()
+    for p in Path(tree).rglob("*.md"):
+        rel = p.relative_to(tree).as_posix()
+        if rel in ("MEMORY.md", "log.md", "CLAUDE.md") or rel.endswith("/README.md"):
+            continue
+        if rel.startswith(("bin/", "schema/", "tests/", "launchd/")) or any(x.startswith(".") for x in Path(rel).parts):
+            continue
+        try:
+            out.update(forum_rules.FLOOR_TAG.sub("", l).strip()
+                       for l in p.read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            continue
+    return out
+
+
 def native_source(path, src):
     """sessionlog.cli_source() of the Claude Code line a record came from (by its `src` end offset), for records
     written before sessionlog kept it. {} when the native log is gone (an archive, another host)."""
@@ -6075,9 +6113,12 @@ def new_lint_errors(base="HEAD"):
     if not now or died:
         return now  # a lint that died is a failure whatever HEAD says
     lines = now.splitlines()
+    baseline = set()
     with tempfile.TemporaryDirectory(prefix="wiki-lint-base-") as d:
         a = subprocess.run(["git", "archive", base], cwd=WIKI, capture_output=True)
         t = a.returncode == 0 and subprocess.run(["tar", "-x", "-C", d], input=a.stdout, capture_output=True).returncode == 0
+        if t:
+            baseline = baseline_lines(d)
         old, old_died = run_lint(root=d) if t else ("", True)
     if old_died:
         return now  # no baseline: judge everything, as before
@@ -6095,17 +6136,22 @@ def new_lint_errors(base="HEAD"):
             if status == "R100":
                 renamed[new_path] = old_path
     left = collections.Counter(lint_key(l) for l in old.splitlines())
-    new = []
+    new, moved = [], []
     for l in lines:
         path, sep, diagnostic = l.partition(": ")
         k = lint_key(renamed.get(path, path) + sep + diagnostic)
         if left[k] > 0:
             left[k] -= 1
+        elif moved_long_line(l, baseline):
+            moved.append(l)
         else:
             new.append(l)
+    if moved:
+        log(f"lint: {len(moved)} over-long line(s) moved verbatim from {base}, not blamed on this pass: "
+            + " | ".join(moved)[:500])
     if len(new) < len(lines):
         log(f"lint: {len(lines) - len(new)} error(s) already on {base}, not blamed on this pass: "
-            + " | ".join(l for l in lines if l not in new)[:500])
+            + " | ".join(l for l in lines if l not in new and l not in moved)[:500])
     return "\n".join(new)
 
 
