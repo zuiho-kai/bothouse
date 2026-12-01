@@ -407,6 +407,8 @@ class Hooks(unittest.TestCase):
         out = self.run_hook("wiki-context", p, env)
         self.assertIn("infra/vps.md", out)
         self.assertEqual(self.run_hook("wiki-context", p, env), "")  # same page, same session: once
+        # #2243: after the opening prompt the hook pushes no matched pages, even a new one; the model searches itself
+        self.assertEqual(self.run_hook("wiki-context", dict(p, prompt="代理端口走 http 吗"), env), "")
         self.assertEqual(self.run_hook("wiki-context", dict(p, session_id="w2"), dict(env, CC_PROJECT="bot")), "")
 
 

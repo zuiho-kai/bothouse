@@ -1629,6 +1629,15 @@ def _plain(w):
     return {"path": w["path"], "desc": w["desc"]} if "doc" in w else w
 
 
+def opening_file(key, epoch, state_dir):
+    """终端 hook 用：这个会话代号还没推过（only_new_file 的记录不在或是别的代号）= 开场那一轮。"""
+    try:
+        st = json.loads((Path(state_dir) / (str(key).replace("/", "_").replace("\\", "_") + ".json")).read_text())
+    except (OSError, ValueError):
+        return True
+    return not isinstance(st, dict) or st.get("epoch") != str(epoch)
+
+
 def only_new_file(items, key, epoch, state_dir):
     """终端 hook 用（每轮一个新进程，内存记不住）：同 only_new，推过的编号存 state_dir/<key>.json，代号变了清空。"""
     f = Path(state_dir) / (str(key).replace("/", "_").replace("\\", "_") + ".json")

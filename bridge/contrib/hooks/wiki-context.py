@@ -32,15 +32,20 @@ def main():
     if not prompt or not sid or prompt.startswith("/"):
         return
     ctx = load_ctxsvc()
-    hits = ctx.match_wiki(prompt)
     STATE.mkdir(parents=True, exist_ok=True)
     f = STATE / (sid.replace("/", "_").replace("\\", "_") + ".json")
     first = not f.exists()
     sent = json.loads(f.read_text()) if not first else []
     if hasattr(ctx, "only_new_file"):  # what was pushed is kept by ctxsvc, by entry id, per session and epoch
         ep = ctx.transcript_epoch(sid, d.get("transcript_path"))
-        hits = ctx.only_new_file(hits, "term:" + sid, ep, STATE / "pushed")
+        # same as the gate (ctxsvc.PUSH_EVERY_TURN, #2243): the pages this message matches go on the session's
+        # opening prompt only (and again after a compaction); later the model runs search.py itself
+        # (no wiki configured: nothing to push, and the opening is not used up)
+        opening = ctx.WIKI is not None and (getattr(ctx, "PUSH_EVERY_TURN", True)
+                                            or ctx.opening_file("term:" + sid, ep, STATE / "pushed"))
+        hits = ctx.only_new_file(ctx.match_wiki(prompt), "term:" + sid, ep, STATE / "pushed") if opening else []
     else:  # an older ctxsvc next to this file: by page, as before
+        hits = ctx.match_wiki(prompt)
         hits = [w for w in hits if w["path"] not in sent and not sent.append(w["path"])]
     lines = ["\n- " + w["path"] + " — " + w["desc"] for w in hits]
     f.write_text(json.dumps(sent))
