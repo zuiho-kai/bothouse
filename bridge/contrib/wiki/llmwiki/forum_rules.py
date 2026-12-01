@@ -328,9 +328,10 @@ FREE_MODEL = "oracle/deepseek-v4.1-flash"  # 回填 H3 + RSI 用的就是它
 FREE_EFFORT = "low"  # DS 默认想很久（一页 4–5 分钟），落帖压低（同回填）
 
 
-def free_ask(text, timeout=600, tries=3):
+def free_ask(text, timeout=600, tries=3, deadline=None):
     """问号池一次，返回模型回答原文。FORUM_THREADS_BASE / FORUM_THREADS_MODEL / FORUM_THREADS_EFFORT 可改路由（测试指到不通的口）。
-    429、5xx、超时重试 tries 次；都失败抛最后的错。不走系统代理（127.0.0.1）。"""
+    429、5xx、超时重试 tries 次；都失败抛最后的错。不走系统代理（127.0.0.1）。
+    deadline（时间戳，夜里整理的期限）：到了就不再发、不再重试，每次等待不超过剩余时间，到点抛 TimeoutError。"""
     import os, time, urllib.error, urllib.request
     base = os.environ.get("FORUM_THREADS_BASE") or FREE_BASE
     body = {"model": os.environ.get("FORUM_THREADS_MODEL") or FREE_MODEL,
@@ -343,8 +344,11 @@ def free_ask(text, timeout=600, tries=3):
                                  data=json.dumps(body).encode())
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     for n in range(tries):
+        wait = timeout if deadline is None else min(timeout, deadline - time.time())
+        if wait <= 0:
+            raise TimeoutError("deadline reached; not asking the pool")
         try:
-            with opener.open(req, timeout=timeout) as r:
+            with opener.open(req, timeout=wait) as r:
                 return json.load(r)["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503, 504) or n == tries - 1:
