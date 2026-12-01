@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/chenhg5/cc-connect/core/model"
 
@@ -311,7 +312,7 @@ func (p *Platform) openTaskPost(api taskForumAPI, forum model.TaskForum, post mo
 	if forum.Channel != "" {
 		// The 现状卡 is a message in the private channel and the post is the thread on it, so the
 		// thread's ID is the card's, as in a forum.
-		card, err := api.ChannelMessageSendComplex(forum.Channel, &discordgo.MessageSend{Content: p.plainTaskMentions(forum.GuildID, post.Card), AllowedMentions: noMentions()}, options...)
+		card, err := api.ChannelMessageSendComplex(forum.Channel, &discordgo.MessageSend{Content: plainTaskMentions(post.Card), AllowedMentions: noMentions()}, options...)
 		if err != nil {
 			return "", err
 		}
@@ -329,7 +330,7 @@ func (p *Platform) openTaskPost(api taskForumAPI, forum model.TaskForum, post mo
 		AppliedTags:         forumTagIDs(forum, post.Tag),
 	}
 	th, err := api.ForumThreadStartComplex(forum.ID, start, &discordgo.MessageSend{
-		Content: p.plainTaskMentions(forum.GuildID, post.Card), AllowedMentions: noMentions(),
+		Content: plainTaskMentions(post.Card), AllowedMentions: noMentions(),
 	}, options...)
 	if err != nil {
 		return "", err
@@ -393,7 +394,7 @@ func (p *Platform) editTaskPost(api taskForumAPI, forum model.TaskForum, threadI
 			return err
 		}
 	}
-	content := p.plainTaskMentions(forum.GuildID, post.Card)
+	content := plainTaskMentions(post.Card)
 	msg := &discordgo.MessageEdit{
 		ID: threadID, Channel: cardChannel, Content: &content, AllowedMentions: noMentions(),
 	}
@@ -424,7 +425,7 @@ func (p *Platform) PostTaskNode(ctx context.Context, threadID, text string) erro
 	if err != nil {
 		return err
 	}
-	parts := core.SplitMessageCodeFenceAware(p.plainTaskMentions(p.threadGuildID(threadID), text), maxDiscordLen)
+	parts := core.SplitMessageCodeFenceAware(plainTaskMentions(text), maxDiscordLen)
 	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, nil, discordgo.WithContext(ctx)))
 }
 
@@ -493,151 +494,55 @@ func (p *Platform) PostTaskUserNode(ctx context.Context, threadID, text, user st
 	if err != nil {
 		return err
 	}
-	parts := core.SplitMessageCodeFenceAware("<@"+user+"> "+p.plainTaskMentions(p.threadGuildID(threadID), text), maxDiscordLen)
+	parts := core.SplitMessageCodeFenceAware("<@"+user+"> "+plainTaskMentions(text), maxDiscordLen)
 	firstMentions := &discordgo.MessageAllowedMentions{Users: []string{user}}
 	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, firstMentions, discordgo.WithContext(ctx)))
 }
 
 var taskForumMentionRe = regexp.MustCompile(`<@([!&]?)(\d+)>`)
 
-func (p *Platform) threadGuildID(threadID string) string {
-	if p == nil || threadID == "" {
-		return ""
-	}
-	s := p.boardSession()
-	if s == nil || s.State == nil {
-		return ""
-	}
-	if ch, err := s.State.Channel(threadID); err == nil && ch != nil {
-		return ch.GuildID
-	}
-	return ""
-}
-
-// plainTaskMentions converts Discord user/role mention tokens into plain "@name" (or "@id") text
-// so task cards and non-alerting nodes never trigger bot mention detection from body text.
-func (p *Platform) plainTaskMentions(guildID, text string) string {
-	if !strings.Contains(text, "<@") {
-		return text
-	}
+// plainTaskMentions writes user and role mentions as plain text: task posts call no one, and a bot
+// message is read as a call by its text, whatever its allowed_mentions say. The result is never
+// longer than text, since a card may already fill the platform limit: a name that would make it
+// longer stays an ID.
+func plainTaskMentions(text string) string {
 	return taskForumMentionRe.ReplaceAllStringFunc(text, func(tok string) string {
 		m := taskForumMentionRe.FindStringSubmatch(tok)
-		if len(m) != 3 {
-			return tok
-		}
-		var name string
-		if m[1] == "&" {
-			name = p.resolveRoleMentionName(guildID, m[2])
-		} else {
-			name = p.resolveUserMentionName(guildID, m[2])
-		}
-		if name != "" {
+		if name := taskMentionName(m[1] == "&", m[2]); name != "" && utf8.RuneCountInString(name) < utf8.RuneCountInString(tok) {
 			return "@" + name
 		}
 		return "@" + m[2]
 	})
 }
 
-func (p *Platform) resolveUserMentionName(guildID, id string) string {
-	if p != nil && id == p.selfID() && p.botName != "" {
-		return p.botName
-	}
-	if v, ok := teamPlatforms.Load(id); ok {
-		if tp, _ := v.(*Platform); tp != nil && tp.botName != "" {
-			return tp.botName
-		}
-	}
-	if p != nil {
-		if s := p.boardSession(); s != nil && s.State != nil {
-			if guildID != "" {
-				if m, err := s.State.Member(guildID, id); err == nil {
-					if n := memberDisplayName(m); n != "" {
-						return n
-					}
-				}
-			} else {
-				s.State.RLock()
-				for _, g := range s.State.Guilds {
-					for _, m := range g.Members {
-						if m != nil && m.User != nil && m.User.ID == id {
-							if n := memberDisplayName(m); n != "" {
-								s.State.RUnlock()
-								return n
-							}
-						}
-					}
-				}
-				s.State.RUnlock()
-			}
-		}
-	}
-	var found string
-	personNames.Range(func(k, v any) bool {
-		n, _ := k.(string)
-		uid, _ := v.(string)
-		if uid == id && n != "" && (found == "" || n < found) {
-			found = n
-		}
-		return true
-	})
-	return found
-}
-
-func (p *Platform) hasBotRoleID(roleID string) bool {
-	if p == nil || roleID == "" {
-		return false
-	}
-	matched := false
-	p.botRoleIDs.Range(func(_, v any) bool {
-		if id, _ := v.(string); id == roleID {
-			matched = true
-			return false
-		}
-		return true
-	})
-	return matched
-}
-
-func (p *Platform) resolveRoleMentionName(guildID, roleID string) string {
-	if p != nil && p.botName != "" {
-		if (guildID != "" && p.botRoleIDForGuild(guildID) == roleID) || (guildID == "" && p.hasBotRoleID(roleID)) {
-			return p.botName
-		}
-	}
-	var name string
-	teamPlatforms.Range(func(_, v any) bool {
+// taskMentionName is the name this process knows for a user or a bot's managed role; "" when unknown.
+func taskMentionName(role bool, id string) string {
+	name := ""
+	teamPlatforms.Range(func(k, v any) bool {
 		tp, _ := v.(*Platform)
-		if tp == nil || tp.botName == "" {
+		if tp == nil {
 			return true
 		}
-		if (guildID != "" && tp.botRoleIDForGuild(guildID) == roleID) || (guildID == "" && tp.hasBotRoleID(roleID)) {
+		match := !role && k == id
+		if role {
+			tp.botRoleIDs.Range(func(_, r any) bool {
+				match = r == id
+				return !match
+			})
+		}
+		if match {
 			name = tp.botName
-			return false
+		}
+		return !match
+	})
+	if name != "" || role {
+		return name
+	}
+	personNames.Range(func(k, v any) bool {
+		if n, _ := k.(string); v == id && (name == "" || n < name) {
+			name = n
 		}
 		return true
 	})
-	if name != "" {
-		return name
-	}
-	if p != nil {
-		if s := p.boardSession(); s != nil && s.State != nil {
-			if guildID != "" {
-				if r, err := s.State.Role(guildID, roleID); err == nil && r != nil && r.Name != "" {
-					return r.Name
-				}
-			} else {
-				s.State.RLock()
-				for _, g := range s.State.Guilds {
-					for _, r := range g.Roles {
-						if r != nil && r.ID == roleID && r.Name != "" {
-							s.State.RUnlock()
-							return r.Name
-						}
-					}
-				}
-				s.State.RUnlock()
-			}
-		}
-	}
-	return ""
+	return name
 }
