@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/chenhg5/cc-connect/core/model"
 
@@ -310,7 +312,7 @@ func (p *Platform) openTaskPost(api taskForumAPI, forum model.TaskForum, post mo
 	if forum.Channel != "" {
 		// The 现状卡 is a message in the private channel and the post is the thread on it, so the
 		// thread's ID is the card's, as in a forum.
-		card, err := api.ChannelMessageSendComplex(forum.Channel, &discordgo.MessageSend{Content: post.Card, AllowedMentions: noMentions()}, options...)
+		card, err := api.ChannelMessageSendComplex(forum.Channel, &discordgo.MessageSend{Content: plainTaskMentions(post.Card), AllowedMentions: noMentions()}, options...)
 		if err != nil {
 			return "", err
 		}
@@ -328,7 +330,7 @@ func (p *Platform) openTaskPost(api taskForumAPI, forum model.TaskForum, post mo
 		AppliedTags:         forumTagIDs(forum, post.Tag),
 	}
 	th, err := api.ForumThreadStartComplex(forum.ID, start, &discordgo.MessageSend{
-		Content: post.Card, AllowedMentions: noMentions(),
+		Content: plainTaskMentions(post.Card), AllowedMentions: noMentions(),
 	}, options...)
 	if err != nil {
 		return "", err
@@ -392,7 +394,7 @@ func (p *Platform) editTaskPost(api taskForumAPI, forum model.TaskForum, threadI
 			return err
 		}
 	}
-	content := post.Card
+	content := plainTaskMentions(post.Card)
 	msg := &discordgo.MessageEdit{
 		ID: threadID, Channel: cardChannel, Content: &content, AllowedMentions: noMentions(),
 	}
@@ -423,7 +425,7 @@ func (p *Platform) PostTaskNode(ctx context.Context, threadID, text string) erro
 	if err != nil {
 		return err
 	}
-	parts := core.SplitMessageCodeFenceAware(text, maxDiscordLen)
+	parts := core.SplitMessageCodeFenceAware(plainTaskMentions(text), maxDiscordLen)
 	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, nil, discordgo.WithContext(ctx)))
 }
 
@@ -492,7 +494,55 @@ func (p *Platform) PostTaskUserNode(ctx context.Context, threadID, text, user st
 	if err != nil {
 		return err
 	}
-	parts := core.SplitMessageCodeFenceAware("<@"+user+"> "+text, maxDiscordLen)
+	parts := core.SplitMessageCodeFenceAware("<@"+user+"> "+plainTaskMentions(text), maxDiscordLen)
 	firstMentions := &discordgo.MessageAllowedMentions{Users: []string{user}}
 	return taskForumUnrecoverableErr(postTaskNodeParts(api, threadID, parts, firstMentions, discordgo.WithContext(ctx)))
+}
+
+var taskForumMentionRe = regexp.MustCompile(`<@([!&]?)(\d+)>`)
+
+// plainTaskMentions writes user and role mentions as plain text: task posts call no one, and a bot
+// message is read as a call by its text, whatever its allowed_mentions say. The result is never
+// longer than text, since a card may already fill the platform limit: a name that would make it
+// longer stays an ID.
+func plainTaskMentions(text string) string {
+	return taskForumMentionRe.ReplaceAllStringFunc(text, func(tok string) string {
+		m := taskForumMentionRe.FindStringSubmatch(tok)
+		if name := taskMentionName(m[1] == "&", m[2]); name != "" && utf8.RuneCountInString(name) < utf8.RuneCountInString(tok) {
+			return "@" + name
+		}
+		return "@" + m[2]
+	})
+}
+
+// taskMentionName is the name this process knows for a user or a bot's managed role; "" when unknown.
+func taskMentionName(role bool, id string) string {
+	name := ""
+	teamPlatforms.Range(func(k, v any) bool {
+		tp, _ := v.(*Platform)
+		if tp == nil {
+			return true
+		}
+		match := !role && k == id
+		if role {
+			tp.botRoleIDs.Range(func(_, r any) bool {
+				match = r == id
+				return !match
+			})
+		}
+		if match {
+			name = tp.botName
+		}
+		return !match
+	})
+	if name != "" || role {
+		return name
+	}
+	personNames.Range(func(k, v any) bool {
+		if n, _ := k.(string); v == id && (name == "" || n < name) {
+			name = n
+		}
+		return true
+	})
+	return name
 }

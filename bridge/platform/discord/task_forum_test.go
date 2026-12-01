@@ -233,3 +233,118 @@ func TestTaskForumPostNodeArchivedReopensAndPreservesReopenErr(t *testing.T) {
 		t.Fatalf("transient reopen failure classified as unrecoverable: %v", err)
 	}
 }
+
+type taskForumSendRecord struct {
+	forumContent   string
+	channelContent string
+	editContent    string
+	nodeContents   []string
+}
+
+type mentionCaptureAPI struct {
+	taskForumAPI
+	rec taskForumSendRecord
+}
+
+func (a *mentionCaptureAPI) GuildThreadsActive(string, ...discordgo.RequestOption) (*discordgo.ThreadsList, error) {
+	return &discordgo.ThreadsList{}, nil
+}
+func (a *mentionCaptureAPI) ChannelMessageSendComplex(ch string, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	if ch == "priv" {
+		a.rec.channelContent = data.Content
+		return &discordgo.Message{ID: "card-msg", ChannelID: ch}, nil
+	}
+	a.rec.nodeContents = append(a.rec.nodeContents, data.Content)
+	return &discordgo.Message{ID: "node-msg", ChannelID: ch}, nil
+}
+func (a *mentionCaptureAPI) MessageThreadStartComplex(ch, msg string, _ *discordgo.ThreadStart, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
+	return &discordgo.Channel{ID: msg, ParentID: ch}, nil
+}
+func (a *mentionCaptureAPI) ForumThreadStartComplex(_ string, _ *discordgo.ThreadStart, data *discordgo.MessageSend, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
+	a.rec.forumContent = data.Content
+	return &discordgo.Channel{ID: "forum-post"}, nil
+}
+func (a *mentionCaptureAPI) ChannelEdit(id string, _ *discordgo.ChannelEdit, _ ...discordgo.RequestOption) (*discordgo.Channel, error) {
+	return &discordgo.Channel{ID: id}, nil
+}
+func (a *mentionCaptureAPI) ChannelMessageEditComplex(m *discordgo.MessageEdit, _ ...discordgo.RequestOption) (*discordgo.Message, error) {
+	if m.Content != nil {
+		a.rec.editContent = *m.Content
+	}
+	return &discordgo.Message{ID: m.ID, ChannelID: m.Channel}, nil
+}
+
+func TestTaskForumFlattensMentionsAcrossOutgoingPaths(t *testing.T) {
+	s, _ := discordgo.New("Bot test")
+	var httpBodies []string
+	s.Client = &http.Client{Transport: forumRoundTrip(func(req *http.Request) (*http.Response, error) {
+		var body discordgo.MessageSend
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		httpBodies = append(httpBodies, body.Content)
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"node-msg"}`)), Request: req}, nil
+	})}
+	peer := &Platform{botID: "222", botName: "bot-b"}
+	peer.botRoleIDs.Store("g1", "555")
+	teamPlatforms.Store("222", peer)
+	teamPlatforms.Store("111", &Platform{botID: "111", botName: "bot-a"})
+	personNames.Store("bob", "666")
+	personNames.Store(strings.Repeat("long", 8), "444") // longer than its token: the ID stays
+	t.Cleanup(func() {
+		teamPlatforms.Delete("111")
+		teamPlatforms.Delete("222")
+		personNames.Delete("bob")
+		personNames.Delete(strings.Repeat("long", 8))
+	})
+
+	p := &Platform{session: s, botID: "111", botName: "bot-a"}
+	api := &mentionCaptureAPI{}
+
+	rawCard := "owner <@111> helper <@!222> botrole <@&555> role <@&333> member <@444> person <@666> unknown <@999>"
+	wantPlain := "owner @bot-a helper @bot-b botrole @bot-b role @333 member @444 person @bob unknown @999"
+
+	post := model.TaskForumPost{Marker: "#1", Title: "#1 task", Card: rawCard, Tag: core.TaskForumTagRunning}
+	if _, err := p.openTaskPost(api, model.TaskForum{ID: "forum1", GuildID: "g1"}, post); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.openTaskPost(api, model.TaskForum{ID: "priv", GuildID: "g1", Channel: "priv"}, post); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.updateTaskPost(api, model.TaskForum{ID: "forum1", GuildID: "g1"}, "th1", post); err != nil {
+		t.Fatal(err)
+	}
+	if post.Card != rawCard {
+		t.Fatalf("caller post.Card mutated: %q", post.Card)
+	}
+
+	for name, got := range map[string]string{
+		"forum open":   api.rec.forumContent,
+		"channel open": api.rec.channelContent,
+		"edit":         api.rec.editContent,
+	} {
+		if got != wantPlain || strings.Contains(got, "<@") {
+			t.Fatalf("%s = %q, want %q", name, got, wantPlain)
+		}
+	}
+
+	nodeText := "handoff <@111> <@!222> <@&333> <@444> <@999>"
+	wantNode := "handoff @bot-a @bot-b @333 @444 @999"
+	if err := p.PostTaskNode(context.Background(), "th1", nodeText); err != nil {
+		t.Fatal(err)
+	}
+	if len(httpBodies) != 1 || httpBodies[0] != wantNode {
+		t.Fatalf("PostTaskNode = %v, want [%q]", httpBodies, wantNode)
+	}
+
+	// PostTaskUserNode keeps the leading <@user> mention while flattening mentions in the body.
+	httpBodies = nil
+	bodyWithMention := "wait <@222> <@&333> <@999>"
+	if err := p.PostTaskUserNode(context.Background(), "th1", bodyWithMention, "444"); err != nil {
+		t.Fatal(err)
+	}
+	wantUserNode := "<@444> wait @bot-b @333 @999"
+	if len(httpBodies) != 1 || httpBodies[0] != wantUserNode {
+		t.Fatalf("PostTaskUserNode = %v, want [%q]", httpBodies, wantUserNode)
+	}
+}
