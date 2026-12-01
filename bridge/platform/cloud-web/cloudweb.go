@@ -404,12 +404,13 @@ func (p *Platform) handleMessage(raw []byte) {
 	}
 	// maomao fork: teammate bots are vouched for by the gateway (same as Discord's allow_bots path),
 	// so allow_from only restricts people.
-	if !m.FromBot && !core.AllowList(p.allowFrom, m.UserID) {
+	// #2186: a friend the gateway let in (Guest) is vouched for the same way.
+	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFrom, m.UserID) {
 		slog.Debug("cloud_web: unauthorized user", "user", m.UserID)
 		return
 	}
 	// "/stop all" from a user reaches every bot in the chat, mentioned or not.
-	stopAll := !m.FromBot && core.IsStopAllCommand(m.Content)
+	stopAll := !m.FromBot && !m.Guest && core.IsStopAllCommand(m.Content) // #2186 二审: a guest stops nothing
 	// #1662: a gateway that sends the room's members leaves the @ rule to this platform.
 	addressedElsewhere := false
 	if len(m.Members) > 0 {
@@ -470,6 +471,7 @@ func (p *Platform) handleMessage(raw []byte) {
 		// maomao fork: the gate decides who answers from these (core/gate.go).
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
+		Guest:              m.Guest && !m.FromBot,
 		AddressedElsewhere: addressedElsewhere,
 		// A private chat calls the bot (core/gate_local.go built-in busy rules). Only the documented
 		// chat_type "direct" (docs/cloud-web.md); a missing chat_type is not taken as a DM.

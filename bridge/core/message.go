@@ -424,6 +424,9 @@ type Message struct {
 	voiceMarked bool
 	Mentioned   bool // maomao fork: user explicitly @-mentioned the bot (input to the gate)
 	FromBot     bool // maomao fork: sent by a teammate bot; without Mentioned it is context only
+	// Guest (#2186): a friend a channel host let in (cloud_web gateway vouches). Talks to roles like
+	// anyone, but runs no commands and cannot answer a permission prompt (engine.go handleMessage).
+	Guest bool
 	// AddressedElsewhere: a person's message that @-s other members and not this bot, so an
 	// "allow"/"deny" in it answers their permission prompts, not this bot's (#1662, cloud_web).
 	AddressedElsewhere bool
@@ -670,4 +673,12 @@ type AgentSessionInfo struct {
 	MessageCount int
 	ModifiedAt   time.Time
 	GitBranch    string
+}
+
+// steersWork (#2186 二审 P1-2): a person the bridge answers to — not a teammate bot and not a
+// guest a host let in. Only such a sender can stop or redirect turns, answer a workspace [ask],
+// hand words into a running workspace, run commands or finish a pending config step. A guest
+// only talks; every control path checks this one predicate instead of FromBot alone.
+func (m *Message) steersWork() bool {
+	return m != nil && !m.FromBot && !m.Guest
 }

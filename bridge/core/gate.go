@@ -642,6 +642,10 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	}
 	e.teamNoteTurn(msg, session)
 
+	if dec.Action == "abort" && msg.Guest {
+		// #2186 二审: a guest cannot call off the owner's turn; their words queue as a reply.
+		dec.Action = "reply"
+	}
 	if dec.Action == "abort" {
 		// maomao fork: "stop / pause / do X instead" while busy must not wait for the turn to end.
 		if busy && e.turnCancelKeepsQueue(interactiveKey) && e.turnIdleFor(interactiveKey) < deadTurnAfter {

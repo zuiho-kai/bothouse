@@ -248,7 +248,7 @@ describe('mobile drawer focus lifecycle (#117)', () => {
 
 it.each(['Escape', 'Enter'])('returns to the recreated edit button after %s', async key => {
   const editMessage = vi.fn(async () => {})
-  render(<ChannelsPage {...props({ ...base, messages: [msg(1, { author_kind: 'user', author: 'me', name: '我' })] }, { editMessage })} />)
+  render(<ChannelsPage {...props({ ...base, messages: [msg(1, { author_kind: 'user', author: 'owner', name: '我' })] }, { editMessage })} />)
   fireEvent.click(screen.getByRole('button', { name: zh.messageEdit }))
   const editor = screen.getByRole('textbox', { name: zh.messageEdit })
   fireEvent.change(editor, { target: { value: 'changed' } })

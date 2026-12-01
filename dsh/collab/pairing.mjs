@@ -9,7 +9,7 @@
 // holds the credential. Tailscale (WireGuard) already encrypts and authenticates every peer, so
 // the number only has to prove "the person at both screens"; a PAKE (SPAKE2, magic-wormhole) is
 // not needed on top. The host listener refuses addresses outside the tailnet ranges.
-import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -37,8 +37,23 @@ export const MODES = ['temp', 'remember'];
 export const ALIVE_EVERY_MS = 3000;
 export const UNTIL_GRACE_MS = 10_000;
 export const REMOTE_PREFIX = '/collab/remote';
-// Marks a request the host listener authenticated with a device credential (plugin.mjs owner()).
+// Marks a request the host listener authenticated with the owner's own device credential (plugin.mjs owner()).
 export const REMOTE_OWNER = Symbol('collab.remoteOwner');
+// #2186 审稿 P0-1: a request from a friend's device (one the owner let in by invite). Two levels by device:
+// the owner's devices act as the owner; a friend's device only gets plugin.mjs guestMay()'s list.
+export const REMOTE_GUEST = Symbol('collab.remoteGuest');
+// #2186: the device a request came in on (a friend's device is signed with its own name, not the owner's).
+export const REMOTE_DEVICE = Symbol('collab.remoteDevice');
+/**
+ * #2186 审稿 P0-2: two values from one invite secret, in separate domains. The id goes through our
+ * server so the computer can find the invite; the key signs the join and never goes on the wire,
+ * so neither the server nor anyone watching can forge a join or swap the friend's credential.
+ * (The secret is 32 random bytes: nothing here comes from a clock.) The phone page derives the same.
+ */
+export const inviteId = secret => createHash('sha256').update(`bh-invite-id|${secret}`).digest('hex');
+export const inviteKey = secret => createHmac('sha256', String(secret)).update('bh-invite-key').digest();
+// #2186 多人：邀请链接有效期，来源：主角色方案 notes/bothouse-web-default-plan-1130.md「三条路·3」（10 分钟）。
+export const INVITE_TTL_MS = 10 * 60_000;
 // #1327: a phone in the tailnet opens this machine's pairing port in a browser, types the same
 // number and keeps the device credential in this cookie (no DSH on the phone to forward for it).
 export const PAIR_COOKIE = 'dsh_pair';
@@ -207,6 +222,8 @@ export class PairHost {
     // Responses still open per device (event streams, proxied requests): cut when it is dropped,
     // so kicking a device ends what it already holds, not only its next request.
     this.open = new Map();
+    // #2186: invite links for friends, by sha256(secret) hex; only the hash is kept.
+    this.invites = new Map();
     const saved = loadJSON(file);
     for (const d of Array.isArray(saved?.devices) ? saved.devices : []) {
       if (typeof d?.id === 'string' && typeof d.token_hash === 'string') this.devices.set(d.id, { ...d, mode: 'remember', expires_at: null });
@@ -222,6 +239,40 @@ export class PairHost {
   }
 
   cancelCode() { this.code = undefined; }
+
+  /** #2186: a one-time invite secret for a friend (32 random bytes; the secret itself is not kept). */
+  newInvite() {
+    const secret = randomBytes(32).toString('base64url');
+    const expires_at = this.now() + INVITE_TTL_MS;
+    this.invites.set(inviteId(secret), { key: inviteKey(secret), expires_at, device: undefined });
+    return { secret, expires_at };
+  }
+
+  /** #2186 审稿 9: the owner said no — the link stops working, so nobody can keep asking with it. */
+  dropInvite(id) { this.invites.delete(String(id ?? '')); }
+
+  /** The live invite for inviteId(secret), or undefined (unknown or expired). */
+  invite(hashHex) {
+    for (const [k, v] of this.invites) if (v.expires_at <= this.now()) this.invites.delete(k);
+    return this.invites.get(String(hashHex ?? ''));
+  }
+
+  invitesLive() { return [...this.invites.values()].some(v => v.expires_at > this.now() && v.device === undefined); }
+
+  /** Let a friend in on an invite the owner approved; the friend's browser made its own credential (only its hash arrives). */
+  admit(hashHex, { token_hash, name }) {
+    const inv = this.invite(hashHex);
+    if (inv === undefined || inv.device !== undefined) throw new PairError('expired', '这个邀请链接已用过或过期，请向主人要新的');
+    if (!/^[0-9a-f]{64}$/.test(String(token_hash))) throw new PairError('mode', 'bad credential');
+    const now = this.now();
+    const device = { id: randomUUID(), name: String(name ?? '').trim().slice(0, 40) || '朋友', address: '', kind: 'browser', mode: 'remember', guest: true,
+      token_hash, created_at: now, last_seen: now, expires_at: null };
+    this.devices.set(device.id, device);
+    inv.device = device.id;
+    this.save();
+    this.onChange?.();
+    return device;
+  }
 
   /** Whether a number is waiting to be typed in. */
   codeLive() {
@@ -290,17 +341,24 @@ export class PairHost {
   /** Remember a response a device has open, until it closes. */
   hold(id, res) {
     let set = this.open.get(id);
-    if (set === undefined) this.open.set(id, set = new Set());
+    // #2186 二审 P2-2: a device coming online or going offline changes the member list everyone sees.
+    if (set === undefined) { this.open.set(id, set = new Set()); this.onChange?.(); }
     set.add(res);
-    res.on('close', () => { set.delete(res); if (set.size === 0 && this.open.get(id) === set) this.open.delete(id); });
+    res.on('close', () => {
+      set.delete(res);
+      if (set.size === 0 && this.open.get(id) === set) { this.open.delete(id); this.onChange?.(); }
+    });
   }
 
   /** Forget a device and end every response it still has open. */
   drop(id) {
     this.devices.delete(id);
+    // #2186 审稿 4: whoever holds other links for this device (the phone's direct link) ends them too.
+    this.onDrop?.(id);
     const set = this.open.get(id);
     this.open.delete(id);
     for (const res of set ?? []) res.destroy();
+    this.onChange?.();
   }
 
   /** Whether the tailnet listener has anything to serve. */
@@ -310,11 +368,11 @@ export class PairHost {
   // Same clock and length the number itself uses (a constructor may override codeTtl in tests).
   kickGrace() { return this.lastRevokeAt !== undefined && this.now() - this.lastRevokeAt < this.codeTtl; }
 
-  view(d) { return { id: d.id, name: d.name, address: d.address, kind: d.kind ?? 'dsh', mode: d.mode, created_at: d.created_at, last_seen: d.last_seen, expires_at: d.expires_at }; }
+  view(d) { return { id: d.id, name: d.name, address: d.address, kind: d.kind ?? 'dsh', mode: d.mode, guest: d.guest === true, created_at: d.created_at, last_seen: d.last_seen, expires_at: d.expires_at }; }
 
   save() {
     saveJSON(this.file, { devices: [...this.devices.values()].filter(d => d.mode === 'remember')
-      .map(({ id, name, address, kind, token_hash, created_at, last_seen }) => ({ id, name, address, kind, token_hash, created_at, last_seen })) });
+      .map(({ id, name, address, kind, guest, token_hash, created_at, last_seen }) => ({ id, name, address, kind, ...(guest === true ? { guest } : {}), token_hash, created_at, last_seen })) });
   }
 }
 
@@ -760,7 +818,7 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         res.setHeader('set-cookie', pairCookie(token, device));
         // #2186: a remembered phone also gets the page it keeps as its icon, which reaches this
         // machine from outside the home Wi-Fi too.
-        const away = device.mode === 'remember' ? outside?.(token, device) : undefined;
+        const away = device.mode === 'remember' ? await outside?.(token, device) : undefined;
         return sendJSON(res, 200, { ok: true, device, host_name: name, to: '/collab', outside: away ?? null });
       }
       if (url.pathname === '/collab/pair/claim' && req.method === 'POST') {
@@ -807,7 +865,9 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         return sendJSON(res, 403, { error: '配对和设备管理只能在这台电脑上操作' });
       }
       if (url.pathname !== '/collab' && !url.pathname.startsWith('/collab/')) return sendJSON(res, 404, { error: 'not found' });
-      req[REMOTE_OWNER] = true;
+      if (device.guest === true) req[REMOTE_GUEST] = true;
+      else req[REMOTE_OWNER] = true;
+      req[REMOTE_DEVICE] = device;
       host.hold(device.id, res);
       if (fromCookie !== undefined && req.method === 'GET') withHTMLTail(res, KICK_WATCH);
       return await route(req, res);
@@ -886,7 +946,7 @@ export class PairListener {
  * Owner routes on this machine's own DSH (/collab/api/pair/* host side, /collab/api/remote/*
  * controller side). The caller checks the owner first.
  */
-export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody, lan, tailnet = () => tailnetAddress() }) {
+export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody, lan, tailnet = () => tailnetAddress(), remote }) {
   const p = url.pathname.replace(/\/+$/, '');
   if (!p.startsWith('/collab/api/pair') && !p.startsWith('/collab/api/remote')) return undefined;
   const run = async () => {
@@ -913,6 +973,23 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
         return sendJSON(res, 200, { waiting: host.codeLive(), expires_at: host.code?.expires_at ?? null, listening: listener.bound ?? null });
       }
       if (p === '/collab/api/pair/devices' && req.method === 'GET') return sendJSON(res, 200, { devices: host.list() });
+      // #2186 多人：邀请朋友（链接经我们服务器牵线，朋友进来要主人同意，之后直连）。
+      if (p === '/collab/api/pair/invite' && req.method === 'POST' && remote !== undefined) {
+        // #2186 审稿 9: no link while our server can't be reached — it would not work for the friend.
+        const out = await remote.invite();
+        return sendJSON(res, out.error ? 503 : 200, out);
+      }
+      if (p === '/collab/api/pair/joins' && req.method === 'GET' && remote !== undefined) {
+        // #2186 审稿 6: answers when the list changed since version `v`, so a page never spins on the same list.
+        return sendJSON(res, 200, await remote.waitJoins(url.searchParams.get('wait') === '1', url.searchParams.get('v'), res));
+      }
+      const join = /^\/collab\/api\/pair\/joins\/([0-9a-f]{32})$/.exec(p);
+      if (join !== null && req.method === 'POST' && remote !== undefined) {
+        const body = await readJSON(req);
+        // #2186 审稿 9: the owner learns when a yes could not be carried out (the link was used meanwhile).
+        const out = remote.decide(join[1], body?.approve === true);
+        return sendJSON(res, out.ok ? 200 : (out.code === 'missing' ? 404 : 409), out);
+      }
       const dev = /^\/collab\/api\/pair\/devices\/([0-9a-f-]{36})$/.exec(p);
       if (dev !== null && req.method === 'DELETE') {
         // No settle() here: the other machine finds out it was kicked by asking /collab/pair/whoami,
