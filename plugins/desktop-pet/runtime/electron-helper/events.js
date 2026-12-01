@@ -32,6 +32,7 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
     // 宠物会卡在那段工作动画上。只改当前段：它结束后走 handleEnded → playIdle。
     // 睡觉时前台那段是睡姿循环：改掉它的 loop/onended 会既打断睡姿又把随机链拽回来，跳过。
     if (!this.sleeping && S.poolIncludes(this.animations.events?.workStatus ?? [], this.anim)) {
+      this.pending = null;
       const frontEl = this.front === 0 ? this.videoA : this.videoB;
       if (frontEl) {
         frontEl.loop = false;
@@ -71,7 +72,6 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
       '] ' +
       name,
   );
-  this.stopMove();
   // 气泡文本：任务详情优先，否则从条目级 workStatusTexts[档位] 随机抽一句；整档缺失则只播动画。
   const textGroup = Array.isArray(this.pet.workStatusTexts) ? this.pet.workStatusTexts[idx] : undefined;
   const configuredText =
@@ -94,6 +94,8 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
   this.renderBubble();
   // 睡觉：气泡与 workState 已经更新，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
   if (this.sleeping) return;
+  if (!stateChanged && !terminal) return;
+  this.stopMove();
   // 循环语义：终态播一遍回 idle；非终态多候选档位播一遍 → ended 轮换到下一候选；
   // 非终态单候选档位无限循环。
   const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
@@ -351,7 +353,7 @@ function applyWorkStatusLeaf(leaf) {
   if (!snap) return;
   const pets = snap.pets || {};
   for (const [id, slot] of Object.entries(pets)) {
-    const key = String(slot.state) + '\u0000' + String(slot.task);
+    const key = JSON.stringify([slot.state, slot.task, slot.activity]);
     const prev = petWork.get(id);
     if (!prev || prev.key !== key) petWork.set(id, { key, tick: (prev ? prev.tick : 0) + 1 });
   }
@@ -362,8 +364,10 @@ function applyWorkStatusLeaf(leaf) {
   for (const s of sprites) {
     if (s.sleeping) continue;
     const own = pets[s.pet.id];
-    if (own) s.onWorkTick({ state: own.state, task: own.task, sessionId: null }, petWork.get(s.pet.id).tick);
-    else s.onWorkTick(snap, workTick);
+    if (own) {
+      const task = own.task ?? S.workActivityText(own.activity, config.menuText);
+      s.onWorkTick({ state: own.state, task, sessionId: null }, petWork.get(s.pet.id).tick);
+    } else s.onWorkTick(snap, workTick);
   }
 }
 

@@ -61,47 +61,47 @@ Object.assign(PetSprite.prototype, {
       window.clearTimeout(loadTimer);
       loadGuard('video error');
     };
-    el.load();
     const onReady = () => {
       el.removeEventListener('loadeddata', onReady);
-      window.clearTimeout(loadTimer);
       if (this.pending?.gen !== gen) return;
-      el.onerror = null;
-      const old = this.front === 0 ? this.videoA : this.videoB;
-      el.classList.add('is-front');
-      if (old && old !== el) {
-        old.classList.remove('is-front');
-        old.onended = null;
-        old.pause();
-        // 被换下去的那一段若属第三方点播且没播完 → 如实回 cancelled（被新点播顶掉由宿主受理时标记，
-        // 这里补的是点击/拖拽/碎碎念/余额/工作状态/空闲回收这类非点播打断）。
-        if (this.playback && this.playback !== playbackId) {
-          this.reportPlayback(this.playback, 'cancelled', 'superseded');
-        }
-      }
-      this.front = this.front === 0 ? 1 : 0;
-      this.pending = null;
-      this.playback = playbackId || null;
-      el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
-      el.play()
-        .then(() => {
-          // 只有 play() 兑现才代表确实开始出画（loadeddata 只代表可解码）
+      // Keep the previous frame visible until the back video starts playback.
+      void el.play().then(
+        () => {
+          if (this.pending?.gen !== gen) return;
+          window.clearTimeout(loadTimer);
+          el.onerror = null;
+          const old = this.front === 0 ? this.videoA : this.videoB;
+          el.style.transform = this.facing === 'right' ? 'scaleX(-1)' : '';
+          el.classList.add('is-front');
+          if (old && old !== el) {
+            old.classList.remove('is-front');
+            old.onended = null;
+            old.pause();
+            if (this.playback && this.playback !== playbackId) {
+              this.reportPlayback(this.playback, 'cancelled', 'superseded');
+            }
+          }
+          this.front = this.front === 0 ? 1 : 0;
+          this.pending = null;
+          this.playback = playbackId || null;
           if (playbackId) this.reportPlayback(playbackId, 'playing');
-        })
-        .catch(() => {
-          // 自动播放被拒 / 元素不可播：如实回 failed，不改播放控制
-          if (!playbackId) return;
-          if (this.playback === playbackId) this.playback = null;
-          this.reportPlayback(playbackId, 'failed', 'play-rejected');
-        });
-      // 点击 Q 弹：等新动画就位后才压（压的是新点击动画的首帧，与浏览器一致）
-      if (this.pendingSquash) {
-        this.pendingSquash = false;
-        this.startSquash(el);
-      }
-      if (this.pendingMove) this.startMoveDrive(el);
+          if (this.pendingSquash) {
+            this.pendingSquash = false;
+            this.startSquash(el);
+          }
+          if (this.pendingMove) this.startMoveDrive(el);
+        },
+        () => {
+          if (this.pending?.gen !== gen) return;
+          window.clearTimeout(loadTimer);
+          el.onerror = null;
+          this.pending = null;
+          if (playbackId) this.reportPlayback(playbackId, 'failed', 'play-rejected');
+        },
+      );
     };
     el.addEventListener('loadeddata', onReady);
+    el.load();
     if (el.readyState >= 2) onReady();
   },
 

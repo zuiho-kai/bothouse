@@ -41,7 +41,7 @@ import type {
 } from '../../shared/state.ts';
 import type { MenuMoreItem } from '../../shared/menu.ts';
 import type { PetCollisionSlot } from '../../shared/physics.ts';
-import type { WorkStatusSnapshot } from '../../shared/work-status.ts';
+import { workActivityText, type WorkStatusSnapshot } from '../../shared/work-status.ts';
 import type { PetCardProps } from './card/props.ts';
 import type { PetRuntime, RuntimePet } from './types.ts';
 import { setClickSoundEnabled } from './click-sound.ts';
@@ -232,7 +232,7 @@ export function createPetMulti(
             if (snap) {
               setWorkStatus(snap);
               for (const [id, slot] of Object.entries(snap.pets ?? {})) {
-                const key = String(slot.state) + '\u0000' + String(slot.task);
+                const key = JSON.stringify([slot.state, slot.task, slot.activity]);
                 const prev = petWorkRef.current[id];
                 if (prev?.key !== key) petWorkRef.current[id] = { key, tick: (prev?.tick ?? 0) + 1 };
               }
@@ -373,7 +373,13 @@ export function createPetMulti(
     ): { workStatus: WorkStatusSnapshot | null; workStatusTick: number } => {
       if (!workOn) return { workStatus: null, workStatusTick: 0 };
       const own = workStatus?.pets?.[id];
-      if (own) return { workStatus: { state: own.state, task: own.task, sessionId: null }, workStatusTick: petWorkRef.current[id]?.tick ?? 0 };
+      if (own) {
+        const task = own.task ?? workActivityText(own.activity, getMenuTextForPage()) ?? null;
+        return {
+          workStatus: { state: own.state, task, sessionId: null },
+          workStatusTick: petWorkRef.current[id]?.tick ?? 0,
+        };
+      }
       return { workStatus, workStatusTick };
     };
 

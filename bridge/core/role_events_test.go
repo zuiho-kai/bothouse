@@ -61,6 +61,80 @@ func TestRoleEventsAggregatePriorityAndSourceIsolation(t *testing.T) {
 	}
 }
 
+func TestRoleEventsReasoningAndExplicitWebTools(t *testing.T) {
+	m := NewManagementServer(0, "test", nil)
+	e := roleTestEngine(m, "deep")
+	const key = "discord:a"
+	session := e.sessions.NewSession(key, "a")
+	session.TryLock()
+	defer session.Unlock()
+
+	e.emitStreamEvent(StreamEventMessage, key, "private input", nil)
+	if role := m.bridgeRoleStates()[0]; role.Status != "thinking" || role.Activity != "" {
+		t.Fatalf("initial turn = %+v, want thinking", role)
+	}
+	for _, tc := range []struct {
+		event        Event
+		wantState    string
+		wantActivity RoleActivity
+	}{
+		{Event{Type: EventToolUse, ToolName: "MCP", Metadata: map[string]any{MetaToolIdentifier: "web_run"}}, "working", RoleActivityResearch},
+		{Event{Type: EventActivity, ToolName: "WebSearch"}, "working", RoleActivityResearch},
+		{Event{Type: EventToolUse, ToolName: "mcp__search_service__web_run"}, "working", RoleActivityResearch},
+		{Event{Type: EventToolUse, ToolName: "google_web_search"}, "working", RoleActivityResearch},
+		{Event{Type: EventToolUse, ToolName: "MCP", ToolInput: "web search in a file"}, "working", ""},
+		{Event{Type: EventActivity}, "thinking", ""},
+	} {
+		e.observeRoleAgentEvent(key, tc.event, nil)
+		if role := m.bridgeRoleStates()[0]; role.Status != tc.wantState || role.Activity != tc.wantActivity {
+			t.Fatalf("%+v = %s/%s, want %s/%s", tc.event, role.Status, role.Activity, tc.wantState, tc.wantActivity)
+		}
+	}
+}
+
+func TestRoleEventsWorkActivitySurvivesSnapshotAndClears(t *testing.T) {
+	m := NewManagementServer(0, "test", nil)
+	e := roleTestEngine(m, "deep")
+	const sessionKey = "discord:a"
+	session := e.sessions.NewSession(sessionKey, "a")
+	session.TryLock()
+	defer session.Unlock()
+	events, done := m.roleEvents.subscribe()
+	defer done()
+
+	for _, tc := range []struct {
+		tool string
+		want RoleActivity
+	}{
+		{"WebSearch", RoleActivityResearch},
+		{"WebFetch", RoleActivityResearch},
+		{"Patch", RoleActivityEdit},
+		{"Bash", RoleActivityCommand},
+		{"unknown", ""},
+	} {
+		e.observeRoleAgentEvent(sessionKey, Event{Type: EventToolUse, ToolName: tc.tool, ToolInput: "private"}, nil)
+		ev := <-events
+		role := m.bridgeRoleStates()[0]
+		if ev.Activity != tc.want || ev.Status != "working" || ev.Text != "" || role.Activity != tc.want {
+			t.Fatalf("%s: event = %+v, snapshot = %+v, want activity %q", tc.tool, ev, role, tc.want)
+		}
+	}
+
+	e.publishRoleActivity(sessionKey, "working", "", RoleActivityWaiting)
+	wait := <-events
+	role := m.bridgeRoleStates()[0]
+	if role.Activity != RoleActivityWaiting || role.BusyCount != 1 || wait.Activity != RoleActivityWaiting {
+		t.Fatalf("waiting: event = %+v, snapshot = %+v", wait, role)
+	}
+	e.publishRoleEvent(sessionKey, "working", "")
+	if role := roleWithEvent(role, <-events); role.Activity != "" || role.BusyCount != 1 {
+		t.Fatalf("resumed: %+v", role)
+	}
+	if role := m.bridgeRoleStates()[0]; role.Activity != "" {
+		t.Fatalf("resumed snapshot: %+v", role)
+	}
+}
+
 func nextRoleSSE(t *testing.T, scanner *bufio.Scanner) (string, []byte) {
 	t.Helper()
 	name := ""

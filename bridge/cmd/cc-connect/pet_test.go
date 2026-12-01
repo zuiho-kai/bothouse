@@ -58,6 +58,23 @@ func TestPetRelayFollowsOnlyBoundRoles(t *testing.T) {
 	}
 }
 
+func TestPetRelayWorkActivityMapping(t *testing.T) {
+	var got []string
+	r := newPetRelay(nil)
+	r.logf = func(string, ...any) {}
+	r.out = func(pet, kind, text string) { got = append(got, pet+"|"+kind+"|"+text) }
+	r.bound["bridge:cat"] = ""
+	r.handle("snapshot", []byte(`{"roles":[{"role_key":"bridge:cat","status":"working","activity":"waiting"}]}`))
+	for _, activity := range []string{"research", "edit", "command", "command", ""} {
+		r.handle("working", []byte(`{"role_key":"bridge:cat","role":{"status":"working","activity":"`+activity+`"}}`))
+	}
+	r.handle("error", []byte(`{"role_key":"bridge:cat","role":{"status":"error"}}`))
+	want := []string{"main|waiting|waiting", "main|thinking|research", "main|working|edit", "main|working|command", "main|working|", "main|error|"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+}
+
 // #549: two bound roles drive two pets, each only with its own role's status and lines.
 func TestPetRelayOnePetPerRole(t *testing.T) {
 	var got []string
@@ -216,7 +233,7 @@ func TestPetRelayRebindToIdleRoleClearsPet(t *testing.T) {
 	r := newPetRelay(nil)
 	r.logf = func(string, ...any) {}
 	r.out = func(pet, kind, text string) { got = append(got, pet+"|"+kind+"|"+text) }
-	r.status = map[string]string{"bridge:cj": "working", "bridge:deep": "idle"}
+	r.status = map[string]string{"bridge:cj": "working"}
 	r.names = map[string]string{"bridge:cj": "C酱", "bridge:deep": "肥鱼"}
 	petRebind(r, map[string]string{"bridge:cj": ""})
 	got = nil

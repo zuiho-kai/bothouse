@@ -1455,7 +1455,10 @@ func (s *appServerSession) handleItemStarted(item map[string]any) {
 	}
 
 	switch itemType {
-	case "agentMessage", "reasoning", "userMessage", "plan", "hookPrompt", "contextCompaction":
+	case "reasoning":
+		s.emit(core.Event{Type: core.EventActivity})
+		return
+	case "agentMessage", "userMessage", "plan", "hookPrompt", "contextCompaction":
 		return
 	}
 
@@ -1478,7 +1481,12 @@ func (s *appServerSession) handleItemStarted(item map[string]any) {
 		server, _ := item["server"].(string)
 		tool, _ := item["tool"].(string)
 		name := strings.Trim(strings.Join([]string{server, tool}, ":"), ":")
-		s.emit(core.Event{Type: core.EventToolUse, ToolName: "MCP", ToolInput: name + "\n" + appServerJSON(item["arguments"])})
+		s.emit(core.Event{
+			Type:      core.EventToolUse,
+			ToolName:  "MCP",
+			ToolInput: name + "\n" + appServerJSON(item["arguments"]),
+			Metadata:  map[string]any{core.MetaToolIdentifier: tool},
+		})
 
 	case "webSearch":
 		query, _ := item["query"].(string)
