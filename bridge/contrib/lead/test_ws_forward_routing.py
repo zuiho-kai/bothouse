@@ -20,6 +20,7 @@ import board as real_board  # noqa: E402
 import _model  # noqa: E402  没写 --model 时 parse/check 原样放行、不调桥（#2075）
 import _extra_action  # noqa: E402  #2167 转话对原话；这里的交接路径不存在，读不到原话就不拦
 import _bounce  # noqa: E402  打回要引原话；这里的交接路径不存在，读不到原话和验收标准就不拦
+import _said  # noqa: E402  打回挂行；交接没有用户原话清单时退回 _bounce 的检查
 import _source  # noqa: E402  转话文本：用户新原话在前，主角色的话标「只作参考」（#1956）；这里的交接路径不存在，不读写文件
 
 
@@ -64,7 +65,7 @@ class ForwardRecipientTest(unittest.TestCase):
             time=types.SimpleNamespace(strftime=lambda fmt: "2026-11-08"),
             PROMPT_MAX=1500, Path=Path,
             forward_forbid=lambda text: "",
-            _model=_model, _source=_source, _extra_action=_extra_action, _bounce=_bounce, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _model=_model, _source=_source, _extra_action=_extra_action, _bounce=_bounce, _said=_said, _local=types.SimpleNamespace(call=lambda *a, **k: None),
         ))
 
     def forward(self, *args):
@@ -421,7 +422,7 @@ class ForwardRecipientTest(unittest.TestCase):
         ns = functions("ws-handoff", {"timer_cmd"}, dict(
             _team=self.team, cc_bin=lambda: "bothouse", KICKOFF="", KICKOFF_DELAY="5s",
             kickoff_maps=lambda *args: "", kickoff_existing=lambda *args: "", kickoff_long=lambda: "", Path=Path, re=re, SOURCE="source", _QUOTE_SEC="quote",
-            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _extra_action=_extra_action, _bounce=_bounce, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _extra_action=_extra_action, _bounce=_bounce, _said=_said, _local=types.SimpleNamespace(call=lambda *a, **k: None),
         ))
         cmd = ns["timer_cmd"]("discord:ws3", self.notes, "task", 362, project="deep")
         self.assertEqual(cmd[cmd.index("-p")+1], "deep")
