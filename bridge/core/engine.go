@@ -182,7 +182,6 @@ type Engine struct {
 	startedAt             time.Time
 
 	providerSaveFunc        func(providerName string) error
-	accountHomeSaveFunc     func(option, dir string) error
 	providerAddSaveFunc     func(p ProviderConfig) error
 	providerRemoveSaveFunc  func(name string) error
 	providerModelSaveFunc   func(providerName, model string) error

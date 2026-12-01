@@ -21,13 +21,8 @@ func accountHomeOf(a Agent) string {
 	return ""
 }
 
-// SetAccountHomeSaveFunc sets how a switch is kept in config.toml (option = the agent's option key).
-func (e *Engine) SetAccountHomeSaveFunc(fn func(option, dir string) error) {
-	e.accountHomeSaveFunc = fn
-}
-
-// AccountHome is the login directory the project's agent runs with ("" = the CLI's default login).
-func (e *Engine) AccountHome() (string, error) {
+// engineAccountHome is the login directory the project's agent runs with ("" = the CLI's default login).
+func engineAccountHome(e *Engine) (string, error) {
 	s, ok := e.agent.(AccountHomeSwitcher)
 	if !ok {
 		return "", ErrNoAccountHome
@@ -35,9 +30,9 @@ func (e *Engine) AccountHome() (string, error) {
 	return s.AccountHome(), nil
 }
 
-// SwitchAccountHome points the project's agent (and its workspace agents) at dir and keeps it in
-// config.toml. changed = false when it already ran there.
-func (e *Engine) SwitchAccountHome(dir string) (changed bool, err error) {
+// switchAccountHome points the project's agent (and its workspace agents) at dir; save keeps it in
+// config.toml (option = the agent's option key). changed = false when it already ran there.
+func switchAccountHome(e *Engine, dir string, save func(option, dir string) error) (changed bool, err error) {
 	s, ok := e.agent.(AccountHomeSwitcher)
 	if !ok {
 		return false, ErrNoAccountHome
@@ -46,8 +41,8 @@ func (e *Engine) SwitchAccountHome(dir string) (changed bool, err error) {
 	if s.AccountHome() == dir {
 		return false, nil
 	}
-	if e.accountHomeSaveFunc != nil {
-		if err := e.accountHomeSaveFunc(s.AccountHomeOption(), dir); err != nil {
+	if save != nil {
+		if err := save(s.AccountHomeOption(), dir); err != nil {
 			return false, err
 		}
 	}

@@ -17,16 +17,16 @@ func TestSwitchAccountHome(t *testing.T) {
 	ag := &accountAgent{}
 	e := NewEngine("test", ag, nil, "", LangEnglish)
 	var saved []string
-	e.SetAccountHomeSaveFunc(func(option, dir string) error { saved = append(saved, option+"="+dir); return nil })
+	save := func(option, dir string) error { saved = append(saved, option+"="+dir); return nil }
 	ws := &accountAgent{}
 	e.workspacePool = newWorkspacePool(DefaultWorkspaceIdleTimeout)
 	e.workspacePool.GetOrCreate("/w").agent = ws
 
-	changed, err := e.SwitchAccountHome(" /acct/b ")
+	changed, err := switchAccountHome(e, " /acct/b ", save)
 	if err != nil || !changed || ag.home != "/acct/b" || ws.home != "/acct/b" {
 		t.Fatalf("switch: changed=%v err=%v agent=%q ws=%q", changed, err, ag.home, ws.home)
 	}
-	if changed, _ := e.SwitchAccountHome("/acct/b"); changed {
+	if changed, _ := switchAccountHome(e, "/acct/b", save); changed {
 		t.Fatal("same account again must not change anything")
 	}
 	if len(saved) != 1 || saved[0] != "account_home=/acct/b" {
@@ -36,7 +36,7 @@ func TestSwitchAccountHome(t *testing.T) {
 		t.Fatal("accountHomeOf")
 	}
 	plain := NewEngine("test", &stubAgent{}, nil, "", LangEnglish)
-	if _, err := plain.SwitchAccountHome("/x"); err != ErrNoAccountHome {
+	if _, err := switchAccountHome(plain, "/x", nil); err != ErrNoAccountHome {
 		t.Fatalf("want ErrNoAccountHome, got %v", err)
 	}
 }

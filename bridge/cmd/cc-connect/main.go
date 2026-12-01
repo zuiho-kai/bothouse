@@ -708,6 +708,7 @@ func runMain() {
 			port = 9820
 		}
 		mgmtSrv = core.NewManagementServer(port, cfg.Management.Token, cfg.Management.CORSOrigins)
+		mgmtSrv.SetAccountHomeSave(config.SaveAgentOption) // #2230
 		mgmtSrv.SetHost(cfg.Management.Host)
 		mgmtSrv.SetUsageLedger(usageLedger)
 		mgmtSrv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageSources...))
@@ -1461,9 +1462,6 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 	projName := proj.Name
 	engine.SetProviderSaveFunc(func(providerName string) error {
 		return config.SaveActiveProvider(projName, providerName)
-	})
-	engine.SetAccountHomeSaveFunc(func(option, dir string) error {
-		return config.SaveAgentOption(projName, option, dir)
 	})
 	engine.SetProviderAddSaveFunc(func(p core.ProviderConfig) error {
 		cp := config.ProviderConfig{

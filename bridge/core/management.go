@@ -70,6 +70,7 @@ type ManagementServer struct {
 	stopCancel context.CancelFunc
 
 	setupFeishuSave      func(req FeishuSetupSaveRequest) error
+	accountHomeSave      func(project, option, dir string) error // #2230: keeps a switched account in config.toml
 	setupWeixinSave      func(req WeixinSetupSaveRequest) error
 	addPlatformToProject func(projectName, platType string, opts map[string]any, workDir, agentType string) error
 	hotLoad              func() HotLoadResult    // starts the projects in config.toml that are not running yet
@@ -132,6 +133,11 @@ func NewManagementServer(port int, token string, corsOrigins []string) *Manageme
 
 // SetHost sets the listen address ("" = all interfaces, "127.0.0.1" = this machine only).
 func (m *ManagementServer) SetHost(host string) { m.host = host }
+
+// SetAccountHomeSave sets how an account switch is kept in config.toml (#2230).
+func (m *ManagementServer) SetAccountHomeSave(fn func(project, option, dir string) error) {
+	m.accountHomeSave = fn
+}
 
 func (m *ManagementServer) RegisterEngine(name string, e *Engine) {
 	m.mu.Lock()
@@ -967,7 +973,7 @@ func (m *ManagementServer) handleProjectRoutes(w http.ResponseWriter, r *http.Re
 	case "persona":
 		m.handleProjectPersona(w, r, engine)
 	case "account-home":
-		m.handleProjectAccountHome(w, r, engine)
+		m.handleProjectAccountHome(w, r, projName, engine)
 	default:
 		mgmtError(w, http.StatusNotFound, "not found")
 	}
@@ -2521,10 +2527,10 @@ func (m *ManagementServer) handleSkillPresets(w http.ResponseWriter, r *http.Req
 
 // handleProjectAccountHome: GET the login directory the project's agent runs with, POST {"home": dir}
 // to switch it ("" = the CLI's default login). #2230
-func (m *ManagementServer) handleProjectAccountHome(w http.ResponseWriter, r *http.Request, e *Engine) {
+func (m *ManagementServer) handleProjectAccountHome(w http.ResponseWriter, r *http.Request, project string, e *Engine) {
 	switch r.Method {
 	case http.MethodGet:
-		home, err := e.AccountHome()
+		home, err := engineAccountHome(e)
 		if err != nil {
 			mgmtError(w, http.StatusBadRequest, err.Error())
 			return
@@ -2542,7 +2548,11 @@ func (m *ManagementServer) handleProjectAccountHome(w http.ResponseWriter, r *ht
 			mgmtError(w, http.StatusBadRequest, "home must be an absolute path")
 			return
 		}
-		changed, err := e.SwitchAccountHome(*body.Home)
+		var save func(option, dir string) error
+		if m.accountHomeSave != nil {
+			save = func(option, dir string) error { return m.accountHomeSave(project, option, dir) }
+		}
+		changed, err := switchAccountHome(e, *body.Home, save)
 		if err != nil {
 			status := http.StatusInternalServerError
 			if errors.Is(err, ErrNoAccountHome) {
