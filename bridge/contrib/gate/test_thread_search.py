@@ -44,6 +44,20 @@ class IndexThreadField(unittest.TestCase):
         # 标注里的 t编号、题述不算进一楼正文：查帖编号查不到
         self.assertEqual(self.idx.search("t0123456789"), [])
 
+    def test_head_only_floors_capped_per_thread(self):
+        # 11-30 eval-b「能不能搞搞rsi和开销降低」：50 楼的兜底帖页标题带「能不能」，帖分加到每一楼，前 20 条候选全是它。
+        # 只靠帖标题进来的楼每帖最多 HEAD_ONLY_PER_THREAD 楼；正文命中的楼不限。
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a").mkdir()
+            (d / "a/README.md").write_text("x", encoding="utf-8")
+            (d / "a/big.md").write_text("# 家规能不能机判\n" + "".join(f"- 第{i}条规矩说明文字\n" for i in range(30)), encoding="utf-8")
+            (d / "a/rsi.md").write_text("# 推理调度\n- rsi 开销降低了一半\n", encoding="utf-8")
+            idx = search.Index(d)
+            got = idx.search("能不能搞搞rsi和开销降低", k=10)
+            self.assertIn(("a/rsi.md", 2), [(r, n) for r, n, _ in got])
+            self.assertEqual(sum(r == "a/big.md" for r, _, _ in got), search.HEAD_ONLY_PER_THREAD + 1)  # 标题行正文命中，另外 3 楼
+
     def test_heads(self):
         h = self.idx.heads()
         self.assertEqual(h[("ai/h3.md", 7)], "[H3] 生视频现状 这帖管本机生视频能不能跑")

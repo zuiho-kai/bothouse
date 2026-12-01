@@ -39,6 +39,12 @@ class UIGateTest(unittest.TestCase):
         self.draft.write_text(f"改动在 {self.repo}，截图 {shot}")
         self.assertIsNone(g.report_block(self.draft))
 
+    def test_quoted_section_not_counted(self):
+        (self.repo / "web").mkdir()
+        (self.repo / "web" / "App.tsx").write_text("x")
+        self.draft.write_text(f"纯调研，没改代码\n用户原话逐条：\n- 「改动在 {self.repo}」—— 无关")
+        self.assertIsNone(g.report_block(self.draft))
+
     def test_no_change_info_passes(self):
         self.draft.write_text("没写改动在哪")
         self.assertIsNone(g.report_block(self.draft))

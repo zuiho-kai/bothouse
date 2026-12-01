@@ -18,7 +18,7 @@ function mountProtocolSelect() {
   if (!host) return;
   protocolSelect = createSelect(
     [
-      { value: 'openai-compatible', label: 'OpenAI 兼容' },
+      { value: 'openai-compatible', label: t('openAiCompatible') },
       { value: 'anthropic', label: 'Anthropic' },
     ],
     'openai-compatible',
@@ -33,8 +33,8 @@ function mountBalanceSelect() {
   if (!host) return;
   balanceSelect = createSelect(
     [
-      { value: '', label: '不查询余额' },
-      { value: 'deepseek-official', label: 'DeepSeek 官方' },
+      { value: '', label: t('noBalanceProvider') },
+      { value: 'deepseek-official', label: t('deepseekOfficial') },
       { value: 'opencode-go', label: 'opencode Go' },
       { value: 'commandcode', label: 'commandcode' },
     ],
@@ -86,14 +86,19 @@ function wireTabs() {
 
 async function loadPets() {
   const status = byId('pet-status');
-  setStatus(status, '正在读取本机配置…');
+  setStatus(status, t('loadingConfig'));
   try {
     const config = await callApi('GET', '/config');
     const meta = await callApi('GET', '/config/meta').catch(() => null);
-    if (!config || config.ok === false || !config.main) throw new Error('读取配置失败：宿主没有返回可用的配置。');
+    if (!config || config.ok === false || !config.main) throw new Error(t('configLoadFailed'));
     state.meta = meta;
     initDrafts(config);
     renderPetsPanel();
+    if (OPEN_MENU_LANGUAGE) {
+      const language = byId('g-locale');
+      language?.scrollIntoView({ block: 'center' });
+      language?.querySelector('button')?.focus({ preventScroll: true });
+    }
     byId('pet-save').disabled = false;
     setStatus(status, '');
   } catch (error) {
@@ -106,7 +111,7 @@ async function loadAi() {
   try {
     populateAi(await aiRequest('GET'));
     byId('save').disabled = false;
-    setStatus(status, '设置只在本机保存。');
+    setStatus(status, t('settingsLocal'));
   } catch (error) {
     setStatus(status, (error && error.message) || String(error), 'error');
   }
@@ -114,7 +119,7 @@ async function loadAi() {
 
 function boot() {
   wireTabs();
-  selectTab('chat');
+  selectTab(OPEN_MENU_LANGUAGE ? 'config' : 'chat');
   // 刷新后地址栏里的令牌已被清掉，此时靠首次访问换来的 HttpOnly cookie 继续；
   // cookie 也没了的时候，各面板自己的请求会失败并显示重新打开设置的提示。
   mountProtocolSelect();

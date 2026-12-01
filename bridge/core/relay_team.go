@@ -15,7 +15,7 @@ import (
 // The work key is also the role-event session key for that relay: the roles
 // snapshot already names this work by that key, so events published under it
 // update the one busy entry instead of adding a second.
-func (e *Engine) teamBeginRelay(sourceSessionKey string) (string, func(teamWorkOutcome)) {
+func (e *Engine) teamBeginRelay(fromProject, sourceSessionKey, targetSessionKey string) (string, func(teamWorkOutcome)) {
 	relays := &e.relaySessions
 	relays.mu.Lock()
 	relays.nextWork++
@@ -25,9 +25,11 @@ func (e *Engine) teamBeginRelay(sourceSessionKey string) (string, func(teamWorkO
 		Busy: true, Worked: true, Since: time.Now(),
 	}}
 	if relays.work == nil {
-		relays.work = make(map[string]struct{})
+		relays.work = make(map[string]activityRelay)
 	}
-	relays.work[key] = struct{}{}
+	relays.work[key] = activityRelay{
+		fromProject: fromProject, fromSessionKey: sourceSessionKey, toSessionKey: targetSessionKey,
+	}
 	relays.mu.Unlock()
 	roleEventKey := ""
 	if t := e.team; t != nil {

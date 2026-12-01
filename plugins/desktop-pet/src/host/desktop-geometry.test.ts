@@ -52,6 +52,8 @@ test('physical top alignment includes bottomPad and matches the actual clickable
   const hit = spriteHitRect(bounds);
   assert.equal(hit.top, 0);
   const centerX = (hit.left + hit.right) / 2;
-  assert.equal(pointerZone(bounds, { x: centerX, y: hit.top - 1 }), 'margin');
+  assert.equal(pointerZone(bounds, { x: hit.left + 1, y: hit.top - 1 }), 'margin');
+  assert.equal(pointerZone(bounds, { x: centerX, y: hit.top - 6 }), 'margin');
+  assert.equal(pointerZone(bounds, { x: centerX, y: hit.top - 1 }), 'body', 'painted crown extends above the body');
   assert.equal(pointerZone(bounds, { x: centerX, y: hit.top + 1 }), 'body');
 });

@@ -2,7 +2,7 @@
  * 菜单首项按宿主形态自动分派的契约测试（宿主 = DSH 桌面应用 / dsh web / 独立模式）。
  *
  * 需求：三种形态下同一个工具项要有三种去向与文案——桌面应用「打开软件」（把主窗口叫回前台）、
- * 独立模式「打开 AI 设置」（本机设置页）、dsh web「打开网站」（DSH 站点）。
+ * 独立模式「打开桌宠设置」（本机设置页）、dsh web「打开网站」（DSH 站点）。
  * 判定逻辑已抽成纯函数 {@link resolveOpenTarget}，直接断言行为；两侧装配（宿主注入与 helper 解析）
  * 各自构建、无法互相 import，仍用源码断言守住接线。
  */
@@ -10,6 +10,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { resolveOpenTarget } from './plugin/desktop/spawn.ts';
 
 /** 包内文件源码（守卫用；相对 src/host/ 解析） */
@@ -64,6 +65,44 @@ describe('resolveOpenTarget：形态判定', () => {
   });
 });
 
+test('the menu language shortcut opens pet preferences when the normal shortcut opens the dashboard', () => {
+  const handlers = new Map<string, (event: unknown, payload: unknown) => void>();
+  const opened: string[] = [];
+  const bridge = runInNewContext(readSource('../../runtime/electron-helper/main/ipc.js') + '\nregisterIpc', {
+    module: { exports: {} },
+    require: () => ({}),
+    process: {
+      env: {
+        DSH_PET_SITE_URL: 'http://127.0.0.1:3080/standalone-ai/#token=test-only',
+      },
+    },
+    URL,
+  }) as (deps: Record<string, unknown>) => void;
+  bridge({
+    ipcMain: {
+      on: (name: string, handler: (event: unknown, payload: unknown) => void) => handlers.set(name, handler),
+      handle() {},
+    },
+    shell: {
+      openExternal: async (url: string) => {
+        opened.push(url);
+      },
+    },
+    openTarget: 'standalone',
+    bothouseAdminUrl: 'http://127.0.0.1:9820/',
+  });
+
+  const open = handlers.get('pet:open-site');
+  assert.ok(open);
+  open({}, { url: 'http://127.0.0.1:3080' });
+  open({}, { url: 'http://127.0.0.1:3080', section: 'menu-language' });
+  open({}, { url: 'https://example.com', section: 'menu-language' });
+  assert.deepEqual(opened, [
+    'http://127.0.0.1:9820/',
+    'http://127.0.0.1:3080/standalone-ai/?section=menu-language#token=test-only',
+  ]);
+});
+
 describe('装配接线：宿主注入 → helper 解析 → 渲染端文案', () => {
   test('宿主：桌面应用判定 + 三态注入', () => {
     assert.ok(
@@ -90,7 +129,7 @@ describe('装配接线：宿主注入 → helper 解析 → 渲染端文案', ()
       'dsh:// 失败要回落成打开站点（协议未注册时不能"点了没反应"）',
     );
     assert.ok(
-      /const openSite = \(url\) => \{[\s\S]*?shell\.openExternal\(target\)/.test(main),
+      /const openSite = \(url, section\) => \{[\s\S]*?shell\.openExternal\(target\)/.test(main),
       'site 路径（含回落）必须仍是原来那条打开站点的实现',
     );
     assert.ok(
@@ -107,12 +146,14 @@ describe('装配接线：宿主注入 → helper 解析 → 渲染端文案', ()
       "constants.js 必须从 query 读三态且默认 'web'",
     );
     assert.ok(
-      /\{ desktop: '打开软件', standalone: '打开 AI 设置', web: '打开网站' \}/.test(sprite),
-      '三种形态必须有三种文案，web 不得再显示「打开 AI 设置」',
+      /\{ desktop: 'openDesktop', standalone: 'openStandalone', web: 'openWeb' \}/.test(sprite),
+      '三种形态必须用各自的本地化文案键',
     );
     assert.ok(
-      /label: OPEN_LABEL\[OPEN_TARGET\],\s*action: 'open-site'/.test(sprite),
-      '文案由查表决定，但 action 仍是 open-site（另一端只认这个动作名；hint 只是视觉提示，允许夹在中间换行）',
+      /label: CONFIG\.opensBothouseDashboard \? text\.openBothouseDashboard : text\[OPEN_LABEL\[OPEN_TARGET\]\],\s*action: 'open-site'/.test(
+        sprite,
+      ),
+      '有 bothouse 管理页时文案应对应管理页，action 仍是 open-site',
     );
   });
 

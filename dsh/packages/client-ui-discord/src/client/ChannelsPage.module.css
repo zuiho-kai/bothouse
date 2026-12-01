@@ -103,10 +103,35 @@
 }
 
 .chat {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+}
+
+.dropOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--dsw-alias-bg-base) 72%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.dropCard {
+  padding: 20px 28px;
+  border: 2px dashed var(--dsw-alias-state-business-primary);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.14);
 }
 
 .chatHead {
@@ -1797,6 +1822,31 @@
 .runStrip[data-state='failed'] .runIcon { background: var(--dsw-alias-state-error-primary); }
 .runSteps { margin-top: 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.55; }
 .runSteps p { margin: 0; }
+.runNarration {
+  margin: 5px 0 4px 2px;
+  padding: 2px 0 2px 9px;
+  border-left: 2px solid color-mix(in srgb, var(--dsw-alias-state-business-primary) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.runNarrationLine {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.runNarration[data-state='completed'] .runNarrationLine,
+.runNarration[data-state='failed'] .runNarrationLine,
+.runNarration[data-state='cancelled'] .runNarrationLine {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .runStrip .cardButtons { margin-top: 6px; }
 @keyframes channels-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .runStrip[data-state='running'] .runIcon { animation-duration: 2.4s; } }

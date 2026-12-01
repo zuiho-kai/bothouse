@@ -6,6 +6,7 @@
  * @module dsh-pet/src/host/routes/chat
  */
 import { readAllConfig, sliceMemoryRounds } from '../config.ts';
+import { resolveLocale, type Language } from '../../locales/index.ts';
 import { parseImageAttachment, type PetImageRef, type PetImageSink } from '../image-attachment.ts';
 import type { PetRouteDeps, RouteInput } from './types.ts';
 import type { RouteResult } from '../http.ts';
@@ -17,7 +18,7 @@ type ImageAdmission =
 
 /** 对话领域：未命中返回 undefined，命中返回应答。 */
 export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): Promise<RouteResult | undefined> {
-  const { configPaths, log, memoryPath, memoryRounds, readMemory, requirePet } = deps;
+  const { configPaths, log, memoryPath, memoryRounds, readChatHistory, requirePet } = deps;
   const { body, method, rest, url } = input;
 
   // 已删宠物的残留历史：配置里已经没有这只宠物，GET /chat 读不到它，也就清不掉。
@@ -34,7 +35,7 @@ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): P
 
   // 对话：GET /chat 读最近记忆窗口（截尾 chatMemoryRounds 轮，一次读、不是轮询），
   // POST /chat 携带历史生成回复并写入记忆，DELETE /chat 删除记忆（按轮或整只）。
-  // 记忆唯一读写方是 host（memory.json），浏览器与桌面天然共享同一份。
+  // 宿主使用 memory.json；接入 bothouse 时由桥接服务保存对话，DELETE 只隐藏已选记录。
   if (rest === 'chat') {
     if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') return methodNotAllowed();
     try {
@@ -65,9 +66,9 @@ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): P
       const who = requirePet(url.searchParams, cfg, { surface: method === 'POST' });
       if (!who.ok) return who.res;
       const petId = who.petId;
+      const language = resolveLocale(who.locale, input.systemLanguage);
       if (method === 'GET') {
-        const mem = await readMemory();
-        const rawMessages = mem[who.entry]?.[petId]?.messages;
+        const rawMessages = await readChatHistory(petId, who.entry, language);
         // 记忆文件是合法 JSON 但 messages 不是数组时，slice() 会抛 slice is not a function：
         // 按空历史处理并记一行日志，不因为一条坏数据让整个历史接口报错。
         const list = Array.isArray(rawMessages) ? rawMessages.filter((m) => m && typeof m.content === 'string') : [];
@@ -80,8 +81,8 @@ export async function handleChatRoutes(deps: PetRouteDeps, input: RouteInput): P
         const messages = sliceMemoryRounds(list, rounds);
         return okResult({ ok: true, messages, rounds });
       }
-      if (method === 'DELETE') return okResult(await deps.deleteHistory(petId, tsList));
-      return await postChat(deps, petId, body);
+      if (method === 'DELETE') return okResult(await deps.deleteHistory(petId, tsList, language));
+      return await postChat(deps, petId, body, language);
     } catch (e) {
       // 配置已由 readAllConfig 保证正确（不再有 config-error 分支）；其余（IO/LLM）→ generate-error
       return failResult('generate-error', e instanceof Error ? e.message : String(e));
@@ -114,9 +115,15 @@ function parseTsList(raws: readonly string[]): number[] | null {
  * @param deps - 路由依赖。
  * @param petId - 已校验存在的宠物 id。
  * @param body - 请求体原文；不是合法 JSON 时回 400。
+ * @param language - 当前界面语言。
  * @returns 与加入图片前同形的应答：成功只带 `text`（配图时另有 `image`）。
  */
-async function postChat(deps: PetRouteDeps, petId: string, body: string | undefined): Promise<RouteResult> {
+async function postChat(
+  deps: PetRouteDeps,
+  petId: string,
+  body: string | undefined,
+  language: Language,
+): Promise<RouteResult> {
   let parsed: Record<string, unknown>;
   try {
     parsed = (JSON.parse(body ?? 'null') as Record<string, unknown> | null) ?? {};
@@ -129,7 +136,7 @@ async function postChat(deps: PetRouteDeps, petId: string, body: string | undefi
   // 图片缺省时直接返回空结论，下面的调用与加入图片前逐字一致（回归测试钉的就是这条）
   const admitted = await admitImage(deps, parsed.attachment);
   if (!admitted.ok) return admitted.res;
-  return okResult(await deps.chatWithPet(petId, text, admitted.ref));
+  return okResult(await deps.chatWithPet(petId, text, admitted.ref, language));
 }
 
 /**

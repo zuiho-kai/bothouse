@@ -13,7 +13,6 @@ import { resolvePetSizePx } from '../../../shared/pet-size.ts';
 import { makeBalanceBubble, makeWhisperBubble } from '../../bubble.ts';
 import { makeTodoBubble } from '../../todo-bubble.ts';
 import { petBridge } from '../../settings.ts';
-import { playClickSound } from '../click-sound.ts';
 import { createMenuActions, type MenuActions } from '../menu-actions.ts';
 import { derivePetMetrics, petRootStyle, petStageStyle } from '../motion/geometry.ts';
 import { makePlaybackReporter } from '../playback-report.ts';
@@ -180,6 +179,7 @@ export function createCardRuntime(rt: PetRuntime) {
       card,
       cfgRef,
       drag,
+      getMenuText: props.getMenuText,
       live: liveRef,
       menuItemsRef,
       motion,
@@ -296,23 +296,22 @@ export function createCardRuntime(rt: PetRuntime) {
       marginX: margin.x,
       marginY: margin.y,
       name: cfg.name,
-      onClick: () => {
+      onClick: (e) => {
         // 拖拽守卫必须在睡觉分支之前：指针捕获后浏览器一定会在松手时补发一次 click，
         // 它不是点击（拖了多久都一样）。醒着时这条由 drag.onClick 内部判，睡觉分支绕过了那里。
         if (drag.justDragged() || drag.isActive()) return;
         const phase = liveRef.current.flow?.sleepPhase() ?? null;
-        // 真睡着（循环中或醒来过渡）：点一下 = 叫醒。挤压与音效照常，
+        // 真睡着（循环中或醒来过渡）：点一下 = 叫醒。点击挤压照常，
         // 但不播点击回应动画——这一下的产物是「起来」。
         if (phase !== null && phase !== 'start') {
           const front = ownAnim.frontVideo();
           if (front) liveRef.current.squash.start(front);
-          playClickSound();
           void postAction(ROUTE_PATH + '/wake?pet=' + encodeURIComponent(cfg.id));
           return;
         }
-        // 入睡过渡里被点：这次入睡作废，按普通点击处理（挤压 + 音效 + 点击回应），不再播「起来」
+        // 入睡过渡里被点：这次入睡作废，按普通点击处理（挤压 + 点击回应），不再播「起来」
         if (phase === 'start') void postAction(ROUTE_PATH + '/wake?pet=' + encodeURIComponent(cfg.id));
-        drag.onClick();
+        drag.onClick(e);
       },
       onContextMenu: entry.handleContextMenu,
       onPointerDown: drag.onPointerDown,

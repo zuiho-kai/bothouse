@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ccconnect "github.com/chenhg5/cc-connect"
@@ -74,6 +75,21 @@ func validDSHMemberName(name string) bool {
 	return dshMemberName.MatchString(name)
 }
 
+// bridgeDataDir: the running bridge's data directory (cfg.DataDir), set by SetBridgeDataDir.
+var bridgeDataDir atomic.Pointer[string]
+
+// SetBridgeDataDir tells core the data directory this bridge runs with (cfg.DataDir, which also
+// follows data_dir in the --config file), so the channel data goes with it the same way it goes
+// with BOTHOUSE_DATA_DIR. Before, only the environment counted: a bridge started with its own
+// config and data_dir still read and wrote the live ~/.conest-collab (#2190 审查 13).
+func SetBridgeDataDir(dir string) {
+	if dir == "" {
+		bridgeDataDir.Store(nil)
+		return
+	}
+	bridgeDataDir.Store(&dir)
+}
+
 // collabDataDir mirrors dsh/collab/cordis.patch.yml, including explicit overrides.
 // ~/.bothouse and ~/.cc-connect are the bridge's own defaults, not an isolated directory: a parent
 // that leaves BOTHOUSE_DATA_DIR alone still hands the child that path (openDSHWeb), and the
@@ -85,6 +101,9 @@ func collabDataDir() string {
 	}
 	home, _ := os.UserHomeDir()
 	data := ccconnect.DataDir(home)
+	if d := bridgeDataDir.Load(); d != nil && *d != "" {
+		data = *d
+	}
 	for _, name := range []string{".bothouse", ".cc-connect"} {
 		if filepath.Clean(data) == filepath.Join(home, name) {
 			return filepath.Join(home, ".conest-collab")
@@ -504,6 +523,9 @@ func openDSHWeb(ctx context.Context, configuredDataDir string) (DSHWeb, error) {
 		if err := stopDSHWebForImport(prev.PID); err != nil {
 			return DSHWeb{}, err
 		}
+	}
+	if err := StopChannelPageForDSH(); err != nil {
+		return DSHWeb{}, err
 	}
 	logPath := filepath.Join(filepath.Dir(statePath), "dsh-web.log")
 	// The same candidates the self-heal reads (dshWebLogPaths): a release update leaves the running

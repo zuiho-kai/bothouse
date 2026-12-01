@@ -305,6 +305,7 @@ func petRun(cfg *config.Config, paths petPaths) error {
 	if err != nil {
 		return err
 	}
+	go api.followDesktopChat(ctx)
 	child := exec.Command(argv[0], append(argv[1:], "--port", strconv.Itoa(port))...)
 	child.Env = append(os.Environ(), "BOTHOUSE_PET_API="+apiURL, "BOTHOUSE_PET_TOKEN="+api.secret,
 		"BOTHOUSE_ADMIN_URL="+managementURL(cfg))
@@ -504,12 +505,11 @@ type petRole struct {
 }
 
 type petEvent struct {
-	Type       string  `json:"type"`
-	RoleKey    string  `json:"role_key"`
-	SessionKey string  `json:"session_key"`
-	Text       string  `json:"text"`
-	Draft      bool    `json:"draft"`
-	Role       petRole `json:"role"`
+	Type    string  `json:"type"`
+	RoleKey string  `json:"role_key"`
+	Text    string  `json:"text"`
+	Draft   bool    `json:"draft"`
+	Role    petRole `json:"role"`
 }
 
 type petBinding struct {
@@ -656,6 +656,20 @@ func (r *petRelay) readSSE(body io.Reader) error {
 }
 
 func (r *petRelay) handle(kind string, data []byte) {
+	if kind == "desktop-reply" {
+		var ev petEvent
+		if json.Unmarshal(data, &ev) != nil || strings.TrimSpace(ev.Text) == "" {
+			return
+		}
+		r.mu.Lock()
+		_, bound := r.bound[ev.RoleKey]
+		assignment := r.assign[ev.RoleKey]
+		r.mu.Unlock()
+		if bound && assignment.Pet != "" {
+			r.sayToPet(assignment.Pet, ev.Text, true)
+		}
+		return
+	}
 	if kind == "snapshot" {
 		var snap struct {
 			Roles []petRole `json:"roles"`
@@ -691,17 +705,12 @@ func (r *petRelay) handle(kind string, data []byte) {
 		return
 	}
 	r.logf("%s %s", ev.RoleKey, ev.Type)
-	if ev.SessionKey != "" {
-		r.talk.seen(ev.RoleKey, ev.SessionKey)
-	}
 	switch ev.Type {
 	case "speech":
 		// Drafts are rewritten until final; like the sample plugins, only the final text is shown.
 		if !ev.Draft && strings.TrimSpace(ev.Text) != "" {
-			// A reply to the pet's 对话 goes back in the chat panel, which bubbles it itself.
-			if !r.talk.spoke(ev.RoleKey, ev.SessionKey, ev.Text) {
-				r.say(ev.RoleKey, ev.Text)
-			}
+			r.talk.spoke(ev.RoleKey, ev.Text)
+			r.say(ev.RoleKey, ev.Text)
 		}
 	case "celebrate", "error":
 		// One-off: play it even though the role status may already be back to idle.
@@ -807,19 +816,26 @@ func (r *petRelay) resend() {
 }
 
 func (r *petRelay) say(role, text string) {
-	text = strings.TrimSpace(text)
 	r.mu.Lock()
 	pet := r.petOf(role)
 	r.mu.Unlock()
+	r.sayToPet(pet, text, false)
+}
+
+func (r *petRelay) sayToPet(pet, text string, chatReply bool) {
+	text = strings.TrimSpace(text)
 	if r.out != nil {
 		r.out(pet, "speech", text)
 		return
 	}
 	// No lock: without one, /broadcast behaves as before (openapi.yaml /lock「无锁时…行为与改造前逐字一致」).
-	if err := r.pet.do("POST", "/broadcast?pet="+url.QueryEscape(pet), map[string]any{"text": text}); err != nil {
+	body := map[string]any{"text": text}
+	if chatReply {
+		body["chatReply"] = true
+		body["anim"] = false
+	}
+	if err := r.pet.do("POST", "/broadcast?surface=any&pet="+url.QueryEscape(pet), body); err != nil {
 		r.logf("broadcast %s: %v", pet, err)
-	} else {
-		r.logf("bubble %s: %s", pet, text)
 	}
 }
 

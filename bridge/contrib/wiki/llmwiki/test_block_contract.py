@@ -163,6 +163,22 @@ class BlockContract(unittest.TestCase):
         self.assertEqual(json.loads((self.repo / c.CATALOG).read_text())["plan"], plan)
         self.assertEqual(coverage["plan"]["moves"][0]["block"], row["id"])
 
+    def test_check_3000_old_by_3000_new_blocks_is_fast(self):
+        """回归（11-30 克隆恢复卡 3 分钟+）：check() 每个旧块扫全部新块、每对跑一次帖标注正则。3000×3000 要在 2 秒内（旧写法本机 6 秒+）。"""
+        c, N = I.block_contract, 3000
+        old = "".join(f"- old fact {i}: {i} units <!-- 帖 t{i:010x}·1楼 结论 题「对象 {i}」 -->\n" for i in range(N))
+        (self.repo / "misc/source.md").write_text(PAGE + old, encoding="utf-8")
+        self.commit("200 tagged blocks")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        refs = c.catalog(self.repo, self.repo, coverage)
+        coverage["plan"] = c.plan_output(c.PLAN_PREFIX + json.dumps(dict(moves=[], updates=[])), refs)
+        new = "".join(f"- new fact {i}: {i} units\n" for i in range(N))
+        (self.repo / "misc/source.md").write_text(PAGE + old + new, encoding="utf-8")
+        getattr(c.key, "cache_clear", lambda: None)()
+        t = time.monotonic()
+        self.assertEqual(c.check(self.repo, coverage, c.working_tree(self.repo)), [])
+        self.assertLess(time.monotonic() - t, 2.0)
+
     def test_numbered_references_do_not_repair_unknown_or_malformed_ids(self):
         c = I.block_contract
         coverage = c.freeze(self.repo, ["HEAD"])

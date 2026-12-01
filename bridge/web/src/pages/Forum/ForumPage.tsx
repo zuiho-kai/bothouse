@@ -157,6 +157,11 @@ export default function ForumPage() {
     try {
       const r = await getForum({ q: query, offset: 0, limit: LIMIT });
       if (n !== seq.current) return;
+      if (r.forum?.site) {
+        // new forum switched on (#2224): whole-page jump; replace so Back skips this tab instead of bouncing here again
+        window.location.replace(r.forum.site);
+        return;
+      }
       setData(r);
       setMore([]);
       setError('');

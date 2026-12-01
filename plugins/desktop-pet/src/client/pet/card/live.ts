@@ -34,8 +34,6 @@ export interface CardLive {
   stopMove: () => void;
   /** 把悬浮提示摆到光标旁。 */
   placeTip: (x: number, y: number) => void;
-  /** 悬浮提示当前是否点亮。 */
-  tipOn: () => boolean;
   /** 本地解冻并释放宿主锁。 */
   releaseLock: () => void;
 }
