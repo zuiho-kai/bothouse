@@ -434,3 +434,22 @@ func TestTurnSpendWatch_FiredQueuedTimerWithoutDescription(t *testing.T) {
 		t.Fatalf("w.name = %q, want %q", w.name, "restart recording")
 	}
 }
+
+func TestReadTeamTaskBoard_ScanErrorKeepsEarlierRows(t *testing.T) {
+	dir := t.TempDir()
+	row, err := json.Marshal(teamTaskBoardItem{ID: 1, What: "kept"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oversized := bytes.Repeat([]byte("x"), backfillMaxTotalRune*4+1)
+	data := append(append(row, '\n'), oversized...)
+	if err := os.WriteFile(filepath.Join(dir, team.TaskBoardFile), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if items := readTeamTaskBoard(dir); len(items) != 1 || items[0].ID != 1 {
+		t.Fatalf("rows before the scan error = %+v, want item 1", items)
+	}
+	if _, err := readTeamTaskBoardStrict(dir); err == nil {
+		t.Fatal("strict read must report the scan error")
+	}
+}

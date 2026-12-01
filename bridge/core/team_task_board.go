@@ -208,10 +208,7 @@ func readTeamTaskBoardFileStrict(dir, name string) ([]teamTaskBoardItem, error) 
 			items = append(items, it)
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return items, sc.Err() // the lenient reader keeps the rows before the error
 }
 
 // readTeamTaskBoard loads the open items of <dir>/board.jsonl.
