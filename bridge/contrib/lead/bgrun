@@ -293,7 +293,8 @@ def supervise(run, seconds, ready_fd, command):
 
 USAGE = ("用法：bgrun <名字> <超时秒> [--after <运行号>] [--then \"<下一条命令>\"]… <命令…>；bgrun status [运行号]\n"
          "  --then：前一步退出码 0 就由程序直接接着跑（不叫醒模型），可写多次，整条链跑完或某步失败才叫醒一次\n"
-         "  --after：等那次运行结束且成功再开跑；它失败、超时或已死没写退出码，就不跑并叫醒说明")
+         "  --after：等那次运行结束且成功再开跑；它失败、超时或已死没写退出码，就不跑并叫醒说明\n"
+         "  --then/--after 要写在命令前面；命令自己也要用这两个词时，在命令前加 -- 隔开")
 
 
 def main():
@@ -338,6 +339,18 @@ def main():
         else:
             after = command[1]
         command = command[2:]
+    if command[:1] == ["--"]:
+        command = command[1:]  # 明确隔开：后面的 --then/--after 是命令自己的参数
+    else:
+        # #2241：选项只认命令前面。写到命令后面的 --then/--after 会被命令自己当参数吞掉
+        # （12-02 PR 2505 的 `sh -c '…' --then 'gh pr merge …'`：sh 把 --then 当 $0，合并整条没跑，
+        # 退出码还是 0，被当成合并成功）。这种写法当场报错不跑，别让「没执行」看起来像成功。
+        misplaced = next((token for token in command if token in ("--then", "--after")), "")
+        if misplaced:
+            print(f"bgrun：{misplaced} 写在命令后面，不会执行，整条没跑。"
+                  f"要接下一步就写在命令前面：bgrun <名字> <超时秒> {misplaced} \"<下一条命令>\" <命令…>；"
+                  f"命令自己要用这个词，就在命令前加 -- 隔开。", file=sys.stderr)
+            return 2
     if not command:
         print(USAGE, file=sys.stderr)
         return 2
