@@ -647,7 +647,8 @@ class LaterLimit(Exception):
 
 def set_next(nid, nxt=None, restore=None):
     """later 用：只改条目的「下次看」。nxt 给几点就设上；restore 给改前的记录（{} = 原来没有）就原样放回。
-    返回 (改前的 next 记录, 事情)；没这个编号返回 None。本角色 24 小时内已挂满 LATER_MAX 次抛 LaterLimit（带次数）。"""
+    返回 (改前的 next 记录, 短名)；没这个编号返回 None。短名进到点提醒，不用整条事情：
+    12-01 #2231 用户看不懂每半小时那条把交接长标题原样重复的提醒（「根本看不懂全量是什么意思」）。本角色 24 小时内已挂满 LATER_MAX 次抛 LaterLimit（带次数）。"""
     keys = ("next", "next_ts", "later_at")
     with _locked():
         cur = _read_locked()
@@ -671,7 +672,7 @@ def set_next(nid, nxt=None, restore=None):
         if not hit.get("ch") and _cur_channel():
             hit["ch"] = _cur_channel()
         _write(cur)
-    return prev, hit.get("what", "")
+    return prev, short(hit)
 
 
 def _moves_ws(old_who, new_who):

@@ -306,7 +306,7 @@ class Board(unittest.TestCase):
         env = {**os.environ, "BOARD_DIR": TMP, "BOARD_LATER": "1"}
         p = subprocess.run([str(HERE.parent / "lead" / "board"), "next", "1", "14:30"], capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.splitlines(), ["{}", "x"])
+        self.assertEqual(p.stdout.splitlines(), ["{}", board.short(board.items()[0])])  # 第二行是短名（#2231）
         self.assertEqual(board.items()[0]["next"], "14:30")
         p = subprocess.run([str(HERE.parent / "lead" / "board"), "next", "1", "--restore", "{}"], capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
