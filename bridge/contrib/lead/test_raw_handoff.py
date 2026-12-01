@@ -132,14 +132,14 @@ class RawHandoffTest(unittest.TestCase):
         self.assertNotIn("另一个无关任务的消息", sk)
         self.assertNotIn("已转入处理", sk)
 
-    def test_auto_handoff_skeleton_keeps_dump_and_filters_bots(self):
+    def test_auto_handoff_skeleton_keeps_selected_words_and_filters_bots(self):
         auto = self.tmp / f"{_source._AUTO_HANDOFF}1124-131500.md"
         auto.write_text("# 一句话活\n\n## 用户原话\nalice（11-24 13:09，原样）：\n把首页那句话改掉\n", encoding="utf-8")
         dump = DUMP + "### 11-24 13:14 用户\n【helper-bot】【接】已转入处理\n\n### 11-24 13:15 用户\n@helper-bot(你)\n\n"
         Path(_source.dump_path(str(auto))).write_text(dump, encoding="utf-8")
         rows = "\n".join(wsh.word_rows(str(auto)))
         self.assertIn("把首页那句话改掉", rows)
-        self.assertIn("长" * 80, rows)
+        self.assertNotIn("长" * 80, rows)
         self.assertNotIn("已转入处理", rows)
         self.assertNotIn("@helper-bot(你)", rows)
 

@@ -64,6 +64,22 @@ _BOT_PREFIX = re.compile(r"^【([^】\n]{1,32})】")
 _BOT_STANCE = re.compile(r"^【[^】\n]{1,32}】【(?:接|问|退|升)】")
 
 
+def reply_parts(text):
+    """拆开桥的回复引文和正文；引文可含嵌套方括号。截断引文仍沿用旧匹配。"""
+    if not text.startswith("[replying to "):
+        return "", text
+    depth = 0
+    for i, char in enumerate(text):
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth == 0 and text[i + 1:i + 2] == "\n":
+                return text[:i + 1], text[i + 2:]
+    old = _REPLYING.match(text)
+    return (old.group().rstrip(), text[old.end():]) if old else ("", text)
+
+
 def _leading_bot(text):
     """桥在转发或跨成员消息开头加的「【成员名】」前缀：命中的是队友或标准表态前缀时返回成员名。"""
     s = (text or "").lstrip()
@@ -105,9 +121,9 @@ def _split_bridge(body, when):
             out.append((t, who, seg))
     if lm:
         tail = _TASK_FACT.sub("", body[lm.end():])
-        out.append((when, None, _REPLYING.sub("", _SYS_TAIL.sub("", tail)).strip()))
+        out.append((when, None, reply_parts(_SYS_TAIL.sub("", tail))[1].strip()))
     elif body.lstrip().startswith("[任务帖事实，由桥提供]"):
-        stripped = _REPLYING.sub("", _TASK_FACT.sub("", body.lstrip())).strip()
+        stripped = reply_parts(_TASK_FACT.sub("", body.lstrip()))[1].strip()
         if stripped:
             out.append((when, None, stripped))
     return out
@@ -177,7 +193,7 @@ def _channel_senders(chat, project):
     return _unique_senders(pairs)
 
 
-def _discussion(msgs, agent_ids, start, extra_names=None):
+def _discussion(msgs, agent_ids, start, extra_names=None, *, per_message=False):
     """桥的记录 [(时刻 iso, role, content)] → 讨论原文 [(时刻 iso, 谁, 原文)]：用户消息拆成每句并标发言人，
     主角色的话标「只作参考」，同一句只留一次；同一分钟里按出现先后（频道旧消息只记到分钟）。"""
     import datetime as dt
@@ -188,8 +204,9 @@ def _discussion(msgs, agent_ids, start, extra_names=None):
     out, seen = [], set()
 
     def add(ts, who, text):
-        if text and (who, text) not in seen:
-            seen.add((who, text))
+        key = (ts[:16], who, text) if per_message else (who, text)
+        if text and key not in seen:
+            seen.add(key)
             out.append((ts, len(out), who, text))
 
     for ts, role, c in msgs:
@@ -227,8 +244,8 @@ def lead_path(path):
     return Path(path).with_suffix("").as_posix() + ".主角色的话.md"
 
 
-def _history(chat, project, start):
-    """桥的会话记录里这个聊天频道 start 之后的消息 → (讨论原文 [(时刻 iso, 谁, 原文)], 主角色的 agent 会话 id)。
+def session_history(chat, project, start=None):
+    """读取这个项目在聊天频道的原始会话消息，不把时间窗当任务边界。
     记录在 sessions/<项目>_*.json 旁的 .history/<会话 id>.jsonl（core/session_history.go），旧桥内嵌在 json 的 history 也读。"""
     data = Path(os.environ.get("CC_DATA_DIR") or Path.home() / ".bothouse")
     msgs, agent_ids = [], []
@@ -252,9 +269,15 @@ def _history(chat, project, start):
                 if not isinstance(m, dict):
                     continue
                 ts = m.get("timestamp") or ""
-                if ts and ts >= start.isoformat():
+                if ts and (start is None or ts >= start.isoformat()):
                     msgs.append((ts, m.get("role") or "?", m.get("content") or ""))
     msgs.sort(key=lambda m: m[0])  # 只按时间；同一时刻保持记录里的先后（不按 role 字母排）
+    return msgs, agent_ids
+
+
+def _history(chat, project, start):
+    """桥的会话记录 → 时间窗内讨论原文及主角色的 agent 会话 id。"""
+    msgs, agent_ids = session_history(chat, project, start)
     return _discussion(msgs, agent_ids, start, _channel_senders(chat, project)), agent_ids
 
 
@@ -312,7 +335,7 @@ def _write_dump(path, chat, start, msgs):
     return dump, len(shown)
 
 
-def append_source(path, chat, project=None):
+def append_source(path, chat, project=None, *, start=None):
     """给交接追加「原话出处」节：聊天频道 id、交活人的会话记录、时间窗，并把时间窗里这个聊天频道的原始对话
     （来自桥的会话记录，见 _history）导出到 <交接>.原话.md：用户和队友的话按时间原样，主角色的话只留问句，她的全文另存
     <交接>.主角色的话.md（_write_dump）。
@@ -323,7 +346,7 @@ def append_source(path, chat, project=None):
         if SOURCE in text or ":" not in (chat or ""):
             return None
         project = project or os.environ.get("CC_PROJECT", "")
-        start = _window_start(text)
+        start = start or _window_start(text)
         msgs, agent_ids = _history(chat, project, start)
         dump, _ = _write_dump(path, chat, start, msgs)
         tr = ""
@@ -612,19 +635,48 @@ def _handoff_quotes(path):
     return _handoff_quote_items(path)[0]
 
 
+_AUTO_SPEAKER = re.compile(r"^(.+?)（(\d{2}-\d{2} \d{2}:\d{2})，原样）：$")
+AUTO_BODY = "<!-- message-body -->"
+
+
+def _auto_quotes(path):
+    """自动交接的署名行标记消息边界；保留整条多行正文。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out = []
+    for seg in _handoff_rules._sections(text.splitlines(), _QUOTE_SEC, _handoff_rules.load().get("lead", "")):
+        current, body, quoted = None, [], False
+        for line in seg[1:] + [""]:
+            speaker = _AUTO_SPEAKER.fullmatch(line)
+            if speaker:
+                if current and is_user(current[0], "\n".join(body).strip()):
+                    out.append((current[1], "\n".join(body).strip()))
+                current, body, quoted = speaker.groups(), [], False
+            elif current and line == AUTO_BODY and not body:
+                quoted = True
+            elif current:
+                body.append(line[2:] if quoted and line.startswith("> ") else line)
+        if current and is_user(current[0], "\n".join(body).strip()):
+            out.append((current[1], "\n".join(body).strip()))
+    return out
+
+
 def user_words(path, include_appended=True):
     """这件活里用户说过的每句话 [(时刻或 ""，原文)]。
     显式交接（非手写为空、非自动一句话交活）只认交接「用户原话」节自身条目（加上可选的续派追加），
-    不再把全频道初始讨论原文里的别的活原话混入本活；一句话交活或无「用户原话」时回退读整份讨论原文。"""
+    自动交接同样只认选中的整条消息；读不到原话时才回退讨论原文。"""
     own_items, had_raw = _handoff_quote_items(path)
     is_auto = Path(path).name.startswith(_AUTO_HANDOFF)
+    auto_items = _auto_quotes(path) if is_auto else []
     out, seen = [], []
-    if not is_auto and had_raw:
-        for item in own_items:
+    if auto_items or (not is_auto and had_raw):
+        for when, item in auto_items if is_auto else [("", item) for item in own_items]:
             n = _norm(item)
             if n not in seen:
                 seen.append(n)
-                out.append(("", item))
+                out.append((when, item))
         if include_appended:
             for when, who, text in read_dump(dump_path(path), appended_only=True):
                 if is_user(who, text) and _norm(text) not in seen:

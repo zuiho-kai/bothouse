@@ -8,7 +8,7 @@ HERE = Path(__file__).resolve().parent
 
 
 class HelpTest(unittest.TestCase):
-    def run_help(self, *args, user="帮我把帮助参数修好", other_user="", notes=None):
+    def run_help(self, *args, user="帮我把帮助参数修好", other_user="", notes=None, history=None):
         root = Path(tempfile.mkdtemp())
         for d in ("setup", "board", "data/sessions", "bin"):
             (root / d).mkdir(parents=True, exist_ok=True)
@@ -20,7 +20,7 @@ class HelpTest(unittest.TestCase):
         fake.chmod(0o755)
         now = datetime.now().astimezone().isoformat()
         sess = {"user_sessions": {"test:100": ["s1"]},
-                "sessions": {"s1": {"agent_session_id": "a1", "history": [
+                "sessions": {"s1": {"agent_session_id": "a1", "history": history if history is not None else [
                     {"timestamp": now, "role": "user", "content": "（最新，回这条）\n" + other_user},
                     {"timestamp": now, "role": "user", "content": "（最新，回这条）\n" + user}]}}}
         (root / "data/sessions/lead-proj_x.json").write_text(json.dumps(sess), encoding="utf-8")
