@@ -1021,6 +1021,10 @@ func (e *Engine) ReceiveMessage(p Platform, msg *Message) {
 }
 
 func (e *Engine) onPlatformReady(p Platform) {
+	// A key in platformReady means p was ready before: markPlatformUnavailable keeps it as false.
+	e.platformLifecycleMu.Lock()
+	_, reconnected := e.platformReady[p]
+	e.platformLifecycleMu.Unlock()
 	if !e.markPlatformReady(p) {
 		return
 	}
@@ -1034,6 +1038,10 @@ func (e *Engine) onPlatformReady(p Platform) {
 	if _, done := e.missedCaughtUp.LoadOrStore(p, true); !done {
 		skip := e.missedSkip
 		e.startMessageWorker(func() { e.catchUpMissed(p, skip) })
+	}
+	if reconnected {
+		// A report whose post failed while p was down goes out now, not at the next team watch tick.
+		e.startMessageWorker(func() { e.recoverPendingReports(true) })
 	}
 	e.releaseHoldOnce.Do(func() { e.startMessageWorker(e.resumeReleaseHolds) })
 }
