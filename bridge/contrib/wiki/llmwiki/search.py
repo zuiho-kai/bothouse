@@ -56,6 +56,12 @@ FORUM_WAIT = 5  # 秒：引擎冷查询实测约 1 秒（精排 128 条），首
 # 同页差行的 18 轮里整节救回 11 轮、±12 行只救 7 轮（forum-modern-1201 rethink-4lines-1202 第 3 路）。
 SECTION_HITS = 3  # 带整节的命中条数，其余照旧一行
 SECTION_CHARS = 3000  # 一节超过这么多字就截在行尾，给出剩下的行号区间
+# 论坛帖和 wiki 行混排（#2247，12-02 实测搜「老鼠仓」：论坛里没有这件事，引擎照样按向量凑满 10 条、精排分全是负的，
+# 却固定排在 wiki 前面，真正那行掉到第 11）。照每轮推送的门槛（#2224「精排分 >0 才推」）先去掉不相关的论坛帖，
+# 再和 wiki 行按名次做 RRF 合并（ES/OpenSearch 混合检索的默认做法，k=60 同引擎 RRF_K）。真实轮次回放 64 轮
+# 「目标进前 3」：改前 27、只看 wiki 40、这样合并 41；用 bge 把两边统一重打分只有 34（角色查询多是关键词堆）。
+FORUM_MIN_CE = 0
+RRF_K = 60
 
 
 def toks(text):
@@ -210,13 +216,17 @@ def main():
             print("(no hits)")
         return
     posts = forum_engine.search(root, q, size=TOP, kind="all", timeout=FORUM_WAIT) if forum_engine else None
-    for h in posts or []:  # 开了新论坛（<wiki>/bin/forum-engine.url，#2224）：论坛问答帖在前，wiki 原行照旧在后
-        print(f"【论坛】{h.get('title')}  {h.get('url')}\n    — {h.get('snippet') or ''}")
+    posts = [h for h in posts or [] if (h.get("ce") or 0) > FORUM_MIN_CE]
     hits = idx.search_pages(q)
     if not hits and not posts:
         print("(no hits)")
     shown = "~/" + str(root.relative_to(Path.home())) if root.is_relative_to(Path.home()) else str(root)
-    for i, (rel, ln, text, count, family) in enumerate(hits):
+    rows = [(1 / (RRF_K + i + 1), 0, i, h) for i, h in enumerate(hits)] + [(1 / (RRF_K + j + 1), 1, j, h) for j, h in enumerate(posts)]
+    for _, forum, i, h in sorted(rows, key=lambda r: (-r[0], r[1]))[:TOP]:  # 同名次 wiki 在前
+        if forum:
+            print(f"【论坛】{h.get('title')}  {h.get('url')}\n    — {h.get('snippet') or ''}")
+            continue
+        rel, ln, text, count, family = h
         tag = forum_scores.label(forum_scores.entry_id(rel, text, root)) if idx.scored else ""
         more = f"；同族另有 {', '.join(Path(page).name for page in family)}" if family else ""
         print(f"{shown}/{rel}:{ln}  {tag}{_bare(text)}\n    — {idx.desc[rel]}（本页命中 {count} 行{more}）")

@@ -99,5 +99,25 @@ class T(unittest.TestCase):
             self.assertEqual(S.Index(Path(d)).candidates("代理端口 一")[0], "infra/vps.md")
 
 
+    def test_forum_mixed_by_rank_and_irrelevant_dropped(self):
+        # #2247：精排分 <=0 的论坛帖不出；相关的和 wiki 行按名次轮流排，同名次 wiki 在前
+        import contextlib, io
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "misc/README.md", "x")
+            put(d, "misc/a.md", PAGE.format(name="a", desc="d", body="- 老鼠仓跟单按规则验证"))
+            put(d, "misc/b.md", PAGE.format(name="b", desc="d", body="- 老鼠仓采集器部署"))
+            hits = [dict(title="不相关帖", url="u0", snippet="", ce=-4.3), dict(title="相关帖", url="u1", snippet="", ce=1.2)]
+            fake = mock.Mock(search=mock.Mock(return_value=hits))
+            out = io.StringIO()
+            with mock.patch.object(S, "forum_engine", fake), mock.patch.object(sys, "argv", ["search.py", "--root", d, "老鼠仓"]), \
+                    contextlib.redirect_stdout(out):
+                S.main()
+            d = str(Path(d).resolve())
+            heads = [l for l in out.getvalue().splitlines() if l.startswith(("【论坛】", d))]
+            self.assertNotIn("不相关帖", out.getvalue())
+            self.assertEqual(len(heads), 3)
+            self.assertTrue(heads[0].startswith(d) and heads[1].startswith("【论坛】相关帖") and heads[2].startswith(d))
+
 if __name__ == "__main__":
     unittest.main()
