@@ -356,9 +356,9 @@ def main():
         tag = forum_scores.label(forum_scores.entry_id(rel, text, root)) if idx.scored else ""
         more = f"；同族另有 {', '.join(Path(page).name for page in family)}" if family else ""
         print(f"{shown}/{rel}:{ln}  {tag}{_bare(text)}\n    — {idx.desc[rel]}（本页命中 {count} 行{more}）")
-        for n, t in lines:
-            print(f"    · {n} 行  {_bare(t)}")
-        if i < SECTION_HITS:
+        if i < SECTION_HITS:  # 同页另几条命中行和整节一样只给前几条，后面的照旧一行
+            for n, t in lines:
+                print(f"    · {n} 行  {_bare(t)}")
             print(show_section(root / rel, f"{shown}/{rel}", ln))
 
 if __name__ == "__main__":
