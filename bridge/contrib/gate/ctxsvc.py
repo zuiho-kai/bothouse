@@ -798,9 +798,11 @@ def _search_start(fn):
         import concurrent.futures
         _search_pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="wikisearch")
     at = getattr(_deadline, "at", None)
+    # 搜索自己按「收它的时刻」收尾（重排等多久看 _deadline.at）：给它整轮截止的话，它总比收它的那一刻晚一点，回回被丢（12-02 线上实测 3 次全丢）
+    stop = at - SEARCH_MARGIN - 0.05 if at else None
 
     def run():
-        _deadline.at, _deadline.rr_ok, _deadline.blocks = at, False, None
+        _deadline.at, _deadline.rr_ok, _deadline.blocks = stop, False, None
         t = time.time()
         try:
             return fn(), int((time.time() - t) * 1000)
