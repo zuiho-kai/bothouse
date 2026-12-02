@@ -1563,7 +1563,21 @@ def deliver(label):
         if not r.returncode:
             p = subprocess.run(["git", "stash", "pop", "-q"], cwd=REPO, capture_output=True, text=True)
             if p.returncode:
-                git("checkout", "HEAD", "--", *held, cwd=REPO)
+                # Reset every path touched by the stash or cherry-pick before `--keep`: the commit may have
+                # deleted or renamed a stashed file, so `HEAD` can lack `held` paths and `stash pop` can leave
+                # conflicts or merged edits on rename/split targets outside `held`.
+                changed = sorted(set(held) | set(git("-c", "core.quotepath=off", "diff", "--name-only",
+                                                     before, "HEAD", cwd=REPO).splitlines()))
+                in_head = set(git("-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "HEAD",
+                                  "--", *changed, cwd=REPO).splitlines())
+                in_repo = [f for f in changed if f in in_head]
+                removed = [f for f in changed if f not in in_head]
+                if in_repo:
+                    git("checkout", "HEAD", "--", *in_repo, cwd=REPO)
+                if removed:
+                    git("rm", "-qf", "--ignore-unmatch", "--", *removed, cwd=REPO)
+                    for f in removed:
+                        (REPO / f).unlink(missing_ok=True)
                 git("reset", "-q", "--keep", before, cwd=REPO)
                 git("stash", "pop", "-q", cwd=REPO)
                 picking.unlink()
