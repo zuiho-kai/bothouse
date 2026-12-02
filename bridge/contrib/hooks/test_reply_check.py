@@ -1,6 +1,8 @@
 """回复出口对账（#2259）：开关关着不调模型；开着时后台判并记进 gate-trials.tsv，回复不等；模型调不通放行并出声；
-run.py 只在挂靠的钩子上跑它。判定模型用本地假接口代替。"""
+run.py 只在挂靠的钩子上跑它。判定模型用本地假接口代替。
+#2263：老解释器（3.9/3.10，没有 tomllib）要能用随钩子装的 tomli 读到开关；测量脚本改 TIMEOUT 要生效。"""
 import http.server
+import inspect
 import json
 import os
 import subprocess
@@ -103,6 +105,83 @@ class ReplyCheckTest(unittest.TestCase):
                              env=self.env)
         self.assertEqual(json.loads(out.stdout)["result"], None)
         self.assertIn("没对账就放行", out.stderr)
+
+
+class ConfigCompatTest(unittest.TestCase):
+    """#2263：Python 3.9 没有 tomllib；旧钩子把导入失败吞成空配置，开关开着也静默不判。"""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.cfg = os.path.join(self.dir, "config.toml")
+
+    def config(self, text):
+        with open(self.cfg, "w") as f:
+            f.write(text)
+
+    def read_without_tomllib(self):
+        """在子进程里把 tomllib 置成 None（import 会失败），走 third_party/tomli 回退。"""
+        code = ("import sys, json, importlib.util; sys.modules['tomllib'] = None; "
+                "spec = importlib.util.spec_from_file_location('rc', %r); "
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); "
+                "print(json.dumps(m.settings(m.load_config())))") % HOOK
+        env = dict(os.environ, CC_CONFIG_PATH=self.cfg, CC_DATA_DIR=self.dir)
+        out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return tuple(json.loads(out.stdout))
+
+    def test_vendor_toml_reads_switch_and_versioned_provider(self):
+        self.config('[reply_check]\nenabled = true\n\n'
+                    '[[projects]]\nname = "maomao"\nworkspace_ds_provider = "guomo-ds"\n'
+                    'workspace_ds_model = "guomo/deepseek-v4.1-flash"\n\n'
+                    '[[projects.agent.providers]]\nname = "guomo-ds"\nbase_url = "http://127.0.0.1:3425"\n'
+                    'api_key = "k2"\n')
+        self.assertEqual(self.read_without_tomllib(),
+                         (True, "http://127.0.0.1:3425", "k2", "guomo/deepseek-v4.1-flash"))
+
+    def test_broken_config_is_not_silent(self):
+        self.config("[reply_check\nenabled = true\n")
+        out = subprocess.run([sys.executable, "-I", HOOK], input=json.dumps(
+            {"hook_event_name": "Stop", "transcript_path": os.path.join(self.dir, "none.jsonl"),
+             "session_id": "s1"}), capture_output=True, text=True,
+            env=dict(os.environ, CC_CONFIG_PATH=self.cfg, CC_DATA_DIR=self.dir))
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("读不了配置", out.stderr)
+
+
+class TimeoutBindingTest(unittest.TestCase):
+    """#2261：measure.py 改 m.TIMEOUT 不生效（默认参数在定义时绑定），白测了两条 10 秒超时。"""
+
+    @classmethod
+    def setUpClass(cls):
+        class Slow(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                time.sleep(1.5)
+
+            def log_message(self, *a):
+                pass
+        cls.srv = http.server.HTTPServer(("127.0.0.1", 0), Slow)
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def module(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("rc_timeout", HOOK)
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        return m
+
+    def test_defaults_resolve_at_call_time(self):
+        m = self.module()
+        for fn in (m.ask, m.judge):
+            self.assertIsNone(inspect.signature(fn).parameters["timeout"].default)
+        m.TIMEOUT = 0.2
+        t0 = time.time()
+        with self.assertRaises(Exception):
+            m.ask(f"http://127.0.0.1:{self.srv.server_port}", "k", "m", "回复", "材料")
+        self.assertLess(time.time() - t0, 1.2)
 
 
 class HostTest(unittest.TestCase):

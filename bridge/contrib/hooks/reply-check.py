@@ -12,6 +12,8 @@
   model = ""               # 判定模型；空 = 用本角色的 workspace_ds_provider/workspace_ds_model，再没有就用 DeepSeek 官方
   base_url = ""            # OpenAI 兼容接口（…/v1/chat/completions）
   api_key = ""             # 空 = 环境变量 DEEPSEEK_API_KEY
+读配置：Python 3.11+ 用标准库 tomllib，3.9/3.10 用随钩子装的 third_party/tomli（#2263：以前只 import tomllib，
+老解释器上失败被吞成空配置，开关开着也静默不判）。
 挂在哪：run.py 在 Stop（choice-ask-guard，Codex 是 codemap-fill）和 SubagentStop（codemap-fill）时先跑本检查，
 不用改各角色的设置文件；某个角色不要就 run.py --role <角色目录> off reply-check。
 新检查照 gate_trials 先只记录：这时在后台判，回复不等它，判出的没证据句子记进 gate-trials.tsv；回放量过误拦、
@@ -31,6 +33,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # Stop 钩子总超时 30 秒（SPEC：agent_hooks.go choice-ask-guard），本检查之后 choice-ask-guard 的 intent_judge 最多占 20 秒
 # （沿用已有配置：intent_judge.py TIMEOUT），剩下的 10 秒给本检查
 TIMEOUT = 10
+# 不写成 def ask(..., timeout=TIMEOUT)：默认参数在函数定义时求值，测量脚本改模块里的 TIMEOUT 不会生效
+# （#2261 的 measure.py 设了 TIMEOUT=120 仍按 10 秒超时，白测了两条）。ask/judge 收到 None 时才现取 TIMEOUT。
 # 只记录阶段在后台判，不拖回复：实测 12-02 回放 4 万字材料最长 38.6 秒（notes/runs/2259），取约 3 倍
 OBSERVE_TIMEOUT = 120
 # 证据总字数上限 = 判定模型的输入上限（SPEC：magpie /v1/models 里 deepseek-v4.1-flash max_input_tokens 1048576；中文一字约一 token）
@@ -56,13 +60,35 @@ def data_dir():
     return os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.dirname(HERE)
 
 
+def toml_reader():
+    """读 TOML 的模块：3.11+ 用标准库 tomllib，3.9/3.10 用随钩子装的 third_party/tomli（纯 Python，MIT）。
+    python3 -I 不把脚本目录放进 sys.path，所以按路径加载这个包，不靠 import 找。"""
+    try:
+        import tomllib
+        return tomllib
+    except ImportError:
+        pass
+    import importlib.util
+    pkg = os.path.join(HERE, "third_party", "tomli")
+    spec = importlib.util.spec_from_file_location(
+        "reply_check_tomli", os.path.join(pkg, "__init__.py"), submodule_search_locations=[pkg])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def load_config():
     path = os.environ.get("CC_CONFIG_PATH") or os.path.join(data_dir(), "config.toml")
     try:
-        import tomllib
         with open(path, "rb") as f:
-            return tomllib.load(f)
-    except Exception:  # 没装 tomllib（Python 3.11 以前）、文件读不了或写坏：按关处理
+            return toml_reader().load(f)
+    except FileNotFoundError:
+        return {}  # 没有配置 = 全默认（开关关）
+    except Exception as e:
+        # #2263：这里以前把「没装 tomllib」也吞成空配置，开关开着却静默不判。读不了就说出来，别装成关着。
+        sys.stderr.write(f"reply-check: 读不了配置 {path}（{e!r}），按关处理\n")
+        log("", "config", "", 0.0, "error", 0, repr(e))
         return {}
 
 
@@ -179,7 +205,8 @@ def reply_and_evidence(path, cwd=""):
     return reply, ("## 常驻说明\n" + head + "\n\n" if head else "") + "\n\n".join(parts)
 
 
-def ask(base, key, model, reply, evidence, timeout=TIMEOUT):
+def ask(base, key, model, reply, evidence, timeout=None):
+    timeout = TIMEOUT if timeout is None else timeout
     url = base.rstrip("/")
     url = url + "/chat/completions" if url.endswith("/v1") else url + "/v1/chat/completions"
     body = json.dumps({"model": model, "temperature": 0,
@@ -215,8 +242,9 @@ def gate_trials():
     return mod
 
 
-def judge(transcript, cwd="", session="", event="Stop", timeout=TIMEOUT):
+def judge(transcript, cwd="", session="", event="Stop", timeout=None):
     """返回钩子输出的 dict（拦时 decision=block），放行返回 None。不看开关，调用方看。"""
+    timeout = TIMEOUT if timeout is None else timeout
     _, base, key, model = settings(load_config())
     reply, evidence = reply_and_evidence(transcript, cwd)
     if not reply:
