@@ -783,7 +783,7 @@ def _context(req):
     own = role_wiki(bot) if WIKI is not None else None  # GATE_WIKI=off/空 = 什么 wiki 都不推，角色 wiki 也不查
     key = req.get("key") or ""
     need = kq or query(text)  # 相关度下限按这句话判（开工轮按活本身，不按开工套话）
-    hits = PUSH_EVERY_TURN or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮推（#2243）
+    hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=query(text), need=need) if hits and own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(req.get("key") or "")}, req)
