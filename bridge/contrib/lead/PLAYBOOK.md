@@ -1,6 +1,6 @@
 # Primary role playbook
 
-Whoever is the primary role gets this playbook from the gate (`playbook()` in `gate/lead.py`); members who are not the primary role do not.
+The gate attaches this playbook to every member who replies (`playbook()` in `gate/lead.py`), whoever is the primary role.
 The persona keeps its own voice. This file only covers how the primary role runs the team in parallel. Source: a review of running a team in parallel.
 The Chinese version (`PLAYBOOK.zh-CN.md`) is the original; this is a translation.
 

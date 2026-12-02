@@ -1,0 +1,1 @@
+- Check what exists before proposing (plan-check): when the user asks for a plan and you list two or more items, first run `bothouse about` to see what the product already has, then search the wiki for similar past work; write each item as "what exists, what is missing, what to add", and drop items the existing feature already covers. Listing without checking is sent back once.

@@ -7,6 +7,11 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ctxsvc
 
+def types_ns(**k):
+    import types
+    return types.SimpleNamespace(**k)
+
+
 REPLY = "[replying to 主管: 没卡死，一直在干活]\n正在读 engine.go\n\n你给他插入一下啊"
 
 
@@ -111,6 +116,37 @@ class T(unittest.TestCase):
             ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
             got = ctxsvc.context({"key": "discord:1", "text": "代理端口多少"})
             self.assertEqual(got, {"wiki": [vps_page(Path(d))]})
+
+    def test_slow_search_drops_only_itself(self):
+        # #2255：12-02 按话搜 wiki 那块拖过桥等的 2 秒，桥整包丢掉，方案清单也没送到。现在搜索超时只丢它自己
+        import time, types
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+            item = {"path": "【手里现成的（提方案前）】", "desc": "x"}
+
+            def slow(*a, **k):
+                time.sleep(1)
+                return []
+            with patch.object(ctxsvc, "CONTEXT_BUDGET", 0.3), patch.object(ctxsvc, "match_wiki", slow), \
+                    patch.object(ctxsvc, "proposal_items", lambda *a: [item]):
+                t = time.time()
+                got = ctxsvc.context({"key": "discord:1", "text": "代理端口多少"})
+                took = time.time() - t
+            self.assertEqual(got, {"wiki": [item]}, "方案清单照推，搜索那块这轮不推")
+            self.assertLess(took, 0.6, "不等慢的那块")
+            rec = json.loads((ctxsvc.EXP / "push.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertEqual(rec["blk"]["wiki"], "drop", "日志记下是哪块超时")
+
+    def test_proposal_listing_for_sub_too(self):
+        # #2255 根因：只给 lead.json 记的主角色附「手里现成的」，主角色换成鲸鱼娘后橘出方案一直收不到。现在谁回话都附
+        fake = types_ns(proposal_listing=lambda q: ["【手里现成的（提方案前）】", "- 论坛打叉下沉"])
+        lead = types_ns(member=lambda b: b, current=lambda: "jingyu")
+        with patch.object(ctxsvc, "EXISTING", fake), patch.object(ctxsvc, "lead", lead), \
+                patch.object(ctxsvc, "exp_is_user", lambda t: True), patch.object(ctxsvc, "ws_task", lambda k: None):
+            got = ctxsvc.proposal_items("给个方案", "maomao", "discord:1")
+        self.assertEqual(len(got), 1)
+        self.assertIn("论坛打叉下沉", got[0]["desc"])
 
     def test_utf8_wiki_with_cp936_default(self):
         read_text = Path.read_text
