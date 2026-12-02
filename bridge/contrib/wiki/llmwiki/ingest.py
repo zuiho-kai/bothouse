@@ -4166,7 +4166,9 @@ def claim_msgs(added, old_text, sessions, said=None):
     old = flat(old_text())
     bad, every = [], None
     for l in added:
-        if not l.strip() or PTR.fullmatch(l) or flat(l) in old:
+        # a forum thread tag the placement just appended (<!-- 帖 …·N楼 -->) does not make an old line new: compare
+        # the facts like block_contract.key (12-02 14:36: a superseded line moved to 历史 and tagged, read as new)
+        if not l.strip() or PTR.fullmatch(l) or flat(block_contract.key(l)) in old:
             continue
         quotes = quotes_on(l)
         if not quotes:
