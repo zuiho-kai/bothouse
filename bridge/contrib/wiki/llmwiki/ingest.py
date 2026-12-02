@@ -2786,7 +2786,10 @@ def run(a, engines=None):
         lint_pass(db)
         dream(db, time.time() + NIGHT_BUDGET)
         return
-    delivery_pass(db, engines)
+    # openai route (#2246): delivery's agent pass (minutes) runs after the concurrent batches, not ahead of them
+    late_delivery = openai_route(engines)
+    if not late_delivery:
+        delivery_pass(db, engines)
     items = []
     # A bounded pending run must not consume closure hints for deferred sessions.
     pending = getattr(a, "pending", False) and not a.nightly
@@ -2817,7 +2820,9 @@ def run(a, engines=None):
         items.append(it)
     db.commit()
     if not items:
-        return  # nothing new: no model call
+        if late_delivery:
+            delivery_pass(db, engines)
+        return  # nothing new: no ingest call
     if os.environ.get("WIKI_NEWEST_FIRST") and not a.nightly:  # Source: #852 nightly drains old backlog.
         items.sort(key=lambda it: it["path"].stat().st_mtime, reverse=True)
     elif a.nightly:
@@ -2836,6 +2841,8 @@ def run(a, engines=None):
         return
     split_pass(db)
     ingest_batches(db, items, engines or [ENGINE, FALLBACK_ENGINE], pending=pending)
+    if late_delivery and not budget.stopped():
+        delivery_pass(db, engines)
 
 
 def session_chunk(it):
