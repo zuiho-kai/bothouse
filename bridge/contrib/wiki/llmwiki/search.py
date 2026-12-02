@@ -51,6 +51,11 @@ TOP = 10  # 来源：report.md 测的是「前 10 行含目标页」（46%），
 MIN_LINE = 6  # 沿用 report 的 bm25.py：短于 6 字的行（空行、标题碎片）不进索引
 K1, B = 1.2, 0.75  # 沿用 report 的 bm25.py（BM25 常用默认值）
 FORUM_WAIT = 5  # 秒：引擎冷查询实测约 1 秒（精排 128 条），首查要加载模型；超了只出 wiki 行
+# 搜一次就给正文（#2243，用户 12-02「模型自己搜他搜到怎么出来」）：前几条命中把所在整节（命中行上面最近的标题到下一个
+# 同级或更高的标题）原样跟在后面，不用再 sed / bothouse ctx 取第二次。12-01 实测整节中位 42 行、3323 字，
+# 同页差行的 18 轮里整节救回 11 轮、±12 行只救 7 轮（forum-modern-1201 rethink-4lines-1202 第 3 路）。
+SECTION_HITS = 3  # 带整节的命中条数，其余照旧一行
+SECTION_CHARS = 3000  # 一节超过这么多字就截在行尾，给出剩下的行号区间
 
 
 def toks(text):
@@ -150,6 +155,42 @@ class Index:
         return [self.family(rel) for rel, *_ in self.search_pages(text, k)]
 
 
+def section(path, ln):
+    """命中第 ln 行所在的整节：(起行, 止行, 各行)。起 = 上面最近的 # 标题（没有就是 frontmatter 后第一行），
+    止 = 下一个同级或更高的标题之前。代码块里的 # 不算标题。"""
+    txt = Path(path).read_text(errors="ignore").split("\n")
+    body = 0
+    if txt and txt[0] == "---":
+        body = next((j + 1 for j in range(1, len(txt)) if txt[j] == "---"), 0)
+    heads, fence = {}, False
+    for i in range(body, len(txt)):
+        if txt[i].lstrip().startswith("```"):
+            fence = not fence
+        elif not fence and (m := re.match(r"(#{1,6})\s", txt[i])):
+            heads[i] = len(m.group(1))
+    top = max((i for i in heads if i <= ln - 1), default=body)
+    level = heads.get(top, 0)
+    end = next((i for i in sorted(heads) if i > top and (not level or heads[i] <= level)), len(txt))
+    while end > top + 1 and not txt[end - 1].strip():
+        end -= 1
+    return top + 1, end, txt[top:end]
+
+
+def show_section(path, shown_path, ln):
+    a, b, rows = section(path, ln)
+    out, used = [], 0
+    for i, r in enumerate(rows):
+        r = _bare(r) if _FLOOR_TAG.search(r) else r
+        if used + len(r) > SECTION_CHARS and out:
+            out.append(f"    └ 本节后面还有 {b - a - i + 1} 行：sed -n '{a + i},{b}p' {shown_path}")
+            break
+        out.append("    | " + r)
+        used += len(r) + 1
+    else:
+        out.append("    └")
+    return f"    ┌ 整节 第 {a}-{b} 行\n" + "\n".join(out)
+
+
 def main():
     args, root = sys.argv[1:], WIKI
     if "--root" in args[:-1]:
@@ -175,10 +216,12 @@ def main():
     if not hits and not posts:
         print("(no hits)")
     shown = "~/" + str(root.relative_to(Path.home())) if root.is_relative_to(Path.home()) else str(root)
-    for rel, ln, text, count, family in hits:
+    for i, (rel, ln, text, count, family) in enumerate(hits):
         tag = forum_scores.label(forum_scores.entry_id(rel, text, root)) if idx.scored else ""
         more = f"；同族另有 {', '.join(Path(page).name for page in family)}" if family else ""
         print(f"{shown}/{rel}:{ln}  {tag}{_bare(text)}\n    — {idx.desc[rel]}（本页命中 {count} 行{more}）")
+        if i < SECTION_HITS:
+            print(show_section(root / rel, f"{shown}/{rel}", ln))
 
 if __name__ == "__main__":
     main()
