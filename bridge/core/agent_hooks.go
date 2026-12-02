@@ -126,6 +126,12 @@ func InstallAgentHookScripts(dataDir string) (string, error) {
 			return nil
 		}
 		dst := filepath.Join(dir, base)
+		if strings.HasPrefix(p, "contrib/hooks/third_party/") { // keep the package layout (e.g. third_party/tomli/_parser.py)
+			dst = filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(p, "contrib/hooks/")))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+		}
 		switch path.Base(path.Dir(p)) {
 		case "rules":
 			dst = filepath.Join(dir, "rules", base)
