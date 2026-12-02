@@ -603,6 +603,40 @@ def prepare(root, transcript, rules, call, label, cache=None):
     return got, facts, dropped, ops
 
 
+def prefix(root, prepared, rules, call, label, log=None):
+    """#2257: the program's operation check and its one fix call, run ahead in the prefetch worker against `root`
+    (REPO, read only) instead of on the serial write loop: 12-02 14:40–15:05 nine batches in ten waited 10–110 s
+    there for an ops-fix call. Returns prepared with the refused ops replaced by the fix call's answer; ingest()
+    still checks every op against the wiki as it is then and asks again only if something changed meanwhile.
+    On a failed fix call the original ops come back unchanged (ingest asks then, as before)."""
+    got, facts, dropped, ops = prepared
+    if not facts or not ops:
+        return prepared
+    plan = Plan(root, rules, facts)
+    valid = lambda o: o["facts"] and all(0 <= i < len(facts) for i in o["facts"])
+    kept, rejected = [], []
+    for o in (o for o in ops["ops"] if valid(o)):
+        r = plan.apply([o])
+        (rejected.extend(r) if r else kept.append(o))
+    wanted = sorted({i for o, _ in rejected for i in o["facts"]} - plan.placed.keys())
+    if not wanted:
+        return prepared
+    local = {old: new for new, old in enumerate(wanted)}
+    errors = "\n".join(f"{json.dumps({**o, 'facts': [local[i] for i in o['facts'] if i in local]}, ensure_ascii=False)}\n  → {e}"
+                       for o, e in rejected if set(o["facts"]) & set(wanted))
+    if log:
+        log("operations refused by the program (ahead), asked again: " + " | ".join(e for _, e in rejected))
+    retry = call(FIX_PROMPT.format(errors=errors, rest=ops_prompt(root, [facts[i] for i in wanted], rules)),
+                 OPS_SCHEMA, label + " ops-fix")
+    if retry is None:
+        return prepared
+    validate(retry, OPS_SCHEMA)
+    retry = {key: [{**o, "facts": [wanted[i] for i in o["facts"]]} for o in retry[key]
+                   if o["facts"] and all(0 <= i < len(wanted) for i in o["facts"])]
+             for key in ("ops", "unplaced")}
+    return got, facts, dropped, {**ops, "ops": kept + retry["ops"], "unplaced": ops["unplaced"] + retry["unplaced"]}
+
+
 def ingest(root, transcript, sid8, date, rules, call, label, prepared=None, cache=None, sessions=None, finish=None,
            log=None):
     """The whole proposal pipeline for one session. Writes pages, READMEs and the log entry under `root`.
