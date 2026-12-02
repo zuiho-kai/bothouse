@@ -5866,6 +5866,8 @@ def delivery_pass(db, engines=None):
     log(f"{label}: {len(pack)} chars → {ENGINE}")
 
     engine = (engines or [ENGINE])[0]
+    if family(engine) == "openai":  # tool-less API cannot edit pages: delivery takes the agent fallback (#2246)
+        engine = FALLBACK_ENGINE
     ok = model_pass(label, SOP_DELIVERY, context=pack, engine=engine,
                     max_delete=MAX_NET_DELETE, kind="delivery",
                     apply=lambda out: delivery_render(out, day, citations, pack),
