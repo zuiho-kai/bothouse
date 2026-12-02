@@ -35,6 +35,43 @@ func dshCardFrame(card json.RawMessage) bool {
 	return len(card) != 0 && string(card) != "null"
 }
 
+// A task-board question can outlive the agent turn and release its workspace.
+// The dispatcher carries the question while the user decides; for an older row
+// or a human dispatcher, the configured team lead handles the handoff.
+func rolesWaitingOnTaskBoard(engines []*Engine) map[string]bool {
+	teams := map[string][]*Engine{}
+	for _, e := range engines {
+		if dir := e.teamStatusDir(); dir != "" {
+			teams[dir] = append(teams[dir], e)
+		}
+	}
+	waiting := map[string]bool{}
+	for dir, projects := range teams {
+		inbox := inboxLead(projects)
+		var lead string
+		members := map[string]bool{}
+		for _, e := range projects {
+			members[e.name] = true
+			if lead == "" && e.isTeamLead() {
+				lead = e.name
+			}
+		}
+		for _, item := range readTeamTaskBoard(dir) {
+			if item.Probe || item.Backlog != "" || item.statusClosed() || !item.waitsUser() || inboxAnswered(inbox, item.ID, item.Paused) {
+				continue
+			}
+			owner := item.Dispatcher
+			if !members[owner] {
+				owner = lead
+			}
+			if owner != "" {
+				waiting[owner] = true
+			}
+		}
+	}
+	return waiting
+}
+
 func (m *ManagementServer) handleRoleEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		mgmtError(w, http.StatusMethodNotAllowed, "GET only")
@@ -60,8 +97,14 @@ func (m *ManagementServer) handleRoleEvents(w http.ResponseWriter, r *http.Reque
 		return
 	case dsh = <-updates:
 	}
+	// The board is written by the lead scripts. Read it on the existing presence
+	// refresh, and reuse that view for agent events until the next refresh.
+	boardWaits := rolesWaitingOnTaskBoard(m.inboxEngines())
 	snapshot := func() roleSnapshot {
 		roles := m.bridgeRoleStates()
+		for i := range roles {
+			roles[i].WaitingOnTaskBoard = boardWaits[roles[i].Name]
+		}
 		if dsh.state != nil {
 			roles = append(roles, dshRoleStates(dsh.state)...)
 		}
@@ -158,6 +201,7 @@ func (m *ManagementServer) handleRoleEvents(w http.ResponseWriter, r *http.Reque
 				sendEvent(*update.event)
 			}
 		case <-ticker.C:
+			boardWaits = rolesWaitingOnTaskBoard(m.inboxEngines())
 			sendChanges()
 			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
 				return

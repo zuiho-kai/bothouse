@@ -506,6 +506,15 @@ type petRole struct {
 	DisplayName string            `json:"display_name"`
 	Status      string            `json:"status"`
 	Activity    core.RoleActivity `json:"activity"`
+
+	WaitingOnTaskBoard bool `json:"waiting_on_task_board"`
+}
+
+func (role petRole) workState() string {
+	if role.WaitingOnTaskBoard && (role.Status == "idle" || role.Status == "celebrate") {
+		return string(core.RoleActivityWaiting)
+	}
+	return petWorkState(role.Status, role.Activity)
 }
 
 type petEvent struct {
@@ -684,7 +693,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 		r.mu.Lock()
 		r.status = map[string]string{}
 		for _, role := range snap.Roles {
-			r.status[role.RoleKey] = petWorkState(role.Status, role.Activity)
+			r.status[role.RoleKey] = role.workState()
 			r.names[role.RoleKey] = petRoleName(role)
 		}
 		r.mu.Unlock()
@@ -702,7 +711,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 	_, bound := r.bound[ev.RoleKey]
 	r.names[ev.RoleKey] = petRoleName(ev.Role)
 	if ev.Role.Status != "" {
-		r.status[ev.RoleKey] = petWorkState(ev.Role.Status, ev.Role.Activity)
+		r.status[ev.RoleKey] = ev.Role.workState()
 	}
 	r.mu.Unlock()
 	if !bound {
@@ -717,6 +726,10 @@ func (r *petRelay) handle(kind string, data []byte) {
 			r.say(ev.RoleKey, ev.Text)
 		}
 	case "celebrate", "error":
+		if ev.Type == "celebrate" && ev.Role.WaitingOnTaskBoard {
+			r.apply()
+			return
+		}
 		// One-off: play it even though the role status may already be back to idle.
 		r.mu.Lock()
 		pet := r.petOf(ev.RoleKey)

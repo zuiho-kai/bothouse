@@ -35,6 +35,9 @@ type RoleState struct {
 	Activity    RoleActivity       `json:"activity,omitempty"`
 	BusyCount   int                `json:"busy_count"`
 	Sessions    []RoleSessionState `json:"sessions"`
+
+	// WaitingOnTaskBoard survives the workspace turn and does not count as a busy session.
+	WaitingOnTaskBoard bool `json:"waiting_on_task_board,omitempty"`
 }
 
 type RoleEvent struct {

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 func roleTestEngine(m *ManagementServer, name string) *Engine {
@@ -149,6 +151,64 @@ func nextRoleSSE(t *testing.T, scanner *bufio.Scanner) (string, []byte) {
 	}
 	t.Fatalf("SSE ended: %v", scanner.Err())
 	return "", nil
+}
+
+func TestRoleEventsTaskBoardAsk(t *testing.T) {
+	m := NewManagementServer(0, "test", nil)
+	dir := t.TempDir()
+	lead := roleTestEngine(m, "lead")
+	lead.team = &teamState{dir: dir, inject: true}
+	worker := roleTestEngine(m, "worker")
+	worker.team = &teamState{dir: dir}
+
+	leadWait, userWait := teamWaitLead, teamWaitUser
+	row := teamTaskBoardItem{ID: 42, Dispatcher: "worker", Paused: "first pause", WaitKind: &leadWait,
+		Ask: &teamTaskAsk{To: teamWaitLead, Title: "private question"}}
+	writeForumReplyItem(t, dir, team.TaskBoardFile, row)
+	server := httptest.NewServer(m.buildHandler(http.NewServeMux()))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	connect := func() *bufio.Scanner {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/roles/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer test")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		return bufio.NewScanner(res.Body)
+	}
+	reader := connect()
+	if kind, raw := nextRoleSSE(t, reader); kind != "snapshot" || strings.Contains(string(raw), "waiting_on_task_board") {
+		t.Fatalf("lead-only question: %s %s", kind, raw)
+	}
+
+	row.WaitKind, row.Ask.To = &userWait, teamWaitUser
+	writeForumReplyItem(t, dir, team.TaskBoardFile, row)
+	if kind, raw := nextRoleSSE(t, reader); kind != "idle" || !strings.Contains(string(raw), `"role_key":"bridge:worker"`) ||
+		!strings.Contains(string(raw), `"waiting_on_task_board":true`) || !strings.Contains(string(raw), `"busy_count":0`) ||
+		strings.Contains(string(raw), row.Ask.Title) {
+		t.Fatalf("forwarded question: %s %s", kind, raw)
+	}
+
+	reconnected := connect()
+	if kind, raw := nextRoleSSE(t, reconnected); kind != "snapshot" || strings.Count(string(raw), `"waiting_on_task_board":true`) != 1 {
+		t.Fatalf("reconnected question: %s %s", kind, raw)
+	}
+	markInboxAnswered(lead, row.ID, row.Paused)
+	if kind, raw := nextRoleSSE(t, reader); kind != "idle" || strings.Contains(string(raw), "waiting_on_task_board") {
+		t.Fatalf("answered question: %s %s", kind, raw)
+	}
+	row.Paused = "second pause"
+	writeForumReplyItem(t, dir, team.TaskBoardFile, row)
+	if kind, raw := nextRoleSSE(t, reader); kind != "idle" || !strings.Contains(string(raw), `"waiting_on_task_board":true`) {
+		t.Fatalf("new question on the same task: %s %s", kind, raw)
+	}
 }
 
 func TestRoleEventsHTTPReconnectSnapshotAndLiveEvents(t *testing.T) {
