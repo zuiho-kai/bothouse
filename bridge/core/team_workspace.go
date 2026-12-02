@@ -177,9 +177,11 @@ type TeamWorkspace struct {
 	// Open and Parked: in TeamWorkspacePool only, the handoffs to the workspace that are in
 	// work (not closed, not paused) and the paused ones, from the bridge's own record. Open
 	// counts a turn running there too when that is more (#699 B: a turn is work in progress
-	// even with no open handoff; a claim is refused while one runs).
-	Open   int `json:"open,omitempty"`
-	Parked int `json:"parked,omitempty"`
+	// even with no open handoff; a claim is refused while one runs). RunningTask identifies the
+	// task of those running turns when no open handoff remains and all turns belong to one task.
+	Open        int `json:"open,omitempty"`
+	Parked      int `json:"parked,omitempty"`
+	RunningTask int `json:"running_task,omitempty"`
 	// WatchDue: in TeamWorkspacePool only, the earliest check time of the ten-minute watch on
 	// its tasks in work (zero: not watched by the bridge).
 	WatchDue time.Time `json:"watch_due,omitzero"`
@@ -1465,6 +1467,12 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 			return fmt.Errorf("team workspace claim: %s → %s: %w (a turn of task #%d is still running there)", chat, wsID, ErrTeamWorkspaceOwned, f.TaskID)
 		}
 	}
+	if board > 0 {
+		targetKey := teamChatKey(plat + ":" + wsID)
+		if runningWS := teamTurnWorkspaceOfTask(board); runningWS != "" && runningWS != targetKey {
+			return fmt.Errorf("team workspace claim: %s → %s: %w (a turn of task #%d is still running in %s)", chat, wsID, ErrTeamWorkspaceOwned, board, runningWS)
+		}
+	}
 
 	// Validate the original source before release retries, platform claims or state writes.
 	// Do not redirect a workspace request through a possibly stale parent record.
@@ -2512,8 +2520,19 @@ func (e *Engine) TeamWorkspacePool(channel string) ([]TeamWorkspace, error) {
 			w.Open, w.Parked = counts[c.ID][0], counts[c.ID][1]
 			// #699 B: a turn running there is work in progress even with no open handoff — a
 			// claim refuses it, so the pool does not list it free either.
-			if n := len(teamTurnsOf(pname + ":" + c.ID)); n > w.Open {
+			turns := teamTurnsOf(pname + ":" + c.ID)
+			if n := len(turns); n > w.Open {
 				w.Open = n
+			}
+			if counts[c.ID][0] == 0 && len(turns) > 0 {
+				rt := turns[0].TaskID
+				for _, f := range turns {
+					if f.TaskID <= 0 || f.TaskID != rt {
+						rt = 0
+						break
+					}
+				}
+				w.RunningTask = rt
 			}
 			w.WatchDue = dues[c.ID]
 			out = append(out, w)

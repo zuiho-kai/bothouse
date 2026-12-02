@@ -181,3 +181,21 @@ func teamTurnOfOtherTask(chat string, id int) bool {
 	}
 	return false
 }
+
+// teamTurnWorkspaceOfTask returns the canonical chat key where a turn for task id is currently
+// running, or empty when no turn is running for that task.
+func teamTurnWorkspaceOfTask(id int) string {
+	if id <= 0 {
+		return ""
+	}
+	teamTurns.mu.Lock()
+	defer teamTurns.mu.Unlock()
+	for chat, m := range teamTurns.by {
+		for _, f := range m {
+			if f.TaskID == id {
+				return chat
+			}
+		}
+	}
+	return ""
+}

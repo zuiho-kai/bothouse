@@ -431,3 +431,47 @@ func TestWorkspaceParkFromItsOwnTurnKeptWhenResumed(t *testing.T) {
 		t.Fatalf("task state = %q, want in work", task.State)
 	}
 }
+
+func TestWorkspaceClaimRejectsSameTaskRunningElsewhereAndPoolExposesRunningTask(t *testing.T) {
+	e, _, _ := exitFixture(t, nil)
+	e.SetTeam(t.TempDir(), "橘", true)
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "t", 7); err != nil {
+		t.Fatal(err)
+	}
+	end := beginTeamTurn(teamTurnFact{Chat: exitWSKey, Session: exitWSKey, Engine: e.name, TaskID: 7})
+	freed, err := e.ParkTeamWorkspaceWhy(exitWSKey, "", time.Time{}, "workspace park", false)
+	if err != nil || freed {
+		t.Fatalf("park under running turn = %v, %v; want paused, not freed", freed, err)
+	}
+
+	g := newWorkspaceGuild()
+	pe := newWorkspaceLead(t, g, t.TempDir())
+	pe.teamWS = newTeamWorkspaces()
+	pe.sessions.GetOrCreateActive("discord:100")
+	endPool := beginTeamTurn(teamTurnFact{Chat: "discord:201", Session: "discord:201", Engine: "doo", TaskID: 7})
+	pool, err := pe.TeamWorkspacePool("discord:100")
+	endPool()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]TeamWorkspace{}
+	for _, w := range pool {
+		byID[w.ID] = w
+	}
+	if got := byID["201"]; got.Open != 1 || got.RunningTask != 7 {
+		t.Fatalf("ws 201 pool entry = %+v, want Open=1 RunningTask=7", got)
+	}
+	if got := byID["202"]; got.Open != 0 || got.RunningTask != 0 {
+		t.Fatalf("ws 202 pool entry = %+v, want idle with RunningTask=0", got)
+	}
+
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws2", "工作区2", "", "t", 7); !errors.Is(err, ErrTeamWorkspaceOwned) {
+		t.Fatalf("cross-workspace claim while task turn runs = %v, want ErrTeamWorkspaceOwned", err)
+	}
+
+	end()
+	e.releaseReturnedWorkspace(exitWSKey)
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws2", "工作区2", "", "t", 7); err != nil {
+		t.Fatalf("claim after turn ended = %v", err)
+	}
+}

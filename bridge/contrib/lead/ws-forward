@@ -98,8 +98,8 @@ def recipient_project(last: dict, live):
     # 主角色在 config.toml 里自己的项目名只从团队表这側取，不从调用者 CC_PROJECT 取（转话的人可能就是她）。
     named = _team.project_of(owner) if owner else None
     # The record binds otherwise-unmapped project ids (e.g. the configured lead);
-    # the team's named subs resolve a later owner transfer without guessing.
-    candidates = [recorded, *(_team.team().get("subs") or {})]
+    # the live board dispatcher and named subs resolve an owner transfer without guessing.
+    candidates = [recorded, str(live.get("dispatcher") or ""), *(_team.team().get("subs") or {})]
     matches = {p for p in candidates if p and owner in (p, _team.name_of(p))}
     if named:
         matches.add(named)
@@ -236,14 +236,28 @@ def other_chat_work(last: dict):
 def by_id(last: dict, nid: int):
     """任务号 nid 对应的转话目标：ws-handoff 记下这个编号的交接优先，没有（别的角色交的、旧记录）就用任务板条目本身（#1371）。"""
     it = board.item_by_id(nid)
-    for k, v in (last.get("tasks") or {}).items():
-        if isinstance(v, dict) and v.get("channel") and nid in [int(x) for x in (v.get("board") or []) if str(x).isdigit()]:
-            return {"file": v.get("file") or k, "channel": v.get("ws_key") or v["channel"], "chat": v.get("chat") or "",
-                    "project": v.get("project") or "", "board": [nid]}
+    hits = [
+        (k, v) for k, v in (last.get("tasks") or {}).items()
+        if isinstance(v, dict) and v.get("channel")
+        and nid in [int(x) for x in (v.get("board") or []) if str(x).isdigit()]
+    ]
+    if hits:
+        live_bare = str((it or {}).get("ws") or (it or {}).get("ws_was") or "").split(":")[-1]
+        matched = next(
+            ((k, v) for k, v in reversed(hits)
+             if str(v.get("ws_key") or v["channel"]).split(":")[-1] == live_bare),
+            None,
+        ) if live_bare else None
+        k, v = matched or hits[-1]
+        proj = v.get("project") or ""
+        if it and live_bare and str(v.get("ws_key") or v["channel"]).split(":")[-1] != live_bare and it.get("dispatcher"):
+            proj = it["dispatcher"]
+        return {"file": v.get("file") or k, "channel": v.get("ws_key") or v["channel"], "chat": v.get("chat") or "",
+                "project": proj, "board": [nid]}
     if not it:
         sys.exit(f"ws-forward: 任务板上没有 #{nid}（板上和已完成记录都查过）")
     return {"file": board.handoff_of(it), "channel": it.get("ws") or it.get("ws_was") or "",
-            "chat": it.get("chat") or "", "project": "", "board": [nid]}
+            "chat": it.get("chat") or "", "project": it.get("dispatcher") or "", "board": [nid]}
 
 
 def forward_forbid(summary: str):
@@ -420,7 +434,7 @@ def main(argv):
             bad = _bounce.problem(argv[0], last.get("file") or "")
         if bad:
             sys.exit(f"ws-forward: 没转。{bad}")
-    needs_resume = live is not None and not active_ws and (live_returned or not live.get("ws"))
+    needs_resume = live is not None and not active_ws and (live_returned or not live.get("ws") or bool(task.get("state")))
     if model and not needs_resume:  # 先核模型再动任何东西（打回扣着的汇报、记任务板）
         early_check(last, live, model, effort, active_ws)
     for i in reject_first(nid, last.get("file"), [last]):

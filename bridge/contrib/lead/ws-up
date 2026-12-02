@@ -52,13 +52,46 @@ def load_last() -> dict:
         path = board.handoff_of(item)
         if not (ws and chat and nid and path):
             continue
+        cur_ws = bare(ws)
+        for k in list(tasks):
+            v = tasks[k]
+            if bare(str(v.get("channel") or "")) == cur_ws:
+                continue
+            b = v.get("board") or []
+            if nid in b:
+                nb = [x for x in b if x != nid]
+                if nb:
+                    v["board"] = nb
+                else:
+                    del tasks[k]
         matching = next((k for k, v in tasks.items() if nid in (v.get("board") or [])
-                         and (k == path or v.get("file") == path)), None)
-        record = matching or (path if path not in tasks else f"{path}@ws{bare(ws)}@task{nid}")
-        tasks[record] = {**tasks.get(record, {}), "file": path, "channel": bare(ws), "chat": chat,
+                         and (k == path or v.get("file") == path)
+                         and bare(str(v.get("channel") or "")) == cur_ws), None)
+        if matching is None:
+            matching = next((k for k, v in tasks.items() if nid in (v.get("board") or [])
+                             and (k == path or v.get("file") == path)), None)
+        record = matching or (path if path not in tasks else f"{path}@ws{cur_ws}@task{nid}")
+        tasks[record] = {**tasks.get(record, {}), "file": path, "channel": cur_ws, "chat": chat,
                          "board": [nid], "task": item.get("what") or ""}
     last["tasks"] = tasks
     return last
+
+
+def verify_workspace_ownership(cur_ws: str, ids, action: str):
+    """Stop a stale workspace from mutating or reporting a task that now belongs elsewhere."""
+    if not cur_ws or not ids:
+        return
+    ws_tasks = board.workspace_state().get("tasks") or {}
+    for nid in ids:
+        it = board.item_by_id(nid)
+        bws = bare(str(it.get("ws") or "")) if it else ""
+        if bws and bws != cur_ws:
+            sys.exit(f"ws-up: #{nid} 当前已交由工作区 {bws} 处理（不是本工作区 {cur_ws}），停手：不{action}，也不再接着做")
+        bt = ws_tasks.get(str(nid)) or {}
+        if bt.get("state") in ("dispatched", "working") and bt.get("ws"):
+            tws = bare(str(bt["ws"]))
+            if tws and tws != cur_ws:
+                sys.exit(f"ws-up: #{nid} 当前在桥上归工作区 {tws} 进行中（不是本工作区 {cur_ws}），停手：不{action}，也不再接着做")
 
 
 def handoffs(last: dict) -> dict:
@@ -350,6 +383,8 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
         sys.exit(f"{e.code}（新稿已存到 {early}，改好后用 ws-up --notes <具体记录> --report {early} 重交）")
     # 一份交接文件交过几次时，记录键是「文件@ws…@task…」；report check 要读的是文件本身，重试提示保留原记录键
     notes_ref = path
+    rec_ids = [int(x) for x in ((handoffs(last).get(notes_ref) or {}).get("board") or []) if str(x).isdigit()]
+    verify_workspace_ownership(bare(key), [int(headline[1])] if headline else rec_ids, "交回")
     path = (handoffs(last).get(path) or {}).get("file") or path.split("@ws", 1)[0]
     if text is not None:  # #1628 --report -：草稿从标准输入来，存到 <交接>.report.md，退回时改它重交
         if not text.strip():
@@ -505,6 +540,7 @@ def main(argv):
     chat, path = pick_chat(last, bare(key), notes)
     # 用户叫停的活（board pause，不是 --ask 自己挂起的等答复）不再往聊天频道报（用户 2026-10-28「我都说不做了，你还问我」）
     ids = set(handoffs(last)[path].get("board") or [])
+    verify_workspace_ownership(bare(key), [int(x) for x in ids if str(x).isdigit()], "提问" if ask else "上报")
     stopped = [i for i in board.items() if i["id"] in ids and (i.get("backlog") or i.get("paused") and not board.asking(i))]
     if stopped:
         if stopped[0].get("backlog"):  # 待办：小事排在 bug 后面，不必报回聊天频道
