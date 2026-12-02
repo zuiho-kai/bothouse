@@ -346,7 +346,7 @@ class InIngest(Fake):
         jsonl(p, [user("zuiho_kai: 别这样", iso(first))])
         said = [D.Msg(first - 40, "c", "#c", "别再加没要的开关")]  # 23:59:50 the night before
         asked = []
-        def words(lo, hi, strict=False):
+        def words(lo, hi, strict=False, only=None):
             asked.append((lo, hi))
             return [m for m in said if lo <= m.ts < hi]
         with mock.patch.object(I, "bridged", return_value=True), mock.patch.object(I, "discord_words", words):
@@ -419,6 +419,39 @@ class HistoryCache(unittest.TestCase):
         self.assertEqual([m["content"] for m in more], [f"m{i}" for i in range(60)])
         self.assertEqual(set(first[0]), {"id", "timestamp", "author", "content"})  # slimmed: no embeds, no avatar
         self.assertEqual(len(again), 50)  # the stored span is returned; said() filters to its own window
+
+    def test_listing_is_reused_across_processes(self):
+        calls = []
+        def channels(tok, uid, lo):
+            calls.append(lo)
+            return [("c1", "#one")]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D, "CACHE", Path(tmp) / "s.sqlite"), \
+                mock.patch.object(D, "channels", channels), mock.patch.object(D.time, "time", return_value=T0 + 10):
+            D._LISTED.clear()
+            self.assertEqual(D._listed("tok", UID, T0, T0 + 5), [("c1", "#one")])
+            D._LISTED.clear()  # a new process (the next 30-minute run)
+            self.assertEqual(D._listed("tok", UID, T0, T0 + 5), [("c1", "#one")])
+            raw = sqlite3.connect(str(Path(tmp) / "s.sqlite")).execute("select tok from discord_listing").fetchone()[0]
+        D._LISTED.clear()
+        self.assertEqual(calls, [T0])  # listed once
+        self.assertNotIn("tok", raw)  # a hash of the token, never the token
+
+
+class OnlyChannels(unittest.TestCase):
+    def test_only_reads_the_named_channels_without_listing(self):
+        def listing(tok, uid, lo):
+            raise AssertionError("listed every channel")
+        read = []
+        def fetch(ch, lo, hi, tok):
+            read.append((ch, tok))
+            if tok == "a" and ch == "222":
+                raise D.Forbidden(ch)  # this bot may not read it: the next one does
+            return [msg(T0 + 1, f"在 {ch} 说的")]
+        with mock.patch.object(D, "tokens", return_value=["a", "b"]), mock.patch.object(D, "user_id", return_value=UID):
+            got = D.said(T0, T0 + 10, "maomao", True, list_channels=listing, fetch=fetch, cloud=lambda *a: [],
+                         only=["111", "222", "111"])
+        self.assertEqual([m.text for m in got], ["在 111 说的", "在 222 说的"])
+        self.assertEqual(read, [("111", "a"), ("222", "a"), ("222", "b")])
 
 
 if __name__ == "__main__":
