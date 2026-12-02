@@ -74,6 +74,76 @@ def toks(text):
     return out
 
 
+# ---- 模糊搜索（#2250，用户 12-02「模糊搜索应该是论坛的标准啊」「做吧」）：照 ES/Lucene 的几层做，不自创 ----
+# ① 单字：ES cjk_bigram 过滤器「不和别的汉字相连的单字按单字输出」（output_unigrams 关着时的默认行为）。
+#    toks 只切二字，「号上 12 粉」里的「粉」进不了索引，搜「粉」一条都出不来。toks 本身不动（论坛引擎、lessons 也用它）。
+# ② 纠错：查询里索引中根本没有的英文词才纠（ES term suggester 默认 suggest_mode=missing；12-02 回放实测对已有的词也扩，
+#    smb、nas 这种短词被扩成一堆近似词，第一条中少 2 轮）。纠法照 ES match 的 fuzziness=AUTO（Lucene FuzzyQuery）：3–5 个字母容 1 处错、6 个以上容 2 处，
+#    换位算 1 处（fuzzy_transpositions 默认开），每个词最多扩 50 个（max_expansions 默认 50）；
+#    扩出来的词按 Lucene FuzzyTermsEnum 打折：1 - 错几处 / 两词较短的长度。「cloab」能搜到「colab」。
+# ③ 同义词：ES synonym 过滤器的 Solr 格式词表，一行一组「a, b, c」，组内互相当同一个词（等权）。
+#    词表放 <wiki>/bin/synonyms.txt（同 ES 放 config 目录、由维护的人改）；没有这个文件就没有同义词。
+# ④ 纯跳转行降权：只写「→ [[某页]]」「见 [[某页]]」的行照 ES boosting 查询的 negative_boost 乘 0.5，
+#    搜「老鼠仓」时它们排在讲事实的行后面（12-02 实测第二、三名是跳转行）；一页最好的那行也只是跳转行的，整页排到最后
+#    （它指的页本来就会自己出现，同 Google「已省略相似结果」把重复的放到后面）。
+# 没上的两层：向量按意思找（gate embed_svc，Qwen3-Embedding）和关键词按名次合并，64 轮回放 RRF 救 5 丢 8、
+#    Typesense 默认 0.7/0.3 加权救 2 丢 4，各种权重都是净亏（角色自己搜打的是关键词堆，字面命中的对行被按意思挤下去）；
+#    拼音（ES pinyin 插件）：23 轮没进前 3 的里没有一轮是同音错字，且要装 pypinyin，本脚本只用标准库。
+FUZZY_MAX_EXPANSIONS = 50
+MORE_LINES = 3  # 同页另露几行：同 ES highlight number_of_fragments 默认 5 的量级，这里一行一条、留 3 条不挤占别的页
+JUMP_BOOST = 0.5
+SYNONYMS = "synonyms.txt"
+_CJK = re.compile(r"[一-鿿]+")
+_LATIN = re.compile(r"[a-z][a-z0-9_.\-]{1,}")
+_JUMP = re.compile(r"→\s*\[\[|^[\s>*-]*(?:详见|参见|见)\s*\[\[")  # 「标题 → [[页]]」或整行「见 [[页]]」；事实行末尾的「见 [[页]]」是出处，不算
+
+
+def singles(text):
+    """单独成字的汉字（①）。"""
+    return [s for s in _CJK.findall(text) if len(s) == 1]
+
+
+def analyze(text):
+    """检索入口和查询用的词 = toks + 单独成字的汉字。"""
+    return toks(text) + singles(text)
+
+
+def fuzziness(term):
+    """ES fuzziness AUTO：0–2 个字母不容错，3–5 容 1，6 以上容 2。"""
+    return 0 if len(term) < 3 else 1 if len(term) < 6 else 2
+
+
+def edits(a, b, cap):
+    """Damerau（相邻换位算 1）编辑距离，超过 cap 提前返回 cap+1。"""
+    if abs(len(a) - len(b)) > cap:
+        return cap + 1
+    prev2, prev = None, list(range(len(b) + 1))
+    for i in range(1, len(a) + 1):
+        cur = [i] + [0] * len(b)
+        for j in range(1, len(b) + 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] != b[j - 1]))
+            if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        if min(cur) > cap:
+            return cap + 1
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
+def load_synonyms(root):
+    """<wiki>/bin/synonyms.txt → [[词, 词, …], …]（小写）。"""
+    try:
+        text = (Path(root) / "bin" / SYNONYMS).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    groups = []
+    for line in text.splitlines():
+        words = [w.strip().lower() for w in line.split("#", 1)[0].split(",") if w.strip()]
+        if len(words) > 1:
+            groups.append(words)
+    return groups
+
+
 def _pages(root):
     for p in sorted(root.rglob("*.md")):
         rel = p.relative_to(root)
@@ -104,25 +174,75 @@ class Index:
                     self.lines.append((rel, k + 1, txt[k], toks(txt[k])))
         n = max(len(self.lines), 1)
         self.avg = sum(len(l[3]) for l in self.lines) / n or 1
-        df = collections.Counter(t for l in self.lines for t in set(l[3]))
-        self.idf = {t: math.log(1 + (n - c + .5) / (c + .5)) for t, c in df.items()}
         self.inv = collections.defaultdict(list)
         for i, l in enumerate(self.lines):
-            for t, c in collections.Counter(l[3]).items():
+            for t, c in collections.Counter(l[3] + singles(l[2])).items():  # 单字只加检索入口，不算进行长（BM25 的 dl 仍按 toks）
                 self.inv[t].append((i, c))
+        self.idf = {t: math.log(1 + (n - len(p) + .5) / (len(p) + .5)) for t, p in self.inv.items()}
+        self.latin = [t for t in self.inv if _LATIN.fullmatch(t)]
+        self.synonyms = load_synonyms(self.root)
+
+    def clauses(self, query):
+        """查询拆成子句，每句是几个说法 [(打折, [词…]), …]，一行在这句上的分取说法里最高的（同 ES 同义词、fuzzy 的 dis_max）。
+        同义词组（③）在查询里出现就整组成一句；其余每个词一句，英文词带上容错扩出来的词（②）。"""
+        q, out, used = query.lower(), [], set()
+        for group in getattr(self, "synonyms", ()):
+            hit = [w for w in group if (re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", q) if _LATIN.fullmatch(w) else w in q)]
+            if hit:
+                out.append([(1.0, analyze(w)) for w in group])
+                used.update(t for w in hit for t in analyze(w))
+        for t in dict.fromkeys(analyze(q)):
+            if t in used:
+                continue
+            alts = [(1.0, [t])]
+            cap = fuzziness(t) if _LATIN.fullmatch(t) and t not in self.inv else 0  # 只纠索引里没有的词（ES term suggester suggest_mode=missing）
+            if cap:
+                near = []
+                for v in self.latin:
+                    if v != t and abs(len(v) - len(t)) <= cap and (e := edits(t, v, cap)) <= cap:
+                        near.append((1 - e / min(len(t), len(v)), len(self.inv[v]), v))
+                near.sort(reverse=True)
+                alts += [(b, [v]) for b, _, v in near[:FUZZY_MAX_EXPANSIONS]]
+            out.append(alts)
+        return out
+
+    def scores(self, query):
+        """每行的 BM25 分 {行下标: 分}：各子句取最高的说法相加；纯跳转行乘 JUMP_BOOST（④）。"""
+        sc = collections.defaultdict(float)
+        for alts in self.clauses(query):
+            best = collections.defaultdict(float)
+            # 容错扩出来的词按其中最常见那个词的 idf 算（Lucene top_terms_blended_freqs，ES match fuzziness 的默认改写）：
+            # 罕见的错拼（followup、keyw）不会因为 idf 高反压原词
+            blend = min((self.idf[w[0]] for _, w in alts if len(w) == 1 and w[0] in self.idf), default=None) if len(alts) > 1 and all(len(w) == 1 for _, w in alts) else None
+            for boost, words in alts:
+                got = collections.defaultdict(float)
+                for t in words:
+                    idf = blend if blend is not None else self.idf.get(t, 0)
+                    for i, c in self.inv.get(t, ()):
+                        dl = len(self.lines[i][3])
+                        got[i] += idf * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.avg))
+                for i, v in got.items():
+                    best[i] = max(best[i], boost * v)
+            for i, v in best.items():
+                sc[i] += v
+        for i in sc:
+            if _JUMP.search(self.lines[i][2]):
+                sc[i] *= JUMP_BOOST
+        return sc
+
+    def rank(self, query, k=TOP):
+        """前 k 行在 self.lines 里的下标。"""
+        sc = self.scores(query)
+        return sorted(sc, key=lambda i: -sc[i])[:k]
 
     def search(self, query, k=TOP):
         """Top k lines as (path relative to the wiki, 1-based line number, line text)."""
-        sc = collections.defaultdict(float)
-        for t in set(toks(query)):
-            for i, c in self.inv.get(t, ()):
-                dl = len(self.lines[i][3])
-                sc[i] += self.idf[t] * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.avg))
-        top = sorted(sc.items(), key=lambda x: -x[1])[:k]
-        return [self.lines[i][:3] for i, _ in top]
+        return [self.lines[i][:3] for i in self.rank(query, k)]
 
     def search_pages(self, query, k=TOP):
-        """Show the best line per page family, with its count and other matching pages."""
+        """Show the best line per page family, with its count and other matching pages.
+        每页再带最多 MORE_LINES 条同页命中行 (行号, 原文)（第 6 项），同 ES highlight number_of_fragments：
+        一页命中好几行时讲事实的行也露出来，不只露分最高的那行（12-02「老鼠仓」只露 55 行，38、40 行被合进「命中 4 行」）。"""
         hits = self.search(query, k=len(self.lines))
         per_page = collections.Counter(rel for rel, _, _ in hits)
         out, where = [], {}
@@ -132,11 +252,17 @@ class Index:
                 if len(out) == k:
                     continue
                 where[family] = len(out)
-                out.append([rel, ln, text, per_page[rel], []])
-            elif rel != out[where[family]][0] and rel not in out[where[family]][4]:
-                out[where[family]][4].append(rel)
+                out.append([rel, ln, text, per_page[rel], [], []])
+            else:
+                row = out[where[family]]
+                if rel != row[0]:
+                    if rel not in row[4]:
+                        row[4].append(rel)
+                elif len(row[5]) < MORE_LINES and _bare(text) != _bare(row[2]):
+                    row[5].append((ln, text))
         if self.scored:
             out = forum_scores.rerank(out, self.root)
+        out.sort(key=lambda row: bool(_JUMP.search(row[2])))  # 稳定排序：最好一行只是跳转的页挪到最后（④）
         return [tuple(row) for row in out]
 
     def family(self, rel):
@@ -226,11 +352,13 @@ def main():
         if forum:
             print(f"【论坛】{h.get('title')}  {h.get('url')}\n    — {h.get('snippet') or ''}")
             continue
-        rel, ln, text, count, family = h
+        rel, ln, text, count, family, lines = h
         tag = forum_scores.label(forum_scores.entry_id(rel, text, root)) if idx.scored else ""
         more = f"；同族另有 {', '.join(Path(page).name for page in family)}" if family else ""
         print(f"{shown}/{rel}:{ln}  {tag}{_bare(text)}\n    — {idx.desc[rel]}（本页命中 {count} 行{more}）")
-        if i < SECTION_HITS:
+        if i < SECTION_HITS:  # 同页另几条命中行和整节一样只给前几条，后面的照旧一行
+            for n, t in lines:
+                print(f"    · {n} 行  {_bare(t)}")
             print(show_section(root / rel, f"{shown}/{rel}", ln))
 
 if __name__ == "__main__":
