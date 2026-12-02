@@ -862,6 +862,82 @@ class BlockContract(unittest.TestCase):
         self.assertEqual(other_page.read_text(encoding="utf-8"), other_edit)
         self.assertIn("NOT DELIVERED", I.LOG.read_text(encoding="utf-8"))
 
+    def test_acceptance_allows_non_rename_deletion_of_non_ascii_page(self):
+        facts = [f"- synthetic rule {i}: keep split pages focused on topic {i}\n" for i in range(6)]
+        old_page = self.repo / "misc/旧页面.md"
+        old_page.write_text(PAGE + "".join(facts), encoding="utf-8")
+        (self.repo / "misc/README.md").write_text(
+            "# Misc\n- [source](source.md) — synthetic source\n- [旧页面](旧页面.md) — old page\n",
+            encoding="utf-8",
+        )
+        self.commit("non-ascii page to split")
+        self.git("config", "core.quotepath", "true")
+
+        def split_model(instruction, stdin="", label="?", context=None):
+            c = I.block_contract
+            catalog = json.loads((I.WORK / c.CATALOG).read_text(encoding="utf-8"))
+            rows = [r for r in catalog["blocks"] if r["path"] == "misc/旧页面.md"]
+            (I.WORK / "misc/part1.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/part2.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/part3.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/旧页面.md").unlink()
+            (I.WORK / "misc/README.md").write_text(
+                "# Misc\n- [source](source.md) — synthetic source\n"
+                "- [part1](part1.md) — part 1\n- [part2](part2.md) — part 2\n- [part3](part3.md) — part 3\n",
+                encoding="utf-8",
+            )
+            targets = ["misc/part1.md", "misc/part1.md", "misc/part2.md", "misc/part2.md", "misc/part3.md", "misc/part3.md"]
+            plan = dict(moves=[dict(block=row["ref"], to=to, section="## 关键事实") for row, to in zip(rows, targets)],
+                        updates=[])
+            return True, c.PLAN_PREFIX + json.dumps(plan), 0
+
+        with patch.object(I, "runner", return_value=split_model):
+            self.assertEqual(I.model_pass("split non-ascii page", "split", engine="fake", kind="restructure"), "changed")
+
+        self.assertFalse(old_page.exists())
+        self.assertTrue((self.repo / "misc/part1.md").exists())
+        self.assertTrue((self.repo / "misc/part2.md").exists())
+        self.assertTrue((self.repo / "misc/part3.md").exists())
+
+        # Direct acceptance checks on non-ASCII paths: conflict markers and R9 reporting stay unquoted.
+        with patch.object(I, "WIKI", self.repo):
+            (self.repo / "misc/part1.md").write_text(PAGE + "<<<<<<< HEAD\n", encoding="utf-8")
+            (self.repo / "misc/非页面.txt").write_text("outside wiki\n", encoding="utf-8")
+            errs = I.acceptance(kind="restructure")
+            self.assertIn("R9:", errs)
+            self.assertIn("misc/非页面.txt", errs)
+            self.assertIn("unresolved conflict markers: misc/part1.md", errs)
+            (self.repo / "misc/注释冲突.md").write_text(PAGE + "<<<<<<< ours\n", encoding="utf-8")
+            errs2 = I.acceptance(kind="restructure")
+            self.assertIn("misc/注释冲突.md", errs2)
+
+    def test_quotepath_off_in_other_wiki_checks(self):
+        self.git("config", "core.quotepath", "true")
+        (self.repo / "中文域").mkdir()
+        reflect = self.repo / "中文域/daily-reflection.md"
+        reflect.write_text(PAGE + "- 2026-12-01 反思\n  - 钱：无\n", encoding="utf-8")
+        (self.repo / "中文域/README.md").write_text(
+            "# 中文域\n- [daily-reflection](daily-reflection.md) — reflect\n",
+            encoding="utf-8",
+        )
+        (self.repo / "MEMORY.md").write_text(
+            "- [misc](misc/README.md) — fixtures\n- [中文域](中文域/README.md) — non-ascii domain\n",
+            encoding="utf-8",
+        )
+        self.commit("add non-ascii domain reflect page")
+
+        # added_diff / pack_misquotes should emit unquoted +++ b/中文域/daily-reflection.md headers and read old_files.
+        reflect.write_text(PAGE + "- 2026-12-01 反思\n  - 钱：无\n- 2026-12-02 反思\n  - 钱：消费 $99\n", encoding="utf-8")
+        diff_out = I.added_diff("HEAD", (I.REFLECT_PAGES, I.DREAM_PAGES))
+        self.assertIn("+++ b/中文域/daily-reflection.md", diff_out)
+        self.assertIn("$99", I.pack_misquotes("今日数据无金额"))
+
+        # compress_check should report unquoted untracked non-ASCII filename.
+        (self.repo / "misc/未跟踪页.md").write_text(PAGE, encoding="utf-8")
+        self.assertIn("misc/未跟踪页.md", I.compress_check(["misc/source.md"]))
+        (self.repo / "misc/未跟踪页.md").unlink()
+
+
 
 class ArchiveRotation(unittest.TestCase):
     def setUp(self):

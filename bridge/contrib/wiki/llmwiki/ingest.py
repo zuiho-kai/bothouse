@@ -2282,7 +2282,7 @@ def acceptance(sids=(), max_delete=None, kind="ingest", coverage=None):
     # New formatting errors still fail new_lint_errors; existing ones stay baseline.
     git("add", "-AN")  # intent-to-add so new files show in the diff
     errs = [new_lint_errors(base)]
-    files = git("diff", "--name-only", base).split()
+    files = git("-c", "core.quotepath=off", "diff", "--name-only", base).splitlines()
     markers = [f for f in files if (WIKI / f).is_file() and f.endswith('.md')
                and CONFLICT_MARK.search((WIKI / f).read_text())]
     if markers:
@@ -2896,10 +2896,10 @@ def compress_check(pages):
     and headings included — is a whole line of the new log.md lines. Exempt only: a line still on the page word for
     word (moved), blank lines. Whole lines, not substrings: "X 已启用" → "X 已启用的说法有误" must log the old line."""
     errs = []
-    new = git("ls-files", "--others", "--exclude-standard").split()
+    new = git("-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard").splitlines()
     if new:
         errs.append(f"COMPRESS R2: new files {', '.join(new)} — no new pages; delete them")
-    extra = [f for f in git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD").split()
+    extra = [f for f in git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD").splitlines()
              if f not in pages and f != "log.md"]
     if extra:
         errs.append(f"COMPRESS R2: changed files outside the listed pages: {', '.join(extra)} — revert those edits")
@@ -4427,7 +4427,7 @@ def misquotes(said, base="HEAD", pages=(DREAM_PAGES,), citations=None):
     # a quote already on the pages at `base` was checked the night it was added: a rewrapped or moved line, or one
     # the budget step shortened, is not a new claim (structured dream rewrites lines it didn't author)
     olds = set()
-    for f in git("ls-files", "--", *pages).splitlines():  # ls-tree ignores the :(glob) pathspec magic
+    for f in git("-c", "core.quotepath=off", "ls-files", "--", *pages).splitlines():  # ls-tree ignores the :(glob) pathspec magic
         olds |= {(m["sid"], m["quote"]) for m in HAND_CITE.finditer(git("show", f"{base}:{f}"))}
     for line in diff.splitlines():
         if not line.startswith("+") or line.startswith("+++"):
@@ -4470,7 +4470,7 @@ def misquotes(said, base="HEAD", pages=(DREAM_PAGES,), citations=None):
 def added_diff(base, pages):
     """`git diff --unified=0 base` of `pages` (pathspecs), pages created in this pass included."""
     git("add", "-N", "--", *pages)  # a page just created is untracked: without this the diff is empty
-    diff = git("diff", "--unified=0", base, "--", *pages)
+    diff = git("-c", "core.quotepath=off", "diff", "--unified=0", base, "--", *pages)
     git("reset", "-q", "--", *pages)
     return diff
 
@@ -4582,7 +4582,7 @@ def pack_misquotes(pack, base="HEAD", logical=RENDERED, drop=None):
     # A page split may move older verified sections verbatim. Those are preservation, not new claims about today.
     # git ls-tree refuses :(glob) pathspecs (fatal, empty stdout): the exemption below never had any old page and
     # every re-wrapped old line reverted the night (10-29 … 11-02, five nights). Filter the names here instead.
-    old_files = [p for p in git("ls-tree", "-r", "--name-only", base).splitlines()
+    old_files = [p for p in git("-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", base).splitlines()
                  if fnmatch.fnmatch(p.rsplit("/", 1)[-1], REFLECT_GLOB) or fnmatch.fnmatch(p.rsplit("/", 1)[-1], DREAM_GLOB)]
     old_pages = [git("show", f"{base}:{p}") for p in old_files]
     old_lines = {l.strip() for t in old_pages for l in t.splitlines()}
@@ -4633,7 +4633,7 @@ def reflect_check(pack, said, known, day):
     errs = [pack_misquotes(pack), misquotes(said, pages=(REFLECT_PAGES, DREAM_PAGES)), dream_counts(known)]
     # R5 is enforced, not merely requested: the generic acceptance guard permits any .md page.
     changed = set(git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD").splitlines())
-    changed.update(git("ls-files", "--others", "--exclude-standard").splitlines())
+    changed.update(git("-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard").splitlines())
     owners = reflect_files() + dream_files()
     allowed = {"MEMORY.md", "log.md"} | {str(p.relative_to(WIKI).parent / "README.md") for p in owners}
     outside = [p for p in changed if Path(p).name not in (REFLECT_NAME, "rule-candidates.md")
@@ -4983,7 +4983,7 @@ def profiles_pass(db, deadline):
         if r.returncode:  # git() drops the exit code: say it, undo the pages, keep the window
             log(f"profile: commit refused, pages put back, window kept: {(r.stderr or r.stdout).strip()[-600:]}")
             subprocess.run(["git", "reset", "-q", "--", *files], cwd=REPO, capture_output=True, text=True)
-            tracked = git("ls-files", "--", *files, cwd=REPO).split("\n")
+            tracked = git("-c", "core.quotepath=off", "ls-files", "--", *files, cwd=REPO).splitlines()
             git("checkout", "--", *[f for f in files if f in tracked], cwd=REPO)
             for f in files:
                 if f not in tracked:
