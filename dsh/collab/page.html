@@ -646,7 +646,7 @@
     animation: pcard-in var(--dur) var(--ease);
   }
   @keyframes pcard-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
-  .pc-banner { height: 60px; border-radius: var(--r-lg) var(--r-lg) 0 0; }
+  .pc-banner { height: 52px; border-radius: var(--r-lg) var(--r-lg) 0 0; }
   .pc-top { display: flex; align-items: flex-end; justify-content: space-between; padding: 0 var(--sp-4); margin-top: -36px; }
   .pc-av { position: relative; width: 80px; height: 80px; border-radius: var(--r-full); border: 5px solid var(--surface); background: var(--surface); flex: none; }
   .pc-av .avatar { width: 100%; height: 100%; font-size: 30px; }
@@ -1885,7 +1885,8 @@ function drawProfile() {
   }
   card.replaceChildren(banner, top, body);
   card.setAttribute('aria-label', shownName + ' 的资料');
-  card.scrollTop = scroll;
+  // 只在编辑人设时保留滚动位置；其余重画都回到顶，头像和名字整张露出来（#2279 截图 08 顶部被卷走）。
+  card.scrollTop = profile.draft ? scroll : 0;
   placeProfile();
 }
 // 成员变了（换了头像、改了名、上下线）：资料卡跟着刷新，消息里已画好的头像也换掉。
