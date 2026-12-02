@@ -66,7 +66,14 @@
 
 Add a **Browser Source** in OBS with the URL `http://127.0.0.1:3080/overlay?pet=main`. Use the port from `bothouse pet status` if it differs. Set the source dimensions to match the scene or the region you want the pet to occupy. The background is transparent. Omit `pet` to use the default pet. The DSH plugin serves the same page at `/dsh-pet-7340/overlay` under its host URL.
 
-The overlay follows the selected pet's work state and broadcast messages.
+The overlay follows the selected pet's work state and broadcast messages. Subtitles are on by default and fade when the message expires.
+
+| Query option           | Default | Effect                                                         |
+| ---------------------- | ------- | -------------------------------------------------------------- |
+| `subtitle=0`           | `1`     | Hide the bottom subtitle strip.                                |
+| `subtitleSize=36`      | `28`    | Set the preferred subtitle font size in pixels, from 12 to 72. |
+| `subtitleColor=ffe08a` | `fff`   | Set the subtitle text color using 3 or 6 hexadecimal digits.   |
+| `subtitleLines=2`      | `3`     | Set the maximum subtitle line count, from 1 to 5.              |
 
 ## 跟上游拿更新
 

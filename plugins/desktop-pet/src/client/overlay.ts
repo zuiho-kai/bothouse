@@ -19,6 +19,22 @@ const videoB = document.querySelector<HTMLVideoElement>('#video-b')!;
 const bubble = document.querySelector<HTMLElement>('#bubble')!;
 const bubbleImage = document.querySelector<HTMLImageElement>('#bubble-image')!;
 const bubbleText = document.querySelector<HTMLElement>('#bubble-text')!;
+const subtitle = document.querySelector<HTMLElement>('#subtitle')!;
+const subtitleText = document.querySelector<HTMLElement>('#subtitle-text')!;
+const style = document.documentElement.style;
+
+function numberOption(key: string, fallback: number, min: number, max: number): number {
+  const option = params.get(key)?.trim();
+  if (!option || !/^\d+$/.test(option)) return fallback;
+  return Math.min(max, Math.max(min, Number(option)));
+}
+
+subtitle.hidden = params.get('subtitle') === '0';
+document.body.classList.toggle('subtitles-off', subtitle.hidden);
+style.setProperty('--subtitle-size', numberOption('subtitleSize', 28, 12, 72) + 'px');
+style.setProperty('--subtitle-lines', String(numberOption('subtitleLines', 3, 1, 5)));
+const color = params.get('subtitleColor')?.replace(/^#/, '') ?? '';
+if (/^(?:[a-f\d]{3}|[a-f\d]{6})$/i.test(color)) style.setProperty('--subtitle-color', '#' + color);
 
 type OverlayPet = Pet & { animations: Animations };
 
@@ -33,6 +49,7 @@ function hideMessage(): void {
   window.clearTimeout(messageTimer);
   messageKind = undefined;
   bubble.classList.remove('visible');
+  subtitle.classList.remove('visible');
 }
 
 function showMessage(kind: 'speech' | 'work', text: string, duration: number, image?: string): void {
@@ -43,6 +60,10 @@ function showMessage(kind: 'speech' | 'work', text: string, duration: number, im
   if (image) bubbleImage.src = image;
   else bubbleImage.removeAttribute('src');
   bubble.classList.add('visible');
+  if (!subtitle.hidden) {
+    subtitleText.textContent = text;
+    subtitle.classList.add('visible');
+  }
   messageTimer = window.setTimeout(hideMessage, Math.min(duration, 2_147_483_647));
 }
 
