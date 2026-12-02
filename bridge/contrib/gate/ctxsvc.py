@@ -299,8 +299,10 @@ def kickoff_query(text):
     t = re.search(r"^# (.+)$", body, re.M)
     if t:
         parts.append(t.group(1).strip())
+    # 二级以下标题都认（到下一个二级以下标题止）：11-25 起「总目标」挂在「## 主角色的话」下面成了 ###，
+    # 只认 ## 时一周 114 份三级标题的交接全读不到（#2243、#2245）。和交活侧 _recall.section 一样不看级别
     secs = [s.group(1).strip() for h in KICK_SECTIONS
-            for s in [re.search(rf"^## {h}[^\n]*\n(.*?)(?=^## |\Z)", body, re.S | re.M)] if s]
+            for s in [re.search(rf"^#{{2,}} {h}[^\n]*\n(.*?)(?=^#{{2,}} |\Z)", body, re.S | re.M)] if s]
     parts += secs or [body[:KICK_CHARS]]
     return "\n".join(parts)[:KICK_CHARS * 2]
 
