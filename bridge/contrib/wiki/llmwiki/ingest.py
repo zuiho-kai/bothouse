@@ -1937,11 +1937,16 @@ def round_remaining():
     return left
 
 
+_ROUND_WAIT_LOGGED = set()  # labels already logged "the rest waits" this process: callers retry every few s (#2246)
+
+
 def round_ready(label):
     left = round_remaining()
     if left is None or left >= ROUND_SECONDS:
         return True
-    log(f"{label}: {max(0, left):.0f} s left, less than one round ({ROUND_SECONDS} s); the rest waits")
+    if label not in _ROUND_WAIT_LOGGED:
+        _ROUND_WAIT_LOGGED.add(label)
+        log(f"{label}: {max(0, left):.0f} s left, less than one round ({ROUND_SECONDS} s); the rest waits")
     return False
 
 
@@ -6787,6 +6792,9 @@ def main():
             return
         # sessions queued while we ran (or between our last check and the unlock): go again
         if not (QUEUE.exists() and QUEUE.read_text().strip()):
+            return
+        # less than one round left: the queue waits for the next invocation instead of re-pulling every few s (#2246)
+        if (left := round_remaining()) is not None and left < ROUND_SECONDS:
             return
         a.session = None
         a.lint = a.nightly = False  # the queue is day work: ingest it, don't lint/dream/review again
