@@ -63,7 +63,7 @@ test('standalone: page up, one member per local CLI (no DSH member), handed to b
     assert.match(await page.text(), /<textarea id="input"/);
     assert.equal((await fetch(`http://127.0.0.1:${state.port}/collab/api/state`, { headers: { origin: 'https://evil.example' } })).status, 401);
     const apply = await until(() => existsSync(join(dir, 'apply.json')) && readFileSync(join(dir, 'apply.json'), 'utf8').trim() && JSON.parse(readFileSync(join(dir, 'apply.json'), 'utf8')));
-    assert.deepEqual(apply.roles.map(r => [r.name, r.agent_type]), [['Codex', 'codex']]);
+    assert.deepEqual(apply.roles.map(r => [r.name, r.agent_type]), [['Codex CLI', 'codex']]);
     assert.equal(apply.cloud_web.url, `http://127.0.0.1:${state.port}`);
   } finally {
     const exited = new Promise(r => child.once('exit', r));

@@ -34,12 +34,12 @@ export const ACCOUNT_CLIS = {
   },
   // GEMINI_CLI_HOME stands for the home directory: the login is in <it>/.gemini (sub).
   gemini: {
-    label: 'Gemini', agent: 'gemini', var: 'GEMINI_CLI_HOME', sub: '.gemini',
+    label: 'Gemini CLI', agent: 'gemini', var: 'GEMINI_CLI_HOME', sub: '.gemini',
     defaultDir: env => env.GEMINI_CLI_HOME || home(env),
     private: new Set(['oauth_creds.json', 'google_accounts.json', 'installation_id', 'user_id', 'mcp-oauth-tokens.json', 'antigravity-cli', 'users']),
   },
   codex: {
-    label: 'Codex', agent: 'codex', var: 'CODEX_HOME',
+    label: 'Codex CLI', agent: 'codex', var: 'CODEX_HOME',
     defaultDir: env => env.CODEX_HOME || join(home(env), '.codex'),
     private: new Set(['auth.json', 'log', 'tmp', '.tmp', 'cache', 'history.jsonl', 'models_cache.json', 'version.json',
       'installation_id', 'shell_snapshots']),

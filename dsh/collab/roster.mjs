@@ -12,10 +12,15 @@ const PERMISSION_PRESETS = ['read-only', 'workspace-write', 'danger-full-access'
 const MAX_PERSONA = 4000;
 const RESERVED = new Set(['owner', 'user', 'system']);
 const MODEL_LIST_TIMEOUT_MS = 5_000;
-/** Local CLI agents a member may run as (task spec 2026-10-23: cli: 'claude' | 'codex' | 'gemini'). */
-export const CLIS = ['claude', 'codex', 'gemini'];
-/** A CLI member's automatic name (also the name it is given when seeded on the first start). */
-export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
+/**
+ * Local CLI agents a member may run as (task spec 2026-10-23: cli: 'claude' | 'codex' | 'gemini'). #2279 (user
+ * 12-03「应该是codex cli和antigravity cli吧」): Antigravity CLI (`agy`, the bridge's agent_type antigravity) too;
+ * the defaults are Claude Code, Codex CLI, Antigravity CLI, Gemini CLI only when installed.
+ */
+export const CLIS = ['claude', 'codex', 'antigravity', 'gemini'];
+/** A CLI member's automatic name (also the name it is given when seeded on the first start): the product's own name. */
+export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI' };
+const SPACED_NAMES = new Set(Object.values(CLI_NAMES));
 
 /** Store row → the member shape DshMembers and the hub use. */
 export function rowToMember(row) {
@@ -183,7 +188,7 @@ export class Roster {
   /**
    * Plugin-only installs (`dsh plugin add bothouse-dsh`) have no setup wizard: on the very first start,
    * with no member ever stored, add a DSH member (DSH's own default model, no persona) and one member per
-   * local CLI found (Claude Code / Codex / Gemini), so the channel works with one click (user 11-19「一键就能装上
+   * local CLI found (Claude Code / Codex CLI / Antigravity CLI / Gemini CLI), so the channel works with one click (user 11-19「一键就能装上
    * 自动识别用户本地的cli…人设 名字 头像啥的都进阶玩法」). Avatars stay empty: the page draws each one's
    * software icon from its cli / name (client avatars.ts matchAvatarSlug). The DSH member is the primary role.
    * Runs once (marker file); a channel that ever had members, or the wizard's roles, is left alone.
@@ -321,8 +326,10 @@ export class Roster {
         for (let n = 2; used.has(name.toLowerCase()); n++) name = `${backend}-${n}`;
       }
     }
-    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !/^Claude Code(?:-\d+)?$/.test(name))) {
-      throw new CollabError('invalid', `name must be 1-${MAX_NAME} characters without spaces (except Claude Code), @ or <>`);
+    // A spaced name is allowed only as a CLI's own product name (Claude Code, Codex CLI…; #2279 user 12-03「写清楚」):
+    // @-mentions match the whole name (cloudweb.mjs mentionsMember, bridge cloud-web mentions.go, longest first).
+    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !SPACED_NAMES.has(name.replace(/-\d+$/, '')))) {
+      throw new CollabError('invalid', `name must be 1-${MAX_NAME} characters without spaces (except ${Object.values(CLI_NAMES).join(', ')}), @ or <>`);
     }
     const rooms = input?.rooms ?? [];
     // A private chat holds exactly its one member (hub.membersInRoom), so listing it here would

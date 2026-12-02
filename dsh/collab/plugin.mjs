@@ -15,10 +15,10 @@ import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
-import { CliLogin } from './cli-login.mjs';
+import { CliLogin, LOGIN_ARGS } from './cli-login.mjs';
 import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
-import { Roster, rowToMember } from './roster.mjs';
+import { CLIS, CLI_NAMES, Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
 import { avatarImage, checkAvatar } from './avatars.mjs';
 import { AvatarUploads } from './avatar-uploads.mjs';
@@ -318,7 +318,7 @@ export async function apply(ctx, rawConfig) {
       // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
       else if (config.standalone && store.members().length === 0) {
         hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
-          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
+          text: '这台电脑上没找到 Claude Code、Codex CLI 或 Antigravity CLI（Gemini CLI 也行），所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
         // #2190 审查 9: the page has no add-member form: look again until one is installed.
         // 来源：与配对清理 pairSweep 同一节奏（每分钟一次）。
         const again = r.seedAgain = setInterval(() => {
@@ -666,12 +666,45 @@ export async function apply(ctx, rawConfig) {
         return { ok: true, member_id: memberId, trigger_id: triggerId };
       }, false);
     }
+    // #2279: the page's 重新检测: which CLIs are installed and logged in now. A member whose CLI logged in since
+    // drops its 需登录 (the same check a message to it runs, loggedInNow); an installed CLI no member runs on yet
+    // is added as one (as the first start's seedDefaults does), so installing it and clicking is enough.
+    if (path === '/collab/api/clis/check' && req.method === 'POST') return withBody(req, res, async () => {
+      const found = await detectWithLogin();
+      await Promise.all(store.members().filter(m => m.cli && hub.members.get(m.id)?.login).map(m => loggedInNow(m)));
+      const added = [];
+      for (const c of found) {
+        if (store.members().some(m => m.cli === c.cli)) continue;
+        try { added.push((await roster.create({ name: CLI_NAMES[c.cli], cli: c.cli, persona: '', nameCustomized: false })).name); }
+        catch (error) { ctx.logger.warn('conest-collab: member for %s not added: %s', c.cli, error?.message ?? error); }
+      }
+      return { clis: CLIS.map(cli => { const f = found.find(c => c.cli === cli); return { cli, installed: !!f, login: f?.login ?? null }; }), added };
+    }, false);
+    // #2279: the page's 一键登录 for a CLI shown 需登录: the same login a message to its member opens (cliLogin,
+    // #2228), without a message; the line in the channel says how it went.
+    if (path === '/collab/api/clis/login' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!CLIS.includes(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
+      const name = CLI_NAMES[cli];
+      let line = loginLine(room, LOGIN_ARGS[cli] ? `正在登录 ${name}：已在浏览器里打开它的登录页，确认账号就行。` : `正在登录 ${name}：正在弹出终端窗口并填好登录命令，按提示登录。`);
+      cliLogin.start(cli, {
+        ...(ACCOUNT_CLIS[cli] ? accounts.loginHooks(cli) : {}),
+        onTerminal: () => { line = loginLine(room, `${name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录。`, line); },
+      }).then(result => {
+        if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
+        for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
+        bridge.sync();
+        line = loginLine(room, `${name} 已登录，现在可以 @ 它了。`, line);
+      });
+      return { started: true };
+    });
     if (path === '/collab/api/clis') return clisHandler(req, res);
     // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.
     if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });
     if (path === '/collab/api/accounts/add' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能加账号');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能加账号');
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
       const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
       r.accounts.add(cli).then(
@@ -681,7 +714,7 @@ export async function apply(ctx, rawConfig) {
     });
     if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能切账号');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能切账号');
       let dir;
       try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
       const members = store.members().filter(x => x.cli === cli);

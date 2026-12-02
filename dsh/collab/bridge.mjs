@@ -18,7 +18,7 @@ import { dialHost } from './panel.mjs';
 export const INSTALL_SH = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh';
 export const INSTALL_PS1 = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.ps1';
 /** Member cli → bridge agent type (bridge config [projects.agent] type). No cli = a DSH member. */
-export const AGENT_TYPES = { claude: 'claudecode', codex: 'codex', gemini: 'gemini' };
+export const AGENT_TYPES = { claude: 'claudecode', codex: 'codex', antigravity: 'antigravity', gemini: 'gemini' };
 // 来源：一次 setup apply 实测几秒；装桥要下载约 40 MB，按慢网 10 分钟给。
 const APPLY_TIMEOUT_MS = 120_000;
 const INSTALL_TIMEOUT_MS = 600_000;
@@ -106,6 +106,8 @@ const LOGIN_HINTS = {
   claude: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
   codex: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
   gemini: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
+  // agy has no login subcommand: its own window asks to sign in (cli-login.mjs opens a terminal with it).
+  antigravity: '发消息叫它时会弹出终端窗口并填好 agy，按提示登录就行',
   dsh: '在 设置 → 模型 里填 DeepSeek API Key',
 };
 

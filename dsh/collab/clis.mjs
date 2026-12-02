@@ -20,9 +20,12 @@ export function which(name, platform = process.platform) {
   });
 }
 
+/** The command each CLI is started as, where it is not the CLI's own id (bridge core/setup_detect.go: antigravity → agy). */
+export const CLI_BINS = { antigravity: 'agy' };
+
 /** Installed CLIs, in CLIS order: [{ cli, path }]. */
 export async function detectClis(lookup = which) {
-  const found = await Promise.all(CLIS.map(async cli => ({ cli, path: await lookup(cli) })));
+  const found = await Promise.all(CLIS.map(async cli => ({ cli, path: await lookup(CLI_BINS[cli] ?? cli) })));
   return found.filter(c => c.path);
 }
 

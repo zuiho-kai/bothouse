@@ -10,27 +10,38 @@
      对比度按 WCAG AA 取（正文与次要文字 ≥ 4.5:1，大字与描边 ≥ 3:1）。 */
   :root {
     color-scheme: dark;
-    --bg: #313338;
-    --surface: #2b2d31;
-    --surface-2: #35373c;
-    --rail: #1e1f22;
+    /* #2279: 取自彩虹猫的频道页原型（notes/runs/2279/design/index.html）的暗色一套。 */
+    --bg: #2b2d31;
+    --surface: #1e1f22;
+    --surface-2: #32353b;
+    --surface-right: #24262b;
+    --surface-card: #32353b;
+    --surface-subtle: #27292e;
+    --rail: #17181b;
     --text: #e3e5e8;
-    --text-strong: #f2f3f5;
-    --muted: #a9b0ba;
-    --faint: #9ea5af;
-    --line: #3f4147;
-    --hover: #35373c;
+    --text-strong: #f3f4f6;
+    --muted: #a6adb8;
+    --faint: #7d8590;
+    --line: #3c3f46;
+    --line-strong: #4c5059;
+    --hover: #2d2f36;
     --hover-soft: rgba(127, 127, 127, .07);
-    --active: #404249;
+    --active: #393c45;
     --input: #383a40;
     --accent: #5865f2;
     --accent-strong: #4752c4;
+    --accent-soft: rgba(88, 101, 242, .16);
     --on-accent: #ffffff;
     --ok: #23a55a;
+    --ok-soft: rgba(35, 165, 90, .16);
     --warn: #f0b232;
+    --warn-soft: rgba(240, 178, 50, .16);
     --danger: #f23f43;
+    --hero-grad: linear-gradient(135deg, rgba(88, 101, 242, .22), rgba(139, 92, 246, .16) 55%, rgba(14, 165, 233, .14));
+    --hero-border: rgba(129, 140, 248, .28);
     --scrim: rgba(0, 0, 0, .55);
     --shadow: 0 12px 32px rgba(0, 0, 0, .35);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .25);
 
     /* 字号 */
     --fs-xs: 12px;
@@ -49,17 +60,18 @@
     --sp-8: 32px;
 
     /* 圆角 */
-    --r-sm: 6px;
-    --r-md: 10px;
-    --r-lg: 14px;
+    --r-xs: 6px;
+    --r-sm: 8px;
+    --r-md: 12px;
+    --r-lg: 16px;
     --r-full: 999px;
 
     /* 布局 */
     --rail-w: 240px;
-    --members-w: 240px;
-    --topbar-h: 52px;
+    --members-w: 268px;
+    --topbar-h: 54px;
     --pad-x: 16px;
-    --avatar: 40px;
+    --avatar: 38px;
     --avatar-sm: 32px;
 
     /* 动效 */
@@ -71,26 +83,36 @@
     :root {
       color-scheme: light;
       --bg: #ffffff;
-      --surface: #f6f7f9;
-      --surface-2: #eceef1;
-      --rail: #e6e8eb;
-      --text: #2b2d31;
-      --text-strong: #111214;
-      --muted: #545861;
-      --faint: #656a73;
-      --line: #dfe1e5;
-      --hover: #e9ebee;
+      --surface: #f4f5f8;
+      --surface-2: #f1f3f7;
+      --surface-right: #f8f9fb;
+      --surface-card: #ffffff;
+      --surface-subtle: #f1f3f7;
+      --rail: #e5e7eb;
+      --text: #1f2329;
+      --text-strong: #111827;
+      --muted: #5b626e;
+      --faint: #6b717c;
+      --line: #e5e7eb;
+      --line-strong: #d1d5db;
+      --hover: #eaecef;
       --hover-soft: rgba(17, 18, 20, .035);
-      --active: #dfe2e7;
-      --input: #eceef1;
-      --accent: #4a55d6;
-      --accent-strong: #3d48c0;
+      --active: #e2e5ec;
+      --input: #f6f7fa;
+      --accent: #4f5ce6;
+      --accent-strong: #404cd6;
+      --accent-soft: rgba(79, 92, 230, .10);
       --on-accent: #ffffff;
-      --ok: #1a7f43;
-      --warn: #7a5200;
-      --danger: #c22b2f;
+      --ok: #16a34a;
+      --ok-soft: rgba(22, 163, 74, .11);
+      --warn: #b45309;
+      --warn-soft: rgba(217, 119, 6, .12);
+      --danger: #dc2626;
+      --hero-grad: linear-gradient(135deg, #eef2ff, #f5f3ff 52%, #ecfeff);
+      --hero-border: #dfe4ff;
       --scrim: rgba(16, 18, 22, .42);
       --shadow: 0 12px 32px rgba(20, 22, 28, .16);
+      --shadow-sm: 0 1px 2px rgba(17, 24, 39, .05);
     }
   }
 
@@ -258,6 +280,9 @@
     transition: background var(--dur) var(--ease);
   }
   .msg:hover { background: var(--hover-soft); }
+  #log > .msg { max-width: 812px; margin-inline: auto; } /* #2279 原型的聊天列 780px 宽、居中（加左右各 16px 内边距） */
+  .chips-label { font-size: 11.5px; color: var(--faint); }
+  .cli-wait { font-size: var(--fs-xs); color: var(--accent); }
   .msg.cont { padding-top: 2px; }
   /* 续行只隐藏头像，不从网格里移除：头像一旦 display:none，正文会顶到第一列，
      被 40px 的头像列宽挤成一字一行（#112）。 */
@@ -418,62 +443,84 @@
     .spinner { animation: none; border-top-color: var(--accent); }
   }
 
-  /* ---------- 成员 ---------- */
+  /* ---------- 成员（#2279 照原型：紧凑行 + 一张账号卡） ---------- */
+  #members { background: var(--surface-right); }
   .members { padding-bottom: max(var(--sp-4), env(safe-area-inset-bottom)); }
-  .members h3 {
-    margin: var(--sp-4) var(--pad-x) var(--sp-1);
-    font-size: var(--fs-xs);
-    font-weight: 600;
-    color: var(--faint);
-    text-transform: uppercase;
-    letter-spacing: .06em;
-  }
-  .member { display: flex; align-items: center; gap: var(--sp-3); padding: 5px var(--pad-x); border-radius: var(--r-sm); margin: 0 var(--sp-2); }
-  /* #2230 账号：每个命令行一行下拉，一键切换 */
-  .account { display: flex; flex-direction: column; gap: 4px; padding: 5px var(--pad-x); margin: 0 var(--sp-2); }
-  .account label { font-size: var(--fs-sm); color: var(--muted, var(--text)); }
-  .account select {
-    width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 5px var(--sp-2);
-    background: var(--input); color: var(--text); font: var(--fs-sm)/1.2 system-ui, -apple-system, "PingFang SC", sans-serif;
-  }
-  .account .status { font-size: var(--fs-xs); color: var(--faint); }
-  .member:hover { background: var(--hover-soft); }
-  .member .avatar { width: var(--avatar-sm); height: var(--avatar-sm); font-size: var(--fs-sm); }
-  .member-info { min-width: 0; }
-  .member-name { display: flex; align-items: center; gap: 6px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #members .pane-head { background: var(--surface-right); font-size: var(--fs-md); }
+  .members-body { padding: 4px 10px 12px; display: flex; flex-direction: column; }
+  .group-label { padding: 10px 8px 4px; font-size: 11.5px; font-weight: 700; color: var(--faint); letter-spacing: .04em; }
+  .member { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--r-sm); }
+  .member .avatar { width: var(--avatar); height: var(--avatar); font-size: var(--fs-sm); }
+  .member-info { min-width: 0; flex: 1; }
+  .member-name { display: flex; align-items: center; gap: 5px; font-size: 13.5px; font-weight: 650; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .dot {
     position: absolute;
-    right: -2px; bottom: -2px;
-    width: 12px; height: 12px;
+    right: -1px; bottom: -1px;
+    width: 11px; height: 11px;
     border-radius: var(--r-full);
-    border: 3px solid var(--surface);
+    border: 2px solid var(--surface-right);
     background: var(--ok);
   }
-  .offline { opacity: .5; }
-  .offline .dot { background: var(--muted); }
+  .dot.warn { background: var(--warn); }
+  .offline .avatar img { opacity: .68; filter: grayscale(.25); }
+  .offline .dot { background: var(--faint); }
   .status { font-size: var(--fs-xs); color: var(--muted); }
+  .member .status.ok { color: var(--ok); }
+  /* #2230 账号：每个命令行一行下拉，一键切换；#2279 收进一张卡（原型 acct-card） */
+  .acct-card { margin-top: 10px; border: 1px solid var(--line); background: var(--surface-card); border-radius: var(--r-md); padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
+  .acct-card-head { font-size: var(--fs-xs); font-weight: 650; color: var(--text-strong); }
+  .account { display: flex; flex-direction: column; gap: 2px; }
+  .account .acct-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); }
+  .account label { color: var(--text); white-space: nowrap; }
+  .account select {
+    max-width: 130px; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 3px 6px;
+    background: var(--surface-subtle); color: var(--text); font: 11.5px/1.2 system-ui, -apple-system, "PingFang SC", sans-serif;
+  }
+  .account .status { font-size: 11.5px; color: var(--faint); }
+  .account .status:empty { display: none; }
 
-  /* ---------- 输入区 ---------- */
-  .composer { flex: none; padding: var(--sp-2) var(--pad-x) var(--sp-4); padding-bottom: max(var(--sp-4), env(safe-area-inset-bottom)); }
+  /* ---------- 输入区（#2279 照原型：输入框、@ 队友小标签、发送键收进一个框） ---------- */
+  .composer { flex: none; padding: var(--sp-2) 24px var(--sp-4); padding-bottom: max(var(--sp-4), env(safe-area-inset-bottom)); }
   #thinking { min-height: 20px; padding: 0 var(--pad-x) var(--sp-1); color: var(--muted); font-size: var(--fs-sm); }
+  .composer-box {
+    max-width: 780px; margin: 0 auto;
+    background: var(--input); border: 1px solid var(--line); border-radius: var(--r-lg);
+    padding: 10px 12px 8px; display: flex; flex-direction: column; gap: 8px;
+    transition: border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  }
+  .composer-box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .composer-chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .composer-chips:empty { display: none; }
+  .at-chip {
+    border: 1px solid var(--line); background: var(--surface-card); border-radius: var(--r-full);
+    padding: 2px 9px 2px 4px; display: inline-flex; align-items: center; gap: 5px;
+    font-size: var(--fs-xs); color: var(--text); cursor: pointer;
+  }
+  .at-chip:hover { border-color: var(--accent); color: var(--accent); }
+  .at-chip .avatar { width: 18px; height: 18px; font-size: 10px; }
+  .composer-row { display: flex; align-items: flex-end; gap: 10px; }
   textarea {
     display: block;
+    flex: 1;
     width: 100%;
     resize: none;
-    border: 1px solid transparent;
-    border-radius: var(--r-md);
-    padding: 11px var(--sp-3);
-    background: var(--input);
+    border: 0;
+    padding: 4px 2px;
+    background: transparent;
     color: var(--text);
     font: var(--fs-md)/1.45 system-ui, -apple-system, "PingFang SC", sans-serif;
     max-height: 40vh;
-    min-height: 44px;
-    transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+    min-height: 32px;
   }
   textarea::placeholder { color: var(--faint); }
-  textarea:hover { border-color: var(--line); }
-  textarea:focus { outline: none; border-color: var(--accent); background: var(--bg); }
+  textarea:focus { outline: none; }
   textarea:disabled { opacity: .6; cursor: default; }
+  .send-btn {
+    border: 0; background: var(--accent); color: var(--on-accent); height: 34px; padding: 0 14px;
+    border-radius: var(--r-sm); font-size: var(--fs-sm); font-weight: 600; flex: none; cursor: pointer;
+  }
+  .send-btn:hover:not(:disabled) { background: var(--accent-strong); }
+  .send-btn:disabled { opacity: .55; cursor: default; }
 
   /* ---------- 窄屏：两侧收成抽屉（阈值 768px 来自 U2 交接）---------- */
   .scrim {
@@ -596,6 +643,7 @@
   .notice-line { display: flex; justify-content: center; align-items: baseline; gap: var(--sp-2); color: var(--faint); font-size: var(--fs-xs); text-align: center; }
   .notice-text { font-style: normal; color: var(--muted); }
   .notice-text .md-p { margin: 0; }
+  .notice-text ul, .notice-text ol { display: inline-block; text-align: left; margin: 2px 0; padding-left: 1.2em; }
 
   /* 思考过程：收成一行灰字，点开才看推理。不占头像列、不改对话节奏。 */
   .msg.think-row, .msg.tool-row { display: block; }
@@ -628,12 +676,344 @@
     .msg.flash { animation: none; outline: 2px solid var(--accent); outline-offset: -2px; }
   }
 
+  /* ---------- #2279 新手引导：频道空着、或默认的命令行没全就绪时显示在消息流最上面 ----------
+     下面的样式照搬彩虹猫的原型（notes/runs/2279/design/index.html 第 364–670 行），只把 --accent-hover 换成本页的 --accent-strong。 */
+  .guide { max-width: 780px; margin: 0 auto var(--sp-4); padding: 0 24px; display: flex; flex-direction: column; gap: 18px; }
+  .guide[hidden] { display: none; }
+  .btn-primary, .btn-ghost, .btn-link { cursor: pointer; font-family: inherit; }
+  .btn-primary:disabled, .btn-ghost:disabled { opacity: .55; cursor: default; }
+  .top-pill {
+    border: 1px solid var(--line); background: var(--surface-card); color: var(--text); border-radius: var(--r-full);
+    padding: 5px 12px; font-size: var(--fs-sm); cursor: pointer; white-space: nowrap; flex: none;
+  }
+  .top-pill.accent { border-color: transparent; background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .top-pill:hover { filter: brightness(1.05); }
+  .top-pill[hidden] { display: none; }
+  .pane-foot { margin-top: auto; padding: 10px var(--pad-x) 14px; display: flex; align-items: center; gap: 8px; font-size: var(--fs-xs); color: var(--muted); border-top: 1px solid var(--line); }
+  .pane-foot:empty { display: none; }
+  .pane-foot .foot-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+  .pane-foot .foot-dot.ok { background: var(--ok); }
+  .pane-foot .foot-dot.warn { background: var(--warn); }
+  .welcome-hero .avatar { width: 100%; height: 100%; font-size: 18px; }
+  .cli-icon-wrap .avatar { width: 34px; height: 34px; border-radius: 9px; }
+  .starter-card .avatar { width: 34px; height: 34px; flex: none; }
+  .starter-card { cursor: pointer; font-family: inherit; color: inherit; }
+  .cli-desc code { font-size: 11.5px; padding: 0 4px; border-radius: 4px; background: var(--hover); word-break: break-all; }
+  .welcome-hero {
+    background: var(--hero-grad);
+    border: 1px solid var(--hero-border);
+    border-radius: var(--r-lg);
+    padding: 20px 22px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    box-shadow: var(--shadow-sm);
+  }
+  .hero-copy h2 {
+    margin: 0 0 6px;
+    font-size: var(--fs-xl);
+    font-weight: 750;
+    color: var(--text-strong);
+    letter-spacing: -.01em;
+  }
+  .hero-copy p {
+    margin: 0;
+    font-size: var(--fs-sm);
+    color: var(--muted);
+    max-width: 440px;
+  }
+  .hero-avatars {
+    display: flex;
+    align-items: center;
+    flex: none;
+  }
+  .hero-av-btn {
+    position: relative;
+    padding: 0;
+    border: 2.5px solid var(--bg);
+    border-radius: 50%;
+    width: 46px;
+    height: 46px;
+    margin-left: -10px;
+    background: var(--surface-card);
+    box-shadow: var(--shadow-sm);
+    transition: transform var(--dur) var(--ease), z-index 0s;
+  }
+  .hero-av-btn:first-child { margin-left: 0; }
+  .hero-av-btn:hover { transform: translateY(-4px) scale(1.06); z-index: 4; }
+  .hero-av-btn img {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    object-fit: cover;
+    display: block;
+  }
+  .hero-av-tip {
+    position: absolute;
+    bottom: -24px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #111827;
+    color: #fff;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur) var(--ease);
+  }
+  .hero-av-btn:hover .hero-av-tip { opacity: 1; }
+
+  /* =========================================================
+     5. 首屏 2：自动连接 CLI 引导面板
+     ========================================================= */
+  .cli-guide {
+    background: var(--surface-card);
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    padding: 18px 20px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .guide-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .guide-title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--text-strong);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .guide-progress-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--fs-xs);
+    color: var(--muted);
+  }
+  .progress-track {
+    width: 96px;
+    height: 6px;
+    border-radius: var(--r-full);
+    background: var(--surface-subtle);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    border-radius: var(--r-full);
+    background: linear-gradient(90deg, var(--accent), var(--ok));
+    transition: width 260ms var(--ease);
+  }
+
+  .cli-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .cli-card {
+    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    border-radius: var(--r-md);
+    padding: 13px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), transform var(--dur) var(--ease);
+  }
+  .cli-card.ready {
+    background: var(--surface-card);
+    border-color: rgba(22, 163, 74, .35);
+  }
+  .cli-card.need-login {
+    background: var(--surface-card);
+    border-color: rgba(217, 119, 6, .45);
+    box-shadow: 0 2px 10px rgba(217, 119, 6, .08);
+  }
+  .cli-card-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .cli-names { flex: 1; min-width: 0; }
+  .cli-icon-wrap {
+    position: relative;
+    width: 34px;
+    height: 34px;
+    flex: none;
+  }
+  .cli-icon-wrap img.brand {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    object-fit: cover;
+    background: #fff;
+    border: 1px solid var(--line);
+  }
+  .cli-icon-wrap img.mini-role {
+    position: absolute;
+    right: -4px;
+    bottom: -4px;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid var(--surface-card);
+    object-fit: cover;
+  }
+  .cli-name {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-strong);
+    line-height: 1.2;
+  }
+  .cli-role {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .status-badge {
+    margin-left: auto;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: var(--r-full);
+    white-space: nowrap;
+  }
+  .status-badge.ok { background: var(--ok-soft); color: var(--ok); }
+  .status-badge.warn { background: var(--warn-soft); color: var(--warn); }
+  .status-badge.mute { background: var(--hover); color: var(--muted); }
+  .status-badge.scan { background: var(--accent-soft); color: var(--accent); }
+
+  .cli-desc {
+    font-size: 12.5px;
+    color: var(--muted);
+    line-height: 1.45;
+    min-height: 36px;
+  }
+  .cli-actions {
+    margin-top: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .btn-primary {
+    border: 0;
+    background: var(--accent);
+    color: var(--on-accent);
+    padding: 6px 12px;
+    border-radius: var(--r-xs);
+    font-size: 12.5px;
+    font-weight: 600;
+    transition: background var(--dur) var(--ease);
+  }
+  .btn-primary:hover { background: var(--accent-strong); }
+  .btn-ghost {
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
+    padding: 5px 10px;
+    border-radius: var(--r-xs);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .btn-ghost:hover { background: var(--hover); }
+  .btn-link {
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    padding: 2px 4px;
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .btn-link:hover { text-decoration: underline; }
+
+  .guide-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: var(--r-sm);
+    font-size: var(--fs-sm);
+    background: var(--ok-soft);
+    color: var(--ok);
+    font-weight: 500;
+  }
+  .guide-banner.waiting {
+    background: var(--warn-soft);
+    color: var(--warn);
+  }
+
+  /* =========================================================
+     6. 首屏 3：快捷开场白 (2x2 Prompt Cards)
+     ========================================================= */
+  .starters-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--muted);
+    margin-bottom: -8px;
+  }
+  .starters-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .starter-card {
+    border: 1px solid var(--line);
+    background: var(--surface-card);
+    border-radius: var(--r-md);
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    text-align: left;
+    transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  }
+  .starter-card:hover {
+    border-color: var(--accent);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-sm);
+  }
+  .starter-card img {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex: none;
+  }
+  .starter-title {
+    font-size: 13.5px;
+    font-weight: 650;
+    color: var(--text-strong);
+  }
+  .starter-sub {
+    font-size: 12px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  /* =========================================================
+     7. 聊天消息流 (头像/名字可点击打开资料卡)
+     ========================================================= */
+
   /* ---------- #2279 成员资料卡：点成员（侧栏一行、消息里的头像和名字）打开 ---------- */
-  button.member { width: calc(100% - 2 * var(--sp-2)); border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; transition: background var(--dur) var(--ease); }
+  button.member { width: 100%; border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; transition: background var(--dur) var(--ease); }
   button.member:hover { background: var(--hover); }
   button.member[aria-expanded="true"] { background: var(--active); }
   .member .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .member .status.warn { color: var(--warn); }
+  .member .status.warn { color: var(--warn); font-weight: 600; }
   .msg .avatar.clickable, .msg .who.clickable { cursor: pointer; }
   .msg .who.clickable:hover { text-decoration: underline; text-underline-offset: 2px; }
   .msg .avatar.clickable:hover { filter: brightness(1.08); }
@@ -722,7 +1102,18 @@
   .crop-frame img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; pointer-events: none; }
   .crop input[type=range] { width: 100%; }
 
+  @media (max-width: 920px) {
+    .cli-grid, .starters-grid { grid-template-columns: 1fr; }
+    .welcome-hero { flex-direction: column; align-items: flex-start; }
+  }
   @media (max-width: 768px) {
+    .guide { padding: 0 var(--sp-3); }
+    .composer { padding-left: max(var(--sp-3), env(safe-area-inset-left)); padding-right: max(var(--sp-3), env(safe-area-inset-right)); }
+    .top-pill { padding: 5px 9px; }
+    .top-pill .pill-text { display: none; } /* 手机顶栏放不下：只留 ✨，频道名不被挤掉 */
+  }
+  @media (max-width: 480px) {
+    #devicesLink { display: none; } /* 窄屏顶栏放不下：手机图标（让手机连我）还在，频道名和成员按钮不被挤出屏 */
     .pcard { left: 50% !important; top: auto !important; bottom: max(12px, env(safe-area-inset-bottom)) !important; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); animation: none; }
     .pc-btn { min-height: 44px; }
   }
@@ -732,6 +1123,7 @@
 <aside id="roomsPane">
   <div class="pane-head"><span class="brand" aria-hidden="true">C</span>CoNest</div>
   <nav class="rooms" id="rooms" aria-label="频道"></nav>
+  <div class="pane-foot" id="paneFoot" aria-live="polite"></div>
 </aside>
 
 <main>
@@ -741,6 +1133,7 @@
     </button>
     <h1 class="title" id="title">#</h1>
     <span class="spacer"></span>
+    <button class="top-pill accent" id="guideToggle" type="button" aria-controls="guide" aria-expanded="false" aria-label="新手引导" title="新手引导" hidden>✨<span class="pill-text"> 新手引导</span></button>
     <a id="devicesLink" class="mode" href="devices" hidden>邀请朋友 / 手机</a>
     <select id="mode" class="mode" aria-label="派活方式">
       <option value="mixed">混合</option>
@@ -757,7 +1150,15 @@
   <div id="joins" class="joins"></div>
   <div id="log" role="log" aria-live="polite" aria-busy="true"></div>
   <div id="thinking"></div>
-  <form id="form" class="composer"><textarea id="input" rows="1" placeholder="发消息，@成员 让它干活（Enter 发送，Shift+Enter 换行）" disabled></textarea></form>
+  <form id="form" class="composer">
+    <div class="composer-box">
+      <div class="composer-chips" id="chips" aria-label="点一下 @ 这位队友"></div>
+      <div class="composer-row">
+        <textarea id="input" rows="1" placeholder="发消息，@成员 让它干活（Enter 发送，Shift+Enter 换行）" disabled></textarea>
+        <button class="send-btn" id="send" type="submit" disabled>发送</button>
+      </div>
+    </div>
+  </form>
 </main>
 
 <aside id="members" class="members" aria-label="成员"></aside>
@@ -805,8 +1206,8 @@ function avatarFamily(m) {
   if (cli === 'gemini' || cli === 'antigravity') return 'gemini';
   if (cli === 'grok') return 'grok';
   if (['claude', 'claude code'].includes(name)) return 'claude';
-  if (['codex', 'gpt'].includes(name)) return 'gpt';
-  if (['gemini', 'gemini cli'].includes(name)) return 'gemini';
+  if (['codex', 'codex cli', 'gpt'].includes(name)) return 'gpt';
+  if (['gemini', 'gemini cli', 'antigravity', 'antigravity cli'].includes(name)) return 'gemini';
   if (name.includes('deepseek')) return 'deepseek';
   if (name.includes('grok')) return 'grok';
   return undefined;
@@ -897,11 +1298,11 @@ function renderMembers() {
   // #2186 审稿 10：真人里也列出主人邀请进来的朋友；朋友看主人，叫「主人」不叫「我」。
   const people = [...visible.filter(m => m.kind === 'human'), ...(state.guests || [])]
     .map(m => ({ ...m, name: m.id === state.me && m.id !== 'owner' ? m.name + '（我）' : (m.id === 'owner' && state.me !== 'owner' && m.name === '我' ? '主人' : m.name) }));
-  const groups = [['Agent', visible.filter(m => m.kind !== 'human')], ['真人', people]];
-  const nodes = [el('div', 'pane-head', '成员')];
+  const groups = [['AI 队友', visible.filter(m => m.kind !== 'human')], ['真人', people]];
+  const body = el('div', 'members-body');
   for (const [title, list] of groups) {
     if (!list.length) continue;
-    nodes.push(el('h3', '', `${title} — ${list.length}`));
+    body.append(el('div', 'group-label', `${title} — ${list.length}`));
     for (const m of list) {
       // #2279: 每一行都能点，打开这位成员的资料卡（换头像、改人设、看额度）。
       const row = el('button', 'member' + (m.online ? '' : ' offline'));
@@ -910,21 +1311,24 @@ function renderMembers() {
       row.setAttribute('aria-haspopup', 'dialog');
       row.setAttribute('aria-expanded', String(profile?.id === m.id));
       row.title = '查看 ' + m.name;
-      const a = avatar(m.id, m.name); a.append(el('span', 'dot'));
+      const st = memberStatus(m, busy.has(m.id));
+      const a = avatar(m.id, m.name); a.append(el('span', 'dot' + (st.warn ? ' warn' : '')));
       const info = el('div', 'member-info');
       const name = el('div', 'member-name', m.name);
       if (kindLabel[m.kind]) name.append(el('span', 'tag', kindLabel[m.kind]));
-      const st = memberStatus(m, busy.has(m.id));
-      info.append(name, el('div', 'status' + (st.warn ? ' warn' : ''), st.short));
+      info.append(name, el('div', 'status' + (st.warn ? ' warn' : m.online && m.kind !== 'human' ? ' ok' : ''), st.short));
       row.append(a, info);
       row.onclick = () => (profile?.id === m.id ? closeProfile() : openProfile(m.id, row));
-      nodes.push(row);
+      body.append(row);
     }
   }
-  nodes.push(...accountNodes());
+  body.append(...accountNodes());
+  const nodes = [el('div', 'pane-head', '成员'), body];
   $('members').replaceChildren(...nodes);
   const names = visible.filter(m => busy.has(m.id)).map(m => m.name);
   $('thinking').textContent = names.length ? `${names.join('、')} 正在处理…` : '';
+  renderChips(visible);
+  renderGuide();
 }
 
 // #2230 账号：同一个命令行可以加好几个账号，选哪个，用它的成员下一条消息起就走哪个（正在回的那条先回完）。
@@ -932,7 +1336,8 @@ const ADD = '__add';
 function accountNodes() {
   const list = state.accounts || [];
   if (!list.length) return [];
-  const nodes = [el('h3', '', '账号')];
+  const card = el('div', 'acct-card');
+  card.append(el('div', 'acct-card-head', '账号与登录'));
   for (const c of list) {
     const box = el('div', 'account');
     const id = 'acct-' + c.cli;
@@ -951,14 +1356,227 @@ function accountNodes() {
       } catch (e) { status.textContent = '没切成：' + e.message; sel.value = c.active || ''; }
       loadAccounts();
     };
-    box.append(label, sel, status);
-    nodes.push(box);
+    const line = el('div', 'acct-row'); line.append(label, sel);
+    box.append(line, status);
+    card.append(box);
   }
-  return nodes;
+  return [card];
 }
 async function loadAccounts() {
   try { state.accounts = (await api(ROOT + '/collab/api/accounts')).clis; } catch { state.accounts = []; }
   renderMembers();
+}
+
+/* ---------- #2279 新手引导（照彩虹猫原型 notes/runs/2279/design）----------
+   频道空着、或默认的三家命令行没全就绪时，在消息流最上面显示：欢迎条（真成员头像，点开资料卡）、
+   本机命令行连接卡（已连接 / 需登录 / 未安装，一键登录、重新检测）、开场白卡（点一下填进输入框并 @ 对应成员）。
+   只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
+const GUIDE_CLIS = ['claude', 'codex', 'antigravity']; // 默认的三家；Gemini CLI 装了或有成员在用才显示（用户 12-03）
+const FACE = { claude: 'orange', gpt: 'dragon', gemini: 'rainbow', deepseek: 'whale', grok: 'grok' }; // 引导区里各家对应的内置角色图
+const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
+// 装法：桥的安装向导 bridge/web/src/pages/Setup/SetupWizard.tsx；Antigravity CLI 照 bridge/agent/antigravity/antigravity.go 给的说明页。
+const CLI_INSTALL = { claude: 'npm i -g @anthropic-ai/claude-code', codex: 'npm i -g @openai/codex', gemini: 'npm i -g @google/gemini-cli' };
+const CLI_INSTALL_URL = { antigravity: 'https://antigravity.google/docs/cli-overview' };
+const GUIDE_KEY = 'bothouse.guide.collapsed';
+state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
+let checking = false;
+
+const agentOf = cli => state.members.find(m => m.kind !== 'human' && m.cli === cli);
+function guideFace(m, cli) {
+  if (m?.avatar) return avatarUrl(m);
+  const family = m ? avatarFamily(m) : avatarFamily({ cli });
+  return `${ROOT}/collab/avatars/${FACE[family] || 'orange'}.png`;
+}
+function faceImg(src, cls) { const img = el('img', cls); img.alt = ''; img.src = src; img.onerror = () => img.remove(); return img; }
+function cliCards() {
+  const check = state.cliCheck?.clis;
+  const shown = [...GUIDE_CLIS, ...(check?.find(c => c.cli === 'gemini' && c.installed) || agentOf('gemini') ? ['gemini'] : [])];
+  return shown.map(cli => {
+    const m = agentOf(cli), c = check?.find(x => x.cli === cli), name = CLI_LABEL[cli];
+    if (!check) return { cli, m, kind: 'scan', desc: `正在检查本机的 ${name} 装没装、登没登录…` };
+    if (!c?.installed) return { cli, m, kind: 'missing', desc: `这台电脑上没找到 ${name}（不影响其他已经连好的）。` };
+    if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，还没登录。点「一键登录」，按提示登录就行。` };
+    if (!m) return { cli, m, kind: 'scan', desc: `${name} 已安装，正在加进频道…` };
+    return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 它就会回话。` : `${m.name} 已加入频道，后台连上就能回话。` };
+  });
+}
+function guideWanted() {
+  if (state.guest || state.room == null) return false;
+  const cards = cliCards();
+  // 系统通知（装机提示等）不算聊过：只有真有人或队友说过话，全部就绪后才收起引导。
+  return !$('log').querySelector('.msg:not(.system)') || cards.some(c => c.kind !== 'ready');
+}
+function setGuideCollapsed(collapsed) {
+  try { collapsed ? localStorage.setItem(GUIDE_KEY, '1') : localStorage.removeItem(GUIDE_KEY); } catch {}
+  renderGuide();
+  if (!collapsed) $('guide')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+const guideCollapsed = () => { try { return localStorage.getItem(GUIDE_KEY) === '1'; } catch { return false; } };
+let guideForced = false; // 顶栏「✨ 新手引导」点开的：全部就绪、频道也有消息了也照样显示
+$('guideToggle').addEventListener('click', () => {
+  const g = $('guide');
+  if (g && !g.hidden) { guideForced = false; setGuideCollapsed(true); }
+  else { guideForced = true; setGuideCollapsed(false); }
+});
+
+function fillInput(text) {
+  const t = $('input');
+  t.value = text; fitInput(); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+}
+function mention(name) {
+  const t = $('input');
+  t.value = (t.value && !/\s$/.test(t.value) ? t.value + ' ' : t.value) + '@' + name + ' ';
+  fitInput(); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+}
+function renderChips(visible) {
+  const agents = visible.filter(m => m.kind !== 'human').slice(0, 6);
+  const nodes = agents.length ? [el('span', 'chips-label', '快速 @：')] : [];
+  for (const m of agents) {
+    const b = el('button', 'at-chip'); b.type = 'button'; b.title = '@ ' + m.name;
+    b.append(avatar(m.id, m.name), m.name);
+    b.onclick = () => mention(m.name);
+    nodes.push(b);
+  }
+  $('chips').replaceChildren(...nodes);
+}
+
+async function checkClis() {
+  if (checking || state.guest) return;
+  checking = true; renderGuide();
+  try { state.cliCheck = await api(ROOT + '/collab/api/clis/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); }
+  catch (e) { state.cliCheck = state.cliCheck || { clis: [], error: e.message }; }
+  checking = false; renderGuide();
+}
+async function loginCli(cli, btn) {
+  btn.disabled = true; btn.textContent = '正在打开登录…';
+  try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); btn.textContent = '登录好后点「重新检测」'; }
+  catch (e) { btn.disabled = false; btn.textContent = '一键登录'; alert('没能打开登录：' + e.message); }
+}
+
+function starters() {
+  const agents = state.members.filter(m => m.kind !== 'human');
+  if (!agents.length) return [];
+  const pick = (...clis) => clis.map(agentOf).find(Boolean) || agents[0];
+  const a = pick('claude', 'codex', 'antigravity', 'gemini'), b = pick('codex', 'claude', 'antigravity', 'gemini'), c = pick('antigravity', 'gemini', 'claude', 'codex');
+  const list = [
+    { m: a, title: '看懂一个新项目', sub: '总结目录结构与入口文件', text: `@${a.name} 帮我看看当前目录的项目结构，先给个 3 句话总结` },
+    { m: b, title: '写代码 / 修 Bug', sub: '动手改文件、跑单测验证', text: `@${b.name} 帮我写一个小脚本并跑通测试` },
+    { m: c, title: '查资料 / 解释报错', sub: '搜文档、解释报错、给最快修法', text: `@${c.name} 帮我查一下这个报错是什么意思，给个最快修法` },
+  ];
+  const two = [...new Set([a, b, c])].slice(0, 2);
+  if (two.length === 2) list.push({ m: two[0], many: true, title: '多个队友一起讨论', sub: '同频道接力协作', text: `@${two[0].name} @${two[1].name} 一起帮我评估一下这个方案怎么拆最稳` });
+  return list;
+}
+
+function renderGuide() {
+  const log = $('log');
+  let g = $('guide');
+  const want = guideWanted(), collapsed = guideCollapsed();
+  const pill = $('guideToggle');
+  pill.hidden = state.guest || state.room == null;
+  renderFoot();
+  // 收起后仍可从顶栏「✨ 新手引导」打开；从那里打开的，全部就绪了也照样显示。
+  const open = !state.guest && state.room != null && !collapsed && (want || guideForced);
+  pill.setAttribute('aria-expanded', String(open));
+  if (!open) { if (g) g.hidden = true; return; }
+  if (!g) { g = el('section', 'guide'); g.id = 'guide'; g.setAttribute('aria-label', '新手引导'); }
+  g.hidden = false;
+  if (log.firstChild !== g) log.prepend(g);
+  log.querySelector('.state.empty')?.remove();
+
+  const agents = state.members.filter(m => m.kind !== 'human');
+  // 1. 欢迎条
+  const hero = el('div', 'welcome-hero');
+  const copy = el('div', 'hero-copy');
+  copy.append(el('h2', '', '欢迎来到你的 AI 协作小屋'), el('p', '', '把本机的 Claude Code、Codex CLI、Antigravity CLI 拉进同一个频道，像和队友聊天一样一起写代码、查资料、跑任务。'));
+  const faces = el('div', 'hero-avatars'); faces.setAttribute('aria-label', '队友（点开看资料）');
+  for (const m of agents.slice(0, 5)) {
+    const b = el('button', 'hero-av-btn'); b.type = 'button'; b.setAttribute('aria-label', `查看 ${m.name} 的资料`);
+    b.append(faceImg(guideFace(m)), el('span', 'hero-av-tip', `${m.name} · 点我看资料`));
+    b.onclick = () => (profile?.id === m.id ? closeProfile() : openProfile(m.id, b));
+    faces.append(b);
+  }
+  hero.append(copy, faces);
+
+  // 2. 本机命令行连接卡
+  const cards = cliCards(), ready = cards.filter(c => c.kind === 'ready').length;
+  const box = el('div', 'cli-guide');
+  const head = el('div', 'guide-head');
+  const title = el('div', 'guide-title'); title.append(el('span', '', '⚡ 本机命令行连接'));
+  const prog = el('div', 'guide-progress-wrap');
+  const track = el('div', 'progress-track'), fill = el('div', 'progress-fill');
+  fill.style.width = `${Math.round(ready / cards.length * 100)}%`; track.append(fill);
+  const rescan = el('button', 'btn-ghost', checking ? '检测中…' : '重新检测'); rescan.type = 'button'; rescan.disabled = checking;
+  rescan.onclick = checkClis;
+  prog.append(el('span', '', `已就绪 ${ready} / ${cards.length}`), track, rescan);
+  head.append(title, prog);
+  const grid = el('div', 'cli-grid');
+  const BADGE = { ready: ['ok', '已连接'], login: ['warn', '需登录'], missing: ['mute', '未安装'], scan: ['scan', '检测中'] };
+  for (const c of cards) {
+    const card = el('div', 'cli-card' + (c.kind === 'ready' ? ' ready' : c.kind === 'login' ? ' need-login' : ''));
+    const top = el('div', 'cli-card-top');
+    const wrap = el('div', 'cli-icon-wrap');
+    wrap.append(faceImg(`${ROOT}/collab/avatars/${CLI_BRAND[c.cli]}.png`, 'brand'), faceImg(guideFace(c.m, c.cli), 'mini-role'));
+    const names = el('div', 'cli-names');
+    names.append(el('div', 'cli-name', CLI_LABEL[c.cli]), el('div', 'cli-role', !c.m ? '还没加进频道' : c.m.name !== CLI_LABEL[c.cli] ? `对应队友：${c.m.name}` : '已在频道里'));
+    // 装好且登录了但后台还没连上（刚装好那十几秒）叫「已就绪」，真在线才叫「已连接」，跟成员栏的在线/离线对得上。
+    const [bc, bt] = c.kind === 'ready' && !c.m?.online ? ['ok', '已就绪'] : BADGE[c.kind];
+    top.append(wrap, names, el('span', 'status-badge ' + bc, bt));
+    const desc = el('div', 'cli-desc', c.desc);
+    const acts = el('div', 'cli-actions');
+    if (c.kind === 'ready') {
+      const see = el('button', 'btn-ghost', '看资料'); see.type = 'button'; see.onclick = () => openProfile(c.m.id, see);
+      const at = el('button', 'btn-link', '@ 它'); at.type = 'button'; at.onclick = () => mention(c.m.name);
+      acts.append(see, at);
+    } else if (c.kind === 'login') {
+      const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
+      acts.append(go);
+    } else if (c.kind === 'missing') {
+      if (CLI_INSTALL[c.cli]) {
+        desc.append(' 装法：', el('code', '', CLI_INSTALL[c.cli]));
+        const cp = el('button', 'btn-ghost', '复制安装命令'); cp.type = 'button';
+        cp.onclick = async () => { try { await navigator.clipboard.writeText(CLI_INSTALL[c.cli]); cp.textContent = '已复制，装好后点「重新检测」'; } catch { cp.textContent = '复制不了，照上面的命令手动输'; } };
+        acts.append(cp);
+      }
+      if (CLI_INSTALL_URL[c.cli]) {
+        const a = el('a', 'btn-ghost', '看安装说明'); a.href = CLI_INSTALL_URL[c.cli]; a.target = '_blank'; a.rel = 'noopener';
+        acts.append(a);
+      }
+    } else acts.append(el('span', 'cli-wait', '几秒钟就好…'));
+    card.append(top, desc, acts);
+    grid.append(card);
+  }
+  const banner = el('div', 'guide-banner' + (ready ? '' : ' waiting'));
+  banner.append(el('span', '', ready
+    ? `🎉 已有 ${ready} 位队友就绪！点下方任意开场白，或在输入框输入 @ 开始聊天。`
+    : state.cliCheck ? '⏳ 还没有就绪的命令行：装好或登录上面任意一个，再点「重新检测」就能开始。' : '⏳ 正在检测本机命令行，任意 1 个连好就能开始对话。'));
+  const fold = el('button', 'btn-link', '先收起引导'); fold.type = 'button'; fold.onclick = () => { guideForced = false; setGuideCollapsed(true); };
+  banner.append(fold);
+  box.append(head, grid, banner);
+
+  // 3. 开场白
+  const nodes = [hero, box];
+  const list = starters();
+  if (list.length) {
+    nodes.push(el('div', 'starters-head', '试试这样开头（点一下自动填入并 @ 对应队友）'));
+    const sg = el('div', 'starters-grid');
+    for (const s of list) {
+      const b = el('button', 'starter-card'); b.type = 'button';
+      const t = el('div');
+      t.append(el('div', 'starter-title', s.title), el('div', 'starter-sub', `${s.many ? '@多位队友' : '@' + s.m.name} · ${s.sub}`));
+      b.append(faceImg(guideFace(s.m)), t);
+      b.onclick = () => fillInput(s.text + ' ');
+      sg.append(b);
+    }
+    nodes.push(sg);
+  }
+  g.replaceChildren(...nodes);
+}
+function renderFoot() {
+  const foot = $('paneFoot');
+  if (state.guest || !state.cliCheck) { foot.replaceChildren(); return; }
+  const cards = cliCards(), ready = cards.filter(c => c.kind === 'ready').length;
+  foot.replaceChildren(el('span', 'foot-dot' + (ready === cards.length ? ' ok' : ready ? ' warn' : '')), el('span', '', `本机命令行已就绪 ${ready}/${cards.length}`));
 }
 
 // ---- 消息正文渲染 ----
@@ -1356,7 +1974,7 @@ function upsert(m) {
   const log = $('log');
   // 消息一到，空态/加载态就不再成立；否则第一条实时消息会顶着“还没有消息”显示（#112）。
   log.querySelector('.state')?.remove();
-  const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - STICK_PX;
+  let stick = log.scrollTop + log.clientHeight >= log.scrollHeight - STICK_PX;
   const existing = log.querySelector(`[data-id="${m.id}"]`);
   // 重复推送（重连补拉、同一条事件到两次）内容没变就不重建，避免闪一下、丢掉代码块的横向滚动位置。
   if (existing && existing.dataset.sig === messageSig(m)) return;
@@ -1382,8 +2000,11 @@ function upsert(m) {
     existing.replaceWith(node);
   }
   else {
+    // #2279 新手引导停在顶部时，第一条真对话到了要滚下去看到它。
+    if (m.author_kind !== 'system' && !log.querySelector('.msg:not(.system)')) stick = true;
     const after = [...log.children].find(n => n.dataset.id != null && Number(n.dataset.id) > m.id);
     log.insertBefore(messageNode(m), after || null);
+    if ($('guide') && !$('guide').hidden && !guideWanted() && !guideForced) renderGuide(); // #2279 第一条消息到了、命令行也全就绪：收起引导
   }
   // 「还没有消息」只是打开空频道时的占位：第一条消息（本地发的、SSE 推来的、重连补来的）一到就得收起，
   // 否则它会一直压在真实消息上面，直到手动切换频道或刷新。
@@ -1448,7 +2069,7 @@ async function openRoom(id) {
   state.room = id; state.synced = 0;
   $('log').replaceChildren(showState('loading', '正在加载消息…'));
   $('log').setAttribute('aria-busy', 'true');
-  $('input').disabled = true;
+  $('input').disabled = true; $('send').disabled = true;
   closeDrawer();
   try {
     const setting = await api(`${ROOT}/collab/api/rooms/${id}/mode`);
@@ -1464,10 +2085,13 @@ async function openRoom(id) {
     page.loading = false;
     state.synced = messages.length ? messages[messages.length - 1].id : 0;
     if (!log.querySelector('.msg')) log.append(showState('empty', '还没有消息', ''));
+    renderGuide(); // #2279: replaceChildren 清掉了引导，消息到齐后按需重新放回最上面
     $('log').setAttribute('aria-busy', 'false');
-    $('input').disabled = false;
-    stuck = true;
-    $('log').scrollTop = $('log').scrollHeight;
+    $('input').disabled = false; $('send').disabled = false;
+    // #2279 还没人说过话、引导开着：停在顶部让新用户先看到引导；否则照旧贴底。
+    const atGuide = $('guide') && !$('guide').hidden && !log.querySelector('.msg:not(.system)');
+    stuck = !atGuide;
+    log.scrollTop = atGuide ? 0 : log.scrollHeight;
   } catch (err) {
     if (historyPage !== page) return;
     $('log').replaceChildren(showState('error', '加载失败', err.message, () => openRoom(id)));
@@ -1547,7 +2171,7 @@ $('form').addEventListener('submit', async (e) => {
    点成员打开：大头像、名字、用的哪个命令行和模型、在不在线和原因、额度（桥记下的才有）、人设；
    本机主人对自己加的 Agent 还能换头像（内置角色图 / 上传图片裁成 256×256）、改名字和人设。
    接口都是现成的：PATCH /collab/api/members/{id}、POST|DELETE …/{id}/avatar、GET /collab/api/personas、…/{id}/quota。 */
-const CLI_LABEL = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', antigravity: 'Antigravity', dsh: 'DSH', deepseek: 'DeepSeek' };
+const CLI_LABEL = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI', dsh: 'DSH', deepseek: 'DeepSeek' }; // = roster.mjs CLI_NAMES（#2279 用户「写清楚」）
 const QUOTA_CLIS = new Set(['claude', 'codex']); // 桥能读额度的命令行（Claude 订阅 / Codex 的 5 小时、每周额度）
 const PERSONA_MAX = 4000; // 同 React 页 MemberDialog 人设框 maxLength
 let profile = null; // { id, anchor, card, quota, avatarOpen, draft, note }
@@ -1921,6 +2545,7 @@ window.addEventListener('resize', placeProfile, { passive: true });
   if (s.local && !state.guest) { $('devicesLink').href = ROOT + '/collab/devices'; $('devicesLink').hidden = false; }
   renderJoins(s.joins || []);
   connect();
+  checkClis(); // #2279 打开就自动检测本机命令行（新装的顺手加成成员），结果进引导卡
   await openRoom(s.rooms[0].id);
 })().catch(err => {
   $('log').replaceChildren(showState('error', '加载失败', err.message, () => location.reload()));
