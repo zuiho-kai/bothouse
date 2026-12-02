@@ -161,6 +161,13 @@ class BgrunTest(unittest.TestCase):
         self.assertEqual(stalls, [])
         self.assertFalse((run / "stalled").exists())
 
+    def test_output_elsewhere_is_not_stalled(self):
+        # 12-02 23:21 论坛投票：命令把输出重定向到 runs/supp/gen.log，bgrun 自己的 log 一直是空的，
+        # 十分钟没长就被判卡住。log 从没量到过出量时，不能据此说它卡住。
+        run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 3")
+        self.assertEqual(stalls, [])
+        self.assertFalse((run / "stalled").exists())
+
     def test_timeout_writes_exit_and_wakes(self):
         result = subprocess.run([str(HERE / "bgrun"), "timeout", "1", "/bin/sh", "-c", "sleep 10"],
                                 env=self.env, capture_output=True, text=True, timeout=5)

@@ -143,6 +143,12 @@ def _stall_watch(run, stop, pid_of):
             continue
         samples = samples[samples.index(old[-1]):]
         grew = size - old[-1][1]
+        if best == 0 and grew == 0:
+            # The command may write its output somewhere else (redirect / tee to runs/supp/gen.log):
+            # this log has never grown, so it cannot measure output at all. Do not call that a
+            # stall and wake the session (12-02 23:21 the forum vote run was marked stalled with
+            # only this marker in its log; the real output was in another file).
+            continue
         stalled = grew == 0 or grew * STALL_RATIO < best
         best = max(best, grew)
         marker = run / "stalled"
