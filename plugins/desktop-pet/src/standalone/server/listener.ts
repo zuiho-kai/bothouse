@@ -17,6 +17,7 @@ import { DEFAULT_STANDALONE_PORT, PORT_SCAN_LIMIT } from './options.ts';
 import type { StandaloneServer, StandaloneServerOptions } from './options.ts';
 import { balanceHandler, modelsHandler, settingsHandler, testHandler } from './handlers.ts';
 import { fail, matches, sendAsset, sendIcon, sendJson } from './respond.ts';
+import { serveOverlay } from '../../host/overlay.ts';
 
 /** 组装请求分发器：先处理探针、设置页与停机，再交给插件路由。 */
 function dispatch(
@@ -30,6 +31,7 @@ function dispatch(
   const models = modelsHandler(options.ai, readLanguage);
   const balance = balanceHandler(options.ai, readLanguage);
   return (req, res, pathname) => {
+    if (serveOverlay(req, res, pathname)) return;
     const method = req.method ?? 'GET';
     if (method === 'OPTIONS') {
       res.writeHead(204);

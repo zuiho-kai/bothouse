@@ -1,0 +1,88 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, sans-serif;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+body {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: minmax(0, 22%) minmax(0, 1fr);
+  justify-items: center;
+  padding: min(3vh, 16px) min(4vw, 24px);
+}
+
+#character {
+  position: relative;
+  width: 100%;
+  min-height: 0;
+}
+
+video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  visibility: hidden;
+}
+
+video.is-front {
+  visibility: visible;
+}
+
+.message {
+  box-sizing: border-box;
+  align-self: end;
+  max-width: min(100%, 68rem);
+  border-radius: 12px;
+  opacity: 0;
+  text-align: center;
+  transition: opacity 300ms ease-out;
+}
+
+.message.visible {
+  opacity: 1;
+  transition-duration: 0ms;
+}
+
+#bubble {
+  max-width: min(100%, 32rem);
+  max-height: 100%;
+  padding: 8px 14px;
+  background: rgb(248 250 252 / 94%);
+  color: #152238;
+  font-size: clamp(14px, 3.5vh, 22px);
+  overflow: hidden;
+}
+
+#bubble-image {
+  max-width: 100%;
+  max-height: min(10vh, 96px);
+}
+
+#bubble-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+#bubble-text {
+  -webkit-line-clamp: 2;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message {
+    transition: none;
+  }
+}
