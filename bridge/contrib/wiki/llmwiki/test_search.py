@@ -99,6 +99,33 @@ class T(unittest.TestCase):
             self.assertEqual(S.Index(Path(d)).candidates("代理端口 一")[0], "infra/vps.md")
 
 
+    def test_fuzzy_layers(self):
+        # #2250：单字（ES cjk_bigram 单字输出）、只纠索引里没有的英文词（suggest_mode=missing + fuzziness AUTO）、同义词表
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "x/README.md", "x")
+            put(d, "x/a.md", PAGE.format(name="a", desc="d", body="- 号上 12 粉，没涨"))
+            put(d, "x/b.md", PAGE.format(name="b", desc="d", body="- Colab 云端显卡用新号"))
+            put(d, "x/c.md", PAGE.format(name="c", desc="d", body="- Google AI Ultra 新号凭据"))
+            put(d, "bin/synonyms.txt", "# 注释\n谷歌, google\n")
+            idx = S.Index(Path(d))
+            self.assertEqual(idx.search("粉")[0][0], "x/a.md")
+            self.assertEqual(idx.search("cloab")[0][0], "x/b.md")  # 换位 1 处
+            self.assertEqual([a for a in idx.clauses("colab")], [[(1.0, ["colab"])]])  # 索引里有的词不扩
+            self.assertEqual(idx.search("谷歌")[0][0], "x/c.md")
+            self.assertEqual(S.toks("号上 12 粉"), ["号上"])  # toks 不变（论坛引擎、lessons 共用）
+
+    def test_more_lines_and_jump_last(self):
+        # #2250：同页多行命中时另露最多 3 行；最好一行只是「→ [[页]]」跳转的页排到最后
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "m/README.md", "x")
+            put(d, "m/a.md", PAGE.format(name="a", desc="d", body="- 老鼠仓跟单\n- 老鼠仓判据是成交量大于持仓量\n- 老鼠仓采集器在 vps\n- 其他"))
+            put(d, "m/b.md", PAGE.format(name="b", desc="d", body="- 老鼠仓 → [[a]]"))
+            put(d, "m/c.md", PAGE.format(name="c", desc="d", body="- 这里顺带提了老鼠仓这三个字，后面写了很多很多别的事情凑长度凑长度"))
+            hits = S.Index(Path(d)).search_pages("老鼠仓")
+            self.assertEqual([h[0] for h in hits], ["m/a.md", "m/c.md", "m/b.md"])
+            self.assertEqual(len(hits[0][5]), 2)
+            self.assertTrue(all("老鼠仓" in t for _, t in hits[0][5]))
+
     def test_forum_mixed_by_rank_and_irrelevant_dropped(self):
         # #2247：精排分 <=0 的论坛帖不出；相关的和 wiki 行按名次轮流排，同名次 wiki 在前
         import contextlib, io
