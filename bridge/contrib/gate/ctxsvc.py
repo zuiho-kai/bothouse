@@ -299,8 +299,9 @@ def kickoff_query(text):
     t = re.search(r"^# (.+)$", body, re.M)
     if t:
         parts.append(t.group(1).strip())
+    # 二级或三级标题都认：11-25 起交接的「总目标」挂在「主角色的话」下面成了 ### 级，只认 ## 时 107/114 份读不到（#2243）
     secs = [s.group(1).strip() for h in KICK_SECTIONS
-            for s in [re.search(rf"^## {h}[^\n]*\n(.*?)(?=^## |\Z)", body, re.S | re.M)] if s]
+            for s in [re.search(rf"^#{{2,3}} {h}[^\n]*\n(.*?)(?=^#{{2,3}} |\Z)", body, re.S | re.M)] if s]
     parts += secs or [body[:KICK_CHARS]]
     return "\n".join(parts)[:KICK_CHARS * 2]
 
