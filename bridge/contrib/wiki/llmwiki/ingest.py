@@ -3595,8 +3595,7 @@ def propose_pass(label, it, text, sids, sources, engine):
     # #2246: deliver() takes only a commit that carries its frozen block contract (#1853, 11-24); this pass committed
     # a bare label, so every batch it wrote ended NOT DELIVERED and fell through to the next, agentic engine (12-02
     # 13:42 the first openai batch). Freeze the sources before writing, like restate()/restructure() do.
-    coverage = block_contract.freeze(REPO, ["HEAD"])
-    coverage["kind"] = "ingest"
+    coverage = None  # frozen from REPO's HEAD once there is something to accept (REPO is not written meanwhile)
 
     def call(prompt, schema, sub):
         global LAST_ENGINE, ROUTE_DOWN, OUT_OF_TIME
@@ -3665,6 +3664,8 @@ def propose_pass(label, it, text, sids, sources, engine):
                                                      cache=PROPOSE_DIR / "facts",
                                                      sessions=it.get("_sessions"), finish=finish,
                                                      log=lambda msg: log(f"{label} {msg}"))
+        if summary is not None:
+            coverage = dict(block_contract.freeze(REPO, ["HEAD"]), kind="ingest")
         errs = "" if summary is None else "\n".join(
             e for e in (acceptance(sids, MAX_NET_DELETE, "ingest", coverage=coverage), page_checks(label, sources)) if e)
     except Exception as e:  # noqa: BLE001 — a script error fails this pass like model_pass does, not the run
