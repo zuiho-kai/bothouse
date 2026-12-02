@@ -117,8 +117,8 @@ func TestDSHMembersSurviveDiscordWizard(t *testing.T) {
 	if !strings.Contains(string(b), `"kind": "dsh"`) && !strings.Contains(string(b), `"kind":"dsh"`) {
 		t.Fatalf("gate-team.json = %s", b)
 	}
-	if gateContextPlaybook(t, dir, "dsh:juzi") {
-		t.Fatal("the DSH member juzi got the bridge lead's playbook")
+	if !gateContextPlaybook(t, dir, "dsh:juzi") { // #2255: every member gets the playbook, lead or not
+		t.Fatal("the DSH member juzi got no playbook")
 	}
 }
 
