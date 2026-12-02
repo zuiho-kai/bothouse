@@ -2863,6 +2863,13 @@ def is_claude(engine):
 
 
 def page_sha(page):
+    """The page's committed content: a split reads WORK at HEAD, so uncommitted edits in REPO are not its input.
+    Hashing the file on disk made every rejection's fingerprint (taken in WORK) disagree with the next run's
+    (taken in REPO), so an unchanged page was retried every 30 min (12-02: paper-trade.md had 4 uncommitted lines).
+    An untracked page has no HEAD blob: its own content is the only stable input."""
+    blob = git("rev-parse", f"HEAD:{page}")
+    if blob:
+        return blob
     f = WIKI / page
     return hashlib.sha256(f.read_bytes()).hexdigest() if f.exists() else None
 

@@ -1973,6 +1973,27 @@ class MovedLongLine(Fake):
         self.assertIn("chars > 300", I.new_lint_errors())
 
 
+class PageFingerprint(Fake):
+    """The split's fingerprint is its input, the page at HEAD. An uncommitted edit in REPO does not change the input,
+    and hashing the file on disk made every rejection's fingerprint (WORK) disagree with the next run's (REPO):
+    the page was split again every 30 min without its input changing (12-02 paper-trade.md)."""
+
+    def test_uncommitted_edit_keeps_fingerprint(self):
+        self.page("tooling/p.md", "- 旧事实")
+        self.commit("base")
+        before = I.page_sha("tooling/p.md")
+        self.page("tooling/p.md", "- 旧事实\n- 未提交的一条")
+        self.assertEqual(I.page_sha("tooling/p.md"), before)
+
+    def test_committed_edit_changes_fingerprint(self):
+        self.page("tooling/p.md", "- 旧事实")
+        self.commit("base")
+        before = I.page_sha("tooling/p.md")
+        self.page("tooling/p.md", "- 旧事实\n- 新提交的一条")
+        self.commit("changed")
+        self.assertNotEqual(I.page_sha("tooling/p.md"), before)
+
+
 class Deliver(Fake):
     """A pass's commit conflicts with a commit someone made on the same page while it ran: the conflicted files are
     merged in the same pass and delivered (dispatch 2026-10-18 「在同一轮里当场合并后送达」); a merge that fails
