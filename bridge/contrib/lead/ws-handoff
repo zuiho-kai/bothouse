@@ -625,12 +625,17 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
         sys.exit(EXIT_CONFIG)
     reassigned = reassigned or bool(previous.get("dispatcher") and project and project != previous.get("dispatcher"))
     if reassigned:
-        prev_ws = own_workspace(previous, nid)
+        prev_ws = own_workspace(previous, nid) or str(previous.get("ws") or "")
         if prev_ws:
             prev_id = prev_ws.split(":", 1)[-1]
-            parents = (_ws_state().get("parents") or {})
+            st = _ws_state()
+            parents = st.get("parents") or {}
             owner_chat = next((p for p, rows in parents.items() if any(
                 isinstance(w, dict) and w.get("id") == prev_id and w.get("free_at_turn_end") for w in (rows or []))), "")
+            if not owner_chat:
+                rows = (st.get("handoffs") or {}).get(prev_ws) or []
+                if any(isinstance(h, dict) and h.get("board") == nid and not h.get("closed") and not h.get("parked") for h in rows):
+                    owner_chat = chat
             if owner_chat:
                 board._park_once(cc_bin(), prev_ws, owner_chat, stop=True)
     preferred = "" if reassigned else own_workspace(previous, nid)

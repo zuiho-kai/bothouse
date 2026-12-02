@@ -1468,8 +1468,7 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 		}
 	}
 	if board > 0 {
-		targetKey := teamChatKey(plat + ":" + wsID)
-		if runningWS := teamTurnWorkspaceOfTask(board); runningWS != "" && runningWS != targetKey {
+		if runningWS := teamTurnOtherWorkspaceOfTask(board, plat+":"+wsID); runningWS != "" {
 			return fmt.Errorf("team workspace claim: %s → %s: %w (a turn of task #%d is still running in %s)", chat, wsID, ErrTeamWorkspaceOwned, board, runningWS)
 		}
 	}
@@ -1934,7 +1933,7 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 		teamWorkspaceStore.mu.Unlock()
 		return false, fmt.Errorf("team workspace park: %s: %w", key, err)
 	}
-	owner, _ := teamWorkspaceOwnerLocked(st, plat, wsID)
+	owner, w := teamWorkspaceOwnerLocked(st, plat, wsID)
 	if owner == "" || (chat != "" && owner != chat) {
 		teamWorkspaceStore.mu.Unlock()
 		if owner != "" {
@@ -1956,8 +1955,27 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 		}
 	}
 	if pick < 0 {
+		open, _ := teamWorkspaceCountsLocked(st, key)
+		if !stop || !before.IsZero() || !w.FreeAtTurnEnd || open > 0 {
+			teamWorkspaceStore.mu.Unlock()
+			return false, fmt.Errorf("team workspace park: %s: no task of %s in work there: %w", key, chat, ErrTeamWorkspaceNotOwned)
+		}
+		undo, err := e.restoreWorkspaceHandoffModels(key)
+		if err != nil {
+			teamWorkspaceStore.mu.Unlock()
+			return false, fmt.Errorf("team workspace park: %s: not given back: %w", key, err)
+		}
+		teamWorkspaceGiveBackLocked(st, owner, wsID, platformReleases, true)
+		err = saveTeamWorkspacesLocked(path, st)
 		teamWorkspaceStore.mu.Unlock()
-		return false, fmt.Errorf("team workspace park: %s: no task of %s in work there: %w", key, chat, ErrTeamWorkspaceNotOwned)
+		if err != nil {
+			if uerr := undo(); uerr != nil {
+				err = errors.Join(err, uerr)
+			}
+			return false, fmt.Errorf("team workspace park: %s: save: %w", key, err)
+		}
+		e.finishParkedWorkspaceRelease(plat, key, owner, platformReleases, true, why)
+		return true, nil
 	}
 	// The task this handoff was claimed for moves to paused in the same commit as the handoff's
 	// Parked mark and the release below. Its state is read first: an unreadable task store
@@ -2036,16 +2054,23 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 		slog.Info("team workspace: task paused; the workspace is given back when the turn running there ends", "workspace", key, "owner", owner, "why", why)
 		return false, nil
 	}
+	e.finishParkedWorkspaceRelease(plat, key, owner, platformReleases, stop, why)
+	return true, nil
+}
+
+func (e *Engine) finishParkedWorkspaceRelease(plat, key, owner string, platformReleases, stop bool, why string) {
 	stopped := 0
 	if stop {
 		for _, x := range e.watchEngines() {
 			stopped += x.stopChannel(plat, key, "")
 		}
+		clearTeamTurns(key)
 	}
-	e.ResetTeamWorkspaceSessions(key)
+	for _, x := range e.watchEngines() {
+		x.ResetTeamWorkspaceSessions(key)
+	}
 	slog.Info("team workspace: released, its tasks are paused", "workspace", key, "owner", owner, "stopped_turns", stopped, "why", why)
 	e.afterWorkspaceGivenBack(key, owner, platformReleases)
-	return true, nil
 }
 
 // teamWorkspaceGiveBackLocked takes workspace wsID from its owner chat in st: dropped at once, or
