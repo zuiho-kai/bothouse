@@ -3578,6 +3578,30 @@ class Prefetch:
 PREFETCH = None  # set by ingest_batches while the openai engine ingests
 
 
+def history_edits(root, before):
+    """[(page, old block, new block)]: blocks invalidate.run shortened by moving a superseded sub-line to the same
+    page's 「## 历史」 (to_history keeps every line on the page). block_contract.scripted_moves registers them as program
+    edits; unregistered, the parent block read as lost and the batch was rejected (#2246, 12-02 14:25)."""
+    out = []
+    for rel, old_text in before.items():
+        new_text = (root / rel).read_text(encoding="utf-8")
+        if new_text == old_text:
+            continue
+        old_b, new_b = block_contract.blocks(rel, old_text), block_contract.blocks(rel, new_text)
+        olds = {(b["section"], b["text"]) for b in old_b}
+        news = {(b["section"], b["text"]) for b in new_b}
+        fresh = [b for b in new_b if (b["section"], b["text"]) not in olds]
+        for g in (b for b in old_b if (b["section"], b["text"]) not in news):
+            lines = [l.strip() for l in g["text"].splitlines() if l.strip()]
+            for f in fresh:
+                kept = [l.strip() for l in f["text"].splitlines() if l.strip()]
+                if f["section"] == g["section"] and kept and kept[0] == lines[0] and set(kept) < set(lines):
+                    out.append((rel, g["text"], f["text"]))
+                    fresh.remove(f)
+                    break
+    return out
+
+
 def propose_pass(label, it, text, sids, sources, engine):
     """Ingest one batch through propose.py: two tool-less calls, the script
     searches, writes, then the same acceptance (lint, lossless, log, quotes) and delivery as _one_pass. Replaces the
@@ -3596,6 +3620,7 @@ def propose_pass(label, it, text, sids, sources, engine):
     # a bare label, so every batch it wrote ended NOT DELIVERED and fell through to the next, agentic engine (12-02
     # 13:42 the first openai batch). Freeze the sources before writing, like restate()/restructure() do.
     coverage = None  # frozen from REPO's HEAD once there is something to accept (REPO is not written meanwhile)
+    history_moves = []  # invalidate's in-place block edits (a sub-line moved to the page's 「## 历史」)
 
     def call(prompt, schema, sub):
         global LAST_ENGINE, ROUTE_DOWN, OUT_OF_TIME
@@ -3658,7 +3683,9 @@ def propose_pass(label, it, text, sids, sources, engine):
             order = {lossless.norm(line): min(op["facts"]) for op, _ in plan.done
                      for line in plan.quoted(op, op["lines"])}
             links = []
+            before = {rel: (WORK / rel).read_text(encoding="utf-8") for rel in invalidate.changed(WORK)}
             invalidate.run(WORK, ask=ask, log=lambda msg: log(f"{label} {msg}"), order=order, links=links)
+            history_moves.extend(history_edits(WORK, before))
             forum_place(WORK, links, log=lambda msg: log(f"{label} {msg}"))
         summary = None if failed else propose.ingest(WORK, text, it["id"][:8], it["date"], rules, call, label, prepared,
                                                      cache=PROPOSE_DIR / "facts",
@@ -3666,6 +3693,10 @@ def propose_pass(label, it, text, sids, sources, engine):
                                                      log=lambda msg: log(f"{label} {msg}"))
         if summary is not None:
             coverage = dict(block_contract.freeze(REPO, ["HEAD"]), kind="ingest")
+            # the program's own relocations (forum placement, invalidate's moves to 「## 历史」) are declared, not
+            # read as lost blocks (12-02 14:25: a superseded sub-line moved to 历史 rejected the whole batch)
+            coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WORK),
+                                                             edits=history_moves)
         errs = "" if summary is None else "\n".join(
             e for e in (acceptance(sids, MAX_NET_DELETE, "ingest", coverage=coverage), page_checks(label, sources)) if e)
     except Exception as e:  # noqa: BLE001 — a script error fails this pass like model_pass does, not the run
