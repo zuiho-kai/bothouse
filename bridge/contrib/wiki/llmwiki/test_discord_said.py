@@ -433,7 +433,7 @@ class HistoryCache(unittest.TestCase):
             self.assertEqual(D._listed("tok", UID, T0, T0 + 5), [("c1", "#one")])
             raw = sqlite3.connect(str(Path(tmp) / "s.sqlite")).execute("select tok from discord_listing").fetchone()[0]
         D._LISTED.clear()
-        self.assertEqual(calls, [T0])  # listed once
+        self.assertEqual(calls, [T0 + 10 - D.LIST_SPAN])  # listed once, a week back
         self.assertNotIn("tok", raw)  # a hash of the token, never the token
 
 
