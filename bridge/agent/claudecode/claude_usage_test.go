@@ -514,3 +514,27 @@ func TestPromptActionForScreen_TrustDialogRequiresKnownOptions(t *testing.T) {
 		})
 	}
 }
+
+// #2279: Claude Code 2.1.332 shows no Current session block; the panel captured in the isolated walk
+// (reply footer stuck on 「额度查询中」) must still parse into its week windows.
+func TestParseClaudeUsageReport_WeekOnlyPanel(t *testing.T) {
+	loc := mustLoadLocation(t, "Asia/Tokyo")
+	now := time.Date(2026, time.December, 3, 3, 45, 0, 0, loc)
+	text := "Settings Status Config Usage Stats\nCurrent week (all models)\n67% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\n" +
+		"Current week (Fable)\n30% used\nResets Dec 4 at 1:59pm (Asia/Tokyo)\nWhat's contributing to your usage?\n" +
+		"Usage credits\nUsage credits are off · /usage-credits to turn them on"
+	report, err := parseClaudeUsageReport(text, now)
+	if err != nil {
+		t.Fatalf("week-only panel: %v", err)
+	}
+	ws := report.Buckets[0].Windows
+	if len(ws) != 2 || ws[0].UsedPercent != 67 || ws[0].QuotaGroup != "account" || ws[1].UsedPercent != 30 || ws[1].QuotaGroup != "model:fable" {
+		t.Fatalf("windows = %+v, want all-models 67%% (account) and Fable 30%%", ws)
+	}
+	if !usageReady(text) {
+		t.Fatal("usageReady = false for a complete week-only panel")
+	}
+	if _, err := parseClaudeUsageReport("Current session\n18% used", now); err == nil {
+		t.Fatal("a panel with no week block yet must not count as read")
+	}
+}

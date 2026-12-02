@@ -2209,3 +2209,28 @@ test('#155: a removed member\'s private chat is left out; a member without a sto
   assert.ok(ids.includes(bridge.id));
 });
 
+
+test('channel page (#2279): Gemini CLI card only when installed, and a missing CLI never says it is in the channel', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
+  const pick = (re) => { const m = page.match(re); assert.ok(m, String(re)); return m[0]; };
+  const src = [
+    pick(/const GUIDE_CLIS = [^\n]*/),
+    pick(/const agentOf = [^\n]*/),
+    pick(/const CLI_LABEL = [^\n]*/),
+    pick(/function cliCards\(\) \{[\s\S]*?\n\}/),
+    pick(/function cliRole\(c\) \{[\s\S]*?\n\}/),
+    'return { cliCards, cliRole };',
+  ].join('\n');
+  const state = { members: [{ id: 'g', kind: 'agent', cli: 'gemini', name: 'Gemini CLI' }, { id: 'c', kind: 'agent', cli: 'claude', name: 'Claude Code', online: true }] };
+  const { cliCards, cliRole } = new Function('state', src)(state);
+  state.cliCheck = { clis: [{ cli: 'claude', installed: true }, { cli: 'codex', installed: false }, { cli: 'antigravity', installed: false }, { cli: 'gemini', installed: false }] };
+  let cards = cliCards();
+  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity'], 'a Gemini member alone does not bring the Gemini card');
+  for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机还没装');
+  state.cliCheck.clis[3].installed = true;
+  cards = cliCards();
+  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'gemini']);
+  assert.equal(cliRole(cards[0]), '已在频道里');
+  assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道里');
+});
