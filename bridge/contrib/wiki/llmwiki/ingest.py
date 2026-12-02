@@ -2248,18 +2248,18 @@ def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
     出错只记日志：落帖不挡这一轮入库，没落上的行 06:00 扫尾再落。返回落过的主题数。"""
     root = Path(root)
     exists = lambda rel: (root / rel).is_file()
-    done = 0
-    for topic in forum_rules.group_topics(invalidate.changed(root, head), exists):
+
+    def one(topic):
         if budget.exhausted():  # 12-01: 150 topics placed one by one ran 2 h past the night's deadline
-            log("forum: 到期限，余下主题留给 06:00 扫尾")
-            break
+            log(f"forum {topic}: 到期限，留给 06:00 扫尾")
+            return False
         try:
             rels = forum_rules.topic_pages(root, topic)
             pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
             if not forum_rules.threads(pages):
                 if forum_rules.untagged(pages):
                     log(f"forum {topic}: 主题还没分帖，新行留给 06:00 扫尾")
-                continue
+                return False
             lk = []
             for rel, old, new in links:
                 tag = forum_rules.parse(old)
@@ -2271,10 +2271,18 @@ def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
             for rel, ls in (out or {}).items():
                 if ls != pages[rel]:
                     (root / rel).write_text("\n".join(ls), encoding="utf-8")
-            done += out is not None
+            return out is not None
         except Exception as e:  # noqa: BLE001 — 落帖不挡入库；06:00 扫尾兜底
             log(f"forum {topic}: 落帖失败 {type(e).__name__}: {e}"[:300])
-    return done
+            return False
+    # #2257 (12-02 15:05「为什么那么慢」): topics were placed one by one, ~10 s of model call each and up to 9 a batch
+    # (14:55–14:59 one batch spent 90 s here, 15:00–15:03 another 3 min). A topic's pages are its own (topic_pages),
+    # so topics run side by side, at most api_concurrency at once.
+    topics = list(forum_rules.group_topics(invalidate.changed(root, head), exists))
+    if len(topics) < 2:
+        return sum(one(t) for t in topics)
+    with ThreadPoolExecutor(min(len(topics), max(1, int(CFG["api_concurrency"])))) as pool:
+        return sum(pool.map(one, topics))
 
 
 def acceptance(sids=(), max_delete=None, kind="ingest", coverage=None):
@@ -3548,8 +3556,10 @@ class Prefetch:
             failed.append((out, down))
             return None
         try:
-            got = propose.prepare(REPO, text, role_rules(sources, text)[1], call, label,
-                                  cache=PROPOSE_DIR / "facts")
+            rules = role_rules(sources, text)[1]
+            got = propose.prepare(REPO, text, rules, call, label, cache=PROPOSE_DIR / "facts")
+            if got is not None and not self.stopped:  # #2257: the fix round too, off the serial loop
+                got = propose.prefix(REPO, got, rules, call, label, log=lambda msg: log(f"{label} {msg}"))
         except (HouseholdError, discord_said.Unavailable):
             raise  # source failures retain their type through Future.result(); never try another writing route
         except Exception as e:  # noqa: BLE001 — propose_pass raises it again as its own script error
@@ -3600,6 +3610,27 @@ def history_edits(root, before):
                     fresh.remove(f)
                     break
     return out
+
+
+def catch_up(label):
+    """#2257: someone committed to the wiki while this pass ran (12-02 15:18 a reads page landed mid-pass). The
+    coverage is frozen from REPO's HEAD, which WORK never saw, so every block of that commit read as lost, the batch
+    was rejected and fell through to the agentic engine (minutes). Carry this pass's edits onto the new HEAD; if they
+    do not apply cleanly, put WORK back exactly as it was (the old outcome)."""
+    head, base = git("rev-parse", "HEAD", cwd=REPO), git("rev-parse", "HEAD", cwd=WORK)
+    if not head or head == base:
+        return
+    git("add", "-A", cwd=WORK)
+    patch = subprocess.run(["git", "diff", "--cached", "--binary", base], cwd=WORK, capture_output=True).stdout
+    git("reset", "-q", "--hard", head, cwd=WORK)
+    r = subprocess.run(["git", "apply", "--index", "--3way", "-"], cwd=WORK, input=patch, capture_output=True)
+    if r.returncode == 0 and not git("ls-files", "-u", cwd=WORK):
+        log(f"{label} note: wiki moved during the pass ({base[:8]}→{head[:8]}); this pass's edits carried onto it")
+        return
+    git("reset", "-q", "--hard", base, cwd=WORK)
+    subprocess.run(["git", "apply", "--index", "-"], cwd=WORK, input=patch, capture_output=True, check=True)
+    log(f"{label} note: wiki moved during the pass ({base[:8]}→{head[:8]}) and this pass's edits clash with it: "
+        f"{r.stderr.decode(errors='replace')[:200]}")
 
 
 def propose_pass(label, it, text, sids, sources, engine):
@@ -3692,6 +3723,7 @@ def propose_pass(label, it, text, sids, sources, engine):
                                                      sessions=it.get("_sessions"), finish=finish,
                                                      log=lambda msg: log(f"{label} {msg}"))
         if summary is not None:
+            catch_up(label)
             coverage = dict(block_contract.freeze(REPO, ["HEAD"]), kind="ingest")
             # the program's own relocations (forum placement, invalidate's moves to 「## 历史」) are declared, not
             # read as lost blocks (12-02 14:25: a superseded sub-line moved to 历史 rejected the whole batch)
@@ -3768,7 +3800,8 @@ def _ingest_batches(db, batches, engines, pending):
         retained = 0
         res, quota_hit, CRASHED, ROUTE_DOWN, OUT_OF_TIME, BLOCK_PENDING = False, False, "", False, False, False
         REJECT_REASONS.clear()
-        cands = candidates_note(text)
+        # #2257: a whole-wiki search (17.6 s measured 12-02 15:10) the tool-less engines never read; agentic ones only
+        cands = None
         checkpoint = []
         for it in {it["id"]: it for it, _ in batch}.values():
             start = (db.execute("select offset from ingested where id=?", (it["id"],)).fetchone() or [0])[0]
@@ -3790,6 +3823,7 @@ def _ingest_batches(db, batches, engines, pending):
                     REJECT_REASONS.append(str(exc))
                     break  # unreadable evidence cannot become readable by switching writing engines
             else:
+                cands = candidates_note(text) if cands is None else cands
                 prompt = (SOP_INGEST if family(engine) in SOP_ENGINES else INGEST) + cands
                 res = model_pass(label, prompt, context=text, engine=engine, sids=sids, max_delete=MAX_NET_DELETE,
                                  check=lambda: page_checks(label, sources), checkpoint=checkpoint)
