@@ -22,7 +22,7 @@ Tokens: a platform's `token = "..."` in it, either the token itself (bothouse) o
 the environment or secrets.env next to the config; never logged. Fetching reuses
 ~/im-bridge/bin/channel-page.py fetch()/get().
 """
-import json, os, re, sqlite3, time, urllib.parse, urllib.request
+import json, os, re, sqlite3, time, urllib.error, urllib.parse, urllib.request
 from types import SimpleNamespace
 from collections import namedtuple
 from datetime import datetime, timezone
@@ -150,11 +150,23 @@ def tokens(assistant, main):
     return [_token(bots[n]) for n in names]
 
 
+def _open(req):
+    """urlopen → JSON. 429: concurrent ingest batches share one bot's rate limit (#2246, 12-02 13:12 a batch reverted
+    on it while listing channels); wait what Discord asks (Retry-After) and go again instead of failing the batch."""
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 5:
+                raise
+            time.sleep(min(30.0, float(e.headers.get("Retry-After") or 1) + 0.2))
+
+
 def _page():
     def get(url, tok):
         req = urllib.request.Request(url, headers={"Authorization": f"Bot {tok}", "User-Agent": "bothouse-wiki/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read().decode("utf-8"))
+        return _open(req)
 
     def fetch(channel, start, end, tok):
         """The channel's messages with start <= timestamp < end, oldest first (pages of 100 after a snowflake)."""
@@ -183,8 +195,7 @@ def _get(path, tok, data=None):
     req = urllib.request.Request(API + path, data=payload, method="POST",
                                  headers={"Authorization": f"Bot {tok}", "User-Agent": "bothouse-wiki/1.0",
                                           "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return _open(req)
 
 
 def _snow_ts(sid):
