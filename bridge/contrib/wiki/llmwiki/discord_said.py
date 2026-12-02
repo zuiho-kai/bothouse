@@ -330,7 +330,11 @@ def _listed(tok, uid, lo, hi=None):
         # re-listed every guild's channels and threads, and 12-02 13:12 concurrent batches ran into 429 (#2246)
         if not have or have[0] > lo or have[1] < hi - SETTLE:
             at = time.time()
-            have = (lo, at, channels(tok, uid, lo))
+            # list from a week back at least: a backlog's sessions go back days, and each older one re-listed every
+            # guild channel and archived thread (3–5 min each, 12-02 14:05–14:13, #2246); a wider listing only adds
+            # channels, said() still reads each one over its own [lo, hi)
+            start = min(lo, at - LIST_SPAN)
+            have = (start, at, channels(tok, uid, start))
             _store_listing(tok, have)
         _LISTED[tok] = have
         return have[2]
@@ -378,6 +382,7 @@ def _store_listing(tok, have):
 # after a message was stored are not seen: the quote check reads what the user sent.
 CACHE = None  # a sqlite path (ingest sets its .ingest.sqlite); None: this process only
 SETTLE = 120
+LIST_SPAN = 7 * 86400
 KEEP = ("id", "timestamp", "type", "content", "message_reference")
 
 
