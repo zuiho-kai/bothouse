@@ -1974,7 +1974,7 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 			}
 			return false, fmt.Errorf("team workspace park: %s: save: %w", key, err)
 		}
-		e.finishParkedWorkspaceRelease(plat, key, owner, platformReleases, true, why)
+		finishParkedWorkspaceRelease(e, plat, key, owner, platformReleases, true, why)
 		return true, nil
 	}
 	// The task this handoff was claimed for moves to paused in the same commit as the handoff's
@@ -2054,11 +2054,11 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 		slog.Info("team workspace: task paused; the workspace is given back when the turn running there ends", "workspace", key, "owner", owner, "why", why)
 		return false, nil
 	}
-	e.finishParkedWorkspaceRelease(plat, key, owner, platformReleases, stop, why)
+	finishParkedWorkspaceRelease(e, plat, key, owner, platformReleases, stop, why)
 	return true, nil
 }
 
-func (e *Engine) finishParkedWorkspaceRelease(plat, key, owner string, platformReleases, stop bool, why string) {
+func finishParkedWorkspaceRelease(e *Engine, plat, key, owner string, platformReleases, stop bool, why string) {
 	stopped := 0
 	if stop {
 		for _, x := range e.watchEngines() {
