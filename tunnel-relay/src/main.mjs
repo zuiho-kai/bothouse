@@ -7,6 +7,7 @@ const relay = createRelay({
   maxHosts: num("RELAY_MAX_HOSTS", undefined),
   maxBody: num("RELAY_MAX_BODY", undefined),
   admissionCode: process.env.RELAY_ADMISSION_CODE ?? "",
+  desktop: process.env.RELAY_DESKTOP === "1",
   trustProxy: process.env.RELAY_TRUST_PROXY === "1",
   forward: process.env.RELAY_FORWARD === "1",
   log: (event, fields) => console.log(JSON.stringify({ t: new Date().toISOString(), event, ...fields })),

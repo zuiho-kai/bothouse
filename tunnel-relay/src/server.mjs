@@ -12,13 +12,29 @@
 // Every default number below is 沿用 (carried over) from Kooyu server.mjs@e33137b,
 // as #2314 SPEC says "默认数值参考 Kooyu"; the source line is noted next to it.
 // All are overridable via env in main.mjs.
-import { createServer } from "node:http";
+import { createServer, STATUS_CODES } from "node:http";
 import { readFileSync } from "node:fs";
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from "node:crypto";
 import { WebSocketServer, WebSocket } from "ws";
+import { readDesktopFrame, verifyDesktopRegistration } from "./host-registration.mjs";
 
 const ID = "[a-f0-9]{64}";
 const CHALLENGE_PREFIX = "bothouse-tunnel-relay-v1:";
+
+function rejectUpgrade(socket, status, code, retryAfter) {
+  const body = JSON.stringify({ code });
+  const headers = [
+    `HTTP/1.1 ${status} ${STATUS_CODES[status]}`,
+    "Connection: close",
+    "Content-Type: application/json",
+    "Cache-Control: no-store",
+    `Content-Length: ${Buffer.byteLength(body)}`,
+  ];
+  if (retryAfter) headers.push(`Retry-After: ${retryAfter}`);
+  socket.once("error", () => socket.destroy());
+  socket.once("finish", () => socket.destroy());
+  socket.end([...headers, "", body].join("\r\n"));
+}
 
 export function createRelay({
   maxHosts = 1000, // 沿用 Kooyu server.mjs#L40
@@ -31,6 +47,7 @@ export function createRelay({
   httpPerMinute = 600, // 沿用 Kooyu server.mjs#L194
   upgradesPerMinute = 30, // 沿用 Kooyu server.mjs#L425
   admissionCode = "",
+  desktop = false,
   // #2186: the relay only introduces a phone to its home computer (one small offer/answer each
   // way); chat then runs phone <-> computer directly. Forwarding whole requests (/t) stays off
   // unless asked for, so this server never carries anyone's chat.
@@ -46,6 +63,7 @@ export function createRelay({
     pending = new Map(),
     rates = new Map();
   const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * maxBody, perMessageDeflate: false }); // 沿用 Kooyu server.mjs#L67
+  if (desktop) wss.on("wsClientError", (_error, socket) => rejectUpgrade(socket, 400, "invalid_upgrade"));
   let closing = false;
 
   const json = (res, status, body) => {
@@ -70,10 +88,10 @@ export function createRelay({
       now = Date.now();
     let entry = rates.get(key);
     if (!entry || now >= entry.until) {
-      if (rates.size >= 20000 && !entry) return true; // 沿用 Kooyu server.mjs#L131
+      if (rates.size >= 20000 && !entry) return 60; // 沿用 Kooyu server.mjs#L131
       rates.set(key, (entry = { count: 0, until: now + 60000 })); // 沿用 Kooyu server.mjs#L132（一分钟窗口）
     }
-    return ++entry.count > limit;
+    return ++entry.count > limit ? Math.ceil((entry.until - now) / 1000) : 0;
   };
   const sameText = (a, b) => typeof a === "string" && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
   const release = (id, cancel = false) => {
@@ -94,6 +112,14 @@ export function createRelay({
     }, requestTimeoutMs);
     p.timer.unref();
   };
+  const dropHost = (host) => {
+    if (hosts.get(host.id) === host) hosts.delete(host.id);
+    for (const id of host.requests) {
+      const p = pending.get(id);
+      release(id);
+      if (p) fail(p.res, 503, "HOST_OFFLINE");
+    }
+  };
 
   const server = createServer(async (req, res) => {
     res.setHeader("x-content-type-options", "nosniff");
@@ -102,6 +128,17 @@ export function createRelay({
     try {
       if (closing) return fail(res, 503, "RELAY_RESTARTING");
       const url = new URL(req.url, "http://relay.invalid");
+      if (desktop) {
+        if (url.pathname === "/healthz" || url.pathname === "/v1/host") {
+          if (req.method !== "GET") {
+            res.setHeader("allow", "GET");
+            return json(res, 405, { code: "method_not_allowed" });
+          }
+          if (url.pathname === "/healthz") return res.writeHead(200).end();
+          return json(res, 400, { code: "invalid_upgrade" });
+        }
+        return json(res, 404, { code: "not_found" });
+      }
       if (url.pathname === "/healthz" && req.method === "GET")
         return json(res, 200, { service: "bothouse-tunnel-relay", status: "ok", version: 1, hosts: hosts.size });
       if (limited(req, "http", httpPerMinute)) return fail(res, 429, "RATE_LIMITED");
@@ -192,7 +229,15 @@ export function createRelay({
   server.requestTimeout = 30000; // 沿用 Kooyu server.mjs#L382
 
   server.on("upgrade", (req, socket, head) => {
-    if (
+    if (desktop) {
+      if (closing) return rejectUpgrade(socket, 503, "host_offline");
+      if (req.url !== "/v1/host") return rejectUpgrade(socket, 404, "not_found");
+      if (req.headers.origin !== undefined) return rejectUpgrade(socket, 403, "origin_forbidden");
+      const retryAfter = limited(req, "upgrade", upgradesPerMinute);
+      if (retryAfter || wss.clients.size >= maxHosts + 32) {
+        return rejectUpgrade(socket, 429, "rate_limited", retryAfter);
+      }
+    } else if (
       closing ||
       req.url !== "/v1/host" ||
       req.headers.origin ||
@@ -203,10 +248,18 @@ export function createRelay({
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const challenge = CHALLENGE_PREFIX + randomBytes(32).toString("base64url"); // 沿用 Kooyu server.mjs#L433
+      const nonce = randomBytes(32).toString("base64url"); // 沿用 Kooyu server.mjs#L433
+      const challenge = desktop ? nonce : CHALLENGE_PREFIX + nonce;
+      const reject = (code) => {
+        send(ws, { type: "reject", code });
+        ws.close(1008, code);
+      };
       let host,
         alive = true;
-      const timer = setTimeout(() => ws.close(1008, "Authentication timeout"), authTimeoutMs);
+      const timer = setTimeout(() => {
+        if (desktop) reject("registration_timeout");
+        else ws.close(1008, "Authentication timeout");
+      }, authTimeoutMs);
       timer.unref();
       ws.on("error", () => {});
       ws.on("pong", () => (alive = true));
@@ -216,10 +269,34 @@ export function createRelay({
         ws.ping();
       }, heartbeatMs);
       heartbeat.unref();
-      send(ws, { type: "challenge", challenge, version: 1 });
+      send(ws, desktop ? { type: "challenge", v: 1, challenge } : { type: "challenge", challenge, version: 1 });
       ws.on("message", (raw, binary) => {
+        if (ws.readyState !== WebSocket.OPEN) return;
         try {
           if (binary) throw new Error("binary frames not supported in v1");
+          if (desktop) {
+            const m = readDesktopFrame(raw);
+            if (host) {
+              if (m.type === "register") ws.close(1008, "Duplicate registration");
+              return;
+            }
+            if (m.type === "register" && Number.isInteger(m.v) && m.v !== 1) return reject("unsupported_version");
+            const { id, keys } = verifyDesktopRegistration(m, challenge);
+            if (admissionCode && !sameText(m.admissionCode, admissionCode)) return reject("admission_denied");
+            const old = hosts.get(id);
+            if (!old && hosts.size >= maxHosts) return reject("quota_exceeded");
+
+            clearTimeout(timer);
+            host = { id, keys, ws, requests: new Set() };
+            hosts.set(id, host);
+            if (old) {
+              old.ws.close(1000, "Replaced");
+              dropHost(old);
+            }
+            send(ws, { type: "ready", v: 1, hostId: id });
+            log("host-ready", { hostId: id });
+            return;
+          }
           const m = JSON.parse(raw.toString());
           if (!host) {
             if (
@@ -287,19 +364,15 @@ export function createRelay({
             fail(p.res, 502, "HOST_REQUEST_FAILED");
           } else throw new Error("Invalid frame");
         } catch {
-          ws.close(1008, "Invalid protocol");
+          if (desktop && !host) reject("invalid_registration");
+          else ws.close(1008, "Invalid protocol");
         }
       });
       ws.on("close", () => {
         clearTimeout(timer);
         clearInterval(heartbeat);
-        if (host && hosts.get(host.id) === host) hosts.delete(host.id);
         if (host) {
-          for (const id of [...host.requests]) {
-            const p = pending.get(id);
-            release(id);
-            if (p) fail(p.res, 503, "HOST_OFFLINE");
-          }
+          dropHost(host);
           log("host-gone", { hostId: host.id });
         }
       });
