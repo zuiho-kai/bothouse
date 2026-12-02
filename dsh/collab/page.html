@@ -1371,7 +1371,7 @@ async function loadAccounts() {
    频道空着、或默认的三家命令行没全就绪时，在消息流最上面显示：欢迎条（真成员头像，点开资料卡）、
    本机命令行连接卡（已连接 / 需登录 / 未安装，一键登录、重新检测）、开场白卡（点一下填进输入框并 @ 对应成员）。
    只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
-const GUIDE_CLIS = ['claude', 'codex', 'antigravity']; // 默认的三家；Gemini CLI 装了或有成员在用才显示（用户 12-03）
+const GUIDE_CLIS = ['claude', 'codex', 'antigravity']; // 默认的三家；Gemini CLI 只在本机装了时才显示（用户 12-03）
 const FACE = { claude: 'orange', gpt: 'dragon', gemini: 'rainbow', deepseek: 'whale', grok: 'grok' }; // 引导区里各家对应的内置角色图
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
 // 装法：桥的安装向导 bridge/web/src/pages/Setup/SetupWizard.tsx；Antigravity CLI 照 bridge/agent/antigravity/antigravity.go 给的说明页。
@@ -1390,7 +1390,8 @@ function guideFace(m, cli) {
 function faceImg(src, cls) { const img = el('img', cls); img.alt = ''; img.src = src; img.onerror = () => img.remove(); return img; }
 function cliCards() {
   const check = state.cliCheck?.clis;
-  const shown = [...GUIDE_CLIS, ...(check?.find(c => c.cli === 'gemini' && c.installed) || agentOf('gemini') ? ['gemini'] : [])];
+  // 默认只列三家（Claude Code、Codex CLI、Antigravity CLI）；Gemini CLI 只在本机真装了时才出卡，频道里有个 Gemini 成员不算。
+  const shown = [...GUIDE_CLIS, ...(check?.find(c => c.cli === 'gemini' && c.installed) ? ['gemini'] : [])];
   return shown.map(cli => {
     const m = agentOf(cli), c = check?.find(x => x.cli === cli), name = CLI_LABEL[cli];
     if (!check) return { cli, m, kind: 'scan', desc: `正在检查本机的 ${name} 装没装、登没登录…` };
@@ -1399,6 +1400,13 @@ function cliCards() {
     if (!m) return { cli, m, kind: 'scan', desc: `${name} 已安装，正在加进频道…` };
     return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 它就会回话。` : `${m.name} 已加入频道，后台连上就能回话。` };
   });
+}
+// 卡片副标题跟角标说同一件事：没装就说没装，不说「已在频道里」。
+function cliRole(c) {
+  if (c.kind === 'missing') return '本机还没装';
+  if (c.kind === 'login') return '本机已装，等你登录';
+  if (!c.m) return c.kind === 'scan' ? '检测中' : '还没加进频道';
+  return c.m.name !== CLI_LABEL[c.cli] ? `对应队友：${c.m.name}` : '已在频道里';
 }
 function guideWanted() {
   if (state.guest || state.room == null) return false;
@@ -1518,7 +1526,7 @@ function renderGuide() {
     const wrap = el('div', 'cli-icon-wrap');
     wrap.append(faceImg(`${ROOT}/collab/avatars/${CLI_BRAND[c.cli]}.png`, 'brand'), faceImg(guideFace(c.m, c.cli), 'mini-role'));
     const names = el('div', 'cli-names');
-    names.append(el('div', 'cli-name', CLI_LABEL[c.cli]), el('div', 'cli-role', !c.m ? '还没加进频道' : c.m.name !== CLI_LABEL[c.cli] ? `对应队友：${c.m.name}` : '已在频道里'));
+    names.append(el('div', 'cli-name', CLI_LABEL[c.cli]), el('div', 'cli-role', cliRole(c)));
     // 装好且登录了但后台还没连上（刚装好那十几秒）叫「已就绪」，真在线才叫「已连接」，跟成员栏的在线/离线对得上。
     const [bc, bt] = c.kind === 'ready' && !c.m?.online ? ['ok', '已就绪'] : BADGE[c.kind];
     top.append(wrap, names, el('span', 'status-badge ' + bc, bt));
