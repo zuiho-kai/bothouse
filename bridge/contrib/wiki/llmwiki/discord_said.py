@@ -3,7 +3,8 @@
 The one source of the user's words for dream / reflect quotes from bridged sessions (reviewed plans
 ~/.claude/reviews/dream-quote-source.md and dream-quote-window.md, user 2026-10-23「怎么好像同一个问题错了五六次啊」):
 every message whose author id is the user's, in every channel the bots can see (DMs included), within [lo, hi).
-No session → channel mapping: a session's transcript is context only and never decides which line is the user's.
+No session → channel mapping decides which line is the user's: the author id does. A session's quote check may narrow
+which channels are read to the ones its transcript names (said(only=…), #2246); the listing stays for dream/reflect.
 
   user_id()          the user's Discord id: admin_from, else the first allow_from id, in the bridge config (CONFIG)
   said(lo, hi)       [Msg] the user's messages in [lo, hi), oldest first, across all channels and cloud_web rooms
@@ -321,16 +322,52 @@ _LISTED, _HISTORY = {}, {}  # one process (a night run) lists each bot's channel
 def _listed(tok, uid, lo, hi=None):
     """channels(), cached while the listing covers [lo, hi]: listed from no later a start, and at or after `hi` (a
     channel or thread that got its first message after the listing isn't in it; demo: dream lists, reflect hours
-    later must list again)."""
+    later must list again). With CACHE the listing is also kept on disk, so the next 30-minute run reuses it."""
     hi = time.time() if hi is None else hi
     with _LIST_LOCK:  # concurrent batches (#2246): one lists, the rest reuse it instead of each hitting Discord
-        have = _LISTED.get(tok)
+        have = _LISTED.get(tok) or _stored_listing(tok)
         # a listing at most SETTLE s older than `hi` still counts: hi is often "now", so before this every quote check
         # re-listed every guild's channels and threads, and 12-02 13:12 concurrent batches ran into 429 (#2246)
         if not have or have[0] > lo or have[1] < hi - SETTLE:
             at = time.time()
-            _LISTED[tok] = have = (lo, at, channels(tok, uid, lo))
+            have = (lo, at, channels(tok, uid, lo))
+            _store_listing(tok, have)
+        _LISTED[tok] = have
         return have[2]
+
+
+def _tok_key(tok):
+    import hashlib
+    return hashlib.sha256(tok.encode()).hexdigest()[:16]  # the token itself never goes to disk
+
+
+def _stored_listing(tok):
+    if not CACHE:
+        return None
+    try:  # a cache: unreadable means list again, never a failed batch
+        db = _db()
+        try:
+            row = db.execute("select lo, at, chans from discord_listing where tok=?", (_tok_key(tok),)).fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    return (row[0], row[1], [tuple(c) for c in json.loads(row[2])]) if row else None
+
+
+def _store_listing(tok, have):
+    if not CACHE:
+        return
+    try:
+        db = _db()
+        try:
+            db.execute("insert or replace into discord_listing values (?,?,?,?)",
+                       (_tok_key(tok), have[0], have[1], json.dumps(have[2], ensure_ascii=False)))
+            db.commit()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        pass
 
 
 # #2246: the read history is also kept on disk (CACHE, the caller's state database), so a later process reads only the
@@ -361,6 +398,7 @@ def _db():
     db.execute("create table if not exists discord_span(channel text primary key, lo real, hi real)")
     db.execute("create table if not exists discord_msg(channel text, id text, ts real, msg text, "
                "primary key(channel, id))")
+    db.execute("create table if not exists discord_listing(tok text primary key, lo real, at real, chans text)")
     return db
 
 
@@ -491,13 +529,13 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
     return out
 
 
-def said(lo, hi, assistant, main, list_channels=None, fetch=None, cloud=None, strict=False):
+def said(lo, hi, assistant, main, list_channels=None, fetch=None, cloud=None, strict=False, only=None):
     """The user's own messages in [lo, hi) across every Discord channel (DMs included) and every cloud_web room,
     oldest first. `list_channels(tok, uid, lo)`, `fetch(channel, lo, hi, tok)` and `cloud(lo, hi, assistant, main)`
-    are injectable (tests)."""
+    are injectable (tests). `only`: Discord channel ids to read instead of listing every channel of every bot."""
     uid = user_id()
     out = cloud(lo, hi, assistant, main) if cloud else cloud_said(lo, hi, assistant, main, strict=strict)
-    for ch, label, msgs in _channel_msgs(uid, lo, hi, assistant, main, list_channels, fetch, strict):
+    for ch, label, msgs in _channel_msgs(uid, lo, hi, assistant, main, list_channels, fetch, strict, only):
         for m in msgs:
             ts = _iso(m["timestamp"])
             if not (lo <= ts < hi) or not _users(m, uid):
@@ -512,12 +550,17 @@ def _users(m, uid):
     return ((m.get("author") or {}).get("id") == uid and m.get("type", 0) in TYPED and not is_command(text_of(m)))
 
 
-def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, strict=False):
-    """(channel, label, raw messages in [lo, hi)) of every Discord channel the bots list: said()'s reading, shared."""
+def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, strict=False, only=None):
+    """(channel, label, raw messages in [lo, hi)) of every Discord channel the bots list: said()'s reading, shared.
+    `only` (channel ids): read just those, no listing. #2246: a session's quote check needs the user's words in the
+    channels the session names (its bridge headers' chat_id, a handoff's discord:<id>), not every guild channel,
+    active and archived thread of every bot — that listing was most of a batch's Discord requests and its 429s."""
     toks = tokens(assistant, main)
     listing = list_channels or (lambda tok, uid_, lo_: _listed(tok, uid_, lo_, hi))
     found = {}  # channel → (label, the bots that list it first, then the rest): a channel every bot sees is read once
-    for tok in toks:
+    if only is not None:
+        found = {ch: ("#" + ch, []) for ch in dict.fromkeys(only)}
+    for tok in (toks if only is None else ()):
         for ch, label in listing(tok, uid, lo):
             found.setdefault(ch, (label, []))[1].append(tok)
     for ch, (label, first) in found.items():

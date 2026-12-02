@@ -3583,7 +3583,7 @@ def propose_pass(label, it, text, sids, sources, engine):
     searches, writes, then the same acceptance (lint, lossless, log, quotes) and delivery as _one_pass. Replaces the
     agentic pass whose every tool step re-read the whole context and whose rejections re-ran the same input.
     Returns like model_pass; a delivery conflict is retried on a later run from the accepted offset (cheap now)."""
-    global WIKI, LAST_ENGINE, LAST_REJECTED, CRASHED, ROUTE_DOWN, OUT_OF_TIME
+    global WIKI, LAST_ENGINE, LAST_REJECTED, CRASHED, ROUTE_DOWN, OUT_OF_TIME, BLOCK_PENDING
     LAST_REJECTED, CRASHED = False, ""
     if budget.exhausted():
         return False
@@ -3592,6 +3592,11 @@ def propose_pass(label, it, text, sids, sources, engine):
     sync_work()
     propose_dir()
     failed = []
+    # #2246: deliver() takes only a commit that carries its frozen block contract (#1853, 11-24); this pass committed
+    # a bare label, so every batch it wrote ended NOT DELIVERED and fell through to the next, agentic engine (12-02
+    # 13:42 the first openai batch). Freeze the sources before writing, like restate()/restructure() do.
+    coverage = block_contract.freeze(REPO, ["HEAD"])
+    coverage["kind"] = "ingest"
 
     def call(prompt, schema, sub):
         global LAST_ENGINE, ROUTE_DOWN, OUT_OF_TIME
@@ -3661,7 +3666,7 @@ def propose_pass(label, it, text, sids, sources, engine):
                                                      sessions=it.get("_sessions"), finish=finish,
                                                      log=lambda msg: log(f"{label} {msg}"))
         errs = "" if summary is None else "\n".join(
-            e for e in (acceptance(sids, MAX_NET_DELETE, "ingest"), page_checks(label, sources)) if e)
+            e for e in (acceptance(sids, MAX_NET_DELETE, "ingest", coverage=coverage), page_checks(label, sources)) if e)
     except Exception as e:  # noqa: BLE001 — a script error fails this pass like model_pass does, not the run
         CRASHED = f"{type(e).__name__}: {e}"[:300]
         log(f"{label} CRASHED (script error, counted as a failed pass): {CRASHED}\n{traceback.format_exc().rstrip()}")
@@ -3677,8 +3682,16 @@ def propose_pass(label, it, text, sids, sources, engine):
     git("add", "-A")
     if not git("status", "--porcelain"):
         return True
-    git("commit", "-qm", label)
-    return "changed" if deliver(label) is True else False
+    key = block_contract.digest([label, "propose", sids])
+    sha = save_block_candidate(label, coverage, key, "deliver", None)
+    if deliver(label) is True:
+        block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, sha)
+        return "changed"
+    # accepted but not landed (main moved, someone's edits): redo this batch on a later run, not through the next
+    # engine now — another engine would rewrite what was already accepted (12-02 13:42: openai → dsh, minutes wasted)
+    BLOCK_PENDING = True
+    log(f"{label} PENDING: delivery did not land; candidate {sha}; offsets unchanged")
+    return False
 
 
 def openai_route(engines):
@@ -4046,6 +4059,20 @@ def heard(msgs):
     return [t for m in msgs for t in dict.fromkeys((flat(m), *(flat(l) for l in m.splitlines() if l.strip()))) if t]
 
 
+SESSION_CHANNEL = re.compile(r"\bchat_id=(\d{15,21})\b|\bdiscord:(\d{15,21})\b")
+
+
+def session_channels(p):
+    """The Discord channel ids a bridged session names: its bridge headers' chat_id=…, and discord:<id> (a handoff's
+    chat channel, where the quoted user words were said). None (read every channel) when it names none (#2246)."""
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    ids = list(dict.fromkeys(a or b for a, b in SESSION_CHANNEL.findall(text)))
+    return ids or None
+
+
 def user_texts(p, strict=False):
     """The USER/USER→ lines of one session, normalized, one per message line; unreadable: none, so its quotes count
     as misquotes."""
@@ -4059,7 +4086,7 @@ def user_texts(p, strict=False):
             # a day before its first turn: the message that started it may have waited behind a turn, across
             # midnight too (the old local-midnight bound missed 23:59 → 00:00); one day is that bound's widest
             lo = min(ts) - QUOTE_LEAD
-            return heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict))
+            return heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict, only=session_channels(p)))
         return heard(dialog(p, 0)["said"])
     except HouseholdError as e:
         if strict:
@@ -5290,10 +5317,11 @@ def depth(d):
     return d.count("/") + 1
 
 
-def discord_words(lo, hi, strict=False):
-    """The user's own Discord messages in [lo, hi), every channel and DM (discord_said.said); a deleted or unreadable
-    channel is logged and read as empty. discord_said.Unavailable propagates: the caller must not go on without them."""
-    msgs = discord_said.said(lo, hi, ASSISTANT, ASSISTANT == DEFAULTS["assistant"], strict=strict)
+def discord_words(lo, hi, strict=False, only=None):
+    """The user's own Discord messages in [lo, hi), every channel and DM (discord_said.said), or just the channel ids
+    `only`; a deleted or unreadable channel is logged and read as empty. discord_said.Unavailable propagates: the
+    caller must not go on without them."""
+    msgs = discord_said.said(lo, hi, ASSISTANT, ASSISTANT == DEFAULTS["assistant"], strict=strict, only=only)
     if discord_said.GONE:
         log(f"discord: {len(discord_said.GONE)} channel(s) deleted or unreadable, read as empty: "
             + ", ".join(sorted(discord_said.GONE)))
