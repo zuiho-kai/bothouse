@@ -387,6 +387,39 @@ class HistoryPages(unittest.TestCase):
         assert len(calls) == 3
 
 
+class HistoryCache(unittest.TestCase):
+    def test_a_later_process_reads_only_the_new_part(self):
+        """#2246: the history read by one run is on disk; the next run (empty memory cache) fetches only what is
+        newer than the stored span, and a message newer than SETTLE is not frozen into it."""
+        now = time.time()
+        sent = [{"id": str(i), "timestamp": D.datetime.fromtimestamp(now - 3600 + i * 60, D.timezone.utc).isoformat(),
+                 "author": {"id": "u", "username": "x", "avatar": "a"}, "content": f"m{i}", "embeds": [1]}
+                for i in range(60)]
+        calls = []
+
+        def fetch(channel, lo, hi, tok):
+            calls.append((lo, hi))
+            return [m for m in sent if lo <= D._iso(m["timestamp"]) < hi]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D, "CACHE", Path(tmp) / "s.sqlite"), \
+                mock.patch.object(D, "history", fetch):
+            D._HISTORY.clear()
+            first = D._history("c", now - 3600, now - 600, "tok")
+            D._HISTORY.clear()  # a new process
+            again = D._history("c", now - 3000, now - 900, "tok")  # inside the stored span: no request
+            D._HISTORY.clear()
+            more = D._history("c", now - 3600, now, "tok")  # only the tail is fetched
+            D._HISTORY.clear()
+            last = D._history("c", now - 3600, now, "tok")  # the last SETTLE seconds are read again, nothing older
+        self.assertEqual([m["content"] for m in first], [f"m{i}" for i in range(50)])
+        self.assertEqual(calls[0], (now - 3600, now - 600))
+        self.assertEqual(calls[1], (now - 600, now))
+        self.assertEqual(len(calls), 3)
+        self.assertGreaterEqual(calls[2][0], now - D.SETTLE - 5)
+        self.assertEqual([m["content"] for m in more], [m["content"] for m in last])
+        self.assertEqual([m["content"] for m in more], [f"m{i}" for i in range(60)])
+        self.assertEqual(set(first[0]), {"id", "timestamp", "author", "content"})  # slimmed: no embeds, no avatar
+        self.assertEqual(len(again), 50)  # the stored span is returned; said() filters to its own window
+
 
 if __name__ == "__main__":
     unittest.main()
