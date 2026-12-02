@@ -284,6 +284,7 @@ API_DAILY_USD = float(os.environ.get("WIKI_API_DAILY_USD", 0))
 # 用户 2026-11-09「以后这种问自己兜底啊…同一原因还要跑三次啊，这种不应该马上你去触发介入去修吗」：同一原因连续
 # SELF_FIX_STREAK 批被拒（修复轮也没救回）就暂停这些会话、交给 wiki 主人修（self_fix），--selffix-done 解除
 SELF_FIX_STREAK = 2
+SELF_FIX_RENOTIFY = 24 * 3600  # #2246: an open self-fix nobody closed for this long is sent again when sessions join it
 MAX_FAILS = 6  # 来源：existing failure threshold; now alerts while retaining unread work, quota refusals don't count
 # Engine per pass: claude | agy (Antigravity CLI, Google login) | gemini (dead relay, kept) | codex (ChatGPT subscription).
 # Engines: haiku | sonnet | opus | claude (= WIKI_CLAUDE_MODEL) | codex (luna, ChatGPT subscription) | agy | gemini |
@@ -5931,12 +5932,18 @@ def self_fix(db, kind, ids, why):
     for it join the pause. A trial copy (REPO is not HOME) only logs the command; a failed timer only logs and the next
     failing batch tries again."""
     _selffix_table(db)
-    row = db.execute("select ids from selffix where kind=?", (kind,)).fetchone()
+    row = db.execute("select ids, at from selffix where kind=?", (kind,)).fetchone()
     if row:
         joined = sorted(set(json.loads(row[0])) | set(ids))
         db.execute("update selffix set ids=? where kind=?", (json.dumps(joined), kind))
-        log(f"self-fix {kind[:80]}: already open, {len(joined)} session(s) paused")
-        return
+        hours = (time.time() - (row[1] or 0)) / 3600
+        if hours * 3600 < SELF_FIX_RENOTIFY:
+            log(f"self-fix {kind[:80]}: already open, {len(joined)} session(s) paused")
+            return
+        # #2246: the 11-27 16:02 self-fix was never closed; 21 sessions sat paused 5 days and later failures joined
+        # it silently. Past SELF_FIX_RENOTIFY the notice goes out again with every paused session.
+        log(f"self-fix {kind[:80]}: open {hours:.0f}h and not closed, {len(joined)} session(s) paused; notifying again")
+        ids, why = joined, f"{why}（这条自修 {hours:.0f} 小时前就开了还没收尾，已暂停 {len(joined)} 个会话）"
     home = "~/" + str(HOME.relative_to(Path.home())) if HOME.is_relative_to(Path.home()) else str(HOME)
     prompt = (f"【wiki 整理自修】这是 {home} 自动整理的自修通知，不是用户消息。{why}。"
               f"这 {len(ids)} 个会话已暂停重跑（{', '.join(i[:8] for i in ids[:12])}{' 等' if len(ids) > 12 else ''}）。"
