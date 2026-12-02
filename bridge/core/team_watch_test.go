@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // watchFixture: a lead engine on Discord with one claimed workspace and a watch whose park is
@@ -985,6 +987,59 @@ func TestWatchBackgroundRenewalCapSurvivesReload(t *testing.T) {
 	got := handoffsOf(e, "discord:ws1")[0]
 	if got.Parked.IsZero() || got.Renewed != 6 || len(p.sentTo("discord:ws1")) != 1 {
 		t.Fatalf("background cap must park even after reload: %+v, sent %v", got, p.out)
+	}
+}
+
+// #2280: a turn ended without a handback while its background work (a bgrun task or a subagent)
+// is still running must renew like any other progress. Before, check() took the turn-end idle-wake
+// branch first: it pushed Due ten minutes out and never renewed, while fireIdleWake declined
+// because the background work was live. The board row's progress_at stayed 0 and at +1h from the
+// binding the table woke the lead with 「交出 1 小时没人接」 over live work (#2277, #2278).
+func TestWatchEndedTurnWithLiveBackgroundRenewsAndRecordsBoardProgress(t *testing.T) {
+	e, _, w, h := progressFixtureBoard(t, "u1", 42)
+	boardDir := e.teamStatusDir()
+	row := `{"id":42,"what":"后台还在跑","short":"后台","status":"在做：已开工","who":"工作区1橘",` +
+		`"ws":"discord:ws1","chat":"discord:chatA","bound":"` + h.At.Format(time.RFC3339Nano) + `","at":"12-03 01:36"}` + "\n"
+	if err := os.WriteFile(filepath.Join(boardDir, team.TaskBoardFile), []byte(row), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The turn ended without a handback: the idle wake is pending. The owner is the role itself,
+	// so watchTarget is non-nil and the idle branch is really reachable (with an unknown id the
+	// branch would be skipped and the old code would renew by accident).
+	if ok, err := w.updateHandoff("discord:ws1", h, func(x *TeamHandoff) {
+		x.Owner = e.name
+		x.Idle.Ended = h.Due.Add(-time.Minute)
+	}); err != nil || !ok {
+		t.Fatalf("mark the turn ended: ok %v err %v", ok, err)
+	}
+	h = handoffsOf(e, "discord:ws1")[0]
+	// A live background task in the workspace; the same probe covers bgrun and subagents.
+	bg := &bgTaskSession{controllableAgentSession: newControllableSession("bg")}
+	bg.set(1, time.Time{})
+	e.interactiveStates["discord:ws1:u1"] = &interactiveState{agentSession: bg}
+
+	// Six checks = the hour that used to turn the row 卡住; each one renews and writes the row.
+	now := h.Due
+	for i := 1; i <= 6; i++ {
+		next := w.tick(now)
+		if !next.Equal(now.Add(watchCheckAfter())) {
+			t.Fatalf("check %d: next %v, want %v", i, next, now.Add(watchCheckAfter()))
+		}
+		got := handoffsOf(e, "discord:ws1")[0]
+		if got.Renewed != i || !got.Parked.IsZero() {
+			t.Fatalf("check %d: live background must renew, not arm an idle wake: %+v", i, got)
+		}
+		it := boardItemOf(t, boardDir, 42)
+		if it.ProgressAt == 0 {
+			t.Fatalf("check %d: board row progress_at not written: %+v", i, it)
+		}
+		if state, note := teamTaskBoardStateOf(it, now); state == teamTaskStuck {
+			t.Fatalf("check %d: the live row reads %q", i, note)
+		}
+		now = next
+	}
+	if state, note := teamTaskBoardStateOf(boardItemOf(t, boardDir, 42), h.At.Add(time.Hour)); state == teamTaskStuck {
+		t.Fatalf("an hour after the binding the live row reads %q", note)
 	}
 }
 
