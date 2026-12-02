@@ -1,10 +1,11 @@
+import { getMenuText } from '../locales/menu/index.ts';
 import { flattenConfigPets } from '../shared/config.ts';
 import { ROUTE_SEGMENT } from '../shared/constants.ts';
 import { pick, pickSlot } from '../shared/pickers.ts';
 import { fetchState, readSay, readWorkStatus, type PollState } from '../shared/state.ts';
 import type { Animations, Pet } from '../shared/types.ts';
 import { memeImageUrl } from '../shared/whisper.ts';
-import { WORK_STATUS_INDEX, type WorkStatusSnapshot } from '../shared/work-status.ts';
+import { workActivityText, WORK_STATUS_INDEX, type WorkStatusSnapshot } from '../shared/work-status.ts';
 import { createOwnAnimation, type OwnAnimation } from './pet/animation/animation.ts';
 import { runStatePoll } from './pet/state-poll.ts';
 import { BUBBLE_DURATION_MS, STATE_FALLBACK_MS, STATE_WAIT_MS } from './pet/timings.ts';
@@ -42,6 +43,7 @@ let pet: OverlayPet | undefined;
 let player: OwnAnimation | undefined;
 let clip = '';
 let work: WorkStatusSnapshot | null = null;
+let menuText = getMenuText(undefined, navigator.language);
 let messageKind: 'speech' | 'work' | undefined;
 let messageTimer: number | undefined;
 
@@ -88,7 +90,13 @@ function playWorkOrIdle(includeTerminal = false): void {
 }
 
 function applyWork(next: WorkStatusSnapshot | null, force = false): void {
-  const target = pet?.workStatusEnabled && next ? (next.pets?.[pet.id] ?? next) : null;
+  const own = pet && next?.pets?.[pet.id];
+  const target =
+    pet?.workStatusEnabled && next
+      ? own
+        ? { ...own, task: own.task ?? workActivityText(own.activity, menuText) ?? null }
+        : next
+      : null;
   const state = target?.state ?? null;
   const changed = state !== (work?.state ?? null);
   const textChanged = target?.task !== work?.task;
@@ -117,7 +125,8 @@ async function loadPet(revision: number | undefined): Promise<void> {
     if (!response.ok) return;
     const merged = await response.json();
     if (!alive || !merged || merged.ok === false) return;
-    const pets = flattenConfigPets(merged);
+    menuText = getMenuText(merged.main?.locale, navigator.language);
+    const pets = flattenConfigPets(merged, navigator.language);
     const selected = pets.find(({ id }) => id === (requestedPet || 'main')) ?? (requestedPet ? undefined : pets[0]);
     const previousId = pet?.id;
     pet = selected?.animations ? { ...selected, animations: selected.animations } : undefined;
