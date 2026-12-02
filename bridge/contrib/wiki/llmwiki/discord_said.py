@@ -22,7 +22,7 @@ Tokens: a platform's `token = "..."` in it, either the token itself (bothouse) o
 the environment or secrets.env next to the config; never logged. Fetching reuses
 ~/im-bridge/bin/channel-page.py fetch()/get().
 """
-import json, os, re, sqlite3, time, urllib.parse, urllib.request
+import json, os, re, sqlite3, threading, time, urllib.error, urllib.parse, urllib.request
 from types import SimpleNamespace
 from collections import namedtuple
 from datetime import datetime, timezone
@@ -150,11 +150,23 @@ def tokens(assistant, main):
     return [_token(bots[n]) for n in names]
 
 
+def _open(req):
+    """urlopen → JSON. 429: concurrent ingest batches share one bot's rate limit (#2246, 12-02 13:12 a batch reverted
+    on it while listing channels); wait what Discord asks (Retry-After) and go again instead of failing the batch."""
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 5:
+                raise
+            time.sleep(min(30.0, float(e.headers.get("Retry-After") or 1) + 0.2))
+
+
 def _page():
     def get(url, tok):
         req = urllib.request.Request(url, headers={"Authorization": f"Bot {tok}", "User-Agent": "bothouse-wiki/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read().decode("utf-8"))
+        return _open(req)
 
     def fetch(channel, start, end, tok):
         """The channel's messages with start <= timestamp < end, oldest first (pages of 100 after a snowflake)."""
@@ -183,8 +195,7 @@ def _get(path, tok, data=None):
     req = urllib.request.Request(API + path, data=payload, method="POST",
                                  headers={"Authorization": f"Bot {tok}", "User-Agent": "bothouse-wiki/1.0",
                                           "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return _open(req)
 
 
 def _snow_ts(sid):
@@ -303,6 +314,7 @@ def history(channel, lo, hi, tok):
         raise Unavailable(f"channel {channel}: {type(e).__name__} {getattr(e, 'code', '')}") from None
 
 
+_LIST_LOCK = threading.Lock()
 _LISTED, _HISTORY = {}, {}  # one process (a night run) lists each bot's channels and reads each channel once
 
 
@@ -311,11 +323,14 @@ def _listed(tok, uid, lo, hi=None):
     channel or thread that got its first message after the listing isn't in it; demo: dream lists, reflect hours
     later must list again)."""
     hi = time.time() if hi is None else hi
-    have = _LISTED.get(tok)
-    if not have or have[0] > lo or have[1] < hi:
-        at = time.time()
-        _LISTED[tok] = have = (lo, at, channels(tok, uid, lo))
-    return have[2]
+    with _LIST_LOCK:  # concurrent batches (#2246): one lists, the rest reuse it instead of each hitting Discord
+        have = _LISTED.get(tok)
+        # a listing at most SETTLE s older than `hi` still counts: hi is often "now", so before this every quote check
+        # re-listed every guild's channels and threads, and 12-02 13:12 concurrent batches ran into 429 (#2246)
+        if not have or have[0] > lo or have[1] < hi - SETTLE:
+            at = time.time()
+            _LISTED[tok] = have = (lo, at, channels(tok, uid, lo))
+        return have[2]
 
 
 # #2246: the read history is also kept on disk (CACHE, the caller's state database), so a later process reads only the
