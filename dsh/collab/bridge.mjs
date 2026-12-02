@@ -247,6 +247,13 @@ export class Bridge {
     return r?.ok === true;
   }
 
+  /** #2279: the quota the bridge last saw for this member's role ({ windows: [...] }), undefined when it has none. */
+  async roleQuota(memberId) {
+    const r = await this.api('GET', 'roles');
+    const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId) : undefined;
+    return role?.quota?.windows?.length ? role.quota : undefined;
+  }
+
   async cliLogins() {
     const bin = bridgeBinary(this.env);
     if (bin === undefined) return {};

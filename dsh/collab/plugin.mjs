@@ -732,6 +732,9 @@ export async function apply(ctx, rawConfig) {
     if (credentialOf !== null && req.method === 'POST') {
       return withBody(req, res, () => roster.rotateExternal(decodeURIComponent(credentialOf[1])), false);
     }
+    // #2279: a member's quota for its profile card: the bridge's cached snapshot (GET /api/v1/roles quota, no provider call).
+    const quotaOf = /^\/collab\/api\/members\/([^/]+)\/quota$/.exec(path);
+    if (quotaOf !== null && req.method === 'GET') return r.bridge.roleQuota(decodeURIComponent(quotaOf[1])).then(quota => json(res, 200, { quota: quota ?? null }));
     const avatarResult = memberAvatarRoute(req, res, path, { roster, owner });
     if (avatarResult !== undefined) return avatarResult;
     const mm = /^\/collab\/api\/members\/([^/]+)$/.exec(path);

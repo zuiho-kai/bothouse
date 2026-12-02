@@ -627,6 +627,105 @@
   @media (prefers-reduced-motion: reduce) {
     .msg.flash { animation: none; outline: 2px solid var(--accent); outline-offset: -2px; }
   }
+
+  /* ---------- #2279 成员资料卡：点成员（侧栏一行、消息里的头像和名字）打开 ---------- */
+  button.member { width: calc(100% - 2 * var(--sp-2)); border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; transition: background var(--dur) var(--ease); }
+  button.member:hover { background: var(--hover); }
+  button.member[aria-expanded="true"] { background: var(--active); }
+  .member .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .member .status.warn { color: var(--warn); }
+  .msg .avatar.clickable, .msg .who.clickable { cursor: pointer; }
+  .msg .who.clickable:hover { text-decoration: underline; text-underline-offset: 2px; }
+  .msg .avatar.clickable:hover { filter: brightness(1.08); }
+
+  .pcard {
+    position: fixed; z-index: 40; width: 320px; max-height: min(640px, calc(100dvh - 24px));
+    overflow-y: auto; overscroll-behavior: contain;
+    background: var(--surface); color: var(--text);
+    border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow);
+    animation: pcard-in var(--dur) var(--ease);
+  }
+  @keyframes pcard-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
+  .pc-banner { height: 60px; border-radius: var(--r-lg) var(--r-lg) 0 0; }
+  .pc-top { display: flex; align-items: flex-end; justify-content: space-between; padding: 0 var(--sp-4); margin-top: -36px; }
+  .pc-av { position: relative; width: 80px; height: 80px; border-radius: var(--r-full); border: 5px solid var(--surface); background: var(--surface); flex: none; }
+  .pc-av .avatar { width: 100%; height: 100%; font-size: 30px; }
+  .pc-av .dot { width: 18px; height: 18px; right: 0; bottom: 0; border-width: 4px; }
+  .pc-av button.pc-av-edit {
+    position: absolute; inset: 0; border: 0; border-radius: var(--r-full); cursor: pointer;
+    background: rgba(0, 0, 0, .5); color: #fff; font-size: var(--fs-xs); font-weight: 600;
+    opacity: 0; transition: opacity var(--dur) var(--ease);
+  }
+  .pc-av:hover button.pc-av-edit, .pc-av button.pc-av-edit:focus-visible { opacity: 1; }
+  .pc-close { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; width: 28px; height: 28px; border-radius: var(--r-sm); margin-bottom: 6px; }
+  .pc-close:hover { background: var(--hover); color: var(--text-strong); }
+  .pc-body { padding: var(--sp-2) var(--sp-4) var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }
+  .pc-name { font-size: var(--fs-xl); font-weight: 700; color: var(--text-strong); display: flex; align-items: center; gap: var(--sp-2); min-width: 0; word-break: break-word; }
+  .pc-sub { font-size: var(--fs-sm); color: var(--muted); margin-top: 2px; }
+  .pc-state { display: flex; align-items: baseline; gap: 6px; font-size: var(--fs-sm); color: var(--muted); }
+  .pc-state .pc-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; transform: translateY(-1px); }
+  .pc-state.off .pc-dot { background: var(--muted); }
+  .pc-state.warn .pc-dot { background: var(--warn); }
+  .pc-state.warn { color: var(--text); }
+  .pc-sec { background: var(--bg); border-radius: var(--r-md); padding: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); }
+  .pc-sec h4 { margin: 0; font-size: var(--fs-xs); font-weight: 700; color: var(--faint); letter-spacing: .06em; display: flex; align-items: center; justify-content: space-between; }
+  .pc-hint { font-size: var(--fs-xs); color: var(--faint); }
+  .pc-quota { display: grid; grid-template-columns: auto 1fr; gap: 4px var(--sp-2); align-items: center; font-size: var(--fs-sm); }
+  .pc-quota .q-label { color: var(--text); white-space: nowrap; }
+  .pc-quota .q-bar { height: 6px; border-radius: var(--r-full); background: var(--surface-2); overflow: hidden; }
+  .pc-quota .q-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--ok); }
+  .pc-quota .q-bar.mid > span { background: var(--warn); }
+  .pc-quota .q-bar.low > span { background: var(--danger); }
+  .pc-quota .q-note { grid-column: 2; font-size: var(--fs-xs); color: var(--faint); margin-top: -2px; font-variant-numeric: tabular-nums; }
+  .pc-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-xs); color: var(--faint); }
+  .pc-field input, .pc-field select, .pc-field textarea {
+    width: 100%; border: 1px solid var(--line); border-radius: var(--r-sm); padding: 6px var(--sp-2);
+    background: var(--input); color: var(--text); font: var(--fs-sm)/1.45 system-ui, -apple-system, "PingFang SC", sans-serif;
+    min-height: 0; max-height: none;
+  }
+  .pc-field textarea { resize: vertical; min-height: 96px; }
+  .pc-field input:focus, .pc-field select:focus, .pc-field textarea:focus { outline: none; border-color: var(--accent); background: var(--bg); }
+  .pc-persona-view { font-size: var(--fs-sm); color: var(--text); white-space: pre-wrap; word-break: break-word; max-height: 120px; overflow-y: auto; }
+  .pc-persona-view.empty { color: var(--faint); font-style: italic; }
+  .pc-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+  .pc-row .grow { flex: 1; }
+  .pc-btn {
+    padding: 6px 14px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--input);
+    color: var(--text); cursor: pointer; font-size: var(--fs-sm); transition: background var(--dur) var(--ease);
+  }
+  .pc-btn:hover:not(:disabled) { background: var(--hover); }
+  .pc-btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  .pc-btn.primary:hover:not(:disabled) { background: var(--accent-strong); }
+  .pc-btn.link { border-color: transparent; background: transparent; color: var(--accent); padding: 2px 4px; font-size: var(--fs-xs); }
+  .pc-btn:disabled { opacity: .55; cursor: default; }
+  .pc-msg { font-size: var(--fs-xs); color: var(--muted); }
+  .pc-msg:empty { display: none; }
+  .pc-msg.err { color: var(--danger); }
+  .pc-msg.ok { color: var(--ok); }
+  .pc-avatars { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-2); }
+  .pc-avatars button {
+    position: relative; aspect-ratio: 1; border: 2px solid transparent; border-radius: var(--r-full); padding: 0;
+    background: var(--surface-2); cursor: pointer; overflow: hidden; display: grid; place-items: center;
+    color: var(--muted); font-size: var(--fs-xs); transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease);
+  }
+  .pc-avatars button:hover { transform: scale(1.05); }
+  .pc-avatars button[aria-pressed="true"] { border-color: var(--accent); }
+  .pc-avatars img { width: 100%; height: 100%; object-fit: cover; }
+  .pc-avatars .up { font-size: 20px; line-height: 1; }
+
+  /* 裁头像：拖动选区、滑块缩放，导出 256×256 PNG（照频道 React 页 AvatarCropDialog） */
+  .crop-scrim { position: fixed; inset: 0; z-index: 50; background: var(--scrim); display: grid; place-items: center; }
+  .crop { width: min(340px, 92vw); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }
+  .crop h3 { margin: 0; font-size: var(--fs-lg); color: var(--text-strong); }
+  .crop-frame { position: relative; width: 256px; height: 256px; margin: 0 auto; border-radius: var(--r-full); overflow: hidden; background: var(--bg); cursor: grab; touch-action: none; }
+  .crop-frame:active { cursor: grabbing; }
+  .crop-frame img { position: absolute; max-width: none; user-select: none; -webkit-user-drag: none; pointer-events: none; }
+  .crop input[type=range] { width: 100%; }
+
+  @media (max-width: 768px) {
+    .pcard { left: 50% !important; top: auto !important; bottom: max(12px, env(safe-area-inset-bottom)) !important; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); animation: none; }
+    .pc-btn { min-height: 44px; }
+  }
 </style>
 </head>
 <body>
@@ -689,11 +788,43 @@ const GROUP_WINDOW_MS = 5 * 60 * 1000;
 // 768px 是 U2 交接里定的窄屏阈值
 const narrow = window.matchMedia('(max-width: 768px)');
 
-const avatarSrc = v => !v ? '' : /^https?:/.test(v) ? v : ROOT + '/collab/avatars/' + encodeURIComponent(v) + '.png';
+// 头像：自己选的（内置角色图 / 上传的图）优先；没选的按命令行或模型配各家原本的图标
+// （用户 2026-11-10「默认是各家原本的图标」；同频道 React 页 avatars.ts matchAvatarSlug 的 brand 套）。
+const AVATARS = ['orange', 'whale', 'dragon', 'rainbow', 'lanxi', 'grok']; // = avatars.mjs AVATARS，成员可选的内置角色图
+const BRAND = { claude: 'brand-claude', gpt: 'brand-openai', deepseek: 'brand-deepseek', gemini: 'brand-gemini', grok: 'brand-grok', minimax: 'brand-minimax' };
+function avatarFamily(m) {
+  const model = String(m.model?.model ?? m.model ?? '').toLowerCase(), cli = String(m.cli ?? '').toLowerCase(), name = String(m.name ?? m.id ?? '').toLowerCase();
+  if (/claude|opus|sonnet|haiku/.test(model)) return 'claude';
+  if (/gpt|codex|chatgpt|\bo[134]\b/.test(model)) return 'gpt';
+  if (/deepseek/.test(model)) return 'deepseek';
+  if (/gemini/.test(model)) return 'gemini';
+  if (/grok|xai/.test(model)) return 'grok';
+  if (cli === 'claude' || cli === 'claudecode') return 'claude';
+  if (cli === 'codex') return 'gpt';
+  if (cli === 'deepseek' || cli === 'dsh') return 'deepseek';
+  if (cli === 'gemini' || cli === 'antigravity') return 'gemini';
+  if (cli === 'grok') return 'grok';
+  if (['claude', 'claude code'].includes(name)) return 'claude';
+  if (['codex', 'gpt'].includes(name)) return 'gpt';
+  if (['gemini', 'gemini cli'].includes(name)) return 'gemini';
+  if (name.includes('deepseek')) return 'deepseek';
+  if (name.includes('grok')) return 'grok';
+  return undefined;
+}
+function avatarUrl(m) {
+  if (!m) return '';
+  const a = m.avatar || '';
+  if (/^upload:[a-z0-9-]+\.png$/.test(a)) return `${ROOT}/collab/avatars/uploads/${a.slice(7)}${m.avatarVersion ? '?v=' + encodeURIComponent(m.avatarVersion) : ''}`;
+  if (/^https?:/.test(a)) return a;
+  if (AVATARS.includes(a)) return `${ROOT}/collab/avatars/${a}.png`;
+  if (m.kind === 'human') return '';
+  const family = avatarFamily(m);
+  return family ? `${ROOT}/collab/avatars/${BRAND[family]}.png` : '';
+}
 function avatar(id, name) {
   const m = state.members.find(m => m.id === id);
   const a = el('div', 'avatar', (name || id).slice(0, 1)); a.style.background = color(id);
-  const src = avatarSrc(m && m.avatar);
+  const src = avatarUrl(m);
   if (src) { const img = el('img'); img.alt = ''; img.src = src; img.onerror = () => img.remove(); a.append(img); }
   return a;
 }
@@ -772,13 +903,21 @@ function renderMembers() {
     if (!list.length) continue;
     nodes.push(el('h3', '', `${title} — ${list.length}`));
     for (const m of list) {
-      const row = el('div', 'member' + (m.online ? '' : ' offline'));
+      // #2279: 每一行都能点，打开这位成员的资料卡（换头像、改人设、看额度）。
+      const row = el('button', 'member' + (m.online ? '' : ' offline'));
+      row.type = 'button';
+      row.dataset.member = m.id;
+      row.setAttribute('aria-haspopup', 'dialog');
+      row.setAttribute('aria-expanded', String(profile?.id === m.id));
+      row.title = '查看 ' + m.name;
       const a = avatar(m.id, m.name); a.append(el('span', 'dot'));
       const info = el('div', 'member-info');
       const name = el('div', 'member-name', m.name);
       if (kindLabel[m.kind]) name.append(el('span', 'tag', kindLabel[m.kind]));
-      info.append(name, el('div', 'status', busy.has(m.id) ? '正在处理…' : (m.online ? '在线' : '离线')));
+      const st = memberStatus(m, busy.has(m.id));
+      info.append(name, el('div', 'status' + (st.warn ? ' warn' : ''), st.short));
       row.append(a, info);
+      row.onclick = () => (profile?.id === m.id ? closeProfile() : openProfile(m.id, row));
       nodes.push(row);
     }
   }
@@ -1091,11 +1230,14 @@ function messageNode(m) {
   const member = state.members.find(x => x.id === m.author);
   // #2186 多人：朋友看主人的消息，主人默认名「我」会被看成自己，改叫「主人」。
   const shown = m.author === 'owner' && state.me !== 'owner' && m.name === '我' ? '主人' : m.name;
-  row.append(avatar(m.author, shown));
+  const face = avatar(m.author, shown);
+  row.append(face);
   const col = el('div');
   const head = el('div', 'head');
   const who = el('span', 'who', shown);
   if (member && kindLabel[member.kind]) who.append(el('span', 'tag', kindLabel[member.kind]));
+  // #2279: 消息里的头像和名字也能点，打开同一张资料卡。
+  if (member) for (const n of [face, who]) { n.classList.add('clickable'); n.title = '查看 ' + member.name; n.onclick = () => openProfile(member.id, n); }
   head.append(who, el('span', 'when', fmtTime(m.created_at)));
   col.append(head);
   if (m.reply_to) col.append(replyQuote(m.reply_to));
@@ -1365,11 +1507,11 @@ function connect() {
     const ev = JSON.parse(e.data);
     if (ev.type === 'message') upsert(ev.message);
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
-    else if (ev.type === 'members') { const grew = ev.members.length !== state.members.length; state.members = ev.members; renderMembers(); if (grew) loadAccounts(); }
+    else if (ev.type === 'members') { const grew = ev.members.length !== state.members.length; state.members = ev.members; renderMembers(); refreshFaces(); drawProfile(); if (grew) loadAccounts(); }
     else if (ev.type === 'accounts') loadAccounts();
     else if (ev.type === 'guests') { state.guests = ev.guests || []; renderMembers(); } // #2186 二审 P2-2: friends show at once
     else if (ev.type === 'joins') renderJoins(ev.joins || []);
-    else if (ev.type === 'thinking') { state.thinking[ev.room_id] = ev.members; renderMembers(); }
+    else if (ev.type === 'thinking') { state.thinking[ev.room_id] = ev.members; renderMembers(); drawProfile(); }
   };
 }
 
@@ -1400,6 +1542,371 @@ $('form').addEventListener('submit', async (e) => {
     upsert(message);
   } catch (err) { $('input').value = text; alert('发送失败：' + err.message); }
 });
+
+/* ---------- #2279 成员资料卡 ----------
+   点成员打开：大头像、名字、用的哪个命令行和模型、在不在线和原因、额度（桥记下的才有）、人设；
+   本机主人对自己加的 Agent 还能换头像（内置角色图 / 上传图片裁成 256×256）、改名字和人设。
+   接口都是现成的：PATCH /collab/api/members/{id}、POST|DELETE …/{id}/avatar、GET /collab/api/personas、…/{id}/quota。 */
+const CLI_LABEL = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini CLI', antigravity: 'Antigravity', dsh: 'DSH', deepseek: 'DeepSeek' };
+const QUOTA_CLIS = new Set(['claude', 'codex']); // 桥能读额度的命令行（Claude 订阅 / Codex 的 5 小时、每周额度）
+const PERSONA_MAX = 4000; // 同 React 页 MemberDialog 人设框 maxLength
+let profile = null; // { id, anchor, card, quota, avatarOpen, draft, note }
+let personaList;
+
+function memberStatus(m, busy) {
+  if (m.kind === 'human') return { short: m.online === false ? '离线' : '在线', long: m.online === false ? '离线' : '在线' };
+  if (busy) return { short: '正在处理…', long: '正在处理消息' };
+  if (m.login) return { short: '需登录', long: '命令行还没登录：' + m.login, warn: true };
+  if (m.error) return { short: '出错', long: '出错了：' + m.error, warn: true };
+  return m.online ? { short: '在线', long: '在线：@它就会回话' } : { short: '离线', long: '离线：后台还没连上它，刚装好时等十几秒' };
+}
+const findPerson = id => state.members.find(m => m.id === id) || (state.guests || []).find(g => g.id === id);
+const canEdit = m => !state.guest && m.kind !== 'human' && m.editable === true;
+const enc = encodeURIComponent;
+const jsonInit = (method, body) => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+function fmtLeft(sec) {
+  if (sec < 3600) return Math.max(1, Math.ceil(sec / 60)) + ' 分钟';
+  if (sec < 86400) { const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60); return h + ' 小时' + (m ? ' ' + m + ' 分' : ''); }
+  const d = Math.floor(sec / 86400), h = Math.round((sec % 86400) / 3600); return d + ' 天' + (h ? ' ' + h + ' 小时' : '');
+}
+function markRows() {
+  document.querySelectorAll('button.member').forEach(b => b.setAttribute('aria-expanded', String(profile?.id === b.dataset.member)));
+}
+function closeProfile(restoreFocus = true) {
+  if (!profile) return;
+  const { card, anchor } = profile;
+  profile = null;
+  card.remove();
+  markRows();
+  if (restoreFocus && anchor?.isConnected && anchor.tagName === 'BUTTON') anchor.focus({ preventScroll: true });
+}
+function openProfile(id, anchor) {
+  closeProfile(false);
+  const m = findPerson(id);
+  if (!m) return;
+  const card = el('div', 'pcard');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-label', m.name + ' 的资料');
+  card.tabIndex = -1;
+  profile = { id, anchor, card, quota: undefined, avatarOpen: false, draft: null, note: null };
+  document.body.append(card);
+  drawProfile();
+  card.focus({ preventScroll: true });
+  markRows();
+  if (m.kind !== 'human' && !state.guest) loadQuota(id);
+}
+function placeProfile() {
+  if (!profile || narrow.matches) return;
+  const { card } = profile;
+  // 成员列表一刷新，原来那行按钮就换成新的了：按成员 id 找回现在那一行，卡片不跑位。
+  if (!profile.anchor?.isConnected && profile.anchor?.matches?.('button.member')) profile.anchor = document.querySelector(`button.member[data-member="${CSS.escape(profile.id)}"]`);
+  const anchor = profile.anchor;
+  const r = anchor?.isConnected ? anchor.getBoundingClientRect() : { left: innerWidth / 2, right: innerWidth / 2, top: 80 };
+  const w = card.offsetWidth, h = card.offsetHeight, gap = 12;
+  const inMembers = anchor?.closest?.('#members');
+  let left = inMembers ? r.left - w - gap : r.right + gap;
+  if (left + w > innerWidth - gap) left = r.left - w - gap;
+  left = Math.max(gap, Math.min(left, innerWidth - w - gap));
+  const top = Math.max(gap, Math.min(r.top - 16, innerHeight - h - gap));
+  card.style.left = left + 'px';
+  card.style.top = top + 'px';
+}
+async function loadQuota(id) {
+  let quota = null;
+  try { quota = (await api(`${ROOT}/collab/api/members/${enc(id)}/quota`)).quota; } catch {}
+  if (profile?.id !== id) return;
+  profile.quota = quota;
+  drawProfile();
+}
+function setNote(text, kind) {
+  if (!profile) return;
+  profile.note = text ? { text, kind } : null;
+  const n = profile.card.querySelector('.pc-msg');
+  if (n) { n.textContent = text || ''; n.className = 'pc-msg' + (kind ? ' ' + kind : ''); }
+}
+
+function quotaSection(m) {
+  const q = profile.quota;
+  const windows = q?.windows || [];
+  if (!windows.length && !QUOTA_CLIS.has(m.cli)) return null; // 这个命令行查不了额度：不占地方
+  const sec = el('div', 'pc-sec');
+  sec.append(el('h4', '', '额度'));
+  if (q === undefined) { sec.append(el('div', 'pc-hint', '正在查…')); return sec; }
+  if (!windows.length) { sec.append(el('div', 'pc-hint', '它回过一条消息后，这里显示剩多少额度')); return sec; }
+  const grid = el('div', 'pc-quota');
+  for (const w of windows) {
+    const left = Math.max(0, Math.min(100, Number(w.remaining_percent ?? 100 - (w.used_percent || 0))));
+    const bar = el('div', 'q-bar' + (left < 20 ? ' low' : left < 50 ? ' mid' : ''));
+    const fill = el('span'); fill.style.width = left + '%'; bar.append(fill);
+    bar.setAttribute('role', 'meter'); bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100'); bar.setAttribute('aria-valuenow', String(left));
+    bar.setAttribute('aria-label', (w.name || w.label || '额度') + ' 剩余');
+    grid.append(el('span', 'q-label', w.name || w.label || '额度'), bar,
+      el('span', 'q-note', `剩 ${left}%` + (w.reset_after_seconds > 0 ? ` · ${fmtLeft(w.reset_after_seconds)}后重置` : '')));
+  }
+  sec.append(grid);
+  return sec;
+}
+
+function avatarPicker(m) {
+  const sec = el('div', 'pc-sec');
+  const h = el('h4', '', '换头像');
+  sec.append(h);
+  const grid = el('div', 'pc-avatars');
+  const current = m.avatar || '';
+  const pick = (value, node, label) => {
+    const b = el('button'); b.type = 'button'; b.title = label; b.setAttribute('aria-label', label);
+    b.setAttribute('aria-pressed', String(value === null ? /^upload:/.test(current) : current === value));
+    b.append(node);
+    b.onclick = () => (value === null ? pickUpload(m) : chooseAvatar(m, value));
+    grid.append(b);
+  };
+  const fam = avatarFamily(m);
+  const def = fam ? Object.assign(el('img'), { src: `${ROOT}/collab/avatars/${BRAND[fam]}.png`, alt: '' }) : el('span', '', '默认');
+  pick('', def, '默认图标');
+  for (const slug of AVATARS) pick(slug, Object.assign(el('img'), { src: `${ROOT}/collab/avatars/${slug}.png`, alt: '' }), '角色头像 ' + slug);
+  pick(null, /^upload:/.test(current) ? Object.assign(el('img'), { src: avatarUrl(m), alt: '' }) : el('span', 'up', '＋'), /^upload:/.test(current) ? '上传的图（点这里换一张）' : '上传图片');
+  sec.append(grid, el('div', 'pc-hint', '点一下就换；上传的图可以拖动、缩放选一块'));
+  return sec;
+}
+async function chooseAvatar(m, value) {
+  setNote('正在换头像…');
+  try {
+    if (value === '' && /^upload:/.test(m.avatar || '')) await api(`${ROOT}/collab/api/members/${enc(m.id)}/avatar`, { method: 'DELETE' });
+    else await api(`${ROOT}/collab/api/members/${enc(m.id)}`, jsonInit('PATCH', { avatar: value }));
+    if (profile?.id === m.id) { profile.avatarOpen = false; profile.note = { text: '头像换好了', kind: 'ok' }; drawProfile(); }
+  } catch (e) { setNote('没换成：' + e.message, 'err'); }
+}
+function pickUpload(m) {
+  const input = el('input'); input.type = 'file'; input.accept = 'image/png,image/jpeg,image/webp';
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return setNote('只支持 PNG、JPG、WebP 图片', 'err');
+    if (file.size > 10 * 1024 * 1024) return setNote('图片不能超过 10MB', 'err');
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => cropDialog(img, async png => {
+      setNote('正在上传头像…');
+      try {
+        await api(`${ROOT}/collab/api/members/${enc(m.id)}/avatar`, jsonInit('POST', { png }));
+        if (profile?.id === m.id) { profile.avatarOpen = false; profile.note = { text: '头像换好了', kind: 'ok' }; drawProfile(); }
+      }
+      catch (e) { setNote('没换成：' + e.message, 'err'); }
+      URL.revokeObjectURL(url);
+    }, () => URL.revokeObjectURL(url));
+    img.onerror = () => { URL.revokeObjectURL(url); setNote('这张图打不开，换一张试试', 'err'); };
+    img.src = url;
+  };
+  input.click();
+}
+// 裁头像：照 React 页 avatar-upload.ts cropRect / avatarPng，选区按原图像素算，框宽 256。
+function cropRect(W, H, scale, x, y) {
+  const min = 256 / Math.min(W, H);
+  const s = Math.max(min, Math.min(Math.max(4, min), scale));
+  const size = 256 / s;
+  return { x: Math.max(0, Math.min(W - size, x)), y: Math.max(0, Math.min(H - size, y)), size, scale: s };
+}
+function cropDialog(img, onDone, onCancel) {
+  const W = img.naturalWidth, H = img.naturalHeight, min = 256 / Math.min(W, H);
+  let rect = cropRect(W, H, min, (W - 256 / min) / 2, (H - 256 / min) / 2);
+  const scrim = el('div', 'crop-scrim');
+  const box = el('div', 'crop'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', '裁剪头像');
+  const frame = el('div', 'crop-frame');
+  const pic = el('img'); pic.src = img.src; pic.alt = ''; pic.draggable = false;
+  frame.append(pic);
+  const zoom = el('input'); zoom.type = 'range'; zoom.min = String(min); zoom.max = String(Math.max(4, min)); zoom.step = 'any'; zoom.setAttribute('aria-label', '缩放');
+  const err = el('div', 'pc-msg err');
+  const row = el('div', 'pc-row');
+  const cancel = el('button', 'pc-btn', '取消'), ok = el('button', 'pc-btn primary', '用这张');
+  cancel.type = ok.type = 'button';
+  row.append(el('span', 'grow'), cancel, ok);
+  box.append(el('h3', '', '选一块做头像'), el('div', 'pc-hint', '拖动图片挪位置，滑块或滚轮缩放'), frame, zoom, err, row);
+  scrim.append(box);
+  const draw = () => {
+    pic.style.width = (W / rect.size * 100) + '%'; pic.style.height = (H / rect.size * 100) + '%';
+    pic.style.left = (-rect.x / rect.size * 100) + '%'; pic.style.top = (-rect.y / rect.size * 100) + '%';
+    zoom.value = String(rect.scale);
+  };
+  const rescale = s => { const next = cropRect(W, H, s, 0, 0); rect = cropRect(W, H, next.scale, rect.x + (rect.size - next.size) / 2, rect.y + (rect.size - next.size) / 2); draw(); };
+  zoom.oninput = () => rescale(Number(zoom.value));
+  frame.addEventListener('wheel', e => { e.preventDefault(); rescale(rect.scale * Math.exp(-e.deltaY * 0.001)); }, { passive: false });
+  let drag = null;
+  frame.onpointerdown = e => { if (!e.isPrimary || e.button !== 0) return; frame.setPointerCapture(e.pointerId); drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; };
+  frame.onpointermove = e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const ratio = rect.size / frame.getBoundingClientRect().width;
+    rect = cropRect(W, H, rect.scale, rect.x - (e.clientX - drag.x) * ratio, rect.y - (e.clientY - drag.y) * ratio);
+    drag.x = e.clientX; drag.y = e.clientY; draw();
+  };
+  frame.onpointerup = frame.onpointercancel = () => { drag = null; };
+  const close = () => { scrim.remove(); profile?.card.focus({ preventScroll: true }); };
+  cancel.onclick = () => { close(); onCancel(); };
+  scrim.addEventListener('mousedown', e => { if (e.target === scrim) { close(); onCancel(); } });
+  box.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Escape') { close(); onCancel(); } });
+  ok.onclick = () => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    c.getContext('2d').drawImage(img, rect.x, rect.y, rect.size, rect.size, 0, 0, 256, 256);
+    const data = c.toDataURL('image/png').split(',')[1] || '';
+    const bytes = atob(data).length;
+    if (bytes > 256 * 1024) { err.textContent = `裁出来有 ${(bytes / 1024).toFixed(0)}KB，超过 256KB：放大一点只取一小块再试`; return; }
+    close(); onDone(data);
+  };
+  document.body.append(scrim);
+  draw();
+  ok.focus();
+}
+
+async function loadPersonas() {
+  if (personaList) return personaList;
+  try { personaList = await api(`${ROOT}/collab/api/personas?lang=zh`); } catch { personaList = []; }
+  if (!Array.isArray(personaList)) personaList = [];
+  return personaList;
+}
+function personaSection(m) {
+  const sec = el('div', 'pc-sec');
+  const h = el('h4', '', '人设');
+  sec.append(h);
+  const d = profile.draft;
+  if (!d) {
+    const text = (m.persona || '').trim();
+    sec.append(el('div', 'pc-persona-view' + (text ? '' : ' empty'), text || (canEdit(m) ? '还没写人设：点「编辑」给它起名字、写性格和说话方式' : '没有人设')));
+    if (canEdit(m)) {
+      const edit = el('button', 'pc-btn link', '编辑'); edit.type = 'button';
+      edit.onclick = () => { profile.draft = { name: m.name, persona: m.persona || '', avatar: undefined }; drawProfile(); profile.card.querySelector('.pc-field input')?.focus(); loadPersonas().then(() => profile?.draft && drawProfile()); };
+      h.append(edit);
+    }
+    return sec;
+  }
+  const nameBox = el('label', 'pc-field', '名字');
+  const name = el('input'); name.value = d.name; name.maxLength = 40;
+  name.oninput = () => { d.name = name.value; };
+  nameBox.append(name);
+  sec.append(nameBox);
+  if (personaList?.length) {
+    const lib = el('label', 'pc-field', '从预设里挑一个（会填好名字、人设和头像，保存前还能改）');
+    const sel = el('select');
+    sel.append(Object.assign(el('option', '', '不用预设'), { value: '' }), ...personaList.map(p => Object.assign(el('option', '', p.intro ? `${p.name} — ${p.intro}` : p.name), { value: p.slug })));
+    sel.value = d.slug || '';
+    sel.onchange = () => {
+      const p = personaList.find(p => p.slug === sel.value);
+      d.slug = sel.value;
+      if (p) { d.name = p.name; d.persona = p.text || ''; d.avatar = AVATARS.includes(p.avatar) ? p.avatar : undefined; }
+      drawProfile();
+    };
+    lib.append(sel);
+    sec.append(lib);
+  }
+  const textBox = el('label', 'pc-field', '人设（它是谁、什么性格、怎么说话）');
+  const ta = el('textarea'); ta.value = d.persona; ta.maxLength = PERSONA_MAX; ta.rows = 6;
+  ta.placeholder = '例：你是「小橘」，说话简短直接，先给结论再讲原因。';
+  ta.oninput = () => { d.persona = ta.value; };
+  textBox.append(ta);
+  sec.append(textBox);
+  const row = el('div', 'pc-row');
+  const cancel = el('button', 'pc-btn', '取消'), save = el('button', 'pc-btn primary', '保存');
+  cancel.type = save.type = 'button';
+  cancel.onclick = () => { profile.draft = null; drawProfile(); };
+  save.onclick = async () => {
+    const body = {};
+    const nm = d.name.trim();
+    if (!nm) return setNote('名字不能空着', 'err');
+    if (nm !== m.name) { body.name = nm; body.nameCustomized = true; }
+    if (d.persona !== (m.persona || '')) body.persona = d.persona;
+    if (d.avatar !== undefined && d.avatar !== (m.avatar || '')) body.avatar = d.avatar;
+    if (!Object.keys(body).length) { profile.draft = null; drawProfile(); return; }
+    save.disabled = cancel.disabled = true;
+    setNote('正在保存…');
+    try {
+      await api(`${ROOT}/collab/api/members/${enc(m.id)}`, jsonInit('PATCH', body));
+      if (profile?.id !== m.id) return;
+      profile.draft = null;
+      profile.note = { text: '保存好了：后台会重新载入它，十几秒后按新设定回话', kind: 'ok' };
+      drawProfile();
+    } catch (e) { save.disabled = cancel.disabled = false; setNote('没保存上：' + e.message, 'err'); }
+  };
+  row.append(el('span', 'grow'), cancel, save);
+  sec.append(row);
+  return sec;
+}
+
+function drawProfile() {
+  if (!profile) return;
+  const m = findPerson(profile.id);
+  if (!m) return closeProfile(false);
+  const { card } = profile;
+  const scroll = card.scrollTop;
+  const busy = new Set(state.thinking[state.room] || []).has(m.id);
+  const st = memberStatus(m, busy);
+  const human = m.kind === 'human';
+  const shownName = m.id === 'owner' && state.me !== 'owner' && m.name === '我' ? '主人' : m.name;
+  const banner = el('div', 'pc-banner');
+  banner.style.background = `linear-gradient(135deg, ${color(m.id)}, color-mix(in srgb, ${color(m.id)} 45%, var(--surface)))`;
+  const top = el('div', 'pc-top');
+  const av = el('div', 'pc-av');
+  const face = avatar(m.id, shownName); face.append(el('span', 'dot'));
+  if (!m.online) face.classList.add('offline');
+  av.append(face);
+  if (canEdit(m)) {
+    const edit = el('button', 'pc-av-edit', '换头像'); edit.type = 'button';
+    edit.onclick = () => { profile.avatarOpen = !profile.avatarOpen; drawProfile(); };
+    av.append(edit);
+  }
+  const close = el('button', 'pc-close', '×'); close.type = 'button'; close.setAttribute('aria-label', '关闭');
+  close.onclick = () => closeProfile();
+  top.append(av, close);
+  const body = el('div', 'pc-body');
+  const head = el('div');
+  const name = el('div', 'pc-name', shownName);
+  if (kindLabel[m.kind]) name.append(el('span', 'tag', kindLabel[m.kind]));
+  head.append(name);
+  const modelName = typeof m.model === 'string' ? m.model : m.model?.model;
+  const sub = human ? (m.id === state.me ? '这是你' : m.id === 'owner' ? '这台电脑的主人' : '通过邀请链接加入') : [CLI_LABEL[m.cli] || m.cli || '', modelName ? '模型 ' + modelName : ''].filter(Boolean).join(' · ');
+  if (sub) head.append(el('div', 'pc-sub', sub));
+  const stLine = el('div', 'pc-state' + (st.warn ? ' warn' : m.online === false ? ' off' : ''));
+  stLine.append(el('span', 'pc-dot'), el('span', '', st.long));
+  body.append(head, stLine);
+  if (!human) {
+    if (profile.avatarOpen && canEdit(m)) body.append(avatarPicker(m));
+    const quota = state.guest ? null : quotaSection(m);
+    if (quota) body.append(quota);
+    body.append(personaSection(m));
+  }
+  body.append(Object.assign(el('div', 'pc-msg' + (profile.note?.kind ? ' ' + profile.note.kind : ''), profile.note?.text || '')));
+  if (!human && !$('input').disabled) {
+    const row = el('div', 'pc-row');
+    const at = el('button', 'pc-btn', '@ 它'); at.type = 'button'; at.title = '在输入框里 @' + m.name;
+    at.onclick = () => {
+      const t = $('input');
+      t.value = (t.value && !/\s$/.test(t.value) ? t.value + ' ' : t.value) + '@' + m.name + ' ';
+      fitInput(); closeProfile(false); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
+    };
+    row.append(at);
+    body.append(row);
+  }
+  card.replaceChildren(banner, top, body);
+  card.setAttribute('aria-label', shownName + ' 的资料');
+  card.scrollTop = scroll;
+  placeProfile();
+}
+// 成员变了（换了头像、改了名、上下线）：资料卡跟着刷新，消息里已画好的头像也换掉。
+function refreshFaces() {
+  for (const row of $('log').querySelectorAll('.msg[data-author]')) {
+    const old = row.querySelector(':scope > .avatar');
+    const member = state.members.find(x => x.id === row.dataset.author);
+    if (!old || !member) continue;
+    const next = avatar(member.id, old.firstChild?.textContent || member.name);
+    if (next.querySelector('img')?.getAttribute('src') === old.querySelector('img')?.getAttribute('src')) continue;
+    next.className = old.className; next.title = old.title; next.onclick = old.onclick;
+    old.replaceWith(next);
+  }
+}
+document.addEventListener('mousedown', e => {
+  if (!profile || profile.card.contains(e.target) || e.target.closest?.('.crop-scrim')) return;
+  if (profile.anchor?.contains?.(e.target)) return;
+  closeProfile(false);
+}, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && profile && !document.querySelector('.crop-scrim')) { e.stopPropagation(); closeProfile(); } }, true);
+window.addEventListener('resize', placeProfile, { passive: true });
 
 (async () => {
   const s = await api(ROOT + '/collab/api/state');
