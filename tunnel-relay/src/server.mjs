@@ -15,6 +15,7 @@
 import { createServer, STATUS_CODES } from "node:http";
 import { readFileSync } from "node:fs";
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify } from "node:crypto";
+import { isIP, SocketAddress } from "node:net";
 import { WebSocketServer, WebSocket } from "ws";
 import { readDesktopFrame, verifyDesktopRegistration } from "./host-registration.mjs";
 
@@ -22,6 +23,14 @@ const ID = "[a-f0-9]{64}";
 const CHALLENGE_PREFIX = "bothouse-tunnel-relay-v1:";
 const DESKTOP_ROUTE = new RegExp("^/h/(" + ID + ")/(key|t)$");
 const BASE64URL = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$/;
+
+function canonicalIp(address) {
+  switch (isIP(address)) {
+    case 4: return address;
+    case 6: return new SocketAddress({ address, family: "ipv6" }).address.replace(/^::ffff:/, "");
+    default: return undefined;
+  }
+}
 
 function isDesktopResponseRecord(record) {
   return record &&
@@ -60,6 +69,7 @@ export function createRelay({
   httpPerMinute = desktop ? 120 : 600,
   upgradesPerMinute = 30, // 沿用 Kooyu server.mjs#L425
   admissionCode = "",
+  admission,
   // #2186: the relay only introduces a phone to its home computer (one small offer/answer each
   // way); chat then runs phone <-> computer directly. Forwarding whole requests (/t) stays off
   // unless asked for, so this server never carries anyone's chat.
@@ -68,9 +78,15 @@ export function createRelay({
   signalMaxBody = 16 * 1024,
   phonePage = readFileSync(new URL("../public/m.html", import.meta.url)),
   trustProxy = false,
+  trustedProxyIps = [],
   log = () => {},
 } = {}) {
   const maxBuffer = 4 * maxBody; // 沿用 Kooyu server.mjs#L11 MAX_BUFFER
+  const trustedPeers = new Set(trustedProxyIps.map(address => {
+    const ip = canonicalIp(address);
+    if (!ip) throw new Error("RELAY_TRUSTED_PROXY_IPS must contain IP addresses");
+    return ip;
+  }));
   const hosts = new Map(),
     pending = new Map(),
     rates = new Map();
@@ -91,17 +107,30 @@ export function createRelay({
     res.end(JSON.stringify(body));
   };
   const fail = (res, status, code) => json(res, status, { error: code });
-  const desktopFail = (res, status, code) => json(res, status, { code });
+  const desktopFail = (res, status, code, retryAfter) => {
+    if (!res.destroyed && !res.headersSent && typeof retryAfter === "number") {
+      res.setHeader("retry-after", retryAfter);
+    }
+    return json(res, status, { code });
+  };
+  const failAdmission = (res, { code, retryAfter }) =>
+    desktopFail(res, code === "host_blocked" ? 403 : 429, code, retryAfter);
   const send = (ws, value) => {
     if (ws.readyState !== WebSocket.OPEN) return false;
     if (value.type !== "cancel" && ws.bufferedAmount > maxBuffer) return false;
     ws.send(JSON.stringify(value));
     return true;
   };
-  const clientIp = (req) =>
-    trustProxy
-      ? String(req.headers["x-forwarded-for"] ?? req.socket.remoteAddress).split(",").at(-1).trim()
-      : req.socket.remoteAddress;
+  const clientIp = (req) => {
+    const peer = req.socket.remoteAddress;
+    const forwarded = req.headers["x-forwarded-for"];
+    if (!desktop) {
+      return trustProxy ? String(forwarded ?? peer).split(",").at(-1).trim() : peer;
+    }
+    const ip = canonicalIp(peer) ?? peer;
+    if (!trustedPeers.has(ip) || !forwarded) return ip;
+    return canonicalIp(String(forwarded).split(",").at(-1).trim()) ?? ip;
+  };
   const limited = (req, kind, limit) => {
     const key = kind + ":" + clientIp(req),
       now = Date.now();
@@ -131,13 +160,13 @@ export function createRelay({
     }, requestTimeoutMs);
     p.timer.unref();
   };
-  const dropHost = (host) => {
+  const dropHost = (host, blocked = false) => {
     if (hosts.get(host.id) === host) hosts.delete(host.id);
     for (const id of host.requests) {
       const p = pending.get(id);
       release(id);
       if (p) {
-        if (desktop) desktopFail(p.res, 503, "host_offline");
+        if (desktop) desktopFail(p.res, blocked ? 403 : 503, blocked ? "host_blocked" : "host_offline");
         else fail(p.res, 503, "HOST_OFFLINE");
       }
     }
@@ -166,6 +195,11 @@ export function createRelay({
     if (res.writableLength + bytes > maxPendingResponseBytes) {
       release(id, true);
       return desktopFail(res, 502, "host_error");
+    }
+    const denial = admission?.charge(host.id, bytes);
+    if (denial) {
+      release(id, true);
+      return failAdmission(res, denial);
     }
     if (!res.headersSent) {
       clearTimeout(p.timer);
@@ -206,10 +240,8 @@ export function createRelay({
           return desktopFail(res, 405, "method_not_allowed");
         }
         const retryAfter = limited(req, "http", httpPerMinute);
-        if (retryAfter) {
-          if (typeof retryAfter === "number") res.setHeader("retry-after", retryAfter);
-          return desktopFail(res, 429, "rate_limited");
-        }
+        if (retryAfter) return desktopFail(res, 429, "rate_limited", retryAfter);
+        if (admission?.isBlocked(hostId)) return desktopFail(res, 403, "host_blocked");
         const host = hosts.get(hostId);
         if (!host || host.ws.readyState !== WebSocket.OPEN) return desktopFail(res, 503, "host_offline");
         if (endpoint === "key") return json(res, 200, host.keys);
@@ -235,6 +267,10 @@ export function createRelay({
           return desktopFail(res, 503, "host_offline");
         }
         if (host.requests.size >= maxPerHost || pending.size >= maxPending) return desktopFail(res, 429, "rate_limited");
+
+        if (host.ws.bufferedAmount > maxBuffer) return desktopFail(res, 429, "rate_limited");
+        const denial = admission?.charge(hostId, size);
+        if (denial) return failAdmission(res, denial);
 
         let id;
         do {
@@ -369,8 +405,8 @@ export function createRelay({
     wss.handleUpgrade(req, socket, head, (ws) => {
       const nonce = randomBytes(32).toString("base64url"); // 沿用 Kooyu server.mjs#L433
       const challenge = desktop ? nonce : CHALLENGE_PREFIX + nonce;
-      const reject = (code) => {
-        send(ws, { type: "reject", code });
+      const reject = (code, retryAfter) => {
+        send(ws, { type: "reject", code, retryAfter });
         ws.close(1008, code);
       };
       let host,
@@ -383,6 +419,11 @@ export function createRelay({
       ws.on("error", () => {});
       ws.on("pong", () => (alive = true));
       const heartbeat = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (desktop && host && admission?.isBlocked(host.id)) {
+          dropHost(host, true);
+          return ws.close(1008, "host_blocked");
+        }
         if (!alive) return ws.terminate();
         alive = false;
         ws.ping();
@@ -402,9 +443,14 @@ export function createRelay({
             }
             if (m.type === "register" && Number.isInteger(m.v) && m.v !== 1) return reject("unsupported_version");
             const { id, keys } = verifyDesktopRegistration(m, challenge);
-            if (admissionCode && !sameText(m.admissionCode, admissionCode)) return reject("admission_denied");
             const old = hosts.get(id);
-            if (!old && hosts.size >= maxHosts) return reject("quota_exceeded");
+            if (admission) {
+              const denial = admission.register({ hostId: id, ip: clientIp(req), admissionCode: m.admissionCode });
+              if (denial) return reject(denial.code, denial.retryAfter);
+            } else {
+              if (admissionCode && !sameText(m.admissionCode, admissionCode)) return reject("admission_denied");
+              if (!old && hosts.size >= maxHosts) return reject("quota_exceeded");
+            }
 
             clearTimeout(timer);
             host = { id, keys, ws, requests: new Set() };
