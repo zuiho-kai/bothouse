@@ -164,6 +164,9 @@ var featureSwitches = []FeatureSwitch{
 		def: always(false),
 		get: func(c *Config, _ *ProjectConfig) bool { return c.Gate.Vector },
 		set: func(c *Config, _ *ProjectConfig, on bool) { c.Gate.Vector = on }},
+	gPlain("reply_check.enabled", false, "回复出口对账", "回复发出前，拿每句讲事实的话去对本轮真读过的文件、跑过的命令；对不上的退回去查。先只记录、量过误拦才拦。判定模型在 [reply_check] 里配，没配用 DeepSeek。",
+		"Reply fact check", "Before a reply goes out, check each factual sentence against what the agent actually read and ran; send unsupported ones back. Logs only until a replay shows few false blocks. Judge model in [reply_check]; DeepSeek when unset.",
+		func(c *Config) *bool { return &c.ReplyCheck.Enabled }),
 
 	// ── per project ──
 	p("heartbeat.enabled", false, true, "心跳", "隔一段时间自动叫醒角色看一眼。要先填好发到哪个会话。",
