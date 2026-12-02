@@ -1379,7 +1379,7 @@ const CLI_INSTALL = { claude: 'npm i -g @anthropic-ai/claude-code', codex: 'npm 
 const CLI_INSTALL_URL = { antigravity: 'https://antigravity.google/docs/cli-overview' };
 const GUIDE_KEY = 'bothouse.guide.collapsed';
 state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
-let checking = false;
+let checking = false, checkedAt = 0;
 
 const agentOf = cli => state.members.find(m => m.kind !== 'human' && m.cli === cli);
 function guideFace(m, cli) {
@@ -1451,9 +1451,13 @@ function renderChips(visible) {
 async function checkClis() {
   if (checking || state.guest) return;
   checking = true; renderGuide();
+  // 检测常常不到 0.2 秒就回来：至少停 0.5 秒「检测中…」，回来后按钮写 2 秒「✓ 已检测」，点了能看出有反应。
+  const minShow = new Promise(r => setTimeout(r, 500));
   try { state.cliCheck = await api(ROOT + '/collab/api/clis/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); }
   catch (e) { state.cliCheck = state.cliCheck || { clis: [], error: e.message }; }
-  checking = false; renderGuide();
+  await minShow;
+  checking = false; checkedAt = Date.now(); renderGuide();
+  setTimeout(renderGuide, 2000);
 }
 async function loginCli(cli, btn) {
   btn.disabled = true; btn.textContent = '正在打开登录…';
@@ -1514,7 +1518,7 @@ function renderGuide() {
   const prog = el('div', 'guide-progress-wrap');
   const track = el('div', 'progress-track'), fill = el('div', 'progress-fill');
   fill.style.width = `${Math.round(ready / cards.length * 100)}%`; track.append(fill);
-  const rescan = el('button', 'btn-ghost', checking ? '检测中…' : '重新检测'); rescan.type = 'button'; rescan.disabled = checking;
+  const rescan = el('button', 'btn-ghost', checking ? '检测中…' : Date.now() - checkedAt < 1900 ? '✓ 已检测' : '重新检测'); rescan.type = 'button'; rescan.disabled = checking;
   rescan.onclick = checkClis;
   prog.append(el('span', '', `已就绪 ${ready} / ${cards.length}`), track, rescan);
   head.append(title, prog);
@@ -1745,13 +1749,15 @@ function replyQuote(q) {
 // 贴底跟随：滚动时记住读者是否在底部；之后任何内容变高（图片、卡片更新）都只在贴底时跟随。
 const STICK_PX = 40; // 沿用原 upsert 的贴底判定阈值
 let stuck = true;
-function keepBottom() { const log = $('log'); if (stuck) log.scrollTop = log.scrollHeight; }
+// #2279 新用户首屏：引导开着、还没人说过话时，系统通知（「第一次启用，正在准备」等）不把引导顶出视野。
+const guideHold = () => { const g = $('guide'); return !!g && !g.hidden && !$('log').querySelector('.msg:not(.system)'); };
+function keepBottom() { const log = $('log'); if (stuck && !guideHold()) log.scrollTop = log.scrollHeight; }
 $('log').addEventListener('scroll', () => { const log = $('log'); stuck = log.scrollTop + log.clientHeight >= log.scrollHeight - STICK_PX; }, { passive: true });
 // 刚插进去的这一帧，字体与换行还没算成最终高度：贴底时再跟一帧，底部不留缝（流式输出最常见）。
 function followBottom(log, stick) {
-  if (!stick) return;
+  if (!stick || guideHold()) return;
   log.scrollTop = log.scrollHeight;
-  requestAnimationFrame(() => { if (stuck) log.scrollTop = log.scrollHeight; });
+  requestAnimationFrame(() => { if (stuck && !guideHold()) log.scrollTop = log.scrollHeight; });
 }
 if ('ResizeObserver' in window) new ResizeObserver(keepBottom).observe($('log'));
 const messageSig = m => JSON.stringify([m.text, m.card, m.edited_at, m.attachments, m.reply_to]);
@@ -2097,7 +2103,7 @@ async function openRoom(id) {
     $('log').setAttribute('aria-busy', 'false');
     $('input').disabled = false; $('send').disabled = false;
     // #2279 还没人说过话、引导开着：停在顶部让新用户先看到引导；否则照旧贴底。
-    const atGuide = $('guide') && !$('guide').hidden && !log.querySelector('.msg:not(.system)');
+    const atGuide = guideHold();
     stuck = !atGuide;
     log.scrollTop = atGuide ? 0 : log.scrollHeight;
   } catch (err) {
@@ -2492,7 +2498,7 @@ function drawProfile() {
   if (kindLabel[m.kind]) name.append(el('span', 'tag', kindLabel[m.kind]));
   head.append(name);
   const modelName = typeof m.model === 'string' ? m.model : m.model?.model;
-  const sub = human ? (m.id === state.me ? '这是你' : m.id === 'owner' ? '这台电脑的主人' : '通过邀请链接加入') : [CLI_LABEL[m.cli] || m.cli || '', modelName ? '模型 ' + modelName : ''].filter(Boolean).join(' · ');
+  const sub = human ? (m.id === state.me ? '这是你' : m.id === 'owner' ? '这台电脑的主人' : '通过邀请链接加入') : [(CLI_LABEL[m.cli] || m.cli || '') === shownName ? '' : CLI_LABEL[m.cli] || m.cli || '', modelName ? '模型 ' + modelName : ''].filter(Boolean).join(' · ');
   if (sub) head.append(el('div', 'pc-sub', sub));
   const stLine = el('div', 'pc-state' + (st.warn ? ' warn' : m.online === false ? ' off' : ''));
   stLine.append(el('span', 'pc-dot'), el('span', '', st.long));

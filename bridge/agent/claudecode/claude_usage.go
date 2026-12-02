@@ -442,7 +442,7 @@ func parseClaudeUsageReport(text string, now time.Time) (*core.UsageReport, erro
 
 	lines := strings.Split(text, "\n")
 	var windows []core.UsageWindow
-	var hasSession, hasWeek bool
+	var hasWeek bool
 	for i, line := range lines {
 		header := strings.ToLower(strings.TrimSpace(line))
 		if !strings.HasPrefix(header, "current ") {
@@ -452,7 +452,6 @@ func parseClaudeUsageReport(text string, now time.Time) (*core.UsageReport, erro
 		switch {
 		case header == "current session":
 			seconds = claudeUsageSessionWindowSeconds
-			hasSession = true
 		case header == "current week" || strings.HasPrefix(header, "current week ("):
 			seconds = claudeUsageWeekWindowSeconds
 			hasWeek = true
@@ -466,8 +465,11 @@ func parseClaudeUsageReport(text string, now time.Time) (*core.UsageReport, erro
 			windows = append(windows, window)
 		}
 	}
-	if !hasSession || !hasWeek {
-		return nil, fmt.Errorf("claudecode: missing Current session or Current week block in Claude Code /usage output")
+	// Claude Code 2.1.33x leaves out the Current session block (only "Current week (all models)" and per-model
+	// weeks), so a week block alone is a complete panel; requiring both kept every probe timing out and the
+	// reply footer on 「额度查询中」 (#2279). The session block renders above the weeks, so it is already in.
+	if !hasWeek {
+		return nil, fmt.Errorf("claudecode: missing Current week block in Claude Code /usage output")
 	}
 
 	report.Buckets = []core.UsageBucket{{
