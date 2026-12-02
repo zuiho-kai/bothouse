@@ -29,6 +29,7 @@ files:
   - assets/pic/**
   - assets/memes/**
   - assets/sound/**
+  - assets/roles/**
   - assets/overlay/**
   - assets/config.jsonc
   - assets/logo.png
