@@ -122,17 +122,20 @@ type Config struct {
 	Management ManagementConfig `toml:"management"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Gate       GateConfig       `toml:"gate"`
+	// ReplyCheck: the reply-exit fact check (contrib/hooks/reply-check.py, #2259). The hook reads this section of
+	// config.toml itself on every reply; the bridge only shows and flips the switch.
+	ReplyCheck ReplyCheckConfig `toml:"reply_check"`
 	// Cleanup: the janitor (core/janitor.go, #1825). On unless enabled = false; dirs adds places
 	// whose children nobody touched for a week are removed, on top of the bridge's own (bgrun runs,
 	// iso-check test dirs, walkthrough runs).
-	Cleanup         CleanupConfig `toml:"cleanup"`
+	Cleanup CleanupConfig `toml:"cleanup"`
 	// Proactive: the door for messages roles send on their own (core/proactive_outbox.go, #1857):
 	// merge reminders due together, per-chat budget, back off when nobody answers. Off unless
 	// enabled = true (#1860).
-	Proactive ProactiveConfig `toml:"proactive"`
-	Hooks           []HookConfig  `toml:"hooks"`
-	IdleTimeoutMins *int          `toml:"idle_timeout_mins,omitempty"`  // max minutes between consecutive agent events; 0 = no timeout; default 120
-	MaxTurnTimeMins *int          `toml:"max_turn_time_mins,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
+	Proactive       ProactiveConfig `toml:"proactive"`
+	Hooks           []HookConfig    `toml:"hooks"`
+	IdleTimeoutMins *int            `toml:"idle_timeout_mins,omitempty"`  // max minutes between consecutive agent events; 0 = no timeout; default 120
+	MaxTurnTimeMins *int            `toml:"max_turn_time_mins,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
@@ -273,6 +276,17 @@ type GateConfig struct {
 	// needs the embedding service contrib/gate/embed_svc.py running. Default off (user 11-27「可配置项…默认关」).
 	Vector    bool   `toml:"vector,omitempty"`
 	VectorURL string `toml:"vector_url,omitempty"` // embedding service address; "" = DefaultGateVectorURL
+}
+
+// ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read
+// and ran in its session; unsupported sentences are sent back. User 12-02「做，都行，用户可选自己配，默认关闭，进入统一控制页，
+// 然后我们用ds」: off by default, model chosen by the user, DeepSeek when none is set (the role's workspace_ds_provider,
+// else DeepSeek's own API with DEEPSEEK_API_KEY).
+type ReplyCheckConfig struct {
+	Enabled bool   `toml:"enabled,omitempty"`
+	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as above
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	APIKey  string `toml:"api_key,omitempty"`
 }
 
 // DefaultGateVectorURL: where contrib/gate/embed_svc.py listens by default (EMBED_PORT).
