@@ -16322,12 +16322,12 @@ func TestScheduledSideSessionGetsScheduledRunEnv(t *testing.T) {
 		return ""
 	}
 	for _, key := range []string{"discord:c1#timer:s1", "discord:c1#cron:s2"} {
-		env := e.agentSessionEnv(key, "discord:c1")
+		env := scheduledRunEnv(e.roleSessionEnv("discord:c1"), key)
 		if val(env, "CC_SCHEDULED_RUN") != "1" || val(env, "CC_SESSION_KEY") != "discord:c1" {
 			t.Fatalf("%s: want CC_SCHEDULED_RUN=1 and the chat key, got %v", key, env)
 		}
 	}
-	if v := val(e.agentSessionEnv("discord:c1", "discord:c1"), "CC_SCHEDULED_RUN"); v != "" {
+	if v := val(scheduledRunEnv(e.roleSessionEnv("discord:c1"), "discord:c1"), "CC_SCHEDULED_RUN"); v != "" {
 		t.Fatalf("chat session: CC_SCHEDULED_RUN=%q, want unset", v)
 	}
 }

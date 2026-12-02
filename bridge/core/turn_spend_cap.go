@@ -353,7 +353,7 @@ func (e *Engine) checkTurnSpend(w *turnSpendWatch) bool {
 	if spent <= w.stopAt {
 		return true
 	}
-	if e.holdForOpenTool(w, spent) {
+	if holdForOpenTool(e.name, w, spent) {
 		return true
 	}
 	e.fireTurnSpendCap(w, spent)
@@ -364,21 +364,21 @@ func (e *Engine) checkTurnSpend(w *turnSpendWatch) bool {
 // call was open when it went over, that call has not returned, no later call has started, and
 // turnSpendToolGrace has not passed (#2271). A command cut half way can leave what it changed
 // half done; the turn is stopped as soon as the call returns.
-func (e *Engine) holdForOpenTool(w *turnSpendWatch, spent float64) bool {
+func holdForOpenTool(project string, w *turnSpendWatch, spent float64) bool {
 	open, seq := w.state.toolsOpen.Load() > 0, w.state.toolSeq.Load()
 	if w.holdSince.IsZero() {
 		if !open {
 			return false
 		}
 		w.holdSince, w.holdSeq = time.Now(), seq
-		slog.Info("turn over its spend cap; letting the open tool call finish first", "project", e.name, "session", w.iKey,
+		slog.Info("turn over its spend cap; letting the open tool call finish first", "project", project, "session", w.iKey,
 			"kind", w.kind, "id", w.id, "spent_usd", spent, "cap_usd", w.limit, "grace", turnSpendToolGrace)
 		return true
 	}
 	if open && seq == w.holdSeq && time.Since(w.holdSince) < turnSpendToolGrace {
 		return true
 	}
-	slog.Info("turn over its spend cap; done waiting for the tool call", "project", e.name, "session", w.iKey,
+	slog.Info("turn over its spend cap; done waiting for the tool call", "project", project, "session", w.iKey,
 		"kind", w.kind, "id", w.id, "returned", !open || seq != w.holdSeq, "waited", time.Since(w.holdSince).Round(time.Second))
 	return false
 }
