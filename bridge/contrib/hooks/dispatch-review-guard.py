@@ -268,6 +268,12 @@ def in_workspace():
     return chan in ids
 
 
+def scheduled_run():
+    """定时任务自己开的会话（cron/timer new_per_run）不是聊天主会话，它写的是本职产物（如盯盘判断文件），不按「分工」小改拦。
+    桥给这种会话的进程设 CC_SCHEDULED_RUN=1（#2271：判断轮写判断文件被拦，登记后整份重写一遍，撞花费上限）。"""
+    return os.environ.get("CC_SCHEDULED_RUN") == "1"
+
+
 def small_edit(tool, inp):
     """聊天频道主会话：几行的小改直接改（作者同日「主命令如果简单的话，就直接可以直接改」）。"""
     if tool == "Edit":
@@ -299,7 +305,7 @@ def check_call(d):
         notes = os.path.join(d.get("cwd") or os.getcwd(), "notes")
         if p and not any(p == x or p.startswith(os.path.realpath(x) + os.sep) for x in FREE_DIRS + [NOTES_DIR, notes]) \
                 and not doc_tagged(d.get("session_id"), p) \
-                and not in_workspace() and not small_edit(tool, inp):
+                and not in_workspace() and not scheduled_run() and not small_edit(tool, inp):
             deny(f"聊天频道主会话只直接改 {SMALL_EDIT_LINES} 行以内的小改（人设里的 hook 规则「分工」）：{p}。"
                  f"大改交工作区（ws-handoff），工作区里直接改；或派给 subagent（小改动在派活 prompt 开头写【免审:小改动】）；"
                  f"若是文档，先跑 `python3 {HERE}/doc-ok.py <文件>` 登记。")

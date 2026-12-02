@@ -783,7 +783,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	// Inject per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
-	env := e.roleSessionEnv(ccKey)
+	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
 	if inj, ok := agent.(SessionEnvInjector); ok {
 		inj.SetSessionEnv(append(env, "CC_AGENT="+agent.Name()))
@@ -1122,4 +1122,16 @@ func (e *Engine) cleanupInteractiveState(sessionKey string, expected ...*interac
 	}
 	delete(e.interactiveStates, sessionKey)
 	e.interactiveMu.Unlock()
+}
+
+// scheduledRunEnv adds to env, the role env of the agent process started for the interactive key
+// sessionKey, whether that process is a scheduled run. A cron/timer run in a session of its own
+// (new_per_run) shares CC_SESSION_KEY with its chat, so hooks could not tell it from the chat's
+// own session; CC_SCHEDULED_RUN=1 says it is a scheduled run (#2271: the chat-only "small edits"
+// hook made a judge run rewrite its whole judgment file).
+func scheduledRunEnv(env []string, sessionKey string) []string {
+	if isScheduledSideKey(sessionKey) {
+		env = append(env, "CC_SCHEDULED_RUN=1")
+	}
+	return env
 }

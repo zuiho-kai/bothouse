@@ -590,6 +590,8 @@ func (e *Engine) onTurnThinking(turn *interactiveTurn, p Platform, rv richCardVi
 func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardView, event Event) turnFlow {
 	turn.toolCount++
 	turn.toolStartAt = time.Now()
+	turn.state.toolsOpen.Add(1)
+	turn.state.toolSeq.Add(1)
 	e.teamNoteWork(turn.sessionKey)
 	turn.state.mu.Lock()
 	turn.state.resumeArmed = false // #618 K4 S1: the resumed session works
@@ -717,6 +719,9 @@ func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardVie
 // onTurnToolResult shows one tool result and ends the turn when images piled
 // up inside it.
 func (e *Engine) onTurnToolResult(turn *interactiveTurn, p Platform, rv richCardView, event Event) turnFlow {
+	if n := turn.state.toolsOpen.Add(-1); n < 0 {
+		turn.state.toolsOpen.Store(0) // a result without its start (resumed turn) does not go below none
+	}
 	e.emitToolDone(turn.sessionKey, event, turn.toolStartAt)
 	if !e.display.ToolMessages && turn.cp.style == progressStyleCard {
 		turn.cp.AppendStructured(ProgressCardEntry{

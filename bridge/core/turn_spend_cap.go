@@ -41,6 +41,18 @@ const turnWarnAt = 0.8
 // 沿用已有配置：和 boardAutostartEvery 一样的 15 秒轮询。
 const turnSpendCheckEvery = boardAutostartEvery
 
+// turnSpendToolGrace is how long a turn over its cap may keep running so that the tool call
+// open at that moment finishes (#2271). 12-02 18:23 a timer turn was stopped 6 seconds into
+// the one command that placed its orders and posted its signal: the book kept a half-done
+// order and the signal went out 14 minutes late. Only the call open when the cap was crossed
+// is waited for; the next one is not let start.
+// 数据：本机守则「超过 2 分钟的命令用 bgrun 后台起」，前台命令按规矩 2 分钟内跑完，等满 2 分钟还没完就照常停。
+const turnSpendToolGrace = 2 * time.Minute
+
+// turnSpendHoldCheckEvery is how often the spend cap looks again while it waits for that call,
+// so the turn stops within a second of the call returning rather than up to a whole check later.
+const turnSpendHoldCheckEvery = time.Second
+
 const (
 	turnSpendCron      = "cron"
 	turnSpendTimer     = "timer"
@@ -196,6 +208,10 @@ type turnSpendWatch struct {
 	meter   *turnSpendMeter
 	warned  bool    // the hand-in reminder went out, or could not be delivered; it is tried once
 	stopAt  float64 // the spend the turn is stopped over: limit, or more for a late reminder
+	// holdSince: when the turn went over while a tool call was open (zero: not holding);
+	// holdSeq: state.toolSeq then, so only that call is waited for.
+	holdSince time.Time
+	holdSeq   uint64
 }
 
 // turnSpendKind is the cap a turn runs under: the workspace one for any turn in a workspace
@@ -297,12 +313,17 @@ func (w *turnSpendWatch) sessionIDs() map[string]bool {
 
 func (e *Engine) watchTurnSpend(w *turnSpendWatch, every time.Duration) {
 	w.meter.read(w.sessionIDs(), true)
-	t := time.NewTicker(every)
+	t := time.NewTimer(every)
 	defer t.Stop()
 	for range t.C {
 		if !e.checkTurnSpend(w) {
 			return
 		}
+		next := every
+		if !w.holdSince.IsZero() && turnSpendHoldCheckEvery < next {
+			next = turnSpendHoldCheckEvery
+		}
+		t.Reset(next)
 	}
 }
 
@@ -332,7 +353,33 @@ func (e *Engine) checkTurnSpend(w *turnSpendWatch) bool {
 	if spent <= w.stopAt {
 		return true
 	}
+	if holdForOpenTool(e.name, w, spent) {
+		return true
+	}
 	e.fireTurnSpendCap(w, spent)
+	return false
+}
+
+// holdForOpenTool reports whether a turn over its cap is left running a while longer: a tool
+// call was open when it went over, that call has not returned, no later call has started, and
+// turnSpendToolGrace has not passed (#2271). A command cut half way can leave what it changed
+// half done; the turn is stopped as soon as the call returns.
+func holdForOpenTool(project string, w *turnSpendWatch, spent float64) bool {
+	open, seq := w.state.toolsOpen.Load() > 0, w.state.toolSeq.Load()
+	if w.holdSince.IsZero() {
+		if !open {
+			return false
+		}
+		w.holdSince, w.holdSeq = time.Now(), seq
+		slog.Info("turn over its spend cap; letting the open tool call finish first", "project", project, "session", w.iKey,
+			"kind", w.kind, "id", w.id, "spent_usd", spent, "cap_usd", w.limit, "grace", turnSpendToolGrace)
+		return true
+	}
+	if open && seq == w.holdSeq && time.Since(w.holdSince) < turnSpendToolGrace {
+		return true
+	}
+	slog.Info("turn over its spend cap; done waiting for the tool call", "project", project, "session", w.iKey,
+		"kind", w.kind, "id", w.id, "returned", !open || seq != w.holdSeq, "waited", time.Since(w.holdSince).Round(time.Second))
 	return false
 }
 
