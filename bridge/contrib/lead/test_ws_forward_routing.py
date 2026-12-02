@@ -429,6 +429,40 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-s")+1], "discord:ws3")
         self.team.project.assert_not_called()
 
+    def test_by_id_prefers_live_workspace_over_stale_records(self):
+        self.live.update(id=501, ws="discord:ws24", who="工作区24Lead", dispatcher="lead-proj")
+        last = {"tasks": {
+            self.notes: dict(file=self.notes, channel="ws1", ws_key="discord:ws1", chat="discord:chat", project="sub", board=[501]),
+            self.notes + "@ws24@task501": dict(file=self.notes, channel="ws24", ws_key="discord:ws24", chat="discord:chat", project="lead-proj", board=[501]),
+        }}
+        got = self.ns["by_id"](last, 501)
+        self.assertEqual((got["channel"], got["project"]), ("discord:ws24", "lead-proj"))
+        # Without a matching cache entry on ws24, keep the latest record and use board dispatcher as project hint.
+        stale_only = {"tasks": {
+            self.notes: dict(file=self.notes, channel="ws1", ws_key="discord:ws1", chat="discord:chat", project="sub", board=[501]),
+        }}
+        fallback = self.ns["by_id"](stale_only, 501)
+        self.assertEqual(fallback["project"], "lead-proj")
+
+    def test_recipient_project_resolves_lead_dispatcher_without_config_project(self):
+        self.record["project"] = "sub"
+        self.live.update(who="工作区2Lead", dispatcher="lead-proj")
+        self.team.name_of = lambda p: {"deep": "肥鱼", "lead-proj": "Lead"}.get(p, p)
+        self.team.project_of = lambda w: None
+        cmd = self.forward()
+        self.assertEqual(cmd[cmd.index("-p")+1], "lead-proj")
+
+    def test_forward_resumes_when_bridge_state_is_paused_despite_board_ws(self):
+        self.live.update(id=362, ws="discord:ws3")
+        self.board.workspace_state = lambda: {"tasks": {"362": {"state": "paused", "ws": "discord:ws3"}}}
+        self.ns["__file__"] = str(HERE / "ws-forward")
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["continue after pause"])
+        self.assertEqual(cm.exception.code, 0)
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertTrue(any("--resume" in c and "362" in c for c in cmds), cmds)
+        self.assertFalse(any("timer" in c for c in cmds), cmds)
+
 
 if __name__ == "__main__":
     unittest.main()

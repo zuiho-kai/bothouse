@@ -255,7 +255,8 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
     parent = str(r.get("parent") or chat)
     ok = [w for w in r.get("pool") or [] if isinstance(w, dict) and w.get("id")
           and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
-          and int(w.get("open") or 0) < BUSY]  # home：只有平台自己记归属的（自建平台）才有；Discord、飞书空着的谁都能拿
+          and (int(w.get("open") or 0) < BUSY
+               or (nid and f"{plat}:{w['id']}" == preferred and int(w.get("running_task") or 0) == nid))]  # home：只有平台自己记归属的（自建平台）才有；Discord、飞书空着的谁都能拿
     ok.sort(key=lambda w: (f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
     idle_failed = []
     for w in ok:
@@ -623,6 +624,20 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
               file=sys.stderr)
         sys.exit(EXIT_CONFIG)
     reassigned = reassigned or bool(previous.get("dispatcher") and project and project != previous.get("dispatcher"))
+    if reassigned:
+        prev_ws = own_workspace(previous, nid) or str(previous.get("ws") or "")
+        if prev_ws:
+            prev_id = prev_ws.split(":", 1)[-1]
+            st = _ws_state()
+            parents = st.get("parents") or {}
+            owner_chat = next((p for p, rows in parents.items() if any(
+                isinstance(w, dict) and w.get("id") == prev_id and w.get("free_at_turn_end") for w in (rows or []))), "")
+            if not owner_chat:
+                rows = (st.get("handoffs") or {}).get(prev_ws) or []
+                if any(isinstance(h, dict) and h.get("board") == nid and not h.get("closed") and not h.get("parked") for h in rows):
+                    owner_chat = chat
+            if owner_chat:
+                board._park_once(cc_bin(), prev_ws, owner_chat, stop=True)
     preferred = "" if reassigned else own_workspace(previous, nid)
     ws, name, parent = (None if reassigned else held(previous, chat)) or pick_pool(chat, task, nid, preferred, project)
     board.update(nid, "已交接", who=f"{name}{_lead_name(project)}", dispatcher=project)
