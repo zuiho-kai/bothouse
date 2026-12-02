@@ -133,7 +133,7 @@ const (
 
 // 「工作区」 without a number is the name the old ws-handoff script used. Workspaces are one
 // shared pool per server/category, numbered 「工作区1..n」 with unique numbers; any chat channel
-// of the category uses the first free one and the pool grows by 「工作区(max+1)」. The chat
+// of the category uses the first free one and the pool grows by the lowest free 「工作区n」 (#2269). The chat
 // channel that handed off to a workspace last owns its record, so asks and reports go back to
 // it (team mode C). Replaces the per-chat 「<chat name>-工作区n」 prefix.
 var teamWorkspaceName = regexp.MustCompile(`^` + teamWorkspacePrefix + `(\d*)$`)
@@ -1225,18 +1225,24 @@ func teamWorkspacePlan(path, chat string, self TeamChannel, guild []TeamChannel,
 	}
 
 	if next || len(list) == 0 {
-		// 工作区(max+1) over the whole category pool, whichever chat channel owns each. A
-		// shelved workspace belongs to the pool too: its number must not be handed out again.
-		top := 0
+		// #2269: the lowest number free over the whole category pool, from 1, whichever chat
+		// channel owns each — a deleted 工作区1 is handed out again (it used to be max+1, so a
+		// freed low number never came back). A shelved workspace belongs to the pool too: its
+		// number must not be handed out again.
+		used := map[int]bool{}
 		for _, c := range guild {
 			if inPool(c, self) {
-				top = max(top, teamWorkspaceNum(c.Name))
+				used[teamWorkspaceNum(c.Name)] = true
 			}
 		}
 		for _, w := range list {
-			top = max(top, teamWorkspaceNum(w.Name))
+			used[teamWorkspaceNum(w.Name)] = true
 		}
-		name = teamWorkspacePrefix + strconv.Itoa(top+1)
+		n := 1
+		for used[n] {
+			n++
+		}
+		name = teamWorkspacePrefix + strconv.Itoa(n)
 	}
 	return list, name, changed, "", nil
 }
