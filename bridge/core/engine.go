@@ -620,6 +620,11 @@ type interactiveState struct {
 	// and when the running turn last received an agent event (dead-turn check).
 	startErr    string
 	lastEventAt atomic.Int64
+	// toolsOpen: tool calls of the running turn that have started and not yet returned;
+	// toolSeq counts every tool call the turn started. The spend cap lets an open call
+	// finish before it stops the turn (#2271).
+	toolsOpen atomic.Int32
+	toolSeq   atomic.Uint64
 
 	// lastCompletedUserMessageTimeMs is the max platform user-message create time
 	// (ms) for which an agent turn has finished with EventResult.
@@ -641,6 +646,7 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.awaitScheduledCancelLocked()
 	s.scheduledWatch = 0
 	s.spendWatch = 0
+	s.toolsOpen.Store(0)
 	s.turnCancelled = false
 	s.turnStartedAt = time.Now()
 }
