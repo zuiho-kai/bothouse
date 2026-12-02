@@ -4086,7 +4086,11 @@ def user_texts(p, strict=False):
             # a day before its first turn: the message that started it may have waited behind a turn, across
             # midnight too (the old local-midnight bound missed 23:59 → 00:00); one day is that bound's widest
             lo = min(ts) - QUOTE_LEAD
-            return heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict, only=session_channels(p)))
+            only = session_channels(p)
+            got = heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict, only=only))
+            # its own channels deleted (a closed workspace thread, 12-02 13:50 061c86db) or silent: read every channel
+            # as before, rather than calling the session's words unreadable
+            return got if got or only is None else heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict))
         return heard(dialog(p, 0)["said"])
     except HouseholdError as e:
         if strict:
