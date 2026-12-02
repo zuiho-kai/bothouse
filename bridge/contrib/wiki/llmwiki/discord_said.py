@@ -22,7 +22,7 @@ Tokens: a platform's `token = "..."` in it, either the token itself (bothouse) o
 the environment or secrets.env next to the config; never logged. Fetching reuses
 ~/im-bridge/bin/channel-page.py fetch()/get().
 """
-import json, os, re, time, urllib.parse, urllib.request
+import json, os, re, sqlite3, time, urllib.parse, urllib.request
 from types import SimpleNamespace
 from collections import namedtuple
 from datetime import datetime, timezone
@@ -318,12 +318,75 @@ def _listed(tok, uid, lo, hi=None):
     return have[2]
 
 
+# #2246: the read history is also kept on disk (CACHE, the caller's state database), so a later process reads only the
+# part of [lo, hi) it has not read yet. Before, every 30-minute ingest run re-read every channel over the whole span of a
+# batch's sessions, one TLS request per 100 messages: 12-02 a 8-session batch's quote check took ~30 min, the fix round
+# then had no time left, and the batch was retried run after run. A channel's stored span is one contiguous [lo, hi)
+# ending SETTLE seconds before it was read (a message still arriving is not frozen as absent). Edits and deletions
+# after a message was stored are not seen: the quote check reads what the user sent.
+CACHE = None  # a sqlite path (ingest sets its .ingest.sqlite); None: this process only
+SETTLE = 120
+KEEP = ("id", "timestamp", "type", "content", "message_reference")
+
+
+def _slim(m):
+    """The fields said() and deliveries() read; attachments only by content type, forwards only as present."""
+    out = {k: m[k] for k in KEEP if k in m}
+    a = m.get("author") or {}
+    out["author"] = {k: a[k] for k in ("id", "username") if k in a}
+    if m.get("attachments"):
+        out["attachments"] = [{"content_type": x.get("content_type") or ""} for x in m["attachments"]]
+    if m.get("message_snapshots"):
+        out["message_snapshots"] = [{}]
+    return out
+
+
+def _db():
+    db = sqlite3.connect(str(CACHE), timeout=60)
+    db.execute("create table if not exists discord_span(channel text primary key, lo real, hi real)")
+    db.execute("create table if not exists discord_msg(channel text, id text, ts real, msg text, "
+               "primary key(channel, id))")
+    return db
+
+
+def _stored(channel, lo, hi, tok):
+    """history() through the disk cache: fetch only [lo, stored lo) and [stored hi, hi), then keep the union."""
+    db = _db()
+    try:
+        span = db.execute("select lo, hi from discord_span where channel=?", (channel,)).fetchone()
+        now = time.time()
+        if span and span[0] <= lo and span[1] >= hi:
+            rows = db.execute("select msg from discord_msg where channel=? and ts>=? and ts<? order by ts",
+                              (channel, span[0], span[1])).fetchall()
+            return span[0], span[1], [json.loads(r[0]) for r in rows]
+        new_lo, new_hi = (min(lo, span[0]), max(hi, span[1])) if span else (lo, hi)
+        got = []
+        if span and new_lo < span[0]:
+            got += history(channel, new_lo, span[0], tok)
+        if not span or new_hi > span[1]:
+            got += history(channel, span[1] if span else new_lo, new_hi, tok)
+        keep_hi = min(new_hi, now - SETTLE)
+        db.executemany("insert or replace into discord_msg values (?,?,?,?)",
+                       [(channel, m["id"], _iso(m["timestamp"]), json.dumps(_slim(m), ensure_ascii=False))
+                        for m in got if _iso(m["timestamp"]) < keep_hi])
+        if keep_hi > new_lo:
+            db.execute("insert or replace into discord_span values (?,?,?)", (channel, new_lo, keep_hi))
+        db.commit()
+        rows = db.execute("select msg from discord_msg where channel=? and ts>=? and ts<? order by ts",
+                          (channel, new_lo, keep_hi)).fetchall()
+        late = [_slim(m) for m in got if _iso(m["timestamp"]) >= keep_hi]
+        return new_lo, new_hi, [json.loads(r[0]) for r in rows] + late
+    finally:
+        db.close()
+
+
 def _history(channel, lo, hi, tok):
     have = _HISTORY.get((channel, tok))
     if not have or have[0] > lo or have[1] < hi:
         if have:
             lo, hi = min(lo, have[0]), max(hi, have[1])
-        _HISTORY[(channel, tok)] = have = (lo, hi, history(channel, lo, hi, tok))
+        _HISTORY[(channel, tok)] = have = (_stored(channel, lo, hi, tok) if CACHE else
+                                           (lo, hi, history(channel, lo, hi, tok)))
     return have[2]
 
 

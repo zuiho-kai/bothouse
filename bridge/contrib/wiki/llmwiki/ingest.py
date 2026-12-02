@@ -263,6 +263,7 @@ def persona(text):
 
 
 STATE = WIKI / ".ingest.sqlite"
+discord_said.CACHE = STATE  # #2246: Discord history read once, later runs read only what is new
 LOG = WIKI / ".ingest.log"
 LOCK = WIKI / ".ingest.lock"
 QUEUE = WIKI / ".ingest.queue"  # sessions closed while a run held the lock; that run picks them up before exiting
@@ -3733,7 +3734,7 @@ def _ingest_batches(db, batches, engines, pending):
                     db.execute("insert or replace into reviewed values (?,?,?)", (it["id"], it["end"], time.time()))
         elif BLOCK_PENDING:
             log(f"{label}: candidate waiting for review or delivery; offsets and failure count unchanged")
-        elif budget.exhausted() or OUT_OF_TIME:
+        elif (budget.exhausted() or OUT_OF_TIME) and not REJECT_REASONS:
             log(f"{label}: job deadline reached; checkpoint retained, not counted as a model failure")
             db.commit()
             break
@@ -3751,6 +3752,11 @@ def _ingest_batches(db, batches, engines, pending):
             db.commit()
             break
         else:
+            # #2246: a batch the checks rejected and whose fix round then found no time is a failed batch, not only
+            # the deadline. Uncounted, it stayed first in the queue (12-01 15:35 → 12-02 08:17, 9 runs) and every
+            # session behind it waited (165 by 12-02 09:13); counted, MAX_FAILS/SELF_FIX_STREAK set it aside.
+            if budget.exhausted() or OUT_OF_TIME:
+                log(f"{label}: rejected, then the job deadline left no fix round; counted as a failed batch")
             for it in {it["id"]: it for it, _ in batch}.values():
                 n = failures(db, it["id"]) + 1
                 db.execute("insert or replace into fails (id, n, offset) values (?,?,"
@@ -3771,6 +3777,8 @@ def _ingest_batches(db, batches, engines, pending):
                 REJECT_REASONS.clear()
             reject_streaks(db, ids)
         db.commit()
+        if not res and REJECT_REASONS and (budget.exhausted() or OUT_OF_TIME):
+            break  # counted above; no time is left for the next batch either
         # run() keeps a pending round of the other routes to one session, but an oversized session still splits
         # into several batches here: stop after the first so each round's cost stays one batch. The openai route
         # takes several batches per round.
