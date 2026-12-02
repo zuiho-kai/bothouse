@@ -8,6 +8,16 @@ node --test test/*.test.mjs                # 单测
 node scripts/demo.mjs https://<你的中继>   # 对已部署的中继走一遍（有准入码时设 RELAY_ADMISSION_CODE）
 ```
 
+## Desktop tunnel registration
+
+Set `RELAY_DESKTOP=1` on a separate relay instance to enable the
+[desktop protocol](../docs/tunnel-relay-protocol.md). In this mode, `GET /healthz`
+returns an empty 200 and `/v1/host` uses the signed `register` handshake. Item
+1.3 adds desktop key lookup and forwarding. Use an HTTPS reverse proxy for
+public deployments.
+
+The default mode serves the existing phone clients and the routes below.
+
 ## 接口（v1）
 
 - `GET /healthz` → `{"service":"bothouse-tunnel-relay","status":"ok"}`
