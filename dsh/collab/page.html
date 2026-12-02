@@ -664,8 +664,8 @@
   .msg.tool-row { padding-top: 1px; padding-bottom: 1px; }
   .tool-line { display: flex; justify-content: center; align-items: baseline; gap: 6px; color: var(--faint); font-size: var(--fs-xs); line-height: 1.6; }
   .tool-line .tl-dot { flex: none; width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .6; }
-  .tool-line .tl-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
-  .tool-line .tl-sum { max-width: min(70%, 520px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool-line .tl-name { flex: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); }
+  .tool-line .tl-sum { min-width: 0; max-width: min(70%, 520px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tool-line.failed .tl-name, .tool-line.failed .tl-sum { color: var(--danger); }
   .progress-body .progress-meta { color: var(--muted); font-size: var(--fs-xs); margin-bottom: 2px; }
   .progress-body .tool-line { justify-content: flex-start; }
