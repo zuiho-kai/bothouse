@@ -8,13 +8,25 @@ node --test test/*.test.mjs                # 单测
 node scripts/demo.mjs https://<你的中继>   # 对已部署的中继走一遍（有准入码时设 RELAY_ADMISSION_CODE）
 ```
 
-## Desktop tunnel registration
+## Desktop tunnel
 
 Set `RELAY_DESKTOP=1` on a separate relay instance to enable the
 [desktop protocol](../docs/tunnel-relay-protocol.md). In this mode, `GET /healthz`
-returns an empty 200 and `/v1/host` uses the signed `register` handshake. Item
-1.3 adds desktop key lookup and forwarding. Use an HTTPS reverse proxy for
-public deployments.
+returns an empty 200, `/v1/host` uses the signed `register` handshake, and
+`GET /h/<hostId>/key` returns the registered host's signed keys. Set
+`RELAY_FORWARD=1` to allow `POST /h/<hostId>/t` and stream encrypted response
+records. Use an HTTPS reverse proxy with response buffering disabled for public
+deployments.
+
+| Desktop setting | Default |
+| --- | --- |
+| `RELAY_REQUESTS_PER_IP_PER_MINUTE` | 120 |
+| `RELAY_HANDSHAKES_PER_IP_PER_MINUTE` | 30 |
+| `RELAY_MAX_INFLIGHT` | 256 |
+| `RELAY_MAX_INFLIGHT_PER_HOST` | 16 |
+| `RELAY_MAX_REQUEST_BYTES` | 1 MiB |
+| `RELAY_MAX_PENDING_RESPONSE_BYTES` | 1 MiB |
+| `RELAY_FIRST_RECORD_TIMEOUT_SECONDS` | 30 |
 
 The default mode serves the existing phone clients and the routes below.
 
