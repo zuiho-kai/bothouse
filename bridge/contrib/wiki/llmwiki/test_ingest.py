@@ -1754,21 +1754,6 @@ class Alerts(Fake):
         self.batch(self.LINT)
         self.assertEqual(len(self.sent), 1)  # same day: not again
 
-    def test_stale_open_self_fix_is_sent_again(self):
-        """#2246: a self-fix left open past SELF_FIX_RENOTIFY goes out again when another batch joins it."""
-        for _ in range(2):
-            self.batch(self.LINT)
-        self.assertEqual(len(self.timers()), 1)
-        db = I.state()
-        db.execute("update selffix set at=?", (time.time() - I.SELF_FIX_RENOTIFY - 60,))
-        db.commit()
-        self.batch(self.LINT)
-        self.assertEqual(len(self.timers()), 2)
-        self.assertIn("还没收尾", self.timers()[1][-1])
-        self.assertIn("notifying again", I.LOG.read_text())
-        self.batch(self.LINT)  # just sent: joins quietly again
-        self.assertEqual(len(self.timers()), 2)
-
     def test_streak_broken_by_other_reason(self):
         self.batch(self.LINT)
         self.batch(self.LINT)
@@ -2789,6 +2774,21 @@ class SelfFix(Fake):
             self.batch(self.LINT)
         self.assertEqual(len(self.timers()), 1)
         self.assertEqual(I.paused_ids(I.state()), {"sess0002x", "sess0003x", "sess0004x"})
+
+    def test_stale_open_self_fix_is_sent_again(self):
+        """#2246: a self-fix left open past SELF_FIX_RENOTIFY goes out again when another batch joins it."""
+        for _ in range(2):
+            self.batch(self.LINT)
+        self.assertEqual(len(self.timers()), 1)
+        db = I.state()
+        db.execute("update selffix set at=?", (time.time() - I.SELF_FIX_RENOTIFY - 60,))
+        db.commit()
+        self.batch(self.LINT)
+        self.assertEqual(len(self.timers()), 2)
+        self.assertIn("还没收尾", self.timers()[1][-1])
+        self.assertIn("notifying again", I.LOG.read_text())
+        self.batch(self.LINT)  # just sent: joins quietly again
+        self.assertEqual(len(self.timers()), 2)
 
     def test_streak_broken_by_other_reason(self):
         self.batch(self.LINT)
