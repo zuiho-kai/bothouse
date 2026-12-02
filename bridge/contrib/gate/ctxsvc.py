@@ -764,11 +764,67 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
 def context(req):
     _deadline.at = time.time() + CONTEXT_BUDGET
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
+    _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
     try:
         return _context(req)
     finally:
         _deadline.at = None
         _deadline.rr_ok = False
+        _deadline.blocks = None
+
+
+BLOCK_LOG_MS = 50  # 耗时到这个数的块才记进 blk，不刷屏
+SEARCH_MARGIN = 0.15  # 搜索那块最晚在截止前这么多秒收：留给论坛收尾、去重、写日志（桥只等 2 秒，core/gate.go turnContext）
+_search_pool = None
+
+
+def _timed(name, fn, *a):
+    t = time.time()
+    try:
+        return fn(*a)
+    finally:
+        ms = int((time.time() - t) * 1000)
+        b = getattr(_deadline, "blocks", None)
+        if b is not None and ms >= BLOCK_LOG_MS:
+            b[name] = ms
+
+
+def _search_start(fn):
+    """按话搜 wiki 那块放到别的线程跑，带上这轮的截止时间（_deadline 是每线程一份）。
+    12-02 查到：11-30 起 /context 有四成超过桥等的 2 秒，桥整包丢掉，连方案清单、任务板这些几毫秒就好的块一起没送到；
+    最慢的是这块（wiki 改动后重建索引一次 3 秒）。现在它超时只丢它自己（#2255）。"""
+    global _search_pool
+    if _search_pool is None:
+        import concurrent.futures
+        _search_pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="wikisearch")
+    at = getattr(_deadline, "at", None)
+    # 搜索自己按「收它的时刻」收尾（重排等多久看 _deadline.at）：给它整轮截止的话，它总比收它的那一刻晚一点，回回被丢（12-02 线上实测 3 次全丢）
+    stop = at - SEARCH_MARGIN - 0.05 if at else None
+
+    def run():
+        _deadline.at, _deadline.rr_ok, _deadline.blocks = stop, False, None
+        t = time.time()
+        try:
+            return fn(), int((time.time() - t) * 1000)
+        finally:
+            _deadline.at = None
+    return _search_pool.submit(run)
+
+
+def _search_wait(fut):
+    """等搜索那块到截止前 SEARCH_MARGIN 秒；没好就这轮不推它（线程自己跑完作废，没推的不记「推过」）。"""
+    at = getattr(_deadline, "at", None)
+    left = (at - time.time() - SEARCH_MARGIN) if at else CONTEXT_BUDGET
+    b = getattr(_deadline, "blocks", None)
+    try:
+        res, ms = fut.result(timeout=max(0.0, left))
+    except Exception as e:
+        if b is not None:
+            b["wiki"] = "drop" if type(e).__name__ in ("TimeoutError", "CancelledError") else "err"
+        return [], []
+    if b is not None and ms >= BLOCK_LOG_MS:
+        b["wiki"] = ms
+    return res
 
 
 def _context(req):
@@ -776,7 +832,7 @@ def _context(req):
     # 所以每次切换后每个角色的下一轮各收到一次（only_new 按 path+desc 整块去重）（用户 2026-10-21「这个我预期可以一句话去换」）
     bot = req.get("bot") or ""
     who = lead.identity(bot) if lead else None
-    pb = lead.playbook(bot) if lead else None  # 当主的才有：主角色工作手册（lead.playbook）
+    pb = lead.playbook(bot) if lead else None  # 团队工作手册，谁回话都附（lead.playbook，#2255）
     dm = lead.dept_manager(bot, ws_task(req.get("key") or "")) if lead else None  # 工作区里有活才有：部门经理做法
     text = req.get("text") or ""
     kq = kickoff_query(text)  # 开工那一轮：拿活本身（任务那句 + 交接的用户原话、总目标）去搜，不拿开工套话
@@ -786,17 +842,24 @@ def _context(req):
     key = req.get("key") or ""
     need = kq or query(text)  # 相关度下限按这句话判（开工轮按活本身，不按开工套话）
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
-    mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=query(text), need=need) if hits and own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(req.get("key") or "")}, req)
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
+
+    def wiki_search():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+        mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=query(text), need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
+        return with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need), mine
+    sfut = _search_start(wiki_search) if hits else None
     notices = []
-    dec = decision_items(text, key, notices)
-    out = {"wiki": [x for x in (who, pb, dm) if x] + memory_caps(roots, own) + standing_items(roots) + profile_items(roots, req.get("sender"), bot) + corrected_items(bot, key) + board_items(key)
-           + proposal_items(text, bot, key)
-           + (with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=query(text), need=need), tq, skip, prepared=True, need=need) if hits else []) + mine + dec
-           + (forum_items(tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+    # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
+    head = ([x for x in (who, pb, dm) if x] + _timed("caps", memory_caps, roots, own) + _timed("standing", standing_items, roots)
+            + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
+            + _timed("board", board_items, key) + _timed("proposal", proposal_items, text, bot, key))
+    dec = _timed("decision", decision_items, text, key, notices)
+    found, mine = _search_wait(sfut) if sfut else ([], [])
+    out = {"wiki": head + found + mine + dec
+           + (_timed("forum", forum_items, tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
@@ -804,7 +867,8 @@ def _context(req):
         out["notice"] = notices  # 给人看的提醒，gate.go turnContext 发到这个聊天（静音群转主人私聊）
     try:
         exp_log(key, bot, text, out["wiki"], tq, ep=str(req.get("epoch") or ""), sender=req.get("sender"),
-                ms=int((time.time() - _deadline.at + CONTEXT_BUDGET) * 1000) if getattr(_deadline, "at", None) else None)
+                ms=int((time.time() - _deadline.at + CONTEXT_BUDGET) * 1000) if getattr(_deadline, "at", None) else None,
+                blocks=getattr(_deadline, "blocks", None))
     except Exception:
         pass
     return out
@@ -1281,13 +1345,12 @@ def _existing_mod():
 
 
 def proposal_items(text, bot="", key=""):
-    """主角色在聊天频道、用户这句在要方案或要加/改机制（#1436，用户 11-11「对我们整个系统这个边界能力……不清晰」）：
+    """回话的角色在聊天频道、用户这句在要方案或要加/改机制（#1436，#2255 起不看谁当主，用户 11-11「对我们整个系统这个边界能力……不清晰」）：
     附「手里现成的」——系统自带能力和做过的同类活（_existing.proposal_listing），平时不附；工作区里不附（开工时交接已带）。
     每行一个编号，同一会话推过的行 PUSH_GAP 轮内不重推；不算 wiki 命中条数。"""
     if EXISTING is None or not exp_is_user(text) or ws_task(key) is not None:
         return []
-    if lead is not None and lead.member(bot) != lead.current():
-        return []
+    # 12-02 不再只给主角色：方案是谁回话谁写，lead.json 记了鲸鱼娘当主后橘从 11-22 起一直收不到这块（#2255 根因）
     try:
         rows = EXISTING.proposal_listing(query(text))
     except Exception:  # 清单出错只少这一块
@@ -1756,7 +1819,7 @@ def _ref_id(rel, n):
     return f"{rel}:{n}#{exp_id(rel, line).rpartition('#')[2]}"
 
 
-def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None):
+def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=None):
     """sender = 桥给的这轮发话人（core/gate.go turnContext，personKey）：空串 = 没有人发话（定时任务、计时器、交接、
     机器人转发），这轮不算用户轮，即使文字不像套话（「先读 …brief.md」「看门：…」这类定时提示，11-30 查到占了 user 轮）。
     None = 调用方没给（DSH、终端 hook），照旧只按文字判。ms = 这轮 /context 用了多少毫秒（桥只等 2 秒，超了这条推送其实没送到）。"""
@@ -1767,6 +1830,8 @@ def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None):
         rec["ep"] = ep  # 会话代号（only_new）：同一代号内 refs 不重复
     if ms is not None:
         rec["ms"] = ms
+    if blocks:
+        rec["blk"] = blocks  # 慢块耗时（毫秒）；"drop" = 这块超时没推（#2255）
     if tq and tq != rec["q"]:
         rec["qx"] = tq[:1200]  # 实际检索用的查询（带了前两轮），夜间打分仍按 q 认这轮
     with open(EXP / "push.jsonl", "a", encoding="utf-8") as fh:

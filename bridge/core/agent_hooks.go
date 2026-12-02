@@ -45,6 +45,9 @@ var agentHooks = []agentHook{
 		"Agent|Task|Edit|Write|MultiEdit|NotebookEdit|subagent|subagent_fork|workflow|edit|write|str_replace_editor", 10},
 	// Blocks a reply that puts a choice/decision question to the user without the agent's own answer first.
 	{"choice-ask-guard", "Stop", "", 30},
+	// Blocks once a reply listing two or more numbered proposals when the user asked for a plan and this turn never
+	// ran `bothouse about` (what the product already has). Facts only, no model (#2255).
+	{"plan-check", "Stop", "", 10},
 	{"wiki-context", "UserPromptSubmit", "", 5},
 	// Only PreToolUse, every tool: once a subagent's context is past the line its tool calls are denied with the
 	// handoff instructions as the reason. No agent_id in the payload (main session, CLIs without subagents) = pass.

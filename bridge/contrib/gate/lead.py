@@ -245,7 +245,8 @@ def identity(bot):
 
 
 
-# 主角色工作手册：只附给当前主角色，当次的不附（用户 2026-10-23「方便任意人当主角色，并且也能放到仓库」）。
+# 团队工作手册：谁回话附给谁（用户 2026-10-23「方便任意人当主角色，并且也能放到仓库」；12-02「主模型很多的东西没必要搞特殊性，应该通用化」，
+# 以前只附当前主角色，次角色接工作区、派子 agent 时收不到，#2255）。
 # 默认读 <数据目录>/collaboration/runtime/lead/（桥写的唯一一份 lead 工具；装包后 gate 从 <数据目录>/gate 跑，../lead 不存在），
 # 那里没有再用本文件旁的 ../lead/（仓库里直跑）；两处都没有仍指向数据目录那份，桥起来写好后即生效。
 # GATE_PLAYBOOK=<文件> 可换成英文版 PLAYBOOK.md 或自己的；设成空或 off = 不附。
@@ -264,10 +265,10 @@ DSH_PLAYBOOK = "PLAYBOOK.dsh.zh-CN.md"
 
 
 def playbook(bot):
-    """bot 是当前主角色 → 手册段（ctxsvc 拼进上下文），否则 None。
-    path 里带切换时间：cc-connect 按 path 每个会话只推一次，换主后新主的下一轮收到一次。"""
+    """手册段（ctxsvc 拼进上下文），谁回话都附（#2255）；没配手册 → None。
+    path 里带切换时间：cc-connect 按 path 每个会话只推一次，换主后每个角色的下一轮各收到一次。"""
     s = state()
-    if member(bot) != s["lead"] or PLAYBOOK is None or not PLAYBOOK.is_file():
+    if PLAYBOOK is None or not PLAYBOOK.is_file():
         return None
     book = PLAYBOOK
     # DSH 成员没有桥会话：ws-handoff、bothouse workspace new 用不了，给同目录的短版（#597 G24）。
@@ -276,7 +277,7 @@ def playbook(bot):
     return {"path": f"【主角色工作手册：{book}，{s['at'] or '默认主角色'}】",
             "desc": book.read_text(encoding="utf-8").strip()}
 
-# 部门经理做法：工作区会话里、手上有任务板绑到这个工作区的活时附给当前主角色（用户 2026-10-31「他是部门经理，
+# 部门经理做法：工作区会话里、手上有任务板绑到这个工作区的活时附给在这个工作区干活的角色，不看谁当主（#2255）（用户 2026-10-31「他是部门经理，
 # 我们两个是总部」「做成产品能力」）。和主角色手册同目录；GATE_DEPT_MANAGER=<文件> 换成自己的，空或 off = 不附。
 DEPT_MANAGER_NAME = "DEPT_MANAGER.zh-CN.md"
 _dm = os.environ.get("GATE_DEPT_MANAGER")
@@ -287,9 +288,9 @@ else:
 
 
 def dept_manager(bot, nid):
-    """bot 是当前主角色、nid 是绑在本工作区的任务板编号 → 做法段，否则 None。
+    """nid 是绑在本工作区的任务板编号 → 做法段，否则 None；谁在这个工作区干活都附（#2255）。
     path 带编号：cc-connect 按 path 每个会话只推一次，每接一件新活收到一次。"""
-    if nid is None or member(bot) != state()["lead"] or DEPT_MANAGER is None or not DEPT_MANAGER.is_file():
+    if nid is None or DEPT_MANAGER is None or not DEPT_MANAGER.is_file():
         return None
     return {"path": f"【工作区做法（部门经理）：{DEPT_MANAGER}，#{nid}】",
             "desc": DEPT_MANAGER.read_text(encoding="utf-8").strip()}
