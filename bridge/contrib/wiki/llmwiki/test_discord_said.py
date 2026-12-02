@@ -391,7 +391,7 @@ class HistoryCache(unittest.TestCase):
     def test_a_later_process_reads_only_the_new_part(self):
         """#2246: the history read by one run is on disk; the next run (empty memory cache) fetches only what is
         newer than the stored span, and a message newer than SETTLE is not frozen into it."""
-        now = time.time()
+        now = float(int(time.time()))  # whole seconds: a µs-rounded ISO stamp of m0 must not fall below the window
         sent = [{"id": str(i), "timestamp": D.datetime.fromtimestamp(now - 3600 + i * 60, D.timezone.utc).isoformat(),
                  "author": {"id": "u", "username": "x", "avatar": "a"}, "content": f"m{i}", "embeds": [1]}
                 for i in range(60)]
