@@ -15,12 +15,18 @@ import (
 // jobs, and what those turns send with `bothouse send` (11-21 #1857, user: 「你都搞一下」 on
 // "主动发消息没有统一控量" and Linger's "提醒没人理就自动少发").
 //
-//   - Frequent jobs for the same chat that fire together (within mergeWindow) run as one turn, so
-//     two reminders due at the same minute become one message. Daily reports are never merged.
+//   - 12-04 #2313 (user: 「做一下试试」 on the Muse-style plan — 跑完再判断、一条只说一件事、用一句话
+//     调档): a frequent job runs first and is judged at the door when it posts, not before it runs.
+//     Its prompt carries the rule (see proactiveJudgeRule): say something only for one of four
+//     reasons, one thing per message headed 【事｜理由】, otherwise NO_REPLY. Jobs are no longer
+//     merged into one run, since one message carries one thing.
+//
+//   - Each chat has a level the user sets with one sentence (the role runs `bothouse proactive
+//     level`): 关 / 少 / 正常 / 多. Only the user changes it; nothing drifts on its own.
 //
 //   - Frequent jobs (due at least once an hour) share a per-chat
-//     budget. A run with no budget left is skipped; a `bothouse send` from such a run is refused.
-//     Daily reports are not frequent and are never held back.
+//     budget. A message from such a run with no budget left is held at the door (the final reply
+//     and `bothouse send` alike). Daily reports are not frequent and are never held back.
 //
 //   - Each frequent job remembers whether its last message got an answer (a message or a
 //     reaction by a person in that chat before the job's next run, at most 30 minutes). After a few unanswered
@@ -35,18 +41,21 @@ import (
 // slows replies to the user, so it is left as it is; its token bucket is reused here per chat.
 // Messages the user sends, and replies to them, never pass through here.
 type proactiveOutbox struct {
-	mu          sync.Mutex
-	now         func() time.Time
-	mergeWindow time.Duration
+	mu  sync.Mutex
+	now func() time.Time
 
-	batches map[string]*proactiveBatch    // merge key -> batch collecting jobs
 	running map[string][]string           // session key of a running proactive turn -> job ids
+	held    map[string]bool               // session key of a running proactive turn whose final reply was held at the door
 	caps    map[string]*tokenBucket       // chat -> budget for frequent jobs
 	jobs    map[string]*proactiveJobState // job id -> answer tracking
 	freq    map[string]bool               // job id -> frequent (set at admission)
 	// minGap: while on, one frequent proactive message per chat every proactiveMinGap until answered.
 	minGap  bool
 	waiting map[string]time.Time // chat -> last frequent proactive message still unanswered
+
+	levels     map[string]string // chat -> level the user set (proactiveLevel*); absent = 正常
+	levelsPath string            // where levels persist; "" = the bridge data dir, set on first use
+	levelsRead bool
 }
 
 type proactiveJobState struct {
@@ -59,16 +68,12 @@ type proactiveJobState struct {
 	paused   bool
 }
 
-type proactiveBatch struct {
-	jobs []*CronJob
-}
-
 // The handoff (#1857) leaves the answer window and the count to the workspace: 「「没理」的判定窗口和
 // N 次的具体值由工作区定」. Budget, from the live cron list (11-21): the busiest proactive chat is 后宅
 // with five roles' hourly 想想瑞凤 (:00 :12 :24 :36 :48); 盯进度每20分钟报 is 3 an hour. 6 an hour
 // leaves those untouched.
 const (
-	proactiveMergeWindow  = 5 * time.Second  // 实测: cron fires on the minute; jobs due together arrive within milliseconds
+	proactiveAnswerSlack  = 5 * time.Second  // 实测: cron fires on the minute; an answer just before the next run still counts
 	proactiveCapPerHour   = 6                // 来源 above: just over the busiest live chat (5 an hour)
 	proactiveCapBurst     = 3                // 来源 above: 盯进度每20分钟报's hour at once
 	proactiveIgnoreWindow = 30 * time.Minute // 来源: handoff, the workspace sets the window
@@ -86,14 +91,14 @@ var sharedProactiveOutbox = newProactiveOutbox()
 
 func newProactiveOutbox() *proactiveOutbox {
 	return &proactiveOutbox{
-		now:         time.Now,
-		mergeWindow: proactiveMergeWindow,
-		batches:     map[string]*proactiveBatch{},
-		running:     map[string][]string{},
-		caps:        map[string]*tokenBucket{},
-		jobs:        map[string]*proactiveJobState{},
-		freq:        map[string]bool{},
-		waiting:     map[string]time.Time{},
+		now:     time.Now,
+		running: map[string][]string{},
+		held:    map[string]bool{},
+		caps:    map[string]*tokenBucket{},
+		jobs:    map[string]*proactiveJobState{},
+		freq:    map[string]bool{},
+		waiting: map[string]time.Time{},
+		levels:  map[string]string{},
 	}
 }
 
@@ -200,7 +205,7 @@ func (o *proactiveOutbox) admit(job *CronJob, chat string) (bool, string) {
 	st.lastRun = now
 	// the next run is the next chance to say it again: not answered by then counts as no answer
 	// (a little slack, so a run on the minute still sees an answer from just before it)
-	st.window = gap - proactiveMergeWindow
+	st.window = gap - proactiveAnswerSlack
 	if st.chat == "" {
 		st.chat = chat
 	}
@@ -208,6 +213,9 @@ func (o *proactiveOutbox) admit(job *CronJob, chat string) (bool, string) {
 		return true, ""
 	}
 	o.settle(job.ID, st)
+	if o.levelLocked(chat) == proactiveLevelOff {
+		return false, "level 关: the user turned proactive messages off in this chat"
+	}
 	if st.paused {
 		return false, fmt.Sprintf("paused: %d messages in a row got no answer", st.ignored)
 	}
@@ -215,78 +223,43 @@ func (o *proactiveOutbox) admit(job *CronJob, chat string) (bool, string) {
 		st.skipLeft--
 		return false, fmt.Sprintf("backoff: %d messages in a row got no answer, %d more runs to skip", st.ignored, st.skipLeft)
 	}
-	if o.minGap {
-		if sent, ok := o.waiting[chat]; ok && o.now().Sub(sent) < proactiveMinGap {
-			return false, fmt.Sprintf("min gap: the last message in this chat got no answer, %s to go", (proactiveMinGap - o.now().Sub(sent)).Round(time.Minute))
-		}
-	}
-	if o.bucket(chat).tokens < 1 {
-		return false, fmt.Sprintf("cap: this chat's budget is spent (%d at once, %d an hour)", proactiveCapBurst, proactiveCapPerHour)
-	}
+	// #2313: min gap and the budget no longer stop a run here — the run goes ahead and its
+	// message is judged at the door (checkSend), so a watched thing that really changed is seen.
 	return true, ""
 }
 
-func proactiveMergeKey(job *CronJob) string {
-	return strings.Join([]string{job.Project, job.SessionKey, fmt.Sprint(job.Mute), job.WorkDir, job.Mode,
-		fmt.Sprint(job.UsesNewSessionPerRun())}, "\x00")
+// judgePrompt adds the #2313 rule to a frequent job's prompt; other jobs run as they are.
+func (o *proactiveOutbox) judgePrompt(job *CronJob, chat string) *CronJob {
+	o.mu.Lock()
+	frequent := o.freq[job.ID]
+	level := o.levelLocked(chat)
+	o.mu.Unlock()
+	if !frequent {
+		return job
+	}
+	j := *job
+	j.Prompt = strings.TrimRight(job.Prompt, "\n") + "\n\n" + proactiveJudgeRule(boardJobDesc(job.Description, job.Prompt, job.Exec), level)
+	return &j
 }
 
-// batch joins jobs that fire for the same chat within mergeWindow. The first one waits out the
-// window and gets back the job to run (its own, or one whose prompt holds every joined job) and
-// the ids it runs for; the others get nil and are done.
-func (o *proactiveOutbox) batch(job *CronJob) (*CronJob, []string) {
-	key := proactiveMergeKey(job)
-	o.mu.Lock()
-	if !o.freq[job.ID] {
-		// daily reports run on their own: the two 23:00 jobs of the trading chat (开盘前定向, 影子判断)
-		// must stay separate judgments
-		o.mu.Unlock()
-		return job, []string{job.ID}
+// proactiveJudgeRule: Muse's three reasons to speak up (调研 muse-grokbot-proactive-1203: 盯的事变了、
+// 要你批准、有新点子) plus the fault the user wants to hear about, from Mythos's plan (1204 §2).
+func proactiveJudgeRule(thing, level string) string {
+	thing = strings.TrimSpace(thing)
+	if thing == "" {
+		thing = "这件事"
 	}
-	if b := o.batches[key]; b != nil {
-		b.jobs = append(b.jobs, job)
-		o.mu.Unlock()
-		slog.Info("proactive: job joined a run due at the same time", "job", job.ID, "session", job.SessionKey)
-		return nil, nil
-	}
-	b := &proactiveBatch{jobs: []*CronJob{job}}
-	o.batches[key] = b
-	o.mu.Unlock()
-
-	if o.mergeWindow > 0 {
-		time.Sleep(o.mergeWindow)
-	}
-
-	o.mu.Lock()
-	delete(o.batches, key)
-	jobs := b.jobs
-	o.mu.Unlock()
-
-	ids := make([]string, 0, len(jobs))
-	descs := make([]string, 0, len(jobs))
-	for _, j := range jobs {
-		ids = append(ids, j.ID)
-		descs = append(descs, boardJobDesc(j.Description, j.Prompt, j.Exec))
-	}
-	if len(jobs) == 1 {
-		return job, ids
-	}
-	merged := *job
-	merged.Prompt = mergeCronPrompts(jobs)
-	merged.Description = strings.Join(descs, " + ")
-	slog.Info("proactive: jobs due together merged into one run", "jobs", strings.Join(ids, ","), "session", job.SessionKey)
-	return &merged, ids
-}
-
-func mergeCronPrompts(jobs []*CronJob) string {
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "【这一轮是 %d 个同时到点的定时任务，合成一轮做；要发的话合成一条发，不要分几条】\n", len(jobs))
-	for i, j := range jobs {
-		desc := strings.TrimSpace(j.Description)
-		if desc == "" {
-			desc = j.ID
-		}
-		fmt.Fprintf(&sb, "\n### %d. %s\n%s\n", i+1, desc, j.Prompt)
+	fmt.Fprintf(&sb, "【主动消息：跑完再判】这一轮是定时盯着的「%s」。先把活干完，再判断要不要打扰用户。\n", thing)
+	sb.WriteString("只有下面四种理由才发：变了（盯的事和上次说的比有新变化）、要你定（要用户拍板或批准）、出事（出了问题，你自己处理不了）、提议（一个值得提的新点子，只提议不自己建）。\n")
+	sb.WriteString("没有新东西、和上次说过的一样、或只是「一切正常」，整条回复只写 NO_REPLY。\n")
+	fmt.Fprintf(&sb, "要发的话一条只说这一件事，第一行写【%s｜理由】（理由取上面四个词之一），下面写清要用户做什么、不回会怎样；别的事不要捎带。\n", thing)
+	fmt.Fprintf(&sb, "这个聊天当前档位：%s。", level)
+	switch level {
+	case proactiveLevelLow:
+		sb.WriteString("少档只放「要你定」和「出事」，别的理由发了也会被拦下。")
+	case proactiveLevelMore:
+		sb.WriteString("多档：有变化就可以说。")
 	}
 	return sb.String()
 }
@@ -298,6 +271,7 @@ func (o *proactiveOutbox) startRun(ids []string, sessionKeys ...string) func() {
 	for _, k := range sessionKeys {
 		if k != "" {
 			o.running[k] = ids
+			delete(o.held, k)
 		}
 	}
 	o.mu.Unlock()
@@ -319,9 +293,10 @@ func (o *proactiveOutbox) anyFrequent(ids []string) bool {
 	return false
 }
 
-// checkSend: a `bothouse send` from a running frequent proactive turn needs budget in the chat it
-// goes to. Returns why it is refused, or "".
-func (o *proactiveOutbox) checkSend(fromSession, target string) string {
+// checkSend: a message from a running frequent proactive turn — its final reply or a `bothouse
+// send` — is judged here after the run (#2313): the chat's level, then min gap and the budget.
+// Returns why it is refused, or "".
+func (o *proactiveOutbox) checkSend(fromSession, target, text string) string {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	ids := o.running[fromSession]
@@ -329,15 +304,62 @@ func (o *proactiveOutbox) checkSend(fromSession, target string) string {
 		return ""
 	}
 	chat := proactiveChat(target)
+	switch level := o.levelLocked(chat); level {
+	case proactiveLevelOff:
+		return "这个聊天的主动消息已被用户调成「关」，这条没发。"
+	case proactiveLevelLow:
+		if r := proactiveReason(text); r != "要你定" && r != "出事" {
+			return "这个聊天是「少」档：只发「要你定」和「出事」，这条没发（第一行要写【事｜理由】）。"
+		}
+		return "" // 少档放行的就是要紧的，不再按间隔和上限拦
+	case proactiveLevelMore:
+		if o.bucket(chat).tokens < 1 {
+			return fmt.Sprintf("主动消息已到上限：这个聊天里定时任务连着最多发 %d 条、一小时最多 %d 条，这条没发。", proactiveCapBurst, proactiveCapPerHour)
+		}
+		return ""
+	}
 	if o.minGap {
 		if sent, ok := o.waiting[chat]; ok && o.now().Sub(sent) < proactiveMinGap {
-			return fmt.Sprintf("他没回，这个聊天两小时内已经主动发过一条了，这条先不发（过一阵再找他）。")
+			return "他没回，这个聊天两小时内已经主动发过一条了，这条先不发（过一阵再找他）。"
 		}
 	}
 	if o.bucket(chat).tokens < 1 {
 		return fmt.Sprintf("主动消息已到上限：这个聊天里定时任务连着最多发 %d 条、一小时最多 %d 条，这条没发。", proactiveCapBurst, proactiveCapPerHour)
 	}
 	return ""
+}
+
+// holdReply: the final reply of a running proactive turn in sessionKey is judged at the door. A
+// held reply is remembered so the run does not count as delivered.
+func (o *proactiveOutbox) holdReply(sessionKey, text string) string {
+	why := o.checkSend(sessionKey, sessionKey, text)
+	if why != "" {
+		o.mu.Lock()
+		o.held[sessionKey] = true
+		o.mu.Unlock()
+	}
+	return why
+}
+
+// proactiveReason reads the reason from a 【事｜理由】 first line, or "".
+func proactiveReason(text string) string {
+	line := strings.TrimSpace(text)
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	if !strings.HasPrefix(line, "【") {
+		return ""
+	}
+	end := strings.Index(line, "】")
+	if end < 0 {
+		return ""
+	}
+	head := line[len("【"):end]
+	sep := strings.LastIndexAny(head, "｜|")
+	if sep < 0 {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimLeft(head[sep:], "｜|"))
 }
 
 // delivered records that the run of ids posted a message in chat: it takes budget and starts
@@ -417,9 +439,17 @@ func (e *Engine) startProactiveRun(ids []string, sessionKeys ...string) func() {
 }
 
 func (e *Engine) proactiveDelivered(ids []string, sessionKey string) {
-	if e.proactive != nil && len(ids) > 0 {
-		e.proactive.delivered(ids, proactiveChat(sessionKey))
+	if e.proactive == nil || len(ids) == 0 {
+		return
 	}
+	e.proactive.mu.Lock()
+	held := e.proactive.held[sessionKey]
+	delete(e.proactive.held, sessionKey)
+	e.proactive.mu.Unlock()
+	if held {
+		return // the reply was held at the door (#2313); nothing went out
+	}
+	e.proactive.delivered(ids, proactiveChat(sessionKey))
 }
 
 // SetProactiveOutbox turns the outbox on or off ([proactive] enabled, #1860, user 「这个默认关一下」)

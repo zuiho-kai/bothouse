@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// Engines built by other tests run their cron jobs without the shared door: its merge wait and
-// per-chat budget would carry over between unrelated tests. The tests below use their own.
+// Engines built by other tests run their cron jobs without the shared door: its per-chat budget
+// and levels would carry over between unrelated tests. The tests below use their own.
 func init() { sharedProactiveOutbox = nil }
 
 type outboxClock struct{ t time.Time }
@@ -18,45 +18,8 @@ func (c *outboxClock) add(d time.Duration) { c.t = c.t.Add(d) }
 func newTestOutbox(c *outboxClock) *proactiveOutbox {
 	o := newProactiveOutbox()
 	o.now = c.now
-	o.mergeWindow = 0
+	o.levelsRead = true // levels in memory only, unless a test sets levelsPath
 	return o
-}
-
-// Two jobs due at the same minute for the same chat run as one turn whose prompt holds both.
-func TestProactiveOutboxMergesJobsDueTogether(t *testing.T) {
-	o := newProactiveOutbox()
-	o.mergeWindow = 200 * time.Millisecond
-	o.freq["a"], o.freq["b"], o.freq["c"] = true, true, true
-	a := &CronJob{ID: "a", Project: "p", SessionKey: "discord:100", Prompt: "想想瑞凤 A", Description: "想想瑞凤"}
-	b := &CronJob{ID: "b", Project: "p", SessionKey: "discord:100", Prompt: "想想瑞凤 B", Description: "想想瑞凤2"}
-	var wg sync.WaitGroup
-	var got [2]*CronJob
-	var ids [2][]string
-	for i, j := range []*CronJob{a, b} {
-		wg.Add(1)
-		go func(i int, j *CronJob) {
-			defer wg.Done()
-			if i == 1 {
-				time.Sleep(20 * time.Millisecond)
-			}
-			got[i], ids[i] = o.batch(j)
-		}(i, j)
-	}
-	wg.Wait()
-	if got[1] != nil || got[0] == nil {
-		t.Fatalf("want the first job to lead the merged run and the second to join it, got %v / %v", got[0], got[1])
-	}
-	if strings.Join(ids[0], ",") != "a,b" {
-		t.Fatalf("merged run ids = %v", ids[0])
-	}
-	if !strings.Contains(got[0].Prompt, "想想瑞凤 A") || !strings.Contains(got[0].Prompt, "想想瑞凤 B") || !strings.Contains(got[0].Prompt, "合成一条") {
-		t.Fatalf("merged prompt lacks a job: %q", got[0].Prompt)
-	}
-	// another chat is not merged
-	c := &CronJob{ID: "c", Project: "p", SessionKey: "discord:200", Prompt: "x"}
-	if j, _ := o.batch(c); j != c {
-		t.Fatalf("a lone job runs as itself")
-	}
 }
 
 // Hourly job: 3 unanswered messages double the gap (skip 1, then 3, then 7), then pause; an answer resets it.
@@ -145,8 +108,8 @@ func TestProactiveOutboxLeavesDailyJobsAlone(t *testing.T) {
 	}
 }
 
-// Frequent jobs in one chat share a budget: 3 at once, then about one every 10 minutes; a
-// `bothouse send` from a running turn is refused when it is spent.
+// Frequent jobs in one chat share a budget: 3 at once, then about one every 10 minutes. #2313:
+// the run still goes ahead; what it posts (final reply or `bothouse send`) is refused when spent.
 func TestProactiveOutboxCapsFrequentMessagesPerChat(t *testing.T) {
 	clk := &outboxClock{t: time.Date(2026, 11, 21, 9, 0, 0, 0, time.Local)}
 	o := newTestOutbox(clk)
@@ -159,22 +122,24 @@ func TestProactiveOutboxCapsFrequentMessagesPerChat(t *testing.T) {
 		o.delivered([]string{id}, chat)
 	}
 	d := &CronJob{ID: "d", SessionKey: chat, CronExpr: "*/20 * * * *"}
-	if ok, why := o.admit(d, chat); ok || !strings.HasPrefix(why, "cap:") {
-		t.Fatalf("4th message at once got through (ok=%v why=%q)", ok, why)
+	if ok, why := o.admit(d, chat); !ok {
+		t.Fatalf("#2313: a spent budget must not stop the run, only its message: %s", why)
 	}
-	end := o.startRun([]string{"a"}, "discord:100")
-	if why := o.checkSend("discord:100", "discord:dm-chan"); why != "" {
+	end := o.startRun([]string{"d"}, "discord:100")
+	if why := o.checkSend("discord:100", "discord:dm-chan", "【x｜变了】"); why != "" {
 		t.Fatalf("another chat has its own budget, got %q", why)
 	}
-	if why := o.checkSend("discord:100", chat); why == "" {
-		t.Fatalf("send into a spent chat was not refused")
+	if why := o.holdReply("discord:100", "【x｜变了】"); why == "" {
+		t.Fatalf("final reply into a spent chat was not held")
 	}
 	end()
-	if why := o.checkSend("discord:100", chat); why != "" {
+	if why := o.checkSend("discord:100", chat, "hi"); why != "" {
 		t.Fatalf("a send outside a scheduled turn is not limited, got %q", why)
 	}
 	clk.add(11 * time.Minute)
-	if ok, why := o.admit(d, chat); !ok {
+	end = o.startRun([]string{"d"}, "discord:100")
+	defer end()
+	if why := o.checkSend("discord:100", chat, "【x｜变了】"); why != "" {
 		t.Fatalf("budget did not refill after 10 minutes: %s", why)
 	}
 }
@@ -195,38 +160,12 @@ func TestTurnDeliveredIgnoresNoReply(t *testing.T) {
 	}
 }
 
-// Daily jobs due together (the trading chat's two 23:00 judgments) are not merged.
-func TestProactiveOutboxDoesNotMergeDailyJobs(t *testing.T) {
-	o := newProactiveOutbox()
-	o.mergeWindow = 200 * time.Millisecond
-	clk := time.Date(2026, 11, 21, 23, 0, 0, 0, time.Local)
-	o.now = func() time.Time { return clk }
-	x := &CronJob{ID: "x", Project: "p", SessionKey: "discord:9", CronExpr: "0 23 * * 1-5", Prompt: "开盘前定向"}
-	y := &CronJob{ID: "y", Project: "p", SessionKey: "discord:9", CronExpr: "0 23 * * 1-5", Prompt: "影子判断"}
-	for _, j := range []*CronJob{x, y} {
-		if ok, why := o.admit(j, "discord:9"); !ok {
-			t.Fatalf("daily job held: %s", why)
-		}
-	}
-	var wg sync.WaitGroup
-	var got [2]*CronJob
-	for i, j := range []*CronJob{x, y} {
-		wg.Add(1)
-		go func(i int, j *CronJob) { defer wg.Done(); got[i], _ = o.batch(j) }(i, j)
-	}
-	wg.Wait()
-	if got[0] != x || got[1] != y {
-		t.Fatalf("daily jobs were merged: %v %v", got[0], got[1])
-	}
-}
-
 // #1860 「这个默认关一下」: with no [proactive] setting, two hourly reminders due at the same minute
 // for the same chat each run their own turn, as before #1857; turning it on puts the door back.
 func TestProactiveOutboxOffByDefaultPassesThrough(t *testing.T) {
 	p := &cronHistoryPlatform{historyPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}}}
 	e, as, _ := newImgEngine(t, p)
 	o := newTestOutbox(&outboxClock{t: time.Now()})
-	o.mergeWindow = time.Second
 	e.proactive = o // what NewEngine holds in the bridge; off until SetProactiveOutbox(true)
 	if e.outbox() != nil {
 		t.Fatal("outbox is on without [proactive] enabled = true")
@@ -268,26 +207,33 @@ func TestProactiveOutboxMinGapWaitsForAnswer(t *testing.T) {
 
 	clk.add(time.Hour)
 	second := &CronJob{ID: "b", SessionKey: "discord:100", CronExpr: "0 * * * *"}
-	if ok, why := o.admit(second, chat); ok || !strings.HasPrefix(why, "min gap:") {
-		t.Fatalf("second message inside two hours got through (ok=%v why=%q)", ok, why)
+	if ok, why := o.admit(second, chat); !ok {
+		t.Fatalf("#2313: the min gap must not stop the run, only its message: %s", why)
 	}
 	end := o.startRun([]string{second.ID}, "discord:100")
-	if why := o.checkSend("discord:100", chat); why == "" {
+	if why := o.checkSend("discord:100", chat, "【b｜变了】"); why == "" {
 		t.Fatal("a bothouse send inside the min gap was not refused")
+	}
+	if why := o.holdReply("discord:100", "【b｜变了】"); why == "" {
+		t.Fatal("a final reply inside the min gap was not held")
 	}
 	end()
 
 	clk.add(61 * time.Minute) // 2h1m after the first
-	if ok, why := o.admit(second, chat); !ok {
+	end = o.startRun([]string{second.ID}, "discord:100")
+	if why := o.checkSend("discord:100", chat, "【b｜变了】"); why != "" {
 		t.Fatalf("min gap did not expire after two hours: %s", why)
 	}
+	end()
 	o.delivered([]string{second.ID}, chat)
 
 	// an answer in the chat resets it: the next run may speak right away
 	o.answered(chat)
 	clk.add(time.Minute)
-	if ok, why := o.admit(first, chat); !ok {
-		t.Fatalf("after an answer the chat speaks again, got skipped: %s", why)
+	end = o.startRun([]string{second.ID}, "discord:100")
+	defer end()
+	if why := o.checkSend("discord:100", chat, "【b｜变了】"); why != "" {
+		t.Fatalf("after an answer the chat speaks again, got held: %s", why)
 	}
 }
 
