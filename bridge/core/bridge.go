@@ -59,6 +59,7 @@ type bridgeAdapter struct {
 
 // bridgeReplyCtx carries the information needed to route replies back to the adapter.
 type bridgeReplyCtx struct {
+	confirmedReset *confirmedSessionReset
 	// Live provenance is never serialized or reconstructed from a reply handle.
 	inboundAdapter *bridgeAdapter
 	Platform       string `json:"platform"`
@@ -110,21 +111,22 @@ type bridgeRegister struct {
 }
 
 type bridgeMessage struct {
-	FromBot        *bool             `json:"from_bot,omitempty"`
-	Mentioned      bool              `json:"mentioned,omitempty"`
-	Direct         bool              `json:"direct,omitempty"`
-	AddressedOther bool              `json:"addressed_other,omitempty"`
-	Type           string            `json:"type"`
-	MsgID          string            `json:"msg_id"`
-	SessionKey     string            `json:"session_key"`
-	UserID         string            `json:"user_id"`
-	UserName       string            `json:"user_name,omitempty"`
-	Content        string            `json:"content"`
-	ReplyCtx       string            `json:"reply_ctx"`
-	Project        string            `json:"project,omitempty"`
-	Images         []bridgeImageData `json:"images,omitempty"`
-	Files          []bridgeFileData  `json:"files,omitempty"`
-	Audio          *bridgeAudioData  `json:"audio,omitempty"`
+	ResetTarget    *sessionResetTarget `json:"reset_target,omitempty"`
+	FromBot        *bool               `json:"from_bot,omitempty"`
+	Mentioned      bool                `json:"mentioned,omitempty"`
+	Direct         bool                `json:"direct,omitempty"`
+	AddressedOther bool                `json:"addressed_other,omitempty"`
+	Type           string              `json:"type"`
+	MsgID          string              `json:"msg_id"`
+	SessionKey     string              `json:"session_key"`
+	UserID         string              `json:"user_id"`
+	UserName       string              `json:"user_name,omitempty"`
+	Content        string              `json:"content"`
+	ReplyCtx       string              `json:"reply_ctx"`
+	Project        string              `json:"project,omitempty"`
+	Images         []bridgeImageData   `json:"images,omitempty"`
+	Files          []bridgeFileData    `json:"files,omitempty"`
+	Audio          *bridgeAudioData    `json:"audio,omitempty"`
 }
 
 type bridgeCardAction struct {
@@ -882,7 +884,7 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 		}
 
 		switch base.Type {
-		case "message":
+		case "message", "confirmed_new_session":
 			adapter.handleMessage(raw)
 		case "card_action":
 			adapter.handleCardAction(raw)
@@ -932,6 +934,22 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		Mentioned:      m.Mentioned,
 		Direct:         m.Direct,
 		AddressedOther: m.AddressedOther,
+	}
+	if m.Type == "confirmed_new_session" {
+		if m.ResetTarget == nil || m.MsgID == "" || m.Content != "/new" || m.ResetTarget.SessionKey != m.SessionKey || m.ResetTarget.Revision == "" {
+			return
+		}
+		msg.ReplyCtx.(*bridgeReplyCtx).confirmedReset = &confirmedSessionReset{
+			target: *m.ResetTarget, manager: ref.engine.sessions,
+			result: func(id string, ok bool) {
+				if err := writeJSON(a.conn, &a.writeMu, map[string]any{
+					"type": "session_reset_result", "msg_id": m.MsgID, "project": m.Project,
+					"session_key": m.SessionKey, "ok": ok, "active_session_id": id,
+				}); err != nil {
+					slog.Debug("bridge: reset result unavailable", "error", err)
+				}
+			},
+		}
 	}
 	// Older adapters omit actor classification; their existing chat path is
 	// preserved, but omission must not attest a human for proactive admission.

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -429,6 +430,9 @@ type sessionSnapshot struct {
 // SessionManager supports multiple named sessions per user with active-session tracking.
 // It can persist state to a JSON file and reload on startup.
 type SessionManager struct {
+	resetEpoch    string
+	activation    map[string]string
+	resetting     map[string]bool
 	mu            sync.RWMutex
 	sessions      map[string]*Session
 	activeSession map[string]string
@@ -447,6 +451,9 @@ type SessionManager struct {
 
 func NewSessionManager(storePath string) *SessionManager {
 	sm := &SessionManager{
+		resetEpoch:    rand.Text(),
+		activation:    make(map[string]string),
+		resetting:     make(map[string]bool),
 		sessions:      make(map[string]*Session),
 		activeSession: make(map[string]string),
 		userSessions:  make(map[string][]string),
@@ -527,7 +534,7 @@ func (sm *SessionManager) createLocked(userKey, name string) *Session {
 		histRewrite: true,
 	}
 	sm.sessions[id] = s
-	sm.activeSession[userKey] = id
+	sm.setActiveLocked(userKey, id)
 	sm.userSessions[userKey] = append(sm.userSessions[userKey], id)
 	return s
 }
@@ -539,7 +546,7 @@ func (sm *SessionManager) SwitchSession(userKey, target string) (*Session, error
 	for _, sid := range sm.userSessions[userKey] {
 		s := sm.sessions[sid]
 		if s != nil && (s.ID == target || s.Name == target) {
-			sm.activeSession[userKey] = s.ID
+			sm.setActiveLocked(userKey, s.ID)
 			sm.saveLocked()
 			return s, nil
 		}
@@ -564,7 +571,7 @@ func (sm *SessionManager) SwitchToAgentSession(userKey, agentSID, agentName, sum
 		aid := s.AgentSessionID
 		s.mu.Unlock()
 		if aid == agentSID {
-			sm.activeSession[userKey] = s.ID
+			sm.setActiveLocked(userKey, s.ID)
 			sm.saveLocked()
 			return s
 		}
@@ -808,7 +815,7 @@ func (sm *SessionManager) deleteByIDLocked(id string) {
 			}
 		}
 		if sm.activeSession[userKey] == id {
-			delete(sm.activeSession, userKey)
+			sm.setActiveLocked(userKey, "")
 		}
 	}
 }
@@ -1141,7 +1148,7 @@ func (sm *SessionManager) PruneDuplicateSessions(mergeHistory bool) PruneResult 
 		}
 		_, baseChat, _ := ParseSessionKey(userKey)
 		if keep, ok := kept[baseChat]; ok {
-			sm.activeSession[userKey] = keep.ID
+			sm.setActiveLocked(userKey, keep.ID)
 		}
 	}
 
