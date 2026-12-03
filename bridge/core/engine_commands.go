@@ -633,7 +633,7 @@ func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 	}
 	const reason = "用户发了 /new"
 	if rc, ok := msg.ReplyCtx.(*bridgeReplyCtx); ok && rc.confirmedReset != nil {
-		if !e.confirmedNewSession(rc.confirmedReset, sessions, interactiveKey, msg.SessionKey, name, reason) {
+		if !rc.confirmedReset.apply(e, sessions, interactiveKey, msg.SessionKey, name, reason) {
 			return
 		}
 	} else {
@@ -659,10 +659,10 @@ func (e *Engine) startFreshSession(sessions *SessionManager, interactiveKey, ses
 
 	sessions.mu.Lock()
 	defer sessions.mu.Unlock()
-	e.finishNewSessionLocked(sessions, sessionKey, name, handoffReason)
+	sessions.finishNewSessionLocked(e.agent, sessionKey, name, handoffReason)
 }
 
-func (e *Engine) finishNewSessionLocked(sessions *SessionManager, sessionKey, name, handoffReason string) *Session {
+func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, name, handoffReason string) *Session {
 	old := sessions.sessions[sessions.activeSession[sessionKey]]
 	if old == nil {
 		old = sessions.createLocked(sessionKey, "default")
@@ -676,7 +676,7 @@ func (e *Engine) finishNewSessionLocked(sessions *SessionManager, sessionKey, na
 	// maomao fork: the fresh context inherits the old transcript's tail. The
 	// channel backfill keeps its own window: a message marked seen may never
 	// have reached the old context (dropped from the queue by this /new).
-	if _, ok := e.agent.(SessionHandoffReader); ok {
+	if _, ok := agent.(SessionHandoffReader); ok {
 		if oldAgentID != "" && oldAgentID != ContinueSession {
 			fresh.SetHandoffFrom(oldAgentID, handoffReason)
 		} else if pendingFrom != "" {

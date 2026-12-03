@@ -42,7 +42,7 @@ func (sm *SessionManager) resetTarget(key string) sessionResetTarget {
 	return sm.resetTargetLocked(key)
 }
 
-func (e *Engine) confirmedNewSession(request *confirmedSessionReset, sm *SessionManager, interactiveKey, key, name, reason string) bool {
+func (request *confirmedSessionReset) apply(e *Engine, sm *SessionManager, interactiveKey, key, name, reason string) bool {
 	// Capture the identities before checking the activation. Cleanup must not
 	// detach a replacement that another turn installed during a slow Close.
 	e.interactiveMu.Lock()
@@ -75,7 +75,7 @@ func (e *Engine) confirmedNewSession(request *confirmedSessionReset, sm *Session
 		request.result(current.SessionID, false)
 		return false
 	}
-	fresh := e.finishNewSessionLocked(sm, key, name, reason)
+	fresh := sm.finishNewSessionLocked(e.agent, key, name, reason)
 	sm.mu.Unlock()
 	request.result(fresh.ID, true)
 	return true

@@ -94,10 +94,10 @@ func TestConfirmedSessionResetEmptyAndRestart(t *testing.T) {
 		t.Fatal("confirmation survived manager replacement")
 	}
 	req := &confirmedSessionReset{target: before, manager: sm, result: func(string, bool) {}}
-	if !e.confirmedNewSession(req, sm, key, key, "", "test") || len(sm.ListSessions(key)) != 2 {
+	if !req.apply(e, sm, key, key, "", "test") || len(sm.ListSessions(key)) != 2 {
 		t.Fatal("first reset must preserve default-session semantics")
 	}
-	if e.confirmedNewSession(req, sm, key, key, "", "test") {
+	if req.apply(e, sm, key, key, "", "test") {
 		t.Fatal("unbound confirmation reused")
 	}
 }
