@@ -411,7 +411,12 @@ def overview_title(topic, pages):
     for c in (" ".join(w[1:]), " ".join(w[:-1]), name):
         if len(c) >= 8 and not title_problems(c):
             return c
-    return name
+    seg = name.split("-")  # 目录名也超长（如 paper-trade-px-quickprice 25 字）：去掉前面的限定词，留后面具体的部分
+    for i in range(1, len(seg)):
+        c = "-".join(seg[i:])
+        if len(c) >= 8 and not title_problems(c):
+            return c
+    return name if not title_problems(name) else name[:TITLE_MAX]
 
 
 # ---- 读现有的帖、查毛病 ----
@@ -434,6 +439,20 @@ def threads(pages):
                 if not d["title"]:
                     d["title"], d["desc"] = t.title, t.desc
     return out
+
+
+def has_live(pages):
+    """主题里有没有非历史楼。没有（整页都在「## 历史」节）就没有楼能当结论，分不出合格的帖：不进夜间分帖。"""
+    return any(not f["hist"] for ls in pages.values() for f in floors(ls))
+
+
+_MARK = re.compile(r"<!-- 帖 t[0-9a-f]{10}·")
+
+
+def broken_tags(pages, cells):
+    """cells = [(页, 行下标)]：行里有「<!-- 帖 t…·」却不是合法的行尾标注（被截断缺 -->、或标注后面还跟着正文）的行。
+    place 会在这种行尾再追加一个标注，去标注比对时 FLOOR_TAG 从第一个残片吃到行尾，原文被吃掉 → 必报「行文变了」。"""
+    return [(p, k) for p, k in cells if _MARK.search(pages[p][k]) and not FLOOR_TAG.search(pages[p][k])]
 
 
 def untagged(pages):
@@ -500,6 +519,8 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                "con": t["cons"][0] if t["cons"] else None} for tid, t in th.items()}
     touched = set()
     hint = ""
+    if mode != "links" and not any(not f["hist"] for f in info.values()):
+        return None, rep  # 整个主题都在历史节：没有楼能当结论，每帖必败机器验（结论楼在历史节），不问模型
     if mode == "repair":
         for tid, bad in problems(lines).items():
             if any(b.startswith(SIZE) for b in bad):
@@ -525,7 +546,13 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
     items = [x for x in order if x not in placed]
     new = {}  # 新帖：key → {title, desc, floors, con}
     if items and mode != "links":
-        ex = list(T)
+        bt = broken_tags(lines, items)
+        if bt:  # 行尾标注残缺的行：落了必报「行文变了」，不白问模型；这行要人先修
+            p, k = bt[0]
+            rep["errors"].append(f"{p}:{k + 1} 行尾标注残缺（被截断或后面还有正文），先修这行再分帖（共 {len(bt)} 行）")
+            say(f"forum {topic}: {rep['errors'][-1]}"[:300])
+            return None, rep
+        ex = [x for x in T if any(not info[c]["hist"] for c in T[x]["floors"])]  # 楼全在历史节的旧帖不接新楼（它当不了结论楼）
         xs = [{"page": p, "sec": info[(p, k)]["sec"], "text": lines[p][k]} for p, k in items]
         feedback, got, llmjson = "", None, _llmjson()
         try:
@@ -598,7 +625,8 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
             live_total = sum(1 for f in info.values() if not f["hist"])
             live = lambda fl: sum(1 for x in fl if not info[x]["hist"])
             if live_total < MIN_FLOORS and len(T) + len(new) > 1:  # 主题不够：只许一帖
-                keep = max(T, key=lambda x: len(T[x]["floors"])) if T else next(iter(new))
+                keep = max(list(T) + list(new), key=lambda x: (live((T.get(x) or new[x])["floors"]) > 0, x in T,
+                                                               len((T.get(x) or new[x])["floors"])))
                 pool = T if keep in T else new
                 for x in [x for x in list(T) + list(new) if x != keep]:
                     pool[keep]["floors"] += (T.pop(x) if x in T else new.pop(x))["floors"]
@@ -621,6 +649,24 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
                         (T.get(big) or new.get(big))["floors"] += new.pop(o)["floors"]
                         touched.add(big) if big in T else None
                         fixes.append(f"总览帖「{over}」不够 {MIN_FLOORS} 条，并进楼最多的帖")
+            # 楼全在历史节的帖（新帖，或接了新楼的旧帖）当不了结论楼：这次新分来的楼并进有非历史楼的帖（旧楼不动）
+            fresh = set(items)
+            for x in [y for y in list(T) + list(new) if not live((T.get(y) or new[y])["floors"])]:
+                cur = T.get(x) or new[x]
+                mv = [f for f in cur["floors"] if f in fresh]
+                sinks = [y for y in list(T) + list(new) if y != x and live((T.get(y) or new[y])["floors"])]
+                if not mv or not sinks:
+                    continue
+                k = next((y for y in sinks if (T.get(y) or new[y])["title"] == over), None) or max(
+                    sinks, key=lambda y: live((T.get(y) or new[y])["floors"]))
+                cur["floors"] = [f for f in cur["floors"] if f not in fresh]
+                if x in new:
+                    new.pop(x)
+                else:
+                    touched.discard(x)
+                (T.get(k) or new[k])["floors"] += mv
+                touched.add(k) if k in T else None
+                fixes.append(f"帖「{cur['title']}」楼全在历史节，新楼并进「{(T.get(k) or new[k])['title']}」")
     if not touched and not new:
         return None, rep
     plan_ = []
