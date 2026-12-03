@@ -145,6 +145,8 @@ Open **All features → Task tracker** in the dashboard for a live map of workin
 
 Desktop pet chat gives each bound role its own conversation and follows the role’s usual session settings. [Desktop pet guide](docs/plugins/desktop-pet.md)
 
+A bound pet can respond to Twitch viewers using a separate livestream conversation. [Twitch setup](docs/plugins/desktop-pet.md#twitch-livestream-chat)
+
 <a id="screenshots"></a>
 
 <table>

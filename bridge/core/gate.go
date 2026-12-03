@@ -473,7 +473,8 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		msg.Mentioned = true
 	}
 	busy := session.Busy()
-	if g == nil || msg.IsPermissionResponse || (ownerDM && !busy) {
+	_, queuedRoom := p.(QueuedRoomPlatform)
+	if g == nil || msg.IsPermissionResponse || (!busy && (ownerDM || (queuedRoom && msg.Guest))) {
 		msg.burstDone = false // held while busy, released after the turn ended: nothing left to judge
 		if !msg.IsPermissionResponse {
 			if g == nil && !ownerDM && e.suppressUnaddressedGroup(p, msg) {

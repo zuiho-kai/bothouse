@@ -17,3 +17,24 @@ bothouse pet stop     # 关掉
 - 需要本机有 Node.js 22.12+（npm）且管理页已开（`bothouse web` 会打开它）。本地调试用 `BOTHOUSE_PET_DIR` 指向编好的 `plugins/desktop-pet`，或用 `BOTHOUSE_PET_PACKAGE` 指定别的包。桌宠外观、大小、动画沿用 dsh-pet 自己的配置（`$DSH_HOME/dsh-pet/main-config.jsonc`，默认 `~/.dsh`）。
 
 在对话框输入 `/new` 可开启新的桌面会话，包括后端支持的上下文交接。消息走普通聊天入口，支持排队、聊天命令和文字审批。桌宠在收到回复或审批提示时弹出气泡。桌宠对话的桥接错误会跟随菜单语言显示。设置页读取当前桌面会话的历史，删除显示记录不会改变模型上下文。旧版桌宠记录保留在原来的记忆文件里。
+
+## Twitch livestream chat
+
+Add a Twitch platform to the project for the role that should answer viewers. Bind that role to a pet as described above. Use a Twitch application client ID and a user access token with the `user:read:chat` scope. The `user_id` belongs to the token owner, and `broadcaster_id` identifies the channel to listen to. [Twitch authentication guide](https://dev.twitch.tv/docs/chat/authenticating/)
+
+Set `TWITCH_ACCESS_TOKEN` in the bridge process environment, then add the platform to the role's `config.toml` project.
+
+~~~toml
+[[projects.platforms]]
+type = "twitch"
+
+[projects.platforms.options]
+client_id = "your-twitch-client-id"
+broadcaster_id = "123456"
+user_id = "654321"
+blocked_terms = ["example blocked phrase"]
+~~~
+
+After the bridge starts the adapter, a viewer can send a line in that Twitch channel. Chat uses the `twitch:<broadcaster_id>` session within the selected role. Viewer messages arrive as guest chat, and the pet displays replies as speech bubbles. If Twitch rejects an expired token, update the token and restart the bridge.
+
+Each room can hold 32 pending entries. Ordinary chat has a five-second viewer cooldown. Matching pending messages from the same viewer merge for two seconds, and Bits cheers and gift subscriptions take priority.

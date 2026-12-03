@@ -20,9 +20,11 @@ const (
 
 // Message is a viewer event normalized by a livestream adapter.
 type Message struct {
-	ViewerID string
-	Text     string
-	Kind     Kind
+	ID         string
+	ViewerID   string
+	ViewerName string
+	Text       string
+	Kind       Kind
 }
 
 // Entry retains the first message. Count includes the original and any merged repeats.
