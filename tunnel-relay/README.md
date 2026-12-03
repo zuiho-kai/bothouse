@@ -3,10 +3,18 @@
 bothouse 跨机连接的自托管中继（#2314 第一阶段：中继本体）。两台电脑都主动往外连中继，中继只按 hostId 转发密文，不读内容、没有账号。
 
 ```bash
-npm ci && node scripts/demo.mjs            # 本机起中继 + 假宿主 + 假访问端，打印每一步，最后 OK
-node --test test/*.test.mjs                # 单测
-node scripts/demo.mjs https://<你的中继>   # 对已部署的中继走一遍（有准入码时设 RELAY_ADMISSION_CODE）
+npm ci && node scripts/demo.mjs
+node --test test/*.test.mjs
 ```
+
+The demo runs a desktop relay, a mock host, and a mock visitor on one machine.
+It verifies signed registration and key lookup, streams a mock reply, and
+prints `OK`. The local run uses loopback and base64url-encoded mock payloads
+to demonstrate the transport.
+
+To check a deployment, run `node scripts/demo.mjs https://relay.example.org`
+against a desktop relay with forwarding enabled. Set `RELAY_ADMISSION_CODE`
+in the environment if the relay requires an operator code for first-time hosts.
 
 ## Desktop tunnel
 
