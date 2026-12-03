@@ -635,8 +635,10 @@ level = "info" # debug, info, warn, error
 # Image Generation / 生图（可选，默认关闭）
 # =============================================================================
 # Opt-in only: a picture costs money, so nothing runs unless enabled = true and
-# api_key is set. When on, the panel gets a 生图 page and the management API gets
-# /api/v1/image-gen.生成结果只写成本地文件并返回路径，不会自动发到任何频道；
+# api_key is set. The 生图 page can still show saved pictures from out_dir when
+# generation is unavailable. With generation off, viewing requires a management token.
+# 生图关闭后，登录管理面板仍可在「生图 → 最近生成」取回 out_dir 中的图片。
+# 生成结果只写成本地文件并返回路径，不会自动发到任何频道；
 # 要发出去请用 `bothouse send --image <path>`，由你决定发给谁。
 #
 # 只支持 OpenAI 兼容的 /images/generations 接口（b64_json 或 url 都认）。
@@ -645,7 +647,7 @@ level = "info" # debug, info, warn, error
 # [image_gen]
 # enabled  = false           # 默认关闭 / off unless you turn it on
 # provider = "openai"        # 目前只支持 "openai"
-# out_dir  = ""              # 留空 = <data_dir>/images；只能指在 data_dir 里面（取图接口不带 token）
+# out_dir  = ""              # 留空 = <data_dir>/images；只能指在 data_dir 里面
 #
 # [image_gen.openai]
 # api_key  = "sk-xxx"
