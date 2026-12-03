@@ -911,6 +911,7 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=ctxsvc.prewarm, daemon=True).start()
     if SCORER_KIND != "none":
         try:
             judge("你好", False, [])  # warm up (first forward compiles kernels / first remote call)

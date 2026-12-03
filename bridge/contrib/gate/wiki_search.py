@@ -5,7 +5,7 @@
 
     python3 wiki_search.py <wiki 目录> <查询>
 """
-import collections, datetime, math, re, sys
+import collections, datetime, math, os, re, sys
 from pathlib import Path
 
 TOP = 10  # 来源：原 search.py，作者回放评测测的是「前 10 行含目标页」
@@ -58,14 +58,20 @@ def toks(text):
 
 
 def _pages(root):
-    for p in sorted(root.rglob("*.md")):
-        rel = p.relative_to(root)
-        if len(rel.parts) < 2 or p.name == "README.md" or rel.parts[0] == "bin" \
-                or any(x.startswith(".") for x in rel.parts):
+    """wiki 页：每一级目录都有 README.md 的 *.md（没有的是脚本写的数据目录，不是子域）。
+    边走边剪：点开头的目录、顶层 bin、没 README.md 的目录整棵不进。12-03 实测 ~/wiki 的 .ingest-archives 有 5.7 万个 .md，
+    原先 rglob 全走一遍再筛，建索引 2.2 秒里 1.4 秒花在这（#2556）。"""
+    root = Path(root)
+    found = []
+    for d, dirs, files in os.walk(root, followlinks=True):
+        top = Path(d) == root
+        dirs[:] = [x for x in dirs if not x.startswith(".") and not (top and x == "bin")
+                   and (Path(d) / x / "README.md").exists()]
+        if top:
             continue
-        # 每一级目录都要有 README.md：没有的是脚本写的数据目录，不是子域
-        if all((root.joinpath(*rel.parts[:i]) / "README.md").exists() for i in range(1, len(rel.parts))):
-            yield rel.as_posix(), p.read_text(encoding="utf-8-sig", errors="ignore").split("\n")
+        found += [Path(d) / f for f in files if f.endswith(".md") and f != "README.md" and not f.startswith(".")]
+    for p in sorted(found):
+        yield p.relative_to(root).as_posix(), p.read_text(encoding="utf-8-sig", errors="ignore").split("\n")
 
 
 # 楼层帖标注（语法同 wiki 程序 forum_rules.TAG，这里只取帖编号和一楼带的题、述；本文件要能单独装，不 import forum_rules，
@@ -109,6 +115,10 @@ class Index:
                 th_text.setdefault(th, heads.get(rel, ""))
             self.thread.append(th)
             self.lines.append((rel, ln, line, toks(body)))
+        self._stats(th_text)
+
+    def _stats(self, th_text):
+        """self.lines、self.thread 定好后算打分表（行的 BM25 + 帖字段 BM25）。"""
         self.thread_title = th_text
         today = datetime.date.today()
         self.decay = [decay(l[2], today) for l in self.lines]
@@ -134,6 +144,16 @@ class Index:
         for th, v in tt.items():
             for t, c in collections.Counter(v).items():
                 self.tinv[t].append((th, c))
+
+    def subset(self, keep):
+        """只含 keep（{(页, 行号)}）这些行的子索引，帖归属和帖标题沿用本索引；同一套构建，字段不会漏（#2556：
+        ctxsvc._decisions 原先手抄字段，11-30 加帖字段后漏了 tinv，定案块每次报错被吞，一次没推出去）。"""
+        d = Index.__new__(Index)
+        d.desc = self.desc
+        pick = [i for i, l in enumerate(self.lines) if (l[0], l[1]) in keep]
+        d.lines, d.thread = [self.lines[i] for i in pick], [self.thread[i] for i in pick]
+        d._stats({th: self.thread_title.get(th, "") for th in set(d.thread)})
+        return d
 
     def search(self, query, k=TOP):
         """前 k 行：(相对 wiki 的路径, 行号（从 1 起）, 原文)。"""
