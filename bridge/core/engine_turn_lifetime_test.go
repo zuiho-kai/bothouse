@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -411,5 +412,25 @@ func TestTurnEnd_ResumeWaitsForPreviousProcessClose(t *testing.T) {
 		e.cleanupInteractiveState(key, next)
 	case <-time.After(time.Second):
 		t.Fatal("resume did not continue after close")
+	}
+}
+
+// A closer can already own the process (it is no longer in interactiveStates)
+// when Stop finishes joining the reader that scheduled the close.
+func TestLateAgentCloseSkipsJournalAfterStop(t *testing.T) {
+	e := newTurnLifetimeEngine(t, strictTurnLifetimeAgent{&turnLifetimeAgent{}})
+	e.dataDir = t.TempDir()
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	as := &turnLifetimeSession{id: "detached"}
+	done := make(chan struct{})
+	e.closeAgentSessionAndSignal("test:chat", as, done)
+	<-done
+	if !as.closed.Load() {
+		t.Fatal("detached agent process was not closed")
+	}
+	if _, err := os.Stat(filepath.Dir(TurnJournalPath(e.dataDir, e.name))); !os.IsNotExist(err) {
+		t.Fatalf("late close touched the journal directory after Stop: %v", err)
 	}
 }
