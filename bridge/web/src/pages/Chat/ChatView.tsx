@@ -15,6 +15,7 @@ import {
   type BridgeConfig, type BridgeIncoming, type BridgeStatus,
 } from '@/hooks/useBridgeSocket';
 import CommandPalette, { type SlashCommand, slashCommands } from './CommandPalette';
+import NewSessionDialog from './NewSessionDialog';
 import SessionDrawer from './SessionDrawer';
 import CommandResultPanel, { type CommandResult } from './CommandResultPanel';
 import Markdown from 'react-markdown';
@@ -323,6 +324,7 @@ export default function ChatView() {
 
   // UI state
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [newSessionView, setNewSessionView] = useState<{ project: string; selected: string; key: string; id: string }>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [cmdResult, setCmdResult] = useState<CommandResult | null>(null);
 
@@ -347,6 +349,7 @@ export default function ChatView() {
     let cancelled = false;
     setLoading(true);
     setLoadedSession(undefined);
+    setNewSessionView(undefined);
     setMessages([]);
     setCmdResult(null);
     pendingCmdRef.current = null;
@@ -389,7 +392,7 @@ export default function ChatView() {
     cmdPanelRef.current = cmdResult?.command ?? null;
   }, [cmdResult]);
 
-  const switchToSession = useCallback((s: Session) => {
+  const switchToSession = useCallback((s: Pick<Session, 'id'>) => {
     setDrawerOpen(false);
     setSearchParams(params => {
       const next = new URLSearchParams(params);
@@ -495,7 +498,7 @@ export default function ChatView() {
     }
   }, []);
 
-  const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck } = useBridgeSocket({
+  const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck, resetSession } = useBridgeSocket({
     bridgeCfg: sessionKey ? bridgeCfg : null,
     sessionKey,
     projectName: projectName || '',
@@ -561,12 +564,11 @@ export default function ChatView() {
     sendCardAction(value);
   }, [bridgeStatus, sendCardAction]);
 
-  const handleNewSession = useCallback(() => {
-    if (bridgeStatus !== 'connected') return;
-    setMessages(prev => [...prev, { id: `user-${Date.now()}`, role: 'user', content: '/new' }]);
-    bridgeSend('/new');
+  const handleNewSession = () => {
+    if (!projectName || !sessionKey || loading) return;
+    setNewSessionView({ project: projectName, selected: selectedSessionId, key: sessionKey, id: currentSession?.id || selectedSessionId });
     setDrawerOpen(false);
-  }, [bridgeStatus, bridgeSend]);
+  };
 
   const canSend = !!sessionKey && !loading && bridgeStatus === 'connected';
 
@@ -748,6 +750,11 @@ export default function ChatView() {
         onSelect={switchToSession}
         onNewSession={handleNewSession}
       />
+
+      {newSessionView && newSessionView.project === projectName && newSessionView.selected === selectedSessionId && newSessionView.key === sessionKey &&
+        <NewSessionDialog project={newSessionView.project} sessionKey={sessionKey} viewedId={newSessionView.id}
+          send={resetSession} onClose={() => setNewSessionView(undefined)}
+          onCreated={id => { setNewSessionView(undefined); switchToSession({ id }); }} />}
 
       {/* Command result panel */}
       <CommandResultPanel

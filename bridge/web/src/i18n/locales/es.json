@@ -450,6 +450,14 @@
     "sendPath": "Ruta de envío (API saliente)"
   },
   "chat": {
+    "newImpact": "Crear una sesión borrará todo el historial de mensajes de la sesión activa «{{session}}» de este panel. Ya no podrás consultarlo aquí.",
+    "newEmpty": "Aún no hay una sesión activa aquí. Se creará una nueva.",
+    "newOther": "Estás viendo otra conversación. Abre la sesión activa antes de decidir si quieres borrar su historial.",
+    "newOpenActive": "Abrir la sesión activa",
+    "newConfirm": "Crear sesión",
+    "newChanged": "La sesión activa ha cambiado o hay otra creación en curso. Esta solicitud no ha borrado el historial.",
+    "newUnavailable": "No se pudo verificar la sesión. Comprueba que el servicio esté actualizado y vuelve a abrir este diálogo.",
+    "newUnconfirmed": "No se recibió el resultado. Consulta la lista de sesiones.",
     "noChats": "No hay proyectos",
     "noMessages": "No hay mensajes",
     "sessions": "Lista de sesiones",
