@@ -206,6 +206,8 @@
     }
   },
   "sessions": {
+    "loadEarlier": "以前のメッセージを読み込む",
+    "retryEarlier": "読み込みに失敗しました。再試行",
     "title": "セッション",
     "id": "ID",
     "sessionKey": "セッションキー",

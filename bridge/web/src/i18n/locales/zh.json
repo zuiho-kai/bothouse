@@ -210,6 +210,8 @@
     }
   },
   "sessions": {
+    "loadEarlier": "加载更早消息",
+    "retryEarlier": "加载失败，重试",
     "title": "会话",
     "id": "编号",
     "sessionKey": "会话键",

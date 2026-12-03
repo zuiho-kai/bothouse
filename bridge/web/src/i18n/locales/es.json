@@ -206,6 +206,8 @@
     }
   },
   "sessions": {
+    "loadEarlier": "Cargar mensajes anteriores",
+    "retryEarlier": "Error al cargar. Reintentar",
     "title": "Sesiones",
     "id": "ID",
     "sessionKey": "Clave de sesión",

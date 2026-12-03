@@ -8,6 +8,8 @@ import {
 import { Badge, Button } from '@/components/ui';
 import { getSession, type SessionDetail } from '@/api/sessions';
 import { getProject, shownName } from '@/api/projects';
+import { EarlierHistoryButton } from '@/components/EarlierHistoryButton';
+import { HISTORY_PAGE_SIZE, historyRows, useEarlierHistory } from '@/hooks/useEarlierHistory';
 import { useSessionModel } from '@/hooks/useSessionModel';
 import { useBridgeSocket, fetchBridgeConfig, type BridgeConfig, type BridgeIncoming, type BridgeStatus } from '@/hooks/useBridgeSocket';
 import Markdown from 'react-markdown';
@@ -279,34 +281,36 @@ export default function SessionChat() {
   const previewHandleCounter = useRef(0);
 
   const sessionKey = session?.session_key || '';
+  const earlier = useEarlierHistory(project, session);
+  const visibleMessages: ChatMsg[] = [...earlier.rows, ...messages];
   const sessionModel = useSessionModel(project, session?.id === id ? sessionKey : '', id);
 
   // Load session data + bridge config
+  const loadVersion = useRef(0);
   const fetchSession = useCallback(async () => {
     if (!project || !id) return;
+    const version = ++loadVersion.current;
     try {
       setLoading(true);
       const [data, cfg] = await Promise.all([
-        getSession(project, id, 200),
+        getSession(project, id, HISTORY_PAGE_SIZE),
         fetchBridgeConfig(),
       ]);
+      if (loadVersion.current !== version) return;
       setSession(data);
       setBridgeCfg(cfg);
-      if (data.history) {
-        setMessages(data.history.map((h, i) => ({
-          id: `hist-${i}`,
-          role: h.role as 'user' | 'assistant',
-          content: h.content,
-          format: 'markdown',
-          timestamp: h.timestamp,
-        })));
-      }
+      setMessages(historyRows(data));
     } finally {
-      setLoading(false);
+      if (loadVersion.current === version) setLoading(false);
     }
   }, [project, id]);
 
-  useEffect(() => { fetchSession(); }, [fetchSession]);
+  useEffect(() => {
+    setSession(null);
+    setMessages([]);
+    void fetchSession();
+    return () => { loadVersion.current++; };
+  }, [fetchSession]);
 
   // Handle bridge incoming messages
   const handleBridgeMessage = useCallback((msg: BridgeIncoming) => {
@@ -413,10 +417,10 @@ export default function SessionChat() {
     onMessage: handleBridgeMessage,
   });
 
-  // Scroll to bottom on new messages
+  const { readingEarlier } = earlier;
   useEffect(() => {
-    messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, typing]);
+    if (!readingEarlier.current) messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, typing, readingEarlier]);
 
   const handleSend = useCallback(() => {
     if (!input.trim() || bridgeStatus !== 'connected') return;
@@ -451,7 +455,7 @@ export default function SessionChat() {
   const canSend = bridgeStatus === 'connected';
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 animate-fade-in">
+    <div className="flex h-[calc(100dvh-8rem)] flex-col animate-fade-in">
       {/* Header */}
       <div data-ui="chat-header" className="flex items-center justify-between pb-4 border-b border-gray-200 dark:border-gray-800">
         <div className="flex items-center gap-3">
@@ -477,15 +481,16 @@ export default function SessionChat() {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto py-6 space-y-5">
+      <div ref={earlier.viewport} onScroll={earlier.onScroll} className="flex-1 overflow-y-auto py-6 space-y-5">
+        {earlier.before > 0 && <EarlierHistoryButton status={earlier.status} load={earlier.load} />}
         {messages.length === 0 && !loading && (
           <p className="text-center text-sm text-gray-400 py-12">{t('sessions.noMessages')}</p>
         )}
-        {messages.map((msg) => {
+        {visibleMessages.map((msg) => {
           const isUser = msg.role === 'user';
           const isEmpty = !msg.content && !msg.card && !msg.buttons && !msg.imageUrl && !msg.fileName;
           return (
-            <div key={msg.id} className={cn('flex gap-3', isUser ? 'justify-end' : 'justify-start')}>
+            <div key={msg.id} data-history-row={msg.id} className={cn('flex gap-3', isUser ? 'justify-end' : 'justify-start')}>
               {!isUser && (
                 <div className="w-8 h-8 rounded-lg bg-accent/10 flex items-center justify-center shrink-0 mt-1">
                   <Bot size={16} className="text-accent" />

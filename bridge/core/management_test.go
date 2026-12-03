@@ -473,6 +473,43 @@ func TestMgmt_SessionDetail(t *testing.T) {
 	}
 }
 
+// Earlier pages use absolute positions so a new turn cannot shift page boundaries.
+func TestMgmt_SessionHistoryPages(t *testing.T) {
+	_, ts, e := testManagementServer(t, "tok")
+	s := e.sessions.GetOrCreateActive("reader")
+	for _, text := range []string{"first", "repeat", "repeat", "last"} {
+		s.AddHistory("user", text)
+	}
+	url := ts.URL + "/api/v1/projects/test-project/sessions/" + s.ID + "?history_limit=2"
+	check := func(query string, start, total int, want ...string) {
+		t.Helper()
+		response := mgmtGet(t, url+query, "tok")
+		var page struct {
+			Start   int            `json:"history_start"`
+			Total   int            `json:"history_count"`
+			History []HistoryEntry `json:"history"`
+		}
+		if !response.OK || json.Unmarshal(response.Data, &page) != nil ||
+			page.Start != start || page.Total != total || page.History == nil || len(page.History) != len(want) {
+			t.Fatalf("unexpected history page for %q: %s (%s)", query, response.Data, response.Error)
+		}
+		for i, entry := range page.History {
+			if entry.Content != want[i] {
+				t.Fatalf("page %q entry %d = %q, want %q", query, i, entry.Content, want[i])
+			}
+		}
+	}
+	check("", 2, 4, "repeat", "last")
+	s.AddHistory("assistant", "new arrival")
+	check("&history_before=2", 0, 5, "first", "repeat")
+	check("&history_before=0", 0, 5)
+	for _, value := range []string{"-1", "abc", "6"} {
+		if r := mgmtGet(t, url+"&history_before="+value, "tok"); r.OK {
+			t.Errorf("unexpected success for history_before=%s", value)
+		}
+	}
+}
+
 // TestMgmt_SessionsConcurrentNameWriteAndList pins the bug where the
 // POST /sessions handler wrote s.Name = body.Name directly without
 // holding s.mu, while the GET handler reads s.Name through s.mu.Lock().

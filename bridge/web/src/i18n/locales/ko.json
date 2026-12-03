@@ -206,6 +206,8 @@
     }
   },
   "sessions": {
+    "loadEarlier": "이전 메시지 불러오기",
+    "retryEarlier": "불러오기 실패. 다시 시도",
     "title": "세션",
     "id": "ID",
     "sessionKey": "세션 키",

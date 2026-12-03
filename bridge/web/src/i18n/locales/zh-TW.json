@@ -209,6 +209,8 @@
     }
   },
   "sessions": {
+    "loadEarlier": "載入更早的訊息",
+    "retryEarlier": "載入失敗，重試",
     "title": "工作階段",
     "id": "編號",
     "sessionKey": "工作階段金鑰",

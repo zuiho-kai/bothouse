@@ -745,6 +745,9 @@ Returns session detail including message history.
 | Param   | Type | Default | Description                    |
 |---------|------|---------|--------------------------------|
 | `history_limit` | int | 50 | Max history entries to return |
+| `history_before` | int | end of history | Exclusive zero-based position. Use the previous response’s `history_start` to request the preceding page. |
+
+Pages are chronological. At `history_start: 0` the reader has reached the beginning. A position beyond the current history returns HTTP 409; reload the session. In Chat or Sessions, scroll to the top and select **Load earlier messages** to read another page.
 
 **Response:**
 

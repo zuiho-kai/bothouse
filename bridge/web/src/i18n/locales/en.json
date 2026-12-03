@@ -210,6 +210,8 @@
     }
   },
   "sessions": {
+    "loadEarlier": "Load earlier messages",
+    "retryEarlier": "Could not load earlier messages. Retry",
     "title": "Sessions",
     "id": "ID",
     "sessionKey": "Session key",
