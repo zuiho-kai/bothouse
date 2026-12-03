@@ -702,7 +702,7 @@ class PushSentence(unittest.TestCase):
 
 
 class Budget(unittest.TestCase):
-    """整轮 /context 1.5 秒预算（桥只等 2 秒，超了整块不推）：预算用完的重排不再等。"""
+    """整轮 /context 预算 CONTEXT_BUDGET（桥等 4 秒，超了整块不推）：预算用完的重排不再等。"""
 
     def test_rerank_wait_follows_deadline(self):
         import time
