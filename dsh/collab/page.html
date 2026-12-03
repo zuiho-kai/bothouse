@@ -1120,7 +1120,6 @@ async function loadAccounts() {
    本机命令行连接卡（已连接 / 需登录 / 未安装，一键登录、重新检测）、开场白卡（点一下填进输入框并 @ 对应成员）。
    只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
 const GUIDE_CLIS = ['claude', 'codex', 'antigravity']; // 默认的三家；Gemini CLI 只在本机装了时才显示（用户 12-03）
-const FACE = { claude: 'orange', gpt: 'dragon', gemini: 'rainbow', deepseek: 'whale', grok: 'grok' }; // 引导区里各家对应的内置角色图
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
 // 装法：桥的安装向导 bridge/web/src/pages/Setup/SetupWizard.tsx；Antigravity CLI 照 bridge/agent/antigravity/antigravity.go 给的说明页。
 const CLI_INSTALL = { claude: 'npm i -g @anthropic-ai/claude-code', codex: 'npm i -g @openai/codex', gemini: 'npm i -g @google/gemini-cli' };
@@ -1130,10 +1129,11 @@ state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last �
 let checking = false, checkedAt = 0;
 
 const agentOf = cli => state.members.find(m => m.kind !== 'human' && m.cli === cli);
+// 引导行和成员栏用同一张头像（用户 2026-11-10「默认是各家原本的图标」），不另配角色图
 function guideFace(m, cli) {
-  if (m?.avatar) return avatarUrl(m);
-  const family = m ? avatarFamily(m) : avatarFamily({ cli });
-  return `${ROOT}/collab/avatars/${FACE[family] || 'orange'}.png`;
+  if (m) return avatarUrl(m);
+  const family = avatarFamily({ cli });
+  return family ? `${ROOT}/collab/avatars/${BRAND[family]}.png` : '';
 }
 function faceImg(src, cls) { const img = el('img', cls); img.alt = ''; img.src = src; img.onerror = () => img.remove(); return img; }
 function cliCards() {
