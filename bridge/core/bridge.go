@@ -36,6 +36,8 @@ type BridgeServer struct {
 	mu       sync.RWMutex
 	adapters map[string]*bridgeAdapter // platform name → adapter
 
+	mediaSlots chan struct{}
+
 	enginesMu sync.RWMutex
 	engines   map[string]*bridgeEngineRef // project name → engine ref
 }
@@ -46,6 +48,7 @@ type bridgeEngineRef struct {
 }
 
 type bridgeAdapter struct {
+	lifetime     context.Context
 	platform     string
 	capabilities map[string]bool
 	metadata     map[string]any
@@ -62,6 +65,7 @@ type bridgeReplyCtx struct {
 	TrackedID string `json:"tracked_id,omitempty"`
 	receipt   *bridgeTurnReceipt
 	committed bool
+	audioItem *bridgeMediaItem
 	// Live provenance is never serialized or reconstructed from a reply handle.
 	inboundAdapter *bridgeAdapter
 	Platform       string `json:"platform"`
@@ -113,22 +117,23 @@ type bridgeRegister struct {
 }
 
 type bridgeMessage struct {
-	ReceiptMode    string            `json:"receipt_mode,omitempty"`
-	FromBot        *bool             `json:"from_bot,omitempty"`
-	Mentioned      bool              `json:"mentioned,omitempty"`
-	Direct         bool              `json:"direct,omitempty"`
-	AddressedOther bool              `json:"addressed_other,omitempty"`
-	Type           string            `json:"type"`
-	MsgID          string            `json:"msg_id"`
-	SessionKey     string            `json:"session_key"`
-	UserID         string            `json:"user_id"`
-	UserName       string            `json:"user_name,omitempty"`
-	Content        string            `json:"content"`
-	ReplyCtx       string            `json:"reply_ctx"`
-	Project        string            `json:"project,omitempty"`
-	Images         []bridgeImageData `json:"images,omitempty"`
-	Files          []bridgeFileData  `json:"files,omitempty"`
-	Audio          *bridgeAudioData  `json:"audio,omitempty"`
+	Media          *bridgeMediaRequest `json:"media,omitempty"`
+	ReceiptMode    string              `json:"receipt_mode,omitempty"`
+	FromBot        *bool               `json:"from_bot,omitempty"`
+	Mentioned      bool                `json:"mentioned,omitempty"`
+	Direct         bool                `json:"direct,omitempty"`
+	AddressedOther bool                `json:"addressed_other,omitempty"`
+	Type           string              `json:"type"`
+	MsgID          string              `json:"msg_id"`
+	SessionKey     string              `json:"session_key"`
+	UserID         string              `json:"user_id"`
+	UserName       string              `json:"user_name,omitempty"`
+	Content        string              `json:"content"`
+	ReplyCtx       string              `json:"reply_ctx"`
+	Project        string              `json:"project,omitempty"`
+	Images         []bridgeImageData   `json:"images,omitempty"`
+	Files          []bridgeFileData    `json:"files,omitempty"`
+	Audio          *bridgeAudioData    `json:"audio,omitempty"`
 }
 
 type bridgeCardAction struct {
@@ -202,6 +207,7 @@ func newBridgeServer(port int, token, path string, corsOrigins []string, insecur
 		corsOrigins: corsOrigins,
 		insecure:    insecure,
 		adapters:    make(map[string]*bridgeAdapter),
+		mediaSlots:  make(chan struct{}, 12),
 		engines:     make(map[string]*bridgeEngineRef),
 	}
 }
@@ -649,6 +655,9 @@ func (bp *BridgePlatform) SendAudio(ctx context.Context, replyCtx any, audio []b
 	if !ok {
 		return fmt.Errorf("bridge: invalid reply context")
 	}
+	if rc.audioItem != nil {
+		return rc.audioItem.audio(ctx, audio, format)
+	}
 	a := bp.server.getAdapter(rc.Platform)
 	if a == nil || !a.capabilities["audio"] {
 		return ErrNotSupported
@@ -831,11 +840,19 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 
 	ack := map[string]any{"type": "register_ack", "ok": true}
 	if caps[bridgePrivateTextV1] && !caps["preview"] && !caps["card"] {
-		ack["accepted_capabilities"] = []string{bridgePrivateTextV1}
+		accepted := []string{bridgePrivateTextV1}
+		if caps[bridgePrivateMediaV1] {
+			accepted = append(accepted, bridgePrivateMediaV1)
+		}
+		ack["accepted_capabilities"] = accepted
 	} else {
 		delete(caps, bridgePrivateTextV1)
+		delete(caps, bridgePrivateMediaV1)
 	}
+	lifetime, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
 	adapter := &bridgeAdapter{
+		lifetime:        lifetime,
 		platform:        reg.Platform,
 		capabilities:    caps,
 		metadata:        reg.Metadata,
@@ -923,6 +940,10 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		return
 	}
 
+	if m.Media != nil && (m.ReceiptMode != bridgePrivateTextV1 || !a.capabilities[bridgePrivateMediaV1] || !m.Media.valid()) {
+		a.conn.Close()
+		return
+	}
 	if m.SessionKey == "" || m.UserID == "" {
 		if m.ReceiptMode != "" {
 			a.conn.Close()
@@ -967,6 +988,9 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		rc := msg.ReplyCtx.(*bridgeReplyCtx)
 		rc.TrackedID = m.MsgID
 		rc.receipt = &bridgeTurnReceipt{adapter: a, session: m.SessionKey, ref: m.ReplyCtx, id: m.MsgID}
+		if m.Media != nil {
+			rc.receipt.media = m.Media.turn(time.Now())
+		}
 	}
 	// Older adapters omit actor classification; their existing chat path is
 	// preserved, but omission must not attest a human for proactive admission.

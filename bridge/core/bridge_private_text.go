@@ -23,6 +23,7 @@ type bridgeTurnReceipt struct {
 	parts            int
 	ended, sentQueue bool
 	merged           []*bridgeTurnReceipt
+	media            *bridgeTurnMedia
 }
 
 func bridgeReceipt(v any) *bridgeTurnReceipt {
@@ -56,6 +57,9 @@ func (bp *BridgePlatform) sendReplyFrame(rc *bridgeReplyCtx, frame map[string]an
 
 func (r *bridgeTurnReceipt) write(frame map[string]any) error {
 	frame["session_key"], frame["reply_ctx"], frame["msg_id"] = r.session, r.ref, r.id
+	if r.media != nil {
+		return r.adapter.writeMediaFrame(frame)
+	}
 	return writeJSON(r.adapter.conn, &r.adapter.writeMu, frame)
 }
 
@@ -145,7 +149,11 @@ func (r *bridgeTurnReceipt) end(outcome string) error {
 	}
 	var err error
 	if r.adapter != nil {
-		err = r.write(map[string]any{"type": "private_text_turn", "event": "end", "outcome": outcome, "parts": r.parts})
+		frame := map[string]any{"type": "private_text_turn", "event": "end", "outcome": outcome, "parts": r.parts}
+		if ids := r.media.pendingIDs(); len(ids) > 0 {
+			frame["media_pending"] = ids
+		}
+		err = r.write(frame)
 	}
 	merged := r.merged
 	r.merged = nil

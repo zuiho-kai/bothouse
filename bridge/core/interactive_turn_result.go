@@ -619,7 +619,12 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		mode := e.tts.GetTTSMode()
 		slog.Debug("tts: checking conditions", "mode", mode, "fromVoice", fromVoice, "will_send", mode == "always" || (mode == "voice_only" && fromVoice))
 		if mode == "always" || (mode == "voice_only" && fromVoice) {
-			go e.sendAuthorizedTTSReply(turn.outputCtx, p, turn.replyCtx, e.publicVoiceReceipt(turn.state, fullResponse))
+			text := e.publicVoiceReceipt(turn.state, fullResponse)
+			if r := bridgeReceipt(turn.replyCtx); r != nil && r.media != nil {
+				scheduleBridgeAudio(e, turn, p, text, r)
+			} else {
+				go e.sendAuthorizedTTSReply(turn.outputCtx, p, turn.replyCtx, text)
+			}
 		}
 	} else {
 		slog.Debug("tts: not enabled", "tts_nil", e.tts == nil, "enabled", e.tts != nil && e.tts.Enabled, "tts_obj_nil", e.tts == nil || e.tts.TTS == nil)

@@ -15,7 +15,7 @@ bothouse is a team coordination layer that runs on your own computer: it puts th
 
 ## What it does
 
-- **Private text receipts**: a text adapter can opt in to queue notices, numbered answer parts and a final result for each direct message. All receipts return on the original connection.
+- **Private text receipts**: a text adapter can opt in to queue notices, numbered answer parts and a final result for each direct message. All receipts return on the original connection. An adapter can also receive admitted images and speech on that connection after text completion.
 - **Silent QQ group collection (OneBot/NapCat)**: selected groups bypass conversation routing. Owner events are retained, other text is filtered locally, and a configurable model summarizes each batch once; only useful updates go to the configured owner's QQ private chat. Disabled unless configured; see docs/platforms/qq.md.
 
 - **Your own small AI team**: each role has its own name, persona, session and avatar; pick a role pack and it is ready. The persona only sets character; what a role does in the team (lead, workspace, helper) comes from a standard duty layer the bridge adds by its place in the config.

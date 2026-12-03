@@ -319,7 +319,9 @@ func (e *Engine) handleTurnEvent(turn *interactiveTurn, event Event) turnFlow {
 
 	if event.Type == EventResult && event.Done && len(event.Images) > 0 {
 		var imageErr error
-		if turn.input != nil {
+		if r := bridgeReceipt(turn.replyCtx); r != nil && r.media != nil && turn.input == nil {
+			sendBridgeResultImages(e, turn, p, r, event.Images)
+		} else if turn.input != nil {
 			imageErr = fmt.Errorf("image-only output is not supported by the text input response")
 		} else if !e.attachmentSendEnabled {
 			imageErr = ErrAttachmentSendDisabled

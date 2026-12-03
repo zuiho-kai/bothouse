@@ -133,6 +133,7 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 		state.mu.Lock()
 		state.eventsNeedResync = true
 		state.turnCancelled = true
+		state.cancelBridgeMediaLocked()
 		state.mu.Unlock()
 
 		cancelErr := canceller.CancelTurn()
