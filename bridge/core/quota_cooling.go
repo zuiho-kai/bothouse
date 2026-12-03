@@ -649,9 +649,12 @@ func (e *Engine) quotaTick(now time.Time) {
 		e.quotaRestoredLocked(now, "quota recovered: turn answered")
 		return
 	}
-	if st.Until.IsZero() {
+	if st.Until.IsZero() && !(st.ProbeStatus == "exhausted" && st.ProbeScope == targetScope.key()) {
 		return
 	}
+	// An exhaustion with no reset time (Grok gives none) leaves Until zero. It
+	// is still a verdict that holds scheduled runs (cronQuotaExhausted), so the
+	// same probe below has to be able to end it.
 	if !st.Until.After(now) {
 		if _, reportsUsage := e.agent.(UsageReporter); e.quotaProbeFn == nil && (!reportsUsage || !usageReporterAvailable(e.agent)) {
 			// No query capability is not a failed query. Let the provider's

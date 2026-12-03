@@ -16,6 +16,27 @@ import (
 	"time"
 )
 
+// cronQuotaExhausted skips a prompt cron job while the project's quota verdict is
+// "exhausted" even though no reset time is recorded (probe_status=exhausted,
+// cooling_until zero). Without it such a job started the agent every minute and
+// each run died (2026-12-03: 412 empty-response failures). The verdict ends the
+// way it always does: the probe in quotaTick, or a real answered turn. This is
+// the one entry for both the schedule and `cron exec`. Shell jobs never reach it.
+// One info line per job per exhausted period; no error, no failure record.
+var cronQuotaSkipLog sync.Map // project+job id -> true: its skip in this exhausted period is already logged
+
+func cronQuotaExhausted(e *Engine, job *CronJob) bool {
+	logKey := e.name + "/" + job.ID
+	if !quotaProbeExhausted(e, e.admissionQuotaScope(e.agent, job.SessionKey)) {
+		cronQuotaSkipLog.Delete(logKey)
+		return false
+	}
+	if _, logged := cronQuotaSkipLog.LoadOrStore(logKey, true); !logged {
+		slog.Info("quota exhausted: cron skipped until the quota is available again", "project", e.name, "job", job.ID)
+	}
+	return true
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -24,6 +45,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	if !job.IsShellJob() {
 		if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, job.SessionKey)); !until.IsZero() {
 			slog.Info("quota cooldown: cron skipped", "project", e.name, "job", job.ID, "cooling_until", until)
+			return nil
+		}
+		if cronQuotaExhausted(e, job) {
 			return nil
 		}
 	}

@@ -561,3 +561,12 @@ func (e *Engine) quotaScopeOfSession(agent Agent, session AgentSession) quotaSco
 	}
 	return e.quotaScopeFor(agent, model)
 }
+
+// quotaProbeExhausted reports whether the recorded verdict for scope is
+// "exhausted", whether or not a reset time came with it. quotaCoolingFor only
+// sees a deadline; a provider that gives none (Grok) leaves the verdict alone.
+func quotaProbeExhausted(e *Engine, scope quotaScope) bool {
+	e.quotaMu.Lock()
+	defer e.quotaMu.Unlock()
+	return e.quotaState.ProbeStatus == "exhausted" && e.quotaState.ProbeScope == scope.key()
+}
