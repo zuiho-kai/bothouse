@@ -6442,16 +6442,43 @@ def over_chars(text):
     return len(text) > lint.PAGE_CHARS * lint.WARN
 
 
-def unfound_quotes(line, pack):
-    """`line` 里自己写的「原话」（不是程序按 U 编号回填的 MM-DD sid8「…」）在数据包（当晚的记录）里找不到的那些。
+MENTION = re.compile(r"<@[!&]?\d+>|@[^\s…，,。；;！!？?」）)]{1,20}(?=[\s…，,。；;！!？?」）)]|$)")  # Discord stores <@id>, a page writes @名字 (up to a space or mark): neither is the words
+
+
+def said_anywhere():
+    """The users' own messages in every record the disk cache holds (discord_said.cached_said), flattened, read once
+    per run: unfound_quotes' second place to look (#2315)."""
+    global _SAID
+    if _SAID is None:
+        try:
+            _SAID = [flat(MENTION.sub(" ", t)) for t in discord_said.cached_said()]
+        except Exception as e:  # noqa: BLE001 — unreadable: only the pack counts, as before
+            log(f"quote check: cached user words unreadable ({type(e).__name__}: {e}); the night's pack only")
+            _SAID = []
+    return _SAID
+
+
+_SAID = None
+
+
+def unfound_quotes(line, pack, said=None):
+    """`line` 里自己写的「原话」（不是程序按 U 编号回填的 MM-DD sid8「…」）在当晚数据包里、也不在用户全部记录里
+    （said()：本地缓存里用户在所有频道、所有日子自己打的话）的那些。
     #2311 ①（用户 12-04「可以的」，橘 02:29 三层设计第一层）：写进去之前程序先查证据，找不到就不写。
-    省略号两边分段查，同 pack_bad 的『』。"""
-    flat = lambda t: re.sub(r"\s+", "", t)
-    text, bad = flat(pack), []
-    # 手写的「MM-DD sid8「…」」make_fill 已经删掉（HAND_CITE），留下的这种形状都是回填的；别的形状（频道时间、裸「」）都查
-    for q in re.findall(r"「([^」]+)」", re.sub(r"\d{2}-\d{2} [0-9a-f]{8}「[^」]+」", "", line)):
-        if any(flat(f) not in text for f in re.split(r"…+|\.\.\.", q) if flat(f)):
-            bad.append(f"「{q}」")
+    #2315：只查当晚数据包时 463 条来源行误丢 75 条（模型也引当晚「用户的话」段和前几天的原话），所以数据包找不到再查全部记录；
+    『』里的（数据包原句，pack_bad 已查）和「标题」任务 #N（任务标题）不是原话，不查。
+    分段查：省略号、；（几句拼在一起）、（…）（模型加的注解）、@ 提及两边各查，每段要在同一处找到。"""
+    line = re.sub(r"\d{2}-\d{2} [0-9a-f]{8}「[^」]+」", "", line)  # make_fill 回填的（手写的这种已被 HAND_CITE 删掉）
+    line = re.sub(r"『[^』]*(?:』|$)", "", line)  # 截断在 280 字的『也算
+    line = re.sub(r"「[^」]+」\s*任务\s*#\d+", "", line)
+    text, bad, every = flat(pack), [], None
+    for q in re.findall(r"「([^」]+)」", line):
+        frags = [flat(f) for f in re.split(r"…+|\.\.\.|[；;]|（[^）]*）|\([^)]*\)", MENTION.sub("…", q)) if flat(f)]
+        missing = [f for f in frags if f not in text]
+        if missing:
+            every = (said or said_anywhere)() if every is None else every
+            if any(not any(f in t for t in every) for f in missing):
+                bad.append(f"「{q}」")
     return bad
 
 

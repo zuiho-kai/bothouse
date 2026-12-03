@@ -78,7 +78,7 @@ class QuoteMustBeInRecord(unittest.TestCase):
         fill = lambda x: str(x or "")
         logs = []
         with patch.object(I, "lesson_pages", lambda root=None: [page]), patch.object(I, "WIKI", d), \
-                patch.object(I, "log", logs.append):
+                patch.object(I, "log", logs.append), patch.object(I, "said_anywhere", lambda: []):
             done = I._lesson_write([
                 {"内容": "关键的才找人确认", "来源": "12-03 23:51 zzzx0757「只有一些很关键的才值得找人确认」"},
                 {"内容": "所有记忆都要人审", "来源": "12-03 23:52 zzzx0757「每条记忆都要我亲自审」"},
@@ -90,6 +90,33 @@ class QuoteMustBeInRecord(unittest.TestCase):
         self.assertNotIn("每条记忆都要我亲自审", text)
         self.assertEqual(len(done), 2)
         say("经验：", [m for m in logs if "quote not in the record" in m][0][:120])
+
+
+class QuoteFoundInEarlierRecord(unittest.TestCase):
+    """#2315：当晚数据包没有、但用户在别的日子/频道真说过的原话照写；编的仍丢。"""
+
+    def test_said_on_another_day_is_kept_made_up_is_dropped(self):
+        pack = "USER [12-03 23:51] U3: 今晚的话"
+        said = lambda: [I.flat(I.MENTION.sub(" ", t)) for t in
+                        ["这个也重新生一下 有点混乱", "胳膊穿过被子了", "<@1558553439942737962> 我这只能看到黑屏"]]
+        line = "  - 12-03 #general「这个也重新生一下 有点混乱；胳膊穿过被子了」"
+        self.assertEqual(I.unfound_quotes(line, pack, said), [])
+        self.assertEqual(I.unfound_quotes("  - 12-03 「@Claude橘 我这只能看到黑屏」", pack, said), [])
+        self.assertEqual(I.unfound_quotes("  - 12-03 「胳膊穿过被子了（没点具体问题）」", pack, said), [])
+        self.assertEqual(I.unfound_quotes("  - 12-03 「胳膊穿过床了」", pack, said), ["「胳膊穿过床了」"])
+        for made_up in ("「我这只能看到黑屏 @Claude橘…这个先别上线了」", "「我这只能看到黑屏 @Claude橘…你明天早上再给我看」"):
+            self.assertEqual(I.unfound_quotes("  - 12-03 " + made_up, pack, said), [made_up])
+        self.assertEqual(I.unfound_quotes("  - 12-03 「胳膊穿过被子了…你再编一句」", pack, said), ["「胳膊穿过被子了…你再编一句」"])
+
+    def test_pack_sentence_and_task_title_are_not_quotes(self):
+        said = lambda: []
+        line = "  - 12-03 交付「挂单根因」任务 #1307 汇报开头『你说「修一下」』"
+        self.assertEqual(I.unfound_quotes(line, "无关", said), [])
+
+    def test_pack_hit_does_not_read_the_record(self):
+        def boom():
+            raise AssertionError("pack had it: the record must not be read")
+        self.assertEqual(I.unfound_quotes("  - 12-03 「今晚的话」", "USER: 今晚的话", boom), [])
 
 
 class StopAfterTwoMisses(unittest.TestCase):
