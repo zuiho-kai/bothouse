@@ -643,7 +643,8 @@
   .notice-line { display: flex; justify-content: center; align-items: baseline; gap: var(--sp-2); color: var(--faint); font-size: var(--fs-xs); text-align: center; }
   .notice-text { font-style: normal; color: var(--muted); }
   .notice-text .md-p { margin: 0; }
-  .notice-text ul, .notice-text ol { display: inline-block; text-align: left; margin: 2px 0; padding-left: 1.2em; }
+  .notice-text ul, .notice-text ol { display: block; list-style: none; text-align: center; margin: 2px 0; padding: 0; } /* 多行系统提示整块居中，不再一条靠左、时间挂在第一行右边 */
+  .notice-line:has(.notice-text ul, .notice-text ol) { flex-direction: column; align-items: center; gap: 2px; }
 
   /* 思考过程：收成一行灰字，点开才看推理。不占头像列、不改对话节奏。 */
   .msg.think-row, .msg.tool-row { display: block; }
@@ -693,218 +694,33 @@
   .pane-foot:empty { display: none; }
   .pane-foot .foot-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
   .pane-foot .foot-dot.ok { background: var(--ok); }
-  .pane-foot .foot-dot.warn { background: var(--warn); }
-  .welcome-hero .avatar { width: 100%; height: 100%; font-size: 18px; }
-  .cli-icon-wrap .avatar { width: 34px; height: 34px; border-radius: 9px; }
-  .starter-card .avatar { width: 34px; height: 34px; flex: none; }
-  .starter-card { cursor: pointer; font-family: inherit; color: inherit; }
-  .cli-desc code { font-size: 11.5px; padding: 0 4px; border-radius: 4px; background: var(--hover); word-break: break-all; }
-  .welcome-hero {
-    background: var(--hero-grad);
-    border: 1px solid var(--hero-border);
-    border-radius: var(--r-lg);
-    padding: 20px 22px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 18px;
-    box-shadow: var(--shadow-sm);
-  }
-  .hero-copy h2 {
-    margin: 0 0 6px;
-    font-size: var(--fs-xl);
-    font-weight: 750;
-    color: var(--text-strong);
-    letter-spacing: -.01em;
-  }
-  .hero-copy p {
-    margin: 0;
-    font-size: var(--fs-sm);
-    color: var(--muted);
-    max-width: 440px;
-  }
-  .hero-avatars {
-    display: flex;
-    align-items: center;
-    flex: none;
-  }
-  .hero-av-btn {
-    position: relative;
-    padding: 0;
-    border: 2.5px solid var(--bg);
-    border-radius: 50%;
-    width: 46px;
-    height: 46px;
-    margin-left: -10px;
-    background: var(--surface-card);
-    box-shadow: var(--shadow-sm);
-    transition: transform var(--dur) var(--ease), z-index 0s;
-  }
-  .hero-av-btn:first-child { margin-left: 0; }
-  .hero-av-btn:hover { transform: translateY(-4px) scale(1.06); z-index: 4; }
-  .hero-av-btn img {
-    width: 100%;
-    height: 100%;
-    border-radius: 50%;
-    object-fit: cover;
-    display: block;
-  }
-  .hero-av-tip {
-    position: absolute;
-    bottom: -24px;
-    left: 50%;
-    transform: translateX(-50%);
-    background: #111827;
-    color: #fff;
-    font-size: 11px;
-    padding: 2px 6px;
-    border-radius: 4px;
-    white-space: nowrap;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity var(--dur) var(--ease);
-  }
-  .hero-av-btn:hover .hero-av-tip { opacity: 1; }
 
   /* =========================================================
-     5. 首屏 2：自动连接 CLI 引导面板
+     5. 首屏：照 Discord 新服务器欢迎页——频道正中一个大标题、一句话、一列可点的步骤行
+     （参考截图 notes/runs/2284/ref/discord-big0.png）。每行右侧：做完是绿勾，没做完是箭头或一个按钮。
      ========================================================= */
-  .cli-guide {
-    background: var(--surface-card);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    padding: 18px 20px;
-    box-shadow: var(--shadow-sm);
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
+  .guide { max-width: 520px; padding: 40px 16px 8px; gap: 0; text-align: center; }
+  .wel-title { margin: 0; font-size: 30px; line-height: 1.2; font-weight: 800; color: var(--text-strong); letter-spacing: -.01em; }
+  .wel-sub { margin: 10px auto 22px; max-width: 440px; font-size: var(--fs-sm); line-height: 1.6; color: var(--muted); }
+  .wel-steps { display: flex; flex-direction: column; gap: 8px; text-align: left; }
+  .wel-step {
+    display: flex; align-items: center; gap: 14px; width: 100%; min-height: 60px; padding: 10px 14px;
+    border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-card); color: inherit; font: inherit; text-align: left;
+    transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
   }
-  .guide-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-  }
-  .guide-title {
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--text-strong);
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .guide-progress-wrap {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: var(--fs-xs);
-    color: var(--muted);
-  }
-  .progress-track {
-    width: 96px;
-    height: 6px;
-    border-radius: var(--r-full);
-    background: var(--surface-subtle);
-    overflow: hidden;
-  }
-  .progress-fill {
-    height: 100%;
-    border-radius: var(--r-full);
-    background: linear-gradient(90deg, var(--accent), var(--ok));
-    transition: width 260ms var(--ease);
-  }
+  button.wel-step { cursor: pointer; }
+  button.wel-step:hover { background: var(--hover); border-color: var(--accent); }
+  .wel-ico { width: 40px; height: 40px; border-radius: 50%; flex: none; object-fit: cover; background: var(--surface-subtle); display: grid; place-items: center; font-size: 20px; }
+  .wel-txt { flex: 1; min-width: 0; }
+  .wel-name { font-size: var(--fs-md); font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wel-desc { margin-top: 2px; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wel-desc code { font-size: 11px; }
+  .wel-end { flex: none; display: flex; align-items: center; gap: 6px; }
+  .wel-check { width: 24px; height: 24px; border-radius: 50%; background: var(--ok); color: #fff; display: grid; place-items: center; font-size: 14px; font-weight: 700; }
+  .wel-chev { color: var(--faint); font-size: 22px; line-height: 1; }
+  .wel-wait { font-size: var(--fs-xs); color: var(--faint); }
+  .wel-foot { margin-top: 14px; display: flex; justify-content: center; gap: 4px; font-size: var(--fs-xs); color: var(--faint); }
 
-  .cli-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-  }
-  .cli-card {
-    border: 1px solid var(--line);
-    background: var(--surface-subtle);
-    border-radius: var(--r-md);
-    padding: 13px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), transform var(--dur) var(--ease);
-  }
-  .cli-card.ready {
-    background: var(--surface-card);
-    border-color: rgba(22, 163, 74, .35);
-  }
-  .cli-card.need-login {
-    background: var(--surface-card);
-    border-color: rgba(217, 119, 6, .45);
-    box-shadow: 0 2px 10px rgba(217, 119, 6, .08);
-  }
-  .cli-card-top {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .cli-names { flex: 1; min-width: 0; }
-  .cli-icon-wrap {
-    position: relative;
-    width: 34px;
-    height: 34px;
-    flex: none;
-  }
-  .cli-icon-wrap img.brand {
-    width: 34px;
-    height: 34px;
-    border-radius: 9px;
-    object-fit: cover;
-    background: #fff;
-    border: 1px solid var(--line);
-  }
-  .cli-icon-wrap img.mini-role {
-    position: absolute;
-    right: -4px;
-    bottom: -4px;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    border: 2px solid var(--surface-card);
-    object-fit: cover;
-  }
-  .cli-name {
-    font-size: 14px;
-    font-weight: 700;
-    color: var(--text-strong);
-    line-height: 1.2;
-  }
-  .cli-role {
-    font-size: 11.5px;
-    color: var(--muted);
-  }
-  .status-badge {
-    margin-left: auto;
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: var(--r-full);
-    white-space: nowrap;
-  }
-  .status-badge.ok { background: var(--ok-soft); color: var(--ok); }
-  .status-badge.warn { background: var(--warn-soft); color: var(--warn); }
-  .status-badge.mute { background: var(--hover); color: var(--muted); }
-  .status-badge.scan { background: var(--accent-soft); color: var(--accent); }
-
-  .cli-desc {
-    font-size: 12.5px;
-    color: var(--muted);
-    line-height: 1.45;
-    min-height: 36px;
-  }
-  .cli-actions {
-    margin-top: auto;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
   .btn-primary {
     border: 0;
     background: var(--accent);
@@ -935,74 +751,6 @@
     font-weight: 500;
   }
   .btn-link:hover { text-decoration: underline; }
-
-  .guide-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 14px;
-    border-radius: var(--r-sm);
-    font-size: var(--fs-sm);
-    background: var(--ok-soft);
-    color: var(--ok);
-    font-weight: 500;
-  }
-  .guide-banner.waiting {
-    background: var(--warn-soft);
-    color: var(--warn);
-  }
-
-  /* =========================================================
-     6. 首屏 3：快捷开场白 (2x2 Prompt Cards)
-     ========================================================= */
-  .starters-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--muted);
-    margin-bottom: -8px;
-  }
-  .starters-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .starter-card {
-    border: 1px solid var(--line);
-    background: var(--surface-card);
-    border-radius: var(--r-md);
-    padding: 12px 14px;
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    text-align: left;
-    transition: border-color var(--dur) var(--ease), transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
-  }
-  .starter-card:hover {
-    border-color: var(--accent);
-    transform: translateY(-1px);
-    box-shadow: var(--shadow-sm);
-  }
-  .starter-card img {
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    object-fit: cover;
-    flex: none;
-  }
-  .starter-title {
-    font-size: 13.5px;
-    font-weight: 650;
-    color: var(--text-strong);
-  }
-  .starter-sub {
-    font-size: 12px;
-    color: var(--muted);
-    margin-top: 2px;
-  }
 
   /* =========================================================
      7. 聊天消息流 (头像/名字可点击打开资料卡)
@@ -1103,8 +851,8 @@
   .crop input[type=range] { width: 100%; }
 
   @media (max-width: 920px) {
-    .cli-grid, .starters-grid { grid-template-columns: 1fr; }
-    .welcome-hero { flex-direction: column; align-items: flex-start; }
+
+
   }
   @media (max-width: 768px) {
     .guide { padding: 0 var(--sp-3); }
@@ -1372,7 +1120,6 @@ async function loadAccounts() {
    本机命令行连接卡（已连接 / 需登录 / 未安装，一键登录、重新检测）、开场白卡（点一下填进输入框并 @ 对应成员）。
    只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
 const GUIDE_CLIS = ['claude', 'codex', 'antigravity']; // 默认的三家；Gemini CLI 只在本机装了时才显示（用户 12-03）
-const FACE = { claude: 'orange', gpt: 'dragon', gemini: 'rainbow', deepseek: 'whale', grok: 'grok' }; // 引导区里各家对应的内置角色图
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
 // 装法：桥的安装向导 bridge/web/src/pages/Setup/SetupWizard.tsx；Antigravity CLI 照 bridge/agent/antigravity/antigravity.go 给的说明页。
 const CLI_INSTALL = { claude: 'npm i -g @anthropic-ai/claude-code', codex: 'npm i -g @openai/codex', gemini: 'npm i -g @google/gemini-cli' };
@@ -1382,10 +1129,11 @@ state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last �
 let checking = false, checkedAt = 0;
 
 const agentOf = cli => state.members.find(m => m.kind !== 'human' && m.cli === cli);
+// 引导行和成员栏用同一张头像（用户 2026-11-10「默认是各家原本的图标」），不另配角色图
 function guideFace(m, cli) {
-  if (m?.avatar) return avatarUrl(m);
-  const family = m ? avatarFamily(m) : avatarFamily({ cli });
-  return `${ROOT}/collab/avatars/${FACE[family] || 'orange'}.png`;
+  if (m) return avatarUrl(m);
+  const family = avatarFamily({ cli });
+  return family ? `${ROOT}/collab/avatars/${BRAND[family]}.png` : '';
 }
 function faceImg(src, cls) { const img = el('img', cls); img.alt = ''; img.src = src; img.onerror = () => img.remove(); return img; }
 function cliCards() {
@@ -1486,107 +1234,85 @@ function renderGuide() {
   const want = guideWanted(), collapsed = guideCollapsed();
   const pill = $('guideToggle');
   pill.hidden = state.guest || state.room == null;
-  renderFoot();
   // 收起后仍可从顶栏「✨ 新手引导」打开；从那里打开的，全部就绪了也照样显示。
   const open = !state.guest && state.room != null && !collapsed && (want || guideForced);
   pill.setAttribute('aria-expanded', String(open));
-  if (!open) { if (g) g.hidden = true; return; }
+  $('chips').style.display = open ? 'none' : ''; // 快速 @ 和引导里的队友行重复：引导开着时先藏起来
+  if (!open) { if (g) g.hidden = true; renderFoot(); return; }
   if (!g) { g = el('section', 'guide'); g.id = 'guide'; g.setAttribute('aria-label', '新手引导'); }
   g.hidden = false;
   if (log.firstChild !== g) log.prepend(g);
   log.querySelector('.state.empty')?.remove();
 
-  const agents = state.members.filter(m => m.kind !== 'human');
-  // 1. 欢迎条
-  const hero = el('div', 'welcome-hero');
-  const copy = el('div', 'hero-copy');
-  copy.append(el('h2', '', '欢迎来到你的 AI 协作小屋'), el('p', '', '把本机的 Claude Code、Codex CLI、Antigravity CLI 拉进同一个频道，像和队友聊天一样一起写代码、查资料、跑任务。'));
-  const faces = el('div', 'hero-avatars'); faces.setAttribute('aria-label', '队友（点开看资料）');
-  for (const m of agents.slice(0, 5)) {
-    const b = el('button', 'hero-av-btn'); b.type = 'button'; b.setAttribute('aria-label', `查看 ${m.name} 的资料`);
-    b.append(faceImg(guideFace(m)), el('span', 'hero-av-tip', `${m.name} · 点我看资料`));
-    b.onclick = () => (profile?.id === m.id ? closeProfile() : openProfile(m.id, b));
-    faces.append(b);
-  }
-  hero.append(copy, faces);
-
-  // 2. 本机命令行连接卡
-  const cards = cliCards(), ready = cards.filter(c => c.kind === 'ready').length;
-  const box = el('div', 'cli-guide');
-  const head = el('div', 'guide-head');
-  const title = el('div', 'guide-title'); title.append(el('span', '', '⚡ 本机命令行连接'));
-  const prog = el('div', 'guide-progress-wrap');
-  const track = el('div', 'progress-track'), fill = el('div', 'progress-fill');
-  fill.style.width = `${Math.round(ready / cards.length * 100)}%`; track.append(fill);
-  const rescan = el('button', 'btn-ghost', checking ? '检测中…' : Date.now() - checkedAt < 1900 ? '✓ 已检测' : '重新检测'); rescan.type = 'button'; rescan.disabled = checking;
-  rescan.onclick = checkClis;
-  prog.append(el('span', '', `已就绪 ${ready} / ${cards.length}`), track, rescan);
-  head.append(title, prog);
-  const grid = el('div', 'cli-grid');
-  const BADGE = { ready: ['ok', '已连接'], login: ['warn', '需登录'], missing: ['mute', '未安装'], scan: ['scan', '检测中'] };
-  for (const c of cards) {
-    const card = el('div', 'cli-card' + (c.kind === 'ready' ? ' ready' : c.kind === 'login' ? ' need-login' : ''));
-    const top = el('div', 'cli-card-top');
-    const wrap = el('div', 'cli-icon-wrap');
-    wrap.append(faceImg(`${ROOT}/collab/avatars/${CLI_BRAND[c.cli]}.png`, 'brand'), faceImg(guideFace(c.m, c.cli), 'mini-role'));
-    const names = el('div', 'cli-names');
-    names.append(el('div', 'cli-name', CLI_LABEL[c.cli]), el('div', 'cli-role', cliRole(c)));
-    // 装好且登录了但后台还没连上（刚装好那十几秒）叫「已就绪」，真在线才叫「已连接」，跟成员栏的在线/离线对得上。
-    const [bc, bt] = c.kind === 'ready' && !c.m?.online ? ['ok', '已就绪'] : BADGE[c.kind];
-    top.append(wrap, names, el('span', 'status-badge ' + bc, bt));
-    const desc = el('div', 'cli-desc', c.desc);
-    const acts = el('div', 'cli-actions');
-    if (c.kind === 'ready') {
-      const see = el('button', 'btn-ghost', '看资料'); see.type = 'button'; see.onclick = () => openProfile(c.m.id, see);
-      const at = el('button', 'btn-link', '@ 它'); at.type = 'button'; at.onclick = () => mention(c.m.name);
-      acts.append(see, at);
+  // 照 Discord 新服务器欢迎页：大标题 + 一句话 + 一列步骤行。成员状态只在这一处和右边成员栏出现，横幅头像、进度条、开场白卡、快速 @ 都不再放。
+  const steps = el('div', 'wel-steps');
+  for (const c of cliCards()) {
+    const name = CLI_LABEL[c.cli], done = c.kind === 'ready';
+    const row = el(done ? 'button' : 'div', 'wel-step' + (done ? ' done' : ''));
+    const txt = el('div', 'wel-txt');
+    const DESC = {
+      ready: c.m?.online ? `已连上 · 点开换头像、改人设、看额度` : '已登录，后台正在启动 · 点开看资料',
+      login: '本机已装，还差登录一步', missing: '这台电脑上还没装', scan: '正在检查本机…',
+    };
+    const desc = el('div', 'wel-desc', DESC[c.kind]);
+    txt.append(el('div', 'wel-name', done ? `连上 ${name}` : c.kind === 'login' ? `登录 ${name}` : c.kind === 'missing' ? `安装 ${name}` : `连上 ${name}`), desc);
+    const end = el('div', 'wel-end');
+    if (done) {
+      row.type = 'button'; row.setAttribute('aria-label', `${name} 已连上，点开看资料`);
+      row.onclick = () => (profile?.id === c.m.id ? closeProfile() : openProfile(c.m.id, row));
+      // 后台还没连上（首次启动那一分钟）不打勾，免得和成员栏「离线」、底部「正在准备」打架
+      end.append(c.m?.online ? el('span', 'wel-check', '✓') : el('span', 'wel-wait', '准备中…'));
     } else if (c.kind === 'login') {
       const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
-      acts.append(go);
+      end.append(go);
     } else if (c.kind === 'missing') {
       if (CLI_INSTALL[c.cli]) {
-        desc.append(' 装法：', el('code', '', CLI_INSTALL[c.cli]));
-        const cp = el('button', 'btn-ghost', '复制安装命令'); cp.type = 'button';
-        cp.onclick = async () => { try { await navigator.clipboard.writeText(CLI_INSTALL[c.cli]); cp.textContent = '已复制，装好后点「重新检测」'; } catch { cp.textContent = '复制不了，照上面的命令手动输'; } };
-        acts.append(cp);
+        desc.textContent = '还没装 · '; desc.append(el('code', '', CLI_INSTALL[c.cli]));
+        const cp = el('button', 'btn-ghost', '复制命令'); cp.type = 'button';
+        cp.onclick = async () => { try { await navigator.clipboard.writeText(CLI_INSTALL[c.cli]); cp.textContent = '已复制'; } catch { cp.textContent = '复制不了'; } };
+        end.append(cp);
       }
       if (CLI_INSTALL_URL[c.cli]) {
-        const a = el('a', 'btn-ghost', '看安装说明'); a.href = CLI_INSTALL_URL[c.cli]; a.target = '_blank'; a.rel = 'noopener';
-        acts.append(a);
+        const a = el('a', 'btn-ghost', '安装说明'); a.href = CLI_INSTALL_URL[c.cli]; a.target = '_blank'; a.rel = 'noopener';
+        end.append(a);
       }
-    } else acts.append(el('span', 'cli-wait', '几秒钟就好…'));
-    card.append(top, desc, acts);
-    grid.append(card);
+    } else end.append(el('span', 'wel-wait', '几秒钟…'));
+    row.append(faceImg(guideFace(c.m, c.cli), 'wel-ico'), txt, end);
+    steps.append(row);
   }
-  const banner = el('div', 'guide-banner' + (ready ? '' : ' waiting'));
-  banner.append(el('span', '', ready
-    ? `🎉 已有 ${ready} 位队友就绪！点下方任意开场白，或在输入框输入 @ 开始聊天。`
-    : state.cliCheck ? '⏳ 还没有就绪的命令行：装好或登录上面任意一个，再点「重新检测」就能开始。' : '⏳ 正在检测本机命令行，任意 1 个连好就能开始对话。'));
-  const fold = el('button', 'btn-link', '先收起引导'); fold.type = 'button'; fold.onclick = () => { guideForced = false; setGuideCollapsed(true); };
-  banner.append(fold);
-  box.append(head, grid, banner);
-
-  // 3. 开场白
-  const nodes = [hero, box];
-  const list = starters();
-  if (list.length) {
-    nodes.push(el('div', 'starters-head', '试试这样开头（点一下自动填入并 @ 对应队友）'));
-    const sg = el('div', 'starters-grid');
-    for (const s of list) {
-      const b = el('button', 'starter-card'); b.type = 'button';
-      const t = el('div');
-      t.append(el('div', 'starter-title', s.title), el('div', 'starter-sub', `${s.many ? '@多位队友' : '@' + s.m.name} · ${s.sub}`));
-      b.append(faceImg(guideFace(s.m)), t);
-      b.onclick = () => fillInput(s.text + ' ');
-      sg.append(b);
-    }
-    nodes.push(sg);
+  // 发第一条消息：点一下替你写好一句 @ 已连上的队友，照 Discord「Send your first message」那一行。
+  const talked = !!log.querySelector('.msg:not(.system)');
+  const first = starters()[0];
+  const send = el(first ? 'button' : 'div', 'wel-step' + (talked ? ' done' : ''));
+  const st = el('div', 'wel-txt');
+  st.append(el('div', 'wel-name', '发第一条消息'), el('div', 'wel-desc', first ? `点一下替你写好：${first.text}` : '有队友连上后，在下面输入框 @ 它'));
+  send.append(el('span', 'wel-ico', '💬'), st, el('div', 'wel-end'));
+  send.lastChild.append(talked ? el('span', 'wel-check', '✓') : el('span', 'wel-chev', '›'));
+  if (first) { send.type = 'button'; send.onclick = () => fillInput(first.text + ' '); }
+  steps.append(send);
+  // 邀请朋友 / 用手机：顶栏已有的入口，照 Discord「Invite your friends」放进步骤里。
+  const dev = $('devicesLink');
+  if (dev && !dev.hidden) {
+    const inv = el('a', 'wel-step'); inv.href = dev.href;
+    const it = el('div', 'wel-txt'); it.append(el('div', 'wel-name', '邀请朋友，或用手机来聊'), el('div', 'wel-desc', '朋友和手机进来，跟同一批队友说话'));
+    inv.append(el('span', 'wel-ico', '👋'), it, el('div', 'wel-end')); inv.lastChild.append(el('span', 'wel-chev', '›'));
+    inv.style.textDecoration = 'none';
+    steps.append(inv);
   }
-  g.replaceChildren(...nodes);
+  const foot = el('div', 'wel-foot');
+  const rescan = el('button', 'btn-link', checking ? '检测中…' : Date.now() - checkedAt < 1900 ? '✓ 已检测' : '重新检测本机'); rescan.type = 'button'; rescan.disabled = checking; rescan.onclick = checkClis;
+  const fold = el('button', 'btn-link', '收起引导'); fold.type = 'button'; fold.onclick = () => { guideForced = false; setGuideCollapsed(true); };
+  foot.append(rescan, el('span', '', '·'), fold);
+  g.replaceChildren(
+    el('h2', 'wel-title', '欢迎来到你的 AI 协作小屋'),
+    el('p', 'wel-sub', '本机的 Claude Code、Codex CLI、Antigravity CLI 连上后都住在这个频道，@ 谁谁就接活。照下面几步开始：'),
+    steps, foot);
+  renderFoot();
 }
 function renderFoot() {
   const foot = $('paneFoot');
-  if (state.guest || !state.cliCheck) { foot.replaceChildren(); return; }
+  const g = $('guide');
+  if (state.guest || !state.cliCheck || (g && !g.hidden)) { foot.replaceChildren(); return; } // 引导开着时状态已在引导里，左下角不再重复
   const cards = cliCards(), ready = cards.filter(c => c.kind === 'ready').length;
   foot.replaceChildren(el('span', 'foot-dot' + (ready === cards.length ? ' ok' : ready ? ' warn' : '')), el('span', '', `本机命令行已就绪 ${ready}/${cards.length}`));
 }
