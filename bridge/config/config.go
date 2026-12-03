@@ -294,13 +294,14 @@ type ReplyCheckConfig struct {
 
 // ExitCompareConfig: the delivery exit checks every product, not only those registered (#2287; user 12-03「有没有通用化
 // 方案」「可以」「要考虑不同场景，包括别人单模型配置，怎么选择模型，功能默认是否关闭」). Off by default (user 12-02
-// 「默认关闭，进入统一控制页」). Judge = who compares: "" picks an installed CLI from another vendor than the author
-// (codex, gemini, claudecode), else the API below, else the author's own vendor in a clean session.
+// 「默认关闭，进入统一控制页」). The judge model is chosen the same way as [reply_check] (contrib/hooks/judge_model.py):
+// Model/BaseURL/APIKey here first, else the role's workspace_ds_provider, else DeepSeek's own API — user 12-02「然后我们用ds」.
+// Judge = codex | gemini | claudecode asks that local CLI in a clean session instead; "" or "api" = the model above.
 type ExitCompareConfig struct {
 	Enabled bool   `toml:"enabled,omitempty"`
-	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | "" (automatic)
-	Model   string `toml:"model,omitempty"`    // model for the judge; "" = the CLI's default
-	BaseURL string `toml:"base_url,omitempty"` // judge=api: OpenAI-compatible endpoint
+	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | "" (= the shared judge model, DeepSeek by default)
+	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as for [reply_check]
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
 	APIKey  string `toml:"api_key,omitempty"`
 }
 

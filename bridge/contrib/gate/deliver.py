@@ -223,18 +223,25 @@ def _skip_of(rec, sha):
     return next((k for k in reversed(rec.get("skips") or []) if sha and k.get("sha256") == sha), None)
 
 
-def _trials():
-    """hooks/gate_trials.py（先只记录、回放达标才拦的登记表）：装好后和本文件平铺同目录，仓库里在 ../hooks。"""
+def _hooks_mod(name):
+    """钩子目录里的共用模块（gate_trials.py、judge_model.py）：仓库里在 ../hooks；装好后本文件在 runtime/lead，
+    模块在数据目录的 hooks/ 下（桥装钩子的地方），也认平铺同目录。找不到返回 None。"""
     import importlib.util
     here = Path(__file__).resolve().parent
-    for d in (here, here.parent / "hooks"):
-        f = d / "gate_trials.py"
+    data = os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.expanduser("~/.bothouse")
+    for d in (here, here.parent / "hooks", Path(data) / "hooks"):
+        f = d / f"{name}.py"
         if f.is_file():
-            spec = importlib.util.spec_from_file_location("gate_trials", str(f))
+            spec = importlib.util.spec_from_file_location(name, str(f))
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             return mod
     return None
+
+
+def _trials():
+    """hooks/gate_trials.py（先只记录、回放达标才拦的登记表）。"""
+    return _hooks_mod("gate_trials")
 
 
 TRIAL = "exit-default"  # #2287 没登记的成品也查：新检查，回放达标前只记录不拦
@@ -257,7 +264,6 @@ def _may_block():
 # ---- 对照件：干净模型把成品和原件并排比，写最大的三处差别 ----
 MODEL = "sonnet"         # judge=claudecode 且没配 model 时用
 TIMEOUT = 300
-VENDORS = ("codex", "gemini", "claudecode")  # 自动挑对照人的先后（#2287）；api 排最后
 CLI_BIN = {"codex": "codex", "gemini": "gemini", "claudecode": "claude"}
 TEXT_MAX = 60000        # 文字材料最多喂这么多字，超出的截掉并写明
 IMG_MAX = 3 << 20       # 图片超过这么大先缩小再喂
@@ -350,32 +356,18 @@ def _material(label, src):
     return [{"type": "text", "text": f"【{label}】（文字，全文如下）\n{text[:TEXT_MAX]}{more}"}]
 
 
+def _full_config():
+    """整份 config.toml，读法和回复对账同一处（hooks/judge_model.py）。读不了按全默认（开关关）。"""
+    with suppress(Exception):
+        jm = _hooks_mod("judge_model")
+        if jm is not None:
+            return jm.load_config()
+    return {}
+
+
 def _config():
-    """config.toml 的 [exit_compare]（#2287）。读不了按全默认（开关关）。3.11 以下没有 tomllib，只认这一节的简单 key = 值。"""
-    path = os.environ.get("CC_CONFIG_PATH") or os.path.join(
-        os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.expanduser("~/.bothouse"), "config.toml")
-    try:
-        raw = Path(path).read_text(encoding="utf-8")
-    except OSError:
-        return {}
-    try:
-        import tomllib
-        return (tomllib.loads(raw).get("exit_compare") or {})
-    except ImportError:
-        pass
-    except ValueError:
-        return {}
-    out, inside = {}, False
-    for line in raw.splitlines():
-        t = line.strip()
-        if t.startswith("["):
-            inside = t == "[exit_compare]"
-            continue
-        m = inside and re.match(r'(\w+)\s*=\s*(.+?)\s*(?:#.*)?$', t)
-        if m:
-            v = m.group(2)
-            out[m.group(1)] = v == "true" if v in ("true", "false") else v.strip('"\'')
-    return out
+    """config.toml 的 [exit_compare]（#2287）。"""
+    return _full_config().get("exit_compare") or {}
 
 
 def enabled():
@@ -383,26 +375,32 @@ def enabled():
     return _config().get("enabled") is True
 
 
+VENDOR_WORD = {"claudecode": "claude", "codex": "gpt", "gemini": "gemini", "antigravity": "gemini", "dsh": "deepseek"}
+
+
 def judge_for(author=None, cfg=None, which=shutil.which):
-    """#2287 谁来比：(judge, model, 同家否)。judge ∈ codex / gemini / claudecode / api；一家都用不了返回 (None, "", False)。
-    用户在 [exit_compare] 填了 judge 就用它；没填：本机装了的 CLI 和配好的 api 里去掉作者那家，按 VENDORS、api 的顺序取第一个；
-    只剩作者那家（别人只配了一家）就用它的干净会话，标同家。作者那家 = CC_AGENT（桥给每个角色会话设的 agent 类型）。"""
+    """#2287 谁来比：(judge, model, 同家否)；用不了返回 (None, "", False)。"""
     got = judges(author, cfg, which)
     return got[0] if got else (None, "", False)
 
 
 def judges(author=None, cfg=None, which=shutil.which):
-    """judge_for 的全部候选，按先后：前一个调不通（如装了 gemini 却没配 key）就换下一个，同家的排最后。"""
-    cfg = _config() if cfg is None else cfg
+    """判定模型和回复对账共用一套选法（hooks/judge_model.pick，用户 12-02「用户可选自己配……然后我们用ds」）：
+    [exit_compare] 里 judge 填了本机 CLI（codex / gemini / claudecode）就用它的干净会话，没装就没有对照人，不偷换别家；
+    没填（或填 api）→ 走 judge_model：本节 model 优先，没填用 DS。cfg 是整份配置。
+    同家 = 判定模型和干活的是同一家（作者 = CC_AGENT），给用户的话里写明。"""
+    cfg = _full_config() if cfg is None else cfg
+    sec = cfg.get("exit_compare") or {}
     author = author if author is not None else os.environ.get("CC_AGENT", "")
-    model = str(cfg.get("model") or "")
-    have = [v for v in VENDORS if which(CLI_BIN[v])]
-    if cfg.get("base_url") and cfg.get("api_key"):
-        have.append("api")
-    want = str(cfg.get("judge") or "")
-    if want:
-        return [(want, model, want == author)] if want in have else []
-    return [(v, model, False) for v in have if v != author] + ([(author, model, True)] if author in have else [])
+    want = str(sec.get("judge") or "")
+    if want in CLI_BIN:
+        return [(want, str(sec.get("model") or ""), want == author)] if which(CLI_BIN[want]) else []
+    jm = _hooks_mod("judge_model")
+    if jm is None:
+        return []
+    model = jm.pick(cfg, "exit_compare")[2]
+    word = VENDOR_WORD.get(author, "")
+    return [("api", model, bool(word) and word in model.lower())]
 
 
 def _texts_imgs(content, d):
@@ -457,14 +455,15 @@ def _ask_gemini(content, model):
 
 
 def _ask_api(content, model, cfg):
-    """OpenAI 兼容接口，只喂文字（图换成一句说明）：能不能看图各家不一，没核过的不喂。"""
-    import urllib.request
-    text = "\n\n".join(c["text"] if c.get("type") == "text" else "（这里有一张图，你看不到，按看不到处理）" for c in content)
-    body = {"model": model or "deepseek-chat", "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]}
-    req = urllib.request.Request(str(cfg["base_url"]).rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"content-type": "application/json", "authorization": f"Bearer {cfg['api_key']}"})
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        return _parse(json.loads(r.read())["choices"][0]["message"]["content"])
+    """判定模型（默认 DS）经 hooks/judge_model.ask 问，和回复对账同一处选模型；图按 image_url 喂：12-03 实测本机中转的
+    deepseek-v4.1-flash 能读出截图里的字（notes/runs/2287/ds-img.log）。接口不收图会报错，算没比成，照常只记一行 nojudge，
+    不改成只喂文字装作比过。model 由 judges 选好，这里同一份 cfg 再选一次结果一致。"""
+    parts = [{"type": "text", "text": c["text"]} if c.get("type") == "text" else
+             {"type": "image_url", "image_url": {"url": f"data:{c['source']['media_type']};base64,{c['source']['data']}"}}
+             if c.get("type") == "image" else {"type": "text", "text": "（这里有一份 PDF，接口不收，按看不到处理）"}
+             for c in content]
+    msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": parts}]
+    return _hooks_mod("judge_model").ask(cfg, "exit_compare", msgs, parse=_parse, timeout=TIMEOUT)
 
 
 def _ask_model(content, judge="claudecode", model="", cfg=None):
@@ -475,7 +474,7 @@ def _ask_model(content, judge="claudecode", model="", cfg=None):
         if judge == "gemini":
             return _ask_gemini(content, model)
         if judge == "api":
-            return _ask_api(content, model, cfg if cfg is not None else _config())
+            return _ask_api(content, model, cfg if cfg is not None else _full_config())
         return _ask_claude(content, model or MODEL)
     except Refused:
         raise
@@ -614,7 +613,7 @@ def compare(nid, product=None, quotes=()):
     content = [{"type": "text", "text": "【用户原话】\n" + "\n".join(dict.fromkeys(said))}]
     content += _material(kind, against) + _material("成品", product)
     if enabled():
-        cfg, why = _config(), []
+        cfg, why = _full_config(), []
         for judge, model, same in judges(cfg=cfg):
             try:
                 diffs, said = _ask_model(content, judge, model, cfg)
@@ -623,7 +622,7 @@ def compare(nid, product=None, quotes=()):
                 continue
             return add_compare(nid, product, against, diffs, said, judge, same)
         _trial_log("nojudge", f"#{nid} 没有能用的对照模型：" + "；".join(why), product)
-        raise Refused("没有能用的对照模型：" + ("；".join(why) or "codex、gemini、claude 都没装，[exit_compare] 也没配 api"))
+        raise Refused("没有能用的对照模型：" + ("；".join(why) or "[exit_compare] 指定的那家本机没装"))
     diffs, said = _ask_model(content)
     return add_compare(nid, product, against, diffs, said)
 

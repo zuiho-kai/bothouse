@@ -1,0 +1,268 @@
+#!/usr/bin/env python3 -I
+"""（随桥装的副本，源头 ~/wiki/bin/llmjson.py，#2287 交付前对照用；改动两边同步。）
+问模型要格式化结果（JSON 或别的固定格式）的共用模块。#2288 用户 2026-12-03「这个问题怎么根源处理，不是第一次了」→「做」。
+
+为什么有它：每个脚本各写一份「调模型 → 找 { … } → json.loads → 不行原样再问」，几百份复制品三个共同的缺口：
+不要求模型只回 JSON；回坏了不告诉它坏在哪，原样重发；材料太长不截。现场：12-03 05:07 夜间复盘 RETAINED（模型在字符串里
+写了没转义的 "开"，Expecting ',' delimiter）；#2285 qeval 日志 65 行里 44 行「ds 重试 N 无 JSON」。
+
+做法照抄两家开源，不自创：
+- json_repair（github.com/mangiucugna/json_repair，MIT）：常见坏法本地先修，不花一次调用——代码块围栏、前后多余文字、
+  字符串里没转义的双引号（后面不是 , } ] : 的 " 当字面量）、字符串里的裸换行、尾逗号、截断后没收的括号和引号。
+- instructor（github.com/567-labs/instructor）的 reask：校验不过时，把上一次的回答作为 assistant 消息、出错原因和位置
+  作为 user 消息接在对话后面，让模型改它自己的回答，不原样重发。
+本机脚本多用 python3 -I 跑（不读用户装的包），所以两者的做法照抄进这里，只用标准库。
+
+用法：
+    import os, sys; sys.path.insert(0, os.path.expanduser("~/wiki/bin")); import llmjson
+    obj = llmjson.ask("……只输出一个 JSON 对象……", label="题 17")           # 默认走本机 magpie 号池的免费 DS
+    obj = llmjson.ask(prompt, check=lambda o: "" if "answer" in o else "缺 answer 字段")
+    obj = llmjson.ask(prompt, parse=my_parser)  # 非 JSON 的固定格式：my_parser(文本) 解不了就抛 ValueError("哪里不对")
+    obj = llmjson.ask(messages, send=my_send)    # 自己的路由：my_send(messages) -> 回答原文
+    data = llmjson.loads(model_text)             # 模型已经回了（如 agent 引擎的最终回答）：只做本地修 + 解析
+三次都不行抛 llmjson.Failed，消息里带 label（哪题）和最后一次的错，调用方记下这题接着做下一题，不空等。
+
+提交前检查：python3 llmjson.py --guard（全局 git pre-commit 调它）拦新加的手写调模型代码，提示改用本模块。
+"""
+import json
+import os
+import re
+import sys
+import time
+
+BASE = "http://127.0.0.1:3425/v1"  # 本机 magpie 号池（OpenAI 兼容口，免费 DS；同 forum_rules.FREE_BASE、paper-trade/ds.py）
+MODEL = "auto/deepseek-v4.1-flash"  # 同 forum-regen-2265 regen.ds / qeval.ds
+# 方案原话「三次不行报出哪题坏了」
+TRIES = 3
+# SPEC：DeepSeek API 文档 deepseek-chat 上下文 128K token；中文约 1 字 1 token，单条材料截到一半，留一半给指令、回答和重问
+LIMIT = 64000
+SYSTEM = "你只输出一个 JSON 对象，不要任何别的文字，不要代码块。字符串里要用引号就用「」，或把 \" 转义。"
+
+
+class Failed(ValueError):
+    """三次都没拿到合格结果。label = 哪一题；raw = 最后一次的回答原文；errors = 每次的错。"""
+
+    def __init__(self, label, errors, raw):
+        self.label, self.errors, self.raw = label, errors, raw
+        super().__init__(f"{label or '?'}：{len(errors)} 次都没拿到合格结果，最后一次：{errors[-1] if errors else '?'}")
+
+
+# ---- 截短 ----
+def clip(text, limit=LIMIT):
+    """超过 limit 字：留前 limit 字，末尾写明截掉多少（同 qeval ref_text 的 t[:CAP]）。"""
+    if not limit or len(text) <= limit:
+        return text
+    return text[:limit] + f"\n…（材料太长，后面截掉 {len(text) - limit} 字）"
+
+
+# ---- 本地修（照 json_repair 的规则） ----
+def _strip(text):
+    """去代码块围栏和 JSON 前面的说明文字：从第一个 { 或 [ 起。"""
+    t = (text or "").strip()
+    m = re.search(r"```(?:json|JSON)?\s*\n(.*?)```", t, re.S)
+    if m and m.group(1).lstrip()[:1] in "{[":
+        t = m.group(1)
+    i = min([j for j in (t.find("{"), t.find("[")) if j >= 0], default=-1)
+    if i < 0:
+        raise ValueError("回答里没有 JSON（没有 { 或 [）")
+    return t[i:]
+
+
+_VALUE_START = set('"{[-0123456789tfn')
+
+
+def _skip_ws(t, j):
+    while j < len(t) and t[j] in " \t\r\n":
+        j += 1
+    return j
+
+
+def repair(t):
+    """逐字重写成合法 JSON：字符串里没转义的 "（后面跟的不是 , } ] : 或结尾）当字面量转义；字符串里的裸换行、制表符转义；
+    , 后面紧跟 } ] 的尾逗号去掉；文本没完就补上没收的引号和括号。只修 JSON 部分，后面多出的文字留给 raw_decode 丢掉。"""
+    out, stack, in_str, i, n = [], [], False, 0, len(t)
+    while i < n:
+        c = t[i]
+        if in_str:
+            if c == "\\" and i + 1 < n:
+                out.append(t[i:i + 2]); i += 2; continue
+            if c == '"':
+                j = _skip_ws(t, i + 1)
+                nxt = t[j] if j < n else ""
+                closes = nxt in ("", "}", "]", ":")
+                if nxt == ",":  # 逗号后面还得像下一个值或键，才算真收尾（json_repair 同规则）
+                    k = _skip_ws(t, j + 1)
+                    closes = k >= n or t[k] in _VALUE_START or t[k] in "}]"
+                if closes:
+                    in_str = False; out.append(c)
+                else:
+                    out.append('\\"')
+                i += 1; continue
+            out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}.get(c, c)); i += 1; continue
+        if c == '"':
+            in_str = True
+        elif c in "{[":
+            stack.append("}" if c == "{" else "]")
+        elif c in "}]":
+            while out and out[-1] in " \t\r\n":
+                out.pop()
+            if out and out[-1] == ",":
+                out.pop()
+            if stack:
+                stack.pop()
+            out.append(c); i += 1
+            if not stack:
+                return "".join(out) + t[i:]
+            continue
+        out.append(c); i += 1
+    if in_str:
+        out.append('"')
+    s = "".join(out).rstrip()
+    if s.endswith(","):
+        s = s[:-1]
+    return s + "".join(reversed(stack))
+
+
+# 实测：12-03 05:07 复盘坏回答，出错点前 60 字里才有引起错误的「"开"」，后面 30 字够看出下一个字段
+BEFORE, AFTER = 60, 30
+
+
+def where(text, err):
+    """JSONDecodeError → 「第 L 行第 C 列：…前文⟦这里⟧后文…」，给模型看坏在哪。"""
+    pos = getattr(err, "pos", None)
+    if pos is None:
+        return str(err)
+    a, b = max(0, pos - BEFORE), min(len(text), pos + AFTER)
+    return (f"{err.msg}，第 {err.lineno} 行第 {err.colno} 列：…{text[a:pos]}⟦这里⟧{text[pos:b]}…"
+            .replace("\n", "⏎"))
+
+
+def loads(text, want=dict):
+    """模型回答 → 第一个 JSON 值（want=dict/list 限定类型；None 不限）。先原样解，不行本地修再解；都不行抛 ValueError，
+    消息里写明坏在第几行第几列、附近原文。"""
+    t = _strip(text)
+    try:
+        data, _ = json.JSONDecoder().raw_decode(t)
+    except json.JSONDecodeError as e:
+        first = e
+        try:
+            data, _ = json.JSONDecoder().raw_decode(repair(t))
+        except json.JSONDecodeError:
+            raise ValueError("不是合法 JSON：" + where(t, first)) from None
+    if want is not None and not isinstance(data, want):
+        raise ValueError(f"要的是一个 JSON {'对象' if want is dict else '数组'}，回的是 {type(data).__name__}")
+    return data
+
+
+# ---- 发请求 ----
+# 沿用已有配置：forum_rules.free_ask timeout=600；regen.ds / paper-trade ds.call 网络重试共 4 次、退避 2^(n+1) 秒
+TIMEOUT, NET_TRIES = 600, 4
+
+
+def http_send(messages, base=BASE, model=MODEL, json_mode=True, timeout=TIMEOUT, headers=None, extra=None,
+              net_tries=NET_TRIES):
+    """OpenAI 兼容 /chat/completions，返回回答原文。429、5xx、超时、断连退避重试（网络错不算格式错）。
+    json_mode：开 response_format=json_object；服务端回 400 说不支持就关掉再发（方案原话「能开就开」）。本机地址不走系统代理。"""
+    import urllib.error
+    import urllib.request
+    body = {"model": model, "messages": messages, **(extra or {})}
+    if json_mode:
+        body["response_format"] = {"type": "json_object"}
+    local = re.match(r"https?://(127\.0\.0\.1|localhost)[:/]", base)
+    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
+    err = None
+    for n in range(net_tries):
+        req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **(headers or {})})
+        try:
+            with opener.open(req, timeout=timeout) as r:
+                return json.load(r)["choices"][0]["message"].get("content") or ""
+        except urllib.error.HTTPError as e:
+            err = e
+            if e.code == 400 and "response_format" in body:
+                body.pop("response_format"); continue
+            if e.code not in (429, 500, 502, 503, 504):
+                raise
+        except (TimeoutError, OSError, KeyError, ValueError) as e:
+            err = e
+        if n < net_tries - 1:
+            time.sleep(2 ** (n + 1))
+    raise err
+
+
+# ---- 问到合格为止 ----
+def ask(prompt, *, label="", parse=None, check=None, send=None, system=SYSTEM, tries=TRIES, limit=LIMIT, log=None, **http):
+    """prompt：一段文字，或 OpenAI 格式的 messages 列表。返回 parse 后的结果（默认 loads：一个 JSON 对象）。
+    parse(text)：解不了抛 ValueError（消息就是告诉模型的「哪里不对」）。check(obj)：返回非空字符串 = 不合格，原因同样告诉模型。
+    send(messages) -> 原文：自定路由（默认 http_send，**http 传给它：base/model/json_mode/timeout/headers/extra）。
+    每次不合格：把那次回答作为 assistant、原因作为 user 接在后面重问（instructor 的 reask）。
+    tries 次都不合格抛 Failed(label, errors, raw)。log(str) 给了就把每次不合格写进去。"""
+    parse = parse or loads
+    send = send or (lambda m: http_send(m, **http))
+    if isinstance(prompt, str):
+        messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+    else:
+        messages = [dict(m) for m in prompt]
+    for m in messages:
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            m["content"] = clip(m["content"], limit)
+    errors, raw = [], ""
+    for n in range(tries):
+        raw = send(messages)
+        try:
+            if not (raw or "").strip():
+                raise ValueError("空回复")
+            obj = parse(raw)
+            bad = check(obj) if check else ""
+            if not bad:
+                return obj
+            raise ValueError(bad)
+        except ValueError as e:
+            errors.append(str(e))
+            if log:
+                log(f"{label or '?'} 第 {n + 1} 次不合格：{e}")
+            messages = messages + [{"role": "assistant", "content": clip(raw or "", limit)},
+                                   {"role": "user", "content": f"你上一次的回答不能用：{e}\n只改这个问题，重新输出完整的结果，"
+                                                               "不要解释、不要代码块。"}]
+    raise Failed(label, errors, raw)
+
+
+# ---- 提交前检查 ----
+# 新加的行里出现这些 = 自己手写了调模型的代码。只看本次新加的行：老文件不动不拦。
+HANDROLL = re.compile(r"/chat/completions|\[[\"']choices[\"']\]\s*\[0\]|\.chat\.completions\.create\(|"
+                      r"\.messages\.create\(|response_format")
+
+
+def guard(repo="."):
+    """git pre-commit：暂存的 .py 里新加了手写调模型的行、且文件没用本模块 → 列出来、返回 1。"""
+    import subprocess
+    run = lambda *a: subprocess.run(["git", "-C", repo, "-c", "core.quotepath=off", *a], capture_output=True,
+                                    text=True).stdout
+    hits = []
+    for path in run("diff", "--cached", "--name-only", "--diff-filter=AM", "-z").split("\0"):
+        if not path.endswith(".py") or os.path.basename(path).startswith("test_"):
+            continue
+        if "llmjson" in run("show", f":{path}"):
+            continue
+        line = 0
+        for ln in run("diff", "--cached", "-U0", "--", path).splitlines():
+            m = re.match(r"@@ -\S+ \+(\d+)", ln)
+            if m:
+                line = int(m.group(1)); continue
+            if ln.startswith("+") and not ln.startswith("+++"):
+                if HANDROLL.search(ln):
+                    hits.append(f"  {path}:{line}: {ln[1:].strip()}")
+                line += 1
+    if not hits:
+        return 0
+    sys.stderr.write("pre-commit: 这些新加的行自己手写了调模型的代码（#2288：手写的几百份都缺「只回 JSON、坏了告诉它哪里坏、"
+                     "截短、三次报题号」）：\n" + "\n".join(hits) + "\n改用共用模块：\n"
+                     "  import os, sys; sys.path.insert(0, os.path.expanduser('~/wiki/bin')); import llmjson\n"
+                     "  obj = llmjson.ask(prompt, label='哪一题')   # 说明见 ~/wiki/bin/llmjson.py 开头\n")
+    return 1
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--guard"]:
+        sys.exit(guard(sys.argv[2] if len(sys.argv) > 2 else "."))
+    print(__doc__)
