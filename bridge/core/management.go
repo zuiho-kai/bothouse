@@ -1453,8 +1453,8 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			end = before
 		}
 		start := max(0, end-histLimit)
-		history := make([]HistoryEntry, end-start)
-		copy(history, s.History[start:end])
+		histJSON := make([]HistoryEntry, end-start)
+		copy(histJSON, s.History[start:end])
 		data := map[string]any{
 			"id":               s.ID,
 			"name":             s.Name,
@@ -1466,9 +1466,9 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			"history_count":    len(s.History),
 			"created_at":       s.CreatedAt,
 			"updated_at":       s.UpdatedAt,
-			"history":          history,
-			"history_start":    start,
+			"history":          histJSON,
 		}
+		data["history_start"] = start
 		s.mu.Unlock()
 
 		if len(sessionKey) > 0 {

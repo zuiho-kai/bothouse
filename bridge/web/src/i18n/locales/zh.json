@@ -210,8 +210,6 @@
     }
   },
   "sessions": {
-    "loadEarlier": "加载更早消息",
-    "retryEarlier": "加载失败，重试",
     "title": "会话",
     "id": "编号",
     "sessionKey": "会话键",
@@ -224,6 +222,8 @@
     "messageInput": "消息",
     "delete": "删除",
     "noSessions": "暂无会话",
+    "loadEarlier": "加载更早消息",
+    "retryEarlier": "加载失败，重试",
     "noMessages": "暂无消息",
     "notLiveHint": "此会话当前未活跃，仅在 Agent 运行时才能发送消息。",
     "offline": "离线",

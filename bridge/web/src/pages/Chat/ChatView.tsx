@@ -341,8 +341,6 @@ export default function ChatView() {
   const currentSession = loadedSession && loadedSession.project === projectName && loadedSession.selectedId === selectedSessionId
     ? loadedSession.detail : null;
   const sessionKey = selectedSessionId ? currentSession?.session_key || '' : webSessionKey;
-  const earlier = useEarlierHistory(projectName, currentSession);
-  const visibleMessages: ChatMsg[] = [...earlier.rows, ...messages];
   const sessionModel = useSessionModel(projectName, sessionKey, selectedSessionId);
   sessionKeyRef.current = sessionKey;
 
@@ -500,6 +498,8 @@ export default function ChatView() {
     onMessage: handleBridgeMessage,
   });
 
+  const earlier = useEarlierHistory(projectName, currentSession);
+  const visibleMessages: ChatMsg[] = [...earlier.rows, ...messages];
   const { readingEarlier } = earlier;
   useEffect(() => {
     if (!readingEarlier.current) messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });

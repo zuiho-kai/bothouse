@@ -206,8 +206,6 @@
     }
   },
   "sessions": {
-    "loadEarlier": "이전 메시지 불러오기",
-    "retryEarlier": "불러오기 실패. 다시 시도",
     "title": "세션",
     "id": "ID",
     "sessionKey": "세션 키",
@@ -220,6 +218,8 @@
     "messageInput": "메시지",
     "delete": "삭제",
     "noSessions": "세션이 없습니다",
+    "loadEarlier": "이전 메시지 불러오기",
+    "retryEarlier": "불러오기 실패. 다시 시도",
     "noMessages": "아직 메시지가 없습니다",
     "notLiveHint": "이 세션은 활성 상태가 아닙니다. 에이전트가 실행 중일 때만 메시지를 전송할 수 있습니다.",
     "offline": "오프라인",

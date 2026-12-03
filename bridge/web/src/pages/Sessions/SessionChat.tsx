@@ -281,8 +281,6 @@ export default function SessionChat() {
   const previewHandleCounter = useRef(0);
 
   const sessionKey = session?.session_key || '';
-  const earlier = useEarlierHistory(project, session);
-  const visibleMessages: ChatMsg[] = [...earlier.rows, ...messages];
   const sessionModel = useSessionModel(project, session?.id === id ? sessionKey : '', id);
 
   // Load session data + bridge config
@@ -417,6 +415,8 @@ export default function SessionChat() {
     onMessage: handleBridgeMessage,
   });
 
+  const earlier = useEarlierHistory(project, session);
+  const visibleMessages: ChatMsg[] = [...earlier.rows, ...messages];
   const { readingEarlier } = earlier;
   useEffect(() => {
     if (!readingEarlier.current) messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });

@@ -210,8 +210,6 @@
     }
   },
   "sessions": {
-    "loadEarlier": "Load earlier messages",
-    "retryEarlier": "Could not load earlier messages. Retry",
     "title": "Sessions",
     "id": "ID",
     "sessionKey": "Session key",
@@ -224,6 +222,8 @@
     "messageInput": "Message",
     "delete": "Delete",
     "noSessions": "No sessions",
+    "loadEarlier": "Load earlier messages",
+    "retryEarlier": "Could not load earlier messages. Retry",
     "noMessages": "No messages yet",
     "notLiveHint": "This session is not active. Messages can only be sent when the agent is running.",
     "offline": "offline",
