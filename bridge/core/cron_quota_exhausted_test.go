@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -98,5 +99,96 @@ func TestCronResumesAfterProbeSeesQuotaAvailable(t *testing.T) {
 	e.quotaUpdates.Wait()
 	if !cronQuotaExhausted(e, job) {
 		t.Fatal("a new exhausted period must hold the job again")
+	}
+}
+
+// A role that cannot be probed (stubAgent has no usage query) is let through once
+// an hour, so a verdict with no reset time can end without a person's message.
+func trialEngine(t *testing.T) (*Engine, quotaScope) {
+	t.Helper()
+	platform := &shellJobPlatform{stubPlatformEngine{n: "test"}}
+	e := NewEngine("test", &stubAgent{}, []Platform{platform}, "", LangEnglish)
+	e.dataDir = t.TempDir()
+	scope := e.admissionQuotaScope(e.agent, "test:channel")
+	e.recordQuotaProbeFor(scope, "exhausted")
+	e.quotaUpdates.Wait()
+	return e, scope
+}
+
+func TestCronTrialOncePerHourWithoutProbe(t *testing.T) {
+	e, scope := trialEngine(t)
+	t0 := time.Now()
+	if cronQuotaTrial(e, scope, t0) {
+		t.Fatal("the first held call must only start the interval")
+	}
+	if cronQuotaTrial(e, scope, t0.Add(59*time.Minute)) {
+		t.Fatal("released inside the hour")
+	}
+	if !cronQuotaTrial(e, scope, t0.Add(61*time.Minute)) {
+		t.Fatal("no trial after the hour")
+	}
+	// Several jobs due in the same minute: one trial, not one each.
+	for i := 0; i < 5; i++ {
+		if cronQuotaTrial(e, scope, t0.Add(61*time.Minute+time.Duration(i)*time.Second)) {
+			t.Fatal("a second job was released in the same minute")
+		}
+	}
+	if !cronQuotaTrial(e, scope, t0.Add(123*time.Minute)) {
+		t.Fatal("no trial after the next hour")
+	}
+	// The stamp is saved, so a restart does not release a trial early.
+	b, err := os.ReadFile(e.quotaPath())
+	if err != nil || !strings.Contains(string(b), "cron_trial_at") {
+		t.Fatalf("trial time not persisted: %v %s", err, b)
+	}
+}
+
+func TestCronTrialNotForProbeableRole(t *testing.T) {
+	e, scope := trialEngine(t)
+	e.quotaProbeFn = func(context.Context) (bool, time.Duration, error) { return false, 0, nil }
+	t0 := time.Now()
+	cronQuotaTrial(e, scope, t0)
+	if cronQuotaTrial(e, scope, t0.Add(5*time.Hour)) {
+		t.Fatal("a role quotaTick can probe must not get a trial run")
+	}
+}
+
+func TestCronTrialAnsweredEndsExhaustion(t *testing.T) {
+	e, scope := trialEngine(t)
+	job := &CronJob{ID: "prompt", SessionKey: "test:channel", Prompt: "go"}
+	e.quotaMu.Lock()
+	e.quotaState.CronTrialAt = time.Now().Add(-2 * time.Hour)
+	e.quotaMu.Unlock()
+	if cronQuotaExhausted(e, job) {
+		t.Fatal("trial was not let through")
+	}
+	// What a cron turn does at its end (interactive_turn_events.go): the answer
+	// goes through observeQuotaEventFor and clears the record.
+	e.observeQuotaEventFor(Event{Type: EventResult, Done: true}, "", nil, scope)
+	e.quotaUpdates.Wait()
+	if cronQuotaExhausted(e, job) {
+		t.Fatal("still held after the trial was answered")
+	}
+	if !e.quotaState.CronTrialAt.IsZero() {
+		t.Fatal("trial stamp survived recovery; the next exhausted period would release at once")
+	}
+}
+
+func TestCronTrialFailedKeepsHolding(t *testing.T) {
+	e, scope := trialEngine(t)
+	job := &CronJob{ID: "prompt", SessionKey: "test:channel", Prompt: "go"}
+	e.quotaMu.Lock()
+	e.quotaState.CronTrialAt = time.Now().Add(-2 * time.Hour)
+	e.quotaMu.Unlock()
+	if cronQuotaExhausted(e, job) {
+		t.Fatal("trial was not let through")
+	}
+	e.observeQuotaEventFor(Event{Type: EventError, Error: errors.New("grok quota exhausted")}, "", nil, scope)
+	e.quotaUpdates.Wait()
+	if !cronQuotaExhausted(e, job) {
+		t.Fatal("a failed trial must keep the job held until the next hour")
+	}
+	if !quotaProbeExhausted(e, scope) {
+		t.Fatal("verdict lost after a failed trial")
 	}
 }

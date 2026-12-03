@@ -27,7 +27,13 @@ var cronQuotaSkipLog sync.Map // project+job id -> true: its skip in this exhaus
 
 func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	logKey := e.name + "/" + job.ID
-	if !quotaProbeExhausted(e, e.admissionQuotaScope(e.agent, job.SessionKey)) {
+	scope := e.admissionQuotaScope(e.agent, job.SessionKey)
+	if !quotaProbeExhausted(e, scope) {
+		cronQuotaSkipLog.Delete(logKey)
+		return false
+	}
+	if cronQuotaTrial(e, scope, time.Now()) {
+		slog.Info("quota exhausted: cron job let through as the hourly trial", "project", e.name, "job", job.ID)
 		cronQuotaSkipLog.Delete(logKey)
 		return false
 	}
