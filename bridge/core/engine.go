@@ -2135,7 +2135,14 @@ func (e *Engine) queueForBusySession(p Platform, msg *Message, session *Session,
 	if session.TryLock() {
 		// conest #14: register the drain with messageWorkers so Stop waits for
 		// it; a stopping engine refuses it and the lock is handed back.
-		if !e.startMessageWorker(func() { e.drainOrphanedQueue(session, sessions, interactiveKey, agent, workspaceDir) }) {
+		resetKey := msg.SessionKey
+		if !e.startMessageWorker(func() {
+			e.drainOrphanedQueue(session, sessions, interactiveKey, agent, workspaceDir)
+			// The previous foreground worker may already have checked while
+			// this queue's recovery report was still owed. The drain released
+			// its lock and delivered that report; retry the ordinary checks.
+			e.applyPendingReset(resetKey)
+		}) {
 			session.Unlock()
 		}
 	}
