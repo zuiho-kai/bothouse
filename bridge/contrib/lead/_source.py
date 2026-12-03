@@ -701,7 +701,8 @@ def user_words(path, include_appended=True):
                 out.append((when, item))
         if include_appended:
             for when, who, text in read_dump(dump_path(path), appended_only=True):
-                if is_user(who, text) and _norm(text) not in seen:
+                # 新原话已被 promote 提到「用户原话」节顶上（条目带时间和标记）：按包含认同一句，不列两遍
+                if is_user(who, text) and not any(_norm(text) in s for s in seen):
                     seen.append(_norm(text))
                     out.append((when, text))
         return out
@@ -718,7 +719,92 @@ def user_words(path, include_appended=True):
     return out
 
 
-def append_new(path, chat, project=None):
+GOAL_CHANGED = "> ⚠️ 目标已被用户新原话改动"
+_NEW_TAG = "新原话，目标已按它改"
+
+
+def promote(path, rows):
+    """用户新说的话 [(「MM-DD HH:MM」, 原文, 来源频道或 "")] 插进交接顶部「用户原话」节最前面（最新在上），
+    并在标题下写一行「目标已被用户新原话改动」：接手的人先读顶部，原先新话只挂在文末「转交结果」，
+    标题里的旧目标照旧被执行（#2294：14:17「差不多就测一下」进了文末，工作区照旧跑全库三小时，#2303）。
+    已在节里的不重复插。返回插了几条；出错返回 0，不拦转话。"""
+    try:
+        f = Path(path)
+        lines = f.read_text(encoding="utf-8").splitlines()
+        at = next((i for i, l in enumerate(lines) if _handoff_rules._head(l) and _QUOTE_SEC in l), None)
+        if at is None:
+            return 0
+        end = next((j for j in range(at + 1, len(lines)) if _handoff_rules._head(lines[j])), len(lines))
+        sec = _norm("\n".join(lines[at:end]))
+        auto = any(l == AUTO_BODY or _AUTO_SPEAKER.fullmatch(l) for l in lines[at + 1:end])
+        add = []
+        for when, text, where in rows:
+            text = (text or "").strip()
+            if not text or _norm(text) in sec:
+                continue
+            sec += _norm(text)
+            src = f"，别的频道 {where}" if where else ""
+            if auto:  # 自动交接按署名行认边界（_auto_quotes）：署名照它的格式，标记放名字后
+                add.append([f"用户·{_NEW_TAG}{src}（{when}，原样）：", AUTO_BODY, *("> " + t for t in text.splitlines()), ""])
+            else:
+                add.append([f"- {when}（{_NEW_TAG}{src}）「{text}」"])
+        if not add:
+            return 0
+        body = [l for blk in reversed(add) for l in blk]  # 最新在上
+        pos = at + 1
+        while pos < end and not lines[pos].strip():
+            pos += 1
+        lines[pos:pos] = body + ([""] if not auto and pos < end and lines[pos].strip() and not lines[pos].startswith("- ") else [])
+        newest = max([w for w, _, _ in rows if w] or ["?"])
+        mark = f"{GOAL_CHANGED}（最近一次 {newest}）：标题和下面旧目标跟「用户原话」节最上面标「{_NEW_TAG}」的几条冲突时，照新原话做，旧计划里被它改掉的部分不再做。"
+        old = next((i for i, l in enumerate(lines) if l.startswith(GOAL_CHANGED)), None)
+        if old is not None:
+            lines[old] = mark
+        else:
+            title = next((i for i, l in enumerate(lines) if _handoff_rules._head(l)), None)
+            ins = title + 1 if title is not None and title < at else 0
+            lines[ins:ins] = ["", mark] if ins else [mark, ""]
+        tmp = f.with_name(f".{f.name}.promote.tmp")
+        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(tmp, f)
+        return len(add)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+OTHER_CHAT_WINDOW = 30 * 60  # 别的频道往回找这么久的用户话
+
+
+def _caller_chat(owner):
+    """跑命令的聊天频道（CC_SESSION_KEY 的 <平台>:<id>），跟这件活归属的频道不同才返回。"""
+    sk = os.environ.get("CC_SESSION_KEY") or ""
+    c = ":".join(sk.split(":", 2)[:2]) if ":" in sk else ""
+    return c if c and c.split(":")[-1] != (owner or "").split(":")[-1] else ""
+
+
+def _plain(t):
+    return re.sub(r"[\W_]+", "", t or "").lower()
+
+
+def cited(text, cite):
+    """用户这句是不是转话里引了的（「…」里一段去标点后至少 4 个字、和这句互相包含）。
+    用户 12-03 17:47「是我在任何的频道说，然后会更新新的东西到工作区，这个是a+b因素，单纯别的频道说，然后没对工作有任何新需求，就不用管」：
+    频道里说的不一定是这件活，转话的人引了它，才算这件活的新要求。"""
+    try:
+        import _said
+        own = _plain(_said.own_words(text) or text)
+    except Exception:  # noqa: BLE001
+        own = _plain(text)
+    if len(own) < 4:
+        return False
+    for q in re.findall(r"「([^」]+)」", cite or ""):
+        q = _plain(q)
+        if len(q) >= 4 and (q in own or own in q):
+            return True
+    return False
+
+
+def append_new(path, chat, project=None, cite=""):
     """续派、转话时：聊天频道里上次导出之后新说的话追加进 <交接>.原话.md，返回其中用户说的 [(「MM-DD HH:MM」, 谁, 原文)]。
     上次导出到哪 = 原话文件的修改时间；没有原话文件（旧交接、当时没导成）就不导。出任何错返回 []，不拦续派和转话。
     主角色的新话照样只留问句进 .原话.md，全文追加到 <交接>.主角色的话.md。"""
@@ -732,8 +818,22 @@ def append_new(path, chat, project=None):
         mine = Path(lead_path(path))
         old = {(who, _norm(text)) for _, who, text in read_dump(dump) + read_dump(mine)}  # 主角色的话按全文对，全文在她那份里
         msgs = [m for m in msgs if (m[1], _norm(m[2])) not in old]
+        other = _caller_chat(chat)
+        said_other = []
+        if other and cite:  # 别的频道说到这件活、由那边的主角色转过来：转话引了的那几句用户原话一起导进来（#2303）
+            o_start = max(start, dt.datetime.now().astimezone() - dt.timedelta(seconds=OTHER_CHAT_WINDOW))
+            o_msgs, _ = _history(other, project or os.environ.get("CC_PROJECT", ""), o_start)
+            hit = [m for m in o_msgs if is_user(m[1], m[2]) and (m[1], _norm(m[2])) not in old and cited(m[2], cite)]
+            if hit:
+                said_other = [(ts[5:16].replace("T", " "), who, text) for ts, who, text in hit]
+                with open(dump, "a", encoding="utf-8") as fh:
+                    fh.write(f"# 追加：别的频道 {other} 里用户说到这件活（主角色从那边转来，程序导出）\n\n" + _entries(hit))
         if not msgs:
-            return []
+            if said_other:
+                import _said
+                _said.add_rows(path, [t for _, _, t in said_other])
+                promote(path, [(w, t, other) for w, _, t in said_other])
+            return said_other
         msgs, full = _lead_out(msgs)
         if full:
             head = "" if mine.is_file() else f"# 聊天频道 {chat} 里主角色说的每条话全文（程序导出）\n" + _LEAD_NOTE  # 改法前交的旧交接没有这份
@@ -743,8 +843,10 @@ def append_new(path, chat, project=None):
             fh.write(f"# 追加：{start:%m-%d %H:%M} 之后聊天频道里新说的（{len(msgs)} 条，程序导出；主角色的话照样只留问句）\n\n" + _entries(msgs))
         said = [(ts[5:16].replace("T", " "), who, text) for ts, who, text in msgs if is_user(who, text)]
         import _said  # 用户新说的话追加成用户原话清单的新行（_said.add_rows；交接没有清单就不加）
-        _said.add_rows(path, [t for _, _, t in said])
-        return said
+        _said.add_rows(path, [t for _, _, t in said + said_other])
+        # 顶部原话节 + 目标已改标记：只提转话引了的（频道里别的话题不算这件活的新要求，用户 17:47）
+        promote(path, [(w, t, "") for w, _, t in said if cited(t, cite)] + [(w, t, other) for w, _, t in said_other])
+        return said + said_other
     except Exception:  # noqa: BLE001
         return []
 

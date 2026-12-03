@@ -55,6 +55,7 @@ class ForwardRecipientTest(unittest.TestCase):
             _ts_before=real_board._ts_before,
         )
         self.run = Mock(return_value=types.SimpleNamespace(returncode=0, stdout="Timer created: fake", stderr=""))
+        self.ack = types.SimpleNamespace(schedule=Mock())  # #2303 新原话 5 分钟回执检查
         self.ns = functions("ws-forward", {"append_result", "wake_prompt", "timer_cmd", "recipient_project", "other_chat_work", "reject_held_report",
                                                 "task_ids", "find_live", "find_done", "reject_first", "reject_on_board", "by_id",
                                                 "in_work_ws", "active_return",
@@ -66,6 +67,7 @@ class ForwardRecipientTest(unittest.TestCase):
             PROMPT_MAX=1500, Path=Path,
             forward_forbid=lambda text: "",
             _model=_model, _source=_source, _extra_action=_extra_action, _bounce=_bounce, _said=_said, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _ack=self.ack,
         ))
 
     def forward(self, *args):
@@ -222,6 +224,7 @@ class ForwardRecipientTest(unittest.TestCase):
             self.ns["main"](["--id", "362", _source.BRIDGE_RAW[0] + "new instruction"])
         cmds = [c.args[0] for c in self.run.call_args_list]
         self.assertTrue(any("timer" in c and "discord:ws3" in c for c in cmds), cmds)
+        self.ack.schedule.assert_called_once()  # 桥原样转的用户原话：挂 5 分钟回执检查（#2303）
         self.assertFalse(any("reject" in c and "/gate/board.py" in c for c in cmds), cmds)
 
     def test_rebound_task_with_older_returned_at_does_not_reject(self):
