@@ -153,6 +153,8 @@ func TestBackgroundRunWatchEntries(t *testing.T) {
 
 // #2231: a live run whose output stalled is not running work for the watch. The real bgrun marks
 // it (window shortened to a second); from then the watcher no longer reports it.
+// #2300: bgrun also wakes the session about the stall, and that wake is what separates a stall
+// from a wait; the watcher keeps reporting the run only for watchStalledGrace after the marker.
 func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("bgrun is a POSIX collaboration helper")
@@ -175,6 +177,9 @@ func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
 		t.Fatalf("watcher cannot see the fresh run: %s", out)
 	}
 	t.Cleanup(func() {
+		watchStalledGrace = 30 * time.Minute
+	})
+	t.Cleanup(func() {
 		if raw, err := os.ReadFile(filepath.Join(e.backgroundRunsDir(), run, "pid")); err == nil {
 			if pid, _ := strconv.Atoi(strings.TrimSpace(string(raw))); pid > 0 {
 				if p, err := os.FindProcess(pid); err == nil {
@@ -184,6 +189,24 @@ func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
 		}
 	})
 	deadline := time.Now().Add(6 * time.Second)
+	stalledPath := filepath.Join(e.backgroundRunsDir(), run, "stalled")
+	wakePath := filepath.Join(e.backgroundRunsDir(), run, "wake")
+	for {
+		_, stalledErr := os.Stat(stalledPath)
+		wake, _ := os.ReadFile(wakePath)
+		if stalledErr == nil && strings.Contains(string(wake), "叫醒成功") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the run was never marked stalled and woken")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got := e.watchBackgroundRun("test:workspace"); got != run {
+		t.Fatalf("a stalled run bgrun already woke the session about is a wait, got %q", got)
+	}
+	watchStalledGrace = time.Second
+	deadline = time.Now().Add(6 * time.Second)
 	for e.watchBackgroundRun("test:workspace") != "" {
 		if time.Now().After(deadline) {
 			t.Fatal("a run with no output for the whole window still counts as progress")
@@ -192,5 +215,49 @@ func TestBackgroundRunStalledIsNotProgress(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(e.backgroundRunsDir(), run, "exit")); err == nil {
 		t.Fatal("the run ended before the stall was observed")
+	}
+}
+
+// #2300: a stalled run is a wait while its process is alive and bgrun's stall wake reached the
+// session (the run ends with another wake); without that wake, once the grace is over, or with
+// the process gone it stays a stall.
+func TestBackgroundRunStalledWait(t *testing.T) {
+	self := itoa(os.Getpid())
+	now := time.Now()
+	cases := []struct {
+		name string
+		pid  string
+		wake string
+		age  time.Duration
+		live bool
+	}{
+		{"waiting", self, "Timer created: 1\n叫醒成功（第 1 次）\n", 5 * time.Minute, true},
+		{"grace over", self, "Timer created: 1\n叫醒成功（第 1 次）\n", watchStalledGrace + time.Minute, false},
+		{"nobody woken", self, "Timer created: 1\n叫醒失败 3 次\n", 5 * time.Minute, false},
+		{"no wake record", self, "", 5 * time.Minute, false},
+		{"process gone", deadTestPID, "Timer created: 1\n叫醒成功（第 1 次）\n", 5 * time.Minute, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := NewEngine("isolated", &stubAgent{}, nil, "", LangEnglish)
+			e.SetDataDir(t.TempDir())
+			d := filepath.Join(e.backgroundRunsDir(), "run")
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeRunArtifact(t, d, "session", "test:workspace\n", now)
+			writeRunArtifact(t, d, "pid", tc.pid+"\n", now)
+			writeRunArtifact(t, d, "stalled", "log did not grow\n", now.Add(-tc.age))
+			if tc.wake != "" {
+				writeRunArtifact(t, d, "wake", tc.wake, now)
+			}
+			got := e.watchBackgroundRun("test:workspace")
+			if tc.live && got != "run" {
+				t.Fatalf("a woken, live, stalled run is a wait, got %q", got)
+			}
+			if !tc.live && got != "" {
+				t.Fatalf("a stalled run must not count as progress, got %q", got)
+			}
+		})
 	}
 }
