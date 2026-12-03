@@ -1809,6 +1809,7 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		content = e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked),
 			msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
 		if e.injectIntoRunningTurn(interactiveKey, content, msg.ReplyCtx, msg.Images, msg.Files) {
+			e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 			e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
 			return
 		}
