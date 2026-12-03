@@ -929,6 +929,57 @@ class AsyncAndRewrite(unittest.TestCase):
                 ctxsvc.context({"key": "k:1", "bot": "", "text": "hybrid 向量 检索 对比", "epoch": "e3"})
                 self.assertEqual(len(calls), prev_n)
 
+    def test_multiple_bots_same_turn_with_mentions_keep_prev_turns(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            p = root / "notes"
+            p.mkdir()
+            (p / "README.md").write_text("x", encoding="utf-8")
+            (p / "a.md").write_text("- 美股 闸门 索引 画像\n", encoding="utf-8")
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            ctxsvc._index(root)
+            ctxsvc.turn_query("<@111> 美股 闸门", key="k:multi")
+            ctxsvc.turn_query("<@111> 索引 画像", key="k:multi")
+            tq1 = ctxsvc.turn_query("<@222> 看下", key="k:multi")
+            tq2 = ctxsvc.turn_query("<@333> 看下", key="k:multi")
+            for tq in (tq1, tq2):
+                self.assertIn("美股", tq)
+                self.assertIn("闸门", tq)
+                self.assertIn("索引", tq)
+                self.assertIn("画像", tq)
+
+    def test_refresh_error_resets_busy_and_updates_timestamp(self):
+        import time
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as e:
+            make_wiki(d)
+            root = Path(d)
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            ctxsvc._index(root)
+            old_at = time.time() - ctxsvc.TTL - 5
+            ctxsvc._idx_at[root] = old_at
+            with patch.object(ctxsvc.search, "Index", side_effect=OSError("disk error")):
+                ctxsvc._index(root)
+                for _ in range(50):
+                    if root not in ctxsvc._idx_busy and ctxsvc._idx_at.get(root, 0) > old_at:
+                        break
+                    time.sleep(0.02)
+            self.assertNotIn(root, ctxsvc._idx_busy)
+            self.assertGreater(ctxsvc._idx_at[root], old_at)
+
+            ctxsvc.EXP = Path(e)
+            ctxsvc._prof, ctxsvc._prof_at, ctxsvc._prof_src = {}, 0.0, None
+            log = Path(e) / "push.jsonl"
+            log.write_text("[]\n", encoding="utf-8")
+            self.assertEqual(ctxsvc._profiles(), {})
+            ctxsvc._prof_at = time.time() - ctxsvc.TTL - 5
+            with patch.object(ctxsvc, "_compute_profiles", side_effect=RuntimeError("boom")):
+                ctxsvc._profiles()
+                for _ in range(50):
+                    if not ctxsvc._prof_busy:
+                        break
+                    time.sleep(0.02)
+            self.assertFalse(ctxsvc._prof_busy)
+
 
 if __name__ == "__main__":
     unittest.main()

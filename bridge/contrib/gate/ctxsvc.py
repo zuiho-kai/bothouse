@@ -150,15 +150,18 @@ _idx_cold = {}  # 冷建按根串行，避免启动瞬间同根并发建两次
 
 
 def _refresh_index(root, target_idx, target_at):
+    idx = None
     try:
         idx = search.Index(root)
     except Exception:
         idx = None
-    with _idx_lock:
-        if idx is not None and _idx is target_idx and _idx_at is target_at:
-            _idx[root] = idx
-            _idx_at[root] = time.time()
-        _idx_busy.discard(root)
+    finally:
+        with _idx_lock:
+            if _idx is target_idx and _idx_at is target_at:
+                if idx is not None:
+                    _idx[root] = idx
+                _idx_at[root] = time.time()
+            _idx_busy.discard(root)
 
 
 def _index(root=None):
@@ -291,13 +294,14 @@ def rare_toks(text, n=PREV_TOKS):
 def with_prev(q, prev):
     """这轮 + 前 PREV_TURNS 轮的话（新在前）；当前句已有足够实词时不硬拼历史；
     前几轮只取最少见的 PREV_TOKS 个实词，不整句拼——整句拼时旧话长、压过这一句。"""
+    q_nom = _MENTION.sub(" ", q).strip()
     try:
         idf = _index(WIKI).idf
     except Exception:
         idf = None
-    if idf and len(_content_toks(_MENTION.sub(" ", q), idf)) > PREV_SKIP_TOKS:
+    if idf and len(_content_toks(q_nom, idf)) > PREV_SKIP_TOKS:
         return q
-    return " ".join([q] + [rare_toks(p) for p in prev if p and p != q][:PREV_TURNS]).strip()
+    return " ".join([q] + [rare_toks(p) for p in prev if p and p != q and _MENTION.sub(" ", p).strip() != q_nom][:PREV_TURNS]).strip()
 
 
 def _own_clean(text):
@@ -310,13 +314,14 @@ def _own_clean(text):
 
 def turn_query(text, key=""):
     """检索用的查询：作者的话 → 拼上同一 key 前两轮作者的话，并记下这句；不是作者的话（派活、系统消息）只用这句。
-    同一 key 几个角色都会来问同一句：和最近一条相同就不重复记。"""
+    同一 key 几个角色都会来问同一句：按清洗后的作者正文去重，避免 @ 提及不同导致本轮占掉前轮名额。"""
     q = query(text)
     if not key or not exp_is_user(text):
         return q
-    seen = _prev.setdefault(key, collections.deque(maxlen=PREV_TURNS + 1))  # 多留一条：别的角色已记下这轮时，去掉它仍剩前两轮
-    out = with_prev(q, list(reversed(seen)))
     mem_q = _own_clean(text)
+    seen = _prev.setdefault(key, collections.deque(maxlen=PREV_TURNS + 1))  # 多留一条：别的角色已记下这轮时，去掉它仍剩前两轮
+    prev = [p for p in reversed(seen) if p and p != mem_q]
+    out = with_prev(q, prev)
     if mem_q and (not seen or seen[-1] != mem_q):
         seen.append(mem_q)
     return out
@@ -469,7 +474,7 @@ def _compute_profiles(log):
             if not ln.strip():
                 continue
             r = json.loads(ln)
-            if not r.get("user") or str(r.get("key", "")).startswith("test:"):
+            if not isinstance(r, dict) or not r.get("user") or str(r.get("key", "")).startswith("test:"):
                 continue
             seen = set()
             for ref in r.get("refs") or []:
@@ -493,11 +498,18 @@ def _compute_profiles(log):
 
 def _refresh_profiles(log):
     global _prof, _prof_at, _prof_src, _prof_busy
-    out = _compute_profiles(log)
-    with _prof_lock:
-        if _prof_src == log:
-            _prof, _prof_at = out, time.time()
-        _prof_busy = False
+    out = None
+    try:
+        out = _compute_profiles(log)
+    except Exception:
+        out = None
+    finally:
+        with _prof_lock:
+            if _prof_src == log:
+                if out is not None:
+                    _prof = out
+                _prof_at = time.time()
+            _prof_busy = False
 
 
 def _profiles():
