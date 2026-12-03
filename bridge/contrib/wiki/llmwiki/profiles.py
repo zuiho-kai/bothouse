@@ -294,10 +294,34 @@ ROLE_MARKS = ("<!-- owner-profile:start -->", "<!-- owner-profile:end -->")
 ROLE_STATE = "owner-profile.json"
 
 
-def to_roles(page, key, personas, state, counts=None, days=7):
+def keep_old(f, role, keep, kept):
+    """覆盖角色说明前留底（#2311）：旧文件原样存进 `keep`/<角色>-<文件名>.prev（同人设改前留底的
+    ~/wiki/rules/history/persona/ 约定；一个角色一份，更早的靠 wiki 的 git 留）。不叫 .md：留底整份覆盖，
+    lossless 钩子会把被换掉的旧画像行当成丢了拒收（它只查 .md）。留底路径追加进 `kept`。"""
+    if keep is None or not f.is_file():
+        return
+    dst = Path(keep) / f"{role}-{f.name}.prev"
+    old = f.read_text(encoding="utf-8")
+    if dst.is_file() and dst.read_text(encoding="utf-8") == old:
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_text(old, encoding="utf-8")
+    kept.append(dst)
+
+
+def restore(role, target, keep):
+    """把 `keep` 里 `role` 的留底写回 `target`（覆盖后恢复旧版）。返回用的留底文件。"""
+    target = Path(target).expanduser()
+    src = Path(keep) / f"{role}-{target.name}.prev"
+    target.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+    return src
+
+
+def to_roles(page, key, personas, state, counts=None, days=7, keep=None, kept=None):
     """`page`（主人 `key` 那页）的「现状」→ `personas` {角色: 说明文件} 里要它的那些；名单写进 `state`。返回带上了的角色。
     `counts` {行: 近 `days` 天被纠正的次数}（#1902，ingest.profile_pass 数的）：给了就在行尾标次数（0 次不标）、开头说明
-    一句排法；行序照页里的（页已按次数排好）。次数只标在角色这份里，不进 wiki 页（lossless 整行比对）。"""
+    一句排法；行序照页里的（页已按次数排好）。次数只标在角色这份里，不进 wiki 页（lossless 整行比对）。
+    `keep`（#2311）：给了就在覆盖前把旧文件留底（keep_old），留底路径追加进 `kept`，由调用方随画像一起提交。"""
     text = Path(page).read_text(encoding="utf-8")
     cur = re.search(r"^## 现状\n(.*?)(?=^## |\Z)", text, re.S | re.M).group(1)
     name = re.search(r"^# 懂你：(.+)$", text, re.M).group(1).strip()
@@ -314,12 +338,28 @@ def to_roles(page, key, personas, state, counts=None, days=7):
             continue
         old = f.read_text(encoding="utf-8")
         a, b = old.find(start), old.find(end)
+        kept = [] if kept is None else kept
         if 0 <= a < b:
-            f.write_text(old[:a + len(start)] + "\n" + body + old[b:], encoding="utf-8")
+            new = old[:a + len(start)] + "\n" + body + old[b:]
+            if new != old:
+                keep_old(f, role, keep, kept)
+                f.write_text(new, encoding="utf-8")
         elif re.search(rf"^@{re.escape(ROLE_FILE)}\s*$", old, re.M):
-            (f.parent / ROLE_FILE).write_text(body, encoding="utf-8")
+            g = f.parent / ROLE_FILE
+            if not g.is_file() or g.read_text(encoding="utf-8") != body:
+                keep_old(g, role, keep, kept)
+                g.write_text(body, encoding="utf-8")
         else:
             continue
         carried.append(role)
     Path(state).write_text(json.dumps({"key": key, "roles": carried}, ensure_ascii=False) + "\n", encoding="utf-8")
     return carried
+
+
+if __name__ == "__main__":  # 覆盖后恢复旧版（#2311）：profiles.py restore <角色> <说明文件> [留底目录]
+    import sys
+    a = sys.argv[1:]
+    if len(a) >= 3 and a[0] == "restore":
+        print(f"已用 {restore(a[1], a[2], a[3] if len(a) > 3 else Path.home() / 'wiki/rules/history/persona')} 恢复 {a[2]}")
+    else:
+        sys.exit("用法：profiles.py restore <角色> <说明文件> [留底目录]")
