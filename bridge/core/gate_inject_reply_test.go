@@ -23,6 +23,7 @@ type injectTurnSession struct {
 	events chan Event
 	mu     sync.Mutex
 	sends  int
+	hold   bool // never answer by itself: the test sends the result
 }
 
 func (s *injectTurnSession) Send(prompt string, _ string, _ []ImageAttachment, _ []FileAttachment) error {
@@ -30,7 +31,7 @@ func (s *injectTurnSession) Send(prompt string, _ string, _ []ImageAttachment, _
 	s.sends++
 	n := s.sends
 	s.mu.Unlock()
-	if n == 2 {
+	if n == 2 && !s.hold {
 		go func() { s.events <- Event{Type: EventResult, Content: "391", Done: true} }()
 	}
 	return nil
@@ -149,4 +150,67 @@ func TestGateInjectedLeadDispatchReachesFinalReply(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// #2302 through the gate: a turn a bot started, then a person's message injected into it ("↪ 已插入")
+// — the turn is that person's from then on, so `bothouse member gh` works for them in it.
+func TestGateInjectedPersonBecomesTurnCaller(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/context") {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"action":"reply"}`))
+	}))
+	defer srv.Close()
+	p := &leadPlatform{}
+	sess := &injectTurnSession{events: make(chan Event, 4), hold: true}
+	e := NewEngine("test", &injectTurnAgent{s: sess}, []Platform{p}, t.TempDir()+"/sessions.json", LangEnglish)
+	defer e.Stop()
+	e.SetGate(srv.URL+"/decide", 1000, "reply")
+	e.SetGateBurstWindow(30)
+
+	key := "test:room-2"
+	e.ReceiveMessage(p, &Message{SessionKey: key, Platform: "test", MessageID: "1", UserID: "ju", UserName: "橘",
+		FromBot: true, Content: "@龙娘 定时汇报", Mentioned: true, ReplyCtx: leadCtx{id: "1"}})
+	deadline := time.Now().Add(3 * time.Second)
+	for !e.sessions.GetOrCreateActive(key).Busy() {
+		if time.Now().After(deadline) {
+			t.Fatal("first turn never started")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for {
+		if c, ok := e.callerTurnOf(key); ok && c.kind == CallerBot {
+			break
+		}
+		if time.Now().After(deadline) {
+			c, _ := e.callerTurnOf(key)
+			t.Fatalf("bot turn not recorded: %+v", c)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := e.memberCaller(key, nil); err == nil {
+		t.Fatal("bot turn accepted as a person's")
+	}
+	e.ReceiveMessage(p, &Message{SessionKey: key, Platform: "test", MessageID: "2", UserID: "u-jiang", UserName: "jiang",
+		Content: "授权你推送pr", Mentioned: true, ReplyCtx: leadCtx{id: "2"}})
+	var c callerTurn
+	var err error
+	for {
+		sess.mu.Lock()
+		n := sess.sends
+		sess.mu.Unlock()
+		if c, err = e.memberCaller(key, nil); n == 2 && err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("injected person not the turn's caller (sends=%d): %+v %v", n, c, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c.userID != "u-jiang" || c.kind != CallerHuman {
+		t.Fatalf("turn caller after inject: %+v", c)
+	}
+	sess.events <- Event{Type: EventResult, Content: "ok", Done: true}
 }
