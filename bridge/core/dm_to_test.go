@@ -81,7 +81,9 @@ func TestHandleSend_DMWithoutToStillReachesOwner(t *testing.T) {
 		name string
 		note func(e *Engine)
 	}{
-		{"owner turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", dmOwner, "瑞凤", "", false, false, false, false) }},
+		{"owner turn", func(e *Engine) {
+			e.noteCallerTurn(dmFrom, "discord", dmOwner, "瑞凤", "", false, false, false, false)
+		}},
 		{"timer turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "timer", "", "", false, true, false, false) }},
 		{"handoff turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "handoff", "", "", false, false, false, false) }},
 		{"bot relay", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "999", "bot", "", true, false, false, false) }},
