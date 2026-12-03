@@ -777,7 +777,6 @@ class AsyncAndRewrite(unittest.TestCase):
         self.old_wiki = ctxsvc.WIKI
         self.old_idx = ctxsvc._idx
         self.old_idx_at = ctxsvc._idx_at
-        self.old_idx_sig = ctxsvc._idx_sig
         self.old_exp = ctxsvc.EXP
         self.old_prof = ctxsvc._prof
         self.old_prof_at = ctxsvc._prof_at
@@ -788,7 +787,6 @@ class AsyncAndRewrite(unittest.TestCase):
         ctxsvc.WIKI = self.old_wiki
         ctxsvc._idx = self.old_idx
         ctxsvc._idx_at = self.old_idx_at
-        ctxsvc._idx_sig = self.old_idx_sig
         ctxsvc.EXP = self.old_exp
         ctxsvc._prof = self.old_prof
         ctxsvc._prof_at = self.old_prof_at
@@ -982,29 +980,42 @@ class AsyncAndRewrite(unittest.TestCase):
                     time.sleep(0.02)
             self.assertFalse(ctxsvc._prof_busy)
 
-    def test_index_ttl_skips_rebuild_when_files_unchanged_and_prewarms(self):
-        import time
+    def test_prewarm_builds_index_with_decisions_and_block_pushes(self):
+        """定案子索引随主索引一起建、能搜（帖字段齐全）；开工轮推出「已定的方向和做法」块。
+        11-30~12-03 子索引漏了 tinv，decisions() 每次报错被吞，这块一次没推出去（#2556）。"""
         with tempfile.TemporaryDirectory() as d:
-            make_wiki(d)
             root = Path(d)
-            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at, ctxsvc._idx_sig = root, {}, {}, {}
+            (root / "infra").mkdir()
+            (root / "infra" / "README.md").write_text("x", encoding="utf-8")
+            (root / "infra" / "proxy.md").write_text(
+                "---\nname: proxy\ndescription: 代理一览\n---\n# 代理\n## 关键事实\n- 代理端口固定用 7890，用户定的\n"
+                "## 其他\n- 代理端口别的说明在这\n", encoding="utf-8")
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
             ctxsvc.prewarm()
-            first = ctxsvc._idx.get(root)
-            self.assertIsNotNone(first, "prewarm 应在首次直接建好主索引")
-            old_at = time.time() - ctxsvc.TTL - 5
-            ctxsvc._idx_at[root] = old_at
-            called = []
-            with patch.object(ctxsvc.search, "Index", side_effect=lambda r: called.append(r)):
-                got = ctxsvc._index(root)
-                for _ in range(50):
-                    if root not in ctxsvc._idx_busy and ctxsvc._idx_at.get(root, 0) > old_at:
-                        break
-                    time.sleep(0.02)
-            self.assertIs(got, first)
-            self.assertEqual(called, [], "wiki 文件未变化时不应重建索引")
-            self.assertGreater(ctxsvc._idx_at[root], old_at)
+            idx = ctxsvc._idx.get(root)
+            self.assertIsNotNone(idx)
+            self.assertIsNotNone(getattr(idx, "dec", None), "定案子索引应随主索引一起建好")
+            pages, hits = ctxsvc.decisions("接手：改代理端口")
+            self.assertEqual([h[2] for h in hits], ["- 代理端口固定用 7890，用户定的"])
+            items = ctxsvc.decision_items("接手：改代理端口", "k-dec")
+            self.assertEqual(len(items), 1)
+            self.assertIn("已定的方向和做法", json.dumps(items, ensure_ascii=False))
 
-    def test_shared_context_prefix_matches_rewrite_system_message(self):
+    def test_pages_prunes_dot_and_readmeless_dirs_same_as_before(self):
+        """边走边剪和原先 rglob 全走再筛结果一样：点目录、顶层 bin、没 README 的目录（含其子目录）不进。"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for rel in ("a", "a/b", "bin", ".ingest-archives", ".ingest-archives/x", "a/.hid", "nor", "nor/sub"):
+                (root / rel).mkdir()
+            for rel in ("a", "a/b", "bin", ".ingest-archives", ".ingest-archives/x", "a/.hid", "nor/sub"):
+                (root / rel / "README.md").write_text("x", encoding="utf-8")
+            for rel in ("top.md", "a/p.md", "a/b/q.md", "bin/s.md", ".ingest-archives/x/old.md", "a/.hid/h.md",
+                        "nor/sub/n.md", "a/.dot.md"):
+                (root / rel).write_text("- 一行足够长的内容\n", encoding="utf-8")
+            got = [rel for rel, _ in ctxsvc.search._pages(root)]
+            self.assertEqual(got, ["a/b/q.md", "a/p.md"])
+
+    def test_rewrite_fixed_instruction_first_message_after(self):
         sent = []
 
         class Resp:
@@ -1021,9 +1032,10 @@ class AsyncAndRewrite(unittest.TestCase):
             out = ctxsvc._rewrite_call({"url": "http://x/v1/chat/completions", "model": "m", "api_key": "", "no_thinking": True},
                                        "有必要吗", "上一轮讨论")
         self.assertEqual(out, "NONE")
-        self.assertEqual(sent[0]["messages"][0],
-                         {"role": "system", "content": ctxsvc.shared_context_prefix("有必要吗", "上一轮讨论")})
-        self.assertEqual(sent[0]["messages"][1]["role"], "user")
+        # 固定指令在前（system），变的消息在后（user）：推理端前缀缓存才复用得上
+        self.assertEqual(sent[0]["messages"][0], {"role": "system", "content": ctxsvc._REWRITE_SYS})
+        self.assertEqual(sent[0]["messages"][1],
+                         {"role": "user", "content": ctxsvc.shared_context_prefix("有必要吗", "上一轮讨论") + "\n检索词："})
 
 
 if __name__ == "__main__":

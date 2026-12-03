@@ -236,18 +236,12 @@ def user_addressed(req, bot):
     return to == bot
 
 
-SHARED_PREFIX = os.environ.get("GATE_SHARED_PREFIX", "").strip() == "1"  # 门闸与改写共用 system 上下文开头，供开启前缀缓存时复用
-
-
 def judge(content, busy, buffered, me=""):
     state = "正在干活（处理用户之前的请求）" if busy else "现在空闲"
     history = ""
     if buffered:
         history = "之前还没回的消息：\n" + "\n".join(f"- {b[:300]}" for b in buffered[-6:]) + "\n"
-    text = SUFFIX.format(name=lead.NAME[me], state=state, history=history, msg=content[:1500])
-    if SHARED_PREFIX:
-        return tasks[me].score(text, system=ctxsvc.shared_context_prefix(content[:1500], buffered[-1][:40] if buffered else ""))
-    return tasks[me].score(text)
+    return tasks[me].score(SUFFIX.format(name=lead.NAME[me], state=state, history=history, msg=content[:1500]))
 
 
 def decide_sub(req, bot):
@@ -603,14 +597,9 @@ def _judge_addressee(chat, msg, msgs=None, talking=None, now=None):
     team = team_recent(chat)
     if not hist and not team and not last:
         return None, "没有上下文", None
-    addr_text = ADDR_SUFFIX.format(history="\n".join(hist) or "（拉不到）", team="\n".join(team) or "（没人在本频道干活）",
-                                   last=last, msg=msg[:500], unsure=ADDR_UNSURE,
-                                   choices=" / ".join(f"{ADDR_LETTERS[i]} {lead.NAME[k]}" for i, k in enumerate(lead.KEYS)))
-    if SHARED_PREFIX:
-        prev_u = next((text for _, who, _, text in msgs[:4] if who is None and norm(text) != norm(msg)), "")
-        sc = addr_task.score(addr_text, system=ctxsvc.shared_context_prefix(msg[:500], prev_u[:40]))
-    else:
-        sc = addr_task.score(addr_text)
+    sc = addr_task.score(ADDR_SUFFIX.format(history="\n".join(hist) or "（拉不到）", team="\n".join(team) or "（没人在本频道干活）",
+                                            last=last, msg=msg[:500], unsure=ADDR_UNSURE,
+                                            choices=" / ".join(f"{ADDR_LETTERS[i]} {lead.NAME[k]}" for i, k in enumerate(lead.KEYS))))
     if sc.choice >= len(lead.KEYS):
         return None, "jev 看不出", sc
     k = lead.KEYS[sc.choice]
@@ -812,8 +801,7 @@ def tier_of(req, model=True):
         return "chat", "tier rule: 短句无干活词", None
     if not model:  # jev 判给的收件人：时间已花在拉历史和 jev 上，不再串一次模型（同 _route 收件人那段）
         return None, "tier skip: 已判给我，不再打分", None
-    tier_text = TIER_SUFFIX.format(msg=content[:1500])
-    sc = tier_task.score(tier_text, system=ctxsvc.shared_context_prefix(content[:1500])) if SHARED_PREFIX else tier_task.score(tier_text)
+    sc = tier_task.score(TIER_SUFFIX.format(msg=content[:1500]))
     return ("chat", "task")[sc.choice], "tier model", sc
 
 

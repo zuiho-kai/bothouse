@@ -143,39 +143,26 @@ def one_sentence(line, need=""):
 _bots_env = os.environ.get("GATE_WIKI_BOTS", "").strip()
 BOTS = Path(_bots_env).expanduser() if _bots_env else None  # bots.json（core/rolewiki.go addRole 写）；没有 = 只查主 wiki
 
-_idx, _idx_at, _idx_sig = {}, {}, {}  # 每个根各自缓存：两个 bot 交替来问不互相冲掉索引；_idx_sig 记文件时间戳指纹
+_idx, _idx_at = {}, {}  # 每个根各自缓存：两个 bot 交替来问不互相冲掉索引
 _idx_lock = threading.Lock()
 _idx_busy = set()
 _idx_cold = {}  # 冷建按根串行，避免启动瞬间同根并发建两次
 
 
-def _wiki_sig(root):
-    """快速扫描目录内 wiki 页面（有 README.md 的层级）mtime/大小指纹；扫描失败返回 None（照常重建）。"""
+def _build_index(root):
+    """建主索引，定案子索引（_decisions）在同一处建好挂在上面、一起换新：请求线程不再为它读盘重建（#2556）。"""
+    idx = search.Index(root)
     try:
-        base = Path(root)
-        if not base.is_dir():
-            return None
-        out = []
-        for p in sorted(base.rglob("*.md")):
-            rel = p.relative_to(base)
-            if len(rel.parts) < 2 or p.name == "README.md" or rel.parts[0] == "bin" or any(x.startswith(".") for x in rel.parts):
-                continue
-            if all((base.joinpath(*rel.parts[:i]) / "README.md").exists() for i in range(1, len(rel.parts))):
-                st = p.stat()
-                out.append((rel.as_posix(), st.st_mtime_ns, st.st_size))
-        return tuple(out)
-    except OSError:
-        return None
+        idx.dec = _build_decisions(root, idx)
+    except Exception:
+        idx.dec = None
+    return idx
 
 
 def _refresh_index(root, target_idx, target_at):
-    idx, sig = None, None
+    idx = None
     try:
-        sig = _wiki_sig(root)
-        with _idx_lock:
-            same = (_idx is target_idx and sig is not None and _idx_sig.get(root) == sig)
-        if not same:
-            idx = search.Index(root)
+        idx = _build_index(root)
     except Exception:
         idx = None
     finally:
@@ -183,12 +170,13 @@ def _refresh_index(root, target_idx, target_at):
             if _idx is target_idx and _idx_at is target_at:
                 if idx is not None:
                     _idx[root] = idx
-                    _idx_sig[root] = sig
                 _idx_at[root] = time.time()
             _idx_busy.discard(root)
 
 
 def _index(root=None):
+    """TTL 到期先回旧索引、后台换新；同一根同时只建一次（12-03 线上：同步重建 + 几个 bot 同时到期各建一次，
+    /context 超过桥等的 2 秒占 38%，#2556）。"""
     root = root or WIKI
     now = time.time()
     with _idx_lock:
@@ -204,10 +192,9 @@ def _index(root=None):
             idx = _idx.get(root)
             if idx is not None:
                 return idx
-        sig = _wiki_sig(root)
-        idx = search.Index(root)
+        idx = _build_index(root)
         with _idx_lock:
-            _idx[root], _idx_at[root], _idx_sig[root] = idx, time.time(), sig
+            _idx[root], _idx_at[root] = idx, time.time()
             return _idx[root]
 
 
@@ -312,7 +299,6 @@ _prev = {}  # 会话 key → 最近几句作者的话（已清洗），旧在前
 
 
 PREV_TOKS = 20  # 前两轮只取最少见的这么多个词（11-11 重放：试 4/8/12/20，20 是保住旧考题命中的最小值）
-PREV_SKIP_TOKS = 3  # 来源：离线实测，当前句在索引词表中的有效实词 >3 时已自含话题，不再硬拼前两轮历史词
 # 前两轮的碎词：二字切分会切出跨词碎片（「么没」「为什」「你推」）和口头常用词（「问题」「然后」），idf 和实词差不多、
 # 分不开（么没 5.9、美股 5.2），按字面滤：带虚字的二字词和下面的常用词不并进查询。
 FRAG_CH = re.compile(r"[的了是不吗呢吧啊呀嘛这那个就都也还么什你我他她们怎哪谁啥没只再又才很太把着过得它]")
@@ -334,15 +320,11 @@ def rare_toks(text, n=PREV_TOKS):
 
 
 def with_prev(q, prev):
-    """这轮 + 前 PREV_TURNS 轮的话（新在前）；当前句已有足够实词时不硬拼历史；
-    前几轮只取最少见的 PREV_TOKS 个实词，不整句拼——整句拼时旧话长、压过这一句。"""
+    """这轮 + 前 PREV_TURNS 轮的话（新在前）；前几轮只取最少见的 PREV_TOKS 个实词，不整句拼——整句拼时旧话长、
+    压过这一句，推的常是上一个话题（11-11 抽查：34% 推送行和本句零共同词）。
+    不按「本句实词够多就不拼」跳过（#2556 试过 >3 跳过）：12-03 在 99 条真实提问上没多中一条，反丢了
+    「可以，你就按这个出一个新的版本」这类中长指代句（二字切分把碎片也数成实词）。"""
     q_nom = _MENTION.sub(" ", q).strip()
-    try:
-        idf = _index(WIKI).idf
-    except Exception:
-        idf = None
-    if idf and len(_content_toks(q_nom, idf)) > PREV_SKIP_TOKS:
-        return q
     return " ".join([q] + [rare_toks(p) for p in prev if p and p != q and _MENTION.sub(" ", p).strip() != q_nom][:PREV_TURNS]).strip()
 
 
@@ -903,13 +885,13 @@ REWRITE_PREV_CHARS = 40  # 来源：离线实测，前 1 轮极短摘要上限 4
 REWRITE_NONE_MAX_CHARS = 12  # 来源：离线实测，字数 <=12 的纯口令返回 NONE 时跳过检索
 _REWRITE_ASK = re.compile(r"[?？]|吗$|怎么|为啥|为什么|多少|在哪|什么")
 _REWRITE_OOV = re.compile(r"[a-z][a-z0-9_.\-]{3,}")
-_REWRITE_USER = (
-    "把上面「当前消息」改写为3-6个Wiki检索关键词（空格分隔）。"
+_REWRITE_SYS = (  # 固定指令放 system、在前，变的消息放后面：推理端能复用前缀缓存（12-03 本机 4B 实测 p50 139→90ms，召回不变）
+    "把用户给的「当前消息」改写为3-6个Wiki检索关键词（空格分隔）。"
     "保留原中文实词和英文技术名，禁把英文名译成中文或把中文译成英文；"
     "纠正错别字与英文拼写错词（如hybrud→hybrid）；"
     "若当前句无完整话题可结合前轮参考补全；"
     "若当前消息只是「停/暂停/继续/重试/放好了/收到」等短口令或纯应答，务必只输出：NONE。"
-    "只输出关键词或NONE，禁止复述指令。\n检索词："
+    "只输出关键词或NONE，禁止复述指令。"
 )
 _rw_lock = threading.Lock()
 _rw_pool_key = None
@@ -917,7 +899,7 @@ _rw_pool = None
 
 
 def shared_context_prefix(msg, prev_hint=""):
-    """门闸判断与检索改写共用的上下文开头（公共上下文在前、各自任务指令在后，供前缀缓存复用）。"""
+    """检索改写的上下文（前轮参考 + 当前消息）；改写独立调用，不进门闸判定链路。"""
     if prev_hint:
         return f"对话上下文：\n前轮参考：{prev_hint[:REWRITE_PREV_CHARS]}\n当前消息：{msg}"
     return f"对话上下文：\n当前消息：{msg}"
@@ -969,8 +951,8 @@ def _rewrite_open(url, req, timeout):
 
 def _rewrite_call(cfg, q_clean, prev_hint="", timeout=REWRITE_MAX_WAIT):
     body = {"model": cfg["model"], "max_tokens": REWRITE_MAX_TOKENS, "temperature": 0,
-            "messages": [{"role": "system", "content": shared_context_prefix(q_clean, prev_hint)},
-                         {"role": "user", "content": _REWRITE_USER}]}
+            "messages": [{"role": "system", "content": _REWRITE_SYS},
+                         {"role": "user", "content": shared_context_prefix(q_clean, prev_hint) + "\n检索词："}]}
     if cfg.get("no_thinking", True):
         body["chat_template_kwargs"] = {"enable_thinking": False}
     headers = {"Content-Type": "application/json"}
@@ -1029,8 +1011,8 @@ def _maybe_rewrite(text, key, tq, need):
             return tq, need, focus, True
         return tq, need, focus, False
     merged_need = f"{need} {rw}".strip()
-    new_tq = rw if n_tok <= REWRITE_MIN_TOKS else f"{tq} {rw}".strip()
-    return new_tq, merged_need, merged_need, False
+    # 改写词追加在原查询后，不替换：原查询带着前两轮的话题词，替换掉会丢（12-03 真实提问回放：替换丢 4 条、追加 0 条）
+    return f"{tq} {rw}".strip(), merged_need, merged_need, False
 
 
 def context(req):
@@ -1230,15 +1212,11 @@ DEC_PER_PAGE = 8  # 来源：上面的离线对比，各页 8 行
 DEC_TOP = 10  # 来源：同上，全库决策段前 10 行（= wiki_search.TOP）
 DEC_LINE = 100  # 每行截断字数：整块压在 3000 字内（作者定的每轮增量上限）
 DEC_ROWS = 3  # 只给标题+编号，最多这么多条；原 8，11-06 用户嫌一轮推太多（同 TURN_ROWS）
-_dec, _dec_of = {}, {}
 _MD = re.compile(r"(?:~|/)[^\s`'\"（）()「」]*?\.md")  # 交接文件（ws-handoff 叫醒语里写着它的路径）
 
 
-def _decisions(root):
-    """root 的定案行：一个和 Index 同格式的子索引，只含「关键事实」「决策与踩坑」段里的行。随主索引一起重建。"""
-    idx = _index(root)
-    if _dec_of.get(root) is idx:
-        return _dec[root]
+def _build_decisions(root, idx):
+    """root 的定案行：只含「关键事实」「决策与踩坑」段里的行的子索引（Index.subset，同一套构建）。"""
     keep = set()
     for rel in idx.desc:
         on = False
@@ -1251,18 +1229,17 @@ def _decisions(root):
                 on = any(h in x.lower() for h in DEC_HEADS)
             elif on:
                 keep.add((rel, n))
-    d = search.Index.__new__(search.Index)
-    d.desc, d.lines = idx.desc, [l for l in idx.lines if (l[0], l[1]) in keep]
+    d = idx.subset(keep)
     d.decay = [1.0] * len(d.lines)  # 定案行算重要，不按日期降分
-    n = max(len(d.lines), 1)
-    d.avg = sum(len(l[3]) for l in d.lines) / n or 1
-    df = collections.Counter(t for l in d.lines for t in set(l[3]))
-    d.idf = {t: math.log(1 + (n - c + .5) / (c + .5)) for t, c in df.items()}
-    d.inv = collections.defaultdict(list)
-    for i, l in enumerate(d.lines):
-        for t, c in collections.Counter(l[3]).items():
-            d.inv[t].append((i, c))
-    _dec[root], _dec_of[root] = d, idx
+    return d
+
+
+def _decisions(root):
+    """随主索引一起建好的定案子索引（_build_index）；主索引是测试或旧路径造的、没带上时现建一次挂上。"""
+    idx = _index(root)
+    d = getattr(idx, "dec", None)
+    if d is None:
+        d = idx.dec = _build_decisions(root, idx)
     return d
 
 
@@ -1334,7 +1311,11 @@ def decision_items(text, key="", notices=None):
             _dec_used[key] = 0
             _dec_noticed.discard(key)
         pages, hits = decisions(text)
-    except Exception:  # 读坏了不挡推页
+    except Exception as e:  # 读坏了不挡推页，但要看得见：11-30~12-03 这里每次报错被吞，定案块一次没推出去也没人发现（#2556）
+        b = getattr(_deadline, "blocks", None)
+        if b is not None:
+            b["decision_err"] = type(e).__name__
+        print(f"ctxsvc: decision_items failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         return []
     if not hits:
         return []
