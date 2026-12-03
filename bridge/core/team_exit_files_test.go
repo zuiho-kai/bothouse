@@ -325,10 +325,16 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 			posts := p.sentTo("discord:chat1")
 			passed := posts[len(posts)-1]
 			t.Logf("chat post:\n%s", passed)
-			// #1982: what 「给你的」 names reaches the user in the post itself, not only the forum details.
+			// #1982: what 「给你的」 names reaches the user in the post itself, not only the forum details;
+			// when 「验收中」 already posted the link, the pass message does not send it a second time.
 			if _, give, ok := strings.Cut(c.body, "给你的："); ok {
-				if u := exitURLRe.FindString(strings.SplitN(give, "\n", 2)[0]); u != "" && !strings.Contains(passed, u) {
-					t.Fatalf("the chat post lacks 「给你的」 %s: %q", u, passed)
+				if u := exitURLRe.FindString(strings.SplitN(give, "\n", 2)[0]); u != "" {
+					if n := strings.Count(strings.Join(posts, "\n"), u); n != 1 {
+						t.Fatalf("「给你的」 %s count in chat posts = %d, want 1; posts=%q", u, n, posts)
+					}
+					if len(posts) > 1 && strings.Contains(passed, u) {
+						t.Fatalf("pass post repeated 「给你的」 %s after 验收中: %q", u, passed)
+					}
 				}
 			}
 			if len(c.files) > 0 {

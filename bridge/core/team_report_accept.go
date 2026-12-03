@@ -527,6 +527,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	// #1951: at timeout nobody judged; the attachments still go out, marked not judged yet.
 	ref := refGated(item)
 	withhold := ref && !unchecked
+	refNote := ""
 	if ref {
 		heldReportImages.mu.Lock()
 		n := len(heldReportImages.m[key]) + len(heldReportImages.files[key])
@@ -536,19 +537,29 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 			if unchecked {
 				note = refUncheckedNote
 			}
-			text += "\n" + fmt.Sprintf(note, n)
+			refNote = fmt.Sprintf(note, n)
+			text += "\n" + refNote
 			slog.Info("report accept: reference task attachments", "board_item", cp.Board, "attachments", n, "withheld", withhold)
 		}
 	}
 	_, detail := team.ExitSplit(cp.Body)
 	chatText, forumRC := e.taskForumExitText(ctx, p, cp.Session, cp.Board, text, detail, false)
-	// #1965 ③做完: the chat gets the result first, without the background; the forum post and
-	// task thread keep the whole four parts.
-	if done := chatDoneText(name, text, unchecked, cp.Waiting); done != "" && strings.HasPrefix(chatText, text) {
-		chatText = done + chatText[len(text):]
+	forumSuffix := ""
+	if strings.HasPrefix(chatText, text) {
+		forumSuffix = chatText[len(text):]
 	}
-	if line := heldVerdictLine(cp, unchecked); line != "" {
-		chatText = line + "\n" + chatText // the verdict on the product shown 验收中 before
+	if line := heldReleaseLine(cp, name, unchecked); line != "" {
+		// Summary and links were already posted to this chat marked 「验收中」; emit only the
+		// verdict line (plus any reference note and forum link) so content is not duplicated.
+		chatText = line
+		if refNote != "" {
+			chatText += "\n" + refNote
+		}
+		chatText += forumSuffix
+	} else if done := chatDoneText(name, text, unchecked, cp.Waiting); done != "" && strings.HasPrefix(chatText, text) {
+		// #1965 ③做完: the chat gets the result first, without the background; the forum post and
+		// task thread keep the whole four parts.
+		chatText = done + forumSuffix
 	}
 	inForum := forumRC != nil
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
