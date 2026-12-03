@@ -239,6 +239,30 @@ func (e *Engine) noteCallerTurn(session, platform, userID, userName, channelKey 
 	e.callerMu.Unlock()
 }
 
+// noteInjectedCaller records msg's sender as the caller of the turn it was just folded into, when
+// that turn was not started by a person (a timer, a hand-off wake-up, a teammate bot) and msg is
+// from one. #2302: noteCallerTurn runs only where a turn is sent, so a person's message injected
+// into a running scheduled turn left the turn "scheduled" and every `bothouse member gh` in it was
+// refused (agentm 12-03: 「授权你推送pr」「推」 each folded into a report turn, push refused three
+// times). A turn already started by a person keeps that person: a second person's words never make
+// the turn act on their account (no switching accounts mid-turn).
+func (e *Engine) noteInjectedCaller(msg *Message) {
+	if msg == nil || msg.SessionKey == "" {
+		return
+	}
+	if callerKindOf(msg.UserID, msg.FromBot, false, msg.inputTurn != nil) != CallerHuman {
+		return
+	}
+	e.callerMu.Lock()
+	cur, ok := e.callerTurns[msg.SessionKey]
+	fresh := ok && time.Since(cur.at) <= callerTurnMaxAge
+	e.callerMu.Unlock()
+	if fresh && cur.kind == CallerHuman {
+		return
+	}
+	e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil)
+}
+
 // callerTurnOf returns who started the turn running in session now, if one is recorded and fresh.
 func (e *Engine) callerTurnOf(session string) (callerTurn, bool) {
 	if session == "" {

@@ -184,6 +184,7 @@ func (e *Engine) injectLocal(p Platform, msg *Message, session *Session, interac
 	if !e.injectIntoRunningTurn(interactiveKey, e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, msg.Images, msg.Files) {
 		return false
 	}
+	e.noteInjectedCaller(msg)
 	e.teamNoteTurn(msg, session)
 	e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
 	return true

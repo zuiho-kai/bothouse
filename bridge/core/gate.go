@@ -706,6 +706,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		g.dropBuffered(interactiveKey, len(buffered))
 		g.mu.Unlock()
 		e.noteInjectedMessage(interactiveKey, msg.MessageID)
+		e.noteInjectedCaller(msg)
 		e.insertNotice(p, msg.ReplyCtx, "↪ 已插入")
 		return true
 	}
