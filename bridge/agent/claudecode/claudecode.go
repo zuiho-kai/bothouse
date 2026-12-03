@@ -387,10 +387,7 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	if models := a.configuredModels(); len(models) > 0 {
 		return models
 	}
-	if models := a.fetchModelsFromAPI(ctx); len(models) > 0 {
-		return models
-	}
-	return []core.ModelOption{
+	aliases := []core.ModelOption{
 		{Name: "sonnet", Desc: "Claude Sonnet (balanced)"},
 		{Name: "sonnet[1m]", Desc: "Claude Sonnet (1M context)"},
 		{Name: "opus", Desc: "Claude Opus (most capable)"},
@@ -398,6 +395,11 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 		{Name: "haiku", Desc: "Claude Haiku (fastest)"},
 		{Name: "fable", Desc: "Claude Fable"},
 	}
+	if models := a.fetchModelsFromAPI(ctx); len(models) > 0 {
+		// The CLI's family aliases stay selectable next to the exact IDs.
+		return append(models, aliases...)
+	}
+	return aliases
 }
 
 func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
@@ -413,22 +415,42 @@ func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
 	if apiKey == "" {
 		apiKey = os.Getenv("ANTHROPIC_API_KEY")
 	}
-	if apiKey == "" {
-		return nil
-	}
 	if baseURL == "" {
 		baseURL = os.Getenv("ANTHROPIC_BASE_URL")
+	}
+	oauthToken := ""
+	cacheKey := ""
+	if apiKey == "" {
+		// No key: the subscription login, but only against the official
+		// endpoint it belongs to (models_oauth.go).
+		if baseURL != "" {
+			return nil
+		}
+		configDir := a.modelConfigDir()
+		cacheKey = "oauth:" + configDir
+		if models := cachedModelCatalog(cacheKey); len(models) > 0 {
+			return models
+		}
+		oauthToken = oauthAccessToken(ctx, configDir)
+		if oauthToken == "" {
+			return nil
+		}
 	}
 	if baseURL == "" {
 		baseURL = "https://api.anthropic.com"
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 
-	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/v1/models", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/v1/models?limit=1000", nil)
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("x-api-key", apiKey)
+	if oauthToken != "" {
+		req.Header.Set("Authorization", "Bearer "+oauthToken)
+		req.Header.Set("anthropic-beta", oauthModelsBeta)
+	} else {
+		req.Header.Set("x-api-key", apiKey)
+	}
 	req.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -454,6 +476,9 @@ func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
 	var models []core.ModelOption
 	for _, m := range result.Data {
 		models = append(models, core.ModelOption{Name: m.ID, Desc: m.DisplayName})
+	}
+	if cacheKey != "" && len(models) > 0 {
+		storeModelCatalog(cacheKey, models)
 	}
 	return models
 }
