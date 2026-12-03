@@ -137,7 +137,7 @@ class BgrunTest(unittest.TestCase):
             time.sleep(0.1)
         time.sleep(0.3)
         calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
-        return run, [c for c in calls if c[c.index("--desc") + 1].startswith("bgrun 疑似卡住")]
+        return run, [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 疑似卡住")]
 
     def test_running_but_silent_wakes_once(self):
         # #2231：进程活着、日志不涨，没人被叫醒；现在叫醒一次，写 stalled 给桥的看门看
@@ -160,6 +160,50 @@ class BgrunTest(unittest.TestCase):
         run, stalls = self.stall_run("i=0; while [ $i -lt 10 ]; do echo $i; i=$((i+1)); sleep 0.3; done")
         self.assertEqual(stalls, [])
         self.assertFalse((run / "stalled").exists())
+
+    def test_output_elsewhere_is_not_stalled(self):
+        # 12-02 23:21 论坛投票：命令把输出重定向到 runs/supp/gen.log，bgrun 自己的 log 一直是空的，
+        # 十分钟没长就被判卡住。log 从没量到过出量时，不能据此说它卡住。
+        run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 3")
+        self.assertEqual(stalls, [])
+        self.assertFalse((run / "stalled").exists())
+
+    def fail_run(self, script):
+        run, _ = self.stall_run(script)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        return run, calls
+
+    def test_mostly_failing_output_wakes_and_records_blocker(self):
+        # #2301：12-03 论坛全量刷了一千多行 429，日志照长不算卡，跑到被杀才有人看
+        run, calls = self.fail_run(
+            "i=0; while [ $i -lt 12 ]; do echo 'ds 失败 HTTP Error 429: Too Many Requests'; i=$((i+1)); done; sleep 3")
+        vents = [c for c in calls if c[:1] == ["vent"]]
+        wakes = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 失败过半")]
+        self.assertEqual(len(vents), 1, calls)
+        self.assertIn("失败行 12/12", vents[0][1])
+        self.assertIn("429", vents[0][1])
+        self.assertEqual(len(wakes), 1, calls)
+        self.assertIn("不要只换参数", wakes[0][wakes[0].index("--prompt") + 1])
+        end = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 结束")]
+        self.assertIn("过半，已自动记一条卡点", end[0][end[0].index("--prompt") + 1])
+        self.assertTrue((run / "failing").exists())
+
+    def test_unit_test_failures_are_not_blockers(self):
+        run, calls = self.fail_run(
+            "i=0; while [ $i -lt 12 ]; do echo \"FAIL: test_x$i (test_mod.T.test_x$i)\"; i=$((i+1)); done; sleep 2")
+        self.assertEqual([c for c in calls if c[:1] == ["vent"]], [])
+        self.assertFalse((run / "failing").exists())
+        end = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 结束")]
+        self.assertIn("失败行 0/12", end[0][end[0].index("--prompt") + 1])
+
+    def test_fast_failing_run_records_blocker_at_end(self):
+        # 看门还没数到就结束的，结束叫醒时补记卡点
+        result = self.run_cli("/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do echo 'connect: Connection refused'; i=$((i+1)); done; sleep 0.5; exit 1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.wait_calls(2)
+        self.assertEqual(len([c for c in calls if c[:1] == ["vent"]]), 1, calls)
+        end = [c for c in calls if "--desc" in c][0]
+        self.assertIn("失败行 10/10，过半", end[end.index("--prompt") + 1])
 
     def test_timeout_writes_exit_and_wakes(self):
         result = subprocess.run([str(HERE / "bgrun"), "timeout", "1", "/bin/sh", "-c", "sleep 10"],
@@ -242,6 +286,24 @@ class BgrunTest(unittest.TestCase):
         self.assertEqual(self.wait_file(run / "exit").strip(), "3")
         self.assertNotIn("never", (run / "log").read_text())
         self.assertIn("退出码 3", self.wait_calls(1)[0][-1])
+
+    def test_trailing_then_is_refused_not_swallowed(self):
+        # #2241 复现：`sh -c '…' --then 'gh pr merge …'` 里 --then 被 sh 当 $0，
+        # 合并那步整条没跑、退出码还是 0，被当成成功。这种写法现在当场报错、整条不跑。
+        result = self.run_cli("/bin/sh", "-c", "exit 0", "--then", "exit 3")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("--then 写在命令后面", result.stderr)
+        self.assertIn("整条没跑", result.stderr)
+        self.assertFalse((self.home / ".bothouse/runs").exists())
+
+    def test_double_dash_keeps_literal_then_for_command(self):
+        # 命令自己要用 --then 这个词时用 -- 隔开，别被当成 bgrun 的接续选项。
+        result = self.run_cli("--", "/bin/sh", "-c", "printf '%s' \"$*\"", "sh", "--then", "literal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.assertEqual((run / "log").read_text().strip(), "--then literal")
+        self.assertFalse((run / "chain.json").exists())
 
     def test_after_waits_for_another_run(self):
         self.run_cli("/bin/sh", "-c", "sleep 0.5; echo first")

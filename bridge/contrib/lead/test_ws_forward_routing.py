@@ -55,6 +55,7 @@ class ForwardRecipientTest(unittest.TestCase):
             _ts_before=real_board._ts_before,
         )
         self.run = Mock(return_value=types.SimpleNamespace(returncode=0, stdout="Timer created: fake", stderr=""))
+        self.ack = types.SimpleNamespace(schedule=Mock())  # #2303 新原话 5 分钟回执检查
         self.ns = functions("ws-forward", {"append_result", "wake_prompt", "timer_cmd", "recipient_project", "other_chat_work", "reject_held_report",
                                                 "task_ids", "find_live", "find_done", "reject_first", "reject_on_board", "by_id",
                                                 "in_work_ws", "active_return",
@@ -66,6 +67,7 @@ class ForwardRecipientTest(unittest.TestCase):
             PROMPT_MAX=1500, Path=Path,
             forward_forbid=lambda text: "",
             _model=_model, _source=_source, _extra_action=_extra_action, _bounce=_bounce, _said=_said, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _ack=self.ack,
         ))
 
     def forward(self, *args):
@@ -222,6 +224,7 @@ class ForwardRecipientTest(unittest.TestCase):
             self.ns["main"](["--id", "362", _source.BRIDGE_RAW[0] + "new instruction"])
         cmds = [c.args[0] for c in self.run.call_args_list]
         self.assertTrue(any("timer" in c and "discord:ws3" in c for c in cmds), cmds)
+        self.ack.schedule.assert_called_once()  # 桥原样转的用户原话：挂 5 分钟回执检查（#2303）
         self.assertFalse(any("reject" in c and "/gate/board.py" in c for c in cmds), cmds)
 
     def test_rebound_task_with_older_returned_at_does_not_reject(self):
@@ -428,6 +431,40 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-p")+1], "deep")
         self.assertEqual(cmd[cmd.index("-s")+1], "discord:ws3")
         self.team.project.assert_not_called()
+
+    def test_by_id_prefers_live_workspace_over_stale_records(self):
+        self.live.update(id=501, ws="discord:ws24", who="工作区24Lead", dispatcher="lead-proj")
+        last = {"tasks": {
+            self.notes: dict(file=self.notes, channel="ws1", ws_key="discord:ws1", chat="discord:chat", project="sub", board=[501]),
+            self.notes + "@ws24@task501": dict(file=self.notes, channel="ws24", ws_key="discord:ws24", chat="discord:chat", project="lead-proj", board=[501]),
+        }}
+        got = self.ns["by_id"](last, 501)
+        self.assertEqual((got["channel"], got["project"]), ("discord:ws24", "lead-proj"))
+        # Without a matching cache entry on ws24, keep the latest record and use board dispatcher as project hint.
+        stale_only = {"tasks": {
+            self.notes: dict(file=self.notes, channel="ws1", ws_key="discord:ws1", chat="discord:chat", project="sub", board=[501]),
+        }}
+        fallback = self.ns["by_id"](stale_only, 501)
+        self.assertEqual(fallback["project"], "lead-proj")
+
+    def test_recipient_project_resolves_lead_dispatcher_without_config_project(self):
+        self.record["project"] = "sub"
+        self.live.update(who="工作区2Lead", dispatcher="lead-proj")
+        self.team.name_of = lambda p: {"deep": "肥鱼", "lead-proj": "Lead"}.get(p, p)
+        self.team.project_of = lambda w: None
+        cmd = self.forward()
+        self.assertEqual(cmd[cmd.index("-p")+1], "lead-proj")
+
+    def test_forward_resumes_when_bridge_state_is_paused_despite_board_ws(self):
+        self.live.update(id=362, ws="discord:ws3")
+        self.board.workspace_state = lambda: {"tasks": {"362": {"state": "paused", "ws": "discord:ws3"}}}
+        self.ns["__file__"] = str(HERE / "ws-forward")
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["continue after pause"])
+        self.assertEqual(cm.exception.code, 0)
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertTrue(any("--resume" in c and "362" in c for c in cmds), cmds)
+        self.assertFalse(any("timer" in c for c in cmds), cmds)
 
 
 if __name__ == "__main__":

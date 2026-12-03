@@ -75,6 +75,23 @@ func TestPetRelayWorkActivityMapping(t *testing.T) {
 	}
 }
 
+func TestPetRelayTaskBoardAsk(t *testing.T) {
+	var got []string
+	r := newPetRelay(nil)
+	r.logf = func(string, ...any) {}
+	r.out = func(pet, kind, text string) { got = append(got, pet+"|"+kind+"|"+text) }
+	r.bound["bridge:cat"] = ""
+	r.handle("snapshot", []byte(`{"roles":[{"role_key":"bridge:cat","status":"idle","waiting_on_task_board":true}]}`))
+	r.handle("thinking", []byte(`{"role_key":"bridge:cat","role":{"status":"thinking","waiting_on_task_board":true}}`))
+	r.handle("celebrate", []byte(`{"role_key":"bridge:cat","role":{"status":"celebrate","waiting_on_task_board":true}}`))
+	r.handle("idle", []byte(`{"role_key":"bridge:cat","role":{"status":"idle","waiting_on_task_board":true}}`))
+	r.handle("idle", []byte(`{"role_key":"bridge:cat","role":{"status":"idle"}}`))
+	want := []string{"main|waiting|waiting", "main|thinking|", "main|waiting|waiting", "main||"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+}
+
 // #549: two bound roles drive two pets, each only with its own role's status and lines.
 func TestPetRelayOnePetPerRole(t *testing.T) {
 	var got []string

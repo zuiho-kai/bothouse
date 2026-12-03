@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -337,6 +338,7 @@ func reportCheckCommand(args []string, stdin io.Reader, out, errOut io.Writer) i
 		problems = team.SelfRouteProblems(string(draft))
 	} else {
 		problems = team.ReportPreflight(string(draft), notes)
+		problems = append(problems, team.VentReportProblems(string(draft), taskVents(reportTaskID(string(draft))))...)
 	}
 	if len(problems) == 0 {
 		fmt.Fprintln(out, "OK：桥会转发这条")
@@ -368,7 +370,39 @@ func reportSkeletonCommand(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 	fmt.Fprint(out, team.ReportSkeleton(*id, notes))
+	if vents := taskVents(*id); len(vents) > 0 {
+		fmt.Fprintln(out, "卡点对账：")
+		for _, v := range vents {
+			fmt.Fprintln(out, team.VentReportLine(v))
+		}
+	}
 	return 0
+}
+
+var reportTaskRe = regexp.MustCompile(`^\s*\[(?:report|ask)\]\s*#(\d+)`)
+
+// reportTaskID is the board item a draft reports on (first line 「[report] #编号」); 0 when not stated.
+func reportTaskID(draft string) int {
+	m := reportTaskRe.FindStringSubmatch(draft)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// taskVents: texts of the 卡点 (`bothouse vent`) recorded for board item id (#2301 hand-back reconciliation).
+func taskVents(id int) []string {
+	if id <= 0 {
+		return nil
+	}
+	var out []string
+	for _, e := range readVents(ventTeamDir("")) {
+		if e.Task == id {
+			out = append(out, e.Text)
+		}
+	}
+	return out
 }
 
 func readReportNotes(path string) (string, error) {

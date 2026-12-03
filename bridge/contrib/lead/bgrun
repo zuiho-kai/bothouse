@@ -6,6 +6,7 @@ steps that need no judgement chain in the supervisor; the session is woken once,
 or at the first failure."""
 import json
 import os
+import re
 from pathlib import Path
 import shlex
 import shutil
@@ -80,11 +81,15 @@ def wake_session(run, rc):
             other.joinpath("wake-held").unlink(missing_ok=True)
     finally:
         os.close(lock)
+    count = FailCount(run).update()
+    _record_blocker(run, count)  # 跑得太快、看门还没数到就结束的，结束时补记
+    blocked = (f"其中{count.text()}，过半，已自动记一条卡点：先查为什么失败，交回时写清原因或「没核」。\n"
+               if (run / "failing").exists() else f"{count.text()}。\n")
     # 来源：原 bgrun 叫醒接口保留末尾 15 行。
     tail = subprocess.check_output(["tail", "-n", "15", str(run / "log")], text=True, errors="replace")
     earlier = "".join(f"先结束的：运行号 {o.name}，退出码 {(o / 'exit').read_text().strip()}，日志 {o}/log\n" for o in held)
     message = (f"后台命令结束：运行号 {run.name}，退出码 {rc}（142 是超时）。日志 {run}/log 末尾：\n"
-               f"{tail}\n{earlier}接着做依赖它的下一步；没有要做的就不用回复。")
+               f"{tail}\n{blocked}{earlier}接着做依赖它的下一步；没有要做的就不用回复。")
     if _post_wake(run, session, f"bgrun 结束：{run.name} exit={rc}", message,
                   stop_if_done=lambda: (run / "wake-sent").exists()):
         (run / "wake-sent").write_text(f"{rc}\n")
@@ -122,6 +127,90 @@ STALL_WINDOW = int(os.environ.get("BGRUN_STALL_SECS") or 600)
 STALL_RATIO = 10
 
 
+# 拦路只绕不查（#2301，用户 12-03「遇到拦路的,只绕开, 不查为什么,也不回头看结果」）：日志只比长没长，
+# 12-03 论坛全量 PAR=32 刷了一千三百多行 429，日志照长，算正常，跑到被杀才有人看。失败行占一半以上、
+# 且满 10 行就叫醒发起会话，并自动记一条卡点（bothouse vent，自动带任务号，交回时对账）。
+# 失败行只认拦路的信号（限流、服务报错、连不上、超时、没权限、「失败」）；单测的 FAIL/ERROR 报告行
+# 是结果不是拦路，不算。回放 12-03 14:50 前 32 次运行只命中那两次全量（notes/runs/2301/replay.py）。
+FAIL_LINE = re.compile(r"失败|Too Many Requests|rate.?limit|HTTP Error [45]\d\d|\b[45]\d\d (?:Client|Server) Error"
+                       r"|Connection (?:refused|reset)|ECONNREFUSED|ECONNRESET|timed out|Permission denied"
+                       r"|Traceback \(most recent", re.I)
+TEST_LINE = re.compile(r"^\s*(?:FAIL|ERROR|FAILED)\b|\btest_\w+|\bfailed\b.*\bpassed\b")
+FAIL_MIN_LINES = 10
+
+
+class FailCount:
+    """边跑边数日志里的行和失败行（只读新增的部分）；bgrun 自己写的 [bgrun] 行不算。"""
+
+    def __init__(self, run):
+        self.log, self.offset, self.rest, self.lines, self.fails = run / "log", 0, b"", 0, 0
+
+    def update(self):
+        try:
+            with self.log.open("rb") as f:
+                f.seek(self.offset)
+                data = f.read()
+        except OSError:
+            return self
+        self.offset += len(data)
+        chunks = (self.rest + data).split(b"\n")
+        self.rest = chunks.pop()
+        for raw in chunks:
+            line = raw.decode(errors="replace")
+            if line.startswith("[bgrun]") or not line.strip():
+                continue
+            self.lines += 1
+            if FAIL_LINE.search(line) and not TEST_LINE.search(line):
+                self.fails += 1
+        return self
+
+    def blocked(self):
+        return self.lines >= FAIL_MIN_LINES and self.fails * 2 > self.lines
+
+    def text(self):
+        return f"失败行 {self.fails}/{self.lines}"
+
+
+def _record_blocker(run, count):
+    """失败过半：记一条卡点（只记一次），返回记的那句话；没记返回空。"""
+    marker = run / "failing"
+    if marker.exists() or not count.blocked():
+        return ""
+    sample = ""
+    try:
+        for line in reversed(run.joinpath("log").read_text(errors="replace").splitlines()):
+            if FAIL_LINE.search(line) and not TEST_LINE.search(line):
+                sample = line.strip()[:120]
+                break
+    except OSError:
+        pass
+    text = (f"后台命令 {run.name} 拦路：{count.text()}，最近一条「{sample}」。"
+            f"交回时写清为什么失败（原因或「没核」），不能只换参数绕开")
+    marker.write_text(count.text() + "\n")
+    with (run / "log").open("a") as log:
+        log.write(f"[bgrun] 失败行过半（{count.text()}），已记卡点并叫醒发起的会话\n")
+    if os.environ.get("BGRUN_NO_WAKE") != "1":
+        bridge = os.environ.get("CC_BIN") or shutil.which("bothouse") or "/Applications/Bothouse.app/Contents/MacOS/bothouse"
+        try:
+            subprocess.run([bridge, "vent", text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return text
+
+
+def _wake_blocked(run, count, pid):
+    session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION")
+    text = _record_blocker(run, count)
+    if not text or not (os.environ.get("CC_PROJECT") and session) or os.environ.get("BGRUN_NO_WAKE") == "1":
+        return
+    tail = subprocess.check_output(["tail", "-n", "5", str(run / "log")], text=True, errors="replace")
+    message = (f"后台命令还在跑，但一半以上的输出是失败：运行号 {run.name}，{count.text()}。日志 {run}/log 末尾：\n{tail}\n"
+               f"先查为什么失败（限流、服务挂了、没权限还是参数错），不要只换参数再跑一遍绕开；"
+               f"没用了就停掉它{f'（kill -TERM -{pid}）' if pid else ''}。已自动记了一条卡点，"
+               "交回时要写清它的原因，查不了写「没核」，缺了交回会被退回。")
+    _post_wake(run, session.strip(), f"bgrun 失败过半：{run.name}", message)
+
+
 def _log_size(run):
     try:
         return (run / "log").stat().st_size
@@ -135,7 +224,9 @@ def _stall_watch(run, stop, pid_of):
     own = 0  # 自己写进日志的那行不算命令的出量
     samples = [(time.monotonic(), _log_size(run))]
     best = 0
+    fails = FailCount(run)
     while not stop.wait(step):
+        _wake_blocked(run, fails.update(), pid_of())
         now, size = time.monotonic(), _log_size(run) - own
         samples.append((now, size))
         old = [s for s in samples if now - s[0] >= STALL_WINDOW]
@@ -143,6 +234,12 @@ def _stall_watch(run, stop, pid_of):
             continue
         samples = samples[samples.index(old[-1]):]
         grew = size - old[-1][1]
+        if best == 0 and grew == 0:
+            # The command may write its output somewhere else (redirect / tee to runs/supp/gen.log):
+            # this log has never grown, so it cannot measure output at all. Do not call that a
+            # stall and wake the session (12-02 23:21 the forum vote run was marked stalled with
+            # only this marker in its log; the real output was in another file).
+            continue
         stalled = grew == 0 or grew * STALL_RATIO < best
         best = max(best, grew)
         marker = run / "stalled"
@@ -293,7 +390,8 @@ def supervise(run, seconds, ready_fd, command):
 
 USAGE = ("用法：bgrun <名字> <超时秒> [--after <运行号>] [--then \"<下一条命令>\"]… <命令…>；bgrun status [运行号]\n"
          "  --then：前一步退出码 0 就由程序直接接着跑（不叫醒模型），可写多次，整条链跑完或某步失败才叫醒一次\n"
-         "  --after：等那次运行结束且成功再开跑；它失败、超时或已死没写退出码，就不跑并叫醒说明")
+         "  --after：等那次运行结束且成功再开跑；它失败、超时或已死没写退出码，就不跑并叫醒说明\n"
+         "  --then/--after 要写在命令前面；命令自己也要用这两个词时，在命令前加 -- 隔开")
 
 
 def main():
@@ -338,6 +436,18 @@ def main():
         else:
             after = command[1]
         command = command[2:]
+    if command[:1] == ["--"]:
+        command = command[1:]  # 明确隔开：后面的 --then/--after 是命令自己的参数
+    else:
+        # #2241：选项只认命令前面。写到命令后面的 --then/--after 会被命令自己当参数吞掉
+        # （12-02 PR 2505 的 `sh -c '…' --then 'gh pr merge …'`：sh 把 --then 当 $0，合并整条没跑，
+        # 退出码还是 0，被当成合并成功）。这种写法当场报错不跑，别让「没执行」看起来像成功。
+        misplaced = next((token for token in command if token in ("--then", "--after")), "")
+        if misplaced:
+            print(f"bgrun：{misplaced} 写在命令后面，不会执行，整条没跑。"
+                  f"要接下一步就写在命令前面：bgrun <名字> <超时秒> {misplaced} \"<下一条命令>\" <命令…>；"
+                  f"命令自己要用这个词，就在命令前加 -- 隔开。", file=sys.stderr)
+            return 2
     if not command:
         print(USAGE, file=sys.stderr)
         return 2

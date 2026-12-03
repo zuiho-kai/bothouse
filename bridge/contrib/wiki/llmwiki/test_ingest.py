@@ -1942,6 +1942,58 @@ class LintBaseline(Fake):
         self.assertIn("boom", I.new_lint_errors())
 
 
+class MovedLongLine(Fake):
+    """Splitting a page moves its old blocks verbatim; an over-long line follows its block into the new page. The same
+    line already sits on HEAD on the source page, so the move adds no lint error (12-02: paper-trade → monitoring.md
+    was rejected every half hour for 360/310-char lines it could not reword without breaking block coverage)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.w / "bin").mkdir()
+        put_lint(self.w / "bin")
+        (self.w / "tooling" / "README.md").write_text("# tooling\n\n- [long](long.md) — 长页\n- [other](other.md) — 别的\n")
+        self.line = "- " + "旧" * 320  # over 300 chars
+        self.page("tooling/long.md", self.line + "\n- 第二条")
+        self.page("tooling/other.md", "- 乙事实")
+        self.commit("base with an over-long line")
+
+    def move_to_subpage(self):
+        # The block (with its over-long line) moves to another page; the line is unchanged.
+        self.page("tooling/long.md", "- 只剩短行")
+        self.page("tooling/other.md", self.line + "\n- 乙事实")
+
+    def test_moved_over_long_line_is_not_blamed_on_the_new_page(self):
+        self.move_to_subpage()
+        self.assertNotIn("chars > 300", I.new_lint_errors())
+        self.assertIn("moved verbatim", I.LOG.read_text())
+
+    def test_new_over_long_line_still_rejects(self):
+        self.page("tooling/other.md", "- 乙事实\n- " + "新" * 320)
+        self.assertIn("tooling/other.md", I.new_lint_errors())
+        self.assertIn("chars > 300", I.new_lint_errors())
+
+
+class PageFingerprint(Fake):
+    """The split's fingerprint is its input, the page at HEAD. An uncommitted edit in REPO does not change the input,
+    and hashing the file on disk made every rejection's fingerprint (WORK) disagree with the next run's (REPO):
+    the page was split again every 30 min without its input changing (12-02 paper-trade.md)."""
+
+    def test_uncommitted_edit_keeps_fingerprint(self):
+        self.page("tooling/p.md", "- 旧事实")
+        self.commit("base")
+        before = I.page_sha("tooling/p.md")
+        self.page("tooling/p.md", "- 旧事实\n- 未提交的一条")
+        self.assertEqual(I.page_sha("tooling/p.md"), before)
+
+    def test_committed_edit_changes_fingerprint(self):
+        self.page("tooling/p.md", "- 旧事实")
+        self.commit("base")
+        before = I.page_sha("tooling/p.md")
+        self.page("tooling/p.md", "- 旧事实\n- 新提交的一条")
+        self.commit("changed")
+        self.assertNotEqual(I.page_sha("tooling/p.md"), before)
+
+
 class Deliver(Fake):
     """A pass's commit conflicts with a commit someone made on the same page while it ran: the conflicted files are
     merged in the same pass and delivered (dispatch 2026-10-18 「在同一轮里当场合并后送达」); a merge that fails
@@ -2722,6 +2774,21 @@ class SelfFix(Fake):
             self.batch(self.LINT)
         self.assertEqual(len(self.timers()), 1)
         self.assertEqual(I.paused_ids(I.state()), {"sess0002x", "sess0003x", "sess0004x"})
+
+    def test_stale_open_self_fix_is_sent_again(self):
+        """#2246: a self-fix left open past SELF_FIX_RENOTIFY goes out again when another batch joins it."""
+        for _ in range(2):
+            self.batch(self.LINT)
+        self.assertEqual(len(self.timers()), 1)
+        db = I.state()
+        db.execute("update selffix set at=?", (time.time() - I.SELF_FIX_RENOTIFY - 60,))
+        db.commit()
+        self.batch(self.LINT)
+        self.assertEqual(len(self.timers()), 2)
+        self.assertIn("还没收尾", self.timers()[1][-1])
+        self.assertIn("notifying again", I.LOG.read_text())
+        self.batch(self.LINT)  # just sent: joins quietly again
+        self.assertEqual(len(self.timers()), 2)
 
     def test_streak_broken_by_other_reason(self):
         self.batch(self.LINT)

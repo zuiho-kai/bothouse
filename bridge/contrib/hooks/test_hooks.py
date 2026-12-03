@@ -217,6 +217,17 @@ class Hooks(unittest.TestCase):
         small = dict(p, tool_name="Edit", tool_input={"file_path": "/work/app.py", "old_string": "a", "new_string": "b"})
         self.assertEqual(self.run_hook("dispatch-review-guard", small, env=dict(env, CC_SESSION_KEY="discord:100")), "")
 
+    def test_scheduled_run_edits_directly(self):
+        """#2271：定时任务自己开的会话写大文件不拦；同一频道的聊天主会话照旧拦。"""
+        p = {"hook_event_name": "PreToolUse", "session_id": "cron1", "transcript_path": "", "tool_name": "Write",
+             "tool_input": {"file_path": "/work/judgments/2026-12-02-0417.md", "content": "x\n" * 400}}
+        self.session("cron1", [], compress=False)
+        data = os.path.join(self.tmp, "bh")
+        os.makedirs(data, exist_ok=True)
+        env = dict(self.env, BOTHOUSE_DATA_DIR=data, CC_SESSION_KEY="discord:100")
+        self.assertEqual(self.run_hook("dispatch-review-guard", p, env=dict(env, CC_SCHEDULED_RUN="1")), "")
+        self.assertTrue(self.denied(self.run_hook("dispatch-review-guard", p, env=env)))
+
     # ---- param-source-guard ----
     @unittest.skip("#1627 第 16 批：措辞守卫已删，Stop 管道要换一个不靠 promise-guard 的夹具")
     def test_param_source_both_clis(self):
@@ -407,6 +418,8 @@ class Hooks(unittest.TestCase):
         out = self.run_hook("wiki-context", p, env)
         self.assertIn("infra/vps.md", out)
         self.assertEqual(self.run_hook("wiki-context", p, env), "")  # same page, same session: once
+        # #2243: after the opening prompt the hook pushes no matched pages, even a new one; the model searches itself
+        self.assertEqual(self.run_hook("wiki-context", dict(p, prompt="代理端口走 http 吗"), env), "")
         self.assertEqual(self.run_hook("wiki-context", dict(p, session_id="w2"), dict(env, CC_PROJECT="bot")), "")
 
 

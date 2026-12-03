@@ -461,6 +461,38 @@ class WsUpTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn(f"--notes {notes}@ws900", r.stderr)
 
+    def test_stale_workspace_ask_and_report_blocked_when_task_moved(self):
+        notes, draft = self.tmp / "notes.md", self.tmp / "report.md"
+        notes.write_text("# task\n", encoding="utf-8")
+        draft.write_text("[report] #840 背景：b。\n做了\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：已看\n", encoding="utf-8")
+        team = self.setup / "team"
+        team.mkdir(exist_ok=True)
+        # Task moved to ws901 on the board while ws900 still has a stale entry in ws-handoff-last.json.
+        (team / "board.jsonl").write_text(json.dumps(dict(
+            id=840, where=str(notes), ws="test:901", chat="test:100")) + "\n")
+        self.last.write_text(json.dumps({"tasks": {
+            str(notes) + "@ws900@task840": dict(file=str(notes), channel="900", chat="test:100", board=[840]),
+            str(notes) + "@ws901@task840": dict(file=str(notes), channel="901", chat="test:100", board=[840]),
+        }}, ensure_ascii=False), encoding="utf-8")
+
+        r = self.run_tool("ws-up", "--notes", str(notes), "问题：继续？\n选项与推荐：A 或 B，推荐 A\n自验：无", "--ask", key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.timers(), [])
+
+        # Even if board.jsonl has ws cleared while bridge state shows the task is running in ws901,
+        # stale ws900 must not exit/park the task.
+        (team / "board.jsonl").write_text(json.dumps(dict(
+            id=840, where=str(notes), ws="", ws_was="test:901", paused="12-02 01:00", pause_why="等主角色定",
+            chat="test:100")) + "\n")
+        (self.tmp / "data").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "data" / "team_workspaces.json").write_text(json.dumps({
+            "tasks": {"840": {"state": "working", "ws": "test:901"}}
+        }), encoding="utf-8")
+        r2 = self.run_tool("ws-up", "--notes", str(notes) + "@ws900@task840", "--report", str(draft), key="test:900")
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("停手", r2.stderr)
+        self.assertFalse(any(c[:2] == ["workspace", "exit"] for c in self.timers()))
+
 
 
 FAKE_POOL = r"""

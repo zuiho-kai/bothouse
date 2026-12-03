@@ -15,10 +15,10 @@ import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
-import { CliLogin } from './cli-login.mjs';
+import { CliLogin, LOGIN_ARGS } from './cli-login.mjs';
 import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
-import { Roster, rowToMember } from './roster.mjs';
+import { CLIS, CLI_NAMES, Roster, rowToMember } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
 import { avatarImage, checkAvatar } from './avatars.mjs';
 import { AvatarUploads } from './avatar-uploads.mjs';
@@ -217,6 +217,7 @@ export async function apply(ctx, rawConfig) {
       if (hooks.check) hooks.check().then(l => hub.setLogin(m.id, l[AGENT_TYPES[m.cli]] === 'logged_in' ? undefined : '发消息叫它时会自动打开登录页，在浏览器里确认账号就行')).catch(() => {});
       else hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
     }
+    autoLead();
   };
   // #1797: someone called a member whose role is not connected: apply again (starts a stopped bridge, picks up
   // a key saved since) and say in the channel what is missing; the card's 重试 sends the message again.
@@ -235,10 +236,34 @@ export async function apply(ctx, rawConfig) {
   const loggedInNow = async (m) => {
     const hooks = ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {};
     const logins = await (hooks.check ?? (() => bridge.cliLogins()))().catch(() => ({}));
-    if (logins[AGENT_TYPES[m.cli]] !== 'logged_in') return false;
+    // #2282: only a CLI known to be logged out is held; an unknown login (a relay's key, a check that failed)
+    // gets the message, and its own error says what is wrong.
+    if (logins[AGENT_TYPES[m.cli]] === 'not_logged_in') return false;
     hub.setLogin(m.id, undefined);
     bridge.sync();
+    autoLead();
     return true;
+  };
+  // #2282 (#2278 设计一·主角色): a primary role the install picked (auto) follows the first member that can answer
+  // (not 需登录), in member order; one the user picked stays while it exists. Removed → the next usable one.
+  const autoLead = () => {
+    const next = nextAutoLead(hub, leadState);
+    if (next === undefined) return;
+    leadState.set(next.id, next.name, { auto: true });
+    bridge.sync();
+    hub.emit({ type: 'lead', lead_id: next.id, effective_lead_id: hub.primaryMember()?.id ?? null });
+  };
+  // #2282 (#2278 设计一·检测常驻): a CLI installed since is added as a member (as the first start's seedDefaults
+  // does), except one whose member the user removed. Used at every start and by the page's 重新检测.
+  const addNewClis = async (found) => {
+    const removed = roster.removedClis();
+    const added = [];
+    for (const c of found) {
+      if (removed.has(c.cli) || store.members().some(m => m.cli === c.cli)) continue;
+      try { added.push((await roster.create({ name: CLI_NAMES[c.cli], cli: c.cli, persona: '', nameCustomized: false })).name); }
+      catch (error) { ctx.logger.warn('conest-collab: member for %s not added: %s', c.cli, error?.message ?? error); }
+    }
+    return added;
   };
   // #2228: still not logged in: the plugin runs the CLI's own login itself (it opens the browser's sign-in page;
   // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
@@ -315,10 +340,12 @@ export async function apply(ctx, rawConfig) {
   seed()
     .then(seeded => {
       if (seeded.length) ctx.logger.info('conest-collab: added default members %s', seeded.join(', '));
+      // #2282: not the first start: a CLI installed since then joins now, not only after 重新检测.
+      else if (store.members().length > 0) detectWithLogin().then(addNewClis).then(added => { if (added.length) ctx.logger.info('conest-collab: added newly installed CLIs %s', added.join(', ')); }).catch(() => {});
       // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
       else if (config.standalone && store.members().length === 0) {
         hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
-          text: '这台电脑上没找到 Claude Code、Codex 或 Gemini 命令行，所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
+          text: '这台电脑上没找到 Claude Code、Codex CLI 或 Antigravity CLI（Gemini CLI 也行），所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
         // #2190 审查 9: the page has no add-member form: look again until one is installed.
         // 来源：与配对清理 pairSweep 同一节奏（每分钟一次）。
         const again = r.seedAgain = setInterval(() => {
@@ -666,12 +693,41 @@ export async function apply(ctx, rawConfig) {
         return { ok: true, member_id: memberId, trigger_id: triggerId };
       }, false);
     }
+    // #2279: the page's 重新检测: which CLIs are installed and logged in now. A member whose CLI logged in since
+    // drops its 需登录 (the same check a message to it runs, loggedInNow); an installed CLI no member runs on yet
+    // is added as one (as the first start's seedDefaults does), so installing it and clicking is enough.
+    if (path === '/collab/api/clis/check' && req.method === 'POST') return withBody(req, res, async () => {
+      const found = await detectWithLogin();
+      await Promise.all(store.members().filter(m => m.cli && hub.members.get(m.id)?.login).map(m => loggedInNow(m)));
+      const added = await addNewClis(found);
+      return { clis: CLIS.map(cli => { const f = found.find(c => c.cli === cli); return { cli, installed: !!f, login: f?.login ?? null }; }), added };
+    }, false);
+    // #2279: the page's 一键登录 for a CLI shown 需登录: the same login a message to its member opens (cliLogin,
+    // #2228), without a message; the line in the channel says how it went.
+    if (path === '/collab/api/clis/login' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!CLIS.includes(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
+      const name = CLI_NAMES[cli];
+      let line = loginLine(room, LOGIN_ARGS[cli] ? `正在登录 ${name}：已在浏览器里打开它的登录页，确认账号就行。` : `正在登录 ${name}：正在弹出终端窗口并填好登录命令，按提示登录。`);
+      cliLogin.start(cli, {
+        ...(ACCOUNT_CLIS[cli] ? accounts.loginHooks(cli) : {}),
+        onTerminal: () => { line = loginLine(room, `${name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录。`, line); },
+      }).then(result => {
+        if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
+        for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
+        bridge.sync();
+        autoLead();
+        line = loginLine(room, `${name} 已登录，现在可以 @ 它了。`, line);
+      });
+      return { started: true };
+    });
     if (path === '/collab/api/clis') return clisHandler(req, res);
     // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.
     if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });
     if (path === '/collab/api/accounts/add' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能加账号');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能加账号');
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
       const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
       r.accounts.add(cli).then(
@@ -681,7 +737,7 @@ export async function apply(ctx, rawConfig) {
     });
     if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex、Gemini 能切账号');
+      if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能切账号');
       let dir;
       try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
       const members = store.members().filter(x => x.cli === cli);
@@ -732,6 +788,9 @@ export async function apply(ctx, rawConfig) {
     if (credentialOf !== null && req.method === 'POST') {
       return withBody(req, res, () => roster.rotateExternal(decodeURIComponent(credentialOf[1])), false);
     }
+    // #2279: a member's quota for its profile card: the bridge's cached snapshot (GET /api/v1/roles quota, no provider call).
+    const quotaOf = /^\/collab\/api\/members\/([^/]+)\/quota$/.exec(path);
+    if (quotaOf !== null && req.method === 'GET') return r.bridge.roleQuota(decodeURIComponent(quotaOf[1])).then(quota => json(res, 200, { quota: quota ?? null }));
     const avatarResult = memberAvatarRoute(req, res, path, { roster, owner });
     if (avatarResult !== undefined) return avatarResult;
     const mm = /^\/collab\/api\/members\/([^/]+)$/.exec(path);
@@ -742,6 +801,7 @@ export async function apply(ctx, rawConfig) {
       return withBody(req, res, () => {
         roster.remove(decodeURIComponent(mm[1]));
         hub.emit({ type: 'rooms', rooms: store.roomsView() }); // #155: its private chat leaves the list too.
+        autoLead(); // #2282: the primary role removed → the next member that can answer.
         return { ok: true };
       }, false);
     }
@@ -769,6 +829,18 @@ export async function apply(ctx, rawConfig) {
  * checks the author), attachments and avatars. Everything else (panel, wiki, desk, settings,
  * members, private chats, permission cards, retry, pairing) is the owner's.
  */
+/**
+ * #2282: the member a primary role the install picked (auto) moves to: the first member that can answer (not
+ * 需登录), in member order. undefined = stay (the user's own pick that still exists, or an auto pick that can answer).
+ */
+export function nextAutoLead(hub, leadState) {
+  const cur = hub.members.get(leadState.selected() ?? '');
+  const usable = m => m !== undefined && m.kind !== 'human' && !m.external && !m.login;
+  if (cur !== undefined && cur.kind !== 'human' && !cur.external && (!leadState.auto() || usable(cur))) return undefined;
+  const next = hub.routable().find(usable);
+  return next === undefined || next.id === cur?.id ? undefined : next;
+}
+
 export function guestMay(method, path, hidden) {
   if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
   if (method === 'GET' && (/^\/collab\/avatars\/(uploads\/)?[a-z0-9_-]+\.png$/.test(path) || /^\/collab\/api\/attachments\/[0-9a-f-]{36}$/.test(path))) return true;

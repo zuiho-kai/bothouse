@@ -256,6 +256,8 @@ def pass_text(rec, path, verdict, nid=0, no_video=False, scope_checked=False, un
         sys.exit(f"ws-pass: 放行 #{nid} 的文字汇报失败：{(r.stderr or r.stdout).strip()}")
     print(f"ws-pass: #{nid} 的文字汇报已放行，桥已贴到聊天频道", file=sys.stderr)
     say_diffs(rec, diffs)
+    # #2287：放行这一刻就封存进交付账本（考卷），不再靠扫频道认「📬「」开头（11-24 改贴文格式后漏光）
+    _local.call("on_pass", nid, board.owner_chat(board.item_by_id(nid)), body or verdict)
 
 
 def close_text(rec, path, verdict, nid=0, files=(), no_video=False, scope_checked=False, unverified=""):
@@ -424,6 +426,7 @@ def main(argv):
     if r.returncode != 0:
         sys.exit(f"ws-pass: 发到 {chat} 失败：{r.stderr.strip() or r.stdout.strip()}")
     print(f"ws-pass: 已发到聊天频道 {chat}（{len(shots)} 个附件）", file=sys.stderr)
+    _local.call("on_pass", nid or board_id(rec, path), chat, msg)  # #2287：同上，放行即封存进交付账本
 
 
 if __name__ == "__main__":

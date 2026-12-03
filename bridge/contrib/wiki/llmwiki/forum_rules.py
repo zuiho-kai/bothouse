@@ -213,12 +213,19 @@ def prompt(topic, overview, threads, items):
                          threads=th, items=it)
 
 
+def _llmjson():
+    """问模型要 JSON 的共用模块（#2288），在本文件旁边。用到时才导入：lint、block_contract 只拿 FLOOR_TAG，抄走这一个文件也能用。"""
+    import os, sys
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import llmjson
+    return llmjson
+
+
 def parse_reply(text):
-    """模型回答 → threads 列表；取第一个 { 到最后一个 } 之间的 JSON。解析不了抛 ValueError。"""
-    a, b = text.find("{"), text.rfind("}")
-    if a < 0 or b < a:
-        raise ValueError("回答里没有 JSON")
-    got = json.loads(text[a:b + 1]).get("threads")
+    """模型回答 → threads 列表。llmjson.loads 先本地修常见坏法（字符串里没转义的引号、尾逗号、截断），修不了抛 ValueError，
+    消息写明坏在第几行第几列（#2288）。"""
+    llmjson = _llmjson()
+    got = llmjson.loads(text or "").get("threads")
     if not isinstance(got, list):
         raise ValueError("JSON 里没有 threads 列表")
     return got
@@ -520,14 +527,22 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
     if items and mode != "links":
         ex = list(T)
         xs = [{"page": p, "sec": info[(p, k)]["sec"], "text": lines[p][k]} for p, k in items]
-        feedback, got = "", None
+        feedback, got, llmjson = "", None, _llmjson()
         try:
-            for attempt in range(3):
+            for attempt in range(llmjson.TRIES):
                 rep["calls"] += 1
-                got = parse_reply(ask(prompt(topic, over, [
+                text = ask(prompt(topic, over, [
                     {"title": T[x]["title"], "floors": len(T[x]["floors"]),
                      "conclusion": lines[T[x]["con"][0]][T[x]["con"][1]] if T[x]["con"] else ""} for x in ex], xs)
-                    + hint + feedback))
+                    + hint + feedback)
+                try:
+                    got = parse_reply(text)
+                except ValueError as e:  # #2288：回坏了把坏在哪和那次回答告诉模型让它改，不原样重发；三次都坏才算模型出错
+                    if attempt == llmjson.TRIES - 1:
+                        raise
+                    feedback = (f"\n\n你上一次的回答不能用：{e}\n上一次的回答：\n{llmjson.clip(text)}\n"
+                                "只改这个问题，重新只输出那个 JSON。")
+                    continue
                 bad = [(g.get("title"), title_problems(g.get("title") or "")) for g in got
                        if not isinstance(g.get("thread"), int) and (g.get("title") or "") != over]
                 bad = [(a, b) for a, b in bad if b]

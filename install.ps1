@@ -143,7 +143,7 @@ function Install-Bothouse {
       $dir = [Environment]::ExpandEnvironmentVariables($dir)
       foreach ($ext in @('.exe', '.cmd', '.bat', '.ps1', '.com')) {
         $candidate = Join-Path $dir ('bothouse' + $ext)
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $first = $candidate; break }
+        if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue) { $first = $candidate; break }
       }
       if ($first) { break }
     }

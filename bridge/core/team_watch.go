@@ -546,13 +546,20 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 		slog.Warn("team watch: ending a handoff whose task left the workspace failed; retried", "workspace", key, "board", h.Board, "error", err)
 		return now.Add(watchRetryDelay)
 	}
-	if !busy && target != nil && !h.Idle.Ended.IsZero() && !h.Idle.Returned && !h.Idle.Reported {
+	// Live background work (a bgrun task, or a subagent still running) is work in progress even
+	// when the turn that started it has ended. Judge it before the turn-end idle wake: that wake
+	// exists to continue a turn nobody is running, and fireIdleWake itself declines while
+	// background work is live (idleWorkInFlight, team_idle_watch.go), so arming it here only
+	// pushed the next check ten minutes out without renewing the handoff or recording board
+	// progress (#2280: #2277's fin2277 run and #2278's subagent were live, progress_at stayed 0,
+	// and the table woke the lead at exactly +1h with 「交出 1 小时没人接」).
+	background, _ := w.workspaceBackgroundProgress(key, h.Due.Add(-watchCheckAfter()))
+	if !busy && !background && target != nil && !h.Idle.Ended.IsZero() && !h.Idle.Returned && !h.Idle.Reported {
 		target.armIdleWake(idleAssignment{key, h, false})
 		due := now.Add(watchCheckAfter())
 		_, _ = w.updateHandoff(key, h, func(x *TeamHandoff) { x.Due = due })
 		return due
 	}
-	background, _ := w.workspaceBackgroundProgress(key, h.Due.Add(-watchCheckAfter()))
 	if h.ParkFails == 0 && (watchCanRenew(h.Renewed) || background && h.Renewed < watchMaxBackgroundRenew) && w.progress != nil {
 		since := h.Since
 		if since.IsZero() {

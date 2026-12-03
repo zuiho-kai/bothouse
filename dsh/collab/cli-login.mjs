@@ -10,8 +10,8 @@ import { CHECK_POLL_MS } from './bridge.mjs';
 /** The CLI's own login, run with no terminal. Gemini has no login subcommand: a one-shot run asks to sign in first. */
 export const LOGIN_ARGS = { claude: ['auth', 'login'], codex: ['login'], gemini: ['-p', 'hi'] };
 /** The same, as typed in a terminal (the fallback window). */
-export const LOGIN_TYPED = { claude: 'claude auth login', codex: 'codex login', gemini: 'gemini' };
-const AGENT = { claude: 'claudecode', codex: 'codex', gemini: 'gemini' };
+export const LOGIN_TYPED = { claude: 'claude auth login', codex: 'codex login', gemini: 'gemini', antigravity: 'agy' };
+const AGENT = { claude: 'claudecode', codex: 'codex', gemini: 'gemini', antigravity: 'antigravity' };
 
 /**
  * Gemini CLI with no auth method chosen refuses to start ("Please set an Auth method"); signing in with Google
@@ -120,6 +120,8 @@ export class CliLogin {
         if (this.terminal(typedLogin(cli, vars, this.platform), { spawn: this.spawn, platform: this.platform, env })) onTerminal?.();
         else finish('failed');
       };
+      // #2279: Antigravity CLI (agy) has no login to run in the background: its own window asks to sign in.
+      if (!LOGIN_ARGS[cli]) { fallBack('no background login'); return; }
       if (cli === 'gemini') {
         try { geminiChooseGoogle(env.GEMINI_CLI_HOME || env.HOME || env.USERPROFILE); } catch {}
       }

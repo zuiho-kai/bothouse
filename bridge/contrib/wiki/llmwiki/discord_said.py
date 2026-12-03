@@ -3,7 +3,8 @@
 The one source of the user's words for dream / reflect quotes from bridged sessions (reviewed plans
 ~/.claude/reviews/dream-quote-source.md and dream-quote-window.md, user 2026-10-23「怎么好像同一个问题错了五六次啊」):
 every message whose author id is the user's, in every channel the bots can see (DMs included), within [lo, hi).
-No session → channel mapping: a session's transcript is context only and never decides which line is the user's.
+No session → channel mapping decides which line is the user's: the author id does. A session's quote check may narrow
+which channels are read to the ones its transcript names (said(only=…), #2246); the listing stays for dream/reflect.
 
   user_id()          the user's Discord id: admin_from, else the first allow_from id, in the bridge config (CONFIG)
   said(lo, hi)       [Msg] the user's messages in [lo, hi), oldest first, across all channels and cloud_web rooms
@@ -22,7 +23,7 @@ Tokens: a platform's `token = "..."` in it, either the token itself (bothouse) o
 the environment or secrets.env next to the config; never logged. Fetching reuses
 ~/im-bridge/bin/channel-page.py fetch()/get().
 """
-import json, os, re, time, urllib.parse, urllib.request
+import json, os, re, sqlite3, threading, time, urllib.error, urllib.parse, urllib.request
 from types import SimpleNamespace
 from collections import namedtuple
 from datetime import datetime, timezone
@@ -150,11 +151,23 @@ def tokens(assistant, main):
     return [_token(bots[n]) for n in names]
 
 
+def _open(req):
+    """urlopen → JSON. 429: concurrent ingest batches share one bot's rate limit (#2246, 12-02 13:12 a batch reverted
+    on it while listing channels); wait what Discord asks (Retry-After) and go again instead of failing the batch."""
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 5:
+                raise
+            time.sleep(min(30.0, float(e.headers.get("Retry-After") or 1) + 0.2))
+
+
 def _page():
     def get(url, tok):
         req = urllib.request.Request(url, headers={"Authorization": f"Bot {tok}", "User-Agent": "bothouse-wiki/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read().decode("utf-8"))
+        return _open(req)
 
     def fetch(channel, start, end, tok):
         """The channel's messages with start <= timestamp < end, oldest first (pages of 100 after a snowflake)."""
@@ -183,8 +196,7 @@ def _get(path, tok, data=None):
     req = urllib.request.Request(API + path, data=payload, method="POST",
                                  headers={"Authorization": f"Bot {tok}", "User-Agent": "bothouse-wiki/1.0",
                                           "Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read().decode("utf-8"))
+    return _open(req)
 
 
 def _snow_ts(sid):
@@ -303,19 +315,127 @@ def history(channel, lo, hi, tok):
         raise Unavailable(f"channel {channel}: {type(e).__name__} {getattr(e, 'code', '')}") from None
 
 
+_LIST_LOCK = threading.Lock()
 _LISTED, _HISTORY = {}, {}  # one process (a night run) lists each bot's channels and reads each channel once
 
 
 def _listed(tok, uid, lo, hi=None):
     """channels(), cached while the listing covers [lo, hi]: listed from no later a start, and at or after `hi` (a
     channel or thread that got its first message after the listing isn't in it; demo: dream lists, reflect hours
-    later must list again)."""
+    later must list again). With CACHE the listing is also kept on disk, so the next 30-minute run reuses it."""
     hi = time.time() if hi is None else hi
-    have = _LISTED.get(tok)
-    if not have or have[0] > lo or have[1] < hi:
-        at = time.time()
-        _LISTED[tok] = have = (lo, at, channels(tok, uid, lo))
-    return have[2]
+    with _LIST_LOCK:  # concurrent batches (#2246): one lists, the rest reuse it instead of each hitting Discord
+        have = _LISTED.get(tok) or _stored_listing(tok)
+        # a listing at most SETTLE s older than `hi` still counts: hi is often "now", so before this every quote check
+        # re-listed every guild's channels and threads, and 12-02 13:12 concurrent batches ran into 429 (#2246)
+        if not have or have[0] > lo or have[1] < hi - SETTLE:
+            at = time.time()
+            # list from a week back at least: a backlog's sessions go back days, and each older one re-listed every
+            # guild channel and archived thread (3–5 min each, 12-02 14:05–14:13, #2246); a wider listing only adds
+            # channels, said() still reads each one over its own [lo, hi)
+            start = min(lo, at - LIST_SPAN)
+            have = (start, at, channels(tok, uid, start))
+            _store_listing(tok, have)
+        _LISTED[tok] = have
+        return have[2]
+
+
+def _tok_key(tok):
+    import hashlib
+    return hashlib.sha256(tok.encode()).hexdigest()[:16]  # the token itself never goes to disk
+
+
+def _stored_listing(tok):
+    if not CACHE:
+        return None
+    try:  # a cache: unreadable means list again, never a failed batch
+        db = _db()
+        try:
+            row = db.execute("select lo, at, chans from discord_listing where tok=?", (_tok_key(tok),)).fetchone()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+    return (row[0], row[1], [tuple(c) for c in json.loads(row[2])]) if row else None
+
+
+def _store_listing(tok, have):
+    if not CACHE:
+        return
+    try:
+        db = _db()
+        try:
+            db.execute("insert or replace into discord_listing values (?,?,?,?)",
+                       (_tok_key(tok), have[0], have[1], json.dumps(have[2], ensure_ascii=False)))
+            db.commit()
+        finally:
+            db.close()
+    except sqlite3.Error:
+        pass
+
+
+# #2246: the read history is also kept on disk (CACHE, the caller's state database), so a later process reads only the
+# part of [lo, hi) it has not read yet. Before, every 30-minute ingest run re-read every channel over the whole span of a
+# batch's sessions, one TLS request per 100 messages: 12-02 a 8-session batch's quote check took ~30 min, the fix round
+# then had no time left, and the batch was retried run after run. A channel's stored span is one contiguous [lo, hi)
+# ending SETTLE seconds before it was read (a message still arriving is not frozen as absent). Edits and deletions
+# after a message was stored are not seen: the quote check reads what the user sent.
+CACHE = None  # a sqlite path (ingest sets its .ingest.sqlite); None: this process only
+SETTLE = 120
+LIST_SPAN = 7 * 86400
+KEEP = ("id", "timestamp", "type", "content", "message_reference")
+
+
+def _slim(m):
+    """The fields said() and deliveries() read; attachments only by content type, forwards only as present."""
+    out = {k: m[k] for k in KEEP if k in m}
+    a = m.get("author") or {}
+    out["author"] = {k: a[k] for k in ("id", "username") if k in a}
+    if m.get("attachments"):
+        out["attachments"] = [{"content_type": x.get("content_type") or ""} for x in m["attachments"]]
+    if m.get("message_snapshots"):
+        out["message_snapshots"] = [{}]
+    return out
+
+
+def _db():
+    db = sqlite3.connect(str(CACHE), timeout=60)
+    db.execute("create table if not exists discord_span(channel text primary key, lo real, hi real)")
+    db.execute("create table if not exists discord_msg(channel text, id text, ts real, msg text, "
+               "primary key(channel, id))")
+    db.execute("create table if not exists discord_listing(tok text primary key, lo real, at real, chans text)")
+    return db
+
+
+def _stored(channel, lo, hi, tok):
+    """history() through the disk cache: fetch only [lo, stored lo) and [stored hi, hi), then keep the union."""
+    db = _db()
+    try:
+        span = db.execute("select lo, hi from discord_span where channel=?", (channel,)).fetchone()
+        now = time.time()
+        if span and span[0] <= lo and span[1] >= hi:
+            rows = db.execute("select msg from discord_msg where channel=? and ts>=? and ts<? order by ts",
+                              (channel, span[0], span[1])).fetchall()
+            return span[0], span[1], [json.loads(r[0]) for r in rows]
+        new_lo, new_hi = (min(lo, span[0]), max(hi, span[1])) if span else (lo, hi)
+        got = []
+        if span and new_lo < span[0]:
+            got += history(channel, new_lo, span[0], tok)
+        if not span or new_hi > span[1]:
+            got += history(channel, span[1] if span else new_lo, new_hi, tok)
+        keep_hi = min(new_hi, now - SETTLE)
+        db.executemany("insert or replace into discord_msg values (?,?,?,?)",
+                       [(channel, m["id"], _iso(m["timestamp"]), json.dumps(_slim(m), ensure_ascii=False))
+                        for m in got if _iso(m["timestamp"]) < keep_hi])
+        if keep_hi > new_lo:
+            db.execute("insert or replace into discord_span values (?,?,?)", (channel, new_lo, keep_hi))
+        db.commit()
+        rows = db.execute("select msg from discord_msg where channel=? and ts>=? and ts<? order by ts",
+                          (channel, new_lo, keep_hi)).fetchall()
+        late = [_slim(m) for m in got if _iso(m["timestamp"]) >= keep_hi]
+        return new_lo, new_hi, [json.loads(r[0]) for r in rows] + late
+    finally:
+        db.close()
 
 
 def _history(channel, lo, hi, tok):
@@ -323,7 +443,8 @@ def _history(channel, lo, hi, tok):
     if not have or have[0] > lo or have[1] < hi:
         if have:
             lo, hi = min(lo, have[0]), max(hi, have[1])
-        _HISTORY[(channel, tok)] = have = (lo, hi, history(channel, lo, hi, tok))
+        _HISTORY[(channel, tok)] = have = (_stored(channel, lo, hi, tok) if CACHE else
+                                           (lo, hi, history(channel, lo, hi, tok)))
     return have[2]
 
 
@@ -413,13 +534,13 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
     return out
 
 
-def said(lo, hi, assistant, main, list_channels=None, fetch=None, cloud=None, strict=False):
+def said(lo, hi, assistant, main, list_channels=None, fetch=None, cloud=None, strict=False, only=None):
     """The user's own messages in [lo, hi) across every Discord channel (DMs included) and every cloud_web room,
     oldest first. `list_channels(tok, uid, lo)`, `fetch(channel, lo, hi, tok)` and `cloud(lo, hi, assistant, main)`
-    are injectable (tests)."""
+    are injectable (tests). `only`: Discord channel ids to read instead of listing every channel of every bot."""
     uid = user_id()
     out = cloud(lo, hi, assistant, main) if cloud else cloud_said(lo, hi, assistant, main, strict=strict)
-    for ch, label, msgs in _channel_msgs(uid, lo, hi, assistant, main, list_channels, fetch, strict):
+    for ch, label, msgs in _channel_msgs(uid, lo, hi, assistant, main, list_channels, fetch, strict, only):
         for m in msgs:
             ts = _iso(m["timestamp"])
             if not (lo <= ts < hi) or not _users(m, uid):
@@ -434,12 +555,17 @@ def _users(m, uid):
     return ((m.get("author") or {}).get("id") == uid and m.get("type", 0) in TYPED and not is_command(text_of(m)))
 
 
-def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, strict=False):
-    """(channel, label, raw messages in [lo, hi)) of every Discord channel the bots list: said()'s reading, shared."""
+def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, strict=False, only=None):
+    """(channel, label, raw messages in [lo, hi)) of every Discord channel the bots list: said()'s reading, shared.
+    `only` (channel ids): read just those, no listing. #2246: a session's quote check needs the user's words in the
+    channels the session names (its bridge headers' chat_id, a handoff's discord:<id>), not every guild channel,
+    active and archived thread of every bot — that listing was most of a batch's Discord requests and its 429s."""
     toks = tokens(assistant, main)
     listing = list_channels or (lambda tok, uid_, lo_: _listed(tok, uid_, lo_, hi))
     found = {}  # channel → (label, the bots that list it first, then the rest): a channel every bot sees is read once
-    for tok in toks:
+    if only is not None:
+        found = {ch: ("#" + ch, []) for ch in dict.fromkeys(only)}
+    for tok in (toks if only is None else ()):
         for ch, label in listing(tok, uid, lo):
             found.setdefault(ch, (label, []))[1].append(tok)
     for ch, (label, first) in found.items():

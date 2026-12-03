@@ -472,7 +472,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				state.currentJobID = queued.timerJobID // re-armed for a capacity retry
 				state.currentWakeID = queued.wakeID
 				state.mu.Unlock()
-				e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false)
+				e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false, false)
 				attemptPrompt = prompt
 				if !queued.nativeCommand {
 					attemptPrompt = e.withPublicProgress(prompt, state, queued.msgSessionKey, queued.fromBot, queued.fromVoice)

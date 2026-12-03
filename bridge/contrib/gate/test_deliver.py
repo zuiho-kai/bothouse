@@ -7,7 +7,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TMP = tempfile.mkdtemp(prefix="board-deliver-")
-os.environ.update(BOARD_DIR=TMP, GATE_SETUP_DIR=TMP, CC_BIN="/usr/bin/false")  # 隔离：不读写真实数据目录、不调桥
+os.environ.update(BOARD_DIR=TMP, GATE_SETUP_DIR=TMP, CC_BIN="/usr/bin/false",  # 隔离：不读写真实数据目录、不调桥
+                  CC_CONFIG_PATH=os.path.join(TMP, "config.toml"), GATE_TRIALS_LOG=os.path.join(TMP, "gate-trials.tsv"),
+                  GATE_TRIALS_REGISTRY=os.path.join(TMP, "gate-trials.json"), CC_AGENT="claudecode")
 sys.path.insert(0, str(HERE))
 import board  # noqa: E402
 import deliver  # noqa: E402
@@ -350,6 +352,137 @@ class Deliver(unittest.TestCase):
         self.handoff_item(["放行检查：原件=现成实现（deliver.py）；我们=现成实现（在它上面改）；证据=/tmp"])
         self.assertEqual(deliver.exit_check([], "改好了", nid=1906), ([], []))
         self.assertEqual(deliver.register_handoff_refs(1906), [])
+
+
+
+
+# ---- #2287 交付前并排对照：默认全查、对照人换别家、只配一家、先只记录 ----
+FAKE_CODEX = r"""
+import json, sys
+from pathlib import Path
+d = Path(sys.argv[0]).parent
+(d / "codex-argv.json").write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+sys.stdin.read()
+out = sys.argv[sys.argv.index("-o") + 1]
+Path(out).write_text(json.dumps({"diffs": json.loads((d / "diffs.json").read_text()), "said": ["", "", ""]}), encoding="utf-8")
+"""
+
+
+class ExitDefault(unittest.TestCase):
+    def setUp(self):
+        Deliver.setUp(self)
+        Path(TMP, "config.toml").write_text("[exit_compare]\nenabled = true\n", encoding="utf-8")
+        for f in ("gate-trials.tsv", "gate-trials.json"):
+            Path(TMP, f).unlink(missing_ok=True)
+        (BIN / "codex").write_text(f"#!{sys.executable}\n" + FAKE_CODEX, encoding="utf-8")
+        (BIN / "codex").chmod(0o755)
+
+    def tearDown(self):
+        Path(TMP, "config.toml").unlink(missing_ok=True)
+
+    def test_judge_scenarios(self):
+        """判定模型和回复对账同一套选法（hooks/judge_model.pick）：用户填的优先，没填用 DS。"""
+        have = lambda *bins: (lambda b: f"/x/{b}" if b in bins else None)
+        ds = {"projects": [{"name": "p", "workspace_ds_provider": "ds",
+                            "agent": {"providers": [{"name": "ds", "base_url": "u", "api_key": "k", "model": "guomo/deepseek-v4.1-flash"}]}}]}
+        # 什么都没配：DeepSeek 官方
+        self.assertEqual(deliver.judge_for("claudecode", {}, have("claude", "codex")), ("api", "deepseek-chat", False))
+        # 配了 DS 工作区供应商：用它
+        self.assertEqual(deliver.judge_for("claudecode", ds, have()), ("api", "guomo/deepseek-v4.1-flash", False))
+        # 用户在本节指定模型：优先
+        self.assertEqual(deliver.judge_for("claudecode", dict(ds, exit_compare={"model": "my/m"}), have()), ("api", "my/m", False))
+        # 别人只配了一家（DS），干活的也是 DS：同家干净会话，标同家
+        self.assertEqual(deliver.judge_for("dsh", ds, have()), ("api", "guomo/deepseek-v4.1-flash", True))
+        # 用户指定本机 CLI：用它；没装就没有对照人，不偷换别家
+        self.assertEqual(deliver.judge_for("claudecode", {"exit_compare": {"judge": "codex"}}, have("codex")), ("codex", "", False))
+        self.assertEqual(deliver.judge_for("claudecode", {"exit_compare": {"judge": "gemini"}}, have("claude", "codex")),
+                         (None, "", False))
+
+    def test_same_pick_as_reply_check(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("rc", str(HERE.parent / "hooks" / "reply-check.py"))
+        rc = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rc)
+        for cfg in ({}, {"exit_compare": {"model": "a"}, "reply_check": {"model": "a"}}):
+            self.assertEqual(rc.settings(cfg)[3], deliver.judge_for("claudecode", cfg, lambda b: None)[1])
+
+    def test_off_by_default(self):
+        Path(TMP, "config.toml").write_text("", encoding="utf-8")
+        self.assertFalse(deliver.enabled())
+        self.assertEqual(deliver.exit_check([str(self.made)], "交了"), ([], []))
+        self.assertFalse(Path(TMP, "gate-trials.tsv").exists())
+
+    def test_unregistered_product_observed_not_blocked(self):
+        problems, passed = deliver.exit_check([str(self.made)], "交了", 1905)
+        self.assertEqual((problems, passed), ([], []))  # 回放达标前只记录
+        log = Path(TMP, "gate-trials.tsv").read_text(encoding="utf-8")
+        self.assertIn("exit-default", log)
+        self.assertIn("observe", log)
+        self.assertEqual(deliver.exit_check([str(self.made)], "这样行不行？", 1905), ([], []))  # 小样带问话照旧放行
+
+    def test_unregistered_product_blocked_once_measured(self):
+        Path(TMP, "gate-trials.json").write_text(json.dumps({"legacy": [], "checks": {"exit-default": {"replays": [
+            {"replayed": 40, "blocked": 10, "wrong": 1}]}}}), encoding="utf-8")
+        problems, _ = deliver.exit_check([str(self.made)], "交了", 1905)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("--skip", problems[0])
+
+    def test_skip_reason_goes_to_user(self):
+        r = run("compare", "1905", "--skip", "纯数据表，没有可比的原件", "--product", str(self.made), key=MAIN)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        problems, passed = deliver.exit_check([str(self.made)], "交了", 1905)
+        self.assertEqual(problems, [])
+        self.assertIn("【没比过】", passed[0]["text"])
+        self.assertIn("纯数据表，没有可比的原件", passed[0]["text"])
+        self.assertIn("skip", Path(TMP, "gate-trials.tsv").read_text(encoding="utf-8"))
+        self.made.write_text("改过了", encoding="utf-8")  # 成品一改，理由作废
+        self.assertEqual(deliver.exit_check([str(self.made)], "交了", 1905)[1], [])
+
+    def _fake_api(self, ok=True):
+        import http.server, threading
+        got = self.got = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
+                out = json.dumps({"choices": [{"message": {"content": json.dumps({"diffs": DIFFS, "said": ["", "", ""]})}}]})
+                self.send_response(200 if ok else 400)
+                self.end_headers()
+                self.wfile.write(out.encode())
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        Path(TMP, "config.toml").write_text(
+            f'[exit_compare]\nenabled = true\nmodel = "fake-ds"\nbase_url = "http://127.0.0.1:{srv.server_port}/v1"\napi_key = "k"\n',
+            encoding="utf-8")
+
+    def test_compare_uses_shared_judge_with_images(self):
+        self._fake_api()
+        orig, made = Path(TMP, "orig.png"), Path(TMP, "made.png")
+        orig.write_bytes(b"\x89PNG-orig")
+        made.write_bytes(b"\x89PNG-made")
+        run("stage", "1904", "样", "--product", str(made), "--ref", str(orig))
+        r = run("compare", "1904", "--quote", "照着原件写")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse((BIN / "codex-argv.json").exists() or (BIN / "argv.json").exists())  # 没走本机 CLI
+        body = self.got[0]
+        self.assertEqual(body["model"], "fake-ds")
+        kinds = [c["type"] for c in body["messages"][1]["content"]]
+        self.assertEqual(kinds.count("image_url"), 2)  # 原件和成品的图都喂了
+        c = record(1904)["compares"][-1]
+        self.assertEqual((c["judge"], c["same_vendor"], c["diffs"]), ("api", False, DIFFS))
+
+    def test_judge_down_only_logged(self):
+        self._fake_api(ok=False)
+        run("stage", "1904", "样", "--product", str(self.made), "--ref", str(self.orig))
+        r = run("compare", "1904", "--quote", "照着原件写")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("没有能用的对照模型", r.stderr)
+        self.assertIn("nojudge", Path(TMP, "gate-trials.tsv").read_text(encoding="utf-8"))
+        self.assertEqual(record(1904).get("compares") or [], [])
 
 
 if __name__ == "__main__":
