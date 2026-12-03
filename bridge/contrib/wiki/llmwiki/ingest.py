@@ -35,6 +35,7 @@ import filelock  # exclusive file lock on Mac/Linux/Windows
 import codex_retry
 import budget  # the scheduler's deadline; WIKI_STOP_AT stays a between-batch stop
 import discord_said  # bridge-authoritative user words
+import llmjson  # the shared ask-a-model-for-JSON module (#2288)
 import daypack  # the day's objective record (cost, slow commands, promises) dream's 今日反思 reads
 import search  # page candidates for the ingest prompt
 import consolidate  # shared family merge/split rules
@@ -3162,12 +3163,11 @@ def apply_groups(d, answer, st):
     st["moved"] = {}
     lines = st["lines"]
     target = {LINK.search(l).group(1) if LINK.search(l) else None: l for l in lines}
-    m = re.search(r"\{.*\}", answer, re.S)
     try:
-        groups = json.loads(m.group(0))["subdomains"] if m else None
+        groups = llmjson.loads(answer or "")["subdomains"]
         groups = [(g["name"], g["desc"], g["pages"]) for g in groups]
-    except (ValueError, KeyError, TypeError, IndexError):
-        return 'SPLIT-DOMAIN: the answer is not the JSON asked for: {"subdomains": [{"name", "desc", "pages"}]}'
+    except (ValueError, KeyError, TypeError, IndexError) as e:
+        return f'SPLIT-DOMAIN: the answer is not the JSON asked for ({e}): {{"subdomains": [{{"name", "desc", "pages"}}]}}'
     # types before anything hashes them (code review 2026-10-18 A: a dict in pages crashed the whole run)
     if not all(isinstance(n, str) and isinstance(s, str) and isinstance(ps, list) and all(isinstance(p, str) for p in ps)
                for n, s, ps in groups):
@@ -3550,7 +3550,7 @@ class Prefetch:
             ok, out, down = api_json(prompt, schema, sub)
             if ok:
                 try:
-                    return json.loads(out)
+                    return llmjson.loads(out, want=None)
                 except ValueError:
                     out, down = f"not JSON: {out[:300]}", False
             failed.append((out, down))
@@ -3660,7 +3660,7 @@ def propose_pass(label, it, text, sids, sources, engine):
             if ok:
                 try:
                     LAST_ENGINE = f"openai:{CFG['api_model']}"
-                    return json.loads(out)
+                    return llmjson.loads(out, want=None)
                 except ValueError:
                     out = f"not JSON: {out[:300]}"
             ROUTE_DOWN, OUT_OF_TIME = ROUTE_DOWN or down, OUT_OF_TIME or out_of_time(out)
@@ -3682,7 +3682,7 @@ def propose_pass(label, it, text, sids, sources, engine):
         if ok:
             try:
                 LAST_ENGINE = f"codex:{model}"
-                return json.loads(out)
+                return llmjson.loads(out, want=None)
             except ValueError:
                 out = f"not JSON: {out[:300]}"
         if getattr(out, "provider_down", False):
@@ -5299,12 +5299,10 @@ def answer_json(answer):
     jingyu's 2026-10-22 11:35 reflection: one extra closing brace failed the whole pass. An object carrying 「error」 is
     the model declining the task, not an answer (longniang's dream 11:33/11:39 said 「无法完成评估」 with 「ops: []」,
     which would have marked its sessions dreamed with nothing read)."""
-    i = (answer or "").find("{")
-    if i < 0:
-        raise ValueError("no JSON object")
-    data, _ = json.JSONDecoder().raw_decode(answer[i:])
-    if not isinstance(data, dict):
-        raise ValueError("no JSON object")
+    # #2288: llmjson.loads repairs what models break (unescaped " inside a string — 12-03 05:07's RETAINED reflection
+    # wrote 「你说一声"开"」 — fences, trailing commas, a cut-off end) and, when it cannot, names the line/column with
+    # the text around it, so the fix round sees where, not just 「char 1564」.
+    data = llmjson.loads(answer or "")
     if data.get("error"):
         raise ValueError(f"the answer declines the task: {str(data['error'])[:200]}; files can be read with read-only "
                          "commands (cat, rg), only editing is not yours")
