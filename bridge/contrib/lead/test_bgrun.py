@@ -137,7 +137,7 @@ class BgrunTest(unittest.TestCase):
             time.sleep(0.1)
         time.sleep(0.3)
         calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
-        return run, [c for c in calls if c[c.index("--desc") + 1].startswith("bgrun 疑似卡住")]
+        return run, [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 疑似卡住")]
 
     def test_running_but_silent_wakes_once(self):
         # #2231：进程活着、日志不涨，没人被叫醒；现在叫醒一次，写 stalled 给桥的看门看
@@ -167,6 +167,43 @@ class BgrunTest(unittest.TestCase):
         run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 3")
         self.assertEqual(stalls, [])
         self.assertFalse((run / "stalled").exists())
+
+    def fail_run(self, script):
+        run, _ = self.stall_run(script)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        return run, calls
+
+    def test_mostly_failing_output_wakes_and_records_blocker(self):
+        # #2301：12-03 论坛全量刷了一千多行 429，日志照长不算卡，跑到被杀才有人看
+        run, calls = self.fail_run(
+            "i=0; while [ $i -lt 12 ]; do echo 'ds 失败 HTTP Error 429: Too Many Requests'; i=$((i+1)); done; sleep 3")
+        vents = [c for c in calls if c[:1] == ["vent"]]
+        wakes = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 失败过半")]
+        self.assertEqual(len(vents), 1, calls)
+        self.assertIn("失败行 12/12", vents[0][1])
+        self.assertIn("429", vents[0][1])
+        self.assertEqual(len(wakes), 1, calls)
+        self.assertIn("不要只换参数", wakes[0][wakes[0].index("--prompt") + 1])
+        end = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 结束")]
+        self.assertIn("过半，已自动记一条卡点", end[0][end[0].index("--prompt") + 1])
+        self.assertTrue((run / "failing").exists())
+
+    def test_unit_test_failures_are_not_blockers(self):
+        run, calls = self.fail_run(
+            "i=0; while [ $i -lt 12 ]; do echo \"FAIL: test_x$i (test_mod.T.test_x$i)\"; i=$((i+1)); done; sleep 2")
+        self.assertEqual([c for c in calls if c[:1] == ["vent"]], [])
+        self.assertFalse((run / "failing").exists())
+        end = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 结束")]
+        self.assertIn("失败行 0/12", end[0][end[0].index("--prompt") + 1])
+
+    def test_fast_failing_run_records_blocker_at_end(self):
+        # 看门还没数到就结束的，结束叫醒时补记卡点
+        result = self.run_cli("/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do echo 'connect: Connection refused'; i=$((i+1)); done; sleep 0.5; exit 1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.wait_calls(2)
+        self.assertEqual(len([c for c in calls if c[:1] == ["vent"]]), 1, calls)
+        end = [c for c in calls if "--desc" in c][0]
+        self.assertIn("失败行 10/10，过半", end[end.index("--prompt") + 1])
 
     def test_timeout_writes_exit_and_wakes(self):
         result = subprocess.run([str(HERE / "bgrun"), "timeout", "1", "/bin/sh", "-c", "sleep 10"],
