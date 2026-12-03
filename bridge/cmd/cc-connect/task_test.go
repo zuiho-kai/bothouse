@@ -15,6 +15,35 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+func TestSharedTaskFileHint(t *testing.T) {
+	t.Setenv("LC_ALL", "en_US")
+	task := core.Task{ID: "am"}
+	add := func(id, kind, ref string, role core.TaskArtifactRole, rev int) {
+		task.Artifacts = append(task.Artifacts, core.TaskArtifact{ID: id, Kind: kind, Ref: ref, Role: role, Revision: rev})
+	}
+	add("am:a1", "file", "a/book", core.TaskArtifactOutput, 1)
+	add("am:a2", "file", "a/book", core.TaskArtifactOutput, 1)
+	add("am:a3", "file", "b/book", core.TaskArtifactOutput, 2)
+	add("am:a4", "file", "a/book", core.TaskArtifactInput, 2)
+	add("am:a5", "link", "a/book", core.TaskArtifactOutput, 2)
+	hint := func() string {
+		raw, err := json.Marshal(map[string]any{"task": task})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		warnSharedTaskFiles(&out, raw)
+		return out.String()
+	}
+	if got := hint(); got != "" {
+		t.Fatal(got)
+	}
+	add("am:a6", "file", "a/book", core.TaskArtifactOutput, 2)
+	if got := hint(); !strings.Contains(got, `Task am: v1 (am:a1), v1 (am:a2), v2 (am:a6) share file location "a/book"`) {
+		t.Fatal(got)
+	}
+}
+
 // TestTaskCLI covers the read side and the owner's acceptance of a card: the
 // same card must be listed and shown, and only a delivered result may be
 // accepted, always naming the human who confirmed it.
