@@ -65,15 +65,49 @@ class Deadline(unittest.TestCase):
                                  until=lambda: self.assertEqual(os.environ["CC_JOB_DEADLINE"], ""))
         self.assertEqual(seen, ["ingest"])
 
-    def test_nightly_review_past_deadline_skips_scold_and_restate(self):
+    def test_nightly_review_past_deadline_skips_only_restate(self):
+        # #2287: the scold count runs right after dream, so a review that eats the night no longer starves it
         clock = [1000.0]
         seen = self.nightly_with(dict(CC_JOB_DEADLINE="", WIKI_STOP_AT=""), clock,
                                  {"review": lambda: clock.__setitem__(0, 1060.0)})
-        self.assertEqual(seen, ["ingest", "split_pass", "dream", "manuals", "review"])
+        self.assertEqual(seen, ["ingest", "split_pass", "dream", "scold_pass", "manuals", "review"])
 
     def test_nightly_all_stages_run_within_deadline(self):
         seen = self.nightly_with(dict(CC_JOB_DEADLINE="", WIKI_STOP_AT=""), [1000.0], {})
-        self.assertEqual(seen, ["ingest", "split_pass", "dream", "manuals", "review", "scold_pass", "restate_pass"])
+        self.assertEqual(seen, ["ingest", "split_pass", "dream", "scold_pass", "manuals", "review", "restate_pass"])
+
+    def test_scold_miss_two_nights_alerts_once(self):
+        """#2287: two nights in a row without the scold count written alert once; a written night resets the streak."""
+        db = sqlite3.connect(":memory:")
+        db.execute("create table alerts(kind text primary key, day text)")
+        sent = []
+        with patch.object(I, "state", return_value=db), patch.object(I, "scold_home", return_value=True), \
+                patch.object(I, "log"), patch.object(I, "DREAM_NOTIFY", "maomao discord:1"), \
+                patch.object(I, "REPO", ROOT), patch.object(I, "HOME", ROOT), \
+                patch.object(I.subprocess, "run", side_effect=lambda cmd, **kw: sent.append(cmd) or
+                             subprocess.CompletedProcess(cmd, 0, "", "")):
+            I.scold_watch({"ok": False, "why": "dream 用完了当晚时间，挨骂计数没开跑"})
+            self.assertEqual(sent, [])  # one night: only counted
+            I.scold_watch({"ok": False, "why": "没跑到挨骂计数这一步"})
+            self.assertEqual(len(sent), 1)
+            self.assertIn("连续 2 晚", sent[0][-1])
+            I.scold_watch({"ok": False, "why": "again"})
+            self.assertEqual(len(sent), 1)  # alert() once per kind a day
+            I.scold_watch({"ok": True, "why": ""})
+            self.assertIsNone(db.execute("select value from meta where key='scold_miss'").fetchone())
+            I.scold_watch({"ok": None, "why": "不是本机主 wiki"})  # a sub-wiki night counts nothing
+            self.assertIsNone(db.execute("select value from meta where key='scold_miss'").fetchone())
+
+    def test_nightly_records_a_scold_stage_that_never_ran(self):
+        """A night that stops before the scold step still counts as a miss (scold_watch gets the reason)."""
+        clock = [1000.0]
+        got = []
+        with patch.object(I, "scold_watch", side_effect=lambda s: got.append(dict(s))):
+            seen = self.nightly_with(dict(CC_JOB_DEADLINE="", WIKI_STOP_AT=""), clock,
+                                     {"dream": lambda: clock.__setitem__(0, 1060.0)})
+        self.assertEqual(seen, ["ingest", "split_pass", "dream"])
+        self.assertEqual(got[0]["ok"], False)
+        self.assertIn("dream", got[0]["why"])
 
     def test_nightly_fix_round_timeout_capped_by_deadline(self):
         """A model call inside nightly (the review fix round's codex 3600 s) gets at most what is left of the night."""

@@ -4391,6 +4391,15 @@ def nightly(a):
 
 
 def night_stages(a, deadline):
+    """The night's steps; afterwards the scold count's outcome feeds scold_watch (a stage that never ran counts too)."""
+    scold = {"ok": False, "why": "没跑到挨骂计数这一步（前面的步骤用完了当晚时间或路由断了）"}
+    try:
+        _night_steps(a, deadline, scold)
+    finally:
+        scold_watch(scold)
+
+
+def _night_steps(a, deadline, scold):
     def stage(name):  # no new stage once the deadline is reached; what is left runs the next night
         stopped = budget.stopped()
         log(f"nightly: stage={name} stopped={stopped}")
@@ -4406,6 +4415,13 @@ def night_stages(a, deadline):
     if not stage("dream"):
         return
     dream(state(), deadline)  # before review: review backlog can eat the whole budget
+    # The scold count runs right after dream, whose reflect() fills SCOLD_INPUT: after review (#2051 merge, 11-27) it
+    # found the night's budget gone three nights out of three (11-28, 12-01, 12-03 stage=scold stopped=True), and
+    # rules/scold-counts.tsv kept only its header (#2287).
+    if not stage("scold"):
+        scold["why"] = "dream 用完了当晚时间，挨骂计数没开跑"
+        return
+    scold.update(scold_pass() or {})
     data_dir = bridge_data_dir()
     import manuals
     role = manuals.role_project(REPO, data_dir)
@@ -4425,9 +4441,6 @@ def night_stages(a, deadline):
     if not stage("review"):
         return
     review(state(), deadline)
-    if not stage("scold"):
-        return
-    scold_pass()
     if not stage("restate"):
         return
     restate_pass()  # last: whatever budget is left; a skipped night just runs it the next night
@@ -6111,29 +6124,64 @@ def commit_pages(msg, files):
     return r.returncode == 0
 
 
+def scold_home():
+    """挨骂计数只在本机主 wiki 记（子 wiki、试跑副本不记，也不为它报警）。"""
+    return ROOT is None and ASSISTANT == DEFAULTS["assistant"] and REPO.resolve() == HOME.resolve()
+
+
 def scold_pass():
-    """挨骂归四类记数：只在本机主 wiki 跑；出错只记日志，不拦当晚别的步。"""
+    """挨骂归四类记数：只在本机主 wiki 跑；出错只记日志，不拦当晚别的步。
+    返回 {"ok": 记进计数表没有, "why": 没记进的原因}，给 scold_watch 数连续几晚断了。"""
     items, day = SCOLD_INPUT.get("items") or [], SCOLD_INPUT.get("day")
     SCOLD_INPUT.clear()
-    if not (items and day and ROOT is None and ASSISTANT == DEFAULTS["assistant"] and REPO.resolve() == HOME.resolve()):
-        return
+    if not scold_home():
+        return {"ok": None, "why": "不是本机主 wiki"}
+    if not (items and day):
+        return {"ok": False, "why": "今日反思没交出用户原话（SCOLD_INPUT 空）"}
     try:
         import scold_count
         res = scold_count.record(items, day, wiki=REPO)
         if res["error"]:
             log(f"scold_count: {res['error']}")
-            return
+            return {"ok": False, "why": f"归类出错：{res['error'][:120]}"}
         log(f"scold_count: {len(items)} 句，新记 {res['new']} 条，不算 {res['none']} 条，${res['cost']}")
         if res["files"] and (REPO / ".git").exists():
             if not commit_pages("dream: 挨骂四类记数", res["files"]):  # 同画像：没提交上就放回上一版，脏文件不留给后面的 deliver
                 git("reset", "-q", "--", *res["files"], cwd=REPO)
                 git("checkout", "HEAD", "--", *res["files"], cwd=REPO)
-                return
+                return {"ok": False, "why": "计数表提交被拒（看 .ingest.log 的 commit refused）"}
             with open(REPO / "log.md", "a", encoding="utf-8") as fh:
                 fh.write(f"\n## [{time.strftime('%Y-%m-%d')}] dream | 挨骂四类记数\n{res['line']}\n")
             commit_pages("dream: 挨骂四类记数（log）", ["log.md"])
+        return {"ok": True, "why": ""}
     except Exception as e:  # noqa: BLE001
         log(f"scold_pass failed: {e!r}")
+        return {"ok": False, "why": f"出错：{e!r}"[:160]}
+
+
+SCOLD_MISS_ALERT = 2  # SPEC：#2287 用户批的方案「挨骂计数断了要报警」，交接定的「连续 2 晚」
+
+
+def scold_watch(scold):
+    """记连续几晚挨骂计数没写进计数表（meta.scold_miss），满 SCOLD_MISS_ALERT 晚就 alert() 一次；写进了清零。"""
+    if scold.get("ok") is None or not scold_home():
+        return
+    try:
+        db = state()
+        db.execute("create table if not exists meta(key text primary key, value text)")
+        if scold.get("ok"):
+            db.execute("delete from meta where key='scold_miss'")
+            db.commit()
+            return
+        n = int((db.execute("select value from meta where key='scold_miss'").fetchone() or [0])[0]) + 1
+        db.execute("insert or replace into meta values ('scold_miss', ?)", (str(n),))
+        db.commit()
+        log(f"scold_watch: 挨骂计数连续 {n} 晚没写进计数表：{scold.get('why')}")
+        if n >= SCOLD_MISS_ALERT:
+            alert(db, ["scold_miss"], f"挨骂计数已经连续 {n} 晚没写进 rules/scold-counts.tsv，最近一晚的原因：{scold.get('why')}。"
+                                      f"考卷和闸门的「骂过几条」靠这张表，断着就量不准；看 {LOG} 里 stage=scold 和 scold_count 那几行。")
+    except Exception as e:  # noqa: BLE001 — 报警没发成只记日志，不拦夜里别的步
+        log(f"scold_watch failed: {e!r}")
 
 
 def reflect_sop(day, page=None):

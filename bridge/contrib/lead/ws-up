@@ -423,7 +423,8 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     except (OSError, ValueError):
         files = list(files)
     if not failed and headline:
-        why = compare_block(int(headline[1]), [files[i + 1] for i in range(0, len(files) - 1, 2)])
+        why = compare_block(int(headline[1]), [files[i + 1] for i in range(0, len(files) - 1, 2)],
+                            Path(draft).read_text(encoding="utf-8"))
         if why:
             sys.exit(f"ws-up: 没有交回，成品和原件比出的差别落在用户点名的东西上，接着修（草稿在 {draft}）：\n{why}")
     if files:
@@ -446,7 +447,7 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     fill_map(draft, key)
 
 
-def compare_block(nid, files):
+def compare_block(nid, files, msg="？"):
     """#2225 用户 12-01「你都知道问题了，你妈还搞」：对照原来只在验收放行（ws-pass）时跑，比出的差别原样带给用户、不拦。
     现在交回前就比（gate/deliver.py handback_block，没对照件当场比一次）：差别落在用户点名的东西上就退回工作区。
     deliver.py 载不了按比不出放行。"""
@@ -457,7 +458,7 @@ def compare_block(nid, files):
         return ""
     if getattr(board, "is_probe", lambda _: False)([nid]):
         return ""
-    return deliver.handback_block(nid, files)
+    return deliver.handback_block(nid, files, msg)  # #2287：交回正文也进出口判断（有没有问话、跳过理由）
 
 
 def send_kickoff(text, notes, user_said):
