@@ -876,6 +876,37 @@ class AsyncAndRewrite(unittest.TestCase):
             self.assertEqual(got, rich)
             self.assertNotIn("缓存", got)
             self.assertNotIn("门控", got)
+            # 自然连写、没有指代：真词超过阈值时仍不拼前轮
+            ctxsvc._prev.pop("k:iso2", None)
+            ctxsvc.turn_query("缓存门控重排向量", key="k:iso2")
+            plain = "调度预算索引异步怎么改"
+            got_plain = ctxsvc.turn_query(plain, key="k:iso2")
+            self.assertEqual(got_plain, plain)
+            self.assertNotIn("门控", got_plain)
+
+    def test_anaphora_keeps_prev_when_fragment_bigrams_inflate_count(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            p = root / "notes"
+            p.mkdir()
+            (p / "README.md").write_text("x", encoding="utf-8")
+            (p / "a.md").write_text("- 思路 版本 路出 出一 生视 频首 尾帧\n", encoding="utf-8")
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            ctxsvc._index(root)
+            idf = ctxsvc._index(root).idf
+            measured = "可以，你就按这个思路出一个新的版本"
+            cleaned = ctxsvc.query(measured)
+            self.assertGreater(len(ctxsvc._content_toks(cleaned, idf)), ctxsvc.PREV_SKIP_TOKS)
+            ctxsvc._prev.pop("k:ana", None)
+            ctxsvc.turn_query("Muse生视频首尾帧怎么改", key="k:ana")
+            got = ctxsvc.turn_query(measured, key="k:ana")
+            self.assertIn("生视", got)
+            self.assertIn("尾帧", got)
+            for cue in ("那个思路出一个新的版本", "刚才思路出一个新的版本", "继续把思路出一个新的版本", "再出一版思路版本路出出一"):
+                ctxsvc._prev.pop("k:cue", None)
+                ctxsvc.turn_query("Muse生视频首尾帧怎么改", key="k:cue")
+                out = ctxsvc.turn_query(cue, key="k:cue")
+                self.assertIn("尾帧", out, cue)
 
     def test_ondemand_rewrite_budget_oov_and_none_skip(self):
         import time
