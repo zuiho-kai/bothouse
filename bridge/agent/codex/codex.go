@@ -61,6 +61,8 @@ type Agent struct {
 	defaultModelMu     sync.Mutex
 	defaultModel       string
 	defaultModelReadAt time.Time
+
+	liveModels liveModelCatalog // last ChatGPT model catalog, see fetchModelsFromChatGPT
 }
 
 func New(opts map[string]any) (core.Agent, error) {
@@ -287,6 +289,13 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	if models := a.configuredModels(); len(models) > 0 {
 		return models
 	}
+	// Without a bridge-side provider the agent runs on its CODEX_HOME login;
+	// ask ChatGPT for the current catalog instead of the stale on-disk cache.
+	if !a.hasActiveProvider() {
+		if models := a.fetchModelsFromChatGPT(ctx); len(models) > 0 {
+			return models
+		}
+	}
 	if models := a.fetchModelsFromAPI(ctx); len(models) > 0 {
 		return models
 	}
@@ -350,6 +359,12 @@ func isCodexChatModel(id string) bool {
 		return true
 	}
 	return false
+}
+
+func (a *Agent) hasActiveProvider() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.activeIdx >= 0 && a.activeIdx < len(a.providers)
 }
 
 func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
