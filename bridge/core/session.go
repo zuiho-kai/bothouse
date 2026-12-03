@@ -473,15 +473,39 @@ func (sm *SessionManager) nextID() string {
 func (sm *SessionManager) GetOrCreateActive(userKey string) *Session {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
-
-	if sid, ok := sm.activeSession[userKey]; ok {
-		if s, ok := sm.sessions[sid]; ok {
-			return s
-		}
+	if s := sm.sessions[sm.activeSession[userKey]]; s != nil {
+		return s
 	}
 	s := sm.createLocked(userKey, "default")
 	sm.saveLocked()
 	return s
+}
+
+// Resolve the selected storage ID under the same lock as the active mapping.
+// Never create a default or silently pick its successor for a guarded send.
+func (sm *SessionManager) activeForMessage(userKey string, target *bridgeSessionTarget) *Session {
+	if target == nil {
+		return sm.GetOrCreateActive(userKey)
+	}
+	if target.manager != sm {
+		target.reject("")
+		return nil
+	}
+	if target.id == "" {
+		session := sm.GetOrCreateActive(userKey)
+		target.id = session.ID
+		target.bound(session.ID)
+		return session
+	}
+	sm.mu.RLock()
+	active := sm.activeSession[userKey]
+	session := sm.sessions[active]
+	sm.mu.RUnlock()
+	if active == target.id && session != nil {
+		return session
+	}
+	target.reject(active)
+	return nil
 }
 
 func (sm *SessionManager) NewSession(userKey, name string) *Session {

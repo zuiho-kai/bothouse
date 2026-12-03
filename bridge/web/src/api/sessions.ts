@@ -23,6 +23,7 @@ export interface Session {
 }
 
 export interface SessionDetail extends Session {
+  active_session_id?: string;
   agent_session_id: string;
   history: { role: string; content: string; timestamp: string }[];
 }

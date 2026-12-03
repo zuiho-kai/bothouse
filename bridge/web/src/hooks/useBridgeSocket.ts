@@ -27,12 +27,13 @@ export type BridgeStatus = 'connecting' | 'registering' | 'connected' | 'disconn
 export interface UseBridgeSocketOptions {
   bridgeCfg: BridgeConfig | null;
   platformName?: string;
+  expectedSessionId?: string;
   sessionKey: string;
   projectName?: string;
   onMessage: (msg: BridgeIncoming) => void;
 }
 
-export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, projectName, onMessage }: UseBridgeSocketOptions) {
+export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, projectName, expectedSessionId, onMessage }: UseBridgeSocketOptions) {
   const wsRef = useRef<WebSocket | null>(null);
   const onMessageRef = useRef(onMessage);
   onMessageRef.current = onMessage;
@@ -42,13 +43,18 @@ export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, p
   const send = useCallback((data: Record<string, any>) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(data));
+      return true;
     }
+    return false;
   }, []);
 
+  const messageSequence = useRef(0);
   const sendMessage = useCallback((content: string) => {
-    send({
+    const msgId = `web-${Date.now()}-${++messageSequence.current}`;
+    const sent = send({
       type: 'message',
-      msg_id: `web-${Date.now()}`,
+      msg_id: msgId,
+      expected_session_id: expectedSessionId,
       session_key: sessionKey,
       user_id: 'web-admin',
       user_name: 'Web Admin',
@@ -56,17 +62,19 @@ export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, p
       reply_ctx: sessionKey,
       project: projectName || '',
     });
-  }, [send, sessionKey, projectName]);
+    return sent ? msgId : undefined;
+  }, [send, sessionKey, projectName, expectedSessionId]);
 
   const sendCardAction = useCallback((action: string) => {
     send({
       type: 'card_action',
+      expected_session_id: expectedSessionId,
       session_key: sessionKey,
       action,
       reply_ctx: sessionKey,
       project: projectName || '',
     });
-  }, [send, sessionKey, projectName]);
+  }, [send, sessionKey, projectName, expectedSessionId]);
 
   const sendPreviewAck = useCallback((refId: string, handle: string) => {
     send({ type: 'preview_ack', ref_id: refId, preview_handle: handle });

@@ -210,6 +210,9 @@
     }
   },
   "sessions": {
+    "historyReadOnly": "This conversation is read-only. New messages go to the active conversation.",
+    "unsentDraft": "Unsent draft",
+    "openActiveSession": "Open active conversation in a new tab",
     "title": "Sessions",
     "id": "ID",
     "sessionKey": "Session key",

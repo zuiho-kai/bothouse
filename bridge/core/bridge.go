@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -110,29 +111,31 @@ type bridgeRegister struct {
 }
 
 type bridgeMessage struct {
-	FromBot        *bool             `json:"from_bot,omitempty"`
-	Mentioned      bool              `json:"mentioned,omitempty"`
-	Direct         bool              `json:"direct,omitempty"`
-	AddressedOther bool              `json:"addressed_other,omitempty"`
-	Type           string            `json:"type"`
-	MsgID          string            `json:"msg_id"`
-	SessionKey     string            `json:"session_key"`
-	UserID         string            `json:"user_id"`
-	UserName       string            `json:"user_name,omitempty"`
-	Content        string            `json:"content"`
-	ReplyCtx       string            `json:"reply_ctx"`
-	Project        string            `json:"project,omitempty"`
-	Images         []bridgeImageData `json:"images,omitempty"`
-	Files          []bridgeFileData  `json:"files,omitempty"`
-	Audio          *bridgeAudioData  `json:"audio,omitempty"`
+	ExpectedSessionID *string           `json:"expected_session_id,omitempty"`
+	FromBot           *bool             `json:"from_bot,omitempty"`
+	Mentioned         bool              `json:"mentioned,omitempty"`
+	Direct            bool              `json:"direct,omitempty"`
+	AddressedOther    bool              `json:"addressed_other,omitempty"`
+	Type              string            `json:"type"`
+	MsgID             string            `json:"msg_id"`
+	SessionKey        string            `json:"session_key"`
+	UserID            string            `json:"user_id"`
+	UserName          string            `json:"user_name,omitempty"`
+	Content           string            `json:"content"`
+	ReplyCtx          string            `json:"reply_ctx"`
+	Project           string            `json:"project,omitempty"`
+	Images            []bridgeImageData `json:"images,omitempty"`
+	Files             []bridgeFileData  `json:"files,omitempty"`
+	Audio             *bridgeAudioData  `json:"audio,omitempty"`
 }
 
 type bridgeCardAction struct {
-	Type       string `json:"type"`
-	SessionKey string `json:"session_key"`
-	Action     string `json:"action"`
-	ReplyCtx   string `json:"reply_ctx"`
-	Project    string `json:"project,omitempty"`
+	ExpectedSessionID string `json:"expected_session_id,omitempty"`
+	Type              string `json:"type"`
+	SessionKey        string `json:"session_key"`
+	Action            string `json:"action"`
+	ReplyCtx          string `json:"reply_ctx"`
+	Project           string `json:"project,omitempty"`
 }
 
 type bridgePreviewAck struct {
@@ -903,6 +906,69 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 // Adapter message handlers
 // ---------------------------------------------------------------------------
 
+// A selected management-page session is addressed by both its project and storage ID.
+// Reply directly to the socket that submitted the draft, even if its adapter name is reused.
+type bridgeSessionTarget struct {
+	manager *SessionManager
+	id      string
+	reject  func(string)
+	bound   func(string)
+}
+
+func (a *bridgeAdapter) sessionTarget(ref *bridgeEngineRef, project, key, id, msgID, draft string) *bridgeSessionTarget {
+	target := &bridgeSessionTarget{manager: ref.engine.sessions, id: id}
+	notify := func(kind, active, draft string) {
+		_ = writeJSON(a.conn, &a.writeMu, map[string]any{"type": kind, "project": project,
+			"session_key": key, "expected_session_id": target.id, "active_session_id": active, "msg_id": msgID, "draft": draft})
+	}
+	target.reject = func(active string) { notify("session_changed", active, draft) }
+	target.bound = func(active string) { notify("session_bound", active, "") }
+	return target
+}
+
+func (t *bridgeSessionTarget) matches(manager *SessionManager, key string) bool {
+	if t == nil {
+		return true
+	}
+	if manager != t.manager {
+		t.reject("")
+		return false
+	}
+	if t.id == "" {
+		return true
+	}
+	active := manager.ActiveSessionID(key)
+	if active == t.id {
+		return true
+	}
+	t.reject(active)
+	return false
+}
+
+// A busy queue belongs to an interactive key, which can outlive one storage
+// session. Filter before batching or adopting it, while the consumer owns the
+// storage session. Notify the original sockets outside the queue lock.
+func (e *Engine) rejectOtherPanelTargetsLocked(state *interactiveState, manager *SessionManager, session *Session) {
+	var rejected []queuedMessage
+	for i := 0; i < len(state.pendingMessages); {
+		q := &state.pendingMessages[i]
+		t := q.panelTarget
+		if t == nil || (t.manager == manager && t.id == session.ID) {
+			i++
+			continue
+		}
+		rejected = append(rejected, *q)
+		state.pendingMessages = slices.Delete(state.pendingMessages, i, i+1)
+	}
+	if len(rejected) > 0 {
+		e.startMessageWorker(func() {
+			for _, q := range rejected {
+				q.panelTarget.reject(q.panelTarget.manager.ActiveSessionID(q.msgSessionKey))
+			}
+		})
+	}
+}
+
 func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 	var m bridgeMessage
 	if err := json.Unmarshal(raw, &m); err != nil {
@@ -932,6 +998,13 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		Mentioned:      m.Mentioned,
 		Direct:         m.Direct,
 		AddressedOther: m.AddressedOther,
+	}
+	if m.ExpectedSessionID != nil {
+		msg.Content = strings.TrimSpace(m.Content)
+		msg.panelTarget = a.sessionTarget(ref, m.Project, m.SessionKey, *m.ExpectedSessionID, m.MsgID, m.Content)
+		if !msg.panelTarget.matches(ref.engine.sessions, m.SessionKey) {
+			return
+		}
 	}
 	// Older adapters omit actor classification; their existing chat path is
 	// preserved, but omission must not attest a human for proactive admission.
@@ -995,6 +1068,13 @@ func (a *bridgeAdapter) handleCardAction(raw json.RawMessage) {
 		return
 	}
 
+	var target *bridgeSessionTarget
+	if ca.ExpectedSessionID != "" {
+		target = a.sessionTarget(ref, ca.Project, ca.SessionKey, ca.ExpectedSessionID, "", "")
+		if !target.matches(ref.engine.sessions, ca.SessionKey) {
+			return
+		}
+	}
 	// perm: — permission response; convert to a regular message for the engine
 	if strings.HasPrefix(ca.Action, "perm:") {
 		var responseText string
@@ -1008,20 +1088,20 @@ func (a *bridgeAdapter) handleCardAction(raw json.RawMessage) {
 		default:
 			return
 		}
-		a.dispatchAsPermissionResponse(ref, ca.SessionKey, ca.ReplyCtx, responseText)
+		a.dispatchAsPermissionResponse(ref, ca.SessionKey, ca.ReplyCtx, responseText, target)
 		return
 	}
 
 	// askq: — AskUserQuestion answer; forward as a regular message
 	if strings.HasPrefix(ca.Action, "askq:") {
-		a.dispatchAsMessage(ref, ca.SessionKey, ca.ReplyCtx, ca.Action)
+		a.dispatchAsMessage(ref, ca.SessionKey, ca.ReplyCtx, ca.Action, target)
 		return
 	}
 
 	// cmd: — command shortcut from a card button; forward as a message
 	if strings.HasPrefix(ca.Action, "cmd:") {
 		cmdText := strings.TrimPrefix(ca.Action, "cmd:")
-		a.dispatchAsMessage(ref, ca.SessionKey, ca.ReplyCtx, cmdText)
+		a.dispatchAsMessage(ref, ca.SessionKey, ca.ReplyCtx, cmdText, target)
 		return
 	}
 
@@ -1050,17 +1130,18 @@ func (a *bridgeAdapter) handleCardAction(raw json.RawMessage) {
 
 // dispatchAsMessage converts a card action into a regular user message
 // and dispatches it to the engine's message handler.
-func (a *bridgeAdapter) dispatchAsMessage(ref *bridgeEngineRef, sessionKey, replyCtx, content string) {
+func (a *bridgeAdapter) dispatchAsMessage(ref *bridgeEngineRef, sessionKey, replyCtx, content string, target *bridgeSessionTarget) {
 	if ref.platform.handler == nil {
 		return
 	}
 	msg := &Message{
-		SessionKey: sessionKey,
-		Platform:   a.platform,
-		UserID:     "web-admin",
-		UserName:   "Web Admin",
-		Content:    content,
-		ReplyCtx:   newBridgeReplyCtx(a, sessionKey, replyCtx),
+		panelTarget: target,
+		SessionKey:  sessionKey,
+		Platform:    a.platform,
+		UserID:      "web-admin",
+		UserName:    "Web Admin",
+		Content:     content,
+		ReplyCtx:    newBridgeReplyCtx(a, sessionKey, replyCtx),
 	}
 	go ref.platform.handler(ref.platform, msg)
 }
@@ -1071,11 +1152,12 @@ func (a *bridgeAdapter) dispatchAsMessage(ref *bridgeEngineRef, sessionKey, repl
 // (e.g. user tapped an old "Allow" card after the session was reset) —
 // preventing the literal "allow"/"deny" string from reaching the agent's
 // prompt stream (issue #826).
-func (a *bridgeAdapter) dispatchAsPermissionResponse(ref *bridgeEngineRef, sessionKey, replyCtx, content string) {
+func (a *bridgeAdapter) dispatchAsPermissionResponse(ref *bridgeEngineRef, sessionKey, replyCtx, content string, target *bridgeSessionTarget) {
 	if ref.platform.handler == nil {
 		return
 	}
 	msg := &Message{
+		panelTarget:          target,
 		SessionKey:           sessionKey,
 		Platform:             a.platform,
 		UserID:               "web-admin",

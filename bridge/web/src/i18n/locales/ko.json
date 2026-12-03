@@ -206,6 +206,9 @@
     }
   },
   "sessions": {
+    "historyReadOnly": "이 대화는 읽기 전용입니다. 메시지를 보내려면 현재 활성 대화를 여세요.",
+    "unsentDraft": "보내지 않은 초안",
+    "openActiveSession": "새 탭에서 활성 대화 열기",
     "title": "세션",
     "id": "ID",
     "sessionKey": "세션 키",

@@ -210,6 +210,9 @@
     }
   },
   "sessions": {
+    "historyReadOnly": "这段会话已转为只读。要继续发送，请打开当前活动会话。",
+    "unsentDraft": "未发送的草稿",
+    "openActiveSession": "在新标签页打开当前活动会话",
     "title": "会话",
     "id": "编号",
     "sessionKey": "会话键",

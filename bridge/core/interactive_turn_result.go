@@ -767,6 +767,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.state.mu.Unlock()
 		return turnFlowReturn
 	}
+	e.rejectOtherPanelTargetsLocked(turn.state, turn.sessions, turn.session)
 	dropWorkspaceRefusedLocked(e, turn.state, turn.sessionKey, noTask)
 	droppedStale := 0
 	var staleDescs []string // maomao fork: channel task board
