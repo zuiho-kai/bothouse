@@ -1251,7 +1251,7 @@ function renderGuide() {
     const row = el(done ? 'button' : 'div', 'wel-step' + (done ? ' done' : ''));
     const txt = el('div', 'wel-txt');
     const DESC = {
-      ready: c.m?.online ? `已连上 · 点开换头像、改人设、看额度` : '已就绪，后台连上就能回话 · 点开看资料',
+      ready: c.m?.online ? `已连上 · 点开换头像、改人设、看额度` : '已登录，后台正在启动 · 点开看资料',
       login: '本机已装，还差登录一步', missing: '这台电脑上还没装', scan: '正在检查本机…',
     };
     const desc = el('div', 'wel-desc', DESC[c.kind]);
@@ -1260,7 +1260,8 @@ function renderGuide() {
     if (done) {
       row.type = 'button'; row.setAttribute('aria-label', `${name} 已连上，点开看资料`);
       row.onclick = () => (profile?.id === c.m.id ? closeProfile() : openProfile(c.m.id, row));
-      end.append(el('span', 'wel-check', '✓'));
+      // 后台还没连上（首次启动那一分钟）不打勾，免得和成员栏「离线」、底部「正在准备」打架
+      end.append(c.m?.online ? el('span', 'wel-check', '✓') : el('span', 'wel-wait', '准备中…'));
     } else if (c.kind === 'login') {
       const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
       end.append(go);
