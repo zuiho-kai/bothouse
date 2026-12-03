@@ -182,6 +182,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	go e.watchStuckTurn(watchDone, &turn.handlingSince, turn.sessionKey, turn.state)
 	if e.runTurnEventLoop(turn, retrier) {
 		e.finishClosedTurn(turn)
+		finishBridgeText(turn.outputCtx, turn.replyCtx, "failed")
+	} else if bridgeReceipt(turn.replyCtx) != nil && turn.state.isStopped() {
+		finishBridgeText(turn.outputCtx, turn.replyCtx, "cancelled")
 	}
 }
 
@@ -267,6 +270,13 @@ func (e *Engine) notifyDroppedQueuedMessages(state *interactiveState, reason err
 	for _, q := range remaining {
 		ctx, err := e.turnOutputContext(q.authorization)
 		if err == nil {
+			if bridgeReceipt(q.replyCtx) != nil {
+				outcome := "failed"
+				if state.isStopped() {
+					outcome = "cancelled"
+				}
+				finishBridgeText(ctx, q.replyCtx, outcome)
+			}
 			text := fmt.Sprintf(e.i18n.T(MsgError), reason)
 			if !e.errorKeptOutOfChat(q.platform, q.replyCtx, text) {
 				_ = e.sendWithErrorContext(ctx, q.platform, q.replyCtx, text)

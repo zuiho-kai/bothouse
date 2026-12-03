@@ -2004,6 +2004,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 	if len(state.pendingMessages) >= e.maxQueuedMessages && !msg.abortFront && !groupQueue {
 		depth := len(state.pendingMessages)
 		e.replyToAuthorizedMessage(p, msg, fmt.Sprintf(e.i18n.T(MsgQueueFull), depth))
+		e.failPrivateTextMessage(msg)
 		return queueRejected // handled: queue-full reply sent
 	}
 	if behindCompact {
@@ -2101,7 +2102,13 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 	if !msg.abortFront { // the abort says "⏹ 已打断" instead (abortForQueuedFront)
 		// Cron/timer/heartbeat turns have no human waiting; the receipt is channel noise (11-02 restart burst).
 		if !e.skipQueuedNotice.Load() && msg.timerJobID == "" && scheduledFrom == nil && !scheduledTurnUser(msg.UserID) {
-			e.replyToAuthorizedMessage(p, msg, e.queueReceiptText(state, queueDepth))
+			if receipt := bridgeReceipt(msg.ReplyCtx); receipt != nil {
+				if ctx, err := e.turnOutputContext(msg.authorization); err == nil {
+					_ = authorizedOutput(ctx, receipt.queued)
+				}
+			} else {
+				e.replyToAuthorizedMessage(p, msg, e.queueReceiptText(state, queueDepth))
+			}
 		}
 	}
 	return queueAccepted

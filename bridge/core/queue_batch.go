@@ -312,6 +312,11 @@ func batchReference(parts []queuedMessage) *MessageReference {
 func mergeQueued(parts []queuedMessage) queuedMessage {
 	reply := batchReplyIndex(parts)
 	out := parts[reply]
+	for i := range parts {
+		if i != reply {
+			out.replyCtx = attachBridgeMerged(out.replyCtx, parts[i].replyCtx)
+		}
+	}
 	out.ambientChat = parts[0].ambientChat
 	out.reference = batchReference(parts)
 	out.boardDesc = parts[0].boardDesc
