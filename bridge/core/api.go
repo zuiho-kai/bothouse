@@ -177,6 +177,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	s.mux.HandleFunc("/input/", s.handleInputLookup)
 	s.mux.HandleFunc("/model/info", s.handleModelInfo) // maomao fork: agents switch their own model
 	s.mux.HandleFunc("/model/set", s.handleModelSet)
+	s.mux.HandleFunc("/proactive/level", s.handleProactiveLevel) // #2313: `bothouse proactive level` (proactive_level.go)
 	s.mux.HandleFunc("/session/new", s.handleSessionNew)              // `cc-connect session new --after-turn` (session_reset.go)
 	s.mux.HandleFunc("/channel/create", s.handleChannelCreate)        // `bothouse channel create` (team_channel.go)
 	s.mux.HandleFunc("/team/workspace/new", s.handleTeamWorkspaceNew) // team mode D (team_workspace_api.go)
@@ -459,7 +460,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	// #1866: one door for every way a scheduled turn can post — text, images/files, audio, video
 	// and TTS. Before this, a voice message sent with `--audio` slipped past the outbox.
 	if ob := engine.outbox(); ob != nil && proactiveFrom != "" && req.TaskText == nil {
-		if why := ob.checkSend(proactiveFrom, req.SessionKey); why != "" {
+		if why := ob.checkSend(proactiveFrom, req.SessionKey, req.Message); why != "" {
 			slog.Info("proactive: send refused", "from", proactiveFrom, "to", req.SessionKey, "why", why)
 			http.Error(w, why, http.StatusTooManyRequests)
 			return

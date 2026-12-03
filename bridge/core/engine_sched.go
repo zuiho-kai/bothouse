@@ -44,19 +44,16 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		job = &j
 		slog.Info("cron: test job runs muted", "job", job.ID, "desc", job.Description)
 	}
-	// #1857: scheduled prompt jobs go through the proactive outbox — jobs due together for the same
-	// chat merge into one run, frequent ones share a per-chat budget and back off when nobody answers.
+	// #1857: scheduled prompt jobs go through the proactive outbox — frequent ones share a per-chat
+	// budget and back off when nobody answers; #2313: they run first and are judged at the door.
 	var proactiveIDs []string
 	if ob := e.outbox(); !job.IsShellJob() && !job.IsEventJob() && ob != nil {
 		if ok, why := ob.admit(job, proactiveChat(job.SessionKey)); !ok {
 			slog.Info("proactive: cron run skipped", "project", e.name, "job", job.ID, "desc", job.Description, "why", why)
 			return nil
 		}
-		merged, ids := ob.batch(job)
-		if merged == nil {
-			return nil // joined a run due at the same time; that run does this job too
-		}
-		job, proactiveIDs = merged, ids
+		// #2313: a frequent job runs first and is judged when it posts; its prompt carries the rule.
+		job, proactiveIDs = ob.judgePrompt(job, proactiveChat(job.SessionKey)), []string{job.ID}
 	}
 	check := !job.Mute && isCheckJob(job.Description, job.Prompt)
 	e.emitEvent(HookEvent{
