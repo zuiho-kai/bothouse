@@ -2004,7 +2004,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 	if len(state.pendingMessages) >= e.maxQueuedMessages && !msg.abortFront && !groupQueue {
 		depth := len(state.pendingMessages)
 		e.replyToAuthorizedMessage(p, msg, fmt.Sprintf(e.i18n.T(MsgQueueFull), depth))
-		e.failPrivateTextMessage(msg)
+		failBridgeTextMessage(e, msg)
 		return queueRejected // handled: queue-full reply sent
 	}
 	if behindCompact {

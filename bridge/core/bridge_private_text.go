@@ -15,7 +15,6 @@ const (
 
 // This state lives on an inbound message. It cannot be recovered on a later
 // registration, including one with the same platform name.
-
 type bridgeTurnReceipt struct {
 	mu               sync.Mutex
 	invalid          bool
@@ -171,7 +170,7 @@ func (*BridgePlatform) MergeInjectedReply(owner, input any) any {
 	return attachBridgeMerged(owner, input)
 }
 
-func (e *Engine) failPrivateTextMessage(msg *Message) {
+func failBridgeTextMessage(e *Engine, msg *Message) {
 	if bridgeReceipt(msg.ReplyCtx) == nil {
 		return
 	}
