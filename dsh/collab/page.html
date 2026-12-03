@@ -643,7 +643,8 @@
   .notice-line { display: flex; justify-content: center; align-items: baseline; gap: var(--sp-2); color: var(--faint); font-size: var(--fs-xs); text-align: center; }
   .notice-text { font-style: normal; color: var(--muted); }
   .notice-text .md-p { margin: 0; }
-  .notice-text ul, .notice-text ol { display: inline-block; text-align: left; margin: 2px 0; padding-left: 1.2em; }
+  .notice-text ul, .notice-text ol { display: block; list-style: none; text-align: center; margin: 2px 0; padding: 0; } /* 多行系统提示整块居中，不再一条靠左、时间挂在第一行右边 */
+  .notice-line:has(.notice-text ul, .notice-text ol) { flex-direction: column; align-items: center; gap: 2px; }
 
   /* 思考过程：收成一行灰字，点开才看推理。不占头像列、不改对话节奏。 */
   .msg.think-row, .msg.tool-row { display: block; }
@@ -709,11 +710,9 @@
   }
   button.wel-step { cursor: pointer; }
   button.wel-step:hover { background: var(--hover); border-color: var(--accent); }
-  .wel-step.done { opacity: .92; }
   .wel-ico { width: 40px; height: 40px; border-radius: 50%; flex: none; object-fit: cover; background: var(--surface-subtle); display: grid; place-items: center; font-size: 20px; }
   .wel-txt { flex: 1; min-width: 0; }
   .wel-name { font-size: var(--fs-md); font-weight: 600; color: var(--text-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .wel-step.done .wel-name { text-decoration: line-through; text-decoration-color: var(--faint); }
   .wel-desc { margin-top: 2px; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .wel-desc code { font-size: 11px; }
   .wel-end { flex: none; display: flex; align-items: center; gap: 6px; }
