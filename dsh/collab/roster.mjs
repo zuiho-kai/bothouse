@@ -282,6 +282,11 @@ export class Roster {
     return member;
   }
 
+  /** #2282: the CLIs whose member the user removed from the page: detection does not add them back. */
+  removedClis() {
+    return new Set(this.store.db.prepare("SELECT DISTINCT cli FROM members WHERE removed = 1 AND source = 'ui' AND cli IS NOT NULL").all().map(r => r.cli));
+  }
+
   remove(id) {
     const existing = this.store.member(id);
     if (existing === undefined || existing.removed) throw new CollabError('member-missing', `member ${id} does not exist`);

@@ -23,6 +23,12 @@ export class LeadState {
     }
   }
 
+  /** #2282: the selection was made by the install (auto), not by the user: it may follow the first usable member. */
+  auto() {
+    if (!existsSync(this.path)) return true;
+    try { return JSON.parse(readFileSync(this.path, 'utf8'))?.auto === true; } catch { return true; }
+  }
+
   /**
    * auto: the install picked it, the user did not (same flag the bridge writes, core/setup_dsh_team.go
    * selectDSHLeadIfUnset): the gate adds no "user switched the primary role" note for it.

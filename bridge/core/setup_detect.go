@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // ── Local CLI detection (wizard step 3: "只显示本机装了的") ───────────
@@ -46,6 +48,57 @@ type cliSpec struct {
 func fileExists(p string) bool {
 	_, err := os.Stat(p)
 	return err == nil
+}
+
+// codexLogin: logged in = OPENAI_API_KEY, ~/.codex/auth.json, or a config.toml whose provider in use is the
+// user's own (a relay such as cc-switch, an env_key, a local model): codex runs with those without any login
+// (#2278 Windows case B2: `codex exec` answered, bothouse said 没登录 and held the messages). A provider whose
+// key variable is not in bothouse's environment is "unknown", not "not_logged_in": the message still goes to it.
+func codexLogin(h string) string {
+	dir := os.Getenv("CODEX_HOME")
+	if dir == "" {
+		dir = filepath.Join(h, ".codex")
+	}
+	if os.Getenv("OPENAI_API_KEY") != "" || fileExists(filepath.Join(dir, "auth.json")) {
+		return "logged_in"
+	}
+	return codexConfigLogin(filepath.Join(dir, "config.toml"))
+}
+
+// codexConfigLogin reads the provider codex would use from config.toml (top-level model_provider, or the one
+// of the selected profile) and its [model_providers.<id>] entry. Fields per codex's config docs
+// (docs/config.md: model_provider, profile, model_providers.<id>.env_key / requires_openai_auth).
+func codexConfigLogin(path string) string {
+	var cfg struct {
+		ModelProvider string `toml:"model_provider"`
+		Profile       string `toml:"profile"`
+		Profiles      map[string]struct {
+			ModelProvider string `toml:"model_provider"`
+		} `toml:"profiles"`
+		ModelProviders map[string]struct {
+			EnvKey             string `toml:"env_key"`
+			RequiresOpenAIAuth bool   `toml:"requires_openai_auth"`
+		} `toml:"model_providers"`
+	}
+	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+		if fileExists(path) {
+			return "unknown"
+		}
+		return "not_logged_in"
+	}
+	id := cfg.ModelProvider
+	if p, ok := cfg.Profiles[cfg.Profile]; ok && p.ModelProvider != "" {
+		id = p.ModelProvider
+	}
+	prov, ok := cfg.ModelProviders[id]
+	if id == "" || id == "openai" || !ok || prov.RequiresOpenAIAuth {
+		// Codex's own OpenAI login (or a built-in provider): needs auth.json, checked above.
+		return "not_logged_in"
+	}
+	if prov.EnvKey != "" && os.Getenv(prov.EnvKey) == "" {
+		return "unknown"
+	}
+	return "logged_in"
 }
 
 func loginIf(ok bool) string {
@@ -261,13 +314,7 @@ var cliSpecs = []cliSpec{
 	{"claudecode", "Claude Code", []string{"claude"}, ProtocolAnthropic, func(h string) string {
 		return loginIf(claudeEnvLogin() || claudeFileLogin(h))
 	}, ""},
-	{"codex", "Codex", []string{"codex"}, ProtocolResponses, func(h string) string {
-		dir := os.Getenv("CODEX_HOME")
-		if dir == "" {
-			dir = filepath.Join(h, ".codex")
-		}
-		return loginIf(os.Getenv("OPENAI_API_KEY") != "" || fileExists(filepath.Join(dir, "auth.json")))
-	}, ""},
+	{"codex", "Codex", []string{"codex"}, ProtocolResponses, codexLogin, ""},
 	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, geminiLogin, ""},
 	{"opencode", "OpenCode", []string{"opencode"}, ProtocolOpenAIChat, func(h string) string {
 		return loginIf(fileExists(filepath.Join(h, ".local", "share", "opencode", "auth.json")))

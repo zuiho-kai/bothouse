@@ -2147,6 +2147,7 @@ function connect() {
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
     else if (ev.type === 'members') { const grew = ev.members.length !== state.members.length; state.members = ev.members; renderMembers(); refreshFaces(); drawProfile(); if (grew) loadAccounts(); }
     else if (ev.type === 'accounts') loadAccounts();
+    else if (ev.type === 'lead') { state.leadId = ev.effective_lead_id ?? ev.lead_id; drawProfile(); }
     else if (ev.type === 'guests') { state.guests = ev.guests || []; renderMembers(); } // #2186 二审 P2-2: friends show at once
     else if (ev.type === 'joins') renderJoins(ev.joins || []);
     else if (ev.type === 'thinking') { state.thinking[ev.room_id] = ev.members; renderMembers(); drawProfile(); }
@@ -2231,7 +2232,7 @@ function openProfile(id, anchor) {
   drawProfile();
   card.focus({ preventScroll: true });
   markRows();
-  if (m.kind !== 'human' && !state.guest) loadQuota(id);
+  if (m.kind !== 'human' && !state.guest) { loadQuota(id); loadLead(); }
 }
 function placeProfile() {
   if (!profile || narrow.matches) return;
@@ -2467,6 +2468,22 @@ function personaSection(m) {
   return sec;
 }
 
+async function loadLead() {
+  try { state.leadId = (await api(`${ROOT}/collab/api/lead`)).effective_lead_id; } catch {}
+  drawProfile();
+}
+async function setLead(m, btn) {
+  btn.disabled = true;
+  try { state.leadId = (await api(`${ROOT}/collab/api/lead`, jsonInit('PATCH', { lead_id: m.id }))).effective_lead_id; setNote(m.name + ' 现在是主角色', 'ok'); }
+  catch (e) { setNote('没设成：' + e.message, 'err'); }
+  drawProfile();
+}
+async function removeMember(m, btn) {
+  if (!confirm(`把 ${m.name} 移出频道？之后不再给它发消息；想用时在「添加成员」里再加回来。`)) return;
+  btn.disabled = true;
+  try { await api(`${ROOT}/collab/api/members/${enc(m.id)}`, { method: 'DELETE' }); closeProfile(false); loadLead(); }
+  catch (e) { setNote('没移出：' + e.message, 'err'); btn.disabled = false; }
+}
 function drawProfile() {
   if (!profile) return;
   const m = findPerson(profile.id);
@@ -2519,6 +2536,16 @@ function drawProfile() {
       fitInput(); closeProfile(false); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
     };
     row.append(at);
+    // #2282（用户「做」，#2278 设计二）：成员卡上直接换主角色、移出频道，调现成的 PATCH /collab/api/lead、DELETE /collab/api/members/{id}。
+    if (canEdit(m)) {
+      const isLead = state.leadId === m.id;
+      const lead = el('button', 'pc-btn', isLead ? '已是主角色' : '设为主角色'); lead.type = 'button'; lead.disabled = isLead;
+      lead.title = '没 @ 谁的消息先交给主角色';
+      lead.onclick = () => setLead(m, lead);
+      const kick = el('button', 'pc-btn', '移出频道'); kick.type = 'button';
+      kick.onclick = () => removeMember(m, kick);
+      row.append(lead, kick);
+    }
     body.append(row);
   }
   card.replaceChildren(banner, top, body);
