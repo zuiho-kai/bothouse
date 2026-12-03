@@ -39,7 +39,6 @@ TIMEOUT = 10
 OBSERVE_TIMEOUT = 120
 # 证据总字数上限 = 判定模型的输入上限（SPEC：magpie /v1/models 里 deepseek-v4.1-flash max_input_tokens 1048576；中文一字约一 token）
 EVIDENCE_CAP = 1048576
-DEEPSEEK = ("https://api.deepseek.com/v1", "deepseek-chat")  # SPEC：DeepSeek 官方 OpenAI 兼容接口和模型名
 
 SYSTEM = """你是回复出口的对账员。助手要把一条回复发给用户。你手里有这条回复，和助手在这个会话里实际做过的事：用户的消息（含系统附上的上下文块）、调用过的工具、工具返回的内容。
 你的任务：找出回复里「讲事实」却在这些材料里找不到依据的句子。
@@ -92,23 +91,19 @@ def load_config():
         return {}
 
 
+def judge_model():
+    """judge_model.py（判定模型怎么选，和交付前对照共用一处，#2287）：随钩子装在同目录。"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("judge_model", os.path.join(HERE, "judge_model.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def settings(cfg):
-    """(enabled, base_url, api_key, model)。模型没配时用已配好的 DS 工作区供应商（workspace_ds_provider，先本角色、再同一份
-    配置里别的角色；我们这台就是 DeepSeek），都没有再用官方 DeepSeek。"""
-    rc = cfg.get("reply_check") or {}
-    on = rc.get("enabled") is True
-    base, key, model = rc.get("base_url") or "", rc.get("api_key") or "", rc.get("model") or ""
-    projects = sorted(cfg.get("projects") or [], key=lambda p: p.get("name") != os.environ.get("CC_PROJECT"))
-    for proj in projects if not model else []:
-        want = proj.get("workspace_ds_provider")
-        prov = next((p for p in (proj.get("agent") or {}).get("providers") or [] if want and p.get("name") == want), None)
-        if prov:
-            base, key = base or prov.get("base_url") or "", key or prov.get("api_key") or ""
-            model = proj.get("workspace_ds_model") or prov.get("model") or ""
-            break
-    if not model:
-        base, model = base or DEEPSEEK[0], DEEPSEEK[1]
-    return on, base, key or os.environ.get("DEEPSEEK_API_KEY", ""), model
+    """(enabled, base_url, api_key, model)。模型怎么选见 judge_model.pick：用户填的优先，没填用 DS。"""
+    on = (cfg.get("reply_check") or {}).get("enabled") is True
+    return (on,) + judge_model().pick(cfg, "reply_check")
 
 
 def enabled():
