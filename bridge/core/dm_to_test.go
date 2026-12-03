@@ -36,7 +36,7 @@ const dmFrom = "discord:guild-chan"
 // the message silently went to the owner. Now it is refused and the error says how to fix it.
 func TestHandleSend_DMWithoutToRefusedForNonOwnerTurn(t *testing.T) {
 	p, e, api := dmToFixture()
-	e.noteCallerTurn(dmFrom, "discord", dmMember, "tzhouam", "", false, false, false)
+	e.noteCallerTurn(dmFrom, "discord", dmMember, "tzhouam", "", false, false, false, false)
 	rec := postSend(t, api, SendRequest{Project: "p", DM: true, FromSession: dmFrom, Message: "设备码 834B-F0B0"})
 	if rec.Code == http.StatusOK {
 		t.Fatal("--dm without --to in a non-owner turn must be refused")
@@ -51,7 +51,7 @@ func TestHandleSend_DMWithoutToRefusedForNonOwnerTurn(t *testing.T) {
 
 func TestHandleSend_DMToMemberGoesToThem(t *testing.T) {
 	p, e, api := dmToFixture()
-	e.noteCallerTurn(dmFrom, "discord", dmMember, "tzhouam", "", false, false, false)
+	e.noteCallerTurn(dmFrom, "discord", dmMember, "tzhouam", "", false, false, false, false)
 	rec := postSend(t, api, SendRequest{Project: "p", DM: true, DMTo: "<@" + dmMember + ">", FromSession: dmFrom, Message: "你的设备码"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
@@ -81,10 +81,10 @@ func TestHandleSend_DMWithoutToStillReachesOwner(t *testing.T) {
 		name string
 		note func(e *Engine)
 	}{
-		{"owner turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", dmOwner, "瑞凤", "", false, false, false) }},
-		{"timer turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "timer", "", "", false, true, false) }},
-		{"handoff turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "handoff", "", "", false, false, false) }},
-		{"bot relay", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "999", "bot", "", true, false, false) }},
+		{"owner turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", dmOwner, "瑞凤", "", false, false, false, false) }},
+		{"timer turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "timer", "", "", false, true, false, false) }},
+		{"handoff turn", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "handoff", "", "", false, false, false, false) }},
+		{"bot relay", func(e *Engine) { e.noteCallerTurn(dmFrom, "discord", "999", "bot", "", true, false, false, false) }},
 		{"no turn", func(e *Engine) {}},
 	}
 	for _, c := range cases {

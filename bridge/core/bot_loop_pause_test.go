@@ -35,7 +35,7 @@ func (bp *botLoopPair) turn(e *Engine, p Platform, fromBot bool, tools int, repl
 	if !fromBot {
 		user = "human-1"
 	}
-	e.noteCallerTurn(bp.sk, "discord", user, user, "", fromBot, false, false)
+	e.noteCallerTurn(bp.sk, "discord", user, user, "", fromBot, false, false, false)
 	session := e.sessions.GetOrCreateActive(bp.sk)
 	as := newControllableSession("s-" + e.name)
 	state := &interactiveState{agentSession: as, platform: p, replyCtx: "ctx"}
