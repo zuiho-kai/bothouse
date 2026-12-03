@@ -652,7 +652,7 @@ func (e *Engine) quotaTick(now time.Time) {
 	if st.Until.IsZero() {
 		return
 	}
-	if st.Until.After(now) && e.quotaEarlyProbeLocked(now, scope) {
+	if st.Until.After(now) && quotaEarlyProbeLocked(e, now, scope) {
 		return
 	}
 	if !st.Until.After(now) {
@@ -841,7 +841,7 @@ func (e *Engine) quotaTick(now time.Time) {
 // (quotaProbeBackoffMax) after the cooldown starts, usable lifts it, any other
 // answer keeps the recorded deadline and retries one interval later. Returns
 // true when the cooldown was lifted.
-func (e *Engine) quotaEarlyProbeLocked(now time.Time, scope quotaScope) bool {
+func quotaEarlyProbeLocked(e *Engine, now time.Time, scope quotaScope) bool {
 	st := &e.quotaState
 	if _, reportsUsage := e.agent.(UsageReporter); e.quotaProbeFn == nil && (!reportsUsage || !usageReporterAvailable(e.agent)) {
 		return false
