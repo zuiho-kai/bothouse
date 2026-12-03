@@ -209,11 +209,13 @@ class RemoteTask:
     def __init__(self, s, prefix, options, prefill):
         self.s, self.prefix, self.options, self.prefill = s, prefix, options, prefill
 
-    def score(self, text):
+    def score(self, text, system=""):
         t = time.perf_counter()
+        msgs = ([{"role": "system", "content": system}] if system else []) + [
+            {"role": "user", "content": self.prefix + text + "\n" + self.prefill}]
         for _ in range(3):  # 最多按服务的 400 说明调整两次（上限、chat_template_kwargs）
             body = {"model": self.s.model, "max_tokens": 1, "temperature": 0, "logprobs": True, "top_logprobs": self.s.top,
-                    "messages": [{"role": "user", "content": self.prefix + text + "\n" + self.prefill}]}
+                    "messages": msgs}
             if self.s.no_thinking:
                 body["chat_template_kwargs"] = {"enable_thinking": False}
             req = urllib.request.Request(self.s.url, json.dumps(body).encode(), {"Content-Type": "application/json",

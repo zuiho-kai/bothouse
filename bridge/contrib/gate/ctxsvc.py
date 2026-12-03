@@ -143,16 +143,39 @@ def one_sentence(line, need=""):
 _bots_env = os.environ.get("GATE_WIKI_BOTS", "").strip()
 BOTS = Path(_bots_env).expanduser() if _bots_env else None  # bots.json（core/rolewiki.go addRole 写）；没有 = 只查主 wiki
 
-_idx, _idx_at = {}, {}  # 每个根各自缓存：两个 bot 交替来问不互相冲掉索引
+_idx, _idx_at, _idx_sig = {}, {}, {}  # 每个根各自缓存：两个 bot 交替来问不互相冲掉索引；_idx_sig 记文件时间戳指纹
 _idx_lock = threading.Lock()
 _idx_busy = set()
 _idx_cold = {}  # 冷建按根串行，避免启动瞬间同根并发建两次
 
 
-def _refresh_index(root, target_idx, target_at):
-    idx = None
+def _wiki_sig(root):
+    """快速扫描目录内 wiki 页面（有 README.md 的层级）mtime/大小指纹；扫描失败返回 None（照常重建）。"""
     try:
-        idx = search.Index(root)
+        base = Path(root)
+        if not base.is_dir():
+            return None
+        out = []
+        for p in sorted(base.rglob("*.md")):
+            rel = p.relative_to(base)
+            if len(rel.parts) < 2 or p.name == "README.md" or rel.parts[0] == "bin" or any(x.startswith(".") for x in rel.parts):
+                continue
+            if all((base.joinpath(*rel.parts[:i]) / "README.md").exists() for i in range(1, len(rel.parts))):
+                st = p.stat()
+                out.append((rel.as_posix(), st.st_mtime_ns, st.st_size))
+        return tuple(out)
+    except OSError:
+        return None
+
+
+def _refresh_index(root, target_idx, target_at):
+    idx, sig = None, None
+    try:
+        sig = _wiki_sig(root)
+        with _idx_lock:
+            same = (_idx is target_idx and sig is not None and _idx_sig.get(root) == sig)
+        if not same:
+            idx = search.Index(root)
     except Exception:
         idx = None
     finally:
@@ -160,6 +183,7 @@ def _refresh_index(root, target_idx, target_at):
             if _idx is target_idx and _idx_at is target_at:
                 if idx is not None:
                     _idx[root] = idx
+                    _idx_sig[root] = sig
                 _idx_at[root] = time.time()
             _idx_busy.discard(root)
 
@@ -180,10 +204,28 @@ def _index(root=None):
             idx = _idx.get(root)
             if idx is not None:
                 return idx
+        sig = _wiki_sig(root)
         idx = search.Index(root)
         with _idx_lock:
-            _idx[root], _idx_at[root] = idx, time.time()
+            _idx[root], _idx_at[root], _idx_sig[root] = idx, time.time(), sig
             return _idx[root]
+
+
+def prewarm():
+    """服务启动时在后台预热主 wiki、各角色 wiki 与频道画像，消除首轮冷建等待。"""
+    try:
+        if WIKI is not None and WIKI.is_dir():
+            _index(WIKI)
+            _profiles()
+        if BOTS is not None and BOTS.is_file():
+            bots = json.loads(BOTS.read_text(encoding="utf-8"))
+            if isinstance(bots, dict):
+                for b in bots:
+                    rw = role_wiki(b)
+                    if rw and rw.is_dir() and not _same(rw, WIKI):
+                        _index(rw)
+    except Exception:
+        pass
 
 
 _bots, _bots_at, _bots_src = {}, 0.0, None
@@ -861,17 +903,24 @@ REWRITE_PREV_CHARS = 40  # 来源：离线实测，前 1 轮极短摘要上限 4
 REWRITE_NONE_MAX_CHARS = 12  # 来源：离线实测，字数 <=12 的纯口令返回 NONE 时跳过检索
 _REWRITE_ASK = re.compile(r"[?？]|吗$|怎么|为啥|为什么|多少|在哪|什么")
 _REWRITE_OOV = re.compile(r"[a-z][a-z0-9_.\-]{3,}")
-_REWRITE_SYS = (
-    "把当前消息改写为3-6个Wiki检索关键词（空格分隔）。"
+_REWRITE_USER = (
+    "把上面「当前消息」改写为3-6个Wiki检索关键词（空格分隔）。"
     "保留原中文实词和英文技术名，禁把英文名译成中文或把中文译成英文；"
     "纠正错别字与英文拼写错词（如hybrud→hybrid）；"
     "若当前句无完整话题可结合前轮参考补全；"
-    "纯应答、停、暂停、继续、重试、放好了等口令只输出NONE。"
-    "只输出关键词或NONE，禁止复述指令或输出「前轮」。"
+    "若当前消息只是「停/暂停/继续/重试/放好了/收到」等短口令或纯应答，务必只输出：NONE。"
+    "只输出关键词或NONE，禁止复述指令。\n检索词："
 )
 _rw_lock = threading.Lock()
 _rw_pool_key = None
 _rw_pool = None
+
+
+def shared_context_prefix(msg, prev_hint=""):
+    """门闸判断与检索改写共用的上下文开头（公共上下文在前、各自任务指令在后，供前缀缓存复用）。"""
+    if prev_hint:
+        return f"对话上下文：\n前轮参考：{prev_hint[:REWRITE_PREV_CHARS]}\n当前消息：{msg}"
+    return f"对话上下文：\n当前消息：{msg}"
 
 
 def _rewrite_cfg():
@@ -919,10 +968,9 @@ def _rewrite_open(url, req, timeout):
 
 
 def _rewrite_call(cfg, q_clean, prev_hint="", timeout=REWRITE_MAX_WAIT):
-    user_msg = (f"前轮参考：{prev_hint[:REWRITE_PREV_CHARS]}\n当前消息：{q_clean}\n检索词："
-                if prev_hint else f"当前消息：{q_clean}\n检索词：")
     body = {"model": cfg["model"], "max_tokens": REWRITE_MAX_TOKENS, "temperature": 0,
-            "messages": [{"role": "system", "content": _REWRITE_SYS}, {"role": "user", "content": user_msg}]}
+            "messages": [{"role": "system", "content": shared_context_prefix(q_clean, prev_hint)},
+                         {"role": "user", "content": _REWRITE_USER}]}
     if cfg.get("no_thinking", True):
         body["chat_template_kwargs"] = {"enable_thinking": False}
     headers = {"Content-Type": "application/json"}

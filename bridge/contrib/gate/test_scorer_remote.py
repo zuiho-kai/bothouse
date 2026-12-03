@@ -228,6 +228,28 @@ class GateSelection(unittest.TestCase):
             load_gate(Path(tempfile.mkdtemp()), local_scorer=False, model="/models/q")
         self.assertIn("GATE_MODEL", str(cm.exception.code))
 
+    def test_remote_task_score_with_shared_system_prefix(self):
+        sent = []
+        import scorer_remote
+
+        class Resp:
+            def read(self):
+                return json.dumps({"choices": [{"logprobs": {"content": [{"token": "C", "logprob": -0.1,
+                                                                           "top_logprobs": [{"token": "C", "logprob": -0.1}]}]}}]}).encode()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def opener(req, timeout=0):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return Resp()
+
+        s = scorer_remote.RemoteScorer({"url": "http://m/v1", "model": "q", "logprobs": True}, opener=opener)
+        t = s.prepare("指令", ["A", "B", "C", "D"], prefill="答案：")
+        sc = t.score("状态", system="对话上下文：\n当前消息：hello")
+        self.assertEqual(sc.choice, 2)
+        self.assertEqual(sent[0]["messages"][0], {"role": "system", "content": "对话上下文：\n当前消息：hello"})
+        self.assertEqual(sent[0]["messages"][1]["role"], "user")
+
 
 if __name__ == "__main__":
     unittest.main()

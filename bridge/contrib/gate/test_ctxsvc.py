@@ -777,6 +777,7 @@ class AsyncAndRewrite(unittest.TestCase):
         self.old_wiki = ctxsvc.WIKI
         self.old_idx = ctxsvc._idx
         self.old_idx_at = ctxsvc._idx_at
+        self.old_idx_sig = ctxsvc._idx_sig
         self.old_exp = ctxsvc.EXP
         self.old_prof = ctxsvc._prof
         self.old_prof_at = ctxsvc._prof_at
@@ -787,6 +788,7 @@ class AsyncAndRewrite(unittest.TestCase):
         ctxsvc.WIKI = self.old_wiki
         ctxsvc._idx = self.old_idx
         ctxsvc._idx_at = self.old_idx_at
+        ctxsvc._idx_sig = self.old_idx_sig
         ctxsvc.EXP = self.old_exp
         ctxsvc._prof = self.old_prof
         ctxsvc._prof_at = self.old_prof_at
@@ -979,6 +981,49 @@ class AsyncAndRewrite(unittest.TestCase):
                         break
                     time.sleep(0.02)
             self.assertFalse(ctxsvc._prof_busy)
+
+    def test_index_ttl_skips_rebuild_when_files_unchanged_and_prewarms(self):
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            root = Path(d)
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at, ctxsvc._idx_sig = root, {}, {}, {}
+            ctxsvc.prewarm()
+            first = ctxsvc._idx.get(root)
+            self.assertIsNotNone(first, "prewarm 应在首次直接建好主索引")
+            old_at = time.time() - ctxsvc.TTL - 5
+            ctxsvc._idx_at[root] = old_at
+            called = []
+            with patch.object(ctxsvc.search, "Index", side_effect=lambda r: called.append(r)):
+                got = ctxsvc._index(root)
+                for _ in range(50):
+                    if root not in ctxsvc._idx_busy and ctxsvc._idx_at.get(root, 0) > old_at:
+                        break
+                    time.sleep(0.02)
+            self.assertIs(got, first)
+            self.assertEqual(called, [], "wiki 文件未变化时不应重建索引")
+            self.assertGreater(ctxsvc._idx_at[root], old_at)
+
+    def test_shared_context_prefix_matches_rewrite_system_message(self):
+        sent = []
+
+        class Resp:
+            def read(self):
+                return json.dumps({"choices": [{"message": {"content": "NONE"}}]}).encode()
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake_open(url, req, timeout=0.85):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return Resp()
+
+        with patch.object(ctxsvc, "_rewrite_open", fake_open):
+            out = ctxsvc._rewrite_call({"url": "http://x/v1/chat/completions", "model": "m", "api_key": "", "no_thinking": True},
+                                       "有必要吗", "上一轮讨论")
+        self.assertEqual(out, "NONE")
+        self.assertEqual(sent[0]["messages"][0],
+                         {"role": "system", "content": ctxsvc.shared_context_prefix("有必要吗", "上一轮讨论")})
+        self.assertEqual(sent[0]["messages"][1]["role"], "user")
 
 
 if __name__ == "__main__":
