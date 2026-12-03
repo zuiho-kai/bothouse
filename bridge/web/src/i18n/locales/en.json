@@ -232,7 +232,9 @@
     "bridgeConnected": "connected",
     "bridgeConnecting": "connecting...",
     "bridgeDisconnected": "disconnected",
-    "bridgeNotAvailable": "Bridge not available. Enable [bridge] in config.toml to chat from web.",
+    "bridgeNotAvailable": "Web chat is unavailable. Check whether [bridge] is enabled in config.toml.",
+    "openBridgeStatus": "Open Bridge status in a new tab",
+    "recheckBridge": "Recheck connection",
     "countAll": "{{n}} total",
     "countShown": "{{shown}} / {{total}}"
   },

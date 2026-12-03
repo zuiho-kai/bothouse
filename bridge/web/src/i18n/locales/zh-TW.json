@@ -231,7 +231,9 @@
     "bridgeConnected": "已連線",
     "bridgeConnecting": "連線中...",
     "bridgeDisconnected": "未連線",
-    "bridgeNotAvailable": "Bridge 未啟用。請在 config.toml 中啟用 [bridge] 以支援網頁聊天。"
+    "bridgeNotAvailable": "網頁聊天暫時無法使用。請檢查 config.toml 中的 [bridge] 是否已啟用。",
+    "openBridgeStatus": "在新分頁查看橋接狀態",
+    "recheckBridge": "重新檢查連線"
   },
   "providers": {
     "title": "模型供應商",

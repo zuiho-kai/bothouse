@@ -320,6 +320,7 @@ export default function ChatView() {
   const [loading, setLoading] = useState(true);
   const [typing, setTyping] = useState(false);
   const [bridgeCfg, setBridgeCfg] = useState<BridgeConfig | null>(null);
+  const [checkingBridge, setCheckingBridge] = useState(false);
 
   // UI state
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -721,15 +722,22 @@ export default function ChatView() {
           </div>
         ) : selectedSessionId && !sessionKey && !loading ? (
           <p className="px-4 py-3 text-sm text-ink-mute">{t('chat.sessionUnavailable', 'Conversation unavailable. Choose another from the session list.')}</p>
-        ) : !bridgeCfg ? (
-          <div className="flex items-center gap-2 px-4 py-3 text-sm rounded-[14px] bg-amber-500/[0.08] text-amber-700 dark:text-amber-400">
+        ) : !bridgeCfg || bridgeStatus === 'disconnected' || bridgeStatus === 'error' ? (
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm rounded-[14px] bg-amber-500/[0.08] text-amber-700 dark:text-amber-400">
             <WifiOff size={14} />
-            <span>{t('sessions.bridgeNotAvailable')}</span>
-          </div>
-        ) : bridgeStatus === 'disconnected' || bridgeStatus === 'error' ? (
-          <div className="flex items-center gap-2 px-4 py-3 text-sm rounded-[14px] bg-amber-500/[0.08] text-amber-700 dark:text-amber-400">
-            <WifiOff size={14} />
-            <span>{t('sessions.bridgeDisconnected')}</span>
+            <span>{t(bridgeCfg ? 'sessions.bridgeDisconnected' : 'sessions.bridgeNotAvailable')}</span>
+            <Link to="/bridge" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+              {t('sessions.openBridgeStatus')}
+            </Link>
+            {!bridgeCfg && (
+              <button type="button" disabled={checkingBridge} className="underline underline-offset-2 disabled:opacity-50" onClick={async () => {
+                setCheckingBridge(true);
+                setBridgeCfg(await fetchBridgeConfig());
+                setCheckingBridge(false);
+              }}>
+                {t('sessions.recheckBridge')}
+              </button>
+            )}
           </div>
         ) : (
           <div className="flex items-center gap-2 px-4 py-3 text-sm rounded-[14px] bg-surface-sunken text-ink-mute">
