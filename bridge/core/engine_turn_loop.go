@@ -348,6 +348,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			e.drainOrphanedQueue(session, sessions, sessionKey, agent, workspaceDir)
 			return true
 		}
+		e.rejectOtherPanelTargetsLocked(state, sessions, session)
 		dropWorkspaceRefusedLocked(e, state, sessionKey, noTask)
 		if iso != nil {
 			kept := state.pendingMessages[:0]
