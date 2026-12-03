@@ -111,22 +111,23 @@ type bridgeRegister struct {
 }
 
 type bridgeMessage struct {
-	ResetTarget    *sessionResetTarget `json:"reset_target,omitempty"`
-	FromBot        *bool               `json:"from_bot,omitempty"`
-	Mentioned      bool                `json:"mentioned,omitempty"`
-	Direct         bool                `json:"direct,omitempty"`
-	AddressedOther bool                `json:"addressed_other,omitempty"`
-	Type           string              `json:"type"`
-	MsgID          string              `json:"msg_id"`
-	SessionKey     string              `json:"session_key"`
-	UserID         string              `json:"user_id"`
-	UserName       string              `json:"user_name,omitempty"`
-	Content        string              `json:"content"`
-	ReplyCtx       string              `json:"reply_ctx"`
-	Project        string              `json:"project,omitempty"`
-	Images         []bridgeImageData   `json:"images,omitempty"`
-	Files          []bridgeFileData    `json:"files,omitempty"`
-	Audio          *bridgeAudioData    `json:"audio,omitempty"`
+	FromBot        *bool             `json:"from_bot,omitempty"`
+	Mentioned      bool              `json:"mentioned,omitempty"`
+	Direct         bool              `json:"direct,omitempty"`
+	AddressedOther bool              `json:"addressed_other,omitempty"`
+	Type           string            `json:"type"`
+	MsgID          string            `json:"msg_id"`
+	SessionKey     string            `json:"session_key"`
+	UserID         string            `json:"user_id"`
+	UserName       string            `json:"user_name,omitempty"`
+	Content        string            `json:"content"`
+	ReplyCtx       string            `json:"reply_ctx"`
+	Project        string            `json:"project,omitempty"`
+	Images         []bridgeImageData `json:"images,omitempty"`
+	Files          []bridgeFileData  `json:"files,omitempty"`
+	Audio          *bridgeAudioData  `json:"audio,omitempty"`
+
+	ResetTarget *sessionResetTarget `json:"reset_target,omitempty"`
 }
 
 type bridgeCardAction struct {
@@ -923,23 +924,12 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		return
 	}
 
-	msg := &Message{
-		SessionKey:     m.SessionKey,
-		Platform:       a.platform,
-		MessageID:      m.MsgID,
-		UserID:         m.UserID,
-		UserName:       m.UserName,
-		Content:        m.Content,
-		ReplyCtx:       newBridgeReplyCtx(a, m.SessionKey, m.ReplyCtx),
-		Mentioned:      m.Mentioned,
-		Direct:         m.Direct,
-		AddressedOther: m.AddressedOther,
-	}
+	replyCtx := newBridgeReplyCtx(a, m.SessionKey, m.ReplyCtx)
 	if m.Type == "confirmed_new_session" {
-		if m.ResetTarget == nil || m.MsgID == "" || m.Content != "/new" || m.ResetTarget.SessionKey != m.SessionKey || m.ResetTarget.Revision == "" {
+		if len(m.Images) != 0 || len(m.Files) != 0 || m.Audio != nil || m.ResetTarget == nil || m.MsgID == "" || m.Content != "/new" || m.ResetTarget.SessionKey != m.SessionKey || m.ResetTarget.Revision == "" {
 			return
 		}
-		msg.ReplyCtx.(*bridgeReplyCtx).confirmedReset = &confirmedSessionReset{
+		replyCtx.confirmedReset = &confirmedSessionReset{
 			target: *m.ResetTarget, manager: ref.engine.sessions,
 			result: func(id string, ok bool) {
 				if err := writeJSON(a.conn, &a.writeMu, map[string]any{
@@ -950,6 +940,19 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 				}
 			},
 		}
+	}
+
+	msg := &Message{
+		SessionKey:     m.SessionKey,
+		Platform:       a.platform,
+		MessageID:      m.MsgID,
+		UserID:         m.UserID,
+		UserName:       m.UserName,
+		Content:        m.Content,
+		ReplyCtx:       replyCtx,
+		Mentioned:      m.Mentioned,
+		Direct:         m.Direct,
+		AddressedOther: m.AddressedOther,
 	}
 	// Older adapters omit actor classification; their existing chat path is
 	// preserved, but omission must not attest a human for proactive admission.

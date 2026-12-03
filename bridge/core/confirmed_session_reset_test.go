@@ -9,20 +9,32 @@ func TestConfirmedSessionReset(t *testing.T) {
 	for _, scenario := range []string{"normal", "switch", "switch-back"} {
 		t.Run(scenario, func(t *testing.T) {
 			const key = "bridge:web-admin:harbor"
-			e := newTestEngine()
+			_, server, e := testManagementServer(t, "test-token")
 			sm := e.sessions
 			first := sm.GetOrCreateActive(key)
 			first.AddHistory("assistant", "first")
 			other := sm.NewSession(key, "other")
 			other.AddHistory("assistant", "other")
-			if _, err := sm.SwitchSession(key, first.ID); err != nil {
-				t.Fatal(err)
+			switchTo := func(id string) {
+				t.Helper()
+				r := mgmtPost(t, server.URL+"/api/v1/projects/test-project/sessions/switch", "test-token",
+					map[string]string{"session_key": key, "session_id": id})
+				if !r.OK {
+					t.Fatal(r.Error)
+				}
 			}
+			switchTo(first.ID)
 			original := sm.resetTarget(key)
 			worker := newBlockingCloseSession("test")
 			e.interactiveStates[key] = &interactiveState{agentSession: worker}
 			run := func() bool {
-				return e.confirmedNewSession(&confirmedSessionReset{target: original, manager: sm, result: func(string, bool) {}}, sm, key, key, "", "test")
+				var received, ok bool
+				request := &confirmedSessionReset{target: original, manager: sm, result: func(_ string, success bool) { received, ok = true, success }}
+				e.handleMessage(&stubPlatformEngine{n: "test"}, &Message{SessionKey: key, UserID: "web-admin", Content: "/new", ReplyCtx: &bridgeReplyCtx{confirmedReset: request}})
+				if !received {
+					t.Error("no reset result from command dispatch")
+				}
+				return ok
 			}
 			done := make(chan bool, 1)
 			go func() { done <- run() }()
@@ -35,13 +47,9 @@ func TestConfirmedSessionReset(t *testing.T) {
 				t.Fatal("duplicate accepted during cleanup")
 			}
 			if scenario != "normal" {
-				if _, err := sm.SwitchSession(key, other.ID); err != nil {
-					t.Fatal(err)
-				}
+				switchTo(other.ID)
 				if scenario == "switch-back" {
-					if _, err := sm.SwitchSession(key, first.ID); err != nil {
-						t.Fatal(err)
-					}
+					switchTo(first.ID)
 				}
 			}
 			close(worker.releaseClose)
