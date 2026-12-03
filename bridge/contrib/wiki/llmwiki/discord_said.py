@@ -105,6 +105,30 @@ def user_id():
     raise Unavailable("no admin_from / allow_from in config.toml")
 
 
+def user_ids():
+    """Every person the bridge takes messages from (admin_from and allow_from): whose words count as the users'."""
+    text = _config()
+    return {i for key in ("admin_from", "allow_from")
+            for v in re.findall(rf'(?m)^\s*{key}\s*=\s*"([\d,\s]+)"', text) for i in re.findall(r"\d+", v)}
+
+
+def cached_said():
+    """Every typed message of those people in the disk cache (CACHE), every channel and day it holds, no network:
+    the record a written quote is checked against when the night's pack doesn't hold it (#2315)."""
+    if not CACHE or not Path(CACHE).exists():
+        return []
+    ids, db = user_ids(), _db()
+    try:
+        out = []
+        for (raw,) in db.execute("select msg from discord_msg"):
+            m = json.loads(raw)
+            if (m.get("author") or {}).get("id") in ids and m.get("type", 0) in TYPED and not is_command(text_of(m)):
+                out.append(text_of(m))
+        return out
+    finally:
+        db.close()
+
+
 def bot_tokens():
     """{team_name: token ref} of each project's discord platform token: `${VAR}` or the token itself (_token)."""
     out, team, platform = {}, None, None
