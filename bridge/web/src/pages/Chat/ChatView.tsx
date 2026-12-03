@@ -349,10 +349,10 @@ export default function ChatView() {
     let cancelled = false;
     setLoading(true);
     setLoadedSession(undefined);
-    setNewSessionView(undefined);
     setMessages([]);
     setCmdResult(null);
     pendingCmdRef.current = null;
+    setNewSessionView(undefined);
 
     void (async () => {
       try {

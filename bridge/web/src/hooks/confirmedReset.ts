@@ -1,4 +1,4 @@
-import type { ResetTarget } from '@/api/sessions';
+import type { ResetTarget } from '@/api/sessionReset';
 
 let sequence = 0;
 

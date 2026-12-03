@@ -1,7 +1,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import api from '@/api/client';
 
-import type { ResetTarget } from '@/api/sessions';
+import type { ResetTarget } from '@/api/sessionReset';
 import { confirmedReset } from './confirmedReset';
 
 export type BridgeIncoming =

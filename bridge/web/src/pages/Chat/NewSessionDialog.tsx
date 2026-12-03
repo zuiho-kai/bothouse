@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { Button, Modal } from '@/components/ui';
-import { listSessions, type ResetTarget } from '@/api/sessions';
+import { readResetTarget, type ResetTarget } from '@/api/sessionReset';
 
 interface Props {
   project: string;
@@ -24,7 +24,7 @@ export default function NewSessionDialog({ project, sessionKey, viewedId, send, 
   useEffect(() => {
     live.current = true;
     let cancelled = false;
-    listSessions(project, sessionKey).then(({ sessions, reset_target: target }) => {
+    readResetTarget(project, sessionKey).then(({ sessions, reset_target: target }) => {
       if (cancelled) return;
       if (!target?.revision || target.session_key !== sessionKey) {
         setNotice('chat.newUnavailable');
