@@ -2197,7 +2197,7 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 		// drain into. Re-enter the foreground acquisition path: it waits for
 		// actual Close, resumes the saved ID and adopts the remaining queue.
 		state.mu.Lock()
-		e.rejectOtherPanelTargetsLocked(state, sessions, session)
+		state.rejectOtherPanelTargetsLocked(sessions, session, e.startMessageWorker)
 		placeholder := state.agentSession == nil && len(state.pendingMessages) > 0 &&
 			(state.agentCloseDone != nil || (state.queuedBehindCompact && !state.stopped))
 		alive := state.agentSession != nil && state.agentSession.Alive()

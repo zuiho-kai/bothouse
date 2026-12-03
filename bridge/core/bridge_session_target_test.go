@@ -48,11 +48,11 @@ func TestPanelSessionTargetQueuedAndRetried(t *testing.T) {
 	state := &interactiveState{pendingMessages: []queuedMessage{guarded, {messageID: "legacy"}}}
 	engine := &Engine{ctx: context.Background()}
 	state.mu.Lock()
-	engine.rejectOtherPanelTargetsLocked(state, sm, first)
+	state.rejectOtherPanelTargetsLocked(sm, first, engine.startMessageWorker)
 	if len(state.pendingMessages) != 2 {
 		t.Fatal("a queued turn may finish on its original session")
 	}
-	engine.rejectOtherPanelTargetsLocked(state, sm, second)
+	state.rejectOtherPanelTargetsLocked(sm, second, engine.startMessageWorker)
 	state.mu.Unlock()
 	engine.messageWorkers.Wait()
 	if len(state.pendingMessages) != 1 || state.pendingMessages[0].messageID != "legacy" {

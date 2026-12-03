@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -948,20 +947,24 @@ func (t *bridgeSessionTarget) matches(manager *SessionManager, key string) bool 
 // A busy queue belongs to an interactive key, which can outlive one storage
 // session. Filter before batching or adopting it, while the consumer owns the
 // storage session. Notify the original sockets outside the queue lock.
-func (e *Engine) rejectOtherPanelTargetsLocked(state *interactiveState, manager *SessionManager, session *Session) {
+func (state *interactiveState) rejectOtherPanelTargetsLocked(manager *SessionManager, session *Session, startWorker func(func()) bool) {
 	var rejected []queuedMessage
-	for i := 0; i < len(state.pendingMessages); {
+	keep := 0
+	for i := range state.pendingMessages {
 		q := &state.pendingMessages[i]
-		t := q.panelTarget
-		if t == nil || (t.manager == manager && t.id == session.ID) {
-			i++
+		if t := q.panelTarget; t != nil && (t.manager != manager || t.id != session.ID) {
+			rejected = append(rejected, *q)
 			continue
 		}
-		rejected = append(rejected, *q)
-		state.pendingMessages = slices.Delete(state.pendingMessages, i, i+1)
+		if keep != i {
+			state.pendingMessages[keep] = *q
+		}
+		keep++
 	}
 	if len(rejected) > 0 {
-		e.startMessageWorker(func() {
+		clear(state.pendingMessages[keep:])
+		state.pendingMessages = state.pendingMessages[:keep]
+		startWorker(func() {
 			for _, q := range rejected {
 				q.panelTarget.reject(q.panelTarget.manager.ActiveSessionID(q.msgSessionKey))
 			}
