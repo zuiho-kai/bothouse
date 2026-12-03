@@ -770,5 +770,165 @@ class SenderUser(unittest.TestCase):
         self.assertNotIn("ms", recs[1])
 
 
+class AsyncAndRewrite(unittest.TestCase):
+    """TTL 异步重建、跨话题历史隔离与预算门控按需改写。"""
+
+    def setUp(self):
+        self.old_wiki = ctxsvc.WIKI
+        self.old_idx = ctxsvc._idx
+        self.old_idx_at = ctxsvc._idx_at
+        self.old_exp = ctxsvc.EXP
+        self.old_prof = ctxsvc._prof
+        self.old_prof_at = ctxsvc._prof_at
+        self.old_prof_src = ctxsvc._prof_src
+        ctxsvc._prev.clear()
+
+    def tearDown(self):
+        ctxsvc.WIKI = self.old_wiki
+        ctxsvc._idx = self.old_idx
+        ctxsvc._idx_at = self.old_idx_at
+        ctxsvc.EXP = self.old_exp
+        ctxsvc._prof = self.old_prof
+        ctxsvc._prof_at = self.old_prof_at
+        ctxsvc._prof_src = self.old_prof_src
+        ctxsvc._prev.clear()
+
+    def test_index_ttl_refreshes_in_background_without_blocking(self):
+        import time, threading
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            root = Path(d)
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            first = ctxsvc._index(root)
+            (root / "infra" / "vps.md").write_text("---\ndescription: VPS\n---\n- 代理端口 9999\n", encoding="utf-8")
+            entered, release = threading.Event(), threading.Event()
+            orig_index = ctxsvc.search.Index
+
+            def slow_index(r):
+                entered.set()
+                release.wait(timeout=2)
+                return orig_index(r)
+
+            ctxsvc._idx_at[root] = time.time() - ctxsvc.TTL - 1
+            with patch.object(ctxsvc.search, "Index", slow_index):
+                t0 = time.perf_counter()
+                got = ctxsvc._index(root)
+                elapsed = time.perf_counter() - t0
+                self.assertIs(got, first, "TTL 到期应立即返回旧索引，不阻塞当前请求")
+                self.assertLess(elapsed, 0.2)
+                self.assertTrue(entered.wait(timeout=1.0), "后台线程应启动重建")
+                release.set()
+            for _ in range(50):
+                if ctxsvc._idx.get(root) is not first:
+                    break
+                time.sleep(0.02)
+            self.assertIsNot(ctxsvc._idx.get(root), first, "后台重建完成后应切换到新索引")
+
+    def test_profiles_ttl_refreshes_in_background_without_blocking(self):
+        import time, threading
+        with tempfile.TemporaryDirectory() as e:
+            ctxsvc.EXP = Path(e)
+            ctxsvc._prof, ctxsvc._prof_at, ctxsvc._prof_src = {}, 0.0, None
+            log = Path(e) / "push.jsonl"
+            rows = [json.dumps({"key": "discord:p1", "user": True, "refs": ["proj/a.md:1#x"]}) for _ in range(5)]
+            rows.append(json.dumps({"key": "discord:other", "user": True, "refs": ["other/b.md:1#y"]}))
+            log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+            first = ctxsvc._profiles()
+            self.assertEqual(first.get("discord:p1"), ("proj",))
+            entered, release = threading.Event(), threading.Event()
+            orig_compute = ctxsvc._compute_profiles
+
+            def slow_compute(p):
+                entered.set()
+                release.wait(timeout=2)
+                return {"discord:p1": ("newproj",)}
+
+            ctxsvc._prof_at = time.time() - ctxsvc.TTL - 1
+            with patch.object(ctxsvc, "_compute_profiles", slow_compute):
+                t0 = time.perf_counter()
+                got = ctxsvc._profiles()
+                self.assertEqual(got.get("discord:p1"), ("proj",))
+                self.assertLess(time.perf_counter() - t0, 0.2)
+                self.assertTrue(entered.wait(timeout=1.0))
+                release.set()
+            for _ in range(50):
+                if ctxsvc._prof.get("discord:p1") == ("newproj",):
+                    break
+                time.sleep(0.02)
+            self.assertEqual(ctxsvc._profiles().get("discord:p1"), ("newproj",))
+
+    def test_rich_query_skips_prev_and_reply_quote_not_stored(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            p = root / "notes"
+            p.mkdir()
+            (p / "README.md").write_text("x", encoding="utf-8")
+            (p / "a.md").write_text("- 调度 预算 索引 异步 缓存 门控 重排 向量\n", encoding="utf-8")
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            ctxsvc._index(root)
+            # 先发一条回复机器人长文的短回复：引用块正文不应记入 _prev
+            ctxsvc.turn_query("[replying to bot: 调度 预算 异步 向量]\n继续", key="k:iso")
+            self.assertEqual(list(ctxsvc._prev["k:iso"]), ["继续"])
+            # 再发一条实词充足的新话题（>3 个有效词）：不再硬拼前轮词
+            rich = "调度 预算 索引 异步 怎么改"
+            self.assertEqual(ctxsvc.turn_query(rich, key="k:iso"), rich)
+
+    def test_ondemand_rewrite_budget_oov_and_none_skip(self):
+        import time
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as e:
+            root = Path(d)
+            p = root / "notes"
+            p.mkdir()
+            (p / "README.md").write_text("x", encoding="utf-8")
+            (p / "hybrid.md").write_text("---\ndescription: 检索方案\n---\n- hybrid 向量检索与 rerank 对比\n", encoding="utf-8")
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            ctxsvc.EXP = Path(e)
+            ctxsvc.MEMVOTE = Path(e) / "none.py"
+            calls = []
+
+            def fake_call(cfg, q_clean, prev_hint="", timeout=0.85):
+                calls.append((q_clean, prev_hint))
+                if q_clean == "停":
+                    return "NONE"
+                if "hybrud" in q_clean:
+                    return "hybrid 向量检索"
+                return "hybrid 检索方案"
+
+            with patch.object(ctxsvc, "FORUM", None), \
+                    patch.object(ctxsvc, "board", None), \
+                    patch.object(ctxsvc, "PROFILE", ""), \
+                    patch.object(ctxsvc, "MEMVOTE", Path(e) / "none.py"), \
+                    patch.object(ctxsvc, "_rewrite_cfg", return_value={"url": "http://x/v1/chat/completions", "model": "m", "api_key": "", "no_thinking": True}), \
+                    patch.object(ctxsvc, "_rewrite_call", fake_call):
+                # 1) 预算不足 <0.85s 时跳过改写
+                ctxsvc._deadline.at = time.time() + 0.4
+                try:
+                    ctxsvc._maybe_rewrite("停", "k:1", "停", "停")
+                finally:
+                    ctxsvc._deadline.at = None
+                self.assertEqual(calls, [])
+
+                # 2) 纯口令返回 NONE 跳过 wiki 命中
+                out_none = ctxsvc.context({"key": "k:1", "bot": "", "text": "停", "epoch": "e1"})
+                self.assertFalse(any(ctxsvc._hit_page(w) for w in out_none["wiki"]), out_none)
+                self.assertEqual(calls[-1], ("停", ""))
+
+                # 3) 英文错词触发改写并同步放宽 need 词表，使 weak_lines 放行命中行
+                out_oov = ctxsvc.context({"key": "k:1", "bot": "", "text": "为什么不上 hybrud 向量检索 rerank 对比", "epoch": "e2"})
+                self.assertTrue(any("hybrid.md" in w["path"] for w in out_oov["wiki"]), out_oov)
+                self.assertEqual(calls[-1][1], "", "已有足够实词只纠错词时不带前轮历史")
+
+                # 4) 短句追问（有效实词 <=3）带前 1 轮极短线索
+                ctxsvc.context({"key": "k:2", "bot": "", "text": "hybrid 向量 检索 对比", "epoch": "e2a"})
+                ctxsvc.context({"key": "k:2", "bot": "", "text": "有必要吗", "epoch": "e2b"})
+                self.assertEqual(calls[-1][0], "有必要吗")
+                self.assertIn("hybrid", calls[-1][1])
+
+                # 5) 有效实词 >3 且无错词时跳过改写
+                prev_n = len(calls)
+                ctxsvc.context({"key": "k:1", "bot": "", "text": "hybrid 向量 检索 对比", "epoch": "e3"})
+                self.assertEqual(len(calls), prev_n)
+
+
 if __name__ == "__main__":
     unittest.main()
