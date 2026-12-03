@@ -48,11 +48,20 @@ func readDSHImported() ([]DSHImportedMember, bool) {
 	return f.Members, true
 }
 
+// The import outlives the open request, but belongs to this management server.
+func (m *ManagementServer) startDSHMemberWikiImport() {
+	ctx := m.stopCtx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.dshWikiImports.Go(func() { makeDSHMemberWikisOnImport(ctx, m.wizardDataDir, dshWikiImportWait) })
+}
+
 // makeDSHMemberWikisOnImport waits (up to wait) for the plugin, started by `dsh web`, to import the wizard roles
 // and give them ids, then makes their wikis. It runs after the wizard's open step, off the request.
-func makeDSHMemberWikisOnImport(dataDir string, wait time.Duration) []DSHMemberWiki {
+func makeDSHMemberWikisOnImport(ctx context.Context, dataDir string, wait time.Duration) []DSHMemberWiki {
 	deadline := time.Now().Add(wait)
-	for {
+	for ctx.Err() == nil {
 		// wizard-members.json still there = the plugin has not imported this run's roles yet
 		_, pendingErr := os.Stat(dshMembersFile())
 		if members, ok := readDSHImported(); ok && pendingErr != nil {
@@ -60,7 +69,7 @@ func makeDSHMemberWikisOnImport(dataDir string, wait time.Duration) []DSHMemberW
 			if err := registerDSHMembersInGateTeam(dataDir, members); err != nil {
 				slog.Warn("dsh members not added to the gate team file", "error", err)
 			}
-			out := addDSHMemberWikis(context.Background(), dataDir, members)
+			out := addDSHMemberWikis(ctx, dataDir, members)
 			for _, x := range out {
 				if x.Error != "" {
 					slog.Warn("dsh member wiki not made", "member", x.Name, "id", x.ID, "error", x.Error)
@@ -72,8 +81,13 @@ func makeDSHMemberWikisOnImport(dataDir string, wait time.Duration) []DSHMemberW
 			slog.Warn("dsh member wikis not made: the collab plugin did not import the wizard roles", "file", dshImportedFile())
 			return nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(500 * time.Millisecond):
+		}
 	}
+	return nil
 }
 
 // dshMemberAgentType: the wiki engines follow the member's CLI (roleWikiEngines); a DSH-model member is "dsh".

@@ -406,6 +406,6 @@ func (m *ManagementServer) handleSetupDSHOpenDesktop(w http.ResponseWriter, r *h
 		mgmtError(w, http.StatusBadGateway, msg)
 		return
 	}
-	go makeDSHMemberWikisOnImport(m.wizardDataDir, dshWikiImportWait)
+	m.startDSHMemberWikiImport()
 	mgmtJSON(w, http.StatusOK, res)
 }

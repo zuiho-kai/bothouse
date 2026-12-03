@@ -111,6 +111,8 @@ func TestPanelOpenEntryAdoptsTheLaunchdHost(t *testing.T) {
 	w.writeState(t, DSHWeb{URL: "http://127.0.0.1:1/?token=stale#channels", Log: w.defaultLog()})
 
 	m := NewManagementServer(0, "panel-token", nil)
+	t.Setenv("CONEST_COLLAB_DATA", t.TempDir())
+	ownDSHWikiImports(t, m)
 	panel := httptest.NewServer(m.buildHandler(http.NewServeMux()))
 	defer panel.Close()
 	req, err := http.NewRequest(http.MethodPost, panel.URL+"/api/v1/setup/dsh/open", strings.NewReader("{}"))

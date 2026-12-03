@@ -701,7 +701,7 @@ func (m *ManagementServer) handleSetupDSHOpen(w http.ResponseWriter, r *http.Req
 	}
 	// the member ids exist once the plugin in `dsh web` has imported the roles: the wikis are named after them
 	if !web.Starting {
-		go makeDSHMemberWikisOnImport(m.wizardDataDir, dshWikiImportWait)
+		m.startDSHMemberWikiImport()
 	}
 	mgmtJSON(w, http.StatusOK, web)
 }
