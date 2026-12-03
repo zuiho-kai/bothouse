@@ -652,6 +652,9 @@ func (e *Engine) quotaTick(now time.Time) {
 	if st.Until.IsZero() {
 		return
 	}
+	if st.Until.After(now) && quotaEarlyProbeLocked(e, now, scope) {
+		return
+	}
 	if !st.Until.After(now) {
 		if _, reportsUsage := e.agent.(UsageReporter); e.quotaProbeFn == nil && (!reportsUsage || !usageReporterAvailable(e.agent)) {
 			// No query capability is not a failed query. Let the provider's
@@ -831,6 +834,56 @@ func (e *Engine) quotaTick(now time.Time) {
 // gives back the lead a takeover took and announces the recovery. It reports
 // false when the lead could not be restored; the state is kept so the next tick
 // retries. The caller holds quotaMu (and relayManager.quotaMu, as quotaTick).
+// quotaEarlyProbeLocked checks the real quota while a cooldown is still
+// running. A deadline can come from one error line ("Resets in 166h" on
+// 12-03 while `agy usage` showed 72% weekly left), so when the agent can
+// report usage the measured quota wins: from one retry interval
+// (quotaProbeBackoffMax) after the cooldown starts, usable lifts it, any other
+// answer keeps the recorded deadline and retries one interval later. Returns
+// true when the cooldown was lifted.
+func quotaEarlyProbeLocked(e *Engine, now time.Time, scope quotaScope) bool {
+	st := &e.quotaState
+	if _, reportsUsage := e.agent.(UsageReporter); e.quotaProbeFn == nil && (!reportsUsage || !usageReporterAvailable(e.agent)) {
+		return false
+	}
+	if st.NextProbeAt.IsZero() {
+		// A fresh cooldown is the provider's own answer; give it one retry
+		// interval before measuring, so a lagging usage figure cannot undo
+		// the takeover it just caused.
+		st.NextProbeAt = now.Add(quotaProbeBackoffMax)
+		e.saveQuotaLocked()
+		return false
+	}
+	if st.NextProbeAt.After(now) && !st.NextProbeAt.After(now.Add(quotaProbeBackoffMax)) {
+		return false
+	}
+	quotaDomainsMu.Lock()
+	observedUntil := e.domainUntilLocked(st.Scope)
+	quotaDomainsMu.Unlock()
+	usable, _, err := e.probeQuota(e.ctx)
+	quotaDomainsMu.Lock()
+	if st.Scope != "" && !e.domainUntilLocked(st.Scope).Equal(observedUntil) {
+		// Another role reported exhaustion during the probe: newer evidence.
+		quotaDomainsMu.Unlock()
+		return false
+	}
+	if err != nil || !usable {
+		quotaDomainsMu.Unlock()
+		st.NextProbeAt = now.Add(quotaProbeBackoffMax)
+		e.saveQuotaLocked()
+		slog.Info("quota early probe: still cooling", "project", e.name, "until", st.Until, "usable", usable, "err", err)
+		return false
+	}
+	if st.Scope != "" {
+		e.saveDomainLocked(st.Scope, time.Time{})
+	}
+	if account := scope.accountScope().key(); account != st.Scope && e.domainUntilLocked(account).After(now) {
+		e.saveDomainLocked(account, time.Time{})
+	}
+	quotaDomainsMu.Unlock()
+	return e.quotaRestoredLocked(now, "quota early probe: restored")
+}
+
 func (e *Engine) quotaRestoredLocked(now time.Time, event string) bool {
 	st := &e.quotaState
 	st.ProbeRound = 0
