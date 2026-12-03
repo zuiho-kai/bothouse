@@ -2278,7 +2278,7 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 			e.interactiveMu.Unlock()
 			return
 		}
-		e.rejectOtherPanelTargetsLocked(state, sessions, session)
+		state.rejectOtherPanelTargetsLocked(sessions, session, e.startMessageWorker)
 		placeholder = queueAwaitsStartLocked(state)
 		alive := state.agentSession != nil && state.agentSession.Alive()
 		var first queuedMessage
