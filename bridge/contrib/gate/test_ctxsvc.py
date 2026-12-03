@@ -869,9 +869,13 @@ class AsyncAndRewrite(unittest.TestCase):
             # 先发一条回复机器人长文的短回复：引用块正文不应记入 _prev
             ctxsvc.turn_query("[replying to bot: 调度 预算 异步 向量]\n继续", key="k:iso")
             self.assertEqual(list(ctxsvc._prev["k:iso"]), ["继续"])
-            # 再发一条实词充足的新话题（>3 个有效词）：不再硬拼前轮词
+            # 前轮本身带索引里有的实词；下一句有效实词 >3 时不再把这些词拼回去
+            ctxsvc.turn_query("缓存 门控 重排 向量", key="k:iso")
             rich = "调度 预算 索引 异步 怎么改"
-            self.assertEqual(ctxsvc.turn_query(rich, key="k:iso"), rich)
+            got = ctxsvc.turn_query(rich, key="k:iso")
+            self.assertEqual(got, rich)
+            self.assertNotIn("缓存", got)
+            self.assertNotIn("门控", got)
 
     def test_ondemand_rewrite_budget_oov_and_none_skip(self):
         import time

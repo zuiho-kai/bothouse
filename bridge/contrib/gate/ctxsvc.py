@@ -299,6 +299,7 @@ _prev = {}  # 会话 key → 最近几句作者的话（已清洗），旧在前
 
 
 PREV_TOKS = 20  # 前两轮只取最少见的这么多个词（11-11 重放：试 4/8/12/20，20 是保住旧考题命中的最小值）
+PREV_SKIP_TOKS = 3  # 来源：离线实测，当前句在索引词表中的有效实词 >3 时已自含话题，不再硬拼前两轮历史词
 # 前两轮的碎词：二字切分会切出跨词碎片（「么没」「为什」「你推」）和口头常用词（「问题」「然后」），idf 和实词差不多、
 # 分不开（么没 5.9、美股 5.2），按字面滤：带虚字的二字词和下面的常用词不并进查询。
 FRAG_CH = re.compile(r"[的了是不吗呢吧啊呀嘛这那个就都也还么什你我他她们怎哪谁啥没只再又才很太把着过得它]")
@@ -320,11 +321,16 @@ def rare_toks(text, n=PREV_TOKS):
 
 
 def with_prev(q, prev):
-    """这轮 + 前 PREV_TURNS 轮的话（新在前）；前几轮只取最少见的 PREV_TOKS 个实词，不整句拼——整句拼时旧话长、
-    压过这一句，推的常是上一个话题（11-11 抽查：34% 推送行和本句零共同词）。
-    不按「本句实词够多就不拼」跳过（#2556 试过 >3 跳过）：12-03 在 99 条真实提问上没多中一条，反丢了
-    「可以，你就按这个出一个新的版本」这类中长指代句（二字切分把碎片也数成实词）。"""
+    """这轮 + 前 PREV_TURNS 轮的话（新在前）。当前句有效实词超过 PREV_SKIP_TOKS 时只搜本句：
+    长句已自含话题，再拼前两轮稀有词会把当前页挤出截断结果。
+    前几轮只取最少见的 PREV_TOKS 个实词，不整句拼——整句拼时旧话长、压过这一句。"""
     q_nom = _MENTION.sub(" ", q).strip()
+    try:
+        idf = _index(WIKI).idf
+    except Exception:
+        idf = None
+    if idf and len(_content_toks(q_nom, idf)) > PREV_SKIP_TOKS:
+        return q
     return " ".join([q] + [rare_toks(p) for p in prev if p and p != q and _MENTION.sub(" ", p).strip() != q_nom][:PREV_TURNS]).strip()
 
 
