@@ -42,13 +42,22 @@ func (s *bridgeDelayedAudio) Synthesize(ctx context.Context, _ string, _ TTSSynt
 	return b, "wav", nil
 }
 
+// ACP advertises strict resume; the engine closes its process immediately
+// after an ordinary successful turn while preserving its conversation.
+type bridgeResumableAgent struct{ *resultAgent }
+
+func (*bridgeResumableAgent) SupportsStrictResume() bool { return true }
+func (a *bridgeResumableAgent) StartSessionStrict(ctx context.Context, id string) (AgentSession, error) {
+	return a.StartSession(ctx, id)
+}
+
 func TestBridgePrivateMediaThroughEngine(t *testing.T) {
 	for _, mode := range []string{"image-then-late-audio", "failure", "stop", "reconnect", "text-only", "expired"} {
 		t.Run(mode, func(t *testing.T) {
 			bs, url := startTestBridge(t, "")
 			bp := bs.NewPlatform("house")
 			agent := &bridgeControlledSession{resultAgentSession: resultAgentSession{events: make(chan Event, 8)}, prompts: make(chan string, 4)}
-			e := NewEngine("house", &resultAgent{session: agent}, []Platform{bp}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+			e := NewEngine("house", &bridgeResumableAgent{&resultAgent{session: agent}}, []Platform{bp}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
 			bs.RegisterEngine("house", e, bp)
 			synth := &bridgeDelayedAudio{release: make(chan struct{}), fail: mode == "failure"}
 			cfg := &TTSCfg{Enabled: mode != "text-only", TTS: synth}
@@ -130,6 +139,21 @@ func TestBridgePrivateMediaThroughEngine(t *testing.T) {
 			if !ok || len(pending) != 1 || pending[0] != id || end["parts"] != float64(1) || end["outcome"] != "answered" {
 				t.Fatal(end)
 			}
+			// Hold the provider until the production strict-resume lifecycle
+			// has actually closed the agent process and retired its state.
+			expiresAt := time.Now().Add(4 * time.Second)
+			for {
+				e.interactiveMu.Lock()
+				retired := len(e.interactiveStates) == 0
+				e.interactiveMu.Unlock()
+				if retired {
+					break
+				}
+				if time.Now().After(expiresAt) {
+					t.Fatal("resumable process did not retire")
+				}
+				time.Sleep(time.Millisecond)
+			}
 			switch mode {
 			case "reconnect":
 				replacement := dialWS(t, url, nil)
@@ -140,13 +164,7 @@ func TestBridgePrivateMediaThroughEngine(t *testing.T) {
 				}
 			case "stop":
 				// Use the ordinary engine stop entry with the same interactive session.
-				e.interactiveMu.Lock()
-				var key string
-				for k := range e.interactiveStates {
-					key = k
-				}
-				e.interactiveMu.Unlock()
-				if !e.stopInteractiveSession(key, nil, nil) {
+				if !e.stopInteractiveSession(e.interactiveKeyForSessionKey("reader:chat"), nil, nil) {
 					t.Fatal("stop did not find session")
 				}
 				if f := next("end"); f["type"] != "private_turn_media" || f["outcome"] != "cancelled" || f["media_id"] != id {

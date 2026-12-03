@@ -323,10 +323,11 @@ func (bs *BridgeServer) ConnectedAdapters() []string {
 // BridgePlatform implements core.Platform for a single project.
 // It is a lightweight handle; the actual WebSocket server lives in BridgeServer.
 type BridgePlatform struct {
-	server     *BridgeServer
-	project    string
-	handler    MessageHandler
-	navHandler CardNavigationHandler
+	mediaWorkers bridgeMediaWorkers
+	server       *BridgeServer
+	project      string
+	handler      MessageHandler
+	navHandler   CardNavigationHandler
 }
 
 // Compile-time interface checks.

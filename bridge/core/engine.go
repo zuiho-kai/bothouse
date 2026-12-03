@@ -596,7 +596,6 @@ type interactiveState struct {
 	// not complete successfully") is then only logged, not sent to the channel. Cleared when
 	// the next turn starts. Guarded by mu.
 	turnCancelled bool
-	mediaCancels  map[*bridgeTurnReceipt]context.CancelFunc
 
 	// currentJobID: the timer job this turn is running (a workspace-handback wake settles
 	// against it, team_report_delivery.go); empty for a user turn. Guarded by mu.
@@ -806,7 +805,6 @@ func (s *interactiveState) markStopped() {
 		return
 	}
 	s.stopped = true
-	s.cancelBridgeMediaLocked()
 	if s.stopCh == nil {
 		s.stopCh = make(chan struct{})
 	}

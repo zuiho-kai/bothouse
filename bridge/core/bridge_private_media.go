@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"slices"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -175,32 +176,35 @@ func scheduleBridgeAudio(e *Engine, t *interactiveTurn, p Platform, text string,
 	if !slices.Contains(r.media.kinds, "audio") || text == "" || (e.tts.MaxTextLen > 0 && utf8.RuneCountInString(text) > e.tts.MaxTextLen) {
 		return
 	}
-	ctx, cancel := context.WithDeadline(t.outputCtx, r.media.deadline)
-	disconnect := context.AfterFunc(r.adapter.lifetime, cancel)
+	bp, ok := p.(*BridgePlatform)
+	if !ok {
+		return
+	}
 	state := t.state
 	state.mu.Lock()
-	if state.stopped || state.turnCancelled || state.capacityFailed || state.mediaCancels[r] != nil {
-		state.mu.Unlock()
-		disconnect()
-		cancel()
+	stopped := state.stopped || state.turnCancelled || state.capacityFailed
+	state.mu.Unlock()
+	if stopped {
 		return
 	}
-	if state.mediaCancels == nil {
-		state.mediaCancels = make(map[*bridgeTurnReceipt]context.CancelFunc)
-	}
-	state.mediaCancels[r] = cancel
-	state.mu.Unlock()
-	cleanup := func() {
-		disconnect()
-		cancel()
-		state.mu.Lock()
-		delete(state.mediaCancels, r)
-		state.mu.Unlock()
-	}
+	ctx, cancel := context.WithDeadline(t.outputCtx, r.media.deadline)
+	disconnect := context.AfterFunc(r.adapter.lifetime, cancel)
 	item := r.acceptMedia(ctx, "audio")
 	if item == nil {
-		cleanup()
+		disconnect()
+		cancel()
 		return
+	}
+	state.mu.Lock()
+	if state.stopped || state.turnCancelled || state.capacityFailed {
+		cancel()
+	}
+	bp.mediaWorkers.track(r, bridgeMediaWorker{session: t.sessionKey, state: state, cancel: cancel})
+	state.mu.Unlock()
+	cleanup := func() {
+		bp.mediaWorkers.remove(r)
+		disconnect()
+		cancel()
 	}
 	rc := *t.replyCtx.(*bridgeReplyCtx)
 	rc.audioItem = item
@@ -218,10 +222,53 @@ func scheduleBridgeAudio(e *Engine, t *interactiveTurn, p Platform, text string,
 	}()
 }
 
-func (s *interactiveState) cancelBridgeMediaLocked() {
-	for _, cancel := range s.mediaCancels {
-		cancel()
+// Speech admitted on a live Bridge socket outlives ordinary retirement of
+// a resumable agent process. Keep explicit /stop addressable by session even
+// once the idle agent state has been removed. The server's 12 slots bound it.
+type bridgeMediaWorker struct {
+	session string
+	state   *interactiveState
+	cancel  context.CancelFunc
+}
+
+type bridgeMediaWorkers struct {
+	mu     sync.Mutex
+	active map[*bridgeTurnReceipt]bridgeMediaWorker
+}
+
+func (w *bridgeMediaWorkers) track(r *bridgeTurnReceipt, worker bridgeMediaWorker) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.active == nil {
+		w.active = make(map[*bridgeTurnReceipt]bridgeMediaWorker)
 	}
+	w.active[r] = worker
+}
+func (w *bridgeMediaWorkers) remove(r *bridgeTurnReceipt) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.active, r)
+}
+func (w *bridgeMediaWorkers) stop(session string, want *interactiveState) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	stopped := false
+	for _, worker := range w.active {
+		if worker.session == session && (want == nil || worker.state == want) {
+			worker.cancel()
+			stopped = true
+		}
+	}
+	return stopped
+}
+func cancelBridgeSessionMedia(e *Engine, session string, want *interactiveState) bool {
+	stopped := false
+	for _, p := range e.platforms {
+		if bp, ok := p.(*BridgePlatform); ok && bp.mediaWorkers.stop(session, want) {
+			stopped = true
+		}
+	}
+	return stopped
 }
 
 // Only images carried on this actual agent EventResult can enter this route.
