@@ -125,6 +125,9 @@ type Config struct {
 	// ReplyCheck: the reply-exit fact check (contrib/hooks/reply-check.py, #2259). The hook reads this section of
 	// config.toml itself on every reply; the bridge only shows and flips the switch.
 	ReplyCheck ReplyCheckConfig `toml:"reply_check"`
+	// ExitCompare: every product handed to the user is compared side by side with its original or an approved
+	// sample first (contrib/gate/deliver.py, #2287). The script reads this section of config.toml itself.
+	ExitCompare ExitCompareConfig `toml:"exit_compare"`
 	// Cleanup: the janitor (core/janitor.go, #1825). On unless enabled = false; dirs adds places
 	// whose children nobody touched for a week are removed, on top of the bridge's own (bgrun runs,
 	// iso-check test dirs, walkthrough runs).
@@ -286,6 +289,18 @@ type ReplyCheckConfig struct {
 	Enabled bool   `toml:"enabled,omitempty"`
 	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as above
 	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	APIKey  string `toml:"api_key,omitempty"`
+}
+
+// ExitCompareConfig: the delivery exit checks every product, not only those registered (#2287; user 12-03「有没有通用化
+// 方案」「可以」「要考虑不同场景，包括别人单模型配置，怎么选择模型，功能默认是否关闭」). Off by default (user 12-02
+// 「默认关闭，进入统一控制页」). Judge = who compares: "" picks an installed CLI from another vendor than the author
+// (codex, gemini, claudecode), else the API below, else the author's own vendor in a clean session.
+type ExitCompareConfig struct {
+	Enabled bool   `toml:"enabled,omitempty"`
+	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | "" (automatic)
+	Model   string `toml:"model,omitempty"`    // model for the judge; "" = the CLI's default
+	BaseURL string `toml:"base_url,omitempty"` // judge=api: OpenAI-compatible endpoint
 	APIKey  string `toml:"api_key,omitempty"`
 }
 

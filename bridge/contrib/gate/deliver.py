@@ -192,7 +192,7 @@ def approve(nid, file, quote, locked=()):
     return _change(nid, lambda rec: rec.setdefault("approvals", []).append(one))
 
 
-def add_compare(nid, product, against, diffs, said=()):
+def add_compare(nid, product, against, diffs, said=(), judge="", same=False):
     """记一份对照件：成品 product 对着原件或认可样 against 比出的差别 diffs（最大的三处），追加到 compares。
     said 和 diffs 一一对应：这处差别落在用户原话点名要的东西上时，是那句原话片段；不是就空串（#2225）。"""
     said = list(said or [])
@@ -200,12 +200,65 @@ def add_compare(nid, product, against, diffs, said=()):
     pairs = [x for x in pairs if x[0]]
     one = {"product": _norm(product), "sha256": sha256_of(product), "against": _norm(against),
            "diffs": [d for d, _ in pairs], "said": [w for _, w in pairs], "at": _now()}
+    if judge:  # #2287：谁比的、是不是和干活的同一家（同家时给用户的话里说明）
+        one.update(judge=judge, same_vendor=bool(same))
     return _change(nid, lambda rec: rec.setdefault("compares", []).append(one))
 
 
+def skip(nid, product, reason):
+    """#2287 这件成品不比了：理由带成品指纹记进 skips，成品一改就要重写；理由随成品给用户看，每次跳过记一行计数。"""
+    reason = " ".join(str(reason or "").split())
+    if not reason:
+        raise Refused("要写跳过理由：board compare <编号> --skip \"<为什么不用比>\" --product <成品>")
+    product = _norm(product or "")
+    if not product or _is_link(product) or not Path(product).expanduser().is_file():
+        raise Refused(f"跳过也要指明本机成品文件（--product）：{product or '没给'}")
+    one = {"product": product, "sha256": sha256_of(product), "reason": reason, "at": _now()}
+    rec = _change(nid, lambda r: r.setdefault("skips", []).append(one))
+    _trial_log("skip", f"#{rec['id']} {reason}", product)
+    return rec
+
+
+def _skip_of(rec, sha):
+    return next((k for k in reversed(rec.get("skips") or []) if sha and k.get("sha256") == sha), None)
+
+
+def _trials():
+    """hooks/gate_trials.py（先只记录、回放达标才拦的登记表）：装好后和本文件平铺同目录，仓库里在 ../hooks。"""
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    for d in (here, here.parent / "hooks"):
+        f = d / "gate_trials.py"
+        if f.is_file():
+            spec = importlib.util.spec_from_file_location("gate_trials", str(f))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+TRIAL = "exit-default"  # #2287 没登记的成品也查：新检查，回放达标前只记录不拦
+
+
+def _trial_log(action, why, text=""):
+    with suppress(Exception):
+        gt = _trials()
+        if gt is not None:
+            gt.log(TRIAL, action, os.environ.get("CC_SESSION_KEY", ""), why, text)
+
+
+def _may_block():
+    with suppress(Exception):
+        gt = _trials()
+        return bool(gt and gt.may_block(TRIAL))
+    return False
+
+
 # ---- 对照件：干净模型把成品和原件并排比，写最大的三处差别 ----
-MODEL = "sonnet"
+MODEL = "sonnet"         # judge=claudecode 且没配 model 时用
 TIMEOUT = 300
+VENDORS = ("codex", "gemini", "claudecode")  # 自动挑对照人的先后（#2287）；api 排最后
+CLI_BIN = {"codex": "codex", "gemini": "gemini", "claudecode": "claude"}
 TEXT_MAX = 60000        # 文字材料最多喂这么多字，超出的截掉并写明
 IMG_MAX = 3 << 20       # 图片超过这么大先缩小再喂
 FRAMES = 6              # 视频按时长均匀抽这么多帧
@@ -297,38 +350,156 @@ def _material(label, src):
     return [{"type": "text", "text": f"【{label}】（文字，全文如下）\n{text[:TEXT_MAX]}{more}"}]
 
 
-def _ask_model(content):
-    """不带工具、不读设置、不挂 hook 的 claude -p 问一次（写法同 lead/_added_judge.py；有图所以走 stream-json）。
-    返回 (差别列表, 每条点到的用户原话片段)；没装 claude、超时、输出读不出都算没比成（Refused），不编差别。"""
-    msg = {"type": "user", "message": {"role": "user", "content": content}}
+def _config():
+    """config.toml 的 [exit_compare]（#2287）。读不了按全默认（开关关）。3.11 以下没有 tomllib，只认这一节的简单 key = 值。"""
+    path = os.environ.get("CC_CONFIG_PATH") or os.path.join(
+        os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.expanduser("~/.bothouse"), "config.toml")
     try:
-        p = subprocess.run(["claude", "-p", "--model", MODEL, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-                            "--no-session-persistence", "--system-prompt", SYSTEM, "--input-format", "stream-json",
-                            "--output-format", "stream-json", "--verbose"],
-                           input=json.dumps(msg, ensure_ascii=False) + "\n", capture_output=True, text=True,
-                           timeout=TIMEOUT, cwd=tempfile.gettempdir())
-        res = None
-        for l in p.stdout.splitlines():
-            with suppress(ValueError):
-                j = json.loads(l)
-                if isinstance(j, dict) and j.get("type") == "result":
-                    res = j
-        if res is None or p.returncode != 0 or res.get("is_error"):
-            raise RuntimeError(f"claude 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[-200:]}")
-        txt = (res.get("result") or "").strip()
-        j = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
-        raw = (j.get("diffs") if isinstance(j, dict) else None) or []
-        said = (j.get("said") if isinstance(j, dict) else None) or []
-        pairs = [(" ".join(str(d).split()), " ".join(str(said[k] if k < len(said) else "").split()))
-                 for k, d in enumerate(raw)]
-        pairs = [x for x in pairs if x[0]][:3]
-        if not pairs:
-            raise ValueError("结果里没有 diffs")
-        return [d for d, _ in pairs], [w for _, w in pairs]
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    try:
+        import tomllib
+        return (tomllib.loads(raw).get("exit_compare") or {})
+    except ImportError:
+        pass
+    except ValueError:
+        return {}
+    out, inside = {}, False
+    for line in raw.splitlines():
+        t = line.strip()
+        if t.startswith("["):
+            inside = t == "[exit_compare]"
+            continue
+        m = inside and re.match(r'(\w+)\s*=\s*(.+?)\s*(?:#.*)?$', t)
+        if m:
+            v = m.group(2)
+            out[m.group(1)] = v == "true" if v in ("true", "false") else v.strip('"\'')
+    return out
+
+
+def enabled():
+    """「交付前并排对照」开着没有（bothouse features 的 exit_compare.enabled，默认关）。"""
+    return _config().get("enabled") is True
+
+
+def judge_for(author=None, cfg=None, which=shutil.which):
+    """#2287 谁来比：(judge, model, 同家否)。judge ∈ codex / gemini / claudecode / api；一家都用不了返回 (None, "", False)。
+    用户在 [exit_compare] 填了 judge 就用它；没填：本机装了的 CLI 和配好的 api 里去掉作者那家，按 VENDORS、api 的顺序取第一个；
+    只剩作者那家（别人只配了一家）就用它的干净会话，标同家。作者那家 = CC_AGENT（桥给每个角色会话设的 agent 类型）。"""
+    got = judges(author, cfg, which)
+    return got[0] if got else (None, "", False)
+
+
+def judges(author=None, cfg=None, which=shutil.which):
+    """judge_for 的全部候选，按先后：前一个调不通（如装了 gemini 却没配 key）就换下一个，同家的排最后。"""
+    cfg = _config() if cfg is None else cfg
+    author = author if author is not None else os.environ.get("CC_AGENT", "")
+    model = str(cfg.get("model") or "")
+    have = [v for v in VENDORS if which(CLI_BIN[v])]
+    if cfg.get("base_url") and cfg.get("api_key"):
+        have.append("api")
+    want = str(cfg.get("judge") or "")
+    if want:
+        return [(want, model, want == author)] if want in have else []
+    return [(v, model, False) for v in have if v != author] + ([(author, model, True)] if author in have else [])
+
+
+def _texts_imgs(content, d):
+    """内容块拆成文字和落盘的图片路径（codex / gemini 只收文件）。"""
+    texts, imgs = [], []
+    for c in content:
+        if c.get("type") == "text":
+            texts.append(c["text"])
+        elif c.get("type") == "image":
+            ext = {"image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}.get(c["source"]["media_type"], ".jpg")
+            f = Path(d) / f"img{len(imgs) + 1}{ext}"
+            f.write_bytes(base64.b64decode(c["source"]["data"]))
+            imgs.append(str(f))
+            texts.append(f"（第 {len(imgs)} 张图：{f.name}）")
+    return "\n\n".join(texts), imgs
+
+
+def _parse(txt):
+    j = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
+    raw = (j.get("diffs") if isinstance(j, dict) else None) or []
+    said = (j.get("said") if isinstance(j, dict) else None) or []
+    pairs = [(" ".join(str(d).split()), " ".join(str(said[k] if k < len(said) else "").split())) for k, d in enumerate(raw)]
+    pairs = [x for x in pairs if x[0]][:3]
+    if not pairs:
+        raise ValueError("结果里没有 diffs")
+    return [d for d, _ in pairs], [w for _, w in pairs]
+
+
+def _ask_codex(content, model):
+    with tempfile.TemporaryDirectory(prefix="deliver-codex-") as d:
+        text, imgs = _texts_imgs(content, d)
+        out = Path(d) / "out.txt"
+        args = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-C", d, "-o", str(out)]
+        args += [x for f in imgs for x in ("-i", f)] + (["-m", model] if model else []) + ["-"]
+        p = subprocess.run(args, input=SYSTEM + "\n\n" + text, capture_output=True, text=True, timeout=TIMEOUT, cwd=d)
+        if p.returncode != 0 or not out.is_file():
+            raise RuntimeError(f"codex 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[-200:]}")
+        return _parse(out.read_text(encoding="utf-8"))
+
+
+def _ask_gemini(content, model):
+    with tempfile.TemporaryDirectory(prefix="deliver-gemini-") as d:
+        text, imgs = _texts_imgs(content, d)
+        prompt = SYSTEM + "\n\n" + text + "".join(f" @{Path(f).name}" for f in imgs)
+        args = ["gemini", "-p", prompt, "-o", "json", "--approval-mode", "plan"] + (["-m", model] if model else [])
+        p = subprocess.run(args, capture_output=True, text=True, timeout=TIMEOUT, cwd=d)
+        if p.returncode != 0:
+            raise RuntimeError(f"gemini 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[-200:]}")
+        with suppress(ValueError):
+            return _parse(json.loads(p.stdout).get("response") or "")
+        return _parse(p.stdout)
+
+
+def _ask_api(content, model, cfg):
+    """OpenAI 兼容接口，只喂文字（图换成一句说明）：能不能看图各家不一，没核过的不喂。"""
+    import urllib.request
+    text = "\n\n".join(c["text"] if c.get("type") == "text" else "（这里有一张图，你看不到，按看不到处理）" for c in content)
+    body = {"model": model or "deepseek-chat", "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}]}
+    req = urllib.request.Request(str(cfg["base_url"]).rstrip("/") + "/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"content-type": "application/json", "authorization": f"Bearer {cfg['api_key']}"})
+    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        return _parse(json.loads(r.read())["choices"][0]["message"]["content"])
+
+
+def _ask_model(content, judge="claudecode", model="", cfg=None):
+    """按 judge 分派（#2287）；返回 (差别列表, 每条点到的用户原话片段)。没装、超时、输出读不出都算没比成（Refused），不编差别。"""
+    try:
+        if judge == "codex":
+            return _ask_codex(content, model)
+        if judge == "gemini":
+            return _ask_gemini(content, model)
+        if judge == "api":
+            return _ask_api(content, model, cfg if cfg is not None else _config())
+        return _ask_claude(content, model or MODEL)
     except Refused:
         raise
     except Exception as e:  # noqa: BLE001
-        raise Refused(f"干净模型没比成（{type(e).__name__}: {str(e)[:200]}），没记对照件；过一会儿重跑")
+        raise Refused(f"对照模型（{judge}）没比成（{type(e).__name__}: {str(e)[:200]}），没记对照件；过一会儿重跑")
+
+
+def _ask_claude(content, model=MODEL):
+    """不带工具、不读设置、不挂 hook 的 claude -p 问一次（写法同 lead/_added_judge.py；有图所以走 stream-json）。"""
+    msg = {"type": "user", "message": {"role": "user", "content": content}}
+    p = subprocess.run(["claude", "-p", "--model", model, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
+                        "--no-session-persistence", "--system-prompt", SYSTEM, "--input-format", "stream-json",
+                        "--output-format", "stream-json", "--verbose"],
+                       input=json.dumps(msg, ensure_ascii=False) + "\n", capture_output=True, text=True,
+                       timeout=TIMEOUT, cwd=tempfile.gettempdir())
+    res = None
+    for l in p.stdout.splitlines():
+        with suppress(ValueError):
+            j = json.loads(l)
+            if isinstance(j, dict) and j.get("type") == "result":
+                res = j
+    if res is None or p.returncode != 0 or res.get("is_error"):
+        raise RuntimeError(f"claude 退出码 {p.returncode}：{(p.stderr or p.stdout).strip()[-200:]}")
+    return _parse((res.get("result") or "").strip())
 
 
 def _handoff_quotes(nid):
@@ -442,14 +613,31 @@ def compare(nid, product=None, quotes=()):
     kind = "原件" if against in (rec.get("refs") or []) else "用户认可过的样品"
     content = [{"type": "text", "text": "【用户原话】\n" + "\n".join(dict.fromkeys(said))}]
     content += _material(kind, against) + _material("成品", product)
+    if enabled():
+        cfg, why = _config(), []
+        for judge, model, same in judges(cfg=cfg):
+            try:
+                diffs, said = _ask_model(content, judge, model, cfg)
+            except Refused as e:
+                why.append(str(e))
+                continue
+            return add_compare(nid, product, against, diffs, said, judge, same)
+        _trial_log("nojudge", f"#{nid} 没有能用的对照模型：" + "；".join(why), product)
+        raise Refused("没有能用的对照模型：" + ("；".join(why) or "codex、gemini、claude 都没装，[exit_compare] 也没配 api"))
     diffs, said = _ask_model(content)
     return add_compare(nid, product, against, diffs, said)
 
 
 def diff_text(c):
     """一份对照件写成跟成品一起交给用户的那段话。"""
+    same = f"\n（这次是 {c.get('judge')} 比的，和干活的同一家：本机只配了这一家）" if c.get("same_vendor") else ""
     return (f"和「{os.path.basename(str(c.get('against') or '')) or '原件'}」并排比，最大的差别：\n"
-            + "\n".join(f"{k}. {d}" for k, d in enumerate(c.get("diffs") or [], 1)))
+            + "\n".join(f"{k}. {d}" for k, d in enumerate(c.get("diffs") or [], 1)) + same)
+
+
+def skip_text(k):
+    """跳过对照的那份成品，交给用户时带的一句（#2287：理由用户看得到）。"""
+    return f"【没比过】{os.path.basename(str(k.get('product') or ''))} 没有和原件并排比，理由：{k.get('reason')}"
 
 
 def hits(c):
@@ -533,6 +721,27 @@ def exit_check(files, msg="", nid=None):
         ours = [f for f in files if not _is_link(f) and Path(f).expanduser().is_file()]
         if (rec.get("refs") or rec.get("approvals")) and ours:
             todo[str(nid)] = (dict(rec, id=str(nid)), ours[0])
+    if enabled():
+        # #2287 默认全查：没命中任何记录的本机文件也是交给用户的成品（#2279 首屏截图没登记，整套对照没管到它）
+        covered = {os.path.realpath(os.path.expanduser(str(v[1]))) for v in todo.values()}
+        for f in files:
+            if _is_link(f) or not Path(f).expanduser().is_file() or os.path.realpath(os.path.expanduser(f)) in covered:
+                continue
+            rec = load(nid) if nid is not None else None
+            rid = str(nid) if nid is not None else "?"
+            k = _skip_of(rec or {}, sha256_of(f))
+            if k:
+                passed.append({"id": rid, "file": f, "compare": {"diffs": [skip_text(k)]}, "text": skip_text(k)})
+                continue
+            if any(q in str(msg or "") for q in "？?"):
+                continue  # 小样带问话：照旧放行
+            why = (f"【成品没对照】#{rid} 的成品 {f} 没有原件、也没有用户认过的样，可以三选一：有原件或找到同类真样本就 "
+                   f"board stage {rid} 样 --product <成品> --ref <原件或样本>，再 board compare {rid}；找不到就只交一小段样，"
+                   f"话里带一句问话；确实不用比就 board compare {rid} --skip \"<理由>\" --product <成品>（理由会跟成品一起给用户看）")
+            if _may_block():
+                problems.append(why)
+            else:
+                _trial_log("observe", why, f)
     for rid, (rec, f) in todo.items():
         name = f"#{rid}「{rec.get('title') or ''}」的成品 {f}"
         if rows and rid == str(nid):
@@ -541,6 +750,10 @@ def exit_check(files, msg="", nid=None):
                 problems += bad
                 continue
         if not (rec.get("refs") or rec.get("approvals")):
+            k = _skip_of(rec, sha256_of(f))
+            if k:
+                passed.append({"id": rid, "file": f, "compare": {"diffs": [skip_text(k)]}, "text": skip_text(k)})
+                continue
             if not any(q in str(msg or "") for q in "？?"):
                 problems.append(f"【没有原件也没有认可样】{name}：没有原件、用户也没认过样，只许发最小的一段样，"
                                 f"话里带一句问话（问用户这样行不行）。有原件就 board stage {rid} {rec.get('stage') or '样'} "
@@ -561,7 +774,7 @@ def exit_check(files, msg="", nid=None):
     return problems, passed
 
 
-def handback_block(nid, files=()):
+def handback_block(nid, files=(), msg="？"):
     """#2225 工作区交回（ws-up --report）前的对照：比出的差别落在用户点名的东西上就退回工作区，到不了验收人和用户。
     成品取登记的 product，没登记就取交回带的第一个本机文件；没有对照件就当场跑一次 compare。
     没原件也没认可样、或对照没跑成（比不出）：放行，打一行提示。返回拦下的理由，不拦返回空串。"""
@@ -569,7 +782,12 @@ def handback_block(nid, files=()):
     rec = load(nid) or {}
     rows = handoff_orig_rows(nid)
     if not (rec.get("refs") or rec.get("approvals") or rows):
-        return ""
+        if not enabled():
+            return ""
+        # #2287 默认全查：没原件没认可样的交回也过出口（只记录模式下只写一行，不拦）
+        ours = [f for f in files if f and not _is_link(f) and Path(f).expanduser().is_file()]
+        problems, _ = exit_check(ours, msg, nid)
+        return "\n".join(problems)
     ours = [f for f in files if f and not _is_link(f) and Path(f).expanduser().is_file()]
     prod = rec.get("product") or ""
     prod = prod if prod and not _is_link(prod) and Path(prod).expanduser().is_file() else (ours[0] if ours else "")
@@ -628,9 +846,13 @@ def cli(cmd, argv):
             return (f"#{rec['id']} 已记下用户认可（第 {len(rec['approvals'])} 次）：{a['file']}"
                     + ("，不许动：" + "；".join(a["locked"]) if a["locked"] else ""))
         if cmd == "compare":
-            rest, o = _pop_opts(argv, single=("--product",), multi=("--quote",))
+            rest, o = _pop_opts(argv, single=("--product", "--skip"), multi=("--quote",))
             if len(rest) != 1:
-                raise Refused("用法：board compare <编号> [--product 成品文件] [--quote \"<用户原话>\" ...]")
+                raise Refused("用法：board compare <编号> [--product 成品文件] [--quote \"<用户原话>\" ...] [--skip \"<不用比的理由>\"]")
+            if o.get("--skip") is not None:
+                prod = o.get("--product") or (load(int(rest[0].lstrip("#"))) or {}).get("product")
+                rec = skip(rest[0], prod, o["--skip"])
+                return f"#{rec['id']} 记下不比的理由，交给用户时会带上这句：\n" + skip_text(rec["skips"][-1])
             rec = compare(rest[0], o.get("--product"), o["--quote"])
             return (f"#{rec['id']} 已记下对照件（成品 {rec['compares'][-1]['product']}）。发成品时把下面这段原样带在给用户的话里：\n"
                     + diff_text(rec["compares"][-1]))
