@@ -15,11 +15,11 @@ import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
-import { CliLogin, LOGIN_ARGS } from './cli-login.mjs';
+import { AGENT, CliLogin, LOGIN_ARGS, LOGIN_TYPED } from './cli-login.mjs';
 import { CliInstall } from './cli-install.mjs';
 import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
-import { CLIS, CLI_NAMES, Roster, rowToMember } from './roster.mjs';
+import { CLIS, CLI_NAMES, Roster, SUPPORTED, isCli, rowToMember, supportedName } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
 import { avatarImage, checkAvatar } from './avatars.mjs';
 import { AvatarUploads } from './avatar-uploads.mjs';
@@ -270,9 +270,26 @@ export async function apply(ctx, rawConfig) {
   // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
   // in they go to it, and the line in the channel says so.
   const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  // #2351: the CLIs bothouse can drive come from the bridge itself (`bothouse setup supported`), not from a copy
+  // here: each one gets a cli id (Claude Code keeps its id claude, the others use the bridge's agent type), the
+  // name its member gets, and what the login / check code needs to know about it.
+  const applySupported = (list) => {
+    for (const s of list) {
+      const cli = s.agent_type === 'claudecode' ? 'claude' : s.agent_type;
+      SUPPORTED.set(cli, { agent_type: s.agent_type, label: s.label, bins: s.bins ?? [], install: s.install ?? '' });
+      if (!CLIS.includes(cli)) {
+        CLI_NAMES[cli] = supportedName(cli, s.label);
+        AGENT_TYPES[cli] = s.agent_type;
+        AGENT[cli] = s.agent_type;
+        LOGIN_TYPED[cli] ??= cli === 'opencode' ? 'opencode auth login' : (s.bins?.[0] ?? cli);
+      }
+    }
+  };
+  const loadSupported = () => (r.supported ??= bridge.supportedClis().then(l => { applySupported(l); return l; }).catch(() => { r.supported = undefined; return []; }));
+  loadSupported();
   // #2348: the page's 安装 for a CLI not on this machine: the CLI's own install runs in the background; once it
   // ends well the new CLI joins as a member (what 重新检测 does), even when the page was closed meanwhile.
-  const cliInstall = new CliInstall({ env: bridge.env, logger: ctx.logger, onDone: (cli, v) => {
+  const cliInstall = new CliInstall({ env: bridge.env, logger: ctx.logger, hints: cli => SUPPORTED.get(cli)?.install, onDone: (cli, v) => {
     if (v.state === 'done') detectWithLogin().then(addNewClis).then(added => { if (added.length) ctx.logger.info('conest-collab: added installed CLI %s', added.join(', ')); }).catch(() => {});
   } });
   // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
@@ -703,16 +720,30 @@ export async function apply(ctx, rawConfig) {
     // drops its 需登录 (the same check a message to it runs, loggedInNow); an installed CLI no member runs on yet
     // is added as one (as the first start's seedDefaults does), so installing it and clicking is enough.
     if (path === '/collab/api/clis/check' && req.method === 'POST') return withBody(req, res, async () => {
-      const found = await detectWithLogin();
+      await loadSupported();
+      const [found, local] = await Promise.all([detectWithLogin(), bridge.localClis().catch(() => undefined)]);
       await Promise.all(store.members().filter(m => m.cli && hub.members.get(m.id)?.login).map(m => loggedInNow(m)));
       const added = await addNewClis(found);
-      return { clis: CLIS.map(cli => { const f = found.find(c => c.cli === cli); return { cli, installed: !!f, login: f?.login ?? null }; }), added };
+      const one = (cli, f) => ({ cli, installed: !!f, login: f?.login ?? null });
+      // #2351: `all` = every CLI the bridge supports, installed or not, by the bridge's own detection (the list the page's
+      // 更多命令行 shows); `clis` stays the four that join by themselves.
+      const all = [...SUPPORTED].map(([cli, s]) => { const l = local?.find(x => x?.agent_type === s.agent_type); return { ...one(cli, l ? { login: l.login } : (CLIS.includes(cli) ? found.find(c => c.cli === cli) : undefined)), label: CLI_NAMES[cli] ?? s.label, install: s.install, member: store.members().some(m => m.cli === cli) }; });
+      return { clis: CLIS.map(cli => one(cli, found.find(c => c.cli === cli))), all, added };
     }, false);
+    // #2351: the page's 连接 for an installed CLI that does not join by itself (DSH CLI, OpenCode, Cursor …): add it as a member.
+    if (path === '/collab/api/clis/connect' && req.method === 'POST') return withBody(req, res, async body => {
+      await loadSupported();
+      const cli = String(body?.cli ?? '');
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${[...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ')}`);
+      if (store.members().some(m => m.cli === cli)) return { member: store.members().find(m => m.cli === cli).name, added: false };
+      const m = await roster.create({ name: CLI_NAMES[cli], cli, persona: '', nameCustomized: false });
+      return { member: m.name, added: true };
+    });
     // #2279: the page's 一键登录 for a CLI shown 需登录: the same login a message to its member opens (cliLogin,
     // #2228), without a message; the line in the channel says how it went.
     if (path === '/collab/api/clis/login' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!CLIS.includes(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
       const name = CLI_NAMES[cli];
       let line = loginLine(room, LOGIN_ARGS[cli] ? `正在登录 ${name}：已在浏览器里打开它的登录页，确认账号就行。` : `正在登录 ${name}：正在弹出终端窗口并填好登录命令，按提示登录。`);
@@ -731,12 +762,13 @@ export async function apply(ctx, rawConfig) {
     // #2348: 安装 (POST) and its progress (GET ?cli=), polled by the page while it runs.
     if (path === '/collab/api/clis/install' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!CLIS.includes(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      await loadSupported();
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
       return cliInstall.start(cli);
     });
     if (path === '/collab/api/clis/install' && req.method === 'GET') {
       const cli = url.searchParams.get('cli') ?? '';
-      if (!CLIS.includes(cli)) return json(res, 400, { error: `cli must be one of ${CLIS.join(', ')}` });
+      if (!isCli(cli)) return json(res, 400, { error: `cli must be one of ${CLIS.join(', ')}` });
       return json(res, 200, cliInstall.view(cli));
     }
     if (path === '/collab/api/clis') return clisHandler(req, res);

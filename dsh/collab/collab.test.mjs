@@ -2218,19 +2218,25 @@ test('channel page (#2279): Gemini CLI card only when installed, and a missing C
     pick(/const GUIDE_CLIS = [^\n]*/),
     pick(/const agentOf = [^\n]*/),
     pick(/const CLI_LABEL = [^\n]*/),
+    pick(/function cliCard\(cli\) \{[\s\S]*?\n\}/),
     pick(/function cliCards\(\) \{[\s\S]*?\n\}/),
+    pick(/function moreCards\(\) \{[\s\S]*?\n\}/),
     pick(/function cliRole\(c\) \{[\s\S]*?\n\}/),
-    'return { cliCards, cliRole };',
+    'return { cliCards, cliRole, moreCards };',
   ].join('\n');
   const state = { members: [{ id: 'g', kind: 'agent', cli: 'gemini', name: 'Gemini CLI' }, { id: 'c', kind: 'agent', cli: 'claude', name: 'Claude Code', online: true }] };
-  const { cliCards, cliRole } = new Function('state', src)(state);
+  const { cliCards, cliRole, moreCards } = new Function('state', src)(state);
   state.cliCheck = { clis: [{ cli: 'claude', installed: true }, { cli: 'codex', installed: false }, { cli: 'antigravity', installed: false }, { cli: 'gemini', installed: false }] };
   let cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity'], 'a Gemini member alone does not bring the Gemini card');
+  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'dsh'], 'a Gemini member alone does not bring the Gemini card');
   for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机尚未安装');
   state.cliCheck.clis[3].installed = true;
   cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'gemini']);
+  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'dsh', 'gemini']);
   assert.equal(cliRole(cards[0]), '已在频道中');
   assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道中');
+  // #2351: 「更多命令行」 = the bridge's own list (check.all) minus the cards above; nothing is listed from a copy in the page.
+  state.cliCheck.all = ['claude', 'codex', 'antigravity', 'dsh', 'gemini', 'opencode', 'cursor', 'zed-fake'].map(cli => ({ cli, label: cli, installed: cli === 'cursor' || cli === 'gemini', login: null, member: false }));
+  assert.deepEqual(moreCards().map(c => [c.cli, c.kind]), [['opencode', 'missing'], ['cursor', 'connect'], ['zed-fake', 'missing']], 'an installed CLI that does not join by itself offers 连接');
+  assert.equal(cliCards().find(c => c.cli === 'dsh').kind, 'missing');
 });

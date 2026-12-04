@@ -11,7 +11,7 @@ import { CHECK_POLL_MS } from './bridge.mjs';
 export const LOGIN_ARGS = { claude: ['auth', 'login'], codex: ['login'], gemini: ['-p', 'hi'] };
 /** The same, as typed in a terminal (the fallback window). */
 export const LOGIN_TYPED = { claude: 'claude auth login', codex: 'codex login', gemini: 'gemini', antigravity: 'agy' };
-const AGENT = { claude: 'claudecode', codex: 'codex', gemini: 'gemini', antigravity: 'antigravity' };
+export const AGENT = { claude: 'claudecode', codex: 'codex', gemini: 'gemini', antigravity: 'antigravity' };
 
 /**
  * Gemini CLI with no auth method chosen refuses to start ("Please set an Auth method"); signing in with Google
