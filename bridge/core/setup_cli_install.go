@@ -150,10 +150,27 @@ type cliInstaller struct {
 	run     func(ctx context.Context, p cliInstallPlan, sink io.Writer) error
 	now     func() time.Time
 	timeout time.Duration
+	getenv  func(string) string
+}
+
+// codexSandboxMarker is set by Codex's Windows sandbox (codex-rs windows-sandbox-rs env.rs apply_no_network_to_env)
+// for every command it runs, together with NPM_CONFIG_OFFLINE=true and a dead proxy; the process also gets a
+// restricted token that cannot write the npm cache or run winget.
+const codexSandboxMarker = "SBX_NONET_ACTIVE"
+
+// cliInstallBlocked: #2366 (user 12-05 Windows「npm error ENOTCACHED」, Antigravity「exit status 0x8a150001」): a bridge
+// started from a Codex shell runs inside Codex's sandbox, and so does every install it starts: npm says ENOTCACHED
+// (offline mode), with offline off it gets EPERM on its cache, winget ends 0x8a150001. No install can work from
+// there, so it is not tried; the reason says what to do instead.
+func cliInstallBlocked(getenv func(string) string) string {
+	if getenv(codexSandboxMarker) == "1" {
+		return "bothouse 是在 Codex 的沙箱里启动的（" + codexSandboxMarker + "=1），沙箱不让装软件。请关掉这个 bothouse，在开始菜单或新开的终端里运行 bothouse 再点安装"
+	}
+	return ""
 }
 
 func newCLIInstaller() *cliInstaller {
-	return &cliInstaller{jobs: map[string]*cliInstallJob{}, goos: runtime.GOOS, findNPM: findNPM, run: runCLIInstall, now: time.Now, timeout: cliInstallTimeout}
+	return &cliInstaller{jobs: map[string]*cliInstallJob{}, goos: runtime.GOOS, findNPM: findNPM, run: runCLIInstall, now: time.Now, timeout: cliInstallTimeout, getenv: os.Getenv}
 }
 
 var cliInstalls = newCLIInstaller()
@@ -215,6 +232,9 @@ func (c *cliInstaller) start(agentType, install string) cliInstallView {
 	plan := planCLIInstall(agentType, install, c.goos, "")
 	if strings.HasPrefix(install, "npm i -g ") {
 		plan = planCLIInstall(agentType, install, c.goos, c.findNPM())
+	}
+	if c.getenv != nil && plan.Err == "" {
+		plan.Err = cliInstallBlocked(c.getenv)
 	}
 	if plan.Err != "" {
 		job.state, job.err, job.ended = "failed", plan.Err, c.now()

@@ -14,3 +14,33 @@ test('#2366 BOTHOUSE_BIN (the bridge that started the page) wins over an older b
   assert.equal(bridgeBinary({ PATH: '/old/bin', HOME: '/h' }, 'darwin', exists), '/old/bin/bothouse');
   assert.equal(bridgeBinary({ PATH: '/old/bin', HOME: '/h', BOTHOUSE_BIN: '/gone/bothouse' }, 'darwin', exists), '/old/bin/bothouse');
 });
+
+// #2366 (user 12-05「点安装 dsh cli 显示安装失败 cli must be …」, Claude 安装「安装服务没有答复（HTTP 400）」 with an empty
+// manual command): on Windows the plugin could not run a bothouse binary at all (EPERM inside a Codex sandbox; an older
+// copy first on PATH), so the supported list stayed empty. Both lists now come from the running bridge over HTTP; no
+// bothouse binary exists on PATH in this test.
+test('#2366 supported list and local CLIs come from the running bridge, without a bothouse binary', async () => {
+  const { createServer } = await import('node:http');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { Bridge } = await import('./bridge.mjs');
+  const supported = [{ agent_type: 'claudecode', label: 'Claude Code', install: 'npm i -g @anthropic-ai/claude-code' }, { agent_type: 'dsh', label: 'DSH CLI', install: 'npm i -g @deepseek-ai/dsh@latest' }];
+  const clis = [{ agent_type: 'dsh', login: true }];
+  const srv = createServer((req, res) => {
+    const send = d => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: true, data: d })); };
+    if (req.url === '/api/v1/setup/cli/supported') return send({ supported });
+    if (req.url === '/api/v1/setup/clis') return send({ clis, supported });
+    res.writeHead(404); res.end();
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-2366-'));
+  const configFile = join(dir, 'config.toml');
+  writeFileSync(configFile, `[management]\nenabled = true\nhost = "127.0.0.1"\nport = ${srv.address().port}\ntoken = "t"\n`);
+  try {
+    const b = new Bridge({ dataDir: dir, configFile, members: () => [], env: { PATH: dir, HOME: dir } });
+    assert.deepEqual((await b.supportedClis()).map(c => c.agent_type), ['claudecode', 'dsh']);
+    assert.deepEqual(await b.localClis(), clis);
+    assert.deepEqual(await b.cliLogins(), { dsh: true });
+  } finally { srv.close(); }
+});

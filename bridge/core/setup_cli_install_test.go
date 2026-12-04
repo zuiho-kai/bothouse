@@ -66,6 +66,7 @@ func TestWhyCLIInstallFailed(t *testing.T) {
 func fakeInstaller(run func(ctx context.Context, p cliInstallPlan, sink io.Writer) error) *cliInstaller {
 	c := newCLIInstaller()
 	c.goos, c.findNPM, c.run = "darwin", func() string { return "/n/npm" }, run
+	c.getenv = func(string) string { return "" }
 	return c
 }
 
@@ -118,6 +119,28 @@ func TestCLIInstallerNoNPMAndMissingCommandFailAtOnce(t *testing.T) {
 	c.start("antigravity", "curl -fsSL https://antigravity.google/cli/install.sh | bash")
 	if v := waitState(t, c, "antigravity", ""); v.State != "failed" || !strings.Contains(v.Error, "winget") {
 		t.Fatalf("missing winget = %+v", v)
+	}
+}
+
+// #2366: a bridge running inside Codex's Windows sandbox (SBX_NONET_ACTIVE=1) does not start npm or winget, which can
+// only fail there (ENOTCACHED, EPERM, 0x8a150001); the reason names the sandbox and what to do.
+func TestCLIInstallerInsideCodexSandboxFailsAtOnce(t *testing.T) {
+	ran := false
+	c := fakeInstaller(func(ctx context.Context, p cliInstallPlan, sink io.Writer) error { ran = true; return nil })
+	c.goos = "windows"
+	c.getenv = func(k string) string {
+		if k == "SBX_NONET_ACTIVE" {
+			return "1"
+		}
+		return ""
+	}
+	for agent, install := range map[string]string{"codex": "npm i -g @openai/codex", "antigravity": "curl -fsSL https://antigravity.google/cli/install.sh | bash"} {
+		if v := c.start(agent, install); v.State != "failed" || !strings.Contains(v.Error, "Codex 的沙箱") {
+			t.Fatalf("%s in sandbox = %+v", agent, v)
+		}
+	}
+	if ran {
+		t.Fatal("an install ran inside the sandbox")
 	}
 }
 
