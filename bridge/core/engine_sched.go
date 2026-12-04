@@ -292,7 +292,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		e.setTurnModel(iKey, "")
 		e.forgetScheduledTurn(job.ID, iKey)
 		e.cleanupSideRunState(iKey)
-		if err := e.takeTurnSpendStop(iKey); err != nil {
+		if err := takeTurnSpendStop(e, iKey); err != nil {
 			return err
 		}
 		if msg.capacityHeld {
@@ -347,7 +347,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	endProactive()
 	e.forgetScheduledTurn(job.ID, iKey)
-	if err := e.takeTurnSpendStop(iKey); err != nil {
+	if err := takeTurnSpendStop(e, iKey); err != nil {
 		return err
 	}
 	if msg.capacityHeld {
@@ -696,7 +696,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		e.setTurnModel(iKey, "")
 		e.forgetScheduledTurn(job.ID, iKey)
 		e.cleanupSideRunState(iKey)
-		return e.takeTurnSpendStop(iKey)
+		return takeTurnSpendStop(e, iKey)
 	}
 
 	session := sessions.GetOrCreateActive(sessionKey)
@@ -745,7 +745,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	e.noteScheduledTurn(job.ID, iKey)
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	e.forgetScheduledTurn(job.ID, iKey)
-	return e.takeTurnSpendStop(iKey)
+	return takeTurnSpendStop(e, iKey)
 }
 
 // queueScheduledTurn queues a cron/timer (or heartbeat/webhook) turn whose session is busy behind the running turn,

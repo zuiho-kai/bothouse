@@ -437,7 +437,7 @@ func (e *Engine) fireTurnSpendCap(w *turnSpendWatch, spent float64) bool {
 		scheduledTurnsMu.Unlock()
 	}
 	if direct {
-		e.noteTurnSpendStop(w.iKey, fmt.Errorf("这一轮已花约 $%s，超过每轮上限 $%s，被停掉了", spendUSD(spent), spendUSD(w.limit)))
+		noteTurnSpendStop(e, w.iKey, fmt.Errorf("这一轮已花约 $%s，超过每轮上限 $%s，被停掉了", spendUSD(spent), spendUSD(w.limit)))
 	}
 	stopped := e.stopInteractiveStateWithQueue(w.iKey, state, true, false)
 	state.mu.Lock()
@@ -448,7 +448,7 @@ func (e *Engine) fireTurnSpendCap(w *turnSpendWatch, spent float64) bool {
 		"id", w.id, "spent_usd", spent, "cap_usd", w.limit, "stopped", stopped)
 	if !stopped {
 		if direct {
-			_ = e.takeTurnSpendStop(w.iKey)
+			_ = takeTurnSpendStop(e, w.iKey)
 		}
 		return false
 	}
@@ -466,7 +466,7 @@ var (
 	turnSpendStops   = map[*Engine]map[string]error{}
 )
 
-func (e *Engine) noteTurnSpendStop(iKey string, err error) {
+func noteTurnSpendStop(e *Engine, iKey string, err error) {
 	turnSpendStopsMu.Lock()
 	defer turnSpendStopsMu.Unlock()
 	if turnSpendStops[e] == nil {
@@ -477,7 +477,7 @@ func (e *Engine) noteTurnSpendStop(iKey string, err error) {
 
 // takeTurnSpendStop returns, once, the error the spend cap left for the run under iKey; nil
 // when the cap did not stop it.
-func (e *Engine) takeTurnSpendStop(iKey string) error {
+func takeTurnSpendStop(e *Engine, iKey string) error {
 	turnSpendStopsMu.Lock()
 	defer turnSpendStopsMu.Unlock()
 	err := turnSpendStops[e][iKey]

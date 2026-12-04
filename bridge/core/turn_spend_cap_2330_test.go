@@ -126,11 +126,11 @@ func TestTurnSpendCapMutedTimerNotifiesAndFails(t *testing.T) {
 	if len(sent) != 1 || !strings.Contains(sent[0], "job-9") || !strings.Contains(sent[0], "$5.00") {
 		t.Fatalf("muted timer's chat got %v, want one spend-cap notice", sent)
 	}
-	err := e.takeTurnSpendStop("discord:c1")
+	err := takeTurnSpendStop(e, "discord:c1")
 	if err == nil || !strings.Contains(err.Error(), "$5.00") {
 		t.Fatalf("stopped timer run left error %v, want the spend-cap failure", err)
 	}
-	if e.takeTurnSpendStop("discord:c1") != nil {
+	if takeTurnSpendStop(e, "discord:c1") != nil {
 		t.Fatal("the failure is taken twice")
 	}
 }
@@ -146,7 +146,7 @@ func TestTurnSpendCapCronStopFailsWithoutSecondNotice(t *testing.T) {
 	if sent := p.getSent(); len(sent) != 0 {
 		t.Fatalf("cron cap stop posted %v itself; the scheduler's failure notice says it", sent)
 	}
-	if err := e.takeTurnSpendStop("discord:c1"); err == nil {
+	if err := takeTurnSpendStop(e, "discord:c1"); err == nil {
 		t.Fatal("stopped cron run left no error")
 	}
 }
