@@ -40,12 +40,21 @@ REDIR = re.compile(r"(?:^|[^<>&\d])(?:\d?>>?|&>>?)\s*(['\"]?[^\s;|&'\"]+['\"]?)"
 SCRIPT_WRITE = re.compile(r"open\([^)]*['\"][wa]b?\+?['\"]|write_text|write_bytes|\.write\(|writeFileSync|os\.replace|shutil\.(?:copy|move)")
 
 
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n\s*\2\s*(?:\n|$)", re.S)
+
+
+def _without_heredoc_bodies(cmd):
+    """heredoc 正文是喂给程序的文字（汇报、脚本），不是要执行的 shell：重定向和命令只看正文之外。"""
+    return HEREDOC.sub(lambda m: m.group(0)[:m.start(3) - m.start(0)] + "\n", cmd)
+
+
 def shell_writes_live(cmd, cwd=None):
     """命令会写在用配置就返回 True：重定向到它、sed/perl -i 它、tee 它、cp/mv/ln/install/ditto 到它、脚本里写它。"""
     lives = live_paths()
     if not lives or "config.toml" not in cmd:
         return False
     cwd = cwd or os.getcwd()
+    full, cmd = cmd, _without_heredoc_bodies(cmd)
     for m in REDIR.finditer(cmd):
         if _is_live(m.group(1), cwd, lives):
             return True
@@ -69,7 +78,7 @@ def shell_writes_live(cmd, cwd=None):
         if prog in ("cp", "mv", "ln", "install", "ditto", "rsync", "truncate", "rm", "chmod") and args and _is_live(args[-1], cwd, lives):
             return True
     # 脚本（含 heredoc，正文跨行）里写它：命令里提到在用配置、又有写文件的调用
-    if re.search(r"\b(python3?|node|ruby|perl|osascript)\b", cmd) and SCRIPT_WRITE.search(cmd) and \
-            any(_is_live(w, cwd, lives) for w in re.findall(r"[^\s'\"()=,]*config\.toml", cmd)):
+    if re.search(r"\b(python3?|node|ruby|perl|osascript)\b", cmd) and SCRIPT_WRITE.search(full) and \
+            any(_is_live(w, cwd, lives) for w in re.findall(r"[^\s'\"()=,]*config\.toml", full)):
         return True
     return False
