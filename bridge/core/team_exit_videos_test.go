@@ -229,6 +229,8 @@ func TestNoVideoDoesNotBypassReviewAsk(t *testing.T) {
 		}
 		if passed := got[1:]; len(passed) != 1 || !strings.HasPrefix(passed[0], "#1 验收通过") {
 			t.Fatalf("passed report posts = %q, want 1 starting with 「#1 验收通过」", passed)
+		} else if strings.Contains(passed[0], "已完成") {
+			t.Fatalf("passed post repeated summary already shown in 验收中: %q", passed[0])
 		}
 	})
 }

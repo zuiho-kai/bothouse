@@ -71,6 +71,15 @@ func showingText(hid int, name, hline, body string) string {
 	return out + "\n" + strings.Join(lines, "\n")
 }
 
+func clearReportShown(e *Engine, key string) {
+	e.teamExit.mu.Lock()
+	defer e.teamExit.mu.Unlock()
+	if rec := e.loadReportsLocked()[key]; rec != nil && !rec.delivered() {
+		rec.ShownAt = time.Time{}
+		e.saveReportsLocked()
+	}
+}
+
 // showHeldReport posts the product of held report key to its chat channel once, marked 「验收中」.
 // e is the engine that holds the record (the acceptor); markDir is held-media/<id>/ where the
 // workspace engine saved the attachments for the lead.
@@ -87,10 +96,12 @@ func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir str
 	e.teamExit.mu.Unlock()
 	rcr, ok := p.(ReplyContextReconstructor)
 	if !ok {
+		clearReportShown(e, key)
 		return
 	}
 	rc, err := rcr.ReconstructReplyCtx(cp.Platform + ":" + cp.Chat)
 	if err != nil {
+		clearReportShown(e, key)
 		slog.Warn("report show: chat unreachable; product not shown", "board_item", cp.Board, "chat", cp.Chat, "error", err)
 		return
 	}
@@ -103,6 +114,7 @@ func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir str
 		name = teamTaskBoardShort(*item)
 	}
 	if err := e.sendRenderedWithContext(ctx, p, rc, showingText(cp.Board, name, cp.Headline, cp.Body)); err != nil {
+		clearReportShown(e, key)
 		slog.Warn("report show: the 验收中 post failed", "board_item", cp.Board, "error", err)
 		return
 	}
@@ -117,12 +129,20 @@ func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir str
 	slog.Info("report show: product posted while the lead judges it", "board_item", cp.Board, "chat", cp.Chat)
 }
 
-// heldVerdictLine: the line that ties the released report to the 「验收中」 post before it.
-func heldVerdictLine(rec pendingReport, unchecked bool) string {
-	if rec.ShownAt.IsZero() || unchecked || rec.Board <= 0 {
+// heldReleaseLine returns the single-line verdict header when a report's summary and links were
+// already posted in the 「验收中」 message, so releasing it does not duplicate them.
+func heldReleaseLine(rec pendingReport, name string, unchecked bool) string {
+	if rec.ShownAt.IsZero() || rec.Board <= 0 {
 		return ""
 	}
-	return fmt.Sprintf("#%d 验收通过", rec.Board)
+	tag := "验收通过"
+	if unchecked {
+		tag = leadUncheckedMark
+	}
+	if name != "" && name != fmt.Sprintf("#%d", rec.Board) {
+		return fmt.Sprintf("#%d %s「%s」", rec.Board, tag, name)
+	}
+	return fmt.Sprintf("#%d %s", rec.Board, tag)
 }
 
 // rejectBrief: the first sentence of a rejection, for the chat channel.
