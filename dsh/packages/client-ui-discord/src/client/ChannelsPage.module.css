@@ -2150,7 +2150,11 @@
 .own > .messageBody > .bubbleLine > .text { color: var(--dsw-alias-bg-base); background: var(--dsw-alias-label-primary); box-shadow: none; }
 .own > .messageBody > .bubbleLine > .text * { color: inherit; }
 .own > .messageBody > .bubbleLine > .text a { color: inherit; text-decoration: underline; }
-.own > .messageBody > .bubbleLine > .text code { color: inherit; background: color-mix(in srgb, var(--dsw-alias-bg-base) 18%, transparent); }
+.own > .messageBody > .bubbleLine > .text :not(pre) > code { color: inherit; background: color-mix(in srgb, var(--dsw-alias-bg-base) 18%, transparent); }
+/* #2355 (user 12-04「修啊 肯定修啊 bug不用问」): a fenced code block keeps its own light surface from the DSH CodeBlock,
+   so the bubble's inverted text color (the `*` rule above) left white text on a white card. The block is its own
+   surface: give it back the page's text color; shiki token colors are inline and still win. */
+.own > .messageBody > .bubbleLine > .text :global(.md-code-block) { color: var(--dsw-alias-label-primary); }
 .own > .messageBody > .bubbleLine > .text .mentionBadge {
   color: var(--dsw-alias-bg-base);
   background: color-mix(in srgb, var(--dsw-alias-bg-base) 24%, transparent);
