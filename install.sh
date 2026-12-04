@@ -77,7 +77,7 @@ main() {
     linux/amd64) asset=bothouse-linux-x64 ;;
     linux/arm64) asset=bothouse-linux-arm64 ;;
   esac
-  say "$(m "Installing bothouse $tag ($os/$arch) into $INSTALL_DIR" "正在安装 bothouse $tag（$os/$arch）到 $INSTALL_DIR")"
+  say "$(m "Installing bothouse $tag ($os/$arch) into $INSTALL_DIR" "正在安装 bothouse ${tag}（$os/${arch}）到 $INSTALL_DIR")"
   say "$(m "Downloading $asset" "正在下载 $asset")"
 
   # 2. download
@@ -103,7 +103,7 @@ main() {
   else
     if ! fetch_curl; then
       if ! use_gh; then
-        [ "$public404" = 1 ] || die "$(m "download failed: $asset of $tag (curl error above). Check the network or proxy and run this again." "下载失败：$tag 的 $asset（curl 错误见上）。请检查网络或代理后重新运行。")"
+        [ "$public404" = 1 ] || die "$(m "download failed: $asset of $tag (curl error above). Check the network or proxy and run this again." "下载失败：$tag 的 ${asset}（curl 错误见上）。请检查网络或代理后重新运行。")"
         die "$(m "download failed: $asset of $tag is not on the public URL. If GitHub is blocked, install the GitHub CLI (gh), run 'gh auth login', and run this again." "下载失败：$tag 的 $asset 不在公开下载地址上。若 GitHub 被屏蔽，请安装 GitHub CLI (gh)，执行 'gh auth login' 后重新运行。")"
       fi
       if [ "$public404" = 1 ]; then
@@ -157,7 +157,7 @@ main() {
     # put INSTALL_DIR first on PATH in the shell config file, so new terminals find this copy
     if add_path_rc "$INSTALL_DIR"; then
       if [ "$rc_new" = 1 ]; then
-        say "$(m "Added it to $rc (PATH now starts with $INSTALL_DIR)." "已把它写入 $rc（PATH 以 $INSTALL_DIR 开头）。")"
+        say "$(m "Added it to $rc (PATH now starts with $INSTALL_DIR)." "已把它写入 ${rc}（PATH 以 $INSTALL_DIR 开头）。")"
       else
         say "$(m "$rc already has this PATH line; nothing was changed." "$rc 里已有这行 PATH 设置，没有改动。")"
       fi
@@ -165,7 +165,7 @@ main() {
       say "$(m "Then check: command -v bothouse   should print $INSTALL_DIR/bothouse" "然后检查：command -v bothouse   应输出 $INSTALL_DIR/bothouse")"
       say "$(m "Until then, use the full path: $INSTALL_DIR/bothouse" "在此之前请用完整路径：$INSTALL_DIR/bothouse")"
     else
-      say "$(m "Could not write $rc. Copy this line into your terminal:" "无法写入 $rc。请把下面这行复制到终端执行：")"
+      say "$(m "Could not write $rc. Copy this line into your terminal:" "无法写入 ${rc}。请把下面这行复制到终端执行：")"
       say ""
       say "  export PATH=\"$INSTALL_DIR:\$PATH\"; hash -r; echo 'export PATH=\"$INSTALL_DIR:\$PATH\"' >> $rc"
       say ""
