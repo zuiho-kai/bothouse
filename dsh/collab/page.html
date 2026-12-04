@@ -323,8 +323,10 @@
      被 40px 的头像列宽挤成一字一行（#112）。 */
   .msg.cont .avatar { visibility: hidden; }
   .msg.cont .head { display: none; }
-  /* 正文列固定落在第二列，即使头像被隐藏也不会顶到第一列。 */
-  .msg > :not(.avatar) { grid-column: 2; min-width: 0; }
+  /* 正文列固定落在第二列，即使头像被隐藏也不会顶到第一列。
+     悬停时间和撤回按钮是绝对定位、不占网格：给它们写了 grid-column，它们的定位框就变成第二列，
+     时间会从正文左边起、压在正文第一行上（#2362），所以排除在外，照 .msg 整块定位。 */
+  .msg > :not(.avatar, .stamp, .ops) { grid-column: 2; min-width: 0; }
   .msg .stamp {
     display: none;
     position: absolute;
