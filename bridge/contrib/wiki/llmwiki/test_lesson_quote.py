@@ -36,8 +36,8 @@ class LessonQuote(unittest.TestCase):
         self.assertIn("错成：并发定成 12 路", head)
 
     def test_quote_is_the_whole_correction_without_reply_head(self):
-        pack = "USER [12-03 00:37] U1: [00:37] [回复 Claude橘：【结论】你说得对，代码地图本来是有的。] 先不要，先暂停，让fable看看"
-        self.assertEqual(I.said_text("U1", pack), "「先不要，先暂停，让fable看看」")
+        cites = {"U1": ("12-03", "abcd1234", "[00:37] [回复 Claude橘：【结论】你说得对，代码地图本来是有的。] 先不要，先暂停。\n让fable看看")}
+        self.assertEqual(I.said_text("U1", cites), "「先不要，先暂停。 让fable看看」")
 
     def test_again_adds_wrong_to_evidence(self):
         text = write([{"同": "先查后说", "来源": "U1", "错成": "并发定成 12 路"}],

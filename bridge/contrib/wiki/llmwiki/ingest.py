@@ -5996,21 +5996,21 @@ SAID_MAX = 120  # 接在经验行上的纠正原话字数上限
 _REPLY_HEAD = re.compile(r"^\s*(?:\[\d\d:\d\d\]\s*)?(?:\[回复 [^：:\]]{1,40}[：:](?:.{0,41}\] |[^\]]*\] ?))?")  # 同 dialog 的回复头
 
 
-def said_text(cite, pack):
-    """「原话」U 编号 → 「那句纠正」：取数据包里整句（不是 short_quote 的第一句），去掉「[时:分] [回复 某某：…]」引用头，
-    最多 SAID_MAX 字。#2359 回放：截第一句时常常只截到引用头，用户真说的那半句没带上。"""
-    m = CITE_ID.fullmatch(str(cite or "").strip())
-    hit = re.search(rf"^USER \[[^\]\n]*\] {m[0]}: (.*)$", pack or "", re.M) if m else None
-    if not hit:
+def said_text(cite, citations):
+    """「原话」U 编号 → 「那句纠正」：取引用表里整句（不是 short_quote 的第一句），多行并一行，去掉「[时:分] [回复 某某：…]」
+    引用头，最多 SAID_MAX 字。#2359 回放：截第一句时常常只截到引用头，用户真说的那半句没带上。"""
+    v = (citations or {}).get(str(cite or "").strip())
+    if not v or v[0] == "?":
         return ""
-    t = _REPLY_HEAD.sub("", hit[1]).strip() or hit[1].strip()
+    t = " ".join(str(v[2]).split())
+    t = _REPLY_HEAD.sub("", t).strip() or t
     return "「" + (t[:SAID_MAX] + "…" if len(t) > SAID_MAX else t) + "」"
 
 
-def lesson_head(it, what, when2, fill, wrong, pack=None):
+def lesson_head(it, what, when2, fill, wrong):
     """新经验那一行「- 经验：」后面的正文（#2359）：事实类加「事实：」照原话写；行尾接「｜当时用户<原话>；错成：…」。
     推送（ctxsvc.with_lessons）只给这一行，原话和错法写在行上才送得到；下面缩进的证据行推送看不到。"""
-    said = said_text(it.get("原话"), pack) or fill(it.get("原话")).strip()
+    said = said_text(it.get("原话"), getattr(fill, "citations", None)) or fill(it.get("原话")).strip()
     kind = "事实：" if str(it.get("类") or "").strip() == "事实" else ""
     tail = "；".join(x for x in (f"当时用户{said}" if said else "", f"错成：{wrong}" if wrong else "") if x)
     return kind + what + (f"（场景：{when2}）" if when2 else "") + (f"｜{tail}" if tail else "")
@@ -6070,7 +6070,7 @@ def _lesson_write(items, day, fill, pack=None):
         elif what and len(what) <= LESSON_MAX:
             obj = obj_words(it, pack)
             when2 = "；".join(x for x in (when, f"对象：{obj}" if obj else "") if x)
-            head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong, pack)
+            head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong)
             texts[page] = put("\n".join(texts[page]), "关键事实", [head, ev]).rstrip("\n").split("\n")
             changed.add(page)
             done.append(f"新增 — {what}")
@@ -6196,6 +6196,7 @@ def make_fill(citations, day):
         t = re.sub(r"[（(]\s*[、，；,]?\s*[)）]", "", t)
         t = re.sub(r"[、，；,]\s*(?=[)）]|$)", "", t)
         return lint.META.sub("", t).replace("未答复", "未回").strip()
+    fill.citations = citations  # lesson_head 取整句原话用（#2359）
     return fill
 
 
