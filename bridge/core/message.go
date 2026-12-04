@@ -521,6 +521,13 @@ type Message struct {
 	// response (2026-11-24 bf8654ba: Sydney admission timed out, the run was held, the job said
 	// "produced an empty response").
 	capacityHeld bool
+
+	// turnEnd: this turn's session history as it stood when the turn ended, taken
+	// before a queued `session new --after-turn` clears it. A cron job judges
+	// "replied or empty" from this, not from the live session (2026-12-04 3ef8b484:
+	// the review went out, the reset emptied the history, the job said "produced an
+	// empty response").
+	turnEnd *turnEndSnapshot
 }
 
 // EventType distinguishes different kinds of agent output.

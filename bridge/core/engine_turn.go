@@ -59,6 +59,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// inside the turn checks this count, not only the main session's lock.
 	e.beginResetTurn(resetKey)
 	defer func() {
+		msg.turnEnd = snapshotTurnEnd(session)
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)

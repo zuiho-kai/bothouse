@@ -295,7 +295,8 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 			slog.Warn("cron: model cooling down, run skipped", "id", job.ID, "session", runSessionKey)
 			return nil
 		}
-		if !job.Mute && turnDelivered(session, prevHistLen) {
+		end := turnEndOf(msg, session)
+		if !job.Mute && turnDelivered(end, prevHistLen) {
 			e.proactiveDelivered(proactiveIDs, runSessionKey)
 		}
 		// Empty-response detection via session history delta: processInteractiveMessageWith
@@ -303,7 +304,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		// (prevHistLen+2). This approach correctly detects empty responses across all
 		// delivery modes (plain text, cards, rich cards, DingTalk AI streaming) because
 		// AddHistory("assistant",...) is called before any platform-specific rendering path.
-		if !job.Mute && session.HistoryLen() < prevHistLen+2 {
+		// The turn-end snapshot, not the live session: a `session new --after-turn`
+		// queued in this turn clears the history before this line runs.
+		if !job.Mute && !turnAnswered(end, prevHistLen) {
 			return fmt.Errorf("cron job %q produced an empty response", job.ID)
 		}
 		return nil
@@ -344,11 +347,12 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		slog.Warn("cron: model cooling down, run held for re-delivery", "id", job.ID, "session", sessionKey)
 		return nil
 	}
-	if !job.Mute && turnDelivered(session, prevHistLen) {
+	end := turnEndOf(msg, session)
+	if !job.Mute && turnDelivered(end, prevHistLen) {
 		e.proactiveDelivered(proactiveIDs, sessionKey)
 	}
 	// Same empty-response detection as the useNewSession path above.
-	if !job.Mute && session.HistoryLen() < prevHistLen+2 {
+	if !job.Mute && !turnAnswered(end, prevHistLen) {
 		return fmt.Errorf("cron job %q produced an empty response", job.ID)
 	}
 	return nil

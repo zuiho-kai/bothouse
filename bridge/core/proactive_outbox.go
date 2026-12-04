@@ -415,12 +415,39 @@ func (o *proactiveOutbox) answered(chat string) {
 	}
 }
 
+// turnEndSnapshot is a session's history length and last entry when a turn ended.
+type turnEndSnapshot struct {
+	histLen int
+	last    []HistoryEntry
+}
+
+func snapshotTurnEnd(s *Session) *turnEndSnapshot {
+	if s == nil {
+		return nil
+	}
+	return &turnEndSnapshot{histLen: s.HistoryLen(), last: s.GetHistory(1)}
+}
+
+// turnEndOf is msg's turn-end snapshot, or the live session when the turn
+// never reached its end (refused before it began).
+func turnEndOf(msg *Message, s *Session) *turnEndSnapshot {
+	if msg != nil && msg.turnEnd != nil {
+		return msg.turnEnd
+	}
+	return snapshotTurnEnd(s)
+}
+
+// turnAnswered: the turn added a user and an assistant entry (empty-response check).
+func turnAnswered(end *turnEndSnapshot, prevLen int) bool {
+	return end != nil && end.histLen >= prevLen+2
+}
+
 // turnDelivered: the turn added an assistant entry that is not a bare NO_REPLY.
-func turnDelivered(s *Session, prevLen int) bool {
-	if s == nil || s.HistoryLen() < prevLen+2 {
+func turnDelivered(end *turnEndSnapshot, prevLen int) bool {
+	if !turnAnswered(end, prevLen) {
 		return false
 	}
-	h := s.GetHistory(1)
+	h := end.last
 	if len(h) == 0 || h[len(h)-1].Role != "assistant" {
 		return false
 	}
