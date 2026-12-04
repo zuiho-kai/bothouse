@@ -176,6 +176,21 @@ class Said(unittest.TestCase):
         self.assertEqual(D.GONE, {"shut"})  # only when every bot got 403
         D.GONE.clear()
 
+    def test_strict_only_channel_forbidden_is_dropped_not_raised(self):
+        """12-04: a session that merely names a channel (an isolated test bridge's discord:<id>) must not make the
+        whole batch unavailable; a listed channel that every bot gets 403 on still does."""
+        def fetch(ch, lo, hi, tok):
+            raise D.Forbidden(ch)
+        D.GONE.clear()
+        got = D.said(T0, T0 + 100, "橘", True, fetch=fetch, cloud=lambda *a: [], strict=True, only=["999"])
+        self.assertEqual(got, [])
+        self.assertEqual(D.GONE, {"999"})
+        D.GONE.clear()
+        with self.assertRaises(D.Unavailable):
+            D.said(T0, T0 + 100, "橘", True, list_channels=lambda tok, uid, lo: [("c1", "#c1")], fetch=fetch,
+                   cloud=lambda *a: [], strict=True)
+        D.GONE.clear()
+
     def test_history_403_is_forbidden_not_empty(self):
         class E(Exception):
             code = 403
