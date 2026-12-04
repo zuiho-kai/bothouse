@@ -154,7 +154,7 @@ func TestTurnDeliveredIgnoresNoReply(t *testing.T) {
 		prev := s.HistoryLen()
 		s.AddHistory("user", "tick")
 		s.AddHistory("assistant", c.text)
-		if got := turnDelivered(s, prev); got != c.want {
+		if got := turnDelivered(snapshotTurnEnd(s), prev); got != c.want {
 			t.Fatalf("turnDelivered(%q) = %v, want %v", c.text, got, c.want)
 		}
 	}
