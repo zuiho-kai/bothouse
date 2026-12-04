@@ -1288,7 +1288,13 @@ def activate_block_candidate(key):
         pending["coverage"] = coverage
     elif head not in coverage["sources"]:
         coverage["sources"] = block_contract.freeze(REPO, coverage["sources"] + [head])["sources"]
-        pending["advanced"] = True  # main moved on since the candidate was saved
+        # Main moved on since the candidate was saved. It is stale only if main touched the pages it rewrote;
+        # an unrelated commit landing mid-delivery must not throw a finished pass away (#2326 12-02 16:45).
+        base = git("merge-base", head, sha, cwd=REPO)
+        if base:
+            ours = set(git("diff", "--name-only", base, sha, cwd=REPO).split())
+            theirs = set(git("diff", "--name-only", base, head, cwd=REPO).split())
+            pending["advanced"] = bool(ours & theirs)
     merged = subprocess.run(["git", "merge-tree", "--write-tree", head, sha], cwd=REPO,
                             capture_output=True, text=True)
     if merged.returncode not in (0, 1):
