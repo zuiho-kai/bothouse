@@ -2027,11 +2027,46 @@ VOTE_ITEM = {"path": "【记忆投票（每轮必做）】", "desc": (
     "投票只是记账：命令报错或被拦就算了，不重试，也不在给用户的回话里提投票")}
 
 
+# 「没管住」自动停推（#2311 ②，橘 02:29 三层设计第二层）：一条被推出去用了、那轮随后被用户纠正，score_night 记一行
+# by="outcome"、corrected=true（= 一次「没管住」）。累计 MISS_LIMIT 次就不再推；页里原文不动，搜得到。
+# 这算不算违反 [R-memory]「不降权」要主人点头，点头前默认关：GATE_MISS_STOP=1 才开。
+MISS_STOP = os.environ.get("GATE_MISS_STOP", "").strip() == "1"
+MISS_LIMIT = 2
+VOTES = SCORES.with_name("votes.jsonl")  # 同 memvote.VOTES（同目录）
+_miss, _miss_at = {}, 0.0
+
+
+def exp_misses():
+    """{编号: 被用后遭用户纠正的次数}，读 votes.jsonl（文件没变就用上次的）。"""
+    global _miss, _miss_at
+    try:
+        m = VOTES.stat().st_mtime
+    except OSError:
+        return {}
+    if m != _miss_at:
+        out = {}
+        try:
+            for ln in VOTES.read_text(encoding="utf-8").splitlines():
+                try:
+                    r = json.loads(ln)
+                except ValueError:
+                    continue
+                if r.get("by") == "outcome" and r.get("vote") == -1 and r.get("corrected"):
+                    out[r.get("id")] = out.get(r.get("id"), 0) + 1
+        except OSError:
+            return _miss
+        _miss, _miss_at = out, m
+    return _miss
+
+
 def exp_alive(rel, line, root=None):
     """root 是别的库（角色 wiki）时，编号里的页写成推送路径（~/…），同 _refs 记推送、forum_scores.page_key。"""
     if root is not None and WIKI is not None and not _same(root, WIKI):
         rel = _shown(rel, root)
-    return exp_scores().get(exp_id(rel, line), EXP_INIT) > 0
+    cid = exp_id(rel, line)
+    if MISS_STOP and exp_misses().get(cid, 0) >= MISS_LIMIT:
+        return False
+    return exp_scores().get(cid, EXP_INIT) > 0
 
 
 def exp_is_user(text):

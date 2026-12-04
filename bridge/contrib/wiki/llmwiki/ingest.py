@@ -4924,6 +4924,8 @@ def dream(db, deadline):
     """Every night: luna reads what the user said since the last dream (all sessions, mirrored hosts too) and keeps
     DREAM_PAGE — recurring corrections and preferences as rule candidates the user decides on."""
     done = dict(db.execute("select id, offset from dreamed"))
+    rules_before = rule_lines()  # #2311 ③：跑完比对，多出来的是今晚新候选
+    MEM_EXCEPTIONS.clear()
     # first night: the last day only, not all history. A fixed start (not the last dream's time) so sessions a
     # failed batch left behind stay eligible: their offset is still short of their size.
     if "__start__" not in done:
@@ -5038,6 +5040,7 @@ def dream(db, deadline):
     if not res:
         alert(db, ["reflect"], f"夜间反思今晚没写进去：已自动重跑一次，仍卡在：{why[:300]}")
     profiles_pass(db, deadline)
+    notify_exceptions(db, rules_before)
     if changed and DREAM_NOTIFY:
         notify_dream()
 
@@ -5064,6 +5067,9 @@ def bridge_data_dir():
             os.environ.get("CC_DATA_DIR") or str(Path.home() / ".bothouse"))
 
 
+PERSONA_KEEP = "rules/history/persona"  # 角色说明被画像覆盖前的留底（#2311），同人设改前留底的目录
+
+
 def owner_to_roles(done):
     """今晚重写了主人（桥配置里的 admin_from）那页 → 写进各角色的说明文件（profiles.to_roles，#1757：每个会话本来就读
     说明文件，不靠每轮推送）。角色和说明文件照 bots.json。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
@@ -5076,12 +5082,16 @@ def owner_to_roles(done):
     bots = Path(os.environ.get("WIKI_BOTS") or Path(bridge_data_dir()) / "wiki/bots.json").expanduser()
     if key not in done or not bots.is_file() or (REPO / ".bothouse-role").exists() \
             or REPO.resolve() != HOME.resolve() or os.environ.get("PROFILE_NO_COMMIT"):
-        return
+        return []
     personas = {k: v["persona"] for k, v in json.loads(bots.read_text(encoding="utf-8")).items()
                 if isinstance(v, dict) and v.get("persona")}
+    kept = []  # 覆盖前的旧说明文件（#2311），随画像 log 一起提交，能从这里恢复
     roles = profiles.to_roles(REPO / profiles.page_rel(key), key, personas, bots.parent / profiles.ROLE_STATE,
-                              counts=profiles.COUNTS.get(key), days=PROFILE_FIX_DAYS)
-    log(f"profile: owner's page written into role instructions: {', '.join(roles) or 'no role asks for it'}")
+                              counts=profiles.COUNTS.get(key), days=PROFILE_FIX_DAYS,
+                              keep=REPO / PERSONA_KEEP, kept=kept)
+    log(f"profile: owner's page written into role instructions: {', '.join(roles) or 'no role asks for it'}"
+        + (f"; old versions kept in {PERSONA_KEEP}: {', '.join(k.name for k in kept)}" if kept else ""))
+    return [str(k.relative_to(REPO)) for k in kept]
 
 
 def profiles_pass(db, deadline):
@@ -5119,13 +5129,57 @@ def profiles_pass(db, deadline):
     if not files:
         log("profile: nothing rewritten")
         return
-    owner_to_roles(done)
+    kept = owner_to_roles(done) or []
     with open(REPO / "log.md", "a") as f:
-        f.write(f"\n## [{time.strftime('%Y-%m-%d')}] dream | 画像\n" + "".join(f"- {k}: {v}\n" for k, v in done.items()))
+        f.write(f"\n## [{time.strftime('%Y-%m-%d')}] dream | 画像\n" + "".join(f"- {k}: {v}\n" for k, v in done.items())
+                + (f"- 覆盖前留底：{'、'.join(kept)}\n" if kept else ""))
     if (REPO / ".git").exists() and not os.environ.get("PROFILE_NO_COMMIT"):
-        git("add", "--", "log.md", cwd=REPO)
-        git("commit", "-qm", "dream: 画像（log）", "--", "log.md", cwd=REPO)
+        git("add", "--", "log.md", *kept, cwd=REPO)
+        git("commit", "-qm", "dream: 画像（log）", "--", "log.md", *kept, cwd=REPO)
     log(f"profile: {len(done)} people rewritten")
+
+
+# 记忆例外通知（#2311 ③，用户 12-04「可以的」，橘 02:29 三层设计第三层）：夜里只有两种情况才发一条消息——新旧打架
+# 系统定不下来（MEM_EXCEPTIONS，由写入处追加），或今晚冒出要加规矩的新候选。人不回就保留旧的，流程不停、不等人。
+MEM_EXCEPTIONS = []
+EXCEPTION_SHOW = 3  # 每类最多列几条，多的只报数
+
+
+PROPOSAL = re.compile(r"是否把「(.+?)」加进 ?([^：]*)|已有规则仍犯：(.+?) → 建议改写为「(.+?)」")  # dream_render 写的两种提议
+
+
+def rule_lines():
+    """候选页里现在等人拍板的加规矩、改规矩提议 {提议: 显示文字}。按提议原文认，「出现 N 次」变了不算新提议。"""
+    out = {}
+    for p in dream_files():
+        for l in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = PROPOSAL.search(l) if l.startswith("- ") else None
+            if m:
+                out[m.group(0)] = (f"把「{m.group(1)}」加进{m.group(2) or '常驻规则'}" if m.group(1)
+                                   else f"把规则「{m.group(3)}」改成「{m.group(4)}」")
+    return out
+
+
+def exceptions_text(rules_before):
+    """今晚要人看的例外，排成一条纯文字；没有就是 ""（大多数夜里一条都不发）。"""
+    now = rule_lines()
+    new_rules = [now[k] for k in sorted(set(now) - set(rules_before))]
+    parts = []
+    for title, rows in (("新旧打架、系统定不下来（旧的照用）", MEM_EXCEPTIONS),
+                        ("今晚新冒出的加规矩候选（不回就不加）", new_rules)):
+        if rows:
+            more = f"（另有 {len(rows) - EXCEPTION_SHOW} 条）" if len(rows) > EXCEPTION_SHOW else ""
+            parts.append(f"{title}：\n" + "\n".join(f"- {r.removeprefix('- ')[:160]}" for r in rows[:EXCEPTION_SHOW]) + more)
+    return ("记忆夜里有拿不准的，你有空看一眼，不回也不影响：\n" + "\n".join(parts)) if parts else ""
+
+
+def notify_exceptions(db, rules_before):
+    text = exceptions_text(rules_before)
+    MEM_EXCEPTIONS.clear()
+    if text:
+        alert(db, ["mem-exceptions"], text)
+    else:
+        log("memory exceptions: none tonight, nothing sent")
 
 
 def notify_dream():
@@ -5751,6 +5805,10 @@ def _lesson_write(items, day, fill, pack=None):
         if not src or (pack is not None and pack_bad(ev, rel, pack)):
             log(f"reflect {day}: 经验 dropped (no source / not in pack): {what or same}")
             continue
+        fake = unfound_quotes(ev, pack) if pack is not None else []
+        if fake:  # #2311 ①：原话在记录里找不到就不写（程序按 U 编号回填的引文是从记录取的，不再查）
+            log(f"reflect {day}: 经验 dropped (quote not in the record: {'、'.join(fake)[:120]}): {what or same}")
+            continue
         heads = [(p, k) for p in pages for k, l in enumerate(texts[p]) if l.startswith(LESSON_HEAD)]
         hit = ([(p, k) for p, k in heads if same and same in texts[p][k]]
                or [(p, k) for p, k in heads if what and texts[p][k].startswith(LESSON_HEAD + what)])
@@ -5775,6 +5833,8 @@ def _lesson_write(items, day, fill, pack=None):
             done.append(f"新增 — {what}")
         else:
             log(f"reflect {day}: 经验 skipped (「同」 matched {len(hit)} lines, or no/too long 内容): {what or same}")
+            if len(hit) > 1:  # #2311 ③：新经验像好几条旧的、定不下是哪条 → 旧的不动，进例外通知
+                MEM_EXCEPTIONS.append(f"新经验「{(what or same)[:60]}」像 {len(hit)} 条旧经验，定不下是哪条，没写，旧的不动")
     for p in changed:
         p.write_text("\n".join(texts[p]) + "\n")
     return done
@@ -6380,6 +6440,46 @@ def over_budget(text):
 def over_chars(text):
     """over_budget's character half: what moving 原话 to log.md can bring down."""
     return len(text) > lint.PAGE_CHARS * lint.WARN
+
+
+MENTION = re.compile(r"<@[!&]?\d+>|@[^\s…，,。；;！!？?」）)]{1,20}(?=[\s…，,。；;！!？?」）)]|$)")  # Discord stores <@id>, a page writes @名字 (up to a space or mark): neither is the words
+
+
+def said_anywhere():
+    """The users' own messages in every record the disk cache holds (discord_said.cached_said), flattened, read once
+    per run: unfound_quotes' second place to look (#2315)."""
+    global _SAID
+    if _SAID is None:
+        try:
+            _SAID = [flat(MENTION.sub(" ", t)) for t in discord_said.cached_said()]
+        except Exception as e:  # noqa: BLE001 — unreadable: only the pack counts, as before
+            log(f"quote check: cached user words unreadable ({type(e).__name__}: {e}); the night's pack only")
+            _SAID = []
+    return _SAID
+
+
+_SAID = None
+
+
+def unfound_quotes(line, pack, said=None):
+    """`line` 里自己写的「原话」（不是程序按 U 编号回填的 MM-DD sid8「…」）在当晚数据包里、也不在用户全部记录里
+    （said()：本地缓存里用户在所有频道、所有日子自己打的话）的那些。
+    #2311 ①（用户 12-04「可以的」，橘 02:29 三层设计第一层）：写进去之前程序先查证据，找不到就不写。
+    #2315：只查当晚数据包时 463 条来源行误丢 75 条（模型也引当晚「用户的话」段和前几天的原话），所以数据包找不到再查全部记录；
+    『』里的（数据包原句，pack_bad 已查）和「标题」任务 #N（任务标题）不是原话，不查。
+    分段查：省略号、；（几句拼在一起）、（…）（模型加的注解）、@ 提及两边各查，每段要在同一处找到。"""
+    line = re.sub(r"\d{2}-\d{2} [0-9a-f]{8}「[^」]+」", "", line)  # make_fill 回填的（手写的这种已被 HAND_CITE 删掉）
+    line = re.sub(r"『[^』]*(?:』|$)", "", line)  # 截断在 280 字的『也算
+    line = re.sub(r"「[^」]+」\s*任务\s*#\d+", "", line)
+    text, bad, every = flat(pack), [], None
+    for q in re.findall(r"「([^」]+)」", line):
+        frags = [flat(f) for f in re.split(r"…+|\.\.\.|[；;]|（[^）]*）|\([^)]*\)", MENTION.sub("…", q)) if flat(f)]
+        missing = [f for f in frags if f not in text]
+        if missing:
+            every = (said or said_anywhere)() if every is None else every
+            if any(not any(f in t for t in every) for f in missing):
+                bad.append(f"「{q}」")
+    return bad
 
 
 def pack_bad(line, page, pack):
