@@ -621,6 +621,18 @@ func runMain() {
 		} else if len(added) > 0 {
 			slog.Info("wiki cron: added on upgrade", "jobs", added)
 		}
+		// #2353: setup apply returned before the Python download ended; make the wiki steps it left for later
+		go func() {
+			if _, err := core.ProductPython(cfg.DataDir); err != nil {
+				return // the next start tries again
+			}
+			env := core.WizardEnv{Store: configWizardStore{}, DataDir: cfg.DataDir, Cron: core.CronOfStore(cronStore), WikiSubScript: subWikiScript(cfg)}
+			if done, err := core.ResumePendingWiki(context.Background(), env); err != nil {
+				slog.Warn("wiki pending: resume failed", "error", err)
+			} else if done {
+				slog.Info("wiki pending: the memory wiki and its cron jobs were made")
+			}
+		}()
 		// jobs made with an unchecked PATH python get the product one (#2184); off the start path, it may download
 		go func() {
 			if changed, err := core.RefreshWikiCronPython(cfg.DataDir, core.CronOfStore(cronStore)); err != nil {

@@ -273,3 +273,46 @@ func TestProductPythonReadyNeverDownloads(t *testing.T) {
 		t.Fatalf("prepareRoleWikis err = %v", err)
 	}
 }
+
+// #2353: a marker left by apply stays while Python is pending; once there is one the wiki steps run and it goes.
+func TestResumePendingWikiMakesWikiAndClearsMarker(t *testing.T) {
+	useRepoWiki(t)
+	py, err := FindPython()
+	if err != nil {
+		t.Skip(err)
+	}
+	t.Setenv("WIKI_DIR", filepath.Join(t.TempDir(), "wiki"))
+	data, work := t.TempDir(), t.TempDir()
+	mark := filepath.Join(data, pendingWikiFile)
+	if err := writeJSONFile(mark, pendingWiki{Fallback: "m1", FallbackName: "A", Session: cloudWebWikiSession,
+		Roles: []pendingWikiRole{{"m1", "A", "claudecode", work, ""}}}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := pathPython312
+	t.Cleanup(func() { pathPython312 = old })
+	env := WizardEnv{Store: &hookMemStore{memStore: newMemStore()}, DataDir: data, Cron: &memCron{}}
+	pathPython312 = func() string { return "" }
+	t.Setenv("PATH", t.TempDir()+string(os.PathListSeparator)+os.Getenv("PATH")) // uv unknown: nothing to find, no download
+	oldRun := uvRun
+	uvRun = func(time.Duration, string, string, []string, ...string) (string, error) { return "", errors.New("no") }
+	t.Cleanup(func() { uvRun = oldRun })
+	if FindUV() == "" {
+		if done, err := ResumePendingWiki(context.Background(), env); done || err != nil {
+			t.Fatalf("no python: done=%v err=%v", done, err)
+		}
+		if _, err := os.Stat(mark); err != nil {
+			t.Fatal("marker must stay while Python is pending")
+		}
+	}
+	pathPython312 = func() string { return py }
+	done, err := ResumePendingWiki(context.Background(), env)
+	if !done || err != nil {
+		t.Fatalf("python there: done=%v err=%v", done, err)
+	}
+	if _, err := os.Stat(mark); err == nil {
+		t.Fatal("marker must be removed")
+	}
+	if !fileExists(filepath.Join(os.Getenv("WIKI_DIR"), "bin", "ingest.py")) {
+		t.Fatal("main wiki not made")
+	}
+}
