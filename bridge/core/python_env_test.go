@@ -3,6 +3,7 @@ package core
 import (
 	"archive/tar"
 	"bytes"
+	"context"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -246,5 +247,29 @@ func TestProductPythonLinkConcurrent(t *testing.T) {
 		if strings.Contains(e.Name(), ".tmp") {
 			t.Errorf("tmp left behind: %s", e.Name())
 		}
+	}
+}
+
+// #2353: the setup apply path must not wait for a Python download.
+func TestProductPythonReadyNeverDownloads(t *testing.T) {
+	dir := t.TempDir()
+	oldPath, oldRun := pathPython312, uvRun
+	t.Cleanup(func() { pathPython312, uvRun = oldPath, oldRun })
+	pathPython312 = func() string { return "" }
+	uvRun = func(time.Duration, string, string, []string, ...string) (string, error) {
+		t.Fatal("uv must not run when there is no uv")
+		return "", nil
+	}
+	t.Setenv("PATH", t.TempDir())
+	start := time.Now()
+	if _, err := ProductPythonReady(dir); !errors.Is(err, ErrPythonPending) {
+		t.Fatalf("err = %v, want ErrPythonPending", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("took too long")
+	}
+	// the wiki step turns it into a step error, not a failed apply
+	if _, _, err := prepareRoleWikis(context.Background(), WizardEnv{DataDir: dir}, wizardLead{}, nil); !errors.Is(err, ErrPythonPending) {
+		t.Fatalf("prepareRoleWikis err = %v", err)
 	}
 }

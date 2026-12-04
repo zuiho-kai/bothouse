@@ -467,7 +467,9 @@ func (s *roleWikiSetup) leadOfMain(project, mw string) (string, string) {
 // prepareRoleWikis installs the programs (or uses the user's) and makes the main wiki when there is none (--main
 // runs only then: setup_wiki.py's made() may remove what it takes for a half-made wiki), as the lead's.
 func prepareRoleWikis(ctx context.Context, env WizardEnv, lead wizardLead, engines map[string]any) (*roleWikiSetup, string, error) {
-	py, err := ProductPython(env.DataDir) // the gate's Python (python_env.go): may fetch one the first time
+	// The gate's Python (python_env.go), never fetched here: the download would hold apply past the channel
+	// page's 120 s (#2353). Without it the wiki step reports "pending" and the members are saved all the same.
+	py, err := ProductPythonReady(env.DataDir)
 	if err != nil {
 		return nil, "", err
 	}
@@ -619,6 +621,22 @@ func errMemoryIndexNoWiki(lang string) error {
 		"memory_index not set: the memory wiki was not made (see the wiki step)"))
 }
 
+func pythonPendingDetail(lang string) string {
+	return tr3(lang, "稍后补：Python 3.12 还在后台下载，成员已写入；下好后再应用一次即建记忆 wiki",
+		"後で追加：Python 3.12 をバックグラウンドでダウンロード中です。メンバーは保存済みで、完了後にもう一度適用すると記憶 wiki を作ります",
+		"later: Python 3.12 is still downloading in the background; the members are saved, apply again once it is there to make the memory wiki")
+}
+
+// addWikiErrStep: a wiki step that failed. A Python still downloading (#2353) is not a failure of the
+// apply: the step says it comes later, ok, so the channel page does not show an unfinished item.
+func addWikiErrStep(res *WizardResult, lang string, err error) {
+	if errors.Is(err, ErrPythonPending) {
+		addStep(res, "wiki", nil, pythonPendingDetail(lang))
+		return
+	}
+	addStep(res, "wiki", notWikiHint(lang, err), "")
+}
+
 // applyRoleWikis: step "role N wiki" of ApplyWizard for every new role, then the agent.closed hook. Returns the
 // sub-wiki.py the wiki cron jobs should run ("" = none). A failure is reported but does not undo the roles.
 func applyRoleWikis(ctx context.Context, res *WizardResult, env WizardEnv, req WizardRequest, pl *wizardPlan, clis []LocalCLI) string {
@@ -650,7 +668,7 @@ func applyRoleWikis(ctx context.Context, res *WizardResult, env WizardEnv, req W
 		}
 		// no new lead this run: the main wiki is hers only when bots.json sends her sessions there (leadOfMain)
 		if _, detail, err := prepareRoleWikis(ctx, env, planLead(pl), engines); err != nil {
-			addStep(res, "wiki", notWikiHint(req.Language, err), "")
+			addWikiErrStep(res, req.Language, err)
 		} else if detail != "" {
 			addStep(res, "wiki", nil, detail)
 		}
@@ -658,8 +676,12 @@ func applyRoleWikis(ctx context.Context, res *WizardResult, env WizardEnv, req W
 	}
 	s, detail, err := prepareRoleWikis(ctx, env, planLead(pl), roleWikiConfig(env.DataDir, pl.roles[roles[0]], req.Wiki, clis))
 	if err != nil {
-		addStep(res, "wiki", notWikiHint(req.Language, err), "")
+		addWikiErrStep(res, req.Language, err)
 		for _, i := range roles {
+			if errors.Is(err, ErrPythonPending) {
+				addStep(res, fmt.Sprintf("role %d memory_index", i+1), nil, pythonPendingDetail(req.Language))
+				continue
+			}
 			addStep(res, fmt.Sprintf("role %d memory_index", i+1), errMemoryIndexNoWiki(req.Language), "")
 		}
 		return env.WikiSubScript

@@ -128,6 +128,40 @@ func productPythonLink(dataDir, py string) (string, error) {
 	return "", err
 }
 
+// ErrPythonPending: no Python >= 3.12 is there yet and fetching one would mean a download. Callers on the
+// setup apply path (prepareRoleWikis) must not wait for it: the channel page gives apply 120 s, a slow
+// first download takes longer (#2353). The first-run prefetch (PrefetchFirstRunTools) fetches it meanwhile.
+var ErrPythonPending = errors.New("Python 3.12+ is still downloading in the background")
+
+// ProductPythonReady is ProductPython without any download: PATH, the cache, or a Python uv already has
+// (its own uv: PATH, else <dataDir>/tools/uv when that exists). ErrPythonPending when only a download
+// would give one.
+func ProductPythonReady(dataDir string) (string, error) {
+	if p := pathPython312(); p != "" {
+		return ProductPython(dataDir)
+	}
+	productPythonMu.Lock()
+	p, ok := productPythonCache[dataDir]
+	productPythonMu.Unlock()
+	if ok {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	uv := FindUV()
+	if uv == "" {
+		if own := ownUV(dataDir); fileExists(own) {
+			uv = own
+		}
+	}
+	if uv != "" {
+		if uvFind(uv, dataDir, uvBaseEnv) != "" || uvFind(uv, dataDir, uvOwnEnv(dataDir)) != "" {
+			return ProductPython(dataDir) // found without downloading: quick
+		}
+	}
+	return "", ErrPythonPending
+}
+
 // productPythonTmpSeq makes productPythonLink's tmp names unique within this process (the pid covers other
 // live processes; the random part keeps a stale tmp left by a crashed process with a reused pid out of the way).
 var productPythonTmpSeq atomic.Uint64
