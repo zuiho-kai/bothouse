@@ -1,8 +1,12 @@
 package core
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,5 +148,36 @@ func TestTurnSpendCapCronStopFailsWithoutSecondNotice(t *testing.T) {
 	}
 	if err := e.takeTurnSpendStop("discord:c1"); err == nil {
 		t.Fatal("stopped cron run left no error")
+	}
+}
+
+// #2330: timer add takes the job's own model for a new-per-run job and refuses it for a job
+// that shares the chat's session (that one stays on the chat's model).
+func TestHandleTimerAddModel(t *testing.T) {
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &APIServer{timer: NewTimerScheduler(store)}
+	post := func(mode string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(TimerAddRequest{Project: "p", SessionKey: "discord:c1", Delay: "1m",
+			Prompt: "【E 判断·事件】盯盘触发", SessionMode: mode, Model: "claude-opus-5-5"})
+		rec := httptest.NewRecorder()
+		api.handleTimerAdd(rec, httptest.NewRequest(http.MethodPost, "/timer/add", bytes.NewReader(body)))
+		return rec
+	}
+	if rec := post(""); rec.Code != http.StatusBadRequest {
+		t.Fatalf("model on a shared-session timer: got %d, want 400", rec.Code)
+	}
+	rec := post("new-per-run")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("model on a new-per-run timer: got %d: %s", rec.Code, rec.Body.String())
+	}
+	var got struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if j := store.Get(got.ID); j == nil || j.Model != "claude-opus-5-5" {
+		t.Fatalf("stored job %+v lacks the model", j)
 	}
 }
