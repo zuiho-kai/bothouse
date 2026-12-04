@@ -68,7 +68,42 @@ The default mode serves the existing phone clients and the routes below.
 - `GET /m`（#2186）：手机打开的连接页（`public/m.html`），连上后在页面里显示电脑的频道页。
 - `/h/<hostId>/t` 整包转发默认关掉（返回 404），设 `RELAY_FORWARD=1` 才开：用户 11-30 定了不让服务器转聊天。
 
-## 部署
+## Desktop relay with Docker Compose
+
+In `tunnel-relay/`, create a local `.env` with your relay's HTTPS origin.
+The origin is recorded on the container as metadata for the reverse proxy
+setup. The reverse proxy provides HTTPS and forwards requests to the
+loopback port.
+
+```dotenv
+RELAY_ORIGIN=https://relay.example.org
+```
+
+```bash
+docker compose up -d --build
+curl -i http://127.0.0.1:4321/healthz
+```
+
+The health endpoint should return an empty HTTP 200. Compose publishes only
+on `127.0.0.1`. Set `RELAY_PORT` to change the host port. Set
+`RELAY_ADMISSION_CODE` to an operator code before exposing the relay through
+the proxy, and set `RELAY_FORWARD=1` when ready to allow desktop forwarding.
+
+The container runs as the image's unprivileged `node` user, with a read-only
+root filesystem, all Linux capabilities dropped, and a 512 MiB memory limit.
+Docker checks `/healthz` inside the container. The named `relay-state` volume
+holds the SQLite database for desktop admission and quotas (item 1.4).
+
+```bash
+docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Memory}} {{.State.Health.Status}}' $(docker compose ps -q relay)
+docker image inspect --format '{{.Size}}' $(docker compose images -q relay)
+```
+
+The first command shows the read-only flag, memory limit in bytes, and health.
+The second reports the image size in bytes. The packaging target is at most
+200 MB.
+
+## 部署（手机信令）
 
 ```bash
 docker build -t bothouse-tunnel-relay .
