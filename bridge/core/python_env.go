@@ -60,6 +60,13 @@ type productPythonFailure struct {
 	err error
 }
 
+// productPythonResolving is true while ProductPython is looking for (and maybe downloading) the Python.
+var productPythonResolving atomic.Bool
+
+// ProductPythonResolving reports whether ProductPython is fetching the Python right now (the first-run download):
+// a caller that must answer quickly says "downloading" instead of waiting on productPythonMu.
+func ProductPythonResolving() bool { return productPythonResolving.Load() }
+
 // ErrPythonTooOld: a Python is on PATH but older than 3.12, and none could be fetched.
 var ErrPythonTooOld = errors.New("python on PATH is older than 3.12")
 
@@ -78,7 +85,9 @@ func ProductPython(dataDir string) (string, error) {
 	}
 	f, failed := productPythonFailed[dataDir]
 	cooling := failed && time.Since(f.at) < productPythonRetry
+	productPythonResolving.Store(true)
 	p, err := resolveProductPython(dataDir)
+	productPythonResolving.Store(false)
 	if err != nil {
 		if !cooling { // once per failure, not on every cached retry inside the cool-down
 			slog.Warn("python: no Python >= 3.12 for gate / role wikis; memory and board injection stay off until it is there",

@@ -40,6 +40,8 @@ const (
 	GateStatusPythonTooOld  = "python_too_old"
 	GateStatusJevMissing    = "jev_missing"
 	GateStatusOff           = "off"
+	// GateReasonPythonDownloading: POST /setup/gate/start while the first-run Python is still downloading.
+	GateReasonPythonDownloading = "python_downloading"
 )
 
 // UsesLocalGate reports whether a project's gate_url is the gate this machine runs (the URL the

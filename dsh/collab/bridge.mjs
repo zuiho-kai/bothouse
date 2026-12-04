@@ -36,6 +36,7 @@ const GATE_REASONS = {
   python_missing: '本机缺 Python',
   python_too_old: '本机 Python 版本太旧',
   starting: '还在启动，过一会儿再看',
+  python_downloading: '正在下载它要用的 Python，下好后会自动启动',
   not_managed: '后台服务没接管它，重启一次 bothouse 再试',
 };
 
