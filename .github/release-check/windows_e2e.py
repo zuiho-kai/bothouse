@@ -595,5 +595,11 @@ finally:
     if p.dsh_log and os.path.exists(p.dsh_log):
         import shutil
         shutil.copy(p.dsh_log, os.path.join(args.out, "dsh-web.log"))
+    # #2362: the channel plugin's own logs (setup apply's output, the bridge it started), to see why it refused.
+    import glob
+    import shutil
+    for i, f in enumerate([g for d in (".bothouse", ".conest-collab", ".dsh") for g in glob.glob(os.path.join(os.path.expanduser("~"), d, "**", "bothouse-apply.log"), recursive=True)][:5]):
+        shutil.copy(f, os.path.join(args.out, f"plugin-apply-{i}.log"))
+        print("plugin apply log:", f, flush=True)
     print("stub model calls:", len(stub_calls), sorted({path for _, path in stub_calls}), flush=True)
 print("ALL PASS", flush=True)

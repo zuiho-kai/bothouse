@@ -29,9 +29,13 @@ const TOKEN_FILE = 'bot-token';
 // 来源：装桥后首次起后台、gate 导入 scorer、各成员拨进频道，隔离 HOME 实测一分钟内（install-walk-1119）；给 90 秒。
 const CHECK_WAIT_MS = 90_000;
 export const CHECK_POLL_MS = 3_000;
+/** #2362: how long an item still preparing (the gate's first Python download) is followed before it is called not done. */
+const PENDING_WAIT_MS = 15 * 60_000;
 /** #1884: after a member's connection drops, wait this long before asking the bridge (a restart we asked for comes back). */
 const REVIVE_WAIT_MS = 5_000;
 /** Why the gate did not start (POST /setup/gate/start reason, bridge core/gate_proc.go), in plain words. */
+/** #2362: gate reasons that clear by themselves (the item is 还在准备, not 没起来). */
+const GATE_PENDING = new Set(['starting', 'python_downloading']);
 const GATE_REASONS = {
   python_missing: '本机缺 Python',
   python_too_old: '本机 Python 版本太旧',
@@ -137,10 +141,20 @@ export function blockingItems(warnings, members = []) {
   return items;
 }
 
+/** #2362: nothing failed, only things still preparing are left. */
+function pendingOnly(result) {
+  return !result.ok && result.items.every(i => i.ok || i.pending);
+}
+
 /** selfCheck()'s result as the one line said in the channel. */
 export function checkText(result) {
   if (result.ok) return `安装完成，${result.members.join('、')} 已在线。在消息里 @ 成员即可让它处理任务。`;
-  return `以下几项尚未完成：\n${result.items.filter(i => !i.ok).map(i => `- ${i.why}`).join('\n')}`;
+  const failed = result.items.filter(i => !i.ok && !i.pending).map(i => `- ${i.why}`);
+  const pending = result.items.filter(i => !i.ok && i.pending).map(i => `- ${i.why}`);
+  // #2362: only things still preparing (they finish by themselves): the members can be used now; this message is
+  // edited when they are done (checkPoster).
+  if (failed.length === 0) return `${result.members.join('、')} 已在线，可以开始用了。以下还在后台准备，好了会自动更新这条：\n${pending.join('\n')}`;
+  return `以下几项尚未完成：\n${failed.join('\n')}${pending.length ? `\n还在后台准备：\n${pending.join('\n')}` : ''}`;
 }
 
 /** Bridge.onProgress's stages in plain words (the one progress message in #general, edited in place). */
@@ -155,7 +169,11 @@ const PREP_STAGES = {
  * #1798: the first-start progress line. p: { stage, online?, total?, seconds?, ok?, noKey? } (Bridge.onProgress).
  */
 export function prepText(p) {
-  if (p.stage === 'done') return p.ok === false ? `准备结束（用时 ${p.seconds} 秒），部分项目未完成，详见下一条。` : `准备完成（用时 ${p.seconds} 秒）`;
+  if (p.stage === 'done') {
+    if (p.ok !== false) return `准备完成（用时 ${p.seconds} 秒）`;
+    // #2362: only things still preparing left (pending): ready to use, not 「未完成」.
+    return p.pending ? `准备完成（用时 ${p.seconds} 秒），还有几项在后台准备，详见下一条。` : `准备结束（用时 ${p.seconds} 秒），部分项目未完成，详见下一条。`;
+  }
   if (p.stage === 'stopped') return p.noKey ? '准备已暂停：尚未填写模型密钥。请在「设置 → 模型」中填写 DeepSeek API Key，保存后将自动继续。' : '准备已暂停，原因详见下一条。';
   const now = p.stage === 'members' ? `成员上线 ${p.online}/${p.total}` : PREP_STAGES[p.stage];
   return `首次启动准备中（约 1 分钟）：${now}…\n期间发送的消息会在准备完成后处理。`;
@@ -167,12 +185,17 @@ export function prepText(p) {
  * force: progress was shown this time (the first start), so the result is said even when it was said before.
  */
 export function checkPoster(hub, roomId, stateFile) {
+  // #2362: the message that said 「还在后台准备」; the next result (done, or not) edits it instead of a new message.
+  let waiting;
   return (result, force = false) => {
     const state = result.ok ? 'ok' : result.items.filter(i => !i.ok).map(i => `${i.key}:${i.why}`).join('|');
     let last;
     try { last = JSON.parse(readFileSync(stateFile, 'utf8')).state; } catch { last = undefined; }
     if (state === last && !force) return false;
-    hub.post(roomId(), { authorKind: 'system', author: 'system', name: '系统', text: checkText(result) });
+    const text = checkText(result);
+    const edited = waiting === undefined ? undefined : hub.edit?.(waiting.id, 'system', 'system', text);
+    const said = edited ?? hub.post(roomId(), { authorKind: 'system', author: 'system', name: '系统', text })?.message;
+    waiting = result.items.some(i => !i.ok && i.pending) ? said : undefined;
     writeFileSync(stateFile, JSON.stringify({ state, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
     return true;
   };
@@ -202,8 +225,8 @@ export class Bridge {
    * @param opts.members - () => the stored members (roster rows as members).
    * @param opts.lead - () => the selected primary role id, if any.
    */
-  constructor({ dataDir, origin, token, members, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS }) {
-    Object.assign(this, { dataDir, origin, token, members, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait });
+  constructor({ dataDir, origin, token, members, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS, pendingWait = PENDING_WAIT_MS }) {
+    Object.assign(this, { dataDir, origin, token, members, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait, pendingWait });
     // #1997: the bridge picks ./config.toml from its working directory before the data directory, so a
     // bridge started from DSH's directory could load another config than the one this plugin reads and
     // writes. Every bridge command names the plugin's file, and agents it starts get the same data dir.
@@ -460,11 +483,12 @@ export class Bridge {
     // In the background: the next apply must not wait for the bridge to come up.
     if (this.onCheck !== undefined) {
       const run = ++this.checkRun;
-      this.selfCheck(res.steps ?? [], run, res.warnings ?? []).then(result => {
+      this.selfCheck(res.steps ?? [], run, res.warnings ?? []).then(async result => {
         if (result === undefined) return;
         // The result is said even when it was said before: the progress line points at it.
-        const prepared = this.endPrep({ stage: 'done', ok: result.ok });
+        const prepared = this.endPrep({ stage: 'done', ok: result.ok, pending: pendingOnly(result) });
         this.onCheck?.(result, prepared);
+        await this.followPending(result, res.steps ?? [], run, res.warnings ?? []);
       })
         .catch(error => this.logger?.warn?.('conest-collab: self-check failed: %s', error?.message ?? error));
     }
@@ -479,6 +503,24 @@ export class Bridge {
    * warnings: the apply's warnings; the blocking ones (a CLI not logged in) are items too, so「装好了」is not
    * said while a member cannot answer (blockingItems).
    */
+  /**
+   * #2362: an item still preparing (the gate while its first-run Python downloads) finishes by itself; check again
+   * until it has and say each new state (onCheck edits the 「还在后台准备」 message). After pendingWait it counts
+   * as not done.
+   */
+  async followPending(result, steps, run, warnings) {
+    const until = Date.now() + this.pendingWait;
+    while (result.items.some(i => !i.ok && i.pending)) {
+      await new Promise(resolve => setTimeout(resolve, this.checkPoll));
+      if (run !== this.checkRun) return;
+      const next = await this.selfCheck(steps, run, warnings);
+      if (next === undefined) return;
+      if (Date.now() >= until) for (const i of next.items) i.pending = false;
+      this.onCheck?.(next);
+      result = next;
+    }
+  }
+
   async selfCheck(steps, run = this.checkRun, warnings = []) {
     const wiki = wikiProblem(steps);
     const blocking = blockingItems(warnings, this.members());
@@ -498,13 +540,17 @@ export class Bridge {
           if (started?.data?.running === true || started?.data?.started === true) gate = { running: true };
           else gate = (await this.api('GET', 'setup/gate'))?.data?.gate;
         }
-        items.push({ key: 'gate', ok: gate?.running === true, why: gate?.running === true ? '' : `记忆服务没起来：${GATE_REASONS[reason || gate?.status] ?? (reason || gate?.status || '原因不明')}` });
+        const why = reason || gate?.status;
+        // #2362: three states, not two: running, still preparing (comes up by itself), not up.
+        const pending = gate?.running !== true && GATE_PENDING.has(why);
+        items.push({ key: 'gate', ok: gate?.running === true, pending, why: gate?.running === true ? '' : `${pending ? '记忆服务还在准备' : '记忆服务没起来'}：${GATE_REASONS[why] ?? (why || '原因不明')}` });
       }
       items.push({ key: 'wiki', ok: wiki === '', why: wiki === '' ? '' : `记忆 wiki 没建好：${wiki}` });
       const offline = this.members().filter(m => !this.online(m.id)).map(m => m.name);
       items.push({ key: 'members', ok: offline.length === 0, why: offline.length === 0 ? '' : `成员没连上：${offline.join('、')}` });
       // The wiki and the blocking warnings are what the apply found; waiting does not change them.
-      if (items.every(i => i.ok || i.key === 'wiki') || Date.now() >= deadline) { items.push(...blocking); break; }
+      // #2362: an item still preparing does not hold the members back; followPending waits for it.
+      if (items.every(i => i.ok || i.pending || i.key === 'wiki') || Date.now() >= deadline) { items.push(...blocking); break; }
       const stuck = items.find(i => !i.ok && i.key !== 'wiki')?.key;
       this.progress(stuck === 'members' ? { stage: 'members', online: this.members().length - offline.length, total: this.members().length } : { stage: stuck });
       await new Promise(resolve => setTimeout(resolve, this.checkPoll));

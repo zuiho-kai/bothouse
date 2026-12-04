@@ -1928,7 +1928,9 @@ test('channel page (#123): grouped messages keep the avatar column and the empty
   const { readFile } = await import('node:fs/promises');
   const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
   assert.match(page, /\.msg\.cont \.avatar \{ visibility: hidden; \}/, 'hiding the avatar must keep its grid slot');
-  assert.match(page, /\.msg > :not\(\.avatar\) \{ grid-column: 2; min-width: 0; \}/, 'the message column stays in column 2');
+  assert.match(page, /\.msg > :not\(\.avatar, \.stamp, \.ops\) \{ grid-column: 2; min-width: 0; \}/, 'the message column stays in column 2');
+  // #2362: the hover time and ops are absolutely placed; a grid-column would make column 2 their box and put the time on the text.
+  assert.doesNotMatch(page, /\.msg > :not\(\.avatar\) \{/, 'the hover time is not placed in column 2');
   assert.match(page, /log\.querySelector\('\.state\.empty'\)\?\.remove\(\)/, 'the first message takes the empty placeholder down');
 });
 
