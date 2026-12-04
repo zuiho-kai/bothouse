@@ -2227,10 +2227,10 @@ test('channel page (#2279): Gemini CLI card only when installed, and a missing C
   state.cliCheck = { clis: [{ cli: 'claude', installed: true }, { cli: 'codex', installed: false }, { cli: 'antigravity', installed: false }, { cli: 'gemini', installed: false }] };
   let cards = cliCards();
   assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity'], 'a Gemini member alone does not bring the Gemini card');
-  for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机还没装');
+  for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机尚未安装');
   state.cliCheck.clis[3].installed = true;
   cards = cliCards();
   assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'gemini']);
-  assert.equal(cliRole(cards[0]), '已在频道里');
-  assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道里');
+  assert.equal(cliRole(cards[0]), '已在频道中');
+  assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道中');
 });

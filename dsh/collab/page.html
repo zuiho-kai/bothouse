@@ -243,6 +243,15 @@
   }
   .icon-btn:hover { background: var(--hover); }
   #phoneLink:not([hidden]) { display: inline-grid; } /* 让手机连我: also on a wide screen */
+  /* #2348：宽屏也能收起/展开两侧栏（用户 12-04「左侧的频道栏和右侧的成员栏都不能收起」）；窄屏照旧是抽屉 */
+  @media (min-width: 769px) {
+    #openRooms, #openMembers { display: inline-grid; }
+    #openRooms[aria-expanded="true"], #openMembers[aria-expanded="true"] { background: var(--hover); }
+    body { transition: grid-template-columns var(--dur) var(--ease); }
+    body[data-hide-rooms] { --rail-w: 0px; }
+    body[data-hide-members] { --members-w: 0px; }
+    body[data-hide-rooms] #roomsPane, body[data-hide-members] #members { visibility: hidden; overflow: hidden; border: 0; }
+  }
   .icon-btn svg { width: 18px; height: 18px; }
   .mode {
     border: 1px solid var(--line);
@@ -719,6 +728,10 @@
   .wel-check { width: 24px; height: 24px; border-radius: 50%; background: var(--ok); color: #fff; display: grid; place-items: center; font-size: 14px; font-weight: 700; }
   .wel-chev { color: var(--faint); font-size: 22px; line-height: 1; }
   .wel-wait { font-size: var(--fs-xs); color: var(--faint); }
+  /* #2348 安装进度 / 失败兜底 */
+  .wel-desc.wel-fail { white-space: normal; color: var(--text); }
+  .wel-desc.wel-fail code { display: inline-block; margin-top: 4px; padding: 2px 6px; border-radius: var(--r-sm); background: var(--hover); user-select: all; }
+  .wel-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
   .wel-foot { margin-top: 14px; display: flex; justify-content: center; gap: 4px; font-size: var(--fs-xs); color: var(--faint); }
 
   .btn-primary {
@@ -1002,11 +1015,30 @@ function setDrawer(which, trigger) {
   else if (drawerTrigger) { drawerTrigger.focus({ preventScroll: true }); drawerTrigger = null; }
 }
 const closeDrawer = () => setDrawer(null);
-$('openRooms').addEventListener('click', () => setDrawer('rooms', $('openRooms')));
-$('openMembers').addEventListener('click', () => setDrawer('members', $('openMembers')));
+/* #2348：宽屏下同一对按钮收起/展开两侧栏，记在本机浏览器里，下次打开照旧 */
+const PANES_KEY = { rooms: 'bothouse.pane.rooms.hidden', members: 'bothouse.pane.members.hidden' };
+const PANE_LABEL = { rooms: '频道栏', members: '成员栏' };
+const paneHidden = which => { try { return localStorage.getItem(PANES_KEY[which]) === '1'; } catch { return false; } };
+function syncPanes() {
+  for (const which of ['rooms', 'members']) {
+    const hide = paneHidden(which), btn = which === 'rooms' ? $('openRooms') : $('openMembers');
+    if (hide) document.body.dataset['hide' + (which === 'rooms' ? 'Rooms' : 'Members')] = '';
+    else delete document.body.dataset['hide' + (which === 'rooms' ? 'Rooms' : 'Members')];
+    if (narrow.matches) { btn.setAttribute('aria-label', which === 'rooms' ? '打开频道列表' : '打开成员列表'); btn.removeAttribute('title'); continue; }
+    const label = (hide ? '展开' : '收起') + PANE_LABEL[which];
+    btn.setAttribute('aria-expanded', String(!hide)); btn.setAttribute('aria-label', label); btn.title = label;
+  }
+}
+function togglePane(which) {
+  try { paneHidden(which) ? localStorage.removeItem(PANES_KEY[which]) : localStorage.setItem(PANES_KEY[which], '1'); } catch {}
+  syncPanes();
+}
+$('openRooms').addEventListener('click', () => narrow.matches ? setDrawer('rooms', $('openRooms')) : togglePane('rooms'));
+$('openMembers').addEventListener('click', () => narrow.matches ? setDrawer('members', $('openMembers')) : togglePane('members'));
 $('scrim').addEventListener('click', closeDrawer);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.body.dataset.drawer) closeDrawer(); });
-narrow.addEventListener('change', closeDrawer);
+narrow.addEventListener('change', () => { closeDrawer(); syncPanes(); });
+syncPanes();
 
 // #2186 审稿 7：朋友点邀请链接后，主人在频道页也能直接点同意，不用守在「其他电脑」页。
 function renderJoins(joins) {
@@ -1121,9 +1153,8 @@ async function loadAccounts() {
    只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
 const GUIDE_CLIS = ['claude', 'codex', 'antigravity']; // 默认的三家；Gemini CLI 只在本机装了时才显示（用户 12-03）
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
-// 装法：桥的安装向导 bridge/web/src/pages/Setup/SetupWizard.tsx；Antigravity CLI 照 bridge/agent/antigravity/antigravity.go 给的说明页。
-const CLI_INSTALL = { claude: 'npm i -g @anthropic-ai/claude-code', codex: 'npm i -g @openai/codex', gemini: 'npm i -g @google/gemini-cli' };
-const CLI_INSTALL_URL = { antigravity: 'https://antigravity.google/docs/cli-overview' };
+// #2348：没装的点「安装」由本机在后台跑各家官方安装（cli-install.mjs），这里只显示进度；装不上才给命令自己装。
+state.installs = {}; // cli → { state: 'running' | 'done' | 'failed', elapsed_s, line, error, typed }，来自 /collab/api/clis/install
 const GUIDE_KEY = 'bothouse.guide.collapsed';
 state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
 let checking = false, checkedAt = 0;
@@ -1151,10 +1182,10 @@ function cliCards() {
 }
 // 卡片副标题跟角标说同一件事：没装就说没装，不说「已在频道里」。
 function cliRole(c) {
-  if (c.kind === 'missing') return '本机还没装';
-  if (c.kind === 'login') return '本机已装，等你登录';
-  if (!c.m) return c.kind === 'scan' ? '检测中' : '还没加进频道';
-  return c.m.name !== CLI_LABEL[c.cli] ? `对应队友：${c.m.name}` : '已在频道里';
+  if (c.kind === 'missing') return '本机尚未安装';
+  if (c.kind === 'login') return '已安装，等待登录';
+  if (!c.m) return c.kind === 'scan' ? '检测中' : '尚未加入频道';
+  return c.m.name !== CLI_LABEL[c.cli] ? `对应成员：${c.m.name}` : '已在频道中';
 }
 function guideWanted() {
   if (state.guest || state.room == null) return false;
@@ -1209,8 +1240,31 @@ async function checkClis() {
 }
 async function loginCli(cli, btn) {
   btn.disabled = true; btn.textContent = '正在打开登录…';
-  try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); btn.textContent = '登录好后点「重新检测」'; }
+  try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); btn.textContent = '登录完成后点击「重新检测」'; }
   catch (e) { btn.disabled = false; btn.textContent = '一键登录'; alert('没能打开登录：' + e.message); }
+}
+
+async function installCli(cli, btn) {
+  btn.disabled = true; btn.textContent = '正在启动…';
+  try { state.installs[cli] = await api(ROOT + '/collab/api/clis/install', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli }) }); }
+  catch (e) { state.installs[cli] = { state: 'failed', error: e.message }; }
+  renderGuide();
+  pollInstall(cli);
+}
+// 装着每秒问一次进度；装完自动「重新检测」，新装的命令行就加进频道（还没登录的那一行会变成「一键登录」）。
+async function pollInstall(cli) {
+  while (state.installs[cli]?.state === 'running') {
+    await new Promise(r => setTimeout(r, 1000));
+    try { state.installs[cli] = await api(ROOT + '/collab/api/clis/install?cli=' + encodeURIComponent(cli)); } catch {}
+    renderGuide();
+  }
+  if (state.installs[cli]?.state === 'done') {
+    while (checking) await new Promise(r => setTimeout(r, 200));
+    await checkClis();
+    if (state.cliCheck?.clis?.find(x => x.cli === cli)?.installed) delete state.installs[cli];
+    else state.installs[cli] = { ...state.installs[cli], state: 'failed', error: '安装程序已完成，但本机仍未检测到该命令行，可能需要重启终端或电脑' };
+    renderGuide();
+  }
 }
 
 function starters() {
@@ -1251,14 +1305,14 @@ function renderGuide() {
     const row = el(done ? 'button' : 'div', 'wel-step' + (done ? ' done' : ''));
     const txt = el('div', 'wel-txt');
     const DESC = {
-      ready: c.m?.online ? `已连上 · 点开换头像、改人设、看额度` : '已登录，后台正在启动 · 点开看资料',
-      login: '本机已装，还差登录一步', missing: '这台电脑上还没装', scan: '正在检查本机…',
+      ready: c.m?.online ? '已连接 · 点击可更换头像、修改人设、查看额度' : '已登录，后台启动中 · 点击查看资料',
+      login: '已安装，尚未登录', missing: '本机尚未安装', scan: '正在检查本机…',
     };
     const desc = el('div', 'wel-desc', DESC[c.kind]);
-    txt.append(el('div', 'wel-name', done ? `连上 ${name}` : c.kind === 'login' ? `登录 ${name}` : c.kind === 'missing' ? `安装 ${name}` : `连上 ${name}`), desc);
+    txt.append(el('div', 'wel-name', done ? `连接 ${name}` : c.kind === 'login' ? `登录 ${name}` : c.kind === 'missing' ? `安装 ${name}` : `连接 ${name}`), desc);
     const end = el('div', 'wel-end');
     if (done) {
-      row.type = 'button'; row.setAttribute('aria-label', `${name} 已连上，点开看资料`);
+      row.type = 'button'; row.setAttribute('aria-label', `${name} 已连接，点击查看资料`);
       row.onclick = () => (profile?.id === c.m.id ? closeProfile() : openProfile(c.m.id, row));
       // 后台还没连上（首次启动那一分钟）不打勾，免得和成员栏「离线」、底部「正在准备」打架
       end.append(c.m?.online ? el('span', 'wel-check', '✓') : el('span', 'wel-wait', '准备中…'));
@@ -1266,17 +1320,29 @@ function renderGuide() {
       const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
       end.append(go);
     } else if (c.kind === 'missing') {
-      if (CLI_INSTALL[c.cli]) {
-        desc.textContent = '还没装 · '; desc.append(el('code', '', CLI_INSTALL[c.cli]));
-        const cp = el('button', 'btn-ghost', '复制命令'); cp.type = 'button';
-        cp.onclick = async () => { try { await navigator.clipboard.writeText(CLI_INSTALL[c.cli]); cp.textContent = '已复制'; } catch { cp.textContent = '复制不了'; } };
-        end.append(cp);
+      const job = state.installs[c.cli];
+      if (job?.state === 'running' || job?.state === 'done') {
+        // 装着：秒数 + 安装程序最新一行输出；装完到检测出来之间写「装好了，正在连上」
+        desc.textContent = job.state === 'done' ? '安装完成，正在连接…' : `正在安装 · ${job.elapsed_s ?? 0} 秒${job.line ? ' · ' + job.line : ''}`;
+        desc.classList.add('wel-progress');
+        end.append(el('span', 'wel-spin', ''), el('span', 'wel-wait', job.state === 'done' ? '检测中…' : '安装中…'));
+      } else {
+        if (job?.state === 'failed') {
+          // 兜底：说清没装上的原因，给命令自己在终端装，也能再点一次
+          desc.textContent = `安装失败：${job.error || '未知错误'}。可复制以下命令，在终端中手动安装：`;
+          desc.classList.add('wel-fail');
+          if (job.typed) {
+            desc.append(el('br'), el('code', '', job.typed));
+            const cp = el('button', 'btn-ghost', '复制命令'); cp.type = 'button';
+            cp.onclick = async () => { try { await navigator.clipboard.writeText(job.typed); cp.textContent = '已复制'; } catch { cp.textContent = '复制不了'; } };
+            end.append(cp);
+          }
+        }
+        const go = el('button', job?.state === 'failed' ? 'btn-ghost' : 'btn-primary', job?.state === 'failed' ? '重试' : '安装'); go.type = 'button';
+        go.onclick = () => installCli(c.cli, go);
+        end.append(go);
       }
-      if (CLI_INSTALL_URL[c.cli]) {
-        const a = el('a', 'btn-ghost', '安装说明'); a.href = CLI_INSTALL_URL[c.cli]; a.target = '_blank'; a.rel = 'noopener';
-        end.append(a);
-      }
-    } else end.append(el('span', 'wel-wait', '几秒钟…'));
+    } else end.append(el('span', 'wel-wait', '请稍候…'));
     row.append(faceImg(guideFace(c.m, c.cli), 'wel-ico'), txt, end);
     steps.append(row);
   }
@@ -1285,7 +1351,7 @@ function renderGuide() {
   const first = starters()[0];
   const send = el(first ? 'button' : 'div', 'wel-step' + (talked ? ' done' : ''));
   const st = el('div', 'wel-txt');
-  st.append(el('div', 'wel-name', '发第一条消息'), el('div', 'wel-desc', first ? `点一下替你写好：${first.text}` : '有队友连上后，在下面输入框 @ 它'));
+  st.append(el('div', 'wel-name', '发第一条消息'), el('div', 'wel-desc', first ? `点击自动填入：${first.text}` : '有成员连接后，在下方输入框 @ 它'));
   send.append(el('span', 'wel-ico', '💬'), st, el('div', 'wel-end'));
   send.lastChild.append(talked ? el('span', 'wel-check', '✓') : el('span', 'wel-chev', '›'));
   if (first) { send.type = 'button'; send.onclick = () => fillInput(first.text + ' '); }
@@ -1294,7 +1360,7 @@ function renderGuide() {
   const dev = $('devicesLink');
   if (dev && !dev.hidden) {
     const inv = el('a', 'wel-step'); inv.href = dev.href;
-    const it = el('div', 'wel-txt'); it.append(el('div', 'wel-name', '邀请朋友，或用手机来聊'), el('div', 'wel-desc', '朋友和手机进来，跟同一批队友说话'));
+    const it = el('div', 'wel-txt'); it.append(el('div', 'wel-name', '邀请朋友，或使用手机访问'), el('div', 'wel-desc', '朋友和手机加入后，可与同一组成员对话'));
     inv.append(el('span', 'wel-ico', '👋'), it, el('div', 'wel-end')); inv.lastChild.append(el('span', 'wel-chev', '›'));
     inv.style.textDecoration = 'none';
     steps.append(inv);
@@ -1305,7 +1371,7 @@ function renderGuide() {
   foot.append(rescan, el('span', '', '·'), fold);
   g.replaceChildren(
     el('h2', 'wel-title', '欢迎来到你的 AI 协作小屋'),
-    el('p', 'wel-sub', '本机的 Claude Code、Codex CLI、Antigravity CLI 连上后都住在这个频道，@ 谁谁就接活。照下面几步开始：'),
+    el('p', 'wel-sub', '本机的 Claude Code、Codex CLI、Antigravity CLI 连接后会加入这个频道，@ 哪位成员，就由它处理。按以下步骤开始：'),
     steps, foot);
   renderFoot();
 }
