@@ -6559,6 +6559,13 @@ def new_lint_errors(base="HEAD"):
             new_path = next(fields)
             if status == "R100":
                 renamed[new_path] = old_path
+    # #2326: lint.py runs the house-rules check (bin/rules.py check: hooks registered, checks not conflicting) only on
+    # the live wiki, never on the --root baseline, so every such error read as this pass's own — 12-04 a hook left
+    # unregistered rejected the reflection's fix round. A pass that did not touch rules/ did not cause them.
+    rules_py = WIKI / "bin" / "rules.py"
+    if rules_py.exists() and not git("diff", "--name-only", base, "--", "rules/"):
+        old += "\n" + subprocess.run([sys.executable, "-I", str(rules_py), "check"], capture_output=True,
+                                     text=True).stdout
     left = collections.Counter(lint_key(l) for l in old.splitlines())
     # #2326: a page this pass deleted (consolidate merges X-a.md into X.md) carries its old errors to wherever its
     # lines went; matched by the diagnostic alone, an error that was already on a gone page is not the pass's

@@ -77,6 +77,14 @@ class NightRobust(T.BlockContract):
         with patch.object(I, "run_lint", side_effect=[(now + "\nmisc/source.md: new one", False), (old, False)]):
             self.assertEqual(NEW_LINT_ERRORS(), "misc/source.md: new one")
 
+    def test_house_rules_errors_are_not_this_passs(self):
+        (self.repo / "bin").mkdir(exist_ok=True)
+        (self.repo / "bin/rules.py").write_text("print('/x/hooks/a.py 没在 house-rules.toml [[hook]] 登记')\n")
+        self.commit("rules check that fails on the live wiki only")
+        now = "/x/hooks/a.py 没在 house-rules.toml [[hook]] 登记"
+        with patch.object(I, "run_lint", side_effect=[(now, False), ("", False)]):
+            self.assertEqual(NEW_LINT_ERRORS(), "")
+
     def test_reflect_failure_says_the_real_reason(self):
         def blocked(db, deadline, day=None):
             I.not_delivered("reflect 2026-12-03 NOT DELIVERED (retry later): error: your local changes would be "
