@@ -348,14 +348,32 @@ class BlockContract(unittest.TestCase):
         errors = c.check(self.repo, coverage, c.working_tree(self.repo), "restructure")
         self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
 
-    def test_historical_paths_require_a_declared_accepted_relocation(self):
+    def test_main_relocation_without_trailer_counts_for_older_sources(self):
+        # #2326: a page or line moved by an ordinary commit (a person, wiki-commit) carries no coverage trailer; the
+        # pending reflections of 12-02 and 12-03 were refused for blocks main had only moved. Main's own snapshot is
+        # checked in full, so its new place is the destination; a candidate that drops it there is still caught.
         before = self.git("rev-parse", "HEAD")
         self.git("mv", "misc/source.md", "misc/renamed.md")
         (self.repo / "misc/README.md").write_text("# Misc\n- [renamed](renamed.md) — renamed page\n")
         after = self.commit("unrecorded relocation")
         coverage = I.block_contract.freeze(self.repo, [before, after])
+        self.assertEqual(I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo),
+                                                "restructure"), [])
+        (self.repo / "misc/renamed.md").write_text(PAGE + FACT)
         errors = I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo), "restructure")
-        self.assertTrue(any("no declared searchable destination" in error for error in errors))
+        self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
+
+    def test_a_relocation_only_the_older_source_saw_still_needs_a_declaration(self):
+        # the exemption is main's own placement: text moved somewhere main does not have it is still refused
+        before = self.git("rev-parse", "HEAD")
+        (self.repo / "misc/other.md").write_text(PAGE + "- unrelated\n")
+        (self.repo / "misc/README.md").write_text("# Misc\n- [source](source.md) — s\n- [other](other.md) — o\n")
+        after = self.commit("main adds an unrelated page")
+        coverage = I.block_contract.freeze(self.repo, [before, after])
+        (self.repo / "misc/source.md").write_text(PAGE)
+        (self.repo / "misc/other.md").write_text(PAGE + "- unrelated\n" + FACT + FACT)
+        errors = I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo), "restructure")
+        self.assertTrue(any("no declared searchable destination" in e for e in errors), errors)
 
     def test_update_waits_for_exact_tree_review_and_resumes_without_model(self):
         policy = patch.dict(I.CFG, fact_update_review=True)
