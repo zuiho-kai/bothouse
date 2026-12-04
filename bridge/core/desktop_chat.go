@@ -19,6 +19,12 @@ const desktopChatKey = desktopChatPlatformName + ":local"
 // project's workspace without starting a channel workspace setup flow.
 type projectChatPlatform interface{ projectChat() }
 
+func usesProjectChat(p Platform) bool {
+	_, local := p.(projectChatPlatform)
+	_, queuedRoom := p.(QueuedRoomPlatform)
+	return local || queuedRoom
+}
+
 type desktopChatPlatform struct {
 	project string
 	output  *roleEventBroker

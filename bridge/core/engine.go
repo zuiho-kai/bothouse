@@ -887,6 +887,15 @@ func (e *Engine) Start() error {
 		if mg, ok := p.(HumanMentionGateAware); ok {
 			mg.SetHumanMentionGate(e.mentionHumanGateEnabled)
 		}
+		if room, ok := p.(QueuedRoomPlatform); ok {
+			room.SetRoomSessionBusy(func(key string) bool {
+				if e.IsPaused() {
+					return true
+				}
+				session := e.sessions.FindByID(e.sessions.ActiveSessionID(key))
+				return session != nil && session.Busy()
+			})
+		}
 		if err := p.Start(e.handlePlatformMessage); err != nil {
 			slog.Warn("platform start failed", "project", e.name, "platform", p.Name(), "error", err)
 			startErrs = append(startErrs, fmt.Errorf("[%s] start platform %s: %w", e.name, p.Name(), err))
@@ -1713,7 +1722,7 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 // false: the message ends here (no workspace bound and the init flow took it, or an error was
 // replied).
 func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (messageRoute, bool) {
-	if _, ok := p.(projectChatPlatform); ok {
+	if usesProjectChat(p) {
 		return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: msg.SessionKey}, true
 	}
 	// Multi-workspace resolution

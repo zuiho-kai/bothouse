@@ -15,6 +15,12 @@ type Platform interface {
 	Stop() error
 }
 
+// QueuedRoomPlatform admits room messages only while the project's session
+// is idle. Its guest messages are already addressed to the configured role.
+type QueuedRoomPlatform interface {
+	SetRoomSessionBusy(func(sessionKey string) bool)
+}
+
 // RepeatedReplySuppressor opts a platform into suppressing narration that the
 // model repeats across tool boundaries within one turn, and into dropping a
 // final reply that only repeats what a script already posted this turn or that
