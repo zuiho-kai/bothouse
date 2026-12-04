@@ -44,7 +44,11 @@ func mentionAliases(members []hubMember) []mentionAlias {
 			out = append(out, mentionAlias{"<@" + m.ID + ">", m.ID}, mentionAlias{"<@!" + m.ID + ">", m.ID})
 		}
 		if m.MentionID != "" {
-			out = append(out, mentionAlias{"<@" + m.MentionID + ">", m.ID}, mentionAlias{"<@!" + m.MentionID + ">", m.ID})
+			out = append(out,
+				mentionAlias{"<@" + m.MentionID + ">", m.ID},
+				mentionAlias{"<@!" + m.MentionID + ">", m.ID},
+				mentionAlias{"@" + m.MentionID, m.ID},
+			)
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return utf16Len(out[i].alias) > utf16Len(out[j].alias) })
