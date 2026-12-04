@@ -7,7 +7,10 @@
 // script (https://antigravity.google/cli/install.sh, which puts agy in ~/.local/bin) or winget on Windows.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { delimiter, dirname, join } from 'node:path';
+import { posix, win32 } from 'node:path';
+
+/** Path rules of the platform asked about, not of the machine running this (tests pass darwin on Windows CI). */
+const pathOf = platform => (platform === 'win32' ? win32 : posix);
 // 沿用已有配置：插件自己装 bothouse 用的同一个上限（bridge.mjs）。
 import { INSTALL_TIMEOUT_MS } from './bridge.mjs';
 
@@ -25,8 +28,9 @@ export function typedInstall(cli, platform = process.platform) {
 /** npm: on PATH, else next to the node running this plugin (npm ships with node). */
 export function findNpm(env = process.env, platform = process.platform, exists = existsSync, execPath = process.execPath) {
   const win = platform === 'win32';
+  const { delimiter, dirname, join } = pathOf(platform);
   const names = win ? ['npm.cmd', 'npm.exe'] : ['npm'];
-  const dirs = [...String(env.PATH ?? env.Path ?? '').split(win ? ';' : delimiter).filter(Boolean), dirname(execPath)];
+  const dirs = [...String(env.PATH ?? env.Path ?? '').split(delimiter).filter(Boolean), dirname(execPath)];
   for (const dir of dirs) for (const n of names) if (exists(join(dir, n))) return join(dir, n);
   return undefined;
 }
@@ -39,7 +43,8 @@ export function installCommand(cli, { env = process.env, platform = process.plat
   const win = platform === 'win32';
   if (NPM_PACKAGES[cli]) {
     if (!npm) return { error: '这台电脑上没找到 npm（装 Node.js 时自带）' };
-    const path = [dirname(npm), env.PATH ?? env.Path ?? ''].filter(Boolean).join(win ? ';' : delimiter);
+    const { delimiter, dirname } = pathOf(platform);
+    const path = [dirname(npm), env.PATH ?? env.Path ?? ''].filter(Boolean).join(delimiter);
     const args = ['i', '-g', NPM_PACKAGES[cli], '--no-fund', '--no-audit', '--loglevel=http'];
     // A .cmd cannot be spawned directly on Windows (EINVAL since node 18.20): through cmd.exe.
     return win

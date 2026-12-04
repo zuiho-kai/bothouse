@@ -3,7 +3,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { CLIS } from './roster.mjs';
 
 /**
@@ -37,6 +37,7 @@ export function extraBinDirs(platform = process.platform, env = process.env, hom
 }
 export function inExtraDirs(name, platform = process.platform, exists = existsSync, dirs = extraBinDirs(platform)) {
   const names = platform === 'win32' ? ['.cmd', '.exe', ''].map(e => name + e) : [name];
+  const { join } = platform === 'win32' ? win32 : posix;
   for (const d of dirs) for (const n of names) if (exists(join(d, n))) return join(d, n);
   return undefined;
 }
