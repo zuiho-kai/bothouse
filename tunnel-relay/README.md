@@ -74,6 +74,17 @@ connection closes at its next heartbeat, and it can reconnect after you unblock 
 If your local relay settings are in a `.env` file, load that file with
 `node --env-file=.env src/admin.mjs list` from `tunnel-relay/`.
 
+With the desktop relay running in Docker Compose, run these from `tunnel-relay/`.
+The CLI inherits the container's `RELAY_DB` and uses the same mounted database
+as the relay.
+
+```bash
+docker compose exec relay node src/admin.mjs list
+docker compose exec relay node src/admin.mjs usage
+docker compose exec relay node src/admin.mjs block HOST_ID
+docker compose exec relay node src/admin.mjs unblock HOST_ID
+```
+
 The default mode serves the existing phone clients and the routes below.
 
 ## 接口（v1）
