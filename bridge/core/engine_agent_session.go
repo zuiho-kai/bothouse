@@ -363,10 +363,16 @@ func (e *Engine) closeAgentSessionBy(sessionKey string, agentSession AgentSessio
 	// #1894: the process closes while the bridge runs, so the restart record of its
 	// background work is no longer needed. While stopping it stays: the next start
 	// wakes the session.
-	if j := e.turnJournalStore(); j != nil && !e.isStoppingForJournal() {
-		if err := j.BackgroundDone(sessionKey); err != nil {
-			slog.Warn("turn journal: background done failed", "key", sessionKey, "error", err)
+	// An idle close may outlive its reader. Admit the journal operation before
+	// opening the store (which creates a directory), so Stop joins that I/O.
+	// The agent's actual Close keeps its separate shutdown budget below.
+	if e.dataDir != "" && e.beginMessageWork() {
+		if j := e.turnJournalStore(); j != nil && !e.isStoppingForJournal() {
+			if err := j.BackgroundDone(sessionKey); err != nil {
+				slog.Warn("turn journal: background done failed", "key", sessionKey, "error", err)
+			}
 		}
+		e.messageWorkers.Done()
 	}
 	// Allow enough time for the agent's own graceful shutdown sequence:
 	// stdin close → Stop hooks (claude-mem summary etc.) → SIGTERM → SIGKILL.
