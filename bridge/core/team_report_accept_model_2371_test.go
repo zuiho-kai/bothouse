@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -90,5 +91,44 @@ func TestApplyAcceptModelSwitchesChat(t *testing.T) {
 	e.applyAcceptModel(job, key, key, agent, e.sessions)
 	if got := e.sessionModelFor(key); got != "light" {
 		t.Fatalf("hand pick overridden: %q", got)
+	}
+}
+
+type acceptModelAgent struct {
+	sessionModelRecordingAgent
+}
+
+func (a *acceptModelAgent) StartSession(ctx context.Context, id string) (AgentSession, error) {
+	_, _ = a.sessionModelRecordingAgent.StartSession(ctx, id)
+	return newToolResultSession("ok"), nil
+}
+
+func (a *acceptModelAgent) SetModel(string)  {}
+func (a *acceptModelAgent) GetModel() string { return "light" }
+func (a *acceptModelAgent) AvailableModels(context.Context) []ModelOption {
+	return []ModelOption{{Name: "light"}, {Name: "strong"}}
+}
+
+// The acceptance wake, run the way the scheduler runs it, starts the chat session's agent on the
+// strong model although the chat had been on the light one.
+func TestAcceptWakeTurnStartsOnStrongModel(t *testing.T) {
+	p := newProgressPlatform()
+	p.n = "discord"
+	agent := &acceptModelAgent{}
+	e := NewEngine("orange", agent, []Platform{p}, "", LangEnglish)
+	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
+	e.SetModelTiers("light", "strong", "", "", 10)
+	const key = "discord:chat1"
+	if _, err := e.updateSessionModelState(key, sessionModelSelection{Model: "light", Tier: tierChat}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	// the chat turn before: light
+	e.getOrCreateInteractiveStateWith(key, p, "ctx", e.sessions.GetOrCreateActive(key), e.sessions, nil, "")
+	err := e.ExecuteTimerJob(&TimerJob{ID: "acc", SessionKey: key, Prompt: "验收", ReportID: "r", Model: "strong", ReplyBoard: 46})
+	t.Logf("ExecuteTimerJob: %v", err)
+	agent.mu.Lock()
+	defer agent.mu.Unlock()
+	if len(agent.started) < 2 || agent.started[0] != "light" || agent.started[len(agent.started)-1] != "strong" {
+		t.Fatalf("session starts = %q, want light then strong", agent.started)
 	}
 }
