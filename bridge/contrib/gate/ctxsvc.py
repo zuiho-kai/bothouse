@@ -176,7 +176,7 @@ def _refresh_index(root, target_idx, target_at):
 
 def _index(root=None):
     """TTL 到期先回旧索引、后台换新；同一根同时只建一次（12-03 线上：同步重建 + 几个 bot 同时到期各建一次，
-    /context 超过桥等的 2 秒占 38%，#2556）。"""
+    /context 超过桥当时等的 2 秒占 38%，#2556）。"""
     root = root or WIKI
     now = time.time()
     with _idx_lock:
@@ -370,7 +370,7 @@ def turn_query(text, key=""):
 # 交接没有这两节就用交接开头。提示里已经写着的规矩（行的词大半出现在提示的套话里）这一轮不占推送名额，票和分不动。
 _KICK_TASK = re.compile(r"(?:从主频道接手一整块大活|工作区接手)[：:]\s*(.+?)(?:。\s*先读交接|\n|$)")
 # 交接不长时 ws-handoff 把全文附在提示末尾，措辞是「交接全文附在本条末尾（文件 <路径>）」（11-14 起）；
-# 只认「先读交接」时这类开工轮整段（套话 + 交接全文）当查询，重排超过桥的 2 秒限时，整轮没推送（#1902）
+# 只认「先读交接」时这类开工轮整段（套话 + 交接全文）当查询，重排超过桥当时的 2 秒限时，整轮没推送（#1902；现在桥等 4 秒）
 _KICK_FILE = re.compile(r"(?:先读交接|交接全文附在本条末尾（文件)\s*((?:~|/)[^\s`'\"（）()「」]*?\.md)")
 KICK_SECTIONS = ("用户原话", "总目标")
 KICK_CHARS = 1500  # 交接里取的字数：用户原话 + 总目标一般 600–1200 字，再长就是转述了
@@ -616,19 +616,21 @@ RERANK_Q = 1500  # 问重排时这句+前两轮最多取这么多字
 # 门槛跟模型走：重排服务答话里带 model（rerank_svc.py），表里有的用表里的线，没有（旧服务不带 model）用 RERANK_MIN。
 # 4B 的 0.5 同样来自 241 题回放：前 5 命中 97.1%、推出行里无关的 6%（0.6B 在 0.2 是 15%），见 gen-memory/logs/rr-thresh-2031.txt
 RERANK_MIN_OF = {"Qwen3-Reranker-4B": 0.5}
-# 4B 一行约 35 毫秒、服务一次只判一批，整轮只给 2 秒：按排好的顺序一批 RERANK_CHUNK 行地判，够 RERANK_ENOUGH 行就停；
+# 4B 一行约 35 毫秒、服务一次只判一批，整轮预算 CONTEXT_BUDGET（3.5 秒）：按排好的顺序一批 RERANK_CHUNK 行地判，够 RERANK_ENOUGH 行就停；
 # 同一句、同一行判过的分记住（几个角色回同一条消息、经验和推页撞同一行时不重算）
 RERANK_CHUNK = 8
 RERANK_ENOUGH = 8  # 推页最多 5 行，多留几行给帖去重、历史节、页名额挤掉的
 _rr_memo = collections.OrderedDict()
 RR_MEMO_KEEP = 4096
 _rr_lock = threading.Lock()  # gate 每个请求一个线程
-RERANK_WAIT = 2  # 秒；同推送判定的 2 秒限时，超了按词法判
-# 整轮 /context 的重排总预算。桥（core/gate.go turnContext）只等 2 秒，超了整块不推、连 VOTE_ITEM 也没有，
+RERANK_WAIT = 2  # 秒；单次重排请求的限时，超了按词法判；整轮还受下面 CONTEXT_BUDGET（3.5 秒）管，取两者小的（_rerank_wait）
+# 整轮 /context 的总预算。桥（core/gate.go turnContext）等 4 秒，超了整块不推、连 VOTE_ITEM 也没有，
 # 但 gate 照样记一条推送（push.jsonl）。11-26 换 4B 重排后一轮要判好几批、每批最多等 RERANK_WAIT，
 # 桥日志「context fetch failed … deadline exceeded」从 11-23 的 14% 涨到 11-28 的 90%，角色自报引用跟着掉。
 # 留 0.5 秒给建索引外的其余步骤；预算用完的批次：这轮重排答过就算不相关，没答过（服务没起）才按词法判。
-CONTEXT_BUDGET = 1.5
+# 12-04：搜索块实测要 1.2–2.2 秒以上（每句重排 3–5 次、14–29 行），旧值 1.5 秒（桥等 2 秒）下 12-03 全天 55% 的搜索块被丢；
+# 现在预算 3.5 秒、桥等 4 秒（core/gate.go turnContext）。这两个数要一起改。只有开场轮和开工轮跑搜索块，其余轮约 100 毫秒就回。
+CONTEXT_BUDGET = 3.5
 _deadline = threading.local()
 
 
@@ -779,7 +781,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
 # ---- 新论坛（#2224 切线上，用户 12-01 20:25「切」；方案 13:57「角色搜索和每轮推送改成查这个论坛」）----
 # 开了开关（<wiki>/bin/forum-engine.url）在 wiki 推送后面附一块论坛帖（「【」开头的块，不占 TURN_ROWS 名额，不挤掉 wiki 行）。
 # 12-01 先试过主 wiki 那一路整个换成论坛：213 题盲判第一条对题 58.7%→29.6%（论坛帖只覆盖部分 wiki 事实），退回附加。
-FORUM_POOL = 32  # 实测：精排 32 条一次约 0.4 秒、对题结果同 128 条；128 条要 1 秒，挤爆本轮 1.5 秒预算（CONTEXT_BUDGET）
+FORUM_POOL = 32  # 实测：精排 32 条一次约 0.4 秒、对题结果同 128 条；128 条要 1 秒，挤爆本轮预算（CONTEXT_BUDGET；定 32 时是 1.5 秒，现 3.5 秒）
 FORUM_ROWS = 5  # 沿用：推页最多 5 行（RERANK_ENOUGH 注释）
 FORUM_CE_MIN = 0.7  # 12-01 213 题盲判按精排分分段：>0.7 的论坛条对题 41.6%，首个不低于旧推送行的 39.4%（push-hit-1201.md）；用这条线整轮 59.2%/75.1% 不低于切换前 58.7%/73.7%
 
@@ -788,7 +790,7 @@ _forum_pool = None
 
 
 def forum_start(tq):
-    """和 wiki 推送同时查论坛（整轮只有 1.5 秒，CONTEXT_BUDGET；排在 match_wiki 后面常超时）：返回 Future，forum_items 收结果。"""
+    """和 wiki 推送同时查论坛（整轮预算 CONTEXT_BUDGET，现 3.5 秒；排在 match_wiki 后面常超时）：返回 Future，forum_items 收结果。"""
     global _forum_pool
     if _forum_pool is None:
         import concurrent.futures
@@ -889,8 +891,8 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
 
 
 # ---- 预算感知按需 4B 转写（复用常驻门闸端口，不增内存、不改启动参数） ----
-REWRITE_MIN_BUDGET = 0.85  # 来源：实测改写 p90 约 0.63s，剩余预算不足 0.85s 退回纯 BM25 防撞 2s 死线
-REWRITE_MAX_WAIT = 1.1  # 来源：context() 总预算 1.5s 减去至少 0.3s 留给检索组装，避免长输入偶发误超时
+REWRITE_MIN_BUDGET = 0.85  # 来源：实测改写 p90 约 0.63s，剩余预算不足 0.85s 退回纯 BM25 防撞桥的死线（桥等 4 秒，预算 CONTEXT_BUDGET）
+REWRITE_MAX_WAIT = 1.1  # 来源：context() 总预算（CONTEXT_BUDGET，定值时是 1.5s）减去至少 0.3s 留给检索组装，避免长输入偶发误超时
 REWRITE_MAX_TOKENS = 28  # 来源：实测 3-6 个关键词输出上限
 REWRITE_MIN_TOKS = 3  # 来源：离线实测，有效实词 <=3 的短口语/口令轮才触发转写
 REWRITE_OOV_CHARS = 4  # 来源：离线实测，长度 >=4 的未登录英文词触发拼写纠偏
@@ -1041,7 +1043,7 @@ def context(req):
 
 
 BLOCK_LOG_MS = 50  # 耗时到这个数的块才记进 blk，不刷屏
-SEARCH_MARGIN = 0.15  # 搜索那块最晚在截止前这么多秒收：留给论坛收尾、去重、写日志（桥只等 2 秒，core/gate.go turnContext）
+SEARCH_MARGIN = 0.15  # 搜索那块最晚在截止前这么多秒收：留给论坛收尾、去重、写日志（桥等 4 秒，core/gate.go turnContext）
 _search_pool = None
 
 
@@ -1058,7 +1060,7 @@ def _timed(name, fn, *a):
 
 def _search_start(fn):
     """按话搜 wiki 那块放到别的线程跑，带上这轮的截止时间（_deadline 是每线程一份）。
-    12-02 查到：11-30 起 /context 有四成超过桥等的 2 秒，桥整包丢掉，连方案清单、任务板这些几毫秒就好的块一起没送到；
+    12-02 查到：11-30 起 /context 有四成超过桥当时等的 2 秒，桥整包丢掉，连方案清单、任务板这些几毫秒就好的块一起没送到；
     最慢的是这块（wiki 改动后重建索引一次 3 秒）。现在它超时只丢它自己（#2255）。"""
     global _search_pool
     if _search_pool is None:
@@ -2128,7 +2130,7 @@ def _ref_id(rel, n):
 def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=None):
     """sender = 桥给的这轮发话人（core/gate.go turnContext，personKey）：空串 = 没有人发话（定时任务、计时器、交接、
     机器人转发），这轮不算用户轮，即使文字不像套话（「先读 …brief.md」「看门：…」这类定时提示，11-30 查到占了 user 轮）。
-    None = 调用方没给（DSH、终端 hook），照旧只按文字判。ms = 这轮 /context 用了多少毫秒（桥只等 2 秒，超了这条推送其实没送到）。"""
+    None = 调用方没给（DSH、终端 hook），照旧只按文字判。ms = 这轮 /context 用了多少毫秒（桥等 4 秒，超了这条推送其实没送到）。"""
     it = exp_task(key) if not bot else None
     rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "key": key, "bot": bot, "user": exp_is_user(text) and sender != "",
            "task": it.get("id") if it else None, "q": query(text)[:600], "refs": _refs(items)}
