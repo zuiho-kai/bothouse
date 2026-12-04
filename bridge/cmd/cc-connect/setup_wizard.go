@@ -548,6 +548,8 @@ func runSetup(args []string) {
 		if hint := setupCLIsHint(core.SystemLanguage(), clis); hint != "" {
 			fmt.Fprintln(os.Stderr, hint) // stdout stays the JSON list
 		}
+	case "supported":
+		_ = enc.Encode(core.SupportedCLIs())
 	case "matrix":
 		_ = enc.Encode(map[string]any{"vendors": core.WizardVendors, "matrix": core.VendorMatrix()})
 	case "dsh":

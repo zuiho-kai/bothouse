@@ -710,6 +710,9 @@
      ========================================================= */
   .guide { max-width: 520px; padding: 40px 16px 8px; gap: 0; text-align: center; }
   .wel-title { margin: 0; font-size: 30px; line-height: 1.2; font-weight: 800; color: var(--text-strong); letter-spacing: -.01em; }
+  .wel-more { margin-top: 2px; }
+  .wel-more > summary { cursor: pointer; padding: 10px 14px; font-size: var(--fs-sm); color: var(--muted); border: 1px dashed var(--border, #3a3a3a); border-radius: 10px; list-style-position: inside; }
+  .wel-more[open] > summary { margin-bottom: 8px; }
   .wel-sub { margin: 10px auto 22px; max-width: 440px; font-size: var(--fs-sm); line-height: 1.6; color: var(--muted); }
   .wel-steps { display: flex; flex-direction: column; gap: 8px; text-align: left; }
   .wel-step {
@@ -1151,7 +1154,7 @@ async function loadAccounts() {
    频道空着、或默认的三家命令行没全就绪时，在消息流最上面显示：欢迎条（真成员头像，点开资料卡）、
    本机命令行连接卡（已连接 / 需登录 / 未安装，一键登录、重新检测）、开场白卡（点一下填进输入框并 @ 对应成员）。
    只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
-const GUIDE_CLIS = ['claude', 'codex', 'antigravity']; // 默认的三家；Gemini CLI 只在本机装了时才显示（用户 12-03）
+const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh']; // 默认的四家（DSH CLI 是 12-04 加的）；Gemini CLI 只在本机装了时才显示（用户 12-03）；其余在「更多命令行」里
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
 // #2348：没装的点「安装」由本机在后台跑各家官方安装（cli-install.mjs），这里只显示进度；装不上才给命令自己装。
 state.installs = {}; // cli → { state: 'running' | 'done' | 'failed', elapsed_s, line, error, typed }，来自 /collab/api/clis/install
@@ -1167,18 +1170,25 @@ function guideFace(m, cli) {
   return family ? `${ROOT}/collab/avatars/${BRAND[family]}.png` : '';
 }
 function faceImg(src, cls) { const img = el('img', cls); img.alt = ''; img.src = src; img.onerror = () => img.remove(); return img; }
+// #2351：一张卡 = 一个命令行。装没装、登没登录来自 POST /collab/api/clis/check 的 all（桥自己的清单，不在页面里写死）；
+// 桥自己加成员的几家（check.clis）装好就自动加，其余装好后点「连接」才加。
+function cliCard(cli) {
+  const check = state.cliCheck, m = agentOf(cli), c = check?.all?.find(x => x.cli === cli) ?? check?.clis?.find(x => x.cli === cli), name = CLI_LABEL[cli] || cli;
+  if (!check) return { cli, m, kind: 'scan', desc: `正在检查本机的 ${name} 装没装、登没登录…` };
+  if (!c?.installed) return { cli, m, kind: 'missing', desc: `这台电脑上没找到 ${name}（不影响其他已经连好的）。` };
+  if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，还没登录。点「一键登录」，按提示登录就行。` };
+  if (!m) return check.clis?.some(x => x.cli === cli) ? { cli, m, kind: 'scan', desc: `${name} 已安装，正在加进频道…` } : { cli, m, kind: 'connect', desc: `${name} 已安装，点「连接」加进频道。` };
+  return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 它就会回话。` : `${m.name} 已加入频道，后台连上就能回话。` };
+}
 function cliCards() {
-  const check = state.cliCheck?.clis;
-  // 默认只列三家（Claude Code、Codex CLI、Antigravity CLI）；Gemini CLI 只在本机真装了时才出卡，频道里有个 Gemini 成员不算。
-  const shown = [...GUIDE_CLIS, ...(check?.find(c => c.cli === 'gemini' && c.installed) ? ['gemini'] : [])];
-  return shown.map(cli => {
-    const m = agentOf(cli), c = check?.find(x => x.cli === cli), name = CLI_LABEL[cli];
-    if (!check) return { cli, m, kind: 'scan', desc: `正在检查本机的 ${name} 装没装、登没登录…` };
-    if (!c?.installed) return { cli, m, kind: 'missing', desc: `这台电脑上没找到 ${name}（不影响其他已经连好的）。` };
-    if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，还没登录。点「一键登录」，按提示登录就行。` };
-    if (!m) return { cli, m, kind: 'scan', desc: `${name} 已安装，正在加进频道…` };
-    return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 它就会回话。` : `${m.name} 已加入频道，后台连上就能回话。` };
-  });
+  // 默认列四家（Claude Code、Codex CLI、Antigravity CLI、DSH CLI）；Gemini CLI 只在本机真装了时才出卡，频道里有个 Gemini 成员不算。
+  const gem = (state.cliCheck?.all ?? state.cliCheck?.clis)?.find(c => c.cli === 'gemini' && c.installed);
+  return [...GUIDE_CLIS, ...(gem ? ['gemini'] : [])].map(cliCard);
+}
+// 「更多命令行」：桥支持的、上面没列的其余命令行，同样能装能连。
+function moreCards() {
+  const top = new Set(cliCards().map(c => c.cli));
+  return (state.cliCheck?.all ?? []).filter(a => !top.has(a.cli)).map(a => cliCard(a.cli));
 }
 // 卡片副标题跟角标说同一件事：没装就说没装，不说「已在频道里」。
 function cliRole(c) {
@@ -1234,6 +1244,7 @@ async function checkClis() {
   const minShow = new Promise(r => setTimeout(r, 500));
   try { state.cliCheck = await api(ROOT + '/collab/api/clis/check', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); }
   catch (e) { state.cliCheck = state.cliCheck || { clis: [], error: e.message }; }
+  for (const a of state.cliCheck?.all ?? []) CLI_LABEL[a.cli] = a.label;
   await minShow;
   checking = false; checkedAt = Date.now(); renderGuide();
   setTimeout(renderGuide, 2000);
@@ -1242,6 +1253,13 @@ async function loginCli(cli, btn) {
   btn.disabled = true; btn.textContent = '正在打开登录…';
   try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); btn.textContent = '登录完成后点击「重新检测」'; }
   catch (e) { btn.disabled = false; btn.textContent = '一键登录'; alert('没能打开登录：' + e.message); }
+}
+
+async function connectCli(cli, btn) {
+  btn.disabled = true; btn.textContent = '正在连接…';
+  try { await api(ROOT + '/collab/api/clis/connect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli }) }); }
+  catch (e) { btn.disabled = false; btn.textContent = '连接'; alert('没能连接：' + e.message); return; }
+  await checkClis();
 }
 
 async function installCli(cli, btn) {
@@ -1282,6 +1300,57 @@ function starters() {
   return list;
 }
 
+function guideRow(c) {
+  const name = CLI_LABEL[c.cli], done = c.kind === 'ready';
+  const row = el(done ? 'button' : 'div', 'wel-step' + (done ? ' done' : ''));
+  const txt = el('div', 'wel-txt');
+  const DESC = {
+    connect: '已安装，尚未连接',
+    ready: c.m?.online ? '已连接 · 点击可更换头像、修改人设、查看额度' : '已登录，后台启动中 · 点击查看资料',
+    login: '已安装，尚未登录', missing: '本机尚未安装', scan: '正在检查本机…',
+  };
+  const desc = el('div', 'wel-desc', DESC[c.kind]);
+  txt.append(el('div', 'wel-name', done ? `连接 ${name}` : c.kind === 'login' ? `登录 ${name}` : c.kind === 'missing' ? `安装 ${name}` : `连接 ${name}`), desc);
+  const end = el('div', 'wel-end');
+  if (done) {
+    row.type = 'button'; row.setAttribute('aria-label', `${name} 已连接，点击查看资料`);
+    row.onclick = () => (profile?.id === c.m.id ? closeProfile() : openProfile(c.m.id, row));
+    // 后台还没连上（首次启动那一分钟）不打勾，免得和成员栏「离线」、底部「正在准备」打架
+    end.append(c.m?.online ? el('span', 'wel-check', '✓') : el('span', 'wel-wait', '准备中…'));
+  } else if (c.kind === 'connect') {
+    const go = el('button', 'btn-primary', '连接'); go.type = 'button'; go.onclick = () => connectCli(c.cli, go);
+    end.append(go);
+  } else if (c.kind === 'login') {
+    const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
+    end.append(go);
+  } else if (c.kind === 'missing') {
+    const job = state.installs[c.cli];
+    if (job?.state === 'running' || job?.state === 'done') {
+      // 装着：秒数 + 安装程序最新一行输出；装完到检测出来之间写「装好了，正在连上」
+      desc.textContent = job.state === 'done' ? '安装完成，正在连接…' : `正在安装 · ${job.elapsed_s ?? 0} 秒${job.line ? ' · ' + job.line : ''}`;
+      desc.classList.add('wel-progress');
+      end.append(el('span', 'wel-spin', ''), el('span', 'wel-wait', job.state === 'done' ? '检测中…' : '安装中…'));
+    } else {
+      if (job?.state === 'failed') {
+        // 兜底：说清没装上的原因，给命令自己在终端装，也能再点一次
+        desc.textContent = `安装失败：${job.error || '未知错误'}。可复制以下命令，在终端中手动安装：`;
+        desc.classList.add('wel-fail');
+        if (job.typed) {
+          desc.append(el('br'), el('code', '', job.typed));
+          const cp = el('button', 'btn-ghost', '复制命令'); cp.type = 'button';
+          cp.onclick = async () => { cp.textContent = (await copyText(job.typed)) ? '已复制' : '复制不了'; };
+          end.append(cp);
+        }
+      }
+      const go = el('button', job?.state === 'failed' ? 'btn-ghost' : 'btn-primary', job?.state === 'failed' ? '重试' : '安装'); go.type = 'button';
+      go.onclick = () => installCli(c.cli, go);
+      end.append(go);
+    }
+  } else end.append(el('span', 'wel-wait', '请稍候…'));
+  row.append(faceImg(guideFace(c.m, c.cli), 'wel-ico'), txt, end);
+  return row;
+}
+let guideMoreOpen = false; // 「更多命令行」展开着：装的时候页面每秒重画，不能把它收回去
 function renderGuide() {
   const log = $('log');
   let g = $('guide');
@@ -1300,51 +1369,16 @@ function renderGuide() {
 
   // 照 Discord 新服务器欢迎页：大标题 + 一句话 + 一列步骤行。成员状态只在这一处和右边成员栏出现，横幅头像、进度条、开场白卡、快速 @ 都不再放。
   const steps = el('div', 'wel-steps');
-  for (const c of cliCards()) {
-    const name = CLI_LABEL[c.cli], done = c.kind === 'ready';
-    const row = el(done ? 'button' : 'div', 'wel-step' + (done ? ' done' : ''));
-    const txt = el('div', 'wel-txt');
-    const DESC = {
-      ready: c.m?.online ? '已连接 · 点击可更换头像、修改人设、查看额度' : '已登录，后台启动中 · 点击查看资料',
-      login: '已安装，尚未登录', missing: '本机尚未安装', scan: '正在检查本机…',
-    };
-    const desc = el('div', 'wel-desc', DESC[c.kind]);
-    txt.append(el('div', 'wel-name', done ? `连接 ${name}` : c.kind === 'login' ? `登录 ${name}` : c.kind === 'missing' ? `安装 ${name}` : `连接 ${name}`), desc);
-    const end = el('div', 'wel-end');
-    if (done) {
-      row.type = 'button'; row.setAttribute('aria-label', `${name} 已连接，点击查看资料`);
-      row.onclick = () => (profile?.id === c.m.id ? closeProfile() : openProfile(c.m.id, row));
-      // 后台还没连上（首次启动那一分钟）不打勾，免得和成员栏「离线」、底部「正在准备」打架
-      end.append(c.m?.online ? el('span', 'wel-check', '✓') : el('span', 'wel-wait', '准备中…'));
-    } else if (c.kind === 'login') {
-      const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
-      end.append(go);
-    } else if (c.kind === 'missing') {
-      const job = state.installs[c.cli];
-      if (job?.state === 'running' || job?.state === 'done') {
-        // 装着：秒数 + 安装程序最新一行输出；装完到检测出来之间写「装好了，正在连上」
-        desc.textContent = job.state === 'done' ? '安装完成，正在连接…' : `正在安装 · ${job.elapsed_s ?? 0} 秒${job.line ? ' · ' + job.line : ''}`;
-        desc.classList.add('wel-progress');
-        end.append(el('span', 'wel-spin', ''), el('span', 'wel-wait', job.state === 'done' ? '检测中…' : '安装中…'));
-      } else {
-        if (job?.state === 'failed') {
-          // 兜底：说清没装上的原因，给命令自己在终端装，也能再点一次
-          desc.textContent = `安装失败：${job.error || '未知错误'}。可复制以下命令，在终端中手动安装：`;
-          desc.classList.add('wel-fail');
-          if (job.typed) {
-            desc.append(el('br'), el('code', '', job.typed));
-            const cp = el('button', 'btn-ghost', '复制命令'); cp.type = 'button';
-            cp.onclick = async () => { cp.textContent = (await copyText(job.typed)) ? '已复制' : '复制不了'; };
-            end.append(cp);
-          }
-        }
-        const go = el('button', job?.state === 'failed' ? 'btn-ghost' : 'btn-primary', job?.state === 'failed' ? '重试' : '安装'); go.type = 'button';
-        go.onclick = () => installCli(c.cli, go);
-        end.append(go);
-      }
-    } else end.append(el('span', 'wel-wait', '请稍候…'));
-    row.append(faceImg(guideFace(c.m, c.cli), 'wel-ico'), txt, end);
-    steps.append(row);
+  for (const c of cliCards()) steps.append(guideRow(c));
+  const more = moreCards();
+  if (more.length) {
+    const d = el('details', 'wel-more'); d.open = guideMoreOpen;
+    d.addEventListener('toggle', () => { guideMoreOpen = d.open; });
+    const sm = el('summary', '', `更多命令行（${more.length} 个）`);
+    const list = el('div', 'wel-steps');
+    for (const c of more) list.append(guideRow(c));
+    d.append(sm, list);
+    steps.append(d);
   }
   // 发第一条消息：点一下替你写好一句 @ 已连上的队友，照 Discord「Send your first message」那一行。
   const talked = !!log.querySelector('.msg:not(.system)');
@@ -1371,7 +1405,7 @@ function renderGuide() {
   foot.append(rescan, el('span', '', '·'), fold);
   g.replaceChildren(
     el('h2', 'wel-title', '欢迎来到你的 AI 协作小屋'),
-    el('p', 'wel-sub', '本机的 Claude Code、Codex CLI、Antigravity CLI 连接后会加入这个频道，@ 哪位成员，就由它处理。按以下步骤开始：'),
+    el('p', 'wel-sub', '本机的 Claude Code、Codex CLI、Antigravity CLI、DSH CLI 连接后会加入这个频道，@ 哪位成员，就由它处理。按以下步骤开始：'),
     steps, foot);
   renderFoot();
 }
@@ -1993,7 +2027,7 @@ $('form').addEventListener('submit', async (e) => {
    点成员打开：大头像、名字、用的哪个命令行和模型、在不在线和原因、额度（桥记下的才有）、人设；
    本机主人对自己加的 Agent 还能换头像（内置角色图 / 上传图片裁成 256×256）、改名字和人设。
    接口都是现成的：PATCH /collab/api/members/{id}、POST|DELETE …/{id}/avatar、GET /collab/api/personas、…/{id}/quota。 */
-const CLI_LABEL = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI', dsh: 'DSH', deepseek: 'DeepSeek' }; // = roster.mjs CLI_NAMES（#2279 用户「写清楚」）
+const CLI_LABEL = { claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI', dsh: 'DSH CLI', deepseek: 'DeepSeek' }; // = roster.mjs CLI_NAMES（#2279 用户「写清楚」）
 const QUOTA_CLIS = new Set(['claude', 'codex']); // 桥能读额度的命令行（Claude 订阅 / Codex 的 5 小时、每周额度）
 const PERSONA_MAX = 4000; // 同 React 页 MemberDialog 人设框 maxLength
 let profile = null; // { id, anchor, card, quota, avatarOpen, draft, note }

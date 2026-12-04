@@ -87,3 +87,14 @@ test('#2348 detection also looks in the install dirs the bridge looks in (agy la
   assert.equal(inExtraDirs('agy', 'darwin', p => have.has(p), ['/h/.local/bin', '/opt/homebrew/bin']), '/h/.local/bin/agy');
   assert.equal(inExtraDirs('codex', 'darwin', p => have.has(p), ['/h/.local/bin']), undefined);
 });
+
+test('#2351 a CLI outside the four installs as the bridge list says: npm packages through npm, a curl script through bash', () => {
+  const env = { PATH: '/usr/bin', HOME: '/h' };
+  const dsh = installCommand('dsh', { env, platform: 'darwin', npm: '/opt/node/bin/npm', hint: 'npm i -g @deepseek-ai/dsh@latest @deepseek-ai/dsh-hooks-claude-code' });
+  assert.deepEqual(dsh.args.slice(0, 4), ['i', '-g', '@deepseek-ai/dsh@latest', '@deepseek-ai/dsh-hooks-claude-code']);
+  const cursor = installCommand('cursor', { env, platform: 'darwin', hint: 'curl https://cursor.com/install -fsS | bash' });
+  assert.deepEqual([cursor.cmd, cursor.args], ['/bin/bash', ['-c', 'curl https://cursor.com/install -fsS | bash']]);
+  assert.match(installCommand('cursor', { env, platform: 'win32', hint: 'curl https://cursor.com/install -fsS | bash' }).error, /Windows/);
+  assert.match(installCommand('nothing', { env, platform: 'darwin' }).error, /不能在这里安装/);
+  assert.equal(typedInstall('dsh', 'darwin', 'npm i -g @deepseek-ai/dsh@latest'), 'npm i -g @deepseek-ai/dsh@latest');
+});

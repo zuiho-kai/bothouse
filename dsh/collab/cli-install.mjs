@@ -19,7 +19,8 @@ export const AGY_INSTALL_SH = 'https://antigravity.google/cli/install.sh';
 const AGY_WINGET = ['install', '-e', '--id', 'Google.AntigravityCLI', '--accept-source-agreements', '--accept-package-agreements'];
 
 /** The install as typed in a terminal: what the page shows when the install in the background failed. */
-export function typedInstall(cli, platform = process.platform) {
+export function typedInstall(cli, platform = process.platform, hint) {
+  if (hint && !NPM_PACKAGES[cli] && cli !== 'antigravity') return hint;
   if (NPM_PACKAGES[cli]) return `npm i -g ${NPM_PACKAGES[cli]}`;
   if (cli === 'antigravity') return platform === 'win32' ? `winget ${AGY_WINGET.join(' ')}` : `curl -fsSL ${AGY_INSTALL_SH} | bash`;
   return undefined;
@@ -39,13 +40,19 @@ export function findNpm(env = process.env, platform = process.platform, exists =
  * What to run for the install: { cmd, args, env } or { error } when it cannot run here.
  * npm's own folder is put first on PATH, since npm starts with `#!/usr/bin/env node`.
  */
-export function installCommand(cli, { env = process.env, platform = process.platform, npm = findNpm(env, platform) } = {}) {
+export function installCommand(cli, { env = process.env, platform = process.platform, npm = findNpm(env, platform), hint } = {}) {
   const win = platform === 'win32';
-  if (NPM_PACKAGES[cli]) {
+  // #2351: a CLI outside the four above installs as the bridge's own list says (core.SupportedCLIs install):
+  // "npm i -g <packages>" runs through npm, "curl … | bash" through bash (not on Windows).
+  const pkgs = NPM_PACKAGES[cli] ? [NPM_PACKAGES[cli]] : cli !== 'antigravity' && /^npm i -g /.test(hint ?? '') ? hint.slice('npm i -g '.length).split(/\s+/).filter(Boolean) : undefined;
+  if (!pkgs && cli !== 'antigravity' && /\|\s*(ba)?sh\s*$/.test(hint ?? '')) {
+    return win ? { error: '这个命令行没有 Windows 一键安装，请按官方说明安装' } : { cmd: '/bin/bash', args: ['-c', hint], env };
+  }
+  if (pkgs) {
     if (!npm) return { error: '这台电脑上没找到 npm（装 Node.js 时自带）' };
     const { delimiter, dirname } = pathOf(platform);
     const path = [dirname(npm), env.PATH ?? env.Path ?? ''].filter(Boolean).join(delimiter);
-    const args = ['i', '-g', NPM_PACKAGES[cli], '--no-fund', '--no-audit', '--loglevel=http'];
+    const args = ['i', '-g', ...pkgs, '--no-fund', '--no-audit', '--loglevel=http'];
     // A .cmd cannot be spawned directly on Windows (EINVAL since node 18.20): through cmd.exe.
     return win
       ? { cmd: 'cmd.exe', args: ['/d', '/s', '/c', `"${npm}" ${args.join(' ')}`], env: { ...env, PATH: path }, verbatim: true }
@@ -62,15 +69,15 @@ export class CliInstall {
    * @param opts.env - the environment the install runs in (the bridge's: HOME and PATH of the user).
    * @param opts.onDone - (cli, view) => void, after an install ended (ok or not).
    */
-  constructor({ env = process.env, logger, onDone = () => {}, spawn = nodeSpawn, platform = process.platform, npm, timeout = INSTALL_TIMEOUT_MS, now = Date.now } = {}) {
-    Object.assign(this, { env, logger, onDone, spawn, platform, npm, timeout, now });
+  constructor({ env = process.env, logger, onDone = () => {}, spawn = nodeSpawn, platform = process.platform, npm, timeout = INSTALL_TIMEOUT_MS, now = Date.now, hints = () => undefined } = {}) {
+    Object.assign(this, { env, logger, onDone, spawn, platform, npm, timeout, now, hints });
     this.jobs = new Map(); // cli → { state: 'running' | 'done' | 'failed', started, ended, lines, error }
   }
 
   /** The job as the page sees it: state, seconds so far, the newest output line, why it failed, the command to type. */
   view(cli) {
     const j = this.jobs.get(cli);
-    const typed = typedInstall(cli, this.platform);
+    const typed = typedInstall(cli, this.platform, this.hints(cli));
     if (!j) return { cli, state: 'none', typed };
     return { cli, state: j.state, elapsed_s: Math.round(((j.ended ?? this.now()) - j.started) / 1000), line: j.lines.at(-1) ?? '', error: j.error ?? null, typed };
   }
@@ -80,7 +87,7 @@ export class CliInstall {
     if (this.jobs.get(cli)?.state === 'running') return this.view(cli);
     const job = { state: 'running', started: this.now(), lines: [] };
     this.jobs.set(cli, job);
-    const how = installCommand(cli, { env: this.env, platform: this.platform, ...(this.npm !== undefined ? { npm: this.npm } : {}) });
+    const how = installCommand(cli, { env: this.env, platform: this.platform, hint: this.hints(cli), ...(this.npm !== undefined ? { npm: this.npm } : {}) });
     const finish = (state, error) => {
       if (job.state !== 'running') return;
       Object.assign(job, { state, ended: this.now(), error });

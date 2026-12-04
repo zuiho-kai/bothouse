@@ -256,14 +256,29 @@ export class Bridge {
     return role?.quota?.windows?.length ? role.quota : undefined;
   }
 
-  async cliLogins() {
+  /** `bothouse setup clis`: the agent CLIs installed on this machine, as the bridge detects them (undefined = no answer). */
+  async localClis() {
     const bin = bridgeBinary(this.env);
-    if (bin === undefined) return {};
+    if (bin === undefined) return undefined;
     const r = await run(bin, this.cli(['setup', 'clis']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
     let list;
     try { list = JSON.parse(r.out); } catch { list = undefined; }
-    if (!Array.isArray(list)) return {};
-    return Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login]));
+    return Array.isArray(list) ? list : undefined;
+  }
+
+  async cliLogins() {
+    const list = await this.localClis();
+    return list ? Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login])) : {};
+  }
+
+  /** #2351: `bothouse setup supported`: every agent CLI the bridge has an adapter for, with its install command. */
+  async supportedClis() {
+    const bin = bridgeBinary(this.env);
+    if (bin === undefined) return [];
+    const r = await run(bin, this.cli(['setup', 'supported']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
+    let list;
+    try { list = JSON.parse(r.out); } catch { list = undefined; }
+    return Array.isArray(list) ? list.filter(c => c?.agent_type && c?.label) : [];
   }
 
   /**
