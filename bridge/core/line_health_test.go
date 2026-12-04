@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func resetLineHealth(t *testing.T) {
@@ -47,8 +48,8 @@ func TestLineHealth_FatalAfterConfigChangeRevertsOnce(t *testing.T) {
 	os.WriteFile(cfg+lineHealthGoodSuffix, good, 0o600)
 	os.WriteFile(cfg, bad, 0o600)
 	InitLineHealth(cfg)
-	restarts := 0
-	lineHealth.restartReq = func(RestartRequest) { restarts++ }
+	restarted := make(chan struct{}, 4)
+	lineHealth.restartReq = func(RestartRequest) { restarted <- struct{}{} }
 
 	e := newTestEngine()
 	notLoggedIn := Event{Type: EventResult, Done: true, Content: "Not logged in · Please run /login", Metadata: map[string]any{MetaResultIsError: true}}
@@ -58,8 +59,14 @@ func TestLineHealth_FatalAfterConfigChangeRevertsOnce(t *testing.T) {
 	if got, _ := os.ReadFile(cfg); string(got) != string(good) {
 		t.Fatalf("config not put back: %q", got)
 	}
-	if restarts != 1 {
-		t.Fatalf("restarts = %d, want 1", restarts)
+	select {
+	case <-restarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no restart after putting the good config back")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if len(restarted) != 0 {
+		t.Fatal("restarted more than once")
 	}
 	m, _ := filepath.Glob(cfg + ".bad-*")
 	if len(m) != 1 {
@@ -95,10 +102,11 @@ func TestLineHealth_SameConfigNoRevert(t *testing.T) {
 	os.WriteFile(cfg, []byte("# same\n"), 0o600)
 	os.WriteFile(cfg+lineHealthGoodSuffix, []byte("# same\n"), 0o600)
 	InitLineHealth(cfg)
-	restarts := 0
-	lineHealth.restartReq = func(RestartRequest) { restarts++ }
+	restarts := make(chan struct{}, 1)
+	lineHealth.restartReq = func(RestartRequest) { restarts <- struct{}{} }
 	newTestEngine().noteLineFatal("discord:1", "Not logged in")
-	if restarts != 0 {
+	time.Sleep(200 * time.Millisecond)
+	if len(restarts) != 0 {
 		t.Fatalf("restarted on an unchanged config")
 	}
 }

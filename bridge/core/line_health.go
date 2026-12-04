@@ -208,7 +208,6 @@ func (e *Engine) noteLineFatal(sessionKey, reason string) {
 			break
 		}
 		what += fmt.Sprintf("这次启动用的配置和上次能用的不一样，已自动换回上次能用的配置，桥马上重启；出问题的那份留在 %s。", bad)
-		defer restart(RestartRequest{})
 	case path == "":
 	case len(good) == 0:
 		what += "还没记下过能用的配置，没法自动换回，要人看。"
@@ -217,9 +216,17 @@ func (e *Engine) noteLineFatal(sessionKey, reason string) {
 	default:
 		what += "配置和桥程序都和上次能用时一样，多半是登录或账号本身的问题，要人看。"
 	}
-	if err := e.tellOwner(sessionKey, what); err != nil {
-		slog.Error("line health: owner not told", "project", e.name, "error", err, "notice", what)
-	}
+	// Sent off the caller's goroutine: callers hold engine locks (the start-failure path holds interactiveMu)
+	// that sending takes too. The restart waits for the notice so it is not cut off by the shutdown.
+	restartAfter := revert && !strings.Contains(what, "自动换回失败")
+	go func() {
+		if err := e.tellOwner(sessionKey, what); err != nil {
+			slog.Error("line health: owner not told", "project", e.name, "error", err, "notice", what)
+		}
+		if restartAfter {
+			restart(RestartRequest{})
+		}
+	}()
 }
 
 // tellOwner sends text to the owner's private chat; when that cannot be opened, to sessionKey's chat.
