@@ -258,13 +258,14 @@ export default function IsolationPage() {
               <ul className="divide-y divide-hairline" data-testid="isolation-rules-list">
                 {rules.map((rule) => (
                   <li key={rule.channel} className="space-y-2 py-3" data-testid={`isolation-rule-${rule.channel}`}>
-                    <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <span className="text-sm font-medium text-ink">{channelLabel(rule.channel)}</span>
+                        <span className="break-all text-sm font-medium text-ink">{channelLabel(rule.channel)}</span>
                       </div>
                       <Button
                         variant="ghost"
                         size="sm"
+                        className="shrink-0 whitespace-nowrap"
                         data-testid={`isolation-remove-${rule.channel}`}
                         onClick={() => removeRule(rule.channel)}
                       >
@@ -416,8 +417,8 @@ export default function IsolationPage() {
               </p>
             )}
             {data.rules_path && (
-              <p className="mt-2 text-[11px] text-ink-mute">
-                {T.rulesFileLabel}: <code className="rounded bg-surface-sunken px-1.5 py-0.5">{data.rules_path}</code>
+              <p className="mt-2 break-all text-[11px] text-ink-mute">
+                {T.rulesFileLabel}: <code className="rounded bg-surface-sunken px-1.5 py-0.5 break-all">{data.rules_path}</code>
               </p>
             )}
           </Section>
