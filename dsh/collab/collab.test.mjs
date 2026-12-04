@@ -1103,6 +1103,23 @@ test('cloud-web #119 task card seq: a retried create refreshes the row, an older
   assert.equal(JSON.parse(hub.store.message(Number(handle)).card).state, 'completed', 'a delayed first create does not reopen a finished card');
 });
 
+test('cloud-web team board renders as kind=board without fake 0-step progress header', () => {
+  const c = progressCard(PROGRESS_PREFIX + JSON.stringify({
+    version: 2,
+    agent: '📋 任务表（12-04 15:55 更新）',
+    state: 'running',
+    items: [{ kind: 'info', text: '待处理 1' }, { kind: 'info', text: '▶ 论文保版式翻译' }],
+  }));
+  assert.ok(c);
+  assert.doesNotMatch(c.text, /第 0 步/);
+  assert.match(c.text, /待处理 1/);
+  assert.match(c.text, /论文保版式翻译/);
+  const meta = JSON.parse(c.card);
+  assert.equal(meta.kind, 'board');
+  assert.equal(meta.title, '📋 任务表（12-04 15:55 更新）');
+  assert.equal(meta.state, 'running');
+});
+
 test('store shutdown: live drafts remain queryable and late disconnect cleanup is safe', () => {
   const hub = makeHub();
   const gateway = new CloudWebGateway(hub, { token: 't', logger: quiet });

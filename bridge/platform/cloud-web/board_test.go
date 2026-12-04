@@ -161,6 +161,16 @@ func TestTeamBoardRepostsAfterDelete(t *testing.T) {
 	}
 }
 
+func TestRenderBoardText_DoesNotDuplicateClipboardEmoji(t *testing.T) {
+	got := renderBoardText("📋 任务表（12-04 15:55 更新）\n**待处理 1**\n  ▶ 论文翻译", true)
+	if strings.Contains(got, "📋 📋") {
+		t.Fatalf("duplicate clipboard prefix in %q", got)
+	}
+	if !strings.Contains(got, "📋 任务表（12-04 15:55 更新）") {
+		t.Fatalf("missing board title in %q", got)
+	}
+}
+
 // A create whose ack was lost is retried with the same ref, so the gateway
 // returns the first message instead of a second board.
 func TestTeamBoardLostAckDoesNotDuplicate(t *testing.T) {
