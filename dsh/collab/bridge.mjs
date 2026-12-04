@@ -44,8 +44,14 @@ const GATE_REASONS = {
   not_managed: '后台服务没接管它，重启一次 bothouse 再试',
 };
 
-/** The bothouse binary: on PATH, else where the installer puts it (~/.local/bin). */
+/**
+ * The bothouse binary: BOTHOUSE_BIN, the bridge that started this page (core channelBridgeBinEnv); else on PATH,
+ * else where the installer puts it (~/.local/bin). #2366: PATH first found an older bothouse (no `setup supported`),
+ * so DSH CLI showed 安装 though installed and 安装 failed with "cli must be one of …".
+ */
 export function bridgeBinary(env = process.env, platform = process.platform, exists = existsSync) {
+  const own = String(env.BOTHOUSE_BIN ?? '').trim();
+  if (own && exists(own)) return own;
   const exe = platform === 'win32' ? 'bothouse.exe' : 'bothouse';
   const dirs = String(env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : delimiter).filter(Boolean);
   for (const dir of [...dirs, join(env.HOME || env.USERPROFILE || homedir(), '.local', 'bin')]) {
@@ -282,6 +288,11 @@ export class Bridge {
 
   /** `bothouse setup clis`: the agent CLIs installed on this machine, as the bridge detects them (undefined = no answer). */
   async localClis() {
+    // #2366: the running bridge answers first (GET /setup/clis, same core.DetectLocalCLIs); a binary is spawned only when
+    // it has no answer. Spawning one failed on Windows (an older bothouse first on PATH; EPERM inside a Codex sandbox),
+    // and the page then said 安装 for a CLI that is installed.
+    const h = await this.api('GET', 'setup/clis').catch(() => undefined);
+    if (h?.ok && Array.isArray(h.data?.clis)) return h.data.clis;
     const bin = bridgeBinary(this.env);
     if (bin === undefined) return undefined;
     const r = await run(bin, this.cli(['setup', 'clis']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
@@ -297,6 +308,10 @@ export class Bridge {
 
   /** #2351: `bothouse setup supported`: every agent CLI the bridge has an adapter for, with its install command. */
   async supportedClis() {
+    // #2366: from the running bridge first (GET /setup/cli/supported), like localClis. An empty list made DSH's 安装
+    // fail with「cli must be one of …」, sent Claude's 安装 as `claude` (400) and left the manual command empty.
+    const h = await this.api('GET', 'setup/cli/supported').catch(() => undefined);
+    if (h?.ok && Array.isArray(h.data?.supported) && h.data.supported.length) return h.data.supported.filter(c => c?.agent_type && c?.label);
     const bin = bridgeBinary(this.env);
     if (bin === undefined) return [];
     const r = await run(bin, this.cli(['setup', 'supported']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
