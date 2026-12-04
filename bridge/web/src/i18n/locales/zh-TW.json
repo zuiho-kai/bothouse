@@ -117,7 +117,7 @@
     "dashboard": "總覽",
     "inbox": "收件匣",
     "roles": "角色",
-    "devices": "設備",
+    "devices": "外接端",
     "apps": "接入應用",
     "plugins": "外掛",
     "projects": "專案",
@@ -640,7 +640,9 @@
     "hint": "位址可能拼錯了，或這個頁面已經移走。",
     "home": "回首頁"
   },
+  "platformName": { "dsh": "DSH 聊天頁", "cloud_web": "自建平台", "feishu": "飛書", "weixin": "微信", "wecom": "企業微信", "qq": "QQ", "qqbot": "QQ 機器人" },
   "dsh": {
+    "channels": "頻道",
     "readError": "DSH 讀取失敗",
     "stopped": "DSH 未執行",
     "running": "DSH 執行中",

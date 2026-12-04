@@ -2557,7 +2557,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (m *ManagementServer) handleSetupCLIs(w http.ResponseWriter, r *http.Request) {
-	mgmtJSON(w, http.StatusOK, map[string]any{"clis": DetectLocalCLIs(r.Context()), "acp_presets": ACPPresets(r.Context())})
+	mgmtJSON(w, http.StatusOK, map[string]any{"clis": DetectLocalCLIs(r.Context()), "acp_presets": ACPPresets(r.Context()), "supported": SupportedCLIs()})
+}
+
+// handleSetupCLISupported: the list alone (no detection), for pages that only need names, order and install lines.
+func (m *ManagementServer) handleSetupCLISupported(w http.ResponseWriter, r *http.Request) {
+	mgmtJSON(w, http.StatusOK, map[string]any{"supported": SupportedCLIs()})
 }
 
 func (m *ManagementServer) handleSetupMatrix(w http.ResponseWriter, r *http.Request) {

@@ -278,7 +278,7 @@ export async function apply(ctx, rawConfig) {
       const cli = s.agent_type === 'claudecode' ? 'claude' : s.agent_type;
       SUPPORTED.set(cli, { agent_type: s.agent_type, label: s.label, bins: s.bins ?? [], install: s.install ?? '' });
       if (!CLIS.includes(cli)) {
-        CLI_NAMES[cli] = supportedName(cli, s.label);
+        CLI_NAMES[cli] = supportedName(cli, s.display ?? s.label); // s.display: the bridge's one display name (core SupportedCLI.Display)
         AGENT_TYPES[cli] = s.agent_type;
         AGENT[cli] = s.agent_type;
         LOGIN_TYPED[cli] ??= cli === 'opencode' ? 'opencode auth login' : (s.bins?.[0] ?? cli);

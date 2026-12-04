@@ -117,7 +117,7 @@
     "dashboard": "概览",
     "inbox": "收件箱",
     "roles": "角色",
-    "devices": "设备",
+    "devices": "外接端",
     "apps": "接入应用",
     "plugins": "插件",
     "projects": "项目",
@@ -736,7 +736,9 @@
     "hint": "地址可能拼错了，或者这个页面已经挪走。",
     "home": "回首页"
   },
+  "platformName": { "dsh": "DSH 聊天页", "cloud_web": "自建平台", "feishu": "飞书", "weixin": "微信", "wecom": "企业微信", "qq": "QQ", "qqbot": "QQ 机器人" },
   "dsh": {
+    "channels": "频道",
     "readError": "DSH 读取失败",
     "stopped": "DSH 未运行",
     "running": "DSH 正在运行",
