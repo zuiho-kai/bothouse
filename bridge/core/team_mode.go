@@ -127,27 +127,29 @@ func (e *Engine) DispatchMode() string { return e.dispatchMode.get() }
 // character) has no channels, workspaces or task board, so the rules are noise.
 func (e *Engine) SetTeamModeRulesEnabled(on bool) { e.skipTeamModeRules.Store(!on) }
 
-// soloMember: this role is the only live member of its team (a fresh install has one), so the
+// soloMember: this role is the only configured member of its team (a fresh install has one), so the
 // team-mode rules (workspaces, ws-handoff, task board, vent…) have nobody to talk about and made the
-// model open with handoff talk. A workspace session is never solo. A project with no team status dir
-// is not judged (its rules stay as before); a wizard team of 2+ roles is a team; a peer counts while its status file is fresh (readTeamFiles).
-func (e *Engine) soloMember(sessionKey string) bool {
-	if e == nil || (sessionKey != "" && e.isTeamWorkspaceChat(sessionKey)) {
+// model open with handoff talk. Membership is the config's role count for this team dir
+// (SetTeamMembers), not heartbeat files, so a peer that is briefly down still counts. A workspace
+// session is never solo; an unknown count (0) or a wizard team of 2+ roles keeps the rules.
+func soloMember(e *Engine, sessionKey string) bool {
+	if e == nil || e.team == nil || e.team.members != 1 {
 		return false
 	}
-	t := e.team
-	if t == nil {
+	if sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
 		return false
 	}
 	if st := LoadSetupState(e.dataDir); len(st.Team) >= 2 || len(st.CloudWebTeam) >= 2 {
-		return false // the wizard recorded a team of two or more roles, even if a peer is not up yet
-	}
-	for _, f := range readTeamFiles(t.dir, time.Now()) {
-		if f.Project != e.name {
-			return false
-		}
+		return false
 	}
 	return true
+}
+
+// SetTeamMembers records how many configured roles share e's team status dir; call it after SetTeam.
+func SetTeamMembers(e *Engine, n int) {
+	if e != nil && e.team != nil {
+		e.team.members = n
+	}
 }
 
 // contextRules is what goes once per agent context (teamRulesOnce): the team-mode rules unless
@@ -157,7 +159,7 @@ func (e *Engine) soloMember(sessionKey string) bool {
 // same bridge instructions as Claude (send files back, cron, NO_REPLY, `bothouse about`…). The house file is read on every delivery; teamRulesOnce hashes the whole text,
 // so an edited file reaches each role on its next turn.
 func (e *Engine) contextRules(rules, sessionKey string, session *Session, agent Agent) string {
-	if e.skipTeamModeRules.Load() || e.soloMember(sessionKey) {
+	if e.skipTeamModeRules.Load() || soloMember(e, sessionKey) {
 		rules = ""
 	}
 	if house := readHouseRules(e.dataDir, houseRulesAudience(e, sessionKey)); house != "" {
