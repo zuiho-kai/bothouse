@@ -34,6 +34,7 @@ import { DecideTray, openQuestions } from './DecideTray.tsx'
 import type { NS } from './locales.ts'
 import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefersReducedMotion, trackLive, unreadCount, WITHDRAW_UNDO_MS } from './chat-motion.ts'
 import css from './ChannelsPage.module.css'
+import { copyText } from './clipboard.ts'
 import { setScheme, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
@@ -404,9 +405,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   }
   const copy = (): void => {
     const done = (): void => { note('copy', t('toolCopied')) }
-    const clip = globalThis.navigator?.clipboard
-    if (clip === undefined) { note('copy', t('toolCopyFailed')); return }
-    clip.writeText(message.text).then(done, () => { note('copy', t('toolCopyFailed')) })
+    void copyText(message.text).then(ok => { if (ok) done(); else note('copy', t('toolCopyFailed')) })
   }
   const toTask = (): void => {
     if (onTask === undefined || toolNote?.tool === 'task') return

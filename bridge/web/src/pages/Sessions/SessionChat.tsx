@@ -16,13 +16,14 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { cn } from '@/lib/utils';
+import { copyText } from '@/lib/clipboard';
 
 // ── Markdown renderers ───────────────────────────────────────
 
 function CopyButton({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(code);
+    void copyText(code);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -245,7 +246,7 @@ function StatusBadge({ status }: { status: BridgeStatus }) {
 function SessionMsgCopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(text);
+    void copyText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
