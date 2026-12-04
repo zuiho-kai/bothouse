@@ -72,6 +72,16 @@ case "$cc" in
       exit 1
     fi ;;
 esac
+# 配置检查（#2349）：桥要用的配置先让和上次能用时比改过的每条线真回一句话，回不了就不重启。
+# 12-04 19:18 手改配置后直接重启，整条线 14 分钟报未登录。装新包（bh-deploy）设 CC_CONFIG_CHECK_ALL=1：新程序把每条线都试一遍。
+if "$cc" config check --help >/dev/null 2>&1; then
+  if ! out=$("$cc" config check ${CC_CONFIG_CHECK_ALL:+--all} 2>&1); then
+    echo "⛔ 配置检查没过，拒绝重启（桥照旧跑着，线上配置没换就不会坏）：" >&2
+    printf '%s\n' "$out" | grep -v ' INFO \| WARN ' >&2
+    echo "   改回能用的配置（<配置>.last-good 是上次各条线都能回话的那份），再重启；改配置走 bothouse config apply" >&2
+    exit 1
+  fi
+fi
 # 可配置的重启前检查：失败只警告、不拦重启
 if [ -n "${CC_PRE_RESTART:-}" ]; then
   chk=$(sh -c "$CC_PRE_RESTART" 2>&1) || echo "⚠️ 警告（不影响重启）：$chk" >&2

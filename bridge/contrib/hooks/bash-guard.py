@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.join(os.path.dirname(HERE), "gate"))  # 数据目录只认 datadir（#2051）：装好后和钩子平铺同目录，仓库里直跑在 ../gate
 import datadir  # noqa: E402
 import plan_gate  # noqa: E402  要方案未批时拦开做（用户 2026-10-28）
+import live_config  # noqa: E402  在用的桥配置只经 bothouse config apply 改（#2349）
 
 PROXY_URL = os.environ.get("HOOK_PROXY", "").strip()  # 例：http://127.0.0.1:7890；空 = 不查下载
 _wiki = os.environ.get("GATE_WIKI", "~/wiki").strip()  # 同 bridge/contrib/gate/ctxsvc.py
@@ -701,6 +702,8 @@ def main():
             check_network(cmd)
         if turn:
             serial_note = check_speed(cmd, turn, d.get("tool_use_id"))
+    if live_config.shell_writes_live(cmd, d.get("cwd")):
+        deny(live_config.HOW)
     for seg in segments(cmd):
         t = toks(seg)
         if t and t[0] == "pkill" and any(re.match(r"^-[a-zA-Z]*f", a) for a in t[1:]):
