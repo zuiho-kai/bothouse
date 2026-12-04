@@ -26,6 +26,9 @@ HISTORY = "历史"  # 同 ingest.HISTORY / lint.SECTIONS
 MAX_CHARS = 240_000  # 每次模型调用的输入上限；同 budget.MAX_CHARS（本文件会单独装进主 wiki 的 bin/ 被 gate 引用，那里没有 budget.py；test_wiki_limits 比对）
 BULLET = re.compile(r"^(\s*)[-*+] \S")
 OVERTURNED = re.compile(r"^\s*[-*+] 曾")  # 「曾以为/曾选 X → 因 Y 改为 Z」本身就是推翻记录，按 wiki 约定「Keep overturned decisions」留在决策与踩坑，不当候选
+# ingest.lesson_outcomes 每晚按证据重算的「效果（截至 MM-DD）」行：它自己把被刷掉的旧行挪进「## 历史」，不是事实，不交模型比。
+# #2326 12-02：一条新效果行被判推翻「截至 12-01 暂算管用」，四条经验下这句一字不差，按文字全挪走，四个块断了、整晚反思被拒。
+SCRIPTED = re.compile(r"^\s*[-*+] 效果（截至 \d\d-\d\d）：")
 SKIP = {"README.md"}  # 目录索引不是事实页（lossless.ROOT_FILES 另外排除 MEMORY.md、log.md、CLAUDE.md）
 
 # 原文照搬 graphiti_core/prompts/dedupe_edges.py:48-49、56-59、85-97、104-110（只删了 duplicate 相关的句子），
@@ -152,13 +155,14 @@ def block(lines, i):
     return list(range(i, j))
 
 
-def to_history(text, olds):
-    """把 olds（原文行）连同子行原样挪到页末「## 历史」（没有就建），首行顶格。返回 (新文本, 挪了几行)。"""
+def to_history(text, olds, at=None):
+    """把 olds（原文行）连同子行原样挪到页末「## 历史」（没有就建），首行顶格。返回 (新文本, 挪了几行)。
+    at（可选，行号集合）：只挪这几行；同一句在页里出现多次时（如各条经验下的「11-21 频道」）不连带挪走别处的。"""
     lines = text.rstrip("\n").split("\n")
     keep = set(olds)
     take = []
     for i, l in body("\n".join(lines)):
-        if l in keep and not any(i in b for b in take):
+        if l in keep and (at is None or i in at) and not any(i in b for b in take):
             take.append(block(lines, i))
     if not take:
         return text, 0
@@ -200,32 +204,39 @@ def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, link
     if not pages:
         return 0, 0, []
     seen = {lossless.norm(l) for t in lossless.corpus(head, root).values() for l in t.splitlines()}
-    groups, meta = [], []
+    groups, meta, gat = [], [], []  # gat：每组旧行在页里的行号（挪的时候按位置挪，不按文字）
     for rel in pages:
         now = (root / rel).read_text(encoding="utf-8", errors="ignore")
         was = {l.strip() for l in git(root, "show", f"{head}:{rel}").splitlines()}
-        rows = [l for _, l in body(now)]
-        new = [l for l in rows if lossless.norm(l) not in seen]
-        old = [l for l in rows if l.strip() in was and not OVERTURNED.match(l)]
+        rows = [(i, l) for i, l in body(now) if not SCRIPTED.match(l)]
+        pos = {}  # 新行 → 行号（新行整库没出现过，同页重复时取第一处）
+        for i, l in rows:
+            pos.setdefault(l, i)
+        new = [l for _, l in rows if lossless.norm(l) not in seen]
+        old_at = [i for i, l in rows if l.strip() in was and not OVERTURNED.match(l)]
+        old = [now.split("\n")[i] for i in old_at]
         if order is None:
             if new and old:
                 groups.append((old, new))
                 meta.append(rel)
+                gat.append(old_at)
             continue
         # `order` (the proposal pass: new row → its fact's place in the session): one batch can append an old value
         # and then its explicit correction. Each new row is compared against HEAD plus the new rows before it,
         # never the later correction in reverse.
         new.sort(key=lambda line: order[lossless.norm(line)])
-        earlier = list(old)
+        earlier, earlier_at = list(old), list(old_at)
         for line in new:
             if earlier:
                 groups.append((list(earlier), [line]))
                 meta.append(rel)
+                gat.append(list(earlier_at))
             if not OVERTURNED.match(line):
                 earlier.append(line)
+                earlier_at.append(pos[line])
     by = {}
     hit, calls = judge(groups, ask, by)
-    moved, pairs = 0, []
+    moved, pairs, todo = 0, [], {}
     for g, (rel, (old, new), h) in enumerate(zip(meta, groups, hit)):
         if not h:
             continue
@@ -237,8 +248,12 @@ def run(root=None, head="HEAD", ask=None, dry=False, log=print, order=None, link
                 links += [(rel, old[i], new[n]) for n in ns]
         if dry:
             continue
+        olds_, at = todo.setdefault(rel, ([], set()))
+        olds_ += olds
+        at |= {gat[g][i] for i in h}
+    for rel, (olds, at) in todo.items():  # 一页一次挪：分组之间的行号都按挪之前的页算
         p = root / rel
-        text, n = to_history(p.read_text(encoding="utf-8"), olds)
+        text, n = to_history(p.read_text(encoding="utf-8"), olds, at=at)
         p.write_text(text, encoding="utf-8")
         moved += n
     for rel, o, n in pairs:
