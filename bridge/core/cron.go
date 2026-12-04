@@ -46,6 +46,9 @@ type CronJob struct {
 	CreatedAt   time.Time `json:"created_at"`
 	LastRun     time.Time `json:"last_run,omitempty"`
 	LastError   string    `json:"last_error,omitempty"`
+	// FailStreak: runs failed in a row since the last success. The first failure of a streak
+	// wakes the job's own session to look into it (cron_fail_wake.go); later ones do not.
+	FailStreak int `json:"fail_streak,omitempty"`
 
 	eventEnv []string // the firing event as CC_EVENT* variables, for an exec run (cron_event.go)
 }
@@ -227,7 +230,9 @@ func (s *CronStore) ToggleMute(id string) (newState bool, ok bool) {
 	return false, false
 }
 
-func (s *CronStore) MarkRun(id string, err error) {
+// MarkRun records a run's outcome and returns how many runs in a row have now failed
+// (0 after a success or when the job is gone).
+func (s *CronStore) MarkRun(id string, err error) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, j := range s.jobs {
@@ -235,15 +240,18 @@ func (s *CronStore) MarkRun(id string, err error) {
 			j.LastRun = time.Now()
 			if err != nil {
 				j.LastError = err.Error()
+				j.FailStreak++
 			} else {
 				j.LastError = ""
+				j.FailStreak = 0
 			}
 			if saveErr := s.save(); saveErr != nil {
 				slog.Warn("cron: failed to save after mark run", "error", saveErr)
 			}
-			return
+			return j.FailStreak
 		}
 	}
+	return 0
 }
 
 func (s *CronStore) List() []*CronJob {
@@ -779,12 +787,13 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 		return
 	}
 
-	cs.store.MarkRun(job.ID, err)
+	streak := cs.store.MarkRun(job.ID, err)
 	boardTouchJob(engine, job.SessionKey) // maomao fork: next run on the channel task board
 
 	if err != nil {
-		slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err)
+		slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err, "streak", streak)
 		cs.notifyFailure(job, err)
+		wakeOnCronFailure(engine, job, err, streak)
 	} else {
 		runLog("cron: job completed", "id", job.ID, "manual", manual)
 	}
