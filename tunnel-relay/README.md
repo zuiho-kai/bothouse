@@ -28,6 +28,25 @@ deployments.
 | `RELAY_MAX_PENDING_RESPONSE_BYTES` | 1 MiB |
 | `RELAY_FIRST_RECORD_TIMEOUT_SECONDS` | 30 |
 
+Desktop admission defaults to `RELAY_ADMISSION=code`. Set
+`RELAY_ADMISSION_CODE` for first-time hosts. Registered hosts can reconnect
+without presenting the code again. Set `RELAY_ADMISSION=allowlist` and
+`RELAY_ALLOWLIST` to a comma-separated list of host IDs for a private relay.
+`RELAY_ADMISSION=open` admits authenticated hosts subject to the same quotas.
+
+Set `RELAY_DB` to the SQLite database path on persistent storage. It defaults
+to `.bothouse-tunnel-relay/relay.sqlite` in the relay user's home directory.
+For containers, mount the database directory on a volume. Set
+`RELAY_TRUSTED_PROXY_IPS` to the comma-separated IPs of immediate reverse
+proxies that set or append the client address to `X-Forwarded-For`.
+
+| Desktop quota | Default |
+| --- | --- |
+| `RELAY_NEW_HOSTS_PER_IP_PER_DAY` | 20 per UTC day |
+| `RELAY_MAX_HOSTS` | 1,000 registered hosts |
+| `RELAY_HOST_MONTHLY_BYTES` | 1 GiB per host per UTC calendar month |
+| `RELAY_MONTHLY_BYTES` | 100 GiB per relay per UTC calendar month |
+
 The default mode serves the existing phone clients and the routes below.
 
 ## 接口（v1）
