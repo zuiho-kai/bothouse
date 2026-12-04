@@ -763,6 +763,15 @@
   .wel-desc.wel-fail { white-space: normal; color: var(--text); }
   .wel-desc.wel-fail code { display: inline-block; margin-top: 4px; padding: 2px 6px; border-radius: var(--r-sm); background: var(--hover); user-select: all; }
   .wel-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+  /* #2373 安装卡「给 AI 的提示词」：点开显示一段提示词，复制给用户自己的 AI 去装 */
+  .wel-step.has-prompt { flex-wrap: wrap; }
+  .wel-prompt { flex-basis: 100%; min-width: 0; margin-top: 2px; white-space: normal; font-size: var(--fs-xs); color: var(--muted); }
+  .wel-prompt pre { margin: 4px 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--hover); color: var(--text); white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; user-select: all; }
+  /* #2373 左下角「本机命令行已就绪」和成员栏「＋ 添加 AI 队友」都打开安装列表 */
+  .pane-foot .foot-open { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+  .pane-foot .foot-open:hover span:last-child { color: var(--accent); text-decoration: underline; }
+  .member-add { display: block; width: 100%; margin: 4px 0 2px; padding: 7px 8px; border: 1px dashed var(--line); border-radius: var(--r-xs); background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; text-align: left; cursor: pointer; }
+  .member-add:hover { color: var(--accent); border-color: var(--accent); background: var(--hover); }
   .wel-foot { margin-top: 14px; display: flex; justify-content: center; gap: 4px; font-size: var(--fs-xs); color: var(--faint); }
 
   .btn-primary {
@@ -1129,8 +1138,14 @@ function renderMembers() {
   const groups = [['AI 队友', visible.filter(m => m.kind !== 'human')], ['真人', people]];
   const body = el('div', 'members-body');
   for (const [title, list] of groups) {
-    if (!list.length) continue;
+    const ai = title === 'AI 队友';
+    if (!list.length && !(ai && !state.guest)) continue;
     body.append(el('div', 'group-label', `${title} — ${list.length}`));
+    if (ai && !state.guest) {
+      const add = el('button', 'member-add', '＋ 添加 AI 队友'); add.type = 'button'; add.title = '安装或连接本机的命令行';
+      add.onclick = openInstallList;
+      body.append(add);
+    }
     for (const m of list) {
       // #2279: 每一行都能点，打开这位成员的资料卡（换头像、改人设、看额度）。
       const row = el('button', 'member' + (m.online ? '' : ' offline'));
@@ -1210,6 +1225,7 @@ async function loadAccounts() {
 const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh']; // 默认的四家（DSH CLI 是 12-04 加的）；Gemini CLI 只在本机装了时才显示（用户 12-03）；其余在「更多命令行」里
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
 // #2348：没装的点「安装」由桥在后台跑各家官方安装（桥 core/setup_cli_install.go，插件 cli-install.mjs 转调；管理页同一套），这里只显示进度；装不上才给命令自己装。
+state.aiPrompts = {}; // #2373 cli → 点开的「给 AI 的提示词」全文（安装中每秒重画，不能丢）
 state.installs = {}; // cli → { state: 'running' | 'done' | 'failed', elapsed_s, line, error, typed }，来自 /collab/api/clis/install
 const GUIDE_KEY = 'bothouse.guide.collapsed';
 state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
@@ -1264,6 +1280,11 @@ function setGuideCollapsed(collapsed) {
 }
 const guideCollapsed = () => { try { return localStorage.getItem(GUIDE_KEY) === '1'; } catch { return false; } };
 let guideForced = false; // 顶栏「✨ 新手引导」点开的：全部就绪、频道也有消息了也照样显示
+// #2373 安装列表 = 引导里的命令行步骤行，「更多命令行」展开。引导收起后从设置菜单「添加成员」、左下角就绪行、成员栏「＋ 添加 AI 队友」都打开它。
+function openInstallList() {
+  guideForced = true; guideMoreOpen = true;
+  setGuideCollapsed(false);
+}
 $('guideToggle').addEventListener('click', () => {
   const g = $('guide');
   if (g && !g.hidden) { guideForced = false; setGuideCollapsed(true); }
@@ -1354,6 +1375,30 @@ function starters() {
   return list;
 }
 
+// #2373 用户 12-05「复制提示词给你的AI一键装上 … 点击就显示对应AI的提示词」：安装命令取桥给的那条（和失败时给的手动命令同一条），
+// 写明在沙箱外跑、只装这一个命令行、不碰 bothouse：AI 在自己的沙箱里装会失败，在沙箱里起 bothouse 会把它关进沙箱（#2366）。
+function aiPromptText(name, typed) {
+  return `帮我在这台电脑上安装 ${name}。安装命令：\n${typed}\n这条命令要联网下载，请在你的沙箱外运行（Codex 里申请提权运行，Claude Code 里关掉沙箱运行）；不能在沙箱外运行，就把命令告诉我，我自己在终端里运行。只装 ${name}，不要启动、重启或重装 bothouse。装完告诉我装好了没有。`;
+}
+async function toggleAiPrompt(cli, btn) {
+  if (state.aiPrompts[cli]) { delete state.aiPrompts[cli]; renderGuide(); return; }
+  btn.disabled = true;
+  let typed = '';
+  try { typed = (await api(ROOT + '/collab/api/clis/install?cli=' + encodeURIComponent(cli))).typed || ''; } catch {}
+  typed = typed || state.cliCheck?.all?.find(a => a.cli === cli)?.install || '';
+  const name = CLI_LABEL[cli] || cli;
+  state.aiPrompts[cli] = typed ? aiPromptText(name, typed) : `帮我在这台电脑上安装 ${name}，按它的官方说明装。要联网的命令请在你的沙箱外运行；不能的话把命令告诉我，我自己在终端里运行。只装 ${name}，不要启动、重启或重装 bothouse。`;
+  renderGuide();
+}
+function aiPromptBox(cli) {
+  const box = el('div', 'wel-prompt');
+  const text = state.aiPrompts[cli];
+  const cp = el('button', 'btn-ghost', '复制提示词'); cp.type = 'button';
+  cp.onclick = async () => { cp.textContent = (await copyText(text)) ? '已复制' : '复制不了，请手动选中复制'; };
+  box.append(el('div', '', '把下面这段发给你自己的 AI（Claude Code、Codex 等），它会帮你装上；装好后点「重新检测本机」：'), el('pre', '', text), cp);
+  return box;
+}
+
 function guideRow(c) {
   const name = CLI_LABEL[c.cli], done = c.kind === 'ready';
   const row = el(done ? 'button' : 'div', 'wel-step' + (done ? ' done' : ''));
@@ -1396,12 +1441,18 @@ function guideRow(c) {
           end.append(cp);
         }
       }
+      const ask = el('button', 'btn-ghost', state.aiPrompts[c.cli] ? '收起提示词' : '让我的 AI 装'); ask.type = 'button';
+      ask.title = '显示一段提示词，复制给你自己的 AI（Claude Code、Codex 等），让它帮你装';
+      ask.onclick = () => toggleAiPrompt(c.cli, ask);
       const go = el('button', job?.state === 'failed' ? 'btn-ghost' : 'btn-primary', job?.state === 'failed' ? '重试' : '安装'); go.type = 'button';
       go.onclick = () => installCli(c.cli, go);
-      end.append(go);
+      end.append(ask, go);
+
     }
   } else end.append(el('span', 'wel-wait', '请稍候…'));
   row.append(faceImg(guideFace(c.m, c.cli), 'wel-ico'), txt, end);
+  // #2373 提示词整行放在这一行下面，不和右边按钮挤
+  if (c.kind === 'missing' && state.aiPrompts[c.cli] && !['running', 'done'].includes(state.installs[c.cli]?.state)) { row.classList.add('has-prompt'); row.append(aiPromptBox(c.cli)); }
   return row;
 }
 let guideMoreOpen = false; // 「更多命令行」展开着：装的时候页面每秒重画，不能把它收回去
@@ -1468,7 +1519,10 @@ function renderFoot() {
   const g = $('guide');
   if (state.guest || !state.cliCheck || (g && !g.hidden)) { foot.replaceChildren(); return; } // 引导开着时状态已在引导里，左下角不再重复
   const cards = cliCards(), ready = cards.filter(c => c.kind === 'ready').length;
-  foot.replaceChildren(el('span', 'foot-dot' + (ready === cards.length ? ' ok' : ready ? ' warn' : '')), el('span', '', `本机命令行已就绪 ${ready}/${cards.length}`));
+  const open = el('button', 'foot-open'); open.type = 'button'; open.title = '打开安装列表：安装或连接本机的命令行';
+  open.append(el('span', 'foot-dot' + (ready === cards.length ? ' ok' : ready ? ' warn' : '')), el('span', '', `本机命令行已就绪 ${ready}/${cards.length}`));
+  open.onclick = openInstallList;
+  foot.replaceChildren(open);
 }
 
 // ---- 消息正文渲染 ----
@@ -2519,11 +2573,7 @@ function setupSettings() {
   document.addEventListener('click', e => { if (!$('settingsWrap').contains(e.target)) setMenu(false); });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') setMenu(false); });
   for (const a of $('settingsMenu').querySelectorAll('a')) a.addEventListener('click', () => setMenu(false));
-  $('menuAddMember').onclick = () => {
-    setMenu(false);
-    guideForced = true; guideMoreOpen = true;
-    setGuideCollapsed(false);
-  };
+  $('menuAddMember').onclick = () => { setMenu(false); openInstallList(); };
   pollInbox();
   setInterval(pollInbox, 60_000);
 }

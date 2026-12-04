@@ -345,6 +345,12 @@ func runMain() {
 		printUsage()
 		os.Exit(1)
 	}
+	// #2373: an AI told to install bothouse starts it from its own shell; inside Codex's no-network sandbox the bridge
+	// can reach no platform and install no CLI. Say so and stop, so the agent reruns it outside the sandbox.
+	if marker := core.CodexSandboxNoNetwork(os.Getenv); marker != "" {
+		fmt.Fprint(os.Stderr, core.SandboxStartRefusal(marker))
+		os.Exit(4)
+	}
 
 	// Only the server owns the daemon log. Agent-side commands can inherit
 	// CC_LOG_FILE while running in a read-only sandbox.

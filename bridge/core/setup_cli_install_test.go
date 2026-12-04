@@ -170,3 +170,21 @@ func TestSetupCLIInstallEndpointRejectsUnknownCLI(t *testing.T) {
 		t.Fatalf("known cli = %d %s", w.Code, w.Body.String())
 	}
 }
+
+// #2373: both of Codex's no-network markers count (Windows SBX_NONET_ACTIVE, macOS / Linux CODEX_SANDBOX_NETWORK_DISABLED);
+// the start refusal tells the agent to rerun outside the sandbox.
+func TestCodexSandboxNoNetwork(t *testing.T) {
+	env := func(kv map[string]string) func(string) string { return func(k string) string { return kv[k] } }
+	if m := CodexSandboxNoNetwork(env(nil)); m != "" {
+		t.Fatalf("no marker = %q", m)
+	}
+	if m := CodexSandboxNoNetwork(env(map[string]string{"CODEX_SANDBOX_NETWORK_DISABLED": "1"})); m != "CODEX_SANDBOX_NETWORK_DISABLED" {
+		t.Fatalf("mac marker = %q", m)
+	}
+	if m := CodexSandboxNoNetwork(env(map[string]string{"SBX_NONET_ACTIVE": "1"})); m != "SBX_NONET_ACTIVE" {
+		t.Fatalf("windows marker = %q", m)
+	}
+	if s := SandboxStartRefusal("SBX_NONET_ACTIVE"); !strings.Contains(s, "require_escalated") || !strings.Contains(s, "新开的终端") {
+		t.Fatalf("refusal = %q", s)
+	}
+}
