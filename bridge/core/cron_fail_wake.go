@@ -13,7 +13,7 @@ import (
 // after a success the next failure wakes it again. The wake rides the same one-shot timer path
 // a finished background command uses (inject into a running turn, else start one).
 // A wake that cannot be queued is said in the job's chat, never dropped silently.
-func (e *Engine) wakeOnCronFailure(job *CronJob, runErr error, streak int) {
+func wakeOnCronFailure(e *Engine, job *CronJob, runErr error, streak int) {
 	if job == nil || runErr == nil || streak != 1 || job.SessionKey == "" {
 		return
 	}

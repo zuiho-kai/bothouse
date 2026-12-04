@@ -793,7 +793,7 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	if err != nil {
 		slog.Error("cron: job failed", "id", job.ID, "manual", manual, "error", err, "streak", streak)
 		cs.notifyFailure(job, err)
-		engine.wakeOnCronFailure(job, err, streak)
+		wakeOnCronFailure(engine, job, err, streak)
 	} else {
 		runLog("cron: job completed", "id", job.ID, "manual", manual)
 	}
