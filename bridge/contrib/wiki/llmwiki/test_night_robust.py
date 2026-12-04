@@ -153,5 +153,36 @@ class ReflectHistory(T.BlockContract):
         self.assertEqual(I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo)), [])
 
 
+    def test_redo_of_an_older_day_keeps_a_later_outcome_date(self):
+        old = "  - 效果（截至 12-02）：11-25 记下后满 7 天没再记到同类错，暂算管用"
+        self.assertEqual(I.outcome_line("11-25", [], "12-01", old), old)
+        self.assertTrue(I.outcome_line("11-25", ["12-03"], "12-03", old).startswith("  - 效果（截至 12-03）"))
+
+    def test_conflicting_saved_apply_candidate_runs_fresh_and_stays_referenced(self):
+        # #2326: 12-02/12-03 reflections spent their fix round on 「Resolve saved candidate conflict markers」
+        def apply(answer):
+            if answer != "good":
+                return "synthetic refusal"
+            (I.WORK / "log.md").write_text((I.WORK / "log.md").read_text() + "- " + answer + "\n", encoding="utf-8")
+            return ""
+        def write_and_refuse(answer):
+            (I.WORK / "log.md").write_text("# Log\n- candidate line\n", encoding="utf-8")
+            return "synthetic refusal"
+        with patch.object(I, "runner", return_value=lambda *a, **k: (True, "bad", 0)):
+            self.assertFalse(I.model_pass("saved apply", "write", engine="fake", apply=write_and_refuse))
+        key = I.block_contract.digest(["saved apply", "ingest", None])
+        saved = self.git("rev-parse", "refs/wiki-ingest/pending/" + key)
+        (self.repo / "log.md").write_text("# Log\n- main moved on\n", encoding="utf-8")
+        self.commit("main changes the same line")
+        calls = []
+        def model(*a, **k):
+            calls.append(k.get("label"))
+            return True, "good", 0
+        with patch.object(I, "runner", return_value=model):
+            self.assertEqual(I.model_pass("saved apply", "write", engine="fake", apply=apply), "changed")
+        self.assertEqual(calls, ["saved apply"])  # a fresh call, no conflict-repair round
+        self.assertIn("- main moved on\n- good", (self.repo / "log.md").read_text())
+        self.assertEqual(self.git("rev-parse", f"refs/wiki-ingest/stale/{key}/{saved}"), saved)
+
 if __name__ == "__main__":
     unittest.main()
