@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>其他电脑</title>
+<title>手机与其他设备</title>
 <style>
   :root { --bg: #f6f7f9; --card: #fff; --text: #1d2129; --muted: #6b7280; --line: #e5e7eb; --accent: #2563eb; --ok: #16a34a; --warn: #b45309; --bad: #dc2626; --chip: #eef2ff; }
   @media (prefers-color-scheme: dark) {
@@ -21,7 +21,7 @@
   h3 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 16px 0 6px; }
   p.hint { color: var(--muted); margin: 0 0 12px; }
   button { font: inherit; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 6px 12px; cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary, button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
   button.danger { color: var(--bad); }
   button:disabled { opacity: .5; cursor: default; }
   .code { font: 600 40px/1.2 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: 6px; text-align: center; padding: 14px 0 4px; user-select: all; }
@@ -67,13 +67,14 @@
 </head>
 <body>
 <main>
-  <h1>其他电脑</h1>
+  <p><a id="backChat" href="./"><button type="button">← 返回频道</button></a></p>
+  <h1>手机与其他设备</h1>
   <p class="sub">手机与这台电脑连接同一 WiFi 后，扫码一次即可在手机上查看频道、发送消息；两台电脑连接同一 Tailscale 网络时，可通过一组数字建立连接；邀请朋友时发送链接，对方在任何网络下都可打开。聊天内容仅在两台设备之间直接传输，我们的服务器只负责建立连接，无法查看内容。</p>
   <div class="grid">
     <section id="host">
       <h2>让手机或别的电脑连我</h2>
-      <p class="hint">手机：点击「让手机连我」后扫码。另一台电脑：点击「生成数字」，在那台电脑的 DSH 中输入。连接后即可查看并操作这台电脑的频道。</p>
-      <div id="hostIdle"><button class="primary" id="newPhone">让手机连我</button> <button id="newCode">生成数字</button> <button id="newInvite">邀请朋友</button></div>
+      <p class="hint">手机：点击「让手机连我」后扫码。另一台电脑：点击「生成数字」，在那台电脑的 bothouse 中输入。邀请朋友：点击「邀请朋友」生成链接。连接后即可查看并操作这台电脑的频道。</p>
+      <div id="hostIdle"><button id="newPhone">让手机连我</button> <button id="newCode">生成数字</button> <button id="newInvite">邀请朋友</button></div>
       <div id="joins"></div>
       <div id="inviteBox" hidden>
         <p>将此链接发送给朋友（可通过微信、QQ 等），对方在任何网络下都可打开。对方打开后，此处会请你确认是否同意加入；链接 10 分钟内有效，仅可使用一次。</p>
@@ -88,13 +89,13 @@
         <p class="center muted phone-only">如无法扫码，请在手机打开的页面中输入以下数字：</p>
         <div class="code" id="codeText">------</div>
         <p class="center muted" id="codeLeft"></p>
-        <p class="center muted pc-only">请在另一台电脑上点击「连到另一台电脑」，选择这台电脑并输入上方数字。该数字仅可使用一次。</p>
+        <p class="center muted pc-only">请在另一台电脑的 bothouse「手机与其他设备」页中，于「连到另一台电脑」处选择这台电脑并输入上方数字。该数字仅可使用一次。</p>
         <div class="phone-only">
           <p class="center muted" id="phoneName"></p>
           <ul id="phoneTips">
             <li>手机需与这台电脑连接同一 WiFi。</li>
             <li>扫码后无法打开：请确认手机未连接「访客 WiFi」（访客网络不允许设备互相访问），且未使用移动数据代替 WiFi。</li>
-            <li>仍无法打开：请在电脑防火墙中允许 DSH 接收连接（Mac 在「系统设置 → 网络 → 防火墙」，Windows 弹窗时勾「专用网络」）。</li>
+            <li>仍无法打开：请在电脑防火墙中允许 bothouse 接收连接（Mac 在「系统设置 → 网络 → 防火墙」，Windows 弹窗时勾「专用网络」）。</li>
           </ul>
         </div>
         <p class="center muted pc-only" id="phoneUrl" hidden></p>
@@ -106,7 +107,7 @@
     </section>
     <section id="ctl">
       <h2>连到另一台电脑</h2>
-      <p class="hint">请先在对方电脑上点击「让别的电脑连我」，再在下方选择该电脑并输入数字。</p>
+      <p class="hint">请先在对方电脑上打开 bothouse 的「手机与其他设备」页并点击「生成数字」，再在下方选择该电脑并输入数字。</p>
       <div class="row"><button id="refresh">刷新列表</button><span class="muted" id="peersNote"></span></div>
       <ul class="list" id="peers"><li class="empty">正在查找同一网络中的电脑…</li></ul>
       <div class="connect" id="connect" hidden>
@@ -114,7 +115,7 @@
         <input class="digits" id="digits" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="输入那台电脑上的数字">
         <label class="mode"><input type="radio" name="mode" value="temp" checked><span><b>临时</b><br><span class="muted">断开后，再次连接需要重新输入数字。</span></span></label>
         <div class="dur" id="dur">
-          <label><input type="radio" name="dur" value="until" checked>直到我断开<span class="muted">（任一台点击「断开」或关闭 DSH 窗口时断开；刷新页面、切换面板不会断开）</span></label>
+          <label><input type="radio" name="dur" value="until" checked>直到我断开<span class="muted">（任一台点击「断开」或关闭 bothouse 窗口时断开；刷新页面、切换面板不会断开）</span></label>
           <label><input type="radio" name="dur" value="custom">自定义时长：<input type="number" id="durNum" min="1" step="1" value="1" inputmode="numeric"><select id="durUnit"><option value="60000">分钟</option><option value="3600000" selected>小时</option></select><span class="muted">到期自动断开</span></label>
         </div>
         <label class="mode"><input type="radio" name="mode" value="remember"><span><b>记住这台电脑</b><br><span class="muted">之后打开即可直接连接，无需再次输入。对方电脑可随时在「已连接的设备」中将其移除。</span></span></label>
@@ -138,7 +139,7 @@
   </header>
   <iframe id="frame" title="另一台电脑"></iframe>
   <div id="reactNote" class="react-note" hidden>
-    <p>这台电脑的频道已在 DSH 频道界面中打开（顶部显示电脑名称，可 @ 成员、点击头像、悬停回复）。</p>
+    <p>这台电脑的频道已在 bothouse 频道界面中打开（顶部显示电脑名称，可 @ 成员、点击头像、悬停回复）。</p>
     <button id="reopen" class="primary">再打开频道</button>
   </div>
 </div>
@@ -153,7 +154,7 @@ async function api(path, init) {
   let body = null;
   try { body = await res.json(); } catch { /* empty */ }
   if (!res.ok) {
-    const msg = body && body.error ? body.error : (res.status === 401 ? '请先在这台电脑的 DSH 网页中登录' : `请求失败（${res.status}）`);
+    const msg = body && body.error ? body.error : (res.status === 401 ? '请先在这台电脑的 bothouse 网页中登录' : `请求失败（${res.status}）`);
     throw new Error(msg);
   }
   return body;
@@ -212,7 +213,9 @@ function showCode(code, expiresAt) {
     } catch { /* keep showing */ }
   }, 2000);
 }
+function setActive(id) { for (const b of ['newPhone', 'newCode', 'newInvite']) $(b).classList.toggle('on', b === id); }
 function hideCode(note) {
+  setActive(null);
   clearInterval(codeTimer); clearInterval(codePoll);
   $('hostIdle').hidden = false; $('hostCode').hidden = true;
   $('hostErr').textContent = note || '';
@@ -220,6 +223,7 @@ function hideCode(note) {
 async function newCode(forPhone) {
   $('hostErr').textContent = '';
   $('newCode').disabled = $('newPhone').disabled = true;
+  setActive(forPhone ? 'newPhone' : 'newCode');
   try {
     const r = await post('api/pair/code'); showCode(r.code, r.expires_at);
     // #2183: a phone on the same Wi-Fi scans this; the page it opens pairs by itself.
@@ -232,7 +236,7 @@ async function newCode(forPhone) {
     // #1327: a phone in the same tailnet opens this address in its browser and types the number there.
     $('phoneUrl').hidden = !r.listening; $('phoneUrl').textContent = r.listening ? `手机：开启 Tailscale 后，在浏览器中打开 http://${r.listening}/ 并输入数字` : '';
   }
-  catch (e) { $('hostErr').textContent = e.message; }
+  catch (e) { $('hostErr').textContent = e.message; setActive(null); }
   finally { $('newCode').disabled = $('newPhone').disabled = false; }
 }
 $('newCode').onclick = () => newCode(false);
@@ -259,19 +263,22 @@ async function loadDevices() {
 // ---- #2186 邀请朋友 ----
 $('newInvite').onclick = async () => {
   $('hostErr').textContent = '';
+  const btn = $('newInvite');
+  btn.disabled = true; btn.textContent = '正在生成…'; setActive('newInvite');
   try {
     const r = await post('api/pair/invite');
     $('copyInvite').textContent = '复制链接';
     $('inviteUrl').value = r.url;
     $('inviteBox').hidden = false;
     $('inviteUrl').select();
-  } catch (e) { $('hostErr').textContent = e.message; }
+  } catch (e) { $('hostErr').textContent = e.message; setActive(null); }
+  finally { btn.disabled = false; btn.textContent = '邀请朋友'; }
 };
 $('copyInvite').onclick = async () => {
   try { await navigator.clipboard.writeText($('inviteUrl').value); $('copyInvite').textContent = '已复制'; }
   catch { $('inviteUrl').select(); document.execCommand('copy'); $('copyInvite').textContent = '已复制'; }
 };
-$('closeInvite').onclick = () => { $('inviteBox').hidden = true; $('copyInvite').textContent = '复制链接'; };
+$('closeInvite').onclick = () => { setActive(null); $('inviteBox').hidden = true; $('copyInvite').textContent = '复制链接'; };
 // 朋友打开邀请链接后，电脑要主人点同意才放进来。页面里直接给「同意 / 不同意」按钮，不用 confirm()：
 // 页面在后台时浏览器会让 confirm() 直接返回「取消」，等于替主人拒了（#2186 审稿 7）。
 // 长轮询带上次的版本号，列表没变就挂着等，不会空转（#2186 审稿 6）。
@@ -284,7 +291,7 @@ function renderJoins(joins) {
       yes.disabled = no.disabled = true;
       try {
         await post(`api/pair/joins/${j.id}`, { approve });
-        if (approve) { $('inviteBox').hidden = true; loadDevices(); }
+        if (approve) { setActive(null); $('inviteBox').hidden = true; loadDevices(); }
       } catch (e) { $('hostErr').textContent = e.message; }
     };
     yes.onclick = () => decide(true); no.onclick = () => decide(false);
@@ -313,8 +320,8 @@ watchJoins();
 function peerTag(p) {
   if (!p.online) return el('span', { class: 'tag' }, '离线');
   if (p.waiting) return el('span', { class: 'tag ok' }, '等待配对中');
-  if (p.dsh) return el('span', { class: 'tag' }, 'DSH 已打开');
-  return el('span', { class: 'tag' }, '未在等待配对');
+  if (p.dsh) return el('span', { class: 'tag' }, 'bothouse 已打开');
+  return el('span', { class: 'tag' }, '对方还没生成数字');
 }
 async function loadPeers() {
   $('peersNote').textContent = '正在查找…';
@@ -345,7 +352,7 @@ function select(p, li) {
   $('connect').hidden = false;
   $('digits').value = '';
   $('digits').focus();
-  if (!p.waiting) $('ctlErr').textContent = '对方电脑当前未在等待配对：请先在对方电脑上点击「让别的电脑连我」，再点击「刷新列表」。';
+  if (!p.waiting) $('ctlErr').textContent = '对方还没生成数字：请先在对方电脑上点击「生成数字」，再点击「刷新列表」。';
   else $('ctlErr').textContent = '';
 }
 $('refresh').onclick = loadPeers;
@@ -490,7 +497,7 @@ $('back').onclick = () => { $('viewer').classList.remove('on'); $('frame').src =
   await loadLinks();
   const back = links?.find(l => l.id === remembered());
   if (back) open(back, '', false); else remember(undefined);
-  try { const s = await api('api/pair/code'); if (s.waiting) $('hostErr').textContent = '刚才生成的数字还在等待中；看不到数字的话点「生成数字」换一个。'; } catch { /* ignore */ }
+  try { const s = await api('api/pair/code'); if (s.waiting) $('hostErr').textContent = '刚才生成的数字仍在等待连接；如果看不到数字，请重新点击「生成数字」。'; } catch { /* ignore */ }
 })();
 </script>
 </body>
