@@ -403,10 +403,15 @@ func runMain() {
 	}
 
 	cfg, err := config.Load(configPath)
+	// #2349: a config that does not load goes back to the last one roles answered on; the owner is told once platforms are up.
+	if err != nil && core.LoadLastGoodConfigFallback(configPath, err, func(p string) error { _, lerr := config.Load(p); return lerr }) {
+		cfg, err = config.Load(configPath)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config (%s): %v\n", configPath, err)
 		os.Exit(1)
 	}
+	core.InitLineHealth(configPath)
 
 	config.ConfigPath = configPath
 	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
@@ -944,6 +949,8 @@ func runMain() {
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
+	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
+	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
 
 	// After startup, check if we were restarted and queue the success
 	// notification. The engine dispatches it on the first OnPlatformReady
