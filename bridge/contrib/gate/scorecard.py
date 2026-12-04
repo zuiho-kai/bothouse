@@ -34,6 +34,7 @@ CARDS = DATA / "scorecards.jsonl"
 AFTER = timedelta(hours=2)  # 来源：#2337 方案「交接到收口后 2 小时内」
 WEEK = timedelta(days=7)  # 来源：#2337 方案③「每周报一个数」
 STEPS = ["没听懂要什么", "做法选错", "成品质量", "漏项", "汇报看不懂"]  # 方案①五类；画面问题归成品质量
+WORKERS = int(os.environ.get("SCORECARD_WORKERS") or 4)  # 同 wiki 程序 relabel.WORKERS：号池实测 8 路会撞 429，4 路不撞
 KINDS = ["视频画图", "改代码", "模拟盘", "方案", "找资料", "文案", "部署运维", "其他"]  # 方案①「视频、改代码、模拟盘、方案、找资料……」
 
 PROMPT = """下面是团队里交给工作区的一件活，和这件活进行期间、用户在派活频道里被判成「纠正助手」的几句话，以及队友退回这件活的原因。
@@ -119,7 +120,8 @@ def ask(prompt, label):
     llmjson = fs.wiki_module("llmjson")
     base = os.environ.get("SCORECARD_BASE") or fs.rules.FREE_BASE
     model = os.environ.get("SCORECARD_MODEL") or fs.rules.FREE_MODEL
-    return llmjson.ask(prompt, label=label, base=base, model=model)
+    effort = os.environ.get("SCORECARD_EFFORT", fs.rules.FREE_EFFORT)  # 同落帖：DS 默认想很久，压低
+    return llmjson.ask(prompt, label=label, base=base, model=model, extra={"reasoning_effort": effort} if effort else None)
 
 
 def judge(r, corr, rew):
@@ -178,22 +180,29 @@ def run(dry=False, since=None, limit=None, log=print):
     返回 (这次新出的成绩单, 失败的任务号)。"""
     done = {c.get("id") for c in _recs(CARDS)}
     corr, last = corrections()
+    todo = [(r, b, e) for r, b, e in long_tasks(since) if r.get("id") not in done and last and e + AFTER <= last]
+    if limit is not None:
+        todo = todo[:limit]
     new, failed = [], []
-    for r, b, e in long_tasks(since):
-        if r.get("id") in done or not last or e + AFTER > last:
-            continue
-        if limit is not None and len(new) + len(failed) >= limit:
-            break
+
+    def one(x):
+        r, b, e = x
         try:
-            c = card(r, b, e, corr)
+            return r, card(r, b, e, corr), None
         except Exception as ex:  # 号池不通、答不合格：这件下次再算
-            failed.append(r.get("id"))
-            log(f"#{r.get('id')} 成绩单没出：{ex}")
-            continue
-        new.append(c)
-        if not dry:
-            with open(CARDS, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(c, ensure_ascii=False) + "\n")
+            return r, None, ex
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for r, c, ex in pool.map(one, todo):  # 按任务顺序收，边收边写，中途停了已写的不丢
+            if ex is not None:
+                failed.append(r.get("id"))
+                log(f"#{r.get('id')} 成绩单没出：{ex}")
+                continue
+            new.append(c)
+            if not dry:
+                with open(CARDS, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(c, ensure_ascii=False) + "\n")
     return new, failed
 
 
