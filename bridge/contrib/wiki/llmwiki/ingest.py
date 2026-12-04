@@ -815,6 +815,19 @@ DISCORD_SOURCE = bool(CFG.get("discord_source", False))
 
 QUOTE = re.compile(r"(\d{2}-\d{2} (?:[0-9a-f]{8}|\d{2}:\d{2} [^\s「」『』]+))「([^」]+)」")
 
+# 经验怎么写（#2359，用户 12-04「都做 看看有用吗」，接 #2356 实测：同一条对口教训带上当时的纠正原话和错成什么，
+# 重犯回放净好 41 → 57 轮；纠正里的具体事实 269 轮里 129 轮有，教训表只留下 3 条——「写成跨任务通用」把事实抽没了）。
+# 夜里反思和交付后两处提示词共用这段；原话、错成由 lesson_head 接在「- 经验：」那一行上，推送只给这一行也带得到。
+LESSON_WRITE_RULES = """- 类：纠正里说出了某个具体东西的具体情况或用户定过的具体设定（数量、谁负责、它是什么，如「我们两个号，应该 32 并发」
+  「盯盘是 ds」）写「事实」；只是评价、抱怨、要求怎么做（「一坨」「太慢」「你自己修」）写「做法」。拿不准写「做法」。
+- 事实：内容先照用户原话的词写这条事实，不抽象、不改写成方法论，再接「，所以…」写以后照做的动作；
+  对象写它挂的名字（用户和活里出现的叫法 2–4 个）。
+- 做法：内容是一句祈使句，≤60 字，具体到能照做（「先看详情页图片和规格书，再下结论」比「要仔细」好）；
+  原话里有的数字、名字、设定照写，不为了「通用」删掉。场景 ≤30 字。
+- 新写的每条（「同」为空）必填「错成」：当时实际做成了什么样（做了哪件事、写了什么数），≤40 字；
+  用户纠正引出的必填「原话」（那句的 U 编号）。缺了打回。
+"""
+
 SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚本代写，你不改文件）只改") + """
 ## 交付（只交内容，不改任何文件；读文件可以用 cat、rg 这类只读命令；页面、待办、日志、篇幅都由脚本写）
 只输出一个 JSON 对象，不要别的文字：
@@ -831,10 +844,9 @@ SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚
 「弯路信号」里找真正走了弯路的地方，每处写一条下次能直接照做的经验，脚本写进教训表（{lesson_page}）「关键事实」的
 「- 经验：」行，之后每轮推给所有角色前三条。不只看用户骂：自己报错重试、被拦、被打回、被砍、改了又撤回同样是坑；
 没有 ⚑ 标记但明显来回试了好几次、做了又推翻、把该自己查的事推给用户的也算。
- "经验": [{"内容": "先…，再…；不…", "场景": "什么时候该想起这条", "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>", "来源": "…"}]
-- 内容是一句祈使句，≤60 字；写成跨任务通用的做法（不写文件名、型号、编号），但要具体到能照做
-  （「先看详情页图片和规格书，再下结论」比「要仔细」好）。场景 ≤30 字。
-- 先读教训表里现有的「- 经验：」行：和某条是同一个坑就填「同」（内容可留空），脚本给那条记一次；不重复新写。同一批同一个坑只写一条。
+ "经验": [{"类": "做法|事实", "内容": "先…，再…；不…", "场景": "什么时候该想起这条", "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>", "来源": "…",
+   "原话": "<纠正那句的 U 编号；不是用户纠正的写空串>", "错成": "<当时实际做成了什么样，≤40 字>", "对象": ["<这条挂的名字>"]}]
+""" + LESSON_WRITE_RULES + """- 先读教训表里现有的「- 经验：」行：和某条是同一个坑就填「同」（内容可留空），脚本给那条记一次；不重复新写。同一批同一个坑只写一条。
 - 来源同上（数据包原句用『』逐字抄，用户的话写 U 编号）。偶发网络错误、一次就改对的小报错、纯工具噪音不写；没有就写 []。
 """
 
@@ -5977,6 +5989,40 @@ def lesson_outcomes(today, since=None, pages=None):
     return n
 
 
+WRONG_MAX = 60  # 「错成」进教训表的字数上限（提示词写 ≤40，留余量不截断正常长度）
+SAID_MAX = 120  # 接在经验行上的纠正原话字数上限
+
+
+_REPLY_HEAD = re.compile(r"^\s*(?:\[\d\d:\d\d\]\s*)?(?:\[回复 [^：:\]]{1,40}[：:](?:.{0,41}\] |[^\]]*\] ?))?")  # 同 dialog 的回复头
+
+
+def said_text(cite, citations):
+    """「原话」U 编号 → 「那句纠正」：取引用表里整句（不是 short_quote 的第一句），多行并一行，去掉「[时:分] [回复 某某：…]」
+    引用头，最多 SAID_MAX 字。#2359 回放：截第一句时常常只截到引用头，用户真说的那半句没带上。"""
+    v = (citations or {}).get(str(cite or "").strip())
+    if not v or v[0] == "?":
+        return ""
+    t = " ".join(str(v[2]).split())
+    t = _REPLY_HEAD.sub("", t).strip() or t
+    return "「" + (t[:SAID_MAX] + "…" if len(t) > SAID_MAX else t) + "」"
+
+
+def lesson_head(it, what, when2, fill, wrong):
+    """新经验那一行「- 经验：」后面的正文（#2359）：事实类加「事实：」照原话写；行尾接「｜当时用户<原话>；错成：…」。
+    推送（ctxsvc.with_lessons）只给这一行，原话和错法写在行上才送得到；下面缩进的证据行推送看不到。"""
+    said = said_text(it.get("原话"), getattr(fill, "citations", None)) or fill(it.get("原话")).strip()
+    kind = "事实：" if str(it.get("类") or "").strip() == "事实" else ""
+    tail = "；".join(x for x in (f"当时用户{said}" if said else "", f"错成：{wrong}" if wrong else "") if x)
+    return kind + what + (f"（场景：{when2}）" if when2 else "") + (f"｜{tail}" if tail else "")
+
+
+def lesson_missing(items):
+    """新写的经验（「同」为空）缺「错成」的，给打回提示用；再踩旧条的不要求（#2359）。"""
+    return [str(it.get("内容") or "")[:30] for it in as_list(items) if isinstance(it, dict)
+            and not str(it.get("同") or "").strip() and str(it.get("内容") or "").strip()
+            and not str(it.get("错成") or "").strip()]
+
+
 def _lesson_write(items, day, fill, pack=None):
     """今日反思 JSON 的「经验」→ 教训表：同一个坑（「同」能唯一找到那行，或内容一字不差）给那条加一行证据，否则新写一条。
     「同」和一字不差在主页加拆出的子页全体里找（#1447），命中子页就加在子页那条下面；新条只写主页「关键事实」。
@@ -5995,7 +6041,10 @@ def _lesson_write(items, day, fill, pack=None):
         when = fill(it.get("场景")).strip().rstrip("。")
         same = str(it.get("同") or "").strip().removeprefix(LESSON_HEAD)
         src = fill(it.get("来源"))
+        wrong = fill(it.get("错成")).strip().rstrip("。")[:WRONG_MAX]
         ev = (f"  - {src}" if src.startswith(day[5:] + " ") else f"  - {day[5:]} {src}")[:280]  # U 号回填已带 MM-DD
+        if wrong:  # #2359：再踩时也记下这次错成什么，同一条以后带出的是最近的真实错法
+            ev += f"（错成：{wrong}）"
         if not src or (pack is not None and pack_bad(ev, rel, pack)):
             log(f"reflect {day}: 经验 dropped (no source / not in pack): {what or same}")
             continue
@@ -6021,7 +6070,7 @@ def _lesson_write(items, day, fill, pack=None):
         elif what and len(what) <= LESSON_MAX:
             obj = obj_words(it, pack)
             when2 = "；".join(x for x in (when, f"对象：{obj}" if obj else "") if x)
-            head = LESSON_HEAD + what + (f"（场景：{when2}）" if when2 else "")
+            head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong)
             texts[page] = put("\n".join(texts[page]), "关键事实", [head, ev]).rstrip("\n").split("\n")
             changed.add(page)
             done.append(f"新增 — {what}")
@@ -6147,6 +6196,7 @@ def make_fill(citations, day):
         t = re.sub(r"[（(]\s*[、，；,]?\s*[)）]", "", t)
         t = re.sub(r"[、，；,]\s*(?=[)）]|$)", "", t)
         return lint.META.sub("", t).replace("未答复", "未回").strip()
+    fill.citations = citations  # lesson_head 取整句原话用（#2359）
     return fill
 
 
@@ -6158,13 +6208,15 @@ SOP_DELIVERY = """DELIVERY 任务（执行型：根据交付后的用户反应�
 {
   "经验": [
     {
-      "内容": "先…，再…；不…（跨任务通用的做法，祈使句，≤60字）",
+      "类": "做法|事实",
+      "内容": "做法：祈使句，≤60字；事实：照用户原话的词写那条事实",
       "场景": "什么时候该想起这条（活的类别和环节，≤30字，不写项目名）",
       "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>",
       "来源": "频道",
       "项目页": "<那件活所在的项目页路径，如 projects/.../xxx.md；没有用户纠正写空串>",
       "做法": "做<活的类别>、<出错的环节>的时候 → <以后照着就能做的具体动作>",
       "原话": "<用户纠正那句的 U 编号>",
+      "错成": "<当时交付实际做成了什么样，≤40字>",
       "会话": "<交付行里写的会话 sid8，没有写空串>",
       "任务": "<交付行里的 #编号，没有写空串>",
       "对象": ["<这件活的具体对象词 4–8 个：项目/产品名、交付物和文件类型、工具或平台、动作名，只挑数据包里真出现的>"]
@@ -6172,7 +6224,7 @@ SOP_DELIVERY = """DELIVERY 任务（执行型：根据交付后的用户反应�
   ]
 }
 如果没有批评或不需要提取经验，输出 {"经验": []}。不要输出任何其他文字。
-"""
+""" + LESSON_WRITE_RULES
 
 
 def delivery_render(answer, day, citations, pack):
@@ -6182,6 +6234,8 @@ def delivery_render(answer, day, citations, pack):
         return f"DELIVERY: answer is not the JSON object asked for ({e}); output only that JSON"
     fill = make_fill(citations, day)
     items = data.get("经验") or []
+    if (miss := lesson_missing(items)):
+        return "DELIVERY: every new 经验 needs 「错成」（当时实际做成了什么样，≤40 字）: " + "、".join(miss)
     lessons = lesson_write(items, day, fill, pack)
     practices = practice_write(items, day, fill, pack)
     if lessons or practices:
@@ -6866,6 +6920,8 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
              for cat in CATS for it in reflect_items(data.get(cat)) if not (it.get("无") and not it.get("问题"))
              and not it.get("无法判断") for fx in as_list(it.get("改法"))
              if not (isinstance(fx, dict) and str(fx.get("旧决定") or "").strip())]
+    if (miss := lesson_missing(data.get("经验"))):
+        return "REFLECT: every new 经验 needs 「错成」（当时实际做成了什么样，≤40 字）: " + "、".join(miss)
     if nodec:
         return ("REFLECT R4: every 改法 needs 「旧决定」 — run `python3 bin/search.py <words>` and write "
                 "「搜「<词>」：<页>:<行>「<原文短摘>」」 or 「搜「<词>」：无」: " + "、".join(nodec))
