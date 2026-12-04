@@ -1425,15 +1425,14 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 				histLimit = n
 			}
 		}
-		hist := s.GetHistory(histLimit)
-
-		histJSON := make([]map[string]any, len(hist))
-		for i, h := range hist {
-			histJSON[i] = map[string]any{
-				"role":      h.Role,
-				"content":   h.Content,
-				"timestamp": h.Timestamp,
+		before := -1
+		if v := r.URL.Query().Get("history_before"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				mgmtError(w, http.StatusBadRequest, "history_before must be a non-negative index")
+				return
 			}
+			before = n
 		}
 
 		idToKey, activeIDs := e.sessions.SessionKeyMap()
@@ -1444,6 +1443,18 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 		e.interactiveMu.Unlock()
 
 		s.mu.Lock()
+		end := len(s.History)
+		if before >= 0 {
+			if before > end {
+				s.mu.Unlock()
+				mgmtError(w, http.StatusConflict, "history changed; reload the session")
+				return
+			}
+			end = before
+		}
+		start := max(0, end-histLimit)
+		histJSON := make([]HistoryEntry, end-start)
+		copy(histJSON, s.History[start:end])
 		data := map[string]any{
 			"id":               s.ID,
 			"name":             s.Name,
@@ -1457,6 +1468,7 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			"updated_at":       s.UpdatedAt,
 			"history":          histJSON,
 		}
+		data["history_start"] = start
 		s.mu.Unlock()
 
 		if len(sessionKey) > 0 {

@@ -221,6 +221,8 @@
     "messageInput": "訊息",
     "delete": "刪除",
     "noSessions": "尚無工作階段",
+    "loadEarlier": "載入更早的訊息",
+    "retryEarlier": "載入失敗，重試",
     "noMessages": "暫無訊息",
     "notLiveHint": "此工作階段目前未活躍，僅在 Agent 執行時才能傳送訊息。",
     "offline": "離線",

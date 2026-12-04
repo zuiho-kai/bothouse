@@ -218,6 +218,8 @@
     "messageInput": "メッセージ",
     "delete": "削除",
     "noSessions": "セッションがありません",
+    "loadEarlier": "以前のメッセージを読み込む",
+    "retryEarlier": "読み込みに失敗しました。再試行",
     "noMessages": "メッセージはまだありません",
     "notLiveHint": "このセッションは現在アクティブではありません。エージェント実行中のみメッセージを送信できます。",
     "offline": "オフライン",

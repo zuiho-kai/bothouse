@@ -218,6 +218,8 @@
     "messageInput": "Mensaje",
     "delete": "Eliminar",
     "noSessions": "No hay sesiones",
+    "loadEarlier": "Cargar mensajes anteriores",
+    "retryEarlier": "Error al cargar. Reintentar",
     "noMessages": "Sin mensajes aún",
     "notLiveHint": "Esta sesión no está activa. Solo se pueden enviar mensajes cuando el agente está en ejecución.",
     "offline": "sin conexión",
