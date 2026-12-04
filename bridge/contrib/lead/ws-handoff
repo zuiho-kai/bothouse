@@ -912,6 +912,7 @@ def main(argv):
     # 交活前按原话和总目标搜旧定案，追加成交接的「旧定案（程序搜出）」节；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
     # 并照实打印（接回时重搜），都不拦交活
     recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
+    lessons = _recall.start_lessons(path)  # 同上：便宜模型归类、取成绩单里同类被纠正过的步骤和原话
     if auto:  # auto_notes 已保存同一份背景，不能立即再把背景追加成用户的新要求。
         pass
     elif append_source(path, said):
@@ -954,6 +955,11 @@ def main(argv):
         print(f"ws-handoff: {_recall.FAIL_LINE}{why}，交接里照实写了，接回时重搜", file=sys.stderr)
     elif block:
         print(f"ws-handoff: 已附「{_recall.SECTION}」", file=sys.stderr)
+    block = _recall.finish_lessons(lessons, path)
+    if block and _recall.LESSON_FAIL in block:
+        print(f"ws-handoff: {_recall.LESSON_FAIL}，交接里照实写了，接回时重查", file=sys.stderr)
+    elif block:
+        print(f"ws-handoff: 已附「{_recall.LESSON_SECTION}」", file=sys.stderr)
     append_skeleton(path, nid)
     register_refs(nid)
     # 交活指定的模型：先记上任务板，再排到工作区会话下一轮（就是下面叫醒的这一轮）；没切成按叫醒失败撤回
