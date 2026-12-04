@@ -14,7 +14,7 @@ lead 也带 ?bot=，也查她自己的；bot 为空或不在 bots.json 里只查
 
 POST /context {key, text, bot}  → {wiki: [{path, desc}]}，desc = 页描述 | 行号: 原文 | …（cc-connect 原样拼成「- path — desc」）
 """
-import collections, hashlib, json, math, os, re, sqlite3, sys, threading, time, urllib.request
+import collections, hashlib, inspect, json, math, os, re, sqlite3, sys, threading, time, urllib.request
 from pathlib import Path
 
 try:
@@ -1646,7 +1646,12 @@ def proposal_items(text, bot="", key=""):
         return []
     # 12-02 不再只给主角色：方案是谁回话谁写，lead.json 记了鲸鱼娘当主后橘从 11-22 起一直收不到这块（#2255 根因）
     try:
-        rows = EXISTING.proposal_listing(query(text), bot=bot, key=key)
+        fn = EXISTING.proposal_listing
+        params = inspect.signature(fn).parameters
+        if "bot" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            rows = fn(query(text), bot=bot, key=key)
+        else:
+            rows = fn(query(text))
     except Exception:  # 清单出错只少这一块
         return []
     if not rows:
