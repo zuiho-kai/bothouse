@@ -50,9 +50,44 @@ func (e *Engine) quotaWorkItems() []quotaWork {
 	// board row is gone belongs to a finished task: taking it over would hand a done task to
 	// someone and reset the watch (11-25: eight finished tasks re-handed when the lead cooled).
 	openBoards := e.openBoardIDs()
+	teamWorkspaceStore.mu.Lock()
+	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
+	teamWorkspaceStore.mu.Unlock()
+	if err != nil {
+		// Unknown handoffs are not taken over (a takeover would run them twice if they are live).
+		slog.Error("quota takeover: workspace state unreadable; its handoffs are not listed", "error", err)
+		st = &teamWorkspaceState{}
+	}
+	activeWatchBoards := map[int]bool{}
+	endedWatchBoards := map[int]bool{}
+	for _, group := range []map[string][]TeamHandoff{st.Handoffs, st.ScriptWatches} {
+		for _, rows := range group {
+			for _, h := range rows {
+				if !teamHandoffOpen(h) || h.Board <= 0 {
+					continue
+				}
+				if h.Idle.Returned || h.Idle.Reported {
+					endedWatchBoards[h.Board] = true
+				} else {
+					activeWatchBoards[h.Board] = true
+				}
+			}
+		}
+	}
 	if e.team != nil {
 		for _, it := range readTeamTaskBoard(e.team.dir) {
 			if it.Paused != "" || it.Backlog != "" || !e.quotaOwns(it.Who) {
+				continue
+			}
+			// Already handed back or closed: awaiting review, not live work to re-hand on cooldown.
+			if !it.ReturnedAt.IsZero() || it.DoneAt != "" {
+				continue
+			}
+			t, tracked := st.Tasks[it.ID]
+			if tracked && !teamTaskInWork(t.State) {
+				continue
+			}
+			if it.WS != "" && endedWatchBoards[it.ID] && !activeWatchBoards[it.ID] {
 				continue
 			}
 			key := it.WS
@@ -68,6 +103,13 @@ func (e *Engine) quotaWorkItems() []quotaWork {
 			if key == "" {
 				continue
 			}
+			// A chat-channel board row with no workspace binding is not live work unless
+			// the task store, an active watch, or a running turn in that chat confirms it.
+			// Unclosed historical chat notes (e.g. a delivered task whose lead forgot
+			// `board done`) must not be re-handed days later when quota cools down.
+			if it.WS == "" && !(tracked && teamTaskInWork(t.State)) && !activeWatchBoards[it.ID] && !e.quotaBusyLive(key) {
+				continue
+			}
 			coveredBoards[it.ID] = true
 			out = append(out, quotaWork{
 				ID: fmt.Sprintf("board:%d", it.ID), Board: it.ID,
@@ -76,24 +118,22 @@ func (e *Engine) quotaWorkItems() []quotaWork {
 			})
 		}
 	}
-	teamWorkspaceStore.mu.Lock()
-	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
-	if err != nil {
-		// Unknown handoffs are not taken over (a takeover would run them twice if they are live).
-		slog.Error("quota takeover: workspace state unreadable; its handoffs are not listed", "error", err)
-		st = &teamWorkspaceState{}
-	}
 	for _, group := range []struct {
 		rows   map[string][]TeamHandoff
 		script bool
 	}{{st.Handoffs, false}, {st.ScriptWatches, true}} {
 		for key, rows := range group.rows {
 			for _, h := range rows {
-				if !teamHandoffOpen(h) || coveredBoards[h.Board] || !e.quotaOwns(h.Owner) {
+				if !teamHandoffOpen(h) || h.Idle.Returned || h.Idle.Reported || coveredBoards[h.Board] || !e.quotaOwns(h.Owner) {
 					continue
 				}
-				if h.Board != 0 && openBoards != nil && !openBoards[h.Board] {
-					continue
+				if h.Board != 0 {
+					if openBoards != nil && !openBoards[h.Board] {
+						continue
+					}
+					if t, tracked := st.Tasks[h.Board]; tracked && !teamTaskInWork(t.State) {
+						continue
+					}
 				}
 				out = append(out, quotaWork{
 					ID:      fmt.Sprintf("watch:%t:%s:%s", group.script, key, h.At.Format(time.RFC3339Nano)),
@@ -103,7 +143,6 @@ func (e *Engine) quotaWorkItems() []quotaWork {
 			}
 		}
 	}
-	teamWorkspaceStore.mu.Unlock()
 	for _, peer := range e.watchEngines() {
 		p := peer.publicProgress
 		if p == nil {
