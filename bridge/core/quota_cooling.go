@@ -30,6 +30,10 @@ type quotaCoolingState struct {
 	Lead        *quotaLeadTakeover       `json:"lead,omitempty"`
 	Transfers   map[string]quotaTransfer `json:"transfers,omitempty"`
 	ProbeRound  int                      `json:"probe_round,omitempty"`
+	// CronTrialAt is when a prompt cron job was last let through as the trial of
+	// an exhausted verdict that nothing can probe (cronQuotaTrial). Persisted so
+	// a restart does not release a trial at once.
+	CronTrialAt time.Time `json:"cron_trial_at,omitempty"`
 }
 
 // quotaProbeBackoffBase: 沿用 capacity_retry.go 冷却退避策略基线
@@ -649,7 +653,10 @@ func (e *Engine) quotaTick(now time.Time) {
 		e.quotaRestoredLocked(now, "quota recovered: turn answered")
 		return
 	}
-	if st.Until.IsZero() {
+	// An exhaustion with no reset time (Grok gives none) leaves Until zero. It
+	// is still a verdict that holds scheduled runs (cronQuotaExhausted), so the
+	// same probe below has to be able to end it.
+	if st.Until.IsZero() && !(st.ProbeStatus == "exhausted" && st.ProbeScope == targetScope.key()) {
 		return
 	}
 	if st.Until.After(now) && quotaEarlyProbeLocked(e, now, scope) {
@@ -889,6 +896,7 @@ func (e *Engine) quotaRestoredLocked(now time.Time, event string) bool {
 	st.ProbeRound = 0
 	st.NextProbeAt = time.Time{}
 	st.ProbeStatus = "available"
+	st.CronTrialAt = time.Time{}
 	st.ProbeScope = e.quotaScopeFor(e.agent, modelOf(e.agent)).key()
 	if restored, ok := e.quotaUnwindLeadLocked(now); !ok {
 		return false
