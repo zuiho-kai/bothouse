@@ -2473,6 +2473,18 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     sync_work()
     key = block_contract.digest([label, kind, checkpoint])
     pending = activate_block_candidate(key)
+    if pending and pending.get("conflict") and apply:
+        # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate that conflicts
+        # with newer main has nothing a repair turn can keep: the 12-02/12-03 reflections spent their only fix round
+        # on 「Resolve saved candidate conflict markers」 and were refused. Keep the old candidate under a ref and run
+        # the pass fresh on current main.
+        old_sha = git("rev-parse", "refs/wiki-ingest/pending/" + key, cwd=REPO)
+        block_contract.git(REPO, "update-ref", f"refs/wiki-ingest/stale/{key}/{old_sha}", old_sha)
+        block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, old_sha)
+        log(f"{label}: saved candidate {old_sha[:9]} conflicts with main; kept as refs/wiki-ingest/stale/{key[:12]}…, "
+            "running fresh")
+        discard()
+        pending = None
     execution = dict(engine=name, model=None, effort=(effort or EFFORT) if name == "codex" else None)
     source = None
     if pending:
@@ -5897,6 +5909,11 @@ _OUTCOME = re.compile(r"^  - 效果（截至 (\d\d-\d\d)）：(\d\d-\d\d) 记下
 
 def outcome_line(rec, ev, today, old=""):
     """一条经验的效果行。ev：证据日期（MM-DD）；结论没变就留旧行（截至日期不天天变，免得每晚整页 diff）。"""
+    seen = _OUTCOME.match(old) if old else None
+    if seen and seen.group(1) > today:
+        # #2326: a --reflect-day redo of an older day must not take a later night's 「截至」 back (12-04 the 12-01
+        # redo rewrote 「截至 12-02」 to 「截至 12-01」, and the saved 12-02/12-03 reflections no longer matched main)
+        return old
     after = sorted(d for d in set(ev) if d > rec)
     y = time.localtime().tm_year
     days = (time.mktime(time.strptime(f"{y}-{today}", "%Y-%m-%d")) - time.mktime(time.strptime(f"{y}-{rec}", "%Y-%m-%d"))) // 86400
