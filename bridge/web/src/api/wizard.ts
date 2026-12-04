@@ -104,8 +104,9 @@ export const getSetupState = (lang: string, fallbackName = '') => api.get<SetupS
 export interface SupportedCLI { agent_type: string; label: string; display: string; bins: string[]; install?: string; login?: string }
 export const getCLIs = () => api.get<{ clis: LocalCLI[]; acp_presets?: ACPPreset[]; supported?: SupportedCLI[] }>('/setup/clis');
 export const getSupportedCLIs = () => api.get<{ supported: SupportedCLI[] }>('/setup/cli/supported');
-/** The 安装 button: runs the supported list's install line on the bridge machine (core/setup_cli_install.go). */
-export interface CLIInstallState { state: 'idle' | 'running' | 'done' | 'failed'; output?: string; error?: string }
+/** The 安装 button: runs the supported list's install line on the bridge machine (core/setup_cli_install.go; the channel
+ * page reads the same fields): seconds so far, the newest output line, why it failed, the command to type by hand. */
+export interface CLIInstallState { state: 'idle' | 'running' | 'done' | 'failed'; elapsed_s?: number; line?: string; error?: string; typed?: string }
 export const installCLI = (agentType: string) => api.post<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
 export const getCLIInstall = (agentType: string) => api.get<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
 export const getMatrix = () => api.get<{ vendors: WizardVendor[]; agents: string[]; matrix: MatrixCell[] }>('/setup/matrix');

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"runtime"
 	"testing"
 )
 
@@ -28,15 +27,15 @@ func TestSupportedCLIsComeFromCLISpecs(t *testing.T) {
 	}
 }
 
-// #2353: the admin wizard's 安装 runs the same line the channel page shows.
+// #2353: the admin wizard's 安装 runs the same line the channel page shows (plans: setup_cli_install_test.go).
 func TestCLIInstallPlan(t *testing.T) {
-	if _, _, ok := cliInstallPlan("curl -fsSL https://x/install.sh | bash"); ok != (runtime.GOOS != "windows") {
-		t.Fatalf("curl|bash plan ok = %v on %s", ok, runtime.GOOS)
+	if p := planCLIInstall("cursor", "curl https://x/install | bash", "darwin", ""); p.Err != "" {
+		t.Fatalf("curl|bash plan = %+v", p)
 	}
-	if _, _, ok := cliInstallPlan(""); ok {
+	if p := planCLIInstall("cursor", "", "darwin", ""); p.Err == "" {
 		t.Fatal("an empty install line must not plan a command")
 	}
-	if _, _, ok := cliInstallPlan("WorkBuddy 没有适配器"); ok {
+	if p := planCLIInstall("workbuddy", "WorkBuddy 没有适配器", "darwin", ""); p.Err == "" {
 		t.Fatal("a note is not a command")
 	}
 	for _, c := range SupportedCLIs() {
