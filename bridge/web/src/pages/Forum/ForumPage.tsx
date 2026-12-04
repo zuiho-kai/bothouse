@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { getForum, type ForumData, type ForumPost, type ForumResp, type ForumThread, type ForumVoter } from '@/api/forum';
 import { forumTexts, type ForumTexts } from './texts';
 import { buildIndex, parseQuery, postKey, queryEmpty, searchForum, type ThreadHit } from './forumSearch';
+import { copyText } from '@/lib/clipboard';
 
 /**
  * 记忆论坛 (#1143): the memories each role gets per turn, as forum posts — a one-line title, up/down
@@ -57,7 +58,8 @@ function Tag({ children, strong }: { children: string; strong?: boolean }) {
 function Post({ p, rank, T, tags, pinned }: { p: ForumPost; rank: number | null; T: ForumTexts; tags?: string[]; pinned?: boolean }) {
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    navigator.clipboard?.writeText(p.id).then(() => {
+    void copyText(p.id).then((ok) => {
+      if (!ok) return;
       setCopied(true);
       setTimeout(() => setCopied(false), 800);
     });

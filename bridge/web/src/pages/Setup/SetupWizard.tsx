@@ -25,6 +25,7 @@ import { PersonaLibrary, useLibrary } from '@/components/library';
 import type { LibraryPersona } from '@/api/library';
 import { ModelInput } from '@/components/ModelInput';
 import { fmt, isZhLang, keptLangLabel, langLabel, libraryTexts, replyLangOptions, stepLabel, wizardTexts } from './texts';
+import { copyText } from '@/lib/clipboard';
 
 interface RoleDraft {
   key: number;
@@ -505,7 +506,7 @@ export default function SetupWizard() {
   };
 
   const copy = async (id: string, text: string) => {
-    try { await navigator.clipboard.writeText(text); } catch { /* clipboard blocked: text stays visible */ }
+    await copyText(text); // clipboard blocked: text stays visible
     setCopied(id);
     window.setTimeout(() => setCopied(''), 1500); // 来源：“已复制”提示停留时间，纯界面
   };

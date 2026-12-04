@@ -25,13 +25,14 @@ import rehypeHighlight from 'rehype-highlight';
 import { cn } from '@/lib/utils';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
+import { copyText } from '@/lib/clipboard';
 
 // ── Markdown renderers ───────────────────────────────────────
 
 function CopyButton({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(code);
+    void copyText(code);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -276,7 +277,7 @@ function StatusBadge({ status }: { status: BridgeStatus }) {
 function MsgCopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(text);
+    void copyText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
