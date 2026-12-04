@@ -99,6 +99,7 @@ interface ChatMsg {
   fileName?: string;
   fileSize?: number;
   streaming?: boolean;
+  previewHandle?: string;
   timestamp?: string;
 }
 
@@ -276,7 +277,6 @@ export default function SessionChat() {
   const [bridgeCfg, setBridgeCfg] = useState<BridgeConfig | null>(null);
   const messagesEnd = useRef<HTMLDivElement>(null);
   const streamBufRef = useRef<Map<string, string>>(new Map());
-  const previewHandleCounter = useRef(0);
 
   const sessionKey = session?.session_key || '';
   const sessionModel = useSessionModel(project, session?.id === id ? sessionKey : '', id);
@@ -312,7 +312,7 @@ export default function SessionChat() {
   const handleBridgeMessage = useCallback((msg: BridgeIncoming) => {
     if (msg.type === 'reply') {
       setMessages(prev => {
-        const streamIdx = prev.findIndex(m => m.streaming && m.role === 'assistant');
+        const streamIdx = prev.findIndex(m => m.streaming && !m.previewHandle && m.role === 'assistant');
         if (streamIdx >= 0) {
           const updated = [...prev];
           updated[streamIdx] = { ...updated[streamIdx], content: msg.content, format: (msg as any).format === 'markdown' ? 'markdown' : 'text', streaming: false };
@@ -328,28 +328,19 @@ export default function SessionChat() {
       setTyping(false);
     } else if (msg.type === 'reply_stream') {
       const stream = msg as Extract<BridgeIncoming, { type: 'reply_stream' }>;
-      if (stream.done) {
-        setMessages(prev => {
-          const idx = prev.findIndex(m => m.streaming);
-          if (idx >= 0) {
-            const updated = [...prev];
-            updated[idx] = { ...updated[idx], content: stream.full_text, streaming: false };
-            return updated;
-          }
-          return [...prev, { id: `stream-done-${Date.now()}`, role: 'assistant', content: stream.full_text, format: 'markdown' }];
-        });
-        setTyping(false);
-      } else {
-        setMessages(prev => {
-          const idx = prev.findIndex(m => m.streaming);
-          if (idx >= 0) {
-            const updated = [...prev];
-            updated[idx] = { ...updated[idx], content: stream.full_text };
-            return updated;
-          }
-          return [...prev, { id: `stream-${Date.now()}`, role: 'assistant', content: stream.full_text, format: 'markdown', streaming: true }];
-        });
-      }
+      setMessages(prev => {
+        const idx = stream.preview_handle
+          ? prev.findIndex(m => m.previewHandle === stream.preview_handle)
+          : prev.findIndex(m => m.streaming && !m.previewHandle);
+        if (idx >= 0) {
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], content: stream.full_text, streaming: !stream.done };
+          return updated;
+        }
+        if (stream.preview_handle) return prev;
+        return [...prev, { id: `stream-${Date.now()}`, role: 'assistant', content: stream.full_text, format: 'markdown', streaming: !stream.done }];
+      });
+      if (stream.done) setTyping(false);
     } else if (msg.type === 'card') {
       const card = msg as Extract<BridgeIncoming, { type: 'card' }>;
       setMessages(prev => [...prev, {
@@ -373,13 +364,15 @@ export default function SessionChat() {
     } else if (msg.type === 'typing_start') {
       setTyping(true);
     } else if (msg.type === 'typing_stop') {
+      setMessages(prev => prev.map(m => m.previewHandle && m.streaming ? { ...m, streaming: false } : m));
       setTyping(false);
     } else if (msg.type === 'preview_start') {
       const ps = msg as Extract<BridgeIncoming, { type: 'preview_start' }>;
-      const handle = `web-preview-${++previewHandleCounter.current}`;
+      const handle = `web-preview-${ps.ref_id}`;
       sendPreviewAck(ps.ref_id, handle);
       setMessages(prev => [...prev, {
         id: `stream-${handle}`,
+        previewHandle: handle,
         role: 'assistant',
         content: ps.content,
         format: 'markdown',
@@ -387,23 +380,12 @@ export default function SessionChat() {
       }]);
     } else if (msg.type === 'update_message') {
       const um = msg as Extract<BridgeIncoming, { type: 'update_message' }>;
-      setMessages(prev => {
-        const idx = prev.findIndex(m => m.streaming);
-        if (idx >= 0) {
-          const updated = [...prev];
-          updated[idx] = { ...updated[idx], content: um.content };
-          return updated;
-        }
-        return prev;
-      });
+      if (!um.preview_handle) return;
+      setMessages(prev => prev.map(m => m.previewHandle === um.preview_handle ? { ...m, content: um.content } : m));
     } else if (msg.type === 'delete_message') {
-      setMessages(prev => {
-        const idx = prev.findIndex(m => m.streaming);
-        if (idx >= 0) {
-          return prev.filter((_, i) => i !== idx);
-        }
-        return prev;
-      });
+      const deleted = msg as Extract<BridgeIncoming, { type: 'delete_message' }>;
+      if (!deleted.preview_handle) return;
+      setMessages(prev => prev.filter(m => m.previewHandle !== deleted.preview_handle));
     }
   }, []);
 
