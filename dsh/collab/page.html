@@ -1176,7 +1176,7 @@ function cliCard(cli) {
   const check = state.cliCheck, m = agentOf(cli), c = check?.all?.find(x => x.cli === cli) ?? check?.clis?.find(x => x.cli === cli), name = CLI_LABEL[cli] || cli;
   if (!check) return { cli, m, kind: 'scan', desc: `正在检查本机的 ${name} 装没装、登没登录…` };
   if (!c?.installed) return { cli, m, kind: 'missing', desc: `这台电脑上没找到 ${name}（不影响其他已经连好的）。` };
-  if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，还没登录。点「一键登录」，按提示登录就行。` };
+  if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，尚未登录。点击「一键登录」并按提示完成登录。` };
   if (!m) return check.clis?.some(x => x.cli === cli) ? { cli, m, kind: 'scan', desc: `${name} 已安装，正在加进频道…` } : { cli, m, kind: 'connect', desc: `${name} 已安装，点「连接」加进频道。` };
   return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 它就会回话。` : `${m.name} 已加入频道，后台连上就能回话。` };
 }

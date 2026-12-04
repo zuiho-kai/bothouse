@@ -40,7 +40,7 @@ test('self-check: a stopped gate is started, everything good says 装好了 once
     assert.equal(post(r), true);
     assert.equal(post(r), false, 'the same state is said once');
     assert.equal(posted[0][0], 1);
-    assert.match(posted[0][1].text, /^装好了.*DSH、Codex/);
+    assert.match(posted[0][1].text, /^安装完成，DSH、Codex 已在线/);
     assert.equal(posted[0][1].authorKind, 'system');
   } finally { f.close(); }
 });
@@ -89,9 +89,9 @@ test('#1798 self-check: a blocking apply warning (CLI not logged in) is where it
     assert.equal(r.ok, false, 'a member that cannot answer is not 装好了');
     const posted = [];
     checkPoster({ post: (_room, m) => posted.push(m.text) }, () => 1, join(f.dir, 'self-check.json'))(r);
-    assert.match(posted[0], /^还没完全装好/);
-    assert.match(posted[0], /- Claude Code 还没登录：发消息叫它时会自动打开登录页，在浏览器里确认账号就行/);
-    assert.doesNotMatch(posted[0], /装好了：|都已在线|reply language/);
+    assert.match(posted[0], /^以下几项尚未完成/);
+    assert.match(posted[0], /- Claude Code 尚未登录：首次 @ 它时会自动打开登录页，请在浏览器中确认账号。/);
+    assert.doesNotMatch(posted[0], /安装完成|已在线|reply language/);
   } finally { f.close(); }
   // Unknown codes and members fall back to the bridge's own words, cut to the first sentence.
   assert.deepEqual(blockingItems([{ code: 'x_missing', project: 'p', blocking: true, message: '缺了 X。', fix: '装上 X；再试' }]).map(i => i.why), ['缺了 X：装上 X']);
@@ -100,7 +100,7 @@ test('#1798 self-check: a blocking apply warning (CLI not logged in) is where it
 test('#1798 blockingItems: one login item per member named in the warning, with its id and hint', () => {
   const ms = [{ id: 'cx', name: 'Codex', cli: 'codex' }, { id: 'cx2', name: '小码', cli: 'codex' }];
   const items = blockingItems([{ code: 'agent_not_logged_in', project: 'Codex,小码', blocking: true, message: 'x', fix: 'y' }], ms);
-  assert.deepEqual(items.map(i => [i.member, i.hint]), [['cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行'], ['cx2', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行']]);
+  assert.deepEqual(items.map(i => [i.member, i.hint]), [['cx', '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。'], ['cx2', '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。']]);
 });
 
 // The stand-in bothouse is a /bin/sh script, which Windows cannot spawn.
@@ -123,15 +123,15 @@ test('#1798 first start: no bridge running → progress steps, then 准备好了
   assert.equal(force, true, 'the progress line points at the result, so it is said again');
   assert.equal(result.ok, false);
   assert.deepEqual(blocking, ['m-codex']);
-  assert.match(steps[0], /正在写成员和记忆 wiki/);
-  assert.match(steps[1], /正在起后台服务/);
+  assert.match(steps[0], /正在创建成员和知识库/);
+  assert.match(steps[1], /正在启动后台服务/);
   assert.match(steps.at(-1), /^准备结束（用时 \d+ 秒）/);
   const posted = [];
   const post = checkPoster({ post: (_room, m) => posted.push(m.text) }, () => 1, join(dir, 'self-check.json'));
   post(result);
   assert.equal(post(result), false);
   assert.equal(post(result, true), true);
-  assert.equal(prepText({ stage: 'done', seconds: 78 }), '准备好了（用时 78 秒）');
+  assert.equal(prepText({ stage: 'done', seconds: 78 }), '准备完成（用时 78 秒）');
   assert.match(prepText({ stage: 'members', online: 1, total: 2 }), /成员上线 1\/2/);
 });
 

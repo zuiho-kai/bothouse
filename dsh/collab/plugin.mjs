@@ -227,8 +227,8 @@ export async function apply(ctx, rawConfig) {
     if (bridge.preparing) return;
     bridge.sync();
     const text = bridge.noKey
-      ? `${m.name} 还没法回话：还没填模型密钥。点「去填密钥」（或 设置 → 模型）填 DeepSeek API Key，保存后点「重试」。`
-      : `${m.name} 现在不在线：后台服务没在运行，正在重新启动。十几秒后点「重试」。`;
+      ? `${m.name} 暂时无法回复：尚未填写模型密钥。请在「设置 → 模型」中填写 DeepSeek API Key，保存后点击「重试」。`
+      : `${m.name} 暂时离线：后台服务未运行，正在重新启动，请约 15 秒后点击「重试」。`;
     hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text,
       card: JSON.stringify({ title: '成员出错', state: 'failed', ...(bridge.noKey ? { action: 'configure-model' } : {}), member_id: m.id, trigger_id: msg.id }) });
   };
@@ -314,10 +314,10 @@ export async function apply(ctx, rawConfig) {
     loginWaiting.set(m.id, [msg]);
     loggedInNow(m).then(ok => {
       if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
-      let line = loginLine(msg.room_id, `${m.name} 还没登录：已在浏览器里打开它的登录页，确认账号后会自动接着回这条。`);
+      let line = loginLine(msg.room_id, `${m.name} 尚未登录：已在浏览器中打开登录页，确认账号后将自动回复这条消息。`);
       cliLogin.start(m.cli, {
         ...(ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {}),
-        onTerminal: () => { line = loginLine(msg.room_id, `${m.name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录；登好会自动接着回这条。`, line); },
+        onTerminal: () => { line = loginLine(msg.room_id, `未能自动打开 ${m.name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录，完成后将自动回复。`, line); },
       }).then(result => {
         const held = loginWaiting.get(m.id) ?? [];
         loginWaiting.delete(m.id);
@@ -368,7 +368,7 @@ export async function apply(ctx, rawConfig) {
       // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
       else if (config.standalone && store.members().length === 0) {
         hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
-          text: '这台电脑上没找到 Claude Code、Codex CLI 或 Antigravity CLI（Gemini CLI 也行），所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
+          text: '本机未检测到可用的命令行工具（Claude Code、Codex CLI、Antigravity CLI 等），暂无成员可以回复。请在上方引导中点击「安装」，安装并登录后约 1 分钟内会自动加入。' });
         // #2190 审查 9: the page has no add-member form: look again until one is installed.
         // 来源：与配对清理 pairSweep 同一节奏（每分钟一次）。
         const again = r.seedAgain = setInterval(() => {
@@ -377,7 +377,7 @@ export async function apply(ctx, rawConfig) {
             if (!added.length) return;
             clearInterval(again);
             ctx.logger.info('conest-collab: added default members %s', added.join(', '));
-            hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text: `找到了 ${added.join('、')}，已加为成员，稍等它上线就能聊。` });
+            hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text: `已检测到 ${added.join('、')} 并加入为成员，上线后即可对话。` });
           }).catch(() => {});
         }, 60_000);
         again.unref?.();
@@ -749,7 +749,7 @@ export async function apply(ctx, rawConfig) {
       let line = loginLine(room, LOGIN_ARGS[cli] ? `正在登录 ${name}：已在浏览器里打开它的登录页，确认账号就行。` : `正在登录 ${name}：正在弹出终端窗口并填好登录命令，按提示登录。`);
       cliLogin.start(cli, {
         ...(ACCOUNT_CLIS[cli] ? accounts.loginHooks(cli) : {}),
-        onTerminal: () => { line = loginLine(room, `${name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录。`, line); },
+        onTerminal: () => { line = loginLine(room, `未能自动打开 ${name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录。`, line); },
       }).then(result => {
         if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
         for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
@@ -778,10 +778,10 @@ export async function apply(ctx, rawConfig) {
       const cli = String(body?.cli ?? '');
       if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能加账号');
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
-      const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
+      const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在为 ${ACCOUNT_CLIS[cli].label} 添加账号：已在浏览器中打开登录页，请使用另一个账号登录。` }).message;
       r.accounts.add(cli).then(
-        a => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 加好了账号 ${a.email || '（未取到邮箱）'}。在成员栏「账号」里选它，就切过去了。`),
-        e => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 没加上账号：${e?.message ?? e}。`));
+        a => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 已添加账号 ${a.email || '（未取到邮箱）'}，可在成员栏「账号与登录」中切换。`),
+        e => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 添加账号失败：${e?.message ?? e}。`));
       return { adding: true };
     });
     if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {
