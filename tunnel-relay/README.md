@@ -57,18 +57,22 @@ proxies that set or append the client address to `X-Forwarded-For`.
 
 ### Operator commands
 
-Pass the path to the desktop relay's existing SQLite database. Commands print
-JSON. `usage` reports bytes by registered host for the current UTC month.
+The CLI uses `RELAY_DB` or the same default path as the desktop relay. Pass
+`--db <file>` before the command to select another existing database. Commands
+print JSON. `usage` reports bytes by registered host for the current UTC month.
 
 ```bash
-node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite list
-node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite usage
-node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite block HOST_ID
-node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite unblock HOST_ID
+node tunnel-relay/src/admin.mjs list
+node tunnel-relay/src/admin.mjs usage
+node tunnel-relay/src/admin.mjs block HOST_ID
+node tunnel-relay/src/admin.mjs unblock HOST_ID
 ```
 
 A block takes effect for new requests immediately. A blocked host's existing
 connection closes at its next heartbeat, and it can reconnect after you unblock it.
+
+If your local relay settings are in a `.env` file, load that file with
+`node --env-file=.env src/admin.mjs list` from `tunnel-relay/`.
 
 The default mode serves the existing phone clients and the routes below.
 

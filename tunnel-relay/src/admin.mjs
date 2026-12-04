@@ -1,8 +1,8 @@
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
-import { openAdmissionAdmin } from "./admission.mjs";
+import { openAdmissionAdmin, relayDatabasePath } from "./admission.mjs";
 
-const usage = "Usage: node tunnel-relay/src/admin.mjs --db <file> list | usage | block <hostId> | unblock <hostId>";
+const usage = "Usage: node tunnel-relay/src/admin.mjs [--db <file>] list | usage | block <hostId> | unblock <hostId>";
 
 function run(args) {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
@@ -10,17 +10,19 @@ function run(args) {
     return;
   }
 
-  const [dbFlag, dbPath, command, hostId] = args;
+  const override = args[0] === "--db";
+  const commandArgs = override ? args.slice(2) : args;
+  const [command, hostId] = commandArgs;
   const readOnly = command === "list" || command === "usage";
   const changesBlock = command === "block" || command === "unblock";
-  if (dbFlag !== "--db" || !dbPath || (!readOnly && !changesBlock) || args.length !== (readOnly ? 3 : 4)) {
+  if ((override && !args[1]) || (!readOnly && !changesBlock) || commandArgs.length !== (readOnly ? 1 : 2)) {
     throw new Error(usage);
   }
   if (changesBlock && !/^[a-f0-9]{64}$/.test(hostId)) {
     throw new Error("hostId must be 64 lowercase hexadecimal characters");
   }
 
-  const databasePath = resolve(dbPath);
+  const databasePath = resolve(override ? args[1] : relayDatabasePath());
   if (!statSync(databasePath).isFile()) throw new Error("Expected an existing relay database file");
   const admin = openAdmissionAdmin(databasePath, { readOnly });
   try {

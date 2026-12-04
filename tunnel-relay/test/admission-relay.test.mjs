@@ -94,9 +94,10 @@ test("the admin CLI blocks an online host until it is unblocked", { timeout: 500
   const { ws, keys, reply } = await register(endpoint);
   assert.equal(reply.type, "ready");
   async function changeBlock(command, blocked) {
-    const { stdout } = await run(process.execPath, [script, "--db", databasePath, command, reply.hostId], {
+    const { stdout } = await run(process.execPath, [script, command, reply.hostId], {
       timeout: 4000,
       windowsHide: true,
+      env: { ...process.env, RELAY_DB: databasePath },
     });
     assert.deepEqual(JSON.parse(stdout), { host_id: reply.hostId, blocked });
   }

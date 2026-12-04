@@ -69,6 +69,28 @@ test("usage reports bytes in the current UTC month for each registered host", as
   });
 });
 
+test("RELAY_DB provides the path and --db overrides it", async (t) => {
+  const configured = databaseFile(t);
+  const override = databaseFile(t);
+  const firstPolicy = createAdmission({ databasePath: configured, mode: "open" });
+  const secondPolicy = createAdmission({ databasePath: override, mode: "open" });
+  try {
+    assert.equal(firstPolicy.register({ hostId: first, ip }), null);
+    assert.equal(secondPolicy.register({ hostId: second, ip }), null);
+  } finally {
+    firstPolicy.close();
+    secondPolicy.close();
+  }
+
+  const options = {
+    timeout: 10_000, windowsHide: true, env: { ...process.env, RELAY_DB: configured },
+  };
+  const withEnv = await run(process.execPath, [script, "list"], options);
+  assert.deepEqual(JSON.parse(withEnv.stdout).map(host => host.host_id), [first]);
+  const withFlag = await run(process.execPath, [script, "--db", override, "list"], options);
+  assert.deepEqual(JSON.parse(withFlag.stdout).map(host => host.host_id), [second]);
+});
+
 test("invalid arguments or a missing database fail without creating a file", async (t) => {
   const file = databaseFile(t);
   await assert.rejects(admin(file, "block", "bad-host-id"), { code: 1, stderr: /hostId/ });

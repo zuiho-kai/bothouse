@@ -1,7 +1,13 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const BUSY_TIMEOUT_MS = 1000;
+
+export function relayDatabasePath() {
+  return process.env.RELAY_DB ?? join(homedir(), ".bothouse-tunnel-relay", "relay.sqlite");
+}
 
 function setHostBlocked(database, hostId, blocked) {
   const sql = blocked
