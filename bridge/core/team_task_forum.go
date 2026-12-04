@@ -1063,7 +1063,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 	if node != "" {
 		var err error
 		notifier, canMention := poster.(TaskForumUserNotifier)
-		user := e.assignerUser(p, &it) // the person who set the task is the one asked (#988)
+		user := askUser(p, &it, e.dmUser()) // the person who set the task is the one asked (#988, #2345)
 		if user == "" {
 			user = e.taskForumWaitingUser(plat, chat, it.Dispatcher)
 		}
