@@ -67,6 +67,23 @@ class Sweep(unittest.TestCase):
         forum_threads.assign(dry=True, ask_fn=ask)
         self.assertEqual(self.page(), PAGE.split("\n"))
 
+    def test_all_history_page_not_asked_not_counted(self):
+        # 整页都在「## 历史」节：结论楼只能落在历史节，机器验必败；不进夜间分帖、不问模型、不算 topics/errors
+        hist = "---\nname: n\ndescription: n\n---\n# 历史\n\n## 历史\n" + "".join(
+            f"- 明早待办（11-{d} 反思）：第 {d} 条旧待办原文，已处理。\n" for d in range(10, 15))
+        (self.d / "ai/nov-history.md").write_text(hist, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "hist")
+        asked = []
+
+        def ask(text):  # h3 页的新行要问；历史页不该出现在提示词里
+            asked.append(text)
+            return json.dumps({"threads": [{"thread": 0, "items": [0], "conclusion": None}]})
+        stat = forum_threads.assign(ask_fn=ask)
+        self.assertEqual((stat["topics"], stat["asked"], stat["errors"]), (1, 1, 0))
+        self.assertNotIn("nov-history", asked[0])
+        self.assertEqual((self.d / "ai/nov-history.md").read_text(encoding="utf-8"), hist)
+
     def test_limit(self):
         stat = forum_threads.assign(limit=0, ask_fn=no_ask)
         self.assertEqual((stat["asked"], stat["left"]), (0, 1))

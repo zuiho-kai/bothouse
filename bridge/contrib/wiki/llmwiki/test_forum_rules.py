@@ -425,6 +425,97 @@ class Pages(unittest.TestCase):
             os.environ.pop("FORUM_THREADS_BASE") if old is None else os.environ.__setitem__("FORUM_THREADS_BASE", old)
 
 
+HISTORY_ONLY = """---
+name: nov14-history
+description: 历史待办原文
+---
+# 今日反思：11-14 历史待办
+
+## 历史
+- 明早待办（2026-11-14 反思，a 类）：按任务编号汇总长任务的调用费用与迭代轮次，开跑前给出成本估算。
+- 明早待办（2026-11-14 反思，a 类）：长回放按独立批次记录启动时间、进度和日志位置。
+- 明早待办（2026-11-14 反思，a 类）：评 agent 自主方案时，用陌生领域的历史任务检验判断标准。
+"""
+
+
+class HistoryOnly(unittest.TestCase):
+    """整页都在「## 历史」节的页（反思切片 nov14-history、profile-history 等）：没有非历史楼能当结论，
+    原来每晚白问一次模型、结论楼必落在历史节，机器验必报「结论楼在历史节」（12-02..12-04 三晚实测）。"""
+
+    def test_has_live(self):
+        self.assertFalse(fr.has_live({"a/n.md": lines(HISTORY_ONLY)}))
+        self.assertTrue(fr.has_live({"a/n.md": lines(HISTORY_ONLY), "a/h3.md": lines()}))
+
+    def test_plan_skips_all_history_topic_without_asking(self):
+        new, rep = fr.plan("a/n", {"a/n.md": lines(HISTORY_ONLY)}, no_ask, mode="sweep")
+        self.assertIsNone(new)
+        self.assertEqual((rep["calls"], rep["errors"]), (0, []))
+
+    def test_old_all_history_thread_does_not_take_new_floor(self):
+        # 旧帖楼全在历史节（无结论楼）：模型把新楼接进去，结论只能落在历史节 → 机器验败。现在不把它列给模型，新楼落到有现状楼的帖
+        ls = tagged()
+        h = next(i for i, x in enumerate(ls) if x.startswith("- 11-20 以为"))
+        dead = "t" + "ab" * 5
+        ls[h] = fr.with_tag(ls[h], fr.render(dead, 1, title="旧历史帖", desc="只剩历史"))
+        ls, nk = insert(ls, "## 关键事实", "- H3 显存峰值 48 GB，开两路会 OOM。")
+        seen = []
+
+        def ask(text):
+            seen.append(text)
+            return json.dumps({"threads": [{"thread": 0, "items": [0], "conclusion": None}]})
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, ask, mode="sweep")
+        self.assertNotIn("旧历史帖", seen[0])
+        self.assertEqual(fr.parse(new["ai/h3.md"][nk]).tid, fr.parse(tagged()[7]).tid)
+        self.assertEqual(rep["errors"], [])
+
+    def test_new_thread_of_history_floors_merges_into_live_thread(self):
+        ls = tagged()
+        extra = ["- 11-01 旧说法甲：曾以为只能出图。", "- 11-02 旧说法乙：曾以为要 80 GB。", "- 11-03 旧说法丙：曾以为 MPS 更快。"]
+        ls = ls + extra
+        reply_ = reply({"thread": None, "title": "H3 旧说法", "desc": "x", "items": [0, 1, 2], "conclusion": 0})
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, reply_, mode="sweep")
+        self.assertIsNotNone(new, rep)
+        self.assertEqual(rep["errors"], [])
+        self.assertEqual({fr.parse(x).tid for x in new["ai/h3.md"][-3:]}, {fr.parse(tagged()[7]).tid})
+
+
+class BrokenTag(unittest.TestCase):
+    """行尾标注被截断（缺 -->）或后面还跟着正文的行：place 再追加标注后，去标注比对从第一个残片吃到行尾，必报「行文变了」。"""
+
+    def test_broken_tag_stops_before_asking(self):
+        ls = tagged()
+        k = next(i for i, x in enumerate(ls) if x.startswith("- 测速基线"))
+        ls[k] = "- 测速基线：M3 Ultra 单镜 77 秒。 <!-- 帖 t0123456789·9楼 题「测速基线」 述「被截断（推测）"
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, no_ask, mode="sweep")
+        self.assertIsNone(new)
+        self.assertEqual(rep["calls"], 0)
+        self.assertTrue(any("标注残缺" in e and f":{k + 1} " in e for e in rep["errors"]), rep["errors"])
+
+    def test_tag_followed_by_text_is_broken(self):
+        ls = ["- 一条记录。 <!-- 帖 t0123456789·1楼 --> 注：后面还有字"]
+        self.assertEqual(fr.broken_tags({"p": ls}, [("p", 0)]), [("p", 0)])
+        ok = ["- 一条记录。 <!-- 帖 t0123456789·1楼 -->", "- 没标注的记录"]
+        self.assertEqual(fr.broken_tags({"p": ok}, [("p", 0), ("p", 1)]), [])
+
+    def test_untouched_broken_line_does_not_block_links(self):
+        # 只落 links（ingest 推翻）时不碰别的行：残缺行不在落帖范围，照常过
+        ls = tagged()
+        ls.append("- 另一条。 <!-- 帖 t0123456789·9楼 题「x")
+        self.assertTrue(fr.broken_tags({"p": ls}, [("p", len(ls) - 1)]))
+        self.assertEqual(fr.plan("ai/h3", {"ai/h3.md": ls}, no_ask, links=[], mode="links")[1]["errors"], [])
+
+
+class OverviewTitleFallback(unittest.TestCase):
+    def test_long_dir_name_without_heading_stays_valid(self):
+        pages = {"rules/history/manuals/paper-trade-px-quickprice.md": ["---", "name: x", "---", "把上一轮目录整套复制。"]}
+        t = fr.overview_title("rules/history/manuals/paper-trade-px-quickprice", pages)
+        self.assertEqual(fr.title_problems(t), [], t)
+        self.assertEqual(t, "trade-px-quickprice")
+
+    def test_short_name_unchanged(self):
+        self.assertEqual(fr.overview_title("ai/magpie-paths", {"ai/magpie-paths.md": ["x"]}), "magpie-paths")
+
+
 class Restate(unittest.TestCase):
     """夜里 restate 按帖合并（restate.py）：只合同一帖的行，合出来的现行说法接旧行的帖和结论；repair 修坏帖。"""
 

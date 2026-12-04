@@ -261,7 +261,7 @@ def assign(dry=False, limit=None, ask_fn=None):
                 pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
             except (OSError, UnicodeDecodeError):
                 continue
-            if not R.untagged(pages):
+            if not R.untagged(pages) or not R.has_live(pages):  # 整个主题都在历史节：没有楼能当结论，不分帖（也不问模型）
                 continue
             stat["topics"] += 1
             if dirty & set(rels):
