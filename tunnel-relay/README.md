@@ -55,6 +55,21 @@ proxies that set or append the client address to `X-Forwarded-For`.
 | `RELAY_HOST_MONTHLY_BYTES` | 1 GiB per host per UTC calendar month |
 | `RELAY_MONTHLY_BYTES` | 100 GiB per relay per UTC calendar month |
 
+### Operator commands
+
+Pass the path to the desktop relay's existing SQLite database. Commands print
+JSON. `usage` reports bytes by registered host for the current UTC month.
+
+```bash
+node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite list
+node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite usage
+node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite block HOST_ID
+node tunnel-relay/src/admin.mjs --db path/to/relay.sqlite unblock HOST_ID
+```
+
+A block takes effect for new requests immediately. A blocked host's existing
+connection closes at its next heartbeat, and it can reconnect after you unblock it.
+
 The default mode serves the existing phone clients and the routes below.
 
 ## 接口（v1）

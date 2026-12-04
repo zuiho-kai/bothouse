@@ -1,6 +1,50 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 
+const BUSY_TIMEOUT_MS = 1000;
+
+function setHostBlocked(database, hostId, blocked) {
+  const sql = blocked
+    ? "INSERT OR IGNORE INTO relay_blocks (host_id) VALUES (?)"
+    : "DELETE FROM relay_blocks WHERE host_id = ?";
+  database.prepare(sql).run(hostId);
+}
+
+export function openAdmissionAdmin(databasePath, { readOnly }) {
+  const database = new DatabaseSync(databasePath, { readOnly, timeout: BUSY_TIMEOUT_MS });
+  return {
+    listHosts() {
+      return database.prepare(`
+        SELECT host.host_id, host.registered_at, block.host_id IS NOT NULL AS blocked
+        FROM relay_hosts AS host
+        LEFT JOIN relay_blocks AS block ON block.host_id = host.host_id
+        ORDER BY host.registered_at, host.host_id
+      `).all().map(({ host_id, registered_at, blocked }) => ({
+        host_id,
+        registered_at: new Date(registered_at).toISOString(),
+        blocked: Boolean(blocked),
+      }));
+    },
+    listUsage() {
+      const utc_month = new Date().toISOString().slice(0, 7);
+      const hosts = database.prepare(`
+        SELECT host.host_id, COALESCE(usage.bytes, 0) AS bytes
+        FROM relay_hosts AS host
+        LEFT JOIN relay_host_usage AS usage
+          ON usage.host_id = host.host_id AND usage.utc_month = ?
+        ORDER BY bytes DESC, host.host_id
+      `).all(utc_month);
+      return { utc_month, hosts };
+    },
+    setBlocked(hostId, blocked) {
+      setHostBlocked(database, hostId, blocked);
+    },
+    close() {
+      database.close();
+    },
+  };
+}
+
 function quotaExceeded(retryAfter) {
   return retryAfter === undefined ? { code: "quota_exceeded" } : { code: "quota_exceeded", retryAfter };
 }
@@ -33,7 +77,7 @@ export function createAdmission({
 
   const allowedHosts = new Set(allowlist);
   const operatorCode = Buffer.from(admissionCode);
-  const database = new DatabaseSync(databasePath);
+  const database = new DatabaseSync(databasePath, { timeout: BUSY_TIMEOUT_MS });
   try {
     database.exec(`
       CREATE TABLE IF NOT EXISTS relay_metadata (
@@ -72,8 +116,6 @@ export function createAdmission({
     const hostCount = database.prepare("SELECT COUNT(*) AS count FROM relay_hosts");
     const insertHost = database.prepare("INSERT INTO relay_hosts (host_id, registered_at) VALUES (?, ?)");
     const findBlock = database.prepare("SELECT 1 FROM relay_blocks WHERE host_id = ?");
-    const block = database.prepare("INSERT OR IGNORE INTO relay_blocks (host_id) VALUES (?)");
-    const unblock = database.prepare("DELETE FROM relay_blocks WHERE host_id = ?");
     const dailyRegistrations = database.prepare(`
       SELECT registrations FROM relay_daily_registrations WHERE utc_day = ? AND ip_digest = ?
     `);
@@ -155,8 +197,7 @@ export function createAdmission({
       isBlocked,
 
       setBlocked(hostId, blocked) {
-        if (blocked) block.run(hostId);
-        else unblock.run(hostId);
+        setHostBlocked(database, hostId, blocked);
       },
 
       charge(hostId, bytes) {
