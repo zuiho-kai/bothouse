@@ -601,7 +601,11 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
             except Forbidden:
                 continue  # this bot may not read it: try the next one (one bot's 403 is not the channel's)
         if msgs is None:
-            if strict:
+            # `only` ids are guessed from the session text (a command or a log line that merely names a channel, e.g. an
+            # isolated test bridge's discord:<id>): one the bots cannot read is dropped for that session, not the
+            # batch's failure (12-04 17:11: one such mention reverted every session of a batch). Listed channels
+            # (only is None) are real sources: strict still refuses there.
+            if strict and only is None:
                 raise Unavailable(f"Discord channel {ch}: history forbidden for every credential")
             GONE.add(ch)  # every bot got 403: logged by the caller
             continue
