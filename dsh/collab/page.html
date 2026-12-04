@@ -1155,7 +1155,7 @@ function renderMembers() {
   $('thinking').textContent = names.length ? `${names.join('、')} 正在处理…` : '';
   renderChips(visible);
   // #2353 走查 7：只有一个 AI 成员时派活方式没有意义，不显示。
-  $('modeBox').hidden = visible.filter(m => m.kind !== 'human').length < 2;
+  const modeBox = $('modeBox'); if (modeBox) modeBox.hidden = visible.filter(m => m.kind !== 'human').length < 2;
   renderGuide();
 }
 
