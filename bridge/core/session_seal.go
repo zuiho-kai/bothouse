@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -268,10 +270,88 @@ const sealDigestPrompt = `下面是一个 AI 助手上一段会话的操作记�
 
 `
 
-// cheapModelDigest runs the cheapest one-shot CLI on PATH: Claude Code on Haiku, else Codex (the order the
-// wiki's ingest uses: haiku, then codex). No tools, no hooks, no session saved.
+// magpieDigestURL is the local magpie gateway (DeepSeek through the free pool, no key; wiki bin/llmjson.py).
+var magpieDigestURL = "http://127.0.0.1:3425/v1/chat/completions" // a var so the test can point it at httptest
+
+const (
+	magpieDigestModel = "auto/deepseek-v4.1-flash"
+	magpieDigestHead  = "目标："
+)
+
+// magpieDigest writes the minutes with DeepSeek through magpie. Thinking cannot be switched off there: thinking
+// disabled, reasoning_effort none and enable_thinking false all still think (12-04 probe: 35 reasoning tokens for
+// 1+1). A last assistant message with prefix:true skips it (wiki reply-check.md; probe: 0 reasoning tokens, 1.8 s
+// against 3.5–4.5 s), and the minutes already start with 「目标：」, so the prefix also pins the first section.
+func magpieDigest(ctx context.Context, input string) (string, error) {
+	body, err := json.Marshal(map[string]any{
+		"model": magpieDigestModel,
+		"messages": []map[string]any{
+			{"role": "user", "content": sealDigestPrompt + input},
+			{"role": "assistant", "content": magpieDigestHead, "prefix": true},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, magpieDigestURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, clipRunes(oneLine(string(raw)), 200, true))
+	}
+	var got struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return "", err
+	}
+	if len(got.Choices) == 0 {
+		return "", fmt.Errorf("no choices")
+	}
+	s := got.Choices[0].Message.Content
+	// Long inputs still think: the model writes <think>…</think> inside the content (12-04 live run, 12 s). The minutes
+	// are what follows the last closing tag; an open tag with no close is a failed run.
+	if i := strings.LastIndex(s, "</think>"); i >= 0 {
+		s = s[i+len("</think>"):]
+	} else if strings.Contains(s, "<think>") {
+		return "", fmt.Errorf("thinking not closed")
+	}
+	s = strings.TrimSpace(s)
+	// The gateway may return the continuation only or the whole message; either way the head comes first once.
+	if !strings.HasPrefix(s, magpieDigestHead) {
+		s = magpieDigestHead + s
+	}
+	if s == "" {
+		return "", fmt.Errorf("empty output")
+	}
+	return s, nil
+}
+
+// cheapModelDigest writes the minutes with DeepSeek on magpie first (user 12-04 「帮我会话整理改成优先ds，其次haiku」),
+// then Claude Code on Haiku, then Codex (the wiki ingest's last resort). No tools, no hooks, no session saved.
 func cheapModelDigest(ctx context.Context, input string) (string, error) {
 	prompt := sealDigestPrompt + input
+	var lastErr error
+	if out, err := magpieDigest(ctx, input); err == nil {
+		return out, nil
+	} else {
+		lastErr = fmt.Errorf("magpie: %w", err)
+	}
 	tries := []struct {
 		bin  string
 		args []string
@@ -280,8 +360,10 @@ func cheapModelDigest(ctx context.Context, input string) (string, error) {
 			"--settings", `{"hooks":{}}`, "--tools", "", "--output-format", "text"}},
 		{"codex", []string{"exec", "-c", "notify=[]", "--skip-git-repo-check", "-s", "read-only", "-"}},
 	}
-	var lastErr error
 	for _, t := range tries {
+		if ctx.Err() != nil {
+			break
+		}
 		bin, err := exec.LookPath(t.bin)
 		if err != nil {
 			continue
