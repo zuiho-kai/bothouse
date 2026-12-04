@@ -36,18 +36,18 @@ func TestAcceptModelNotTheWorker(t *testing.T) {
 	t.Cleanup(func() { e.cancel(); _ = e.Stop(); SetTeamReviewModels("", "") })
 	e.SetModelTiers("gpt-4.1-mini", "strong", "", "", 10)
 	item := &teamTaskBoardItem{ID: 1}
-	if got := e.acceptModel(item, "w"); got != "strong" {
+	if got := e.tiers.acceptModel(e.agent, item, "w"); got != "strong" {
 		t.Fatalf("no review model: %q", got)
 	}
 	SetTeamReviewModels("gpt-4.1", "")
-	if got := e.acceptModel(item, "w"); got != "gpt-4.1" {
+	if got := e.tiers.acceptModel(e.agent, item, "w"); got != "gpt-4.1" {
 		t.Fatalf("review model offered: %q", got)
 	}
-	if got := e.acceptModel(item, "gpt-4.1"); got != "strong" {
+	if got := e.tiers.acceptModel(e.agent, item, "gpt-4.1"); got != "strong" {
 		t.Fatalf("review model is the worker's: %q", got)
 	}
 	SetTeamReviewModels("not-offered", "")
-	if got := e.acceptModel(item, "w"); got != "strong" {
+	if got := e.tiers.acceptModel(e.agent, item, "w"); got != "strong" {
 		t.Fatalf("review model not offered: %q", got)
 	}
 }
@@ -64,17 +64,17 @@ func TestApplyAcceptModelSwitchesChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := &TimerJob{ID: "j", ReportID: "r", Model: "strong"}
-	if !e.acceptNeedsSwitch(job, key, agent) {
+	if !acceptNeedsSwitch(e, job, key, agent) {
 		t.Fatal("light chat session not flagged for a switch")
 	}
-	e.applyAcceptModel(job, key, key, agent, e.sessions)
+	applyAcceptModel(e, job, key, key, agent, e.sessions)
 	if got := e.sessionModelFor(key); got != "strong" {
 		t.Fatalf("session model after acceptance switch = %q", got)
 	}
 	if got := e.sessionEffortFor(key, agent); got != "high" {
 		t.Fatalf("task effort = %q", got)
 	}
-	if e.acceptNeedsSwitch(job, key, agent) {
+	if acceptNeedsSwitch(e, job, key, agent) {
 		t.Fatal("still flagged after the switch")
 	}
 	if got := e.tiers.pick(key, tierChat, time.Now()); got != tierTask {
@@ -85,10 +85,10 @@ func TestApplyAcceptModelSwitchesChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.tiers.setManual(key, time.Hour)
-	if e.acceptNeedsSwitch(job, key, agent) {
+	if acceptNeedsSwitch(e, job, key, agent) {
 		t.Fatal("hand-picked model flagged for a switch")
 	}
-	e.applyAcceptModel(job, key, key, agent, e.sessions)
+	applyAcceptModel(e, job, key, key, agent, e.sessions)
 	if got := e.sessionModelFor(key); got != "light" {
 		t.Fatalf("hand pick overridden: %q", got)
 	}

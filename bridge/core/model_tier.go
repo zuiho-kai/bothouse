@@ -122,7 +122,7 @@ func (e *Engine) applyModelTier(p Platform, msg *Message, tag string) {
 		return
 	}
 	model, effort := t.target(tier)
-	if from, ok := e.switchSessionModel(msg.SessionKey, interactiveKey, agent, sessions, model, effort, tier); ok {
+	if from, ok := switchSessionModel(e, msg.SessionKey, interactiveKey, agent, sessions, model, effort, tier); ok {
 		slog.Info("model tier switch", "session", msg.SessionKey, "tag", tag, "tier", tier,
 			"from", from, "to", model, "effort", effort)
 	}
@@ -130,7 +130,7 @@ func (e *Engine) applyModelTier(p Platform, msg *Message, tag string) {
 
 // switchSessionModel puts sessionKey on model the way /model does; the session must be idle.
 // ok is false when it already runs on model or the switch failed.
-func (e *Engine) switchSessionModel(sessionKey, interactiveKey string, agent Agent, sessions *SessionManager, model, effort, tier string) (from string, ok bool) {
+func switchSessionModel(e *Engine, sessionKey, interactiveKey string, agent Agent, sessions *SessionManager, model, effort, tier string) (from string, ok bool) {
 	from = e.currentSessionModel(sessionKey, agent)
 	if from == model && (effort == "" || e.sessionEffortFor(sessionKey, agent) == effort) {
 		return from, false
@@ -147,14 +147,13 @@ func (e *Engine) switchSessionModel(sessionKey, interactiveKey string, agent Age
 	return from, true
 }
 
-// acceptModel is the model e's chat session accepts a workspace handback on (#2371): the chat
+// acceptModel is the model a role's chat session accepts a workspace handback on (#2371): the chat
 // tier is the light model the user talks to, and it waved bad work through (#2346, user 12-05
 // 「hy去转发我的话，给工作区干活，结果干的一坨屎出来」). The review turn runs on a strong model
 // that is not the one that did the work: the [team_review] model of the item's tier when this
 // role's backend offers it, else the task tier. "" when e has no model tiers (one model, no
-// light front) — then nothing changes.
-func (e *Engine) acceptModel(item *teamTaskBoardItem, worker string) string {
-	t := e.tiers
+// light front) — then nothing changes. agent is the role's backend.
+func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker string) string {
 	if t == nil {
 		return ""
 	}
@@ -165,7 +164,7 @@ func (e *Engine) acceptModel(item *teamTaskBoardItem, worker string) string {
 			pick = m[1]
 		}
 		if pick != "" {
-			if ms, ok := e.agent.(ModelSwitcher); ok {
+			if ms, ok := agent.(ModelSwitcher); ok {
 				if offered, _ := agentModelOffer(ms, pick); offered {
 					cands = append(cands, pick)
 				}
@@ -183,7 +182,7 @@ func (e *Engine) acceptModel(item *teamTaskBoardItem, worker string) string {
 
 // applyAcceptModel switches the idle chat session of an acceptance wake to job.Model and keeps the
 // task tier sticky, so the lead's follow-up with the user stays on it too.
-func (e *Engine) applyAcceptModel(job *TimerJob, sessionKey, interactiveKey string, agent Agent, sessions *SessionManager) {
+func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey string, agent Agent, sessions *SessionManager) {
 	t := e.tiers
 	if t == nil || job.ReportID == "" || job.Model == "" {
 		return
@@ -196,13 +195,13 @@ func (e *Engine) applyAcceptModel(job *TimerJob, sessionKey, interactiveKey stri
 		effort = t.taskEffort
 	}
 	t.pick(interactiveKey, tierTask, time.Now())
-	from, ok := e.switchSessionModel(sessionKey, interactiveKey, agent, sessions, job.Model, effort, tierTask)
+	from, ok := switchSessionModel(e, sessionKey, interactiveKey, agent, sessions, job.Model, effort, tierTask)
 	slog.Info("report accept: review turn model", "job", job.ID, "board", job.ReplyBoard, "session", sessionKey,
 		"from", from, "model", job.Model, "switched", ok)
 }
 
 // acceptNeedsSwitch: an acceptance wake that must first move its chat session off the light model.
-func (e *Engine) acceptNeedsSwitch(job *TimerJob, sessionKey string, agent Agent) bool {
+func acceptNeedsSwitch(e *Engine, job *TimerJob, sessionKey string, agent Agent) bool {
 	return e.tiers != nil && job.ReportID != "" && job.Model != "" && !e.tiers.manual(sessionKey, time.Now()) &&
 		e.currentSessionModel(sessionKey, agent) != job.Model
 }
