@@ -36,7 +36,7 @@ class LiveConfigGuard(unittest.TestCase):
         c = self.cfg
         for cmd in [f"cat {c}", f"grep model {c}", f"cp {c} /tmp/cand.toml", f"diff {c} {c}.bak",
                     f"sed -i '' 's/1/2/' /tmp/cand.toml", f"bothouse config apply /tmp/cand.toml",
-                    f"sed -n 1,5p {c}", f"python3 -c \"print(open('{c}').read())\""]:
+                    f"sed -n 1,5p {c}", f"ws-up --report - <<'EOF'\n实测：echo x >> {c} 被拦\nEOF", f"python3 -c \"print(open('{c}').read())\""]:
             self.assertFalse(self.bash(cmd), cmd)
         self.assertFalse(self.edit("/tmp/cand.toml"))
 
