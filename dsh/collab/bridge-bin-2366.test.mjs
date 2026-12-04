@@ -6,13 +6,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bridgeBinary } from './bridge.mjs';
 
-test('#2366 BOTHOUSE_BIN (the bridge that started the page) wins over an older bothouse on PATH', () => {
-  const have = new Set(['/old/bin/bothouse', '/Apps/Bothouse.app/Contents/MacOS/bh-dev']);
+test('#2366 BOTHOUSE_BIN (the bridge that started the page) wins over an older bothouse on PATH', async () => {
+  // PATH dirs are joined with the host's path.join (bridge.mjs), so the expected PATH hit is built the same way.
+  const { join } = await import('node:path');
+  const old = join('/old/bin', 'bothouse');
+  const have = new Set([old, '/Apps/Bothouse.app/Contents/MacOS/bh-dev']);
   const exists = p => have.has(p);
   assert.equal(bridgeBinary({ PATH: '/old/bin', HOME: '/h', BOTHOUSE_BIN: '/Apps/Bothouse.app/Contents/MacOS/bh-dev' }, 'darwin', exists), '/Apps/Bothouse.app/Contents/MacOS/bh-dev');
   // no BOTHOUSE_BIN, or one that is gone: PATH as before
-  assert.equal(bridgeBinary({ PATH: '/old/bin', HOME: '/h' }, 'darwin', exists), '/old/bin/bothouse');
-  assert.equal(bridgeBinary({ PATH: '/old/bin', HOME: '/h', BOTHOUSE_BIN: '/gone/bothouse' }, 'darwin', exists), '/old/bin/bothouse');
+  assert.equal(bridgeBinary({ PATH: '/old/bin', HOME: '/h' }, 'darwin', exists), old);
+  assert.equal(bridgeBinary({ PATH: '/old/bin', HOME: '/h', BOTHOUSE_BIN: '/gone/bothouse' }, 'darwin', exists), old);
 });
 
 // #2366 (user 12-05「点安装 dsh cli 显示安装失败 cli must be …」, Claude 安装「安装服务没有答复（HTTP 400）」 with an empty
