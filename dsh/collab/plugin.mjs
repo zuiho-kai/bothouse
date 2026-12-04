@@ -289,7 +289,7 @@ export async function apply(ctx, rawConfig) {
   loadSupported();
   // #2348: the page's 安装 for a CLI not on this machine: the CLI's own install runs in the background; once it
   // ends well the new CLI joins as a member (what 重新检测 does), even when the page was closed meanwhile.
-  const cliInstall = new CliInstall({ env: bridge.env, logger: ctx.logger, hints: cli => SUPPORTED.get(cli)?.install, onDone: (cli, v) => {
+  const cliInstall = new CliInstall({ api: (m, w, b) => bridge.api(m, w, b), logger: ctx.logger, agentType: cli => SUPPORTED.get(cli)?.agent_type, hint: cli => SUPPORTED.get(cli)?.install, onDone: (cli, v) => {
     if (v.state === 'done') detectWithLogin().then(addNewClis).then(added => { if (added.length) ctx.logger.info('conest-collab: added installed CLI %s', added.join(', ')); }).catch(() => {});
   } });
   // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
@@ -769,7 +769,7 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab/api/clis/install' && req.method === 'GET') {
       const cli = url.searchParams.get('cli') ?? '';
       if (!isCli(cli)) return json(res, 400, { error: `cli must be one of ${CLIS.join(', ')}` });
-      return json(res, 200, cliInstall.view(cli));
+      return json(res, 200, await cliInstall.view(cli));
     }
     if (path === '/collab/api/clis') return clisHandler(req, res);
     // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.

@@ -1,85 +1,56 @@
 // #2348 (user 12-04「当新人的机器没装 cli 的时候 你现在显示的是复制命令。为什么不搞成点击安装？」): the page's 安装 runs
 // the CLI's official install in the background, reports progress, and on failure keeps the command to type.
+// #2353: the install itself is the bridge's (core/setup_cli_install.go, with its own Go tests); here the plugin only
+// asks it, maps the answer for the page, and adds the CLI as a member when it ended well.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { CliInstall, installCommand, typedInstall, findNpm, whyFailed } from './cli-install.mjs';
+import { CliInstall, pageView, NO_BRIDGE } from './cli-install.mjs';
 import { inExtraDirs } from './clis.mjs';
 
-function fakeChild() {
-  const c = new EventEmitter();
-  c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
-  c.kill = () => { c.killed = true; };
-  return c;
+/** A bridge that answers each call with the next entry of `answers` (undefined = not reachable). */
+function fakeBridge(answers) {
+  const calls = [];
+  const api = async (method, what, body) => { calls.push([method, what, body]); const a = answers.shift(); return a === undefined ? undefined : { ok: a.status === undefined, status: a.status ?? 200, data: a.data }; };
+  return { api, calls };
 }
 
-test('#2348 npm CLIs install with npm -g; Antigravity CLI with its own script (winget on Windows)', () => {
-  const env = { PATH: '/usr/bin', HOME: '/h' };
-  const npm = installCommand('codex', { env, platform: 'darwin', npm: '/opt/node/bin/npm' });
-  assert.equal(npm.cmd, '/opt/node/bin/npm');
-  assert.deepEqual(npm.args.slice(0, 3), ['i', '-g', '@openai/codex']);
-  assert.ok(npm.env.PATH.startsWith('/opt/node/bin:'), 'npm needs node next to it on PATH');
-  const agy = installCommand('antigravity', { env, platform: 'darwin' });
-  assert.deepEqual([agy.cmd, agy.args], ['/bin/bash', ['-c', 'curl -fsSL https://antigravity.google/cli/install.sh | bash']]);
-  assert.equal(installCommand('antigravity', { env, platform: 'win32' }).cmd, 'winget');
-  assert.match(installCommand('claude', { env, platform: 'darwin', npm: null }).error, /npm/);
-  assert.equal(typedInstall('claude', 'darwin'), 'npm i -g @anthropic-ai/claude-code');
-  assert.equal(typedInstall('antigravity', 'darwin'), 'curl -fsSL https://antigravity.google/cli/install.sh | bash');
+test('#2353 the page reads the bridge answer in the same field names; idle is none', () => {
+  assert.deepEqual(pageView('codex', { state: 'idle', typed: 'npm i -g @openai/codex' }), { cli: 'codex', state: 'none', elapsed_s: 0, line: '', error: null, typed: 'npm i -g @openai/codex' });
+  const v = pageView('claude', { state: 'running', elapsed_s: 5, line: 'npm http fetch GET 200', error: '', typed: 'npm i -g x' });
+  assert.deepEqual([v.state, v.elapsed_s, v.line, v.error], ['running', 5, 'npm http fetch GET 200', null]);
+  assert.equal(pageView('claude', undefined).error, NO_BRIDGE);
 });
 
-test('#2348 npm is found on PATH, else next to the running node', () => {
-  const have = new Set(['/a/npm', '/node/bin/npm']);
-  assert.equal(findNpm({ PATH: '/x:/a' }, 'darwin', p => have.has(p), '/node/bin/node'), '/a/npm');
-  assert.equal(findNpm({ PATH: '/x' }, 'darwin', p => have.has(p), '/node/bin/node'), '/node/bin/npm');
-  assert.equal(findNpm({ PATH: '/x' }, 'darwin', () => false, '/node/bin/node'), undefined);
+test('#2353 start asks the bridge with its agent type (claude is claudecode there), and a failure keeps the reason and the command to type', async () => {
+  const b = fakeBridge([{ data: { state: 'failed', error: 'npm error code EACCES', typed: 'npm i -g @anthropic-ai/claude-code', elapsed_s: 1, line: 'x' } }]);
+  const done = [];
+  const inst = new CliInstall({ api: b.api, agentType: c => (c === 'claude' ? 'claudecode' : c), onDone: (c, v) => done.push([c, v.state]) });
+  const v = await inst.start('claude');
+  assert.deepEqual(b.calls[0], ['POST', 'setup/cli/install', { agent_type: 'claudecode' }]);
+  assert.equal(v.state, 'failed'); assert.match(v.error, /EACCES/); assert.equal(v.typed, 'npm i -g @anthropic-ai/claude-code');
+  assert.deepEqual(done, [['claude', 'failed']]);
+  const g = fakeBridge([{ data: { state: 'running', elapsed_s: 5, line: 'npm http fetch GET 200 x' } }]);
+  const r = await new CliInstall({ api: g.api, agentType: () => 'codex' }).view('codex');
+  assert.deepEqual(g.calls[0], ['GET', 'setup/cli/install?agent_type=codex', undefined]);
+  assert.deepEqual([r.state, r.elapsed_s, r.line], ['running', 5, 'npm http fetch GET 200 x']);
 });
 
-test('#2348 an install shows its newest line while running, and calls onDone once it ends well', async () => {
-  const child = fakeChild(); let t = 1000; const done = [];
-  const inst = new CliInstall({ platform: 'darwin', npm: '/n/npm', spawn: () => child, now: () => t, onDone: (cli, v) => done.push([cli, v.state]) });
-  assert.equal(inst.view('codex').state, 'none');
-  assert.equal(inst.start('codex').state, 'running');
-  child.stderr.emit('data', 'npm http fetch GET 200 https://registry.npmjs.org/@openai%2fcodex 120ms\n');
-  t = 6000;
-  const v = inst.view('codex');
-  assert.equal(v.elapsed_s, 5);
-  assert.match(v.line, /npm http fetch GET 200/);
-  assert.equal(inst.start('codex').state, 'running', 'a second click returns the running install');
-  child.emit('close', 0);
-  assert.equal(inst.view('codex').state, 'done');
+test('#2353 a running install is watched until it ends, then onDone runs once (adds the member even with the page closed)', async () => {
+  const b = fakeBridge([{ data: { state: 'running' } }, { data: { state: 'running', elapsed_s: 2 } }, { data: { state: 'done', elapsed_s: 4 } }]);
+  const done = [];
+  const inst = new CliInstall({ api: b.api, pollMs: 5, onDone: (c, v) => done.push([c, v.state]) });
+  assert.equal((await inst.start('codex')).state, 'running');
+  for (let i = 0; i < 100 && !done.length; i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(done, [['codex', 'done']]);
+  assert.deepEqual(b.calls.map(c => c[0]), ['POST', 'GET', 'GET']);
 });
 
-test('#2348 a failed install says why and keeps the command to type', () => {
-  const child = fakeChild();
-  const inst = new CliInstall({ platform: 'darwin', npm: '/n/npm', spawn: () => child });
-  inst.start('claude');
-  child.stderr.emit('data', 'npm error code EACCES\nnpm error syscall mkdir\nnpm error path /usr/local/lib/node_modules/@anthropic-ai\nnpm error A complete log of this run can be found in: /x.log\n');
-  child.emit('close', 243);
-  const v = inst.view('claude');
-  assert.equal(v.state, 'failed');
-  assert.match(v.error, /EACCES/);
-  assert.equal(v.typed, 'npm i -g @anthropic-ai/claude-code');
-  // and the next click starts it again
-  const again = fakeChild();
-  inst.spawn = () => again;
-  assert.equal(inst.start('claude').state, 'running');
-});
-
-test('#2348 no npm, or the command missing, fails at once instead of hanging', () => {
-  const inst = new CliInstall({ platform: 'darwin', npm: null, spawn: () => { throw new Error('not called'); } });
-  const v = inst.start('gemini');
-  assert.equal(v.state, 'failed'); assert.match(v.error, /npm/);
-  const child = fakeChild();
-  const agy = new CliInstall({ platform: 'win32', spawn: () => child });
-  agy.start('antigravity');
-  child.emit('error', Object.assign(new Error('spawn winget ENOENT'), { code: 'ENOENT' }));
-  assert.match(agy.view('antigravity').error, /winget/);
-});
-
-test('#2348 whyFailed prefers the permission/network line', () => {
-  assert.match(whyFailed(['npm http fetch GET 200 x', 'npm error code ENOTFOUND', 'npm error A complete log of this run can be found in: /x']), /ENOTFOUND/);
-  assert.equal(whyFailed(['[ERROR] Download failed']), '[ERROR] Download failed');
+test('#2353 no bridge to ask: a clear error and the command to type, no install of its own', async () => {
+  const inst = new CliInstall({ api: async () => undefined, hint: () => 'npm i -g @google/gemini-cli' });
+  const v = await inst.start('gemini');
+  assert.equal(v.state, 'failed'); assert.equal(v.error, NO_BRIDGE); assert.equal(v.typed, 'npm i -g @google/gemini-cli');
+  const refused = await new CliInstall({ api: async () => ({ ok: false, status: 400, data: undefined }) }).start('nope');
+  assert.match(refused.error, /400/);
 });
 
 test('#2348 detection also looks in the install dirs the bridge looks in (agy lands in ~/.local/bin)', () => {
@@ -88,13 +59,3 @@ test('#2348 detection also looks in the install dirs the bridge looks in (agy la
   assert.equal(inExtraDirs('codex', 'darwin', p => have.has(p), ['/h/.local/bin']), undefined);
 });
 
-test('#2351 a CLI outside the four installs as the bridge list says: npm packages through npm, a curl script through bash', () => {
-  const env = { PATH: '/usr/bin', HOME: '/h' };
-  const dsh = installCommand('dsh', { env, platform: 'darwin', npm: '/opt/node/bin/npm', hint: 'npm i -g @deepseek-ai/dsh@latest @deepseek-ai/dsh-hooks-claude-code' });
-  assert.deepEqual(dsh.args.slice(0, 4), ['i', '-g', '@deepseek-ai/dsh@latest', '@deepseek-ai/dsh-hooks-claude-code']);
-  const cursor = installCommand('cursor', { env, platform: 'darwin', hint: 'curl https://cursor.com/install -fsS | bash' });
-  assert.deepEqual([cursor.cmd, cursor.args], ['/bin/bash', ['-c', 'curl https://cursor.com/install -fsS | bash']]);
-  assert.match(installCommand('cursor', { env, platform: 'win32', hint: 'curl https://cursor.com/install -fsS | bash' }).error, /Windows/);
-  assert.match(installCommand('nothing', { env, platform: 'darwin' }).error, /不能在这里安装/);
-  assert.equal(typedInstall('dsh', 'darwin', 'npm i -g @deepseek-ai/dsh@latest'), 'npm i -g @deepseek-ai/dsh@latest');
-});

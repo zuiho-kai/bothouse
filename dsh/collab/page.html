@@ -1205,7 +1205,7 @@ async function loadAccounts() {
    只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
 const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh']; // 默认的四家（DSH CLI 是 12-04 加的）；Gemini CLI 只在本机装了时才显示（用户 12-03）；其余在「更多命令行」里
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
-// #2348：没装的点「安装」由本机在后台跑各家官方安装（cli-install.mjs），这里只显示进度；装不上才给命令自己装。
+// #2348：没装的点「安装」由桥在后台跑各家官方安装（桥 core/setup_cli_install.go，插件 cli-install.mjs 转调；管理页同一套），这里只显示进度；装不上才给命令自己装。
 state.installs = {}; // cli → { state: 'running' | 'done' | 'failed', elapsed_s, line, error, typed }，来自 /collab/api/clis/install
 const GUIDE_KEY = 'bothouse.guide.collapsed';
 state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
