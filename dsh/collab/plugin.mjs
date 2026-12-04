@@ -16,6 +16,7 @@ import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
 import { CliLogin, LOGIN_ARGS } from './cli-login.mjs';
+import { CliInstall } from './cli-install.mjs';
 import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
 import { CLIS, CLI_NAMES, Roster, rowToMember } from './roster.mjs';
@@ -269,6 +270,11 @@ export async function apply(ctx, rawConfig) {
   // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
   // in they go to it, and the line in the channel says so.
   const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  // #2348: the page's 安装 for a CLI not on this machine: the CLI's own install runs in the background; once it
+  // ends well the new CLI joins as a member (what 重新检测 does), even when the page was closed meanwhile.
+  const cliInstall = new CliInstall({ env: bridge.env, logger: ctx.logger, onDone: (cli, v) => {
+    if (v.state === 'done') detectWithLogin().then(addNewClis).then(added => { if (added.length) ctx.logger.info('conest-collab: added installed CLI %s', added.join(', ')); }).catch(() => {});
+  } });
   // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
   const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
     onChange: () => hub.emit({ type: 'accounts' }) });
@@ -722,6 +728,17 @@ export async function apply(ctx, rawConfig) {
       });
       return { started: true };
     });
+    // #2348: 安装 (POST) and its progress (GET ?cli=), polled by the page while it runs.
+    if (path === '/collab/api/clis/install' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      if (!CLIS.includes(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      return cliInstall.start(cli);
+    });
+    if (path === '/collab/api/clis/install' && req.method === 'GET') {
+      const cli = url.searchParams.get('cli') ?? '';
+      if (!CLIS.includes(cli)) return json(res, 400, { error: `cli must be one of ${CLIS.join(', ')}` });
+      return json(res, 200, cliInstall.view(cli));
+    }
     if (path === '/collab/api/clis') return clisHandler(req, res);
     // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.
     if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });

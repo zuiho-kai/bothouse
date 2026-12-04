@@ -21,7 +21,7 @@ export const INSTALL_PS1 = 'https://raw.githubusercontent.com/zuiho-kai/bothouse
 export const AGENT_TYPES = { claude: 'claudecode', codex: 'codex', antigravity: 'antigravity', gemini: 'gemini' };
 // 来源：一次 setup apply 实测几秒；装桥要下载约 40 MB，按慢网 10 分钟给。
 const APPLY_TIMEOUT_MS = 120_000;
-const INSTALL_TIMEOUT_MS = 600_000;
+export const INSTALL_TIMEOUT_MS = 600_000;
 const SYNC_DEBOUNCE_MS = 1_000;
 // 来源：桥向频道主机发 team_workspace 帧等 ack 的上限是 10 秒（bridge/platform/cloud-web/workspaces.go），加命令启动的余量。
 const WORKSPACE_TIMEOUT_MS = 30_000;

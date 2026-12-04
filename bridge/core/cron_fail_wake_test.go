@@ -32,6 +32,8 @@ func TestCronFailureWakesOwnSessionOncePerStreak(t *testing.T) {
 	// Not registered with the engine as a runner: the wake is queued, not run, so the test
 	// checks what the session would get.
 	e.timerScheduler = NewTimerScheduler(tstore)
+	// Stop before TempDir cleanup: a queued wake callback can still write timers/ otherwise.
+	t.Cleanup(e.timerScheduler.Stop)
 
 	flag := filepath.Join(dir, "ok")
 	timeout := 0
