@@ -818,9 +818,10 @@ QUOTE = re.compile(r"(\d{2}-\d{2} (?:[0-9a-f]{8}|\d{2}:\d{2} [^\s「」『』]+)
 # 经验怎么写（#2359，用户 12-04「都做 看看有用吗」，接 #2356 实测：同一条对口教训带上当时的纠正原话和错成什么，
 # 重犯回放净好 41 → 57 轮；纠正里的具体事实 269 轮里 129 轮有，教训表只留下 3 条——「写成跨任务通用」把事实抽没了）。
 # 夜里反思和交付后两处提示词共用这段；原话、错成由 lesson_head 接在「- 经验：」那一行上，推送只给这一行也带得到。
-LESSON_WRITE_RULES = """- 类：纠正里有具体事实（某个具体东西的具体情况、用户定过的具体设定，如「我们两个号，应该 32 并发」「盯盘是 ds」）写「事实」，
-  否则写「做法」。
-- 事实：内容照用户原话的词写这条事实，不抽象、不改写成方法论；对象写它挂的名字（用户和活里出现的叫法 2–4 个）。
+LESSON_WRITE_RULES = """- 类：纠正里说出了某个具体东西的具体情况或用户定过的具体设定（数量、谁负责、它是什么，如「我们两个号，应该 32 并发」
+  「盯盘是 ds」）写「事实」；只是评价、抱怨、要求怎么做（「一坨」「太慢」「你自己修」）写「做法」。拿不准写「做法」。
+- 事实：内容先照用户原话的词写这条事实，不抽象、不改写成方法论，再接「，所以…」写以后照做的动作；
+  对象写它挂的名字（用户和活里出现的叫法 2–4 个）。
 - 做法：内容是一句祈使句，≤60 字，具体到能照做（「先看详情页图片和规格书，再下结论」比「要仔细」好）；
   原话里有的数字、名字、设定照写，不为了「通用」删掉。场景 ≤30 字。
 - 新写的每条（「同」为空）必填「错成」：当时实际做成了什么样（做了哪件事、写了什么数），≤40 字；
@@ -5992,12 +5993,24 @@ WRONG_MAX = 60  # 「错成」进教训表的字数上限（提示词写 ≤40�
 SAID_MAX = 120  # 接在经验行上的纠正原话字数上限
 
 
-def lesson_head(it, what, when2, fill, wrong):
+_REPLY_HEAD = re.compile(r"^\s*(?:\[\d\d:\d\d\]\s*)?(?:\[回复 [^：:\]]{1,40}[：:](?:.{0,41}\] |[^\]]*\] ?))?")  # 同 dialog 的回复头
+
+
+def said_text(cite, pack):
+    """「原话」U 编号 → 「那句纠正」：取数据包里整句（不是 short_quote 的第一句），去掉「[时:分] [回复 某某：…]」引用头，
+    最多 SAID_MAX 字。#2359 回放：截第一句时常常只截到引用头，用户真说的那半句没带上。"""
+    m = CITE_ID.fullmatch(str(cite or "").strip())
+    hit = re.search(rf"^USER \[[^\]\n]*\] {m[0]}: (.*)$", pack or "", re.M) if m else None
+    if not hit:
+        return ""
+    t = _REPLY_HEAD.sub("", hit[1]).strip() or hit[1].strip()
+    return "「" + (t[:SAID_MAX] + "…" if len(t) > SAID_MAX else t) + "」"
+
+
+def lesson_head(it, what, when2, fill, wrong, pack=None):
     """新经验那一行「- 经验：」后面的正文（#2359）：事实类加「事实：」照原话写；行尾接「｜当时用户<原话>；错成：…」。
     推送（ctxsvc.with_lessons）只给这一行，原话和错法写在行上才送得到；下面缩进的证据行推送看不到。"""
-    said = fill(it.get("原话")).strip()
-    if len(said) > SAID_MAX:
-        said = said[:SAID_MAX].rstrip("」") + "…」"
+    said = said_text(it.get("原话"), pack) or fill(it.get("原话")).strip()
     kind = "事实：" if str(it.get("类") or "").strip() == "事实" else ""
     tail = "；".join(x for x in (f"当时用户{said}" if said else "", f"错成：{wrong}" if wrong else "") if x)
     return kind + what + (f"（场景：{when2}）" if when2 else "") + (f"｜{tail}" if tail else "")
@@ -6057,7 +6070,7 @@ def _lesson_write(items, day, fill, pack=None):
         elif what and len(what) <= LESSON_MAX:
             obj = obj_words(it, pack)
             when2 = "；".join(x for x in (when, f"对象：{obj}" if obj else "") if x)
-            head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong)
+            head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong, pack)
             texts[page] = put("\n".join(texts[page]), "关键事实", [head, ev]).rstrip("\n").split("\n")
             changed.add(page)
             done.append(f"新增 — {what}")

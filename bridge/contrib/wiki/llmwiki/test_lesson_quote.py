@@ -32,8 +32,12 @@ class LessonQuote(unittest.TestCase):
                        "原话": "U1", "错成": "并发定成 12 路", "对象": ["并发"]}])
         head = next(l for l in text.split("\n") if l.startswith(I.LESSON_HEAD))
         self.assertIn("事实：两个号，应该 32 并发", head)
-        self.assertIn("当时用户12-03 abcd1234「我们不是2个号么，应该32并发」", head)
+        self.assertIn("当时用户「我们不是2个号么，应该32并发」", head)
         self.assertIn("错成：并发定成 12 路", head)
+
+    def test_quote_is_the_whole_correction_without_reply_head(self):
+        pack = "USER [12-03 00:37] U1: [00:37] [回复 Claude橘：【结论】你说得对，代码地图本来是有的。] 先不要，先暂停，让fable看看"
+        self.assertEqual(I.said_text("U1", pack), "「先不要，先暂停，让fable看看」")
 
     def test_again_adds_wrong_to_evidence(self):
         text = write([{"同": "先查后说", "来源": "U1", "错成": "并发定成 12 路"}],
