@@ -545,23 +545,57 @@ def insert_lines(text, key, lines, allowed):
     return "\n".join(rows) + "\n"
 
 
-def validate(value, schema):
-    """Validate external structured output before it can become reusable cache data."""
+def validate(value, schema, path="$"):
+    """Validate external structured output before it can become reusable cache data. The error names where and
+    which keys (#2326: 12-02..12-04 three DeepSeek answers failed with only "fields do not match", no clue which)."""
     kind = schema["type"]
     types = {"object": dict, "array": list, "string": str, "integer": int}
     if not isinstance(value, types[kind]) or kind == "integer" and isinstance(value, bool):
-        raise ValueError(f"proposal expected {kind}")
+        raise ValueError(f"proposal expected {kind} at {path}")
     if "enum" in schema and value not in schema["enum"]:
-        raise ValueError("proposal has an unknown operation")
+        raise ValueError(f"proposal has an unknown operation at {path}: {str(value)[:40]}")
     if kind == "object":
-        if set(value) != set(schema["properties"]):
-            raise ValueError("proposal fields do not match schema")
+        want, have = set(schema["properties"]), set(value)
+        if have != want:
+            raise ValueError(f"proposal fields do not match schema at {path}: missing {sorted(want - have)}, "
+                             f"extra {sorted(have - want)}")
         for key, child in schema["properties"].items():
-            validate(value[key], child)
+            validate(value[key], child, f"{path}.{key}")
     elif kind == "array":
-        for child in value:
-            validate(child, schema["items"])
+        for i, child in enumerate(value):
+            validate(child, schema["items"], f"{path}[{i}]")
     return value
+
+
+def prune(value, schema, path="$"):
+    """(value, dropped): the valid part of an answer that still failed validate() after a re-ask (#2326). Extra keys
+    are removed; an array item that is still invalid is dropped with its reason, the rest kept. Raises ValueError
+    when what is wrong is not inside an array item (the answer as a whole is unusable)."""
+    kind, dropped = schema["type"], []
+    if kind == "object" and isinstance(value, dict):
+        extra = sorted(set(value) - set(schema["properties"]))
+        if extra:
+            dropped.append(f"{path}: extra {extra}")
+        missing = sorted(set(schema["properties"]) - set(value))
+        if missing:
+            raise ValueError(f"proposal fields do not match schema at {path}: missing {missing}")
+        out = {}
+        for key, child in schema["properties"].items():
+            out[key], d = prune(value[key], child, f"{path}.{key}")
+            dropped += d
+        return out, dropped
+    if kind == "array" and isinstance(value, list):
+        kept = []
+        for i, item in enumerate(value):
+            try:
+                item, d = prune(item, schema["items"], f"{path}[{i}]")
+            except ValueError as e:
+                dropped.append(str(e))
+                continue
+            kept.append(item)
+            dropped += d
+        return kept, dropped
+    return validate(value, schema, path), dropped
 
 
 def prepare(root, transcript, rules, call, label, cache=None):

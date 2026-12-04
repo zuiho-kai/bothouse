@@ -485,11 +485,16 @@ def fits(text, limit=None):
 
 
 # ---- check and keep
-def check(root, base="HEAD"):
-    """lossless (base vs the tree) and lint; "" when both pass."""
+def check(root, base="HEAD", lint_errors=None):
+    """lossless (base vs the tree) and lint; "" when both pass. `lint_errors()`: the caller's judge of which lint
+    errors are this run's — ingest passes new_lint_errors (#2326: judged on the whole tree, errors already on HEAD
+    reverted every families merge, 41 times from 12-03 17:57; the same trap ingest fixed on 10-27)."""
     miss = lossless.missing(lossless.corpus(base, root), lossless.corpus(None, root))
-    errs, _, _ = lint.check(Path(root))
-    return "\n".join(e for e in (lossless.report(miss), "\n".join(errs[:lossless.SHOW])) if e)
+    if lint_errors is None:
+        errs = lint.check(Path(root))[0][:lossless.SHOW]
+    else:
+        errs = [l for l in lint_errors().splitlines() if l.strip()][:lossless.SHOW]
+    return "\n".join(e for e in (lossless.report(miss), "\n".join(errs)) if e)
 
 
 def reset(root):
@@ -497,7 +502,7 @@ def reset(root):
     git(root, "clean", "-fdq")
 
 
-def consolidate(root, steps=("families",), label="consolidate", commit=False, limit=None, skip=()):
+def consolidate(root, steps=("families",), label="consolidate", commit=False, limit=None, skip=(), lint_errors=None):
     """Run `steps` on the clean git tree at `root`; keep the result only if check() passes. Returns (ok, summary)."""
     root = Path(root)
     if git(root, "status", "--porcelain", "--untracked-files=normal").stdout.strip():
@@ -518,7 +523,7 @@ def consolidate(root, steps=("families",), label="consolidate", commit=False, li
     if not r.log:
         return True, "nothing to do"
     r.finish(label)
-    errs = check(root)
+    errs = check(root, lint_errors=lint_errors)
     if errs:
         reset(root)
         return False, errs
