@@ -187,7 +187,7 @@ func TestMentionAssignerSwitchOff(t *testing.T) {
 			t.Fatalf("post = %q, want the text unchanged", got)
 		}
 	})
-	t.Run("ask falls back", func(t *testing.T) {
+	t.Run("ask still calls the assigner", func(t *testing.T) {
 		e, p, dir := forumRoutingEngine(t)
 		e.SetAdminFrom("123")
 		row := func(extra string) {
@@ -197,8 +197,28 @@ func TestMentionAssignerSwitchOff(t *testing.T) {
 		e.syncTaskForum()
 		row(`,"wait_kind":"user","paused":"11-19 09:55","pause_why":"等待用户答复：要不要推 PR","ask":{"title":"要不要推 PR","to":"user","kind":"权限"}`)
 		e.syncTaskForum()
-		if len(p.mentions) != 1 || p.mentions[0] != "123" {
-			t.Fatalf("mentions=%v, want the pre-#988 fallback [123]", p.mentions)
+		// #2345: the switch covers result posts only; a question goes to whoever set the task,
+		// never the owner (123) in their place.
+		if len(p.mentions) != 1 || p.mentions[0] != "999" {
+			t.Fatalf("mentions=%v, want the assigner [999]", p.mentions)
+		}
+	})
+	t.Run("send ask-user calls the assigner", func(t *testing.T) {
+		e, p, _, item := heldFixture(t)
+		e.SetAdminFrom("777")
+		item.Assigner = &teamTaskAssigner{ID: "1498", Kind: CallerHuman}
+		writeReviewBoard(t, e, *item)
+		s := &APIServer{engines: map[string]*Engine{e.name: e}}
+		b, _ := json.Marshal(SendRequest{Project: e.name, SessionKey: "discord:chat1", Message: "有件事要你定",
+			MentionAssigner: 46, AskUser: true})
+		w := httptest.NewRecorder()
+		s.handleSend(w, httptest.NewRequest(http.MethodPost, "/send", bytes.NewReader(b)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("send = %d %s", w.Code, w.Body)
+		}
+		got := p.sentTo("discord:chat1")
+		if len(got) != 1 || !strings.HasPrefix(got[0], "<@1498> ") || strings.Contains(got[0], "777") {
+			t.Fatalf("post = %q, want it to open with the assigner, not the owner", got)
 		}
 	})
 }
