@@ -1338,7 +1338,7 @@ function guideRow(c) {
         if (job.typed) {
           desc.append(el('br'), el('code', '', job.typed));
           const cp = el('button', 'btn-ghost', '复制命令'); cp.type = 'button';
-          cp.onclick = async () => { try { await navigator.clipboard.writeText(job.typed); cp.textContent = '已复制'; } catch { cp.textContent = '复制不了'; } };
+          cp.onclick = async () => { cp.textContent = (await copyText(job.typed)) ? '已复制' : '复制不了'; };
           end.append(cp);
         }
       }
@@ -1454,6 +1454,22 @@ const QUOTE = /^\s{0,3}>\s?(.*)$/;
 const ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const cells = line => line.trim().replace(/^\|/, '').replace(/\|$/, '').split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+// #2352: 手机走局域网 http 打开本页，浏览器不给 navigator.clipboard；退回「选中隐藏文本框 + execCommand('copy')」，
+// 照 clipboard.js：选中时不能 readonly（iOS 不选只读框）、12pt 免 iOS 放大、放在当前滚动位置免页面跳。要在点击里直接调。
+function copyText(text) {
+  if (typeof navigator.clipboard?.writeText === 'function') return navigator.clipboard.writeText(text).then(() => true, () => execCopy(text));
+  return Promise.resolve(execCopy(text));
+}
+function execCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  Object.assign(ta.style, { fontSize: '12pt', border: '0', padding: '0', margin: '0', position: 'absolute', left: '-9999px', top: `${window.pageYOffset || document.documentElement.scrollTop}px` });
+  const active = document.activeElement;
+  document.body.append(ta);
+  ta.focus(); ta.select(); ta.setSelectionRange(0, text.length);
+  try { return document.execCommand('copy'); } catch { return false; }
+  finally { ta.remove(); getSelection()?.removeAllRanges(); active?.focus?.(); }
+}
 function codeBlock(lang, code) {
   const box = el('div', 'md-pre');
   const bar = el('div', 'md-pre-bar');
@@ -1461,8 +1477,7 @@ function codeBlock(lang, code) {
   const copy = el('button', 'md-copy', '复制'); copy.type = 'button';
   copy.onclick = async () => {
     // 流式更新只换 <code> 里的字（patchBody），复制要取当前内容，不能用建块时的旧字符串。
-    try { await navigator.clipboard.writeText(pre.querySelector('code').textContent); copy.textContent = '已复制'; }
-    catch { copy.textContent = '复制失败'; }
+    copy.textContent = (await copyText(pre.querySelector('code').textContent)) ? '已复制' : '复制失败';
     setTimeout(() => { copy.textContent = '复制'; }, 1500);
   };
   bar.append(copy);
