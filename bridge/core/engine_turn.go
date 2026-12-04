@@ -1,7 +1,6 @@
 package core
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -959,9 +958,6 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 
 	if err != nil {
 		slog.Error("failed to start interactive session", "error", err, "elapsed", startElapsed)
-		if !errors.Is(err, context.Canceled) && e.ctx.Err() == nil {
-			go e.noteLineFatal(sessionKey, "failed to start: "+err.Error()) // #2349 (10-12: roles could not start for 3 hours)
-		}
 		e.emitEvent(HookEvent{
 			Event:      HookEventError,
 			SessionKey: sessionKey,

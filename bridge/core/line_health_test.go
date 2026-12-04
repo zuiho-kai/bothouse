@@ -53,8 +53,8 @@ func TestLineHealth_FatalAfterConfigChangeRevertsOnce(t *testing.T) {
 
 	e := newTestEngine()
 	notLoggedIn := Event{Type: EventResult, Done: true, Content: "Not logged in · Please run /login", Metadata: map[string]any{MetaResultIsError: true}}
-	e.observeLineHealth(notLoggedIn, "discord:1")
-	e.observeLineHealth(notLoggedIn, "discord:2")
+	observeLineHealth(e, notLoggedIn, "discord:1")
+	observeLineHealth(e, notLoggedIn, "discord:2")
 
 	if got, _ := os.ReadFile(cfg); string(got) != string(good) {
 		t.Fatalf("config not put back: %q", got)
@@ -76,7 +76,7 @@ func TestLineHealth_FatalAfterConfigChangeRevertsOnce(t *testing.T) {
 		t.Fatalf("bad copy content: %q", b)
 	}
 	// A success after the fatal must not bless the failing config.
-	e.observeLineHealth(Event{Type: EventResult, Done: true, Content: "ok"}, "discord:3")
+	observeLineHealth(e, Event{Type: EventResult, Done: true, Content: "ok"}, "discord:3")
 	if g, _ := os.ReadFile(cfg + lineHealthGoodSuffix); string(g) != string(good) {
 		t.Fatalf("last good overwritten after a fatal: %q", g)
 	}
@@ -88,7 +88,7 @@ func TestLineHealth_SuccessRecordsLastGood(t *testing.T) {
 	cfg := filepath.Join(dir, "config.toml")
 	os.WriteFile(cfg, []byte("# v2\n"), 0o600)
 	InitLineHealth(cfg)
-	newTestEngine().observeLineHealth(Event{Type: EventResult, Done: true, Content: "好了"}, "discord:1")
+	observeLineHealth(newTestEngine(), Event{Type: EventResult, Done: true, Content: "好了"}, "discord:1")
 	if g, _ := os.ReadFile(cfg + lineHealthGoodSuffix); string(g) != "# v2\n" {
 		t.Fatalf("last good = %q", g)
 	}
@@ -104,7 +104,7 @@ func TestLineHealth_SameConfigNoRevert(t *testing.T) {
 	InitLineHealth(cfg)
 	restarts := make(chan struct{}, 1)
 	lineHealth.restartReq = func(RestartRequest) { restarts <- struct{}{} }
-	newTestEngine().noteLineFatal("discord:1", "Not logged in")
+	noteLineFatal(newTestEngine(), "discord:1", "Not logged in")
 	time.Sleep(200 * time.Millisecond)
 	if len(restarts) != 0 {
 		t.Fatalf("restarted on an unchanged config")

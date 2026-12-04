@@ -99,7 +99,7 @@ func FlushLineHealthStartNote(engines []*Engine) {
 		return
 	}
 	for _, e := range engines {
-		if e != nil && e.tellOwner("", note) == nil {
+		if e != nil && tellOwner(e, "", note) == nil {
 			return
 		}
 	}
@@ -147,10 +147,11 @@ func lineFatalReason(ev Event) string {
 	return ""
 }
 
-// observeLineHealth is fed every turn-ending event (from observeQuotaEventFor).
-func (e *Engine) observeLineHealth(ev Event, sessionKey string) {
+// observeLineHealth is fed every turn-ending event (from observeQuotaEventFor). Package functions, not
+// Engine methods: the engine's method count is capped (engine_shape_test.go).
+func observeLineHealth(e *Engine, ev Event, sessionKey string) {
 	if reason := lineFatalReason(ev); reason != "" {
-		e.noteLineFatal(sessionKey, reason)
+		noteLineFatal(e, sessionKey, reason)
 		return
 	}
 	if failed, _ := ev.Metadata[MetaResultIsError].(bool); ev.Type == EventResult && ev.Done && ev.Error == nil && !failed {
@@ -179,7 +180,7 @@ func noteLineOK() {
 
 // noteLineFatal: role e failed fatally in sessionKey. Tells the owner once per role per start and,
 // when the started config is not the last good one, puts that one back and restarts.
-func (e *Engine) noteLineFatal(sessionKey, reason string) {
+func noteLineFatal(e *Engine, sessionKey, reason string) {
 	lineHealth.Lock()
 	lineHealth.fatal = true
 	first := !lineHealth.told[e.name]
@@ -220,7 +221,7 @@ func (e *Engine) noteLineFatal(sessionKey, reason string) {
 	// that sending takes too. The restart waits for the notice so it is not cut off by the shutdown.
 	restartAfter := revert && !strings.Contains(what, "自动换回失败")
 	go func() {
-		if err := e.tellOwner(sessionKey, what); err != nil {
+		if err := tellOwner(e, sessionKey, what); err != nil {
 			slog.Error("line health: owner not told", "project", e.name, "error", err, "notice", what)
 		}
 		if restartAfter {
@@ -230,7 +231,7 @@ func (e *Engine) noteLineFatal(sessionKey, reason string) {
 }
 
 // tellOwner sends text to the owner's private chat; when that cannot be opened, to sessionKey's chat.
-func (e *Engine) tellOwner(sessionKey, text string) error {
+func tellOwner(e *Engine, sessionKey, text string) error {
 	dmKey, err := e.OpenDMSession()
 	if err == nil {
 		if err = e.SendToSession(dmKey, text); err == nil {
