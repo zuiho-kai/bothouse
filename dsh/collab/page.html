@@ -277,6 +277,8 @@
   a.top-pill { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; white-space: nowrap; }
   a.top-pill svg { width: 16px; height: 16px; }
   .set-wrap { position: relative; flex: none; }
+  /* .icon-btn 宽屏默认隐藏（只给窄屏抽屉用），设置按钮宽窄屏都要显示 */
+  #settingsBtn { display: inline-grid; position: relative; }
   .set-wrap[hidden] { display: none; }
   .set-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger, #e5484d); color: #fff; font: 600 10px/16px system-ui, sans-serif; text-align: center; }
   .set-badge[hidden] { display: none; }
@@ -994,8 +996,8 @@ const narrow = window.matchMedia('(max-width: 768px)');
 // （用户 2026-11-10「默认是各家原本的图标」；同频道 React 页 avatars.ts matchAvatarSlug 的 brand 套）。
 const AVATARS = ['orange', 'whale', 'dragon', 'rainbow', 'lanxi', 'grok']; // = avatars.mjs AVATARS，成员可选的内置角色图
 const BRAND = { claude: 'brand-claude', gpt: 'brand-openai', deepseek: 'brand-deepseek', gemini: 'brand-gemini', grok: 'brand-grok', minimax: 'brand-minimax',
-  // #2353：「更多命令行」里的几家用各自官方图标（lobehub icons-static-png 2.13.0，128px）
-  opencode: 'brand-opencode', cursor: 'brand-cursor', copilot: 'brand-copilot', kimi: 'brand-kimi', qoder: 'brand-qoder', workbuddy: 'brand-workbuddy' };
+  // #2353：「更多命令行」里的几家用各自官方图标（lobehub icons-static-png 2.13.0，128px；iFlow 用 iflow.cn 官网图标放大到 128px）
+  opencode: 'brand-opencode', cursor: 'brand-cursor', copilot: 'brand-copilot', kimi: 'brand-kimi', qoder: 'brand-qoder', iflow: 'brand-iflow', pi: 'brand-pi', workbuddy: 'brand-workbuddy' };
 function avatarFamily(m) {
   const model = String(m.model?.model ?? m.model ?? '').toLowerCase(), cli = String(m.cli ?? '').toLowerCase(), name = String(m.name ?? m.id ?? '').toLowerCase();
   if (/claude|opus|sonnet|haiku/.test(model)) return 'claude';
@@ -1008,7 +1010,7 @@ function avatarFamily(m) {
   if (cli === 'deepseek' || cli === 'dsh') return 'deepseek';
   if (cli === 'gemini' || cli === 'antigravity') return 'gemini';
   if (cli === 'grok') return 'grok';
-  if (['opencode', 'cursor', 'copilot', 'kimi', 'qoder', 'workbuddy'].includes(cli)) return cli;
+  if (['opencode', 'cursor', 'copilot', 'kimi', 'qoder', 'iflow', 'pi', 'workbuddy'].includes(cli)) return cli;
   if (['claude', 'claude code'].includes(name)) return 'claude';
   if (['codex', 'codex cli', 'gpt'].includes(name)) return 'gpt';
   if (['gemini', 'gemini cli', 'antigravity', 'antigravity cli'].includes(name)) return 'gemini';
