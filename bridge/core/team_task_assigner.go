@@ -42,24 +42,24 @@ func (e *Engine) assignerUser(p Platform, item *teamTaskBoardItem) string {
 	if !e.mentionAssignerEnabled() {
 		return ""
 	}
-	return e.askUser(p, item)
+	return askUser(p, item, e.dmUser())
 }
 
 // askUser is the person a decision on item goes to: the assigner when a person set it; when a
-// bot, a timer or the local API did, the owner — the first user ID in admin_from (as send --dm),
+// bot, a timer or the local API did, the owner — owner (the engine's dmUser: first admin_from ID),
 // else the first in p's allow_from (PlatformOwner; this machine's lead has only allow_from).
 // Not behind mention_assigner: a question must reach whoever gave the order, never the owner in
 // their place (#2345, owner 12-04 「你别找我，他说的你找他，这个问题不是修过了么」).
 // "" for a row written before the field existed, or with no owner configured.
-func (e *Engine) askUser(p Platform, item *teamTaskBoardItem) string {
+func askUser(p Platform, item *teamTaskBoardItem, owner string) string {
 	if item == nil || item.Assigner == nil {
 		return ""
 	}
 	if item.Assigner.Kind == CallerHuman && item.Assigner.ID != "" {
 		return item.Assigner.ID
 	}
-	if u := e.dmUser(); u != "" {
-		return u
+	if owner != "" {
+		return owner
 	}
 	if o, ok := p.(PlatformOwner); ok {
 		return o.OwnerUserID()

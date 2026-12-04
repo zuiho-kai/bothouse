@@ -257,7 +257,7 @@ func (e *Engine) prepareAskUserMention(sessionKey, message string, atUsers []str
 		// A question about a task goes to whoever set it, not the owner (#2345).
 		if platName, _ := e.ownerUserForSession(sessionKey); platName != "" {
 			if p := e.platformForName(platName); p != nil {
-				if u := e.askUser(p, e.boardItemByID(taskID)); u != "" {
+				if u := askUser(p, e.boardItemByID(taskID), e.dmUser()); u != "" {
 					add(u)
 					if m := watchMention(platName, u); m != "" && message != "" {
 						message = m + " " + message
