@@ -379,6 +379,10 @@ var timerPlatformReadyTimeout = 2 * time.Minute
 // instead of marking it fired, so it runs once the platform connects.
 var errTimerPlatformNotReady = errors.New("timer platform not ready")
 
+// errTimerSessionBusy: an acceptance wake found its chat session mid-turn and must switch its model
+// first (#2371); the scheduler tries again shortly instead of marking it fired.
+var errTimerSessionBusy = errors.New("timer session busy")
+
 // errTimerQuotaCooling marks a prompt timer run skipped because the model is in a
 // quota cooldown: the job did not run, so it must not be recorded as fired (#1492).
 var errTimerQuotaCooling = errors.New("timer skipped: provider cooldown")
@@ -705,6 +709,11 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		iKey = workspaceDir + ":" + sessionKey
 	}
 	if !session.TryLock() {
+		// #2371: an acceptance wake waits for the turn to end instead of queuing behind it: queued, it
+		// would run in the light model's process; idle, the session is switched first.
+		if e.acceptNeedsSwitch(job, sessionKey, agent) {
+			return errTimerSessionBusy
+		}
 		// inject_if_busy: fold the prompt into the running turn, the same way a gate mid-turn
 		// message is (same checks: canInjectInto); otherwise, or on failure, fall through to queuing.
 		// It carries the scheduled-turn mark and sender header a new timer turn would, so it is
@@ -725,6 +734,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		}
 		return fmt.Errorf("session %q is busy", sessionKey)
 	}
+	e.applyAcceptModel(job, sessionKey, iKey, agent, sessions)
 	// #1562: a forward into a workspace whose last turn ended with an API error starts fresh.
 	if job.Forward {
 		if note := e.freshForwardAfterFailure(sessionKey, session, sessions, agent); note != "" {

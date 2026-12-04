@@ -1,0 +1,94 @@
+package core
+
+import (
+	"testing"
+	"time"
+)
+
+// #2371: the acceptor's chat runs the light tier; its acceptance wake carries the strong model.
+func TestAcceptWakeCarriesStrongModel(t *testing.T) {
+	e, p, store, item := heldFixture(t)
+	e.SetModelTiers("light", "strong", "", "", 10)
+	holdForTest(t, e, p, item, "")
+	jobs := store.List()
+	if len(jobs) != 1 || jobs[0].ReportID == "" {
+		t.Fatalf("lead wakes = %+v", jobs)
+	}
+	if jobs[0].Model != "strong" {
+		t.Fatalf("acceptance wake model = %q, want strong", jobs[0].Model)
+	}
+}
+
+// Without model tiers the wake carries no model and nothing changes.
+func TestAcceptWakeNoTiersNoModel(t *testing.T) {
+	e, p, store, item := heldFixture(t)
+	holdForTest(t, e, p, item, "")
+	if jobs := store.List(); len(jobs) != 1 || jobs[0].Model != "" {
+		t.Fatalf("lead wakes = %+v", jobs)
+	}
+}
+
+// The review model of the item's tier is used when the backend offers it and it is not the
+// worker's; the task tier otherwise.
+func TestAcceptModelNotTheWorker(t *testing.T) {
+	e := NewEngine("orange", &stubModelModeAgent{model: "gpt-4.1-mini"}, nil, "", LangEnglish)
+	t.Cleanup(func() { e.cancel(); _ = e.Stop(); SetTeamReviewModels("", "") })
+	e.SetModelTiers("gpt-4.1-mini", "strong", "", "", 10)
+	item := &teamTaskBoardItem{ID: 1}
+	if got := e.acceptModel(item, "w"); got != "strong" {
+		t.Fatalf("no review model: %q", got)
+	}
+	SetTeamReviewModels("gpt-4.1", "")
+	if got := e.acceptModel(item, "w"); got != "gpt-4.1" {
+		t.Fatalf("review model offered: %q", got)
+	}
+	if got := e.acceptModel(item, "gpt-4.1"); got != "strong" {
+		t.Fatalf("review model is the worker's: %q", got)
+	}
+	SetTeamReviewModels("not-offered", "")
+	if got := e.acceptModel(item, "w"); got != "strong" {
+		t.Fatalf("review model not offered: %q", got)
+	}
+}
+
+// The idle chat session moves off the light model before the acceptance turn and stays on the
+// task tier for the follow-up; a hand-picked model is left alone.
+func TestApplyAcceptModelSwitchesChat(t *testing.T) {
+	agent := &stubModelModeAgent{model: "light"}
+	e := NewEngine("orange", agent, nil, "", LangEnglish)
+	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
+	e.SetModelTiers("light", "strong", "", "high", 10)
+	const key = "discord:chat1"
+	if _, err := e.updateSessionModelState(key, sessionModelSelection{Model: "light", Tier: tierChat}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	job := &TimerJob{ID: "j", ReportID: "r", Model: "strong"}
+	if !e.acceptNeedsSwitch(job, key, agent) {
+		t.Fatal("light chat session not flagged for a switch")
+	}
+	e.applyAcceptModel(job, key, key, agent, e.sessions)
+	if got := e.sessionModelFor(key); got != "strong" {
+		t.Fatalf("session model after acceptance switch = %q", got)
+	}
+	if got := e.sessionEffortFor(key, agent); got != "high" {
+		t.Fatalf("task effort = %q", got)
+	}
+	if e.acceptNeedsSwitch(job, key, agent) {
+		t.Fatal("still flagged after the switch")
+	}
+	if got := e.tiers.pick(key, tierChat, time.Now()); got != tierTask {
+		t.Fatalf("follow-up chat tier = %q, want sticky task", got)
+	}
+	// a hand pick wins
+	if _, err := e.updateSessionModelState(key, sessionModelSelection{Model: "light"}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	e.tiers.setManual(key, time.Hour)
+	if e.acceptNeedsSwitch(job, key, agent) {
+		t.Fatal("hand-picked model flagged for a switch")
+	}
+	e.applyAcceptModel(job, key, key, agent, e.sessions)
+	if got := e.sessionModelFor(key); got != "light" {
+		t.Fatalf("hand pick overridden: %q", got)
+	}
+}

@@ -55,7 +55,8 @@ type TimerJob struct {
 	ReportID    string `json:"report_id,omitempty"`
 	SessionMode string `json:"session_mode,omitempty"` // "" or "reuse" = share active session; "new_per_run" = fresh session each run
 	// Model: the agent model a new_per_run turn starts on instead of the session's ("" = as
-	// usual). Set for a task review on a tier model ([team_review] simple_model/complex_model).
+	// usual). Set for a task review on a tier model ([team_review] simple_model/complex_model),
+	// and for an acceptance wake (ReportID), whose shared session is switched to it (#2371).
 	Model       string    `json:"model,omitempty"`
 	Mode        string    `json:"mode,omitempty"`         // permission mode override; "" = use project default
 	TimeoutMins *int      `json:"timeout_mins,omitempty"` // nil = default 30m; 0 = no limit; >0 = minutes
@@ -78,6 +79,9 @@ func (j *TimerJob) IsShellJob() bool {
 }
 
 const defaultTimerJobTimeout = 30 * time.Minute
+
+// acceptBusyRetry: how soon an acceptance wake that found its session busy tries again.
+const acceptBusyRetry = 20 * time.Second
 
 // ExecutionTimeout returns how long the scheduler waits for the job goroutine to finish.
 func (j *TimerJob) ExecutionTimeout() time.Duration {
@@ -841,6 +845,11 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey))
 		slog.Info("timer: cooldown began before the run; delaying job", "id", jobID, "delay", wait)
 		ts.scheduleAt(job, max(wait, time.Second))
+		return
+	}
+	if errors.Is(err, errTimerSessionBusy) {
+		slog.Info("timer: session busy; acceptance wake retries after the turn", "id", jobID)
+		ts.scheduleAt(job, acceptBusyRetry)
 		return
 	}
 	if errors.Is(err, errTimerPlatformNotReady) {
