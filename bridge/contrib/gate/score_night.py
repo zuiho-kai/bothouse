@@ -572,6 +572,13 @@ def main(dry=False, replay=None):
         subprocess.run(["git", "commit", "-qm", "记忆论坛：用户纠正推翻的条目挪进历史（score_night，照 Graphiti）",
                         "--", *pages], cwd=WIKI, check=True)
     stat["moved"] = [{"page": r, "line": l.strip()[:200], "by": f[:200]} for r, l, f in moved]
+    if not dry:  # 每件活的成绩单和长活一次做成率（#2339，同目录 scorecard.py）：读刚写完的 tags.jsonl，出错不影响当晚结算
+        try:
+            import scorecard
+            new, failed = scorecard.run(log=lambda m: print(m, file=sys.stderr))
+            stat["first_try"] = {**scorecard.summary(list(scorecard._recs(scorecard.CARDS))), "new": len(new), "failed": failed}
+        except Exception as ex:
+            print(f"成绩单没出：{ex}", file=sys.stderr)
     print(json.dumps(stat, ensure_ascii=False))
     print(f"调模型 {CALLS[0]} 次，耗时 {time.time() - t0:.0f} 秒", file=sys.stderr)
     if dry:
