@@ -48,3 +48,15 @@ test('#2282 a CLI member the user removed is listed so detection does not add it
   roster.remove(m.id);
   assert.deepEqual([...roster.removedClis()], ['claude']);
 });
+
+test('#2353 an install pick writes no "at" (the bridge reads "at" as a switch and briefs a handoff); the user\'s pick does', async () => {
+  const { readFileSync } = await import('node:fs');
+  const path = join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json');
+  const ls = new LeadState(path);
+  ls.set('claude-code', 'Claude Code', { auto: true });
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { lead: 'claude-code', name: 'Claude Code', auto: true });
+  ls.set('codex-cli', 'Codex CLI');
+  const v = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(v.auto, undefined);
+  assert.ok(v.at);
+});
