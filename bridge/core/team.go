@@ -40,6 +40,7 @@ type teamState struct {
 	boardGen          uint64 // running board loop's generation: a loop that wakes to a newer one exits
 	workspacesEnabled bool
 	dynamicLead       *bool // nil until a channel host reports its current primary role
+	members           int   // configured roles sharing dir (SetTeamMembers); 0 = unknown
 	mu                sync.Mutex
 	seen              map[string]*teamSession // sessionKey → state
 }

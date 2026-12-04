@@ -45,7 +45,7 @@ export default function DeviceList() {
     <div className="space-y-5 animate-fade-in">
       <PageHeader
         icon={Laptop}
-        title={t('devices.title', '外接设备管理')}
+        title={t('devices.title', '外接端')}
         description={t('devices.subtitle', '管理桌面宠物、托盘客户端等通过本机接口接入的外接端')}
         actions={
           <Button variant="secondary" size="sm" onClick={fetchDevices} disabled={loading}>

@@ -621,6 +621,18 @@ func runMain() {
 		} else if len(added) > 0 {
 			slog.Info("wiki cron: added on upgrade", "jobs", added)
 		}
+		// #2353: setup apply returned before the Python download ended; make the wiki steps it left for later
+		go func() {
+			if _, err := core.ProductPython(cfg.DataDir); err != nil {
+				return // the next start tries again
+			}
+			env := core.WizardEnv{Store: configWizardStore{}, DataDir: cfg.DataDir, Cron: core.CronOfStore(cronStore), WikiSubScript: subWikiScript(cfg)}
+			if done, err := core.ResumePendingWiki(context.Background(), env); err != nil {
+				slog.Warn("wiki pending: resume failed", "error", err)
+			} else if done {
+				slog.Info("wiki pending: the memory wiki and its cron jobs were made")
+			}
+		}()
 		// jobs made with an unchecked PATH python get the product one (#2184); off the start path, it may download
 		go func() {
 			if changed, err := core.RefreshWikiCronPython(cfg.DataDir, core.CronOfStore(cronStore)); err != nil {
@@ -1916,6 +1928,21 @@ func projectTeamStatus(dataDir string, proj config.ProjectConfig) (dir, name str
 	return dir, name, lead || proj.TeamStatusInject
 }
 
+// teamMemberCount is how many configured projects share proj's team status dir (0 = no team dir).
+func teamMemberCount(dataDir string, projs []config.ProjectConfig, proj config.ProjectConfig) int {
+	dir, _, _ := projectTeamStatus(dataDir, proj)
+	if dir == "" {
+		return 0
+	}
+	n := 0
+	for _, p := range projs {
+		if d, _, _ := projectTeamStatus(dataDir, p); d == dir {
+			n++
+		}
+	}
+	return n
+}
+
 // configuredLeadCandidates is the config.toml lead flags for core.SeedConfiguredLead.
 // team_status_inject marks the primary role; a wizard team's fallback role is injected by
 // projectTeamStatus's wizard defaults, so both layouts produce exactly one candidate.
@@ -2081,6 +2108,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 
 	// Team.
 	engine.SetTeam(projectTeamStatus(cfg.DataDir, proj))
+	core.SetTeamMembers(engine, teamMemberCount(cfg.DataDir, cfg.Projects, proj))
 	engine.SetChannelBoard(proj.ChannelBoard)
 	engine.SetMemoryIndex(proj.MemoryIndex)
 	engine.SetTeamExperience(proj.TeamExperienceDir, proj.PersonalAgents)

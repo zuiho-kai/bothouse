@@ -103,12 +103,12 @@ export function wikiProblem(steps) {
 /** How to log in each local CLI, in plain words (the bridge's own fix text is long and points at bothouse commands). */
 const LOGIN_HINTS = {
   // #2228: the plugin opens their login itself (cli-login.mjs) when one is called.
-  claude: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
-  codex: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
-  gemini: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
+  claude: '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。',
+  codex: '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。',
+  gemini: '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。',
   // agy has no login subcommand: its own window asks to sign in (cli-login.mjs opens a terminal with it).
-  antigravity: '发消息叫它时会弹出终端窗口并填好 agy，按提示登录就行',
-  dsh: '在 设置 → 模型 里填 DeepSeek API Key',
+  antigravity: '首次 @ 它时会打开终端窗口并填入登录命令，请按提示登录。',
+  dsh: '请在「设置 → 模型」中填写 DeepSeek API Key。',
 };
 
 /**
@@ -126,8 +126,8 @@ export function blockingItems(warnings, members = []) {
       // (core/setup_wizard_warnings.go warnAgentLogins). member + hint: the member list shows 需登录 (hub.setLogin).
       for (const who of String(w.project ?? '').split(',').map(s => s.trim()).filter(Boolean)) {
         const m = members.find(x => x.id === who || x.name === who);
-        const hint = (m && LOGIN_HINTS[m.cli || 'dsh']) || fix || '按它自己的说明登录';
-        items.push({ key: `blocking:${w.code}:${m?.id ?? who}`, ok: false, why: `${m?.name ?? who} 还没登录：${hint}`, member: m?.id, hint });
+        const hint = (m && LOGIN_HINTS[m.cli || 'dsh']) || fix || '请按它自己的说明登录';
+        items.push({ key: `blocking:${w.code}:${m?.id ?? who}`, ok: false, why: `${m?.name ?? who} 尚未登录：${hint}`, member: m?.id, hint });
       }
       continue;
     }
@@ -138,26 +138,26 @@ export function blockingItems(warnings, members = []) {
 
 /** selfCheck()'s result as the one line said in the channel. */
 export function checkText(result) {
-  if (result.ok) return `装好了：后台服务、记忆服务、记忆 wiki 都正常，成员 ${result.members.join('、')} 都已在线。@ 谁就找谁干活。`;
-  return `还没完全装好，卡在这几项：\n${result.items.filter(i => !i.ok).map(i => `- ${i.why}`).join('\n')}`;
+  if (result.ok) return `安装完成，${result.members.join('、')} 已在线。在消息里 @ 成员即可让它处理任务。`;
+  return `以下几项尚未完成：\n${result.items.filter(i => !i.ok).map(i => `- ${i.why}`).join('\n')}`;
 }
 
 /** Bridge.onProgress's stages in plain words (the one progress message in #general, edited in place). */
 const PREP_STAGES = {
-  install: '正在装后台程序（第一次要下载，慢网一两分钟）',
-  apply: '正在写成员和记忆 wiki',
-  service: '正在起后台服务',
-  gate: '正在起记忆服务',
+  install: '正在安装后台程序（首次需下载，网络较慢时约需 1–2 分钟）',
+  apply: '正在创建成员和知识库',
+  service: '正在启动后台服务',
+  gate: '正在启动记忆服务',
 };
 
 /**
  * #1798: the first-start progress line. p: { stage, online?, total?, seconds?, ok?, noKey? } (Bridge.onProgress).
  */
 export function prepText(p) {
-  if (p.stage === 'done') return p.ok === false ? `准备结束（用时 ${p.seconds} 秒），还有没装好的，见下一条。` : `准备好了（用时 ${p.seconds} 秒）`;
-  if (p.stage === 'stopped') return p.noKey ? '准备停下了：还没填模型密钥。在 设置 → 模型 里填 DeepSeek API Key，保存后会自动接着装。' : '准备停下了，原因见下一条。';
+  if (p.stage === 'done') return p.ok === false ? `准备结束（用时 ${p.seconds} 秒），部分项目未完成，详见下一条。` : `准备完成（用时 ${p.seconds} 秒）`;
+  if (p.stage === 'stopped') return p.noKey ? '准备已暂停：尚未填写模型密钥。请在「设置 → 模型」中填写 DeepSeek API Key，保存后将自动继续。' : '准备已暂停，原因详见下一条。';
   const now = p.stage === 'members' ? `成员上线 ${p.online}/${p.total}` : PREP_STAGES[p.stage];
-  return `第一次启用，正在准备（约一分钟）：${now}……\n这期间发的消息先记着，准备好会接着回。`;
+  return `首次启动准备中（约 1 分钟）：${now}…\n期间发送的消息会在准备完成后处理。`;
 }
 
 /**

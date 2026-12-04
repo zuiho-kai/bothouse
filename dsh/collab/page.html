@@ -242,7 +242,6 @@
     cursor: pointer;
   }
   .icon-btn:hover { background: var(--hover); }
-  #phoneLink:not([hidden]) { display: inline-grid; } /* 让手机连我: also on a wide screen */
   /* #2348：宽屏也能收起/展开两侧栏（用户 12-04「左侧的频道栏和右侧的成员栏都不能收起」）；窄屏照旧是抽屉 */
   @media (min-width: 769px) {
     #openRooms, #openMembers { display: inline-grid; }
@@ -274,6 +273,33 @@
   }
   /* a.mode's own display would beat the browser's [hidden] rule, so the entry would show on a phone. */
   a.mode[hidden] { display: none; }
+  /* #2353 顶栏「设置」：管理页入口、添加成员、接平台、待回复、派活方式收在一个菜单里 */
+  a.top-pill { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; white-space: nowrap; }
+  a.top-pill svg { width: 16px; height: 16px; }
+  .set-wrap { position: relative; flex: none; }
+  /* .icon-btn 宽屏默认隐藏（只给窄屏抽屉用），设置按钮宽窄屏都要显示 */
+  #settingsBtn { display: inline-grid; position: relative; }
+  .set-wrap[hidden] { display: none; }
+  .set-badge { position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--danger, #e5484d); color: #fff; font: 600 10px/16px system-ui, sans-serif; text-align: center; }
+  .set-badge[hidden] { display: none; }
+  .set-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 280px; max-width: calc(100vw - 24px); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md, 10px); box-shadow: var(--shadow); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+  .set-menu[hidden] { display: none; }
+  .set-menu > button, .set-menu > a { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text-strong, var(--text)); font: 500 var(--fs-sm)/1.3 system-ui, -apple-system, "PingFang SC", sans-serif; text-align: left; text-decoration: none; cursor: pointer; }
+  .set-menu > button:hover, .set-menu > a:hover { background: var(--hover); }
+  .set-menu small { color: var(--muted, var(--text)); font-weight: 400; opacity: .8; }
+  .set-mode { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 2px 0; font: var(--fs-sm)/1.3 system-ui, -apple-system, "PingFang SC", sans-serif; }
+  .set-mode[hidden] { display: none; }
+  .set-mode .mode { max-width: none; width: 100%; }
+  .set-mode small { color: var(--muted, var(--text)); opacity: .8; }
+  /* #2353 回复末尾的状态行：只留模型名，详细数字在悬停提示里 */
+  .reply-foot { margin-top: 4px; color: var(--muted, var(--text)); opacity: .7; font-size: var(--fs-xs, 12px); }
+  /* #2353 页面内确认框，替换浏览器原生 confirm */
+  .ask-box { width: min(360px, 92vw); background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-3); }
+  .ask-box h3 { margin: 0; font-size: var(--fs-lg); color: var(--text-strong); }
+  .ask-box p { margin: 0; color: var(--text); line-height: 1.5; }
+  .ask-box .ask-row { display: flex; justify-content: flex-end; gap: var(--sp-2); }
+  .acct-add { margin-top: 6px; }
+  .pc-tip { font-size: var(--fs-xs, 12px); opacity: .75; margin-top: 4px; }
 
   #log { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: var(--sp-4) 0 var(--sp-6); scrollbar-gutter: stable; }
 
@@ -877,7 +903,7 @@
     .top-pill .pill-text { display: none; } /* 手机顶栏放不下：只留 ✨，频道名不被挤掉 */
   }
   @media (max-width: 480px) {
-    #devicesLink { display: none; } /* 窄屏顶栏放不下：手机图标（让手机连我）还在，频道名和成员按钮不被挤出屏 */
+    /* #2353 窄屏：「手机与其他设备」只留图标（.pill-text 在 768px 以下已藏），频道名不被挤掉 */
     .pcard { left: 50% !important; top: auto !important; bottom: max(12px, env(safe-area-inset-bottom)) !important; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); animation: none; }
     .pc-btn { min-height: 44px; }
   }
@@ -898,15 +924,28 @@
     <h1 class="title" id="title">#</h1>
     <span class="spacer"></span>
     <button class="top-pill accent" id="guideToggle" type="button" aria-controls="guide" aria-expanded="false" aria-label="新手引导" title="新手引导" hidden>✨<span class="pill-text"> 新手引导</span></button>
-    <a id="devicesLink" class="mode" href="devices" hidden>邀请朋友 / 手机</a>
-    <select id="mode" class="mode" aria-label="派活方式">
-      <option value="mixed">混合</option>
-      <option value="solo">单模型多进程</option>
-      <option value="team">完全团队</option>
-    </select>
-    <a class="icon-btn" id="phoneLink" href="#" hidden aria-label="让手机连我" title="让手机连我">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg>
-    </a>
+    <a id="devicesLink" class="top-pill" href="devices" hidden title="邀请朋友、用手机或其他电脑访问"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></svg><span class="pill-text"> 手机与其他设备</span></a>
+    <div class="set-wrap" id="settingsWrap" hidden>
+      <button class="icon-btn" id="settingsBtn" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="settingsMenu" aria-label="设置" title="设置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="set-badge" id="inboxBadge" hidden></span>
+      </button>
+      <div class="set-menu" id="settingsMenu" role="menu" hidden>
+        <button type="button" role="menuitem" id="menuAddMember">添加成员<small>安装或连接本机的命令行工具</small></button>
+        <a role="menuitem" id="menuPlatforms" target="_blank" rel="noopener">接入 QQ / 飞书 / Discord<small>在管理页中添加聊天平台</small></a>
+        <a role="menuitem" id="menuInbox" target="_blank" rel="noopener">待回复事项<small id="menuInboxSub">成员等你确认或回答的问题</small></a>
+        <div class="set-mode" id="modeBox">
+          <label for="mode">派活方式</label>
+          <select id="mode" class="mode">
+            <option value="mixed">混合</option>
+            <option value="solo">单模型多进程</option>
+            <option value="team">完全团队</option>
+          </select>
+          <small id="modeHelp"></small>
+        </div>
+        <a role="menuitem" id="menuAdmin" target="_blank" rel="noopener">打开管理页<small>定时任务、插件、用量等全部设置</small></a>
+      </div>
+    </div>
     <button class="icon-btn" id="openMembers" type="button" aria-label="打开成员列表" aria-controls="members" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M17 3.13a4 4 0 0 1 0 7.75"/></svg>
     </button>
@@ -918,7 +957,7 @@
     <div class="composer-box">
       <div class="composer-chips" id="chips" aria-label="点一下 @ 这位队友"></div>
       <div class="composer-row">
-        <textarea id="input" rows="1" placeholder="发消息，@成员 让它干活（Enter 发送，Shift+Enter 换行）" disabled></textarea>
+        <textarea id="input" rows="1" placeholder="发消息，@成员 让它处理任务（Enter 发送，Shift+Enter 换行）" disabled></textarea>
         <button class="send-btn" id="send" type="submit" disabled>发送</button>
       </div>
     </div>
@@ -956,7 +995,9 @@ const narrow = window.matchMedia('(max-width: 768px)');
 // 头像：自己选的（内置角色图 / 上传的图）优先；没选的按命令行或模型配各家原本的图标
 // （用户 2026-11-10「默认是各家原本的图标」；同频道 React 页 avatars.ts matchAvatarSlug 的 brand 套）。
 const AVATARS = ['orange', 'whale', 'dragon', 'rainbow', 'lanxi', 'grok']; // = avatars.mjs AVATARS，成员可选的内置角色图
-const BRAND = { claude: 'brand-claude', gpt: 'brand-openai', deepseek: 'brand-deepseek', gemini: 'brand-gemini', grok: 'brand-grok', minimax: 'brand-minimax' };
+const BRAND = { claude: 'brand-claude', gpt: 'brand-openai', deepseek: 'brand-deepseek', gemini: 'brand-gemini', grok: 'brand-grok', minimax: 'brand-minimax',
+  // #2353：「更多命令行」里的几家用各自官方图标（lobehub icons-static-png 2.13.0，128px；iFlow 用 iflow.cn 官网图标放大到 128px）
+  opencode: 'brand-opencode', cursor: 'brand-cursor', copilot: 'brand-copilot', kimi: 'brand-kimi', qoder: 'brand-qoder', iflow: 'brand-iflow', pi: 'brand-pi', workbuddy: 'brand-workbuddy' };
 function avatarFamily(m) {
   const model = String(m.model?.model ?? m.model ?? '').toLowerCase(), cli = String(m.cli ?? '').toLowerCase(), name = String(m.name ?? m.id ?? '').toLowerCase();
   if (/claude|opus|sonnet|haiku/.test(model)) return 'claude';
@@ -969,6 +1010,7 @@ function avatarFamily(m) {
   if (cli === 'deepseek' || cli === 'dsh') return 'deepseek';
   if (cli === 'gemini' || cli === 'antigravity') return 'gemini';
   if (cli === 'grok') return 'grok';
+  if (['opencode', 'cursor', 'copilot', 'kimi', 'qoder', 'iflow', 'pi', 'workbuddy'].includes(cli)) return cli;
   if (['claude', 'claude code'].includes(name)) return 'claude';
   if (['codex', 'codex cli', 'gpt'].includes(name)) return 'gpt';
   if (['gemini', 'gemini cli', 'antigravity', 'antigravity cli'].includes(name)) return 'gemini';
@@ -1071,6 +1113,7 @@ function renderRooms() {
   const r = state.rooms.find(r => r.id === state.room);
   $('title').textContent = '# ' + (r ? r.name : '');
   $('mode').value = state.mode;
+  modeHelp();
 }
 
 function renderMembers() {
@@ -1111,11 +1154,12 @@ function renderMembers() {
   const names = visible.filter(m => busy.has(m.id)).map(m => m.name);
   $('thinking').textContent = names.length ? `${names.join('、')} 正在处理…` : '';
   renderChips(visible);
+  // #2353 走查 7：只有一个 AI 成员时派活方式没有意义，不显示。
+  const modeBox = $('modeBox'); if (modeBox) modeBox.hidden = visible.filter(m => m.kind !== 'human').length < 2;
   renderGuide();
 }
 
 // #2230 账号：同一个命令行可以加好几个账号，选哪个，用它的成员下一条消息起就走哪个（正在回的那条先回完）。
-const ADD = '__add';
 function accountNodes() {
   const list = state.accounts || [];
   if (!list.length) return [];
@@ -1127,20 +1171,27 @@ function accountNodes() {
     const label = el('label', '', c.label); label.htmlFor = id;
     const sel = el('select'); sel.id = id;
     const opt = (value, text) => { const o = el('option', '', text); o.value = value; return o; };
-    sel.append(opt('', '本机默认登录'), ...c.accounts.map(a => opt(a.id, a.email || a.id)), opt(ADD, c.adding ? '正在登录新账号…' : '＋ 加一个账号'));
+    sel.append(opt('', '本机默认登录'), ...c.accounts.map(a => opt(a.id, a.email || a.id)));
     sel.value = c.active || '';
     sel.disabled = !!c.adding;
     const status = el('div', 'status', c.adding ? '浏览器里已打开登录页，用另一个账号登录' : '');
     sel.onchange = async () => {
       const v = sel.value;
       try {
-        if (v === ADD) { sel.value = c.active || ''; await api(ROOT + '/collab/api/accounts/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, room_id: state.room }) }); }
-        else { await api(ROOT + '/collab/api/accounts/select', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, id: v || null }) }); status.textContent = '已切换：下一条消息起用这个账号'; }
+        await api(ROOT + '/collab/api/accounts/select', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, id: v || null }) }); status.textContent = '已切换：下一条消息起用这个账号';
       } catch (e) { status.textContent = '没切成：' + e.message; sel.value = c.active || ''; }
       loadAccounts();
     };
     const line = el('div', 'acct-row'); line.append(label, sel);
-    box.append(line, status);
+    // #2353 走查 8：加账号是独立按钮，点之前先说明会发生什么。
+    const add = el('button', 'btn-link acct-add', c.adding ? '正在登录新账号…' : '＋ 添加账号'); add.type = 'button'; add.disabled = !!c.adding;
+    add.onclick = async () => {
+      if (!await askConfirm(`为 ${c.label} 添加账号`, `将在浏览器中打开 ${c.label} 的登录页，请用另一个账号登录。添加后可在这里切换账号，额度用完时也可切换到其他账号继续使用。`, '打开登录页')) return;
+      try { await api(ROOT + '/collab/api/accounts/add', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli: c.cli, room_id: state.room }) }); }
+      catch (e) { status.textContent = '添加失败：' + e.message; }
+      loadAccounts();
+    };
+    box.append(line, add, status);
     card.append(box);
   }
   return [card];
@@ -1156,7 +1207,7 @@ async function loadAccounts() {
    只用真数据：装没装来自 POST /collab/api/clis/check（顺手把新装的命令行加成成员），登录状态来自它和成员的 login。 */
 const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh']; // 默认的四家（DSH CLI 是 12-04 加的）；Gemini CLI 只在本机装了时才显示（用户 12-03）；其余在「更多命令行」里
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
-// #2348：没装的点「安装」由本机在后台跑各家官方安装（cli-install.mjs），这里只显示进度；装不上才给命令自己装。
+// #2348：没装的点「安装」由桥在后台跑各家官方安装（桥 core/setup_cli_install.go，插件 cli-install.mjs 转调；管理页同一套），这里只显示进度；装不上才给命令自己装。
 state.installs = {}; // cli → { state: 'running' | 'done' | 'failed', elapsed_s, line, error, typed }，来自 /collab/api/clis/install
 const GUIDE_KEY = 'bothouse.guide.collapsed';
 state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
@@ -1176,9 +1227,9 @@ function cliCard(cli) {
   const check = state.cliCheck, m = agentOf(cli), c = check?.all?.find(x => x.cli === cli) ?? check?.clis?.find(x => x.cli === cli), name = CLI_LABEL[cli] || cli;
   if (!check) return { cli, m, kind: 'scan', desc: `正在检查本机的 ${name} 装没装、登没登录…` };
   if (!c?.installed) return { cli, m, kind: 'missing', desc: `这台电脑上没找到 ${name}（不影响其他已经连好的）。` };
-  if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，还没登录。点「一键登录」，按提示登录就行。` };
+  if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，尚未登录。点击「一键登录」并按提示完成登录。` };
   if (!m) return check.clis?.some(x => x.cli === cli) ? { cli, m, kind: 'scan', desc: `${name} 已安装，正在加进频道…` } : { cli, m, kind: 'connect', desc: `${name} 已安装，点「连接」加进频道。` };
-  return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 它就会回话。` : `${m.name} 已加入频道，后台连上就能回话。` };
+  return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 提到它即可对话。` : `${m.name} 已加入频道，正在启动。` };
 }
 function cliCards() {
   // 默认列四家（Claude Code、Codex CLI、Antigravity CLI、DSH CLI）；Gemini CLI 只在本机真装了时才出卡，频道里有个 Gemini 成员不算。
@@ -1201,7 +1252,8 @@ function guideWanted() {
   if (state.guest || state.room == null) return false;
   const cards = cliCards();
   // 系统通知（装机提示等）不算聊过：只有真有人或队友说过话，全部就绪后才收起引导。
-  return !$('log').querySelector('.msg:not(.system)') || cards.some(c => c.kind !== 'ready');
+  // #2353 走查 19：只装了一家时其余几家永远是「未安装」，不能拿「全部就绪」当收起条件：聊过且至少一家连上就收起。
+  return !$('log').querySelector('.msg:not(.system)') || !cards.some(c => c.kind === 'ready');
 }
 function setGuideCollapsed(collapsed) {
   try { collapsed ? localStorage.setItem(GUIDE_KEY, '1') : localStorage.removeItem(GUIDE_KEY); } catch {}
@@ -1291,7 +1343,7 @@ function starters() {
   const pick = (...clis) => clis.map(agentOf).find(Boolean) || agents[0];
   const a = pick('claude', 'codex', 'antigravity', 'gemini'), b = pick('codex', 'claude', 'antigravity', 'gemini'), c = pick('antigravity', 'gemini', 'claude', 'codex');
   const list = [
-    { m: a, title: '看懂一个新项目', sub: '总结目录结构与入口文件', text: `@${a.name} 帮我看看当前目录的项目结构，先给个 3 句话总结` },
+    { m: a, title: '认识一下它', sub: '了解它能帮你做什么', text: `@${a.name} 介绍一下你能帮我做什么` },
     { m: b, title: '写代码 / 修 Bug', sub: '动手改文件、跑单测验证', text: `@${b.name} 帮我写一个小脚本并跑通测试` },
     { m: c, title: '查资料 / 解释报错', sub: '搜文档、解释报错、给最快修法', text: `@${c.name} 帮我查一下这个报错是什么意思，给个最快修法` },
   ];
@@ -1306,7 +1358,7 @@ function guideRow(c) {
   const txt = el('div', 'wel-txt');
   const DESC = {
     connect: '已安装，尚未连接',
-    ready: c.m?.online ? '已连接 · 点击可更换头像、修改人设、查看额度' : '已登录，后台启动中 · 点击查看资料',
+    ready: c.m?.online ? '已连接 · 点击可更换头像、修改人设、查看额度' : '已登录，正在启动 · 点击查看资料',
     login: '已安装，尚未登录', missing: '本机尚未安装', scan: '正在检查本机…',
   };
   const desc = el('div', 'wel-desc', DESC[c.kind]);
@@ -1547,6 +1599,21 @@ function renderBody(text, cls) {
   mdBlocks(String(text ?? '').replace(/\r\n?/g, '\n').split('\n'), body);
   return body;
 }
+// #2353 走查 5：桥在回复末尾加的「模型 · out … · in … · ctx … · 额度…」状态行（同 cloudweb.mjs FOOTER），
+// 默认只显示模型名，详细数字放悬停提示；还在查的额度（「额度查询中」）不显示。
+const REPLY_FOOTER = /(?:^|\n+)\*([^*\n]*·[^*]*)\*\s*$/s;
+const QUOTA_PENDING = /^(额度查询中|額度查詢中|quota: checking)$/;
+function messageBody(text) {
+  const raw = String(text ?? '');
+  const mm = REPLY_FOOTER.exec(raw);
+  if (!mm) return renderBody(raw, 'body');
+  const body = renderBody(raw.slice(0, mm.index), 'body');
+  const parts = mm[1].split('·').map(x => x.trim()).filter(x => x && !QUOTA_PENDING.test(x));
+  const foot = el('div', 'reply-foot', parts[0] || '');
+  if (parts.length > 1) foot.title = parts.join(' · ');
+  body.append(foot);
+  return body;
+}
 
 const IMAGE_MIME = /^image\/(png|jpeg|gif|webp)$/; // 与 attachments.mjs INLINE_IMAGE 同一组可内联图片
 const fmtSize = n => n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(1) + ' MB';
@@ -1636,9 +1703,15 @@ function toolLine(name, sum, failed) {
 // 只读现有 text，不改协议；认不出的行照普通正文显示。
 const isProgressMeta = meta => !meta.kind && Number.isInteger(meta.steps) && typeof meta.brief === 'string';
 function progressBody(text, state) {
-  const out = el('div', 'body progress-body');
+  const box = el('div', 'body progress-body');
   const lines = String(text || '').split('\n');
-  out.append(el('div', 'progress-meta', lines.shift() || ''));
+  box.append(el('div', 'progress-meta', lines.shift() || ''));
+  // #2353 走查 6：执行的命令和思考默认收起，点开才看。
+  const fold = el('details', 'progress-fold');
+  fold.append(el('summary', '', '查看执行过程'));
+  const out = el('div');
+  fold.append(out);
+  if (lines.some(l => l.trim())) box.append(fold);
   let thoughts = [];
   const flush = () => {
     if (!thoughts.length) return;
@@ -1656,7 +1729,7 @@ function progressBody(text, state) {
     } else if (line.trim()) out.append(renderBody(line, 'progress-other'));
   }
   flush();
-  return out;
+  return box;
 }
 
 // 思考过程：默认一行灰字，点一下展开；运行中显示「思考中…」。
@@ -1719,7 +1792,9 @@ function messageNode(m) {
     const card = el('div', 'card');
     card.dataset.state = meta.state || '';
     const titleRow = el('div', 'card-head');
-    titleRow.append(el('span', 'title', meta.title || ''));
+    // #2353 走查 6：进度卡标题不重复状态（旁边已有状态标签）、不用缩写：写「Claude Code 做了 2 步」。
+    const cardTitle = isProgressMeta(meta) ? (meta.state === 'running' ? `${shown} 正在处理` : `${shown} 做了 ${meta.steps} 步`) : (meta.title || '');
+    titleRow.append(el('span', 'title', cardTitle));
     const label = cardStateLabel[meta.state];
     if (label) titleRow.append(el('span', 'chip', label));
     card.append(titleRow, isProgressMeta(meta) ? progressBody(m.text, meta.state) : renderBody(m.text, 'body'));
@@ -1754,7 +1829,7 @@ function messageNode(m) {
       card.append(bar);
     }
     col.append(card);
-  } else if (m.text) col.append(renderBody(m.text, 'body'));
+  } else if (m.text) col.append(m.author_kind === 'role' ? messageBody(m.text) : renderBody(m.text, 'body'));
   if (Array.isArray(m.attachments) && m.attachments.length) col.append(attachmentList(m.attachments));
   row.append(col);
   // 自己发的普通消息：悬停出现「撤回」。撤回后后端广播 deleted，这一行随之消失；
@@ -1837,7 +1912,7 @@ function upsert(m) {
   if (existing && !m.card && existing.dataset.frame === frameSig(m)) {
     const body = existing.querySelector(':scope > div > .body');
     if (body) {
-      patchBody(body, renderBody(m.text, 'body'));
+      patchBody(body, m.author_kind === 'role' ? messageBody(m.text) : renderBody(m.text, 'body'));
       existing.dataset.sig = messageSig(m);
       followBottom(log, stick);
       return;
@@ -1962,7 +2037,8 @@ $('mode').addEventListener('change', async (e) => {
       body: JSON.stringify({ dispatch_mode: e.target.value }),
     });
     state.mode = result.dispatch_mode;
-  } catch (err) { e.target.value = state.mode; alert('派活方式保存失败：' + err.message); }
+    modeHelp('已切换为「' + MODE_INFO[state.mode].name + '」：');
+  } catch (err) { e.target.value = state.mode; modeHelp('保存失败：' + err.message + '。'); }
 });
 
 // Page from the last contiguous position until caught up; live events never move
@@ -2038,7 +2114,7 @@ function memberStatus(m, busy) {
   if (busy) return { short: '正在处理…', long: '正在处理消息' };
   if (m.login) return { short: '需登录', long: '命令行还没登录：' + m.login, warn: true };
   if (m.error) return { short: '出错', long: '出错了：' + m.error, warn: true };
-  return m.online ? { short: '在线', long: '在线：@它就会回话' } : { short: '离线', long: '离线：后台还没连上它，刚装好时等十几秒' };
+  return m.online ? { short: '在线', long: '在线：@ 提到它即可对话' } : { short: '离线', long: '离线：正在连接，首次安装后约需 15 秒' };
 }
 const findPerson = id => state.members.find(m => m.id === id) || (state.guests || []).find(g => g.id === id);
 const canEdit = m => !state.guest && m.kind !== 'human' && m.editable === true;
@@ -2320,7 +2396,7 @@ async function setLead(m, btn) {
   drawProfile();
 }
 async function removeMember(m, btn) {
-  if (!confirm(`把 ${m.name} 移出频道？之后不再给它发消息；想用时在「添加成员」里再加回来。`)) return;
+  if (!await askConfirm(`将 ${m.name} 移出频道？`, `移出后不再向它发送消息。需要时可在右上角「设置 → 添加成员」中重新加入。`, '移出')) return;
   btn.disabled = true;
   try { await api(`${ROOT}/collab/api/members/${enc(m.id)}`, { method: 'DELETE' }); closeProfile(false); loadLead(); }
   catch (e) { setNote('没移出：' + e.message, 'err'); btn.disabled = false; }
@@ -2370,7 +2446,7 @@ function drawProfile() {
   body.append(Object.assign(el('div', 'pc-msg' + (profile.note?.kind ? ' ' + profile.note.kind : ''), profile.note?.text || '')));
   if (!human && !$('input').disabled) {
     const row = el('div', 'pc-row');
-    const at = el('button', 'pc-btn', '@ 它'); at.type = 'button'; at.title = '在输入框里 @' + m.name;
+    const at = el('button', 'pc-btn', '@ 提到它'); at.type = 'button'; at.title = '在输入框里 @' + m.name;
     at.onclick = () => {
       const t = $('input');
       t.value = (t.value && !/\s$/.test(t.value) ? t.value + ' ' : t.value) + '@' + m.name + ' ';
@@ -2378,16 +2454,18 @@ function drawProfile() {
     };
     row.append(at);
     // #2282（用户「做」，#2278 设计二）：成员卡上直接换主角色、移出频道，调现成的 PATCH /collab/api/lead、DELETE /collab/api/members/{id}。
-    if (canEdit(m)) {
+    // #2353 走查 4、9：只有一个 AI 成员时不显示「主角色」，也不能移出（移出后频道里没人能回复）。
+    const agents = state.members.filter(x => x.kind !== 'human').length;
+    if (canEdit(m) && agents > 1) {
       const isLead = state.leadId === m.id;
-      const lead = el('button', 'pc-btn', isLead ? '已是主角色' : '设为主角色'); lead.type = 'button'; lead.disabled = isLead;
-      lead.title = '没 @ 谁的消息先交给主角色';
+      const lead = el('button', 'pc-btn', isLead ? '当前主角色' : '设为主角色'); lead.type = 'button'; lead.disabled = isLead;
       lead.onclick = () => setLead(m, lead);
       const kick = el('button', 'pc-btn', '移出频道'); kick.type = 'button';
       kick.onclick = () => removeMember(m, kick);
       row.append(lead, kick);
     }
     body.append(row);
+    if (canEdit(m) && agents > 1) body.append(el('div', 'pc-tip', '主角色：没有 @ 任何成员的消息，由主角色接手处理。'));
   }
   card.replaceChildren(banner, top, body);
   card.setAttribute('aria-label', shownName + ' 的资料');
@@ -2415,14 +2493,82 @@ document.addEventListener('mousedown', e => {
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && profile && !document.querySelector('.crop-scrim')) { e.stopPropagation(); closeProfile(); } }, true);
 window.addEventListener('resize', placeProfile, { passive: true });
 
+// #2353 走查 2、7 和第五节：顶栏「设置」菜单。管理页走插件现成的 /collab/panel/ 代理（插件替页面签令牌，浏览器拿不到令牌）。
+const MODE_INFO = {
+  mixed: { name: '混合', desc: '任务可以交给频道里的其他成员，也可以由成员自己开子任务处理（默认）。' },
+  solo: { name: '单模型多进程', desc: '成员自己开子任务处理，不交给频道里的其他成员。' },
+  team: { name: '完全团队', desc: '任务交给频道里的其他成员分工处理。' },
+};
+function modeHelp(prefix = '') {
+  const info = MODE_INFO[$('mode').value] || MODE_INFO.mixed;
+  $('modeHelp').textContent = prefix + info.desc;
+}
+function setMenu(open) {
+  $('settingsMenu').hidden = !open;
+  $('settingsBtn').setAttribute('aria-expanded', String(open));
+}
+function setupSettings() {
+  const panel = ROOT + '/collab/panel/';
+  $('menuAdmin').href = panel;
+  $('menuPlatforms').href = panel + 'setup';
+  $('menuInbox').href = panel + 'inbox';
+  $('settingsWrap').hidden = false;
+  $('settingsBtn').onclick = e => { e.stopPropagation(); setMenu($('settingsMenu').hidden); };
+  document.addEventListener('click', e => { if (!$('settingsWrap').contains(e.target)) setMenu(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') setMenu(false); });
+  for (const a of $('settingsMenu').querySelectorAll('a')) a.addEventListener('click', () => setMenu(false));
+  $('menuAddMember').onclick = () => {
+    setMenu(false);
+    guideForced = true; guideMoreOpen = true;
+    setGuideCollapsed(false);
+  };
+  pollInbox();
+  setInterval(pollInbox, 60_000);
+}
+// 待回复事项：管理页收件箱里等主人回答、确认的条数，显示在「设置」按钮的角标上。
+async function pollInbox() {
+  let n = 0;
+  try {
+    const r = await fetch(ROOT + '/collab/panel/api/v1/team/inbox', { headers: { accept: 'application/json' } });
+    if (r.ok) n = ((await r.json())?.data?.items ?? []).length;
+  } catch {}
+  const badge = $('inboxBadge');
+  badge.hidden = n === 0; badge.textContent = n > 99 ? '99+' : String(n);
+  $('menuInbox').firstChild.textContent = n ? `待回复事项（${n}）` : '待回复事项';
+  $('settingsBtn').setAttribute('aria-label', n ? `设置，${n} 项待回复` : '设置');
+}
+// 页面内确认框（替换浏览器原生 confirm）：返回 Promise<boolean>。
+function askConfirm(title, text, okLabel = '确定') {
+  return new Promise(resolve => {
+    const scrim = el('div', 'crop-scrim');
+    const box = el('div', 'ask-box'); box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', title);
+    const row = el('div', 'ask-row');
+    const no = el('button', 'btn-ghost', '取消'); no.type = 'button';
+    const yes = el('button', 'btn-primary', okLabel); yes.type = 'button';
+    const done = v => { scrim.remove(); document.removeEventListener('keydown', key, true); resolve(v); };
+    const key = e => { if (e.key === 'Escape') { e.stopPropagation(); done(false); } };
+    no.onclick = () => done(false); yes.onclick = () => done(true);
+    scrim.onclick = e => { if (e.target === scrim) done(false); };
+    document.addEventListener('keydown', key, true);
+    row.append(no, yes);
+    box.append(el('h3', '', title), el('p', '', text), row);
+    scrim.append(box);
+    document.body.append(scrim);
+    yes.focus();
+  });
+}
+// #2353 走查 18：手机上没有 Shift 键，提示里不写「Shift+Enter 换行」。
+const narrowInput = matchMedia('(max-width: 768px)');
+const fitPlaceholder = () => { $('input').placeholder = narrowInput.matches ? '发消息，@成员 让它处理任务' : '发消息，@成员 让它处理任务（Enter 发送，Shift+Enter 换行）'; };
+narrowInput.addEventListener?.('change', fitPlaceholder); fitPlaceholder();
+
 (async () => {
   const s = await api(ROOT + '/collab/api/state');
-  // #2190 审查 3: without DSH the page is the only way to pair a phone (DSH has its own devices page): on this computer, show 让手机连我.
-  if (s.standalone && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) { const a = document.getElementById('phoneLink'); a.href = `${ROOT}/collab/devices`; a.hidden = false; }
+  // #2353 走查 14：邀请页只留顶栏一个入口（原先还有一个手机图标指向同一页）。
   if (s.standalone) { kindLabel.dsh = ''; document.title = 'bothouse 频道'; document.querySelector('.pane-head').lastChild.textContent = 'bothouse'; document.querySelector('.pane-head .brand').textContent = 'b'; }
   Object.assign(state, { me: s.me, guest: s.guest === true, guests: s.guests || [], rooms: s.rooms, members: s.members, thinking: s.thinking });
-  // #2186 审稿 P0-1/截图 2：朋友看不到、也改不了派活方式这类主人设置。
-  if (state.guest) $('mode').hidden = true;
+  // #2186 审稿 P0-1/截图 2：朋友看不到、也改不了派活方式这类主人设置。#2353：主人才有「设置」菜单。
+  if (!state.guest) setupSettings();
   // #2186 审稿 11：独立网页版没有别的入口进「其他电脑」，在频道页头上给本机主人留一个。
   if (s.local && !state.guest) { $('devicesLink').href = ROOT + '/collab/devices'; $('devicesLink').hidden = false; }
   renderJoins(s.joins || []);

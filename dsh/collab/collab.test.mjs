@@ -785,7 +785,7 @@ test('external member: back after a restart, a call while it is offline is answe
   await tick();
   await tick();
   const notices = store.page(1).filter(m => m.author_kind === 'system');
-  assert.deepEqual(notices.map(m => m.text), ['ExtBot 现在不在线，这条消息它没有收到。']);
+  assert.deepEqual(notices.map(m => m.text), ['ExtBot 暂时离线，未收到这条消息。']);
 
   const bot = dial(credential);
   hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: '@ExtBot 现在呢' });

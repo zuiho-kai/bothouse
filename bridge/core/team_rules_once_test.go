@@ -21,7 +21,7 @@ func TestTeamRulesOncePerContext(t *testing.T) {
 	e := NewEngine("orange", compactingTestAgent{in}, []Platform{p}, "", LangEnglish)
 	e.dataDir = t.TempDir()
 	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
-	e.SetTeam(t.TempDir(), "橘", false)
+	addTeamPeer(t, e, "橘", false)
 
 	exitSay(e, p, exitWSKey, "ws1", "第一句")
 	if first := inputPrompt(t, in); !strings.Contains(first, rulesHead) || !strings.Contains(first, "第一句") {
@@ -52,7 +52,7 @@ func TestTeamRulesOncePerContext(t *testing.T) {
 // much the bridge sends it (no byte estimate).
 func TestTeamRulesOnceWithoutSize(t *testing.T) {
 	e, a, p := exitFixture(t, nil)
-	e.SetTeam(t.TempDir(), "橘", false)
+	addTeamPeer(t, e, "橘", false)
 	session := e.sessions.GetOrCreateActive(exitWSKey)
 	turn := func(say string) string {
 		exitSay(e, p, exitWSKey, "ws1", say)

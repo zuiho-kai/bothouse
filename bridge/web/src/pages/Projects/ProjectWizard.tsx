@@ -4,12 +4,13 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, Settings2, Smartphone } from 'lucide-react';
 import { Button, Input, Modal } from '@/components/ui';
 import { platformMeta } from '@/lib/platformMeta';
+import { cliDisplay, useSupportedCLIs } from '@/lib/supportedCLIs';
 import PlatformSetupQR from './PlatformSetupQR';
 import PlatformManualForm from './PlatformManualForm';
 
 const AGENT_OPTIONS = [
   { key: 'claudecode', label: 'Claude Code' },
-  { key: 'codex', label: 'Codex' },
+  { key: 'codex', label: 'Codex CLI' },
   { key: 'gemini', label: 'Gemini CLI' },
   { key: 'antigravity', label: 'Antigravity CLI' },
   { key: 'cursor', label: 'Cursor' },
@@ -46,6 +47,7 @@ const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || t
 /** 新建项目向导：与列表页逻辑一致，从 ProjectList 抽出来单独一层，列表页只负责开与关。 */
 export function ProjectWizard({ open, onClose, onCreated }: WizardProps) {
   const { t } = useTranslation();
+  const supported = useSupportedCLIs();
   const navigate = useNavigate();
   const [step, setStep] = useState<WizardStep>('name');
   const [name, setName] = useState('');
@@ -103,7 +105,7 @@ export function ProjectWizard({ open, onClose, onCreated }: WizardProps) {
               onChange={(e) => setAgentType(e.target.value)}
               className="h-10 w-full rounded-control bg-surface px-3 text-sm text-ink ring-1 ring-hairline focus:outline-none focus:ring-2 focus:ring-accent-text"
             >
-              {AGENT_OPTIONS.map((a) => (
+              {AGENT_OPTIONS.map((a) => ({ ...a, label: cliDisplay(supported, a.key, a.label) })).map((a) => (
                 <option key={a.key} value={a.key}>
                   {a.label}
                 </option>
