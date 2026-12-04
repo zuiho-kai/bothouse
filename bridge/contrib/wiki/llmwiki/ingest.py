@@ -1288,6 +1288,7 @@ def activate_block_candidate(key):
         pending["coverage"] = coverage
     elif head not in coverage["sources"]:
         coverage["sources"] = block_contract.freeze(REPO, coverage["sources"] + [head])["sources"]
+        pending["advanced"] = True  # main moved on since the candidate was saved
     merged = subprocess.run(["git", "merge-tree", "--write-tree", head, sha], cwd=REPO,
                             capture_output=True, text=True)
     if merged.returncode not in (0, 1):
@@ -2473,15 +2474,17 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     sync_work()
     key = block_contract.digest([label, kind, checkpoint])
     pending = activate_block_candidate(key)
-    if pending and pending.get("conflict") and apply:
-        # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate that conflicts
-        # with newer main has nothing a repair turn can keep: the 12-02/12-03 reflections spent their only fix round
-        # on 「Resolve saved candidate conflict markers」 and were refused. Keep the old candidate under a ref and run
-        # the pass fresh on current main.
+    if pending and apply and (pending.get("conflict") or pending.get("advanced")):
+        # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
+        # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
+        # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed
+        # candidates still carried 12-01's old outcome lines and were refused for block coverage. Keep the old
+        # candidate under a ref and run the pass fresh on current main.
         old_sha = git("rev-parse", "refs/wiki-ingest/pending/" + key, cwd=REPO)
         block_contract.git(REPO, "update-ref", f"refs/wiki-ingest/stale/{key}/{old_sha}", old_sha)
         block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, old_sha)
-        log(f"{label}: saved candidate {old_sha[:9]} conflicts with main; kept as refs/wiki-ingest/stale/{key[:12]}…, "
+        log(f"{label}: saved candidate {old_sha[:9]} {'conflicts with' if pending.get('conflict') else 'predates'} main; "
+            f"kept as refs/wiki-ingest/stale/{key[:12]}…, "
             "running fresh")
         discard()
         pending = None
