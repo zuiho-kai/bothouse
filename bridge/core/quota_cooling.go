@@ -138,6 +138,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 	if ev.Type != EventResult && ev.Type != EventError {
 		return
 	}
+	e.observeLineHealth(ev, session) // #2349: every turn end, every agent type
 	now := time.Now()
 	reset, marked := QuotaExhaustedReset(ev)
 	var report *UsageReport
