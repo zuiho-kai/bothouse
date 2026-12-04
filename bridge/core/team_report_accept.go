@@ -96,6 +96,9 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
+		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
+		// that did not do the work (ExecuteTimerJob switches the session before the turn).
+		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
 		if item.Dispatcher != "" && item.Dispatcher == lead.name {
 			job.Prompt = dispatcherAcceptNote + job.Prompt
 		}
