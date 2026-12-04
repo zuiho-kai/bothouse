@@ -108,8 +108,9 @@ type ManagementServer struct {
 	listCCSwitchProviders func() ([]CCSwitchProviderInfo, error)
 
 	// setup wizard (setup_wizard.go)
-	wizardStore   WizardStore
-	wizardDataDir string
+	wizardStore    WizardStore
+	wizardDataDir  string
+	dshWikiImports sync.WaitGroup
 
 	// 接入应用 (#150): config.toml module states, wired by cmd/cc-connect
 	// (management_modules.go). nil = no config read, every row shows not_configured.
