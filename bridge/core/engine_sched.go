@@ -285,11 +285,16 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		}
 		prevHistLen := session.HistoryLen()
 		e.noteScheduledTurn(job.ID, iKey)
+		e.setTurnModel(iKey, job.Model)
 		endProactive := e.startProactiveRun(proactiveIDs, sessionKey, runSessionKey, msg.SessionKey)
 		e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, runSessionKey)
 		endProactive()
+		e.setTurnModel(iKey, "")
 		e.forgetScheduledTurn(job.ID, iKey)
 		e.cleanupSideRunState(iKey)
+		if err := e.takeTurnSpendStop(iKey); err != nil {
+			return err
+		}
 		if msg.capacityHeld {
 			// deferForCapacity already told the channel this run is skipped.
 			slog.Warn("cron: model cooling down, run skipped", "id", job.ID, "session", runSessionKey)
@@ -342,6 +347,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	endProactive()
 	e.forgetScheduledTurn(job.ID, iKey)
+	if err := e.takeTurnSpendStop(iKey); err != nil {
+		return err
+	}
 	if msg.capacityHeld {
 		// Held for re-delivery after the cooldown: the job counts as run from here, as a queued one does.
 		slog.Warn("cron: model cooling down, run held for re-delivery", "id", job.ID, "session", sessionKey)
@@ -688,7 +696,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		e.setTurnModel(iKey, "")
 		e.forgetScheduledTurn(job.ID, iKey)
 		e.cleanupSideRunState(iKey)
-		return nil
+		return e.takeTurnSpendStop(iKey)
 	}
 
 	session := sessions.GetOrCreateActive(sessionKey)
@@ -737,7 +745,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	e.noteScheduledTurn(job.ID, iKey)
 	e.processInteractiveMessageWith(effectivePlatform, msg, session, agent, sessions, iKey, workspaceDir, sessionKey)
 	e.forgetScheduledTurn(job.ID, iKey)
-	return nil
+	return e.takeTurnSpendStop(iKey)
 }
 
 // queueScheduledTurn queues a cron/timer (or heartbeat/webhook) turn whose session is busy behind the running turn,
