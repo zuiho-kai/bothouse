@@ -150,13 +150,13 @@ describe('channels page', () => {
       return node
     }
     // 资料卡、账号区、快速 @、新手引导是 renderMembers 顺带刷新的别处，这里给空替身。
-    new Function('state', '$', 'el', 'avatar', 'kindLabel', 'profile', 'accountNodes', 'renderChips', 'renderGuide', 'openProfile', 'closeProfile', source + '\nrenderMembers();')({
+    new Function('state', '$', 'el', 'avatar', 'kindLabel', 'profile', 'accountNodes', 'renderChips', 'renderGuide', 'openProfile', 'closeProfile', 'openInstallList', source + '\nrenderMembers();')({
       room: 1, rooms: ready.rooms, thinking: {},
       members: [
         { id: 'ju', name: 'OfflinePrimary', kind: 'bot', online: false, rooms: [1] },
         { id: 'other', name: 'OtherChannel', kind: 'bot', online: false, rooms: [2] },
       ],
-    }, (id: string) => container.querySelector('#' + id), el, () => el('span'), {}, null, () => [], () => {}, () => {}, () => {}, () => {})
+    }, (id: string) => container.querySelector('#' + id), el, () => el('span'), {}, null, () => [], () => {}, () => {}, () => {}, () => {}, () => {})
     expect(container.querySelector('.member.offline')?.textContent).toContain('OfflinePrimary')
     expect(container.querySelector('.member.offline')?.textContent).toContain('离线')
     expect(container.textContent).not.toContain('OtherChannel')
