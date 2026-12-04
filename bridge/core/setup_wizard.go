@@ -1519,6 +1519,11 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	}
 	// every new role's own wiki + nightly reflection (core/rolewiki.go); the cron jobs below then run its sub-wiki.sh
 	env.WikiSubScript = applyRoleWikis(ctx, res, env, req, pl, clis)
+	if RoleWikiFS != nil {
+		if _, err := ProductPythonReady(env.DataDir); errors.Is(err, ErrPythonPending) {
+			recordPendingWiki(env, req, pl, wikiSession) // #2353: the bridge makes the wiki steps once Python is there
+		}
+	}
 	applyWizardWiki(res, env, req, pl.fallback, wikiSession)
 	if wikiSession != cloudWebWikiSession { // the hourly check needs a real channel to speak in
 		applyWizardMood(res, env, req, moodRoles, wikiSession)
