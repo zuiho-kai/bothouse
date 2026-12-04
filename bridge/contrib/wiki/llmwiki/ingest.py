@@ -4949,6 +4949,22 @@ def reflect_catch_up(db, deadline):
     return changed
 
 
+def reflect_days(days):
+    """--reflect-day: the given past days join reflect_missed and every missed day is redone now (#2326: the flag the
+    comments and alerts named had been dropped from the CLI; 12-01..12-03 could only wait)."""
+    db = state()
+    db.execute("create table if not exists reflect_missed(day text primary key, tries integer)")
+    for day in days:
+        time.strptime(day, "%Y-%m-%d")  # a malformed day fails here, before any model call
+        db.execute("insert or ignore into reflect_missed values (?, 0)", (day,))
+    db.commit()
+    deadline = time.time() + NIGHT_BUDGET
+    with budget.cap(deadline):
+        reflect_catch_up(db, deadline)
+    left = [d for d, in db.execute("select day from reflect_missed order by day")]
+    log(f"--reflect-day: done; still missed: {', '.join(left) or 'none'}")
+
+
 def reflect(db, deadline, day=None):
     """今日反思, after dream's rule candidates in the same run: the day's data pack (daypack.py, no model) plus what the
     user said → one model pass writing today's section (problems, root cause, a/b fix) on reflect_page(). The pack's
@@ -7106,6 +7122,8 @@ def main():
     ap.add_argument("--session")
     ap.add_argument("--lint", action="store_true")
     ap.add_argument("--nightly", action="store_true")
+    ap.add_argument("--reflect-day", action="append", metavar="YYYY-MM-DD",
+                    help="redo a past day's reflection now (with the other missed days); repeatable")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--usage", nargs="?", const=7, type=int, metavar="DAYS", help="token totals per day (default 7 days)")
     ap.add_argument("--hook", action="store_true")
@@ -7180,7 +7198,7 @@ def main():
     # 主 wiki 的 --nightly/--lint 由 launchd 在 03:00 起，没有调度器期限，也不是 cron 的 30 分钟任务：兜底用夜间预算
     # NIGHT_BUDGET（nightly() 本来就按它收）。12-02 #2213：上一行对主 wiki 也给 30 分钟后，03:06 拿到锁、03:30 就到期，
     # dream/反思一轮没跑就「night budget used up」。
-    if (a.nightly or a.lint) and not ROLE_WIKI:
+    if (a.nightly or a.lint or a.reflect_day) and not ROLE_WIKI:
         budget.window(NIGHT_BUDGET)
     else:
         budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint or a.session else None)
@@ -7188,7 +7206,8 @@ def main():
         with open(LOCK, "w") as lk:
             try:
                 # scheduled night/week runs wait for a day run to finish; day runs never wait
-                take_lock(lk, a.nightly or a.lint, "nightly" if a.nightly else "lint" if a.lint else
+                take_lock(lk, a.nightly or a.lint or bool(a.reflect_day), "nightly" if a.nightly else "lint" if a.lint else
+                          "--reflect-day" if a.reflect_day else
                           "--pending" if a.pending else "--session" if a.session else "run")
             except BlockingIOError:
                 if a.session:  # a run is going: leave the closed session for it instead of queueing a process
@@ -7197,11 +7216,13 @@ def main():
                 return
             pull()
             prepare()
-            nightly(a) if a.nightly else run(a)
+            nightly(a) if a.nightly else reflect_days(a.reflect_day) if a.reflect_day else run(a)
             push()
             clean_archives(auto=True)
             if MIRROR_TO and not budget.exhausted():
                 mirror(state())
+        if a.reflect_day:
+            return
         # Pending is one round, including hooks queued while it ran. Their hints
         # and unread byte offsets remain for the next scheduled invocation.
         if a.pending and not a.nightly:
