@@ -184,5 +184,33 @@ class ReflectHistory(T.BlockContract):
         self.assertIn("- main moved on\n- good", (self.repo / "log.md").read_text())
         self.assertEqual(self.git("rev-parse", f"refs/wiki-ingest/stale/{key}/{saved}"), saved)
 
+    def test_saved_apply_candidate_behind_main_runs_fresh_without_conflict(self):
+        # #2326: after 12-01 landed, the 12-02/12-03 candidates merged cleanly but kept 12-01's old rendering
+        def apply(answer):
+            if answer != "good":
+                return "synthetic refusal"
+            (I.WORK / "log.md").write_text((I.WORK / "log.md").read_text() + "- " + answer + "\n", encoding="utf-8")
+            return ""
+        def write_and_refuse(answer):
+            (I.WORK / "log.md").write_text((I.WORK / "log.md").read_text() + "- stale render\n", encoding="utf-8")
+            return "synthetic refusal"
+        with patch.object(I, "runner", return_value=lambda *a, **k: (True, "bad", 0)):
+            self.assertFalse(I.model_pass("behind apply", "write", engine="fake", apply=write_and_refuse))
+        key = I.block_contract.digest(["behind apply", "ingest", None])
+        saved = self.git("rev-parse", "refs/wiki-ingest/pending/" + key)
+        (self.repo / "other.md").write_text("# Other\n", encoding="utf-8")
+        self.commit("main moves on elsewhere")
+        calls = []
+        def model(*a, **k):
+            calls.append(k.get("label"))
+            return True, "good", 0
+        with patch.object(I, "runner", return_value=model):
+            self.assertEqual(I.model_pass("behind apply", "write", engine="fake", apply=apply), "changed")
+        self.assertEqual(calls, ["behind apply"])
+        log = (self.repo / "log.md").read_text()
+        self.assertIn("- good", log)
+        self.assertNotIn("stale render", log)
+        self.assertEqual(self.git("rev-parse", f"refs/wiki-ingest/stale/{key}/{saved}"), saved)
+
 if __name__ == "__main__":
     unittest.main()
