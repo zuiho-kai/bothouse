@@ -24,6 +24,7 @@ export interface FeatureTexts {
   saveFailed: string
   reloadError: string
   inverted: string
+  configureIsolation: string
 }
 
 const zh: FeatureTexts = {
@@ -49,6 +50,7 @@ const zh: FeatureTexts = {
   saveFailed: '没存上',
   reloadError: '配置存上了，但运行中的角色没读进去：',
   inverted: '配置里反着写',
+  configureIsolation: '配置频道规则 →',
 }
 
 const en: FeatureTexts = {
@@ -74,6 +76,7 @@ const en: FeatureTexts = {
   saveFailed: 'Not saved',
   reloadError: 'Saved, but the running roles did not reload:',
   inverted: 'inverted in config',
+  configureIsolation: 'Configure rules →',
 }
 
 const ja: FeatureTexts = {
@@ -99,6 +102,7 @@ const ja: FeatureTexts = {
   saveFailed: '保存できません',
   reloadError: '保存しましたが、動作中のロールが再読み込みできません：',
   inverted: '設定では逆に書く',
+  configureIsolation: 'ルールを設定 →',
 }
 
 const all: Record<string, FeatureTexts> = { zh, en, ja }

@@ -61,3 +61,34 @@ func ReadCtx(dataDir, id string) (string, error) {
 	}
 	return string(b), nil
 }
+
+// StashCtxForChat writes body to the store and records its isolated owner channel when chat
+// belongs to an isolated channel or active isolated workspace.
+func StashCtxForChat(dataDir, body, chat string) string {
+	id := StashCtx(dataDir, body)
+	if id != "" && chat != "" {
+		if owner := IsolatedOwnerChat(dataDir, chat, nil); owner != "" {
+			WriteCtxScope(dataDir, id, owner)
+		}
+	}
+	return id
+}
+
+// ReadCtxForCaller checks channel isolation before returning stored context text.
+func ReadCtxForCaller(dataDir, id, caller string) (string, error) {
+	if caller != "" {
+		chats, wildcard := ReadCtxScopes(dataDir, id)
+		if len(chats) > 0 || wildcard {
+			iso := LoadChannelIsolator(dataDir)
+			if wildcard && iso.AnyBotDenied(caller) {
+				return "", fmt.Errorf("没有编号 #%s 的正文（该来源频道已做隔离）", strings.Trim(strings.TrimSpace(id), "[]#"))
+			}
+			for _, chat := range chats {
+				if iso.IsDenied(caller, chat, nil) {
+					return "", fmt.Errorf("没有编号 #%s 的正文（该来源频道已做隔离）", strings.Trim(strings.TrimSpace(id), "[]#"))
+				}
+			}
+		}
+	}
+	return ReadCtx(dataDir, id)
+}

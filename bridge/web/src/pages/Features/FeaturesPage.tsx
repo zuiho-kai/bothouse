@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, RotateCw, ToggleRight } from 'lucide-react';
 import { Badge, Button, LoadingState, PageHeader, Section } from '@/components/ui';
 import { cn } from '@/lib/utils';
+import { withBase } from '@/lib/basePath';
 import { getFeatures, setFeature, type FeatureState } from '@/api/features';
 import { featureTexts, type FeatureTexts } from './texts';
 
@@ -168,9 +169,19 @@ function FeatureLabel({ f, T, name, desc, showDefault }: { f: FeatureState; T: F
         {showDefault && f.pending_restart && <Badge variant="danger">{T.pending}</Badge>}
       </div>
       <p className="mt-0.5 text-xs leading-relaxed text-ink-mute">{desc}</p>
-      <code className="mt-1 inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
-        {f.key}{f.inverted ? ` · ${T.inverted}` : ''}
-      </code>
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <code className="inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
+          {f.key}{f.inverted ? ` · ${T.inverted}` : ''}
+        </code>
+        {f.key === 'channel_isolation.enabled' && (
+          <a
+            href={withBase('/isolation')}
+            className="text-[11px] font-medium text-accent-text hover:underline"
+          >
+            {T.configureIsolation}
+          </a>
+        )}
+      </div>
     </div>
   );
 }

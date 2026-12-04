@@ -1,0 +1,317 @@
+package core
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func setupIsolationFixture(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
+		"channels": {
+			"discord:9001": {"deny_bots": ["sub-a"]}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	wsJSON := `{
+		"parents": {"discord:9001": [{"name": "工作区9", "id": "9901"}]},
+		"handoffs": {
+			"discord:9901": [
+				{"chat": "discord:8001", "at": "` + now.Add(-2*time.Hour).Format(time.RFC3339) + `", "closed": "` + now.Add(-1*time.Hour).Format(time.RFC3339) + `", "board": 100},
+				{"chat": "discord:9001", "at": "` + now.Add(-10*time.Minute).Format(time.RFC3339) + `", "board": 101}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, teamWorkspaceFile), []byte(wsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestChannelIsolationRulesAndCtxScope(t *testing.T) {
+	dir := setupIsolationFixture(t)
+	if !IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected direct channel to be denied for sub-a")
+	}
+	if !IsChatDeniedForBot(dir, "sub-a", "relay:lead-b:discord:9001", nil) {
+		t.Fatal("expected relay channel to be denied for sub-a")
+	}
+	if !IsChatDeniedForBot(dir, "sub-a", "discord:9901", nil) {
+		t.Fatal("expected active workspace bound to isolated chat to be denied for sub-a")
+	}
+	past := time.Now().UTC().Add(-90 * time.Minute)
+	if IsChatDeniedForBot(dir, "sub-a", "discord:9901", &past) {
+		t.Fatal("expected older closed public workspace window not to be denied")
+	}
+	if IsChatDeniedForBot(dir, "lead-b", "discord:9001", nil) {
+		t.Fatal("expected non-denied bot to retain access")
+	}
+
+	id := StashCtx(dir, "isolated content body")
+	if id == "" {
+		t.Fatal("StashCtx failed")
+	}
+	WriteCtxScope(dir, id, "discord:9001")
+	if _, err := ReadCtxForCaller(dir, id, "sub-a"); err == nil {
+		t.Fatal("expected ReadCtxForCaller to reject denied caller")
+	}
+	got, err := ReadCtxForCaller(dir, id, "lead-b")
+	if err != nil || got != "isolated content body" {
+		t.Fatalf("expected non-denied caller to read ctx, got %q err=%v", got, err)
+	}
+}
+
+func TestHistoryAllowedRespectsChannelIsolation(t *testing.T) {
+	dir := setupIsolationFixture(t)
+	lead := &Engine{name: "lead-b", dataDir: dir}
+	srv := &APIServer{engines: map[string]*Engine{"lead-b": lead}}
+	if srv.historyAllowed("sub-a", lead, "discord:9001") {
+		t.Fatal("expected historyAllowed to deny sub-a on isolated channel")
+	}
+	if !srv.historyAllowed("lead-b", lead, "discord:9001") {
+		t.Fatal("expected historyAllowed to allow lead-b on isolated channel")
+	}
+}
+
+func TestTurnContextAndTeamSummaryIsolation(t *testing.T) {
+	dir := setupIsolationFixture(t)
+	teamDir := filepath.Join(dir, "team-status")
+	if err := os.MkdirAll(teamDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(teamDir, "lead-b"+teamStatusFileExt), []byte(`{
+		"name": "LeadB",
+		"updated": "`+time.Now().Format(time.RFC3339)+`",
+		"sessions": [
+			{"key": "discord:9001", "chat": "9001", "busy": true, "since": "`+time.Now().Format(time.RFC3339)+`", "task": "secret job"},
+			{"key": "discord:8001", "chat": "8001", "busy": false, "done_at": "`+time.Now().Format(time.RFC3339)+`", "task": "public job"}
+		]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sub := &Engine{
+		name:    "sub-a",
+		dataDir: dir,
+		team:    &teamState{dir: teamDir, inject: true, seen: map[string]*teamSession{}},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("gate /context should not be called for denied channel")
+	}))
+	defer srv.Close()
+	sub.gate.Store(&gateState{url: srv.URL + "/decide?bot=sub-a"})
+	if ctxOut := sub.turnContext(&Session{}, "discord:9001", "hello", "user1"); ctxOut != "" {
+		t.Fatalf("expected empty turnContext for denied channel, got %q", ctxOut)
+	}
+	summary, _ := sub.teamSummary("discord:8001")
+	if strings.Contains(summary, "secret job") || strings.Contains(summary, "9001") {
+		t.Fatalf("teamSummary leaked isolated channel info: %q", summary)
+	}
+	if !strings.Contains(summary, "public job") {
+		t.Fatalf("teamSummary dropped public job: %q", summary)
+	}
+}
+
+type fakeHistoryReaderPlatform struct {
+	Platform
+	msgs []ChannelHistoryMessage
+}
+
+func (f *fakeHistoryReaderPlatform) Name() string { return "discord" }
+func (f *fakeHistoryReaderPlatform) ChannelHistory(channelID, beforeID string, limit int) ([]ChannelHistoryMessage, error) {
+	return f.msgs, nil
+}
+
+func TestChannelIsolationFixesF1ToF6(t *testing.T) {
+	dir := setupIsolationFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
+		"channels": {
+			"discord:9001": {"deny_bots": ["sub-a"]},
+			"discord:9002": {"deny_bots": ["sub-b"]},
+			"slack:C9001": {"deny_bots": ["sub-a"]}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// F1: user/thread suffixes & relay forms must match channel rule and workspace key.
+	for _, key := range []string{
+		"discord:9001:user-1",
+		"relay:lead-b:discord:9001:user-1",
+		"slack:C9001:U123",
+		"slack:C9001:t:1700.1",
+		"discord:9901:user-1",
+	} {
+		if !IsChatDeniedForBot(dir, "sub-a", key, nil) {
+			t.Fatalf("F1: expected %q to be denied for sub-a", key)
+		}
+	}
+
+	// F2: StashCtxForChat & WriteCtxScopes (handoff / lead_handoff).
+	hid := StashCtxForChat(dir, "secret handoff from workspace", "discord:9901:user-1")
+	if hid == "" {
+		t.Fatal("StashCtxForChat failed")
+	}
+	if _, err := ReadCtxForCaller(dir, hid, "sub-a"); err == nil {
+		t.Fatal("F2: expected ReadCtxForCaller to deny sub-a for StashCtxForChat")
+	}
+	if got, err := ReadCtxForCaller(dir, hid, "lead-b"); err != nil || got == "" {
+		t.Fatalf("F2: expected lead-b to read ctx, err=%v", err)
+	}
+
+	// F3: multi-channel .scope and legacy "isolated" sentinel.
+	mid := StashCtx(dir, "multi-source isolated body")
+	WriteCtxScopes(dir, mid, []string{"discord:9001", "discord:9002"})
+	if _, err := ReadCtxForCaller(dir, mid, "sub-a"); err == nil {
+		t.Fatal("F3: expected multi-source scope to deny sub-a")
+	}
+	if _, err := ReadCtxForCaller(dir, mid, "sub-b"); err == nil {
+		t.Fatal("F3: expected multi-source scope to deny sub-b")
+	}
+	if _, err := ReadCtxForCaller(dir, mid, "lead-b"); err != nil {
+		t.Fatalf("F3: expected multi-source scope to allow lead-b, got %v", err)
+	}
+	wid := StashCtx(dir, "legacy isolated body")
+	_ = os.WriteFile(filepath.Join(dir, "ctx", wid+".scope"), []byte(`{"chat":"isolated"}`), 0o644)
+	if _, err := ReadCtxForCaller(dir, wid, "sub-a"); err == nil {
+		t.Fatal("F3: expected legacy isolated sentinel to deny sub-a")
+	}
+
+	// F4: handleChannelHistory filters historical messages by m.Time when workspace was reassigned.
+	now := time.Now().UTC()
+	wsReassigned := `{
+		"parents": {"discord:9001": [{"name": "工作区9", "id": "9901"}]},
+		"handoffs": {
+			"discord:9901": [
+				{"chat": "discord:9001", "at": "` + now.Add(-2*time.Hour).Format(time.RFC3339) + `", "closed": "` + now.Add(-1*time.Hour).Format(time.RFC3339) + `", "board": 100},
+				{"chat": "discord:8001", "at": "` + now.Add(-30*time.Minute).Format(time.RFC3339) + `", "board": 101}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, teamWorkspaceFile), []byte(wsReassigned), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fp := &fakeHistoryReaderPlatform{
+		msgs: []ChannelHistoryMessage{
+			{ID: "m1", Content: "old isolated msg", Time: now.Add(-90 * time.Minute)},
+			{ID: "m2", Content: "new public msg", Time: now.Add(-10 * time.Minute)},
+		},
+	}
+	leadSess := NewSessionManager("")
+	leadSess.UpdateUserMeta("discord:9901", "u", "ws9")
+	leadEng := &Engine{name: "lead-b", dataDir: dir, sessions: leadSess, platforms: []Platform{fp}, platformReady: map[Platform]bool{fp: true}}
+	subEng := &Engine{name: "sub-a", dataDir: dir, sessions: NewSessionManager("")}
+	srv := &APIServer{engines: map[string]*Engine{"lead-b": leadEng, "sub-a": subEng}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/channel/history?project=lead-b&caller=sub-a&session_key=discord:9901", nil)
+	rec := httptest.NewRecorder()
+	srv.handleChannelHistory(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("F4: expected 200 on reassigned workspace, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var histResp ChannelHistoryResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &histResp); err != nil {
+		t.Fatalf("F4: decode history response: %v", err)
+	}
+	if len(histResp.Messages) != 1 || histResp.Messages[0].ID != "m2" {
+		t.Fatalf("F4: expected only public m2, got %+v", histResp.Messages)
+	}
+
+	// F5: applyGate blocks authorized turns on denied channel, prepareTaskForumReply blocks denied channel.
+	subEng.team = &teamState{dir: filepath.Join(dir, "team-status")}
+	authMsg := &Message{
+		SessionKey:    "discord:9001:user-1",
+		authorization: &AuthorizationTurn{Project: "sub-a", TaskID: "t1", DecisionID: "d1"},
+	}
+	if !subEng.applyGate(fp, authMsg, &Session{}, authMsg.SessionKey) {
+		t.Fatal("F5: expected applyGate to block authorized turn on isolated channel")
+	}
+	// R2-F5: normal (nil-authorization) inbound / queued messages must be rejected without panicking.
+	subEng.ctx = t.Context()
+	normalMsg := &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"}
+	if !subEng.applyGate(fp, normalMsg, &Session{}, normalMsg.SessionKey) {
+		t.Fatal("R2-F5: expected applyGate to block normal message on isolated channel")
+	}
+	subEng.handleMessage(fp, &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"})
+	subEng.dispatchMessage(fp, &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"}, messageRoute{sessions: subEng.sessions, interactiveKey: "discord:9001:user-1"})
+	sLock := NewSessionManager("").GetOrCreateActive("discord:9001:user-1")
+	_ = sLock.TryLock()
+	subEng.processInteractiveMessageWith(fp, &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"}, sLock, nil, subEng.sessions, "discord:9001:user-1", "", "")
+	teamDir := filepath.Join(dir, "team-status")
+	_ = os.MkdirAll(teamDir, 0o755)
+	_ = os.WriteFile(filepath.Join(teamDir, "board.jsonl"), []byte(`{"id":101,"chat":"discord:9001","what":"secret"}`+"\n"), 0o644)
+	tfMsg := &Message{
+		Platform:  "discord",
+		UserID:    "u1",
+		Mentioned: true,
+		TaskForum: &TaskForumReply{Board: 101, Chat: "discord:9001"},
+	}
+	if subEng.prepareTaskForumReply(fp, tfMsg) {
+		t.Fatal("F5: expected prepareTaskForumReply to refuse isolated channel for denied bot")
+	}
+
+	// F6: recordPersonSaid skips isolated channels.
+	sessRoot := t.TempDir()
+	t.Setenv("AGENT_SESSIONS_DIR", sessRoot)
+	leadEng.recordPersonSaid(&Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", UserName: "u1", Content: "secret words"})
+	leadEng.recordPersonSaid(&Message{SessionKey: "discord:8001:user-1", Platform: "discord", UserID: "u1", UserName: "u1", Content: "public words"})
+	peopleBytes, err := os.ReadFile(filepath.Join(sessRoot, "people", "discord-u1.jsonl"))
+	if err != nil {
+		t.Fatalf("F6: expected public words file: %v", err)
+	}
+	if strings.Contains(string(peopleBytes), "secret words") || !strings.Contains(string(peopleBytes), "public words") {
+		t.Fatalf("F6: unexpected people log content: %s", string(peopleBytes))
+	}
+}
+
+func TestChannelIsolationConfigDefaultOffAndRuleCRUD(t *testing.T) {
+	dir := setupIsolationFixture(t)
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	// When config.toml exists without [channel_isolation], isolation stays off by default.
+	if err := os.WriteFile(cfgPath, []byte("language = \"zh\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected isolation to be off by default when config.toml omits [channel_isolation]")
+	}
+
+	// Explicit enabled = false keeps isolation off.
+	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected isolation to be off when enabled = false")
+	}
+
+	// Explicit enabled = true activates rules.
+	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected isolation to be active when enabled = true")
+	}
+
+	// CRUD operations normalize, deduplicate, and persist rules.
+	rules, err := SetChannelIsolationRule(dir, "discord:9002", []string{"dsh:bot-x", "bot-y", "bot-x"})
+	if err != nil {
+		t.Fatalf("SetChannelIsolationRule: %v", err)
+	}
+	if len(rules) != 2 || !IsChatDeniedForBot(dir, "bot-x", "discord:9002", nil) {
+		t.Fatalf("expected discord:9002 rule to be active, got %+v", rules)
+	}
+	rules, removed, err := RemoveChannelIsolationRule(dir, "discord:9002")
+	if err != nil || !removed || len(rules) != 1 {
+		t.Fatalf("RemoveChannelIsolationRule: removed=%v len=%d err=%v", removed, len(rules), err)
+	}
+	if IsChatDeniedForBot(dir, "bot-x", "discord:9002", nil) {
+		t.Fatal("expected removed channel rule not to deny bot-x")
+	}
+}

@@ -231,9 +231,37 @@ def _skippable(e):
     return getattr(e, "code", None) in (403, 404)  # 403 the bot can't read it, 404 deleted: no history to read
 
 
+def _datadir():
+    import importlib.util
+    cands = []
+    for k in ("GATE_DIR",):
+        if os.environ.get(k):
+            cands.append(Path(os.environ[k]).expanduser())
+    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
+        if os.environ.get(k):
+            cands.append(Path(os.environ[k]).expanduser() / "gate")
+    cands += [Path(CONFIG).expanduser().parent / "gate",
+              Path(__file__).resolve().parents[2] / "gate",
+              Path.home() / ".bothouse" / "gate"]
+    for g in cands:
+        p = g / "datadir.py"
+        if p.is_file():
+            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _iso_denied_cids(dd):
+    return dd.denied_channel_ids() if dd else set()
+
+
 def channels(tok, uid, lo):
     """[(id, label)] every channel this bot can read that may hold a message at or after `lo`."""
     out = []
+    dd = _datadir()
+    denied = _iso_denied_cids(dd)
     try:
         me = _get("/users/@me", tok)
         dm = _get("/users/@me/channels", tok, {"recipient_id": uid})
@@ -242,11 +270,17 @@ def channels(tok, uid, lo):
             chans = _get(f"/guilds/{g['id']}/channels", tok)
             threads = _get(f"/guilds/{g['id']}/threads/active", tok).get("threads", [])
             for c in chans:
+                if c["id"] in denied:
+                    continue
                 if c.get("type") in THREAD_PARENTS:
                     for kind in ("public", "private"):
                         threads += archived(c["id"], kind, tok, lo)
             for c in chans + threads:
                 if c.get("type") in NO_MESSAGES:
+                    continue
+                if c["id"] in denied or (c.get("parent_id") or "") in denied:
+                    continue
+                if dd and dd.isolated_chat_of(f"discord:{c['id']}"):
                     continue
                 last = c.get("last_message_id")
                 if not last or _snow_ts(last) < lo:
@@ -584,15 +618,22 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
     `only` (channel ids): read just those, no listing. #2246: a session's quote check needs the user's words in the
     channels the session names (its bridge headers' chat_id, a handoff's discord:<id>), not every guild channel,
     active and archived thread of every bot — that listing was most of a batch's Discord requests and its 429s."""
+    dd = _datadir()
+    denied = _iso_denied_cids(dd)
     toks = tokens(assistant, main)
     listing = list_channels or (lambda tok, uid_, lo_: _listed(tok, uid_, lo_, hi))
     found = {}  # channel → (label, the bots that list it first, then the rest): a channel every bot sees is read once
     if only is not None:
-        found = {ch: ("#" + ch, []) for ch in dict.fromkeys(only)}
+        found = {ch: ("#" + ch, []) for ch in dict.fromkeys(only) if ch not in denied}
     for tok in (toks if only is None else ()):
         for ch, label in listing(tok, uid, lo):
+            if ch in denied:
+                continue
             found.setdefault(ch, (label, []))[1].append(tok)
     for ch, (label, first) in found.items():
+        if dd and dd.isolated_chat_of(f"discord:{ch}") and dd.isolation_rules():
+            # Active isolated workspace may still hold older non-isolated messages: filter per-message timestamp below
+            pass
         msgs = None
         for tok in first + [t for t in toks if t not in first]:
             try:
@@ -605,6 +646,8 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
                 raise Unavailable(f"Discord channel {ch}: history forbidden for every credential")
             GONE.add(ch)  # every bot got 403: logged by the caller
             continue
+        if dd and msgs:
+            msgs = [m for m in msgs if not dd.isolated_chat_of(f"discord:{ch}", ts=m.get("timestamp"))]
         yield ch, label, msgs
 
 

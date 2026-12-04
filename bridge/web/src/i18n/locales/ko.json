@@ -130,6 +130,7 @@
     "plugins": "플러그인",
     "gate": "게이트",
     "features": "기능 스위치",
+    "isolation": "채널 격리",
     "pet": "데스크톱 펫"
   },
   "plugins": {

@@ -452,6 +452,11 @@ func buildLeadHandoffSnapshot(dataDir, self, from string, known, chats map[strin
 func buildLeadHandoffSnapshotLimit(dataDir, self, from string, known, chats map[string]bool, maxTasks int) *LeadHandoffSnapshot {
 	now := time.Now().UTC()
 	snap := &LeadHandoffSnapshot{GeneratedAt: now}
+	iso := LoadChannelIsolator(dataDir)
+	target := self
+	if target == "" {
+		target = from
+	}
 	var allTasks []LeadHandoffTask
 	paths, _ := filepath.Glob(filepath.Join(dataDir, "public-progress", "*", "*.json"))
 	for _, path := range paths {
@@ -468,6 +473,9 @@ func buildLeadHandoffSnapshotLimit(dataDir, self, from string, known, chats map[
 			continue
 		}
 		if !leadHandoffTaskWanted(rec, now) {
+			continue
+		}
+		if rec.Task.SessionKey != "" && iso.IsDenied(target, rec.Task.SessionKey, &rec.Task.UpdatedAt) {
 			continue
 		}
 		allTasks = append(allTasks, leadHandoffTaskFromRecord(dataDir, path, rec))
@@ -506,6 +514,13 @@ func buildLeadHandoffSnapshotLimit(dataDir, self, from string, known, chats map[
 						continue
 					}
 					if len(chats) > 0 && !chats[h.Chat] {
+						continue
+					}
+					target := self
+					if target == "" {
+						target = from
+					}
+					if IsChatDeniedForBot(dataDir, target, h.Chat, &h.At) {
 						continue
 					}
 					snap.Workspaces = append(snap.Workspaces, LeadHandoffWorkspace{
@@ -549,6 +564,13 @@ func buildLeadHandoffSnapshotLimit(dataDir, self, from string, known, chats map[
 			// the question's Parent is written in that form here (#912).
 			parent := leadHandoffAskChat(a)
 			if len(chats) > 0 && !chats[parent] {
+				continue
+			}
+			target := self
+			if target == "" {
+				target = from
+			}
+			if IsChatDeniedForBot(dataDir, target, parent, nil) || IsChatDeniedForBot(dataDir, target, a.SessionKey, nil) {
 				continue
 			}
 			snap.Questions = append(snap.Questions, LeadHandoffQuestion{
@@ -1019,6 +1041,8 @@ func renderLeadHandoffBlockMode(h *LeadHandoff, snap *LeadHandoffSnapshot, foldP
 		b.WriteString("- 无。\n")
 	}
 	var parked []string
+	var parkedOwners []string
+	iso := LoadChannelIsolator(dataDir)
 	for _, w := range snap.Workspaces {
 		state := "进行中"
 		if w.Parked {
@@ -1027,6 +1051,9 @@ func renderLeadHandoffBlockMode(h *LeadHandoff, snap *LeadHandoffSnapshot, foldP
 		line := fmt.Sprintf("- %s「%s」（%s）：任务「%s」；负责人 %s；开始 %s%s\n", state, leadHandoffWorkspaceName(w), w.ID, w.Task, leadHandoffAgent(w.Owner), handoffTime(w.At), leadHandoffDue(w.Due))
 		if foldParked && w.Parked {
 			parked = append(parked, line)
+			if owner := iso.OwnerChat(w.Chat, &w.At); owner != "" {
+				parkedOwners = append(parkedOwners, owner)
+			}
 			continue
 		}
 		b.WriteString(line)
@@ -1034,6 +1061,9 @@ func renderLeadHandoffBlockMode(h *LeadHandoff, snap *LeadHandoffSnapshot, foldP
 	if len(parked) > 0 {
 		ref := "全文跑 `bothouse handoff show`"
 		if id := StashCtx(dataDir, "主角色交接 "+h.ID+" · 已暂停的工作区（"+fmt.Sprint(len(parked))+"）\n"+strings.Join(parked, "")); id != "" {
+			if len(parkedOwners) > 0 {
+				WriteCtxScopes(dataDir, id, parkedOwners)
+			}
 			ref = "全文跑 `bothouse ctx " + id + "` [#" + id + "]"
 		}
 		fmt.Fprintf(&b, "- 另有 %d 个已暂停、等待恢复，不逐条列；%s。\n", len(parked), ref)

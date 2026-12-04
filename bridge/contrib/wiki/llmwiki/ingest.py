@@ -2777,6 +2777,40 @@ def mirror(db):
         log(f"mirror FAILED (will retry next run): {e}")
 
 
+def _iso_datadir():
+    import importlib.util
+    cands = []
+    if os.environ.get("GATE_DIR"):
+        cands.append(Path(os.environ["GATE_DIR"]).expanduser())
+    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
+        if os.environ.get(k):
+            cands.append(Path(os.environ[k]).expanduser() / "gate")
+    cands += [Path(__file__).resolve().parents[2] / "gate", Path.home() / ".bothouse" / "gate"]
+    for g in cands:
+        p = g / "datadir.py"
+        if p.is_file():
+            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _is_isolated_transcript(path, dd=None):
+    dd = dd or _iso_datadir()
+    if dd is None or not dd.isolation_rules():
+        return False
+    stem = path.stem
+    iso_sids = dd.isolated_session_ids()
+    if any(sid == stem or sid in stem for sid in iso_sids if len(sid) >= 8):
+        return True
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return dd.is_text_isolated(text)
+
+
 def ready(db, only=None, closed=()):
     """Sessions with new content that are idle ≥ IDLE_MIN, closed (hook / queue: no need to wait), or still active but
     last ingested ≥ IDLE_MIN ago (first seen that long ago when never ingested): only the tail past the offset goes in,
@@ -2784,8 +2818,11 @@ def ready(db, only=None, closed=()):
     User 2026-10-22「半小时力度的总结到wiki」: an always-busy bot session never went idle, so it waited for hours."""
     done = {sid: (off, at) for sid, off, at in db.execute("select id, offset, at from ingested")}
     now = time.time()
+    dd = _iso_datadir()
     for p in transcripts(live=True).values():
         if only and p.stem != only:
+            continue
+        if _is_isolated_transcript(p, dd):
             continue
         st = p.stat()
         off, at = done.get(p.stem, (0, None))
@@ -4370,9 +4407,10 @@ def review(db, deadline):
         except sqlite3.Error as e:
             log(f"review: can't read {host}: {e}")
     items = []
+    dd = _iso_datadir()
     for sid, end in spans:
         start, p = done.get(sid, 0), paths.get(sid)
-        if p is None or end <= start:
+        if p is None or end <= start or _is_isolated_transcript(p, dd):
             continue
         try:
             it = extract(p, start, end)
@@ -5108,11 +5146,12 @@ def dream(db, deadline):
         words = {}
     paths = list(transcripts(hosts=True).values())
     items, replies = [], []
+    dd = _iso_datadir()
     for p in paths if words is not None else ():
         st = p.stat()
         if st.st_mtime < since or done.get(p.stem, 0) >= st.st_size:
             continue
-        if scripted(p):  # scripted runs (replays, evals): not the user talking
+        if scripted(p) or _is_isolated_transcript(p, dd):  # scripted runs (replays, evals): not the user talking
             continue
         # sessions dream has never seen start at `since`, not at their first line (bot sessions run for months)
         try:

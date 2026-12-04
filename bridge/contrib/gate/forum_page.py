@@ -217,8 +217,14 @@ def data():
 
     alias = collections.defaultdict(set)  # 并过来的 页#哈希 → 原编号们（算票用）
     pushes, votes = _jl(EXP / "push.jsonl"), _jl(EXP / "votes.jsonl")
+    try:
+        import datadir
+    except ImportError:
+        datadir = None
     pushed, by_user, last = collections.Counter(), collections.Counter(), {}
     for p in pushes:
+        if datadir and datadir.isolated_chat_of(p.get("key") or "", ts=p.get("t")):
+            continue
         for r in p.get("refs") or []:
             cid = canon(raw := ref_id(r))
             if cid:

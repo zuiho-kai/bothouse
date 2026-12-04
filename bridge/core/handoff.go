@@ -376,7 +376,7 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
 	if seal.Digest != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + "\n" + sealSections(seal) + handoffEnd
 	}
-	cid := StashCtx(e.dataDir, full)
+	cid := StashCtxForChat(e.dataDir, full, sessionKey)
 	if seal.Late != nil && cid != "" {
 		go sealLate(e.dataDir, cid, sessionKey, seal.Late, time.Now())
 	}
@@ -587,6 +587,11 @@ func (e *Engine) handoffTaskLines(sessionKey string) string {
 	var lines []string
 	for _, it := range placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(dir)) {
 		if !it.shownIn(chat) {
+			continue
+		}
+		if (it.own != "" && IsChatDeniedForBot(e.dataDir, e.name, it.own, nil)) ||
+			(it.parent != "" && IsChatDeniedForBot(e.dataDir, e.name, it.parent, nil)) ||
+			(it.Chat != "" && IsChatDeniedForBot(e.dataDir, e.name, it.Chat, nil)) {
 			continue
 		}
 		if st, _ := teamTaskBoardStateOf(it, now); st == teamTaskHidden {

@@ -113,9 +113,35 @@ def own_text(text):
     return re.sub(r"<@!?\d+>\s*", "", t).strip()
 
 
+def _iso_datadir():
+    try:
+        import ingest as _ing  # noqa: PLC0415
+        if hasattr(_ing, "_iso_datadir"):
+            return _ing._iso_datadir()
+    except Exception:  # noqa: BLE001
+        pass
+    import importlib.util
+    cands = []
+    if os.environ.get("GATE_DIR"):
+        cands.append(Path(os.environ["GATE_DIR"]).expanduser())
+    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
+        if os.environ.get(k):
+            cands.append(Path(os.environ[k]).expanduser() / "gate")
+    cands += [Path(__file__).resolve().parents[2] / "gate", Path.home() / ".bothouse" / "gate"]
+    for g in cands:
+        p = g / "datadir.py"
+        if p.is_file():
+            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
 def people_words(lo, hi, root=None):
     """{key: (latest name, [(ts, channel, text)])} of every person's messages in [lo, hi), oldest first."""
     out = {}
+    dd = _iso_datadir()
     d = (root or store()) / "people"
     for f in sorted(d.glob("*.jsonl")) if d.is_dir() else []:
         key = f.stem
@@ -131,11 +157,14 @@ def people_words(lo, hi, root=None):
             text = own_text(str(r.get("text") or ""))
             if ts is None or not (lo <= ts < hi) or not text:
                 continue
+            ch = r.get("channel") or ""
+            if dd and dd.isolated_chat_of(ch, ts=ts):
+                continue
             if (int(ts), text) in seen:
                 continue
             seen.add((int(ts), text))
             name = r.get("speaker") or name
-            rows.append((ts, r.get("channel") or "", text))
+            rows.append((ts, ch, text))
         if rows:
             out[key] = (name, sorted(rows))
     return out

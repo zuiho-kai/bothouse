@@ -130,6 +130,7 @@
     "plugins": "Plugins",
     "gate": "Puerta",
     "features": "Interruptores",
+    "isolation": "Aislamiento de canal",
     "pet": "Mascota"
   },
   "plugins": {

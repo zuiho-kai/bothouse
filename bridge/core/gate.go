@@ -425,6 +425,10 @@ func (g *gateState) decide(ctx context.Context, req gateRequest) gateResponse {
 // (buffered or injected) and must not continue down the normal path. Otherwise it may have
 // rewritten msg.Content (buffered context prepended, insert note) for the normal turn.
 func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interactiveKey string) bool {
+	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
+		return true
+	}
 	if msg.authorization != nil {
 		// The durable admission already selected this role. A routing model
 		// cannot merge the task into another turn or widen its authority.
@@ -1130,6 +1134,9 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // sender: personKey of this turn's message ("" = no person: cron, timer, relay); ctxsvc pushes that person's
 // 懂你 page and no one else's (#1160).
 func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) string {
+	if IsChatDeniedForBot(e.dataDir, e.name, sessionKey, nil) {
+		return ""
+	}
 	g := e.gate.Load()
 	if g == nil {
 		return ""

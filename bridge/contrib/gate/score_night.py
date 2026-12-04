@@ -33,6 +33,8 @@ import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 EXP = Path(__file__).resolve().parent  # bothouse 装的 gate 目录（<数据目录>/gate，ctxsvc 把推送记录写在这）
+sys.path.insert(0, str(EXP))
+import datadir  # noqa: E402
 DATA = Path(os.environ.get("MEMVOTE_DIR") or EXP)  # 隔离测试时指到副本目录（同 memvote.py）
 PUSH = DATA / "push.jsonl"
 VOTES = DATA / "votes.jsonl"
@@ -111,6 +113,8 @@ def turns(since):
         try:
             r = json.loads(ln)
         except ValueError:
+            continue
+        if datadir.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
             continue
         r["ts"] = time.mktime(time.strptime(r["t"], "%Y-%m-%d %H:%M:%S"))
         r["ws"] = r.get("q", "").startswith(WS_START)
@@ -289,9 +293,12 @@ def err_kind(t):
 def log_events(since):
     """会话记录里的失败事件 [(频道, 秒, 种类)]。只扫 since 之后改过的文件，只解析含关键字的行。"""
     out = []
+    iso_sids = datadir.isolated_session_ids()
     files = [f for d in claude_logs() for f in d.glob("*.jsonl")] + [(f, "codex") for f in CODEX_LOGS.rglob("*.jsonl")]
     for f in files:
         f, kind = (f if isinstance(f, tuple) else (f, "claude"))
+        if f.stem in iso_sids:
+            continue
         try:
             if f.stat().st_mtime < since:
                 continue
@@ -345,7 +352,8 @@ def log_events(since):
                         if e and _fail_out(e.group(1), o.split("Output:", 1)[-1]):
                             out.append((key, ts, "cmd_fail", "codex"))
     amap = agent_keys()
-    return out + agy_events(since, amap) + dsh_events(since, amap)
+    raw_events = out + agy_events(since, amap) + dsh_events(since, amap)
+    return [(k, ts, kd, src) for k, ts, kd, src in raw_events if not datadir.isolated_chat_of(k, ts=ts)]
 
 
 def _board_done():

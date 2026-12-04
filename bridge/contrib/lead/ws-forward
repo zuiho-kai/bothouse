@@ -329,6 +329,9 @@ def early_check(last: dict, live, model, effort, active_ws=""):
         project = recipient_project(last, live)
     except ValueError as exc:
         sys.exit(str(exc))
+    dd = getattr(board, "datadir", None)
+    if dd and dd.is_chat_denied(project, (board.owner_chat(live) if live else "") or ws):
+        sys.exit(f"ws-forward: 该来源频道已对 {project} 隔离，不能转交")
     err = _model.check(model, effort, project, ws if ":" in ws else f"discord:{ws}")
     if err:
         sys.exit(f"ws-forward: 没转。{err}")
@@ -507,6 +510,9 @@ def main(argv):
         project = recipient_project(last, live)
     except ValueError as exc:
         sys.exit(str(exc))
+    dd = getattr(board, "datadir", None)
+    if dd and dd.is_chat_denied(project, chat or (board.owner_chat(live) if live else "") or target_ws or last.get("channel") or ""):
+        sys.exit(f"ws-forward: 该来源频道已对 {project} 隔离，不能转交")
     if nid and not last["file"]:  # 路径栏只有链接、也没有 ws-handoff 记录：转交结果没处写，工作区读不到（#1371）
         sys.exit(f"ws-forward: #{nid} 在任务板上没有交接文件（路径栏只有链接），转不了话；用 board update {nid} <状态> <交接文件> 补上再转")
     if model:  # 换模型接着做：按接活项目的列表核，排到工作区下一轮（就是下面叫醒的这一轮），没切成不转

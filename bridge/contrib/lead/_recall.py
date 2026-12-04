@@ -151,6 +151,29 @@ NOISE = ("｜", "📋", "⏰", "📬", "📤", "--seq", "[Public", "[Task", "[Br
          "你是工作区", "接手一整块大活", "交接 /", "notes/")
 
 
+def _recall_denied(chat_key="", ts=None, sid="", text=""):
+    """True when recall should hide an isolated channel/session/record from the current context."""
+    sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
+    try:
+        import datadir  # noqa: PLC0415
+    except ImportError:
+        return False
+    viewer = (os.environ.get("CC_PROJECT") or "").strip()
+    cur_owner = datadir.isolated_chat_of(os.environ.get("CC_SESSION_KEY") or "")
+    if sid and sid in datadir.isolated_session_ids(viewer):
+        return True
+    if chat_key:
+        owner = datadir.isolated_chat_of(chat_key, ts=ts)
+        if owner:
+            if viewer and datadir.is_chat_denied(viewer, owner):
+                return True
+            if not cur_owner or cur_owner != owner:
+                return True
+    if text and datadir.is_text_isolated(text, viewer):
+        return True
+    return False
+
+
 def session_snips(pairs, before):
     """（会话, 关键词）命中会话里 before 之前、进来的消息（用户和队友说的），含关键词、不像系统噪音的行的片段。"""
     sys.path.insert(0, str(WIKI_BIN))
@@ -160,7 +183,8 @@ def session_snips(pairs, before):
         return []
     want = {}
     for sid, kw in pairs:
-        want.setdefault(sid, set()).add(kw)
+        if not _recall_denied(sid=sid):
+            want.setdefault(sid, set()).add(kw)
     out = []
     for s in sessionlog.sessions():
         if s.id not in want:
@@ -174,6 +198,8 @@ def session_snips(pairs, before):
                 continue
             ts = str(r.get("ts") or "")
             if ts and ts > before:
+                continue
+            if _recall_denied(chat_key=r.get("channel") or "", ts=ts, text=r.get("text") or ""):
                 continue
             for line in (r.get("text") or "").splitlines():
                 if any(n in line for n in NOISE):
@@ -200,6 +226,8 @@ def channel_hits(kws, before):
     out = []
     for ts, speaker, text, where, src in channel_records():
         if speaker == "用户/系统" or not ts:
+            continue
+        if _recall_denied(chat_key=where, ts=ts, text=text):
             continue
         try:
             stamp = parse_stamp(ts)

@@ -769,6 +769,42 @@ def lock_or_busy(lock, wait):
             time.sleep(min(LOCK_POLL, left) if left is not None else LOCK_POLL)
 
 
+def _load_datadir():
+    import importlib.util
+    cands = []
+    if os.environ.get("GATE_DIR"):
+        cands.append(Path(os.environ["GATE_DIR"]).expanduser())
+    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
+        if os.environ.get(k):
+            cands.append(Path(os.environ[k]).expanduser() / "gate")
+    cands += [Path(__file__).resolve().parent.parent / "gate", Path.home() / ".bothouse" / "gate"]
+    for g in cands:
+        p = g / "datadir.py"
+        if p.is_file():
+            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _is_isolated_source(dd, name, src, recs=None):
+    if dd is None or not dd.isolation_rules():
+        return False
+    iso_sids = dd.isolated_session_ids()
+    if any(sid == name or sid in name for sid in iso_sids if len(sid) >= 8):
+        return True
+    try:
+        head = src.read_text(encoding="utf-8", errors="ignore")[:8192]
+        if dd.is_text_isolated(head):
+            return True
+    except OSError:
+        pass
+    if recs and any(dd.is_text_isolated(str((r.get("message") or {}).get("content") or "")) for r in recs):
+        return True
+    return False
+
+
 def export(bot, out=OUT, wiki=None, wait=True):
     """`wiki`: the llm-wiki clone reading out/<bot> (default: the bot's own, only when writing to OUT). Its ingest
     lock is held for the whole export so no ingest run reads a file between its rewrite and its offset move."""
@@ -800,9 +836,14 @@ def export(bot, out=OUT, wiki=None, wait=True):
                         print(f"export {bot} settle {path}: {type(e).__name__}: {e}", file=sys.stderr)
             finally:
                 db.close()
+        dd = _load_datadir()
         for sub, name, src, reader in sources(bot):
             try:
+                if _is_isolated_source(dd, name, src):
+                    continue
                 recs = reader(src, wd)
+                if _is_isolated_source(dd, name, src, recs):
+                    continue
                 if not any(r["type"] == "user" for r in recs):
                     n["empty"] += 1
                     continue

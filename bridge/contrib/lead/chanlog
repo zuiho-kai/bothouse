@@ -78,11 +78,12 @@ def _lead_project() -> str:
 
 
 def _hidden_private(files):
-    """调用的角色看不到的私聊频道。私聊没有频道名（平台存空或存成频道 id），任何角色记过真名的频道算公开；
-    收到过私信（user_meta.direct）的算私聊。同桥 cmd/cc-connect/sessions_privacy.go。"""
+    """调用的角色看不到的私聊与隔离频道。私聊没有频道名（平台存空或存成频道 id），任何角色记过真名的频道算公开；
+    收到过私信（user_meta.direct）的算私聊。同桥 cmd/cc-connect/sessions_privacy.go；隔离频道对受限角色一律隐藏（含主角色）。"""
     viewer = (os.environ.get("CC_PROJECT") or "").strip()
-    if not viewer or viewer == _lead_project():
+    if not viewer:
         return set()
+    is_lead = viewer == _lead_project()
     named, direct, owned = set(), set(), {}
     for proj, d in files:
         meta = d.get("user_meta") or {}
@@ -100,11 +101,9 @@ def _hidden_private(files):
                 named.add(chat)
     out = set()
     for proj, d in files:
-        if proj == viewer:
-            continue
         for key in (d.get("user_sessions") or {}):
             chat = _chat_key(key)
-            if chat in direct or chat not in named:
+            if datadir.is_chat_denied(viewer, chat) or (not is_lead and proj != viewer and (chat in direct or chat not in named)):
                 out.add((proj, key))
     return out
 
@@ -136,6 +135,8 @@ def records():
         except Exception:  # noqa: BLE001
             continue
     hidden = _hidden_private(files)
+    viewer = (os.environ.get("CC_PROJECT") or "").strip()
+    iso_sids = datadir.isolated_session_ids(viewer) if viewer else set()
     for proj, d in files:
         chan = {}
         for key, ids in (d.get("user_sessions") or {}).items():
@@ -143,12 +144,20 @@ def records():
                 chan[sid] = key
         hist_dir = Path(src_of[id(d)]).with_suffix(".history")
         for sid, s in (d.get("sessions") or {}).items():
-            where = chan.get(sid, s.get("name") or sid)
-            if (proj, chan.get(sid, "")) in hidden:
+            raw_key = chan.get(sid, "")
+            where = raw_key or s.get("name") or sid
+            if (proj, raw_key) in hidden:
+                continue
+            if iso_sids and (s.get("agent_session_id") in iso_sids or any(a in iso_sids for a in (s.get("past_agent_session_ids") or []))):
+                continue
+            sess_ts = s.get("updated_at") or s.get("created_at")
+            if viewer and raw_key and datadir.is_chat_denied(viewer, raw_key, ts=sess_ts):
                 continue
             for m in (s.get("history") or []) + _history_file(hist_dir / f"{sid}.jsonl"):
                 c = m.get("content") or ""
                 ts = m.get("timestamp") or ""
+                if viewer and raw_key and ts and datadir.is_chat_denied(viewer, raw_key, ts=ts):
+                    continue
                 if m.get("role") == "assistant":
                     yield ts, NAMES.get(proj, proj), c, where, f"{proj}/{sid}"
                     continue

@@ -170,6 +170,9 @@ var featureSwitches = []FeatureSwitch{
 	gPlain("exit_compare.enabled", false, "交付前并排对照", "交给你的成品都先和原件或你认过的样并排比，写出三处差别跟成品一起给你；没原件就只交小样带问话，跳过要写理由。判定模型和回复出口对账同一套选法：在 [exit_compare] 里配了用你配的，没配用 DeepSeek。先只记录、量过误拦才拦。",
 		"Side-by-side check before delivery", "Every product handed to you is first compared with its original or a sample you approved; the three biggest differences come with it. No original: only a small sample with a question; skipping needs a reason. The judge model is chosen like the reply fact check: what you set in [exit_compare], else DeepSeek. Logs only until a replay shows few false blocks.",
 		func(c *Config) *bool { return &c.ExitCompare.Enabled }),
+	gPlain("channel_isolation.enabled", false, "频道记忆与上下文隔离", "按频道屏蔽指定角色访问记忆、历史会话、任务同步、知识库整理及跨频道上下文（需配合频道隔离规则；不阻断同系统账号直接读盘）。",
+		"Channel memory & context isolation", "Block selected roles from accessing a channel's memory, history, task sync, wiki export/ingest, and cross-channel context (configure rules via CLI or Channel Isolation; does not block same-OS-user direct disk reads).",
+		func(c *Config) *bool { return &c.ChannelIsolation.Enabled }),
 
 	// ── per project ──
 	p("heartbeat.enabled", false, true, "心跳", "隔一段时间自动叫醒角色看一眼。要先填好发到哪个会话。",
