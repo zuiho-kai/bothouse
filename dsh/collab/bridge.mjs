@@ -44,8 +44,14 @@ const GATE_REASONS = {
   not_managed: '后台服务没接管它，重启一次 bothouse 再试',
 };
 
-/** The bothouse binary: on PATH, else where the installer puts it (~/.local/bin). */
+/**
+ * The bothouse binary: BOTHOUSE_BIN, the bridge that started this page (core channelBridgeBinEnv); else on PATH,
+ * else where the installer puts it (~/.local/bin). #2366: PATH first found an older bothouse (no `setup supported`),
+ * so DSH CLI showed 安装 though installed and 安装 failed with "cli must be one of …".
+ */
 export function bridgeBinary(env = process.env, platform = process.platform, exists = existsSync) {
+  const own = String(env.BOTHOUSE_BIN ?? '').trim();
+  if (own && exists(own)) return own;
   const exe = platform === 'win32' ? 'bothouse.exe' : 'bothouse';
   const dirs = String(env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : delimiter).filter(Boolean);
   for (const dir of [...dirs, join(env.HOME || env.USERPROFILE || homedir(), '.local', 'bin')]) {

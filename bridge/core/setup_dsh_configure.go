@@ -573,11 +573,7 @@ func openDSHWeb(ctx context.Context, configuredDataDir string) (DSHWeb, error) {
 		// (dsh/collab/gate-context.mjs), the port bothouse runs the gate on (gate_proc.go startLocked).
 		// Resolve before injecting BOTHOUSE_DATA_DIR: an unset parent must keep
 		// using ~/.conest-collab even though the child receives the bridge data dir.
-		env := []string{"BOTHOUSE_DATA_DIR=" + dataDir, "CONEST_COLLAB_DATA=" + collabDataDir(), "CONEST_LEAD_FILE=" + filepath.Join(dataDir, "lead.json"), "GATE_PORT=" + gatePort(), watchCheckSecondsEnv()}
-		if fallback := dshFallbackLead(dataDir); fallback != "" {
-			env = append(env, "CONEST_FALLBACK_LEAD="+fallback)
-		}
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = append(os.Environ(), dshPluginEnv(dataDir)...)
 	}
 	// Windows has no HOME, and the collab plugin's cordis.patch.yml up to v0.1.48 builds its data dir
 	// from it ('undefined/.conest-collab': the plugin does not load, "频道未启用"). Upgrades keep that
@@ -636,6 +632,16 @@ func stopDSHWebForImport(pid int) error {
 	}
 	_ = os.Remove(dshWebStatePath())
 	return nil
+}
+
+// dshPluginEnv: what the collab plugin inside dsh web or the DSH desktop app gets from the bridge that starts it:
+// data dir, lead file, gate port, and BOTHOUSE_BIN (this bridge's own executable, channelBridgeBinEnv).
+func dshPluginEnv(dataDir string) []string {
+	env := []string{"BOTHOUSE_DATA_DIR=" + dataDir, "CONEST_COLLAB_DATA=" + collabDataDir(), "CONEST_LEAD_FILE=" + filepath.Join(dataDir, "lead.json"), "GATE_PORT=" + gatePort(), watchCheckSecondsEnv()}
+	if fallback := dshFallbackLead(dataDir); fallback != "" {
+		env = append(env, "CONEST_FALLBACK_LEAD="+fallback)
+	}
+	return append(env, channelBridgeBinEnv()...)
 }
 
 func dshFallbackLead(dataDir string) string {

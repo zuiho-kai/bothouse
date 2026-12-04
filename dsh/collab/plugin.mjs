@@ -285,7 +285,10 @@ export async function apply(ctx, rawConfig) {
       }
     }
   };
-  const loadSupported = () => (r.supported ??= bridge.supportedClis().then(l => { applySupported(l); return l; }).catch(() => { r.supported = undefined; return []; }));
+  // #2366: an empty list (no bridge answered) is not kept: the next click asks again instead of every CLI outside
+  // the four staying unknown until a restart.
+  const loadSupported = () => (r.supported ??= bridge.supportedClis().then(l => { if (!l.length) r.supported = undefined; applySupported(l); return l; }).catch(() => { r.supported = undefined; return []; }));
+  const cliChoices = () => [...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ');
   loadSupported();
   // #2348: the page's 安装 for a CLI not on this machine: the CLI's own install runs in the background; once it
   // ends well the new CLI joins as a member (what 重新检测 does), even when the page was closed meanwhile.
@@ -734,7 +737,7 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab/api/clis/connect' && req.method === 'POST') return withBody(req, res, async body => {
       await loadSupported();
       const cli = String(body?.cli ?? '');
-      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${[...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ')}`);
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
       if (store.members().some(m => m.cli === cli)) return { member: store.members().find(m => m.cli === cli).name, added: false };
       const m = await roster.create({ name: CLI_NAMES[cli], cli, persona: '', nameCustomized: false });
       return { member: m.name, added: true };
@@ -743,7 +746,8 @@ export async function apply(ctx, rawConfig) {
     // #2228), without a message; the line in the channel says how it went.
     if (path === '/collab/api/clis/login' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      await loadSupported();
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
       const name = CLI_NAMES[cli];
       let line = loginLine(room, LOGIN_ARGS[cli] ? `正在登录 ${name}：已在浏览器里打开它的登录页，确认账号就行。` : `正在登录 ${name}：正在弹出终端窗口并填好登录命令，按提示登录。`);
@@ -763,12 +767,13 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab/api/clis/install' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
       await loadSupported();
-      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
       return cliInstall.start(cli);
     });
     if (path === '/collab/api/clis/install' && req.method === 'GET') {
       const cli = url.searchParams.get('cli') ?? '';
-      if (!isCli(cli)) return json(res, 400, { error: `cli must be one of ${CLIS.join(', ')}` });
+      await loadSupported();
+      if (!isCli(cli)) return json(res, 400, { error: `cli must be one of ${cliChoices()}` });
       return json(res, 200, await cliInstall.view(cli));
     }
     if (path === '/collab/api/clis') return clisHandler(req, res);
