@@ -210,12 +210,57 @@ def cards_of(group, sents, per, own):
     return out
 
 
-def corrections():
+def _cut(text):
+    """开头 [replying to …] 引用块没收尾（后面没有「]\\n」）：被截断，用户自己的话在引用块之后，没存下来。"""
+    return text.startswith("[replying to ") and "]\n" not in text
+
+
+NEAR = 30  # 秒。来源：推送记录和 Discord 给同一条用户消息记的时刻只差网络和落盘的几秒，取 30 秒窗口里最近的一条
+
+
+def recover(cut, log=print):
+    """老行的 next 截在 200 字，引用的 bot 长文占满了，用户自己的话没存下来。按（频道, 时刻）找回原文，两处：
+    ① 推送记录 push.jsonl：score_night.turns 配出的「下一句」，存 600 字，引用块不超 600 字的在这里有用户的话；
+    ② 引用块还是超长的，按「下一句」的时刻（turns 的 end）到 Discord 频道里取那条用户消息（discord_said.said，
+       本来就是用户自己打的字，没有引用）。找不到、读不了的才算没法判。
+    cut = [(频道, 轮时刻 'YYYY-MM-DD HH:MM:SS')]。返回 ({(频道, 轮时刻): 用户原话}, {"push": 个数, "discord": 个数, "lost": 个数})。"""
+    import forum_scores as fs
+    from score_night import own_words, turns
+    ts = {(t["key"], t["t"]): t for t in turns(0)}
+    got, n = {}, {"push": 0, "discord": 0, "lost": 0}
+    ds, dead = None, False
+    for key, t in cut:
+        r = ts.get((key, t))
+        if r is None:
+            n["lost"] += 1
+            continue
+        said = own_words(r["next"]).strip()
+        if said and not _cut(said):
+            got[(key, t)], n["push"] = said, n["push"] + 1
+            continue
+        said = None
+        if key.startswith("discord:") and r.get("end") and not dead:
+            try:
+                ds = ds or fs.wiki_module("discord_said")
+                ms = ds.said(r["end"] - NEAR, r["end"] + NEAR, "橘", True, only=[key.split(":", 1)[1]], cloud=lambda *a: [])
+                m = min(ms, key=lambda m: abs(m.ts - r["end"]), default=None)
+                said = m.text.strip() if m else None
+            except Exception as ex:  # 没配 Discord、读不了：后面的不再试，这批算没法判
+                log(f"Discord 读不了，引用截断的没找回的不判：{type(ex).__name__} {ex}")
+                dead = True
+        if said:
+            got[(key, t)], n["discord"] = said, n["discord"] + 1
+        else:
+            n["lost"] += 1
+    return got, n
+
+
+def corrections(log=print):
     """tags.jsonl 里判成纠正的用户原话，按频道：{会话: [(时刻, 原话)]}；以及打分已经覆盖到的最晚时刻。
-    原话去掉开头 [replying to …] 引用的 bot 长文（复用 score_night.own_words）；老行的 next 截在 200 字，引用块没截完、
-    用户自己的话没存下来的，没法判，不算（新行 score_night 写之前已去引用）。"""
+    原话去掉开头 [replying to …] 引用的 bot 长文（复用 score_night.own_words）；老行的 next 截在 200 字、引用块没截完的，
+    用 recover 按频道和时刻找回原文再判；真找不回的才不算（新行 score_night 写之前已去引用）。"""
     from score_night import own_words
-    out, last = collections.defaultdict(list), None
+    out, last, cut = collections.defaultdict(list), None, []
     for t in _recs(TAGS):
         try:
             ts = _t(t["t"])
@@ -223,9 +268,20 @@ def corrections():
             continue
         last = max(last, ts) if last else ts
         if t.get("corrected"):
-            said = own_words(t.get("next") or "").strip()
-            if said and not said.startswith("[replying to "):
+            nxt = (t.get("next") or "").strip()
+            if _cut(nxt):
+                cut.append((t.get("key"), t["t"]))
+                continue
+            said = own_words(nxt).strip()
+            if said:
                 out[t.get("key")].append((ts, said))
+    if cut:
+        got, n = recover(cut, log)
+        log(f"引用截断的纠正句 {len(cut)} 句：从推送记录找回 {n['push']}、从 Discord 找回 {n['discord']}、没找回 {n['lost']}")
+        for (key, t), said in got.items():
+            out[key].append((_t(t), said))
+        for v in out.values():
+            v.sort()
     return out, last
 
 
@@ -239,7 +295,7 @@ def run(dry=False, since=None, limit=None, log=print):
     同频道时间重叠的活一起问（一句纠正最多归一件）。返回 (这次新出的成绩单, 失败的任务号)。"""
     old = list(_recs(CARDS))
     done = {c.get("id") for c in old}
-    corr, last = corrections()
+    corr, last = corrections(log)
     todo = [(r, b, e) for r, b, e in long_tasks(since) if r.get("id") not in done and last and e + AFTER <= last]
     if limit is not None:
         todo = todo[:limit]

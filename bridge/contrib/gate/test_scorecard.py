@@ -136,9 +136,53 @@ class T(unittest.TestCase):
     def test_quote_stripped(self):
         self.reply = reply(corr=[(0, "漏项")])
         q = "[replying to Claude橘: 很长的 bot 话]\n少了一块"
-        self.run_([task(1)], [tag(E + timedelta(hours=1), said=q), tag(E + timedelta(hours=1, minutes=1), said="[replying to Claude橘: 截断的 bot 话没有结尾"), self.COVER])
+        self.run_([task(1)], [tag(E + timedelta(hours=1), said=q), self.COVER])
         self.assertEqual([x["said"] for x in cards()[0]["corrections"]], ["少了一块"])
         self.assertNotIn("bot 话", self.asked[0])
+
+    CUT = "[replying to Claude橘: 截断的 bot 话没有结尾"  # tags 里引用块被截在 200 字：没有「]\\n」，用户的话没存下来
+
+    def push_turn(self, t, nxt, end):
+        """score_night.turns 配出的一轮：下一句 nxt（push.jsonl 里最多 600 字）、下一句的时刻 end（epoch）。"""
+        return {"key": CHAT, "t": t.strftime(FMT), "next": nxt, "end": end.timestamp()}
+
+    def recovered(self, turn, discord=None):
+        """tags 里一句截断的纠正 + 假的 turns()、假的 Discord，跑一遍；返回成绩单里的纠正句和 recover 的日志。"""
+        import forum_scores
+        self.reply = reply(corr=[(0, "漏项")])
+        t = E + timedelta(hours=1)
+        ds = type("DS", (), {"said": staticmethod(lambda lo, hi, a, m, **kw: discord(lo, hi, kw) if discord else [])})
+        logs = []
+        write(DONE, [task(1)])
+        write(scorecard.TAGS, [tag(t, said=self.CUT), self.COVER])
+        with patch.object(scorecard, "ask", self.fake), patch("score_night.turns", lambda s: [turn(t)] if turn else []), \
+                patch.object(forum_scores, "wiki_module", lambda n: ds):
+            scorecard.run(log=logs.append)
+        return [x["said"] for x in cards()[0]["corrections"]] if cards() else None, logs
+
+    def test_cut_quote_recovered_from_push(self):
+        said, logs = self.recovered(lambda t: self.push_turn(t, "[replying to Claude橘: 很长的 bot 话]\n少了一块", t + timedelta(minutes=1)))
+        self.assertEqual(said, ["少了一块"])
+        self.assertTrue(any("从推送记录找回 1、从 Discord 找回 0、没找回 0" in m for m in logs))
+
+    def test_cut_quote_recovered_from_discord(self):
+        """push 里引用块超 600 字也没收尾：按下一句的时刻到 Discord 频道取那条用户消息，取离时刻最近的一条。"""
+        got = []
+
+        def discord(lo, hi, kw):
+            got.append((hi - lo, kw["only"]))
+            end = (lo + hi) / 2
+            return [type("M", (), {"ts": end + 20, "text": "远的"}), type("M", (), {"ts": end + 2, "text": " 少了一块 "})]
+        said, logs = self.recovered(lambda t: self.push_turn(t, "[replying to Claude橘: " + "长" * 600, t + timedelta(minutes=1)), discord)
+        self.assertEqual(said, ["少了一块"])
+        self.assertEqual(got, [(2 * scorecard.NEAR, ["1"])])
+        self.assertTrue(any("从 Discord 找回 1、没找回 0" in m for m in logs))
+
+    def test_cut_quote_lost_not_judged(self):
+        """推送记录里没有这轮、或 Discord 里取不到：不判，日志写明几句没找回。"""
+        said, logs = self.recovered(None)
+        self.assertEqual(said, [])  # 这句没发给模型，成绩单里没有纠正
+        self.assertTrue(any("没找回 1" in m for m in logs))
 
     def test_correction_outside_window_not_sent(self):
         late = tag(E + timedelta(hours=2, minutes=1), said="太晚的话")
