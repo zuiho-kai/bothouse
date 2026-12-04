@@ -43,6 +43,8 @@ type cliSpec struct {
 	protocol         string
 	login            func(home string) string
 	note             string
+	// install: the official one-line install (shown and run by the channel page's 安装); "" = no one-line install known.
+	install string
 }
 
 func fileExists(p string) bool {
@@ -313,25 +315,25 @@ func cursorLogin(ctx context.Context, path string) string {
 var cliSpecs = []cliSpec{
 	{"claudecode", "Claude Code", []string{"claude"}, ProtocolAnthropic, func(h string) string {
 		return loginIf(claudeEnvLogin() || claudeFileLogin(h))
-	}, ""},
-	{"codex", "Codex", []string{"codex"}, ProtocolResponses, codexLogin, ""},
-	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, geminiLogin, ""},
+	}, "", "npm i -g @anthropic-ai/claude-code"},
+	{"codex", "Codex", []string{"codex"}, ProtocolResponses, codexLogin, "", "npm i -g @openai/codex"},
+	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, geminiLogin, "", "npm i -g @google/gemini-cli"},
 	{"opencode", "OpenCode", []string{"opencode"}, ProtocolOpenAIChat, func(h string) string {
 		return loginIf(fileExists(filepath.Join(h, ".local", "share", "opencode", "auth.json")))
-	}, ""},
+	}, "", "npm i -g opencode-ai"},
 	// DSH (npm @deepseek-ai/dsh): logged in = the official key variable, an account login, or the user's own
 	// model setup in DSH's config (dshLogin).
-	{"dsh", "DSH (DeepSeek Harness)", []string{"dsh"}, ProtocolAnthropic, dshLogin, ""},
-	{"antigravity", "Antigravity CLI", []string{"agy"}, "", agyLogin, ""},
+	{"dsh", "DSH (DeepSeek Harness)", []string{"dsh"}, ProtocolAnthropic, dshLogin, "", DSHInstallHint},
+	{"antigravity", "Antigravity CLI", []string{"agy"}, "", agyLogin, "", "curl -fsSL https://antigravity.google/cli/install.sh | bash"},
 	// Cursor's login is asked from the CLI itself (cursorLogin, in DetectLocalCLIs: it needs the binary's path).
-	{"cursor", "Cursor Agent", []string{"cursor-agent", "agent"}, "", nil, ""},
-	{"copilot", "GitHub Copilot", []string{"copilot"}, "", nil, ""},
-	{"kimi", "Kimi", []string{"kimi"}, "", nil, ""},
-	{"qoder", "Qoder", []string{"qodercli"}, "", nil, ""},
-	{"iflow", "iFlow", []string{"iflow"}, "", nil, ""},
-	{"pi", "Pi", []string{"pi"}, "", nil, ""},
+	{"cursor", "Cursor Agent", []string{"cursor-agent", "agent"}, "", nil, "", "curl https://cursor.com/install -fsS | bash"},
+	{"copilot", "GitHub Copilot", []string{"copilot"}, "", nil, "", "npm i -g @github/copilot"},
+	{"kimi", "Kimi", []string{"kimi"}, "", nil, "", "npm i -g @moonshot-ai/kimi-code"},
+	{"qoder", "Qoder", []string{"qodercli"}, "", nil, "", "npm i -g @qoder-ai/qodercli"},
+	{"iflow", "iFlow", []string{"iflow"}, "", nil, "", "npm i -g @iflow-ai/iflow-cli"},
+	{"pi", "Pi", []string{"pi"}, "", nil, "", "npm i -g @earendil-works/pi-coding-agent"},
 	{"", "WorkBuddy", []string{"workbuddy", "codebuddy"}, "", nil,
-		"bothouse 还没有 WorkBuddy 的适配器，装了只能显示，不能选 / no bothouse adapter yet"},
+		"bothouse 还没有 WorkBuddy 的适配器，装了只能显示，不能选 / no bothouse adapter yet", ""},
 }
 
 // extraBinDirs are common install locations that a service (launchd/systemd) PATH
@@ -747,4 +749,24 @@ func probeCmd(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
+}
+
+// SupportedCLI is one agent CLI bothouse can drive, whether or not it is installed here: the list the channel page
+// shows (安装 / 连接), taken from cliSpecs so it is never a second copy.
+type SupportedCLI struct {
+	AgentType string   `json:"agent_type"`
+	Label     string   `json:"label"`
+	Bins      []string `json:"bins"`
+	Install   string   `json:"install,omitempty"`
+}
+
+// SupportedCLIs lists every agent type with an adapter (cliSpecs entries that have an agent type), in cliSpecs order.
+func SupportedCLIs() []SupportedCLI {
+	out := []SupportedCLI{}
+	for _, s := range cliSpecs {
+		if s.agentType != "" {
+			out = append(out, SupportedCLI{AgentType: s.agentType, Label: s.label, Bins: s.bins, Install: s.install})
+		}
+	}
+	return out
 }
