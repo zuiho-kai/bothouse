@@ -63,6 +63,11 @@ type Platform struct {
 	startOpts    map[string]any // options as read in New; ReloadOptions reports other changed keys for a restart
 	leadReturned sync.Map       // maomao fork: trigger message ID → time the reply was routed back to the lead
 	wsAcks       sync.Map       // team mode E: ref_id → chan wireTeamWorkspaceAck (workspaces.go)
+
+	outbox           *replyOutbox  // durable final-reply outbox for reconnect redelivery (reply_outbox.go)
+	outboxAckTimeout time.Duration // zero means taskCardAckTimeout (tests shrink it)
+	flushMu          sync.Mutex    // serializes outbox flushes to preserve FIFO order
+	outboxRecorders  sync.Map      // ref_id → func(string) from RecordSentMessages
 }
 
 // Compile-time interface checks.
@@ -196,6 +201,11 @@ func New(opts map[string]any) (core.Platform, error) {
 		tp = newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
 	}
 
+	var outbox *replyOutbox
+	if dataDir, _ := opts["cc_data_dir"].(string); transportKind == "websocket" && strings.TrimSpace(dataDir) != "" {
+		outbox = newReplyOutbox(replyOutboxPath(dataDir, name, project))
+	}
+
 	return &Platform{
 		name:             name,
 		project:          project,
@@ -216,6 +226,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		botName:          botName,
 		teamLead:         strings.TrimSpace(teamLead),
 		startOpts:        copyOpts(opts),
+		outbox:           outbox,
 	}, nil
 }
 
@@ -313,6 +324,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 }
 
 func (p *Platform) notifyReady() {
+	if p.outbox != nil {
+		// Run off the WS connectOnce goroutine so the read loop can receive preview_ack.
+		go p.flushReplyOutbox()
+	}
 	if p.lifecycleHandler != nil {
 		p.lifecycleHandler.OnPlatformReady(p)
 	}
@@ -656,10 +671,13 @@ func (p *Platform) RecordSentMessages(replyCtx any, record func(string)) any {
 	return replyCtx
 }
 
-// sendRecorded sends frame; when rc records sent ids it asks the gateway for the posted id
-// and records it when the ack comes, without holding up the send.
+// sendRecorded sends frame; final replies go through the durable outbox when enabled,
+// and recorded non-final replies ask the gateway for the posted id without holding up send.
 func (p *Platform) sendRecorded(ctx context.Context, rc replyContext, frame map[string]any) error {
 	waiter, ok := p.tp.(previewWaiter)
+	if rc.final && p.outbox != nil && ok && p.supportsReplyAck() {
+		return p.sendFinalReliable(ctx, rc, frame)
+	}
 	if rc.recordSent == nil || !ok {
 		return p.sendWire(ctx, frame)
 	}
