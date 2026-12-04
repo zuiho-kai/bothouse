@@ -597,12 +597,6 @@ func runMain() {
 		os.Exit(1)
 	}
 
-	// installed agent tools are also shared skills, so a rewritten persona cannot make a role forget them
-	if names, err := core.SyncAgentToolSkills(cfg.DataDir); err != nil {
-		slog.Warn("agent tools: shared skills update failed", "error", err)
-	} else if len(names) > 0 {
-		slog.Info("agent tools: shared skills up to date", "skills", names)
-	}
 	// a wizard-made main wiki runs its own copy of the wiki programs: bring it to this build's (#1650)
 	if updated, err := core.SyncRoleWikiPrograms(cfg.DataDir); err != nil {
 		slog.Warn("wiki programs: role install update failed", "error", err)
@@ -615,24 +609,6 @@ func runMain() {
 		slog.Info("wiki programs: main wiki bin updated to this build")
 	}
 	if cronStore != nil {
-		// an install from before the wizard added the wiki / forum jobs without a default channel gets them now, once
-		if added, err := core.EnsureWizardWikiCron(cfg.DataDir, core.CronOfStore(cronStore), subWikiScript(cfg)); err != nil {
-			slog.Warn("wiki cron: upgrade check failed", "error", err)
-		} else if len(added) > 0 {
-			slog.Info("wiki cron: added on upgrade", "jobs", added)
-		}
-		// #2353: setup apply returned before the Python download ended; make the wiki steps it left for later
-		go func() {
-			if _, err := core.ProductPython(cfg.DataDir); err != nil {
-				return // the next start tries again
-			}
-			env := core.WizardEnv{Store: configWizardStore{}, DataDir: cfg.DataDir, Cron: core.CronOfStore(cronStore), WikiSubScript: subWikiScript(cfg)}
-			if done, err := core.ResumePendingWiki(context.Background(), env); err != nil {
-				slog.Warn("wiki pending: resume failed", "error", err)
-			} else if done {
-				slog.Info("wiki pending: the memory wiki and its cron jobs were made")
-			}
-		}()
 		// jobs made with an unchecked PATH python get the product one (#2184); off the start path, it may download
 		go func() {
 			if changed, err := core.RefreshWikiCronPython(cfg.DataDir, core.CronOfStore(cronStore)); err != nil {
@@ -655,6 +631,42 @@ func runMain() {
 	}
 
 	heartbeatSched.Start()
+
+	// #2353: what may wait on a download (uv for the agent tools, the product Python for the wiki jobs) runs
+	// off the start path: on a fresh install the Python download took ~95 s, and the management API, cron and
+	// timers waited for it, so the channel page's first check said the bridge was not up. Cron jobs go through
+	// the scheduler, so ones added now run without a restart.
+	go func() {
+		// installed agent tools are also shared skills, so a rewritten persona cannot make a role forget them
+		if names, err := core.SyncAgentToolSkills(cfg.DataDir); err != nil {
+			slog.Warn("agent tools: shared skills update failed", "error", err)
+		} else if len(names) > 0 {
+			slog.Info("agent tools: shared skills up to date", "skills", names)
+		}
+		if cronStore == nil {
+			return
+		}
+		cr := core.CronOfStore(cronStore)
+		if cronSched != nil {
+			cr = core.CronOfScheduler(cronSched)
+		}
+		// an install from before the wizard added the wiki / forum jobs without a default channel gets them now, once
+		if added, err := core.EnsureWizardWikiCron(cfg.DataDir, cr, subWikiScript(cfg)); err != nil {
+			slog.Warn("wiki cron: upgrade check failed", "error", err)
+		} else if len(added) > 0 {
+			slog.Info("wiki cron: added on upgrade", "jobs", added)
+		}
+		// setup apply returned before the Python download ended; make the wiki steps it left for later
+		if _, err := core.ProductPython(cfg.DataDir); err != nil {
+			return // the next start tries again
+		}
+		env := core.WizardEnv{Store: configWizardStore{}, DataDir: cfg.DataDir, Cron: cr, WikiSubScript: subWikiScript(cfg)}
+		if done, err := core.ResumePendingWiki(context.Background(), env); err != nil {
+			slog.Warn("wiki pending: resume failed", "error", err)
+		} else if done {
+			slog.Info("wiki pending: the memory wiki and its cron jobs were made")
+		}
+	}()
 
 	// #1825: clear what the bridge's own tools leave behind, tell the owner when the disk runs low
 	if j := newJanitor(cfg, builtProjs, engines); j != nil {
