@@ -347,6 +347,13 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-s")+1], "discord:ws4")
         self.assertIn("--inject-if-busy", cmd)
 
+    def test_user_new_words_inject_without_interrupt_flag(self):
+        # #2358: 带用户新原话的转话不靠转话人记得写 --interrupt，也插进正在跑的一轮
+        cmd = self.ns["timer_cmd"]("discord:ws3", self.notes, "跑完记得释放", project="deep", new_words=True)
+        self.assertIn("--inject-if-busy", cmd)
+        plain = self.ns["timer_cmd"]("discord:ws3", self.notes, "补充信息", project="deep")
+        self.assertNotIn("--inject-if-busy", plain)
+
     def test_unknown_owner_does_not_append_or_dispatch(self):
         self.live["who"] = "工作区3未绑定成员"
         with self.assertRaises(SystemExit):
