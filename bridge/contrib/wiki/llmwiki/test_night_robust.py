@@ -130,5 +130,28 @@ def load_tests(loader, tests, pattern):  # only this file's tests, not the inher
     return unittest.TestSuite(NightRobust(n) for n in vars(NightRobust) if n.startswith("test_"))
 
 
+
+class ReflectHistory(T.BlockContract):
+    def test_older_day_moved_to_history_keeps_its_block(self):
+        # #2326 12-01: the day pushed to 历史 came back through lossless.lost stripped and deduplicated, so the
+        # block was on no page and the reflection was refused three nights
+        day = lambda d: f"- {d} 反思\n  - 钱：无法判断\n  - 慢：无\n    - 改法 a：同一句\n"
+        rel = "misc/source.md"
+        old = T.PAGE + day("2026-11-30") + day("2026-11-28") + "\n## 历史\n- older history line\n- older history line\n"
+        (self.repo / rel).write_text(old)
+        before = self.commit("two days on the page")
+        text, hist = I.cut_history(old)
+        lines = text.split("\n")
+        i = lines.index("- 2026-11-28 反思")
+        moved = lines[i:i + 4]
+        del lines[i:i + 4]
+        new = I.with_history(old, "\n".join(lines), rel, hist, moved=moved)
+        self.assertIn("\n".join(moved), new)  # indentation and the repeated 「  - 慢：无」 kept
+        self.assertEqual(new.count("- older history line"), 2)
+        (self.repo / rel).write_text(new)
+        coverage = I.block_contract.freeze(self.repo, [before])
+        self.assertEqual(I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo)), [])
+
+
 if __name__ == "__main__":
     unittest.main()

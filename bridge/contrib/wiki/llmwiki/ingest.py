@@ -6939,7 +6939,7 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
         _, k, q = max(qs, key=lambda x: x[0])
         body[k] = body[k][:q.start()] + q[1] + body[k][q.end():]
         cut.append(q[0])
-    text = with_history(old, build(text), rel, hist)
+    text = with_history(old, build(text), rel, hist, moved=[l for l in moved if l.strip()])
     if over_budget(text):
         log(f"reflect {day}: {rel} still over the line budget, left for split_pass")
     page.write_text(text)
@@ -7114,11 +7114,17 @@ def split_home(page):
     return d + "/" if posixpath.basename(d) == x else page[:-3] + "/"
 
 
-def with_history(old, new, path="page.md", hist=()):
-    """`new` with a last `## 历史` section holding `hist` (the page's history so far), the history `new` has, and every
-    content line of `old` that `new` lost (lossless.lost), word for word: a script that rewrites a page forgets nothing."""
+def with_history(old, new, path="page.md", hist=(), moved=()):
+    """`new` with a last `## 历史` section holding `hist` (the page's history so far), the history `new` has, `moved`
+    (whole blocks the script itself moved out, lines as they were, indentation kept) and every content line of `old`
+    that `new` still lost (lossless.lost), word for word: a script that rewrites a page forgets nothing.
+    #2326: `hist` and `moved` are kept line for line, not deduplicated, and `moved` keeps its sub-bullets indented: a
+    reflection that pushed an older day to 历史 used to get it back through lossless.lost, stripped and deduplicated
+    (「  - 慢：无」 twice became one 「- 慢：无」), so the day's block was on no page and the 12-01 reflection was refused."""
     main, have = cut_history(new)
-    keep = list(dict.fromkeys(list(hist) + have))
+    keep = list(hist) + list(moved)
+    seen = set(keep)
+    keep += [l for l in have if l not in seen]
     keep += lossless.lost(old, main + "\n".join(keep), path)
     return main.rstrip("\n") + ("\n\n## " + HISTORY + "\n" + "\n".join(keep) + "\n" if keep else "\n")
 
