@@ -224,6 +224,13 @@ class ChannelIsolationGateTests(unittest.TestCase):
 
         cfg.write_text("[channel_isolation]\nenabled = false\n", encoding="utf-8")
         self.assertEqual(datadir.isolation_rules(), {})
+        with mock.patch.dict(os.environ, {"CC_CHANNEL_ISOLATION": str(self.data / "channel_isolation.json")}):
+            self.assertEqual(datadir.isolation_rules(), {})
+
+        ext_cfg = self.root / "external-config.toml"
+        ext_cfg.write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CC_CONFIG_PATH": str(ext_cfg)}):
+            self.assertTrue(datadir.is_chat_denied("sub-a", "discord:9001"))
 
         cfg.write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
         self.assertTrue(datadir.is_chat_denied("sub-a", "discord:9001"))

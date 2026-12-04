@@ -263,18 +263,12 @@ func RemoveChannelIsolationRule(dataDir, channel string) ([]ChannelIsolationRule
 // ChannelIsolationRules reads <dataDir>/channel_isolation.json (or CC_CHANNEL_ISOLATION)
 // and returns ownerChannel -> set(deniedBots) when channel isolation is active.
 func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
-	envPath := strings.TrimSpace(os.Getenv("CC_CHANNEL_ISOLATION"))
-	if envPath == "" {
-		if configured, enabled := channelIsolationConfigEnabled(dataDir); configured && !enabled {
-			return nil
-		}
+	if configured, enabled := channelIsolationConfigEnabled(dataDir); configured && !enabled {
+		return nil
 	}
-	path := envPath
+	path := ChannelIsolationRulesPath(dataDir)
 	if path == "" {
-		if dataDir == "" {
-			return nil
-		}
-		path = filepath.Join(dataDir, "channel_isolation.json")
+		return nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {

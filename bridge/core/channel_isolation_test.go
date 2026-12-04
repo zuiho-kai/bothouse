@@ -283,12 +283,16 @@ func TestChannelIsolationConfigDefaultOffAndRuleCRUD(t *testing.T) {
 		t.Fatal("expected isolation to be off by default when config.toml omits [channel_isolation]")
 	}
 
-	// Explicit enabled = false keeps isolation off.
+	// Explicit enabled = false keeps isolation off, even when CC_CHANNEL_ISOLATION overrides the rules path.
 	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = false\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
 		t.Fatal("expected isolation to be off when enabled = false")
+	}
+	t.Setenv("CC_CHANNEL_ISOLATION", filepath.Join(dir, "channel_isolation.json"))
+	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected CC_CHANNEL_ISOLATION not to bypass enabled = false")
 	}
 
 	// Explicit enabled = true activates rules.

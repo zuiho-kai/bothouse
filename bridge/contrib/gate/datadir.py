@@ -160,11 +160,13 @@ def norm_chat_key(key):
 
 def _isolation_config_enabled():
     """Return False when a config.toml is present and [channel_isolation].enabled is not True."""
-    candidates = [setup_dir() / "config.toml"]
-    if not _in_test():
-        cfg_env = os.environ.get("CC_CONFIG_PATH", "").strip()
-        if cfg_env:
-            candidates.insert(0, Path(cfg_env).expanduser())
+    candidates = []
+    cfg_env = os.environ.get("CC_CONFIG_PATH", "").strip()
+    if cfg_env:
+        p = Path(cfg_env).expanduser()
+        if not _in_test() or _live_dir(p.resolve()) is None:
+            candidates.append(p)
+    candidates.append(setup_dir() / "config.toml")
     for p in candidates:
         if not p.is_file():
             continue
@@ -179,9 +181,9 @@ def _isolation_config_enabled():
 def isolation_rules():
     """Read channel_isolation.json → {channel_key: set(deny_bots)} for non-empty deny_bots rules."""
     import json
-    env = os.environ.get("CC_CHANNEL_ISOLATION", "").strip()
-    if not env and not _isolation_config_enabled():
+    if not _isolation_config_enabled():
         return {}
+    env = os.environ.get("CC_CHANNEL_ISOLATION", "").strip()
     path = Path(env).expanduser() if env else (data_dir() / "channel_isolation.json")
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))

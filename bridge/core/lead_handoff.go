@@ -516,11 +516,7 @@ func buildLeadHandoffSnapshotLimit(dataDir, self, from string, known, chats map[
 					if len(chats) > 0 && !chats[h.Chat] {
 						continue
 					}
-					target := self
-					if target == "" {
-						target = from
-					}
-					if IsChatDeniedForBot(dataDir, target, h.Chat, &h.At) {
+					if iso.IsDenied(target, h.Chat, &h.At) {
 						continue
 					}
 					snap.Workspaces = append(snap.Workspaces, LeadHandoffWorkspace{
@@ -566,11 +562,7 @@ func buildLeadHandoffSnapshotLimit(dataDir, self, from string, known, chats map[
 			if len(chats) > 0 && !chats[parent] {
 				continue
 			}
-			target := self
-			if target == "" {
-				target = from
-			}
-			if IsChatDeniedForBot(dataDir, target, parent, nil) || IsChatDeniedForBot(dataDir, target, a.SessionKey, nil) {
+			if iso.IsDenied(target, parent, nil) || iso.IsDenied(target, a.SessionKey, nil) {
 				continue
 			}
 			snap.Questions = append(snap.Questions, LeadHandoffQuestion{

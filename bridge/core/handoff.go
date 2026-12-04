@@ -583,15 +583,16 @@ func (e *Engine) handoffTaskLines(sessionKey string) string {
 		return ""
 	}
 	chat := teamChatKey(sessionKey)
+	iso := LoadChannelIsolator(e.dataDir)
 	now := time.Now()
 	var lines []string
 	for _, it := range placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(dir)) {
 		if !it.shownIn(chat) {
 			continue
 		}
-		if (it.own != "" && IsChatDeniedForBot(e.dataDir, e.name, it.own, nil)) ||
-			(it.parent != "" && IsChatDeniedForBot(e.dataDir, e.name, it.parent, nil)) ||
-			(it.Chat != "" && IsChatDeniedForBot(e.dataDir, e.name, it.Chat, nil)) {
+		if (it.own != "" && iso.IsDenied(e.name, it.own, nil)) ||
+			(it.parent != "" && iso.IsDenied(e.name, it.parent, nil)) ||
+			(it.Chat != "" && iso.IsDenied(e.name, it.Chat, nil)) {
 			continue
 		}
 		if st, _ := teamTaskBoardStateOf(it, now); st == teamTaskHidden {
