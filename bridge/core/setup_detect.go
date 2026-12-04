@@ -754,10 +754,32 @@ func probeCmd(ctx context.Context, path string, args ...string) *exec.Cmd {
 // SupportedCLI is one agent CLI bothouse can drive, whether or not it is installed here: the list the channel page
 // shows (安装 / 连接), taken from cliSpecs so it is never a second copy.
 type SupportedCLI struct {
-	AgentType string   `json:"agent_type"`
-	Label     string   `json:"label"`
-	Bins      []string `json:"bins"`
-	Install   string   `json:"install,omitempty"`
+	AgentType string `json:"agent_type"`
+	Label     string `json:"label"`
+	// Display: the name every page shows for this CLI (the channel page's member names, the admin wizard): the
+	// product's own name; Codex is "Codex CLI" and DSH's CLI "DSH CLI" so it never meets the DSH member.
+	Display string   `json:"display"`
+	Bins    []string `json:"bins"`
+	Install string   `json:"install,omitempty"`
+	// Login: the command a user types to sign in once the CLI is installed ("" = the CLI signs in by itself).
+	Login string `json:"login,omitempty"`
+}
+
+// cliLoginCmd: how each CLI signs in (shown by the channel page and the admin setup wizard, one copy here).
+var cliLoginCmd = map[string]string{"claudecode": "claude", "codex": "codex login", "gemini": "gemini", "opencode": "opencode auth login", "dsh": "dsh"}
+
+// cliDisplayName: see SupportedCLI.Display. dsh/collab/roster.mjs CLI_NAMES keeps the same four names (a test pins them).
+func cliDisplayName(agentType, label string) string {
+	switch agentType {
+	case "codex":
+		return "Codex CLI"
+	case "dsh":
+		return "DSH CLI"
+	}
+	if i := strings.Index(label, " ("); i > 0 {
+		return label[:i]
+	}
+	return label
 }
 
 // SupportedCLIs lists every agent type with an adapter (cliSpecs entries that have an agent type), in cliSpecs order.
@@ -765,7 +787,7 @@ func SupportedCLIs() []SupportedCLI {
 	out := []SupportedCLI{}
 	for _, s := range cliSpecs {
 		if s.agentType != "" {
-			out = append(out, SupportedCLI{AgentType: s.agentType, Label: s.label, Bins: s.bins, Install: s.install})
+			out = append(out, SupportedCLI{AgentType: s.agentType, Label: s.label, Display: cliDisplayName(s.agentType, s.label), Bins: s.bins, Install: s.install, Login: cliLoginCmd[s.agentType]})
 		}
 	}
 	return out

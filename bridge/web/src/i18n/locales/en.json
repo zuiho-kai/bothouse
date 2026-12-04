@@ -117,7 +117,7 @@
     "dashboard": "Dashboard",
     "inbox": "Inbox",
     "roles": "Roles",
-    "devices": "Devices",
+    "devices": "Companions",
     "apps": "Apps",
     "plugins": "Plugins",
     "projects": "Projects",
@@ -736,7 +736,9 @@
     "hint": "The address may be mistyped, or the page has moved.",
     "home": "Back to dashboard"
   },
+  "platformName": { "dsh": "DSH chat", "cloud_web": "Self-hosted", "feishu": "Feishu", "weixin": "WeChat", "wecom": "WeChat Work", "qq": "QQ", "qqbot": "QQ Bot" },
   "dsh": {
+    "channels": "Channels",
     "readError": "DSH read failed",
     "stopped": "DSH is stopped",
     "running": "DSH is running",

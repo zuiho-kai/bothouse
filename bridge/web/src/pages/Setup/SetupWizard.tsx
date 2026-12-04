@@ -13,7 +13,7 @@ import { shownNames } from '@/api/projects';
 import {
   applyWizard, checkDiscord, getSetupPersona, getCLIs, getExistingBots, getLocalHub, getMatrix, getSetupState, listChannels, listFeishuChats,
   startLocalHub, testCloudWeb, testJev, saveJev,
-  type CloudWebTest, type DiscordBotInfo, type LocalHubStatus, type DiscordChannel, type ExistingBot, type LocalCLI, type ACPPreset, type MatrixCell,
+  type CloudWebTest, type DiscordBotInfo, type LocalHubStatus, type DiscordChannel, type ExistingBot, type LocalCLI, type SupportedCLI, type ACPPreset, type MatrixCell,
   type SetupPersona, type SetupStateResp, type WizardRequest, type WizardResult, type WizardVendor, type WizardWiki,
 } from '@/api/wizard';
 import { backendLabel, nextRoleName, roleLabel, personaWithName } from '@/lib/roleIdentity';
@@ -21,6 +21,8 @@ import { wizardGate } from './wizardGate';
 import DSHSetup, { clearDSHDraft, readDSHDraft } from './DSHSetup';
 import DSHAdd from './DSHAdd';
 import QQSetup from './QQSetup';
+import CLIInstallButton from './CLIInstallButton';
+import { cliDisplay } from '@/lib/supportedCLIs';
 import { PersonaLibrary, useLibrary } from '@/components/library';
 import type { LibraryPersona } from '@/api/library';
 import { ModelInput } from '@/components/ModelInput';
@@ -59,15 +61,8 @@ interface RoleDraft {
   editPersona?: boolean;
 }
 
-// #1881: the CLIs a role can run on, with each one's own install and sign-in command (the agent types
-// core/setup_detect.go lists with a login check). 来源：各 CLI 官方安装说明的 npm 包名；DSH 沿用 core.DSHInstallHint。
-const PREREQ_CLIS = [
-  { agent_type: 'claudecode', label: 'Claude Code', install: 'npm i -g @anthropic-ai/claude-code', login: 'claude' },
-  { agent_type: 'codex', label: 'Codex', install: 'npm i -g @openai/codex', login: 'codex login' },
-  { agent_type: 'gemini', label: 'Gemini CLI', install: 'npm i -g @google/gemini-cli', login: 'gemini' },
-  { agent_type: 'opencode', label: 'OpenCode', install: 'npm i -g opencode-ai', login: 'opencode auth login' },
-  { agent_type: 'dsh', label: 'DSH (DeepSeek Harness)', install: 'npm i -g @deepseek-ai/dsh@latest @deepseek-ai/dsh-hooks-claude-code', login: 'dsh' },
-] as const;
+// #1881 / #2353: the CLIs a role can run on come from the bridge's supported list (core.SupportedCLIs, also the
+// channel page's list): names, order, install and sign-in commands. No copy of them here.
 
 // Same as core memoryFileOfAgent: the instruction file each CLI reads from its work_dir.
 const MEMORY_FILE: Record<string, string> = {
@@ -143,12 +138,13 @@ export default function SetupWizard() {
   );
   const [clis, setClis] = useState<LocalCLI[] | null>(null);
   const [acpPresets, setAcpPresets] = useState<ACPPreset[]>([]);
+  const [supported, setSupported] = useState<SupportedCLI[]>([]);
   // #1881: the first page says which CLI is needed and can look again without losing what was typed
   const [cliError, setCliError] = useState(false);
   const [cliChecking, setCliChecking] = useState(false);
   const recheckCLIs = useCallback(() => {
     setCliChecking(true);
-    return getCLIs().then((r) => { setClis(r.clis); setAcpPresets(r.acp_presets || []); setCliError(false); })
+    return getCLIs().then((r) => { setClis(r.clis); setAcpPresets(r.acp_presets || []); setSupported(r.supported || []); setCliError(false); })
       .catch(() => { setCliError(true); }) // a failed check is not "nothing installed": keep the last list
       .finally(() => { setCliChecking(false); });
   }, []);
@@ -214,7 +210,7 @@ export default function SetupWizard() {
   // the CLI step tells you to log in from a terminal: look again on reaching it and on coming back to the page
   useEffect(() => {
     if (step !== 2) return;
-    const recheck = () => { getCLIs().then((r) => { setClis(r.clis); setAcpPresets(r.acp_presets || []); }).catch(() => {}); };
+    const recheck = () => { getCLIs().then((r) => { setClis(r.clis); setAcpPresets(r.acp_presets || []); setSupported(r.supported || []); }).catch(() => {}); };
     recheck();
     window.addEventListener('focus', recheck);
     return () => window.removeEventListener('focus', recheck);
@@ -634,16 +630,16 @@ export default function SetupWizard() {
               </div>
               <p className="text-xs text-gray-500">{picked === 'dsh' ? T.prereqDSH : T.prereqOne}</p>
               {cliError && <p role="alert" className="text-sm text-red-500" data-testid="cli-recheck-error">{T.prereqError}</p>}
-              {clis && PREREQ_CLIS.filter((o) => picked !== 'dsh' || o.agent_type === 'dsh').map((o) => {
+              {clis && supported.filter((o) => picked !== 'dsh' || o.agent_type === 'dsh').map((o) => {
                 const found = clis.find((c) => c.agent_type === o.agent_type && c.supported);
                 const status = !found ? 'missing' : found.login === 'not_logged_in' ? 'login' : 'ready';
                 return (
                   <div key={o.agent_type} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid={`cli-prereq-${o.agent_type}`} data-status={status}>
-                    <span className="font-medium text-gray-900 dark:text-gray-100">{o.label}</span>
+                    <span className="font-medium text-gray-900 dark:text-gray-100">{o.display || o.label}</span>
                     {status === 'missing' ? <Badge>{T.prereqMissing}</Badge> : status === 'login' ? <Badge variant="warning">{T.prereqLogin}</Badge>
                       : found?.login === 'logged_in' ? <Badge variant="success">{T.prereqReady}</Badge> : <Badge>{T.unknownLogin}</Badge>}
-                    {status === 'missing' && <span className="text-xs text-gray-500">{T.prereqInstall} <code>{o.install}</code></span>}
-                    {status === 'login' && <span className="text-xs text-gray-500">{T.prereqLoginHow} <code>{o.login}</code></span>}
+                    {status === 'missing' && o.install && <><span className="text-xs text-gray-500">{T.prereqInstall} <code>{o.install}</code></span><CLIInstallButton agentType={o.agent_type} T={T} onDone={recheckCLIs} /></>}
+                    {status === 'login' && o.login && <span className="text-xs text-gray-500">{T.prereqLoginHow} <code>{o.login}</code></span>}
                     {found && <span className="text-[11px] text-gray-400 truncate">{found.version || found.path}</span>}
                   </div>
                 );
@@ -935,7 +931,7 @@ export default function SetupWizard() {
                       <button key={c.label} disabled={!c.supported} onClick={() => patchRole(r.key, { agent_type: c.agent_type, agentTouched: true })}
                         data-testid={`cli-${idx}-${c.agent_type || c.label}`}
                         className={`text-left p-2.5 rounded-lg border text-sm text-gray-900 dark:text-gray-100 ${!c.supported ? 'opacity-50 cursor-not-allowed border-dashed border-gray-300' : r.agent_type === c.agent_type ? 'border-accent bg-accent/5' : 'border-gray-200 dark:border-gray-700 hover:border-accent/50'}`}>
-                        <div className="flex items-center justify-between gap-2"><span className="font-medium">{c.label}</span>{c.supported ? loginBadge(c) : <Badge>{T.unsupported}</Badge>}</div>
+                        <div className="flex items-center justify-between gap-2"><span className="font-medium">{cliDisplay(supported, c.agent_type, c.label)}</span>{c.supported ? loginBadge(c) : <Badge>{T.unsupported}</Badge>}</div>
                         <div className="text-[11px] text-gray-400 truncate">{c.version || c.path}</div>
                         {c.note && <div className="text-[11px] text-amber-600">{c.note}</div>}
                       </button>

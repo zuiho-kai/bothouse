@@ -99,7 +99,15 @@ export const startLocalHub = (lang: string) => api.post<LocalHubStatus>('/setup/
 export const testCloudWeb = (body: { url: string; token: string; lang: string }) => api.post<CloudWebTest>('/setup/cloudweb/test', body);
 
 export const getSetupState = (lang: string, fallbackName = '') => api.get<SetupStateResp>('/setup/state', { lang, fallback_name: fallbackName });
-export const getCLIs = () => api.get<{ clis: LocalCLI[]; acp_presets?: ACPPreset[] }>('/setup/clis');
+/** One CLI of the bridge's supported list (core.SupportedCLIs): the one list, order, display name and install line the
+ * channel page (dsh/collab) and the admin pages share. */
+export interface SupportedCLI { agent_type: string; label: string; display: string; bins: string[]; install?: string; login?: string }
+export const getCLIs = () => api.get<{ clis: LocalCLI[]; acp_presets?: ACPPreset[]; supported?: SupportedCLI[] }>('/setup/clis');
+export const getSupportedCLIs = () => api.get<{ supported: SupportedCLI[] }>('/setup/cli/supported');
+/** The 安装 button: runs the supported list's install line on the bridge machine (core/setup_cli_install.go). */
+export interface CLIInstallState { state: 'idle' | 'running' | 'done' | 'failed'; output?: string; error?: string }
+export const installCLI = (agentType: string) => api.post<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
+export const getCLIInstall = (agentType: string) => api.get<CLIInstallState>('/setup/cli/install', { agent_type: agentType });
 export const getMatrix = () => api.get<{ vendors: WizardVendor[]; agents: string[]; matrix: MatrixCell[] }>('/setup/matrix');
 export const getPersonas = (lang: string) => api.get<{ language: string; presets: PersonaPreset[] }>('/setup/personas', { lang });
 export const getExistingBots = () => api.get<{ bots: ExistingBot[] }>('/setup/discord/bots');
