@@ -9,6 +9,10 @@ HERE = Path(__file__).resolve().parent
 _tmp = tempfile.TemporaryDirectory()
 os.environ["MEMVOTE_DIR"] = str(Path(_tmp.name) / "exp")
 (Path(_tmp.name) / "exp").mkdir()
+for k in ("BOTHOUSE_DATA_DIR", "CC_DATA_DIR", "GATE_SETUP_DIR", "BOARD_DIR"):  # 会话环境带线上数据目录：指到临时目录（datadir.guard 不放行线上）
+    os.environ[k] = str(Path(_tmp.name) / "data")
+os.environ["GATE_WIKI"] = str(Path(_tmp.name) / "wiki")
+(Path(_tmp.name) / "wiki").mkdir()
 os.environ["SCORE_BOARD_DONE"] = str(Path(_tmp.name) / "board-done.jsonl")
 sys.path.insert(0, str(HERE))
 import scorecard  # noqa: E402
@@ -43,13 +47,19 @@ def cards():
     return list(scorecard._recs(scorecard.CARDS))
 
 
+def reply(kind="改代码", reworks=(), corr=()):
+    """假模型的回答（一组活）：tasks = [{i,kind,reworks}]、corrections = [{i,task,step}]。"""
+    return {"tasks": [{"i": 0, "kind": kind, "reworks": [{"i": j, "step": st} for j, st in enumerate(reworks)]}],
+            "corrections": [{"i": i, "task": k, "step": st} for i, (k, st) in enumerate(corr)]}
+
+
 class T(unittest.TestCase):
     def setUp(self):
         for f in EXP.iterdir():
             f.unlink()
         DONE.unlink(missing_ok=True)
         self.asked = []
-        self.reply = {"kind": "改代码", "corrections": [], "reworks": []}
+        self.reply = reply()
 
     def fake(self, prompt, label):
         self.asked.append(prompt)
@@ -74,7 +84,7 @@ class T(unittest.TestCase):
         self.assertEqual((c["bound"], c["accepted"]), (B.strftime(FMT), E.strftime(FMT)))
 
     def test_rework_not_first_try(self):
-        self.reply = {"kind": "改代码", "corrections": [], "reworks": [{"i": 0, "step": "漏项"}]}
+        self.reply = reply(reworks=["漏项"])
         self.run_([task(1, rework=1, reject_reasons=["少了测试"])], [self.COVER])
         c = cards()[0]
         self.assertFalse(c["first_try"])
@@ -82,7 +92,7 @@ class T(unittest.TestCase):
         self.assertIn("少了测试", self.asked[0])
 
     def test_related_correction_counts(self):
-        self.reply = {"kind": "视频画图", "corrections": [{"i": 0, "related": True, "step": "成品质量"}], "reworks": []}
+        self.reply = reply("视频画图", corr=[(0, "成品质量")])
         self.run_([task(1)], [tag(E + timedelta(hours=1), said="画面太糙"), self.COVER])
         c = cards()[0]
         self.assertFalse(c["first_try"])
@@ -91,11 +101,44 @@ class T(unittest.TestCase):
         self.assertEqual((c["steps"], c["kind"]), ({"成品质量": 1}, "视频画图"))
 
     def test_unrelated_correction_ignored(self):
-        self.reply = {"kind": "其他", "corrections": [{"i": 0, "related": False}], "reworks": []}
+        self.reply = reply("其他", corr=[(None, None)])
         self.run_([task(1)], [tag(B + timedelta(minutes=30), said="另一件事不对"), self.COVER])
         c = cards()[0]
         self.assertTrue(c["first_try"])
         self.assertEqual((c["corrections"], c["corrections_seen"], c["steps"]), ([], 1, {}))
+
+    def test_one_sentence_one_task(self):
+        """同频道两件活窗口重叠，一句纠正只归一件，一次问一组。"""
+        self.reply = {"tasks": [{"i": 0, "kind": "改代码", "reworks": []}, {"i": 1, "kind": "视频画图", "reworks": []}],
+                      "corrections": [{"i": 0, "task": 1, "step": "成品质量"}]}
+        self.run_([task(1), task(2)], [tag(E + timedelta(hours=1), said="画面太糙"), self.COVER])
+        by = {c["id"]: c for c in cards()}
+        self.assertEqual(len(self.asked), 1)
+        self.assertTrue(by[1]["first_try"])
+        self.assertEqual([x["said"] for x in by[2]["corrections"]], ["画面太糙"])
+        self.assertEqual(sum(len(c["corrections"]) for c in by.values()), 1)
+
+    def test_claimed_sentence_not_reused(self):
+        self.reply = reply(corr=[(0, "漏项")])
+        t1 = tag(E + timedelta(hours=1), said="漏了一项")
+        self.run_([task(1)], [t1, self.COVER])
+        self.reply = reply()
+        self.run_([task(1), task(2)], [t1, self.COVER])
+        self.assertEqual({c["id"]: len(c["corrections"]) for c in cards()}, {1: 1, 2: 0})
+        self.assertNotIn("漏了一项", self.asked[-1])
+
+    def test_pure_chase_has_no_step(self):
+        self.reply = reply(corr=[(0, None)])
+        self.run_([task(1)], [tag(E + timedelta(minutes=5), said="什么进度了"), self.COVER])
+        c = cards()[0]
+        self.assertEqual((c["first_try"], c["steps"], c["corrections"][0]["step"]), (False, {}, None))
+
+    def test_quote_stripped(self):
+        self.reply = reply(corr=[(0, "漏项")])
+        q = "[replying to Claude橘: 很长的 bot 话]\n少了一块"
+        self.run_([task(1)], [tag(E + timedelta(hours=1), said=q), tag(E + timedelta(hours=1, minutes=1), said="[replying to Claude橘: 截断的 bot 话没有结尾"), self.COVER])
+        self.assertEqual([x["said"] for x in cards()[0]["corrections"]], ["少了一块"])
+        self.assertNotIn("bot 话", self.asked[0])
 
     def test_correction_outside_window_not_sent(self):
         late = tag(E + timedelta(hours=2, minutes=1), said="太晚的话")
@@ -128,6 +171,61 @@ class T(unittest.TestCase):
         new, failed = self.run_([task(7)], [self.COVER])
         self.assertEqual((new, failed), ([], [7]))
         self.assertFalse(scorecard.CARDS.exists())
+
+    def test_feed_votes_fail_once_per_memory(self):
+        import memvote
+        rows = [{**tag(B + timedelta(minutes=5), key="ws1", corrected=False), "cited": ["a#1", "b#2"]},
+                {**tag(B + timedelta(minutes=9), key="ws1", corrected=False), "cited": ["a#1"]},
+                {**tag(B + timedelta(minutes=20), key="ws1", corrected=True), "cited": ["c#3"]},  # 这轮已记过失败
+                {**tag(B + timedelta(minutes=21), key="ws1", corrected=False), "cited": ["c#3", "d#4"]},
+                {**tag(B + timedelta(minutes=5), key="ws2", corrected=False), "cited": ["z#9"]},  # 别的工作区
+                {**tag(E + timedelta(minutes=5), key="ws1", corrected=False), "cited": ["y#8"]}]  # 收口后
+        write(scorecard.TAGS, rows)
+        good = {"id": 1, "ws": "ws1", "bound": B.strftime(FMT), "accepted": E.strftime(FMT), "corrections": []}
+        bad = {**good, "id": 2, "corrections": [{"t": E.strftime(FMT), "said": "不对", "step": "漏项"}]}
+        self.assertEqual(scorecard.feed_votes([good, bad], dry=True), [(2, ["a#1", "b#2", "d#4"])])
+        self.assertFalse(memvote.VOTES.exists())
+        scorecard.feed_votes([good, bad])
+        got = [(r["id"], r["vote"], r.get("corrected")) for r in memvote._recs(memvote.VOTES)]
+        self.assertEqual(got, [("a#1", -1, True), ("b#2", -1, True), ("d#4", -1, True)])
+
+    def test_lessons_two_in_two_weeks(self):
+        wiki = Path(os.environ["GATE_WIKI"])
+        page = wiki / "rules" / "rule-candidates-recurrence.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("# 教训\n## 现状\n- x\n## 关键事实\n- 经验：旧的\n  - 11-01 旧证据\n## 历史\n- h\n", encoding="utf-8")
+        now = datetime(2026, 12, 10, 12, 0)
+
+        def c(i, days, said, kind="视频画图", step="成品质量"):
+            acc = now - timedelta(days=days)
+            return {"id": i, "kind": kind, "steps": {step: 1}, "first_try": False, "accepted": acc.strftime(FMT),
+                    "corrections": [{"t": acc.strftime(FMT), "said": said, "step": step}], "rework_why": []}
+        asked = []
+
+        def fake(prompt, label):
+            asked.append(prompt)
+            return {"内容": "先看成片再交", "场景": "交视频前"}
+        cs = [c(1, 3, "画面太糙"), c(2, 5, "人物不像立绘"), c(3, 20, "太早的"), c(4, 2, "漏项了", "改代码", "漏项")]
+        with patch.object(scorecard, "ask", fake):
+            out = scorecard.lessons(cs, now, log=lambda m: None)
+        self.assertEqual([(k, s, ids) for k, s, _, ids in out], [("视频画图", "成品质量", [1, 2])])  # 20 天前的、只栽一次的不算
+        t = page.read_text(encoding="utf-8").split("\n")
+        i = t.index("- 经验：先看成片再交（场景：交视频前）")
+        self.assertEqual(t[i + 1:i + 3], ["  - 12-07 任务#1「画面太糙」", "  - 12-05 任务#2「人物不像立绘」"])
+        self.assertLess(t.index("## 关键事实"), i)
+        self.assertLess(i, t.index("## 历史"))
+        self.assertIn("画面太糙", asked[0])
+        self.assertNotIn("太早的", asked[0])
+        # 再来一件同类同步：不重起、不再问模型，只在那条下面加证据；再跑一遍不重复
+        cs.append(c(5, 1, "还是糙"))
+        with patch.object(scorecard, "ask", fake):
+            scorecard.lessons(cs, now, log=lambda m: None)
+            scorecard.lessons(cs, now, log=lambda m: None)
+        t = page.read_text(encoding="utf-8").split("\n")
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(sum(1 for x in t if x.startswith("- 经验：先看成片")), 1)
+        self.assertEqual(t[i + 3], "  - 12-09 任务#5「还是糙」")
+        self.assertEqual(sum(1 for x in t if "任务#5" in x), 1)
 
     def test_week_line(self):
         def c(i, acc, first, kind="改代码", steps=None):
