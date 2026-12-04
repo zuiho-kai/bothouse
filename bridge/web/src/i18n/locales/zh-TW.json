@@ -640,7 +640,7 @@
     "hint": "位址可能拼錯了，或這個頁面已經移走。",
     "home": "回首頁"
   },
-  "platformName": { "dsh": "DSH 聊天頁", "cloud_web": "自建平台", "feishu": "飛書", "weixin": "微信", "wecom": "企業微信", "qq": "QQ", "qqbot": "QQ 機器人" },
+  "platformName": { "dsh": "聊天頻道", "cloud_web": "自建平台", "feishu": "飛書", "weixin": "微信", "wecom": "企業微信", "qq": "QQ", "qqbot": "QQ 機器人" },
   "dsh": {
     "channels": "頻道",
     "readError": "DSH 讀取失敗",
@@ -695,7 +695,7 @@
     "settingsModels": "在 DSH 中进入「设置 → 模型」。",
     "cliScope": "CLI 成员使用本机 CLI 的认证和配置，此处服务商不会更改它们。",
     "bridgeProjects": "桥接项目",
-    "projectScope": "桥接项目将 Agent 和工作区连接到平台；DSH 成员单独管理。",
+    "projectScope": "桥接项目将 Agent 和工作区连接到平台；頻道裡的成員在頻道頁管理。",
     "savedConfigNextTurn": "已儲存設定 · 下一輪前套用",
     "savedRoute": "已儲存的 DSH 路由"
   },
