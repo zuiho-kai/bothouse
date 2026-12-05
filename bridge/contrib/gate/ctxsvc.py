@@ -1499,10 +1499,15 @@ def corrected_items(bot, key):
         if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
                     or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
             continue
-        rows += [{"id": "txt:" + hashlib.sha1(x.encode()).hexdigest()[:16], "text": "- " + x, "group": ""} for x in r.get("lines") or []]
+        rows += ["- " + x for x in r.get("lines") or [] if not _EMPTY_LINE.match(x)]
     if not rows:
         return []
-    return [_render({"path": CORRECTED_HEAD, "head": "", "sep": "\n", "rows": rows})]
+    # #2407 推改取：别频道的纠正和这轮多半无关（12-05 第一段复盘问题 3：算子表、NO_REPLY 原样推进派活轮），
+    # 不再整块推，交给 as_doc 折成「标题 — 一句话 [#编号]」，要看再 ctx 取。
+    return [{"path": CORRECTED_HEAD, "desc": f"别的频道今天 {len(rows)} 条，和这轮有关再取\n" + "\n".join(dict.fromkeys(rows))}]
+
+
+_EMPTY_LINE = re.compile(r"^\s*(?:[-–—]\s*)?(?:无|没有|NO_REPLY)?[。.]?\s*$", re.I)
 
 
 def _read(f):
@@ -1673,7 +1678,8 @@ def board_items(key="", bot=""):
         return []
     shown = [i for i in its if board.visible_here(i, key, bot=bot, iso=iso) and not i.get("backlog")]  # 同 board list（#836）
     rest = [i for i in its if i not in shown and not i.get("backlog")]
-    ls = [board.fmt(i) for i in shown]
+    full = "\n".join(board.fmt(i) for i in shown)
+    ls = [board_row(i) for i in shown]
     run = sum(1 for i in rest if not i.get("paused"))
     if rest:
         ls.append(f"别的频道还有 {run} 件在做、{len(rest) - run} 件暂停，到派活的频道处理（board list --all 看全表）")
@@ -1682,7 +1688,27 @@ def board_items(key="", bot=""):
         ls.append(f"另有 {back} 件待办（board backlog 看，不着急）")
     body = "\n".join(ls) or "现在没有进行中的事"
     tag = hashlib.sha1(body.encode()).hexdigest()[:6]
-    return [{"path": f"【任务板 {tag}】", "desc": "本频道的事和等用户的事（接手前先看这里；增改结束用 board 命令）\n" + body}]
+    head = "本频道的事和等用户的事（接手前先看这里；增改结束用 board 命令）"
+    if full and full != "\n".join(ls[:len(shown)]):
+        cid = hashlib.sha1(full.encode()).hexdigest()[:8]
+        stash(cid, lambda: f"【任务板】\n{full}\n")
+        head += f"；每件只列事由和进度，交接、帖子、全文 [#{cid}]"
+    return [{"path": f"【任务板 {tag}】", "desc": head + "\n" + body}]
+
+
+BOARD_WHAT = 40  # 事由只留这么多字（#2407：12-05 一条事由 300 多字，整板 3 千字）
+BOARD_STATUS = 60  # 进度同上；#1372 要的「做到哪」留着，长的按编号取全文
+
+
+def _cut(x, n):
+    x = (x or "-").strip()
+    return x if len(x) <= n else x[:n] + "…"
+
+
+def board_row(i):
+    """任务板一件一行：编号、事由、进度、谁、暂停/待办；交接路径、帖子链接、模型这些进全文。"""
+    pz = f"｜暂停：{_cut(i.get('pause_why') or i['paused'], BOARD_STATUS)}" if i.get("paused") else ""
+    return f"#{i['id']} {_cut(i.get('what'), BOARD_WHAT)}｜{_cut(i.get('status'), BOARD_STATUS)}｜{i.get('who') or '-'}{pz}"
 
 
 # ---- 记忆论坛（推送的条带编号，agent 用 memvote.py 投票；照 ExpeL §4.2 / ACE §3.1）----

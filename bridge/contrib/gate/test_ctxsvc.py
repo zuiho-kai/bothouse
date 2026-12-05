@@ -679,9 +679,27 @@ class T(unittest.TestCase):
             f.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs), encoding="utf-8")
             got = ctxsvc.corrected_items("", "discord:b")
             self.assertEqual([w["path"] for w in got], ["【今天别的频道用户纠正过的】"])
-            self.assertEqual(got[0]["desc"], "- 「别的频道说的」（11-23 13:10）")
-            self.assertEqual(got[0]["rows"][0]["id"], "txt:" + ctxsvc.hashlib.sha1("「别的频道说的」（11-23 13:10）".encode()).hexdigest()[:16])
-            self.assertEqual(ctxsvc.corrected_items("long", "discord:b")[0]["desc"], "- 「对别的角色说的」")
+            self.assertEqual(got[0]["desc"], "别的频道今天 1 条，和这轮有关再取\n- 「别的频道说的」（11-23 13:10）")
+            self.assertNotIn("rows", got[0], "#2407：整块正文，交 as_doc 折成标题")
+            self.assertIn("- 「对别的角色说的」", ctxsvc.corrected_items("long", "discord:b")[0]["desc"])
+            # #2407：「无」、NO_REPLY 这种空行不算一条；全空就不推
+            f.write_text(json.dumps({"at": 2000, "bot": "x", "key": "discord:a", "lines": ["无。", "- 无。", "NO_REPLY"]},
+                                    ensure_ascii=False) + "\n", encoding="utf-8")
+            self.assertEqual(ctxsvc.corrected_items("x", "discord:b"), [])
+
+    def test_corrected_block_folds_to_title(self):
+        # #2407 推改取：别频道纠正折成「标题 — 一句话 [#编号]」，正文 ctx 取得回
+        with tempfile.TemporaryDirectory() as d:
+            p = patch.object(ctxsvc, "store_dir", return_value=Path(d))
+            p.start()
+            self.addCleanup(p.stop)
+            body = "别的频道今天 3 条，和这轮有关再取\n" + "\n".join(f"- 「第 {i} 条纠正" + "很长" * 40 + "」" for i in range(3))
+            got = ctxsvc.only_new({"wiki": [{"path": ctxsvc.CORRECTED_HEAD, "desc": body}]},
+                                  {"key": "discord:z", "bot": "", "epoch": "c1"})["wiki"]
+            item = [w for w in got if w["path"] == ctxsvc.CORRECTED_HEAD][0]
+            self.assertNotIn("第 1 条纠正", item["desc"])
+            cid = re.search(r"\[#([0-9a-f]{8})\]", item["desc"]).group(1)
+            self.assertIn("第 1 条纠正", (Path(d) / f"{cid}.md").read_text(encoding="utf-8"))
 
 class PushSentence(unittest.TestCase):
     """推送 = 帖标题 + 命中那楼的一整句（用户 11-30 定），去掉路径、哈希、内部记号，不在句中截断。"""
