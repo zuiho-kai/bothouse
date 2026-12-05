@@ -59,6 +59,10 @@ test('#2404 chatTasks keeps this channel and its workspaces, maps states and mem
   assert.equal(by[6].status, 'done');
   assert.equal(by[6].updated_at, new Date(2026, 11, 5, 11, 30).getTime() / 1000);
   assert.equal(by[9].owner, 'grok娘', 'a board name with no DSH member stays as written');
+  // An item with no `at` (team_task_board.go:37 is optional) never starts at epoch 0 (「用时 499020 小时」).
+  assert.equal(by[5].created_at, 1790000000, 'no at: the earliest known time stands in');
+  assert.equal(by[6].created_at, new Date(2026, 11, 5, 11, 30).getTime() / 1000);
+  assert.equal(by[4].created_at, NOW.getTime() / 1000, 'nothing known: now');
   assert.deepEqual(chatTasks(undefined, { chatId: 3, chatOf, members }, NOW), [], 'bridge down: empty board');
 });
 

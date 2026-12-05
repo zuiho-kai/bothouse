@@ -54,10 +54,13 @@ export function chatTasks(items, { chatId, chatOf, members }, now = new Date()) 
     const room = here.find(id => id !== chatId) ?? here[0];
     const owner = memberOf(it.who, members);
     const by = memberOf(it.dispatcher || it.assigner, members);
-    const created = boardTime(it.at, now) ?? 0;
     const paused = PARKED.has(it.state) ? (boardTime(it.paused_at, now) ?? Math.floor(now.getTime() / 1000)) : null;
     const done = it.state === 'done' ? boardTime(it.done_at, now) : null;
     const progress = typeof it.progress_at === 'number' && it.progress_at > 0 ? Math.floor(it.progress_at) : null;
+    // `at` is optional on the board (team_task_board.go:37, e.g. an item first written paused); without it the
+    // earliest time we do know stands in, never 0, which the page would show as 「用时 499020 小时」.
+    const known = [paused, done, progress, it.returned_at ? Number(it.returned_at) : null].filter(v => typeof v === 'number' && v > 0);
+    const created = boardTime(it.at, now) ?? (known.length > 0 ? Math.min(...known) : Math.floor(now.getTime() / 1000));
     tasks.push({
       id: Number(it.id), room_id: room, parent_task: null,
       title: String(it.name || it.what || ''),
