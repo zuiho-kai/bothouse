@@ -163,6 +163,9 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 	// separately in finishWorkspaceReportTurn.
 	// The first line's #id and sentence are posted as written (team_exit_headline.go); once the
 	// bounces stop waking the bot, a reply still without them takes the old path (legacy).
+	if kind == team.ExitKindReport {
+		body = team.FoldExitLength(body) // #2410: sentences past the limit go to the details
+	}
 	var problems []string
 	var hid int
 	var hline string

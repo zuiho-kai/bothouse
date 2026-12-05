@@ -337,8 +337,23 @@ func reportCheckCommand(args []string, stdin io.Reader, out, errOut io.Writer) i
 	if *selfRoute {
 		problems = team.SelfRouteProblems(string(draft))
 	} else {
+		// #2410: what the program can settle (blockers from the vent list, sentences past the limit,
+		// evidence shared across rows) is done in the draft file, not sent back.
+		vents := taskVents(reportTaskID(string(draft)))
+		if folded, notes := team.FoldReportDraft(string(draft), vents); len(notes) > 0 {
+			draft = []byte(folded)
+			if p := fs.Arg(0); p != "" && p != "-" {
+				if err := os.WriteFile(p, draft, 0o644); err != nil {
+					fmt.Fprintln(errOut, err)
+					return 2
+				}
+			}
+			for _, n := range notes {
+				fmt.Fprintln(out, "程序已处理："+n)
+			}
+		}
 		problems = team.ReportPreflight(string(draft), notes)
-		problems = append(problems, team.VentReportProblems(string(draft), taskVents(reportTaskID(string(draft))))...)
+		problems = append(problems, team.VentReportProblems(string(draft), vents)...)
 	}
 	if len(problems) == 0 {
 		fmt.Fprintln(out, "OK：桥会转发这条")
