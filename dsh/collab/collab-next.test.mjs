@@ -44,7 +44,7 @@ test('#2404 /collab/next: shell page, its script and sheet; /collab unchanged; s
     const html = await shell.text();
     assert.match(html, /<title>bothouse 频道<\/title>/);
     assert.match(html, /<div id="root"><\/div>/);
-    assert.match(html, /<script src="collab\/next\/app\.js"><\/script>/, 'relative to <base>, so /dsh/collab/next loads /dsh/collab/next/app.js');
+    assert.match(html, /s\.src = 'collab\/next\/app\.js'/, 'relative to <base>, so /dsh/collab/next loads /dsh/collab/next/app.js');
     // Same prefix rule as page.html ROOT: '' direct, '/dsh' through the panel proxy.
     const rule = /var root = \(location\.pathname\.match\((.+?)\) \|\| \['', ''\]\)\[1\];/.exec(html);
     assert.ok(rule, 'the shell computes the prefix');

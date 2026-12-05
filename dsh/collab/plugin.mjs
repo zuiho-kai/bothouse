@@ -74,7 +74,9 @@ const NEXT_PAGE = `<!doctype html>
 </head>
 <body>
 <div id="root"></div>
-<script src="collab/next/app.js"></script>
+<!-- Added by script, not <script src>: the preload scanner would fetch a static src against the page URL
+     (/collab/collab/next/app.js, 404) before the <base> above exists. -->
+<script>var s = document.createElement('script'); s.src = 'collab/next/app.js'; document.body.appendChild(s);</script>
 </body>
 </html>
 `;
