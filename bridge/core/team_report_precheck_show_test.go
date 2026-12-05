@@ -428,7 +428,7 @@ func TestLeadAcceptPromptJudgesOnlyAgainstTheWords(t *testing.T) {
 	}
 	body := "[report] #5 背景：x\n做了什么：做了\n要你做的：没有\n给你的：" + img + "\n我加的：无"
 	got := leadAcceptPrompt(dir, "<#1>", "橘", body, 5, "", "", "", "", 0, false) + heldMediaPrompt(nil, body)
-	for _, want := range []string{"格式、截图、CI、成品文件在不在，交回时程序已经查过", "你只判一件事：成品合不合用户原话", "引不出原话或验收标准的，不能打回", "- " + img, "ws-pass --id 5", "ws-forward --id 5"} {
+	for _, want := range []string{"格式、截图、CI、成品文件在不在，交回时程序已经查过", "你只判一件事：成品合不合用户原话", "交回是方案或改法清单", "③这些问题上面有没有同一个更上游的原因", "引不出原话或验收标准的，不能打回", "- " + img, "ws-pass --id 5", "ws-forward --id 5"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("prompt lacks %q:\n%s", want, got)
 		}
