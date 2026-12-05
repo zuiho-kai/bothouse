@@ -767,6 +767,15 @@
   .wel-step.has-prompt { flex-wrap: wrap; }
   .wel-prompt { flex-basis: 100%; min-width: 0; margin-top: 2px; white-space: normal; font-size: var(--fs-xs); color: var(--muted); }
   .wel-prompt pre { margin: 4px 0; padding: 8px 10px; border-radius: var(--r-sm); background: var(--hover); color: var(--text); white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.5; user-select: all; }
+  /* #2384 DSH CLI 接 API 小表单 */
+  .dsh-api { flex-basis: 100%; min-width: 0; display: flex; flex-direction: column; gap: 8px; margin-top: 4px; white-space: normal; }
+  .dsh-api .seg { display: flex; gap: 6px; }
+  .dsh-api .seg button { flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--r-xs); background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+  .dsh-api .seg button.on { border-color: var(--accent); color: var(--text-strong); background: var(--hover); }
+  .dsh-api input { width: 100%; box-sizing: border-box; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--r-xs); background: var(--surface-subtle); color: var(--text); font: inherit; font-size: 12.5px; }
+  .dsh-api .hint { font-size: var(--fs-xs); color: var(--muted); line-height: 1.5; }
+  .dsh-api .err { font-size: var(--fs-xs); color: var(--danger, #e5484d); }
+  .dsh-api .row { display: flex; gap: 6px; justify-content: flex-end; }
   /* #2373 左下角「本机命令行已就绪」和成员栏「＋ 添加 AI 队友」都打开安装列表 */
   .pane-foot .foot-open { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; }
   .pane-foot .foot-open:hover span:last-child { color: var(--accent); text-decoration: underline; }
@@ -1226,6 +1235,8 @@ const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh']; // 默认的四家
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
 // #2348：没装的点「安装」由桥在后台跑各家官方安装（桥 core/setup_cli_install.go，插件 cli-install.mjs 转调；管理页同一套），这里只显示进度；装不上才给命令自己装。
 state.aiPrompts = {}; // #2373 cli → 点开的「给 AI 的提示词」全文（安装中每秒重画，不能丢）
+state.loggingIn = {}; // #2384 cli → true：点了「一键登录」、后台登录还没结束
+state.dshApi = { open: false, mode: 'official', base: '', key: '', busy: false, err: '' }; // #2384 DSH CLI 的「接 API」表单（重画引导时不能丢）
 state.installs = {}; // cli → { state: 'running' | 'done' | 'failed', elapsed_s, line, error, typed }，来自 /collab/api/clis/install
 const GUIDE_KEY = 'bothouse.guide.collapsed';
 state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
@@ -1245,7 +1256,7 @@ function cliCard(cli) {
   const check = state.cliCheck, m = agentOf(cli), c = check?.all?.find(x => x.cli === cli) ?? check?.clis?.find(x => x.cli === cli), name = CLI_LABEL[cli] || cli;
   if (!check) return { cli, m, kind: 'scan', desc: `正在检查本机的 ${name} 装没装、登没登录…` };
   if (!c?.installed) return { cli, m, kind: 'missing', desc: `这台电脑上没找到 ${name}（不影响其他已经连好的）。` };
-  if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，尚未登录。点击「一键登录」并按提示完成登录。` };
+  if (m?.login || c.login === 'not_logged_in') return { cli, m, kind: 'login', desc: `${name} 已安装，尚未登录。${cli === 'dsh' ? '点击「接 API」，填 DeepSeek 官方 Key，或中转站地址 + Key。' : '点击「一键登录」并按提示完成登录。'}` };
   if (!m) return check.clis?.some(x => x.cli === cli) ? { cli, m, kind: 'scan', desc: `${name} 已安装，正在加进频道…` } : { cli, m, kind: 'connect', desc: `${name} 已安装，点「连接」加进频道。` };
   return { cli, m, kind: 'ready', desc: m.online ? `${m.name} 在线，@ 提到它即可对话。` : `${m.name} 已加入频道，正在启动。` };
 }
@@ -1326,8 +1337,51 @@ async function checkClis() {
 }
 async function loginCli(cli, btn) {
   btn.disabled = true; btn.textContent = '正在打开登录…';
-  try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); btn.textContent = '登录完成后点击「重新检测」'; }
+  // #2384：登录在后台跑，登完桥推一条 clis 事件（见 es.onmessage），页面当场重新检测，不用再点「重新检测」。
+  try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); state.loggingIn[cli] = true; btn.textContent = '等你在浏览器里登录完…'; }
   catch (e) { btn.disabled = false; btn.textContent = '一键登录'; alert('没能打开登录：' + e.message); }
+}
+
+// #2384 DSH CLI 没有「登录」可跑：大多数人接 DeepSeek 官方 API 或中转站（照 cc-switch：provider = 地址 + key；官方只填 key）。
+// 桥把它写进用户自己的 DSH 配置（POST /collab/api/clis/dsh-api → 桥 /setup/dsh/api），写完重新检测，卡就从「需登录」变过去。key 不回显、不进日志。
+async function saveDshApi() {
+  const f = state.dshApi;
+  if (f.busy) return;
+  document.activeElement?.blur?.(); // 输入框还聚焦着时引导不重画（见 renderGuide），先放开
+  const key = f.key.trim(), base = f.base.trim();
+  if (f.mode === 'relay' && !base) { f.err = '请填中转站地址'; return renderGuide(); }
+  if (!key) { f.err = '请填 API Key'; return renderGuide(); }
+  f.busy = true; f.err = ''; renderGuide();
+  try {
+    await api(ROOT + '/collab/api/clis/dsh-api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: f.mode, api_key: key, ...(f.mode === 'relay' ? { base_url: base } : {}) }) });
+    state.dshApi = { open: false, mode: f.mode, base: f.mode === 'relay' ? base : '', key: '', busy: false, err: '' };
+    await checkClis();
+  } catch (e) { f.busy = false; f.err = '没能保存：' + e.message; renderGuide(); }
+}
+function dshApiForm() {
+  const f = state.dshApi, box = el('div', 'dsh-api');
+  const seg = el('div', 'seg');
+  for (const [mode, label] of [['official', '官方 DeepSeek'], ['relay', '中转站']]) {
+    const b = el('button', f.mode === mode ? 'on' : '', label); b.type = 'button'; b.disabled = f.busy;
+    b.onclick = () => { f.mode = mode; f.err = ''; renderGuide(); };
+    seg.append(b);
+  }
+  box.append(seg);
+  if (f.mode === 'relay') {
+    const base = el('input'); base.type = 'text'; base.placeholder = '中转站地址，如 https://你的中转站/anthropic'; base.value = f.base; base.autocomplete = 'off'; base.spellcheck = false; base.setAttribute('aria-label', '中转站地址');
+    base.oninput = () => { f.base = base.value; };
+    box.append(base, el('div', 'hint', '填中转站的 Anthropic 接口地址（DSH 走 Anthropic 协议）。'));
+  }
+  const key = el('input'); key.type = 'password'; key.placeholder = 'API Key'; key.value = f.key; key.autocomplete = 'off'; key.setAttribute('aria-label', 'API Key');
+  key.oninput = () => { f.key = key.value; };
+  key.onkeydown = e => { if (e.key === 'Enter') saveDshApi(); };
+  box.append(key);
+  if (f.err) box.append(el('div', 'err', f.err));
+  const row = el('div', 'row');
+  const cancel = el('button', 'btn-ghost', '取消'); cancel.type = 'button'; cancel.disabled = f.busy; cancel.onclick = () => { f.open = false; f.key = ''; f.err = ''; renderGuide(); };
+  const save = el('button', 'btn-primary', f.busy ? '保存中…' : '保存'); save.type = 'button'; save.disabled = f.busy; save.onclick = saveDshApi;
+  row.append(cancel, save); box.append(row);
+  return box;
 }
 
 async function connectCli(cli, btn) {
@@ -1406,10 +1460,10 @@ function guideRow(c) {
   const DESC = {
     connect: '已安装，尚未连接',
     ready: c.m?.online ? '已连接 · 点击可更换头像、修改人设、查看额度' : '已登录，正在启动 · 点击查看资料',
-    login: '已安装，尚未登录', missing: '本机尚未安装', scan: '正在检查本机…',
+    login: c.cli === 'dsh' ? '已安装，还没接 API' : '已安装，尚未登录', missing: '本机尚未安装', scan: '正在检查本机…',
   };
   const desc = el('div', 'wel-desc', DESC[c.kind]);
-  txt.append(el('div', 'wel-name', done ? `连接 ${name}` : c.kind === 'login' ? `登录 ${name}` : c.kind === 'missing' ? `安装 ${name}` : `连接 ${name}`), desc);
+  txt.append(el('div', 'wel-name', done ? `连接 ${name}` : c.kind === 'login' ? (c.cli === 'dsh' ? `接 API · ${name}` : `登录 ${name}`) : c.kind === 'missing' ? `安装 ${name}` : `连接 ${name}`), desc);
   const end = el('div', 'wel-end');
   if (done) {
     row.type = 'button'; row.setAttribute('aria-label', `${name} 已连接，点击查看资料`);
@@ -1419,8 +1473,13 @@ function guideRow(c) {
   } else if (c.kind === 'connect') {
     const go = el('button', 'btn-primary', '连接'); go.type = 'button'; go.onclick = () => connectCli(c.cli, go);
     end.append(go);
+  } else if (c.kind === 'login' && c.cli === 'dsh') {
+    // DSH CLI 没有一键登录可跑：接官方 DeepSeek API 或中转站
+    const go = el('button', 'btn-primary', state.dshApi.open ? '收起' : '接 API'); go.type = 'button';
+    go.onclick = () => { state.dshApi.open = !state.dshApi.open; renderGuide(); };
+    end.append(go);
   } else if (c.kind === 'login') {
-    const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
+    const go = el('button', 'btn-primary', state.loggingIn[c.cli] ? '等你在浏览器里登录完…' : '一键登录'); go.type = 'button'; go.disabled = !!state.loggingIn[c.cli]; go.onclick = () => loginCli(c.cli, go);
     end.append(go);
   } else if (c.kind === 'missing') {
     const job = state.installs[c.cli];
@@ -1452,6 +1511,7 @@ function guideRow(c) {
   } else end.append(el('span', 'wel-wait', '请稍候…'));
   row.append(faceImg(guideFace(c.m, c.cli), 'wel-ico'), txt, end);
   // #2373 提示词整行放在这一行下面，不和右边按钮挤
+  if (c.kind === 'login' && c.cli === 'dsh' && state.dshApi.open) { row.classList.add('has-prompt'); row.append(dshApiForm()); }
   if (c.kind === 'missing' && state.aiPrompts[c.cli] && !['running', 'done'].includes(state.installs[c.cli]?.state)) { row.classList.add('has-prompt'); row.append(aiPromptBox(c.cli)); }
   return row;
 }
@@ -1459,6 +1519,7 @@ let guideMoreOpen = false; // 「更多命令行」展开着：装的时候页�
 function renderGuide() {
   const log = $('log');
   let g = $('guide');
+  if (g && document.activeElement?.tagName === 'INPUT' && document.activeElement.closest('.dsh-api')) return; // #2384 正在填 API 表单：别重画把输入框和光标弄丢
   const want = guideWanted(), collapsed = guideCollapsed();
   const pill = $('guideToggle');
   pill.hidden = state.guest || state.room == null;
@@ -2114,6 +2175,8 @@ async function catchUp() {
 }
 
 function connect() {
+  // #2384：用户在别处（自己开终端）登完切回来，有「需登录」的卡就再查一次。
+  window.addEventListener('focus', () => { if (!state.guest && cliCards().some(c => c.kind === 'login')) checkClis(); });
   const es = new EventSource(ROOT + '/collab/api/events');
   es.onopen = () => { catchUp().catch(console.warn); loadAccounts(); };
   es.onmessage = (e) => {
@@ -2122,6 +2185,7 @@ function connect() {
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
     else if (ev.type === 'members') { const grew = ev.members.length !== state.members.length; state.members = ev.members; renderMembers(); refreshFaces(); drawProfile(); if (grew) loadAccounts(); }
     else if (ev.type === 'accounts') loadAccounts();
+    else if (ev.type === 'clis') { delete state.loggingIn[ev.cli]; checkClis(); }
     else if (ev.type === 'lead') { state.leadId = ev.effective_lead_id ?? ev.lead_id; drawProfile(); }
     else if (ev.type === 'guests') { state.guests = ev.guests || []; renderMembers(); } // #2186 二审 P2-2: friends show at once
     else if (ev.type === 'joins') renderJoins(ev.joins || []);

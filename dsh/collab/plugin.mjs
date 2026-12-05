@@ -767,6 +767,9 @@ export async function apply(ctx, rawConfig) {
         ...(ACCOUNT_CLIS[cli] ? accounts.loginHooks(cli) : {}),
         onTerminal: () => { line = loginLine(room, `未能自动打开 ${name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录。`, line); },
       }).then(result => {
+        // #2384: tell the page the login ended, like codex app-server's account/login/completed notification: the page
+        // checks again at once instead of showing 一键登录 until the user clicks 重新检测.
+        hub.emit({ type: 'clis', cli, login: result });
         if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
         for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
         bridge.sync();
@@ -774,6 +777,18 @@ export async function apply(ctx, rawConfig) {
         line = loginLine(room, `${name} 已登录，现在可以 @ 它了。`, line);
       });
       return { started: true };
+    });
+    // #2384: the page's 接 API for a DSH CLI shown 需登录: it has no sign-in to run, most people use DeepSeek's own API or
+    // a relay (cc-switch's provider = base_url + key). The bridge writes it into the user's DSH home (the one the member
+    // runs on); the key goes straight there and is not logged or sent back.
+    if (path === '/collab/api/clis/dsh-api' && req.method === 'POST') return withBody(req, res, async body => {
+      const mode = body?.mode === 'relay' ? 'relay' : 'official';
+      const answer = await bridge.api('POST', 'setup/dsh/api', { mode, api_key: String(body?.api_key ?? ''), ...(mode === 'relay' ? { base_url: String(body?.base_url ?? '') } : {}) });
+      if (!answer) throw new CollabError('bridge-unreachable', '没连上本机的 Bothouse，请确认它在运行');
+      if (!answer.ok) throw new CollabError('bad-request', answer.error ?? `保存失败（${answer.status}）`);
+      for (const m of store.members()) if (m.cli === 'dsh') hub.setLogin(m.id, undefined);
+      bridge.sync();
+      return { saved: true, login: answer.data?.login ?? null };
     });
     // #2348: 安装 (POST) and its progress (GET ?cli=), polled by the page while it runs.
     if (path === '/collab/api/clis/install' && req.method === 'POST') return withBody(req, res, async body => {
