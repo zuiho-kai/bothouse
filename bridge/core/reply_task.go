@@ -180,7 +180,7 @@ func (e *Engine) noteTurnHandoffs(sessionKey string, msgIDs []string, start time
 		return
 	}
 	for _, it := range readTeamTaskBoard(e.team.dir) {
-		if it.Chat != chat || !boardItemSince(it, start) || !e.speaksForWork(&it) {
+		if it.Chat != chat || !boardItemSince(it, start) || !speaksForWork(e, &it) {
 			continue
 		}
 		for _, id := range msgIDs {
@@ -259,14 +259,10 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 		return
 	}
 	msg.Reference.task = e.replyTaskOf(msg.Reference.ID)
-	e.chainReplyTask(msg)
-}
-
-// chainReplyTask ties a user's reply in a chat channel to the work its quote belongs to, so the
-// bot's answer to it (turnReplyTask) belongs there too and a reply to that answer reaches the work
-// again (#2386: 12-05 16:15 the user replied to 彩虹猫's progress answer about #2346; the answer
-// was tied to nothing, the words stayed with her and she did the work herself).
-func (e *Engine) chainReplyTask(msg *Message) {
+	// #2386 (12-05 16:15): the user's reply is tied to the work its quote belongs to, so the bot's
+	// answer to it (composeTurnResult: replyTaskBoard of the turn's message) belongs there too and
+	// a reply to that answer — e.g. a progress answer — reaches the workspace again. Only the bot
+	// that speaks for the work records it, and only in a chat channel.
 	t := msg.Reference.task
 	if t == nil || t.board <= 0 || msg.MessageID == "" || !msg.steersWork() {
 		return
@@ -278,19 +274,9 @@ func (e *Engine) chainReplyTask(msg *Message) {
 	if _, inWorkspace := e.workspaceOwner(ch); ch == "" || inWorkspace {
 		return
 	}
-	if it := e.boardItemByID(t.board); it == nil || it.DoneAt != "" || !e.speaksForWork(it) {
-		return
+	if it := e.boardItemByID(t.board); it != nil && it.DoneAt == "" && speaksForWork(e, it) {
+		e.noteReplyTask(msg.MessageID, t.board)
 	}
-	e.noteReplyTask(msg.MessageID, t.board)
-}
-
-// turnReplyTask: what a chat turn posts belongs to the work its message was about — a reply to
-// that work (chainReplyTask) or a turn that handed it over (noteTurnHandoffs).
-func (e *Engine) turnReplyTask(p Platform, replyCtx any, msgID string) any {
-	if b := e.replyTaskBoard(msgID); b > 0 {
-		return e.recordReplyTask(p, replyCtx, b)
-	}
-	return replyCtx
 }
 
 // replyForwardPrefix marks a user's reply handed to a running workspace: it changes the work.
@@ -324,7 +310,7 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 		return
 	}
 	it := e.boardItemByID(t.board)
-	if it == nil || it.DoneAt != "" || it.Where == "" || !e.speaksForWork(it) {
+	if it == nil || it.DoneAt != "" || it.Where == "" || !speaksForWork(e, it) {
 		return
 	}
 	// Work paused on its own question (ws-up --ask) waits for exactly this reply: ws-forward

@@ -137,7 +137,7 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	if ask.Reference.task == nil || ask.Reference.task.board != 7 {
 		t.Fatalf("reply to the task message not tied: %+v", ask.Reference.task)
 	}
-	rc := e.turnReplyTask(p, "chat1", ask.MessageID)
+	rc := e.recordReplyTask(p, "chat1", e.replyTaskBoard(ask.MessageID))
 	if err := p.Send(context.Background(), rc, "正在真机上跑着"); err != nil {
 		t.Fatal(err)
 	}

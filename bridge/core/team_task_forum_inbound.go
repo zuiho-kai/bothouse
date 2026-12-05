@@ -72,7 +72,7 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		return nil, false
 	}
 	it := e.taskForumReplyItem(board)
-	peerNames, hasPeers := e.taskForumPeerNames()
+	peerNames, hasPeers := taskForumPeerNames(e)
 	owned := taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), matched, it)
 	if it == nil {
 		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
@@ -93,7 +93,7 @@ func taskForumHosts(s *taskForumState, platform, guild, channel string) bool {
 
 // taskForumPeerNames: the bot projects running in this process besides e (hasPeers false when
 // there is no relay manager to ask).
-func (e *Engine) taskForumPeerNames() (peerNames []string, hasPeers bool) {
+func taskForumPeerNames(e *Engine) (peerNames []string, hasPeers bool) {
 	hasPeers = e.relayManager != nil
 	if hasPeers {
 		for _, peer := range e.taskForumPeers() {
@@ -107,8 +107,8 @@ func (e *Engine) taskForumPeerNames() (peerNames []string, hasPeers bool) {
 // item it for the bridge — the bot that handed it over (Dispatcher), else the lead. The same rule
 // picks who answers in the item's task post (taskForumPostOwned). #2386: user replies to work
 // 彩虹猫 handed over in her own channel were only forwarded by the lead (鲸鱼娘), so none went.
-func (e *Engine) speaksForWork(it *teamTaskBoardItem) bool {
-	peerNames, hasPeers := e.taskForumPeerNames()
+func speaksForWork(e *Engine, it *teamTaskBoardItem) bool {
+	peerNames, hasPeers := taskForumPeerNames(e)
 	return taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), nil, it)
 }
 
