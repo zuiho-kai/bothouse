@@ -309,6 +309,7 @@ export async function apply(ctx, rawConfig) {
   } });
   // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
   const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
+    found: async cli => (await bridge.localClis())?.find(c => c?.agent_type === AGENT[cli])?.home || undefined,
     onChange: () => hub.emit({ type: 'accounts' }) });
   const pushAccount = (m) => { if (ACCOUNT_CLIS[m.cli]) bridge.accountHome(m.id, accounts.activeHome(m.cli)).catch(() => {}); };
   gateway.onAdmit = (m) => { if (m.kind === 'dsh' || m.kind === undefined) { const row = store.members().find(x => x.id === m.id); if (row) pushAccount(row); } };
@@ -857,7 +858,7 @@ export async function apply(ctx, rawConfig) {
       const cli = String(body?.cli ?? '');
       if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能切账号');
       let dir;
-      try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
+      try { dir = await r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
       const members = store.members().filter(x => x.cli === cli);
       const took = await Promise.all(members.map(x => r.bridge.accountHome(x.id, dir)));
       return { cli, active: body?.id || null, members: members.length, applied: took.filter(Boolean).length };
