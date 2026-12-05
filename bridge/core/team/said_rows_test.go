@@ -26,3 +26,51 @@ func TestSaidRowsReportProblems(t *testing.T) {
 		t.Fatal("old handoff without a checklist is not checked")
 	}
 }
+
+func TestSaidNamedObjects(t *testing.T) {
+	cases := map[string][]string{
+		"claude code 还有 anti-gravity cli 之类的呢 会出现这个问题吗": {"anti-gravity"},
+		"让mythos 看看怎么全都搞过来":                             {"mythos"},
+		"漏了 issue #2609":                                {"#2609"},
+		"好的谢谢，辛苦了":                                      nil,
+		"<@1468663018463301632> 你先跟我对齐一下":               nil,
+		"改成 “黑名单” 就行，用 gpt5 试":                          {"黑名单", "gpt5"},
+	}
+	for q, want := range cases {
+		got := SaidNamedObjects(q)
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%q: got %v want %v", q, got, want)
+		}
+	}
+}
+
+func TestSaidNamedMissing(t *testing.T) {
+	notes := "用户原话逐条：\n- 「claude code 还有 anti-gravity cli 之类的呢 会出现这个问题吗」—— （待填：做到没有、证据）\n- 「让mythos 看看怎么全都搞过来」—— （待填：做到没有、证据）\n"
+	bad := "用户原话逐条：\n- 「claude code 还有 anti-gravity cli 之类的呢 会出现这个问题吗」—— 答：Claude Code 不会；那台机器没装它，没核（/Users/x/a.log）\n- 「让mythos 看看怎么全都搞过来」—— 无关\n"
+	p := strings.Join(SaidRowsReportProblems(notes, bad), "\n")
+	if !strings.Contains(p, "缺：anti-gravity") || strings.Contains(p, "mythos") {
+		t.Fatalf("got %s", p)
+	}
+	ok := strings.Replace(bad, "那台机器没装它，没核", "Antigravity 在测试机真装核过", 1)
+	if p := SaidRowsReportProblems(notes, ok); p != nil {
+		t.Fatalf("want none, got %v", p)
+	}
+}
+
+// Real rows of #2397 / #2401 (12-05): the first-round answer 「没装、没核」 never named Antigravity
+// and was bounced by the lead; the second-round answers name it and must pass.
+func TestSaidNamedReplay2397(t *testing.T) {
+	notes := "用户原话逐条：\n- 「根因 别家的登录别也给我搞得登不上」—— （待填）\n- 「claude code 还有 anti-gravity cli 之类的呢 会出现这个问题吗」—— （待填）\n"
+	first := "用户原话逐条：\n- 「根因 别家的登录别也给我搞得登不上」—— 做到：已改成照 CLI 自己的规则（/Users/x/after2.log）\n- 「claude code 还有 anti-gravity cli 之类的呢 会出现这个问题吗」—— 答：Claude Code 不会；那台机器没装它，没核（/Users/x/a.log）\n"
+	if p := strings.Join(SaidRowsReportProblems(notes, first), ""); !strings.Contains(p, "缺：anti-gravity") {
+		t.Fatalf("first round must be bounced naming anti-gravity: %q", p)
+	}
+	second := strings.Replace(first, "那台机器没装它，没核", "Antigravity 在 winlocal 真装核过，登录存系统凭据", 1)
+	if p := SaidRowsReportProblems(notes, second); p != nil {
+		t.Fatalf("second round must pass: %v", p)
+	}
+	same := "用户原话逐条：\n- 「claude code 还有 anti-gravity cli 之类的呢 会出现这个问题吗」—— 做到（同一句重发）：/Users/x/a.log\n"
+	if p := SaidRowsReportProblems("用户原话逐条：\n- 「claude code 还有 anti-gravity cli 之类的呢 会出现这个问题吗」—— （待填）\n", same); p != nil {
+		t.Fatalf("same-as-above row must pass: %v", p)
+	}
+}
