@@ -29,24 +29,24 @@ func TestDepsReadyWakesLeadOnce(t *testing.T) {
 	}
 	st := &teamChatState{}
 	done(`{"id":61}`, `{"id":65,"auto_pruned":"闲置 24 小时"}`)
-	e.wakeDepsReady(st, []teamTaskBoardItem{c, other, pruned}, now)
+	wakeDepsReady(e, st, []teamTaskBoardItem{c, other, pruned}, now)
 	if len(*calls) != 0 {
 		t.Fatalf("only #61 closed (and #65 pruned): no wake, got %+v", *calls)
 	}
 	done(`{"id":61}`, `{"id":62}`, `{"id":65,"auto_pruned":"闲置 24 小时"}`)
-	if !e.wakeDepsReady(st, []teamTaskBoardItem{c, other, pruned}, now) {
+	if !wakeDepsReady(e, st, []teamTaskBoardItem{c, other, pruned}, now) {
 		t.Fatal("state changed on the wake")
 	}
 	if len(*calls) != 1 || (*calls)[0].chat != chat || (*calls)[0].board != 63 || !strings.Contains((*calls)[0].prompt, "#61、#62") {
 		t.Fatalf("one wake for #63, got %+v", *calls)
 	}
-	e.wakeDepsReady(st, []teamTaskBoardItem{c, other, pruned}, now.Add(time.Minute))
+	wakeDepsReady(e, st, []teamTaskBoardItem{c, other, pruned}, now.Add(time.Minute))
 	path := filepath.Join(dir, "lead"+teamChatStateExt)
 	st.Since = now
 	if b, err := json.MarshalIndent(st, "", "  "); err != nil || os.WriteFile(path, b, 0o600) != nil {
 		t.Fatal(err)
 	}
-	e.wakeDepsReady(loadTeamChatState(path), []teamTaskBoardItem{c, other, pruned}, now.Add(time.Hour))
+	wakeDepsReady(e, loadTeamChatState(path), []teamTaskBoardItem{c, other, pruned}, now.Add(time.Hour))
 	if len(*calls) != 1 {
 		t.Fatalf("rescan and restart do not wake again, got %d", len(*calls))
 	}

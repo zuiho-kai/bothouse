@@ -239,13 +239,13 @@ func depsWokeKey(it teamTaskBoardItem) string {
 	return fmt.Sprintf("%d@%s", it.ID, strings.Join(deps, ","))
 }
 
-// wakeDepsReady (#2619, fan-out → fan-in): an item with depends_on wakes its chat's lead once, as
+// wakeDepsReady (#2619; a package function: Engine is at its method ceiling, fan-out → fan-in): an item with depends_on wakes its chat's lead once, as
 // soon as every prerequisite is closed (board done / accepted moved it to board-done.jsonl; an
 // auto-pruned row is not work done). It runs in the board pass, which follows a write of
 // board.jsonl within teamBoardFileCheck, so the next step starts within about a second of the last
 // acceptance, whatever else runs in the chat (keep-running waits for the whole chat to go idle).
 // The key in st.DepsWoke keeps a restart or rescan from waking it twice. Reports whether st changed.
-func (e *Engine) wakeDepsReady(st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
+func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
 	changed := false
 	open := map[int]bool{}
 	var waiting []teamTaskBoardItem

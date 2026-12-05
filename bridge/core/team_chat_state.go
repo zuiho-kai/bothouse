@@ -154,7 +154,7 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 	if e.wakeKeepRunning(st, items, now) {
 		changed = true
 	}
-	if e.wakeDepsReady(st, items, now) {
+	if wakeDepsReady(e, st, items, now) {
 		changed = true
 	}
 	for k, at := range st.StuckWoke {
