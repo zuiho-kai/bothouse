@@ -1701,13 +1701,14 @@ BOARD_STATUS = 60  # 进度同上；#1372 要的「做到哪」留着，长的�
 
 
 def _cut(x, n):
-    x = (x or "-").strip()
+    x = str(x or "-").strip()
     return x if len(x) <= n else x[:n] + "…"
 
 
 def board_row(i):
     """任务板一件一行：编号、事由、进度、谁、暂停/待办；交接路径、帖子链接、模型这些进全文。"""
-    pz = f"｜暂停：{_cut(i.get('pause_why') or i['paused'], BOARD_STATUS)}" if i.get("paused") else ""
+    why = i.get("pause_why") or (i["paused"] if isinstance(i.get("paused"), str) else "")  # paused 也可能是 True
+    pz = (f"｜暂停：{_cut(why, BOARD_STATUS)}" if why else "｜暂停") if i.get("paused") else ""
     return f"#{i['id']} {_cut(i.get('what'), BOARD_WHAT)}｜{_cut(i.get('status'), BOARD_STATUS)}｜{i.get('who') or '-'}{pz}"
 
 
