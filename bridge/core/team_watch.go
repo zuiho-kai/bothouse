@@ -699,6 +699,18 @@ func (w *handoffWatch) taskLeftWorkspace(key string, h TeamHandoff) bool {
 	return err == nil && t.ID == h.Board && !inWork
 }
 
+// taskInWorkspace reports whether the bridge's authoritative task store still
+// records h.Board as actively in work on workspace key.
+func (w *handoffWatch) taskInWorkspace(key string, h TeamHandoff) bool {
+	if h.Board <= 0 || w.e == nil || w.e.dataDir == "" {
+		return false
+	}
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	t, inWork, err := teamTaskInWorkOnLocked(w.e.dataDir, h.Board, key)
+	return err == nil && t.ID == h.Board && inWork
+}
+
 // watchHistoryLimit: how many recent posts of the workspace channel a check reads (one request;
 // Discord's maximum per request).
 const watchHistoryLimit = 100
