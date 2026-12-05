@@ -27,6 +27,7 @@ import { detectClis, handler as clisHandler } from './clis.mjs';
 import { LeadState } from './lead-state.mjs';
 import { Attachments, DEFAULT_MAX_UPLOAD_BYTES, INLINE_IMAGE, MAX_BOT_ATTACHMENT_BYTES, formatBytes } from './attachments.mjs';
 import { DeskEvents, DESK_NAMES_FILE, deskRoute } from './desk.mjs';
+import { chatTasks } from './bridge-tasks.mjs';
 import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
@@ -625,6 +626,17 @@ export async function apply(ctx, rawConfig) {
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
     if (path === '/collab/next' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', NEXT_PAGE);
     if (Object.hasOwn(NEXT_FILES, path) && req.method === 'GET') return nextFile(res, path);
+    // #2404: the channel's task board, the bridge's own board (GET /team/board) placed and stated by the bridge.
+    // Not in guestMay: a guest gets 403. The bridge down or off = an empty board, not an error.
+    const tasksOf = /^\/collab\/api\/rooms\/([1-9]\d*)\/tasks$/.exec(path);
+    if (tasksOf !== null && req.method === 'GET') {
+      const roomId = Number(tasksOf[1]);
+      if (store.room(roomId) === undefined) return json(res, 404, { error: '频道不存在' });
+      const chatId = store.settingsRoom(roomId);
+      const chatOf = id => (store.room(id) === undefined ? undefined : store.settingsRoom(id));
+      return r.bridge.teamBoard().then(items => json(res, 200, { chat_id: chatId,
+        tasks: chatTasks(items, { chatId, chatOf, members: hub.memberView() }) }));
+    }
     if (path === '/collab/api/personas' && req.method === 'GET') return r.bridge.personas(url.searchParams.get('lang') ?? 'zh').then(list => json(res, 200, list));
     if (path === '/collab/api/state' && req.method === 'GET') {
       if (guest(req)) {

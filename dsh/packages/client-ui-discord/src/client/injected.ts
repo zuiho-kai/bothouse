@@ -47,5 +47,12 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     withdrawMessage: channels.actions.withdrawMessage,
     // #2404: 新手引导 / 安装 (guide/), shown wherever the host answers /collab/api/clis/check.
     guide: channels.actions.guide,
+    // #2404: the old page's accounts card, quota, join requests and inbox badge.
+    listAccounts: channels.actions.listAccounts,
+    selectAccount: channels.actions.selectAccount,
+    addAccount: channels.actions.addAccount,
+    memberQuota: channels.actions.memberQuota,
+    decideJoin: channels.actions.decideJoin,
+    inboxCount: channels.actions.inboxCount,
   }
 }
