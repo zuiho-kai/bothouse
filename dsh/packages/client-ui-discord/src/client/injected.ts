@@ -45,5 +45,12 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     retryMessage: channels.actions.retryMessage,
     editMessage: channels.actions.editMessage,
     withdrawMessage: channels.actions.withdrawMessage,
+    // #2404: the old page's accounts card, quota, join requests and inbox badge.
+    listAccounts: channels.actions.listAccounts,
+    selectAccount: channels.actions.selectAccount,
+    addAccount: channels.actions.addAccount,
+    memberQuota: channels.actions.memberQuota,
+    decideJoin: channels.actions.decideJoin,
+    inboxCount: channels.actions.inboxCount,
   }
 }
