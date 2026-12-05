@@ -103,7 +103,7 @@ export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck
                   <span className={css.stepIcon} aria-hidden="true">✎</span>
                   <span className={css.rowText}>
                     <span className={css.rowTitle}>{t('guideFirstTitle')}</span>
-                    <span className={css.rowDesc}>{talked ? (firstText !== undefined ? t('guideFirstDesc', { text: firstText }) : t('guideFirstNone')) : t('guideFirstNone')}</span>
+                    <span className={css.rowDesc}>{talked ? t('guideFirstDone') : t('guideFirstNone')}</span>
                   </span>
                 </div>}
             {talked && <span className={css.done}>✓</span>}

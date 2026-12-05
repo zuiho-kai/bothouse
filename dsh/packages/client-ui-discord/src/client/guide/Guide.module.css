@@ -334,13 +334,17 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
 .dialogHead h2 { margin: 0; }
 
 /* Bottom of the channel column: sticks to the column's bottom edge while the room list scrolls. */
+/* The channel column becomes a column box so the foot sits at its bottom-left even when the list is short. */
+:global(nav):has(> .foot) { display: flex; flex-direction: column; }
+:global(nav):has(> .foot) > * { flex-shrink: 0; }
+
 .foot {
   position: sticky;
   bottom: -16px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  margin: 8px -8px -16px;
+  margin: auto -8px -16px;
   padding: 8px 12px 10px;
   border-top: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
