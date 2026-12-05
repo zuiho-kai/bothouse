@@ -262,7 +262,7 @@ func TestQueuedMessageEventMarksPerson(t *testing.T) {
 	e := &Engine{dataDir: dir, name: "p"}
 	person := queuedMessage{human: true, userName: "zuiho_kai", content: "别再催了", msgSessionKey: "discord:3", queueOrder: 1}
 	bot := queuedMessage{human: false, userName: "鲸鱼娘", content: "橘一直在等你一个字", msgSessionKey: "discord:3", queueOrder: 2}
-	e.emitQueuedMessageEvent("iKey", &person)
+	emitQueuedMessageEvent(e, "iKey", &person)
 	if m := mergeQueued([]queuedMessage{person, bot}); m.human {
 		t.Fatal("a batch with a bot's message is marked as the person's")
 	}

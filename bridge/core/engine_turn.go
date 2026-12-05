@@ -123,7 +123,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// before the agent (cold) starts; a bridge killed mid-turn leaves it on disk.
 	journalTurnID := e.journalTurnBegin(msg, interactiveKey, workspaceDir, session)
 	if msg.inputTurn == nil {
-		e.emitMessageEvent(msg)
+		emitMessageEvent(e, msg)
 	}
 	defer e.journalTurnEnd(journalTurnID)
 
@@ -1145,7 +1145,7 @@ func scheduledRunEnv(env []string, sessionKey string) []string {
 // session takes them in (emitQueuedMessageEvent; #2410: they were not on it, so a seal could not tell which
 // corrections the person wrote).
 // human: a person sent it (not a teammate bot, guest, timer or cron).
-func (e *Engine) emitMessageEvent(msg *Message) {
+func emitMessageEvent(e *Engine, msg *Message) {
 	trig := turnTriggerOf(msg)
 	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": trig,
 		"human": msg.steersWork() && trig == TurnTriggerUser})
@@ -1153,7 +1153,7 @@ func (e *Engine) emitMessageEvent(msg *Message) {
 
 // emitQueuedMessageEvent is emitMessageEvent for a queued message when the running session takes it in
 // (its content final: a timer's backfill is added at dequeue). The role status is left as the turn set it.
-func (e *Engine) emitQueuedMessageEvent(sessionKey string, q *queuedMessage) {
+func emitQueuedMessageEvent(e *Engine, sessionKey string, q *queuedMessage) {
 	if e == nil || e.dataDir == "" {
 		return
 	}
