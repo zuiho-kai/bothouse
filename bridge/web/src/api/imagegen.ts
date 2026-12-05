@@ -1,4 +1,5 @@
 import api from './client';
+import { withBase } from '@/lib/basePath';
 
 // 生图 (#150 第 c 项): the opt-in image generator behind [image_gen].
 // The backend never sends a picture anywhere: it writes a file and answers its path,
@@ -26,6 +27,15 @@ export interface ImageGenState {
 }
 
 export const getImageGen = () => api.get<ImageGenState>('/image-gen');
+
+export async function getSavedImage(url: string, signal: AbortSignal): Promise<Blob> {
+  const response = await fetch(withBase(url), {
+    headers: { Authorization: `Bearer ${api.getToken()}` },
+    signal,
+  });
+  if (!response.ok) throw new Error(response.statusText);
+  return response.blob();
+}
 
 /** Draw one picture. Costs one API call, which is why the panel asks before calling it. */
 export const drawImage = (prompt: string) => api.post<ImageGenResult>('/image-gen', { prompt });
