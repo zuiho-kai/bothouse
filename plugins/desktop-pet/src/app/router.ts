@@ -10,6 +10,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { serveOverlay } from '../host/overlay.ts';
 import type { RegisteredRoute } from '../standalone/context.ts';
 import { boundedRequest, MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES } from '../standalone/request-body.ts';
 import { rejectRequest, type RequestSecurity } from '../standalone/request-security.ts';
@@ -85,6 +86,7 @@ export function startRouter(
     }
 
     const dispatch = async (request: IncomingMessage): Promise<void> => {
+      if (serveOverlay(request, res, url.pathname)) return;
       const assets: Record<string, readonly [string, string]> = {
         '/standalone-ai/settings.js': [settingsScript, 'text/javascript'],
         '/standalone-ai/settings.css': [settingsStyle, 'text/css'],

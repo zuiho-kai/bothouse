@@ -177,6 +177,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	s.mux.HandleFunc("/input/", s.handleInputLookup)
 	s.mux.HandleFunc("/model/info", s.handleModelInfo) // maomao fork: agents switch their own model
 	s.mux.HandleFunc("/model/set", s.handleModelSet)
+	s.mux.HandleFunc("/proactive/level", s.handleProactiveLevel)      // #2313: `bothouse proactive level` (proactive_level.go)
 	s.mux.HandleFunc("/session/new", s.handleSessionNew)              // `cc-connect session new --after-turn` (session_reset.go)
 	s.mux.HandleFunc("/channel/create", s.handleChannelCreate)        // `bothouse channel create` (team_channel.go)
 	s.mux.HandleFunc("/team/workspace/new", s.handleTeamWorkspaceNew) // team mode D (team_workspace_api.go)
@@ -459,7 +460,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	// #1866: one door for every way a scheduled turn can post — text, images/files, audio, video
 	// and TTS. Before this, a voice message sent with `--audio` slipped past the outbox.
 	if ob := engine.outbox(); ob != nil && proactiveFrom != "" && req.TaskText == nil {
-		if why := ob.checkSend(proactiveFrom, req.SessionKey); why != "" {
+		if why := ob.checkSend(proactiveFrom, req.SessionKey, req.Message); why != "" {
 			slog.Info("proactive: send refused", "from", proactiveFrom, "to", req.SessionKey, "why", why)
 			http.Error(w, why, http.StatusTooManyRequests)
 			return
@@ -617,6 +618,7 @@ type CronAddRequest struct {
 	Poll        bool              `json:"poll,omitempty"` // exec is a check script; prompt (optional) is what the agent gets on a change
 	SessionMode string            `json:"session_mode,omitempty"`
 	Mode        string            `json:"mode,omitempty"`
+	Model       string            `json:"model,omitempty"` // new_per_run only (CronJob.Model)
 	TimeoutMins *int              `json:"timeout_mins,omitempty"`
 }
 
@@ -687,6 +689,10 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := jobModelNeedsNewSession(req.Model, req.SessionMode, req.Exec); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	job := &CronJob{
 		ID:          GenerateCronID(),
 		Project:     project,
@@ -704,6 +710,7 @@ func (s *APIServer) handleCronAdd(w http.ResponseWriter, r *http.Request) {
 		Poll:        req.Poll,
 		SessionMode: NormalizeCronSessionMode(req.SessionMode),
 		Mode:        req.Mode,
+		Model:       strings.TrimSpace(req.Model),
 		TimeoutMins: req.TimeoutMins,
 	}
 	job.CreatedAt = time.Now()
@@ -881,6 +888,21 @@ func (s *APIServer) handleCronEdit(w http.ResponseWriter, r *http.Request) {
 
 // ── Timer API ─────────────────────────────────────────────────
 
+// jobModelNeedsNewSession: a job's own model only applies to a fresh session each run (the
+// shared chat session stays on the chat's model), and a shell job has no model at all.
+func jobModelNeedsNewSession(model, sessionMode, execCmd string) error {
+	if strings.TrimSpace(model) == "" {
+		return nil
+	}
+	if execCmd != "" && sessionMode == "" {
+		return fmt.Errorf("model is for prompt jobs; a shell job does not call a model")
+	}
+	if NormalizeCronSessionMode(sessionMode) != "new_per_run" {
+		return fmt.Errorf("model needs session_mode new-per-run: a shared session stays on the chat's model")
+	}
+	return nil
+}
+
 // TimerAddRequest is the JSON body for POST /timer/add.
 type TimerAddRequest struct {
 	Project      string `json:"project"`
@@ -894,6 +916,7 @@ type TimerAddRequest struct {
 	Mute         bool   `json:"mute,omitempty"`
 	SessionMode  string `json:"session_mode,omitempty"`
 	Mode         string `json:"mode,omitempty"`
+	Model        string `json:"model,omitempty"` // new_per_run only (TimerJob.Model)
 	TimeoutMins  *int   `json:"timeout_mins,omitempty"`
 	InjectIfBusy bool   `json:"inject_if_busy,omitempty"`
 	Handoff      bool   `json:"handoff,omitempty"`
@@ -937,6 +960,10 @@ func (s *APIServer) handleTimerAdd(w http.ResponseWriter, r *http.Request) {
 
 	fireAt, err := ParseDelayOrTime(req.Delay)
 	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := jobModelNeedsNewSession(req.Model, req.SessionMode, req.Exec); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -986,6 +1013,7 @@ func (s *APIServer) handleTimerAdd(w http.ResponseWriter, r *http.Request) {
 		Mute:         req.Mute,
 		SessionMode:  req.SessionMode,
 		Mode:         req.Mode,
+		Model:        strings.TrimSpace(req.Model),
 		TimeoutMins:  req.TimeoutMins,
 		InjectIfBusy: req.InjectIfBusy,
 		Handoff:      req.Handoff,

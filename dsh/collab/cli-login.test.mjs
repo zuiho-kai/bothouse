@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CliLogin, geminiChooseGoogle } from './cli-login.mjs';
+import { CliLogin, geminiChooseGoogle, typedLogin, parseDeviceCode, openTerminal } from './cli-login.mjs';
 
 function fakeSpawn(calls, behave) {
   return (cmd, args, opts) => {
@@ -104,4 +104,79 @@ test('#2228: on Windows the login is closed with its whole process tree (the CLI
   const login = new CliLogin({ check: () => ({ codex: logged ? 'logged_in' : 'not_logged_in' }), spawn, platform: 'win32', pollMs: 5 });
   assert.equal(await login.start('codex'), 'logged_in');
   assert.deepEqual(calls[1], ['taskkill', ['/pid', '4321', '/T', '/F']]);
+});
+
+test('#2384: the login runs the CLI the bridge detected (its full path), not whatever `codex` the shell finds first', async () => {
+  const calls = [];
+  let logged = false;
+  const exe = 'C:\\Users\\a b\\AppData\\Roaming\\npm\\codex.cmd';
+  const login = new CliLogin({ check: () => ({ codex: logged ? 'logged_in' : 'not_logged_in' }), locate: async cli => cli === 'codex' ? exe : undefined,
+    spawn: fakeSpawn(calls, c => { logged = true; c.emit('exit', 0); }), platform: 'win32', terminal: () => assert.fail('no terminal') });
+  assert.equal(await login.start('codex'), 'logged_in');
+  assert.deepEqual([calls[0].cmd, calls[0].args, calls[0].opts.shell], [`"${exe}"`, ['login'], true]);
+  const mac = new CliLogin({ check: () => ({ codex: 'logged_in' }), locate: async () => { throw new Error('bridge down'); },
+    spawn: fakeSpawn(calls, c => c.emit('exit', 0)), platform: 'darwin' });
+  assert.equal(await mac.start('codex'), 'logged_in');
+});
+
+const DEVICE_OUT = "Welcome to Codex [v\x1b[90m0.163.0\x1b[0m]\n\nFollow these steps:\n\n1. Open this link in your browser and sign in to your account\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\n\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\n   \x1b[94mK8U0-E3ZF3\x1b[0m\n\n";
+
+test('#2384: parseDeviceCode takes the page and the code out of codex\'s coloured output', () => {
+  assert.deepEqual(parseDeviceCode(DEVICE_OUT), { url: 'https://auth.openai.com/codex/device', code: 'K8U0-E3ZF3' });
+  assert.equal(parseDeviceCode('Welcome to Codex\n'), undefined);
+});
+
+test('#2384: no graphic terminal: codex runs login --device-auth, the page and code go to onDeviceCode, polling goes on', async () => {
+  const calls = [];
+  let logged = false;
+  const codes = [];
+  const spawn = (cmd, args, opts) => {
+    const child = new EventEmitter();
+    child.pid = 2000 + calls.length;
+    child.stdin = Object.assign(new EventEmitter(), { write() {} });
+    child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+    child.kill = () => {};
+    calls.push({ cmd, args });
+    queueMicrotask(() => {
+      if (calls.length === 1) child.emit('exit', 1); // the plain login cannot open a browser
+      else { child.stdout.emit('data', DEVICE_OUT.slice(0, 60)); child.stdout.emit('data', DEVICE_OUT.slice(60)); setTimeout(() => { logged = true; }, 20); }
+    });
+    return child;
+  };
+  const login = new CliLogin({ check: () => ({ codex: logged ? 'logged_in' : 'not_logged_in' }), spawn, platform: 'linux', terminal: () => false, pollMs: 10, locate: () => '/x/codex' });
+  const result = await login.start('codex', { onDeviceCode: c => codes.push(c), onTerminal: () => assert.fail('no terminal') });
+  assert.equal(result, 'logged_in');
+  assert.deepEqual(calls.map(c => [c.cmd, c.args]), [['/x/codex', ['login']], ['/x/codex', ['login', '--device-auth']]]);
+  assert.deepEqual(codes, [{ url: 'https://auth.openai.com/codex/device', code: 'K8U0-E3ZF3' }]);
+});
+
+test('#2384: no graphic terminal: another CLI gets the command to run by hand (with the detected path), polling goes on; no hook = failed', async () => {
+  let logged = false;
+  const spawn = () => { const c = new EventEmitter(); c.stdin = new EventEmitter(); c.kill = () => {}; queueMicrotask(() => c.emit('exit', 1)); return c; };
+  const mk = () => new CliLogin({ check: () => ({ claudecode: logged ? 'logged_in' : 'no' }), spawn, platform: 'linux', terminal: () => false, pollMs: 10, locate: () => '/opt/my tools/claude' });
+  const cmds = [];
+  const p = mk().start('claude', { onManual: c => { cmds.push(c); setTimeout(() => { logged = true; }, 20); } });
+  assert.equal(await p, 'logged_in');
+  assert.deepEqual(cmds, ["'/opt/my tools/claude' auth login"]);
+  logged = false;
+  assert.equal(await mk().start('claude'), 'failed');
+});
+
+test('#2384: typedLogin puts the detected path in front; Windows opens the window with the command inside quotes', () => {
+  assert.equal(typedLogin('codex', {}, 'win32', 'C:\\Program Files\\nodejs\\codex.cmd'), '"C:\\Program Files\\nodejs\\codex.cmd" login');
+  assert.equal(typedLogin('claude', { CLAUDE_CONFIG_DIR: '/a' }, 'darwin', '/u/claude'), "CLAUDE_CONFIG_DIR='/a' /u/claude auth login");
+  assert.equal(typedLogin('antigravity', {}, 'darwin', '/u/agy'), '/u/agy');
+  const seen = [];
+  assert.equal(openTerminal('set "X=1" && codex login', { spawn: (c, a, o) => { seen.push([c, a, o]); return new EventEmitter(); }, platform: 'win32' }), true);
+  assert.deepEqual(seen[0][1], ['/d', '/c', 'start "" cmd /k "set "X=1" && codex login"']);
+});
+
+test('#2384: an agy window is opened with the detected path in its command', async () => {
+  const typed = [];
+  const login = new CliLogin({ check: () => ({}), terminal: c => { typed.push(c); return true; }, platform: 'darwin', pollMs: 10, locate: () => '/u/agy' });
+  let opened = false;
+  login.start('antigravity', { onTerminal: () => { opened = true; } });
+  await new Promise(r => setTimeout(r, 30));
+  assert.equal(opened, true);
+  assert.deepEqual(typed, ['/u/agy']);
 });

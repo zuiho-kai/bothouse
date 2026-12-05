@@ -136,12 +136,14 @@ def cite(voter, items, key="", agent=""):
                     for cid, v in items])
 
 
-def outcome(items, key="", turn=""):
+def outcome(items, key="", turn="", corrected=False):
     """被引用那轮的结果（MemOS mem_feedback：用户纠正带着那轮用到的记忆编号）：items = [(编号, 1 成功 | -1 失败)]。
-    每次一行 by="outcome"，论坛排序逐行累加成赞、踩（不按一人一票去重）。"""
+    每次一行 by="outcome"，论坛排序逐行累加成赞、踩（不按一人一票去重）。corrected：失败是用户纠正（不是返工、
+    被拦、命令失败），记一次「没管住」（#2311，ctxsvc.exp_misses 数它）。"""
     now = time.strftime("%Y-%m-%d %H:%M:%S")
+    extra = {"corrected": True} if corrected else {}
     return _append([{"t": now, "voter": "user", "id": cid, "vote": v, "by": "outcome", "key": key, "turn": turn,
-                     "agent": "score_night"} for cid, v in items])
+                     "agent": "score_night", **extra} for cid, v in items])
 
 
 def vote(args, voter, key="", agent=""):

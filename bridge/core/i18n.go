@@ -728,6 +728,7 @@ const (
 	MsgTaskRelayFailed              MsgKey = "MsgTaskRelayFailed"
 	MsgTaskReporterMuted            MsgKey = "MsgTaskReporterMuted"
 	MsgTaskListRevision             MsgKey = "task_list_revision"
+	MsgTaskSharedFile               MsgKey = "task_shared_file"
 )
 
 const (
@@ -801,6 +802,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "修訂 v%d · 產物 %d（素材 %d / 交付 %d）",
 		LangJapanese:           "改訂 v%d · 成果物 %d（素材 %d / 納品 %d）",
 		LangSpanish:            "revisión v%d · %d artefactos (%d de entrada / %d de salida)",
+	},
+	MsgTaskSharedFile: {
+		LangEnglish:            "Task %s: %s share file location %q. To verify an earlier revision, check its original delivery or a copy saved at the time.",
+		LangChinese:            "任务 %s 的 %s 共用文件位置 %q。要核实旧版内容，请查看原交付件或当时保留的副本。",
+		LangTraditionalChinese: "任務 %s 的 %s 共用檔案位置 %q。要核實舊版內容，請查看原交付件或當時保留的副本。",
+		LangJapanese:           "タスク %s の %s は同じファイルの場所 %q を参照します。旧版の内容は元の納品物か当時保存したコピーで確認してください。",
+		LangSpanish:            "Tarea %s: %s comparten la ubicación %q. Para verificar una revisión anterior, consulte la entrega original o una copia guardada entonces.",
 	},
 	MsgQuotaLeadRestored: {
 		LangEnglish:            "Quota recovered: %s is primary again.",

@@ -34,16 +34,6 @@ const watchWakeSettleGrace = 2 * time.Minute
 // the 15s turn-end delay, which would poll a workspace for the whole grace.
 const watchWakeRetry = time.Minute
 
-// watchStalledGrace: a run bgrun marked stalled keeps a live process, and bgrun has already
-// woken the session once about that stall and will wake it again when the command exits. Until
-// this long after the marker, such a run is still work the workspace is waiting for (12-03
-// #2300: a replay was marked stalled at 15:06, the woken workspace answered "still running",
-// but the watch counted the stall as no progress, woke it twice and escalated at 15:08; the
-// replay exited at 15:10 and woke the workspace itself). Past the grace (three of bgrun's
-// 10-minute windows after the marker) the #2231 rule stands: a run that never recovered is not
-// work, whatever the process says.
-var watchStalledGrace = 30 * time.Minute
-
 type watchIdleState struct {
 	Returned bool      `json:"returned,omitempty"`
 	Ended    time.Time `json:"ended,omitzero"`
@@ -549,14 +539,9 @@ func (e *Engine) backgroundRunsDir() string {
 // however quiet its log (#1972: a long build or test that prints nothing for ten minutes was taken
 // for idle and the workspace was told to carry on; 11-20 #1807 got 35 such wakes in 15 minutes).
 // bgrun's own timeout ends a hung command, and its exit wakes the session.
-// A run bgrun marked stalled (its log stopped growing, or fell under a tenth of its best rate over
-// ten minutes; contrib/lead/bgrun _stall_watch) is not running work: 12-01 #2231, a vote job's
-// output fell from 3000 lines per ten minutes to 11, the live process renewed the ten-minute
-// check for half an hour and nobody was told. bgrun wakes the session once; from then on the
-// watch judges the workspace as if nothing ran, and its nudge and escalation follow as usual.
-// That wake is also the difference between a stall and a wait (#2300): when the process is still
-// alive and bgrun's wake went out, the session has been told and a second wake only nags it
-// while the command runs; the run counts as waiting until watchStalledGrace ends.
+// A stalled marker does not change that (12-04 #2321): bgrun already wakes the session once when
+// the output stops (contrib/lead/bgrun _stall_watch), but the process is still there, so the watch
+// counts it as work and neither nudges nor escalates. Only the exit record ends the run.
 func (e *Engine) watchBackgroundRun(key string) string {
 	dir := e.backgroundRunsDir()
 	runs, err := os.ReadDir(dir)
@@ -572,15 +557,6 @@ func (e *Engine) watchBackgroundRun(key string) string {
 		if _, err := os.Stat(filepath.Join(d, "exit")); err == nil {
 			continue
 		}
-		if fi, err := os.Stat(filepath.Join(d, "stalled")); err == nil {
-			// #2300: bgrun already told the session about this stall and will tell it again
-			// when the command exits; while it runs, nudge and escalation only interrupt a
-			// workspace that is waiting. Past watchStalledGrace the #2231 rule returns.
-			if time.Since(fi.ModTime()) < watchStalledGrace && backgroundRunAlive(d) && backgroundRunStallWoke(d) {
-				return r.Name()
-			}
-			continue
-		}
 		if backgroundRunAlive(d) {
 			return r.Name()
 		}
@@ -593,13 +569,6 @@ func backgroundRunAlive(d string) bool {
 	raw, _ := os.ReadFile(filepath.Join(d, "pid"))
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
 	return pid > 0 && processAlive(pid)
-}
-
-// backgroundRunStallWoke: bgrun's wake for this run reached the session (its stall notice;
-// the completion one is written after exit and is not read here).
-func backgroundRunStallWoke(d string) bool {
-	b, err := os.ReadFile(filepath.Join(d, "wake"))
-	return err == nil && strings.Contains(string(b), "叫醒成功")
 }
 
 // backgroundRunStartedSince: session key started a bgrun run at or after since (the turn's start).

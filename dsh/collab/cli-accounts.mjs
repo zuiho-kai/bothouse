@@ -173,13 +173,13 @@ export class CliAccounts {
   async who(cli, dir) {
     const env = { ...this.env, [ACCOUNT_CLIS[cli].var]: dir };
     if (cli === 'claude') {
-      const r = await runCli(this.spawn, this.platform, 'claude', ['auth', 'status'], env);
+      const r = await runCli(this.spawn, this.platform, await this.login?.bin?.('claude') ?? 'claude', ['auth', 'status'], env);
       let st;
       try { st = JSON.parse(r.out.slice(r.out.indexOf('{'))); } catch { return undefined; }
       return st?.loggedIn ? { email: st.email ?? '', org: st.orgId ?? '' } : undefined;
     }
     if (cli === 'codex') {
-      const r = await runCli(this.spawn, this.platform, 'codex', ['login', 'status'], env);
+      const r = await runCli(this.spawn, this.platform, await this.login?.bin?.('codex') ?? 'codex', ['login', 'status'], env);
       if (r.code !== 0) return undefined;
       let auth = {};
       try { auth = JSON.parse(readFileSync(join(dir, 'auth.json'), 'utf8')); } catch {}

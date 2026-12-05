@@ -38,7 +38,7 @@ func runTimer(args []string) {
 }
 
 func runTimerAdd(args []string) {
-	var project, sessionKey, delay, atTime, prompt, execCmd, desc, dataDir, sessionMode string
+	var project, sessionKey, delay, atTime, prompt, execCmd, desc, dataDir, sessionMode, model string
 	var timeoutMins *int
 	var mute, silent, injectIfBusy, handoff, forward, guard bool
 	var replyBoard int
@@ -90,6 +90,11 @@ func runTimerAdd(args []string) {
 			if i+1 < len(args) {
 				i++
 				sessionMode = args[i]
+			}
+		case "--model":
+			if i+1 < len(args) {
+				i++
+				model = args[i]
 			}
 		case "--timeout-mins":
 			if i+1 < len(args) {
@@ -184,6 +189,9 @@ func runTimerAdd(args []string) {
 	}
 	if sessionMode != "" {
 		body["session_mode"] = sessionMode
+	}
+	if model != "" {
+		body["model"] = model
 	}
 	if injectIfBusy {
 		body["inject_if_busy"] = true
@@ -458,6 +466,7 @@ Options:
       --exec <command>       Shell command (runs directly, mutually exclusive with --prompt)
       --desc <text>          Short description
       --session-mode <mode>  reuse (default) or new-per-run
+      --model <id>           Model this run starts on, whatever the chat is on (needs --session-mode new-per-run)
       --timeout-mins <n>     Max minutes to wait per run (0 = no limit; default 30)
       --mute                 Suppress all messages (start + result)
       --silent               Suppress timer start notification (result still sent)

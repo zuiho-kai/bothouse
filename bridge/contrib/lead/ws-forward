@@ -11,6 +11,7 @@
 #   --id 按任务板编号认这件活（验收提示给的就是它）；--notes 也认路径栏里的 PR/分支/提交链接（#1371）。
 #   --notes 转给那份交接对应的工作区（ws-up 给聊天频道的提示里会带上）；不给就转给最近一次交接。
 #   --interrupt 用户改了要求：工作区正在跑就插进当前这一轮（timer --inject-if-busy），提示让它先停下按旧要求做的部分。
+#     转话带了用户新原话时不写也插（#2358）。
 #     桥在用户回复某件活的汇报时自动带上它（reply_task.go forwardReplyToWorkspace）。来源：用户 10-30 复盘，改需求没转进工作区。
 # 桥扣着这件活的文字 [report] 等主角色验收时（core/team_report_accept.go），转话即打回：照常转给工作区返工，
 # 送到后让桥丢掉那份汇报不贴（bothouse report reject）；没送到就不丢，超时照贴。来源：用户 11-09「工作群返回你要看一眼」，打回用 ws-forward。
@@ -88,7 +89,10 @@ def timer_cmd(ws: str, path: str, summary: str, interrupt: bool = False, project
     cmd = [_team.cc_bin() or "cc-connect", "timer", "add", "-p", project, "-s", ws if ":" in ws else f"discord:{ws}", "--delay", "1s", "--timeout-mins", "0",
            "--forward", "--desc", "工作区转交", "--prompt", wake_prompt(path, summary, interrupt, ids, new_words)]
     # 延迟一律 1 秒（timer 只收正数）：转过去的话不用等，原先不打断的转话写死等一分钟（#1732）
-    if interrupt:  # 工作区正在跑就插进当前这一轮，不排到它跑完之后
+    # 工作区正在跑就插进当前这一轮，不排到它跑完之后。带用户新原话的转话也一样：提示要它 5 分钟内回一句，
+    # 排到这一轮跑完才到就回不了；原先只认转话人手写的 --interrupt，Claude 有钩子提醒、彩虹猫（agy）没有，
+    # 12-04 22:26 用户「跑完确定搞完记得释放」在工作区排了十几分钟（#2358，用户「打断有点笨 老排队」）。
+    if interrupt or new_words:
         cmd.insert(cmd.index("--timeout-mins"), "--inject-if-busy")
     return cmd
 

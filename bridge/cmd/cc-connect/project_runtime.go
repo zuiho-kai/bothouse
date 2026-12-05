@@ -64,6 +64,13 @@ func (rt *projectRuntime) setReady(ready bool) {
 	rt.mu.Unlock()
 }
 
+// runningEngines returns every running engine without changing the runtime's state.
+func (rt *projectRuntime) runningEngines() []*core.Engine {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]*core.Engine(nil), rt.all...)
+}
+
 // stopAccepting ends hot loading (shutdown) and returns every running engine, hot-loaded ones included.
 func (rt *projectRuntime) stopAccepting() []*core.Engine {
 	rt.mu.Lock()

@@ -228,6 +228,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"handoff":      runHandoff,
 	"cron":         runCron,
 	"model":        runModel,
+	"proactive":    runProactive,
 	"workspace":    runWorkspace,
 	"channel":      runChannel,
 	"ctx":          runCtx,
@@ -344,6 +345,12 @@ func runMain() {
 		printUsage()
 		os.Exit(1)
 	}
+	// #2373: an AI told to install bothouse starts it from its own shell; inside Codex's no-network sandbox the bridge
+	// can reach no platform and install no CLI. Say so and stop, so the agent reruns it outside the sandbox.
+	if marker := core.CodexSandboxNoNetwork(os.Getenv); marker != "" {
+		fmt.Fprint(os.Stderr, core.SandboxStartRefusal(marker))
+		os.Exit(4)
+	}
 
 	// Only the server owns the daemon log. Agent-side commands can inherit
 	// CC_LOG_FILE while running in a read-only sandbox.
@@ -402,10 +409,15 @@ func runMain() {
 	}
 
 	cfg, err := config.Load(configPath)
+	// #2349: a config that does not load goes back to the last one roles answered on; the owner is told once platforms are up.
+	if err != nil && core.LoadLastGoodConfigFallback(configPath, err, func(p string) error { _, lerr := config.Load(p); return lerr }) {
+		cfg, err = config.Load(configPath)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config (%s): %v\n", configPath, err)
 		os.Exit(1)
 	}
+	core.InitLineHealth(configPath)
 
 	config.ConfigPath = configPath
 	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
@@ -591,12 +603,6 @@ func runMain() {
 		os.Exit(1)
 	}
 
-	// installed agent tools are also shared skills, so a rewritten persona cannot make a role forget them
-	if names, err := core.SyncAgentToolSkills(cfg.DataDir); err != nil {
-		slog.Warn("agent tools: shared skills update failed", "error", err)
-	} else if len(names) > 0 {
-		slog.Info("agent tools: shared skills up to date", "skills", names)
-	}
 	// a wizard-made main wiki runs its own copy of the wiki programs: bring it to this build's (#1650)
 	if updated, err := core.SyncRoleWikiPrograms(cfg.DataDir); err != nil {
 		slog.Warn("wiki programs: role install update failed", "error", err)
@@ -609,12 +615,6 @@ func runMain() {
 		slog.Info("wiki programs: main wiki bin updated to this build")
 	}
 	if cronStore != nil {
-		// an install from before the wizard added the wiki / forum jobs without a default channel gets them now, once
-		if added, err := core.EnsureWizardWikiCron(cfg.DataDir, core.CronOfStore(cronStore), subWikiScript(cfg)); err != nil {
-			slog.Warn("wiki cron: upgrade check failed", "error", err)
-		} else if len(added) > 0 {
-			slog.Info("wiki cron: added on upgrade", "jobs", added)
-		}
 		// jobs made with an unchecked PATH python get the product one (#2184); off the start path, it may download
 		go func() {
 			if changed, err := core.RefreshWikiCronPython(cfg.DataDir, core.CronOfStore(cronStore)); err != nil {
@@ -637,6 +637,42 @@ func runMain() {
 	}
 
 	heartbeatSched.Start()
+
+	// #2353: what may wait on a download (uv for the agent tools, the product Python for the wiki jobs) runs
+	// off the start path: on a fresh install the Python download took ~95 s, and the management API, cron and
+	// timers waited for it, so the channel page's first check said the bridge was not up. Cron jobs go through
+	// the scheduler, so ones added now run without a restart.
+	go func() {
+		// installed agent tools are also shared skills, so a rewritten persona cannot make a role forget them
+		if names, err := core.SyncAgentToolSkills(cfg.DataDir); err != nil {
+			slog.Warn("agent tools: shared skills update failed", "error", err)
+		} else if len(names) > 0 {
+			slog.Info("agent tools: shared skills up to date", "skills", names)
+		}
+		if cronStore == nil {
+			return
+		}
+		cr := core.CronOfStore(cronStore)
+		if cronSched != nil {
+			cr = core.CronOfScheduler(cronSched)
+		}
+		// an install from before the wizard added the wiki / forum jobs without a default channel gets them now, once
+		if added, err := core.EnsureWizardWikiCron(cfg.DataDir, cr, subWikiScript(cfg)); err != nil {
+			slog.Warn("wiki cron: upgrade check failed", "error", err)
+		} else if len(added) > 0 {
+			slog.Info("wiki cron: added on upgrade", "jobs", added)
+		}
+		// setup apply returned before the Python download ended; make the wiki steps it left for later
+		if _, err := core.ProductPython(cfg.DataDir); err != nil {
+			return // the next start tries again
+		}
+		env := core.WizardEnv{Store: configWizardStore{}, DataDir: cfg.DataDir, Cron: cr, WikiSubScript: subWikiScript(cfg)}
+		if done, err := core.ResumePendingWiki(context.Background(), env); err != nil {
+			slog.Warn("wiki pending: resume failed", "error", err)
+		} else if done {
+			slog.Info("wiki pending: the memory wiki and its cron jobs were made")
+		}
+	}()
 
 	// #1825: clear what the bridge's own tools leave behind, tell the owner when the disk runs low
 	if j := newJanitor(cfg, builtProjs, engines); j != nil {
@@ -943,6 +979,8 @@ func runMain() {
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
+	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
+	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
 
 	// After startup, check if we were restarted and queue the success
 	// notification. The engine dispatches it on the first OnPlatformReady
@@ -1908,6 +1946,21 @@ func projectTeamStatus(dataDir string, proj config.ProjectConfig) (dir, name str
 	return dir, name, lead || proj.TeamStatusInject
 }
 
+// teamMemberCount is how many configured projects share proj's team status dir (0 = no team dir).
+func teamMemberCount(dataDir string, projs []config.ProjectConfig, proj config.ProjectConfig) int {
+	dir, _, _ := projectTeamStatus(dataDir, proj)
+	if dir == "" {
+		return 0
+	}
+	n := 0
+	for _, p := range projs {
+		if d, _, _ := projectTeamStatus(dataDir, p); d == dir {
+			n++
+		}
+	}
+	return n
+}
+
 // configuredLeadCandidates is the config.toml lead flags for core.SeedConfiguredLead.
 // team_status_inject marks the primary role; a wizard team's fallback role is injected by
 // projectTeamStatus's wizard defaults, so both layouts produce exactly one candidate.
@@ -2073,6 +2126,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 
 	// Team.
 	engine.SetTeam(projectTeamStatus(cfg.DataDir, proj))
+	core.SetTeamMembers(engine, teamMemberCount(cfg.DataDir, cfg.Projects, proj))
 	engine.SetChannelBoard(proj.ChannelBoard)
 	engine.SetMemoryIndex(proj.MemoryIndex)
 	engine.SetTeamExperience(proj.TeamExperienceDir, proj.PersonalAgents)

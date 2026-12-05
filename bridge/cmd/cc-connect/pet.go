@@ -214,11 +214,19 @@ func petStatus(paths petPaths) {
 	fmt.Printf("not running\nlog: %s\n", paths.logFile)
 }
 
+// developmentPetDir may be set at link time for a local build that runs a source checkout.
+// Release builds leave it empty and use the packaged pet.
+var developmentPetDir string
+
 // findPet returns the command line that runs the bundled pet's standalone mode, installing the
 // package for this version with npm when it is missing or was installed from another package.
 func findPet(paths petPaths) ([]string, error) {
 	node, nodeErr := exec.LookPath("node")
-	if dir := os.Getenv("BOTHOUSE_PET_DIR"); dir != "" {
+	dir := os.Getenv("BOTHOUSE_PET_DIR")
+	if dir == "" && os.Getenv("BOTHOUSE_PET_PACKAGE") == "" {
+		dir = developmentPetDir
+	}
+	if dir != "" {
 		if nodeErr != nil {
 			return nil, fmt.Errorf("node was not found; install Node.js 22.12 or newer")
 		}

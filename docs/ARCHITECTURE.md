@@ -40,6 +40,8 @@
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
+The shared `bridge/platform/livestream` queue is a room-scoped input stage for future livestream adapters. Adapters can push normalized viewer events and pop one entry when ready to submit it to the chat engine. Viewer cooldown and duplicate counts stay with the room queue. Paid chat and gifts share a priority tier, while overflow evicts the oldest ordinary chat if one is pending.
+
 单文件最大（不含测试）：`platform/feishu/feishu.go` 6704 行、`contrib/wiki/llmwiki/ingest.py` 6274、`core/i18n.go` 5164、`config/config.go` 4400、`core/setup_wizard.go` 3068、`contrib/gate/board.py` 2830、`core/team_workspace.go` 2586、`cmd/cc-connect/main.go` 2504。
 
 ## 会话与进程寿命

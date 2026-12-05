@@ -94,5 +94,29 @@ class T(unittest.TestCase):
             self.assertEqual(change, {"lines": 1, "paths": ["guide.md"]})
 
 
+
+class WSGate(unittest.TestCase):
+    """#2386：本频道有工作区在做的活时，聊天频道主会话不开子 agent。"""
+    TASKS = {"tasks": {"7": {"id": 7, "state": "working", "ws": "discord:ws1", "chat": "discord:chat1"},
+                       "8": {"id": 8, "state": "closed", "ws": None, "chat": "discord:chat2"}}}
+
+    def run_gate(self, key, d, st=None):
+        env = {"CC_SESSION_KEY": key, "CC_SCHEDULED_RUN": ""}
+        with patch.dict(os.environ, env), patch.object(drg.datadir, "team_workspaces", return_value=st or self.TASKS):
+            drg.check_ws_gate(d, "开子 agent")
+
+    def test_chat_with_running_work_denied(self):
+        with self.assertRaises(SystemExit):
+            self.run_gate("discord:chat1:u1", {})
+
+    def test_no_running_work_allowed(self):
+        self.run_gate("discord:chat2:u1", {})  # 只有已收口的活
+        self.run_gate("discord:chat3:u1", {})  # 没有活
+
+    def test_subagent_and_workspace_allowed(self):
+        self.run_gate("discord:chat1:u1", {"agent_id": "a1"})
+        st = dict(self.TASKS, handoffs={"discord:chat1": []})  # 当前会话自己就是工作区
+        self.run_gate("discord:chat1:u1", {}, st)
+
 if __name__ == "__main__":
     unittest.main()

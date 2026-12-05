@@ -282,6 +282,16 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			}
 		}
 	}
+	// #2313 跑完再判: the final reply of a frequent scheduled job is judged at the proactive door
+	// (the chat's level, min gap, budget). History keeps it; the chat does not get it.
+	if !isSilent {
+		if ob := e.outbox(); ob != nil {
+			if why := ob.holdReply(turn.sessionKey, baseResponse); why != "" {
+				slog.Info("proactive: reply held after the run", "session", turn.sessionKey, "why", why)
+				isSilent = true
+			}
+		}
+	}
 	if isSilent {
 		// A turn that says nothing leaves nothing: take its progress card (and the thread copy) down.
 		// A workspace keeps it: the user watches the work there (workspace_display.go).
@@ -381,6 +391,10 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turn.state.injectedMsgIDs = nil
 	turn.state.mu.Unlock()
 	e.noteTurnHandoffs(turn.sessionKey, turnMsgIDs, turn.turnStart)
+	// What this turn posts belongs to the work its message was about (#2386, reply_task.go).
+	if b := e.replyTaskBoard(turn.msgID); b > 0 {
+		turn.replyCtx = e.recordReplyTask(p, turn.replyCtx, b)
+	}
 
 	normalizedBaseResponse := strings.TrimSpace(baseResponse)
 	turn.state.mu.Lock()

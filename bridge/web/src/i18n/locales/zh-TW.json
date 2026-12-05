@@ -117,7 +117,7 @@
     "dashboard": "總覽",
     "inbox": "收件匣",
     "roles": "角色",
-    "devices": "設備",
+    "devices": "外接端",
     "apps": "接入應用",
     "plugins": "外掛",
     "projects": "專案",
@@ -221,6 +221,8 @@
     "messageInput": "訊息",
     "delete": "刪除",
     "noSessions": "尚無工作階段",
+    "loadEarlier": "載入更早的訊息",
+    "retryEarlier": "載入失敗，重試",
     "noMessages": "暫無訊息",
     "notLiveHint": "此工作階段目前未活躍，僅在 Agent 執行時才能傳送訊息。",
     "offline": "離線",
@@ -638,7 +640,9 @@
     "hint": "位址可能拼錯了，或這個頁面已經移走。",
     "home": "回首頁"
   },
+  "platformName": { "dsh": "聊天頻道", "cloud_web": "自建平台", "feishu": "飛書", "weixin": "微信", "wecom": "企業微信", "qq": "QQ", "qqbot": "QQ 機器人" },
   "dsh": {
+    "channels": "頻道",
     "readError": "DSH 讀取失敗",
     "stopped": "DSH 未執行",
     "running": "DSH 執行中",
@@ -691,7 +695,7 @@
     "settingsModels": "在 DSH 中进入「设置 → 模型」。",
     "cliScope": "CLI 成员使用本机 CLI 的认证和配置，此处服务商不会更改它们。",
     "bridgeProjects": "桥接项目",
-    "projectScope": "桥接项目将 Agent 和工作区连接到平台；DSH 成员单独管理。",
+    "projectScope": "桥接项目将 Agent 和工作区连接到平台；頻道裡的成員在頻道頁管理。",
     "savedConfigNextTurn": "已儲存設定 · 下一輪前套用",
     "savedRoute": "已儲存的 DSH 路由"
   },

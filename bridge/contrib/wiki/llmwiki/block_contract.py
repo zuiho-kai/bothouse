@@ -434,6 +434,14 @@ def check(repo, coverage, files, kind='ingest'):
     # only for an ancestor of the newest source: a saved candidate's own tree still counts in full.
     newest = coverage['sources'][-1]
     current = Counter(key(row['text']) for row in snapshots[-1])
+    # #2326: where newest main itself has each text. A block main relocated by an ordinary commit (no coverage trailer:
+    # a person or another session moving a page or a line) is placed by main, and main's own snapshot is checked in
+    # full below, so for an older source its new place in main counts as its destination. 12-02 c1dfb0126 moved
+    # finished to-dos to nov01-followups.md and 12-04 moved reads/agents pages into proactive/: the pending
+    # reflections of 12-02 and 12-03 were refused three nights for text main had only moved.
+    main_at = {}
+    for row in snapshots[-1]:
+        main_at.setdefault(key(row['text']), set()).add((row['path'], row['section'], key(row['text'])))
     for sha, snapshot in zip(coverage['sources'], snapshots):
         superseded = sha != newest and subprocess.run(['git', 'merge-base', '--is-ancestor', sha, newest], cwd=repo,
                                                       capture_output=True).returncode == 0
@@ -447,6 +455,8 @@ def check(repo, coverage, files, kind='ingest'):
             if old['id'] in updates or old['id'] in edits:
                 continue
             locations = {(old['path'], old['section'], key(old['text']))}
+            if superseded:
+                locations |= main_at.get(key(old['text']), set())
             todo = list(locations)
             for origin in todo:
                 for destination in relocated.get((origin[0], origin[2]), ()):

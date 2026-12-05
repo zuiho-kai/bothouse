@@ -60,7 +60,7 @@ func closeCronResponseBody(body io.Closer) {
 }
 
 func runCronAdd(args []string) {
-	var project, sessionKey, cronExpr, prompt, execCmd, desc, dataDir, sessionMode, event, match string
+	var project, sessionKey, cronExpr, prompt, execCmd, desc, dataDir, sessionMode, event, match, model string
 	var timeoutMins *int
 	var silent, mute, poll bool
 
@@ -116,6 +116,11 @@ func runCronAdd(args []string) {
 			if i+1 < len(args) {
 				i++
 				sessionMode = args[i]
+			}
+		case "--model":
+			if i+1 < len(args) {
+				i++
+				model = args[i]
 			}
 		case "--timeout-mins":
 			if i+1 < len(args) {
@@ -207,6 +212,9 @@ func runCronAdd(args []string) {
 	}
 	if sessionMode != "" {
 		body["session_mode"] = sessionMode
+	}
+	if model != "" {
+		body["model"] = model
 	}
 	if timeoutMins != nil {
 		body["timeout_mins"] = *timeoutMins
@@ -681,6 +689,7 @@ Options:
       --exec <command>       Shell command (runs directly, mutually exclusive with --prompt)
       --desc <text>          Short description
       --session-mode <mode>  reuse (default) or new-per-run — fresh agent session each run
+      --model <id>           Model each run starts on, whatever the chat is on (needs --session-mode new-per-run)
       --timeout-mins <n>     Max minutes to wait per run (0 = no limit; default 30 if omitted)
       --silent               Suppress cron start notification
       --mute                 Post nothing (no start notification, no output)
@@ -727,6 +736,7 @@ Editable Fields (string):
   work_dir      Working directory for exec
   description   Short description
   session_mode  reuse or new_per_run
+  model         Model each new_per_run run starts on ("" in the job = the chat's model)
 
 Editable Fields (bool: true/false):
   enabled       Enable or disable the task

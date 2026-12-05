@@ -40,6 +40,8 @@ const (
 	GateStatusPythonTooOld  = "python_too_old"
 	GateStatusJevMissing    = "jev_missing"
 	GateStatusOff           = "off"
+	// GateReasonPythonDownloading: POST /setup/gate/start while the first-run Python is still downloading.
+	GateReasonPythonDownloading = "python_downloading"
 )
 
 // UsesLocalGate reports whether a project's gate_url is the gate this machine runs (the URL the
@@ -577,6 +579,11 @@ func (g *GateSupervisor) stopChild() {
 func gateStatusAfterWizard(dataDir string) string {
 	if GateRunning() {
 		return GateStatusRunning
+	}
+	// Never download here: setup apply returns this status to the channel page, which waits 120 s (#2353).
+	// With no Python yet the prefetch is fetching it; the gate starts after the restart.
+	if _, err := ProductPythonReady(dataDir); errors.Is(err, ErrPythonPending) {
+		return GateStatusStarting
 	}
 	if _, reason := GatePrereq(dataDir); reason != "" {
 		return reason

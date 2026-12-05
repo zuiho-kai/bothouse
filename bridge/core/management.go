@@ -108,8 +108,9 @@ type ManagementServer struct {
 	listCCSwitchProviders func() ([]CCSwitchProviderInfo, error)
 
 	// setup wizard (setup_wizard.go)
-	wizardStore   WizardStore
-	wizardDataDir string
+	wizardStore    WizardStore
+	wizardDataDir  string
+	dshWikiImports sync.WaitGroup
 
 	// 接入应用 (#150): config.toml module states, wired by cmd/cc-connect
 	// (management_modules.go). nil = no config read, every row shows not_configured.
@@ -388,10 +389,13 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/setup/dsh/status", m.wrap(m.handleSetupDSHStatus))
 	mux.HandleFunc(prefix+"/setup/dsh/install", m.wrap(m.handleSetupDSHInstall))
 	mux.HandleFunc(prefix+"/setup/dsh/configure", traceDSHRequest(m.wrap(m.handleSetupDSHConfigure)))
+	mux.HandleFunc(prefix+"/setup/dsh/api", m.wrap(m.handleSetupDSHAPI))
 	mux.HandleFunc(prefix+"/setup/dsh/open", traceDSHRequest(m.wrap(m.handleSetupDSHOpen)))
 	mux.HandleFunc(prefix+"/setup/dsh/open-desktop", m.wrap(m.handleSetupDSHOpenDesktop))
 	mux.HandleFunc(prefix+"/setup/state", m.wrap(m.handleSetupState))
 	mux.HandleFunc(prefix+"/setup/clis", m.wrap(m.handleSetupCLIs))
+	mux.HandleFunc(prefix+"/setup/cli/supported", m.wrap(m.handleSetupCLISupported))
+	mux.HandleFunc(prefix+"/setup/cli/install", m.wrap(m.handleSetupCLIInstall))
 	mux.HandleFunc(prefix+"/setup/matrix", m.wrap(m.handleSetupMatrix))
 	mux.HandleFunc(prefix+"/setup/personas", m.wrap(m.handleSetupPersonas))
 	mux.HandleFunc(prefix+"/setup/persona", m.wrap(m.handleSetupPersona))
@@ -1425,15 +1429,14 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 				histLimit = n
 			}
 		}
-		hist := s.GetHistory(histLimit)
-
-		histJSON := make([]map[string]any, len(hist))
-		for i, h := range hist {
-			histJSON[i] = map[string]any{
-				"role":      h.Role,
-				"content":   h.Content,
-				"timestamp": h.Timestamp,
+		before := -1
+		if v := r.URL.Query().Get("history_before"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				mgmtError(w, http.StatusBadRequest, "history_before must be a non-negative index")
+				return
 			}
+			before = n
 		}
 
 		idToKey, activeIDs := e.sessions.SessionKeyMap()
@@ -1444,6 +1447,18 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 		e.interactiveMu.Unlock()
 
 		s.mu.Lock()
+		end := len(s.History)
+		if before >= 0 {
+			if before > end {
+				s.mu.Unlock()
+				mgmtError(w, http.StatusConflict, "history changed; reload the session")
+				return
+			}
+			end = before
+		}
+		start := max(0, end-histLimit)
+		histJSON := make([]HistoryEntry, end-start)
+		copy(histJSON, s.History[start:end])
 		data := map[string]any{
 			"id":               s.ID,
 			"name":             s.Name,
@@ -1457,6 +1472,7 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			"updated_at":       s.UpdatedAt,
 			"history":          histJSON,
 		}
+		data["history_start"] = start
 		s.mu.Unlock()
 
 		if len(sessionKey) > 0 {

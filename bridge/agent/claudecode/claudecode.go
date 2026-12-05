@@ -79,49 +79,40 @@ type Agent struct {
 	mu sync.RWMutex
 }
 
+// Only routing and credential keys mark the provider as host-managed. Model
+// choice keys (ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_*_MODEL*,
+// ANTHROPIC_SMALL_FAST_MODEL, CLAUDE_CODE_SUBAGENT_MODEL) pick a model on
+// whatever provider is already in use: a project that only sets
+// CLAUDE_CODE_SUBAGENT_MODEL on the official subscription must keep the CLI's
+// own login. Marking it host-managed made the CLI report "Not logged in" (#2347).
 var claudeProviderManagedEnvVars = map[string]struct{}{
-	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST":                 {},
-	"CLAUDE_CODE_USE_BEDROCK":                              {},
-	"CLAUDE_CODE_USE_VERTEX":                               {},
-	"CLAUDE_CODE_USE_FOUNDRY":                              {},
-	"ANTHROPIC_BASE_URL":                                   {},
-	"ANTHROPIC_BEDROCK_BASE_URL":                           {},
-	"ANTHROPIC_VERTEX_BASE_URL":                            {},
-	"ANTHROPIC_FOUNDRY_BASE_URL":                           {},
-	"ANTHROPIC_FOUNDRY_RESOURCE":                           {},
-	"ANTHROPIC_VERTEX_PROJECT_ID":                          {},
-	"CLOUD_ML_REGION":                                      {},
-	"ANTHROPIC_API_KEY":                                    {},
-	"ANTHROPIC_AUTH_TOKEN":                                 {},
-	"CLAUDE_CODE_OAUTH_TOKEN":                              {},
-	"AWS_BEARER_TOKEN_BEDROCK":                             {},
-	"ANTHROPIC_FOUNDRY_API_KEY":                            {},
-	"CLAUDE_CODE_SKIP_BEDROCK_AUTH":                        {},
-	"CLAUDE_CODE_SKIP_VERTEX_AUTH":                         {},
-	"CLAUDE_CODE_SKIP_FOUNDRY_AUTH":                        {},
-	"ANTHROPIC_MODEL":                                      {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL":                        {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION":            {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME":                   {},
-	"ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES": {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL":                         {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION":             {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL_NAME":                    {},
-	"ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES":  {},
+	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": {},
+	"CLAUDE_CODE_USE_BEDROCK":              {},
+	"CLAUDE_CODE_USE_VERTEX":               {},
+	"CLAUDE_CODE_USE_FOUNDRY":              {},
+	"ANTHROPIC_BASE_URL":                   {},
+	"ANTHROPIC_BEDROCK_BASE_URL":           {},
+	"ANTHROPIC_VERTEX_BASE_URL":            {},
+	"ANTHROPIC_FOUNDRY_BASE_URL":           {},
+	"ANTHROPIC_FOUNDRY_RESOURCE":           {},
+	"ANTHROPIC_VERTEX_PROJECT_ID":          {},
+	"CLOUD_ML_REGION":                      {},
+	"ANTHROPIC_API_KEY":                    {},
+	"ANTHROPIC_AUTH_TOKEN":                 {},
+	"CLAUDE_CODE_OAUTH_TOKEN":              {},
+	"AWS_BEARER_TOKEN_BEDROCK":             {},
+	"ANTHROPIC_FOUNDRY_API_KEY":            {},
+	"CLAUDE_CODE_SKIP_BEDROCK_AUTH":        {},
+	"CLAUDE_CODE_SKIP_VERTEX_AUTH":         {},
+	"CLAUDE_CODE_SKIP_FOUNDRY_AUTH":        {},
 
 	// Provider-specific base URL env vars for thinking rewrite proxy routing.
 	// These are set by cc-connect when thinking override is needed for
 	// Bedrock/Vertex/Foundry providers that don't use base_url config.
-	"ANTHROPIC_BEDROCK_PROXY_BASE_URL":                      {},
-	"ANTHROPIC_VERTEX_PROXY_BASE_URL":                       {},
-	"ANTHROPIC_FOUNDRY_PROXY_BASE_URL":                      {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL":                        {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION":            {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL_NAME":                   {},
-	"ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES": {},
-	"ANTHROPIC_SMALL_FAST_MODEL":                            {},
-	"ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION":                 {},
-	"CLAUDE_CODE_SUBAGENT_MODEL":                            {},
+	"ANTHROPIC_BEDROCK_PROXY_BASE_URL":      {},
+	"ANTHROPIC_VERTEX_PROXY_BASE_URL":       {},
+	"ANTHROPIC_FOUNDRY_PROXY_BASE_URL":      {},
+	"ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION": {},
 }
 
 var claudeProviderManagedEnvPrefixes = []string{
@@ -387,10 +378,7 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	if models := a.configuredModels(); len(models) > 0 {
 		return models
 	}
-	if models := a.fetchModelsFromAPI(ctx); len(models) > 0 {
-		return models
-	}
-	return []core.ModelOption{
+	aliases := []core.ModelOption{
 		{Name: "sonnet", Desc: "Claude Sonnet (balanced)"},
 		{Name: "sonnet[1m]", Desc: "Claude Sonnet (1M context)"},
 		{Name: "opus", Desc: "Claude Opus (most capable)"},
@@ -398,6 +386,11 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 		{Name: "haiku", Desc: "Claude Haiku (fastest)"},
 		{Name: "fable", Desc: "Claude Fable"},
 	}
+	if models := a.fetchModelsFromAPI(ctx); len(models) > 0 {
+		// The CLI's family aliases stay selectable next to the exact IDs.
+		return append(models, aliases...)
+	}
+	return aliases
 }
 
 func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
@@ -413,22 +406,42 @@ func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
 	if apiKey == "" {
 		apiKey = os.Getenv("ANTHROPIC_API_KEY")
 	}
-	if apiKey == "" {
-		return nil
-	}
 	if baseURL == "" {
 		baseURL = os.Getenv("ANTHROPIC_BASE_URL")
+	}
+	oauthToken := ""
+	cacheKey := ""
+	if apiKey == "" {
+		// No key: the subscription login, but only against the official
+		// endpoint it belongs to (models_oauth.go).
+		if baseURL != "" {
+			return nil
+		}
+		configDir := a.modelConfigDir()
+		cacheKey = "oauth:" + configDir
+		if models := cachedModelCatalog(cacheKey); len(models) > 0 {
+			return models
+		}
+		oauthToken = oauthAccessToken(ctx, configDir)
+		if oauthToken == "" {
+			return nil
+		}
 	}
 	if baseURL == "" {
 		baseURL = "https://api.anthropic.com"
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
 
-	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/v1/models", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/v1/models?limit=1000", nil)
 	if err != nil {
 		return nil
 	}
-	req.Header.Set("x-api-key", apiKey)
+	if oauthToken != "" {
+		req.Header.Set("Authorization", "Bearer "+oauthToken)
+		req.Header.Set("anthropic-beta", oauthModelsBeta)
+	} else {
+		req.Header.Set("x-api-key", apiKey)
+	}
 	req.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := http.DefaultClient.Do(req)
@@ -454,6 +467,9 @@ func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
 	var models []core.ModelOption
 	for _, m := range result.Data {
 		models = append(models, core.ModelOption{Name: m.ID, Desc: m.DisplayName})
+	}
+	if cacheKey != "" && len(models) > 0 {
+		storeModelCatalog(cacheKey, models)
 	}
 	return models
 }

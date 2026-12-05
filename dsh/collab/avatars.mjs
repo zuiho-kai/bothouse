@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 export const AVATARS = ['orange', 'whale', 'dragon', 'rainbow', 'lanxi', 'grok'];
 // #602: the vendors' own icons, the default set for members without an avatar (user 2026-11-10
 // 「默认是各家原本的图标，内置另一套娘化图标」); served beside the slugs above, see avatars/README.md.
-export const BRAND_AVATARS = ['brand-claude', 'brand-openai', 'brand-deepseek', 'brand-gemini', 'brand-grok', 'brand-minimax'];
+export const BRAND_AVATARS = ['brand-claude', 'brand-openai', 'brand-deepseek', 'brand-gemini', 'brand-grok', 'brand-minimax', 'brand-opencode', 'brand-cursor', 'brand-copilot', 'brand-kimi', 'brand-qoder', 'brand-iflow', 'brand-pi', 'brand-workbuddy'];
 /** Longest avatar URL a cloud-web bot may announce (common browser URL limit; not from the user). */
 export const MAX_AVATAR_URL = 2048;
 

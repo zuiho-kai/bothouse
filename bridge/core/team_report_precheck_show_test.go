@@ -201,12 +201,186 @@ func TestHeldReportShownWhileJudgedThenPassed(t *testing.T) {
 	}
 	all := p.sentTo("discord:chat1")
 	last := all[len(all)-1]
-	if !strings.HasPrefix(last, "#46 验收通过\n③做完【验证报告】") {
+	if !strings.HasPrefix(last, "#46 验收通过「验证报告」") {
 		t.Fatalf("pass post = %q, want it to open with the verdict on #46", last)
+	}
+	for _, dup := range []string{"做了什么", "改好了，已上线", "③做完"} {
+		if strings.Contains(last, dup) {
+			t.Fatalf("pass post repeated %q already shown in 验收中: %q", dup, last)
+		}
 	}
 	t.Logf("passed: %s", strings.SplitN(last, "\n", 2)[0])
 	if imgs := p.images(); len(imgs) != 1 {
 		t.Fatalf("images = %q, want the picture once", imgs)
+	}
+}
+
+func holdLinkReport(t *testing.T, body, hline string) (*Engine, *reportTestPlatform, string) {
+	t.Helper()
+	e, p, _, item := heldFixture(t)
+	e.workspaceChatForTest = func(string) bool { return true }
+	e.holdReportForLead(e.ctx, p, "chat1", "ws1", "橘", body, exitWSKey, 46, hline, "", "", item)
+	rec := e.heldReportFor(46)
+	if rec == nil {
+		t.Fatal("expected held report")
+	}
+	return e, p, rec.Key
+}
+
+func TestHeldReportShownWithLinksDoesNotRepeatLinksOnPass(t *testing.T) {
+	const pr = "https://github.com/example/repo/pull/1"
+	const issue = "https://github.com/example/repo/issues/2"
+	body := "[report] #46 背景：优化检索链路。\n已完成异步刷新与按需改写。\n要你做的：请转给审阅者看一眼。\n给你的：" + pr + "\n" + issue + "\n我加的：补充了阶段耗时记录\n细节：无"
+	hline := "背景：优化检索链路。\n已完成异步刷新与按需改写。\n要你做的：请转给审阅者看一眼。\n给你的：" + pr + "\n" + issue + "\n我加的：补充了阶段耗时记录"
+	e, p, _ := holdLinkReport(t, body, hline)
+	waitFor(t, "the 验收中 post", func() bool { return len(p.sentTo("discord:chat1")) == 1 })
+	shown := p.sentTo("discord:chat1")[0]
+	for _, want := range []string{"🔍 验收中 #46「验证报告」", "做了什么：已完成异步刷新与按需改写。", "要你做的：请转给审阅者看一眼。", pr, issue, "我加的：补充了阶段耗时记录"} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("验收中 post lacks %q:\n%s", want, shown)
+		}
+	}
+	if w := verdictCall(t, e, 46, "pass", "逐条：已提交 PR 与 Issue 并完成验证"); w.Code != http.StatusOK {
+		t.Fatalf("pass = %d %s", w.Code, w.Body)
+	}
+	posts := p.sentTo("discord:chat1")
+	if len(posts) != 2 {
+		t.Fatalf("chat posts = %d, want 2: %q", len(posts), posts)
+	}
+	passed := posts[1]
+	if passed != "#46 验收通过「验证报告」" {
+		t.Fatalf("pass post = %q, want %q", passed, "#46 验收通过「验证报告」")
+	}
+	joined := strings.Join(posts, "\n")
+	for _, link := range []string{pr, issue} {
+		if n := strings.Count(joined, link); n != 1 {
+			t.Fatalf("link %s appeared %d times, want 1; posts=%q", link, n, posts)
+		}
+	}
+}
+
+func TestHeldReportShownThenUncheckedTimeoutDoesNotRepeatLinks(t *testing.T) {
+	const pr = "https://github.com/example/repo/pull/3"
+	body := "[report] #46 背景：修发布脚本。\n脚本已提交。\n要你做的：请确认合并。\n给你的：" + pr + "\n我加的：无\n细节：无"
+	hline := "背景：修发布脚本。\n脚本已提交。\n要你做的：请确认合并。\n给你的：" + pr + "\n我加的：无"
+	e, p, key := holdLinkReport(t, body, hline)
+	waitFor(t, "the 验收中 post", func() bool { return len(p.sentTo("discord:chat1")) == 1 })
+	if err := e.deliverHeldReport(key, "", true); err != nil {
+		t.Fatalf("unchecked deliverHeldReport: %v", err)
+	}
+	posts := p.sentTo("discord:chat1")
+	if len(posts) != 2 {
+		t.Fatalf("chat posts = %d, want 2: %q", len(posts), posts)
+	}
+	if posts[1] != "#46 "+leadUncheckedMark+"「验证报告」" {
+		t.Fatalf("unchecked release post = %q, want %q", posts[1], "#46 "+leadUncheckedMark+"「验证报告」")
+	}
+	if n := strings.Count(strings.Join(posts, "\n"), pr); n != 1 {
+		t.Fatalf("link %s appeared %d times, want 1; posts=%q", pr, n, posts)
+	}
+}
+
+func TestHeldReportPreShowFailureFallsBackToFullPassPost(t *testing.T) {
+	const pr = "https://github.com/example/repo/pull/4"
+	e, p, _, item := heldFixture(t)
+	p.failSends = 1
+	e.workspaceChatForTest = func(string) bool { return true }
+	body := "[report] #46 背景：修链路。\n已修好。\n要你做的：看链接。\n给你的：" + pr + "\n我加的：无\n细节：无"
+	hline := "背景：修链路。\n已修好。\n要你做的：看链接。\n给你的：" + pr + "\n我加的：无"
+	e.holdReportForLead(e.ctx, p, "chat1", "ws1", "橘", body, exitWSKey, 46, hline, "", "", item)
+	rec := e.heldReportFor(46)
+	if rec == nil || !rec.ShownAt.IsZero() {
+		t.Fatalf("ShownAt should be cleared when pre-show fails, got %+v", rec)
+	}
+	if w := verdictCall(t, e, 46, "pass", "逐条：已修复并验证"); w.Code != http.StatusOK {
+		t.Fatalf("pass = %d %s", w.Code, w.Body)
+	}
+	posts := p.sentTo("discord:chat1")
+	if len(posts) != 1 || !strings.HasPrefix(posts[0], "③做完【验证报告】已修好。") || !strings.Contains(posts[0], pr) {
+		t.Fatalf("fallback pass posts = %q, want single full summary with link", posts)
+	}
+}
+
+func TestHeldReportUnshownWaitingStillPostsFullSummaryAndLink(t *testing.T) {
+	const pr = "https://github.com/example/repo/pull/5"
+	body := "[report] #46 背景：等待外部检查。\n初版已推。\n要你做的：先看链接。\n给你的：" + pr + "\n我加的：无\n细节：\n等外部：等待另一项完成"
+	hline := "背景：等待外部检查。\n初版已推。\n要你做的：先看链接。\n给你的：" + pr + "\n我加的：无"
+	e, p, key := holdLinkReport(t, body, hline)
+	time.Sleep(50 * time.Millisecond)
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("waiting report should not be pre-shown, got %q", got)
+	}
+	if rec := e.heldReportFor(46); rec == nil || !rec.ShownAt.IsZero() {
+		t.Fatalf("ShownAt = %v, want zero", rec)
+	}
+	if err := e.deliverHeldReport(key, "逐条：进展属实", false); err != nil {
+		t.Fatalf("deliverHeldReport: %v", err)
+	}
+	posts := p.sentTo("discord:chat1")
+	if len(posts) != 1 || !strings.HasPrefix(posts[0], "③做了一半【验证报告】初版已推。") || !strings.Contains(posts[0], pr) {
+		t.Fatalf("unshown waiting pass posts = %q, want single full summary with link", posts)
+	}
+}
+
+func TestHeldReportShownWithForumKeepsForumLinkWithoutRepeatingBody(t *testing.T) {
+	const pr = "https://github.com/example/repo/pull/6"
+	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
+	e := NewEngine("lead", &stubAgent{}, []Platform{p}, "", LangChinese)
+	t.Cleanup(e.cancel)
+	e.dataDir = t.TempDir()
+	e.platformReady = map[Platform]bool{p: true}
+	dir := t.TempDir()
+	e.SetTeam(dir, "lead", true)
+	e.workspaceChatForTest = func(string) bool { return true }
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.timerScheduler = NewTimerScheduler(store)
+	t.Cleanup(e.timerScheduler.Stop)
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":1149,"what":"修复汇报链路","status":"在做","chat":"discord:111","ws":"discord:222"}`+"\n")
+	item := e.boardItemByID(1149)
+
+	body := "[report] #1149 背景：修复汇报链路。\n已完成修复并推 PR。\n要你做的：请审阅 PR。\n给你的：" + pr + "\n我加的：无\n细节：补充回归验证。"
+	hline := "背景：修复汇报链路。\n已完成修复并推 PR。\n要你做的：请审阅 PR。\n给你的：" + pr + "\n我加的：无"
+	if !e.holdReportForLead(e.ctx, p, "111", "222", "橘", body, "discord:222", 1149, hline, "", "", item) {
+		t.Fatal("report was not held")
+	}
+	rec := e.heldReportFor(1149)
+	if rec == nil || rec.ShownAt.IsZero() {
+		t.Fatalf("expected shown report, got %+v", rec)
+	}
+	if err := e.deliverHeldReport(rec.Key, "逐条：已核 PR 与测试", false); err != nil {
+		t.Fatalf("deliverHeldReport: %v", err)
+	}
+
+	var chatPosts []string
+	for _, ev := range p.sentEvents() {
+		if strings.HasPrefix(ev, "text:discord:111 ") {
+			chatPosts = append(chatPosts, strings.TrimPrefix(ev, "text:discord:111 "))
+		}
+	}
+	if len(chatPosts) != 2 {
+		t.Fatalf("chat posts = %d, want 2: %q", len(chatPosts), chatPosts)
+	}
+	if !strings.HasPrefix(chatPosts[0], "🔍 验收中 #1149「修复汇报链路」") || !strings.Contains(chatPosts[0], pr) {
+		t.Fatalf("first chat post = %q, want 验收中 carrying link", chatPosts[0])
+	}
+	if !strings.HasPrefix(chatPosts[1], "#1149 验收通过「修复汇报链路」\n\n📌 [修复汇报链路](") {
+		t.Fatalf("pass chat post = %q, want verdict line + forum link", chatPosts[1])
+	}
+	if strings.Contains(chatPosts[1], pr) || strings.Contains(chatPosts[1], "已完成修复并推 PR") {
+		t.Fatalf("pass chat post repeated link or summary: %q", chatPosts[1])
+	}
+	p.stubForumPlatform.mu.Lock()
+	var nodes []string
+	if fp := p.posts["th1"]; fp != nil {
+		nodes = append([]string(nil), fp.nodes...)
+	}
+	p.stubForumPlatform.mu.Unlock()
+	forumJoined := strings.Join(nodes, "\n")
+	if !strings.Contains(forumJoined, pr) || !strings.Contains(forumJoined, "补充回归验证") {
+		t.Fatalf("forum thread missing full report/detail: %q", forumJoined)
 	}
 }
 

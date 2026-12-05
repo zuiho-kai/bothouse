@@ -28,8 +28,8 @@ func TestHandoffModelRestoredOnGiveBack(t *testing.T) {
 	if r := e.QueueHandoffModelSwitch(context.Background(), "discord:ws2", "gemini-pro-orchestrator-neon", ""); !r.OK {
 		t.Fatalf("handoff ws2 = %+v", r)
 	}
-	if r := e.QueueHandoffModelSwitch(context.Background(), "discord:ws3", "nope", ""); r.OK || len(r.Candidates) != 3 {
-		t.Fatalf("unknown model must be refused with candidates: %+v", r)
+	if r := e.QueueHandoffModelSwitch(context.Background(), "discord:ws3", "No Such Model", ""); r.OK || len(r.Candidates) != 3 {
+		t.Fatalf("a display name must be refused with candidates: %+v", r)
 	}
 	e.applyPendingSwitch("discord:ws1") // the handed-off turn starts on the task's model
 	if got := e.sessionModelFor("discord:ws1"); got != "gemini-4-neon-high" {

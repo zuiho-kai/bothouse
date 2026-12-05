@@ -21,7 +21,7 @@ export const INSTALL_PS1 = 'https://raw.githubusercontent.com/zuiho-kai/bothouse
 export const AGENT_TYPES = { claude: 'claudecode', codex: 'codex', antigravity: 'antigravity', gemini: 'gemini' };
 // 来源：一次 setup apply 实测几秒；装桥要下载约 40 MB，按慢网 10 分钟给。
 const APPLY_TIMEOUT_MS = 120_000;
-const INSTALL_TIMEOUT_MS = 600_000;
+export const INSTALL_TIMEOUT_MS = 600_000;
 const SYNC_DEBOUNCE_MS = 1_000;
 // 来源：桥向频道主机发 team_workspace 帧等 ack 的上限是 10 秒（bridge/platform/cloud-web/workspaces.go），加命令启动的余量。
 const WORKSPACE_TIMEOUT_MS = 30_000;
@@ -29,18 +29,29 @@ const TOKEN_FILE = 'bot-token';
 // 来源：装桥后首次起后台、gate 导入 scorer、各成员拨进频道，隔离 HOME 实测一分钟内（install-walk-1119）；给 90 秒。
 const CHECK_WAIT_MS = 90_000;
 export const CHECK_POLL_MS = 3_000;
+/** #2362: how long an item still preparing (the gate's first Python download) is followed before it is called not done. */
+const PENDING_WAIT_MS = 15 * 60_000;
 /** #1884: after a member's connection drops, wait this long before asking the bridge (a restart we asked for comes back). */
 const REVIVE_WAIT_MS = 5_000;
 /** Why the gate did not start (POST /setup/gate/start reason, bridge core/gate_proc.go), in plain words. */
+/** #2362: gate reasons that clear by themselves (the item is 还在准备, not 没起来). */
+const GATE_PENDING = new Set(['starting', 'python_downloading']);
 const GATE_REASONS = {
   python_missing: '本机缺 Python',
   python_too_old: '本机 Python 版本太旧',
   starting: '还在启动，过一会儿再看',
+  python_downloading: '正在下载它要用的 Python，下好后会自动启动',
   not_managed: '后台服务没接管它，重启一次 bothouse 再试',
 };
 
-/** The bothouse binary: on PATH, else where the installer puts it (~/.local/bin). */
+/**
+ * The bothouse binary: BOTHOUSE_BIN, the bridge that started this page (core channelBridgeBinEnv); else on PATH,
+ * else where the installer puts it (~/.local/bin). #2366: PATH first found an older bothouse (no `setup supported`),
+ * so DSH CLI showed 安装 though installed and 安装 failed with "cli must be one of …".
+ */
 export function bridgeBinary(env = process.env, platform = process.platform, exists = existsSync) {
+  const own = String(env.BOTHOUSE_BIN ?? '').trim();
+  if (own && exists(own)) return own;
   const exe = platform === 'win32' ? 'bothouse.exe' : 'bothouse';
   const dirs = String(env.PATH ?? env.Path ?? '').split(platform === 'win32' ? ';' : delimiter).filter(Boolean);
   for (const dir of [...dirs, join(env.HOME || env.USERPROFILE || homedir(), '.local', 'bin')]) {
@@ -103,12 +114,12 @@ export function wikiProblem(steps) {
 /** How to log in each local CLI, in plain words (the bridge's own fix text is long and points at bothouse commands). */
 const LOGIN_HINTS = {
   // #2228: the plugin opens their login itself (cli-login.mjs) when one is called.
-  claude: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
-  codex: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
-  gemini: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行',
+  claude: '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。',
+  codex: '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。',
+  gemini: '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。',
   // agy has no login subcommand: its own window asks to sign in (cli-login.mjs opens a terminal with it).
-  antigravity: '发消息叫它时会弹出终端窗口并填好 agy，按提示登录就行',
-  dsh: '在 设置 → 模型 里填 DeepSeek API Key',
+  antigravity: '首次 @ 它时会打开终端窗口并填入登录命令，请按提示登录。',
+  dsh: '请在新手引导里 DSH CLI 那一行点「接 API」，填 DeepSeek 官方 Key 或中转站地址加 Key。',
 };
 
 /**
@@ -126,8 +137,8 @@ export function blockingItems(warnings, members = []) {
       // (core/setup_wizard_warnings.go warnAgentLogins). member + hint: the member list shows 需登录 (hub.setLogin).
       for (const who of String(w.project ?? '').split(',').map(s => s.trim()).filter(Boolean)) {
         const m = members.find(x => x.id === who || x.name === who);
-        const hint = (m && LOGIN_HINTS[m.cli || 'dsh']) || fix || '按它自己的说明登录';
-        items.push({ key: `blocking:${w.code}:${m?.id ?? who}`, ok: false, why: `${m?.name ?? who} 还没登录：${hint}`, member: m?.id, hint });
+        const hint = (m && LOGIN_HINTS[m.cli || 'dsh']) || fix || '请按它自己的说明登录';
+        items.push({ key: `blocking:${w.code}:${m?.id ?? who}`, ok: false, why: `${m?.name ?? who} 尚未登录：${hint}`, member: m?.id, hint });
       }
       continue;
     }
@@ -136,28 +147,42 @@ export function blockingItems(warnings, members = []) {
   return items;
 }
 
+/** #2362: nothing failed, only things still preparing are left. */
+function pendingOnly(result) {
+  return !result.ok && result.items.every(i => i.ok || i.pending);
+}
+
 /** selfCheck()'s result as the one line said in the channel. */
 export function checkText(result) {
-  if (result.ok) return `装好了：后台服务、记忆服务、记忆 wiki 都正常，成员 ${result.members.join('、')} 都已在线。@ 谁就找谁干活。`;
-  return `还没完全装好，卡在这几项：\n${result.items.filter(i => !i.ok).map(i => `- ${i.why}`).join('\n')}`;
+  if (result.ok) return `安装完成，${result.members.join('、')} 已在线。在消息里 @ 成员即可让它处理任务。`;
+  const failed = result.items.filter(i => !i.ok && !i.pending).map(i => `- ${i.why}`);
+  const pending = result.items.filter(i => !i.ok && i.pending).map(i => `- ${i.why}`);
+  // #2362: only things still preparing (they finish by themselves): the members can be used now; this message is
+  // edited when they are done (checkPoster).
+  if (failed.length === 0) return `${result.members.join('、')} 已在线，可以开始用了。以下还在后台准备，好了会自动更新这条：\n${pending.join('\n')}`;
+  return `以下几项尚未完成：\n${failed.join('\n')}${pending.length ? `\n还在后台准备：\n${pending.join('\n')}` : ''}`;
 }
 
 /** Bridge.onProgress's stages in plain words (the one progress message in #general, edited in place). */
 const PREP_STAGES = {
-  install: '正在装后台程序（第一次要下载，慢网一两分钟）',
-  apply: '正在写成员和记忆 wiki',
-  service: '正在起后台服务',
-  gate: '正在起记忆服务',
+  install: '正在安装后台程序（首次需下载，网络较慢时约需 1–2 分钟）',
+  apply: '正在创建成员和知识库',
+  service: '正在启动后台服务',
+  gate: '正在启动记忆服务',
 };
 
 /**
  * #1798: the first-start progress line. p: { stage, online?, total?, seconds?, ok?, noKey? } (Bridge.onProgress).
  */
 export function prepText(p) {
-  if (p.stage === 'done') return p.ok === false ? `准备结束（用时 ${p.seconds} 秒），还有没装好的，见下一条。` : `准备好了（用时 ${p.seconds} 秒）`;
-  if (p.stage === 'stopped') return p.noKey ? '准备停下了：还没填模型密钥。在 设置 → 模型 里填 DeepSeek API Key，保存后会自动接着装。' : '准备停下了，原因见下一条。';
+  if (p.stage === 'done') {
+    if (p.ok !== false) return `准备完成（用时 ${p.seconds} 秒）`;
+    // #2362: only things still preparing left (pending): ready to use, not 「未完成」.
+    return p.pending ? `准备完成（用时 ${p.seconds} 秒），还有几项在后台准备，详见下一条。` : `准备结束（用时 ${p.seconds} 秒），部分项目未完成，详见下一条。`;
+  }
+  if (p.stage === 'stopped') return p.noKey ? '准备已暂停：尚未填写模型密钥。请在「设置 → 模型」中填写 DeepSeek API Key，保存后将自动继续。' : '准备已暂停，原因详见下一条。';
   const now = p.stage === 'members' ? `成员上线 ${p.online}/${p.total}` : PREP_STAGES[p.stage];
-  return `第一次启用，正在准备（约一分钟）：${now}……\n这期间发的消息先记着，准备好会接着回。`;
+  return `首次启动准备中（约 1 分钟）：${now}…\n期间发送的消息会在准备完成后处理。`;
 }
 
 /**
@@ -166,13 +191,21 @@ export function prepText(p) {
  * force: progress was shown this time (the first start), so the result is said even when it was said before.
  */
 export function checkPoster(hub, roomId, stateFile) {
+  // #2362: the message that said 「还在后台准备」; the next result (done, or not) edits it instead of a new message.
+  let waiting;
   return (result, force = false) => {
     const state = result.ok ? 'ok' : result.items.filter(i => !i.ok).map(i => `${i.key}:${i.why}`).join('|');
-    let last;
-    try { last = JSON.parse(readFileSync(stateFile, 'utf8')).state; } catch { last = undefined; }
+    let last, saved;
+    try { saved = JSON.parse(readFileSync(stateFile, 'utf8')); last = saved.state; } catch { last = undefined; }
     if (state === last && !force) return false;
-    hub.post(roomId(), { authorKind: 'system', author: 'system', name: '系统', text: checkText(result) });
-    writeFileSync(stateFile, JSON.stringify({ state, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+    // #2380: the 「还在后台准备」 message of a run that ended before it was done (DSH closed or restarted) is edited
+    // by the next start's result too, not followed by a second 「以下几项尚未完成」.
+    if (waiting === undefined && saved?.waiting != null) waiting = { id: saved.waiting };
+    const text = checkText(result);
+    const edited = waiting === undefined ? undefined : hub.edit?.(waiting.id, 'system', 'system', text);
+    const said = edited ?? hub.post(roomId(), { authorKind: 'system', author: 'system', name: '系统', text })?.message;
+    waiting = result.items.some(i => !i.ok && i.pending) ? said : undefined;
+    writeFileSync(stateFile, JSON.stringify({ state, at: new Date().toISOString(), ...(waiting ? { waiting: waiting.id } : {}) }) + '\n', { mode: 0o600 });
     return true;
   };
 }
@@ -201,8 +234,8 @@ export class Bridge {
    * @param opts.members - () => the stored members (roster rows as members).
    * @param opts.lead - () => the selected primary role id, if any.
    */
-  constructor({ dataDir, origin, token, members, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS }) {
-    Object.assign(this, { dataDir, origin, token, members, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait });
+  constructor({ dataDir, origin, token, members, lead = () => undefined, online = () => false, logger, env = process.env, configFile = defaultBridgeConfig(env), checkWait = CHECK_WAIT_MS, checkPoll = CHECK_POLL_MS, reviveWait = REVIVE_WAIT_MS, pendingWait = PENDING_WAIT_MS }) {
+    Object.assign(this, { dataDir, origin, token, members, lead, online, logger, env, configFile, checkWait, checkPoll, reviveWait, pendingWait });
     // #1997: the bridge picks ./config.toml from its working directory before the data directory, so a
     // bridge started from DSH's directory could load another config than the one this plugin reads and
     // writes. Every bridge command names the plugin's file, and agents it starts get the same data dir.
@@ -256,14 +289,38 @@ export class Bridge {
     return role?.quota?.windows?.length ? role.quota : undefined;
   }
 
-  async cliLogins() {
+  /** `bothouse setup clis`: the agent CLIs installed on this machine, as the bridge detects them (undefined = no answer). */
+  async localClis() {
+    // #2366: the running bridge answers first (GET /setup/clis, same core.DetectLocalCLIs); a binary is spawned only when
+    // it has no answer. Spawning one failed on Windows (an older bothouse first on PATH; EPERM inside a Codex sandbox),
+    // and the page then said 安装 for a CLI that is installed.
+    const h = await this.api('GET', 'setup/clis').catch(() => undefined);
+    if (h?.ok && Array.isArray(h.data?.clis)) return h.data.clis;
     const bin = bridgeBinary(this.env);
-    if (bin === undefined) return {};
+    if (bin === undefined) return undefined;
     const r = await run(bin, this.cli(['setup', 'clis']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
     let list;
     try { list = JSON.parse(r.out); } catch { list = undefined; }
-    if (!Array.isArray(list)) return {};
-    return Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login]));
+    return Array.isArray(list) ? list : undefined;
+  }
+
+  async cliLogins() {
+    const list = await this.localClis();
+    return list ? Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login])) : {};
+  }
+
+  /** #2351: `bothouse setup supported`: every agent CLI the bridge has an adapter for, with its install command. */
+  async supportedClis() {
+    // #2366: from the running bridge first (GET /setup/cli/supported), like localClis. An empty list made DSH's 安装
+    // fail with「cli must be one of …」, sent Claude's 安装 as `claude` (400) and left the manual command empty.
+    const h = await this.api('GET', 'setup/cli/supported').catch(() => undefined);
+    if (h?.ok && Array.isArray(h.data?.supported) && h.data.supported.length) return h.data.supported.filter(c => c?.agent_type && c?.label);
+    const bin = bridgeBinary(this.env);
+    if (bin === undefined) return [];
+    const r = await run(bin, this.cli(['setup', 'supported']), { timeout: APPLY_TIMEOUT_MS, env: this.env, stdoutOnly: true });
+    let list;
+    try { list = JSON.parse(r.out); } catch { list = undefined; }
+    return Array.isArray(list) ? list.filter(c => c?.agent_type && c?.label) : [];
   }
 
   /**
@@ -408,11 +465,28 @@ export class Bridge {
     const members = this.members();
     if (members.length === 0 && remove.length === 0) { this.endPrep({ stage: 'stopped' }); return; }
     this.progress({ stage: 'apply' });
-    const req = applyRequest(members, { url, token: this.token, lead: this.lead(), remove });
     const before = this.configText();
-    const r = await run(bin, this.cli(['setup', 'apply', '--json', '-']), { input: JSON.stringify(req), timeout: APPLY_TIMEOUT_MS, log: join(this.dataDir, 'bothouse-apply.log'), env: this.env });
-    let res;
-    try { res = JSON.parse(r.out.slice(r.out.indexOf('{'))); } catch { res = undefined; }
+    const applyOnce = async (list) => {
+      const lead = this.lead(), req = applyRequest(list, { url, token: this.token, lead: list.some(m => m.id === lead) ? lead : undefined, remove });
+      const r = await run(bin, this.cli(['setup', 'apply', '--json', '-']), { input: JSON.stringify(req), timeout: APPLY_TIMEOUT_MS, log: join(this.dataDir, 'bothouse-apply.log'), env: this.env });
+      let res;
+      try { res = JSON.parse(r.out.slice(r.out.indexOf('{'))); } catch { res = undefined; }
+      return { r, res };
+    };
+    let { r, res } = await applyOnce(members);
+    // #2380: DSH CLI joins by itself now (like Gemini CLI); with no DeepSeek key the bridge refuses the whole apply,
+    // which left every other member unwritten. The others are written without it, and it shows 需登录 like a CLI not
+    // logged in (blockingItems); the key watch applies again with it once the key is there.
+    this.keyless = new Set();
+    const keyless = members.filter(m => m.cli === 'dsh'), rest = members.filter(m => m.cli !== 'dsh');
+    if (res?.saved !== true && res?.error_code === 'dsh_no_key' && keyless.length && rest.length) {
+      ({ r, res } = await applyOnce(rest));
+      if (res?.saved === true) {
+        this.keyless = new Set(keyless.map(m => m.id));
+        res.warnings = [...(res.warnings ?? []), { blocking: true, code: 'agent_not_logged_in', project: keyless.map(m => m.id).join(','), message: `${keyless.map(m => m.name).join('、')} 尚未填写 DeepSeek API Key` }];
+        this.watchKey();
+      }
+    }
     // saved = the roles are written; its warnings (a CLI not logged in…) are for the user, the roles still run.
     if (res?.saved !== true) {
       this.logger?.warn?.('conest-collab: bothouse setup apply failed: %s', res?.error ?? r.out.slice(-500));
@@ -444,11 +518,12 @@ export class Bridge {
     // In the background: the next apply must not wait for the bridge to come up.
     if (this.onCheck !== undefined) {
       const run = ++this.checkRun;
-      this.selfCheck(res.steps ?? [], run, res.warnings ?? []).then(result => {
+      this.selfCheck(res.steps ?? [], run, res.warnings ?? []).then(async result => {
         if (result === undefined) return;
         // The result is said even when it was said before: the progress line points at it.
-        const prepared = this.endPrep({ stage: 'done', ok: result.ok });
+        const prepared = this.endPrep({ stage: 'done', ok: result.ok, pending: pendingOnly(result) });
         this.onCheck?.(result, prepared);
+        await this.followPending(result, res.steps ?? [], run, res.warnings ?? []);
       })
         .catch(error => this.logger?.warn?.('conest-collab: self-check failed: %s', error?.message ?? error));
     }
@@ -463,6 +538,24 @@ export class Bridge {
    * warnings: the apply's warnings; the blocking ones (a CLI not logged in) are items too, so「装好了」is not
    * said while a member cannot answer (blockingItems).
    */
+  /**
+   * #2362: an item still preparing (the gate while its first-run Python downloads) finishes by itself; check again
+   * until it has and say each new state (onCheck edits the 「还在后台准备」 message). After pendingWait it counts
+   * as not done.
+   */
+  async followPending(result, steps, run, warnings) {
+    const until = Date.now() + this.pendingWait;
+    while (result.items.some(i => !i.ok && i.pending)) {
+      await new Promise(resolve => setTimeout(resolve, this.checkPoll));
+      if (run !== this.checkRun) return;
+      const next = await this.selfCheck(steps, run, warnings);
+      if (next === undefined) return;
+      if (Date.now() >= until) for (const i of next.items) i.pending = false;
+      this.onCheck?.(next);
+      result = next;
+    }
+  }
+
   async selfCheck(steps, run = this.checkRun, warnings = []) {
     const wiki = wikiProblem(steps);
     const blocking = blockingItems(warnings, this.members());
@@ -482,13 +575,17 @@ export class Bridge {
           if (started?.data?.running === true || started?.data?.started === true) gate = { running: true };
           else gate = (await this.api('GET', 'setup/gate'))?.data?.gate;
         }
-        items.push({ key: 'gate', ok: gate?.running === true, why: gate?.running === true ? '' : `记忆服务没起来：${GATE_REASONS[reason || gate?.status] ?? (reason || gate?.status || '原因不明')}` });
+        const why = reason || gate?.status;
+        // #2362: three states, not two: running, still preparing (comes up by itself), not up.
+        const pending = gate?.running !== true && GATE_PENDING.has(why);
+        items.push({ key: 'gate', ok: gate?.running === true, pending, why: gate?.running === true ? '' : `${pending ? '记忆服务还在准备' : '记忆服务没起来'}：${GATE_REASONS[why] ?? (why || '原因不明')}` });
       }
       items.push({ key: 'wiki', ok: wiki === '', why: wiki === '' ? '' : `记忆 wiki 没建好：${wiki}` });
-      const offline = this.members().filter(m => !this.online(m.id)).map(m => m.name);
+      const offline = this.members().filter(m => !this.online(m.id) && !this.keyless?.has(m.id)).map(m => m.name); // #2380: left out for no key: 需登录, not 没连上
       items.push({ key: 'members', ok: offline.length === 0, why: offline.length === 0 ? '' : `成员没连上：${offline.join('、')}` });
       // The wiki and the blocking warnings are what the apply found; waiting does not change them.
-      if (items.every(i => i.ok || i.key === 'wiki') || Date.now() >= deadline) { items.push(...blocking); break; }
+      // #2362: an item still preparing does not hold the members back; followPending waits for it.
+      if (items.every(i => i.ok || i.pending || i.key === 'wiki') || Date.now() >= deadline) { items.push(...blocking); break; }
       const stuck = items.find(i => !i.ok && i.key !== 'wiki')?.key;
       this.progress(stuck === 'members' ? { stage: 'members', online: this.members().length - offline.length, total: this.members().length } : { stage: stuck });
       await new Promise(resolve => setTimeout(resolve, this.checkPoll));
@@ -535,7 +632,7 @@ export class Bridge {
       const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
       let answer;
       try { answer = await res.json(); } catch { answer = undefined; }
-      return { ok: res.ok, status: res.status, data: answer?.data };
+      return { ok: res.ok, status: res.status, data: answer?.data, error: answer?.error };
     } catch {
       return undefined;
     }

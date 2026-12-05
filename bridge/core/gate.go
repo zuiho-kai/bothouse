@@ -1134,7 +1134,9 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) 
 	if g == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+	// 4s: ctxsvc.CONTEXT_BUDGET (3.5s) plus margin. Since the 11-26 4B reranker the opening-turn search block needs
+	// 1.2-2.2s+, so the old 2s/1.5s pair dropped over half of those blocks (12-03: 84 of 152). Keep the two in step.
+	ctx, cancel := context.WithTimeout(e.ctx, 4*time.Second)
 	defer cancel()
 	var out gateContextResponse
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)

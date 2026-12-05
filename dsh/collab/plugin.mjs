@@ -15,10 +15,11 @@ import { startBotPort } from './bot-port.mjs';
 import { Hub } from './hub.mjs';
 import { CloudWebGateway, WS_PATH, roomKey } from './cloudweb.mjs';
 import { AGENT_TYPES, Bridge, botToken, checkPoster, prepText } from './bridge.mjs';
-import { CliLogin, LOGIN_ARGS } from './cli-login.mjs';
+import { AGENT, CliLogin, LOGIN_ARGS, LOGIN_TYPED } from './cli-login.mjs';
+import { CliInstall } from './cli-install.mjs';
 import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
-import { CLIS, CLI_NAMES, Roster, rowToMember } from './roster.mjs';
+import { AUTO_CLIS, CLIS, CLI_NAMES, Roster, SUPPORTED, isCli, rowToMember, supportedName } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
 import { avatarImage, checkAvatar } from './avatars.mjs';
 import { AvatarUploads } from './avatar-uploads.mjs';
@@ -194,13 +195,21 @@ export async function apply(ctx, rawConfig) {
     online: id => gateway.bots.has(id) });
   // #1798: after each apply the bridge checks what a member needs (bridge, gate, memory wiki, members online) and
   // the result is said once in #general; the same state is not said again (kept across restarts).
-  bridge.onCheck = checkPoster(hub, () => config.rooms[0]?.id ?? 1, join(config.dataDir, 'self-check.json'));
+  // #2380 (用户截图里「准备结束…部分项目未完成」03:22、03:24 连出两遍): every start with the bridge not running yet
+  // counts as preparing (it holds messages until members are up), and a prepared start said its result again even
+  // when unchanged. Only the real first start of this data directory says its steps and result; a later start
+  // (self-check.json already written) prepares quietly and says the result only when it changed.
+  const checkFile = join(config.dataDir, 'self-check.json');
+  const saidBefore = existsSync(checkFile);
+  const postCheck = checkPoster(hub, () => config.rooms[0]?.id ?? 1, checkFile);
+  bridge.onCheck = (result, force = false) => postCheck(result, force && !saidBefore);
   // #1798: the first start (about a minute) says its steps in #general: one system message, edited in place.
   // Messages sent meanwhile to a room with no member online yet are held and delivered when it is over.
   let prep;
   bridge.onProgress = (p) => {
     const text = prepText(p);
-    if (prep === undefined) prep = hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text }).message;
+    if (saidBefore && p.stage !== 'stopped') { /* #2380: a later start: no steps in the channel (a stop still says why) */ }
+    else if (prep === undefined) prep = hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text }).message;
     else if (prep.text !== text) prep = hub.edit(prep.id, 'system', 'system', text) ?? prep;
     gateway.releaseOnAdmit = false; // preparing: held messages wait for its end
     if (p.stage === 'done' || p.stage === 'stopped') { prep = undefined; gateway.release(); }
@@ -224,10 +233,13 @@ export async function apply(ctx, rawConfig) {
   gateway.onOfflineMember = (m, msg) => {
     // The first start is still going: the member comes online at its end (the progress line says so).
     if (bridge.preparing) return;
+    // #2384: a DSH CLI with no API connected never starts, so it is offline, not "called while 需登录": the same
+    // guide line and wait as onLoginNeeded gives (接 API saved → the message goes to it), not "retry in 15 s".
+    if (m.cli === 'dsh' && hub.members.get(m.id)?.login) { holdForApi(m, msg); return; }
     bridge.sync();
     const text = bridge.noKey
-      ? `${m.name} 还没法回话：还没填模型密钥。点「去填密钥」（或 设置 → 模型）填 DeepSeek API Key，保存后点「重试」。`
-      : `${m.name} 现在不在线：后台服务没在运行，正在重新启动。十几秒后点「重试」。`;
+      ? `${m.name} 暂时无法回复：尚未填写模型密钥。请在「设置 → 模型」中填写 DeepSeek API Key，保存后点击「重试」。`
+      : `${m.name} 暂时离线：后台服务未运行，正在重新启动，请约 15 秒后点击「重试」。`;
     hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text,
       card: JSON.stringify({ title: '成员出错', state: 'failed', ...(bridge.noKey ? { action: 'configure-model' } : {}), member_id: m.id, trigger_id: msg.id }) });
   };
@@ -268,7 +280,33 @@ export async function apply(ctx, rawConfig) {
   // #2228: still not logged in: the plugin runs the CLI's own login itself (it opens the browser's sign-in page;
   // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
   // in they go to it, and the line in the channel says so.
-  const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger,
+    locate: async cli => (await bridge.localClis())?.find(c => c?.agent_type === AGENT[cli])?.path || undefined });
+  // #2351: the CLIs bothouse can drive come from the bridge itself (`bothouse setup supported`), not from a copy
+  // here: each one gets a cli id (Claude Code keeps its id claude, the others use the bridge's agent type), the
+  // name its member gets, and what the login / check code needs to know about it.
+  const applySupported = (list) => {
+    for (const s of list) {
+      const cli = s.agent_type === 'claudecode' ? 'claude' : s.agent_type;
+      SUPPORTED.set(cli, { agent_type: s.agent_type, label: s.label, bins: s.bins ?? [], install: s.install ?? '' });
+      if (!CLIS.includes(cli)) {
+        CLI_NAMES[cli] = supportedName(cli, s.display ?? s.label); // s.display: the bridge's one display name (core SupportedCLI.Display)
+        AGENT_TYPES[cli] = s.agent_type;
+        AGENT[cli] = s.agent_type;
+        LOGIN_TYPED[cli] ??= cli === 'opencode' ? 'opencode auth login' : (s.bins?.[0] ?? cli);
+      }
+    }
+  };
+  // #2366: an empty list (no bridge answered) is not kept: the next click asks again instead of every CLI outside
+  // the four staying unknown until a restart.
+  const loadSupported = () => (r.supported ??= bridge.supportedClis().then(l => { if (!l.length) r.supported = undefined; applySupported(l); return l; }).catch(() => { r.supported = undefined; return []; }));
+  const cliChoices = () => [...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ');
+  loadSupported();
+  // #2348: the page's 安装 for a CLI not on this machine: the CLI's own install runs in the background; once it
+  // ends well the new CLI joins as a member (what 重新检测 does), even when the page was closed meanwhile.
+  const cliInstall = new CliInstall({ api: (m, w, b) => bridge.api(m, w, b), logger: ctx.logger, agentType: cli => SUPPORTED.get(cli)?.agent_type, hint: cli => SUPPORTED.get(cli)?.install, onDone: (cli, v) => {
+    if (v.state === 'done') detectWithLogin().then(addNewClis).then(added => { if (added.length) ctx.logger.info('conest-collab: added installed CLI %s', added.join(', ')); }).catch(() => {});
+  } });
   // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
   const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
     onChange: () => hub.emit({ type: 'accounts' }) });
@@ -285,16 +323,43 @@ export async function apply(ctx, rawConfig) {
   const loginLine = (room, text, line) => line === undefined
     ? hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text }).message
     : (hub.edit(line.id, 'system', 'system', text) ?? line);
+  const DSH_API_LINE = 'DSH CLI 还没接 API，这条消息先等着：打开新手引导里 DSH CLI 那一行点「接 API」，填 DeepSeek 官方 Key 或中转站地址加 Key，保存后自动交给它。';
+  // #2384: the bridge starts DSH once its API is saved: the member connects some seconds later (gateway.retry
+  // gives nothing to a member not connected); the held messages go as soon as it is, or the channel says so.
+  const handOver = (m, held, waitMs = 90_000, stepMs = 1_000) => {
+    const t0 = Date.now();
+    const step = () => {
+      if (gateway.bots.has(m.id)) return sendHeld(m, held);
+      if (Date.now() - t0 < waitMs) { setTimeout(step, stepMs).unref?.(); return; }
+      loginLine(held[0].room_id, `${m.name} 的 API 已保存，但它还没连上，刚才那条消息没交给它：连上后重发一次就行。`);
+    };
+    step();
+  };
+  const holdForApi = (m, msg) => {
+    const waiting = loginWaiting.get(m.id);
+    if (waiting) { waiting.push(msg); return; }
+    loginWaiting.set(m.id, [msg]);
+    loginLine(msg.room_id, DSH_API_LINE);
+  };
+  // #2384: no graphic terminal on this machine: the channel line carries what the user needs to sign in by hand.
+  const noTerminalHooks = (name, room, getLine, setLine) => ({
+    onDeviceCode: ({ url, code }) => setLine(loginLine(room, `${name} 登录：在任意设备的浏览器打开 ${url} ，输入验证码 ${code}（15 分钟内有效），登录后自动继续。`, getLine())),
+    onManual: (command) => setLine(loginLine(room, `这台机器没有图形终端，请在这台机器的命令行运行：${command} ，登录后自动继续。`, getLine())),
+  });
   gateway.onLoginNeeded = (m, msg) => {
     const waiting = loginWaiting.get(m.id);
     if (waiting) { waiting.push(msg); return; }
     loginWaiting.set(m.id, [msg]);
     loggedInNow(m).then(ok => {
       if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
-      let line = loginLine(msg.room_id, `${m.name} 还没登录：已在浏览器里打开它的登录页，确认账号后会自动接着回这条。`);
+      // #2384: DSH has no sign-in to run (most people use DeepSeek's own API or a relay): the line says where to
+      // connect it; the message stays in loginWaiting and goes to it once 接 API is saved (/collab/api/clis/dsh-api).
+      if (m.cli === 'dsh') { loginLine(msg.room_id, DSH_API_LINE); return; }
+      let line = loginLine(msg.room_id, `${m.name} 尚未登录：已在浏览器中打开登录页，确认账号后将自动回复这条消息。`);
       cliLogin.start(m.cli, {
         ...(ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {}),
-        onTerminal: () => { line = loginLine(msg.room_id, `${m.name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录；登好会自动接着回这条。`, line); },
+        onTerminal: () => { line = loginLine(msg.room_id, `未能自动打开 ${m.name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录，完成后将自动回复。`, line); },
+        ...noTerminalHooks(m.name, msg.room_id, () => line, l => { line = l; }),
       }).then(result => {
         const held = loginWaiting.get(m.id) ?? [];
         loginWaiting.delete(m.id);
@@ -332,9 +397,13 @@ export async function apply(ctx, rawConfig) {
   bridge.sync();
   // First start of a plugin-only install: a DSH member plus one per local CLI found (in the background).
   // #2190 审查 4: with the login state of each CLI, so a logged-in one becomes the primary role.
+  // #2380: DSH CLI is in the bridge's own detection (localClis), not a PATH lookup; found there it joins like the four.
+  // Inside DSH (not standalone) the channel already has its DSH member, so DSH CLI is not added again.
   const detectWithLogin = async () => {
-    const [found, logins] = await Promise.all([detectClis(), bridge.cliLogins().catch(() => ({}))]);
-    return found.map(c => ({ ...c, login: logins[AGENT_TYPES[c.cli]] }));
+    const [found, local] = await Promise.all([detectClis(), bridge.localClis().catch(() => undefined), loadSupported()]);
+    const logins = Object.fromEntries((local ?? []).filter(c => c?.agent_type).map(c => [c.agent_type, c.login]));
+    const dsh = config.standalone && SUPPORTED.has('dsh') ? local?.find(c => c?.agent_type === SUPPORTED.get('dsh').agent_type) : undefined;
+    return [...found.map(c => ({ ...c, login: logins[AGENT_TYPES[c.cli]] })), ...(dsh ? [{ cli: 'dsh', path: dsh.path, login: dsh.login }] : [])];
   };
   const seed = () => roster.seedDefaults(join(config.dataDir, 'default-members.json'), detectWithLogin, ctx.logger, leadState, { dsh: !config.standalone });
   seed()
@@ -345,7 +414,7 @@ export async function apply(ctx, rawConfig) {
       // #2185: without DSH a member is a local CLI; with none on this machine nobody can answer yet.
       else if (config.standalone && store.members().length === 0) {
         hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统',
-          text: '这台电脑上没找到 Claude Code、Codex CLI 或 Antigravity CLI（Gemini CLI 也行），所以还没有成员能回话。装好并登录其中一个，一分钟内会自动加进来，不用重启。' });
+          text: '本机未检测到可用的命令行工具（Claude Code、Codex CLI、Antigravity CLI 等），暂无成员可以回复。请在上方引导中点击「安装」，安装并登录后约 1 分钟内会自动加入。' });
         // #2190 审查 9: the page has no add-member form: look again until one is installed.
         // 来源：与配对清理 pairSweep 同一节奏（每分钟一次）。
         const again = r.seedAgain = setInterval(() => {
@@ -354,7 +423,7 @@ export async function apply(ctx, rawConfig) {
             if (!added.length) return;
             clearInterval(again);
             ctx.logger.info('conest-collab: added default members %s', added.join(', '));
-            hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text: `找到了 ${added.join('、')}，已加为成员，稍等它上线就能聊。` });
+            hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text: `已检测到 ${added.join('、')} 并加入为成员，上线后即可对话。` });
           }).catch(() => {});
         }, 60_000);
         again.unref?.();
@@ -697,23 +766,42 @@ export async function apply(ctx, rawConfig) {
     // drops its 需登录 (the same check a message to it runs, loggedInNow); an installed CLI no member runs on yet
     // is added as one (as the first start's seedDefaults does), so installing it and clicking is enough.
     if (path === '/collab/api/clis/check' && req.method === 'POST') return withBody(req, res, async () => {
-      const found = await detectWithLogin();
+      await loadSupported();
+      const [found, local] = await Promise.all([detectWithLogin(), bridge.localClis().catch(() => undefined)]);
       await Promise.all(store.members().filter(m => m.cli && hub.members.get(m.id)?.login).map(m => loggedInNow(m)));
       const added = await addNewClis(found);
-      return { clis: CLIS.map(cli => { const f = found.find(c => c.cli === cli); return { cli, installed: !!f, login: f?.login ?? null }; }), added };
+      const one = (cli, f) => ({ cli, installed: !!f, login: f?.login ?? null });
+      // #2351: `all` = every CLI the bridge supports, installed or not, by the bridge's own detection (the list the page's
+      // 更多命令行 shows); `clis` = the ones that join by themselves (AUTO_CLIS).
+      const all = [...SUPPORTED].map(([cli, s]) => { const l = local?.find(x => x?.agent_type === s.agent_type); return { ...one(cli, l ? { login: l.login } : (CLIS.includes(cli) ? found.find(c => c.cli === cli) : undefined)), label: CLI_NAMES[cli] ?? s.label, install: s.install, member: store.members().some(m => m.cli === cli) }; });
+      return { clis: AUTO_CLIS.map(cli => one(cli, found.find(c => c.cli === cli))), all, added };
     }, false);
+    // #2351: the page's 连接 for an installed CLI that does not join by itself (DSH CLI, OpenCode, Cursor …): add it as a member.
+    if (path === '/collab/api/clis/connect' && req.method === 'POST') return withBody(req, res, async body => {
+      await loadSupported();
+      const cli = String(body?.cli ?? '');
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
+      if (store.members().some(m => m.cli === cli)) return { member: store.members().find(m => m.cli === cli).name, added: false };
+      const m = await roster.create({ name: CLI_NAMES[cli], cli, persona: '', nameCustomized: false });
+      return { member: m.name, added: true };
+    });
     // #2279: the page's 一键登录 for a CLI shown 需登录: the same login a message to its member opens (cliLogin,
     // #2228), without a message; the line in the channel says how it went.
     if (path === '/collab/api/clis/login' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');
-      if (!CLIS.includes(cli)) throw new CollabError('bad-request', `cli must be one of ${CLIS.join(', ')}`);
+      await loadSupported();
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
       const name = CLI_NAMES[cli];
       let line = loginLine(room, LOGIN_ARGS[cli] ? `正在登录 ${name}：已在浏览器里打开它的登录页，确认账号就行。` : `正在登录 ${name}：正在弹出终端窗口并填好登录命令，按提示登录。`);
       cliLogin.start(cli, {
         ...(ACCOUNT_CLIS[cli] ? accounts.loginHooks(cli) : {}),
-        onTerminal: () => { line = loginLine(room, `${name} 的登录页没能自动打开，已弹出一个终端窗口并填好登录命令，按提示登录。`, line); },
+        onTerminal: () => { line = loginLine(room, `未能自动打开 ${name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录。`, line); },
+        ...noTerminalHooks(name, room, () => line, l => { line = l; }),
       }).then(result => {
+        // #2384: tell the page the login ended, like codex app-server's account/login/completed notification: the page
+        // checks again at once instead of showing 一键登录 until the user clicks 重新检测.
+        hub.emit({ type: 'clis', cli, login: result });
         if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
         for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
         bridge.sync();
@@ -722,6 +810,36 @@ export async function apply(ctx, rawConfig) {
       });
       return { started: true };
     });
+    // #2384: the page's 接 API for a DSH CLI shown 需登录: it has no sign-in to run, most people use DeepSeek's own API or
+    // a relay (cc-switch's provider = base_url + key). The bridge writes it into the user's DSH home (the one the member
+    // runs on); the key goes straight there and is not logged or sent back.
+    if (path === '/collab/api/clis/dsh-api' && req.method === 'POST') return withBody(req, res, async body => {
+      const mode = body?.mode === 'relay' ? 'relay' : 'official';
+      const answer = await bridge.api('POST', 'setup/dsh/api', { mode, api_key: String(body?.api_key ?? ''), ...(mode === 'relay' ? { base_url: String(body?.base_url ?? '') } : {}) });
+      if (!answer) throw new CollabError('bridge-unreachable', '没连上本机的 Bothouse，请确认它在运行');
+      if (!answer.ok) throw new CollabError('bad-request', answer.error ?? `保存失败（${answer.status}）`);
+      for (const m of store.members()) if (m.cli === 'dsh') hub.setLogin(m.id, undefined);
+      bridge.sync();
+      // #2384: messages that waited for 接 API go to it now.
+      for (const m of store.members()) if (m.cli === 'dsh') {
+        const held = loginWaiting.get(m.id);
+        if (held) { loginWaiting.delete(m.id); handOver(m, held); }
+      }
+      return { saved: true, login: answer.data?.login ?? null };
+    });
+    // #2348: 安装 (POST) and its progress (GET ?cli=), polled by the page while it runs.
+    if (path === '/collab/api/clis/install' && req.method === 'POST') return withBody(req, res, async body => {
+      const cli = String(body?.cli ?? '');
+      await loadSupported();
+      if (!isCli(cli)) throw new CollabError('bad-request', `cli must be one of ${cliChoices()}`);
+      return cliInstall.start(cli);
+    });
+    if (path === '/collab/api/clis/install' && req.method === 'GET') {
+      const cli = url.searchParams.get('cli') ?? '';
+      await loadSupported();
+      if (!isCli(cli)) return json(res, 400, { error: `cli must be one of ${cliChoices()}` });
+      return json(res, 200, await cliInstall.view(cli));
+    }
     if (path === '/collab/api/clis') return clisHandler(req, res);
     // #2230: the accounts of each CLI the members run on; add one (its login opens in the browser), pick one.
     if (path === '/collab/api/accounts' && req.method === 'GET') return json(res, 200, { clis: r.accounts.view(usedClis()) });
@@ -729,10 +847,10 @@ export async function apply(ctx, rawConfig) {
       const cli = String(body?.cli ?? '');
       if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能加账号');
       const room = Number(body?.room_id) || config.rooms[0]?.id || 1;
-      const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在给 ${ACCOUNT_CLIS[cli].label} 加账号：已在浏览器里打开登录页，用另一个账号登录。` }).message;
+      const line = hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text: `正在为 ${ACCOUNT_CLIS[cli].label} 添加账号：已在浏览器中打开登录页，请使用另一个账号登录。` }).message;
       r.accounts.add(cli).then(
-        a => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 加好了账号 ${a.email || '（未取到邮箱）'}。在成员栏「账号」里选它，就切过去了。`),
-        e => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 没加上账号：${e?.message ?? e}。`));
+        a => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 已添加账号 ${a.email || '（未取到邮箱）'}，可在成员栏「账号与登录」中切换。`),
+        e => hub.edit(line.id, 'system', 'system', `${ACCOUNT_CLIS[cli].label} 添加账号失败：${e?.message ?? e}。`));
       return { adding: true };
     });
     if (path === '/collab/api/accounts/select' && req.method === 'POST') return withBody(req, res, async body => {

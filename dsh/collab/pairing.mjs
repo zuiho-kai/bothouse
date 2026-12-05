@@ -288,7 +288,7 @@ export class PairHost {
   claim({ code, mode, name, address, duration_ms, kind }) {
     if (!MODES.includes(mode)) throw new PairError('mode', '连接方式只能是「临时」或「记住这台电脑」');
     const duration = tempDuration(mode, duration_ms);
-    if (this.code === undefined) throw new PairError('no-code', '那台电脑现在没有在等配对，请在那台电脑上点「让别的电脑连我」');
+    if (this.code === undefined) throw new PairError('no-code', '那台电脑现在没有在等配对，请在那台电脑上点「生成数字」');
     if (this.code.expires_at <= this.now()) { this.code = undefined; throw new PairError('expired', '这串数字已过期，请在那台电脑上重新生成'); }
     const typed = String(code ?? '').replace(/\D/g, '');
     if (!sameHash(sha256(typed), this.code.hash)) {
@@ -483,7 +483,7 @@ export class PairClient {
     try {
       r = await this.request({ host, port, path: '/collab/pair/claim', method: 'POST', body: { code: String(code ?? ''), mode, name: this.name, duration_ms: duration } });
     } catch {
-      throw new PairError('unreachable', '连不上那台电脑：确认它开着 DSH、连着 Tailscale，并且点了「让别的电脑连我」');
+      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、连着 Tailscale，并且点了「生成数字」');
     }
     if (r.status !== 200 || typeof r.body?.token !== 'string') {
       throw new PairError(r.body?.code ?? 'refused', r.body?.error ?? '那台电脑拒绝了配对');
@@ -632,7 +632,7 @@ export function remoteProxyRoute(req, res, url, { client, request = httpRequest 
       upRes.on('error', () => { res.destroy(); resolve(); });
     });
     up.on('error', () => {
-      if (!res.headersSent) sendError(req, res, 502, { error: '连不上那台电脑：它可能关机、DSH 没开、Tailscale 断了，或已经把这台踢掉', code: 'unreachable' });
+      if (!res.headersSent) sendError(req, res, 502, { error: '连不上那台电脑：它可能关机、bothouse 没开、Tailscale 断了，或已经把这台踢掉', code: 'unreachable' });
       else res.destroy();
       resolve();
     });
@@ -712,7 +712,7 @@ export function phonePairPage({ name, kicked = false, lan }) {
 <div id="done" hidden><p>已连上 <b>${esc(name)}</b>，这台手机已被记住，以后不用再扫码。</p>
 <p id="away" hidden>马上打开连接页：把它加到主屏幕，以后在家在外点图标都能连。</p>
 <p id="near">以后在手机浏览器打开 <code id="addr"></code> 就能直接进；也可以现在把这一页加到主屏幕。</p><a class="btn" id="go" href="/collab">进入频道</a></div>
-<form id="f"><p>在那台电脑的「其他电脑」里点「让手机连我」，用手机相机扫二维码；或者把显示的 6 位数字输到这里。</p>
+<form id="f"><p>在那台电脑的「手机与其他设备」页点「让手机连我」，用手机相机扫二维码；或者把显示的 6 位数字输到这里。</p>
 <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
 <label><input id="remember" type="checkbox" checked> 记住这台手机（不勾就是临时，关掉浏览器就断）</label>
 <button type="submit">连接</button></form><p id="msg" role="alert"></p>

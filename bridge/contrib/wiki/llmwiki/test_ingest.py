@@ -232,6 +232,34 @@ class ForumPlace(Fake):
         k = next(i for i, x in enumerate(ls) if x.startswith(after))
         return ls[:k + 1] + [text] + ls[k + 1:]
 
+    def test_overturn_moves_only_that_line_and_never_outcome_lines(self):
+        # #2326 12-02: one judged line moved every identical copy (「11-21 频道」, 「效果（截至 12-01）…」) out of four
+        # lessons, the blocks broke and the reflection was refused; outcome lines are the script's own, never facts
+        ls = ["# h3", "", "## 关键事实",
+              "- 经验：甲", "  - 效果（截至 12-01）：11-21 记下后满 7 天没再记到同类错，暂算管用", "  - 11-21 频道",
+              "- 经验：乙", "  - 效果（截至 12-01）：11-21 记下后满 7 天没再记到同类错，暂算管用", "  - 11-21 频道", ""]
+        self.write(ls)
+        self.commit("h3")
+        now = ls[:5] + ["  - 11-21 频道", "  - 12-02 频道再犯"] + ls[6:]
+        now[4] = "  - 效果（截至 12-02）：11-21 记下后又犯 1 次（12-02），没管住，这条改法要换或丢"
+        self.write(now)
+        seen = []
+
+        def ask(prompt):
+            block = prompt.split("## GROUP 0")[1]
+            seen.append(block)
+            idx = int(block.split("11-21 频道")[0].rsplit("idx=", 1)[1].split(",", 1)[0])
+            return json.dumps({"results": [{"g": 0, "n": 0, "contradicted_facts": [idx]}]})
+
+        moved, _, _ = self.real_invalidate(self.w, ask=ask, log=lambda m: None)
+        self.assertNotIn("效果（截至", seen[0])
+        self.assertEqual(moved, 1)
+        out = (self.w / "ai/h3.md").read_text()
+        body, _, hist = out.partition("## 历史")
+        self.assertEqual(body.count("  - 11-21 频道"), 1)
+        self.assertEqual(body.count("效果（截至 12-01）"), 1)
+        self.assertIn("- 11-21 频道", hist)
+
     def test_overturn_takes_old_thread_and_conclusion(self):
         ls = h3_tagged()
         old = next(self.fr.parse(x) for x in ls if "11-29 重下后能出片" in x)

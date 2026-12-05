@@ -561,7 +561,7 @@ def main(dry=False, replay=None):
                 v = -1 if row["corrected"] or row["signals"] else 1  # 纠正、返工、被拦、命令失败：一轮只记一次失败
                 if v < 0 and not row["corrected"]:
                     stat["signal_only_failure"] += len(row["cited"])
-                outs.append((row["key"], row["t"], [(cid, v) for cid in row["cited"]]))
+                outs.append((row["key"], row["t"], [(cid, v) for cid in row["cited"]], bool(row["corrected"])))
                 stat["cited_turns"] += 1
                 stat["failure" if v < 0 else "success"] += len(row["cited"])
     n, c, moved, pages = invalidate.run_lines(fixes, root=WIKI, dry=dry) if invalidate and fixes else (0, 0, [], [])
@@ -572,12 +572,19 @@ def main(dry=False, replay=None):
         subprocess.run(["git", "commit", "-qm", "记忆论坛：用户纠正推翻的条目挪进历史（score_night，照 Graphiti）",
                         "--", *pages], cwd=WIKI, check=True)
     stat["moved"] = [{"page": r, "line": l.strip()[:200], "by": f[:200]} for r, l, f in moved]
+    if not dry:  # 每件活的成绩单和长活一次做成率（#2339，同目录 scorecard.py）：读刚写完的 tags.jsonl，出错不影响当晚结算
+        try:
+            import scorecard
+            new, failed = scorecard.run(log=lambda m: print(m, file=sys.stderr))
+            stat["first_try"] = {**scorecard.summary(list(scorecard._recs(scorecard.CARDS))), "new": len(new), "failed": failed}
+        except Exception as ex:
+            print(f"成绩单没出：{ex}", file=sys.stderr)
     print(json.dumps(stat, ensure_ascii=False))
     print(f"调模型 {CALLS[0]} 次，耗时 {time.time() - t0:.0f} 秒", file=sys.stderr)
     if dry:
         return
-    for key, t, items in outs:
-        memvote.outcome(items, key=key, turn=t)
+    for key, t, items, corrected in outs:
+        memvote.outcome(items, key=key, turn=t, corrected=corrected)
     with open(NIGHT, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(stat, ensure_ascii=False) + "\n")
     if ts:

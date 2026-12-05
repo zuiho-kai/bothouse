@@ -785,7 +785,7 @@ test('external member: back after a restart, a call while it is offline is answe
   await tick();
   await tick();
   const notices = store.page(1).filter(m => m.author_kind === 'system');
-  assert.deepEqual(notices.map(m => m.text), ['ExtBot 现在不在线，这条消息它没有收到。']);
+  assert.deepEqual(notices.map(m => m.text), ['ExtBot 暂时离线，未收到这条消息。']);
 
   const bot = dial(credential);
   hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: '@ExtBot 现在呢' });
@@ -1928,7 +1928,9 @@ test('channel page (#123): grouped messages keep the avatar column and the empty
   const { readFile } = await import('node:fs/promises');
   const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
   assert.match(page, /\.msg\.cont \.avatar \{ visibility: hidden; \}/, 'hiding the avatar must keep its grid slot');
-  assert.match(page, /\.msg > :not\(\.avatar\) \{ grid-column: 2; min-width: 0; \}/, 'the message column stays in column 2');
+  assert.match(page, /\.msg > :not\(\.avatar, \.stamp, \.ops\) \{ grid-column: 2; min-width: 0; \}/, 'the message column stays in column 2');
+  // #2362: the hover time and ops are absolutely placed; a grid-column would make column 2 their box and put the time on the text.
+  assert.doesNotMatch(page, /\.msg > :not\(\.avatar\) \{/, 'the hover time is not placed in column 2');
   assert.match(page, /log\.querySelector\('\.state\.empty'\)\?\.remove\(\)/, 'the first message takes the empty placeholder down');
 });
 
@@ -2218,19 +2220,25 @@ test('channel page (#2279): Gemini CLI card only when installed, and a missing C
     pick(/const GUIDE_CLIS = [^\n]*/),
     pick(/const agentOf = [^\n]*/),
     pick(/const CLI_LABEL = [^\n]*/),
+    pick(/function cliCard\(cli\) \{[\s\S]*?\n\}/),
     pick(/function cliCards\(\) \{[\s\S]*?\n\}/),
+    pick(/function moreCards\(\) \{[\s\S]*?\n\}/),
     pick(/function cliRole\(c\) \{[\s\S]*?\n\}/),
-    'return { cliCards, cliRole };',
+    'return { cliCards, cliRole, moreCards };',
   ].join('\n');
   const state = { members: [{ id: 'g', kind: 'agent', cli: 'gemini', name: 'Gemini CLI' }, { id: 'c', kind: 'agent', cli: 'claude', name: 'Claude Code', online: true }] };
-  const { cliCards, cliRole } = new Function('state', src)(state);
+  const { cliCards, cliRole, moreCards } = new Function('state', src)(state);
   state.cliCheck = { clis: [{ cli: 'claude', installed: true }, { cli: 'codex', installed: false }, { cli: 'antigravity', installed: false }, { cli: 'gemini', installed: false }] };
   let cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity'], 'a Gemini member alone does not bring the Gemini card');
-  for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机还没装');
+  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'dsh'], 'a Gemini member alone does not bring the Gemini card');
+  for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机尚未安装');
   state.cliCheck.clis[3].installed = true;
   cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'gemini']);
-  assert.equal(cliRole(cards[0]), '已在频道里');
-  assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道里');
+  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'dsh', 'gemini']);
+  assert.equal(cliRole(cards[0]), '已在频道中');
+  assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道中');
+  // #2351: 「更多命令行」 = the bridge's own list (check.all) minus the cards above; nothing is listed from a copy in the page.
+  state.cliCheck.all = ['claude', 'codex', 'antigravity', 'dsh', 'gemini', 'opencode', 'cursor', 'zed-fake'].map(cli => ({ cli, label: cli, installed: cli === 'cursor' || cli === 'gemini', login: null, member: false }));
+  assert.deepEqual(moreCards().map(c => [c.cli, c.kind]), [['opencode', 'missing'], ['cursor', 'connect'], ['zed-fake', 'missing']], 'an installed CLI that does not join by itself offers 连接');
+  assert.equal(cliCards().find(c => c.cli === 'dsh').kind, 'missing');
 });

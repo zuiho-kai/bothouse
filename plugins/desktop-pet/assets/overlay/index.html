@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Desktop Pet Overlay</title>
+    <link rel="stylesheet" href="overlay.css" />
+    <script type="module" src="overlay.js"></script>
+  </head>
+  <body>
+    <div id="bubble" class="message">
+      <img id="bubble-image" alt="" referrerpolicy="no-referrer" hidden />
+      <div id="bubble-text"></div>
+    </div>
+    <div id="character" aria-hidden="true">
+      <video id="video-a" muted playsinline></video>
+      <video id="video-b" muted playsinline></video>
+    </div>
+    <div id="subtitle" class="message" role="status"><div id="subtitle-text"></div></div>
+  </body>
+</html>

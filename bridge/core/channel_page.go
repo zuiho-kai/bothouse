@@ -323,10 +323,24 @@ func channelPageEnv(configPath string) []string {
 		path = filepath.Dir(exe) + string(os.PathListSeparator) + path
 	}
 	env = append(env, "PATH="+path)
+	env = append(env, channelBridgeBinEnv()...)
 	if abs, err := filepath.Abs(configPath); err == nil && configPath != "" {
 		env = append(env, "BOTHOUSE_CONFIG="+abs)
 	}
 	return env
+}
+
+// channelBridgeBinEnv: BOTHOUSE_BIN = this bridge's own executable. The channel plugin runs its `bothouse setup …`
+// commands (the supported CLI list, CLI detection, 安装) with it, not with whichever bothouse PATH finds first: a
+// build run under another name (a CI artifact, bh) or an older bothouse in ~/.local/bin left the plugin asking an
+// old bridge that has no `setup supported`, so DSH CLI showed 安装 though installed and 安装 said
+// "cli must be one of claude, codex, antigravity, gemini" (#2366).
+func channelBridgeBinEnv() []string {
+	exe, err := os.Executable()
+	if err != nil || exe == "" {
+		return nil
+	}
+	return []string{"BOTHOUSE_BIN=" + exe}
 }
 
 // KeepChannelPage starts the standalone page again whenever it is down, while this machine uses it.

@@ -8,6 +8,31 @@
 
 import type { MenuText } from '../locales/menu/index.ts';
 
+// Match the shipped phrases so older profiles that copied them also get translated.
+const ENGLISH_WORK_LINES = new Map([
+  ['正在认真想下一步呢', 'Thinking about the next step.'],
+  ['让我整理一下思路~', 'Let me gather my thoughts.'],
+  ['正在梳理接下来要做什么', 'Figuring out what to do next.'],
+  ['正在处理任务呢', 'Working on the task.'],
+  ['这一步正在进行中哦', 'This step is in progress.'],
+  ['正在继续干活呢，别打扰我~', 'Still working. Give me a moment.'],
+  ['这一步处理好啦，接着看下一步', 'That step is done. On to the next one.'],
+  ['搞定一步，继续看看哦~', 'One step done. Let me see what’s next.'],
+  ['需要你确认一下呢', 'I need your confirmation.'],
+  ['这里要等你看一下哦', 'Waiting for you to take a look.'],
+  ['轮到你来决定啦，等你~', 'It’s your turn to decide.'],
+  ['这一轮搞定啦，真棒！', 'This round is done!'],
+  ['任务完成咯，可以摸鱼啦~', 'Task complete. Time for a break.'],
+  ['这一步好像没跑通呢', 'That step didn’t work.'],
+  ['刚才的操作遇到点问题哦', 'I ran into a problem.'],
+  ['这里卡了一下，再等等你呢', 'I’m stuck here and waiting for you.'],
+]);
+
+/** Localize shipped work-status phrases and preserve custom lines. */
+export function englishWorkStatusTexts(groups: string[][]): string[][] {
+  return groups.map((group) => group.map((line) => ENGLISH_WORK_LINES.get(line) ?? line));
+}
+
 const WORK_ACTIVITY_TEXT = {
   research: 'workResearch',
   edit: 'workEdit',

@@ -18,9 +18,22 @@ const MODEL_LIST_TIMEOUT_MS = 5_000;
  * the defaults are Claude Code, Codex CLI, Antigravity CLI, Gemini CLI only when installed.
  */
 export const CLIS = ['claude', 'codex', 'antigravity', 'gemini'];
+// #2380: the CLIs that join the channel by themselves once installed (logged in or not). DSH CLI is found by the
+// bridge (its agent type dsh, also inside the DSH desktop app), not by a PATH lookup like CLIS; it joined the
+// guide's four on 12-04 but stayed off this list, so it waited for 连接 while Gemini CLI joined by itself.
+export const AUTO_CLIS = [...CLIS, 'dsh'];
 /** A CLI member's automatic name (also the name it is given when seeded on the first start): the product's own name. */
 export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI' };
-const SPACED_NAMES = new Set(Object.values(CLI_NAMES));
+/**
+ * #2351: every CLI bothouse has an adapter for (the bridge's own list, `bothouse setup supported`, filled in by
+ * the plugin at start): cli id → { agent_type, label, bins, install }. CLIS above stay the ones added by themselves;
+ * the others are added with the page's 连接 button.
+ */
+export const SUPPORTED = new Map();
+/** Name a CLI's member gets: the product's own name; DSH's CLI is called DSH CLI so it never meets the DSH member. */
+export const supportedName = (cli, label) => cli === 'dsh' ? 'DSH CLI' : String(label).replace(/\s*\(.*\)\s*$/, '');
+export const isCli = cli => CLIS.includes(cli) || SUPPORTED.has(cli);
+const spacedNames = () => new Set(Object.values(CLI_NAMES));
 
 /** Store row → the member shape DshMembers and the hub use. */
 export function rowToMember(row) {
@@ -209,7 +222,7 @@ export class Roster {
       // logged-in CLI goes before one whose login is unknown, and that before one not logged in (same order
       // as the wizard, bridge/core/setup_wizard.go); otherwise CLIS order.
       const rank = cli => ({ logged_in: 0, not_logged_in: 2 })[found.find(c => c.cli === cli)?.login] ?? 1;
-      const clis = CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
+      const clis = AUTO_CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
       const wanted = [...(dsh ? [{ name: 'DSH' }] : []), ...clis.map(cli => ({ name: CLI_NAMES[cli], cli }))];
       let lead;
       for (const w of wanted) {
@@ -333,7 +346,7 @@ export class Roster {
     }
     // A spaced name is allowed only as a CLI's own product name (Claude Code, Codex CLI…; #2279 user 12-03「写清楚」):
     // @-mentions match the whole name (cloudweb.mjs mentionsMember, bridge cloud-web mentions.go, longest first).
-    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !SPACED_NAMES.has(name.replace(/-\d+$/, '')))) {
+    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !spacedNames().has(name.replace(/-\d+$/, '')))) {
       throw new CollabError('invalid', `name must be 1-${MAX_NAME} characters without spaces (except ${Object.values(CLI_NAMES).join(', ')}), @ or <>`);
     }
     const rooms = input?.rooms ?? [];
@@ -353,7 +366,7 @@ export class Roster {
     if (input?.cli != null) {
       // A local CLI member brings its own model; no provider route to check.
       const cli = String(input.cli);
-      if (!CLIS.includes(cli)) throw new CollabError('invalid', `cli must be one of ${CLIS.join(', ')}`);
+      if (!isCli(cli)) throw new CollabError('invalid', `cli must be one of ${[...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ')}`);
       // Tool approval tier: one of DSH's permission presets; absent = DSH's default (cli-member.mjs).
       const preset = input.permissionPreset == null || input.permissionPreset === '' ? undefined : String(input.permissionPreset);
       if (preset !== undefined && !PERMISSION_PRESETS.includes(preset)) throw new CollabError('invalid', `permissionPreset must be one of ${PERMISSION_PRESETS.join(', ')}`);
