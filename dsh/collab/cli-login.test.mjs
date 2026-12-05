@@ -105,3 +105,16 @@ test('#2228: on Windows the login is closed with its whole process tree (the CLI
   assert.equal(await login.start('codex'), 'logged_in');
   assert.deepEqual(calls[1], ['taskkill', ['/pid', '4321', '/T', '/F']]);
 });
+
+test('#2384: the login runs the CLI the bridge detected (its full path), not whatever `codex` the shell finds first', async () => {
+  const calls = [];
+  let logged = false;
+  const exe = 'C:\\Users\\a b\\AppData\\Roaming\\npm\\codex.cmd';
+  const login = new CliLogin({ check: () => ({ codex: logged ? 'logged_in' : 'not_logged_in' }), locate: async cli => cli === 'codex' ? exe : undefined,
+    spawn: fakeSpawn(calls, c => { logged = true; c.emit('exit', 0); }), platform: 'win32', terminal: () => assert.fail('no terminal') });
+  assert.equal(await login.start('codex'), 'logged_in');
+  assert.deepEqual([calls[0].cmd, calls[0].args, calls[0].opts.shell], [`"${exe}"`, ['login'], true]);
+  const mac = new CliLogin({ check: () => ({ codex: 'logged_in' }), locate: async () => { throw new Error('bridge down'); },
+    spawn: fakeSpawn(calls, c => c.emit('exit', 0)), platform: 'darwin' });
+  assert.equal(await mac.start('codex'), 'logged_in');
+});
