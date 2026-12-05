@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"testing"
-	"time"
 )
 
 // offerAgent is acceptModelAgent with a chosen model list.
@@ -24,55 +23,30 @@ func (a *offerAgent) AvailableModels(context.Context) []ModelOption {
 // fable when it does not, the old #2371 choice when it offers neither; roles without tiers too.
 func TestAcceptModelOrderMythosThenFable(t *testing.T) {
 	t.Cleanup(func() { SetAcceptModels(nil) })
+	var none *modelTiers
 	tiers := &modelTiers{chatModel: "light", taskModel: "strong"}
 	item := &teamTaskBoardItem{ID: 1}
-	pick := func(agent Agent, tiers *modelTiers) string {
-		e := &Engine{agent: agent, tiers: tiers}
-		return acceptModelFor(e, item, "w")
-	}
 	both := &offerAgent{offer: []string{"light", "claude-fable-5-2", "claude-mythos-5-2"}}
-	if got := pick(both, nil); got != "claude-mythos-5-2" {
+	if got := none.acceptModel(both, item, "w"); got != "claude-mythos-5-2" {
 		t.Fatalf("no tiers, mythos offered: %q", got)
 	}
-	if got := pick(both, tiers); got != "claude-mythos-5-2" {
+	if got := tiers.acceptModel(both, item, "w"); got != "claude-mythos-5-2" {
 		t.Fatalf("tiers, mythos offered: %q", got)
 	}
 	fable := &offerAgent{offer: []string{"light", "claude-fable-5-2"}}
-	if got := pick(fable, nil); got != "claude-fable-5-2" {
+	if got := none.acceptModel(fable, item, "w"); got != "claude-fable-5-2" {
 		t.Fatalf("no mythos: %q", got)
 	}
 	neither := &offerAgent{offer: []string{"light", "strong"}}
-	if got := pick(neither, tiers); got != "strong" {
+	if got := tiers.acceptModel(neither, item, "w"); got != "strong" {
 		t.Fatalf("neither offered, tiers: %q", got)
 	}
-	if got := pick(neither, nil); got != "" {
+	if got := none.acceptModel(neither, item, "w"); got != "" {
 		t.Fatalf("neither offered, no tiers: %q", got)
 	}
 	SetAcceptModels([]string{" strong "})
-	if got := pick(neither, nil); got != "strong" {
+	if got := none.acceptModel(neither, item, "w"); got != "strong" {
 		t.Fatalf("configured order: %q", got)
-	}
-}
-
-// A model whose call just failed is skipped for the next acceptance until its mark expires.
-func TestAcceptModelDownSkipsToNext(t *testing.T) {
-	t.Cleanup(func() { SetAcceptModels(nil) })
-	agent := &offerAgent{offer: []string{"light", "claude-fable-5-2", "claude-mythos-5-2"}}
-	e := &Engine{agent: agent}
-	item := &teamTaskBoardItem{ID: 1}
-	if got := acceptModelFor(e, item, "w"); got != "claude-mythos-5-2" {
-		t.Fatalf("first pick: %q", got)
-	}
-	markAcceptModelDown(e, "claude-mythos-5-2", time.Minute)
-	if got := acceptModelFor(e, item, "w"); got != "claude-fable-5-2" {
-		t.Fatalf("after mythos failed: %q", got)
-	}
-	st := acceptStateFor(e)
-	st.mu.Lock()
-	st.down["claude-mythos-5-2"] = time.Now().Add(-time.Second)
-	st.mu.Unlock()
-	if got := acceptModelFor(e, item, "w"); got != "claude-mythos-5-2" {
-		t.Fatalf("after the mark expired: %q", got)
 	}
 }
 

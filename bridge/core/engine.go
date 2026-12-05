@@ -600,9 +600,6 @@ type interactiveState struct {
 	// currentJobID: the timer job this turn is running (a workspace-handback wake settles
 	// against it, team_report_delivery.go); empty for a user turn. Guarded by mu.
 	currentJobID string
-	// acceptHandoffID: the acceptance wake queued on the next accept model after this turn's
-	// model call failed (#2399); one handoff per turn. Guarded by mu.
-	acceptHandoffID string
 	// currentWakeID: the wake (#2024, wake_return.go) this turn runs; its result goes back to
 	// the conversation that woke it. Guarded by mu.
 	currentWakeID string

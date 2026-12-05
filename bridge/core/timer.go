@@ -57,10 +57,7 @@ type TimerJob struct {
 	// Model: the agent model a new_per_run turn starts on instead of the session's ("" = as
 	// usual). Set for a task review on a tier model ([team_review] simple_model/complex_model),
 	// and for an acceptance wake (ReportID), whose shared session is switched to it (#2371).
-	Model string `json:"model,omitempty"`
-	// acceptTried: the accept models an acceptance wake already failed on before reaching
-	// Model (in memory only; a restarted bridge just starts the order over).
-	acceptTried []string  `json:"-"`
+	Model       string    `json:"model,omitempty"`
 	Mode        string    `json:"mode,omitempty"`         // permission mode override; "" = use project default
 	TimeoutMins *int      `json:"timeout_mins,omitempty"` // nil = default 30m; 0 = no limit; >0 = minutes
 	CreatedAt   time.Time `json:"created_at"`
@@ -79,13 +76,6 @@ type TimerJob struct {
 // IsShellJob returns true if the job runs a shell command directly.
 func (j *TimerJob) IsShellJob() bool {
 	return j.Exec != ""
-}
-
-// isAcceptWake reports an acceptance wake on a chosen review model (#2371/#2394). Its model is
-// the point of the turn, so a cooldown recorded for another model must not hold it back: the
-// turn's own result decides, and a failed one falls to the next accept model (#2399).
-func (j *TimerJob) isAcceptWake() bool {
-	return j != nil && j.ReportID != "" && j.Model != ""
 }
 
 const defaultTimerJobTimeout = 30 * time.Minute
@@ -796,7 +786,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		ts.store.MarkFired(jobID, fmt.Errorf("project %q not found", job.Project))
 		return
 	}
-	if !job.IsShellJob() && !job.isAcceptWake() {
+	if !job.IsShellJob() {
 		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
 			slog.Info("timer: delaying job until provider cooldown ends", "id", jobID, "project", job.Project, "delay", wait)
 			if job.Handoff {
