@@ -389,6 +389,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/setup/dsh/status", m.wrap(m.handleSetupDSHStatus))
 	mux.HandleFunc(prefix+"/setup/dsh/install", m.wrap(m.handleSetupDSHInstall))
 	mux.HandleFunc(prefix+"/setup/dsh/configure", traceDSHRequest(m.wrap(m.handleSetupDSHConfigure)))
+	mux.HandleFunc(prefix+"/setup/dsh/api", m.wrap(m.handleSetupDSHAPI))
 	mux.HandleFunc(prefix+"/setup/dsh/open", traceDSHRequest(m.wrap(m.handleSetupDSHOpen)))
 	mux.HandleFunc(prefix+"/setup/dsh/open-desktop", m.wrap(m.handleSetupDSHOpenDesktop))
 	mux.HandleFunc(prefix+"/setup/state", m.wrap(m.handleSetupState))

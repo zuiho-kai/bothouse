@@ -67,5 +67,37 @@ test('#2279 Antigravity CLI has no background login: a terminal opens with agy t
 
 test('#2279 a friend device may not re-check or log in this machine\'s CLIs', async () => {
   const { guestMay } = await import('./plugin.mjs');
-  for (const p of ['/collab/api/clis/check', '/collab/api/clis/login']) assert.equal(guestMay('POST', p, () => false), false, p);
+  for (const p of ['/collab/api/clis/check', '/collab/api/clis/login', '/collab/api/clis/dsh-api']) assert.equal(guestMay('POST', p, () => false), false, p);
+});
+
+// #2384 (user 12-05「DShcli大部分人都是接官方的API或者是中转站API」): a DSH CLI that is not logged in has no sign-in to run; the page's
+// 接 API form posts mode + key (+ address for a relay) and the bridge's refusal text reaches the page.
+test('#2384 Bridge.api passes the bridge\'s error text; the page offers 接 API for DSH CLI only', async () => {
+  const { createServer } = await import('node:http');
+  const { mkdtempSync, writeFileSync, readFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { Bridge } = await import('./bridge.mjs');
+  let got;
+  const srv = createServer((req, res) => {
+    let b = ''; req.on('data', d => { b += d; });
+    req.on('end', () => {
+      got = { url: req.url, body: b };
+      res.writeHead(400, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'API Key 不能为空' }));
+    });
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const dir = mkdtempSync(join(tmpdir(), 'bridge-2384-'));
+  const configFile = join(dir, 'config.toml');
+  writeFileSync(configFile, `[management]\nenabled = true\nhost = "127.0.0.1"\nport = ${srv.address().port}\ntoken = "t"\n`);
+  try {
+    const b = new Bridge({ dataDir: dir, configFile, members: () => [], env: { PATH: dir, HOME: dir } });
+    const r = await b.api('POST', 'setup/dsh/api', { mode: 'relay', api_key: '', base_url: 'https://x.example' });
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'API Key 不能为空');
+    assert.equal(got.url, '/api/v1/setup/dsh/api');
+  } finally { srv.close(); }
+  const page = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
+  assert.match(page, /c\.kind === 'login' && c\.cli === 'dsh'/);
+  assert.match(page, /\/collab\/api\/clis\/dsh-api/);
 });

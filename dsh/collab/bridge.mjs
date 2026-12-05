@@ -632,7 +632,7 @@ export class Bridge {
       const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
       let answer;
       try { answer = await res.json(); } catch { answer = undefined; }
-      return { ok: res.ok, status: res.status, data: answer?.data };
+      return { ok: res.ok, status: res.status, data: answer?.data, error: answer?.error };
     } catch {
       return undefined;
     }

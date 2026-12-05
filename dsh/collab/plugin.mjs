@@ -778,6 +778,18 @@ export async function apply(ctx, rawConfig) {
       });
       return { started: true };
     });
+    // #2384: the page's 接 API for a DSH CLI shown 需登录: it has no sign-in to run, most people use DeepSeek's own API or
+    // a relay (cc-switch's provider = base_url + key). The bridge writes it into the user's DSH home (the one the member
+    // runs on); the key goes straight there and is not logged or sent back.
+    if (path === '/collab/api/clis/dsh-api' && req.method === 'POST') return withBody(req, res, async body => {
+      const mode = body?.mode === 'relay' ? 'relay' : 'official';
+      const answer = await bridge.api('POST', 'setup/dsh/api', { mode, api_key: String(body?.api_key ?? ''), ...(mode === 'relay' ? { base_url: String(body?.base_url ?? '') } : {}) });
+      if (!answer) throw new CollabError('bridge-unreachable', '没连上本机的 Bothouse，请确认它在运行');
+      if (!answer.ok) throw new CollabError('bad-request', answer.error ?? `保存失败（${answer.status}）`);
+      for (const m of store.members()) if (m.cli === 'dsh') hub.setLogin(m.id, undefined);
+      bridge.sync();
+      return { saved: true, login: answer.data?.login ?? null };
+    });
     // #2348: 安装 (POST) and its progress (GET ?cli=), polled by the page while it runs.
     if (path === '/collab/api/clis/install' && req.method === 'POST') return withBody(req, res, async body => {
       const cli = String(body?.cli ?? '');

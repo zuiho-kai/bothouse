@@ -258,12 +258,15 @@ func writeDSHCredential(path, name, value string) error {
 	return writeYAML(path, &doc, 0o600)
 }
 
-// setDSHPatchConfig sets config.<key> (a bool or int) on the `- id: <id>` override entry of a profile's
+// setDSHPatchConfig sets config.<key> (a bool, int or string; nil removes the key) on the `- id: <id>` override entry of a profile's
 // cordis.patch.yml (a top-level list; install.sh writes the `locale` entry the same way); the entry's
 // other keys stay.
 func setDSHPatchConfig(path, id, key string, value any) error {
-	var val *yaml.Node
+	var val *yaml.Node // nil = remove the key
 	switch v := value.(type) {
+	case nil:
+	case string:
+		val = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v}
 	case bool:
 		val = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: fmt.Sprint(v)}
 	case int:
@@ -307,7 +310,16 @@ func setDSHPatchConfig(path, id, key string, value any) error {
 		cfg = &yaml.Node{Kind: yaml.MappingNode}
 		mapSet(entry, "config", cfg)
 	}
-	mapSet(cfg, key, val)
+	if val == nil {
+		for i := 0; i+1 < len(cfg.Content); i += 2 {
+			if cfg.Content[i].Value == key {
+				cfg.Content = append(cfg.Content[:i], cfg.Content[i+2:]...)
+				break
+			}
+		}
+	} else {
+		mapSet(cfg, key, val)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -677,6 +689,23 @@ func (m *ManagementServer) handleSetupDSHConfigure(w http.ResponseWriter, r *htt
 		return
 	}
 	res, err := ConfigureDSH(req)
+	if err != nil {
+		mgmtError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	mgmtJSON(w, http.StatusOK, res)
+}
+
+func (m *ManagementServer) handleSetupDSHAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		mgmtError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req DSHAPIRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	res, err := ConfigureDSHAPI(req)
 	if err != nil {
 		mgmtError(w, http.StatusBadRequest, err.Error())
 		return
