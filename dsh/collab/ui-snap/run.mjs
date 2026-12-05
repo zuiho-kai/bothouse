@@ -109,10 +109,10 @@ async function startHost() {
     ],
   };
   const messages = [
-    { id: 1, room_id: 1, author: 'lead', author_kind: 'dsh', name: '队长', text: '今天把工作台的忙闲状态接上，频道页也一起过一遍。', created_at: at - 900 },
-    { id: 2, room_id: 1, author: 'deep', author_kind: 'dsh', name: '肥鱼', text: '收到，先把桌面和手机的亮暗色截图跑起来。', created_at: at - 600 },
+    { id: 1, room_id: 1, author: 'lead', author_kind: 'role', name: '队长', text: '今天把工作台的忙闲状态接上，频道页也一起过一遍。', created_at: at - 900, card: null, from_turn: null },
+    { id: 2, room_id: 1, author: 'deep', author_kind: 'role', name: '肥鱼', text: '收到，先把桌面和手机的亮暗色截图跑起来。', created_at: at - 600, card: null, from_turn: null },
     {
-      id: 3, room_id: 1, author: 'lead', author_kind: 'dsh', name: '队长',
+      id: 3, room_id: 1, author: 'lead', author_kind: 'role', from_turn: null, name: '队长',
       text: 'U7 已派给肥鱼，先做截图回归。', created_at: at - 300,
       card: JSON.stringify({ kind: 'task', state: 'working', title: '#98 U7 截图回归' }),
     },
@@ -146,7 +146,8 @@ async function startHost() {
     if (path === '/collab/api/state') return json(res, state);
     if (path === '/collab/api/rooms/1/mode') return json(res, { dispatch_mode: 'mixed' });
     if (path === '/collab/api/rooms/1/messages') {
-      if (url.searchParams.has('after')) return json(res, { messages: [] });
+      // Like the store: after=N is the messages newer than N (the React page re-reads from after=0 on reconnect).
+      if (url.searchParams.has('after')) return json(res, { messages: messages.filter(m => m.id > Number(url.searchParams.get('after'))) });
       return json(res, { messages });
     }
     if (path === '/collab/api/events') {
@@ -260,7 +261,9 @@ function collectChecks(page, pageName) {
     // #2404: the React page has hashed class names; check by the fixture's own text.
     const body = document.body.innerText;
     const channelMessages = ['今天把工作台的忙闲状态接上', '收到，先把桌面和手机', 'U7 已派给肥鱼'].filter(t => body.includes(t)).length;
-    const channelMembers = ['队长', '肥鱼', 'Cursor', 'Grok'].filter(t => body.includes(t)).length;
+    // Members may be shown only as avatars (collapsed member pane, phone width): their names are then in title/aria-label/alt.
+    const labels = [...document.querySelectorAll('[title],[aria-label],img[alt]')].map(e => `${e.getAttribute('title') ?? ''} ${e.getAttribute('aria-label') ?? ''} ${e.getAttribute('alt') ?? ''}`).join(' ');
+    const channelMembers = ['队长', '肥鱼', 'Cursor', 'Grok'].filter(t => body.includes(t) || labels.includes(t)).length;
     const title = body.includes('general') ? 'general' : '';
     const seats = document.querySelectorAll('#seats .seat').length;
     const dom = kind === 'channel'
@@ -340,6 +343,8 @@ async function shoot(browser, url, viewport, theme, path, pageName) {
     await page.emulateMediaFeatures([{ name: 'prefers-color-scheme', value: theme }]);
     if (typeof page.emulateTimezone === 'function') await page.emulateTimezone('Asia/Shanghai');
     await page.evaluateOnNewDocument(DATE_INIT);
+    // #2404: the React page is white by default and keeps its own light/dark switch in localStorage (client/scheme.ts SCHEME_KEY).
+    await page.evaluateOnNewDocument((t) => { try { localStorage.setItem('dsh-channels-scheme', t); } catch { /* no storage: default */ } }, theme);
     await page.goto(url, { waitUntil: 'load' });
     await page.addStyleTag({ content: FREEZE_CSS });
     await page.evaluate(() => document.fonts.ready);
