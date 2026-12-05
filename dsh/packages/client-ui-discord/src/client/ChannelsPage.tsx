@@ -35,6 +35,7 @@ import type { NS } from './locales.ts'
 import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefersReducedMotion, trackLive, unreadCount, WITHDRAW_UNDO_MS } from './chat-motion.ts'
 import css from './ChannelsPage.module.css'
 import { copyText } from './clipboard.ts'
+import { useGuide } from './guide/useGuide.tsx'
 import { setScheme, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
@@ -805,7 +806,7 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, t }
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, guide, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #148: the own message being edited, and the last edit/withdraw outcome to show.
@@ -1260,6 +1261,16 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     const timer = setTimeout(() => { setStopping(undefined) }, stopping.phase === 'stopped' ? 2000 : 30_000)
     return () => { clearTimeout(timer) }
   }, [stopping, stillAnswering])
+  // #2404: 新手引导 card, 添加 AI 队友 dialog and the column foot (guide/); all null where the host has no CLI routes.
+  // Called before the not-ready return so the hook order never changes; 发第一条消息 reaches setDraft through a ref.
+  const guideFill = useRef<(text: string) => void>(() => {})
+  const guideUi = useGuide({
+    actions: guide, data: state.guide, guest: state.guest, local: state.local, roomId: state.roomId,
+    dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
+    members: state.members, messages: state.messages, t,
+    fill: (text) => { guideFill.current(text) },
+    openMember: (member) => { setDrawer(undefined); setDialog(member) },
+  })
   if (state.phase !== 'ready') {
     const notice = state.phase === 'locked'
       ? state.lockFree === true ? t('lockedFree')
@@ -1384,6 +1395,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setHighlight(0)
     pendingCaret.current = nextCaret
   }
+
+  guideFill.current = (text) => { setDraft(text, text.length); inputRef.current?.focus() }
+  const openAddMember = (): void => { setDrawer(undefined); if (guideUi.openInstall !== undefined) guideUi.openInstall(); else setDialog(null) }
 
   const choose = (member: ChannelMember): void => {
     if (mention === undefined) return
@@ -1816,6 +1830,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </div>
           )
         })}
+        {guideUi.foot}
       </nav>
       <section
         ref={chatRef}
@@ -1875,10 +1890,11 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           }}
         >
           {/* #1145: the empty-channel guide offers the same add entry, which a private chat cannot take. */}
-          {dmWith === undefined && !visibleMembers.some(m => m.kind !== 'human') && (
+          {guideUi.card}
+          {dmWith === undefined && guideUi.card === null && !visibleMembers.some(m => m.kind !== 'human') && (
             <div className={css.guide}>
               <div>{t('guideNoMembers')}</div>
-              <button type="button" className={css.primaryButton} onClick={() => { setDialog(null) }}>{t('addMember')}</button>
+              <button type="button" className={css.primaryButton} onClick={openAddMember}>{t('addMember')}</button>
             </div>
           )}
           {loadingOlder && <div className={css.olderLoading} role="status">{t('loadingOlder')}</div>}
@@ -2133,7 +2149,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         )}
         {/* #1145: a private chat holds exactly its one agent (hub.membersInRoom), so a member added
             here would be stored against it and never show up — no add entry in a private chat. */}
-        {dmWith === undefined && <button type="button" className={css.addMemberButton} onClick={() => { setDrawer(undefined); setDialog(null) }}>+ {t('addMember')}</button>}
+        {dmWith === undefined && <button type="button" className={css.addMemberButton} onClick={openAddMember}>+ {t('addMember')}</button>}
         {memberError !== undefined && <div className={css.sendError} role="alert">{memberError}</div>}
         <hr className={css.memberListDivider} />
         <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} onDm={dmWith === undefined ? startDm : undefined} t={t} />
@@ -2174,6 +2190,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           t={t}
         />
       )}
+      {guideUi.dialog}
     </div>
   )
 }
