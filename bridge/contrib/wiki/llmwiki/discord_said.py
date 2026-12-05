@@ -232,25 +232,11 @@ def _skippable(e):
 
 
 def _datadir():
-    import importlib.util
-    cands = []
-    for k in ("GATE_DIR",):
-        if os.environ.get(k):
-            cands.append(Path(os.environ[k]).expanduser())
-    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
-        if os.environ.get(k):
-            cands.append(Path(os.environ[k]).expanduser() / "gate")
-    cands += [Path(CONFIG).expanduser().parent / "gate",
-              Path(__file__).resolve().parents[2] / "gate",
-              Path.home() / ".bothouse" / "gate"]
-    for g in cands:
-        p = g / "datadir.py"
-        if p.is_file():
-            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return mod
-    return None
+    import wikiroot  # noqa: PLC0415
+    return wikiroot.load_datadir(
+        Path(CONFIG).expanduser().parent / "gate",
+        Path(__file__).resolve().parents[2] / "gate",
+    )
 
 
 def _iso_denied_cids(dd):
@@ -638,9 +624,6 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
                 continue
             found.setdefault(ch, (label, []))[1].append(tok)
     for ch, (label, first) in found.items():
-        if dd and dd.isolated_chat_of(f"discord:{ch}") and dd.isolation_rules():
-            # Active isolated workspace may still hold older non-isolated messages: filter per-message timestamp below
-            pass
         msgs = None
         for tok in first + [t for t in toks if t not in first]:
             try:

@@ -229,23 +229,21 @@ func TestChannelIsolationFixesF1ToF6(t *testing.T) {
 		t.Fatalf("F4: expected only public m2, got %+v", histResp.Messages)
 	}
 
-	// F5: applyGate blocks authorized turns on denied channel, prepareTaskForumReply blocks denied channel.
+	// F5: handleMessage blocks authorized & normal turns on denied channel, prepareTaskForumReply blocks denied channel.
 	subEng.team = &teamState{dir: filepath.Join(dir, "team-status")}
+	subEng.ctx = t.Context()
 	authMsg := &Message{
 		SessionKey:    "discord:9001:user-1",
+		Platform:      "discord",
+		UserID:        "u1",
+		Content:       "hi",
 		authorization: &AuthorizationTurn{Project: "sub-a", TaskID: "t1", DecisionID: "d1"},
 	}
-	if !subEng.applyGate(fp, authMsg, &Session{}, authMsg.SessionKey) {
-		t.Fatal("F5: expected applyGate to block authorized turn on isolated channel")
-	}
-	// R2-F5: normal (nil-authorization) inbound / queued messages must be rejected without panicking.
-	subEng.ctx = t.Context()
-	normalMsg := &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"}
-	if !subEng.applyGate(fp, normalMsg, &Session{}, normalMsg.SessionKey) {
-		t.Fatal("R2-F5: expected applyGate to block normal message on isolated channel")
-	}
+	subEng.handleMessage(fp, authMsg)
 	subEng.handleMessage(fp, &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"})
-	subEng.dispatchMessage(fp, &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"}, messageRoute{sessions: subEng.sessions, interactiveKey: "discord:9001:user-1"})
+	if len(subEng.sessions.UserKeys()) != 0 {
+		t.Fatalf("F5: expected handleMessage to block isolated channel without creating session, got %v", subEng.sessions.UserKeys())
+	}
 	sLock := NewSessionManager("").GetOrCreateActive("discord:9001:user-1")
 	_ = sLock.TryLock()
 	subEng.processInteractiveMessageWith(fp, &Message{SessionKey: "discord:9001:user-1", Platform: "discord", UserID: "u1", Content: "hi"}, sLock, nil, subEng.sessions, "discord:9001:user-1", "", "")

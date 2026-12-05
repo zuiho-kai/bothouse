@@ -2778,37 +2778,11 @@ def mirror(db):
 
 
 def _iso_datadir():
-    import importlib.util
-    cands = []
-    if os.environ.get("GATE_DIR"):
-        cands.append(Path(os.environ["GATE_DIR"]).expanduser())
-    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
-        if os.environ.get(k):
-            cands.append(Path(os.environ[k]).expanduser() / "gate")
-    cands += [Path(__file__).resolve().parents[2] / "gate", Path.home() / ".bothouse" / "gate"]
-    for g in cands:
-        p = g / "datadir.py"
-        if p.is_file():
-            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return mod
-    return None
+    return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
 
 
 def _is_isolated_transcript(path, dd=None):
-    dd = dd or _iso_datadir()
-    if dd is None or not dd.isolation_rules():
-        return False
-    stem = path.stem
-    iso_sids = dd.isolated_session_ids()
-    if any(sid == stem or sid in stem for sid in iso_sids if len(sid) >= 8):
-        return True
-    try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
-    return dd.is_text_isolated(text)
+    return wikiroot.is_isolated_source(dd or _iso_datadir(), path.stem, path)
 
 
 def ready(db, only=None, closed=()):

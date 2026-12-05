@@ -166,12 +166,8 @@ class ChannelIsolationGateTests(unittest.TestCase):
         with mock.patch.object(ctxsvc, "match_wiki", return_value=[]):
             ctxsvc.context({"bot": "lead-b", "key": "discord:9001", "text": "status"})
         self.assertFalse((self.mem / "push.jsonl").exists())
-        # Calling stash on an existing public entry while _ctx_scope is isolated must not taint it.
-        ctxsvc._ctx_scope.chat = "discord:9001"
-        try:
-            ctxsvc.stash(pub_cid, "shared public rule text", scope_chat="discord:9001")
-        finally:
-            ctxsvc._ctx_scope.chat = ""
+        # Calling stash on an existing public entry must not taint it.
+        ctxsvc.stash(pub_cid, "shared public rule text")
         self.assertFalse((self.data / "ctx" / f"{pub_cid}.scope").exists())
 
         # F3: multi-channel match writes explicit {"chats": [...]}, never "isolated".
@@ -186,19 +182,14 @@ class ChannelIsolationGateTests(unittest.TestCase):
         scope_doc = json.loads((self.data / "ctx" / "deadbeef.scope").read_text(encoding="utf-8"))
         self.assertEqual(scope_doc, {"chats": ["discord:9001", "discord:9002"]})
 
-        # R2-F8: public role note read first from isolated channel must NOT become private;
-        # only content carrying isolated source markers gets .scope (including inside _search_start).
+        # R2-F8: public role note stays public; only content carrying isolated markers gets .scope.
         own_wiki = self.root / "own-wiki"
         own_wiki.mkdir(parents=True, exist_ok=True)
         (own_wiki / "note.md").write_text("- shared tool instructions\n- isolated note 9001\n", encoding="utf-8")
-        ctxsvc._ctx_scope.chat = "discord:9001"
-        try:
-            fut_pub = ctxsvc._search_start(lambda: ctxsvc._row("note.md", "- shared tool instructions", "note", root=own_wiki, ln=1))
-            res_pub, _ = fut_pub.result(timeout=5)
-            fut_iso = ctxsvc._search_start(lambda: ctxsvc._row("note.md", "- isolated note 9001", "note", root=own_wiki, ln=2))
-            res_iso, _ = fut_iso.result(timeout=5)
-        finally:
-            ctxsvc._ctx_scope.chat = ""
+        fut_pub = ctxsvc._search_start(lambda: ctxsvc._row("note.md", "- shared tool instructions", "note", root=own_wiki, ln=1))
+        res_pub, _ = fut_pub.result(timeout=5)
+        fut_iso = ctxsvc._search_start(lambda: ctxsvc._row("note.md", "- isolated note 9001", "note", root=own_wiki, ln=2))
+        res_iso, _ = fut_iso.result(timeout=5)
         pub_id = res_pub["id"].lstrip("#")
         iso_id = res_iso["id"].lstrip("#")
         self.assertFalse((self.data / "ctx" / f"{pub_id}.scope").exists())

@@ -114,28 +114,8 @@ def own_text(text):
 
 
 def _iso_datadir():
-    try:
-        import ingest as _ing  # noqa: PLC0415
-        if hasattr(_ing, "_iso_datadir"):
-            return _ing._iso_datadir()
-    except Exception:  # noqa: BLE001
-        pass
-    import importlib.util
-    cands = []
-    if os.environ.get("GATE_DIR"):
-        cands.append(Path(os.environ["GATE_DIR"]).expanduser())
-    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
-        if os.environ.get(k):
-            cands.append(Path(os.environ[k]).expanduser() / "gate")
-    cands += [Path(__file__).resolve().parents[2] / "gate", Path.home() / ".bothouse" / "gate"]
-    for g in cands:
-        p = g / "datadir.py"
-        if p.is_file():
-            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return mod
-    return None
+    import wikiroot  # noqa: PLC0415
+    return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
 
 
 def people_words(lo, hi, root=None):

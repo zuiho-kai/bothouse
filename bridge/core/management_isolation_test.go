@@ -23,16 +23,19 @@ func TestIsolationEndpointGetAndSave(t *testing.T) {
 	ts := httptest.NewServer(m.buildHandler(http.NewServeMux()))
 	t.Cleanup(ts.Close)
 
-	enabled := false
 	reloads := 0
 	e.SetConfigReloadFunc(func() (*ConfigReloadResult, error) { reloads++; return &ConfigReloadResult{}, nil })
 	m.SetFeatureFuncs(
-		func() (FeatureList, error) {
-			return FeatureList{Features: map[string]bool{"channel_isolation.enabled": enabled}, Lang: "zh"}, nil
-		},
+		nil,
 		func(project, key string, on bool) (bool, error) {
 			if project == "" && key == "channel_isolation.enabled" {
-				enabled = on
+				val := "false"
+				if on {
+					val = "true"
+				}
+				if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[channel_isolation]\nenabled = "+val+"\n"), 0o600); err != nil {
+					return false, err
+				}
 			}
 			return false, nil
 		},

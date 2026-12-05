@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Info, Lock, Plus, RotateCw, Trash2 } from 'lucide-react';
-import { Badge, Button, LoadingState, PageHeader, Section } from '@/components/ui';
-import { cn } from '@/lib/utils';
+import { Badge, Button, LoadingState, PageHeader, Section, Switch } from '@/components/ui';
 import {
   getIsolationSettings,
   saveIsolationSettings,
@@ -224,28 +223,15 @@ export default function IsolationPage() {
                   {data.feature_switch || 'channel_isolation.enabled'}
                 </code>
               </div>
-              <button
-                type="button"
-                role="switch"
-                data-testid="isolation-enabled-switch"
-                aria-checked={enabled}
-                aria-label={T.switchLabel}
+              <Switch
+                on={enabled}
+                label={T.switchLabel}
+                testId="isolation-enabled-switch"
                 onClick={() => {
                   setEnabled((v) => !v);
                   setSaveState({ saving: false, msg: '', err: '' });
                 }}
-                className={cn(
-                  'h-6 w-10 shrink-0 rounded-pill transition-colors duration-base ease-ui-standard',
-                  enabled ? 'bg-accent' : 'bg-hairline-strong',
-                )}
-              >
-                <span
-                  className={cn(
-                    'mx-1 block h-4 w-4 rounded-full bg-surface shadow-sm transition-transform duration-base ease-ui-out',
-                    enabled ? 'translate-x-4' : 'translate-x-0',
-                  )}
-                />
-              </button>
+              />
             </div>
           </Section>
 

@@ -374,24 +374,18 @@ def _iso_check(cfg_file, bot, log_path):
         return False
     import importlib.util
     base = os.path.dirname(os.path.abspath(cfg_file)) if cfg_file else ""
-    cands = []
-    for k in ("GATE_DIR",):
-        if os.environ.get(k):
-            cands.append(os.path.expanduser(os.environ[k]))
-    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
-        if os.environ.get(k):
-            cands.append(os.path.join(os.path.expanduser(os.environ[k]), "gate"))
+    cands = [os.path.expanduser(os.environ[k]) for k in ("GATE_DIR",) if os.environ.get(k)]
+    cands += [os.path.join(os.path.expanduser(os.environ[k]), "gate")
+              for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR") if os.environ.get(k)]
     if base:
         cands += [os.path.join(base, "gate"), os.path.join(base, "data", "gate")]
     cands.append(os.path.join(HOME, ".bothouse", "gate"))
+    dp = next((os.path.join(g, "datadir.py") for g in cands if os.path.isfile(os.path.join(g, "datadir.py"))), None)
     dd = None
-    for g in cands:
-        dp = os.path.join(g, "datadir.py")
-        if os.path.isfile(dp):
-            spec = importlib.util.spec_from_file_location("_iso_datadir", dp)
-            dd = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(dd)
-            break
+    if dp:
+        spec = importlib.util.spec_from_file_location("_iso_datadir", dp)
+        dd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dd)
     if dd is None or not dd.isolation_rules():
         return False
     sid = os.path.splitext(os.path.basename(log_path))[0]

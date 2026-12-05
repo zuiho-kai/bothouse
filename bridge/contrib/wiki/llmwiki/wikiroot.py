@@ -15,3 +15,44 @@ def wiki_root(file, name):
     if name == "__main__":
         return Path(file).absolute().parent.parent
     return Path(os.environ.get("WIKI_DIR") or HOME_WIKI)
+
+
+def load_datadir(*extra):
+    """Load gate/datadir.py from GATE_DIR, data-dir env vars, caller paths, or ~/.bothouse/gate."""
+    import importlib.util
+    cands = []
+    if os.environ.get("GATE_DIR"):
+        cands.append(Path(os.environ["GATE_DIR"]).expanduser())
+    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
+        if os.environ.get(k):
+            cands.append(Path(os.environ[k]).expanduser() / "gate")
+    cands.extend(Path(p) for p in extra if p)
+    cands.append(Path.home() / ".bothouse" / "gate")
+    for g in cands:
+        p = g / "datadir.py"
+        if p.is_file():
+            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def is_isolated_source(dd, name, src, head_limit=None, recs=None):
+    """Return True when session transcript `src` (`name`) belongs to an isolated channel."""
+    if dd is None or not dd.isolation_rules():
+        return False
+    iso_sids = dd.isolated_session_ids()
+    if any(sid == name or sid in name for sid in iso_sids if len(sid) >= 8):
+        return True
+    try:
+        text = src.read_text(encoding="utf-8", errors="ignore")
+        if head_limit is not None:
+            text = text[:head_limit]
+        if dd.is_text_isolated(text):
+            return True
+    except OSError:
+        pass
+    if recs and any(dd.is_text_isolated(str((r.get("message") or {}).get("content") or "")) for r in recs):
+        return True
+    return False

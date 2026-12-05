@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, RotateCw, ToggleRight } from 'lucide-react';
-import { Badge, Button, LoadingState, PageHeader, Section } from '@/components/ui';
+import { Badge, Button, LoadingState, PageHeader, Section, Switch } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { withBase } from '@/lib/basePath';
 import { getFeatures, setFeature, type FeatureState } from '@/api/features';
@@ -183,24 +183,5 @@ function FeatureLabel({ f, T, name, desc, showDefault }: { f: FeatureState; T: F
         )}
       </div>
     </div>
-  );
-}
-
-function Switch({ on, busy, label, onClick }: { on: boolean; busy: boolean; label: string; onClick: () => void }) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={busy}
-      onClick={onClick}
-      className={cn(
-        'h-6 w-10 shrink-0 rounded-pill transition-colors duration-base ease-ui-standard disabled:opacity-50',
-        on ? 'bg-accent' : 'bg-hairline-strong',
-      )}
-    >
-      <span className={cn('mx-1 block h-4 w-4 rounded-full bg-surface shadow-sm transition-transform duration-base ease-ui-out', on ? 'translate-x-4' : 'translate-x-0')} />
-    </button>
   );
 }

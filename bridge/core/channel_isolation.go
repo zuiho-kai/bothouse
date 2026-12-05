@@ -128,23 +128,21 @@ func normalizeChannelIsolationRule(r ChannelIsolationRule) (ChannelIsolationRule
 	return ChannelIsolationRule{Channel: ch, DenyBots: bots}, nil
 }
 
-// ListChannelIsolationRules reads all configured rules from channel_isolation.json,
-// regardless of whether [channel_isolation].enabled is currently on.
-func ListChannelIsolationRules(dataDir string) ([]ChannelIsolationRule, error) {
+func readChannelIsolationFile(dataDir string) (channelIsolationFile, []ChannelIsolationRule, error) {
 	path := ChannelIsolationRulesPath(dataDir)
 	if path == "" {
-		return nil, nil
+		return channelIsolationFile{}, nil, nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, nil
+			return channelIsolationFile{}, nil, nil
 		}
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return channelIsolationFile{}, nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	var cfg channelIsolationFile
 	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		return channelIsolationFile{}, nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	out := make([]ChannelIsolationRule, 0, len(cfg.Channels))
 	for ch, entry := range cfg.Channels {
@@ -155,7 +153,14 @@ func ListChannelIsolationRules(dataDir string) ([]ChannelIsolationRule, error) {
 		out = append(out, norm)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Channel < out[j].Channel })
-	return out, nil
+	return cfg, out, nil
+}
+
+// ListChannelIsolationRules reads all configured rules from channel_isolation.json,
+// regardless of whether [channel_isolation].enabled is currently on.
+func ListChannelIsolationRules(dataDir string) ([]ChannelIsolationRule, error) {
+	_, rules, err := readChannelIsolationFile(dataDir)
+	return rules, err
 }
 
 // SaveChannelIsolationRules validates and atomically writes rules to channel_isolation.json.
@@ -185,25 +190,7 @@ func SaveChannelIsolationRules(dataDir string, rules []ChannelIsolationRule) err
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".channel_isolation.*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return AtomicWriteFile(path, b, 0o600)
 }
 
 // SetChannelIsolationRule upserts a single channel rule and returns the updated sorted rules.
@@ -268,40 +255,21 @@ func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
 	if configured, enabled := channelIsolationConfigEnabled(dataDir); !configured || !enabled {
 		return nil
 	}
-	path := ChannelIsolationRulesPath(dataDir)
-	if path == "" {
-		return nil
-	}
-	raw, err := os.ReadFile(path)
+	cfg, rules, err := readChannelIsolationFile(dataDir)
 	if err != nil {
+		slog.Warn("channel isolation: failed to load rules", "error", err)
 		return nil
 	}
-	var cfg channelIsolationFile
-	if json.Unmarshal(raw, &cfg) != nil || len(cfg.Channels) == 0 {
+	if (cfg.Enabled != nil && !*cfg.Enabled) || len(rules) == 0 {
 		return nil
 	}
-	if cfg.Enabled != nil && !*cfg.Enabled {
-		return nil
-	}
-	out := make(map[string]map[string]bool)
-	for ch, entry := range cfg.Channels {
-		ch = strings.TrimSpace(ch)
-		if ch == "" {
-			continue
+	out := make(map[string]map[string]bool, len(rules))
+	for _, r := range rules {
+		bots := make(map[string]bool, len(r.DenyBots))
+		for _, b := range r.DenyBots {
+			bots[b] = true
 		}
-		bots := make(map[string]bool)
-		for _, b := range entry.DenyBots {
-			b = strings.TrimPrefix(strings.TrimSpace(b), "dsh:")
-			if b != "" {
-				bots[b] = true
-			}
-		}
-		if len(bots) > 0 {
-			out[ch] = bots
-		}
-	}
-	if len(out) == 0 {
-		return nil
+		out[r.Channel] = bots
 	}
 	return out
 }
@@ -481,18 +449,6 @@ func ReadCtxScopes(dataDir, id string) ([]string, bool) {
 		return nil, true
 	}
 	return []string{raw}, false
-}
-
-// ReadCtxScope returns the primary owner channel recorded in <dataDir>/ctx/<id>.scope, if any.
-func ReadCtxScope(dataDir, id string) string {
-	chats, wildcard := ReadCtxScopes(dataDir, id)
-	if len(chats) > 0 {
-		return chats[0]
-	}
-	if wildcard {
-		return "isolated"
-	}
-	return ""
 }
 
 // WriteCtxScopes records one or more owner channels in <dataDir>/ctx/<id>.scope.

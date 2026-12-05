@@ -140,7 +140,7 @@ class T(unittest.TestCase):
 
     def test_proposal_listing_for_sub_too(self):
         # #2255 根因：只给 lead.json 记的主角色附「手里现成的」，主角色换成鲸鱼娘后橘出方案一直收不到。现在谁回话都附
-        fake = types_ns(proposal_listing=lambda q: ["【手里现成的（提方案前）】", "- 论坛打叉下沉"])
+        fake = types_ns(proposal_listing=lambda q, **_: ["【手里现成的（提方案前）】", "- 论坛打叉下沉"])
         lead = types_ns(member=lambda b: b, current=lambda: "jingyu")
         with patch.object(ctxsvc, "EXISTING", fake), patch.object(ctxsvc, "lead", lead), \
                 patch.object(ctxsvc, "exp_is_user", lambda t: True), patch.object(ctxsvc, "ws_task", lambda k: None):

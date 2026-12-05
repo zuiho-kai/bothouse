@@ -425,10 +425,6 @@ func (g *gateState) decide(ctx context.Context, req gateRequest) gateResponse {
 // (buffered or injected) and must not continue down the normal path. Otherwise it may have
 // rewritten msg.Content (buffered context prepended, insert note) for the normal turn.
 func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interactiveKey string) bool {
-	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
-		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
-		return true
-	}
 	if msg.authorization != nil {
 		// The durable admission already selected this role. A routing model
 		// cannot merge the task into another turn or widen its authority.

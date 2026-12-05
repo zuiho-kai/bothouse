@@ -769,40 +769,23 @@ def lock_or_busy(lock, wait):
             time.sleep(min(LOCK_POLL, left) if left is not None else LOCK_POLL)
 
 
+_HEAD_SCAN_BYTES = 8192  # 来源：沿用 export.py 原先读前 8KB 头过滤隔离来源
+
+
 def _load_datadir():
-    import importlib.util
-    cands = []
-    if os.environ.get("GATE_DIR"):
-        cands.append(Path(os.environ["GATE_DIR"]).expanduser())
-    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
-        if os.environ.get(k):
-            cands.append(Path(os.environ[k]).expanduser() / "gate")
-    cands += [Path(__file__).resolve().parent.parent / "gate", Path.home() / ".bothouse" / "gate"]
-    for g in cands:
-        p = g / "datadir.py"
-        if p.is_file():
-            spec = importlib.util.spec_from_file_location("_iso_datadir", str(p))
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return mod
-    return None
+    try:
+        import wikiroot  # noqa: PLC0415
+        return wikiroot.load_datadir(Path(__file__).resolve().parent.parent / "gate")
+    except ImportError:
+        return None
 
 
 def _is_isolated_source(dd, name, src, recs=None):
-    if dd is None or not dd.isolation_rules():
-        return False
-    iso_sids = dd.isolated_session_ids()
-    if any(sid == name or sid in name for sid in iso_sids if len(sid) >= 8):
-        return True
     try:
-        head = src.read_text(encoding="utf-8", errors="ignore")[:8192]
-        if dd.is_text_isolated(head):
-            return True
-    except OSError:
-        pass
-    if recs and any(dd.is_text_isolated(str((r.get("message") or {}).get("content") or "")) for r in recs):
-        return True
-    return False
+        import wikiroot  # noqa: PLC0415
+    except ImportError:
+        return False
+    return wikiroot.is_isolated_source(dd, name, src, head_limit=_HEAD_SCAN_BYTES, recs=recs)
 
 
 def export(bot, out=OUT, wiki=None, wait=True):

@@ -14,7 +14,7 @@ lead 也带 ?bot=，也查她自己的；bot 为空或不在 bots.json 里只查
 
 POST /context {key, text, bot}  → {wiki: [{path, desc}]}，desc = 页描述 | 行号: 原文 | …（cc-connect 原样拼成「- path — desc」）
 """
-import collections, hashlib, inspect, json, math, os, re, sqlite3, sys, threading, time, urllib.request
+import collections, hashlib, json, math, os, re, sqlite3, sys, threading, time, urllib.request
 from pathlib import Path
 
 try:
@@ -1036,18 +1036,13 @@ def _maybe_rewrite(text, key, tq, need):
     return f"{tq} {rw}".strip(), merged_need, merged_need, False
 
 
-_ctx_scope = threading.local()
-
-
 def context(req):
     _deadline.at = time.time() + CONTEXT_BUDGET
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
-    _ctx_scope.chat = (datadir.isolated_chat_of(req.get("key") or "") or "") if datadir else ""
     try:
         return _context(req)
     finally:
-        _ctx_scope.chat = ""
         _deadline.at = None
         _deadline.rr_ok = False
         _deadline.blocks = None
@@ -1078,18 +1073,15 @@ def _search_start(fn):
         import concurrent.futures
         _search_pool = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="wikisearch")
     at = getattr(_deadline, "at", None)
-    scope_chat = getattr(_ctx_scope, "chat", "")
     # 搜索自己按「收它的时刻」收尾（重排等多久看 _deadline.at）：给它整轮截止的话，它总比收它的那一刻晚一点，回回被丢（12-02 线上实测 3 次全丢）
     stop = at - SEARCH_MARGIN - 0.05 if at else None
 
     def run():
         _deadline.at, _deadline.rr_ok, _deadline.blocks = stop, False, None
-        _ctx_scope.chat = scope_chat
         t = time.time()
         try:
             return fn(), int((time.time() - t) * 1000)
         finally:
-            _ctx_scope.chat = ""
             _deadline.at = None
     return _search_pool.submit(run)
 
@@ -1646,12 +1638,7 @@ def proposal_items(text, bot="", key=""):
         return []
     # 12-02 不再只给主角色：方案是谁回话谁写，lead.json 记了鲸鱼娘当主后橘从 11-22 起一直收不到这块（#2255 根因）
     try:
-        fn = EXISTING.proposal_listing
-        params = inspect.signature(fn).parameters
-        if "bot" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
-            rows = fn(query(text), bot=bot, key=key)
-        else:
-            rows = fn(query(text))
+        rows = EXISTING.proposal_listing(query(text), bot=bot, key=key)
     except Exception:  # 清单出错只少这一块
         return []
     if not rows:
@@ -1820,7 +1807,7 @@ def store_dir():
 _pruned = [0.0]
 
 
-def stash(cid, body, scope_chat=""):
+def stash(cid, body):
     """编号 cid 的正文写进正文库（body 可以是函数，库里已有就不调）。写坏了不挡推送。"""
     d = store_dir()
     f = d / f"{cid}.md"
@@ -1830,10 +1817,7 @@ def stash(cid, body, scope_chat=""):
             return
         d.mkdir(parents=True, exist_ok=True)
         txt = body() if callable(body) else body
-        chats = list(datadir.matched_isolated_chats(txt)) if datadir else []
-        if scope_chat and scope_chat not in chats:
-            chats.append(scope_chat)
-        chats = sorted({c for c in chats if c and c != "isolated"})
+        chats = sorted({c for c in (datadir.matched_isolated_chats(txt) if datadir else []) if c and c != "isolated"})
         tmp = f.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(txt, encoding="utf-8")
         os.replace(tmp, f)

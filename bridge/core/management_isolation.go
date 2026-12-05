@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"sort"
@@ -51,51 +50,6 @@ func (m *ManagementServer) isolationDataDir() string {
 		}
 	}
 	return ""
-}
-
-func (m *ManagementServer) isolationEnabled(dataDir string) (bool, error) {
-	if m.featureList != nil {
-		list, err := m.featureList()
-		if err != nil {
-			return false, err
-		}
-		if on, ok := featureSwitchOnFromList(list.Features, "channel_isolation.enabled"); ok {
-			return on, nil
-		}
-	}
-	_, on := channelIsolationConfigEnabled(dataDir)
-	return on, nil
-}
-
-func featureSwitchOnFromList(raw any, key string) (bool, bool) {
-	switch v := raw.(type) {
-	case map[string]bool:
-		on, ok := v[key]
-		return on, ok
-	case []map[string]any:
-		for _, row := range v {
-			if row["key"] == key {
-				on, _ := row["on"].(bool)
-				return on, true
-			}
-		}
-	}
-	// Handle typed slices (e.g. []config.FeatureState) without importing config.
-	if b, err := json.Marshal(raw); err == nil {
-		var rows []struct {
-			Key     string `json:"key"`
-			Project string `json:"project"`
-			On      bool   `json:"on"`
-		}
-		if json.Unmarshal(b, &rows) == nil {
-			for _, row := range rows {
-				if row.Key == key && row.Project == "" {
-					return row.On, true
-				}
-			}
-		}
-	}
-	return false, false
 }
 
 func (m *ManagementServer) isolationRoleOptions(ctx context.Context) []IsolationRoleOption {
@@ -231,11 +185,7 @@ func (m *ManagementServer) handleIsolation(w http.ResponseWriter, r *http.Reques
 	if rules == nil {
 		rules = []ChannelIsolationRule{}
 	}
-	enabled, err := m.isolationEnabled(dataDir)
-	if err != nil {
-		mgmtError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
+	_, enabled := channelIsolationConfigEnabled(dataDir)
 	mgmtJSON(w, http.StatusOK, IsolationSettingsResp{
 		Enabled:       enabled,
 		RulesPath:     ChannelIsolationRulesPath(dataDir),
