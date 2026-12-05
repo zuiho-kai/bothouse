@@ -253,6 +253,13 @@ func waitAfter(waiting bool, after time.Duration) time.Duration {
 	return after
 }
 
+// planAcceptQuestions: a report that hands back a plan or a list of fixes is the only review the plan
+// gets (user 12-05 「工作区返回的不是验收吗？这个也算是审核吧」), so its acceptor answers the three
+// questions a second look used to catch; other reports skip it.
+const planAcceptQuestions = "交回是方案或改法清单（不是做好的成品）时，放行前在 --verdict 里逐条答这三句，答不上或有一条没盖住就打回：" +
+	"①要解决的每个问题都盖住了没有，逐条对上；②有没有现成的做法或代码，是不是把现成的当新做；③这些问题上面有没有同一个更上游的原因，方案修的是不是它。" +
+	"不是方案的交回不用答。\n"
+
 // shown: the product was already posted to the user marked 验收中 (team_report_show.go).
 func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool) string {
 	var b strings.Builder
@@ -304,7 +311,9 @@ func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt,
 	// were checked when the workspace handed back (team_report_precheck.go, ReportPreflight).
 	fmt.Fprintf(&b, "\n格式、截图、CI、成品文件在不在，交回时程序已经查过，没过的当场退回工作区，到不了你这里。"+
 		"你只判一件事：成品合不合用户原话和交接里的验收。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
-		"看随交回的附件就够（视频抽一张帧拼图），不翻工作区的中间产物、不自己重做。结论里写「没看完」「没过关」「等谁定」，系统会拒绝放行。二选一：\n"+
+		"看随交回的附件就够（视频抽一张帧拼图），不翻工作区的中间产物、不自己重做。结论里写「没看完」「没过关」「等谁定」，系统会拒绝放行。\n"+
+		planAcceptQuestions+
+		"二选一：\n"+
 		"- 合格：ws-pass%s --verdict \"逐条：用户原话哪条做到、证据是什么\"，系统贴出汇报原文和附件（已贴过的不重贴；另带附件放行时这份文字一并放行，不用再跑一次）。"+
 		"只提到旧视频、本活不交视频加 --no-video；范围外没验的写进 --unverified \"<说明>\"。\n"+
 		"- 不合格：ws-forward%s \"打回：引用没做到的那句用户原话或验收标准，再写要补什么\"，活回工作区返工。引不出原话或验收标准的，不能打回。"+

@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -147,13 +148,48 @@ func switchSessionModel(e *Engine, sessionKey, interactiveKey string, agent Agen
 	return from, true
 }
 
-// acceptModel is the model a role's chat session accepts a workspace handback on (#2371): the chat
-// tier is the light model the user talks to, and it waved bad work through (#2346, user 12-05
-// 「hy去转发我的话，给工作区干活，结果干的一坨屎出来」). The review turn runs on a strong model
-// that is not the one that did the work: the [team_review] model of the item's tier when this
-// role's backend offers it, else the task tier. "" when e has no model tiers (one model, no
-// light front) — then nothing changes. agent is the role's backend.
+// defaultAcceptModels is the order a workspace handback is accepted on when [team_review]
+// accept_models is not set (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」).
+var defaultAcceptModels = []string{"claude-mythos-5-2", "claude-fable-5-2"}
+
+var acceptModelOrder atomic.Pointer[[]string]
+
+// SetAcceptModels sets the accept order from [team_review] accept_models; empty keeps the default.
+func SetAcceptModels(models []string) {
+	var out []string
+	for _, m := range models {
+		if m = strings.TrimSpace(m); m != "" {
+			out = append(out, m)
+		}
+	}
+	if len(out) == 0 {
+		acceptModelOrder.Store(nil)
+		return
+	}
+	acceptModelOrder.Store(&out)
+}
+
+func acceptModels() []string {
+	if p := acceptModelOrder.Load(); p != nil {
+		return *p
+	}
+	return defaultAcceptModels
+}
+
+// acceptModel is the model a role's chat session accepts a workspace handback on. First the accept
+// order: the first model this role's backend offers (user 12-05: mythos, fable only when there is
+// no mythos). A backend that offers none of them (Codex, DeepSeek...) keeps #2371: the chat tier
+// is the light model the user talks to, and it waved bad work through (#2346), so the review turn
+// runs on a strong model that is not the one that did the work — the [team_review] model of the
+// item's tier when offered, else the task tier; "" when the role has no tiers (its one model).
 func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker string) string {
+	if ms, ok := agent.(ModelSwitcher); ok {
+		for _, m := range acceptModels() {
+			if offered, _ := agentModelOffer(ms, m); offered {
+				return m
+			}
+		}
+	}
 	if t == nil {
 		return ""
 	}
@@ -182,13 +218,17 @@ func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker st
 
 // applyAcceptModel switches the idle chat session of an acceptance wake to job.Model and keeps the
 // task tier sticky, so the lead's follow-up with the user stays on it too.
-func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey string, agent Agent, sessions *SessionManager) {
+func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey string, agent Agent, sessions *SessionManager) (restore func()) {
+	restore = func() {}
 	t := e.tiers
-	if t == nil || job.ReportID == "" || job.Model == "" {
+	if job.ReportID == "" || job.Model == "" {
 		return
 	}
+	if t == nil {
+		return acceptTurnModel(e, job, sessionKey, interactiveKey, agent)
+	}
 	if _, ok := agent.(ModelSwitcher); !ok || t.manual(interactiveKey, time.Now()) {
-		return // a model the user picked by hand wins (model_command.go)
+		return restore // a model the user picked by hand wins (model_command.go)
 	}
 	effort := ""
 	if job.Model == t.taskModel {
@@ -198,10 +238,32 @@ func applyAcceptModel(e *Engine, job *TimerJob, sessionKey, interactiveKey strin
 	from, ok := switchSessionModel(e, sessionKey, interactiveKey, agent, sessions, job.Model, effort, tierTask)
 	slog.Info("report accept: review turn model", "job", job.ID, "board", job.ReplyBoard, "session", sessionKey,
 		"from", from, "model", job.Model, "switched", ok)
+	return restore
+}
+
+// acceptTurnModel runs one acceptance turn of a role without tiers on job.Model and puts the
+// session back on its own model afterwards: the agent process restarts (--resume keeps the
+// conversation) before the turn and again after it, the stored model selection is untouched.
+func acceptTurnModel(e *Engine, job *TimerJob, sessionKey, interactiveKey string, agent Agent) func() {
+	from := e.currentSessionModel(sessionKey, agent)
+	if _, ok := agent.(ModelSwitcher); !ok || strings.EqualFold(from, job.Model) {
+		slog.Info("report accept: review turn model", "job", job.ID, "board", job.ReplyBoard, "session", sessionKey,
+			"from", from, "model", job.Model, "switched", false)
+		return func() {}
+	}
+	e.setTurnModel(interactiveKey, job.Model)
+	e.cleanupInteractiveState(interactiveKey)
+	slog.Info("report accept: review turn model", "job", job.ID, "board", job.ReplyBoard, "session", sessionKey,
+		"from", from, "model", job.Model, "switched", true)
+	return func() {
+		e.setTurnModel(interactiveKey, "")
+		e.cleanupInteractiveState(interactiveKey)
+		slog.Info("report accept: review turn done, back on own model", "job", job.ID, "session", sessionKey, "model", from)
+	}
 }
 
 // acceptNeedsSwitch: an acceptance wake that must first move its chat session off the light model.
 func acceptNeedsSwitch(e *Engine, job *TimerJob, sessionKey string, agent Agent) bool {
-	return e.tiers != nil && job.ReportID != "" && job.Model != "" && !e.tiers.manual(sessionKey, time.Now()) &&
+	return job.ReportID != "" && job.Model != "" && (e.tiers == nil || !e.tiers.manual(sessionKey, time.Now())) &&
 		e.currentSessionModel(sessionKey, agent) != job.Model
 }
