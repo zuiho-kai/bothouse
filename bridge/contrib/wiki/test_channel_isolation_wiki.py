@@ -183,6 +183,65 @@ class ChannelIsolationWikiTests(unittest.TestCase):
         self.assertEqual(texts, ["cw old pub", "cw pub ok"])
         self.assertFalse(any("/rooms/10/" in u for u in fetched))
 
+    def test_discord_channels_keeps_pooled_workspace_for_per_message_window_filter(self):
+        (self.data / "config.toml").write_text(
+            '[channel_isolation]\nenabled = true\n\n'
+            '[[projects]]\nname = "lead-b"\nteam_name = "lead-b"\n'
+            '[[projects.platforms]]\ntype = "discord"\n'
+            'allow_from = "111"\ntoken = "bot-tok"\n',
+            encoding="utf-8",
+        )
+        t_old_iso = int(datetime(2026, 12, 1, 10, 30, tzinfo=timezone.utc).timestamp())
+        t_now_iso = int(datetime(2026, 12, 2, 10, 15, tzinfo=timezone.utc).timestamp())
+        t_pub_iso = int(datetime(2026, 12, 2, 10, 20, tzinfo=timezone.utc).timestamp())
+        snow = lambda ts: str((ts * 1000 - discord_said.DISCORD_EPOCH) << 22)
+
+        def fake_get(path, tok, data=None):
+            if path == "/users/@me":
+                return {"username": "lead-b"}
+            if path == "/users/@me/channels":
+                return {"id": "dm1"}
+            if path == "/users/@me/guilds":
+                return [{"id": "g1"}]
+            if path == "/guilds/g1/channels":
+                return [
+                    {"id": "9001", "name": "isolated", "type": 0, "last_message_id": snow(t_now_iso)},
+                    {"id": "9901", "name": "ws9", "type": 0, "last_message_id": snow(t_now_iso)},
+                    {"id": "8001", "name": "public", "type": 0, "last_message_id": snow(t_pub_iso)},
+                ]
+            if path == "/guilds/g1/threads/active":
+                return {"threads": []}
+            if "/threads/archived/" in path:
+                return {"threads": [], "has_more": False}
+            raise AssertionError(f"unexpected discord _get: {path}")
+
+        fetched_cids = []
+
+        def fake_fetch(ch, lo, hi, tok):
+            fetched_cids.append(ch)
+            if ch == "dm1":
+                return []
+            if ch == "9901":
+                return [
+                    {"id": "2", "timestamp": "2026-12-01T10:30:00+00:00", "content": "ws old pub", "type": 0, "author": {"id": "111"}},
+                    {"id": "3", "timestamp": "2026-12-02T10:15:00+00:00", "content": "ws iso turn", "type": 0, "author": {"id": "111"}},
+                ]
+            if ch == "8001":
+                return [
+                    {"id": "4", "timestamp": "2026-12-02T10:20:00+00:00", "content": "pub ok", "type": 0, "author": {"id": "111"}},
+                ]
+            raise AssertionError(f"unexpected fetch for channel {ch}")
+
+        lo = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+        hi = datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc).timestamp()
+        with mock.patch.object(discord_said, "CONFIG", self.data / "config.toml"), \
+             mock.patch.object(discord_said, "_get", side_effect=fake_get):
+            out = discord_said.said(lo, hi, "lead-b", True, fetch=fake_fetch, cloud=lambda *a: [])
+        texts = [m.text for m in out]
+        self.assertEqual(texts, ["ws old pub", "pub ok"])
+        self.assertNotIn("9001", fetched_cids)
+        self.assertIn("9901", fetched_cids)
+
 
 if __name__ == "__main__":
     unittest.main()

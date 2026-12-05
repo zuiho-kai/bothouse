@@ -1671,13 +1671,13 @@ def board_items(key="", bot=""):
         its = [i for i in board.items() if not (iso and iso.is_item_denied(i, bot))]
     except Exception:  # 板子读坏了不挡推页
         return []
-    shown = [i for i in its if board.visible_here(i, key, bot=bot) and not i.get("backlog")]  # 同 board list（#836）
+    shown = [i for i in its if board.visible_here(i, key, bot=bot, iso=iso) and not i.get("backlog")]  # 同 board list（#836）
     rest = [i for i in its if i not in shown and not i.get("backlog")]
     ls = [board.fmt(i) for i in shown]
     run = sum(1 for i in rest if not i.get("paused"))
     if rest:
         ls.append(f"别的频道还有 {run} 件在做、{len(rest) - run} 件暂停，到派活的频道处理（board list --all 看全表）")
-    back = sum(1 for i in its if i.get("backlog"))
+    back = sum(1 for i in its if i.get("backlog") and board.visible_here(i, key, bot=bot, iso=iso))
     if back:  # 待办不占每轮上下文，只报个数（用户 2026-11-05「任务板怎么还有一堆任务」）
         ls.append(f"另有 {back} 件待办（board backlog 看，不着急）")
     body = "\n".join(ls) or "现在没有进行中的事"

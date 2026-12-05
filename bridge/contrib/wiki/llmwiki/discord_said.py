@@ -267,8 +267,6 @@ def channels(tok, uid, lo):
                     continue
                 if c["id"] in denied or (c.get("parent_id") or "") in denied:
                     continue
-                if iso and iso.isolated_chat_of(f"discord:{c['id']}"):
-                    continue
                 last = c.get("last_message_id")
                 if not last or _snow_ts(last) < lo:
                     continue  # nothing posted since `lo`

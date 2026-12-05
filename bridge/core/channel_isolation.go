@@ -91,6 +91,9 @@ type cachedIsolationRules struct {
 	data  map[string]map[string]bool
 }
 
+// channelIsolationRulesCache caches parsed isolation rules keyed by dataDir and file stat stamps.
+// Known boundary: replacing a file in-place with identical byte size while preserving mtime will not
+// invalidate the stat cache until mtime or size changes (or SaveChannelIsolationRules is called).
 var channelIsolationRulesCache struct {
 	mu    sync.Mutex
 	byKey map[string]cachedIsolationRules

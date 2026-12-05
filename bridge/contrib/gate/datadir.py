@@ -68,17 +68,43 @@ def setup_dir():
 
 # ── 桥的数据文件：Python 侧只在这里认文件名和格式（#2051 第 5 件）。写者见各函数说明，这里只读。 ──
 
-def load_config(path=None):
-    """config.toml（默认 setup_dir() 下那份）解析成 dict（写者：桥）；文件没有、坏了、Python 没有 tomllib（3.10 及以下）都回 None，
-    调用方按「没配」走默认（桥给角色会话设了 BOARD_DIR，老 Python 上用不到配置）。"""
+def _toml_reader():
+    """Return stdlib tomllib (3.11+) or vendored third_party/tomli (3.9/3.10), else raise ImportError."""
     try:
         import tomllib
+        return tomllib
     except ImportError:
-        return None
+        pass
+    cached = sys.modules.get("datadir_tomli")
+    if cached is not None:
+        return cached
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    cands = [
+        here / "third_party" / "tomli",
+        here.parent / "hooks" / "third_party" / "tomli",
+        data_dir() / "hooks" / "third_party" / "tomli",
+    ]
+    for pkg in cands:
+        init = pkg / "__init__.py"
+        if init.is_file():
+            spec = importlib.util.spec_from_file_location(
+                "datadir_tomli", str(init), submodule_search_locations=[str(pkg)])
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = mod
+            spec.loader.exec_module(mod)
+            return mod
+    raise ImportError("no tomllib or vendored third_party/tomli found")
+
+
+def load_config(path=None):
+    """config.toml（默认 setup_dir() 下那份）解析成 dict（写者：桥）；文件没有、坏了、或无 TOML 库都回 None，
+    调用方按「没配」走默认（桥给角色会话设了 BOARD_DIR，老 Python 上用不到配置）。"""
     try:
+        toml = _toml_reader()
         with open(path or setup_dir() / "config.toml", "rb") as f:
-            return tomllib.load(f)
-    except (OSError, ValueError):
+            return toml.load(f)
+    except (ImportError, OSError, ValueError):
         return None
 
 
@@ -110,6 +136,9 @@ def read_json(name, default=None):
         return default
 
 
+# Stat-keyed caches for isolation rules, team_workspaces.json, and board rows.
+# Known boundary: replacing a file in-place with identical byte size while preserving mtime
+# will not invalidate the stat stamp until mtime or size changes.
 _cache_lock = threading.Lock()
 _rules_cache = {}
 _tw_cache = {}
@@ -203,9 +232,9 @@ def _isolation_config_enabled(cfg_path=None):
     if p is None:
         return False
     try:
-        import tomllib
+        toml = _toml_reader()
         with open(p, "rb") as f:
-            cfg = tomllib.load(f)
+            cfg = toml.load(f)
     except (ImportError, OSError, ValueError) as e:
         print(f"channel isolation: failed to parse {p} ({e}); treating isolation as enabled", file=sys.stderr)
         return True

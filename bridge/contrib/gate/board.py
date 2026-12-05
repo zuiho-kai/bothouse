@@ -237,7 +237,7 @@ def backlog_lines(bot=None):
 def backlog_count(bot=None):
     """待办各有几条（置顶团队板末尾只写一行「待办 N 件」，core/team_task_board.go teamTaskBoardBacklogCount，改要一起改）。"""
     iso = datadir.isolator()
-    return sum(1 for i in _read() if i.get("backlog") and _visible_viewer(i, bot, iso=iso))
+    return sum(1 for i in _read() if i.get("backlog") and visible_here(i, bot=bot, iso=iso))
 
 
 def _now():

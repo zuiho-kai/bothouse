@@ -409,3 +409,69 @@ func TestLoadChannelIsolatorCacheAndWorkspaceMigration(t *testing.T) {
 		t.Fatal("expected migrated workspace handoff to deny sub-a")
 	}
 }
+
+func TestDispatchMessageBlocksHeldMessageAfterIsolationEnabled(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
+		"channels": {"discord:9001": {"deny_bots": ["sub-a"]}}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	e, a, p := newMidTurnEngine(t)
+	e.name = "sub-a"
+	e.dataDir = dir
+	// Dead gate port + fallback "reply" forces Mentioned messages onto the mid-turn inject path if not blocked.
+	e.SetGate("http://127.0.0.1:1/decide", 50, "reply")
+	e.SetGateBurstWindow(60_000)
+	a.can.Store(true)
+	running := &midTurnSession{imgCaptureSession: newImgCaptureSession()}
+	key := "discord:9001:user-1"
+	e.interactiveMu.Lock()
+	e.interactiveStates[key] = &interactiveState{agentSession: running}
+	e.interactiveMu.Unlock()
+	s := e.sessions.GetOrCreateActive(key)
+	s.TryLock() // busy running turn
+
+	// Inbound message enters while isolation is disabled and is held for the burst window.
+	msg := &Message{
+		SessionKey: key,
+		Platform:   "discord",
+		ChannelID:  "9001",
+		MessageID:  "301",
+		UserID:     "u1",
+		UserName:   "u1",
+		Mentioned:  true,
+		Content:    "follow-up while held",
+	}
+	e.handleMessage(p, msg)
+	g := e.gate.Load()
+	g.mu.Lock()
+	heldCount := len(g.held)
+	g.mu.Unlock()
+	if heldCount != 1 {
+		t.Fatalf("expected held message while busy, got %d", heldCount)
+	}
+
+	// Enable isolation while the message is waiting in the burst timer.
+	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	merged := releaseHeld(t, e, key)
+	e.releaseHeldMessage(p, merged)
+
+	running.mu.Lock()
+	mid := len(running.mid)
+	running.mu.Unlock()
+	if _, prompts := running.sent(); mid != 0 || len(prompts) != 0 {
+		t.Fatalf("expected held message not to inject into running turn after isolation enabled, mid=%d sent=%+v", mid, prompts)
+	}
+	if sent := p.getSent(); len(sent) != 0 {
+		t.Fatalf("expected no platform reply/notice after isolation enabled, got %+v", sent)
+	}
+}

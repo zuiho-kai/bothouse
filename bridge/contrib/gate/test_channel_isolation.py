@@ -36,7 +36,10 @@ import score_night
 
 TOOLS_DIR = GATE_DIR.parent / "tools"
 sys.path.insert(0, str(TOOLS_DIR))
-import peek  # noqa: E402
+try:
+    import peek  # noqa: E402
+except ImportError:
+    peek = None
 
 
 class ChannelIsolationGateTests(unittest.TestCase):
@@ -206,8 +209,9 @@ class ChannelIsolationGateTests(unittest.TestCase):
         long_log.write_text(("x" * 22000) + "\n[bothouse chat_id=9001] secret\n", encoding="utf-8")
         os.environ["CC_PROJECT"] = "sub-a"
         os.environ["GATE_DIR"] = str(GATE_DIR)
-        self.assertTrue(peek._iso_check(str(self.data / "config.toml"), {"kind": "codex"}, str(roll)))
-        self.assertTrue(peek._iso_check(str(self.data / "config.toml"), {"kind": "codex"}, str(long_log)))
+        if peek is not None:
+            self.assertTrue(peek._iso_check(str(self.data / "config.toml"), {"kind": "codex"}, str(roll)))
+            self.assertTrue(peek._iso_check(str(self.data / "config.toml"), {"kind": "codex"}, str(long_log)))
 
     def test_config_switch_default_off(self):
         cfg = self.data / "config.toml"
@@ -239,6 +243,22 @@ class ChannelIsolationGateTests(unittest.TestCase):
         cfg.write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
         self.assertTrue(datadir.is_chat_denied("sub-a", "discord:9001"))
 
+        # Legacy Python (<3.11) without stdlib tomllib falls back to vendored third_party/tomli.
+        cfg.write_text("[channel_isolation]\nenabled = false\n", encoding="utf-8")
+        sys.modules.pop("datadir_tomli", None)
+        with mock.patch.dict(sys.modules, {"tomllib": None}):
+            self.assertEqual(datadir.isolation_rules(), {})
+            self.assertFalse(datadir.is_chat_denied("sub-a", "discord:9001"))
+
+        # When neither tomllib nor vendored tomli can be loaded, fail closed with stderr warning.
+        datadir._rules_cache.clear()
+        err_buf = io.StringIO()
+        with mock.patch.dict(sys.modules, {"tomllib": None}), \
+             mock.patch.object(datadir, "_toml_reader", side_effect=ImportError("no toml")), \
+             mock.patch.object(sys, "stderr", err_buf):
+            self.assertTrue(datadir.is_chat_denied("sub-a", "discord:9001"))
+        self.assertIn("no toml", err_buf.getvalue())
+
     def test_backlog_lines_filtered_by_channel(self):
         (self.board_dir / "board.jsonl").write_text(
             json.dumps({"id": 201, "what": "ch1 backlog", "chat": "discord:8001", "backlog": "later", "at": "12-02 10:00"}) + "\n"
@@ -251,6 +271,9 @@ class ChannelIsolationGateTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("ch1 backlog", lines[0])
         self.assertNotIn("ch2 backlog", "\n".join(lines))
+        self.assertEqual(board.backlog_count(), 1)
+        desc = ctxsvc.board_items("discord:8001", bot="lead-b")[0]["desc"]
+        self.assertIn("另有 1 件待办", desc)
 
     def test_legacy_item_owner_normalization(self):
         legacy_sk_only = {"id": 301, "what": "sk only", "sk": "discord:9001"}

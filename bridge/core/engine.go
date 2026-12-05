@@ -1793,6 +1793,10 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 // message (held for its burst, buffered as context, inserted into the running turn); otherwise
 // the turn starts, or the message queues behind the one running.
 func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
+	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
+		return
+	}
 	sessions, agent, interactiveKey, resolvedWorkspace := route.sessions, route.agent, route.interactiveKey, route.workspace
 	session := sessions.GetOrCreateActive(msg.SessionKey)
 	sessions.UpdateUserMeta(msg.SessionKey, msg.UserName, msg.ChatName)
