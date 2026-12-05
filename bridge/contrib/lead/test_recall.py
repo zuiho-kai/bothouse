@@ -132,6 +132,63 @@ class RecallTests(unittest.TestCase):
         with patch.object(recall.subprocess, 'run', return_value=NS(returncode=0, stdout='{"result": " ok "}')):
             self.assertEqual(recall.claude_ex('s', 'p'), ('ok', 0, ''))
 
+    def _sc(self, d, cards, kind="改代码"):
+        # 假成绩单模块：只借 CARDS/_recs/KINDS/ask，不碰线上数据、不调模型
+        from types import SimpleNamespace as NS
+        f = Path(d) / "scorecards.jsonl"
+        f.write_text("".join(json.dumps(c, ensure_ascii=False) + "\n" for c in cards), encoding="utf-8")
+        def recs(path):
+            return [json.loads(x) for x in Path(path).read_text(encoding="utf-8").splitlines()]
+        def ask(prompt, label):
+            if isinstance(kind, Exception):
+                raise kind
+            return {"kind": kind}
+        return NS(CARDS=f, _recs=recs, KINDS=["改代码", "文案", "其他"], ask=ask)
+
+    def test_lessons_group_same_kind_by_step_with_quote_and_id(self):
+        # #2339：按同类、最近被纠正过的几件，按步骤汇总，每步一两句原话和那件活的编号；别的类、没被纠正过的不进
+        cards = [
+            {"id": 1, "kind": "改代码", "accepted": "2026-12-01 10:00:00", "corrections": [{"said": "说过要的", "step": "漏项"}]},
+            {"id": 2, "kind": "改代码", "accepted": "2026-12-02 10:00:00", "corrections": [{"said": "说过要的", "step": "漏项"}, {"said": "太长看不懂", "step": "汇报看不懂"}]},
+            {"id": 3, "kind": "文案", "accepted": "2026-12-03 10:00:00", "corrections": [{"said": "太人机", "step": "成品质量"}]},
+            {"id": 4, "kind": "改代码", "accepted": "2026-12-03 11:00:00", "corrections": []},
+        ]
+        with tempfile.TemporaryDirectory() as d, patch.object(recall, "_scorecard", return_value=self._sc(d, cards)):
+            kind, rows = recall.lessons("# 交接\n## 用户原话\n改看门\n## 总目标\n改看门\n")
+        self.assertEqual(kind, "改代码")
+        self.assertEqual(rows, ["〔漏项〕#2「说过要的」", "〔汇报看不懂〕#2「太长看不懂」"])  # 同一句只列一次，归最新那件
+        out = recall.render_lessons(kind, rows)
+        self.assertIn("## " + recall.LESSON_SECTION, out)
+        self.assertNotIn("太人机", out)
+
+    def test_lessons_none_and_failure_are_written_differently(self):
+        notes = "# 交接\n## 用户原话\n改\n## 总目标\n改\n"
+        cards = [{"id": 3, "kind": "文案", "accepted": "2026-12-03 10:00:00", "corrections": [{"said": "太人机", "step": "成品质量"}]}]
+        with tempfile.TemporaryDirectory() as d, patch.object(recall, "_scorecard", return_value=self._sc(d, cards)):
+            self.assertIn(recall.LESSON_NONE, recall.render_lessons(*recall.lessons(notes)))
+        with tempfile.TemporaryDirectory() as d, patch.object(recall, "_scorecard", return_value=self._sc(d, cards, kind="其他")):
+            self.assertEqual(recall.lessons(notes)[1], [])  # 归不到具体类：不推
+        with tempfile.TemporaryDirectory() as d, patch.object(recall, "_scorecard", return_value=self._sc(d, cards, kind=OSError("HTTP 429"))):
+            with self.assertRaises(OSError):
+                recall.lessons(notes)
+
+    def test_lessons_failure_is_written_as_not_checked_and_retried(self):
+        # 归类调不成：照实写「没查成（原因）」不写「没查到」；下次 start_lessons 删掉整节重查；不影响文件里别的节
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "n.md"
+            path.write_text("# 交接\n## 用户原话\n改\n## 总目标\n改\n", encoding="utf-8")
+            with patch.object(recall, "lessons", side_effect=OSError("HTTP 429")):
+                block = recall.finish_lessons(recall.start_lessons(path), path)
+            self.assertIn(recall.LESSON_FAIL, block)
+            self.assertNotIn(recall.LESSON_NONE, block)
+            with patch.object(recall, "lessons", return_value=("改代码", ["〔漏项〕#2「说过要的」"])):
+                again = recall.finish_lessons(recall.start_lessons(path), path)
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("说过要的", again)
+            self.assertNotIn(recall.LESSON_FAIL, text)
+            self.assertEqual(text.count("## " + recall.LESSON_SECTION), 1)
+            self.assertIsNone(recall.start_lessons(path))  # 已有查成的节：不重查
+
 
 if __name__ == '__main__':
     unittest.main()
