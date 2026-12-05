@@ -510,6 +510,7 @@ def _compute_profiles(log):
     if not log.exists():
         return {}
     by, glob, nch = {}, collections.Counter(), 0
+    iso = datadir.isolator() if datadir else None
     try:
         for ln in log.read_text(encoding="utf-8", errors="ignore").split("\n"):
             if not ln.strip():
@@ -517,7 +518,7 @@ def _compute_profiles(log):
             r = json.loads(ln)
             if not isinstance(r, dict) or not r.get("user") or str(r.get("key", "")).startswith("test:"):
                 continue
-            if datadir and datadir.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
+            if iso and iso.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
                 continue
             seen = set()
             for ref in r.get("refs") or []:
@@ -1487,7 +1488,7 @@ def corrected_items(bot, key):
     except OSError:  # 还没封存过
         return []
     mark = _ingest_mark()
-    rows = []
+    rows, iso = [], (datadir.isolator() if datadir else None)
     for line in raw.splitlines():
         try:
             r = json.loads(line)
@@ -1495,8 +1496,8 @@ def corrected_items(bot, key):
             continue
         if r.get("bot", "") != bot or r.get("key") == key or not r.get("at", 0) > mark:
             continue
-        if datadir and (datadir.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
-                        or any(datadir.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
+        if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
+                    or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
             continue
         rows += [{"id": "txt:" + hashlib.sha1(x.encode()).hexdigest()[:16], "text": "- " + x, "group": ""} for x in r.get("lines") or []]
     if not rows:
@@ -1666,7 +1667,8 @@ def board_items(key="", bot=""):
     if board is None or not board._path("board.jsonl").exists():  # 没用过任务板就不附（板子清空后文件还在，照推「没有进行中的事」）
         return []
     try:
-        its = [i for i in board.items() if not (datadir and datadir.is_item_denied(i, bot))]
+        iso = datadir.isolator() if datadir else None
+        its = [i for i in board.items() if not (iso and iso.is_item_denied(i, bot))]
     except Exception:  # 板子读坏了不挡推页
         return []
     shown = [i for i in its if board.visible_here(i, key, bot=bot) and not i.get("backlog")]  # 同 board list（#836）

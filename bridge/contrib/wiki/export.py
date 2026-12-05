@@ -780,12 +780,12 @@ def _load_datadir():
         return None
 
 
-def _is_isolated_source(dd, name, src, recs=None):
+def _is_isolated_source(dd, name, src, recs=None, iso=None):
     try:
         import wikiroot  # noqa: PLC0415
     except ImportError:
         return False
-    return wikiroot.is_isolated_source(dd, name, src, head_limit=_HEAD_SCAN_BYTES, recs=recs)
+    return wikiroot.is_isolated_source(dd, name, src, head_limit=_HEAD_SCAN_BYTES, recs=recs, iso=iso)
 
 
 def export(bot, out=OUT, wiki=None, wait=True):
@@ -820,12 +820,13 @@ def export(bot, out=OUT, wiki=None, wait=True):
             finally:
                 db.close()
         dd = _load_datadir()
+        iso = dd.isolator() if dd else None
         for sub, name, src, reader in sources(bot):
             try:
-                if _is_isolated_source(dd, name, src):
+                if _is_isolated_source(dd, name, src, iso=iso):
                     continue
                 recs = reader(src, wd)
-                if _is_isolated_source(dd, name, src, recs):
+                if _is_isolated_source(dd, name, src, recs, iso=iso):
                     continue
                 if not any(r["type"] == "user" for r in recs):
                     n["empty"] += 1

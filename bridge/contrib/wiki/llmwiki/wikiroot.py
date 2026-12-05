@@ -38,21 +38,22 @@ def load_datadir(*extra):
     return None
 
 
-def is_isolated_source(dd, name, src, head_limit=None, recs=None):
+def is_isolated_source(dd, name, src, head_limit=None, recs=None, iso=None):
     """Return True when session transcript `src` (`name`) belongs to an isolated channel."""
-    if dd is None or not dd.isolation_rules():
+    iso = iso or (dd.isolator() if dd is not None else None)
+    if iso is None or not iso.rules:
         return False
-    iso_sids = dd.isolated_session_ids()
+    iso_sids = iso.isolated_session_ids()
     if any(sid == name or sid in name for sid in iso_sids if len(sid) >= 8):
         return True
     try:
         text = src.read_text(encoding="utf-8", errors="ignore")
         if head_limit is not None:
             text = text[:head_limit]
-        if dd.is_text_isolated(text):
+        if iso.is_text_isolated(text):
             return True
     except OSError:
         pass
-    if recs and any(dd.is_text_isolated(str((r.get("message") or {}).get("content") or "")) for r in recs):
+    if recs and any(iso.is_text_isolated(str((r.get("message") or {}).get("content") or "")) for r in recs):
         return True
     return False

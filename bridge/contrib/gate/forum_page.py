@@ -221,9 +221,10 @@ def data():
         import datadir
     except ImportError:
         datadir = None
+    iso = datadir.isolator() if datadir else None
     pushed, by_user, last = collections.Counter(), collections.Counter(), {}
     for p in pushes:
-        if datadir and datadir.isolated_chat_of(p.get("key") or "", ts=p.get("t")):
+        if iso and iso.isolated_chat_of(p.get("key") or "", ts=p.get("t")):
             continue
         for r in p.get("refs") or []:
             cid = canon(raw := ref_id(r))

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -77,9 +78,41 @@ func ChannelIsolationRulesPath(dataDir string) string {
 	return filepath.Join(dataDir, "channel_isolation.json")
 }
 
-// channelIsolationConfigEnabled checks [channel_isolation].enabled in CC_CONFIG_PATH or <dataDir>/config.toml.
-// configured is false when no config.toml exists at either location.
-func channelIsolationConfigEnabled(dataDir string) (configured bool, enabled bool) {
+type fileStamp struct {
+	path    string
+	exists  bool
+	modUnix int64
+	size    int64
+}
+
+type cachedIsolationRules struct {
+	cfg   fileStamp
+	rules fileStamp
+	data  map[string]map[string]bool
+}
+
+var channelIsolationRulesCache struct {
+	mu    sync.Mutex
+	byKey map[string]cachedIsolationRules
+}
+
+func statFileStamp(path string) fileStamp {
+	if path == "" {
+		return fileStamp{}
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return fileStamp{path: path}
+	}
+	return fileStamp{
+		path:    path,
+		exists:  true,
+		modUnix: info.ModTime().UnixNano(),
+		size:    info.Size(),
+	}
+}
+
+func resolveIsolationConfigPath(dataDir string) string {
 	candidates := make([]string, 0, 2)
 	if p := strings.TrimSpace(os.Getenv("CC_CONFIG_PATH")); p != "" {
 		candidates = append(candidates, p)
@@ -89,21 +122,30 @@ func channelIsolationConfigEnabled(dataDir string) (configured bool, enabled boo
 	}
 	for _, p := range candidates {
 		info, err := os.Stat(p)
-		if err != nil || info.IsDir() {
-			continue
+		if err == nil && !info.IsDir() {
+			return p
 		}
-		var doc struct {
-			ChannelIsolation struct {
-				Enabled bool `toml:"enabled"`
-			} `toml:"channel_isolation"`
-		}
-		if _, err := toml.DecodeFile(p, &doc); err != nil {
-			slog.Warn("channel isolation: failed to parse config.toml, treating isolation as enabled", "path", p, "error", err)
-			return true, true
-		}
-		return true, doc.ChannelIsolation.Enabled
 	}
-	return false, false
+	return ""
+}
+
+// channelIsolationConfigEnabled checks [channel_isolation].enabled in CC_CONFIG_PATH or <dataDir>/config.toml.
+// configured is false when no config.toml exists at either location.
+func channelIsolationConfigEnabled(dataDir string) (configured bool, enabled bool) {
+	p := resolveIsolationConfigPath(dataDir)
+	if p == "" {
+		return false, false
+	}
+	var doc struct {
+		ChannelIsolation struct {
+			Enabled bool `toml:"enabled"`
+		} `toml:"channel_isolation"`
+	}
+	if _, err := toml.DecodeFile(p, &doc); err != nil {
+		slog.Warn("channel isolation: failed to parse config.toml, treating isolation as enabled", "path", p, "error", err)
+		return true, true
+	}
+	return true, doc.ChannelIsolation.Enabled
 }
 
 func normalizeChannelIsolationRule(r ChannelIsolationRule) (ChannelIsolationRule, error) {
@@ -190,7 +232,13 @@ func SaveChannelIsolationRules(dataDir string, rules []ChannelIsolationRule) err
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("mkdir %s: %w", dir, err)
 	}
-	return AtomicWriteFile(path, b, 0o600)
+	if err := AtomicWriteFile(path, b, 0o600); err != nil {
+		return err
+	}
+	channelIsolationRulesCache.mu.Lock()
+	delete(channelIsolationRulesCache.byKey, dataDir)
+	channelIsolationRulesCache.mu.Unlock()
+	return nil
 }
 
 // SetChannelIsolationRule upserts a single channel rule and returns the updated sorted rules.
@@ -252,25 +300,42 @@ func RemoveChannelIsolationRule(dataDir, channel string) ([]ChannelIsolationRule
 // ChannelIsolationRules reads <dataDir>/channel_isolation.json (or CC_CHANNEL_ISOLATION)
 // and returns ownerChannel -> set(deniedBots) when channel isolation is active.
 func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
-	if configured, enabled := channelIsolationConfigEnabled(dataDir); !configured || !enabled {
-		return nil
+	cfgStamp := statFileStamp(resolveIsolationConfigPath(dataDir))
+	rulesStamp := statFileStamp(ChannelIsolationRulesPath(dataDir))
+	channelIsolationRulesCache.mu.Lock()
+	if ent, ok := channelIsolationRulesCache.byKey[dataDir]; ok && ent.cfg == cfgStamp && ent.rules == rulesStamp {
+		channelIsolationRulesCache.mu.Unlock()
+		return ent.data
 	}
-	cfg, rules, err := readChannelIsolationFile(dataDir)
-	if err != nil {
-		slog.Warn("channel isolation: failed to load rules", "error", err)
-		return nil
-	}
-	if (cfg.Enabled != nil && !*cfg.Enabled) || len(rules) == 0 {
-		return nil
-	}
-	out := make(map[string]map[string]bool, len(rules))
-	for _, r := range rules {
-		bots := make(map[string]bool, len(r.DenyBots))
-		for _, b := range r.DenyBots {
-			bots[b] = true
+	channelIsolationRulesCache.mu.Unlock()
+
+	var out map[string]map[string]bool
+	if configured, enabled := channelIsolationConfigEnabled(dataDir); configured && enabled {
+		cfg, rules, err := readChannelIsolationFile(dataDir)
+		if err != nil {
+			slog.Warn("channel isolation: failed to load rules", "error", err)
+		} else if (cfg.Enabled == nil || *cfg.Enabled) && len(rules) > 0 {
+			out = make(map[string]map[string]bool, len(rules))
+			for _, r := range rules {
+				bots := make(map[string]bool, len(r.DenyBots))
+				for _, b := range r.DenyBots {
+					bots[b] = true
+				}
+				out[r.Channel] = bots
+			}
 		}
-		out[r.Channel] = bots
 	}
+
+	channelIsolationRulesCache.mu.Lock()
+	if channelIsolationRulesCache.byKey == nil {
+		channelIsolationRulesCache.byKey = make(map[string]cachedIsolationRules)
+	}
+	channelIsolationRulesCache.byKey[dataDir] = cachedIsolationRules{
+		cfg:   cfgStamp,
+		rules: rulesStamp,
+		data:  out,
+	}
+	channelIsolationRulesCache.mu.Unlock()
 	return out
 }
 
@@ -282,11 +347,25 @@ func LoadChannelIsolator(dataDir string) *ChannelIsolator {
 	}
 	iso := &ChannelIsolator{rules: rules}
 	if dataDir != "" {
-		if b, err := os.ReadFile(filepath.Join(dataDir, teamWorkspaceFile)); err == nil {
-			if json.Unmarshal(b, &iso.st) == nil {
-				iso.hasWS = true
+		path := teamWorkspacePath(dataDir)
+		teamWorkspaceStore.mu.Lock()
+		st, err := loadTeamWorkspacesLocked(path)
+		if err == nil && st != nil {
+			iso.hasWS = true
+			if len(st.Handoffs) > 0 {
+				iso.st.Handoffs = make(map[string][]TeamHandoff, len(st.Handoffs))
+				for k, rows := range st.Handoffs {
+					iso.st.Handoffs[k] = append([]TeamHandoff(nil), rows...)
+				}
+			}
+			if len(st.Parents) > 0 {
+				iso.st.Parents = make(map[string][]TeamWorkspace, len(st.Parents))
+				for k, rows := range st.Parents {
+					iso.st.Parents[k] = append([]TeamWorkspace(nil), rows...)
+				}
 			}
 		}
+		teamWorkspaceStore.mu.Unlock()
 	}
 	return iso
 }

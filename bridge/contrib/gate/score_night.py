@@ -109,12 +109,13 @@ def turns(since):
         lines = PUSH.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
+    iso = datadir.isolator()
     for ln in lines:
         try:
             r = json.loads(ln)
         except ValueError:
             continue
-        if datadir.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
+        if iso.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
             continue
         r["ts"] = time.mktime(time.strptime(r["t"], "%Y-%m-%d %H:%M:%S"))
         r["ws"] = r.get("q", "").startswith(WS_START)
@@ -293,7 +294,8 @@ def err_kind(t):
 def log_events(since):
     """会话记录里的失败事件 [(频道, 秒, 种类)]。只扫 since 之后改过的文件，只解析含关键字的行。"""
     out = []
-    iso_sids = datadir.isolated_session_ids()
+    iso = datadir.isolator()
+    iso_sids = iso.isolated_session_ids()
     files = [f for d in claude_logs() for f in d.glob("*.jsonl")] + [(f, "codex") for f in CODEX_LOGS.rglob("*.jsonl")]
     for f in files:
         f, kind = (f if isinstance(f, tuple) else (f, "claude"))
@@ -353,7 +355,7 @@ def log_events(since):
                             out.append((key, ts, "cmd_fail", "codex"))
     amap = agent_keys()
     raw_events = out + agy_events(since, amap) + dsh_events(since, amap)
-    return [(k, ts, kd, src) for k, ts, kd, src in raw_events if not datadir.isolated_chat_of(k, ts=ts)]
+    return [(k, ts, kd, src) for k, ts, kd, src in raw_events if not iso.isolated_chat_of(k, ts=ts)]
 
 
 def _board_done():

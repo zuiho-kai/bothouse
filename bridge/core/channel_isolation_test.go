@@ -204,6 +204,9 @@ func TestChannelIsolationFixesF1ToF6(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, teamWorkspaceFile), []byte(wsReassigned), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	teamWorkspaceStore.mu.Lock()
+	delete(teamWorkspaceStore.cache, teamWorkspacePath(dir))
+	teamWorkspaceStore.mu.Unlock()
 	fp := &fakeHistoryReaderPlatform{
 		msgs: []ChannelHistoryMessage{
 			{ID: "m1", Content: "old isolated msg", Time: now.Add(-90 * time.Minute)},
@@ -343,5 +346,66 @@ func TestChannelIsolationConfigDefaultOffAndRuleCRUD(t *testing.T) {
 	}
 	if IsChatDeniedForBot(dir, "bot-x", "discord:9002", nil) {
 		t.Fatal("expected removed channel rule not to deny bot-x")
+	}
+}
+
+func TestLoadChannelIsolatorCacheAndWorkspaceMigration(t *testing.T) {
+	dir := setupIsolationFixture(t)
+	rulesPath := filepath.Join(dir, "channel_isolation.json")
+
+	// Warm cache, then rewrite same-sized payload while restoring identical mtime: cache hit preserves old rule.
+	if !IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected initial rule to deny discord:9001")
+	}
+	info, err := os.Stat(rulesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameSized := []byte(`{
+		"channels": {
+			"discord:9002": {"deny_bots": ["sub-a"]}
+		}
+	}`)
+	if err := os.WriteFile(rulesPath, sameSized, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(rulesPath, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if !IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected unchanged mtime+size to reuse cached isolation rules")
+	}
+
+	// Advancing mtime invalidates cache and loads the updated rule.
+	newer := info.ModTime().Add(2 * time.Second)
+	if err := os.Chtimes(rulesPath, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) || !IsChatDeniedForBot(dir, "sub-a", "discord:9002", nil) {
+		t.Fatal("expected updated mtime to invalidate isolation rules cache")
+	}
+
+	// Legacy v0 workspace state is migrated through loadTeamWorkspacesLocked.
+	legacyWS := `{
+		"parents": {"discord:9002": [{"name": "工作区9", "id": "9901"}]},
+		"handoffs": {
+			"discord:9901": [
+				{"chat": "discord:9901", "at": "` + time.Now().UTC().Add(-5*time.Minute).Format(time.RFC3339) + `", "board": 201}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, teamWorkspaceFile), []byte(legacyWS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	teamWorkspaceStore.mu.Lock()
+	delete(teamWorkspaceStore.cache, teamWorkspacePath(dir))
+	teamWorkspaceStore.mu.Unlock()
+
+	iso := LoadChannelIsolator(dir)
+	if owner := iso.OwnerChat("discord:9901", nil); owner != "discord:9002" {
+		t.Fatalf("expected migrated workspace owner discord:9002, got %q", owner)
+	}
+	if !iso.IsDenied("sub-a", "discord:9901", nil) {
+		t.Fatal("expected migrated workspace handoff to deny sub-a")
 	}
 }

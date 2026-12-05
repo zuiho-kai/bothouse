@@ -2781,8 +2781,8 @@ def _iso_datadir():
     return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
 
 
-def _is_isolated_transcript(path, dd=None):
-    return wikiroot.is_isolated_source(dd or _iso_datadir(), path.stem, path)
+def _is_isolated_transcript(path, dd=None, iso=None):
+    return wikiroot.is_isolated_source(dd or _iso_datadir(), path.stem, path, iso=iso)
 
 
 def ready(db, only=None, closed=()):
@@ -2793,10 +2793,11 @@ def ready(db, only=None, closed=()):
     done = {sid: (off, at) for sid, off, at in db.execute("select id, offset, at from ingested")}
     now = time.time()
     dd = _iso_datadir()
+    iso = dd.isolator() if dd else None
     for p in transcripts(live=True).values():
         if only and p.stem != only:
             continue
-        if _is_isolated_transcript(p, dd):
+        if _is_isolated_transcript(p, dd, iso=iso):
             continue
         st = p.stat()
         off, at = done.get(p.stem, (0, None))

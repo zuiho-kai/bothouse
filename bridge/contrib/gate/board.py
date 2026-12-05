@@ -220,21 +220,24 @@ def model_label(i):
 def lines(all_chats=False, bot=None):
     """进行中的事，只列当前频道的（visible_here，#836）；all_chats 列全表，每行标来源频道。
     待办（backlog）不在这里列，见 backlog_lines（用户 2026-11-05「任务板怎么还有一堆任务」）。"""
-    its = [i for i in items() if not i.get("backlog") and _visible_viewer(i, bot)]
+    iso = datadir.isolator()
+    its = [i for i in items() if not i.get("backlog") and _visible_viewer(i, bot, iso=iso)]
     if all_chats:
         return [fmt(i) + f"｜来自 {_channel_name(channel_of(i)) if channel_of(i) else '-'}" for i in its]
-    shown = [i for i in its if visible_here(i, bot=bot)]
+    shown = [i for i in its if visible_here(i, bot=bot, iso=iso)]
     rest = len(its) - len(shown)
     return [fmt(i) for i in shown] + ([f"别的频道还有 {rest} 件，到派活的频道处理（board list --all 看全表）"] if rest else [])
 
 
 def backlog_lines(bot=None):
-    return [fmt(i) for i in items() if i.get("backlog") and visible_here(i, bot=bot)]
+    iso = datadir.isolator()
+    return [fmt(i) for i in items() if i.get("backlog") and visible_here(i, bot=bot, iso=iso)]
 
 
 def backlog_count(bot=None):
     """待办各有几条（置顶团队板末尾只写一行「待办 N 件」，core/team_task_board.go teamTaskBoardBacklogCount，改要一起改）。"""
-    return sum(1 for i in _read() if i.get("backlog") and _visible_viewer(i, bot))
+    iso = datadir.isolator()
+    return sum(1 for i in _read() if i.get("backlog") and _visible_viewer(i, bot, iso=iso))
 
 
 def _now():
@@ -462,22 +465,23 @@ def _viewer():
     return os.environ.get("CC_PROJECT", "").strip()
 
 
-def _visible_viewer(it, bot=None):
+def _visible_viewer(it, bot=None, iso=None):
     who = _viewer() if bot is None else str(bot or "").strip()
-    return not datadir.is_item_denied(it, who)
+    return not (iso or datadir).is_item_denied(it, who)
 
 
-def visible_here(it, key=None, bot=None):
+def visible_here(it, key=None, bot=None, iso=None):
     """条目在会话 key（默认 CC_SESSION_KEY）里看得到、能操作（#836）：建在、绑在或从这里交出（in_chat），
     或这一轮跑在它绑过的工作区里（ws / ws_was，同 unreturned_in_workspace）。不在聊天频道里跑（key 没有频道）
     或条目没记任何频道的照旧都算。board list 和每轮注入的任务板（ctxsvc.board_items）共用这一个判断。"""
-    if not _visible_viewer(it, bot):
+    iso = iso or datadir
+    if not _visible_viewer(it, bot, iso=iso):
         return False
     key = os.environ.get("CC_SESSION_KEY", "") if key is None else str(key or "")
     if ":" not in key or not (channel_of(it) or it.get("ws") or it.get("ws_was")):
         return True
     here = key.split(":")[1:2]
-    if datadir.is_item_denied(it):
+    if iso.is_item_denied(it):
         # 隔离频道的条目不再凭历史 ws_was 暴露给池子里复用过同一工作区的其它会话
         return in_chat(it, key) or (bool(it.get("ws")) and here == it["ws"].split(":")[1:2])
     return in_chat(it, key) or here in [k.split(":")[1:2] for k in (it.get("ws"), it.get("ws_was")) if k]
@@ -2190,8 +2194,9 @@ def _done_time(s):
 
 def rework_report(days=REWORK_DAYS, bot=None):
     since = time.time() - days * 86400
+    iso = datadir.isolator()
     recs = [r for r in _read("board-done.jsonl")
-            if (_done_time(r.get("done_at")) or 0) >= since and not r.get("auto_pruned") and _visible_viewer(r, bot)]  # 自动收起不是做完，不算返工
+            if (_done_time(r.get("done_at")) or 0) >= since and not r.get("auto_pruned") and _visible_viewer(r, bot, iso=iso)]  # 自动收起不是做完，不算返工
     by, clean, unset = {}, [], []
     for r in recs:
         n = r.get("rework")

@@ -263,6 +263,23 @@ class ChannelIsolationGateTests(unittest.TestCase):
         self.assertEqual(board.owner_chat(bare_chat), "discord:9001")
         self.assertTrue(datadir.is_item_denied(bare_chat, "sub-a"))
 
+    def test_isolator_reuses_loaded_rules_and_invalidates_on_mtime(self):
+        with mock.patch.object(datadir, "isolation_rules", wraps=datadir.isolation_rules) as rules_spy, \
+             mock.patch.object(datadir, "team_workspaces", wraps=datadir.team_workspaces) as tw_spy:
+            iso = datadir.isolator()
+            for _ in range(50):
+                self.assertEqual(iso.isolated_chat_of("discord:9001", bot="sub-a"), "discord:9001")
+                self.assertIsNone(iso.isolated_chat_of("discord:8001", bot="sub-a"))
+            self.assertEqual(rules_spy.call_count, 1)
+            self.assertEqual(tw_spy.call_count, 1)
+
+        # File stat cache invalidates when channel_isolation.json changes.
+        (self.data / "channel_isolation.json").write_text(json.dumps({
+            "channels": {"discord:9002": {"deny_bots": ["sub-a"]}}
+        }), encoding="utf-8")
+        self.assertFalse(datadir.is_chat_denied("sub-a", "discord:9001"))
+        self.assertTrue(datadir.is_chat_denied("sub-a", "discord:9002"))
+
 
 if __name__ == "__main__":
     unittest.main()

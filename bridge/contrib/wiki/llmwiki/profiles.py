@@ -122,6 +122,7 @@ def people_words(lo, hi, root=None):
     """{key: (latest name, [(ts, channel, text)])} of every person's messages in [lo, hi), oldest first."""
     out = {}
     dd = _iso_datadir()
+    iso = dd.isolator() if dd else None
     d = (root or store()) / "people"
     for f in sorted(d.glob("*.jsonl")) if d.is_dir() else []:
         key = f.stem
@@ -138,7 +139,7 @@ def people_words(lo, hi, root=None):
             if ts is None or not (lo <= ts < hi) or not text:
                 continue
             ch = r.get("channel") or ""
-            if dd and dd.isolated_chat_of(ch, ts=ts):
+            if iso and iso.isolated_chat_of(ch, ts=ts):
                 continue
             if (int(ts), text) in seen:
                 continue

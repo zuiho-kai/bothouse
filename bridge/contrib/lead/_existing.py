@@ -147,17 +147,21 @@ def _score(q, docs):
     return out
 
 
-def _allow_record(r, bot="", key="", self_where=""):
-    try:
+def _allow_record(r, bot="", key="", self_where="", iso=None):
+    if iso is None:
+        try:
+            import datadir  # noqa: PLC0415
+        except ImportError:
+            return True
+        iso = datadir.isolator()
+    else:
         import datadir  # noqa: PLC0415
-    except ImportError:
+    if not iso.is_item_denied(r):
         return True
-    if not datadir.is_item_denied(r):
-        return True
-    if bot and datadir.is_item_denied(r, bot):
+    if bot and iso.is_item_denied(r, bot):
         return False
     owner = datadir.item_owner_chat(r)
-    if key and datadir.isolated_chat_of(key) == owner:
+    if key and iso.isolated_chat_of(key) == owner:
         return True
     if self_where:
         real_self = os.path.realpath(self_where)
@@ -177,8 +181,13 @@ def listing(notes, task="", self_where="", before=None, records=None, skill_dirs
     viewer = bot or os.environ.get("CC_PROJECT", "").strip()
     cur_key = key or os.environ.get("CC_SESSION_KEY", "").strip()
     me = os.path.realpath(self_where) if self_where else ""
+    try:
+        import datadir  # noqa: PLC0415
+        iso = datadir.isolator()
+    except ImportError:
+        iso = None
     recs = [r for r in records if r.get("where") and os.path.realpath(r["where"]) != me
-            and _allow_record(r, viewer, cur_key, self_where)
+            and _allow_record(r, viewer, cur_key, self_where, iso=iso)
             and (before is None or 0 < _rec_time(r) < before)]
     cache = {}
     docs = [terms((r.get("what") or "") + " " + (r.get("short") or "") + " " + _goal_of(r["where"], cache)[1]) for r in recs]

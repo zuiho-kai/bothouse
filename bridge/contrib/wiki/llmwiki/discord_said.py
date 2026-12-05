@@ -239,15 +239,16 @@ def _datadir():
     )
 
 
-def _iso_denied_cids(dd):
-    return dd.denied_channel_ids() if dd else set()
+def _iso_denied_cids(iso):
+    return iso.denied_channel_ids() if iso else set()
 
 
 def channels(tok, uid, lo):
     """[(id, label)] every channel this bot can read that may hold a message at or after `lo`."""
     out = []
     dd = _datadir()
-    denied = _iso_denied_cids(dd)
+    iso = dd.isolator() if dd else None
+    denied = _iso_denied_cids(iso)
     try:
         me = _get("/users/@me", tok)
         dm = _get("/users/@me/channels", tok, {"recipient_id": uid})
@@ -266,7 +267,7 @@ def channels(tok, uid, lo):
                     continue
                 if c["id"] in denied or (c.get("parent_id") or "") in denied:
                     continue
-                if dd and dd.isolated_chat_of(f"discord:{c['id']}"):
+                if iso and iso.isolated_chat_of(f"discord:{c['id']}"):
                     continue
                 last = c.get("last_message_id")
                 if not last or _snow_ts(last) < lo:
@@ -543,7 +544,8 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
     archived ones. `get(url, tok)` is injectable (tests). Any failure is Unavailable, as for Discord."""
     get = get or _hub_get
     dd = _datadir()
-    denied = dd.denied_chats() if dd else set()
+    iso = dd.isolator() if dd else None
+    denied = iso.denied_chats() if iso else set()
     out = []
     for base, botvar in hubs(assistant, main).items():
         try:
@@ -568,7 +570,7 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
                         ts = float(m.get("created_at") or 0)
                         if m.get("author_kind") != "user" or not (lo <= ts < hi):
                             continue
-                        if dd and (dd.isolated_chat_of(f"cloud_web:{rid}", ts=ts) or dd.isolated_chat_of(f"cloud:{rid}", ts=ts)):
+                        if iso and (iso.isolated_chat_of(f"cloud_web:{rid}", ts=ts) or iso.isolated_chat_of(f"cloud:{rid}", ts=ts)):
                             continue
                         # the hub stores text only (rh/hub.py:149-162 has no attachment column); attachments, if
                         # a later hub sends them, are marked like Discord's
@@ -612,7 +614,8 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
     channels the session names (its bridge headers' chat_id, a handoff's discord:<id>), not every guild channel,
     active and archived thread of every bot — that listing was most of a batch's Discord requests and its 429s."""
     dd = _datadir()
-    denied = _iso_denied_cids(dd)
+    iso = dd.isolator() if dd else None
+    denied = _iso_denied_cids(iso)
     toks = tokens(assistant, main)
     listing = list_channels or (lambda tok, uid_, lo_: _listed(tok, uid_, lo_, hi))
     found = {}  # channel → (label, the bots that list it first, then the rest): a channel every bot sees is read once
@@ -636,8 +639,8 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
                 raise Unavailable(f"Discord channel {ch}: history forbidden for every credential")
             GONE.add(ch)  # every bot got 403: logged by the caller
             continue
-        if dd and msgs:
-            msgs = [m for m in msgs if not dd.isolated_chat_of(f"discord:{ch}", ts=m.get("timestamp"))]
+        if iso and msgs:
+            msgs = [m for m in msgs if not iso.isolated_chat_of(f"discord:{ch}", ts=m.get("timestamp"))]
         yield ch, label, msgs
 
 
