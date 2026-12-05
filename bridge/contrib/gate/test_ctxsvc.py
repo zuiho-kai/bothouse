@@ -229,6 +229,40 @@ class T(unittest.TestCase):
         self.assertEqual([(w["path"], w["desc"]) for w in ctxsvc.only_new({"wiki": [{"path": "【短块】", "desc": "短"}]}, req)["wiki"]],
                          [("【短块】", "短")], "短块原样给")
 
+    def tearDown_usage(self):
+        ctxsvc._usage_cache[:] = [0.0, frozenset()]
+
+    def test_unused_block_changes_demoted_to_title_only(self):
+        self.addCleanup(self.tearDown_usage)
+        # #2410：推了 >= 30 次、一次没被 bothouse ctx 取过的块，改了的行不再贴进推送，只给「有变动，全文 [#编号]」；没数据照旧
+        body = "说明这块是什么\n" + "\n".join(f"- 第 {i} 条做法，写得比较长一点免得太短" for i in range(12))
+        changed = body.replace("第 3 条做法", "第 3 条做法改过")
+        with tempfile.TemporaryDirectory() as d:
+            exp, data = Path(d) / "exp", Path(d) / "data"
+            exp.mkdir()
+            data.mkdir()
+            with patch.object(ctxsvc, "EXP", exp), patch.object(ctxsvc, "store_dir", lambda: data / "ctx"):
+                got = ctxsvc.only_new({"wiki": [{"path": "【常驻做法 abc123】", "desc": body}]}, {"key": "k", "bot": "a", "epoch": "u1"})["wiki"]
+                cid = re.search(r"\[#([0-9a-f]{8})\]$", got[1]["desc"]).group(1)
+                self.assertEqual(ctxsvc._cids_of(got), {cid: "【常驻做法】"})
+                ctxsvc._usage_cache[:] = [0.0, frozenset()]
+                self.assertEqual(ctxsvc.unused_blocks(), frozenset(), "没数据：照旧")
+                now = ctxsvc.time.strftime("%Y-%m-%d %H:%M:%S")
+                with open(exp / "push.jsonl", "w", encoding="utf-8") as f:
+                    for _ in range(30):
+                        f.write(json.dumps({"t": now, "cids": {cid: "【常驻做法】"}}) + "\n")
+                ctxsvc._usage_cache[:] = [0.0, frozenset()]
+                self.assertEqual(ctxsvc.ctx_usage(), {"【常驻做法】": [30, 0]})
+                self.assertEqual(ctxsvc.unused_blocks(), frozenset({"【常驻做法】"}))
+                got = ctxsvc.only_new({"wiki": [{"path": "【常驻做法 def456】", "desc": changed}]}, {"key": "k", "bot": "a", "epoch": "u1"})["wiki"]
+                self.assertEqual([w["path"] for w in got], ["【常驻做法 有变动】"])
+                self.assertRegex(got[0]["desc"], r"^有变动，全文 \[#[0-9a-f]{8}\]$", "只给标题行，不贴改了的行")
+                (data / "ctx-fetch.jsonl").write_text(json.dumps({"t": now, "id": cid, "project": "p", "session": "s"}) + "\n")
+                self.assertEqual(ctxsvc.ctx_usage(), {"【常驻做法】": [30, 1]})
+                ctxsvc._usage_cache[:] = [0.0, frozenset()]
+                self.assertEqual(ctxsvc.unused_blocks(), frozenset(), "被取过：不降")
+            ctxsvc._usage_cache[:] = [0.0, frozenset()]
+
     def test_profile_pushed_whole_not_catalog(self):
         # #1318：懂你画像整页推（折成标题角色不取，11-10 隔离实测新手照样只拿到一句话）；同一版一个会话只推一次
         body = "这条消息是他发的\n" + "\n".join(f"- 他刚入行，讲东西多举例子第 {i} 条，写长一点免得太短" for i in range(8))

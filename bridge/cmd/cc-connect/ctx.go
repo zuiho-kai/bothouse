@@ -39,6 +39,7 @@ func runCtx(args []string) {
 	}
 	failed := false
 	viewer := strings.TrimSpace(os.Getenv("CC_PROJECT"))
+	session := strings.TrimSpace(os.Getenv("CC_SESSION_KEY"))
 	for i, id := range fs.Args() {
 		body, err := core.ReadCtxForCaller(dir, id, viewer)
 		if err != nil {
@@ -46,6 +47,7 @@ func runCtx(args []string) {
 			failed = true
 			continue
 		}
+		core.LogCtxFetch(dir, id, viewer, session)
 		if fs.NArg() > 1 {
 			if i > 0 {
 				fmt.Println()
