@@ -102,7 +102,7 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 	}
 	if !ok || state == nil {
 		e.interactiveMu.Unlock()
-		return false
+		return cancelBridgeSessionMedia(e, sessionKey, nil)
 	}
 
 	// Stop unsolicited reader before touching state to avoid races.
@@ -134,6 +134,7 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 		state.eventsNeedResync = true
 		state.turnCancelled = true
 		state.mu.Unlock()
+		cancelBridgeSessionMedia(e, sessionKey, want)
 
 		cancelErr := canceller.CancelTurn()
 		if cancelErr != nil {
@@ -180,6 +181,7 @@ normalCleanup:
 		state.mu.Unlock()
 	}
 	state.markStopped()
+	cancelBridgeSessionMedia(e, sessionKey, want)
 	// The turn closer owns the existing completion barrier. Keep it discoverable
 	// by the next message until that Close has actually finished; /stop must not
 	// start a second close or let the same native session resume prematurely.

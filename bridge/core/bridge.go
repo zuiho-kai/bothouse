@@ -36,6 +36,8 @@ type BridgeServer struct {
 	mu       sync.RWMutex
 	adapters map[string]*bridgeAdapter // platform name → adapter
 
+	mediaSlots chan struct{}
+
 	enginesMu sync.RWMutex
 	engines   map[string]*bridgeEngineRef // project name → engine ref
 }
@@ -46,6 +48,7 @@ type bridgeEngineRef struct {
 }
 
 type bridgeAdapter struct {
+	lifetime     context.Context
 	platform     string
 	capabilities map[string]bool
 	metadata     map[string]any
@@ -59,6 +62,10 @@ type bridgeAdapter struct {
 
 // bridgeReplyCtx carries the information needed to route replies back to the adapter.
 type bridgeReplyCtx struct {
+	TrackedID string `json:"tracked_id,omitempty"`
+	receipt   *bridgeTurnReceipt
+	committed bool
+	audioItem *bridgeMediaItem
 	// Live provenance is never serialized or reconstructed from a reply handle.
 	inboundAdapter *bridgeAdapter
 	Platform       string `json:"platform"`
@@ -110,21 +117,23 @@ type bridgeRegister struct {
 }
 
 type bridgeMessage struct {
-	FromBot        *bool             `json:"from_bot,omitempty"`
-	Mentioned      bool              `json:"mentioned,omitempty"`
-	Direct         bool              `json:"direct,omitempty"`
-	AddressedOther bool              `json:"addressed_other,omitempty"`
-	Type           string            `json:"type"`
-	MsgID          string            `json:"msg_id"`
-	SessionKey     string            `json:"session_key"`
-	UserID         string            `json:"user_id"`
-	UserName       string            `json:"user_name,omitempty"`
-	Content        string            `json:"content"`
-	ReplyCtx       string            `json:"reply_ctx"`
-	Project        string            `json:"project,omitempty"`
-	Images         []bridgeImageData `json:"images,omitempty"`
-	Files          []bridgeFileData  `json:"files,omitempty"`
-	Audio          *bridgeAudioData  `json:"audio,omitempty"`
+	Media          *bridgeMediaRequest `json:"media,omitempty"`
+	ReceiptMode    string              `json:"receipt_mode,omitempty"`
+	FromBot        *bool               `json:"from_bot,omitempty"`
+	Mentioned      bool                `json:"mentioned,omitempty"`
+	Direct         bool                `json:"direct,omitempty"`
+	AddressedOther bool                `json:"addressed_other,omitempty"`
+	Type           string              `json:"type"`
+	MsgID          string              `json:"msg_id"`
+	SessionKey     string              `json:"session_key"`
+	UserID         string              `json:"user_id"`
+	UserName       string              `json:"user_name,omitempty"`
+	Content        string              `json:"content"`
+	ReplyCtx       string              `json:"reply_ctx"`
+	Project        string              `json:"project,omitempty"`
+	Images         []bridgeImageData   `json:"images,omitempty"`
+	Files          []bridgeFileData    `json:"files,omitempty"`
+	Audio          *bridgeAudioData    `json:"audio,omitempty"`
 }
 
 type bridgeCardAction struct {
@@ -198,6 +207,7 @@ func newBridgeServer(port int, token, path string, corsOrigins []string, insecur
 		corsOrigins: corsOrigins,
 		insecure:    insecure,
 		adapters:    make(map[string]*bridgeAdapter),
+		mediaSlots:  make(chan struct{}, 12),
 		engines:     make(map[string]*bridgeEngineRef),
 	}
 }
@@ -313,10 +323,11 @@ func (bs *BridgeServer) ConnectedAdapters() []string {
 // BridgePlatform implements core.Platform for a single project.
 // It is a lightweight handle; the actual WebSocket server lives in BridgeServer.
 type BridgePlatform struct {
-	server     *BridgeServer
-	project    string
-	handler    MessageHandler
-	navHandler CardNavigationHandler
+	mediaWorkers bridgeMediaWorkers
+	server       *BridgeServer
+	project      string
+	handler      MessageHandler
+	navHandler   CardNavigationHandler
 }
 
 // Compile-time interface checks.
@@ -362,7 +373,10 @@ func (bp *BridgePlatform) Reply(ctx context.Context, replyCtx any, content strin
 	if !ok {
 		return fmt.Errorf("bridge: invalid reply context type %T", replyCtx)
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	if rc.committed && rc.receipt != nil {
+		return rc.receipt.part(content)
+	}
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":        "reply",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
@@ -505,7 +519,7 @@ func (bp *BridgePlatform) SendCard(ctx context.Context, replyCtx any, card *Card
 	if a == nil || !a.capabilities["card"] {
 		return bp.Reply(ctx, replyCtx, card.RenderText())
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":        "card",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
@@ -526,7 +540,7 @@ func (bp *BridgePlatform) SendWithButtons(ctx context.Context, replyCtx any, con
 	if a == nil || !a.capabilities["buttons"] {
 		return bp.Reply(ctx, replyCtx, content)
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":        "buttons",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
@@ -544,7 +558,7 @@ func (bp *BridgePlatform) UpdateMessage(ctx context.Context, replyCtx any, conte
 	if a == nil || !a.capabilities["update_message"] {
 		return ErrNotSupported
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":           "update_message",
 		"session_key":    rc.SessionKey,
 		"preview_handle": rc.ReplyCtx,
@@ -569,7 +583,7 @@ func (bp *BridgePlatform) SendPreviewStart(ctx context.Context, replyCtx any, co
 	a.previewRequests[refID] = ch
 	a.previewMu.Unlock()
 
-	if err := bp.server.sendToAdapter(rc.Platform, map[string]any{
+	if err := bp.sendReplyFrame(rc, map[string]any{
 		"type":        "preview_start",
 		"ref_id":      refID,
 		"session_key": rc.SessionKey,
@@ -607,7 +621,7 @@ func (bp *BridgePlatform) DeletePreviewMessage(ctx context.Context, previewHandl
 	if a == nil || !a.capabilities["delete_message"] {
 		return ErrNotSupported
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":           "delete_message",
 		"session_key":    rc.SessionKey,
 		"preview_handle": rc.ReplyCtx,
@@ -623,13 +637,13 @@ func (bp *BridgePlatform) StartTyping(ctx context.Context, replyCtx any) (stop f
 	if a == nil || !a.capabilities["typing"] {
 		return func() {}
 	}
-	_ = bp.server.sendToAdapter(rc.Platform, map[string]any{
+	_ = bp.sendReplyFrame(rc, map[string]any{
 		"type":        "typing_start",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
 	})
 	return func() {
-		_ = bp.server.sendToAdapter(rc.Platform, map[string]any{
+		_ = bp.sendReplyFrame(rc, map[string]any{
 			"type":        "typing_stop",
 			"session_key": rc.SessionKey,
 			"reply_ctx":   rc.ReplyCtx,
@@ -642,11 +656,14 @@ func (bp *BridgePlatform) SendAudio(ctx context.Context, replyCtx any, audio []b
 	if !ok {
 		return fmt.Errorf("bridge: invalid reply context")
 	}
+	if rc.audioItem != nil {
+		return rc.audioItem.audio(ctx, audio, format)
+	}
 	a := bp.server.getAdapter(rc.Platform)
 	if a == nil || !a.capabilities["audio"] {
 		return ErrNotSupported
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":        "audio",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
@@ -664,7 +681,7 @@ func (bp *BridgePlatform) SendVideo(ctx context.Context, replyCtx any, video []b
 	if a == nil || !a.capabilities["video"] {
 		return ErrNotSupported
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":        "video",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
@@ -683,7 +700,7 @@ func (bp *BridgePlatform) SendImage(ctx context.Context, replyCtx any, img Image
 	if a == nil || !a.capabilities["image"] {
 		return ErrNotSupported
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":        "image",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
@@ -702,7 +719,7 @@ func (bp *BridgePlatform) SendFile(ctx context.Context, replyCtx any, file FileA
 	if a == nil || !a.capabilities["file"] {
 		return ErrNotSupported
 	}
-	return bp.server.sendToAdapter(rc.Platform, map[string]any{
+	return bp.sendReplyFrame(rc, map[string]any{
 		"type":        "file",
 		"session_key": rc.SessionKey,
 		"reply_ctx":   rc.ReplyCtx,
@@ -822,7 +839,21 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 	}
 	caps["text"] = true
 
+	ack := map[string]any{"type": "register_ack", "ok": true}
+	if caps[bridgePrivateTextV1] && !caps["preview"] && !caps["card"] {
+		accepted := []string{bridgePrivateTextV1}
+		if caps[bridgePrivateMediaV1] {
+			accepted = append(accepted, bridgePrivateMediaV1)
+		}
+		ack["accepted_capabilities"] = accepted
+	} else {
+		delete(caps, bridgePrivateTextV1)
+		delete(caps, bridgePrivateMediaV1)
+	}
+	lifetime, disconnect := context.WithCancel(context.Background())
+	defer disconnect()
 	adapter := &bridgeAdapter{
+		lifetime:        lifetime,
 		platform:        reg.Platform,
 		capabilities:    caps,
 		metadata:        reg.Metadata,
@@ -839,7 +870,7 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 	bs.adapters[reg.Platform] = adapter
 	bs.mu.Unlock()
 
-	if err := writeJSON(conn, &adapter.writeMu, map[string]any{"type": "register_ack", "ok": true}); err != nil {
+	if err := writeJSON(conn, &adapter.writeMu, ack); err != nil {
 		slog.Debug("bridge: write register ack failed", "error", err)
 		return
 	}
@@ -910,13 +941,29 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		return
 	}
 
+	if m.Media != nil && (m.ReceiptMode != bridgePrivateTextV1 || !a.capabilities[bridgePrivateMediaV1] || !m.Media.valid()) {
+		a.conn.Close()
+		return
+	}
 	if m.SessionKey == "" || m.UserID == "" {
+		if m.ReceiptMode != "" {
+			a.conn.Close()
+		}
 		slog.Debug("bridge: message missing required fields", "platform", a.platform)
 		return
 	}
 
+	if m.ReceiptMode != "" && (m.ReceiptMode != bridgePrivateTextV1 || !a.capabilities[bridgePrivateTextV1] ||
+		!m.Direct || m.AddressedOther || (m.FromBot != nil && *m.FromBot) || m.Project == "" || m.MsgID == "" || m.ReplyCtx == "" || strings.TrimSpace(m.Content) == "" ||
+		strings.HasPrefix(strings.TrimSpace(m.Content), "/") || len(m.Images)+len(m.Files) != 0 || m.Audio != nil) {
+		a.conn.Close()
+		return
+	}
 	ref := a.server.resolveEngine(m.SessionKey, m.Project)
 	if ref == nil {
+		if m.ReceiptMode != "" {
+			a.conn.Close()
+		}
 		slog.Warn("bridge: no engine for session", "platform", a.platform, "session_key", m.SessionKey, "project", m.Project)
 		return
 	}
@@ -932,6 +979,19 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		Mentioned:      m.Mentioned,
 		Direct:         m.Direct,
 		AddressedOther: m.AddressedOther,
+	}
+	if m.ReceiptMode == bridgePrivateTextV1 {
+		command := strings.TrimSpace(ref.engine.resolveAlias(m.Content))
+		if strings.HasPrefix(command, "/") || strings.HasPrefix(command, "!") || IsStopAllCommand(command) {
+			a.conn.Close()
+			return
+		}
+		rc := msg.ReplyCtx.(*bridgeReplyCtx)
+		rc.TrackedID = m.MsgID
+		rc.receipt = &bridgeTurnReceipt{adapter: a, session: m.SessionKey, ref: m.ReplyCtx, id: m.MsgID}
+		if m.Media != nil {
+			rc.receipt.media = m.Media.turn(time.Now())
+		}
 	}
 	// Older adapters omit actor classification; their existing chat path is
 	// preserved, but omission must not attest a human for proactive admission.

@@ -241,6 +241,22 @@ token = "your-secret"     # 认证密钥，必填
 | `content` | string | 是 | 回复文本内容。 |
 | `format` | string | 否 | `"text"`（默认）或 `"markdown"`。 |
 
+#### 可选的普通私聊文字回执
+
+适配器在 `register.capabilities` 提供 `private_text_turn_v1`。同一连接成功的 `register_ack.accepted_capabilities` 明确接受后，才可在受权的普通文字私聊 `message` 上加 `receipt_mode:"private_text_turn_v1"`，并提供非空的 project、user_id、msg_id、session_key、reply_ctx。命令、附件、未选用请求仍走原入口。
+
+每个回执都沿原连接回显 msg_id、session_key、reply_ctx。可选 `type:"private_text_turn", event:"queued"` 仅表示排队。正式文字沿用 `type:"reply",format:"text"`，以正整数 part 从 1 连续编号。每请求每段只入账一次，不同编号可有相同文字。`type:"private_text_turn",event:"end"` 携带 outcome 和实际已发送段数 parts。仅 answered 且已收齐至少一段才能确认已回复；no_text、merged 均为零段；failed、cancelled 可保留部分正文。每轮最多 32 唯一正文段，超出时停止投递并以实际段数失败收尾。排队、终态各保留控制位。
+
+客户端沿用原截止，不根据普通无标记回信、预览、停打字、静默或通知文案推断完成。断连、撤权、缺段或冲突时不可冒认成功；换连接不重放。旧服务器不会确认此能力。
+
+#### 私聊文字轮次的可选媒体
+
+支持在文字结束后接收附件的适配器可追加注册 `private_turn_media_v1`。同一连接的成功 ACK 必须同时接受该能力和 `private_text_turn_v1`。发送已授权普通私聊时逐笔选用 `media: {"mode":"private_turn_media_v1","kinds":["audio","image"],"expires_at_ms":<原发言截止的 Unix 毫秒>}`。降级时省略 media。扩展 offer 不启用通用 audio/image 能力，同一句只发一次。
+
+服务端在原连接用文字三键和连续的 media_id 识别每件媒体。实际获准工作后先发 `type:"private_turn_media",event:"accepted",kind:"audio"|"image",media_id`。成功使用原 audio/image 帧并加三键和 media_id；失败或取消发同一类型控制帧，event 为 end，带同 ID、kind 和 failed/cancelled。接收方逐件幂等入账。原轮生成的图片可以先于正文；朗读可以晚于文字终态。
+
+文字 end 当场结算文字。可选 media_pending 数组仅列结算瞬间已接受且仍在途的 ID；空集合省略，之后禁止新增 ID。没有待发即关闭；有待发只在原连接等待所列 ID，收到、失败、取消、撤权、断线或原截止均释放。沿用原 300 秒、512 个入站事件和 32 个正文段；每轮最多 32 件媒体，含最多一件异步朗读。解码单件最多 4 MiB，Base64 累计最多 16,777,224 字节。附件限定静态 PNG/JPEG 或标准 16 kHz 单声道 PCM16 WAV（0.2–120 秒）。收件方校验实际字节、重验原授权后才可展示。
+
 #### `reply_stream`
 
 流式增量内容，用于实时打字预览。仅在适配器声明了 `"preview"` 能力时发送。

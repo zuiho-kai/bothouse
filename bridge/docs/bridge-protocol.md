@@ -251,6 +251,22 @@ A complete reply message to send to the user.
 | `content` | string | yes | Reply text content. |
 | `format` | string | no | `"text"` (default) or `"markdown"`. |
 
+#### Opt-in private text turn receipts
+
+On a plain text adapter, offer `private_text_turn_v1` in `register.capabilities`. Only use this extension when the same connection's successful `register_ack.accepted_capabilities` contains that exact value. The ordinary capability snapshot is unchanged. For an authorized direct plain-text message (not a command or attachment), set `receipt_mode: "private_text_turn_v1"` and provide nonempty project, user_id, msg_id, session_key and reply_ctx. Messages without a mode keep their existing behavior.
+
+The originating socket receives the original string `msg_id`, `session_key` and `reply_ctx` on each receipt. Optional `{"type":"private_text_turn","event":"queued"}` is progress only. Committed text uses the existing `reply` with `format:"text"` and consecutive integer `part` starting at 1. Persist each (request, part) once. Identical text at different positions is valid. A terminal frame has `type:"private_text_turn", event:"end", outcome, parts`. Only `answered` with all 1…parts committed (at least one) confirms a complete text answer. `no_text` and `merged` have zero parts. `failed` and `cancelled` may retain partial text. At most 32 unique parts; a subsequent part fails the turn without emitting extra text. Reserve room for both the optional queue event and end.
+
+Do not infer completion from an unmarked reply, typing, preview, silence or localized notice. Keep the original application deadline even after the first frame. On disconnect, expired authorization, missing parts or conflicting frames keep the outcome unconfirmed. No replay or resume is provided across registrations. A legacy host does not accept this capability.
+
+#### Optional media on a private text turn
+
+An adapter that can keep a media listener after the text is complete may also offer `private_turn_media_v1`. The same socket must have received both this capability and `private_text_turn_v1` in its registration acknowledgement. Opt in for each eligible direct text request with `media: {"mode":"private_turn_media_v1","kinds":["audio","image"],"expires_at_ms":<original Unix milliseconds>}`. Omit `media` on fallback. An extension offer does not enable the general audio/image capabilities. Do not send the message twice.
+
+Every item uses the original socket and the text turn's three correlation strings. `{"type":"private_turn_media","event":"accepted","media_id":1,"kind":"audio"}` declares actual admitted work. IDs are consecutive within a turn. The existing audio/image frame delivers that item, adding the three keys and media_id. Alternatively, `private_turn_media` event `end` carries the same ID and kind, and outcome `failed` or `cancelled`. Persist each authorized item once. An agent result image may arrive before any text. Asynchronous speech can arrive after text completion.
+
+The original text end settles text immediately. Its optional `media_pending` array lists exactly the previously accepted IDs still outstanding at that point. An empty set is omitted. No IDs may be added after that end. Close immediately with no outstanding items. Otherwise retain only the existing socket for those IDs, until their settlement, disconnection, revocation or the original deadline. No replay. Keep the original 300-second and 512-event limits, 32 unique text parts and at most 32 media items including one asynchronous speech item. Cap a decoded item at 4 MiB and the cumulative encoded payload at 16,777,224 bytes. The defined media are static PNG/JPEG and canonical 16 kHz mono PCM16 WAV (0.2–120 seconds). An application must validate bytes and authorization on receipt before exposing the attachment.
+
 #### `reply_stream`
 
 Streaming delta for real-time typing preview. Only sent if the adapter declared `"preview"` capability.

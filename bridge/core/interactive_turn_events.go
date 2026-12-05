@@ -46,6 +46,7 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 	}
 
 	turn.sendReplySegment = func(p Platform, replyCtx any, segment string) {
+		replyCtx = markBridgeText(replyCtx)
 		// A scheduled turn's narration between tool calls is the agent thinking
 		// aloud; only its final reply is meant for the chat (#953).
 		if turn.quietNarration {
@@ -318,7 +319,9 @@ func (e *Engine) handleTurnEvent(turn *interactiveTurn, event Event) turnFlow {
 
 	if event.Type == EventResult && event.Done && len(event.Images) > 0 {
 		var imageErr error
-		if turn.input != nil {
+		if r := bridgeReceipt(turn.replyCtx); r != nil && r.media != nil && turn.input == nil {
+			sendBridgeResultImages(e, turn, p, r, event.Images)
+		} else if turn.input != nil {
 			imageErr = fmt.Errorf("image-only output is not supported by the text input response")
 		} else if !e.attachmentSendEnabled {
 			imageErr = ErrAttachmentSendDisabled
@@ -1101,6 +1104,7 @@ func (e *Engine) onTurnResult(turn *interactiveTurn, p Platform, rv richCardView
 	}
 	e.composeTurnResult(turn, r)
 	if !e.deliverTurnResult(turn, r) {
+		finishBridgeText(turn.outputCtx, turn.replyCtx, "failed")
 		return turnFlowReturn
 	}
 	postTurnReplyToTaskThread(e, turn, r)
@@ -1282,7 +1286,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			}
 			if errorAnswer != "" {
 				if !errorAnswerDelivered {
-					sendChunksWithStatusFooter(turn.outputCtx, p, turn.replyCtx, errorAnswer, "", turn.sendWorkspaceWithError)
+					sendChunksWithStatusFooter(turn.outputCtx, p, markBridgeText(turn.replyCtx), errorAnswer, "", turn.sendWorkspaceWithError)
 				}
 				userMsg = e.i18n.Tf(MsgAnswerWithFailure, detail)
 			}
@@ -1308,6 +1312,13 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 				})
 			}
 		}
+	}
+	if !retryCapacity || cancelledByStop || abortedTurn {
+		outcome := "failed"
+		if cancelledByStop || abortedTurn {
+			outcome = "cancelled"
+		}
+		finishBridgeText(turn.outputCtx, turn.replyCtx, outcome)
 	}
 	// Retire a dead process just as the channelClosed path does. Keeping
 	// it in interactiveStates makes the next turn's startup look like a

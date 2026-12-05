@@ -574,7 +574,7 @@ func (e *Engine) deliverTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			if unsent == "" {
 				turn.sp.discard()
 			} else {
-				if !turn.sp.finish(unsent, statusFooter) && !sendChunksWithStatusFooter(turn.outputCtx, p, markFinalReply(p, turn.replyCtx, turn.session), unsent, statusFooter, turn.sendWorkspaceWithError) {
+				if !turn.sp.finish(unsent, statusFooter) && !sendChunksWithStatusFooter(turn.outputCtx, p, markFinalReply(p, markBridgeText(turn.replyCtx), turn.session), unsent, statusFooter, turn.sendWorkspaceWithError) {
 					return false
 				}
 			}
@@ -607,7 +607,7 @@ func (e *Engine) deliverTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			}
 		} else {
 			slog.Debug("EventResult: sending via p.Send (preview inactive or failed)", "response_len", len(deliver), "footer_len", len(statusFooter))
-			if !sendChunksWithStatusFooter(turn.outputCtx, p, markFinalReply(p, turn.replyCtx, turn.session), deliver, statusFooter, turn.sendWorkspaceWithError) {
+			if !sendChunksWithStatusFooter(turn.outputCtx, p, markFinalReply(p, markBridgeText(turn.replyCtx), turn.session), deliver, statusFooter, turn.sendWorkspaceWithError) {
 				return false
 			}
 		}
@@ -633,7 +633,12 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		mode := e.tts.GetTTSMode()
 		slog.Debug("tts: checking conditions", "mode", mode, "fromVoice", fromVoice, "will_send", mode == "always" || (mode == "voice_only" && fromVoice))
 		if mode == "always" || (mode == "voice_only" && fromVoice) {
-			go e.sendAuthorizedTTSReply(turn.outputCtx, p, turn.replyCtx, e.publicVoiceReceipt(turn.state, fullResponse))
+			text := e.publicVoiceReceipt(turn.state, fullResponse)
+			if r := bridgeReceipt(turn.replyCtx); r != nil && r.media != nil {
+				scheduleBridgeAudio(e, turn, p, text, r)
+			} else {
+				go e.sendAuthorizedTTSReply(turn.outputCtx, p, turn.replyCtx, text)
+			}
 		}
 	} else {
 		slog.Debug("tts: not enabled", "tts_nil", e.tts == nil, "enabled", e.tts != nil && e.tts.Enabled, "tts_obj_nil", e.tts == nil || e.tts.TTS == nil)
@@ -659,7 +664,7 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	if event.Error != nil {
 		progressOutcome = "failed"
 	}
-	if e.publicProgress != nil && turn.pendingSend != nil {
+	if (e.publicProgress != nil || bridgeReceipt(turn.replyCtx) != nil) && turn.pendingSend != nil {
 		if err := <-turn.pendingSend; err != nil {
 			progressOutcome = "failed"
 		}
@@ -676,6 +681,16 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		turn.state.currentWakeID = ""
 	}
 	turn.state.mu.Unlock()
+	if !retrying && bridgeReceipt(turn.replyCtx) != nil {
+		outcome := progressOutcome
+		if outcome == "result" && !isSilent && strings.TrimSpace(baseResponse) != "" {
+			outcome = "nonempty_result"
+		}
+		if _, quota := QuotaExhaustedReset(event); quota {
+			outcome = "failed"
+		}
+		finishBridgeText(turn.outputCtx, turn.replyCtx, outcome)
+	}
 	if wakeID != "" && !retrying {
 		// #2024: the woken turn's answer (or its failure) goes back to the conversation that woke it.
 		var wakeErr error
