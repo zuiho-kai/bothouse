@@ -16,6 +16,9 @@ on:
       tag:
         description: 已存在的 tag（重新编并上传这个 tag 的包）
         required: true
+      npm_dist_tag:
+        description: 只改 npm 发行标记，写成 `<包>@<版本> <标记>`（如 bothouse-dsh@0.1.102 latest），不重编、不上传安装包
+        required: false
 
 # Build runs with read-only rights; only the publish job (no checkout, no third-party code) can write.
 permissions:
@@ -27,6 +30,8 @@ concurrency:
 
 jobs:
   preempt:
+    # A dist-tag-only dispatch skips every build/publish job below (they all depend on preempt).
+    if: github.event.inputs.npm_dist_tag == ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -498,6 +503,38 @@ jobs:
           git -c user.name=github-actions[bot] -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
             commit -qm "dsh-plugin: bothouse-dsh built from $TAG ($(git -C "$GITHUB_WORKSPACE" rev-parse --short HEAD))"
           git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" dsh-plugin
+
+  # Withdrawing a mistaken release: point npm's dist-tag back at an earlier version
+  # without rebuilding or uploading anything. workflow_dispatch only; preempt is
+  # skipped, so every job above stays skipped too.
+  # npm >= 11.21 exchanges this workflow's OIDC token for a package token on its
+  # own, so `npm dist-tag` works under the same trusted publisher as `npm publish`.
+  npm-dist-tag:
+    if: github.event.inputs.npm_dist_tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC); no NPM_TOKEN secret
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Upgrade npm
+        run: npm install -g npm@11.21.3
+      - name: Point the dist-tag
+        env:
+          NPM_DIST_TAG: ${{ github.event.inputs.npm_dist_tag }}
+        run: |
+          set -euo pipefail
+          pkg="${NPM_DIST_TAG% *}"
+          tag="${NPM_DIST_TAG##* }"
+          if [ -z "$pkg" ] || [ -z "$tag" ] || [ "$pkg" = "$tag" ]; then
+            echo "usage: <package>@<version> <tag>, e.g. bothouse-dsh@0.1.102 latest" >&2
+            exit 1
+          fi
+          npm dist-tag add "$pkg" "$tag" --loglevel verbose
 
   # A Windows user upgrading to this release: install.ps1 puts the previous release in place, the wizard sets up
   # DSH only (no bridge project); install.ps1 then upgrades to this tag and windows_e2e.py checks the panel through
