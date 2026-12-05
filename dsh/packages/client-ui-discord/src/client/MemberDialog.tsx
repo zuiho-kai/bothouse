@@ -18,6 +18,8 @@ import { AVATARS } from './avatars.ts'
 import { loadAvatar, uploadAvatar } from './avatar-upload.ts'
 import { useCollabUrl } from './collab-url.ts'
 import { AvatarCropDialog } from './AvatarCropDialog.tsx'
+import { MemberQuota } from './panels/MemberQuota.tsx'
+import type { QuotaWindow } from './channel-source.ts'
 import css from './ChannelsPage.module.css'
 
 /** Which member the dialog edits; absent member means "add". */
@@ -29,6 +31,8 @@ export interface MemberDialogProps {
   readonly listClis: () => Promise<readonly LocalCli[]>
   readonly onSubmit: (input: MemberInput) => Promise<void>
   readonly onClose: () => void
+  /** #2404: the edited member's 额度 (old page profile quota part); absent on a friend's page. */
+  readonly memberQuota?: (id: string) => Promise<{ readonly windows?: readonly QuotaWindow[] } | null>
   readonly t: TranslateNS<typeof NS>
 }
 
@@ -64,7 +68,7 @@ const DEFAULT_PRESET: PermissionPreset = 'workspace-write'
  * @param props - target member, actions, and copy.
  * @returns a modal form.
  */
-export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, onSubmit, onClose, t }: MemberDialogProps) {
+export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, onSubmit, onClose, memberQuota, t }: MemberDialogProps) {
   const collabUrl = useCollabUrl()
   const [name, setName] = useState(member?.name ?? 'DSH')
   const [nameCustomized, setNameCustomized] = useState<boolean | undefined>(member === undefined ? false : member.nameCustomized)
@@ -297,6 +301,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           </select>
         </label>}
         </>}
+        {member !== undefined && memberQuota !== undefined && <MemberQuota member={member} memberQuota={memberQuota} t={t} />}
         {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
         <div className={css.dialogActions}>
           <button type="button" className={css.secondaryButton} onClick={onClose}>{t('cancel')}</button>

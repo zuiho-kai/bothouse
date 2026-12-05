@@ -9,11 +9,11 @@ const root = join(import.meta.dirname, '..')
 const collabSrc = join(root, '../collab')
 const uiSrc = join(root, '../packages/client-ui-discord')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-for (const dir of ['collab', 'client', 'locale', 'node_modules']) rmSync(join(root, dir), { recursive: true, force: true })
+for (const dir of ['collab', 'client', 'locale', 'node_modules', 'packages']) rmSync(join(root, dir), { recursive: true, force: true })
 mkdirSync(join(root, 'collab/avatars'), { recursive: true })
 mkdirSync(join(root, 'client'))
 for (const f of readdirSync(collabSrc)) {
-  if ((f.endsWith('.mjs') && !f.endsWith('.test.mjs')) || f === 'page.html') cpSync(join(collabSrc, f), join(root, 'collab', f))
+  if (f.endsWith('.mjs') && !f.endsWith('.test.mjs')) cpSync(join(collabSrc, f), join(root, 'collab', f))
 }
 for (const f of readdirSync(join(collabSrc, 'avatars'))) {
   if (f.endsWith('.png')) cpSync(join(collabSrc, 'avatars', f), join(root, 'collab/avatars', f))
@@ -38,6 +38,11 @@ const oldId = `id: ${JSON.stringify(uiPkg.name)},`
 if (!client.includes(oldId)) throw Error(`build: ${oldId} not found in client-ui-discord lib/client.js`)
 client = client.replace(oldId, `id: ${JSON.stringify(channels.name)},`)
   .replace(`'data-dsh-plugin',${JSON.stringify(uiPkg.name.replace(/^@[^/]+\//, ''))}`, `'data-dsh-plugin',${JSON.stringify(channels.name)}`)
+// #2404: /collab is the same UI built as one browser script; plugin.mjs reads it at
+// ../packages/client-ui-discord/lib/standalone/ from collab/, so it goes to that spot in the package.
+const pageOut = join(root, 'packages/client-ui-discord/lib/standalone')
+mkdirSync(pageOut, { recursive: true })
+for (const f of ['app.js', 'style.css']) cpSync(join(uiSrc, 'lib/standalone', f), join(pageOut, f))
 mkdirSync(channels.dir, { recursive: true })
 writeFileSync(join(channels.dir, 'client.js'), client)
 writeFileSync(join(channels.dir, 'index.js'), '// Host half: nothing; the channels page lives entirely in ./client.js.\nexport function apply() {}\n')

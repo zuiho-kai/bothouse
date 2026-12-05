@@ -135,33 +135,6 @@ describe('channels page', () => {
     expect(lead.selectedOptions[0].textContent).toContain('橘')
   })
 
-  it('keeps offline channel members in the legacy roster and dims them', () => {
-    const html = readFileSync(join(import.meta.dirname, '../../../collab/page.html'), 'utf8')
-    // 只取 renderMembers 和它判在线状态用的 memberStatus 两个函数（各到自己的收尾 `}` 为止）：
-    // page.html 里它们前后还有顶层的监听注册，一起 eval 会拿到 null 的元素而报错（#2279）。
-    const fn = (name: string) => { const start = html.indexOf(`function ${name}(`); return html.slice(start, html.indexOf('\n}\n', start) + 2) }
-    const source = fn('renderMembers') + fn('memberStatus')
-    const container = document.createElement('div')
-    container.innerHTML = '<div id="members"></div><div id="thinking"></div>'
-    const el = (tag: string, className = '', text = '') => {
-      const node = document.createElement(tag)
-      node.className = className
-      node.textContent = text
-      return node
-    }
-    // 资料卡、账号区、快速 @、新手引导是 renderMembers 顺带刷新的别处，这里给空替身。
-    new Function('state', '$', 'el', 'avatar', 'kindLabel', 'profile', 'accountNodes', 'renderChips', 'renderGuide', 'openProfile', 'closeProfile', 'openInstallList', source + '\nrenderMembers();')({
-      room: 1, rooms: ready.rooms, thinking: {},
-      members: [
-        { id: 'ju', name: 'OfflinePrimary', kind: 'bot', online: false, rooms: [1] },
-        { id: 'other', name: 'OtherChannel', kind: 'bot', online: false, rooms: [2] },
-      ],
-    }, (id: string) => container.querySelector('#' + id), el, () => el('span'), {}, null, () => [], () => {}, () => {}, () => {}, () => {}, () => {})
-    expect(container.querySelector('.member.offline')?.textContent).toContain('OfflinePrimary')
-    expect(container.querySelector('.member.offline')?.textContent).toContain('离线')
-    expect(container.textContent).not.toContain('OtherChannel')
-  })
-
   it('filters member list and mention candidates by the workspace parent channel', () => {
     const state: ChannelSnapshot = {
       ...ready, roomId: 1000000, messages: [], thinking: {},

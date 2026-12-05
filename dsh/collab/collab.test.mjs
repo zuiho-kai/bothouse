@@ -1924,16 +1924,6 @@ test('#2186 review P0-4: a friend edits and withdraws only their own messages, n
   assert.equal(hub.store.page(1).some(m => m.id === theirs.id), false);
 });
 
-test('channel page (#123): grouped messages keep the avatar column and the empty placeholder is cleared', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
-  assert.match(page, /\.msg\.cont \.avatar \{ visibility: hidden; \}/, 'hiding the avatar must keep its grid slot');
-  assert.match(page, /\.msg > :not\(\.avatar, \.stamp, \.ops\) \{ grid-column: 2; min-width: 0; \}/, 'the message column stays in column 2');
-  // #2362: the hover time and ops are absolutely placed; a grid-column would make column 2 their box and put the time on the text.
-  assert.doesNotMatch(page, /\.msg > :not\(\.avatar\) \{/, 'the hover time is not placed in column 2');
-  assert.match(page, /log\.querySelector\('\.state\.empty'\)\?\.remove\(\)/, 'the first message takes the empty placeholder down');
-});
-
 function route(hub, gateway, dsh, author) {
   return async (method, path, body) => {
     const req = new EventEmitter();
@@ -2212,33 +2202,3 @@ test('#155: a removed member\'s private chat is left out; a member without a sto
 });
 
 
-test('channel page (#2279): Gemini CLI card only when installed, and a missing CLI never says it is in the channel', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
-  const pick = (re) => { const m = page.match(re); assert.ok(m, String(re)); return m[0]; };
-  const src = [
-    pick(/const GUIDE_CLIS = [^\n]*/),
-    pick(/const agentOf = [^\n]*/),
-    pick(/const CLI_LABEL = [^\n]*/),
-    pick(/function cliCard\(cli\) \{[\s\S]*?\n\}/),
-    pick(/function cliCards\(\) \{[\s\S]*?\n\}/),
-    pick(/function moreCards\(\) \{[\s\S]*?\n\}/),
-    pick(/function cliRole\(c\) \{[\s\S]*?\n\}/),
-    'return { cliCards, cliRole, moreCards };',
-  ].join('\n');
-  const state = { members: [{ id: 'g', kind: 'agent', cli: 'gemini', name: 'Gemini CLI' }, { id: 'c', kind: 'agent', cli: 'claude', name: 'Claude Code', online: true }] };
-  const { cliCards, cliRole, moreCards } = new Function('state', src)(state);
-  state.cliCheck = { clis: [{ cli: 'claude', installed: true }, { cli: 'codex', installed: false }, { cli: 'antigravity', installed: false }, { cli: 'gemini', installed: false }] };
-  let cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'dsh'], 'a Gemini member alone does not bring the Gemini card');
-  for (const c of cards.filter(c => c.kind === 'missing')) assert.equal(cliRole(c), '本机尚未安装');
-  state.cliCheck.clis[3].installed = true;
-  cards = cliCards();
-  assert.deepEqual(cards.map(c => c.cli), ['claude', 'codex', 'antigravity', 'dsh', 'gemini']);
-  assert.equal(cliRole(cards[0]), '已在频道中');
-  assert.notEqual(cliRole({ cli: 'gemini', kind: 'missing', m: state.members[0] }), '已在频道中');
-  // #2351: 「更多命令行」 = the bridge's own list (check.all) minus the cards above; nothing is listed from a copy in the page.
-  state.cliCheck.all = ['claude', 'codex', 'antigravity', 'dsh', 'gemini', 'opencode', 'cursor', 'zed-fake'].map(cli => ({ cli, label: cli, installed: cli === 'cursor' || cli === 'gemini', login: null, member: false }));
-  assert.deepEqual(moreCards().map(c => [c.cli, c.kind]), [['opencode', 'missing'], ['cursor', 'connect'], ['zed-fake', 'missing']], 'an installed CLI that does not join by itself offers 连接');
-  assert.equal(cliCards().find(c => c.cli === 'dsh').kind, 'missing');
-});
