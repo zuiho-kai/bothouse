@@ -889,6 +889,16 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	e.interactiveStates[sessionKey] = placeholder
 	e.interactiveMu.Unlock()
 
+	// A paused task can come back before the process that ran it is gone (kept for
+	// background work, or closing slowly). Resuming the same saved conversation then
+	// starts a second claude on the same worktree (#2404: session 51ed8057, pids
+	// 31643 and 51785, each ran a set of subtasks into one tree). Stop the old
+	// process first; it carries this bridge's agent-prompts marker and is its own
+	// group leader, so nothing else is signalled.
+	if startSessionID != "" {
+		stopAgentProcessesResuming(e.dataDir, startSessionID)
+	}
+
 	startAt := time.Now()
 	var agentSession AgentSession
 	var err error
