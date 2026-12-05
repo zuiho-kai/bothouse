@@ -6,8 +6,11 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // The lead is woken by the bridge, not by its own memory (user 2026-11-25 「这种问题修根因 我明明强调了
@@ -211,6 +214,86 @@ func (e *Engine) wakeStuckLeads(st *teamChatState, items []teamTaskBoardItem, no
 			st.StuckWoke = map[string]time.Time{}
 		}
 		st.StuckWoke[key] = now
+		changed = true
+	}
+	return changed
+}
+
+// depsReadyPrompt: the one wake of the lead when the last prerequisite of it closed.
+func depsReadyPrompt(it teamTaskBoardItem) string {
+	deps := make([]string, len(it.DependsOn))
+	for i, d := range it.DependsOn {
+		deps[i] = fmt.Sprintf("#%d", d)
+	}
+	return fmt.Sprintf("[前置齐了] 本频道任务板 #%d【%s】等的 %s 都已收口，现在可以接着做。\n"+
+		"你是主角色，这一轮就把它接上：看前置的交回，按用户原话把这件派出去或自己接着做。这条只叫这一次。"+
+		"用户叫停的、要花钱部署重启的先问用户；确实不用动就回 NO_REPLY。", it.ID, teamTaskBoardShort(it), strings.Join(deps, "、"))
+}
+
+// depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
+func depsWokeKey(it teamTaskBoardItem) string {
+	deps := make([]string, len(it.DependsOn))
+	for i, d := range it.DependsOn {
+		deps[i] = strconv.Itoa(d)
+	}
+	return fmt.Sprintf("%d@%s", it.ID, strings.Join(deps, ","))
+}
+
+// wakeDepsReady (#2619, fan-out → fan-in): an item with depends_on wakes its chat's lead once, as
+// soon as every prerequisite is closed (board done / accepted moved it to board-done.jsonl; an
+// auto-pruned row is not work done). It runs in the board pass, which follows a write of
+// board.jsonl within teamBoardFileCheck, so the next step starts within about a second of the last
+// acceptance, whatever else runs in the chat (keep-running waits for the whole chat to go idle).
+// The key in st.DepsWoke keeps a restart or rescan from waking it twice. Reports whether st changed.
+func (e *Engine) wakeDepsReady(st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
+	changed := false
+	open := map[int]bool{}
+	var waiting []teamTaskBoardItem
+	for _, it := range items {
+		open[it.ID] = true
+		if len(it.DependsOn) > 0 {
+			waiting = append(waiting, it)
+		}
+	}
+	for k, at := range st.DepsWoke {
+		id, _ := strconv.Atoi(strings.SplitN(k, "@", 2)[0])
+		if !open[id] && now.Sub(at) > 14*24*time.Hour {
+			delete(st.DepsWoke, k)
+			changed = true
+		}
+	}
+	if len(waiting) == 0 || e.team == nil {
+		return changed
+	}
+	closed := map[int]bool{}
+	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
+		if it.AutoPruned == "" {
+			closed[it.ID] = true
+		}
+	}
+	for _, it := range waiting {
+		key := depsWokeKey(it)
+		if _, ok := st.DepsWoke[key]; ok {
+			continue
+		}
+		ready := true
+		for _, d := range it.DependsOn {
+			if !closed[d] {
+				ready = false
+				break
+			}
+		}
+		if !ready {
+			continue
+		}
+		chat := e.leadChatOf(it)
+		if chat == "" || !leadAutowake(e, chat, fmt.Sprintf("前置齐了 #%d", it.ID), depsReadyPrompt(it), it.ID) {
+			continue
+		}
+		if st.DepsWoke == nil {
+			st.DepsWoke = map[string]time.Time{}
+		}
+		st.DepsWoke[key] = now
 		changed = true
 	}
 	return changed

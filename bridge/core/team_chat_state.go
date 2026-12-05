@@ -59,6 +59,8 @@ type teamChatState struct {
 	KeepOnSeen map[string]string `json:"keep_on_seen,omitempty"`
 	// StuckWoke: "<id>@s<bound>" → when the lead was woken for that stuck item (not a ②, #1993).
 	StuckWoke map[string]time.Time `json:"stuck_woke,omitempty"`
+	// DepsWoke: "<id>@<its depends_on>" → when the lead was woken because all of them closed (#2619).
+	DepsWoke map[string]time.Time `json:"deps_woke,omitempty"`
 }
 
 type chatStopSaid struct {
@@ -150,6 +152,9 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 		changed = true
 	}
 	if e.wakeKeepRunning(st, items, now) {
+		changed = true
+	}
+	if e.wakeDepsReady(st, items, now) {
 		changed = true
 	}
 	for k, at := range st.StuckWoke {

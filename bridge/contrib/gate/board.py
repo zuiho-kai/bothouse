@@ -15,8 +15,10 @@
 用法：
   board                                  # 列出进行中的事：在聊天频道里跑只列本频道的（别的频道只计数），工作区列它绑的
   board list --all                       # 全表，每行标来源频道；别的频道的活只看，改要到派活的频道（#836）
-  board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看]   # 新加一条，打印编号
+  board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看] [--depends-on 编号,编号]   # 新加一条，打印编号
                                          #   活名（≤20 字）上团队板；不写就从事情去掉「用户点名：」「#N 续：」这类前缀再截
+  board depends <编号> <编号,编号|none>  # 改前置：这几件都 done / accepted 后桥当场叫本频道主角色接这件（只叫一次）；
+                                         #   拒绝依赖自己、成环、板上和完成记录里都没有的编号；none 清掉（#2619）
   board update <编号> <状态> [分支/PR/路径] [谁] [--next 几点看]
                                          #   状态只是展示文字，写什么都不结束这件；结束用 board done / accepted
   board move <编号> --to <频道会话 key> [理由]   # 改这件活的归属频道（唯一改法，留痕）；交回、放行、看门都跟着走
@@ -210,7 +212,8 @@ def fmt(i):
     card += f"｜帖 {i['post']}" if i.get("post") else ""
     hd = "｜为发布暂停" if i.get("release_hold") else ""
     md = f"｜模型 {model_label(i)}" if i.get("model") else ""  # 交活指定的模型（ws-handoff --model，#2075）
-    return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{i.get('status') or '-'}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{nxt}{pz}{bl}{hd}{card}"
+    dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
+    return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{i.get('status') or '-'}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
 
 def model_label(i):
@@ -575,7 +578,7 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None):
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None):
     """ws：ws-handoff 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，ws-handoff 取自
@@ -587,6 +590,8 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
               "where": where, "status": status, "who": who, "at": _now(), "dispatcher": os.environ.get("CC_PROJECT", "")}
         if probe:
             it["probe"] = True
+        if depends_on:
+            it["depends_on"] = _check_depends(nid, depends_on, cur + _read_locked("board-done.jsonl"))
         if assigner:
             it["assigner"] = assigner
         if nxt:
@@ -613,6 +618,65 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
         _write(cur)
         event(nid, "created", it)
     return nid
+
+
+# ---- 前置依赖（#2619）----
+# 「等 A、B 都验收了马上合稿 C」：C 记 depends_on=[A, B]。A、B 都 done / accepted（移进 board-done.jsonl，不算自动收起的）后，
+# 桥（core/team_lead_autowake.go wakeDepsReady）在下一次任务板文件变动的同一秒里叫一次本频道主角色接 C，
+# 只完成一部分不叫；触发键记在桥的 .chatstate，重启或重扫不重复叫。没写前置的条目行为不变。
+def _parse_depends(raw):
+    try:
+        out = sorted({int(x.strip().lstrip("#")) for x in str(raw).replace("，", ",").split(",") if x.strip()})
+    except ValueError:
+        sys.exit(f"前置要写编号，用逗号隔开，比如 --depends-on 61,62（收到：{raw}）")
+    if not out or any(d <= 0 for d in out):
+        sys.exit(f"前置要写编号，用逗号隔开，比如 --depends-on 61,62（收到：{raw}）")
+    return out
+
+
+def _check_depends(nid, deps, known):
+    """deps 合法就原样返回；依赖自己、编号不存在、成环直接退出（调用方持锁）。known：板上和完成记录里的全部条目。"""
+    if nid in deps:
+        sys.exit(f"#{nid} 不能依赖自己")
+    graph = {i["id"]: list(i.get("depends_on") or []) for i in known}
+    missing = [d for d in deps if d not in graph]
+    if missing:
+        sys.exit("没有这些编号：" + "、".join(f"#{d}" for d in missing) + "，先跑 board 看编号")
+    graph[nid] = deps
+    seen, stack = set(), list(deps)
+    while stack:  # 从新前置往上游走，走回 nid 就是环
+        d = stack.pop()
+        if d == nid:
+            sys.exit(f"成环了：#{nid} 的前置往上追又回到 #{nid}")
+        if d not in seen:
+            seen.add(d)
+            stack.extend(graph.get(d) or [])
+    return deps
+
+
+def set_depends(nid, deps):
+    """改 #nid 的前置；deps 为空就清掉。返回 False = 板上没有这件。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        if deps:
+            hit["depends_on"] = _check_depends(nid, deps, cur + _read_locked("board-done.jsonl"))
+        else:
+            hit.pop("depends_on", None)
+        _write(cur)
+        event(nid, "depends", hit, "、".join(f"#{d}" for d in deps) or "无")
+    return True
+
+
+def _split_depends(argv):
+    if "--depends-on" in argv:
+        k = argv.index("--depends-on")
+        if k + 1 >= len(argv):
+            sys.exit("--depends-on 后面要写前置编号，比如 --depends-on 61,62")
+        return argv[:k] + argv[k + 2:], _parse_depends(argv[k + 1])
+    return argv, None
 
 
 def unadd(nid):
@@ -2608,12 +2672,13 @@ def open_pr_hint():
     return f"还有 {len(prs)} 个 PR 没合：" + " ".join(f"#{x['number']}" for x in prs)
 
 
-WRITE_CMDS = ("update", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare")  # 只能在派活频道改的命令
+WRITE_CMDS = ("update", "depends", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare")  # 只能在派活频道改的命令
 
 
 def main(argv):
     argv, nxt = _split_next(argv)
     argv, short_name = _split_short(argv)
+    argv, depends_on = _split_depends(argv)
     cmd = argv[0] if argv else "list"
     if cmd not in ("refresh", "prune"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
@@ -2630,8 +2695,14 @@ def main(argv):
             why = _lookback_reason(*argv[1:4])
             if why:
                 sys.exit(f"不加：{why}。用完成通知，或在原条目上 board update / later <编号>")
-            nid = add(*argv[1:5], nxt=nxt, short_name=short_name)
+            nid = add(*argv[1:5], nxt=nxt, short_name=short_name, depends_on=depends_on)
             print(f"#{nid}")
+        elif cmd == "depends" and len(argv) == 3:
+            nid = int(argv[1].lstrip("#"))
+            deps = [] if argv[2].strip().lower() == "none" else _parse_depends(argv[2])
+            if not set_depends(nid, deps):
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            print(f"#{nid} 前置：" + ("、".join(f"#{d}" for d in deps) or "无"))
         elif cmd == "move" and len(argv) >= 4 and argv[2] == "--to":
             nid = int(argv[1].lstrip("#"))
             refuse_foreign([nid], "board move")  # 只在它现在的归属频道里改
