@@ -442,6 +442,7 @@ type workspaceInitFlow struct {
 // The message is NOT sent to agent stdin at queue time; the event loop
 // sends it after the current turn completes to avoid mid-turn interference.
 type queuedMessage struct {
+	panelTarget   *bridgeSessionTarget
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
 	turnTrigger   string          // #618 K1: Message.turnTrigger, kept across the queue
@@ -1561,11 +1562,19 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	if !ok {
 		return
 	}
+	if !msg.panelTarget.matches(route.sessions, msg.SessionKey) {
+		return
+	}
 	interactiveKey := route.interactiveKey
 
 	// #2186: a guest's "/…", "!…" and "允许" are plain text for the role, never commands or a decision.
 	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
 		if e.handleCommand(p, msg, content) {
+			if t := msg.panelTarget; t != nil {
+				if active := route.sessions.ActiveSessionID(msg.SessionKey); active != "" && active != t.id {
+					t.bound(active)
+				}
+			}
 			return
 		}
 		// Unrecognized slash command — fall through to agent as normal message
@@ -1790,7 +1799,10 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 // the turn starts, or the message queues behind the one running.
 func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 	sessions, agent, interactiveKey, resolvedWorkspace := route.sessions, route.agent, route.interactiveKey, route.workspace
-	session := sessions.GetOrCreateActive(msg.SessionKey)
+	session := sessions.activeForMessage(msg.SessionKey, msg.panelTarget)
+	if session == nil {
+		return
+	}
 	sessions.UpdateUserMeta(msg.SessionKey, msg.UserName, msg.ChatName)
 	if msg.Direct {
 		sessions.MarkDirect(msg.SessionKey)
@@ -1848,6 +1860,11 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 
 sessionLocked:
 	if rotated := e.maybeAutoResetSessionOnIdle(p, msg, sessions, interactiveKey, session); rotated != nil {
+		if msg.panelTarget != nil && rotated.ID != msg.panelTarget.id {
+			rotated.UnlockWithoutUpdate()
+			msg.panelTarget.reject(rotated.ID)
+			return
+		}
 		session = rotated
 	}
 	// Record that a real user message is being processed. This keeps
@@ -2010,6 +2027,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		state.queuedBehindCompact = true
 	}
 	q := queuedMessage{
+		panelTarget:         msg.panelTarget,
 		authorization:       msg.authorization,
 		taskForum:           msg.TaskForum,
 		messageID:           msg.MessageID,
@@ -2186,6 +2204,7 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 		// drain into. Re-enter the foreground acquisition path: it waits for
 		// actual Close, resumes the saved ID and adopts the remaining queue.
 		state.mu.Lock()
+		state.rejectOtherPanelTargetsLocked(sessions, session, e.startMessageWorker)
 		placeholder := state.agentSession == nil && len(state.pendingMessages) > 0 &&
 			(state.agentCloseDone != nil || (state.queuedBehindCompact && !state.stopped))
 		alive := state.agentSession != nil && state.agentSession.Alive()

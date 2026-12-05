@@ -206,6 +206,9 @@
     }
   },
   "sessions": {
+    "historyReadOnly": "Esta conversación es de solo lectura. Para enviar mensajes, abre la conversación activa.",
+    "unsentDraft": "Borrador sin enviar",
+    "openActiveSession": "Abrir la conversación activa en otra pestaña",
     "title": "Sesiones",
     "id": "ID",
     "sessionKey": "Clave de sesión",

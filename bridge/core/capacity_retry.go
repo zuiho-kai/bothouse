@@ -683,7 +683,10 @@ func (e *Engine) quotaCoolingUntilFor(scope quotaScope, msg string) (time.Time, 
 // redeliverMessage mirrors the tail of message dispatch: run now if the
 // session is free, otherwise queue behind the running turn.
 func (e *Engine) redeliverMessage(p Platform, msg *Message, agent Agent, sessions *SessionManager, interactiveKey, workspaceDir string) {
-	session := sessions.GetOrCreateActive(msg.SessionKey)
+	session := sessions.activeForMessage(msg.SessionKey, msg.panelTarget)
+	if session == nil {
+		return
+	}
 	e.ensureInteractiveStateForQueueing(interactiveKey, p, msg.ReplyCtx)
 	if !session.TryLock() {
 		if e.queueForBusySession(p, msg, session, sessions, interactiveKey, agent, workspaceDir, nil) != queueUnavailable {
@@ -702,6 +705,7 @@ func (e *Engine) redeliverMessage(p Platform, msg *Message, agent Agent, session
 // queuedToMessage rebuilds the Message a queued entry came from.
 func queuedToMessage(q queuedMessage) Message {
 	return Message{
+		panelTarget:   q.panelTarget,
 		authorization: q.authorization,
 		MessageID:     q.messageID,
 		ReplyCtx:      q.replyCtx,

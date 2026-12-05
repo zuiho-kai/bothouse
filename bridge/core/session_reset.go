@@ -138,6 +138,13 @@ func (e *Engine) applyPendingReset(sessionKey string) bool {
 // handOffQueuedAfterReset queues held on the fresh session's state and starts
 // a turn for them when nothing is running there yet.
 func (e *Engine) handOffQueuedAfterReset(sessions *SessionManager, sessionKey, iKey string, held []queuedMessage, agent Agent, workspaceDir string) {
+	keep := held[:0]
+	for _, q := range held {
+		if q.panelTarget.matches(sessions, sessionKey) {
+			keep = append(keep, q)
+		}
+	}
+	held = keep
 	if len(held) == 0 {
 		return
 	}

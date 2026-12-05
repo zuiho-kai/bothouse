@@ -1,3 +1,4 @@
+import { HistoricalSessionNotice, useSessionTarget } from '@/components/HistoricalSessionNotice';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, useSearchParams, Link } from 'react-router-dom';
@@ -342,6 +343,10 @@ export default function ChatView() {
   const currentSession = loadedSession && loadedSession.project === projectName && loadedSession.selectedId === selectedSessionId
     ? loadedSession.detail : null;
   const sessionKey = selectedSessionId ? currentSession?.session_key || '' : webSessionKey;
+  const [bound, setBound] = useState<{ key: string; id: string }>();
+  const displayed = !selectedSessionId && bound?.key === webSessionKey
+    ? { id: bound.id, session_key: webSessionKey, active: true } : currentSession;
+  const target = useSessionTarget(projectName, displayed);
   const sessionModel = useSessionModel(projectName, sessionKey, selectedSessionId);
   sessionKeyRef.current = sessionKey;
 
@@ -350,6 +355,7 @@ export default function ChatView() {
     let cancelled = false;
     setLoading(true);
     setLoadedSession(undefined);
+    setBound(undefined);
     setMessages([]);
     setCmdResult(null);
     pendingCmdRef.current = null;
@@ -397,6 +403,21 @@ export default function ChatView() {
 
   // Handle bridge incoming messages — only process messages for the current session
   const handleBridgeMessage = useCallback((msg: BridgeIncoming) => {
+    if (msg.type === 'session_bound') {
+      if (!selectedSessionId && msg.project === projectName && msg.session_key === webSessionKey) {
+        setBound({ key: webSessionKey, id: msg.active_session_id });
+      } else if (msg.expected_session_id && msg.active_session_id !== msg.expected_session_id) {
+        target.reject({ ...msg, type: 'session_changed' });
+      }
+      return;
+    }
+    if (msg.type === 'session_changed') {
+      if (target.reject(msg)) {
+        setMessages(prev => prev.filter(m => m.id !== msg.msg_id));
+        if (msg.draft) setInput(prev => prev ? `${msg.draft}\n${prev}` : msg.draft);
+      }
+      return;
+    }
     const msgKey = (msg as any).session_key;
     if (!sessionKeyRef.current || (msgKey && msgKey !== sessionKeyRef.current)) {
       return;
@@ -490,10 +511,11 @@ export default function ChatView() {
         return prev;
       });
     }
-  }, []);
+  }, [target.reject, selectedSessionId, projectName, webSessionKey]);
 
   const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck } = useBridgeSocket({
-    bridgeCfg: sessionKey ? bridgeCfg : null,
+    bridgeCfg: sessionKey && !target.readOnly ? bridgeCfg : null,
+    expectedSessionId: displayed?.id ?? selectedSessionId,
     sessionKey,
     projectName: projectName || '',
     onMessage: handleBridgeMessage,
@@ -508,8 +530,10 @@ export default function ChatView() {
 
   // Send message
   const handleSend = useCallback(() => {
-    if (!input.trim() || bridgeStatus !== 'connected') return;
+    if (target.readOnly || !input.trim() || bridgeStatus !== 'connected') return;
     const content = input.trim();
+    const msgId = bridgeSend(input);
+    if (!msgId) return;
     setInput('');
     setSending(true);
 
@@ -518,11 +542,10 @@ export default function ChatView() {
     if (isKnownCmd && !chatCommands.has(cmdToken)) {
       pendingCmdRef.current = cmdToken;
     } else {
-      setMessages(prev => [...prev, { id: `user-${Date.now()}`, role: 'user', content }]);
+      setMessages(prev => [...prev, { id: msgId, role: 'user', content }]);
     }
-    bridgeSend(content);
     setTimeout(() => setSending(false), 300);
-  }, [input, bridgeStatus, bridgeSend]);
+  }, [input, bridgeStatus, bridgeSend, target.readOnly]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -541,31 +564,33 @@ export default function ChatView() {
 
   const handleCmdSelect = useCallback((cmd: SlashCommand) => {
     setCmdOpen(false);
-    if (bridgeStatus !== 'connected') return;
+    if (target.readOnly || bridgeStatus !== 'connected') return;
 
+    const msgId = bridgeSend(cmd.cmd);
+    if (!msgId) return;
     if (chatCommands.has(cmd.cmd)) {
-      setMessages(prev => [...prev, { id: `user-${Date.now()}`, role: 'user', content: cmd.cmd }]);
+      setMessages(prev => [...prev, { id: msgId, role: 'user', content: cmd.cmd }]);
     } else {
       pendingCmdRef.current = cmd.cmd;
     }
-    bridgeSend(cmd.cmd);
-  }, [bridgeStatus, bridgeSend]);
+  }, [bridgeStatus, bridgeSend, target.readOnly]);
 
   const handleCardAction = useCallback((value: string) => {
-    if (bridgeStatus !== 'connected') return;
+    if (target.readOnly || bridgeStatus !== 'connected') return;
     // If the command panel is showing, route the follow-up response back to it
     if (cmdPanelRef.current) {
       pendingCmdRef.current = cmdPanelRef.current;
     }
     sendCardAction(value);
-  }, [bridgeStatus, sendCardAction]);
+  }, [bridgeStatus, sendCardAction, target.readOnly]);
 
   const handleNewSession = useCallback(() => {
-    if (bridgeStatus !== 'connected') return;
-    setMessages(prev => [...prev, { id: `user-${Date.now()}`, role: 'user', content: '/new' }]);
-    bridgeSend('/new');
+    if (target.readOnly || bridgeStatus !== 'connected') return;
+    const msgId = bridgeSend('/new');
+    if (!msgId) return;
+    setMessages(prev => [...prev, { id: msgId, role: 'user', content: '/new' }]);
     setDrawerOpen(false);
-  }, [bridgeStatus, bridgeSend]);
+  }, [bridgeStatus, bridgeSend, target.readOnly]);
 
   const canSend = !!sessionKey && !loading && bridgeStatus === 'connected';
 
@@ -670,7 +695,9 @@ export default function ChatView() {
 
       {/* Input area */}
       <div className="shrink-0 pb-1 pt-2">
-        {canSend ? (
+        {target.readOnly ? (
+          <HistoricalSessionNotice draft={input} href={target.activeId ? `/chat/${encodeURIComponent(projectName || '')}?session=${encodeURIComponent(target.activeId)}` : undefined} />
+        ) : canSend ? (
           <div className="relative flex items-center gap-1.5 rounded-[18px] bg-surface p-1.5 shadow-ui-2 ring-1 ring-hairline focus-within:ring-accent/50">
             {/* Command palette trigger */}
             <div className="relative">

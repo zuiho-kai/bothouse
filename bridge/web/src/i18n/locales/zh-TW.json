@@ -209,6 +209,9 @@
     }
   },
   "sessions": {
+    "historyReadOnly": "這段對話已改為唯讀。若要傳送訊息，請開啟目前的對話。",
+    "unsentDraft": "尚未傳送的草稿",
+    "openActiveSession": "在新分頁開啟目前的對話",
     "title": "工作階段",
     "id": "編號",
     "sessionKey": "工作階段金鑰",

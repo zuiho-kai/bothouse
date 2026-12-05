@@ -392,6 +392,7 @@ func WithMissedAttachments(content string, missed ...string) string {
 const MentionOnlyPrompt = "（用户 @ 了你，在等你回复：看上面的频道消息判断要你做什么；看不出来就问）"
 
 type Message struct {
+	panelTarget   *bridgeSessionTarget
 	authorization *AuthorizationTurn
 	SessionKey    string // unique key for user context, e.g. "feishu:{chatID}:{userID}"
 	Platform      string

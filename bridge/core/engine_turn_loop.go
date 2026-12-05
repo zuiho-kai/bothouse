@@ -332,6 +332,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			e.drainOrphanedQueue(session, sessions, sessionKey, agent, workspaceDir)
 			return true
 		}
+		state.rejectOtherPanelTargetsLocked(sessions, session, e.startMessageWorker)
 		dropWorkspaceRefusedLocked(e, state, sessionKey, noTask)
 		droppedStale := 0
 		var staleDescs []string // maomao fork: channel task board

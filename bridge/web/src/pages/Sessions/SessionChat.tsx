@@ -1,3 +1,4 @@
+import { HistoricalSessionNotice, useSessionTarget } from '@/components/HistoricalSessionNotice';
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, Link } from 'react-router-dom';
@@ -282,6 +283,7 @@ export default function SessionChat() {
   const streamBufRef = useRef<Map<string, string>>(new Map());
 
   const sessionKey = session?.session_key || '';
+  const target = useSessionTarget(project, session?.id === id ? session : null);
   const sessionModel = useSessionModel(project, session?.id === id ? sessionKey : '', id);
 
   // Load session data + bridge config
@@ -313,6 +315,19 @@ export default function SessionChat() {
 
   // Handle bridge incoming messages
   const handleBridgeMessage = useCallback((msg: BridgeIncoming) => {
+    if (msg.type === 'session_bound') {
+      if (msg.expected_session_id && msg.active_session_id !== msg.expected_session_id) {
+        target.reject({ ...msg, type: 'session_changed' });
+      }
+      return;
+    }
+    if (msg.type === 'session_changed') {
+      if (target.reject(msg)) {
+        setMessages(prev => prev.filter(m => m.id !== msg.msg_id));
+        if (msg.draft) setInput(prev => prev ? `${msg.draft}\n${prev}` : msg.draft);
+      }
+      return;
+    }
     if (msg.type === 'reply') {
       setMessages(prev => {
         const streamIdx = prev.findIndex(m => m.streaming && !m.previewHandle && m.role === 'assistant');
@@ -390,10 +405,12 @@ export default function SessionChat() {
       if (!deleted.preview_handle) return;
       setMessages(prev => prev.filter(m => m.previewHandle !== deleted.preview_handle));
     }
-  }, []);
+  }, [target.reject]);
 
   const { status: bridgeStatus, sendMessage: bridgeSend, sendCardAction, sendPreviewAck } = useBridgeSocket({
-    bridgeCfg,
+    bridgeCfg: target.readOnly || session?.id !== id ? null : bridgeCfg,
+    expectedSessionId: session?.id,
+    projectName: project,
     sessionKey,
     onMessage: handleBridgeMessage,
   });
@@ -406,18 +423,19 @@ export default function SessionChat() {
   }, [messages, typing, readingEarlier]);
 
   const handleSend = useCallback(() => {
-    if (!input.trim() || bridgeStatus !== 'connected') return;
+    if (target.readOnly || !input.trim() || bridgeStatus !== 'connected') return;
     const content = input.trim();
+    const msgId = bridgeSend(input);
+    if (!msgId) return;
     setInput('');
     setSending(true);
     setMessages(prev => [...prev, {
-      id: `user-${Date.now()}`,
+      id: msgId,
       role: 'user',
       content,
     }]);
-    bridgeSend(content);
     setTimeout(() => setSending(false), 300);
-  }, [input, bridgeStatus, bridgeSend]);
+  }, [input, bridgeStatus, bridgeSend, target.readOnly]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -427,9 +445,9 @@ export default function SessionChat() {
   };
 
   const handleCardAction = useCallback((value: string) => {
-    if (bridgeStatus !== 'connected') return;
+    if (target.readOnly || bridgeStatus !== 'connected') return;
     sendCardAction(value);
-  }, [bridgeStatus, sendCardAction]);
+  }, [bridgeStatus, sendCardAction, target.readOnly]);
 
   if (loading && !session) {
     return <div className="flex items-center justify-center h-64 text-gray-400">{t('common.loading')}</div>;
@@ -535,7 +553,9 @@ export default function SessionChat() {
 
       {/* Input */}
       <div data-ui="chat-composer-rule" className="border-t border-gray-200 dark:border-gray-800 pt-3 pb-1 shrink-0">
-        {canSend ? (
+        {target.readOnly ? (
+          <HistoricalSessionNotice draft={input} href={target.activeId ? `/sessions/${encodeURIComponent(project || '')}/${encodeURIComponent(target.activeId)}` : undefined} />
+        ) : canSend ? (
           <div className="flex gap-3">
             <input
               value={input}

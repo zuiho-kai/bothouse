@@ -1439,8 +1439,9 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 			before = n
 		}
 
-		idToKey, activeIDs := e.sessions.SessionKeyMap()
+		idToKey, _ := e.sessions.SessionKeyMap()
 		sessionKey := idToKey[s.ID]
+		activeID := e.sessions.ActiveSessionID(sessionKey)
 
 		e.interactiveMu.Lock()
 		_, live := e.interactiveStates[sessionKey]
@@ -1460,17 +1461,18 @@ func (m *ManagementServer) handleProjectSessionDetail(w http.ResponseWriter, r *
 		histJSON := make([]HistoryEntry, end-start)
 		copy(histJSON, s.History[start:end])
 		data := map[string]any{
-			"id":               s.ID,
-			"name":             s.Name,
-			"session_key":      sessionKey,
-			"agent_session_id": s.AgentSessionID,
-			"agent_type":       s.AgentType,
-			"active":           activeIDs[s.ID],
-			"live":             live,
-			"history_count":    len(s.History),
-			"created_at":       s.CreatedAt,
-			"updated_at":       s.UpdatedAt,
-			"history":          histJSON,
+			"id":                s.ID,
+			"name":              s.Name,
+			"session_key":       sessionKey,
+			"agent_session_id":  s.AgentSessionID,
+			"agent_type":        s.AgentType,
+			"active":            activeID == s.ID,
+			"active_session_id": activeID,
+			"live":              live,
+			"history_count":     len(s.History),
+			"created_at":        s.CreatedAt,
+			"updated_at":        s.UpdatedAt,
+			"history":           histJSON,
 		}
 		data["history_start"] = start
 		s.mu.Unlock()

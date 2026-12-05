@@ -156,6 +156,8 @@ token = "your-secret"     # 认证密钥，必填
 | `files` | File[] | 否 | 附带的文件（见[文件对象](#文件对象)）。 |
 | `audio` | Audio | 否 | 语音消息（见[音频对象](#音频对象)）。 |
 
+管理网页发送消息或卡片操作时可附存储会话号 `expected_session_id`。省略该字段沿用原来的会话键路由。消息带空值时，首次发送绑定实际会话。首次绑定或命令切换会话后，原连接会收到 `session_bound`。目标已变化时，原连接收到 `session_changed`。两种帧均含 `project`、`session_key`、`msg_id`、`expected_session_id` 和 `active_session_id`，拒发普通消息时另带未发送的 `draft`。用户可自行打开活动会话。
+
 #### `card_action`
 
 用户点击了卡片上的按钮或选择了选项。
