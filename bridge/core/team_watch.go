@@ -911,6 +911,18 @@ func watchNudgeText(plat string, h TeamHandoff) string {
 	return b.String()
 }
 
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // watchMention addresses owner (a platform user/bot id, or a ready mention) on plat.
 func watchMention(plat, owner string) string {
 	owner = strings.TrimSpace(owner)
@@ -920,6 +932,8 @@ func watchMention(plat, owner string) string {
 	case strings.HasPrefix(owner, "<") || strings.HasPrefix(owner, "@"):
 		return owner
 	case strings.EqualFold(plat, "discord"):
+		return "<@" + owner + ">"
+	case strings.EqualFold(plat, "cloud_web") && isAllDigits(owner):
 		return "<@" + owner + ">"
 	case strings.EqualFold(plat, "feishu"), strings.EqualFold(plat, "lark"):
 		return `<at user_id="` + owner + `"></at>`
