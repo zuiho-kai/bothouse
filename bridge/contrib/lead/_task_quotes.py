@@ -27,6 +27,15 @@ def _live_history(chat, project):
     return []
 
 
+# #2407（12-05 16:40 交接「原话 2 条」）：频道历史里的同一条消息带开头的 @（「@Claude橘 你帮我…」「<@123> …」），
+# 会话记录里桥已去掉，逐字比就成了两条原话。比对时去掉开头的 @ 提及。
+_LEAD_MENTION = re.compile(r"^(?:\s*(?:<@!?&?\d+>|@\S+))+\s*")
+
+
+def _same_msg(text):
+    return _LEAD_MENTION.sub("", (text or "").strip())
+
+
 def select(chat, project, stamps=()):
     """返回 (选中原话, 背景起点, 未选候选)；系统轮必须显式点名。"""
     raw, agents = _source.session_history(chat, project)
@@ -59,7 +68,7 @@ def select(chat, project, stamps=()):
     # 只从频道历史补入当前轮开始后尚未记入会话的消息，不把另一个角色的历史当成任务。
     latest = next(((ts, c) for ts, role, c in reversed(raw) if role == "user"), None)
     if latest:
-        known = {(ts[:16], text) for ts, _, text in events}
+        known = {(ts[:16], _same_msg(text)) for ts, _, text in events}
         for m in live:
             stamp = m.get("time")
             text = _said.own_words(m.get("content") or "")
@@ -67,11 +76,11 @@ def select(chat, project, stamps=()):
                 continue
             when = _when(stamp)
             ts = when.isoformat()
-            if when <= _when(latest[0]) or (ts[:16], text) in known:
+            if when <= _when(latest[0]) or (ts[:16], _same_msg(text)) in known:
                 continue
             who = (m.get("author_name") or "用户") + ("（bot）" if m.get("is_bot") or m.get("is_self") else "")
             events.append((ts, who, text))
-            known.add((ts[:16], text))
+            known.add((ts[:16], _same_msg(text)))
     events.sort(key=lambda m: _when(m[0]))
     users = [i for i, (_, who, text) in enumerate(events) if _source.is_user(who, text)]
     chosen = set()
