@@ -38,9 +38,12 @@ export const ACCOUNT_CLIS = {
     defaultDir: env => env.GEMINI_CLI_HOME || home(env),
     private: new Set(['oauth_creds.json', 'google_accounts.json', 'installation_id', 'user_id', 'mcp-oauth-tokens.json', 'antigravity-cli', 'users']),
   },
+  // #2397: Codex's own directory is not always <%USERPROFILE%>/.codex: on Windows Codex takes the profile folder
+  // Windows has on record, whatever the variable says (#2396). Where the bridge answers, CliAccounts passes the
+  // directory it found the way Codex does (bridge internal/codexhome, `home` of GET /setup/clis) as found.
   codex: {
     label: 'Codex CLI', agent: 'codex', var: 'CODEX_HOME',
-    defaultDir: env => env.CODEX_HOME || join(home(env), '.codex'),
+    defaultDir: (env, found) => env.CODEX_HOME || found || join(home(env), '.codex'),
     private: new Set(['auth.json', 'log', 'tmp', '.tmp', 'cache', 'history.jsonl', 'models_cache.json', 'version.json',
       'installation_id', 'shell_snapshots']),
   },
@@ -57,9 +60,10 @@ const isPrivate = (cli, name) => ACCOUNT_CLIS[cli].private.has(name) || name.sta
  * needed), files copied. What the account made itself (its login) is kept. Run again at each switch, so a
  * skill or setting added since reaches it too.
  */
-export function shareDefault(cli, accountHome, env = process.env, platform = process.platform) {
+export function shareDefault(cli, accountHome, env = process.env, platform = process.platform, found = undefined) {
   const sub = ACCOUNT_CLIS[cli].sub;
-  const src = sub ? join(ACCOUNT_CLIS[cli].defaultDir(env), sub) : ACCOUNT_CLIS[cli].defaultDir(env);
+  const base = ACCOUNT_CLIS[cli].defaultDir(env, found);
+  const src = sub ? join(base, sub) : base;
   mkdirSync(accountHome, { recursive: true });
   if (sub) { mkdirSync(join(accountHome, sub), { recursive: true }); accountHome = join(accountHome, sub); }
   let names = [];
@@ -125,9 +129,10 @@ export class CliAccounts {
    * @param opts.dataDir - the channel host's data dir (cli-accounts.json, the account directories).
    * @param opts.login - CliLogin: runs the CLI's own login (opens the browser's sign-in page).
    * @param opts.onChange - () => void: the list changed (the page is told).
+   * @param opts.found - async (cli) => the CLI's default directory as the bridge found it (undefined: none).
    */
-  constructor({ dataDir, login, env = process.env, spawn = nodeSpawn, platform = process.platform, logger, onChange } = {}) {
-    Object.assign(this, { dataDir, login, env, spawn, platform, logger, onChange });
+  constructor({ dataDir, login, env = process.env, spawn = nodeSpawn, platform = process.platform, logger, onChange, found } = {}) {
+    Object.assign(this, { dataDir, login, env, spawn, platform, logger, onChange, found });
     this.file = join(dataDir, FILE);
     this.adding = new Map(); // cli → Promise of the add running
     this.data = this.#load();
@@ -223,7 +228,7 @@ export class CliAccounts {
   async #add(cli) {
     const id = randomBytes(4).toString('hex');
     const dir = this.homeOf(cli, id);
-    shareDefault(cli, dir, this.env, this.platform);
+    shareDefault(cli, dir, this.env, this.platform, await this.#found(cli));
     const result = await this.login.start(cli, { vars: { [ACCOUNT_CLIS[cli].var]: dir }, check: () => this.#checkMap(cli, dir) });
     const me = result === 'logged_in' ? await this.who(cli, dir) : undefined;
     const drop = () => { try { rmSync(join(this.dataDir, 'cli-accounts', cli, id), { recursive: true, force: true }); } catch {} };
@@ -237,12 +242,16 @@ export class CliAccounts {
     return account;
   }
 
+  async #found(cli) {
+    return Promise.resolve().then(() => this.found?.(cli)).catch(() => undefined);
+  }
+
   /** Pick the account the CLI's members run with (null = the default login). Resolves its directory. */
-  select(cli, id) {
+  async select(cli, id) {
     if (!ACCOUNT_CLIS[cli]) throw new Error(`unknown CLI: ${cli}`);
     if (id && !this.data[cli].accounts.some(a => a.id === id)) throw new Error('没有这个账号');
     const dir = id ? this.homeOf(cli, id) : '';
-    if (dir) shareDefault(cli, dir, this.env, this.platform);
+    if (dir) shareDefault(cli, dir, this.env, this.platform, await this.#found(cli));
     if (this.data[cli].active !== (id || null)) {
       this.data[cli].active = id || null;
       this.#save();

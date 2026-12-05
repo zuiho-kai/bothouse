@@ -37,6 +37,10 @@ type LocalCLI struct {
 	Protocol     string `json:"protocol"` // what a third-party API must speak to be attached ("" = can't attach one)
 	Supported    bool   `json:"supported"`
 	Note         string `json:"note,omitempty"`
+	// Home: the directory the CLI keeps its login and settings in, found the way the CLI itself finds it (Codex:
+	// codexhome.Dir; on Windows not under %USERPROFILE%), for whoever needs it outside the bridge — DSH's 添加账号
+	// shares it into a new account's directory (#2397). "" = not given for this CLI.
+	Home string `json:"home,omitempty"`
 }
 
 type cliSpec struct {
@@ -603,6 +607,7 @@ func DetectLocalCLIs(ctx context.Context) []LocalCLI {
 				c.Login = cursorLogin(ctx, path)
 			} else if s.agentType == "codex" {
 				c.Login = codexLogin(ctx, path)
+				c.Home = codexhome.Dir()
 			}
 			c.LoginEnvOnly = loginEnvOnly(s.agentType, c.Login, home)
 			if !strings.HasSuffix(path, ".app") {
