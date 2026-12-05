@@ -172,7 +172,7 @@ func (e *Engine) noteInjectedMessage(interactiveKey, msgID string) {
 // task (user 10-30 11:05 replied to their own request to change its acceptance criteria; the
 // reply was not tied to the work and never reached the workspace).
 func (e *Engine) noteTurnHandoffs(sessionKey string, msgIDs []string, start time.Time) {
-	if e == nil || e.team == nil || len(msgIDs) == 0 || sessionKey == "" || !e.isTeamLead() {
+	if e == nil || e.team == nil || len(msgIDs) == 0 || sessionKey == "" {
 		return
 	}
 	chat := teamChatKey(sessionKey)
@@ -180,7 +180,7 @@ func (e *Engine) noteTurnHandoffs(sessionKey string, msgIDs []string, start time
 		return
 	}
 	for _, it := range readTeamTaskBoard(e.team.dir) {
-		if it.Chat != chat || !boardItemSince(it, start) {
+		if it.Chat != chat || !boardItemSince(it, start) || !e.speaksForWork(&it) {
 			continue
 		}
 		for _, id := range msgIDs {
@@ -259,6 +259,38 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 		return
 	}
 	msg.Reference.task = e.replyTaskOf(msg.Reference.ID)
+	e.chainReplyTask(msg)
+}
+
+// chainReplyTask ties a user's reply in a chat channel to the work its quote belongs to, so the
+// bot's answer to it (turnReplyTask) belongs there too and a reply to that answer reaches the work
+// again (#2386: 12-05 16:15 the user replied to 彩虹猫's progress answer about #2346; the answer
+// was tied to nothing, the words stayed with her and she did the work herself).
+func (e *Engine) chainReplyTask(msg *Message) {
+	t := msg.Reference.task
+	if t == nil || t.board <= 0 || msg.MessageID == "" || !msg.steersWork() {
+		return
+	}
+	ch := msg.ChannelID
+	if ch == "" {
+		ch = sessionChannel(msg.SessionKey)
+	}
+	if _, inWorkspace := e.workspaceOwner(ch); ch == "" || inWorkspace {
+		return
+	}
+	if it := e.boardItemByID(t.board); it == nil || it.DoneAt != "" || !e.speaksForWork(it) {
+		return
+	}
+	e.noteReplyTask(msg.MessageID, t.board)
+}
+
+// turnReplyTask: what a chat turn posts belongs to the work its message was about — a reply to
+// that work (chainReplyTask) or a turn that handed it over (noteTurnHandoffs).
+func (e *Engine) turnReplyTask(p Platform, replyCtx any, msgID string) any {
+	if b := e.replyTaskBoard(msgID); b > 0 {
+		return e.recordReplyTask(p, replyCtx, b)
+	}
+	return replyCtx
 }
 
 // replyForwardPrefix marks a user's reply handed to a running workspace: it changes the work.
@@ -271,13 +303,14 @@ const replyAnswerPrefix = "用户在聊天频道答复了这件活的提问（�
 // the work it quotes (ws-forward --interrupt), so a changed requirement reaches the workspace at
 // once (user 10-30 复盘: an 11:05 reply that changed the acceptance criteria stayed in the chat
 // channel; the workspace built the old version). The chat lead's turn still runs and is told the
-// words were handed over. Only the lead forwards, and only replies made in a chat channel.
+// words were handed over. Only the bot that speaks for the work forwards (speaksForWork: who
+// handed it over, else the lead), and only replies made in a chat channel.
 func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 	if !msg.steersWork() || p == nil || msg.Reference == nil || msg.Reference.task == nil {
 		return
 	}
 	t := msg.Reference.task
-	if t.board <= 0 || !e.isTeamLead() {
+	if t.board <= 0 {
 		return
 	}
 	ch := msg.ChannelID
@@ -291,7 +324,7 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 		return
 	}
 	it := e.boardItemByID(t.board)
-	if it == nil || it.DoneAt != "" || it.Where == "" {
+	if it == nil || it.DoneAt != "" || it.Where == "" || !e.speaksForWork(it) {
 		return
 	}
 	// Work paused on its own question (ws-up --ask) waits for exactly this reply: ws-forward

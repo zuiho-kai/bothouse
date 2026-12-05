@@ -391,6 +391,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turn.state.injectedMsgIDs = nil
 	turn.state.mu.Unlock()
 	e.noteTurnHandoffs(turn.sessionKey, turnMsgIDs, turn.turnStart)
+	turn.replyCtx = e.turnReplyTask(p, turn.replyCtx, turn.msgID)
 
 	normalizedBaseResponse := strings.TrimSpace(baseResponse)
 	turn.state.mu.Lock()

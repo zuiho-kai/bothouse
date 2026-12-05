@@ -72,13 +72,7 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		return nil, false
 	}
 	it := e.taskForumReplyItem(board)
-	var peerNames []string
-	hasPeers := e.relayManager != nil
-	if hasPeers {
-		for _, peer := range e.taskForumPeers() {
-			peerNames = append(peerNames, peer.name)
-		}
-	}
+	peerNames, hasPeers := e.taskForumPeerNames()
 	owned := taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), matched, it)
 	if it == nil {
 		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
@@ -95,6 +89,27 @@ func taskForumHosts(s *taskForumState, platform, guild, channel string) bool {
 		}
 	}
 	return false
+}
+
+// taskForumPeerNames: the bot projects running in this process besides e (hasPeers false when
+// there is no relay manager to ask).
+func (e *Engine) taskForumPeerNames() (peerNames []string, hasPeers bool) {
+	hasPeers = e.relayManager != nil
+	if hasPeers {
+		for _, peer := range e.taskForumPeers() {
+			peerNames = append(peerNames, peer.name)
+		}
+	}
+	return peerNames, hasPeers
+}
+
+// speaksForWork: of the bots that see one chat message, this engine is the one that acts on board
+// item it for the bridge — the bot that handed it over (Dispatcher), else the lead. The same rule
+// picks who answers in the item's task post (taskForumPostOwned). #2386: user replies to work
+// 彩虹猫 handed over in her own channel were only forwarded by the lead (鲸鱼娘), so none went.
+func (e *Engine) speaksForWork(it *teamTaskBoardItem) bool {
+	peerNames, hasPeers := e.taskForumPeerNames()
+	return taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), nil, it)
 }
 
 // taskForumPostOwned reports whether this engine owns the task post for unaddressed
