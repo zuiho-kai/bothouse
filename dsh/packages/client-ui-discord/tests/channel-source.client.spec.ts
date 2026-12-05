@@ -728,3 +728,28 @@ it('sends terminal actions to the task ID endpoint and updates status only on su
   expect(calls).toContain('POST /collab/api/tasks/7/supersede')
   unsubscribe()
 })
+
+it('#2404 re-reads the whole board when the bridge says its board changed in this channel', async () => {
+  const task = (id: number) => ({ id, room_id: 1, parent_task: null, title: `t${id}`, owner: 'ds', owner_name: 'DS', created_by: '', created_by_name: '',
+    status: 'accepted', next_check_at: null, assign_msg_id: null, result_msg_id: null, note: null, created_at: 1, updated_at: 1, returned_at: null })
+  let board = [task(1), task(2)]
+  const { transport, streams, calls } = fakeTransport((url) => {
+    if (url === '/collab/api/state') return json(200, state)
+    if (url === '/collab/api/rooms/1/tasks') return json(200, { chat_id: 1, tasks: board })
+    return json(200, { messages: [] })
+  })
+  const { source } = createChannelSource(transport)
+  const unsubscribe = source.subscribe(() => {})
+  await vi.waitFor(() => expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([2, 1]))
+  const reads = () => calls.filter(c => c === 'GET /collab/api/rooms/1/tasks').length
+  const before = reads()
+  const send = (event: unknown) => streams[0]?.onmessage?.(new MessageEvent('message', { data: JSON.stringify(event) }))
+  send({ type: 'board', room_id: 2 })
+  await setImmediate()
+  expect(reads()).toBe(before)
+  board = [task(3), task(2)]
+  send({ type: 'board', room_id: 1 })
+  // Item 1 left the bridge board: a whole re-read drops it instead of merging it back.
+  await vi.waitFor(() => expect(source.getSnapshot().tasks?.map(t => t.id)).toEqual([3, 2]))
+  unsubscribe()
+})

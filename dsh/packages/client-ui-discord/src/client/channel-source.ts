@@ -461,6 +461,8 @@ type ServiceEvent =
   | { readonly type: 'rooms'; readonly rooms: readonly ChannelRoom[] }
   | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number }
   | { readonly type: 'task'; readonly task: ChannelTask; readonly chat_id: number }
+  /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
+  | { readonly type: 'board'; readonly room_id: number }
   | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null }
 
 const INITIAL: ChannelSnapshot = {
@@ -845,12 +847,15 @@ export function createChannelSource(transport: ChannelTransport): {
   const onEvent = (event: ServiceEvent): void => {
     pending?.events.push(event)
     set(applyEvent(snapshot, event))
+    // #2404: the board is the bridge's; its change is a signal to read it again, as a whole (items leave it too).
+    if (event.type === 'board' && lifetime !== undefined && snapshot.roomId !== undefined &&
+      (snapshot.taskChat === undefined || snapshot.taskChat === event.room_id)) void loadBoard(lifetime, snapshot.roomId, true)
   }
 
   // The task board is off the critical path: messages render first, and a
   // collab service without team mode B (404) just leaves the board empty.
   let boardRead: AbortController | undefined
-  const loadBoard = async (owner: object, roomId: number): Promise<void> => {
+  const loadBoard = async (owner: object, roomId: number, whole = false): Promise<void> => {
     boardRead?.abort()
     const read = new AbortController()
     boardRead = read
@@ -860,7 +865,8 @@ export function createChannelSource(transport: ChannelTransport): {
       )
       if (lifetime !== owner || boardRead !== read || snapshot.roomId !== roomId) return
       // Task events that arrived while the board was loading are newer than it.
-      const live = snapshot.taskChat === board.chat_id ? snapshot.tasks ?? [] : []
+      // A whole re-read (board event) replaces the list: the bridge drops finished and removed items.
+      const live = !whole && snapshot.taskChat === board.chat_id ? snapshot.tasks ?? [] : []
       const early = [...earlyTasks.values()].filter(e => e.chat === board.chat_id).map(e => e.task)
       earlyTasks.clear()
       const rows = new Map(board.tasks.map(t => [t.id, t]))

@@ -8,6 +8,7 @@ import { CollabError, MAX_NAME, MAX_TEXT, messageAttachments, publicMessage, quo
 import { oversizedNote } from './attachments.mjs';
 import { ChannelApprovals, parseCard } from './approvals.mjs';
 import { credentialHash, rowToExternal } from './roster.mjs';
+import { isBoardMessage } from './bridge-tasks.mjs';
 
 
 export const WS_PATH = '/cloud-web/ws';
@@ -764,6 +765,8 @@ export class CloudWebGateway {
           if (!created && fresh) this.hub.edit(message.id, 'role', member.id, body.text, body.card);
           handle = String(message.id);
           // A late older frame must not reopen tasks the newer card already handed back.
+          // #2404: the bridge re-posts its board message when the board changes; the page re-reads its board.
+          if (d.ref_id.startsWith('teamboard-')) this.boardChanged(room);
         }
         // Always ack, or cc-connect waits out its 10 s timeout.
         send(bot.ws, { type: 'preview_ack', ref_id: d.ref_id, preview_handle: handle });
@@ -785,10 +788,16 @@ export class CloudWebGateway {
         const body = withSeq(this.body(d.content), seq);
         if (!body.text) return;
         const row = this.hub.edit(Number(h), 'role', member.id, body.text, body.card);
+        if (isBoardMessage(this.hub.store.message(Number(h))?.client_key)) this.boardChanged(this.hub.store.message(Number(h)).room_id);
         return;
       }
       default:
     }
+  }
+
+  /** #2404: tell pages the bridge's task board changed in `room`'s channel (they re-read GET rooms/:id/tasks). */
+  boardChanged(room) {
+    this.hub.emit({ type: 'board', room_id: this.hub.store.settingsRoom(room) });
   }
 
   /** #120: the owner's decision on permission card `msgId` (approvals.mjs decide). */
