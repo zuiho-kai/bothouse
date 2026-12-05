@@ -1,8 +1,11 @@
 package core
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -29,7 +32,7 @@ func TestCodexLoginFromConfig2282(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := codexLogin(t.TempDir()); got != c.want {
+			if got := codexFileLogin(); got != c.want {
 				t.Fatalf("got %s, want %s", got, c.want)
 			}
 		})
@@ -39,8 +42,34 @@ func TestCodexLoginFromConfig2282(t *testing.T) {
 		t.Setenv("CODEX_HOME", dir)
 		t.Setenv("RELAY_KEY_2282", "k")
 		_ = os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"r\"\n[model_providers.r]\nenv_key = \"RELAY_KEY_2282\"\n"), 0o600)
-		if got := codexLogin(t.TempDir()); got != "logged_in" {
+		if got := codexFileLogin(); got != "logged_in" {
 			t.Fatalf("got %s", got)
 		}
 	})
+}
+
+// #2396: the login check asks the Codex CLI itself (`codex login status`), so a login kept where bothouse would not
+// look (on Windows Codex's profile folder, not %USERPROFILE%) is still seen.
+func TestCodexLoginAsksCLI2396(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script stands in for codex")
+	}
+	t.Setenv("OPENAI_API_KEY", "")
+	dir := t.TempDir()
+	t.Setenv("CODEX_HOME", dir) // empty: no auth.json, no config.toml
+	fake := func(code int) string {
+		p := filepath.Join(t.TempDir(), "codex")
+		_ = os.WriteFile(p, []byte(fmt.Sprintf("#!/bin/sh\n[ \"$1 $2\" = \"login status\" ] || exit 9\nexit %d\n", code)), 0o755)
+		return p
+	}
+	if got := codexLogin(context.Background(), fake(0)); got != "logged_in" {
+		t.Fatalf("status 0: got %s", got)
+	}
+	if got := codexLogin(context.Background(), fake(1)); got != "not_logged_in" {
+		t.Fatalf("status 1: got %s", got)
+	}
+	_ = os.WriteFile(filepath.Join(dir, "config.toml"), []byte("model_provider = \"r\"\n[model_providers.r]\nbase_url = \"x\"\n"), 0o600)
+	if got := codexLogin(context.Background(), fake(1)); got != "logged_in" {
+		t.Fatalf("status 1 on a relay: got %s", got)
+	}
 }

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
+
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
 // resolveCodexHomeDir returns the effective CODEX_HOME directory.
@@ -20,14 +22,7 @@ func resolveCodexHomeDir(explicit string) string {
 	if h := strings.TrimSpace(explicit); h != "" {
 		return h
 	}
-	if h := os.Getenv("CODEX_HOME"); h != "" {
-		return h
-	}
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(homeDir, ".codex")
+	return codexhome.Dir()
 }
 
 // listCodexSessions scans the codex sessions directory for JSONL transcript

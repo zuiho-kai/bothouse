@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/chenhg5/cc-connect/agent/antigravityhook"
 	"io"
 	"log/slog"
 	"os"
@@ -18,6 +17,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/chenhg5/cc-connect/agent/antigravityhook"
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
@@ -2518,10 +2520,7 @@ func usageLogSources(projects []config.ProjectConfig) []core.UsageLogSource {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
 		claudeDir = d
 	}
-	codexHome := filepath.Join(home, ".codex")
-	if d := os.Getenv("CODEX_HOME"); d != "" {
-		codexHome = d
-	}
+	codexHome := codexhome.Dir() // #2396: where Codex itself keeps it (on Windows not under %USERPROFILE%)
 	sources := []core.UsageLogSource{core.ClaudeCodeUsageSource{Dir: filepath.Join(claudeDir, "projects")}}
 	for _, h := range codexUsageHomes(codexHome, projects) {
 		sources = append(sources, core.CodexUsageSource{Home: h})
