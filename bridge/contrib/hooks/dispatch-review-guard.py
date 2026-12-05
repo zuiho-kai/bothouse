@@ -274,6 +274,33 @@ def scheduled_run():
     return os.environ.get("CC_SCHEDULED_RUN") == "1"
 
 
+def chat_work_in_ws():
+    """本聊天频道交给工作区、还在做的活（team_workspaces.json 的 tasks，状态同桥 teamTaskInWork：dispatched/working）。"""
+    key = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
+    parts = key.split(":")
+    if len(parts) < 2 or not parts[1]:
+        return []
+    chat = parts[0] + ":" + parts[1]
+    tasks = datadir.team_workspaces().get("tasks") or {}
+    items = tasks.values() if isinstance(tasks, dict) else tasks
+    return [t for t in items if isinstance(t, dict) and t.get("chat") == chat and t.get("state") in ("dispatched", "working")]
+
+
+WS_GATE_MSG = ("本频道有工作区在做的活（{ids}），聊天频道不自己{what}。用户的话是给那件活的：`ws-forward --id {first} \"<用户原话>\"` 转过去；"
+               "是新的大活：写交接跑 `ws-handoff` 交工作区；和它无关的小事直接答，不开子任务。"
+               "（#2386，用户 12-05「你自己不要处理，让工作区处理」）")
+
+
+def check_ws_gate(d, what):
+    """聊天频道主会话（不是工作区、子 agent、定时轮）在本频道已有工作区在做活时，不开子 agent、不起长命令（#2386）。
+    出处：12-05 16:15 用户回彩虹猫进度贴提新要求，她在聊天频道自己开子 agent 去查，没交给正在做那件活的工作区。"""
+    if d.get("agent_id") or scheduled_run() or in_workspace():
+        return
+    work = chat_work_in_ws()
+    if work:
+        deny(WS_GATE_MSG.format(ids="、".join(f"#{t.get('id')}" for t in work), what=what, first=work[0].get("id")))
+
+
 def small_edit(tool, inp):
     """聊天频道主会话：几行的小改直接改（作者同日「主命令如果简单的话，就直接可以直接改」）。"""
     if tool == "Edit":
@@ -297,6 +324,7 @@ def check_call(d):
             if asked:
                 deny(plan_gate.message(asked))
     if tool in ("Agent", "Task"):
+        check_ws_gate(d, "开子 agent")
         check_bot_model(d.get("cwd", ""), inp)
         check_agent(inp.get("prompt") or inp.get("message") or "", inp.get("description") or "", d.get("cwd") or "")
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") and not d.get("agent_id"):

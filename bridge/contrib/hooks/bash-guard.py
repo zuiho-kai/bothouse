@@ -24,6 +24,8 @@
 12. 不拦只改：主会话（非 DSH、非子 agent）前台的远程、装包下载、CI、编译测试命令 timeout 超过 5 分钟时压到 290 秒。
 13. 团队聊天频道不发测试：命令要往名单里的频道发东西就拦。名单 <钩子目录>/team-chat-channels.txt（或 HOOK_TEAM_CHANNELS），没有就不查。
 14. 合并前真实入口验证：gh pr merge、GitCode 合并类接口先问 merge-gate guard；没装 merge-gate 不查。
+16. 聊天频道收工具（#2386）：本频道已有工作区在做的活时，聊天频道主会话起后台长命令（run_in_background、bgrun）就拦，
+   提示 ws-forward 转那件活或 ws-handoff 交新活；判定和开子 agent 那半在 dispatch-review-guard.check_ws_gate。
 15. 不拦只改：测试命令输出接 | tail/head/cut/sed/tee 时自动加 set -o pipefail；接 grep 的只提示。
 6 补：for … sleep … break … done、caffeinate -w 也算前台干等；perl alarm 包着的命令照里面的命令查。
 """
@@ -506,17 +508,38 @@ def check_network(cmd):
                 deny(NET_MSG + f"\n被拦的片段：{' '.join(t)[:200]}")
 
 
-def _in_workspace():
-    """同 dispatch-review-guard.in_workspace（工作区频道记在 team_workspaces.json）。"""
+def _drg():
+    """dispatch-review-guard 模块（工作区判定、#2386 聊天频道收工具都只在那一处写）；载不进来回 None。"""
     import importlib.util
     try:
         spec = importlib.util.spec_from_file_location(
             "drg", os.path.join(os.path.dirname(os.path.abspath(__file__)), "dispatch-review-guard.py"))
         m = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(m)
-        return m.in_workspace()
+        return m
+    except Exception:
+        return None
+
+
+def _in_workspace():
+    """同 dispatch-review-guard.in_workspace（工作区频道记在 team_workspaces.json）。"""
+    m = _drg()
+    try:
+        return m.in_workspace() if m else True
     except Exception:
         return True  # 判断不了就当工作区，不拦
+
+
+BGRUN = re.compile(r"(?:^|[\s/;&|(])bgrun\s")
+
+
+def check_ws_gate(d, cmd):
+    """规则 16（#2386）：聊天频道本频道已有工作区在做活时，不起后台长命令（run_in_background、bgrun），判定在 dispatch-review-guard。"""
+    if not ((d.get("tool_input") or {}).get("run_in_background") or BGRUN.search(cmd)) or CHAT_HANDED.search(cmd):
+        return
+    m = _drg()
+    if m:
+        m.check_ws_gate(d, "跑后台长命令")
 
 
 def check_chat_turn(cmd, turn, done):
@@ -692,6 +715,7 @@ def main():
         if asked:
             deny(plan_gate.message(asked))
     check_team_channels(cmd)
+    check_ws_gate(d, cmd)
     check_merge(cmd, d.get("cwd"))
     serial_note = None
     if (d.get("tool_input") or {}).get("run_in_background"):
