@@ -108,3 +108,13 @@ exercise real request/response code against local protocol fakes.
 Tests and local fixtures are not production deployment or human acceptance.
 Real Discord/QQ/Feishu/DSH entry verification remains a separately recorded
 post-deployment step; this implementation task does not deploy or restart.
+
+## Ordinary final replies on cloud_web
+
+Ordinary turns are not task-bound and do not use this journal. On the
+cloud_web platform (DSH) a turn's final answer has its own outbox (#2618,
+`bridge/platform/cloud-web/final_outbox.go`): it is written to
+`<data_dir>/cloudweb-outbox/<project>-<platform>.json` (0600) before it is
+sent, removed when the gateway acks the stored row, and resent with the same
+`ref_id` after a reconnect or restart. The gateway's `ref_id` dedup (#2484)
+keeps a resend from posting twice. Interim posts and previews are unchanged.
