@@ -767,6 +767,9 @@ export async function apply(ctx, rawConfig) {
         ...(ACCOUNT_CLIS[cli] ? accounts.loginHooks(cli) : {}),
         onTerminal: () => { line = loginLine(room, `未能自动打开 ${name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录。`, line); },
       }).then(result => {
+        // #2384: tell the page the login ended, like codex app-server's account/login/completed notification: the page
+        // checks again at once instead of showing 一键登录 until the user clicks 重新检测.
+        hub.emit({ type: 'clis', cli, login: result });
         if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
         for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
         bridge.sync();

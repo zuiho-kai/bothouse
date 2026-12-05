@@ -1226,6 +1226,7 @@ const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh']; // 默认的四家
 const CLI_BRAND = { claude: 'brand-claude', codex: 'brand-openai', antigravity: 'brand-gemini', gemini: 'brand-gemini' };
 // #2348：没装的点「安装」由桥在后台跑各家官方安装（桥 core/setup_cli_install.go，插件 cli-install.mjs 转调；管理页同一套），这里只显示进度；装不上才给命令自己装。
 state.aiPrompts = {}; // #2373 cli → 点开的「给 AI 的提示词」全文（安装中每秒重画，不能丢）
+state.loggingIn = {}; // #2384 cli → true：点了「一键登录」、后台登录还没结束
 state.installs = {}; // cli → { state: 'running' | 'done' | 'failed', elapsed_s, line, error, typed }，来自 /collab/api/clis/install
 const GUIDE_KEY = 'bothouse.guide.collapsed';
 state.cliCheck = null; // { clis: [{ cli, installed, login }] } from the last 重新检测; null while the first one runs
@@ -1326,7 +1327,8 @@ async function checkClis() {
 }
 async function loginCli(cli, btn) {
   btn.disabled = true; btn.textContent = '正在打开登录…';
-  try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); btn.textContent = '登录完成后点击「重新检测」'; }
+  // #2384：登录在后台跑，登完桥推一条 clis 事件（见 es.onmessage），页面当场重新检测，不用再点「重新检测」。
+  try { await api(ROOT + '/collab/api/clis/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cli, room_id: state.room }) }); state.loggingIn[cli] = true; btn.textContent = '等你在浏览器里登录完…'; }
   catch (e) { btn.disabled = false; btn.textContent = '一键登录'; alert('没能打开登录：' + e.message); }
 }
 
@@ -1420,7 +1422,7 @@ function guideRow(c) {
     const go = el('button', 'btn-primary', '连接'); go.type = 'button'; go.onclick = () => connectCli(c.cli, go);
     end.append(go);
   } else if (c.kind === 'login') {
-    const go = el('button', 'btn-primary', '一键登录'); go.type = 'button'; go.onclick = () => loginCli(c.cli, go);
+    const go = el('button', 'btn-primary', state.loggingIn[c.cli] ? '等你在浏览器里登录完…' : '一键登录'); go.type = 'button'; go.disabled = !!state.loggingIn[c.cli]; go.onclick = () => loginCli(c.cli, go);
     end.append(go);
   } else if (c.kind === 'missing') {
     const job = state.installs[c.cli];
@@ -2114,6 +2116,8 @@ async function catchUp() {
 }
 
 function connect() {
+  // #2384：用户在别处（自己开终端）登完切回来，有「需登录」的卡就再查一次。
+  window.addEventListener('focus', () => { if (!state.guest && cliCards().some(c => c.kind === 'login')) checkClis(); });
   const es = new EventSource(ROOT + '/collab/api/events');
   es.onopen = () => { catchUp().catch(console.warn); loadAccounts(); };
   es.onmessage = (e) => {
@@ -2122,6 +2126,7 @@ function connect() {
     else if (ev.type === 'deleted') { $('log').querySelector(`[data-id="${ev.id}"]`)?.remove(); regroup(); }
     else if (ev.type === 'members') { const grew = ev.members.length !== state.members.length; state.members = ev.members; renderMembers(); refreshFaces(); drawProfile(); if (grew) loadAccounts(); }
     else if (ev.type === 'accounts') loadAccounts();
+    else if (ev.type === 'clis') { delete state.loggingIn[ev.cli]; checkClis(); }
     else if (ev.type === 'lead') { state.leadId = ev.effective_lead_id ?? ev.lead_id; drawProfile(); }
     else if (ev.type === 'guests') { state.guests = ev.guests || []; renderMembers(); } // #2186 二审 P2-2: friends show at once
     else if (ev.type === 'joins') renderJoins(ev.joins || []);
