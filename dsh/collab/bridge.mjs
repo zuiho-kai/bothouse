@@ -119,7 +119,7 @@ const LOGIN_HINTS = {
   gemini: '首次 @ 它时会自动打开登录页，请在浏览器中确认账号。',
   // agy has no login subcommand: its own window asks to sign in (cli-login.mjs opens a terminal with it).
   antigravity: '首次 @ 它时会打开终端窗口并填入登录命令，请按提示登录。',
-  dsh: '请在「设置 → 模型」中填写 DeepSeek API Key。',
+  dsh: '请在新手引导里 DSH CLI 那一行点「接 API」，填 DeepSeek 官方 Key 或中转站地址加 Key。',
 };
 
 /**

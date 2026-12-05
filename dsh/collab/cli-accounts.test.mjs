@@ -109,3 +109,24 @@ test('gemini: its home holds .gemini; the login stays private, chats and setting
   writeFileSync(join(acct, '.gemini', 'google_accounts.json'), JSON.stringify({ active: 'g@x' }));
   assert.deepEqual(await acc.who('gemini', acct), { email: 'g@x', org: '' });
 });
+
+test('#2384: who() asks the CLI the bridge detected (full path), the bare name when there is none', async () => {
+  const home = tmp();
+  const seen = [];
+  const spawn = (cmd, args) => {
+    seen.push(cmd);
+    const c = new EventEmitter();
+    c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {};
+    queueMicrotask(() => { c.stdout.emit('data', '{"loggedIn":true,"email":"a@x"}'); c.emit('close', 0); });
+    return c;
+  };
+  const login = { bin: async cli => cli === 'claude' ? '/opt/my tools/claude' : cli };
+  const acc = new CliAccounts({ dataDir: join(home, 'd'), login, env: { HOME: home }, spawn, platform: 'darwin' });
+  assert.equal((await acc.who('claude', join(home, 'a'))).email, 'a@x');
+  await acc.who('codex', join(home, 'a'));
+  assert.deepEqual(seen, ['/opt/my tools/claude', 'codex']);
+  const bare = new CliAccounts({ dataDir: join(home, 'd2'), env: { HOME: home }, spawn, platform: 'darwin' });
+  seen.length = 0;
+  await bare.who('claude', join(home, 'a'));
+  assert.deepEqual(seen, ['claude']);
+});
