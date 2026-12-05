@@ -122,6 +122,8 @@ type Config struct {
 	Management ManagementConfig `toml:"management"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Gate       GateConfig       `toml:"gate"`
+	// ChannelIsolation: per-channel memory and context isolation (default off; rules in <data_dir>/channel_isolation.json).
+	ChannelIsolation ChannelIsolationConfig `toml:"channel_isolation"`
 	// ReplyCheck: the reply-exit fact check (contrib/hooks/reply-check.py, #2259). The hook reads this section of
 	// config.toml itself on every reply; the bridge only shows and flips the switch.
 	ReplyCheck ReplyCheckConfig `toml:"reply_check"`
@@ -279,6 +281,12 @@ type GateConfig struct {
 	// needs the embedding service contrib/gate/embed_svc.py running. Default off (user 11-27「可配置项…默认关」).
 	Vector    bool   `toml:"vector,omitempty"`
 	VectorURL string `toml:"vector_url,omitempty"` // embedding service address; "" = DefaultGateVectorURL
+}
+
+// ChannelIsolationConfig controls per-channel memory and context isolation (default off).
+// Rules live in <data_dir>/channel_isolation.json (or CC_CHANNEL_ISOLATION).
+type ChannelIsolationConfig struct {
+	Enabled bool `toml:"enabled,omitempty"`
 }
 
 // ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read

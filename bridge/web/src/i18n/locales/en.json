@@ -133,6 +133,7 @@
     "forum": "Memory forum",
     "gate": "Gate",
     "features": "Feature switches",
+    "isolation": "Channel isolation",
     "pet": "Pet Plugin"
   },
   "plugins": {

@@ -253,6 +253,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"setup":        runSetup,
 	"module":       runModule,
 	"features":     runFeatures,
+	"isolation":    runIsolation,
 	"rules":        runRules,
 }
 
@@ -1874,6 +1875,11 @@ Commands:
     example          Print a complete annotated config.toml example
     format           Format the config file (alias: fmt)
     path             Print the resolved config file path
+
+  isolation          Manage per-channel memory and context isolation
+    status           Show isolation state and rules
+    enable/disable   Turn channel_isolation.enabled on or off in config.toml
+    set / remove     Configure blocked roles for a channel
 
   update             Check for updates and upgrade the binary (--pre for beta)
   check-update       Check if a newer version is available

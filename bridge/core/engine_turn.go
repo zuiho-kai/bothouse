@@ -78,6 +78,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if e.ctx.Err() != nil {
 		return
 	}
+	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) || (ccSessionKey != "" && IsChatDeniedForBot(e.dataDir, e.name, ccSessionKey, nil)) {
+		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
+		return
+	}
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))

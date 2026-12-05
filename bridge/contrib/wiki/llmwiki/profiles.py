@@ -113,9 +113,16 @@ def own_text(text):
     return re.sub(r"<@!?\d+>\s*", "", t).strip()
 
 
+def _iso_datadir():
+    import wikiroot  # noqa: PLC0415
+    return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
+
+
 def people_words(lo, hi, root=None):
     """{key: (latest name, [(ts, channel, text)])} of every person's messages in [lo, hi), oldest first."""
     out = {}
+    dd = _iso_datadir()
+    iso = dd.isolator() if dd else None
     d = (root or store()) / "people"
     for f in sorted(d.glob("*.jsonl")) if d.is_dir() else []:
         key = f.stem
@@ -131,11 +138,14 @@ def people_words(lo, hi, root=None):
             text = own_text(str(r.get("text") or ""))
             if ts is None or not (lo <= ts < hi) or not text:
                 continue
+            ch = r.get("channel") or ""
+            if iso and iso.isolated_chat_of(ch, ts=ts):
+                continue
             if (int(ts), text) in seen:
                 continue
             seen.add((int(ts), text))
             name = r.get("speaker") or name
-            rows.append((ts, r.get("channel") or "", text))
+            rows.append((ts, ch, text))
         if rows:
             out[key] = (name, sorted(rows))
     return out

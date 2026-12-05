@@ -616,6 +616,9 @@ EXIT_CONFIG = 3
 
 def start(path, task, chat, nid, project, answer=None, reassigned=False):
     """续做：挑工作区（原来占着的优先，没有空的 pick_pool 会新建或退出）、绑任务板 #nid、叫醒。"""
+    dd = getattr(board, "datadir", None)
+    if dd and dd.is_chat_denied(project, chat):
+        sys.exit(f"ws-handoff: #{nid} 来源频道已对 {project} 隔离，不能派给她")
     previous = next((i for i in board.items() if i["id"] == nid), {})
     # 接回前先核记着的模型，和首次交活同一个校验（_model.check）；不对就不占工作区、不动板，按配置错退出
     bad = _model.check(previous.get("model"), previous.get("effort"), project) if previous.get("model") else None
@@ -715,6 +718,9 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
         target_project = project
     else:
         target_project = orig_dispatcher or caller
+
+    if board.datadir.is_chat_denied(target_project, it["chat"]):
+        sys.exit(f"ws-handoff: #{nid} 来源频道已对 {target_project} 隔离，不能交给她")
 
     reassigned = bool(project and target_project != orig_dispatcher)
     # 若改派，更新任务板条目记录的 dispatcher

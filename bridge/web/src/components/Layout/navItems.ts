@@ -18,6 +18,7 @@ import {
   Boxes,
   ShieldCheck,
   ToggleRight,
+  Lock,
   Award,
   Sparkles,
   Inbox,
@@ -89,6 +90,7 @@ export const navGroups: NavGroup[] = [
       { key: 'gate', path: '/gate', icon: ShieldCheck },
       // 功能开关 (#1861): every on/off switch of config.toml on one page
       { key: 'features', path: '/features', icon: ToggleRight },
+      { key: 'isolation', path: '/isolation', icon: Lock },
       { key: 'system', path: '/system', icon: Settings },
     ],
   },

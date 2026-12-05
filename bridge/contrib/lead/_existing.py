@@ -147,15 +147,47 @@ def _score(q, docs):
     return out
 
 
-def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None):
+def _allow_record(r, bot="", key="", self_where="", iso=None):
+    if iso is None:
+        try:
+            import datadir  # noqa: PLC0415
+        except ImportError:
+            return True
+        iso = datadir.isolator()
+    else:
+        import datadir  # noqa: PLC0415
+    if not iso.is_item_denied(r):
+        return True
+    if bot and iso.is_item_denied(r, bot):
+        return False
+    owner = datadir.item_owner_chat(r)
+    if key and iso.isolated_chat_of(key) == owner:
+        return True
+    if self_where:
+        real_self = os.path.realpath(self_where)
+        for item in datadir._read_board_rows():
+            if item.get("where") and os.path.realpath(item["where"]) == real_self:
+                return datadir.item_owner_chat(item) == owner
+    return False
+
+
+def listing(notes, task="", self_where="", before=None, records=None, skill_dirs=None, bot="", key=""):
     """开工要看的现成东西，一行一样；没有返回 []。before（秒）给了只看那时已有的（回放用）。"""
     q_text = task + "\n" + _written(notes)
     q = terms(q_text)
     cited = set(_NUM.findall(q_text))
     if records is None:
         records = _board_records()
+    viewer = bot or os.environ.get("CC_PROJECT", "").strip()
+    cur_key = key or os.environ.get("CC_SESSION_KEY", "").strip()
     me = os.path.realpath(self_where) if self_where else ""
+    try:
+        import datadir  # noqa: PLC0415
+        iso = datadir.isolator()
+    except ImportError:
+        iso = None
     recs = [r for r in records if r.get("where") and os.path.realpath(r["where"]) != me
+            and _allow_record(r, viewer, cur_key, self_where, iso=iso)
             and (before is None or 0 < _rec_time(r) < before)]
     cache = {}
     docs = [terms((r.get("what") or "") + " " + (r.get("short") or "") + " " + _goal_of(r["where"], cache)[1]) for r in recs]
@@ -218,12 +250,12 @@ def about_caps(cmd=None):
     return caps
 
 
-def proposal_listing(text, records=None, cmd=None):
+def proposal_listing(text, records=None, cmd=None, bot="", key=""):
     """用户这句在要方案、要加或改机制 → 提方案前要看的现成东西（系统自带能力 + 做过的同类活 + 现成做法），一行一样；否则 []。"""
     if not PROPOSAL.search(text or ""):
         return []
     rows = [f"- 系统自带：{c}" for c in about_caps(cmd)]
-    rows += [r for r in listing("", text, records=records)[1:] if not r.startswith("- 定案：")]
+    rows += [r for r in listing("", text, records=records, bot=bot, key=key)[1:] if not r.startswith("- 定案：")]
     if not rows:
         return []
     return ["你要加东西、改机制：先对一遍系统里现成有的（下面是自带能力和做过的同类活），提方案只写现成的哪样不够、差在哪；"

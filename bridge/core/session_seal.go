@@ -528,7 +528,14 @@ func appendSealCorrected(dataDir, bot, sessionKey string, at time.Time, lines []
 	if len(lines) == 0 {
 		return
 	}
-	b, err := json.Marshal(map[string]any{"at": at.Unix(), "bot": bot, "key": sessionKey, "lines": lines})
+	if IsChatDeniedForBot(dataDir, bot, sessionKey, &at) {
+		return
+	}
+	key := sessionKey
+	if owner := IsolatedOwnerChat(dataDir, sessionKey, &at); owner != "" {
+		key = owner
+	}
+	b, err := json.Marshal(map[string]any{"at": at.Unix(), "bot": bot, "key": key, "lines": lines})
 	if err != nil {
 		return
 	}

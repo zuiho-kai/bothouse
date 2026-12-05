@@ -620,6 +620,13 @@ def run(since=None, until=None, dry=False, deadline=None, ask_fn=None, transcrip
     else:
         files = {s.id: s.path for s in sessionlog.sessions(ROLE or None, hosts=True)
                  if s.path.stat().st_mtime >= lo and not str(s.path).startswith(("/tmp", "/private/tmp"))}
+    try:
+        import ingest as _ing  # noqa: PLC0415
+        dd = _ing._iso_datadir()
+        if dd and dd.isolation_rules():
+            files = {sid: p for sid, p in files.items() if not _ing._is_isolated_transcript(p, dd)}
+    except Exception:  # noqa: BLE001
+        pass
     gs = candidates(files, lo, new_from, hi)
     log(f"{len(files)} sessions, {len(gs)} repeated-search groups")
     if dry:

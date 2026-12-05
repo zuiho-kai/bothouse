@@ -1130,6 +1130,9 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // sender: personKey of this turn's message ("" = no person: cron, timer, relay); ctxsvc pushes that person's
 // 懂你 page and no one else's (#1160).
 func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) string {
+	if IsChatDeniedForBot(e.dataDir, e.name, sessionKey, nil) {
+		return ""
+	}
 	g := e.gate.Load()
 	if g == nil {
 		return ""
