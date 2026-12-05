@@ -60,7 +60,11 @@ test('standalone: page up, one member per local CLI (no DSH member), handed to b
     assert.equal(state.pid, child.pid);
     const page = await fetch(state.url);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /<textarea id="input"/);
+    // #2404: /collab is the React page's shell; its script comes from /collab/assets/app.js.
+    assert.match(await page.text(), /<div id="root"><\/div>[\s\S]*collab\/assets\/app\.js/);
+    const app = await fetch(`http://127.0.0.1:${state.port}/collab/assets/app.js`);
+    assert.equal(app.status, 200);
+    assert.match(app.headers.get('content-type'), /javascript/);
     assert.equal((await fetch(`http://127.0.0.1:${state.port}/collab/api/state`, { headers: { origin: 'https://evil.example' } })).status, 401);
     const apply = await until(() => existsSync(join(dir, 'apply.json')) && readFileSync(join(dir, 'apply.json'), 'utf8').trim() && JSON.parse(readFileSync(join(dir, 'apply.json'), 'utf8')));
     assert.deepEqual(apply.roles.map(r => [r.name, r.agent_type]), [['Codex CLI', 'codex']]);
