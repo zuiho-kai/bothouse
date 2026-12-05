@@ -658,7 +658,7 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
     append_skeleton(path, nid)
     register_refs(nid)
     # 交活指定过模型的活接回、续做时照它再切：新认领的工作区放回时已换回它自己的模型
-    why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project)
+    why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project, behind_turn=True)
     r = (subprocess.run(timer_cmd(ws, path, task, nid, answer, project, chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(previous.get('model'), previous.get('effort'))} 没切成：{why}"))
     if r.returncode != 0:
@@ -987,7 +987,7 @@ def main(argv):
     why = None
     if model:
         board.set_model(nid, model, effort)
-        why = _model.apply(key, model, effort)
+        why = _model.apply(key, model, effort, behind_turn=True)
     lap("切模型")
     r = (subprocess.run(timer_cmd(ws, path, task, nid, chat=chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(model, effort)} 没切成：{why}"))

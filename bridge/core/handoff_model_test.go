@@ -228,6 +228,32 @@ func TestHandoffModelRefusedWhileTurnRuns(t *testing.T) {
 	}
 }
 
+// #2410 (12-05 23:19, #2407 "叫醒失败"): ws-handoff's wake-up turn starts after the turn running in
+// the workspace, so its model pick is queued behind that turn instead of refused; it applies when
+// the wake turn starts. Plain QueueHandoffModelSwitch (ws-forward may inject) still refuses.
+func TestHandoffModelQueuedBehindRunningTurn(t *testing.T) {
+	agent := &stubStrictModelAgent{stubModelModeAgent: stubModelModeAgent{model: "gemini-3.8-flash-high"},
+		models: []ModelOption{{Name: "gemini-3.8-flash-high"}, {Name: "gemini-4-neon-high"}}}
+	e := NewEngine("test", agent, []Platform{&stubPlatformEngine{n: "test"}}, "", LangEnglish)
+	t.Cleanup(func() { e.Stop() })
+	e.SetProjectStateStore(NewProjectStateStore(filepath.Join(t.TempDir(), "state.json")))
+	session := e.sessions.GetOrCreateActive("discord:ws1")
+	if !session.TryLock() {
+		t.Fatal("lock")
+	}
+	defer session.Unlock()
+	if r := e.QueueHandoffModelSwitch(context.Background(), "discord:ws1", "gemini-4-neon-high", ""); r.OK {
+		t.Fatalf("plain pick must still be refused while a turn runs: %+v", r)
+	}
+	r := e.QueueHandoffModelSwitchBehindTurn(context.Background(), "discord:ws1", "gemini-4-neon-high", "")
+	if !r.OK {
+		t.Fatalf("pick behind the running turn refused: %+v", r)
+	}
+	if st := e.ModelStatus(context.Background(), "discord:ws1"); st.Pending != "gemini-4-neon-high" {
+		t.Fatalf("pending = %q", st.Pending)
+	}
+}
+
 // Review #2076 round 3: the model comes back before the park is saved; when that save then fails,
 // the task stays in its workspace and gets its model back with it (the restore is rolled back).
 func TestParkSaveFailureKeepsHandoffModel(t *testing.T) {
