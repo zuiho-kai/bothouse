@@ -123,7 +123,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// before the agent (cold) starts; a bridge killed mid-turn leaves it on disk.
 	journalTurnID := e.journalTurnBegin(msg, interactiveKey, workspaceDir, session)
 	if msg.inputTurn == nil {
-		e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": turnTriggerOf(msg)})
+		emitMessageEvent(e, msg)
 	}
 	defer e.journalTurnEnd(journalTurnID)
 
@@ -1139,4 +1139,30 @@ func scheduledRunEnv(env []string, sessionKey string) []string {
 		env = append(env, "CC_SCHEDULED_RUN=1")
 	}
 	return env
+}
+
+// emitMessageEvent puts a message that starts a turn on the event stream; queued ones go on it when the
+// session takes them in (emitQueuedMessageEvent; #2410: they were not on it, so a seal could not tell which
+// corrections the person wrote).
+// human: a person sent it (not a teammate bot, guest, timer or cron).
+func emitMessageEvent(e *Engine, msg *Message) {
+	trig := turnTriggerOf(msg)
+	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": trig,
+		"human": msg.steersWork() && trig == TurnTriggerUser})
+}
+
+// emitQueuedMessageEvent is emitMessageEvent for a queued message when the running session takes it in
+// (its content final: a timer's backfill is added at dequeue). The role status is left as the turn set it.
+func emitQueuedMessageEvent(e *Engine, sessionKey string, q *queuedMessage) {
+	if e == nil || e.dataDir == "" {
+		return
+	}
+	if q.msgSessionKey != "" { // the key the message came in on, as emitMessageEvent uses
+		sessionKey = q.msgSessionKey
+	}
+	data := map[string]any{"user": q.userName, "trigger": queuedTurnTrigger(q), "human": q.human, "queued": true}
+	if err := AppendStreamEvent(e.dataDir, StreamEvent{Type: StreamEventMessage, Project: e.name, SessionKey: sessionKey,
+		Source: "bridge", Text: q.content, Data: data}); err != nil {
+		slog.Debug("event stream: append failed", "project", e.name, "error", err)
+	}
 }
