@@ -7,3 +7,4 @@ export { EmptyState } from './EmptyState';
 export { PageHeader, Section, LoadingState } from './PageHeader';
 export { Bars, Sparkline, Ring } from './Charts';
 export { StatePill, StateDot, RoleAvatar, roleState, ROLE_STATE_LABEL, type RoleState } from './RoleStatus';
+export { Switch } from './Switch';

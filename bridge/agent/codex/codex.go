@@ -16,6 +16,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/chenhg5/cc-connect/core"
+
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
 func init() {
@@ -767,10 +769,7 @@ func codexSkillDirs(workDir, explicitCodexHome string) []string {
 	homeDir, _ := os.UserHomeDir()
 	codexHome := strings.TrimSpace(explicitCodexHome)
 	if codexHome == "" {
-		codexHome = strings.TrimSpace(os.Getenv("CODEX_HOME"))
-	}
-	if codexHome == "" && homeDir != "" {
-		codexHome = filepath.Join(homeDir, ".codex")
+		codexHome = codexhome.Dir()
 	}
 
 	projectDirs := walkUpCodexProjectSkillDirs(workDir, homeDir)
@@ -861,13 +860,9 @@ func (a *Agent) ProjectMemoryFile() string {
 }
 
 func (a *Agent) GlobalMemoryFile() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	codexHome := os.Getenv("CODEX_HOME")
+	codexHome := codexhome.Dir()
 	if codexHome == "" {
-		codexHome = filepath.Join(homeDir, ".codex")
+		return ""
 	}
 	return filepath.Join(codexHome, "AGENTS.md")
 }

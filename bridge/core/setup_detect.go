@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
 // ── Local CLI detection (wizard step 3: "只显示本机装了的") ───────────
@@ -35,6 +37,10 @@ type LocalCLI struct {
 	Protocol     string `json:"protocol"` // what a third-party API must speak to be attached ("" = can't attach one)
 	Supported    bool   `json:"supported"`
 	Note         string `json:"note,omitempty"`
+	// Home: the directory the CLI keeps its login and settings in, found the way the CLI itself finds it (Codex:
+	// codexhome.Dir; on Windows not under %USERPROFILE%), for whoever needs it outside the bridge — DSH's 添加账号
+	// shares it into a new account's directory (#2397). "" = not given for this CLI.
+	Home string `json:"home,omitempty"`
 }
 
 type cliSpec struct {
@@ -52,16 +58,41 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// codexLogin: logged in = OPENAI_API_KEY, ~/.codex/auth.json, or a config.toml whose provider in use is the
-// user's own (a relay such as cc-switch, an env_key, a local model): codex runs with those without any login
-// (#2278 Windows case B2: `codex exec` answered, bothouse said 没登录 and held the messages). A provider whose
-// key variable is not in bothouse's environment is "unknown", not "not_logged_in": the message still goes to it.
-func codexLogin(h string) string {
-	dir := os.Getenv("CODEX_HOME")
-	if dir == "" {
-		dir = filepath.Join(h, ".codex")
+// codexLogin (#2396) asks the Codex CLI itself, as cursorLogin does: `codex login status` exits 0 when it is
+// logged in (codex-rs cli/src/login.rs run_login_status), run from the path bothouse found and runs its members
+// with, in bothouse's environment. That is the login Codex really uses, wherever it keeps it: on Windows Codex
+// looks in the profile folder Windows has on record, not %USERPROFILE%, so a file check under the folder
+// bothouse worked out from %USERPROFILE% missed a logged-in Codex and showed 需登录 after 一键登录. A Codex that
+// answers "not logged in" can still run on a relay provider of config.toml (#2282); one that cannot be asked
+// falls back to the file check (codexFileLogin).
+func codexLogin(ctx context.Context, path string) string {
+	if os.Getenv("OPENAI_API_KEY") != "" {
+		return "logged_in"
 	}
-	if os.Getenv("OPENAI_API_KEY") != "" || fileExists(filepath.Join(dir, "auth.json")) {
+	if path != "" {
+		tctx, cancel := context.WithTimeout(ctx, 10*time.Second) // 来源：winlocal 实测 codex.cmd login status 约 1 秒，留余量
+		err := probeCmd(tctx, path, "login", "status").Run()
+		timedOut := tctx.Err() != nil
+		cancel()
+		if err == nil {
+			return "logged_in"
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && !timedOut {
+			return codexConfigLogin(filepath.Join(codexhome.Dir(), "config.toml"))
+		}
+	}
+	return codexFileLogin()
+}
+
+// codexFileLogin: logged in = OPENAI_API_KEY, auth.json in Codex's own directory (codexhome.Dir), or a
+// config.toml whose provider in use is the user's own (a relay such as cc-switch, an env_key, a local model):
+// codex runs with those without any login (#2278 Windows case B2: `codex exec` answered, bothouse said 没登录 and
+// held the messages). A provider whose key variable is not in bothouse's environment is "unknown", not
+// "not_logged_in": the message still goes to it.
+func codexFileLogin() string {
+	dir := codexhome.Dir()
+	if os.Getenv("OPENAI_API_KEY") != "" || (dir != "" && fileExists(filepath.Join(dir, "auth.json"))) {
 		return "logged_in"
 	}
 	return codexConfigLogin(filepath.Join(dir, "config.toml"))
@@ -171,21 +202,47 @@ func loginEnvOnly(agentType, login, home string) bool {
 	return agentType == "claudecode" && login == "logged_in" && !claudeFileLogin(home)
 }
 
-// agyLogin: agy keeps its account login in the macOS keychain (service "gemini", account
-// "antigravity"; checked 2026-11-17 with agy 1.5.9). Only the item's presence is asked: without
-// -w/-g the secret is not read and no keychain prompt opens. Older agy versions also wrote a
-// token file (agent/antigravity/usage_cloud.go). On other systems without that file the state
-// stays "unknown".
-func agyLogin(home string) string {
+// agyLogin: agy keeps its account login in the system keychain: on macOS service "gemini", account
+// "antigravity" (checked 2026-11-17 with agy 1.5.9; only the item's presence is asked, without -w/-g
+// the secret is not read and no prompt opens); on Windows the Credential Manager (agy 1.5.25 is built
+// with zalando/go-keyring + danieljoos/wincred, #2397), which bothouse cannot look into. Older agy
+// versions also wrote a token file (agent/antigravity/usage_cloud.go). Elsewhere agy itself is asked
+// (agyAsk, #2401): before, Windows always said "unknown" and the page showed 已连接 for an agy that was
+// never signed in.
+func agyLogin(ctx context.Context, path, home string) string {
 	if fileExists(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")) {
 		return "logged_in"
 	}
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS == "darwin" {
+		kctx, cancel := context.WithTimeout(ctx, 5*time.Second) // 来源：沿用本文件 --version 探测的 5 秒
+		defer cancel()
+		return loginIf(exec.CommandContext(kctx, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity").Run() == nil)
+	}
+	return agyAsk(ctx, path)
+}
+
+// agyAsk asks agy itself, as cursorLogin does: agy has no status subcommand (agy 1.5.25 `agy help`), and
+// `agy usage --json` only reads the account's quota (two runs: same remaining fractions, 0 tokens). Not signed
+// in it answers "Please sign in to view account usage" (winlocal, agy 1.5.25); signed in it exits 0. Offline it
+// answers "retrieving quota summary: … connection refused" and exits 1: that, a timeout or any other answer
+// stays "unknown" (the page keeps showing it as before; agy asks to sign in in its own window).
+func agyAsk(ctx context.Context, path string) string {
+	if path == "" {
 		return "unknown"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // 来源：沿用本文件 --version 探测的 5 秒
+	tctx, cancel := context.WithTimeout(ctx, 15*time.Second) // 来源：Mac 实测登录时约 2 秒、断网报错 7 秒，留余量
 	defer cancel()
-	return loginIf(exec.CommandContext(ctx, "/usr/bin/security", "find-generic-password", "-s", "gemini", "-a", "antigravity").Run() == nil)
+	b, err := probeCmd(tctx, path, "usage", "--json").CombinedOutput()
+	if tctx.Err() != nil {
+		return "unknown"
+	}
+	if err == nil {
+		return "logged_in"
+	}
+	if strings.Contains(strings.ToLower(string(b)), "please sign in") {
+		return "not_logged_in"
+	}
+	return "unknown"
 }
 
 // geminiLogin follows Gemini CLI's own auth check (read from @google/gemini-cli 0.63.0, bundle:
@@ -316,15 +373,22 @@ var cliSpecs = []cliSpec{
 	{"claudecode", "Claude Code", []string{"claude"}, ProtocolAnthropic, func(h string) string {
 		return loginIf(claudeEnvLogin() || claudeFileLogin(h))
 	}, "", "npm i -g @anthropic-ai/claude-code"},
-	{"codex", "Codex", []string{"codex"}, ProtocolResponses, codexLogin, "", "npm i -g @openai/codex"},
+	{"codex", "Codex", []string{"codex"}, ProtocolResponses, nil, "", "npm i -g @openai/codex"},
 	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, geminiLogin, "", "npm i -g @google/gemini-cli"},
+	// OpenCode keeps auth.json in its data folder, xdg-basedir's xdgData: $XDG_DATA_HOME, else <home>/.local/share
+	// (also on Windows) (#2397: the variable was not read, so a moved data folder showed 需登录).
 	{"opencode", "OpenCode", []string{"opencode"}, ProtocolOpenAIChat, func(h string) string {
-		return loginIf(fileExists(filepath.Join(h, ".local", "share", "opencode", "auth.json")))
+		data := filepath.Join(h, ".local", "share")
+		if d := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); d != "" {
+			data = d
+		}
+		return loginIf(fileExists(filepath.Join(data, "opencode", "auth.json")))
 	}, "", "npm i -g opencode-ai"},
 	// DSH (npm @deepseek-ai/dsh): logged in = the official key variable, an account login, or the user's own
 	// model setup in DSH's config (dshLogin).
 	{"dsh", "DSH (DeepSeek Harness)", []string{"dsh"}, ProtocolAnthropic, dshLogin, "", DSHInstallHint},
-	{"antigravity", "Antigravity CLI", []string{"agy"}, "", agyLogin, "", "curl -fsSL https://antigravity.google/cli/install.sh | bash"},
+	// Antigravity's login is asked in DetectLocalCLIs too (agyLogin needs the binary's path off macOS).
+	{"antigravity", "Antigravity CLI", []string{"agy"}, "", nil, "", "curl -fsSL https://antigravity.google/cli/install.sh | bash"},
 	// Cursor's login is asked from the CLI itself (cursorLogin, in DetectLocalCLIs: it needs the binary's path).
 	{"cursor", "Cursor Agent", []string{"cursor-agent", "agent"}, "", nil, "", "curl https://cursor.com/install -fsS | bash"},
 	{"copilot", "GitHub Copilot", []string{"copilot"}, "", nil, "", "npm i -g @github/copilot"},
@@ -574,6 +638,11 @@ func DetectLocalCLIs(ctx context.Context) []LocalCLI {
 				c.Login = s.login(home)
 			} else if s.agentType == "cursor" {
 				c.Login = cursorLogin(ctx, path)
+			} else if s.agentType == "antigravity" {
+				c.Login = agyLogin(ctx, path, home)
+			} else if s.agentType == "codex" {
+				c.Login = codexLogin(ctx, path)
+				c.Home = codexhome.Dir()
 			}
 			c.LoginEnvOnly = loginEnvOnly(s.agentType, c.Login, home)
 			if !strings.HasSuffix(path, ".app") {

@@ -55,7 +55,7 @@ var sandboxFolderVars = []string{
 var SandboxClearedVars = []string{
 	// 运行中的 cc-connect 会话与配置位置
 	"CC_PROJECT", "CC_SESSION_KEY", "CC_AGENT", "CC_DATA_DIR", "CC_RUNS_DIR",
-	"CC_CONFIG_PATH", "CC_CONNECT_CONFIG", "CC_LOG_FILE", "CC_TEST_CONFIG",
+	"CC_CONFIG_PATH", "CC_CONNECT_CONFIG", "CC_LOG_FILE", "CC_TEST_CONFIG", "CC_CHANNEL_ISOLATION",
 	"BOTHOUSE_TRAY", "BOTHOUSE_NO_TRAY", "CC_SUPERVISED",
 	// 桥拉起的 agent 还带着数据目录、任务板、gate 目录和交接文件（2026-11-30 #2198：
 	// 漏了这几个，core 测试里的 board.py 照着它们写进了线上任务板，被 datadir.guard 拦下）

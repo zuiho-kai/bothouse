@@ -38,8 +38,9 @@ func runCtx(args []string) {
 		}
 	}
 	failed := false
+	viewer := strings.TrimSpace(os.Getenv("CC_PROJECT"))
 	for i, id := range fs.Args() {
-		body, err := core.ReadCtx(dir, id)
+		body, err := core.ReadCtxForCaller(dir, id, viewer)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			failed = true

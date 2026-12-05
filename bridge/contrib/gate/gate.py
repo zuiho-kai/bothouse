@@ -668,6 +668,8 @@ def _talking(chat, now, msgs=()):
 
 
 def route(req, bot=""):
+    if datadir.is_chat_denied(bot, req.get("session_key") or ""):
+        return "context", "rule: channel isolated", None
     action, reason, sc = _route(req, bot)
     p = _key_part(req)
     # 只记「用户在跟她说」的：@ / 回复 / 点名她，或 jev 判给她。主角色按「攒满 / 提问 / 模型」接的话不算（bot 之间的 @ 也不算）
@@ -861,6 +863,8 @@ class H(BaseHTTPRequestHandler):
         if url.path != "/decide" or (bot and bot not in SUBS):
             self.send_error(404); return
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        if datadir.is_chat_denied(bot, req.get("session_key") or ""):
+            return self._json({"action": "context", "reason": "rule: channel isolated"})
         to, own = split_reply((req.get("content") or "").strip())
         target = lead.parse(req, own, bot, to)
         if target is not None:

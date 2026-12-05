@@ -289,6 +289,15 @@ export class Bridge {
     return role?.quota?.windows?.length ? role.quota : undefined;
   }
 
+  /**
+   * #2404: the bridge's team task board (GET /team/board?done=1, bridge/core/management_team_board.go): open items
+   * with the chats they show in and their board state, plus today's finished ones. undefined = no answer.
+   */
+  async teamBoard() {
+    const r = await this.api('GET', 'team/board?done=1');
+    return r?.ok && Array.isArray(r.data?.items) ? r.data.items : undefined;
+  }
+
   /** `bothouse setup clis`: the agent CLIs installed on this machine, as the bridge detects them (undefined = no answer). */
   async localClis() {
     // #2366: the running bridge answers first (GET /setup/clis, same core.DetectLocalCLIs); a binary is spawned only when

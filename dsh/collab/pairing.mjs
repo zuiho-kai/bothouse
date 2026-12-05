@@ -597,10 +597,12 @@ export function remoteProxyRoute(req, res, url, { client, request = httpRequest 
   const mount = `${REMOTE_PREFIX}/${link.id}`;
   if (m[2] === undefined) { res.writeHead(308, { location: `${mount}/${url.search}` }); res.end(); return Promise.resolve(); }
   const rest = m[2] === '/' ? '' : m[2];
+  // #2404: the channel page asks for 'collab/...' against <base> = the mount, so '<mount>/collab/x' is the other side's '/collab/x'.
+  const upPath = rest === '/collab' || rest.startsWith('/collab/') ? rest : `/collab${rest}`;
   const headers = { authorization: `Bearer ${link.token}` };
   for (const h of PASS_REQUEST) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
   return new Promise(resolve => {
-    const up = request({ host: link.host, port: link.port, method: req.method, path: `/collab${rest}${url.search}`, headers }, upRes => {
+    const up = request({ host: link.host, port: link.port, method: req.method, path: `${upPath}${url.search}`, headers }, upRes => {
       const status = upRes.statusCode ?? 502;
       if (status === 401 && upRes.headers['x-collab-pair'] === 'revoked') {
         client.drop(link.id);

@@ -61,7 +61,8 @@ for (const name of ['bothouse-dsh-desk', 'bothouse-dsh-panel', 'bothouse-dsh-dev
 }
 
 // client-ui-discord: lib/ is a build product (tsdown + wrap-client.mjs). wrap-client.mjs --check
-// compares the stamp in lib/client.js with a digest of the build inputs, so an up-to-date lib/ is reused.
+// compares the stamps in lib/client.js and lib/standalone/app.js (#2404 no-DSH page) with a digest of
+// the build inputs, so an up-to-date lib/ is reused.
 const ui = join(dsh, 'packages/client-ui-discord')
 const fresh = () => spawnSync(process.execPath, ['scripts/wrap-client.mjs', '--check'], { cwd: ui, stdio: 'ignore' }).status === 0
 if (!fresh()) {
@@ -74,7 +75,7 @@ const uiOut = join(out, 'packages/client-ui-discord')
 mkdirSync(uiOut, { recursive: true })
 cpSync(join(ui, 'package.json'), join(uiOut, 'package.json'))
 for (const dir of ['locale', 'lib']) cpSync(join(ui, dir), join(uiOut, dir), { recursive: true })
-for (const f of ['collab/plugin.mjs', 'packages/client-ui-discord/lib/client.js']) {
+for (const f of ['collab/plugin.mjs', 'packages/client-ui-discord/lib/client.js', 'packages/client-ui-discord/lib/standalone/app.js', 'packages/client-ui-discord/lib/standalone/style.css']) {
   if (!existsSync(join(out, f))) throw new Error(`dshbundle: ${f} missing from ${out}`)
 }
 console.log(`dshbundle: wrote ${out}`)

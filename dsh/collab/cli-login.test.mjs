@@ -30,10 +30,11 @@ test('#2228: the CLI\'s own login runs with no terminal; when it ends logged in 
 test('#2228: claude uses its auth login; a second call while one runs joins it (one browser page)', async () => {
   const calls = [];
   let end;
-  const login = new CliLogin({ check: () => ({ claudecode: 'logged_in' }), spawn: fakeSpawn(calls, c => { end = () => c.emit('exit', 0); }), platform: 'darwin' });
+  let logged = false;
+  const login = new CliLogin({ check: () => ({ claudecode: logged ? 'logged_in' : 'not_logged_in' }), spawn: fakeSpawn(calls, c => { end = () => { logged = true; c.emit('exit', 0); }; }), platform: 'darwin' });
   const a = login.start('claude');
   const b = login.start('claude');
-  await new Promise(r => setImmediate(r));
+  while (!end) await new Promise(r => setImmediate(r));
   end();
   assert.deepEqual(await Promise.all([a, b]), ['logged_in', 'logged_in']);
   assert.equal(calls.length, 1);
@@ -43,7 +44,8 @@ test('#2228: claude uses its auth login; a second call while one runs joins it (
 test('#2228: gemini is answered Y to open its sign-in page; Windows starts the .cmd shims through the shell', async () => {
   const calls = [];
   const home = mkdtempSync(join(tmpdir(), 'gem-'));
-  const login = new CliLogin({ check: () => ({ gemini: 'logged_in' }), env: { HOME: home }, spawn: fakeSpawn(calls, c => c.emit('exit', 0)), platform: 'win32' });
+  let logged = false;
+  const login = new CliLogin({ check: () => ({ gemini: logged ? 'logged_in' : 'not_logged_in' }), env: { HOME: home, USERPROFILE: home }, spawn: fakeSpawn(calls, c => { logged = true; c.emit('exit', 0); }), platform: 'win32' });
   assert.equal(await login.start('gemini'), 'logged_in');
   assert.equal(calls[0].child.stdin.written, 'Y\n');
   assert.equal(calls[0].opts.shell, true);
@@ -179,4 +181,11 @@ test('#2384: an agy window is opened with the detected path in its command', asy
   await new Promise(r => setTimeout(r, 30));
   assert.equal(opened, true);
   assert.deepEqual(typed, ['/u/agy']);
+});
+
+test('#2396: already logged in (e.g. by the Codex desktop app, same auth.json): no login is run, so the desktop app keeps its login', async () => {
+  const calls = [];
+  const login = new CliLogin({ check: () => ({ codex: 'logged_in' }), spawn: fakeSpawn(calls, () => assert.fail('no login')), platform: 'win32', terminal: () => assert.fail('no terminal') });
+  assert.equal(await login.start('codex'), 'logged_in');
+  assert.equal(calls.length, 0);
 });

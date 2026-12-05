@@ -769,6 +769,25 @@ def lock_or_busy(lock, wait):
             time.sleep(min(LOCK_POLL, left) if left is not None else LOCK_POLL)
 
 
+_HEAD_SCAN_BYTES = 8192  # 来源：沿用 export.py 原先读前 8KB 头过滤隔离来源
+
+
+def _load_datadir():
+    try:
+        import wikiroot  # noqa: PLC0415
+        return wikiroot.load_datadir(Path(__file__).resolve().parent.parent / "gate")
+    except ImportError:
+        return None
+
+
+def _is_isolated_source(dd, name, src, recs=None, iso=None):
+    try:
+        import wikiroot  # noqa: PLC0415
+    except ImportError:
+        return False
+    return wikiroot.is_isolated_source(dd, name, src, head_limit=_HEAD_SCAN_BYTES, recs=recs, iso=iso)
+
+
 def export(bot, out=OUT, wiki=None, wait=True):
     """`wiki`: the llm-wiki clone reading out/<bot> (default: the bot's own, only when writing to OUT). Its ingest
     lock is held for the whole export so no ingest run reads a file between its rewrite and its offset move."""
@@ -800,9 +819,15 @@ def export(bot, out=OUT, wiki=None, wait=True):
                         print(f"export {bot} settle {path}: {type(e).__name__}: {e}", file=sys.stderr)
             finally:
                 db.close()
+        dd = _load_datadir()
+        iso = dd.isolator() if dd else None
         for sub, name, src, reader in sources(bot):
             try:
+                if _is_isolated_source(dd, name, src, iso=iso):
+                    continue
                 recs = reader(src, wd)
+                if _is_isolated_source(dd, name, src, recs, iso=iso):
+                    continue
                 if not any(r["type"] == "user" for r in recs):
                     n["empty"] += 1
                     continue

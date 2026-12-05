@@ -122,6 +122,8 @@ type Config struct {
 	Management ManagementConfig `toml:"management"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Gate       GateConfig       `toml:"gate"`
+	// ChannelIsolation: per-channel memory and context isolation (default off; rules in <data_dir>/channel_isolation.json).
+	ChannelIsolation ChannelIsolationConfig `toml:"channel_isolation"`
 	// ReplyCheck: the reply-exit fact check (contrib/hooks/reply-check.py, #2259). The hook reads this section of
 	// config.toml itself on every reply; the bridge only shows and flips the switch.
 	ReplyCheck ReplyCheckConfig `toml:"reply_check"`
@@ -279,6 +281,12 @@ type GateConfig struct {
 	// needs the embedding service contrib/gate/embed_svc.py running. Default off (user 11-27「可配置项…默认关」).
 	Vector    bool   `toml:"vector,omitempty"`
 	VectorURL string `toml:"vector_url,omitempty"` // embedding service address; "" = DefaultGateVectorURL
+}
+
+// ChannelIsolationConfig controls per-channel memory and context isolation (default off).
+// Rules live in <data_dir>/channel_isolation.json (or CC_CHANNEL_ISOLATION).
+type ChannelIsolationConfig struct {
+	Enabled bool `toml:"enabled,omitempty"`
 }
 
 // ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read
@@ -4240,6 +4248,10 @@ type TeamReviewConfig struct {
 	Complex      string `toml:"complex,omitempty"`
 	SimpleModel  string `toml:"simple_model,omitempty"`
 	ComplexModel string `toml:"complex_model,omitempty"`
+	// AcceptModels: the models a workspace handback is accepted on, first one the acceptor's backend
+	// offers wins (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」). Empty = the default
+	// order in core (defaultAcceptModels).
+	AcceptModels []string `toml:"accept_models,omitempty"`
 }
 
 // GlobalSettingsUpdate holds fields to update in global config.

@@ -1,10 +1,10 @@
 {
   "version": 1,
   "fixtureVersion": 1,
-  "generatedAt": "2026-11-03T10:44:33.738Z",
+  "generatedAt": "2026-12-05T12:26:54.297Z",
   "platform": "darwin",
   "arch": "arm64",
-  "browser": "Chrome/156.0.8078.80",
+  "browser": "Chrome/158.0.8127.108",
   "fixedClock": "2026-11-03T14:40:00+08:00",
   "viewports": [
     "desktop",
@@ -22,5 +22,5 @@
   ],
   "pixelDelta": 16,
   "maxDiffRatio": 0.001,
-  "reason": "接 develop 4f935644：#888 频道页响应式布局与视觉令牌化改了页面——时间戳改成短时刻、手机顶栏加左右抽屉按钮、任务卡限宽与配色、房间高亮和成员列表间距变化。逐张对照新旧截图，无破图、无错位。"
+  "reason": "#2404 频道页改用 DSH 插件的 React 界面（plugin.mjs PAGE 壳 + /collab/assets），旧 page.html 删除；假数据消息改成真实格式（author_kind role），暗色走页面自己的 dsh-channels-scheme 开关"
 }

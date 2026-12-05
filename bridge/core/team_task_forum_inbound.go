@@ -188,6 +188,9 @@ func (e *Engine) prepareTaskForumReply(p Platform, msg *Message) bool {
 		return false
 	}
 	r.Chat = firstNonEmpty(r.Chat, taskForumChat(*it))
+	if IsChatDeniedForBot(e.dataDir, e.name, r.Chat, nil) {
+		return false
+	}
 	it.Chat = r.Chat
 	msg.SessionKey = r.Chat
 	if keys, ok := p.(ChannelSessionKeyer); ok {

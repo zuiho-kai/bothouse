@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/chenhg5/cc-connect/agent/antigravityhook"
 	"io"
 	"log/slog"
 	"os"
@@ -18,6 +17,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/chenhg5/cc-connect/agent/antigravityhook"
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
@@ -251,6 +253,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"setup":        runSetup,
 	"module":       runModule,
 	"features":     runFeatures,
+	"isolation":    runIsolation,
 	"rules":        runRules,
 }
 
@@ -1873,6 +1876,11 @@ Commands:
     format           Format the config file (alias: fmt)
     path             Print the resolved config file path
 
+  isolation          Manage per-channel memory and context isolation
+    status           Show isolation state and rules
+    enable/disable   Turn channel_isolation.enabled on or off in config.toml
+    set / remove     Configure blocked roles for a channel
+
   update             Check for updates and upgrade the binary (--pre for beta)
   check-update       Check if a newer version is available
   config-example     (deprecated: use 'config example' instead)
@@ -2081,6 +2089,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetProactiveOutbox(cfg.Proactive.Enabled != nil && *cfg.Proactive.Enabled,
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
+	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
 	// Session lifetime and context.
 	if proj.AutoCompress.Enabled != nil && *proj.AutoCompress.Enabled {
@@ -2517,10 +2526,7 @@ func usageLogSources(projects []config.ProjectConfig) []core.UsageLogSource {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
 		claudeDir = d
 	}
-	codexHome := filepath.Join(home, ".codex")
-	if d := os.Getenv("CODEX_HOME"); d != "" {
-		codexHome = d
-	}
+	codexHome := codexhome.Dir() // #2396: where Codex itself keeps it (on Windows not under %USERPROFILE%)
 	sources := []core.UsageLogSource{core.ClaudeCodeUsageSource{Dir: filepath.Join(claudeDir, "projects")}}
 	for _, h := range codexUsageHomes(codexHome, projects) {
 		sources = append(sources, core.CodexUsageSource{Home: h})

@@ -2789,6 +2789,14 @@ def mirror(db):
         log(f"mirror FAILED (will retry next run): {e}")
 
 
+def _iso_datadir():
+    return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
+
+
+def _is_isolated_transcript(path, dd=None, iso=None):
+    return wikiroot.is_isolated_source(dd or _iso_datadir(), path.stem, path, iso=iso)
+
+
 def ready(db, only=None, closed=()):
     """Sessions with new content that are idle ≥ IDLE_MIN, closed (hook / queue: no need to wait), or still active but
     last ingested ≥ IDLE_MIN ago (first seen that long ago when never ingested): only the tail past the offset goes in,
@@ -2796,8 +2804,12 @@ def ready(db, only=None, closed=()):
     User 2026-10-22「半小时力度的总结到wiki」: an always-busy bot session never went idle, so it waited for hours."""
     done = {sid: (off, at) for sid, off, at in db.execute("select id, offset, at from ingested")}
     now = time.time()
+    dd = _iso_datadir()
+    iso = dd.isolator() if dd else None
     for p in transcripts(live=True).values():
         if only and p.stem != only:
+            continue
+        if _is_isolated_transcript(p, dd, iso=iso):
             continue
         st = p.stat()
         off, at = done.get(p.stem, (0, None))
@@ -4382,9 +4394,10 @@ def review(db, deadline):
         except sqlite3.Error as e:
             log(f"review: can't read {host}: {e}")
     items = []
+    dd = _iso_datadir()
     for sid, end in spans:
         start, p = done.get(sid, 0), paths.get(sid)
-        if p is None or end <= start:
+        if p is None or end <= start or _is_isolated_transcript(p, dd):
             continue
         try:
             it = extract(p, start, end)
@@ -5120,11 +5133,12 @@ def dream(db, deadline):
         words = {}
     paths = list(transcripts(hosts=True).values())
     items, replies = [], []
+    dd = _iso_datadir()
     for p in paths if words is not None else ():
         st = p.stat()
         if st.st_mtime < since or done.get(p.stem, 0) >= st.st_size:
             continue
-        if scripted(p):  # scripted runs (replays, evals): not the user talking
+        if scripted(p) or _is_isolated_transcript(p, dd):  # scripted runs (replays, evals): not the user talking
             continue
         # sessions dream has never seen start at `since`, not at their first line (bot sessions run for months)
         try:

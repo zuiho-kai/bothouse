@@ -1,0 +1,92 @@
+/**
+ * #2404: what the 新手引导 and the install list show, from the guide slice and the members. Pure functions,
+ * ported from the old page (dsh/collab/page.html cliCard, cliCards, moreCards, starters, aiPromptText, renderFoot).
+ */
+import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
+import type { CliCheck, CliStatus } from './cli-source.ts'
+
+/** The four listed first (DSH CLI since 12-04); Gemini CLI only when it is installed here (user 12-03); the rest under 更多命令行. */
+export const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh'] as const
+
+/** = dsh/collab/roster.mjs CLI_NAMES; the check's `all[].label` wins when it has one. */
+export const CLI_LABEL: Readonly<Record<string, string>> = {
+  claude: 'Claude Code', codex: 'Codex CLI', gemini: 'Gemini CLI', antigravity: 'Antigravity CLI', dsh: 'DSH CLI', deepseek: 'DeepSeek',
+}
+
+/** Each CLI's own icon, as served from dsh/collab/avatars (the old page's BRAND + avatarFamily for a cli). */
+const BRAND_OF: Readonly<Record<string, string>> = {
+  claude: 'brand-claude', codex: 'brand-openai', dsh: 'brand-deepseek', deepseek: 'brand-deepseek', gemini: 'brand-gemini', antigravity: 'brand-gemini', grok: 'brand-grok',
+  opencode: 'brand-opencode', cursor: 'brand-cursor', copilot: 'brand-copilot', kimi: 'brand-kimi', qoder: 'brand-qoder', iflow: 'brand-iflow', pi: 'brand-pi', workbuddy: 'brand-workbuddy',
+}
+
+/** `collab/avatars/<slug>.png` for a CLI, or undefined when it has no icon. */
+export function cliIcon(cli: string): string | undefined {
+  const slug = BRAND_OF[cli]
+  return slug === undefined ? undefined : `collab/avatars/${slug}.png`
+}
+
+export type CliKind = 'scan' | 'missing' | 'login' | 'connect' | 'ready'
+
+/** One row: one CLI, where it stands, and the member that runs on it. */
+export interface CliCard {
+  readonly cli: string
+  readonly label: string
+  readonly kind: CliKind
+  readonly member?: ChannelMember
+}
+
+export const agentOf = (members: readonly ChannelMember[], cli: string): ChannelMember | undefined =>
+  members.find(m => m.kind !== 'human' && (m.cli as string | undefined) === cli)
+
+export function cliLabel(check: CliCheck | null, cli: string): string {
+  return check?.all?.find(a => a.cli === cli)?.label ?? CLI_LABEL[cli] ?? cli
+}
+
+/** Old page cliCard: installed? logged in? a member yet? */
+export function cliCard(check: CliCheck | null, members: readonly ChannelMember[], cli: string): CliCard {
+  const member = agentOf(members, cli)
+  const label = cliLabel(check, cli)
+  if (check === null) return { cli, label, kind: 'scan', member }
+  const c: CliStatus | undefined = check.all?.find(x => x.cli === cli) ?? check.clis.find(x => x.cli === cli)
+  if (c?.installed !== true) return { cli, label, kind: 'missing', member }
+  if ((member?.login !== undefined && member.login !== '') || c.login === 'not_logged_in') return { cli, label, kind: 'login', member }
+  if (member === undefined) return { cli, label, kind: check.clis.some(x => x.cli === cli) ? 'scan' : 'connect' }
+  return { cli, label, kind: 'ready', member }
+}
+
+/** The rows listed first: the four, plus Gemini CLI when it is installed. */
+export function cliCards(check: CliCheck | null, members: readonly ChannelMember[]): CliCard[] {
+  const gem = (check?.all ?? check?.clis)?.some(c => c.cli === 'gemini' && c.installed) === true
+  return [...GUIDE_CLIS, ...(gem ? ['gemini'] : [])].map(cli => cliCard(check, members, cli))
+}
+
+/** 更多命令行: every other CLI the bridge supports. */
+export function moreCards(check: CliCheck | null, members: readonly ChannelMember[]): CliCard[] {
+  const top = new Set(cliCards(check, members).map(c => c.cli))
+  return (check?.all ?? []).filter(a => !top.has(a.cli)).map(a => cliCard(check, members, a.cli))
+}
+
+/** Someone (the owner or a member) has said something in this channel; system notices do not count. */
+export const talked = (messages: readonly ChannelMessage[]): boolean => messages.some(m => m.author_kind !== 'system')
+
+/**
+ * The guide's counted steps: 连接一个 AI 队友 and 发第一条消息 (the old page folded the guide once both were true,
+ * #2353 走查 19: with one CLI installed the others stay 未安装 for good, so 「all ready」 can not be the bar).
+ */
+export function guideProgress(cards: readonly CliCard[], messages: readonly ChannelMessage[]): { done: number; total: number } {
+  const steps = [cards.some(c => c.kind === 'ready'), talked(messages)]
+  return { done: steps.filter(Boolean).length, total: steps.length }
+}
+
+/** The bottom-left line (old renderFoot): installed of listed, and how many can be used. */
+export function readiness(cards: readonly CliCard[]): { ready: number; installed: number; total: number } {
+  return { ready: cards.filter(c => c.kind === 'ready').length, installed: cards.filter(c => c.kind !== 'missing').length, total: cards.length }
+}
+
+/** 发第一条消息: a line that @-mentions a connected member (old page starters()[0]). */
+export function firstMessage(members: readonly ChannelMember[]): string | undefined {
+  const agents = members.filter(m => m.kind !== 'human')
+  if (agents.length === 0) return undefined
+  const a = ['claude', 'codex', 'antigravity', 'gemini'].map(cli => agentOf(members, cli)).find(Boolean) ?? agents[0]!
+  return a.name
+}

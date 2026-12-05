@@ -6,6 +6,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHECK_POLL_MS } from './bridge.mjs';
+import { userHome } from './cli-accounts.mjs';
 
 /** The CLI's own login, run with no terminal. Gemini has no login subcommand: a one-shot run asks to sign in first. */
 export const LOGIN_ARGS = { claude: ['auth', 'login'], codex: ['login'], gemini: ['-p', 'hi'] };
@@ -176,10 +177,13 @@ export class CliLogin {
       // #2279: Antigravity CLI (agy) has no login to run in the background: its own window asks to sign in.
       if (!LOGIN_ARGS[cli]) { fallBack('no background login'); return; }
       if (cli === 'gemini') {
-        try { geminiChooseGoogle(env.GEMINI_CLI_HOME || env.HOME || env.USERPROFILE); } catch {}
+        try { geminiChooseGoogle(env.GEMINI_CLI_HOME || userHome(env, this.platform)); } catch {} // #2397: the home Gemini CLI reads
       }
-      located.then(path => {
+      // #2396: Codex CLI and the Codex desktop app share one login (the same auth.json in Codex's own folder): a
+      // login run while one is there replaces the desktop app's. Already logged in: nothing to run.
+      Promise.all([located, this.#loggedIn(cli, check)]).then(([path, already]) => {
         if (done) return;
+        if (already) { finish('logged_in'); return; }
         // Windows: the CLIs are npm .cmd shims, started through the shell (fixed arguments, nothing from the user);
         // the shell splits an unquoted path at its spaces.
         const win = this.platform === 'win32';

@@ -47,7 +47,8 @@ it.each([true, false])('injects channel actions and uses the settings shell when
     expect(Object.keys(injected).filter(key => key !== 'hooks' && key !== 'openModelSettings').sort())
       .toEqual(Object.keys(channels.actions).sort())
     for (const [name, action] of Object.entries(channels.actions)) {
-      expect(injected[name as keyof typeof channels.actions], name).toBeTypeOf('function')
+      // #2404: `guide` is the 新手引导 / 安装 action group (an object of functions).
+      expect(injected[name as keyof typeof channels.actions], name).toBeTypeOf(name === 'guide' ? 'object' : 'function')
       expect(injected[name as keyof typeof channels.actions], name).toBe(action)
     }
   } finally {

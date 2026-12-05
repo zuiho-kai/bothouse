@@ -27,6 +27,7 @@ import { detectClis, handler as clisHandler } from './clis.mjs';
 import { LeadState } from './lead-state.mjs';
 import { Attachments, DEFAULT_MAX_UPLOAD_BYTES, INLINE_IMAGE, MAX_BOT_ATTACHMENT_BYTES, formatBytes } from './attachments.mjs';
 import { DeskEvents, DESK_NAMES_FILE, deskRoute } from './desk.mjs';
+import { chatTasks } from './bridge-tasks.mjs';
 import { wikiGalaxyRoute } from './wiki-galaxy.mjs';
 import { defaultBridgeConfig, leadFile as bridgeLeadFile } from './bridge-files.mjs';
 import { panelRoute } from './panel.mjs';
@@ -42,9 +43,55 @@ export const inject = [
   'sessionPersistence',
 ];
 
-const PAGE = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
 // #131: 「其他电脑」page — pair this DSH with another one by a one-time number.
 const DEVICES_PAGE = readFileSync(new URL('./devices.html', import.meta.url), 'utf8');
+// #2404: the channel page (/collab) is client-ui-discord's ChannelsPage built as one browser script
+// (tsdown.config.ts third entry); the old hand-written page.html is gone. The shell sets <base> to the prefix
+// the page sits under ('' direct, '/dsh' through the panel proxy) so app.js's relative 'collab/api/...' calls and the two
+// files below resolve either way. The files are read per request: a checkout that has not built lib/ yet
+// still serves /collab, and a rebuild shows up without a restart.
+const NEXT_DIR = new URL('../packages/client-ui-discord/lib/standalone/', import.meta.url);
+const NEXT_FILES = { '/collab/assets/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/collab/assets/style.css': ['style.css', 'text/css; charset=utf-8'] };
+export const PAGE = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bothouse 频道</title>
+<script>
+(function () {
+  var root = (location.pathname.match(/^(.*?)\\/collab(?:\\/|$)/) || ['', ''])[1];
+  // Another computer's page driven from here (pairing.mjs remoteProxyRoute): its 'collab/...' calls go
+  // through the mount, which forwards '<mount>/collab/...' as the other side's '/collab/...'.
+  var remote = location.pathname.match(/^(.*?\\/collab\\/remote\\/[0-9a-f-]{36})(?:\\/|$)/);
+  var base = document.createElement('base');
+  base.href = (remote ? remote[1] : root) + '/';
+  document.head.appendChild(base);
+  var link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'collab/assets/style.css';
+  document.head.appendChild(link);
+})();
+</script>
+<style>html, body, #root { height: 100%; margin: 0; }</style>
+</head>
+<body>
+<div id="root"></div>
+<!-- Added by script, not <script src>: the preload scanner would fetch a static src against the page URL
+     (/collab/collab/assets/app.js, 404) before the <base> above exists. -->
+<script>var s = document.createElement('script'); s.src = 'collab/assets/app.js'; document.body.appendChild(s);</script>
+</body>
+</html>
+`;
+
+function nextFile(res, path) {
+  const [name, type] = NEXT_FILES[path];
+  let body;
+  try { body = readFileSync(new URL(name, NEXT_DIR)); } catch {
+    return text(res, 404, 'text/plain; charset=utf-8', `${name} 还没构建：cd dsh/packages/client-ui-discord && pnpm run bundle`);
+  }
+  return text(res, 200, type, body);
+}
 const MAX_BODY = 256 * 1024;
 // #144: a message POST may carry base64 attachments. Same cap as the bot WebSocket
 // maxPayload below (8 MiB), so a message that is accepted here still fits in the frame
@@ -309,6 +356,7 @@ export async function apply(ctx, rawConfig) {
   } });
   // #2230: more than one account per CLI, one picked per CLI (its members all run with it).
   const accounts = r.accounts = new CliAccounts({ dataDir: config.dataDir, login: cliLogin, env: bridge.env, logger: ctx.logger,
+    found: async cli => (await bridge.localClis())?.find(c => c?.agent_type === AGENT[cli])?.home || undefined,
     onChange: () => hub.emit({ type: 'accounts' }) });
   const pushAccount = (m) => { if (ACCOUNT_CLIS[m.cli]) bridge.accountHome(m.id, accounts.activeHome(m.cli)).catch(() => {}); };
   gateway.onAdmit = (m) => { if (m.kind === 'dsh' || m.kind === undefined) { const row = store.members().find(x => x.id === m.id); if (row) pushAccount(row); } };
@@ -578,6 +626,18 @@ export async function apply(ctx, rawConfig) {
       if (remote !== undefined) return remote;
     }
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
+    if (Object.hasOwn(NEXT_FILES, path) && req.method === 'GET') return nextFile(res, path);
+    // #2404: the channel's task board, the bridge's own board (GET /team/board) placed and stated by the bridge.
+    // Not in guestMay: a guest gets 403. The bridge down or off = an empty board, not an error.
+    const tasksOf = /^\/collab\/api\/rooms\/([1-9]\d*)\/tasks$/.exec(path);
+    if (tasksOf !== null && req.method === 'GET') {
+      const roomId = Number(tasksOf[1]);
+      if (store.room(roomId) === undefined) return json(res, 404, { error: '频道不存在' });
+      const chatId = store.settingsRoom(roomId);
+      const chatOf = id => (store.room(id) === undefined ? undefined : store.settingsRoom(id));
+      return r.bridge.teamBoard().then(items => json(res, 200, { chat_id: chatId,
+        tasks: chatTasks(items, { chatId, chatOf, members: hub.memberView() }) }));
+    }
     if (path === '/collab/api/personas' && req.method === 'GET') return r.bridge.personas(url.searchParams.get('lang') ?? 'zh').then(list => json(res, 200, list));
     if (path === '/collab/api/state' && req.method === 'GET') {
       if (guest(req)) {
@@ -857,7 +917,7 @@ export async function apply(ctx, rawConfig) {
       const cli = String(body?.cli ?? '');
       if (!ACCOUNT_CLIS[cli]) throw new CollabError('bad-request', '只有 Claude Code、Codex CLI、Gemini CLI 能切账号');
       let dir;
-      try { dir = r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
+      try { dir = await r.accounts.select(cli, body?.id || null); } catch (e) { throw new CollabError('bad-request', e.message); }
       const members = store.members().filter(x => x.cli === cli);
       const took = await Promise.all(members.map(x => r.bridge.accountHome(x.id, dir)));
       return { cli, active: body?.id || null, members: members.length, applied: took.filter(Boolean).length };
@@ -961,6 +1021,8 @@ export function nextAutoLead(hub, leadState) {
 
 export function guestMay(method, path, hidden) {
   if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
+  // #2404: the new channel page and its two files, open to whoever may open /collab.
+  if (method === 'GET' && (path === '/collab/assets/app.js' || path === '/collab/assets/style.css')) return true;
   if (method === 'GET' && (/^\/collab\/avatars\/(uploads\/)?[a-z0-9_-]+\.png$/.test(path) || /^\/collab\/api\/attachments\/[0-9a-f-]{36}$/.test(path))) return true;
   if (method === 'POST' && path === '/collab/api/attachments') return true;
   const room = /^\/collab\/api\/rooms\/(\d+)\/(messages|mode)$/.exec(path);

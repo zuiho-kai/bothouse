@@ -18,6 +18,10 @@ import collections, hashlib, json, math, os, re, sqlite3, sys, threading, time, 
 from pathlib import Path
 
 try:
+    import datadir
+except ImportError:
+    datadir = None
+try:
     import lead  # 主角色切换（gate 目录里有）；hooks/wiki-context.py 只装了 ctxsvc + wiki_search，没有就不附身份段
 except ImportError:
     lead = None
@@ -506,12 +510,15 @@ def _compute_profiles(log):
     if not log.exists():
         return {}
     by, glob, nch = {}, collections.Counter(), 0
+    iso = datadir.isolator() if datadir else None
     try:
         for ln in log.read_text(encoding="utf-8", errors="ignore").split("\n"):
             if not ln.strip():
                 continue
             r = json.loads(ln)
             if not isinstance(r, dict) or not r.get("user") or str(r.get("key", "")).startswith("test:"):
+                continue
+            if iso and iso.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
                 continue
             seen = set()
             for ref in r.get("refs") or []:
@@ -1100,20 +1107,22 @@ def _context(req):
     # 主角色切换过就附上主/次身份段（lead.py）。cc-connect 按 path 每个会话只推一次，path 里带切换时间，
     # 所以每次切换后每个角色的下一轮各收到一次（only_new 按 path+desc 整块去重）（用户 2026-10-21「这个我预期可以一句话去换」）
     bot = req.get("bot") or ""
+    key = req.get("key") or ""
+    if datadir and datadir.is_chat_denied(bot, key):
+        return {"wiki": []}
     who = lead.identity(bot) if lead else None
     pb = lead.playbook(bot) if lead else None  # 团队工作手册，谁回话都附（lead.playbook，#2255）
-    dm = lead.dept_manager(bot, ws_task(req.get("key") or "")) if lead else None  # 工作区里有活才有：部门经理做法
+    dm = lead.dept_manager(bot, ws_task(key)) if lead else None  # 工作区里有活才有：部门经理做法
     text = req.get("text") or ""
     kq = kickoff_query(text)  # 开工那一轮：拿活本身（任务那句 + 交接的用户原话、总目标）去搜，不拿开工套话
     skip = set(search.toks(kickoff_boiler(text))) if kq else None  # 提示里已经带着的规矩这一轮不占名额
-    tq = kq or turn_query(text, req.get("key") or "")  # 推页和经验用：这轮 + 前两轮作者的话（定案块仍只看这轮，它要判开工）
+    tq = kq or turn_query(text, key)  # 推页和经验用：这轮 + 前两轮作者的话（定案块仍只看这轮，它要判开工）
     own = role_wiki(bot) if WIKI is not None else None  # GATE_WIKI=off/空 = 什么 wiki 都不推，角色 wiki 也不查
-    key = req.get("key") or ""
     need = kq or query(text)  # 相关度下限按这句话判（开工轮按活本身，不按开工套话）
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     if WIKI is None:
-        return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(req.get("key") or "")}, req)
+        return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
     if hits and kq is None and exp_is_user(text) and req.get("sender") != "":
         tq, need, focus, skip_hits = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
         if skip_hits:
@@ -1129,7 +1138,7 @@ def _context(req):
     # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
     head = ([x for x in (who, pb, dm) if x] + _timed("caps", memory_caps, roots, own) + _timed("standing", standing_items, roots)
             + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
-            + _timed("board", board_items, key) + _timed("proposal", proposal_items, text, bot, key))
+            + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key))
     dec = _timed("decision", decision_items, text, key, notices)
     found, mine = _search_wait(sfut) if sfut else ([], [])
     out = {"wiki": head + found + mine + dec
@@ -1479,13 +1488,16 @@ def corrected_items(bot, key):
     except OSError:  # 还没封存过
         return []
     mark = _ingest_mark()
-    rows = []
+    rows, iso = [], (datadir.isolator() if datadir else None)
     for line in raw.splitlines():
         try:
             r = json.loads(line)
         except ValueError:
             continue
         if r.get("bot", "") != bot or r.get("key") == key or not r.get("at", 0) > mark:
+            continue
+        if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
+                    or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
             continue
         rows += [{"id": "txt:" + hashlib.sha1(x.encode()).hexdigest()[:16], "text": "- " + x, "group": ""} for x in r.get("lines") or []]
     if not rows:
@@ -1623,9 +1635,11 @@ def proposal_items(text, bot="", key=""):
     每行一个编号，同一会话推过的行 PUSH_GAP 轮内不重推；不算 wiki 命中条数。"""
     if EXISTING is None or not exp_is_user(text) or ws_task(key) is not None:
         return []
+    if datadir and datadir.is_chat_denied(bot, key):
+        return []
     # 12-02 不再只给主角色：方案是谁回话谁写，lead.json 记了鲸鱼娘当主后橘从 11-22 起一直收不到这块（#2255 根因）
     try:
-        rows = EXISTING.proposal_listing(query(text))
+        rows = EXISTING.proposal_listing(query(text), bot=bot, key=key)
     except Exception:  # 清单出错只少这一块
         return []
     if not rows:
@@ -1646,23 +1660,24 @@ def ws_task(key=""):
     return min(ids) if ids else None
 
 
-def board_items(key=""):
+def board_items(key="", bot=""):
     """任务板附上（board.py）：只列本会话频道的条目（board.visible_here，同 board list，#836），别处的只计数（用户 2026-10-28「工作区的任务板
     又长又臭」，方案第 4 条）；全表用 board 命令看。path 带内容指纹：cc-connect 同一 path 每个会话只推一次
     （gate.go turnContext），所以板子不变不重复推，一变每个 bot 下一轮各收到一次新板（用户 2026-10-22「他应该能看到为什么从开始找」）。"""
     if board is None or not board._path("board.jsonl").exists():  # 没用过任务板就不附（板子清空后文件还在，照推「没有进行中的事」）
         return []
     try:
-        its = board.items()
+        iso = datadir.isolator() if datadir else None
+        its = [i for i in board.items() if not (iso and iso.is_item_denied(i, bot))]
     except Exception:  # 板子读坏了不挡推页
         return []
-    shown = [i for i in its if board.visible_here(i, key) and not i.get("backlog")]  # 同 board list（#836）
+    shown = [i for i in its if board.visible_here(i, key, bot=bot, iso=iso) and not i.get("backlog")]  # 同 board list（#836）
     rest = [i for i in its if i not in shown and not i.get("backlog")]
     ls = [board.fmt(i) for i in shown]
     run = sum(1 for i in rest if not i.get("paused"))
     if rest:
         ls.append(f"别的频道还有 {run} 件在做、{len(rest) - run} 件暂停，到派活的频道处理（board list --all 看全表）")
-    back = sum(1 for i in its if i.get("backlog"))
+    back = sum(1 for i in its if i.get("backlog") and board.visible_here(i, key, bot=bot, iso=iso))
     if back:  # 待办不占每轮上下文，只报个数（用户 2026-11-05「任务板怎么还有一堆任务」）
         ls.append(f"另有 {back} 件待办（board backlog 看，不着急）")
     body = "\n".join(ls) or "现在没有进行中的事"
@@ -1803,15 +1818,21 @@ def stash(cid, body):
             os.utime(f)
             return
         d.mkdir(parents=True, exist_ok=True)
+        txt = body() if callable(body) else body
+        chats = sorted({c for c in (datadir.matched_isolated_chats(txt) if datadir else []) if c and c != "isolated"})
         tmp = f.with_suffix(f".{os.getpid()}.tmp")
-        tmp.write_text(body() if callable(body) else body, encoding="utf-8")
+        tmp.write_text(txt, encoding="utf-8")
         os.replace(tmp, f)
+        if chats:
+            payload = {"chat": chats[0]} if len(chats) == 1 else {"chats": chats}
+            f.with_suffix(".scope").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         if time.time() - _pruned[0] > 3600:
             _pruned[0] = time.time()
             old = time.time() - STORE_KEEP_DAYS * 86400
             for x in d.glob("*.md"):
                 if x.stat().st_mtime < old:
                     x.unlink(missing_ok=True)
+                    x.with_suffix(".scope").unlink(missing_ok=True)
     except OSError:
         pass
 
@@ -2131,6 +2152,8 @@ def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=No
     """sender = 桥给的这轮发话人（core/gate.go turnContext，personKey）：空串 = 没有人发话（定时任务、计时器、交接、
     机器人转发），这轮不算用户轮，即使文字不像套话（「先读 …brief.md」「看门：…」这类定时提示，11-30 查到占了 user 轮）。
     None = 调用方没给（DSH、终端 hook），照旧只按文字判。ms = 这轮 /context 用了多少毫秒（桥等 4 秒，超了这条推送其实没送到）。"""
+    if datadir and datadir.isolated_chat_of(key):
+        return
     it = exp_task(key) if not bot else None
     rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "key": key, "bot": bot, "user": exp_is_user(text) and sender != "",
            "task": it.get("id") if it else None, "q": query(text)[:600], "refs": _refs(items)}
