@@ -735,6 +735,11 @@ func matchAliasAt(text string, i int, list []mentionAlias) (string, string) {
 		if !strings.HasPrefix(text[i:], a.alias) {
 			continue
 		}
+		if i > 0 && text[i-1] == '<' && isBareNumericMention(a.alias) {
+			// "@1001" inside "<@1001>": that is the angle form's own call, and its word-glue check
+			// ("x<@1001>y" calls nobody, the channel page agrees) must not be bypassed by the bare alias.
+			continue
+		}
 		end := i + len(a.alias)
 		if isWordByte(a.alias[len(a.alias)-1]) && end < len(text) && isWordByte(text[end]) {
 			continue
@@ -742,6 +747,19 @@ func matchAliasAt(text string, i int, list []mentionAlias) (string, string) {
 		return a.alias, a.id
 	}
 	return "", ""
+}
+
+// isBareNumericMention: "@" followed only by digits (a member's numeric mention id written without <>).
+func isBareNumericMention(alias string) bool {
+	if len(alias) < 2 || alias[0] != '@' {
+		return false
+	}
+	for i := 1; i < len(alias); i++ {
+		if alias[i] < '0' || alias[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // mentionedIDs: member ids @-mentioned in text.
