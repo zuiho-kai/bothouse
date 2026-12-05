@@ -395,6 +395,9 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     if c.returncode != 0:
         sys.exit(f"ws-up: 草稿没过检查，没有交回（草稿在 {draft}，改它后跑 ws-up --notes {notes_ref} --report {draft}）：\n"
                  f"{(c.stdout + c.stderr).strip()}")
+    for ln in c.stdout.splitlines():  # #2410：检查器替草稿做掉的事（补卡点对账、折叠超句、共用证据），草稿文件已改
+        if ln.startswith("程序已处理："):
+            print("ws-up: " + ln, file=sys.stderr)
     for stop in (_read_gate.report_block(path, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
                  _local.call("report_block", path, draft, failed)):
         if stop:
