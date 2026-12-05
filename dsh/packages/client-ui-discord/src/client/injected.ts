@@ -45,5 +45,7 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     retryMessage: channels.actions.retryMessage,
     editMessage: channels.actions.editMessage,
     withdrawMessage: channels.actions.withdrawMessage,
+    // #2404: 新手引导 / 安装 (guide/), shown wherever the host answers /collab/api/clis/check.
+    guide: channels.actions.guide,
   }
 }

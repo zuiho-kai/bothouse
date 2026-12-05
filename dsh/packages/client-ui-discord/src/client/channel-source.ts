@@ -8,6 +8,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from './locales.ts'
 import { randomUUID } from './uuid.ts'
+import { createCliGuide, NO_GUIDE, type GuideActions, type GuideData } from './guide/cli-source.ts'
 
 /** One stored channel message, as the collab service serializes it. */
 export interface ChannelMessage {
@@ -363,10 +364,18 @@ export interface ChannelSnapshot {
   readonly maxUploadBytes?: number
   /** #1445: the service's message-text cap in characters (`max_text_chars`), read back from `/collab/api/state`. */
   readonly maxTextChars?: number
+  /** #2404: the 新手引导 / 安装 slice (guide/cli-source.ts); absent until the first check. */
+  readonly guide?: GuideData
+  /** #2404: this page is a friend's (guest) page: no guide, no installs. */
+  readonly guest?: boolean
+  /** #2404: this page runs on the machine itself (`local` in /collab/api/state): it can open 手机与其他设备. */
+  readonly local?: boolean
 }
 
 /** Actions the panel can take; each returns once the service answered. */
 export interface ChannelActions {
+  /** #2404: 新手引导 / 安装 (check, install, log in, connect, 接 API). */
+  readonly guide: GuideActions
   reviewTask(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
   terminateTask?(id: number, action: 'cancel' | 'supersede', reason: string, supersededBy?: number): Promise<void>
   /** #1016 转任务: put a message on the task board for `owner`. The DSH channel host has none since #1662 (the board is the bridge's). */
@@ -462,6 +471,7 @@ type ServiceEvent =
   | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number }
   | { readonly type: 'task'; readonly task: ChannelTask; readonly chat_id: number }
   | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null }
+  | { readonly type: 'clis'; readonly cli: string }
 
 const INITIAL: ChannelSnapshot = {
   phase: 'idle', error: undefined, rooms: [], roomId: undefined, members: [], thinking: {}, messages: [], leadId: null, tasks: [], taskChat: undefined,
@@ -737,6 +747,16 @@ export function createChannelSource(transport: ChannelTransport): {
     return await response.json() as T
   }
 
+  // #2404: the guide's slice lives here so a refresh (which rebuilds the snapshot) keeps it.
+  let guideData: GuideData = NO_GUIDE
+  const guide = createCliGuide({
+    request,
+    get: () => guideData,
+    set: (next) => { guideData = next; set({ guide: next }) },
+    delay: ms => transport.delay?.(ms) ?? new Promise(resolve => setTimeout(resolve, ms)),
+    alive: () => lifetime !== undefined,
+  })
+
   /**
    * #216: a 404 from the channel service means one of two things — no service is configured,
    * or another DSH on this machine already holds the channel data and its plugin refused to
@@ -843,6 +863,7 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const onEvent = (event: ServiceEvent): void => {
+    if (event.type === 'clis') { guide.onClisEvent(event.cli); return }
     pending?.events.push(event)
     set(applyEvent(snapshot, event))
   }
@@ -884,7 +905,7 @@ export function createChannelSource(transport: ChannelTransport): {
     const previous = snapshot
     const current = (): boolean => lifetime === owner && pending === read && !read.controller.signal.aborted
     try {
-      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; max_upload_bytes?: number; max_text_chars?: number }>(
+      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; max_upload_bytes?: number; max_text_chars?: number; guest?: boolean; local?: boolean }>(
         'collab/api/state', { signal: read.controller.signal },
       )
       if (!current()) return
@@ -972,6 +993,7 @@ export function createChannelSource(transport: ChannelTransport): {
         maxTextChars: textLimit,
         tasks: keepBoard ? previous.tasks : [], taskChat: keepBoard ? previous.taskChat : undefined,
         outbox: outbox.filter(entry => entry.roomId === roomId),
+        guide: guideData, guest: state.guest === true, local: state.local,
       }
       for (const row of rows) newestSeen = Math.max(newestSeen, row.id)
       if (roomId !== undefined) unreadIds.delete(String(roomId))
@@ -1168,6 +1190,7 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const actions: ChannelActions = {
+    guide,
     uploadAttachment: upload,
     async reviewTask(id, verdict, note) {
       const { task } = await request<{ task: ChannelTask }>(`collab/api/tasks/${id}/review`, json('POST', { verdict, note }))
