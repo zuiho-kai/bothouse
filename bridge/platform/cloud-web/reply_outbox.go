@@ -62,16 +62,19 @@ type replyOutbox struct {
 	items []pendingFinalReply
 }
 
+// replyOutboxPath names the file after project and platform, so two cloud_web platforms of
+// one project (two gateways) never share or clear each other's queue (#2618, from #2666).
 func replyOutboxPath(dataDir, name, project string) string {
-	key := strings.TrimSpace(project)
-	if key == "" {
-		key = strings.TrimSpace(name)
-	}
-	if key == "" {
-		key = "cloud_web"
+	return filepath.Join(dataDir, "cloudweb-outbox", outboxFileKey(project, "default")+"-"+outboxFileKey(name, "cloud_web")+".json")
+}
+
+func outboxFileKey(s, fallback string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		s = fallback
 	}
 	var b strings.Builder
-	for _, r := range key {
+	for _, r := range s {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
 			b.WriteRune(r)
@@ -79,7 +82,7 @@ func replyOutboxPath(dataDir, name, project string) string {
 			b.WriteByte('_')
 		}
 	}
-	return filepath.Join(dataDir, "cloudweb-outbox", b.String()+".json")
+	return b.String()
 }
 
 func newReplyOutbox(path string) *replyOutbox {
@@ -111,7 +114,11 @@ func (o *replyOutbox) load() {
 	if o.pruneLocked() {
 		_ = o.saveLocked()
 	}
+	n := len(o.items)
 	o.mu.Unlock()
+	if n > 0 {
+		slog.Info("cloud_web: final replies waiting from before restart", "count", n, "path", o.path)
+	}
 }
 
 func (o *replyOutbox) nowTime() time.Time {
@@ -361,11 +368,19 @@ func (p *Platform) flushReplyOutboxCtx(ctx context.Context) {
 			return
 		}
 		id, err := wait(p.outboxAckWait())
-		if err != nil || id == "" {
+		if err != nil {
 			slog.Warn("cloud_web: final reply ack missed, keeping in outbox for reconnect", "ref_id", entry.RefID, "error", err)
 			return
 		}
 		p.outbox.Ack(entry.RefID)
+		if id == "" {
+			// The gateway answered but stored nothing (room gone, empty text). Resending cannot
+			// change that, and keeping it at the head would hold every later final reply back
+			// until the TTL (from #2666).
+			p.outboxRecorders.Delete(entry.RefID)
+			slog.Warn("cloud_web: gateway did not store final reply, dropped from outbox", "ref_id", entry.RefID)
+			continue
+		}
 		if v, ok := p.outboxRecorders.LoadAndDelete(entry.RefID); ok {
 			if record, ok := v.(func(string)); ok && record != nil {
 				record(id)
