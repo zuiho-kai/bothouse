@@ -462,11 +462,28 @@ export class Bridge {
     const members = this.members();
     if (members.length === 0 && remove.length === 0) { this.endPrep({ stage: 'stopped' }); return; }
     this.progress({ stage: 'apply' });
-    const req = applyRequest(members, { url, token: this.token, lead: this.lead(), remove });
     const before = this.configText();
-    const r = await run(bin, this.cli(['setup', 'apply', '--json', '-']), { input: JSON.stringify(req), timeout: APPLY_TIMEOUT_MS, log: join(this.dataDir, 'bothouse-apply.log'), env: this.env });
-    let res;
-    try { res = JSON.parse(r.out.slice(r.out.indexOf('{'))); } catch { res = undefined; }
+    const applyOnce = async (list) => {
+      const lead = this.lead(), req = applyRequest(list, { url, token: this.token, lead: list.some(m => m.id === lead) ? lead : undefined, remove });
+      const r = await run(bin, this.cli(['setup', 'apply', '--json', '-']), { input: JSON.stringify(req), timeout: APPLY_TIMEOUT_MS, log: join(this.dataDir, 'bothouse-apply.log'), env: this.env });
+      let res;
+      try { res = JSON.parse(r.out.slice(r.out.indexOf('{'))); } catch { res = undefined; }
+      return { r, res };
+    };
+    let { r, res } = await applyOnce(members);
+    // #2380: DSH CLI joins by itself now (like Gemini CLI); with no DeepSeek key the bridge refuses the whole apply,
+    // which left every other member unwritten. The others are written without it, and it shows 需登录 like a CLI not
+    // logged in (blockingItems); the key watch applies again with it once the key is there.
+    this.keyless = new Set();
+    const keyless = members.filter(m => m.cli === 'dsh'), rest = members.filter(m => m.cli !== 'dsh');
+    if (res?.saved !== true && res?.error_code === 'dsh_no_key' && keyless.length && rest.length) {
+      ({ r, res } = await applyOnce(rest));
+      if (res?.saved === true) {
+        this.keyless = new Set(keyless.map(m => m.id));
+        res.warnings = [...(res.warnings ?? []), { blocking: true, code: 'agent_not_logged_in', project: keyless.map(m => m.id).join(','), message: `${keyless.map(m => m.name).join('、')} 尚未填写 DeepSeek API Key` }];
+        this.watchKey();
+      }
+    }
     // saved = the roles are written; its warnings (a CLI not logged in…) are for the user, the roles still run.
     if (res?.saved !== true) {
       this.logger?.warn?.('conest-collab: bothouse setup apply failed: %s', res?.error ?? r.out.slice(-500));
@@ -561,7 +578,7 @@ export class Bridge {
         items.push({ key: 'gate', ok: gate?.running === true, pending, why: gate?.running === true ? '' : `${pending ? '记忆服务还在准备' : '记忆服务没起来'}：${GATE_REASONS[why] ?? (why || '原因不明')}` });
       }
       items.push({ key: 'wiki', ok: wiki === '', why: wiki === '' ? '' : `记忆 wiki 没建好：${wiki}` });
-      const offline = this.members().filter(m => !this.online(m.id)).map(m => m.name);
+      const offline = this.members().filter(m => !this.online(m.id) && !this.keyless?.has(m.id)).map(m => m.name); // #2380: left out for no key: 需登录, not 没连上
       items.push({ key: 'members', ok: offline.length === 0, why: offline.length === 0 ? '' : `成员没连上：${offline.join('、')}` });
       // The wiki and the blocking warnings are what the apply found; waiting does not change them.
       // #2362: an item still preparing does not hold the members back; followPending waits for it.
