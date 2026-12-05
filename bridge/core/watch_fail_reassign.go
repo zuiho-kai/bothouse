@@ -49,7 +49,7 @@ func (e *Engine) reassignFailedWork(a idleAssignment, h TeamHandoff) bool {
 // failedWork: the quota-takeover record of a's work (its board item, else its handoff).
 func (e *Engine) failedWork(a idleAssignment, h TeamHandoff) (quotaWork, bool) {
 	board := h.Board // #699 D: the id the claim recorded, never a number read from the title
-	for _, w := range e.quotaWorkItemsOpt(true) {
+	for _, w := range quotaWorkItemsOpt(e, true) {
 		if w.Task != "" {
 			continue // a public task's owner moves with its handoff, not on its own
 		}

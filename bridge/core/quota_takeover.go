@@ -43,12 +43,12 @@ func (e *Engine) quotaOwns(owner string) bool {
 	return false
 }
 
-func (e *Engine) quotaWorkItems() []quotaWork { return e.quotaWorkItemsOpt(false) }
+func (e *Engine) quotaWorkItems() []quotaWork { return quotaWorkItemsOpt(e, false) }
 
 // quotaWorkItemsOpt lists the takeover candidates. withReported keeps watches that already reported
 // (gave up / escalated): quota cooling must not re-hand those, but the watch-failure reassign runs
 // right after marking its own watch reported and has to find that very work (TestWatchFailReassignsToFreeTeammate).
-func (e *Engine) quotaWorkItemsOpt(withReported bool) []quotaWork {
+func quotaWorkItemsOpt(e *Engine, withReported bool) []quotaWork {
 	var out []quotaWork
 	coveredBoards := map[int]bool{}
 	// openBoards: the ids still on board.jsonl; nil when the board is unknown. A watch whose
