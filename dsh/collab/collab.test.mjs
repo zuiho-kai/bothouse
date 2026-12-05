@@ -1078,6 +1078,9 @@ test('cloud-web reply ids: a reply to a task card carries the card id (reply_to_
   const acks = ju.of('preview_ack').length;
   ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '无 ref_id' });
   assert.equal(ju.of('preview_ack').length, acks, 'no ref_id, no ack (wire unchanged)');
+  ju.frame({ type: 'reply', reply_ctx: 'room-999', ref_id: 'reply-gone', content: '房间没了' });
+  assert.deepEqual(ju.of('preview_ack').at(-1), { type: 'preview_ack', ref_id: 'reply-gone', preview_handle: '' },
+    '#2618: a reply to a room that is gone is acked as stored-nothing so the bridge outbox drops it');
 });
 
 test('cloud-web reply idempotency: repeated reply frames with the same ref_id keep one row, fan out once, and re-ack the original id', async () => {

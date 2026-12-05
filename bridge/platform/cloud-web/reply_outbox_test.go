@@ -13,11 +13,12 @@ import (
 // outages, dropped ACKs, and server-side ref_id deduplication matching
 // dsh/collab/cloudweb.mjs (clientKey = reply:<member>:<ref_id>).
 type faultOutboxTransport struct {
-	mu           sync.Mutex
-	disconnected bool
-	dropNextAck  bool
-	caps         map[string]bool
-	waiters      map[string]chan string
+	mu            sync.Mutex
+	disconnected  bool
+	dropNextAck   bool
+	refuseContent string // reply with this content is acked with an empty handle
+	caps          map[string]bool
+	waiters       map[string]chan string
 
 	nextID     int
 	byRefID    map[string]string // ref_id -> posted row id (server dedup table)
@@ -87,6 +88,9 @@ func (f *faultOutboxTransport) Send(_ context.Context, msg map[string]any) error
 		f.posted = append(f.posted, cp)
 	}
 
+	if f.refuseContent != "" && msg["content"] == f.refuseContent {
+		rowID = "" // gateway answered but stored nothing (room gone)
+	}
 	dropAck := f.dropNextAck
 	if dropAck {
 		f.dropNextAck = false
@@ -341,5 +345,44 @@ func TestFinalReplyOutbox_TTLAndCapacityEviction(t *testing.T) {
 	snap := o.Snapshot()
 	if len(snap) != 2 || snap[0].RefID != "r3" || snap[1].RefID != "r4" {
 		t.Fatalf("snapshot after TTL+cap = %#v, want [r3, r4]", snap)
+	}
+}
+
+// #2618 (from #2666): an empty preview_ack means the gateway stored nothing (room gone).
+// The entry must leave the outbox; kept at the head it would hold every later final reply back.
+func TestFinalReplyOutbox_EmptyAckDropsHeadAndLaterRepliesGoOut(t *testing.T) {
+	dir := t.TempDir()
+	tp := newFaultOutboxTransport()
+	tp.refuseContent = "发往已删房间"
+	p := newOutboxTestPlatform(t, dir, tp)
+
+	gone := p.MarkFinalReply(replyContext{SessionKey: "cloud_web:room-gone", ReplyCtx: "room-gone"})
+	if err := p.Reply(context.Background(), gone, "发往已删房间"); err != nil {
+		t.Fatalf("Reply: %v", err)
+	}
+	if n := p.outbox.Len(); n != 0 {
+		t.Fatalf("outbox len = %d after empty ack, want 0", n)
+	}
+	ok := p.MarkFinalReply(replyContext{SessionKey: "cloud_web:room-2", ReplyCtx: "room-2"})
+	if err := p.Reply(context.Background(), ok, "后面的答复"); err != nil {
+		t.Fatalf("Reply: %v", err)
+	}
+	if n := p.outbox.Len(); n != 0 {
+		t.Fatalf("outbox len = %d, want 0", n)
+	}
+	_, wire := tp.snapshot()
+	if len(wire) != 2 || wire[1]["content"] != "后面的答复" {
+		t.Fatalf("wire = %#v, want the dead reply once then the next one", wire)
+	}
+}
+
+func TestReplyOutboxPath_PerPlatform(t *testing.T) {
+	a := replyOutboxPath("/d", "dsh", "maomao")
+	b := replyOutboxPath("/d", "dsh2", "maomao")
+	if a == b {
+		t.Fatalf("two cloud_web platforms of one project share %s", a)
+	}
+	if want := "/d/cloudweb-outbox/maomao-dsh.json"; a != want {
+		t.Fatalf("path = %s, want %s", a, want)
 	}
 }
