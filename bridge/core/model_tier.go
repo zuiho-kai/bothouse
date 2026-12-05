@@ -176,20 +176,113 @@ func acceptModels() []string {
 	return defaultAcceptModels
 }
 
-// acceptModel is the model a role's chat session accepts a workspace handback on. First the accept
-// order: the first model this role's backend offers (user 12-05: mythos, fable only when there is
-// no mythos). A backend that offers none of them (Codex, DeepSeek...) keeps #2371: the chat tier
-// is the light model the user talks to, and it waved bad work through (#2346), so the review turn
-// runs on a strong model that is not the one that did the work — the [team_review] model of the
-// item's tier when offered, else the task tier; "" when the role has no tiers (its one model).
-func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker string) string {
-	if ms, ok := agent.(ModelSwitcher); ok {
-		for _, m := range acceptModels() {
-			if offered, _ := agentModelOffer(ms, m); offered {
-				return m
-			}
+// acceptModelFor is the model a role's chat session accepts a workspace handback on: the first
+// model of the accept order this role's backend offers and whose last call did not just fail
+// (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」). A backend that offers none of
+// them (Codex, DeepSeek...) keeps #2371 (tiers.acceptModel).
+func acceptModelFor(e *Engine, item *teamTaskBoardItem, worker string) string {
+	ms, ok := e.agent.(ModelSwitcher)
+	if !ok {
+		if e.tiers == nil {
+			return ""
+		}
+		return e.tiers.acceptModel(e.agent, item, worker)
+	}
+	firstOffered := ""
+	for _, m := range acceptModels() {
+		if offered, _ := agentModelOffer(ms, m); !offered {
+			continue
+		}
+		if firstOffered == "" {
+			firstOffered = m
+		}
+		if !acceptModelDown(e, m) {
+			return m
 		}
 	}
+	if firstOffered != "" {
+		// Every offered accept model recently failed. Try the first again rather than
+		// silently dropping to the role's own model: its quota may be back.
+		return firstOffered
+	}
+	if e.tiers == nil {
+		return ""
+	}
+	return e.tiers.acceptModel(e.agent, item, worker)
+}
+
+// acceptModelDown reports whether model's last acceptance call failed recently.
+func acceptModelDown(e *Engine, model string) bool {
+	state := acceptStateFor(e)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	key := strings.ToLower(model)
+	until, ok := state.down[key]
+	if !ok {
+		return false
+	}
+	if time.Now().After(until) {
+		delete(state.down, key)
+		return false
+	}
+	return true
+}
+
+// markAcceptModelDown remembers that model cannot serve a call for a while, so the next
+// acceptance wake starts on the next model in the order instead of failing again.
+func markAcceptModelDown(e *Engine, model string, d time.Duration) {
+	if model == "" {
+		return
+	}
+	if d <= 0 {
+		d = 10 * time.Minute
+	}
+	state := acceptStateFor(e)
+	state.mu.Lock()
+	if state.down == nil {
+		state.down = map[string]time.Time{}
+	}
+	state.down[strings.ToLower(model)] = time.Now().Add(d)
+	state.mu.Unlock()
+}
+
+// nextAcceptModel is the next model after job.Model in the accept order that the role's backend
+// offers, skipping models this wake already tried and models known to be down right now.
+func nextAcceptModel(e *Engine, job *TimerJob) string {
+	ms, ok := e.agent.(ModelSwitcher)
+	if !ok || job == nil {
+		return ""
+	}
+	order := acceptModels()
+	start := -1
+	for i, m := range order {
+		if strings.EqualFold(m, job.Model) {
+			start = i
+			break
+		}
+	}
+	tried := map[string]bool{strings.ToLower(job.Model): true}
+	for _, m := range job.acceptTried {
+		tried[strings.ToLower(m)] = true
+	}
+	for i := start + 1; i < len(order); i++ {
+		m := order[i]
+		if tried[strings.ToLower(m)] || acceptModelDown(e, m) {
+			continue
+		}
+		if offered, _ := agentModelOffer(ms, m); offered {
+			return m
+		}
+	}
+	return ""
+}
+
+// acceptModel is the #2371 fallback for a role whose backend offers none of the accept models:
+// its chat tier is the light model the user talks to, and it waved bad work through (#2346), so
+// the review turn runs on a strong model that is not the one that did the work — the
+// [team_review] model of the item's tier when offered, else the task tier; "" when the role has
+// no tiers (its one model).
+func (t *modelTiers) acceptModel(agent Agent, item *teamTaskBoardItem, worker string) string {
 	if t == nil {
 		return ""
 	}

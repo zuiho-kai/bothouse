@@ -482,7 +482,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	// (the scheduler already exempts it, timer.go executeJob). A prompt job is not
 	// done when it was skipped: report it, so the scheduler runs it after the
 	// cooldown instead of recording it as fired (#1492).
-	if !job.IsShellJob() {
+	if !job.IsShellJob() && !job.isAcceptWake() {
 		if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, job.SessionKey)); !until.IsZero() {
 			slog.Info("quota cooldown: timer skipped", "project", e.name, "job", job.ID, "cooling_until", until)
 			return errTimerQuotaCooling

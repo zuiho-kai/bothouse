@@ -1099,6 +1099,12 @@ func (e *Engine) onTurnResult(turn *interactiveTurn, p Platform, rv richCardView
 	if !e.settleTurnResult(turn, r) {
 		return turnFlowReturn
 	}
+	// #2399: the acceptance turn hit a spent quota or an API error result. Queue the same acceptance
+	// on the next accept model; this turn's error notice is not a failure of the handback.
+	if acceptRetryAfterFailure(e, turn, event) {
+		turn.watchTurnFinished = true
+		turn.turnFailed = false
+	}
 	e.composeTurnResult(turn, r)
 	if !e.deliverTurnResult(turn, r) {
 		return turnFlowReturn
@@ -1143,6 +1149,9 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 		retryCapacity = turn.state.capacityAttempt <= 1 // #134: these get one re-send; a second failure is a normal one
 		turn.state.mu.Unlock()
 	}
+	// #2399: a quota or call failure on the acceptance turn moves the acceptance to the next accept
+	// model. Retryable failures are left to runTurnWithCapacityRetry (it falls back when exhausted).
+	acceptFallback := !retryCapacity && acceptRetryAfterFailure(e, turn, event)
 	turn.state.mu.Lock()
 	turn.state.turnErrored = true // a turn that ends in error never means "the model is back"
 	abortedTurn := turn.state.turnCancelled
@@ -1308,6 +1317,11 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 				})
 			}
 		}
+	}
+	if acceptFallback {
+		// The handback was not judged: do not count this call failure against the task's watch.
+		turn.turnFailed = false
+		turn.watchTurnFinished = true
 	}
 	// Retire a dead process just as the channelClosed path does. Keeping
 	// it in interactiveStates makes the next turn's startup look like a
