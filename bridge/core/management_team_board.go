@@ -63,6 +63,10 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		ProgressAt float64  `json:"progress_at,omitempty"`
 		Bound      string   `json:"bound,omitempty"`
 		ReturnedAt int64    `json:"returned_at,omitempty"`
+		Dispatcher string   `json:"dispatcher,omitempty"`
+		Assigner   string   `json:"assigner,omitempty"`
+		NextTS     int64    `json:"next_ts,omitempty"`
+		WaitUntil  int64    `json:"wait_until,omitempty"`
 	}
 	row := func(it teamTaskBoardItem, state, note string) item {
 		name := strings.TrimSpace(it.Short)
@@ -73,6 +77,10 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 			ID: it.ID, Name: name, Status: strings.TrimSpace(it.Status), Who: it.Who, Paused: it.Paused != "",
 			What: strings.TrimSpace(it.What), State: state, Note: note, Chats: it.chats(), WSName: it.wsName,
 			At: it.At, PausedAt: it.PausedAt, DoneAt: it.DoneAt, ProgressAt: it.ProgressAt, Bound: it.Bound,
+			Dispatcher: strings.TrimSpace(it.Dispatcher), NextTS: it.NextTS, WaitUntil: it.WaitUntil,
+		}
+		if it.Assigner != nil {
+			out.Assigner = strings.TrimSpace(it.Assigner.Name)
 		}
 		if out.Chats == nil {
 			out.Chats = []string{}

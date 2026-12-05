@@ -30,7 +30,8 @@ func TestTeamBoardListsChatsAndState(t *testing.T) {
 	f := newInboxFixture(t)
 	now := time.Now()
 	writeBoardRows(t, f.e.team.dir, team.TaskBoardFile,
-		map[string]any{"id": 7, "what": "修登录", "short": "登录", "status": "在做", "who": "龙娘", "sk": "cloud_web:room-3", "at": now.Format("01-02 15:04")},
+		map[string]any{"id": 7, "what": "修登录", "short": "登录", "status": "在做", "who": "龙娘", "sk": "cloud_web:room-3", "at": now.Format("01-02 15:04"),
+			"dispatcher": "longniang", "next_ts": 1700000000},
 		map[string]any{"id": 8, "what": "定方案", "status": "等你看", "who": "鲸鱼娘", "sk": "cloud_web:room-3",
 			"paused": now.Format("01-02 15:04"), "pause_why": "等用户定：用哪个", "wait_kind": "user",
 			"ask": map[string]string{"title": "用哪个", "to": "user", "kind": "方向"}},
@@ -68,6 +69,9 @@ func TestTeamBoardListsChatsAndState(t *testing.T) {
 	}
 	if open[7]["state"] != "running" || open[7]["name"] != "登录" {
 		t.Fatalf("item 7 = %v", open[7])
+	}
+	if open[7]["dispatcher"] != "longniang" || open[7]["next_ts"] != float64(1700000000) {
+		t.Fatalf("item 7 lacks its dispatcher / next_ts: %v", open[7])
 	}
 	if open[8]["state"] != "waiting" {
 		t.Fatalf("item 8 state = %v, want waiting", open[8]["state"])
