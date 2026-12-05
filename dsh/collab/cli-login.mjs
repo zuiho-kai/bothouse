@@ -178,8 +178,11 @@ export class CliLogin {
       if (cli === 'gemini') {
         try { geminiChooseGoogle(env.GEMINI_CLI_HOME || env.HOME || env.USERPROFILE); } catch {}
       }
-      located.then(path => {
+      // #2396: Codex CLI and the Codex desktop app share one login (the same auth.json in Codex's own folder): a
+      // login run while one is there replaces the desktop app's. Already logged in: nothing to run.
+      Promise.all([located, this.#loggedIn(cli, check)]).then(([path, already]) => {
         if (done) return;
+        if (already) { finish('logged_in'); return; }
         // Windows: the CLIs are npm .cmd shims, started through the shell (fixed arguments, nothing from the user);
         // the shell splits an unquoted path at its spaces.
         const win = this.platform === 'win32';

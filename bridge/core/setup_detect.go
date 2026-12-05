@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
 // ── Local CLI detection (wizard step 3: "只显示本机装了的") ───────────
@@ -52,16 +54,41 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-// codexLogin: logged in = OPENAI_API_KEY, ~/.codex/auth.json, or a config.toml whose provider in use is the
-// user's own (a relay such as cc-switch, an env_key, a local model): codex runs with those without any login
-// (#2278 Windows case B2: `codex exec` answered, bothouse said 没登录 and held the messages). A provider whose
-// key variable is not in bothouse's environment is "unknown", not "not_logged_in": the message still goes to it.
-func codexLogin(h string) string {
-	dir := os.Getenv("CODEX_HOME")
-	if dir == "" {
-		dir = filepath.Join(h, ".codex")
+// codexLogin (#2396) asks the Codex CLI itself, as cursorLogin does: `codex login status` exits 0 when it is
+// logged in (codex-rs cli/src/login.rs run_login_status), run from the path bothouse found and runs its members
+// with, in bothouse's environment. That is the login Codex really uses, wherever it keeps it: on Windows Codex
+// looks in the profile folder Windows has on record, not %USERPROFILE%, so a file check under the folder
+// bothouse worked out from %USERPROFILE% missed a logged-in Codex and showed 需登录 after 一键登录. A Codex that
+// answers "not logged in" can still run on a relay provider of config.toml (#2282); one that cannot be asked
+// falls back to the file check (codexFileLogin).
+func codexLogin(ctx context.Context, path string) string {
+	if os.Getenv("OPENAI_API_KEY") != "" {
+		return "logged_in"
 	}
-	if os.Getenv("OPENAI_API_KEY") != "" || fileExists(filepath.Join(dir, "auth.json")) {
+	if path != "" {
+		tctx, cancel := context.WithTimeout(ctx, 10*time.Second) // 来源：winlocal 实测 codex.cmd login status 约 1 秒，留余量
+		err := probeCmd(tctx, path, "login", "status").Run()
+		timedOut := tctx.Err() != nil
+		cancel()
+		if err == nil {
+			return "logged_in"
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && !timedOut {
+			return codexConfigLogin(filepath.Join(codexhome.Dir(), "config.toml"))
+		}
+	}
+	return codexFileLogin()
+}
+
+// codexFileLogin: logged in = OPENAI_API_KEY, auth.json in Codex's own directory (codexhome.Dir), or a
+// config.toml whose provider in use is the user's own (a relay such as cc-switch, an env_key, a local model):
+// codex runs with those without any login (#2278 Windows case B2: `codex exec` answered, bothouse said 没登录 and
+// held the messages). A provider whose key variable is not in bothouse's environment is "unknown", not
+// "not_logged_in": the message still goes to it.
+func codexFileLogin() string {
+	dir := codexhome.Dir()
+	if os.Getenv("OPENAI_API_KEY") != "" || (dir != "" && fileExists(filepath.Join(dir, "auth.json"))) {
 		return "logged_in"
 	}
 	return codexConfigLogin(filepath.Join(dir, "config.toml"))
@@ -316,7 +343,7 @@ var cliSpecs = []cliSpec{
 	{"claudecode", "Claude Code", []string{"claude"}, ProtocolAnthropic, func(h string) string {
 		return loginIf(claudeEnvLogin() || claudeFileLogin(h))
 	}, "", "npm i -g @anthropic-ai/claude-code"},
-	{"codex", "Codex", []string{"codex"}, ProtocolResponses, codexLogin, "", "npm i -g @openai/codex"},
+	{"codex", "Codex", []string{"codex"}, ProtocolResponses, nil, "", "npm i -g @openai/codex"},
 	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, geminiLogin, "", "npm i -g @google/gemini-cli"},
 	{"opencode", "OpenCode", []string{"opencode"}, ProtocolOpenAIChat, func(h string) string {
 		return loginIf(fileExists(filepath.Join(h, ".local", "share", "opencode", "auth.json")))
@@ -574,6 +601,8 @@ func DetectLocalCLIs(ctx context.Context) []LocalCLI {
 				c.Login = s.login(home)
 			} else if s.agentType == "cursor" {
 				c.Login = cursorLogin(ctx, path)
+			} else if s.agentType == "codex" {
+				c.Login = codexLogin(ctx, path)
 			}
 			c.LoginEnvOnly = loginEnvOnly(s.agentType, c.Login, home)
 			if !strings.HasSuffix(path, ".app") {
