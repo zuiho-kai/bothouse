@@ -301,6 +301,13 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 		problems = nil
 		e.clearAskBounces(sessionKey)
 	}
+	if kind == team.ExitKindReport {
+		// a bgrun test log that tested other code than the code handed in: a line for the acceptor (#2408)
+		if note := staleTestLogNote(e.backgroundRunsDir(), body); note != "" {
+			check = team.JoinIntentLines(check, note)
+			slog.Info("team exit: report cites a test log of other code; for the acceptor only", "board_item", hid, "note", note)
+		}
+	}
 	// a doubt never blocks; like the check above it is for the acceptor (the lead's prompt), not the user
 	if item != nil && item.Probe {
 		// test work: the answer stays in the workspace and the log, the task still closes or yields
