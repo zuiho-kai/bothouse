@@ -19,7 +19,7 @@ import { AGENT, CliLogin, LOGIN_ARGS, LOGIN_TYPED } from './cli-login.mjs';
 import { CliInstall } from './cli-install.mjs';
 import { ACCOUNT_CLIS, CliAccounts } from './cli-accounts.mjs';
 import { selfUpdate } from './update.mjs';
-import { CLIS, CLI_NAMES, Roster, SUPPORTED, isCli, rowToMember, supportedName } from './roster.mjs';
+import { AUTO_CLIS, CLIS, CLI_NAMES, Roster, SUPPORTED, isCli, rowToMember, supportedName } from './roster.mjs';
 import { managementMembers, managementCreate, managementUpdate, managementDelete, managementOptions } from './member-management.mjs';
 import { avatarImage, checkAvatar } from './avatars.mjs';
 import { AvatarUploads } from './avatar-uploads.mjs';
@@ -195,13 +195,21 @@ export async function apply(ctx, rawConfig) {
     online: id => gateway.bots.has(id) });
   // #1798: after each apply the bridge checks what a member needs (bridge, gate, memory wiki, members online) and
   // the result is said once in #general; the same state is not said again (kept across restarts).
-  bridge.onCheck = checkPoster(hub, () => config.rooms[0]?.id ?? 1, join(config.dataDir, 'self-check.json'));
+  // #2380 (用户截图里「准备结束…部分项目未完成」03:22、03:24 连出两遍): every start with the bridge not running yet
+  // counts as preparing (it holds messages until members are up), and a prepared start said its result again even
+  // when unchanged. Only the real first start of this data directory says its steps and result; a later start
+  // (self-check.json already written) prepares quietly and says the result only when it changed.
+  const checkFile = join(config.dataDir, 'self-check.json');
+  const saidBefore = existsSync(checkFile);
+  const postCheck = checkPoster(hub, () => config.rooms[0]?.id ?? 1, checkFile);
+  bridge.onCheck = (result, force = false) => postCheck(result, force && !saidBefore);
   // #1798: the first start (about a minute) says its steps in #general: one system message, edited in place.
   // Messages sent meanwhile to a room with no member online yet are held and delivered when it is over.
   let prep;
   bridge.onProgress = (p) => {
     const text = prepText(p);
-    if (prep === undefined) prep = hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text }).message;
+    if (saidBefore && p.stage !== 'stopped') { /* #2380: a later start: no steps in the channel (a stop still says why) */ }
+    else if (prep === undefined) prep = hub.post(config.rooms[0]?.id ?? 1, { authorKind: 'system', author: 'system', name: '系统', text }).message;
     else if (prep.text !== text) prep = hub.edit(prep.id, 'system', 'system', text) ?? prep;
     gateway.releaseOnAdmit = false; // preparing: held messages wait for its end
     if (p.stage === 'done' || p.stage === 'stopped') { prep = undefined; gateway.release(); }
@@ -358,9 +366,13 @@ export async function apply(ctx, rawConfig) {
   bridge.sync();
   // First start of a plugin-only install: a DSH member plus one per local CLI found (in the background).
   // #2190 审查 4: with the login state of each CLI, so a logged-in one becomes the primary role.
+  // #2380: DSH CLI is in the bridge's own detection (localClis), not a PATH lookup; found there it joins like the four.
+  // Inside DSH (not standalone) the channel already has its DSH member, so DSH CLI is not added again.
   const detectWithLogin = async () => {
-    const [found, logins] = await Promise.all([detectClis(), bridge.cliLogins().catch(() => ({}))]);
-    return found.map(c => ({ ...c, login: logins[AGENT_TYPES[c.cli]] }));
+    const [found, local] = await Promise.all([detectClis(), bridge.localClis().catch(() => undefined), loadSupported()]);
+    const logins = Object.fromEntries((local ?? []).filter(c => c?.agent_type).map(c => [c.agent_type, c.login]));
+    const dsh = config.standalone && SUPPORTED.has('dsh') ? local?.find(c => c?.agent_type === SUPPORTED.get('dsh').agent_type) : undefined;
+    return [...found.map(c => ({ ...c, login: logins[AGENT_TYPES[c.cli]] })), ...(dsh ? [{ cli: 'dsh', path: dsh.path, login: dsh.login }] : [])];
   };
   const seed = () => roster.seedDefaults(join(config.dataDir, 'default-members.json'), detectWithLogin, ctx.logger, leadState, { dsh: !config.standalone });
   seed()
@@ -729,9 +741,9 @@ export async function apply(ctx, rawConfig) {
       const added = await addNewClis(found);
       const one = (cli, f) => ({ cli, installed: !!f, login: f?.login ?? null });
       // #2351: `all` = every CLI the bridge supports, installed or not, by the bridge's own detection (the list the page's
-      // 更多命令行 shows); `clis` stays the four that join by themselves.
+      // 更多命令行 shows); `clis` = the ones that join by themselves (AUTO_CLIS).
       const all = [...SUPPORTED].map(([cli, s]) => { const l = local?.find(x => x?.agent_type === s.agent_type); return { ...one(cli, l ? { login: l.login } : (CLIS.includes(cli) ? found.find(c => c.cli === cli) : undefined)), label: CLI_NAMES[cli] ?? s.label, install: s.install, member: store.members().some(m => m.cli === cli) }; });
-      return { clis: CLIS.map(cli => one(cli, found.find(c => c.cli === cli))), all, added };
+      return { clis: AUTO_CLIS.map(cli => one(cli, found.find(c => c.cli === cli))), all, added };
     }, false);
     // #2351: the page's 连接 for an installed CLI that does not join by itself (DSH CLI, OpenCode, Cursor …): add it as a member.
     if (path === '/collab/api/clis/connect' && req.method === 'POST') return withBody(req, res, async body => {

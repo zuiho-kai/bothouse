@@ -1518,9 +1518,11 @@ function renderFoot() {
   const foot = $('paneFoot');
   const g = $('guide');
   if (state.guest || !state.cliCheck || (g && !g.hidden)) { foot.replaceChildren(); return; } // 引导开着时状态已在引导里，左下角不再重复
-  const cards = cliCards(), ready = cards.filter(c => c.kind === 'ready').length;
-  const open = el('button', 'foot-open'); open.type = 'button'; open.title = '打开安装列表：安装或连接本机的命令行';
-  open.append(el('span', 'foot-dot' + (ready === cards.length ? ' ok' : ready ? ' warn' : '')), el('span', '', `本机命令行已就绪 ${ready}/${cards.length}`));
+  // #2380：「已就绪」只数能用的，装了没登录的也算 0，看着像都没装。装了几个、能用几个分开说。
+  const cards = cliCards(), ready = cards.filter(c => c.kind === 'ready').length, installed = cards.filter(c => c.kind !== 'missing').length; // 走到这里已检测过，scan 只剩「已安装，正在加进频道」
+  const open = el('button', 'foot-open'); open.type = 'button'; open.title = '打开安装列表：安装、登录或连接本机的命令行';
+  const text = ready === cards.length ? `本机命令行已就绪 ${ready}/${cards.length}` : `本机命令行：已安装 ${installed}/${cards.length}，可用 ${ready}`;
+  open.append(el('span', 'foot-dot' + (ready === cards.length ? ' ok' : installed ? ' warn' : '')), el('span', '', text));
   open.onclick = openInstallList;
   foot.replaceChildren(open);
 }
