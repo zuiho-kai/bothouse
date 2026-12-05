@@ -233,6 +233,9 @@ export async function apply(ctx, rawConfig) {
   gateway.onOfflineMember = (m, msg) => {
     // The first start is still going: the member comes online at its end (the progress line says so).
     if (bridge.preparing) return;
+    // #2384: a DSH CLI with no API connected never starts, so it is offline, not "called while 需登录": the same
+    // guide line and wait as onLoginNeeded gives (接 API saved → the message goes to it), not "retry in 15 s".
+    if (m.cli === 'dsh' && hub.members.get(m.id)?.login) { holdForApi(m, msg); return; }
     bridge.sync();
     const text = bridge.noKey
       ? `${m.name} 暂时无法回复：尚未填写模型密钥。请在「设置 → 模型」中填写 DeepSeek API Key，保存后点击「重试」。`
@@ -320,16 +323,43 @@ export async function apply(ctx, rawConfig) {
   const loginLine = (room, text, line) => line === undefined
     ? hub.post(room, { authorKind: 'system', author: 'system', name: '系统', text }).message
     : (hub.edit(line.id, 'system', 'system', text) ?? line);
+  const DSH_API_LINE = 'DSH CLI 还没接 API，这条消息先等着：打开新手引导里 DSH CLI 那一行点「接 API」，填 DeepSeek 官方 Key 或中转站地址加 Key，保存后自动交给它。';
+  // #2384: the bridge starts DSH once its API is saved: the member connects some seconds later (gateway.retry
+  // gives nothing to a member not connected); the held messages go as soon as it is, or the channel says so.
+  const handOver = (m, held, waitMs = 90_000, stepMs = 1_000) => {
+    const t0 = Date.now();
+    const step = () => {
+      if (gateway.bots.has(m.id)) return sendHeld(m, held);
+      if (Date.now() - t0 < waitMs) { setTimeout(step, stepMs).unref?.(); return; }
+      loginLine(held[0].room_id, `${m.name} 的 API 已保存，但它还没连上，刚才那条消息没交给它：连上后重发一次就行。`);
+    };
+    step();
+  };
+  const holdForApi = (m, msg) => {
+    const waiting = loginWaiting.get(m.id);
+    if (waiting) { waiting.push(msg); return; }
+    loginWaiting.set(m.id, [msg]);
+    loginLine(msg.room_id, DSH_API_LINE);
+  };
+  // #2384: no graphic terminal on this machine: the channel line carries what the user needs to sign in by hand.
+  const noTerminalHooks = (name, room, getLine, setLine) => ({
+    onDeviceCode: ({ url, code }) => setLine(loginLine(room, `${name} 登录：在任意设备的浏览器打开 ${url} ，输入验证码 ${code}（15 分钟内有效），登录后自动继续。`, getLine())),
+    onManual: (command) => setLine(loginLine(room, `这台机器没有图形终端，请在这台机器的命令行运行：${command} ，登录后自动继续。`, getLine())),
+  });
   gateway.onLoginNeeded = (m, msg) => {
     const waiting = loginWaiting.get(m.id);
     if (waiting) { waiting.push(msg); return; }
     loginWaiting.set(m.id, [msg]);
     loggedInNow(m).then(ok => {
       if (ok) { sendHeld(m, loginWaiting.get(m.id) ?? []); loginWaiting.delete(m.id); return; }
+      // #2384: DSH has no sign-in to run (most people use DeepSeek's own API or a relay): the line says where to
+      // connect it; the message stays in loginWaiting and goes to it once 接 API is saved (/collab/api/clis/dsh-api).
+      if (m.cli === 'dsh') { loginLine(msg.room_id, DSH_API_LINE); return; }
       let line = loginLine(msg.room_id, `${m.name} 尚未登录：已在浏览器中打开登录页，确认账号后将自动回复这条消息。`);
       cliLogin.start(m.cli, {
         ...(ACCOUNT_CLIS[m.cli] ? accounts.loginHooks(m.cli) : {}),
         onTerminal: () => { line = loginLine(msg.room_id, `未能自动打开 ${m.name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录，完成后将自动回复。`, line); },
+        ...noTerminalHooks(m.name, msg.room_id, () => line, l => { line = l; }),
       }).then(result => {
         const held = loginWaiting.get(m.id) ?? [];
         loginWaiting.delete(m.id);
@@ -767,6 +797,7 @@ export async function apply(ctx, rawConfig) {
       cliLogin.start(cli, {
         ...(ACCOUNT_CLIS[cli] ? accounts.loginHooks(cli) : {}),
         onTerminal: () => { line = loginLine(room, `未能自动打开 ${name} 的登录页，已打开终端窗口并填入登录命令，请按提示登录。`, line); },
+        ...noTerminalHooks(name, room, () => line, l => { line = l; }),
       }).then(result => {
         // #2384: tell the page the login ended, like codex app-server's account/login/completed notification: the page
         // checks again at once instead of showing 一键登录 until the user clicks 重新检测.
@@ -789,6 +820,11 @@ export async function apply(ctx, rawConfig) {
       if (!answer.ok) throw new CollabError('bad-request', answer.error ?? `保存失败（${answer.status}）`);
       for (const m of store.members()) if (m.cli === 'dsh') hub.setLogin(m.id, undefined);
       bridge.sync();
+      // #2384: messages that waited for 接 API go to it now.
+      for (const m of store.members()) if (m.cli === 'dsh') {
+        const held = loginWaiting.get(m.id);
+        if (held) { loginWaiting.delete(m.id); handOver(m, held); }
+      }
       return { saved: true, login: answer.data?.login ?? null };
     });
     // #2348: 安装 (POST) and its progress (GET ?cli=), polled by the page while it runs.
