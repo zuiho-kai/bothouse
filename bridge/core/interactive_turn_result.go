@@ -980,6 +980,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		}
 
 		turn.session.AddHistory("user", queued.content)
+		e.emitQueuedMessageEvent(turn.sessionKey, &queued)
 		// Persist queued user message immediately (mirror of the
 		// initial AddHistory("user",...) save above).
 		turn.sessions.Save()
