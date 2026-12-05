@@ -433,15 +433,6 @@ func (e *Engine) runTurnWithCapacityRetry(state *interactiveState, session *Sess
 		giveUp(e.capacityWait())
 		return
 	}
-	if acceptRetryAfterCapacity(e, state) {
-		// #2399: an acceptance wake does not cool the role down; the next accept model takes it.
-		state.mu.Lock()
-		state.capacityFailed = false
-		state.capacityErr = ""
-		state.capacityClass = errClassOther
-		state.mu.Unlock()
-		return
-	}
 	why := "模型满载（at capacity）"
 	switch lastClass {
 	case errClassRateLimit:
