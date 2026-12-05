@@ -260,6 +260,34 @@ def pass_text(rec, path, verdict, nid=0, no_video=False, scope_checked=False, un
     _local.call("on_pass", nid, board.owner_chat(board.item_by_id(nid)), body or verdict)
 
 
+def user_text(msg):
+    """#2410：给用户的话（带附件放行的那句）和工作区交回里给用户的那段过同一套检查（bothouse report check --user-text，
+    规则表 team-exit-rules.json）：每段超过 2 句的多出部分程序挪进「细节：」，有编号、路径、英文标识、表格的退回主角色改。
+    命令跑不了（桥旧、没装）不拦，原话照发。返回折叠后的话。"""
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+        f.write(msg)
+    try:
+        r = subprocess.run([cc_bin(), "report", "check", "--user-text", f.name], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30)
+        if r.returncode == 1:
+            sys.exit("ws-pass: 给用户的话没过检查，没发，改成大白话再发（和交回给用户的那段同一套规则）：\n"
+                     + "\n".join(l for l in r.stdout.splitlines() if l.startswith(("- ", "程序已处理"))))
+        if r.returncode != 0:
+            return msg
+        for l in r.stdout.splitlines():
+            if l.startswith("程序已处理"):
+                print("ws-pass: " + l, file=sys.stderr)
+        return Path(f.name).read_text(encoding="utf-8")
+    except (OSError, subprocess.SubprocessError):
+        return msg
+    finally:
+        try:
+            os.unlink(f.name)
+        except OSError:
+            pass
+
+
 def close_text(rec, path, verdict, nid=0, files=(), no_video=False, scope_checked=False, unverified=""):
     """带附件放行时，同一件活挂在桥上的文字 [report] 一并放行，用同一句 --verdict（#1402）。
     11-10 #1395、#1398：附件放行了，文字汇报没人放，10 分钟后照原文贴出标「主角色未验收」，用户收到两遍，
@@ -400,6 +428,7 @@ def main(argv):
     if is_cover_job(rec, path) and not cover_ok:
         sys.exit("ws-pass: 这是封面/宣传活，发前要对 bili-playbook 规则逐条看过手机列表大小的缩略图（--stitch 会顺带出）：\n"
                  + cover_rules() + "\n全对了再加 --cover-checked 发；不对用 ws-forward 打回。")
+    msg = user_text(msg)  # #2410：在拼上三处差别之前查，差别是系统写的
     diffs = compare_gate(nid or board_id(rec, path), [p for p in shots if p != compare and p not in made], msg)
     if diffs:
         msg = msg + "\n\n" + diffs  # 三处差别跟成品同一条消息到用户手里

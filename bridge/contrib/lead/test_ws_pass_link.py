@@ -46,7 +46,9 @@ class PassLinkTest(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(HERE / name), *args], capture_output=True, text=True, env=self.env)
 
     def sent(self):
-        return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        # report check --user-text（#2410，给用户的话先过检查）不是放行/发送，不在这里数
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        return [c for c in calls if c[:2] != ["report", "check"]]
 
     def check(self, where, where_link=None, done=False):
         for how in (["--id", "1365"], ["--notes", where_link or where]):
