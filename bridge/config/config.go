@@ -4240,6 +4240,10 @@ type TeamReviewConfig struct {
 	Complex      string `toml:"complex,omitempty"`
 	SimpleModel  string `toml:"simple_model,omitempty"`
 	ComplexModel string `toml:"complex_model,omitempty"`
+	// AcceptModels: the models a workspace handback is accepted on, first one the acceptor's backend
+	// offers wins (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」). Empty = the default
+	// order in core (defaultAcceptModels).
+	AcceptModels []string `toml:"accept_models,omitempty"`
 }
 
 // GlobalSettingsUpdate holds fields to update in global config.

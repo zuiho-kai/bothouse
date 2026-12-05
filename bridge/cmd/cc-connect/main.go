@@ -2081,6 +2081,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetProactiveOutbox(cfg.Proactive.Enabled != nil && *cfg.Proactive.Enabled,
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
+	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
 	// Session lifetime and context.
 	if proj.AutoCompress.Enabled != nil && *proj.AutoCompress.Enabled {
