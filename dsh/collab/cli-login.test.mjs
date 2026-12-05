@@ -45,7 +45,7 @@ test('#2228: gemini is answered Y to open its sign-in page; Windows starts the .
   const calls = [];
   const home = mkdtempSync(join(tmpdir(), 'gem-'));
   let logged = false;
-  const login = new CliLogin({ check: () => ({ gemini: logged ? 'logged_in' : 'not_logged_in' }), env: { HOME: home }, spawn: fakeSpawn(calls, c => { logged = true; c.emit('exit', 0); }), platform: 'win32' });
+  const login = new CliLogin({ check: () => ({ gemini: logged ? 'logged_in' : 'not_logged_in' }), env: { HOME: home, USERPROFILE: home }, spawn: fakeSpawn(calls, c => { logged = true; c.emit('exit', 0); }), platform: 'win32' });
   assert.equal(await login.start('gemini'), 'logged_in');
   assert.equal(calls[0].child.stdin.written, 'Y\n');
   assert.equal(calls[0].opts.shell, true);

@@ -349,8 +349,14 @@ var cliSpecs = []cliSpec{
 	}, "", "npm i -g @anthropic-ai/claude-code"},
 	{"codex", "Codex", []string{"codex"}, ProtocolResponses, nil, "", "npm i -g @openai/codex"},
 	{"gemini", "Gemini CLI", []string{"gemini"}, ProtocolGemini, geminiLogin, "", "npm i -g @google/gemini-cli"},
+	// OpenCode keeps auth.json in its data folder, xdg-basedir's xdgData: $XDG_DATA_HOME, else <home>/.local/share
+	// (also on Windows) (#2397: the variable was not read, so a moved data folder showed 需登录).
 	{"opencode", "OpenCode", []string{"opencode"}, ProtocolOpenAIChat, func(h string) string {
-		return loginIf(fileExists(filepath.Join(h, ".local", "share", "opencode", "auth.json")))
+		data := filepath.Join(h, ".local", "share")
+		if d := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); d != "" {
+			data = d
+		}
+		return loginIf(fileExists(filepath.Join(data, "opencode", "auth.json")))
 	}, "", "npm i -g opencode-ai"},
 	// DSH (npm @deepseek-ai/dsh): logged in = the official key variable, an account login, or the user's own
 	// model setup in DSH's config (dshLogin).

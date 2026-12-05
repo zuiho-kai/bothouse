@@ -16,7 +16,14 @@ import { join } from 'node:path';
 
 const FILE = 'cli-accounts.json';
 
-const home = env => env.HOME || env.USERPROFILE || homedir();
+/**
+ * The home folder the CLIs take, for the environment they run with (#2397): Node's os.homedir rule, which Claude
+ * Code, Gemini CLI and DSH follow — %USERPROFILE% on Windows (HOME, which Git Bash sets, is not read there; checked
+ * on winlocal: HOME pointed elsewhere, node still answered C:\Users\Administrator and `claude auth status` stayed
+ * logged in), $HOME elsewhere. Codex is not one of them (ACCOUNT_CLIS.codex).
+ */
+export const userHome = (env = process.env, platform = process.platform) =>
+  (platform === 'win32' ? env.USERPROFILE : env.HOME) || homedir();
 
 /**
  * Per CLI: the variable that moves its login, its default directory, what of the default directory stays
@@ -27,7 +34,7 @@ const home = env => env.HOME || env.USERPROFILE || homedir();
 export const ACCOUNT_CLIS = {
   claude: {
     label: 'Claude Code', agent: 'claudecode', var: 'CLAUDE_CONFIG_DIR',
-    defaultDir: env => env.CLAUDE_CONFIG_DIR || join(home(env), '.claude'),
+    defaultDir: (env, found, platform) => env.CLAUDE_CONFIG_DIR || join(userHome(env, platform), '.claude'),
     private: new Set(['.credentials.json', '.claude.json', '.claude.json.backup', 'backups', 'cache', 'debug', 'logs',
       'statsig', 'telemetry', 'ide', 'sessions', 'daemon', 'local', 'stats-cache.json',
       'history.jsonl', 'policy-limits.json', 'remote-settings.json', 'mcp-needs-auth-cache.json', 'downloads', 'image-cache']),
@@ -35,7 +42,7 @@ export const ACCOUNT_CLIS = {
   // GEMINI_CLI_HOME stands for the home directory: the login is in <it>/.gemini (sub).
   gemini: {
     label: 'Gemini CLI', agent: 'gemini', var: 'GEMINI_CLI_HOME', sub: '.gemini',
-    defaultDir: env => env.GEMINI_CLI_HOME || home(env),
+    defaultDir: (env, found, platform) => env.GEMINI_CLI_HOME || userHome(env, platform),
     private: new Set(['oauth_creds.json', 'google_accounts.json', 'installation_id', 'user_id', 'mcp-oauth-tokens.json', 'antigravity-cli', 'users']),
   },
   // #2397: Codex's own directory is not always <%USERPROFILE%>/.codex: on Windows Codex takes the profile folder
@@ -43,7 +50,7 @@ export const ACCOUNT_CLIS = {
   // directory it found the way Codex does (bridge internal/codexhome, `home` of GET /setup/clis) as found.
   codex: {
     label: 'Codex CLI', agent: 'codex', var: 'CODEX_HOME',
-    defaultDir: (env, found) => env.CODEX_HOME || found || join(home(env), '.codex'),
+    defaultDir: (env, found, platform) => env.CODEX_HOME || found || join(userHome(env, platform), '.codex'),
     private: new Set(['auth.json', 'log', 'tmp', '.tmp', 'cache', 'history.jsonl', 'models_cache.json', 'version.json',
       'installation_id', 'shell_snapshots']),
   },
@@ -62,7 +69,7 @@ const isPrivate = (cli, name) => ACCOUNT_CLIS[cli].private.has(name) || name.sta
  */
 export function shareDefault(cli, accountHome, env = process.env, platform = process.platform, found = undefined) {
   const sub = ACCOUNT_CLIS[cli].sub;
-  const base = ACCOUNT_CLIS[cli].defaultDir(env, found);
+  const base = ACCOUNT_CLIS[cli].defaultDir(env, found, platform);
   const src = sub ? join(base, sub) : base;
   mkdirSync(accountHome, { recursive: true });
   if (sub) { mkdirSync(join(accountHome, sub), { recursive: true }); accountHome = join(accountHome, sub); }
@@ -88,7 +95,7 @@ export function shareDefault(cli, accountHome, env = process.env, platform = pro
   }
   if (cli === 'claude') {
     // The default login's user state sits beside ~/.claude (in it when CLAUDE_CONFIG_DIR is set).
-    const stateFile = env.CLAUDE_CONFIG_DIR ? join(src, '.claude.json') : join(home(env), '.claude.json');
+    const stateFile = env.CLAUDE_CONFIG_DIR ? join(src, '.claude.json') : join(userHome(env, platform), '.claude.json');
     let from;
     try { from = JSON.parse(readFileSync(stateFile, 'utf8')); } catch { return; }
     const target = join(accountHome, '.claude.json');

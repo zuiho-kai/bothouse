@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CliAccounts, jwtEmail, shareDefault } from './cli-accounts.mjs';
+import { CliAccounts, jwtEmail, shareDefault, userHome } from './cli-accounts.mjs';
 import { typedLogin } from './cli-login.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'acct-'));
@@ -155,4 +155,17 @@ test('#2397 codex: shares from the directory the bridge found the way Codex does
   const acct2 = join(home, 'acct2');
   shareDefault('codex', acct2, { HOME: home, CODEX_HOME: wrong }, 'darwin', real);
   assert.equal(readlinkSync(join(acct2, 'skills')), join(wrong, 'skills'));
+});
+
+test('#2397 Windows: the home the CLIs take is %USERPROFILE%, not HOME (Node os.homedir, which Claude Code and Gemini CLI follow)', () => {
+  const root = tmp();
+  const real = join(root, 'real'), gitBashHome = join(root, 'msys');
+  mkdirSync(join(real, '.claude', 'skills'), { recursive: true });
+  mkdirSync(join(gitBashHome, '.claude', 'skills'), { recursive: true });
+  const env = { HOME: gitBashHome, USERPROFILE: real };
+  assert.equal(userHome(env, 'win32'), real);
+  assert.equal(userHome(env, 'darwin'), gitBashHome);
+  const acct = join(root, 'acct');
+  shareDefault('claude', acct, env, 'win32');
+  assert.equal(readlinkSync(join(acct, 'skills')).replace(/[\\/]$/, ''), join(real, '.claude', 'skills'));
 });
