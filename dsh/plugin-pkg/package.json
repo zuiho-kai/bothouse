@@ -24,7 +24,7 @@
   "license": "Apache-2.0",
   "files": [
     "collab/*.mjs",
-    "collab/page.html",
+    "packages/client-ui-discord/lib/standalone/*",
     "collab/*.json",
     "collab/desk/index.html",
     "collab/devices.html",

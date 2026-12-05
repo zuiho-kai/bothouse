@@ -1,6 +1,7 @@
 // 截图回归（Issue #98 U7）。
 //
-// 只做测试，不改页面。重点在频道/聊天页：用临时 HTTP 宿主把 dsh/collab/page.html
+// 只做测试，不改页面。重点在频道/聊天页：用临时 HTTP 宿主把频道页（plugin.mjs PAGE 外壳 +
+// client-ui-discord lib/standalone 的 app.js、style.css，#2404 起替代旧 page.html）
 // 喂固定状态，桌面 1440 / 手机 390 × 亮/暗各截一张，与 baseline/ 做像素差，
 // 并检查横向溢出与被裁切的文字。
 //
@@ -78,7 +79,10 @@ function findChrome() {
 
 /** 临时宿主：真实页面文件 + 固定的 state / 消息 / SSE，不拉插件、不碰任何产品目录。 */
 async function startHost() {
-  const channel = readFileSync(join(COLLAB, 'page.html'));
+  const { PAGE: channel } = await import('../plugin.mjs');
+  const standalone = join(COLLAB, '../packages/client-ui-discord/lib/standalone');
+  const built = { '/collab/assets/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/collab/assets/style.css': ['style.css', 'text/css; charset=utf-8'] };
+  for (const [name] of Object.values(built)) if (!existsSync(join(standalone, name))) throw new Error(`频道页还没构建：cd dsh/packages/client-ui-discord && pnpm run bundle（缺 ${name}）`);
   const desk = readFileSync(join(COLLAB, 'desk/index.html'));
   const avatarDir = join(COLLAB, 'avatars');
   const at = Math.floor(FIXED_NOW / 1000);
@@ -123,6 +127,10 @@ async function startHost() {
     if (path === '/collab' || path === '/collab/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(channel);
+    }
+    if (Object.hasOwn(built, path)) {
+      res.writeHead(200, { 'content-type': built[path][1], 'cache-control': 'no-store' });
+      return res.end(readFileSync(join(standalone, built[path][0])));
     }
     if (path === '/collab/desk') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -249,9 +257,11 @@ function collectChecks(page, pageName) {
       }
       if (clipped.length >= 8) break;
     }
-    const channelMessages = document.querySelectorAll('#log .msg').length;
-    const channelMembers = document.querySelectorAll('#members .member').length;
-    const title = document.querySelector('#title')?.textContent ?? '';
+    // #2404: the React page has hashed class names; check by the fixture's own text.
+    const body = document.body.innerText;
+    const channelMessages = ['今天把工作台的忙闲状态接上', '收到，先把桌面和手机', 'U7 已派给肥鱼'].filter(t => body.includes(t)).length;
+    const channelMembers = ['队长', '肥鱼', 'Cursor', 'Grok'].filter(t => body.includes(t)).length;
+    const title = body.includes('general') ? 'general' : '';
     const seats = document.querySelectorAll('#seats .seat').length;
     const dom = kind === 'channel'
       ? { ok: channelMessages >= 3 && channelMembers >= 4 && title.includes('general'),

@@ -26,7 +26,7 @@ export default defineConfig([
     external, dts: false, clean: false,
     css,
   },
-  // #2404: the channels page bothouse serves without DSH (GET /collab/next, dsh/collab/plugin.mjs).
+  // #2404: the channels page bothouse serves without DSH (GET /collab, dsh/collab/plugin.mjs).
   // One browser script with React bundled in; the host primitives package is swapped for this
   // package's own MarkdownText (src/standalone/primitives.tsx). Emits lib/standalone/app.js + style.css.
   {

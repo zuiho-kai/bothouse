@@ -1,4 +1,4 @@
-// #2404: GET /collab/next — the client-ui-discord ChannelsPage served without DSH, next to the old /collab.
+// #2404: GET /collab — the client-ui-discord ChannelsPage served as the channel page (the old page.html is gone).
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -17,14 +17,15 @@ async function until(f, ms = 20000) { // 抄 standalone.test.mjs until()
   throw Error('timed out');
 }
 
-test('#2404 a friend may open /collab/next exactly as /collab', () => {
+test('#2404 a friend may open /collab and its two built files', () => {
   const hidden = () => false;
-  for (const p of ['/collab', '/collab/next', '/collab/next/app.js', '/collab/next/style.css']) assert.equal(guestMay('GET', p, hidden), true, p);
-  assert.equal(guestMay('POST', '/collab/next', hidden), false);
-  assert.equal(guestMay('GET', '/collab/next/other.js', hidden), false);
+  for (const p of ['/collab', '/collab/assets/app.js', '/collab/assets/style.css']) assert.equal(guestMay('GET', p, hidden), true, p);
+  assert.equal(guestMay('POST', '/collab', hidden), false);
+  assert.equal(guestMay('GET', '/collab/assets/other.js', hidden), false);
+  assert.equal(guestMay('GET', '/collab/next', hidden), false, 'the trial address is gone');
 });
 
-test('#2404 /collab/next: shell page, its script and sheet; /collab unchanged; strangers refused', { skip: process.platform === 'win32' && 'sh stand-ins' }, async () => {
+test('#2404 /collab: shell page, its script and sheet; strangers refused', { skip: process.platform === 'win32' && 'sh stand-ins' }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'collab-next-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin);
@@ -38,24 +39,31 @@ test('#2404 /collab/next: shell page, its script and sheet; /collab unchanged; s
     const state = await until(() => existsSync(join(data, 'standalone.json')) && JSON.parse(readFileSync(join(data, 'standalone.json'), 'utf8')));
     const at = p => `http://127.0.0.1:${state.port}${p}`;
 
-    const shell = await fetch(at('/collab/next'));
+    const shell = await fetch(at('/collab'));
     assert.equal(shell.status, 200);
     assert.match(shell.headers.get('content-type'), /^text\/html/);
     const html = await shell.text();
     assert.match(html, /<title>bothouse 频道<\/title>/);
     assert.match(html, /<div id="root"><\/div>/);
-    assert.match(html, /s\.src = 'collab\/next\/app\.js'/, 'relative to <base>, so /dsh/collab/next loads /dsh/collab/next/app.js');
-    // Same prefix rule as page.html ROOT: '' direct, '/dsh' through the panel proxy.
+    assert.match(html, /s\.src = 'collab\/assets\/app\.js'/, 'relative to <base>, so /dsh/collab loads /dsh/collab/assets/app.js');
+    assert.doesNotMatch(html, /<textarea id="input"/, 'not the old page');
+    // Prefix rule: '' direct, '/dsh' through the panel proxy.
     const rule = /var root = \(location\.pathname\.match\((.+?)\) \|\| \['', ''\]\)\[1\];/.exec(html);
     assert.ok(rule, 'the shell computes the prefix');
     const root = pathname => (pathname.match(eval(rule[1])) || ['', ''])[1];
-    assert.equal(root('/collab/next'), '');
-    assert.equal(root('/dsh/collab/next'), '/dsh');
-    assert.equal(root('/dsh/collab/next/'), '/dsh');
-    assert.equal((await fetch(at('/collab/next/'))).status, 200, 'a trailing slash is the same page');
+    assert.equal(root('/collab'), '');
+    assert.equal(root('/dsh/collab'), '/dsh');
+    assert.equal(root('/dsh/collab/'), '/dsh');
+    const remoteRule = /var remote = location\.pathname\.match\((.+?)\);/.exec(html);
+    assert.ok(remoteRule, 'the shell spots another computer\'s page');
+    const id = '0123abcd-0000-4000-8000-000000000000';
+    assert.equal(`/collab/remote/${id}/`.match(eval(remoteRule[1]))[1], `/collab/remote/${id}`);
+    assert.equal(`/dsh/collab/remote/${id}`.match(eval(remoteRule[1]))[1], `/dsh/collab/remote/${id}`);
+    assert.equal('/collab'.match(eval(remoteRule[1])), null);
+    assert.equal((await fetch(at('/collab/'))).status, 200, 'a trailing slash is the same page');
 
     for (const [name, type] of [['app.js', /^text\/javascript/], ['style.css', /^text\/css/]]) {
-      const res = await fetch(at(`/collab/next/${name}`));
+      const res = await fetch(at(`/collab/assets/${name}`));
       if (existsSync(new URL(name, LIB))) {
         assert.equal(res.status, 200, name);
         assert.match(res.headers.get('content-type'), type);
@@ -65,13 +73,9 @@ test('#2404 /collab/next: shell page, its script and sheet; /collab unchanged; s
       }
     }
 
-    const old = await fetch(at('/collab'));
-    assert.equal(old.status, 200);
-    assert.match(await old.text(), /<textarea id="input"/, 'the old page still serves');
-
-    const stranger = await fetch(at('/collab/next'), { headers: { origin: 'https://evil.example' } });
+    const stranger = await fetch(at('/collab'), { headers: { origin: 'https://evil.example' } });
     assert.equal(stranger.status, 401);
-    assert.equal((await fetch(at('/collab/next/app.js'), { headers: { origin: 'https://evil.example' } })).status, 401);
+    assert.equal((await fetch(at('/collab/assets/app.js'), { headers: { origin: 'https://evil.example' } })).status, 401);
   } finally {
     const exited = new Promise(r => child.once('exit', r));
     child.kill('SIGTERM');

@@ -43,17 +43,16 @@ export const inject = [
   'sessionPersistence',
 ];
 
-const PAGE = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
 // #131: 「其他电脑」page — pair this DSH with another one by a one-time number.
 const DEVICES_PAGE = readFileSync(new URL('./devices.html', import.meta.url), 'utf8');
-// #2404: the channel page without DSH — client-ui-discord's ChannelsPage built as one browser script
-// (tsdown.config.ts third entry). The shell sets <base> to the prefix the page sits under (page.html ROOT:
-// '' direct, '/dsh' through the panel proxy) so app.js's relative 'collab/api/...' calls and the two
+// #2404: the channel page (/collab) is client-ui-discord's ChannelsPage built as one browser script
+// (tsdown.config.ts third entry); the old hand-written page.html is gone. The shell sets <base> to the prefix
+// the page sits under ('' direct, '/dsh' through the panel proxy) so app.js's relative 'collab/api/...' calls and the two
 // files below resolve either way. The files are read per request: a checkout that has not built lib/ yet
 // still serves /collab, and a rebuild shows up without a restart.
 const NEXT_DIR = new URL('../packages/client-ui-discord/lib/standalone/', import.meta.url);
-const NEXT_FILES = { '/collab/next/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/collab/next/style.css': ['style.css', 'text/css; charset=utf-8'] };
-const NEXT_PAGE = `<!doctype html>
+const NEXT_FILES = { '/collab/assets/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/collab/assets/style.css': ['style.css', 'text/css; charset=utf-8'] };
+export const PAGE = `<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
@@ -62,12 +61,15 @@ const NEXT_PAGE = `<!doctype html>
 <script>
 (function () {
   var root = (location.pathname.match(/^(.*?)\\/collab(?:\\/|$)/) || ['', ''])[1];
+  // Another computer's page driven from here (pairing.mjs remoteProxyRoute): its 'collab/...' calls go
+  // through the mount, which forwards '<mount>/collab/...' as the other side's '/collab/...'.
+  var remote = location.pathname.match(/^(.*?\\/collab\\/remote\\/[0-9a-f-]{36})(?:\\/|$)/);
   var base = document.createElement('base');
-  base.href = root + '/';
+  base.href = (remote ? remote[1] : root) + '/';
   document.head.appendChild(base);
   var link = document.createElement('link');
   link.rel = 'stylesheet';
-  link.href = 'collab/next/style.css';
+  link.href = 'collab/assets/style.css';
   document.head.appendChild(link);
 })();
 </script>
@@ -76,8 +78,8 @@ const NEXT_PAGE = `<!doctype html>
 <body>
 <div id="root"></div>
 <!-- Added by script, not <script src>: the preload scanner would fetch a static src against the page URL
-     (/collab/collab/next/app.js, 404) before the <base> above exists. -->
-<script>var s = document.createElement('script'); s.src = 'collab/next/app.js'; document.body.appendChild(s);</script>
+     (/collab/collab/assets/app.js, 404) before the <base> above exists. -->
+<script>var s = document.createElement('script'); s.src = 'collab/assets/app.js'; document.body.appendChild(s);</script>
 </body>
 </html>
 `;
@@ -605,7 +607,7 @@ export async function apply(ctx, rawConfig) {
     if (guest(req)) {
       if (!guestMay(req.method, path, guestHidden)) return json(res, 403, { error: '朋友只能看频道、发消息、撤回自己的消息' });
     } else if (!owner(req)) {
-      if ((path === '/collab' || path === '/collab/next' || path === '/collab/desk' || path === '/collab/wiki-galaxy') && req.method === 'GET') return text(res, 401, 'text/plain; charset=utf-8', '请先在同一个浏览器打开 DSH 网页登录，再回到 /collab。');
+      if ((path === '/collab' || path === '/collab/desk' || path === '/collab/wiki-galaxy') && req.method === 'GET') return text(res, 401, 'text/plain; charset=utf-8', '请先在同一个浏览器打开 DSH 网页登录，再回到 /collab。');
       return refuse(req, res);
     }
     // #876 P: 回放里的 @ 用 hub 的成员表解析（routable = 真实角色，不含主人）。
@@ -624,7 +626,6 @@ export async function apply(ctx, rawConfig) {
       if (remote !== undefined) return remote;
     }
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
-    if (path === '/collab/next' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', NEXT_PAGE);
     if (Object.hasOwn(NEXT_FILES, path) && req.method === 'GET') return nextFile(res, path);
     // #2404: the channel's task board, the bridge's own board (GET /team/board) placed and stated by the bridge.
     // Not in guestMay: a guest gets 403. The bridge down or off = an empty board, not an error.
@@ -1021,7 +1022,7 @@ export function nextAutoLead(hub, leadState) {
 export function guestMay(method, path, hidden) {
   if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
   // #2404: the new channel page and its two files, open to whoever may open /collab.
-  if (method === 'GET' && (path === '/collab/next' || path === '/collab/next/app.js' || path === '/collab/next/style.css')) return true;
+  if (method === 'GET' && (path === '/collab/assets/app.js' || path === '/collab/assets/style.css')) return true;
   if (method === 'GET' && (/^\/collab\/avatars\/(uploads\/)?[a-z0-9_-]+\.png$/.test(path) || /^\/collab\/api\/attachments\/[0-9a-f-]{36}$/.test(path))) return true;
   if (method === 'POST' && path === '/collab/api/attachments') return true;
   const room = /^\/collab\/api\/rooms\/(\d+)\/(messages|mode)$/.exec(path);

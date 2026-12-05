@@ -97,7 +97,7 @@ test('#2384 Bridge.api passes the bridge\'s error text; the page offers 接 API 
     assert.equal(r.error, 'API Key 不能为空');
     assert.equal(got.url, '/api/v1/setup/dsh/api');
   } finally { srv.close(); }
-  const page = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
-  assert.match(page, /c\.kind === 'login' && c\.cli === 'dsh'/);
-  assert.match(page, /\/collab\/api\/clis\/dsh-api/);
+  // The channel page (client-ui-discord guide/) posts the 接 API form here.
+  const guide = readFileSync(new URL('../packages/client-ui-discord/src/client/guide/cli-source.ts', import.meta.url), 'utf8');
+  assert.match(guide, /collab\/api\/clis\/dsh-api/);
 });

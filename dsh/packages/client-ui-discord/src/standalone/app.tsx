@@ -1,5 +1,5 @@
 /**
- * #2404: the channel page bothouse opens without DSH (GET /collab/next, dsh/collab/plugin.mjs); main.tsx
+ * #2404: the channel page bothouse opens without DSH (GET /collab, dsh/collab/plugin.mjs); main.tsx
  * is the browser entry that calls mount(). It mounts
  * the same ChannelsPage the DSH plugin registers (src/client/index.ts apply), wired the way that entry wires
  * it, but with no DSH host: locale, theme and the markdown renderer are this package's own
