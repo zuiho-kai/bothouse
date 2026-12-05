@@ -1276,7 +1276,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // Called before the not-ready return so the hook order never changes; 发第一条消息 reaches setDraft through a ref.
   const guideFill = useRef<(text: string) => void>(() => {})
   const guideUi = useGuide({
-    actions: guide, data: state.guide, guest: state.guest, local: state.local, roomId: state.roomId,
+    actions: guide, data: state.guide, guest: state.guest, local: state.local, standalone: state.standalone, roomId: state.roomId,
     dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
     members: state.members, messages: state.messages, t,
     fill: (text) => { guideFill.current(text) },

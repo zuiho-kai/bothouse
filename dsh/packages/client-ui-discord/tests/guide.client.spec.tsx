@@ -68,6 +68,18 @@ it('runs the first check once on mount, and none on a friend\'s page or without 
   expect(card()).toBeNull()
 })
 
+it('on the standalone page the card shows 正在检查本机… while the first check runs; elsewhere nothing shows until it answers', () => {
+  const scanning: GuideData = { ...NO_GUIDE, checking: true }
+  render(<ChannelsPage {...props({ ...base, guide: scanning, standalone: true })} />)
+  const c = card()!
+  expect(c).toBeTruthy()
+  expect(within(c).getAllByText(zh.guideDescScan).length).toBeGreaterThan(0)
+  expect(foot()).toBeNull()
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, guide: scanning })} />)
+  expect(card()).toBeNull()
+})
+
 it('puts the guide card at the top of the log with progress, × and 稍后再说, and one row per CLI', () => {
   render(<ChannelsPage {...props(base)} />)
   const c = card()!

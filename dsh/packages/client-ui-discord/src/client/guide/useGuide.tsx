@@ -29,6 +29,8 @@ export interface GuideInput {
   readonly data: GuideData | undefined
   readonly guest: boolean | undefined
   readonly local: boolean | undefined
+  /** Run by standalone.mjs, whose host always has the CLI routes: the card shows 正在检查本机… while the first check runs. */
+  readonly standalone?: boolean | undefined
   readonly roomId: number | undefined
   /** A private chat shows no card (the foot stays). */
   readonly dm: boolean
@@ -51,7 +53,7 @@ export interface GuideOutput {
   readonly openInstall: (() => void) | undefined
 }
 
-export function useGuide({ actions, data = NO_GUIDE, guest, local, roomId, dm, members, messages, fill, openMember, t }: GuideInput): GuideOutput {
+export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, members, messages, fill, openMember, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [later, setLater] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
@@ -63,6 +65,8 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, roomId, dm, m
 
   const enabled = actions !== undefined && guest !== true
   const available = enabled && data.supported === true
+  // The first check takes 15 s on Windows (#2404 走查); the old page showed its rows as 正在检查本机… meanwhile, not nothing.
+  const scanning = enabled && standalone === true && data.supported === undefined
 
   // The first check (the old page ran it on load).
   useEffect(() => {
@@ -135,7 +139,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, roomId, dm, m
 
   const check = (): void => { void actions?.checkClis() }
   const reopen = (): void => { writeCollapsed(false); setCollapsed(false); setLater(false) }
-  const cardShown = available && roomId !== undefined && !dm && !finished && !collapsed && !later
+  const cardShown = (available || scanning) && roomId !== undefined && !dm && !finished && !collapsed && !later
   const first = firstMessage(members)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
