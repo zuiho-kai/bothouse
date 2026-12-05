@@ -995,6 +995,15 @@ def ask_save(nid, text, title):
     return True
 
 
+def pending_ask(nid):
+    """#nid 上还没答的提问 {"at","title","to"}（暂停在「等主角色定」「等待用户答复」且 ask 还在；答复到了 resume 会清掉 ask）；
+    没有返回 None。ws-up --ask 用它拒绝同一件活重复问同类问题（#2410：#2340 16:56 问过、18:57 又问一遍）。"""
+    it = next((i for i in _read() if i["id"] == nid), None)
+    if it is None or not it.get("paused") or not asking(it) or not isinstance(it.get("ask"), dict):
+        return None
+    return {"at": it["ask"].get("at") or it.get("paused_at") or "", "title": it["ask"].get("title") or "", "to": it["ask"].get("to") or "lead"}
+
+
 def ask_to_user(nid, kind, plain=""):
     """主角色把 #nid 的提问转给用户：去向改 user、暂停原因改「等待用户答复」（wait_kind 变 user，帖子才标「等你」并 @ 用户）。
     plain 是主角色改写的大白话：它替掉 asks/<编号>.md（任务帖读这份），工作区原文挪到 <编号>.raw.md（#1827）。

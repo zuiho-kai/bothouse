@@ -559,7 +559,7 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
               f"它先检查再交；被退回就改 {draft}，把命令里的 - 换成它重交。回复里写的 [report] 桥不认。"
               f"被外部条件卡住做不下去：做完不依赖它的部分照常交回，细节里写「等外部：卡在什么」：等另一件任务板的活就写它的 #编号、等合并请求就贴链接，"
               f"不写「再看」——那件交回或收口、合并请求有动静，桥当场叫醒接着做（同 core/team/wait_external.go WaitAgainHint）；只有等时间（额度几点恢复）才加一行「再看：<最早能好的时候，如 2h、11-23 18:00>」。"
-              f"做完了不写这行（写「等外部：无」也按做完收）；本件自己没做完、要换会话接着做的，写「等外部：无」再加一行「再看：<多久后>」（#2219）。"
+              f"做完了不写这行（写「等外部：无」也按做完收）；本件自己没做完、要换会话接着做的，写「等外部：无，<现在不能接着做的真原因，如上下文到线>」再加一行「再看：<多久后>」，没写原因的交回会被退回让你接着做（#2219、#2410）。"
               + (f"\n\n【交接全文 {path}】\n{note.rstrip()}" if inline else ""))
     key = ws if ":" in ws else f"discord:{ws}"
     return [cc_bin(), "timer", "add", "-p", project or _team.project(), "-s", key, "--delay", KICKOFF_DELAY, "--timeout-mins", "0",
