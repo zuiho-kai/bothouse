@@ -30,6 +30,15 @@ func TestVerdictGateProblem(t *testing.T) {
 		{"tests failing on develop too", "逐条做到了，有 2 个用例未通过，develop 原样也不过", ""},
 		{"goal not passed", "用户要的效果未通过，先放行", "目标没达到"},
 		{"one item left undone", "逐条：用户原话 ①做到 ②做到 ③没做到，③已另开 #47 接着做", "目标没达到"},
+		// #2404: a verdict that cites the board's section name is not handing the
+		// decision to the user. Only what the verdict itself says is read.
+		{"quoted board section", "逐条都做到了；任务板的分栏名是「等你定」，那是引用，这件我已核完", ""},
+		{"quoted deferral is a citation", "逐条都做到了，交回里那句「等用户定」是转述别人，不是我的结论", ""},
+		{"circled board label", "①等你定 这一栏说的是别人的活，这件逐条都做到了", ""},
+		{"quoted unmet word is a citation", "交回里写着「没过关」，但那是上一轮的事；这一轮逐条都做到了", ""},
+		{"real deferral outside the quote", "「等你定」只是分栏名；这件事下一步等用户定", "决定留给了别人"},
+		{"real deferral in the same sentence", "「等你定」是分栏名，这件也等你定下一步", "决定留给了别人"},
+		{"unclosed quote keeps its words", "他说「等你定", "决定留给了别人"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
