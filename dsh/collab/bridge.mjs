@@ -195,14 +195,17 @@ export function checkPoster(hub, roomId, stateFile) {
   let waiting;
   return (result, force = false) => {
     const state = result.ok ? 'ok' : result.items.filter(i => !i.ok).map(i => `${i.key}:${i.why}`).join('|');
-    let last;
-    try { last = JSON.parse(readFileSync(stateFile, 'utf8')).state; } catch { last = undefined; }
+    let last, saved;
+    try { saved = JSON.parse(readFileSync(stateFile, 'utf8')); last = saved.state; } catch { last = undefined; }
     if (state === last && !force) return false;
+    // #2380: the 「还在后台准备」 message of a run that ended before it was done (DSH closed or restarted) is edited
+    // by the next start's result too, not followed by a second 「以下几项尚未完成」.
+    if (waiting === undefined && saved?.waiting != null) waiting = { id: saved.waiting };
     const text = checkText(result);
     const edited = waiting === undefined ? undefined : hub.edit?.(waiting.id, 'system', 'system', text);
     const said = edited ?? hub.post(roomId(), { authorKind: 'system', author: 'system', name: '系统', text })?.message;
     waiting = result.items.some(i => !i.ok && i.pending) ? said : undefined;
-    writeFileSync(stateFile, JSON.stringify({ state, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
+    writeFileSync(stateFile, JSON.stringify({ state, at: new Date().toISOString(), ...(waiting ? { waiting: waiting.id } : {}) }) + '\n', { mode: 0o600 });
     return true;
   };
 }

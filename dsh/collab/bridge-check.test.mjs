@@ -215,3 +215,18 @@ test('#2362 self-check: gate still downloading Python → 还在准备, then the
     assert.match(edits.at(-1)[1], /^安装完成，DSH、Codex 已在线/);
   } finally { f.close(); }
 });
+
+test('#2380: a restart before the 「还在后台准备」 message was done edits it, not a second message', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'check-2380-'));
+  const file = join(dir, 'self-check.json');
+  const posted = [], edits = [];
+  const hub = { post: (_room, m) => { posted.push(m.text); return { message: { id: 9 } }; }, edit: (id, _k, _a, text) => { edits.push([id, text]); return { id }; } };
+  const login = { key: 'blocking:x', ok: false, why: 'Gemini CLI 尚未登录' };
+  checkPoster(hub, () => 1, file)({ ok: false, items: [login, { key: 'gate', ok: false, pending: true, why: '记忆服务还在准备' }], members: ['Gemini CLI'] }, true);
+  // DSH restarted here: a new poster, the gate is ready now
+  const said = checkPoster(hub, () => 1, file)({ ok: false, items: [login], members: ['Gemini CLI'] });
+  assert.equal(said, true);
+  assert.equal(posted.length, 1, 'no second 「以下几项尚未完成」');
+  assert.deepEqual(edits.map(e => e[0]), [9]);
+  assert.doesNotMatch(edits[0][1], /还在后台准备/);
+});
