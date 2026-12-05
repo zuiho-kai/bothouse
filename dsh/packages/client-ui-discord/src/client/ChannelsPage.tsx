@@ -61,7 +61,13 @@ type T = TranslateNS<typeof NS>
 const CLI_TAG = { claude: 'kindClaude', codex: 'kindCodex', gemini: 'kindGemini' } as const
 
 function KindTag({ kind, cli, name, t }: { name?: string; kind: ChannelMember['kind'] | undefined; cli?: ChannelMember['cli']; t: T }) {
-  if (cli !== undefined) { const label = t(CLI_TAG[cli]); return name === label ? null : <span className={css.tag}>{label}</span> }
+  if (cli !== undefined) {
+    // #2404: a cli this page has no tag for (the server may add one first) shows no tag rather than t(undefined).
+    const key = Object.hasOwn(CLI_TAG, cli) ? CLI_TAG[cli] : undefined
+    if (key === undefined) return null
+    const label = t(key)
+    return name === label ? null : <span className={css.tag}>{label}</span>
+  }
   if (kind === 'dsh') return <span className={css.tag}>{t('kindDsh')}</span>
   if (kind === 'bot') return <span className={css.tag}>{t('kindBot')}</span>
   return null

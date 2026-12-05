@@ -45,6 +45,48 @@ export const inject = [
 const PAGE = readFileSync(new URL('./page.html', import.meta.url), 'utf8');
 // #131: 「其他电脑」page — pair this DSH with another one by a one-time number.
 const DEVICES_PAGE = readFileSync(new URL('./devices.html', import.meta.url), 'utf8');
+// #2404: the channel page without DSH — client-ui-discord's ChannelsPage built as one browser script
+// (tsdown.config.ts third entry). The shell sets <base> to the prefix the page sits under (page.html ROOT:
+// '' direct, '/dsh' through the panel proxy) so app.js's relative 'collab/api/...' calls and the two
+// files below resolve either way. The files are read per request: a checkout that has not built lib/ yet
+// still serves /collab, and a rebuild shows up without a restart.
+const NEXT_DIR = new URL('../packages/client-ui-discord/lib/standalone/', import.meta.url);
+const NEXT_FILES = { '/collab/next/app.js': ['app.js', 'text/javascript; charset=utf-8'], '/collab/next/style.css': ['style.css', 'text/css; charset=utf-8'] };
+const NEXT_PAGE = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bothouse 频道</title>
+<script>
+(function () {
+  var root = (location.pathname.match(/^(.*?)\\/collab(?:\\/|$)/) || ['', ''])[1];
+  var base = document.createElement('base');
+  base.href = root + '/';
+  document.head.appendChild(base);
+  var link = document.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = 'collab/next/style.css';
+  document.head.appendChild(link);
+})();
+</script>
+<style>html, body, #root { height: 100%; margin: 0; }</style>
+</head>
+<body>
+<div id="root"></div>
+<script src="collab/next/app.js"></script>
+</body>
+</html>
+`;
+
+function nextFile(res, path) {
+  const [name, type] = NEXT_FILES[path];
+  let body;
+  try { body = readFileSync(new URL(name, NEXT_DIR)); } catch {
+    return text(res, 404, 'text/plain; charset=utf-8', `${name} 还没构建：cd dsh/packages/client-ui-discord && pnpm run bundle`);
+  }
+  return text(res, 200, type, body);
+}
 const MAX_BODY = 256 * 1024;
 // #144: a message POST may carry base64 attachments. Same cap as the bot WebSocket
 // maxPayload below (8 MiB), so a message that is accepted here still fits in the frame
@@ -560,7 +602,7 @@ export async function apply(ctx, rawConfig) {
     if (guest(req)) {
       if (!guestMay(req.method, path, guestHidden)) return json(res, 403, { error: '朋友只能看频道、发消息、撤回自己的消息' });
     } else if (!owner(req)) {
-      if ((path === '/collab' || path === '/collab/desk' || path === '/collab/wiki-galaxy') && req.method === 'GET') return text(res, 401, 'text/plain; charset=utf-8', '请先在同一个浏览器打开 DSH 网页登录，再回到 /collab。');
+      if ((path === '/collab' || path === '/collab/next' || path === '/collab/desk' || path === '/collab/wiki-galaxy') && req.method === 'GET') return text(res, 401, 'text/plain; charset=utf-8', '请先在同一个浏览器打开 DSH 网页登录，再回到 /collab。');
       return refuse(req, res);
     }
     // #876 P: 回放里的 @ 用 hub 的成员表解析（routable = 真实角色，不含主人）。
@@ -579,6 +621,8 @@ export async function apply(ctx, rawConfig) {
       if (remote !== undefined) return remote;
     }
     if (path === '/collab' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', PAGE);
+    if (path === '/collab/next' && req.method === 'GET') return text(res, 200, 'text/html; charset=utf-8', NEXT_PAGE);
+    if (Object.hasOwn(NEXT_FILES, path) && req.method === 'GET') return nextFile(res, path);
     if (path === '/collab/api/personas' && req.method === 'GET') return r.bridge.personas(url.searchParams.get('lang') ?? 'zh').then(list => json(res, 200, list));
     if (path === '/collab/api/state' && req.method === 'GET') {
       if (guest(req)) {
@@ -962,6 +1006,8 @@ export function nextAutoLead(hub, leadState) {
 
 export function guestMay(method, path, hidden) {
   if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
+  // #2404: the new channel page and its two files, open to whoever may open /collab.
+  if (method === 'GET' && (path === '/collab/next' || path === '/collab/next/app.js' || path === '/collab/next/style.css')) return true;
   if (method === 'GET' && (/^\/collab\/avatars\/(uploads\/)?[a-z0-9_-]+\.png$/.test(path) || /^\/collab\/api\/attachments\/[0-9a-f-]{36}$/.test(path))) return true;
   if (method === 'POST' && path === '/collab/api/attachments') return true;
   const room = /^\/collab\/api\/rooms\/(\d+)\/(messages|mode)$/.exec(path);

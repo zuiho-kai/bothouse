@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'tsdown'
 
 // Standalone build (no DSH monorepo needed). client.js is emitted as CJS and then
@@ -23,6 +24,19 @@ export default defineConfig([
     outDir: 'lib', format: 'esm', platform: 'node',
     outExtensions: () => ({ js: '.js' }),
     external, dts: false, clean: false,
+    css,
+  },
+  // #2404: the channels page bothouse serves without DSH (GET /collab/next, dsh/collab/plugin.mjs).
+  // One browser script with React bundled in; the host primitives package is swapped for this
+  // package's own MarkdownText (src/standalone/primitives.tsx). Emits lib/standalone/app.js + style.css.
+  {
+    entry: { app: 'src/standalone/main.tsx' },
+    outDir: 'lib/standalone', format: 'iife', platform: 'browser',
+    // iife output is named [name].iife.js by tsdown; the route serves a fixed app.js.
+    outputOptions: { entryFileNames: 'app.js' },
+    noExternal: [/.*/], dts: false, clean: false,
+    alias: { '@deepseek-ai/dsh-client-ui-primitives': fileURLToPath(new URL('src/standalone/primitives.tsx', import.meta.url)) },
+    define: { 'process.env.NODE_ENV': '"production"' },
     css,
   },
 ])
