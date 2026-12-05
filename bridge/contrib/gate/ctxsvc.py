@@ -353,12 +353,49 @@ def _own_clean(text):
     return _MENTION.sub(" ", denoise(raw)).strip() if raw.strip() else ""
 
 
+# ---- 聊天轮长消息先抽话题再搜（#2410）----
+# 根因：长消息整句拿去搜、整句拿去判相关。一条消息里夹着「端到端」「一个个来」「梳理」「流程」这类到处都能撞上的口头词，
+# 重排按整段判，任何一行碰上其中一个就过线（4B 的线 0.5 是拿短问句标出来的）；整句里真正的话题只占一两句。
+# 免费的做法：按子句切开，每句按「索引里的稀有词密度」打分（口头套话、指代、语气子句的词都常见，密度低），
+# 只留密度最高的几句（原顺序）当这轮的话题；短消息不动。
+LONG_CHARS = 60   # 超过这么长才抽（短消息本身就是话题；前两轮拼接逻辑照旧）
+CORE_CHARS = 60   # 抽出来的话题最多这么多字
+_CLAUSE = re.compile(r"[，,。！？!?；;：:\n]+|\s{2,}")
+
+
+def core_topic(q, idf=None):
+    """长消息 → 话题子句（按稀有词密度挑，保持原顺序）；短消息、拿不到索引、没有可挑的子句原样返回。"""
+    if len(q) <= LONG_CHARS:
+        return q
+    if idf is None:
+        try:
+            idf = _index(WIKI).idf
+        except Exception:
+            return q
+    scored = []
+    for i, c in enumerate(_CLAUSE.split(q)):
+        c = c.strip()
+        ts = _content_toks(c, idf)
+        if len(c) >= 4 and ts:
+            scored.append((sum(idf[t] for t in ts) / len(c), i, c))
+    if not scored:
+        return q
+    keep, n = [], 0
+    for _, i, c in sorted(scored, reverse=True):
+        if keep and n + len(c) > CORE_CHARS:
+            continue
+        keep.append((i, c))
+        n += len(c)
+    return " ".join(c for _, c in sorted(keep))
+
+
 def turn_query(text, key=""):
     """检索用的查询：作者的话 → 拼上同一 key 前两轮作者的话，并记下这句；不是作者的话（派活、系统消息）只用这句。
     同一 key 几个角色都会来问同一句：按清洗后的作者正文去重，避免 @ 提及不同导致本轮占掉前轮名额。"""
     q = query(text)
     if not key or not exp_is_user(text):
         return q
+    q = core_topic(q)  # 长消息只搜话题子句（#2410）；前两轮历史仍存整句清洗正文
     mem_q = _own_clean(text)
     seen = _prev.setdefault(key, collections.deque(maxlen=PREV_TURNS + 1))  # 多留一条：别的角色已记下这轮时，去掉它仍剩前两轮
     prev = [p for p in reversed(seen) if p and p != mem_q]
@@ -1118,7 +1155,7 @@ def _context(req):
     skip = set(search.toks(kickoff_boiler(text))) if kq else None  # 提示里已经带着的规矩这一轮不占名额
     tq = kq or turn_query(text, key)  # 推页和经验用：这轮 + 前两轮作者的话（定案块仍只看这轮，它要判开工）
     own = role_wiki(bot) if WIKI is not None else None  # GATE_WIKI=off/空 = 什么 wiki 都不推，角色 wiki 也不查
-    need = kq or query(text)  # 相关度下限按这句话判（开工轮按活本身，不按开工套话）
+    need = kq or (core_topic(query(text)) if exp_is_user(text) else query(text))  # 相关度下限按这句话判（开工轮按活本身；聊天轮长消息按话题子句，#2410）
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     if WIKI is None:

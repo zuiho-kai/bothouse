@@ -875,6 +875,29 @@ class AsyncAndRewrite(unittest.TestCase):
                 time.sleep(0.02)
             self.assertEqual(ctxsvc._profiles().get("discord:p1"), ("newproj",))
 
+    def test_long_message_searches_topic_clauses_not_filler(self):
+        # #2410：长消息夹着口头词（「端到端」「一个个来」「梳理一下」），整句拿去搜、判相关会撞上无关页；只留稀有词密度高的子句
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            p = root / "notes"
+            p.mkdir()
+            (p / "README.md").write_text("x", encoding="utf-8")
+            (p / "a.md").write_text("- 知识搜索 重排 阈值 字面撞词\n- 模拟盘 复盘 端到端 流程 一个个来\n"
+                                    "- 梳理 流程 一下 冗余\n- 工作区 接单 验收 交接\n", encoding="utf-8")
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            ctxsvc._index(root)
+            short = "知识搜索字面撞词"
+            self.assertEqual(ctxsvc.core_topic(short), short)  # 短消息原样
+            long_msg = ("你帮我梳理一下，端到端一个个来先，不急，然后过程中的知识搜索重排阈值怎么样，"
+                        "整个流程里面有没有什么冗余的，我们一个个模块慢慢来")
+            core = ctxsvc.core_topic(long_msg)
+            self.assertLessEqual(len(core), ctxsvc.CORE_CHARS)
+            self.assertIn("知识搜索重排阈值", core)
+            self.assertNotIn("不急", core)
+            self.assertNotIn("慢慢来", core)
+            # 聊天轮的搜索词就是话题子句；开工轮不走这里
+            self.assertEqual(ctxsvc.turn_query(long_msg, key="k:core"), core)
+
     def test_rich_query_skips_prev_and_reply_quote_not_stored(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
