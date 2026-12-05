@@ -241,6 +241,14 @@ token = "your-secret"     # 认证密钥，必填
 | `content` | string | 是 | 回复文本内容。 |
 | `format` | string | 否 | `"text"`（默认）或 `"markdown"`。 |
 
+#### 可选的普通私聊文字回执
+
+适配器在 `register.capabilities` 提供 `private_text_turn_v1`。同一连接成功的 `register_ack.accepted_capabilities` 明确接受后，才可在受权的普通文字私聊 `message` 上加 `receipt_mode:"private_text_turn_v1"`，并提供非空的 project、user_id、msg_id、session_key、reply_ctx。命令、附件、未选用请求仍走原入口。
+
+每个回执都沿原连接回显 msg_id、session_key、reply_ctx。可选 `type:"private_text_turn", event:"queued"` 仅表示排队。正式文字沿用 `type:"reply",format:"text"`，以正整数 part 从 1 连续编号。每请求每段只入账一次，不同编号可有相同文字。`type:"private_text_turn",event:"end"` 携带 outcome 和实际已发送段数 parts。仅 answered 且已收齐至少一段才能确认已回复；no_text、merged 均为零段；failed、cancelled 可保留部分正文。每轮最多 32 唯一正文段，超出时停止投递并以实际段数失败收尾。排队、终态各保留控制位。
+
+客户端沿用原截止，不根据普通无标记回信、预览、停打字、静默或通知文案推断完成。断连、撤权、缺段或冲突时不可冒认成功；换连接不重放。旧服务器不会确认此能力。
+
 #### `reply_stream`
 
 流式增量内容，用于实时打字预览。仅在适配器声明了 `"preview"` 能力时发送。

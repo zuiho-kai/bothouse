@@ -32,6 +32,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		return
 	}
 	if e.IsPaused() {
+		failBridgeTextMessage(e, msg)
 		session.Unlock()
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("engine %q is paused", e.name)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("engine %q is paused", e.name))
@@ -201,6 +202,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	startErr := state.startErr
 	state.mu.Unlock()
 	if agentSession == nil {
+		failBridgeTextMessage(e, msg)
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("start session: %s", startErr)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("start session: %s", startErr))
 		text := e.i18n.T(MsgFailedToStartAgentSession)
@@ -302,6 +304,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		when, wait := quotaCoolingWhen(until), quotaCoolingWait(until, now)
 		// #1549：被 @ 派活时不只回一句冷却，把这条活转给同频道空着的队友（quota_reassign.go）。
 		if !e.quotaReassignMention(p, msg, until) {
+			failBridgeTextMessage(e, msg)
 			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaCooling, when, wait))
 		}
 	} else if capWait > 0 && msg.inputTurn == nil && !probeCapacity {

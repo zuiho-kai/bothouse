@@ -251,6 +251,14 @@ A complete reply message to send to the user.
 | `content` | string | yes | Reply text content. |
 | `format` | string | no | `"text"` (default) or `"markdown"`. |
 
+#### Opt-in private text turn receipts
+
+On a plain text adapter, offer `private_text_turn_v1` in `register.capabilities`. Only use this extension when the same connection's successful `register_ack.accepted_capabilities` contains that exact value. The ordinary capability snapshot is unchanged. For an authorized direct plain-text message (not a command or attachment), set `receipt_mode: "private_text_turn_v1"` and provide nonempty project, user_id, msg_id, session_key and reply_ctx. Messages without a mode keep their existing behavior.
+
+The originating socket receives the original string `msg_id`, `session_key` and `reply_ctx` on each receipt. Optional `{"type":"private_text_turn","event":"queued"}` is progress only. Committed text uses the existing `reply` with `format:"text"` and consecutive integer `part` starting at 1. Persist each (request, part) once. Identical text at different positions is valid. A terminal frame has `type:"private_text_turn", event:"end", outcome, parts`. Only `answered` with all 1…parts committed (at least one) confirms a complete text answer. `no_text` and `merged` have zero parts. `failed` and `cancelled` may retain partial text. At most 32 unique parts; a subsequent part fails the turn without emitting extra text. Reserve room for both the optional queue event and end.
+
+Do not infer completion from an unmarked reply, typing, preview, silence or localized notice. Keep the original application deadline even after the first frame. On disconnect, expired authorization, missing parts or conflicting frames keep the outcome unconfirmed. No replay or resume is provided across registrations. A legacy host does not accept this capability.
+
 #### `reply_stream`
 
 Streaming delta for real-time typing preview. Only sent if the adapter declared `"preview"` capability.
