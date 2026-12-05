@@ -1380,10 +1380,11 @@ func (m *ManagementServer) handleProjectSessions(w http.ResponseWriter, r *http.
 			sessions = append(sessions, info)
 		}
 
-		mgmtJSON(w, http.StatusOK, map[string]any{
-			"sessions":    sessions,
-			"active_keys": activeKeys,
-		})
+		data := map[string]any{"sessions": sessions, "active_keys": activeKeys}
+		if key := r.URL.Query().Get("reset_session_key"); key != "" {
+			data["reset_target"] = e.sessions.resetTarget(key)
+		}
+		mgmtJSON(w, http.StatusOK, data)
 
 	case http.MethodPost:
 		var body struct {

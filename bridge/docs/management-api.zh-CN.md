@@ -601,6 +601,8 @@ max_tokens = 8192           # token 计数不是密钥
 
 列出项目的会话列表。
 
+可选查询参数 `reset_session_key` 返回 `reset_target`，其中含 `session_key`、当前存储 `session_id`（无活动会话时为空）及不透明的 `revision`。确认者应核实目标，将这三个字段原样通过同项目 Bridge 的 `confirmed_new_session` 帧随 `content: "/new"` 和唯一 `msg_id` 发回。原连接的 `session_reset_result` 返回 `msg_id`、`project`、`session_key`、`ok` 和 `active_session_id`。切换后再切回、重复使用或实例重开都会使旧确认失效。断连后请读回活动会话；不要自动重发。
+
 **响应：**
 
 ```json
