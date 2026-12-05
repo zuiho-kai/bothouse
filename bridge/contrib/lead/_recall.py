@@ -317,9 +317,23 @@ def old_decisions(notes, before=None):
             # 模型没答或答的不是列表：是没查成，不是没有（11-01～11-12 recall.tsv 66 次）
             _log(len(kws), len(snips), -1, int((time.time() - t0) * 1000), cost, title)
             return None
-        rows = [str(x).strip() for x in got if str(x).strip()][:MAX_LINES]
+        rows = [str(x).strip() for x in got if str(x).strip()]
+        rows = [r for r in rows if not repeats_task(r, section(notes, "用户原话"))][:MAX_LINES]
     _log(len(kws), len(snips), len(rows), int((time.time() - t0) * 1000), cost, title)
     return rows
+
+
+_QUOTE = re.compile(r"「([^「」]{6,})」")
+_NORM = re.compile(r"[\s，。,.!！?？…、]")
+
+
+def repeats_task(row, task_words):
+    """#2407（12-05 交接旧定案第 1、10 条就是本次原话本身）：来源写「本次用户原话」，或引的话就在本次原话里的，不算旧定案。
+    提示里已叫小模型别重复，它照样放进来，这里按字面去掉。"""
+    if "来源：本次" in row:
+        return True
+    base = _NORM.sub("", task_words or "")
+    return any(_NORM.sub("", q) in base for q in _QUOTE.findall(row) if len(_NORM.sub("", q)) >= 6)
 
 
 def render(rows, failed=""):
