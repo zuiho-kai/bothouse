@@ -12,6 +12,9 @@ func TestVisibleSessionsEnforcesChannelIsolationEvenForLead(t *testing.T) {
 	t.Setenv("HOME", dir)
 	t.Setenv("BOTHOUSE_DATA_DIR", dir)
 	t.Setenv("CC_DATA_DIR", dir)
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "lead.json"), []byte(`{"lead":"sub-a"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

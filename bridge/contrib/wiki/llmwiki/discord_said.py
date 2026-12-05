@@ -556,11 +556,16 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
     """[Msg] the user's own messages (author_kind "user") on the cloud_web hub(s) in [lo, hi), every room including
     archived ones. `get(url, tok)` is injectable (tests). Any failure is Unavailable, as for Discord."""
     get = get or _hub_get
+    dd = _datadir()
+    denied = dd.denied_chats() if dd else set()
     out = []
     for base, botvar in hubs(assistant, main).items():
         try:
             web, bot = _secret(HUB_WEB_TOKEN), _token(botvar)
             for room in get(f"{base}/api/rooms?archived=1", web):
+                rid = str(room["id"])
+                if f"cloud_web:{rid}" in denied or f"cloud:{rid}" in denied or rid in denied:
+                    continue
                 before = ""
                 while True:
                     try:
@@ -576,6 +581,8 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
                     for m in msgs:
                         ts = float(m.get("created_at") or 0)
                         if m.get("author_kind") != "user" or not (lo <= ts < hi):
+                            continue
+                        if dd and (dd.isolated_chat_of(f"cloud_web:{rid}", ts=ts) or dd.isolated_chat_of(f"cloud:{rid}", ts=ts)):
                             continue
                         # the hub stores text only (rh/hub.py:149-162 has no attachment column); attachments, if
                         # a later hub sends them, are marked like Discord's

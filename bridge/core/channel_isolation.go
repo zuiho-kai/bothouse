@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -97,7 +98,8 @@ func channelIsolationConfigEnabled(dataDir string) (configured bool, enabled boo
 			} `toml:"channel_isolation"`
 		}
 		if _, err := toml.DecodeFile(p, &doc); err != nil {
-			return true, false
+			slog.Warn("channel isolation: failed to parse config.toml, treating isolation as enabled", "path", p, "error", err)
+			return true, true
 		}
 		return true, doc.ChannelIsolation.Enabled
 	}
@@ -263,7 +265,7 @@ func RemoveChannelIsolationRule(dataDir, channel string) ([]ChannelIsolationRule
 // ChannelIsolationRules reads <dataDir>/channel_isolation.json (or CC_CHANNEL_ISOLATION)
 // and returns ownerChannel -> set(deniedBots) when channel isolation is active.
 func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
-	if configured, enabled := channelIsolationConfigEnabled(dataDir); configured && !enabled {
+	if configured, enabled := channelIsolationConfigEnabled(dataDir); !configured || !enabled {
 		return nil
 	}
 	path := ChannelIsolationRulesPath(dataDir)

@@ -40,6 +40,7 @@ class ChannelIsolationWikiTests(unittest.TestCase):
         (self.data / "wiki").mkdir(parents=True, exist_ok=True)
         self.gate_dir.mkdir(parents=True, exist_ok=True)
         (self.gate_dir / "datadir.py").write_text((GATE_DIR / "datadir.py").read_text(encoding="utf-8"), encoding="utf-8")
+        (self.data / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
         (self.data / "channel_isolation.json").write_text(json.dumps({
             "channels": {"discord:9001": {"deny_bots": ["sub-a"]}}
         }), encoding="utf-8")
@@ -133,6 +134,54 @@ class ChannelIsolationWikiTests(unittest.TestCase):
         self.assertIn("discord-u1", got)
         texts = [row[2] for row in got["discord-u1"][1]]
         self.assertEqual(texts, ["ws old pub", "public ok"])
+
+    def test_cloud_said_skips_isolated_and_filters_workspace_window(self):
+        (self.data / "config.toml").write_text(
+            '[channel_isolation]\nenabled = true\n\n'
+            '[[projects]]\nname = "lead-b"\nteam_name = "lead-b"\n'
+            '[[projects.platforms]]\ntype = "cloud_web"\n'
+            'ws_url = "wss://hub.example/cloud-web/ws"\ntoken = "bot-tok"\n',
+            encoding="utf-8",
+        )
+        (self.data / "secrets.env").write_text("RH_HUB_TOKEN=web-tok\n", encoding="utf-8")
+        (self.data / "channel_isolation.json").write_text(json.dumps({
+            "channels": {"cloud_web:10": {"deny_bots": ["sub-a"]}}
+        }), encoding="utf-8")
+        (self.data / "team_workspaces.json").write_text(json.dumps({
+            "handoffs": {
+                "cloud_web:20": [
+                    {"chat": "cloud_web:30", "at": "2026-12-01T10:00:00+00:00", "closed": "2026-12-01T11:00:00+00:00", "board": 100},
+                    {"chat": "cloud_web:10", "at": "2026-12-02T10:00:00+00:00", "board": 101},
+                ]
+            }
+        }), encoding="utf-8")
+        t_old = datetime(2026, 12, 1, 10, 30, tzinfo=timezone.utc).timestamp()
+        t_iso = datetime(2026, 12, 2, 10, 15, tzinfo=timezone.utc).timestamp()
+        t_pub = datetime(2026, 12, 2, 10, 20, tzinfo=timezone.utc).timestamp()
+        fetched = []
+
+        def fake_get(url, tok):
+            if url.endswith("/api/rooms?archived=1"):
+                return [{"id": 10, "name": "iso"}, {"id": 20, "name": "ws"}, {"id": 30, "name": "pub"}]
+            fetched.append(url)
+            if "/rooms/20/" in url:
+                return {"messages": [
+                    {"id": 1, "created_at": t_old, "author_kind": "user", "text": "cw old pub"},
+                    {"id": 2, "created_at": t_iso, "author_kind": "user", "text": "cw iso turn"},
+                ], "has_more": False}
+            if "/rooms/30/" in url:
+                return {"messages": [
+                    {"id": 3, "created_at": t_pub, "author_kind": "user", "text": "cw pub ok"},
+                ], "has_more": False}
+            raise AssertionError(f"unexpected room fetch: {url}")
+
+        lo = datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc).timestamp()
+        hi = datetime(2026, 12, 3, 0, 0, tzinfo=timezone.utc).timestamp()
+        with mock.patch.object(discord_said, "CONFIG", self.data / "config.toml"):
+            out = discord_said.cloud_said(lo, hi, "lead-b", True, get=fake_get)
+        texts = [m.text for m in out]
+        self.assertEqual(texts, ["cw old pub", "cw pub ok"])
+        self.assertFalse(any("/rooms/10/" in u for u in fetched))
 
 
 if __name__ == "__main__":

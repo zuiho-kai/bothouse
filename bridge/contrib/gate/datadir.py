@@ -144,22 +144,27 @@ def _iso_epoch(val):
         return None
 
 
-def norm_chat_key(key):
+def norm_chat_key(key, default_platform=""):
     """Normalize session key: unwrap relay:<bot>:... and strip user/thread suffixes to <platform>:<chat>."""
     s = str(key or "").strip()
+    if not s:
+        return ""
     if s.startswith("relay:"):
         parts = s.split(":", 2)
         if len(parts) == 3 and parts[2]:
             s = parts[2]
+    if ":" not in s and default_platform:
+        s = f"{default_platform}:{s}"
     if ":" in s:
         parts = s.split(":", 2)
         if len(parts) >= 2 and parts[0] and parts[1]:
             return f"{parts[0]}:{parts[1]}"
+        return ""
     return s
 
 
 def _isolation_config_enabled():
-    """Return False when a config.toml is present and [channel_isolation].enabled is not True."""
+    """Return True only when config.toml enables [channel_isolation], or exists and fails to parse (fail-safe)."""
     candidates = []
     cfg_env = os.environ.get("CC_CONFIG_PATH", "").strip()
     if cfg_env:
@@ -170,12 +175,16 @@ def _isolation_config_enabled():
     for p in candidates:
         if not p.is_file():
             continue
-        cfg = load_config(p)
-        if cfg is None:
-            return False
+        try:
+            import tomllib
+            with open(p, "rb") as f:
+                cfg = tomllib.load(f)
+        except (ImportError, OSError, ValueError) as e:
+            print(f"channel isolation: failed to parse {p} ({e}); treating isolation as enabled", file=sys.stderr)
+            return True
         sec = cfg.get("channel_isolation")
         return isinstance(sec, dict) and sec.get("enabled") is True
-    return True
+    return False
 
 
 def isolation_rules():
@@ -314,14 +323,10 @@ def _read_board_rows():
 
 
 def item_owner_chat(it):
-    """Canonical owner chat key of a board record without importing board.py."""
+    """Canonical owner chat key of a board record (chat field only, no sk/ch fallback)."""
     if not isinstance(it, dict):
         return ""
-    for k in ("chat", "sk", "ch"):
-        v = str(it.get(k) or "").strip()
-        if v:
-            return norm_chat_key(v)
-    return ""
+    return norm_chat_key(it.get("chat"), default_platform="discord")
 
 
 def is_item_denied(it, bot=""):

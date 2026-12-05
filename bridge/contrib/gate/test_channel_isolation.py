@@ -49,6 +49,7 @@ class ChannelIsolationGateTests(unittest.TestCase):
         self.mem = self.root / "mem"
         for d in (self.data / "sessions", self.data / "ctx", self.data / "session_memory", self.board_dir, self.wiki, self.mem):
             d.mkdir(parents=True, exist_ok=True)
+        (self.data / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
         (self.data / "channel_isolation.json").write_text(json.dumps({
             "channels": {
                 "discord:9001": {"deny_bots": ["sub-a"]}
@@ -174,6 +175,7 @@ class ChannelIsolationGateTests(unittest.TestCase):
         self.assertFalse((self.data / "ctx" / f"{pub_cid}.scope").exists())
 
         # F3: multi-channel match writes explicit {"chats": [...]}, never "isolated".
+        (self.data / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
         (self.data / "channel_isolation.json").write_text(json.dumps({
             "channels": {
                 "discord:9001": {"deny_bots": ["sub-a"]},
@@ -218,6 +220,17 @@ class ChannelIsolationGateTests(unittest.TestCase):
 
     def test_config_switch_default_off(self):
         cfg = self.data / "config.toml"
+        cfg.unlink()
+        self.assertEqual(datadir.isolation_rules(), {})
+        self.assertFalse(datadir.is_chat_denied("sub-a", "discord:9001"))
+
+        cfg.write_text("[channel_isolation\nbroken =", encoding="utf-8")
+        import io
+        stderr_buf = io.StringIO()
+        with mock.patch.object(sys, "stderr", stderr_buf):
+            self.assertTrue(datadir.is_chat_denied("sub-a", "discord:9001"))
+        self.assertIn("failed to parse", stderr_buf.getvalue())
+
         cfg.write_text('language = "zh"\n', encoding="utf-8")
         self.assertEqual(datadir.isolation_rules(), {})
         self.assertFalse(datadir.is_chat_denied("sub-a", "discord:9001"))
@@ -234,6 +247,30 @@ class ChannelIsolationGateTests(unittest.TestCase):
 
         cfg.write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
         self.assertTrue(datadir.is_chat_denied("sub-a", "discord:9001"))
+
+    def test_backlog_lines_filtered_by_channel(self):
+        (self.board_dir / "board.jsonl").write_text(
+            json.dumps({"id": 201, "what": "ch1 backlog", "chat": "discord:8001", "backlog": "later", "at": "12-02 10:00"}) + "\n"
+            + json.dumps({"id": 202, "what": "ch2 backlog", "chat": "discord:8002", "backlog": "later", "at": "12-02 10:01"}) + "\n",
+            encoding="utf-8",
+        )
+        os.environ["CC_PROJECT"] = "lead-b"
+        os.environ["CC_SESSION_KEY"] = "discord:8001"
+        lines = board.backlog_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("ch1 backlog", lines[0])
+        self.assertNotIn("ch2 backlog", "\n".join(lines))
+
+    def test_legacy_item_owner_normalization(self):
+        legacy_sk_only = {"id": 301, "what": "sk only", "sk": "discord:9001"}
+        self.assertEqual(datadir.item_owner_chat(legacy_sk_only), "")
+        self.assertEqual(board.owner_chat(legacy_sk_only), "")
+        self.assertFalse(datadir.is_item_denied(legacy_sk_only, "sub-a"))
+
+        bare_chat = {"id": 302, "what": "bare chat", "chat": "9001"}
+        self.assertEqual(datadir.item_owner_chat(bare_chat), "discord:9001")
+        self.assertEqual(board.owner_chat(bare_chat), "discord:9001")
+        self.assertTrue(datadir.is_item_denied(bare_chat, "sub-a"))
 
 
 if __name__ == "__main__":

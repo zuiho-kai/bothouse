@@ -1,7 +1,9 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,9 @@ import (
 func setupIsolationFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
 		"channels": {
 			"discord:9001": {"deny_bots": ["sub-a"]}
@@ -274,6 +279,29 @@ func TestChannelIsolationFixesF1ToF6(t *testing.T) {
 func TestChannelIsolationConfigDefaultOffAndRuleCRUD(t *testing.T) {
 	dir := setupIsolationFixture(t)
 	cfgPath := filepath.Join(dir, "config.toml")
+
+	// Without config.toml, isolation is unconfigured (off).
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected isolation to be off when config.toml is missing")
+	}
+
+	// Present but malformed config.toml fails closed (treats isolation as enabled) and logs a warning.
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+	if err := os.WriteFile(cfgPath, []byte("[channel_isolation\nbroken ="), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected isolation to fail closed (enabled) when config.toml fails to parse")
+	}
+	if !strings.Contains(logBuf.String(), "failed to parse") {
+		t.Fatalf("expected parse warning in slog output, got %q", logBuf.String())
+	}
 
 	// When config.toml exists without [channel_isolation], isolation stays off by default.
 	if err := os.WriteFile(cfgPath, []byte("language = \"zh\"\n"), 0o600); err != nil {

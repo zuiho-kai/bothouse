@@ -229,7 +229,7 @@ def lines(all_chats=False, bot=None):
 
 
 def backlog_lines(bot=None):
-    return [fmt(i) for i in items() if i.get("backlog") and _visible_viewer(i, bot)]
+    return [fmt(i) for i in items() if i.get("backlog") and visible_here(i, bot=bot)]
 
 
 def backlog_count(bot=None):
@@ -359,11 +359,7 @@ def owner_chat(it):
     """这件活归哪个聊天频道（<平台>:<id>）：只认条目的 chat（建活时定，改归属只走 board move）；没记返回空串。
     往外发的口子（ws-up、ws-pass、ws-forward、桥的交回和看门）都只问这一处，查不到就停，不退到 sk、ch、
     工作区主人或跑命令的频道（11-25 Fable 复盘：一个月 12 起传错频道，都是各口子各猜各的）。"""
-    c = str((it or {}).get("chat") or "").strip()
-    if not c:
-        return ""
-    c = c if ":" in c else f"discord:{c}"
-    return ":".join(c.split(":", 2)[:2])
+    return datadir.item_owner_chat(it)
 
 
 def owner_or_exit(nid, tool="board"):
@@ -397,11 +393,7 @@ def _workspace_keys():
 
 
 def _norm_chat(c):
-    c = str(c or "").strip()
-    if not c:
-        return ""
-    c = c if ":" in c else f"discord:{c}"
-    return ":".join(c.split(":", 2)[:2])
+    return datadir.norm_chat_key(c, default_platform="discord")
 
 
 def move(nid, to, why=""):
