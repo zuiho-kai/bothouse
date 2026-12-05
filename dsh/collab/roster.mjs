@@ -18,6 +18,10 @@ const MODEL_LIST_TIMEOUT_MS = 5_000;
  * the defaults are Claude Code, Codex CLI, Antigravity CLI, Gemini CLI only when installed.
  */
 export const CLIS = ['claude', 'codex', 'antigravity', 'gemini'];
+// #2380: the CLIs that join the channel by themselves once installed (logged in or not). DSH CLI is found by the
+// bridge (its agent type dsh, also inside the DSH desktop app), not by a PATH lookup like CLIS; it joined the
+// guide's four on 12-04 but stayed off this list, so it waited for 连接 while Gemini CLI joined by itself.
+export const AUTO_CLIS = [...CLIS, 'dsh'];
 /** A CLI member's automatic name (also the name it is given when seeded on the first start): the product's own name. */
 export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI' };
 /**
@@ -218,7 +222,7 @@ export class Roster {
       // logged-in CLI goes before one whose login is unknown, and that before one not logged in (same order
       // as the wizard, bridge/core/setup_wizard.go); otherwise CLIS order.
       const rank = cli => ({ logged_in: 0, not_logged_in: 2 })[found.find(c => c.cli === cli)?.login] ?? 1;
-      const clis = CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
+      const clis = AUTO_CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
       const wanted = [...(dsh ? [{ name: 'DSH' }] : []), ...clis.map(cli => ({ name: CLI_NAMES[cli], cli }))];
       let lead;
       for (const w of wanted) {
