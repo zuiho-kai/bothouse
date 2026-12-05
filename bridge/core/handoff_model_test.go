@@ -245,7 +245,7 @@ func TestHandoffModelQueuedBehindRunningTurn(t *testing.T) {
 	if r := e.QueueHandoffModelSwitch(context.Background(), "discord:ws1", "gemini-4-neon-high", ""); r.OK {
 		t.Fatalf("plain pick must still be refused while a turn runs: %+v", r)
 	}
-	r := e.QueueHandoffModelSwitchBehindTurn(context.Background(), "discord:ws1", "gemini-4-neon-high", "")
+	r := QueueHandoffModelSwitchBehindTurn(e, context.Background(), "discord:ws1", "gemini-4-neon-high", "")
 	if !r.OK {
 		t.Fatalf("pick behind the running turn refused: %+v", r)
 	}

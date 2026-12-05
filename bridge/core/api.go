@@ -1298,7 +1298,7 @@ func (s *APIServer) handleModelSet(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if req.Handoff && !req.Auto && req.BehindTurn {
-		apiJSON(w, http.StatusOK, e.QueueHandoffModelSwitchBehindTurn(ctx, req.SessionKey, req.Model, req.Effort))
+		apiJSON(w, http.StatusOK, QueueHandoffModelSwitchBehindTurn(e, ctx, req.SessionKey, req.Model, req.Effort))
 		return
 	}
 	if req.Handoff && !req.Auto {

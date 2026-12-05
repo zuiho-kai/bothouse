@@ -184,7 +184,7 @@ func (e *Engine) selectSessionModel(key, model string) (string, error) {
 // queued switch and the selection to restore are saved in one write (review #2076 item 1): a failed
 // write leaves neither, so a give-back never finds a switch without the selection it replaces.
 func (e *Engine) QueueHandoffModelSwitch(ctx context.Context, key, model, effort string) ModelSwitchResult {
-	return e.queueHandoffModelSwitch(ctx, key, model, effort, false)
+	return queueHandoffModelSwitch(e, ctx, key, model, effort, false)
 }
 
 // QueueHandoffModelSwitchBehindTurn is QueueHandoffModelSwitch for a caller whose wake-up turn runs
@@ -192,11 +192,11 @@ func (e *Engine) QueueHandoffModelSwitch(ctx context.Context, key, model, effort
 // for the lock and starts its own fresh turn, which applies the queued switch). #2410: refusing
 // there sent "叫醒失败" for a task whose workspace was still finishing its parked turn (12-05 23:19,
 // #2407), though the wake would have run on the right model right after.
-func (e *Engine) QueueHandoffModelSwitchBehindTurn(ctx context.Context, key, model, effort string) ModelSwitchResult {
-	return e.queueHandoffModelSwitch(ctx, key, model, effort, true)
+func QueueHandoffModelSwitchBehindTurn(e *Engine, ctx context.Context, key, model, effort string) ModelSwitchResult {
+	return queueHandoffModelSwitch(e, ctx, key, model, effort, true)
 }
 
-func (e *Engine) queueHandoffModelSwitch(ctx context.Context, key, model, effort string, behindTurn bool) ModelSwitchResult {
+func queueHandoffModelSwitch(e *Engine, ctx context.Context, key, model, effort string, behindTurn bool) ModelSwitchResult {
 	agent, _ := e.sessionContextForKey(key)
 	p, res := e.resolveModelSwitch(ctx, key, agent, model, effort)
 	if !res.OK {
