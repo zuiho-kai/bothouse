@@ -63,6 +63,8 @@ type Platform struct {
 	startOpts    map[string]any // options as read in New; ReloadOptions reports other changed keys for a restart
 	leadReturned sync.Map       // maomao fork: trigger message ID → time the reply was routed back to the lead
 	wsAcks       sync.Map       // team mode E: ref_id → chan wireTeamWorkspaceAck (workspaces.go)
+
+	outbox *finalOutbox // #2618: final answers kept until the gateway confirms them (final_outbox.go)
 }
 
 // Compile-time interface checks.
@@ -196,7 +198,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		tp = newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
 	}
 
-	return &Platform{
+	p := &Platform{
 		name:             name,
 		project:          project,
 		token:            token,
@@ -216,7 +218,13 @@ func New(opts map[string]any) (core.Platform, error) {
 		botName:          botName,
 		teamLead:         strings.TrimSpace(teamLead),
 		startOpts:        copyOpts(opts),
-	}, nil
+	}
+	if dir, _ := opts["cc_data_dir"].(string); dir != "" {
+		if waiter, ok := tp.(previewWaiter); ok {
+			p.outbox = newFinalOutbox(dir, project, name, p.sendWire, waiter)
+		}
+	}
+	return p, nil
 }
 
 func pickInt(v any) int {
@@ -296,7 +304,14 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 
 	if ws, ok := p.tp.(*wsTransport); ok {
 		ws.onConnected = p.notifyReady
+		if o := p.outbox; o != nil {
+			ws.onConnected = func() { p.notifyReady(); o.kick() } // #2618: resend what the outage held back
+		}
 		ws.onDisconnected = p.notifyUnavailable
+	}
+	if o := p.outbox; o != nil {
+		o.load()
+		go o.run(ctx)
 	}
 
 	if err := p.tp.Start(ctx, p.handleWire); err != nil {
@@ -307,6 +322,9 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 	// WebSocket connects asynchronously; readiness is signaled after register_ack.
 	if _, isWS := p.tp.(*wsTransport); !isWS {
 		p.notifyReady()
+		if p.outbox != nil {
+			p.outbox.kick()
+		}
 	}
 	slog.Info("cloud_web: platform started", "name", p.name, "transport", p.transportKind)
 	return nil
@@ -634,7 +652,7 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	if rc.Agent { // maomao fork: agent output (MarkAgentReply, history.go)
 		frame["agent"] = true
 	}
-	return p.sendRecorded(ctx, rc, frame)
+	return p.sendReply(ctx, rc, frame)
 }
 
 // replyRefSeq numbers the ref_id of recorded replies and file receipts. replyRefEpoch keeps the
@@ -662,6 +680,15 @@ func (p *Platform) RecordSentMessages(replyCtx any, record func(string)) any {
 		}
 	}
 	return replyCtx
+}
+
+// sendReply sends a reply frame. A turn's final answer goes through the outbox (#2618): it is
+// on disk before it is sent and is sent again after an outage until the gateway confirms it.
+func (p *Platform) sendReply(ctx context.Context, rc replyContext, frame map[string]any) error {
+	if rc.final && p.outbox != nil {
+		return p.outbox.enqueue(ctx, frame, rc.recordSent)
+	}
+	return p.sendRecorded(ctx, rc, frame)
 }
 
 // sendRecorded sends frame; when rc records sent ids it asks the gateway for the posted id
@@ -712,7 +739,7 @@ func (p *Platform) ReplyInPlace(ctx context.Context, previewHandle any, replyCtx
 	if rc.Agent {
 		frame["agent"] = true
 	}
-	return p.sendRecorded(ctx, rc, frame)
+	return p.sendReply(ctx, rc, frame)
 }
 
 func (p *Platform) Send(ctx context.Context, replyCtx any, content string) error {
