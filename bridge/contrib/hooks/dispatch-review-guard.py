@@ -316,6 +316,11 @@ def small_edit(tool, inp):
 
 def check_call(d):
     tool, inp = d.get("tool_name", ""), d.get("tool_input", {}) or {}
+    if d.get("agy"):
+        # agy 只挂了开子 agent（invoke_subagent）：只查 #2386 聊天频道收工具，其余规矩没按 agy 核过
+        if tool == "Agent":
+            check_ws_gate(d, "开子 agent")
+        return
     if not d.get("agent_id") and tool in ("Agent", "Task", "Edit", "Write", "MultiEdit", "NotebookEdit"):
         p = os.path.realpath(os.path.expanduser(inp.get("file_path") or inp.get("notebook_path") or ""))
         free = p and any(p == x or p.startswith(os.path.realpath(x) + os.sep) for x in FREE_DIRS + [NOTES_DIR, os.path.join(d.get("cwd") or os.getcwd(), "notes")])

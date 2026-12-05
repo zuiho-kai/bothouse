@@ -1077,6 +1077,8 @@ def agy_tool(name, args):
     if name in AGY_EDITS:
         path = args.get("TargetFile") or args.get("AbsolutePath") or args.get("FilePath") or ""
         return AGY_EDITS[name], dict(args, file_path=str(path))
+    if name == "invoke_subagent":  # agy 1.4.x 开子 agent：Model、Prompt（彩虹猫 12-05 会话 0e16e3e2 第 82 步）
+        return "Agent", dict(args, prompt=str(args.get("Prompt") or ""), description="")
     return AGY_NAMES.get(name, name), args
 
 
