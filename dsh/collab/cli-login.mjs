@@ -60,8 +60,11 @@ export class CliLogin {
    * @param opts.env - the environment the CLIs run in (HOME: where they keep the login).
    */
   // pollMs: how often the bridge's login check is asked while a login runs; 来源：沿用 bridge.mjs CHECK_POLL_MS。
-  constructor({ check, env = process.env, spawn = nodeSpawn, platform = process.platform, terminal = openTerminal, logger, pollMs = CHECK_POLL_MS } = {}) {
-    Object.assign(this, { check, env, spawn, platform, terminal, logger, pollMs });
+  // locate: (cli) => the CLI's full path as the bridge's own detection found it (the one whose login it checks),
+  // or undefined; then the bare name is run. #2384: a bare `codex` goes by the shell's PATH, which can find another
+  // program first (on Windows the Codex desktop app's codex), and its login is not the one the check reads.
+  constructor({ check, env = process.env, spawn = nodeSpawn, platform = process.platform, terminal = openTerminal, logger, pollMs = CHECK_POLL_MS, locate } = {}) {
+    Object.assign(this, { check, env, spawn, platform, terminal, logger, pollMs, locate });
     this.running = new Map(); // cli → Promise<'logged_in' | 'failed'>
   }
 
@@ -125,19 +128,25 @@ export class CliLogin {
       if (cli === 'gemini') {
         try { geminiChooseGoogle(env.GEMINI_CLI_HOME || env.HOME || env.USERPROFILE); } catch {}
       }
-      try {
-        // Windows: the CLIs are npm .cmd shims, started through the shell (fixed arguments, nothing from the user).
-        child = this.spawn(cli, LOGIN_ARGS[cli], { stdio: ['pipe', 'ignore', 'ignore'], env, windowsHide: true, shell: this.platform === 'win32' });
-      } catch (error) {
-        fallBack(error?.message ?? error);
-        return;
-      }
-      child.on('error', error => fallBack(error?.message ?? error));
-      // Gemini asks "Opening authentication page in your browser. Do you want to continue? [Y/n]".
-      child.stdin?.on('error', () => {});
-      if (cli === 'gemini') child.stdin?.write('Y\n');
-      // Ended: logged in (the check says so), or it gave up without (no browser…): the terminal instead.
-      child.on('exit', (code) => { if (!done) ask().then(ok => { if (!ok) fallBack(`exit ${code}`); }); });
+      Promise.resolve().then(() => this.locate?.(cli)).catch(() => undefined).then(path => {
+        if (done) return;
+        // Windows: the CLIs are npm .cmd shims, started through the shell (fixed arguments, nothing from the user);
+        // the shell splits an unquoted path at its spaces.
+        const win = this.platform === 'win32';
+        const bin = path ? (win && /\s/.test(path) ? `"${path}"` : path) : cli;
+        try {
+          child = this.spawn(bin, LOGIN_ARGS[cli], { stdio: ['pipe', 'ignore', 'ignore'], env, windowsHide: true, shell: win });
+        } catch (error) {
+          fallBack(error?.message ?? error);
+          return;
+        }
+        child.on('error', error => fallBack(error?.message ?? error));
+        // Gemini asks "Opening authentication page in your browser. Do you want to continue? [Y/n]".
+        child.stdin?.on('error', () => {});
+        if (cli === 'gemini') child.stdin?.write('Y\n');
+        // Ended: logged in (the check says so), or it gave up without (no browser…): the terminal instead.
+        child.on('exit', (code) => { if (!done) ask().then(ok => { if (!ok) fallBack(`exit ${code}`); }); });
+      });
     });
   }
 }

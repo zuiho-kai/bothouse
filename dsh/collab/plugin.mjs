@@ -277,7 +277,8 @@ export async function apply(ctx, rawConfig) {
   // #2228: still not logged in: the plugin runs the CLI's own login itself (it opens the browser's sign-in page;
   // no command to type, no button to press). The messages calling the member meanwhile wait; once it is logged
   // in they go to it, and the line in the channel says so.
-  const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger });
+  const cliLogin = new CliLogin({ check: () => bridge.cliLogins(), env: bridge.env, logger: ctx.logger,
+    locate: async cli => (await bridge.localClis())?.find(c => c?.agent_type === AGENT[cli])?.path || undefined });
   // #2351: the CLIs bothouse can drive come from the bridge itself (`bothouse setup supported`), not from a copy
   // here: each one gets a cli id (Claude Code keeps its id claude, the others use the bridge's agent type), the
   // name its member gets, and what the login / check code needs to know about it.
