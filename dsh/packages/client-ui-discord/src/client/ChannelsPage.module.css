@@ -1,6 +1,8 @@
 .page {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr) 240px;
+  /* #2422: second row is the bottom status bar (panels/StatusBar.tsx). */
+  grid-template-rows: minmax(0, 1fr) auto;
   width: 100%;
   height: 100%;
   min-height: 0;

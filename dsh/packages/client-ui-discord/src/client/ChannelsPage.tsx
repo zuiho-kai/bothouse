@@ -33,6 +33,7 @@ import { DevicesLink } from './panels/DevicesLink.tsx'
 import { GearMenu } from './panels/GearMenu.tsx'
 import { JoinBar } from './panels/JoinBar.tsx'
 import { QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
+import { StatusBar } from './panels/StatusBar.tsx'
 import { peopleOf } from './panels/people.ts'
 import { Avatar, memberLook } from './Avatar.tsx'
 import { HeadTeam, headTeam } from './HeadTeam.tsx'
@@ -2175,6 +2176,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
         })()}
       </aside>
+      <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} t={t} />
       {quotaFor !== undefined && memberQuota !== undefined && <QuotaDialog member={quotaFor} memberQuota={memberQuota} onClose={() => { setQuotaFor(undefined) }} t={t} />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}
