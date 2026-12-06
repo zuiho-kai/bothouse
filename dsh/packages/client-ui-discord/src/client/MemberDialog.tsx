@@ -38,11 +38,14 @@ export interface MemberDialogProps {
 
 const SEP = '\u0000'
 
-/** CLI choices offered for a local-CLI member, in display order (user request 2026-10-23). */
+/**
+ * CLI choices offered for a local-CLI member, in display order (user request 2026-10-23). Gemini CLI is not offered
+ * (user 12-06: Google stopped serving it to personal accounts on 2026-06-18; the adapter stays, Antigravity CLI replaces it).
+ */
 const CLI_CHOICES: readonly { readonly cli: string; readonly label: string }[] = [
   { cli: 'claude', label: 'Claude Code' },
   { cli: 'codex', label: 'Codex' },
-  { cli: 'gemini', label: 'Gemini' },
+  { cli: 'antigravity', label: 'Antigravity' },
 ]
 
 /** Roles offered when adding a member (#1798): DSH first, then the local CLIs. */
@@ -258,7 +261,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           <div className={css.field} role="radiogroup" aria-label={t('memberCli')}>
             <span>{clis === undefined ? t('memberCliLoading') : t('memberCli')}</span>
             <span className={css.choiceRow}>
-              {CLI_CHOICES.map(({ cli: id, label }) => {
+              {(member?.cli === 'gemini' ? [...CLI_CHOICES, { cli: 'gemini', label: 'Gemini' }] : CLI_CHOICES).map(({ cli: id, label }) => {
                 const found = clis?.find(l => l.cli === id)
                 return (
                   <label key={id} className={css.choice} title={found?.path}>

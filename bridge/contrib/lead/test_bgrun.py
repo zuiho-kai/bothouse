@@ -84,6 +84,28 @@ class BgrunTest(unittest.TestCase):
             for stream in (starter.stdin, starter.stdout, starter.stderr):
                 stream.close()
 
+    def test_records_commit_of_the_tested_code(self):
+        # #2408: the run says which commit it tested; a sh -c 'cd <repo> && …' run counts the cd'd repo
+        repo = self.home / "repo"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        (repo / "a").write_text("1\n")
+        subprocess.run(git + ["add", "a"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "one"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        (repo / "a").write_text("2\n")
+        result = self.run_cli("sh", "-c", f"cd {repo} && true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = json.loads((self.run_dir() / "git").read_text())
+        self.assertEqual(state, {"dir": str(repo.resolve()), "head": head, "dirty": True})
+
+    def test_no_commit_record_outside_git(self):
+        result = subprocess.run([str(HERE / "bgrun"), "probe", "10", "true"], cwd=self.home,
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.run_dir() / "git").exists())
+
     def test_immediate_failure_is_not_reported_as_started(self):
         result = self.run_cli("/bin/sh", "-c", "echo intentional-failure >&2; exit 7")
         self.assertNotEqual(result.returncode, 0, result.stdout)

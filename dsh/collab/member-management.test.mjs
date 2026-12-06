@@ -86,8 +86,8 @@ test('#2190 a logged-in CLI leads over one not logged in; no CLI leaves no marke
  const {mkdtempSync,existsSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
  const store=new Store(':memory:');store.ensureRoom(1,'general');const hub=new Hub(store,{warn(){},info(){}});
  const roster=new Roster(hub,{putMember(m){hub.setMember({...m,kind:'dsh'});},dropMember(id){hub.removeMember(id);}},undefined);roster.load([]);
- const added=await roster.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[{cli:'claude',login:'not_logged_in'},{cli:'codex',login:'logged_in'},{cli:'gemini',login:'unknown'}],undefined,undefined,{dsh:false});
- assert.deepEqual(added,['Codex CLI','Gemini CLI','Claude Code']);
+ const added=await roster.seedDefaults(join(mkdtempSync(join(tmpdir(),'seed-')),'d.json'),async()=>[{cli:'claude',login:'not_logged_in'},{cli:'codex',login:'logged_in'},{cli:'antigravity',login:'unknown'},{cli:'gemini',login:'logged_in'}],undefined,undefined,{dsh:false});
+ assert.deepEqual(added,['Codex CLI','Antigravity CLI','Claude Code'],'Gemini CLI is found but not added by itself (12-06)');
  assert.equal(store.leadId(1),store.members().find(r=>r.cli==='codex').id);
  const s2=new Store(':memory:');s2.ensureRoom(1,'general');const h2=new Hub(s2,{warn(){},info(){}});const r2=new Roster(h2,{putMember(m){h2.setMember({...m,kind:'dsh'});},dropMember(){}},undefined);r2.load([]);
  const marker=join(mkdtempSync(join(tmpdir(),'seed-')),'d.json');

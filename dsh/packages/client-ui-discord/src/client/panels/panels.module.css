@@ -46,3 +46,31 @@
 .joinAsk button { padding: 4px 12px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l2); background: none; color: inherit; font: inherit; cursor: pointer; }
 .joinAsk button[data-primary='true'] { background: var(--dsw-alias-state-business-primary); border-color: var(--dsw-alias-state-business-primary); color: #fff; }
 .joinAsk button:disabled { opacity: .6; cursor: default; }
+
+/* #2422 bottom status bar (用户 19:42「有点宽了吧 这个条」: 24px tall, one text line; 14px avatars, 3px bars); layout from the design the user approved 12-06 18:50 (「可以的 改吧」,
+   notes/runs/collab-redesign/design/index.html .status/.seg/.mini/.pop). */
+.statusBar { grid-column: 1 / -1; position: relative; display: flex; align-items: stretch; height: 24px; min-width: 0; padding: 0 8px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); font-size: 11px; line-height: 24px; color: var(--dsw-alias-label-tertiary); overflow-x: auto; overflow-y: visible; scrollbar-width: none; white-space: nowrap; }
+.statusBar::-webkit-scrollbar { display: none; }
+.statusSeg { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 0; border-right: 1px solid var(--dsw-alias-border-l2); background: none; color: inherit; font: inherit; flex: none; }
+button.statusSeg { cursor: pointer; }
+button.statusSeg:hover, .statusSeg[data-open] { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.statusSeg > span[aria-hidden]:first-child:not(.statusDot) { width: 14px; height: 14px; min-width: 14px; font-size: 8px; border-radius: 3px; }
+.statusSeg > span[aria-hidden]:first-child:not(.statusDot) img { width: 14px; height: 14px; }
+.statusDot { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-success-primary, #2f9e44); }
+.statusDot[data-level='mid'] { background: var(--dsw-alias-state-warning-primary, #b7791f); }
+.statusDot[data-level='low'] { background: var(--dsw-alias-state-error-primary, #e5484d); }
+.statusName { color: var(--dsw-alias-label-secondary); }
+.statusMini { width: 32px; height: 3px; border-radius: 999px; background: var(--dsw-alias-border-l2); overflow: hidden; }
+.statusMini > i { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-state-success-primary, #2f9e44); }
+.statusMini[data-level='mid'] > i { background: var(--dsw-alias-state-warning-primary, #b7791f); }
+.statusMini[data-level='low'] > i { background: var(--dsw-alias-state-error-primary, #e5484d); }
+.statusPct { font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
+.statusPct[data-level='low'] { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.statusMono { font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+.statusModel { border-right: 0; border-left: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
+.statusSpacer { flex: 1; }
+.statusPopBackdrop { position: fixed; inset: 0; z-index: 9; border: 0; background: transparent; cursor: default; }
+.statusPop { position: fixed; bottom: 32px; left: 12px; z-index: 10; width: min(330px, calc(100vw - 24px)); box-sizing: border-box; padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); box-shadow: 0 18px 50px rgb(0 0 0 / 0.35); white-space: normal; color: var(--dsw-alias-label-primary); }
+.statusPopTitle { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; }
+/* Narrow (the page inside DSH beside its own sidebar, or a phone): avatars and bars only. */
+@media (max-width: 1100px) { .statusName, .statusHideNarrow { display: none; } .statusMini { width: 24px; } }

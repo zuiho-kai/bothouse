@@ -38,6 +38,16 @@ import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collabora
 import _source  # noqa: E402  讨论原文导出、续派补导、转话文本（_source.py）
 import _said  # noqa: E402  用户原话清单：骨架逐条、新原话加行（_said.py）
 import _extra_action  # noqa: E402  --resume 的答复里用户原话没有的动作（出成品、登号、花钱……）拦下
+_LAP = [time.time()]
+
+
+def lap(name: str):
+    """打一行「耗时 步骤 N.N 秒」到 stderr（回执文件里能看到每步多久），并从现在重新计时。"""
+    now = time.time()
+    print(f"ws-handoff: 耗时 {name} {now - _LAP[0]:.1f}s", file=sys.stderr, flush=True)
+    _LAP[0] = now
+
+
 USER_SAID = []  # --user-said：用户点过头的原话片段（--resume 的 _extra_action.check 放行用；首次交活收下但不起作用）
 _QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
 
@@ -549,7 +559,7 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
               f"它先检查再交；被退回就改 {draft}，把命令里的 - 换成它重交。回复里写的 [report] 桥不认。"
               f"被外部条件卡住做不下去：做完不依赖它的部分照常交回，细节里写「等外部：卡在什么」：等另一件任务板的活就写它的 #编号、等合并请求就贴链接，"
               f"不写「再看」——那件交回或收口、合并请求有动静，桥当场叫醒接着做（同 core/team/wait_external.go WaitAgainHint）；只有等时间（额度几点恢复）才加一行「再看：<最早能好的时候，如 2h、11-23 18:00>」。"
-              f"做完了不写这行（写「等外部：无」也按做完收）；本件自己没做完、要换会话接着做的，写「等外部：无」再加一行「再看：<多久后>」（#2219）。"
+              f"做完了不写这行（写「等外部：无」也按做完收）；本件自己没做完、要换会话接着做的，写「等外部：无，<现在不能接着做的真原因，如上下文到线>」再加一行「再看：<多久后>」，没写原因的交回会被退回让你接着做（#2219、#2410）。"
               + (f"\n\n【交接全文 {path}】\n{note.rstrip()}" if inline else ""))
     key = ws if ":" in ws else f"discord:{ws}"
     return [cc_bin(), "timer", "add", "-p", project or _team.project(), "-s", key, "--delay", KICKOFF_DELAY, "--timeout-mins", "0",
@@ -648,7 +658,7 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
     append_skeleton(path, nid)
     register_refs(nid)
     # 交活指定过模型的活接回、续做时照它再切：新认领的工作区放回时已换回它自己的模型
-    why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project)
+    why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project, behind_turn=True)
     r = (subprocess.run(timer_cmd(ws, path, task, nid, answer, project, chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(previous.get('model'), previous.get('effort'))} 没切成：{why}"))
     if r.returncode != 0:
@@ -788,6 +798,7 @@ def main(argv):
     if wants_help(argv):
         print(USAGE)
         return 0
+    _LAP[0] = time.time()
     argv, said = _extra_action.take_user_said(argv)
     USER_SAID[:] = said
     if argv[:1] == ["--drain"]:  # 排队表已拿掉；桥放回工作区后还调（core/team_workspace_one.go），留成空操作
@@ -844,6 +855,7 @@ def main(argv):
     auto = len(argv) == 1 and bool(argv[0].strip())
     if auto:  # 一句话交活，交接文件程序写
         argv = [auto_notes(argv[0], stamps), argv[0]]
+        lap("写交接文件（导原话）")
     elif stamps:
         sys.exit("ws-handoff: --quote 只用于一句话交活；显式交接请直接写用户原话节")
     if len(argv) != 2 or not argv[1].strip():
@@ -874,6 +886,7 @@ def main(argv):
     err = _narrow_gate.check(notes)  # 缩范围的话要有用户原话撑着
     if err:
         sys.exit(f"ws-handoff: {err}")
+    lap("查交接")
     if effort and not model:  # 分流前统一拦：并进已有任务的分支只转 --model，单写的 --effort 会被丢掉
         sys.exit(f"ws-handoff: {_model.check(None, effort)}")
     # 读文件的检查过了才说「在交」：交接没过时这句让模型以为每次重交都要等一两分钟（实际退回不到 1 秒）
@@ -898,6 +911,7 @@ def main(argv):
     if ref is not follow and ref and board.owner_chat(ref) and board.owner_chat(ref) != ":".join(chat.split(":", 2)[:2]):
         sys.exit(f"ws-handoff: 任务句写的是 #{ref['id']}，它归 {board.owner_chat(ref)}，不是这里。是续它就加 --follow {ref['id']}"
                  "（归属跟着它）；不是就把编号从任务句和标题里去掉")
+    lap("定归属")
     if in_progress(ref):
         return join(ref, path, task, model, effort, follow=bool(follow))
     dup = None if force else live_dup(path)
@@ -910,6 +924,7 @@ def main(argv):
         sys.exit(f"ws-handoff: {overlap_error(hits)}")
     # 新开的活才按本项目核模型（模型 id 不在列表里不交，列出可选项）。并进已有任务的两条（上面 join）不在这核：
     # 接手的可能是别的项目，由 ws-forward 按接手方项目和工作区会话核（early_check），按发起方核会误拒
+    lap("查重复和撞活")
     if not model:  # 没写 --model：本机口子按交接选（没写口子就不选，工作区照它现在的模型）
         model = _local.call("pick_model", path, task) or None
     err = _model.check(model, effort)
@@ -917,6 +932,7 @@ def main(argv):
         sys.exit(f"ws-handoff: {err}")
     # 交活前按原话和总目标搜旧定案，追加成交接的「旧定案（程序搜出）」节；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
     # 并照实打印（接回时重搜），都不拦交活
+    lap("选模型")
     recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
     if auto:  # auto_notes 已保存同一份背景，不能立即再把背景追加成用户的新要求。
         pass
@@ -926,6 +942,7 @@ def main(argv):
         _source.append_new(path, said)
     if fold_lead_notes(path):
         print(f"ws-handoff: 主角色写的节已归到「{_source.LEAD_SAYS}」", file=sys.stderr)
+    lap("附原话")
     parent = ""  # 走共享池时交接记在桥里的聊天频道；叫醒失败按它撤掉刚 claim 的那件
     nid = None
     by = assigner()
@@ -954,21 +971,27 @@ def main(argv):
     else:
         board.update(nid, "已交接", who=f"{name}{lead_name}")
         board.rebind(nid, key, chat=chat)
+    lap("挑工作区、上任务板")
     block = _recall.finish(recall, path)
+    lap("等旧定案搜完（recall 在后台和上一步同时跑，自身：" + "，".join(f"{k} {v:.1f}s" for k, v in _recall.TIMES.items()) + "）")
     if block and _recall.FAIL_LINE in block:
         why = block.split(_recall.FAIL_LINE, 1)[1].strip().splitlines()[0]
         print(f"ws-handoff: {_recall.FAIL_LINE}{why}，交接里照实写了，接回时重搜", file=sys.stderr)
     elif block:
         print(f"ws-handoff: 已附「{_recall.SECTION}」", file=sys.stderr)
     append_skeleton(path, nid)
+    lap("交回骨架")
     register_refs(nid)
+    lap("登记引用")
     # 交活指定的模型：先记上任务板，再排到工作区会话下一轮（就是下面叫醒的这一轮）；没切成按叫醒失败撤回
     why = None
     if model:
         board.set_model(nid, model, effort)
-        why = _model.apply(key, model, effort)
+        why = _model.apply(key, model, effort, behind_turn=True)
+    lap("切模型")
     r = (subprocess.run(timer_cmd(ws, path, task, nid, chat=chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(model, effort)} 没切成：{why}"))
+    lap("叫醒工作区（timer add）")
     if r.returncode != 0:
         # 叫醒失败：撤掉刚上的板和刚 claim 的那一件交接（只放这一件，同 board pause 的 park），不留给看门判无进展
         # _park_once 返回 None（桥没响应、拒绝或出错）时交接还记在桥里，不能说撤掉了

@@ -18,6 +18,7 @@
 #   叫醒的身份是调用者自己的 CC_PROJECT（即正在当主的那位，见 _team.py），平台/频道 ID 都不写死。
 #   Discord 工作区里另发一条看得见的短消息（不 @ 任何人），发不出只警告。
 import json, os, re, shutil, subprocess, sys
+from datetime import datetime
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -395,6 +396,9 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     if c.returncode != 0:
         sys.exit(f"ws-up: 草稿没过检查，没有交回（草稿在 {draft}，改它后跑 ws-up --notes {notes_ref} --report {draft}）：\n"
                  f"{(c.stdout + c.stderr).strip()}")
+    for ln in c.stdout.splitlines():  # #2410：检查器替草稿做掉的事（补卡点对账、折叠超句、共用证据），草稿文件已改
+        if ln.startswith("程序已处理："):
+            print("ws-up: " + ln, file=sys.stderr)
     for stop in (_read_gate.report_block(path, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
                  _local.call("report_block", path, draft, failed)):
         if stop:
@@ -548,6 +552,17 @@ def main(argv):
             sys.exit(f"ws-up: #{stopped[0]['id']} 已挪进待办，不上报；停手，等聊天频道重新交活（board backlog 看）")
         sys.exit(f"ws-up: #{stopped[0]['id']} 已被暂停（用户叫停），不上报；停手，等聊天频道重新交活")
     rec = handoffs(last)[path]
+    if ask:  # 同一件活上一个提问还没答，不重发同类问题（#2410：#2340 隔 2 小时问了两遍）
+        for nid in ids:
+            old = board.pending_ask(int(nid)) if str(nid).isdigit() else None
+            if old:
+                at = old["at"]
+                try:  # 回显本地时间
+                    at = datetime.fromisoformat(at).astimezone().strftime("%m-%d %H:%M")
+                except (TypeError, ValueError):
+                    pass
+                sys.exit(f"ws-up: #{nid} 上次的提问还没答（{at} 问的「{old['title'] or '见 board show'}」，"
+                         f"现在{'在用户那里' if old['to'] == 'user' else '在主角色手里'}）。不重发；答复到了会叫你，先停手等着")
     if board.is_probe(rec.get("board")):
         # 探针不往用户的聊天频道报（board.is_probe），只留在工作区和日志
         say(key, f"🧪 探针，未报回聊天频道：{rest[0][:300]}", _team.project())

@@ -221,6 +221,17 @@ class TaskQuotesTest(unittest.TestCase):
         ]
         self.assertEqual(self.words(), ["Fix the export button", "Keep the old label"])
 
+    def test_live_copy_with_leading_mention_is_the_same_message(self):
+        # #2407：12-05 16:40 同一条消息频道历史带「@Claude橘 」、会话记录不带，交接里成了两条原话
+        self.add(4, "你帮我梳理一下流程")
+        self.live_mock.return_value = [
+            {"time": (self.now - dt.timedelta(minutes=4) + dt.timedelta(seconds=20)).isoformat(),
+             "author_name": "alice", "content": "@Claude橘 你帮我梳理一下流程"},
+            {"time": (self.now - dt.timedelta(minutes=4) + dt.timedelta(seconds=30)).isoformat(),
+             "author_name": "alice", "content": "<@1472561359660253256> 你帮我梳理一下流程"},
+        ]
+        self.assertEqual(self.words(), ["你帮我梳理一下流程"])
+
     def test_auto_words_keep_multiline_messages_and_exclude_background(self):
         path = self.root / "handoff-auto-test.md"
         path.write_text("# Task\n## 用户原话\nalice（12-01 10:00，原样）：\nFirst line\nSecond line\n\n"

@@ -353,12 +353,49 @@ def _own_clean(text):
     return _MENTION.sub(" ", denoise(raw)).strip() if raw.strip() else ""
 
 
+# ---- 聊天轮长消息先抽话题再搜（#2410）----
+# 根因：长消息整句拿去搜、整句拿去判相关。一条消息里夹着「端到端」「一个个来」「梳理」「流程」这类到处都能撞上的口头词，
+# 重排按整段判，任何一行碰上其中一个就过线（4B 的线 0.5 是拿短问句标出来的）；整句里真正的话题只占一两句。
+# 免费的做法：按子句切开，每句按「索引里的稀有词密度」打分（口头套话、指代、语气子句的词都常见，密度低），
+# 只留密度最高的几句（原顺序）当这轮的话题；短消息不动。
+LONG_CHARS = 60   # 超过这么长才抽（短消息本身就是话题；前两轮拼接逻辑照旧）
+CORE_CHARS = 60   # 抽出来的话题最多这么多字
+_CLAUSE = re.compile(r"[，,。！？!?；;：:\n]+|\s{2,}")
+
+
+def core_topic(q, idf=None):
+    """长消息 → 话题子句（按稀有词密度挑，保持原顺序）；短消息、拿不到索引、没有可挑的子句原样返回。"""
+    if len(q) <= LONG_CHARS:
+        return q
+    if idf is None:
+        try:
+            idf = _index(WIKI).idf
+        except Exception:
+            return q
+    scored = []
+    for i, c in enumerate(_CLAUSE.split(q)):
+        c = c.strip()
+        ts = _content_toks(c, idf)
+        if len(c) >= 4 and ts:
+            scored.append((sum(idf[t] for t in ts) / len(c), i, c))
+    if not scored:
+        return q
+    keep, n = [], 0
+    for _, i, c in sorted(scored, reverse=True):
+        if keep and n + len(c) > CORE_CHARS:
+            continue
+        keep.append((i, c))
+        n += len(c)
+    return " ".join(c for _, c in sorted(keep))
+
+
 def turn_query(text, key=""):
     """检索用的查询：作者的话 → 拼上同一 key 前两轮作者的话，并记下这句；不是作者的话（派活、系统消息）只用这句。
     同一 key 几个角色都会来问同一句：按清洗后的作者正文去重，避免 @ 提及不同导致本轮占掉前轮名额。"""
     q = query(text)
     if not key or not exp_is_user(text):
         return q
+    q = core_topic(q)  # 长消息只搜话题子句（#2410）；前两轮历史仍存整句清洗正文
     mem_q = _own_clean(text)
     seen = _prev.setdefault(key, collections.deque(maxlen=PREV_TURNS + 1))  # 多留一条：别的角色已记下这轮时，去掉它仍剩前两轮
     prev = [p for p in reversed(seen) if p and p != mem_q]
@@ -1118,7 +1155,7 @@ def _context(req):
     skip = set(search.toks(kickoff_boiler(text))) if kq else None  # 提示里已经带着的规矩这一轮不占名额
     tq = kq or turn_query(text, key)  # 推页和经验用：这轮 + 前两轮作者的话（定案块仍只看这轮，它要判开工）
     own = role_wiki(bot) if WIKI is not None else None  # GATE_WIKI=off/空 = 什么 wiki 都不推，角色 wiki 也不查
-    need = kq or query(text)  # 相关度下限按这句话判（开工轮按活本身，不按开工套话）
+    need = kq or (core_topic(query(text)) if exp_is_user(text) else query(text))  # 相关度下限按这句话判（开工轮按活本身；聊天轮长消息按话题子句，#2410）
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     if WIKI is None:
@@ -1499,10 +1536,15 @@ def corrected_items(bot, key):
         if iso and (iso.is_chat_denied(bot, r.get("key") or "", ts=r.get("at"))
                     or any(iso.is_text_isolated(x, bot) for x in (r.get("lines") or []))):
             continue
-        rows += [{"id": "txt:" + hashlib.sha1(x.encode()).hexdigest()[:16], "text": "- " + x, "group": ""} for x in r.get("lines") or []]
+        rows += ["- " + x for x in r.get("lines") or [] if not _EMPTY_LINE.match(x)]
     if not rows:
         return []
-    return [_render({"path": CORRECTED_HEAD, "head": "", "sep": "\n", "rows": rows})]
+    # #2407 推改取：别频道的纠正和这轮多半无关（12-05 第一段复盘问题 3：算子表、NO_REPLY 原样推进派活轮），
+    # 不再整块推，交给 as_doc 折成「标题 — 一句话 [#编号]」，要看再 ctx 取。
+    return [{"path": CORRECTED_HEAD, "desc": f"别的频道今天 {len(rows)} 条，和这轮有关再取\n" + "\n".join(dict.fromkeys(rows))}]
+
+
+_EMPTY_LINE = re.compile(r"^\s*(?:[-–—]\s*)?(?:无|没有|NO_REPLY)?[。.]?\s*$", re.I)
 
 
 def _read(f):
@@ -1673,7 +1715,8 @@ def board_items(key="", bot=""):
         return []
     shown = [i for i in its if board.visible_here(i, key, bot=bot, iso=iso) and not i.get("backlog")]  # 同 board list（#836）
     rest = [i for i in its if i not in shown and not i.get("backlog")]
-    ls = [board.fmt(i) for i in shown]
+    full = "\n".join(board.fmt(i) for i in shown)
+    ls = [board_row(i) for i in shown]
     run = sum(1 for i in rest if not i.get("paused"))
     if rest:
         ls.append(f"别的频道还有 {run} 件在做、{len(rest) - run} 件暂停，到派活的频道处理（board list --all 看全表）")
@@ -1682,7 +1725,28 @@ def board_items(key="", bot=""):
         ls.append(f"另有 {back} 件待办（board backlog 看，不着急）")
     body = "\n".join(ls) or "现在没有进行中的事"
     tag = hashlib.sha1(body.encode()).hexdigest()[:6]
-    return [{"path": f"【任务板 {tag}】", "desc": "本频道的事和等用户的事（接手前先看这里；增改结束用 board 命令）\n" + body}]
+    head = "本频道的事和等用户的事（接手前先看这里；增改结束用 board 命令）"
+    if full and full != "\n".join(ls[:len(shown)]):
+        cid = hashlib.sha1(full.encode()).hexdigest()[:8]
+        stash(cid, lambda: f"【任务板】\n{full}\n")
+        head += f"；每件只列事由和进度，交接、帖子、全文 [#{cid}]"
+    return [{"path": f"【任务板 {tag}】", "desc": head + "\n" + body}]
+
+
+BOARD_WHAT = 40  # 事由只留这么多字（#2407：12-05 一条事由 300 多字，整板 3 千字）
+BOARD_STATUS = 60  # 进度同上；#1372 要的「做到哪」留着，长的按编号取全文
+
+
+def _cut(x, n):
+    x = str(x or "-").strip()
+    return x if len(x) <= n else x[:n] + "…"
+
+
+def board_row(i):
+    """任务板一件一行：编号、事由、进度、谁、暂停/待办；交接路径、帖子链接、模型这些进全文。"""
+    why = i.get("pause_why") or (i["paused"] if isinstance(i.get("paused"), str) else "")  # paused 也可能是 True
+    pz = (f"｜暂停：{_cut(why, BOARD_STATUS)}" if why else "｜暂停") if i.get("paused") else ""
+    return f"#{i['id']} {_cut(i.get('what'), BOARD_WHAT)}｜{_cut(i.get('status'), BOARD_STATUS)}｜{i.get('who') or '-'}{pz}"
 
 
 # ---- 记忆论坛（推送的条带编号，agent 用 memvote.py 投票；照 ExpeL §4.2 / ACE §3.1）----
@@ -1938,6 +2002,61 @@ def opening_turn(req):
         return not seen or not seen.get("#")
 
 
+# ---- 每块用到率（#2410，用户批过「每块注入记被用到的比例，长期没人用的自动降成只给标题，不删」）----
+# 推了记在 push.jsonl 的 cids（编号→块名），取了记在 <数据目录>/ctx-fetch.jsonl（桥 bothouse ctx，core/ctxfetchlog.go）。
+# 一块被推 >= USAGE_MIN_PUSH 次、一次没被取过，就不再把改了的行贴进推送，只给「有变动，全文 [#编号]」。没数据照旧。
+USAGE_MIN_PUSH = 30
+USAGE_WINDOW_DAYS = 14
+_usage_cache = [0.0, frozenset()]
+
+
+def _jsonl_tail(path, nbytes=8_000_000):
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, 2)
+            start = max(0, fh.tell() - nbytes)
+            fh.seek(start)
+            data = fh.read().decode("utf-8", "ignore")
+    except OSError:
+        return []
+    rows = []
+    for ln in data.split("\n")[1 if start else 0:]:  # 从中间读起时第一行是半截
+        try:
+            rows.append(json.loads(ln))
+        except ValueError:
+            pass
+    return rows
+
+
+def ctx_usage(now=None):
+    """{块名: [推次数, 取次数]}，只看最近 USAGE_WINDOW_DAYS 天。"""
+    since = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime((now or time.time()) - USAGE_WINDOW_DAYS * 86400))
+    names, pushes = {}, collections.Counter()
+    for r in _jsonl_tail(EXP / "push.jsonl"):
+        if r.get("t", "") >= since:
+            for c, n in (r.get("cids") or {}).items():
+                names[c] = n
+                pushes[n] += 1
+    fetches = collections.Counter()
+    for r in _jsonl_tail(store_dir().parent / "ctx-fetch.jsonl"):
+        if r.get("t", "") >= since and r.get("id") in names:
+            fetches[names[r["id"]]] += 1
+    return {n: [pushes[n], fetches[n]] for n in pushes}
+
+
+def unused_blocks(now=None):
+    """推了很多次从没被取的块名（10 分钟算一次）。"""
+    t = time.time()
+    if t - _usage_cache[0] > 600:
+        try:
+            use = ctx_usage(now)
+            _usage_cache[1] = frozenset(n for n, (p, f) in use.items() if p >= USAGE_MIN_PUSH and f == 0)
+        except Exception:
+            _usage_cache[1] = frozenset()
+        _usage_cache[0] = t
+    return _usage_cache[1]
+
+
 def only_new(out, req, own_paths=()):
     items = [as_doc(w) for w in out.get("wiki", [])]
     if any("cid" in w for w in items):  # 有折成目录的块才说怎么取（wiki 命中行带页路径和行号，照旧能按行号读）
@@ -1968,6 +2087,8 @@ def only_new(out, req, own_paths=()):
                     keep.append(_plain(w))
                 elif (d := _doc_diff(w, before)) is not None:
                     seen[ck] = n
+                    if _block_name(w["name"]) in unused_blocks():  # 长期没人取：只给标题行，不贴改了的行（正文照旧在库里）
+                        d = {"path": d["path"], "desc": f"有变动，全文 [#{w['cid']}]"}
                     keep.append(d)
                 continue
             w = _rows_of(w)
@@ -2148,6 +2269,26 @@ def _ref_id(rel, n):
     return f"{rel}:{n}#{exp_id(rel, line).rpartition('#')[2]}"
 
 
+_CID_TAG = re.compile(r"\[#([0-9a-f]{6,16})\]")
+_NAME_CHANGED = re.compile(r" 有变动】$")
+
+
+def _block_name(path):
+    """块名：去掉内容指纹和「有变动」，同一块不管整块推还是只推变的行都归一个名。"""
+    return _NAME_CHANGED.sub("】", _doc_name(path))
+
+
+def _cids_of(items):
+    """推出去的「【…】」块里的 [#编号] → 块名（wiki 命中行的编号是投票用的，不算）。"""
+    out = {}
+    for w in items:
+        p = w.get("path", "")
+        if p.startswith("【") and p != HOWTO["path"]:
+            for c in _CID_TAG.findall(w.get("desc", "")):
+                out[c] = _block_name(p)
+    return out
+
+
 def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=None):
     """sender = 桥给的这轮发话人（core/gate.go turnContext，personKey）：空串 = 没有人发话（定时任务、计时器、交接、
     机器人转发），这轮不算用户轮，即使文字不像套话（「先读 …brief.md」「看门：…」这类定时提示，11-30 查到占了 user 轮）。
@@ -2157,6 +2298,9 @@ def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=No
     it = exp_task(key) if not bot else None
     rec = {"t": time.strftime("%Y-%m-%d %H:%M:%S"), "key": key, "bot": bot, "user": exp_is_user(text) and sender != "",
            "task": it.get("id") if it else None, "q": query(text)[:600], "refs": _refs(items)}
+    cids = _cids_of(items)
+    if cids:
+        rec["cids"] = cids  # 这轮推的块 {取正文编号: 块名}；桥 ctx-fetch.jsonl 按编号对上，算用到率（#2410）
     if ep:
         rec["ep"] = ep  # 会话代号（only_new）：同一代号内 refs 不重复
     if ms is not None:

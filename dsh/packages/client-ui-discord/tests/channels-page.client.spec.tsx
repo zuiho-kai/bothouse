@@ -910,6 +910,8 @@ describe('channels page', () => {
     expect(screen.queryByLabelText(zh.memberModel)).toBeNull()
     const group = within(screen.getByRole('radiogroup', { name: zh.memberRole }))
     expect(group.getAllByRole('radio').map(r => (r as HTMLInputElement).disabled)).toEqual([false, true, false, true])
+    // Antigravity is offered; Gemini CLI is not shown (Google stopped serving personal accounts; the adapter stays).
+    expect(group.getAllByRole('radio').map(r => r.parentElement?.textContent)).toEqual(['DSH', `Claude Code (${zh.memberCliMissing})`, 'Codex', `Antigravity (${zh.memberCliMissing})`])
     expect((group.getByRole('radio', { name: 'DSH' }) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(group.getByRole('radio', { name: 'Codex' }))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.memberAddConfirm })) })

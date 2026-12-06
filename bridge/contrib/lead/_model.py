@@ -63,7 +63,7 @@ def check(model, effort, project=None, session=None):
     return None
 
 
-def apply(ws_key, model, effort, project=None):
+def apply(ws_key, model, effort, project=None, behind_turn=False):
     """给工作区会话排上这件活的模型（下一轮生效，工作区放回时桥换回原来的）。成功返回 None，失败返回原因。"""
     if not model:
         return None
@@ -71,6 +71,8 @@ def apply(ws_key, model, effort, project=None):
            "--project", project or _team().project(), "--session-key", ws_key, "--json"]
     if effort:
         cmd += ["--effort", effort]
+    if behind_turn:  # 叫醒那一轮排在正在跑的这一轮后面、不插队：工作区正忙也照排（#2410）
+        cmd.append("--behind-turn")
     r = subprocess.run(cmd, capture_output=True, text=True)
     try:
         res = json.loads(r.stdout)

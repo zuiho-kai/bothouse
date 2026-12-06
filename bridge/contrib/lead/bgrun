@@ -394,6 +394,42 @@ USAGE = ("用法：bgrun <名字> <超时秒> [--after <运行号>] [--then \"<�
          "  --then/--after 要写在命令前面；命令自己也要用这两个词时，在命令前加 -- 隔开")
 
 
+# #2408：测试日志要记测的是哪份代码。#2406 查出最近 200 份交回里 130 份拿 bgrun 日志当测试证据，
+# 日志却不记提交号，测完再改代码、拿旧日志说「单测已跑」程序发现不了。起命令时目录在 git 仓库里，
+# 就把仓库根、HEAD 提交号、有没有未提交改动（只看已跟踪的文件）写进运行目录的 git 文件；
+# 交回时桥拿它和分支当前的头比（core/team_exit_testlog.go），对不上只提示验收人，不退回。
+# 目录取 bgrun 的当前目录；命令是 sh -c 'cd <目录> && …' 时取那个 cd 的目录（这种写法约占两成）。
+SHELLS = {"sh", "bash", "zsh"}
+CD_FIRST = re.compile(r"^\s*cd\s+(?:--\s+)?(\"[^\"]+\"|'[^']+'|[^\s;&|]+)")
+
+
+def _command_dir(command):
+    if len(command) >= 3 and Path(command[0]).name in SHELLS and command[1] in ("-c", "-lc"):
+        m = CD_FIRST.match(command[2])
+        if m:
+            d = os.path.expanduser(m.group(1).strip("\"'"))
+            if os.path.isdir(d):
+                return d
+    return os.getcwd()
+
+
+def _git_state(where):
+    """返回 {"dir", "head", "dirty"}；不在 git 仓库里或 git 出错返回 None。"""
+    def git(*a):
+        return subprocess.run(["git", "-C", where, *a], capture_output=True, text=True, timeout=10)
+    try:
+        top = git("rev-parse", "--show-toplevel", "HEAD")
+        if top.returncode != 0:
+            return None
+        root, head = top.stdout.split()[:2]
+        st = git("status", "--porcelain", "--untracked-files=no")
+        if st.returncode != 0:
+            return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return {"dir": root, "head": head, "dirty": bool(st.stdout.strip())}
+
+
 def main():
     args = sys.argv[1:]
     if args and args[0] == "--supervise":
@@ -457,6 +493,9 @@ def main():
     run = root / f"{time.strftime('%m%d-%H%M%S')}-{name}-{os.getpid()}"
     run.mkdir(parents=True)
     (run / "cmd").write_text(shlex.join(command) + "".join(f" --then {shlex.quote(t)}" for t in thens) + "\n")
+    state = _git_state(_command_dir(command))
+    if state:
+        (run / "git").write_text(json.dumps(state, ensure_ascii=False) + "\n")
     if thens or after:
         (run / "chain.json").write_text(json.dumps({"then": thens, "after": after}, ensure_ascii=False))
     session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION")
