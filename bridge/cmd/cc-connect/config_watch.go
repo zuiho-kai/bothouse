@@ -18,30 +18,41 @@ import (
 var configWatchInterval = 2 * time.Second
 
 type configAccessWatcher struct {
-	path          string
-	enginesFn     func() map[string]*core.Engine
-	loadCfg       func(string) (*config.Config, error)
-	initialized   bool
-	lastMod       time.Time
-	lastSize      int64
-	statErrLogged bool
-	lastLoadErr   string
-	prevPlatOpts  map[string]map[string]map[string]any
+	path           string
+	enginesFn      func() map[string]*core.Engine
+	loadCfg        func(string) (*config.Config, error)
+	initialized    bool
+	lastMod        time.Time
+	lastSize       int64
+	statErrLogged  bool
+	lastLoadErr    string
+	prevPlatOpts   map[string]map[string]map[string]any
+	startedEntries map[string][]core.PlatformReloadEntry
 }
 
 func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engine, initial *config.Config) *configAccessWatcher {
 	w := &configAccessWatcher{
-		path:         path,
-		enginesFn:    enginesFn,
-		loadCfg:      config.Load,
-		prevPlatOpts: make(map[string]map[string]map[string]any),
+		path:           path,
+		enginesFn:      enginesFn,
+		loadCfg:        config.Load,
+		prevPlatOpts:   make(map[string]map[string]map[string]any),
+		startedEntries: make(map[string][]core.PlatformReloadEntry),
 	}
 	if initial != nil {
 		for _, proj := range initial.Projects {
 			w.prevPlatOpts[proj.Name] = clonePlatformOpts(proj.Platforms)
+			w.startedEntries[proj.Name] = clonePlatformEntries(proj.Platforms)
 		}
 	}
 	return w
+}
+
+func clonePlatformEntries(ps []config.PlatformConfig) []core.PlatformReloadEntry {
+	entries := toPlatformReloadEntries(ps)
+	for i := range entries {
+		entries[i].Options = maps.Clone(entries[i].Options)
+	}
+	return entries
 }
 
 func clonePlatformOpts(ps []config.PlatformConfig) map[string]map[string]any {
@@ -128,7 +139,7 @@ func (w *configAccessWatcher) stepLocked() {
 
 		// Always reconcile platform live options on disk edits so a management PATCH
 		// followed by a manual revert within one poll interval is never skipped.
-		e.ReloadPlatformOptions(curPlatOpts, nil)
+		core.ReloadPlatformEntries(e, toPlatformReloadEntries(proj.Platforms), w.startedEntries[proj.Name])
 
 		platChanged := seen && !reflect.DeepEqual(prevPlatOpts, curPlatOpts)
 		w.prevPlatOpts[proj.Name] = curPlatOpts

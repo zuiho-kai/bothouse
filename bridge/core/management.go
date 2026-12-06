@@ -19,6 +19,12 @@ import (
 	"time"
 )
 
+// ProjectUsersUpdate carries validated role configuration for SaveProjectSettings.
+type ProjectUsersUpdate struct {
+	DefaultRole string
+	Roles       []RoleInput
+}
+
 // ProjectSettingsUpdate is passed to SetSaveProjectSettings to persist management API PATCH fields.
 // The implementation (typically in cmd/cc-connect) maps this to config.ProjectSettingsUpdate.
 type ProjectSettingsUpdate struct {
@@ -35,6 +41,7 @@ type ProjectSettingsUpdate struct {
 	ReplyFooter          *bool
 	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
+	Users                *ProjectUsersUpdate
 }
 
 // ManagementServer provides an HTTP REST API for external management tools
@@ -1023,7 +1030,7 @@ func (m *ManagementServer) handleProjectRoutes(w http.ResponseWriter, r *http.Re
 	case "authorization":
 		m.handleProjectAuthorization(w, r, engine, rest)
 	case "users":
-		m.handleProjectUsers(w, r, engine)
+		m.handleProjectUsers(w, r, projName, engine)
 	case "persona":
 		m.handleProjectPersona(w, r, engine)
 	case "account-home":
@@ -1155,6 +1162,29 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			*body.WorkDir = workDir
 		}
 
+		restartRequired := false
+		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
+			registered := ListRegisteredAgents()
+			found := false
+			for _, a := range registered {
+				if a == *body.AgentType {
+					found = true
+					break
+				}
+			}
+			if !found {
+				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
+				return
+			}
+			restartRequired = true
+		}
+
+		normalizedAllowFrom, err := normalizePlatformAllowFrom(body.PlatformAllowFrom)
+		if err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
 		if body.Language != nil {
 			switch *body.Language {
 			case "en":
@@ -1193,29 +1223,6 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 		}
 		if body.InjectSender != nil {
 			e.SetInjectSender(*body.InjectSender)
-		}
-
-		restartRequired := false
-		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
-			registered := ListRegisteredAgents()
-			found := false
-			for _, a := range registered {
-				if a == *body.AgentType {
-					found = true
-					break
-				}
-			}
-			if !found {
-				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
-				return
-			}
-			restartRequired = true
-		}
-
-		normalizedAllowFrom, err := normalizePlatformAllowFrom(body.PlatformAllowFrom)
-		if err != nil {
-			mgmtError(w, http.StatusBadRequest, err.Error())
-			return
 		}
 
 		var saveErr error
@@ -1301,7 +1308,7 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 
 // ── Users endpoints ──────────────────────────────────────────
 
-func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Request, e *Engine) {
+func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Request, projName string, e *Engine) {
 	switch r.Method {
 	case http.MethodGet:
 		e.userRolesMu.RLock()
@@ -1357,11 +1364,25 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		urm := NewUserRoleManager()
-		urm.Configure(defaultRole, roles)
+		var saveErr error
 		WithAccessReloadLock(func() {
+			if m.saveProjectSettings != nil {
+				if err := m.saveProjectSettings(projName, ProjectSettingsUpdate{
+					Users: &ProjectUsersUpdate{DefaultRole: defaultRole, Roles: roles},
+				}); err != nil {
+					saveErr = err
+					return
+				}
+			}
+			urm := NewUserRoleManager()
+			urm.Configure(defaultRole, roles)
 			e.SetUserRoles(urm)
 		})
+		if saveErr != nil {
+			slog.Warn("management: failed to persist project users", "project", projName, "error", saveErr)
+			mgmtError(w, http.StatusInternalServerError, "save project users: "+saveErr.Error())
+			return
+		}
 
 		mgmtOK(w, "users config updated")
 

@@ -1857,6 +1857,86 @@ func TestAllowChat_FiltersGroupMessages(t *testing.T) {
 	}
 }
 
+func TestReloadOptions_OnMessageUsesReloadedPolicy(t *testing.T) {
+	p, err := newPlatform("feishu", lark.FeishuBaseUrl, map[string]any{
+		"app_id": "cli_xxx", "app_secret": "secret",
+		"enable_feishu_card": true,
+		"group_reply_all":    true,
+		"allow_bots":         "ou_bot_b",
+		"allow_from":         "ou_user_ok",
+		"allow_chat":         "oc_x",
+	})
+	if err != nil {
+		t.Fatalf("newPlatform() error = %v", err)
+	}
+	ip := p.(*interactivePlatform)
+	stubRoutingLookups(t, ip.Platform)
+	ip.botOpenID = "ou_self"
+
+	msgCh := make(chan *core.Message, 2)
+	ip.handler = func(_ core.Platform, msg *core.Message) {
+		msgCh <- msg
+	}
+
+	// Reload to remove ou_bot_b while keeping oc_x and ou_user_ok allowed.
+	ip.ReloadOptions(map[string]any{
+		"app_id": "cli_xxx", "app_secret": "secret",
+		"enable_feishu_card": true,
+		"group_reply_all":    true,
+		"allow_bots":         "",
+		"allow_from":         "ou_user_ok",
+		"allow_chat":         "oc_x",
+	})
+
+	send := func(msgID, openID, senderType string) {
+		chatID := "oc_x"
+		chatType := "group"
+		msgType := "text"
+		content := `{"text":"hello"}`
+		createTime := strconv.FormatInt(time.Now().UnixMilli(), 10)
+		botKey := "@_user_1"
+		selfID := "ou_self"
+		if err := ip.onMessage(context.Background(), &larkim.P2MessageReceiveV1{
+			Event: &larkim.P2MessageReceiveV1Data{
+				Sender: &larkim.EventSender{
+					SenderId:   &larkim.UserId{OpenId: &openID},
+					SenderType: &senderType,
+				},
+				Message: &larkim.EventMessage{
+					MessageId:   &msgID,
+					ChatId:      &chatID,
+					ChatType:    &chatType,
+					MessageType: &msgType,
+					Content:     &content,
+					CreateTime:  &createTime,
+					Mentions: []*larkim.MentionEvent{
+						{Key: &botKey, Id: &larkim.UserId{OpenId: &selfID}},
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("onMessage(%s) error = %v", msgID, err)
+		}
+	}
+
+	send("om_bot_b", "ou_bot_b", "app")
+	send("om_user_ok", "ou_user_ok", "user")
+
+	select {
+	case msg := <-msgCh:
+		if msg.UserID != "ou_user_ok" {
+			t.Fatalf("delivered unexpected sender %q after reload", msg.UserID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected permitted user message after reload")
+	}
+	select {
+	case extra := <-msgCh:
+		t.Fatalf("unexpected extra message delivered: %q", extra.UserID)
+	default:
+	}
+}
+
 // --- Mention resolution tests ---
 
 func TestResolveMentions_ReplacesKnownMember(t *testing.T) {

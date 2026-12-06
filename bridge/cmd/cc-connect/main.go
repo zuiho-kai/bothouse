@@ -836,6 +836,7 @@ func runMain() {
 				ReplyFooter:          u.ReplyFooter,
 				InjectSender:         u.InjectSender,
 				PlatformAllowFrom:    u.PlatformAllowFrom,
+				Users:                usersUpdateToConfig(u.Users),
 			})
 		})
 		mgmtSrv.SetGetProjectConfig(config.GetProjectConfigDetails)
@@ -1553,9 +1554,9 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 	// Wire config reload
 	capturedEngine := engine
 	capturedProjName := projName
-	startedPlatformOpts := platformOptsForReload(proj.Platforms)
+	startedPlatformEntries := toPlatformReloadEntries(proj.Platforms)
 	engine.SetConfigReloadFunc(func() (*core.ConfigReloadResult, error) {
-		return reloadConfig(configPath, capturedProjName, capturedEngine, startedPlatformOpts)
+		return reloadConfigEntries(configPath, capturedProjName, capturedEngine, startedPlatformEntries)
 	})
 
 	// Wire /web command callbacks
@@ -1937,6 +1938,45 @@ func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
 	return out
 }
 
+func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEntry {
+	out := make([]core.PlatformReloadEntry, len(ps))
+	for i, p := range ps {
+		out[i] = core.PlatformReloadEntry{
+			Type:     p.Type,
+			Disabled: p.Disabled,
+			Options:  p.Options,
+		}
+	}
+	return out
+}
+
+func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {
+	if u == nil {
+		return nil
+	}
+	roles := make(map[string]config.RoleConfig, len(u.Roles))
+	for _, r := range u.Roles {
+		var rl *config.RateLimitConfig
+		if r.RateLimit != nil {
+			maxMsg := r.RateLimit.MaxMessages
+			winSecs := int(r.RateLimit.Window / time.Second)
+			rl = &config.RateLimitConfig{
+				MaxMessages: &maxMsg,
+				WindowSecs:  &winSecs,
+			}
+		}
+		roles[r.Name] = config.RoleConfig{
+			UserIDs:          append([]string(nil), r.UserIDs...),
+			DisabledCommands: append([]string(nil), r.DisabledCommands...),
+			RateLimit:        rl,
+		}
+	}
+	return &config.UsersConfig{
+		DefaultRole: u.DefaultRole,
+		Roles:       roles,
+	}
+}
+
 // platformOptsForReload keys active platforms by instance identity, skipping
 // disabled entries so they cannot overwrite active instances.
 func platformOptsForReload(ps []config.PlatformConfig) map[string]map[string]any {
@@ -2187,6 +2227,18 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 }
 
 func reloadConfig(configPath, projName string, engine *core.Engine, started map[string]map[string]any) (*core.ConfigReloadResult, error) {
+	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
+		return engine.ReloadPlatformOptions(platformOptsForReload(ps), started)
+	})
+}
+
+func reloadConfigEntries(configPath, projName string, engine *core.Engine, started []core.PlatformReloadEntry) (*core.ConfigReloadResult, error) {
+	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
+		return core.ReloadPlatformEntries(engine, toPlatformReloadEntries(ps), started)
+	})
+}
+
+func reloadConfigWithPlatforms(configPath, projName string, engine *core.Engine, reloadPlatforms func([]config.PlatformConfig) []string) (*core.ConfigReloadResult, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
@@ -2235,7 +2287,7 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	slog.Info("config reloaded", "project", projName)
 	// platform options the setup wizard rewrites on running roles (allow_bots, team_lead_bot, …)
-	result.RestartKeys = engine.ReloadPlatformOptions(platformOptsForReload(proj.Platforms), started)
+	result.RestartKeys = reloadPlatforms(proj.Platforms)
 	return result, nil
 }
 

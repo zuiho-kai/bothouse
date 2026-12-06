@@ -344,6 +344,68 @@ allow_from = "u1"
 	}
 }
 
+func TestConfigAccessWatcher_PreservesPatchedUsersAcrossSubsequentConfigWrite(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	initialTOML := `
+[[projects]]
+name = "demo"
+admin_from = "a1"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "telegram"
+[projects.platforms.options]
+token = "tok"
+allow_from = "u1"
+`
+	writeUpdatedConfig(t, cfgPath, initialTOML)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevPath := config.ConfigPath
+	config.ConfigPath = cfgPath
+	t.Cleanup(func() { config.ConfigPath = prevPath })
+
+	plat := &watchTestPlatform{name: "telegram", allowFrom: "u1"}
+	eng := core.NewEngine("demo", &stubMainAgent{}, []core.Platform{plat}, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+	eng.SetAdminFrom("a1")
+
+	w := newConfigAccessWatcher(cfgPath, func() map[string]*core.Engine {
+		return map[string]*core.Engine{"demo": eng}
+	}, cfg)
+	w.step()
+
+	// Simulate PATCH /projects/demo/users persisting via SaveProjectSettings + live SetUserRoles.
+	roles := []core.RoleInput{{Name: "guest", UserIDs: []string{"u1"}, DisabledCommands: []string{"shell"}}}
+	core.WithAccessReloadLock(func() {
+		if err := config.SaveProjectSettings("demo", config.ProjectSettingsUpdate{
+			Users: usersUpdateToConfig(&core.ProjectUsersUpdate{DefaultRole: "guest", Roles: roles}),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		urm := core.NewUserRoleManager()
+		urm.Configure("guest", roles)
+		eng.SetUserRoles(urm)
+	})
+
+	// Next config.toml write (e.g. admin_from PATCH) + watcher step must NOT revert users.
+	newAdmin := "a1,a2"
+	if err := config.SaveProjectSettings("demo", config.ProjectSettingsUpdate{AdminFrom: &newAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	w.step()
+
+	want := core.SnapshotRoleInputs("guest", roles)
+	if got := core.EngineUserRolesSnapshot(eng); !reflect.DeepEqual(got, want) {
+		t.Fatalf("users reverted after subsequent config write: got %v, want %v", got, want)
+	}
+}
+
 func writeUpdatedConfig(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

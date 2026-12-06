@@ -115,4 +115,94 @@ allow_bots = "b2"
 	if d0.OwnerUserID() != "u10" || d1.OwnerUserID() != "u21" {
 		t.Fatalf("owners after disabling first = (%q, %q), want (u10, u21)", d0.OwnerUserID(), d1.OwnerUserID())
 	}
+
+	// Editing token + allow_from on one of two active instances updates that instance live.
+	editedToken := `[[projects]]
+name = "demo"
+admin_from = "a1"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "discord"
+[projects.platforms.options]
+token = "fake-token-a-edited"
+allow_from = "u11"
+allow_guilds = "g1"
+allow_bots = "b1"
+
+[[projects.platforms]]
+type = "discord"
+[projects.platforms.options]
+token = "fake-token-b"
+allow_from = "u22"
+allow_guilds = "g2"
+allow_bots = "b2"
+`
+	writeUpdatedConfig(t, cfgPath, editedToken)
+	w.step()
+	if d0.OwnerUserID() != "u11" || d1.OwnerUserID() != "u22" {
+		t.Fatalf("owners after token edit = (%q, %q), want (u11, u22)", d0.OwnerUserID(), d1.OwnerUserID())
+	}
+}
+
+func TestConfigAccessWatcher_DisabledSoleInstanceDoesNotAdoptNewInstancePolicy(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	initial := `[[projects]]
+name = "demo"
+admin_from = "a1"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "discord"
+[projects.platforms.options]
+token = "fake-token-1"
+allow_from = "u1"
+`
+	writeUpdatedConfig(t, cfgPath, initial)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p0, err := core.CreatePlatform("discord", cfg.Projects[0].Platforms[0].Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := core.NewEngine("demo", &stubMainAgent{}, []core.Platform{p0}, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+
+	d0 := p0.(interface{ OwnerUserID() string })
+	w := newConfigAccessWatcher(cfgPath, func() map[string]*core.Engine {
+		return map[string]*core.Engine{"demo": eng}
+	}, cfg)
+	w.step()
+
+	replaced := `[[projects]]
+name = "demo"
+admin_from = "a1"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "discord"
+disabled = true
+[projects.platforms.options]
+token = "fake-token-1"
+allow_from = "u1"
+
+[[projects.platforms]]
+type = "discord"
+[projects.platforms.options]
+token = "fake-token-2"
+allow_from = "*"
+`
+	writeUpdatedConfig(t, cfgPath, replaced)
+	w.step()
+	if d0.OwnerUserID() != "u1" {
+		t.Fatalf("disabled sole instance adopted new instance allow_from: %q, want u1", d0.OwnerUserID())
+	}
 }

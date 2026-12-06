@@ -293,6 +293,10 @@ type fakeStartOptsPlatform struct {
 
 func (p *fakeStartOptsPlatform) PlatformType() string          { return p.platType }
 func (p *fakeStartOptsPlatform) StartOptions() map[string]any  { return maps.Clone(p.startOpts) }
+func (p *fakeStartOptsPlatform) ReloadOptions(opts map[string]any) []string {
+	p.reloads++
+	return ReloadAllowFromOption(&p.mu, &p.allowFrom, p.startOpts, opts)
+}
 
 func TestReloadPlatformOptions_SameTypeMultipleInstances(t *testing.T) {
 	p1 := &fakeStartOptsPlatform{
@@ -393,5 +397,168 @@ func TestEngine_AdminFromAndUserRolesSnapshot(t *testing.T) {
 	want := SnapshotRoleInputs("guest", roles)
 	if !reflect.DeepEqual(EngineUserRolesSnapshot(e), want) {
 		t.Fatalf("EngineUserRolesSnapshot = %v, want %v", EngineUserRolesSnapshot(e), want)
+	}
+}
+
+func TestMgmt_PatchProjectUsers_PersistsAndDoesNotMutateOnSaveFailure(t *testing.T) {
+	m, ts, e := testManagementServer(t, "tok")
+
+	var saved ProjectSettingsUpdate
+	var saveErr error
+	m.SetSaveProjectSettings(func(_ string, u ProjectSettingsUpdate) error {
+		saved = u
+		return saveErr
+	})
+
+	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project/users", "tok", map[string]any{
+		"default_role": "guest",
+		"roles": map[string]any{
+			"guest": map[string]any{
+				"user_ids":          []string{"u1"},
+				"disabled_commands": []string{"shell"},
+				"rate_limit": map[string]any{
+					"max_messages": 5,
+					"window_secs":  30,
+				},
+			},
+		},
+	})
+	if !r.OK {
+		t.Fatalf("PATCH users failed: %s", r.Error)
+	}
+	if saved.Users == nil || saved.Users.DefaultRole != "guest" || len(saved.Users.Roles) != 1 {
+		t.Fatalf("saved Users = %#v", saved.Users)
+	}
+	if snap := EngineUserRolesSnapshot(e); snap["default_role"] != "guest" {
+		t.Fatalf("live userRoles default_role = %v, want guest", snap["default_role"])
+	}
+
+	// Failed save must not mutate live userRoles.
+	saveErr = errors.New("disk full")
+	r = mgmtPatch(t, ts.URL+"/api/v1/projects/test-project/users", "tok", map[string]any{
+		"default_role": "admin",
+		"roles": map[string]any{
+			"admin": map[string]any{"user_ids": []string{"u2"}},
+		},
+	})
+	if r.OK {
+		t.Fatal("expected error when save fails")
+	}
+	if snap := EngineUserRolesSnapshot(e); snap["default_role"] != "guest" {
+		t.Fatalf("failed PATCH mutated live userRoles: %v", snap)
+	}
+}
+
+func TestMgmt_PatchProject_InvalidPlatformAllowFromDoesNotMutateRuntime(t *testing.T) {
+	m, ts, e := testManagementServer(t, "tok")
+	m.SetSaveProjectSettings(func(_ string, _ ProjectSettingsUpdate) error {
+		t.Fatal("saveProjectSettings must not run on invalid payload")
+		return nil
+	})
+
+	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]any{
+		"disabled_commands":   []string{"shell"},
+		"platform_allow_from": map[string]string{"": "u1"},
+	})
+	if r.OK {
+		t.Fatal("expected 400 for empty platform_allow_from key")
+	}
+	if cmds := e.GetDisabledCommands(); len(cmds) != 0 {
+		t.Fatalf("rejected PATCH mutated disabled_commands in memory: %v", cmds)
+	}
+}
+
+func TestReloadPlatformEntries_DisabledAndEditedInstances(t *testing.T) {
+	// 1. Disabling first of three duplicate-token instances keeps ordinal alignment intact.
+	dupOpts := func(af string) map[string]any {
+		return map[string]any{"token": "same-tok", "allow_from": af}
+	}
+	d0 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"}, platType: "discord", startOpts: dupOpts("u1")}
+	d1 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u2"}, platType: "discord", startOpts: dupOpts("u2")}
+	d2 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u3"}, platType: "discord", startOpts: dupOpts("u3")}
+	eDup3 := NewEngine("dup3", &stubAgent{}, []Platform{d0, d1, d2}, "", LangEnglish)
+	t.Cleanup(func() { _ = eDup3.Stop() })
+
+	started3 := []PlatformReloadEntry{
+		{Type: "discord", Options: dupOpts("u1")},
+		{Type: "discord", Options: dupOpts("u2")},
+		{Type: "discord", Options: dupOpts("u3")},
+	}
+	next3 := []PlatformReloadEntry{
+		{Type: "discord", Disabled: true, Options: dupOpts("u1")},
+		{Type: "discord", Options: dupOpts("u20")},
+		{Type: "discord", Options: dupOpts("u30")},
+	}
+	if rk := ReloadPlatformEntries(eDup3, next3, started3); len(rk) != 0 {
+		t.Fatalf("unexpected restart keys on allow_from reload: %v", rk)
+	}
+	if d0.AllowFrom() != "u1" || d1.AllowFrom() != "u20" || d2.AllowFrom() != "u30" {
+		t.Fatalf("3-dup disabled-first mismatch: (%q, %q, %q)", d0.AllowFrom(), d1.AllowFrom(), d2.AllowFrom())
+	}
+
+	// 2. Disabling first of two duplicate-token instances keeps the disabled one untouched and updates second.
+	p0 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"}, platType: "discord", startOpts: dupOpts("u1")}
+	p1 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u2"}, platType: "discord", startOpts: dupOpts("u2")}
+	eDup2 := NewEngine("dup2", &stubAgent{}, []Platform{p0, p1}, "", LangEnglish)
+	t.Cleanup(func() { _ = eDup2.Stop() })
+	started2 := []PlatformReloadEntry{
+		{Type: "discord", Options: dupOpts("u1")},
+		{Type: "discord", Options: dupOpts("u2")},
+	}
+	next2 := []PlatformReloadEntry{
+		{Type: "discord", Disabled: true, Options: dupOpts("u1")},
+		{Type: "discord", Options: dupOpts("u22")},
+	}
+	ReloadPlatformEntries(eDup2, next2, started2)
+	if p0.AllowFrom() != "u1" || p1.AllowFrom() != "u22" {
+		t.Fatalf("2-dup disabled-first mismatch: (%q, %q)", p0.AllowFrom(), p1.AllowFrom())
+	}
+
+	// 3. Disabling sole running instance while adding a second instance must NOT let disabled take new policy.
+	sole := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"},
+		platType:              "discord",
+		startOpts:             map[string]any{"token": "tok-old", "allow_from": "u1"},
+	}
+	eSole := NewEngine("sole", &stubAgent{}, []Platform{sole}, "", LangEnglish)
+	t.Cleanup(func() { _ = eSole.Stop() })
+	rkSole := ReloadPlatformEntries(eSole, []PlatformReloadEntry{
+		{Type: "discord", Disabled: true, Options: map[string]any{"token": "tok-old", "allow_from": "u1"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-new", "allow_from": "*"}},
+	}, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "tok-old", "allow_from": "u1"}},
+	})
+	if sole.AllowFrom() != "u1" {
+		t.Fatalf("disabled sole instance adopted new instance policy: %q", sole.AllowFrom())
+	}
+	if len(rkSole) == 0 {
+		t.Fatal("expected restart key for new unmatched active discord instance")
+	}
+
+	// 4. Editing token on one of two unnamed same-type instances updates its allow_from and reports restart.
+	m0 := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"},
+		platType:              "discord",
+		startOpts:             map[string]any{"token": "tok-a", "allow_from": "u1"},
+	}
+	m1 := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u2"},
+		platType:              "discord",
+		startOpts:             map[string]any{"token": "tok-b", "allow_from": "u2"},
+	}
+	eMulti := NewEngine("multi-edit", &stubAgent{}, []Platform{m0, m1}, "", LangEnglish)
+	t.Cleanup(func() { _ = eMulti.Stop() })
+	rkEdit := ReloadPlatformEntries(eMulti, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "tok-a-edited", "allow_from": "u3"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-b", "allow_from": "u2"}},
+	}, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "tok-a", "allow_from": "u1"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-b", "allow_from": "u2"}},
+	})
+	if m0.AllowFrom() != "u3" || m1.AllowFrom() != "u2" {
+		t.Fatalf("edited multi-instance mismatch: m0=%q m1=%q", m0.AllowFrom(), m1.AllowFrom())
+	}
+	if len(rkEdit) == 0 {
+		t.Fatal("expected restart key when token changed on one of two same-type instances")
 	}
 }
