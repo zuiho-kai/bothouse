@@ -530,7 +530,7 @@ def tag_turns(ts, log=None):
     mark_signals(ts)
     cs = cites()
     for t in ts:
-        row = {"t": t["t"], "key": t["key"], "bots": t.get("bots"), "q": t["q"][:200], "next": t["next"][:200],
+        row = {"t": t["t"], "key": t["key"], "bots": t.get("bots"), "q": t["q"][:200], "next": own_words(t["next"])[:200],  # 去掉被引用的 bot 长文，只存用户自己的话（#2339）
                "corrected": t["corrected"], "repeat": t["repeat"], "signals": t.get("signals", []),
                "signal_src": t.get("signal_src", []), "cited": cited(t, cs)}
         if log:
@@ -587,6 +587,10 @@ def main(dry=False, replay=None):
             import scorecard
             new, failed = scorecard.run(log=lambda m: print(m, file=sys.stderr))
             stat["first_try"] = {**scorecard.summary(list(scorecard._recs(scorecard.CARDS))), "new": len(new), "failed": failed}
+            # 喂回记忆（#2339 方案② 1、2）：新出的成绩单里被用户纠正的，期间引用的记忆各记一次失败；同类同步两周内栽两次起经验
+            stat["first_try"]["user_fix_votes"] = sum(len(ids) for _, ids in scorecard.feed_votes(new))
+            stat["first_try"]["lessons"] = [f"{k}/{s}" for k, s, _, _ in
+                                            scorecard.lessons(list(scorecard._recs(scorecard.CARDS)), log=lambda m: print(m, file=sys.stderr))]
         except Exception as ex:
             print(f"成绩单没出：{ex}", file=sys.stderr)
     print(json.dumps(stat, ensure_ascii=False))
