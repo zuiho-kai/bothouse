@@ -151,7 +151,9 @@ def _pages(root):
                 or any(x.startswith(".") for x in rel.parts):
             continue
         # 每一级目录都要有 README.md：没有的是脚本写的数据目录（如 refs/media/），不是子域
-        if all((root.joinpath(*rel.parts[:i]) / "README.md").exists() for i in range(1, len(rel.parts))):
+        # episodes/：存来龙去脉（episodes.py，#2428）写的数据，没有 README 也搜
+        if rel.parts[0] == "episodes" and len(rel.parts) == 2 or \
+                all((root.joinpath(*rel.parts[:i]) / "README.md").exists() for i in range(1, len(rel.parts))):
             yield rel.as_posix(), p.read_text(errors="ignore").split("\n")
 
 

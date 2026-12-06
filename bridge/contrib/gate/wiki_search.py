@@ -65,8 +65,9 @@ def _pages(root):
     found = []
     for d, dirs, files in os.walk(root, followlinks=True):
         top = Path(d) == root
+        # 顶层 episodes/：存来龙去脉写的数据（wiki 程序 episodes.py，#2428，默认关），没有 README 也搜
         dirs[:] = [x for x in dirs if not x.startswith(".") and not (top and x == "bin")
-                   and (Path(d) / x / "README.md").exists()]
+                   and ((Path(d) / x / "README.md").exists() or (top and x == "episodes"))]
         if top:
             continue
         found += [Path(d) / f for f in files if f.endswith(".md") and f != "README.md" and not f.startswith(".")]
