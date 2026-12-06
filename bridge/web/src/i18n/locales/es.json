@@ -231,7 +231,9 @@
     "bridgeConnected": "conectado",
     "bridgeConnecting": "conectando...",
     "bridgeDisconnected": "desconectado",
-    "bridgeNotAvailable": "Bridge no disponible. Habilite [bridge] en config.toml para chatear desde la web."
+    "bridgeNotAvailable": "El chat web no está disponible. Comprueba si [bridge] está habilitado en config.toml.",
+    "openBridgeStatus": "Abrir el estado del puente en una pestaña nueva",
+    "recheckBridge": "Volver a comprobar la conexión"
   },
   "providers": {
     "title": "Proveedores",

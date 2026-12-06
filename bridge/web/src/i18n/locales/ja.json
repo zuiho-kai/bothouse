@@ -231,7 +231,9 @@
     "bridgeConnected": "接続済み",
     "bridgeConnecting": "接続中...",
     "bridgeDisconnected": "未接続",
-    "bridgeNotAvailable": "ブリッジが利用できません。config.toml で [bridge] を有効にしてください。"
+    "bridgeNotAvailable": "ウェブチャットを利用できません。config.toml の [bridge] が有効か確認してください。",
+    "openBridgeStatus": "新しいタブでブリッジの状態を開く",
+    "recheckBridge": "接続を再確認"
   },
   "providers": {
     "title": "プロバイダー",
