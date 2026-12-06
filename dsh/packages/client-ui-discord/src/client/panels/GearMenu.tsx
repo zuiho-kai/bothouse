@@ -18,10 +18,11 @@ export interface GearMenuProps {
   readonly inboxCount: NonNullable<ChannelActions['inboxCount']>
   readonly onAddMember: () => void
   readonly onDispatch: () => void
+  readonly onGuide?: () => void
   readonly t: T
 }
 
-export function GearMenu({ inboxCount, onAddMember, onDispatch, t }: GearMenuProps) {
+export function GearMenu({ inboxCount, onAddMember, onDispatch, onGuide, t }: GearMenuProps) {
   const [open, setOpen] = useState(false)
   const [count, setCount] = useState(0)
   const wrap = useRef<HTMLDivElement>(null)
@@ -54,6 +55,7 @@ export function GearMenu({ inboxCount, onAddMember, onDispatch, t }: GearMenuPro
           <a role="menuitem" className={css.gearItem} href="collab/panel/setup" target="_blank" rel="noopener" onClick={close}>{t('gearPlatforms')}<small>{t('gearPlatformsSub')}</small></a>
           <a role="menuitem" className={css.gearItem} href="collab/panel/inbox" target="_blank" rel="noopener" onClick={close}>{count ? t('gearInboxCount', { count }) : t('gearInbox')}<small>{t('gearInboxSub')}</small></a>
           <button type="button" role="menuitem" className={css.gearItem} onClick={() => { close(); onDispatch() }}>{t('gearDispatch')}<small>{t('gearDispatchSub')}</small></button>
+          {onGuide !== undefined && <button type="button" role="menuitem" className={css.gearItem} onClick={() => { close(); onGuide() }}>{t('gearGuide')}<small>{t('gearGuideSub')}</small></button>}
           <a role="menuitem" className={css.gearItem} href="collab/panel/" target="_blank" rel="noopener" onClick={close}>{t('gearAdmin')}<small>{t('gearAdminSub')}</small></a>
         </div>
       )}

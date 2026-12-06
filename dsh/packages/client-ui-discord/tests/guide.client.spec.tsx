@@ -34,12 +34,13 @@ const base: ChannelSnapshot = {
   phase: 'ready', error: undefined, rooms: [{ id: 1, name: 'general', kind: 'chat' }], roomId: 1,
   members: [me], thinking: {}, leadId: null, messages: [], tasks: [], guide: ready, local: true,
 }
-function props(state: ChannelSnapshot, guide: GuideActions | undefined = actions()): ChannelsPageProps {
+function props(state: ChannelSnapshot, guide: GuideActions | undefined = actions(), over: Partial<ChannelsPageProps> = {}): ChannelsPageProps {
   return {
     useChannels: (select: (s: ChannelSnapshot) => unknown) => select(state),
     selectRoom: vi.fn(), send: vi.fn(async () => {}), openModelSettings: () => false, decidePermission: vi.fn(async () => {}), retryMessage: vi.fn(async () => {}),
     listModels: vi.fn(async () => []), listClis: vi.fn(async () => []), listPersonas: vi.fn(async () => []), addMember: vi.fn(async () => {}), updateMember: vi.fn(async () => {}),
-    guide, t: tr,
+    inboxCount: vi.fn(async () => 0),
+    guide, t: tr, ...over,
   } as unknown as ChannelsPageProps
 }
 const card = () => document.querySelector<HTMLElement>('[data-guide-card]')
@@ -80,14 +81,14 @@ it('on the standalone page the card shows 正在检查本机… while the first 
   expect(card()).toBeNull()
 })
 
-it('puts the guide card at the top of the log with progress, × and 稍后再说, and one row per CLI', () => {
+it('puts the guide card at the top of the log with progress and × only (no 稍后再说), and one row per CLI', () => {
   render(<ChannelsPage {...props(base)} />)
   const c = card()!
   expect(c.closest('[role="log"]')).toBeTruthy()
   expect(within(c).getByText(tr('guideProgress', { done: 0, total: 2 }))).toBeTruthy()
   expect(within(c).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0')
   expect(within(c).getByRole('button', { name: zh.guideClose })).toBeTruthy()
-  expect(within(c).getByRole('button', { name: zh.guideLater })).toBeTruthy()
+  expect(within(c).queryByRole('button', { name: '稍后再说' })).toBeNull()
   const kinds = [...c.querySelectorAll<HTMLElement>(':scope > ul:first-of-type > li')].map(li => [li.dataset.cli, li.dataset.kind])
   expect(kinds).toEqual([['claude', 'scan'], ['codex', 'login'], ['antigravity', 'missing'], ['dsh', 'login']])
   expect(within(c).getByText(tr('guideMore', { count: 2 }))).toBeTruthy()
@@ -98,36 +99,88 @@ it('puts the guide card at the top of the log with progress, × and 稍后再说
   expect(foot()).toBeNull()
 })
 
-it('× closes it for good and leaves 新手引导 x/y bottom-left, which reopens it', () => {
-  render(<ChannelsPage {...props(base)} />)
+it('stays at the top of the log even after a member is connected and messages are sent, including across reloads, until × is clicked', () => {
+  const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
+  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
+  const afterChat: ChannelSnapshot = { ...base, members: [me, claude], messages: [said] }
+  render(<ChannelsPage {...props(afterChat)} />)
+  expect(card()).toBeTruthy()
+  expect(within(card()!).getByText(tr('guideProgress', { done: 2, total: 2 }))).toBeTruthy()
+  expect(within(card()!).getByText(zh.guideFirstDone)).toBeTruthy()
+  expect(foot()).toBeNull()
+  // Simulated reload: still expanded because × was never clicked.
+  cleanup()
+  render(<ChannelsPage {...props(afterChat)} />)
+  expect(card()).toBeTruthy()
+  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
+})
+
+it('× collapses it persistently with no standing 新手引导 button in the main UI; gear menu reopens it and scrolls to top', async () => {
+  const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
+  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
+  const afterChat: ChannelSnapshot = { ...base, members: [me, claude], messages: [said] }
+  render(<ChannelsPage {...props(afterChat)} />)
   fireEvent.click(within(card()!).getByRole('button', { name: zh.guideClose }))
   expect(card()).toBeNull()
   expect(localStorage.getItem(COLLAPSED_KEY)).toBe('1')
-  const entry = within(foot()!).getByRole('button', { name: new RegExp(tr('guideFoot', { done: 0, total: 2 })) })
+  // No standing 新手引导 button anywhere in the main UI; foot keeps only the CLI readiness line.
+  expect(screen.queryByRole('button', { name: /新手引导/ })).toBeNull()
   expect(foot()!.closest('nav')).toBeTruthy()
-  expect(within(foot()!).getByText(tr('guideFootReady', { installed: 3, total: 4, ready: 0 }))).toBeTruthy()
-  fireEvent.click(entry)
-  expect(card()).toBeTruthy()
-  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
-})
-
-it('稍后再说 hides it for this visit only', () => {
-  render(<ChannelsPage {...props(base)} />)
-  fireEvent.click(within(card()!).getByRole('button', { name: zh.guideLater }))
-  expect(card()).toBeNull()
-  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
-  cleanup()
-  render(<ChannelsPage {...props(base)} />)
-  expect(card()).toBeTruthy()
-})
-
-it('is gone once a member is connected and something was said; the readiness line stays', () => {
-  const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
-  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
-  render(<ChannelsPage {...props({ ...base, members: [me, claude], messages: [said] })} />)
-  expect(card()).toBeNull()
-  expect(within(foot()!).queryByText(/新手引导/)).toBeNull()
   expect(within(foot()!).getByText(tr('guideFootReady', { installed: 3, total: 4, ready: 1 }))).toBeTruthy()
+  // Simulated reload keeps it collapsed.
+  cleanup()
+  render(<ChannelsPage {...props(afterChat)} />)
+  expect(card()).toBeNull()
+  const log = screen.getByRole('log')
+  log.scrollTop = 420
+  // Reopen from the top-right gear menu.
+  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
+  const menu = screen.getByRole('menu')
+  fireEvent.click(within(menu).getByRole('menuitem', { name: new RegExp(zh.gearGuide) }))
+  expect(card()).toBeTruthy()
+  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
+  expect(log.scrollTop).toBe(0)
+})
+
+it('/guide slash command reopens the collapsed guide card without sending a message and scrolls to top', () => {
+  const send = vi.fn(async () => {})
+  localStorage.setItem(COLLAPSED_KEY, '1')
+  render(<ChannelsPage {...props(base, actions(), { send })} />)
+  expect(card()).toBeNull()
+  const log = screen.getByRole('log')
+  log.scrollTop = 360
+  const input = screen.getByRole('combobox') as HTMLTextAreaElement
+  fireEvent.change(input, { target: { value: '/guide' } })
+  const menu = within(screen.getByRole('region', { name: zh.slashTitle }))
+  const item = menu.getByRole('option', { name: /^\/guide/ })
+  expect(item.getAttribute('aria-disabled')).toBeNull()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(card()).toBeTruthy()
+  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
+  expect(input.value).toBe('')
+  expect(send).not.toHaveBeenCalled()
+  expect(log.scrollTop).toBe(0)
+})
+
+it('hides gear menu guide item and /guide in a DM or where guide routes are unsupported', () => {
+  const dmState: ChannelSnapshot = {
+    ...base,
+    rooms: [{ id: 2, name: 'dm', kind: 'chat', dm_member: 'claude' }],
+    roomId: 2,
+    members: [me, { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember],
+  }
+  render(<ChannelsPage {...props(dmState)} />)
+  expect(card()).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
+  expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: new RegExp(zh.gearGuide) })).toBeNull()
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: '/guide' } })
+  expect(screen.queryByRole('region', { name: zh.slashTitle })).toBeNull()
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, guide: { ...NO_GUIDE, supported: false } })} />)
+  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
+  expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: new RegExp(zh.gearGuide) })).toBeNull()
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: '/guide' } })
+  expect(screen.queryByRole('region', { name: zh.slashTitle })).toBeNull()
 })
 
 it('添加成员 opens only the install list; 自定义添加 opens the member dialog', () => {

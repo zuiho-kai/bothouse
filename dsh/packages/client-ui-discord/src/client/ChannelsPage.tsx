@@ -1276,6 +1276,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // #2404: 新手引导 card, 添加 AI 队友 dialog and the column foot (guide/); all null where the host has no CLI routes.
   // Called before the not-ready return so the hook order never changes; 发第一条消息 reaches setDraft through a ref.
   const guideFill = useRef<(text: string) => void>(() => {})
+  const [scrollGuideTick, setScrollGuideTick] = useState(0)
   const guideUi = useGuide({
     actions: guide, data: state.guide, guest: state.guest, local: state.local, standalone: state.standalone, roomId: state.roomId,
     dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
@@ -1283,6 +1284,15 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     fill: (text) => { guideFill.current(text) },
     openMember: (member) => { setDrawer(undefined); setDialog(member) },
   })
+  useEffect(() => {
+    if (scrollGuideTick === 0) return
+    const log = logRef.current
+    if (log === null) return
+    stickRef.current = false
+    if (typeof log.scrollTo === 'function') log.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+    else log.scrollTop = 0
+    setAtBottom(log.scrollHeight <= log.clientHeight + 40)
+  }, [scrollGuideTick])
   if (state.phase !== 'ready') {
     const notice = state.phase === 'locked'
       ? state.lockFree === true ? t('lockedFree')
@@ -1355,10 +1365,17 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // 体检 #5: in a private chat the commands go to the one agent there.
   const dmPeer = dmWith === undefined ? undefined : byId.get(dmWith)
   const commandTarget = dmWith !== undefined ? (dmPeer?.kind === 'bot' ? dmPeer : undefined) : lead?.kind === 'bot' ? lead : undefined
+  const openGuide = guideUi.reopen === undefined ? undefined : (): void => {
+    setDrawer(undefined)
+    guideUi.reopen?.()
+    setScrollGuideTick(n => n + 1)
+  }
   const slash = slashQuery(draft)
-  // 体检 #5: a private chat has no 停频道全部 and no task board.
+  // 体检 #5: a private chat has no 停频道全部 and no task board; /guide only appears when the guide is available in this room.
   const slashCommands = slash === undefined || capabilitiesDismissed || popupOpen ? []
-    : matchCommands(slash, key => t(key)).filter(c => dmWith === undefined || (c.name !== 'stop all' && c.name !== 'board'))
+    : matchCommands(slash, key => t(key)).filter(c =>
+      (dmWith === undefined || (c.name !== 'stop all' && c.name !== 'board')) &&
+      (c.name !== 'guide' || openGuide !== undefined))
   const slashOpen = slashCommands.length > 0
   const slashSelected = Math.min(slashHighlight, Math.max(slashCommands.length - 1, 0))
   // #1017: agents answering in this room; the send key stops one of them (the primary role
@@ -1564,6 +1581,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     if (run.kind === 'panel') {
       setDraft('', 0)
       if (run.panel === 'help') { setCapabilitiesDismissed(false); setHelpOpen(true); return }
+      if (run.panel === 'guide') { openGuide?.(); return }
       chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click()
       return
     }
@@ -1902,7 +1920,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           {dmWith === undefined && <TaskBoard tasks={state.tasks ?? []} rooms={state.rooms} chatId={state.taskChat} roomId={state.roomId} t={t} onOpen={openMessage} onReview={reviewTask} onTerminate={terminateTask} dock={boardDock} onDocked={setBoardDocked} />}
           <span className={css.headSpacer} />
           {dmWith === undefined && <HeadTeam mates={headTeam(visibleMembers, leadId, state.tasks ?? [], state.thinking, channelRooms)} t={t} onOpen={openActivity} />}
-          {!state.guest && inboxCount !== undefined && <GearMenu inboxCount={inboxCount} onAddMember={() => { setDrawer(undefined); setDialog(null) }} onDispatch={() => { setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }} t={t} />}
+          {!state.guest && inboxCount !== undefined && <GearMenu inboxCount={inboxCount} onAddMember={() => { setDrawer(undefined); setDialog(null) }} onDispatch={() => { setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }} onGuide={openGuide} t={t} />}
           <button type="button" className={css.schemeToggle} title={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-label={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{scheme === 'light' ? '☾' : '☀'}</button>
           {/* 体检 #6: the primary role shows once, on the card at the top of the channel list. */}
           {!state.guest && state.local === true && <DevicesLink t={t} />}
