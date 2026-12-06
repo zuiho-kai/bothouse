@@ -67,6 +67,9 @@ type teamTaskBoardItem struct {
 	WaitNews []string `json:"wait_news,omitempty"`
 	// WaitEvent: board.py wait with a #编号 or a pull request and no 再看 time: only that event wakes it.
 	WaitEvent bool `json:"wait_event,omitempty"`
+	// DependsOn: board add --depends-on / board depends (#2619): the items this one waits for. Once
+	// all of them are closed, the chat's lead is woken once to take this one on (wakeDepsReady).
+	DependsOn []int `json:"depends_on,omitempty"`
 	// PauseReq: the workspace ran `board pause` on its own task inside its own turn (board.py
 	// self_pause). Nothing was paused or parked; the turn owes a [report] (workspace_report.go).
 	PauseReq string `json:"pause_req"`
