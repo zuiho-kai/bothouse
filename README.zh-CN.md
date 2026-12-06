@@ -19,7 +19,7 @@
 
 </div>
 
-BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经装好的 AI 编程助手——Claude Code、Codex、Gemini、DeepSeek 等命令行工具（下文简称 CLI）——请进同一个聊天窗口，组成一支会自己分工的小团队：主 AI 拆分任务并派发，其他 AI 各自在独立的工作区里改代码、跑测试，完成后由另一个没有参与编写的 AI 对照你的原话验收。全队共用一份存在本地的笔记记忆。
+BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经装好的 AI 编程助手——Claude Code、Codex、Antigravity、DeepSeek 等命令行工具（下文简称 CLI）——请进同一个聊天窗口，组成一支会自己分工的小团队：主 AI 拆分任务并派发，其他 AI 各自在独立的工作区里改代码、跑测试，完成后由另一个没有参与编写的 AI 对照你的原话验收。全队共用一份存在本地的笔记记忆。
 
 不需要服务器，不需要新订阅，也不需要会写配置文件：下载安装包，打开浏览器就能用。
 
@@ -90,9 +90,9 @@ Token 是 AI 按用量计费的单位。BotHouse 不额外消耗你的额度，�
 
 ### 复用已有工具和订阅
 
-BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差价。Claude Code、Codex CLI、Gemini CLI、Antigravity CLI、DSH、OpenCode、Cursor Agent、GitHub Copilot、Kimi、Qoder、iFlow、Pi、Grok 以及自定义 OpenAI 兼容接口均可直接接入。
+BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差价。Claude Code、Codex CLI、Antigravity CLI、DSH、OpenCode、Cursor Agent、GitHub Copilot、Kimi、Qoder、iFlow、Pi、Grok 以及自定义 OpenAI 兼容接口均可直接接入；Gemini CLI 自 2026 年 6 月起只对付费 API key 开放，个人账号请改用 Antigravity。
 
-- **多账号与限流接替**：Claude Code、Codex、Gemini CLI 支持挂载多个账号，登录目录相互隔离，可在网页中一键切换。某个成员处于限流冷却时，任务会自动改派给空闲成员。
+- **多账号与限流接替**：Claude Code、Codex 支持挂载多个账号，登录目录相互隔离，可在网页中一键切换。某个成员处于限流冷却时，任务会自动改派给空闲成员。
 - **单一工具也能组队**：只有一个 Codex、Claude Code 或 DeepSeek 账号，也可以建立「编写」「排查」「审查」等多个角色，会话与职责互相独立。详见[一个工具组团队](docs/single-cli-team.md)。
 
 ### 本地 Markdown 共享记忆
