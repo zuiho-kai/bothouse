@@ -51,11 +51,12 @@ export interface GuideOutput {
   readonly dialog: ReactNode
   /** Opens 添加 AI 队友; undefined when unavailable (callers fall back to MemberDialog). */
   readonly openInstall: (() => void) | undefined
+  /** Reopens the onboarding guide card (clears manual dismissal); undefined in DMs or when guide is unavailable. */
+  readonly reopen: (() => void) | undefined
 }
 
 export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, members, messages, fill, openMember, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
-  const [later, setLater] = useState(false)
   const [installOpen, setInstallOpen] = useState(false)
   const [ui, setUi] = useState<Readonly<Record<string, RowUi>>>({})
   const [, setTick] = useState(0)
@@ -85,7 +86,6 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
   const cards = useMemo(() => cliCards(data.check, members), [data.check, members])
   const more = useMemo(() => moreCards(data.check, members), [data.check, members])
   const progress = guideProgress(cards, messages)
-  const finished = progress.done >= progress.total
 
   // Back from the browser after 一键登录 (or from a terminal after a hand install): check again (old page 2188).
   const waiting = cards.some(c => c.kind === 'login' || c.kind === 'missing') || Object.keys(data.loggingIn).length > 0
@@ -138,8 +138,9 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
   }
 
   const check = (): void => { void actions?.checkClis() }
-  const reopen = (): void => { writeCollapsed(false); setCollapsed(false); setLater(false) }
-  const cardShown = (available || scanning) && roomId !== undefined && !dm && !finished && !collapsed && !later
+  const canShow = (available || scanning) && roomId !== undefined && !dm
+  const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false) } : undefined
+  const cardShown = canShow && !collapsed
   const first = firstMessage(members)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
@@ -147,6 +148,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
   return {
     available,
     openInstall: available ? () => { setInstallOpen(true) } : undefined,
+    reopen,
     card: cardShown
       ? <GuideCard
           {...rows}
@@ -157,15 +159,12 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
           onFill={fill}
           onCheck={check}
           onClose={() => { writeCollapsed(true); setCollapsed(true) }}
-          onLater={() => { setLater(true) }}
         />
       : null,
     foot: available
       ? <GuideFoot
           readiness={readiness(cards)}
-          reopen={!cardShown && !finished && roomId !== undefined && !dm ? progress : undefined}
           showReadiness={!cardShown}
-          onReopen={reopen}
           onInstall={() => { setInstallOpen(true) }}
           t={t}
         />
