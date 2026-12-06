@@ -2,14 +2,10 @@
 
 <a href="https://github.com/zuiho-kai/bothouse">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner/hero-zh-night.svg" />
-    <img src="docs/assets/readme/banner/hero-zh-day.svg" width="960" alt="BotHouse：把你电脑上的 AI 拉进一个群，自己分活干活" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/hero-zh-night.jpg" />
+    <img src="docs/assets/readme/hero/hero-zh-day.jpg" width="960" alt="一个 AI 是工具，一群 AI 是组织。把你电脑上已经装好的 AI 拉进一个群：自己拆活、换人验收，做完才来找你。" />
   </picture>
 </a>
-
-**别再在 Claude Code 和 Codex 之间当「人肉复制粘贴路由器」了。**
-
-**说一句需求，几个 AI 自己拆活、分头做完、换人验收，带着结果回来找你。**
 
 [English](README.md) ｜ 中文
 
@@ -18,6 +14,11 @@
 [安装上手](#install) · [自主交接与推进](#workflow) · [省 Token 与记忆](#memory) · [网页直连](#web) · [聊天平台](#platforms) · [桌宠与周边](#extras) · [同类对比](#compare) · [文档](#docs)
 
 </div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-zh-night.jpg" />
+  <img src="docs/assets/readme/hero/pillars-zh-day.jpg" width="960" alt="为什么是 BotHouse：不跑偏（写的人不验自己的活，另一个 AI 对照你的原话验收）；说人话（日志关在工作区，聊天里只有结论）；不用盯（长任务自己跑，手机上点一下就能批）；长记性（纠正一次，全队记住，记忆存在本机）" />
+</picture>
 
 BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经装好的 AI 编程助手——Claude Code、Codex、Antigravity、DeepSeek 等命令行工具（下文简称 CLI）——请进同一个聊天窗口，组成一支会自己分工的小团队：主 AI 拆分任务并派发，其他 AI 各自在独立的工作区里改代码、跑测试，完成后由另一个没有参与编写的 AI 对照你的原话验收。全队共用一份存在本地的笔记记忆。
 
