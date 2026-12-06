@@ -7,6 +7,11 @@
   </picture>
 </a>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/stage-zh-night.jpg" />
+  <img src="docs/assets/readme/hero/stage-zh-day.jpg" width="960" alt="BotHouse 频道页：你说要个「忘记密码」，主 AI 拆给 Codex 和 DeepSeek，Antigravity 对照你的原话验收并删掉一处跑偏，你在手机上点合并。" />
+</picture>
+
 [English](README.md) ｜ 中文
 
 [![Release](https://img.shields.io/github/v/release/zuiho-kai/bothouse?style=flat-square&color=e8833a&label=release)](https://github.com/zuiho-kai/bothouse/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-4a7c59?style=flat-square)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/aJmcnrt5ZB) [![Stars](https://img.shields.io/github/stars/zuiho-kai/bothouse?style=flat-square&logo=github&color=f2b33d)](https://github.com/zuiho-kai/bothouse/stargazers)
@@ -25,8 +30,6 @@ BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经�
 不需要服务器，不需要新订阅，也不需要会写配置文件：下载安装包，打开浏览器就能用。
 
 <a id="demo"></a>
-
-<p align="center"><img src="docs/assets/readme/demo-flow.zh.gif" width="800" alt="9 秒循环演示：在群里说一句「给登录页加个忘记密码，顺手把测试补上」，主 AI 拆成两份派给工作区1的 Codex 和工作区2的 DeepSeek，两边同时做完交回，你回「合吧」就合入主分支"></p>
 
 <p align="center"><sub>3 分钟实录：<a href="https://www.bilibili.com/video/BV15msZ6XEYq">在 B 站查看完整的派活、并行修改与验收过程</a></sub></p>
 

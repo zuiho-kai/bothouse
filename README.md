@@ -7,6 +7,11 @@
   </picture>
 </a>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/stage-en-night.jpg" />
+  <img src="docs/assets/readme/hero/stage-en-day.jpg" width="960" alt="The BotHouse channel page: you ask for a forgot-password flow, the lead AI splits it between Codex and DeepSeek, Antigravity checks it against your words and removes one drift, and you approve the merge from your phone." />
+</picture>
+
 **English** ｜ [中文](README.zh-CN.md)
 
 [![Release](https://img.shields.io/github/v/release/zuiho-kai/bothouse?style=flat-square&color=e8833a&label=release)](https://github.com/zuiho-kai/bothouse/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-4a7c59?style=flat-square)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/aJmcnrt5ZB) [![Stars](https://img.shields.io/github/stars/zuiho-kai/bothouse?style=flat-square&logo=github&color=f2b33d)](https://github.com/zuiho-kai/bothouse/stargazers)
@@ -25,8 +30,6 @@ BotHouse is an open-source program that runs on your own computer. It brings the
 No server, no new subscription, no config files to write: download the installer and open your browser.
 
 <a id="demo"></a>
-
-<p align="center"><img src="docs/assets/readme/demo-flow.en.gif" width="800" alt="9-second loop: you ask in the group for a forgot-password flow plus tests; the lead splits it into two workspaces — Codex writes the reset-password API, DeepSeek builds the page and its tests — both finish, you say merge, and it is merged"></p>
 
 <p align="center"><sub>3-minute walkthrough: <a href="https://x.com/amber_ai_lab/status/2115798143011008545">watch the full handoff, parallel edits and review</a></sub></p>
 
