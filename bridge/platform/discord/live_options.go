@@ -1,6 +1,59 @@
 package discord
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
+)
+
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+// PlatformType returns the config platform type name.
+func (p *Platform) PlatformType() string {
+	return "discord"
+}
+
+type accessSnapshot struct {
+	allowFrom   string
+	allowBots   string
+	allowGuilds map[string]bool
+	dmDenyFrom  map[string]bool
+}
+
+func (p *Platform) accessPolicy() accessSnapshot {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return accessSnapshot{
+		allowFrom:   p.allowFrom,
+		allowBots:   p.allowBots,
+		allowGuilds: p.allowGuilds,
+		dmDenyFrom:  p.dmDenyFrom,
+	}
+}
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+func (p *Platform) allowGuildsSet() map[string]bool {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return p.allowGuilds
+}
+
+func (p *Platform) dmDenyFromSet() map[string]bool {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return p.dmDenyFrom
+}
 
 // lead returns the configured team_lead_bot; ReloadOptions may change it while running.
 func (p *Platform) lead() string {
@@ -74,7 +127,12 @@ func (p *Platform) ReloadOptions(opts map[string]any) []string {
 	}
 	p.liveMu.Lock()
 	defer p.liveMu.Unlock()
+	if allowFrom, ok := core.ParseLiveStringOption(opts, "allow_from", p.allowFrom); ok {
+		p.allowFrom = allowFrom
+	}
 	p.allowBots, p.teamLead = allow, lead
+	p.allowGuilds = parseAllowGuildsLive(opts, p.allowGuilds)
+	p.dmDenyFrom = parseDMDenyFromLive(opts, p.dmDenyFrom)
 	p.groupReplyAllGuilds, p.groupReplyAllChannels = guilds, channels
 	// New refuses permission_approvers without share_session_in_channel; keep the running value
 	if len(p.permissionApprovers) > 0 && !share {

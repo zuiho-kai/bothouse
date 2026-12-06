@@ -3681,6 +3681,7 @@ type ProjectSettingsUpdate struct {
 	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
 	MemberWorkspaces     *bool
+	Users                *UsersConfig
 }
 
 // SaveProjectSettings persists project-level settings and the global language to config.toml.
@@ -3860,20 +3861,17 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 				proj.Agent.Options["mode"] = mode
 			}
 		}
+		if update.Users != nil {
+			proj.Users = update.Users
+		}
 		if update.PlatformAllowFrom != nil {
 			for j := range proj.Platforms {
 				typ := strings.TrimSpace(proj.Platforms[j].Type)
 				if typ == "" {
 					continue
 				}
-				var af string
-				var found bool
-				for k, v := range update.PlatformAllowFrom {
-					if strings.EqualFold(strings.TrimSpace(k), typ) {
-						af, found = v, true
-						break
-					}
-				}
+				platName, _ := proj.Platforms[j].Options["name"].(string)
+				af, found := lookupPlatformAllowFromConfig(update.PlatformAllowFrom, strings.TrimSpace(platName), typ)
 				if !found {
 					continue
 				}
@@ -3891,6 +3889,7 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 			if dataDir == "" {
 				home, err := os.UserHomeDir()
 				if err != nil {
+					_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
 					return fmt.Errorf("resolve setup data directory: %w", err)
 				}
 				dataDir = ccconnect.DataDir(home)
@@ -3902,11 +3901,32 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 					Platforms: p.Platforms, GateURL: p.GateURL, GateFallback: p.GateFallback,
 				})
 			}
-			return core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName)
+			if err := core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName); err != nil {
+				_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
+				return err
+			}
 		}
 		return nil
 	}
 	return fmt.Errorf("project %q not found", projectName)
+}
+
+// lookupPlatformAllowFromConfig matches core.lookupPlatformAllowFrom priority:
+// explicit instance name first (when distinct from type), then platform type.
+func lookupPlatformAllowFromConfig(byKey map[string]string, name, typ string) (string, bool) {
+	if name != "" && !strings.EqualFold(name, typ) {
+		for k, v := range byKey {
+			if strings.EqualFold(strings.TrimSpace(k), name) {
+				return v, true
+			}
+		}
+	}
+	for k, v := range byKey {
+		if strings.EqualFold(strings.TrimSpace(k), typ) {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // GetProjectConfigDetails returns persisted project fields from the config file for the management API.

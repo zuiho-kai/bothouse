@@ -2882,6 +2882,61 @@ func TestSaveProjectSettings_ExtraFields(t *testing.T) {
 	}
 }
 
+func TestSaveProjectSettings_PlatformAllowFromMatchesCustomNameAndUsers(t *testing.T) {
+	fixture := `
+[[projects]]
+name = "alpha"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "cloud_web"
+[projects.platforms.options]
+name = "deskA"
+allow_from = "u1"
+
+[[projects.platforms]]
+type = "cloud_web"
+[projects.platforms.options]
+name = "deskB"
+allow_from = "u2"
+`
+	configPath := writeConfigFixture(t, fixture)
+	patchConfigPath(t, configPath)
+
+	maxMsg := 5
+	winSecs := 30
+	err := SaveProjectSettings("alpha", ProjectSettingsUpdate{
+		PlatformAllowFrom: map[string]string{"deskA": "u1,u3"},
+		Users: &UsersConfig{
+			DefaultRole: "guest",
+			Roles: map[string]RoleConfig{
+				"guest": {
+					UserIDs:          []string{"u1"},
+					DisabledCommands: []string{"shell"},
+					RateLimit:        &RateLimitConfig{MaxMessages: &maxMsg, WindowSecs: &winSecs},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveProjectSettings: %v", err)
+	}
+
+	cfg := readConfigFixture(t, configPath)
+	proj := cfg.Projects[0]
+	if got := stringMapValue(proj.Platforms[0].Options, "allow_from"); got != "u1,u3" {
+		t.Fatalf("deskA allow_from = %q, want u1,u3", got)
+	}
+	if got := stringMapValue(proj.Platforms[1].Options, "allow_from"); got != "u2" {
+		t.Fatalf("deskB allow_from = %q, want u2 (must not be overwritten)", got)
+	}
+	if proj.Users == nil || proj.Users.DefaultRole != "guest" || len(proj.Users.Roles["guest"].DisabledCommands) != 1 {
+		t.Fatalf("persisted Users = %#v", proj.Users)
+	}
+}
+
 func TestGetProjectConfigDetails(t *testing.T) {
 	configPath := writeConfigFixture(t, feishuConfigFixture)
 	patchConfigPath(t, configPath)

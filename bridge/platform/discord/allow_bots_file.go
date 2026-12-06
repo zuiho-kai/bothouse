@@ -80,7 +80,11 @@ func (f *allowBotsFile) has(id string) bool {
 // botAllowed: a message from another bot (or a webhook) gets through when its
 // author ID is in allow_bots or in allow_bots_file.
 func (p *Platform) botAllowed(id string) bool {
-	if ab := p.allowBotsCSV(); ab != "" && core.AllowList(ab, id) {
+	return p.botAllowedIn(id, p.allowBotsCSV())
+}
+
+func (p *Platform) botAllowedIn(id, allowBots string) bool {
+	if allowBots != "" && core.AllowList(allowBots, id) {
 		return true
 	}
 	return p.allowBotsFile.has(id)
