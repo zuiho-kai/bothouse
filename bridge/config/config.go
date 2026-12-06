@@ -3867,6 +3867,7 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 			if dataDir == "" {
 				home, err := os.UserHomeDir()
 				if err != nil {
+					_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
 					return fmt.Errorf("resolve setup data directory: %w", err)
 				}
 				dataDir = ccconnect.DataDir(home)
@@ -3878,7 +3879,10 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 					Platforms: p.Platforms, GateURL: p.GateURL, GateFallback: p.GateFallback,
 				})
 			}
-			return core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName)
+			if err := core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName); err != nil {
+				_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
+				return err
+			}
 		}
 		return nil
 	}

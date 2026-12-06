@@ -65,15 +65,24 @@ func (m *ManagementServer) handleProjectQQBot(w http.ResponseWriter, r *http.Req
 			mgmtError(w, http.StatusBadRequest, "invalid JSON")
 			return
 		}
-		changed, err := m.saveQQBotSettings(projName, body)
-		if err != nil {
-			m.writeQQBotSettingsError(w, err)
+		var changed []string
+		var saveErr error
+		var restart bool
+		WithAccessReloadLock(func() {
+			changed, saveErr = m.saveQQBotSettings(projName, body)
+			if saveErr != nil {
+				return
+			}
+			restart = m.reloadPlatformSave(projName, "qqbot", body.AllowFrom, changed)
+		})
+		if saveErr != nil {
+			m.writeQQBotSettingsError(w, saveErr)
 			return
 		}
 		resp := map[string]any{
 			"message":          "qqbot settings saved",
 			"changed":          changed,
-			"restart_required": m.reloadPlatformSave(projName, "qqbot", body.AllowFrom, changed),
+			"restart_required": restart,
 		}
 		if m.getQQBotSettings != nil {
 			if s, err := m.getQQBotSettings(projName); err == nil {

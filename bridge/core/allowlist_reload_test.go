@@ -131,7 +131,7 @@ func TestMgmt_PatchProjectUpdatesPlatformAllowFromLive(t *testing.T) {
 	if !e.isAdmin("a2") {
 		t.Fatal("expected a2 to become admin immediately")
 	}
-	if saved.PlatformAllowFrom["Telegram"] != " u1,u2 " {
+	if saved.PlatformAllowFrom["telegram"] != "u1,u2" {
 		t.Fatalf("saved PlatformAllowFrom = %v", saved.PlatformAllowFrom)
 	}
 
@@ -178,6 +178,9 @@ func TestMgmt_PatchQQAndQQBotSettingsReloadLive(t *testing.T) {
 			if u.AllowFrom != nil {
 				return nil, fmt.Errorf("%w: allow_from is saved through PATCH /projects/test-project", ErrInvalidQQBotSettings)
 			}
+			if u.MarkdownSupport != nil {
+				return []string{"markdown_support"}, nil
+			}
 			return nil, nil
 		},
 	)
@@ -210,5 +213,73 @@ func TestMgmt_PatchQQAndQQBotSettingsReloadLive(t *testing.T) {
 	})
 	if status != http.StatusBadRequest {
 		t.Fatalf("qqbot allow_from status = %d, want 400", status)
+	}
+
+	// Stopped/absent platform still reports restart_required=true when a setting changed.
+	r, status = qqRequest(t, http.MethodPatch, ts.URL+"/api/v1/projects/test-project/qqbot/settings", "tok", map[string]any{
+		"markdown_support": true,
+	})
+	if status != http.StatusOK || !r.OK {
+		t.Fatalf("PATCH qqbot/settings failed: status=%d err=%s", status, r.Error)
+	}
+	var qqbotOut struct {
+		RestartRequired bool `json:"restart_required"`
+	}
+	if err := json.Unmarshal(r.Data, &qqbotOut); err != nil {
+		t.Fatalf("decode qqbot: %v", err)
+	}
+	if !qqbotOut.RestartRequired {
+		t.Fatal("stopped qqbot settings change reported restart_required=false, want true")
+	}
+}
+
+func TestReloadPlatformOptions_CustomNamedInstances(t *testing.T) {
+	deskA := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "deskA", allowFrom: "u1"}}
+	deskB := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "deskB", allowFrom: "u2"}}
+	e := NewEngine("demo", &stubAgent{}, []Platform{deskA, deskB}, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	// Keyed by instance name: each custom-named instance receives its own options.
+	e.ReloadPlatformOptions(map[string]map[string]any{
+		"deskA": {"allow_from": "u1,u3"},
+		"deskB": {"allow_from": "u2,u4"},
+	}, nil)
+	if deskA.AllowFrom() != "u1,u3" || deskB.AllowFrom() != "u2,u4" {
+		t.Fatalf("custom-named reload mismatch: deskA=%q deskB=%q", deskA.AllowFrom(), deskB.AllowFrom())
+	}
+
+	// Single custom-named instance still falls back to platform type key when caller provides it.
+	single := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "deskSingle", allowFrom: "u1"}}
+	e2 := NewEngine("single", &stubAgent{}, []Platform{single}, "", LangEnglish)
+	t.Cleanup(func() { _ = e2.Stop() })
+	e2.ReloadPlatformOptions(map[string]map[string]any{
+		"cloud_web": {"allow_from": "u9"},
+	}, nil)
+	if single.AllowFrom() != "u9" {
+		t.Fatalf("single custom-named fallback = %q, want u9", single.AllowFrom())
+	}
+}
+
+func TestMgmt_PatchProjectRejectsConflictingAllowFromAliases(t *testing.T) {
+	m, ts, e := testManagementServer(t, "tok")
+	plat := &fakeLiveAllowPlatform{name: "telegram", allowFrom: "u1"}
+	e.platforms = []Platform{plat}
+	savedCalled := false
+	m.SetSaveProjectSettings(func(_ string, _ ProjectSettingsUpdate) error {
+		savedCalled = true
+		return nil
+	})
+
+	r := mgmtPatch(t, ts.URL+"/api/v1/projects/test-project", "tok", map[string]any{
+		"platform_allow_from": map[string]string{
+			"telegram": "u1",
+			"Telegram": "u2",
+		},
+	})
+	if r.OK {
+		t.Fatal("expected conflicting alias rejection")
+	}
+	if savedCalled || plat.AllowFrom() != "u1" {
+		t.Fatalf("conflicting alias mutated state: saved=%v allowFrom=%q", savedCalled, plat.AllowFrom())
 	}
 }

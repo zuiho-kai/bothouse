@@ -7,6 +7,22 @@ import "strings"
 // from the same users are still served.
 func parseDMDenyFrom(opts map[string]any) map[string]bool {
 	raw, _ := opts["dm_deny_from"].(string)
+	return parseDMDenyFromString(raw)
+}
+
+func parseDMDenyFromLive(opts map[string]any, fallback map[string]bool) map[string]bool {
+	raw, exists := opts["dm_deny_from"]
+	if !exists {
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return fallback
+	}
+	return parseDMDenyFromString(s)
+}
+
+func parseDMDenyFromString(raw string) map[string]bool {
 	var out map[string]bool
 	for _, id := range strings.Split(raw, ",") {
 		if id = strings.TrimSpace(id); id != "" {
@@ -21,5 +37,9 @@ func parseDMDenyFrom(opts map[string]any) map[string]bool {
 
 // dmDenied reports whether a message in guildID ("" = DM) from userID is skipped.
 func (p *Platform) dmDenied(guildID, userID string) bool {
-	return guildID == "" && p.dmDenyFromSet()[userID]
+	return dmDeniedIn(guildID, userID, p.dmDenyFromSet())
+}
+
+func dmDeniedIn(guildID, userID string, dmDenyFrom map[string]bool) bool {
+	return guildID == "" && dmDenyFrom[userID]
 }

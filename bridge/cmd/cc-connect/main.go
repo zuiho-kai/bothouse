@@ -1553,7 +1553,7 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 	// Wire config reload
 	capturedEngine := engine
 	capturedProjName := projName
-	startedPlatformOpts := platformOptsByType(proj.Platforms)
+	startedPlatformOpts := platformOptsForReload(proj.Platforms)
 	engine.SetConfigReloadFunc(func() (*core.ConfigReloadResult, error) {
 		return reloadConfig(configPath, capturedProjName, capturedEngine, startedPlatformOpts)
 	})
@@ -1937,6 +1937,25 @@ func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
 	return out
 }
 
+// platformOptsForReload keys active platforms by instance identity (custom cloud_web "name"
+// or platform type), skipping disabled entries so they cannot overwrite active instances.
+func platformOptsForReload(ps []config.PlatformConfig) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(ps))
+	for _, p := range ps {
+		if p.Disabled {
+			continue
+		}
+		key := p.Type
+		if p.Type == "cloud_web" {
+			if name, _ := p.Options["name"].(string); name != "" {
+				key = name
+			}
+		}
+		out[key] = p.Options
+	}
+	return out
+}
+
 // started is the project's platform options as the engine was built with; options a platform
 // cannot take while running are reported in result.RestartKeys.
 // projectTeamStatus is the team status setup (SetTeam) of proj: what config.toml says, or, when it
@@ -2205,7 +2224,7 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	slog.Info("config reloaded", "project", projName)
 	// platform options the setup wizard rewrites on running roles (allow_bots, team_lead_bot, …)
-	result.RestartKeys = engine.ReloadPlatformOptions(platformOptsByType(proj.Platforms), started)
+	result.RestartKeys = engine.ReloadPlatformOptions(platformOptsForReload(proj.Platforms), started)
 	return result, nil
 }
 

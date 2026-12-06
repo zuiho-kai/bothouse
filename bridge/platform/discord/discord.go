@@ -838,11 +838,12 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if m.Author.ID == p.selfID() {
 		return
 	}
-	if !p.guildAllowed(m.GuildID) {
+	policy := p.accessPolicy()
+	if !p.guildAllowedIn(m.GuildID, policy.allowGuilds) {
 		return
 	}
 	p.noteMeetingImages(m) // meeting.go: pictures posted during a meeting go into its minutes
-	if p.dmDenied(m.GuildID, m.Author.ID) {
+	if dmDeniedIn(m.GuildID, m.Author.ID, policy.dmDenyFrom) {
 		slog.Info("discord: DM skipped by dm_deny_from", "user", m.Author.ID, "msg_id", m.ID)
 		return
 	}
@@ -851,7 +852,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	// maomao fork: other bots get through only if listed in allow_bots or allow_bots_file,
 	// and only when they @ this bot (checked below), so bots can hand work to each other without loops.
 	fromBot := m.Author.Bot
-	if fromBot && !p.botAllowed(m.Author.ID) && !p.CanApprovePermission(m.Author.ID) {
+	if fromBot && !p.botAllowedIn(m.Author.ID, policy.allowBots) && !p.CanApprovePermission(m.Author.ID) {
 		return
 	}
 	if cu != nil && fromBot {
@@ -865,7 +866,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		// maomao fork: before isBotNotice drops ✅ lines and ReferencedMessage is cleared.
 		p.notePermitReceipt(m.Message)
 	}
-	if !fromBot && !core.AllowList(p.allowFromCSV(), m.Author.ID) {
+	if !fromBot && !core.AllowList(policy.allowFrom, m.Author.ID) {
 		slog.Debug("discord: message from unauthorized user", "user", m.Author.ID)
 		return
 	}
@@ -1144,7 +1145,8 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		slog.Debug("discord: ignoring duplicate interaction", "interaction_id", i.ID, "type", i.Type)
 		return
 	}
-	if !p.guildAllowed(i.GuildID) {
+	policy := p.accessPolicy()
+	if !p.guildAllowedIn(i.GuildID, policy.allowGuilds) {
 		return
 	}
 
@@ -1157,11 +1159,11 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		userName = i.User.Username
 	}
 
-	if p.dmDenied(i.GuildID, userID) {
+	if dmDeniedIn(i.GuildID, userID, policy.dmDenyFrom) {
 		slog.Info("discord: DM interaction skipped by dm_deny_from", "user", userID)
 		return
 	}
-	if !core.AllowList(p.allowFromCSV(), userID) {
+	if !core.AllowList(policy.allowFrom, userID) {
 		slog.Debug("discord: interaction from unauthorized user", "user", userID)
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,

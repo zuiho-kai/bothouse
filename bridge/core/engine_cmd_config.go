@@ -390,7 +390,11 @@ func (e *Engine) cmdConfigReload(p Platform, msg *Message) {
 		e.reply(p, msg.ReplyCtx, "❌ Config reload not available")
 		return
 	}
-	result, err := e.configReloadFunc()
+	var result *ConfigReloadResult
+	var err error
+	WithAccessReloadLock(func() {
+		result, err = e.configReloadFunc()
+	})
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgError, err))
 		return

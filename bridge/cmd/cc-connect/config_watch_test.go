@@ -186,6 +186,25 @@ allow_from = "u1,u2"
 	}
 }
 
+func TestPlatformOptsForReload_PreservesCustomNamesAndSkipsDisabled(t *testing.T) {
+	ps := []config.PlatformConfig{
+		{Type: "cloud_web", Options: map[string]any{"name": "deskA", "allow_from": "u1"}},
+		{Type: "cloud_web", Options: map[string]any{"name": "deskB", "allow_from": "u2"}},
+		{Type: "cloud_web", Disabled: true, Options: map[string]any{"name": "deskB", "allow_from": "disabled-shadow"}},
+		{Type: "telegram", Options: map[string]any{"allow_from": "tg1"}},
+	}
+	got := platformOptsForReload(ps)
+	if got["deskA"]["allow_from"] != "u1" {
+		t.Fatalf("deskA allow_from = %v, want u1", got["deskA"]["allow_from"])
+	}
+	if got["deskB"]["allow_from"] != "u2" {
+		t.Fatalf("deskB allow_from = %v, want u2 (disabled entry must not shadow)", got["deskB"]["allow_from"])
+	}
+	if got["telegram"]["allow_from"] != "tg1" {
+		t.Fatalf("telegram allow_from = %v, want tg1", got["telegram"]["allow_from"])
+	}
+}
+
 func writeUpdatedConfig(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {

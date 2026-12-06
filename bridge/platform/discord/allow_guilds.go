@@ -10,18 +10,39 @@ import "strings"
 // token in this process answer a DM once (the instance registered for the bot id); on several
 // machines, keep "-dm" on all but one. Empty means every server and DMs.
 func parseAllowGuilds(opts map[string]any) map[string]bool {
+	set, _ := parseAllowGuildsChecked(opts)
+	return set
+}
+
+func parseAllowGuildsLive(opts map[string]any, fallback map[string]bool) map[string]bool {
+	set, valid := parseAllowGuildsChecked(opts)
+	if !valid {
+		return fallback
+	}
+	return set
+}
+
+func parseAllowGuildsChecked(opts map[string]any) (map[string]bool, bool) {
+	raw, exists := opts["allow_guilds"]
+	if !exists {
+		return nil, true
+	}
 	var items []string
-	switch v := opts["allow_guilds"].(type) {
+	switch v := raw.(type) {
 	case string:
 		items = strings.Split(v, ",")
 	case []any:
 		for _, x := range v {
-			if s, ok := x.(string); ok {
-				items = append(items, s)
+			s, ok := x.(string)
+			if !ok {
+				return nil, false
 			}
+			items = append(items, s)
 		}
 	case []string:
 		items = v
+	default:
+		return nil, false
 	}
 	set := map[string]bool{}
 	for _, s := range items {
@@ -30,9 +51,9 @@ func parseAllowGuilds(opts map[string]any) map[string]bool {
 		}
 	}
 	if len(set) == 0 {
-		return nil
+		return nil, true
 	}
-	return set
+	return set, true
 }
 
 // isDMMarker: "dm" (old way to keep DMs, now the default) and "-dm"/"nodm" (turn DMs off)
@@ -41,7 +62,10 @@ func isDMMarker(s string) bool { return s == "dm" || s == "-dm" || s == "nodm" }
 
 // guildAllowed reports whether an event from guildID ("" for a DM) is for this instance.
 func (p *Platform) guildAllowed(guildID string) bool {
-	allowGuilds := p.allowGuildsSet()
+	return p.guildAllowedIn(guildID, p.allowGuildsSet())
+}
+
+func (p *Platform) guildAllowedIn(guildID string, allowGuilds map[string]bool) bool {
 	if guildID == "" {
 		if allowGuilds["-dm"] || allowGuilds["nodm"] {
 			return false

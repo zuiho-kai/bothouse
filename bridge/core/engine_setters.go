@@ -450,6 +450,16 @@ func ReloadAllowFromOption(mu *sync.RWMutex, dst *string, startOpts, opts map[st
 	return ChangedOptionKeys(startOpts, opts, live...)
 }
 
+var accessReloadMu sync.Mutex
+
+// WithAccessReloadLock serializes config reload and management save+apply steps
+// so an older snapshot cannot overwrite a newer allowlist or admin_from update.
+func WithAccessReloadLock(fn func()) {
+	accessReloadMu.Lock()
+	defer accessReloadMu.Unlock()
+	fn()
+}
+
 func platformConfigType(p Platform) string {
 	if pt, ok := p.(interface{ PlatformType() string }); ok {
 		return pt.PlatformType()
@@ -457,40 +467,83 @@ func platformConfigType(p Platform) string {
 	return p.Name()
 }
 
+func lookupPlatformAllowFrom(byType map[string]string, name, cfgType string) (string, bool) {
+	if name != "" && !strings.EqualFold(name, cfgType) {
+		for k, v := range byType {
+			if strings.EqualFold(strings.TrimSpace(k), name) {
+				return v, true
+			}
+		}
+	}
+	for k, v := range byType {
+		if strings.EqualFold(strings.TrimSpace(k), cfgType) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 func setPlatformAllowFrom(e *Engine, byType map[string]string) {
 	if len(byType) == 0 {
 		return
 	}
 	for _, p := range e.platforms {
-		cfgType := platformConfigType(p)
-		for k, v := range byType {
-			if strings.EqualFold(strings.TrimSpace(k), cfgType) {
-				if u, ok := p.(AllowFromUpdater); ok {
-					u.SetAllowFrom(v)
-				}
-				break
-			}
+		u, ok := p.(AllowFromUpdater)
+		if !ok {
+			continue
+		}
+		if af, matched := lookupPlatformAllowFrom(byType, p.Name(), platformConfigType(p)); matched {
+			u.SetAllowFrom(af)
 		}
 	}
 }
 
+func hasRunningPlatform(e *Engine, platType string) bool {
+	for _, p := range e.platforms {
+		if strings.EqualFold(p.Name(), platType) || strings.EqualFold(platformConfigType(p), platType) {
+			return true
+		}
+	}
+	return false
+}
+
 // ReloadPlatformOptions hands each running platform its options from the reloaded config
-// (keyed by platform type). It returns "<type>.<key>" for every change that needs a restart;
-// a platform without OptionsReloader reports "<type>" when its options changed at all.
+// (keyed by platform instance name or platform type). It returns "<key>.<opt>" for every change
+// that needs a restart; a platform without OptionsReloader reports "<key>" when its options changed at all.
 func (e *Engine) ReloadPlatformOptions(byType map[string]map[string]any, started map[string]map[string]any) []string {
+	typeCount := make(map[string]int, len(e.platforms))
+	for _, p := range e.platforms {
+		typeCount[platformConfigType(p)]++
+	}
 	var restart []string
 	for _, p := range e.platforms {
 		cfgType := platformConfigType(p)
-		opts, ok := byType[cfgType]
+		instKey := p.Name()
+		opts, ok := byType[instKey]
+		if !ok && instKey != cfgType && typeCount[cfgType] == 1 {
+			opts, ok = byType[cfgType]
+		}
 		if !ok {
 			continue
 		}
+		var startOpts map[string]any
+		if started != nil {
+			if s, sOK := started[instKey]; sOK {
+				startOpts = s
+			} else if instKey != cfgType && typeCount[cfgType] == 1 {
+				startOpts = started[cfgType]
+			}
+		}
+		keyPrefix := instKey
+		if keyPrefix == "" {
+			keyPrefix = cfgType
+		}
 		if r, ok := p.(OptionsReloader); ok {
 			for _, k := range r.ReloadOptions(opts) {
-				restart = append(restart, cfgType+"."+k)
+				restart = append(restart, keyPrefix+"."+k)
 			}
-		} else if started != nil && fmt.Sprint(started[cfgType]) != fmt.Sprint(opts) {
-			restart = append(restart, cfgType)
+		} else if startOpts != nil && fmt.Sprint(startOpts) != fmt.Sprint(opts) {
+			restart = append(restart, keyPrefix)
 		}
 	}
 	return restart

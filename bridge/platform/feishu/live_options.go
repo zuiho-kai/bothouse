@@ -11,6 +11,11 @@ var (
 	_ core.AllowFromUpdater = (*Platform)(nil)
 )
 
+// PlatformType returns the config platform type name.
+func (p *Platform) PlatformType() string {
+	return p.platformName
+}
+
 // lead returns the configured team_lead_bot; ReloadOptions may change it while running.
 func (p *Platform) lead() string {
 	return core.ReadLiveString(&p.liveMu, &p.teamLead)
@@ -28,10 +33,10 @@ func (p *Platform) allowChatCSV() string {
 	return core.ReadLiveString(&p.liveMu, &p.allowChat)
 }
 
-func (p *Platform) allowListsCSV() (allowFrom, allowChat string) {
+func (p *Platform) accessPolicy() (allowBots, allowFrom, allowChat string) {
 	p.liveMu.RLock()
 	defer p.liveMu.RUnlock()
-	return p.allowFrom, p.allowChat
+	return p.allowBots, p.allowFrom, p.allowChat
 }
 
 // SetAllowFrom updates allow_from in memory while running.

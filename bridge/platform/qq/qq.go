@@ -606,8 +606,8 @@ func (p *Platform) handleMessage(payload map[string]any) {
 		return
 	}
 
-	allowFrom, commandAllowFrom := p.allowListsCSV()
-	if !allowListMatchesInt(allowFrom, userID) && !(msgType == "group" && p.groupHasAnchor(groupID)) {
+	allowFrom, commandAllowFrom, anchors, anchorGen := p.allowAdmissionSnapshot()
+	if !allowListMatchesInt(allowFrom, userID) && !(msgType == "group" && p.groupHasAnchorWith(groupID, anchors, anchorGen)) {
 		return
 	}
 
@@ -1962,6 +1962,10 @@ type groupAnchorEntry struct {
 // "not a member" refusal is not cached, so a dropped connection retries.
 func (p *Platform) groupHasAnchor(groupID int64) bool {
 	anchors, gen := p.allowGroupsWithSnapshot()
+	return p.groupHasAnchorWith(groupID, anchors, gen)
+}
+
+func (p *Platform) groupHasAnchorWith(groupID int64, anchors []string, gen uint64) bool {
 	if len(anchors) == 0 || groupID == 0 {
 		return false
 	}
@@ -2018,10 +2022,10 @@ func (p *Platform) commandAllowFromCSV() string {
 	return core.ReadLiveString(&p.liveMu, &p.commandAllowFrom)
 }
 
-func (p *Platform) allowListsCSV() (allowFrom, commandAllowFrom string) {
+func (p *Platform) allowAdmissionSnapshot() (allowFrom, commandAllowFrom string, anchors []string, anchorGen uint64) {
 	p.liveMu.RLock()
 	defer p.liveMu.RUnlock()
-	return p.allowFrom, p.commandAllowFrom
+	return p.allowFrom, p.commandAllowFrom, p.allowGroupsWith, p.anchorGen
 }
 
 func (p *Platform) allowGroupsWithSnapshot() ([]string, uint64) {

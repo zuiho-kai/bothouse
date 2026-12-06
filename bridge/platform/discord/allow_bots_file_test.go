@@ -182,6 +182,17 @@ func TestReloadOptionsAllowFromAndGuildsLive(t *testing.T) {
 		t.Fatalf("SetAllowFrom = %q, want 400", p.OwnerUserID())
 	}
 
+	// Malformed non-string values must preserve existing restrictions rather than clearing them.
+	_ = p.ReloadOptions(map[string]any{
+		"allow_from":   []int{1, 2},
+		"allow_guilds": 12345,
+		"dm_deny_from": []string{"d9"},
+	})
+	if p.OwnerUserID() != "400" || !p.guildAllowed("g2") || p.guildAllowed("g9") || !p.dmDenied("", "d2") {
+		t.Fatalf("malformed reload widened restrictions: owner=%q g2=%v g9=%v d2=%v",
+			p.OwnerUserID(), p.guildAllowed("g2"), p.guildAllowed("g9"), p.dmDenied("", "d2"))
+	}
+
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {

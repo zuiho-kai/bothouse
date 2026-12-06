@@ -50,7 +50,6 @@ type ManagementServer struct {
 	startedAt      time.Time
 	roleEvents     *roleEventBroker
 	roleBindingsMu sync.Mutex
-	projSaveMu     sync.Mutex
 
 	mu      sync.RWMutex
 	engines map[string]*Engine // project name → engine
@@ -722,30 +721,35 @@ func (m *ManagementServer) handleRestart(w http.ResponseWriter, r *http.Request)
 // "<project>: <option>" entries that changed but need a restart.
 func (m *ManagementServer) reloadRunning() ([]string, error) {
 	var pending []string
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for name, e := range m.engines {
-		if e.configReloadFunc == nil {
-			continue
+	var reloadErr error
+	WithAccessReloadLock(func() {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		for name, e := range m.engines {
+			if e.configReloadFunc == nil {
+				continue
+			}
+			r, err := e.configReloadFunc()
+			if err != nil {
+				reloadErr = fmt.Errorf("reload %s: %v", name, err)
+				return
+			}
+			for _, k := range r.RestartKeys {
+				pending = append(pending, name+": "+k)
+			}
 		}
-		r, err := e.configReloadFunc()
-		if err != nil {
-			return pending, fmt.Errorf("reload %s: %v", name, err)
-		}
-		for _, k := range r.RestartKeys {
-			pending = append(pending, name+": "+k)
-		}
-	}
-	return pending, nil
+	})
+	return pending, reloadErr
 }
 
 // reloadPlatformSave applies live-reloadable allowlist fields after a platform settings
 // save and reports whether any non-live changes still require a restart.
+// Callers must hold accessReloadMu via WithAccessReloadLock.
 func (m *ManagementServer) reloadPlatformSave(projName, platType string, allowFrom *string, changed []string) bool {
 	m.mu.RLock()
 	e := m.engines[projName]
 	m.mu.RUnlock()
-	if e == nil {
+	if e == nil || !hasRunningPlatform(e, platType) {
 		return len(changed) > 0
 	}
 	if allowFrom != nil {
@@ -760,6 +764,25 @@ func (m *ManagementServer) reloadPlatformSave(projName, platType string, allowFr
 		return len(res.RestartKeys) > 0
 	}
 	return len(changed) > 0
+}
+
+func normalizePlatformAllowFrom(in map[string]string) (map[string]string, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" {
+			return nil, fmt.Errorf("empty platform name in platform_allow_from")
+		}
+		val := strings.TrimSpace(v)
+		if prev, exists := out[key]; exists && prev != val {
+			return nil, fmt.Errorf("conflicting platform_allow_from values for %q", key)
+		}
+		out[key] = val
+	}
+	return out, nil
 }
 
 func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) {
@@ -786,17 +809,19 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 
 	var updated []string
 	var reloadErr error
-	m.mu.RLock()
-	for name, e := range m.engines {
-		if e.configReloadFunc != nil {
-			if _, err := e.configReloadFunc(); err != nil {
-				reloadErr = fmt.Errorf("reload %s: %v", name, err)
-				break
+	WithAccessReloadLock(func() {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		for name, e := range m.engines {
+			if e.configReloadFunc != nil {
+				if _, err := e.configReloadFunc(); err != nil {
+					reloadErr = fmt.Errorf("reload %s: %v", name, err)
+					return
+				}
+				updated = append(updated, name)
 			}
-			updated = append(updated, name)
 		}
-	}
-	m.mu.RUnlock()
+	})
 	if reloadErr != nil {
 		mgmtError(w, http.StatusInternalServerError, reloadErr.Error())
 		return
@@ -1187,36 +1212,46 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			restartRequired = true
 		}
 
-		m.projSaveMu.Lock()
-		if m.saveProjectSettings != nil {
-			patch := ProjectSettingsUpdate{
-				DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
-				Language:             body.Language,
-				AdminFrom:            body.AdminFrom,
-				DisabledCommands:     body.DisabledCommands,
-				WorkDir:              body.WorkDir,
-				Mode:                 body.Mode,
-				AgentType:            body.AgentType,
-				ShowContextIndicator: body.ShowContextIndicator,
-				ShowWorkdirIndicator: body.ShowWorkdirIndicator,
-				ReplyFooter:          body.ReplyFooter,
-				InjectSender:         body.InjectSender,
-				PlatformAllowFrom:    body.PlatformAllowFrom,
+		normalizedAllowFrom, err := normalizePlatformAllowFrom(body.PlatformAllowFrom)
+		if err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		var saveErr error
+		WithAccessReloadLock(func() {
+			if m.saveProjectSettings != nil {
+				patch := ProjectSettingsUpdate{
+					DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
+					Language:             body.Language,
+					AdminFrom:            body.AdminFrom,
+					DisabledCommands:     body.DisabledCommands,
+					WorkDir:              body.WorkDir,
+					Mode:                 body.Mode,
+					AgentType:            body.AgentType,
+					ShowContextIndicator: body.ShowContextIndicator,
+					ShowWorkdirIndicator: body.ShowWorkdirIndicator,
+					ReplyFooter:          body.ReplyFooter,
+					InjectSender:         body.InjectSender,
+					PlatformAllowFrom:    normalizedAllowFrom,
+				}
+				if err := m.saveProjectSettings(name, patch); err != nil {
+					saveErr = err
+					return
+				}
 			}
-			if err := m.saveProjectSettings(name, patch); err != nil {
-				m.projSaveMu.Unlock()
-				slog.Warn("management: failed to persist project settings", "project", name, "error", err)
-				mgmtError(w, http.StatusInternalServerError, "save project settings: "+err.Error())
-				return
+			if body.AdminFrom != nil {
+				e.SetAdminFrom(*body.AdminFrom)
 			}
+			if normalizedAllowFrom != nil {
+				setPlatformAllowFrom(e, normalizedAllowFrom)
+			}
+		})
+		if saveErr != nil {
+			slog.Warn("management: failed to persist project settings", "project", name, "error", saveErr)
+			mgmtError(w, http.StatusInternalServerError, "save project settings: "+saveErr.Error())
+			return
 		}
-		if body.AdminFrom != nil {
-			e.SetAdminFrom(*body.AdminFrom)
-		}
-		if body.PlatformAllowFrom != nil {
-			setPlatformAllowFrom(e, body.PlatformAllowFrom)
-		}
-		m.projSaveMu.Unlock()
 
 		resp := map[string]any{"message": "settings updated"}
 		if restartRequired || body.DisplayName != nil {

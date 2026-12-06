@@ -50,9 +50,9 @@ func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engin
 }
 
 func snapshotProjectAccess(proj config.ProjectConfig) accessSnapshot {
-	opts := make(map[string]map[string]any, len(proj.Platforms))
-	for _, p := range proj.Platforms {
-		opts[p.Type] = maps.Clone(p.Options)
+	opts := platformOptsForReload(proj.Platforms)
+	for k, v := range opts {
+		opts[k] = maps.Clone(v)
 	}
 	return accessSnapshot{
 		adminFrom: proj.AdminFrom,
@@ -84,6 +84,10 @@ func cloneUsersConfig(uc *config.UsersConfig) *config.UsersConfig {
 }
 
 func (w *configAccessWatcher) step() {
+	core.WithAccessReloadLock(w.stepLocked)
+}
+
+func (w *configAccessWatcher) stepLocked() {
 	st, err := os.Stat(w.path)
 	if err != nil {
 		if !w.statErrLogged {
@@ -141,7 +145,7 @@ func (w *configAccessWatcher) step() {
 		}
 		// Always reconcile platform live options on disk edits so a management PATCH
 		// followed by a manual revert within one poll interval is never skipped.
-		e.ReloadPlatformOptions(platformOptsByType(proj.Platforms), nil)
+		e.ReloadPlatformOptions(platformOptsForReload(proj.Platforms), nil)
 
 		w.prev[proj.Name] = cur
 		if seen && accessChanged {

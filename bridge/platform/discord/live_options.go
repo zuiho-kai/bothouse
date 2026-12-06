@@ -11,6 +11,29 @@ var (
 	_ core.AllowFromUpdater = (*Platform)(nil)
 )
 
+// PlatformType returns the config platform type name.
+func (p *Platform) PlatformType() string {
+	return "discord"
+}
+
+type accessSnapshot struct {
+	allowFrom   string
+	allowBots   string
+	allowGuilds map[string]bool
+	dmDenyFrom  map[string]bool
+}
+
+func (p *Platform) accessPolicy() accessSnapshot {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return accessSnapshot{
+		allowFrom:   p.allowFrom,
+		allowBots:   p.allowBots,
+		allowGuilds: p.allowGuilds,
+		dmDenyFrom:  p.dmDenyFrom,
+	}
+}
+
 func (p *Platform) allowFromCSV() string {
 	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
 }
@@ -92,8 +115,6 @@ func (p *Platform) ReloadOptions(opts map[string]any) []string {
 	allow, _ := opts["allow_bots"].(string)
 	lead, _ := opts["team_lead_bot"].(string)
 	guilds, channels := parseGroupReplyAll(opts)
-	allowGuilds := parseAllowGuilds(opts)
-	dmDeny := parseDMDenyFrom(opts)
 	share, _ := opts["share_session_in_channel"].(bool)
 	threadIsolation, _ := opts["thread_isolation"].(bool)
 	threadPerUser, _ := opts["thread_session_per_user"].(bool)
@@ -110,7 +131,8 @@ func (p *Platform) ReloadOptions(opts map[string]any) []string {
 		p.allowFrom = allowFrom
 	}
 	p.allowBots, p.teamLead = allow, lead
-	p.allowGuilds, p.dmDenyFrom = allowGuilds, dmDeny
+	p.allowGuilds = parseAllowGuildsLive(opts, p.allowGuilds)
+	p.dmDenyFrom = parseDMDenyFromLive(opts, p.dmDenyFrom)
 	p.groupReplyAllGuilds, p.groupReplyAllChannels = guilds, channels
 	// New refuses permission_approvers without share_session_in_channel; keep the running value
 	if len(p.permissionApprovers) > 0 && !share {

@@ -1476,10 +1476,11 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		p.dmChats.Store(userID, chatID) // OpenDM reuses this chat (dm.go)
 	}
 
+	allowBots, allowFrom, allowChat := p.accessPolicy()
 	// maomao fork: other bots get through only if listed in allow_bots, and only when they @
 	// this bot, so bots can hand work to each other without loops (same rule as Discord).
 	fromBot := senderIsBot(sender)
-	if fromBot && !(p.botAllowed(userID) && isBotMentioned(msg.Mentions, p.getBotOpenID())) {
+	if fromBot && !(allowBots != "" && core.AllowList(allowBots, userID) && isBotMentioned(msg.Mentions, p.getBotOpenID())) {
 		slog.Debug(p.tag()+": ignoring bot message", "sender", userID, "chat_id", chatID)
 		return nil
 	}
@@ -1520,7 +1521,6 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		}
 	}
 
-	allowFrom, allowChat := p.allowListsCSV()
 	if !fromBot && !core.AllowList(allowFrom, userID) {
 		slog.Debug(p.tag()+": message from unauthorized user", "user", userID)
 		if !checkReplyTarget {
