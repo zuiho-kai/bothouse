@@ -2,14 +2,15 @@
 
 <a href="https://github.com/zuiho-kai/bothouse">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner/hero-en-night.svg" />
-    <img src="docs/assets/readme/banner/hero-en-day.svg" width="960" alt="BotHouse: the AIs on your computer, in one group chat — a team that splits its own work" />
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/hero-en-night.jpg" />
+    <img src="docs/assets/readme/hero/hero-en-day.jpg" width="960" alt="One AI is a tool. Together, they're an org. Put the AI coding tools already on your computer in one chat — they split the work, check each other, and come back only when it's done." />
   </picture>
 </a>
 
-**Stop being the human copy-paste router between Claude Code and Codex.**
-
-**Say what you need once. Several AIs split the work, do it in parallel, get it checked by someone else, and come back with results.**
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/stage-en-night.jpg" />
+  <img src="docs/assets/readme/hero/stage-en-day.jpg" width="960" alt="The BotHouse channel page: you ask for a forgot-password flow, the lead AI splits it between Codex and DeepSeek, Antigravity checks it against your words and removes one drift, and you approve the merge from your phone." />
+</picture>
 
 **English** ｜ [中文](README.zh-CN.md)
 
@@ -19,13 +20,16 @@
 
 </div>
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-en-night.jpg" />
+  <img src="docs/assets/readme/hero/pillars-en-day.jpg" width="960" alt="Why BotHouse: stays on task (a second AI checks the work against your exact words); talks like a human (logs stay in the workspace, chat gets the answer); no babysitting (long jobs run on their own, approve from your phone); remembers (correct it once, the whole team learns, memory stays on your machine)" />
+</picture>
+
 BotHouse is an open-source program that runs on your own computer. It brings the AI coding assistants you already have — Claude Code, Codex, Antigravity, DeepSeek and other command-line tools (CLIs below) — into one chat and turns them into a small team that splits its own work: a lead AI breaks the job down and hands it out, the others change code and run tests in their own workspaces, and when they are done a different AI that did not write the code checks the result against your original words. The whole team shares one memory, stored as notes on your computer.
 
 No server, no new subscription, no config files to write: download the installer and open your browser.
 
 <a id="demo"></a>
-
-<p align="center"><img src="docs/assets/readme/demo-flow.en.gif" width="800" alt="9-second loop: you ask in the group for a forgot-password flow plus tests; the lead splits it into two workspaces — Codex writes the reset-password API, DeepSeek builds the page and its tests — both finish, you say merge, and it is merged"></p>
 
 <p align="center"><sub>3-minute walkthrough: <a href="https://x.com/amber_ai_lab/status/2115798143011008545">watch the full handoff, parallel edits and review</a></sub></p>
 
