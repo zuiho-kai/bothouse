@@ -741,7 +741,7 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 
 	// Check allow_chat filter: skip card actions from chats this platform doesn't own.
 	if event.Event.Context != nil && event.Event.Context.OpenChatID != "" {
-		if !core.AllowList(p.allowChat, event.Event.Context.OpenChatID) {
+		if !core.AllowList(p.allowChatCSV(), event.Event.Context.OpenChatID) {
 			return nil, nil
 		}
 	}
@@ -1382,7 +1382,7 @@ func (p *Platform) onMessageRecalled(_ context.Context, event *larkim.P2MessageR
 		slog.Debug(p.tag()+": recall event without message id", "chat_id", chatID)
 		return nil
 	}
-	if chatID != "" && !core.AllowList(p.allowChat, chatID) {
+	if chatID != "" && !core.AllowList(p.allowChatCSV(), chatID) {
 		slog.Debug(p.tag()+": recall event from unauthorized chat", "chat_id", chatID, "message_id", messageID)
 		return nil
 	}
@@ -1520,7 +1520,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		}
 	}
 
-	if !fromBot && !core.AllowList(p.allowFrom, userID) {
+	if !fromBot && !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug(p.tag()+": message from unauthorized user", "user", userID)
 		if !checkReplyTarget {
 			p.replyUnauthorizedAccess(ctx, replyContext{messageID: messageID, chatID: chatID, sessionKey: sessionKey})
@@ -1528,7 +1528,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		return nil
 	}
 
-	if chatType == "group" && !core.AllowList(p.allowChat, chatID) {
+	if chatType == "group" && !core.AllowList(p.allowChatCSV(), chatID) {
 		slog.Debug(p.tag()+": message from unauthorized chat", "chat_id", chatID)
 		return nil
 	}
@@ -5023,7 +5023,7 @@ func (p *Platform) onBotMenu(event *larkapplication.P2BotMenuV6) error {
 		return nil
 	}
 
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug(p.tag()+": menu event from unauthorized user", "user", userID, "event_key", eventKey)
 		return nil
 	}
@@ -6711,4 +6711,4 @@ func isStopAllEvent(sender *larkim.EventSender, msgType string, content *string)
 // OwnerUserID is the first user ID in allow_from (the setup wizard writes the owner's ID into an
 // empty one). The bridge mentions them (<at user_id>) for a task a bot or a timer set
 // (core.PlatformOwner, #988).
-func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFrom) }
+func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFromCSV()) }

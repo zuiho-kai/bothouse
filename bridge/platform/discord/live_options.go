@@ -1,6 +1,36 @@
 package discord
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
+)
+
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+func (p *Platform) allowGuildsSet() map[string]bool {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return p.allowGuilds
+}
+
+func (p *Platform) dmDenyFromSet() map[string]bool {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return p.dmDenyFrom
+}
 
 // lead returns the configured team_lead_bot; ReloadOptions may change it while running.
 func (p *Platform) lead() string {
@@ -59,9 +89,12 @@ func parseGroupReplyAll(opts map[string]any) (guilds, channels []string) {
 // (share_session_in_channel only changes the session key computed for it). It returns the keys
 // that changed but only take effect after a restart.
 func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	allowFrom, _ := opts["allow_from"].(string)
 	allow, _ := opts["allow_bots"].(string)
 	lead, _ := opts["team_lead_bot"].(string)
 	guilds, channels := parseGroupReplyAll(opts)
+	allowGuilds := parseAllowGuilds(opts)
+	dmDeny := parseDMDenyFrom(opts)
 	share, _ := opts["share_session_in_channel"].(bool)
 	threadIsolation, _ := opts["thread_isolation"].(bool)
 	threadPerUser, _ := opts["thread_session_per_user"].(bool)
@@ -74,7 +107,9 @@ func (p *Platform) ReloadOptions(opts map[string]any) []string {
 	}
 	p.liveMu.Lock()
 	defer p.liveMu.Unlock()
+	p.allowFrom = strings.TrimSpace(allowFrom)
 	p.allowBots, p.teamLead = allow, lead
+	p.allowGuilds, p.dmDenyFrom = allowGuilds, dmDeny
 	p.groupReplyAllGuilds, p.groupReplyAllChannels = guilds, channels
 	// New refuses permission_approvers without share_session_in_channel; keep the running value
 	if len(p.permissionApprovers) > 0 && !share {

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -371,6 +372,80 @@ type ConfigReloadResult struct {
 // need a restart.
 type OptionsReloader interface {
 	ReloadOptions(opts map[string]any) []string
+}
+
+// AllowFromUpdater is optionally implemented by platforms that can update allow_from
+// in memory while running (e.g. from management API PATCH).
+type AllowFromUpdater interface {
+	SetAllowFrom(allowFrom string)
+}
+
+// ReadLiveString safely reads a string field guarded by mu.
+func ReadLiveString(mu *sync.RWMutex, src *string) string {
+	mu.RLock()
+	defer mu.RUnlock()
+	return *src
+}
+
+// WriteLiveString safely writes a trimmed string field guarded by mu.
+func WriteLiveString(mu *sync.RWMutex, dst *string, val string) {
+	mu.Lock()
+	*dst = strings.TrimSpace(val)
+	mu.Unlock()
+}
+
+// ChangedOptionKeys returns sorted option keys whose value in opts differs from
+// startOpts, excluding keys in liveKeys (applied without restart) and internal "cc_*" keys.
+func ChangedOptionKeys(startOpts, opts map[string]any, liveKeys ...string) []string {
+	skip := make(map[string]bool, len(liveKeys))
+	for _, k := range liveKeys {
+		skip[k] = true
+	}
+	seen := make(map[string]bool, len(startOpts)+len(opts))
+	var changed []string
+	for _, m := range []map[string]any{startOpts, opts} {
+		for k := range m {
+			if seen[k] || skip[k] || strings.HasPrefix(k, "cc_") {
+				continue
+			}
+			seen[k] = true
+			a, inStart := startOpts[k]
+			b, inNew := opts[k]
+			if inStart != inNew || fmt.Sprint(a) != fmt.Sprint(b) {
+				changed = append(changed, k)
+			}
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+// ReloadAllowFromOption applies opts["allow_from"] to dst under mu and returns
+// ChangedOptionKeys(startOpts, opts, "allow_from", extraLiveKeys...).
+func ReloadAllowFromOption(mu *sync.RWMutex, dst *string, startOpts, opts map[string]any, extraLiveKeys ...string) []string {
+	allowFrom, _ := opts["allow_from"].(string)
+	WriteLiveString(mu, dst, allowFrom)
+	live := make([]string, 0, 1+len(extraLiveKeys))
+	live = append(live, "allow_from")
+	live = append(live, extraLiveKeys...)
+	return ChangedOptionKeys(startOpts, opts, live...)
+}
+
+func setPlatformAllowFrom(e *Engine, byType map[string]string) {
+	if len(byType) == 0 {
+		return
+	}
+	for _, p := range e.platforms {
+		name := p.Name()
+		for k, v := range byType {
+			if strings.EqualFold(strings.TrimSpace(k), name) {
+				if u, ok := p.(AllowFromUpdater); ok {
+					u.SetAllowFrom(v)
+				}
+				break
+			}
+		}
+	}
 }
 
 // ReloadPlatformOptions hands each running platform its options from the reloaded config

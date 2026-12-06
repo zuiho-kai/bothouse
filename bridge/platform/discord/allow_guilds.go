@@ -41,8 +41,9 @@ func isDMMarker(s string) bool { return s == "dm" || s == "-dm" || s == "nodm" }
 
 // guildAllowed reports whether an event from guildID ("" for a DM) is for this instance.
 func (p *Platform) guildAllowed(guildID string) bool {
+	allowGuilds := p.allowGuildsSet()
 	if guildID == "" {
-		if p.allowGuilds["-dm"] || p.allowGuilds["nodm"] {
+		if allowGuilds["-dm"] || allowGuilds["nodm"] {
 			return false
 		}
 		// Same token twice in one process: only the instance registered for the bot id answers.
@@ -54,13 +55,13 @@ func (p *Platform) guildAllowed(guildID string) bool {
 		return true
 	}
 	servers := false
-	for g := range p.allowGuilds {
+	for g := range allowGuilds {
 		if !isDMMarker(g) {
 			servers = true
 			break
 		}
 	}
-	return !servers || p.allowGuilds[guildID]
+	return !servers || allowGuilds[guildID]
 }
 
 // commandGuilds is where slash commands go: guild_id if set, else every allowed server.
@@ -69,7 +70,7 @@ func (p *Platform) commandGuilds() []string {
 		return []string{p.guildID}
 	}
 	var out []string
-	for g := range p.allowGuilds {
+	for g := range p.allowGuildsSet() {
 		if !isDMMarker(g) {
 			out = append(out, g)
 		}

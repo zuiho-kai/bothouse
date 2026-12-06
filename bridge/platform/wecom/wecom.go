@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -71,6 +72,8 @@ type Platform struct {
 	agentID        string
 	apiBaseURL     string
 	allowFrom      string
+	liveMu         sync.RWMutex
+	startOpts      map[string]any
 	token          string // callback verification token
 	aesKey         []byte // decoded EncodingAESKey (32 bytes)
 	port           string
@@ -189,6 +192,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		agentID:        agentID,
 		apiBaseURL:     apiBaseURL,
 		allowFrom:      allowFrom,
+		startOpts:      maps.Clone(opts),
 		token:          callbackToken,
 		aesKey:         aesKey,
 		port:           port,
@@ -196,6 +200,25 @@ func New(opts map[string]any) (core.Platform, error) {
 		enableMarkdown: enableMarkdown,
 		apiClient:      apiClient,
 	}, nil
+}
+
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from live without restarting the HTTP callback server.
+func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	return core.ReloadAllowFromOption(&p.liveMu, &p.allowFrom, p.startOpts, opts)
 }
 
 func (p *Platform) Name() string { return "wecom" }
@@ -354,7 +377,7 @@ func (p *Platform) handleMessage(w http.ResponseWriter, r *http.Request, msgSig,
 		}
 	}
 
-	if !core.AllowList(p.allowFrom, msg.FromUserName) {
+	if !core.AllowList(p.allowFromCSV(), msg.FromUserName) {
 		slog.Warn("wecom: message rejected by allow_from", "user", msg.FromUserName, "msg_type", msg.MsgType)
 		return
 	}

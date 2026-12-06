@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -107,6 +108,8 @@ type botFactory func(token string, onUpdate func(context.Context, *models.Update
 type Platform struct {
 	token                 string
 	allowFrom             string
+	liveMu                sync.RWMutex
+	startOpts             map[string]any
 	groupReplyAll         bool
 	shareSessionInChannel bool
 	enableReactions       bool
@@ -185,12 +188,32 @@ func New(opts map[string]any) (core.Platform, error) {
 	return &Platform{
 		token:                 token,
 		allowFrom:             allowFrom,
+		startOpts:             maps.Clone(opts),
 		groupReplyAll:         groupReplyAll,
 		shareSessionInChannel: shareSessionInChannel,
 		enableReactions:       enableReactions,
 		progressStyle:         progressStyle,
 		httpClient:            httpClient,
 	}, nil
+}
+
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from live without reconnecting.
+func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	return core.ReloadAllowFromOption(&p.liveMu, &p.allowFrom, p.startOpts, opts)
 }
 
 func (p *Platform) Name() string { return "telegram" }
@@ -430,7 +453,7 @@ func (p *Platform) handleMessage(ctx context.Context, msg *models.Message) {
 	channelKey := buildChannelKey(msg.Chat.ID, threadID)
 
 	userID := strconv.FormatInt(msg.From.ID, 10)
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug("telegram: message from unauthorized user", "user", userID)
 		return
 	}
@@ -822,7 +845,7 @@ func (p *Platform) handleCallbackQuery(ctx context.Context, cb *models.CallbackQ
 	msgID := msg.ID
 	userID := strconv.FormatInt(cb.From.ID, 10)
 
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug("telegram: callback from unauthorized user", "user", userID)
 		return
 	}

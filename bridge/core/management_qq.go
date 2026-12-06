@@ -86,7 +86,7 @@ func (m *ManagementServer) handleProjectQQ(w http.ResponseWriter, r *http.Reques
 		resp := map[string]any{
 			"message":          "qq settings saved",
 			"changed":          changed,
-			"restart_required": len(changed) > 0,
+			"restart_required": m.reloadPlatformSave(projName, "qq", body.AllowFrom, changed),
 		}
 		if m.getQQSettings != nil {
 			if s, err := m.getQQSettings(projName); err == nil {

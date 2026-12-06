@@ -71,6 +71,16 @@ func (rt *projectRuntime) runningEngines() []*core.Engine {
 	return append([]*core.Engine(nil), rt.all...)
 }
 
+func (rt *projectRuntime) runningEnginesByName() map[string]*core.Engine {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	out := make(map[string]*core.Engine, len(rt.engines))
+	for k, v := range rt.engines {
+		out[k] = v
+	}
+	return out
+}
+
 // stopAccepting ends hot loading (shutdown) and returns every running engine, hot-loaded ones included.
 func (rt *projectRuntime) stopAccepting() []*core.Engine {
 	rt.mu.Lock()

@@ -21,5 +21,5 @@ func parseDMDenyFrom(opts map[string]any) map[string]bool {
 
 // dmDenied reports whether a message in guildID ("" = DM) from userID is skipped.
 func (p *Platform) dmDenied(guildID, userID string) bool {
-	return guildID == "" && p.dmDenyFrom[userID]
+	return guildID == "" && p.dmDenyFromSet()[userID]
 }

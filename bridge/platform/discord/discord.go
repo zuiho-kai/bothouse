@@ -865,7 +865,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		// maomao fork: before isBotNotice drops ✅ lines and ReferencedMessage is cleared.
 		p.notePermitReceipt(m.Message)
 	}
-	if !fromBot && !core.AllowList(p.allowFrom, m.Author.ID) {
+	if !fromBot && !core.AllowList(p.allowFromCSV(), m.Author.ID) {
 		slog.Debug("discord: message from unauthorized user", "user", m.Author.ID)
 		return
 	}
@@ -1161,7 +1161,7 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		slog.Info("discord: DM interaction skipped by dm_deny_from", "user", userID)
 		return
 	}
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(p.allowFromCSV(), userID) {
 		slog.Debug("discord: interaction from unauthorized user", "user", userID)
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -1404,7 +1404,7 @@ func (p *Platform) sendInteraction(ctx context.Context, ictx *interactionReplyCt
 // OwnerUserID is the first user ID in allow_from (the setup wizard writes the owner's ID into an
 // empty one).
 // The bridge mentions them for a task a bot or a timer set (core.PlatformOwner, #988).
-func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFrom) }
+func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFromCSV()) }
 
 func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, content string) error {
 	rc = p.redirectNotice(rc) // maomao fork: cc-connect notices go to the log channel when there is one

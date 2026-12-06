@@ -344,7 +344,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/reload", m.wrap(m.handleReload))
 	mux.HandleFunc(prefix+"/config", m.wrap(m.handleConfig))
 	mux.HandleFunc(prefix+"/settings", m.wrap(m.handleGlobalSettings))
-	mux.HandleFunc(prefix+"/features", m.wrap(m.handleFeatures)) // 功能开关 (management_features.go)
+	mux.HandleFunc(prefix+"/features", m.wrap(m.handleFeatures))   // 功能开关 (management_features.go)
 	mux.HandleFunc(prefix+"/isolation", m.wrap(m.handleIsolation)) // 频道隔离 (management_isolation.go)
 	mux.HandleFunc(prefix+"/autostart", m.wrap(m.handleAutostart))
 
@@ -736,6 +736,28 @@ func (m *ManagementServer) reloadRunning() ([]string, error) {
 		}
 	}
 	return pending, nil
+}
+
+// reloadPlatformSave applies live-reloadable allowlist fields after a platform settings
+// save and reports whether any non-live changes still require a restart.
+func (m *ManagementServer) reloadPlatformSave(projName, platType string, allowFrom *string, changed []string) bool {
+	m.mu.RLock()
+	e := m.engines[projName]
+	m.mu.RUnlock()
+	if e == nil {
+		return len(changed) > 0
+	}
+	if allowFrom != nil {
+		setPlatformAllowFrom(e, map[string]string{platType: *allowFrom})
+	}
+	if e.configReloadFunc != nil {
+		res, err := e.configReloadFunc()
+		if err != nil {
+			return len(changed) > 0
+		}
+		return len(res.RestartKeys) > 0
+	}
+	return len(changed) > 0
 }
 
 func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) {
@@ -1186,6 +1208,9 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				mgmtError(w, http.StatusInternalServerError, "save project settings: "+err.Error())
 				return
 			}
+		}
+		if body.PlatformAllowFrom != nil {
+			setPlatformAllowFrom(e, body.PlatformAllowFrom)
 		}
 
 		resp := map[string]any{"message": "settings updated"}

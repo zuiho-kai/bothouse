@@ -405,7 +405,7 @@ func (p *Platform) handleMessage(raw []byte) {
 	// maomao fork: teammate bots are vouched for by the gateway (same as Discord's allow_bots path),
 	// so allow_from only restricts people.
 	// #2186: a friend the gateway let in (Guest) is vouched for the same way.
-	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFrom, m.UserID) {
+	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFromCSV(), m.UserID) {
 		slog.Debug("cloud_web: unauthorized user", "user", m.UserID)
 		return
 	}

@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +55,8 @@ type Platform struct {
 	allowQzone            bool
 	allowAvatar           bool
 	commandAllowFrom      string // optional separate sender list for slash-prefixed input
+	liveMu                sync.RWMutex
+	startOpts             map[string]any
 	shareSessionInChannel bool
 	project               string // this bot's project name (opts["cc_project"]), named in outbound receipts
 	handler               core.MessageHandler
@@ -173,14 +177,8 @@ func New(opts map[string]any) (core.Platform, error) {
 	}
 	token, _ := opts["token"].(string)
 	allowFrom, _ := opts["allow_from"].(string)
-	var allowGroupsWith []string
-	if raw, _ := opts["allow_groups_with"].(string); raw != "" {
-		for _, id := range strings.Split(raw, ",") {
-			if id = strings.TrimSpace(id); id != "" {
-				allowGroupsWith = append(allowGroupsWith, id)
-			}
-		}
-	}
+	rawGroupsWith, _ := opts["allow_groups_with"].(string)
+	allowGroupsWith := parseCSVList(rawGroupsWith)
 	commandAllowFrom, _ := opts["command_allow_from"].(string)
 	shareSessionInChannel, _ := opts["share_session_in_channel"].(bool)
 	project, _ := opts["cc_project"].(string)
@@ -222,6 +220,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		allowFrom:             allowFrom,
 		allowGroupsWith:       allowGroupsWith,
 		commandAllowFrom:      commandAllowFrom,
+		startOpts:             maps.Clone(opts),
 		saveImagesDir:         saveImagesDir,
 		splitReplyBubbles:     splitReplyBubbles,
 		allowQzone:            allowQzone,
@@ -636,7 +635,7 @@ func (p *Platform) handleMessage(payload map[string]any) {
 	// straight to the agent. Ordinary chat is unaffected: allow_from still
 	// decides who is admitted at all.
 	if strings.HasPrefix(strings.TrimSpace(parsed.text), "/") &&
-		!core.AllowList(p.commandAllowFrom, strconv.FormatInt(userID, 10)) {
+		!core.AllowList(p.commandAllowFromCSV(), strconv.FormatInt(userID, 10)) {
 		return
 	}
 
@@ -1959,7 +1958,8 @@ type groupAnchorEntry struct {
 // group (OneBot get_group_member_info). A lookup error that is not a plain
 // "not a member" refusal is not cached, so a dropped connection retries.
 func (p *Platform) groupHasAnchor(groupID int64) bool {
-	if len(p.allowGroupsWith) == 0 || groupID == 0 {
+	anchors := p.allowGroupsWithList()
+	if len(anchors) == 0 || groupID == 0 {
 		return false
 	}
 	if v, ok := p.groupAnchorCache.Load(groupID); ok {
@@ -1968,7 +1968,7 @@ func (p *Platform) groupHasAnchor(groupID int64) bool {
 		}
 	}
 	found, cacheable := false, true
-	for _, id := range p.allowGroupsWith {
+	for _, id := range anchors {
 		uid, err := strconv.ParseInt(id, 10, 64)
 		if err != nil {
 			continue
@@ -1989,12 +1989,68 @@ func (p *Platform) groupHasAnchor(groupID int64) bool {
 	return found
 }
 
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func parseCSVList(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, id := range strings.Split(raw, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+func (p *Platform) commandAllowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.commandAllowFrom)
+}
+
+func (p *Platform) allowGroupsWithList() []string {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return p.allowGroupsWith
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from, command_allow_from and allow_groups_with live without reconnecting.
+func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	allowFrom, _ := opts["allow_from"].(string)
+	cmdAllow, _ := opts["command_allow_from"].(string)
+	rawGroups, _ := opts["allow_groups_with"].(string)
+	groups := parseCSVList(rawGroups)
+	p.liveMu.Lock()
+	groupsChanged := !slices.Equal(p.allowGroupsWith, groups)
+	p.allowFrom = strings.TrimSpace(allowFrom)
+	p.commandAllowFrom = strings.TrimSpace(cmdAllow)
+	p.allowGroupsWith = groups
+	p.liveMu.Unlock()
+	if groupsChanged {
+		p.groupAnchorCache.Clear()
+	}
+	return core.ChangedOptionKeys(p.startOpts, opts, "allow_from", "command_allow_from", "allow_groups_with")
+}
+
 func (p *Platform) isAllowed(userID int64) bool {
-	if p.allowFrom == "" || p.allowFrom == "*" {
+	allowFrom := p.allowFromCSV()
+	if allowFrom == "" || allowFrom == "*" {
 		return true
 	}
 	uid := strconv.FormatInt(userID, 10)
-	for _, allowed := range strings.Split(p.allowFrom, ",") {
+	for _, allowed := range strings.Split(allowFrom, ",") {
 		if strings.TrimSpace(allowed) == uid {
 			return true
 		}

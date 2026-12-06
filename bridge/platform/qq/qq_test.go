@@ -149,3 +149,39 @@ func TestStart_FetchesSelfIDWithoutTimeout(t *testing.T) {
 		t.Errorf("selfID = %d, want %d (self-message filter would be disabled)", p.selfID, botUserID)
 	}
 }
+
+func TestQQReloadAllowlistsLive(t *testing.T) {
+	opts := map[string]any{
+		"allow_from":         "10001",
+		"command_allow_from": "10001",
+		"allow_groups_with":  "90001",
+	}
+	pl, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	p.groupAnchorCache.Store(int64(777), groupAnchorEntry{ok: false, at: time.Now()})
+
+	if !p.isAllowed(10001) || p.isAllowed(10002) {
+		t.Fatal("initial allow_from mismatch")
+	}
+	next := map[string]any{
+		"allow_from":         "10001,10002",
+		"command_allow_from": "10002",
+		"allow_groups_with":  "90001,90002",
+	}
+	if r := p.ReloadOptions(next); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !p.isAllowed(10002) || !core.AllowList(p.commandAllowFromCSV(), "10002") {
+		t.Fatal("reloaded allow_from / command_allow_from not applied")
+	}
+	if _, cached := p.groupAnchorCache.Load(int64(777)); cached {
+		t.Fatal("groupAnchorCache must be cleared when allow_groups_with changes")
+	}
+	p.SetAllowFrom("10003")
+	if !p.isAllowed(10003) || p.isAllowed(10001) {
+		t.Fatalf("SetAllowFrom not applied: %q", p.allowFromCSV())
+	}
+}

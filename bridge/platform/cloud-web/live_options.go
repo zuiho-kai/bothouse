@@ -1,16 +1,28 @@
 package cloudweb
 
 import (
-	"fmt"
-	"sort"
 	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
+)
+
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
 )
 
 // lead returns team_lead_bot; ReloadOptions may change it while running.
 func (p *Platform) lead() string {
-	p.liveMu.RLock()
-	defer p.liveMu.RUnlock()
-	return p.teamLead
+	return core.ReadLiveString(&p.liveMu, &p.teamLead)
+}
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
 }
 
 // replyAll returns group_reply_all; ReloadOptions may change it while running. The 闸门设置页
@@ -30,34 +42,18 @@ func copyOpts(opts map[string]any) map[string]any {
 }
 
 // ReloadOptions applies the options from config.toml that a running cloud_web bot takes without
-// reconnecting: team_lead_bot (adding a role in the setup wizard names the lead on the roles
-// already running, core/setup_wizard.go cloudWebTeamWrites) and group_reply_all (the gate page's
-// 智能判断 / 只在被叫到时回 — without it a mode change would sit in config.toml until a restart).
+// reconnecting: allow_from, team_lead_bot and group_reply_all.
 // It returns every other option that differs from what the bot started with (keys injected by
 // cc-connect, "cc_*", are skipped); those take effect after a restart.
 func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	allowFrom, _ := opts["allow_from"].(string)
 	lead, _ := opts["team_lead_bot"].(string)
 	all, _ := opts["group_reply_all"].(bool)
 	p.liveMu.Lock()
+	p.allowFrom = strings.TrimSpace(allowFrom)
 	p.teamLead = strings.TrimSpace(lead)
 	p.groupReplyAll = all
 	p.liveMu.Unlock()
 
-	var restart []string
-	seen := map[string]bool{}
-	for _, m := range []map[string]any{p.startOpts, opts} {
-		for k := range m {
-			if seen[k] || k == "team_lead_bot" || k == "group_reply_all" || strings.HasPrefix(k, "cc_") {
-				continue
-			}
-			seen[k] = true
-			a, inStart := p.startOpts[k]
-			b, inNew := opts[k]
-			if inStart != inNew || fmt.Sprint(a) != fmt.Sprint(b) {
-				restart = append(restart, k)
-			}
-		}
-	}
-	sort.Strings(restart)
-	return restart
+	return core.ChangedOptionKeys(p.startOpts, opts, "team_lead_bot", "group_reply_all", "allow_from")
 }

@@ -73,7 +73,7 @@ func (m *ManagementServer) handleProjectQQBot(w http.ResponseWriter, r *http.Req
 		resp := map[string]any{
 			"message":          "qqbot settings saved",
 			"changed":          changed,
-			"restart_required": len(changed) > 0,
+			"restart_required": m.reloadPlatformSave(projName, "qqbot", body.AllowFrom, changed),
 		}
 		if m.getQQBotSettings != nil {
 			if s, err := m.getQQBotSettings(projName); err == nil {

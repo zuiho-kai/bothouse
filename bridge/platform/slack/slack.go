@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -33,6 +34,8 @@ type Platform struct {
 	botToken         string
 	appToken         string
 	allowFrom        string
+	liveMu           sync.RWMutex
+	startOpts        map[string]any
 	sessionScope     string // "user" (default) | "channel" | "thread"
 	client           *slack.Client
 	socket           *socketmode.Client
@@ -62,9 +65,29 @@ func New(opts map[string]any) (core.Platform, error) {
 		botToken:         botToken,
 		appToken:         appToken,
 		allowFrom:        allowFrom,
+		startOpts:        maps.Clone(opts),
 		sessionScope:     scope,
 		channelNameCache: make(map[string]string),
 	}, nil
+}
+
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from live without reconnecting.
+func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	return core.ReloadAllowFromOption(&p.liveMu, &p.allowFrom, p.startOpts, opts)
 }
 
 // normalizeSessionScope resolves the configured session_scope option to one of
@@ -192,7 +215,7 @@ func (p *Platform) handleEvent(evt socketmode.Event) {
 
 				slog.Debug("slack: app_mention received", "user", ev.User, "channel", ev.Channel)
 
-				if !core.AllowList(p.allowFrom, ev.User) {
+				if !core.AllowList(p.allowFromCSV(), ev.User) {
 					slog.Debug("slack: app_mention from unauthorized user", "user", ev.User)
 					return
 				}
@@ -255,7 +278,7 @@ func (p *Platform) handleEvent(evt socketmode.Event) {
 
 				slog.Debug("slack: message received", "user", ev.User, "channel", ev.Channel)
 
-				if !core.AllowList(p.allowFrom, ev.User) {
+				if !core.AllowList(p.allowFromCSV(), ev.User) {
 					slog.Debug("slack: message from unauthorized user", "user", ev.User)
 					return
 				}
@@ -297,7 +320,7 @@ func (p *Platform) handleEvent(evt socketmode.Event) {
 			p.socket.Ack(*evt.Request)
 		}
 
-		if !core.AllowList(p.allowFrom, cmd.UserID) {
+		if !core.AllowList(p.allowFromCSV(), cmd.UserID) {
 			slog.Debug("slack: slash command from unauthorized user", "user", cmd.UserID)
 			return
 		}

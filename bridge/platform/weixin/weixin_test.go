@@ -599,3 +599,21 @@ func TestSendChunks_AppliesQuota(t *testing.T) {
 		t.Fatalf("sendmessage calls = %d, want 1 (over-budget send not attempted)", got)
 	}
 }
+
+func TestWeixinReloadAllowFromLive(t *testing.T) {
+	pl, err := New(map[string]any{"token": "tok", "allow_from": "wx1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	if r := p.ReloadOptions(map[string]any{"token": "tok", "allow_from": "wx1,wx2"}); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !core.AllowList(p.allowFromCSV(), "wx2") {
+		t.Fatalf("allowFrom = %q, want wx1,wx2", p.allowFromCSV())
+	}
+	p.SetAllowFrom("wx3")
+	if !core.AllowList(p.allowFromCSV(), "wx3") || core.AllowList(p.allowFromCSV(), "wx1") {
+		t.Fatalf("SetAllowFrom = %q, want wx3", p.allowFromCSV())
+	}
+}

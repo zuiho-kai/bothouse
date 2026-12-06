@@ -982,6 +982,9 @@ func runMain() {
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg)
 	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
 	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
 
@@ -1017,6 +1020,7 @@ func runMain() {
 	}
 
 	slog.Info("shutting down...")
+	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
 	if trayMode {
 		quitDesktopTray()
