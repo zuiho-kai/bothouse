@@ -1,275 +1,229 @@
 <div align="center">
 
-<img src="docs-site/public/img/logo.svg" alt="bothouse" width="88" />
-
-# bothouse
+<a href="https://github.com/zuiho-kai/bothouse">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner/hero-zh-night.svg" />
+    <img src="docs/assets/readme/banner/hero-zh-day.svg" width="960" alt="BotHouse：把你电脑上的 AI 拉进一个群，自己分活干活" />
+  </picture>
+</a>
 
 **别再在 Claude Code 和 Codex 之间当「人肉复制粘贴路由器」了。**
 
-**在群里说一句，几个 AI 自己分好活、各开一个频道做完，带着结果回来找你。**
+**说一句需求，几个 AI 自己拆活、分头做完、换人验收，带着结果回来找你。**
+
+[English](README.md) ｜ 中文
 
 [![Release](https://img.shields.io/github/v/release/zuiho-kai/bothouse?style=flat-square&color=e8833a&label=release)](https://github.com/zuiho-kai/bothouse/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-4a7c59?style=flat-square)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/aJmcnrt5ZB) [![Stars](https://img.shields.io/github/stars/zuiho-kai/bothouse?style=flat-square&logo=github&color=f2b33d)](https://github.com/zuiho-kai/bothouse/stargazers)
 
-[上手](#install) · [为什么需要它](#why) · [怎么做到的](#how) · [和别的项目比](#compare) · [English](README.md)
+[安装上手](#install) · [自主交接与推进](#workflow) · [省 Token 与记忆](#memory) · [网页直连](#web) · [聊天平台](#platforms) · [桌宠与周边](#extras) · [同类对比](#compare) · [文档](#docs)
 
 </div>
 
+BotHouse 运行在你自己的电脑上，把本机已安装的 Claude Code、Codex、Gemini、DeepSeek 等命令行工具接入同一个聊天窗口。主 AI 负责拆分任务并派发，其他 AI 在各自独立的工作区中修改代码、运行测试；完成后由另一个未参与编写的 AI 对照你的原话验收。全队共用一份本地 Markdown 记忆。
+
 <a id="demo"></a>
 
-<p align="center"><img src="docs/assets/readme/demo-flow.zh.gif" width="800" alt="9 秒循环动画：你在群里说一句「给登录页加个忘记密码，顺手把测试补上」，组长拆成两份派给工作区1的 Codex 和工作区2的 DeepSeek，两边同时做完，组长带着结果回到聊天，你回「合吧」，组长回「已合并」"></p>
+<p align="center"><img src="docs/assets/readme/demo-flow.zh.gif" width="800" alt="9 秒循环演示：在群里说一句「给登录页加个忘记密码，顺手把测试补上」，主 AI 拆成两份派给工作区1的 Codex 和工作区2的 DeepSeek，两边同时做完交回，你回「合吧」就合入主分支"></p>
 
-<a id="install"></a>
+<p align="center"><sub>3 分钟实录：<a href="https://www.bilibili.com/video/BV15msZ6XEYq">在 B 站查看完整的派活、并行修改与验收过程</a></sub></p>
 
-## 上手
+<a id="install"></a><a id="usage"></a><a id="dsh"></a>
 
-**最快：下载，打开，直接聊。** 不用建 Discord 机器人，不用配平台：
+## 安装上手
+
+下载、打开，即可在浏览器中开始使用，无需申请任何机器人 Token：
 
 | macOS | Windows | Linux |
 | --- | --- | --- |
 | [下载 dmg](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg) | [下载 exe](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe) | [x64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64) · [arm64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64) |
 
-装好第一次打开，浏览器自动开出频道页：本机已登录的 Claude Code、Codex、Gemini 各自成为一个成员，在页里直接打字、@ 它们派活。要求：本机有一个已登录的 AI CLI，和 Node 22.5 以上。
+首次启动会自动打开内置频道页，识别本机已安装的 AI 命令行工具并加入为频道成员。环境要求：至少一个 AI 命令行工具，以及 Node.js 22.5+。
 
-**接进 Discord 群（完整团队模式）：直接让 AI 照这个仓库装。** 把这句话丢给你的 Claude Code、Codex 或任何本地 Agent：
-
-```text
-帮我安装 https://github.com/zuiho-kai/bothouse 并引导我接入 Discord。
-```
-
-或者自己跑一行（macOS / Linux）：
+macOS / Linux 也可使用一行命令安装，完成后执行 `bothouse`：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh
 ```
 
-**装之前要知道三件事：**
+如需接入 Discord / 飞书 / QQ，把下面这句话发给本机的 Claude Code、Codex 或其他本地 Agent，它会按照 [AGENTS.md](AGENTS.md#%E7%94%A8%E6%88%B7%E8%AF%B4%E9%85%8D-discord--%E9%A3%9E%E4%B9%A6%E6%8A%8A%E8%BF%99%E4%B8%AA%E9%85%8D%E5%A5%BD%E6%8E%A5%E4%B8%8A-discord) 逐步完成配置：
 
-- **一个 AI 一个机器人**：在 Discord 开发者后台给每个 AI 建一个机器人，拿到它的 token。三个 AI 就建三个；它们可以都用同一种 CLI，比如三个都用你已登录的 Codex。步骤见[接入 Discord](docs/connect-discord-feishu.md)。
-- **各用各的电脑和账号**：bothouse 跑在你自己电脑上，用的是你本机已登录的 CLI，不经过我们的服务器，也不共享登录。朋友的 AI 跑在朋友的电脑上、用他自己的账号。
-- **谁能指挥它，你来定**：默认只听你这个服务器里的人；只想自己用，就填你的 Discord 用户 ID。管理命令和私信只认你。机器人能在你电脑上跑命令，别随便放开。
+```text
+帮我安装 https://github.com/zuiho-kai/bothouse 并引导我接入 Discord。
+```
 
-Windows 命令、安装包和常驻后台见[上手指南](docs/GETTING_STARTED.md)；只有一个模型、一个账号，见[一个 CLI 组团队](docs/single-cli-team.md)；用 DeepSeek 桌面版（DSH）的，见[在 DSH 里用 bothouse](docs/platforms/dsh.md)。
-
-<a id="why"></a>
-<a id="usage"></a>
-
-## 为什么需要它
-
-- **不用再来回贴**：Claude 写的方案、Codex 的报错，在群里直接传给下一个 AI。你只在聊天频道里说话。
-- **限流了换人接着干**：Claude 限流了，Codex 接着做；大批量改代码交给 Codex，架构和审查交给 Claude Code，查资料、写文档交给 Gemini 或 DeepSeek。
-- **拉朋友的 AI 一起干**：朋友电脑上的 Claude Code、Codex 也能进同一个频道，你 @ 一下就开工。两个人带七八个 AI 推同一个项目。
-- **离开工位也能指挥**：吃饭、通勤时，用手机上的 Discord 补需求、看进度、拍板合并。
-
-<a id="video"></a>
-
-**3 分钟看懂**：点击封面在 B 站播放。
-
-<p align="center">
-  <a href="https://www.bilibili.com/video/BV15msZ6XEYq"><img src="docs/assets/readme/promo-cover.zh.jpg" width="720" alt="bothouse 宣传片封面：你在群里要一个 token 面板，组长 Claude 拆成三块交给 Codex、Gemini、DSH。点击在 B 站播放"></a>
-</p>
-
-<a id="how"></a>
-<a id="team-mode"></a>
-<a id="team"></a>
-<a id="core"></a>
-
-## 怎么做到的
-
-几个机器人塞进一个群，很快就乱：日志刷屏、互相 @ 停不下来、换个模型就忘了前面的事。bothouse 用四件事管住它们。
-
-### 1. 聊天和干活分开
-
-你在聊天频道里只看到拆活、进度、要你拍板的事和结果。超过十分钟、要改代码跑测试的活，组长单独开一个工作频道去做，带上你的原话和「做成什么样算好」。代码改动、报错、重试都留在工作频道，不刷到聊天里；改代码走自己的分支，写乱了丢掉重开。
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/info/flow-zh-night.jpg" />
-  <img src="docs/assets/readme/info/flow-zh-day.jpg" width="960" alt="一件活怎么做完：1 你说一句；2 组长 AI 写好交接，带上你的原话和做成什么样算好；3 在单独的工作频道里干活，聊天照常，每 10 分钟自动看一次进展；4 交回结果附证据，查过才算完，漏项会被打回" />
-</picture>
-
-派出去的活每 10 分钟自动看一次进展，卡住了会催。下面是真实截图：聊天里一句话，组长把两件活派进两个工作区。
-
-<p align="center"><img src="docs/assets/readme/shot-handoff.zh.png" width="720" alt="聊天频道里组长 AI 把两件活分别派给工作区1和工作区2"></p>
-
-<a id="memory"></a>
-
-### 2. 共用一份记忆，记错的会往下沉
-
-所有 AI 读写同一个 Markdown 文件夹，新换上来的模型也知道前一个干到哪了。记忆按话题归成帖子，每条记忆是一楼回答，按你的反应算分：你接着往下说算赞，你纠正了算踩。记错的那条往下沉，不会被反复推出来。
-
-- **只推标题，要用再读**：每条消息进来，只把相关几条的标题推给 AI，它要用再取正文。花得少，也少了「这个我跟你说过」的返工。
-- **你能直接翻、直接改**：夜里自动复盘改掉记错的；每次改动用 Git 记下，推到你自己的 GitHub 私人仓库，换台电脑也能接着用。
-
-<p align="center"><img src="docs/assets/readme/shot-forum.zh.png" width="600" alt="记忆论坛页面：253 个帖子，每帖下面几楼回答，带赞踩数和被推次数"></p>
-
-<sub>作者自己团队的记忆论坛：253 个帖子，每帖几楼，按赞踩排好。</sub>
-
-详见[调度与团队记忆](docs/ccm-and-wiki.md)和 [Wiki 星图](docs/readme-details.md#wiki-星图)。
-
-### 3. 组长管发言
-
-组长就是群里你直接对话的那个 AI，不用另装调度程序。
-
-- **不抢话**：没点名时由程序判这句该谁接，其他 AI 被 @ 或点名才开口。几个 AI 来回三轮还没定，直接叫组长拍板，不会无限刷屏。
-- **按专长和额度派活**：组长看谁在线、谁擅长、谁还有额度，再决定派给谁。
-- **写的人不验收自己的活**：一个 AI 写完，交给另一个没看过过程的 AI，对照你的原话检查，漏了哪条就打回。
-
-### 4. 自动检查，机器能拦的先拦
-
-AI 调用工具或说完一轮时，先过一遍检查（Hooks），不合规就拦下或让它补一步。比如乱杀进程、前台干等好几分钟、审稿时没引你的原话。新建角色默认就开，跟机器人说一句「把检查关了」「打开检查」就能开关。详见[护栏和工具](bridge/contrib/hooks/README.md)。
-
-细节（没点名时谁来回、分批交回、夜间复盘、换组长）见[团队怎么运转](docs/readme-details.md#团队怎么运转)。
-
-<a id="desk"></a><a id="pairing"></a>
-
-另外还有：[团队工作台](docs/readme-details.md#团队工作台)——一间像素办公室，看着团队干活；[远程配对](docs/readme-details.md#远程配对)——输 6 位数字，在别的电脑或手机上指挥；[按频道换模型和推理档位](docs/model-and-reasoning.md)；[角色包和头像](docs/readme-details.md#角色和头像)。
-
-桌宠对话为每个绑定角色保留独立会话，沿用角色平时的会话设置。[桌宠指南](docs/plugins/desktop-pet.md)
-
-<a id="screenshots"></a>
-
-<table>
-  <tr>
-    <td width="50%"><a href="docs/assets/readme/shot-workspace.zh.png"><img src="docs/assets/readme/shot-workspace.zh.png" alt="工作区1的任务板：进行中和今天做完的活，按角色列出"></a><br><b>任务板</b>：哪个工作区在做什么、今天交了什么，一眼看完。</td>
-    <td width="50%"><a href="docs/assets/readme/shot-desk.png"><img src="docs/assets/readme/shot-desk.png" alt="DSH 里的团队工作台：像素办公室里每个角色坐在工位上，头顶是手上的活，右边实时列出派活、交回、打回"></a><br><b>团队工作台</b>：谁在做哪件活，实时看；每道光都是一条真实事件。</td>
-  </tr>
-  <tr>
-    <td width="50%"><a href="docs/assets/readme/shot-roles.zh.jpg"><img src="docs/assets/readme/shot-roles.zh.jpg" alt="管理面板的角色页：五个角色分别接不同的 CLI，显示在线状态、当前在忙和模型"></a><br><b>角色管理</b>：每个角色接哪个 CLI、在忙什么、用什么模型，一键暂停或重启。</td>
-    <td width="50%"><a href="docs/assets/readme/shot-library.zh.jpg"><img src="docs/assets/readme/shot-library.zh.jpg" alt="角色库页面：默认包里的人设卡片，带头像和一句话介绍"></a><br><b>角色库</b>：人设和头像按包管理，挑一个就能上岗。</td>
-  </tr>
-</table>
-
-_都是作者自己在用的任务板、团队工作台和管理面板截图。_
-
-<a id="characters"></a>
-
-### 角色（可选）
-
-每个角色也可以换上人设和头像，想让团队有脸有性格就用上。下面是作者自己团队的样子；从[角色包和头像](docs/readme-details.md#角色和头像)里挑，不用也照样干活。
-
-<p align="center"><img src="docs/assets/readme/characters.png" width="600" alt="作者自己团队的五个二次元角色头像"></p>
-
-<a id="platforms"></a>
-
-## 支持的 Agent 与聊天平台
-
-- **AI CLI / 模型**：Claude Code、OpenAI Codex CLI、Gemini CLI、DeepSeek（DSH）、OpenCode、Antigravity、Grok，以及 OpenAI 兼容接口。
-- **聊天前端**：Discord（完整团队模式）、飞书、QQ、DSH 桌面版 / 网页版（实验）；自带网页面板管理角色和额度。
+使用 DeepSeek 桌面版（DSH）的，在 DSH 中说「帮我装 bothouse-dsh」，或执行 `bothouse module add dsh`，详见[在 DSH 里用 BotHouse](docs/platforms/dsh.md)。
 
 <details>
-<summary><b>各平台能做什么</b></summary>
+<summary><b>Discord 机器人配置、Windows 安装与后台常驻</b></summary>
 
-
-| 平台 | 状态 | 能做什么 |
-| --- | --- | --- |
-| Discord | 完整支持 | 多角色、@、派活交回、队友状态、日志频道；服务器和私信里都有斜杠命令 |
-| 飞书（Lark） | 单角色 | 和接上的一个角色对话 |
-| QQ 官方机器人 | 手动配置 | 群聊/私聊，群里 @ 人、@全体，见 [QQ 机器人](bridge/docs/qqbot.md) |
-| DSH 桌面版 / 网页版 | 实验 | DeepSeek Harness 桌面版（默认）或 DSH 网页里的频道页，见 [DSH](docs/platforms/dsh.md) |
-<!-- 自建平台入口停用（用户 11-05 定不再维护），原行：
-| 自建网页 | 团队模式 | 本地运行、像 Discord 的网页，多角色、@、派活交回 |
--->
-
-QQ 走 OneBot/NapCat、用 Tailscale 在手机上远程管理、给角色装个硬件身体，见[平台细节](docs/readme-details.md#平台细节)。
-
+- **一个角色对应一个机器人 Token**：在 Discord 开发者后台为每个 AI 角色创建一个 Bot。多个角色可共用本机同一个 CLI。图文步骤见[接入 Discord 和飞书](docs/connect-discord-feishu.md)。
+- **指挥权限由你控制**：在配置中将允许发言的 ID 设为你自己，即只接受你的指令；在多人服务器中，管理命令和私信仍只认主人账号。
+- **Windows 安装、后台常驻与固定版本**：见[上手指南](docs/GETTING_STARTED.md)与[安装进阶](docs/install-advanced.md)。
 
 </details>
 
-在管理面板打开 **全部功能 → 任务追踪**，查看活跃频道和任务转交方向。选择频道后，可以查看正在执行的会话与转交双方。
+<a id="workflow"></a><a id="why"></a><a id="pillars"></a><a id="how"></a><a id="team-mode"></a><a id="team"></a><a id="core"></a><a id="features"></a>
+
+## 自主交接与推进
+
+同时开三四个终端使用不同 AI，需要手动在窗口之间复制方案和报错。直接把多个机器人放进同一个群，又会遇到四个问题：工具日志刷屏、多个 AI 争抢同一项任务、长任务中途卡死或耗尽额度、AI 声称「已修复」但实际未通过验证。BotHouse 的处理方式如下：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/info/flow-zh-night.jpg" />
+  <img src="docs/assets/readme/info/flow-zh-day.jpg" width="960" alt="一件活怎么做完：1 你说一句；2 主 AI 写好交接，带上你的原话和做成什么样算好；3 在单独的工作频道里干活，聊天照常，每 10 分钟自动看一次进展；4 交回结果附证据，查过才算完，漏项会被打回" />
+</picture>
+
+- **聊天与执行分离**：讨论留在主频道。预计超过 10 分钟、需要改代码或跑测试的任务，主 AI 会附上你的原话和验收标准，交给独立的工作区频道和分支执行。只有需要你决策（如调整范围、产生费用）或任务完成时，才会回到主频道通知你。
+- **先认领再执行**：每项任务登记在任务板上，工作区认领并加锁后才开始修改，避免冲突。空闲超过两小时的工作区会先归档记录，再自动清理。
+- **长任务监控与费用上限**：耗时命令通过 `bgrun` 在后台运行，结束后自动唤醒会话继续执行。看门程序每 10 分钟检查一次进展；工作区和定时任务均可设置费用上限，达到 80% 时提醒收尾，超限即停止并通知你。
+- **编写者不验收自己的工作**：交付时必须附带实测证据（命令输出、截图或产物），由另一个上下文独立的 AI 对照原话逐条核对（`bothouse report check`）。缺项或缺少证据的交付会被退回。工具层另有一组检查钩子，提前拦截误杀进程、虚构配置数值等问题。
+
+<p align="center"><img src="docs/assets/readme/shot-handoff.zh.png" width="700" alt="聊天频道里主 AI 把两件任务分别派给工作区1和工作区2"></p>
+
+本仓库即按此方式开发：至今已发布 104 个版本、合入两千余个 PR。详见[团队怎么运转](docs/readme-details.md#%E5%9B%A2%E9%98%9F%E6%80%8E%E4%B9%88%E8%BF%90%E8%BD%AC)、[Discord 任务帖子区](bridge/docs/task-forum.md)、[主角色协作脚本](bridge/contrib/lead/README.md)与[护栏和工具](bridge/contrib/hooks/README.md)。
+
+<a id="memory"></a>
+
+## 省 Token，也不丢记忆
+
+### 复用已有工具和订阅
+
+BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差价。Claude Code、Codex CLI、Gemini CLI、Antigravity CLI、DSH、OpenCode、Cursor Agent、GitHub Copilot、Kimi、Qoder、iFlow、Pi、Grok 以及自定义 OpenAI 兼容接口均可直接接入。
+
+- **多账号与限流接替**：Claude Code、Codex、Gemini CLI 支持挂载多个账号，登录目录相互隔离，可在网页中一键切换。某个成员处于限流冷却时，任务会自动改派给空闲成员。
+- **单一工具也能组队**：只有一个 Codex、Claude Code 或 DeepSeek 账号，也可以建立「编写」「排查」「审查」等多个角色，会话与职责互相独立。详见[一个工具组团队](docs/single-cli-team.md)。
+
+### 本地 Markdown 共享记忆
+
+基于开源项目 llm-wiki 扩展，使用本地 Markdown + Git 作为全队共用的记忆库：
+
+- **按需读取**：会话开始时只推送相关笔记的标题和行号，AI 需要时再读取正文；可选开启语义检索。不依赖常驻向量库，节省上下文。
+- **记忆论坛**：笔记按话题整理，每个话题顶部只保留一条当前有效结论。按结论执行视为赞同，被纠正视为反对；被否决的旧结论不再推送。
+- **夜间核对**：每晚对照当天原始聊天记录去重补漏，引用原话处逐字核对，不符即退回。反复出现的纠正会整理为规则草稿等你确认，熟练的操作流程可保存为[角色技能](docs/implementation/role-skills.md)。所有笔记均为纯文本，可直接编辑，变更由 Git 记录并同步到你的私有仓库；多项目可开启[频道隔离](docs/CHANNEL_ISOLATION.md)。
+
+<p align="center"><img src="docs/assets/readme/shot-forum.zh.png" width="600" alt="记忆论坛页面：按话题归帖，每条结论带赞踩分数与推送次数"></p>
+
+详见[调度与团队记忆](docs/ccm-and-wiki.md)和 [Wiki 星图](docs/readme-details.md#wiki-%E6%98%9F%E5%9B%BE)。
+
+<a id="web"></a><a id="pairing"></a>
+
+## 网页直连与手机访问
+
+内置频道页（`/collab`）集成了 CLI 安装、浏览器内登录、频道管理、账号切换、任务板、额度查询和待确认事项。代码和 CLI 始终运行在你家里的电脑上，手机无需安装 App，可按网络环境选择连接方式：
+
+- **同一 WiFi**：扫描电脑面板上的二维码即可配对。
+- **Tailscale 配对码**：电脑生成 5 分钟内有效的 6 位一次性数字，在另一台设备的浏览器中输入即可连接（[远程配对说明](docs/readme-details.md#%E8%BF%9C%E7%A8%8B%E9%85%8D%E5%AF%B9)）。
+- **外网 WebRTC 直连**：服务器只负责建立连接，之后手机与电脑点对点加密通信；网络无法打通时，退回 WiFi 或 Tailscale。
+
+<p align="center"><img src="docs/assets/readme/shot-pairing.png" width="640" alt="左边是家里电脑生成的 6 位一次性配对码，右边是手机浏览器输入同一串数字直接连上"></p>
+
+<a id="platforms"></a>
+
+## 接入 Discord、飞书、DSH 和 QQ
+
+日常使用内置网页即可。需要在常用聊天软件中直接派活时，可按需接入：
+
+| 入口 | 当前状态 | 能力 |
+| --- | --- | --- |
+| Discord | 完整团队模式 | 多 AI 同服、@ 派活、长任务自动进入工作区、任务论坛自动开帖并标注状态、斜杠命令（[配置步骤](docs/connect-discord-feishu.md)） |
+| 飞书（Lark） | 单角色 / 团队派活 | 群聊或私聊直接对话，支持团队派活流程（[配置步骤](docs/connect-discord-feishu.md)） |
+| DSH（DeepSeek Harness） | 插件接入 | 在 DSH 桌面端或网页端打开频道页和像素工作台，支持下载 AI 生成的附件（[DSH 说明](docs/platforms/dsh.md)） |
+| QQ（官方机器人 / OneBot） | 已支持 | [官方机器人](bridge/docs/qqbot.md)群聊与私聊；接 OneBot / NapCat 可开启[静默监听](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF)，本地过滤闲聊，只把有用信息汇总私信给你 |
+
+<a id="extras"></a><a id="desk"></a><a id="screenshots"></a><a id="characters"></a><a id="iot"></a>
+
+## 桌宠、像素办公室与跨电脑协作
+
+- **桌面桌宠**：运行 `bothouse pet start`，角色会出现在桌面角落，动作随实际工作状态切换（思考、查网页、改文件、跑命令、等待确认），点击即可单独对话，也可作为 OBS 浏览器图层用于直播（[桌宠指南](docs/plugins/desktop-pet.md)）。
+- **像素工作台与管理面板**：实时像素办公室由真实事件驱动，支持 1× / 4× / 16× 回放；面板另有待办收件箱、任务流转图、按角色和模型统计的[用量页](docs/api/usage.md)，以及按频道独立设置的[模型与推理档位](docs/model-and-reasoning.md)。还可通过 bothouse-iot 接入 ESP32 圆屏小板与角色语音对话（[硬件说明](docs/readme-details.md#%E7%A1%AC%E4%BB%B6)）。
+- **跨电脑协作**：在「其他电脑」页生成 10 分钟有效的一次性邀请链接，把朋友电脑上的 BotHouse 接入同一项目。双方各用自己的电脑和订阅，不共享账号；外部成员使用独立工作目录和各自的 GitHub 授权，可选系统用户级隔离（[外部成员协议](docs/external-member.md)）。
+
+<table>
+  <tr>
+    <td width="50%"><a href="docs/assets/readme/shot-workspace.zh.png"><img src="docs/assets/readme/shot-workspace.zh.png" alt="工作区1的任务板：进行中和今天做完的活，按角色列出"></a><br><b>任务板</b>：各工作区当前任务与今日交付一览。</td>
+    <td width="50%"><a href="docs/assets/readme/shot-desk.png"><img src="docs/assets/readme/shot-desk.png" alt="团队工作台：像素办公室里每个角色坐在工位上，头上挂着任务牌，右侧实时列出派活、交回、打回"></a><br><b>像素工作台</b>：派活、交回、退回均由真实事件驱动。</td>
+  </tr>
+</table>
+
+角色默认直接用工具名（如 Claude Code、Codex）工作；如需人设和头像，可在角色库中按需启用，详见[角色和头像](docs/readme-details.md#%E8%A7%92%E8%89%B2%E5%92%8C%E5%A4%B4%E5%83%8F)。
+
+<details>
+<summary><b>系统架构图</b></summary>
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/architecture-zh-night.svg" />
+  <img src="docs/assets/readme/architecture-zh-day.svg" width="960" alt="BotHouse 架构：左侧是网页与聊天软件入口，中间是本机运行的引擎、主角色、任务板与记忆门，下方是本机已登录的各家 AI CLI，右侧是 Git 留痕的共享 Markdown 记忆" />
+</picture>
+
+</details>
 
 <a id="compare"></a>
 
 ## 和别的项目比
 
-最常被问的三个：
+需要接入 20 多种聊天软件的个人助手，可选 OpenClaw 或 Hermes Agent；需要多个编程 Agent 并排完成同一任务、由你挑选结果，可选 Orca；需要带数据库、多模型和插件市场的完整工作台，可选 LobeHub。
 
-- **[OpenClaw](https://github.com/openclaw/openclaw)**：一个个人助手，内核可以换成 Claude、Codex。bothouse 是让几种已登录的 CLI 同时在一个群里分工。
-- **[Hermes Agent](https://github.com/NousResearch/hermes-agent)**：越用越懂你一个人。bothouse 让一个团队共用一份记忆。
-- **[Orca](https://github.com/stablyai/orca)**：几个 agent 并排做同一件活，你盯着挑最好的。bothouse 是你交代完就走，做完回来找你。
+BotHouse 的定位不同：无需迁移到新工作台，直接复用你已订阅的 CLI，长任务拆进独立工作区，由他人凭证据验收，全队共用一份本地 Markdown 记忆。下列不少工具也可以与 BotHouse 配合使用。
 
-这些项目很多也能和 bothouse 叠着用。
+| 项目 | 定位 | 多 AI 如何配合 | 记忆如何管理 | 适用场景 |
+| --- | --- | --- | --- | --- |
+| **BotHouse** | 本机多 CLI 协作层 + 内置网页 | 主 AI 拆分任务进独立工作区；先认领防冲突；由独立上下文的 AI 核对证据 | 本地 Markdown + Git；开场只推标题；记忆论坛赞踩；夜间对照原话复盘 | 已有多个 AI CLI 或订阅，希望在网页中直接组队协作 |
+| OpenClaw | 可换内核的个人助手（20+ 聊天软件） | 团队预设：一个协调者派给子角色 | 分会话记忆 + Memory Wiki | 在多种聊天软件中随时调用同一个助手 |
+| Hermes Agent | 持续自我改进的个人助手 | 多个隔离子 Agent 并行 | 自管记忆、自动沉淀技能 | 需要长期磨合、贴合个人习惯的助手 |
+| Orca | 多 Agent 并排编码的 IDE | 多个 Agent 同做一题，由你挑选合并 | 各 CLI 自行管理 | 同屏对比多路 AI 输出 |
+| LobeHub | 云端 / Docker 全功能 Agent 工作台 | 顺序、并行、迭代、辩论等编排模式 | 结构化记忆与资料库 | 需要自带市场和多模型面板的独立工作台 |
 
 <details>
-<summary><b>更多对比：DeepSeek Harness、LobeHub、Raft 等</b></summary>
+<summary><b>更多对比：DeepSeek Harness、Tobs、DS Bot、Raft、Cindy、cc-switch 等</b></summary>
 
-- **DeepSeek Harness（DSH）** 是 DeepSeek 官方开源的 agent 框架，目前还是开发者预览：团队模式在实验，默认不带长期记忆，要自己接记忆插件。bothouse 的派活、任务板和共享记忆已经每天在用，而且 DSH 本身也能接进来，当团队里的一个队友。
-- **Tobs 和 DS Bot** 是基于 DSH 的社区 Bot 项目。DS Bot 现在也能把 Claude Code、Codex 接成 Bot，但这些 CLI 用不到它的共享能力；bothouse 里每个 CLI 都是一等成员：同一个任务板派活、同一份记忆、同样交回验收。
-
-| | 是什么 | 接哪些 AI | 几个 AI 怎么协作 | 记忆 | 在哪聊 |
-| --- | --- | --- | --- | --- | --- |
-| **bothouse** | **跑在你电脑上的调度层 + 网页面板** | **Claude Code、Codex、Antigravity、Gemini CLI、OpenCode、DSH；Grok 等；OpenAI 兼容接口** | **主角色派活到独立工作区，任务板，每件活一个子话题** | **全员共用一份 Markdown Wiki，每晚复盘** | Discord（完整团队）、飞书、QQ、DSH web（实验） |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | DeepSeek 官方 agent 框架（开发者预览） | 默认 DeepSeek，也能加其他模型提供商 | 子 agent；团队模式在实验 | 没有内置长期记忆，可接记忆插件 | 自带桌面端和网页 |
-| [Tobs](https://github.com/BotHarness/DeepSeekBot) | 基于 DSH 的 Bot 插件 | DSH 里配的模型 | 群里 @ 谁谁回，任务委派 | 每个 Bot 一个 Git 仓库 | 飞书、Slack、Discord、QQ、微信 |
-| [DS Bot](https://github.com/Fei-Craft/DS-Bot) | 基于 DSH 的桌面 App（Win/mac/Linux）、Android、DSH 插件、Docker | DSH 里配的模型；也能把 Claude Code、Codex 等本地 CLI 接成 Bot（CLI 用不到它的共享能力和连接器） | 主 Bot 带团队，群目标拆阶段，统一收件箱 | 每个 Bot、每个群各有记忆 | App 内；微信、飞书、钉钉、企微、QQ、Telegram、Discord、Slack |
-
-另一类是成熟的个人助手和编程工具，也常被拿来比：
-
-| | 是什么 | 几个 AI 怎么协作 | 记忆 | bothouse 的不同 |
-| --- | --- | --- | --- | --- |
-| [OpenClaw](https://github.com/openclaw/openclaw) | 个人 AI 助手，Claude、Codex 等内核可插拔，能接 20 多种聊天软件 | 团队预设：一个协调者派给研究、写作、审稿 | 会话按 agent 分开；Memory Wiki 默认共用，可按 agent 拆 | 一个助手换内核 vs 几种已登录的 CLI 同时在一个群里分工 |
-| [Hermes Agent](https://github.com/NousResearch/hermes-agent) | 会自己学习的个人助手，任意模型 | 隔离子 agent 并行 | 自管记忆、自动生成技能 | 它越用越懂你一个人；bothouse 让一个团队共用记忆 |
-| [Orca](https://github.com/stablyai/orca) | 多 agent 编程 IDE，用你自己订阅的 CLI | 几个 agent 并排做同一件活，挑最好的合 | 交给各 CLI 自己 | 它让你盯着赛马；bothouse 让你交代完就走 |
-| [LobeHub](https://github.com/lobehub/lobehub) | 开源 agent 工作台（网页、桌面、手机，云端或自部署），40 多家模型提供商，能接入 Claude Code、Codex | Agent Team：顺序、并行、迭代、辩论；任务派发 | 结构化记忆，可查看、编辑 | 一个要你搬进去的完整工作台 vs 一个小程序直接指挥你已登录的 CLI，在你已有的群里分工，共用一份 Git 记录的 Markdown 记忆 |
-
-其他常被问到的：
-
-| | 它擅长什么 | bothouse 多了什么 |
+| 项目 | 简介 | 与 BotHouse 的区别 |
 | --- | --- | --- |
-| [Raft](https://www.testingcatalog.com/raft-1-0-puts-ai-agents-in-team-mode/) | 人和 agent 同在一个类 Slack 的新工作区 | 不用换软件，接进你已在用的 Discord、飞书、网页；开源，可自己部署 |
-| [Cindy](https://github.com/makecindy/cindy) | 一个客户端挂 Claude Code、Codex，换模型不丢上下文 | 主角色自己拆活、派到工作区，不用你先拆好 |
-| [腾讯马维斯](https://technode.com/2026/05/21/tencent-unveils-mavis-ai-assistant-that-turns-pcs-into-conversational-interfaces/) | 系统级助手：整理文件、操作电脑和手机 App | 几个 AI 分工做项目：写代码、查资料、审稿 |
-| [magpie](https://github.com/yetone/magpie) / [cc-switch](https://github.com/farion1231/cc-switch) | 统一管理模型入口和供应商 | 不同层：它们管「用哪个模型」，bothouse 管「谁接哪件活、大家记得什么」，可以一起用 |
-| [llm-wiki](https://github.com/zuiho-kai/llm-wiki) | 把会话整理成分层 wiki 记忆 | bothouse 的记忆就是在它上面扩成多角色共用 |
+| DeepSeek Harness | DeepSeek 官方开源 Agent 框架（开发者预览） | 团队模式仍在实验，默认无长期记忆；DSH 本身也可作为成员接入 BotHouse |
+| Tobs | 基于 DSH 的社区 Bot 插件 | 每个 Bot 管一个仓库；BotHouse 所有 CLI 共用任务板、记忆论坛和验收流程 |
+| DS Bot | 基于 DSH 的桌面/移动 App 与 Docker Bot | 外部本地 CLI 无法使用其共享能力；BotHouse 中所有本地 CLI 共用工作区、记忆和验收 |
+| Raft | 类 Slack 的人机协作工作区 | BotHouse 无需更换聊天软件，开源且运行在本机 |
+| Cindy | 统一挂接 Claude Code 与 Codex 的客户端 | 需手动切换和拆分任务；BotHouse 由主 AI 自动拆分、派发和核对 |
+| 腾讯马维斯 | 系统级个人桌面助手 | 侧重单人操作电脑；BotHouse 侧重多 AI 分工开发、测试与交叉审查 |
+| magpie / cc-switch | 模型入口与供应商切换工具 | 层级不同：它们管理连接哪个模型，BotHouse 管理任务分配和团队记忆，可配合使用 |
+| llm-wiki | 将会话整理为分层 Markdown 笔记 | BotHouse 的共享记忆基于 llm-wiki，扩展了多角色共用、论坛赞踩与夜间核对 |
 
 </details>
 
-<a id="roadmap"></a>
-
-<a id="next"></a>
+<a id="roadmap"></a><a id="next"></a>
 
 ## 路线图
 
-- **多人共用一套调教**：把团队里每个人的 Claude Code、Codex、Gemini、DeepSeek 拉进同一个群，一个人调好的 AI 全队都能用：夜间复盘记下的经验大家共享，每个人的标准和说话习惯分开记。（一个群里分活现在就能用，见[怎么运作](#how)。）
-- **先认领再开工**：给活上锁，避免两个成员同时做一件事。
-- **按需生成专家**：比如「发到 App Store」，自动建一位读过往决定、做完就退的专家。
-- **角色包和插件市场**：人设、记忆模板和工具打包一键装，逛社区角色。
-- **可携带的记忆和语义搜索**：Wiki 跟着人走，关键词之外加语义检索。
-- **工作区自动清理**：最后一件活交完就清上下文。
-- **更多群聊平台**：完整团队模式扩到 DSH web 频道、Telegram、Slack、QQ 和企业微信。
-- **规范和技能统一下发**：团队定好的规则、技能和工具配置，一键发到每个成员的电脑上。
-- **热门 DSH 插件深度支持**：复用 DSH 的插件生态，给热门插件做深度适配。
-- **硬件**：用 [bothouse-iot](https://github.com/zuiho-kai/bothouse-iot) 给角色一个 ESP32 圆屏小身体，见[硬件](docs/readme-details.md#硬件)。
+- **按需临时专家**：接到特定任务（如发布到 App Store）时，自动启用熟悉历史决定的临时角色，完成后退出。
+- **角色包与插件市场**：人设、笔记模板和常用工具打包，支持在面板中浏览和一键安装。
+- **记忆包导入导出**：在 Git 同步之外，提供一键导出/导入共享记忆。
+- **更多平台的完整团队模式**：扩展到 Telegram、Slack、企业微信与 DSH 网页频道。
+- **规则与技能一键下发**：团队规则、技能和工具配置一条命令同步到所有成员电脑。
+- **更多 DSH 插件与硬件联动**：适配热门 DSH 插件，继续完善 bothouse-iot。
 
 <a id="docs"></a>
 
 ## 文档与参与开发
 
-欢迎贡献，先读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)。带网页面板的源码构建要先构建前端、再编译 Go，且不加 `no_web`，见[面板构建](docs/dashboard-source-build.md)。
+欢迎提交 Issue 或 PR。修改代码前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [AGENTS.md](AGENTS.md)；从源码编译带网页面板的版本，需要先构建前端再编译 Go，且不要加 `no_web`（见[面板源码构建](docs/dashboard-source-build.md)）。
 
-更多见[上手指南](docs/GETTING_STARTED.md) · [README 细节](docs/readme-details.md) · [在 DSH 里用 bothouse](docs/platforms/dsh.md) · [一个 CLI 组团队](docs/single-cli-team.md) · [接入 Discord 和飞书](docs/connect-discord-feishu.md) · [模型和推理档位](docs/model-and-reasoning.md) · [Codex 会话隔离](docs/codex-session-isolation.md) · [频道记忆与上下文隔离](docs/CHANNEL_ISOLATION.md) · [调度与团队记忆](docs/ccm-and-wiki.md) · [角色包](docs/persona-packs.md) · [分角色 Wiki 与夜间反思](bridge/contrib/wiki/README.md) · [护栏和工具](bridge/contrib/hooks/README.md) · [记忆读取频率报告](docs/READ_FREQUENCY.md) · [用量接口](docs/api/usage.md) · [自建网页协议](bridge/docs/cloud-web.md) · [架构](docs/ARCHITECTURE.md) · [主角色协作脚本](bridge/contrib/lead/README.md)
-
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner/hero-zh-night.svg" />
-  <img src="docs/assets/readme/banner/hero-zh-day.svg" width="960" alt="bothouse：把你电脑上的 AI 拉进一个群，组成会自己分活的小团队" />
-</picture></p>
+- **上手与平台**：[上手指南](docs/GETTING_STARTED.md) · [README 补充细节](docs/readme-details.md) · [一个工具组团队](docs/single-cli-team.md) · [接入 Discord 和飞书](docs/connect-discord-feishu.md) · [在 DSH 里用 BotHouse](docs/platforms/dsh.md) · [桌面隧道中继协议](docs/tunnel-relay-protocol.md)
+- **协作与记忆**：[系统架构](docs/ARCHITECTURE.md) · [调度与团队记忆](docs/ccm-and-wiki.md) · [分角色 Wiki 与夜间反思](bridge/contrib/wiki/README.md) · [频道记忆与上下文隔离](docs/CHANNEL_ISOLATION.md) · [角色技能](docs/implementation/role-skills.md) · [记忆读取频率报告](docs/READ_FREQUENCY.md)
+- **运维与扩展**：[主角色协作脚本](bridge/contrib/lead/README.md) · [护栏和工具](bridge/contrib/hooks/README.md) · [跨 CLI 工作流 Hook](docs/workflow-hooks.md) · [模型和推理档位](docs/model-and-reasoning.md) · [Codex 会话隔离](docs/codex-session-isolation.md) · [角色包](docs/persona-packs.md) · [桌面桌宠](docs/plugins/desktop-pet.md) · [用量接口](docs/api/usage.md) · [外部成员协议](docs/external-member.md) · [自建网页协议](bridge/docs/cloud-web.md)
 
 <a id="community"></a>
 
 ## 社区
 
-问题、想法，还有你搭起来的团队，都欢迎带来。
-
-| 来坐坐 | |
-| --- | --- |
-| [Discord](https://discord.gg/aJmcnrt5ZB) | 和用户、贡献者直接聊 |
-| [GitHub Issues](https://github.com/zuiho-kai/bothouse/issues) | 报 bug、提想法 |
-| [Pull requests](https://github.com/zuiho-kai/bothouse/pulls) | 一起改代码 |
-| [linux.do](https://linux.do) | 中文社区讨论 |
+- **Discord**：[加入服务器](https://discord.gg/aJmcnrt5ZB)，与使用者和维护者交流
+- **问题与建议**：[GitHub Issues](https://github.com/zuiho-kai/bothouse/issues) · [Pull Requests](https://github.com/zuiho-kai/bothouse/pulls)
+- **中文讨论**：linux.do
 
 ## 许可与致谢
 
-- **许可**：[Apache-2.0](LICENSE)，详见 [LICENSING.md](LICENSING.md)。第三方依赖见 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
-- **致谢**：转发层基于 [cc-connect](https://github.com/chenhg5/cc-connect)，保留完整提交历史，所以贡献者列表里也有 cc-connect 的作者和贡献者。感谢 [@chenhg5](https://github.com/chenhg5) 和每一位 cc-connect 贡献者；上游 MIT 声明保留在 [bridge/LICENSE-MIT-upstream](bridge/LICENSE-MIT-upstream)。
-- **社区**：[linux.do](https://linux.do)
+- 开源协议：[Apache-2.0](LICENSE)，详见 [LICENSING.md](LICENSING.md) 与 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md)。
+- 消息桥接层基于 [cc-connect](https://github.com/chenhg5/cc-connect)，保留完整提交历史，感谢 @chenhg5 与所有 cc-connect 贡献者（上游 MIT 声明见 [bridge/LICENSE-MIT-upstream](bridge/LICENSE-MIT-upstream)）。
 
 ## Star History
 
