@@ -532,6 +532,7 @@ func runMain() {
 		effectiveWorkDirs = append(effectiveWorkDirs, b.workDir)
 		builtProjs = append(builtProjs, proj)
 		rt.addRunning(proj.Name, b.engine)
+		rt.setEngineStartedPlatforms(b.engine, proj.Platforms)
 	}
 	// #462: record the config's current lead in the shared lead.json. A team that
 	// predates the setup wizard has no conest-setup.json and its switch script only
@@ -822,23 +823,7 @@ func runMain() {
 			return config.AddPlatformToProject(projectName, config.PlatformConfig{Type: platType, Options: opts}, workDir, agentType)
 		})
 		mgmtSrv.SetRemoveProject(config.RemoveProject)
-		mgmtSrv.SetSaveProjectSettings(func(name string, u core.ProjectSettingsUpdate) error {
-			return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
-				DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
-				Language:             u.Language,
-				AdminFrom:            u.AdminFrom,
-				DisabledCommands:     u.DisabledCommands,
-				WorkDir:              u.WorkDir,
-				Mode:                 u.Mode,
-				AgentType:            u.AgentType,
-				ShowContextIndicator: u.ShowContextIndicator,
-				ShowWorkdirIndicator: u.ShowWorkdirIndicator,
-				ReplyFooter:          u.ReplyFooter,
-				InjectSender:         u.InjectSender,
-				PlatformAllowFrom:    u.PlatformAllowFrom,
-				Users:                usersUpdateToConfig(u.Users),
-			})
-		})
+		mgmtSrv.SetSaveProjectSettings(saveProjectSettingsFunc)
 		mgmtSrv.SetGetProjectConfig(config.GetProjectConfigDetails)
 		mgmtSrv.SetQQSettingsFuncs(
 			func(name string) (*core.QQSettings, error) {
@@ -985,7 +970,7 @@ func runMain() {
 	rt.setReady(true)
 	watchCtx, watchCancel := context.WithCancel(context.Background())
 	defer watchCancel()
-	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg)
+	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg, withStartedEntriesLookup(rt.startedEntriesForEngine))
 	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
 	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
 
@@ -1948,6 +1933,24 @@ func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEn
 		}
 	}
 	return out
+}
+
+func saveProjectSettingsFunc(name string, u core.ProjectSettingsUpdate) error {
+	return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
+		DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
+		Language:             u.Language,
+		AdminFrom:            u.AdminFrom,
+		DisabledCommands:     u.DisabledCommands,
+		WorkDir:              u.WorkDir,
+		Mode:                 u.Mode,
+		AgentType:            u.AgentType,
+		ShowContextIndicator: u.ShowContextIndicator,
+		ShowWorkdirIndicator: u.ShowWorkdirIndicator,
+		ReplyFooter:          u.ReplyFooter,
+		InjectSender:         u.InjectSender,
+		PlatformAllowFrom:    u.PlatformAllowFrom,
+		Users:                usersUpdateToConfig(u.Users),
+	})
 }
 
 func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {

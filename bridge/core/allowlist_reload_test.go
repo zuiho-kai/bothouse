@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeLiveAllowPlatform struct {
@@ -87,6 +88,12 @@ func TestChangedOptionKeysAndReloadAllowFrom(t *testing.T) {
 	setPlatformAllowFrom(e, map[string]string{"cloud_web": "u1,u2"})
 	if cw.AllowFrom() != "u1,u2" {
 		t.Fatalf("custom-named cloud_web AllowFrom = %q, want u1,u2", cw.AllowFrom())
+	}
+	cwPadded := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: " desk ", allowFrom: "u1"}}
+	ePadded := &Engine{platforms: []Platform{cwPadded}}
+	setPlatformAllowFrom(ePadded, map[string]string{"desk": "u1,u9"})
+	if cwPadded.AllowFrom() != "u1,u9" {
+		t.Fatalf("trimmed custom-named cloud_web AllowFrom = %q, want u1,u9", cwPadded.AllowFrom())
 	}
 	cw.ReloadOptions(map[string]any{"allow_from": "u3"})
 	if cw.AllowFrom() != "u3" {
@@ -433,6 +440,23 @@ func TestMgmt_PatchProjectUsers_PersistsAndDoesNotMutateOnSaveFailure(t *testing
 		t.Fatalf("live userRoles default_role = %v, want guest", snap["default_role"])
 	}
 
+	// Omitted window_secs defaults to 60s instead of 0s (which would disable rate limiting).
+	r = mgmtPatch(t, ts.URL+"/api/v1/projects/test-project/users", "tok", map[string]any{
+		"default_role": "guest",
+		"roles": map[string]any{
+			"guest": map[string]any{
+				"user_ids":   []string{"u1"},
+				"rate_limit": map[string]any{"max_messages": 7},
+			},
+		},
+	})
+	if !r.OK {
+		t.Fatalf("PATCH users without window_secs failed: %s", r.Error)
+	}
+	if len(saved.Users.Roles) != 1 || saved.Users.Roles[0].RateLimit == nil || saved.Users.Roles[0].RateLimit.Window != 60*time.Second {
+		t.Fatalf("saved RateLimit = %#v, want 60s default window", saved.Users.Roles)
+	}
+
 	// Failed save must not mutate live userRoles.
 	saveErr = errors.New("disk full")
 	r = mgmtPatch(t, ts.URL+"/api/v1/projects/test-project/users", "tok", map[string]any{
@@ -560,5 +584,60 @@ func TestReloadPlatformEntries_DisabledAndEditedInstances(t *testing.T) {
 	}
 	if len(rkEdit) == 0 {
 		t.Fatal("expected restart key when token changed on one of two same-type instances")
+	}
+
+	// 5. Cross-type custom name collision: disabled cloud_web "desk" must not match active discord "desk".
+	cwDesk := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "desk", allowFrom: "u1"}}
+	eCross := NewEngine("cross", &stubAgent{}, []Platform{cwDesk}, "", LangEnglish)
+	t.Cleanup(func() { _ = eCross.Stop() })
+	rkCross := ReloadPlatformEntries(eCross, []PlatformReloadEntry{
+		{Type: "cloud_web", Disabled: true, Options: map[string]any{"name": "desk", "allow_from": "u1"}},
+		{Type: "discord", Options: map[string]any{"name": "desk", "allow_from": "*"}},
+	}, []PlatformReloadEntry{
+		{Type: "cloud_web", Options: map[string]any{"name": "desk", "allow_from": "u1"}},
+	})
+	if cwDesk.AllowFrom() != "u1" {
+		t.Fatalf("cloud_web desk matched discord desk: %q", cwDesk.AllowFrom())
+	}
+	if len(rkCross) == 0 {
+		t.Fatal("expected restart key for new discord desk entry")
+	}
+
+	// 6. Duplicate group membership shift: editing first duplicate token must NOT shift ordinal 1 -> 0.
+	s0 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"}, platType: "discord", startOpts: dupOpts("u1")}
+	s1 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u2"}, platType: "discord", startOpts: dupOpts("u2")}
+	eShift := NewEngine("dup-shift", &stubAgent{}, []Platform{s0, s1}, "", LangEnglish)
+	t.Cleanup(func() { _ = eShift.Stop() })
+	rkShift := ReloadPlatformEntries(eShift, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "new-tok", "allow_from": "u10"}},
+		{Type: "discord", Options: dupOpts("u20")},
+	}, []PlatformReloadEntry{
+		{Type: "discord", Options: dupOpts("u1")},
+		{Type: "discord", Options: dupOpts("u2")},
+	})
+	if s0.AllowFrom() != "u1" || s1.AllowFrom() != "u2" {
+		t.Fatalf("shifted duplicate ordinal applied wrong policies: (%q, %q), want (u1, u2)", s0.AllowFrom(), s1.AllowFrom())
+	}
+	if len(rkShift) < 2 {
+		t.Fatalf("expected restart keys for ambiguous duplicate group, got %v", rkShift)
+	}
+
+	// 7. Simultaneous multi-instance token edit + reorder must NOT swap policies by position.
+	sw0 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"}, platType: "discord", startOpts: map[string]any{"token": "tok-a", "allow_from": "u1"}}
+	sw1 := &fakeStartOptsPlatform{fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u2"}, platType: "discord", startOpts: map[string]any{"token": "tok-b", "allow_from": "u2"}}
+	eSwap := NewEngine("swap", &stubAgent{}, []Platform{sw0, sw1}, "", LangEnglish)
+	t.Cleanup(func() { _ = eSwap.Stop() })
+	rkSwap := ReloadPlatformEntries(eSwap, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "tok-b2", "allow_from": "u20"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-a2", "allow_from": "u10"}},
+	}, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "tok-a", "allow_from": "u1"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-b", "allow_from": "u2"}},
+	})
+	if sw0.AllowFrom() != "u1" || sw1.AllowFrom() != "u2" {
+		t.Fatalf("positional fallback swapped policies: (%q, %q), want (u1, u2)", sw0.AllowFrom(), sw1.AllowFrom())
+	}
+	if len(rkSwap) < 2 {
+		t.Fatalf("expected restart keys for reordered edited instances, got %v", rkSwap)
 	}
 }

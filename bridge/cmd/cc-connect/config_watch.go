@@ -18,19 +18,27 @@ import (
 var configWatchInterval = 2 * time.Second
 
 type configAccessWatcher struct {
-	path           string
-	enginesFn      func() map[string]*core.Engine
-	loadCfg        func(string) (*config.Config, error)
-	initialized    bool
-	lastMod        time.Time
-	lastSize       int64
-	statErrLogged  bool
-	lastLoadErr    string
-	prevPlatOpts   map[string]map[string]map[string]any
-	startedEntries map[string][]core.PlatformReloadEntry
+	path             string
+	enginesFn        func() map[string]*core.Engine
+	startedForEngine func(*core.Engine) []core.PlatformReloadEntry
+	loadCfg          func(string) (*config.Config, error)
+	initialized      bool
+	lastInfo         os.FileInfo
+	lastMod          time.Time
+	lastSize         int64
+	statErrLogged    bool
+	lastLoadErr      string
+	prevPlatOpts     map[string]map[string]map[string]any
+	startedEntries   map[string][]core.PlatformReloadEntry
 }
 
-func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engine, initial *config.Config) *configAccessWatcher {
+func withStartedEntriesLookup(fn func(*core.Engine) []core.PlatformReloadEntry) func(*configAccessWatcher) {
+	return func(w *configAccessWatcher) {
+		w.startedForEngine = fn
+	}
+}
+
+func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engine, initial *config.Config, opts ...func(*configAccessWatcher)) *configAccessWatcher {
 	w := &configAccessWatcher{
 		path:           path,
 		enginesFn:      enginesFn,
@@ -42,6 +50,11 @@ func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engin
 		for _, proj := range initial.Projects {
 			w.prevPlatOpts[proj.Name] = clonePlatformOpts(proj.Platforms)
 			w.startedEntries[proj.Name] = clonePlatformEntries(proj.Platforms)
+		}
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(w)
 		}
 	}
 	return w
@@ -80,7 +93,7 @@ func (w *configAccessWatcher) stepLocked() {
 	if st.Size() == 0 {
 		return
 	}
-	if w.initialized && st.ModTime().Equal(w.lastMod) && st.Size() == w.lastSize {
+	if w.initialized && w.lastInfo != nil && os.SameFile(w.lastInfo, st) && st.ModTime().Equal(w.lastMod) && st.Size() == w.lastSize {
 		return
 	}
 
@@ -94,6 +107,7 @@ func (w *configAccessWatcher) stepLocked() {
 	}
 	w.lastLoadErr = ""
 	w.initialized = true
+	w.lastInfo = st
 	w.lastMod = st.ModTime()
 	w.lastSize = st.Size()
 
@@ -139,7 +153,13 @@ func (w *configAccessWatcher) stepLocked() {
 
 		// Always reconcile platform live options on disk edits so a management PATCH
 		// followed by a manual revert within one poll interval is never skipped.
-		core.ReloadPlatformEntries(e, toPlatformReloadEntries(proj.Platforms), w.startedEntries[proj.Name])
+		started := w.startedEntries[proj.Name]
+		if w.startedForEngine != nil {
+			if engStarted := w.startedForEngine(e); engStarted != nil {
+				started = engStarted
+			}
+		}
+		core.ReloadPlatformEntries(e, toPlatformReloadEntries(proj.Platforms), started)
 
 		platChanged := seen && !reflect.DeepEqual(prevPlatOpts, curPlatOpts)
 		w.prevPlatOpts[proj.Name] = curPlatOpts
@@ -149,11 +169,11 @@ func (w *configAccessWatcher) stepLocked() {
 	}
 }
 
-func watchConfigAccess(ctx context.Context, path string, enginesFn func() map[string]*core.Engine, initial *config.Config) {
+func watchConfigAccess(ctx context.Context, path string, enginesFn func() map[string]*core.Engine, initial *config.Config, opts ...func(*configAccessWatcher)) {
 	if path == "" || enginesFn == nil {
 		return
 	}
-	w := newConfigAccessWatcher(path, enginesFn, initial)
+	w := newConfigAccessWatcher(path, enginesFn, initial, opts...)
 	tick := time.NewTicker(configWatchInterval)
 	defer tick.Stop()
 	for {

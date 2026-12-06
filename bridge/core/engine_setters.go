@@ -470,6 +470,7 @@ func platformConfigType(p Platform) string {
 }
 
 func lookupPlatformAllowFrom(byType map[string]string, name, cfgType string) (string, bool) {
+	name = strings.TrimSpace(name)
 	if name != "" && !strings.EqualFold(name, cfgType) {
 		for k, v := range byType {
 			if strings.EqualFold(strings.TrimSpace(k), name) {
@@ -635,6 +636,10 @@ func platformHasCustomName(p Platform, cfgType string) bool {
 	return name != "" && !strings.EqualFold(name, cfgType)
 }
 
+func platformTypeKey(cfgType, baseKey string) string {
+	return cfgType + "\x00" + baseKey
+}
+
 func buildReloadEntryMetas(entries []PlatformReloadEntry) (metas []reloadEntryMeta, allBaseCount, activeBaseCount, typeCount map[string]int) {
 	metas = make([]reloadEntryMeta, len(entries))
 	allBaseCount = make(map[string]int, len(entries))
@@ -648,10 +653,11 @@ func buildReloadEntryMetas(entries []PlatformReloadEntry) (metas []reloadEntryMe
 			customName = strings.TrimSpace(customName)
 		}
 		baseKey := PlatformInstanceBaseKey(cfgType, ent.Options)
-		allOrd := allBaseCount[baseKey]
-		allBaseCount[baseKey]++
+		tKey := platformTypeKey(cfgType, baseKey)
+		allOrd := allBaseCount[tKey]
+		allBaseCount[tKey]++
 		if !ent.Disabled {
-			activeBaseCount[baseKey]++
+			activeBaseCount[tKey]++
 		}
 		tOrd := typeCount[cfgType]
 		typeCount[cfgType]++
@@ -668,7 +674,7 @@ func buildReloadEntryMetas(entries []PlatformReloadEntry) (metas []reloadEntryMe
 	return metas, allBaseCount, activeBaseCount, typeCount
 }
 
-func buildReloadRunMetas(e *Engine, started []PlatformReloadEntry) (runs []reloadRunMeta, runBaseCount, runTypeCount map[string]int) {
+func buildReloadRunMetas(e *Engine, started []PlatformReloadEntry) (runs []reloadRunMeta, runBaseCount, runTypeCount, startBaseCount map[string]int) {
 	runs = make([]reloadRunMeta, len(e.platforms))
 	runBaseCount = make(map[string]int, len(e.platforms))
 	runTypeCount = make(map[string]int, len(e.platforms))
@@ -679,9 +685,10 @@ func buildReloadRunMetas(e *Engine, started []PlatformReloadEntry) (runs []reloa
 			continue
 		}
 		cfgType, baseKey := platformInstanceLookupKey(p)
+		tKey := platformTypeKey(cfgType, baseKey)
 		platName := strings.TrimSpace(p.Name())
-		bOrd := runBaseCount[baseKey]
-		runBaseCount[baseKey]++
+		bOrd := runBaseCount[tKey]
+		runBaseCount[tKey]++
 		tOrd := runTypeCount[cfgType]
 		runTypeCount[cfgType]++
 		runs[i] = reloadRunMeta{
@@ -711,7 +718,8 @@ func buildReloadRunMetas(e *Engine, started []PlatformReloadEntry) (runs []reloa
 		runs[i].keyPrefix = keyPrefix
 	}
 	if len(started) > 0 {
-		startedMetas, _, _, _ := buildReloadEntryMetas(started)
+		startedMetas, sAllBaseCount, _, _ := buildReloadEntryMetas(started)
+		startBaseCount = sAllBaseCount
 		var activeStarted []int
 		for idx, sm := range startedMetas {
 			if !sm.entry.Disabled {
@@ -736,7 +744,7 @@ func buildReloadRunMetas(e *Engine, started []PlatformReloadEntry) (runs []reloa
 			}
 		}
 	}
-	return runs, runBaseCount, runTypeCount
+	return runs, runBaseCount, runTypeCount, startBaseCount
 }
 
 func applyReloadToPlatform(run reloadRunMeta, opts, startOpts map[string]any, restart *[]string) {
@@ -770,21 +778,38 @@ func applyReloadToPlatform(run reloadRunMeta, opts, startOpts map[string]any, re
 // against e's running platforms without shifting duplicate ordinals or letting a disabled
 // instance take over another entry's policy. Unmatched active entries always report restart keys.
 func ReloadPlatformEntries(e *Engine, entries, started []PlatformReloadEntry) []string {
-	runs, runBaseCount, runTypeCount := buildReloadRunMetas(e, started)
+	runs, runBaseCount, runTypeCount, startBaseCount := buildReloadRunMetas(e, started)
 	entryMetas, allBaseCount, activeBaseCount, entryTypeCount := buildReloadEntryMetas(entries)
+
+	// Duplicate groups whose membership changed (entry removed or identity edited) have shifted
+	// ordinals and cannot be disambiguated safely; hold live updates and report restart instead.
+	ambiguousDup := make(map[string]bool)
+	expectedBaseCount := runBaseCount
+	if startBaseCount != nil {
+		expectedBaseCount = startBaseCount
+	}
+	for tKey, expCount := range expectedBaseCount {
+		if expCount > 1 && allBaseCount[tKey] != expCount {
+			ambiguousDup[tKey] = true
+		}
+	}
 
 	matchedRun := make([]bool, len(runs))
 	disabledRun := make([]bool, len(runs))
 	matchedEntry := make([]bool, len(entryMetas))
 	var restart []string
 
-	// Pass 1a: match custom-named active entries first so a disabled shadow with the same name cannot win.
+	// Pass 1a: match custom-named active entries first (same platform type) so a disabled shadow cannot win.
 	for r, run := range runs {
-		if run.isInternal || !run.hasCustomName || activeBaseCount[run.baseKey] != 1 {
+		if run.isInternal || !run.hasCustomName {
+			continue
+		}
+		tKey := platformTypeKey(run.cfgType, run.baseKey)
+		if activeBaseCount[tKey] != 1 {
 			continue
 		}
 		for c, em := range entryMetas {
-			if matchedEntry[c] || em.entry.Disabled || em.baseKey != run.baseKey {
+			if matchedEntry[c] || em.entry.Disabled || em.cfgType != run.cfgType || em.baseKey != run.baseKey {
 				continue
 			}
 			matchedRun[r] = true
@@ -794,18 +819,22 @@ func ReloadPlatformEntries(e *Engine, entries, started []PlatformReloadEntry) []
 		}
 	}
 
-	// Pass 1b: match remaining platforms by baseKey (and stable all-entry ordinal for duplicates).
+	// Pass 1b: match remaining platforms by (cfgType, baseKey) and unshifted all-entry ordinal for duplicates.
 	for r, run := range runs {
 		if run.isInternal || matchedRun[r] {
+			continue
+		}
+		tKey := platformTypeKey(run.cfgType, run.baseKey)
+		if ambiguousDup[tKey] {
 			continue
 		}
 		wantOrd := run.baseOrd
 		if run.startAllBaseOrd >= 0 {
 			wantOrd = run.startAllBaseOrd
 		}
-		multi := allBaseCount[run.baseKey] > 1 || runBaseCount[run.baseKey] > 1
+		multi := allBaseCount[tKey] > 1 || runBaseCount[tKey] > 1
 		for c, em := range entryMetas {
-			if matchedEntry[c] || em.baseKey != run.baseKey {
+			if matchedEntry[c] || em.cfgType != run.cfgType || em.baseKey != run.baseKey {
 				continue
 			}
 			if multi && em.allBaseOrd != wantOrd {
@@ -822,11 +851,16 @@ func ReloadPlatformEntries(e *Engine, entries, started []PlatformReloadEntry) []
 		}
 	}
 
-	// Pass 2: pair remaining non-disabled unnamed platforms with remaining active unnamed entries
-	// of the same type (e.g. an identity option like token was edited on one of multiple instances).
+	// Pass 2: only when a single non-disabled unnamed platform and a single active unnamed entry
+	// of the same type remain (and neither belongs to an ambiguous duplicate group), pair them
+	// so editing one instance's identity option (e.g. token) updates its allowlist and signals restart.
+	// Multi-instance simultaneous changes remain unmatched to avoid swapping policies across reordered entries.
 	unmatchedRunsByType := make(map[string][]int)
 	for r, run := range runs {
 		if run.isInternal || matchedRun[r] || disabledRun[r] || run.hasCustomName {
+			continue
+		}
+		if ambiguousDup[platformTypeKey(run.cfgType, run.baseKey)] {
 			continue
 		}
 		unmatchedRunsByType[run.cfgType] = append(unmatchedRunsByType[run.cfgType], r)
@@ -836,45 +870,18 @@ func ReloadPlatformEntries(e *Engine, entries, started []PlatformReloadEntry) []
 		if matchedEntry[c] || em.entry.Disabled || em.hasCustomName {
 			continue
 		}
+		if ambiguousDup[platformTypeKey(em.cfgType, em.baseKey)] {
+			continue
+		}
 		unmatchedEntriesByType[em.cfgType] = append(unmatchedEntriesByType[em.cfgType], c)
 	}
 	for cfgType, rList := range unmatchedRunsByType {
 		cList := unmatchedEntriesByType[cfgType]
-		if len(cList) == 0 {
-			continue
-		}
-		// Match by startup config index first when available.
-		for _, r := range rList {
-			if runs[r].startIdx < 0 {
-				continue
-			}
-			for _, c := range cList {
-				if !matchedEntry[c] && c == runs[r].startIdx {
-					matchedRun[r] = true
-					matchedEntry[c] = true
-					applyReloadToPlatform(runs[r], entryMetas[c].entry.Options, runs[r].startOpts, &restart)
-					break
-				}
-			}
-		}
-		var remRuns, remEntries []int
-		for _, r := range rList {
-			if !matchedRun[r] {
-				remRuns = append(remRuns, r)
-			}
-		}
-		for _, c := range cList {
-			if !matchedEntry[c] {
-				remEntries = append(remEntries, c)
-			}
-		}
-		if len(remRuns) > 0 && len(remRuns) == len(remEntries) {
-			for k := range remRuns {
-				r, c := remRuns[k], remEntries[k]
-				matchedRun[r] = true
-				matchedEntry[c] = true
-				applyReloadToPlatform(runs[r], entryMetas[c].entry.Options, runs[r].startOpts, &restart)
-			}
+		if len(rList) == 1 && len(cList) == 1 {
+			r, c := rList[0], cList[0]
+			matchedRun[r] = true
+			matchedEntry[c] = true
+			applyReloadToPlatform(runs[r], entryMetas[c].entry.Options, runs[r].startOpts, &restart)
 		}
 	}
 

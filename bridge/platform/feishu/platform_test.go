@@ -1878,16 +1878,6 @@ func TestReloadOptions_OnMessageUsesReloadedPolicy(t *testing.T) {
 		msgCh <- msg
 	}
 
-	// Reload to remove ou_bot_b while keeping oc_x and ou_user_ok allowed.
-	ip.ReloadOptions(map[string]any{
-		"app_id": "cli_xxx", "app_secret": "secret",
-		"enable_feishu_card": true,
-		"group_reply_all":    true,
-		"allow_bots":         "",
-		"allow_from":         "ou_user_ok",
-		"allow_chat":         "oc_x",
-	})
-
 	send := func(msgID, openID, senderType string) {
 		chatID := "oc_x"
 		chatType := "group"
@@ -1919,9 +1909,36 @@ func TestReloadOptions_OnMessageUsesReloadedPolicy(t *testing.T) {
 		}
 	}
 
-	send("om_bot_b", "ou_bot_b", "app")
-	send("om_user_ok", "ou_user_ok", "user")
+	// Control before reload: ou_bot_b is admitted.
+	send("om_bot_b_before", "ou_bot_b", "app")
+	select {
+	case msg := <-msgCh:
+		if msg.UserID != "ou_bot_b" {
+			t.Fatalf("control sender = %q, want ou_bot_b", msg.UserID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected bot B message before reload")
+	}
 
+	// Reload to remove ou_bot_b while keeping oc_x and ou_user_ok allowed.
+	ip.ReloadOptions(map[string]any{
+		"app_id": "cli_xxx", "app_secret": "secret",
+		"enable_feishu_card": true,
+		"group_reply_all":    true,
+		"allow_bots":         "",
+		"allow_from":         "ou_user_ok",
+		"allow_chat":         "oc_x",
+	})
+
+	// Wait independently after sending removed bot B before sending the user control.
+	send("om_bot_b_after", "ou_bot_b", "app")
+	select {
+	case unexpected := <-msgCh:
+		t.Fatalf("removed bot B still delivered after reload: %q", unexpected.UserID)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	send("om_user_ok", "ou_user_ok", "user")
 	select {
 	case msg := <-msgCh:
 		if msg.UserID != "ou_user_ok" {
@@ -1929,11 +1946,6 @@ func TestReloadOptions_OnMessageUsesReloadedPolicy(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected permitted user message after reload")
-	}
-	select {
-	case extra := <-msgCh:
-		t.Fatalf("unexpected extra message delivered: %q", extra.UserID)
-	default:
 	}
 }
 

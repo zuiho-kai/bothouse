@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -380,22 +383,49 @@ allow_from = "u1"
 	}, cfg)
 	w.step()
 
-	// Simulate PATCH /projects/demo/users persisting via SaveProjectSettings + live SetUserRoles.
-	roles := []core.RoleInput{{Name: "guest", UserIDs: []string{"u1"}, DisabledCommands: []string{"shell"}}}
-	core.WithAccessReloadLock(func() {
-		if err := config.SaveProjectSettings("demo", config.ProjectSettingsUpdate{
-			Users: usersUpdateToConfig(&core.ProjectUsersUpdate{DefaultRole: "guest", Roles: roles}),
-		}); err != nil {
-			t.Fatal(err)
+	// Simulate PATCH /projects/demo/users through ManagementServer + production saveProjectSettingsFunc.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+
+	srv := core.NewManagementServer(port, "tok", nil)
+	srv.SetHost("127.0.0.1")
+	srv.SetSaveProjectSettings(saveProjectSettingsFunc)
+	srv.RegisterEngine("demo", eng)
+	srv.Start()
+	t.Cleanup(srv.Stop)
+
+	patchBody := `{"default_role":"guest","roles":{"guest":{"user_ids":["u1"],"disabled_commands":["shell"]}}}`
+	req, err := http.NewRequest(http.MethodPatch, "http://127.0.0.1:"+strconvItoa(port)+"/api/v1/projects/demo/users", bytes.NewBufferString(patchBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Content-Type", "application/json")
+	var resp *http.Response
+	for i := 0; i < 20; i++ {
+		resp, err = (&http.Client{Timeout: time.Second}).Do(req)
+		if err == nil {
+			break
 		}
-		urm := core.NewUserRoleManager()
-		urm.Configure("guest", roles)
-		eng.SetUserRoles(urm)
-	})
+		time.Sleep(25 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("PATCH users request failed: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH users status = %d, want 200", resp.StatusCode)
+	}
+
+	roles := []core.RoleInput{{Name: "guest", UserIDs: []string{"u1"}, DisabledCommands: []string{"shell"}}}
 
 	// Next config.toml write (e.g. admin_from PATCH) + watcher step must NOT revert users.
 	newAdmin := "a1,a2"
-	if err := config.SaveProjectSettings("demo", config.ProjectSettingsUpdate{AdminFrom: &newAdmin}); err != nil {
+	if err := saveProjectSettingsFunc("demo", core.ProjectSettingsUpdate{AdminFrom: &newAdmin}); err != nil {
 		t.Fatal(err)
 	}
 	w.step()
@@ -404,6 +434,46 @@ allow_from = "u1"
 	if got := core.EngineUserRolesSnapshot(eng); !reflect.DeepEqual(got, want) {
 		t.Fatalf("users reverted after subsequent config write: got %v, want %v", got, want)
 	}
+
+	// Atomic replacement with identical size and identical mtime must still reload.
+	stBefore, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sameLenTOML := strings.Replace(initialTOML, `allow_from = "u1"`, `allow_from = "u9"`, 1)
+	tmpCfg := filepath.Join(dir, "config.toml.next")
+	if err := os.WriteFile(tmpCfg, []byte(sameLenTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(tmpCfg, stBefore.ModTime(), stBefore.ModTime())
+	// Pad/match length by reading current file size if SaveProjectSettings reformatted it.
+	curBytes, _ := os.ReadFile(cfgPath)
+	replacedBytes := bytes.Replace(curBytes, []byte(`allow_from = "u1"`), []byte(`allow_from = "u9"`), 1)
+	if err := os.WriteFile(tmpCfg, replacedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(tmpCfg, stBefore.ModTime(), stBefore.ModTime())
+	if err := os.Rename(tmpCfg, cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	w.step()
+	if plat.getAllowFrom() != "u9" {
+		t.Fatalf("atomic replace with same size/mtime not reloaded: allowFrom=%q, want u9", plat.getAllowFrom())
+	}
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
 }
 
 func writeUpdatedConfig(t *testing.T, path, content string) {

@@ -206,3 +206,64 @@ allow_from = "*"
 		t.Fatalf("disabled sole instance adopted new instance allow_from: %q, want u1", d0.OwnerUserID())
 	}
 }
+
+func TestConfigAccessWatcher_UsesHotLoadedEngineStartupEntries(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	bootDisabled := `[[projects]]
+name = "demo"
+admin_from = "a1"
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "discord"
+disabled = true
+[projects.platforms.options]
+token = "shared-tok"
+allow_from = "u1"
+
+[[projects.platforms]]
+type = "discord"
+disabled = true
+[projects.platforms.options]
+token = "shared-tok"
+allow_from = "u2"
+`
+	writeUpdatedConfig(t, cfgPath, bootDisabled)
+	bootCfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Later, only the second duplicate entry is enabled and the project is hot-loaded.
+	hotLoadedTOML := strings.Replace(bootDisabled, "disabled = true\n[projects.platforms.options]\ntoken = \"shared-tok\"\nallow_from = \"u2\"", "[projects.platforms.options]\ntoken = \"shared-tok\"\nallow_from = \"u2\"", 1)
+	writeUpdatedConfig(t, cfgPath, hotLoadedTOML)
+	hotCfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, err := core.CreatePlatform("discord", hotCfg.Projects[0].Platforms[1].Options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := core.NewEngine("demo", &stubMainAgent{}, []core.Platform{p1}, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+
+	rt := newProjectRuntime(cfgPath, rootCLIOptions{})
+	rt.addRunning("demo", eng)
+	rt.setEngineStartedPlatforms(eng, hotCfg.Projects[0].Platforms)
+
+	w := newConfigAccessWatcher(cfgPath, rt.runningEnginesByName, bootCfg, withStartedEntriesLookup(rt.startedEntriesForEngine))
+	w.step()
+
+	// Revoking u2 on the second entry must update the hot-loaded engine rather than reading disabled entry #0.
+	revokedTOML := strings.Replace(hotLoadedTOML, `allow_from = "u2"`, `allow_from = "u20"`, 1)
+	writeUpdatedConfig(t, cfgPath, revokedTOML)
+	w.step()
+
+	d1 := p1.(interface{ OwnerUserID() string })
+	if d1.OwnerUserID() != "u20" {
+		t.Fatalf("hot-loaded engine allow_from = %q, want u20", d1.OwnerUserID())
+	}
+}

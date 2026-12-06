@@ -1332,8 +1332,8 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				UserIDs          []string `json:"user_ids"`
 				DisabledCommands []string `json:"disabled_commands"`
 				RateLimit        *struct {
-					MaxMessages int `json:"max_messages"`
-					WindowSecs  int `json:"window_secs"`
+					MaxMessages *int `json:"max_messages"`
+					WindowSecs  *int `json:"window_secs"`
 				} `json:"rate_limit"`
 			}
 			if err := json.Unmarshal(raw, &rc); err != nil {
@@ -1346,9 +1346,17 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				DisabledCommands: rc.DisabledCommands,
 			}
 			if rc.RateLimit != nil {
+				// source: default 20 msgs / 60s window matches buildRoleInputs in cmd/cc-connect/main.go.
+				maxMsgs, winSecs := 20, 60
+				if rc.RateLimit.MaxMessages != nil {
+					maxMsgs = *rc.RateLimit.MaxMessages
+				}
+				if rc.RateLimit.WindowSecs != nil {
+					winSecs = *rc.RateLimit.WindowSecs
+				}
 				ri.RateLimit = &RateLimitCfg{
-					MaxMessages: rc.RateLimit.MaxMessages,
-					Window:      time.Duration(rc.RateLimit.WindowSecs) * time.Second,
+					MaxMessages: maxMsgs,
+					Window:      time.Duration(winSecs) * time.Second,
 				}
 			}
 			roles = append(roles, ri)
