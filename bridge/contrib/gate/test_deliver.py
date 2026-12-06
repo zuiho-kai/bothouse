@@ -269,6 +269,19 @@ class Deliver(unittest.TestCase):
         self.assertEqual(run("compare", "1904", "--quote", "标题要像贴吧那样").returncode, 0)
         self.assertIn("用户点名", deliver.exit_check([str(self.made)], "做好了")[0][0])
 
+    def test_sample_ask_reaches_user(self):
+        """#2422：样还没认过，拿去问用户认不认（带问话、带全部差别）要能发出去，不然永远等不到 board approve。"""
+        run("stage", "1904", "样", "--product", str(self.made), "--ref", str(self.orig))
+        (BIN / "said.json").write_text(json.dumps(["", "标题要像贴吧那样", ""]), encoding="utf-8")
+        self.assertEqual(run("compare", "1904", "--quote", "标题要像贴吧那样").returncode, 0)
+        ask = "设计稿出来了，和原件最大的差别：" + "；".join(DIFFS) + "。这样行吗？"
+        problems, passed = deliver.exit_check([str(self.made)], ask)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(passed), 1)
+        self.assertIn("用户点名", deliver.exit_check([str(self.made)], "这样行吗？")[0][0])  # 没带上差别：拦
+        self.assertIn("用户点名", deliver.exit_check([str(self.made)], "设计稿：" + "；".join(DIFFS))[0][0])  # 没问话：拦
+        self.assertIn("用户点名", deliver.exit_check([str(self.made)], "？", nid=1904)[0][0])  # 工作区交回照旧拦
+
     def test_old_compare_without_said_is_stale(self):
         """#2225 以前的对照件没有 said，分不出落没落在用户点名的东西上：当没比过，重比。"""
         run("stage", "1904", "样", "--product", str(self.made), "--ref", str(self.orig))

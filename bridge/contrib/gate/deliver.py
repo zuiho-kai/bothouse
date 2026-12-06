@@ -656,6 +656,14 @@ def hit_problem(name, rec, c, sha):
             + "\n  改完重比（board compare 会自动按新成品重跑）；用户看过明说就这样，用 board approve 记下他的原话和这份成品再交")
 
 
+def sample_ask(rec, c, msg):
+    """还在「样」、用户没认过、给用户的话带问话且带上了对照件的每一处差别 → 放行给用户看（不算交付）。
+    #2422：差别落在用户点名的东西上就拦，可用户不看到这份样就没法 board approve，拦死在认可前一步。
+    工作区交回（handback_block 只给一个「？」）带不上差别，照旧拦。"""
+    return ((rec.get("stage") or "样") == "样" and not rec.get("approvals")
+            and any(q in str(msg or "") for q in "？?") and carried(msg, c))
+
+
 def _squash(s):
     return "".join(ch for ch in str(s or "") if not ch.isspace() and ch not in "\"'`\\")
 
@@ -766,6 +774,8 @@ def exit_check(files, msg="", nid=None):
                             f"先跑 board compare {rid}（干净模型只看用户原话、原件、成品，写最大的三处差别），再发")
             continue
         bad = hit_problem(name, rec, fresh[-1], sha)
+        if bad and sample_ask(rec, fresh[-1], msg):
+            bad = ""  # 拿样问用户认不认：这一步就是 board approve 的前一步，差别原样跟着到用户手里，由他定
         if bad:
             problems.append(bad)
             continue
