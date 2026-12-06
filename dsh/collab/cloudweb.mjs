@@ -103,9 +103,12 @@ export function progressCardOf(p) {
   }
   const agent = String(p.agent ?? 'Agent').trim() || 'Agent';
   const run = toolSteps(items);
+  const isBoard = agent.startsWith('📋') && run.length === 0 && steps === 0 && sec === 0 && lines.length > 1;
   const brief = [lines[0], ...briefSteps(run, state)].join('\n');
   const chips = stepChips(run, state);
-  const card = { text: lines.join('\n'), card: JSON.stringify({ title: `${agent} · ${CARD_STATES[state]}`, state, steps, elapsed_sec: sec, brief, chips }) };
+  const card = isBoard
+    ? { text: lines.slice(1).join('\n'), card: JSON.stringify({ kind: 'board', title: agent, state }) }
+    : { text: lines.join('\n'), card: JSON.stringify({ title: `${agent} · ${CARD_STATES[state]}`, state, steps, elapsed_sec: sec, brief, chips }) };
   // Bridge task card (cloud-web public_progress.go): its members feed the task board (tasks.mjs fromCard).
   return Array.isArray(p.task_members) ? { ...card, members: p.task_members } : card;
 }
