@@ -364,12 +364,12 @@ def render(rows, failed=""):
     return "\n".join(lines) + "\n"
 
 
-def _drop_failed(text):
+def _drop_failed(text, sec=SECTION):
     """去掉写着「没搜成」的旧定案节（标题到下一个标题前），好重搜。"""
     out, skip = [], False
     for l in text.splitlines(keepends=True):
         if l.lstrip().startswith("#"):
-            skip = l.strip() == f"## {SECTION}"
+            skip = l.strip() == f"## {sec}"
         if not skip:
             out.append(l)
     return "".join(out).rstrip("\n") + "\n"
@@ -427,9 +427,121 @@ def append_to(path):
     return finish(start(path), path)
 
 
+# ---- 同类活上次被纠正（#2339，#2337 方案「② 喂回记忆」第 3 条「开工推送」；用户 12-04 16:41「做吧」）----
+# 不按关键词搜（#2335：字面关键词或向量只推出 3% 对口经验，便宜模型直接看原话挑到 13%）：
+# 便宜模型把这件新活归到一类（scorecard.KINDS），再从成绩单（scorecard.CARDS）取同类、最近被用户纠正过的几件，按步骤汇总。
+LESSON_SECTION = "同类活上次被纠正（程序查出）"
+LESSON_NONE = "同类活上次被纠正：没查到"
+LESSON_FAIL = "同类活上次被纠正：没查成"  # 后接（原因）；下次接回时删掉整节重查，同旧定案
+LESSON_CARDS = 5  # 取同类最近几件被纠正过的活（要少，给接活的人一眼看懂）
+LESSON_QUOTES = 2  # 每步最多几句原话
+LESSON_CHARS = 60  # 每句原话最多几字
+LESSON_TASK_CHARS = 1500  # 给便宜模型看的原话和总目标上限
+
+
+def _scorecard():
+    """载入 gate/scorecard.py（和 ws-handoff 找 gate 目录同一个办法：GATE_DIR，否则 ../gate）。"""
+    import importlib
+    d = os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate")
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    return importlib.import_module("scorecard")
+
+
+def classify(notes, sc):
+    """便宜模型把这件活归到 sc.KINDS 的一类；调不成抛异常（不当「其他」）。"""
+    task = f"【用户原话】\n{section(notes, '用户原话')}\n\n【总目标】\n{section(notes, '总目标')}"[:LESSON_TASK_CHARS]
+    o = sc.ask(f"下面是团队要交给工作区的一件新活。请判断它属于哪一类，只能从 {'、'.join(sc.KINDS)} 里选一个。\n"
+               f'只输出 JSON：{{"kind":"…"}}\n\n{task}', "kickoff-kind")
+    k = o.get("kind") if isinstance(o, dict) else None
+    if k not in sc.KINDS:
+        raise ValueError(f"归类答非所问（{k!r}）")
+    return k
+
+
+def lessons(notes):
+    """返回 (类型, 行们)；成绩单里这一类没有被纠正过的活，行们是 []。归类调不成、成绩单读不了抛异常（由调用方写没查成）。"""
+    sc = _scorecard()
+    cards = list(sc._recs(sc.CARDS))
+    if not cards:
+        raise FileNotFoundError(f"成绩单没有内容（{sc.CARDS}）")
+    kind = classify(notes, sc)
+    if kind == "其他":  # 没归到具体类：同类没有意义，不推不相干的话
+        return kind, []
+    hit = sorted((c for c in cards if c.get("kind") == kind and c.get("corrections")), key=lambda c: c.get("accepted") or "", reverse=True)[:LESSON_CARDS]
+    by, seen = {}, set()  # 步骤 -> [(任务号, 原话)]，新的在前；同一句话（用户一句纠正了几件活）只列一次
+    for c in hit:
+        for x in c["corrections"]:
+            said = " ".join(str(x.get("said") or "").split())
+            if said and said not in seen:
+                seen.add(said)
+                by.setdefault(x.get("step") or "成品质量", []).append((c.get("id"), said))
+    rows = []
+    for step, qs in sorted(by.items(), key=lambda kv: -len({i for i, _ in kv[1]})):
+        qs = qs[:LESSON_QUOTES]
+        rows.append(f"〔{step}〕" + "；".join(f"#{i}「{q[:LESSON_CHARS]}{'…' if len(q) > LESSON_CHARS else ''}」" for i, q in qs))
+    return kind, rows
+
+
+def render_lessons(kind="", rows=(), failed=""):
+    lines = [f"## {LESSON_SECTION}",
+             "（交活时程序请便宜模型把这件活归类，取成绩单里同类最近被用户纠正过的几件，按栽在哪一步列原话和那件活的编号；做到那一步前先对一下，别再犯）"]
+    lines += ([f"- {LESSON_FAIL}（{failed}）"] if failed else
+              [f"- 这件活归为「{kind}」类，同类上次被纠正："] + [f"- {r}" for r in rows] if rows else
+              [f"- {LESSON_NONE}（这件活归为「{kind}」类，成绩单里这类没有被用户纠正过的）"])
+    return "\n".join(lines) + "\n"
+
+
+def start_lessons(path):
+    """开始查同类活上次被纠正（后台线程，和搜旧定案同时跑），返回给 finish_lessons() 的句柄；交接里已有这一节就返回 None。"""
+    import threading
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        if LESSON_SECTION in text:
+            if LESSON_FAIL not in section(text, LESSON_SECTION):
+                return None
+            text = _drop_failed(text, LESSON_SECTION)
+            Path(path).write_text(text, encoding="utf-8")
+    except Exception as e:  # noqa: BLE001  只是附加，不能让交活失败
+        print(f"ws-handoff: 查同类活被纠正出错，跳过（{type(e).__name__}: {e}）", file=sys.stderr)
+        return None
+    box = {}
+
+    def run():
+        try:
+            box["block"] = render_lessons(*lessons(text))
+        except Exception as e:  # noqa: BLE001  归类调不成、成绩单读不了：写没查成，不当没有
+            box["block"] = render_lessons(failed=f"{type(e).__name__}: {e}"[:120])
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, box
+
+
+def finish_lessons(handle, path):
+    """等 start_lessons() 查完，把节追加进交接，返回追加的文字；出任何错只返回 None，不拦交活。"""
+    if handle is None:
+        return None
+    t, box = handle
+    t.join()
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(("" if text.endswith("\n") else "\n") + "\n" + box["block"])
+        return box["block"]
+    except Exception as e:  # noqa: BLE001
+        print(f"ws-handoff: 查同类活被纠正出错，跳过（{type(e).__name__}: {e}）", file=sys.stderr)
+        return None
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         sys.exit("用法：_recall.py <交接文件>")
+    if os.environ.get("RECALL_LESSONS"):  # 离线看「同类活上次被纠正」这一节
+        try:
+            print(render_lessons(*lessons(Path(sys.argv[1]).read_text(encoding="utf-8"))))
+        except Exception as e:  # noqa: BLE001
+            print(render_lessons(failed=f"{type(e).__name__}: {e}"[:120]))
+        sys.exit(0)
     try:
         print(render(old_decisions(Path(sys.argv[1]).read_text(encoding="utf-8"))))
     except Failed as e:
