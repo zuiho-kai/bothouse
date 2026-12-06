@@ -46,11 +46,12 @@ func copyOpts(opts map[string]any) map[string]any {
 // It returns every other option that differs from what the bot started with (keys injected by
 // cc-connect, "cc_*", are skipped); those take effect after a restart.
 func (p *Platform) ReloadOptions(opts map[string]any) []string {
-	allowFrom, _ := opts["allow_from"].(string)
 	lead, _ := opts["team_lead_bot"].(string)
 	all, _ := opts["group_reply_all"].(bool)
 	p.liveMu.Lock()
-	p.allowFrom = strings.TrimSpace(allowFrom)
+	if allowFrom, ok := core.ParseLiveStringOption(opts, "allow_from", p.allowFrom); ok {
+		p.allowFrom = allowFrom
+	}
 	p.teamLead = strings.TrimSpace(lead)
 	p.groupReplyAll = all
 	p.liveMu.Unlock()

@@ -23,13 +23,15 @@ type accessSnapshot struct {
 }
 
 type configAccessWatcher struct {
-	path        string
-	enginesFn   func() map[string]*core.Engine
-	loadCfg     func(string) (*config.Config, error)
-	initialized bool
-	lastMod     time.Time
-	lastSize    int64
-	prev        map[string]accessSnapshot
+	path          string
+	enginesFn     func() map[string]*core.Engine
+	loadCfg       func(string) (*config.Config, error)
+	initialized   bool
+	lastMod       time.Time
+	lastSize      int64
+	statErrLogged bool
+	lastLoadErr   string
+	prev          map[string]accessSnapshot
 }
 
 func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engine, initial *config.Config) *configAccessWatcher {
@@ -38,11 +40,6 @@ func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engin
 		enginesFn: enginesFn,
 		loadCfg:   config.Load,
 		prev:      make(map[string]accessSnapshot),
-	}
-	if st, err := os.Stat(path); err == nil && st.Size() > 0 {
-		w.initialized = true
-		w.lastMod = st.ModTime()
-		w.lastSize = st.Size()
 	}
 	if initial != nil {
 		for _, proj := range initial.Projects {
@@ -88,21 +85,33 @@ func cloneUsersConfig(uc *config.UsersConfig) *config.UsersConfig {
 
 func (w *configAccessWatcher) step() {
 	st, err := os.Stat(w.path)
-	if err != nil || st.Size() == 0 {
+	if err != nil {
+		if !w.statErrLogged {
+			slog.Warn("config watch: stat config failed", "path", w.path, "error", err)
+			w.statErrLogged = true
+		}
+		return
+	}
+	w.statErrLogged = false
+	if st.Size() == 0 {
 		return
 	}
 	if w.initialized && st.ModTime().Equal(w.lastMod) && st.Size() == w.lastSize {
 		return
 	}
-	w.initialized = true
-	w.lastMod = st.ModTime()
-	w.lastSize = st.Size()
 
 	cfg, err := w.loadCfg(w.path)
 	if err != nil {
-		slog.Warn("config watch: skipping invalid config", "path", w.path, "error", err)
+		if err.Error() != w.lastLoadErr {
+			slog.Warn("config watch: skipping invalid config", "path", w.path, "error", err)
+			w.lastLoadErr = err.Error()
+		}
 		return
 	}
+	w.lastLoadErr = ""
+	w.initialized = true
+	w.lastMod = st.ModTime()
+	w.lastSize = st.Size()
 
 	engines := w.enginesFn()
 	if len(engines) == 0 {
@@ -116,16 +125,12 @@ func (w *configAccessWatcher) step() {
 		}
 		cur := snapshotProjectAccess(proj)
 		prev, seen := w.prev[proj.Name]
-		if seen && prev.adminFrom == cur.adminFrom &&
-			reflect.DeepEqual(prev.users, cur.users) &&
-			reflect.DeepEqual(prev.platOpts, cur.platOpts) {
-			continue
-		}
+		accessChanged := !seen || prev.adminFrom != cur.adminFrom ||
+			!reflect.DeepEqual(prev.users, cur.users) ||
+			!reflect.DeepEqual(prev.platOpts, cur.platOpts)
 
-		changed := false
 		if (!seen && cur.adminFrom != "") || (seen && prev.adminFrom != cur.adminFrom) {
 			e.SetAdminFrom(cur.adminFrom)
-			changed = true
 		}
 		if !seen || !reflect.DeepEqual(prev.users, cur.users) {
 			if proj.Users != nil {
@@ -133,16 +138,13 @@ func (w *configAccessWatcher) step() {
 			} else if seen {
 				e.SetUserRoles(nil)
 			}
-			if seen {
-				changed = true
-			}
 		}
-		if !seen || !reflect.DeepEqual(prev.platOpts, cur.platOpts) {
-			e.ReloadPlatformOptions(platformOptsByType(proj.Platforms), nil)
-			changed = true
-		}
+		// Always reconcile platform live options on disk edits so a management PATCH
+		// followed by a manual revert within one poll interval is never skipped.
+		e.ReloadPlatformOptions(platformOptsByType(proj.Platforms), nil)
+
 		w.prev[proj.Name] = cur
-		if seen && changed {
+		if seen && accessChanged {
 			slog.Info("config watch: reloaded access allowlists", "project", proj.Name)
 		}
 	}

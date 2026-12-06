@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -80,13 +81,20 @@ allow_from = "u1"
 		return map[string]*core.Engine{"demo": eng}
 	}, cfg)
 
-	// No change on disk: no reload.
+	// First step reads config.toml (catches edits during startup); unchanged disk produces 1 initial reconcile.
 	w.step()
-	if plat.reloadCount() != 0 {
-		t.Fatalf("unexpected reload on unchanged file: %d", plat.reloadCount())
+	if plat.getAllowFrom() != "u1" {
+		t.Fatalf("allowFrom = %q, want u1", plat.getAllowFrom())
+	}
+	beforeCalls := plat.reloadCount()
+
+	// Subsequent step with unchanged file must not re-read/re-apply.
+	w.step()
+	if plat.reloadCount() != beforeCalls {
+		t.Fatalf("unexpected reload on unchanged file: got %d want %d", plat.reloadCount(), beforeCalls)
 	}
 
-	// Unrelated change (agent option) must not trigger platform reload.
+	// Unrelated change (agent option) reconciles platform options cleanly without touching allow_from.
 	unrelatedTOML := `
 [[projects]]
 name = "demo"
@@ -105,11 +113,11 @@ allow_from = "u1"
 `
 	writeUpdatedConfig(t, cfgPath, unrelatedTOML)
 	w.step()
-	if plat.reloadCount() != 0 {
-		t.Fatalf("unexpected reload on unrelated change: %d", plat.reloadCount())
+	if plat.getAllowFrom() != "u1" {
+		t.Fatalf("allowFrom changed on unrelated edit: %q", plat.getAllowFrom())
 	}
 
-	// Invalid TOML must be skipped without clearing existing allow_from.
+	// Invalid TOML must be skipped without clearing existing allow_from, AND must not consume metadata.
 	writeUpdatedConfig(t, cfgPath, "[[projects\nbroken = [")
 	w.step()
 	if plat.getAllowFrom() != "u1" {
@@ -136,8 +144,26 @@ allow_from = "u1,u2"
 	if plat.getAllowFrom() != "u1,u2" {
 		t.Fatalf("allowFrom = %q, want u1,u2", plat.getAllowFrom())
 	}
-	if plat.reloadCount() != 1 {
-		t.Fatalf("reloads = %d, want 1", plat.reloadCount())
+
+	// Transient loadCfg failure must retry even when file metadata stays identical.
+	origLoad := w.loadCfg
+	failOnce := true
+	w.loadCfg = func(p string) (*config.Config, error) {
+		if failOnce {
+			failOnce = false
+			return nil, os.ErrPermission
+		}
+		return origLoad(p)
+	}
+	revokedTOML := strings.ReplaceAll(updatedTOML, `allow_from = "u1,u2"`, `allow_from = "u2"`)
+	writeUpdatedConfig(t, cfgPath, revokedTOML)
+	w.step()
+	if plat.getAllowFrom() != "u1,u2" {
+		t.Fatalf("allowFrom changed on failed read: %q", plat.getAllowFrom())
+	}
+	w.step()
+	if plat.getAllowFrom() != "u2" {
+		t.Fatalf("allowFrom = %q after transient error recovery, want u2", plat.getAllowFrom())
 	}
 
 	// Check background ticker loop exits cleanly when context is cancelled.

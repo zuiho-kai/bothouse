@@ -1048,6 +1048,11 @@ func TestTelegramReloadAllowFromLive(t *testing.T) {
 	if !core.AllowList(p.allowFromCSV(), "222") {
 		t.Fatalf("allowFrom = %q, want 111,222", p.allowFromCSV())
 	}
+	// Non-string allow_from must retain the existing restriction rather than opening to all.
+	_ = p.ReloadOptions(map[string]any{"token": "tok", "allow_from": 333})
+	if core.AllowList(p.allowFromCSV(), "999") || !core.AllowList(p.allowFromCSV(), "222") {
+		t.Fatalf("non-string allow_from altered restriction: %q", p.allowFromCSV())
+	}
 	p.SetAllowFrom("333")
 	if !core.AllowList(p.allowFromCSV(), "333") || core.AllowList(p.allowFromCSV(), "111") {
 		t.Fatalf("SetAllowFrom = %q, want 333", p.allowFromCSV())

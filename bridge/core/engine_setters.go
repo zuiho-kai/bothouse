@@ -380,6 +380,22 @@ type AllowFromUpdater interface {
 	SetAllowFrom(allowFrom string)
 }
 
+// ParseLiveStringOption reads key from opts during live reload. An absent key
+// clears to "" (matching startup defaults); a present non-string keeps cur so a
+// malformed config edit cannot silently drop allowlist restrictions.
+func ParseLiveStringOption(opts map[string]any, key, cur string) (string, bool) {
+	raw, exists := opts[key]
+	if !exists {
+		return "", true
+	}
+	s, ok := raw.(string)
+	if !ok {
+		slog.Warn("config reload: ignoring non-string allowlist option", "key", key, "type", fmt.Sprintf("%T", raw))
+		return cur, false
+	}
+	return strings.TrimSpace(s), true
+}
+
 // ReadLiveString safely reads a string field guarded by mu.
 func ReadLiveString(mu *sync.RWMutex, src *string) string {
 	mu.RLock()
@@ -423,12 +439,22 @@ func ChangedOptionKeys(startOpts, opts map[string]any, liveKeys ...string) []str
 // ReloadAllowFromOption applies opts["allow_from"] to dst under mu and returns
 // ChangedOptionKeys(startOpts, opts, "allow_from", extraLiveKeys...).
 func ReloadAllowFromOption(mu *sync.RWMutex, dst *string, startOpts, opts map[string]any, extraLiveKeys ...string) []string {
-	allowFrom, _ := opts["allow_from"].(string)
-	WriteLiveString(mu, dst, allowFrom)
+	mu.Lock()
+	if val, ok := ParseLiveStringOption(opts, "allow_from", *dst); ok {
+		*dst = val
+	}
+	mu.Unlock()
 	live := make([]string, 0, 1+len(extraLiveKeys))
 	live = append(live, "allow_from")
 	live = append(live, extraLiveKeys...)
 	return ChangedOptionKeys(startOpts, opts, live...)
+}
+
+func platformConfigType(p Platform) string {
+	if pt, ok := p.(interface{ PlatformType() string }); ok {
+		return pt.PlatformType()
+	}
+	return p.Name()
 }
 
 func setPlatformAllowFrom(e *Engine, byType map[string]string) {
@@ -436,9 +462,9 @@ func setPlatformAllowFrom(e *Engine, byType map[string]string) {
 		return
 	}
 	for _, p := range e.platforms {
-		name := p.Name()
+		cfgType := platformConfigType(p)
 		for k, v := range byType {
-			if strings.EqualFold(strings.TrimSpace(k), name) {
+			if strings.EqualFold(strings.TrimSpace(k), cfgType) {
 				if u, ok := p.(AllowFromUpdater); ok {
 					u.SetAllowFrom(v)
 				}
@@ -454,16 +480,17 @@ func setPlatformAllowFrom(e *Engine, byType map[string]string) {
 func (e *Engine) ReloadPlatformOptions(byType map[string]map[string]any, started map[string]map[string]any) []string {
 	var restart []string
 	for _, p := range e.platforms {
-		opts, ok := byType[p.Name()]
+		cfgType := platformConfigType(p)
+		opts, ok := byType[cfgType]
 		if !ok {
 			continue
 		}
 		if r, ok := p.(OptionsReloader); ok {
 			for _, k := range r.ReloadOptions(opts) {
-				restart = append(restart, p.Name()+"."+k)
+				restart = append(restart, cfgType+"."+k)
 			}
-		} else if started != nil && fmt.Sprint(started[p.Name()]) != fmt.Sprint(opts) {
-			restart = append(restart, p.Name())
+		} else if started != nil && fmt.Sprint(started[cfgType]) != fmt.Sprint(opts) {
+			restart = append(restart, cfgType)
 		}
 	}
 	return restart

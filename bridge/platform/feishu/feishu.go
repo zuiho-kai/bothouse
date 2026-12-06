@@ -1520,7 +1520,8 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		}
 	}
 
-	if !fromBot && !core.AllowList(p.allowFromCSV(), userID) {
+	allowFrom, allowChat := p.allowListsCSV()
+	if !fromBot && !core.AllowList(allowFrom, userID) {
 		slog.Debug(p.tag()+": message from unauthorized user", "user", userID)
 		if !checkReplyTarget {
 			p.replyUnauthorizedAccess(ctx, replyContext{messageID: messageID, chatID: chatID, sessionKey: sessionKey})
@@ -1528,7 +1529,7 @@ func (p *Platform) onMessage(ctx context.Context, event *larkim.P2MessageReceive
 		return nil
 	}
 
-	if chatType == "group" && !core.AllowList(p.allowChatCSV(), chatID) {
+	if chatType == "group" && !core.AllowList(allowChat, chatID) {
 		slog.Debug(p.tag()+": message from unauthorized chat", "chat_id", chatID)
 		return nil
 	}

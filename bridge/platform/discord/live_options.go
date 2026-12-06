@@ -89,7 +89,6 @@ func parseGroupReplyAll(opts map[string]any) (guilds, channels []string) {
 // (share_session_in_channel only changes the session key computed for it). It returns the keys
 // that changed but only take effect after a restart.
 func (p *Platform) ReloadOptions(opts map[string]any) []string {
-	allowFrom, _ := opts["allow_from"].(string)
 	allow, _ := opts["allow_bots"].(string)
 	lead, _ := opts["team_lead_bot"].(string)
 	guilds, channels := parseGroupReplyAll(opts)
@@ -107,7 +106,9 @@ func (p *Platform) ReloadOptions(opts map[string]any) []string {
 	}
 	p.liveMu.Lock()
 	defer p.liveMu.Unlock()
-	p.allowFrom = strings.TrimSpace(allowFrom)
+	if allowFrom, ok := core.ParseLiveStringOption(opts, "allow_from", p.allowFrom); ok {
+		p.allowFrom = allowFrom
+	}
 	p.allowBots, p.teamLead = allow, lead
 	p.allowGuilds, p.dmDenyFrom = allowGuilds, dmDeny
 	p.groupReplyAllGuilds, p.groupReplyAllChannels = guilds, channels

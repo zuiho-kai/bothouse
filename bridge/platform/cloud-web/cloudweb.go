@@ -241,6 +241,9 @@ func pickInt(v any) int {
 
 func (p *Platform) Name() string { return p.name }
 
+// PlatformType returns the config platform type ("cloud_web") even when p.name is customized.
+func (p *Platform) PlatformType() string { return "cloud_web" }
+
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
 func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
 

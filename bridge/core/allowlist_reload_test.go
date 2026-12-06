@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -18,7 +19,13 @@ type fakeLiveAllowPlatform struct {
 	reloads   int
 }
 
-func (p *fakeLiveAllowPlatform) Name() string               { return p.name }
+func (p *fakeLiveAllowPlatform) Name() string { return p.name }
+
+type fakeCustomNamedCloudWeb struct {
+	fakeLiveAllowPlatform
+}
+
+func (p *fakeCustomNamedCloudWeb) PlatformType() string     { return "cloud_web" }
 func (p *fakeLiveAllowPlatform) Start(MessageHandler) error { return nil }
 func (p *fakeLiveAllowPlatform) Reply(context.Context, any, string) error {
 	return nil
@@ -65,6 +72,24 @@ func TestChangedOptionKeysAndReloadAllowFrom(t *testing.T) {
 	want := []string{"new_key", "old_key"}
 	if !reflect.DeepEqual(restart, want) {
 		t.Fatalf("restart = %v, want %v", restart, want)
+	}
+
+	// Non-string allow_from must retain the previous restriction instead of clearing to "".
+	_ = ReloadAllowFromOption(&mu, &allowFrom, start, map[string]any{"token": "t1", "allow_from": []string{"u1"}})
+	if allowFrom != "u1,u2" {
+		t.Fatalf("non-string allow_from cleared allowFrom to %q, want u1,u2", allowFrom)
+	}
+
+	// Custom-named cloud_web platform matches config key "cloud_web" via PlatformType().
+	cw := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "desk", allowFrom: "u1"}}
+	e := &Engine{platforms: []Platform{cw}}
+	setPlatformAllowFrom(e, map[string]string{"cloud_web": "u1,u2"})
+	if cw.AllowFrom() != "u1,u2" {
+		t.Fatalf("custom-named cloud_web AllowFrom = %q, want u1,u2", cw.AllowFrom())
+	}
+	cw.ReloadOptions(map[string]any{"allow_from": "u3"})
+	if cw.AllowFrom() != "u3" {
+		t.Fatalf("custom-named cloud_web ReloadOptions = %q, want u3", cw.AllowFrom())
 	}
 }
 
@@ -126,50 +151,64 @@ func TestMgmt_PatchProjectUpdatesPlatformAllowFromLive(t *testing.T) {
 func TestMgmt_PatchQQAndQQBotSettingsReloadLive(t *testing.T) {
 	m, _, e := testManagementServer(t, "tok")
 	qqPlat := &fakeLiveAllowPlatform{name: "qq", allowFrom: "100"}
-	qqbotPlat := &fakeLiveAllowPlatform{name: "qqbot", allowFrom: "bot1"}
-	e.platforms = []Platform{qqPlat, qqbotPlat}
-	reloads := 0
+	e.platforms = []Platform{qqPlat}
+	savedCmdAllow := "100"
 	e.SetConfigReloadFunc(func() (*ConfigReloadResult, error) {
-		reloads++
-		return &ConfigReloadResult{}, nil
+		restart := e.ReloadPlatformOptions(map[string]map[string]any{
+			"qq": {"allow_from": savedCmdAllow},
+		}, nil)
+		return &ConfigReloadResult{RestartKeys: restart}, nil
 	})
 
 	m.SetQQSettingsFuncs(
-		func(string) (*QQSettings, error) { return &QQSettings{Configured: true, AllowFrom: "100,200"}, nil },
-		func(string, QQSettingsUpdate) ([]string, error) { return []string{"allow_from"}, nil },
+		func(string) (*QQSettings, error) {
+			return &QQSettings{Configured: true, CommandAllowFrom: savedCmdAllow}, nil
+		},
+		func(_ string, u QQSettingsUpdate) ([]string, error) {
+			if u.CommandAllowFrom != nil {
+				savedCmdAllow = *u.CommandAllowFrom
+				return []string{"command_allow_from"}, nil
+			}
+			return nil, nil
+		},
 	)
 	m.SetQQBotSettingsFuncs(
-		func(string) (*QQBotSettings, error) {
-			return &QQBotSettings{Configured: true, AllowFrom: "bot1,bot2"}, nil
+		func(string) (*QQBotSettings, error) { return &QQBotSettings{Configured: true, AllowFrom: "bot1"}, nil },
+		func(_ string, u QQBotSettingsUpdate) ([]string, error) {
+			if u.AllowFrom != nil {
+				return nil, fmt.Errorf("%w: allow_from is saved through PATCH /projects/test-project", ErrInvalidQQBotSettings)
+			}
+			return nil, nil
 		},
-		func(string, QQBotSettingsUpdate) ([]string, error) { return []string{"allow_from"}, nil },
 	)
 
 	ts := httptest.NewServer(m.buildHandler(http.NewServeMux()))
 	t.Cleanup(ts.Close)
 
-	for _, tc := range []struct {
-		url  string
-		body map[string]any
-	}{
-		{ts.URL + "/api/v1/projects/test-project/qq/settings", map[string]any{"allow_from": "100,200"}},
-		{ts.URL + "/api/v1/projects/test-project/qqbot/settings", map[string]any{"allow_from": "bot1,bot2"}},
-	} {
-		r, status := qqRequest(t, http.MethodPatch, tc.url, "tok", tc.body)
-		if status != http.StatusOK || !r.OK {
-			t.Fatalf("PATCH %s failed: status=%d err=%s", tc.url, status, r.Error)
-		}
-		var out struct {
-			RestartRequired bool `json:"restart_required"`
-		}
-		if err := json.Unmarshal(r.Data, &out); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if out.RestartRequired {
-			t.Fatalf("%s returned restart_required=true, want false", tc.url)
-		}
+	r, status := qqRequest(t, http.MethodPatch, ts.URL+"/api/v1/projects/test-project/qq/settings", "tok", map[string]any{
+		"command_allow_from": "100,200",
+	})
+	if status != http.StatusOK || !r.OK {
+		t.Fatalf("PATCH qq/settings failed: status=%d err=%s", status, r.Error)
 	}
-	if qqPlat.AllowFrom() != "100,200" || qqbotPlat.AllowFrom() != "bot1,bot2" || reloads != 2 {
-		t.Fatalf("qq=%q qqbot=%q reloads=%d", qqPlat.AllowFrom(), qqbotPlat.AllowFrom(), reloads)
+	var out struct {
+		RestartRequired bool `json:"restart_required"`
+	}
+	if err := json.Unmarshal(r.Data, &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.RestartRequired {
+		t.Fatal("qq/settings returned restart_required=true, want false for live command_allow_from")
+	}
+	if qqPlat.reloads != 1 || qqPlat.AllowFrom() != "100,200" {
+		t.Fatalf("qq reloads=%d allowFrom=%q", qqPlat.reloads, qqPlat.AllowFrom())
+	}
+
+	// QQBot rejects allow_from on /qqbot/settings (must use PATCH /projects/{name}).
+	_, status = qqRequest(t, http.MethodPatch, ts.URL+"/api/v1/projects/test-project/qqbot/settings", "tok", map[string]any{
+		"allow_from": "bot1,bot2",
+	})
+	if status != http.StatusBadRequest {
+		t.Fatalf("qqbot allow_from status = %d, want 400", status)
 	}
 }

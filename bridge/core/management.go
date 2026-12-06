@@ -50,6 +50,7 @@ type ManagementServer struct {
 	startedAt      time.Time
 	roleEvents     *roleEventBroker
 	roleBindingsMu sync.Mutex
+	projSaveMu     sync.Mutex
 
 	mu      sync.RWMutex
 	engines map[string]*Engine // project name → engine
@@ -753,6 +754,7 @@ func (m *ManagementServer) reloadPlatformSave(projName, platType string, allowFr
 	if e.configReloadFunc != nil {
 		res, err := e.configReloadFunc()
 		if err != nil {
+			slog.Warn("management: config reload failed after saving platform settings", "project", projName, "platform", platType, "error", err)
 			return len(changed) > 0
 		}
 		return len(res.RestartKeys) > 0
@@ -1142,9 +1144,6 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				e.i18n.SetLang(LangSpanish)
 			}
 		}
-		if body.AdminFrom != nil {
-			e.SetAdminFrom(*body.AdminFrom)
-		}
 		if body.DisabledCommands != nil {
 			e.SetDisabledCommands(body.DisabledCommands)
 		}
@@ -1188,6 +1187,7 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			restartRequired = true
 		}
 
+		m.projSaveMu.Lock()
 		if m.saveProjectSettings != nil {
 			patch := ProjectSettingsUpdate{
 				DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
@@ -1204,14 +1204,19 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 				PlatformAllowFrom:    body.PlatformAllowFrom,
 			}
 			if err := m.saveProjectSettings(name, patch); err != nil {
+				m.projSaveMu.Unlock()
 				slog.Warn("management: failed to persist project settings", "project", name, "error", err)
 				mgmtError(w, http.StatusInternalServerError, "save project settings: "+err.Error())
 				return
 			}
 		}
+		if body.AdminFrom != nil {
+			e.SetAdminFrom(*body.AdminFrom)
+		}
 		if body.PlatformAllowFrom != nil {
 			setPlatformAllowFrom(e, body.PlatformAllowFrom)
 		}
+		m.projSaveMu.Unlock()
 
 		resp := map[string]any{"message": "settings updated"}
 		if restartRequired || body.DisplayName != nil {

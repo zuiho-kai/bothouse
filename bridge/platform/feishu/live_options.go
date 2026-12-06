@@ -1,10 +1,6 @@
 package feishu
 
-import (
-	"strings"
-
-	"github.com/chenhg5/cc-connect/core"
-)
+import "github.com/chenhg5/cc-connect/core"
 
 // maomao fork: options a running Feishu bot takes from a reloaded config.toml, as on Discord
 // (platform/discord/live_options.go): allow_from, allow_chat, allow_bots and team_lead_bot.
@@ -32,6 +28,12 @@ func (p *Platform) allowChatCSV() string {
 	return core.ReadLiveString(&p.liveMu, &p.allowChat)
 }
 
+func (p *Platform) allowListsCSV() (allowFrom, allowChat string) {
+	p.liveMu.RLock()
+	defer p.liveMu.RUnlock()
+	return p.allowFrom, p.allowChat
+}
+
 // SetAllowFrom updates allow_from in memory while running.
 func (p *Platform) SetAllowFrom(allowFrom string) {
 	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
@@ -40,12 +42,15 @@ func (p *Platform) SetAllowFrom(allowFrom string) {
 // ReloadOptions implements core.OptionsReloader. It returns every other key whose value differs
 // from what this bot was started with: those still need a restart.
 func (p *Platform) ReloadOptions(opts map[string]any) []string {
-	allowFrom, _ := opts["allow_from"].(string)
-	allowChat, _ := opts["allow_chat"].(string)
 	allow, _ := opts["allow_bots"].(string)
 	lead, _ := opts["team_lead_bot"].(string)
 	p.liveMu.Lock()
-	p.allowFrom, p.allowChat = strings.TrimSpace(allowFrom), strings.TrimSpace(allowChat)
+	if allowFrom, ok := core.ParseLiveStringOption(opts, "allow_from", p.allowFrom); ok {
+		p.allowFrom = allowFrom
+	}
+	if allowChat, ok := core.ParseLiveStringOption(opts, "allow_chat", p.allowChat); ok {
+		p.allowChat = allowChat
+	}
 	p.allowBots, p.teamLead = allow, lead
 	p.liveMu.Unlock()
 	return core.ChangedOptionKeys(p.startOpts, opts, "allow_bots", "team_lead_bot", "allow_from", "allow_chat")
