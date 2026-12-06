@@ -80,8 +80,6 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 - **长任务监控与费用上限**：耗时命令放到后台运行（`bgrun`），跑完自动唤醒 AI 接着做，不用你盯着。看门程序每 10 分钟检查一次进展；工作区和定时任务均可设置费用上限，达到 80% 时提醒收尾，超限即停止并通知你。
 - **编写者不验收自己的工作**：交付时必须附带实测证据（命令输出、截图或产物），由另一个上下文独立的 AI 对照原话逐条核对（`bothouse report check`），缺项或缺少证据的交付会被退回。工具层另有一组检查钩子，提前拦下误杀进程、编造配置数值这类操作。
 
-<p align="center"><img src="docs/assets/readme/shot-handoff.zh.png" width="700" alt="聊天频道里主 AI 把两件任务分别派给工作区1和工作区2"></p>
-
 本仓库即按此方式开发：至今已发布 104 个版本、合入两千余个 PR。详见[团队怎么运转](docs/readme-details.md#%E5%9B%A2%E9%98%9F%E6%80%8E%E4%B9%88%E8%BF%90%E8%BD%AC)、[Discord 任务帖子区](bridge/docs/task-forum.md)、[主角色协作脚本](bridge/contrib/lead/README.md)与[护栏和工具](bridge/contrib/hooks/README.md)。
 
 <a id="memory"></a>

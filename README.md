@@ -80,8 +80,6 @@ With three or four terminals open on different AIs, you copy plans and errors be
 - **Long jobs are watched, spending is capped**: long commands run in the background (`bgrun`) and wake the AI up to carry on when they finish — no babysitting. A watchdog checks progress every 10 minutes; workspaces and scheduled jobs can have a spending cap — a reminder to wrap up at 80%, and a hard stop plus a message to you when it is hit.
 - **Whoever wrote it does not sign it off**: every handback needs real evidence (command output, screenshots or artifacts), checked item by item against your original words by a separate AI with its own context (`bothouse report check`). Missing items or missing proof get sent back. A set of tool-level hooks also blocks things like killing the wrong process or making up config values.
 
-<p align="center"><img src="docs/assets/readme/shot-handoff.en.png" width="700" alt="In the chat channel the team-lead AI hands two tasks to Workspace 1 and Workspace 2"></p>
-
 This repo is built exactly this way: 104 releases and over two thousand merged PRs so far. More in [How the team works](docs/readme-details.en.md#how-the-team-works), the [Discord task forum](bridge/docs/task-forum.md), the [lead collaboration scripts](bridge/contrib/lead/README.md) and [guardrails and tools](bridge/contrib/hooks/README.md).
 
 <a id="memory"></a>
