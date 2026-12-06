@@ -29,7 +29,7 @@ export interface HostSetupContext {
   /** 宿主日志（可能已被 standalone 换成文件 logger）。 */
   readonly logger?: LoggerLike;
   /** 注册随插件卸载自动清理的副作用。 */
-  effect(setup: () => (() => void) | void, label: string): void;
+  effect(setup: () => (() => void | Promise<void>) | void, label: string): void;
   /** 对外提供 Cordis 服务。 */
   provide(name: string, value: unknown): void;
 }
@@ -112,10 +112,7 @@ export function createHostSetup(ctx: HostSetupContext): HostSetup {
   // 只在自己创建时负责收尾：复用的 logger 归 standalone/app 生命周期管，插件卸载不该把它关掉。
   if (!reusedLog) {
     ctx.effect(
-      () => () => {
-        void log.flush();
-        log.dispose();
-      },
+      () => () => log.flush().finally(() => log.dispose()),
       'dsh-pet: log file',
     );
   }
