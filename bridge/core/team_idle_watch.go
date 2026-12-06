@@ -657,8 +657,13 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 						}
 					}
 					// Handed to a workspace since: the workspace's watch keeps it, not this chat.
-					closed = it.Paused != "" || it.Backlog != "" || it.own != a.key && it.parent == a.key && !it.wsEnded ||
-						watchHandoffLeft(it, a.key)
+					// If board.jsonl was written without ws (e.g. manual board add + workspace claim),
+					// trust the bridge's authoritative task store when it still records h.Board in work here.
+					left := watchHandoffLeft(it, a.key)
+					if left && it.WS == "" && w.taskInWorkspace(a.key, a.h) {
+						left = false
+					}
+					closed = it.Paused != "" || it.Backlog != "" || it.own != a.key && it.parent == a.key && !it.wsEnded || left
 					break
 				}
 			}
