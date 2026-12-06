@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +203,144 @@ func TestPlatformOptsForReload_PreservesCustomNamesAndSkipsDisabled(t *testing.T
 	}
 	if got["telegram"]["allow_from"] != "tg1" {
 		t.Fatalf("telegram allow_from = %v, want tg1", got["telegram"]["allow_from"])
+	}
+
+	// Same-type instances without custom names must not overwrite each other.
+	multi := []config.PlatformConfig{
+		{Type: "discord", Options: map[string]any{"token": "tok-a", "allow_from": "u1"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-b", "allow_from": "u2"}},
+	}
+	gotMulti := platformOptsForReload(multi)
+	if len(gotMulti) != 2 {
+		t.Fatalf("len(platformOptsForReload) = %d, want 2: %v", len(gotMulti), gotMulti)
+	}
+	seenAllow := map[string]bool{}
+	for _, opts := range gotMulti {
+		af, _ := opts["allow_from"].(string)
+		seenAllow[af] = true
+	}
+	if !seenAllow["u1"] || !seenAllow["u2"] {
+		t.Fatalf("multi-instance allow_from lost: %v", gotMulti)
+	}
+}
+
+func TestConfigAccessWatcher_ReconcilesAdminAndUsersAfterOutOfBandUpdate(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	initialTOML := `
+[[projects]]
+name = "demo"
+admin_from = "a1"
+
+[projects.agent]
+type = "claudecode"
+
+[projects.users]
+default_role = "guest"
+[projects.users.roles.guest]
+user_ids = ["u1"]
+disabled_commands = ["shell"]
+
+[[projects.platforms]]
+type = "telegram"
+[projects.platforms.options]
+token = "tok"
+allow_from = "u1"
+`
+	writeUpdatedConfig(t, cfgPath, initialTOML)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plat := &watchTestPlatform{name: "telegram", allowFrom: "u1"}
+	eng := core.NewEngine("demo", &stubMainAgent{}, []core.Platform{plat}, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+	eng.SetAdminFrom("a1")
+	eng.SetUserRoles(buildUserRoleManager(cfg.Projects[0].Users))
+
+	w := newConfigAccessWatcher(cfgPath, func() map[string]*core.Engine {
+		return map[string]*core.Engine{"demo": eng}
+	}, cfg)
+	w.step()
+
+	// 1. Out-of-band management save + live apply followed by disk revert before next tick.
+	prevPath := config.ConfigPath
+	config.ConfigPath = cfgPath
+	t.Cleanup(func() { config.ConfigPath = prevPath })
+
+	added := "a1,a2"
+	core.WithAccessReloadLock(func() {
+		if err := config.SaveProjectSettings("demo", config.ProjectSettingsUpdate{AdminFrom: &added}); err != nil {
+			t.Fatal(err)
+		}
+		eng.SetAdminFrom(added)
+		urm := core.NewUserRoleManager()
+		urm.Configure("guest", []core.RoleInput{
+			{Name: "guest", UserIDs: []string{"u1", "u2"}, DisabledCommands: []string{"shell"}},
+		})
+		eng.SetUserRoles(urm)
+	})
+
+	writeUpdatedConfig(t, cfgPath, initialTOML)
+	w.step()
+
+	if got := core.EngineAdminFrom(eng); got != "a1" {
+		t.Fatalf("admin_from after management revert = %q, want a1", got)
+	}
+	wantInitialUsers := core.SnapshotRoleInputs("guest", []core.RoleInput{
+		{Name: "guest", UserIDs: []string{"u1"}, DisabledCommands: []string{"shell"}},
+	})
+	if !reflect.DeepEqual(core.EngineUserRolesSnapshot(eng), wantInitialUsers) {
+		t.Fatalf("users after management revert = %v, want %v", core.EngineUserRolesSnapshot(eng), wantInitialUsers)
+	}
+
+	// 2. Explicit reloadConfig applies an intermediate disk state without touching watcher prev,
+	// then disk reverts back to initial before the next watcher step.
+	intermediateTOML := strings.ReplaceAll(initialTOML, `admin_from = "a1"`, `admin_from = "a1,a3"`)
+	intermediateTOML = strings.ReplaceAll(intermediateTOML, `user_ids = ["u1"]`, `user_ids = ["u1", "u3"]`)
+	writeUpdatedConfig(t, cfgPath, intermediateTOML)
+	core.WithAccessReloadLock(func() {
+		if _, err := reloadConfig(cfgPath, "demo", eng, platformOptsForReload(cfg.Projects[0].Platforms)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := core.EngineAdminFrom(eng); got != "a1,a3" {
+		t.Fatalf("admin_from after explicit reload = %q, want a1,a3", got)
+	}
+
+	writeUpdatedConfig(t, cfgPath, initialTOML)
+	w.step()
+
+	if got := core.EngineAdminFrom(eng); got != "a1" {
+		t.Fatalf("admin_from after reload+revert = %q, want a1", got)
+	}
+	if !reflect.DeepEqual(core.EngineUserRolesSnapshot(eng), wantInitialUsers) {
+		t.Fatalf("users after reload+revert = %v, want %v", core.EngineUserRolesSnapshot(eng), wantInitialUsers)
+	}
+
+	// Removing [projects.users] on disk clears runtime user roles on next step.
+	noUsersTOML := `
+[[projects]]
+name = "demo"
+admin_from = ""
+
+[projects.agent]
+type = "claudecode"
+
+[[projects.platforms]]
+type = "telegram"
+[projects.platforms.options]
+token = "tok"
+allow_from = "u1"
+`
+	writeUpdatedConfig(t, cfgPath, noUsersTOML)
+	w.step()
+	if got := core.EngineAdminFrom(eng); got != "" {
+		t.Fatalf("admin_from after clearing = %q, want empty", got)
+	}
+	if got := core.EngineUserRolesSnapshot(eng); got["configured"] != false {
+		t.Fatalf("users after removal = %v, want configured=false", got)
 	}
 }
 

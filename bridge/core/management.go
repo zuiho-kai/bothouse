@@ -1359,7 +1359,9 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 
 		urm := NewUserRoleManager()
 		urm.Configure(defaultRole, roles)
-		e.SetUserRoles(urm)
+		WithAccessReloadLock(func() {
+			e.SetUserRoles(urm)
+		})
 
 		mgmtOK(w, "users config updated")
 

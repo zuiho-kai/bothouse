@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/chenhg5/cc-connect/config"
@@ -16,12 +17,6 @@ import (
 // 沿用 bridge/core/observer.go 的 2s 轮询间隔。
 var configWatchInterval = 2 * time.Second
 
-type accessSnapshot struct {
-	adminFrom string
-	users     *config.UsersConfig
-	platOpts  map[string]map[string]any
-}
-
 type configAccessWatcher struct {
 	path          string
 	enginesFn     func() map[string]*core.Engine
@@ -31,56 +26,30 @@ type configAccessWatcher struct {
 	lastSize      int64
 	statErrLogged bool
 	lastLoadErr   string
-	prev          map[string]accessSnapshot
+	prevPlatOpts  map[string]map[string]map[string]any
 }
 
 func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engine, initial *config.Config) *configAccessWatcher {
 	w := &configAccessWatcher{
-		path:      path,
-		enginesFn: enginesFn,
-		loadCfg:   config.Load,
-		prev:      make(map[string]accessSnapshot),
+		path:         path,
+		enginesFn:    enginesFn,
+		loadCfg:      config.Load,
+		prevPlatOpts: make(map[string]map[string]map[string]any),
 	}
 	if initial != nil {
 		for _, proj := range initial.Projects {
-			w.prev[proj.Name] = snapshotProjectAccess(proj)
+			w.prevPlatOpts[proj.Name] = clonePlatformOpts(proj.Platforms)
 		}
 	}
 	return w
 }
 
-func snapshotProjectAccess(proj config.ProjectConfig) accessSnapshot {
-	opts := platformOptsForReload(proj.Platforms)
+func clonePlatformOpts(ps []config.PlatformConfig) map[string]map[string]any {
+	opts := platformOptsForReload(ps)
 	for k, v := range opts {
 		opts[k] = maps.Clone(v)
 	}
-	return accessSnapshot{
-		adminFrom: proj.AdminFrom,
-		users:     cloneUsersConfig(proj.Users),
-		platOpts:  opts,
-	}
-}
-
-func cloneUsersConfig(uc *config.UsersConfig) *config.UsersConfig {
-	if uc == nil {
-		return nil
-	}
-	cp := &config.UsersConfig{
-		DefaultRole: uc.DefaultRole,
-		Roles:       make(map[string]config.RoleConfig, len(uc.Roles)),
-	}
-	for k, v := range uc.Roles {
-		rc := config.RoleConfig{
-			UserIDs:          append([]string(nil), v.UserIDs...),
-			DisabledCommands: append([]string(nil), v.DisabledCommands...),
-		}
-		if v.RateLimit != nil {
-			rl := *v.RateLimit
-			rc.RateLimit = &rl
-		}
-		cp.Roles[k] = rc
-	}
-	return cp
+	return opts
 }
 
 func (w *configAccessWatcher) step() {
@@ -127,28 +96,43 @@ func (w *configAccessWatcher) stepLocked() {
 		if !ok || e == nil {
 			continue
 		}
-		cur := snapshotProjectAccess(proj)
-		prev, seen := w.prev[proj.Name]
-		accessChanged := !seen || prev.adminFrom != cur.adminFrom ||
-			!reflect.DeepEqual(prev.users, cur.users) ||
-			!reflect.DeepEqual(prev.platOpts, cur.platOpts)
+		curPlatOpts := clonePlatformOpts(proj.Platforms)
+		prevPlatOpts, seen := w.prevPlatOpts[proj.Name]
 
-		if (!seen && cur.adminFrom != "") || (seen && prev.adminFrom != cur.adminFrom) {
-			e.SetAdminFrom(cur.adminFrom)
+		// Compare against the live engine state rather than prev alone so an out-of-band
+		// management PATCH or explicit /reload followed by a disk revert is never skipped.
+		adminChanged := core.EngineAdminFrom(e) != strings.TrimSpace(proj.AdminFrom)
+		if adminChanged {
+			e.SetAdminFrom(proj.AdminFrom)
 		}
-		if !seen || !reflect.DeepEqual(prev.users, cur.users) {
+
+		var desiredUsers map[string]any
+		var defaultRole string
+		var roleInputs []core.RoleInput
+		if proj.Users != nil {
+			defaultRole, roleInputs = buildRoleInputs(proj.Users)
+			desiredUsers = core.SnapshotRoleInputs(defaultRole, roleInputs)
+		} else {
+			desiredUsers = map[string]any{"configured": false}
+		}
+		usersChanged := !reflect.DeepEqual(core.EngineUserRolesSnapshot(e), desiredUsers)
+		if usersChanged {
 			if proj.Users != nil {
-				e.SetUserRoles(buildUserRoleManager(proj.Users))
-			} else if seen {
+				urm := core.NewUserRoleManager()
+				urm.Configure(defaultRole, roleInputs)
+				e.SetUserRoles(urm)
+			} else {
 				e.SetUserRoles(nil)
 			}
 		}
+
 		// Always reconcile platform live options on disk edits so a management PATCH
 		// followed by a manual revert within one poll interval is never skipped.
-		e.ReloadPlatformOptions(platformOptsForReload(proj.Platforms), nil)
+		e.ReloadPlatformOptions(curPlatOpts, nil)
 
-		w.prev[proj.Name] = cur
-		if seen && accessChanged {
+		platChanged := seen && !reflect.DeepEqual(prevPlatOpts, curPlatOpts)
+		w.prevPlatOpts[proj.Name] = curPlatOpts
+		if seen && (adminChanged || usersChanged || platChanged) {
 			slog.Info("config watch: reloaded access allowlists", "project", proj.Name)
 		}
 	}

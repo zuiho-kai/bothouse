@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -281,5 +282,116 @@ func TestMgmt_PatchProjectRejectsConflictingAllowFromAliases(t *testing.T) {
 	}
 	if savedCalled || plat.AllowFrom() != "u1" {
 		t.Fatalf("conflicting alias mutated state: saved=%v allowFrom=%q", savedCalled, plat.AllowFrom())
+	}
+}
+
+type fakeStartOptsPlatform struct {
+	fakeLiveAllowPlatform
+	platType  string
+	startOpts map[string]any
+}
+
+func (p *fakeStartOptsPlatform) PlatformType() string          { return p.platType }
+func (p *fakeStartOptsPlatform) StartOptions() map[string]any  { return maps.Clone(p.startOpts) }
+
+func TestReloadPlatformOptions_SameTypeMultipleInstances(t *testing.T) {
+	p1 := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"},
+		platType:              "discord",
+		startOpts:             map[string]any{"token": "tok-a", "allow_from": "u1"},
+	}
+	p2 := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u2"},
+		platType:              "discord",
+		startOpts:             map[string]any{"token": "tok-b", "allow_from": "u2"},
+	}
+	e := NewEngine("demo", &stubAgent{}, []Platform{p1, p2}, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	key1 := PlatformInstanceBaseKey("discord", p1.startOpts)
+	key2 := PlatformInstanceBaseKey("discord", p2.startOpts)
+	if key1 == key2 {
+		t.Fatalf("distinct tokens produced identical keys: %q", key1)
+	}
+
+	e.ReloadPlatformOptions(map[string]map[string]any{
+		key1: {"token": "tok-a", "allow_from": "u1,u3"},
+		key2: {"token": "tok-b", "allow_from": "u2,u4"},
+	}, nil)
+	if p1.AllowFrom() != "u1,u3" || p2.AllowFrom() != "u2,u4" {
+		t.Fatalf("same-type reload mismatch: p1=%q p2=%q", p1.AllowFrom(), p2.AllowFrom())
+	}
+
+	// Omitting the first instance (e.g. disabled on disk) must not overwrite it with the second.
+	e.ReloadPlatformOptions(map[string]map[string]any{
+		key2: {"token": "tok-b", "allow_from": "u2,u5"},
+	}, nil)
+	if p1.AllowFrom() != "u1,u3" || p2.AllowFrom() != "u2,u5" {
+		t.Fatalf("omitted first instance overwritten: p1=%q p2=%q", p1.AllowFrom(), p2.AllowFrom())
+	}
+
+	// Identical base keys fall back to ordinal disambiguation (#0, #1).
+	dup1 := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "telegram", allowFrom: "t1"},
+		platType:              "telegram",
+		startOpts:             map[string]any{"token": "same"},
+	}
+	dup2 := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "telegram", allowFrom: "t2"},
+		platType:              "telegram",
+		startOpts:             map[string]any{"token": "same"},
+	}
+	eDup := NewEngine("dup", &stubAgent{}, []Platform{dup1, dup2}, "", LangEnglish)
+	t.Cleanup(func() { _ = eDup.Stop() })
+	dupBase := PlatformInstanceBaseKey("telegram", dup1.startOpts)
+	eDup.ReloadPlatformOptions(map[string]map[string]any{
+		dupBase + "#0": {"token": "same", "allow_from": "t1,t3"},
+		dupBase + "#1": {"token": "same", "allow_from": "t2,t4"},
+	}, nil)
+	if dup1.AllowFrom() != "t1,t3" || dup2.AllowFrom() != "t2,t4" {
+		t.Fatalf("duplicate-key ordinal reload mismatch: dup1=%q dup2=%q", dup1.AllowFrom(), dup2.AllowFrom())
+	}
+
+	// Single instance whose identifying token changed still matches the lone entry of its type.
+	single := &fakeStartOptsPlatform{
+		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"},
+		platType:              "discord",
+		startOpts:             map[string]any{"token": "tok-old"},
+	}
+	eSingle := NewEngine("single", &stubAgent{}, []Platform{single}, "", LangEnglish)
+	t.Cleanup(func() { _ = eSingle.Stop() })
+	newKey := PlatformInstanceBaseKey("discord", map[string]any{"token": "tok-new"})
+	eSingle.ReloadPlatformOptions(map[string]map[string]any{
+		newKey: {"token": "tok-new", "allow_from": "u9"},
+	}, nil)
+	if single.AllowFrom() != "u9" {
+		t.Fatalf("single instance token-change fallback = %q, want u9", single.AllowFrom())
+	}
+}
+
+func TestEngine_AdminFromAndUserRolesSnapshot(t *testing.T) {
+	e := NewEngine("demo", &stubAgent{}, nil, "", LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+
+	e.SetAdminFrom(" a1 , a2 ")
+	if got := EngineAdminFrom(e); got != "a1 , a2" {
+		t.Fatalf("EngineAdminFrom = %q, want %q", got, "a1 , a2")
+	}
+
+	emptySnap := EngineUserRolesSnapshot(e)
+	if emptySnap["configured"] != false {
+		t.Fatalf("initial EngineUserRolesSnapshot = %v, want configured=false", emptySnap)
+	}
+
+	roles := []RoleInput{
+		{Name: "guest", UserIDs: []string{"U2", "u1"}, DisabledCommands: []string{"shell"}},
+	}
+	urm := NewUserRoleManager()
+	urm.Configure("guest", roles)
+	e.SetUserRoles(urm)
+
+	want := SnapshotRoleInputs("guest", roles)
+	if !reflect.DeepEqual(EngineUserRolesSnapshot(e), want) {
+		t.Fatalf("EngineUserRolesSnapshot = %v, want %v", EngineUserRolesSnapshot(e), want)
 	}
 }

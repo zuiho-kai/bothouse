@@ -244,6 +244,9 @@ func (p *Platform) Name() string { return p.name }
 // PlatformType returns the config platform type ("cloud_web") even when p.name is customized.
 func (p *Platform) PlatformType() string { return "cloud_web" }
 
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return copyOpts(p.startOpts) }
+
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
 func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
 

@@ -234,6 +234,9 @@ func New(opts map[string]any) (core.Platform, error) {
 
 func (p *Platform) Name() string { return "qq" }
 
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
+
 func (p *Platform) Start(handler core.MessageHandler) error {
 	p.handler = handler
 

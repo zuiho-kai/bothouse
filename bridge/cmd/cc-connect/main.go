@@ -1937,19 +1937,30 @@ func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
 	return out
 }
 
-// platformOptsForReload keys active platforms by instance identity (custom cloud_web "name"
-// or platform type), skipping disabled entries so they cannot overwrite active instances.
+// platformOptsForReload keys active platforms by instance identity, skipping
+// disabled entries so they cannot overwrite active instances.
 func platformOptsForReload(ps []config.PlatformConfig) map[string]map[string]any {
-	out := make(map[string]map[string]any, len(ps))
+	active := make([]config.PlatformConfig, 0, len(ps))
+	baseKeys := make([]string, 0, len(ps))
+	baseCounts := make(map[string]int, len(ps))
 	for _, p := range ps {
 		if p.Disabled {
 			continue
 		}
-		key := p.Type
-		if p.Type == "cloud_web" {
-			if name, _ := p.Options["name"].(string); name != "" {
-				key = name
-			}
+		baseKey := core.PlatformInstanceBaseKey(p.Type, p.Options)
+		active = append(active, p)
+		baseKeys = append(baseKeys, baseKey)
+		baseCounts[baseKey]++
+	}
+	out := make(map[string]map[string]any, len(active))
+	seenBase := make(map[string]int, len(active))
+	for i, p := range active {
+		baseKey := baseKeys[i]
+		ord := seenBase[baseKey]
+		seenBase[baseKey]++
+		key := baseKey
+		if baseCounts[baseKey] > 1 {
+			key = fmt.Sprintf("%s#%d", baseKey, ord)
 		}
 		out[key] = p.Options
 	}
@@ -2228,7 +2239,7 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 	return result, nil
 }
 
-func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
+func buildRoleInputs(uc *config.UsersConfig) (string, []core.RoleInput) {
 	var roles []core.RoleInput
 	for name, rc := range uc.Roles {
 		var rlCfg *core.RateLimitCfg
@@ -2256,6 +2267,11 @@ func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
 	if uc.DefaultRole != "" {
 		defaultRole = uc.DefaultRole
 	}
+	return defaultRole, roles
+}
+
+func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
+	defaultRole, roles := buildRoleInputs(uc)
 	urm := core.NewUserRoleManager()
 	urm.Configure(defaultRole, roles)
 	return urm

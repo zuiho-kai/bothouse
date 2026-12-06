@@ -163,6 +163,9 @@ func (p *WSPlatform) generateReqID(prefix string) string {
 
 func (p *WSPlatform) Name() string { return "wecom" }
 
+// StartOptions returns a clone of the options this instance started with.
+func (p *WSPlatform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
+
 func (p *WSPlatform) Start(handler core.MessageHandler) error {
 	p.handler = handler
 	p.ctx, p.cancel = context.WithCancel(context.Background())

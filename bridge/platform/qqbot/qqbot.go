@@ -208,6 +208,9 @@ func (p *Platform) ReloadOptions(opts map[string]any) []string {
 
 func (p *Platform) Name() string { return "qqbot" }
 
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
+
 // Start connects to the QQ Bot gateway and begins receiving events.
 func (p *Platform) Start(handler core.MessageHandler) error {
 	p.handler = handler

@@ -223,6 +223,9 @@ func (p *Platform) ReloadOptions(opts map[string]any) []string {
 
 func (p *Platform) Name() string { return "wecom" }
 
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
+
 func (p *Platform) wecomAPIURL(path string, query url.Values) string {
 	base := strings.TrimRight(strings.TrimSpace(p.apiBaseURL), "/")
 	if base == "" {

@@ -1,6 +1,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -507,36 +509,165 @@ func hasRunningPlatform(e *Engine, platType string) bool {
 	return false
 }
 
-// ReloadPlatformOptions hands each running platform its options from the reloaded config
-// (keyed by platform instance name or platform type). It returns "<key>.<opt>" for every change
-// that needs a restart; a platform without OptionsReloader reports "<key>" when its options changed at all.
-func (e *Engine) ReloadPlatformOptions(byType map[string]map[string]any, started map[string]map[string]any) []string {
-	typeCount := make(map[string]int, len(e.platforms))
-	for _, p := range e.platforms {
-		typeCount[platformConfigType(p)]++
-	}
-	var restart []string
-	for _, p := range e.platforms {
-		cfgType := platformConfigType(p)
-		instKey := p.Name()
-		opts, ok := byType[instKey]
-		if !ok && instKey != cfgType && typeCount[cfgType] == 1 {
-			opts, ok = byType[cfgType]
+// StartOptionsProvider is optionally implemented by platforms that retain their
+// startup options so reload dispatch can match each running instance stably.
+type StartOptionsProvider interface {
+	StartOptions() map[string]any
+}
+
+var platformIdentityKeys = []string{
+	"agent_id",
+	"app_id",
+	"app_token",
+	"base_url",
+	"bot_id",
+	"bot_token",
+	"callback_path",
+	"corp_id",
+	"domain",
+	"dsh_member_name",
+	"guild_id",
+	"http_url",
+	"listen",
+	"mode",
+	"port",
+	"token",
+	"transport",
+	"webhook_path",
+	"ws_url",
+	LocalDSHRoomOption,
+}
+
+// platformIdentityHashChars is the short hex prefix of SHA-256 used to identify
+// platform instances without exposing secrets in map keys or restart notices.
+// source: 6-byte SHA-256 prefix provides collision-safe per-project instance keys.
+const platformIdentityHashChars = 12
+
+// PlatformInstanceBaseKey returns a deterministic instance key for a platform
+// configuration based on its explicit name or immutable identity options,
+// falling back to the normalized platform type.
+func PlatformInstanceBaseKey(platType string, opts map[string]any) string {
+	normType := strings.ToLower(strings.TrimSpace(platType))
+	if opts != nil {
+		if name, _ := opts["name"].(string); strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name)
 		}
+		h := sha256.New()
+		hasField := false
+		for _, k := range platformIdentityKeys {
+			v, ok := opts[k]
+			if !ok || v == nil {
+				continue
+			}
+			s := strings.TrimSpace(fmt.Sprint(v))
+			if s == "" {
+				continue
+			}
+			if !hasField {
+				h.Write([]byte(normType))
+				h.Write([]byte{0})
+				hasField = true
+			}
+			h.Write([]byte(k))
+			h.Write([]byte{'='})
+			h.Write([]byte(s))
+			h.Write([]byte{0})
+		}
+		if hasField {
+			sum := hex.EncodeToString(h.Sum(nil))
+			return normType + "#" + sum[:platformIdentityHashChars]
+		}
+	}
+	return normType
+}
+
+func platformInstanceLookupKey(p Platform) (cfgType, baseKey string) {
+	cfgType = strings.ToLower(strings.TrimSpace(platformConfigType(p)))
+	if sp, ok := p.(StartOptionsProvider); ok {
+		return cfgType, PlatformInstanceBaseKey(cfgType, sp.StartOptions())
+	}
+	if name := strings.TrimSpace(p.Name()); name != "" && !strings.EqualFold(name, cfgType) {
+		return cfgType, name
+	}
+	return cfgType, cfgType
+}
+
+func lookupPlatformOptions(m map[string]map[string]any, p Platform, cfgType, baseKey string, baseOrd, baseCount, typeCount int) (map[string]any, bool) {
+	if len(m) == 0 {
+		return nil, false
+	}
+	if baseCount > 1 {
+		opts, ok := m[fmt.Sprintf("%s#%d", baseKey, baseOrd)]
+		return opts, ok
+	}
+	if opts, ok := m[baseKey]; ok {
+		return opts, true
+	}
+	if name := strings.TrimSpace(p.Name()); name != "" && name != baseKey {
+		if opts, ok := m[name]; ok {
+			return opts, true
+		}
+	}
+	if typeCount != 1 {
+		return nil, false
+	}
+	if opts, ok := m[cfgType]; ok {
+		return opts, true
+	}
+	var matched map[string]any
+	matchCount := 0
+	prefix := cfgType + "#"
+	for k, v := range m {
+		if strings.HasPrefix(k, prefix) {
+			matched = v
+			matchCount++
+		}
+	}
+	if matchCount == 1 {
+		return matched, true
+	}
+	return nil, false
+}
+
+// ReloadPlatformOptions hands each running platform its options from the reloaded config
+// (keyed by platform instance identity or platform type). It returns "<key>.<opt>" for every change
+// that needs a restart; a platform without OptionsReloader reports "<key>" when its options changed at all.
+func (e *Engine) ReloadPlatformOptions(byInstance map[string]map[string]any, started map[string]map[string]any) []string {
+	typeCount := make(map[string]int, len(e.platforms))
+	baseCount := make(map[string]int, len(e.platforms))
+	type platformKeyMeta struct {
+		cfgType string
+		baseKey string
+	}
+	metas := make([]platformKeyMeta, len(e.platforms))
+	for i, p := range e.platforms {
+		cfgType, baseKey := platformInstanceLookupKey(p)
+		metas[i] = platformKeyMeta{cfgType: cfgType, baseKey: baseKey}
+		typeCount[cfgType]++
+		baseCount[baseKey]++
+	}
+	seenBase := make(map[string]int, len(e.platforms))
+	seenType := make(map[string]int, len(e.platforms))
+	var restart []string
+	for i, p := range e.platforms {
+		meta := metas[i]
+		baseOrd := seenBase[meta.baseKey]
+		seenBase[meta.baseKey]++
+		typeOrd := seenType[meta.cfgType]
+		seenType[meta.cfgType]++
+
+		opts, ok := lookupPlatformOptions(byInstance, p, meta.cfgType, meta.baseKey, baseOrd, baseCount[meta.baseKey], typeCount[meta.cfgType])
 		if !ok {
 			continue
 		}
-		var startOpts map[string]any
-		if started != nil {
-			if s, sOK := started[instKey]; sOK {
-				startOpts = s
-			} else if instKey != cfgType && typeCount[cfgType] == 1 {
-				startOpts = started[cfgType]
-			}
-		}
-		keyPrefix := instKey
+		startOpts, _ := lookupPlatformOptions(started, p, meta.cfgType, meta.baseKey, baseOrd, baseCount[meta.baseKey], typeCount[meta.cfgType])
+
+		keyPrefix := strings.TrimSpace(p.Name())
 		if keyPrefix == "" {
-			keyPrefix = cfgType
+			keyPrefix = meta.cfgType
+		}
+		if typeCount[meta.cfgType] > 1 && strings.EqualFold(keyPrefix, meta.cfgType) {
+			keyPrefix = fmt.Sprintf("%s#%d", keyPrefix, typeOrd)
 		}
 		if r, ok := p.(OptionsReloader); ok {
 			for _, k := range r.ReloadOptions(opts) {
@@ -643,6 +774,21 @@ func (e *Engine) SetUserRoles(urm *UserRoleManager) {
 		e.userRoles.Stop()
 	}
 	e.userRoles = urm
+}
+
+// EngineUserRolesSnapshot returns a normalized snapshot of the engine's currently applied user role policies.
+func EngineUserRolesSnapshot(e *Engine) map[string]any {
+	e.userRolesMu.RLock()
+	urm := e.userRoles
+	e.userRolesMu.RUnlock()
+	return urm.Snapshot()
+}
+
+// EngineAdminFrom returns the engine's currently applied admin allowlist string.
+func EngineAdminFrom(e *Engine) string {
+	e.userRolesMu.RLock()
+	defer e.userRolesMu.RUnlock()
+	return e.adminFrom
 }
 
 // SetAdminFrom sets the admin allowlist for privileged commands.
