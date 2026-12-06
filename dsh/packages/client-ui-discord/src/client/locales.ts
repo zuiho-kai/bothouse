@@ -5,7 +5,10 @@ export const NS = 'discord-channels'
 
 /** Simplified Chinese dictionary and key source. */
 export const zh = {
-  headMembers: '{count} 个角色',
+  // #2422 顶栏（认可稿 .top .sub / .tabs / .btn.pri）。
+  headMembers: '{ai} 个 AI · {humans} 个人',
+  headTabChat: '对话',
+  inviteAi: '＋ 邀请 AI',
   headBusy: '{names} 在忙',
   headLead: '当前主角色',
   headTeam: '队友忙闲',
@@ -536,6 +539,7 @@ export const zh = {
   statusOffline: '离线',
   statusWorking: '在干活',
   statusIdle: '空闲',
+  sideMembers: '成员 · {count} 在线',
   gearLabel: '设置',
   gearLabelInbox: '设置，{count} 项待回复',
   gearAddMember: '添加成员',
@@ -561,7 +565,9 @@ export const zh = {
 
 /** English dictionary. */
 export const en: Record<keyof typeof zh, string> = {
-  headMembers: '{count} roles',
+  headMembers: 'AI {ai} · Humans {humans}',
+  headTabChat: 'Chat',
+  inviteAi: '+ Invite AI',
   headBusy: '{names} at work',
   headLead: 'Current primary role',
   headTeam: 'Teammates busy or idle',
@@ -1091,6 +1097,7 @@ export const en: Record<keyof typeof zh, string> = {
   statusOffline: 'Offline',
   statusWorking: 'Working',
   statusIdle: 'Idle',
+  sideMembers: 'Members · {count} online',
   gearLabel: 'Settings',
   gearLabelInbox: 'Settings, {count} waiting for you',
   gearAddMember: 'Add member',

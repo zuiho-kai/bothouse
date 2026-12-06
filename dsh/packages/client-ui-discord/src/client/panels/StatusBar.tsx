@@ -73,7 +73,9 @@ export function StatusBar({ state, members, memberQuota, t }: {
   const connText = phase === 'ready' ? t('statusConnected') : phase === 'reconnecting' ? t('statusReconnecting') : phase === 'loading' || phase === 'idle' ? t('statusConnecting') : t('statusDisconnected')
   const room = state.rooms.find(r => r.id === state.roomId)
   const folder = room?.workspace_path
-  const lead = members.find(m => m.id === (state.effectiveLeadId ?? state.leadId))
+  // Same pick as the left rail's lead card (ChannelsPage leadId): the channel's own lead first.
+  const leadId = room?.lead_id != null ? room.lead_id : state.effectiveLeadId ?? state.leadId
+  const lead = members.find(m => m.id === leadId)
   const leadModel = modelName(lead)
   const openMember = agents.find(m => m.id === open)
 
