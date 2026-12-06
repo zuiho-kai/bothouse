@@ -74,7 +74,7 @@ With three or four terminals open on different AIs, you copy plans and errors be
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/info/flow-en-night.jpg" />
-  <img src="docs/assets/readme/info/flow-en-day.jpg" width="960" alt="How one job gets done: 1 you say one thing; 2 the team-lead AI writes a handoff carrying your exact words and what done looks like; 3 the work happens in its own channel while your chat keeps going, with progress checked every 10 minutes; 4 the result is handed back with proof and checked, and missing items are sent back" />
+  <img src="docs/assets/readme/info/flow-en-day.jpg" width="960" alt="Four ways multi-AI work breaks down and what you get with BotHouse: fake fixes become working code with real test output or screenshots; stalled long jobs resume, fail over on rate limits, and respect spending caps; copy-pasting or colliding edits become clean isolated parallel work; terminal log spam becomes a clean thread with results, proof, and decisions. Proven on this repo with 104 releases and 2,000+ merged PRs." />
 </picture>
 
 - **Chat and work are separate**: discussion stays in the main channel. Jobs over about 10 minutes, or that change code or run tests, go to their own workspace with your original words and what "done" looks like — a workspace is simply a separate channel plus a separate code branch, so jobs never step on each other. You only hear back when a decision needs you (scope changes, spending money) or the job is done.

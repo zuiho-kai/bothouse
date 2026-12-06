@@ -74,7 +74,7 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/info/flow-zh-night.jpg" />
-  <img src="docs/assets/readme/info/flow-zh-day.jpg" width="960" alt="一件活怎么做完：1 你说一句；2 主 AI 写好交接，带上你的原话和做成什么样算好；3 在单独的工作频道里干活，聊天照常，每 10 分钟自动看一次进展；4 交回结果附证据，查过才算完，漏项会被打回" />
+  <img src="docs/assets/readme/info/flow-zh-day.jpg" width="960" alt="多 AI 协作的四个痛点与结果对照：嘴上说改好但不能用，变为自带测试输出或截图、逐条验过跑通的结果；长任务卡住白等，变为自动续推、限流接手、预算封顶且手机一键确认；多窗口来回搬运或互相覆盖，变为独立并行互不冲突；工具日志刷屏，变为对话干净只看结论与拍板项。本仓库已交付 104 个版本、2,000+ 已合并 PR。" />
 </picture>
 
 - **聊天与执行分离**：讨论留在主频道。预计超过 10 分钟、需要改代码或跑测试的任务，主 AI 会附上你的原话和验收标准，交给独立的工作区执行——工作区就是一个单独的频道加一条单独的代码分支，互不干扰。只有需要你决策（如调整范围、产生费用）或任务完成时，才会回到主频道通知你。
