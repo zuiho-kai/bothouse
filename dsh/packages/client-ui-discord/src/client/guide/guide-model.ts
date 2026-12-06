@@ -5,7 +5,7 @@
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import type { CliCheck, CliStatus } from './cli-source.ts'
 
-/** The four listed first (DSH CLI since 12-04); Gemini CLI only when it is installed here (user 12-03); the rest under 更多命令行. */
+/** The four listed first (DSH CLI since 12-04); the rest under 更多命令行. Gemini CLI is not shown any more (user 12-06: Google stopped serving personal accounts; the adapter stays). */
 export const GUIDE_CLIS = ['claude', 'codex', 'antigravity', 'dsh'] as const
 
 /** = dsh/collab/roster.mjs CLI_NAMES; the check's `all[].label` wins when it has one. */
@@ -15,7 +15,7 @@ export const CLI_LABEL: Readonly<Record<string, string>> = {
 
 /** Each CLI's own icon, as served from dsh/collab/avatars (the old page's BRAND + avatarFamily for a cli). */
 const BRAND_OF: Readonly<Record<string, string>> = {
-  claude: 'brand-claude', codex: 'brand-openai', dsh: 'brand-deepseek', deepseek: 'brand-deepseek', gemini: 'brand-gemini', antigravity: 'brand-gemini', grok: 'brand-grok',
+  claude: 'brand-claude', codex: 'brand-openai', dsh: 'brand-deepseek', deepseek: 'brand-deepseek', gemini: 'brand-gemini', antigravity: 'brand-antigravity', grok: 'brand-grok',
   opencode: 'brand-opencode', cursor: 'brand-cursor', copilot: 'brand-copilot', kimi: 'brand-kimi', qoder: 'brand-qoder', iflow: 'brand-iflow', pi: 'brand-pi', workbuddy: 'brand-workbuddy',
 }
 
@@ -54,16 +54,18 @@ export function cliCard(check: CliCheck | null, members: readonly ChannelMember[
   return { cli, label, kind: 'ready', member }
 }
 
-/** The rows listed first: the four, plus Gemini CLI when it is installed. */
+/** The rows listed first: the four. */
 export function cliCards(check: CliCheck | null, members: readonly ChannelMember[]): CliCard[] {
-  const gem = (check?.all ?? check?.clis)?.some(c => c.cli === 'gemini' && c.installed) === true
-  return [...GUIDE_CLIS, ...(gem ? ['gemini'] : [])].map(cli => cliCard(check, members, cli))
+  return GUIDE_CLIS.map(cli => cliCard(check, members, cli))
 }
+
+/** Supported by the bridge but not offered in the guide (user 12-06「接入代码先保留吧 只是不展示了」). */
+const HIDDEN_CLIS: ReadonlySet<string> = new Set(['gemini'])
 
 /** 更多命令行: every other CLI the bridge supports. */
 export function moreCards(check: CliCheck | null, members: readonly ChannelMember[]): CliCard[] {
   const top = new Set(cliCards(check, members).map(c => c.cli))
-  return (check?.all ?? []).filter(a => !top.has(a.cli)).map(a => cliCard(check, members, a.cli))
+  return (check?.all ?? []).filter(a => !top.has(a.cli) && !HIDDEN_CLIS.has(a.cli)).map(a => cliCard(check, members, a.cli))
 }
 
 /** Someone (the owner or a member) has said something in this channel; system notices do not count. */

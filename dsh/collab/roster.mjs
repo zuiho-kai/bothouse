@@ -15,13 +15,14 @@ const MODEL_LIST_TIMEOUT_MS = 5_000;
 /**
  * Local CLI agents a member may run as (task spec 2026-10-23: cli: 'claude' | 'codex' | 'gemini'). #2279 (user
  * 12-03「应该是codex cli和antigravity cli吧」): Antigravity CLI (`agy`, the bridge's agent_type antigravity) too;
- * the defaults are Claude Code, Codex CLI, Antigravity CLI, Gemini CLI only when installed.
+ * the defaults are Claude Code, Codex CLI, Antigravity CLI. Gemini CLI stays here so its adapter and an old member keep
+ * working, but it is not added by itself nor listed (user 12-06「接入代码先保留吧 只是不展示了」, AUTO_CLIS).
  */
 export const CLIS = ['claude', 'codex', 'antigravity', 'gemini'];
 // #2380: the CLIs that join the channel by themselves once installed (logged in or not). DSH CLI is found by the
 // bridge (its agent type dsh, also inside the DSH desktop app), not by a PATH lookup like CLIS; it joined the
-// guide's four on 12-04 but stayed off this list, so it waited for 连接 while Gemini CLI joined by itself.
-export const AUTO_CLIS = [...CLIS, 'dsh'];
+// guide's four on 12-04 but stayed off this list, so it waited for 连接 while Gemini CLI joined by itself (Gemini CLI no longer does, 12-06).
+export const AUTO_CLIS = [...CLIS.filter(cli => cli !== 'gemini'), 'dsh'];
 /** A CLI member's automatic name (also the name it is given when seeded on the first start): the product's own name. */
 export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI' };
 /**
@@ -201,7 +202,7 @@ export class Roster {
   /**
    * Plugin-only installs (`dsh plugin add bothouse-dsh`) have no setup wizard: on the very first start,
    * with no member ever stored, add a DSH member (DSH's own default model, no persona) and one member per
-   * local CLI found (Claude Code / Codex CLI / Antigravity CLI / Gemini CLI), so the channel works with one click (user 11-19「一键就能装上
+   * local CLI found (Claude Code / Codex CLI / Antigravity CLI), so the channel works with one click (user 11-19「一键就能装上
    * 自动识别用户本地的cli…人设 名字 头像啥的都进阶玩法」). Avatars stay empty: the page draws each one's
    * software icon from its cli / name (client avatars.ts matchAvatarSlug). The DSH member is the primary role.
    * Runs once (marker file); a channel that ever had members, or the wizard's roles, is left alone.
