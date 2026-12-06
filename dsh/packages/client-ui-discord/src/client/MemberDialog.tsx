@@ -38,15 +38,21 @@ export interface MemberDialogProps {
 
 const SEP = '\u0000'
 
-/** CLI choices offered for a local-CLI member, in display order (user request 2026-10-23). */
-const CLI_CHOICES: readonly { readonly cli: string; readonly label: string }[] = [
+/**
+ * CLI choices offered for a local-CLI member, in display order (user request 2026-10-23). #2424: Google stopped
+ * serving Gemini CLI to personal Google accounts on 2026-06-18 and points them to Antigravity CLI (agy); the
+ * collab roster already runs antigravity, so it is offered here and Gemini CLI goes last, marked as needing a paid
+ * API key (https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/).
+ */
+const CLI_CHOICES: readonly { readonly cli: string; readonly label: string; readonly note?: 'memberCliPaidKey' }[] = [
   { cli: 'claude', label: 'Claude Code' },
   { cli: 'codex', label: 'Codex' },
-  { cli: 'gemini', label: 'Gemini' },
+  { cli: 'antigravity', label: 'Antigravity' },
+  { cli: 'gemini', label: 'Gemini', note: 'memberCliPaidKey' },
 ]
 
 /** Roles offered when adding a member (#1798): DSH first, then the local CLIs. */
-const ROLE_CHOICES: readonly { readonly cli: string; readonly label: string }[] = [
+const ROLE_CHOICES: readonly { readonly cli: string; readonly label: string; readonly note?: 'memberCliPaidKey' }[] = [
   { cli: '', label: 'DSH' },
   ...CLI_CHOICES,
 ]
@@ -190,14 +196,14 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           <div className={css.field} role="radiogroup" aria-label={t('memberRole')}>
             <span>{clis === undefined ? t('memberCliLoading') : t('memberRole')}</span>
             <span className={css.choiceRow}>
-              {ROLE_CHOICES.map(({ cli: id, label }) => {
+              {ROLE_CHOICES.map(({ cli: id, label, note }) => {
                 const found = id === '' ? undefined : clis?.find(l => l.cli === id)
                 const missing = id !== '' && found === undefined
                 return (
                   <label key={id || 'dsh'} className={css.choice} title={found?.path}>
                     <input type="radio" name="member-role" value={id || 'dsh'} checked={id === '' ? type === 'dsh' : type === 'cli' && cli === id} disabled={missing}
                       onChange={() => { setType(id === '' ? 'dsh' : 'cli'); setCli(id); setError(undefined) }} />
-                    {missing && clis !== undefined ? `${label} (${t('memberCliMissing')})` : label}
+                    {missing && clis !== undefined ? `${label} (${t('memberCliMissing')})` : note ? `${label} (${t(note)})` : label}
                   </label>
                 )
               })}
@@ -258,12 +264,12 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           <div className={css.field} role="radiogroup" aria-label={t('memberCli')}>
             <span>{clis === undefined ? t('memberCliLoading') : t('memberCli')}</span>
             <span className={css.choiceRow}>
-              {CLI_CHOICES.map(({ cli: id, label }) => {
+              {CLI_CHOICES.map(({ cli: id, label, note }) => {
                 const found = clis?.find(l => l.cli === id)
                 return (
                   <label key={id} className={css.choice} title={found?.path}>
                     <input type="radio" name="member-cli" value={id} checked={cli === id} disabled={found === undefined} onChange={() => { setCli(id) }} />
-                    {found === undefined && clis !== undefined ? `${label} (${t('memberCliMissing')})` : label}
+                    {found === undefined && clis !== undefined ? `${label} (${t('memberCliMissing')})` : note ? `${label} (${t(note)})` : label}
                   </label>
                 )
               })}

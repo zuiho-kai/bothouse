@@ -364,6 +364,7 @@ export const zh = {
   memberCli: '本机 CLI',
   memberCliLoading: '正在检测本机 CLI…',
   memberCliMissing: '未检测到',
+  memberCliPaidKey: '需付费 API key',
   // 档位名照 DSH 原生 /permission 选择器（@deepseek-ai/dsh-client-ui-permission-presets 中文标签）；完全权限说明照它的风险提示
   memberPermission: '权限',
   permissionReadOnly: '仅可查看',
@@ -913,6 +914,7 @@ export const en: Record<keyof typeof zh, string> = {
   memberCli: 'Local CLI',
   memberCliLoading: 'Detecting CLIs on this machine…',
   memberCliMissing: 'not found',
+  memberCliPaidKey: 'paid API key only',
   memberPermission: 'Permission',
   permissionReadOnly: 'Read Only',
   permissionWorkspaceWrite: 'Workspace Write',

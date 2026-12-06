@@ -35,16 +35,14 @@
 <text x="229" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">Claude Code</text>
 <rect x="340" y="570" width="64" height="30" rx="7" fill="#322c27"/>
 <text x="351" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">Codex</text>
-<rect x="412" y="570" width="106" height="30" rx="7" fill="#322c27"/>
-<text x="423" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">Gemini CLI</text>
-<rect x="526" y="570" width="89" height="30" rx="7" fill="#322c27"/>
-<text x="537" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">OpenCode</text>
-<rect x="623" y="570" width="47" height="30" rx="7" fill="#322c27"/>
-<text x="634" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">DSH</text>
-<rect x="678" y="570" width="114" height="30" rx="7" fill="#322c27"/>
-<text x="689" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">Antigravity</text>
-<rect x="800" y="570" width="30" height="30" rx="7" fill="#322c27"/>
-<text x="811" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">…</text>
+<rect x="412" y="570" width="114" height="30" rx="7" fill="#322c27"/>
+<text x="423" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">Antigravity</text>
+<rect x="534" y="570" width="89" height="30" rx="7" fill="#322c27"/>
+<text x="545" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">OpenCode</text>
+<rect x="631" y="570" width="47" height="30" rx="7" fill="#322c27"/>
+<text x="642" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">DSH</text>
+<rect x="686" y="570" width="30" height="30" rx="7" fill="#322c27"/>
+<text x="697" y="590" font-size="13.5" font-weight="600" fill="#ffe9d2" text-anchor="start" font-family="ui-monospace,'SF Mono',Menlo,Consolas,monospace">…</text>
 <line x1="468" y1="472" x2="468" y2="514" stroke="#d6c6b4" stroke-width="2" marker-start="url(#ah)" marker-end="url(#ah)"/>
 <text x="478" y="500" font-size="12" font-weight="500" fill="#a59a8f" text-anchor="start">run</text>
 <line x1="194" y1="226" x2="250" y2="226" stroke="#d6c6b4" stroke-width="2" marker-end="url(#ah)"/>

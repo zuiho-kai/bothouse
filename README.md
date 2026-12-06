@@ -32,7 +32,7 @@
 
 <p align="center"><sub>3-minute walkthrough: <a href="https://x.com/amber_ai_lab/status/2115798143011008545">watch the full handoff, parallel edits and review</a></sub></p>
 
-BotHouse is an open-source program that runs on your own computer. It brings the AI coding assistants you already have — Claude Code, Codex, Gemini, DeepSeek and other command-line tools (CLIs below) — into one chat and turns them into a small team that splits its own work: a lead AI breaks the job down and hands it out, the others change code and run tests in their own workspaces, and when they are done a different AI that did not write the code checks the result against your original words. The whole team shares one memory, stored as notes on your computer.
+BotHouse is an open-source program that runs on your own computer. It brings the AI coding assistants you already have — Claude Code, Codex, Antigravity, DeepSeek and other command-line tools (CLIs below) — into one chat and turns them into a small team that splits its own work: a lead AI breaks the job down and hands it out, the others change code and run tests in their own workspaces, and when they are done a different AI that did not write the code checks the result against your original words. The whole team shares one memory, stored as notes on your computer.
 
 No server, no new subscription, no config files to write: download the installer and open your browser.
 
@@ -97,9 +97,9 @@ Tokens are the units AI usage is billed in. BotHouse adds no usage of its own, a
 
 ### Reuse the tools and subscriptions you have
 
-BotHouse only coordinates on your own computer: no third-party server, no markup on API calls. Claude Code, Codex CLI, Gemini CLI, Antigravity CLI, DSH, OpenCode, Cursor Agent, GitHub Copilot, Kimi, Qoder, iFlow, Pi, Grok and custom OpenAI-compatible APIs all plug in directly.
+BotHouse only coordinates on your own computer: no third-party server, no markup on API calls. Claude Code, Codex CLI, Antigravity CLI, DSH, OpenCode, Cursor Agent, GitHub Copilot, Kimi, Qoder, iFlow, Pi, Grok and custom OpenAI-compatible APIs all plug in directly. Gemini CLI serves only paid API keys since June 2026; personal Google accounts should use Antigravity instead.
 
-- **Multiple accounts and rate-limit handover**: Claude Code, Codex and Gemini CLI can each hold several accounts with separate login folders, switched in one click from the web page. When a member is cooling down from a rate limit, its job is handed to a free member.
+- **Multiple accounts and rate-limit handover**: Claude Code and Codex can each hold several accounts with separate login folders, switched in one click from the web page. When a member is cooling down from a rate limit, its job is handed to a free member.
 - **A team from one tool**: with just one Codex, Claude Code or DeepSeek account you can still create separate roles — writer, debugger, reviewer — each with its own session and job. See [A team from one CLI](docs/single-cli-team.en.md).
 
 ### Shared memory in local Markdown
