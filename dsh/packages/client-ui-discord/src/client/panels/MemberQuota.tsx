@@ -15,8 +15,8 @@ export const QUOTA_CLIS: ReadonlySet<string> = new Set(['claude', 'codex'])
 const MINUTE = 60 // seconds
 const HOUR = 3600 // seconds
 const DAY = 86400 // seconds
-const LOW = 20 // percent left; page.html quotaSection's red bar
-const MID = 50 // percent left; page.html quotaSection's amber bar
+export const LOW = 20 // percent left; page.html quotaSection's red bar
+export const MID = 50 // percent left; page.html quotaSection's amber bar
 
 /** page.html fmtLeft: minutes under an hour, hours (and minutes) under a day, else days (and hours). */
 export function fmtLeft(sec: number, t: T): string {

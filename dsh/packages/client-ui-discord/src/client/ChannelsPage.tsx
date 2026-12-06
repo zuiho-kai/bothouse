@@ -33,6 +33,7 @@ import { DevicesLink } from './panels/DevicesLink.tsx'
 import { GearMenu } from './panels/GearMenu.tsx'
 import { JoinBar } from './panels/JoinBar.tsx'
 import { QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
+import { StatusBar } from './panels/StatusBar.tsx'
 import { peopleOf } from './panels/people.ts'
 import { Avatar, memberLook } from './Avatar.tsx'
 import { HeadTeam, headTeam } from './HeadTeam.tsx'
@@ -1345,7 +1346,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   })
   const pendingPerms = state.messages.filter(pendingPermission)
   const questions = openQuestions(state.tasks ?? [], channelRooms)
-  const channelActive = room === undefined ? 0 : state.rooms.filter(r => channelRooms.has(r.id)).reduce((n, r) => n + (r.active ?? 0), 0)
   const mention = activeMention(draft, caret)
   const candidates = mention === undefined || mention.start === dismissedAt ? [] : rankMembers(visibleMembers, mention.query)
   const popupOpen = mention !== undefined && candidates.length > 0
@@ -1720,8 +1720,11 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     <div className={[css.page, roomsHidden ? css.roomsHidden : '', membersHidden ? css.membersHidden : '', boardOpen ? css.panelOpen : ''].filter(Boolean).join(' ')} data-dc-scheme={scheme}>
       {drawer !== undefined && <button className={css.drawerBackdrop} aria-label={t('closeDrawer')} onClick={() => setDrawer(undefined)} />}
       <nav ref={roomsRef} className={drawer === 'rooms' ? `${css.rooms} ${css.drawerOpen}` : css.rooms} aria-label={t('rooms')} role={drawer === 'rooms' ? 'dialog' : undefined} aria-modal={drawer === 'rooms' ? true : undefined} tabIndex={drawer === 'rooms' ? -1 : undefined}>
+        {/* #2422 认可稿（12-06「可以的 改吧」）.brand：左栏顶部是 BotHouse 品牌行。 */}
+        <div className={css.brand}><span className={css.brandLogo} aria-hidden>B</span><b className={css.brandName}>BotHouse</b></div>
         {/* 白色方案：左栏顶部置顶当前主角色（总管）卡，和右上胶囊同一份状态；没有总管时显示兜底文字。 */}
         {/* 没设主角色时，频道设置在收起的活动栏里，新用户找不到：卡片本身就是去频道设置选主角色的入口。 */}
+        {/* #2422：换肤后缩成品牌行下的一行（名字 + 主角色·状态），点它照旧进频道设置选主角色。 */}
         <div className={css.leadCard} role="group" aria-label={t('leadCard')}>
           <button
             ref={leadCardRef}
@@ -1731,11 +1734,11 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             title={`${lead === undefined ? leadStatus : `${lead.name} · ${leadStatus}`}\n${t('leadCardChange')}`}
             onClick={() => { settingsReturnRef.current = leadCardRef.current; setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }}
           >
-            {lead !== undefined && <Avatar id={lead.id} name={lead.name} avatar={lead.avatar} avatarVersion={lead.avatarVersion} {...memberLook(lead)} />}
+            {lead !== undefined && <Avatar id={lead.id} name={lead.name} avatar={lead.avatar} avatarVersion={lead.avatarVersion} {...memberLook(lead)} small />}
             <span className={css.leadCardText}>
               <span className={css.leadCardName}>{lead?.name ?? t('headLead')}</span>
               <span className={css.leadCardStatus}>{t('leadPinned')} · {leadStatus}</span>
-              <span className={css.leadCardHint}>{leadId == null ? t('leadCardSet') : t('leadCardHint')}</span>
+              {leadId == null && <span className={css.leadCardHint}>{t('leadCardSet')}</span>}
             </span>
           </button>
         </div>
@@ -1798,6 +1801,32 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </div>
           )
         })}
+        {/* #2422 认可稿 .mem：频道下面列本频道的 AI 成员，头像带状态点，右侧写在干活/空闲/未登录/离线；点一行同右栏成员列表（@ 进输入框）。 */}
+        {(() => {
+          const agents = visibleMembers.filter(m => m.kind !== 'human')
+          if (agents.length === 0) return null
+          const working = new Set(Object.values(state.thinking).flat())
+          const statusOf = (m: ChannelMember): 'working' | 'login' | 'offline' | 'idle' =>
+            working.has(m.id) ? 'working' : m.login !== undefined ? 'login' : !m.online ? 'offline' : 'idle'
+          const label = { working: t('statusWorking'), login: t('statusNeedsLogin'), offline: t('statusOffline'), idle: t('statusIdle') } as const
+          return (
+            <>
+              <div className={css.groupHead}>
+                <h3 className={css.groupTitle}>{t('sideMembers', { count: String(agents.filter(m => statusOf(m) === 'working' || statusOf(m) === 'idle').length) })}</h3>
+              </div>
+              {agents.map((m) => {
+                const status = statusOf(m)
+                return (
+                  <button key={m.id} type="button" className={`${css.room} ${css.sideMember}`} data-side-member={m.id} data-status={status} title={`${m.name} · ${label[status]}`} onClick={() => { pickFromList(m) }}>
+                    <span className={css.sideMemberAvatar}><Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small /><span className={css.sideMemberDot} aria-hidden /></span>
+                    <span className={css.roomLabel}>{m.name}</span>
+                    <small className={css.sideMemberStatus}>{label[status]}</small>
+                  </button>
+                )
+              })}
+            </>
+          )
+        })()}
         <div className={`${css.groupHead} ${css.dmHead}`}>
           <h3 className={css.groupTitle}>{t('dmGroup')}</h3>
           {startDm !== undefined && <button type="button" className={css.iconButton} title={t('dmNew')} aria-label={t('dmNew')} aria-expanded={dmPicker} onClick={() => { setDmPicker(!dmPicker) }}>+</button>}
@@ -1864,19 +1893,21 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           {/* 体检 #1/#4: the member count opens the member list; a private chat shows neither it nor the board. */}
           {dmWith === undefined && (
             <button type="button" className={css.headMeta} title={t('showMembersList')} onClick={openActivity}>
-              {/* #1616 (Fable #21: 「3 位成员」 for two roles the person made): the count is the roles; the list still shows everyone. */}
-              {t('headMembers', { count: visibleMembers.filter(m => m.kind !== 'human').length })}
-              {channelActive > 0 && <> · {t('activeTasks', { count: channelActive })}</>}
+              {/* #2422 认可稿 .top .sub「4 个 AI · 1 个人」；在跑的件数挪到「任务板」页签上的数字。 */}
+              {t('headMembers', { ai: visibleMembers.filter(m => m.kind !== 'human').length, humans: visibleMembers.filter(m => m.kind === 'human').length })}
             </button>
           )}
+          {/* #2422 认可稿 .tabs：对话 = 当前聊天；任务板 = 原任务板入口，点开行为不变。 */}
+          {dmWith === undefined && <span className={css.headTab} aria-current="page">{t('headTabChat')}</span>}
+          {dmWith === undefined && <TaskBoard tasks={state.tasks ?? []} rooms={state.rooms} chatId={state.taskChat} roomId={state.roomId} t={t} onOpen={openMessage} onReview={reviewTask} onTerminate={terminateTask} dock={boardDock} onDocked={setBoardDocked} />}
+          <span className={css.headSpacer} />
           {dmWith === undefined && <HeadTeam mates={headTeam(visibleMembers, leadId, state.tasks ?? [], state.thinking, channelRooms)} t={t} onOpen={openActivity} />}
-          {dmWith === undefined
-            ? <TaskBoard tasks={state.tasks ?? []} rooms={state.rooms} chatId={state.taskChat} roomId={state.roomId} t={t} onOpen={openMessage} onReview={reviewTask} onTerminate={terminateTask} dock={boardDock} onDocked={setBoardDocked} />
-            : <span className={css.headSpacer} />}
-          {/* 体检 #6: the primary role shows once, on the card at the top of the channel list. */}
-          {!state.guest && state.local === true && <DevicesLink t={t} />}
           {!state.guest && inboxCount !== undefined && <GearMenu inboxCount={inboxCount} onAddMember={() => { setDrawer(undefined); setDialog(null) }} onDispatch={() => { setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }} t={t} />}
           <button type="button" className={css.schemeToggle} title={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-label={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{scheme === 'light' ? '☾' : '☀'}</button>
+          {/* 体检 #6: the primary role shows once, on the card at the top of the channel list. */}
+          {!state.guest && state.local === true && <DevicesLink t={t} />}
+          {/* #2422 认可稿 .btn.pri「＋ 邀请 AI」：走页面现有的添加成员入口；访客和私聊不显示。 */}
+          {!state.guest && dmWith === undefined && <button type="button" className={css.inviteButton} onClick={openAddMember}>{t('inviteAi')}</button>}
           <button type="button" className={`${css.panelToggle} ${css.panelToggleEnd}`} title={t(membersHidden ? 'expandMembers' : 'collapseMembers')} aria-label={t(membersHidden ? 'expandMembers' : 'collapseMembers')} aria-expanded={!membersHidden} onClick={() => { setMembersHidden(!membersHidden) }}>{membersHidden ? '«' : '»'}</button>
           <button ref={membersToggleRef} type="button" className={css.mobileButton} aria-label={t('showMembers')} aria-expanded={drawer === 'members'} onClick={() => setDrawer(drawer === 'members' ? undefined : 'members')}>{t('membersButton')}</button>
         </header>
@@ -2175,6 +2206,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
         })()}
       </aside>
+      <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} t={t} />
       {quotaFor !== undefined && memberQuota !== undefined && <QuotaDialog member={quotaFor} memberQuota={memberQuota} onClose={() => { setQuotaFor(undefined) }} t={t} />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}
