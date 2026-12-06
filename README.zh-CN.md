@@ -19,7 +19,9 @@
 
 </div>
 
-BotHouse 运行在你自己的电脑上，把本机已安装的 Claude Code、Codex、Gemini、DeepSeek 等命令行工具接入同一个聊天窗口。主 AI 负责拆分任务并派发，其他 AI 在各自独立的工作区中修改代码、运行测试；完成后由另一个未参与编写的 AI 对照你的原话验收。全队共用一份本地 Markdown 记忆。
+BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经装好的 AI 编程助手——Claude Code、Codex、Gemini、DeepSeek 等命令行工具（下文简称 CLI）——请进同一个聊天窗口，组成一支会自己分工的小团队：主 AI 拆分任务并派发，其他 AI 各自在独立的工作区里改代码、跑测试，完成后由另一个没有参与编写的 AI 对照你的原话验收。全队共用一份存在本地的笔记记忆。
+
+不需要服务器，不需要新订阅，也不需要会写配置文件：下载安装包，打开浏览器就能用。
 
 <a id="demo"></a>
 
@@ -31,21 +33,21 @@ BotHouse 运行在你自己的电脑上，把本机已安装的 Claude Code、Co
 
 ## 安装上手
 
-下载、打开，即可在浏览器中开始使用，无需申请任何机器人 Token：
+下载、打开，即可在浏览器中开始使用。无需注册聊天机器人，也不用填写任何密钥：
 
 | macOS | Windows | Linux |
 | --- | --- | --- |
 | [下载 dmg](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg) | [下载 exe](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe) | [x64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64) · [arm64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64) |
 
-首次启动会自动打开内置频道页，识别本机已安装的 AI 命令行工具并加入为频道成员。环境要求：至少一个 AI 命令行工具，以及 Node.js 22.5+。
+首次启动会自动打开内置的频道页，识别本机已安装的 AI CLI，并把它们加为频道成员。环境要求：至少装好一个 AI CLI，以及 Node.js 22.5 或更高版本。
 
-macOS / Linux 也可使用一行命令安装，完成后执行 `bothouse`：
+习惯命令行的话，macOS / Linux 也可以一行命令安装，完成后执行 `bothouse`：
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh
 ```
 
-如需接入 Discord / 飞书 / QQ，把下面这句话发给本机的 Claude Code、Codex 或其他本地 Agent，它会按照 [AGENTS.md](AGENTS.md#%E7%94%A8%E6%88%B7%E8%AF%B4%E9%85%8D-discord--%E9%A3%9E%E4%B9%A6%E6%8A%8A%E8%BF%99%E4%B8%AA%E9%85%8D%E5%A5%BD%E6%8E%A5%E4%B8%8A-discord) 逐步完成配置：
+如需接入 Discord / 飞书 / QQ，把下面这句话发给本机的 Claude Code、Codex 或其他本地 Agent（能在你电脑上执行命令的 AI 助手），它会按照 [AGENTS.md](AGENTS.md#%E7%94%A8%E6%88%B7%E8%AF%B4%E9%85%8D-discord--%E9%A3%9E%E4%B9%A6%E6%8A%8A%E8%BF%99%E4%B8%AA%E9%85%8D%E5%A5%BD%E6%8E%A5%E4%B8%8A-discord) 逐步完成配置：
 
 ```text
 帮我安装 https://github.com/zuiho-kai/bothouse 并引导我接入 Discord。
@@ -56,7 +58,7 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 <details>
 <summary><b>Discord 机器人配置、Windows 安装与后台常驻</b></summary>
 
-- **一个角色对应一个机器人 Token**：在 Discord 开发者后台为每个 AI 角色创建一个 Bot。多个角色可共用本机同一个 CLI。图文步骤见[接入 Discord 和飞书](docs/connect-discord-feishu.md)。
+- **一个角色对应一个机器人**：在 Discord 开发者后台为每个 AI 角色创建一个 Bot，取得它的 Token（机器人的登录凭证）。多个角色可共用本机同一个 CLI。图文步骤见[接入 Discord 和飞书](docs/connect-discord-feishu.md)。
 - **指挥权限由你控制**：在配置中将允许发言的 ID 设为你自己，即只接受你的指令；在多人服务器中，管理命令和私信仍只认主人账号。
 - **Windows 安装、后台常驻与固定版本**：见[上手指南](docs/GETTING_STARTED.md)与[安装进阶](docs/install-advanced.md)。
 
@@ -73,10 +75,10 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
   <img src="docs/assets/readme/info/flow-zh-day.jpg" width="960" alt="一件活怎么做完：1 你说一句；2 主 AI 写好交接，带上你的原话和做成什么样算好；3 在单独的工作频道里干活，聊天照常，每 10 分钟自动看一次进展；4 交回结果附证据，查过才算完，漏项会被打回" />
 </picture>
 
-- **聊天与执行分离**：讨论留在主频道。预计超过 10 分钟、需要改代码或跑测试的任务，主 AI 会附上你的原话和验收标准，交给独立的工作区频道和分支执行。只有需要你决策（如调整范围、产生费用）或任务完成时，才会回到主频道通知你。
+- **聊天与执行分离**：讨论留在主频道。预计超过 10 分钟、需要改代码或跑测试的任务，主 AI 会附上你的原话和验收标准，交给独立的工作区执行——工作区就是一个单独的频道加一条单独的代码分支，互不干扰。只有需要你决策（如调整范围、产生费用）或任务完成时，才会回到主频道通知你。
 - **先认领再执行**：每项任务登记在任务板上，工作区认领并加锁后才开始修改，避免冲突。空闲超过两小时的工作区会先归档记录，再自动清理。
-- **长任务监控与费用上限**：耗时命令通过 `bgrun` 在后台运行，结束后自动唤醒会话继续执行。看门程序每 10 分钟检查一次进展；工作区和定时任务均可设置费用上限，达到 80% 时提醒收尾，超限即停止并通知你。
-- **编写者不验收自己的工作**：交付时必须附带实测证据（命令输出、截图或产物），由另一个上下文独立的 AI 对照原话逐条核对（`bothouse report check`）。缺项或缺少证据的交付会被退回。工具层另有一组检查钩子，提前拦截误杀进程、虚构配置数值等问题。
+- **长任务监控与费用上限**：耗时命令放到后台运行（`bgrun`），跑完自动唤醒 AI 接着做，不用你盯着。看门程序每 10 分钟检查一次进展；工作区和定时任务均可设置费用上限，达到 80% 时提醒收尾，超限即停止并通知你。
+- **编写者不验收自己的工作**：交付时必须附带实测证据（命令输出、截图或产物），由另一个上下文独立的 AI 对照原话逐条核对（`bothouse report check`），缺项或缺少证据的交付会被退回。工具层另有一组检查钩子，提前拦下误杀进程、编造配置数值这类操作。
 
 <p align="center"><img src="docs/assets/readme/shot-handoff.zh.png" width="700" alt="聊天频道里主 AI 把两件任务分别派给工作区1和工作区2"></p>
 
@@ -85,6 +87,8 @@ curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh 
 <a id="memory"></a>
 
 ## 省 Token，也不丢记忆
+
+Token 是 AI 按用量计费的单位。BotHouse 不额外消耗你的额度，还通过按需读取记忆，让每轮对话少带无关内容。
 
 ### 复用已有工具和订阅
 
@@ -95,7 +99,7 @@ BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差
 
 ### 本地 Markdown 共享记忆
 
-基于开源项目 llm-wiki 扩展，使用本地 Markdown + Git 作为全队共用的记忆库：
+基于开源项目 llm-wiki 扩展，用本地 Markdown 文件（纯文本笔记格式）加 Git 版本记录，作为全队共用的记忆库：
 
 - **按需读取**：会话开始时只推送相关笔记的标题和行号，AI 需要时再读取正文；可选开启语义检索。不依赖常驻向量库，节省上下文。
 - **记忆论坛**：笔记按话题整理，每个话题顶部只保留一条当前有效结论。按结论执行视为赞同，被纠正视为反对；被否决的旧结论不再推送。
@@ -109,11 +113,11 @@ BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差
 
 ## 网页直连与手机访问
 
-内置频道页（`/collab`）集成了 CLI 安装、浏览器内登录、频道管理、账号切换、任务板、额度查询和待确认事项。代码和 CLI 始终运行在你家里的电脑上，手机无需安装 App，可按网络环境选择连接方式：
+内置频道页（`/collab`）集成了 CLI 安装、浏览器内登录、频道管理、账号切换、任务板、额度查询和待确认事项。代码和 CLI 始终运行在你家里的电脑上；手机不用装 App，按网络环境任选一种方式连接：
 
 - **同一 WiFi**：扫描电脑面板上的二维码即可配对。
-- **Tailscale 配对码**：电脑生成 5 分钟内有效的 6 位一次性数字，在另一台设备的浏览器中输入即可连接（[远程配对说明](docs/readme-details.md#%E8%BF%9C%E7%A8%8B%E9%85%8D%E5%AF%B9)）。
-- **外网 WebRTC 直连**：服务器只负责建立连接，之后手机与电脑点对点加密通信；网络无法打通时，退回 WiFi 或 Tailscale。
+- **Tailscale 配对码**（Tailscale 是免费的私人组网工具）：电脑生成 5 分钟内有效的 6 位一次性数字，在另一台设备的浏览器中输入即可连接（[远程配对说明](docs/readme-details.md#%E8%BF%9C%E7%A8%8B%E9%85%8D%E5%AF%B9)）。
+- **外网直连（WebRTC）**：服务器只负责牵线，之后手机与电脑点对点加密通信，内容不经过服务器；网络无法打通时，退回 WiFi 或 Tailscale。
 
 <p align="center"><img src="docs/assets/readme/shot-pairing.png" width="640" alt="左边是家里电脑生成的 6 位一次性配对码，右边是手机浏览器输入同一串数字直接连上"></p>
 
@@ -128,13 +132,13 @@ BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差
 | Discord | 完整团队模式 | 多 AI 同服、@ 派活、长任务自动进入工作区、任务论坛自动开帖并标注状态、斜杠命令（[配置步骤](docs/connect-discord-feishu.md)） |
 | 飞书（Lark） | 单角色 / 团队派活 | 群聊或私聊直接对话，支持团队派活流程（[配置步骤](docs/connect-discord-feishu.md)） |
 | DSH（DeepSeek Harness） | 插件接入 | 在 DSH 桌面端或网页端打开频道页和像素工作台，支持下载 AI 生成的附件（[DSH 说明](docs/platforms/dsh.md)） |
-| QQ（官方机器人 / OneBot） | 已支持 | [官方机器人](bridge/docs/qqbot.md)群聊与私聊；接 OneBot / NapCat 可开启[静默监听](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF)，本地过滤闲聊，只把有用信息汇总私信给你 |
+| QQ（官方机器人 / OneBot） | 已支持 | [官方机器人](bridge/docs/qqbot.md)群聊与私聊；接 OneBot / NapCat（开源 QQ 机器人框架）可开启[静默监听](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF)，本地过滤闲聊，只把有用信息汇总私信给你 |
 
 <a id="extras"></a><a id="desk"></a><a id="screenshots"></a><a id="characters"></a><a id="iot"></a>
 
 ## 桌宠、像素办公室与跨电脑协作
 
-- **桌面桌宠**：运行 `bothouse pet start`，角色会出现在桌面角落，动作随实际工作状态切换（思考、查网页、改文件、跑命令、等待确认），点击即可单独对话，也可作为 OBS 浏览器图层用于直播（[桌宠指南](docs/plugins/desktop-pet.md)）。
+- **桌面桌宠**：运行 `bothouse pet start`，角色会出现在桌面角落，动作随实际工作状态切换（思考、查网页、改文件、跑命令、等待确认），点击即可单独对话，也可作为直播软件 OBS 的浏览器图层（[桌宠指南](docs/plugins/desktop-pet.md)）。
 - **像素工作台与管理面板**：实时像素办公室由真实事件驱动，支持 1× / 4× / 16× 回放；面板另有待办收件箱、任务流转图、按角色和模型统计的[用量页](docs/api/usage.md)，以及按频道独立设置的[模型与推理档位](docs/model-and-reasoning.md)。还可通过 bothouse-iot 接入 ESP32 圆屏小板与角色语音对话（[硬件说明](docs/readme-details.md#%E7%A1%AC%E4%BB%B6)）。
 - **跨电脑协作**：在「其他电脑」页生成 10 分钟有效的一次性邀请链接，把朋友电脑上的 BotHouse 接入同一项目。双方各用自己的电脑和订阅，不共享账号；外部成员使用独立工作目录和各自的 GitHub 授权，可选系统用户级隔离（[外部成员协议](docs/external-member.md)）。
 

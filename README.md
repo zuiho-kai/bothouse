@@ -19,7 +19,9 @@
 
 </div>
 
-BotHouse runs on your own computer and puts the AI command-line tools you already have — Claude Code, Codex, Gemini, DeepSeek and more — into one chat. A lead AI splits the work and hands it out; the others change code and run tests in their own workspaces; when they are done, a different AI that did not write the code checks the result against your original words. The whole team shares one local Markdown memory.
+BotHouse is an open-source program that runs on your own computer. It brings the AI coding assistants you already have — Claude Code, Codex, Gemini, DeepSeek and other command-line tools (CLIs below) — into one chat and turns them into a small team that splits its own work: a lead AI breaks the job down and hands it out, the others change code and run tests in their own workspaces, and when they are done a different AI that did not write the code checks the result against your original words. The whole team shares one memory, stored as notes on your computer.
+
+No server, no new subscription, no config files to write: download the installer and open your browser.
 
 <a id="demo"></a>
 
@@ -31,21 +33,21 @@ BotHouse runs on your own computer and puts the AI command-line tools you alread
 
 ## Install
 
-Download, open, and start in your browser — no bot tokens needed:
+Download, open, and start in your browser. No chat bots to register, no keys to paste:
 
 | macOS | Windows | Linux |
 | --- | --- | --- |
 | [Download dmg](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg) | [Download exe](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe) | [x64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64) · [arm64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64) |
 
-On first launch the built-in Channels page opens and adds every AI CLI it finds on your computer as a channel member. Requirements: at least one AI CLI, and Node.js 22.5+.
+On first launch the built-in Channels page opens, finds the AI CLIs installed on your computer and adds them as channel members. Requirements: at least one AI CLI, and Node.js 22.5 or later.
 
-On macOS / Linux you can also install with one command, then run `bothouse`:
+Prefer the terminal? On macOS / Linux, install with one command, then run `bothouse`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh
 ```
 
-To connect Discord, Feishu or QQ, send this line to your local Claude Code, Codex or any other agent; it follows [AGENTS.md](AGENTS.md#%E7%94%A8%E6%88%B7%E8%AF%B4%E9%85%8D-discord--%E9%A3%9E%E4%B9%A6%E6%8A%8A%E8%BF%99%E4%B8%AA%E9%85%8D%E5%A5%BD%E6%8E%A5%E4%B8%8A-discord) step by step:
+To connect Discord, Feishu or QQ, send this line to your local Claude Code, Codex or any other agent (an AI assistant that can run commands on your computer); it follows [AGENTS.md](AGENTS.md#%E7%94%A8%E6%88%B7%E8%AF%B4%E9%85%8D-discord--%E9%A3%9E%E4%B9%A6%E6%8A%8A%E8%BF%99%E4%B8%AA%E9%85%8D%E5%A5%BD%E6%8E%A5%E4%B8%8A-discord) step by step:
 
 ```text
 Install https://github.com/zuiho-kai/bothouse and walk me through connecting it to Discord.
@@ -56,7 +58,7 @@ If you use the DeepSeek desktop app (DSH), say "install bothouse-dsh for me" in 
 <details>
 <summary><b>Discord bot setup, Windows install and running in the background</b></summary>
 
-- **One bot token per role**: create one Bot per AI role in the Discord developer portal. Several roles can share the same local CLI. Step-by-step guide (Chinese): [Connect Discord and Feishu](docs/connect-discord-feishu.md).
+- **One bot per role**: create one Bot per AI role in the Discord developer portal and copy its token (the bot's login credential). Several roles can share the same local CLI. Step-by-step guide (Chinese): [Connect Discord and Feishu](docs/connect-discord-feishu.md).
 - **You decide who gives orders**: set the allowed sender ID to your own, and only you can direct the team; in shared servers, admin commands and DMs still answer only to the owner.
 - **Windows install, background service and pinned versions**: see [Getting started](docs/GETTING_STARTED.md) and [Advanced install](docs/install-advanced.md).
 
@@ -73,9 +75,9 @@ With three or four terminals open on different AIs, you copy plans and errors be
   <img src="docs/assets/readme/info/flow-en-day.jpg" width="960" alt="How one job gets done: 1 you say one thing; 2 the team-lead AI writes a handoff carrying your exact words and what done looks like; 3 the work happens in its own channel while your chat keeps going, with progress checked every 10 minutes; 4 the result is handed back with proof and checked, and missing items are sent back" />
 </picture>
 
-- **Chat and work are separate**: discussion stays in the main channel. Jobs over about 10 minutes, or that change code or run tests, go to their own workspace channel and branch, with your original words and what "done" looks like. You only hear back when a decision needs you (scope changes, spending money) or the job is done.
+- **Chat and work are separate**: discussion stays in the main channel. Jobs over about 10 minutes, or that change code or run tests, go to their own workspace with your original words and what "done" looks like — a workspace is simply a separate channel plus a separate code branch, so jobs never step on each other. You only hear back when a decision needs you (scope changes, spending money) or the job is done.
 - **Claim before work**: every job is on a task board; a workspace claims and locks it before touching anything, so nothing collides. Workspaces idle for over two hours are archived first, then cleaned up.
-- **Long jobs are watched, spending is capped**: long commands run in the background with `bgrun` and wake the session when they finish. A watchdog checks progress every 10 minutes; workspaces and scheduled jobs can have a spending cap — a reminder to wrap up at 80%, and a hard stop plus a message to you when it is hit.
+- **Long jobs are watched, spending is capped**: long commands run in the background (`bgrun`) and wake the AI up to carry on when they finish — no babysitting. A watchdog checks progress every 10 minutes; workspaces and scheduled jobs can have a spending cap — a reminder to wrap up at 80%, and a hard stop plus a message to you when it is hit.
 - **Whoever wrote it does not sign it off**: every handback needs real evidence (command output, screenshots or artifacts), checked item by item against your original words by a separate AI with its own context (`bothouse report check`). Missing items or missing proof get sent back. A set of tool-level hooks also blocks things like killing the wrong process or making up config values.
 
 <p align="center"><img src="docs/assets/readme/shot-handoff.en.png" width="700" alt="In the chat channel the team-lead AI hands two tasks to Workspace 1 and Workspace 2"></p>
@@ -86,6 +88,8 @@ This repo is built exactly this way: 104 releases and over two thousand merged P
 
 ## Save tokens, keep the memory
 
+Tokens are the units AI usage is billed in. BotHouse adds no usage of its own, and loading memory on demand keeps every turn free of irrelevant context.
+
 ### Reuse the tools and subscriptions you have
 
 BotHouse only coordinates on your own computer: no third-party server, no markup on API calls. Claude Code, Codex CLI, Gemini CLI, Antigravity CLI, DSH, OpenCode, Cursor Agent, GitHub Copilot, Kimi, Qoder, iFlow, Pi, Grok and custom OpenAI-compatible APIs all plug in directly.
@@ -95,7 +99,7 @@ BotHouse only coordinates on your own computer: no third-party server, no markup
 
 ### Shared memory in local Markdown
 
-Built on the open-source llm-wiki project, the team's memory is local Markdown plus Git:
+Built on the open-source llm-wiki project, the team's memory is a folder of local Markdown files (plain-text notes) with Git keeping every version:
 
 - **Read on demand**: at the start of a session only the titles and line numbers of related notes are pushed; the AI opens the full text when it needs it. Semantic search is optional. No always-on vector store, so context stays small.
 - **Memory forum**: notes are grouped by topic, and each topic keeps only one current conclusion at the top. Following a conclusion counts as an upvote, getting corrected counts as a downvote; overruled conclusions stop being pushed.
@@ -112,8 +116,8 @@ See [dispatcher and team memory](docs/ccm-and-wiki.md) (Chinese) and the [Wiki g
 The built-in Channels page (`/collab`) covers CLI install, in-browser login, channel management, account switching, the task board, quota and pending decisions. Code and CLIs always run on your computer at home; your phone needs no app, and you pick how to connect:
 
 - **Same Wi-Fi**: scan the QR code on your computer's panel to pair.
-- **Tailscale pairing code**: your computer shows a one-time 6-digit code valid for 5 minutes; type it into a browser on another device to connect ([remote pairing](docs/readme-details.en.md#remote-pairing)).
-- **WebRTC over the internet**: a server only sets up the connection, then your phone and computer talk peer-to-peer, encrypted; if the network cannot be punched through, fall back to Wi-Fi or Tailscale.
+- **Tailscale pairing code** (Tailscale is a free private-network tool): your computer shows a one-time 6-digit code valid for 5 minutes; type it into a browser on another device to connect ([remote pairing](docs/readme-details.en.md#remote-pairing)).
+- **Direct connection over the internet (WebRTC)**: a server only introduces the two sides, then your phone and computer talk peer-to-peer, encrypted, with nothing passing through the server; if the network cannot be punched through, fall back to Wi-Fi or Tailscale.
 
 <p align="center"><img src="docs/assets/readme/shot-pairing.png" width="640" alt="Left: the one-time 6-digit pairing code shown on the computer at home; right: the same digits typed into a phone browser, connected"></p>
 
@@ -128,13 +132,13 @@ The built-in web page is enough for everyday use. To hand out work straight from
 | Discord | Full team mode | Many AIs in one server, @ to hand out work, long jobs move to workspaces automatically, task forum posts with status tags, slash commands ([setup](docs/connect-discord-feishu.md)) |
 | Feishu (Lark) | Single role / team handoff | Talk in group or private chat, with the team handoff flow ([setup](docs/connect-discord-feishu.md)) |
 | DSH (DeepSeek Harness) | Plugin | Open the Channels page and the pixel team desk inside DSH desktop or web, and download files the AIs produce ([DSH guide](docs/platforms/dsh.en.md)) |
-| QQ (official bot / OneBot) | Supported | [Official bot](bridge/docs/qqbot.md) in groups and private chat; with OneBot / NapCat you can [watch groups silently](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF) — chatter is filtered locally and only useful updates are sent to you privately |
+| QQ (official bot / OneBot) | Supported | [Official bot](bridge/docs/qqbot.md) in groups and private chat; with OneBot / NapCat (open-source QQ bot frameworks) you can [watch groups silently](docs/platforms/qq.md#%E9%9D%99%E9%BB%98%E7%9B%91%E5%90%AC%E7%BE%A4%E6%B6%88%E6%81%AF) — chatter is filtered locally and only useful updates are sent to you privately |
 
 <a id="extras"></a><a id="desk"></a><a id="screenshots"></a><a id="characters"></a><a id="iot"></a>
 
 ## Desktop pet, pixel office and cross-computer teams
 
-- **Desktop pet**: run `bothouse pet start` and a role sits in the corner of your desktop, its animation following what it is really doing (thinking, browsing, editing files, running commands, waiting for you). Click it to chat one-on-one, or use it as an OBS browser source when streaming ([desktop pet guide](docs/plugins/desktop-pet.md)).
+- **Desktop pet**: run `bothouse pet start` and a role sits in the corner of your desktop, its animation following what it is really doing (thinking, browsing, editing files, running commands, waiting for you). Click it to chat one-on-one, or use it as a browser source in the streaming app OBS ([desktop pet guide](docs/plugins/desktop-pet.md)).
 - **Pixel team desk and dashboard**: a live pixel office driven by real events, with 1× / 4× / 16× replay; the dashboard also has a to-do inbox, a task-flow map, a [usage page](docs/api/usage.md) by role and model, and [per-channel model and reasoning](docs/model-and-reasoning.md) settings. You can also give a role an ESP32 round-screen board to talk to by voice through bothouse-iot ([hardware](docs/readme-details.en.md#hardware)).
 - **Cross-computer teams**: on the "Other computers" page, create a one-time invite link valid for 10 minutes and bring a friend's BotHouse into the same project. Each side uses its own computer and subscriptions, no shared accounts; outside members get their own working folder and their own GitHub authorization, with optional OS-user isolation ([external member protocol](docs/external-member.md)).
 
