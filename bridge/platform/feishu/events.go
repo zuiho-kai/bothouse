@@ -35,7 +35,7 @@ func (p *Platform) fanOutEvent(evs ...core.PlatformEvent) {
 }
 
 func (p *Platform) emitEvent(ev core.PlatformEvent) {
-	if ev.ChannelID != "" && !core.AllowList(p.allowChat, ev.ChannelID) {
+	if ev.ChannelID != "" && !core.AllowList(p.allowChatCSV(), ev.ChannelID) {
 		return
 	}
 	if ev.UserID != "" && ev.UserID == p.botOpenID {
