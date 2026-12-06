@@ -1,6 +1,9 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import api from '@/api/client';
 
+import type { ResetTarget } from '@/api/sessionReset';
+import { confirmedReset } from './confirmedReset';
+
 export type BridgeIncoming =
   | { type: 'register_ack'; ok: boolean; error?: string }
   | { type: 'reply'; session_key: string; reply_ctx: string; content: string; format?: string }
@@ -144,7 +147,8 @@ export function useBridgeSocket({ bridgeCfg, platformName = 'web', sessionKey, p
     };
   }, [bridgeCfg, platformName, send]);
 
-  return { status, send, sendMessage, sendCardAction, sendPreviewAck };
+  const resetSession = (target: ResetTarget) => confirmedReset(wsRef.current, projectName || '', target);
+  return { status, send, sendMessage, sendCardAction, sendPreviewAck, resetSession };
 }
 
 // Fetch bridge config from the management API status endpoint.

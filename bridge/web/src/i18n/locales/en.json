@@ -459,6 +459,14 @@
     "sendPath": "Send path (outbound API)"
   },
   "chat": {
+    "newImpact": "Starting a new session clears the entire message history of the active session “{{session}}” from this panel. You will no longer be able to read those messages here.",
+    "newEmpty": "There is no active session here yet. A new one will be created.",
+    "newOther": "You are viewing a different conversation. Open the active session before deciding whether to clear it.",
+    "newOpenActive": "Open active session",
+    "newConfirm": "Start new session",
+    "newChanged": "The active session changed or another reset is in progress. This request did not clear any history.",
+    "newUnavailable": "Could not verify the session to clear. Check that the management service is up to date, then reopen this dialog.",
+    "newUnconfirmed": "No result was received. Check the session list for the current state.",
     "noChats": "No projects yet",
     "noMessages": "No messages yet",
     "sessions": "Sessions",
