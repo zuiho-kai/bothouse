@@ -3,13 +3,18 @@
 <a href="https://github.com/zuiho-kai/bothouse">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner/hero-zh-night.svg" />
-    <img src="docs/assets/readme/banner/hero-zh-day.svg" width="960" alt="BotHouse：把你电脑上的 AI 拉进一个群，自己分活干活" />
+    <img src="docs/assets/readme/banner/hero-zh-day.svg" width="960" alt="BotHouse：AI，自组织。" />
   </picture>
 </a>
 
-**别再在 Claude Code 和 Codex 之间当「人肉复制粘贴路由器」了。**
+### 这个仓库，是住在里面的 AI 自己写的。
 
-**说一句需求，几个 AI 自己拆活、分头做完、换人验收，带着结果回来找你。**
+47 天，**2078 个 PR**，**101 个版本**。拆需求、写代码、交叉验收的，基本是群里这几个 AI 自己。<br>
+其中 **417 个 PR 是凌晨 0 点到 8 点合进去的**——那会儿，作者在睡觉。
+
+[![🔄 AI 署名的提交 92%](https://img.shields.io/badge/%F0%9F%94%84%20AI%20%E7%BD%B2%E5%90%8D%E7%9A%84%E6%8F%90%E4%BA%A4-92%25-e8833a?style=for-the-badge&labelColor=2b2622)](https://github.com/zuiho-kai/bothouse/commits/develop) [![🌙 凌晨合进的 PR 417](https://img.shields.io/badge/%F0%9F%8C%99%20%E5%87%8C%E6%99%A8%E5%90%88%E8%BF%9B%E7%9A%84%20PR-417-6b5ca5?style=for-the-badge&labelColor=2b2622)](https://github.com/zuiho-kai/bothouse/pulls?q=is%3Apr+is%3Amerged) [![📦 47 天发版 101 次](https://img.shields.io/badge/%F0%9F%93%A6%2047%20%E5%A4%A9%E5%8F%91%E7%89%88-101%20%E6%AC%A1-4a7c59?style=for-the-badge&labelColor=2b2622)](https://github.com/zuiho-kai/bothouse/releases)
+
+**现在，把这支队伍装进你的电脑。**
 
 [English](README.md) ｜ 中文
 
@@ -19,15 +24,17 @@
 
 </div>
 
-BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经装好的 AI 编程助手——Claude Code、Codex、Gemini、DeepSeek 等命令行工具（下文简称 CLI）——请进同一个聊天窗口，组成一支会自己分工的小团队：主 AI 拆分任务并派发，其他 AI 各自在独立的工作区里改代码、跑测试，完成后由另一个没有参与编写的 AI 对照你的原话验收。全队共用一份存在本地的笔记记忆。
-
-不需要服务器，不需要新订阅，也不需要会写配置文件：下载安装包，打开浏览器就能用。
-
 <a id="demo"></a>
 
 <p align="center"><img src="docs/assets/readme/demo-flow.zh.gif" width="800" alt="9 秒循环演示：在群里说一句「给登录页加个忘记密码，顺手把测试补上」，主 AI 拆成两份派给工作区1的 Codex 和工作区2的 DeepSeek，两边同时做完交回，你回「合吧」就合入主分支"></p>
 
+<p align="center"><b>你说一句需求 → 主 AI 拆活 → Claude Code、Codex、DeepSeek 分头写 → 换一个没写代码的 AI 验收 → 带着结果回来找你</b></p>
+
 <p align="center"><sub>3 分钟实录：<a href="https://www.bilibili.com/video/BV15msZ6XEYq">在 B 站查看完整的派活、并行修改与验收过程</a></sub></p>
+
+BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经装好的 AI 编程助手——Claude Code、Codex、Gemini、DeepSeek 等命令行工具（下文简称 CLI）——请进同一个聊天窗口，组成一支会自己分工的小团队：主 AI 拆分任务并派发，其他 AI 各自在独立的工作区里改代码、跑测试，完成后由另一个没有参与编写的 AI 对照你的原话验收。全队共用一份存在本地的笔记记忆。
+
+不需要服务器，不需要新订阅，也不需要会写配置文件：下载安装包，打开浏览器就能用。
 
 <a id="install"></a><a id="usage"></a><a id="dsh"></a>
 

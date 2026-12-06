@@ -3,13 +3,18 @@
 <a href="https://github.com/zuiho-kai/bothouse">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner/hero-en-night.svg" />
-    <img src="docs/assets/readme/banner/hero-en-day.svg" width="960" alt="BotHouse: the AIs on your computer, in one group chat — a team that splits its own work" />
+    <img src="docs/assets/readme/banner/hero-en-day.svg" width="960" alt="BotHouse: Your AIs, organized." />
   </picture>
 </a>
 
-**Stop being the human copy-paste router between Claude Code and Codex.**
+### This repo was written by the AIs that live in it.
 
-**Say what you need once. Several AIs split the work, do it in parallel, get it checked by someone else, and come back with results.**
+47 days. **2,078 merged PRs.** **101 releases.** Planning, coding and cross-review were done mostly by the AIs in its own group chat.<br>
+**417 of those PRs were merged between midnight and 8 a.m.** — while the author was asleep.
+
+[![🔄 commits co-signed by AI 92%](https://img.shields.io/badge/%F0%9F%94%84%20commits%20co--signed%20by%20AI-92%25-e8833a?style=for-the-badge&labelColor=2b2622)](https://github.com/zuiho-kai/bothouse/commits/develop) [![🌙 PRs merged after midnight 417](https://img.shields.io/badge/%F0%9F%8C%99%20PRs%20merged%20after%20midnight-417-6b5ca5?style=for-the-badge&labelColor=2b2622)](https://github.com/zuiho-kai/bothouse/pulls?q=is%3Apr+is%3Amerged) [![📦 releases in 47 days 101](https://img.shields.io/badge/%F0%9F%93%A6%20releases%20in%2047%20days-101-4a7c59?style=for-the-badge&labelColor=2b2622)](https://github.com/zuiho-kai/bothouse/releases)
+
+**Now put that team on your computer.**
 
 **English** ｜ [中文](README.zh-CN.md)
 
@@ -19,15 +24,17 @@
 
 </div>
 
-BotHouse is an open-source program that runs on your own computer. It brings the AI coding assistants you already have — Claude Code, Codex, Gemini, DeepSeek and other command-line tools (CLIs below) — into one chat and turns them into a small team that splits its own work: a lead AI breaks the job down and hands it out, the others change code and run tests in their own workspaces, and when they are done a different AI that did not write the code checks the result against your original words. The whole team shares one memory, stored as notes on your computer.
-
-No server, no new subscription, no config files to write: download the installer and open your browser.
-
 <a id="demo"></a>
 
 <p align="center"><img src="docs/assets/readme/demo-flow.en.gif" width="800" alt="9-second loop: you ask in the group for a forgot-password flow plus tests; the lead splits it into two workspaces — Codex writes the reset-password API, DeepSeek builds the page and its tests — both finish, you say merge, and it is merged"></p>
 
+<p align="center"><b>You say one sentence → the lead AI splits it → Claude Code, Codex and DeepSeek build in parallel → an AI that wrote none of it reviews → results come back to you</b></p>
+
 <p align="center"><sub>3-minute walkthrough: <a href="https://x.com/amber_ai_lab/status/2115798143011008545">watch the full handoff, parallel edits and review</a></sub></p>
+
+BotHouse is an open-source program that runs on your own computer. It brings the AI coding assistants you already have — Claude Code, Codex, Gemini, DeepSeek and other command-line tools (CLIs below) — into one chat and turns them into a small team that splits its own work: a lead AI breaks the job down and hands it out, the others change code and run tests in their own workspaces, and when they are done a different AI that did not write the code checks the result against your original words. The whole team shares one memory, stored as notes on your computer.
+
+No server, no new subscription, no config files to write: download the installer and open your browser.
 
 <a id="install"></a><a id="usage"></a><a id="dsh"></a>
 
