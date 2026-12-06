@@ -281,6 +281,14 @@ type GateConfig struct {
 	// needs the embedding service contrib/gate/embed_svc.py running. Default off (user 11-27「可配置项…默认关」).
 	Vector    bool   `toml:"vector,omitempty"`
 	VectorURL string `toml:"vector_url,omitempty"` // embedding service address; "" = DefaultGateVectorURL
+	// Rerank: the memory push takes 30 candidates and orders them with a cross-encoder (bge-reranker-v2-m3) served by
+	// the same embed_svc.py (/rerank) before picking what to push (#2423: LoCoMo 1540 questions, strict 50.1%→64.4%).
+	// Needs a local model, so default off (user 12-06「如果需要额外模型…可选配置，默认关」); service down = keyword order.
+	Rerank bool `toml:"rerank,omitempty"`
+	// Sources: a pushed memory line that cites a conversation (sid8「…」 / MM-DD HH:MM #频道「…」) carries the few
+	// messages around the quote (contrib/gate/sources.py; #2423 small batch strict 62.7%→78.1%). No model needed:
+	// default on; false turns it off.
+	Sources *bool `toml:"sources,omitempty"`
 }
 
 // ChannelIsolationConfig controls per-channel memory and context isolation (default off).
@@ -326,6 +334,22 @@ func (g GateConfig) GateVectorURL() string {
 	}
 	return DefaultGateVectorURL
 }
+
+// GateRerankURL: the cross-encoder endpoint the gate should ask ([gate] rerank), "" when off. Same service as the
+// vector search (embed_svc.py serves /rerank next to /search), so vector_url names it for both.
+func (g GateConfig) GateRerankURL() string {
+	if !g.Rerank {
+		return ""
+	}
+	base := g.VectorURL
+	if base == "" {
+		base = DefaultGateVectorURL
+	}
+	return strings.TrimRight(base, "/") + "/rerank"
+}
+
+// GateSources: whether pushed memory lines carry their source conversation (default on).
+func (g GateConfig) GateSources() bool { return g.Sources == nil || *g.Sources }
 
 // Display mode constants.
 const (

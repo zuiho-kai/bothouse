@@ -34,6 +34,8 @@ func startGate(cfg *config.Config) (*core.GateSupervisor, error) {
 		gs.SetRoleWikiDir(filepath.Dir(sub))
 	}
 	gs.SetVectorURL(cfg.Gate.GateVectorURL())
+	gs.SetRerankURL(cfg.Gate.GateRerankURL())
+	gs.SetSources(cfg.Gate.GateSources())
 	core.SetActiveGateSupervisor(gs)
 	// A broken roster stops routing, not unrelated projects or the repair wizard.
 	// Keep the failure visible to both startup callers, and leave the file untouched.

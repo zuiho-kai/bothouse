@@ -34,6 +34,10 @@ try:
     import vector_search as vector  # 可选的向量一路（GATE_VECTOR，默认关）；hooks/wiki-context.py 没装它，只走关键词
 except ImportError:
     vector = None
+try:
+    import sources  # 推送行附原对话（GATE_SOURCES，默认开）；没装它就只推一句
+except ImportError:
+    sources = None
 
 _FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # 楼层帖标注（#1177，同 forum_scores.TAG）：算编号、显示时去掉
 
@@ -725,6 +729,34 @@ def weak_lines(need, lines, topic=""):
     return [bool(nt) and not (nt & set(search.toks(d))) for d in docs]
 
 
+# ---- 精排（可选，默认关）：[gate] rerank = true 时桥传 GATE_CE = embed_svc.py 的 /rerank 地址 ----
+# #2423 LoCoMo 1540 题实测：关键词+向量合并前 30 → bge-reranker-v2-m3 重排，严格 50.1%→64.4%（~/work/locomo-2409/plan-2423.md）。
+# 开着时候选从 search.TOP 放到 CE_POOL 行，按精排分排好再交给 relevant() 判相关、排页；服务没起、没答、超时：照关键词顺序，不报错。
+CE_URL = os.environ.get("GATE_CE", "").strip()
+CE_URL = "" if CE_URL.lower() == "off" else CE_URL
+CE_POOL = 30  # 来源：同上实验的候选数（PowerContext --top-k 30、#2322 上线清单「对 RRF 前 30 重排」）
+CE_WAIT = 1.5  # 秒：bge 30 行实测约 0.2 秒（Mac MPS 热模型）；冷加载约 3 秒，超了这轮照关键词顺序，下一轮模型已热
+
+
+def ce_sort(q, hits, line_of):
+    """按精排服务的分给 hits 重排；没开、没答、条数不对都原样返回。"""
+    if not CE_URL or len(hits) < 2:
+        return hits
+    try:
+        wait = min(CE_WAIT, _rerank_wait())
+        if wait < 0.05:
+            return hits
+        req = urllib.request.Request(CE_URL, json.dumps({"q": q[:RERANK_Q], "docs": [_bare(line_of(h)) for h in hits]},
+                                                        ensure_ascii=False).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=wait) as r:
+            sc = json.loads(r.read())["s"]
+        if len(sc) != len(hits):
+            return hits
+    except Exception:
+        return hits
+    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -x[0])]
+
+
 def relevant(need, hits, topic, line_of, enough):
     """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。"""
     keep = []
@@ -743,6 +775,24 @@ def relevant(need, hits, topic, line_of, enough):
     return keep
 
 
+def _attach_sources(items, line_of):
+    """前 sources.ROWS 条要推的行（weak 的不推，不算）：原行带出处引文就把那几条原对话接在这行后面（sources.py）。
+    整轮预算用完就不找了。"""
+    if sources is None or not sources.ON:
+        return
+    n = 0
+    for _, it in items:
+        for r in it["rows"]:
+            if n >= sources.ROWS or _rerank_wait() <= 0:
+                return
+            if r.get("weak"):
+                continue
+            n += 1
+            got = sources.for_line(line_of.get(r["id"], ""))
+            if got:
+                r["text"] += " " + got
+
+
 def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", focus="", need=""):
     """root 不给 = 主 wiki（hooks/wiki-context.py 终端会话就这样调）。skip = 开工套话的词：提示里已经带着的行不占名额。
     prepared=True：text 已经是 query() 清过的（context() 的 tq 带前两轮，再清一次会把前几轮里的引用块当块尾切掉）。
@@ -759,10 +809,13 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         if vector is None:
             return idx.search(q, k=n)
         return [idx.lines[i][:3] for i in vector.rank(idx, root, q, need or q, n)]
+    top = CE_POOL if CE_URL else search.TOP  # 开了精排：多拿候选给它重排
     if skip:  # 多取一些，跳掉的行由后面的补上（名额不放宽）
-        hits = [h for h in find(search.TOP * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:search.TOP]
+        hits = [h for h in find(top * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
     else:
-        hits = [h for h in find(search.TOP * (2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
+        hits = [h for h in find(top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
+    heads = idx.heads() if hasattr(idx, "heads") else {}
+    hits = ce_sort(need or q, hits, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]))
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
     if key and _same(root, WIKI):  # 按项目排序只对主 wiki（角色 wiki 是各角色自己的经验，不分项目）
@@ -774,9 +827,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
-        heads = idx.heads() if hasattr(idx, "heads") else {}
         hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
     shown_th = set()
+    line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
     for (rel, ln, line), weak in zip(hits, weak_of):  # 按首次出现排页
         th = _thread(rel, line, root)
@@ -790,6 +843,8 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         if th:
             shown_th.add(th["tid"])
             rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need)]
+            if rows:
+                line_of.setdefault(rows[0]["id"], line)
             for r in rows:  # 旧楼逐条排到最后，新的照常
                 if "【旧】" in r["text"]:
                     defer.append((rel, r))
@@ -798,6 +853,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
             continue  # 帖里的楼全在历史节或已折叠：整帖不推（#1978）
         fold = FORUM.label(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root)) if FORUM else ""
         row = _row(rel, line, f"{ln}: {fold}{mark}{one_sentence(line, need) or _title(line)}{exp_tag(rel, line)}", root=root, ln=ln)  # 命中那一句+编号（11-30），整行原文在正文库；角色 wiki 的条也能投（编号只看这行内容）
+        line_of.setdefault(row["id"], line)
         if weak:
             row["weak"] = True
         if "【旧】" in mark:
@@ -817,6 +873,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     items = list(pages.items())
     if len(items) > k and not defer:  # 没有旧说法要沉底：多留的那页不推
         items = items[:k]
+    _attach_sources(items, line_of)
     # 旧话题行占名额只由 need 的相关度判定（weak_lines）一处管，这里不再按本句稀有词另筛一道：
     # #1972 的稀有词筛法多是二字碎片、比对的又只有标题，#2031 用 241 题公平标签回放，前 5 命中从 85% 掉到 28%。
     return [_render(dict(it, path=_shown(rel, root))) for rel, it in items]

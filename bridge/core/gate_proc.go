@@ -204,6 +204,8 @@ type GateSupervisor struct {
 	dir      string // <data_dir>/gate
 	roleWiki string // the directory of the role wikis' bots.json (SetRoleWikiDir); "" = RoleWikiDir(dataDir)
 	vector   string // embedding service for the memory push's vector search (SetVectorURL); "" = off
+	rerank   string // cross-encoder endpoint for the memory push (SetRerankURL); "" = off
+	noSource bool   // memory push without source conversations (SetSources(false))
 
 	op           sync.Mutex // one step / stop at a time: a gate being stopped is never seen as someone else's
 	mu           sync.Mutex
@@ -245,6 +247,22 @@ func (g *GateSupervisor) SetRoleWikiDir(dir string) {
 func (g *GateSupervisor) SetVectorURL(url string) {
 	g.mu.Lock()
 	g.vector = url
+	g.mu.Unlock()
+}
+
+// SetRerankURL turns on the memory push's rerank ([gate] rerank): the gate gets GATE_CE=url (contrib/gate/ctxsvc.py
+// ce_sort). "" = off. Set before Run.
+func (g *GateSupervisor) SetRerankURL(url string) {
+	g.mu.Lock()
+	g.rerank = url
+	g.mu.Unlock()
+}
+
+// SetSources: false = pushed memory lines go without their source conversations ([gate] sources = false;
+// the gate gets GATE_SOURCES=off, contrib/gate/sources.py). Set before Run.
+func (g *GateSupervisor) SetSources(on bool) {
+	g.mu.Lock()
+	g.noSource = !on
 	g.mu.Unlock()
 }
 
@@ -530,6 +548,12 @@ func (g *GateSupervisor) startLocked(python string) error {
 		"PYTHONUNBUFFERED=1", "PYTHONIOENCODING=utf-8")
 	if g.vector != "" { // g.mu is held (startLocked)
 		cmd.Env = append(cmd.Env, "GATE_VECTOR="+g.vector)
+	}
+	if g.rerank != "" {
+		cmd.Env = append(cmd.Env, "GATE_CE="+g.rerank)
+	}
+	if g.noSource {
+		cmd.Env = append(cmd.Env, "GATE_SOURCES=off")
 	}
 	cmd.Stdout, cmd.Stderr = logf, logf
 	hideWindow(cmd)
