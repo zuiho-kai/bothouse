@@ -12,22 +12,18 @@
   <img src="docs/assets/readme/hero/stage-en-day.jpg" width="960" alt="The BotHouse channel page: you ask for a forgot-password flow, the lead AI splits it between Codex and DeepSeek, Antigravity checks it against your words and removes one drift, and you approve the merge from your phone." />
 </picture>
 
-**English** ｜ [中文](README.zh-CN.md)
+**English** · [中文](README.zh-CN.md)
 
-[![Release](https://img.shields.io/github/v/release/zuiho-kai/bothouse?style=flat-square&color=e8833a&label=release)](https://github.com/zuiho-kai/bothouse/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-4a7c59?style=flat-square)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/aJmcnrt5ZB) [![Stars](https://img.shields.io/github/stars/zuiho-kai/bothouse?style=flat-square&logo=github&color=f2b33d)](https://github.com/zuiho-kai/bothouse/stargazers)
+[![Release](https://img.shields.io/github/v/release/zuiho-kai/bothouse?style=flat-square&label=release&labelColor=161b22&color=2d333b)](https://github.com/zuiho-kai/bothouse/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-2d333b?style=flat-square&labelColor=161b22)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-join-2d333b?style=flat-square&logo=discord&logoColor=c9d1d9&labelColor=161b22)](https://discord.gg/aJmcnrt5ZB) [![Stars](https://img.shields.io/github/stars/zuiho-kai/bothouse?style=flat-square&logo=github&logoColor=c9d1d9&labelColor=161b22&color=2d333b)](https://github.com/zuiho-kai/bothouse/stargazers)
 
-[Install](#install) · [Hand off and keep going](#workflow) · [Tokens and memory](#memory) · [Web and phone](#web) · [Chat platforms](#platforms) · [Desktop pet and extras](#extras) · [Compare](#compare) · [Docs](#docs)
+[Install](#install) · [Workflow](#workflow) · [Memory](#memory) · [Compare](#compare) · [Docs](#docs)
 
 </div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-en-night.jpg" />
-  <img src="docs/assets/readme/hero/pillars-en-day.jpg" width="960" alt="Why BotHouse: stays on task (a second AI checks the work against your exact words); talks like a human (logs stay in the workspace, chat gets the answer); no babysitting (long jobs run on their own, approve from your phone); remembers (correct it once, the whole team learns, memory stays on your machine)" />
+  <img src="docs/assets/readme/hero/pillars-en-day.jpg" width="960" alt="Why BotHouse: stays on task (nobody grades their own work — a second AI checks every line); talks like a human (logs stay in the workspace, your chat only gets the answer); no babysitting (long jobs run on their own and wake up when done); remembers (correct it once, and the whole team keeps it locally)" />
 </picture>
-
-BotHouse is an open-source program that runs on your own computer. It brings the AI coding assistants you already have — Claude Code, Codex, Antigravity, DeepSeek and other command-line tools (CLIs below) — into one chat and turns them into a small team that splits its own work: a lead AI breaks the job down and hands it out, the others change code and run tests in their own workspaces, and when they are done a different AI that did not write the code checks the result against your original words. The whole team shares one memory, stored as notes on your computer.
-
-No server, no new subscription, no config files to write: download the installer and open your browser.
 
 <a id="demo"></a>
 
@@ -39,9 +35,11 @@ No server, no new subscription, no config files to write: download the installer
 
 Download, open, and start in your browser. No chat bots to register, no keys to paste:
 
-| macOS | Windows | Linux |
-| --- | --- | --- |
-| [Download dmg](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg) | [Download exe](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe) | [x64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64) · [arm64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64) |
+<p>
+  <a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/dl-mac-night.svg" /><img src="docs/assets/readme/hero/dl-mac-day.svg" height="44" alt="Download macOS (.dmg)" /></picture></a>&nbsp;&nbsp;<a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/dl-win-night.svg" /><img src="docs/assets/readme/hero/dl-win-day.svg" height="44" alt="Download Windows (.exe)" /></picture></a>&nbsp;&nbsp;<a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/dl-linux-night.svg" /><img src="docs/assets/readme/hero/dl-linux-day.svg" height="44" alt="Download Linux (x64)" /></picture></a>
+</p>
+
+<sub>Also available: <a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64">Linux arm64</a> · <a href="https://github.com/zuiho-kai/bothouse/releases">All releases</a></sub>
 
 On first launch the built-in Channels page opens, finds the AI CLIs installed on your computer and adds them as channel members. Requirements: at least one AI CLI, and Node.js 22.5 or later.
 

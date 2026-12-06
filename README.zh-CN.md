@@ -12,22 +12,18 @@
   <img src="docs/assets/readme/hero/stage-zh-day.jpg" width="960" alt="BotHouse 频道页：你说要个「忘记密码」，主 AI 拆给 Codex 和 DeepSeek，Antigravity 对照你的原话验收并删掉一处跑偏，你在手机上点合并。" />
 </picture>
 
-[English](README.md) ｜ 中文
+[English](README.md) · **中文**
 
-[![Release](https://img.shields.io/github/v/release/zuiho-kai/bothouse?style=flat-square&color=e8833a&label=release)](https://github.com/zuiho-kai/bothouse/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-4a7c59?style=flat-square)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://discord.gg/aJmcnrt5ZB) [![Stars](https://img.shields.io/github/stars/zuiho-kai/bothouse?style=flat-square&logo=github&color=f2b33d)](https://github.com/zuiho-kai/bothouse/stargazers)
+[![Release](https://img.shields.io/github/v/release/zuiho-kai/bothouse?style=flat-square&label=release&labelColor=161b22&color=2d333b)](https://github.com/zuiho-kai/bothouse/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-2d333b?style=flat-square&labelColor=161b22)](LICENSE) [![Discord](https://img.shields.io/badge/Discord-join-2d333b?style=flat-square&logo=discord&logoColor=c9d1d9&labelColor=161b22)](https://discord.gg/aJmcnrt5ZB) [![Stars](https://img.shields.io/github/stars/zuiho-kai/bothouse?style=flat-square&logo=github&logoColor=c9d1d9&labelColor=161b22&color=2d333b)](https://github.com/zuiho-kai/bothouse/stargazers)
 
-[安装上手](#install) · [自主交接与推进](#workflow) · [省 Token 与记忆](#memory) · [网页直连](#web) · [聊天平台](#platforms) · [桌宠与周边](#extras) · [同类对比](#compare) · [文档](#docs)
+[安装上手](#install) · [协作机制](#workflow) · [共享记忆](#memory) · [同类对比](#compare) · [文档](#docs)
 
 </div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/pillars-zh-night.jpg" />
-  <img src="docs/assets/readme/hero/pillars-zh-day.jpg" width="960" alt="为什么是 BotHouse：不跑偏（写的人不验自己的活，另一个 AI 对照你的原话验收）；说人话（日志关在工作区，聊天里只有结论）；不用盯（长任务自己跑，手机上点一下就能批）；长记性（纠正一次，全队记住，记忆存在本机）" />
+  <img src="docs/assets/readme/hero/pillars-zh-day.jpg" width="960" alt="为什么是 BotHouse：不跑偏（写代码的不验自己的活，换一个 AI 对照原话核对）；说人话（代码与日志留在独立工作区，主频道只回结论）；不用盯（长任务后台跑完自动续推，卡住会自己醒）；长记性（纠正一次全队记住，本地笔记跨会话不丢）" />
 </picture>
-
-BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经装好的 AI 编程助手——Claude Code、Codex、Antigravity、DeepSeek 等命令行工具（下文简称 CLI）——请进同一个聊天窗口，组成一支会自己分工的小团队：主 AI 拆分任务并派发，其他 AI 各自在独立的工作区里改代码、跑测试，完成后由另一个没有参与编写的 AI 对照你的原话验收。全队共用一份存在本地的笔记记忆。
-
-不需要服务器，不需要新订阅，也不需要会写配置文件：下载安装包，打开浏览器就能用。
 
 <a id="demo"></a>
 
@@ -39,9 +35,11 @@ BotHouse 是一个运行在你自己电脑上的开源程序。它把你已经�
 
 下载、打开，即可在浏览器中开始使用。无需注册聊天机器人，也不用填写任何密钥：
 
-| macOS | Windows | Linux |
-| --- | --- | --- |
-| [下载 dmg](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg) | [下载 exe](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe) | [x64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64) · [arm64](https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64) |
+<p>
+  <a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-mac.dmg"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/dl-mac-night.svg" /><img src="docs/assets/readme/hero/dl-mac-day.svg" height="44" alt="下载 macOS (.dmg)" /></picture></a>&nbsp;&nbsp;<a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-windows.exe"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/dl-win-night.svg" /><img src="docs/assets/readme/hero/dl-win-day.svg" height="44" alt="下载 Windows (.exe)" /></picture></a>&nbsp;&nbsp;<a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-x64"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero/dl-linux-night.svg" /><img src="docs/assets/readme/hero/dl-linux-day.svg" height="44" alt="下载 Linux (x64)" /></picture></a>
+</p>
+
+<sub>也提供 <a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64">Linux arm64</a> · <a href="https://github.com/zuiho-kai/bothouse/releases">全部版本</a></sub>
 
 首次启动会自动打开内置的频道页，识别本机已安装的 AI CLI，并把它们加为频道成员。环境要求：至少装好一个 AI CLI，以及 Node.js 22.5 或更高版本。
 
