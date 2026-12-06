@@ -119,7 +119,10 @@ BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差
 - **Tailscale 配对码**（Tailscale 是免费的私人组网工具）：电脑生成 5 分钟内有效的 6 位一次性数字，在另一台设备的浏览器中输入即可连接（[远程配对说明](docs/readme-details.md#%E8%BF%9C%E7%A8%8B%E9%85%8D%E5%AF%B9)）。
 - **外网直连（WebRTC）**：服务器只负责牵线，之后手机与电脑点对点加密通信，内容不经过服务器；网络无法打通时，退回 WiFi 或 Tailscale。
 
-<p align="center"><img src="docs/assets/readme/shot-pairing.png" width="640" alt="左边是家里电脑生成的 6 位一次性配对码，右边是手机浏览器输入同一串数字直接连上"></p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/shot-pairing-night.png" />
+  <img src="docs/assets/readme/shot-pairing.png" width="760" alt="左边是电脑端生成的 6 位一次性配对码与访问地址，右边是手机浏览器输入同一串数字直接连接" />
+</picture></p>
 
 <a id="platforms"></a>
 

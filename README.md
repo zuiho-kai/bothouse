@@ -119,7 +119,10 @@ The built-in Channels page (`/collab`) covers CLI install, in-browser login, cha
 - **Tailscale pairing code** (Tailscale is a free private-network tool): your computer shows a one-time 6-digit code valid for 5 minutes; type it into a browser on another device to connect ([remote pairing](docs/readme-details.en.md#remote-pairing)).
 - **Direct connection over the internet (WebRTC)**: a server only introduces the two sides, then your phone and computer talk peer-to-peer, encrypted, with nothing passing through the server; if the network cannot be punched through, fall back to Wi-Fi or Tailscale.
 
-<p align="center"><img src="docs/assets/readme/shot-pairing.png" width="640" alt="Left: the one-time 6-digit pairing code shown on the computer at home; right: the same digits typed into a phone browser, connected"></p>
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/shot-pairing-night.png" />
+  <img src="docs/assets/readme/shot-pairing.png" width="760" alt="Left: the one-time 6-digit pairing code and address shown on the computer; right: the same digits entered in a phone browser to connect" />
+</picture></p>
 
 <a id="platforms"></a>
 
