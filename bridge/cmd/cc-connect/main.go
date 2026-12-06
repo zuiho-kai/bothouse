@@ -532,6 +532,7 @@ func runMain() {
 		effectiveWorkDirs = append(effectiveWorkDirs, b.workDir)
 		builtProjs = append(builtProjs, proj)
 		rt.addRunning(proj.Name, b.engine)
+		rt.setEngineStartedPlatforms(b.engine, proj.Platforms)
 	}
 	// #462: record the config's current lead in the shared lead.json. A team that
 	// predates the setup wizard has no conest-setup.json and its switch script only
@@ -822,22 +823,7 @@ func runMain() {
 			return config.AddPlatformToProject(projectName, config.PlatformConfig{Type: platType, Options: opts}, workDir, agentType)
 		})
 		mgmtSrv.SetRemoveProject(config.RemoveProject)
-		mgmtSrv.SetSaveProjectSettings(func(name string, u core.ProjectSettingsUpdate) error {
-			return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
-				DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
-				Language:             u.Language,
-				AdminFrom:            u.AdminFrom,
-				DisabledCommands:     u.DisabledCommands,
-				WorkDir:              u.WorkDir,
-				Mode:                 u.Mode,
-				AgentType:            u.AgentType,
-				ShowContextIndicator: u.ShowContextIndicator,
-				ShowWorkdirIndicator: u.ShowWorkdirIndicator,
-				ReplyFooter:          u.ReplyFooter,
-				InjectSender:         u.InjectSender,
-				PlatformAllowFrom:    u.PlatformAllowFrom,
-			})
-		})
+		mgmtSrv.SetSaveProjectSettings(saveProjectSettingsFunc)
 		mgmtSrv.SetGetProjectConfig(config.GetProjectConfigDetails)
 		mgmtSrv.SetQQSettingsFuncs(
 			func(name string) (*core.QQSettings, error) {
@@ -982,6 +968,9 @@ func runMain() {
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg, withStartedEntriesLookup(rt.startedEntriesForEngine))
 	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
 	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
 
@@ -1017,6 +1006,7 @@ func runMain() {
 	}
 
 	slog.Info("shutting down...")
+	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
 	if trayMode {
 		quitDesktopTray()
@@ -1549,9 +1539,9 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 	// Wire config reload
 	capturedEngine := engine
 	capturedProjName := projName
-	startedPlatformOpts := platformOptsByType(proj.Platforms)
+	startedPlatformEntries := toPlatformReloadEntries(proj.Platforms)
 	engine.SetConfigReloadFunc(func() (*core.ConfigReloadResult, error) {
-		return reloadConfig(configPath, capturedProjName, capturedEngine, startedPlatformOpts)
+		return reloadConfigEntries(configPath, capturedProjName, capturedEngine, startedPlatformEntries)
 	})
 
 	// Wire /web command callbacks
@@ -1933,6 +1923,93 @@ func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
 	return out
 }
 
+func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEntry {
+	out := make([]core.PlatformReloadEntry, len(ps))
+	for i, p := range ps {
+		out[i] = core.PlatformReloadEntry{
+			Type:     p.Type,
+			Disabled: p.Disabled,
+			Options:  p.Options,
+		}
+	}
+	return out
+}
+
+func saveProjectSettingsFunc(name string, u core.ProjectSettingsUpdate) error {
+	return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
+		DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
+		Language:             u.Language,
+		AdminFrom:            u.AdminFrom,
+		DisabledCommands:     u.DisabledCommands,
+		WorkDir:              u.WorkDir,
+		Mode:                 u.Mode,
+		AgentType:            u.AgentType,
+		ShowContextIndicator: u.ShowContextIndicator,
+		ShowWorkdirIndicator: u.ShowWorkdirIndicator,
+		ReplyFooter:          u.ReplyFooter,
+		InjectSender:         u.InjectSender,
+		PlatformAllowFrom:    u.PlatformAllowFrom,
+		Users:                usersUpdateToConfig(u.Users),
+	})
+}
+
+func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {
+	if u == nil {
+		return nil
+	}
+	roles := make(map[string]config.RoleConfig, len(u.Roles))
+	for _, r := range u.Roles {
+		var rl *config.RateLimitConfig
+		if r.RateLimit != nil {
+			maxMsg := r.RateLimit.MaxMessages
+			winSecs := int(r.RateLimit.Window / time.Second)
+			rl = &config.RateLimitConfig{
+				MaxMessages: &maxMsg,
+				WindowSecs:  &winSecs,
+			}
+		}
+		roles[r.Name] = config.RoleConfig{
+			UserIDs:          append([]string(nil), r.UserIDs...),
+			DisabledCommands: append([]string(nil), r.DisabledCommands...),
+			RateLimit:        rl,
+		}
+	}
+	return &config.UsersConfig{
+		DefaultRole: u.DefaultRole,
+		Roles:       roles,
+	}
+}
+
+// platformOptsForReload keys active platforms by instance identity, skipping
+// disabled entries so they cannot overwrite active instances.
+func platformOptsForReload(ps []config.PlatformConfig) map[string]map[string]any {
+	active := make([]config.PlatformConfig, 0, len(ps))
+	baseKeys := make([]string, 0, len(ps))
+	baseCounts := make(map[string]int, len(ps))
+	for _, p := range ps {
+		if p.Disabled {
+			continue
+		}
+		baseKey := core.PlatformInstanceBaseKey(p.Type, p.Options)
+		active = append(active, p)
+		baseKeys = append(baseKeys, baseKey)
+		baseCounts[baseKey]++
+	}
+	out := make(map[string]map[string]any, len(active))
+	seenBase := make(map[string]int, len(active))
+	for i, p := range active {
+		baseKey := baseKeys[i]
+		ord := seenBase[baseKey]
+		seenBase[baseKey]++
+		key := baseKey
+		if baseCounts[baseKey] > 1 {
+			key = fmt.Sprintf("%s#%d", baseKey, ord)
+		}
+		out[key] = p.Options
+	}
+	return out
+}
+
 // started is the project's platform options as the engine was built with; options a platform
 // cannot take while running are reported in result.RestartKeys.
 // projectTeamStatus is the team status setup (SetTeam) of proj: what config.toml says, or, when it
@@ -2153,6 +2230,18 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 }
 
 func reloadConfig(configPath, projName string, engine *core.Engine, started map[string]map[string]any) (*core.ConfigReloadResult, error) {
+	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
+		return engine.ReloadPlatformOptions(platformOptsForReload(ps), started)
+	})
+}
+
+func reloadConfigEntries(configPath, projName string, engine *core.Engine, started []core.PlatformReloadEntry) (*core.ConfigReloadResult, error) {
+	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
+		return core.ReloadPlatformEntries(engine, toPlatformReloadEntries(ps), started)
+	})
+}
+
+func reloadConfigWithPlatforms(configPath, projName string, engine *core.Engine, reloadPlatforms func([]config.PlatformConfig) []string) (*core.ConfigReloadResult, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
@@ -2201,11 +2290,11 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	slog.Info("config reloaded", "project", projName)
 	// platform options the setup wizard rewrites on running roles (allow_bots, team_lead_bot, …)
-	result.RestartKeys = engine.ReloadPlatformOptions(platformOptsByType(proj.Platforms), started)
+	result.RestartKeys = reloadPlatforms(proj.Platforms)
 	return result, nil
 }
 
-func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
+func buildRoleInputs(uc *config.UsersConfig) (string, []core.RoleInput) {
 	var roles []core.RoleInput
 	for name, rc := range uc.Roles {
 		var rlCfg *core.RateLimitCfg
@@ -2233,6 +2322,11 @@ func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
 	if uc.DefaultRole != "" {
 		defaultRole = uc.DefaultRole
 	}
+	return defaultRole, roles
+}
+
+func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
+	defaultRole, roles := buildRoleInputs(uc)
 	urm := core.NewUserRoleManager()
 	urm.Configure(defaultRole, roles)
 	return urm

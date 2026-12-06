@@ -19,6 +19,12 @@ import (
 	"time"
 )
 
+// ProjectUsersUpdate carries validated role configuration for SaveProjectSettings.
+type ProjectUsersUpdate struct {
+	DefaultRole string
+	Roles       []RoleInput
+}
+
 // ProjectSettingsUpdate is passed to SetSaveProjectSettings to persist management API PATCH fields.
 // The implementation (typically in cmd/cc-connect) maps this to config.ProjectSettingsUpdate.
 type ProjectSettingsUpdate struct {
@@ -35,6 +41,7 @@ type ProjectSettingsUpdate struct {
 	ReplyFooter          *bool
 	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
+	Users                *ProjectUsersUpdate
 }
 
 // ManagementServer provides an HTTP REST API for external management tools
@@ -344,7 +351,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/reload", m.wrap(m.handleReload))
 	mux.HandleFunc(prefix+"/config", m.wrap(m.handleConfig))
 	mux.HandleFunc(prefix+"/settings", m.wrap(m.handleGlobalSettings))
-	mux.HandleFunc(prefix+"/features", m.wrap(m.handleFeatures)) // 功能开关 (management_features.go)
+	mux.HandleFunc(prefix+"/features", m.wrap(m.handleFeatures))   // 功能开关 (management_features.go)
 	mux.HandleFunc(prefix+"/isolation", m.wrap(m.handleIsolation)) // 频道隔离 (management_isolation.go)
 	mux.HandleFunc(prefix+"/autostart", m.wrap(m.handleAutostart))
 
@@ -721,21 +728,68 @@ func (m *ManagementServer) handleRestart(w http.ResponseWriter, r *http.Request)
 // "<project>: <option>" entries that changed but need a restart.
 func (m *ManagementServer) reloadRunning() ([]string, error) {
 	var pending []string
+	var reloadErr error
+	WithAccessReloadLock(func() {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		for name, e := range m.engines {
+			if e.configReloadFunc == nil {
+				continue
+			}
+			r, err := e.configReloadFunc()
+			if err != nil {
+				reloadErr = fmt.Errorf("reload %s: %v", name, err)
+				return
+			}
+			for _, k := range r.RestartKeys {
+				pending = append(pending, name+": "+k)
+			}
+		}
+	})
+	return pending, reloadErr
+}
+
+// reloadPlatformSave applies live-reloadable allowlist fields after a platform settings
+// save and reports whether any non-live changes still require a restart.
+// Callers must hold accessReloadMu via WithAccessReloadLock.
+func (m *ManagementServer) reloadPlatformSave(projName, platType string, allowFrom *string, changed []string) bool {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for name, e := range m.engines {
-		if e.configReloadFunc == nil {
-			continue
-		}
-		r, err := e.configReloadFunc()
-		if err != nil {
-			return pending, fmt.Errorf("reload %s: %v", name, err)
-		}
-		for _, k := range r.RestartKeys {
-			pending = append(pending, name+": "+k)
-		}
+	e := m.engines[projName]
+	m.mu.RUnlock()
+	if e == nil || !hasRunningPlatform(e, platType) {
+		return len(changed) > 0
 	}
-	return pending, nil
+	if allowFrom != nil {
+		setPlatformAllowFrom(e, map[string]string{platType: *allowFrom})
+	}
+	if e.configReloadFunc != nil {
+		res, err := e.configReloadFunc()
+		if err != nil {
+			slog.Warn("management: config reload failed after saving platform settings", "project", projName, "platform", platType, "error", err)
+			return len(changed) > 0
+		}
+		return len(res.RestartKeys) > 0
+	}
+	return len(changed) > 0
+}
+
+func normalizePlatformAllowFrom(in map[string]string) (map[string]string, error) {
+	if in == nil {
+		return nil, nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		key := strings.ToLower(strings.TrimSpace(k))
+		if key == "" {
+			return nil, fmt.Errorf("empty platform name in platform_allow_from")
+		}
+		val := strings.TrimSpace(v)
+		if prev, exists := out[key]; exists && prev != val {
+			return nil, fmt.Errorf("conflicting platform_allow_from values for %q", key)
+		}
+		out[key] = val
+	}
+	return out, nil
 }
 
 func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) {
@@ -762,17 +816,19 @@ func (m *ManagementServer) handleReload(w http.ResponseWriter, r *http.Request) 
 
 	var updated []string
 	var reloadErr error
-	m.mu.RLock()
-	for name, e := range m.engines {
-		if e.configReloadFunc != nil {
-			if _, err := e.configReloadFunc(); err != nil {
-				reloadErr = fmt.Errorf("reload %s: %v", name, err)
-				break
+	WithAccessReloadLock(func() {
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		for name, e := range m.engines {
+			if e.configReloadFunc != nil {
+				if _, err := e.configReloadFunc(); err != nil {
+					reloadErr = fmt.Errorf("reload %s: %v", name, err)
+					return
+				}
+				updated = append(updated, name)
 			}
-			updated = append(updated, name)
 		}
-	}
-	m.mu.RUnlock()
+	})
 	if reloadErr != nil {
 		mgmtError(w, http.StatusInternalServerError, reloadErr.Error())
 		return
@@ -974,7 +1030,7 @@ func (m *ManagementServer) handleProjectRoutes(w http.ResponseWriter, r *http.Re
 	case "authorization":
 		m.handleProjectAuthorization(w, r, engine, rest)
 	case "users":
-		m.handleProjectUsers(w, r, engine)
+		m.handleProjectUsers(w, r, projName, engine)
 	case "persona":
 		m.handleProjectPersona(w, r, engine)
 	case "account-home":
@@ -1106,6 +1162,29 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			*body.WorkDir = workDir
 		}
 
+		restartRequired := false
+		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
+			registered := ListRegisteredAgents()
+			found := false
+			for _, a := range registered {
+				if a == *body.AgentType {
+					found = true
+					break
+				}
+			}
+			if !found {
+				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
+				return
+			}
+			restartRequired = true
+		}
+
+		normalizedAllowFrom, err := normalizePlatformAllowFrom(body.PlatformAllowFrom)
+		if err != nil {
+			mgmtError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
 		if body.Language != nil {
 			switch *body.Language {
 			case "en":
@@ -1119,9 +1198,6 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			case "es":
 				e.i18n.SetLang(LangSpanish)
 			}
-		}
-		if body.AdminFrom != nil {
-			e.SetAdminFrom(*body.AdminFrom)
 		}
 		if body.DisabledCommands != nil {
 			e.SetDisabledCommands(body.DisabledCommands)
@@ -1149,43 +1225,39 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 			e.SetInjectSender(*body.InjectSender)
 		}
 
-		restartRequired := false
-		if body.AgentType != nil && *body.AgentType != e.agent.Name() {
-			registered := ListRegisteredAgents()
-			found := false
-			for _, a := range registered {
-				if a == *body.AgentType {
-					found = true
-					break
+		var saveErr error
+		WithAccessReloadLock(func() {
+			if m.saveProjectSettings != nil {
+				patch := ProjectSettingsUpdate{
+					DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
+					Language:             body.Language,
+					AdminFrom:            body.AdminFrom,
+					DisabledCommands:     body.DisabledCommands,
+					WorkDir:              body.WorkDir,
+					Mode:                 body.Mode,
+					AgentType:            body.AgentType,
+					ShowContextIndicator: body.ShowContextIndicator,
+					ShowWorkdirIndicator: body.ShowWorkdirIndicator,
+					ReplyFooter:          body.ReplyFooter,
+					InjectSender:         body.InjectSender,
+					PlatformAllowFrom:    normalizedAllowFrom,
+				}
+				if err := m.saveProjectSettings(name, patch); err != nil {
+					saveErr = err
+					return
 				}
 			}
-			if !found {
-				mgmtError(w, http.StatusBadRequest, fmt.Sprintf("unknown agent type %q", *body.AgentType))
-				return
+			if body.AdminFrom != nil {
+				e.SetAdminFrom(*body.AdminFrom)
 			}
-			restartRequired = true
-		}
-
-		if m.saveProjectSettings != nil {
-			patch := ProjectSettingsUpdate{
-				DisplayName: body.DisplayName, NameCustomized: body.NameCustomized,
-				Language:             body.Language,
-				AdminFrom:            body.AdminFrom,
-				DisabledCommands:     body.DisabledCommands,
-				WorkDir:              body.WorkDir,
-				Mode:                 body.Mode,
-				AgentType:            body.AgentType,
-				ShowContextIndicator: body.ShowContextIndicator,
-				ShowWorkdirIndicator: body.ShowWorkdirIndicator,
-				ReplyFooter:          body.ReplyFooter,
-				InjectSender:         body.InjectSender,
-				PlatformAllowFrom:    body.PlatformAllowFrom,
+			if normalizedAllowFrom != nil {
+				setPlatformAllowFrom(e, normalizedAllowFrom)
 			}
-			if err := m.saveProjectSettings(name, patch); err != nil {
-				slog.Warn("management: failed to persist project settings", "project", name, "error", err)
-				mgmtError(w, http.StatusInternalServerError, "save project settings: "+err.Error())
-				return
-			}
+		})
+		if saveErr != nil {
+			slog.Warn("management: failed to persist project settings", "project", name, "error", saveErr)
+			mgmtError(w, http.StatusInternalServerError, "save project settings: "+saveErr.Error())
+			return
 		}
 
 		resp := map[string]any{"message": "settings updated"}
@@ -1236,7 +1308,7 @@ func (m *ManagementServer) handleProjectDetail(w http.ResponseWriter, r *http.Re
 
 // ── Users endpoints ──────────────────────────────────────────
 
-func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Request, e *Engine) {
+func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Request, projName string, e *Engine) {
 	switch r.Method {
 	case http.MethodGet:
 		e.userRolesMu.RLock()
@@ -1260,8 +1332,8 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				UserIDs          []string `json:"user_ids"`
 				DisabledCommands []string `json:"disabled_commands"`
 				RateLimit        *struct {
-					MaxMessages int `json:"max_messages"`
-					WindowSecs  int `json:"window_secs"`
+					MaxMessages *int `json:"max_messages"`
+					WindowSecs  *int `json:"window_secs"`
 				} `json:"rate_limit"`
 			}
 			if err := json.Unmarshal(raw, &rc); err != nil {
@@ -1274,9 +1346,17 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				DisabledCommands: rc.DisabledCommands,
 			}
 			if rc.RateLimit != nil {
+				// source: default 20 msgs / 60s window matches buildRoleInputs in cmd/cc-connect/main.go.
+				maxMsgs, winSecs := 20, 60
+				if rc.RateLimit.MaxMessages != nil {
+					maxMsgs = *rc.RateLimit.MaxMessages
+				}
+				if rc.RateLimit.WindowSecs != nil {
+					winSecs = *rc.RateLimit.WindowSecs
+				}
 				ri.RateLimit = &RateLimitCfg{
-					MaxMessages: rc.RateLimit.MaxMessages,
-					Window:      time.Duration(rc.RateLimit.WindowSecs) * time.Second,
+					MaxMessages: maxMsgs,
+					Window:      time.Duration(winSecs) * time.Second,
 				}
 			}
 			roles = append(roles, ri)
@@ -1292,9 +1372,25 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		urm := NewUserRoleManager()
-		urm.Configure(defaultRole, roles)
-		e.SetUserRoles(urm)
+		var saveErr error
+		WithAccessReloadLock(func() {
+			if m.saveProjectSettings != nil {
+				if err := m.saveProjectSettings(projName, ProjectSettingsUpdate{
+					Users: &ProjectUsersUpdate{DefaultRole: defaultRole, Roles: roles},
+				}); err != nil {
+					saveErr = err
+					return
+				}
+			}
+			urm := NewUserRoleManager()
+			urm.Configure(defaultRole, roles)
+			e.SetUserRoles(urm)
+		})
+		if saveErr != nil {
+			slog.Warn("management: failed to persist project users", "project", projName, "error", saveErr)
+			mgmtError(w, http.StatusInternalServerError, "save project users: "+saveErr.Error())
+			return
+		}
 
 		mgmtOK(w, "users config updated")
 

@@ -241,6 +241,12 @@ func pickInt(v any) int {
 
 func (p *Platform) Name() string { return p.name }
 
+// PlatformType returns the config platform type ("cloud_web") even when p.name is customized.
+func (p *Platform) PlatformType() string { return "cloud_web" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return copyOpts(p.startOpts) }
+
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
 func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
 
@@ -405,7 +411,7 @@ func (p *Platform) handleMessage(raw []byte) {
 	// maomao fork: teammate bots are vouched for by the gateway (same as Discord's allow_bots path),
 	// so allow_from only restricts people.
 	// #2186: a friend the gateway let in (Guest) is vouched for the same way.
-	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFrom, m.UserID) {
+	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFromCSV(), m.UserID) {
 		slog.Debug("cloud_web: unauthorized user", "user", m.UserID)
 		return
 	}
