@@ -442,6 +442,7 @@ type workspaceInitFlow struct {
 // The message is NOT sent to agent stdin at queue time; the event loop
 // sends it after the current turn completes to avoid mid-turn interference.
 type queuedMessage struct {
+	human         bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
 	turnTrigger   string          // #618 K1: Message.turnTrigger, kept across the queue
@@ -2018,6 +2019,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		state.queuedBehindCompact = true
 	}
 	q := queuedMessage{
+		human:               msg.steersWork() && turnTriggerOf(msg) == TurnTriggerUser,
 		authorization:       msg.authorization,
 		taskForum:           msg.TaskForum,
 		messageID:           msg.MessageID,

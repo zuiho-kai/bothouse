@@ -74,7 +74,7 @@ func TestAboutNotesCoverReadmeComparison(t *testing.T) {
 		// "## 和别的项目比". Matching the heading text keeps the coverage check
 		// working when the copy around it is rewritten.
 		start := -1
-		for _, heading := range []string{"## bothouse and other projects", "## bothouse 和其他项目", "## 和别的项目比"} {
+		for _, heading := range []string{"## bothouse and other projects", "## bothouse 和其他项目", "## 和别的项目比", "## Compared with other projects"} {
 			if i := strings.Index(r, heading); i >= 0 {
 				start = i
 				break

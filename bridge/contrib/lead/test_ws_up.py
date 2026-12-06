@@ -177,7 +177,17 @@ class WsUpTest(unittest.TestCase):
         self.assertEqual(stored, "问题：选 A 还是 B？\n背景：样片做完了\n选项与推荐：\n- A 快\n- B 稳\n推荐：A，交期近\n自验：" + "跑过了。" * 100)
         argv = next(t for t in self.timers() if "--prompt" in t)
         self.assertIn(stored, argv[argv.index("--prompt") + 1])
-        # 提问挂起的活照旧能再报（不算用户叫停）
+        # #2410：上一个提问还没答，同一件活不重发；回显上次几点问了什么
+        n = len(self.timers())
+        r = self.run_tool("ws-up", "问题：补一句？\n推荐：补", "--ask", key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("上次的提问还没答", r.stderr)
+        self.assertIn("选 A 还是 B？", r.stderr)
+        self.assertEqual(len(self.timers()), n)
+        # 答复到了（ask 清掉、暂停解除）就能再问
+        row["paused"] = ""
+        row.pop("pause_why"), row.pop("ask")
+        (team / "board.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
         r = self.run_tool("ws-up", "问题：补一句？\n推荐：补", "--ask", key="test:900")
         self.assertEqual(r.returncode, 0, r.stderr)
 

@@ -43,6 +43,18 @@ func SaidRows(notes string) []SaidRow {
 	return rows
 }
 
+// saidBefore is the report above its 「用户原话逐条」 list.
+func saidBefore(body string) string {
+	var b []string
+	for _, ln := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		if ExitRules.saidList.MatchString(ln) {
+			break
+		}
+		b = append(b, ln)
+	}
+	return strings.Join(b, "\n")
+}
+
 // saidNorm keeps letters and digits only, lower-cased: rows are matched on the words, not on
 // spacing or punctuation the worker may have changed while copying.
 func saidNorm(s string) string {
@@ -131,5 +143,5 @@ func SaidRowsReportProblems(notes, body string) []string {
 	if bare != nil {
 		problems = append(problems, strings.ReplaceAll(ExitRules.Said.NoEvidence, "{rows}", strings.Join(bare, sep)))
 	}
-	return problems
+	return append(problems, saidNamedProblems(rows, answers, saidBefore(body))...)
 }

@@ -631,10 +631,12 @@ export class CloudWebGateway {
       }
       case 'reply': {
         const room = roomOf(d, this.hub.store);
-        if (typeof d.content !== 'string' || room === undefined) return;
+        // #2618: a reply with ref_id waits in the bridge's outbox for this ack; answer "stored nothing"
+        // so a reply to a room that is gone does not sit at the head of that queue.
+        if (typeof d.content !== 'string' || room === undefined) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         const content = ['ask', 'report'].includes(d.kind) ? `[${d.kind}]\n${d.content}` : d.content;
         const whole = content.trim();
-        if (!whole) return;
+        if (!whole) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         // Over the store's MAX_TEXT: post it as several rows, never drop it (user 11-26: 超限照发不砍并报警).
         const parts = [];
         for (let i = 0; i < whole.length; i += MAX_TEXT) parts.push(whole.slice(i, i + MAX_TEXT));

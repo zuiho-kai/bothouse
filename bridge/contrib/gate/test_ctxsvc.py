@@ -229,6 +229,40 @@ class T(unittest.TestCase):
         self.assertEqual([(w["path"], w["desc"]) for w in ctxsvc.only_new({"wiki": [{"path": "【短块】", "desc": "短"}]}, req)["wiki"]],
                          [("【短块】", "短")], "短块原样给")
 
+    def tearDown_usage(self):
+        ctxsvc._usage_cache[:] = [0.0, frozenset()]
+
+    def test_unused_block_changes_demoted_to_title_only(self):
+        self.addCleanup(self.tearDown_usage)
+        # #2410：推了 >= 30 次、一次没被 bothouse ctx 取过的块，改了的行不再贴进推送，只给「有变动，全文 [#编号]」；没数据照旧
+        body = "说明这块是什么\n" + "\n".join(f"- 第 {i} 条做法，写得比较长一点免得太短" for i in range(12))
+        changed = body.replace("第 3 条做法", "第 3 条做法改过")
+        with tempfile.TemporaryDirectory() as d:
+            exp, data = Path(d) / "exp", Path(d) / "data"
+            exp.mkdir()
+            data.mkdir()
+            with patch.object(ctxsvc, "EXP", exp), patch.object(ctxsvc, "store_dir", lambda: data / "ctx"):
+                got = ctxsvc.only_new({"wiki": [{"path": "【常驻做法 abc123】", "desc": body}]}, {"key": "k", "bot": "a", "epoch": "u1"})["wiki"]
+                cid = re.search(r"\[#([0-9a-f]{8})\]$", got[1]["desc"]).group(1)
+                self.assertEqual(ctxsvc._cids_of(got), {cid: "【常驻做法】"})
+                ctxsvc._usage_cache[:] = [0.0, frozenset()]
+                self.assertEqual(ctxsvc.unused_blocks(), frozenset(), "没数据：照旧")
+                now = ctxsvc.time.strftime("%Y-%m-%d %H:%M:%S")
+                with open(exp / "push.jsonl", "w", encoding="utf-8") as f:
+                    for _ in range(30):
+                        f.write(json.dumps({"t": now, "cids": {cid: "【常驻做法】"}}) + "\n")
+                ctxsvc._usage_cache[:] = [0.0, frozenset()]
+                self.assertEqual(ctxsvc.ctx_usage(), {"【常驻做法】": [30, 0]})
+                self.assertEqual(ctxsvc.unused_blocks(), frozenset({"【常驻做法】"}))
+                got = ctxsvc.only_new({"wiki": [{"path": "【常驻做法 def456】", "desc": changed}]}, {"key": "k", "bot": "a", "epoch": "u1"})["wiki"]
+                self.assertEqual([w["path"] for w in got], ["【常驻做法 有变动】"])
+                self.assertRegex(got[0]["desc"], r"^有变动，全文 \[#[0-9a-f]{8}\]$", "只给标题行，不贴改了的行")
+                (data / "ctx-fetch.jsonl").write_text(json.dumps({"t": now, "id": cid, "project": "p", "session": "s"}) + "\n")
+                self.assertEqual(ctxsvc.ctx_usage(), {"【常驻做法】": [30, 1]})
+                ctxsvc._usage_cache[:] = [0.0, frozenset()]
+                self.assertEqual(ctxsvc.unused_blocks(), frozenset(), "被取过：不降")
+            ctxsvc._usage_cache[:] = [0.0, frozenset()]
+
     def test_profile_pushed_whole_not_catalog(self):
         # #1318：懂你画像整页推（折成标题角色不取，11-10 隔离实测新手照样只拿到一句话）；同一版一个会话只推一次
         body = "这条消息是他发的\n" + "\n".join(f"- 他刚入行，讲东西多举例子第 {i} 条，写长一点免得太短" for i in range(8))
@@ -679,9 +713,27 @@ class T(unittest.TestCase):
             f.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs), encoding="utf-8")
             got = ctxsvc.corrected_items("", "discord:b")
             self.assertEqual([w["path"] for w in got], ["【今天别的频道用户纠正过的】"])
-            self.assertEqual(got[0]["desc"], "- 「别的频道说的」（11-23 13:10）")
-            self.assertEqual(got[0]["rows"][0]["id"], "txt:" + ctxsvc.hashlib.sha1("「别的频道说的」（11-23 13:10）".encode()).hexdigest()[:16])
-            self.assertEqual(ctxsvc.corrected_items("long", "discord:b")[0]["desc"], "- 「对别的角色说的」")
+            self.assertEqual(got[0]["desc"], "别的频道今天 1 条，和这轮有关再取\n- 「别的频道说的」（11-23 13:10）")
+            self.assertNotIn("rows", got[0], "#2407：整块正文，交 as_doc 折成标题")
+            self.assertIn("- 「对别的角色说的」", ctxsvc.corrected_items("long", "discord:b")[0]["desc"])
+            # #2407：「无」、NO_REPLY 这种空行不算一条；全空就不推
+            f.write_text(json.dumps({"at": 2000, "bot": "x", "key": "discord:a", "lines": ["无。", "- 无。", "NO_REPLY"]},
+                                    ensure_ascii=False) + "\n", encoding="utf-8")
+            self.assertEqual(ctxsvc.corrected_items("x", "discord:b"), [])
+
+    def test_corrected_block_folds_to_title(self):
+        # #2407 推改取：别频道纠正折成「标题 — 一句话 [#编号]」，正文 ctx 取得回
+        with tempfile.TemporaryDirectory() as d:
+            p = patch.object(ctxsvc, "store_dir", return_value=Path(d))
+            p.start()
+            self.addCleanup(p.stop)
+            body = "别的频道今天 3 条，和这轮有关再取\n" + "\n".join(f"- 「第 {i} 条纠正" + "很长" * 40 + "」" for i in range(3))
+            got = ctxsvc.only_new({"wiki": [{"path": ctxsvc.CORRECTED_HEAD, "desc": body}]},
+                                  {"key": "discord:z", "bot": "", "epoch": "c1"})["wiki"]
+            item = [w for w in got if w["path"] == ctxsvc.CORRECTED_HEAD][0]
+            self.assertNotIn("第 1 条纠正", item["desc"])
+            cid = re.search(r"\[#([0-9a-f]{8})\]", item["desc"]).group(1)
+            self.assertIn("第 1 条纠正", (Path(d) / f"{cid}.md").read_text(encoding="utf-8"))
 
 class PushSentence(unittest.TestCase):
     """推送 = 帖标题 + 命中那楼的一整句（用户 11-30 定），去掉路径、哈希、内部记号，不在句中截断。"""
@@ -856,6 +908,29 @@ class AsyncAndRewrite(unittest.TestCase):
                     break
                 time.sleep(0.02)
             self.assertEqual(ctxsvc._profiles().get("discord:p1"), ("newproj",))
+
+    def test_long_message_searches_topic_clauses_not_filler(self):
+        # #2410：长消息夹着口头词（「端到端」「一个个来」「梳理一下」），整句拿去搜、判相关会撞上无关页；只留稀有词密度高的子句
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            p = root / "notes"
+            p.mkdir()
+            (p / "README.md").write_text("x", encoding="utf-8")
+            (p / "a.md").write_text("- 知识搜索 重排 阈值 字面撞词\n- 模拟盘 复盘 端到端 流程 一个个来\n"
+                                    "- 梳理 流程 一下 冗余\n- 工作区 接单 验收 交接\n", encoding="utf-8")
+            ctxsvc.WIKI, ctxsvc._idx, ctxsvc._idx_at = root, {}, {}
+            ctxsvc._index(root)
+            short = "知识搜索字面撞词"
+            self.assertEqual(ctxsvc.core_topic(short), short)  # 短消息原样
+            long_msg = ("你帮我梳理一下，端到端一个个来先，不急，然后过程中的知识搜索重排阈值怎么样，"
+                        "整个流程里面有没有什么冗余的，我们一个个模块慢慢来")
+            core = ctxsvc.core_topic(long_msg)
+            self.assertLessEqual(len(core), ctxsvc.CORE_CHARS)
+            self.assertIn("知识搜索重排阈值", core)
+            self.assertNotIn("不急", core)
+            self.assertNotIn("慢慢来", core)
+            # 聊天轮的搜索词就是话题子句；开工轮不走这里
+            self.assertEqual(ctxsvc.turn_query(long_msg, key="k:core"), core)
 
     def test_rich_query_skips_prev_and_reply_quote_not_stored(self):
         with tempfile.TemporaryDirectory() as d:

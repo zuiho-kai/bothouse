@@ -163,6 +163,9 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 	// separately in finishWorkspaceReportTurn.
 	// The first line's #id and sentence are posted as written (team_exit_headline.go); once the
 	// bounces stop waking the bot, a reply still without them takes the old path (legacy).
+	if kind == team.ExitKindReport {
+		body = team.FoldExitLength(body) // #2410: sentences past the limit go to the details
+	}
 	var problems []string
 	var hid int
 	var hline string
@@ -300,6 +303,13 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 		slog.Info("team exit: report goes on with what the check found; for the acceptor only", "board_item", hid, "check", check)
 		problems = nil
 		e.clearAskBounces(sessionKey)
+	}
+	if kind == team.ExitKindReport {
+		// a bgrun test log that tested other code than the code handed in: a line for the acceptor (#2408)
+		if note := staleTestLogNote(e.backgroundRunsDir(), body); note != "" {
+			check = team.JoinIntentLines(check, note)
+			slog.Info("team exit: report cites a test log of other code; for the acceptor only", "board_item", hid, "note", note)
+		}
 	}
 	// a doubt never blocks; like the check above it is for the acceptor (the lead's prompt), not the user
 	if item != nil && item.Probe {

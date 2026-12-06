@@ -43,7 +43,7 @@ describe('CLI requirements on the first setup page', () => {
     expect(box.textContent).toContain(T.prereqOne);
     // the section comes before the platform (bot) choice
     expect(box.compareDocumentPosition(container.querySelector('[data-testid="platform-discord"]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    for (const agent of ['claudecode', 'codex', 'gemini', 'opencode', 'dsh']) expect(row(agent)?.dataset.status).toBe('missing');
+    for (const agent of ['claudecode', 'codex', 'opencode', 'dsh']) expect(row(agent)?.dataset.status).toBe('missing');
     expect(row('codex')?.textContent).toContain('npm i -g @openai/codex');
     // #2353: names come from the bridge's list, and a missing CLI has the 安装 button
     expect(row('codex')?.textContent).toContain('Codex CLI');

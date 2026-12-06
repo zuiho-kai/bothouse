@@ -35,6 +35,10 @@ var (
 	verdictClauseCut = regexp.MustCompile(`[，,、：:（(]`)
 	// absolved: the sentence says there was nothing left unread/unmet, not that it was skipped.
 	verdictAbsolveRe = regexp.MustCompile(`(?:没有|无|不存在|不用|不必|不需要|不是)[^，。；\n]{0,6}(?:未读|没看|未核|没核|未验|没验|没过关|未过关|未通过|没通过|没做到|等用户|待定)|(?:未|没)(?:读|看|核|查|验)(?:的)?(?:部分|地方|东西)?[：:]\s*(?:无|没有|0)`)
+	// board label: the task board's own section name (「①等你定」), not a verdict that
+	// hands the decision to the user. Only the circled form is a label; a bare
+	// 「等你定」 in the verdict body still counts as deferring.
+	verdictBoardLabelRe = regexp.MustCompile(`[①❶]\s*等(?:你|用户)定`)
 )
 
 // verdictGateProblem: why this pass verdict cannot close the task, "" when it can. A progress
@@ -112,6 +116,11 @@ func verdictIncompleteProblem(board int, verdict string) string {
 }
 
 func cleanVerdictSentences(text string) []string {
+	// Strip citations before splitting: a board name or a user sentence quoted in the
+	// verdict must not be read as the verdict's own words (#2404: citing 「等你定」 was
+	// refused as if the decision were left to the user).
+	text = verdictOutsideQuotes(text)
+	text = verdictBoardLabelRe.ReplaceAllString(text, " ")
 	var out []string
 	for _, sentence := range verdictSentences(text) {
 		sentence = strings.TrimSpace(verdictAbsolveRe.ReplaceAllString(strings.TrimSpace(sentence), ""))
@@ -128,6 +137,31 @@ func formatStoredVerdict(verdict, unverified string) string {
 		return verdict
 	}
 	return verdict + "\n未验（范围外）：" + unverified
+}
+
+// verdictOutsideQuotes drops what the verdict cites: a quoted board section name or a
+// quoted sentence is being referred to, not said. #2404 was refused because its verdict
+// cited the board's 「等你定」; a real deferral written outside the quotes still refuses.
+func verdictOutsideQuotes(s string) string {
+	pairs := map[rune]rune{'「': '」', '『': '』', '“': '”', '‘': '’', '"': '"'}
+	runes := []rune(s)
+	var b strings.Builder
+	for i := 0; i < len(runes); {
+		if close, ok := pairs[runes[i]]; ok {
+			j := i + 1
+			for j < len(runes) && runes[j] != close {
+				j++
+			}
+			if j < len(runes) { // closed quote: drop what it holds
+				b.WriteRune(' ')
+				i = j + 1
+				continue
+			}
+		}
+		b.WriteRune(runes[i]) // unclosed quote: keep it, cannot tell where the citation ends
+		i++
+	}
+	return b.String()
 }
 
 // verdictSentences splits a verdict at sentence ends so an absolved clause (「没看的部分：无」)

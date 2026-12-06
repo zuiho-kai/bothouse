@@ -56,7 +56,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
       <label className="block text-sm text-ink-soft">{t('dshManage.name')}<Input aria-label={t('dshManage.name')} required value={name} onChange={e => setName(e.target.value)} /></label>
       <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.type')}
         <select className={field} value={cli} onChange={e => { setCli(e.target.value as DSHCli | ''); setConfigChanged(false); setCliModel(''); setEffort(''); setProvider(''); setModel(''); }}>
-          <option value="">DSH</option><option value="codex">{cliDisplay(supported, 'codex', 'Codex CLI')}</option><option value="claude">{cliDisplay(supported, 'claudecode', 'Claude Code')}</option><option value="gemini">{cliDisplay(supported, 'gemini', 'Gemini CLI')}</option>
+          <option value="">DSH</option><option value="codex">{cliDisplay(supported, 'codex', 'Codex CLI')}</option><option value="claude">{cliDisplay(supported, 'claudecode', 'Claude Code')}</option>
         </select>
       </label>
       <label className="block text-sm text-ink-soft">{t('dshManage.persona')}<Textarea aria-label={t('dshManage.persona')} rows={3} value={persona} onChange={e => setPersona(e.target.value)} /></label>
