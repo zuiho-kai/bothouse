@@ -90,7 +90,7 @@ Tokens are the units AI usage is billed in. BotHouse adds no usage of its own, a
 
 ### Reuse the tools and subscriptions you have
 
-BotHouse only coordinates on your own computer: no third-party server, no markup on API calls. Claude Code, Codex CLI, Antigravity CLI, DSH, OpenCode, Cursor Agent, GitHub Copilot, Kimi, Qoder, iFlow, Pi, Grok and custom OpenAI-compatible APIs all plug in directly. Gemini CLI serves only paid API keys since June 2026; personal Google accounts should use Antigravity instead.
+BotHouse only coordinates on your own computer: no third-party server, no markup on API calls. Claude Code, Codex CLI, Antigravity CLI, DSH, OpenCode, Cursor Agent, GitHub Copilot, Kimi, Qoder, iFlow, Pi, Grok and custom OpenAI-compatible APIs all plug in directly.
 
 - **Multiple accounts and rate-limit handover**: Claude Code and Codex can each hold several accounts with separate login folders, switched in one click from the web page. When a member is cooling down from a rate limit, its job is handed to a free member.
 - **A team from one tool**: with just one Codex, Claude Code or DeepSeek account you can still create separate roles — writer, debugger, reviewer — each with its own session and job. See [A team from one CLI](docs/single-cli-team.en.md).

@@ -64,6 +64,9 @@ interface RoleDraft {
 // #1881 / #2353: the CLIs a role can run on come from the bridge's supported list (core.SupportedCLIs, also the
 // channel page's list): names, order, install and sign-in commands. No copy of them here.
 
+/** Gemini CLI is not offered any more (Google stopped serving personal accounts 2026-06-18); its adapter and old roles stay. */
+const shownCli = (c: { agent_type: string }) => c.agent_type !== 'gemini';
+
 // Same as core memoryFileOfAgent: the instruction file each CLI reads from its work_dir.
 const MEMORY_FILE: Record<string, string> = {
   claudecode: 'CLAUDE.md', codex: 'AGENTS.md', gemini: 'GEMINI.md', antigravity: 'GEMINI.md',
@@ -144,7 +147,7 @@ export default function SetupWizard() {
   const [cliChecking, setCliChecking] = useState(false);
   const recheckCLIs = useCallback(() => {
     setCliChecking(true);
-    return getCLIs().then((r) => { setClis(r.clis); setAcpPresets(r.acp_presets || []); setSupported(r.supported || []); setCliError(false); })
+    return getCLIs().then((r) => { setClis(r.clis.filter(shownCli)); setAcpPresets(r.acp_presets || []); setSupported((r.supported || []).filter(shownCli)); setCliError(false); })
       .catch(() => { setCliError(true); }) // a failed check is not "nothing installed": keep the last list
       .finally(() => { setCliChecking(false); });
   }, []);
@@ -210,7 +213,7 @@ export default function SetupWizard() {
   // the CLI step tells you to log in from a terminal: look again on reaching it and on coming back to the page
   useEffect(() => {
     if (step !== 2) return;
-    const recheck = () => { getCLIs().then((r) => { setClis(r.clis); setAcpPresets(r.acp_presets || []); setSupported(r.supported || []); }).catch(() => {}); };
+    const recheck = () => { getCLIs().then((r) => { setClis(r.clis.filter(shownCli)); setAcpPresets(r.acp_presets || []); setSupported((r.supported || []).filter(shownCli)); }).catch(() => {}); };
     recheck();
     window.addEventListener('focus', recheck);
     return () => window.removeEventListener('focus', recheck);
@@ -580,7 +583,6 @@ export default function SetupWizard() {
           {[
             { src: withBase('/avatars/orange.png'), name: 'Claude' },
             { src: withBase('/avatars/dragon.png'), name: 'Codex' },
-            { src: withBase('/avatars/rainbow.png'), name: 'Gemini' },
             { src: withBase('/avatars/whale.png'), name: 'DSH (DeepSeek Harness)' },
             { src: withBase('/avatars/lanxi.png'), name: 'MiniMax' },
           ].map(({ src, name }) => (

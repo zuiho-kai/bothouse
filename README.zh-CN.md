@@ -90,7 +90,7 @@ Token 是 AI 按用量计费的单位。BotHouse 不额外消耗你的额度，�
 
 ### 复用已有工具和订阅
 
-BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差价。Claude Code、Codex CLI、Antigravity CLI、DSH、OpenCode、Cursor Agent、GitHub Copilot、Kimi、Qoder、iFlow、Pi、Grok 以及自定义 OpenAI 兼容接口均可直接接入；Gemini CLI 自 2026 年 6 月起只对付费 API key 开放，个人账号请改用 Antigravity。
+BotHouse 只在本机调度，不经过第三方服务器，也不赚取 API 差价。Claude Code、Codex CLI、Antigravity CLI、DSH、OpenCode、Cursor Agent、GitHub Copilot、Kimi、Qoder、iFlow、Pi、Grok 以及自定义 OpenAI 兼容接口均可直接接入。
 
 - **多账号与限流接替**：Claude Code、Codex 支持挂载多个账号，登录目录相互隔离，可在网页中一键切换。某个成员处于限流冷却时，任务会自动改派给空闲成员。
 - **单一工具也能组队**：只有一个 Codex、Claude Code 或 DeepSeek 账号，也可以建立「编写」「排查」「审查」等多个角色，会话与职责互相独立。详见[一个工具组团队](docs/single-cli-team.md)。

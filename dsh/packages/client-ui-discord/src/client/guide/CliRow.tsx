@@ -75,8 +75,6 @@ export function CliRow({ card, data, ui, on, t }: CliRowProps) {
   else if (card.kind === 'login') desc = card.cli === 'dsh' ? t('guideDescLoginApi') : t('guideDescLogin')
   else if (card.kind === 'missing') desc = t('guideDescMissing')
   else desc = data.check === null ? t('guideDescScan') : t('guideDescStarting')
-  // #2424: Google stopped serving Gemini CLI to personal Google accounts on 2026-06-18; say so on its row.
-  if (card.cli === 'gemini') desc += ' · ' + t('memberCliPaidKey')
 
   let button: { label: string; run?: () => void; primary?: boolean } | undefined
   if (job?.state === 'running') button = { label: t('guideWaitInstalling') }

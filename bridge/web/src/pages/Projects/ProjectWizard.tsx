@@ -11,7 +11,6 @@ import PlatformManualForm from './PlatformManualForm';
 const AGENT_OPTIONS = [
   { key: 'claudecode', label: 'Claude Code' },
   { key: 'codex', label: 'Codex CLI' },
-  { key: 'gemini', label: 'Gemini CLI' },
   { key: 'antigravity', label: 'Antigravity CLI' },
   { key: 'cursor', label: 'Cursor' },
   { key: 'devin', label: 'Devin' },
