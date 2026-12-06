@@ -631,7 +631,14 @@ func (e *Engine) cmdNew(p Platform, msg *Message, args []string) {
 	if len(args) > 0 {
 		name = strings.Join(args, " ")
 	}
-	e.startFreshSession(sessions, interactiveKey, msg.SessionKey, name, "用户发了 /new")
+	const reason = "用户发了 /new"
+	if rc, ok := msg.ReplyCtx.(*bridgeReplyCtx); ok && rc.confirmedReset != nil {
+		if !rc.confirmedReset.apply(e, sessions, interactiveKey, msg.SessionKey, name, reason) {
+			return
+		}
+	} else {
+		e.startFreshSession(sessions, interactiveKey, msg.SessionKey, name, reason)
+	}
 	if name != "" {
 		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgNewSessionCreatedName), name))
 	} else {
@@ -650,26 +657,34 @@ func (e *Engine) startFreshSession(sessions *SessionManager, interactiveKey, ses
 	e.cleanupInteractiveState(interactiveKey)
 	slog.Info("cmdNew: cleanup done, creating new session", "session_key", sessionKey)
 
-	// Clear old session's agent session ID so it cannot be resumed
-	old := sessions.GetOrCreateActive(sessionKey)
+	sessions.mu.Lock()
+	defer sessions.mu.Unlock()
+	sessions.finishNewSessionLocked(e.agent, sessionKey, name, handoffReason)
+}
+
+func (sessions *SessionManager) finishNewSessionLocked(agent Agent, sessionKey, name, handoffReason string) *Session {
+	old := sessions.sessions[sessions.activeSession[sessionKey]]
+	if old == nil {
+		old = sessions.createLocked(sessionKey, "default")
+	}
 	oldAgentID := old.GetAgentSessionID()
 	pendingFrom, pendingReason := old.TakeHandoffFrom() // /new twice before a turn
 	old.SetAgentSessionID("", "")
 	old.ClearHistory()
-	sessions.Save()
 
-	fresh := sessions.NewSession(sessionKey, name)
+	fresh := sessions.createLocked(sessionKey, name)
 	// maomao fork: the fresh context inherits the old transcript's tail. The
 	// channel backfill keeps its own window: a message marked seen may never
 	// have reached the old context (dropped from the queue by this /new).
-	if _, ok := e.agent.(SessionHandoffReader); ok {
+	if _, ok := agent.(SessionHandoffReader); ok {
 		if oldAgentID != "" && oldAgentID != ContinueSession {
 			fresh.SetHandoffFrom(oldAgentID, handoffReason)
 		} else if pendingFrom != "" {
 			fresh.SetHandoffFrom(pendingFrom, pendingReason)
 		}
-		sessions.Save()
 	}
+	sessions.saveLocked()
+	return fresh
 }
 
 // applySessionFilter conditionally filters agent sessions based on the

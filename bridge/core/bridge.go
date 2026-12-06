@@ -59,6 +59,7 @@ type bridgeAdapter struct {
 
 // bridgeReplyCtx carries the information needed to route replies back to the adapter.
 type bridgeReplyCtx struct {
+	confirmedReset *confirmedSessionReset
 	// Live provenance is never serialized or reconstructed from a reply handle.
 	inboundAdapter *bridgeAdapter
 	Platform       string `json:"platform"`
@@ -125,6 +126,8 @@ type bridgeMessage struct {
 	Images         []bridgeImageData `json:"images,omitempty"`
 	Files          []bridgeFileData  `json:"files,omitempty"`
 	Audio          *bridgeAudioData  `json:"audio,omitempty"`
+
+	ResetTarget *sessionResetTarget `json:"reset_target,omitempty"`
 }
 
 type bridgeCardAction struct {
@@ -882,7 +885,7 @@ func (bs *BridgeServer) handleConnection(conn *websocket.Conn) {
 		}
 
 		switch base.Type {
-		case "message":
+		case "message", "confirmed_new_session":
 			adapter.handleMessage(raw)
 		case "card_action":
 			adapter.handleCardAction(raw)
@@ -921,6 +924,24 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		return
 	}
 
+	replyCtx := newBridgeReplyCtx(a, m.SessionKey, m.ReplyCtx)
+	if m.Type == "confirmed_new_session" {
+		if len(m.Images) != 0 || len(m.Files) != 0 || m.Audio != nil || m.ResetTarget == nil || m.MsgID == "" || m.Content != "/new" || m.ResetTarget.SessionKey != m.SessionKey || m.ResetTarget.Revision == "" {
+			return
+		}
+		replyCtx.confirmedReset = &confirmedSessionReset{
+			target: *m.ResetTarget, manager: ref.engine.sessions,
+			result: func(id string, ok bool) {
+				if err := writeJSON(a.conn, &a.writeMu, map[string]any{
+					"type": "session_reset_result", "msg_id": m.MsgID, "project": m.Project,
+					"session_key": m.SessionKey, "ok": ok, "active_session_id": id,
+				}); err != nil {
+					slog.Debug("bridge: reset result unavailable", "error", err)
+				}
+			},
+		}
+	}
+
 	msg := &Message{
 		SessionKey:     m.SessionKey,
 		Platform:       a.platform,
@@ -928,7 +949,7 @@ func (a *bridgeAdapter) handleMessage(raw json.RawMessage) {
 		UserID:         m.UserID,
 		UserName:       m.UserName,
 		Content:        m.Content,
-		ReplyCtx:       newBridgeReplyCtx(a, m.SessionKey, m.ReplyCtx),
+		ReplyCtx:       replyCtx,
 		Mentioned:      m.Mentioned,
 		Direct:         m.Direct,
 		AddressedOther: m.AddressedOther,
