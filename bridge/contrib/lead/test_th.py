@@ -69,6 +69,41 @@ class ThTest(unittest.TestCase):
         call = next(c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "exit"])
         self.assertTrue(call["stdin"].startswith("#7 分页做好了"))
 
+    def test_again_refuses_work_still_running_and_clears_the_pause_of_stopped_work(self):
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        nid = self.board()[0]["id"]
+        r = self.th("again", str(nid), "再加一个总数字段")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("还在工作区里做着", r.stderr)
+        f = self.root / "board" / "board.jsonl"
+        rows = self.board()
+        rows[0].update(paused="12-07 20:00", pause_why="等用户")
+        f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+        r = self.th("again", str(nid), "再加一个总数字段")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        it = self.board()[0]
+        self.assertNotIn("paused", it)
+        self.assertEqual(it["status"], "已交接")
+        self.assertIn("## 接着做", p.read_text(encoding="utf-8"))
+        self.assertIn("再加一个总数字段", p.read_text(encoding="utf-8"))
+        timers = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
+        self.assertEqual(len(timers), 2)
+        self.assertIn("再加一个总数字段", timers[1][timers[1].index("--prompt") + 1])
+
+    def test_back_leaves_a_blank_line_after_the_one_line_conclusion(self):
+        self.th("back", "--id", "7", "--file", "-", stdin="分页做好了\n1 curl 返回 page\n")
+        call = next(c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "exit"])
+        self.assertEqual(call["stdin"].split("\n")[:2], ["#7 分页做好了", ""])
+
+    def test_short_without_a_value_does_not_eat_the_next_flag(self):
+        r = self.th("give", "--short", "--notes", "x.md", "改分页")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.board(), [])
+        r = self.th("give", "改分页", "--notes", "x.md", "--short")
+        self.assertIn("--short 后面要有值", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

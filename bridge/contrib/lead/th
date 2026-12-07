@@ -64,7 +64,7 @@ def opt(argv, name):
     if name not in argv:
         return None, argv
     i = argv.index(name)
-    if i + 1 >= len(argv):
+    if i + 1 >= len(argv) or argv[i + 1].startswith("--"):
         die(f"{name} 后面要有值")
     return argv[i + 1], argv[:i] + argv[i + 2:]
 
@@ -140,16 +140,16 @@ def give(argv):
     except SystemExit:
         board.unadd(nid)
         raise
-    board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}")
-    board.rebind(nid, key, chat=chat)
-    if gid:
-        board.goal_step(gid, nid)
     try:
+        board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}")
+        board.rebind(nid, key, chat=chat)
         wake(project, key, task, nid, path, text)
-    except SystemExit:
+    except BaseException:
         board._park_once(cc(), key, chat)
         board.unadd(nid)
         raise
+    if gid:
+        board.goal_step(gid, nid)
     print(f"th: #{nid} 已交给{name}。本轮到此结束，交回后系统叫你验收。")
 
 
@@ -172,6 +172,10 @@ def back(argv):
         die("交回是空的")
     if not re.match(rf"#{nid}\b", text):
         text = f"#{nid} {text}"
+    # 贴给用户的是第一段：首行（一句话结论）后面空一行，逐条明细留在帖子里，不进聊天频道
+    first, _, rest = text.partition("\n")
+    if rest.strip() and rest.split("\n", 1)[0].strip():
+        text = first + "\n\n" + rest
     r = subprocess.run([cc(), "workspace", "exit", "--file", "-"], input=text, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         die(f"#{nid} 没交成：{r.stderr.strip() or r.stdout.strip()}")
@@ -179,9 +183,9 @@ def back(argv):
 
 
 def ok(argv):
-    if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
-        die('用法：th ok <编号> "<逐条：哪条过了、证据是什么>"')
-    r = run([cc(), "report", "pass", "--id", argv[0], "--verdict", argv[1]], timeout=120)
+    if len(argv) < 2 or not argv[0].isdigit() or not argv[1].strip() or (len(argv) > 2 and not argv[2].startswith("--")):
+        die('用法：th ok <编号> "<逐条：哪条过了、证据是什么>" [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]')
+    r = run([cc(), "report", "pass", "--id", argv[0], "--verdict", argv[1], *argv[2:]], timeout=120)
     if r.returncode != 0:
         die(f"#{argv[0]} 没放行：{r.stderr.strip() or r.stdout.strip()}")
     print(f"th: #{argv[0]} 已放行，交回贴给用户了。")
@@ -189,9 +193,12 @@ def ok(argv):
 
 def redo(nid, head, why):
     """#nid 带着 why 重新交给工作区：这句话追加进任务文件（没有任务文件的旧活只放进开工提示），认领工作区、叫醒。"""
-    it = board.item_by_id(nid)
+    it = next((i for i in board.items() if i.get("id") == nid), None)
     if not it:
-        die(f"板上没有 #{nid}")
+        die(f"#{nid} 不在任务板上（没有这条，或已经收口）")
+    if it.get("ws") and not (it.get("paused") or it.get("backlog") or it.get("returned_at") or it.get("review_rejected")):
+        die(f"#{nid} 还在工作区里做着，不重新交；要补话用 ws-forward --id {nid} \"<话>\"")
+    board.resume(nid)  # 暂停、待办的标记清掉：重新交出去的活是在做的活
     path, task = str(it.get("where") or ""), str(it.get("what") or "")
     text = ""
     if path and Path(path).is_file():
@@ -211,8 +218,8 @@ def no(argv):
         die('用法：th no <编号> "<哪条没过、要补什么>"')
     nid, why = int(argv[0]), argv[1].strip()
     r = run([cc(), "report", "reject", "--id", str(nid), "--reason", why], timeout=120)
-    if r.returncode != 0:
-        die(f"#{nid} 没打回：{r.stderr.strip() or r.stdout.strip()}")
+    if r.returncode != 0:  # 没有挂着的汇报（超时已照原文贴出）：返工照做
+        print(f"th: #{nid} 没有待验收的汇报可撤（{(r.stderr.strip() or r.stdout.strip())[:120]}），照常返工", file=sys.stderr)
     board.reject(nid, why)
     name = redo(nid, "返工", "验收没过：" + why)
     print(f"th: #{nid} 已打回给{name}返工。本轮到此结束。")

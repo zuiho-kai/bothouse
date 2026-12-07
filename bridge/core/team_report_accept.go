@@ -102,6 +102,11 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		// that did not do the work (ExecuteTimerJob switches the session before the turn).
 		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
+		if refGated(item) {
+			// attachments of a task done after an original are withheld on a plain pass
+			// (deliverHeldReport): the lead must be told the one way they go out
+			job.Prompt += refLeadPrompt(hid)
+		}
 		if batch {
 			job.Prompt += "\n这是分批交回：只验本批交付，放行不会关卡；任务和工作区保留，最终交回后才结束整件活。\n"
 		}
