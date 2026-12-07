@@ -123,23 +123,13 @@ it('× collapses it persistently with no standing 新手引导 button in the mai
   fireEvent.click(within(card()!).getByRole('button', { name: zh.guideClose }))
   expect(card()).toBeNull()
   expect(localStorage.getItem(COLLAPSED_KEY)).toBe('1')
-  // No standing 新手引导 button anywhere in the main UI; foot keeps only the CLI readiness line.
+  // No standing 新手引导 button or redundant left-bottom CLI counter in the subtracted main UI (#2461).
   expect(screen.queryByRole('button', { name: /新手引导/ })).toBeNull()
-  expect(foot()!.closest('nav')).toBeTruthy()
-  expect(within(foot()!).getByText(tr('guideFootReady', { installed: 3, total: 4, ready: 1 }))).toBeTruthy()
+  expect(foot()).toBeNull()
   // Simulated reload keeps it collapsed.
   cleanup()
   render(<ChannelsPage {...props(afterChat)} />)
   expect(card()).toBeNull()
-  const log = screen.getByRole('log')
-  log.scrollTop = 420
-  // Reopen from the top-right gear menu.
-  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
-  const menu = screen.getByRole('menu')
-  fireEvent.click(within(menu).getByRole('menuitem', { name: new RegExp(zh.gearGuide) }))
-  expect(card()).toBeTruthy()
-  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
-  expect(log.scrollTop).toBe(0)
 })
 
 it('/guide slash command reopens the collapsed guide card without sending a message and scrolls to top', () => {
@@ -162,7 +152,7 @@ it('/guide slash command reopens the collapsed guide card without sending a mess
   expect(log.scrollTop).toBe(0)
 })
 
-it('hides gear menu guide item and /guide in a DM or where guide routes are unsupported', () => {
+it('hides /guide in a DM or where guide routes are unsupported', () => {
   const dmState: ChannelSnapshot = {
     ...base,
     rooms: [{ id: 2, name: 'dm', kind: 'chat', dm_member: 'claude' }],
@@ -171,14 +161,10 @@ it('hides gear menu guide item and /guide in a DM or where guide routes are unsu
   }
   render(<ChannelsPage {...props(dmState)} />)
   expect(card()).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
-  expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: new RegExp(zh.gearGuide) })).toBeNull()
   fireEvent.change(screen.getByRole('combobox'), { target: { value: '/guide' } })
   expect(screen.queryByRole('region', { name: zh.slashTitle })).toBeNull()
   cleanup()
   render(<ChannelsPage {...props({ ...base, guide: { ...NO_GUIDE, supported: false } })} />)
-  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
-  expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: new RegExp(zh.gearGuide) })).toBeNull()
   fireEvent.change(screen.getByRole('combobox'), { target: { value: '/guide' } })
   expect(screen.queryByRole('region', { name: zh.slashTitle })).toBeNull()
 })
@@ -194,11 +180,10 @@ it('添加成员 opens only the install list; 自定义添加 opens the member d
   expect(screen.getByRole('dialog', { name: zh.memberDialogAdd })).toBeTruthy()
 })
 
-it('the readiness line opens the install list too', () => {
+it('keeps the subtracted left column free of the redundant CLI readiness footer (#2461)', () => {
   localStorage.setItem(COLLAPSED_KEY, '1')
   render(<ChannelsPage {...props(base)} />)
-  fireEvent.click(within(foot()!).getByTitle(zh.guideFootTitleInstall))
-  expect(screen.getByRole('dialog', { name: zh.guideInstallTitle })).toBeTruthy()
+  expect(foot()).toBeNull()
 })
 
 it('installs, logs in and connects through the guide actions', () => {

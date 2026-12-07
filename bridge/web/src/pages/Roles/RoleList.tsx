@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   RotateCw,
@@ -54,6 +55,9 @@ export default function RoleList() {
   const [deleting, setDeleting] = useState(false);
   // #579 v2: filter by state; 'all' keeps the old full grid
   const [filter, setFilter] = useState<RoleState | 'all'>('all');
+  const [viewMode, setViewMode] = useState<'cards' | 'desk'>('cards');
+  const [searchParams] = useSearchParams();
+  const embedSuffix = searchParams.get('embed') === 'desktop' ? '?embed=desktop' : '';
   const requestId = useRef(0);
   const loaded = useRef(false);
 
@@ -159,12 +163,44 @@ export default function RoleList() {
     <div className="space-y-6">
       <header className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <h1 className="text-[28px] font-semibold leading-tight tracking-tight text-ink">{t('roles.title', '角色管理')}</h1>
-          <p className="mt-1.5 text-sm text-ink-soft">
-            {t('roles.subtitle', '查看每个角色的在线状态、当前工作、模型并进行控制')}
+          <h1 className="text-[24px] font-semibold leading-tight tracking-tight text-ink">{t('roles.title', '团队与角色')}</h1>
+          <p className="mt-1 text-sm text-ink-soft">
+            {t('roles.subtitle', '全局忙闲唯一页 · 查看角色状态、当前工作、模型配置与用量明细')}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex rounded-[9px] bg-[#EFECE6] p-0.5 dark:bg-[#222530]"
+            role="group"
+            aria-label="团队视图切换"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode('cards')}
+              aria-pressed={viewMode === 'cards'}
+              className={cn(
+                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-colors',
+                viewMode === 'cards'
+                  ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
+                  : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
+              )}
+            >
+              成员卡片
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('desk')}
+              aria-pressed={viewMode === 'desk'}
+              className={cn(
+                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-colors',
+                viewMode === 'desk'
+                  ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
+                  : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
+              )}
+            >
+              像素办公室
+            </button>
+          </div>
           <Button size="sm" onClick={() => setEditor('new')} className="gap-1.5"><Plus size={14} />{t('dshManage.add')}</Button>
           <Button variant="secondary" size="sm" onClick={fetchRoles} disabled={loading} className="gap-2 self-start">
             <RotateCw size={14} className={cn(loading && 'animate-spin motion-reduce:animate-none')} />
@@ -212,7 +248,15 @@ export default function RoleList() {
         </div>
       )}
 
-      {loading && roles.length === 0 ? (
+      {viewMode === 'desk' ? (
+        <div className="overflow-hidden rounded-card border border-hairline bg-surface shadow-ui-1">
+          <iframe
+            src={withBase('/dsh/collab/desk')}
+            title="像素办公室"
+            className="h-[560px] w-full border-0"
+          />
+        </div>
+      ) : loading && roles.length === 0 ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-hidden>
           {Array.from({ length: SKELETON_SEATS }).map((_, i) => (
             <div key={i} className="h-[220px] animate-pulse rounded-card bg-surface shadow-ui-1" />
@@ -385,7 +429,15 @@ export default function RoleList() {
                     <span className="text-ink-mute">未连接平台</span>
                   )}
                   {shown !== role.name && role.source !== 'dsh' && (
-                    <span className="ml-auto hidden truncate font-mono text-[10px] text-ink-mute sm:inline">{role.name}</span>
+                    <span className="hidden truncate font-mono text-[10px] text-ink-mute sm:inline">{role.name}</span>
+                  )}
+                  {role.source !== 'dsh' && (
+                    <Link
+                      to={`/projects/${encodeURIComponent(role.name)}${embedSuffix}`}
+                      className="ml-auto shrink-0 font-medium text-ink-soft transition-colors hover:text-ink"
+                    >
+                      角色设置 →
+                    </Link>
                   )}
                 </div>
               </article>
@@ -393,10 +445,19 @@ export default function RoleList() {
           })}
         </div>
       )}
-      {extraMembers.length > 0 && <section className="space-y-3">
+      {viewMode === 'cards' && extraMembers.length > 0 && <section className="space-y-3">
         <h2 className="px-1 text-[13px] font-semibold uppercase tracking-wider text-ink-mute">{t('dshManage.otherMembers')}</h2>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">{extraMembers.map(m => <article key={m.id} className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-ui-1"><div className="flex items-center gap-3"><LibraryAvatar url={resolveRoleAvatar({ name: m.name, agentType: m.cli ?? undefined, model: m.model?.model }, avatarStyle)} name={m.name} size={40} /><p className="font-semibold text-ink">{m.name}</p></div>{memberActions(m)}</article>)}</div>
       </section>}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
+        <span>原「项目页」已并入角色卡详情，点击任意卡片右下角「角色设置」即可修改人设、目录与平台开关</span>
+        <Link
+          to={`/usage${embedSuffix}`}
+          className="shrink-0 font-semibold text-[#9A4D16] hover:underline dark:text-amber-300"
+        >
+          用量明细表 →
+        </Link>
+      </div>
       {editor && <DSHMemberEditor member={editor === 'new' ? null : editor} onClose={() => setEditor(null)} onSaved={changed} />}
       <Modal open={!!deleteMember} onClose={() => setDeleteMember(null)} title={t('dshManage.delete')}>
         <p className="text-sm text-ink-soft">{t('dshManage.deleteConfirm', { name: deleteMember?.name })}</p>

@@ -27,12 +27,7 @@ import { activeMention, applyMention, insertMention, rankMembers } from './menti
 import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './mention-highlight.tsx'
 import { MemberDialog } from './MemberDialog.tsx'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
-// #2404: the old page's accounts card, quota, settings menu, devices link, join bar and friends.
-import { AccountsCard } from './panels/AccountsCard.tsx'
-import { DevicesLink } from './panels/DevicesLink.tsx'
-import { GearMenu } from './panels/GearMenu.tsx'
-import { JoinBar } from './panels/JoinBar.tsx'
-import { QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
+import { MemberQuota, QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
 import { peopleOf } from './panels/people.ts'
 import { Avatar, memberLook } from './Avatar.tsx'
@@ -44,7 +39,7 @@ import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefer
 import css from './ChannelsPage.module.css'
 import { copyText } from './clipboard.ts'
 import { useGuide } from './guide/useGuide.tsx'
-import { setScheme, useScheme } from './scheme.ts'
+import { isDesktopEmbed, setScheme, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
 export interface ChannelsInjected extends ChannelActions {
@@ -591,7 +586,6 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
         {message.reply_to !== undefined && <Quote quote={message.reply_to} t={t} members={members} onMention={onMention} />}
         <div className={grouped ? `${css.messageHead} ${css.messageHeadGrouped}` : css.messageHead}>
           {!grouped && <span className={css.author}>{message.name}</span>}
-          {!grouped && <KindTag name={message.name} kind={member?.kind} cli={member?.cli} t={t} />}
           {!grouped && <time className={css.time} title={fullTime} dateTime={new Date(message.created_at * 1000).toISOString()}>{clockOf(message.created_at)}</time>}
           {message.edited_at !== undefined && <span className={css.edited} title={new Date(message.edited_at * 1000).toLocaleString()}>{t('messageEdited')}</span>}
           {queuedFor !== undefined && <span className={css.queuedTag} title={t('queuedFor', { names: queuedFor.join('、') })}>{t('queuedTag')}</span>}
@@ -787,7 +781,7 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQ
               <span className={m.error ? `${css.presence} ${css.errorPresence}` : css.presence} />
             </span>
             <span className={css.memberText}>
-              <span className={css.memberName}>{m.name}<KindTag name={m.name} kind={m.kind} cli={m.cli} t={t} /></span>
+              <span className={css.memberName}>{m.name}</span>
               {m.kind === 'dsh' && m.cli === undefined && (
                 <span className={css.memberModel}>{typeof m.model === 'string' ? m.model : m.model ? `${m.model.provider}/${m.model.model}` : t('defaultModel')}</span>
               )}
@@ -1010,12 +1004,36 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       opener?.focus()
     }
   }, [drawer])
-  // Wide-window side columns hidden by the user (#124); narrow windows use the drawers instead.
-  const [roomsHidden, setRoomsHidden] = useState(false)
-  // 来源：用户 11-03 白色方案，活动栏默认收起，保留现有展开与手机抽屉入口。
+  // Wide-window side columns hidden by the user (#124 & #2461: remember left channel tree collapse state).
+  const ROOMS_COLLAPSED_KEY = 'bothouse-rooms-collapsed'
+  const [roomsHidden, setRoomsHiddenState] = useState(() => {
+    try { return globalThis.localStorage?.getItem(ROOMS_COLLAPSED_KEY) === '1' } catch { return false }
+  })
+  const setRoomsHidden = (next: boolean): void => {
+    setRoomsHiddenState(next)
+    try { globalThis.localStorage?.setItem(ROOMS_COLLAPSED_KEY, next ? '1' : '0') } catch { /* ignore */ }
+  }
   const [membersHidden, setMembersHidden] = useState(true)
+  const [selectedMemberId, setSelectedMemberId] = useState<string | undefined>(undefined)
+  const [lowQuotaIds, setLowQuotaIds] = useState<ReadonlySet<string>>(new Set())
+  const [roomFilterOpen, setRoomFilterOpen] = useState(false)
+  const [roomFilter, setRoomFilter] = useState('')
   const [boardDock, setBoardDock] = useState<HTMLDivElement | null>(null)
   const [boardDocked, setBoardDocked] = useState(false)
+  useEffect(() => {
+    const onShortcut = (e: globalThis.KeyboardEvent): void => {
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault()
+        setRoomsHidden(!roomsHidden)
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        if (roomsHidden) setRoomsHidden(false)
+        setRoomFilterOpen(v => !v)
+      }
+    }
+    document.addEventListener('keydown', onShortcut)
+    return () => { document.removeEventListener('keydown', onShortcut) }
+  }, [roomsHidden])
   const [newRoom, setNewRoom] = useState<string | undefined>(undefined)
   const [roomError, setRoomError] = useState<string | undefined>(undefined)
   const [memberError, setMemberError] = useState<string | undefined>(undefined)
@@ -1252,11 +1270,18 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const showRun = (cardId: number): void => {
     if (state.roomId !== undefined) setJump({ roomId: state.roomId, messageId: cardId })
   }
-  // #125: the title-bar teammates open the activity column (a drawer on narrow screens).
-  const openActivity = (): void => {
-    const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches // 沿用 ChannelsPage.module.css 抽屉断点
-    if (narrow) setDrawer('members')
-    else setMembersHidden(false)
+  // #125 & #2461: the title-bar avatars open the member drawer and focus that member's card.
+  const openActivity = (memberId?: string): void => {
+    if (memberId !== undefined) setSelectedMemberId(memberId)
+    const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches
+    if (narrow) {
+      setDrawer('members')
+    } else {
+      if (boardDocked) {
+        chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click()
+      }
+      setMembersHidden(false)
+    }
   }
   const openMessage = (roomId: number, messageId: number): void => {
     setDrawer(undefined)
@@ -1312,13 +1337,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const visibleMembers = dmWith !== undefined
     ? state.members.filter(m => m.kind === 'human' || m.id === dmWith)
     : state.members.filter(m => !m.rooms?.length || (channelId !== undefined && m.rooms.includes(channelId)))
-  const openTaskOwners = new Set(
-    (state.tasks ?? []).filter(isLiveTask).map(t => t.owner)
-  )
-  const busy = new Set([
-    ...(state.roomId === undefined ? [] : state.thinking[String(state.roomId)] ?? []),
-    ...openTaskOwners,
-  ])
   const byId = new Map(visibleMembers.map(m => [m.id, m]))
   // A progress update may hide the original unread row; place the divider at
   // the next visible unread message without losing the original reading boundary.
@@ -1347,13 +1365,12 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const leadStatus = lead !== undefined
     ? leadDoing(lead, { tasks: state.tasks ?? [], rooms: channelRooms, thinking: state.thinking, messages: state.messages }, t)
     : leadId == null ? t('headLeadUnset') : t('headLeadLoading')
-  const openTasks = (state.tasks ?? []).filter(isLiveTask)
-  const activity = visibleMembers.filter(m => m.kind !== 'human').flatMap((m) => {
-    const where = [...channelRooms].find(id => (state.thinking[String(id)] ?? []).includes(m.id))
-    const task = openTasks.find(task => task.owner === m.id && channelRooms.has(task.room_id))
-    if (where === undefined && task === undefined) return []
-    return [{ member: m, room: state.rooms.find(r => r.id === (where ?? task?.room_id)), task, thinking: where !== undefined }]
-  })
+  // #2461: single-source busy calculation shared by topbar avatars and right member drawer.
+  const mates = headTeam(visibleMembers, leadId, state.tasks ?? [], state.thinking, channelRooms)
+  const busy = new Set(mates.filter(m => m.state === 'busy').map(m => m.member.id))
+  const activeTaskCount = (state.tasks ?? []).filter(task => channelRooms.has(task.room_id) && (boardGroupOf(task) === 'decide' || boardGroupOf(task) === 'working')).length
+  const selectedMate = mates.find(m => m.member.id === selectedMemberId) ?? mates[0]
+  const desktopEmbed = isDesktopEmbed()
   const pendingPerms = state.messages.filter(pendingPermission)
   const questions = openQuestions(state.tasks ?? [], channelRooms)
   const mention = activeMention(draft, caret)
@@ -1412,6 +1429,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // 体检 #10: on a phone the board and the colour switch live in the activity drawer.
   const openBoard = (): void => {
     setDrawer(undefined)
+    setMembersHidden(true)
     setTimeout(() => { chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click() }, 0)
   }
 
@@ -1738,157 +1756,142 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     <div className={[css.page, roomsHidden ? css.roomsHidden : '', membersHidden ? css.membersHidden : '', boardOpen ? css.panelOpen : ''].filter(Boolean).join(' ')} data-dc-scheme={scheme}>
       {drawer !== undefined && <button className={css.drawerBackdrop} aria-label={t('closeDrawer')} onClick={() => setDrawer(undefined)} />}
       <nav ref={roomsRef} className={drawer === 'rooms' ? `${css.rooms} ${css.drawerOpen}` : css.rooms} aria-label={t('rooms')} role={drawer === 'rooms' ? 'dialog' : undefined} aria-modal={drawer === 'rooms' ? true : undefined} tabIndex={drawer === 'rooms' ? -1 : undefined}>
-        {/* #2422 认可稿（12-06「可以的 改吧」）.brand：左栏顶部是 BotHouse 品牌行。 */}
-        <div className={css.brand}><span className={css.brandLogo} aria-hidden>B</span><b className={css.brandName}>BotHouse</b></div>
-        {/* 白色方案：左栏顶部置顶当前主角色（总管）卡，和右上胶囊同一份状态；没有总管时显示兜底文字。 */}
-        {/* 没设主角色时，频道设置在收起的活动栏里，新用户找不到：卡片本身就是去频道设置选主角色的入口。 */}
-        {/* #2422：换肤后缩成品牌行下的一行（名字 + 主角色·状态），点它照旧进频道设置选主角色。 */}
-        <div className={css.leadCard} role="group" aria-label={t('leadCard')}>
-          <button
-            ref={leadCardRef}
-            type="button"
-            className={css.leadCardButton}
-            disabled={room === undefined}
-            title={`${lead === undefined ? leadStatus : `${lead.name} · ${leadStatus}`}\n${t('leadCardChange')}`}
-            onClick={() => { settingsReturnRef.current = leadCardRef.current; setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }}
-          >
-            {lead !== undefined && <Avatar id={lead.id} name={lead.name} avatar={lead.avatar} avatarVersion={lead.avatarVersion} {...memberLook(lead)} small />}
-            <span className={css.leadCardText}>
-              <span className={css.leadCardName}>{lead?.name ?? t('headLead')}</span>
-              <span className={css.leadCardStatus}>{t('leadPinned')} · {leadStatus}</span>
-              {leadId == null && <span className={css.leadCardHint}>{t('leadCardSet')}</span>}
-            </span>
-          </button>
-        </div>
-        <div className={css.groupHead}>
-          <h3 className={css.groupTitle}>{t('rooms')}</h3>
-          <button type="button" className={css.iconButton} title={t('newRoom')} aria-label={t('newRoom')} onClick={() => { setNewRoom(''); setRoomError(undefined) }}>+</button>
-        </div>
-        {newRoom !== undefined && (
-          <input
-            className={css.roomInput}
-            autoFocus
-            value={newRoom}
-            maxLength={32}
-            placeholder={t('newRoomPlaceholder')}
-            aria-label={t('newRoom')}
-            onChange={(event) => { setNewRoom(event.target.value) }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !isImeEnter(event)) { event.preventDefault(); submitRoom() }
-              if (event.key === 'Escape') { setNewRoom(undefined); setRoomError(undefined) }
-            }}
-            onBlur={() => { if ((newRoom ?? '').trim() === '') setNewRoom(undefined) }}
-          />
-        )}
-        {roomError !== undefined && <div className={css.sendError} role="alert">{roomError}</div>}
-        {groupRooms(state.rooms).map(({ room: r, depth }) => {
-          // #139: workspaces sit indented under their chat channel and always show their
-          // in-progress count; a chat channel shows it only when something is in progress.
-          const active = r.active ?? 0
-          // #113: a count only when something runs; idle workspaces no longer repeat 「进行中 0 件」.
-          const workers = (state.thinking[String(r.id)] ?? []).map(id => state.members.find(m => m.id === id)).filter((m): m is ChannelMember => m !== undefined)
-          // #1616 (Fable #26: 「工… ●小蓝 在干活 进行中 1 件」): who is at work already says it; the count shows only without it.
-          const showActive = active > 0 && workers.length === 0
-          const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
-          // 体检 #7: who is at work here, in words, instead of an unlabelled dot.
-          const working = workers.length === 0 ? undefined : workers.length === 1 ? t('roomWorking', { name: workers[0]!.name }) : t('roomWorkingMany', { count: String(workers.length) })
-          const row = (
-            <button
-              key={r.id}
-              type="button"
-              data-unread={fresh > 0 || undefined}
-              className={[css.room, depth === 1 ? css.workspace : '', r.id === state.roomId ? css.roomActive : '', fresh > 0 ? css.roomUnread : ''].filter(Boolean).join(' ')}
-              aria-current={r.id === state.roomId}
-              onClick={() => { stickRef.current = true; setDrawer(undefined); void selectRoom(r.id) }}
-            >
-              <span className={css.hash} aria-hidden>#</span><span className={css.roomLabel}>{r.name}</span>
-              {working !== undefined && <span className={css.roomWorking} aria-hidden title={workers.map(m => m.name).join('、')}><span className={css.roomWorkingDot} aria-hidden />{working}</span>}
-              {fresh > 0 && <span className={css.unreadBadge} aria-label={t('roomUnread', { count: String(fresh) })}>{fresh > 99 ? '99+' : fresh}</span>}
-              {showActive && <span className={active > 0 ? `${css.activeCount} ${css.activeBusy}` : css.activeCount}>{t('activeTasks', { count: active })}</span>}
-            </button>
-          )
-          if (r.kind !== 'workspace' || endWorkspace === undefined) return row
-          // #1904: an idle workspace can be deleted here; one with work keeps the button and says why not.
-          const busy = r.free === false || active > 0 || workers.length > 0
-          return (
-            <div key={r.id} className={css.dmRow}>
-              {row}
-              <button type="button" className={css.dmClose} data-ws-delete={r.id} aria-disabled={busy || undefined}
-                title={busy ? t('workspaceDeleteBusy', { name: r.name }) : t('workspaceDelete')} aria-label={t('workspaceDeleteNamed', { name: r.name })}
-                onClick={() => { endWorkspace(r, busy) }}>×</button>
-            </div>
-          )
-        })}
-        {/* #2422 认可稿 .mem：频道下面列本频道的 AI 成员，头像带状态点，右侧写在干活/空闲/未登录/离线；点一行同右栏成员列表（@ 进输入框）。 */}
-        {(() => {
-          const agents = visibleMembers.filter(m => m.kind !== 'human')
-          if (agents.length === 0) return null
-          const working = new Set(Object.values(state.thinking).flat())
-          const statusOf = (m: ChannelMember): 'working' | 'login' | 'offline' | 'idle' =>
-            working.has(m.id) ? 'working' : m.login !== undefined ? 'login' : !m.online ? 'offline' : 'idle'
-          const label = { working: t('statusWorking'), login: t('statusNeedsLogin'), offline: t('statusOffline'), idle: t('statusIdle') } as const
-          return (
-            <>
-              <div className={css.groupHead}>
-                <h3 className={css.groupTitle}>{t('sideMembers', { count: String(agents.filter(m => statusOf(m) === 'working' || statusOf(m) === 'idle').length) })}</h3>
-              </div>
-              {agents.map((m) => {
-                const status = statusOf(m)
-                return (
-                  <button key={m.id} type="button" className={`${css.room} ${css.sideMember}`} data-side-member={m.id} data-status={status} title={`${m.name} · ${label[status]}`} onClick={() => { pickFromList(m) }}>
-                    <span className={css.sideMemberAvatar}><Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small /><span className={css.sideMemberDot} aria-hidden /></span>
-                    <span className={css.roomLabel}>{m.name}</span>
-                    <small className={css.sideMemberStatus}>{label[status]}</small>
-                  </button>
-                )
-              })}
-            </>
-          )
-        })()}
-        <div className={`${css.groupHead} ${css.dmHead}`}>
-          <h3 className={css.groupTitle}>{t('dmGroup')}</h3>
-          {startDm !== undefined && <button type="button" className={css.iconButton} title={t('dmNew')} aria-label={t('dmNew')} aria-expanded={dmPicker} onClick={() => { setDmPicker(!dmPicker) }}>+</button>}
-        </div>
-        {dmPicker && startDm !== undefined && (
-          <div className={css.dmPicker} role="menu" aria-label={t('dmPickTitle')}>
-            {state.members.filter(m => m.kind !== 'human').length === 0
-              ? <div className={css.dmPickNone}>{t('dmPickNone')}</div>
-              : state.members.filter(m => m.kind !== 'human').map(m => (
-                  <button key={m.id} type="button" role="menuitem" className={css.room} onClick={() => { setDmPicker(false); startDm(m) }}>
-                    <span className={css.dmAvatar}><Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small /></span>
-                    <span className={css.roomLabel}>{m.name}</span>
-                  </button>
-                ))}
-          </div>
-        )}
-        {startDm !== undefined && dmRooms(state.rooms).length === 0 && !dmPicker && (
-          <button type="button" className={`${css.room} ${css.dmNewRow}`} onClick={() => { setDmPicker(true) }}>+ {t('dmNew')}</button>
-        )}
-        {dmRooms(state.rooms).map(r => {
-          const peer = state.members.find(m => m.id === r.dm_member)
-          const label = peer?.name ?? r.name
-          const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
-          return (
-            <div key={r.id} className={css.dmRow}>
+        <div className={css.roomsScroll}>
+          <div className={css.brandRow}>
+            <span className={css.brandWordmark}>bothouse<b>.</b></span>
+            {!roomsHidden && (
               <button
                 type="button"
-                data-unread={fresh > 0 || undefined}
-                className={[css.room, r.id === state.roomId ? css.roomActive : '', fresh > 0 ? css.roomUnread : ''].filter(Boolean).join(' ')}
-                aria-current={r.id === state.roomId}
-                data-dm-room={r.dm_member}
-                onClick={() => { stickRef.current = true; setDrawer(undefined); void selectRoom(r.id) }}
+                className={css.sidebarCollapseBtn}
+                title={t('collapseRooms')}
+                aria-label={t('collapseRooms')}
+                aria-expanded={true}
+                onClick={() => { setRoomsHidden(true) }}
               >
-                <span className={css.dmAvatar}><Avatar id={r.dm_member ?? ''} name={label} avatar={peer?.avatar} avatarVersion={peer?.avatarVersion} {...memberLook(peer)} small /></span>
-                <span className={css.roomLabel}>{label}</span>
-                {fresh > 0 && <span className={css.unreadBadge} aria-label={t('roomUnread', { count: String(fresh) })}>{fresh > 99 ? '99+' : fresh}</span>}
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><line x1="9" y1="3" x2="9" y2="21" /></svg>
               </button>
-              {endDm !== undefined && (
-                <button type="button" className={css.dmClose} data-dm-close={r.id} title={t('dmClose')} aria-label={t('dmCloseNamed', { name: label })} onClick={() => { endDm(r.id) }}>×</button>
-              )}
+            )}
+          </div>
+          {roomFilterOpen && (
+            <input
+              className={css.roomInput}
+              autoFocus
+              value={roomFilter}
+              placeholder={t('roomQuickFilterPlaceholder')}
+              aria-label={t('roomQuickFilterPlaceholder')}
+              onChange={(event) => { setRoomFilter(event.target.value) }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape') { setRoomFilter(''); setRoomFilterOpen(false) }
+              }}
+            />
+          )}
+          <div className={css.groupHead}>
+            <h3 className={css.groupTitle}>{t('rooms')}</h3>
+            <button type="button" className={css.iconButton} title={t('newRoom')} aria-label={t('newRoom')} onClick={() => { setNewRoom(''); setRoomError(undefined) }}>+</button>
+          </div>
+          {newRoom !== undefined && (
+            <input
+              className={css.roomInput}
+              autoFocus
+              value={newRoom}
+              maxLength={32}
+              placeholder={t('newRoomPlaceholder')}
+              aria-label={t('newRoom')}
+              onChange={(event) => { setNewRoom(event.target.value) }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !isImeEnter(event)) { event.preventDefault(); submitRoom() }
+                if (event.key === 'Escape') { setNewRoom(undefined); setRoomError(undefined) }
+              }}
+              onBlur={() => { if ((newRoom ?? '').trim() === '') setNewRoom(undefined) }}
+            />
+          )}
+          {roomError !== undefined && <div className={css.sendError} role="alert">{roomError}</div>}
+          {groupRooms(state.rooms)
+            .filter(({ room: r }) => roomFilter.trim() === '' || r.name.toLowerCase().includes(roomFilter.trim().toLowerCase()))
+            .map(({ room: r, depth }) => {
+              const active = r.active ?? 0
+              const workers = (state.thinking[String(r.id)] ?? []).map(id => state.members.find(m => m.id === id)).filter((m): m is ChannelMember => m !== undefined)
+              const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
+              const wsRunning = depth === 1 && (active > 0 || workers.length > 0)
+              const row = (
+                <button
+                  key={r.id}
+                  type="button"
+                  data-unread={fresh > 0 || undefined}
+                  className={[css.room, depth === 1 ? css.workspace : '', r.id === state.roomId ? css.roomActive : '', fresh > 0 ? css.roomUnread : ''].filter(Boolean).join(' ')}
+                  aria-current={r.id === state.roomId}
+                  onClick={() => { stickRef.current = true; setDrawer(undefined); void selectRoom(r.id) }}
+                >
+                  {depth === 0 && <span className={css.hash} aria-hidden>#</span>}
+                  <span className={css.roomLabel}>{r.name}</span>
+                  {wsRunning && <span className={css.pulseAmber} aria-hidden />}
+                  {fresh > 0 && <span className={css.unreadBadge} aria-label={t('roomUnread', { count: String(fresh) })}>{fresh > 99 ? '99+' : fresh}</span>}
+                </button>
+              )
+              if (r.kind !== 'workspace' || endWorkspace === undefined) return row
+              const wsBusy = r.free === false || active > 0 || workers.length > 0
+              return (
+                <div key={r.id} className={css.dmRow}>
+                  {row}
+                  <button type="button" className={css.dmClose} data-ws-delete={r.id} aria-disabled={wsBusy || undefined}
+                    title={wsBusy ? t('workspaceDeleteBusy', { name: r.name }) : t('workspaceDelete')} aria-label={t('workspaceDeleteNamed', { name: r.name })}
+                    onClick={() => { endWorkspace(r, wsBusy) }}>×</button>
+                </div>
+              )
+            })}
+          <div className={`${css.groupHead} ${css.dmHead}`}>
+            <h3 className={css.groupTitle}>{t('dmGroup')}</h3>
+            {startDm !== undefined && <button type="button" className={css.iconButton} title={t('dmNew')} aria-label={t('dmNew')} aria-expanded={dmPicker} onClick={() => { setDmPicker(!dmPicker) }}>+</button>}
+          </div>
+          {dmPicker && startDm !== undefined && (
+            <div className={css.dmPicker} role="menu" aria-label={t('dmPickTitle')}>
+              {state.members.filter(m => m.kind !== 'human').length === 0
+                ? <div className={css.dmPickNone}>{t('dmPickNone')}</div>
+                : state.members.filter(m => m.kind !== 'human').map(m => (
+                    <button key={m.id} type="button" role="menuitem" className={css.room} onClick={() => { setDmPicker(false); startDm(m) }}>
+                      <span className={css.dmAvatar}><Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small /></span>
+                      <span className={css.roomLabel}>{m.name}</span>
+                    </button>
+                  ))}
             </div>
-          )
-        })}
-        {guideUi.foot}
+          )}
+          {startDm !== undefined && dmRooms(state.rooms).length === 0 && !dmPicker && (
+            <button type="button" className={`${css.room} ${css.dmNewRow}`} onClick={() => { setDmPicker(true) }}>+ {t('dmNew')}</button>
+          )}
+          {dmRooms(state.rooms)
+            .filter(r => {
+              if (roomFilter.trim() === '') return true
+              const peer = state.members.find(m => m.id === r.dm_member)
+              return (peer?.name ?? r.name).toLowerCase().includes(roomFilter.trim().toLowerCase())
+            })
+            .map(r => {
+              const peer = state.members.find(m => m.id === r.dm_member)
+              const label = peer?.name ?? r.name
+              const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
+              return (
+                <div key={r.id} className={css.dmRow}>
+                  <button
+                    type="button"
+                    data-unread={fresh > 0 || undefined}
+                    className={[css.room, r.id === state.roomId ? css.roomActive : '', fresh > 0 ? css.roomUnread : ''].filter(Boolean).join(' ')}
+                    aria-current={r.id === state.roomId}
+                    data-dm-room={r.dm_member}
+                    onClick={() => { stickRef.current = true; setDrawer(undefined); void selectRoom(r.id) }}
+                  >
+                    <span className={css.dmAvatar}><Avatar id={r.dm_member ?? ''} name={label} avatar={peer?.avatar} avatarVersion={peer?.avatarVersion} {...memberLook(peer)} small /></span>
+                    <span className={css.roomLabel}>{label}</span>
+                    {fresh > 0 && <span className={css.unreadBadge} aria-label={t('roomUnread', { count: String(fresh) })}>{fresh > 99 ? '99+' : fresh}</span>}
+                  </button>
+                  {endDm !== undefined && (
+                    <button type="button" className={css.dmClose} data-dm-close={r.id} title={t('dmClose')} aria-label={t('dmCloseNamed', { name: label })} onClick={() => { endDm(r.id) }}>×</button>
+                  )}
+                </div>
+              )
+            })}
+        </div>
+        <button type="button" className={css.roomFootHint} onClick={() => { setRoomFilterOpen(v => !v) }}>
+          {t('roomQuickSwitch')}
+        </button>
       </nav>
       <section
         ref={chatRef}
@@ -1906,32 +1909,61 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         )}
         <header className={css.chatHead}>
           <button ref={roomsToggleRef} type="button" className={css.mobileButton} aria-label={t('showRooms')} aria-expanded={drawer === 'rooms'} onClick={() => setDrawer(drawer === 'rooms' ? undefined : 'rooms')}>☰</button>
-          <button type="button" className={css.panelToggle} title={t(roomsHidden ? 'expandRooms' : 'collapseRooms')} aria-label={t(roomsHidden ? 'expandRooms' : 'collapseRooms')} aria-expanded={!roomsHidden} onClick={() => { setRoomsHidden(!roomsHidden) }}>{roomsHidden ? '»' : '«'}</button>
-          <span className={css.hash} aria-hidden>{dmWith !== undefined ? '@' : '#'}</span><span className={css.roomName}>{dmWith !== undefined ? (state.members.find(m => m.id === dmWith)?.name ?? room?.name) : room?.name}</span>
-          {/* 体检 #1/#4: the member count opens the member list; a private chat shows neither it nor the board. */}
-          {dmWith === undefined && (
-            <button type="button" className={css.headMeta} title={t('showMembersList')} onClick={openActivity}>
-              {/* #2422 认可稿 .top .sub「4 个 AI · 1 个人」；在跑的件数挪到「任务板」页签上的数字。 */}
-              {t('headMembers', { ai: visibleMembers.filter(m => m.kind !== 'human').length, humans: visibleMembers.filter(m => m.kind === 'human').length })}
+          {roomsHidden && (
+            <button type="button" className={css.panelToggle} title={t('expandRooms')} aria-label={t('expandRooms')} aria-expanded={false} onClick={() => { setRoomsHidden(false) }}>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><line x1="9" y1="3" x2="9" y2="21" /></svg>
             </button>
           )}
-          {/* #2422 认可稿 .tabs：对话 = 当前聊天；任务板 = 原任务板入口，点开行为不变。 */}
-          {dmWith === undefined && <span className={css.headTab} aria-current="page">{t('headTabChat')}</span>}
-          {dmWith === undefined && <TaskBoard tasks={state.tasks ?? []} rooms={state.rooms} chatId={state.taskChat} roomId={state.roomId} t={t} onOpen={openMessage} onReview={reviewTask} onTerminate={terminateTask} dock={boardDock} onDocked={setBoardDocked} />}
+          {!state.guest && room !== undefined ? (
+            <button
+              ref={leadCardRef}
+              type="button"
+              className={css.roomTitleBtn}
+              title={t('channelSettings')}
+              aria-label={t('channelSettings')}
+              onClick={() => { settingsReturnRef.current = leadCardRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}
+            >
+              <span className={css.hash} aria-hidden>{dmWith !== undefined ? '@' : '#'}</span>
+              <span className={css.roomName}>{dmWith !== undefined ? (state.members.find(m => m.id === dmWith)?.name ?? room?.name) : room?.name}</span>
+              <span className={css.roomCaret} aria-hidden>▾</span>
+            </button>
+          ) : (
+            <span className={css.roomTitleStatic}>
+              <span className={css.hash} aria-hidden>{dmWith !== undefined ? '@' : '#'}</span>
+              <span className={css.roomName}>{dmWith !== undefined ? (state.members.find(m => m.id === dmWith)?.name ?? room?.name) : room?.name}</span>
+            </span>
+          )}
+          {dmWith === undefined && (
+            <TaskBoard
+              tasks={state.tasks ?? []}
+              rooms={state.rooms}
+              chatId={state.taskChat ?? (room?.kind === 'workspace' ? room.parent_id : room?.id)}
+              roomId={state.roomId}
+              t={t}
+              onOpen={openMessage}
+              onReview={reviewTask}
+              onTerminate={terminateTask}
+              dock={boardDock}
+              onDocked={(d) => { setBoardDocked(d); if (d) setMembersHidden(true) }}
+              onSwitchToMember={() => { setMembersHidden(false) }}
+            />
+          )}
           <span className={css.headSpacer} />
-          {dmWith === undefined && <HeadTeam mates={headTeam(visibleMembers, leadId, state.tasks ?? [], state.thinking, channelRooms)} t={t} onOpen={openActivity} />}
-          {!state.guest && inboxCount !== undefined && <GearMenu inboxCount={inboxCount} onAddMember={() => { setDrawer(undefined); setDialog(null) }} onDispatch={() => { setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }} onGuide={openGuide} t={t} />}
-          <button type="button" className={css.schemeToggle} title={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-label={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{scheme === 'light' ? '☾' : '☀'}</button>
-          {/* 体检 #6: the primary role shows once, on the card at the top of the channel list. */}
-          {!state.guest && state.local === true && <DevicesLink t={t} />}
-          {/* #2422 认可稿 .btn.pri「＋ 邀请 AI」：走页面现有的添加成员入口；访客和私聊不显示。 */}
-          {!state.guest && dmWith === undefined && <button type="button" className={css.inviteButton} onClick={openAddMember}>{t('inviteAi')}</button>}
-          <button type="button" className={`${css.panelToggle} ${css.panelToggleEnd}`} title={t(membersHidden ? 'expandMembers' : 'collapseMembers')} aria-label={t(membersHidden ? 'expandMembers' : 'collapseMembers')} aria-expanded={!membersHidden} onClick={() => { setMembersHidden(!membersHidden) }}>{membersHidden ? '«' : '»'}</button>
+          {dmWith === undefined && (
+            <HeadTeam
+              mates={mates}
+              selectedId={!membersHidden ? selectedMate?.member.id : undefined}
+              lowQuotaIds={lowQuotaIds}
+              t={t}
+              onOpen={openActivity}
+            />
+          )}
+          {!desktopEmbed && (
+            <button type="button" className={css.schemeToggle} title={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-label={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{scheme === 'light' ? '☾' : '☀'}</button>
+          )}
+          {!state.guest && dmWith === undefined && <button type="button" className={css.inviteButton} aria-label={`+ ${t('addMember')}`} onClick={openAddMember}>{t('inviteAi')}</button>}
           <button ref={membersToggleRef} type="button" className={css.mobileButton} aria-label={t('showMembers')} aria-expanded={drawer === 'members'} onClick={() => setDrawer(drawer === 'members' ? undefined : 'members')}>{t('membersButton')}</button>
         </header>
-        {/* 体检 #3: 本频道进展 is its own row under the title bar, so it never covers a message. */}
-        {!state.guest && decideJoin !== undefined && <JoinBar joins={state.joins ?? []} decideJoin={decideJoin} t={t} />}
-        {dmWith === undefined && <ProgressCard lines={channelProgress(state.tasks ?? [], channelRooms)} t={t} onOpen={openMessage} folded={folded} onToggle={toggleProgress} />}
         {/* #115: the log and its floating pill/undo toast share one box, so they sit just above the composer and any tray. */}
         <div className={css.logWrap}>
         <div
@@ -2028,7 +2060,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </button>
           )}
         </div>
-        {/* #113/#125: questions and pending permission requests stay pinned above the composer while the log scrolls. */}
+        {/* #113/#125/#2461: questions, pending permissions, and join requests stay pinned together above the composer. */}
         <DecideTray
           questions={questions}
           permissionCount={pendingPerms.length}
@@ -2037,6 +2069,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               {pendingPerms.map(m => <PermTrayItem key={m.id} message={m} author={byId.get(m.author)} members={visibleMembers} onMention={mentionFromAvatar} t={t} onDecide={decidePermission} />)}
             </div>
           )}
+          joins={!state.guest ? (state.joins ?? []) : []}
+          decideJoin={!state.guest ? decideJoin : undefined}
           t={t}
           onAnswer={answerTask}
           isImeEnter={isImeEnter}
@@ -2186,45 +2220,116 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       {/* #125: the task board's column beside the chat on wide screens (TaskBoard renders into it). */}
       <div ref={setBoardDock} className={css.sideDock} />
       <aside ref={membersRef} className={drawer === 'members' ? `${css.members} ${css.drawerOpen}` : css.members} role={drawer === 'members' ? 'dialog' : undefined} aria-modal={drawer === 'members' ? true : undefined} aria-label={t('activityPanel')} tabIndex={drawer === 'members' ? -1 : undefined}>
-        <div className={css.membersHead}><span className={css.membersHeadTitle}>{t('activityPanel')}</span></div>
-        <div className={css.drawerTools}>
-          {dmWith === undefined && <button type="button" className={css.secondaryButton} onClick={openBoard}>{t('drawerBoard')}</button>}
-          <button type="button" className={css.secondaryButton} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{t('drawerDark')}</button>
-        </div>
-        {!state.guest && <button ref={settingsButtonRef} type="button" className={`${css.addMemberButton} ${css.settingsButton}`} disabled={room === undefined} onClick={() => { settingsReturnRef.current = drawer === 'members' ? membersToggleRef.current : settingsButtonRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.7 2.3-2 .9-2.2-.6-2.5 4.3 1.6 1.7v2.3l-1.6 1.7 2.5 4.3 2.2-.6 2 .9.7 2.3h5l.7-2.3 2-.9 2.2.6 2.5-4.3-1.6-1.7v-2.3l1.6-1.7-2.5-4.3-2.2.6-2-.9L14.5 3Z" /><circle cx="12" cy="12.75" r="3" /></svg>
-          {t('channelSettings')}
-        </button>}
-        {activity.length > 0 && (
-          <section className={css.activityNow} aria-label={t('activityNow')}>
-            <h3 className={css.groupTitle}>{t('activityNow')}</h3>
-            {activity.map(a => (
-              <button key={a.member.id} type="button" className={css.activityItem} onClick={() => { pickFromList(a.member) }}>
-                <Avatar id={a.member.id} name={a.member.name} avatar={a.member.avatar} avatarVersion={a.member.avatarVersion} {...memberLook(a.member)} small />
-                <span className={css.activityText}>
-                  <span className={css.activityName}>{a.member.name}</span>
-                  <span className={css.activityWhat}>{a.task !== undefined ? `#${a.task.id} ${a.task.title}` : t('activityThinking')}{a.room !== undefined && a.room.id !== state.roomId ? ` · ${a.room.name}` : ''}</span>
-                </span>
-                {a.thinking && <span className={css.activityPulse} aria-hidden />}
+        <div className={css.drawerTopTabs}>
+          <div className={css.segMini}>
+            <span className={`${css.segMiniBtn} ${css.segMiniOn}`}>
+              {selectedMate !== undefined ? t('drawerMemberTab', { name: selectedMate.member.name }) : t('activityPanel')}
+            </span>
+            {dmWith === undefined && (
+              <button type="button" className={css.segMiniBtn} onClick={openBoard}>
+                {t('drawerBoardTab', { count: String(activeTaskCount) })}
               </button>
-            ))}
-          </section>
+            )}
+          </div>
+          <button
+            type="button"
+            className={css.sidePanelClose}
+            aria-label={t('collapseMembers')}
+            title={t('collapseMembers')}
+            aria-expanded={!membersHidden}
+            onClick={() => { if (drawer === 'members') setDrawer(undefined); else setMembersHidden(true) }}
+          >
+            ×
+          </button>
+        </div>
+        {selectedMate !== undefined && (
+          <div className={css.drawerHeroStack}>
+            <div className={css.memberHero}>
+              <div className={css.memberHeroTop}>
+                <Avatar id={selectedMate.member.id} name={selectedMate.member.name} avatar={selectedMate.member.avatar} avatarVersion={selectedMate.member.avatarVersion} {...memberLook(selectedMate.member)} />
+                <div className={css.memberHeroMeta}>
+                  <div className={css.memberHeroTitleRow}>
+                    <b className={css.memberHeroName}>{selectedMate.member.name}</b>
+                    <span className={css.memberHeroPill} data-state={selectedMate.state}>
+                      {selectedMate.state === 'busy'
+                        ? t('working')
+                        : selectedMate.state === 'login'
+                          ? t('needsLogin')
+                          : selectedMate.state === 'error'
+                            ? t('memberFailed')
+                            : selectedMate.state === 'offline'
+                              ? t('offline')
+                              : selectedMate.isLead ? `${t('leadPinned')} · ${t('online')}` : t('online')}
+                    </span>
+                  </div>
+                  {selectedMate.isLead && <div className={css.memberHeroSub}>{t('leadCardHint')}</div>}
+                </div>
+              </div>
+              {selectedMate.task !== undefined && (
+                <div className={css.memberHeroTask}>
+                  <b>{t('memberCurrentTask', { id: String(selectedMate.task.id) })}</b>
+                  <div>{selectedMate.task.title}</div>
+                </div>
+              )}
+            </div>
+            {!state.guest && (
+              <div className={css.memberKvCard}>
+                <div className={css.memberKvRow}>
+                  <span className={css.memberKvLabel}>{t('memberRunModel')}</span>
+                  <span className={css.memberKvVal}>
+                    {typeof selectedMate.member.model === 'string'
+                      ? selectedMate.member.model
+                      : selectedMate.member.model
+                        ? `${selectedMate.member.model.provider}/${selectedMate.member.model.model}`
+                        : selectedMate.member.cli ?? 'auto'}
+                  </span>
+                </div>
+                {memberQuota !== undefined && showsQuota(selectedMate.member, state.guest) && (
+                  <MemberQuota member={selectedMate.member} memberQuota={memberQuota} always t={t} />
+                )}
+              </div>
+            )}
+            <div className={css.drawerBtnGrid}>
+              <button type="button" className={css.drawerActionBtn} onClick={() => { pickFromList(selectedMate.member) }}>
+                {t('memberActionMention')}
+              </button>
+              {!state.guest && (
+                <button
+                  type="button"
+                  className={css.drawerActionBtn}
+                  onClick={() => {
+                    if (selectedMate.member.kind === 'dsh' && selectedMate.member.editable === true) {
+                      setDialog(selectedMate.member)
+                    } else if (!openModelSettings()) {
+                      setModelsOpen(true)
+                    }
+                  }}
+                >
+                  {t('memberActionPersona')}
+                </button>
+              )}
+              {dmWith === undefined && startDm !== undefined && (
+                <button type="button" className={css.drawerActionBtn} onClick={() => { startDm(selectedMate.member) }}>
+                  {t('dmOpen')}
+                </button>
+              )}
+            </div>
+          </div>
         )}
-        {/* #1145: a private chat holds exactly its one agent (hub.membersInRoom), so a member added
-            here would be stored against it and never show up — no add entry in a private chat. */}
-        {dmWith === undefined && !state.guest && <button type="button" className={css.addMemberButton} onClick={openAddMember}>+ {t('addMember')}</button>}
-        {!state.guest && listAccounts !== undefined && selectAccount !== undefined && addAccount !== undefined && (
-          <AccountsCard listAccounts={listAccounts} selectAccount={selectAccount} addAccount={addAccount} roomId={state.roomId} tick={state.accountsTick ?? 0} memberCount={state.members.length} t={t} />
+        {!state.guest && drawer === 'members' && (
+          <button ref={settingsButtonRef} type="button" className={`${css.addMemberButton} ${css.settingsButton}`} disabled={room === undefined} onClick={() => { settingsReturnRef.current = membersToggleRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}>
+            {t('channelSettings')}
+          </button>
         )}
         {memberError !== undefined && <div className={css.sendError} role="alert">{memberError}</div>}
         <hr className={css.memberListDivider} />
-        <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} onDm={dmWith === undefined ? startDm : undefined} onQuota={!state.guest && memberQuota !== undefined ? setQuotaFor : undefined} t={t} />
+        <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={(m) => { setSelectedMemberId(m.id); pickFromList(m) }} onEdit={setDialog} onRemove={confirmRemove} onDm={dmWith === undefined ? startDm : undefined} onQuota={!state.guest && memberQuota !== undefined ? setQuotaFor : undefined} t={t} />
         {(() => {
           const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
           return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
         })()}
       </aside>
-      <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} t={t} />
+      <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} onLowQuotaChange={setLowQuotaIds} t={t} />
       {quotaFor !== undefined && memberQuota !== undefined && <QuotaDialog member={quotaFor} memberQuota={memberQuota} onClose={() => { setQuotaFor(undefined) }} t={t} />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}

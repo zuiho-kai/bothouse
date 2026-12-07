@@ -157,12 +157,13 @@ describe('plugin page backend integration', () => {
     expect(find('showcase-pack-dsh1')).toBeNull();
     expect(find('pet-player-sprite')).toBeNull();
   });
-  it('uses aggregate role state when a single session becomes idle', async () => {
+  it('uses aggregate role state when a single session becomes idle and omits duplicate status column in binding table (#2461)', async () => {
     await render();
     await act(async () => handlers.event({ type: 'idle', role_key: bridge.role_key, session_key: 'room1', status: 'idle', time,
       role: { ...bridge, status: 'working', busy_count: 1, sessions: [{ session_key: 'room2', status: 'working', busy: true }] } }));
-    expect(find('role-config-row-bridge:deep').textContent).toContain('干活中');
-    expect(find('busy-badge-bridge:deep').textContent).toContain('1 处在忙'); expect(find('role-config-row-dsh:deep').textContent).toContain('待机中');
+    expect(find('busy-badge-bridge:deep').textContent).toContain('1 处在忙');
+    expect(find('role-config-row-bridge:deep').textContent).not.toContain('干活中');
+    expect(find('role-config-row-dsh:deep').textContent).not.toContain('待机中');
   });
   it('clears removed roles, old sessions and old speech on reconnect snapshot', async () => {
     await render();
@@ -179,7 +180,6 @@ describe('plugin page backend integration', () => {
   });
   it('isolates simulations and restores the latest real state', async () => {
     await render(); await click('sim-btn-error'); expect(find('pet-card-bridge:deep').textContent).toContain('出错');
-    expect(find('role-config-row-dsh:deep').textContent).toContain('待机中');
     await act(async () => handlers.event({ type: 'idle', role_key: bridge.role_key, session_key: '', status: 'idle', time,
       role: { ...bridge, status: 'idle', busy_count: 0, sessions: [] } }));
     expect(find('pet-card-bridge:deep').textContent).toContain('出错'); await click('sim-btn-reset');

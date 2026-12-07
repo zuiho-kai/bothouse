@@ -63,7 +63,7 @@ for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
       const tasks = [task(1), ...Array.from({ length: 100 }, (_, i) => task(i + 2, { room_id: 10, status: 'done' }))]
       const { container } = render(<aside><TaskBoard tasks={tasks} rooms={rooms} chatId={1} roomId={1} t={t} onOpen={onOpen} /></aside>)
       const sidebar = container.querySelector('aside')!
-      expect(sidebar.textContent).toContain(t('taskBoardSummary', { decide: '0', working: '1' }))
+      expect(sidebar.textContent).toContain(t('taskPillCount', { count: '1' }))
       expect(sidebar.querySelectorAll('li')).toHaveLength(0)
       expect(sidebar.textContent).not.toContain('Task 1')
       const trigger = screen.getByRole('button', { name: t('taskBoardOpen') })
@@ -150,7 +150,7 @@ for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
     it('opens empty state and closes with button, Escape and backdrop, restoring focus', () => {
       render(<TaskBoard tasks={[]} rooms={rooms} chatId={1} roomId={1} t={t} onOpen={vi.fn()} />)
       const trigger = screen.getByRole('button', { name: t('taskBoardOpen') })
-      expect(trigger.textContent).toContain(dict.taskBoardNoTasks)
+      expect(trigger.textContent).toBe(dict.taskPillIdle)
       trigger.focus()
       fireEvent.click(trigger)
       expect(within(screen.getByRole('dialog')).getByText(dict.taskBoardEmptyInModal)).toBeTruthy()
