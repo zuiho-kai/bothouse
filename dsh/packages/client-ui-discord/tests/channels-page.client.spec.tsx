@@ -1034,8 +1034,12 @@ describe('channels page', () => {
     const page = view.container.firstElementChild as HTMLElement
     const input = screen.getByRole('combobox') as HTMLTextAreaElement
     fireEvent.change(input, { target: { value: '草稿' } })
-    // 来源：用户白色方案要求活动栏默认收起；先展开，再检查原有独立折叠行为。
-    fireEvent.click(screen.getByRole('button', { name: zh.expandMembers }))
+    // #2461: right drawer starts collapsed and opens via topbar avatar pill, closes via ×.
+    const openRight = () => {
+      const avatars = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')
+      fireEvent.click(avatars[0]!)
+    }
+    openRight()
     const baseline = page.className
     fireEvent.click(screen.getByRole('button', { name: zh.collapseRooms }))
     const roomsOnly = page.className
@@ -1044,20 +1048,18 @@ describe('channels page', () => {
     fireEvent.click(screen.getByRole('button', { name: zh.collapseMembers }))
     const both = page.className
     expect(new Set([baseline, roomsOnly, both]).size).toBe(3)
-    // Both restore buttons stay in the chat header, so the columns can always come back.
     expect(screen.getByRole('button', { name: zh.expandRooms })).toBeTruthy()
-    expect(screen.getByRole('button', { name: zh.expandMembers })).toBeTruthy()
     expect((screen.getByRole('combobox') as HTMLTextAreaElement).value).toBe('草稿')
     expect(screen.getByText('<script>alert(1)</script>')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: zh.expandRooms }))
-    fireEvent.click(screen.getByRole('button', { name: zh.expandMembers }))
+    openRight()
     expect(page.className).toBe(baseline)
     expect(screen.getByRole('button', { name: 'general' }).getAttribute('aria-current')).toBe('true')
     expect((screen.getByRole('combobox') as HTMLTextAreaElement).value).toBe('草稿')
     expect(selectRoom).not.toHaveBeenCalled()
   })
 
-  it('lists workspaces indented under their chat channel, counting only what runs (#139, #113)', () => {
+  it('lists workspaces indented under their chat channel with only a signal dot when active (#139, #2461)', () => {
     const rooms = [
       { id: 1, name: 'general', kind: 'chat' as const, parent_id: null, active: 0 },
       { id: 2, name: 'dev', kind: 'chat' as const, parent_id: null, active: 2 },
@@ -1067,11 +1069,13 @@ describe('channels page', () => {
     const view = render(<ChannelsPage {...props({ ...ready, rooms })} />)
     const nav = view.container.querySelector('nav') as HTMLElement
     const buttons = [...nav.querySelectorAll('button[aria-current]')].map(b => b.textContent)
-    // #113: an idle workspace no longer repeats 「进行中 0 件」; a count shows only when something runs.
-    // 体检 #7: who is at work shows in words on the row (橘 answers in general here).
-    expect(buttons).toEqual(['#general橘 在干活', '#工作区1', '#工作区2进行中 3 件', '#dev进行中 2 件'])
-    const ws = screen.getByRole('button', { name: /工作区2/ })
-    expect(ws.className).toContain('workspace')
+    // #2461 subtraction: chat channels drop busy counts/names (only unread badges stay), workspaces keep plain name + amber dot.
+    expect(buttons).toEqual(['#general', '工作区1', '工作区2', '#dev'])
+    const wsActive = screen.getByRole('button', { name: '工作区2' })
+    const wsIdle = screen.getByRole('button', { name: '工作区1' })
+    expect(wsActive.className).toContain('workspace')
+    expect(wsActive.querySelector('[class*="pulseAmber"]')).not.toBeNull()
+    expect(wsIdle.querySelector('[class*="pulseAmber"]')).toBeNull()
     expect(screen.getByRole('button', { name: 'general' }).className).not.toContain('workspace')
   })
 
@@ -1344,15 +1348,13 @@ describe('multi-line messages and the narrow composer', () => {
 
   // 用户 2026-11-06 09:15「dsh肥鱼这个头像被压扁了 修一下」：左栏主角色卡是 flex 行，
   // 头像固定 36px 但没挡收缩，名称+状态+提示一长就被压窄（无头 Chrome 实测 22.9×36）。
-  it('keeps the pinned lead avatar square when the card text is long', () => {
+  it('keeps member avatars square and removes the subtracted left-rail lead card (#2461)', () => {
     const avatar = rule('.avatar')
     expect(avatar).toContain('width: 36px')
     expect(avatar).toContain('height: 36px')
     expect(avatar).toContain('flex: 0 0 auto')
-    const card = rule('.leadCard')
-    expect(card).toContain('display: flex')
-    // 文字列仍要能压缩，否则长名字会把卡片撑破。
-    expect(rule('.leadCardText')).toContain('min-width: 0')
+    const view = render(<ChannelsPage {...props(ready)} />)
+    expect(view.container.querySelector(`.${css.leadCard}`)).toBeNull()
   })
   it('#1020 shows 排队 N 条 in the typing line and tags each waiting message, keeping its 撤回 in reach', () => {
     const own = (id: number, text: string) => ({ id, room_id: 1, author_kind: 'user' as const, author: 'owner', name: '我', text, created_at: id, card: null, from_turn: null })

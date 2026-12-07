@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-// #2404: the old page's accounts card, quota, settings menu, devices link, join requests and invited
-// friends live on the React channels page (user: 「复用啊， 所有的交互都迁移过来」).
+// #2404 & #2461: quota bars, State A persistent bottom quota micro-bar, join requests merged into DecideTray,
+// and standalone panel helpers.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
 import { ServiceError, type ChannelSnapshot, type CliAccounts } from '../src/client/channel-source.ts'
+import { AccountsCard } from '../src/client/panels/AccountsCard.tsx'
+import { GearMenu, INBOX_POLL_MS } from '../src/client/panels/GearMenu.tsx'
 import { fmtLeft, QuotaSection } from '../src/client/panels/MemberQuota.tsx'
-import { INBOX_POLL_MS } from '../src/client/panels/GearMenu.tsx'
 import { zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
@@ -28,7 +29,9 @@ function props(state: ChannelSnapshot, over: Partial<ChannelsPageProps> = {}): C
     useChannels: (select: (s: ChannelSnapshot) => unknown) => select(state),
     selectRoom: vi.fn(), send: vi.fn(async () => {}), openModelSettings: () => false, decidePermission: vi.fn(async () => {}), retryMessage: vi.fn(async () => {}),
     listAccounts: vi.fn(async () => ACCOUNTS), selectAccount: vi.fn(async () => {}), addAccount: vi.fn(async () => {}),
-    memberQuota: vi.fn(async () => ({ windows: [{ name: '5 小时', remaining_percent: 15, reset_after_seconds: 5400 }] })),
+    memberQuota: vi.fn(async (id: string) => id === 'cx'
+      ? ({ windows: [{ name: '5 小时窗口', remaining_percent: 18, reset_after_seconds: 2520 }, { name: '7 天累计窗口', remaining_percent: 61 }] })
+      : ({ windows: [{ name: '5 小时窗口', remaining_percent: 62, reset_after_seconds: 5400 }] })),
     decideJoin: vi.fn(async () => {}), inboxCount: vi.fn(async () => 3),
     listModels: vi.fn(async () => []), listClis: vi.fn(async () => []),
     t: tr, ...over,
@@ -47,18 +50,41 @@ it('quota times and bars read as the old page', () => {
   expect(container.textContent).toBe('')
 })
 
-it('accounts card lists CLIs, switches, and asks before adding a login', async () => {
+it('State A bottom quota bar sorts low-quota roles first, excludes connection/busy/model noise, and shows dual-window popover on hover (#2461)', async () => {
   const p = props(base)
   render(<ChannelsPage {...p} />)
+  const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
+  await waitFor(() => {
+    const chips = within(footer).getAllByRole('button')
+    expect(chips[0]?.textContent).toContain('Codex')
+    expect(chips[0]?.textContent).toContain('18%')
+    expect(chips[1]?.textContent).toContain('橘')
+    expect(chips[1]?.textContent).toContain('62%')
+  })
+  // State A exclusions: no collapse button, no connection words, no busy/idle words.
+  expect(footer.textContent).not.toContain(zh.statusConnected)
+  expect(footer.textContent).not.toContain(zh.statusWorking)
+  expect(footer.textContent).not.toContain('收起')
+  // Hover opens dual-window detail popover above the bar.
+  fireEvent.mouseEnter(within(footer).getAllByRole('button')[0]!)
+  const pop = await screen.findByRole('dialog', { name: tr('quotaOf', { name: 'Codex' }) })
+  expect(within(pop).getByText('5 小时窗口')).toBeTruthy()
+  expect(within(pop).getByText('7 天累计窗口')).toBeTruthy()
+})
+
+it('AccountsCard standalone component lists CLIs, switches, and asks before adding a login', async () => {
+  const selectAccount = vi.fn(async () => {})
+  const addAccount = vi.fn(async () => {})
+  render(<AccountsCard listAccounts={async () => ACCOUNTS} selectAccount={selectAccount} addAccount={addAccount} roomId={1} tick={1} memberCount={2} t={tr} />)
   const card = await screen.findByRole('region', { name: zh.acctTitle })
   const select = within(card).getByLabelText('Codex')
   fireEvent.change(select, { target: { value: 'a1' } })
-  await waitFor(() => { expect(p.selectAccount).toHaveBeenCalledWith('codex', 'a1') })
+  await waitFor(() => { expect(selectAccount).toHaveBeenCalledWith('codex', 'a1') })
   expect(await within(card).findByText(zh.acctSwitched)).toBeTruthy()
   fireEvent.click(within(card).getByRole('button', { name: zh.acctAdd }))
-  expect(p.addAccount).not.toHaveBeenCalled()
+  expect(addAccount).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: zh.acctAddOk }))
-  await waitFor(() => { expect(p.addAccount).toHaveBeenCalledWith('codex', 1) })
+  await waitFor(() => { expect(addAccount).toHaveBeenCalledWith('codex', 1) })
 })
 
 it('额度 opens a member\'s quota; the member dialog shows it too', async () => {
@@ -66,47 +92,38 @@ it('额度 opens a member\'s quota; the member dialog shows it too', async () =>
   render(<ChannelsPage {...p} />)
   fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
   const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
-  expect(await within(dialog).findByText(tr('quotaLeft', { left: 15 }) + tr('quotaReset', { when: tr('quotaHoursMinutes', { h: 1, m: 30 }) }))).toBeTruthy()
+  expect(await within(dialog).findByText(tr('quotaLeft', { left: 62 }) + tr('quotaReset', { when: tr('quotaHoursMinutes', { h: 1, m: 30 }) }))).toBeTruthy()
   expect(p.memberQuota).toHaveBeenCalledWith('ju')
   fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
   fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
   await waitFor(() => { expect(p.memberQuota).toHaveBeenCalledWith('cx') })
 })
 
-it('settings menu: inbox badge read now and every minute, entries lead to the management page', async () => {
+it('GearMenu standalone component reads inbox badge now and every minute', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
-  const p = props(base)
-  render(<ChannelsPage {...p} />)
+  const inboxCount = vi.fn(async () => 3)
+  render(<GearMenu inboxCount={inboxCount} onAddMember={vi.fn()} onDispatch={vi.fn()} t={tr} />)
   const gear = await screen.findByRole('button', { name: tr('gearLabelInbox', { count: 3 }) })
   expect(gear.textContent).toBe('3')
   await act(async () => { vi.advanceTimersByTime(INBOX_POLL_MS) })
-  expect(p.inboxCount).toHaveBeenCalledTimes(2)
+  expect(inboxCount).toHaveBeenCalledTimes(2)
   fireEvent.click(gear)
   const menu = screen.getByRole('menu')
   expect(within(menu).getByText(zh.gearPlatforms).closest('a')!.getAttribute('href')).toBe('collab/panel/setup')
-  expect(within(menu).getByText(tr('gearInboxCount', { count: 3 })).closest('a')!.getAttribute('href')).toBe('collab/panel/inbox')
-  expect(within(menu).getByText(zh.gearAdmin).closest('a')!.getAttribute('href')).toBe('collab/panel/')
   fireEvent.keyDown(document, { key: 'Escape' })
   expect(screen.queryByRole('menu')).toBeNull()
 })
 
-it('devices link only on this machine\'s owner page', () => {
-  render(<ChannelsPage {...props(base)} />)
-  expect(screen.getByText(zh.devicesLink).closest('a')!.getAttribute('href')).toBe('collab/devices')
-  cleanup()
-  render(<ChannelsPage {...props({ ...base, local: false })} />)
-  expect(screen.queryByText(zh.devicesLink)).toBeNull()
-})
-
-it('join requests: 同意 / 不同意 answer the service; a remote page is told only this machine can', async () => {
+it('join requests merged into DecideTray: 同意 / 不同意 answer the service; a remote page is told only this machine can', async () => {
   const alert = vi.fn()
   vi.stubGlobal('alert', alert)
   const decideJoin = vi.fn(async (_id: string, approve: boolean) => { if (!approve) throw new ServiceError(403, 'forbidden') })
   render(<ChannelsPage {...props({ ...base, joins: [{ id: 'j1', name: '小明' }] }, { decideJoin })} />)
-  expect(screen.getByText(tr('joinAsk', { name: '小明' }))).toBeTruthy()
-  fireEvent.click(screen.getByRole('button', { name: zh.joinYes }))
+  const tray = screen.getByRole('region', { name: zh.decideTray })
+  expect(within(tray).getByText(tr('joinAsk', { name: '小明' }))).toBeTruthy()
+  fireEvent.click(within(tray).getByRole('button', { name: zh.joinYes }))
   expect(decideJoin).toHaveBeenCalledWith('j1', true)
-  await waitFor(() => { expect((screen.getByRole('button', { name: zh.joinNo }) as HTMLButtonElement).disabled).toBe(true) })
+  await waitFor(() => { expect((within(tray).getByRole('button', { name: zh.joinNo }) as HTMLButtonElement).disabled).toBe(true) })
   cleanup()
   render(<ChannelsPage {...props({ ...base, joins: [{ id: 'j2', name: '小红' }] }, { decideJoin })} />)
   fireEvent.click(screen.getByRole('button', { name: zh.joinNo }))

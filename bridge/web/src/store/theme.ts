@@ -26,6 +26,12 @@ function applyTheme(theme: Theme, resolved: 'light' | 'dark') {
   const root = document.documentElement.classList;
   root.toggle('dark', resolved === 'dark');
   root.toggle('theme-yellow', theme === 'yellow');
+  try {
+    localStorage.setItem('dsh-channels-scheme', resolved);
+    window.dispatchEvent(new CustomEvent('bothouse:scheme-changed', { detail: resolved }));
+  } catch {
+    // storage or window dispatch unavailable in isolated environments
+  }
 }
 
 const isTheme = (v: string | null): v is Theme => THEMES.includes(v as Theme);

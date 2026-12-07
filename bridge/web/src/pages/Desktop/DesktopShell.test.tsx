@@ -1,0 +1,161 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import DesktopShell from './DesktopShell';
+
+const mocks = vi.hoisted(() => ({
+  inbox: vi.fn(),
+  roles: vi.fn(),
+  token: vi.fn(),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    t: (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key),
+  }),
+}));
+
+vi.mock('@/api/inbox', () => ({
+  listInbox: mocks.inbox,
+}));
+
+vi.mock('@/api/roles', () => ({
+  listRoles: mocks.roles,
+}));
+
+vi.mock('@/api/client', () => ({
+  api: {
+    getToken: mocks.token,
+  },
+}));
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+let container: HTMLDivElement;
+
+async function renderShell(initialEntry = '/desktop') {
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <MemoryRouter initialEntries={[initialEntry]}>
+        <DesktopShell />
+      </MemoryRouter>,
+    );
+  });
+  await act(async () => {});
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.token.mockReturnValue('tok-test');
+  mocks.inbox.mockResolvedValue({ items: [{ id: '1' }, { id: '2' }, { id: '3' }] });
+  mocks.roles.mockResolvedValue({
+    roles: [
+      {
+        name: 'ju',
+        display_name: '橘',
+        agent_type: 'claude',
+        model: 'claude-sonnet-4-6',
+        online: true,
+        busy: true,
+        current_task: '#2461',
+        paused: false,
+        sessions_count: 1,
+        platforms: [{ name: 'discord', ready: true }],
+        quota: {
+          windows: [
+            { name: '5h', label: '5 小时窗口', used_percent: 38, remaining_percent: 62 },
+            { name: '7d', label: '7 天累计', used_percent: 25, remaining_percent: 75 },
+          ],
+        },
+      },
+      {
+        name: 'longniang',
+        display_name: '龙娘',
+        agent_type: 'codex',
+        model: 'gpt-5',
+        online: true,
+        busy: true,
+        current_task: '#1203',
+        paused: false,
+        sessions_count: 1,
+        platforms: [{ name: 'discord', ready: true, notice: '缺少成员权限' }],
+        quota: {
+          windows: [
+            {
+              name: '5h',
+              label: '5 小时窗口',
+              used_percent: 82,
+              remaining_percent: 18,
+              resets_at: new Date(Date.now() + 42 * 60_000).toISOString(),
+            },
+            { name: '7d', label: '7 天累计', used_percent: 39, remaining_percent: 61 },
+          ],
+        },
+      },
+    ],
+    dsh: { status: 'running' },
+  });
+});
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+});
+
+describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
+  it('renders the 44px 7-entry rail, inbox badge, settings alert dot, and frames /dsh/collab?embed=desktop without outer DSH sidebar', async () => {
+    await renderShell('/desktop');
+
+    const navButtons = ['channels', 'inbox', 'tasks', 'team', 'memory', 'devices', 'settings'].map((k) =>
+      container.querySelector(`[data-testid="desktop-nav-${k}"]`),
+    );
+    expect(navButtons.every(Boolean)).toBe(true);
+
+    expect(container.querySelector('[data-testid="desktop-inbox-badge"]')?.textContent).toBe('3');
+    expect(container.querySelector('[data-testid="desktop-settings-dot"]')).toBeTruthy();
+
+    const channelsFrame = container.querySelector<HTMLIFrameElement>('[data-testid="desktop-frame-channels"]');
+    expect(channelsFrame).toBeTruthy();
+    expect(channelsFrame?.getAttribute('src')).toContain('/dsh/collab?');
+    expect(channelsFrame?.getAttribute('src')).toContain('embed=desktop');
+  });
+
+  it('switches to sub-pages with ?embed=desktop and shows State A quota bar sorted ascending with hover dual-window popover and NO collapse button', async () => {
+    await renderShell('/desktop?panel=/roles');
+
+    const teamBtn = container.querySelector('[data-testid="desktop-nav-team"]');
+    expect(teamBtn?.getAttribute('aria-current')).toBe('page');
+
+    const teamFrame = container.querySelector<HTMLIFrameElement>('[data-testid="desktop-frame-team"]');
+    expect(teamFrame?.getAttribute('src')).toBe('/roles?embed=desktop');
+
+    const bar = container.querySelector('[data-testid="desktop-quota-bar"]');
+    expect(bar).toBeTruthy();
+    // Strict State A: no collapse button / micro-capsule, no connection status or busy noise
+    expect(bar?.textContent).not.toContain('收起');
+    expect(bar?.textContent).not.toContain('已连接');
+    expect(bar?.textContent).not.toContain('工作中');
+
+    const chips = [...container.querySelectorAll('[data-testid^="desktop-quota-chip-"]')];
+    expect(chips.length).toBe(2);
+    // Low quota (<20%) sorted first on the left with reset countdown
+    expect(chips[0].textContent).toContain('龙娘');
+    expect(chips[0].textContent).toContain('18%');
+    expect(chips[1].textContent).toContain('橘');
+    expect(chips[1].textContent).toContain('62%');
+
+    // Hovering a chip reveals the dual-window detail popover above the bar
+    await act(async () => {
+      chips[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    const pop = container.querySelector('[data-testid="desktop-quota-popover"]');
+    expect(pop).toBeTruthy();
+    expect(pop?.textContent).toContain('5 小时窗口');
+    expect(pop?.textContent).toContain('7 天累计');
+  });
+});

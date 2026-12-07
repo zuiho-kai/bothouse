@@ -101,21 +101,21 @@ it('labels the session-wide allow by its scope and keeps it quieter than 这次�
   expect(decidePermission).toHaveBeenCalledWith(1, 'allow_all')
 })
 
-it('lists who is at work in the channel and its workspaces in the activity column and title bar', () => {
+it('shows who is at work in the topbar avatar pill (including lead ★) without duplicate left/right busy lists (#2461)', () => {
   render(<ChannelsPage {...props({ ...base, thinking: { 2: ['ds'] } })} />)
-  const now = screen.getByRole('region', { name: zh.activityNow })
-  expect(now.querySelector(`.${css.activityName}`)?.textContent).toBe('鲸')
-  expect(within(now).getByText(`${zh.activityThinking} · 工作区1`)).toBeTruthy()
-  // 体检 #6: the primary role shows once, on the card atop the channel list; no header capsule.
-  expect(screen.queryByRole('group', { name: zh.headLead })).toBeNull()
-  const pinned = screen.getByRole('group', { name: zh.leadCard })
-  expect(pinned.querySelector(`.${css.leadCardName}`)?.textContent).toBe('橘')
-  expect(within(pinned).getByText(`${zh.leadPinned} · ${zh.headLeadIdle}`)).toBeTruthy()
-  // The workspace row keeps its plain name: the busy avatars are decorative.
+  // Duplicate left-rail leadCard and right-drawer activityNow are removed by subtraction.
+  expect(screen.queryByRole('region', { name: zh.activityNow })).toBeNull()
+  expect(screen.queryByRole('group', { name: zh.leadCard })).toBeNull()
+  const avatars = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')
+  // Lead sits first with data-lead, teammate '鲸' reflects busy in workspace 1.
+  expect(avatars[0]!.getAttribute('data-lead')).toBe('true')
+  expect(avatars[0]!.getAttribute('aria-label')).toContain('橘')
+  expect(avatars[1]!.getAttribute('data-state')).toBe('busy')
+  expect(avatars[1]!.getAttribute('aria-label')).toContain('鲸')
   expect(screen.getByRole('button', { name: '工作区1' })).toBeTruthy()
 })
 
-it('leaves a task parked by the hourly wrap-up out of Activity and the busy marks, like the board (paused_at)', () => {
+it('leaves a task parked by the hourly wrap-up out of the busy marks, like the board (paused_at)', () => {
   const task = (id: number, over: Partial<ChannelTask> = {}): ChannelTask => ({
     id, room_id: 2, parent_task: null, title: `任务${id}`, owner: 'ds', owner_name: '鲸', created_by: 'ju', created_by_name: '橘',
     status: 'accepted', next_check_at: null, assign_msg_id: null, result_msg_id: null, created_at: 1, updated_at: 1, paused_at: null, ...over,
@@ -124,70 +124,63 @@ it('leaves a task parked by the hourly wrap-up out of Activity and the busy mark
   expect(screen.queryByRole('region', { name: zh.activityNow })).toBeNull()
   const row = (name: string) => [...view.container.querySelectorAll(`.${css.memberStatus}`)].find(el => el.closest('li,button,div')?.textContent?.includes(name))
   expect(row('鲸')?.getAttribute('data-status')).toBe('online')
-  // Resumed (paused_at cleared): it is live work again.
+  // Resumed (paused_at cleared): single-source busy updates both topbar avatar and member drawer card.
   view.rerender(<ChannelsPage {...props({ ...base, tasks: [task(7)] })} />)
-  expect(within(screen.getByRole('region', { name: zh.activityNow })).getByText('#7 任务7 · 工作区1')).toBeTruthy()
   expect(row('鲸')?.getAttribute('data-status')).toBe('busy')
+  const dsAvatar = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button').find(b => b.getAttribute('aria-label')?.startsWith('鲸'))!
+  expect(dsAvatar.getAttribute('data-state')).toBe('busy')
+  fireEvent.click(dsAvatar)
+  expect(screen.getByText('任务7')).toBeTruthy()
 })
 
-describe('live header integration (#113)', () => {
-  it('shows the channel\'s own lead and work across its workspaces, not the global role', () => {
+describe('live header integration (#113, #2461)', () => {
+  it('marks the channel\'s own lead with ★ first in the topbar avatar pill, scoped to this channel\'s workspaces', () => {
     const view = render(<ChannelsPage {...props({ ...base, rooms: [{ ...base.rooms[0], lead_id: 'ds', effective_lead_id: 'ds' }, base.rooms[1]], thinking: { 2: ['ds'] } })} />)
-    const lead = screen.getByRole('group', { name: zh.leadCard })
-    expect(lead.querySelector(`.${css.leadCardName}`)?.textContent).toBe('鲸')
-    expect(within(lead).getByText(`${zh.leadPinned} · ${zh.headLeadBusyUnreported}`)).toBeTruthy()
-    expect(within(lead).queryByText('橘')).toBeNull()
+    const first = () => within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')[0]!
+    expect(first().getAttribute('data-lead')).toBe('true')
+    expect(first().getAttribute('aria-label')).toContain('鲸')
+    expect(first().getAttribute('data-state')).toBe('busy')
     view.rerender(<ChannelsPage {...props({ ...base, rooms: [{ ...base.rooms[0], lead_id: 'ds', effective_lead_id: 'ds' }, base.rooms[1]], thinking: { 9: ['ds'] } })} />)
-    expect(within(screen.getByRole('group', { name: zh.leadCard })).getByText(`${zh.leadPinned} · ${zh.headLeadIdle}`)).toBeTruthy()
+    expect(first().getAttribute('data-state')).toBe('idle')
   })
 
-  // Walk 11-14: a room without its own lead dispatches and accepts as the global lead (tasks.mjs), so the
-  // card names that lead even when no one answers un-@'d messages there (effective_lead_id null).
-  it('a room without its own lead shows the global lead that dispatches there', () => {
+  it('a room without its own lead marks the global lead with ★ in the topbar', () => {
     render(<ChannelsPage {...props({ ...base, rooms: [{ ...base.rooms[0], lead_id: null, effective_lead_id: null }] })} />)
-    expect(screen.getByRole('group', { name: zh.leadCard }).querySelector(`.${css.leadCardName}`)?.textContent).toBe('橘')
+    const first = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')[0]!
+    expect(first.getAttribute('data-lead')).toBe('true')
+    expect(first.getAttribute('aria-label')).toContain('橘')
   })
 
-  it('does not invent a lead when neither the room nor the product has one: says no lead is set', () => {
+  it('opens channel settings directly when clicking the room title dropdown (#general ▾)', () => {
     render(<ChannelsPage {...props({ ...base, leadId: null, effectiveLeadId: null, rooms: [{ ...base.rooms[0], lead_id: null, effective_lead_id: null }] })} />)
-    const head = screen.getByRole('group', { name: zh.leadCard })
-    expect(within(head).queryByText('橘')).toBeNull()
-    expect(within(screen.getByRole('group', { name: zh.leadCard })).getByText(`${zh.leadPinned} · ${zh.headLeadUnset}`)).toBeTruthy()
-    // 没设主角色时卡片告诉人怎么设，点它直接进频道设置里的主角色选择（2026-11-07 走查：设置藏在收起的活动栏里）。
-    expect(within(head).getByText(zh.leadCardSet)).toBeTruthy()
-    fireEvent.click(within(head).getByRole('button'))
+    const avatars = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')
+    expect(avatars.every(b => b.getAttribute('data-lead') === null)).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: zh.channelSettings }))
     expect(screen.getByRole('combobox', { name: zh.channelLead })).toBeTruthy()
   })
 
-  it('says the lead is still loading when it is not among the members yet', () => {
-    render(<ChannelsPage {...props({ ...base, leadId: 'ghost', effectiveLeadId: 'ghost' })} />)
-    expect(within(screen.getByRole('group', { name: zh.leadCard })).getByText(`${zh.leadPinned} · ${zh.headLeadLoading}`)).toBeTruthy()
-  })
-
-  it('names the task the lead is on, from the board, in the capsule and the pinned card', () => {
+  it('names the task the lead is on in both the topbar avatar tooltip and the right member hero card', () => {
     const task = (id: number, over: Record<string, unknown>) => ({ id, room_id: 2, parent_task: null, title: `任务${id}`, owner: 'ju', owner_name: '橘', created_by: 'me', created_by_name: '我', status: 'accepted', next_check_at: null, assign_msg_id: null, result_msg_id: null, note: null, created_at: 1, updated_at: id, returned_at: null, ...over })
     render(<ChannelsPage {...props({ ...base, thinking: { 2: ['ju'] }, tasks: [task(1, {}), task(2, { status: 'returned' }), task(3, { paused_at: 5 }), task(4, { room_id: 99 })] } as ChannelSnapshot)} />)
-    expect(within(screen.getByRole('group', { name: zh.leadCard })).getByText(`${zh.leadPinned} · ${'#1 任务1'}`)).toBeTruthy()
-  })
-
-  it('falls back to the running progress card brief when the lead has no task', () => {
-    const card = JSON.stringify({ title: '橘 · 处理中', state: 'running', steps: 3, brief: '第 3 步 · 12秒\n⏳ bash · 进行中\n' })
-    render(<ChannelsPage {...props({ ...base, thinking: { 1: ['ju'] }, messages: [msg(1, { card })] })} />)
-    expect(within(screen.getByRole('group', { name: zh.leadCard })).getByText(`${zh.leadPinned} · ${'⏳ bash · 进行中'}`)).toBeTruthy()
+    const leadBtn = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')[0]!
+    expect(leadBtn.getAttribute('aria-label')).toContain('#1 任务1')
+    fireEvent.click(leadBtn)
+    expect(screen.getByText('任务1')).toBeTruthy()
   })
 
   it.each([
-    { online: false, error: undefined, status: zh.offline },
-    { online: true, error: 'unavailable', status: zh.memberFailed },
-  ])('keeps a primary role status truthful: $status', ({ online, error, status }) => {
+    { online: false, error: undefined, state: 'offline' },
+    { online: true, error: 'unavailable', state: 'error' },
+  ])('keeps a primary role state truthful in the topbar avatar pill: $state', ({ online, error, state }) => {
     render(<ChannelsPage {...props({ ...base, members: [{ ...base.members[0], online, error }] })} />)
-    expect(within(screen.getByRole('group', { name: zh.leadCard })).getByText(`${zh.leadPinned} · ${status}`)).toBeTruthy()
+    const leadBtn = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')[0]!
+    expect(leadBtn.getAttribute('data-state')).toBe(state)
   })
 
-  it('keeps the existing collab board available in the header while Activity starts collapsed', () => {
+  it('keeps the shortened task pill available in the header while the right drawer starts collapsed without a redundant right-sidebar toggle button', () => {
     const view = render(<ChannelsPage {...props(base)} />)
     expect(view.container.firstElementChild?.classList.contains(css.membersHidden)).toBe(true)
-    expect(screen.getByRole('button', { name: zh.expandMembers }).getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('button', { name: zh.expandMembers })).toBeNull()
     const board = screen.getByRole('button', { name: zh.taskBoardOpen })
     expect(view.container.querySelector('header')?.contains(board)).toBe(true)
     fireEvent.click(board)
