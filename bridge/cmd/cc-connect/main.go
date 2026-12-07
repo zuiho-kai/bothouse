@@ -1039,7 +1039,7 @@ func runMain() {
 		}
 		heartbeatSched.Stop()
 		if timerSched != nil {
-			timerSched.Stop()
+			timerSched.Retire()
 		}
 		if cronSched != nil {
 			cronSched.Stop()
