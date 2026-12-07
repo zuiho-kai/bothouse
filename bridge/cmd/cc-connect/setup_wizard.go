@@ -210,7 +210,9 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	if err := os.WriteFile(linkFile, []byte(link+"\n"), 0o600); err != nil {
 		fmt.Fprintf(os.Stderr, "cannot write %s: %v\n", linkFile, err)
 	}
-	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH()
+	// #2453: the desktop app (tray) shows its own window on the channel page (desktop_window.go
+	// openDesktopAtLaunch); a browser tab beside it would be a second copy.
+	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH() && !trayMode
 	// #2185: a fresh install opens the channel page and is chatting at once; the wizard stays for Discord and the rest.
 	// #2195: start the downloads the first apply needs (uv, Python) now, not when the page applies the members
 	go core.PrefetchFirstRunTools(cfg.DataDir)

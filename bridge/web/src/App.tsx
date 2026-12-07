@@ -32,6 +32,7 @@ import IsolationPage from '@/pages/Isolation/IsolationPage';
 import ForumPage from '@/pages/Forum/ForumPage';
 import TaskTracker from '@/pages/TaskTracker/TaskTracker';
 import InboxPage from '@/pages/Inbox/InboxPage';
+import DesktopShell from '@/pages/Desktop/DesktopShell';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -70,6 +71,8 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={isAuthenticated ? <AfterLogin /> : <Login />} />
+      {/* #2453: the desktop windows' page — sidebar over the channels, panel, pairing and settings, no top bar */}
+      <Route path="/desktop" element={<ProtectedRoute><DesktopShell /></ProtectedRoute>} />
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route index element={<Dashboard />} />
         <Route path="usage" element={<Usage />} />

@@ -1,29 +1,26 @@
-# Windows window shell for the bothouse web UI
+# Bothouse window for Windows
 
-`bridge/contrib/windows-desktop` opens the bothouse web UI in Edge/Chrome app mode. If you
-want a real desktop window instead — frameless, own title bar with native Windows caption
-buttons at the top-right, and both the channel page and the management panel in one
-program — this optional helper wraps the same web UI in a small WinForms + WebView2 shell.
+`BothouseWindow.exe` is the Windows app window of bothouse (#2453): a frameless WinForms +
+WebView2 window with its own title bar and native-style caption buttons, showing one page —
+the panel's `/desktop` page, whose left sidebar switches between the channels, the management
+panel, device pairing and settings. That page is the same web UI a phone or another computer
+opens in a browser; the window adds nothing but the frame.
 
-It does **not** modify bothouse, run a service, or replace the macOS app, the existing tray
-entry, or `bridge/contrib/windows-desktop`. Start bothouse (or its daemon) first, then open
-the window.
+Release builds ship it as the asset `bothouse-window-windows.exe`; `install.ps1` puts it next to
+`bothouse.exe` as `BothouseWindow.exe`. bothouse.exe (tray mode) waits until its panel answers,
+then starts the window with `BOTHOUSE_WINDOW_URL=http://127.0.0.1:<port>/login?token=…&next=%2Fdesktop`;
+the tray's "Open Bothouse", its info rows and a second double-click on bothouse.exe do the same.
+When the window exe is missing, bothouse opens the page in the browser instead.
 
-Approved as an optional contrib in
+First added as an optional contrib in
 [Issue #2008](https://github.com/zuiho-kai/bothouse/issues/2008#issuecomment-7003715680).
-
-![window](assets/window.png)
-
-*Screenshots use a local demo page with placeholder channels/members; no real chat data.*
 
 ## Requirements
 
-- Windows 10 or 11 (x64)
+- Windows 10 1607 or later / Windows 11 (x64)
 - [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) — usually
   preinstalled on Windows 10/11; the window shows an actionable error otherwise
 - .NET Framework 4.8 (ships with Windows 10/11) to build from source
-- bothouse already configured and running (`bothouse`, `bothouse daemon install`, or the
-  DSH module)
 
 ## Build
 
@@ -42,80 +39,43 @@ for another version triggers a refetch. Pass `-NuGetVersion ""` to fetch the lat
 specific version explicitly. The build uses `csc.exe` from .NET Framework and targets x64;
 no Visual Studio, Node.js, or Electron required.
 
-Optional: pass `-Icon <path.ico>` to embed an icon.
+The icon defaults to `bridge/cmd/cc-connect/tray-icon.ico` (the tray icon, 16–256 px); pass
+`-Icon <path.ico>` for another or `-Icon ""` for none. Release CI runs
+`build.ps1 -SingleFile` on `windows-latest` (job `build-window` in `.github/workflows/release.yml`).
 
 ## Run
 
 ```powershell
-# open both pages; URLs are discovered (see below)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1
-
-# explicit URLs
-powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 `
-  -ChannelUrl "http://127.0.0.1:8790/#token=..." `
-  -ManagementUrl "http://127.0.0.1:9820/"
-
-# start bothouse in the background first (default local URLs only)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\run.ps1 -StartService
+.\run.ps1                                         # http://127.0.0.1:9820/desktop
+.\run.ps1 -Url "http://127.0.0.1:9821/desktop"
 ```
 
-Or run `bin\BothouseWindow.exe` (or the single-file exe) directly. `run.ps1` reports a
-failure instead of printing a false success, restores `CC_LOG_FILE`, and skips the
-localhost port prechecks when explicit URLs are passed.
-
-## URL resolution
-
-The channel page URL usually comes from `bothouse setup hub` (`open_url`, includes the web
-token). The management panel is served by the bothouse dashboard (default port `9820`).
-
-| Page | Resolution order |
-| --- | --- |
-| Channel | `--channel-url` → `BOTHOUSE_CHANNEL_URL` → `BOTHOUSE_HUB_JSON` → `hub.json` discovery → `http://127.0.0.1:8790/` |
-| Management | `--management-url` → `BOTHOUSE_MANAGEMENT_URL` → `http://127.0.0.1:9820/` |
-
-`hub.json` discovery checks `%USERPROFILE%\.bothouse\hub\hub.json` first, then walks up from
-the executable looking for `hub\hub.json` and `tools\bothouse-hub\hub.json`. When a
-`web_token` is present it is appended as `#token=...`.
-
-**Token handling:** a token passed via `--channel-url` is visible in the process command
-line, and environment variables are not a secret store. Prefer `BOTHOUSE_HUB_JSON` (a file
-read locally) or the default discovery. The status bar and debug log only ever show
-`scheme://host:port`, never path/query/fragment/userinfo.
-
-## Options
-
-| Flag | Meaning |
-| --- | --- |
-| `--channel-url <url>` | channel page URL |
-| `--management-url <url>` | management panel URL |
-
-Environment variables: `BOTHOUSE_CHANNEL_URL`, `BOTHOUSE_MANAGEMENT_URL`,
-`BOTHOUSE_HUB_JSON`, `BOTHOUSE_WINDOW_DEBUG=1` (writes `bothouse-window.log` next to the exe).
+Or start `BothouseWindow.exe` directly. URL order: `--url <url>` (or `--url=<url>`) →
+`BOTHOUSE_WINDOW_URL` → `http://127.0.0.1:9820/desktop`. bothouse.exe uses the environment
+variable, because the URL carries the panel login token and a command line is readable by other
+processes. The debug log (`BOTHOUSE_WINDOW_DEBUG=1`, `bothouse-window.log` next to the exe) only
+ever shows `scheme://host:port`.
 
 ## Behavior
 
-- Frameless window + owner-drawn 40 DIP title bar; Windows-style caption buttons on the
-  right (minimize / maximize-restore / close). Close hover uses `#C42B1C`.
-- The segmented control has a visible 2px selected marker, not just a color change
-  (Ctrl+Tab also switches).
-- Two `WebView2` controls. Each page keeps its own loading/ready/failed state and its own
-  navigation ID, so a background page failing or finishing cannot overwrite the visible
-  page's status. Navigation success is shown as `page loaded`, not `service connected`.
-- Failed pages show a native error panel with **retry** (only that page) and a button to
-  switch to the other page. An initialization failure offers **retry initialization**
-  instead of calling `Reload()` on an uninitialized control.
-- Drag the title bar to move, double-click to maximize, drag any edge/corner to resize
-  (only in the normal window state). The resize border follows DPI.
-- The app reads the Windows light/dark app theme **at startup**; restart after changing the
-  system theme. High-contrast mode is not specially handled.
-- Shortcuts while the page has focus are forwarded by an injected script through
-  `window.chrome.webview.postMessage`. The page script only sends the three fixed actions
-  (`shell:tab`, `shell:close`, `shell:reload`) — it never reports typed keys. The host
-  accepts a message only when the sending page's parsed origin matches that page's
-  configured URL (invalid, non-HTTP(S), or credential-bearing URLs are rejected); browser
-  accelerator keys are disabled so the page can see them: **Ctrl+Tab** switch page,
-  **Ctrl+W** close window, **Ctrl+R / F5** reload the current page. The same shortcuts
-  work from the window chrome.
+- **One instance per user session.** A named mutex (`Local\BothouseWindow-<SID>-<session>`)
+  guards the window. A second start sends its URL over a named pipe to the running window and
+  exits: the window comes to the front, and navigates only when the URL differs from the one it
+  was opened on (the same URL never reloads the page).
+- **Links.** Pages on the start URL's origin and on loopback hosts stay in the window.
+  Other `http(s)` and `mailto:` links — including `target=_blank` and `window.open` — open in the
+  system browser; anything else is blocked.
+- **Messages.** An injected script forwards only F5 / Ctrl+R as `shell:reload` through
+  `window.chrome.webview.postMessage`; the host accepts a message only from a page on the
+  start URL's origin.
+- Frameless window, owner-drawn 36 DIP title bar (app icon, "Bothouse", minimize /
+  maximize-restore / close; close hover `#C42B1C`). Drag to move, double-click to maximize,
+  drag an edge or corner to resize.
+- **DPI.** PerMonitorV2 (app.manifest). Sizes come from `GetDpiForWindow`, not WinForms'
+  `DeviceDpi` (which stays 96 on .NET Framework without an app.config opt-in). The window opens at
+  1320×860 DIP, at most 90% of the screen. Tested at 250% (3840×2560).
+- A failed load shows a native error panel with **retry**.
+- The light/dark app theme is read at startup.
 
 ## Single-file build
 
@@ -150,17 +110,9 @@ not a "zero writes to disk" guarantee.
 
 ## Limitations
 
-- Windows 10/11 only (WinForms + WebView2); no macOS/Linux support (bothouse ships its own
-  macOS app).
-- Windows 10 has square corners and no Mica/Acrylic; Windows 11 gets DWM rounded corners.
-- No Windows 11 Snap Layout hover menu, no window shadow handling, no window position/size
-  memory, no single-instance guard, no tray icon.
-- DPI: the manifest declares PerMonitorV2 and the title/status bars re-layout on
-  `DpiChanged`, but the full 100/125/150/200% and mixed-DPI matrix is **not yet verified**;
-  only 100% has been tested.
-- Physical keyboard shortcuts were exercised end-to-end with a DOM-dispatched keydown on
-  Windows 10; a physical-keyboard/IME pass on Win11 is still pending.
-- Browser accelerator keys are disabled for the two pages (so the shell shortcuts can work).
+- Windows 10/11 only; macOS has its own window in bothouse itself.
+- Windows 10 has square corners; Windows 11 gets DWM rounded corners.
+- No Snap Layout hover menu and no window position/size memory.
 
 ## Third-party
 
