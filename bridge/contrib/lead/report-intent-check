@@ -8,7 +8,7 @@
 # 输出一行 JSON：{"problems": [...], "doubt": "...", "cost": 美元}（note 不输出，只进 logs/report-intent.tsv，裁决列写 note）；出错、超时、交接没原话都输出空 problems（不拦）。
 # 来源：用户 11-07 02:3x「这种说明你任务下划有问题，如果我没没有我兜底的话，你就一坨屎，你看怎么规避这种问题？
 #   不可能每个事情我都精通」；交接 ~/.bothouse/roles/maomao/notes/intent-gate-1107.md（#1164）。
-import argparse, json, os, re, subprocess, sys, tempfile, time
+import argparse, hashlib, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,6 +18,10 @@ import _recall  # noqa: E402
 MODEL = os.environ.get("REPORT_INTENT_MODEL", "haiku")  # 实测 11-07：#1158 回放 4/4 拦对、#1160 4/4 放行；sonnet 同样对但贵十倍
 TIMEOUT = 90  # 秒；桥那边 leadScriptTimeout 是 2 分钟
 LOG = Path.home() / ".bothouse" / "logs" / "report-intent.tsv"
+# #2516：ws-up 过了 report check 就用 --prefetch 在后台先判一次，结论按「交接全文+正文」存这里；桥随后调时同一份
+# 直接取（还在判就等它判完），省掉交回进桥后串着等小模型的 5–12 秒。交接或正文变了就对不上，照旧现判。
+CACHE = Path.home() / ".bothouse" / "cache" / "report-intent"
+FRESH = 600  # 秒：结论文件只在这么久里认
 NAMES = {"q1": "①没测用户点名的东西", "q2": "②结论和用户定案反着走、却没测用户那个版本", "q3": "③结论的解法是用户否过的"}
 
 SYSTEM = """你是交回前对题的人。执行者做完一件活，交回一份汇报，马上要直接发给用户；用户不一定懂行，看不出测错了东西。你拿用户原话、总目标和用户以前定过的事，对照这份汇报，回答三件事：
@@ -75,21 +79,77 @@ def log(nid, verdict, cost, why):
         pass
 
 
+def cache_key(notes, body):
+    return hashlib.sha256((notes + "\0" + body.strip()).encode("utf-8")).hexdigest()[:32]
+
+
+def cached(key):
+    """有新鲜的结论就返回它；预判还在跑（锁文件新鲜）就等到它写出结论，最多 TIMEOUT 秒；都没有返回 None。"""
+    done, lock = CACHE / f"{key}.json", CACHE / f"{key}.lock"
+    end = time.time() + TIMEOUT + 5
+    while True:
+        try:
+            if time.time() - done.stat().st_mtime < FRESH:
+                return json.loads(done.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+        try:
+            running = time.time() - lock.stat().st_mtime < TIMEOUT + 10
+        except OSError:
+            running = False
+        if not running or time.time() > end:
+            return None
+        time.sleep(0.2)
+
+
+def run(notes, body, nid):
+    problems, doubt, cost, note = judge(notes, body) if notes and body.strip() else ([], "", 0, "")
+    verdict = "block" if problems else ("doubt" if doubt else ("note" if note else "pass"))
+    log(nid, verdict, cost, " / ".join(problems) or doubt or note)
+    return {"problems": problems, "doubt": doubt, "cost": cost}
+
+
+def prefetch(key, notes, body, nid):
+    try:
+        CACHE.mkdir(parents=True, exist_ok=True)
+        for old in CACHE.iterdir():
+            if time.time() - old.stat().st_mtime > 86400:
+                old.unlink(missing_ok=True)
+        os.close(os.open(CACHE / f"{key}.lock", os.O_CREAT | os.O_EXCL))
+    except OSError:
+        return  # 同一份已在判
+    try:
+        tmp = CACHE / f"{key}.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(run(notes, body, nid), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(CACHE / f"{key}.json")
+    except OSError:
+        pass
+    finally:
+        (CACHE / f"{key}.lock").unlink(missing_ok=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description="交回对题检查")
     ap.add_argument("--notes", required=True)
     ap.add_argument("--body", required=True, help="report 正文文件")
     ap.add_argument("--id", default="?")
+    ap.add_argument("--prefetch", action="store_true", help="ws-up 交回时在后台先判，结论存起来给桥取（#2516）")
     a = ap.parse_args()
     try:
         notes = Path(os.path.expanduser(re.sub(r"@ws.*$", "", a.notes.strip()))).read_text(encoding="utf-8")
         body = Path(a.body).read_text(encoding="utf-8")
     except OSError:
         notes, body = "", ""
-    problems, doubt, cost, note = judge(notes, body) if notes and body.strip() else ([], "", 0, "")
-    verdict = "block" if problems else ("doubt" if doubt else ("note" if note else "pass"))
-    log(a.id, verdict, cost, " / ".join(problems) or doubt or note)
-    print(json.dumps({"problems": problems, "doubt": doubt, "cost": cost}, ensure_ascii=False))
+    key = cache_key(notes, body)
+    if a.prefetch:
+        prefetch(key, notes, body, a.id)
+        return 0
+    out = cached(key)
+    if out is None:
+        out = run(notes, body, a.id)
+    else:
+        print(f"report-intent-check: #{a.id} 用交回时预判的结论", file=sys.stderr)
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 

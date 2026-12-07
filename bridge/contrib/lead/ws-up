@@ -397,6 +397,8 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     if c.returncode != 0:
         sys.exit(f"ws-up: 草稿没过检查，没有交回（草稿在 {draft}，改它后跑 ws-up --notes {notes_ref} --report {draft}）：\n"
                  f"{(c.stdout + c.stderr).strip()}")
+    if not failed:
+        prefetch_intent(path, draft, int(headline[1]) if headline else (rec_ids[0] if rec_ids else 0))
     for ln in c.stdout.splitlines():  # #2410：检查器替草稿做掉的事（补卡点对账、折叠超句、共用证据），草稿文件已改
         if ln.startswith("程序已处理："):
             print("ws-up: " + ln, file=sys.stderr)
@@ -452,6 +454,17 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     print(r.stdout.strip())
     print("ws-up: 已交回，等主角色验收", file=sys.stderr)
     fill_map(draft, key)
+
+
+def prefetch_intent(notes, draft, nid):
+    """#2516：桥收下交回后要跑对题检查（report-intent-check，小模型判一次 5–12 秒），以前和这里后面几道检查串着跑。
+    草稿过了 report check 就在后台先判，结论按交接全文+正文存起来；桥再调同一份时直接取、还在判就等。起不来不挡交回。"""
+    try:
+        subprocess.Popen([str(here / "report-intent-check"), "--notes", notes, "--body", draft, "--id", str(nid), "--prefetch"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
 
 
 def compare_block(nid, files, msg="？"):
