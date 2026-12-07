@@ -15,6 +15,7 @@ package core
 // project of the process can answer WorkspaceParent.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -214,7 +215,9 @@ type teamWorkspaceState struct {
 	Handoffs map[string][]TeamHandoff `json:"handoffs,omitempty"`
 	// Version of the record format: 1 = single owner (a Parents record means the chat owns the
 	// workspace now). 0 = written before; migrated on load (teamWorkspaceMigrateOwners).
-	Version       int                      `json:"version,omitempty"`
+	Version int `json:"version,omitempty"`
+	// Rev counts the saves, so overlapped processes (handover.go) tell newer from older.
+	Rev           int64                    `json:"rev,omitempty"`
 	ScriptWatches map[string][]TeamHandoff `json:"script_watches,omitempty"`
 	// Tasks: task-board id → the task's state record (#699, team_task_state.go). Kept in this
 	// file so a claim or a park changes a task's state and its workspace records in one write.
@@ -283,7 +286,6 @@ func teamWorkspaceMigrateHandoffOwners(st *teamWorkspaceState) bool {
 		for i := range list {
 			if h := &list[i]; h.Closed.IsZero() && h.Owner == "" && h.Sender != "" {
 				h.Owner, changed = h.Sender, true
-				slog.Info("team workspace: handoff owner recorded", "board", h.Board, "owner", h.Owner)
 			}
 		}
 	}
@@ -431,9 +433,40 @@ func newTeamWorkspaces() *teamWorkspaces {
 // failed write never leaves in memory what the file does not hold, and never makes the next
 // read go back to a disk that may not read (#715 review of #1632).
 var teamWorkspaceStore struct {
-	mu        sync.Mutex
+	mu        teamWorkspaceMutex
 	cache     map[string]*teamWorkspaceState // path → state
 	committed map[string][]byte              // path → bytes of the cached state on disk
+	stamp     map[string]os.FileInfo         // path → the file as last looked at (nil: look again)
+}
+
+// teamWorkspaceMutex takes up, at each Lock, what another process saved meanwhile. After a restart
+// the retiring processes and the new one all write this file; each wrote its own cached copy
+// back whole and dropped the others' claims, pauses and owners (#2536, 12-07 20:46).
+type teamWorkspaceMutex struct{ sync.Mutex }
+
+func (m *teamWorkspaceMutex) Lock() {
+	m.Mutex.Lock()
+	for path, cur := range teamWorkspaceStore.cache {
+		fi, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if old := teamWorkspaceStore.stamp[path]; old != nil && os.SameFile(old, fi) && old.ModTime().Equal(fi.ModTime()) && old.Size() == fi.Size() {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		teamWorkspaceStore.stamp[path] = fi
+		if bytes.Equal(raw, teamWorkspaceStore.committed[path]) {
+			continue
+		}
+		// An older save (or one by a version without Rev) does not replace what is known here.
+		if st, _, err := parseTeamWorkspaceState(raw); err == nil && st.Rev >= cur.Rev {
+			teamWorkspaceStore.cache[path], teamWorkspaceStore.committed[path] = st, raw
+		}
+	}
 }
 
 func teamWorkspacePath(dataDir string) string {
@@ -493,6 +526,10 @@ func teamWorkspaceCacheLocked(path string, st *teamWorkspaceState, raw []byte) {
 		teamWorkspaceStore.cache = map[string]*teamWorkspaceState{}
 		teamWorkspaceStore.committed = map[string][]byte{}
 	}
+	if teamWorkspaceStore.stamp == nil {
+		teamWorkspaceStore.stamp = map[string]os.FileInfo{}
+	}
+	delete(teamWorkspaceStore.stamp, path)
 	teamWorkspaceStore.cache[path] = st
 	teamWorkspaceStore.committed[path] = raw
 }
@@ -502,6 +539,10 @@ func teamWorkspaceCacheLocked(path string, st *teamWorkspaceState, raw []byte) {
 // records and task states alike). On failure the file is unchanged and the cache is put back to
 // it, dropping the caller's in-memory changes; the caller returns the error.
 func saveTeamWorkspacesLocked(path string, st *teamWorkspaceState) error {
+	if cur := teamWorkspaceStore.cache[path]; cur != nil && cur.Rev > st.Rev {
+		st.Rev = cur.Rev
+	}
+	st.Rev++
 	out, err := json.MarshalIndent(st, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
