@@ -213,6 +213,20 @@ class BlockContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "indexed"):
             c.check(self.repo, coverage, final, "restructure")
 
+    def test_orphan_already_in_main_does_not_refuse_an_unrelated_candidate(self):
+        # #2492 12-07: wechat-reads-1206.md was committed without its README line; every batch was refused for its
+        # 12 blocks (「has no declared searchable destination」) and 34 sessions paused
+        c = I.block_contract
+        (self.repo / "misc/orphan.md").write_text(PAGE + "- orphan fact\n", encoding="utf-8")
+        self.commit("hand commit without README line")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        files = c.working_tree(self.repo)
+        files["misc/source.md"] += "- a new fact from this batch\n"
+        self.assertEqual(c.check(self.repo, coverage, files), [])
+        lost = dict(files)
+        lost["misc/orphan.md"] = PAGE  # the candidate itself dropping the orphan's block is still refused
+        self.assertTrue(any("orphan fact" in e or "misc/orphan.md" in e for e in c.check(self.repo, coverage, lost)))
+
     def test_pending_move_survives_two_main_advances_without_duplicate_source(self):
         (self.repo / "misc/other.md").write_text(PAGE + "- unrelated original fact\n", encoding="utf-8")
         with (self.repo / "misc/README.md").open("a", encoding="utf-8") as f:
@@ -244,42 +258,24 @@ class BlockContract(unittest.TestCase):
         self.assertEqual(db.execute("select count(*) from ingested").fetchone(), (1,))
         db.close()
 
-    def test_conflicting_pending_index_enters_repair_and_keeps_both_sides(self):
+    def test_conflicting_pending_runs_fresh_on_main_and_keeps_old_candidate(self):
+        # #2492: split-full's repair round 「Resolve saved candidate conflict markers」 never landed 12-05..12-07;
+        # a conflicted candidate now runs fresh on current main, like apply passes since #2326
         with patch.object(I, 'runner', return_value=self.move_model), patch.object(I, 'deliver', return_value=[]):
             self.assertFalse(I.model_pass('pending index', 'move', engine='fake', kind='restructure'))
+        key = I.block_contract.digest(['pending index', 'restructure', None])
+        saved = self.git('rev-parse', 'refs/wiki-ingest/pending/' + key)
         (self.repo / 'misc/README.md').write_text('# Misc\n- [source](source.md) — updated description\n')
         self.commit('new main changes the same index line')
-        calls = []
-
-        def repair(*args, **kwargs):
-            calls.append(kwargs.get('label'))
-            (I.WORK / 'misc/README.md').write_text(
-                '# Misc\n- [source](source.md) — updated description\n- [dest](dest.md) — destination\n')
-            return True, '', 0
-
-        with patch.object(I, 'runner', return_value=repair):
+        self.calls.clear()
+        with patch.object(I, 'runner', return_value=self.move_model):
             self.assertEqual(I.model_pass('pending index', 'move', engine='fake', kind='restructure'), 'changed')
-        self.assertEqual(calls, ['pending index fix'])
+        self.assertEqual(self.calls, ['pending index'])  # a fresh call, no conflict-repair round
         self.assertIn('updated description', (self.repo / 'misc/README.md').read_text())
         self.assertEqual((self.repo / 'misc/source.md').read_text().count(FACT), 1)
         self.assertEqual((self.repo / 'misc/dest.md').read_text().count(FACT), 1)
-
-    def test_unresolved_pending_conflict_keeps_candidate_and_offsets(self):
-        with patch.object(I, 'runner', return_value=self.move_model), patch.object(I, 'deliver', return_value=[]):
-            self.assertFalse(I.model_pass('pending conflict', 'move', engine='fake', kind='restructure'))
-        (self.repo / 'misc/README.md').write_text('# Misc\n- [source](source.md) — newer description\n')
-        head = self.commit('overlapping main edit')
-        calls = []
-
-        def unresolved(*args, **kwargs):
-            calls.append(True)
-            return True, '', 0
-
-        with patch.object(I, 'runner', return_value=unresolved):
-            self.assertFalse(I.model_pass('pending conflict', 'move', engine='fake', kind='restructure'))
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
-        self.assertIn('conflict markers', I.LOG.read_text())
+        self.assertEqual(self.git('rev-parse', f'refs/wiki-ingest/stale/{key}/{saved}'), saved)
+        self.assertIn('conflicts with main', I.LOG.read_text())
 
     def test_rule_classifier_uses_callers_effort_instead_of_global_max(self):
         with patch.object(I, 'DREAM_ENGINE', 'codex:high'), patch.object(I, 'EFFORT', 'max'), \
