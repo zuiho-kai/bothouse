@@ -1156,6 +1156,7 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
 REWRITE_MIN_BUDGET = 0.85  # 来源：实测改写 p90 约 0.63s，剩余预算不足 0.85s 退回纯 BM25 防撞桥的死线（桥等 4 秒，预算 CONTEXT_BUDGET）
 REWRITE_MAX_WAIT = 1.1  # 来源：context() 总预算（CONTEXT_BUDGET，定值时是 1.5s）减去至少 0.3s 留给检索组装，避免长输入偶发误超时
 REWRITE_MAX_TOKENS = 28  # 来源：实测 3-6 个关键词输出上限
+REWRITE_MIN_TOKS = 3  # 来源：离线实测，有效实词 <=3 的短口语/口令轮才触发转写
 REWRITE_OOV_CHARS = 4  # 来源：离线实测，长度 >=4 的未登录英文词触发拼写纠偏
 REWRITE_PREV_CHARS = 40  # 来源：离线实测，前 1 轮极短摘要上限 40 字
 _REWRITE_OOV = re.compile(r"[a-z][a-z0-9_.\-]{3,}")
@@ -1246,11 +1247,11 @@ def _maybe_rewrite(text, key, tq, need):
     n_tok = len(_content_toks(q_clean, idf))
     no_url = _URL.sub(" ", q_clean).lower()
     has_oov = any(len(w) >= REWRITE_OOV_CHARS and w not in idf for w in _REWRITE_OOV.findall(no_url))
-    if n_tok > PREV_SKIP_TOKS and not has_oov:
+    if n_tok > REWRITE_MIN_TOKS and not has_oov:
         return tq, need, focus
     # 仅当前句缺少实词时才带最近 1 轮极短线索，已有足够实词（仅纠错词）时不带前文防止串话题
     prev_hint = ""
-    if n_tok <= PREV_SKIP_TOKS:
+    if n_tok <= REWRITE_MIN_TOKS:
         if quote and own_clean:
             q_body = re.sub(r"^\[replying to [^:\]]*:\s*", "", quote).rstrip("]\n ").strip()
             prev_hint = q_body[:REWRITE_PREV_CHARS]
