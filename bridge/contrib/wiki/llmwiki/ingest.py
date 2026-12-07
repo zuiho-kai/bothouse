@@ -591,12 +591,12 @@ R4 只改 MEMORY.md、log.md、各域目录里的 *.md（含子域子目录）�
 
 ## SOP
 1. 读 CLAUDE.md、下列每个页面所在目录的 README、下列每个页面。
-2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：保留现状要点，加一行指向各分页的 [[链接]]）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
+2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：留下没搬走的行；不加新行，分页由 README 导航）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
    按原页的小节或子主题把其余行原样搬进同目录的分页（完整 frontmatter：name、description、metadata.scope），各页都降到预算 @SPLIT_TARGET@ 以下。
    整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行是记忆论坛的一个帖，按帖编号分组，同一帖的行（连同标注原样）搬进同一页，不拆帖；
    一帖就是一个子主题，先按帖分页，没标注的行再按小节归到最近的帖所在页。脚本核对，一帖散到两页整次回滚。
 3. 写 `<d>/<X>/README.md`（标题行 + 每页一行 `- [名](名.md) — 描述`）；父目录 README 里原来那一行改成目录行 `- [<X>](<X>/README.md) — <描述>`，不新增父目录条目（页面已是总览时只在 `<d>/<X>/README.md` 加分页行）。
-4. grep 全库 `[[<X>]]`，指向已搬到分页内容的改成分页名；相对路径链接 `](…<X>.md)` 改到新位置。
+4. `[[<X>]]` 仍指向同名总览，不用改；别的页正文不改（正文行由脚本按原文落位，改了也会被还原）。
 5. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md，如 refs/papers/x>`，下面每页一行说明搬了什么。
 6. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出这些页面。
 
@@ -618,7 +618,7 @@ R4 只改下列页面、它同目录的已有页面和 log.md（只追加）；�
 1. 读 CLAUDE.md、页面所在目录的 README 和目录里每一页。
 2. 按子主题挑出原页里能归到某张同目录页的整段，原样搬过去；原页降到预算 @SPLIT_TARGET@ 以下，接收的页不超过预算 @WARN@（下面列了各页余量）。
    整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行，同一帖编号的行要么都留下、要么一起搬进同一页（标注原样），不拆帖（脚本核对）。
-3. 原页「现状」里加一行，用 [[链接]] 指向接收了内容的页；接收页的 description 必要时补一句新主题（不改其他行）。
+3. 正文不加新行（拆页只搬原行，新写的行脚本会去掉）；接收页的 description 必要时补一句新主题（frontmatter，不改其他行）。
 4. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md>`，下面每页一行说明搬了什么去哪。
 5. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出原页。
 
@@ -2499,7 +2499,9 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     # #2492: a conflicted candidate of a direct-edit pass (split-full) fared no better: its repair round 「Resolve saved
     # candidate conflict markers」 never landed from 12-05 to 12-07 (each night RETAINED, then the same conflict again),
     # so every saved conflict now runs fresh on current main; the old candidate stays under refs/wiki-ingest/stale/.
-    if pending and (pending.get("conflict") or (apply and pending.get("advanced"))):
+    # #2508: a split is likewise a pure function of the pages it splits; once main rewrote them, the saved plan
+    # addresses blocks main has moved (12-04/12-05 split candidates, resumed with 2-4 sources, never passed).
+    if pending and (pending.get("conflict") or ((apply or kind == "restructure") and pending.get("advanced"))):
         # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
         # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
         # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed
@@ -2656,9 +2658,19 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                                                              edits=PROGRAM_EDITS)
         try:
             if not apply and (not pending or answer):
-                proposed = block_contract.plan_output(answer, block_refs)
+                try:
+                    proposed = block_contract.plan_output(answer, block_refs)
+                except ValueError as exc:
+                    if kind != "restructure":
+                        raise
+                    # #2508: a split's tree is its evidence; a garbled Wiki-Blocks line (12-07 17:30 「Expecting
+                    # value」) loses only the declared addresses, which own_split recovers from the moved bytes
+                    log(f"{label}: unreadable block plan ({exc}); placing blocks from the pages the model built")
+                    proposed = dict(moves=[], updates=[])
                 if any(proposed.values()) or not any(coverage["plan"].values()):
                     coverage["plan"] = proposed
+            if kind == "restructure" and not apply:
+                coverage["plan"] = block_contract.own_split(REPO, coverage, block_contract.working_tree(WORK))
             return accept()
         except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
             return f"block coverage: invalid candidate: {exc}"
@@ -3046,17 +3058,29 @@ def split_check(pages):
 def thread_whole(pages):
     """SPLIT 整帖搬（用户 11-30「做梦那个也要改」，记忆论坛一帖一个对象）：拆之前只在一页上的帖（HEAD 里看），
     拆完还得只在一页上（原页目录、split_home 里找）。帖编号、标注语法见 forum_rules。返回违规说明，"" = 过。"""
-    before = {}
+    # #2508: 「拆之前只在一页上」 is judged over the same directories the after-count scans, not the listed pages
+    # alone: 12-07 t628aa9dc61 already sat on 5 pages of rule-candidates-recurrence/ in main, so every split-full of
+    # one of them was refused as 「cut」 for a spread the split had not made, and each fix round was spent for nothing.
+    dirs = sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages})
+    listed, before = set(), {}
     for p in pages:
         for ln in git("show", f"HEAD:{p}").split("\n"):
             t = forum_rules.parse(ln)
             if t:
-                before.setdefault(t.tid, set()).add(p)
+                listed.add(t.tid)
+    for d in dirs:
+        for f in git("-c", "core.quotepath=off", "ls-tree", "--name-only", "HEAD", d + "/").splitlines():
+            if not f.endswith(".md"):
+                continue
+            for ln in git("show", f"HEAD:{f}").split("\n"):
+                t = forum_rules.parse(ln)
+                if t and t.tid in listed:
+                    before.setdefault(t.tid, set()).add(f)
     want = {tid for tid, ps in before.items() if len(ps) == 1}
     if not want:
         return ""
     where = {}
-    for d in sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages}):
+    for d in dirs:
         for f in sorted((WIKI / d).glob("*.md")) if (WIKI / d).is_dir() else []:
             rel = f.relative_to(WIKI).as_posix()
             for ln in f.read_text(encoding="utf-8", errors="replace").split("\n"):
