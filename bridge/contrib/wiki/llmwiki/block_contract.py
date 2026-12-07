@@ -19,7 +19,7 @@ import posixpath
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from forum_rules import FLOOR_TAG  # noqa: E402  forum thread tag at line end: metadata, like lossless
+from forum_rules import FLOOR_TAG, parse as thread_tag  # noqa: E402  forum thread tag at line end: metadata, like lossless
 
 
 @functools.lru_cache(maxsize=1 << 16)  # check() compares every old block with every final one: a regex per pair was minutes
@@ -240,14 +240,97 @@ def remove_block(text, row):
     return ''.join(lines[:first] + lines[stop:])
 
 
-def append_block(text, section, raw):
+def append_block(text, section, raw, create=False):
+    """Append a block at the end of its H2 section. `create` (pure splits, #2508): a missing H2 is added at the page
+    end, and '' (the text under the H1) goes before the first H2; a model-built page need not carry every heading."""
     lines = text.splitlines(keepends=True)
+    if create and section == '':
+        stop = next((i for i, line in enumerate(lines) if line.startswith('## ')), len(lines))
+        before = ''.join(lines[:stop]).rstrip('\n')
+        return before + '\n\n' + raw + '\n' + ('\n' + ''.join(lines[stop:]) if stop < len(lines) else '')
     starts = [i for i, line in enumerate(lines) if line.rstrip('\n') == section]
+    if create and not starts and section.startswith('## '):
+        return text.rstrip('\n') + '\n\n' + section + '\n' + raw + '\n'
     if len(starts) != 1 or not section.startswith('## '):
         raise ValueError('block plan: destination requires exactly one existing H2 section')
     stop = next((i for i in range(starts[0] + 1, len(lines)) if lines[i].startswith('## ')), len(lines))
     before = ''.join(lines[:stop])
-    return before.rstrip('\n') + '\n' + raw + '\n' + ''.join(lines[stop:])
+    # a paragraph right under a list item reads as its continuation (one merged block): keep a blank line before it
+    gap = '\n\n' if create and not re.match(r'(?:- |\* |\+ |\d+[.)] )', raw) else '\n'
+    return before.rstrip('\n') + gap + raw + '\n' + ''.join(lines[stop:])
+
+
+def own_split(repo, coverage, files):
+    """#2508: complete a pure split's plan from the tree the model built, so the program places every block.
+
+    1. A block the model moved itself, byte for byte, without declaring it counts as declared to where it put it.
+    2. A source page the model removed (moved to <d>/<X>/<X>.md, its split overview) hands every block it did not
+       declare elsewhere to its heir: that overview, else the page most of its declared blocks went to.
+    3. Whole threads (用户 11-30 记忆论坛一帖一个对象): the blocks of a 帖 that sat on one page before end on one page
+       after — the page most of them go to (ties: where its first block goes). Their sections follow that page.
+    The model only proposes an address per block; placing the bytes, and keeping threads whole, is the program's."""
+    by_id, snapshots = inventory(repo, coverage['sources'])
+    plan = coverage['plan']
+    moves = {m['block']: dict(m) for m in plan.get('moves', ()) if m.get('block') in by_id}
+    indexed = pages(files, indexed=True)
+    location = lambda row: (row['path'], row['section'], key(row['text']))
+    rows = sorted(by_id.values(), key=lambda r: (r['path'], r['line']))
+    before = Counter(location(row) for row in snapshots[-1])
+    present = Counter(location(row) for path, text in indexed.items() for row in blocks(path, text))
+    missing, extra = before - present, present - before
+    for row in rows:
+        if row['id'] in moves or not missing[location(row)]:
+            continue
+        found = next((loc for loc in sorted(extra) if extra[loc] and loc[2] == key(row['text'])), None)
+        if found:
+            moves[row['id']] = dict(block=row['id'], to=found[0], section=found[1])
+            missing[location(row)] -= 1
+            extra[found] -= 1
+    for gone in sorted({row['path'] for row in rows} - set(files)):
+        own = [row for row in rows if row['path'] == gone]
+        stem = posixpath.basename(gone)[:-3]
+        overview = posixpath.join(posixpath.dirname(gone), stem, stem + '.md')
+        votes = Counter(moves[row['id']]['to'] for row in own if row['id'] in moves)
+        heir = overview if overview in indexed else (votes.most_common(1)[0][0] if votes else None)
+        for row in own:
+            if heir and row['id'] not in moves:
+                moves[row['id']] = dict(block=row['id'], to=heir, section=row['section'])
+    goes = lambda row: moves[row['id']]['to'] if row['id'] in moves else row['path']
+    tags = {row['id']: {t.tid for t in map(thread_tag, row['text'].split('\n')) if t} for row in rows}
+    home = {}
+    for row in snapshots[-1]:
+        for tid in tags.get(row['id'], ()):
+            home.setdefault(tid, set()).add(row['path'])
+    parent = {}
+    def find(x):
+        while parent.setdefault(x, x) != x:
+            x = parent[x]
+        return x
+    for row in rows:
+        for tid in tags[row['id']]:
+            if len(home.get(tid, ())) == 1:
+                parent[find(('b', row['id']))] = find(('t', tid))
+    groups = {}
+    for row in rows:
+        if ('b', row['id']) in parent:
+            groups.setdefault(find(('b', row['id'])), []).append(row)
+    for group in groups.values():
+        if len({goes(row) for row in group}) < 2:
+            continue
+        votes = Counter(goes(row) for row in group)
+        top = max(votes.values())
+        target = next(goes(row) for row in group if votes[goes(row)] == top)
+        there = [moves[row['id']]['section'] for row in group if goes(row) == target and row['id'] in moves]
+        for row in group:
+            if goes(row) == target:
+                continue
+            if target == row['path']:
+                moves.pop(row['id'], None)
+                continue
+            section = row['section'] if row['section'] in there or not there else there[0]
+            moves[row['id']] = dict(block=row['id'], to=target, section=section)
+    order = {row['id']: n for n, row in enumerate(rows)}
+    return dict(plan, moves=sorted(moves.values(), key=lambda m: order[m['block']]))
 
 
 def render(repo, coverage, files, kind):
@@ -262,7 +345,7 @@ def render(repo, coverage, files, kind):
     expected = Counter()
     for snapshot in snapshots:
         expected |= Counter(location(row) for row in snapshot)
-    affected = set()
+    affected, planned = set(), []
     for operation in ('moves', 'updates', 'edits'):
         for intent in plan.get(operation, ()):
             if not isinstance(intent, dict) or intent.get('block') not in by_id or intent['block'] in seen:
@@ -297,6 +380,7 @@ def render(repo, coverage, files, kind):
             expected[origin] -= 1
             expected[destination] += 1
             affected.update((origin, destination))
+            planned.append((origin, destination))
     # Render counts together so identical source blocks retain their multiplicity.
     # Re-rendering the final tree is idempotent, including same-page section moves.
     raws = {}
@@ -304,14 +388,39 @@ def render(repo, coverage, files, kind):
         for intent in plan.get(operation, ()):
             text = intent.get('text') if operation != 'moves' else by_id[intent['block']]['text']
             raws.setdefault(key(text), text)
+    split = kind == 'restructure'
+    if split:
+        # #2508: a pure split is program-owned. The model only builds pages, headings and indexes and names where each
+        # block goes; every body byte on a page it touched comes from the frozen sources. A copy it typed (12-07: the
+        # whole page renamed into <d>/<X>/<X>.md while its blocks were also declared moved: 65 duplicates), a line it
+        # added or rewrote, or a block it dropped is put back to exactly what sources + plan say, so the body multiset
+        # equals its sources by construction instead of being rejected every round. Pages it did not touch are left
+        # alone (newest main decides them); expectations there come from the newest source, not older snapshots.
+        newest = pages(tree(repo, coverage['sources'][-1]))
+        own = Counter(location(row) for row in snapshots[-1])
+        for (origin, destination) in planned:
+            own[origin] -= 1
+            own[destination] += 1
+        touched = {p for p in set(pages(files)) | set(newest) if files.get(p) != newest.get(p)}
+        touched |= {loc[0] for loc in affected}
+        for path in sorted(touched):
+            for row in blocks(path, files.get(path, '')):
+                affected.add(location(row))
+        for loc in own:
+            if loc[0] in touched and own[loc] > 0:
+                affected.add(loc)
+        for row in by_id.values():
+            raws.setdefault(key(row['text']), row['text'])
     for path, section, bare in sorted(affected):
+        desired = own[(path, section, bare)] if split else expected[(path, section, bare)]
+        if split and desired > 0 and path not in result:
+            raise ValueError(f'block plan: {path} was removed but {desired} of its block(s) have no destination')
         matches = [row for row in blocks(path, result.get(path, ''))
                    if key(row['text']) == bare and row['section'] == section]
-        desired = expected[(path, section, bare)]
-        for row in reversed(matches[desired:]):
+        for row in reversed(matches[max(desired, 0):]):
             result[path] = remove_block(result[path], row)
         for _ in range(max(0, desired - len(matches))):
-            result[path] = append_block(result[path], section, raws.get(bare, bare))
+            result[path] = append_block(result[path], section, raws.get(bare, bare), create=split)
     return result
 
 
