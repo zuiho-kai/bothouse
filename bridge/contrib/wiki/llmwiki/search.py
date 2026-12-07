@@ -4,9 +4,9 @@
   python3 ~/wiki/bin/search.py <query>
   python3 ~/wiki/bin/search.py --root DIR <query>   search the wiki at DIR (a teammate's bin/search.py does this)
 
-Prints the top pages as `path:line  text` (the page's best line) plus its description, how many of its lines hit,
-and the other pages of its family it folded in (SOP v2: a page shows once, a prefix family X.md/X-*.md once, so the
-first hits are different things, not slices of one page). Hits come from any domain or subdomain in one call, so
+Prints the top pages as `path:line  text` (the page's best line), one line each, so `| head` still shows every hit;
+then, under `▼ path:line`, each page's description, how many of its lines hit, and the other pages of its family it
+folded in (SOP v2: a page shows once, a prefix family X.md/X-*.md once, so the first hits are different things, not slices of one page). Hits come from any domain or subdomain in one call, so
 finding a fact does not walk MEMORY.md → README → page.
 Indexed: every page under a directory that has README.md (domains, subdomains at any depth).
 Skipped: MEMORY.md / log.md / CLAUDE.md at the root, README.md, hidden dirs, bin/, frontmatter, and data
@@ -381,24 +381,31 @@ def main():
     posts = forum_engine.search(root, q, size=TOP, kind="all", timeout=FORUM_WAIT) if forum_engine else None
     posts = [h for h in posts or [] if (h.get("ce") or 0) > FORUM_MIN_CE]
     hits = idx.search_pages(q)
+    names, bodies = [], []
     if not hits and not posts:
         print("(no hits)")
     shown = "~/" + str(root.relative_to(Path.home())) if root.is_relative_to(Path.home()) else str(root)
     rows = [(1 / (RRF_K + i + 1), 0, i, h) for i, h in enumerate(hits)] + [(1 / (RRF_K + j + 1), 1, j, h) for j, h in enumerate(posts)]
     for _, forum, i, h in sorted(rows, key=lambda r: (-r[0], r[1]))[:TOP]:  # 同名次 wiki 在前
         if forum:
-            print(f"【论坛】{h.get('title')}  {h.get('url')}\n    — {h.get('snippet') or ''}")
+            names.append(f"【论坛】{h.get('title')}  {h.get('url')}")
+            bodies.append(f"▼ 【论坛】{h.get('title')}\n    — {h.get('snippet') or ''}")
             continue
         rel, ln, text, count, family, lines = h
         tag = forum_scores.label(forum_scores.entry_id(rel, text, root)) if idx.scored else ""
         more = f"；同族另有 {', '.join(Path(page).name for page in family)}" if family else ""
         old = old_marks(root / rel)
         tag = ("【旧】" if ln in old else "") + tag
-        print(f"{shown}/{rel}:{ln}  {tag}{_bare(text)}\n    — {idx.desc[rel]}（本页命中 {count} 行{more}）")
+        names.append(f"{shown}/{rel}:{ln}  {tag}{_bare(text)}")
+        bodies.append(f"▼ {shown}/{rel}:{ln}\n    — {idx.desc[rel]}（本页命中 {count} 行{more}）")
         if i < SECTION_HITS:  # 同页另几条命中行和整节一样只给前几条，后面的照旧一行
             for n, t in lines:
-                print(f"    · {n} 行  {'【旧】' if n in old else ''}{_bare(t)}")
-            print(show_section(root / rel, f"{shown}/{rel}", ln))
+                bodies.append(f"    · {n} 行  {'【旧】' if n in old else ''}{_bare(t)}")
+            bodies.append(show_section(root / rel, f"{shown}/{rel}", ln))
+    # 名单先出、正文在后（#2494）：12-05 到 12-07 角色真实搜了 97 次，次次接 head/grep 截断，第一条的整节就占满，
+    # 后 9 名多半没看到，要的行其实在名单里。
+    if names:
+        print("\n".join(names + ["── 以上是全部命中，下面是各条的说明和前几条的整节 ──"] + bodies))
 
 if __name__ == "__main__":
     main()
