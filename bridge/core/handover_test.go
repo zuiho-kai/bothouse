@@ -1,3 +1,5 @@
+//go:build !windows
+
 package core
 
 import (
@@ -70,7 +72,7 @@ func TestHandoverTakesOverAChatWhenTheRetiringProcessLetsGo(t *testing.T) {
 	if holdMessageForPeer(e, &Message{SessionKey: "discord:2", Content: "other chat"}, "discord:2", "", nil) {
 		t.Fatal("a chat the retiring process is not busy on runs here at once")
 	}
-	if e.takeoverStep() {
+	if takeoverStep(e) {
 		t.Fatal("still busy: the takeover keeps waiting")
 	}
 	if n, _ := rec.counts(); n != 0 {
@@ -84,7 +86,7 @@ func TestHandoverTakesOverAChatWhenTheRetiringProcessLetsGo(t *testing.T) {
 	if err := writeHandoverState(dataDir, HandoverState{PID: peer, Released: true}); err != nil {
 		t.Fatal(err)
 	}
-	e.takeoverStep()
+	takeoverStep(e)
 	waitFor(t, "held messages run", func() bool { n, _ := rec.counts(); return n == 1 })
 	got := rec.entries[0]
 	all := strings.Join(got.HeldMessages, "|")
@@ -94,7 +96,7 @@ func TestHandoverTakesOverAChatWhenTheRetiringProcessLetsGo(t *testing.T) {
 	if _, ok := e.turnJournalStore().Get(running.TurnID); ok {
 		t.Fatal("the turn the retiring process finished must leave the journal, not be resumed")
 	}
-	e.takeoverStep()
+	takeoverStep(e)
 	time.Sleep(50 * time.Millisecond)
 	if n, _ := rec.counts(); n != 1 {
 		t.Fatalf("taken over once, delivered %d", n)
@@ -116,7 +118,7 @@ func TestHandoverResumesATurnTheRetiringProcessStopped(t *testing.T) {
 	e := newResumeEngine(t, dataDir, &stubPlatformEngine{n: "discord"})
 	rec := &resumeRecorder{}
 	e.turnResumeHooks = rec.hooks()
-	if !e.takeoverStep() {
+	if !takeoverStep(e) {
 		t.Fatal("an exited process leaves nothing to wait for")
 	}
 	waitFor(t, "cut turn resumed", func() bool { n, _ := rec.counts(); return n == 1 })
