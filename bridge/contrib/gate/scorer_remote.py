@@ -22,13 +22,13 @@ class Score:  # 和 scorer.Score 同字段
     ms: float
 
 
-def load_jev(path):
+def load_jev(path, require_logprobs=True):
     """读向导写的 jev.json；没有、没 url、或测试时没拿到概率 → None。"""
     try:
         j = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not j.get("url") or not j.get("logprobs"):
+    if not j.get("url") or (require_logprobs and not j.get("logprobs")):
         return None
     return j
 
@@ -178,11 +178,42 @@ class _KeepAlivePool:
         raise http.client.RemoteDisconnected("keep-alive retry exhausted")
 
 
+_POOL_LOCK = threading.Lock()
+_POOLS = {}
+
+
+def pool_for(url):
+    """Return a shared thread-safe _KeepAlivePool instance keyed by endpoint URL."""
+    with _POOL_LOCK:
+        pool = _POOLS.get(url)
+        if pool is None:
+            pool = _KeepAlivePool(url)
+            _POOLS[url] = pool
+        return pool
+
+
+def chat_completions_request(url, payload, api_key="", no_thinking=True):
+    """Build an OpenAI-compatible JSON POST Request, injecting enable_thinking=false when needed."""
+    body = dict(payload)
+    if no_thinking:
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = "Bearer " + api_key
+    return urllib.request.Request(url, json.dumps(body, ensure_ascii=False).encode(), headers)
+
+
+def open_chat_completions(url, payload, api_key="", no_thinking=True, timeout=TIMEOUT_S, opener=None):
+    """Send an OpenAI-compatible chat/completions request over the shared keep-alive pool."""
+    req = chat_completions_request(url, payload, api_key=api_key, no_thinking=no_thinking)
+    return (opener or pool_for(url))(req, timeout=timeout)
+
+
 class RemoteScorer:
     def __init__(self, jev, opener=None):
         self.url = jev["url"].rstrip("/") + "/chat/completions"
         self.key, self.model = jev.get("api_key", ""), jev.get("model", "")
-        self._pool = _KeepAlivePool(self.url) if opener is None else None
+        self._pool = pool_for(self.url) if opener is None else None
         self.open = self._pool if opener is None else opener
         # 安装向导测试时找到的请求参数（jev.json），和 cc-connect 的 TestJevEndpoint 一致：
         # top_logprobs 用服务允许的数；no_thinking = 传 chat_template_kwargs enable_thinking=false，
@@ -214,10 +245,7 @@ class RemoteTask:
         for _ in range(3):  # 最多按服务的 400 说明调整两次（上限、chat_template_kwargs）
             body = {"model": self.s.model, "max_tokens": 1, "temperature": 0, "logprobs": True, "top_logprobs": self.s.top,
                     "messages": [{"role": "user", "content": self.prefix + text + "\n" + self.prefill}]}
-            if self.s.no_thinking:
-                body["chat_template_kwargs"] = {"enable_thinking": False}
-            req = urllib.request.Request(self.s.url, json.dumps(body).encode(), {"Content-Type": "application/json",
-                                         **({"Authorization": "Bearer " + self.s.key} if self.s.key else {})})
+            req = chat_completions_request(self.s.url, body, api_key=self.s.key, no_thinking=self.s.no_thinking)
             try:
                 with self.s.open(req, timeout=TIMEOUT_S) as r:
                     out = json.loads(r.read())
