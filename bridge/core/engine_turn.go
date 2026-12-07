@@ -338,7 +338,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				content = note + "\n\n" + content
 				images = append(imgs, images...)
 			}
-			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, content, msg.TurnCtx, msg.Reference)
+			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, turnTriggerOf(msg), content, msg.TurnCtx, msg.Reference)
 			// voiceMarked: a merged queue batch already carries its per-part marks, so this
 			// turn must not mark the whole text again (#215).
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)

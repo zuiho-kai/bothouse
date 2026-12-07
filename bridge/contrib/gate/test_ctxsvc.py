@@ -278,6 +278,67 @@ class T(unittest.TestCase):
             with patch.object(ctxsvc, "PUSH_EVERY_TURN", True):
                 self.assertTrue(ctxsvc.context(req)["wiki"], "开回每轮推：新条照推")
 
+    def _two_topic_wiki(self, d):
+        make_wiki(d)
+        (Path(d) / "ops").mkdir()
+        (Path(d) / "ops" / "README.md").write_text("x", encoding="utf-8")
+        (Path(d) / "ops" / "backup.md").write_text(
+            "---\nname: backup\ndescription: 备份\n---\n# T\n- 数据库备份脚本每天凌晨三点跑\n- 备份文件保留七天\n", encoding="utf-8")
+        ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+
+    def _paths(self, out):
+        return [Path(w["path"]).name for w in out["wiki"]]
+
+    def test_scheduled_turns_do_not_search_but_keep_opening(self):
+        # 12-08：桥 trigger 是 cron/timer/heartbeat 的轮不按话搜（没人说话、不是开工、频道没有活）；
+        # 会话开场名额留给下一句有话的轮；工作区叫醒、没带 trigger 的旧调用方、频道有活的定时轮照旧搜
+        cron = "【外出·接着】定时触发，不是用户消息。先看代理端口"
+        with tempfile.TemporaryDirectory() as d:
+            self._two_topic_wiki(d)
+            base = {"key": "discord:sched", "bot": "", "sender": "", "text": cron}
+            for trig in ("cron", "timer", "heartbeat"):
+                self.assertEqual(self._paths(ctxsvc.context(dict(base, epoch="s-" + trig, trigger=trig))), [], trig)
+            self.assertEqual(self._paths(ctxsvc.context(dict(base, epoch="s-ws", trigger="workspace"))), ["vps.md"], "工作区叫醒照旧搜")
+            self.assertEqual(self._paths(ctxsvc.context(dict(base, epoch="s-old"))), ["vps.md"], "没带 trigger 照旧搜")
+            with patch.object(ctxsvc, "exp_task", return_value={"id": 7}):
+                self.assertEqual(self._paths(ctxsvc.context(dict(base, epoch="s-task", trigger="cron"))), ["vps.md"], "频道有活：照旧搜")
+            with patch.object(ctxsvc, "PUSH_EVERY_TURN", True):
+                self.assertEqual(self._paths(ctxsvc.context(dict(base, epoch="s-every", trigger="cron"))), ["vps.md"], "每轮推开着：照旧")
+            # 定时轮之后同一会话里用户第一句有话的话：当开场，搜
+            ctxsvc.context(dict(base, epoch="s-next", trigger="cron"))
+            user = {"key": "discord:sched", "bot": "", "sender": "discord-1", "text": "代理端口多少", "epoch": "s-next"}
+            self.assertEqual(self._paths(ctxsvc.context(user)), ["vps.md"])
+            # 会话中途来的定时轮不影响后面：用户句不会因它再开一次场
+            self.assertEqual(ctxsvc.context(dict(base, epoch="s-next", trigger="timer")), {"wiki": []})
+            self.assertEqual(ctxsvc.context(dict(user, text="代理端口多少")), {"wiki": []})
+
+    @patch.object(ctxsvc, "TOPIC_SHIFT_MIN", 4)  # 测试 wiki 只有几页，索引里的词少；线上取值的依据见 ctxsvc 注释
+    def test_topic_shift_searches_again_same_session(self):
+        # 12-08：同一会话里用户换了话题补搜一次；同话题、没话题、指着前文说、实词太少都不搜；补搜的行照常去重
+        with tempfile.TemporaryDirectory() as d:
+            self._two_topic_wiki(d)
+            u = lambda text: {"key": "discord:shift", "bot": "a", "sender": "discord-1", "epoch": "t1", "text": text}
+            self.assertEqual(self._paths(ctxsvc.context(u("代理端口 7890 怎么配置"))), ["vps.md"], "开场")
+            self.assertEqual(ctxsvc.context(u("代理端口 7890 怎么配置")), {"wiki": []}, "同话题不搜")
+            self.assertEqual(ctxsvc.context(u("go")), {"wiki": []}, "没话题不搜")
+            self.assertEqual(ctxsvc.context(u("继续这个")), {"wiki": []}, "指着前文说不搜")
+            self.assertEqual(ctxsvc.context(u("备份")), {"wiki": []}, "实词太少不搜")
+            self.assertEqual(self._paths(ctxsvc.context(u("数据库备份脚本每天凌晨几点跑"))), ["backup.md"], "换话题：补搜")
+            self.assertEqual(ctxsvc.context(u("数据库备份脚本每天凌晨几点跑")), {"wiki": []}, "补搜之后同话题不再搜")
+            self.assertEqual(self._paths(ctxsvc.context(u("代理端口 7890 怎么配置"))), [], "换回旧话题：搜了，但推过的行不重推")
+            self.assertEqual(self._paths(ctxsvc.context(dict(u("数据库备份脚本每天凌晨几点跑"), epoch="t2"))), ["backup.md"], "新会话照旧开场搜")
+
+    @patch.object(ctxsvc, "TOPIC_SHIFT_MIN", 4)  # 测试 wiki 只有几页，索引里的词少；线上取值的依据见 ctxsvc 注释
+    def test_topic_shift_unknown_last_topic_is_baseline(self):
+        # gate 重启后不知道上次搜的什么：这句当基线、不搜；下一句才比
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "EXP", Path(d)), \
+                patch.object(ctxsvc, "_pushed", ctxsvc.collections.OrderedDict()), patch.object(ctxsvc, "_pushed_loaded", False):
+            self._two_topic_wiki(d)
+            (Path(d) / "push.jsonl").write_text('{"key": "c", "bot": "a", "ep": "e1"}\n')
+            u = lambda text: {"key": "c", "bot": "a", "sender": "discord-1", "epoch": "e1", "text": text}
+            self.assertEqual(ctxsvc.context(u("代理端口 7890 怎么配置")), {"wiki": []})
+            self.assertEqual(self._paths(ctxsvc.context(u("数据库备份脚本每天凌晨几点跑"))), ["backup.md"])
+
     @patch.object(ctxsvc, "PUSH_EVERY_TURN", True)  # 测的是每轮推时的去重（GATE_PUSH_EVERY_TURN=1）
     def test_only_new_by_entry_id_and_epoch(self):
         # 去重只在 ctxsvc 按（key, bot, epoch）记条目编号（用户 11-03「按标题为粒度…出现过就不再推这个标题，除非开了新会话」）：

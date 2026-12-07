@@ -1355,15 +1355,20 @@ def _context(req):
     own = role_wiki(bot) if WIKI is not None else None  # GATE_WIKI=off/空 = 什么 wiki 都不推，角色 wiki 也不查
     need = tq  # 相关度下限按这句话判（开工轮按活本身；聊天轮长消息按话题子句，#2410）
     focus = query(text)
-    hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
+    hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场轮、开工轮、用户换话题那轮推（#2243，12-08 改，见 topic_shifted）
     chat = kq is None and exp_is_user(text) and req.get("sender") != ""
+    if not hits and chat:
+        hits = topic_shifted(req, text)  # 同一会话里用户换了话题：补搜一次
+    # 定时任务（桥的 cron / timer / heartbeat 触发，没人说话、不是开工、这个频道也没有在做的活）不搜：每次都是新会话，
+    # 占掉开场名额、推一批和用户无关的行；开场名额留给这个会话里下一句有话的轮（wait）。固定块不受影响
+    sched = not PUSH_EVERY_TURN and kq is None and req.get("trigger") in SCHED_TRIGGERS and not exp_task(key)
     cont = bool(hits and kq is None and req.get("continued"))
     vague = bool(hits and chat and (no_topic(text) or cont and not own_topic(text)))
     recent = recent_topic(key, text) if hits and chat and (points_back(text) or vague) and not (cont and vague) else ""
     if hits and chat and not recent and not vague:
         recent = said_before(key, text)
     # 接着聊时换了上下文（continued，#2488）：用户这句自己有话题才推；没话题的话、定时任务都不推，留给下一句有话题的
-    wait = vague and not recent or cont and not chat
+    wait = vague and not recent or cont and not chat or sched and hits
     hits = hits and not wait
     if recent:  # 新会话第一句没说清话题：拿频道最近聊的一起搜、一起判相关，不拿「go」「你看看」撞字（#2488）
         tq = need = focus = recent if vague else f"{need} {recent}"
@@ -1417,7 +1422,7 @@ def _context(req):
         task = it.get("id") if it else None
     out = only_new(out, req, own_paths={w["path"] for w in mine}, task=task)  # 去重后再在两库间分配额度
     if hits or wait:
-        opening_wait(req, wait)
+        opening_wait(req, wait, topic=_topic_toks(text) if hits and chat else None)
     if notices:
         out["notice"] = notices  # 给人看的提醒，gate.go turnContext 发到这个聊天（静音群转主人私聊）
     try:
@@ -1482,8 +1487,8 @@ def memory_caps(roots, own):
         return []
     if PUSH_EVERY_TURN:
         rows.append("- 每轮记忆推送：桥每轮按话题从 wiki 推相关页、定案和经验，只给标题和行尾 [#编号]，正文按页路径和行号读")
-    else:  # #2243：只开场推，别让角色以为每轮都会推、不用自己搜
-        rows.append("- 记忆推送：只在会话开场那一轮按话题推一次相关页（标题和行尾 [#编号]），之后不再推；"
+    else:  # #2243（12-08 改）：只开场和用户换话题时推，别让角色以为每轮都会推、不用自己搜
+        rows.append("- 记忆推送：只在会话开场那一轮和用户换了话题那一轮按话题推相关页（标题和行尾 [#编号]），其余轮不推；"
                     "上下文里没有的、用户提到以前的事，自己跑上面的查询命令，前 3 条命中直接带整节正文")
     if MEMVOTE.exists():
         night = "；每天 05:30 夜间结算：看引用那轮用户下一句是不是纠正，记成败" if FORUM_NIGHT else ""
@@ -2229,9 +2234,10 @@ def _cap_pages(items, own_paths):
             for i, w in enumerate(items) if not _hit_page(w) or selected[i]]
 
 
-# ---- 每轮记忆推送只留开场那一轮（#2243，用户 12-02「实在不行就先把它干掉，还是不推了」→「可以做吧」）----
+# ---- 按话搜只在开场轮、开工轮、用户换话题轮做（#2243 原定「只留开场一轮」；12-08 用户批准改：加上换话题补搜、去掉定时任务轮，见 topic_shifted / SCHED_TRIGGERS）----
+# 用户 12-02「实在不行就先把它干掉，还是不推了」→「可以做吧」；12-07「还是记忆没推送……老给你旧的」「听你的…你自己搞，不要问我」
 # 12-01 四路实测：每轮按消息猜的推送直接够用只 14%，角色自己第一下搜就中 56%（forum-modern-1201 rethink-4lines-1202）。
-# 所以按这轮话搜出的 wiki 命中、经验、角色库、论坛帖，一个会话（key, bot, epoch）只在第一轮推；之后要什么角色自己跑 search.py。
+# 所以按这轮话搜出的 wiki 命中、经验、角色库、论坛帖，一个会话（key, bot, epoch）只在第一轮推（12-08 起另加用户换话题那轮）；其余轮要什么角色自己跑 search.py。
 # 身份、手册、常驻做法、画像、任务板、定案、方案提示这些不是「按这轮话猜」的块，照旧（推过不重推）。
 # 开回每轮推：启动环境设 GATE_PUSH_EVERY_TURN=1（本机 gate-exp 在 launchd plist 的环境变量里，改完 unload 再 load）。
 PUSH_EVERY_TURN = os.environ.get("GATE_PUSH_EVERY_TURN", "").strip() == "1"
@@ -2283,12 +2289,54 @@ def opening_turn(req):
         return not seen or not seen.get("#") or bool(seen.get("wait"))
 
 
-def opening_wait(req, wait):
-    """开场那句没有话题（no_topic）、没推：记下来，开场的推送留给下一句。"""
+def opening_wait(req, wait, topic=None):
+    """开场那句没有话题（no_topic）、没推：记下来，开场的推送留给下一句。topic：这轮搜了的话题（实词集合），下一句拿它判换没换话题。"""
     with _pushed_lock:
         seen = _pushed.get((req.get("key") or "", req.get("bot") or "", str(req.get("epoch") or "")))
         if seen is not None:
             seen["wait"] = wait
+            if topic:
+                seen["topic"] = topic
+
+
+# ---- 用户换了话题就补搜一次（12-08 用户批准，改 #2243 的「只留开场一轮」）----
+# 为什么改：12-05 至 12-07 用户发话 495 轮，只有 172 轮是会话开场、会搜；同一会话里用户转去聊别的，角色还拿着开场那轮的旧命中
+# （用户 12-07「还是记忆没推送，这个也是致命的问题，老给你旧的」）。定时任务那几轮反倒占了推送的大头，见 SCHED_TRIGGERS。
+# 判定（不调模型）：这句有话题（no_topic 否）、不是指着前文说（points_back 否），话题实词（_topic_toks，和搜索用同一套抽取）
+# 至少 TOPIC_SHIFT_MIN 个；其中不在「上次搜的话题」里的占 TOPIC_SHIFT_COVER 以上 → 换了话题 → 这轮搜。
+# 上次搜的话题存在 _pushed 的 "topic"；没有（重启后、开场那句没话题）就拿这句当基线、不搜。补搜出来的行照常过 only_new 去重。
+# 阈值依据：12-05–07 回放（push.jsonl 用户轮，非开场共 323 轮）：重合比例集中在 0 和 1，阈值在 0.1–0.5 间只差 25 轮；
+# 实词少的短话误判多（口头词凑出来的），所以设下限。
+TOPIC_SHIFT_COVER = 0.3  # 来源：上面的回放，不是调出来的最优值；这句的实词有 70% 以上不在上次话题里才算换
+TOPIC_SHIFT_MIN = 6  # 来源：回放里 4 / 6 / 8 个实词的下限，非开场用户轮分别 173 / 140 / 114 轮触发（共 323 轮）；取中间，别接近每轮都搜
+SCHED_TRIGGERS = ("cron", "timer", "heartbeat")  # 桥 /context 请求的 trigger 字段（core/gate.go turnContext，turnTriggerOf）；工作区叫醒是 "workspace"，不在内
+
+
+def _topic_toks(text):
+    try:
+        idf = _index(WIKI).idf
+        return frozenset(_content_toks(core_topic(query(text), idf), idf))
+    except Exception:
+        return frozenset()
+
+
+def topic_shifted(req, text):
+    """非开场的用户轮：话题和上次搜的比，换了就返回 True。没有话题、指着前文说、实词太少都返回 False。"""
+    if no_topic(text) or points_back(text):
+        return False
+    t = _topic_toks(text)
+    if len(t) < TOPIC_SHIFT_MIN:
+        return False
+    with _pushed_lock:
+        _load_pushed()
+        seen = _pushed.get((req.get("key") or "", req.get("bot") or "", str(req.get("epoch") or "")))
+        if seen is None:
+            return False
+        last = seen.get("topic")
+        if not last:
+            seen["topic"] = t  # 不知道上次搜的什么（重启后）：这句当基线
+            return False
+    return len(t - last) / len(t) >= TOPIC_SHIFT_COVER
 
 
 # 没有话题的短话（「go」「预计还要多久」「你觉得下一步做啥」）：去掉这些词就不剩字。拿它去搜只会撞字
