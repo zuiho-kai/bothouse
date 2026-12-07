@@ -8,6 +8,7 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -94,7 +95,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show),
+			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show, e.goalOfStep(hid)),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
@@ -282,7 +283,9 @@ func reportAddedJudge(notes string) string {
 }
 
 // shown: the product was already posted to the user marked 验收中 (team_report_show.go).
-func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool) string {
+// goal: the open long-running goal hid is a step of (#2475), nil if none; the pass line then tells the
+// lead to hand out its next step in the same turn (#2483).
+func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool, goal *teamTaskBoardItem) string {
 	var b strings.Builder
 	seen := "用户还没看到"
 	if shown {
@@ -342,8 +345,9 @@ func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt,
 		"只提到旧视频、本活不交视频加 --no-video；范围外没验的写进 --unverified \"<说明>\"。\n"+
 		"- 不合格：ws-forward%s \"打回：引用没做到的那句用户原话或验收标准，再写要补什么\"，活回工作区返工。引不出原话或验收标准的，不能打回。"+
 		"要用户定就先 bothouse send --ask-user，不能写「等谁定」就放行。\n"+
-		"%d 分钟内两样都没做，系统照原文贴出并注明「%s」。放行后回 NO_REPLY；只有你查到汇报里没写的事（对不上、没上线、要用户动手）才说，最多两句。\n",
+		"%d 分钟内两样都没做，系统照原文贴出并注明「%s」。\n",
 		now.Add(5*time.Minute).Format("15:04"), now.Format("15:04"), notesArg, notesArg, int(leadAcceptTimeout/time.Minute), leadUncheckedMark)
+	b.WriteString(passNextLine(hid, goal))
 	return b.String()
 }
 
@@ -839,4 +843,39 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 		out += "\n" + r
 	}
 	return out
+}
+
+// passNextLine: what the lead does after ws-pass (#2483, 彩虹猫 12-07 15:52, user 15:55 「可以，做，快一点」):
+// it used to end 「放行后回 NO_REPLY」, so a multi-step job stopped after a middle step until the user
+// asked again. Now the same turn hands out the next step: a goal's next step, or the next step the
+// report itself names within the user's words. Only with neither does the turn end silent.
+func passNextLine(hid int, goal *teamTaskBoardItem) string {
+	var b strings.Builder
+	b.WriteString("放行后这一轮接着派下一棒，不停在放行：")
+	if goal != nil {
+		fmt.Fprintf(&b, "这件是长程目标 #%d【%s】的一步，目标原话：%s\n按目标原话挑下一项，ws-handoff 交活带 --goal %d，不问用户、不等用户说做；"+
+			"目标原话说到的都做到了就 board done %d 0 并在频道说一句目标收了。",
+			goal.ID, teamTaskBoardShort(*goal), truncateRunes(goal.What, 300), goal.ID, goal.ID)
+	} else {
+		fmt.Fprintf(&b, "交回里写了还要接着做的下一步、且在用户原话范围内，就 ws-handoff --follow %d 派出去，不问用户、不等用户说做；没写下一步才回 NO_REPLY。", hid)
+	}
+	b.WriteString("撤不回、花钱、换方向的先问用户。另外只有你查到汇报里没写的事（对不上、没上线、要用户动手）才说，最多两句。\n")
+	return b.String()
+}
+
+// goalOfStep: the open goal on the board whose steps include hid (board.py goal_of_step), nil if none.
+func (e *Engine) goalOfStep(hid int) *teamTaskBoardItem {
+	if e.team == nil || hid <= 0 {
+		return nil
+	}
+	return goalOfStepIn(readTeamTaskBoardFile(e.team.dir, team.TaskBoardFile), hid)
+}
+
+func goalOfStepIn(items []teamTaskBoardItem, hid int) *teamTaskBoardItem {
+	for i := range items {
+		if items[i].Goal && slices.Contains(items[i].GoalSteps, hid) {
+			return &items[i]
+		}
+	}
+	return nil
 }
