@@ -884,7 +884,7 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
                 keep.append(h); seen.add((h[0], h[1]))
             elif (h[0], h[1]) not in seen:
                 rejected.append(h)
-        if len(keep) >= enough:
+        if len(keep) >= enough and CE_URL:  # #2551：没开精排时把候选池判完，不因攒够 8 条就停（后面还有 4B 会判对题的行）
             break
     if len(keep) < TURN_ROWS:  # #2547：判相关的行不够五条时，用判掉的行按原顺序补满，别只推一两条
         keep += [h for h in rejected if (h[0], h[1]) not in {(x[0], x[1]) for x in keep}][:TURN_ROWS - len(keep)]
@@ -946,12 +946,12 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
             got = _timed("rep" + sfx, idx.add_reps, q, got)
         except Exception:
             pass
-        return got[:n]
-    top = CE_POOL if CE_URL else search.TOP  # 开了精排：多拿候选给它重排
+        return got  # #2551：add_reps 插进来的代表行别把队尾原候选挤掉（原来 [:n] 会截掉，承诺的「不删原行」没做到）
+    top = CE_POOL  # #2551：候选池统一按精排口径 30 条（CE_POOL 的由来就是 RRF top 30；关键词模式原来只取 10）
     if skip:  # 多取一些，跳掉的行由后面的补上（名额不放宽）
         hits = [h for h in _timed("recall" + sfx, find, top * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
     else:
-        hits = [h for h in _timed("recall" + sfx, find, top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
+        hits = [h for h in _timed("recall" + sfx, find, top) if is_item(h[2])]  # #2551：两种模式都取 30 条候选（带频道原关键词模式只取 20）
     heads = idx.heads() if hasattr(idx, "heads") else {}
     sc0, _ = idx.scores(q) if hasattr(idx, "scores") else ({}, set())
     fresh = {}
