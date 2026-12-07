@@ -32,3 +32,39 @@ func TestWorkspaceWaitTextDoesNotSilenceTheWatch(t *testing.T) {
 		t.Fatalf("a bare 「等用户确认」 in a workspace silenced the watch: %+v", got)
 	}
 }
+
+// 12-07 #2499: a workspace that hung `later 2499 30m` and answered the wake with NO_REPLY is
+// waiting for that timer. The watch must not count the wake or tell the lead it is stuck.
+func TestPendingLaterTimerIsNotAStuckWorkspace(t *testing.T) {
+	e, _ := acceptFixture(t)
+	store, err := NewTimerStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.timerScheduler = NewTimerScheduler(store)
+	key := "discord:ws1"
+	now := time.Now()
+	a := idleAssignment{key: key, h: TeamHandoff{Idle: watchIdleState{Ended: now}}}
+	if e.watchPendingTimer(key) {
+		t.Fatal("no timer: must not read as waiting")
+	}
+	for name, j := range map[string]*TimerJob{
+		"wake of the watch": {ID: "a", SessionKey: key, ScheduledAt: now.Add(10 * time.Minute), Handoff: true},
+		"far off":           {ID: "b", SessionKey: key, ScheduledAt: now.Add(5 * time.Hour)},
+		"other session":     {ID: "c", SessionKey: "discord:ws2", ScheduledAt: now.Add(10 * time.Minute)},
+		"fired":             {ID: "d", SessionKey: key, ScheduledAt: now.Add(10 * time.Minute), Fired: true},
+	} {
+		if err := store.Add(j); err != nil {
+			t.Fatal(err)
+		}
+		if e.watchPendingTimer(key) {
+			t.Fatalf("%s must not read as waiting", name)
+		}
+	}
+	if err := store.Add(&TimerJob{ID: "e", SessionKey: key, ScheduledAt: now.Add(30 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if !e.watchPendingTimer(key) || !idleWorkInFlight(e, a) {
+		t.Fatal("a pending later timer in the workspace must count as work in flight")
+	}
+}
