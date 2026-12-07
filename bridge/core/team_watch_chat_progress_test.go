@@ -43,7 +43,7 @@ func TestWorkspaceNewsSources(t *testing.T) {
 	}
 
 	noteTaskPost(taskPostBoardKey(92524), "\n已合 PR 2813，正在装线上\n第二行")
-	if text, _, _ := w.workspaceNews(key, h, since, now); text != "任务帖最新一条：已合 PR 2813，正在装线上" {
+	if text, _, _ := w.workspaceNews(key, h, since, now); text != "已合 PR 2813，正在装线上" {
 		t.Fatalf("task post: %q", text)
 	}
 	if text, _, _ := w.workspaceNews(key, h, now.Add(time.Minute), now); text != "" {
@@ -61,7 +61,7 @@ func TestWorkspaceNewsSources(t *testing.T) {
 	}
 	// the workspace's own words come first, the command after; the log line is never shown
 	text, _, _ := w.workspaceNews(key, h, since, now)
-	if !strings.HasPrefix(text, "任务帖最新一条：已合 PR 2813，正在装线上（不到 1 分钟前）。后台在跑 fin2524") {
+	if !strings.HasPrefix(text, "已合 PR 2813，正在装线上（不到 1 分钟前）。后台在跑 fin2524") {
 		t.Fatalf("background run: %q", text)
 	}
 	if strings.Contains(text, "PASS") {
@@ -223,7 +223,7 @@ func TestBackgroundNewsHidesRawLog(t *testing.T) {
 	taskPosts.m[taskPostBoardKey(92601)] = sessionWords{Text: "退出那半已复现，在查打开那半", At: now.Add(-3 * time.Minute)}
 	taskPosts.Unlock()
 	text, _, _ = w.workspaceNews(key, h, now.Add(-10*time.Minute), now)
-	if want := "任务帖最新一条：退出那半已复现，在查打开那半（3 分钟前）。后台在跑 run-a3（已跑 7 分钟）"; text != want {
+	if want := "退出那半已复现，在查打开那半（3 分钟前）。后台在跑 run-a3（已跑 7 分钟）"; text != want {
 		t.Fatalf("with words: %q", text)
 	}
 	if strings.Contains(text, "日志末行") || strings.Contains(text, "DevEnv") {
@@ -268,7 +268,7 @@ func TestSaidNewsTooOld(t *testing.T) {
 	taskPosts.Lock()
 	taskPosts.m[taskPostBoardKey(92603)] = sessionWords{Text: "新话", At: now.Add(-29 * time.Minute)}
 	taskPosts.Unlock()
-	if text, _, _ := w.workspaceNews(key, h, now.Add(-2*time.Hour), now); !strings.HasPrefix(text, "任务帖最新一条：新话") {
+	if text, _, _ := w.workspaceNews(key, h, now.Add(-2*time.Hour), now); !strings.HasPrefix(text, "新话") {
 		t.Fatalf("29 minutes old is fine: %q", text)
 	}
 	// old words + live command: the command alone
@@ -283,17 +283,61 @@ func TestSaidNewsTooOld(t *testing.T) {
 
 // 修法 2: time numbers do not make new words.
 func TestProgressWordsKeyIgnoresTimeNumbers(t *testing.T) {
-	a := "任务帖最新一条：在查（3 分钟前）。后台在跑 r8e（已跑 7 分钟）"
-	b := "任务帖最新一条：在查（13 分钟前）。后台在跑 r8e（已跑 1 小时 7 分钟）"
-	c := "任务帖最新一条：在查（不到 1 分钟前）。后台在跑 r8e（已跑 7 分钟）"
+	a := "在查（3 分钟前）。后台在跑 r8e（已跑 7 分钟）"
+	b := "在查（13 分钟前）。后台在跑 r8e（已跑 1 小时 7 分钟）"
+	c := "在查（不到 1 分钟前）。后台在跑 r8e（已跑 7 分钟）"
 	if progressWordsKey(a) != progressWordsKey(b) || progressWordsKey(a) != progressWordsKey(c) {
 		t.Fatalf("%q %q %q", progressWordsKey(a), progressWordsKey(b), progressWordsKey(c))
 	}
-	if progressWordsKey(a) == progressWordsKey("任务帖最新一条：改好了。后台在跑 r8e（已跑 7 分钟）") {
+	if progressWordsKey(a) == progressWordsKey("改好了。后台在跑 r8e（已跑 7 分钟）") {
 		t.Fatal("different words must differ")
 	}
 	dir := t.TempDir()
 	if !progressNewWords(dir, 1, true, progressWordsKey(a)) || progressNewWords(dir, 1, true, progressWordsKey(b)) {
 		t.Fatal("second post with only the numbers changed must be held")
+	}
+}
+
+// The 做到哪 words are the workspace's own: the bridge's restart notice is skipped for the earlier
+// human line, and the ws-up stock phrase is cut off the front.
+func TestTaskPostWordsSkipNoticeAndEcho(t *testing.T) {
+	echo := "📝 进度已记在任务板，没报到聊天频道（只有 [report] 和 --ask 才转）：停点 12-08 00:55（Claude二号）：已改成长期占卡"
+	if got := taskPostWords(echo); got != "停点 12-08 00:55（Claude二号）：已改成长期占卡" {
+		t.Fatalf("echo: %q", got)
+	}
+	if got := taskPostWords(turnResumeNotice); got != "" {
+		t.Fatalf("notice: %q", got)
+	}
+	if got := taskPostWords("📝 别的话没有标记"); got != "📝 别的话没有标记" {
+		t.Fatalf("no mark: %q", got)
+	}
+
+	e := newTestEngine()
+	e.dataDir = t.TempDir()
+	w := newHandoffWatch(e)
+	key := "discord:ws-news-2856b"
+	h := TeamHandoff{Board: 92856}
+	now := time.Now()
+	since := now.Add(-10 * time.Minute)
+	taskPosts.Lock()
+	taskPosts.m[taskPostBoardKey(92856)] = sessionWords{Text: echo, At: now.Add(-5 * time.Minute)}
+	taskPosts.Unlock()
+	noteTaskPost(taskPostBoardKey(92856), turnResumeNotice) // newer, but the bridge's own
+	text, at, _ := w.workspaceNews(key, h, since, now)
+	if text != "停点 12-08 00:55（Claude二号）：已改成长期占卡" || at.IsZero() {
+		t.Fatalf("earlier human line: %q %v", text, at)
+	}
+	msg := watchChatProgressText(h, text, at, watchProgressReal, false, "", since, now)
+	if strings.Contains(msg, "任务帖最新一条") || strings.Contains(msg, "没报到聊天频道") || strings.Contains(msg, "重启打断") {
+		t.Fatalf("%q", msg)
+	}
+
+	// only the notice: nothing to say
+	taskPosts.Lock()
+	delete(taskPosts.m, taskPostBoardKey(92857))
+	taskPosts.Unlock()
+	noteTaskPost(taskPostBoardKey(92857), turnResumeNotice)
+	if text, _, _ := w.workspaceNews(key, TeamHandoff{Board: 92857}, since, now); text != "" {
+		t.Fatalf("only the notice: %q", text)
 	}
 }
