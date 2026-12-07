@@ -79,7 +79,11 @@ func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir
 	if msg.MessageID != "" {
 		ids = []string{msg.MessageID}
 	}
-	return holdForRestart(e, en, []string{msg.Content}, ids)
+	if !holdForRestart(e, en, []string{msg.Content}, ids) {
+		return false
+	}
+	msg.restartHeld = true
+	return true
 }
 
 // holdQueuedForRestart holds the messages queued behind a turn that just ended.
