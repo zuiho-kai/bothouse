@@ -1197,6 +1197,25 @@ class AsyncAndRewrite(unittest.TestCase):
                          {"role": "user", "content": ctxsvc.shared_context_prefix("有必要吗", "上一轮讨论") + "\n检索词："})
         self.assertEqual(sent[0]["chat_template_kwargs"], {"enable_thinking": False})
 
+    def test_rewrite_cfg_allows_logprobs_false_jev(self):
+        import os
+        with tempfile.TemporaryDirectory() as d:
+            jev_path = Path(d) / "jev.json"
+            for logprobs in (False, True):
+                jev_path.write_text(json.dumps({
+                    "url": "http://127.0.0.1:9/v1",
+                    "model": "fixture",
+                    "api_key": "k",
+                    "logprobs": logprobs,
+                }), encoding="utf-8")
+                with patch.dict(os.environ, {"GATE_JEV": str(jev_path)}, clear=False):
+                    os.environ.pop("GATE_REWRITE", None)
+                    cfg = ctxsvc._rewrite_cfg()
+                    self.assertIsNotNone(cfg, f"logprobs={logprobs} should configure rewrite")
+                    self.assertEqual(cfg["url"], "http://127.0.0.1:9/v1/chat/completions")
+                with patch.dict(os.environ, {"GATE_JEV": str(jev_path), "GATE_REWRITE": "off"}, clear=False):
+                    self.assertIsNone(ctxsvc._rewrite_cfg())
+
 
 if __name__ == "__main__":
     unittest.main()

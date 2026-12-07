@@ -1163,7 +1163,7 @@ def _rewrite_cfg():
     except ImportError:
         return None
     jev_path = Path(os.environ.get("GATE_JEV") or datadir.setup_dir() / "jev.json")
-    jev = scorer_remote.load_jev(jev_path, require_logprobs=not bool(env)) or {}
+    jev = scorer_remote.load_jev(jev_path, require_logprobs=False) or {}
     url = env or str(jev.get("url") or "").strip()
     if not url:
         return None
