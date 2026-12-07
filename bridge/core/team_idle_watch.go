@@ -177,7 +177,35 @@ func idleWakeUnconsumed(e *Engine, key string, h TeamHandoff) bool {
 // wake and again right before escalating to the primary role; a true here only postpones the
 // escalation (armIdleWakeRetry), never reports the workspace stopped.
 func idleWorkInFlight(e *Engine, a idleAssignment) bool {
-	return e.watchBusy(a.key) || e.watchDelegatedWork(a.key) || idleWakeUnconsumed(e, a.key, a.h)
+	return e.watchBusy(a.key) || e.watchDelegatedWork(a.key) || idleWakeUnconsumed(e, a.key, a.h) || e.watchPendingTimer(a.key)
+}
+
+// watchTimerWaitMax: a timer the workspace set for itself (`later`) counts as "waiting on purpose"
+// only when it is due within this long; a far-off one does not switch the watch off.
+const watchTimerWaitMax = time.Hour
+
+// watchPendingTimer: the workspace set a timer for itself that has not fired yet. A turn that
+// ended with only NO_REPLY after `later` is waiting for that timer, not stopped (12-07 #2499: the
+// owner hung `later 2499 30m` at 17:40, two wakes 35 s apart got NO_REPLY, and the watch told the
+// lead it was stuck at 17:46). The timer's own firing is a turn, and its terminal event re-arms
+// the watch, so skipping the wake here loses nothing. The watch's own wakes (Handoff), a job
+// waiting for its task (WaitsTask) and fired jobs are not such a wait.
+func (e *Engine) watchPendingTimer(key string) bool {
+	now := time.Now()
+	for _, x := range e.watchEngines() {
+		if x == nil || x.timerScheduler == nil {
+			continue
+		}
+		for _, j := range x.timerScheduler.Store().ListBySessionKey(key) {
+			if j.Fired || j.Handoff || j.Guard || j.WaitsTask != 0 {
+				continue
+			}
+			if d := j.ScheduledAt.Sub(now); d > -time.Minute && d <= watchTimerWaitMax {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A coordinator waiting for its dispatched work is not an idle worker.
