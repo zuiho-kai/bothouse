@@ -919,17 +919,18 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     idx = _index(root)
     q = text if prepared else query(text)
     pages, defer = {}, []
+    sfx = "" if _same(root, WIKI) else "_own"  # 各步毫秒记进 push.jsonl 的 blk（≥BLOCK_LOG_MS 才记）；角色库那趟加 _own，不盖主库的
 
     def find(n):  # 关键词名单；开了向量一路（GATE_VECTOR）就是关键词+向量 RRF 合并的名单，向量按这轮的话查（同离线实验）
         if vector is None or _cold("embed"):  # 向量模型没加载好：这轮只走关键词（#2442）
             return idx.search(q, k=n)
         wait = None if getattr(_deadline, "at", None) is None else _rerank_wait()
-        return [idx.lines[i][:3] for i in vector.rank(idx, root, q, need or q, n, wait)]
+        return [idx.lines[i][:3] for i in _timed("vec" + sfx, vector.rank, idx, root, q, need or q, n, wait)]
     top = CE_POOL if CE_URL else search.TOP  # 开了精排：多拿候选给它重排
     if skip:  # 多取一些，跳掉的行由后面的补上（名额不放宽）
-        hits = [h for h in find(top * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
+        hits = [h for h in _timed("recall" + sfx, find, top * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
     else:
-        hits = [h for h in find(top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
+        hits = [h for h in _timed("recall" + sfx, find, top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
     heads = idx.heads() if hasattr(idx, "heads") else {}
     _step("found", hits, root)
     hits = ce_sort(q, hits, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]))
@@ -945,7 +946,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
-        hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH, CE_JUDGE)
+        hits = _timed("judge" + sfx, relevant, need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH, CE_JUDGE)
         _step("kept", hits, root)
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
@@ -1410,7 +1411,11 @@ def _context(req):
            + (_timed("forum", forum_items, tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
-    out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
+    task = None
+    if hits and not chat and not bot:  # 叫醒/开工轮（不是用户这句）：同一件活窗口内推过的不再推；用户消息轮不受影响
+        it = exp_task(key)
+        task = it.get("id") if it else None
+    out = only_new(out, req, own_paths={w["path"] for w in mine}, task=task)  # 去重后再在两库间分配额度
     if hits or wait:
         opening_wait(req, wait)
     if notices:
@@ -2075,6 +2080,10 @@ def _render(it):
 # 整块一个 id（path+desc 的哈希），内容变了才重推。只记在内存：推送服务重启后每个会话最多重推一轮。
 PUSH_GAP = 20  # 推过的条隔 20 轮内不再推，超过就重推（作者 11-03 定）
 PUSHED_KEEP = 4000  # 最多记这么多个（会话, 代号）；按最近使用淘汰
+# 同一件活的叫醒/开工轮每次是新会话，会话内去重（上面按代号）从零开始，连着几轮推同一批（12-06–08 push.jsonl：有任务号的相邻叫醒轮 80 对，
+# 16 对完全相同、37 对重合不低于一半，#2422 十二分钟叫醒四次三次同样四条）。所以这几轮另按「频道 + 任务号」记推过的行（同 _pushed，代号位放 task:<号>），
+# 窗口内不再推。2 小时：重合的相邻叫醒轮间隔 p90 约 47 分钟、p99 约 115 分钟，取 2 小时盖住 99%；再久的叫醒当作隔了一阵，重推。
+TASK_PUSH_WINDOW = 7200  # 秒
 _pushed, _pushed_lock = collections.OrderedDict(), threading.Lock()
 
 
@@ -2240,6 +2249,17 @@ def _load_pushed():
     _pushed_loaded = True
     try:
         for r in _jsonl_tail(EXP / "push.jsonl"):
+            if r.get("task") and not r.get("bot") and not r.get("user") and r.get("ep"):  # 叫醒/开工轮推过的行，重启后窗口内照认（refs 尾巴 #指纹 = 行 id）
+                try:
+                    ts = time.mktime(time.strptime(r["t"], "%Y-%m-%d %H:%M:%S"))
+                except (KeyError, ValueError):
+                    ts = 0
+                tk = (r.get("key") or "", "", f"task:{r['task']}")
+                for ref in r.get("refs") or []:
+                    if "#" in ref:
+                        _pushed.setdefault(tk, {})["#" + ref.rpartition("#")[2]] = ts
+                if tk in _pushed:
+                    _pushed.move_to_end(tk)
             if r.get("ep"):
                 k = (r.get("key") or "", r.get("bot") or "", r["ep"])
                 if k not in _pushed:
@@ -2399,7 +2419,8 @@ def unused_blocks(now=None):
     return _usage_cache[1]
 
 
-def only_new(out, req, own_paths=()):
+def only_new(out, req, own_paths=(), task=None):
+    """task：叫醒/开工轮的任务号（context 传）；给了就再按「频道 + 任务号」去重：TASK_PUSH_WINDOW 内这件活推过的行不再推。"""
     items = [as_doc(w) for w in out.get("wiki", [])]
     if any("cid" in w for w in items):  # 有折成目录的块才说怎么取（wiki 命中行带页路径和行号，照旧能按行号读）
         items.insert(0, HOWTO)
@@ -2417,6 +2438,9 @@ def only_new(out, req, own_paths=()):
                 _pushed.popitem(last=False)
         _pushed.move_to_end(k)
         n = seen["#"] = seen.get("#", 0) + 1
+        now = time.time()
+        tk = (k[0], "", f"task:{task}") if task is not None else None
+        tseen = _pushed.setdefault(tk, {}) if tk else {}
         pending = set()
         for w in items:
             if "doc" in w:
@@ -2436,7 +2460,8 @@ def only_new(out, req, own_paths=()):
             w = _rows_of(w)
             rows = []
             for r in w["rows"]:
-                if r["id"] not in pending and (seen.get(r["id"]) is None or n - seen[r["id"]] >= PUSH_GAP):
+                if r["id"] not in pending and (seen.get(r["id"]) is None or n - seen[r["id"]] >= PUSH_GAP) \
+                        and now - tseen.get(r["id"], 0) >= TASK_PUSH_WINDOW:
                     rows.append(r)
                     pending.add(r["id"])
             if rows:
@@ -2445,6 +2470,8 @@ def only_new(out, req, own_paths=()):
         for w in keep:
             for r in w.get("rows", []):
                 seen[r["id"]] = n  # 超额的不记推过，下一轮还能推
+                if tk:
+                    tseen[r["id"]] = now
     if [w.get("path") for w in keep] == [HOWTO["path"]]:  # 只剩怎么取：这轮没有要推的
         keep = []
     return dict(out, wiki=keep)
