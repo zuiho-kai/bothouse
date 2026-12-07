@@ -19,6 +19,7 @@ import (
 
 var (
 	desktopMu     sync.Mutex
+	desktopShown  bool   // the in-process window (macOS) is open; closing it clears this
 	desktopLoaded string // URL the window was last pointed at; "" until it is opened
 	desktopConfig string // config path the tray reads the panel address from
 )
@@ -63,7 +64,45 @@ func showDesktopWindow(rawURL string) {
 	if err := openDesktopWindow(rawURL, changed); err != nil {
 		slog.Warn("desktop window unavailable, opening the browser", "error", err)
 		_ = openBrowser(rawURL)
+		return
 	}
+	desktopMu.Lock()
+	desktopShown = true
+	desktopMu.Unlock()
+}
+
+func markDesktopWindowClosed() {
+	desktopMu.Lock()
+	desktopShown = false
+	desktopMu.Unlock()
+}
+
+// reexecWindowEnv tells the image after a self-restart whether the window was open (#2463): exec
+// replaces the macOS window with the process, so the new image reopens it — also under the service,
+// which otherwise starts without a window — and keeps it closed when the user had closed it.
+const reexecWindowEnv = "BOTHOUSE_REEXEC_WINDOW"
+
+func rememberDesktopWindowForRestart() {
+	desktopMu.Lock()
+	shown := desktopShown
+	desktopMu.Unlock()
+	v := "0"
+	if shown {
+		v = "1"
+	}
+	_ = os.Setenv(reexecWindowEnv, v)
+}
+
+// desktopWindowAtLaunch: after a self-restart, open the window iff it was open before; otherwise
+// only a start by hand (no CC_LOG_FILE from the service) opens it.
+func desktopWindowAtLaunch(getenv func(string) string) bool {
+	switch getenv(reexecWindowEnv) {
+	case "1":
+		return true
+	case "0":
+		return false
+	}
+	return getenv("CC_LOG_FILE") == ""
 }
 
 // openDesktopAtLaunch shows the window once the panel answers, when bothouse was opened by hand
@@ -72,7 +111,9 @@ func openDesktopAtLaunch(path string) {
 	desktopMu.Lock()
 	desktopConfig = path
 	desktopMu.Unlock()
-	if os.Getenv("CC_LOG_FILE") != "" {
+	open := desktopWindowAtLaunch(os.Getenv)
+	_ = os.Unsetenv(reexecWindowEnv) // agents and later restarts must not inherit it
+	if !open {
 		return
 	}
 	client := http.Client{Timeout: time.Second}

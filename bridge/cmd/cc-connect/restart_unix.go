@@ -14,6 +14,10 @@ import (
 // reexecEnv marks a process image started by restartProcess (#1729).
 const reexecEnv = "BOTHOUSE_REEXEC"
 
+// restartReplacesImage: restartProcess execs in place, so the process (and the macOS tray and window
+// it hosts) lives on; quitting the tray first would end it (#2463).
+const restartReplacesImage = true
+
 func restartProcess(execPath string) error {
 	env := append(os.Environ(), reexecEnv+"=1")
 	return syscall.Exec(execPath, os.Args, env)
