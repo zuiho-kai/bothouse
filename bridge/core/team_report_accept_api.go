@@ -101,19 +101,40 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
-		if err := owner.deliverHeldReport(rec.Key, storedVerdict, false, req.CarriedSums...); err != nil {
-			http.Error(w, "post failed: "+err.Error(), http.StatusBadGateway)
-			return
-		}
-		res.Posted = true
-		// The lead's pass is the acceptance: the board item closes now. Left 「已交回待验收」, the review
-		// nudge hours later had the lead accept it again against the PR's newer head and send work the
-		// user already had back for rework (agentm #35 11-10 07:16; contrib/gate/board.py accepted).
-		// A progress report on a task waiting outside (#1378) leaves the item parked: it comes back by itself.
-		if rec.Waiting || rec.Batch {
-			slog.Info("report accept: progress posted; task remains open", "board_item", rec.Board, "batch", rec.Batch)
-		} else if out, err := owner.runLeadScript(rec.Platform+":"+rec.Chat, "board", "accepted", strconv.Itoa(rec.Board)); err != nil {
-			slog.Warn("report accept: closing the board item failed", "board_item", rec.Board, "error", err, "output", strings.TrimSpace(string(out)))
+		// The verdict is already on disk (recordTaskVerdict above), so the post may outlast this call:
+		// Discord sends of one report took 30-190 s on 12-07 (#2455: #2437 #2443 #2446 #2447 #2451),
+		// and the lead's command sat that long though the pass was recorded at once. Wait a short
+		// grace for the normal fast post; past it answer 200 and let the post finish in the
+		// background. A post that fails there keeps the held record and the recovery sweep retries it
+		// from the recorded verdict (settleFromTaskVerdict).
+		rc, rk, rv, sums := rec, rec.Key, storedVerdict, req.CarriedSums
+		done := make(chan error, 1)
+		go func() {
+			err := owner.deliverHeldReport(rk, rv, false, sums...)
+			if err == nil {
+				// The lead's pass is the acceptance: the board item closes now. Left 「已交回待验收」, the review
+				// nudge hours later had the lead accept it again against the PR's newer head and send work the
+				// user already had back for rework (agentm #35 11-10 07:16; contrib/gate/board.py accepted).
+				// A progress report on a task waiting outside (#1378) leaves the item parked: it comes back by itself.
+				if rc.Waiting || rc.Batch {
+					slog.Info("report accept: progress posted; task remains open", "board_item", rc.Board, "batch", rc.Batch)
+				} else if out, cerr := owner.runLeadScript(rc.Platform+":"+rc.Chat, "board", "accepted", strconv.Itoa(rc.Board)); cerr != nil {
+					slog.Warn("report accept: closing the board item failed", "board_item", rc.Board, "error", cerr, "output", strings.TrimSpace(string(out)))
+				}
+			} else {
+				slog.Error("report accept: posting the lead's pass failed; record kept for the recovery sweep", "board_item", rc.Board, "error", err)
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil {
+				http.Error(w, "post failed: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			res.Posted = true
+		case <-time.After(verdictPostGrace):
+			slog.Info("report accept: pass recorded; post still running, answering now", "board_item", rec.Board, "grace", verdictPostGrace)
 		}
 	}
 	// Other held copies of the same task (any engine) end with this verdict too: one post per task,
@@ -129,6 +150,9 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
 }
+
+// verdictPostGrace is how long the pass call waits for the post before answering 200 and leaving it running.
+var verdictPostGrace = 5 * time.Second
 
 // sameTaskVerdict is the verdict on a second held copy of a task the lead just judged.
 func sameTaskVerdict(action, verdict string) string {

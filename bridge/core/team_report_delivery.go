@@ -548,7 +548,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 						continue
 					}
 				}
-				if err := e.deliverHeldReport(k, "", true); err != nil {
+				if err := e.deliverHeldReport(k, "", true); err != nil && !errors.Is(err, errHeldReportSending) {
 					slog.Error("report accept: unchecked fallback post failed; record kept", "key", k, "error", err)
 				}
 			}

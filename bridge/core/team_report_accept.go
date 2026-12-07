@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
@@ -511,13 +512,20 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 	return true
 }
 
+// errHeldReportSending: another call is posting this held report right now; it ends the record and closes the item.
+var errHeldReportSending = errors.New("held report is being posted by another call")
+
 // deliverHeldReport posts a held report as the 📬 headline: released by the lead (verdict) or,
 // unchecked, after leadAcceptTimeout. The workspace was already freed when it was held.
 // carried: content hashes of the files the lead sends itself with this pass; they are not posted here too.
 func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried ...string) error {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
-	if rec == nil || !rec.Held || rec.delivered() || rec.sending {
+	if rec != nil && rec.Held && !rec.delivered() && rec.sending {
+		e.teamExit.mu.Unlock()
+		return errHeldReportSending
+	}
+	if rec == nil || !rec.Held || rec.delivered() {
 		e.teamExit.mu.Unlock()
 		return nil
 	}
