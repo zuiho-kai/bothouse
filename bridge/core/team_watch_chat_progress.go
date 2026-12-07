@@ -175,6 +175,24 @@ func (s *lastWordsStore) loadLocked() {
 	}
 }
 
+// mergeDiskLocked takes the newer words from the file: the watch and the workspace's turns can
+// run in different processes (an overlapped restart keeps the old one finishing its turns).
+func (s *lastWordsStore) mergeDiskLocked() {
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return
+	}
+	var disk map[string]sessionWords
+	if json.Unmarshal(data, &disk) != nil {
+		return
+	}
+	for k, w := range disk {
+		if w.At.After(s.m[k].At) {
+			s.m[k] = w
+		}
+	}
+}
+
 // remember records the words of session key; the file is written at most once per
 // turnJournalProgressSave (the journal's own progress throttle).
 func (s *lastWordsStore) remember(key, text, step string, at time.Time) {
@@ -184,11 +202,15 @@ func (s *lastWordsStore) remember(key, text, step string, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
+	if text == "" {
+		text = s.m[key].Text // a new turn that only ran tools so far: keep what the session last said
+	}
 	s.m[key] = sessionWords{text, step, at}
 	if at.Sub(s.saved) < turnJournalProgressSave {
 		return
 	}
 	s.saved = at
+	s.mergeDiskLocked() // never write back over newer words another process saved
 	if data, err := json.Marshal(s.m); err == nil {
 		if err := AtomicWriteFile(s.path, data, 0o600); err != nil {
 			slog.Debug("last words: save failed", "path", s.path, "error", err)
@@ -204,6 +226,7 @@ func (s *lastWordsStore) in(key string) (text, step string, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.loadLocked()
+	s.mergeDiskLocked()
 	for k, w := range s.m {
 		if _, ok := interactiveSessionInWorkspace(k, key); ok && w.At.After(at) {
 			text, step, at = w.Text, w.Step, w.At
