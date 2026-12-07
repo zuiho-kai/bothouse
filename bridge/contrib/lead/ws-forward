@@ -212,9 +212,9 @@ def active_return(it, task=None) -> bool:
 
 def reject_on_board(it: dict, summary: str, user_change=False, fresh=(), task=None):
     """交回待验收的活被主角色转话＝打回：走 ws-handoff --resume 前先在任务板记退回（board reject），
-    记下退回原因、算返工次数、第二次退回按上限停下（#1492 L2：桥的 report reject 只丢扣着的汇报，不改任务板；
+    记下退回原因、算返工次数、同一理由再打回或连着两轮没实质改动时停下转用户（第二次起理由不同的换路续做，#2483；#1492 L2：桥的 report reject 只丢扣着的汇报，不改任务板；
     --resume 的 rebind 又清掉 returned_at，退回原因、返工次数都没记上）。没交回就什么都不做。
-    记不上就如实退出、不续做；到上限返回 True（board 已停下并发 [ask]，不再 --resume）。"""
+    记不上就如实退出、不续做；停下转用户时返回 True（board 已发 [ask]，不再 --resume）。"""
     if not active_return(it, task):
         return False
     # 改要求还是没做到，只有转话的人清楚：她写明 --user-change 才不算返工次数、不触上限。

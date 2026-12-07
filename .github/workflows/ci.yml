@@ -17,7 +17,9 @@ env:
 
 concurrency:
   group: conest-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # #2481: only PR runs are cancelled by a newer push; a develop/main run finishes (GitHub keeps the newest
+  # waiting run and drops older waiting ones), so merges batch and every install waits on a finished run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
