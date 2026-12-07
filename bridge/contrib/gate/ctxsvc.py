@@ -972,7 +972,6 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
         hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
         _step("kept", hits, root)
-    near = {_plain_row(h[2]) for h in hits} if need else None  # 这轮判了相关的行：帖的结论在里面才附
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
@@ -988,7 +987,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         mark = cred(rel, ln, line, root)  # 【旧】/【未核】
         if th:
             shown_th.add(th["tid"])
-            rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need, near)]
+            rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need)]
             if rows:
                 line_of.setdefault(rows[0]["id"], line)
             for r in rows:  # 旧楼逐条排到最后，新的照常
@@ -1117,10 +1116,10 @@ def _plain_row(line):
     return re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", _bare(line)).strip()
 
 
-def _thread_rows(th, rel, root, hit=None, mark="", need="", near=None):
-    """楼层帖推一行「帖标题：结论楼 [#编号]」（命中的不是结论楼再带「；另：命中那楼的一句」），没结论楼推「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
+def _thread_rows(th, rel, root, hit=None, mark="", need=""):
+    """楼层帖推一行「帖标题：结论楼 [#编号]」（命中的不是结论楼就推「帖标题：命中那楼的一句；另：结论」），没结论楼推「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
     一句 = 那楼里和这轮的话最相关的整句（one_sentence，11-30 用户批准，推翻 11-23 只推标题）。别的页上的楼写出页路径。
-    near = 这轮判了相关的行：结论楼不在里面就不附结论，只推命中那楼（#2509：帖按模块归，结论多半讲的是另一件事，没过相关判定就排在命中那句前面）；不给 = 照附。"""
+    命中那句在前、结论在后（#2509：帖按模块归，结论多半讲的是另一件事，排前面会盖住对的那句）。"""
     floors = {f["id"]: f for f in th["floors"]}
     found = [(f, _floor_line(f["id"])) for f in FORUM.floors_ranked(th)]
     found = [(f, x) for f, x in found if x and is_item(x[2]) and not FORUM.collapsed(f["id"])
@@ -1147,10 +1146,8 @@ def _thread_rows(th, rel, root, hit=None, mark="", need="", near=None):
     # 没有结论楼的帖照旧推命中那楼的一句。
     said = one_sentence(line, need)
     conc = scrub(_title(th["conclusion"]), keep_path=True).strip() if th.get("conclusion") else ""
-    if near is not None and not f.get("conclusion") and _plain_row(th.get("conclusion") or "") not in near:
-        conc = ""
     if conc:
-        said = conc if f.get("conclusion") or not said or said.rstrip(_ENDS) in conc else f"{conc.rstrip(_ENDS)}；另：{said}"
+        said = conc if f.get("conclusion") or not said or said.rstrip(_ENDS) in conc else f"{said.rstrip(_ENDS)}；另：{conc}"
     body = title if not said or scrub(said).rstrip(_ENDS) == title.rstrip(_ENDS) else f"{title}：{said}"
     return [_row(file.as_posix(), line, f"{where}: {fm}{FORUM.label(f['id'])}【帖·{len(floors)}楼】{body}{exp_tag(rel, line)}",
                  root=Path("/"), ln=n)]
