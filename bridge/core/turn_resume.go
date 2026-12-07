@@ -312,6 +312,9 @@ func (e *Engine) ResumeInterruptedTurns() {
 	deferToPeer(e, deferred)
 	markInheritedTaken(e, entries)
 	resumeEntries(e, entries)
+	if len(handoverPeerStates(e.dataDir)) > 0 {
+		startHandoverTakeover(e) // what they leave later is taken over, and their files go
+	}
 }
 
 // resumeEntries plans and runs the resume of entries (inherited at start, or taken over from a
