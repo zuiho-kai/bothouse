@@ -17,6 +17,8 @@
   board list --all                       # 全表，每行标来源频道；别的频道的活只看，改要到派活的频道（#836）
   board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看] [--depends-on 编号,编号]   # 新加一条，打印编号
                                          #   活名（≤20 字）上团队板；不写就从事情去掉「用户点名：」「#N 续：」这类前缀再截
+  board goal "<用户原话>" --short 目标名 [--depends-on 当前一步]   # 挂长程目标：当前一步收口桥当场叫主角色派下一步，
+                                         #   交活 ws-handoff --goal <编号> 换成新一步；目标做完或用户叫停 board done <编号>（#2475）
   board depends <编号> <编号,编号|none>  # 改前置：这几件都 done / accepted 后桥当场叫本频道主角色接这件（只叫一次）；
                                          #   拒绝依赖自己、成环、板上和完成记录里都没有的编号；none 清掉（#2619）
   board update <编号> <状态> [分支/PR/路径] [谁] [--next 几点看]
@@ -213,6 +215,8 @@ def fmt(i):
     hd = "｜为发布暂停" if i.get("release_hold") else ""
     md = f"｜模型 {model_label(i)}" if i.get("model") else ""  # 交活指定的模型（ws-handoff --model，#2075）
     dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
+    if i.get("goal"):  # #2475：目标条目的前置就是当前一步
+        dep = "｜当前一步 " + "、".join(f"#{d}" for d in i.get("depends_on") or []) + "｜做过 " + "、".join(f"#{d}" for d in i.get("goal_steps") or [])
     return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{i.get('status') or '-'}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
 
@@ -677,11 +681,62 @@ def set_depends(nid, deps):
             return False
         if deps:
             hit["depends_on"] = _check_depends(nid, deps, cur + _read_locked("board-done.jsonl"))
+            if hit.get("goal"):  # 目标条目改前置 = 换当前一步，也记进做过的步（#2475）
+                hit["goal_steps"] = (hit.get("goal_steps") or []) + [d for d in deps if d not in (hit.get("goal_steps") or [])]
         else:
             hit.pop("depends_on", None)
         _write(cur)
         event(nid, "depends", hit, "、".join(f"#{d}" for d in deps) or "无")
     return True
+
+
+# ---- 长程目标（#2475）----
+# 用户给的是一个要一步步做下去的目标（原话带 goal、「一直做」）时，板上挂一条常驻的目标条目 G：goal=true，
+# what 是用户原话，goal_steps 记做过的每一步，depends_on 永远指向「当前这一步」。这一步 done / accepted 后，
+# 桥照 #2619 的前置叫醒（core/team_lead_autowake.go wakeDepsReady）当场叫一次本频道主角色，提示里带目标原话，
+# 让她派下一步；下一步交活时 ws-handoff 把 depends_on 换成新一步（键变了，下次收口再叫）。目标做完或用户叫停：board done G。
+# 目标不靠主角色记性、不靠整个频道闲下来（keep-running 要全频道没活 20 分钟），桥重启、换会话、换主角色都还在板上。
+GOAL_STATUS = "长程目标"
+
+
+def open_goals(chat=None):
+    """板上没收口的目标条目；给了 chat 只要归它的。"""
+    want = _norm_chat(chat) if chat and ":" in str(chat) else None
+    return [i for i in _read() if i.get("goal") and (want is None or i.get("chat") == want)]
+
+
+def goal_of_step(sid):
+    """#sid 是哪个没收口目标的一步；不是返回 None。"""
+    return next((g for g in open_goals() if sid in (g.get("goal_steps") or [])), None)
+
+
+def goal_step(gid, sid):
+    """把 #sid 记成目标 #gid 的当前一步（前置换成它）。返回 False = 板上没有这个目标。"""
+    with _locked():
+        cur = _read_locked()
+        g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
+        if g is None:
+            return False
+        if sid not in (g.get("goal_steps") or []):
+            g.setdefault("goal_steps", []).append(sid)
+        g["depends_on"] = _check_depends(gid, [sid], cur + _read_locked("board-done.jsonl"))
+        _write(cur)
+        event(gid, "depends", g, f"目标下一步 #{sid}")
+    return True
+
+
+def add_goal(what, short_name, chat=None, step=None):
+    """上一条目标条目，返回编号；给了 step 就把它记成第一步。"""
+    gid = add(what, "-", GOAL_STATUS, "主角色", chat=chat, short_name=short_name)
+    with _locked():
+        cur = _read_locked()
+        for i in cur:
+            if i["id"] == gid:
+                i["goal"] = True
+        _write(cur)
+    if step:
+        goal_step(gid, step)
+    return gid
 
 
 def _split_depends(argv):
@@ -2727,6 +2782,15 @@ def main(argv):
             if not set_depends(nid, deps):
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print(f"#{nid} 前置：" + ("、".join(f"#{d}" for d in deps) or "无"))
+        elif cmd == "goal" and len(argv) == 2 and argv[1].strip():
+            # board goal "<用户原话>" --short 名 [--depends-on 当前一步]：给已经在做的长程目标补挂目标条目（#2475）
+            if not (short_name or "").strip() or len(short_name.strip()) > SHORT_RUNES:
+                sys.exit(f"不加：要写 --short 目标名（≤{SHORT_RUNES} 字）")
+            if depends_on and len(depends_on) != 1:
+                sys.exit("目标只挂当前一步：--depends-on 写一个编号")
+            gid = add_goal(argv[1], short_name, step=depends_on[0] if depends_on else None)
+            print(f"#{gid} 长程目标" + (f"，当前一步 #{depends_on[0]}：它收口桥就叫主角色派下一步" if depends_on else
+                                    "：下一步交活写 ws-handoff --goal " + str(gid)))
         elif cmd == "move" and len(argv) >= 4 and argv[2] == "--to":
             nid = int(argv[1].lstrip("#"))
             refuse_foreign([nid], "board move")  # 只在它现在的归属频道里改
