@@ -143,7 +143,7 @@ func BeginRetire(dataDir string, engines []*Engine) *Retirement {
 func (r *Retirement) Busy() []HandoverKey {
 	var out []HandoverKey
 	for _, e := range r.engines {
-		out = append(out, e.retireBusyKeys()...)
+		out = append(out, retireBusyKeys(e)...)
 	}
 	return out
 }
@@ -210,7 +210,7 @@ func handoverKeysText(keys []HandoverKey) string {
 
 // retireBusyKeys: chats with a turn this process runs (journal active) or background work it
 // kept the agent process for.
-func (e *Engine) retireBusyKeys() []HandoverKey {
+func retireBusyKeys(e *Engine) []HandoverKey {
 	j := e.turnJournalStore()
 	if j == nil {
 		return nil
@@ -297,7 +297,7 @@ func resetHandoverPeerCache() {
 }
 
 // peerBusyOn: a live retiring process still runs a turn of this project on this chat.
-func (e *Engine) peerBusyOn(interactiveKey string) bool {
+func peerBusyOn(e *Engine, interactiveKey string) bool {
 	return peerBusy(e.dataDir, e.name, interactiveKey)
 }
 
@@ -326,7 +326,7 @@ func peerBusy(dataDir, project, key string) bool {
 // holdForPeer holds a message for a chat a retiring process is busy with; the takeover runs it
 // when the chat is let go.
 func holdMessageForPeer(e *Engine, msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
-	if msg == nil || msg.inputTurn != nil || !e.peerBusyOn(interactiveKey) {
+	if msg == nil || msg.inputTurn != nil || !peerBusyOn(e, interactiveKey) {
 		return false
 	}
 	trigger := turnTriggerOf(msg)
@@ -346,16 +346,16 @@ func holdMessageForPeer(e *Engine, msg *Message, interactiveKey, workspaceDir st
 		return false
 	}
 	slog.Info("handover: the retiring process is busy on this chat; held until it lets go", "project", e.name, "key", interactiveKey)
-	e.startHandoverTakeover()
+	startHandoverTakeover(e)
 	msg.restartHeld = true
 	return true
 }
 
 // splitPeerEntries takes out of entries the ones on a chat a live retiring process is busy with;
 // the takeover handles them when the chat is let go.
-func (e *Engine) splitPeerEntries(entries []TurnJournalEntry) (mine, deferred []TurnJournalEntry) {
+func splitPeerEntries(e *Engine, entries []TurnJournalEntry) (mine, deferred []TurnJournalEntry) {
 	for _, en := range entries {
-		if e.peerBusyOn(en.InteractiveKey) {
+		if peerBusyOn(e, en.InteractiveKey) {
 			deferred = append(deferred, en)
 			continue
 		}
@@ -372,33 +372,34 @@ type handoverTakeover struct {
 	adopted  map[string]bool             // peer side-journal TurnIDs already taken over
 }
 
-func (e *Engine) takeover() *handoverTakeover {
-	e.handoverOnce.Do(func() {
-		e.handover = &handoverTakeover{deferred: map[string]TurnJournalEntry{}, adopted: map[string]bool{}}
-	})
-	return e.handover
+// takeovers: per engine, kept off Engine (engine_shape_test.go ratchet).
+var takeovers sync.Map // *Engine -> *handoverTakeover
+
+func takeover(e *Engine) *handoverTakeover {
+	t, _ := takeovers.LoadOrStore(e, &handoverTakeover{deferred: map[string]TurnJournalEntry{}, adopted: map[string]bool{}})
+	return t.(*handoverTakeover)
 }
 
 // deferToPeer remembers inherited entries a retiring process still works on and starts the loop.
-func (e *Engine) deferToPeer(entries []TurnJournalEntry) {
+func deferToPeer(e *Engine, entries []TurnJournalEntry) {
 	if len(entries) == 0 {
 		return
 	}
-	t := e.takeover()
+	t := takeover(e)
 	t.mu.Lock()
 	for _, en := range entries {
 		t.deferred[en.TurnID] = en
 	}
 	t.mu.Unlock()
 	slog.Info("handover: left to the retiring process until it lets go", "project", e.name, "entries", len(entries))
-	e.startHandoverTakeover()
+	startHandoverTakeover(e)
 }
 
 // handoverTakeoverEvery: how often the takeover looks at the retiring processes.
 var handoverTakeoverEvery = 2 * time.Second
 
-func (e *Engine) startHandoverTakeover() {
-	t := e.takeover()
+func startHandoverTakeover(e *Engine) {
+	t := takeover(e)
 	t.mu.Lock()
 	if t.running {
 		t.mu.Unlock()
@@ -415,7 +416,7 @@ func (e *Engine) startHandoverTakeover() {
 				return
 			case <-tick.C:
 			}
-			if done := e.takeoverStep(); done {
+			if done := takeoverStep(e); done {
 				t.mu.Lock()
 				t.running = false
 				t.mu.Unlock()
@@ -427,7 +428,7 @@ func (e *Engine) startHandoverTakeover() {
 
 // takeoverStep takes over the chats the retiring processes let go of; true when nothing is left
 // to wait for.
-func (e *Engine) takeoverStep() bool {
+func takeoverStep(e *Engine) bool {
 	j := e.turnJournalStore()
 	if j == nil {
 		return true
@@ -435,7 +436,7 @@ func (e *Engine) takeoverStep() bool {
 	if restartDrainActive(e.dataDir) {
 		return false // a drain holds messages for the next process; not ours to run now
 	}
-	t := e.takeover()
+	t := takeover(e)
 	resetHandoverPeerCache()
 	peers := handoverPeerStates(e.dataDir)
 	jpath := TurnJournalPath(e.dataDir, e.name)
@@ -511,27 +512,27 @@ func (e *Engine) takeoverStep() bool {
 	t.mu.Unlock()
 	// a chat let go: its session state from the retiring process first, then the held messages on it
 	for _, en := range released {
-		e.mergePeerSessions(peers, en)
+		mergePeerSessions(e, peers, en)
 	}
 	for _, en := range j.List() {
 		if !en.Held || j.isInherited(en.TurnID) || busy[en.InteractiveKey] || t.isDelivering(en.TurnID) {
 			continue
 		}
 		if _, ok := released[en.InteractiveKey]; !ok {
-			e.mergePeerSessions(peers, en) // held here while a peer was busy, let go since
+			mergePeerSessions(e, peers, en) // held here while a peer was busy, let go since
 		}
 		resume = append(resume, en)
 	}
 	if len(resume) > 0 {
 		t.markDelivering(resume)
-		e.resumeEntries(resume)
+		resumeEntries(e, resume)
 	}
 	t.mu.Lock()
 	pending := len(t.deferred)
 	t.mu.Unlock()
 	if !waiting && pending == 0 {
 		for _, st := range peers {
-			e.cleanupPeerFiles(st.PID)
+			cleanupPeerFiles(e, st.PID)
 		}
 		return true
 	}
@@ -555,7 +556,7 @@ func (t *handoverTakeover) markDelivering(entries []TurnJournalEntry) {
 // mergePeerSessions copies the session state of the chat from each retiring process's snapshot
 // side files (agent session id, last seen message), so the next turn resumes the conversation the
 // retiring process last ran.
-func (e *Engine) mergePeerSessions(peers []HandoverState, en TurnJournalEntry) {
+func mergePeerSessions(e *Engine, peers []HandoverState, en TurnJournalEntry) {
 	if en.WorkspaceDir != "" {
 		_, _, _ = e.getOrCreateWorkspaceAgent(en.WorkspaceDir) // its session store must exist to take the state over
 	}
@@ -579,7 +580,7 @@ func (e *Engine) mergePeerSessions(peers []HandoverState, en TurnJournalEntry) {
 }
 
 // cleanupPeerFiles removes an exited peer's state and side files once everything is taken over.
-func (e *Engine) cleanupPeerFiles(pid int) {
+func cleanupPeerFiles(e *Engine, pid int) {
 	suffix := retiringSuffix(pid)
 	_ = os.Remove(TurnJournalPath(e.dataDir, e.name) + suffix)
 	for _, sm := range e.allSessionManagers() {

@@ -159,9 +159,6 @@ type Engine struct {
 	turnJournalOnce sync.Once
 	// #624 K4: resume interrupted turns once, after the first platform is ready.
 	turnResumeOnce sync.Once
-	// #2481 overlapped restart: what this process takes over from a retiring one (handover.go)
-	handoverOnce sync.Once
-	handover     *handoverTakeover
 	// #1856 restart catch-up (missed_catchup.go)
 	missedSkipOnce  sync.Once
 	missedSkip      map[string]bool

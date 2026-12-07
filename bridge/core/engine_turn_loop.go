@@ -308,7 +308,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			state.mu.Unlock()
 			return true
 		}
-		if len(state.pendingMessages) > 0 && e.restartHolding() {
+		if len(state.pendingMessages) > 0 && restartHolding(e) {
 			// #2481: draining for a restart: the queue waits for the next process.
 			held := state.pendingMessages
 			state.pendingMessages = nil
