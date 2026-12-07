@@ -47,6 +47,15 @@ class Judge(unittest.TestCase):
         rs = [run('bbbbbbb', '2026-12-07T12:00:00Z', 'completed', 'cancelled')] + NIGHT[2:]
         self.assertIsNone(mr.red_streak(rs))
 
+    def test_fix_exception(self):
+        s = {'culprit': 'acd2d4148' + '0' * 31, 'board': 2503, 'pr': {'number': 2815}}
+        self.assertTrue(mr.is_fix(s, 'fix(team): restore pet test (#2503)', 'x', ''))
+        self.assertTrue(mr.is_fix(s, 'test: pet restart', 'hotfix', 'Fixes #2815'))
+        self.assertTrue(mr.is_fix(s, '修 acd2d41 弄红的用例', 'hotfix', ''))
+        # 只是提到（回放、引用）不算修它：PR 2823 正文写了「acd2d4148（2815，#2503）再红」
+        self.assertFalse(mr.is_fix(s, 'feat: main red (#2527)', 'ws2527-x', '- 回放：acd2d4148（2815，#2503）再红'))
+        self.assertFalse(mr.is_fix(s, 'feat: x (#2527)', 'ws2527-x', 'fix typo\nsee #28150'))
+
     def test_board_id(self):
         self.assertEqual(mr.board_id(PULLS['11c826ae8']['title'], ''), 2515)
         self.assertEqual(mr.board_id('perf: speed up', 'fix/2515-judge16'), 2515)

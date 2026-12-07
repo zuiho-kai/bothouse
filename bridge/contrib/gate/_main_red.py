@@ -8,7 +8,7 @@
   找红的那一串里最早的合并提交、它的 PR、PR 标题或分支里的任务板编号，打印一行交给桥叫醒那件活；同一个
   弄红的提交只叫一次，主线转绿就清掉。
 - merge-gate guard（合并前的钩子）：目标分支红着就拒绝合并，修复那一个除外：PR 标题或分支带着弄红它的那件活的编号，
-  或标题、正文写了那个 PR 号或合并提交的前 7 位。
+  或标题、正文同一行写了修它（fix/修）和那个 PR 号或合并提交的前 7 位。
 
 看哪些仓库和分支：merge-gate 查 GitHub 合并时记一行（拒了也记）进 <登记目录>/merges.jsonl，记过的都看；不写死仓库。
 主线红绿只看推到这个分支（push 事件）的检查；被取消、跳过的轮次不算结论。
@@ -143,14 +143,13 @@ def state(repo, base):
 
 
 def is_fix(s, title, branch, body):
-    """这个 PR 是不是修主线红的那一个：带着弄红它那件活的编号，或写了那个 PR 号、那个提交的前 7 位。"""
+    """这个 PR 是不是修主线红的那一个：带着弄红它那件活的编号，或同一行写了修它和那个 PR 号、那个提交的前 7 位。"""
     if s.get('board') and board_id(title, branch) == s['board']:
         return True
-    said = f'{title}\n{body}'
     n = (s.get('pr') or {}).get('number')
-    if n and re.search(rf'#{n}\b', said):
-        return True
-    return s['culprit'][:7] in said
+    refs = ([rf'#{n}\b'] if n else []) + [re.escape(s['culprit'][:7])]
+    # 只提到不算（PR 正文里回放、引用那次红很常见）：同一行要说是修它，「修 #2810」「fixes acd2d41」
+    return any(re.search(rf'(?im)^.*(?:\bfix|修).*(?:{r})', f'{title}\n{body}') for r in refs)
 
 
 def wake_note(repo, base, s):
