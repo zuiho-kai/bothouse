@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 // A DSH-native member gets its role wiki (MEMORY.md there), and the gate's /context with bot=<member id> returns
@@ -77,11 +79,11 @@ func TestMakeDSHMemberWikisOnImport(t *testing.T) {
 	collab := t.TempDir()
 	t.Setenv("CONEST_COLLAB_DATA", collab)
 	data := t.TempDir()
-	if got := makeDSHMemberWikisOnImport(data, 0); got != nil {
+	if got := makeDSHMemberWikisOnImport(t.Context(), data, 0); got != nil {
 		t.Fatalf("no imported file: %+v", got)
 	}
 	_ = os.WriteFile(filepath.Join(collab, "wizard-members.imported.json"), []byte(`{"members":[{"name":"橘","cli":"claude","id":"m-ab12cd"}]}`), 0o600)
-	got := makeDSHMemberWikisOnImport(data, 0)
+	got := makeDSHMemberWikisOnImport(t.Context(), data, 0)
 	if len(got) != 1 || got[0].Error != "" || got[0].Wiki != filepath.Join(data, "roles", "m-ab12cd", "wiki") {
 		t.Fatalf("wikis = %+v", got)
 	}
@@ -109,7 +111,7 @@ func TestDSHReRunWaitsForTheNewImport(t *testing.T) {
 	}
 	// an imported file next to a waiting roster (a plugin that has not imported this run) is not used
 	_ = os.WriteFile(dshImportedFile(), []byte(`{"members":[{"name":"旧","cli":"claude","id":"m-old"}]}`), 0o600)
-	if got := makeDSHMemberWikisOnImport(t.TempDir(), 0); got != nil {
+	if got := makeDSHMemberWikisOnImport(t.Context(), t.TempDir(), 0); got != nil {
 		t.Fatalf("wikis made from the old roster: %+v", got)
 	}
 }
@@ -150,4 +152,41 @@ func TestOpenDSHWebRestartsForWaitingRoles(t *testing.T) {
 	if web, err := openDSHWeb(context.Background(), t.TempDir()); err != nil || web.PID != cmd2.Process.Pid {
 		t.Fatalf("want the running one reused: %+v %v", web, err)
 	}
+}
+
+// Match the server lifetime in tests which call handlers without ManagementServer.Start.
+// t.Context is canceled before Cleanup; join before earlier Setenv/TempDir and FS cleanups.
+func ownDSHWikiImports(t *testing.T, m *ManagementServer) {
+	t.Helper()
+	m.stopCtx = t.Context()
+	t.Cleanup(m.dshWikiImports.Wait)
+}
+
+func TestDSHWikiImportStopsWithOwner(t *testing.T) {
+	t.Setenv("CONEST_COLLAB_DATA", t.TempDir())
+	m := &ManagementServer{wizardDataDir: t.TempDir()}
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		m.stopCtx = ctx
+		m.startDSHMemberWikiImport()
+		synctest.Wait() // the worker is polling without an imported roster
+		joined := make(chan struct{})
+		go func() {
+			m.dshWikiImports.Wait()
+			close(joined)
+		}()
+		synctest.Wait()
+		select {
+		case <-joined:
+			t.Fatal("fixture finished while the import was still pending")
+		default:
+		}
+		cancel()
+		<-joined
+		if elapsed := time.Since(start); elapsed != 0 {
+			t.Fatalf("fixture cleanup advanced %v waiting for the plugin", elapsed)
+		}
+	})
 }

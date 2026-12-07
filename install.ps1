@@ -143,7 +143,7 @@ function Install-Bothouse {
       $dir = [Environment]::ExpandEnvironmentVariables($dir)
       foreach ($ext in @('.exe', '.cmd', '.bat', '.ps1', '.com')) {
         $candidate = Join-Path $dir ('bothouse' + $ext)
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $first = $candidate; break }
+        if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue) { $first = $candidate; break }
       }
       if ($first) { break }
     }
@@ -161,8 +161,14 @@ function Install-Bothouse {
     # person at a console (the DSH plugin runs this script with its output redirected and starts bothouse itself).
     $data = if ($env:BOTHOUSE_DATA_DIR) { $env:BOTHOUSE_DATA_DIR } else { Join-Path $HOME '.bothouse' }
     if (-not [Console]::IsOutputRedirected -and -not (Test-Path -LiteralPath (Join-Path $data 'config.toml'))) {
-      Start-Process -FilePath $target -WindowStyle Hidden
+      # Its output goes to files like install.sh's first-run.log: a hidden start that fails must leave a trace.
+      # Start-Process cannot send both streams to one file, so stderr gets its own.
+      New-Item -ItemType Directory -Force -Path $data | Out-Null
+      $outLog = Join-Path $data 'first-run.log'
+      $errLog = Join-Path $data 'first-run.err.log'
+      Start-Process -FilePath $target -WindowStyle Hidden -RedirectStandardOutput $outLog -RedirectStandardError $errLog
       Write-Host "Started bothouse: the channel page opens in your browser, type a message there to chat."
+      Write-Host "Its output: $outLog and $errLog"
       Write-Host "Discord, Feishu and the rest: the setup wizard (link in $data\setup-link.txt). Guide: https://github.com/$repo/blob/main/docs/GETTING_STARTED.md"
       return
     }

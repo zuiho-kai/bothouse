@@ -135,3 +135,15 @@ class RecallTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RepeatsTask(unittest.TestCase):
+    """#2407：旧定案里不收本次原话本身。"""
+
+    def test_drops_rows_quoting_this_task(self):
+        _recall = recall
+        task = "- 12-05 16:50「你给个高层的升维的根因化的解决方案，思考一下，然后sub审核」\n- 12-05 23:12「然后接着做」"
+        self.assertTrue(_recall.repeats_task("用户定：「你给个高层的升维的根因化的解决方案，思考一下，然后sub审核」——来源：本次用户原话 12-05 16:50", task))
+        self.assertTrue(_recall.repeats_task("用户定：「然后接着做」的续做指令——来源：本次用户原话 12-05 23:12", task))
+        self.assertTrue(_recall.repeats_task("用户定：「你给个高层的升维的根因化的解决方案」——来源：x.md:3", task))
+        self.assertFalse(_recall.repeats_task("用户定：「你要区分现象和根因，去解决根因」——来源：~/wiki/a.md:16", task))

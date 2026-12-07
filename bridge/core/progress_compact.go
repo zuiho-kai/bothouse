@@ -226,13 +226,21 @@ type compactProgressWriter struct {
 	// moved: the card now lives only in that thread; this one was taken down (user 10-30: one
 	// task's three cards become the one in its thread). Steps still feed onStep.
 	moved bool
-	// maomao fork: the "等子 agent" line currently in items/entries ("" = none).
-	waitText     string
-	waitFallback string
+	// maomao fork: the "等子 agent" line currently in items/entries ("" = none), plus the
+	// snapshot saved before entering wait state so ClearSubAgentWait can restore items evicted
+	// by maxEntries=1 instead of leaving an empty payload.
+	waitText         string
+	waitFallback     string
+	preWaitItems     []ProgressCardEntry
+	preWaitEntries   []string
+	preWaitTruncated bool
 
 	// Throttle message edits to avoid platform rate limits (e.g. Discord ~5 edits/5s).
 	minUpdateInterval time.Duration
 	lastUpdateAt      time.Time
+	// lastWaitText preserves the latest wait line text so Finalize can fall back to a
+	// finalized payload if ClearSubAgentWait emptied items on a platform without PreviewCleaner.
+	lastWaitText string
 }
 
 func normalizeProgressStyle(style string) string {
@@ -461,6 +469,9 @@ func (w *compactProgressWriter) appendEntry(item ProgressCardEntry, fallback str
 
 	switch w.style {
 	case progressStyleCard:
+		if postKind != taskPostLive {
+			w.preWaitItems, w.preWaitEntries, w.preWaitTruncated = nil, nil, false
+		}
 		if item.Kind == ProgressEntryToolUse {
 			w.steps++
 		}
@@ -576,12 +587,19 @@ func (w *compactProgressWriter) ShowSubAgentWait(text string) bool {
 	if !w.enabled || w.failed || w.style != progressStyleCard {
 		return false
 	}
-	w.removeWaitLine()
+	if w.waitText == "" {
+		w.preWaitItems = append([]ProgressCardEntry(nil), w.items...)
+		w.preWaitEntries = append([]string(nil), w.entries...)
+		w.preWaitTruncated = w.truncated
+	} else {
+		w.removeWaitLine()
+	}
 	// The wait line is state redrawn in place on every tick (#2121/#2133, user 11-29 「每秒都记一次数」).
 	ok := w.appendEntry(ProgressCardEntry{Kind: ProgressEntryInfo, Text: text}, text, taskPostLive)
 	if ok && len(w.items) > 0 && len(w.entries) > 0 {
 		w.waitText = w.items[len(w.items)-1].Text
 		w.waitFallback = w.entries[len(w.entries)-1]
+		w.lastWaitText = w.waitText
 	}
 	return ok
 }
@@ -596,6 +614,18 @@ func (w *compactProgressWriter) ClearSubAgentWait() bool {
 	}
 	if w.waitText != "" {
 		w.removeWaitLine()
+		if len(w.items) == 0 && len(w.preWaitItems) > 0 {
+			w.items = w.preWaitItems
+			w.entries = w.preWaitEntries
+			w.truncated = w.preWaitTruncated
+		}
+		w.preWaitItems, w.preWaitEntries, w.preWaitTruncated = nil, nil, false
+		if len(w.items) == 0 {
+			// Wait line was the only item on the card (initial wait before the first step).
+			// Keep the card alive so subsequent steps update it (or DropEmpty deletes a
+			// 0-step card) instead of failing renderCard() on an empty payload.
+			return true
+		}
 		if !w.renderCard() {
 			return false
 		}
@@ -660,6 +690,30 @@ func (w *compactProgressWriter) Finalize(state ProgressCardState) bool {
 	}
 	w.state = state
 	w.content = w.payload()
+	if w.content == "" {
+		// Card was opened solely for a transient wait line (ShowSubAgentWait) that was later
+		// cleared by ClearSubAgentWait, and the turn finished with 0 real steps (no tools).
+		// Drop the empty wait card so it never stays stuck at "处理中 第 0 步"; if the platform
+		// cannot delete it, fall back to a finalized payload so its state still flips.
+		if cleaner, ok := w.platform.(PreviewCleaner); ok {
+			callCtx, cancel := w.withAPITimeout()
+			err := authorizedOutput(callCtx, func() error { return cleaner.DeletePreviewMessage(callCtx, w.handle) })
+			cancel()
+			if err == nil {
+				w.handle = nil
+				w.moved = true
+				return true
+			}
+			slog.Debug("progress writer: deleting empty wait card on finalize failed", "platform", w.platform.Name(), "error", err)
+		}
+		if fallback := strings.TrimSpace(w.lastWaitText); fallback != "" {
+			w.content = buildProgressCardPayload(
+				[]ProgressCardEntry{{Kind: ProgressEntryInfo, Text: fallback}},
+				w.truncated, w.agentName, w.lang, w.state,
+				w.steps, int(time.Since(w.startedAt).Seconds()), w.lineLen,
+			)
+		}
+	}
 	if w.content == "" || w.content == w.lastSent {
 		return w.content != ""
 	}

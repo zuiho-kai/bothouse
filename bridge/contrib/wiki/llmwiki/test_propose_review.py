@@ -484,6 +484,28 @@ class ProposeReview(unittest.TestCase):
         self.assertEqual(db.execute("SELECT * FROM ingested").fetchall() + db.execute("SELECT id, n FROM fails").fetchall(), [])
         self.assertIn("job deadline reached", log.call_args.args[0])
 
+    def test_rejected_then_out_of_time_counts_a_failure_so_the_queue_moves_on(self):
+        # #2246: rejected, no time left for the fix round. Uncounted, the same first batch was retried 9 runs
+        # (12-01 15:35 → 12-02 08:17) and 165 sessions waited behind it.
+        db = sqlite3.connect(":memory:")
+        db.executescript("CREATE TABLE ingested(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE fails(id TEXT PRIMARY KEY, n INT, offset INT);"
+                         "CREATE TABLE reviewed(id TEXT PRIMARY KEY, offset INT, at REAL);"
+                         "CREATE TABLE pending_parts(id TEXT PRIMARY KEY, end INT, chunk TEXT, part INT);")
+        items = [dict(id=sid, end=10, path=self.root / (sid + ".jsonl"), title="配置", cwd="/test",
+                      date="2026-11-20", text="USER: 现在配置用新值") for sid in ["aaaaaaaa", "bbbbbbbb"]]
+        def rejected_then_late(*args, **kw):
+            I.REJECT_REASONS.append("quotes given to the user that no USER line of these sessions has")
+            I.OUT_OF_TIME = True
+            return False
+        with patch.object(I, "model_pass", side_effect=rejected_then_late) as passes, patch.object(I, "log") as log, \
+                patch.object(I, "candidates_note", return_value=""), patch.object(I, "reject_streaks") as streaks:
+            I._ingest_batches(db, [I.batches_of([it])[0] for it in items], ["sonnet", "haiku"], False)
+        self.assertEqual(passes.call_count, 1)  # no other engine and no later batch: the time is gone
+        self.assertEqual(db.execute("SELECT id, n FROM fails").fetchall(), [("aaaaaaaa", 1)])
+        streaks.assert_called_once()
+        self.assertIn("counted as a failed batch", " ".join(c.args[0] for c in log.call_args_list))
+
     def test_openai_engine_without_its_settings_is_a_config_error_and_alerts(self):
         db = sqlite3.connect(":memory:")
         db.executescript("CREATE TABLE ingested(id TEXT PRIMARY KEY, offset INT, at REAL);"

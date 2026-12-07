@@ -30,6 +30,10 @@ type quotaCoolingState struct {
 	Lead        *quotaLeadTakeover       `json:"lead,omitempty"`
 	Transfers   map[string]quotaTransfer `json:"transfers,omitempty"`
 	ProbeRound  int                      `json:"probe_round,omitempty"`
+	// CronTrialAt is when a prompt cron job was last let through as the trial of
+	// an exhausted verdict that nothing can probe (cronQuotaTrial). Persisted so
+	// a restart does not release a trial at once.
+	CronTrialAt time.Time `json:"cron_trial_at,omitempty"`
 }
 
 // quotaProbeBackoffBase: 沿用 capacity_retry.go 冷却退避策略基线
@@ -134,6 +138,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 	if ev.Type != EventResult && ev.Type != EventError {
 		return
 	}
+	observeLineHealth(e, ev, session) // #2349: every turn end, every agent type
 	now := time.Now()
 	reset, marked := QuotaExhaustedReset(ev)
 	var report *UsageReport
@@ -649,7 +654,13 @@ func (e *Engine) quotaTick(now time.Time) {
 		e.quotaRestoredLocked(now, "quota recovered: turn answered")
 		return
 	}
-	if st.Until.IsZero() {
+	// An exhaustion with no reset time (Grok gives none) leaves Until zero. It
+	// is still a verdict that holds scheduled runs (cronQuotaExhausted), so the
+	// same probe below has to be able to end it.
+	if st.Until.IsZero() && !(st.ProbeStatus == "exhausted" && st.ProbeScope == targetScope.key()) {
+		return
+	}
+	if st.Until.After(now) && quotaEarlyProbeLocked(e, now, scope) {
 		return
 	}
 	if !st.Until.After(now) {
@@ -831,11 +842,62 @@ func (e *Engine) quotaTick(now time.Time) {
 // gives back the lead a takeover took and announces the recovery. It reports
 // false when the lead could not be restored; the state is kept so the next tick
 // retries. The caller holds quotaMu (and relayManager.quotaMu, as quotaTick).
+// quotaEarlyProbeLocked checks the real quota while a cooldown is still
+// running. A deadline can come from one error line ("Resets in 166h" on
+// 12-03 while `agy usage` showed 72% weekly left), so when the agent can
+// report usage the measured quota wins: from one retry interval
+// (quotaProbeBackoffMax) after the cooldown starts, usable lifts it, any other
+// answer keeps the recorded deadline and retries one interval later. Returns
+// true when the cooldown was lifted.
+func quotaEarlyProbeLocked(e *Engine, now time.Time, scope quotaScope) bool {
+	st := &e.quotaState
+	if _, reportsUsage := e.agent.(UsageReporter); e.quotaProbeFn == nil && (!reportsUsage || !usageReporterAvailable(e.agent)) {
+		return false
+	}
+	if st.NextProbeAt.IsZero() {
+		// A fresh cooldown is the provider's own answer; give it one retry
+		// interval before measuring, so a lagging usage figure cannot undo
+		// the takeover it just caused.
+		st.NextProbeAt = now.Add(quotaProbeBackoffMax)
+		e.saveQuotaLocked()
+		return false
+	}
+	if st.NextProbeAt.After(now) && !st.NextProbeAt.After(now.Add(quotaProbeBackoffMax)) {
+		return false
+	}
+	quotaDomainsMu.Lock()
+	observedUntil := e.domainUntilLocked(st.Scope)
+	quotaDomainsMu.Unlock()
+	usable, _, err := e.probeQuota(e.ctx)
+	quotaDomainsMu.Lock()
+	if st.Scope != "" && !e.domainUntilLocked(st.Scope).Equal(observedUntil) {
+		// Another role reported exhaustion during the probe: newer evidence.
+		quotaDomainsMu.Unlock()
+		return false
+	}
+	if err != nil || !usable {
+		quotaDomainsMu.Unlock()
+		st.NextProbeAt = now.Add(quotaProbeBackoffMax)
+		e.saveQuotaLocked()
+		slog.Info("quota early probe: still cooling", "project", e.name, "until", st.Until, "usable", usable, "err", err)
+		return false
+	}
+	if st.Scope != "" {
+		e.saveDomainLocked(st.Scope, time.Time{})
+	}
+	if account := scope.accountScope().key(); account != st.Scope && e.domainUntilLocked(account).After(now) {
+		e.saveDomainLocked(account, time.Time{})
+	}
+	quotaDomainsMu.Unlock()
+	return e.quotaRestoredLocked(now, "quota early probe: restored")
+}
+
 func (e *Engine) quotaRestoredLocked(now time.Time, event string) bool {
 	st := &e.quotaState
 	st.ProbeRound = 0
 	st.NextProbeAt = time.Time{}
 	st.ProbeStatus = "available"
+	st.CronTrialAt = time.Time{}
 	st.ProbeScope = e.quotaScopeFor(e.agent, modelOf(e.agent)).key()
 	if restored, ok := e.quotaUnwindLeadLocked(now); !ok {
 		return false

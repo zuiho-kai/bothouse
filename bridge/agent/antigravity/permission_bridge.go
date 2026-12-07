@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,7 +141,7 @@ func createAgyConfigOverlay(rootDir string) (string, error) {
 				"hooks": []any{
 					map[string]any{
 						"type":    "command",
-						"command": shellQuote(executable) + " _agy-permission-hook",
+						"command": permissionHookCommandForOS(executable, runtime.GOOS),
 						"timeout": 86400,
 					},
 				},
@@ -182,6 +183,14 @@ func mirrorDirectoryEntries(sourceDir, targetDir string, skip map[string]bool) e
 		}
 	}
 	return nil
+}
+
+func permissionHookCommandForOS(executable, goos string) string {
+	if goos == "windows" {
+		// agy runs hooks.json commands through cmd.exe on Windows, which requires double quotes.
+		return `"` + executable + `" _agy-permission-hook`
+	}
+	return shellQuote(executable) + " _agy-permission-hook"
 }
 
 func shellQuote(value string) string {
@@ -293,10 +302,13 @@ func (b *agyPermissionBridge) handleConnection(conn net.Conn) {
 }
 
 func formatAgyToolInput(input map[string]any) string {
-	if command, _ := input["CommandLine"].(string); strings.TrimSpace(command) != "" {
-		return command
+	// Extract single-line command/path keys first so step summaries do not truncate at "{\n".
+	for _, key := range []string{"CommandLine", "Path", "TargetFile", "AbsolutePath", "FilePath", "Query", "Url"} {
+		if v, _ := input[key].(string); strings.TrimSpace(v) != "" {
+			return v
+		}
 	}
-	data, err := json.MarshalIndent(input, "", "  ")
+	data, err := json.Marshal(input)
 	if err != nil {
 		return fmt.Sprintf("%v", input)
 	}

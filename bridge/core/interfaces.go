@@ -138,6 +138,12 @@ type ChannelReplyGuidanceProvider interface {
 	ChannelReplyGuidance() string
 }
 
+// LocalDSHRoomResolver maps a bridge session key to the native DSH room it
+// belongs to, when the platform connection is the local DSH gateway.
+type LocalDSHRoomResolver interface {
+	LocalDSHRoomID(sessionKey string) string
+}
+
 // PlatformPromptInjector is an optional interface for agents that can receive
 // platform-specific prompt fragments (e.g., formatting instructions).
 // The engine calls this before StartSession when the platform provides formatting.
@@ -313,6 +319,13 @@ This sends a message to the target bot and waits for its response (printed to st
 The conversation is visible in the group chat and each bot maintains its own relay session.
 
 Environment variables CC_PROJECT and CC_SESSION_KEY are already set, so the relay knows which group chat to use.
+
+### Proactive level (how often you reach out on your own)
+When the user says in a chat how often you should reach out on your own — e.g. 「少发点」「别老找我」「只有要我拍板再叫我」「关掉主动消息」「多跟我说说」「恢复正常」 — run:
+
+  bothouse proactive level <关|少|正常|多>
+
+关 = scheduled watching stops messaging this chat; 少 = only when the user must decide or something broke; 正常 = default; 多 = speak whenever a watched thing changes. Then confirm in one line, quoting the "means" from the output, and say the scheduled tasks themselves are not cancelled. ` + "`bothouse proactive level`" + ` with no level shows the current one.
 
 ### Silent reply (suppress delivery)
 If the current turn warrants no user-visible response — e.g. a scheduled trigger
@@ -685,6 +698,16 @@ type ProviderConfig struct {
 	// APIFormat = "openai_chat": the upstream only speaks Chat Completions;
 	// agents reach it through the local converter (ForProtocol, protoconv.go).
 	APIFormat string
+}
+
+// AccountHomeSwitcher is an optional interface for agents whose CLI keeps its login in a directory
+// it can be pointed at (Claude Code: CLAUDE_CONFIG_DIR, Codex: CODEX_HOME). #2230: one CLI, several
+// logged-in accounts, each in its own directory; "" = the CLI's own default login, left untouched.
+type AccountHomeSwitcher interface {
+	AccountHome() string
+	SetAccountHome(dir string)
+	// AccountHomeOption is the agent option that keeps the directory in config.toml.
+	AccountHomeOption() string
 }
 
 // ProviderSwitcher is an optional interface for agents that support multiple API providers.

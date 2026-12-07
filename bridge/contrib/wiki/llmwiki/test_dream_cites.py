@@ -92,8 +92,8 @@ class DreamSplit(OldBudget):
         self.page(rel, "## 关键事实\n" + old_days + "\n## 待办\n- 明早待办（2026-10-01 反思，a 类）：旧待办")
         self.page('tooling/rule-candidates.md', '## 待办\n- x')
         refs = {'U1': ('10-21', 'aaaaaaaa', '别乱加。后面')}
-        ans = ('{"钱": {"问题": "贵", "来源": "U1", "根因": "长会话", "改法": [{"类": "a", "内容": "切会话"}, '
-               '{"类": "b", "内容": "加规则", "规则": "CLAUDE.md/干活"}]}, "慢": {"无": true}, "返工": [{"无法判断": "缺数据"}], '
+        ans = ('{"钱": {"问题": "贵", "来源": "U1", "根因": "长会话", "改法": [{"类": "a", "内容": "切会话", "旧决定": "无"}, '
+               '{"类": "b", "内容": "加规则", "规则": "CLAUDE.md/干活", "旧决定": "无"}]}, "慢": {"无": true}, "返工": [{"无法判断": "缺数据"}], '
                '"昨日对照": "无对照"}')
         with mock.patch.object(I, 'dream_page', return_value='tooling/rule-candidates.md'):
             self.assertEqual(I.reflect_render(ans, '2026-10-21', refs, rel), '')
@@ -175,7 +175,7 @@ class DreamSplit(OldBudget):
         self.page(rel, "## 关键事实\n## 待办\n")
         refs = {f'U{k}': ('10-21', f'{k:08x}', '长' * 150) for k in range(1, 25)}
         item = lambda n: {"问题": "问题" * 20, "来源": "、".join(f"U{k}" for k in range(n, n + 6)), "根因": "根因",
-                          "改法": [{"类": "a", "内容": "改" * 60}]}
+                          "改法": [{"类": "a", "内容": "改" * 60, "旧决定": "无"}]}
         ans = json.dumps({"钱": item(1), "慢": item(7), "返工": item(13), "答应了没做": item(19)}, ensure_ascii=False)
         self.assertEqual(I.reflect_render(ans, '2026-10-21', refs, rel), '')
         text = (self.w / rel).read_text()
@@ -260,7 +260,7 @@ class ReviewFixes(OldBudget):
             if not any('$12.34' in w for w in I.wrap(head + "（来源：s）；根因：r")):
                 break
         logical = {}
-        ans = self.ans(钱={"问题": head[len("  - 钱："):], "来源": "s", "根因": "r", "改法": [{"类": "a", "内容": long}]})
+        ans = self.ans(钱={"问题": head[len("  - 钱："):], "来源": "s", "根因": "r", "改法": [{"类": "a", "内容": long, "旧决定": "无"}]})
         self.assertEqual(I.reflect_render(ans, '2026-10-21', {}, self.RP, pack, logical), '')
         page = self.text(self.RP)
         self.assertIn('改成 3 次', page)
@@ -295,7 +295,7 @@ class ReviewFixes(OldBudget):
         self.assertIn('[rule-candidates](rule-candidates.md)', self.text('tooling/README.md'))
         self.assertEqual(I.lint.frontmatter(text).keys() >= {'name', 'description', 'scope'}, True)
         (self.w / self.RC).unlink()  # reflect's b-class fix creates it too instead of dropping the candidate
-        ans = self.ans(钱={"问题": "p", "来源": "s", "根因": "r", "改法": [{"类": "b", "内容": "加规则"}]})
+        ans = self.ans(钱={"问题": "p", "来源": "s", "根因": "r", "改法": [{"类": "b", "内容": "加规则", "旧决定": "无"}]})
         self.assertEqual(I.reflect_render(ans, '2026-10-21', {}, self.RP, ''), '')
         self.assertIn('是否把「加规则」加进 常驻规则', self.text(self.RC))
 
@@ -337,8 +337,8 @@ class ReviewFixes(OldBudget):
 
     # M7
     def test_m7_loose_json_shapes_keep_their_evidence(self):
-        ans = self.ans(钱={"问题": "p", "来源": ["s1", "s2"], "根因": "r", "改法": "改成重试"}, 慢="等太久",
-                       返工={"问题": "q", "来源": "s", "根因": "r", "改法": {"类": "b", "内容": "草稿", "规则": ["CLAUDE.md", "干活"]}})
+        ans = self.ans(钱={"问题": "p", "来源": ["s1", "s2"], "根因": "r", "改法": {"内容": "改成重试", "旧决定": "无"}}, 慢="等太久",
+                       返工={"问题": "q", "来源": "s", "根因": "r", "改法": {"类": "b", "内容": "草稿", "规则": ["CLAUDE.md", "干活"], "旧决定": "无"}})
         self.assertEqual(I.reflect_render(ans, '2026-10-21', {}, self.RP, ''), '')
         page = self.text(self.RP)
         self.assertIn('改法 a：改成重试', page)
@@ -346,7 +346,7 @@ class ReviewFixes(OldBudget):
         self.assertIn('（来源：s1、s2）', page)
         self.assertIn('慢：无法判断（没有可核对的来源）', page)  # a bare string has no source (R2)
         self.assertIn('改法 b：草稿', page)
-        nested = self.ans(慢={"问题": [{"问题": "等太久", "来源": "s", "根因": "r", "改法": [{"类": "a", "内容": "加超时"}]}]})
+        nested = self.ans(慢={"问题": [{"问题": "等太久", "来源": "s", "根因": "r", "改法": [{"类": "a", "内容": "加超时", "旧决定": "无"}]}]})
         self.assertEqual(I.reflect_render(nested, '2026-10-22', {}, self.RP, ''), '')
         self.assertIn('  - 慢：等太久（来源：s）；根因：r', self.text(self.RP))
         refs = {'U3': ('10-21', 'aaaaaaaa', '别乱加')}
@@ -384,7 +384,7 @@ class ReviewFixes(OldBudget):
 
     def test_reflect_item_without_source_is_unsure(self):
         rel = 'tooling/daily-reflection.md'
-        ans = '{"钱": {"问题": "贵", "来源": "aaaaaaaa「编的」", "根因": "x", "改法": "切会话"}, "昨日对照": "无对照"}'
+        ans = '{"钱": {"问题": "贵", "来源": "aaaaaaaa「编的」", "根因": "x", "改法": {"内容": "切会话", "旧决定": "无"}}, "昨日对照": "无对照"}'
         with mock.patch.object(I, 'dream_page', return_value='tooling/rule-candidates.md'):
             self.assertEqual(I.reflect_render(ans, '2026-10-21', {}, rel), '')
         text = (self.w / rel).read_text()

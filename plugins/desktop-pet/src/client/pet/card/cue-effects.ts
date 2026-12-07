@@ -138,7 +138,6 @@ export function createCueEffects(rt: CueEffectsRuntime) {
       log('pet=' + cfg.id + ' ' + (prevWorkStateRef.current ?? 'null') + '->' + workStatus.state + '    ' + name);
       const stateChanged = prevWorkStateRef.current !== workStatus.state;
       prevWorkStateRef.current = workStatus.state;
-      hub.stopMotion();
       // 气泡文本：任务详情优先，否则从 workStatusTexts[档位] 随机抽一句。
       const textGroup = Array.isArray(cfg.workStatusTexts) ? cfg.workStatusTexts[idx] : undefined;
       const configuredText =
@@ -150,6 +149,8 @@ export function createCueEffects(rt: CueEffectsRuntime) {
       const terminal = workStatus.state === 'success' || workStatus.state === 'error';
       // 只在状态变化时点亮或收起气泡：同状态后续 tick 不重新点亮已自动收起的终态气泡。
       if (stateChanged) hub.bubbles.lightWork(terminal);
+      if (!stateChanged && !terminal) return;
+      hub.stopMotion();
       // 循环语义：终态播一遍；非终态单候选无限循环，多候选播一遍后由播完判定轮换。
       const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
       card.actions.setOnce(terminal || rotating);

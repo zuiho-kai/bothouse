@@ -16,6 +16,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/chenhg5/cc-connect/core"
+
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
 func init() {
@@ -61,6 +63,8 @@ type Agent struct {
 	defaultModelMu     sync.Mutex
 	defaultModel       string
 	defaultModelReadAt time.Time
+
+	liveModels liveModelCatalog // last ChatGPT model catalog, see fetchModelsFromChatGPT
 }
 
 func New(opts map[string]any) (core.Agent, error) {
@@ -287,6 +291,13 @@ func (a *Agent) AvailableModels(ctx context.Context) []core.ModelOption {
 	if models := a.configuredModels(); len(models) > 0 {
 		return models
 	}
+	// Without a bridge-side provider the agent runs on its CODEX_HOME login;
+	// ask ChatGPT for the current catalog instead of the stale on-disk cache.
+	if !a.hasActiveProvider() {
+		if models := a.fetchModelsFromChatGPT(ctx); len(models) > 0 {
+			return models
+		}
+	}
 	if models := a.fetchModelsFromAPI(ctx); len(models) > 0 {
 		return models
 	}
@@ -350,6 +361,12 @@ func isCodexChatModel(id string) bool {
 		return true
 	}
 	return false
+}
+
+func (a *Agent) hasActiveProvider() bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.activeIdx >= 0 && a.activeIdx < len(a.providers)
 }
 
 func (a *Agent) fetchModelsFromAPI(ctx context.Context) []core.ModelOption {
@@ -752,10 +769,7 @@ func codexSkillDirs(workDir, explicitCodexHome string) []string {
 	homeDir, _ := os.UserHomeDir()
 	codexHome := strings.TrimSpace(explicitCodexHome)
 	if codexHome == "" {
-		codexHome = strings.TrimSpace(os.Getenv("CODEX_HOME"))
-	}
-	if codexHome == "" && homeDir != "" {
-		codexHome = filepath.Join(homeDir, ".codex")
+		codexHome = codexhome.Dir()
 	}
 
 	projectDirs := walkUpCodexProjectSkillDirs(workDir, homeDir)
@@ -846,13 +860,9 @@ func (a *Agent) ProjectMemoryFile() string {
 }
 
 func (a *Agent) GlobalMemoryFile() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	codexHome := os.Getenv("CODEX_HOME")
+	codexHome := codexhome.Dir()
 	if codexHome == "" {
-		codexHome = filepath.Join(homeDir, ".codex")
+		return ""
 	}
 	return filepath.Join(codexHome, "AGENTS.md")
 }
@@ -968,3 +978,19 @@ func (a *Agent) PermissionModes() []core.PermissionModeInfo {
 // SupportsMidTurnInput reports whether Send during a running turn is folded into that turn.
 // Only the app-server backend can (turn/steer); codex exec would start a second process.
 func (a *Agent) SupportsMidTurnInput() bool { return a.backend == "app_server" }
+
+// AccountHome implements core.AccountHomeSwitcher (#2230): the account's CODEX_HOME ("" = the default login).
+func (a *Agent) AccountHome() string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.codexHome
+}
+
+// SetAccountHome points the sessions started from now on at another CODEX_HOME.
+func (a *Agent) SetAccountHome(dir string) {
+	a.mu.Lock()
+	a.codexHome = strings.TrimSpace(dir)
+	a.mu.Unlock()
+}
+
+func (a *Agent) AccountHomeOption() string { return "codex_home" }

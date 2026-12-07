@@ -12,10 +12,29 @@ const PERMISSION_PRESETS = ['read-only', 'workspace-write', 'danger-full-access'
 const MAX_PERSONA = 4000;
 const RESERVED = new Set(['owner', 'user', 'system']);
 const MODEL_LIST_TIMEOUT_MS = 5_000;
-/** Local CLI agents a member may run as (task spec 2026-10-23: cli: 'claude' | 'codex' | 'gemini'). */
-export const CLIS = ['claude', 'codex', 'gemini'];
-/** A CLI member's automatic name (also the name it is given when seeded on the first start). */
-export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex', gemini: 'Gemini' };
+/**
+ * Local CLI agents a member may run as (task spec 2026-10-23: cli: 'claude' | 'codex' | 'gemini'). #2279 (user
+ * 12-03「应该是codex cli和antigravity cli吧」): Antigravity CLI (`agy`, the bridge's agent_type antigravity) too;
+ * the defaults are Claude Code, Codex CLI, Antigravity CLI. Gemini CLI stays here so its adapter and an old member keep
+ * working, but it is not added by itself nor listed (user 12-06「接入代码先保留吧 只是不展示了」, AUTO_CLIS).
+ */
+export const CLIS = ['claude', 'codex', 'antigravity', 'gemini'];
+// #2380: the CLIs that join the channel by themselves once installed (logged in or not). DSH CLI is found by the
+// bridge (its agent type dsh, also inside the DSH desktop app), not by a PATH lookup like CLIS; it joined the
+// guide's four on 12-04 but stayed off this list, so it waited for 连接 while Gemini CLI joined by itself (Gemini CLI no longer does, 12-06).
+export const AUTO_CLIS = [...CLIS.filter(cli => cli !== 'gemini'), 'dsh'];
+/** A CLI member's automatic name (also the name it is given when seeded on the first start): the product's own name. */
+export const CLI_NAMES = { claude: 'Claude Code', codex: 'Codex CLI', antigravity: 'Antigravity CLI', gemini: 'Gemini CLI' };
+/**
+ * #2351: every CLI bothouse has an adapter for (the bridge's own list, `bothouse setup supported`, filled in by
+ * the plugin at start): cli id → { agent_type, label, bins, install }. CLIS above stay the ones added by themselves;
+ * the others are added with the page's 连接 button.
+ */
+export const SUPPORTED = new Map();
+/** Name a CLI's member gets: the product's own name; DSH's CLI is called DSH CLI so it never meets the DSH member. */
+export const supportedName = (cli, label) => cli === 'dsh' ? 'DSH CLI' : String(label).replace(/\s*\(.*\)\s*$/, '');
+export const isCli = cli => CLIS.includes(cli) || SUPPORTED.has(cli);
+const spacedNames = () => new Set(Object.values(CLI_NAMES));
 
 /** Store row → the member shape DshMembers and the hub use. */
 export function rowToMember(row) {
@@ -183,7 +202,7 @@ export class Roster {
   /**
    * Plugin-only installs (`dsh plugin add bothouse-dsh`) have no setup wizard: on the very first start,
    * with no member ever stored, add a DSH member (DSH's own default model, no persona) and one member per
-   * local CLI found (Claude Code / Codex / Gemini), so the channel works with one click (user 11-19「一键就能装上
+   * local CLI found (Claude Code / Codex CLI / Antigravity CLI), so the channel works with one click (user 11-19「一键就能装上
    * 自动识别用户本地的cli…人设 名字 头像啥的都进阶玩法」). Avatars stay empty: the page draws each one's
    * software icon from its cli / name (client avatars.ts matchAvatarSlug). The DSH member is the primary role.
    * Runs once (marker file); a channel that ever had members, or the wizard's roles, is left alone.
@@ -200,7 +219,12 @@ export class Roster {
     if (this.store.db.prepare('SELECT COUNT(*) AS n FROM members').get().n === 0) {
       let found = [];
       try { found = await detect(); } catch (error) { logger?.warn?.('conest-collab: CLI detection failed: %s', error?.message ?? error); }
-      const wanted = [...(dsh ? [{ name: 'DSH' }] : []), ...CLIS.filter(cli => found.some(c => c.cli === cli)).map(cli => ({ name: CLI_NAMES[cli], cli }))];
+      // #2190 审查 4: the first one added becomes the primary role and the channels' default replier, so a
+      // logged-in CLI goes before one whose login is unknown, and that before one not logged in (same order
+      // as the wizard, bridge/core/setup_wizard.go); otherwise CLIS order.
+      const rank = cli => ({ logged_in: 0, not_logged_in: 2 })[found.find(c => c.cli === cli)?.login] ?? 1;
+      const clis = AUTO_CLIS.filter(cli => found.some(c => c.cli === cli)).sort((a, b) => rank(a) - rank(b));
+      const wanted = [...(dsh ? [{ name: 'DSH' }] : []), ...clis.map(cli => ({ name: CLI_NAMES[cli], cli }))];
       let lead;
       for (const w of wanted) {
         try {
@@ -218,6 +242,8 @@ export class Roster {
         for (const room of this.store.rooms()) if (room.kind === 'chat' && this.store.leadId(room.id) === null) this.store.setLead(room.id, lead.id);
       }
     }
+    // #2190 审查 9: nothing added (no CLI on this machine yet): no marker, so the CLI installed later is still found.
+    if (added.length === 0 && this.store.db.prepare('SELECT COUNT(*) AS n FROM members').get().n === 0) return added;
     writeFileSync(markerPath, JSON.stringify({ added, at: new Date().toISOString() }) + '\n', { mode: 0o600 });
     return added;
   }
@@ -270,6 +296,11 @@ export class Roster {
     return member;
   }
 
+  /** #2282: the CLIs whose member the user removed from the page: detection does not add them back. */
+  removedClis() {
+    return new Set(this.store.db.prepare("SELECT DISTINCT cli FROM members WHERE removed = 1 AND source = 'ui' AND cli IS NOT NULL").all().map(r => r.cli));
+  }
+
   remove(id) {
     const existing = this.store.member(id);
     if (existing === undefined || existing.removed) throw new CollabError('member-missing', `member ${id} does not exist`);
@@ -314,8 +345,10 @@ export class Roster {
         for (let n = 2; used.has(name.toLowerCase()); n++) name = `${backend}-${n}`;
       }
     }
-    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !/^Claude Code(?:-\d+)?$/.test(name))) {
-      throw new CollabError('invalid', `name must be 1-${MAX_NAME} characters without spaces (except Claude Code), @ or <>`);
+    // A spaced name is allowed only as a CLI's own product name (Claude Code, Codex CLI…; #2279 user 12-03「写清楚」):
+    // @-mentions match the whole name (cloudweb.mjs mentionsMember, bridge cloud-web mentions.go, longest first).
+    if (!name || name.length > MAX_NAME || /[@<>\r\n\t]/.test(name) || (/\s/.test(name) && !spacedNames().has(name.replace(/-\d+$/, '')))) {
+      throw new CollabError('invalid', `name must be 1-${MAX_NAME} characters without spaces (except ${Object.values(CLI_NAMES).join(', ')}), @ or <>`);
     }
     const rooms = input?.rooms ?? [];
     // A private chat holds exactly its one member (hub.membersInRoom), so listing it here would
@@ -334,7 +367,7 @@ export class Roster {
     if (input?.cli != null) {
       // A local CLI member brings its own model; no provider route to check.
       const cli = String(input.cli);
-      if (!CLIS.includes(cli)) throw new CollabError('invalid', `cli must be one of ${CLIS.join(', ')}`);
+      if (!isCli(cli)) throw new CollabError('invalid', `cli must be one of ${[...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ')}`);
       // Tool approval tier: one of DSH's permission presets; absent = DSH's default (cli-member.mjs).
       const preset = input.permissionPreset == null || input.permissionPreset === '' ? undefined : String(input.permissionPreset);
       if (preset !== undefined && !PERMISSION_PRESETS.includes(preset)) throw new CollabError('invalid', `permissionPreset must be one of ${PERMISSION_PRESETS.join(', ')}`);

@@ -115,6 +115,8 @@ type FileAttachment struct {
 	MimeType string // e.g. "application/pdf", "text/plain"
 	Data     []byte // raw file bytes
 	FileName string // original filename
+
+	sum string // content hash of the original, set while a task posts it (team_posted_media.go)
 }
 
 // SaveFilesToDisk saves file attachments to disk and returns the list of
@@ -422,6 +424,9 @@ type Message struct {
 	voiceMarked bool
 	Mentioned   bool // maomao fork: user explicitly @-mentioned the bot (input to the gate)
 	FromBot     bool // maomao fork: sent by a teammate bot; without Mentioned it is context only
+	// Guest (#2186): a friend a channel host let in (cloud_web gateway vouches). Talks to roles like
+	// anyone, but runs no commands and cannot answer a permission prompt (engine.go handleMessage).
+	Guest bool
 	// AddressedElsewhere: a person's message that @-s other members and not this bot, so an
 	// "allow"/"deny" in it answers their permission prompts, not this bot's (#1662, cloud_web).
 	AddressedElsewhere bool
@@ -516,6 +521,13 @@ type Message struct {
 	// response (2026-11-24 bf8654ba: Sydney admission timed out, the run was held, the job said
 	// "produced an empty response").
 	capacityHeld bool
+
+	// turnEnd: this turn's session history as it stood when the turn ended, taken
+	// before a queued `session new --after-turn` clears it. A cron job judges
+	// "replied or empty" from this, not from the live session (2026-12-04 3ef8b484:
+	// the review went out, the reset emptied the history, the job said "produced an
+	// empty response").
+	turnEnd *turnEndSnapshot
 }
 
 // EventType distinguishes different kinds of agent output.
@@ -530,6 +542,7 @@ const (
 	EventError             EventType = "error"              // error occurred
 	EventPermissionRequest EventType = "permission_request" // agent requests permission via stdio protocol
 	EventThinking          EventType = "thinking"           // thinking/processing status
+	EventActivity          EventType = "activity"           // status-only thinking, or tool activity when ToolName is set
 )
 
 // UserQuestion represents a structured question from AskUserQuestion.
@@ -565,7 +578,7 @@ type Event struct {
 	// summaries; the remaining suffix is new text. Zero keeps Content as a
 	// standalone final answer/rewrite/error, or uses EventText when Content is empty.
 	StreamedContentBytes int
-	ToolName             string         // populated for EventToolUse, EventPermissionRequest
+	ToolName             string         // tool display name or status-only activity name
 	ToolInput            string         // human-readable summary of tool input
 	ToolInputRaw         map[string]any // raw tool input (for EventPermissionRequest, used in allow response)
 	ToolResult           string         // populated for EventToolResult
@@ -601,6 +614,9 @@ const MetaResultIsError = "result_is_error"
 // MetaContextCompacted marks an Event (Metadata key, bool) reporting that the
 // agent compacted its context (maomao fork).
 const MetaContextCompacted = "context_compacted"
+
+// MetaToolIdentifier preserves a tool's structured name when ToolName is a generic display label.
+const MetaToolIdentifier = "tool_identifier"
 
 // MetaModelRetry marks an Event (Metadata key, string: the agent's retry message) sent when the
 // agent has sat in its own model retry for a while with nothing else to show (#1536: codex backing
@@ -668,4 +684,12 @@ type AgentSessionInfo struct {
 	MessageCount int
 	ModifiedAt   time.Time
 	GitBranch    string
+}
+
+// steersWork (#2186 二审 P1-2): a person the bridge answers to — not a teammate bot and not a
+// guest a host let in. Only such a sender can stop or redirect turns, answer a workspace [ask],
+// hand words into a running workspace, run commands or finish a pending config step. A guest
+// only talks; every control path checks this one predicate instead of FromBot alone.
+func (m *Message) steersWork() bool {
+	return m != nil && !m.FromBot && !m.Guest
 }

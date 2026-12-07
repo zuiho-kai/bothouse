@@ -184,6 +184,19 @@ func (e *Engine) selectSessionModel(key, model string) (string, error) {
 // queued switch and the selection to restore are saved in one write (review #2076 item 1): a failed
 // write leaves neither, so a give-back never finds a switch without the selection it replaces.
 func (e *Engine) QueueHandoffModelSwitch(ctx context.Context, key, model, effort string) ModelSwitchResult {
+	return queueHandoffModelSwitch(e, ctx, key, model, effort, false)
+}
+
+// QueueHandoffModelSwitchBehindTurn is QueueHandoffModelSwitch for a caller whose wake-up turn runs
+// after the turn now running (ws-handoff: its timer wake never injects into a running turn, it waits
+// for the lock and starts its own fresh turn, which applies the queued switch). #2410: refusing
+// there sent "叫醒失败" for a task whose workspace was still finishing its parked turn (12-05 23:19,
+// #2407), though the wake would have run on the right model right after.
+func QueueHandoffModelSwitchBehindTurn(e *Engine, ctx context.Context, key, model, effort string) ModelSwitchResult {
+	return queueHandoffModelSwitch(e, ctx, key, model, effort, true)
+}
+
+func queueHandoffModelSwitch(e *Engine, ctx context.Context, key, model, effort string, behindTurn bool) ModelSwitchResult {
 	agent, _ := e.sessionContextForKey(key)
 	p, res := e.resolveModelSwitch(ctx, key, agent, model, effort)
 	if !res.OK {
@@ -192,7 +205,7 @@ func (e *Engine) QueueHandoffModelSwitch(ctx context.Context, key, model, effort
 	// Review #2076 item 3: a switch applies when a turn starts (processInteractiveMessageWith →
 	// applyPendingSwitchOnAgent). While a turn runs, a forward is injected into it or queued and
 	// drained into the same process, so it would reach the old model. Refuse instead of pretending.
-	if e.sessionTurnRunning(key) {
+	if !behindTurn && e.sessionTurnRunning(key) {
 		return ModelSwitchResult{Message: "the workspace is in the middle of a turn: a model picked now would only start with its next fresh turn, and this message would reach the model running now. Not switched: forward without --model, or pick the model after this turn ends"}
 	}
 	if err := e.queueHandoffSwitch(key, p); err != nil {

@@ -21,8 +21,10 @@ work_dir say which session log to read. Nothing is written and no bot is disturb
   antigravity  only whether the newest conversation file changed recently (it is protobuf in sqlite)
   others       not supported yet (the bot is listed as such)
 
-Config: --config, else $CC_CONNECT_CONFIG, else ./config.toml, else ~/.bothouse/config.toml (bothouse's own
-order), else config.toml in the data dir this script is installed under (<data_dir>/tools/peek.py).
+Config: --config, else $CC_CONFIG_PATH / $BOTHOUSE_CONFIG / $CC_CONNECT_CONFIG, else
+$BOTHOUSE_DATA_DIR / $GATE_SETUP_DIR / $CC_DATA_DIR (<dir>/config.toml or <dir>/../config.toml),
+else ./config.toml, else the instance this script is installed under (<data_dir>/config.toml or
+<data_dir>/../config.toml), else ~/.bothouse/config.toml (or ~/.cc-connect/config.toml).
 """
 import glob
 import json
@@ -45,10 +47,32 @@ OPEN_TURN_SECS = 900  # 沿用原版 peek：最后活动 15 分钟内算「还�
 
 # ---- config → bots ----
 
+def _config_in_data_dir(d):
+    d = os.path.abspath(os.path.expanduser(d))
+    return (os.path.join(d, "config.toml"), os.path.join(os.path.dirname(d), "config.toml"))
+
+
 def config_path(explicit=None):
-    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    for p in (explicit, os.environ.get("CC_CONNECT_CONFIG"), "config.toml",
-              os.path.join(HOME, ".bothouse" if os.path.exists(os.path.join(HOME, ".bothouse")) or not os.path.isdir(os.path.join(HOME, ".cc-connect")) else ".cc-connect", "config.toml"), os.path.join(here, "config.toml")):
+    if explicit:
+        p = os.path.expanduser(explicit)
+        return p if os.path.isfile(p) else None
+    home = os.path.expanduser("~")
+    script = os.path.realpath(__file__)
+    here = os.path.dirname(os.path.dirname(script))
+    candidates = [
+        os.path.expanduser(os.environ[k])
+        for k in ("CC_CONFIG_PATH", "BOTHOUSE_CONFIG", "CC_CONNECT_CONFIG")
+        if os.environ.get(k)
+    ]
+    for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR"):
+        if os.environ.get(k):
+            candidates.extend(_config_in_data_dir(os.environ[k]))
+    candidates.append("config.toml")
+    if os.path.basename(os.path.dirname(script)) == "tools":
+        candidates.extend(_config_in_data_dir(here))
+    default_dir = ".bothouse" if os.path.exists(os.path.join(home, ".bothouse")) or not os.path.isdir(os.path.join(home, ".cc-connect")) else ".cc-connect"
+    candidates.append(os.path.join(home, default_dir, "config.toml"))
+    for p in candidates:
         if p and os.path.isfile(p):
             return p
     return None
@@ -343,13 +367,62 @@ def session_for(bot):
 STEPS = {"claudecode": claude_steps, "codex": codex_steps, "dsh": dsh_steps}
 
 
-def summarize(bot):
+def _iso_check(cfg_file, bot, log_path):
+    """True when CC_PROJECT is denied access to the channel/session currently in log_path."""
+    viewer = (os.environ.get("CC_PROJECT") or "").strip()
+    if not viewer or not log_path:
+        return False
+    import importlib.util
+    base = os.path.dirname(os.path.abspath(cfg_file)) if cfg_file else ""
+    cands = [os.path.expanduser(os.environ[k]) for k in ("GATE_DIR",) if os.environ.get(k)]
+    cands += [os.path.join(os.path.expanduser(os.environ[k]), "gate")
+              for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR") if os.environ.get(k)]
+    if base:
+        cands += [os.path.join(base, "gate"), os.path.join(base, "data", "gate")]
+    cands.append(os.path.join(HOME, ".bothouse", "gate"))
+    dp = next((os.path.join(g, "datadir.py") for g in cands if os.path.isfile(os.path.join(g, "datadir.py"))), None)
+    dd = None
+    if dp:
+        spec = importlib.util.spec_from_file_location("_iso_datadir", dp)
+        dd = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(dd)
+    if dd is None or not dd.isolation_rules():
+        return False
+    sid = os.path.splitext(os.path.basename(log_path))[0]
+    iso_sids = dd.isolated_session_ids(viewer)
+    if any(s == sid or (len(s) >= 8 and s in sid) for s in iso_sids):
+        return True
+    if bot.get("kind") == "codex":
+        meta_id = str((first_row(log_path).get("payload") or {}).get("id") or "")
+        if meta_id and meta_id in iso_sids:
+            return True
+    cids = dd.denied_channel_ids(viewer)
+    if cids:
+        try:
+            with open(log_path, "rb") as fh:
+                prev = ""
+                while True:
+                    chunk = fh.read(131072)
+                    if not chunk:
+                        break
+                    txt = prev + chunk.decode("utf-8", errors="ignore")
+                    if dd.is_text_isolated(txt, viewer):
+                        return True
+                    prev = txt[-512:]
+        except OSError:
+            pass
+    return False
+
+
+def summarize(bot, cfg_file=None):
     name, k = bot["label"], bot["kind"]
     if k not in STEPS and k != "antigravity":
         return f"[{name}] {k}: not supported yet"
     p = session_for(bot)
     if not p:
         return f"[{name}] no session log found"
+    if _iso_check(cfg_file, bot, p):
+        return f"[{name}] (isolated channel)"
     if k == "antigravity":
         return f"[{name}] conversation file written {ago(os.path.getmtime(p))} (no step details for {k})"
     steps = STEPS[k](p)
@@ -365,11 +438,14 @@ def summarize(bot):
     return f"[{name}] last action {ago(last[0]) if last[0] else '?'}{state} | last two: {tail}"
 
 
-def detail(bot, n):
+def detail(bot, n, cfg_file=None):
     name, k = bot["label"], bot["kind"]
     p = session_for(bot)
     if not p:
         print(f"{name}: no session log found" + ("" if k in STEPS or k == "antigravity" else f" ({k} not supported yet)"))
+        return
+    if _iso_check(cfg_file, bot, p):
+        print(f"{name}: hidden (isolated channel)")
         return
     print(f"== {name} ({k}) {p}")
     if k not in STEPS:
@@ -407,7 +483,8 @@ def main(argv):
                 cfg = v
     path = config_path(cfg)
     if not path:
-        print("no bothouse config.toml found (pass --config <file> or set CC_CONNECT_CONFIG)", file=sys.stderr)
+        msg = f"{cfg} not found" if cfg else "no bothouse config.toml found (pass --config <file> or set CC_CONFIG_PATH)"
+        print(msg, file=sys.stderr)
         return 2
     bots = load_bots(path)
     if not bots:
@@ -419,10 +496,10 @@ def main(argv):
             names = " / ".join(b["label"] if b["label"] == b["name"] else f"{b['label']} ({b['name']})" for b in bots)
             print(f"no bot called {args[0]!r}; bots: {names}", file=sys.stderr)
             return 2
-        detail(bot, n)
+        detail(bot, n, path)
     else:
         for b in bots:
-            print(summarize(b))
+            print(summarize(b, path))
     return 0
 
 

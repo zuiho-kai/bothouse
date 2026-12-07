@@ -1,0 +1,286 @@
+// @vitest-environment jsdom
+// #2404: the old page's 新手引导 and 安装/登录 moved into the React channel page (guide/).
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
+import type { ChannelMember, ChannelMessage, ChannelSnapshot } from '../src/client/channel-source.ts'
+import { createCliGuide, NO_GUIDE, type CliCheck, type GuideActions, type GuideData } from '../src/client/guide/cli-source.ts'
+import { COLLAPSED_KEY } from '../src/client/guide/useGuide.tsx'
+import { zh } from '../src/client/locales.ts'
+
+beforeEach(() => { localStorage.clear() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
+  .reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key]))
+const me = { id: 'me', name: '我', kind: 'human', online: true } as ChannelMember
+const check: CliCheck = {
+  clis: [{ cli: 'claude', installed: true, login: 'logged_in' }, { cli: 'codex', installed: true, login: 'not_logged_in' }],
+  all: [
+    { cli: 'claude', installed: true, login: 'logged_in', label: 'Claude Code', install: 'npm i -g @anthropic-ai/claude-code' },
+    { cli: 'codex', installed: true, login: 'not_logged_in', label: 'Codex CLI', install: 'npm i -g @openai/codex' },
+    { cli: 'antigravity', installed: false, login: null, label: 'Antigravity CLI', install: 'curl -fsSL https://antigravity.google/install.sh | sh' },
+    { cli: 'dsh', installed: true, login: 'not_logged_in', label: 'DSH CLI', install: 'npm i -g dsh' },
+    { cli: 'opencode', installed: false, login: null, label: 'OpenCode', install: 'npm i -g opencode-ai' },
+    { cli: 'kimi', installed: false, login: null, label: 'Kimi CLI', install: 'uv tool install kimi-cli' },
+  ],
+}
+const ready: GuideData = { ...NO_GUIDE, supported: true, check, checkedAt: 1 }
+const actions = (): GuideActions => ({
+  checkClis: vi.fn(async () => {}), installCli: vi.fn(async () => {}), installCommand: vi.fn(async () => 'npm i -g opencode-ai'),
+  loginCli: vi.fn(async () => {}), connectCli: vi.fn(async () => {}), saveDshApi: vi.fn(async () => {}),
+})
+const base: ChannelSnapshot = {
+  phase: 'ready', error: undefined, rooms: [{ id: 1, name: 'general', kind: 'chat' }], roomId: 1,
+  members: [me], thinking: {}, leadId: null, messages: [], tasks: [], guide: ready, local: true,
+}
+function props(state: ChannelSnapshot, guide: GuideActions | undefined = actions(), over: Partial<ChannelsPageProps> = {}): ChannelsPageProps {
+  return {
+    useChannels: (select: (s: ChannelSnapshot) => unknown) => select(state),
+    selectRoom: vi.fn(), send: vi.fn(async () => {}), openModelSettings: () => false, decidePermission: vi.fn(async () => {}), retryMessage: vi.fn(async () => {}),
+    listModels: vi.fn(async () => []), listClis: vi.fn(async () => []), listPersonas: vi.fn(async () => []), addMember: vi.fn(async () => {}), updateMember: vi.fn(async () => {}),
+    inboxCount: vi.fn(async () => 0),
+    guide, t: tr, ...over,
+  } as unknown as ChannelsPageProps
+}
+const card = () => document.querySelector<HTMLElement>('[data-guide-card]')
+const foot = () => document.querySelector<HTMLElement>('[data-guide-foot]')
+
+it('shows no guide, no foot and no errors where the host has no CLI routes (DSH plugin host)', () => {
+  render(<ChannelsPage {...props({ ...base, guide: { ...NO_GUIDE, supported: false } })} />)
+  expect(card()).toBeNull()
+  expect(foot()).toBeNull()
+  // The old empty-channel block stays, and 添加成员 opens MemberDialog as before.
+  fireEvent.click(screen.getAllByRole('button', { name: zh.addMember })[0]!)
+  expect(screen.getByRole('dialog', { name: zh.memberDialogAdd })).toBeTruthy()
+})
+
+it('runs the first check once on mount, and none on a friend\'s page or without guide actions', () => {
+  const a = actions()
+  render(<ChannelsPage {...props({ ...base, guide: undefined }, a)} />)
+  expect(a.checkClis).toHaveBeenCalledTimes(1)
+  cleanup()
+  const g = actions()
+  render(<ChannelsPage {...props({ ...base, guide: undefined, guest: true }, g)} />)
+  expect(g.checkClis).not.toHaveBeenCalled()
+  expect(card()).toBeNull()
+  cleanup()
+  render(<ChannelsPage {...{ ...props({ ...base, guide: ready }), guide: undefined } as ChannelsPageProps} />)
+  expect(card()).toBeNull()
+})
+
+it('on the standalone page the card shows 正在检查本机… while the first check runs; elsewhere nothing shows until it answers', () => {
+  const scanning: GuideData = { ...NO_GUIDE, checking: true }
+  render(<ChannelsPage {...props({ ...base, guide: scanning, standalone: true })} />)
+  const c = card()!
+  expect(c).toBeTruthy()
+  expect(within(c).getAllByText(zh.guideDescScan).length).toBeGreaterThan(0)
+  expect(foot()).toBeNull()
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, guide: scanning })} />)
+  expect(card()).toBeNull()
+})
+
+it('puts the guide card at the top of the log with progress and × only (no 稍后再说), and one row per CLI', () => {
+  render(<ChannelsPage {...props(base)} />)
+  const c = card()!
+  expect(c.closest('[role="log"]')).toBeTruthy()
+  expect(within(c).getByText(tr('guideProgress', { done: 0, total: 2 }))).toBeTruthy()
+  expect(within(c).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0')
+  expect(within(c).getByRole('button', { name: zh.guideClose })).toBeTruthy()
+  expect(within(c).queryByRole('button', { name: '稍后再说' })).toBeNull()
+  const kinds = [...c.querySelectorAll<HTMLElement>(':scope > ul:first-of-type > li')].map(li => [li.dataset.cli, li.dataset.kind])
+  expect(kinds).toEqual([['claude', 'scan'], ['codex', 'login'], ['antigravity', 'missing'], ['dsh', 'login']])
+  expect(within(c).getByText(tr('guideMore', { count: 2 }))).toBeTruthy()
+  expect(within(c).getByText(zh.guideInviteTitle).closest('a')?.getAttribute('href')).toBe('collab/devices')
+  // The old 「还没有成员」 block gives way to the card.
+  expect(screen.queryByText(zh.guideNoMembers)).toBeNull()
+  // While the card is open the foot has no readiness line and no reopen entry.
+  expect(foot()).toBeNull()
+})
+
+it('stays at the top of the log even after a member is connected and messages are sent, including across reloads, until × is clicked', () => {
+  const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
+  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
+  const afterChat: ChannelSnapshot = { ...base, members: [me, claude], messages: [said] }
+  render(<ChannelsPage {...props(afterChat)} />)
+  expect(card()).toBeTruthy()
+  expect(within(card()!).getByText(tr('guideProgress', { done: 2, total: 2 }))).toBeTruthy()
+  expect(within(card()!).getByText(zh.guideFirstDone)).toBeTruthy()
+  expect(foot()).toBeNull()
+  // Simulated reload: still expanded because × was never clicked.
+  cleanup()
+  render(<ChannelsPage {...props(afterChat)} />)
+  expect(card()).toBeTruthy()
+  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
+})
+
+it('× collapses it persistently with no standing 新手引导 button in the main UI; gear menu reopens it and scrolls to top', async () => {
+  const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
+  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
+  const afterChat: ChannelSnapshot = { ...base, members: [me, claude], messages: [said] }
+  render(<ChannelsPage {...props(afterChat)} />)
+  fireEvent.click(within(card()!).getByRole('button', { name: zh.guideClose }))
+  expect(card()).toBeNull()
+  expect(localStorage.getItem(COLLAPSED_KEY)).toBe('1')
+  // No standing 新手引导 button anywhere in the main UI; foot keeps only the CLI readiness line.
+  expect(screen.queryByRole('button', { name: /新手引导/ })).toBeNull()
+  expect(foot()!.closest('nav')).toBeTruthy()
+  expect(within(foot()!).getByText(tr('guideFootReady', { installed: 3, total: 4, ready: 1 }))).toBeTruthy()
+  // Simulated reload keeps it collapsed.
+  cleanup()
+  render(<ChannelsPage {...props(afterChat)} />)
+  expect(card()).toBeNull()
+  const log = screen.getByRole('log')
+  log.scrollTop = 420
+  // Reopen from the top-right gear menu.
+  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
+  const menu = screen.getByRole('menu')
+  fireEvent.click(within(menu).getByRole('menuitem', { name: new RegExp(zh.gearGuide) }))
+  expect(card()).toBeTruthy()
+  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
+  expect(log.scrollTop).toBe(0)
+})
+
+it('/guide slash command reopens the collapsed guide card without sending a message and scrolls to top', () => {
+  const send = vi.fn(async () => {})
+  localStorage.setItem(COLLAPSED_KEY, '1')
+  render(<ChannelsPage {...props(base, actions(), { send })} />)
+  expect(card()).toBeNull()
+  const log = screen.getByRole('log')
+  log.scrollTop = 360
+  const input = screen.getByRole('combobox') as HTMLTextAreaElement
+  fireEvent.change(input, { target: { value: '/guide' } })
+  const menu = within(screen.getByRole('region', { name: zh.slashTitle }))
+  const item = menu.getByRole('option', { name: /^\/guide/ })
+  expect(item.getAttribute('aria-disabled')).toBeNull()
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(card()).toBeTruthy()
+  expect(localStorage.getItem(COLLAPSED_KEY)).toBeNull()
+  expect(input.value).toBe('')
+  expect(send).not.toHaveBeenCalled()
+  expect(log.scrollTop).toBe(0)
+})
+
+it('hides gear menu guide item and /guide in a DM or where guide routes are unsupported', () => {
+  const dmState: ChannelSnapshot = {
+    ...base,
+    rooms: [{ id: 2, name: 'dm', kind: 'chat', dm_member: 'claude' }],
+    roomId: 2,
+    members: [me, { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember],
+  }
+  render(<ChannelsPage {...props(dmState)} />)
+  expect(card()).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
+  expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: new RegExp(zh.gearGuide) })).toBeNull()
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: '/guide' } })
+  expect(screen.queryByRole('region', { name: zh.slashTitle })).toBeNull()
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, guide: { ...NO_GUIDE, supported: false } })} />)
+  fireEvent.click(screen.getByRole('button', { name: zh.gearLabel }))
+  expect(within(screen.getByRole('menu')).queryByRole('menuitem', { name: new RegExp(zh.gearGuide) })).toBeNull()
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: '/guide' } })
+  expect(screen.queryByRole('region', { name: zh.slashTitle })).toBeNull()
+})
+
+it('添加成员 opens only the install list; 自定义添加 opens the member dialog', () => {
+  render(<ChannelsPage {...props(base)} />)
+  fireEvent.click(screen.getAllByRole('button', { name: `+ ${zh.addMember}` })[0]!)
+  const dialog = screen.getByRole('dialog', { name: zh.guideInstallTitle })
+  expect(screen.queryByRole('dialog', { name: zh.memberDialogAdd })).toBeNull()
+  expect([...dialog.querySelectorAll<HTMLElement>('li[data-cli]')].map(li => li.dataset.cli)).toEqual(['claude', 'codex', 'antigravity', 'dsh', 'opencode', 'kimi'])
+  fireEvent.click(within(dialog).getByRole('button', { name: zh.guideInstallCustom }))
+  expect(screen.queryByRole('dialog', { name: zh.guideInstallTitle })).toBeNull()
+  expect(screen.getByRole('dialog', { name: zh.memberDialogAdd })).toBeTruthy()
+})
+
+it('the readiness line opens the install list too', () => {
+  localStorage.setItem(COLLAPSED_KEY, '1')
+  render(<ChannelsPage {...props(base)} />)
+  fireEvent.click(within(foot()!).getByTitle(zh.guideFootTitleInstall))
+  expect(screen.getByRole('dialog', { name: zh.guideInstallTitle })).toBeTruthy()
+})
+
+it('installs, logs in and connects through the guide actions', () => {
+  const a = actions()
+  const withConnect: GuideData = { ...ready, check: { ...check, all: check.all!.map(c => c.cli === 'opencode' ? { ...c, installed: true, login: null } : c) } }
+  render(<ChannelsPage {...props({ ...base, guide: withConnect }, a)} />)
+  const row = (cli: string) => card()!.querySelector<HTMLElement>(`li[data-cli="${cli}"]`)!
+  fireEvent.click(within(row('antigravity')).getByRole('button', { name: zh.guideInstall }))
+  expect(a.installCli).toHaveBeenCalledWith('antigravity')
+  fireEvent.click(within(row('codex')).getByRole('button', { name: zh.guideLogin }))
+  expect(a.loginCli).toHaveBeenCalledWith('codex', 1)
+  expect(row('opencode').dataset.kind).toBe('connect')
+  fireEvent.click(within(row('opencode')).getByRole('button', { name: zh.guideConnect }))
+  expect(a.connectCli).toHaveBeenCalledWith('opencode')
+})
+
+it('shows install progress, and on failure the hand command with copy and 重试', () => {
+  const running: GuideData = { ...ready, installs: { antigravity: { state: 'running', elapsed_s: 7, line: 'downloading' } } }
+  const { rerender } = render(<ChannelsPage {...props({ ...base, guide: running })} />)
+  const row = () => card()!.querySelector<HTMLElement>('li[data-cli="antigravity"]')!
+  expect(within(row()).getByText(`${tr('guideInstalling', { sec: 7 })} · downloading`)).toBeTruthy()
+  expect((within(row()).getByRole('button', { name: zh.guideWaitInstalling }) as HTMLButtonElement).disabled).toBe(true)
+  const failed: GuideData = { ...ready, installs: { antigravity: { state: 'failed', error: 'not-detected', typed: 'curl -fsSL x | sh' } } }
+  rerender(<ChannelsPage {...props({ ...base, guide: failed })} />)
+  expect(within(row()).getByText(tr('guideInstallFailed', { error: zh.guideNotDetected }), { exact: false })).toBeTruthy()
+  expect(within(row()).getByText('curl -fsSL x | sh')).toBeTruthy()
+  expect(within(row()).getByRole('button', { name: zh.guideCopyCommand })).toBeTruthy()
+  expect(within(row()).getByRole('button', { name: zh.guideRetry })).toBeTruthy()
+})
+
+it('「让我的 AI 装」 shows the install prompt with the bridge\'s command', async () => {
+  render(<ChannelsPage {...props(base)} />)
+  const row = card()!.querySelector<HTMLElement>('li[data-cli="antigravity"]')!
+  fireEvent.click(within(row).getByRole('button', { name: zh.guideAskAi }))
+  const box = await within(row).findByRole('textbox')
+  expect((box as HTMLTextAreaElement).value).toBe(tr('guideAiPrompt', { name: 'Antigravity CLI', typed: 'npm i -g opencode-ai' }))
+  expect(within(row).getByRole('button', { name: zh.guideAskAiHide })).toBeTruthy()
+})
+
+it('the DSH CLI\'s 接 API form checks its fields and sends the key once', async () => {
+  const a = actions()
+  render(<ChannelsPage {...props(base, a)} />)
+  const row = card()!.querySelector<HTMLElement>('li[data-cli="dsh"]')!
+  expect(within(row).getByText(tr('guideRowApi', { name: 'DSH CLI' }))).toBeTruthy()
+  fireEvent.click(within(row).getByRole('button', { name: zh.guideApi }))
+  fireEvent.click(within(row).getByRole('button', { name: zh.guideSave }))
+  expect(within(row).getByText(zh.guideDshNeedKey)).toBeTruthy()
+  fireEvent.click(within(row).getByLabelText(zh.guideDshRelay))
+  fireEvent.click(within(row).getByRole('button', { name: zh.guideSave }))
+  expect(within(row).getByText(zh.guideDshNeedBase)).toBeTruthy()
+  fireEvent.change(within(row).getByPlaceholderText(zh.guideDshBasePlaceholder), { target: { value: 'https://relay.example/anthropic' } })
+  fireEvent.change(within(row).getByLabelText(zh.guideDshKey), { target: { value: 'sk-test' } })
+  fireEvent.click(within(row).getByRole('button', { name: zh.guideSave }))
+  await waitFor(() => { expect(a.saveDshApi).toHaveBeenCalledWith({ mode: 'relay', apiKey: 'sk-test', baseUrl: 'https://relay.example/anthropic' }) })
+})
+
+it('发第一条消息 fills the composer with an @ to the connected member', () => {
+  const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
+  render(<ChannelsPage {...props({ ...base, members: [me, claude] })} />)
+  expect(within(card()!).getByText(tr('guideProgress', { done: 1, total: 2 }))).toBeTruthy()
+  fireEvent.click(within(card()!).getByText(zh.guideFirstTitle))
+  const input = document.querySelector('textarea') as HTMLTextAreaElement
+  expect(input.value).toBe(tr('guideFirstText', { name: 'Claude' }))
+})
+
+it('cli source: a 404 marks the host unsupported; a finished install that is still missing says so', async () => {
+  let data = NO_GUIDE
+  const host = (answer: (path: string) => unknown) => ({
+    request: async <T,>(path: string): Promise<T> => answer(path) as T,
+    get: () => data, set: (next: typeof data) => { data = next }, delay: async () => {}, alive: () => true,
+  })
+  const none = createCliGuide(host(() => { throw Object.assign(new Error('nope'), { status: 404 }) }))
+  await none.checkClis()
+  expect(data.supported).toBe(false)
+  data = NO_GUIDE
+  const polls = [{ state: 'running', elapsed_s: 1 }, { state: 'done', typed: 'sh x' }]
+  const g = createCliGuide(host((path) => {
+    if (path === 'collab/api/clis/check') return { clis: [], all: [{ cli: 'kimi', installed: false, login: null }] }
+    if (path.startsWith('collab/api/clis/install?')) return polls.shift()
+    return { state: 'running', elapsed_s: 0 }
+  }))
+  await g.installCli('kimi')
+  expect(data.supported).toBe(true)
+  expect(data.installs.kimi).toMatchObject({ state: 'failed', error: 'not-detected', typed: 'sh x' })
+})

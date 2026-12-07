@@ -68,6 +68,10 @@ describe('locale files stay in step', () => {
     expect(flatten(dicts[lang])).toContain('common.saved');
   });
 
+  it.each(Object.keys(dicts))('%s has nav.isolation for channel isolation page', lang => {
+    expect(flatten(dicts[lang])).toContain('nav.isolation');
+  });
+
   it.each(Object.keys(dicts))('%s has no key that en.json does not have', lang => {
     const english = new Set(flatten(dicts.en));
     expect(flatten(dicts[lang]).filter(k => !english.has(k))).toEqual([]);

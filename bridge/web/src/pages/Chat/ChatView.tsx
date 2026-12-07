@@ -9,6 +9,8 @@ import {
 import { Badge, Button } from '@/components/ui';
 import { listSessions, getSession, type Session, type SessionDetail } from '@/api/sessions';
 import { getProject, shownName } from '@/api/projects';
+import { EarlierHistoryButton } from '@/components/EarlierHistoryButton';
+import { HISTORY_PAGE_SIZE, historyRows, useEarlierHistory } from '@/hooks/useEarlierHistory';
 import { useSessionModel } from '@/hooks/useSessionModel';
 import {
   useBridgeSocket, fetchBridgeConfig,
@@ -23,13 +25,14 @@ import rehypeHighlight from 'rehype-highlight';
 import { cn } from '@/lib/utils';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
+import { copyText } from '@/lib/clipboard';
 
 // ── Markdown renderers ───────────────────────────────────────
 
 function CopyButton({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(code);
+    void copyText(code);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -274,7 +277,7 @@ function StatusBadge({ status }: { status: BridgeStatus }) {
 function MsgCopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(text);
+    void copyText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -367,16 +370,10 @@ export default function ChatView() {
           ? sorted.find(s => s.id === selectedSessionId)
           : sorted.find(s => s.active && s.session_key === webSessionKey);
         if (!target) return;
-        const detail = await getSession(projectName, target.id, 200);
+        const detail = await getSession(projectName, target.id, HISTORY_PAGE_SIZE);
         if (cancelled) return;
         setLoadedSession({ project: projectName, selectedId: selectedSessionId, detail });
-        setMessages((detail.history || []).map((h, i) => ({
-          id: `hist-${i}`,
-          role: h.role as 'user' | 'assistant',
-          content: h.content,
-          format: 'markdown',
-          timestamp: h.timestamp,
-        })));
+        setMessages(historyRows(detail));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -502,10 +499,12 @@ export default function ChatView() {
     onMessage: handleBridgeMessage,
   });
 
-  // Scroll to bottom on new messages
+  const earlier = useEarlierHistory(projectName, currentSession);
+  const visibleMessages: ChatMsg[] = [...earlier.rows, ...messages];
+  const { readingEarlier } = earlier;
   useEffect(() => {
-    messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, typing]);
+    if (!readingEarlier.current) messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, typing, readingEarlier]);
 
   // Send message
   const handleSend = useCallback(() => {
@@ -604,7 +603,8 @@ export default function ChatView() {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 space-y-5 overflow-y-auto px-1 py-6">
+      <div ref={earlier.viewport} onScroll={earlier.onScroll} className="flex-1 space-y-5 overflow-y-auto px-1 py-6">
+        {earlier.before > 0 && <EarlierHistoryButton status={earlier.status} load={earlier.load} />}
         {messages.length === 0 && !loading && (
           <div className="flex flex-col items-center justify-center h-full text-center py-12">
             <div className="mb-4"><LibraryAvatar url={avatarUrl} name={shown || projectName || ''} size={64} /></div>
@@ -612,11 +612,11 @@ export default function ChatView() {
             <p className="text-xs text-ink-mute">{t('chat.slashHint')}</p>
           </div>
         )}
-        {messages.map((msg) => {
+        {visibleMessages.map((msg) => {
           const isUser = msg.role === 'user';
           const isEmpty = !msg.content && !msg.card && !msg.buttons && !msg.imageUrl && !msg.fileName;
           return (
-            <div key={msg.id} className={cn('flex gap-3', isUser ? 'justify-end' : 'justify-start')}>
+            <div key={msg.id} data-history-row={msg.id} className={cn('flex gap-3', isUser ? 'justify-end' : 'justify-start')}>
               {!isUser && (
                 <div className="mt-0.5 shrink-0"><LibraryAvatar url={avatarUrl} name={shown || projectName || ''} size={32} /></div>
               )}

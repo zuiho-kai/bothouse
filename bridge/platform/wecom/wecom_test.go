@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 func TestWeComAPIURL_DefaultBase(t *testing.T) {
@@ -139,3 +141,55 @@ func TestGetAccessToken_NormalExpiresIn_AppliesBuffer(t *testing.T) {
 	}
 }
 
+func TestWeComAndWSReloadAllowFromLive(t *testing.T) {
+	// Callback mode
+	cbOpts := map[string]any{
+		"corp_id":          "ww_1",
+		"corp_secret":      "sec_1",
+		"agent_id":         "10001",
+		"callback_token":   "cbtok",
+		"callback_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+		"allow_from":       "u1",
+	}
+	pl, err := New(cbOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := pl.(*Platform)
+	nextCB := map[string]any{
+		"corp_id":          "ww_1",
+		"corp_secret":      "sec_1",
+		"agent_id":         "10001",
+		"callback_token":   "cbtok",
+		"callback_aes_key": "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
+		"allow_from":       "u1,u2",
+	}
+	if r := cb.ReloadOptions(nextCB); len(r) != 0 {
+		t.Fatalf("callback restart keys = %v, want none", r)
+	}
+	if !core.AllowList(cb.allowFromCSV(), "u2") {
+		t.Fatalf("callback allowFrom = %q, want u1,u2", cb.allowFromCSV())
+	}
+	cb.SetAllowFrom("u3")
+	if !core.AllowList(cb.allowFromCSV(), "u3") || core.AllowList(cb.allowFromCSV(), "u1") {
+		t.Fatalf("callback SetAllowFrom = %q, want u3", cb.allowFromCSV())
+	}
+
+	// WebSocket mode
+	wsOpts := map[string]any{"mode": "websocket", "bot_id": "b1", "bot_secret": "s1", "allow_from": "w1"}
+	wpl, err := New(wsOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := wpl.(*WSPlatform)
+	if r := ws.ReloadOptions(map[string]any{"mode": "websocket", "bot_id": "b1", "bot_secret": "s1", "allow_from": "w1,w2"}); len(r) != 0 {
+		t.Fatalf("ws restart keys = %v, want none", r)
+	}
+	if !core.AllowList(ws.allowFromCSV(), "w2") {
+		t.Fatalf("ws allowFrom = %q, want w1,w2", ws.allowFromCSV())
+	}
+	ws.SetAllowFrom("w3")
+	if !core.AllowList(ws.allowFromCSV(), "w3") || core.AllowList(ws.allowFromCSV(), "w1") {
+		t.Fatalf("ws SetAllowFrom = %q, want w3", ws.allowFromCSV())
+	}
+}

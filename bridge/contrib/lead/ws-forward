@@ -1,6 +1,6 @@
 #!/usr/bin/env -S python3 -I
 # 把本频道收到的结果摘要转给工作区里的主角色：插进最近一次 ws-handoff 的交接文件「## 转交结果」节末尾，再叫醒她（提示里直接带原文）。
-# 用法：ws-forward [--interrupt] [--id <任务号> | --notes <交接文件>] [--model <id> [--effort <级别>]] "<摘要>"
+# 用法：ws-forward [--interrupt] [--user-change] [--id <任务号> | --notes <交接文件>] [--model <id> [--effort <级别>]] "<摘要>"
 #   --model / --effort 这件活换个模型接着做（#2075）；不写就沿用交活时指定的（任务板记着，接回时照它再切）。
 #       ws-forward [--id <任务号> | --notes <交接文件>] --ask-user <方向|花钱|成品|权限> "<大白话>"
 #   --user-said "<用户原话片段>"（可重复）转话里有用户原话没说过的动作（出成品、登号、花钱……，_extra_action.py）会被拦；
@@ -11,9 +11,15 @@
 #   --id 按任务板编号认这件活（验收提示给的就是它）；--notes 也认路径栏里的 PR/分支/提交链接（#1371）。
 #   --notes 转给那份交接对应的工作区（ws-up 给聊天频道的提示里会带上）；不给就转给最近一次交接。
 #   --interrupt 用户改了要求：工作区正在跑就插进当前这一轮（timer --inject-if-busy），提示让它先停下按旧要求做的部分。
+#     转话带了用户新原话时不写也插（#2358）。
 #     桥在用户回复某件活的汇报时自动带上它（reply_task.go forwardReplyToWorkspace）。来源：用户 10-30 复盘，改需求没转进工作区。
 # 桥扣着这件活的文字 [report] 等主角色验收时（core/team_report_accept.go），转话即打回：照常转给工作区返工，
 # 送到后让桥丢掉那份汇报不贴（bothouse report reject）；没送到就不丢，超时照贴。来源：用户 11-09「工作群返回你要看一眼」，打回用 ws-forward。
+#   --user-change 用户在交回后改了要求（不是没做到原要求）：退回续做、不计返工。由转话的人写明，不从文字推断；不写按打回计。
+#     桥原样转来的用户回复没人判过是哪种，活已交回时不转，由聊天频道的主角色看内容再转。
+# 已交回的活转话＝打回，计一次返工；带 --user-change 不计。
+# 打回（以「打回」开头，或活已交回）理由里要引一句「用户原话或验收标准」，程序核它真在这件活的交接里（_bounce.py）；
+# 同一理由第二次打回不发工作区，转用户定（board.py reject）。用户 12-01「打回要立规矩」。
 # 最近一次交接记在 <GATE_SETUP_DIR>/ws-handoff-last.json（ws-handoff 写，见 _team.py）。
 # 来源：用户 2026-10-23「如果你觉得已经开始管不过来了，你可以去开新的频道，就叫工作区……」「方便任意人当主角色，并且也能放到仓库」。
 import json, os, re, subprocess, sys, time
@@ -26,6 +32,9 @@ import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collabora
 import _model  # noqa: E402  交活指定模型（_model.py，#2075）
 import _source  # noqa: E402  聊天频道新原话补导、转话文本（_source.py）
 import _extra_action  # noqa: E402  #2167 转话里用户原话没有的动作（出成品、登号、花钱……）拦下
+import _ack  # noqa: E402  新原话 5 分钟回执检查（_ack.py，#2303）
+import _bounce  # noqa: E402  打回要引用户原话或验收标准（_bounce.py，用户 12-01）
+import _said  # noqa: E402  打回挂在用户原话清单某一行后面（_said.py，用户 12-01 16:25）
 
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
 import board  # noqa: E402  转交结果节的插入和暂停状态都以任务板为准（../gate/board.py）
@@ -48,9 +57,12 @@ def paused_hit(path: str, ids=()):
     return board.paused_item(path)  # 板上查不到（旧记录/别的频道）：照旧按交接文件路径找
 
 
-def wake_prompt(path: str, summary: str, interrupt: bool = False, ids=()):
+def wake_prompt(path: str, summary: str, interrupt: bool = False, ids=(), new_words: bool = False):
     """叫醒提示直接带这次转的原文，不让工作区去文件里找（找错节读到旧的「接着做」，见 board.append_forward）。"""
     text = summary if len(summary) <= PROMPT_MAX else summary[:PROMPT_MAX] + f"…（全文见 {path}「转交结果」节最新一条）"
+    # 新原话到了要当场回一句（#2303 用户 17:44）：ws-up 一条就记进任务板 progress_at，5 分钟后 _ack.py 查，没回就催
+    ACK_ASK = ("5 分钟内用 ws-up \"按新原话改了：<改了哪步计划、哪些旧的不做了；不用改就说为什么>\" 回一句"
+               "（不用 --report），没回看门会催")
     hit = paused_hit(path, ids)
     if hit:
         if hit.get("backlog"):  # 待办：小事排在 bug 后面，等主频道恢复再做
@@ -59,22 +71,28 @@ def wake_prompt(path: str, summary: str, interrupt: bool = False, ids=()):
         return (f"主频道转来一条话，这件活已暂停（#{hit['id']}）：停手，不要再起后台命令，正在跑的停掉，"
                 f"别按交接里更早的话接着做。原文：{text}")
     if interrupt:
-        return (f"打断：用户改了要求（已记进 {path}「转交结果」节）。先停下按旧要求做的部分，"
-                f"正在跑的旧命令该停就停，按这条新要求接着做，交回时说明按新要求改了什么：{text}")
+        return (f"打断：用户改了要求（已插进 {path} 顶部「用户原话」节、标了目标已改）。先停下按旧要求做的部分，"
+                f"正在跑的旧命令该停就停，对照新原话改计划，{ACK_ASK}：{text}")
     # 用户 11-24 批：后面再纠正时只把新原话追加给工作区，主角色的话照样只作参考（原先是「按这条做」）
+    if new_words:  # 转话引了用户新原话（已提到交接顶部）：同样要当场对照改计划、回一句（#2303）
+        return f"主频道转来用户新原话（已插进 {path} 顶部「用户原话」节、标了目标已改），用户原话是准绳，主角色的话只作参考；{ACK_ASK}：\n{text}"
     return f"主频道转来一条话（已记进 {path}「转交结果」节），用户原话是准绳，主角色的话只作参考：\n{text}"
 
 
-def timer_cmd(ws: str, path: str, summary: str, interrupt: bool = False, project: str = "", ids=()):
+
+def timer_cmd(ws: str, path: str, summary: str, interrupt: bool = False, project: str = "", ids=(), new_words: bool = False):
     # --forward：主频道转来的一次性通知，不是状态轮询；桥的防循环按 Forward 放行
     # （core/anti_spin.go CheckAntiSpinTimer）。不能改用 --handoff：那条路这一轮以 handoff
     # 身份跑、跳过注入（core/engine.go inject_if_busy 判定），紧急转交的 --interrupt 会失效。
     if not project:
         raise ValueError("ws-forward: 接收项目未知，不能用调用者 CC_PROJECT 代替工作区执行者")
     cmd = [_team.cc_bin() or "cc-connect", "timer", "add", "-p", project, "-s", ws if ":" in ws else f"discord:{ws}", "--delay", "1s", "--timeout-mins", "0",
-           "--forward", "--desc", "工作区转交", "--prompt", wake_prompt(path, summary, interrupt, ids)]
+           "--forward", "--desc", "工作区转交", "--prompt", wake_prompt(path, summary, interrupt, ids, new_words)]
     # 延迟一律 1 秒（timer 只收正数）：转过去的话不用等，原先不打断的转话写死等一分钟（#1732）
-    if interrupt:  # 工作区正在跑就插进当前这一轮，不排到它跑完之后
+    # 工作区正在跑就插进当前这一轮，不排到它跑完之后。带用户新原话的转话也一样：提示要它 5 分钟内回一句，
+    # 排到这一轮跑完才到就回不了；原先只认转话人手写的 --interrupt，Claude 有钩子提醒、彩虹猫（agy）没有，
+    # 12-04 22:26 用户「跑完确定搞完记得释放」在工作区排了十几分钟（#2358，用户「打断有点笨 老排队」）。
+    if interrupt or new_words:
         cmd.insert(cmd.index("--timeout-mins"), "--inject-if-busy")
     return cmd
 
@@ -91,8 +109,8 @@ def recipient_project(last: dict, live):
     # 主角色在 config.toml 里自己的项目名只从团队表这側取，不从调用者 CC_PROJECT 取（转话的人可能就是她）。
     named = _team.project_of(owner) if owner else None
     # The record binds otherwise-unmapped project ids (e.g. the configured lead);
-    # the team's named subs resolve a later owner transfer without guessing.
-    candidates = [recorded, *(_team.team().get("subs") or {})]
+    # the live board dispatcher and named subs resolve an owner transfer without guessing.
+    candidates = [recorded, str(live.get("dispatcher") or ""), *(_team.team().get("subs") or {})]
     matches = {p for p in candidates if p and owner in (p, _team.name_of(p))}
     if named:
         matches.add(named)
@@ -171,14 +189,37 @@ def reject_first(nid, path, recs=()):
     return ids
 
 
-def reject_on_board(it: dict, summary: str):
+def in_work_ws(task) -> str:
+    """Authoritative active workspace from bridge task state when the task is dispatched or working."""
+    if (task or {}).get("state") in ("dispatched", "working") and (task or {}).get("ws"):
+        return str(task["ws"])
+    return ""
+
+
+def active_return(it, task=None) -> bool:
+    """True only when the task is currently awaiting review acceptance, not when a stale returned_at lingers."""
+    state = (task or {}).get("state") or ""
+    if state == "returned":
+        return True
+    if state:
+        return False
+    if not it or not it.get("returned_at") or it.get("paused"):
+        return False
+    if it.get("ws") and board._ts_before(it.get("returned_at"), it.get("bound")):
+        return False
+    return True
+
+
+def reject_on_board(it: dict, summary: str, user_change=False, fresh=(), task=None):
     """交回待验收的活被主角色转话＝打回：走 ws-handoff --resume 前先在任务板记退回（board reject），
     记下退回原因、算返工次数、第二次退回按上限停下（#1492 L2：桥的 report reject 只丢扣着的汇报，不改任务板；
     --resume 的 rebind 又清掉 returned_at，退回原因、返工次数都没记上）。没交回就什么都不做。
     记不上就如实退出、不续做；到上限返回 True（board 已停下并发 [ask]，不再 --resume）。"""
-    if not it.get("returned_at"):
+    if not active_return(it, task):
         return False
-    r = subprocess.run([sys.executable, board.__file__, "reject", str(it["id"]), summary], capture_output=True, text=True)
+    # 改要求还是没做到，只有转话的人清楚：她写明 --user-change 才不算返工次数、不触上限。
+    change = ["--user-change"] if user_change else []
+    r = subprocess.run([sys.executable, board.__file__, "reject", str(it["id"]), summary, *change], capture_output=True, text=True)
     out = (r.stdout or "").strip()
     if r.returncode != 0:
         sys.exit(f"ws-forward: 任务板记 #{it['id']} 退回失败（board reject 退出码 {r.returncode}：{(r.stderr or out).strip()[:200]}），"
@@ -186,6 +227,8 @@ def reject_on_board(it: dict, summary: str):
     if r.stderr and r.stderr.strip():
         print(r.stderr.strip(), file=sys.stderr)
     print(f"ws-forward: 任务板已记 #{it['id']} 退回：{out}", file=sys.stderr)
+    if user_change and fresh:  # 新补导的用户原话进交接：续做时不会再导一遍
+        append_result(it["where"], _source.relay_text(fresh, ""), time.strftime("%Y-%m-%d %H:%M:%S"))
     return "第二次退回" in out
 
 
@@ -204,14 +247,28 @@ def other_chat_work(last: dict):
 def by_id(last: dict, nid: int):
     """任务号 nid 对应的转话目标：ws-handoff 记下这个编号的交接优先，没有（别的角色交的、旧记录）就用任务板条目本身（#1371）。"""
     it = board.item_by_id(nid)
-    for k, v in (last.get("tasks") or {}).items():
-        if isinstance(v, dict) and v.get("channel") and nid in [int(x) for x in (v.get("board") or []) if str(x).isdigit()]:
-            return {"file": v.get("file") or k, "channel": v.get("ws_key") or v["channel"], "chat": v.get("chat") or "",
-                    "project": v.get("project") or "", "board": [nid]}
+    hits = [
+        (k, v) for k, v in (last.get("tasks") or {}).items()
+        if isinstance(v, dict) and v.get("channel")
+        and nid in [int(x) for x in (v.get("board") or []) if str(x).isdigit()]
+    ]
+    if hits:
+        live_bare = str((it or {}).get("ws") or (it or {}).get("ws_was") or "").split(":")[-1]
+        matched = next(
+            ((k, v) for k, v in reversed(hits)
+             if str(v.get("ws_key") or v["channel"]).split(":")[-1] == live_bare),
+            None,
+        ) if live_bare else None
+        k, v = matched or hits[-1]
+        proj = v.get("project") or ""
+        if it and live_bare and str(v.get("ws_key") or v["channel"]).split(":")[-1] != live_bare and it.get("dispatcher"):
+            proj = it["dispatcher"]
+        return {"file": v.get("file") or k, "channel": v.get("ws_key") or v["channel"], "chat": v.get("chat") or "",
+                "project": proj, "board": [nid]}
     if not it:
         sys.exit(f"ws-forward: 任务板上没有 #{nid}（板上和已完成记录都查过）")
     return {"file": board.handoff_of(it), "channel": it.get("ws") or it.get("ws_was") or "",
-            "chat": it.get("chat") or "", "project": "", "board": [nid]}
+            "chat": it.get("chat") or "", "project": it.get("dispatcher") or "", "board": [nid]}
 
 
 def forward_forbid(summary: str):
@@ -266,16 +323,19 @@ def ask_user(last: dict, nid: int, kind: str, plain: str = ""):
           f"用户答了用 ws-forward --id {it['id']} \"<用户的答复，附原话>\" 转回", file=sys.stderr)
 
 
-def early_check(last: dict, live, model, effort):
+def early_check(last: dict, live, model, effort, active_ws=""):
     """活还在原工作区做着：按接活项目（recipient_project）和那个工作区会话的模型列表核，不对就不转。
     已交回、暂停让出工作区的活由 ws-handoff --resume 新认领，接活项目那时才定，桥切模型时按它核。"""
     if live is None and paused_hit(last["file"], task_ids(last)):
         return
-    ws = str(live["ws"] if live is not None else last["channel"])
+    ws = str(active_ws or (live.get("ws") if live is not None else "") or last["channel"])
     try:
         project = recipient_project(last, live)
     except ValueError as exc:
         sys.exit(str(exc))
+    dd = getattr(board, "datadir", None)
+    if dd and dd.is_chat_denied(project, (board.owner_chat(live) if live else "") or ws):
+        sys.exit(f"ws-forward: 该来源频道已对 {project} 隔离，不能转交")
     err = _model.check(model, effort, project, ws if ":" in ws else f"discord:{ws}")
     if err:
         sys.exit(f"ws-forward: 没转。{err}")
@@ -288,13 +348,15 @@ def resume_handoff(nid, answer, user_said=()):
 
 
 def main(argv):
-    notes, interrupt, nid, to_user, user_said = None, False, 0, "", []
+    notes, interrupt, nid, to_user, user_said, user_change = None, False, 0, "", [], False
     argv, model, effort = _model.parse(argv)
     if effort and not model:  # 只核写法；模型 id 等认出接活项目后按它的列表核（审稿 #2076 第 2 条：不拿发话方的列表核）
         sys.exit(f"ws-forward: 没转。{_model.check(None, effort)}")
-    while argv[:1] and argv[0] in ("--interrupt", "--notes", "--id", "--ask-user", "--user-said") and len(argv) > 1:
+    while argv[:1] and argv[0] in ("--interrupt", "--user-change", "--notes", "--id", "--ask-user", "--user-said") and len(argv) > 1:
         if argv[0] == "--interrupt":
             interrupt, argv = True, argv[1:]
+        elif argv[0] == "--user-change":
+            user_change, argv = True, argv[1:]
         elif argv[0] == "--user-said":  # 用户点过头的那句原话：转话里的动作有它撑着就放行（#2167）
             user_said, argv = user_said + [argv[1]], argv[2:]
         elif argv[0] == "--notes":
@@ -314,7 +376,7 @@ def main(argv):
                      f'最多 {_ask.PLAIN_MAX} 字，写明推荐哪个')
         plain, argv = argv[0], [""]  # 下面认任务的几步照走，不转话
     elif len(argv) != 1 or not argv[0].strip() or argv[0].lstrip().startswith("-"):
-        sys.exit('用法：ws-forward [--interrupt] [--id <任务号> | --notes <交接文件>] [--model <id> [--effort <级别>]] "<摘要>"  |  '
+        sys.exit('用法：ws-forward [--interrupt] [--user-change] [--id <任务号> | --notes <交接文件>] [--model <id> [--effort <级别>]] "<摘要>"  |  '
                  'ws-forward [--id <任务号> | --notes <交接文件>] --ask-user <方向|花钱|成品|权限> "<大白话>"')
     bad = forward_forbid(argv[0])
     if bad:
@@ -335,6 +397,10 @@ def main(argv):
         tasks = {k: v for k, v in (last.get("tasks") or {}).items() if isinstance(v, dict) and v.get("channel")}
         rec = tasks.get(path)
         alts = [k for k, v in tasks.items() if v.get("file") == path]
+        ids = {i for r in [rec, *[tasks[a] for a in alts]] if r for i in task_ids(r) or [None]}
+        if rec is not None and alts and len(ids) == 1 and None not in ids:  # 同一件活续做换过工作区：按任务号认它现在在哪
+            nid = ids.pop()
+            rec, alts = by_id(last, nid), []
         if rec is not None and alts:  # 同一份交接交给了几个工作区：要写明是哪个
             for i in ([] if to_user else reject_first(0, path, [rec, *[tasks[a] for a in alts]])):
                 reject_held_report(path, argv[0], i)
@@ -352,23 +418,44 @@ def main(argv):
     if blocked:
         sys.exit(f"ws-forward: {blocked}")
     live = find_live(last)
-    task = (board.workspace_state().get("tasks") or {}).get(str(live["id"]), {}) if live else {}
+    ws_tasks = board.workspace_state().get("tasks") or {}
+    task = ws_tasks.get(str(live["id"]), {}) if live else {}
     if task.get("state") == "closed":
         sys.exit(f"ws-forward: #{live['id']} 已结束，工作区已清空。要接着做就用 ws-handoff --resume {live['id']}")
-    # #2167 往下传之前先补导聊天频道的新原话，再拿主角色这句对用户原话：原话里没有的动作（出成品、登号、花钱……）拦下，
-    # 什么都还没动（不打回扣着的汇报、不记任务板）。桥原样转来的用户原话不查。
+    # #2167 往下传之前先补导聊天频道的新原话，再拿主角色这句对用户原话：原话里没有的账号、花费退回（#2415），
+    # 其余动作只记一条标记；退回时什么都还没动（不打回扣着的汇报、不记任务板）。桥原样转来的用户原话不查。
     chat = board.owner_chat(live or next((board.item_by_id(int(i)) for i in last.get("board") or [] if str(i).isdigit()), None))  # 读哪个频道的新原话：按任务号查归属
-    fresh = _source.append_new(last["file"], chat, os.environ.get("CC_PROJECT", ""))
+    fresh = _source.append_new(last["file"], chat, os.environ.get("CC_PROJECT", ""),
+                               cite="\n".join([argv[0], *("「" + u + "」" for u in user_said)]))
     if not argv[0].strip().startswith(_source.BRIDGE_RAW):
         bad = _extra_action.check(argv[0], last["file"], user_said, "这句转话")
         if bad:
             sys.exit(f"ws-forward: 没转。{bad}")
     returned = task.get("state") == "returned"
-    needs_resume = live is not None and (returned or live.get("returned_at") or not live.get("ws"))
+    live_returned = active_return(live, task) if live is not None else False
+    active_ws = in_work_ws(task)
+    if live is not None and live_returned and not user_change and argv[0].lstrip().startswith(_source.BRIDGE_RAW):
+        sys.exit(f"ws-forward: 没转。#{live['id']} 已交回，用户这条回复是改要求还是没做到没人判过：主角色看内容，"
+                 f"改要求用 ws-forward --user-change --id {live['id']} \"<摘要>\"，没做到不加 --user-change（计一次返工）")
+    # 打回要有依据（用户 12-01 批的规矩，_bounce.py）：打回已交回的活，理由里引一句用户原话或验收标准；
+    # 引不出就不发，这时还什么都没动（没打回扣着的汇报、没记任务板）。改要求（--user-change）、桥原样转的用户原话不算打回。
+    bouncing = argv[0].lstrip().startswith("打回") or live_returned or bool(find_done(last))
+    # 交接有用户原话清单时，打回要一段段挂在清单某一行后面（_said.hang，用户 12-01 16:25「以后打回也就是在原画后面加」），
+    # 挂不上的段落（原话里没有的新要求）不发；挂上的在转出前写到那一行下面。没有清单的旧交接照旧只核引了原话（_bounce）。
+    hung = None
+    if bouncing and not user_change and not argv[0].lstrip().startswith(_source.BRIDGE_RAW):
+        hung, bad = _said.hang(argv[0], last.get("file") or "")
+        if hung is None:
+            bad = _bounce.problem(argv[0], last.get("file") or "")
+        if bad:
+            sys.exit(f"ws-forward: 没转。{bad}")
+    needs_resume = live is not None and not active_ws and (live_returned or not live.get("ws") or bool(task.get("state")))
     if model and not needs_resume:  # 先核模型再动任何东西（打回扣着的汇报、记任务板）
-        early_check(last, live, model, effort)
+        early_check(last, live, model, effort, active_ws)
     for i in reject_first(nid, last.get("file"), [last]):
         reject_held_report(last.get("file") or "", argv[0], i)
+    if hung and not _said.attach(last.get("file") or "", hung):
+        print("ws-forward: 打回没写进用户原话清单（交接文件写不了），下一轮交回不会按它查", file=sys.stderr)
     done = find_done(last)
     if done:  # 已交回：工作区会话已清空、放回池子，话发过去没人接（用户 10-30「他那边不是返回了吗？为什么没感知」）
         # 交回的汇报还扣着等验收时，转话也算打回，否则 10 分钟后照贴（用户 11-09「为什么会超过10分钟」，#1261）
@@ -380,7 +467,8 @@ def main(argv):
         # 提问后工作区已让出（board ask / ws-up --ask）：答复交 ws-handoff --resume 找空工作区接着做，不发去旧工作区。
         # 「等外部」暂停（board wait）同样已让出工作区：转话就是叫它现在接着做（#1378：11-10 #1376 走到下面「没转」，
         # 扣着的中间进度 10 分钟后照贴成「主角色未验收」）
-        if reject_on_board(hit, argv[0]):
+        hit_task = ws_tasks.get(str(hit["id"]), {})
+        if reject_on_board(hit, argv[0], user_change, fresh, hit_task):
             sys.exit(0)
         if model:  # 换的模型记上任务板，接回时照它切：接活工作区的项目这时才定，由桥按它核（ws-handoff start）
             board.set_model(hit["id"], model, effort)
@@ -392,11 +480,14 @@ def main(argv):
         sys.exit(r.returncode)
     if needs_resume:
         # Reconcile the stale row before board reject so it records this rework.
-        if returned and not live.get("returned_at"):
-            if not board.returned(live["id"], live.get("dispatcher") or "", at=task.get("since")):
+        if returned and (not live.get("returned_at") or (live.get("ws") and board._ts_before(live.get("returned_at"), live.get("bound")))):
+            return_at = task.get("since")
+            if return_at and board._ts_before(return_at, live.get("bound")):
+                return_at = None
+            if not board.returned(live["id"], live.get("dispatcher") or "", at=return_at):
                 sys.exit(f"ws-forward: #{live['id']} 无法登记已交回，没转、没续做")
-            live = {**live, "returned_at": task.get("since") or True}
-        if reject_on_board(live, argv[0]):
+            live = {**live, "returned_at": return_at or True}
+        if reject_on_board(live, argv[0], user_change, fresh, task):
             sys.exit(0)
         if model:  # 换的模型记上任务板，接回时照它切：接活工作区的项目这时才定，由桥按它核（ws-handoff start）
             board.set_model(live["id"], model, effort)
@@ -406,8 +497,9 @@ def main(argv):
         elif model:  # 没接回（含模型没切成）：任务板的模型退回原来的，不留一个没生效的
             board.set_model(live["id"], live.get("model"), live.get("effort"))
         sys.exit(r.returncode)
-    if live is not None and str(live.get("ws") or "").split(":")[-1] != str(last["channel"]).split(":")[-1]:
-        last["channel"] = live["ws"]  # 这件活换了工作区：转到它现在所在的那个
+    target_ws = active_ws or (live.get("ws") if live is not None else "")
+    if target_ws and str(target_ws).split(":")[-1] != str(last["channel"]).split(":")[-1]:
+        last["channel"] = target_ws  # 这件活换了工作区：转到它现在所在的那个
     if live is None:
         other = other_chat_work(last)
         if other is not None:
@@ -422,6 +514,9 @@ def main(argv):
         project = recipient_project(last, live)
     except ValueError as exc:
         sys.exit(str(exc))
+    dd = getattr(board, "datadir", None)
+    if dd and dd.is_chat_denied(project, chat or (board.owner_chat(live) if live else "") or target_ws or last.get("channel") or ""):
+        sys.exit(f"ws-forward: 该来源频道已对 {project} 隔离，不能转交")
     if nid and not last["file"]:  # 路径栏只有链接、也没有 ws-handoff 记录：转交结果没处写，工作区读不到（#1371）
         sys.exit(f"ws-forward: #{nid} 在任务板上没有交接文件（路径栏只有链接），转不了话；用 board update {nid} <状态> <交接文件> 补上再转")
     if model:  # 换模型接着做：按接活项目的列表核，排到工作区下一轮（就是下面叫醒的这一轮），没切成不转
@@ -435,13 +530,23 @@ def main(argv):
     # 转过去的话：聊天频道里用户新说的原话（原样补进 <交接>.原话.md）排前面，主角色写的这句标「只作参考」；
     # 桥原样转来的用户回复不标（_source.relay_text）。打回扣着的汇报仍用主角色的原句（下面 reject_held_report）。
     said = _source.relay_text(fresh, argv[0]) or argv[0]
+    raw_user = any(_source.cited(t, argv[0] + "".join("「" + u + "」" for u in user_said)) for _, _, t in fresh) \
+        or argv[0].lstrip().startswith(_source.BRIDGE_RAW)
     append_result(last["file"], said, now)
-    r = subprocess.run(timer_cmd(last["channel"], last["file"], said, interrupt, project, task_ids(last)), capture_output=True, text=True)
+    r = subprocess.run(timer_cmd(last["channel"], last["file"], said, interrupt, project, task_ids(last), raw_user), capture_output=True, text=True)
     if r.returncode != 0:
         # 没叫醒就不算送到（来源 #75 交接：失败必须留下未投递的事实，不能把写进交接当发送成功）
         why = (r.stderr.strip() or r.stdout.strip())[:200]
         board.append_forward(last["file"], f"{now} ⚠️ 上面这条没送到工作区（timer add 失败：{why}）。工作区没收到它，重试请原样重发这一句。")
         sys.exit(f"ws-forward: timer add 失败：{r.stderr.strip() or r.stdout.strip()}")
+    if raw_user:  # 本次转话带了用户新原话（频道新导出的或桥原样转的）：插顶部原话节，挂 5 分钟回执检查
+        if argv[0].lstrip().startswith(_source.BRIDGE_RAW):
+            words = argv[0].strip()
+            for pre in _source.BRIDGE_RAW:
+                words = words.removeprefix(pre)
+            _source.promote(last["file"], [(time.strftime("%m-%d %H:%M"), words.strip(), "")])
+        for i in task_ids(last) or ([live["id"]] if live else []):
+            _ack.schedule(i, last["channel"], project, last["file"])
     reject_held_report(last["file"], argv[0], live.get("id") if live else None)  # 送到了：桥扣着的文字汇报（如有）算打回
     # 不再挂 30m 兜底定时（#2052：交回本身就是事件、系统每 10 分钟也在看进展；等外部有 wait_task/pr 事件叫醒）。
     print((r.stdout.strip().splitlines() or [""])[0])  # cc-connect 第一行就是 timer id

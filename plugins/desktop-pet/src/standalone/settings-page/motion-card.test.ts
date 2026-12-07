@@ -60,6 +60,7 @@ function probe(): Probe {
     return el;
   };
   const document = {
+    documentElement: { lang: 'zh' },
     createElement: node,
     createTextNode: (text: string) => ({ nodeType: 3, textContent: text }),
     getElementById: (id: string) => byId.get(id) ?? null,

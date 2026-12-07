@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ccconnect "github.com/chenhg5/cc-connect"
@@ -74,6 +75,21 @@ func validDSHMemberName(name string) bool {
 	return dshMemberName.MatchString(name)
 }
 
+// bridgeDataDir: the running bridge's data directory (cfg.DataDir), set by SetBridgeDataDir.
+var bridgeDataDir atomic.Pointer[string]
+
+// SetBridgeDataDir tells core the data directory this bridge runs with (cfg.DataDir, which also
+// follows data_dir in the --config file), so the channel data goes with it the same way it goes
+// with BOTHOUSE_DATA_DIR. Before, only the environment counted: a bridge started with its own
+// config and data_dir still read and wrote the live ~/.conest-collab (#2190 审查 13).
+func SetBridgeDataDir(dir string) {
+	if dir == "" {
+		bridgeDataDir.Store(nil)
+		return
+	}
+	bridgeDataDir.Store(&dir)
+}
+
 // collabDataDir mirrors dsh/collab/cordis.patch.yml, including explicit overrides.
 // ~/.bothouse and ~/.cc-connect are the bridge's own defaults, not an isolated directory: a parent
 // that leaves BOTHOUSE_DATA_DIR alone still hands the child that path (openDSHWeb), and the
@@ -85,6 +101,9 @@ func collabDataDir() string {
 	}
 	home, _ := os.UserHomeDir()
 	data := ccconnect.DataDir(home)
+	if d := bridgeDataDir.Load(); d != nil && *d != "" {
+		data = *d
+	}
 	for _, name := range []string{".bothouse", ".cc-connect"} {
 		if filepath.Clean(data) == filepath.Join(home, name) {
 			return filepath.Join(home, ".conest-collab")
@@ -239,12 +258,15 @@ func writeDSHCredential(path, name, value string) error {
 	return writeYAML(path, &doc, 0o600)
 }
 
-// setDSHPatchConfig sets config.<key> (a bool or int) on the `- id: <id>` override entry of a profile's
+// setDSHPatchConfig sets config.<key> (a bool, int or string; nil removes the key) on the `- id: <id>` override entry of a profile's
 // cordis.patch.yml (a top-level list; install.sh writes the `locale` entry the same way); the entry's
 // other keys stay.
 func setDSHPatchConfig(path, id, key string, value any) error {
-	var val *yaml.Node
+	var val *yaml.Node // nil = remove the key
 	switch v := value.(type) {
+	case nil:
+	case string:
+		val = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: v}
 	case bool:
 		val = &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: fmt.Sprint(v)}
 	case int:
@@ -288,7 +310,16 @@ func setDSHPatchConfig(path, id, key string, value any) error {
 		cfg = &yaml.Node{Kind: yaml.MappingNode}
 		mapSet(entry, "config", cfg)
 	}
-	mapSet(cfg, key, val)
+	if val == nil {
+		for i := 0; i+1 < len(cfg.Content); i += 2 {
+			if cfg.Content[i].Value == key {
+				cfg.Content = append(cfg.Content[:i], cfg.Content[i+2:]...)
+				break
+			}
+		}
+	} else {
+		mapSet(cfg, key, val)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -505,6 +536,9 @@ func openDSHWeb(ctx context.Context, configuredDataDir string) (DSHWeb, error) {
 			return DSHWeb{}, err
 		}
 	}
+	if err := StopChannelPageForDSH(); err != nil {
+		return DSHWeb{}, err
+	}
 	logPath := filepath.Join(filepath.Dir(statePath), "dsh-web.log")
 	// The same candidates the self-heal reads (dshWebLogPaths): a release update leaves the running
 	// host's announcement in the recorded release log, while the default log keeps a previous
@@ -551,11 +585,7 @@ func openDSHWeb(ctx context.Context, configuredDataDir string) (DSHWeb, error) {
 		// (dsh/collab/gate-context.mjs), the port bothouse runs the gate on (gate_proc.go startLocked).
 		// Resolve before injecting BOTHOUSE_DATA_DIR: an unset parent must keep
 		// using ~/.conest-collab even though the child receives the bridge data dir.
-		env := []string{"BOTHOUSE_DATA_DIR=" + dataDir, "CONEST_COLLAB_DATA=" + collabDataDir(), "CONEST_LEAD_FILE=" + filepath.Join(dataDir, "lead.json"), "GATE_PORT=" + gatePort(), watchCheckSecondsEnv()}
-		if fallback := dshFallbackLead(dataDir); fallback != "" {
-			env = append(env, "CONEST_FALLBACK_LEAD="+fallback)
-		}
-		cmd.Env = append(os.Environ(), env...)
+		cmd.Env = append(os.Environ(), dshPluginEnv(dataDir)...)
 	}
 	// Windows has no HOME, and the collab plugin's cordis.patch.yml up to v0.1.48 builds its data dir
 	// from it ('undefined/.conest-collab': the plugin does not load, "频道未启用"). Upgrades keep that
@@ -616,6 +646,16 @@ func stopDSHWebForImport(pid int) error {
 	return nil
 }
 
+// dshPluginEnv: what the collab plugin inside dsh web or the DSH desktop app gets from the bridge that starts it:
+// data dir, lead file, gate port, and BOTHOUSE_BIN (this bridge's own executable, channelBridgeBinEnv).
+func dshPluginEnv(dataDir string) []string {
+	env := []string{"BOTHOUSE_DATA_DIR=" + dataDir, "CONEST_COLLAB_DATA=" + collabDataDir(), "CONEST_LEAD_FILE=" + filepath.Join(dataDir, "lead.json"), "GATE_PORT=" + gatePort(), watchCheckSecondsEnv()}
+	if fallback := dshFallbackLead(dataDir); fallback != "" {
+		env = append(env, "CONEST_FALLBACK_LEAD="+fallback)
+	}
+	return append(env, channelBridgeBinEnv()...)
+}
+
 func dshFallbackLead(dataDir string) string {
 	b, err := os.ReadFile(filepath.Join(dataDir, gateTeamFile))
 	if err != nil {
@@ -656,6 +696,23 @@ func (m *ManagementServer) handleSetupDSHConfigure(w http.ResponseWriter, r *htt
 	mgmtJSON(w, http.StatusOK, res)
 }
 
+func (m *ManagementServer) handleSetupDSHAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		mgmtError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	var req DSHAPIRequest
+	if !decodeBody(w, r, &req) {
+		return
+	}
+	res, err := ConfigureDSHAPI(req)
+	if err != nil {
+		mgmtError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	mgmtJSON(w, http.StatusOK, res)
+}
+
 func (m *ManagementServer) handleSetupDSHOpen(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		mgmtError(w, http.StatusMethodNotAllowed, "POST required")
@@ -679,7 +736,7 @@ func (m *ManagementServer) handleSetupDSHOpen(w http.ResponseWriter, r *http.Req
 	}
 	// the member ids exist once the plugin in `dsh web` has imported the roles: the wikis are named after them
 	if !web.Starting {
-		go makeDSHMemberWikisOnImport(m.wizardDataDir, dshWikiImportWait)
+		m.startDSHMemberWikiImport()
 	}
 	mgmtJSON(w, http.StatusOK, web)
 }

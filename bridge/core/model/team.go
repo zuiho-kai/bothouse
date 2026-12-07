@@ -11,9 +11,12 @@ type TaskForum struct {
 	ID         string `json:"id"`
 	GuildID    string `json:"guild"`
 	CategoryID string `json:"category,omitempty"`
-	// Channel: a private chat channel's posts are threads in that channel (ID is the channel),
-	// so only people who can see the channel see them (user 11-24「如果是那种私人频道的话」变私密帖).
-	Channel string            `json:"channel,omitempty"`
+	// Channel: a private chat channel's posts are threads in that channel (ID is the channel)
+	// when no matching private category forum is available.
+	Channel string `json:"channel,omitempty"`
+	// Private: a private chat channel routed to a specific private category forum (ID identifies
+	// that forum so its cache key stays isolated from public category forum keys).
+	Private bool              `json:"private,omitempty"`
 	Tags    map[string]string `json:"tags"`
 }
 

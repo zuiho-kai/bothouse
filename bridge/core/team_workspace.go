@@ -133,7 +133,7 @@ const (
 
 // 「工作区」 without a number is the name the old ws-handoff script used. Workspaces are one
 // shared pool per server/category, numbered 「工作区1..n」 with unique numbers; any chat channel
-// of the category uses the first free one and the pool grows by 「工作区(max+1)」. The chat
+// of the category uses the first free one and the pool grows by the lowest free 「工作区n」 (#2269). The chat
 // channel that handed off to a workspace last owns its record, so asks and reports go back to
 // it (team mode C). Replaces the per-chat 「<chat name>-工作区n」 prefix.
 var teamWorkspaceName = regexp.MustCompile(`^` + teamWorkspacePrefix + `(\d*)$`)
@@ -177,9 +177,11 @@ type TeamWorkspace struct {
 	// Open and Parked: in TeamWorkspacePool only, the handoffs to the workspace that are in
 	// work (not closed, not paused) and the paused ones, from the bridge's own record. Open
 	// counts a turn running there too when that is more (#699 B: a turn is work in progress
-	// even with no open handoff; a claim is refused while one runs).
-	Open   int `json:"open,omitempty"`
-	Parked int `json:"parked,omitempty"`
+	// even with no open handoff; a claim is refused while one runs). RunningTask identifies the
+	// task of those running turns when no open handoff remains and all turns belong to one task.
+	Open        int `json:"open,omitempty"`
+	Parked      int `json:"parked,omitempty"`
+	RunningTask int `json:"running_task,omitempty"`
 	// WatchDue: in TeamWorkspacePool only, the earliest check time of the ten-minute watch on
 	// its tasks in work (zero: not watched by the bridge).
 	WatchDue time.Time `json:"watch_due,omitzero"`
@@ -1223,18 +1225,24 @@ func teamWorkspacePlan(path, chat string, self TeamChannel, guild []TeamChannel,
 	}
 
 	if next || len(list) == 0 {
-		// 工作区(max+1) over the whole category pool, whichever chat channel owns each. A
-		// shelved workspace belongs to the pool too: its number must not be handed out again.
-		top := 0
+		// #2269: the lowest number free over the whole category pool, from 1, whichever chat
+		// channel owns each — a deleted 工作区1 is handed out again (it used to be max+1, so a
+		// freed low number never came back). A shelved workspace belongs to the pool too: its
+		// number must not be handed out again.
+		used := map[int]bool{}
 		for _, c := range guild {
 			if inPool(c, self) {
-				top = max(top, teamWorkspaceNum(c.Name))
+				used[teamWorkspaceNum(c.Name)] = true
 			}
 		}
 		for _, w := range list {
-			top = max(top, teamWorkspaceNum(w.Name))
+			used[teamWorkspaceNum(w.Name)] = true
 		}
-		name = teamWorkspacePrefix + strconv.Itoa(top+1)
+		n := 1
+		for used[n] {
+			n++
+		}
+		name = teamWorkspacePrefix + strconv.Itoa(n)
 	}
 	return list, name, changed, "", nil
 }
@@ -1463,6 +1471,11 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 	for _, f := range teamTurnsOf(plat + ":" + wsID) {
 		if board == 0 || f.TaskID != board {
 			return fmt.Errorf("team workspace claim: %s → %s: %w (a turn of task #%d is still running there)", chat, wsID, ErrTeamWorkspaceOwned, f.TaskID)
+		}
+	}
+	if board > 0 {
+		if runningWS := teamTurnOtherWorkspaceOfTask(board, plat+":"+wsID); runningWS != "" {
+			return fmt.Errorf("team workspace claim: %s → %s: %w (a turn of task #%d is still running in %s)", chat, wsID, ErrTeamWorkspaceOwned, board, runningWS)
 		}
 	}
 
@@ -1926,7 +1939,7 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 		teamWorkspaceStore.mu.Unlock()
 		return false, fmt.Errorf("team workspace park: %s: %w", key, err)
 	}
-	owner, _ := teamWorkspaceOwnerLocked(st, plat, wsID)
+	owner, w := teamWorkspaceOwnerLocked(st, plat, wsID)
 	if owner == "" || (chat != "" && owner != chat) {
 		teamWorkspaceStore.mu.Unlock()
 		if owner != "" {
@@ -1948,8 +1961,27 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 		}
 	}
 	if pick < 0 {
+		open, _ := teamWorkspaceCountsLocked(st, key)
+		if !stop || !before.IsZero() || !w.FreeAtTurnEnd || open > 0 {
+			teamWorkspaceStore.mu.Unlock()
+			return false, fmt.Errorf("team workspace park: %s: no task of %s in work there: %w", key, chat, ErrTeamWorkspaceNotOwned)
+		}
+		undo, err := e.restoreWorkspaceHandoffModels(key)
+		if err != nil {
+			teamWorkspaceStore.mu.Unlock()
+			return false, fmt.Errorf("team workspace park: %s: not given back: %w", key, err)
+		}
+		teamWorkspaceGiveBackLocked(st, owner, wsID, platformReleases, true)
+		err = saveTeamWorkspacesLocked(path, st)
 		teamWorkspaceStore.mu.Unlock()
-		return false, fmt.Errorf("team workspace park: %s: no task of %s in work there: %w", key, chat, ErrTeamWorkspaceNotOwned)
+		if err != nil {
+			if uerr := undo(); uerr != nil {
+				err = errors.Join(err, uerr)
+			}
+			return false, fmt.Errorf("team workspace park: %s: save: %w", key, err)
+		}
+		finishParkedWorkspaceRelease(e, plat, key, owner, platformReleases, true, why)
+		return true, nil
 	}
 	// The task this handoff was claimed for moves to paused in the same commit as the handoff's
 	// Parked mark and the release below. Its state is read first: an unreadable task store
@@ -2028,16 +2060,23 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 		slog.Info("team workspace: task paused; the workspace is given back when the turn running there ends", "workspace", key, "owner", owner, "why", why)
 		return false, nil
 	}
+	finishParkedWorkspaceRelease(e, plat, key, owner, platformReleases, stop, why)
+	return true, nil
+}
+
+func finishParkedWorkspaceRelease(e *Engine, plat, key, owner string, platformReleases, stop bool, why string) {
 	stopped := 0
 	if stop {
 		for _, x := range e.watchEngines() {
 			stopped += x.stopChannel(plat, key, "")
 		}
+		clearTeamTurns(key)
 	}
-	e.ResetTeamWorkspaceSessions(key)
+	for _, x := range e.watchEngines() {
+		x.ResetTeamWorkspaceSessions(key)
+	}
 	slog.Info("team workspace: released, its tasks are paused", "workspace", key, "owner", owner, "stopped_turns", stopped, "why", why)
 	e.afterWorkspaceGivenBack(key, owner, platformReleases)
-	return true, nil
 }
 
 // teamWorkspaceGiveBackLocked takes workspace wsID from its owner chat in st: dropped at once, or
@@ -2512,8 +2551,19 @@ func (e *Engine) TeamWorkspacePool(channel string) ([]TeamWorkspace, error) {
 			w.Open, w.Parked = counts[c.ID][0], counts[c.ID][1]
 			// #699 B: a turn running there is work in progress even with no open handoff — a
 			// claim refuses it, so the pool does not list it free either.
-			if n := len(teamTurnsOf(pname + ":" + c.ID)); n > w.Open {
+			turns := teamTurnsOf(pname + ":" + c.ID)
+			if n := len(turns); n > w.Open {
 				w.Open = n
+			}
+			if counts[c.ID][0] == 0 && len(turns) > 0 {
+				rt := turns[0].TaskID
+				for _, f := range turns {
+					if f.TaskID <= 0 || f.TaskID != rt {
+						rt = 0
+						break
+					}
+				}
+				w.RunningTask = rt
 			}
 			w.WatchDue = dues[c.ID]
 			out = append(out, w)

@@ -14,6 +14,7 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { browserTransport, createChannelSource } from './channel-source.ts'
 import { ChannelsIcon } from './ChannelsIcon.tsx'
 import { ChannelsPage, type ChannelsInjected } from './ChannelsPage.tsx'
+import { injectedFor } from './injected.ts'
 import { mappedTransport, remoteCollabUrl } from './collab-url.ts'
 import { RemoteChannelsPage, type RemoteChannelsInjected } from './RemoteChannelsPage.tsx'
 import { en, NS, zh, type ChannelsKey } from './locales.ts'
@@ -64,42 +65,6 @@ export function apply(ctx: ClientContext): void {
   const channels = createChannelSource(browserTransport())
   ctx.effect(() => channels.dispose, 'client-ui-discord: channel stream')
   const injected = (openModelSettings: () => boolean): ChannelsInjected => injectedFor(channels, openModelSettings)
-  const injectedFor = (channels: ReturnType<typeof createChannelSource>, openModelSettings: () => boolean): ChannelsInjected => ({
-    openModelSettings,
-    hooks: { channels: channels.source },
-    selectRoom: channels.actions.selectRoom,
-    send: channels.actions.send,
-    uploadAttachment: channels.actions.uploadAttachment,
-    reviewTask: channels.actions.reviewTask,
-    terminateTask: channels.actions.terminateTask,
-    // #1662: no 转任务 here: the task board is the bridge's now, the channel host has no task API.
-    openDm: channels.actions.openDm,
-    closeDm: channels.actions.closeDm,
-    deleteWorkspace: channels.actions.deleteWorkspace,
-    retrySend: channels.actions.retrySend,
-    dismissSend: channels.actions.dismissSend,
-    loadOlder: channels.actions.loadOlder,
-    loadNewer: channels.actions.loadNewer,
-    keepLatest: channels.actions.keepLatest,
-    showLatest: channels.actions.showLatest,
-    createRoom: channels.actions.createRoom,
-    renameRoom: channels.actions.renameRoom,
-    listModels: channels.actions.listModels,
-    listClis: channels.actions.listClis,
-    listPersonas: channels.actions.listPersonas,
-    addMember: channels.actions.addMember,
-    updateMember: channels.actions.updateMember,
-    removeMember: channels.actions.removeMember,
-    setDispatchMode: channels.actions.setDispatchMode,
-    setMaxRelay: channels.actions.setMaxRelay,
-    setLead: channels.actions.setLead,
-    setWorkspacePath: channels.actions.setWorkspacePath,
-    renewRoom: channels.actions.renewRoom,
-    decidePermission: channels.actions.decidePermission,
-    retryMessage: channels.actions.retryMessage,
-    editMessage: channels.actions.editMessage,
-    withdrawMessage: channels.actions.withdrawMessage,
-  })
   ctx.slots.inject('main', () => {
     let currentStore: SettingsStore | undefined
     let disposePanel: (() => void) | undefined

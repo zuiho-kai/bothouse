@@ -90,7 +90,7 @@ func (e *Engine) SetGateLocal(on bool) {
 // addressed to this bot. It returns true when the message has been fully handled. It runs with no
 // gate configured (applyLocalGate) and when a configured gate could not judge (applyGate).
 func (e *Engine) applyLocalStop(p Platform, msg *Message, session *Session, interactiveKey string) bool {
-	if !e.gateLocal || msg.FromBot || !(msg.Mentioned || msg.Direct) || !session.Busy() || !isLocalStopWord(userTextOf(msg)) {
+	if !e.gateLocal || !msg.steersWork() || !(msg.Mentioned || msg.Direct) || !session.Busy() || !isLocalStopWord(userTextOf(msg)) {
 		return false
 	}
 	stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
@@ -127,6 +127,10 @@ func (e *Engine) applyLocalGate(p Platform, msg *Message, session *Session, inte
 		// 2026-11-13: Claude told 鲸鱼娘 #91 was taken over and got 「将在当前任务完成后处理」 while she
 		// kept checking it). Stop words and redirects stay a person's: a bot only adds input.
 		return e.injectLocal(p, msg, session, interactiveKey)
+	}
+	if msg.Guest {
+		// #2186 二审: a guest's 「停」 or redirect never cancels the owner's turn; it queues as a message.
+		return false
 	}
 	if e.applyLocalStop(p, msg, session, interactiveKey) {
 		return true
@@ -180,6 +184,7 @@ func (e *Engine) injectLocal(p Platform, msg *Message, session *Session, interac
 	if !e.injectIntoRunningTurn(interactiveKey, e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked), msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.ReplyCtx, msg.Images, msg.Files) {
 		return false
 	}
+	e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 	e.teamNoteTurn(msg, session)
 	e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
 	return true

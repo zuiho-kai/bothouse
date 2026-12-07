@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -88,6 +89,7 @@ type Platform struct {
 	cardViews                  cardViews                         // maomao fork: 细节/简略 view per card message (card_view.go)
 	token                      string
 	allowFrom                  string
+	startOpts                  map[string]any
 	permissionApprovers        []string
 	liveMu                     sync.RWMutex      // guards allowBots, teamLead, groupReplyAllGuilds/Channels and shareSessionInChannel, which ReloadOptions swaps while running
 	allowBots                  string            // maomao fork: bot user IDs whose @-mentions of this bot are accepted
@@ -240,6 +242,7 @@ func New(opts map[string]any) (core.Platform, error) {
 	base := &Platform{
 		token:                      token,
 		allowFrom:                  allowFrom,
+		startOpts:                  maps.Clone(opts),
 		permissionApprovers:        approvers,
 		allowBots:                  allowBots,
 		allowBotsFile:              newAllowBotsFile(allowBotsFilePath),
@@ -288,6 +291,9 @@ func New(opts map[string]any) (core.Platform, error) {
 }
 
 func (p *Platform) Name() string { return "discord" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 func (p *Platform) selfPlatform() core.Platform {
 	if p != nil && p.self != nil {
@@ -838,11 +844,12 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	if m.Author.ID == p.selfID() {
 		return
 	}
-	if !p.guildAllowed(m.GuildID) {
+	policy := p.accessPolicy()
+	if !p.guildAllowedIn(m.GuildID, policy.allowGuilds) {
 		return
 	}
 	p.noteMeetingImages(m) // meeting.go: pictures posted during a meeting go into its minutes
-	if p.dmDenied(m.GuildID, m.Author.ID) {
+	if dmDeniedIn(m.GuildID, m.Author.ID, policy.dmDenyFrom) {
 		slog.Info("discord: DM skipped by dm_deny_from", "user", m.Author.ID, "msg_id", m.ID)
 		return
 	}
@@ -851,7 +858,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 	// maomao fork: other bots get through only if listed in allow_bots or allow_bots_file,
 	// and only when they @ this bot (checked below), so bots can hand work to each other without loops.
 	fromBot := m.Author.Bot
-	if fromBot && !p.botAllowed(m.Author.ID) && !p.CanApprovePermission(m.Author.ID) {
+	if fromBot && !p.botAllowedIn(m.Author.ID, policy.allowBots) && !p.CanApprovePermission(m.Author.ID) {
 		return
 	}
 	if cu != nil && fromBot {
@@ -865,7 +872,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		// maomao fork: before isBotNotice drops ✅ lines and ReferencedMessage is cleared.
 		p.notePermitReceipt(m.Message)
 	}
-	if !fromBot && !core.AllowList(p.allowFrom, m.Author.ID) {
+	if !fromBot && !core.AllowList(policy.allowFrom, m.Author.ID) {
 		slog.Debug("discord: message from unauthorized user", "user", m.Author.ID)
 		return
 	}
@@ -1036,6 +1043,7 @@ func (p *Platform) handleIncoming(s *discordgo.Session, m *discordgo.MessageCrea
 		// maomao fork: a teammate opening a line with this bot's name ("橘，…") counts like an @, so
 		// chat between bots can go on. No hop/round cap (user 2026-10-18「去掉模型聊天限制，
 		// 模型可以持续对话，没有限制」). A name mid-sentence does not (mentions.go nameCalled).
+		// Turns that only confirm each other with no tool are held by core (bot_loop_pause.go).
 		msg.Mentioned = msg.Mentioned || nameCalled(text, p.botName, teamBotNames(p.selfID())...)
 		msg.Content = "【" + discordDisplayName(m) + "】" + text
 		p.holdBotMessage(s, m, msg, downloadURL)
@@ -1143,7 +1151,8 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		slog.Debug("discord: ignoring duplicate interaction", "interaction_id", i.ID, "type", i.Type)
 		return
 	}
-	if !p.guildAllowed(i.GuildID) {
+	policy := p.accessPolicy()
+	if !p.guildAllowedIn(i.GuildID, policy.allowGuilds) {
 		return
 	}
 
@@ -1156,11 +1165,11 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		userName = i.User.Username
 	}
 
-	if p.dmDenied(i.GuildID, userID) {
+	if dmDeniedIn(i.GuildID, userID, policy.dmDenyFrom) {
 		slog.Info("discord: DM interaction skipped by dm_deny_from", "user", userID)
 		return
 	}
-	if !core.AllowList(p.allowFrom, userID) {
+	if !core.AllowList(policy.allowFrom, userID) {
 		slog.Debug("discord: interaction from unauthorized user", "user", userID)
 		_ = s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
 			Type: discordgo.InteractionResponseChannelMessageWithSource,
@@ -1403,7 +1412,7 @@ func (p *Platform) sendInteraction(ctx context.Context, ictx *interactionReplyCt
 // OwnerUserID is the first user ID in allow_from (the setup wizard writes the owner's ID into an
 // empty one).
 // The bridge mentions them for a task a bot or a timer set (core.PlatformOwner, #988).
-func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFrom) }
+func (p *Platform) OwnerUserID() string { return core.FirstAllowFrom(p.allowFromCSV()) }
 
 func (p *Platform) sendChannelReply(ctx context.Context, rc replyContext, content string) error {
 	rc = p.redirectNotice(rc) // maomao fork: cc-connect notices go to the log channel when there is one

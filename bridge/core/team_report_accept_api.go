@@ -25,16 +25,22 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Board   int    `json:"board"`
-		Action  string `json:"action"`
-		Verdict string `json:"verdict"`
-		Carried bool   `json:"carried"` // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
+		Board        int    `json:"board"`
+		Action       string `json:"action"`
+		Verdict      string `json:"verdict"`
+		Carried      bool   `json:"carried"`       // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
+		NoVideo      bool   `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (ws-pass --no-video)
+		ScopeChecked bool   `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (ws-pass --scope-checked)
+		Unverified   string `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (ws-pass --unverified)
+		// CarriedSums: content hashes of those files; the report leaves its copies of them out
+		CarriedSums []string `json:"carried_sums"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	req.Verdict = strings.TrimSpace(req.Verdict)
+	req.Unverified = strings.TrimSpace(req.Unverified)
 	if req.Board <= 0 || (req.Action != "pass" && req.Action != "reject") {
 		http.Error(w, "board (>0) and action (pass|reject) are required", http.StatusBadRequest)
 		return
@@ -65,19 +71,21 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	storedVerdict := req.Verdict
 	if req.Action == "pass" {
 		// #2032: a verdict that admits it did not check the work, says the user's goal was not met,
 		// or hands the decision to someone else cannot close the task. Refuse before the verdict is
 		// recorded, so the lead's turn must finish the check, ask the question or send the work back.
-		if why := verdictGateProblem(rec, req.Verdict); why != "" {
+		if why := verdictGateProblemWithScope(rec, req.Verdict, req.ScopeChecked, req.Unverified); why != "" {
 			http.Error(w, why, http.StatusConflict)
 			return
 		}
+		storedVerdict = formatStoredVerdict(req.Verdict, req.Unverified)
 	}
 	// The verdict is the task's, not one record's (#1405): kept first, so a report of this task held
 	// now or found again later (a withdrawn record put back, a second copy) settles from it too.
 	if len(engines) > 0 {
-		recordTaskVerdict(engines[0].dataDir, req.Board, req.Action, req.Verdict, time.Now())
+		recordTaskVerdict(engines[0].dataDir, req.Board, req.Action, storedVerdict, time.Now())
 	}
 	if rec == nil {
 		http.Error(w, "no text report of this board item is waiting for the lead's acceptance", http.StatusNotFound)
@@ -88,12 +96,12 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		owner.rejectHeldReport(rec.Key, req.Verdict)
 	} else {
 		if !req.Carried {
-			if why := owner.heldReportReviewProblem(rec); why != "" {
+			if why := heldReportReviewProblemWithNoVideo(owner, rec, req.NoVideo); why != "" {
 				http.Error(w, why, http.StatusConflict)
 				return
 			}
 		}
-		if err := owner.deliverHeldReport(rec.Key, req.Verdict, false); err != nil {
+		if err := owner.deliverHeldReport(rec.Key, storedVerdict, false, req.CarriedSums...); err != nil {
 			http.Error(w, "post failed: "+err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -115,7 +123,7 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 			if other.Key == rec.Key && e == owner {
 				continue
 			}
-			e.endHeldReportAs(other.Key, sameTaskVerdict(req.Action, req.Verdict), req.Action == "reject")
+			e.endHeldReportAs(other.Key, sameTaskVerdict(req.Action, storedVerdict), req.Action == "reject")
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")

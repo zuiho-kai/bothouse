@@ -327,3 +327,119 @@ func TestTaskForumPrivateChannelsHaveOwnScope(t *testing.T) {
 		t.Fatalf("scopes a=%s b=%s category=%s", a, b, cat)
 	}
 }
+
+func TestTaskForumPrivateChatTransitionPreservesOldThreadAndRoutesNewToForum(t *testing.T) {
+	e, p, dir := forumRoutingEngine(t)
+	// Initially the private chat falls back to channel-thread scope (Channel != "").
+	p.scopes = map[string]TaskForum{
+		"priv": {ID: "priv", GuildID: "g1", CategoryID: "C", Channel: "priv"},
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, categoryTestRows("priv"))
+	e.syncTaskForum()
+	before := readForumTestState(t, e)
+	oldPost := before.Posts["1"]
+	if oldPost == nil || oldPost.Forum != "priv" || before.Chats["discord:priv"] != "discord:g1:C:priv" {
+		t.Fatalf("unexpected initial channel-thread state: post=%+v chats=%+v", oldPost, before.Chats)
+	}
+
+	// Once a matching private category forum exists, scope switches to the private category forum.
+	p.scopes["priv"] = TaskForum{ID: "priv-forum", GuildID: "g1", CategoryID: "C", Private: true}
+	writeTaskBoard(t, dir, team.TaskBoardFile, categoryTestRows("priv", "priv"))
+	e.syncTaskForum()
+	after := readForumTestState(t, e)
+	if after.Posts["1"].Thread != oldPost.Thread || after.Posts["1"].Forum != "priv" {
+		t.Fatalf("existing channel thread must stay untouched: before=%+v after=%+v", oldPost, after.Posts["1"])
+	}
+	if after.Posts["2"] == nil || after.Posts["2"].Forum != "priv-forum" {
+		t.Fatalf("new task must open in private category forum: %+v", after.Posts["2"])
+	}
+	if after.Chats["discord:priv"] != "discord:g1:C:private:priv-forum" {
+		t.Fatalf("chat scope cache not updated: %+v", after.Chats)
+	}
+	// Inbound replies work for both the old channel thread and the new private forum post.
+	if r, ok := e.ResolveTaskForumReply("discord", "g1", "priv", after.Posts["1"].Thread); !ok || r == nil || r.Board != 1 || r.Chat != "discord:priv" {
+		t.Fatalf("old thread reply failed: %+v ok=%v", r, ok)
+	}
+	if r, ok := e.ResolveTaskForumReply("discord", "g1", "priv-forum", after.Posts["2"].Thread); !ok || r == nil || r.Board != 2 || r.Chat != "discord:priv" {
+		t.Fatalf("new forum post reply failed: %+v ok=%v", r, ok)
+	}
+}
+
+type splitCategoryForumPlatform struct {
+	*forumRoutingPlatform
+	remembered []string
+}
+
+func (p *splitCategoryForumPlatform) TaskForumScope(ctx context.Context, chat string) (TaskForum, error) {
+	if chat == "pub" {
+		// Mirror real Discord TaskForumScope: public scope carries no forum ID.
+		return TaskForum{GuildID: "g1", CategoryID: "C"}, nil
+	}
+	if chat == "priv" {
+		return TaskForum{ID: "priv-forum", GuildID: "g1", CategoryID: "C", Private: true}, nil
+	}
+	return p.forumRoutingPlatform.TaskForumScope(ctx, chat)
+}
+
+func (p *splitCategoryForumPlatform) EnsureTaskForum(ctx context.Context, chat, remembered string, tags []string) (TaskForum, error) {
+	p.mu.Lock()
+	p.remembered = append(p.remembered, chat+":"+remembered)
+	p.ensures++
+	p.mu.Unlock()
+	ids := map[string]string{}
+	for _, t := range tags {
+		ids[t] = "tag-" + t
+	}
+	if chat == "pub" {
+		return TaskForum{ID: "pub-forum", GuildID: "g1", CategoryID: "C", Tags: ids}, nil
+	}
+	return TaskForum{ID: "priv-forum", GuildID: "g1", CategoryID: "C", Private: true, Tags: ids}, nil
+}
+
+func TestTaskForumPrivateAndPublicChannelsInSameCategoryDoNotShareCache(t *testing.T) {
+	for _, order := range []struct {
+		name   string
+		first  string
+		second string
+	}{
+		{name: "public_first_then_private", first: "pub", second: "priv"},
+		{name: "private_first_then_public", first: "priv", second: "pub"},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			e, base, dir := forumRoutingEngine(t)
+			sp := &splitCategoryForumPlatform{forumRoutingPlatform: base}
+			e.platforms = []Platform{sp}
+
+			writeTaskBoard(t, dir, team.TaskBoardFile, categoryTestRows(order.first))
+			e.syncTaskForum()
+			writeTaskBoard(t, dir, team.TaskBoardFile, categoryTestRows(order.first, order.second))
+			e.syncTaskForum()
+
+			s := readForumTestState(t, e)
+			wantFirst, wantSecond := "pub-forum", "priv-forum"
+			if order.first == "priv" {
+				wantFirst, wantSecond = "priv-forum", "pub-forum"
+			}
+			if s.Posts["1"].Forum != wantFirst || s.Posts["2"].Forum != wantSecond {
+				t.Fatalf("cross-forum cache leak (%s): post1=%+v post2=%+v forums=%+v", order.name, s.Posts["1"], s.Posts["2"], s.Forums)
+			}
+			if s.Forums["discord:g1:C"].ID != "pub-forum" || s.Forums["discord:g1:C:private:priv-forum"].ID != "priv-forum" {
+				t.Fatalf("scope keys collided: %+v", s.Forums)
+			}
+			// Restart and exercise TaskForumForPost on both posts, then open a third task in each channel.
+			taskForumRuntimes.Delete(dir)
+			writeTaskBoard(t, dir, team.TaskBoardFile, categoryTestRows(order.first, order.second, "priv", "pub"))
+			e.syncTaskForum()
+			after := readForumTestState(t, e)
+			if after.Posts["3"].Forum != "priv-forum" || after.Posts["4"].Forum != "pub-forum" {
+				t.Fatalf("post-restart routing leaked: post3=%+v post4=%+v", after.Posts["3"], after.Posts["4"])
+			}
+			// Verify private EnsureTaskForum received scope-pinned forum ID, never pub-forum.
+			for _, rec := range sp.remembered {
+				if strings.HasPrefix(rec, "priv:") && rec != "priv:priv-forum" {
+					t.Fatalf("private EnsureTaskForum got wrong remembered ID: %v", sp.remembered)
+				}
+			}
+		})
+	}
+}

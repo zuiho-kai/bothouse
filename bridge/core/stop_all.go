@@ -36,7 +36,7 @@ func IsBareStopWord(text string) bool {
 // check. Platforms that do not set it (weixin, qq, line …) leave it false, so a
 // "停" there is not taken as a channel-wide stop.
 func (e *Engine) isUnaddressedStop(msg *Message) bool {
-	return msg.StopAll && !msg.FromBot && !msg.Mentioned && !msg.Direct && !msg.AddressedOther &&
+	return msg.StopAll && msg.steersWork() && !msg.Mentioned && !msg.Direct && !msg.AddressedOther &&
 		len(msg.Images) == 0 && len(msg.Files) == 0 && msg.Audio == nil && IsBareStopWord(msg.Content)
 }
 
@@ -123,6 +123,9 @@ func (e *Engine) stopChannel(platform, sessionKey, onlyBy string) int {
 // one word does not cancel other people's work. A sender the platform gives no id for stops
 // nothing this way ("@bot 停" and "/stop all" still work).
 func (e *Engine) cmdStopAll(p Platform, msg *Message) {
+	if !msg.steersWork() { // #2186 二审: a guest's "/stop all" stops nothing
+		return
+	}
 	onlyBy := ""
 	if !IsStopAllCommand(msg.Content) && !e.isAdmin(msg.UserID) {
 		if msg.UserID == "" {

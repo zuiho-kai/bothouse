@@ -114,26 +114,27 @@ def page_key(rel, root=None):
 
 # 楼层帖标注（#1177，用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）：语法、正则、去标注都在 wiki 程序的
 # forum_rules.py（llmwiki/，写标注的 ingest/整理和读标注的 lint/lossless 共用一份）。编号、票按去掉标注后的行算。
-def _rules():
-    """载入 forum_rules：本目录 → 仓库检出/装好的数据目录旁的 wiki/llmwiki → wiki-programs/llmwiki → 主 wiki 的 bin。
-    都没有就报错，不各自再抄一份正则（以前四份各写各的）。"""
+def wiki_module(name):
+    """载入 wiki 程序目录里和 gate 共用的模块（forum_rules；forum_engine = 新论坛开关和查询，#2224）：
+    本目录 → 仓库检出/装好的数据目录旁的 wiki/llmwiki → wiki-programs/llmwiki → 主 wiki 的 bin。
+    都没有就报错，不各自再抄一份（以前 forum_rules 四份各写各的）。"""
     import importlib.util, sys
-    if "forum_rules" in sys.modules:
-        return sys.modules["forum_rules"]
+    if name in sys.modules:
+        return sys.modules[name]
     here = Path(__file__).resolve().parent
     for d in (here, here.parent / "wiki" / "llmwiki", here.parent / "wiki-programs" / "llmwiki", WIKI / "bin"):
-        f = d / "forum_rules.py"
+        f = d / f"{name}.py"
         if f.is_file():
-            spec = importlib.util.spec_from_file_location("forum_rules", f)
+            spec = importlib.util.spec_from_file_location(name, f)
             mod = importlib.util.module_from_spec(spec)
-            sys.modules["forum_rules"] = mod
+            sys.modules[name] = mod
             spec.loader.exec_module(mod)
             return mod
-    raise ImportError(f"找不到 forum_rules.py（找过 {here}、{here.parent}/wiki/llmwiki、{here.parent}/wiki-programs/llmwiki、"
+    raise ImportError(f"找不到 {name}.py（找过 {here}、{here.parent}/wiki/llmwiki、{here.parent}/wiki-programs/llmwiki、"
                       f"{WIKI}/bin）：桥装 wiki 程序时会放到 <数据目录>/wiki/llmwiki/")
 
 
-rules = _rules()
+rules = wiki_module("forum_rules")
 TAG = rules.TAG  # 严格：编号、楼号、结论、题、述
 bare = rules.bare
 

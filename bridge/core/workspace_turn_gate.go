@@ -17,11 +17,17 @@ import (
 // acceptance. Timers already checked the task when they fired (deliverToTask, #928, #2098); the
 // queue and the resume did not, so the task was held by three workspaces at once. A person writing
 // in a workspace channel is not refused.
-func workspaceTurnRefused(e *Engine, chat, trigger string) string {
-	if trigger == TurnTriggerUser || !workspaceHoldsNoTask(e, chat) {
+//
+// 12-01 #2216 follow-up: 工作区8 handed #2216 back at 07:51:49 and was released to the pool at
+// 07:52:17; a teammate's post there at 07:52:39 carried @鲸鱼娘 and woke a fresh session that had
+// nothing to do but read a report the workspace had already sent. ws-forward already refuses to
+// send into a handed-back workspace (「工作区会话已清空…话发过去没人接」); a teammate's post is not a
+// person writing, so it takes the same check.
+func workspaceTurnRefused(e *Engine, chat, trigger string, fromBot bool) string {
+	if (trigger == TurnTriggerUser && !fromBot) || !workspaceHoldsNoTask(e, chat) {
 		return ""
 	}
-	slog.Info("workspace turn: refused, the workspace holds no task in work", "workspace", chat, "trigger", trigger)
+	slog.Info("workspace turn: refused, the workspace holds no task in work", "workspace", chat, "trigger", trigger, "from_bot", fromBot)
 	return "workspace holds no task in work"
 }
 

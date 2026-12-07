@@ -7,17 +7,17 @@
 
 ## 跟上游的不同
 
-窗口、透明、置顶、点穿、托盘、动画（`runtime/electron-helper`、`src/client`）照上游原样。只改了右键菜单里跟 AI 有关的几项，
-以及它的状态来源。`bothouse pet run` 起桌宠时开一个本机接口（`bridge/cmd/cc-connect/pet_api.go`），
+窗口、透明、置顶、点穿和托盘沿用上游。网页和桌面窗口共用摸头、戳脸和快甩的判定，反馈使用已有的形象动画。
+右键菜单里跟 AI 有关的几项和工作状态接入 bothouse。`bothouse pet run` 起桌宠时开一个本机接口（`bridge/cmd/cc-connect/pet_api.go`），
 经环境变量 `BOTHOUSE_PET_API` / `BOTHOUSE_PET_TOKEN` / `BOTHOUSE_ADMIN_URL` 交给桌宠；没有这些变量时各处照上游运行。
 
 | 菜单项 | 上游 | 现在 |
 | --- | --- | --- |
-| 打开 AI 设置 | 打开桌宠自己的 AI 设置页 | 打开 bothouse 管理页（`runtime/electron-helper/main/ipc.js`） |
+| 打开桌宠设置 / 打开 bothouse 管理页 | 打开桌宠自己的设置页 | 管理页可用时打开 bothouse 管理页，否则独立模式打开桌宠设置（`runtime/electron-helper/main/ipc.js`） |
 | 查看余额 | 查桌宠配的模型服务商余额 | bothouse 的用量：今天、本月的回复次数、tokens、估算花费（`/api/v1/usage/roles`） |
 | 待办事项 | 本地 todos.json | 团队任务板上没收口的活，只读（新增 `/api/v1/team/board`）；在桌宠里新建、勾掉会提示去任务板改 |
 | 碎碎念 | 桌宠自己的模型现编一句 | 绑定角色这次启动后说过的话里随机一句 |
-| 对话 | 桌宠自己的模型回 | 在绑定角色最近的会话里叫醒它跑一轮（同 `bothouse wake`），回话回到对话框；它也照常发在那个会话 |
+| 对话 | 桌宠自己的模型回 | 使用绑定角色的独立桌面会话，通过普通聊天入口发送，文本回复和审批提示通过本机事件流显示在桌宠 |
 | 配图 | 选一张图，模型配一句 | 选一张图，配上角色说过的一句 |
 | 重载配置 | 重启桌面窗口，按最新配置重建 | 不变：纯桌宠本地维护，跟 bothouse 无关 |
 | 睡觉、动作、显示位置、回到初始位置 | — | 不变 |
@@ -61,6 +61,19 @@
 发版时 release.yml 的 `desktop-pet` 作业：`pnpm install` → `tsdown` → `build-desktop-core`（生成 `runtime/electron-helper/shared-core.js`，不进 git，漏了桌宠窗口是空的） → `npm pack`，把
 `bothouse-pet.tgz` 挂到发布页。`bothouse pet start` 用 npm 装本版本的这个包（开发版装最新发布的）；
 本地调试设 `BOTHOUSE_PET_DIR=<本目录>`（先 `npx pnpm@10 install && npx tsdown && node scripts/build-desktop-core.mjs`）。
+
+## OBS overlay
+
+Add a **Browser Source** in OBS with the URL `http://127.0.0.1:3080/overlay?pet=main`. Use the port from `bothouse pet status` if it differs. Set the source dimensions to match the scene or the region you want the pet to occupy. The background is transparent. Omit `pet` to use the default pet. The DSH plugin serves the same page at `/dsh-pet-7340/overlay` under its host URL.
+
+The overlay follows the selected pet's work state and broadcast messages. Subtitles are on by default and fade when the message expires.
+
+| Query option           | Default | Effect                                                         |
+| ---------------------- | ------- | -------------------------------------------------------------- |
+| `subtitle=0`           | `1`     | Hide the bottom subtitle strip.                                |
+| `subtitleSize=36`      | `28`    | Set the preferred subtitle font size in pixels, from 12 to 72. |
+| `subtitleColor=ffe08a` | `fff`   | Set the subtitle text color using 3 or 6 hexadecimal digits.   |
+| `subtitleLines=2`      | `3`     | Set the maximum subtitle line count, from 1 to 5.              |
 
 ## 跟上游拿更新
 

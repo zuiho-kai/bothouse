@@ -8,6 +8,7 @@
 import { parseStateWaitQuery } from '../state.ts';
 import { type RouteResult } from '../http.ts';
 import { HOST_WORK_STATUS_STATES, TASK_TEXT_MAX, type HostWorkStatusState } from '../work-status.ts';
+import { readWorkActivity } from '../../shared/work-status.ts';
 import type { PetRouteDeps, RouteInput } from './types.ts';
 import { failResult, invalidJson, methodNotAllowed, okResult, payloadTooLarge } from './result.ts';
 
@@ -126,7 +127,7 @@ export async function handleStateRoutes(deps: PetRouteDeps, input: RouteInput): 
       return invalidJson();
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return invalidJson();
-    const payload = parsed as { state?: unknown; task?: unknown };
+    const payload = parsed as { state?: unknown; task?: unknown; activity?: unknown };
     const state = payload.state;
     if (typeof state !== 'string' || !(HOST_WORK_STATUS_STATES as readonly string[]).includes(state))
       return failResult('bad-request', `state 必须是 ${HOST_WORK_STATUS_STATES.join(' / ')} 之一`);
@@ -148,9 +149,9 @@ export async function handleStateRoutes(deps: PetRouteDeps, input: RouteInput): 
       }
     }
     if (petId) {
-      const slot = workStatus.setPet(petId, state as HostWorkStatusState, task);
+      const slot = workStatus.setPet(petId, state as HostWorkStatusState, task, readWorkActivity(payload.activity));
       publishWorkStatus();
-      return okResult({ pet: petId, state: slot.state, task: slot.task });
+      return okResult({ pet: petId, ...slot });
     }
     workStatus.setState(EXTERNAL_WORK_SESSION, state as HostWorkStatusState, nextExternalWorkSeq());
     if (task !== undefined) workStatus.setTask(EXTERNAL_WORK_SESSION, task);

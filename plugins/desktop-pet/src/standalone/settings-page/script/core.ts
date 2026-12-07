@@ -8,6 +8,8 @@
  * @module dsh-pet/src/standalone/settings-page/script/core
  */
 
+import { settingsDicts } from '../../../locales/settings/index.ts';
+
 /** 脚本片段需要的枚举与默认值，全部由装配入口从源码常量注入。 */
 export interface ScriptConsts {
   /** 音色白名单（来自 host/voice/voices.ts）。 */
@@ -36,7 +38,10 @@ export interface ScriptConsts {
 export function coreScript(routePath: string, consts: ScriptConsts): string {
   return `
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get('token') || '';
-history.replaceState(null, '', location.pathname);
+const OPEN_MENU_LANGUAGE = new URLSearchParams(location.search).get('section') === 'menu-language';
+history.replaceState(null, '', location.pathname + (OPEN_MENU_LANGUAGE ? '?section=menu-language' : ''));
+const SETTINGS_TEXT = ${JSON.stringify(settingsDicts)};
+const text = SETTINGS_TEXT[document.documentElement.lang] || SETTINGS_TEXT.en;
 const API = ${JSON.stringify(routePath)};
 const VOICES = ${JSON.stringify(consts.voices)};
 const FONT_IDS = ${JSON.stringify(consts.fonts)};
@@ -47,6 +52,11 @@ const FALLBACK_FONT = ${JSON.stringify(consts.font)};
 const FALLBACK_WEIGHTS = ${JSON.stringify(consts.weights)};
 const FALLBACK_INTERVAL_SEC = 300;
 const state = { config: null, meta: null, globals: null, pets: {}, prompts: {}, entry: 'main', petIndex: 0, dirty: false };
+
+function t(key, params) {
+  const label = text[key] ?? key;
+  return params === undefined ? label : label.replace(/\\{(\\w+)\\}/g, (_match, name) => String(params[name] ?? ''));
+}
 
 function byId(id) {
   return document.getElementById(id);
@@ -89,22 +99,30 @@ function markDirty(value) {
 }
 
 async function callApi(method, path, body) {
-  const response = await fetch(API + path, {
-    method: method,
-    credentials: 'same-origin',
-    cache: 'no-store',
-    headers: body
-      ? { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' }
-      : { 'X-DSH-Pet-Token': TOKEN },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) {
-    if (response.status === 403) throw new Error('打开凭据已失效，请从桌宠菜单重新打开设置。');
-    if (response.status === 429) throw new Error('保存过于频繁，请稍等一分钟再试。');
-    throw new Error((data && (data.message || data.error)) || '本机接口暂时无法处理请求');
+  const signal = AbortSignal.timeout(10000);
+  try {
+    const response = await fetch(API + path, {
+      method: method,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: body
+        ? { 'X-DSH-Pet-Token': TOKEN, 'Content-Type': 'application/json' }
+        : { 'X-DSH-Pet-Token': TOKEN },
+      body: body ? JSON.stringify(body) : undefined,
+      signal,
+    });
+    const data = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if (!response.ok) {
+      if (response.status === 403) throw new Error(t('sessionExpired'));
+      if (response.status === 429) throw new Error(t('rateLimited'));
+      throw new Error((data && (data.message || data.error)) || t('localRequestFailed'));
+    }
+    return data;
+  } catch (error) {
+    if (signal.aborted) throw new Error(t('configTimeout'));
+    throw error;
   }
-  return data;
 }
 `;
 }

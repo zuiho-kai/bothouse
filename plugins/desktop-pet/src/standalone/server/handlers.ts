@@ -9,7 +9,11 @@ import { publicSettings, validateSettings, type StandaloneSettingsService } from
 import { type IncomingMessage, type ServerResponse } from 'node:http';
 import { rejectRequest } from '../request-security.ts';
 import type { ModelDiscoveryInput } from '../ai-provider/types.ts';
+import type { Language } from '../../locales/index.ts';
+import { settingsDicts } from '../../locales/settings/index.ts';
 import { sendJson } from './respond.ts';
+
+type ReadLanguage = (request: IncomingMessage) => Language;
 
 /** 读完请求体并解析成 JSON；空体当作空对象。 */
 async function readJsonBody(req: IncomingMessage): Promise<unknown> {
@@ -81,18 +85,21 @@ export function settingsHandler(
  */
 export function testHandler(
   ai: StandaloneSettingsService | undefined,
+  readLanguage: ReadLanguage,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
     if (req.method !== 'POST') {
       rejectRequest(res, 405, '仅支持 POST');
       return;
     }
+    const language = readLanguage(req);
+    const copy = settingsDicts[language];
     try {
       const input = asDraft(await readJsonBody(req));
-      if (ai?.testConnection) sendJson(res, 200, await ai.testConnection(input));
-      else sendJson(res, 200, { ok: false, message: '当前环境未配置测试能力' });
+      if (ai?.testConnection) sendJson(res, 200, await ai.testConnection(input, language));
+      else sendJson(res, 200, { ok: false, message: copy.testUnavailable });
     } catch {
-      sendJson(res, 400, { ok: false, message: '请求格式无效' });
+      sendJson(res, 400, { ok: false, message: copy.invalidRequest });
     }
   };
 }
@@ -104,20 +111,23 @@ export function testHandler(
  */
 export function modelsHandler(
   ai: StandaloneSettingsService | undefined,
+  readLanguage: ReadLanguage,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
     if (req.method !== 'POST') {
       rejectRequest(res, 405, '仅支持 POST');
       return;
     }
+    const language = readLanguage(req);
+    const copy = settingsDicts[language];
     if (!ai?.discoverModels) {
-      sendJson(res, 200, { ok: false, code: 'input', message: '当前环境未配置模型清单能力' });
+      sendJson(res, 200, { ok: false, code: 'input', message: copy.modelDiscoveryUnavailable });
       return;
     }
     try {
-      sendJson(res, 200, await ai.discoverModels(asDraft(await readJsonBody(req))));
+      sendJson(res, 200, await ai.discoverModels(asDraft(await readJsonBody(req)), language));
     } catch {
-      sendJson(res, 400, { ok: false, code: 'input', message: '请求格式无效' });
+      sendJson(res, 400, { ok: false, code: 'input', message: copy.invalidRequest });
     }
   };
 }
@@ -131,6 +141,7 @@ export function modelsHandler(
  */
 export function balanceHandler(
   ai: StandaloneSettingsService | undefined,
+  readLanguage: ReadLanguage,
 ): (req: IncomingMessage, res: ServerResponse) => Promise<void> {
   return async (req, res) => {
     if (req.method !== 'POST') {
@@ -144,7 +155,12 @@ export function balanceHandler(
     try {
       sendJson(res, 200, await ai.queryBalance());
     } catch {
-      sendJson(res, 200, { ok: false, provider: '', reason: 'fetch-error', message: '余额查询失败' });
+      sendJson(res, 200, {
+        ok: false,
+        provider: '',
+        reason: 'fetch-error',
+        message: settingsDicts[readLanguage(req)].balanceServiceFailed,
+      });
     }
   };
 }

@@ -1,0 +1,558 @@
+openapi: 3.2.0
+info:
+  title: DSH Tunnel Relay API
+  version: '1'
+  description: |
+    Draft wire contract for DSH tunnel relay v1. The relay routes opaque
+    requests by host fingerprint and returns encrypted response records.
+    DSH paths, device credentials, and authenticated host errors are inside
+    the encrypted exchange. The protocol draft defines signature inputs,
+    encryption, replay checks, stream completion, and operating limits.
+externalDocs:
+  description: DSH tunnel relay protocol v1
+  url: ../docs/tunnel-relay-protocol.md
+servers:
+  - url: https://relay.example.org
+    description: Replace with the configured HTTPS relay origin.
+
+paths:
+  /healthz:
+    get:
+      operationId: getRelayHealth
+      summary: Check relay health
+      responses:
+        '200':
+          description: Relay is running. The response body is empty.
+
+  /v1/host:
+    get:
+      operationId: connectRelayHost
+      summary: Open a host WebSocket
+      description: |
+        Use a WebSocket client at the relay origin with the WSS scheme.
+        Upgrades with an Origin header are rejected. After the upgrade,
+        the relay sends a challenge and the host has 10 seconds to register.
+        Each application message is one UTF-8 JSON text message. The message
+        extension describes direction from the host's perspective.
+      responses:
+        '101':
+          description: Switching Protocols. Registration continues on the WebSocket.
+          headers:
+            Connection:
+              required: true
+              schema: { type: string }
+              example: Upgrade
+            Upgrade:
+              required: true
+              schema: { type: string }
+              example: websocket
+            Sec-WebSocket-Accept:
+              required: true
+              description: WebSocket handshake acceptance value as defined by RFC 6455.
+              schema: { type: string }
+              example: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+        '400':
+          description: Missing or invalid WebSocket upgrade.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { const: invalid_upgrade }
+        '403':
+          description: Host upgrade carried an Origin header.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { const: origin_forbidden }
+        '429':
+          $ref: '#/components/responses/RateLimited'
+      x-websocket-messages:
+        send:
+          register: { $ref: '#/components/schemas/RegisterFrame' }
+          chunk: { $ref: '#/components/schemas/ChunkFrame' }
+          done: { $ref: '#/components/schemas/DoneFrame' }
+          abort: { $ref: '#/components/schemas/AbortFrame' }
+        receive:
+          challenge: { $ref: '#/components/schemas/ChallengeFrame' }
+          ready: { $ref: '#/components/schemas/ReadyFrame' }
+          reject: { $ref: '#/components/schemas/RejectFrame' }
+          request: { $ref: '#/components/schemas/RequestFrame' }
+          cancel: { $ref: '#/components/schemas/CancelFrame' }
+
+  /h/{hostId}/key:
+    parameters:
+      - $ref: '#/components/parameters/HostId'
+    get:
+      operationId: getRelayHostKeys
+      summary: Fetch a registered host's public keys
+      description: Verify the identity key against the invitation fingerprint and verify the encryption-key signature before pairing.
+      responses:
+        '200':
+          description: Signed public keys supplied by the registered host.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/NoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedHostKeys'
+              examples:
+                fixture:
+                  dataValue:
+                    v: 1
+                    identityKey: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+                    encryptionKey: 3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08
+                    keySignature: mmPtxdBEGdlsgGEbldKIo9hK6i-yPbqaN3kntWWPepQ60uaFOAClyCjswIsZSPaz3Oj0Po8zknvo3LvyNBb6DA
+        '403':
+          $ref: '#/components/responses/HostBlocked'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/HostOffline'
+
+  /h/{hostId}/t:
+    parameters:
+      - $ref: '#/components/parameters/HostId'
+    post:
+      operationId: forwardRelayRequest
+      summary: Forward an encrypted request and stream the response
+      description: |
+        The relay forwards the original request bytes without parsing the
+        envelope. After streaming starts, failures terminate the body. The
+        visitor verifies an authenticated end record before accepting the
+        stream as complete. Host HTTP status and errors are encrypted within
+        the stream, including expiry, replay, and device revocation.
+      x-dsh-tunnel:
+        plaintextRequest: { $ref: '#/components/schemas/InnerRequest' }
+        responseMetadata: { $ref: '#/components/schemas/InnerResponseMetadata' }
+        operations:
+          'POST /collab/pair/claim':
+            body: { $ref: '#/components/schemas/PairClaim' }
+            response: { $ref: '#/components/schemas/PairClaimResult' }
+          'GET /collab/pair/whoami':
+            response: { $ref: '#/components/schemas/PairedDeviceStatus' }
+          'POST /collab/pair/forget':
+            response: { $ref: '#/components/schemas/Ok' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestEnvelope'
+            examples:
+              fixture:
+                dataValue:
+                  v: 1
+                  ephemeralKey: hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo
+                  requestId: ICEiIyQlJicoKSorLC0uLw
+                  issuedAt: 1796025601
+                  sealed: F2861hwLYq-1VdAzntpD7LUF7upsPpYwV6-nxzTfrMxF4likahueFkQfvrvZ_ovLha8LTbByVhEr3RZr8z9cWqWnIt7lzUvYoZuJC88jpxTrpEiHRP0Bu_jttFKj3ceEH9PMwNMmqccEH1zvWU1nYp0XSMlB6Le9yW-lWt6NPxwBu1DmKsUAbTTeG9p4MQhy0PN4zZ1fjjC8io4ybaMNZNhwIzkhmvcs0jGk1TqQhbw
+      responses:
+        '200':
+          description: One encrypted record per UTF-8 JSON line, including a final LF.
+          headers:
+            Cache-Control:
+              required: true
+              description: Directives that disallow caching and transformation.
+              schema: { type: string }
+              example: 'no-store, no-transform'
+          content:
+            application/x-ndjson:
+              itemSchema:
+                $ref: '#/components/schemas/ResponseRecord'
+              examples:
+                fixture:
+                  summary: Complete response from the test vectors
+                  serializedValue: |
+                    {"responseId":"MDEyMzQ1Njc4OTo7PD0-Pw","seq":0,"sealed":"uUkFN-ImP3pd_M4c8TdndGlAf1DsPCkb8oWeABxrXzqKgy7r-GDUZvmsV1HEicFxiq2vWef_XIouIz-3XoHub7a5Zs8H96CKo5cBuymTug"}
+                    {"responseId":"MDEyMzQ1Njc4OTo7PD0-Pw","seq":1,"sealed":"39Ktx8SGKF_Gp3fzpaCuCYegRa_wMDW8whw"}
+                    {"responseId":"MDEyMzQ1Njc4OTo7PD0-Pw","seq":2,"sealed":"s7mKkysfmhEDzVE7XIYbZ_OuuQQ"}
+                    {"responseId":"MDEyMzQ1Njc4OTo7PD0-Pw","seq":3,"sealed":"FlaWOgJOtDW-JXYbfRe2a9M"}
+        '400':
+          description: Host could not parse or authenticate the envelope.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { const: invalid_envelope }
+        '403':
+          $ref: '#/components/responses/HostBlocked'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          description: The POST body is larger than the relay limit.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { const: request_too_large }
+        '415':
+          description: Forwarding request did not use application/json.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { const: unsupported_media_type }
+        '429':
+          description: Request or concurrency limit reached, or traffic quota exceeded.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+            Retry-After: { $ref: '#/components/headers/RetryAfter' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { enum: [rate_limited, quota_exceeded] }
+        '502':
+          description: Host failed before sending the first response record.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { const: host_error }
+        '503':
+          $ref: '#/components/responses/HostOffline'
+        '504':
+          description: Host did not send a first response record before the relay deadline.
+          headers:
+            Cache-Control: { $ref: '#/components/headers/NoStore' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelayError'
+                properties:
+                  code: { const: host_timeout }
+
+components:
+  parameters:
+    HostId:
+      name: hostId
+      in: path
+      required: true
+      description: Lowercase SHA-256 digest of the host's raw Ed25519 public key.
+      schema: { $ref: '#/components/schemas/HostId' }
+      example: 21fe31dfa154a261626bf854046fd2271b7bed4b6abe45aa58877ef47f9721b9
+
+  headers:
+    NoStore:
+      required: true
+      schema: { type: string, const: no-store }
+    RetryAfter:
+      description: Whole seconds until retry, when known for a time-based limit.
+      schema: { type: integer, minimum: 1 }
+      example: 60
+
+  responses:
+    HostBlocked:
+      description: The operator has blocked this host.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RelayError'
+            properties:
+              code: { const: host_blocked }
+    NotFound:
+      description: Malformed host fingerprint or unrecognized route.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RelayError'
+            properties:
+              code: { const: not_found }
+    RateLimited:
+      description: Request or handshake rate limit reached.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+        Retry-After: { $ref: '#/components/headers/RetryAfter' }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RelayError'
+            properties:
+              code: { const: rate_limited }
+    HostOffline:
+      description: Host has no registered socket or disconnected before streaming began.
+      headers:
+        Cache-Control: { $ref: '#/components/headers/NoStore' }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/RelayError'
+            properties:
+              code: { const: host_offline }
+
+  schemas:
+    HostId:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    Base64Url:
+      description: Canonical base64url without padding.
+      type: string
+      pattern: '^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$'
+    Bytes16:
+      $ref: '#/components/schemas/Base64Url'
+      minLength: 22
+      maxLength: 22
+    Bytes32:
+      $ref: '#/components/schemas/Base64Url'
+      minLength: 43
+      maxLength: 43
+    Signature:
+      $ref: '#/components/schemas/Base64Url'
+      minLength: 86
+      maxLength: 86
+    RelayError:
+      type: object
+      required: [code]
+      properties:
+        code: { type: string }
+
+    Invitation:
+      description: Decoded payload of a dsh-relay-v1 invitation. Share the encoded invitation directly with the visitor.
+      type: object
+      required: [relay, hostId, code, expires_at]
+      properties:
+        relay: { type: string, format: uri }
+        hostId: { $ref: '#/components/schemas/HostId' }
+        code: { $ref: '#/components/schemas/Bytes16' }
+        expires_at:
+          type: integer
+          minimum: 0
+          description: Unix time in milliseconds.
+    HeaderPairs:
+      type: array
+      items:
+        type: array
+        prefixItems:
+          - type: string
+            description: Lowercase header name.
+          - type: string
+        minItems: 2
+        items: false
+    InnerRequest:
+      description: UTF-8 JSON plaintext authenticated by the request envelope.
+      type: object
+      required: [method, path, headers, body, deviceCredential]
+      properties:
+        method:
+          type: string
+          pattern: "^[!#$%&'*+.^_`|~0-9A-Z-]+$"
+        path:
+          type: string
+          pattern: '^/collab(?:/|\?|$)'
+          description: Origin-form request target. The host also applies the route restrictions in the protocol draft.
+        headers: { $ref: '#/components/schemas/HeaderPairs' }
+        body:
+          $ref: '#/components/schemas/Base64Url'
+          description: Original HTTP body bytes, or an empty string.
+        deviceCredential:
+          description: Null only for a pairing claim. A credential otherwise.
+      if:
+        properties:
+          method: { const: POST }
+          path: { const: /collab/pair/claim }
+      then:
+        properties:
+          deviceCredential: { type: 'null' }
+      else:
+        properties:
+          deviceCredential: { type: string, minLength: 1 }
+    InnerResponseMetadata:
+      description: JSON bytes following the metadata type byte in the first decrypted response record.
+      type: object
+      required: [status, headers]
+      properties:
+        status: { type: integer, minimum: 200, maximum: 599 }
+        headers: { $ref: '#/components/schemas/HeaderPairs' }
+    PairClaim:
+      type: object
+      required: [code, name, mode]
+      properties:
+        code: { $ref: '#/components/schemas/Bytes16' }
+        name: { type: string }
+        mode: { enum: [remember, temp] }
+        duration_ms:
+          type: [integer, 'null']
+          minimum: 1
+          description: Optional fixed lifetime for a temporary pairing.
+    RelayDevice:
+      type: object
+      required: [id, name, address, kind, mode, created_at, last_seen, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        address: { const: '' }
+        kind: { const: dsh }
+        mode: { enum: [remember, temp] }
+        created_at: { type: integer, minimum: 0 }
+        last_seen: { type: integer, minimum: 0 }
+        expires_at: { type: [integer, 'null'], minimum: 0 }
+    PairClaimResult:
+      type: object
+      required: [token, device, host_name]
+      properties:
+        token: { $ref: '#/components/schemas/Bytes32' }
+        device: { $ref: '#/components/schemas/RelayDevice' }
+        host_name: { type: string }
+    Ok:
+      type: object
+      required: [ok]
+      properties:
+        ok: { const: true }
+    PairedDeviceStatus:
+      $ref: '#/components/schemas/Ok'
+      required: [device, host_name]
+      properties:
+        device: { $ref: '#/components/schemas/RelayDevice' }
+        host_name: { type: string }
+
+    SignedHostKeys:
+      type: object
+      required: [v, identityKey, encryptionKey, keySignature]
+      properties:
+        v: { type: integer, const: 1 }
+        identityKey:
+          $ref: '#/components/schemas/Bytes32'
+          description: Raw Ed25519 public key.
+        encryptionKey:
+          $ref: '#/components/schemas/Bytes32'
+          description: Raw X25519 public key.
+        keySignature:
+          $ref: '#/components/schemas/Signature'
+          description: Ed25519 signature over the domain-separated encryption key.
+    RequestEnvelope:
+      type: object
+      required: [v, ephemeralKey, requestId, issuedAt, sealed]
+      properties:
+        v: { type: integer, const: 1 }
+        ephemeralKey:
+          $ref: '#/components/schemas/Bytes32'
+          description: Visitor's ephemeral X25519 public key for this request.
+        requestId:
+          $ref: '#/components/schemas/Bytes16'
+          description: Fresh random identifier generated by the visitor for this envelope.
+        issuedAt:
+          type: integer
+          minimum: 0
+          description: Unix time in whole seconds.
+        sealed:
+          $ref: '#/components/schemas/Base64Url'
+          minLength: 23
+          description: AES-256-GCM ciphertext followed by the 16-byte tag.
+    ResponseRecord:
+      type: object
+      required: [responseId, seq, sealed]
+      properties:
+        responseId:
+          $ref: '#/components/schemas/Bytes16'
+          description: Host-generated identifier shared by all records in this response.
+        seq:
+          type: integer
+          minimum: 0
+          maximum: 4294967295
+          description: Zero-based record sequence, incrementing by one.
+        sealed:
+          $ref: '#/components/schemas/Base64Url'
+          minLength: 23
+          maxLength: 87404
+          description: Ciphertext including an encrypted record type, followed by the 16-byte tag.
+
+    ChallengeFrame:
+      type: object
+      required: [type, v, challenge]
+      properties:
+        type: { const: challenge }
+        v: { type: integer, const: 1 }
+        challenge: { $ref: '#/components/schemas/Bytes32' }
+    RegisterFrame:
+      $ref: '#/components/schemas/SignedHostKeys'
+      required: [type, challengeSignature]
+      properties:
+        type: { const: register }
+        challengeSignature:
+          $ref: '#/components/schemas/Signature'
+          description: Signature binding this socket's challenge and both advertised keys.
+        admissionCode:
+          type: string
+          description: Operator-issued code when required by relay admission policy.
+    ReadyFrame:
+      type: object
+      required: [type, v, hostId]
+      properties:
+        type: { const: ready }
+        v: { type: integer, const: 1 }
+        hostId: { $ref: '#/components/schemas/HostId' }
+    RejectFrame:
+      type: object
+      required: [type, code]
+      properties:
+        type: { const: reject }
+        code:
+          enum: [invalid_registration, unsupported_version, registration_timeout, admission_denied, host_blocked, quota_exceeded, rate_limited]
+        retryAfter:
+          type: integer
+          minimum: 1
+          description: Seconds until retry for a time-based rejection.
+    RequestFrame:
+      type: object
+      required: [type, id, payload]
+      properties:
+        type: { const: request }
+        id:
+          $ref: '#/components/schemas/Bytes16'
+          description: Relay-generated ID used for subsequent frames on this socket.
+        payload:
+          $ref: '#/components/schemas/Base64Url'
+          description: Original visitor POST body bytes encoded as base64url.
+    ChunkFrame:
+      type: object
+      required: [type, id, record]
+      properties:
+        type: { const: chunk }
+        id: { $ref: '#/components/schemas/Bytes16' }
+        record: { $ref: '#/components/schemas/ResponseRecord' }
+    DoneFrame:
+      type: object
+      required: [type, id]
+      properties:
+        type: { const: done }
+        id: { $ref: '#/components/schemas/Bytes16' }
+    CancelFrame:
+      type: object
+      required: [type, id]
+      properties:
+        type: { const: cancel }
+        id: { $ref: '#/components/schemas/Bytes16' }
+    AbortFrame:
+      type: object
+      required: [type, id, code]
+      properties:
+        type: { const: abort }
+        id: { $ref: '#/components/schemas/Bytes16' }
+        code: { enum: [invalid_envelope, host_error] }

@@ -18,6 +18,8 @@ import { AVATARS } from './avatars.ts'
 import { loadAvatar, uploadAvatar } from './avatar-upload.ts'
 import { useCollabUrl } from './collab-url.ts'
 import { AvatarCropDialog } from './AvatarCropDialog.tsx'
+import { MemberQuota } from './panels/MemberQuota.tsx'
+import type { QuotaWindow } from './channel-source.ts'
 import css from './ChannelsPage.module.css'
 
 /** Which member the dialog edits; absent member means "add". */
@@ -29,16 +31,21 @@ export interface MemberDialogProps {
   readonly listClis: () => Promise<readonly LocalCli[]>
   readonly onSubmit: (input: MemberInput) => Promise<void>
   readonly onClose: () => void
+  /** #2404: the edited member's 额度 (old page profile quota part); absent on a friend's page. */
+  readonly memberQuota?: (id: string) => Promise<{ readonly windows?: readonly QuotaWindow[] } | null>
   readonly t: TranslateNS<typeof NS>
 }
 
 const SEP = '\u0000'
 
-/** CLI choices offered for a local-CLI member, in display order (user request 2026-10-23). */
+/**
+ * CLI choices offered for a local-CLI member, in display order (user request 2026-10-23). Gemini CLI is not offered
+ * (user 12-06: Google stopped serving it to personal accounts on 2026-06-18; the adapter stays, Antigravity CLI replaces it).
+ */
 const CLI_CHOICES: readonly { readonly cli: string; readonly label: string }[] = [
   { cli: 'claude', label: 'Claude Code' },
   { cli: 'codex', label: 'Codex' },
-  { cli: 'gemini', label: 'Gemini' },
+  { cli: 'antigravity', label: 'Antigravity' },
 ]
 
 /** Roles offered when adding a member (#1798): DSH first, then the local CLIs. */
@@ -64,7 +71,7 @@ const DEFAULT_PRESET: PermissionPreset = 'workspace-write'
  * @param props - target member, actions, and copy.
  * @returns a modal form.
  */
-export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, onSubmit, onClose, t }: MemberDialogProps) {
+export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, onSubmit, onClose, memberQuota, t }: MemberDialogProps) {
   const collabUrl = useCollabUrl()
   const [name, setName] = useState(member?.name ?? 'DSH')
   const [nameCustomized, setNameCustomized] = useState<boolean | undefined>(member === undefined ? false : member.nameCustomized)
@@ -254,7 +261,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           <div className={css.field} role="radiogroup" aria-label={t('memberCli')}>
             <span>{clis === undefined ? t('memberCliLoading') : t('memberCli')}</span>
             <span className={css.choiceRow}>
-              {CLI_CHOICES.map(({ cli: id, label }) => {
+              {(member?.cli === 'gemini' ? [...CLI_CHOICES, { cli: 'gemini', label: 'Gemini' }] : CLI_CHOICES).map(({ cli: id, label }) => {
                 const found = clis?.find(l => l.cli === id)
                 return (
                   <label key={id} className={css.choice} title={found?.path}>
@@ -297,6 +304,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           </select>
         </label>}
         </>}
+        {member !== undefined && memberQuota !== undefined && <MemberQuota member={member} memberQuota={memberQuota} t={t} />}
         {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
         <div className={css.dialogActions}>
           <button type="button" className={css.secondaryButton} onClick={onClose}>{t('cancel')}</button>

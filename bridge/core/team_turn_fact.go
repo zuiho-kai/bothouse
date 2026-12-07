@@ -181,3 +181,34 @@ func teamTurnOfOtherTask(chat string, id int) bool {
 	}
 	return false
 }
+
+// teamTurnOtherWorkspaceOfTask returns the canonical chat key (other than except) where a turn
+// for task id is currently running, or empty when none is running elsewhere.
+func teamTurnOtherWorkspaceOfTask(id int, except string) string {
+	if id <= 0 {
+		return ""
+	}
+	except = teamChatKey(except)
+	teamTurns.mu.Lock()
+	defer teamTurns.mu.Unlock()
+	var hit string
+	for chat, m := range teamTurns.by {
+		if chat == except {
+			continue
+		}
+		for _, f := range m {
+			if f.TaskID == id && (hit == "" || chat < hit) {
+				hit = chat
+			}
+		}
+	}
+	return hit
+}
+
+// clearTeamTurns drops active turn records for chat once its turns are stopped on give-back.
+func clearTeamTurns(chat string) {
+	chat = teamChatKey(chat)
+	teamTurns.mu.Lock()
+	delete(teamTurns.by, chat)
+	teamTurns.mu.Unlock()
+}

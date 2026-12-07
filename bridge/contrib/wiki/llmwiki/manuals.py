@@ -449,6 +449,216 @@ def tidy(f, day, ask_fn=None):
     return False
 
 
+# ── 下架：夜里只起草和追加，从不回头看，手册只增不减：一次盘点 120 份里 29 份从没打开、54 份写着已不存在的路径，
+# 常用的几份还指着搬走的目录。收尾时查路径、看有没有人打开，IDLE_DAYS 天没人打开的挪出常驻目录（Claude/Codex 只扫
+# SKILLS 和 LINKS，挪走就不进会话开头的列表）。不删：原样挪到 archive_dir()，wiki 的 ARCHIVE_PAGE 记一行（名、简介、
+# 新路径），搜得到；要用就挪回。──
+IDLE_DAYS = 14
+ARCHIVE_PAGE = "tooling/agent-tools/wiki/archived-manuals.md"
+# 搬过家的目录：手册里旧前缀的路径不在、换成新前缀在了，就直接改（其余失效的只标出）
+MOVED = {"~/.bothouse/collaboration/lead/": "~/.bothouse/collaboration/runtime/lead/"}
+PATH_RE = re.compile(r"(?<![\w/.~])((?:~|/Users/[A-Za-z0-9_.-]+|/home/[A-Za-z0-9_.-]+)/[A-Za-z0-9_.\-/\u4e00-\u9fff*<>{}]+)")
+DEAD_MARK = re.compile(r"^> 夜里查路径（\d{4}-\d{2}-\d{2}）：.*\n\n?", re.M)
+OPEN_ROOTS = [Path(p) for p in os.environ.get("MANUALS_OPEN_ROOTS", os.pathsep.join(
+    [str(HOME / ".claude/projects"), str(HOME / ".codex/sessions")])).split(os.pathsep) if p]
+EDIT_CMD = re.compile(r"(>\s*\S*skills/|\btee\s|\bcp\s|\bmv\s|\bmkdir\b|\brm\s|\bln\s|sed\s+-i|perl\s+-pi|\bgit\s)")
+_TRIM = ".,;:)）」』、`'\""
+# 命令往这条路径里写（`> 路径`、`-o 路径`、`--out 路径`）：它本来就是跑了才有的输出，不算失效（#2451：两份手册这样误报）
+OUTPUT_ARG = re.compile(r"(>>?|\s-o|--out(?:put)?=?)\s*$")
+
+
+def archive_dir():
+    return Path(os.environ.get("MANUALS_ARCHIVE") or SKILLS.parent / f"{SKILLS.name}-archive")
+
+
+def _real(p):
+    return Path(os.path.expanduser(p)).exists()
+
+
+def dead_paths(body):
+    """正文里写的本机路径不在了的（「坑」节里说某处不存在是正常的，不算；带通配、占位的不算）。"""
+    out = []
+    for t, ls in sections(body):
+        if "坑" in t:
+            continue
+        for l in ls:
+            for m in PATH_RE.finditer(l):
+                p = m.group(1).rstrip(_TRIM)
+                if any(c in p for c in "<>{}*") or p in out or OUTPUT_ARG.search(l[:m.start()]):
+                    continue
+                if not _real(p):
+                    out.append(p)
+    return out
+
+
+def fix_paths(text):
+    """MOVED 里的旧前缀换成新前缀，只换换完真存在的那条路径。返回 (新文, 改了几处)。"""
+    n = 0
+    for p in sorted({m.group(1).rstrip(_TRIM) for m in PATH_RE.finditer(text)}, key=len, reverse=True):
+        if _real(p):
+            continue
+        # wiki 页拆成同名目录（X.md → X/X.md，consolidate 的 split）：页还在，换到新位置（#2451：三份手册指着拆前的页）
+        if p.endswith(".md") and _real(split := p[:-3] + "/" + p.rsplit("/", 1)[-1]):
+            n += text.count(p)
+            text = re.sub(re.escape(p) + r"(?![\w/.-])", split, text)
+            continue
+        for old, new in MOVED.items():
+            for o, nw in ((old, new), (old.replace("~", str(HOME), 1), new.replace("~", str(HOME), 1))):
+                if p.startswith(o) and _real(nw + p[len(o):]):
+                    n += text.count(p)
+                    text = re.sub(re.escape(p) + r"(?![\w/.-])", nw + p[len(o):], text)
+                    break
+    return text, n
+
+
+def check_paths(f, day):
+    """改能改的失效路径；改不了的在正文开头标一行（每晚重写这一行，全好了就去掉）。返回 (改了几处, 还失效的)。"""
+    old = f.read_text()
+    text, n = fix_paths(old)
+    m = re.match(r"---\n.*?\n---\n", text, re.S)
+    head = m.group(0) if m else ""
+    rest = DEAD_MARK.sub("", text[len(head):].lstrip("\n"), count=1)
+    dead = dead_paths(rest)
+    if dead:
+        rest = f"> 夜里查路径（{day}）：这些已不存在，照做前先核：{'；'.join(dead[:8])}{'…' if len(dead) > 8 else ''}\n\n" + rest
+    text = head + rest
+    if text != old:
+        keep_old(f.parent.name, old, day)
+        f.write_text(text)
+    return n, dead
+
+
+def last_opens(names, since, roots=None):
+    """{名字: 最近一次被打开的时间}：Claude/Codex 会话记录里 since 之后的工具调用（Skill 工具、读或跑 skills/<名>/ 下的
+    文件、斜杠命令）。只改手册、只在系统提示里列着、只被提到的不算。"""
+    names, out = set(names), {}
+    pat = re.compile(r"skills/([A-Za-z0-9_.:-]+)/")
+    lo = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(since))
+
+    def hit(n, ts):
+        if n in names and ts >= lo and ts > out.get(n, ""):
+            out[n] = ts
+
+    def scan(s, ts):
+        if not EDIT_CMD.search(s):
+            for m in pat.finditer(s):
+                hit(m.group(1), ts)
+
+    for root in OPEN_ROOTS if roots is None else roots:
+        for p in (root.glob("**/*.jsonl") if root.is_dir() else ()):
+            try:
+                if p.stat().st_mtime < since:
+                    continue
+                fh = p.open(errors="ignore")
+            except OSError:
+                continue
+            with fh:
+                for line in fh:
+                    if "skills/" not in line and '"Skill"' not in line and "command-name" not in line:
+                        continue
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(d, dict):
+                        continue
+                    ts = str(d.get("timestamp", ""))[:16]
+                    pl = d.get("payload") if isinstance(d.get("payload"), dict) else {}
+                    if pl.get("type") in ("function_call", "custom_tool_call", "local_shell_call"):  # Codex
+                        scan(json.dumps(pl.get("arguments") or pl.get("input") or pl.get("action") or "", ensure_ascii=False), ts)
+                        continue
+                    msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+                    c = msg.get("content")
+                    if isinstance(c, str):
+                        if d.get("type") == "user":
+                            for m in re.finditer(r"<command-name>/?([^<]+)</command-name>", c):
+                                hit(m.group(1).strip(), ts)
+                        continue
+                    for it in c if isinstance(c, list) else ():
+                        if not isinstance(it, dict) or it.get("type") != "tool_use":
+                            continue
+                        inp = it.get("input") or {}
+                        if it.get("name") == "Skill":
+                            hit(str(inp.get("skill", "")).split(":")[-1], ts)
+                        elif it.get("name") in ("Read", "Bash", "Grep", "Glob"):
+                            scan(json.dumps(inp, ensure_ascii=False), ts)
+    return out
+
+
+def born(name, f):
+    """建手册的时间：登记页那行写的起草日期（复制、改写都不变）；没登记的（人工收的）用文件创建时间。"""
+    for p in index_pages():
+        m = re.search(rf"^- 手册 {re.escape(name)}（(\d{{4}}-\d{{2}}-\d{{2}})", p.read_text(), re.M)
+        if m:
+            return time.mktime(time.strptime(m.group(1), "%Y-%m-%d"))
+    st = f.stat()
+    return getattr(st, "st_birthtime", st.st_mtime)
+
+
+def archive(name, f, desc, day, why):
+    """手册整个目录挪进 archive_dir()，删掉指向它的软链，wiki 登记一行。返回新路径。"""
+    src = f.parent
+    real = src.resolve()
+    dst = archive_dir() / name
+    if dst.exists():
+        dst = archive_dir() / f"{name}-{day}"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.rename(real, dst)
+    for d in [SKILLS, *LINKS]:
+        l = d / name
+        if l.is_symlink() and not l.exists():  # 指向刚挪走的那份
+            l.unlink()
+        elif l.is_dir() and not l.is_symlink() and (l / "SKILL.md").exists():  # 两边各放一份真目录的，另一份也挪走
+            os.rename(l, dst.parent / f"{dst.name}-{d.parent.name.lstrip('.')}")
+    page = WIKI / ARCHIVE_PAGE
+    if not page.exists():
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("---\nname: archived-manuals\ndescription: 挪出常驻列表的操作手册（skill）：一行一份，名、为什么下架、"
+                        "正文现在在哪；要用就读那份，常用再挪回\nmetadata:\n  scope: 只记下架的手册各一行；在用的手册见 "
+                        "auto-manuals.md\n---\n# 下架的操作手册\n挪回：把目录挪回手册目录，Claude 那边再建同名软链。"
+                        f"夜里 manuals.py 收尾时，{IDLE_DAYS} 天没人打开的自动挪到这里（不删）。\n## 关键事实\n")
+    shown = "~/" + str(dst.relative_to(HOME)) if dst.is_relative_to(HOME) else str(dst)
+    page.write_text(page.read_text().rstrip("\n") + f"\n- 下架 {name}（{day}，{why}）：{desc}；正文 {shown}/SKILL.md\n")
+    if (WIKI / ".git").exists() and not os.environ.get("MANUALS_NO_COMMIT"):
+        subprocess.run(["git", "-C", str(WIKI), "add", ARCHIVE_PAGE], capture_output=True)
+        subprocess.run(["git", "-C", str(WIKI), "commit", "-m", f"manuals: {day} 下架 {name}", "--", ARCHIVE_PAGE],
+                       capture_output=True)
+    return dst
+
+
+def sweep(day, names=None, now=None, dry=False, opens=None):
+    """收尾第二步：路径能改就改、改不了标出；建了满 IDLE_DAYS 天、这些天里没人打开的挪走。返回 [(动作, 名字)]。
+    不给 names = 常驻目录里的全部手册（夜里起草的和人工收的都算）。PENDING（待审）模式只查路径不挪。"""
+    now = now or time.time()
+    since = now - IDLE_DAYS * 86400
+    have = existing()
+    todo = [n for n in (names or list(have)) if n in have and have[n][1].parent != PENDING]
+    seen = last_opens(todo, since) if opens is None else opens
+    out = []
+    for n in todo:
+        desc, f = have[n]
+        k, b = len(out), born(n, f)
+        try:
+            if dry:
+                text, fixed = fix_paths(f.read_text())
+                dead = dead_paths(DEAD_MARK.sub("", split_doc(text)[1]))
+            else:
+                fixed, dead = check_paths(f, day)
+            if fixed:
+                out.append(("paths-fixed", f"{n} ({fixed})"))
+            if dead:
+                out.append(("paths-dead", f"{n}: {'；'.join(dead[:3])}"))
+            if n in seen or b > since or PENDING:
+                continue
+            why = f"建了满 {IDLE_DAYS} 天，近 {IDLE_DAYS} 天没人打开"
+            out.append(("archive", n) if dry else ("archived", f"{n} → {archive(n, f, desc, day, why)}"))
+        except Exception as e:  # noqa: BLE001 — 一份出错不拦别的
+            out.append(("sweep-failed", f"{n}: {type(e).__name__}: {e}"))
+        for act, what in out[k:]:
+            log(f"{act} {what}")
+    return out
+
+
 ROW = re.compile(r"^- 手册 ([a-z0-9-]+)（", re.M)
 
 
@@ -620,6 +830,13 @@ def run(since=None, until=None, dry=False, deadline=None, ask_fn=None, transcrip
     else:
         files = {s.id: s.path for s in sessionlog.sessions(ROLE or None, hosts=True)
                  if s.path.stat().st_mtime >= lo and not str(s.path).startswith(("/tmp", "/private/tmp"))}
+    try:
+        import ingest as _ing  # noqa: PLC0415
+        dd = _ing._iso_datadir()
+        if dd and dd.isolation_rules():
+            files = {sid: p for sid, p in files.items() if not _ing._is_isolated_transcript(p, dd)}
+    except Exception:  # noqa: BLE001
+        pass
     gs = candidates(files, lo, new_from, hi)
     log(f"{len(files)} sessions, {len(gs)} repeated-search groups")
     if dry:
@@ -681,6 +898,7 @@ def run(since=None, until=None, dry=False, deadline=None, ask_fn=None, transcrip
     STATE.parent.mkdir(parents=True, exist_ok=True)
     STATE.write_text(json.dumps({"at": hi, "groups": sorted(seen), "tools": sorted(tseen)}, ensure_ascii=False))
     done += tidy_all(day, deadline=deadline, ask_fn=ask_fn)  # 收尾：补充合进正文、临时路径清掉（用户 11-02）
+    done += sweep(day)  # 收尾：查路径、下架没人打开的
     return done
 
 
@@ -690,8 +908,13 @@ if __name__ == "__main__":
     ap.add_argument("--until")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--tidy", nargs="*", metavar="NAME", help="只做收尾合并（不给名字 = 全部自动手册）")
+    ap.add_argument("--sweep", nargs="*", metavar="NAME", help="只做收尾下架：查路径、挪走没人打开的（不给名字 = 常驻目录里全部手册；配 --dry 只列）")
     a = ap.parse_args()
     ts = lambda s: time.mktime(time.strptime(s, "%Y-%m-%d %H:%M")) if s else None
+    if a.sweep is not None:
+        for act, what in sweep(time.strftime("%Y-%m-%d"), a.sweep or None, dry=a.dry):
+            print(act, what)
+        sys.exit(0)
     if a.tidy is not None:
         for act, what in tidy_all(time.strftime("%Y-%m-%d"), a.tidy or None):
             print(act, what)

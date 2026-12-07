@@ -56,6 +56,14 @@ describe('decideWindowIgnore —— 兜底通道的判定规则（issue #55 报�
     assert.equal(decideWindowIgnore(bounds, center, false), false);
   });
 
+  test('发顶可以从穿透窗口直接进入，两侧留白仍交给桌面', () => {
+    const r = spriteHitRect(bounds);
+    const y = r.top - 3;
+    assert.equal(pointerZone(bounds, { x: (r.left + r.right) / 2, y }), 'body');
+    assert.equal(decideWindowIgnore(bounds, { x: (r.left + r.right) / 2, y }, true), false);
+    assert.equal(pointerZone(bounds, { x: r.left + 3, y }), 'margin');
+  });
+
   test('窗口余量区保持当前状态：当前可交互则维持（自绘菜单/弹窗点得到）、当前穿透则维持穿透', () => {
     const margin = { x: bounds.x + 20, y: bounds.y + 20 }; // 窗口左上角余量区（宠物外）
     assert.equal(decideWindowIgnore(bounds, margin, false), false, '菜单打开时鼠标移到余量区不得翻回穿透');

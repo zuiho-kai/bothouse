@@ -101,15 +101,6 @@ reset_on_idle_mins = 60
 | 规划模式 | `plan` | 只读分析 |
 | 问答模式 | `ask` | 问答风格，只读 |
 
-### Gemini CLI 模式
-
-| 模式 | 配置值 | 行为 |
-|------|--------|------|
-| 默认 | `default` | 每次需确认 |
-| 自动编辑 | `auto_edit` / `edit` | 编辑自动通过 |
-| 全自动 | `yolo` | 自动批准所有 |
-| 规划模式 | `plan` | 只读规划 |
-
 ### Qoder CLI / OpenCode / iFlow CLI
 
 | 模式 | 配置值 | 行为 |
@@ -207,7 +198,6 @@ bothouse provider import --project my-backend  # 从 cc-switch 导入
 |-------|-----------|------------|
 | Claude Code | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL` |
 | Codex | `OPENAI_API_KEY` | `OPENAI_BASE_URL` |
-| Gemini CLI | `GEMINI_API_KEY` | 使用 `env` 字段 |
 | OpenCode | `ANTHROPIC_API_KEY` | 使用 `env` 字段 |
 | iFlow CLI | `IFLOW_API_KEY` | `IFLOW_BASE_URL` |
 
@@ -928,14 +918,13 @@ Shell 配置适用于 bothouse 中所有命令执行路径：
 ```
 /bind              查看绑定
 /bind claudecode   添加 claudecode 项目
-/bind gemini       添加 gemini 项目
 /bind -claudecode  移除 claudecode
 ```
 
 ### 机器人间通信
 
 ```bash
-bothouse relay send --to gemini "你觉得这个架构怎么样？"
+bothouse relay send --to claudecode "你觉得这个架构怎么样？"
 ```
 
 ---
@@ -1139,7 +1128,7 @@ WebSocket 支持双向通信 —— 向 Agent 发送消息，并实时接收 Age
 name = "my-project"
 
 [projects.agent]
-type = "claudecode"  # 或 codex, cursor, gemini, qoder, opencode, iflow
+type = "claudecode"  # 或 codex, cursor, qoder, opencode, iflow
 
 [projects.agent.options]
 work_dir = "/path/to/project"

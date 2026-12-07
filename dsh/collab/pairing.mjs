@@ -9,7 +9,7 @@
 // holds the credential. Tailscale (WireGuard) already encrypts and authenticates every peer, so
 // the number only has to prove "the person at both screens"; a PAKE (SPAKE2, magic-wormhole) is
 // not needed on top. The host listener refuses addresses outside the tailnet ranges.
-import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -37,8 +37,23 @@ export const MODES = ['temp', 'remember'];
 export const ALIVE_EVERY_MS = 3000;
 export const UNTIL_GRACE_MS = 10_000;
 export const REMOTE_PREFIX = '/collab/remote';
-// Marks a request the host listener authenticated with a device credential (plugin.mjs owner()).
+// Marks a request the host listener authenticated with the owner's own device credential (plugin.mjs owner()).
 export const REMOTE_OWNER = Symbol('collab.remoteOwner');
+// #2186 审稿 P0-1: a request from a friend's device (one the owner let in by invite). Two levels by device:
+// the owner's devices act as the owner; a friend's device only gets plugin.mjs guestMay()'s list.
+export const REMOTE_GUEST = Symbol('collab.remoteGuest');
+// #2186: the device a request came in on (a friend's device is signed with its own name, not the owner's).
+export const REMOTE_DEVICE = Symbol('collab.remoteDevice');
+/**
+ * #2186 审稿 P0-2: two values from one invite secret, in separate domains. The id goes through our
+ * server so the computer can find the invite; the key signs the join and never goes on the wire,
+ * so neither the server nor anyone watching can forge a join or swap the friend's credential.
+ * (The secret is 32 random bytes: nothing here comes from a clock.) The phone page derives the same.
+ */
+export const inviteId = secret => createHash('sha256').update(`bh-invite-id|${secret}`).digest('hex');
+export const inviteKey = secret => createHmac('sha256', String(secret)).update('bh-invite-key').digest();
+// #2186 多人：邀请链接有效期，来源：主角色方案 notes/bothouse-web-default-plan-1130.md「三条路·3」（10 分钟）。
+export const INVITE_TTL_MS = 10 * 60_000;
 // #1327: a phone in the tailnet opens this machine's pairing port in a browser, types the same
 // number and keeps the device credential in this cookie (no DSH on the phone to forward for it).
 export const PAIR_COOKIE = 'dsh_pair';
@@ -207,6 +222,8 @@ export class PairHost {
     // Responses still open per device (event streams, proxied requests): cut when it is dropped,
     // so kicking a device ends what it already holds, not only its next request.
     this.open = new Map();
+    // #2186: invite links for friends, by sha256(secret) hex; only the hash is kept.
+    this.invites = new Map();
     const saved = loadJSON(file);
     for (const d of Array.isArray(saved?.devices) ? saved.devices : []) {
       if (typeof d?.id === 'string' && typeof d.token_hash === 'string') this.devices.set(d.id, { ...d, mode: 'remember', expires_at: null });
@@ -223,6 +240,40 @@ export class PairHost {
 
   cancelCode() { this.code = undefined; }
 
+  /** #2186: a one-time invite secret for a friend (32 random bytes; the secret itself is not kept). */
+  newInvite() {
+    const secret = randomBytes(32).toString('base64url');
+    const expires_at = this.now() + INVITE_TTL_MS;
+    this.invites.set(inviteId(secret), { key: inviteKey(secret), expires_at, device: undefined });
+    return { secret, expires_at };
+  }
+
+  /** #2186 审稿 9: the owner said no — the link stops working, so nobody can keep asking with it. */
+  dropInvite(id) { this.invites.delete(String(id ?? '')); }
+
+  /** The live invite for inviteId(secret), or undefined (unknown or expired). */
+  invite(hashHex) {
+    for (const [k, v] of this.invites) if (v.expires_at <= this.now()) this.invites.delete(k);
+    return this.invites.get(String(hashHex ?? ''));
+  }
+
+  invitesLive() { return [...this.invites.values()].some(v => v.expires_at > this.now() && v.device === undefined); }
+
+  /** Let a friend in on an invite the owner approved; the friend's browser made its own credential (only its hash arrives). */
+  admit(hashHex, { token_hash, name }) {
+    const inv = this.invite(hashHex);
+    if (inv === undefined || inv.device !== undefined) throw new PairError('expired', '这个邀请链接已用过或过期，请向主人要新的');
+    if (!/^[0-9a-f]{64}$/.test(String(token_hash))) throw new PairError('mode', 'bad credential');
+    const now = this.now();
+    const device = { id: randomUUID(), name: String(name ?? '').trim().slice(0, 40) || '朋友', address: '', kind: 'browser', mode: 'remember', guest: true,
+      token_hash, created_at: now, last_seen: now, expires_at: null };
+    this.devices.set(device.id, device);
+    inv.device = device.id;
+    this.save();
+    this.onChange?.();
+    return device;
+  }
+
   /** Whether a number is waiting to be typed in. */
   codeLive() {
     if (this.code !== undefined && this.code.expires_at <= this.now()) this.code = undefined;
@@ -237,7 +288,7 @@ export class PairHost {
   claim({ code, mode, name, address, duration_ms, kind }) {
     if (!MODES.includes(mode)) throw new PairError('mode', '连接方式只能是「临时」或「记住这台电脑」');
     const duration = tempDuration(mode, duration_ms);
-    if (this.code === undefined) throw new PairError('no-code', '那台电脑现在没有在等配对，请在那台电脑上点「让别的电脑连我」');
+    if (this.code === undefined) throw new PairError('no-code', '那台电脑现在没有在等配对，请在那台电脑上点「生成数字」');
     if (this.code.expires_at <= this.now()) { this.code = undefined; throw new PairError('expired', '这串数字已过期，请在那台电脑上重新生成'); }
     const typed = String(code ?? '').replace(/\D/g, '');
     if (!sameHash(sha256(typed), this.code.hash)) {
@@ -290,17 +341,24 @@ export class PairHost {
   /** Remember a response a device has open, until it closes. */
   hold(id, res) {
     let set = this.open.get(id);
-    if (set === undefined) this.open.set(id, set = new Set());
+    // #2186 二审 P2-2: a device coming online or going offline changes the member list everyone sees.
+    if (set === undefined) { this.open.set(id, set = new Set()); this.onChange?.(); }
     set.add(res);
-    res.on('close', () => { set.delete(res); if (set.size === 0 && this.open.get(id) === set) this.open.delete(id); });
+    res.on('close', () => {
+      set.delete(res);
+      if (set.size === 0 && this.open.get(id) === set) { this.open.delete(id); this.onChange?.(); }
+    });
   }
 
   /** Forget a device and end every response it still has open. */
   drop(id) {
     this.devices.delete(id);
+    // #2186 审稿 4: whoever holds other links for this device (the phone's direct link) ends them too.
+    this.onDrop?.(id);
     const set = this.open.get(id);
     this.open.delete(id);
     for (const res of set ?? []) res.destroy();
+    this.onChange?.();
   }
 
   /** Whether the tailnet listener has anything to serve. */
@@ -310,11 +368,11 @@ export class PairHost {
   // Same clock and length the number itself uses (a constructor may override codeTtl in tests).
   kickGrace() { return this.lastRevokeAt !== undefined && this.now() - this.lastRevokeAt < this.codeTtl; }
 
-  view(d) { return { id: d.id, name: d.name, address: d.address, kind: d.kind ?? 'dsh', mode: d.mode, created_at: d.created_at, last_seen: d.last_seen, expires_at: d.expires_at }; }
+  view(d) { return { id: d.id, name: d.name, address: d.address, kind: d.kind ?? 'dsh', mode: d.mode, guest: d.guest === true, created_at: d.created_at, last_seen: d.last_seen, expires_at: d.expires_at }; }
 
   save() {
     saveJSON(this.file, { devices: [...this.devices.values()].filter(d => d.mode === 'remember')
-      .map(({ id, name, address, kind, token_hash, created_at, last_seen }) => ({ id, name, address, kind, token_hash, created_at, last_seen })) });
+      .map(({ id, name, address, kind, guest, token_hash, created_at, last_seen }) => ({ id, name, address, kind, ...(guest === true ? { guest } : {}), token_hash, created_at, last_seen })) });
   }
 }
 
@@ -425,7 +483,7 @@ export class PairClient {
     try {
       r = await this.request({ host, port, path: '/collab/pair/claim', method: 'POST', body: { code: String(code ?? ''), mode, name: this.name, duration_ms: duration } });
     } catch {
-      throw new PairError('unreachable', '连不上那台电脑：确认它开着 DSH、连着 Tailscale，并且点了「让别的电脑连我」');
+      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、连着 Tailscale，并且点了「生成数字」');
     }
     if (r.status !== 200 || typeof r.body?.token !== 'string') {
       throw new PairError(r.body?.code ?? 'refused', r.body?.error ?? '那台电脑拒绝了配对');
@@ -539,10 +597,12 @@ export function remoteProxyRoute(req, res, url, { client, request = httpRequest 
   const mount = `${REMOTE_PREFIX}/${link.id}`;
   if (m[2] === undefined) { res.writeHead(308, { location: `${mount}/${url.search}` }); res.end(); return Promise.resolve(); }
   const rest = m[2] === '/' ? '' : m[2];
+  // #2404: the channel page asks for 'collab/...' against <base> = the mount, so '<mount>/collab/x' is the other side's '/collab/x'.
+  const upPath = rest === '/collab' || rest.startsWith('/collab/') ? rest : `/collab${rest}`;
   const headers = { authorization: `Bearer ${link.token}` };
   for (const h of PASS_REQUEST) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
   return new Promise(resolve => {
-    const up = request({ host: link.host, port: link.port, method: req.method, path: `/collab${rest}${url.search}`, headers }, upRes => {
+    const up = request({ host: link.host, port: link.port, method: req.method, path: `${upPath}${url.search}`, headers }, upRes => {
       const status = upRes.statusCode ?? 502;
       if (status === 401 && upRes.headers['x-collab-pair'] === 'revoked') {
         client.drop(link.id);
@@ -574,7 +634,7 @@ export function remoteProxyRoute(req, res, url, { client, request = httpRequest 
       upRes.on('error', () => { res.destroy(); resolve(); });
     });
     up.on('error', () => {
-      if (!res.headersSent) sendError(req, res, 502, { error: '连不上那台电脑：它可能关机、DSH 没开、Tailscale 断了，或已经把这台踢掉', code: 'unreachable' });
+      if (!res.headersSent) sendError(req, res, 502, { error: '连不上那台电脑：它可能关机、bothouse 没开、Tailscale 断了，或已经把这台踢掉', code: 'unreachable' });
       else res.destroy();
       resolve();
     });
@@ -589,7 +649,7 @@ function sendError(req, res, status, value) {
   if (!String(req.headers.accept ?? '').includes('text/html')) return sendJSON(res, status, value);
   const esc = String(value.error).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   res.writeHead(status, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(`<!doctype html><meta charset="utf-8"><title>连不上</title><style>:root{color-scheme:light dark}body{font:15px/1.6 -apple-system,"PingFang SC",sans-serif;display:grid;place-items:center;min-height:90vh;margin:0;padding:16px}</style><p>${esc}</p>`);
+  res.end(`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>无法连接 · BotHouse</title><style>:root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--line:#e6e8ee;--tx:#14161a;--tx2:#525763}@media(prefers-color-scheme:dark){:root{--bg:#0b0b0d;--card:#121317;--line:#23242c;--tx:#ececf1;--tx2:#a1a1aa}}*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:24px 16px;background:var(--bg);color:var(--tx);font:15px/1.6 "Inter",-apple-system,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}.box{width:100%;max-width:380px;padding:24px;border-radius:18px;background:var(--card);border:1px solid var(--line);text-align:center}.mark{width:34px;height:34px;margin:0 auto 14px;border-radius:9px;background:linear-gradient(135deg,#f3b27f,#e8915a 55%,#b8582c);color:#1a0f08;font-weight:700;font-size:16px;display:grid;place-items:center}p{margin:0;color:var(--tx2)}</style><div class="box"><div class="mark">B</div><p>${esc}</p></div></html>`);
 }
 
 function sendJSON(res, status, value) {
@@ -646,24 +706,341 @@ const wantsHTML = req => req.method === 'GET' && String(req.headers.accept ?? ''
  */
 export function phonePairPage({ name, kicked = false, lan }) {
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
-  const note = kicked ? '<p id="note">这台手机已被那台电脑断开。要再连，请在那台电脑上点「让手机连我」，用手机重新扫码。</p>' : '';
-  return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>连到 ${esc(name)}</title>
-<style>:root{color-scheme:light dark}body{font:16px/1.6 -apple-system,"PingFang SC",sans-serif;margin:0;padding:24px 16px;max-width:420px;margin-inline:auto}input[type=text]{box-sizing:border-box;width:100%;font-size:28px;letter-spacing:6px;text-align:center;padding:10px}button,a.btn{display:block;box-sizing:border-box;text-align:center;text-decoration:none;width:100%;font-size:18px;padding:12px;margin-top:12px}#msg{min-height:1.6em;color:#c0392b}label{display:block;margin-top:12px}code{word-break:break-all}</style>
-<body><h1 style="font-size:20px">连到 ${esc(name)}</h1>${note}
-<div id="auto" hidden><p id="autoText">正在连接这台电脑…</p></div>
-<div id="done" hidden><p>已连上 <b>${esc(name)}</b>，这台手机已被记住，以后不用再扫码。</p>
-<p id="away" hidden>马上打开连接页：把它加到主屏幕，以后在家在外点图标都能连。</p>
-<p id="near">以后在手机浏览器打开 <code id="addr"></code> 就能直接进；也可以现在把这一页加到主屏幕。</p><a class="btn" id="go" href="/collab">进入频道</a></div>
-<form id="f"><p>在那台电脑的「其他电脑」里点「让手机连我」，用手机相机扫二维码；或者把显示的 6 位数字输到这里。</p>
-<input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" placeholder="000000" required>
-<label><input id="remember" type="checkbox" checked> 记住这台手机（不勾就是临时，关掉浏览器就断）</label>
-<button type="submit">连接</button></form><p id="msg" role="alert"></p>
+  const note = kicked ? '<div id="note" class="notice" role="status"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="8" cy="8" r="6"/><path d="M8 5.2v3.3M8 11.2h.01"/></svg><span>这台手机已被那台电脑断开。如需重新连接，请在电脑端重新扫码或生成新的 6 位配对码。</span></div>' : '';
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>连接到 ${esc(name)} · BotHouse</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9;
+    --bg-glow: radial-gradient(640px 320px at 50% -8%, rgba(217, 119, 63, 0.10), transparent 72%);
+    --card: #ffffff;
+    --panel2: #f7f8fa;
+    --line: #e6e8ee;
+    --line2: #d4d8e2;
+    --tx: #14161a;
+    --tx2: #525763;
+    --tx3: #838a97;
+    --acc: #d9773f;
+    --acc-hi: #eb8a50;
+    --acc-lo: #bf612b;
+    --btn-top: #e8884f;
+    --btn-bot: #cf6b32;
+    --btn-line: #bf612b;
+    --acc-soft: rgba(217, 119, 63, 0.10);
+    --acc-ring: rgba(217, 119, 63, 0.24);
+    --ok: #15803d;
+    --ok-soft: rgba(21, 128, 61, 0.10);
+    --bad: #dc2626;
+    --bad-soft: rgba(220, 38, 38, 0.08);
+    --bad-line: rgba(220, 38, 38, 0.22);
+    --slot-bg: #f8f9fb;
+    --slot-filled: #ffffff;
+    --shadow: 0 2px 6px rgba(15, 23, 42, 0.04), 0 18px 44px rgba(15, 23, 42, 0.08);
+    --btn-shadow: 0 1px 0 rgba(255, 255, 255, 0.28) inset, 0 8px 20px rgba(217, 119, 63, 0.28);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-scheme="light"]) {
+      --bg: #0b0b0d;
+      --bg-glow: radial-gradient(640px 320px at 50% -10%, rgba(232, 145, 90, 0.12), transparent 70%);
+      --card: #121216;
+      --panel2: #18181e;
+      --line: #23232a;
+      --line2: #30313b;
+      --tx: #ececf1;
+      --tx2: #a1a1aa;
+      --tx3: #71717a;
+      --acc: #e8915a;
+      --acc-hi: #f3b27f;
+      --acc-lo: #cf723a;
+      --btn-top: #ea9257;
+      --btn-bot: #cf6d34;
+      --btn-line: #c4632b;
+      --acc-soft: rgba(232, 145, 90, 0.12);
+      --acc-ring: rgba(232, 145, 90, 0.28);
+      --ok: #4ade80;
+      --ok-soft: rgba(74, 222, 128, 0.12);
+      --bad: #f87171;
+      --bad-soft: rgba(248, 113, 113, 0.10);
+      --bad-line: rgba(248, 113, 113, 0.26);
+      --slot-bg: #17171c;
+      --slot-filled: #1c1c23;
+      --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 22px 54px rgba(0, 0, 0, 0.52);
+      --btn-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 8px 22px rgba(232, 145, 90, 0.24);
+    }
+  }
+  :root[data-scheme="dark"] {
+    color-scheme: dark;
+    --bg: #0b0b0d;
+    --bg-glow: radial-gradient(640px 320px at 50% -10%, rgba(232, 145, 90, 0.12), transparent 70%);
+    --card: #121216;
+    --panel2: #18181e;
+    --line: #23232a;
+    --line2: #30313b;
+    --tx: #ececf1;
+    --tx2: #a1a1aa;
+    --tx3: #71717a;
+    --acc: #e8915a;
+    --acc-hi: #f3b27f;
+    --acc-lo: #cf723a;
+    --btn-top: #ea9257;
+    --btn-bot: #cf6d34;
+    --btn-line: #c4632b;
+    --acc-soft: rgba(232, 145, 90, 0.12);
+    --acc-ring: rgba(232, 145, 90, 0.28);
+    --ok: #4ade80;
+    --ok-soft: rgba(74, 222, 128, 0.12);
+    --bad: #f87171;
+    --bad-soft: rgba(248, 113, 113, 0.10);
+    --bad-line: rgba(248, 113, 113, 0.26);
+    --slot-bg: #17171c;
+    --slot-filled: #1c1c23;
+    --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 22px 54px rgba(0, 0, 0, 0.52);
+    --btn-shadow: 0 1px 0 rgba(255, 255, 255, 0.22) inset, 0 8px 22px rgba(232, 145, 90, 0.24);
+  }
+  :root[data-scheme="light"] { color-scheme: light; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--bg-glow), var(--bg);
+    color: var(--tx);
+    font: 15px/1.55 "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "SF Pro Text", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-synthesis: none;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px 16px 28px;
+  }
+  .shell { width: 100%; max-width: 392px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 24px 22px 22px;
+    box-shadow: var(--shadow);
+  }
+  .brand-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 20px; }
+  .brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 650; font-size: 14.5px; letter-spacing: -0.01em; color: var(--tx); }
+  .mark {
+    width: 28px; height: 28px; border-radius: 8px;
+    background: linear-gradient(135deg, #f3b27f, #e8915a 55%, #b8582c);
+    color: #1a0f08; font-weight: 700; font-size: 14px;
+    display: grid; place-items: center;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.3) inset;
+  }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; font-weight: 500; color: var(--tx2);
+    background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 999px; padding: 3px 9px;
+  }
+  .pill svg { width: 11px; height: 11px; color: var(--acc); }
+
+  .target { margin-bottom: 18px; }
+  .eyebrow { font-size: 12px; color: var(--tx3); margin-bottom: 4px; }
+  h1 {
+    margin: 0; font-size: 21px; font-weight: 650; letter-spacing: -0.02em;
+    color: var(--tx); display: flex; align-items: center; gap: 9px; word-break: break-word;
+  }
+  .live-dot {
+    width: 8px; height: 8px; border-radius: 50%; flex: none;
+    background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft);
+  }
+
+  .notice {
+    display: flex; align-items: flex-start; gap: 9px;
+    padding: 11px 12px; margin-bottom: 16px;
+    border-radius: 12px;
+    background: var(--bad-soft); border: 1px solid var(--bad-line);
+    color: var(--bad); font-size: 13px; line-height: 1.5;
+  }
+  .notice svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
+
+  .desc { margin: 0 0 16px; font-size: 13.5px; color: var(--tx2); line-height: 1.55; }
+
+  /* 6-box segmented OTP input backed by real #code input */
+  .otp-wrap { position: relative; margin-bottom: 16px; }
+  .otp-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 14px repeat(3, minmax(0, 1fr));
+    gap: 7px; align-items: center;
+  }
+  .otp-sep { height: 2px; border-radius: 2px; background: var(--line2); justify-self: center; width: 8px; }
+  .otp-cell {
+    height: 54px; border-radius: 12px;
+    background: var(--slot-bg);
+    border: 1.5px solid var(--line2);
+    display: grid; place-items: center;
+    font: 600 24px/1 "JetBrains Mono", "SF Mono", ui-monospace, Menlo, monospace;
+    font-variant-numeric: tabular-nums;
+    color: var(--tx);
+    position: relative;
+    transition: border-color .14s ease, box-shadow .14s ease, background-color .14s ease;
+  }
+  .otp-cell.filled { background: var(--slot-filled); border-color: var(--tx3); }
+  .otp-cell.active { border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-ring); background: var(--slot-filled); }
+  .otp-cell.active.empty::after {
+    content: ""; width: 2px; height: 22px; border-radius: 2px;
+    background: var(--acc); animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: 0; } }
+  #code {
+    position: absolute; inset: 0; width: 100%; height: 100%;
+    opacity: 0; margin: 0; padding: 0; border: 0;
+    font-size: 20px; cursor: text; caret-color: transparent;
+  }
+
+  /* Remember toggle card */
+  .opt-card {
+    display: flex; align-items: flex-start; gap: 11px;
+    padding: 12px 13px; margin-bottom: 16px;
+    border-radius: 12px;
+    background: var(--panel2); border: 1px solid var(--line);
+    cursor: pointer; user-select: none;
+    transition: border-color .15s ease;
+  }
+  .opt-card:hover { border-color: var(--line2); }
+  .opt-card input[type=checkbox] {
+    appearance: none; -webkit-appearance: none;
+    width: 18px; height: 18px; margin: 2px 0 0; flex: none;
+    border-radius: 6px; border: 1.5px solid var(--line2);
+    background: var(--card); display: grid; place-items: center;
+    cursor: pointer; transition: background-color .14s ease, border-color .14s ease;
+  }
+  .opt-card input[type=checkbox]:checked {
+    background: var(--acc); border-color: var(--acc);
+  }
+  .opt-card input[type=checkbox]:checked::after {
+    content: ""; width: 9px; height: 5px;
+    border-left: 2px solid #fff; border-bottom: 2px solid #fff;
+    transform: rotate(-45deg) translate(1px, -1px);
+  }
+  .opt-card input[type=checkbox]:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+  .opt-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .opt-text strong { font-size: 13.5px; font-weight: 600; color: var(--tx); line-height: 1.35; }
+  .opt-text span { font-size: 12px; color: var(--tx3); line-height: 1.45; }
+
+  /* Primary CTA */
+  button, a.btn {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    width: 100%; height: 48px; padding: 0 16px;
+    border-radius: 12px; border: 1px solid var(--btn-line);
+    background: linear-gradient(180deg, var(--btn-top) 0%, var(--btn-bot) 100%);
+    color: #ffffff; font: 600 15px/1 inherit;
+    text-decoration: none; cursor: pointer;
+    box-shadow: var(--btn-shadow);
+    transition: filter .15s ease, transform .1s ease, opacity .15s ease;
+  }
+  button:hover:not(:disabled), a.btn:hover { filter: brightness(1.04); }
+  button:active:not(:disabled), a.btn:active { transform: translateY(0.5px); }
+  button:disabled { opacity: .6; cursor: default; }
+  button:focus-visible, a.btn:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
+
+  #msg { margin: 12px 0 0; font-size: 13px; color: var(--bad); text-align: center; line-height: 1.5; }
+  #msg:empty { display: none; }
+
+  /* Auto & Done states */
+  .state-box { text-align: center; padding: 10px 0 4px; }
+  .spinner {
+    width: 34px; height: 34px; margin: 0 auto 14px;
+    border-radius: 50%; border: 2.5px solid var(--line2); border-top-color: var(--acc);
+    animation: spin .85s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .ok-badge {
+    width: 44px; height: 44px; margin: 0 auto 14px;
+    border-radius: 50%; background: var(--ok-soft); color: var(--ok);
+    display: grid; place-items: center;
+  }
+  .ok-badge svg { width: 22px; height: 22px; }
+  .state-title { margin: 0 0 6px; font-size: 16px; font-weight: 650; color: var(--tx); }
+  .state-sub { margin: 0 0 16px; font-size: 13px; color: var(--tx2); line-height: 1.55; }
+  .addr-chip {
+    display: inline-block; max-width: 100%;
+    font: 500 12.5px/1.4 "JetBrains Mono", "SF Mono", ui-monospace, monospace;
+    color: var(--tx); background: var(--panel2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 10px; margin: 4px 0 16px; word-break: break-all;
+  }
+
+  .foot {
+    margin-top: 16px; text-align: center;
+    font-size: 12px; color: var(--tx3);
+    display: flex; align-items: center; justify-content: center; gap: 6px;
+  }
+  .foot svg { width: 12px; height: 12px; flex: none; }
+</style>
+<script>try{const q=new URLSearchParams(location.search).get('scheme');if(q==='dark'||q==='light')document.documentElement.dataset.scheme=q;}catch{}</script>
+</head>
+<body>
+<div class="shell">
+  <div class="card">
+    <div class="brand-row">
+      <div class="brand"><span class="mark" aria-hidden="true">B</span>BotHouse</div>
+      <span class="pill"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="3.5" y="7" width="9" height="6.5" rx="1.5"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/></svg>内网直连</span>
+    </div>
+    <div class="target">
+      <div class="eyebrow">连接到电脑</div>
+      <h1><span class="live-dot" aria-hidden="true"></span><span>${esc(name)}</span></h1>
+    </div>
+    ${note}
+    <div id="auto" class="state-box" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="state-title" id="autoText">正在连接这台电脑…</p>
+      <p class="state-sub">正在校验设备配对码，请稍候</p>
+    </div>
+    <div id="done" class="state-box" hidden>
+      <div class="ok-badge" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div>
+      <p class="state-title">已连上 ${esc(name)}</p>
+      <p class="state-sub" id="away" hidden>即将打开连接页：将其添加到主屏幕后，在家或外出点击图标均可直连。</p>
+      <div id="near"><p class="state-sub" style="margin-bottom:6px">这台设备已被记住，以后打开下方地址即可直连：</p><code class="addr-chip" id="addr"></code></div>
+      <a class="btn" id="go" href="/collab">进入频道</a>
+    </div>
+    <form id="f">
+      <p class="desc">输入电脑端「手机与其他设备」中的 6 位配对码：</p>
+      <div class="otp-wrap">
+        <div class="otp-grid" aria-hidden="true">
+          <div class="otp-cell" data-i="0"></div><div class="otp-cell" data-i="1"></div><div class="otp-cell" data-i="2"></div>
+          <div class="otp-sep"></div>
+          <div class="otp-cell" data-i="3"></div><div class="otp-cell" data-i="4"></div><div class="otp-cell" data-i="5"></div>
+        </div>
+        <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="7" aria-label="6 位配对码" required>
+      </div>
+      <label class="opt-card"><input id="remember" type="checkbox" checked><span class="opt-text"><strong>记住这台设备</strong><span>下次可直接进入；取消后关闭浏览器即断开</span></span></label>
+      <button type="submit" id="submitBtn">连接电脑</button>
+    </form>
+    <p id="msg" role="alert"></p>
+  </div>
+  <div class="foot"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.8 3 4v3.8c0 3.1 2.1 5.6 5 6.4 2.9-.8 5-3.3 5-6.4V4L8 1.8Z"/></svg>仅限同一局域网或 Tailscale 内网访问 · 内容不经服务器</div>
+</div>
 <script>
 const LAN = ${JSON.stringify(lan ?? null)};
 const $ = id => document.getElementById(id);
 const OFFLINE = '连不上那台电脑。请确认手机和电脑连的是同一个 WiFi（访客 WiFi 不行），电脑开着、没睡眠。';
+const cells = [...document.querySelectorAll('.otp-cell')];
+const codeInput = $('code');
+function syncCells() {
+  const raw = codeInput.value.replace(/\\D/g, '').slice(0, 6);
+  if (codeInput.value !== raw) codeInput.value = raw;
+  const focused = document.activeElement === codeInput;
+  const activeIdx = Math.min(raw.length, 5);
+  cells.forEach((cell, i) => {
+    const ch = raw[i] || '';
+    cell.textContent = ch;
+    cell.classList.toggle('filled', ch !== '');
+    cell.classList.toggle('empty', ch === '');
+    cell.classList.toggle('active', focused && i === activeIdx);
+  });
+}
+codeInput.addEventListener('input', syncCells);
+codeInput.addEventListener('focus', syncCells);
+codeInput.addEventListener('blur', syncCells);
+codeInput.addEventListener('keyup', syncCells);
+syncCells();
+
 async function pair(code, remember) {
   $('msg').textContent = '';
+  const btn = $('submitBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '正在连接…'; }
   try {
     const r = await fetch('/collab/pair/browser', { method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin',
       body: JSON.stringify({ code, remember }) });
@@ -679,6 +1056,7 @@ async function pair(code, remember) {
     }
     $('msg').textContent = j.error || ('连接失败（' + r.status + '）');
   } catch { $('msg').textContent = OFFLINE; }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '连接电脑'; } }
   $('auto').hidden = true; $('f').hidden = false;
 }
 // Came in by IP but the .local name answers too: pair under the name, which survives IP changes.
@@ -699,13 +1077,13 @@ if (scanned) {
   history.replaceState(null, '', '/');
   preferName(scanned[1]).then(moved => { if (!moved) pair(scanned[1], true); });
 }
-$('f').addEventListener('submit', e => { e.preventDefault(); pair($('code').value, $('remember').checked); });
+$('f').addEventListener('submit', e => { e.preventDefault(); pair(codeInput.value, $('remember').checked); });
 </script></body></html>`;
 }
 
 // Added to pages a phone opens: when the host kicks it, say so in words instead of a page that
 // quietly stops updating. Asks the same whoami the controller DSH asks, at its heartbeat pace.
-const KICK_WATCH = `<script>(()=>{const t=setInterval(async()=>{let r;try{r=await fetch('/collab/pair/whoami',{credentials:'same-origin',cache:'no-store'})}catch{return}if(r.status!==401)return;clearInterval(t);document.body.innerHTML='<div style="font:16px/1.6 -apple-system,sans-serif;padding:24px 16px"><p>这台手机已被那台电脑断开。</p><p><a href="/">重新连接</a></p></div>'},${ALIVE_EVERY_MS})})();</script>`;
+const KICK_WATCH = `<script>(()=>{const t=setInterval(async()=>{let r;try{r=await fetch('/collab/pair/whoami',{credentials:'same-origin',cache:'no-store'})}catch{return}if(r.status!==401)return;clearInterval(t);document.body.innerHTML='<div style="min-height:100dvh;display:grid;place-items:center;padding:24px 16px;font:15px/1.6 -apple-system,PingFang SC,sans-serif"><div style="width:100%;max-width:360px;padding:24px;border-radius:16px;border:1px solid rgba(128,128,128,.25);text-align:center"><p style="margin:0 0 16px">这台手机已被那台电脑断开。</p><a href="/" style="display:inline-block;padding:10px 20px;border-radius:10px;background:#e8915a;color:#fff;font-weight:600;text-decoration:none">重新连接</a></div></div>'},${ALIVE_EVERY_MS})})();</script>`;
 
 /** Append a snippet to an HTML response the route writes (only HTML; streams and JSON pass). */
 function withHTMLTail(res, tail) {
@@ -760,7 +1138,7 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         res.setHeader('set-cookie', pairCookie(token, device));
         // #2186: a remembered phone also gets the page it keeps as its icon, which reaches this
         // machine from outside the home Wi-Fi too.
-        const away = device.mode === 'remember' ? outside?.(token, device) : undefined;
+        const away = device.mode === 'remember' ? await outside?.(token, device) : undefined;
         return sendJSON(res, 200, { ok: true, device, host_name: name, to: '/collab', outside: away ?? null });
       }
       if (url.pathname === '/collab/pair/claim' && req.method === 'POST') {
@@ -807,7 +1185,9 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         return sendJSON(res, 403, { error: '配对和设备管理只能在这台电脑上操作' });
       }
       if (url.pathname !== '/collab' && !url.pathname.startsWith('/collab/')) return sendJSON(res, 404, { error: 'not found' });
-      req[REMOTE_OWNER] = true;
+      if (device.guest === true) req[REMOTE_GUEST] = true;
+      else req[REMOTE_OWNER] = true;
+      req[REMOTE_DEVICE] = device;
       host.hold(device.id, res);
       if (fromCookie !== undefined && req.method === 'GET') withHTMLTail(res, KICK_WATCH);
       return await route(req, res);
@@ -886,7 +1266,7 @@ export class PairListener {
  * Owner routes on this machine's own DSH (/collab/api/pair/* host side, /collab/api/remote/*
  * controller side). The caller checks the owner first.
  */
-export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody, lan, tailnet = () => tailnetAddress() }) {
+export function pairApiRoute(req, res, url, { host, client, listener, peers = tailnetPeers, readJSON = readBody, lan, tailnet = () => tailnetAddress(), remote }) {
   const p = url.pathname.replace(/\/+$/, '');
   if (!p.startsWith('/collab/api/pair') && !p.startsWith('/collab/api/remote')) return undefined;
   const run = async () => {
@@ -913,6 +1293,23 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
         return sendJSON(res, 200, { waiting: host.codeLive(), expires_at: host.code?.expires_at ?? null, listening: listener.bound ?? null });
       }
       if (p === '/collab/api/pair/devices' && req.method === 'GET') return sendJSON(res, 200, { devices: host.list() });
+      // #2186 多人：邀请朋友（链接经我们服务器牵线，朋友进来要主人同意，之后直连）。
+      if (p === '/collab/api/pair/invite' && req.method === 'POST' && remote !== undefined) {
+        // #2186 审稿 9: no link while our server can't be reached — it would not work for the friend.
+        const out = await remote.invite();
+        return sendJSON(res, out.error ? 503 : 200, out);
+      }
+      if (p === '/collab/api/pair/joins' && req.method === 'GET' && remote !== undefined) {
+        // #2186 审稿 6: answers when the list changed since version `v`, so a page never spins on the same list.
+        return sendJSON(res, 200, await remote.waitJoins(url.searchParams.get('wait') === '1', url.searchParams.get('v'), res));
+      }
+      const join = /^\/collab\/api\/pair\/joins\/([0-9a-f]{32})$/.exec(p);
+      if (join !== null && req.method === 'POST' && remote !== undefined) {
+        const body = await readJSON(req);
+        // #2186 审稿 9: the owner learns when a yes could not be carried out (the link was used meanwhile).
+        const out = remote.decide(join[1], body?.approve === true);
+        return sendJSON(res, out.ok ? 200 : (out.code === 'missing' ? 404 : 409), out);
+      }
       const dev = /^\/collab\/api\/pair\/devices\/([0-9a-f-]{36})$/.exec(p);
       if (dev !== null && req.method === 'DELETE') {
         // No settle() here: the other machine finds out it was kicked by asking /collab/pair/whoami,

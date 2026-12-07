@@ -88,13 +88,13 @@ func fencedSpans(body string) [][2]int {
 	return spans
 }
 
-// reportNamedImages reads the local image files body names by path (absolute or ~/), outside
-// quoted blocks (fencedSpans).
-func reportNamedImages(body string) []ImageAttachment {
+// reportImagePaths: the local image files body names by path (absolute or ~/), outside quoted
+// blocks (fencedSpans), that are on disk and not empty; each once.
+func reportImagePaths(body string) []string {
 	home, _ := os.UserHomeDir()
 	seen := map[string]bool{}
 	fenced := fencedSpans(body)
-	var out []ImageAttachment
+	var out []string
 	for _, m := range exitImagePathRe.FindAllStringIndex(body, -1) {
 		quoted := false
 		for _, f := range fenced {
@@ -124,6 +124,15 @@ func reportNamedImages(body string) []ImageAttachment {
 		if err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
 			continue
 		}
+		out = append(out, path)
+	}
+	return out
+}
+
+// reportNamedImages reads the local image files body names by path (reportImagePaths).
+func reportNamedImages(body string) []ImageAttachment {
+	var out []ImageAttachment
+	for _, path := range reportImagePaths(body) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			continue
@@ -274,9 +283,11 @@ func (e *Engine) postExitImages(ctx context.Context, p Platform, rc any, parent,
 	if item != nil {
 		boardID = item.ID
 	}
-	defer func() { e.postExitFiles(ctx, p, rc, boardID, exitFilesFor(sessionKey, body, item, nil, true)) }()
 	chat := exitImageChat(p.Name(), parent)
-	images := exitImagesFor(e.dataDir, chat, sessionKey, body, item)
+	defer func() {
+		e.postExitFiles(ctx, p, rc, chat, boardID, exitFilesFor(sessionKey, body, item, nil, true), nil)
+	}()
+	images := unpostedImages(exitImagesFor(e.dataDir, chat, sessionKey, body, item), postedMedia(e.dataDir, chat, boardID))
 	if len(images) == 0 {
 		return
 	}
@@ -296,6 +307,7 @@ func (e *Engine) postExitImages(ctx context.Context, p Platform, rc any, parent,
 			continue
 		}
 		sent = append(sent, img)
+		notePostedMedia(e.dataDir, chat, boardID, mediaSum(img.Data))
 	}
 	noteExitImagesShown(e.dataDir, chat, sent)
 	slog.Info("team exit: images posted with the exit", "session", sessionKey, "images", len(sent), "of", len(images))

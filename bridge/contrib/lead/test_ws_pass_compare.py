@@ -46,7 +46,8 @@ class PassCompareTest(unittest.TestCase):
         rec.update(kw)
         if compared is not None:  # 一份对着 compared 这个内容比出来的对照件
             rec["compares"] = [{"product": str(self.made), "sha256": hashlib.sha256(compared).hexdigest(),
-                                "against": str(self.orig), "diffs": DIFFS, "at": "2026-11-23T21:00:00+09:00"}]
+                                "against": str(self.orig), "diffs": DIFFS, "said": [""] * len(DIFFS),
+                                "at": "2026-11-23T21:00:00+09:00"}]
         (self.setup / "team" / "deliver" / "1904.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
 
     def hold(self, body):
@@ -59,7 +60,9 @@ class PassCompareTest(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(HERE / "ws-pass"), *args], capture_output=True, text=True, env=self.env)
 
     def sent(self):
-        return [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        # report check --user-text（#2410，给用户的话先过检查）不是放行/发送，不在这里数
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        return [c for c in calls if c[:2] != ["report", "check"]]
 
     def message(self):
         a = next(c for c in self.sent() if c[0] == "send")

@@ -217,24 +217,27 @@ def model_label(i):
     return " ".join(x for x in (i.get("model"), i.get("effort")) if x)
 
 
-def lines(all_chats=False):
+def lines(all_chats=False, bot=None):
     """进行中的事，只列当前频道的（visible_here，#836）；all_chats 列全表，每行标来源频道。
     待办（backlog）不在这里列，见 backlog_lines（用户 2026-11-05「任务板怎么还有一堆任务」）。"""
-    its = [i for i in items() if not i.get("backlog")]
+    iso = datadir.isolator()
+    its = [i for i in items() if not i.get("backlog") and _visible_viewer(i, bot, iso=iso)]
     if all_chats:
         return [fmt(i) + f"｜来自 {_channel_name(channel_of(i)) if channel_of(i) else '-'}" for i in its]
-    shown = [i for i in its if visible_here(i)]
+    shown = [i for i in its if visible_here(i, bot=bot, iso=iso)]
     rest = len(its) - len(shown)
     return [fmt(i) for i in shown] + ([f"别的频道还有 {rest} 件，到派活的频道处理（board list --all 看全表）"] if rest else [])
 
 
-def backlog_lines():
-    return [fmt(i) for i in items() if i.get("backlog") and visible_here(i)]
+def backlog_lines(bot=None):
+    iso = datadir.isolator()
+    return [fmt(i) for i in items() if i.get("backlog") and visible_here(i, bot=bot, iso=iso)]
 
 
-def backlog_count():
+def backlog_count(bot=None):
     """待办各有几条（置顶团队板末尾只写一行「待办 N 件」，core/team_task_board.go teamTaskBoardBacklogCount，改要一起改）。"""
-    return sum(1 for i in _read() if i.get("backlog"))
+    iso = datadir.isolator()
+    return sum(1 for i in _read() if i.get("backlog") and visible_here(i, bot=bot, iso=iso))
 
 
 def _now():
@@ -293,7 +296,8 @@ def _status_awaits_release(status):
     for text in (s, s.replace(" ", "")):
         m = _RELEASE_LEAD.match(text)
         if m:
-            return not text[m.end():].lstrip("：:，,、 ").startswith(("会", "后"))
+            rest = text[m.end():].lstrip("：:，,、 ")
+            return not (rest.startswith(("会", "后")) or WAIT_NONE.match(rest))  # 「等发布：无」不是在等（#2219）
     return any(_RELEASE_ANY.search(c) and "发布会" not in c for c in re.split(r"[，,；;。]", s))
 
 
@@ -306,12 +310,18 @@ def wait_kind_of(it):
             return "external"
         if why.startswith(ASK_LEAD_WHY):
             return "lead"  # 提问先到主角色：不算等用户，帖子不标「等你」、不 @ 用户
-        if WAIT_USER_RE.search(why):
+        if says_wait(WAIT_USER_RE, why):
             return _user_or_lead(it)
         return ""
     if it.get("await_deploy") or _status_awaits_release(it.get("status")):
         return "release"
-    return _user_or_lead(it) if WAIT_STATUS_RE.search(it.get("status") or "") else ""
+    return _user_or_lead(it) if says_wait(WAIT_STATUS_RE, it.get("status")) else ""
+
+
+def says_wait(rx, text):
+    """text 里写着 rx（等用户、待用户）且后面不是「：无」「：没有」这类没在等的话（#2219 同 WAIT_NONE）。"""
+    text = text or ""
+    return any(not WAIT_NONE.match(text[m.end():].lstrip("：: ")) for m in rx.finditer(text))
 
 
 def _user_or_lead(it):
@@ -352,11 +362,7 @@ def owner_chat(it):
     """这件活归哪个聊天频道（<平台>:<id>）：只认条目的 chat（建活时定，改归属只走 board move）；没记返回空串。
     往外发的口子（ws-up、ws-pass、ws-forward、桥的交回和看门）都只问这一处，查不到就停，不退到 sk、ch、
     工作区主人或跑命令的频道（11-25 Fable 复盘：一个月 12 起传错频道，都是各口子各猜各的）。"""
-    c = str((it or {}).get("chat") or "").strip()
-    if not c:
-        return ""
-    c = c if ":" in c else f"discord:{c}"
-    return ":".join(c.split(":", 2)[:2])
+    return datadir.item_owner_chat(it)
 
 
 def owner_or_exit(nid, tool="board"):
@@ -390,11 +396,7 @@ def _workspace_keys():
 
 
 def _norm_chat(c):
-    c = str(c or "").strip()
-    if not c:
-        return ""
-    c = c if ":" in c else f"discord:{c}"
-    return ":".join(c.split(":", 2)[:2])
+    return datadir.norm_chat_key(c, default_platform="discord")
 
 
 def move(nid, to, why=""):
@@ -459,20 +461,39 @@ def _channel_name(chat):
     return f"<#{cid}>" if chat.startswith("discord:") else (chat or "别的频道")
 
 
-def visible_here(it, key=None):
+def _viewer():
+    return os.environ.get("CC_PROJECT", "").strip()
+
+
+def _visible_viewer(it, bot=None, iso=None):
+    who = _viewer() if bot is None else str(bot or "").strip()
+    return not (iso or datadir).is_item_denied(it, who)
+
+
+def visible_here(it, key=None, bot=None, iso=None):
     """条目在会话 key（默认 CC_SESSION_KEY）里看得到、能操作（#836）：建在、绑在或从这里交出（in_chat），
     或这一轮跑在它绑过的工作区里（ws / ws_was，同 unreturned_in_workspace）。不在聊天频道里跑（key 没有频道）
     或条目没记任何频道的照旧都算。board list 和每轮注入的任务板（ctxsvc.board_items）共用这一个判断。"""
+    iso = iso or datadir
+    if not _visible_viewer(it, bot, iso=iso):
+        return False
     key = os.environ.get("CC_SESSION_KEY", "") if key is None else str(key or "")
     if ":" not in key or not (channel_of(it) or it.get("ws") or it.get("ws_was")):
         return True
     here = key.split(":")[1:2]
+    if iso.is_item_denied(it):
+        # 隔离频道的条目不再凭历史 ws_was 暴露给池子里复用过同一工作区的其它会话
+        return in_chat(it, key) or (bool(it.get("ws")) and here == it["ws"].split(":")[1:2])
     return in_chat(it, key) or here in [k.split(":")[1:2] for k in (it.get("ws"), it.get("ws_was")) if k]
 
 
-def foreign_why(it, key=None):
+def foreign_why(it, key=None, bot=None):
     """条目不是当前频道的：返回拒绝的话（「这件是 <#频道> 派的，到那边处理」）；是本频道的或查不到条目返回 None。"""
-    if not it or visible_here(it, key):
+    if not it:
+        return None
+    if not _visible_viewer(it, bot):
+        return f"#{it['id']} 无权查看或操作"
+    if visible_here(it, key, bot=bot):
         return None
     return f"#{it['id']} 这件是 {_channel_name(channel_of(it))} 派的，到那边处理"
 
@@ -640,7 +661,8 @@ class LaterLimit(Exception):
 
 def set_next(nid, nxt=None, restore=None):
     """later 用：只改条目的「下次看」。nxt 给几点就设上；restore 给改前的记录（{} = 原来没有）就原样放回。
-    返回 (改前的 next 记录, 事情)；没这个编号返回 None。本角色 24 小时内已挂满 LATER_MAX 次抛 LaterLimit（带次数）。"""
+    返回 (改前的 next 记录, 短名)；没这个编号返回 None。短名进到点提醒，不用整条事情：
+    12-01 #2231 用户看不懂每半小时那条把交接长标题原样重复的提醒（「根本看不懂全量是什么意思」）。本角色 24 小时内已挂满 LATER_MAX 次抛 LaterLimit（带次数）。"""
     keys = ("next", "next_ts", "later_at")
     with _locked():
         cur = _read_locked()
@@ -664,7 +686,7 @@ def set_next(nid, nxt=None, restore=None):
         if not hit.get("ch") and _cur_channel():
             hit["ch"] = _cur_channel()
         _write(cur)
-    return prev, hit.get("what", "")
+    return prev, short(hit)
 
 
 def _moves_ws(old_who, new_who):
@@ -890,6 +912,8 @@ def pause(nid, why=None, ordered=False):
             hit.pop(k, None)  # 暂停比待办更急：从待办挪出来，进团队板的「暂停」块
         hit.pop("unpruned", None)  # 重新暂停：自动收起按新的暂停重新判（见 prune_why）
         hit.pop("wait_until", None)  # 新的暂停盖掉旧的到点重试（#1976：改成等用户后还挂着 09:59 重跑）；wait_external 随后重设
+        hit.pop("returned_at", None)
+        hit.pop("reviewer", None)
         ws = hit.pop("ws", None)  # 交接已放回桥（main 里 park）；ws_was 留着，resume 时向桥收回（reoccupy）
         if ws:
             hit["ws_was"] = ws
@@ -969,6 +993,15 @@ def ask_save(nid, text, title):
         hit["ask"] = {"title": title, "to": "lead", "at": _bound_now()}
         _write(cur)
     return True
+
+
+def pending_ask(nid):
+    """#nid 上还没答的提问 {"at","title","to"}（暂停在「等主角色定」「等待用户答复」且 ask 还在；答复到了 resume 会清掉 ask）；
+    没有返回 None。ws-up --ask 用它拒绝同一件活重复问同类问题（#2410：#2340 16:56 问过、18:57 又问一遍）。"""
+    it = next((i for i in _read() if i["id"] == nid), None)
+    if it is None or not it.get("paused") or not asking(it) or not isinstance(it.get("ask"), dict):
+        return None
+    return {"at": it["ask"].get("at") or it.get("paused_at") or "", "title": it["ask"].get("title") or "", "to": it["ask"].get("to") or "lead"}
 
 
 def ask_to_user(nid, kind, plain=""):
@@ -1116,7 +1149,7 @@ def _pr_query(url):
     owner, name, num = PR_URL.fullmatch(url).groups()
     try:
         p = subprocess.run([_gh(), "api", "graphql", "-f", "query=" + PR_EVENTS_QUERY % (owner, name, num)],
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         if p.returncode != 0:
             return None
         return json.loads(p.stdout)["data"]["repository"]["pullRequest"]
@@ -1142,14 +1175,31 @@ def _head_checks(pr):
     return commit["oid"], out
 
 
-WAIT_EXT_LINE = re.compile(r"(?m)^[\s>*\-【\[]*等外部[】\]]?\s*[：:]\s*\S")  # 同桥 core/team/wait_external.go waitExternalLine
+WAIT_EXT_LINE = re.compile(r"(?m)^[\s>*\-【\[]*等外部[】\]]?[ \t]*[：:][ \t]*(.+?)\s*$")  # 同桥 core/team/wait_external.go waitExternalLine
+WAIT_AGAIN_LINE = re.compile(r"(?m)^[\s>*\-【\[]*再看[】\]]?\s*[：:]\s*\S")
+WAIT_AGAIN_INLINE = re.compile(r"再看[】\]]?\s*[：:]\s*\S")
+# 「等外部：无。」「没有（…）」「不用」说的是没在等，「无法推送」「没空卡」才是卡住（#2219：#2050、#2082、#2217 做完了
+# 写「无。」被当成等外部暂停、到点空派）。同桥 waitNone；两边跑同一份样例 core/team/testdata/wait_external_cases.json。
+WAIT_NONE = re.compile(r"^(?:无|没有|没|不用|不需要|无需|暂无|none|n/?a)(?:$|[\s。．.，,；;：:（(、!！\-—])", re.I)
+
+
+def report_waits_outside(text):
+    """交回正文是不是在等外部（同桥 core/team/wait_external.go waitExternal 的 ok）：有「等外部：」行且不是「无」；
+    写「无」又带「再看：」的是本件没做完、到点换会话接着做，照旧算等。"""
+    m = WAIT_EXT_LINE.search(text or "")
+    if not m:
+        return False
+    why = m.group(1).strip()
+    if why and not WAIT_NONE.match(why):
+        return True
+    return bool(WAIT_AGAIN_LINE.search(text) or WAIT_AGAIN_INLINE.search(why))
 
 
 def wait_report_pr_problem(text):
     """工作区交回写了「等外部」又带合并请求链接时，先核它当前提交的检查（ws-up --report 调）：一项都没出结论
     （刚推完就交）不收；有失败而交回里没点名的不收。返回退回理由，没问题返回空串；gh 查不到不拦。
     来源：#1855 主角色 11-21 定「刚推提交且该提交检查无结论时拒收等外部」——#1850 推完没等，格式检查 20 秒就红。"""
-    if not WAIT_EXT_LINE.search(text):
+    if not report_waits_outside(text):
         return ""
     for url in dict.fromkeys(m.group(0) for m in PR_URL.finditer(text)):
         pr = _pr_query(url)
@@ -1306,7 +1356,7 @@ def _park_once(cc, sk, chat, bound=None, stop=False, raise_on_err=False):
     timeout = WS_PARK_TIMEOUT if stop else WS_TIMEOUT
     try:
         p = subprocess.run(args + ["--json"],
-                           capture_output=True, text=True, timeout=timeout)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:
         err = f"工作区没放回（{e}）"
         if raise_on_err:
@@ -1356,12 +1406,23 @@ def park_workspace(it, stop=False, raise_on_err=False):
 STALE_AFTER = 60 * 60
 
 
-def _timer_command():
+def _ps_quote(s):
+    return "'" + str(s).replace("'", "''") + "'"
+
+
+def _timer_command(windows=None):
     """定时跑的 board refresh：桥用自己的环境跑，钉住板子目录和 PR 仓库（开关、门槛在板子目录里，见 prune_conf）。"""
+    script = str(Path(__file__).resolve())
+    if (os.name == "nt") if windows is None else windows:
+        # 桥在 Windows 上通过 powershell.exe -Command 跑 --exec（core/engine_sched.go），不能用 Unix 的 env 语法。
+        assigns = [f"$env:BOARD_DIR={_ps_quote(DIR)}"]
+        if os.environ.get("BOARD_PR_REPO"):
+            assigns.append(f"$env:BOARD_PR_REPO={_ps_quote(os.environ['BOARD_PR_REPO'])}")
+        return f"{'; '.join(assigns)}; & {_ps_quote(sys.executable)} -X utf8 {_ps_quote(script)} refresh"
     env = [f"BOARD_DIR={shlex.quote(str(DIR))}"]
     if os.environ.get("BOARD_PR_REPO"):
         env.append(f"BOARD_PR_REPO={shlex.quote(os.environ['BOARD_PR_REPO'])}")
-    return f"env {' '.join(env)} {shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} refresh"
+    return f"env {' '.join(env)} {shlex.quote(sys.executable)} {shlex.quote(script)} refresh"
 
 
 def schedule_stale_check(it, delay="60m"):
@@ -1372,7 +1433,7 @@ def schedule_stale_check(it, delay="60m"):
     _del_timer(it.get("stale_timer"))
     r = subprocess.run([_cc_bin(), "timer", "add", "--session-key", it["sk"], "--delay", delay,
                         "--exec", command, "--mute", "--desc", f"检查任务 #{it['id']} 是否停滞"],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
         print(f"board: #{it['id']} 自动停滞检查未安排：{r.stderr.strip()[:200]}", file=sys.stderr)
         return
@@ -1409,7 +1470,7 @@ def _del_timer(tid):
     if not tid or not cc:
         return
     try:
-        p = subprocess.run([cc, "timer", "del", tid], capture_output=True, text=True, timeout=WS_TIMEOUT)
+        p = subprocess.run([cc, "timer", "del", tid], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"board: 兜底定时器 {tid} 没撤掉（{e}）", file=sys.stderr)
         return
@@ -1439,7 +1500,7 @@ def arm_guard(nid, delay=None):
     try:
         p = subprocess.run([cc, "timer", "add", "-s", it["chat"], "--delay", delay, "--timeout-mins", "0",
                             "--silent", "--guard", "--desc", f"兜底 #{nid}：工作区 {delay} 没交回就查", "--prompt", _guard_prompt(it, delay)],
-                           capture_output=True, text=True, timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"board: #{nid} 兜底定时器没挂上（{e}）", file=sys.stderr)
         return None
@@ -1469,7 +1530,7 @@ def _ws_id_by_name(cc, chat, name):
     """chat 所在分类的共享池里叫 name 的工作区 → <平台>:<id>；查询失败抛错，不能当成改派依据。"""
     try:
         p = subprocess.run([cc, "workspace", "list", "--session-key", chat, "--json"],
-                           capture_output=True, text=True, timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         raise ValueError(f"查询工作区列表失败（{e}）") from e
     if p.returncode != 0:
@@ -1493,10 +1554,11 @@ def reoccupy(it, ws):
     cc, chat = _cc_bin(), it.get("chat")
     if not cc or not chat or not ws:
         return None
+    env = dict(os.environ, CC_PROJECT=it["dispatcher"]) if it.get("dispatcher") else None
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
         p = subprocess.run([cc, "workspace", "claim", ws.split(":", 1)[-1], "--session-key", chat, "--board", str(it["id"])],
-                           capture_output=True, text=True, timeout=WS_TIMEOUT)
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT, env=env)
     except (OSError, subprocess.SubprocessError) as e:
         return f"问不到桥这个工作区眼下归谁（{e}）"
     if p.returncode != 0:
@@ -1542,7 +1604,7 @@ def reconcile_merged_prs():
             continue
         try:
             result = subprocess.run(["gh", "pr", "view", str(binding["number"]), "--repo", binding["repo"],
-                                     "--json", "state,mergedAt,mergeCommit,statusCheckRollup"], capture_output=True, text=True, timeout=30)
+                                     "--json", "state,mergedAt,mergeCommit,statusCheckRollup"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             if result.returncode != 0:
                 print(f"board: #{item['id']} PR 查询失败，保留原状态", file=sys.stderr)
                 continue
@@ -1602,7 +1664,7 @@ def _deploy_contains(repo, merge, deployed):
     """部署的提交是否已含合并提交：GitHub compare base...head，head 领先或相同即含。None = 查不到。"""
     try:
         result = subprocess.run(["gh", "api", f"repos/{repo}/compare/{merge}...{deployed}", "--jq", ".status"],
-                                capture_output=True, text=True, timeout=GH_TIMEOUT)
+                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
@@ -1689,6 +1751,21 @@ def set_tier(nid, tier):
     return True
 
 
+def _iso_ts(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.fromisoformat(re.sub(r"\.\d+", lambda m: m[0][:7].ljust(7, "0"), value.strip()).replace("Z", "+00:00"))
+        return dt.timestamp(), dt.tzinfo is not None
+    except ValueError:
+        return None
+
+
+def _ts_before(left, right):
+    a, b = _iso_ts(left), _iso_ts(right)
+    return a is not None and b is not None and a[1] == b[1] and a[0] < b[0]
+
+
 def returned(nid, reviewer, at=None, bound=None, receipt=None):
     """Record a delivered report, not acceptance. Repeated reports keep the deadline."""
     with _locked():
@@ -1717,7 +1794,9 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
             for key in ("done_at", "auto_pruned", "returned_at"):
                 hit.pop(key, None)
             cur.append(hit)
-        if hit.get("returned_at"):
+        if at and _ts_before(at, hit.get("bound")):
+            return False
+        if hit.get("returned_at") and not (hit.get("ws") and _ts_before(hit["returned_at"], hit.get("bound"))):
             if bound is not None:
                 _write(cur)
             return True
@@ -1747,8 +1826,11 @@ def returned(nid, reviewer, at=None, bound=None, receipt=None):
     return True
 
 
-def reject(nid, reason):
-    """Keep feedback for ws-handoff --resume's occupancy-aware dispatch."""
+def reject(nid, reason, user_change=False):
+    """Keep feedback for ws-handoff --resume's occupancy-aware dispatch.
+
+    user_change: the user changed the requirement after the handback. The work goes back the same way,
+    but nobody judged it, so it is not a failed review round and never reaches REWORK_CAP."""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -1766,13 +1848,27 @@ def reject(nid, reason):
         hit["paused_at"] = _bound_now()
         hit["paused_by"] = os.environ.get("CC_PROJECT", "")
         hit.pop("halted", None)
+        if user_change:
+            hit.pop("review_rejected", None)
+            hit["status"] = hit["pause_why"] = "用户新要求：" + reason
+            _write(cur)
+            event(nid, "paused", hit, hit["pause_why"])
+            return True
         hit["review_rejected"] = reason
         rounds = hit.get("reject_reasons") or []
         rounds.append(reason)
         hit["reject_reasons"] = rounds
         # 返工上限（11-06 用户：评审死循环）：第二次退回不再续做，停下等用户定；ws-handoff --resume 会拒。
         capped = len(rounds) >= REWORK_CAP
-        if capped:
+        same = capped and any(same_reason(reason, r) for r in rounds[:-1])
+        if same:
+            # 同一个理由打回第二次（用户 12-01「同一个理由第二次打回，直接转给你定，不再打第三圈」）：
+            # 不再在主角色和工作区之间转圈，直接等用户答复（ask.to=user：任务帖标「等你」并 @ 用户），用户答了照提问接回。
+            hit["rework_cap"] = True
+            hit.pop("review_rejected", None)
+            hit["ask"] = {"title": f"两次打回同一个理由：{_reason_gist(reason)}", "to": "user", "kind": "成品", "at": _bound_now()}
+            hit["pause_why"] = f"{ASK_WHY}：两次打回同一个理由"
+        elif capped:
             hit["rework_cap"] = True
             hit["pause_why"] = f"{REWORK_CAP_WHY}：" + reason
         else:
@@ -1783,32 +1879,99 @@ def reject(nid, reason):
         snap = dict(hit)
     if capped:
         # 只有真发出去才说「已发」（#1492 常识：做了才记做过）
+        if same:
+            return "same" if _ask_rework_cap(snap, same=True) else "same_unsent"
         return "capped" if _ask_rework_cap(snap) else "capped_unsent"
     return True
 
 
 REWORK_CAP = 2
 REWORK_CAP_WHY = "两轮未过，等用户"
+SAME_QUOTE_MIN = 4  # 引号里去标点后至少几个字才算引了同一句：一两个字（「视频」）到处都有，不算
+# 两次理由算「高度相近」的门槛：去标点后的字符 bigram Jaccard ≥ 0.6。
+# 为什么是 0.6：中文没有分词，字符 bigram 是最便宜的近似。主要靠「引了同一句」认同一理由（打回必须引原话，
+# ../lead/_bounce.py）；这个门槛只兜「几乎原样再打一次」：只换几个字、加一句客气话的两句在 0.75 上下，
+# 换了一条真不同的理由在 0.3 以下（#2167 两次打回措辞不同，算出 0.26，测试里的两条不同理由 0.03），0.6 两边都留了余量。
+# #2167 那种只改字眼的打回，在新规矩下第一次就过不了 _bounce（没引原话），轮不到这里。
+SAME_JACCARD = 0.6
 
 
-def _ask_rework_cap(it):
+def _reason_norm(s):
+    return re.sub(r"[\W_]+", "", s or "")
+
+
+_QUOTE = r"「([^」]*)」|“([^”]*)”|『([^』]*)』"
+# 标明是依据的引句：紧跟在「原话」「验收标准」后面的那一句（「用户 12-01 14:29 原话「…」」「验收标准「…」」）。
+_CITED = re.compile(r"(?:原话|验收标准)[：:\s]*(?:" + _QUOTE + ")")
+
+
+def _reason_quotes(s, pat=_QUOTE):
+    qs = re.findall(pat, s or "")
+    return {n for g in qs for n in [_reason_norm("".join(g))] if len(n) >= SAME_QUOTE_MIN}
+
+
+def same_reason(a, b):
+    """两次打回是不是同一个理由：引了同一句依据（去标点后相同且至少 SAME_QUOTE_MIN 字，且至少一次标明是
+    「原话」或「验收标准」），或去标点后字符 bigram 的 Jaccard ≥ SAME_JACCARD。
+    只认标明的依据：打回里还会给界面上的名字、搜索词打引号（#2221 两次都写了「你的回答」「h3 生成视频」），
+    那是在说问题出在哪，不是理由；两次依据是「我们不需要很重什么注册…」和「回答输入框可以保留」，方向相反，
+    却被当成同一理由转给用户（用户 12-01「为什么同一理由这不是不一样吗」）。"""
+    if (_reason_quotes(a) & _reason_quotes(b)) & (_reason_quotes(a, _CITED) | _reason_quotes(b, _CITED)):
+        return True
+    na, nb = _reason_norm(a), _reason_norm(b)
+    ga = {na[i:i + 2] for i in range(len(na) - 1)}
+    gb = {nb[i:i + 2] for i in range(len(nb) - 1)}
+    if not ga or not gb:
+        return na == nb and bool(na)
+    return len(ga & gb) / len(ga | gb) >= SAME_JACCARD
+
+
+def _reason_gist(reason, cap=60):
+    """给用户看的理由：引了原话就用那句，没引就取理由前 cap 字（去掉开头的「打回」）。"""
+    q = re.search(r"「([^」]+)」|“([^”]+)”|『([^』]+)』", reason or "")
+    if q:
+        return "「" + next(g for g in q.groups() if g) + "」"
+    s = re.sub(r"^\s*打回[^：:]{0,30}[：:]?\s*", "", reason or "").strip()
+    return s[:cap] + ("…" if len(s) > cap else "")
+
+
+def _handed_in(it, cap=80):
+    """工作区这次交的是什么：交回草稿（<交接>.report.md）第一行，去掉「[report] #N」，截到 cap 字；没有返回空。"""
+    try:
+        first = Path(it.get("where") or "").with_suffix(".report.md").read_text(encoding="utf-8").strip().splitlines()[0]
+    except (OSError, IndexError):
+        return ""
+    first = re.sub(r"^\s*\[report\]\s*(?:#\d+\s*)?", "", first).strip()
+    return first[:cap] + ("…" if len(first) > cap else "")
+
+
+def _ask_rework_cap(it, same=False):
     """第二次退回：交接里记一笔，并在聊天频道发 [ask] 让用户定（失败只写 stderr，不拦退回）。
+    same：两次是同一个理由，用问用户通道（send --ask-user，@ 用户），说清理由和工作区交了什么。
     返回 [ask] 真发出去没有。"""
     nid, rounds = it["id"], it.get("reject_reasons") or []
     # 用户只看一两句大白话：哪件活、卡在哪、回什么词（11-29「说人话呀」「那么长是根本不想看」#2138）。
     # 打回原文是验收方写给工作区的内部话，不贴给用户；原文在交接和任务板里，主角色要细说自己讲。
-    text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"
-            "回「接着改」就接着做，回「就这样」按现在的收。")
+    if same:
+        got = _handed_in(it)
+        text = (f"「{short(it)}」两次打回同一个理由：{_reason_gist(rounds[-1])}，"
+                f"工作区交的是：{got or '（交回草稿没找到，见任务帖）'}。要你定：\n"
+                "回「接着改」就接着做，回「就这样」按现在的收。")
+    else:
+        text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"
+                "回「接着改」就接着做，回「就这样」按现在的收。")
     if it.get("where") and os.path.isfile(it["where"]):
-        append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；ws-handoff --resume 已停用，等用户定。")
+        tail = "同一个理由，已转用户定，用户答了照提问接回" if same else "ws-handoff --resume 已停用，等用户定"
+        append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；{tail}。")
     chat, proj = it.get("chat") or it.get("sk") or "", it.get("project") or os.environ.get("CC_PROJECT", "")
     if not chat or not proj:
         print(f"board: #{nid} 没有聊天频道或项目，[ask] 没发：\n{text}", file=sys.stderr)
         return False
     binp = os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect") or "cc-connect"
     try:
-        r = subprocess.run([binp, "send", "-p", proj, "-s", chat, "--message", text.replace("<@", "<\u200b@")],
-                           capture_output=True, text=True, timeout=30)
+        r = subprocess.run([binp, "send", "-p", proj, "-s", chat, *(["--ask-user"] if same else []),
+                            "--message", text.replace("<@", "<\u200b@")],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         if r.returncode != 0:
             raise RuntimeError(r.stderr.strip() or r.stdout.strip() or f"exit {r.returncode}")
     except Exception as e:
@@ -1949,7 +2112,11 @@ def resume(nid):
         hit.pop("pr_news", None)  # 合并请求新动静已随交回带走（pr_seen 留着，不重复叫）
         hit.pop("backlog", None)
         hit.pop("backlog_why", None)
-        # Resuming continues work, not the deployment that was already verified (#985 review 2.2).
+        # Resuming continues work, not the deployment or handback from an earlier round.
+        # Keep review_rejected until rebind() advances bound, so reconcileTaskReviews cannot
+        # replay an older delivered-report receipt during the resume-to-rebind window.
+        hit.pop("returned_at", None)
+        hit.pop("reviewer", None)
         hit.pop("await_deploy", None)
         hit.pop("deployed", None)
         hit["at"] = _now()
@@ -2034,10 +2201,11 @@ def _done_time(s):
     return ts
 
 
-def rework_report(days=REWORK_DAYS):
+def rework_report(days=REWORK_DAYS, bot=None):
     since = time.time() - days * 86400
+    iso = datadir.isolator()
     recs = [r for r in _read("board-done.jsonl")
-            if (_done_time(r.get("done_at")) or 0) >= since and not r.get("auto_pruned")]  # 自动收起不是做完，不算返工
+            if (_done_time(r.get("done_at")) or 0) >= since and not r.get("auto_pruned") and _visible_viewer(r, bot, iso=iso)]  # 自动收起不是做完，不算返工
     by, clean, unset = {}, [], []
     for r in recs:
         n = r.get("rework")
@@ -2177,7 +2345,7 @@ _asking = asking
 
 
 def _waiting_user(i):
-    return bool(WAIT_USER_RE.search(i.get("pause_why") or ""))
+    return says_wait(WAIT_USER_RE, i.get("pause_why"))
 
 
 def _pr_ref_re(repo):
@@ -2232,7 +2400,7 @@ def pr_final(numbers, now=None, repo=None):
         got = None
         try:
             p = subprocess.run(["gh", "api", "graphql", "-f", f'query=query{{repository(owner:"{owner}",name:"{name}"){{{fields}}}}}'],
-                               capture_output=True, text=True, timeout=GH_TIMEOUT)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
             got = json.loads(p.stdout)["data"]["repository"]
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             pass
@@ -2381,7 +2549,7 @@ def schedule_prune_check(it):
         try:
             r = subprocess.run([cc, "timer", "add", "--session-key", sk, "--delay", f"{minutes}m",
                                 "--exec", command, "--mute", "--desc", f"检查暂停的任务 #{it['id']} 要不要自动收起"],
-                               capture_output=True, text=True, timeout=WS_TIMEOUT)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             print(f"board: #{it['id']} 自动收起检查未安排：{e}", file=sys.stderr)
             return
@@ -2408,7 +2576,7 @@ def task_state(nid, to, why="", in_workspace_ok=False, reopen=False):
         sys.exit("board: 找不到 bothouse 命令，状态归桥，没改")
     args = [cc, "workspace", "transition", "--board", str(nid), "--to", to] + (["--why", why] if why else []) + (["--reopen"] if reopen else [])
     try:
-        p = subprocess.run(args, capture_output=True, text=True, timeout=WS_TIMEOUT)
+        p = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=WS_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         sys.exit(f"board: 桥没回（{e}），#{nid} 的状态没改，板也没动")
     if p.returncode != 0:
@@ -2455,7 +2623,7 @@ def open_pr_hint():
         return None
     try:
         p = subprocess.run(["gh", "pr", "list", "--repo", repo, "--state", "open", "--author", "@me", "--limit", "100",
-                            "--json", "number"], capture_output=True, text=True, timeout=GH_TIMEOUT)
+                            "--json", "number"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=GH_TIMEOUT)
         prs = json.loads(p.stdout) if p.returncode == 0 else []
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -2567,13 +2735,21 @@ def main(argv):
             if not returned(int(argv[1].lstrip("#")), *argv[2:]):
                 sys.exit("条目不存在，未登记交回")
             print("已交回待验收")
-        elif cmd == "reject" and len(argv) == 3 and argv[2].strip():
+        elif cmd == "reject" and len(argv) in (3, 4) and argv[2].strip() and argv[3:] in ([], ["--user-change"]):
+            user_change = bool(argv[3:])
             if any(i["id"] == int(argv[1].lstrip("#")) and i.get("returned_at") for i in _read()):
-                task_state(int(argv[1].lstrip("#")), "paused", "rejected: " + argv[2].strip()[:100])
-            got = reject(int(argv[1].lstrip("#")), argv[2].strip())
+                task_state(int(argv[1].lstrip("#")), "paused", ("user change: " if user_change else "rejected: ") + argv[2].strip()[:100])
+            got = reject(int(argv[1].lstrip("#")), argv[2].strip(), user_change)
             if not got:
                 sys.exit("条目不在待验收状态，未退回")
-            if got == "capped":
+            if user_change:
+                print("已记录用户新要求（不算验收退回）；用 ws-handoff --resume <编号> <要求> 续办")
+                return
+            if got == "same":
+                print("第二次退回、同一个理由：没发给工作区，已在聊天频道问用户定（任务帖标「等你」）；用户答了照提问接回")
+            elif got == "same_unsent":
+                print("第二次退回、同一个理由：没发给工作区，任务板已标等用户，但问用户的话没发出去（原文见上面的报错），请你转给用户")
+            elif got == "capped":
                 print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，已在聊天频道发 [ask] 请用户定；ws-handoff --resume 不再续做")
             elif got == "capped_unsent":
                 print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，但 [ask] 没发出去（原文见上面的报错），请你转给用户；ws-handoff --resume 不再续做")
