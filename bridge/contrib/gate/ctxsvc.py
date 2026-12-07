@@ -789,9 +789,7 @@ def ce_sort(q, hits, line_of):
         b["ce" if sc is not None else "ce_miss"] = int((time.time() - t0) * 1000)
     if sc is None:
         return hits
-    # 精排只看对不对题，不看新旧：按日期降分（wiki_search.decay，用户 10-28 定）只管进候选，精排一重排就没了（#2476）。
-    # 分先过 sigmoid（logit 有正有负，不能直接乘），再乘同一个日期系数。
-    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -search.decay(x[1][2]) / (1 + math.exp(-x[0])))]
+    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -x[0])]
 
 
 # ---- 先把模型加载好（#2442）：embed_svc 空闲 EMBED_IDLE 秒卸模型，记忆推送又只在会话开场那轮搜，
