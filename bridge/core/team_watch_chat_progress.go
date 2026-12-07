@@ -25,7 +25,9 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		return
 	}
 	text, at := w.workspaceLatest(key)
-	if text == "" || isToolStepOnly(text) || !at.After(since) {
+	if text == "" || isToolStepOnly(text) || !at.After(since) || !hasCJK(text) {
+		// !hasCJK: 20:2x a held line read 「做到哪：No failing checks. Merge (pinned to …」, the
+		// workspace's English self-talk, not a plain-words progress for the chat.
 		// #2503 19:2x (user「你这个毫无任何价值」): a line without the workspace's own fresh words
 		// says nothing; skip it rather than post 「工作区还没说话」 or 「在读文件」.
 		slog.Info("team watch: chat progress skipped, no fresh words", "workspace", key, "board", h.Board, "text", text, "at", at)
@@ -388,4 +390,14 @@ func progressNewWords(dataDir string, board int, on bool, text string) bool {
 		}
 	}
 	return true
+}
+
+// hasCJK: text has at least one Chinese character.
+func hasCJK(text string) bool {
+	for _, r := range text {
+		if r >= 0x4e00 && r <= 0x9fff {
+			return true
+		}
+	}
+	return false
 }
