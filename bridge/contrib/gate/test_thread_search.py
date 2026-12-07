@@ -94,7 +94,7 @@ class Conclusion(unittest.TestCase):
         self.assertEqual(tag, " <!-- 帖 t0123456789·1楼 结论 题「标题」 述「说明」 -->")
         self.assertEqual(forum_threads.tag_of(th, {"floor": 2}), " <!-- 帖 t0123456789·2楼 -->")
 
-    def rows(self, th, need="批量", on_conclusion=False, near=None):
+    def rows(self, th, need="批量", on_conclusion=False):
         line = "- 批量入口走常驻列表。一进程出完自动退出"
         f = {"id": "ai/h3.md#aaaaaaaaaa", "floor": 2, "conclusion": on_conclusion}
         th = dict(th, floors=[{"id": "ai/h3.md#bbbbbbbbbb", "floor": 1}, f])
@@ -103,20 +103,14 @@ class Conclusion(unittest.TestCase):
         with patch.object(ctxsvc, "FORUM", forum), patch.object(ctxsvc, "_floor_line", lambda cid: (Path("/w/ai/h3.md"), 7, line)), \
                 patch.object(ctxsvc, "in_history", lambda *a: False), patch.object(ctxsvc, "cred", lambda *a: ""), \
                 patch.object(ctxsvc, "WIKI", Path("/w")):
-            return [r["text"] for r in ctxsvc._thread_rows(th, "ai/h3.md", Path("/w"), hit=line, need=need, near=near)]
-
-    def test_conclusion_only_when_judged_relevant(self):
-        # 结论楼这轮没判相关（#2509）：只推命中那楼；判了相关照附
-        th = {"tid": "t0123456789", "title": "H3 本机出视频", "conclusion": "讲的是另一件事"}
-        self.assertIn("】H3 本机出视频：一进程出完自动退出", self.rows(th, need="自动退出", near=set())[0])
-        self.assertIn("讲的是另一件事；另：", self.rows(th, need="自动退出", near={"讲的是另一件事"})[0])
+            return [r["text"] for r in ctxsvc._thread_rows(th, "ai/h3.md", Path("/w"), hit=line, need=need)]
 
     def test_push_conclusion_and_hit_sentence(self):
-        # 命中的不是结论楼：帖标题：结论；另：命中那句
+        # 命中的不是结论楼：帖标题：命中那句；另：结论
         got = self.rows({"tid": "t0123456789", "title": "H3 本机出视频", "conclusion": "能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv"},
                         need="自动退出")
         self.assertEqual(len(got), 1)
-        self.assertIn("【帖·2楼】H3 本机出视频：能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv；另：一进程出完自动退出", got[0])
+        self.assertIn("【帖·2楼】H3 本机出视频：一进程出完自动退出；另：能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv", got[0])
         self.assertTrue(got[0].startswith("7: "))  # 编号、行号仍是命中那楼的
 
     def test_push_conclusion_only_when_hit_is_conclusion(self):
