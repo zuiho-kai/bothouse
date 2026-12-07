@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 func TestWatchChatProgressText(t *testing.T) {
@@ -339,5 +341,57 @@ func TestTaskPostWordsSkipNoticeAndEcho(t *testing.T) {
 	noteTaskPost(taskPostBoardKey(92857), turnResumeNotice)
 	if text, _, _ := w.workspaceNews(key, TeamHandoff{Board: 92857}, since, now); text != "" {
 		t.Fatalf("only the notice: %q", text)
+	}
+}
+
+// 12-08 #2542: a live bgrun command kept the watch renewing after the task was handed back and
+// accepted, and every renewal posted 「⏳ 进度 … 在往下做」. Only a task in work here gets the line.
+func TestChatProgressOnlyWhileTaskInWork(t *testing.T) {
+	e, _, p := exitFixture(t, nil)
+	data, _ := roleEnvFixture(t, e)
+	e.SetTeam(data, "isolated", true)
+	e.markPlatformReady(p)
+	e.SetProactiveProgress(true)
+	if err := e.ClaimTeamWorkspaceTask("discord:chatA", "ws1", "工作区1", "", "long build", 2542); err != nil {
+		t.Fatal(err)
+	}
+	boardLine := `{"id":2542,"what":"long build","short":"long build","status":"进行中","who":"工作区1","chat":"discord:chatA","sk":"discord:chatA"}` + "\n"
+	if err := os.WriteFile(filepath.Join(e.team.dir, team.TaskBoardFile), []byte(boardLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(e.backgroundRunsDir(), "guard2542-min")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeRunArtifact(t, dir, "session", "discord:ws1\n", time.Time{})
+	writeRunArtifact(t, dir, "pid", itoa(os.Getpid())+"\n", time.Time{})
+	writeRunArtifact(t, dir, "cmd", "sleep 1000\n", time.Now())
+
+	w := newHandoffWatch(e)
+	h := handoffsOf(e, "discord:ws1")[0]
+	now := time.Now()
+	w.postChatProgress(p, "discord:ws1", h, watchProgressReal, true, now.Add(-10*time.Minute), now)
+	if len(p.sentTo("discord:chatA")) != 1 {
+		t.Fatalf("task in work: want one progress post, got %v", p.sentTo("discord:chatA"))
+	}
+	for i, to := range []TeamTaskState{TeamTaskReturned, TeamTaskClosed} {
+		teamWorkspaceStore.mu.Lock()
+		_, err := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{ID: 2542, To: to, WS: "discord:ws1", Chat: "discord:chatA", By: "test"}, now)
+		teamWorkspaceStore.mu.Unlock()
+		if err != nil {
+			t.Fatalf("%s: %v", to, err)
+		}
+		// A new run name each round: the same words as the last line would be held anyway.
+		d2 := filepath.Join(e.backgroundRunsDir(), "guard2542-"+string(to))
+		if err := os.MkdirAll(d2, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeRunArtifact(t, d2, "session", "discord:ws1\n", time.Time{})
+		writeRunArtifact(t, d2, "pid", itoa(os.Getpid())+"\n", time.Time{})
+		writeRunArtifact(t, d2, "cmd", "sleep 1000\n", time.Now().Add(time.Duration(i+1)*time.Hour))
+		w.postChatProgress(p, "discord:ws1", h, watchProgressReal, true, now.Add(-10*time.Minute), now.Add(time.Duration(i+1)*time.Hour))
+		if n := len(p.sentTo("discord:chatA")); n != 1 {
+			t.Fatalf("task %s: progress still posted (%d posts)", to, n)
+		}
 	}
 }

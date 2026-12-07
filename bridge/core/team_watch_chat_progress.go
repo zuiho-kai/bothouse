@@ -28,6 +28,14 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	if w == nil || w.e == nil || p == nil || h.Board <= 0 {
 		return
 	}
+	// 12-08 #2542: handed back 02:04, accepted 02:07, yet 02:10 still posted 「在往下做」: a live bgrun
+	// command keeps the watch renewing (check: background), and the renewal posts. A task that is
+	// no longer in work in this workspace (returned, closed, paused, claimed elsewhere) has no
+	// progress to tell.
+	if w.taskLeftWorkspace(key, h) {
+		slog.Info("team watch: chat progress skipped, task not in work here", "workspace", key, "board", h.Board)
+		return
+	}
 	text, at, stuck := w.workspaceNews(key, h, since, now)
 	if text == "" {
 		// #2524 修法第 5 条: nothing real happened in this window (no background command, no task
