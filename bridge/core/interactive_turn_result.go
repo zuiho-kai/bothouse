@@ -391,9 +391,10 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turn.state.injectedMsgIDs = nil
 	turn.state.mu.Unlock()
 	e.noteTurnHandoffs(turn.sessionKey, turnMsgIDs, turn.turnStart)
-	// What this turn posts belongs to the work its message was about (#2386, reply_task.go).
+	// What this turn posts belongs to the work its message was about (#2386, reply_task.go), but
+	// only as a free chat reply: it may speak of other work too (#2513).
 	if b := e.replyTaskBoard(turn.msgID); b > 0 {
-		turn.replyCtx = e.recordReplyTask(p, turn.replyCtx, b)
+		turn.replyCtx = recordTalkReplyTask(e, p, turn.replyCtx, b)
 	}
 
 	normalizedBaseResponse := strings.TrimSpace(baseResponse)

@@ -51,6 +51,12 @@ type replyTaskEntry struct {
 	ID    string    `json:"id"`
 	Board int       `json:"board"`
 	At    time.Time `json:"at"`
+	// Talk: the message is a bot's free reply in a chat turn (the turn's message was tied to the
+	// work, or the turn handed it over), not a post that is about this one work by construction
+	// (a workspace report, an accept post, a task card). Such a reply can speak of several works
+	// at once (#2513, 12-07 17:54: 橘's answer reported on #2505 and ended by asking the user to
+	// confirm the #2479 plan), so a reply to it is not handed over on its own.
+	Talk bool `json:"talk,omitempty"`
 }
 
 var replyTaskStore struct {
@@ -81,7 +87,10 @@ func loadReplyTasksLocked(path string) []replyTaskEntry {
 }
 
 // noteReplyTask records that message id reports on board item board.
-func (e *Engine) noteReplyTask(id string, board int) {
+func (e *Engine) noteReplyTask(id string, board int) { noteReplyTaskEntry(e, id, board, false) }
+
+// noteReplyTaskEntry records id under board; talk marks a bot's free chat reply (replyTaskEntry.Talk).
+func noteReplyTaskEntry(e *Engine, id string, board int, talk bool) {
 	if e == nil || e.dataDir == "" || id == "" || board <= 0 {
 		return
 	}
@@ -97,7 +106,7 @@ func (e *Engine) noteReplyTask(id string, board int) {
 			list = append(list, en)
 		}
 	}
-	list = append(list, replyTaskEntry{ID: id, Board: board, At: time.Now()})
+	list = append(list, replyTaskEntry{ID: id, Board: board, At: time.Now(), Talk: talk})
 	replyTaskStore.cache[path] = list
 	raw, err := json.Marshal(list)
 	if err != nil {
@@ -126,18 +135,32 @@ func (e *Engine) openBoardIDs() map[int]bool {
 }
 
 func (e *Engine) replyTaskBoard(id string) int {
+	b, _ := replyTaskLookup(e, id)
+	return b
+}
+
+// replyTaskLookup is the work message id was last recorded under, and whether that tie is unsure:
+// the id was recorded under more than one work, or it is a bot's free chat reply (Talk).
+func replyTaskLookup(e *Engine, id string) (board int, unsure bool) {
 	if e == nil || e.dataDir == "" || id == "" {
-		return 0
+		return 0, false
 	}
 	replyTaskStore.mu.Lock()
 	defer replyTaskStore.mu.Unlock()
 	list := loadReplyTasksLocked(replyTaskPath(e.dataDir))
 	for i := len(list) - 1; i >= 0; i-- {
-		if list[i].ID == id {
-			return list[i].Board
+		en := list[i]
+		if en.ID != id {
+			continue
+		}
+		if board == 0 {
+			board = en.Board
+		}
+		if en.Talk || en.Board != board {
+			unsure = true
 		}
 	}
-	return 0
+	return board, unsure
 }
 
 // recordReplyTask makes every message posted with rc report on board item board.
@@ -147,6 +170,15 @@ func (e *Engine) recordReplyTask(p Platform, rc any, board int) any {
 		return rc
 	}
 	return r.RecordSentMessages(rc, func(id string) { e.noteReplyTask(id, board) })
+}
+
+// recordTalkReplyTask is recordReplyTask for a bot's free chat reply (replyTaskEntry.Talk).
+func recordTalkReplyTask(e *Engine, p Platform, rc any, board int) any {
+	r, ok := p.(SentMessageRecorder)
+	if !ok || board <= 0 || e == nil || e.dataDir == "" {
+		return rc
+	}
+	return r.RecordSentMessages(rc, func(id string) { noteReplyTaskEntry(e, id, board, true) })
 }
 
 // noteInjectedMessage remembers a user message folded into interactiveKey's running turn, so
@@ -209,6 +241,9 @@ type replyTask struct {
 	// forwarded: the user's words were already handed to the workspace running this work
 	// (forwardReplyToWorkspace); fwdFailed: that hand-over was tried and failed.
 	forwarded, fwdFailed bool
+	// unsure: the quoted message may be about more than this work (replyTaskLookup), so the reply
+	// is neither handed over nor tied further; the lead judges which work it is about (#2513).
+	unsure bool
 }
 
 func (t *replyTask) key() string {
@@ -224,8 +259,8 @@ func (e *Engine) replyTaskOf(id string) *replyTask {
 	if id == "" {
 		return nil
 	}
-	if b := e.replyTaskBoard(id); b > 0 {
-		return &replyTask{board: b}
+	if b, unsure := replyTaskLookup(e, id); b > 0 {
+		return &replyTask{board: b, unsure: unsure}
 	}
 	if t := e.taskCardByMessage(id); t != nil {
 		return &replyTask{card: t}
@@ -264,7 +299,7 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 	// a reply to that answer — e.g. a progress answer — reaches the workspace again. Only the bot
 	// that speaks for the work records it, and only in a chat channel.
 	t := msg.Reference.task
-	if t == nil || t.board <= 0 || msg.MessageID == "" || !msg.steersWork() {
+	if t == nil || t.board <= 0 || t.unsure || msg.MessageID == "" || !msg.steersWork() {
 		return
 	}
 	ch := msg.ChannelID
@@ -296,7 +331,7 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 		return
 	}
 	t := msg.Reference.task
-	if t.board <= 0 {
+	if t.board <= 0 || t.unsure { // #2513: a guess never interrupts a workspace; the lead judges
 		return
 	}
 	ch := msg.ChannelID
@@ -386,7 +421,11 @@ func replyTaskQuote(ref *MessageReference) string {
 
 func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 	var b strings.Builder
-	b.WriteString("（用户回复的那条消息属于下面这件活，系统附上它的背景，不用回应这段）\n")
+	if t.unsure {
+		b.WriteString("（用户回复的那条消息是一条对话回复，可能讲了不止一件活；系统只知道它和下面这件活有关，没有自动转给工作区。先看用户这句答的是哪件：是这件活的新要求再转过去，是别的事就照别的事处理。背景不用回应）\n")
+	} else {
+		b.WriteString("（用户回复的那条消息属于下面这件活，系统附上它的背景，不用回应这段）\n")
+	}
 	if t.card != nil {
 		c := t.card
 		b.WriteString("任务卡 " + c.ID + "「" + c.Title + "」，状态：" + string(c.State) + "\n")
