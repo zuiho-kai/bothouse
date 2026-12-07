@@ -955,10 +955,17 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
             if i is not None:
                 fresh[rel] = i
     fresh_line = {rel: idx.lines[i][:2] for rel, i in fresh.items()}
+    recent_pages = set()  # 这页有 7 天内的行：行自己/帖标题够看；全是旧行的页才靠页说明带话题（#2546）
+    if hasattr(idx, "_by_page"):
+        for rel in {h[0] for h in hits}:
+            if any((search.lead_age(idx.lines[i][2]) or 10**9) <= search.GRACE for i in idx._by_page.get(rel, ())):
+                recent_pages.add(rel)
 
-    def ctx_line(h):  # 今天/昨天的结果行看页说明（#2542）；别的行仍看帖标题，别让页说明把同页原命中行判掉（#2546）
+    def ctx_line(h):  # 有 7 天内行：只有今天/昨天结果行看页说明，别的行看帖标题，别让页说明把同页原命中行判掉（#2546）；全是旧行的页照旧看页说明
         desc = idx.desc.get(h[0], "")
-        if desc and fresh_line.get(h[0]) == (h[0], h[1]):
+        if not desc:
+            return _with_head(heads.get((h[0], h[1]), ""), h[2])
+        if h[0] not in recent_pages or fresh_line.get(h[0]) == (h[0], h[1]):
             return _with_head(desc, h[2])
         return _with_head(heads.get((h[0], h[1]), ""), h[2])
 
@@ -1002,6 +1009,10 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
                 continue
             ordered.append(h)
         hits = ordered
+    if rep_of:  # 名单里已经出现的新结果行：把它所在页提到最前（fresh 行是这轮最该露的，#2546）
+        first = next((h for h in hits if (h[0], h[1]) == rep_of.get(h[0])), None)
+        if first is not None and hits[0] != first:
+            hits = [first] + [h for h in hits if h is not first]
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
