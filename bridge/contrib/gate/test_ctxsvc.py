@@ -1060,15 +1060,16 @@ class AsyncAndRewrite(unittest.TestCase):
                 # 1) 预算不足 <0.85s 时跳过改写
                 ctxsvc._deadline.at = time.time() + 0.4
                 try:
-                    ctxsvc._maybe_rewrite("停", "k:1", "停", "停")
+                    ctxsvc._maybe_rewrite("有必要吗", "k:1", "有必要吗", "有必要吗")
                 finally:
                     ctxsvc._deadline.at = None
                 self.assertEqual(calls, [])
 
-                # 2) 纯口令返回 NONE 跳过 wiki 命中
+                # 2) 短口令由 no_topic 直接跳过 wiki 命中，无需额外调改写模型
+                self.assertTrue(ctxsvc.no_topic("停"))
                 out_none = ctxsvc.context({"key": "k:1", "bot": "", "text": "停", "epoch": "e1"})
                 self.assertFalse(any(ctxsvc._hit_page(w) for w in out_none["wiki"]), out_none)
-                self.assertEqual(calls[-1], ("停", ""))
+                self.assertEqual(calls, [])
 
                 # 3) 英文错词触发改写并同步放宽 need 词表，使 weak_lines 放行命中行
                 out_oov = ctxsvc.context({"key": "k:1", "bot": "", "text": "为什么不上 hybrud 向量检索 rerank 对比", "epoch": "e2"})
@@ -1173,26 +1174,28 @@ class AsyncAndRewrite(unittest.TestCase):
             self.assertEqual(got, ["a/b/q.md", "a/p.md"])
 
     def test_rewrite_fixed_instruction_first_message_after(self):
+        import scorer_remote
         sent = []
 
         class Resp:
             def read(self):
-                return json.dumps({"choices": [{"message": {"content": "NONE"}}]}).encode()
+                return json.dumps({"choices": [{"message": {"content": "hybrid 检索"}}]}).encode()
             def __enter__(self): return self
             def __exit__(self, *a): return False
 
-        def fake_open(url, req, timeout=0.85):
+        def fake_open(req, timeout=0.85):
             sent.append(json.loads(req.data.decode("utf-8")))
             return Resp()
 
-        with patch.object(ctxsvc, "_rewrite_open", fake_open):
+        with patch.object(scorer_remote, "pool_for", return_value=fake_open):
             out = ctxsvc._rewrite_call({"url": "http://x/v1/chat/completions", "model": "m", "api_key": "", "no_thinking": True},
                                        "有必要吗", "上一轮讨论")
-        self.assertEqual(out, "NONE")
+        self.assertEqual(out, "hybrid 检索")
         # 固定指令在前（system），变的消息在后（user）：推理端前缀缓存才复用得上
         self.assertEqual(sent[0]["messages"][0], {"role": "system", "content": ctxsvc._REWRITE_SYS})
         self.assertEqual(sent[0]["messages"][1],
                          {"role": "user", "content": ctxsvc.shared_context_prefix("有必要吗", "上一轮讨论") + "\n检索词："})
+        self.assertEqual(sent[0]["chat_template_kwargs"], {"enable_thinking": False})
 
 
 if __name__ == "__main__":

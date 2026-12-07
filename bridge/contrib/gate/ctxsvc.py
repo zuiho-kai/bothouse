@@ -1127,27 +1127,20 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
                  root=Path("/"), ln=n)]
 
 
-# ---- 预算感知按需 4B 转写（复用常驻门闸端口，不增内存、不改启动参数） ----
+# ---- 预算感知按需 4B 转写（复用 scorer_remote 的 jev 配置与保活连接池） ----
 REWRITE_MIN_BUDGET = 0.85  # 来源：实测改写 p90 约 0.63s，剩余预算不足 0.85s 退回纯 BM25 防撞桥的死线（桥等 4 秒，预算 CONTEXT_BUDGET）
 REWRITE_MAX_WAIT = 1.1  # 来源：context() 总预算（CONTEXT_BUDGET，定值时是 1.5s）减去至少 0.3s 留给检索组装，避免长输入偶发误超时
 REWRITE_MAX_TOKENS = 28  # 来源：实测 3-6 个关键词输出上限
-REWRITE_MIN_TOKS = 3  # 来源：离线实测，有效实词 <=3 的短口语/口令轮才触发转写
 REWRITE_OOV_CHARS = 4  # 来源：离线实测，长度 >=4 的未登录英文词触发拼写纠偏
 REWRITE_PREV_CHARS = 40  # 来源：离线实测，前 1 轮极短摘要上限 40 字
-REWRITE_NONE_MAX_CHARS = 12  # 来源：离线实测，字数 <=12 的纯口令返回 NONE 时跳过检索
-_REWRITE_ASK = re.compile(r"[?？]|吗$|怎么|为啥|为什么|多少|在哪|什么")
 _REWRITE_OOV = re.compile(r"[a-z][a-z0-9_.\-]{3,}")
 _REWRITE_SYS = (  # 固定指令放 system、在前，变的消息放后面：推理端能复用前缀缓存（12-03 本机 4B 实测 p50 139→90ms，召回不变）
     "把用户给的「当前消息」改写为3-6个Wiki检索关键词（空格分隔）。"
     "保留原中文实词和英文技术名，禁把英文名译成中文或把中文译成英文；"
     "纠正错别字与英文拼写错词（如hybrud→hybrid）；"
     "若当前句无完整话题可结合前轮参考补全；"
-    "若当前消息只是「停/暂停/继续/重试/放好了/收到」等短口令或纯应答，务必只输出：NONE。"
-    "只输出关键词或NONE，禁止复述指令。"
+    "只输出关键词，禁止复述指令。"
 )
-_rw_lock = threading.Lock()
-_rw_pool_key = None
-_rw_pool = None
 
 
 def shared_context_prefix(msg, prev_hint=""):
@@ -1158,20 +1151,19 @@ def shared_context_prefix(msg, prev_hint=""):
 
 
 def _rewrite_cfg():
-    """读取改写服务端点（GATE_REWRITE 或 jev.json）；关闭或测试隔离未配置时返回 None。"""
+    """读取改写服务端点（GATE_REWRITE 或 scorer_remote.load_jev）；关闭或测试隔离未配置时返回 None。"""
     env = os.environ.get("GATE_REWRITE", "").strip()
     if env.lower() == "off":
         return None
     import datadir
     if not env and datadir._in_test() and not os.environ.get("GATE_JEV") and not os.environ.get("GATE_SETUP_DIR"):
         return None
-    jev = {}
     try:
-        p = Path(os.environ.get("GATE_JEV") or datadir.setup_dir() / "jev.json").expanduser()
-        if p.is_file():
-            jev = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError, SystemExit):
-        jev = {}
+        import scorer_remote
+    except ImportError:
+        return None
+    jev_path = Path(os.environ.get("GATE_JEV") or datadir.setup_dir() / "jev.json")
+    jev = scorer_remote.load_jev(jev_path, require_logprobs=not bool(env)) or {}
     url = env or str(jev.get("url") or "").strip()
     if not url:
         return None
@@ -1185,64 +1177,55 @@ def _rewrite_cfg():
     }
 
 
-def _rewrite_open(url, req, timeout):
-    global _rw_pool_key, _rw_pool
-    try:
-        from scorer_remote import _KeepAlivePool
-    except ImportError:
-        _KeepAlivePool = None
-    if _KeepAlivePool is not None:
-        with _rw_lock:
-            if _rw_pool_key != url:
-                _rw_pool_key = url
-                _rw_pool = _KeepAlivePool(url)
-            pool = _rw_pool
-        return pool(req, timeout=timeout)
-    return urllib.request.urlopen(req, timeout=timeout)
-
-
 def _rewrite_call(cfg, q_clean, prev_hint="", timeout=REWRITE_MAX_WAIT):
-    body = {"model": cfg["model"], "max_tokens": REWRITE_MAX_TOKENS, "temperature": 0,
-            "messages": [{"role": "system", "content": _REWRITE_SYS},
-                         {"role": "user", "content": shared_context_prefix(q_clean, prev_hint) + "\n检索词："}]}
-    if cfg.get("no_thinking", True):
-        body["chat_template_kwargs"] = {"enable_thinking": False}
-    headers = {"Content-Type": "application/json"}
-    if cfg.get("api_key"):
-        headers["Authorization"] = "Bearer " + cfg["api_key"]
-    req = urllib.request.Request(cfg["url"], json.dumps(body, ensure_ascii=False).encode(), headers)
-    with _rewrite_open(cfg["url"], req, timeout=timeout) as r:
+    import scorer_remote
+    body = {
+        "model": cfg["model"],
+        "max_tokens": REWRITE_MAX_TOKENS,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": _REWRITE_SYS},
+            {"role": "user", "content": shared_context_prefix(q_clean, prev_hint) + "\n检索词："},
+        ],
+    }
+    with scorer_remote.open_chat_completions(
+        cfg["url"],
+        body,
+        api_key=cfg.get("api_key", ""),
+        no_thinking=cfg.get("no_thinking", True),
+        timeout=timeout,
+    ) as r:
         res = json.loads(r.read())
     return (res["choices"][0]["message"].get("content") or "").strip()
 
 
 def _maybe_rewrite(text, key, tq, need):
-    """按需调常驻门闸模型做口语转写与纯口令过滤。返回 (tq, need, focus, skip_hits)。"""
+    """按需调常驻门闸模型做口语转写与英文拼写纠偏。返回 (tq, need, focus)。"""
     focus = query(text)
     at = getattr(_deadline, "at", None)
     if at is not None and at - time.time() < REWRITE_MIN_BUDGET:
-        return tq, need, focus, False
+        return tq, need, focus
     cfg = _rewrite_cfg()
     if not cfg:
-        return tq, need, focus, False
+        return tq, need, focus
     try:
         idf = _index(WIKI).idf
     except Exception:
-        return tq, need, focus, False
+        return tq, need, focus
     stripped = _strip_blocks(text)
     quote, own = split_reply(stripped)
     own_clean = _MENTION.sub(" ", denoise(own)).strip() if quote else ""
     q_clean = own_clean or _MENTION.sub(" ", focus).strip()
     if not q_clean:
-        return tq, need, focus, False
+        return tq, need, focus
     n_tok = len(_content_toks(q_clean, idf))
     no_url = _URL.sub(" ", q_clean).lower()
     has_oov = any(len(w) >= REWRITE_OOV_CHARS and w not in idf for w in _REWRITE_OOV.findall(no_url))
-    if n_tok > REWRITE_MIN_TOKS and not has_oov:
-        return tq, need, focus, False
+    if n_tok > PREV_SKIP_TOKS and not has_oov:
+        return tq, need, focus
     # 仅当前句缺少实词时才带最近 1 轮极短线索，已有足够实词（仅纠错词）时不带前文防止串话题
     prev_hint = ""
-    if n_tok <= REWRITE_MIN_TOKS:
+    if n_tok <= PREV_SKIP_TOKS:
         if quote and own_clean:
             q_body = re.sub(r"^\[replying to [^:\]]*:\s*", "", quote).rstrip("]\n ").strip()
             prev_hint = q_body[:REWRITE_PREV_CHARS]
@@ -1255,16 +1238,12 @@ def _maybe_rewrite(text, key, tq, need):
     try:
         rw = _rewrite_call(cfg, q_clean, prev_hint, timeout=wait)
     except Exception:
-        return tq, need, focus, False
-    if not rw:
-        return tq, need, focus, False
-    if rw.strip(" .。!！?？").upper() == "NONE":
-        if len(q_clean) <= REWRITE_NONE_MAX_CHARS and not _REWRITE_ASK.search(q_clean):
-            return tq, need, focus, True
-        return tq, need, focus, False
+        return tq, need, focus
+    if not rw or rw.strip(" .。!！?？").upper() == "NONE":
+        return tq, need, focus
     merged_need = f"{need} {rw}".strip()
     # 改写词追加在原查询后，不替换：原查询带着前两轮的话题词，替换掉会丢（12-03 真实提问回放：替换丢 4 条、追加 0 条）
-    return f"{tq} {rw}".strip(), merged_need, merged_need, False
+    return f"{tq} {rw}".strip(), merged_need, merged_need
 
 
 def context(req):
@@ -1375,9 +1354,7 @@ def _context(req):
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
     if hits and chat and not recent:
-        tq, need, focus, skip_hits = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
-        if skip_hits:
-            hits, wait = False, True
+        tq, need, focus = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
@@ -2263,7 +2240,7 @@ def opening_wait(req, wait):
 
 # 没有话题的短话（「go」「预计还要多久」「你觉得下一步做啥」）：去掉这些词就不剩字。拿它去搜只会撞字
 # （12-07 线上「go」推出「Go 版 @ 解析」），还把一个会话只有一次的开场推送用掉（#2476）。
-_GENERIC = re.compile(r"okay|ok|go|yes|继续|进度|情况|结果|怎么样|怎么说|怎么搞|怎么做|怎么办|怎么回事|怎么|为什么|什么|多久|预计|还要|大概|"
+_GENERIC = re.compile(r"okay|ok|go|yes|停|暂停|重试|放好了|继续|进度|情况|结果|怎么样|怎么说|怎么搞|怎么做|怎么办|怎么回事|怎么|为什么|什么|多久|预计|还要|大概|"
                       r"下一步|干啥|做啥|啥|思考|想想|想|快一点|快点|一下|看看|看|说|觉得|应该|该|好|行|可以|收到|返回|做|搞|弄|完|到哪|哪|了|吗|呢|吧|啊|的|"
                       r"我们|你|我|他|这|那|个|些|几|事情|事|现在|然后|到底|还|是|在|有|没|都|也|就|要|会|能|再|又|去|来|对|嗯", re.I)
 
