@@ -22,6 +22,9 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		return
 	}
 	text, at := w.workspaceLatest(key)
+	if it := w.e.boardItemByID(h.Board); it != nil && strings.TrimSpace(it.Short) != "" {
+		h.Title = it.Short // the board's short name; h.Title is the whole task text
+	}
 	msg := watchChatProgressText(h, text, at, progressed, background, since, now)
 	if err := w.sendOwner(p, h, msg); err != nil {
 		slog.Warn("team watch: chat progress not posted", "workspace", key, "board", h.Board, "error", err)
@@ -103,6 +106,12 @@ func (w *handoffWatch) workspaceLatest(key string) (string, time.Time) {
 			text, step, at = en.LastText, en.LastStep, en.ProgressAt
 		}
 	}
+	// The journal drops an entry when its turn ends (a workspace waiting on a background command
+	// has none): fall back to the last words its sessions said in this process (#2503 18:53, every
+	// line read 「工作区还没说话」 while the four workspaces waited on bgrun).
+	if text == "" && step == "" {
+		text, step, at = lastWordsIn(key)
+	}
 	if t := firstPlainLine(text); t != "" {
 		return t, at
 	}
@@ -110,6 +119,39 @@ func (w *handoffWatch) workspaceLatest(key string) (string, time.Time) {
 		return s, at
 	}
 	return "", at
+}
+
+// lastWords: the latest text and tool step of each interactive session (key as in the turn journal),
+// kept after its turn ends so the periodic progress still says what the workspace last did.
+var lastWords = struct {
+	sync.Mutex
+	m map[string]sessionWords
+}{m: map[string]sessionWords{}}
+
+type sessionWords struct {
+	text, step string
+	at         time.Time
+}
+
+func rememberLastWords(key, text, step string, at time.Time) {
+	if key == "" || text == "" && step == "" {
+		return
+	}
+	lastWords.Lock()
+	lastWords.m[key] = sessionWords{text, step, at}
+	lastWords.Unlock()
+}
+
+// lastWordsIn: the newest remembered words of any session of workspace key.
+func lastWordsIn(key string) (text, step string, at time.Time) {
+	lastWords.Lock()
+	defer lastWords.Unlock()
+	for k, w := range lastWords.m {
+		if _, ok := interactiveSessionInWorkspace(k, key); ok && w.at.After(at) {
+			text, step, at = w.text, w.step, w.at
+		}
+	}
+	return text, step, at
 }
 
 // firstPlainLine: the first non-empty line of s, whitespace collapsed, escapes and control
