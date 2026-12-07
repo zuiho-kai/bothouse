@@ -836,6 +836,12 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 	if ts.holdForUser(engine, job) || ts.holdGuardWhileWorking(engine, job) {
 		return
 	}
+	if step, skip := goalWakeSuperseded(engine, job); skip {
+		goal := job.ReplyBoard
+		slog.Info("timer: goal step wake skipped; the next step is already out and not closed", "id", jobID, "goal", goal, "step", step)
+		ts.store.MarkFired(jobID, fmt.Errorf("goal #%d already has open step #%d", goal, step))
+		return
+	}
 	if !ts.deliverToTask(engine, job) {
 		return
 	}

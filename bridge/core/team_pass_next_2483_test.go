@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -38,5 +40,31 @@ func TestGoalStepPromptDedup2483(t *testing.T) {
 	t.Log("goal wake:\n" + p)
 	if !strings.Contains(p, "已不是 #92") || !strings.Contains(p, "NO_REPLY") || !strings.Contains(p, "这一轮就派下一步") {
 		t.Fatalf("dedup line missing:\n%s", p)
+	}
+}
+
+// The goal wake sat queued after the acceptance turn already dispatched the next step: skip it.
+func TestGoalWakeSkippedWhenNextStepOut(t *testing.T) {
+	dir := t.TempDir()
+	e := &Engine{team: &teamState{dir: dir, name: "lead", seen: map[string]*teamSession{}}}
+	job := &TimerJob{Description: "长程目标下一步 #90", ReplyBoard: 90}
+	write := func(name string, lines ...string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("board-done.jsonl", `{"id":92}`)
+	write("board.jsonl", `{"id":90,"goal":true,"depends_on":[92]}`)
+	if _, skip := goalWakeSuperseded(e, job); skip {
+		t.Fatal("next step not dispatched: wake must go ahead")
+	}
+	write("board.jsonl", `{"id":90,"goal":true,"depends_on":[93]}`, `{"id":93}`)
+	if step, skip := goalWakeSuperseded(e, job); !skip || step != 93 {
+		t.Fatalf("next step #93 is out: want skip, got %d %v", step, skip)
+	}
+	write("board.jsonl", `{"id":93}`)
+	if _, skip := goalWakeSuperseded(e, job); skip {
+		t.Fatal("goal done: unchanged")
 	}
 }
