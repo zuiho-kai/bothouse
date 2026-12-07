@@ -17,7 +17,7 @@
 #   老格式（没有 tasks）只认顶层 channel/chat。
 #   叫醒的身份是调用者自己的 CC_PROJECT（即正在当主的那位，见 _team.py），平台/频道 ID 都不写死。
 #   Discord 工作区里另发一条看得见的短消息（不 @ 任何人），发不出只警告。
-import json, os, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -393,7 +393,7 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
             sys.exit("ws-up: --report - 没从标准输入读到草稿，没有交回")
         draft = str(Path(os.path.expanduser(path)).with_suffix(".report.md"))
         Path(draft).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    c = subprocess.run([cc_bin(), "report", "check", "--notes", path, draft], capture_output=True, text=True)
+    c = subprocess.run([cc_bin(), "report", "check", *(["--failed"] if failed else []), "--notes", path, draft], capture_output=True, text=True)
     for ln in c.stdout.splitlines():  # #2410：检查器替草稿做掉的事（补卡点对账、折叠超句、共用证据），草稿文件已改
         if ln.startswith("程序已处理："):
             print("ws-up: " + ln, file=sys.stderr)
@@ -437,7 +437,11 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     cmd = [cc_bin(), "workspace", "exit", "--file", draft] + (["--kind", "failed"] if failed else ["--kind", "batch"] if batch else [])
     if key:
         cmd += ["--session-key", key]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    for wait in (2, 3, 5, 10, 0):  # 桥换新那几秒连不上（EOF、拒绝连接）：等它起来再交，不退给模型重跑（#2522）。桥对同一份交回只贴一次
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0 or not wait or not re.search(r"unix/\S*\"?: (EOF|.*connection re(fused|set)|.*no such file)", r.stderr + r.stdout):
+            break
+        time.sleep(wait)
     if r.returncode != 0:
         sys.exit(f"ws-up: 交回失败（桥没收下）：{(r.stderr or r.stdout).strip()}")
     print(r.stdout.strip())
