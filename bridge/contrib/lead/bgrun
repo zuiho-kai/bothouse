@@ -17,7 +17,9 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gate"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from datadir import data_dir
+import _deadline
 
 
 def _alive(run):
@@ -120,10 +122,13 @@ def _post_wake(run, session, desc, message, stop_if_done=None):
 
 # 命令跑着但几乎不出结果，也要叫醒发起它的会话（12-01 #2231：论坛投票 19:50 档十分钟出 3000 多行，
 # 20:10 档掉到 50 行、20:20 档 11 行，进程活着，结束才叫醒的约定让它干挂到用户自己问出来）。
-# 最近 STALL_WINDOW 秒日志一点没长，或长的量不到此前最快一个窗口的十分之一，算卡住：叫醒一次，写 stalled
-# （桥的看门见到它不再把这条命令当成进展，core/team_idle_watch.go watchBackgroundRun）；出量恢复就撤掉，
-# 以后再卡再叫。窗口沿用十分钟看门（core watchCheckAfter）；BGRUN_STALL_SECS 只给测试缩短。
-STALL_WINDOW = int(os.environ.get("BGRUN_STALL_SECS") or 600)
+# 什么时候看（#2470，用户 12-07「老喜欢1个小时起步，实际3分钟，太慢了」「定时+事件触发结合」）：
+# 第一次检查按同类命令的历史用时定（_deadline.first_check），之后按倍数往后延（_deadline.next_interval）。
+# 每次检查看这段时间日志长了多少：长了、出量没掉到此前最快的十分之一，就是在推进，不出声；
+# 一点没长或掉到十分之一以下，叫醒一次、写 stalled（桥的看门见到它不再把这条命令当成进展，
+# core/team_idle_watch.go watchBackgroundRun）；出量恢复就撤掉，以后再卡再叫。到点只叫人看一眼，不杀、不催。
+# 12-07 #2449：回放把输出写进别的文件，这里的 log 一直是空的，旧规则「从没长过就不算卡」让它挂了一小时没人管；
+# 现在过了预计用时还一点没出就叫。BGRUN_STALL_SECS 只给测试把第一次检查缩短。
 STALL_RATIO = 10
 
 
@@ -218,41 +223,44 @@ def _log_size(run):
         return 0
 
 
-def _stall_watch(run, stop, pid_of):
+def _stall_watch(run, stop, pid_of, first):
     session = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION")
-    step = max(1, STALL_WINDOW // 10)
-    own = 0  # 自己写进日志的那行不算命令的出量
-    samples = [(time.monotonic(), _log_size(run))]
-    best = 0
+    own = 0  # 自己写进日志的那几行不算命令的出量
+    started = last = time.monotonic()
+    size_at_last = _log_size(run)
+    best = 0.0  # 此前最快的出量，字节/秒
+    interval = first
     fails = FailCount(run)
-    while not stop.wait(step):
-        _wake_blocked(run, fails.update(), pid_of())
+    while True:
+        # 失败过半照旧边跑边看（#2301），不等检查点
+        step = max(1, min(interval, 60))
+        due = last + interval
+        while not stop.is_set() and time.monotonic() < due:
+            stop.wait(min(step, max(0.05, due - time.monotonic())))
+            _wake_blocked(run, fails.update(), pid_of())
+        if stop.is_set():
+            return
         now, size = time.monotonic(), _log_size(run) - own
-        samples.append((now, size))
-        old = [s for s in samples if now - s[0] >= STALL_WINDOW]
-        if not old:
-            continue
-        samples = samples[samples.index(old[-1]):]
-        grew = size - old[-1][1]
-        if best == 0 and grew == 0:
-            # The command may write its output somewhere else (redirect / tee to runs/supp/gen.log):
-            # this log has never grown, so it cannot measure output at all. Do not call that a
-            # stall and wake the session (12-02 23:21 the forum vote run was marked stalled with
-            # only this marker in its log; the real output was in another file).
-            continue
-        stalled = grew == 0 or grew * STALL_RATIO < best
-        best = max(best, grew)
+        grew, span = size - size_at_last, max(1e-6, now - last)
+        rate = grew / span
+        stalled = grew <= 0 or rate * STALL_RATIO < best
+        best = max(best, rate)
+        last, size_at_last, waited = now, size, interval
+        # 测试把第一次检查缩短时窗口不再翻倍，等同线上翻到十分钟以后的样子
+        interval = _deadline.next_interval(interval, first if os.environ.get("BGRUN_STALL_SECS") else _deadline.INTERVAL_CAP)
         marker = run / "stalled"
         if not stalled:
             marker.unlink(missing_ok=True)
             continue
         if marker.exists() or stop.is_set():
             continue
-        minutes = STALL_WINDOW // 60 or 1
-        how = (f"最近 {minutes} 分钟日志一点没长" if grew == 0 else
-               f"最近 {minutes} 分钟日志只长了 {grew} 字节，之前最快时 {minutes} 分钟长 {best} 字节")
+        mins = f"{waited / 60:.1f}".rstrip("0").rstrip(".")
+        ran = f"{(now - started) / 60:.1f}".rstrip("0").rstrip(".")
+        how = (f"最近 {mins} 分钟日志一点没长" if grew <= 0 else
+               f"最近 {mins} 分钟日志只长了 {grew} 字节，之前最快时每分钟长 {int(best * 60)} 字节")
+        expect = "".join(_read_text(run / "expect").splitlines()[1:2])
         marker.write_text(how + "\n")
-        line = f"[bgrun] 疑似卡住：{how}，已叫醒发起的会话\n"
+        line = f"[bgrun] 疑似卡住：已跑 {ran} 分钟，{how}，已叫醒发起的会话\n"
         with (run / "log").open("a") as log:
             log.write(line)
         own += len(line.encode())
@@ -260,9 +268,10 @@ def _stall_watch(run, stop, pid_of):
             continue
         tail = subprocess.check_output(["tail", "-n", "5", str(run / "log")], text=True, errors="replace")
         pid = pid_of()
-        message = (f"后台命令还在跑，但几乎不出结果了：运行号 {run.name}，{how}。日志 {run}/log 末尾：\n{tail}\n"
-                   f"看一下是不是卡住了（比如调用的模型或服务不通）。卡住就停掉它"
-                   f"{f'（kill -TERM -{pid}）' if pid else ''}、换路接着做，并在汇报里说清卡在哪；"
+        message = (f"后台命令还在跑，但几乎不出结果了：运行号 {run.name}，已跑 {ran} 分钟"
+                   f"{f'（预计：{expect}）' if expect else ''}，{how}。日志 {run}/log 末尾：\n{tail}\n"
+                   f"看一下是不是卡住了（比如调用的模型或服务不通、结果写在别的文件里其实已经好了、在等不会退出的进程）。"
+                   f"卡住就停掉它{f'（kill -TERM -{pid}）' if pid else ''}、换路接着做，并在汇报里说清卡在哪；"
                    "确认是正常的慢就不用回复，出量恢复后这条标记会自己撤掉。")
         _post_wake(run, session.strip(), f"bgrun 疑似卡住：{run.name}", message)
 
@@ -284,6 +293,14 @@ def _wait_other(run, other, deadline, output):
         return 1
     output.write(f"[bgrun] 等的运行 {other.name} 已成功结束，开跑\n")
     return None
+
+
+def _first_check(run):
+    """起命令时算好、记在 expect 第一行的第一次检查秒数（#2470）；读不到用默认。"""
+    try:
+        return max(1, int(_read_text(run / "expect").splitlines()[0]))
+    except (IndexError, ValueError):
+        return _deadline.FIRST_DEFAULT
 
 
 def supervise(run, seconds, ready_fd, command):
@@ -327,7 +344,8 @@ def supervise(run, seconds, ready_fd, command):
         stop = threading.Event()
         if rc is None:
             threading.Thread(target=_stall_watch, daemon=True,
-                             args=(run, stop, lambda: current["task"].pid if current["task"] else 0)).start()
+                             args=(run, stop, lambda: current["task"].pid if current["task"] else 0,
+                                   _first_check(run))).start()
             for index, step in enumerate(steps):
                 if labelled:
                     output.write(f"[bgrun] 第 {index + 1}/{len(steps)} 步：{shlex.join(step) if index == 0 else thens[index - 1]}\n")
@@ -458,7 +476,9 @@ def main():
                     state = f"在跑 pid={pid}"
                 except (ValueError, ProcessLookupError):
                     state = "已死（没写 exit）"
-            print(f"{run.name}  {state}  log={run}/log  {(run / 'cmd').read_text()[:80].strip()}")
+            expect = "".join(_read_text(run / "expect").splitlines()[1:2])
+            print(f"{run.name}  {state}  log={run}/log  {(run / 'cmd').read_text()[:80].strip()}"
+                  + (f"  预计：{expect}" if expect and state.startswith("在跑") else ""))
         return 0
     if len(args) < 3 or not args[1].isascii() or not args[1].isdigit():
         print(USAGE, file=sys.stderr)
@@ -493,6 +513,13 @@ def main():
     run = root / f"{time.strftime('%m%d-%H%M%S')}-{name}-{os.getpid()}"
     run.mkdir(parents=True)
     (run / "cmd").write_text(shlex.join(command) + "".join(f" --then {shlex.quote(t)}" for t in thens) + "\n")
+    sig = _deadline.signature(command)
+    (run / "sig").write_text(sig + "\n")
+    if os.environ.get("BGRUN_STALL_SECS"):  # 只给测试缩短
+        first, basis = int(os.environ["BGRUN_STALL_SECS"]), "测试设定"
+    else:
+        first, basis = _deadline.first_check(_deadline.history(root, sig, exclude=run))
+    (run / "expect").write_text(f"{first}\n{basis}\n")
     state = _git_state(_command_dir(command))
     if state:
         (run / "git").write_text(json.dumps(state, ensure_ascii=False) + "\n")
@@ -529,7 +556,8 @@ def main():
               file=sys.stderr)
         return receipt["rc"]
     print(f"运行号 {run.name}  pid {supervisor.pid}  日志 {run}/log  结束后看 {run}/exit（超时 {seconds}s）"
-          + ("；结束会自动叫醒本会话，不用等" if wake else ""))
+          + ("；结束会自动叫醒本会话，不用等" if wake else "")
+          + f"；第一次检查在 {first / 60:.1f} 分钟后（{basis}）：那时日志还没动静就叫醒你看一眼，在出东西就往后延")
     if not wake and os.environ.get("BGRUN_NO_WAKE") != "1":
         print(f"bgrun：没拿到会话（CC_PROJECT={os.environ.get('CC_PROJECT', '空')}，CC_SESSION_KEY 和 CC_SESSION 都空），"
               f"这条命令结束不会叫醒你：别结束本轮干等，自己回来看 {run}/exit。", file=sys.stderr)

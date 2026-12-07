@@ -1,0 +1,122 @@
+#!/usr/bin/env -S python3 -I
+"""later 到点时由桥的 timer 调用（#2470）：先看这件活到点前有没有动静，再决定叫不叫。
+
+用户 12-07「定时巡查如果他返回了，到点依然在巡查，这个应该自动延后，我希望定时+事件触发结合」。
+- 条目已不在板上、或已交回：不叫，撤掉「下次看」。
+- 挂上之后有事件（任务板更新、交回/退回/开工等状态变化）：从最后一次事件起再等满原来的时长（心跳式，
+  同 Temporal heartbeat timeout、systemd WatchdogSec，见 _deadline.py 文件头），改挂一次，不叫。
+- 满了时长没有事件：叫醒发起的会话，提示词和原来 later 的一样。
+没有输出就什么都不发（桥的 exec 定时成功且无输出不发消息）。
+用法：later-fire <编号> <时长秒> <起算 epoch> "<到点要做什么>"（later 填好，环境带 CC_PROJECT/CC_SESSION_KEY/CC_BIN）
+"""
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(os.environ.get("GATE_DIR") or HERE.parent / "gate")))
+import _deadline  # noqa: E402
+import board  # noqa: E402
+import datadir  # noqa: E402
+
+
+def _epoch(text):
+    try:
+        return datetime.fromisoformat(str(text)).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _at_epoch(at):
+    """任务板 at 是「月-日 时:分」，没有年：取不晚于现在的那一年。"""
+    try:
+        t = datetime.strptime(f"{datetime.now().year}-{at}", "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return 0.0
+    if t.timestamp() > time.time() + 86400:
+        t = t.replace(year=t.year - 1)
+    return t.timestamp()
+
+
+def _events(path, nid, key):
+    out = []
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if str(rec.get("id")) == str(nid):
+            out.append(_epoch(rec.get(key)))
+    return out
+
+
+def last_event(nid, item):
+    """这件活最近一次事件的时刻：条目改动、任务板事件、桥记的状态变化，取最晚的。"""
+    times = [_at_epoch(item.get("at"))]
+    times += _events(board._path(board.EVENTS), nid, "ts")
+    times += _events(datadir.data_dir() / "team_task_events.jsonl", nid, "at")
+    return max(times)
+
+
+def _cc():
+    return os.environ.get("CC_BIN") or "bothouse"
+
+
+def _set_next(nid, epoch):
+    """只改「下次看」，不占 later 的续挂次数（board.set_next 的 restore 路径）。"""
+    hit = next((i for i in board.items() if i.get("id") == nid), None)
+    if hit is None:
+        return
+    rec = {"later_at": hit.get("later_at") or []}
+    if epoch:
+        hhmm = time.strftime("%H:%M", time.localtime(epoch))
+        rec.update(next=hhmm, next_ts=board._deadline(hhmm, epoch - 60))
+    board.set_next(nid, restore=rec)
+
+
+def main(argv):
+    if len(argv) != 4:
+        sys.exit(__doc__.strip().splitlines()[-1])
+    nid, delay, since, todo = int(argv[0]), int(argv[1]), float(argv[2]), argv[3]
+    proj, sk = os.environ.get("CC_PROJECT", ""), os.environ.get("CC_SESSION_KEY", "")
+    item = next((i for i in board.items() if i.get("id") == nid), None)
+    if item is None:
+        return 0  # 已收口：不叫
+    if board._RETURNED_RE.search(str(item.get("status", ""))):
+        _set_next(nid, 0)
+        return 0  # 已交回：不叫
+    last = max(since, last_event(nid, item))
+    left = _deadline.wait_left(last, delay)
+    name = str(item.get("short") or item.get("what") or "").replace("\n", " ")[:40]
+    what = f"到点回来看 #{nid} {name}：{todo}"
+    if left:
+        cmd = " ".join(shlex.quote(x) for x in (str(Path(__file__).resolve()), str(nid), str(delay), str(int(last)), todo))
+        envs = " ".join(f"{k}={shlex.quote(os.environ[k])}" for k in
+                        ("CC_PROJECT", "CC_SESSION_KEY", "CC_BIN", "BOARD_DIR", "GATE_SETUP_DIR", "GATE_DIR")
+                        if os.environ.get(k))
+        r = subprocess.run([_cc(), "timer", "add", "-p", proj, "-s", sk, "--delay", f"{left}s", "--silent",
+                            "--desc", what, "--exec", f"{envs} {cmd}"], capture_output=True, text=True)
+        if r.returncode == 0:
+            _set_next(nid, time.time() + left)
+            return 0
+        print(f"later：#{nid} 有新动静、想往后延但定时没挂上（{(r.stderr or r.stdout).strip()}），现在就叫")
+    prompt = (f"【later 到点】任务板 #{nid}：{todo}；做完：在工作区里用 ws-up --report 交回（交回后系统自动标完成，"
+              f"工作区里 board done 会被拒），在聊天频道收口才用 board done {nid} <返工次数> [原因]；"
+              f"没做完 later {nid} <延时> \"<到点要做什么>\" 再挂。")
+    subprocess.run([_cc(), "timer", "add", "-p", proj, "-s", sk, "--delay", "1s", "--desc", what, "--prompt", prompt],
+                   stdout=subprocess.DEVNULL)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
