@@ -32,6 +32,17 @@ COLLAB = DATA_DIR / "conest-collab"
 LOCAL_FILES = {"/index.html": ("index.html", "text/html; charset=utf-8"),
                "/assets/app-icon.png": ("assets/app-icon.png", "image/png")}
 INSTALL_HINT = "curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh"
+# The market panel is a cross-site iframe without allow-popups, so bothouse's "open in a new tab"
+# links do nothing there: same-origin ones (the channel page) open in the panel instead.
+PANEL_JS = (b"<script>(function(){if(window.top===window)return;"
+            b"function same(u){try{return new URL(u,location.href).origin===location.origin}catch(e){return false}}"
+            b"var o=window.open;window.open=function(u,t){if(t&&t!=='_blank')return o.apply(window,arguments);"
+            b"if(u&&u!=='about:blank'){if(same(u)){location.assign(u);return window}return o.apply(window,arguments)}"
+            # a blank tab opened first and pointed somewhere later: stand in for it and follow it in the panel
+            b"var w=o.apply(window,arguments);if(w)return w;"
+            b"return{location:{set href(v){if(same(v))location.assign(v)}},close:function(){}}};"
+            b"document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[target=_blank]');"
+            b"if(a&&!e.defaultPrevented&&same(a.href)){e.preventDefault();location.assign(a.href)}},true)})();</script>")
 HOP = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "trailer"}
 
 state = {"state": "starting", "detail": ""}
@@ -98,8 +109,10 @@ def start_bothouse():
     backend_port = cfg["management"]["port"]
     token = cfg["management"]["token"]
     # CC_LOG_FILE also stops bothouse opening a browser tab; CONEST_COLLAB_DATA keeps the channel page's
-    # data in this app instead of an older ~/.conest-collab.
-    env = dict(os.environ, CC_LOG_FILE=str(LOG), CONEST_COLLAB_DATA=str(COLLAB))
+    # data in this app instead of an older ~/.conest-collab. BOTHOUSE_DATA_DIR is needed as well: the DSH
+    # host's state, log and plugin copy follow it, not config.toml's data_dir, and without it opening
+    # DSH from this app wrote ~/.bothouse/dsh-web.json of the user's own bothouse.
+    env = dict(os.environ, CC_LOG_FILE=str(LOG), CONEST_COLLAB_DATA=str(COLLAB), BOTHOUSE_DATA_DIR=str(DATA_DIR))
     out = open(DATA_DIR / "stdout.log", "ab")
     child = subprocess.Popen([binary, "--config", str(CONFIG), "--headless"], env=env, stdout=out,
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -113,6 +126,8 @@ def start_bothouse():
             c.request("GET", "/")
             c.getresponse().read()
             state.update(state="ready", open_path="/login?" + urllib.parse.urlencode({"token": token, "next": next_path}))
+            if (DATA_DIR / "dsh-web.json").exists():
+                threading.Thread(target=reopen_dsh_web, args=(token,), daemon=True).start()
             return
         except OSError:
             time.sleep(0.5)
@@ -122,6 +137,24 @@ def start_bothouse():
             tail += f.read_bytes()[-3000:]
     state.update(state="failed", detail=f"bothouse exited with {child.poll()}" if child.poll() is not None
                  else "bothouse did not open its web admin within 120 seconds", log_tail=tail.decode("utf-8", "replace"))
+
+
+def reopen_dsh_web(token):
+    """Channels set up on DSH web stay offline after the app restarts until "Open DSH" is clicked
+    (stopping the app stops the DSH host too): ask bothouse to start it again, as that button does."""
+    deadline = time.time() + 180
+    while time.time() < deadline:
+        try:
+            c = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=60)
+            c.request("POST", "/api/v1/setup/dsh/open", body=b"{}",
+                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            r = c.getresponse()
+            body = r.read()
+            if r.status != 200 or not (json.loads(body or b"{}").get("data") or {}).get("starting"):
+                return
+        except (OSError, ValueError):
+            pass
+        time.sleep(2)
 
 
 def stop_bothouse():
@@ -202,6 +235,7 @@ def make_handler(context, token):
             headers["Host"] = f"127.0.0.1:{backend_port}"
             if "Origin" in headers:
                 headers["Origin"] = f"http://127.0.0.1:{backend_port}"
+            headers.pop("Accept-Encoding", None)  # plain bodies so PANEL_JS can be added to pages
             return headers
 
         def _forward(self):
@@ -213,13 +247,31 @@ def make_handler(context, token):
                 resp = conn.getresponse()
             except OSError as e:
                 return self._json(502, {"state": "failed", "detail": str(e)})
+            html = resp.getheader("Content-Type", "").startswith("text/html")
+            body = None
+            if html:
+                body = resp.read()
+                i = body.lower().find(b"<head>")
+                body = body[:i + 6] + PANEL_JS + body[i + 6:] if i >= 0 else PANEL_JS + body
             self.send_response(resp.status, resp.reason)
             for k, v in resp.getheaders():
                 if k.lower() in HOP or k.lower() in {"x-frame-options", "content-security-policy", "cache-control"}:
                     continue
+                if html and k.lower() == "content-length":
+                    v = str(len(body))
+                if k.lower() == "set-cookie":
+                    # A SameSite=Lax cookie is never sent inside the cross-site market iframe (the channel
+                    # page's login cookie was dropped and it showed "sign in first").
+                    v = re.sub(r";\s*SameSite=\w+", "", v, flags=re.I) + "; SameSite=None; Secure; Partitioned"
                 self.send_header(k, v)
+            if html and resp.getheader("Content-Length") is None:
+                self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
+            if body is not None:
+                self.wfile.write(body)
+                conn.close()
+                return
             while True:  # read1 keeps server-sent events flowing instead of waiting for a full buffer
                 chunk = resp.read1(65536)
                 if not chunk:
