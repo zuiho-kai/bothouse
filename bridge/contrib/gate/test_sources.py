@@ -229,5 +229,48 @@ class CeJudge(unittest.TestCase):
         self.assertEqual(judged[:2], ["- a", "- b"])
 
 
+class SameLineOnce(unittest.TestCase):
+    """#2449：几个角色同时取同一条消息，同一句同一行只发一次给 4B / 精排，其余等它的分。"""
+
+    def _run(self, url, call):
+        import threading, time
+        sent = []
+
+        def fake(req, timeout=None):
+            body = json.loads(req.data)
+            sent.append(len(body["docs"]))
+            time.sleep(0.2)
+            a = {"s": [1.0] * len(body["docs"])} if req.full_url == "http://ce/rerank" else {"p": [0.9] * len(body["docs"])}
+
+            class R:
+                def read(self):
+                    return json.dumps(a).encode()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *e):
+                    return False
+            return R()
+        out = []
+        with patch.object(ctxsvc, "CE_URL", "http://ce/rerank"), patch.object(ctxsvc, "RERANK_URL", "http://4b/rerank"), \
+                patch.object(ctxsvc, "_ce_memo", collections.OrderedDict()), patch.object(ctxsvc, "_rr_memo", collections.OrderedDict()), \
+                patch.object(ctxsvc, "_cold", lambda name: False), patch.object(ctxsvc.urllib.request, "urlopen", fake):
+            ts = [threading.Thread(target=lambda: out.append(call())) for _ in range(3)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+        return sent, out
+
+    def test_4b_once(self):
+        sent, out = self._run("4b", lambda: ctxsvc.weak_lines("q", ["- a", "- b"]))
+        self.assertEqual(sent, [2])
+        self.assertEqual(out, [[False, False]] * 3)
+
+    def test_ce_once(self):
+        sent, out = self._run("ce", lambda: ctxsvc._ce_scores("q", ["a", "b"]))
+        self.assertEqual(sent, [2])
+        self.assertEqual(out, [[1.0, 1.0]] * 3)
+
+
 if __name__ == "__main__":
     unittest.main()

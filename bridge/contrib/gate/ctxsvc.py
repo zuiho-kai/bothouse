@@ -689,6 +689,42 @@ def _rerank_wait():
     return RERANK_WAIT if at is None else min(RERANK_WAIT, at - time.time())
 
 
+_inflight = {}  # (哪张记分表, 问句, 行) → Event：这行正有别的请求在判，别再发一遍
+
+
+def _claim(memo, q, docs):
+    """docs 里还没分的行分两类：没人在判的记到自己名下（回 mine，判完要 _release）；别的请求正在判的回它们的 Event 等着。
+    #2449：同一条消息几个角色同时取 /context，主库和经验的问句、候选行都一样，各发一遍会在模型服务里排队（服务一次只判一批），整块撞时限被丢。"""
+    mine, waits = [], []
+    with _rr_lock:
+        for d in dict.fromkeys(docs):
+            if (q, d) in memo:
+                continue
+            ev = _inflight.get((id(memo), q, d))
+            if ev is None:
+                _inflight[(id(memo), q, d)] = threading.Event()
+                mine.append(d)
+            elif ev not in waits:
+                waits.append(ev)
+    return mine, waits
+
+
+def _release(memo, q, mine):
+    with _rr_lock:
+        for d in mine:
+            ev = _inflight.pop((id(memo), q, d), None)
+            if ev is not None:
+                ev.set()
+
+
+def _wait_others(waits, left):
+    """等别的请求判完同一批行；left() 给这时还能等几秒。全等到回 True。"""
+    for ev in waits:
+        if not ev.wait(max(0.0, left())):
+            return False
+    return True
+
+
 def weak_lines(need, lines, topic=""):
     """每行是不是和 need（这轮的话）不相关。need 空 = 不判（终端 hook 等不给 need 的调用方）。
     topic = 这句+前两轮（turn_query 的结果）：重排按它判——口语追问自己不带话题，话题在前两轮（#2031）；词法退路仍只看这句。"""
@@ -697,11 +733,10 @@ def weak_lines(need, lines, topic=""):
     docs = [_bare(l) for l in lines]
     if RERANK_URL:
         q = (topic or need)[:RERANK_Q]
-        with _rr_lock:
-            todo = [d for d in dict.fromkeys(docs) if (q, d) not in _rr_memo]
+        todo, waits = _claim(_rr_memo, q, docs)
         try:
             wait = _rerank_wait()
-            if todo and wait < 0.05:
+            if (todo or waits) and wait < 0.05:
                 raise TimeoutError("整轮重排预算用完")
             if todo:
                 req = urllib.request.Request(RERANK_URL, json.dumps({"q": q, "docs": todo}).encode(),
@@ -716,10 +751,14 @@ def weak_lines(need, lines, topic=""):
                         _rr_memo[(q, d)] = p - lo  # 高出门槛多少：<0 不相关；relevant 按它给留下的行排先后
                     while len(_rr_memo) > RR_MEMO_KEEP:
                         _rr_memo.popitem(last=False)
+                _release(_rr_memo, q, todo)
+            if not _wait_others(waits, _rerank_wait):
+                raise TimeoutError("同一句别的请求在判，等到预算用完")
             _deadline.rr_ok = True  # 这轮重排答过（含整批都记住了分）
             with _rr_lock:
                 return [_rr_memo[(q, d)] < 0 for d in docs]
         except Exception:  # 服务没起是立刻连接被拒，不等；卡住的最多等 RERANK_WAIT
+            _release(_rr_memo, q, todo)  # 自己没判成：放开，等着的请求照它们自己的退路走
             # 这一轮重排已经答过（服务在、只是预算用完或这批超时）：判过的照记住的分，没判的算不相关，不走词法退路。
             # 词法退路「一个共同词就算相关」会把预算外的行全放进来，推送还随重排快慢变（11-30 查 eval-b：
             # 「我现在需要 h3 生视频」两次推送不同、「能不能搞搞rsi和开销降低」推出整页家规盘点）。
@@ -749,26 +788,30 @@ def _ce_scores(q, docs):
     if not CE_URL or not docs or _cold("rerank"):
         return None
     q = q[:RERANK_Q]
-    with _rr_lock:
-        todo = [d for d in dict.fromkeys(docs) if (q, d) not in _ce_memo]
-    if todo:
-        wait = min(CE_WAIT, _rerank_wait())
-        if wait < 0.05:
-            return None
-        try:
-            req = urllib.request.Request(CE_URL, json.dumps({"q": q, "docs": todo}, ensure_ascii=False).encode(),
-                                         {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=wait) as r:
-                sc = json.loads(r.read())["s"]
-        except Exception:
-            return None
-        if len(sc) != len(todo):
-            return None
-        with _rr_lock:
-            for d, x in zip(todo, sc):
-                _ce_memo[(q, d)] = x
-            while len(_ce_memo) > RR_MEMO_KEEP:
-                _ce_memo.popitem(last=False)
+    todo, waits = _claim(_ce_memo, q, docs)
+    try:
+        if todo:
+            wait = min(CE_WAIT, _rerank_wait())
+            if wait < 0.05:
+                return None
+            try:
+                req = urllib.request.Request(CE_URL, json.dumps({"q": q, "docs": todo}, ensure_ascii=False).encode(),
+                                             {"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=wait) as r:
+                    sc = json.loads(r.read())["s"]
+            except Exception:
+                return None
+            if len(sc) != len(todo):
+                return None
+            with _rr_lock:
+                for d, x in zip(todo, sc):
+                    _ce_memo[(q, d)] = x
+                while len(_ce_memo) > RR_MEMO_KEEP:
+                    _ce_memo.popitem(last=False)
+    finally:
+        _release(_ce_memo, q, todo)
+    if not _wait_others(waits, lambda: min(CE_WAIT, _rerank_wait())):
+        return None
     with _rr_lock:
         out = [_ce_memo.get((q, d)) for d in docs]
     return None if None in out else out
