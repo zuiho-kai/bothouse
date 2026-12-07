@@ -255,6 +255,13 @@ def say(session_key: str, text: str, proj: str):
         print(f"ws-up: 工作区发消息失败（timer 已建，不影响）：{e}", file=sys.stderr)
 
 
+def acceptor(ids) -> str:
+    """聊天频道里叫谁验收、定提问：固定执行者在跑的活（任务板记了 executor，#2531）找派活人（当前主角色），其余是自己。"""
+    ids = {str(i) for i in ids or []}
+    it = next((i for i in board.items() if str(i.get("id")) in ids and i.get("executor") and i.get("dispatcher")), None)
+    return it["dispatcher"] if it else _team.project()
+
+
 def review_cmd(chat: str, text: str, notes: str, rec: dict, files: list):
     """叫醒来源聊天频道的主角色验收附件：只给她看路径，不发到频道里（#1223）。"""
     paths = files[1::2]
@@ -275,7 +282,7 @@ def review_cmd(chat: str, text: str, notes: str, rec: dict, files: list):
     lines.append("对照用户原话、交接验收标准、旧定案和参考图看一遍：")
     lines.append(f"- 合格：{here / 'ws-pass'} --notes {file} --verdict \"<逐条对照>\" {' '.join(paths)} \"<给用户的话>\" 发给用户；")
     lines.append(f"- 不合格：{here / 'ws-forward'} --notes {file} \"<哪里不对、照什么改>\" 打回工作区，不发给用户，也不跟用户转述这张图。")
-    return [cc_bin(), "timer", "add", "-p", _team.project(), "-s", chat, "--delay", "1s", "--timeout-mins", "0",
+    return [cc_bin(), "timer", "add", "-p", acceptor(rec.get("board")), "-s", chat, "--delay", "1s", "--timeout-mins", "0",
             "--inject-if-busy", "--silent", "--forward", "--desc", "工作区成品待验收", "--prompt", "\n".join(lines)]
 
 
@@ -642,7 +649,7 @@ def main(argv):
     for nid in ids:
         board.ask_save(nid, text, name)
     text = next((t for t in (board.ask_text(n) for n in ids) if t), text)
-    r = subprocess.run(timer_cmd(chat, text, ask, path, _team.project(), rec.get("task") or "", rec.get("file") or path,
+    r = subprocess.run(timer_cmd(chat, text, ask, path, acceptor(ids), rec.get("task") or "", rec.get("file") or path,
                                  next(iter(ids), 0)),
                        capture_output=True, text=True)
     if r.returncode != 0:

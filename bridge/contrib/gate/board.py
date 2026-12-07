@@ -862,7 +862,7 @@ def _keeps_handoff(old, new):
     return bool(old) and new != old and os.path.isfile(old) and not os.path.isfile(os.path.expanduser(new))
 
 
-def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None):
+def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None, executor=None):
     """same_ws：调用方已查明新「谁」指的就是条目眼下绑的工作区（main 里按桥的池子对过 id），不解绑。"""
     with _locked():
         cur = _read_locked()
@@ -887,6 +887,10 @@ def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatche
             hit["who"] = who
         if dispatcher:
             hit["dispatcher"] = dispatcher
+        if executor:  # 工作区固定执行者（#2531）：跑活的和派活验收的不是一位时才记
+            hit["executor"] = executor
+        elif executor is not None:
+            hit.pop("executor", None)
         if nxt:
             hit["next"], hit["next_ts"] = nxt, _deadline(nxt)
         if not hit.get("ch") and _cur_channel():
@@ -1726,7 +1730,8 @@ def reoccupy(it, ws):
     cc, chat = _cc_bin(), it.get("chat")
     if not cc or not chat or not ws:
         return None
-    env = dict(os.environ, CC_PROJECT=it["dispatcher"]) if it.get("dispatcher") else None
+    worker = it.get("executor") or it.get("dispatcher")
+    env = dict(os.environ, CC_PROJECT=worker) if worker else None
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
         p = subprocess.run([cc, "workspace", "claim", ws.split(":", 1)[-1], "--session-key", chat, "--board", str(it["id"])],
@@ -1754,7 +1759,7 @@ def bind_pr(nid, url, no_deploy):
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         actor = os.environ.get("CC_PROJECT", "")
-        if hit is None or not actor or actor != hit.get("dispatcher"):
+        if hit is None or not actor or actor not in (hit.get("dispatcher"), hit.get("executor")):
             raise ValueError("只有该条目的派活人可以绑定 PR 与部署范围")
         binding = {"url": url, "repo": match[1], "number": int(match[2]),
                    "no_deploy": no_deploy, "bound": hit.get("bound", "")}
