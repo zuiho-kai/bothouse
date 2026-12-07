@@ -63,7 +63,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		slog.Info("team exit: report for this handoff already held or posted; not held again", "board_item", hid, "workspace", ws)
 		return false
 	}
-	_, after, waiting := team.WaitExternalOf(body)
+	_, _, waiting := team.WaitExternalOf(body)
 	batch := workspaceBatchReport(ctx)
 	keyKind := team.ExitKindReport
 	if batch {
@@ -95,17 +95,16 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show, goalOfStep(e, hid)),
+			Prompt:      thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, check, item, goalOfStep(e, hid), rec.Waiting, show),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
 		// that did not do the work (ExecuteTimerJob switches the session before the turn).
 		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
-		if item.Dispatcher != "" && item.Dispatcher == lead.name {
-			job.Prompt = dispatcherAcceptNote + job.Prompt
-		}
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
+			// attachments of a task done after an original are withheld on a plain pass
+			// (deliverHeldReport): the lead must be told the one way they go out
 			job.Prompt += refLeadPrompt(hid)
 		}
 		if batch {
