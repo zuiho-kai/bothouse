@@ -32,7 +32,7 @@ export const listDSHProjectRooms = () => api.get<{ rooms: DSHProjectRoom[] }>('/
 export const attachDSHProject = (projectName: string, roomId: number) =>
   api.post<{ restart_required: boolean }>(`/dsh/projects/${encodeURIComponent(projectName)}`, { room_id: roomId });
 
-export type DSHCli = 'codex' | 'claude' | 'gemini';
+export type DSHCli = string;
 export interface DSHManagedMember {
   id: string; name: string; source: 'ui' | 'config' | 'external';
   can_edit: boolean; can_delete: boolean; persona: string; cli: DSHCli | null;
