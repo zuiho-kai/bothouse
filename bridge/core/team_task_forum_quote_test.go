@@ -49,3 +49,38 @@ func TestTaskForumQuoteWhoRetriesAfterError(t *testing.T) {
 		t.Fatalf("got %q after connecting, want zuiho_kai", got)
 	}
 }
+
+// A looked-up author survives a restart: the next process reads it from the team dir and does not
+// read the channel history again (#2504).
+func TestTaskForumQuoteWhoKeptOnDisk(t *testing.T) {
+	dir := t.TempDir()
+	taskForumQuoteDisk.Lock()
+	oldPath := taskForumQuoteDisk.path
+	taskForumQuoteDisk.path = ""
+	taskForumQuoteDisk.Unlock()
+	t.Cleanup(func() {
+		taskForumQuoteDisk.Lock()
+		taskForumQuoteDisk.path = oldPath
+		taskForumQuoteDisk.Unlock()
+	})
+	taskForumQuoteCacheUse(dir)
+	stub := &quoteHistoryStub{}
+	if got := taskForumQuoteWhoFrom(stub, "discord:disk-test")("都做，第三种我有点担心"); got != "zuiho_kai" {
+		t.Fatalf("got %q, want zuiho_kai", got)
+	}
+	// "Restart": forget memory and the loaded path, load again from the same dir.
+	taskForumQuoteCache.Range(func(k, _ any) bool {
+		if strings.HasPrefix(k.(string), "discord:disk-test") {
+			taskForumQuoteCache.Delete(k)
+		}
+		return true
+	})
+	taskForumQuoteDisk.Lock()
+	taskForumQuoteDisk.path = ""
+	taskForumQuoteDisk.Unlock()
+	taskForumQuoteCacheUse(dir)
+	again := &quoteHistoryStub{fail: true}
+	if got := taskForumQuoteWhoFrom(again, "discord:disk-test")("都做，第三种我有点担心"); got != "zuiho_kai" || again.calls != 0 {
+		t.Fatalf("after restart got %q with %d history reads, want zuiho_kai from disk", got, again.calls)
+	}
+}

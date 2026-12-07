@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -114,9 +115,66 @@ func (e *Engine) taskForumSpeakerNames() map[string]string {
 	return m
 }
 
-// taskForumQuoteCache: chat + quote start → author ("" = looked, not found), kept for the process
-// so a sync does not read the channel again for the same line.
+// taskForumQuoteCache: chat + quote start → author ("" = looked, not found), so a sync does not read
+// the channel again for the same line. Also kept on disk (<team dir>/task_forum_quotes.json): when it
+// lived only in memory, the first syncs after each restart re-read up to 4 history pages for every
+// quote on every open card, and a new item's post opened 1-5 minutes after its claim instead of
+// seconds (#2504: 11 of the 12 slow opens on 12-07 came within 5 minutes of a restart).
 var taskForumQuoteCache sync.Map
+
+const taskForumQuoteCacheFile = "task_forum_quotes.json"
+
+var taskForumQuoteDisk struct {
+	sync.Mutex
+	path string
+}
+
+// taskForumQuoteCacheUse loads the saved cache of dir once per process and keeps saving into it.
+func taskForumQuoteCacheUse(dir string) {
+	if dir == "" {
+		return
+	}
+	taskForumQuoteDisk.Lock()
+	defer taskForumQuoteDisk.Unlock()
+	if taskForumQuoteDisk.path != "" {
+		return
+	}
+	taskForumQuoteDisk.path = filepath.Join(dir, taskForumQuoteCacheFile)
+	raw, err := os.ReadFile(taskForumQuoteDisk.path)
+	if err != nil {
+		return
+	}
+	var m map[string]string
+	if json.Unmarshal(raw, &m) != nil {
+		return
+	}
+	for k, v := range m {
+		taskForumQuoteCache.LoadOrStore(k, v)
+	}
+}
+
+// taskForumQuoteRemember stores one looked-up author and rewrites the file (lookups are rare: only
+// lines not seen before).
+func taskForumQuoteRemember(key, who string) {
+	taskForumQuoteCache.Store(key, who)
+	taskForumQuoteDisk.Lock()
+	defer taskForumQuoteDisk.Unlock()
+	if taskForumQuoteDisk.path == "" {
+		return
+	}
+	m := map[string]string{}
+	taskForumQuoteCache.Range(func(k, v any) bool {
+		m[k.(string)] = v.(string)
+		return true
+	})
+	out, err := json.Marshal(m)
+	if err == nil {
+		err = AtomicWriteFile(taskForumQuoteDisk.path, out, 0o600)
+	}
+	if err != nil {
+		slog.Warn("task forum: save quote authors failed", "error", err)
+	}
+}
 
 // taskForumQuoteHistoryPages: how far back a quote is looked for (50 messages a page).
 const taskForumQuoteHistoryPages = 4
@@ -131,6 +189,9 @@ func (e *Engine) taskForumQuoteWho(chat string) func(string) string {
 	reader, ok := e.platformForName(plat).(ChannelHistoryReader)
 	if !ok {
 		return nil
+	}
+	if e.team != nil {
+		taskForumQuoteCacheUse(e.team.dir)
 	}
 	return taskForumQuoteWhoFrom(reader, chat)
 }
@@ -170,7 +231,7 @@ func taskForumQuoteWhoFrom(reader ChannelHistoryReader, chat string) func(string
 			}
 			before = msgs[0].ID
 		}
-		taskForumQuoteCache.Store(ck, found)
+		taskForumQuoteRemember(ck, found)
 		return found
 	}
 }
