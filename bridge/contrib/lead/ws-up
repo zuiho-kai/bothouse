@@ -30,6 +30,7 @@ import _handoff_rules  # noqa: E402  交接里有没有参考材料（ref_local 
 import _read_gate  # noqa: E402  #1943 读材料的活交回要逐条写每个来源讲了什么
 import _extra_action  # noqa: E402  #2167 开工复述里用户原话没有的动作（出成品、登号、花钱……）拦下
 import _local  # noqa: E402  本机自己加的关卡（<数据目录>/collaboration/local/hooks.py，没有就跳过）
+import _added_judge  # noqa: E402  #2443 交回的「我加的」逐条过判官，缩小或改变用户原话的当场打回
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(here.parent / "gate"))
 import board  # noqa: E402
 
@@ -399,8 +400,10 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     for ln in c.stdout.splitlines():  # #2410：检查器替草稿做掉的事（补卡点对账、折叠超句、共用证据），草稿文件已改
         if ln.startswith("程序已处理："):
             print("ws-up: " + ln, file=sys.stderr)
-    for stop in (_read_gate.report_block(path, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
-                 _local.call("report_block", path, draft, failed)):
+    for gate in (lambda: _read_gate.report_block(path, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
+                 lambda: _added_judge.report_block(path, draft),  # #2443：写「无」不调模型；结论文件给验收提示
+                 lambda: _local.call("report_block", path, draft, failed)):
+        stop = gate()
         if stop:
             sys.exit(f"ws-up: 没有交回。{stop}（草稿在 {draft}）")
     stop = _ui_gate.report_block(draft, files, failed)  # #2042：界面活的走查截图按实际改动文件查（交活时不再按字眼拦）

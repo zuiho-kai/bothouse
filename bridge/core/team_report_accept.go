@@ -260,6 +260,26 @@ const planAcceptQuestions = "交回是方案或改法清单（不是做好的成
 	"①要解决的每个问题都盖住了没有，逐条对上；②有没有现成的做法或代码，是不是把现成的当新做；③这些问题上面有没有同一个更上游的原因，方案修的是不是它。" +
 	"不是方案的交回不用答。\n"
 
+// reportAddedJudge: the judge's per-item verdicts on the report's 「我加的」, written next to the handoff by
+// ws-up --report (contrib/lead/_added_judge.py report_block, <handoff>.added-judge.txt). #2443, user 12-07
+// 09:24 「你也知道为什么没有打回」: #2437's report narrowed who may call the bot and swapped its model in
+// 「我加的」, and nothing at handback or acceptance looked at that line.
+func reportAddedJudge(notes string) string {
+	if notes == "" || strings.Contains(notes, "://") {
+		return ""
+	}
+	if strings.HasPrefix(notes, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			notes = filepath.Join(home, notes[2:])
+		}
+	}
+	raw, err := os.ReadFile(strings.TrimSuffix(notes, filepath.Ext(notes)) + ".added-judge.txt")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
 // shown: the product was already posted to the user marked 验收中 (team_report_show.go).
 func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool) string {
 	var b strings.Builder
@@ -279,6 +299,9 @@ func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt,
 	b.WriteString("\n全文：\n" + truncateRelayMore(dataDir, "workspace-report", body, chatLeadWakeLimit) + "\n")
 	if check != "" {
 		b.WriteString("\n系统核对没过（只给你看，用户看不到；按它判合格还是打回）：" + check + "\n")
+	}
+	if added := reportAddedJudge(notes); added != "" {
+		b.WriteString("\n判官对「我加的」逐条结论（交回时程序已判，缩小或改变用户原话的当场退回了，这里是放过的；只给你看）：\n" + added + "\n")
 	}
 	if doubt != "" {
 		b.WriteString("\n对题检查：有疑点——" + doubt + "\n" + doubtPassRule + "\n")
