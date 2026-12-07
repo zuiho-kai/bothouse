@@ -144,8 +144,14 @@ def entry_id(rel, line, root=None):
 
 
 def rerank(hits, root=None):
-    """hits = 按相关度排好的 [(页, 行号, 原文, …)]：照 rank_key 稳定重排，低分折叠的沉到最后，一条不删。"""
-    return sorted(hits, key=lambda h: rank_key(entry_id(h[0], h[2], root)))
+    """hits = 按相关度排好的 [(页, 行号, 原文, …)]：踩比赞多的往后、低分折叠的沉到最后，其余保持相关度原序，一条不删。
+    Wilson 分只在同一帖里排各楼（floors_ranked）。拿它排搜索结果，只有被用过的行才有票，踩一次就排到没人用过的行后面：
+    241 题里 52 题对的行因此掉出前 5，50 题是被踩过的，其中 44 题赞踩持平或赞更多（#2497）。"""
+    def key(h):
+        cid = entry_id(h[0], h[2], root)
+        u, d = tally().get(cid, (0, 0))  # 真投的票，不含自带的那个赞
+        return collapsed(cid), d > u
+    return sorted(hits, key=key)
 
 
 # ---- 楼层帖（#1177，用户 11-07「一个帖子…下面的回答你可能是错，也可能是对，但是每一个回答他都可以有个权重」）----
