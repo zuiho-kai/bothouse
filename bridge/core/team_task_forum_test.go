@@ -38,6 +38,8 @@ type stubForumPlatform struct {
 	limit        int
 	scopes       map[string]TaskForum
 	scopeErrs    map[string]error
+	hold         map[string]chan struct{} // UpdateTaskPost of this thread waits for the channel to close
+	held         chan string              // told each time an UpdateTaskPost starts waiting on hold
 }
 
 func newStubForumPlatform() *stubForumPlatform {
@@ -106,6 +108,12 @@ func (p *stubForumPlatform) OpenTaskPost(_ context.Context, f TaskForum, post Ta
 
 func (p *stubForumPlatform) UpdateTaskPost(_ context.Context, f TaskForum, id string, post TaskForumPost) error {
 	p.mu.Lock()
+	if gate := p.hold[id]; gate != nil {
+		p.mu.Unlock()
+		p.held <- id
+		<-gate
+		p.mu.Lock()
+	}
 	defer p.mu.Unlock()
 	p.updates++
 	if p.updateErr != nil {
@@ -796,5 +804,48 @@ func TestTaskForumActivityLookupOnlyWhenGivenUp(t *testing.T) {
 	e.syncTaskForum()
 	if calls == 0 {
 		t.Fatal("permanent refusal did not query user activity")
+	}
+}
+
+// #2474: a held report's release (taskForumDestination) took the lock the board pass held across
+// every item's Discord calls, so the lead's pass waited for the whole pass (57-150 s on 12-07).
+// A pass stuck on one item's edit must not hold up another item's release.
+func TestTaskForumReleaseNotBlockedBySlowPass(t *testing.T) {
+	e, p, dir := forumTestEngine(t)
+	item := func(id int, extra string) string {
+		return fmt.Sprintf(`{"id":%d,"what":"活%d","status":"在做","who":"G哥","at":"11-14 10:00","sk":"discord:111","chat":"discord:111"%s}`, id, id, extra) + "\n"
+	}
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(5, "")+item(6, ""))
+	e.syncTaskForum()
+	if p.opens != 2 {
+		t.Fatalf("opens = %d, want 2", p.opens)
+	}
+	gate := make(chan struct{})
+	p.mu.Lock()
+	p.hold, p.held = map[string]chan struct{}{"th1": gate}, make(chan string, 4)
+	p.mu.Unlock()
+	writeTaskBoard(t, dir, team.TaskBoardFile, item(5, `,"ws":"discord:222"`)+item(6, `,"ws":"discord:333"`))
+	passDone := make(chan struct{})
+	go func() { e.syncTaskForum(); close(passDone) }()
+	select {
+	case <-p.held:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the pass never reached item 5's edit")
+	}
+	got := make(chan *taskForumPostState, 1)
+	go func() { got <- e.taskForumDestination(context.Background(), *e.boardItemByID(6)) }()
+	select {
+	case ps := <-got:
+		if ps == nil || ps.Thread != "th2" {
+			t.Fatalf("release destination = %+v, want th2", ps)
+		}
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("item 6's release waited for the pass stuck on item 5")
+	}
+	close(gate)
+	<-passDone
+	if fp := p.post("th1"); !strings.Contains(fp.card, "<#222>") {
+		t.Fatalf("item 5 not updated after the stuck edit: %+v", fp)
 	}
 }

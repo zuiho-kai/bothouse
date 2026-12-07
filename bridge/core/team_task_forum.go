@@ -678,53 +678,67 @@ func (e *Engine) syncTaskForum() {
 	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
 		done[it.ID] = it // the last record of an id wins (a reopened then closed item)
 	}
+	// One item at a time under the lock, not the whole board: each item may wait on Discord (up
+	// to 30 s, taskForumApplyLocked), and a held report's release takes the same lock in
+	// taskForumDestination. Holding it for the whole pass made the lead's pass wait 57-150 s
+	// before the report reached the chat (#2474: #2455 #2465 #2469 on 12-07).
 	t := e.taskForumRT()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	s := e.taskForumLoadLocked()
-	changed := false
+	locked := func(step func(s *taskForumState) bool) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if step(e.taskForumLoadLocked()) {
+			e.taskForumSaveLocked()
+		}
+	}
 	seen := map[string]bool{}
 	for _, it := range open {
 		if !taskForumWant(it) {
 			continue
 		}
-		key := strconv.Itoa(it.ID)
-		seen[key] = true
+		seen[strconv.Itoa(it.ID)] = true
 		tag, sentence := taskForumTagOf(it, now)
-		if updated, _ := e.taskForumApplyLocked(s, it, tag, sentence, now); updated {
-			changed = true
-		}
+		locked(func(s *taskForumState) bool {
+			updated, _ := e.taskForumApplyLocked(s, it, tag, sentence, now)
+			return updated
+		})
 	}
-	for key, ps := range s.Posts {
-		if seen[key] {
-			continue
+	var gone []string
+	locked(func(s *taskForumState) bool {
+		for key, ps := range s.Posts {
+			if _, ok := done[atoiOr0(key)]; ok && !seen[key] && (ps.Tag != TaskForumTagDone || !ps.Archived) {
+				gone = append(gone, key)
+			}
 		}
-		id, _ := strconv.Atoi(key)
-		it, ok := done[id]
-		if !ok {
-			// Off the board without a done record (board unadd, test cleanup): leave the post as it is.
-			continue
-		}
-		if ps.Tag != TaskForumTagDone {
-			updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, "已完成", now)
-			if updated {
+		return false
+	})
+	for _, key := range gone {
+		it := done[atoiOr0(key)]
+		locked(func(s *taskForumState) bool {
+			ps := s.Posts[key]
+			if ps == nil {
+				return false
+			}
+			changed := false
+			if ps.Tag != TaskForumTagDone {
+				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, "已完成", now)
+				changed = updated
+				if ps = s.Posts[key]; !ok || ps == nil || ps.Tag != TaskForumTagDone {
+					return changed
+				}
+			}
+			// Archived as soon as it is done (用户「完成就归档」); a reopened item is unarchived by
+			// taskForumApplyLocked when it is back on the board.
+			if !ps.Archived && e.taskForumArchiveLocked(s, it, ps, now) {
 				changed = true
 			}
-			if ps = s.Posts[key]; !ok || ps == nil || ps.Tag != TaskForumTagDone {
-				continue
-			}
-		}
-		// Archived as soon as it is done (用户「完成就归档」); a reopened item is unarchived by
-		// taskForumApplyLocked when it is back on the board.
-		if !ps.Archived {
-			if e.taskForumArchiveLocked(s, it, ps, now) {
-				changed = true
-			}
-		}
+			return changed
+		})
 	}
-	if changed {
-		e.taskForumSaveLocked()
-	}
+}
+
+func atoiOr0(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 // Resolve current category before using a cached forum; a source channel may
@@ -1450,6 +1464,15 @@ func taskForumURL(ps *taskForumPostState) string {
 func (e *Engine) taskForumDestination(ctx context.Context, it teamTaskBoardItem) *taskForumPostState {
 	if !e.taskForumEnabled() || !taskForumWant(it) || ctx.Err() != nil {
 		return nil
+	}
+	// A post already open and live is all a release needs: read where it is as last saved and
+	// leave the card to the next board pass. Taking the lock here waited for a board pass busy on
+	// other items' Discord calls, 57-150 s between the lead's pass and the report in the chat
+	// (#2474: #2455 #2465 #2469 on 12-07).
+	if ps := e.taskForumReadSaved().Posts[strconv.Itoa(it.ID)]; ps != nil && ps.Thread != "" && !ps.Archived && ps.GaveUpAt.IsZero() {
+		if _, _, ok := e.taskForumPosterOf(ps); ok {
+			return ps
+		}
 	}
 	it = placeTeamTaskBoard(e.teamTaskBoardPlacer(), []teamTaskBoardItem{it})[0]
 	rt := e.taskForumRT()
