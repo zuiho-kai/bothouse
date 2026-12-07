@@ -169,6 +169,18 @@ class T(unittest.TestCase):
             got = ctxsvc.match_wiki("代理端口多少")
             self.assertEqual(got, [vps_page(Path(d))])
 
+    def test_no_topic_opening_keeps_push_for_next_turn(self):
+        for t in ("go", "预计还要多久", "你觉得下一步做啥", "什么进度"):
+            self.assertTrue(ctxsvc.no_topic(t), t)
+        for t in ("代理端口多少", "减法那些搞完了吗", "看板"):
+            self.assertFalse(ctxsvc.no_topic(t), t)
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+            req = {"key": "discord:notopic", "bot": "a", "sender": "u", "text": "预计还要多久", "epoch": "n1"}
+            ctxsvc.context(req)
+            self.assertIn(vps_page(Path(d)), ctxsvc.context(dict(req, text="代理端口多少"))["wiki"], "没话题那句不占开场推送")
+
     def test_hits_only_on_opening_turn(self):
         # #2243 用户 12-02「先把它干掉，还是不推了」：按这轮话搜出的 wiki 命中只在会话开场那轮推，之后角色自己搜；
         # 换会话（新 epoch）再推一次；GATE_PUSH_EVERY_TURN=1 开回每轮推

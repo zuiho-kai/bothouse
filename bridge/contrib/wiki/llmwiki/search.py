@@ -364,7 +364,7 @@ def mix(idx, hits, posts):
     """wiki 行和论坛帖混排（#2476）：[(分, 是不是帖, 在自己那路的名次, 命中)]，同分 wiki 在前。
     帖子按精排分排；帖子的来源页也在 wiki 结果里 = 两路都找到，帖子加上那页的 RRF 分（几页都中只加名次最前的一页，来源多的帖子不占便宜）；
     来源页前面都已出过的帖子不再占位（同 ES collapse）。引擎没给 sources 的帖子只按名次排。
-    64 轮真实查询的三份缓存（~/work/forum-regen-2265/runs/cache_{pre,post,r2273}.json）目标进前 3：只按名次 RRF 37/38/38 → 这样 41/41/42。"""
+    64 轮真实查询的三份缓存（~/work/forum-regen-2265/runs/cache_{pre,post,r2273}.json）目标进前 3：只按名次 RRF 37/38/38 → 每页都加分的版本 41/41/42；现在只加一页，没另量。"""
     def fams(h):
         return {idx.family(p) if p in idx.desc else p for p in (s.partition("#")[0] for s in h.get("sources") or ())}
     at = {}
