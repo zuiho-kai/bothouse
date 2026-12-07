@@ -24,7 +24,7 @@ const (
 // wsSession (open board first, then finished items) and the 用户原话 sections of its handoff
 // file (the item's where). "" when nothing is recorded.
 func (e *Engine) workspaceTaskBackground(wsSession string, boardID int) string {
-	dir := e.teamStatusDir()
+	dir := taskBoardDir(e)
 	if dir == "" || wsSession == "" {
 		return ""
 	}
@@ -49,7 +49,7 @@ func (e *Engine) workspaceTaskBackground(wsSession string, boardID int) string {
 // workspaceBoardItem resolves an explicit ID without guessing another task.
 // Only an absent ID falls back to the workspace's last binding (open, then finished).
 func (e *Engine) workspaceBoardItem(wsSession string, boardID int) *teamTaskBoardItem {
-	dir := e.teamStatusDir()
+	dir := taskBoardDir(e)
 	if dir == "" || wsSession == "" {
 		return nil
 	}
