@@ -136,17 +136,15 @@ if [ -n "${CC_PRE_RESTART:-}" ]; then
 fi
 start=$(wc -l < "$LOG")
 nid=${3:-}
-# 这行 bgrun 认：跑成功、下一步已挂在重启后叫醒上，就不再另叫醒一趟（#2500，12-07 近三天装新桥成功的叫醒一半白醒）
-ARMED="重启后叫醒已挂上：$next"
 if [ -n "$next" ]; then
   wake="桥刚重启。先查 $LOG 里每个已配置的平台都已连接，然后马上做：$next"
   if [ -n "$nid" ]; then
     # 走 later：叫醒记在原条目的「下次看」上，用户看得见；定时挂不上 later 会把 next 改回原值（用户 2026-10-23「补，我要大家都能这样」）
-    "$here/later" "$nid" 2m "$wake" >/dev/null && echo "$ARMED" || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
+    "$here/later" "$nid" 2m "$wake" >/dev/null || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
   else
     sk=${CC_SESSION_KEY:-${CC_SESSION:-}}
     { [ -n "${CC_PROJECT:-}" ] && [ -n "$sk" ] && "$cc" timer add -p "$CC_PROJECT" -s "$sk" --delay 2m --desc "重启后接着做" --prompt "$wake" >/dev/null; } \
-      && echo "$ARMED" || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
+      || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
     echo "（没给任务板编号，重启叫醒不上任务板；要上板写第三个参数：safe-restart 原因 接着做 <编号>）" >&2
   fi
 fi
@@ -155,6 +153,39 @@ fi
 RUN_DIR=${CC_DATA_DIR:-$HOME/.bothouse}/run
 PENDING=$RUN_DIR/safe-restart.pending
 mkdir -p "$RUN_DIR"
+# 换新不打断（#2481）：桥由看护进程（keeper）跑着时，不重启：给看护进程发 SIGHUP，旧进程交出端口和锁、
+# 不再接新活，只把手上在跑的轮跑完（回复照发）再退；新进程马上起来接新消息。各频道一轮都不打断、不停收新活。
+# 12-07 17:39、17:42 排空到两分钟上限，还在跑的轮照样被打断再续做。
+KEEPER=$(cat "$RUN_DIR/keeper.pid" 2>/dev/null)
+if [ -n "$KEEPER" ] && kill -0 "$KEEPER" 2>/dev/null; then
+  if command -v setsid >/dev/null 2>&1; then det=setsid
+  elif command -v perl >/dev/null 2>&1; then det="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)or(die)"
+  else det=; fi
+  # shellcheck disable=SC2086
+  nohup $det sh -c '
+    sleep 2
+    old=$(pgrep -P "$1" | sort -n | tail -1)
+    echo "$(date "+%Y-%m-%d %H:%M:%S") 换新（不打断在跑的轮）：$2" >> "$3"
+    kill -HUP "$1"
+    i=0; new=
+    while [ "$i" -lt 90 ]; do
+      sleep 1; i=$((i + 1))
+      new=$(pgrep -P "$1" | sort -n | tail -1)
+      [ -n "$new" ] && [ "$new" != "$old" ] && break
+      new=
+    done
+    st="$4/handover/$old.json"
+    busy=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print("；".join(k["project"]+" "+k["interactive_key"] for k in d.get("busy") or []))" "$st" 2>/dev/null)
+    n=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1])).get("busy") or []))" "$st" 2>/dev/null)
+    if [ -n "$new" ]; then
+      echo "$(date "+%Y-%m-%d %H:%M:%S") 换新完成（${i} 秒）：新进程 $new 已接新消息，停收新活 0 秒；旧进程 $old 接着跑完手上 ${n:-0} 轮再退${busy:+：$busy}" >> "$3"
+    else
+      echo "$(date "+%Y-%m-%d %H:%M:%S") ⚠️ 换新 90 秒没看到新进程（看护进程 $1，旧进程 $old），看 $4/../logs/keeper.log" >> "$3"
+    fi
+  ' _ "$KEEPER" "$reason" "$OUT" "$RUN_DIR" >/dev/null 2>&1 &
+  echo "已安排换新：旧进程跑完手上的轮再退，新进程马上接新消息，不打断、不停收新活。原因：$reason"
+  exit 0
+fi
 if [ -f "$PENDING/pid" ] && kill -0 "$(cat "$PENDING/pid" 2>/dev/null)" 2>/dev/null; then
   echo "$reason" >> "$PENDING/reasons"
   echo "$(date "+%Y-%m-%d %H:%M:%S") 并入等待中的重启：$reason" >> "$OUT"
