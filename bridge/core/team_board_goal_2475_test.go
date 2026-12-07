@@ -49,7 +49,8 @@ func TestGoalWakesLeadEachStep2475(t *testing.T) {
 	run("accepted", "61")
 	e.updateTeamChatStates(time.Now())
 	if len(*calls) != 1 || (*calls)[0].board != 65 || !strings.Contains((*calls)[0].prompt, "[长程目标下一步]") ||
-		!strings.Contains((*calls)[0].prompt, goal) || !strings.Contains((*calls)[0].prompt, "--goal 65") {
+		!strings.Contains((*calls)[0].prompt, goal) || !strings.Contains((*calls)[0].prompt, "--goal 65") ||
+		!strings.Contains((*calls)[0].prompt, "连着两步量不出进展") || !strings.Contains((*calls)[0].prompt, "board pause 65") {
 		t.Fatalf("step #61 accepted, #64 still running: want one goal wake for #65 with the goal words, got %+v", *calls)
 	}
 	t.Logf("wake: %s → %s", (*calls)[0].desc, (*calls)[0].prompt)

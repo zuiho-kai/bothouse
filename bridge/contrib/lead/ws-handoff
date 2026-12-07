@@ -255,7 +255,7 @@ def _new_recent(save=None) -> dict:
         return {}
 
 
-def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str = ""):
+def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str = "", avoid: str = ""):
     """共享池里挑一个工作区并 claim（记一件交接），返回（工作区会话 key <平台>:<id>，工作区名，交接的聊天频道 parent）；
     没有空位时新建工作区。
     claim 不带 --owner：桥按 claim 请求里的 CC_PROJECT 记谁在做（core/team_workspace_api.go：不是主角色就记成 owner），
@@ -270,7 +270,8 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
           and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
           and (int(w.get("open") or 0) < BUSY
                or (nid and f"{plat}:{w['id']}" == preferred and int(w.get("running_task") or 0) == nid))]  # home：只有平台自己记归属的（自建平台）才有；Discord、飞书空着的谁都能拿
-    ok.sort(key=lambda w: (f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
+    # avoid：换路重开（#2483）不回原工作区：那里会接回上一轮的会话，排到最后，别的都占着才用它
+    ok.sort(key=lambda w: (f"{plat}:{w['id']}" == avoid, f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
     idle_failed = []
     for w in ok:
         c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True, env=env)
@@ -627,7 +628,7 @@ def own_workspace(previous, nid) -> str:
 EXIT_CONFIG = 3
 
 
-def start(path, task, chat, nid, project, answer=None, reassigned=False):
+def start(path, task, chat, nid, project, answer=None, reassigned=False, reroute=False):
     """续做：挑工作区（原来占着的优先，没有空的 pick_pool 会新建或退出）、绑任务板 #nid、叫醒。"""
     dd = getattr(board, "datadir", None)
     if dd and dd.is_chat_denied(project, chat):
@@ -654,8 +655,14 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
                     owner_chat = chat
             if owner_chat:
                 board._park_once(cc_bin(), prev_ws, owner_chat, stop=True)
-    preferred = "" if reassigned else own_workspace(previous, nid)
-    ws, name, parent = (None if reassigned else held(previous, chat)) or pick_pool(chat, task, nid, preferred, project)
+    # 换路重开（board.reject 第二次起理由不同，#2483；resume_answered 在 board.resume 清掉 pause_why 前认出来传进来）：
+    # 挑另一个干净的工作区开新会话，不接上一轮的会话（桥只在原工作区恢复会话）
+    avoid = (own_workspace(previous, nid) or str(previous.get("ws") or "")) if reroute else ""
+    preferred = "" if reassigned or reroute else own_workspace(previous, nid)
+    ws, name, parent = (None if reassigned or reroute else held(previous, chat)) or pick_pool(chat, task, nid, preferred, project, avoid)
+    if reroute:
+        print(f"ws-handoff: #{nid} 换路重开：" + (f"没回原工作区 {avoid.split(':')[-1]}，" if avoid and ws != avoid else
+              "") + (f"别的工作区都占着，仍用原工作区 {name}（会接回上一轮的会话）" if avoid and ws == avoid else f"在 {name} 开新会话"), file=sys.stderr)
     board.update(nid, "已交接", who=f"{name}{_lead_name(project)}", dispatcher=project)
     board.rebind(nid, ws)
     append_skeleton(path, nid)
@@ -748,9 +755,10 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
         if effort:
             it["effort"] = effort
 
+    reroute = str(it.get("pause_why") or "").startswith(board.REROUTE_WHY)  # board.resume 会清掉 pause_why
     board.resume(nid)
     try:
-        start(it["where"], it["what"], it["chat"], nid, target_project, answer, reassigned=reassigned)
+        start(it["where"], it["what"], it["chat"], nid, target_project, answer, reassigned=reassigned, reroute=reroute)
     except SystemExit as e:
         # 叫醒失败：start 已把板退回到续做前一刻；再退回接回前（暂停 / 待验收退回），答复留在交接里注明没送到，
         # 下次接回时照常再走

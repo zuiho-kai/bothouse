@@ -1550,7 +1550,11 @@ func (e *Engine) taskForumExitText(ctx context.Context, p Platform, session stri
 	if ask {
 		return link, rc
 	}
-	e.taskForumRememberResult(hid, headline)
+	// In the background: it takes the lock a board pass holds while it fetches channel history
+	// for every card, and the report must not wait for that (#2474, goroutine dump 12-07 16:06:
+	// the release sat in this call while the pass read history for #2167's card). The next pass
+	// puts the result on the card either way.
+	go e.taskForumRememberResult(hid, headline)
 	return headline + "\n\n" + link, rc
 }
 

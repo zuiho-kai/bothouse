@@ -161,3 +161,21 @@ func TestWizardTeamDefaultsKeepNoGateRouting(t *testing.T) {
 		t.Fatalf("wizard sub identity = %q", got)
 	}
 }
+
+// #2487: a role added by hand (not in the wizard team) that names the team's lead in
+// team_lead_bot joins that team's dir; any other bot id or platform does not.
+func TestWizardTeamOfLead(t *testing.T) {
+	dir := t.TempDir()
+	writeSetupState(t, dir, wizardTwoRoles)
+	if d, ok := WizardTeamOfLead(dir, "discord", "100"); !ok || d != filepath.Join(dir, "team") {
+		t.Fatalf("lead's bot id = %q %v, want the team dir", d, ok)
+	}
+	for _, tc := range []struct{ plat, bot string }{{"discord", "200"}, {"discord", "999"}, {"feishu", "100"}, {"cloud_web", "100"}, {"discord", ""}} {
+		if d, ok := WizardTeamOfLead(dir, tc.plat, tc.bot); ok {
+			t.Errorf("%s/%q joined %q", tc.plat, tc.bot, d)
+		}
+	}
+	if _, ok := WizardTeamOfLead(t.TempDir(), "discord", "100"); ok {
+		t.Error("no wizard state joined a team")
+	}
+}

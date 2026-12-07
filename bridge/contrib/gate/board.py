@@ -86,7 +86,7 @@
   --idle <小时> 写它；所有角色的命令和桥跑的定时都只读它。文件没有 = 开、24 小时；文件坏了 = 不收并警告一行。
   返工汇总和团队板「今天做完」都不算自动收起的记录。
 """
-import json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import difflib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1977,35 +1977,64 @@ def reject(nid, reason, user_change=False):
         rounds = hit.get("reject_reasons") or []
         rounds.append(reason)
         hit["reject_reasons"] = rounds
-        # 返工上限（11-06 用户：评审死循环）：第二次退回不再续做，停下等用户定；ws-handoff --resume 会拒。
+        # 返工上限（11-06 用户：评审死循环）。#2483（用户 12-07 15:29「自动搞，自动批，不要每次我说做」、15:55「可以，做」）：
+        # 第二次起理由不同、交的东西也变了，不再停下等用户，照常续做，ws-handoff --resume 换一个干净工作区开新会话（主角色可同时 --model 换模型、在话里缩小范围）；
+        # 只有同一个理由再打回（同一报错），或连着两轮交回没有实质改动，才停下找用户。
+        handed = _handed_text(hit)
+        prev = hit.get("reject_handed")
+        hit["reject_handed"] = handed[:HANDED_KEEP]
         capped = len(rounds) >= REWORK_CAP
         same = capped and any(same_reason(reason, r) for r in rounds[:-1])
-        if same:
-            # 同一个理由打回第二次（用户 12-01「同一个理由第二次打回，直接转给你定，不再打第三圈」）：
+        stale = capped and not same and prev is not None and no_real_change(prev, handed)
+        if same or stale:
+            # 同一个理由打回第二次（用户 12-01「同一个理由第二次打回，直接转给你定，不再打第三圈」），或连着两轮交回没有实质改动（#2483）：
             # 不再在主角色和工作区之间转圈，直接等用户答复（ask.to=user：任务帖标「等你」并 @ 用户），用户答了照提问接回。
             hit["rework_cap"] = True
             hit.pop("review_rejected", None)
-            hit["ask"] = {"title": f"两次打回同一个理由：{_reason_gist(reason)}", "to": "user", "kind": "成品", "at": _bound_now()}
-            hit["pause_why"] = f"{ASK_WHY}：两次打回同一个理由"
+            title = "连着两轮交回没有实质改动" if stale else "两次打回同一个理由"
+            hit["ask"] = {"title": f"{title}：{_reason_gist(reason)}", "to": "user", "kind": "成品", "at": _bound_now()}
+            hit["pause_why"] = f"{ASK_WHY}：{title}"
         elif capped:
-            hit["rework_cap"] = True
-            hit["pause_why"] = f"{REWORK_CAP_WHY}：" + reason
+            # 理由不同、交的东西也变了：不锁、不问用户，ws-forward 照常续做，换干净工作区（ws-handoff start 的 reroute）
+            hit["pause_why"] = f"{REROUTE_WHY}（第 {len(rounds)} 次）：" + reason
         else:
             hit["pause_why"] = "验收退回：" + reason
         hit["status"] = hit["pause_why"]
         _write(cur)
         event(nid, "rejected", hit, reason)
         snap = dict(hit)
+    # 只有真发出去才说「已发」（#1492 常识：做了才记做过）
+    if stale:
+        return "stale" if _ask_rework_cap(snap, same=True, stale=True) else "stale_unsent"
+    if same:
+        return "same" if _ask_rework_cap(snap, same=True) else "same_unsent"
     if capped:
-        # 只有真发出去才说「已发」（#1492 常识：做了才记做过）
-        if same:
-            return "same" if _ask_rework_cap(snap, same=True) else "same_unsent"
-        return "capped" if _ask_rework_cap(snap) else "capped_unsent"
+        return "reroute"
     return True
 
 
 REWORK_CAP = 2
 REWORK_CAP_WHY = "两轮未过，等用户"
+REROUTE_WHY = "验收退回，换路重开"
+HANDED_KEEP = 4000  # 记下这次被打回的交回正文（前 4000 字），下次打回时比有没有实质改动
+# 两轮交回算「没有实质改动」的门槛：去标点后 difflib 相似度 ≥ 0.9。原样再交一遍、只改几个字是 0.95 以上；
+# 真改了做法、补了新证据的交回，正文段落换掉一大半，在 0.6 以下。
+SAME_HANDED = 0.9
+
+
+def _handed_text(it):
+    """这次被打回的交回正文：交回草稿（<交接>.report.md）去标点；没有返回空。"""
+    try:
+        return _reason_norm(Path(it.get("where") or "").with_suffix(".report.md").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # 没有交接路径（where 空）时 with_suffix 报 ValueError
+        return ""
+
+
+def no_real_change(prev, cur):
+    """两轮交回没有实质改动：两份都在且几乎一样（见 SAME_HANDED）。读不到草稿的不算，照常换路。"""
+    if not prev or not cur:
+        return False
+    return difflib.SequenceMatcher(None, prev[:HANDED_KEEP], cur[:HANDED_KEEP], autojunk=False).ratio() >= SAME_HANDED
 SAME_QUOTE_MIN = 4  # 引号里去标点后至少几个字才算引了同一句：一两个字（「视频」）到处都有，不算
 # 两次理由算「高度相近」的门槛：去标点后的字符 bigram Jaccard ≥ 0.6。
 # 为什么是 0.6：中文没有分词，字符 bigram 是最便宜的近似。主要靠「引了同一句」认同一理由（打回必须引原话，
@@ -2058,20 +2087,23 @@ def _handed_in(it, cap=80):
     """工作区这次交的是什么：交回草稿（<交接>.report.md）第一行，去掉「[report] #N」，截到 cap 字；没有返回空。"""
     try:
         first = Path(it.get("where") or "").with_suffix(".report.md").read_text(encoding="utf-8").strip().splitlines()[0]
-    except (OSError, IndexError):
+    except (OSError, IndexError, ValueError):  # where 空时 with_suffix 报 ValueError
         return ""
     first = re.sub(r"^\s*\[report\]\s*(?:#\d+\s*)?", "", first).strip()
     return first[:cap] + ("…" if len(first) > cap else "")
 
 
-def _ask_rework_cap(it, same=False):
+def _ask_rework_cap(it, same=False, stale=False):
     """第二次退回：交接里记一笔，并在聊天频道发 [ask] 让用户定（失败只写 stderr，不拦退回）。
     same：两次是同一个理由，用问用户通道（send --ask-user，@ 用户），说清理由和工作区交了什么。
     返回 [ask] 真发出去没有。"""
     nid, rounds = it["id"], it.get("reject_reasons") or []
     # 用户只看一两句大白话：哪件活、卡在哪、回什么词（11-29「说人话呀」「那么长是根本不想看」#2138）。
     # 打回原文是验收方写给工作区的内部话，不贴给用户；原文在交接和任务板里，主角色要细说自己讲。
-    if same:
+    if stale:
+        text = (f"「{short(it)}」打回后换路重做，连着两轮交回没有实质改动，我先停下等你。\n"
+                "回「接着改」就接着做，回「就这样」按现在的收。")
+    elif same:
         got = _handed_in(it)
         text = (f"「{short(it)}」两次打回同一个理由：{_reason_gist(rounds[-1])}，"
                 f"工作区交的是：{got or '（交回草稿没找到，见任务帖）'}。要你定：\n"
@@ -2080,7 +2112,8 @@ def _ask_rework_cap(it, same=False):
         text = (f"「{short(it)}」打回两次还没改好，我先停下等你。\n"
                 "回「接着改」就接着做，回「就这样」按现在的收。")
     if it.get("where") and os.path.isfile(it["where"]):
-        tail = "同一个理由，已转用户定，用户答了照提问接回" if same else "ws-handoff --resume 已停用，等用户定"
+        tail = ("连着两轮没有实质改动，已转用户定，用户答了照提问接回" if stale else
+                "同一个理由，已转用户定，用户答了照提问接回" if same else "ws-handoff --resume 已停用，等用户定")
         append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；{tail}。")
     chat, proj = it.get("chat") or it.get("sk") or "", it.get("project") or os.environ.get("CC_PROJECT", "")
     if not chat or not proj:
@@ -2884,10 +2917,12 @@ def main(argv):
                 print("第二次退回、同一个理由：没发给工作区，已在聊天频道问用户定（任务帖标「等你」）；用户答了照提问接回")
             elif got == "same_unsent":
                 print("第二次退回、同一个理由：没发给工作区，任务板已标等用户，但问用户的话没发出去（原文见上面的报错），请你转给用户")
-            elif got == "capped":
-                print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，已在聊天频道发 [ask] 请用户定；ws-handoff --resume 不再续做")
-            elif got == "capped_unsent":
-                print(f"第二次退回：已暂停「{REWORK_CAP_WHY}」，但 [ask] 没发出去（原文见上面的报错），请你转给用户；ws-handoff --resume 不再续做")
+            elif got in ("stale", "stale_unsent"):
+                print("第二次退回、连着两轮交回没有实质改动：没发给工作区，任务板已标等用户" +
+                      ("，已在聊天频道问用户定；用户答了照提问接回" if got == "stale" else "，但问用户的话没发出去（原文见上面的报错），请你转给用户"))
+            elif got == "reroute":
+                print(f"第二次起退回、理由不同：不问用户，「{REROUTE_WHY}」——ws-handoff --resume 找干净工作区开新会话接着做，可加 --model 换模型、在话里缩小范围；"
+                      "同一个理由再打回、或连着两轮没有实质改动才停下找用户")
             else:
                 print("已记录退回问题；用 ws-handoff --resume <编号> <问题> 续办")
         elif cmd == "accepted" and len(argv) == 2:
