@@ -25,10 +25,20 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		return
 	}
 	text, at := w.workspaceLatest(key)
+	if text == "" || isToolStepOnly(text) || !at.After(since) {
+		// #2503 19:2x (user「你这个毫无任何价值」): a line without the workspace's own fresh words
+		// says nothing; skip it rather than post 「工作区还没说话」 or 「在读文件」.
+		slog.Info("team watch: chat progress skipped, no fresh words", "workspace", key, "board", h.Board, "text", text, "at", at)
+		return
+	}
 	if it := w.e.boardItemByID(h.Board); it != nil && strings.TrimSpace(it.Short) != "" {
 		h.Title = it.Short // the board's short name; h.Title is the whole task text
 	}
 	msg := watchChatProgressText(h, text, at, progressed, background, since, now)
+	if !chatProgressOn(w.e.dataDir) {
+		slog.Info("team watch: chat progress held (off)", "workspace", key, "board", h.Board, "text", msg)
+		return
+	}
 	if err := w.sendOwner(p, h, msg); err != nil {
 		slog.Warn("team watch: chat progress not posted", "workspace", key, "board", h.Board, "error", err)
 		return
@@ -306,9 +316,34 @@ func notifyResumeOwnerChat(e *Engine, en TurnJournalEntry) {
 		name = "工作区"
 	}
 	msg := fmt.Sprintf("🔁 #%d 被桥重启打断了一轮（%s），已自动接着做", h.Board, name)
+	if !chatProgressOn(e.dataDir) {
+		slog.Info("turn resume: owner chat notice held (off)", "board", h.Board, "workspace", key)
+		return
+	}
 	if err := newHandoffWatch(e).sendOwner(p, h, msg); err != nil {
 		slog.Warn("turn resume: owner chat notice failed", "board", h.Board, "workspace", key, "error", err)
 		return
 	}
 	slog.Info("turn resume: owner chat told of the restart", "board", h.Board, "workspace", key)
+}
+
+// chatProgressOn: the progress posts of this file go to the chats only while the file
+// <data dir>/team-watch-progress.on exists. User 12-07 19:23「其他进展报告都暂停，纯浪费」「修好再开」:
+// off by default; while off the line that would have gone out is logged (held), so it can be read
+// before turning it on (touch the file; rm it to stop again, no restart).
+func chatProgressOn(dataDir string) bool {
+	if dataDir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dataDir, "team-watch-progress.on"))
+	return err == nil
+}
+
+// isToolStepOnly: text is only a plainToolStep phrase (「在读文件」), not the workspace's own words.
+func isToolStepOnly(text string) bool {
+	switch text {
+	case "在跑命令", "在读文件", "在改文件", "在搜代码", "在派子任务", "在查网页":
+		return true
+	}
+	return strings.HasPrefix(text, "在用工具 ")
 }
