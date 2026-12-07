@@ -26,6 +26,8 @@ GRACE, HALF, FLOOR = 7, 14, 0.3  # 7 天内不降；之后每 14 天减半；最
 _DATE = re.compile(r"(?<![\d-])(?:(20\d\d)-)?(1[0-2]|0?[1-9])-([0-2]?\d|3[01])(?![\d-])")
 _PIN = re.compile(r"用户[^。\n]{0,12}(?:定|原话)|定案|常驻")  # 用户定的、定案：不降（相当于置顶）
 _JUMP = re.compile(r"^\s*(?:[-*]\s*)?(?:→|详见|参见|见)\s*\[\[|^\s*[-*]?\s*\[\[")  # 纯跳转行不当代表行
+_RESULT = re.compile(r"\d+\s*(?:题|秒|%|次|轮|条)|命中|答对|上线|合入|改前|改后|PR\s*#?\d+")  # 实测/结果行
+_CORRECT = re.compile(r"^\s*[-*]?\s*(?:更正|纠正|修正)")  # 更正行（常引用户原话，仍算新结果）
 
 
 def age_days(line, today=None):
@@ -292,6 +294,28 @@ class Index:
                     out.append((p, i))
         return sorted(out, key=lambda x: -x[0])
 
+    def fresh_rep(self, rel, sc=None):
+        """页里 7 天内最新的结果/更正行（#2544）：有实测数字、命中/上线/合入字样，或开头是「更正」。
+        「用户定/原话/定案」行不算结果行（同 _PIN）；同一天取分高、再取靠后。没有返回 None。"""
+        if getattr(self, "_by_page", None) is None:
+            return None
+        best = None
+        for i in self._by_page.get(rel, ()):
+            line = self.lines[i][2]
+            if line.lstrip().startswith("#") or _JUMP.search(line):
+                continue
+            a = lead_age(line)
+            if a is None or a > GRACE:
+                continue
+            if _PIN.search(line) and not _CORRECT.search(line):
+                continue
+            if not (_CORRECT.search(line) or _RESULT.search(line)):
+                continue
+            key = (a, -(sc or {}).get(i, 0.0), -i)
+            if best is None or key < best[0]:
+                best = (key, i)
+        return None if best is None else best[1]
+
     def representative(self, rel, sc):
         """页的代表行：「现状/关键事实」节里日期最新、且和这轮最相关的一行；没有这一节就取页内分最高的一行。
         「用户定/原话/定案」行不算结果行（同 decay 的 _PIN），最新那天里有实测数字的那一行才是今天的结果（#2542）。"""
@@ -310,24 +334,14 @@ class Index:
         return max((i for a, i in cand if a == newest), key=lambda i: sc.get(i, 0.0))
 
     def representatives(self, query, hits):
-        """把每页第一次出现的那行换成这页的代表行（页→段两级召回的第二级）；页级分高过任何单行、却不在名单里的页，补在最前。"""
+        """把每页第一次出现的那行换成这页的代表行（页→段两级召回的第二级）；页里没有现状/关键事实节就原样。
+        只换代表行、不删同页别的命中行，也不往名单前面塞页：241 题回放里删行/塞页会把对题行挤出前 5（#2542 实测）。"""
         if getattr(self, "_by_page", None) is None:
             return hits
         sc, _ = self.scores(query)
-        reps = self.page_reps(query, sc)
-        rep_rels = {self.lines[i][0] for _, i in reps}
         out, seen = [], set()
-        for _, i in reps:
-            h = self.lines[i][:3]
-            if (h[0], h[1]) not in seen:
-                seen.add((h[0], h[1]))
-                out.append(h)
         for h in hits:
-            rel, ln = h[0], h[1]
-            if rel in rep_rels:  # 整页命中：这页只留代表行，不让页内旧口径行抢在前面（#2542）
-                continue
-            if (rel, ln) in seen:
-                continue
+            rel = h[0]
             if rel not in seen:
                 seen.add(rel)
                 i = self.representative(rel, sc)
@@ -336,19 +350,34 @@ class Index:
             out.append(h)
         return out
 
+    def add_reps(self, query, hits):
+        """把每页今天/昨天才测出的代表行插在这页第一行后面（不删原行、不改页序）；只给 age<=1 的，241 题页序不动（#2542）。"""
+        if getattr(self, "_by_page", None) is None:
+            return hits
+        sc, _ = self.scores(query)
+        out, seen = [], set()
+        for h in hits:
+            out.append(h)
+            rel = h[0]
+            if rel in seen:
+                continue
+            seen.add(rel)
+            i = self.representative(rel, sc)
+            if i is None:
+                continue
+            r = self.lines[i][:3]
+            if (r[0], r[1]) == (h[0], h[1]):
+                continue
+            age = lead_age(r[2])
+            if age is not None and age <= 1:
+                out.append(r)
+        return out
+
     def rank(self, query, k=TOP):
         """前 k 行在 self.lines 里的下标（向量合并要按行对上两路名单，vector_search.py）。"""
         sc, body = self.scores(query)
-        cand, reps = [], set()
-        page_reps = self.page_reps(query, sc)
-        rep_rels = {self.lines[i][0] for _, i in page_reps}
-        for p, i in page_reps:
-            if i not in reps:
-                reps.add(i)
-                cand.append((p, i))
-        cand += [(v, i) for i, v in sc.items() if i not in reps and self.lines[i][0] not in rep_rels]
         out, only_head = [], collections.Counter()
-        for _, i in sorted(cand, key=lambda x: (-x[0], x[1])):
+        for i, _ in sorted(sc.items(), key=lambda x: -x[1]):
             if i not in body:  # 只靠帖标题/说明进来的楼，每帖最多 HEAD_ONLY_PER_THREAD 楼（同 ES collapse、搜索引擎同站限条）
                 th = self.thread[i]
                 if only_head[th] >= HEAD_ONLY_PER_THREAD:
@@ -358,7 +387,6 @@ class Index:
             if len(out) >= k:
                 break
         return out
-
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
