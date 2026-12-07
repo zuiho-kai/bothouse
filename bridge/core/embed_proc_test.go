@@ -62,7 +62,8 @@ func setupFakeEmbed(t *testing.T, memMB uint64) (dataDir, base string, calls *[]
 			if err := os.MkdirAll(filepath.Join(venv, "bin"), 0o755); err != nil {
 				return "", err
 			}
-			return "", os.Symlink(py, filepath.Join(venv, "bin", "python"))
+			// a script, not a symlink: /usr/bin/python3 is an xcrun shim that looks itself up by the name it was run as
+			return "", os.WriteFile(filepath.Join(venv, "bin", "python"), []byte("#!/bin/sh\nexec '"+py+"' \"$@\"\n"), 0o755)
 		}
 		return "", nil
 	}
