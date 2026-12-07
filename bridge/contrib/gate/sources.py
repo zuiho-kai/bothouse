@@ -38,6 +38,49 @@ def cites(line):
     return [x[1:] for x in sorted(out)]
 
 
+# 桥和 Claude Code 往会话记录里塞的系统块，不是人说的话（#2442：附的原对话里混进 <task-notification>、「队友状态」）。
+# 整条都不是人说的（Claude Code 自己注入的）：同 hooks/lessons.py _NOT_USER_HEAD / _NOT_USER_ANY
+NOT_SAID_HEAD = ("<task-notification>", "<command-name>", "<command-message>", "<local-command-",
+                 "Stop hook feedback", "This session is being continued from a previous conversation")
+NOT_SAID_ANY = ("[SYSTEM NOTIFICATION - NOT USER INPUT]", "<task-notification>")
+# 桥每轮发给角色的消息 = 前面一串附带块（身份段、规矩、wiki 推荐、队友状态、交接、频道补漏）+ 这条消息本身。
+# 这条消息本身从最后一个「这轮的消息」小标题后开始（桥 core 的 gate.go / backfill.go 写的，同 llmwiki/ingest.py speakers 认的那些）；
+# 没有这类小标题的，从 [bothouse sender_id=…] 那行后面开始，再去掉「（…）」开头的附带块（到空行为止）和交接块。
+LATEST_HEAD = re.compile(r"(?m)^（(?:最新，回这条|之前没回复的消息|定时任务，回这条|只 @ 了你|以下是补充信息)[^）\n]{0,80}）[ \t]*$")
+SENDER_LINE = re.compile(r"(?m)^\[bothouse sender_id=[^\n]*\][ \t]*$")
+CURRENT_LINE = re.compile(r"(?m)^\[Current request and context\][ \t]*$")  # 旧版桥（10 月）的消息起点
+# 有这些段就是桥发的整包（同 ingest.py BRIDGE_PREAMBLE 的开头；旧版桥前面还有进度频道、cc-connect 说明）
+PREAMBLE = re.compile(r"(?m)^(?:\[(?:Task lifecycle|Bridge identity — current responder|Public progress channel|Task progress journal)\]"
+                      r"|Before answering, follow these project-level instructions)")
+SCHEDULED = "[系统定时消息，不是用户发的。"  # 桥给定时、看门消息加的尾注：整条是系统发的
+NOTE_LINE = re.compile(r"(?m)^（(?:用户这条明确 @ 了你|队友 [^ ）]{1,20} 报错了)[^\n]*）[ \t]*\n?")  # 桥在消息前加的一行提示（同 ingest.py）
+SIDE_BLOCK = re.compile(r"(?ms)^（(?:队友状态|可能相关的 wiki|你的记忆 wiki 目录页|我的小日子|频道里你上次看到|本频道进展总结)[^\n]*\n.*?(?:^[ \t]*$|\Z)")
+HANDOFF = re.compile(r"(?ms)^（新会话。.*^（交接结束）[ \t]*$")
+
+
+def said(r):
+    """这条记录里人真说的话：发出去的原样；发进来的去掉桥和 Claude Code 加的系统块，整条都是系统块的回 ""。"""
+    t = r.get("text") or ""
+    if r.get("dir") != "in":
+        return t
+    head = re.sub(r"^\s*(<system-reminder>\s*)?", "", t[:300])
+    if head.startswith(NOT_SAID_HEAD) or any(m in t[:300] for m in NOT_SAID_ANY) or SCHEDULED in t:
+        return ""
+    last = None
+    for last in LATEST_HEAD.finditer(t):
+        pass
+    if last:
+        t = t[last.end():]
+    else:
+        m = SENDER_LINE.search(t) or CURRENT_LINE.search(t)
+        if m:
+            t = t[m.end():]
+        elif PREAMBLE.search(t[:3000]):  # 桥发的整包却找不到消息从哪开始：分不清，整条不要
+            return ""
+        t = SIDE_BLOCK.sub("", HANDOFF.sub("", t))
+    return NOTE_LINE.sub("", t).strip()
+
+
 def _records(path):
     recs = []
     try:
@@ -95,10 +138,23 @@ def window(sid, day, quote):
         for i, r in enumerate(recs):
             if day and not sid and day != (r.get("ts") or "")[5:10]:
                 continue  # 频道引文按日子先筛（ts 是 UTC，跨零点的漏掉就漏掉，不猜时区）
-            if q in _norm(r.get("text")):
-                lo, hi = max(0, i - TURNS), min(len(recs), i + TURNS + 1)
-                return [(_who(x), (x.get("ts") or "")[5:16].replace("T", " "), _clip(x.get("text"), quote if x is r else ""))
-                        for x in recs[lo:hi]]
+            if q in _norm(r.get("text")) and q in _norm(said(r)):  # 引文只在系统块里（交接、频道补漏的抄件）的不算
+                # 前后各取 TURNS 条人说的话：整条是系统块的跳过（#2442）。只清洗用到的几条，不整文件清（整文件清慢三倍）
+                before, after = [], []
+                for j in range(i - 1, -1, -1):
+                    if len(before) >= TURNS:
+                        break
+                    t = said(recs[j])
+                    if t:
+                        before.insert(0, (recs[j], t))
+                for j in range(i + 1, len(recs)):
+                    if len(after) >= TURNS:
+                        break
+                    t = said(recs[j])
+                    if t:
+                        after.append((recs[j], t))
+                return [(_who(x), (x.get("ts") or "")[5:16].replace("T", " "), _clip(t, quote if x is r else ""))
+                        for x, t in before + [(r, said(r))] + after]
     return []
 
 
