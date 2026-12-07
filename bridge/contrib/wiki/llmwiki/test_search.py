@@ -33,6 +33,18 @@ class T(unittest.TestCase):
         self.assertEqual(S.toks("代理端口 Clash 7890 a 12 中"),
                          ["代理", "理端", "端口", "clash", "7890"])
 
+    def test_current_lines_rank_before_old_and_catalog_lines_but_all_still_appear(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "infra/README.md", "x")
+            put(d, "infra/a.md", PAGE.format(name="a", desc="a", body="- 存储盘地址 192.168.1.5") + "## 历史\n- 存储盘地址 192.168.1.9 旧值\n")
+            put(d, "infra/b.md", PAGE.format(name="b", desc="b", body="- 手册 nas-doc（2026-11-01 夜里起草）：存储盘地址 192.168.1.5"))
+            idx = S.Index(d)
+            hits = [(r, t) for r, _, t in idx.search("存储盘地址", k=10)]
+            self.assertEqual(len(hits), 3)  # nothing dropped
+            self.assertEqual(hits[0][0], "infra/a.md")
+            self.assertIn("192.168.1.5", hits[0][1])
+            self.assertIn("旧值", hits[-1][1] + hits[-2][1])
+
     def test_skip_rules_and_subdomain(self):
         with tempfile.TemporaryDirectory() as d:
             for f in ("MEMORY.md", "log.md", "CLAUDE.md"):

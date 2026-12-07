@@ -92,6 +92,12 @@ def toks(text):
 FUZZY_MAX_EXPANSIONS = 50
 MORE_LINES = 3  # 同页另露几行：同 ES highlight number_of_fragments 默认 5 的量级，这里一行一条、留 3 条不挤占别的页
 JUMP_BOOST = 0.5
+# ⑤ 先后（只调排序，行都还在）：现状、关键事实节里的行是现行说法，乘 NOW_BOOST；【旧】行（历史节、写着「曾以为…→」的）和
+#    手册目录行（「- 手册 X（…夜里起草）」、手册目录/下架页）乘 OLD_BOOST，排到现状行后面。12-08 回放 8 个口语问题，
+#    前 5 条有答案的只有 4 个：目录行和旧行挤在答案前面（NAS 地址的 nas.md:22 排第 6）。
+NOW_BOOST, OLD_BOOST = 1.3, 0.5
+NOW_HEADS = ("现状", "关键事实")
+_CATALOG = re.compile(r"^[\s>*-]*(?:【旧】)?[\s>*-]*手册\s+[\w.-]+（")
 SYNONYMS = "synonyms.txt"
 _CJK = re.compile(r"[一-鿿]+")
 _LATIN = re.compile(r"[a-z][a-z0-9_.\-]{1,}")
@@ -177,7 +183,7 @@ class Index:
     def __init__(self, root=WIKI, scored=False):
         self.root = Path(root)
         self.scored = bool(scored and forum_scores)
-        self.lines, self.desc = [], {}
+        self.lines, self.desc, self.weight = [], {}, []
         for rel, txt in _pages(self.root):
             start = 0
             if txt and txt[0] == "---":
@@ -187,9 +193,17 @@ class Index:
                         break
             m = re.search(r"^description:\s*(.+)$", "\n".join(txt[:start]), re.M)
             self.desc[rel] = m.group(1).strip().strip('"') if m else ""
+            sec, fence = "", False
+            catalog_page = "manuals-catalog" in rel or rel.endswith("archived-manuals.md")
             for k in range(start, len(txt)):
+                if txt[k].lstrip().startswith("```"):
+                    fence = not fence
+                elif not fence and (m := re.match(r"##\s+(.*)", txt[k])):
+                    sec = re.sub(r"[（(].*", "", m.group(1)).strip()
                 if len(txt[k].strip()) >= MIN_LINE:
                     self.lines.append((rel, k + 1, txt[k], toks(txt[k])))
+                    old = sec in OLD_HEADS or OLD_LINE.search(txt[k]) or catalog_page or _CATALOG.match(txt[k])
+                    self.weight.append(OLD_BOOST if old else NOW_BOOST if sec in NOW_HEADS else 1.0)
         n = max(len(self.lines), 1)
         self.avg = sum(len(l[3]) for l in self.lines) / n or 1
         self.inv = collections.defaultdict(list)
@@ -246,6 +260,7 @@ class Index:
         for i in sc:
             if _JUMP.search(self.lines[i][2]):
                 sc[i] *= JUMP_BOOST
+            sc[i] *= self.weight[i]
         return sc
 
     def rank(self, query, k=TOP):
