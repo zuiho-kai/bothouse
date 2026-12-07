@@ -221,7 +221,7 @@ type teamWorkspaceState struct {
 	Tasks map[int]TeamTask `json:"tasks,omitempty"`
 }
 
-const teamWorkspaceStateVersion = 3
+const teamWorkspaceStateVersion = 4
 
 // teamWorkspaceMigrateStrayParents drops ownership records held by a channel no handoff ever
 // came from. A Parents key is written by a claim, so it should always be a chat that handed
@@ -268,7 +268,25 @@ func teamWorkspaceMigrateOwners(st *teamWorkspaceState) bool {
 	if st.Version < 3 {
 		changed = teamWorkspaceMigrateStrayParents(st) || changed
 	}
+	if st.Version < 4 {
+		changed = teamWorkspaceMigrateHandoffOwners(st) || changed
+	}
 	st.Version = teamWorkspaceStateVersion
+	return changed
+}
+
+// teamWorkspaceMigrateHandoffOwners names the owner of each unfinished handoff claimed without
+// one: the primary role at the claim, which is its Sender (ClaimTeamWorkspaceTask).
+func teamWorkspaceMigrateHandoffOwners(st *teamWorkspaceState) bool {
+	changed := false
+	for _, list := range st.Handoffs {
+		for i := range list {
+			if h := &list[i]; h.Closed.IsZero() && h.Owner == "" && h.Sender != "" {
+				h.Owner, changed = h.Sender, true
+				slog.Info("team workspace: handoff owner recorded", "board", h.Board, "owner", h.Owner)
+			}
+		}
+	}
 	return changed
 }
 
@@ -443,7 +461,7 @@ func loadTeamWorkspacesLocked(path string) (*teamWorkspaceState, error) {
 	}
 	teamWorkspaceCacheLocked(path, st, raw)
 	if migrated {
-		slog.Info("team workspace: state upgraded to single owner; finished workspaces are free", "path", path)
+		slog.Info("team workspace: state upgraded", "path", path, "version", st.Version)
 		if err := saveTeamWorkspacesLocked(path, st); err != nil {
 			slog.Warn("team workspace: save upgraded state", "path", path, "error", err)
 			// The save put the cache back to the file as read; use that.
@@ -1456,6 +1474,16 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 		}
 	}
 	platform, _, _ := strings.Cut(chat, ":")
+	if taskOwner == "" {
+		// Recorded, not left to mean "the primary role": a later role switch would move the task to
+		// the new lead, and the role working it could not hand it back (#2516, 12-07 20:38).
+		taskOwner = e.name
+		if m, ok := e.lookupReadyPlatform(platform).(SelfMentioner); ok {
+			if id := watchOwnerID(m.SelfMention()); id != "" {
+				taskOwner = id
+			}
+		}
+	}
 	if wait := worker.capacityWait(worker.admissionQuotaScope(worker.agent, chat, platform+":"+wsID)); wait > 0 {
 		slog.Warn("team workspace claim: project model cooling, task not handed off",
 			"chat", chat, "workspace", wsID, "project", worker.name, "cooling_for", wait)
