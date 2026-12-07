@@ -2039,6 +2039,13 @@ func projectTeamStatus(dataDir string, proj config.ProjectConfig) (dir, name str
 	}
 	dir, wizardName, lead, ok := core.WizardTeamDefaults(dataDir, proj.Name)
 	if !ok {
+		// a role added by hand that names a wizard team's lead in team_lead_bot is in that team (#2487)
+		for _, pc := range proj.Platforms {
+			lb, _ := pc.Options["team_lead_bot"].(string)
+			if d, in := core.WizardTeamOfLead(dataDir, pc.Type, strings.TrimSpace(lb)); in && !pc.Disabled {
+				return d, proj.TeamName, proj.TeamStatusInject
+			}
+		}
 		return "", proj.TeamName, proj.TeamStatusInject
 	}
 	name = proj.TeamName
