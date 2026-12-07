@@ -70,7 +70,7 @@ func TestStuckItemWakesLeadWithoutPost(t *testing.T) {
 		t.Fatalf("stuck is still not a ②: %q", s)
 	}
 	st := &teamChatState{}
-	if !e.wakeStuckLeads(st, []teamTaskBoardItem{stuck}, now) || e.wakeStuckLeads(st, []teamTaskBoardItem{stuck}, now) {
+	if !wakeLeadRound(e, st, []teamTaskBoardItem{stuck}, now) || wakeLeadRound(e, st, []teamTaskBoardItem{stuck}, now) {
 		t.Fatal("stuck wakes the lead once")
 	}
 	if len(*calls) != 1 || (*calls)[0].chat != chat || (*calls)[0].board != 42 || !strings.Contains((*calls)[0].prompt, "工作区1") {
@@ -78,7 +78,7 @@ func TestStuckItemWakesLeadWithoutPost(t *testing.T) {
 	}
 	rebound := stuck
 	rebound.Bound = "b2" // handed out again and stuck again: woken again
-	e.wakeStuckLeads(st, []teamTaskBoardItem{rebound}, now)
+	wakeLeadRound(e, st, []teamTaskBoardItem{rebound}, now.Add(watchCheckAfter()))
 	if len(*calls) != 2 {
 		t.Fatalf("new binding: woken again, got %d", len(*calls))
 	}
@@ -149,5 +149,35 @@ func TestKeepRunningWakesLeadOnceWhenWorkRunsOut(t *testing.T) {
 	step(nil, now.Add(time.Hour))
 	if len(*calls) != 0 {
 		t.Fatalf("keep_running = false: no wake, got %+v", *calls)
+	}
+}
+
+// #2510: a chat is followed as a whole: its stuck items are one lead turn, what turns up within
+// the same window waits for the next round, and another chat has its own round.
+func TestLeadRoundOneTurnPerChat(t *testing.T) {
+	calls := captureLeadAutowake(t)
+	e, st := &Engine{ctx: context.Background()}, &teamChatState{}
+	now := time.Date(2026, 12, 7, 18, 0, 0, 0, time.Local)
+	mk := func(id int, chat string) teamTaskBoardItem {
+		return teamTaskBoardItem{ID: id, Short: "活", WS: "discord:ws", wsName: "工作区1", wsStuckWhy: "看门催促无进展", Bound: "b", own: chat}
+	}
+	items := []teamTaskBoardItem{mk(1, "discord:c1"), mk(2, "discord:c1"), mk(3, "discord:c1"), mk(9, "discord:c2")}
+	wakeLeadRound(e, st, items, now)
+	if len(*calls) != 2 {
+		t.Fatalf("one turn per chat, got %+v", *calls)
+	}
+	for _, c := range *calls {
+		if c.chat == "discord:c1" && (!strings.Contains(c.prompt, "#1【") || !strings.Contains(c.prompt, "#2【") || !strings.Contains(c.prompt, "#3【") || strings.Contains(c.prompt, "#9")) {
+			t.Fatalf("c1 prompt = %q", c.prompt)
+		}
+	}
+	items = append(items, mk(4, "discord:c1"))
+	wakeLeadRound(e, st, items, now.Add(time.Minute))
+	if len(*calls) != 2 {
+		t.Fatal("within the window: no second turn")
+	}
+	wakeLeadRound(e, st, items, now.Add(watchCheckAfter()))
+	if len(*calls) != 3 || (*calls)[2].board != 4 {
+		t.Fatalf("next round names the new one: %+v", *calls)
 	}
 }
