@@ -81,7 +81,12 @@ func quotaResetTime(raw string, now time.Time) (time.Time, bool) {
 		raw = raw[:i]
 	}
 	local := now.In(loc)
-	for _, layout := range []string{"Jan 2, 3pm", "Jan 2, 3:04pm", "Jan 2 at 3pm", "Jan 2 at 3:04pm", "3pm", "3:04pm", "15:04"} {
+	for _, layout := range []string{
+		"Jan 2, 3pm", "Jan 2, 3:04pm", "Jan 2, 3 PM", "Jan 2, 3:04 PM", "Jan 2, 3 pm", "Jan 2, 3:04 pm",
+		"Jan 2 at 3pm", "Jan 2 at 3:04pm", "Jan 2 at 3 PM", "Jan 2 at 3:04 PM", "Jan 2 at 3 pm", "Jan 2 at 3:04 pm",
+		"3pm", "3:04pm", "3 PM", "3:04 PM", "3 pm", "3:04 pm",
+		"15:04",
+	} {
 		at, err := time.ParseInLocation(layout, raw, loc)
 		if err != nil {
 			continue
