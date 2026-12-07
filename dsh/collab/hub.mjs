@@ -64,8 +64,11 @@ export class Hub {
     const id = this.store.leadId(roomId);
     // #321: an external chat bot never takes a channel's default messages.
     const members = this.routableIn(roomId).filter(m => !m.external);
-    if (id === null) return members.length === 1 ? members[0] : undefined;
-    return members.find(member => member.id === id);
+    const chosen = id === null ? (members.length === 1 ? members[0] : undefined) : members.find(member => member.id === id);
+    // #2226: a member whose CLI is not logged in (需登录) cannot answer; a logged-in member here takes its
+    // default messages. With none, it stays the one called: the gateway then says how to log in (cloudweb onNew).
+    if (chosen?.login) return members.find(m => !m.login) ?? chosen;
+    return chosen;
   }
 
   /** UI-only fallback; message routing uses defaultReplyIn() (sent to the bridge as default_reply), delegation uses primaryIn(). */

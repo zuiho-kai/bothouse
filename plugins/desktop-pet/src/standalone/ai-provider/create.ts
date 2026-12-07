@@ -6,6 +6,7 @@
  * @module dsh-pet/src/standalone/ai-provider/create
  */
 import { type StandaloneLogger } from '../context.ts';
+import { settingsDicts } from '../../locales/settings/index.ts';
 import { createAiConfig, type StandaloneAiPublicSettings } from '../ai-config.ts';
 import type { AiRuntime, AiStore, StandaloneAiDependencies, StandaloneAiService } from './types.ts';
 import { PROVIDER } from './limits.ts';
@@ -92,14 +93,14 @@ export function createStandaloneAi(
     saveSettings: (input) => saveSettings(runtime, store, input),
     isReady: () => runtime.ready(),
     balanceAuth: () => ({ provider: store.current().balanceProvider, apiKey: store.current().apiKey }),
-    testConnection: (input) =>
+    testConnection: (input, language = 'zh') =>
       runtime.disposed
-        ? Promise.resolve({ ok: false, message: '服务已关闭' })
-        : testAiConnection(runtime.fetcher, store.current(), input),
-    discoverModels: (input) =>
+        ? Promise.resolve({ ok: false, message: settingsDicts[language].aiServiceClosed })
+        : testAiConnection(runtime.fetcher, store.current(), input, language),
+    discoverModels: (input, language = 'zh') =>
       runtime.disposed
-        ? Promise.resolve({ ok: false, code: 'input', message: '服务已关闭' })
-        : discoverModels(runtime.fetcher, store.current(), input),
+        ? Promise.resolve({ ok: false, code: 'input', message: settingsDicts[language].aiServiceClosed })
+        : discoverModels(runtime.fetcher, store.current(), input, language),
     queryBalance: async () =>
       runtime.disposed
         ? { ok: false, provider: '', reason: 'unsupported' }

@@ -163,7 +163,9 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
       <button type="button" className={css.taskBoardTrigger} aria-label={t('taskBoardOpen')} aria-haspopup={wide && dock != null ? undefined : 'dialog'} aria-expanded={opened} onClick={() => { if (docked) { close(); return } setSelectedTab((BOARD_TABS.find(tab => tab.groups.length > 0 && scopedTasks.some(task => inTab(tab, task))) ?? BOARD_TABS.find(tab => tab.initial)!).id); setOpened(true) }}>
         <span>{t('taskBoard')}</span>
         <span className={css.taskBoardSummary}>{all === 0 ? t('taskBoardNoTasks') : t('taskBoardSummary', { decide: String(groupCount('decide')), working: String(groupCount('working')) })}</span>
-        <span aria-hidden="true">›</span>
+        {/* #2422 认可稿 .tabs em「任务板 3」：顶栏页签只显示等你定 + 在做的件数（摘要在顶栏里本来就藏着）。 */}
+        {groupCount('decide') + groupCount('working') > 0 && <em className={css.taskBoardCount} aria-hidden="true">{groupCount('decide') + groupCount('working')}</em>}
+        <span className={css.taskBoardChevron} aria-hidden="true">›</span>
       </button>
       {docked && createPortal(
         // Side by side: no backdrop, no focus trap, the chat stays usable; Escape or × closes.

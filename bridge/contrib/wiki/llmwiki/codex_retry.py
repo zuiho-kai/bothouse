@@ -152,4 +152,16 @@ def run(invoke, models, remaining, round_seconds, log, reset=None):
             if ok or getattr(out, "reason", None) in ("budget_exhausted", "cancelled"):
                 return ok, out, cost, tid, model
             log(f"{model} failed: {out[-200:]}")
+            if model_unavailable(out):
+                break  # this model has no channel at all: retrying it only burns the round, the next model may have one
     return ok, out, cost, tid, models[-1]
+
+
+# The relay answers a model it has no channel for with 503 「分组 auto 下模型 X 无可用渠道」; 12-04 gpt-6-luna said
+# so on every call for hours while gpt-6.1-sol answered. A retry of the same model can't get a channel, so the
+# user's 「重试 3次不行就换模型」 moves to the next model at once for this answer.
+NO_CHANNEL = re.compile(r"无可用渠道|no available channel|model_not_found|model not found", re.I)
+
+
+def model_unavailable(out):
+    return bool(NO_CHANNEL.search(str(out or "")))

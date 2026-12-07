@@ -41,7 +41,8 @@ async function loadConfig() {
   // 接口统一 200 + 实体：失败时状态码仍是 200，得看体里的 ok。
   if (merged && merged.ok === false) throw new Error('config ' + String(merged.reason ?? 'failed'));
   return {
-    pets: S.flattenConfigPets(merged),
+    pets: S.flattenConfigPets(merged, CONFIG.systemLanguage),
+    menuText: S.getMenuText(merged.main?.locale, CONFIG.systemLanguage),
     // 拖拽抛掷物理参数（顶层全局，所有宠物共用；合并器已填内置默认）
     physics: (merged && merged.main && merged.main.physics) || S.DEFAULT_PHYSICS,
     // 抛掷锁定在当前屏幕（根字段；合并器已填内置默认 false）

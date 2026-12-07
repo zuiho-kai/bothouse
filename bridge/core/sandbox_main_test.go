@@ -31,6 +31,12 @@ func TestMain(m *testing.M) {
 	// #134: every temporary-error re-send (at capacity included) waits a backoff step first; tests
 	// would sit out the live 15s, so they use 1ms unless they set their own.
 	rateLimitBackoffBase = time.Millisecond
+	// #2195: the download-source probe reaches GitHub; tests never do, GitHub goes first unless a test says so.
+	githubSlow = func() bool { return false }
+	// the handback precheck asks gh about PR checks; tests never do, a test that needs it stubs it.
+	reportPRChecks = func(context.Context, string) ([]prCheck, error) {
+		return nil, errors.New("no gh in core tests")
+	}
 	// #2078: the DSH web self-heal reads this machine's real listeners. A test only ever looks for its
 	// own fake hosts, so it sees the ports this test process serves or has claimed — never another
 	// service on the Mac (FutuOpenD's login console took the probes as account and password).

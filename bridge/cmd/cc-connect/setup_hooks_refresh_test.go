@@ -28,6 +28,14 @@ func TestSetupModeRefreshesInstalledHookScripts(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooksDir := core.AgentHooksDir(dataDir)
+	// #2263: the vendored tomli must keep its package layout (the installer used to flatten every
+	// embedded file into hooks/), or Python 3.9 cannot read the reply-check switch.
+	for _, name := range []string{"third_party/tomli/__init__.py", "third_party/tomli/_parser.py",
+		"third_party/tomli/_re.py", "third_party/tomli/_types.py"} {
+		if _, err := os.Stat(filepath.Join(hooksDir, filepath.FromSlash(name))); err != nil {
+			t.Fatalf("installed hook script %s: %v", name, err)
+		}
+	}
 	guard := filepath.Join(hooksDir, "bash-guard.py")
 	stale := []byte("# the guards of the release that installed them\n")
 	if err := os.WriteFile(guard, stale, 0o755); err != nil {

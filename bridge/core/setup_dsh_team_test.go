@@ -35,7 +35,8 @@ print(json.dumps(ctxsvc.context({"key": "k", "text": "在吗", "bot": sys.argv[2
 	return string(out)
 }
 
-// Only DSH set up: no team file yet, so one is made; the first member is the lead and gets the playbook by its id.
+// Only DSH set up: no team file yet, so one is made; the first member is the lead. Every member gets the playbook
+// (#2255: it is for whoever replies, not only the lead).
 func TestDSHMembersGateTeamNewFileLeadGetsPlaybook(t *testing.T) {
 	data := t.TempDir()
 	members := []DSHImportedMember{{DSHMember: DSHMember{Name: "鲸"}, ID: "m-k3x9q2"}, {DSHMember: DSHMember{Name: "Juzi"}, ID: "juzi"}, {DSHMember: DSHMember{Name: "x"}}}
@@ -60,12 +61,13 @@ func TestDSHMembersGateTeamNewFileLeadGetsPlaybook(t *testing.T) {
 	if !gateContextPlaybook(t, data, "dsh:m-k3x9q2") {
 		t.Fatal("the DSH lead got no playbook")
 	}
-	if gateContextPlaybook(t, data, "dsh:juzi") {
-		t.Fatal("a sub got the playbook")
+	if !gateContextPlaybook(t, data, "dsh:juzi") {
+		t.Fatal("a sub got no playbook")
 	}
 }
 
-// A team file from the bridge wizard: DSH members are added as subs; switched to lead, one gets the playbook.
+// A team file from the bridge wizard: DSH members are added as subs; the playbook reaches members before and after
+// a lead switch (#2255).
 func TestDSHMembersGateTeamMergeSwitchedLeadGetsPlaybook(t *testing.T) {
 	data := t.TempDir()
 	team := map[string]any{"lead": map[string]any{"name": "橘", "aliases": []string{"juzi"}, "id": "111"},
@@ -80,16 +82,16 @@ func TestDSHMembersGateTeamMergeSwitchedLeadGetsPlaybook(t *testing.T) {
 	if !strings.Contains(string(b), `"m-k3x9q2"`) || !strings.Contains(string(b), `"codex"`) || !strings.Contains(string(b), `"橘"`) {
 		t.Fatalf("gate-team.json = %s", b)
 	}
-	if gateContextPlaybook(t, data, "dsh:m-k3x9q2") {
-		t.Fatal("a sub got the playbook before the switch")
+	if !gateContextPlaybook(t, data, "dsh:m-k3x9q2") {
+		t.Fatal("a sub got no playbook before the switch")
 	}
 	// the collab plugin's LeadState writes the member id (dsh/collab/lead-state.mjs)
 	_ = os.WriteFile(filepath.Join(data, "lead.json"), []byte(`{"lead": "m-k3x9q2", "name": "鲸", "at": "10-26 03:00:00"}`), 0o600)
 	if !gateContextPlaybook(t, data, "dsh:m-k3x9q2") {
 		t.Fatal("the DSH member made lead got no playbook")
 	}
-	if gateContextPlaybook(t, data, "") {
-		t.Fatal("the old lead still got the playbook")
+	if !gateContextPlaybook(t, data, "") {
+		t.Fatal("the old lead lost the playbook")
 	}
 }
 
@@ -115,8 +117,8 @@ func TestDSHMembersSurviveDiscordWizard(t *testing.T) {
 	if !strings.Contains(string(b), `"kind": "dsh"`) && !strings.Contains(string(b), `"kind":"dsh"`) {
 		t.Fatalf("gate-team.json = %s", b)
 	}
-	if gateContextPlaybook(t, dir, "dsh:juzi") {
-		t.Fatal("the DSH member juzi got the bridge lead's playbook")
+	if !gateContextPlaybook(t, dir, "dsh:juzi") { // #2255: every member gets the playbook, lead or not
+		t.Fatal("the DSH member juzi got no playbook")
 	}
 }
 

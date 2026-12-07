@@ -8,6 +8,78 @@ import json, os, re, sqlite3, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+# never the real home: ingest/manuals read HOME and WIKI_DIR at import, so both point at a temp dir before the import,
+# and a guard fails the test at once if anything still writes under the real home or starts a real model CLI
+import pwd
+REAL_HOME = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+_HOME = tempfile.mkdtemp(prefix="ingest-test-home-")
+os.environ.update({"HOME": _HOME, "WIKI_DIR": os.path.join(_HOME, "wiki"),
+                   "MANUALS_SKILLS": os.path.join(_HOME, "skills"), "MANUALS_LINKS": os.path.join(_HOME, "links"),
+                   "MANUALS_STATE": os.path.join(_HOME, "manuals.json"), "MANUALS_WIKI": os.path.join(_HOME, "wiki"),
+                   "MANUALS_MAPS": os.path.join(_HOME, "codemaps"),
+                   "MANUALS_PENDING_DIR": os.path.join(_HOME, "pending")})
+_OK = tuple(os.path.realpath(d) + os.sep for d in (_HOME, tempfile.gettempdir()))
+_WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+
+
+def _fd_dir(fd):
+    """Directory an open dir_fd points at (shutil.rmtree removes by name relative to one)."""
+    try:
+        import fcntl
+        if hasattr(fcntl, "F_GETPATH"):  # macOS
+            return os.fsdecode(fcntl.fcntl(fd, fcntl.F_GETPATH, b"\0" * 1024)).rstrip("\0")
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+
+
+def _real_home(path, dir_fd=None):
+    if isinstance(path, int):
+        return False
+    path = os.fsdecode(path)
+    if isinstance(dir_fd, int) and not os.path.isabs(path):
+        base = _fd_dir(dir_fd)
+        if base is None:
+            return False
+        path = os.path.join(base, path)
+    path = os.path.realpath(path)
+    return (path + os.sep).startswith(REAL_HOME + os.sep) and not path.startswith(_OK) and "__pycache__" not in path
+
+
+BREACHES = []  # every blocked write/launch; the run exits 1 if any happened, even when the code under test swallowed the error
+
+
+def _breach(msg):
+    BREACHES.append(msg)
+    raise PermissionError(msg)
+
+
+def _model_cli(argv0):
+    """codex/claude that is not a fake in a temp dir (tests may put a fake one on PATH)."""
+    name = os.fsdecode(str(argv0))
+    if os.path.basename(name) not in ("codex", "claude"):
+        return False
+    where = name if os.sep in name else (__import__("shutil").which(name) or name)
+    return not os.path.realpath(where).startswith(_OK)
+
+
+def _guard(event, args):
+    if event == "open":
+        path, mode, flags = args
+        if (any(c in (mode or "") for c in "wax+") or (flags or 0) & _WRITE) and _real_home(path):
+            _breach(f"test wrote under the real home: {path}")
+    elif event in ("os.remove", "os.rename", "os.replace", "os.mkdir", "os.rmdir", "shutil.rmtree", "shutil.move"):
+        two = event in ("os.rename", "os.replace")
+        fd = lambda i: args[i] if len(args) > i else None  # os.remove/rmdir(path, dir_fd), mkdir(path, mode, dir_fd), rename(src, dst, src_fd, dst_fd)
+        if _real_home(args[0], fd(2 if two or event == "os.mkdir" else 1)) or (two and _real_home(args[1], fd(3))):
+            _breach(f"test {event} under the real home: {args[:2]}")
+    elif event == "subprocess.Popen":
+        argv = args[1] if isinstance(args[1], (list, tuple)) else [args[1] or args[0]]
+        if argv and _model_cli(argv[0]):
+            _breach(f"test started a real model CLI: {list(argv[:3])}")
+
+
+sys.addaudithook(_guard)
 # never the real session record: a test that reaches sessionlog.sync() reads and writes a temp store
 os.environ["AGENT_SESSIONS_DIR"] = tempfile.mkdtemp(prefix="sessionlog-test-")
 os.environ["WIKI_BRIDGE_CONFIG"] = "/nonexistent-bridge-config"  # the four fallback bots, not the machine's roster
@@ -36,7 +108,7 @@ def put_lint(bin_dir):
 
 
 def tearDownModule():
-    subprocess.run(["rm", "-rf", _LOG_DIR])
+    subprocess.run(["rm", "-rf", _LOG_DIR, _HOME])
 
 
 import lint
@@ -109,6 +181,211 @@ class Fake(unittest.TestCase):
         sh(self.w, "git", "add", "-A")
         sh(self.w, "git", "commit", "-qm", msg)
         return subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.w, capture_output=True, text=True).stdout.strip()
+
+
+H3 = """---
+name: h3
+description: fixture
+---
+# H3 本机出视频
+
+## 现状
+- H3 原版 11-29 重下后能出片，入口 ~/ai/h3/h3batch.sh，每镜 77–94 秒。
+- FastH3 蒸馏版本机能跑，四步出 5 秒。
+- SANA-WM 只出图不出视频。
+
+## 关键事实
+- 权重在 ~/ai/h3/weights，共 41 GB。
+- 测速基线：M3 Ultra 单镜 77 秒。
+- Metal 引擎比 MPS 快 18%。
+
+## 历史
+- 11-20 以为 H3 不能出片。
+"""
+
+
+def h3_tagged(split_at=None):
+    """ai/h3.md 落过帖：整页一帖（结论 = 第一条现状楼）；split_at = n 时前 n 楼一帖、其余一帖。"""
+    import forum_rules
+    ls = H3.split("\n")
+    fl = [("ai/h3.md", f["ln"]) for f in forum_rules.floors(ls)]
+    parts = [fl] if split_at is None else [fl[:split_at], fl[split_at:]]
+    plan = [{"title": t, "desc": "本机 H3", "floors": ps, "conclusion": ps[0]}
+            for t, ps in zip(("H3 本机出视频", "H3 权重和测速"), parts)]
+    return forum_rules.place({"ai/h3.md": ls}, plan)["ai/h3.md"]
+
+
+class ForumPlace(Fake):
+    """ingest 落帖（forum_place）：推翻旧行的新行接旧行的帖和结论；其余交 plan 在同主题已有帖里挑；没分过帖的主题不动。"""
+
+    def setUp(self):
+        super().setUp()
+        import forum_rules
+        self.fr = forum_rules
+        self.real_invalidate = self.invalidate.temp_original
+        (self.w / "ai").mkdir()
+
+    def write(self, ls):
+        (self.w / "ai/h3.md").write_text("\n".join(ls))
+
+    def insert(self, ls, after, text):
+        k = next(i for i, x in enumerate(ls) if x.startswith(after))
+        return ls[:k + 1] + [text] + ls[k + 1:]
+
+    def test_overturn_moves_only_that_line_and_never_outcome_lines(self):
+        # #2326 12-02: one judged line moved every identical copy (「11-21 频道」, 「效果（截至 12-01）…」) out of four
+        # lessons, the blocks broke and the reflection was refused; outcome lines are the script's own, never facts
+        ls = ["# h3", "", "## 关键事实",
+              "- 经验：甲", "  - 效果（截至 12-01）：11-21 记下后满 7 天没再记到同类错，暂算管用", "  - 11-21 频道",
+              "- 经验：乙", "  - 效果（截至 12-01）：11-21 记下后满 7 天没再记到同类错，暂算管用", "  - 11-21 频道", ""]
+        self.write(ls)
+        self.commit("h3")
+        now = ls[:5] + ["  - 11-21 频道", "  - 12-02 频道再犯"] + ls[6:]
+        now[4] = "  - 效果（截至 12-02）：11-21 记下后又犯 1 次（12-02），没管住，这条改法要换或丢"
+        self.write(now)
+        seen = []
+
+        def ask(prompt):
+            block = prompt.split("## GROUP 0")[1]
+            seen.append(block)
+            idx = int(block.split("11-21 频道")[0].rsplit("idx=", 1)[1].split(",", 1)[0])
+            return json.dumps({"results": [{"g": 0, "n": 0, "contradicted_facts": [idx]}]})
+
+        moved, _, _ = self.real_invalidate(self.w, ask=ask, log=lambda m: None)
+        self.assertNotIn("效果（截至", seen[0])
+        self.assertEqual(moved, 1)
+        out = (self.w / "ai/h3.md").read_text()
+        body, _, hist = out.partition("## 历史")
+        self.assertEqual(body.count("  - 11-21 频道"), 1)
+        self.assertEqual(body.count("效果（截至 12-01）"), 1)
+        self.assertIn("- 11-21 频道", hist)
+
+    def test_overturn_takes_old_thread_and_conclusion(self):
+        ls = h3_tagged()
+        old = next(self.fr.parse(x) for x in ls if "11-29 重下后能出片" in x)
+        self.assertTrue(old.conclusion)
+        self.write(ls)
+        self.commit("h3")
+        newline = "- H3 原版 11-30 换 Metal 引擎后每镜 60 秒，入口不变。"
+        self.write(self.insert(ls, "## 现状", newline))
+
+        def ask(prompt):  # invalidate：新行 n=0 推翻旧结论行
+            block = prompt.split("## GROUP 0")[1]
+            idx = int(block.split("11-29 重下后能出片")[0].rsplit("idx=", 1)[1].split(",", 1)[0])
+            return json.dumps({"results": [{"g": 0, "n": 0, "contradicted_facts": [idx]}]})
+
+        links = []
+        moved, _, _ = self.real_invalidate(self.w, ask=ask, log=lambda m: None, links=links)
+        self.assertEqual(moved, 1)
+        self.assertEqual([(r, n) for r, _, n in links], [("ai/h3.md", newline)])
+        self.assertEqual(self.fr.parse(links[0][1]).tid, old.tid)
+        logs = []
+        done = I.forum_place(self.w, links, ask=lambda _: (_ for _ in ()).throw(AssertionError("不该问模型")),
+                             log=logs.append)
+        self.assertEqual(done, 1, logs)
+        out = (self.w / "ai/h3.md").read_text().split("\n")
+        t = next(self.fr.parse(x) for x in out if x.startswith(newline))
+        self.assertEqual((t.tid, t.conclusion, t.floor), (old.tid, True, 1))
+        hist = out[out.index("## 历史"):]
+        h = next(self.fr.parse(x) for x in hist if "11-29 重下后能出片" in x)
+        self.assertEqual((h.tid, h.conclusion), (old.tid, False))
+        self.assertEqual(sum(1 for x in out if (p := self.fr.parse(x)) and p.tid == old.tid and p.conclusion), 1)
+
+    def test_other_line_joins_thread_by_plan(self):
+        ls = h3_tagged(split_at=3)
+        self.write(ls)
+        self.commit("h3")
+        newline = "- H3 显存峰值 48 GB，开两路会 OOM。"
+        self.write(self.insert(ls, "## 关键事实", newline))
+        asked = []
+
+        def ask(prompt):
+            asked.append(prompt)
+            return json.dumps({"threads": [{"thread": 1, "items": [0], "conclusion": None}]})
+
+        self.assertEqual(I.forum_place(self.w, [], ask=ask, log=lambda m: None), 1)
+        out = (self.w / "ai/h3.md").read_text().split("\n")
+        t = next(self.fr.parse(x) for x in out if x.startswith(newline))
+        want = {self.fr.parse(x).tid for x in ls if self.fr.parse(x) and self.fr.parse(x).title == "H3 权重和测速"}
+        self.assertEqual({t.tid}, want)
+        self.assertFalse(t.conclusion)
+        self.assertEqual(len(asked), 1)
+
+    def test_no_topic_placed_after_deadline(self):
+        ls = h3_tagged(split_at=3)
+        self.write(ls)
+        self.commit("h3")
+        self.write(self.insert(ls, "## 关键事实", "- H3 显存峰值 48 GB，开两路会 OOM。"))
+        logs = []
+        with mock.patch.dict(os.environ, CC_JOB_DEADLINE=str(time.time() - 1)):
+            done = I.forum_place(self.w, [], ask=lambda _: (_ for _ in ()).throw(AssertionError("不该问模型")),
+                                 log=logs.append)
+        self.assertEqual(done, 0)
+        self.assertTrue(any("到期限" in m for m in logs), logs)
+
+    def test_untagged_topic_left_for_sweep_and_errors_not_fatal(self):
+        self.write(H3.split("\n"))
+        self.commit("h3")
+        self.write(self.insert(H3.split("\n"), "## 关键事实", "- H3 显存峰值 48 GB。"))
+        logs = []
+        self.assertEqual(I.forum_place(self.w, [], ask=lambda _: 1 / 0, log=logs.append), 0)
+        self.assertTrue(any("06:00 扫尾" in m for m in logs), logs)
+        self.write(self.insert(h3_tagged(), "## 关键事实", "- H3 显存峰值 48 GB。"))
+        logs = []
+        self.assertEqual(I.forum_place(self.w, [], ask=lambda _: 1 / 0, log=logs.append), 0)  # 模型挂了：只记日志
+        self.assertTrue(any("落帖失败" in m or "模型" in m for m in logs), logs)
+
+
+    def test_legacy_bad_title_warns_but_new_line_lands(self):
+        """已有帖的旧坏标题（[版块] 前缀、超 24 字）不挡增量落帖：只警告，新行照落进那帖，题不改（11-30 真库 delphi 主题卡住）。"""
+        bad = "[H3] 本机出视频这件事的全部记录和踩坑合集"
+        ls = [x.replace("题「H3 本机出视频」", f"题「{bad}」") for x in h3_tagged(split_at=3)]
+        self.assertTrue(any(bad in x for x in ls))
+        self.write(ls)
+        self.commit("h3 legacy title")
+        newline = "- H3 显存峰值 48 GB，开两路会 OOM。"
+        self.write(self.insert(ls, "## 关键事实", newline))
+        tids = [self.fr.parse(x) for x in ls if self.fr.parse(x) and self.fr.parse(x).title == bad]
+        prompts = []
+
+        def ask(prompt):
+            prompts.append(prompt)
+            k = int(prompt.split(bad)[0].rsplit("[", 1)[1].split("]", 1)[0])
+            return json.dumps({"threads": [{"thread": k, "items": [0], "conclusion": None}]})
+
+        logs = []
+        self.assertEqual(I.forum_place(self.w, [], ask=ask, log=logs.append), 1, logs)
+        out = (self.w / "ai/h3.md").read_text().split("\n")
+        t = next(self.fr.parse(x) for x in out if x.startswith(newline))
+        self.assertEqual(t.tid, tids[0].tid)
+        self.assertTrue(any("只警告" in m for m in logs), logs)
+        self.assertEqual(sum(1 for x in out if bad in x), 1)  # 题原样留着，交夜里 repair
+
+
+class ThreadWhole(Fake):
+    """SPLIT 验收：拆之前一页上的帖，拆完还在一页上（整帖搬）。"""
+
+    def test_cut_thread_rejected_whole_thread_ok(self):
+        (self.w / "ai").mkdir()
+        ls = h3_tagged(split_at=3)
+        (self.w / "ai/h3.md").write_text("\n".join(ls))
+        self.commit("h3")
+        import forum_rules
+        tags = [(i, forum_rules.parse(x)) for i, x in enumerate(ls) if forum_rules.parse(x)]
+        a = {t.tid for _, t in tags if t.title == "H3 本机出视频"}.pop()
+        head = "---\nname: {n}\ndescription: d\n---\n# {n}\n\n"
+        (self.w / "ai/h3").mkdir()
+        first = [ls[i] for i, t in tags if t.tid == a]
+        rest = [ls[i] for i, t in tags if t.tid != a]
+        (self.w / "ai/h3/run.md").write_text(head.format(n="run") + "\n".join(first) + "\n")
+        (self.w / "ai/h3/weights.md").write_text(head.format(n="weights") + "\n".join(rest) + "\n")
+        (self.w / "ai/h3.md").write_text(head.format(n="h3") + "- 见 [run](h3/run.md)、[weights](h3/weights.md)\n")
+        self.assertEqual(I.thread_whole(["ai/h3.md"]), "")
+        (self.w / "ai/h3/run.md").write_text(head.format(n="run") + "\n".join(first[:1]) + "\n")
+        (self.w / "ai/h3/weights.md").write_text(head.format(n="weights") + "\n".join(first[1:] + rest) + "\n")
+        msg = I.thread_whole(["ai/h3.md"])
+        self.assertIn(a, msg)
+        self.assertIn("move whole threads", msg)
 
 
 class Speakers(unittest.TestCase):
@@ -1333,18 +1610,18 @@ class SplitFixes(DomainBase):
         self.assertEqual(len(self.calls), 2)
 
     def test_engine_timeout_is_a_call_failure(self):  # A: TimeoutExpired from codex()/claude()
-        real_run = subprocess.run
+        real_run = I.budget.run  # engine_run calls budget.run (patching subprocess.run let the real codex/claude start)
 
         def run(cmd, *a, **k):
-            if cmd[0] in ("codex", "claude"):
+            if os.path.basename(str(cmd[0])) in ("codex", "claude"):
                 raise subprocess.TimeoutExpired(cmd, k.get("timeout"))
             return real_run(cmd, *a, **k)
-        keep = I.subprocess.run, I.CODEX_CHAIN, I.AFTER_CODEX
-        I.subprocess.run, I.CODEX_CHAIN, I.AFTER_CODEX, I.SPLIT_ENGINE = run, ["m1"], ["haiku"], "codex:high"
+        keep = I.budget.run, I.CODEX_CHAIN, I.AFTER_CODEX
+        I.budget.run, I.CODEX_CHAIN, I.AFTER_CODEX, I.SPLIT_ENGINE = run, ["m1"], ["haiku"], "codex:high"
         try:
             I.split_pass(I.state())  # must not raise
         finally:
-            I.subprocess.run, I.CODEX_CHAIN, I.AFTER_CODEX = keep
+            I.budget.run, I.CODEX_CHAIN, I.AFTER_CODEX = keep
         self.assertEqual(self.head(), self.base)
         log = I.LOG.read_text()
         self.assertIn("not fingerprinted", log)  # a call failure: retried next run
@@ -1691,6 +1968,58 @@ class LintBaseline(Fake):
     def test_dead_lint_still_rejects(self):
         (self.w / "bin" / "lint.py").write_text("raise SystemExit('boom')\n")
         self.assertIn("boom", I.new_lint_errors())
+
+
+class MovedLongLine(Fake):
+    """Splitting a page moves its old blocks verbatim; an over-long line follows its block into the new page. The same
+    line already sits on HEAD on the source page, so the move adds no lint error (12-02: paper-trade → monitoring.md
+    was rejected every half hour for 360/310-char lines it could not reword without breaking block coverage)."""
+
+    def setUp(self):
+        super().setUp()
+        (self.w / "bin").mkdir()
+        put_lint(self.w / "bin")
+        (self.w / "tooling" / "README.md").write_text("# tooling\n\n- [long](long.md) — 长页\n- [other](other.md) — 别的\n")
+        self.line = "- " + "旧" * 320  # over 300 chars
+        self.page("tooling/long.md", self.line + "\n- 第二条")
+        self.page("tooling/other.md", "- 乙事实")
+        self.commit("base with an over-long line")
+
+    def move_to_subpage(self):
+        # The block (with its over-long line) moves to another page; the line is unchanged.
+        self.page("tooling/long.md", "- 只剩短行")
+        self.page("tooling/other.md", self.line + "\n- 乙事实")
+
+    def test_moved_over_long_line_is_not_blamed_on_the_new_page(self):
+        self.move_to_subpage()
+        self.assertNotIn("chars > 300", I.new_lint_errors())
+        self.assertIn("moved verbatim", I.LOG.read_text())
+
+    def test_new_over_long_line_still_rejects(self):
+        self.page("tooling/other.md", "- 乙事实\n- " + "新" * 320)
+        self.assertIn("tooling/other.md", I.new_lint_errors())
+        self.assertIn("chars > 300", I.new_lint_errors())
+
+
+class PageFingerprint(Fake):
+    """The split's fingerprint is its input, the page at HEAD. An uncommitted edit in REPO does not change the input,
+    and hashing the file on disk made every rejection's fingerprint (WORK) disagree with the next run's (REPO):
+    the page was split again every 30 min without its input changing (12-02 paper-trade.md)."""
+
+    def test_uncommitted_edit_keeps_fingerprint(self):
+        self.page("tooling/p.md", "- 旧事实")
+        self.commit("base")
+        before = I.page_sha("tooling/p.md")
+        self.page("tooling/p.md", "- 旧事实\n- 未提交的一条")
+        self.assertEqual(I.page_sha("tooling/p.md"), before)
+
+    def test_committed_edit_changes_fingerprint(self):
+        self.page("tooling/p.md", "- 旧事实")
+        self.commit("base")
+        before = I.page_sha("tooling/p.md")
+        self.page("tooling/p.md", "- 旧事实\n- 新提交的一条")
+        self.commit("changed")
+        self.assertNotEqual(I.page_sha("tooling/p.md"), before)
 
 
 class Deliver(Fake):
@@ -2104,7 +2433,11 @@ class MainLoop(unittest.TestCase):
                 with mock.patch.multiple(I, LOCK=d / "lock", QUEUE=queue, MIRROR_TO=None, pull=lambda: None, prepare=lambda: None,
                                          push=lambda: None, state=lambda: sqlite3.connect(":memory:"),
                                          lint_pass=lambda db: calls.append("lint_pass"), ready=ready, run=run, dream=dream,
-                                         split_pass=lambda *x: None, review=lambda *x: calls.append("review")), \
+                                         split_pass=lambda *x: None, review=lambda *x: calls.append("review"),
+                                         # every other nightly stage is stubbed too: a real one ran on the machine's
+                                         # wiki and model CLIs (restate_pass, manuals.run, scold_pass)
+                                         scold_pass=lambda: None, restate_pass=lambda: None), \
+                        mock.patch("manuals.run", lambda **kw: None), \
                         mock.patch.object(sys, "argv", ["ingest.py", flag]), \
                         mock.patch.dict(os.environ, {"WIKI_INGEST": ""}):
                     try:
@@ -2470,6 +2803,21 @@ class SelfFix(Fake):
         self.assertEqual(len(self.timers()), 1)
         self.assertEqual(I.paused_ids(I.state()), {"sess0002x", "sess0003x", "sess0004x"})
 
+    def test_stale_open_self_fix_is_sent_again(self):
+        """#2246: a self-fix left open past SELF_FIX_RENOTIFY goes out again when another batch joins it."""
+        for _ in range(2):
+            self.batch(self.LINT)
+        self.assertEqual(len(self.timers()), 1)
+        db = I.state()
+        db.execute("update selffix set at=?", (time.time() - I.SELF_FIX_RENOTIFY - 60,))
+        db.commit()
+        self.batch(self.LINT)
+        self.assertEqual(len(self.timers()), 2)
+        self.assertIn("还没收尾", self.timers()[1][-1])
+        self.assertIn("notifying again", I.LOG.read_text())
+        self.batch(self.LINT)  # just sent: joins quietly again
+        self.assertEqual(len(self.timers()), 2)
+
     def test_streak_broken_by_other_reason(self):
         self.batch(self.LINT)
         self.batch("model failed")
@@ -2499,5 +2847,22 @@ class SelfFix(Fake):
         self.assertIn("self-fix skipped (trial copy", I.LOG.read_text())
 
 
+class HomeGuard(unittest.TestCase):
+    """The guard itself: a write under the real home and a real model CLI fail before they happen."""
+
+    def test_real_home_write_and_model_cli_blocked(self):
+        n = len(BREACHES)
+        probe = os.path.join(REAL_HOME, ".ingest-test-guard-probe-missing-dir", "x")  # dir never exists: no write either way
+        with self.assertRaisesRegex(PermissionError, "real home"):
+            open(probe, "w")
+        with self.assertRaisesRegex(PermissionError, "real model CLI"):
+            subprocess.Popen(["/nonexistent-bin/codex", "exec"])
+        self.assertEqual(os.environ["HOME"], _HOME)
+        del BREACHES[n:]  # the probes are expected, not breaches
+
+
 if __name__ == "__main__":
-    unittest.main(verbosity=1)
+    prog = unittest.main(verbosity=1, exit=False)
+    if BREACHES:  # a breach the code under test caught and logged still fails the run
+        print(f"HOME GUARD: {len(BREACHES)} blocked real-home write(s)/model launch(es):", *BREACHES[:20], sep="\n  ")
+    sys.exit(0 if prog.result.wasSuccessful() and not BREACHES else 1)

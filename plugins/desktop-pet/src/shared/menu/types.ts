@@ -24,6 +24,7 @@ export interface MenuLeaf {
     | 'todo'
     | 'home'
     | 'reload'
+    | 'menu-language'
     | 'set-display'
     | 'sleep'
     | 'wake'

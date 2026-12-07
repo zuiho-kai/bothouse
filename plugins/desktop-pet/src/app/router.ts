@@ -10,6 +10,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { serveOverlay } from '../host/overlay.ts';
 import type { RegisteredRoute } from '../standalone/context.ts';
 import { boundedRequest, MAX_REQUEST_BYTES, MAX_SETTINGS_BYTES } from '../standalone/request-body.ts';
 import { rejectRequest, type RequestSecurity } from '../standalone/request-security.ts';
@@ -23,7 +24,7 @@ import {
 import { sendIcon } from '../standalone/server/respond.ts';
 import { readChatPanelScript } from '../standalone/chat-panel-asset.ts';
 import { readSettingsIcon } from '../standalone/icon.ts';
-import { settingsPage, settingsScript, settingsStyle } from '../standalone/settings-page.ts';
+import { resolveSettingsLanguage, settingsPage, settingsScript, settingsStyle } from '../standalone/settings-page.ts';
 
 /** 路由依赖：安全校验、AI 处理器与两个页面的数据源，全部注入以脱离 Electron 测试。 */
 interface RouterDeps {
@@ -32,6 +33,7 @@ interface RouterDeps {
   log(message: string): void;
   status(port: number): unknown;
   landingPage(port: number): string;
+  readSettingsLocale?: StandaloneServerOptions['readSettingsLocale'];
   /** 对话面板脚本来源；缺省读包内 `lib/chat-panel.js`，测试可注入。 */
   chatPanelScript?: () => string | undefined;
 }
@@ -47,9 +49,11 @@ export function startRouter(
 ): Promise<{ port: number; close: () => Promise<void> }> {
   const settings = settingsHandler(deps.ai);
   const chatPanelScript = deps.chatPanelScript ?? readChatPanelScript;
-  const tester = testHandler(deps.ai);
-  const models = modelsHandler(deps.ai);
-  const balance = balanceHandler(deps.ai);
+  const readLanguage = (req: IncomingMessage) =>
+    resolveSettingsLanguage(deps.readSettingsLocale?.(), req.headers['accept-language']);
+  const tester = testHandler(deps.ai, readLanguage);
+  const models = modelsHandler(deps.ai, readLanguage);
+  const balance = balanceHandler(deps.ai, readLanguage);
   /** 独立模式自带的 AI 路由：路径即处理器的查表，条目再多也不会把分支嵌套加深。 */
   const aiRoutes: Record<string, typeof settings> = {
     '/standalone-ai/settings': settings,
@@ -82,8 +86,8 @@ export function startRouter(
     }
 
     const dispatch = async (request: IncomingMessage): Promise<void> => {
+      if (serveOverlay(request, res, url.pathname)) return;
       const assets: Record<string, readonly [string, string]> = {
-        '/standalone-ai/': [settingsPage, 'text/html'],
         '/standalone-ai/settings.js': [settingsScript, 'text/javascript'],
         '/standalone-ai/settings.css': [settingsStyle, 'text/css'],
       };
@@ -114,13 +118,21 @@ export function startRouter(
         sendText(res, 200, 'text/javascript', chatPanel);
         return;
       }
+      const page = url.pathname === '/standalone-ai/';
       const asset = assets[url.pathname];
-      if (asset || url.pathname === '/health' || url.pathname === '/') {
+      if (page || asset || url.pathname === '/health' || url.pathname === '/') {
         if (method !== 'GET' && method !== 'HEAD') {
           rejectRequest(res, 405, '仅支持 GET');
           return;
         }
-        if (asset) sendText(res, 200, asset[1], asset[0]);
+        if (page)
+          sendText(
+            res,
+            200,
+            'text/html',
+            settingsPage(deps.readSettingsLocale?.(), request.headers['accept-language']),
+          );
+        else if (asset) sendText(res, 200, asset[1], asset[0]);
         else if (url.pathname === '/health')
           sendText(res, 200, 'application/json', JSON.stringify(deps.status(boundPort)));
         else sendText(res, 200, 'text/html', deps.landingPage(boundPort));

@@ -88,6 +88,13 @@ func testEnvLeak(configPath string, args []string) string {
 			return "配置 " + configPath + " 带着线上 bot 的令牌（预演用去掉密钥的副本）"
 		}
 	}
+	// Channel variables a bridge gives its roles come with that bridge's CC_DATA_DIR (roleSessionEnv). A data dir
+	// under the temp dir is the test bridge's own: its roles' variables are not leaked from the live one, even when
+	// the wizard's default project name ("claude-code") is also a live project's name (#2353: a fresh install's
+	// first reply could not run `bothouse about`).
+	if d := os.Getenv("CC_DATA_DIR"); d != "" && underTempDir(d) {
+		return ""
+	}
 	if os.Getenv("CC_SESSION_KEY") != "" || os.Getenv("CC_SESSION") != "" {
 		proj := os.Getenv("CC_PROJECT")
 		for _, m := range liveProjectLine.FindAllSubmatch(liveCfg, -1) {

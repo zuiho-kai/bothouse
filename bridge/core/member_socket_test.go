@@ -85,7 +85,7 @@ func TestMemberSocketRequiresPeerUIDAndToken(t *testing.T) {
 	fakeGH(t)
 	s, e := memberAPI(t)
 	authorize(t, e, "u-alice")
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 	tok, claims, err := e.IssueCallerToken("discord:c1", time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -121,7 +121,7 @@ func TestMemberSocketRequiresPeerUIDAndToken(t *testing.T) {
 	}
 	// Forged token (signed by someone else) is rejected on its signature.
 	stranger := &Engine{name: "lead", dataDir: t.TempDir()}
-	stranger.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	stranger.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 	if _, _, err := stranger.IssueCallerToken("discord:c1", time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +138,13 @@ func TestMemberSocketBridgeAccountUnchanged(t *testing.T) {
 	fakeGH(t)
 	s, e := memberAPI(t)
 	authorize(t, e, "u-alice")
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 	withPeerUID(t, bridgeAccountUID(), true) // the bridge's own account
 	if w, out := memberCall(s, MemberRequest{Project: "lead", Session: "discord:c1", Op: "status"}, ""); w.Code != 200 || out.Exit != 0 {
 		t.Fatalf("bridge account: %d %+v", w.Code, out)
 	}
 	// A non-human turn is still refused inside the bridge's account.
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", true, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", true, false, false, false)
 	if w, out := memberCall(s, MemberRequest{Project: "lead", Session: "discord:c1", Op: "status"}, ""); w.Code != 403 || out.Exit == 0 {
 		t.Fatalf("bot turn: %d %+v", w.Code, out)
 	}
@@ -157,7 +157,7 @@ func TestMemberWithoutPeerCredentialsStaysBridgeAccount(t *testing.T) {
 	fakeGH(t)
 	s, e := memberAPI(t)
 	authorize(t, e, "u-alice")
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 
 	old := memberSocketSupported
 	t.Cleanup(func() { memberSocketSupported = old })
@@ -171,12 +171,12 @@ func TestMemberWithoutPeerCredentialsStaysBridgeAccount(t *testing.T) {
 		t.Fatalf("no peer credentials, bridge account: %d %+v", w.Code, out)
 	}
 	// The rest of the check is not skipped: a turn that is not a real person is still refused.
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", true, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", true, false, false, false)
 	if w, out := memberCall(s, MemberRequest{Project: "lead", Session: "discord:c1", Op: "status"}, ""); w.Code != 403 || out.Exit == 0 {
 		t.Fatalf("no peer credentials, bot turn: %d %+v", w.Code, out)
 	}
 	// Neither is the session check: no turn for this session at all is an error, not a pass.
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 	if w, out := memberCall(s, MemberRequest{Project: "lead", Session: "discord:c2", Op: "status"}, ""); w.Code != 403 || out.Exit == 0 {
 		t.Fatalf("no peer credentials, unknown session: %d %+v", w.Code, out)
 	}
@@ -242,7 +242,7 @@ func TestMemberCLIBinary(t *testing.T) {
 	fakeGH(t)
 	s, e := memberAPI(t)
 	authorize(t, e, "u-alice")
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 
 	// BH_CLI_BIN names a binary built beforehand (the build takes minutes on a cold cache and a test
 	// binary's own build step should not compete with the suite).

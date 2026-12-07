@@ -6,6 +6,10 @@
 只查新增行；0、1、-1 和测试文件不查。subagent 的编辑同样经过这里。"""
 import json, os, re, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "gate"))  # 同 bash-guard：装好后 datadir 平铺同目录
+import live_config  # noqa: E402  #2349
+
 CODE = (".py", ".go", ".ts", ".tsx", ".js", ".mjs", ".rs", ".swift", ".yaml", ".yml", ".toml", ".sh")
 NUM = r"-?\d+(?:\.\d+)?(?:[eE]-?\d+)?"
 # x = 40 / x: int = 40 / x := 40 / f(max_mem=40) / "limit": 40 / limit: 40（yaml）；排除 == <= >= !=
@@ -42,7 +46,11 @@ def offenders(lines):
 def main():
     d = json.load(sys.stdin)
     tool, inp = d.get("tool_name", ""), d.get("tool_input") or {}
-    path = inp.get("file_path", "")
+    path = inp.get("file_path", "") or inp.get("path", "")
+    if live_config.edit_targets_live(path, d.get("cwd")):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": live_config.HOW}}, ensure_ascii=False))
+        return
     name = os.path.basename(path)
     if not path.endswith(CODE) or "test" in name or "/tests/" in path:
         return

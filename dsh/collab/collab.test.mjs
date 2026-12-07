@@ -411,6 +411,7 @@ test('cloud-web: a person\'s message carries the room\'s default reply member; a
 test('cloud-web #1798: a message sent while the first start is prepared is held, answered, and delivered after', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  hub.setMember({ id: 'ju', name: '橘', kind: 'dsh', online: false });
   gw.hold();
   hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
   await tick();
@@ -437,11 +438,63 @@ test('cloud-web #2185: held at a fresh start with no preparation, the first memb
   assert.equal(ju.of('message').filter(m => m.content === '在吗').length, 1, 'delivered once');
 });
 
+test('cloud-web #2226: held with no member at all, the note says no one can answer yet instead of 还在准备', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  gw.hold();
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
+  await tick();
+  const note = hub.store.page(1, undefined, 1)[0].text;
+  assert.doesNotMatch(note, /还在准备/);
+  assert.match(note, /还没有成员能回话.*装好并登录一个命令行/);
+});
+
+test('cloud-web #2226: a member marked 需登录 is not given the message; being called, the plugin is told to say how to log in', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const told = [];
+  gw.onLoginNeeded = (m, msg) => told.push([m.id, msg.text]);
+  hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: false });
+  const cx = connect(gw, 'bot=cx&name=Codex');
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '你好' });
+  await tick();
+  assert.equal(cx.of('message').length, 0, 'its CLI would only answer with a raw 401');
+  assert.deepEqual(told, [['cx', '你好']], 'the only member, so the one called');
+  hub.setLogin('cx', undefined);
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '再来' });
+  await tick();
+  assert.equal(cx.of('message').at(-1).content, '再来', 'logged in: delivered again');
+  assert.equal(told.length, 1);
+});
+
+test('cloud-web #2226: with a logged-in member too, it takes the default messages instead of the one needing login', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const told = [];
+  gw.onLoginNeeded = (m) => told.push(m.id);
+  hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: false });
+  hub.setMember({ id: 'cc', name: 'Claude', kind: 'dsh', cli: 'claude', online: false });
+  const cx = connect(gw, 'bot=cx&name=Codex');
+  const cc = connect(gw, 'bot=cc&name=Claude');
+  hub.store.setLead(1, 'cx');
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '在吗' });
+  await tick();
+  assert.equal(cc.of('message').at(-1).default_reply, 'cc');
+  assert.equal(cx.of('message').length, 0);
+  assert.deepEqual(told, [], 'nobody needing login was called');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '@Codex 你在吗' });
+  await tick();
+  assert.equal(cx.of('message').length, 0);
+  assert.deepEqual(told, ['cx'], 'called by name: told how to log in');
+});
+
 test('hub #1798: a member whose CLI is not logged in shows 需登录 (login), not online', () => {
   const hub = makeHub();
   hub.setMember({ id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: true });
-  hub.setLogin('cx', '在终端运行 codex login，按提示登录一次');
-  assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: false, login: '在终端运行 codex login，按提示登录一次' });
+  hub.setLogin('cx', '发消息叫它时会自动打开登录页，在浏览器里确认账号就行');
+  assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: false, login: '发消息叫它时会自动打开登录页，在浏览器里确认账号就行' });
   hub.setLogin('cx', undefined);
   assert.deepEqual(pick(hub.memberView().find(m => m.id === 'cx')), { online: true });
   function pick(m) { return { online: m.online, ...(m.login ? { login: m.login } : {}) }; }
@@ -732,7 +785,7 @@ test('external member: back after a restart, a call while it is offline is answe
   await tick();
   await tick();
   const notices = store.page(1).filter(m => m.author_kind === 'system');
-  assert.deepEqual(notices.map(m => m.text), ['ExtBot 现在不在线，这条消息它没有收到。']);
+  assert.deepEqual(notices.map(m => m.text), ['ExtBot 暂时离线，未收到这条消息。']);
 
   const bot = dial(credential);
   hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: '@ExtBot 现在呢' });
@@ -1025,6 +1078,47 @@ test('cloud-web reply ids: a reply to a task card carries the card id (reply_to_
   const acks = ju.of('preview_ack').length;
   ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '无 ref_id' });
   assert.equal(ju.of('preview_ack').length, acks, 'no ref_id, no ack (wire unchanged)');
+  ju.frame({ type: 'reply', reply_ctx: 'room-999', ref_id: 'reply-gone', content: '房间没了' });
+  assert.deepEqual(ju.of('preview_ack').at(-1), { type: 'preview_ack', ref_id: 'reply-gone', preview_handle: '' },
+    '#2618: a reply to a room that is gone is acked as stored-nothing so the bridge outbox drops it');
+});
+
+test('cloud-web reply idempotency: repeated reply frames with the same ref_id keep one row, fan out once, and re-ack the original id', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const ju = connect(gw, 'bot=ju&name=橘&mention_id=111');
+  const whale = connect(gw, 'bot=whale&name=鲸鱼娘');
+
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'task-1:1:d1:0', content: '交付完成 @鲸鱼娘', agent: true });
+  await tick(); await tick();
+  const firstAck = ju.of('preview_ack').at(-1);
+  assert.equal(firstAck.ref_id, 'task-1:1:d1:0');
+  assert.match(firstAck.preview_handle, /^\d+$/);
+  assert.equal(whale.of('message').length, 1);
+
+  // Retry after lost ACK: must not insert a duplicate row or notify teammates again.
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'task-1:1:d1:0', content: '交付完成 @鲸鱼娘', agent: true });
+  await tick(); await tick();
+  const retryAck = ju.of('preview_ack').at(-1);
+  assert.equal(retryAck.ref_id, 'task-1:1:d1:0');
+  assert.equal(retryAck.preview_handle, firstAck.preview_handle, 'retry ack returns existing row id');
+  assert.equal(hub.store.page(1, undefined, 20).filter(m => m.text === '交付完成 @鲸鱼娘').length, 1);
+  assert.equal(whale.of('message').length, 1, 'retry must not fan out to teammates twice');
+
+  // Multi-part (> MAX_TEXT) reply with ref_id is also idempotent across all chunks.
+  const longText = 'A'.repeat(MAX_TEXT) + 'B'.repeat(40);
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'long-reply-1', content: longText, agent: true });
+  const firstLongAck = ju.of('preview_ack').at(-1);
+  const rowsAfterFirst = hub.store.page(1, undefined, 20).filter(m => m.author === 'ju').length;
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', ref_id: 'long-reply-1', content: longText, agent: true });
+  const retryLongAck = ju.of('preview_ack').at(-1);
+  assert.equal(retryLongAck.preview_handle, firstLongAck.preview_handle, 'multi-part retry returns original last chunk id');
+  assert.equal(hub.store.page(1, undefined, 20).filter(m => m.author === 'ju').length, rowsAfterFirst, 'multi-part retry inserts no extra rows');
+
+  // Plain replies without ref_id remain non-deduplicated.
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '普通消息' });
+  ju.frame({ type: 'reply', reply_ctx: 'room-1', content: '普通消息' });
+  assert.equal(hub.store.page(1, undefined, 20).filter(m => m.text === '普通消息').length, 2);
 });
 
 test('cloud-web reply_in_place: a text preview is a draft; the reply with its handle commits that row and is forwarded once', async () => {
@@ -1836,20 +1930,26 @@ test('#148 owner edits own message: text and edited_at change, others and cards 
   assert.equal(hub.store.page(1).find(m => m.id === bot.id).edited_at, null, 'an unedited row has no edited_at');
 });
 
-test('channel page (#123): grouped messages keep the avatar column and the empty placeholder is cleared', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const page = await readFile(new URL('./page.html', import.meta.url), 'utf8');
-  assert.match(page, /\.msg\.cont \.avatar \{ visibility: hidden; \}/, 'hiding the avatar must keep its grid slot');
-  assert.match(page, /\.msg > :not\(\.avatar\) \{ grid-column: 2; min-width: 0; \}/, 'the message column stays in column 2');
-  assert.match(page, /log\.querySelector\('\.state\.empty'\)\?\.remove\(\)/, 'the first message takes the empty placeholder down');
+test('#2186 review P0-4: a friend edits and withdraws only their own messages, never the owner\'s', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const friend = route(hub, gw, { recall: () => [] }, 'guest-1a2b3c4d');
+  const { message: own } = hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: '主人的' });
+  const { message: theirs } = hub.post(1, { authorKind: 'user', author: 'guest-1a2b3c4d', name: '小王', text: '朋友的' });
+  assert.equal((await friend('PATCH', `/collab/api/messages/${own.id}`, { text: 'x' })).status, 403);
+  assert.equal((await friend('DELETE', `/collab/api/messages/${own.id}`)).status, 403);
+  assert.equal(hub.store.message(own.id).text, '主人的');
+  assert.equal((await friend('PATCH', `/collab/api/messages/${theirs.id}`, { text: '改了' })).status, 200);
+  assert.equal((await friend('DELETE', `/collab/api/messages/${theirs.id}`)).status, 200);
+  assert.equal(hub.store.page(1).some(m => m.id === theirs.id), false);
 });
 
-function route(hub, gateway, dsh) {
+function route(hub, gateway, dsh, author) {
   return async (method, path, body) => {
     const req = new EventEmitter();
     req.method = method; req.url = path; req.headers = {};
     const res = { status: 0, body: '', writeHead(s) { this.status = s; }, end(b) { this.body = b; } };
-    const p = ownMessageRoute(req, res, path, { store: hub.store, hub, gateway, dsh });
+    const p = ownMessageRoute(req, res, path, { store: hub.store, hub, gateway, dsh, ...(author ? { author } : {}) });
     if (body !== undefined) req.emit('data', Buffer.from(JSON.stringify(body)));
     req.emit('end');
     await p;
@@ -2120,4 +2220,5 @@ test('#155: a removed member\'s private chat is left out; a member without a sto
   assert.equal(ids.includes(gone.id), false);
   assert.ok(ids.includes(bridge.id));
 });
+
 

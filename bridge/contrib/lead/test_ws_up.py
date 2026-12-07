@@ -125,6 +125,37 @@ class WsUpTest(unittest.TestCase):
         self.assertIn(str(shot), sent)
         self.assertIn("文档附件不发", r.stderr)
 
+    def test_report_bounced_when_compare_hits_what_user_named(self):
+        """#2225 用户 12-01「你都知道问题了，你妈还搞」：交回前就和原件比，差别落在用户点名的东西上当场退回，
+        不交给验收人；差别没落在点名的东西上才交回。"""
+        import hashlib
+        self.write_last({"/n/a.md": {"channel": "900", "chat": "test:100", "task": "A", "board": [1]}})
+        made, orig, draft = self.tmp / "made.md", self.tmp / "orig.md", self.tmp / "d.md"
+        made.write_text("标题：求助 H3 生成视频", encoding="utf-8"); orig.write_text("标题：5090 跑 H3 爆显存", encoding="utf-8")
+        draft.write_text("[report] #1 背景：样板做完了\n", encoding="utf-8")
+        (self.setup / "team" / "deliver").mkdir(parents=True, exist_ok=True)
+
+        def rec(said):
+            (self.setup / "team" / "deliver" / "1.json").write_text(json.dumps({
+                "id": "1", "title": "A", "chat": "test:100", "stage": "样", "product": str(made), "refs": [str(orig)],
+                "approvals": [], "compares": [{"product": str(made), "sha256": hashlib.sha256(made.read_bytes()).hexdigest(),
+                                               "against": str(orig), "diffs": ["标题硬塞关键词", "作者全一样"],
+                                               "said": said, "at": "2026-12-01T15:13:00+09:00"}]},
+                ensure_ascii=False), encoding="utf-8")
+        rec(["标题要像贴吧那样", ""])
+        r = self.run_tool("ws-up", "--notes", "/n/a.md", "--report", str(draft), key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("标题硬塞关键词", r.stderr)
+        self.assertNotIn("作者全一样", r.stderr)
+        self.assertFalse(any(c[:2] == ["workspace", "exit"] for c in self.timers()))  # 没交到验收人
+        r = self.run_tool("ws-up", "--notes", "/n/a.md", "--report", str(draft), "--failed", key="test:900")
+        self.assertEqual(r.returncode, 0, r.stderr)  # 交失败不比
+        self.calls.unlink()
+        rec(["", ""])
+        r = self.run_tool("ws-up", "--notes", "/n/a.md", "--report", str(draft), key="test:900")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(any(c[:2] == ["workspace", "exit"] for c in self.timers()))
+
     def test_ask_is_stored_once_and_goes_to_the_lead_first(self):
         """提问原文按任务编号只存一份（asks/<编号>.md），任务板行只留短标题和去向；暂停原因只写「等主角色定」，
         不算等用户（11-17 #1727：原文塞进暂停原因被截成半句，帖子还直接标了「等你」）。"""
@@ -146,7 +177,17 @@ class WsUpTest(unittest.TestCase):
         self.assertEqual(stored, "问题：选 A 还是 B？\n背景：样片做完了\n选项与推荐：\n- A 快\n- B 稳\n推荐：A，交期近\n自验：" + "跑过了。" * 100)
         argv = next(t for t in self.timers() if "--prompt" in t)
         self.assertIn(stored, argv[argv.index("--prompt") + 1])
-        # 提问挂起的活照旧能再报（不算用户叫停）
+        # #2410：上一个提问还没答，同一件活不重发；回显上次几点问了什么
+        n = len(self.timers())
+        r = self.run_tool("ws-up", "问题：补一句？\n推荐：补", "--ask", key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("上次的提问还没答", r.stderr)
+        self.assertIn("选 A 还是 B？", r.stderr)
+        self.assertEqual(len(self.timers()), n)
+        # 答复到了（ask 清掉、暂停解除）就能再问
+        row["paused"] = ""
+        row.pop("pause_why"), row.pop("ask")
+        (team / "board.jsonl").write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
         r = self.run_tool("ws-up", "问题：补一句？\n推荐：补", "--ask", key="test:900")
         self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -408,6 +449,59 @@ class WsUpTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--delay") + 1], "1s")
         self.assertTrue(argv[argv.index("--prompt") + 1].startswith("打断：用户改了要求"))
         self.assertIn("验收改成选免费模型就不显示按钮", Path(notes[0]).read_text(encoding="utf-8"))
+
+    def test_report_collapses_duplicate_cache_records_and_keeps_notes_ref_on_retry(self):
+        notes, draft = self.tmp / "notes.md", self.tmp / "report.md"
+        notes.write_text("# task\n", encoding="utf-8")
+        draft.write_text("[report] #831 背景：b。\n做了\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：已看\n", encoding="utf-8")
+        self.write_last({
+            str(notes): dict(channel="900", chat="test:100", board=[831]),
+            str(notes) + "@ws900": dict(file=str(notes), channel="900", chat="test:100", board=[831]),
+        })
+        r = self.run_tool("ws-up", "--notes", str(notes), "--report", str(draft), key="test:900")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # When report check fails with a disambiguated @ws record, the retry hint must keep @ws.
+        fake = Path(self.env["CC_BIN"])
+        fake.write_text(f"#!{sys.executable}\nimport sys\n"
+                        "if sys.argv[1:3] == ['report', 'check']: print('bad draft'); sys.exit(1)\n"
+                        "sys.exit(0)\n")
+        fake.chmod(0o755)
+        r = self.run_tool("ws-up", "--notes", str(notes) + "@ws900", "--report", str(draft), key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn(f"--notes {notes}@ws900", r.stderr)
+
+    def test_stale_workspace_ask_and_report_blocked_when_task_moved(self):
+        notes, draft = self.tmp / "notes.md", self.tmp / "report.md"
+        notes.write_text("# task\n", encoding="utf-8")
+        draft.write_text("[report] #840 背景：b。\n做了\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：已看\n", encoding="utf-8")
+        team = self.setup / "team"
+        team.mkdir(exist_ok=True)
+        # Task moved to ws901 on the board while ws900 still has a stale entry in ws-handoff-last.json.
+        (team / "board.jsonl").write_text(json.dumps(dict(
+            id=840, where=str(notes), ws="test:901", chat="test:100")) + "\n")
+        self.last.write_text(json.dumps({"tasks": {
+            str(notes) + "@ws900@task840": dict(file=str(notes), channel="900", chat="test:100", board=[840]),
+            str(notes) + "@ws901@task840": dict(file=str(notes), channel="901", chat="test:100", board=[840]),
+        }}, ensure_ascii=False), encoding="utf-8")
+
+        r = self.run_tool("ws-up", "--notes", str(notes), "问题：继续？\n选项与推荐：A 或 B，推荐 A\n自验：无", "--ask", key="test:900")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.timers(), [])
+
+        # Even if board.jsonl has ws cleared while bridge state shows the task is running in ws901,
+        # stale ws900 must not exit/park the task.
+        (team / "board.jsonl").write_text(json.dumps(dict(
+            id=840, where=str(notes), ws="", ws_was="test:901", paused="12-02 01:00", pause_why="等主角色定",
+            chat="test:100")) + "\n")
+        (self.tmp / "data").mkdir(parents=True, exist_ok=True)
+        (self.tmp / "data" / "team_workspaces.json").write_text(json.dumps({
+            "tasks": {"840": {"state": "working", "ws": "test:901"}}
+        }), encoding="utf-8")
+        r2 = self.run_tool("ws-up", "--notes", str(notes) + "@ws900@task840", "--report", str(draft), key="test:900")
+        self.assertNotEqual(r2.returncode, 0)
+        self.assertIn("停手", r2.stderr)
+        self.assertFalse(any(c[:2] == ["workspace", "exit"] for c in self.timers()))
 
 
 

@@ -10,7 +10,7 @@ import { flattenConfigPets, isWebVisible } from '../../shared/config.ts';
 import { decideBalanceNotice } from '../../shared/balance/index.ts';
 import { ROUTE_PATH } from '../../shared/constants.ts';
 import { readFocusSession } from '../../shared/focus-session.ts';
-import { readMenuItems } from '../../shared/menu.ts';
+import { getMenuText, readMenuItems } from '../../shared/menu.ts';
 import {
   fetchState,
   flattenCounters,
@@ -41,7 +41,7 @@ import type {
 } from '../../shared/state.ts';
 import type { MenuMoreItem } from '../../shared/menu.ts';
 import type { PetCollisionSlot } from '../../shared/physics.ts';
-import type { WorkStatusSnapshot } from '../../shared/work-status.ts';
+import { workActivityText, type WorkStatusSnapshot } from '../../shared/work-status.ts';
 import type { PetCardProps } from './card/props.ts';
 import type { PetRuntime, RuntimePet } from './types.ts';
 import { setClickSoundEnabled } from './click-sound.ts';
@@ -69,6 +69,8 @@ export function createPetMulti(
   return function PetMulti() {
     const [pets, setPets] = useState<Pet[]>([]);
     const [ready, setReady] = useState(false);
+    const menuLocale = useRef<unknown>(undefined);
+    const getMenuTextForPage = () => getMenuText(menuLocale.current, navigator.language);
     // 碰撞站场：每只 PetCard 注册槽位，纯 ref 同步，不触发重渲染。
     const arenaRef = useRef<{ slots: Record<string, PetCollisionSlot> }>({ slots: {} });
     // 余额状态：容器统一拉取，PetCard 共享；两个 tick 分别驱动动画与文字说明。
@@ -129,7 +131,8 @@ export function createPetMulti(
         // 音色与音量同源：缺字段即「用默认音色 / 最大音量」，不在端上兜默认值。
         setVoiceConfig(main.voiceName, main.voiceVolume);
         setVoiceNotifyEnabled(main.voiceNotifyEnabled);
-        const flattened = flattenConfigPets(merged);
+        const flattened = flattenConfigPets(merged, navigator.language);
+        menuLocale.current = main.locale;
         petBridge.current = flattened;
         // 「添加宠物」模板取 main 条目的 pets[0]。
         petBridge.template = Array.isArray(main.pets) ? ((main.pets as Pet[])[0] ?? undefined) : undefined;
@@ -229,7 +232,7 @@ export function createPetMulti(
             if (snap) {
               setWorkStatus(snap);
               for (const [id, slot] of Object.entries(snap.pets ?? {})) {
-                const key = String(slot.state) + '\u0000' + String(slot.task);
+                const key = JSON.stringify([slot.state, slot.task, slot.activity]);
                 const prev = petWorkRef.current[id];
                 if (prev?.key !== key) petWorkRef.current[id] = { key, tick: (prev?.tick ?? 0) + 1 };
               }
@@ -370,7 +373,13 @@ export function createPetMulti(
     ): { workStatus: WorkStatusSnapshot | null; workStatusTick: number } => {
       if (!workOn) return { workStatus: null, workStatusTick: 0 };
       const own = workStatus?.pets?.[id];
-      if (own) return { workStatus: { state: own.state, task: own.task, sessionId: null }, workStatusTick: petWorkRef.current[id]?.tick ?? 0 };
+      if (own) {
+        const task = own.task ?? workActivityText(own.activity, getMenuTextForPage()) ?? null;
+        return {
+          workStatus: { state: own.state, task, sessionId: null },
+          workStatusTick: petWorkRef.current[id]?.tick ?? 0,
+        };
+      }
       return { workStatus, workStatusTick };
     };
 
@@ -381,6 +390,7 @@ export function createPetMulti(
           return h(Card, {
             key: p.id,
             cfg: p as RuntimePet,
+            getMenuText: getMenuTextForPage,
             balance,
             balanceTick,
             balanceNoticeTick,

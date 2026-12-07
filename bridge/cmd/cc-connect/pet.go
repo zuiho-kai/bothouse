@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/chenhg5/cc-connect/config"
+	"github.com/chenhg5/cc-connect/core"
 )
 
 const petUsage = `Usage: bothouse pet <start|stop|status|skin>
@@ -213,11 +214,19 @@ func petStatus(paths petPaths) {
 	fmt.Printf("not running\nlog: %s\n", paths.logFile)
 }
 
+// developmentPetDir may be set at link time for a local build that runs a source checkout.
+// Release builds leave it empty and use the packaged pet.
+var developmentPetDir string
+
 // findPet returns the command line that runs the bundled pet's standalone mode, installing the
 // package for this version with npm when it is missing or was installed from another package.
 func findPet(paths petPaths) ([]string, error) {
 	node, nodeErr := exec.LookPath("node")
-	if dir := os.Getenv("BOTHOUSE_PET_DIR"); dir != "" {
+	dir := os.Getenv("BOTHOUSE_PET_DIR")
+	if dir == "" && os.Getenv("BOTHOUSE_PET_PACKAGE") == "" {
+		dir = developmentPetDir
+	}
+	if dir != "" {
 		if nodeErr != nil {
 			return nil, fmt.Errorf("node was not found; install Node.js 22.12 or newer")
 		}
@@ -305,6 +314,7 @@ func petRun(cfg *config.Config, paths petPaths) error {
 	if err != nil {
 		return err
 	}
+	go api.followDesktopChat(ctx)
 	child := exec.Command(argv[0], append(argv[1:], "--port", strconv.Itoa(port))...)
 	child.Env = append(os.Environ(), "BOTHOUSE_PET_API="+apiURL, "BOTHOUSE_PET_TOKEN="+api.secret,
 		"BOTHOUSE_ADMIN_URL="+managementURL(cfg))
@@ -437,17 +447,19 @@ func newDshPetClient(port int) *dshPetClient {
 	return &dshPetClient{base: fmt.Sprintf("http://127.0.0.1:%d/dsh-pet-7340", port), port: port, http: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// petWorkState maps a bothouse role status to a dsh-pet work-status tier ("" = idle → clear the slot).
-func petWorkState(status string) string {
+// petWorkState keeps one value per pet update, including activities that share an animation.
+func petWorkState(status string, activity core.RoleActivity) string {
 	switch status {
-	case "thinking":
-		return "thinking"
+	case "thinking", "error":
+		return status
 	case "working":
+		switch activity {
+		case core.RoleActivityResearch, core.RoleActivityEdit, core.RoleActivityCommand, core.RoleActivityWaiting:
+			return string(activity)
+		}
 		return "working"
 	case "celebrate":
 		return "success"
-	case "error":
-		return "error"
 	}
 	return ""
 }
@@ -460,10 +472,10 @@ type petRelay struct {
 
 	mu     sync.Mutex
 	bound  map[string]string    // role_key → avatar pack ("" = none) of the roles bound to dsh-pet and enabled
-	status map[string]string    // role_key → role status
+	status map[string]string    // role_key → pet update
 	names  map[string]string    // role_key → display name
 	assign map[string]petAssign // role_key → its pet (one role, one pet, #549)
-	sent   map[string]string    // pet id → last work-status sent ("" = cleared)
+	sent   map[string]string    // pet id → last update sent ("" = cleared)
 	talk   *petTalk             // sessions, recent lines and pending 对话 of the bound roles (pet_api.go)
 	logf   func(string, ...any)
 	// out replaces the HTTP calls in tests: pet is the pet id, kind a work-status tier, "" (clear) or "speech".
@@ -497,19 +509,28 @@ func (r *petRelay) roleOf(pet string) string {
 }
 
 type petRole struct {
-	RoleKey     string `json:"role_key"`
-	Name        string `json:"name"`
-	DisplayName string `json:"display_name"`
-	Status      string `json:"status"`
+	RoleKey     string            `json:"role_key"`
+	Name        string            `json:"name"`
+	DisplayName string            `json:"display_name"`
+	Status      string            `json:"status"`
+	Activity    core.RoleActivity `json:"activity"`
+
+	WaitingOnTaskBoard bool `json:"waiting_on_task_board"`
+}
+
+func (role petRole) workState() string {
+	if role.WaitingOnTaskBoard && (role.Status == "idle" || role.Status == "celebrate") {
+		return string(core.RoleActivityWaiting)
+	}
+	return petWorkState(role.Status, role.Activity)
 }
 
 type petEvent struct {
-	Type       string  `json:"type"`
-	RoleKey    string  `json:"role_key"`
-	SessionKey string  `json:"session_key"`
-	Text       string  `json:"text"`
-	Draft      bool    `json:"draft"`
-	Role       petRole `json:"role"`
+	Type    string  `json:"type"`
+	RoleKey string  `json:"role_key"`
+	Text    string  `json:"text"`
+	Draft   bool    `json:"draft"`
+	Role    petRole `json:"role"`
 }
 
 type petBinding struct {
@@ -656,6 +677,20 @@ func (r *petRelay) readSSE(body io.Reader) error {
 }
 
 func (r *petRelay) handle(kind string, data []byte) {
+	if kind == "desktop-reply" {
+		var ev petEvent
+		if json.Unmarshal(data, &ev) != nil || strings.TrimSpace(ev.Text) == "" {
+			return
+		}
+		r.mu.Lock()
+		_, bound := r.bound[ev.RoleKey]
+		assignment := r.assign[ev.RoleKey]
+		r.mu.Unlock()
+		if bound && assignment.Pet != "" {
+			r.sayToPet(assignment.Pet, ev.Text, true)
+		}
+		return
+	}
 	if kind == "snapshot" {
 		var snap struct {
 			Roles []petRole `json:"roles"`
@@ -666,7 +701,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 		r.mu.Lock()
 		r.status = map[string]string{}
 		for _, role := range snap.Roles {
-			r.status[role.RoleKey] = role.Status
+			r.status[role.RoleKey] = role.workState()
 			r.names[role.RoleKey] = petRoleName(role)
 		}
 		r.mu.Unlock()
@@ -684,31 +719,30 @@ func (r *petRelay) handle(kind string, data []byte) {
 	_, bound := r.bound[ev.RoleKey]
 	r.names[ev.RoleKey] = petRoleName(ev.Role)
 	if ev.Role.Status != "" {
-		r.status[ev.RoleKey] = ev.Role.Status
+		r.status[ev.RoleKey] = ev.Role.workState()
 	}
 	r.mu.Unlock()
 	if !bound {
 		return
 	}
 	r.logf("%s %s", ev.RoleKey, ev.Type)
-	if ev.SessionKey != "" {
-		r.talk.seen(ev.RoleKey, ev.SessionKey)
-	}
 	switch ev.Type {
 	case "speech":
 		// Drafts are rewritten until final; like the sample plugins, only the final text is shown.
 		if !ev.Draft && strings.TrimSpace(ev.Text) != "" {
-			// A reply to the pet's 对话 goes back in the chat panel, which bubbles it itself.
-			if !r.talk.spoke(ev.RoleKey, ev.SessionKey, ev.Text) {
-				r.say(ev.RoleKey, ev.Text)
-			}
+			r.talk.spoke(ev.RoleKey, ev.Text)
+			r.say(ev.RoleKey, ev.Text)
 		}
 	case "celebrate", "error":
+		if ev.Type == "celebrate" && ev.Role.WaitingOnTaskBoard {
+			r.apply()
+			return
+		}
 		// One-off: play it even though the role status may already be back to idle.
 		r.mu.Lock()
 		pet := r.petOf(ev.RoleKey)
 		r.mu.Unlock()
-		r.send(pet, petWorkState(ev.Type))
+		r.send(pet, petWorkState(ev.Type, ""))
 	default:
 		r.apply()
 	}
@@ -730,7 +764,7 @@ func (r *petRelay) apply() {
 	r.mu.Lock()
 	var list []one
 	for role := range r.bound {
-		list = append(list, one{r.petOf(role), petWorkState(r.status[role])})
+		list = append(list, one{r.petOf(role), r.status[role]})
 	}
 	r.mu.Unlock()
 	sort.Slice(list, func(i, j int) bool { return list[i].pet < list[j].pet })
@@ -759,12 +793,19 @@ func (r *petRelay) send(pet, state string) {
 
 // emit must be called with r.mu held. ?pet= writes that pet's own work-status slot (bothouse fork of
 // dsh-pet, src/host/routes/state.ts), so the pets of different roles move on their own.
-// task is always null: the role's name over its own pet's head said nothing new and stayed up the whole
-// time the role worked (user 11-26「头上一直有他们名字的气泡 感觉没必要」); null also clears a name an
-// older relay left in the slot. The work animation is unchanged.
-func (r *petRelay) emit(pet, state string) {
+// task is null to clear any old role name. The renderer localizes the activity hint.
+func (r *petRelay) emit(pet, update string) {
+	state, activity := update, ""
+	switch core.RoleActivity(update) {
+	case core.RoleActivityResearch:
+		state, activity = "thinking", update
+	case core.RoleActivityEdit, core.RoleActivityCommand:
+		state, activity = "working", update
+	case core.RoleActivityWaiting:
+		activity = update
+	}
 	if r.out != nil {
-		r.out(pet, state, "")
+		r.out(pet, state, activity)
 		return
 	}
 	var err error
@@ -772,7 +813,7 @@ func (r *petRelay) emit(pet, state string) {
 	if state == "" {
 		err = r.pet.do("DELETE", q, nil)
 	} else {
-		err = r.pet.do("POST", q, map[string]any{"state": state, "task": nil})
+		err = r.pet.do("POST", q, map[string]any{"state": state, "task": nil, "activity": activity})
 	}
 	if err != nil {
 		r.logf("work-status %s %q: %v", pet, state, err)
@@ -807,19 +848,26 @@ func (r *petRelay) resend() {
 }
 
 func (r *petRelay) say(role, text string) {
-	text = strings.TrimSpace(text)
 	r.mu.Lock()
 	pet := r.petOf(role)
 	r.mu.Unlock()
+	r.sayToPet(pet, text, false)
+}
+
+func (r *petRelay) sayToPet(pet, text string, chatReply bool) {
+	text = strings.TrimSpace(text)
 	if r.out != nil {
 		r.out(pet, "speech", text)
 		return
 	}
 	// No lock: without one, /broadcast behaves as before (openapi.yaml /lock「无锁时…行为与改造前逐字一致」).
-	if err := r.pet.do("POST", "/broadcast?pet="+url.QueryEscape(pet), map[string]any{"text": text}); err != nil {
+	body := map[string]any{"text": text}
+	if chatReply {
+		body["chatReply"] = true
+		body["anim"] = false
+	}
+	if err := r.pet.do("POST", "/broadcast?surface=any&pet="+url.QueryEscape(pet), body); err != nil {
 		r.logf("broadcast %s: %v", pet, err)
-	} else {
-		r.logf("bubble %s: %s", pet, text)
 	}
 }
 

@@ -545,23 +545,57 @@ def insert_lines(text, key, lines, allowed):
     return "\n".join(rows) + "\n"
 
 
-def validate(value, schema):
-    """Validate external structured output before it can become reusable cache data."""
+def validate(value, schema, path="$"):
+    """Validate external structured output before it can become reusable cache data. The error names where and
+    which keys (#2326: 12-02..12-04 three DeepSeek answers failed with only "fields do not match", no clue which)."""
     kind = schema["type"]
     types = {"object": dict, "array": list, "string": str, "integer": int}
     if not isinstance(value, types[kind]) or kind == "integer" and isinstance(value, bool):
-        raise ValueError(f"proposal expected {kind}")
+        raise ValueError(f"proposal expected {kind} at {path}")
     if "enum" in schema and value not in schema["enum"]:
-        raise ValueError("proposal has an unknown operation")
+        raise ValueError(f"proposal has an unknown operation at {path}: {str(value)[:40]}")
     if kind == "object":
-        if set(value) != set(schema["properties"]):
-            raise ValueError("proposal fields do not match schema")
+        want, have = set(schema["properties"]), set(value)
+        if have != want:
+            raise ValueError(f"proposal fields do not match schema at {path}: missing {sorted(want - have)}, "
+                             f"extra {sorted(have - want)}")
         for key, child in schema["properties"].items():
-            validate(value[key], child)
+            validate(value[key], child, f"{path}.{key}")
     elif kind == "array":
-        for child in value:
-            validate(child, schema["items"])
+        for i, child in enumerate(value):
+            validate(child, schema["items"], f"{path}[{i}]")
     return value
+
+
+def prune(value, schema, path="$"):
+    """(value, dropped): the valid part of an answer that still failed validate() after a re-ask (#2326). Extra keys
+    are removed; an array item that is still invalid is dropped with its reason, the rest kept. Raises ValueError
+    when what is wrong is not inside an array item (the answer as a whole is unusable)."""
+    kind, dropped = schema["type"], []
+    if kind == "object" and isinstance(value, dict):
+        extra = sorted(set(value) - set(schema["properties"]))
+        if extra:
+            dropped.append(f"{path}: extra {extra}")
+        missing = sorted(set(schema["properties"]) - set(value))
+        if missing:
+            raise ValueError(f"proposal fields do not match schema at {path}: missing {missing}")
+        out = {}
+        for key, child in schema["properties"].items():
+            out[key], d = prune(value[key], child, f"{path}.{key}")
+            dropped += d
+        return out, dropped
+    if kind == "array" and isinstance(value, list):
+        kept = []
+        for i, item in enumerate(value):
+            try:
+                item, d = prune(item, schema["items"], f"{path}[{i}]")
+            except ValueError as e:
+                dropped.append(str(e))
+                continue
+            kept.append(item)
+            dropped += d
+        return kept, dropped
+    return validate(value, schema, path), dropped
 
 
 def prepare(root, transcript, rules, call, label, cache=None):
@@ -601,6 +635,40 @@ def prepare(root, transcript, rules, call, label, cache=None):
             return None
         validate(ops, OPS_SCHEMA)
     return got, facts, dropped, ops
+
+
+def prefix(root, prepared, rules, call, label, log=None):
+    """#2257: the program's operation check and its one fix call, run ahead in the prefetch worker against `root`
+    (REPO, read only) instead of on the serial write loop: 12-02 14:40–15:05 nine batches in ten waited 10–110 s
+    there for an ops-fix call. Returns prepared with the refused ops replaced by the fix call's answer; ingest()
+    still checks every op against the wiki as it is then and asks again only if something changed meanwhile.
+    On a failed fix call the original ops come back unchanged (ingest asks then, as before)."""
+    got, facts, dropped, ops = prepared
+    if not facts or not ops:
+        return prepared
+    plan = Plan(root, rules, facts)
+    valid = lambda o: o["facts"] and all(0 <= i < len(facts) for i in o["facts"])
+    kept, rejected = [], []
+    for o in (o for o in ops["ops"] if valid(o)):
+        r = plan.apply([o])
+        (rejected.extend(r) if r else kept.append(o))
+    wanted = sorted({i for o, _ in rejected for i in o["facts"]} - plan.placed.keys())
+    if not wanted:
+        return prepared
+    local = {old: new for new, old in enumerate(wanted)}
+    errors = "\n".join(f"{json.dumps({**o, 'facts': [local[i] for i in o['facts'] if i in local]}, ensure_ascii=False)}\n  → {e}"
+                       for o, e in rejected if set(o["facts"]) & set(wanted))
+    if log:
+        log("operations refused by the program (ahead), asked again: " + " | ".join(e for _, e in rejected))
+    retry = call(FIX_PROMPT.format(errors=errors, rest=ops_prompt(root, [facts[i] for i in wanted], rules)),
+                 OPS_SCHEMA, label + " ops-fix")
+    if retry is None:
+        return prepared
+    validate(retry, OPS_SCHEMA)
+    retry = {key: [{**o, "facts": [wanted[i] for i in o["facts"]]} for o in retry[key]
+                   if o["facts"] and all(0 <= i < len(wanted) for i in o["facts"])]
+             for key in ("ops", "unplaced")}
+    return got, facts, dropped, {**ops, "ops": kept + retry["ops"], "unplaced": ops["unplaced"] + retry["unplaced"]}
 
 
 def ingest(root, transcript, sid8, date, rules, call, label, prepared=None, cache=None, sessions=None, finish=None,

@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+// #2404: the old page's accounts card, quota, settings menu, devices link, join requests and invited
+// friends live on the React channels page (user: 「复用啊， 所有的交互都迁移过来」).
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
+import { ServiceError, type ChannelSnapshot, type CliAccounts } from '../src/client/channel-source.ts'
+import { fmtLeft, QuotaSection } from '../src/client/panels/MemberQuota.tsx'
+import { INBOX_POLL_MS } from '../src/client/panels/GearMenu.tsx'
+import { zh } from '../src/client/locales.ts'
+
+afterEach(() => { cleanup(); vi.useRealTimers() })
+
+const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
+  .reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key]))
+const base: ChannelSnapshot = {
+  phase: 'ready', error: undefined, rooms: [{ id: 1, name: 'general', kind: 'chat' }], roomId: 1,
+  members: [
+    { id: 'owner', name: '我', kind: 'human', online: true },
+    { id: 'ju', name: '橘', kind: 'bot', online: true },
+    { id: 'cx', name: 'Codex', kind: 'dsh', cli: 'codex', online: true, editable: true },
+  ],
+  thinking: {}, leadId: 'ju', effectiveLeadId: 'ju', messages: [], local: true, me: 'owner', accountsTick: 1,
+}
+const ACCOUNTS: CliAccounts[] = [{ cli: 'codex', label: 'Codex', accounts: [{ id: 'a1', email: 'a@x.dev' }], active: null }]
+function props(state: ChannelSnapshot, over: Partial<ChannelsPageProps> = {}): ChannelsPageProps {
+  return {
+    useChannels: (select: (s: ChannelSnapshot) => unknown) => select(state),
+    selectRoom: vi.fn(), send: vi.fn(async () => {}), openModelSettings: () => false, decidePermission: vi.fn(async () => {}), retryMessage: vi.fn(async () => {}),
+    listAccounts: vi.fn(async () => ACCOUNTS), selectAccount: vi.fn(async () => {}), addAccount: vi.fn(async () => {}),
+    memberQuota: vi.fn(async () => ({ windows: [{ name: '5 小时', remaining_percent: 15, reset_after_seconds: 5400 }] })),
+    decideJoin: vi.fn(async () => {}), inboxCount: vi.fn(async () => 3),
+    listModels: vi.fn(async () => []), listClis: vi.fn(async () => []),
+    t: tr, ...over,
+  } as unknown as ChannelsPageProps
+}
+
+it('quota times and bars read as the old page', () => {
+  expect(fmtLeft(30, tr)).toBe(tr('quotaMinutes', { m: 1 }))
+  expect(fmtLeft(5400, tr)).toBe(tr('quotaHoursMinutes', { h: 1, m: 30 }))
+  expect(fmtLeft(7200, tr)).toBe(tr('quotaHours', { h: 2 }))
+  expect(fmtLeft(86400 + 3600 * 3, tr)).toBe(tr('quotaDaysHours', { d: 1, h: 3 }))
+  render(<QuotaSection cli="codex" quota={{ windows: [{ name: 'a', remaining_percent: 10 }, { name: 'b', used_percent: 60 }, { name: 'c', remaining_percent: 80 }] }} t={tr} />)
+  expect(screen.getAllByRole('meter').map(m => [m.getAttribute('aria-valuenow'), m.dataset.level])).toEqual([['10', 'low'], ['40', 'mid'], ['80', 'ok']])
+  cleanup()
+  const { container } = render(<QuotaSection cli="gemini" quota={null} t={tr} />)
+  expect(container.textContent).toBe('')
+})
+
+it('accounts card lists CLIs, switches, and asks before adding a login', async () => {
+  const p = props(base)
+  render(<ChannelsPage {...p} />)
+  const card = await screen.findByRole('region', { name: zh.acctTitle })
+  const select = within(card).getByLabelText('Codex')
+  fireEvent.change(select, { target: { value: 'a1' } })
+  await waitFor(() => { expect(p.selectAccount).toHaveBeenCalledWith('codex', 'a1') })
+  expect(await within(card).findByText(zh.acctSwitched)).toBeTruthy()
+  fireEvent.click(within(card).getByRole('button', { name: zh.acctAdd }))
+  expect(p.addAccount).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: zh.acctAddOk }))
+  await waitFor(() => { expect(p.addAccount).toHaveBeenCalledWith('codex', 1) })
+})
+
+it('额度 opens a member\'s quota; the member dialog shows it too', async () => {
+  const p = props(base)
+  render(<ChannelsPage {...p} />)
+  fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
+  const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
+  expect(await within(dialog).findByText(tr('quotaLeft', { left: 15 }) + tr('quotaReset', { when: tr('quotaHoursMinutes', { h: 1, m: 30 }) }))).toBeTruthy()
+  expect(p.memberQuota).toHaveBeenCalledWith('ju')
+  fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
+  fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+  await waitFor(() => { expect(p.memberQuota).toHaveBeenCalledWith('cx') })
+})
+
+it('settings menu: inbox badge read now and every minute, entries lead to the management page', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const p = props(base)
+  render(<ChannelsPage {...p} />)
+  const gear = await screen.findByRole('button', { name: tr('gearLabelInbox', { count: 3 }) })
+  expect(gear.textContent).toBe('3')
+  await act(async () => { vi.advanceTimersByTime(INBOX_POLL_MS) })
+  expect(p.inboxCount).toHaveBeenCalledTimes(2)
+  fireEvent.click(gear)
+  const menu = screen.getByRole('menu')
+  expect(within(menu).getByText(zh.gearPlatforms).closest('a')!.getAttribute('href')).toBe('collab/panel/setup')
+  expect(within(menu).getByText(tr('gearInboxCount', { count: 3 })).closest('a')!.getAttribute('href')).toBe('collab/panel/inbox')
+  expect(within(menu).getByText(zh.gearAdmin).closest('a')!.getAttribute('href')).toBe('collab/panel/')
+  fireEvent.keyDown(document, { key: 'Escape' })
+  expect(screen.queryByRole('menu')).toBeNull()
+})
+
+it('devices link only on this machine\'s owner page', () => {
+  render(<ChannelsPage {...props(base)} />)
+  expect(screen.getByText(zh.devicesLink).closest('a')!.getAttribute('href')).toBe('collab/devices')
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, local: false })} />)
+  expect(screen.queryByText(zh.devicesLink)).toBeNull()
+})
+
+it('join requests: 同意 / 不同意 answer the service; a remote page is told only this machine can', async () => {
+  const alert = vi.fn()
+  vi.stubGlobal('alert', alert)
+  const decideJoin = vi.fn(async (_id: string, approve: boolean) => { if (!approve) throw new ServiceError(403, 'forbidden') })
+  render(<ChannelsPage {...props({ ...base, joins: [{ id: 'j1', name: '小明' }] }, { decideJoin })} />)
+  expect(screen.getByText(tr('joinAsk', { name: '小明' }))).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: zh.joinYes }))
+  expect(decideJoin).toHaveBeenCalledWith('j1', true)
+  await waitFor(() => { expect((screen.getByRole('button', { name: zh.joinNo }) as HTMLButtonElement).disabled).toBe(true) })
+  cleanup()
+  render(<ChannelsPage {...props({ ...base, joins: [{ id: 'j2', name: '小红' }] }, { decideJoin })} />)
+  fireEvent.click(screen.getByRole('button', { name: zh.joinNo }))
+  await waitFor(() => { expect(alert).toHaveBeenCalledWith(zh.joinLocalOnly) })
+  vi.unstubAllGlobals()
+})
+
+it('friends show among the people; a friend\'s page has no settings, quota, accounts, devices or joins', async () => {
+  const guests = [{ id: 'g1', name: '小明', kind: 'human' as const, online: true }]
+  render(<ChannelsPage {...props({ ...base, guests })} />)
+  expect(screen.getByText('小明')).toBeTruthy()
+  cleanup()
+  const p = props({ ...base, guest: true, me: 'g1', guests, joins: [{ id: 'j1', name: '小红' }] })
+  render(<ChannelsPage {...p} />)
+  expect(screen.getByText(tr('guestMe', { name: '小明' }))).toBeTruthy()
+  expect(screen.getByText(zh.guestOwner)).toBeTruthy()
+  for (const gone of [zh.channelSettings, zh.devicesLink, zh.quotaOpen, zh.joinYes]) expect(screen.queryByText(gone)).toBeNull()
+  expect(screen.queryByRole('button', { name: zh.gearLabel })).toBeNull()
+  expect(screen.queryByRole('region', { name: zh.acctTitle })).toBeNull()
+  expect(p.listAccounts).not.toHaveBeenCalled()
+  expect(p.inboxCount).not.toHaveBeenCalled()
+})

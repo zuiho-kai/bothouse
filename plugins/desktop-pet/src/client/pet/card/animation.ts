@@ -82,6 +82,7 @@ export function createCardAnimation(rt: CardAnimationRuntime) {
       },
       onEnded: (cue) => live.current.flow?.applyEndedCue(cue),
       isDragging: () => live.current.drag.isActive(),
+      finishReaction: (name) => live.current.drag.finishReaction(name),
       initiallyFrozen: input.lock?.locked === true && input.lock.expiresAt > Date.now(),
     });
     const ownAnim = ownAnimRef.current;

@@ -575,7 +575,14 @@ func (cs *codexSession) handleItemStarted(raw map[string]any) {
 	itemType, _ := item["type"].(string)
 	slog.Debug("codexSession: item.started", "item_type", itemType)
 
-	if itemType == "agent_message" || itemType == "message" || itemType == "reasoning" {
+	if itemType == "agent_message" || itemType == "message" {
+		return
+	}
+	if itemType == "reasoning" {
+		select {
+		case cs.events <- core.Event{Type: core.EventActivity}:
+		case <-cs.ctx.Done():
+		}
 		return
 	}
 
@@ -583,6 +590,18 @@ func (cs *codexSession) handleItemStarted(raw map[string]any) {
 	cs.flushPendingAsThinking()
 
 	switch itemType {
+	case "web_search":
+		select {
+		case cs.events <- core.Event{Type: core.EventActivity, ToolName: "WebSearch"}:
+		case <-cs.ctx.Done():
+		}
+	case "mcp_tool", "mcp_tool_call":
+		if tool, _ := item["tool"].(string); tool != "" {
+			select {
+			case cs.events <- core.Event{Type: core.EventActivity, ToolName: tool}:
+			case <-cs.ctx.Done():
+			}
+		}
 	case "collab_tool_call":
 		cs.handleCollaboration(item, false)
 	case "command_execution":
@@ -603,8 +622,7 @@ func (cs *codexSession) handleItemStarted(raw map[string]any) {
 			return
 		}
 	}
-	// Other tool types (web_search etc.) have empty fields at start;
-	// their EventToolUse is emitted from handleItemCompleted instead.
+	// Tool details for web_search and other built-in tools arrive at completion.
 }
 
 func (cs *codexSession) handleItemCompleted(raw map[string]any) {
@@ -698,6 +716,9 @@ func (cs *codexSession) handleItemCompleted(raw map[string]any) {
 		if toolName, known := codexToolNames[itemType]; known {
 			input := codexExtractToolInput(item)
 			evt := core.Event{Type: core.EventToolUse, ToolName: toolName, ToolInput: input}
+			if itemType == "mcp_tool" {
+				evt.Metadata = map[string]any{core.MetaToolIdentifier: item["tool"]}
+			}
 			select {
 			case cs.events <- evt:
 			case <-cs.ctx.Done():

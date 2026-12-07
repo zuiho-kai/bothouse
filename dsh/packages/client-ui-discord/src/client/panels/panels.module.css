@@ -1,0 +1,76 @@
+/* #2404: the old collab page's pieces moved into React (dsh/collab/page.html). Each rule names the
+   page.html rule it copies; colours are this page's tokens (ChannelsPage.module.css) in place of the old ones. */
+
+/* .acct-card / .account (page.html:507-517, .acct-add :301) */
+.acctCard { margin: 10px 0 0; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); border-radius: var(--dsw-radius-md); padding: 10px 11px; display: flex; flex-direction: column; gap: 8px; }
+.acctHead { font-size: 12px; font-weight: 650; color: var(--dsw-alias-label-primary); }
+.account { display: flex; flex-direction: column; gap: 2px; }
+.acctRow { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.acctRow label { color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.acctRow select { min-width: 0; max-width: 60%; font: inherit; color: inherit; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-sm); padding: 2px 4px; }
+.acctAdd { align-self: flex-start; margin-top: 6px; padding: 0; border: 0; background: none; color: var(--dsw-alias-state-business-primary); font: inherit; font-size: 12px; cursor: pointer; }
+.acctAdd:disabled { color: var(--dsw-alias-label-tertiary); cursor: default; }
+.acctStatus { font-size: 11.5px; color: var(--dsw-alias-label-tertiary); }
+
+/* .pc-quota / .q-bar (page.html:863-869) */
+.quota { display: flex; flex-direction: column; gap: 6px; }
+.quotaTitle { margin: 0; font-size: 12px; font-weight: 650; color: var(--dsw-alias-label-primary); }
+.quotaHint { font-size: 12px; color: var(--dsw-alias-label-tertiary); }
+.quotaGrid { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: center; font-size: 13px; }
+.quotaLabel { color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.quotaBar { height: 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; }
+.quotaBar > span { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-state-success-primary, #2f9e44); }
+.quotaBar[data-level='mid'] > span { background: var(--dsw-alias-state-warning-primary, #b7791f); }
+.quotaBar[data-level='low'] > span { background: var(--dsw-alias-state-error-primary, #e5484d); }
+.quotaNote { grid-column: 2; font-size: 12px; color: var(--dsw-alias-label-tertiary); margin-top: -2px; font-variant-numeric: tabular-nums; }
+
+/* .set-wrap / .set-badge / .set-menu (page.html:279-293) */
+.gearWrap { position: relative; flex: none; }
+.gearButton { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: var(--dsw-radius-sm); color: var(--dsw-alias-label-tertiary); background: transparent; cursor: pointer; }
+.gearButton:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+.gearButton svg { width: 18px; height: 18px; }
+.gearBadge { position: absolute; top: -2px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; box-sizing: border-box; border-radius: 8px; background: var(--dsw-alias-state-error-primary, #e5484d); color: #fff; font: 600 10px/16px system-ui, sans-serif; text-align: center; }
+.gearMenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40; width: 280px; max-width: calc(100vw - 24px); box-sizing: border-box; background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); box-shadow: var(--dsw-elevation-panel, 0 12px 32px rgb(0 0 0 / 0.3)); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.gearItem { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 0; border-radius: var(--dsw-radius-sm); background: none; color: var(--dsw-alias-label-primary); font: 500 13px/1.3 inherit; font-family: inherit; text-align: left; text-decoration: none; cursor: pointer; }
+.gearItem:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.gearItem small { color: var(--dsw-alias-label-tertiary); font-weight: 400; }
+
+/* .top-pill (page.html:723-729) */
+.devices { display: inline-flex; flex: none; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 12px; text-decoration: none; white-space: nowrap; }
+.devices:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.devices svg { width: 14px; height: 14px; }
+@media (max-width: 760px) { .devicesText { display: none; } }
+
+/* .join-ask (page.html:139-141) */
+.joinAsk { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--dsw-alias-border-l2); font-size: 13px; }
+.joinAsk button { padding: 4px 12px; border-radius: 6px; border: 1px solid var(--dsw-alias-border-l2); background: none; color: inherit; font: inherit; cursor: pointer; }
+.joinAsk button[data-primary='true'] { background: var(--dsw-alias-state-business-primary); border-color: var(--dsw-alias-state-business-primary); color: #fff; }
+.joinAsk button:disabled { opacity: .6; cursor: default; }
+
+/* #2422 bottom status bar (用户 19:42「有点宽了吧 这个条」: 24px tall, one text line; 14px avatars, 3px bars); layout from the design the user approved 12-06 18:50 (「可以的 改吧」,
+   notes/runs/collab-redesign/design/index.html .status/.seg/.mini/.pop). */
+.statusBar { grid-column: 1 / -1; position: relative; display: flex; align-items: stretch; height: 24px; min-width: 0; padding: 0 8px; border-top: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); font-size: 11px; line-height: 24px; color: var(--dsw-alias-label-tertiary); overflow-x: auto; overflow-y: visible; scrollbar-width: none; white-space: nowrap; }
+.statusBar::-webkit-scrollbar { display: none; }
+.statusSeg { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 0; border-right: 1px solid var(--dsw-alias-border-l2); background: none; color: inherit; font: inherit; flex: none; }
+button.statusSeg { cursor: pointer; }
+button.statusSeg:hover, .statusSeg[data-open] { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }
+.statusSeg > span[aria-hidden]:first-child:not(.statusDot) { width: 14px; height: 14px; min-width: 14px; font-size: 8px; border-radius: 3px; }
+.statusSeg > span[aria-hidden]:first-child:not(.statusDot) img { width: 14px; height: 14px; }
+.statusDot { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-success-primary, #2f9e44); }
+.statusDot[data-level='mid'] { background: var(--dsw-alias-state-warning-primary, #b7791f); }
+.statusDot[data-level='low'] { background: var(--dsw-alias-state-error-primary, #e5484d); }
+.statusName { color: var(--dsw-alias-label-secondary); }
+.statusMini { width: 32px; height: 3px; border-radius: 999px; background: var(--dsw-alias-border-l2); overflow: hidden; }
+.statusMini > i { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-state-success-primary, #2f9e44); }
+.statusMini[data-level='mid'] > i { background: var(--dsw-alias-state-warning-primary, #b7791f); }
+.statusMini[data-level='low'] > i { background: var(--dsw-alias-state-error-primary, #e5484d); }
+.statusPct { font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-secondary); }
+.statusPct[data-level='low'] { color: var(--dsw-alias-state-error-primary, #e5484d); }
+.statusMono { font-family: ui-monospace, 'SF Mono', Menlo, monospace; }
+.statusModel { border-right: 0; border-left: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); }
+.statusSpacer { flex: 1; }
+.statusPopBackdrop { position: fixed; inset: 0; z-index: 9; border: 0; background: transparent; cursor: default; }
+.statusPop { position: fixed; bottom: 32px; left: 12px; z-index: 10; width: min(330px, calc(100vw - 24px)); box-sizing: border-box; padding: 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base)); box-shadow: 0 18px 50px rgb(0 0 0 / 0.35); white-space: normal; color: var(--dsw-alias-label-primary); }
+.statusPopTitle { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 13px; }
+/* Narrow (the page inside DSH beside its own sidebar, or a phone): avatars and bars only. */
+@media (max-width: 1100px) { .statusName, .statusHideNarrow { display: none; } .statusMini { width: 24px; } }

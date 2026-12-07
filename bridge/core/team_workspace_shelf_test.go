@@ -105,7 +105,8 @@ func TestTeamWorkspacesGatheredIntoOneCategory(t *testing.T) {
 }
 
 // A claim leaves the workspace in the category (nothing is moved back beside the chat channel),
-// and numbering counts the workspaces there: the next one is 工作区6, not 工作区5 again.
+// and numbering counts the workspaces there: 工作区5 is not handed out again; the next one is
+// the lowest free number, 工作区2 (#2269).
 func TestTeamWorkspaceClaimStaysInCategory(t *testing.T) {
 	g := newShelvingGuild()
 	g.channels = append(g.channels, TeamChannel{ID: "300", Name: "闲聊", ParentID: "catB"})
@@ -122,8 +123,8 @@ func TestTeamWorkspaceClaimStaysInCategory(t *testing.T) {
 	if got := g.parentOf("205"); got != "catShelf" {
 		t.Fatalf("205 category = %q, want catShelf (stays in 工作区)", got)
 	}
-	if _, w, err := e.NewTeamWorkspace("discord:300"); err != nil || w.Name != "工作区6" {
-		t.Fatalf("new = %+v %v, want 工作区6", w, err)
+	if _, w, err := e.NewTeamWorkspace("discord:300"); err != nil || w.Name != "工作区2" {
+		t.Fatalf("new = %+v %v, want 工作区2", w, err)
 	}
 }
 

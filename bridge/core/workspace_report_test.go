@@ -187,3 +187,37 @@ func TestWorkspaceReportNotAskedAfterTaskMovedAway(t *testing.T) {
 		})
 	}
 }
+
+// The scheduler saw a busy session, but its recovery message reaches the queue
+// after the original worker's final reset check. Only the late drain is left.
+func TestLateWorkspaceRecoveryDrainAppliesReset(t *testing.T) {
+	e, a, p := exitFixture(t, mapParent{"ws1": "chat1"})
+	key := "discord:ws1"
+	exitBoardItem(t, e, 666, "deliver draft")
+	old := e.sessions.GetOrCreateActive(key)
+	state := &interactiveState{agent: a, agentSession: a.session, platform: p, replyCtx: key}
+	e.interactiveStates[key] = state
+	e.platformReady = map[Platform]bool{p: true}
+	e.beginResetTurn(key)
+	if r, err := e.QueueSessionReset(key); err != nil || !r.Queued {
+		t.Fatalf("expected a deferred reset: %+v, %v", r, err)
+	}
+	e.endResetTurn(key)
+	if e.applyPendingReset(key) {
+		t.Fatal("reset before the report was delivered")
+	}
+	msg := &Message{SessionKey: key, Platform: p.Name(), UserID: "handoff", ReplyCtx: key, Content: "recover the missing report"}
+	if got := e.queueScheduledTurn(p, p, msg, old, e.sessions, key, a, ""); got != queueAccepted {
+		t.Fatalf("late recovery was not queued: %v", got)
+	}
+	inputPrompt(t, a)
+	if e.sessions.ActiveSessionID(key) != old.ID {
+		t.Fatal("recovery lost the original session")
+	}
+	exitByCommand(t, e, key, "[report] #666 背景：你让我做这件事。\nDraft delivered with verification evidence.\n要你做的：没有。\n给你的：无\n我加的：无")
+	inputDone(a, "report delivered")
+	if got := p.sentTo("discord:chat1"); len(got) != 1 || !strings.Contains(got[0], "Draft delivered") {
+		t.Fatalf("parent deliveries: %q", got)
+	}
+	inputWait(t, func() bool { return e.sessions.ActiveSessionID(key) != old.ID })
+}

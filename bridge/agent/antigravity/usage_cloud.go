@@ -54,7 +54,7 @@ const (
 	// Upper bound for one background quota fetch. Source: measured 2026-10-15
 	// on this machine, token refresh ~0.4s + quota call 0.8-1.2s; the bound
 	// only keeps a hung request from blocking later refreshes.
-	antigravityQuotaFetchTimeout = 10 * time.Second
+	antigravityQuotaFetchTimeout = 20 * time.Second
 )
 
 // Google installed-app client secrets are "GOCSPX-" + 28 chars.
@@ -96,6 +96,8 @@ type quotaState struct {
 	homeDir    string
 	binaryPath string
 	now        func() time.Time
+	// usageCLI runs `agy usage --json`; nil means exec the real binary.
+	usageCLI func(ctx context.Context, cmd string) ([]byte, error)
 }
 
 // Every cloudUsage call starts (or joins) one
@@ -202,6 +204,83 @@ func (q *quotaState) fetch(ctx context.Context, cmd, model string) (*core.UsageR
 		home = h
 	}
 	cliDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	// agy 1.5.x keeps its login in the macOS keychain and writes no token
+	// file, so the file path below never worked on this machine (12-03: every
+	// probe failed with "read token file"). `agy usage --json` asks the same
+	// quota endpoint with agy's own login. A test that points homeDir at a fake
+	// home cannot use the real agy (it reads the real home), so it skips this
+	// unless it injects usageCLI.
+	var cliErr error
+	if q.usageCLI != nil || q.homeDir == "" {
+		report, err := q.fetchViaCLI(ctx, cmd, model)
+		if err == nil {
+			report.AccountID = cloudQuotaAccount(q.homeDir)
+			return report, nil
+		}
+		cliErr = err
+	}
+	report, err := q.fetchViaFile(ctx, cmd, model, home, cliDir)
+	if err != nil && cliErr != nil {
+		return nil, fmt.Errorf("%w; %v", cliErr, err)
+	}
+	return report, err
+}
+
+// fetchViaCLI reads the quota from `agy usage --json` (agy >= 1.5.23). The
+// payload is the same per-group 5h/weekly buckets the cloud endpoint returns,
+// under command.data.groups with snake_case keys.
+func (q *quotaState) fetchViaCLI(ctx context.Context, cmd, model string) (*core.UsageReport, error) {
+	run := q.usageCLI
+	if run == nil {
+		run = func(ctx context.Context, cmd string) ([]byte, error) {
+			if cmd == "" {
+				cmd = "agy"
+			}
+			return exec.CommandContext(ctx, cmd, "usage", "--json").Output()
+		}
+	}
+	out, err := run(ctx, cmd)
+	if err != nil {
+		return nil, fmt.Errorf("antigravity: agy usage: %w", err)
+	}
+	var resp struct {
+		Status  string `json:"status"`
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Name        string `json:"name"`
+					Description string `json:"description"`
+					Buckets     []struct {
+						ID                string   `json:"id"`
+						Window            string   `json:"window"`
+						ResetTime         string   `json:"reset_time"`
+						RemainingFraction *float64 `json:"remaining_fraction"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out), &resp); err != nil {
+		return nil, fmt.Errorf("antigravity: decode agy usage: %w", err)
+	}
+	var payload cloudQuotaSummary
+	for _, g := range resp.Command.Data.Groups {
+		pg := cloudQuotaGroup{DisplayName: g.Name, Description: g.Description}
+		for _, b := range g.Buckets {
+			pg.Buckets = append(pg.Buckets, cloudQuotaBucket{BucketID: b.ID, Window: b.Window, ResetTime: b.ResetTime, RemainingFraction: b.RemainingFraction})
+		}
+		payload.Groups = append(payload.Groups, pg)
+	}
+	report := mapQuotaSummary(payload, model, q.clock())
+	if len(report.Buckets) == 0 {
+		return nil, fmt.Errorf("antigravity: agy usage has no buckets (status %q)", resp.Status)
+	}
+	return report, nil
+}
+
+// fetchViaFile is the older path: refresh token from agy's fallback token
+// file, then call the quota endpoint directly.
+func (q *quotaState) fetchViaFile(ctx context.Context, cmd, model, home, cliDir string) (*core.UsageReport, error) {
 	projectRaw, err := os.ReadFile(filepath.Join(cliDir, "cache", "default_project_id.txt"))
 	if err != nil {
 		return nil, fmt.Errorf("antigravity: read project id: %w", err)
@@ -254,16 +333,20 @@ func (q *quotaState) fetch(ctx context.Context, cmd, model string) (*core.UsageR
 }
 
 type cloudQuotaSummary struct {
-	Groups []struct {
-		DisplayName string `json:"displayName"`
-		Description string `json:"description"`
-		Buckets     []struct {
-			BucketID          string   `json:"bucketId"`
-			Window            string   `json:"window"`
-			ResetTime         string   `json:"resetTime"`
-			RemainingFraction *float64 `json:"remainingFraction"`
-		} `json:"buckets"`
-	} `json:"groups"`
+	Groups []cloudQuotaGroup `json:"groups"`
+}
+
+type cloudQuotaGroup struct {
+	DisplayName string             `json:"displayName"`
+	Description string             `json:"description"`
+	Buckets     []cloudQuotaBucket `json:"buckets"`
+}
+
+type cloudQuotaBucket struct {
+	BucketID          string   `json:"bucketId"`
+	Window            string   `json:"window"`
+	ResetTime         string   `json:"resetTime"`
+	RemainingFraction *float64 `json:"remainingFraction"`
 }
 
 // mapQuotaSummary turns the per-group 5h/weekly buckets into a UsageReport.

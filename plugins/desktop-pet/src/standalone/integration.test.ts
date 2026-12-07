@@ -21,6 +21,8 @@ import { join } from 'node:path';
 
 import { packageRoot } from '../host/helper-process.ts';
 import { apply } from '../host/index.ts';
+import { getMenuText } from '../locales/menu/index.ts';
+import { toWorkStatus, workActivityText } from '../shared/work-status.ts';
 import { createStandaloneContext, type RegisteredRoute, type StandaloneLogger } from './context.ts';
 import { configPathsFor } from './options.ts';
 import { listenStandaloneServer, type StandaloneServer } from './server.ts';
@@ -220,4 +222,28 @@ describe('独立服务自己的端点', () => {
     assert.deepEqual(await response.json(), { ok: true, stopping: true });
     assert.equal((await get('/dsh-pet-7340/state')).status, 200, '测试里没人真的停机：服务应继续可用');
   });
+});
+
+test('work-status publishes and clears a per-pet activity through the standalone HTTP routes', async () => {
+  const prefix = '/dsh-pet-7340';
+  const url = `${base}${prefix}/work-status?pet=main`;
+  const readSlot = async () => {
+    const reply = await get(`${prefix}/state`);
+    assert.equal(reply.status, 200);
+    const { sections } = reply.json() as { sections: { workStatus: { data: unknown } } };
+    return toWorkStatus(sections.workStatus.data)?.pets?.main;
+  };
+
+  const posted = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ state: 'waiting', task: null, activity: 'waiting' }),
+  });
+  assert.equal(posted.status, 200);
+  const slot = await readSlot();
+  assert.deepEqual(slot, { state: 'waiting', task: null, activity: 'waiting' });
+  assert.equal(workActivityText(slot?.activity, getMenuText('en')), 'Waiting for you');
+  assert.equal(workActivityText(slot?.activity, getMenuText('zh')), '等待你的回复');
+  assert.equal((await fetch(url, { method: 'DELETE' })).status, 204);
+  assert.deepEqual(await readSlot(), { state: null, task: null });
 });

@@ -71,6 +71,25 @@ describe('flattenConfigPets —— 成品 → 渲染列表的唯一填充点', (
     }
   });
 
+  test('built-in work-status lines follow the pet language and custom lines carry through', () => {
+    const defaults = readAllConfig({
+      defaultFile: fileURLToPath(new URL('../../assets/config.jsonc', import.meta.url)),
+      userFile: fileURLToPath(new URL('../../assets/missing-config.jsonc', import.meta.url)),
+      petDir: fileURLToPath(new URL('../../assets/missing-pet-directory', import.meta.url)),
+    });
+    const defaultLines = defaults.main.workStatusTexts as string[][];
+    const lines = defaultLines.map((group) => [...group, '自定义状态']);
+    const merged = { ...defaults, main: { ...defaults.main, locale: 'en', workStatusTexts: lines } };
+    const [english] = flattenConfigPets(merged, 'zh-CN');
+    assert.deepEqual(
+      english.workStatusTexts?.map((group) => group.filter((line) => line === '自定义状态')),
+      lines.map(() => ['自定义状态']),
+    );
+    assert.ok(english.workStatusTexts?.flat().every((line) => line === '自定义状态' || !/\p{Script=Han}/u.test(line)));
+    const [chinese] = flattenConfigPets({ ...merged, main: { ...merged.main, locale: 'system' } }, 'zh-TW');
+    assert.deepEqual(chinese.workStatusTexts, lines);
+  });
+
   test('条目级字段的来源是「条目」而非实例：实例写同名值也不生效（唯一来源 = conf）', () => {
     const merged = {
       main: {

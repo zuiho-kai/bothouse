@@ -9,6 +9,7 @@ import { type createAiConfig, type StandaloneAiPublicSettings } from '../ai-conf
 import { type AiFetch } from '../ai-transport.ts';
 import { type StandaloneLogger } from '../context.ts';
 import { type BalanceResult } from '../../host/balance/index.ts';
+import type { Language } from '../../locales/index.ts';
 
 /** 设置存储：`createAiConfig` 的返回形状。 */
 export type AiStore = ReturnType<typeof createAiConfig>;
@@ -86,9 +87,9 @@ export interface StandaloneAiService {
   /** 校验并保存设置，成功后解除认证失败造成的暂停。 */
   saveSettings(input: unknown): Promise<StandaloneAiPublicSettings>;
   /** 用一次最小请求验证地址、模型与密钥。 */
-  testConnection(input: TestConnectionInput): Promise<TestConnectionResult>;
+  testConnection(input: TestConnectionInput, language?: Language): Promise<TestConnectionResult>;
   /** 按协议拉取端点声明可用的模型；失败时 code 稳定、message 可直接展示。 */
-  discoverModels(input: ModelDiscoveryInput): Promise<ModelDiscoveryResult>;
+  discoverModels(input: ModelDiscoveryInput, language?: Language): Promise<ModelDiscoveryResult>;
   /** 按设置里选中的服务商查询余额；未选择或缺少密钥时返回显式失败，绝不伪造数字。 */
   queryBalance(): Promise<BalanceResult>;
   /** 余额查询要用的服务商与密钥；供宿主半侧的余额轮询取用，不进对外设置视图。 */

@@ -83,7 +83,7 @@ func AppendStreamEvent(dataDir string, ev StreamEvent) error {
 // emitStreamEvent records an event for this engine's project; failures only log.
 func (e *Engine) emitStreamEvent(typ, sessionKey, text string, data map[string]any) {
 	if e != nil && typ == StreamEventMessage {
-		e.publishRoleEvent(sessionKey, "working", "")
+		e.publishRoleEvent(sessionKey, "thinking", "")
 	}
 	if e == nil || e.dataDir == "" {
 		return
