@@ -225,6 +225,7 @@ type Engine struct {
 	outgoingRL       atomic.Pointer[OutgoingRateLimiter] // swapped by SetOutgoingRateLimitCfg
 	proactive        *proactiveOutbox                    // #1857: one door for scheduled messages (proactive_outbox.go)
 	proactiveOn      atomic.Bool                         // #1860: [proactive] enabled; off by default, then everything goes straight through
+	progressOn       atomic.Bool                         // #2524: [proactive] progress, the workspace progress posts (holdProgress)
 	streamPreview    StreamPreviewCfg
 	instantReply     InstantReplyCfg
 	references       ReferenceRenderCfg
