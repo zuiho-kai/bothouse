@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -276,5 +277,29 @@ func TestVerdictPassRefusesReviewWithoutDeliverable(t *testing.T) {
 	s.handleTeamReportVerdict(w, httptest.NewRequest(http.MethodPost, "/team/report/verdict", bytes.NewReader(b)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("carried pass = %d %q", w.Code, w.Body.String())
+	}
+}
+
+// #2455: while the pass call's own post is still running, the recovery sweep must not treat the
+// report as settled (it logged 「settled」 every minute and closed the item before the post).
+func TestSettleFromVerdictWhilePostInFlight(t *testing.T) {
+	e, p, _, item := heldFixture(t)
+	holdForTest(t, e, p, item, "")
+	key := e.heldReportFor(46).Key
+	recordTaskVerdict(e.dataDir, 46, "pass", "逐条：已核", time.Now())
+	e.teamExit.mu.Lock()
+	e.teamExit.reports[key].sending = true
+	e.teamExit.mu.Unlock()
+	if err := e.deliverHeldReport(key, "逐条：已核", false); !errors.Is(err, errHeldReportSending) {
+		t.Fatalf("deliver while sending = %v, want errHeldReportSending", err)
+	}
+	if !e.settleFromTaskVerdict(key) {
+		t.Fatal("sweep should leave an in-flight post to its owner and report true")
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("sweep posted while another call was posting: %q", got)
+	}
+	if e.heldReportFor(46) == nil {
+		t.Fatal("held record ended before its post finished")
 	}
 }

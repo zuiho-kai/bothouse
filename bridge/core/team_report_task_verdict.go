@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -142,7 +143,13 @@ func (e *Engine) settleFromTaskVerdict(key string) bool {
 		if strings.TrimSpace(v.Verdict) == "" {
 			return false
 		}
-		if err := e.deliverHeldReport(key, v.Verdict, false); err != nil {
+		err := e.deliverHeldReport(key, v.Verdict, false)
+		if errors.Is(err, errHeldReportSending) {
+			// The pass call's own post is still running (slow Discord); it closes the item when done.
+			// Before #2455 this returned nil, logged 「settled」 every sweep and closed the item before the post.
+			return true
+		}
+		if err != nil {
 			slog.Error("report accept: posting a report the lead passed failed; record kept", "board_item", cp.Board, "error", err)
 			return false
 		}
