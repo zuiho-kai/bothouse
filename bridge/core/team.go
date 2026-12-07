@@ -291,6 +291,9 @@ func (e *Engine) runTeamWriter() {
 			return
 		case <-tick.C:
 		}
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
+		}
 		t := e.team
 		if t == nil {
 			continue

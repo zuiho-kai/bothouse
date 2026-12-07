@@ -116,7 +116,7 @@ func TestTurnContextAndTeamSummaryIsolation(t *testing.T) {
 	}))
 	defer srv.Close()
 	sub.gate.Store(&gateState{url: srv.URL + "/decide?bot=sub-a"})
-	if ctxOut := sub.turnContext(&Session{}, "discord:9001", "hello", "user1"); ctxOut != "" {
+	if ctxOut := sub.turnContext(&Session{}, "discord:9001", "hello", "user1", "user"); ctxOut != "" {
 		t.Fatalf("expected empty turnContext for denied channel, got %q", ctxOut)
 	}
 	summary, _ := sub.teamSummary("discord:8001")

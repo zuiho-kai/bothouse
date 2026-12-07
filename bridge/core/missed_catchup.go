@@ -38,12 +38,18 @@ func (e *Engine) journalMessageIDs() map[string]bool {
 	if j == nil {
 		return out
 	}
-	for _, en := range j.Inherited() {
-		if en.MessageID != "" {
-			out[en.MessageID] = true
-		}
-		for _, id := range en.QueuedMessageIDs {
+	add := func(en *TurnJournalEntry) {
+		for _, id := range en.messageIDs() {
 			out[id] = true
+		}
+	}
+	for _, en := range j.Inherited() {
+		add(&en)
+	}
+	// what a retiring process runs or holds is its own, or taken over from it (#2534)
+	for _, st := range handoverPeerStates(e.dataDir) {
+		for _, en := range readJournalFile(TurnJournalPath(e.dataDir, e.name) + retiringSuffix(st.PID)) {
+			add(en)
 		}
 	}
 	return out
@@ -80,10 +86,11 @@ func (e *Engine) catchUpMissed(p Platform, skip map[string]bool) {
 			slog.Warn("restart catch-up: read failed", "project", e.name, "channel", ch, "error", err)
 			continue
 		}
+		answered := readAnswered(e.dataDir, e.name) // the mark can be older than what was answered (#2534)
 		bySession := map[string][]*Message{}
 		var order []string
 		for _, m := range msgs {
-			if m == nil || skip[m.MessageID] {
+			if m == nil || skip[m.MessageID] || answered[m.MessageID] {
 				continue
 			}
 			if _, seen := bySession[m.SessionKey]; !seen {

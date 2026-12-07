@@ -63,6 +63,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
+		if agent == e.agent && !isScheduledSideKey(interactiveKey) {
+			go e.sealAheadAfterTurn(msg.SessionKey, contextFreshChat(p, interactiveKey), session)
+		}
 	}()
 	// session.Unlock() is NOT deferred here — it is called explicitly in
 	// the drain loop below while holding state.mu to close the race window
@@ -85,11 +88,20 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
+		e.journalTurnEnd(msg.resumedFrom) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
 	// #2481: the bridge is draining for a restart; the next process runs this turn.
 	if holdMessageForRestart(e, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
+		return
+	}
+	// #2481: a retiring process still runs a turn on this chat; it is run when that one lets go.
+	if holdMessageForPeer(e, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
 		return
 	}
 	// All interactive ingress paths own the session lock here, including
@@ -326,7 +338,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				content = note + "\n\n" + content
 				images = append(imgs, images...)
 			}
-			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, content, msg.TurnCtx, msg.Reference)
+			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, turnTriggerOf(msg), content, msg.TurnCtx, msg.Reference)
 			// voiceMarked: a merged queue batch already carries its per-part marks, so this
 			// turn must not mark the whole text again (#215).
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)

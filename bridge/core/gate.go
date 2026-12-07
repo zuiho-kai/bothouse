@@ -707,6 +707,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		g.dropBuffered(interactiveKey, len(buffered))
 		g.mu.Unlock()
 		e.noteInjectedMessage(interactiveKey, msg.MessageID)
+		noteCarried(e, interactiveKey, msg.MessageID)
 		e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 		e.insertNotice(p, msg.ReplyCtx, "↪ 已插入")
 		return true
@@ -1130,7 +1131,10 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // only names the context (turnEpoch) and does not parse the entries.
 // sender: personKey of this turn's message ("" = no person: cron, timer, relay); ctxsvc pushes that person's
 // 懂你 page and no one else's (#1160).
-func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) string {
+// trigger: what started this turn (turnTriggerOf: user, cron, timer, heartbeat, workspace, relay). ctxsvc skips the
+// by-the-words wiki search on cron/timer/heartbeat turns that carry no task (2026-12-08); sender "" alone cannot say
+// that, it is also empty for handoffs, relays and system messages.
+func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string) string {
 	if e.isChatDenied(sessionKey, nil) {
 		return ""
 	}
@@ -1144,7 +1148,7 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) 
 	defer cancel()
 	var out gateContextResponse
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)
-	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender}
+	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender, "trigger": trigger}
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {
 		if t.Continued {
 			req["continued"] = "1"
@@ -1190,7 +1194,7 @@ func turnEpoch(session *Session) string {
 
 // withTurnBlocksRef also puts the background of the work a reply quotes (ref, reply_task.go)
 // right before the message, once per agent context.
-func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, content string, turnCtx bool, ref *MessageReference) string {
+func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, trigger, content string, turnCtx bool, ref *MessageReference) string {
 	// Record how many characters each block adds every turn (11-02 reflection: a turn read 7k more and nobody
 	// could say what was injected). One log line per turn that injected anything: "turn blocks injected".
 	var sizes []any
@@ -1233,7 +1237,7 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	if !turnCtx {
 		return content
 	}
-	add("turn_ctx", e.turnContext(session, sessionKey, query, sender))
+	add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger))
 	if !ws {
 		add("team", e.teamBlock(session, sessionKey))
 	}

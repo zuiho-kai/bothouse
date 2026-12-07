@@ -53,6 +53,7 @@
                                          #   桥换复杂档的审核人再审一遍（用户 2026-11-04「简单的交给便宜模型」）
   board watch-pr <编号> <GitHub PR URL>   # 这件事暂停在「等外部」时盯这个合并请求：有新评论、新审核、检查失败或跑完、合并或关闭，
                                          #   桥几分钟内交回工作区接着做（交回正文里的合并请求链接桥自动记，这条用来手动补）
+  board main-red                        # 主线红了：找弄红它的合并对应的活，打印要叫醒的（桥每 2 分钟调，见 _main_red.py）
   board pr-events                       # 查一遍暂停在「等外部」的条目盯的合并请求（桥每 2 分钟调）；有新动静才改「再看」时间并打印，没有就不出声
   board merged                          # 核对绑定 PR：已合并且不部署转待收口（不代替验收）；要部署的转「等发布」（不算卡住）
   board deployed <提交> [编号...]         # 桥以 <提交> 版本起来后（桥自己会跑）：等发布的条目已含在这次部署里的转「待上线验收」，
@@ -861,7 +862,7 @@ def _keeps_handoff(old, new):
     return bool(old) and new != old and os.path.isfile(old) and not os.path.isfile(os.path.expanduser(new))
 
 
-def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None):
+def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatcher=None, executor=None):
     """same_ws：调用方已查明新「谁」指的就是条目眼下绑的工作区（main 里按桥的池子对过 id），不解绑。"""
     with _locked():
         cur = _read_locked()
@@ -886,6 +887,10 @@ def update(nid, status, where=None, who=None, nxt=None, same_ws=False, dispatche
             hit["who"] = who
         if dispatcher:
             hit["dispatcher"] = dispatcher
+        if executor:  # 工作区固定执行者（#2531）：跑活的和派活验收的不是一位时才记
+            hit["executor"] = executor
+        elif executor is not None:
+            hit.pop("executor", None)
         if nxt:
             hit["next"], hit["next_ts"] = nxt, _deadline(nxt)
         if not hit.get("ch") and _cur_channel():
@@ -905,7 +910,6 @@ def progress(nid):
             return False
         hit["progress_at"] = time.time()
         _write(cur)
-    schedule_stale_check(hit)
     return True
 
 
@@ -1042,9 +1046,10 @@ def handoff_of(it):
 
 
 # 暂停：条目留在 board.jsonl（不写 board-done.jsonl，不算完成），带 paused（暂停时刻）和 pause_why；团队板上单列「暂停」块。
-def pause(nid, why=None, ordered=False):
+def pause(nid, why=None, ordered=False, fill=None):
     """ordered：有人用 board pause 叫停的（不是提问让出、等外部）。记 halted，桥（core/team_lead_autowake.go stopWakesLead）
-    见到它不叫醒主角色续派（11-25 #1990「先别做，等某人看一下」被 #2206 的停摆唤醒当成卡住续派）。"""
+    见到它不叫醒主角色续派（11-25 #1990「先别做，等某人看一下」被 #2206 的停摆唤醒当成卡住续派）。
+    fill(条目, 全表)：和暂停同一次写盘的其余字段（wait_external 用）。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -1074,6 +1079,8 @@ def pause(nid, why=None, ordered=False):
         else:
             hit.pop("pause_why", None)
         tid = hit.pop("guard", None)  # 暂停、提问让出（ask 也走这里）：不再等工作区交回
+        if fill:
+            fill(hit, cur)
         _write(cur)
         event(nid, "paused", hit, why)
     _del_timer(tid)
@@ -1188,51 +1195,51 @@ def wait_external(nid, why, minutes, prs=(), event_only=False):
     prs：交回正文里的合并请求链接，记进 watch_pr，暂停期间 pr_events 盯它们。
     event_only（#2052）：写了 #编号/合并请求、没约时间的，只等事件叫醒——不排到点重试（wait_until=0、记 wait_event），
     wait_task 那件交回/收口/被自动收起、或 watch_pr 的合并请求有动静，_wake_dependents / pr_events 当场把它改成到点。"""
-    hit = pause(nid, WAIT_EXT + (why or "外部条件"))
-    if not hit:
-        return hit
     until = int(time.time()) + minutes * 60
     is_event = False
     done_ids = {r.get("id") for r in _read("board-done.jsonl")}  # 锁外读：_read 自己拿锁
-    with _locked():
-        cur = _read_locked()
-        it = next((i for i in cur if i["id"] == nid), None)
-        if it is not None:
-            it["wait_until"] = until
-            it.pop("pr_news", None)
-            for url in prs:
-                if PR_URL.fullmatch(url) and url not in it.setdefault("watch_pr", []):
-                    it["watch_pr"].append(url)
-            it.pop("wait_news", None)
-            on_board = {i["id"] for i in cur}
-            deps = [int(n) for n in dict.fromkeys(TASK_REF.findall(why or "")) if int(n) != nid]
-            it["wait_task"] = [d for d in deps if d in on_board]
-            for d in deps:  # 等的那件已经收口：不用等，当场到点
-                if d not in on_board and d in done_ids:
-                    it.setdefault("wait_news", []).append(f"#{d} 等外部时已收口")
-                    it["wait_until"] = until = int(time.time())
-            if not it["wait_task"]:
-                it.pop("wait_task")
-            # 有事件源（等另一件活 / 盯合并请求 / 那件已收口）就只等事件；写了个板上没有也查不到的 #编号，退回 1 小时再看，免得空转。
-            has_event = bool(it.get("wait_task")) or bool(it.get("watch_pr")) or bool(it.get("wait_news"))
-            if event_only and has_event:
-                it["wait_event"] = True
-                until = 0
-                it["wait_until"] = 0
-                is_event = True
-            else:
-                it.pop("wait_event", None)
-                if event_only:  # 写了 #编号/链接却没有事件源：按 1 小时再看一次，不每分钟空转
-                    until = int(time.time()) + 3600
-                    it["wait_until"] = until
-            on = "、".join(f"#{d}" for d in it.get("wait_task") or [])
-            if on:
-                it["status"] = (f"等外部（{on} 交回或收口就叫醒）：{why}")[:120]
-            elif is_event:
-                it["status"] = (f"等外部（合并请求有动静就叫醒）：{why}")[:120]
-            else:
-                it["status"] = (f"等外部（{time.strftime('%H:%M', time.localtime(until))} 再看）：{why}")[:120]
-            _write(cur)
+
+    def fill(it, cur):
+        # 和暂停同一次写盘（#2522）：以前先写「等外部」再写到点时刻，中间读到的条目没有 wait_until，主线用例偶发红
+        nonlocal until, is_event
+        it["wait_until"] = until
+        it.pop("pr_news", None)
+        for url in prs:
+            if PR_URL.fullmatch(url) and url not in it.setdefault("watch_pr", []):
+                it["watch_pr"].append(url)
+        it.pop("wait_news", None)
+        on_board = {i["id"] for i in cur}
+        deps = [int(n) for n in dict.fromkeys(TASK_REF.findall(why or "")) if int(n) != nid]
+        it["wait_task"] = [d for d in deps if d in on_board]
+        for d in deps:  # 等的那件已经收口：不用等，当场到点
+            if d not in on_board and d in done_ids:
+                it.setdefault("wait_news", []).append(f"#{d} 等外部时已收口")
+                it["wait_until"] = until = int(time.time())
+        if not it["wait_task"]:
+            it.pop("wait_task")
+        # 有事件源（等另一件活 / 盯合并请求 / 那件已收口）就只等事件；写了个板上没有也查不到的 #编号，退回 1 小时再看，免得空转。
+        has_event = bool(it.get("wait_task")) or bool(it.get("watch_pr")) or bool(it.get("wait_news"))
+        if event_only and has_event:
+            it["wait_event"] = True
+            until = 0
+            it["wait_until"] = 0
+            is_event = True
+        else:
+            it.pop("wait_event", None)
+            if event_only:  # 写了 #编号/链接却没有事件源：按 1 小时再看一次，不每分钟空转
+                until = int(time.time()) + 3600
+                it["wait_until"] = until
+        on = "、".join(f"#{d}" for d in it.get("wait_task") or [])
+        if on:
+            it["status"] = (f"等外部（{on} 交回或收口就叫醒）：{why}")[:120]
+        elif is_event:
+            it["status"] = (f"等外部（合并请求有动静就叫醒）：{why}")[:120]
+        else:
+            it["status"] = (f"等外部（{time.strftime('%H:%M', time.localtime(until))} 再看）：{why}")[:120]
+
+    hit = pause(nid, WAIT_EXT + (why or "外部条件"), fill=fill)
+    if not hit:
+        return hit
     hit["wait_until"] = until
     _pr_baseline(nid, hit.get("paused_at"))
     if os.path.isfile(hit.get("where") or ""):
@@ -1388,7 +1395,7 @@ def pr_news(pr, since, seen):
             out.append((f"r{r['databaseId']}", f"新审核 {r['state']}（{who(r)}）：{r['url']}"))
     if pr["state"] != "OPEN":
         if after(pr.get("mergedAt") or pr.get("closedAt")):
-            out.append((f"state:{pr['state']}", f"合并请求已{'合并' if pr['state'] == 'MERGED' else '关闭'}：{pr['url']}"))
+            out.append((f"state:{pr['state']}:{pr['url']}", f"合并请求已{'合并' if pr['state'] == 'MERGED' else '关闭'}：{pr['url']}"))
     else:
         oid, checks = _head_checks(pr)
         out += [(c["key"], f"检查失败 {c['name']}：{c['url']}") for c in checks if c["state"] == "bad"]
@@ -1449,6 +1456,48 @@ def pr_events():
             _write(cur)
         woke.append((item["id"], len(new)))
     return woke
+
+
+# 主线红了叫醒弄红它的那件活（修法 1207 第 4 条，#2527；判定在 _main_red.py）。桥每 2 分钟和 pr-events 一起调 board main-red：
+# 合并闸门放行过合并的仓库分支，主线最新出结论的一轮是红的，就按弄红它的那次合并的 PR 编号找到这块板上的活，
+# 每个弄红的提交只叫一次（记在 <BOARD_DIR>/main-red.json），转绿清掉。打印「wake<TAB>编号<TAB>频道<TAB>怎么叫<TAB>话」交给桥：
+# 活还在工作区里做（没暂停、没交回）用 forward（ws-forward 插进去），别的（做完、交回、暂停）用 resume（ws-handoff --resume）。
+def main_red():
+    import _main_red
+    try:
+        seen = json.loads(_path("main-red.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    out, keep = [], {}
+    for repo, base in _main_red.watched():
+        key = f"{repo}@{base}"
+        s = _main_red.state(repo, base)
+        if not s:
+            continue  # 绿或判不出：清掉记录，下次再红重新叫
+        if not s.get("culprit"):
+            keep[key] = seen.get(key)
+            print(f"main-red: {repo} {base} 红着，最早红的提交不在查到的检查记录里，没叫人", file=sys.stderr)
+            continue
+        keep[key] = seen.get(key) if (seen.get(key) or {}).get("culprit") == s["culprit"] else None
+        if keep[key]:
+            continue
+        keep[key] = {"culprit": s["culprit"], "board": s.get("board"), "at": _now()}
+        it = item_by_id(s["board"]) if s.get("board") else None
+        if not it or not it.get("chat"):
+            print(f"main-red: {repo} {base} 红了，弄红它的是 {s['culprit'][:9]}"
+                  f"（{(s.get('pr') or {}).get('url') or '没查到合并请求'}），这块板上没有对应的活，没叫人", file=sys.stderr)
+            continue
+        live = any(i.get("id") == it["id"] for i in _read()) and it.get("ws") and not it.get("paused") and not it.get("returned_at")
+        note = _main_red.wake_note(repo, base, s).replace("\t", " ").replace("\n", " ")
+        out.append(f"wake\t{it['id']}\t{it['chat']}\t{'forward' if live else 'resume'}\t{note}")
+        keep[key]["woke"] = it["id"]
+    keep = {k: v for k, v in keep.items() if v}
+    if keep != seen:
+        with _locked():
+            tmp = _path("main-red.json.tmp")
+            tmp.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, _path("main-red.json"))
+    return out
 
 
 def _in_own_workspace(it):
@@ -1578,28 +1627,6 @@ def _timer_command(windows=None):
     return f"env {' '.join(env)} {shlex.quote(sys.executable)} {shlex.quote(script)} refresh"
 
 
-def schedule_stale_check(it, delay="60m"):
-    if not it.get("ws") or not _cc_bin() or not it.get("sk"):
-        return
-    # #2052：每次 ws-up 报进度都挂一个，#2051 同时挂了 4 个。同一件只留一个：先撤上一个再挂，id 记在 stale_timer。
-    command = _timer_command()
-    _del_timer(it.get("stale_timer"))
-    r = subprocess.run([_cc_bin(), "timer", "add", "--session-key", it["sk"], "--delay", delay,
-                        "--exec", command, "--mute", "--desc", f"检查任务 #{it['id']} 是否停滞"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode:
-        print(f"board: #{it['id']} 自动停滞检查未安排：{r.stderr.strip()[:200]}", file=sys.stderr)
-        return
-    m = TIMER_ID_RE.search(r.stdout)
-    if m:
-        with _locked():
-            cur = _read_locked()
-            hit = next((i for i in cur if i["id"] == it["id"]), None)
-            if hit is not None:
-                hit["stale_timer"] = m.group(1)
-                _write(cur)
-
-
 # 兜底定时器（用户 2026-10-29「他那边返回给你的时候，这个定时任务自动删了，你那边还是要有个定时任务，防止说他那边超时」）：
 # ws-handoff / ws-forward 交活时在交活的聊天频道（条目 chat）挂一个，到点叫醒那里的主角色查卡在哪、跟用户说；
 # 条目结束（工作区 [report] 交回，桥调 board update 已完成）、提问让出（board ask）、暂停、「谁」改走时撤掉。
@@ -1707,7 +1734,8 @@ def reoccupy(it, ws):
     cc, chat = _cc_bin(), it.get("chat")
     if not cc or not chat or not ws:
         return None
-    env = dict(os.environ, CC_PROJECT=it["dispatcher"]) if it.get("dispatcher") else None
+    worker = it.get("executor") or it.get("dispatcher")
+    env = dict(os.environ, CC_PROJECT=worker) if worker else None
     try:
         # --board：桥按编号把这件活记回「派出」（#699），看门恢复后只写这一条的进展
         p = subprocess.run([cc, "workspace", "claim", ws.split(":", 1)[-1], "--session-key", chat, "--board", str(it["id"])],
@@ -1735,7 +1763,7 @@ def bind_pr(nid, url, no_deploy):
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
         actor = os.environ.get("CC_PROJECT", "")
-        if hit is None or not actor or actor != hit.get("dispatcher"):
+        if hit is None or not actor or actor not in (hit.get("dispatcher"), hit.get("executor")):
             raise ValueError("只有该条目的派活人可以绑定 PR 与部署范围")
         binding = {"url": url, "repo": match[1], "number": int(match[2]),
                    "no_deploy": no_deploy, "bound": hit.get("bound", "")}
@@ -2725,7 +2753,7 @@ def take_back(nid):
 
 def schedule_prune_check(it):
     """暂停时挂两个定时跑 board refresh：PR 合/关满 PRUNE_PR_AFTER、闲置满门槛（③）各一个，没人动板也会收（方案二审第 C 条）。
-    不要求条目绑工作区（schedule_stale_check 要 ws，暂停时 ws 已解绑）；只要有桥和条目所在频道的会话 key（sk），
+    不要求条目绑工作区（暂停时 ws 已解绑）；只要有桥和条目所在频道的会话 key（sk），
     没有就跳过，靠每次 board 命令顺带清理兜底。挂失败只写 stderr，不拦 pause。到点晚一分钟跑，免得正好卡在门槛前。"""
     cc, sk = _cc_bin(), it.get("sk")
     if not prune_on() or not cc or not sk or _asking(it):
@@ -3085,6 +3113,9 @@ def main(argv):
             if not ok:
                 sys.exit("要完整的合并请求链接：https://github.com/<owner>/<repo>/pull/<编号>")
             print("已记：暂停在等外部时盯这个合并请求")
+        elif cmd == "main-red" and len(argv) == 1:
+            for line in main_red():
+                print(line)
         elif cmd == "pr-events" and len(argv) == 1:
             for nid, n in pr_events():
                 print(f"#{nid} 合并请求有新动静 {n} 条，交回工作区")

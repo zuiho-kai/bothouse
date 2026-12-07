@@ -84,6 +84,36 @@ def _set_next(nid, epoch):
     board.set_next(nid, restore=rec)
 
 
+def absorb(proj, sk):
+    """同一会话里 INTERVAL_CAP 内也要到点的别的回看：撤掉它们的定时，并进这一次叫醒（#2510 用户 12-07「定时跟踪改成
+    整体跟踪，不要一个个跟踪，每个频道」）。返回 [(编号, 到点要做什么)]；读不到或撤不掉的照旧各自到点。"""
+    try:
+        jobs = json.loads((datadir.data_dir() / "timers" / "jobs.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    out = []
+    for j in jobs if isinstance(jobs, list) else []:
+        cmd = j.get("exec") or ""
+        if j.get("fired") or j.get("project") != proj or j.get("session_key") != sk or "later-fire" not in cmd:
+            continue
+        left = _epoch(j.get("scheduled_at")) - time.time()
+        if not 0 < left <= _deadline.INTERVAL_CAP:
+            continue
+        try:
+            nid, _, _, todo = shlex.split(cmd)[-4:]
+            nid = int(nid)
+        except ValueError:
+            continue
+        item = next((i for i in board.items() if i.get("id") == nid), None)
+        if item is None or board._RETURNED_RE.search(str(item.get("status", ""))):
+            continue  # 收口或交回了：它自己到点时不叫
+        r = subprocess.run([_cc(), "timer", "del", str(j.get("id"))], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0:
+            _set_next(nid, 0)
+            out.append((nid, todo))
+    return out
+
+
 def main(argv):
     if len(argv) != 4:
         sys.exit(__doc__.strip().splitlines()[-1])
@@ -113,6 +143,10 @@ def main(argv):
     prompt = (f"【later 到点】任务板 #{nid}：{todo}；做完：在工作区里用 ws-up --report 交回（交回后系统自动标完成，"
               f"工作区里 board done 会被拒），在聊天频道收口才用 board done {nid} <返工次数> [原因]；"
               f"没做完 later {nid} <延时> \"<到点要做什么>\" 再挂。")
+    more = absorb(proj, sk)
+    if more:
+        what = f"到点一起看 {len(more) + 1} 件：" + "、".join(f"#{n}" for n in [nid] + [m for m, _ in more])
+        prompt += "\n这一次一起看完，下面几件的定时已并进来：\n" + "\n".join(f"- #{m}：{t}" for m, t in more)
     subprocess.run([_cc(), "timer", "add", "-p", proj, "-s", sk, "--delay", "1s", "--desc", what, "--prompt", prompt],
                    stdout=subprocess.DEVNULL)
     return 0

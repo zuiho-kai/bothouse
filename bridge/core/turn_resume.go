@@ -79,11 +79,10 @@ const (
 )
 
 type turnResumePlan struct {
-	entry     TurnJournalEntry
-	action    turnResumeAction
-	stopText  string
-	reason    string
-	countBump bool // entry.NoProgressCount was raised (a handed-off resume never took over)
+	entry    TurnJournalEntry
+	action   turnResumeAction
+	stopText string
+	reason   string
 }
 
 // turnResumeEnv is what planTurnResumes asks the engine.
@@ -94,6 +93,8 @@ type turnResumeEnv struct {
 	timerWillRerun func(jobID string) bool
 	// repliedBetween: the entry's session got an assistant reply in [from, to).
 	repliedBetween func(en TurnJournalEntry, from, to time.Time) bool
+	// answered: a finished turn answered this platform message (answered_messages.go).
+	answered func(messageID string) bool
 	// watchStopped: the assignment this turn worked on was stopped (closed, or given up
 	// after repeated failures); returns the watch title, or "".
 	watchStopped func(en TurnJournalEntry) string
@@ -127,6 +128,14 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 			// a stopped assignment came back after a bridge restart).
 			plans = append(plans, turnResumePlan{entry: en, action: turnResumeDrop, reason: "assignment stopped: " + env.watchStopped(en)})
 		default:
+			if en.Held {
+				// Its messages never had a turn of their own, so a reply on the chat says nothing
+				// about them: each is judged by its own id (#2534).
+				if en.dropAnswered(env.answered); len(en.HeldMessages) == 0 {
+					plans = append(plans, turnResumePlan{entry: en, action: turnResumeDrop, reason: "its messages were answered"})
+					continue
+				}
+			}
 			candidates = append(candidates, en)
 		}
 	}
@@ -136,16 +145,23 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 	for i, en := range candidates {
 		newest[turnAuthorizationGroup(en)] = i
 	}
-	folded := map[int][]string{}
+	folded, foldedIDs := map[int][]string{}, map[int][]string{} // messages, and the id of each
+	fold := func(n int, msgs, ids []string) {
+		folded[n] = append(folded[n], msgs...)
+		foldedIDs[n] = append(foldedIDs[n], pairIDs(msgs, ids)...)
+	}
 	for i, en := range candidates {
 		if n := newest[turnAuthorizationGroup(en)]; n != i {
 			if en.BackgroundWork != "" {
-				folded[n] = append(folded[n], "（桥重启停掉了这个会话派出去、还没交回的后台活："+en.BackgroundWork+"。先核对它已写出的产物，没做完的接着做或重新派出）")
+				fold(n, []string{"（桥重启停掉了这个会话派出去、还没交回的后台活：" + en.BackgroundWork + "。先核对它已写出的产物，没做完的接着做或重新派出）"}, nil)
 			} else if en.LastUserMessage != "" && !en.Held {
-				folded[n] = append(folded[n], en.LastUserMessage)
+				fold(n, []string{en.LastUserMessage}, []string{en.MessageID})
 			}
-			folded[n] = append(folded[n], en.QueuedMessages...)
-			folded[n] = append(folded[n], en.HeldMessages...)
+			if en.Held {
+				fold(n, en.HeldMessages, en.QueuedMessageIDs)
+			} else {
+				fold(n, en.QueuedMessages, en.QueuedMessageIDs)
+			}
 			plans = append(plans, turnResumePlan{entry: en, action: turnResumeDrop, reason: "older entry on the same chat, folded into the newest"})
 		}
 	}
@@ -154,7 +170,15 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 			continue
 		}
 		if f := folded[i]; len(f) > 0 {
-			en.QueuedMessages = append(append([]string{}, f...), en.QueuedMessages...)
+			if en.Held {
+				en.HeldMessages = append(append([]string{}, f...), en.HeldMessages...)
+				en.QueuedMessageIDs = append(append([]string{}, foldedIDs[i]...), en.QueuedMessageIDs...)
+				en.dropAnswered(env.answered) // the same message held twice goes out once
+			} else {
+				ids := pairIDs(en.QueuedMessages, en.QueuedMessageIDs)
+				en.QueuedMessages = append(append([]string{}, f...), en.QueuedMessages...)
+				en.QueuedMessageIDs = append(append([]string{}, foldedIDs[i]...), ids...)
+			}
 		}
 		p := turnResumePlan{entry: en, action: turnResumeDeliver}
 		from := en.InterruptedAt
@@ -172,12 +196,8 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 		case !en.Held && env.repliedBetween != nil && env.repliedBetween(en, from, env.startTime):
 			p.action, p.reason = turnResumeDrop, "a reply came after the interruption"
 		default:
-			if !en.ResumedAt.IsZero() {
-				// Handed off to a resume that never took over (still queued when
-				// the bridge went down): that resume counts as one without progress.
-				p.entry.NoProgressCount++
-				p.countBump = true
-			}
+			// An entry handed to a resume that never started (ResumedAt set, still here) ran
+			// nothing, so it is not a resume without progress (#2534).
 			if p.entry.NoProgressCount >= turnResumeMaxNoProgress {
 				p.action, p.stopText, p.reason = turnResumeStop, turnResumeStopNoProgress, "no progress"
 			} else if env.now.Sub(latest) > turnResumeMaxAge {
@@ -307,16 +327,31 @@ func (e *Engine) ResumeInterruptedTurns() {
 	// during the downtime still leaves orphans. Once per dataDir.
 	reapStrayAgentProcesses(e.dataDir, StartTime)
 	entries := j.Inherited()
-	if len(entries) == 0 {
+	// #2481: a chat a retiring process still runs a turn on is its own until it lets go.
+	entries, deferred := splitPeerEntries(e, entries)
+	deferToPeer(e, deferred)
+	markInheritedTaken(e, entries)
+	resumeEntries(e, entries)
+	if len(handoverPeerStates(e.dataDir)) > 0 {
+		startHandoverTakeover(e) // what they leave later is taken over, and their files go
+	}
+}
+
+// resumeEntries plans and runs the resume of entries (inherited at start, or taken over from a
+// retiring process later).
+func resumeEntries(e *Engine, entries []TurnJournalEntry) {
+	j := e.turnJournalStore()
+	if j == nil || len(entries) == 0 {
 		return
 	}
-
+	answered := readAnswered(e.dataDir, e.name)
 	plans := planTurnResumes(entries, turnResumeEnv{
 		now:            time.Now(),
 		startTime:      StartTime,
 		timerWillRerun: e.timerWillRerun,
 		repliedBetween: e.repliedBetween,
 		watchStopped:   e.watchStoppedFor,
+		answered:       func(id string) bool { return answered[id] },
 	})
 	var deliveries []TurnJournalEntry
 	for _, p := range plans {
@@ -341,7 +376,8 @@ func (e *Engine) ResumeInterruptedTurns() {
 		case turnResumeDeliver:
 			if _, err := j.Update(en.TurnID, func(x *TurnJournalEntry) {
 				x.NoProgressCount = en.NoProgressCount
-				x.QueuedMessages = en.QueuedMessages // older entries folded in (they are deleted above)
+				// older entries folded in (they are deleted above), answered held messages out
+				x.QueuedMessages, x.HeldMessages, x.QueuedMessageIDs = en.QueuedMessages, en.HeldMessages, en.QueuedMessageIDs
 			}); err != nil {
 				slog.Warn("turn resume: update failed", "turn", en.TurnID, "error", err)
 			}
@@ -462,6 +498,10 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			return
 		}
 	}
+	if ProcessRetiring() {
+		slog.Info("turn resume: left to the newer process", "turn", en.TurnID, "key", en.InteractiveKey)
+		return
+	}
 	reap := e.turnResumeHooks.reap
 	if reap == nil {
 		reap = e.reapTurnOrphan
@@ -493,6 +533,10 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			fallback = prompt
 		}
 	}
+	noProgress := en.NoProgressCount + 1 // #16: carried on the chain; only progress clears it
+	if en.Held {
+		noProgress = en.NoProgressCount // its first run is not a resume
+	}
 	silent := true
 	job := &TimerJob{
 		ID:          "resume-" + en.TurnID,
@@ -509,7 +553,7 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			resumedFrom:   en.TurnID,
 			trigger:       en.Trigger,
 			timerJobID:    en.TimerJobID,
-			noProgress:    en.NoProgressCount + 1, // #16: carried on the chain; only progress clears it
+			noProgress:    noProgress,
 			fallback:      fallback,
 		},
 	}
@@ -533,12 +577,11 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 				slog.Debug("turn resume: notice failed", "turn", en.TurnID, "error", err)
 			} else {
 				noticed = true
-				e.notifyResumeOwnerChat(en)
+				notifyResumeOwnerChat(e, en)
 			}
 		}
-		// ResumedAt marks the hand-off (a resume still queued when the bridge
-		// goes down counts as one without progress at the next start); a
-		// delivery that failed is rolled back so it is not counted.
+		// ResumedAt marks the hand-off (a held entry being delivered takes no more
+		// messages); a delivery that failed is rolled back.
 		e.markTurnResumed(en.TurnID, time.Now())
 		err := e.runTurnResumeTimed(en, job, deliver)
 		if err == nil || errors.Is(err, errTurnResumeTimedOut) {

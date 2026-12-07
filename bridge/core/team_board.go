@@ -110,6 +110,9 @@ func (e *Engine) runTeamBoard(gen uint64) {
 			}
 			fileMod = st.ModTime()
 		}
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
+		}
 		t = e.team
 		if t == nil {
 			return

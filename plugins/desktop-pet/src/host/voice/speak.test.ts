@@ -148,7 +148,9 @@ test('排队等到客户端早已放弃：直接丢弃，不再白合成一次',
   let calls = 0;
   const voice = createVoiceService({
     userRoot: root,
-    staleWaitMs: 0,
+    // Not 0: with 0 the first sentence itself counted as stale once its own cache check took 1 ms
+    // on a slow runner, was dropped, and waitFor(calls === 1) timed out (main CI 12-07 acd2d4148).
+    staleWaitMs: 300,
     synthesize: async (input) => {
       calls += 1;
       if (calls === 1) await gate; // 第一句占住串行链，第二句才排得上队
@@ -159,7 +161,7 @@ test('排队等到客户端早已放弃：直接丢弃，不再白合成一次',
     const first = voice.speak({ text: '第一句' }); // 拿着队列不放
     await waitFor(() => calls === 1);
     const second = voice.speak({ text: '第二句' }); // 排在它后面
-    await new Promise((resolve) => setTimeout(resolve, 10)); // 让排队时间真的过去一点
+    await new Promise((resolve) => setTimeout(resolve, 600)); // 排队时间超过 staleWaitMs
     release();
     const [kept, dropped] = await Promise.all([first, second]);
     assert.equal(kept.ok, true, '排在第一的照常合成');

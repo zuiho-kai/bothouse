@@ -225,6 +225,7 @@ type Engine struct {
 	outgoingRL       atomic.Pointer[OutgoingRateLimiter] // swapped by SetOutgoingRateLimitCfg
 	proactive        *proactiveOutbox                    // #1857: one door for scheduled messages (proactive_outbox.go)
 	proactiveOn      atomic.Bool                         // #1860: [proactive] enabled; off by default, then everything goes straight through
+	progressOn       atomic.Bool                         // #2524: [proactive] progress, the workspace progress posts (holdProgress)
 	streamPreview    StreamPreviewCfg
 	instantReply     InstantReplyCfg
 	references       ReferenceRenderCfg
@@ -286,6 +287,7 @@ type Engine struct {
 	coldFreshIdle      time.Duration
 	coldFreshMinTokens int
 	coldFreshMaxTokens int
+	sealAhead          sealAheadState // minutes written before the context swap (seal_ahead.go)
 	// ctxWindows: agent session ID -> context window its CLI reported (int), so the
 	// context-size check can stay under the CLI's own compaction point (see handoff.go).
 	ctxWindows sync.Map
@@ -924,6 +926,7 @@ func (e *Engine) Start() error {
 	e.startPublicProgress()
 	e.startObserver()
 	e.startQuotaCooling()
+	e.armSealAheadOnStart()
 	return nil
 }
 
@@ -1824,6 +1827,7 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		content = e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked),
 			msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
 		if e.injectIntoRunningTurn(interactiveKey, content, msg.ReplyCtx, msg.Images, msg.Files) {
+			noteCarried(e, interactiveKey, msg.MessageID)
 			e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 			e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
 			return

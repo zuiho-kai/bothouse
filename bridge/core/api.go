@@ -94,6 +94,9 @@ type SendRequest struct {
 	// Handoff (with SessionFromEnv): the workspace task the calling process was started for
 	// (CC_HANDOFF). Its attachments move to the chat channel only while that task is in work.
 	Handoff string `json:"handoff,omitempty"`
+	// ETAMins: the workspace's estimate of the task's run time in minutes (send --eta); it sets
+	// the task's check time, and a send with only this field is allowed.
+	ETAMins int `json:"eta_mins,omitempty"`
 	// Experience: append the related team lessons and the hand-back rule (team_experience.go).
 	Experience bool `json:"experience,omitempty"`
 	// Channel: send to the channel with this name in the server of FromSession instead of
@@ -309,6 +312,28 @@ func apiJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// applySendETA records send --eta: the calling workspace's estimate for the task it was started
+// for (CC_HANDOFF), as that task's check time. false: an error was written.
+func (s *APIServer) applySendETA(w http.ResponseWriter, req SendRequest) bool {
+	s.mu.RLock()
+	engine := s.engines[req.Project]
+	if engine == nil && req.Project == "" && len(s.engines) == 1 {
+		for _, e := range s.engines {
+			engine = e
+		}
+	}
+	s.mu.RUnlock()
+	if engine == nil {
+		http.Error(w, "--eta: project not found", http.StatusBadRequest)
+		return false
+	}
+	if _, err := engine.SetHandoffCheckEvery(req.FromSession, req.Handoff, req.ETAMins); err != nil {
+		http.Error(w, "--eta: "+err.Error()+" (run it inside the workspace that holds the task)", http.StatusConflict)
+		return false
+	}
+	return true
+}
+
 func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -325,6 +350,15 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, s.sendBodyLimit())).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	if req.ETAMins > 0 {
+		if !s.applySendETA(w, req) {
+			return
+		}
+		if req.Message == "" && strings.TrimSpace(req.TTSText) == "" && len(req.Images) == 0 && len(req.Files) == 0 && len(req.Audios) == 0 && len(req.Videos) == 0 {
+			apiJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			return
+		}
 	}
 	if req.Message == "" && strings.TrimSpace(req.TTSText) == "" && len(req.Images) == 0 && len(req.Files) == 0 && len(req.Audios) == 0 && len(req.Videos) == 0 {
 		http.Error(w, "message, tts_text, or attachment is required", http.StatusBadRequest)
@@ -530,6 +564,9 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 			engine.recordHumanMention(req.SessionKey, u, req.MentionAssigner)
 		}
 		proactiveSent()
+		if req.CrossChannel && !req.DM {
+			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
+		}
 	}
 
 	if len(req.Audios) > 0 {

@@ -144,6 +144,10 @@ type Config struct {
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
+	// TeamWatchCheckMinMins / TeamWatchCheckMaxMins: the bounds (minutes) of the check time a
+	// workspace estimates for its own task (ws-up --eta). Unset or <= 0 = 3 / 30.
+	TeamWatchCheckMinMins *int `toml:"team_watch_check_min_mins,omitempty"`
+	TeamWatchCheckMaxMins *int `toml:"team_watch_check_max_mins,omitempty"`
 	// WorkspaceIdleTimeoutMins controls the workspace idle reaper timeout
 	// (multi-workspace mode) for every engine in the process. 0 disables
 	// reaping. Default: 15 minutes. Defined as a top-level (process-global)
@@ -273,6 +277,9 @@ type ProactiveConfig struct {
 	// MinGap: while nobody has answered, at most one proactive message per chat every two hours
 	// (the rhythm from 11-20 「他没回也没关系，过一阵再找他」). Default true; only matters while Enabled.
 	MinGap *bool `toml:"min_gap,omitempty"`
+	// Progress: the periodic workspace progress line in the task's chat (#2524). Default false
+	// (user 12-07 「其他进展报告都暂停，纯浪费」「修好再开」); goes through the chat's level either way.
+	Progress *bool `toml:"progress,omitempty"`
 }
 
 type GateConfig struct {
@@ -3871,7 +3878,7 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 					continue
 				}
 				platName, _ := proj.Platforms[j].Options["name"].(string)
-				af, found := lookupPlatformAllowFromConfig(update.PlatformAllowFrom, strings.TrimSpace(platName), typ)
+				af, found := core.LookupPlatformAllowFrom(update.PlatformAllowFrom, strings.TrimSpace(platName), typ)
 				if !found {
 					continue
 				}
@@ -3909,24 +3916,6 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 		return nil
 	}
 	return fmt.Errorf("project %q not found", projectName)
-}
-
-// lookupPlatformAllowFromConfig matches core.lookupPlatformAllowFrom priority:
-// explicit instance name first (when distinct from type), then platform type.
-func lookupPlatformAllowFromConfig(byKey map[string]string, name, typ string) (string, bool) {
-	if name != "" && !strings.EqualFold(name, typ) {
-		for k, v := range byKey {
-			if strings.EqualFold(strings.TrimSpace(k), name) {
-				return v, true
-			}
-		}
-	}
-	for k, v := range byKey {
-		if strings.EqualFold(strings.TrimSpace(k), typ) {
-			return v, true
-		}
-	}
-	return "", false
 }
 
 // GetProjectConfigDetails returns persisted project fields from the config file for the management API.

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -113,6 +114,9 @@ func openDesktopAtLaunch(path string) {
 	desktopMu.Unlock()
 	open := desktopWindowAtLaunch(os.Getenv)
 	_ = os.Unsetenv(reexecWindowEnv) // agents and later restarts must not inherit it
+	if takeOpenWindowRequest(path) {
+		open = true // the app was opened by hand and handed this start to the service (main.go, #2539)
+	}
 	if !open {
 		return
 	}
@@ -131,4 +135,27 @@ func openDesktopAtLaunch(path string) {
 		return
 	}
 	slog.Warn("desktop window: panel did not answer, window not opened")
+}
+
+// openWindowRequestFile: an app launch that handed off to the service (daemon.HandOffToService) leaves
+// this file so the service, which starts without a window, opens it as the user asked.
+func openWindowRequestFile(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), "run", "open-window-at-start")
+}
+
+func requestOpenWindowAtStart(configPath string) {
+	f := openWindowRequestFile(configPath)
+	_ = os.MkdirAll(filepath.Dir(f), 0o755)
+	_ = os.WriteFile(f, []byte(time.Now().Format(time.RFC3339)+"\n"), 0o644)
+}
+
+// takeOpenWindowRequest reports (and removes) a request left in the last two minutes; an older one is stale.
+func takeOpenWindowRequest(configPath string) bool {
+	f := openWindowRequestFile(configPath)
+	st, err := os.Stat(f)
+	if err != nil {
+		return false
+	}
+	_ = os.Remove(f)
+	return time.Since(st.ModTime()) < 2*time.Minute
 }

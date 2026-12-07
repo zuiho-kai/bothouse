@@ -301,7 +301,9 @@ func (e *Engine) startQuotaCooling() {
 		tick := time.NewTicker(teamPollInterval)
 		defer tick.Stop()
 		for {
-			e.quotaTick(time.Now())
+			if !ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+				e.quotaTick(time.Now())
+			}
 			select {
 			case <-e.ctx.Done():
 				return

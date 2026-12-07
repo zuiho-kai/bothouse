@@ -33,6 +33,18 @@ class T(unittest.TestCase):
         self.assertEqual(S.toks("代理端口 Clash 7890 a 12 中"),
                          ["代理", "理端", "端口", "clash", "7890"])
 
+    def test_current_lines_rank_before_old_and_catalog_lines_but_all_still_appear(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "infra/README.md", "x")
+            put(d, "infra/a.md", PAGE.format(name="a", desc="a", body="- 存储盘地址 192.168.1.5") + "## 历史\n- 存储盘地址 192.168.1.9 旧值\n")
+            put(d, "infra/b.md", PAGE.format(name="b", desc="b", body="- 手册 nas-doc（2026-11-01 夜里起草）：存储盘地址 192.168.1.5"))
+            idx = S.Index(d)
+            hits = [(r, t) for r, _, t in idx.search("存储盘地址", k=10)]
+            self.assertEqual(len(hits), 3)  # nothing dropped
+            self.assertEqual(hits[0][0], "infra/a.md")
+            self.assertIn("192.168.1.5", hits[0][1])
+            self.assertIn("旧值", hits[-1][1] + hits[-2][1])
+
     def test_skip_rules_and_subdomain(self):
         with tempfile.TemporaryDirectory() as d:
             for f in ("MEMORY.md", "log.md", "CLAUDE.md"):
@@ -55,6 +67,18 @@ class T(unittest.TestCase):
             self.assertEqual(top[2], "- 代理端口 7890")
             self.assertEqual(top[1], 9)  # 文件里的真实行号（1 起）
             self.assertEqual(idx.desc["bots/chat/gate.md"], "gate 页")
+
+    def test_current_facts_newest_result_line_is_the_representative(self):
+        # #2542：整页在讲这个题（页描述命中）、逐行里最新那行没有题面词，代表行也要取「关键事实」里最新的结果行
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "infra/README.md", "x")
+            put(d, "infra/eval.md", PAGE.format(name="eval", desc="记忆推送测试与召回评测口径", body=(
+                "- 2026-11-26 241 题前 5 命中 235/241 = 97.5%\n"
+                "- 2026-12-07 20:25 233 题四遍对照：210 / 217 / 216")))
+            top = S.Index(Path(d)).search_pages("记忆推送测试")[0]
+            self.assertEqual(top[0], "infra/eval.md")
+            self.assertIn("2026-12-07", top[2])
+            self.assertNotIn("97.5%", top[2])
 
     def test_frontmatter_not_indexed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -147,11 +171,51 @@ class T(unittest.TestCase):
             self.assertTrue(heads[0].startswith(d) and heads[1].startswith("【论坛】相关帖") and heads[2].startswith(d))
 
 
+    def test_newer_dated_line_on_same_page_ranks_first_and_nothing_dropped(self):
+        # 12-08: same fact written twice on one page; the line with the newer date goes first (gate wiki_search.decay,
+        # reference day = newest line of the page). Undated lines are untouched; a page of only old lines is not decayed.
+        import datetime
+        today = datetime.date(2026, 12, 8)
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "t/README.md", "x")
+            put(d, "t/a.md", PAGE.format(name="a", desc="d", body="- 2026-11-01 题库命中 233 题\n- 2026-12-07 题库命中 216 题\n- 题库命中 无日期行"))
+            put(d, "t/old.md", PAGE.format(name="old", desc="d", body="- 2026-01-01 题库命中 100 题"))
+            idx = S.Index(Path(d), today=today)
+            got = [(r, ln) for r, ln, _ in idx.search("题库命中", k=10)]
+            self.assertEqual(len(got), 4)  # nothing dropped
+            self.assertLess(got.index(("t/a.md", 10)), got.index(("t/a.md", 9)))  # 12-07 line before the 11-01 line
+            w = {(idx.lines[i][0], idx.lines[i][1]): idx.weight[i] for i in range(len(idx.lines))}
+            self.assertEqual(w[("t/old.md", 9)], w[("t/a.md", 11)])  # old-only page and undated line: same weight
+
+    def test_newer_floor_of_same_thread_shown_first_among_extra_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "t/README.md", "x")
+            tag = lambda n: f" <!-- 帖 t0123456789·{n}楼 -->"
+            body = "\n".join([f"- 召回测试结果甲 乙 丙 丁{tag(1)}", "- 别的帖 召回测试 一行", "- 另一帖 召回测试 两行",
+                              f"- 召回测试新数{tag(5)}", "- 又一帖 召回测试 三行"])
+            put(d, "t/a.md", PAGE.format(name="a", desc="d", body=body))
+            hit = S.Index(Path(d)).search_pages("召回测试 结果 甲乙丙丁")[0]
+            self.assertIn("新数", hit[5][0][1])  # the newer floor leads the extras
+
     def test_old_marks(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "p.md"
             p.write_text("# t\n## 现状\n- 跑完了\n- 曾以为 A → 其实 B\n## 历史\n- 还没跑完\n## 待办\n- x\n", encoding="utf-8")
             self.assertEqual(S.old_marks(p), {4, 6})
+
+    def test_page_two_stage_and_link_hop(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "t/README.md", "x")
+            put(d, "t/eval.md", PAGE.format(name="eval", desc="记忆召回评测结果", body="- 2026-12-07 #2511 小题库 233 题前 5 命中 216"))
+            put(d, "t/old.md", PAGE.format(name="old", desc="旧记录", body="- 记忆召回评测见 [[target]]"))
+            put(d, "t/target.md", PAGE.format(name="target", desc="杂项", body="- 2026-12-07 补充结论 64.4%"))
+            idx = S.Index(Path(d))
+            hits = idx.search_pages("记忆召回评测")
+            rels = [h[0] for h in hits]
+            self.assertIn("t/eval.md", rels)
+            self.assertIn("t/target.md", rels)
+            eval_hit = next(h for h in hits if h[0] == "t/eval.md")
+            self.assertIn("216", eval_hit[2])
 
 if __name__ == "__main__":
     unittest.main()

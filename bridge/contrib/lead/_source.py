@@ -92,7 +92,9 @@ def latest_parts(body):
     if not marker:
         return None, "", ""
     tail = _SYS_TAIL.sub("", _TASK_FACT.sub("", body[marker.end():])).strip()
-    header = _HDR.match(body)
+    # 最贴近这条话的头算数：重启后补送的一条外面还包着 timer 的头（core/restart_drain.go heldWithSender）
+    heads = list(_HDR.finditer(body[:marker.start()]))
+    header = heads[-1] if heads else None
     who = header.group(2) if header else None
     # 来源：core/engine_bind.go senderText 只为群聊真人添加「名字：」前缀。
     label = re.match(r"([^：\n\[]+)：", tail) if "[Chat identity: type=group " in body[:marker.start()] else None
@@ -114,11 +116,45 @@ def _leading_bot(text):
     return None
 
 
+HELD_HEAD = "（桥重启前发来、等重启后处理的消息，按顺序，一并处理）"  # core/restart_drain.go buildHeldTurnPrompt
+
+
+def _held_items(body):
+    """桥重启后一次送来的几条扣下的消息（HELD_HEAD 后面「\n\n1. 」「\n\n2. 」…）拆成每条原文；不是这种包装返回 None。
+    每条自己带发言人头（core/restart_drain.go heldWithSender，#2505）；整条的头是 timer，不是发的人。"""
+    at = body.find(HELD_HEAD)
+    if at < 0:
+        return None
+    rest, items, i = body[at + len(HELD_HEAD):], [], 1
+    starts = []
+    pos = 0
+    while True:
+        cands = [rest.find(f"\n\n{i}. {k}", pos) for k in ("[bothouse sender_id=", _CTX_HEAD, "")]
+        hit = next((c for c in cands if c >= 0), -1)
+        if hit < 0:
+            break
+        starts.append((hit, hit + len(f"\n\n{i}. ")))
+        pos, i = hit + 1, i + 1
+    for k, (_, s) in enumerate(starts):
+        items.append(rest[s:starts[k + 1][0] if k + 1 < len(starts) else len(rest)].strip())
+    return items or None
+
+
 def _split_bridge(body, when):
     """桥包好的一条用户消息拆成频道里的每句话：[(时刻, 谁, 原文)]。谁 = None 表示最新那条没有结构化署名。
     没 @ 到主角色的话在「频道里你上次看到之后的消息」那段（行头「[时:分，…] 名字: 」），主角色做事时插进来的在
     「[回复 名字：原文] ↪ 已插入」，最新一条在「（最新，回这条）」之后。没有这些包装就返回 []（由调用方原样留一条）。"""
     import datetime as dt
+    held = _held_items(body)
+    if held is not None:  # 重启后一起送来的几条：每条单独拆，第一条的「最新」不吞掉后面几条（#2505）
+        out = []
+        for item in held:
+            parts = _split_bridge(item, when)
+            if not parts:  # 没有频道包装的一条：发言人看它自己的头
+                h = _HDR.match(item)
+                parts = [(when, h.group(2) if h else None, (item[h.end():] if h else item).strip())]
+            out += parts
+        return out
     out = []
     lm = _LATEST.search(body)
     ctx_at = body.find(_CTX_HEAD)
@@ -146,8 +182,8 @@ def _split_bridge(body, when):
         out.append((when, who, text))
     elif body.lstrip().startswith("[任务帖事实，由桥提供]"):
         stripped = reply_parts(_TASK_FACT.sub("", body.lstrip()))[1].strip()
-        if stripped:
-            out.append((when, None, stripped))
+        if stripped:  # 桥写明了「任务帖里的真人回话」（core/team_task_forum_inbound.go）
+            out.append((when, "用户", stripped))
     return out
 
 
@@ -249,9 +285,9 @@ def _discussion(msgs, agent_ids, start, extra_names=None, *, per_message=False, 
         for t, who, text in parts:
             if t >= start:
                 resolved = who or (message_names or {}).get((t.isoformat(), text)) or names.get(text)
-                if not resolved:
-                    bot = _leading_bot(text)
-                    resolved = f"{bot}（bot）" if bot else "用户"
+                if not resolved:  # 认不出是谁：不当用户原话（#2505，队友的话被兜底标成「用户」进了交接顶部）
+                    bot = _leading_bot(text) or (_BOT_PREFIX.match(text.lstrip()) or [None, None])[1]
+                    resolved = f"{bot}（bot）" if bot else UNKNOWN_WHO
                 add(t.isoformat(), resolved, text)
     out.sort(key=lambda x: (x[0][:16], x[1]))
     return [(ts, who, text) for ts, _, who, text in out]
@@ -394,7 +430,8 @@ def append_source(path, chat, project=None, *, start=None):
 
 # 讨论原文里哪些条是用户说的：不是主角色、不是队友 bot（名字带「（bot）」）、不是没拆开的整段（「用户和队友」，
 # 分不清谁说的），也不是整句括号的系统占位（如「（附了 1 个图片/文件…）」）。
-_NOT_USER = ("主角色", "（bot）", "(bot)", "（你这个账号", "用户和队友")
+UNKNOWN_WHO = "来源不明（程序没认出是谁发的，不算用户原话）"
+_NOT_USER = ("主角色", "（bot）", "(bot)", "（你这个账号", "用户和队友", "来源不明")
 _PLACEHOLDER = re.compile(r"[（(][^\n]*[）)]")
 _BARE_MENTION = re.compile(r"<@!?\d+>")
 _SELF_SUFFIX = ("(你)", "（你）")
@@ -439,7 +476,7 @@ def _bare_mention(s):
 def is_user(who, text):
     w = (who or "").strip()
     s = (text or "").strip()
-    if not s or any(k in w for k in _NOT_USER):
+    if not s or w in _BOT_SENDERS or any(k in w for k in _NOT_USER):
         return False
     if _PLACEHOLDER.fullmatch(s) or _bare_mention(s) or s.startswith("[任务帖事实，由桥提供]"):
         return False
@@ -719,19 +756,21 @@ def user_words(path, include_appended=True):
     return out
 
 
-GOAL_CHANGED = "> ⚠️ 目标已被用户新原话改动"
-_NEW_TAG = "新原话，目标已按它改"
+GOAL_CHANGED = "> ⚠️ 用户后来又说了话"
+_OLD_MARKS = ("> ⚠️ 目标已被用户新原话改动", GOAL_CHANGED)  # 旧交接里的标记行，改写时认出来换掉
+_NEW_TAG = "后来又说，和前面各句一起算"
 
 
 def promote(path, rows):
-    """用户新说的话 [(「MM-DD HH:MM」, 原文, 来源频道或 "")] 插进交接顶部「用户原话」节最前面（最新在上），
-    并在标题下写一行「目标已被用户新原话改动」：接手的人先读顶部，原先新话只挂在文末「转交结果」，
+    """用户新说的话 [(「MM-DD HH:MM」, 原文, 来源频道或 "")] 按时间接进交接「用户原话」节末尾，
+    并在标题下写一行「用户后来又说了话」，说明节里每句都有效、合起来读（#2505）：接手的人先读顶部，原先新话只挂在文末「转交结果」，
     标题里的旧目标照旧被执行（#2294：14:17「差不多就测一下」进了文末，工作区照旧跑全库三小时，#2303）。
     已在节里的不重复插。返回插了几条；出错返回 0，不拦转话。"""
     try:
         f = Path(path)
         lines = f.read_text(encoding="utf-8").splitlines()
-        at = next((i for i, l in enumerate(lines) if _handoff_rules._head(l) and _QUOTE_SEC in l), None)
+        # 节名要整行对上：标题里写着「用户原话」四个字的不算（#2505：17:59 那句插到了标题和原话节之间）
+        at = next((i for i, l in enumerate(lines) if _handoff_rules._head(l) and l.lstrip("#").strip() == _QUOTE_SEC), None)
         if at is None:
             return 0
         end = next((j for j in range(at + 1, len(lines)) if _handoff_rules._head(lines[j])), len(lines))
@@ -750,14 +789,16 @@ def promote(path, rows):
                 add.append([f"- {when}（{_NEW_TAG}{src}）「{text}」"])
         if not add:
             return 0
-        body = [l for blk in reversed(add) for l in blk]  # 最新在上
-        pos = at + 1
-        while pos < end and not lines[pos].strip():
-            pos += 1
-        lines[pos:pos] = body + ([""] if not auto and pos < end and lines[pos].strip() and not lines[pos].startswith("- ") else [])
+        # 按时间接在节末尾（#2505：原先新话插最上面、标「照新原话做」，工作区只追最新一句，前面说的范围和限制全丢了）
+        body = [l for blk in add for l in blk]
+        pos = end
+        while pos > at + 1 and not lines[pos - 1].strip():
+            pos -= 1
+        lines[pos:pos] = ([""] if auto and lines[pos - 1].strip() else []) + body
         newest = max([w for w, _, _ in rows if w] or ["?"])
-        mark = f"{GOAL_CHANGED}（最近一次 {newest}）：标题和下面旧目标跟「用户原话」节最上面标「{_NEW_TAG}」的几条冲突时，照新原话做，旧计划里被它改掉的部分不再做。"
-        old = next((i for i, l in enumerate(lines) if l.startswith(GOAL_CHANGED)), None)
+        mark = (f"{GOAL_CHANGED}（最近一次 {newest}）：「用户原话」节里每一句都还有效，合起来读成一个目标。"
+                f"后说的只改它明说到的那一点；前面说过的范围、限制、方向，没被明说收回就照旧。")
+        old = next((i for i, l in enumerate(lines) if l.startswith(_OLD_MARKS)), None)
         if old is not None:
             lines[old] = mark
         else:

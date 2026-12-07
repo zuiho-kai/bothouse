@@ -83,6 +83,7 @@ func dropWorkspaceRefusedLocked(e *Engine, state *interactiveState, sessionKey s
 		if trigger := queuedTurnTrigger(&q); trigger != TurnTriggerUser {
 			slog.Info("workspace turn: queued message dropped, the workspace holds no task in work", "workspace", sessionKey, "trigger", trigger)
 			settleWakeReturn(q.wakeID, "", errWorkspaceHoldsNoTask)
+			e.journalTurnEnd(q.resumedFrom)
 			continue
 		}
 		kept = append(kept, q)
@@ -111,6 +112,6 @@ func workspaceProductProblem(e *Engine, from, target string, media bool) string 
 	}
 	slog.Warn("send: refused, a workspace's media goes to a chat channel only through acceptance", "from", from, "target", target)
 	return "not sent: 工作区的图、文件、音视频只能经主角色验收进聊天频道，不能直接发。" +
-		"成品用 ws-up --report 交回（草稿里写的成品路径会随交回带上），或 ws-up \"<说明>\" --file <成品> 先交主角色看；主角色验过用 ws-pass 发给用户。" +
+		"成品用 th back 交回（交回里写的成品路径会随交回带上），或 ws-up \"<说明>\" --file <成品> 先交主角色看；主角色验过会发给用户。" +
 		"这件活已不在本工作区（交回过、被打回给了别的工作区）时，停手，不再发。"
 }

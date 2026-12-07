@@ -51,6 +51,14 @@ func startGate(cfg *config.Config) (*core.GateSupervisor, error) {
 	return gs, syncErr
 }
 
+func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(ps))
+	for _, p := range ps {
+		out[p.Type] = p.Options
+	}
+	return out
+}
+
 func syncConfiguredGateTeam(cfg *config.Config) error {
 	snapshot := core.WizardSnapshot{}
 	fallback, fallbackCount := "", 0

@@ -24,7 +24,7 @@ func (e *Engine) quotaCoolingUntil(msg string) (time.Time, bool) {
 // (user, cron, timer or queued); teammate status and wiki pages only with
 // turnCtx messages.
 func (e *Engine) withTurnBlocks(session *Session, sessionKey, query, content string, turnCtx bool) string {
-	return e.withTurnBlocksRef(session, sessionKey, query, "", content, turnCtx, nil)
+	return e.withTurnBlocksRef(session, sessionKey, query, "", "", content, turnCtx, nil)
 }
 
 // teamBoardMembers renders the member lines and reports whether one of them shows live work
