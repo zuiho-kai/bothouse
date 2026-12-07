@@ -181,6 +181,14 @@ class T(unittest.TestCase):
             ctxsvc.context(req)
             self.assertIn(vps_page(Path(d)), ctxsvc.context(dict(req, text="代理端口多少"))["wiki"], "没话题那句不占开场推送")
 
+    def test_restart_remembers_opening(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "EXP", Path(d)), \
+                patch.object(ctxsvc, "_pushed", ctxsvc.collections.OrderedDict()), patch.object(ctxsvc, "_pushed_loaded", False):
+            (Path(d) / "push.jsonl").write_text('{"key": "c", "bot": "a", "ep": "e1"}\n{"key": "c", "bot": "b", "ep": "e1", "wait": true}\n')
+            self.assertFalse(ctxsvc.opening_turn({"key": "c", "bot": "a", "epoch": "e1"}))
+            self.assertTrue(ctxsvc.opening_turn({"key": "c", "bot": "b", "epoch": "e1"}))
+            self.assertTrue(ctxsvc.opening_turn({"key": "c", "bot": "a", "epoch": "e2"}))
+
     def test_hits_only_on_opening_turn(self):
         # #2243 用户 12-02「先把它干掉，还是不推了」：按这轮话搜出的 wiki 命中只在会话开场那轮推，之后角色自己搜；
         # 换会话（新 epoch）再推一次；GATE_PUSH_EVERY_TURN=1 开回每轮推

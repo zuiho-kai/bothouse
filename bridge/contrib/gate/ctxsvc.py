@@ -902,6 +902,13 @@ def _attach_sources(items, line_of):
                 r["text"] += " " + got
 
 
+def _step(name, hits, root):
+    """这轮主 wiki 每一步的名单（搜到 found、精排后 ce、4B 留下 kept），记进 push.jsonl 的 blk.steps：推错了看坏在哪步（#2480）。"""
+    b = getattr(_deadline, "blocks", None)
+    if b is not None and _same(root, WIKI):
+        b.setdefault("steps", {})[name] = [f"{h[0]}:{h[1]}" for h in hits[:TURN_ROWS * 2]]
+
+
 def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", focus="", need=""):
     """root 不给 = 主 wiki（hooks/wiki-context.py 终端会话就这样调）。skip = 开工套话的词：提示里已经带着的行不占名额。
     prepared=True：text 已经是 query() 清过的（context() 的 tq 带前两轮，再清一次会把前几轮里的引用块当块尾切掉）。
@@ -925,7 +932,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     else:
         hits = [h for h in find(top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
     heads = idx.heads() if hasattr(idx, "heads") else {}
+    _step("found", hits, root)
     hits = ce_sort(q, hits, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]))
+    _step("ce", hits, root)
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
     if key and _same(root, WIKI):  # 按项目排序只对主 wiki（角色 wiki 是各角色自己的经验，不分项目）
@@ -938,6 +947,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
         hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
+        _step("kept", hits, root)
     shown_th = set()
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
@@ -1372,7 +1382,7 @@ def _context(req):
     try:
         exp_log(key, bot, text, out["wiki"], tq, ep=str(req.get("epoch") or ""), sender=req.get("sender"),
                 ms=int((time.time() - _deadline.at + CONTEXT_BUDGET) * 1000) if getattr(_deadline, "at", None) else None,
-                blocks=getattr(_deadline, "blocks", None))
+                blocks=getattr(_deadline, "blocks", None), wait=wait)
     except Exception:
         pass
     return out
@@ -2176,12 +2186,37 @@ def _cap_pages(items, own_paths):
 PUSH_EVERY_TURN = os.environ.get("GATE_PUSH_EVERY_TURN", "").strip() == "1"
 
 
+_pushed_loaded = False
+
+
+def _load_pushed():
+    """重启后从 push.jsonl 认回推过的会话（#2480）：_pushed 只在内存，gate 一重启，聊到一半的话又被当成开场
+    （12-07 精排打开后用户的 30 次搜索里 10 次是这样）。只认回「开场过了」，逐条去重照旧从零开始。在 _pushed_lock 里调。"""
+    global _pushed_loaded
+    if _pushed_loaded:
+        return
+    _pushed_loaded = True
+    try:
+        for r in _jsonl_tail(EXP / "push.jsonl"):
+            if r.get("ep"):
+                k = (r.get("key") or "", r.get("bot") or "", r["ep"])
+                if k not in _pushed:
+                    _pushed[k] = {}
+                _pushed[k].update({"#": 1, "wait": bool(r.get("wait"))})
+                _pushed.move_to_end(k)
+                while len(_pushed) > PUSHED_KEEP:
+                    _pushed.popitem(last=False)
+    except Exception:
+        pass
+
+
 def opening_turn(req):
     """这轮是不是这个会话的第一轮（only_new 还没记过它）。没带 epoch 的旧调用方分不出会话，当每轮都是第一轮，照旧推。"""
     epoch = str(req.get("epoch") or "")
     if not epoch:
         return True
     with _pushed_lock:
+        _load_pushed()
         seen = _pushed.get((req.get("key") or "", req.get("bot") or "", epoch))
         return not seen or not seen.get("#") or bool(seen.get("wait"))
 
@@ -2197,7 +2232,7 @@ def opening_wait(req, wait):
 # 没有话题的短话（「go」「预计还要多久」「你觉得下一步做啥」）：去掉这些词就不剩字。拿它去搜只会撞字
 # （12-07 线上「go」推出「Go 版 @ 解析」），还把一个会话只有一次的开场推送用掉（#2476）。
 _GENERIC = re.compile(r"okay|ok|go|yes|继续|进度|情况|结果|怎么样|怎么说|怎么搞|怎么做|怎么办|怎么回事|怎么|为什么|什么|多久|预计|还要|大概|"
-                      r"下一步|干啥|做啥|啥|思考|想想|想|一下|看看|看|说|觉得|应该|该|好|行|可以|收到|返回|做|搞|弄|完|到哪|哪|了|吗|呢|吧|啊|的|"
+                      r"下一步|干啥|做啥|啥|思考|想想|想|快一点|快点|一下|看看|看|说|觉得|应该|该|好|行|可以|收到|返回|做|搞|弄|完|到哪|哪|了|吗|呢|吧|啊|的|"
                       r"我们|你|我|他|这|那|个|些|几|事情|事|现在|然后|到底|还|是|在|有|没|都|也|就|要|会|能|再|又|去|来|对|嗯", re.I)
 
 
@@ -2496,7 +2531,7 @@ def _cids_of(items):
     return out
 
 
-def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=None):
+def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=None, wait=False):
     """sender = 桥给的这轮发话人（core/gate.go turnContext，personKey）：空串 = 没有人发话（定时任务、计时器、交接、
     机器人转发），这轮不算用户轮，即使文字不像套话（「先读 …brief.md」「看门：…」这类定时提示，11-30 查到占了 user 轮）。
     None = 调用方没给（DSH、终端 hook），照旧只按文字判。ms = 这轮 /context 用了多少毫秒（桥等 4 秒，超了这条推送其实没送到）。"""
@@ -2508,6 +2543,8 @@ def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=No
     cids = _cids_of(items)
     if cids:
         rec["cids"] = cids  # 这轮推的块 {取正文编号: 块名}；桥 ctx-fetch.jsonl 按编号对上，算用到率（#2410）
+    if wait:
+        rec["wait"] = True  # 开场那句没话题，推送留给下一句（opening_wait）；重启后照样认得
     if ep:
         rec["ep"] = ep  # 会话代号（only_new）：同一代号内 refs 不重复
     if ms is not None:
