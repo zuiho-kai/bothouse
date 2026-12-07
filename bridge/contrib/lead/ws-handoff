@@ -543,7 +543,10 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
             f"先跑 {cc_bin()} report skeleton --id {nid} --notes {path} 出骨架再填空")
     prompt = (head + talk + KICKOFF + (_local.call("kickoff_line", path) or "") + kickoff_maps(path, task) + kickoff_long() + "\n" +
               f"讨论原文里用户的话、交接里的「{_QUOTE_SEC}」和「{_recall.SECTION}」是准绳；交接「{_source.LEAD_SAYS}」那节是主角色"
-              f"自己的理解，只作参考，和原话冲突时信原话。照用户原话做，范围你从原话和现场自己定，怎么做你定。"
+              f"自己的理解，只作参考，和原话冲突时信原话。"
+              + (f"「{_recall.SECTION}」还在后台搜（十几秒），搜完追加进交接并插话发给你，到了和计划对一遍。"
+                 if f"## {_recall.SECTION}" not in note else "") +
+              f"照用户原话做，范围你从原话和现场自己定，怎么做你定。"
               # 每次都写、不看交接里有没有这类词：用户同没同意要读懂原话才知道，程序按词组判放宽就漏、收紧就误。
               f"动账号、花钱、出成品、成批地做之前，先在这件活的用户原话里找到明确要求它的那一句，在开工复述里用「」引出来；"
               f"询价、提到功能名、别的活的话、叫停的话都不算；频道里出现过或带了 --user-said 也不等于本任务已获授权。"
@@ -568,6 +571,21 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
     key = ws if ":" in ws else f"discord:{ws}"
     return [cc_bin(), "timer", "add", "-p", project or _team.project(), "-s", key, "--delay", KICKOFF_DELAY, "--timeout-mins", "0",
             "--handoff", "--desc", f"工作区{'接回' if answer is not None else '接手'}：{task}", "--prompt", prompt]
+
+
+def recall_bg(path: str, key: str, nid):
+    """旧定案不挡交活（#2499）：工作区叫醒后另起后台进程搜，搜完追加进交接、插话发给工作区（_recall.deliver）。
+    原先交活要等它搜完（中位 14 秒、最长 36 秒）再叫醒工作区，主角色和工作区一起干等。日志在回执旁的 .recall.log。"""
+    try:
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        log = RUNS_DIR / f"{datetime.now().strftime('%m%d-%H%M%S')}-{nid}.recall.log"
+        with open(log, "w") as fe:
+            subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve().with_name("_recall.py")), "--deliver",
+                              path, _team.project(), key, str(nid), cc_bin()],
+                             stdin=subprocess.DEVNULL, stdout=fe, stderr=fe, start_new_session=True)
+        print(f"ws-handoff: 「{_recall.SECTION}」在后台搜，搜完追加进交接、插话给工作区（日志 {log}）", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001  搜旧定案只是附加，不能让交活失败；接回时 append_to 会补
+        print(f"ws-handoff: 旧定案后台搜没起来（{type(e).__name__}: {e}），接回时补", file=sys.stderr)
 
 
 def record_last(path: str, ws: str, task: str, chat: str, nid=None, project=None):
@@ -990,10 +1008,9 @@ def main(argv):
     err = _model.check(model, effort)
     if err:
         sys.exit(f"ws-handoff: {err}")
-    # 交活前按原话和总目标搜旧定案，追加成交接的「旧定案（程序搜出）」节；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
+    # 旧定案（按原话和总目标搜，追加成交接的「旧定案（程序搜出）」节）在叫醒工作区后由 recall_bg 后台搜、插话补给工作区；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
     # 并照实打印（接回时重搜），都不拦交活
     lap("选模型")
-    recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
     if auto:  # auto_notes 已保存同一份背景，不能立即再把背景追加成用户的新要求。
         pass
     elif append_source(path, said):
@@ -1034,13 +1051,6 @@ def main(argv):
     lap("挑工作区、上任务板")
     if not probe:
         link_goal(goal_arg, nid, ref, chat, notes, short_name)
-    block = _recall.finish(recall, path)
-    lap("等旧定案搜完（recall 在后台和上一步同时跑，自身：" + "，".join(f"{k} {v:.1f}s" for k, v in _recall.TIMES.items()) + "）")
-    if block and _recall.FAIL_LINE in block:
-        why = block.split(_recall.FAIL_LINE, 1)[1].strip().splitlines()[0]
-        print(f"ws-handoff: {_recall.FAIL_LINE}{why}，交接里照实写了，接回时重搜", file=sys.stderr)
-    elif block:
-        print(f"ws-handoff: 已附「{_recall.SECTION}」", file=sys.stderr)
     append_skeleton(path, nid)
     lap("交回骨架")
     register_refs(nid)
@@ -1070,6 +1080,7 @@ def main(argv):
             sys.exit(f"ws-handoff: timer add 失败：{why}\n"
                      f"任务板已撤，交接没放回（{reason}），桥恢复后跑 workspace park --session-key {key} --chat {parent}")
         sys.exit(f"ws-handoff: timer add 失败（已撤掉任务板 #{nid} 和这件交接）：{why}")
+    recall_bg(path, key, nid)
     record_last(path, ws, task, chat, nid)
     print(f"ws-handoff: 任务板 #{nid}" + (f"，模型 {_model.label(model, effort)}" if model else ""), file=sys.stderr)
     print((r.stdout.strip().splitlines() or [""])[0])  # cc-connect 第一行就是 timer id

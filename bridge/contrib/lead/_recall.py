@@ -427,7 +427,31 @@ def append_to(path):
     return finish(start(path), path)
 
 
+def deliver_prompt(path, block):
+    """搜完补给工作区的那一轮插话：已写进交接，原文附上，不用再去读文件。"""
+    return (f"交活时在后台搜的「{SECTION}」到了，已追加进交接 {path} 末尾。和你开工复述、计划对一遍："
+            f"有冲突的照用户定过的改，没冲突接着做，不用回话：\n{block.strip()}")
+
+
+def deliver(path, project, key, nid, cc):
+    """交活不等旧定案（#2499：交活脚本中位 19 秒里 14 秒在等它）：工作区叫醒后由这个后台进程搜完、追加进交接，
+    再插进工作区正在跑的那一轮（--inject-if-busy，同 ws-forward 的转话）。交接里已有这一节就不搜不发。"""
+    t0 = time.time()
+    block = append_to(path)
+    took = "，".join(f"{k} {v:.1f}s" for k, v in TIMES.items())
+    print(f"ws-handoff: 旧定案后台搜完 {time.time() - t0:.1f}s（{took}）", file=sys.stderr, flush=True)
+    if not block:
+        return 0
+    r = subprocess.run([cc, "timer", "add", "-p", project, "-s", key, "--delay", "1s", "--inject-if-busy", "--timeout-mins", "0",
+                        "--forward", "--desc", f"旧定案补到 #{nid}", "--prompt", deliver_prompt(path, block)],
+                       capture_output=True, text=True)
+    print(f"ws-handoff: 旧定案插话给工作区 rc={r.returncode} {(r.stderr or r.stdout).strip()[:300]}", file=sys.stderr, flush=True)
+    return r.returncode
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--deliver"] and len(sys.argv) == 7:
+        sys.exit(deliver(*sys.argv[2:]))
     if len(sys.argv) != 2:
         sys.exit("用法：_recall.py <交接文件>")
     try:
