@@ -923,7 +923,7 @@ def _step(name, hits, root):
         b.setdefault("steps", {})[name] = [f"{h[0]}:{h[1]}" for h in hits[:TURN_ROWS * 2]]
 
 
-def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", focus="", need=""):
+def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", focus="", need="", part=None):
     """root 不给 = 主 wiki（hooks/wiki-context.py 终端会话就这样调）。skip = 开工套话的词：提示里已经带着的行不占名额。
     prepared=True：text 已经是 query() 清过的（context() 的 tq 带前两轮，再清一次会把前几轮里的引用块当块尾切掉）。
     key = 会话 key：按这个频道主要在做的项目给页排序（通用规矩页靠后）。
@@ -1007,6 +1007,8 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     items = list(pages.items())
     if len(items) > k and not defer:  # 没有旧说法要沉底：多留的那页不推
         items = items[:k]
+    if part is not None:  # 附原对话要翻会话文件，常拖过整轮时限：翻之前先存一份，到点送没附的（#2476）
+        part["found"] = [_render(dict(copy.deepcopy(it), path=_shown(rel, root))) for rel, it in items]
     _attach_sources(items, line_of)
     # 旧话题行占名额只由 need 的相关度判定（weak_lines）一处管，这里不再按本句稀有词另筛一道：
     # #1972 的稀有词筛法多是二字碎片、比对的又只有标题，#2031 用 241 题公平标签回放，前 5 命中从 85% 掉到 28%。
@@ -1380,7 +1382,7 @@ def _context(req):
     part = {}  # 搜索那块做完一段存一段：到点还没全做完，先送已经搜好的（#2476）
 
     def wiki_search():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
-        found = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need)
+        found = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need, part=part)
         part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
         part["mine"] = mine
