@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -225,7 +226,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		selfID:           selfID,
 		botName:          botName,
 		teamLead:         strings.TrimSpace(teamLead),
-		startOpts:        copyOpts(opts),
+		startOpts:        maps.Clone(opts),
 		outbox:           outbox,
 	}, nil
 }
@@ -256,7 +257,7 @@ func (p *Platform) Name() string { return p.name }
 func (p *Platform) PlatformType() string { return "cloud_web" }
 
 // StartOptions returns a clone of the options this instance started with.
-func (p *Platform) StartOptions() map[string]any { return copyOpts(p.startOpts) }
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
 func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
