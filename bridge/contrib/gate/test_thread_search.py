@@ -94,7 +94,7 @@ class Conclusion(unittest.TestCase):
         self.assertEqual(tag, " <!-- 帖 t0123456789·1楼 结论 题「标题」 述「说明」 -->")
         self.assertEqual(forum_threads.tag_of(th, {"floor": 2}), " <!-- 帖 t0123456789·2楼 -->")
 
-    def rows(self, th, need="批量", on_conclusion=False):
+    def rows(self, th, need="批量", on_conclusion=False, near=None):
         line = "- 批量入口走常驻列表。一进程出完自动退出"
         f = {"id": "ai/h3.md#aaaaaaaaaa", "floor": 2, "conclusion": on_conclusion}
         th = dict(th, floors=[{"id": "ai/h3.md#bbbbbbbbbb", "floor": 1}, f])
@@ -103,7 +103,13 @@ class Conclusion(unittest.TestCase):
         with patch.object(ctxsvc, "FORUM", forum), patch.object(ctxsvc, "_floor_line", lambda cid: (Path("/w/ai/h3.md"), 7, line)), \
                 patch.object(ctxsvc, "in_history", lambda *a: False), patch.object(ctxsvc, "cred", lambda *a: ""), \
                 patch.object(ctxsvc, "WIKI", Path("/w")):
-            return [r["text"] for r in ctxsvc._thread_rows(th, "ai/h3.md", Path("/w"), hit=line, need=need)]
+            return [r["text"] for r in ctxsvc._thread_rows(th, "ai/h3.md", Path("/w"), hit=line, need=need, near=near)]
+
+    def test_conclusion_only_when_judged_relevant(self):
+        # 结论楼这轮没判相关（#2509）：只推命中那楼；判了相关照附
+        th = {"tid": "t0123456789", "title": "H3 本机出视频", "conclusion": "讲的是另一件事"}
+        self.assertIn("】H3 本机出视频：一进程出完自动退出", self.rows(th, need="自动退出", near=set())[0])
+        self.assertIn("讲的是另一件事；另：", self.rows(th, need="自动退出", near={"讲的是另一件事"})[0])
 
     def test_push_conclusion_and_hit_sentence(self):
         # 命中的不是结论楼：帖标题：结论；另：命中那句
