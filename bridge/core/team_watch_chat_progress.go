@@ -164,7 +164,7 @@ var turnResumeChatSent = struct {
 
 // notifyResumeOwnerChat: the turn en of a workspace was cut by a restart and is resumed; say so in
 // the owner chat of the task in work there. Nothing for a session outside a workspace.
-func (e *Engine) notifyResumeOwnerChat(en TurnJournalEntry) {
+func notifyResumeOwnerChat(e *Engine, en TurnJournalEntry) {
 	if e == nil || en.SessionKey == "" {
 		return
 	}
