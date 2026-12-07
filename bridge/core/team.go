@@ -40,6 +40,7 @@ type teamState struct {
 	boardGen          uint64 // running board loop's generation: a loop that wakes to a newer one exits
 	workspacesEnabled bool
 	dynamicLead       *bool // nil until a channel host reports its current primary role
+	members           int   // configured roles sharing dir (SetTeamMembers); 0 = unknown
 	mu                sync.Mutex
 	seen              map[string]*teamSession // sessionKey → state
 }
@@ -385,6 +386,7 @@ func (e *Engine) teamSummary(sessionKey string) (string, string) {
 	}
 	files, _ := filepath.Glob(filepath.Join(t.dir, "*"+teamStatusFileExt))
 	here := chatOf(sessionKey)
+	iso := LoadChannelIsolator(e.dataDir)
 	now := time.Now()
 	var lines, keys []string
 	for _, path := range files {
@@ -420,6 +422,13 @@ func (e *Engine) teamSummary(sessionKey string) (string, string) {
 			continue
 		}
 		for _, s := range f.Sessions {
+			sAt := s.DoneAt
+			if s.Busy {
+				sAt = s.Since
+			}
+			if iso.IsDenied(e.name, s.Key, &sAt) || iso.IsDenied(e.name, s.Key, nil) {
+				continue
+			}
 			where := "#" + s.Chat
 			if chatOf(s.Key) == here {
 				where = "本频道"

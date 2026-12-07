@@ -11,7 +11,7 @@ import { decideEndedCue, type EndedCue, type FreezeCue } from './cues.ts';
 import type { ReportableStatus } from '../../../shared/playback.ts';
 import type { Animations } from '../../../shared/types.ts';
 import type { WorkStatusSnapshot } from '../../../shared/work-status.ts';
-import { createAssetLoader, type AssetLoader } from './asset-loader.ts';
+import { createAssetLoader, type AssetHandlers, type AssetLoader } from './asset-loader.ts';
 import { animationAssetUrl } from './assets.ts';
 import { thumbExt } from './media.ts';
 
@@ -61,8 +61,12 @@ export interface OwnAnimationDeps {
   onEnded: (cue: EndedCue) => void;
   /** 用户是否正按着宠物（拖拽期间不推进动画链）。 */
   isDragging: () => boolean;
+  /** 消费这一段手势反馈，即使当下仍在拖拽。 */
+  finishReaction: (name: string) => boolean;
   /** 挂载那一刻是否已被锁冻住。 */
   initiallyFrozen: boolean;
+  /** HTTP prefix for renderers outside the main plugin page. */
+  assetBase?: string;
   /** 素材加载器；缺省用带超时的默认实现。 */
   loader?: AssetLoader;
 }
@@ -154,18 +158,13 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     el.muted = true;
     el.autoplay = true;
     el.playsInline = true;
-    el.onended = nextOnce ? (event: Event) => deps.onEnded(handleEnded(event)) : null;
-    // 元素级解码失败只补一条回执，不改播放控制；换源时与 onended 一起清掉。
-    el.onerror = cuePlaybackId === null ? null : () => reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
+    el.onended = nextOnce ? (event: Event) => deps.onEnded(handleEnded(event, next)) : null;
     // fetch + blob 一次拿全文件，绕开 video 流式加载在 DSH WebServer 上偶发的 stalled。
-    const assetUrl = animationAssetUrl({
-      cueUrl: url,
-      assetRoot: cfg.assetRoot ?? '',
-      id: cfg.id,
-      anim: next,
-      ext: thumbExt(),
-    });
-    loader.load(assetUrl, {
+    const assetUrl = animationAssetUrl(
+      { cueUrl: url, assetRoot: cfg.assetRoot ?? '', id: cfg.id, anim: next, ext: thumbExt() },
+      deps.assetBase,
+    );
+    const handlers: AssetHandlers = {
       onObjectUrl: (objectUrl) => {
         if (!mounted) {
           loader.release(objectUrl); // 已卸载：不留无人回收的地址。
@@ -179,6 +178,18 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
         const previous = blobUrl[slot];
         if (previous !== null) loader.release(previous);
         blobUrl[slot] = objectUrl;
+        el.onerror = () => {
+          if (pending?.gen === swapGen) {
+            pending = null;
+            el.removeEventListener('loadeddata', onReady);
+          } else if (!el.classList.contains('is-front')) {
+            return;
+          }
+          el.onerror = null;
+          if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_DECODE);
+        };
+        // 请求下一段时后台槽可能还在解码上一段，只有换成这次的源才能接它的首帧。
+        el.addEventListener('loadeddata', onReady);
         el.src = objectUrl;
         el.load();
       },
@@ -197,39 +208,42 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
             '（已释放本次切换）',
         );
       },
-    });
+    };
     const onReady = (): void => {
       el.removeEventListener('loadeddata', onReady);
       if (pending?.gen !== swapGen) return;
-      const outgoing = elementOf(front);
-      el.classList.add('is-front');
-      if (outgoing !== null && outgoing !== el) {
-        outgoing.classList.remove('is-front');
-        // 降级为背景的视频若继续播完，残留的 onended 会掐断当前前台动画：清 handler 并停播。
-        outgoing.onended = null;
-        outgoing.onerror = null;
-        outgoing.pause();
-        // 被换下的点播若没播完，如实回 cancelled（补的是点击、拖拽这类非点播打断）。
-        if (playing !== null && playing !== cuePlaybackId) reportOnce(playing, 'cancelled', REASON_SUPERSEDED);
-      }
-      front = front === 0 ? 1 : 0;
-      pending = null;
-      playing = cuePlaybackId;
-      el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
-      el.play()
-        .then(() => {
-          // 只有 play() 兑现才代表确实开始出画，loadeddata 只代表可解码。
+      // Keep the current clip visible while the back video starts playback.
+      void el.play().then(
+        () => {
+          if (pending?.gen !== swapGen) return;
+          const outgoing = elementOf(front);
+          el.style.transform = deps.facing() === 'right' ? 'scaleX(-1)' : '';
+          el.classList.add('is-front');
+          if (outgoing !== null && outgoing !== el) {
+            outgoing.classList.remove('is-front');
+            outgoing.onended = null;
+            outgoing.onerror = null;
+            outgoing.pause();
+            if (playing !== null && playing !== cuePlaybackId) reportOnce(playing, 'cancelled', REASON_SUPERSEDED);
+          }
+          front = targetIndex;
+          pending = null;
+          playing = cuePlaybackId;
           if (cuePlaybackId !== null) deps.report(cuePlaybackId, 'playing');
-        })
-        .catch(() => {
+          deps.onFrontReady(el);
+        },
+        () => {
+          if (pending?.gen !== swapGen) return;
+          pending = null;
+          el.onerror = null;
           if (cuePlaybackId !== null) reportOnce(cuePlaybackId, 'failed', REASON_PLAY_REJECTED);
-        });
-      deps.onFrontReady(el);
+        },
+      );
     };
-    el.addEventListener('loadeddata', onReady);
+    loader.load(assetUrl, handlers);
   };
 
-  const handleEnded = (event?: Event): EndedCue => {
+  const handleEnded = (event?: Event, name = deps.currentAnim()): EndedCue => {
     // 只认前台元素的 ended：后台即便有残留事件也丢弃，防止掐断当前动画。
     const endedOn = event === undefined ? null : (event.currentTarget as HTMLVideoElement | null);
     if (endedOn !== null && !endedOn.classList.contains('is-front')) return { kind: 'ignore' };
@@ -239,9 +253,13 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
       playing = null; // 先清再上报，后续换源不会把它当成被打断。
       deps.report(done, 'ended');
     }
+    // 连续互动时，旧前台可能在新片段首帧就位前播完；这时再选待机会顶掉用户刚触发的动作。
+    if (pending !== null) return { kind: 'ignore' };
+    const reaction = deps.finishReaction(name);
     if (deps.isDragging()) return { kind: 'ignore' };
     // 冻结时不推进：下面每条分支都会按当前工作状态换源，effect 的门禁拦不住。
     if (frozen) return { kind: 'ignore' };
+    if (reaction) return { kind: 'interaction-done' };
     const cue = decideEndedCue({
       animations: deps.cfg().animations,
       current: deps.currentAnim(),
@@ -262,6 +280,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     switchTo,
     handleEnded,
     stopLoopingFront: () => {
+      pending = null;
       const el = frontVideo();
       if (el === null) return;
       el.loop = false;
@@ -286,6 +305,7 @@ export function createOwnAnimation(deps: OwnAnimationDeps): OwnAnimation {
     playingPlayback: () => playing,
     dispose: () => {
       mounted = false;
+      pending = null;
       loader.abortAll();
       if (blobUrl.a !== null) loader.release(blobUrl.a);
       if (blobUrl.b !== null) loader.release(blobUrl.b);

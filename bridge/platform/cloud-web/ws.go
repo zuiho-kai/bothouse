@@ -19,7 +19,7 @@ const (
 	wsPingInterval = 25 * time.Second
 	wsPongWait     = 90 * time.Second
 	wsReconnectMin = 2 * time.Second
-	wsReconnectMax = 30 * time.Second
+	wsReconnectMax = 5 * time.Minute
 )
 
 type wsTransport struct {
@@ -40,6 +40,13 @@ type wsTransport struct {
 	onInbound      inboundHandler
 	onConnected    func()
 	onDisconnected func(error)
+
+	// Reconnect backoff bounds; zero means wsReconnectMin / wsReconnectMax (tests shrink them).
+	reconnectMin time.Duration
+	reconnectMax time.Duration
+	pingInterval time.Duration // zero means wsPingInterval (tests only)
+	// onEstablished is called by connectOnce once the register handshake succeeded.
+	onEstablished func()
 
 	previewMu       sync.Mutex
 	previewRequests map[string]chan string
@@ -104,29 +111,58 @@ func (t *wsTransport) Stop() error {
 	return nil
 }
 
+// connectLoop reconnects with exponential backoff (wsReconnectMin up to
+// wsReconnectMax). The delay resets once a connection was established. Within
+// one outage only the first failure is logged at WARN; later ones are DEBUG,
+// and recovery logs one INFO with the outage length and failure count.
 func (t *wsTransport) connectLoop(ctx context.Context) {
-	delay := wsReconnectMin
+	minDelay, maxDelay := t.reconnectMin, t.reconnectMax
+	if minDelay <= 0 {
+		minDelay = wsReconnectMin
+	}
+	if maxDelay <= 0 {
+		maxDelay = wsReconnectMax
+	}
+	delay := minDelay
+	var downSince time.Time
+	failures := 0
+	// Runs inside connectOnce right after the register handshake succeeds.
+	t.onEstablished = func() {
+		if failures > 0 {
+			slog.Info("cloud_web: websocket reconnected",
+				"down_for", time.Since(downSince).Round(time.Second), "failed_attempts", failures)
+		}
+		failures = 0
+		delay = minDelay
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		if err := t.connectOnce(ctx); err != nil {
+		err := t.connectOnce(ctx)
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Warn("cloud_web: websocket connect failed", "error", err)
+			if failures == 0 {
+				downSince = time.Now()
+				slog.Warn("cloud_web: websocket connect failed; retrying with backoff, further failures are logged at debug level", "error", err, "retry_in", delay)
+			} else {
+				slog.Debug("cloud_web: websocket connect failed", "error", err, "retry_in", delay, "failures", failures+1)
+			}
+			failures++
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(delay):
 		}
-		if delay < wsReconnectMax {
+		if delay < maxDelay {
 			delay *= 2
-			if delay > wsReconnectMax {
-				delay = wsReconnectMax
+			if delay > maxDelay {
+				delay = maxDelay
 			}
 		}
 	}
@@ -208,6 +244,9 @@ func (t *wsTransport) connectOnce(ctx context.Context) error {
 	t.conn = conn
 	t.mu.Unlock()
 
+	if t.onEstablished != nil {
+		t.onEstablished()
+	}
 	slog.Info("cloud_web: websocket connected", "url", wsURL)
 
 	connected := true
@@ -223,7 +262,11 @@ func (t *wsTransport) connectOnce(ctx context.Context) error {
 	pingDone := make(chan struct{})
 	go func() {
 		defer close(pingDone)
-		ticker := time.NewTicker(wsPingInterval)
+		pingEvery := t.pingInterval
+		if pingEvery <= 0 {
+			pingEvery = wsPingInterval
+		}
+		ticker := time.NewTicker(pingEvery)
 		defer ticker.Stop()
 		for {
 			select {

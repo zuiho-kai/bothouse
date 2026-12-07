@@ -151,6 +151,40 @@ NOISE = ("｜", "📋", "⏰", "📬", "📤", "--seq", "[Public", "[Task", "[Br
          "你是工作区", "接手一整块大活", "交接 /", "notes/")
 
 
+_ISO = {}  # 一次搜索里共用一个隔离检查器：每条记录都 datadir.isolator() 重读规则和路径，4 万条记录要 11 秒（#2410 量到）
+
+
+def _checker(datadir):
+    """隔离检查器：datadir 有 isolator() 就在本次搜索里建一次反复用，没有（旧版）就用模块函数。"""
+    if "d" not in _ISO:
+        _ISO["d"] = datadir.isolator() if hasattr(datadir, "isolator") else datadir
+    return _ISO["d"]
+
+
+def _recall_denied(chat_key="", ts=None, sid="", text=""):
+    """True when recall should hide an isolated channel/session/record from the current context."""
+    sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
+    try:
+        import datadir  # noqa: PLC0415
+    except ImportError:
+        return False
+    d = _checker(datadir)
+    viewer = (os.environ.get("CC_PROJECT") or "").strip()
+    cur_owner = d.isolated_chat_of(os.environ.get("CC_SESSION_KEY") or "")
+    if sid and sid in d.isolated_session_ids(viewer):
+        return True
+    if chat_key:
+        owner = d.isolated_chat_of(chat_key, ts=ts)
+        if owner:
+            if viewer and d.is_chat_denied(viewer, owner):
+                return True
+            if not cur_owner or cur_owner != owner:
+                return True
+    if text and d.is_text_isolated(text, viewer):
+        return True
+    return False
+
+
 def session_snips(pairs, before):
     """（会话, 关键词）命中会话里 before 之前、进来的消息（用户和队友说的），含关键词、不像系统噪音的行的片段。"""
     sys.path.insert(0, str(WIKI_BIN))
@@ -160,7 +194,8 @@ def session_snips(pairs, before):
         return []
     want = {}
     for sid, kw in pairs:
-        want.setdefault(sid, set()).add(kw)
+        if not _recall_denied(sid=sid):
+            want.setdefault(sid, set()).add(kw)
     out = []
     for s in sessionlog.sessions():
         if s.id not in want:
@@ -174,6 +209,8 @@ def session_snips(pairs, before):
                 continue
             ts = str(r.get("ts") or "")
             if ts and ts > before:
+                continue
+            if _recall_denied(chat_key=r.get("channel") or "", ts=ts, text=r.get("text") or ""):
                 continue
             for line in (r.get("text") or "").splitlines():
                 if any(n in line for n in NOISE):
@@ -201,6 +238,8 @@ def channel_hits(kws, before):
     for ts, speaker, text, where, src in channel_records():
         if speaker == "用户/系统" or not ts:
             continue
+        if _recall_denied(chat_key=where, ts=ts, text=text):
+            continue
         try:
             stamp = parse_stamp(ts)
         except ValueError:
@@ -227,11 +266,13 @@ DECIDED = re.compile(r"用户(定|要|说|否|嫌|点名|改)|原话|不要|别�
 def gather(kws, before):
     """wiki、会话和频道命中的片段 [(来源, 正文)]；整段最多 SEARCH_BUDGET 秒，超时的那路跳过。"""
     t0 = time.time()
-    pool = ThreadPoolExecutor(max_workers=2 * len(kws) + 2)
+    _ISO.clear()
+    pool = ThreadPoolExecutor(max_workers=2 * len(kws) + 3)
     wf = [pool.submit(wiki_hits, k) for k in kws]
     sf = [pool.submit(session_ids, k) for k in kws]
     cf = pool.submit(channel_hits, kws, before)
-    wait(wf + sf + [cf], timeout=SEARCH_BUDGET)
+    wait(sf, timeout=SEARCH_BUDGET)  # 会话索引查询很快（零点几秒）：先拿到命中会话，读片段和 wiki、频道两路同时跑（原先排在它们后面，白等 2–3 秒）
+
     def ok(f):  # #1492：一路出错只丢那一路，别的路已回来的照用
         if not f.done():
             return []
@@ -240,15 +281,13 @@ def gather(kws, before):
         except Exception as e:  # noqa: BLE001
             print(f"_recall: 一路搜索出错，跳过这一路（{type(e).__name__}: {e}）", file=sys.stderr)
             return []
+    pairs = [p for f in sf for p in ok(f)]
+    sn = pool.submit(session_snips, pairs, before) if pairs else None
+    wait(wf + [cf] + ([sn] if sn else []), timeout=max(0, SEARCH_BUDGET - (time.time() - t0)))
     snips = [h for f in wf for h in ok(f)]
     snips += ok(cf)
-    pairs = [p for f in sf for p in ok(f)]
-    left = SEARCH_BUDGET - (time.time() - t0)
-    if pairs and left > 0:
-        f = pool.submit(session_snips, pairs, before)
-        wait([f], timeout=left)
-        if f.done():
-            snips += f.result()
+    if sn:
+        snips += ok(sn)
     pool.shutdown(wait=False, cancel_futures=True)
     seen, out = set(), []
     for src, body in snips:
@@ -269,18 +308,27 @@ def _log(n_kw, n_snip, n_out, ms, cost, title):
         pass
 
 
+TIMES = {}  # 各阶段耗时（秒）：抽关键词、搜索、挑定案；ws-handoff 交活时打到回执里
+
+
 def old_decisions(notes, before=None):
     """返回旧定案行（每行带来源）；没搜到返回 []；小模型没调成抛 Failed（不当没搜到）。before：ISO 时间（UTC），只看这之前的会话消息（默认现在）。"""
     t0 = time.time()
     before = before or time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
     title = (notes.splitlines() or [""])[0].lstrip("# ")
+    t1 = time.time()
     kws = keywords(notes)
+    TIMES["抽关键词"] = time.time() - t1
+    t1 = time.time()
     snips = gather(kws, before) if kws else []
+    TIMES["搜索"] = time.time() - t1
+    t1 = time.time()
     rows, cost = [], 0
     if snips:
         task = f"## 本次用户原话\n{section(notes, '用户原话')}\n\n## 总目标\n{section(notes, '总目标')}"
         body = "\n".join(f"[{src}] {txt}" for src, txt in snips)
         txt, cost, err = claude_ex(PICK_SYSTEM, f"{task}\n\n## 搜索片段（来源在方括号里）\n{body}")
+        TIMES["挑定案"] = time.time() - t1
         if err:
             _log(len(kws), len(snips), -1, int((time.time() - t0) * 1000), cost, title)
             raise Failed(f"挑定案时{err}")
@@ -289,9 +337,23 @@ def old_decisions(notes, before=None):
             # 模型没答或答的不是列表：是没查成，不是没有（11-01～11-12 recall.tsv 66 次）
             _log(len(kws), len(snips), -1, int((time.time() - t0) * 1000), cost, title)
             return None
-        rows = [str(x).strip() for x in got if str(x).strip()][:MAX_LINES]
+        rows = [str(x).strip() for x in got if str(x).strip()]
+        rows = [r for r in rows if not repeats_task(r, section(notes, "用户原话"))][:MAX_LINES]
     _log(len(kws), len(snips), len(rows), int((time.time() - t0) * 1000), cost, title)
     return rows
+
+
+_QUOTE = re.compile(r"「([^「」]{6,})」")
+_NORM = re.compile(r"[\s，。,.!！?？…、]")
+
+
+def repeats_task(row, task_words):
+    """#2407（12-05 交接旧定案第 1、10 条就是本次原话本身）：来源写「本次用户原话」，或引的话就在本次原话里的，不算旧定案。
+    提示里已叫小模型别重复，它照样放进来，这里按字面去掉。"""
+    if "来源：本次" in row:
+        return True
+    base = _NORM.sub("", task_words or "")
+    return any(_NORM.sub("", q) in base for q in _QUOTE.findall(row) if len(_NORM.sub("", q)) >= 6)
 
 
 def render(rows, failed=""):

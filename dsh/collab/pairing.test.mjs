@@ -113,7 +113,7 @@ test('HTML rewrite sends absolute /collab/ URLs back through the proxy', () => {
   const mount = '/collab/remote/x';
   assert.equal(rewriteRemoteHTML(`<base href="/collab/panel/"><script>fetch('/collab/api/state');new EventSource(\`/collab/api/events\`)</script>`, mount),
     `<base href="/collab/remote/x/panel/"><script>fetch('/collab/remote/x/api/state');new EventSource(\`/collab/remote/x/api/events\`)</script>`);
-  // page.html, desk and wiki galaxy build URLs as `${ROOT}/collab/...`; ROOT is '' under the proxy.
+  // desk and wiki galaxy build URLs as `${ROOT}/collab/...`; ROOT is '' under the proxy.
   assert.equal(rewriteRemoteHTML('api(`${ROOT}/collab/api/rooms/${id}/messages`)', mount), 'api(`${ROOT}/collab/remote/x/api/rooms/${id}/messages`)');
 });
 
@@ -186,6 +186,8 @@ test('two instances: number → link → proxied pages and API → kick', async 
   assert.ok(page.text.includes(`/collab/remote/${link.id}/api/state`));
   const state = await get(ctlPort, `/collab/remote/${link.id}/api/state`);
   assert.deepEqual(state.json, { rooms: [1] });
+  // #2404: the React page asks 'collab/api/state' against <base> = the mount.
+  assert.deepEqual((await get(ctlPort, `/collab/remote/${link.id}/collab/api/state`)).json, { rooms: [1] });
   const events = await get(ctlPort, `/collab/remote/${link.id}/api/events`);
   assert.equal(events.text, 'data: hi\n\n');
   assert.ok(seen.every(s => s.owner && s.auth));

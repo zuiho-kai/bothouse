@@ -17,12 +17,13 @@ scheduled activity and a question about your current model authorize no change.
    advertised by this bot's current backend, not that the model does not exist.
 2. For a requested change, choose an exact ID from that result. Resolve nicknames
    and obvious typos by meaning. Keep the current provider unless the user asks to
-   change it. If multiple choices remain or the requested version is absent, ask
-   the user; do not invent an ID or silently substitute another version.
+   change it. If multiple choices remain, ask the user. If the user gives a model
+   ID that the list lacks, set it as given: the bridge passes unlisted IDs to the
+   backend unchanged. Do not invent an ID or silently substitute another version.
 3. Run one appropriate command, quoting the ID as a single shell argument:
 
    ```sh
-   bothouse model set '<exact ID from list>'
+   bothouse model set '<exact ID from list, or the ID the user gave>'
    bothouse model set '<exact ID from list>' --effort '<supported level>'
    bothouse model effort '<supported level>'
    bothouse model auto

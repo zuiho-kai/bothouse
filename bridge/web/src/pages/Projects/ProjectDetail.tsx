@@ -356,7 +356,7 @@ export default function ProjectDetail() {
       </div>
 
       {/* Tab content */}
-      {tab === 'persona' && name && <PersonaPanel project={name} />}
+      {tab === 'persona' && name && <PersonaPanel key={name} project={name} />}
       {tab === 'social' && name && <SocialPanel project={name} />}
       {tab === 'overview' && project && (
         <div className="space-y-4">

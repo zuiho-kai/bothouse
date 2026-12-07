@@ -100,6 +100,48 @@ func waitGroupGone(pgid int, d time.Duration) bool {
 	}
 }
 
+// killAgentProcessGroup is killGroup, replaceable in tests.
+var killAgentProcessGroup = killGroup
+
+// stopAgentProcessesResuming ends the agent process groups still running the saved
+// conversation sessionID before a new process resumes it (#2404: a paused task came
+// back while the old claude was kept for background work; session 51ed8057 ran in
+// pids 31643 and 51785 at once, both writing the same worktree). Only this bridge's
+// claude processes are touched: the data dir's agent-prompts marker and
+// --resume <id> must both match, and only a leader in its own group is signalled.
+// A package function, not an Engine method: the shape ratchet counts one method
+// per build-tagged file and this has a Windows twin.
+func stopAgentProcessesResuming(dataDir, sessionID string) {
+	if dataDir == "" || sessionID == "" || sessionID == ContinueSession {
+		return
+	}
+	markers := orphanMarkers("claudecode", dataDir)
+	if len(markers) == 0 {
+		return
+	}
+	procs, err := psSnapshot()
+	if err != nil {
+		slog.Warn("session resume: cannot list processes to check the old one", "session_id", sessionID, "error", err)
+		return
+	}
+	needle := "--resume " + sessionID
+	self := os.Getpid()
+	for _, p := range procs {
+		if p.pid == self || p.pid != p.pgid || p.pgid <= 1 || p.pgid == syscall.Getpgrp() {
+			continue
+		}
+		if !strings.Contains(p.command, needle) || !hasAllMarkers(p.command, markers) {
+			continue
+		}
+		slog.Info("session resume: stopping the old agent process still on this conversation",
+			"session_id", sessionID, "pid", p.pid, "pgid", p.pgid)
+		if err := killAgentProcessGroup(p.pgid); err != nil {
+			slog.Warn("session resume: old agent process not stopped",
+				"session_id", sessionID, "pgid", p.pgid, "error", err)
+		}
+	}
+}
+
 // reapTurnOrphan makes sure the agent process group the entry recorded is
 // gone before the turn resumes. The group is only ours when its leader still
 // runs under that pgid, started no later than the turn (+2s) and carries the

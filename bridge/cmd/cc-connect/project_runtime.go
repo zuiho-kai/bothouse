@@ -20,8 +20,9 @@ type projectRuntime struct {
 	ready      bool // startup finished and shutdown not begun: HotLoad may run
 	configPath string
 	rootOpts   rootCLIOptions
-	engines    map[string]*core.Engine
-	all        []*core.Engine // every started engine in start order (shutdown stops them all)
+	engines        map[string]*core.Engine
+	startedEntries map[*core.Engine][]core.PlatformReloadEntry
+	all            []*core.Engine // every started engine in start order (shutdown stops them all)
 
 	cronSched  *core.CronScheduler
 	timerSched *core.TimerScheduler
@@ -41,12 +42,13 @@ type projectRuntime struct {
 
 func newProjectRuntime(configPath string, rootOpts rootCLIOptions) *projectRuntime {
 	return &projectRuntime{
-		configPath:   configPath,
-		rootOpts:     rootOpts,
-		engines:      map[string]*core.Engine{},
-		loadConfig:   config.Load,
-		build:        buildProject,
-		readyTimeout: core.PlatformReadyTimeout,
+		configPath:     configPath,
+		rootOpts:       rootOpts,
+		engines:        map[string]*core.Engine{},
+		startedEntries: map[*core.Engine][]core.PlatformReloadEntry{},
+		loadConfig:     config.Load,
+		build:          buildProject,
+		readyTimeout:   core.PlatformReadyTimeout,
 	}
 }
 
@@ -58,10 +60,42 @@ func (rt *projectRuntime) addRunning(name string, e *core.Engine) {
 	rt.engines[name] = e
 }
 
+func (rt *projectRuntime) setEngineStartedPlatforms(e *core.Engine, ps []config.PlatformConfig) {
+	rt.mu.Lock()
+	if rt.startedEntries == nil {
+		rt.startedEntries = map[*core.Engine][]core.PlatformReloadEntry{}
+	}
+	rt.startedEntries[e] = clonePlatformEntries(ps)
+	rt.mu.Unlock()
+}
+
+func (rt *projectRuntime) startedEntriesForEngine(e *core.Engine) []core.PlatformReloadEntry {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.startedEntries[e]
+}
+
 func (rt *projectRuntime) setReady(ready bool) {
 	rt.mu.Lock()
 	rt.ready = ready
 	rt.mu.Unlock()
+}
+
+// runningEngines returns every running engine without changing the runtime's state.
+func (rt *projectRuntime) runningEngines() []*core.Engine {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return append([]*core.Engine(nil), rt.all...)
+}
+
+func (rt *projectRuntime) runningEnginesByName() map[string]*core.Engine {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	out := make(map[string]*core.Engine, len(rt.engines))
+	for k, v := range rt.engines {
+		out[k] = v
+	}
+	return out
 }
 
 // stopAccepting ends hot loading (shutdown) and returns every running engine, hot-loaded ones included.
@@ -175,6 +209,10 @@ func (rt *projectRuntime) HotLoad() core.HotLoadResult {
 		res.Error = fmt.Sprintf("load config: %v", err)
 		return res
 	}
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		res.Error = fmt.Sprintf("sync gate team: %v", err)
+		return res
+	}
 	for _, proj := range cfg.Projects {
 		if _, running := rt.engines[proj.Name]; running {
 			continue
@@ -228,6 +266,10 @@ func (rt *projectRuntime) startProject(cfg *config.Config, proj config.ProjectCo
 	}
 	rt.wireProject(proj, b.engine, b.workDir)
 	rt.engines[proj.Name] = b.engine
+	if rt.startedEntries == nil {
+		rt.startedEntries = map[*core.Engine][]core.PlatformReloadEntry{}
+	}
+	rt.startedEntries[b.engine] = clonePlatformEntries(proj.Platforms)
 	rt.all = append(rt.all, b.engine)
 	return nil
 }
@@ -275,6 +317,7 @@ func (rt *projectRuntime) HotRemove(name string) error {
 	}
 	rt.unwireProject(name)
 	delete(rt.engines, name)
+	delete(rt.startedEntries, e)
 	for i, x := range rt.all {
 		if x == e {
 			rt.all = append(rt.all[:i:i], rt.all[i+1:]...)

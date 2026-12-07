@@ -6,7 +6,7 @@
 #   ws-pass [--notes <交接>] [--compare <并排图>] <附件>... "<给用户的话>"   发到这件活的来源聊天频道
 #   本机口子写了 pass_gate 时（_local.py）：并排图由它出、不用 --compare；它拦下的只有 --override "<用户原话>" 能放行，
 #     --ref-range 起-止秒 指定参考比哪一段。
-#   ws-pass [--id <任务号> | --notes <交接>] --verdict "<逐条对照>"     不带附件：放行桥扣下的文字 [report]，原文照贴给用户（11-09
+#   ws-pass [--id <任务号> | --notes <交接>] [--no-video] [--scope-checked] [--unverified "<范围外>"] --verdict "<逐条对照>"     不带附件：放行桥扣下的文字 [report]，原文照贴给用户（11-09
 #     用户「我都说工作群返回你要看一眼，结果你他妈就图片跟视频，你看一眼文字你不看」；桥 core/team_report_accept.go）。
 #     工作区随交回带上的成品（ws-up --report --file/--image；ws-up 会把汇报里写了路径、这件活期间写出的成品文档自动当 --file 带上）
 #     由桥跟在文字后面一并贴出，汇报里有链接的文档不发。「要你做的」要用户审/看东西、却既没有随交回的文件也没有链接时，
@@ -16,6 +16,7 @@
 #   交接里有参考材料（参考链接或 ~/work/ref/ 下的图/视频）时必须带 --compare，没有就拦。不合格用 ws-forward 打回。
 #   对照件（#1904）：这件活登记过成品（board stage）时，放行前要有和现在这份成品一致的对照件（board compare <任务号>），
 #     三处差别自动跟在给用户的话后面（只放行文字时紧跟着另发一条）；没有原件也没有认可样的，话里要有一句问话。
+#     差别落在用户点名的东西上、用户又没认可这份的，不放行（#2225；工作区交回时 ws-up 已先比过、先退回）。
 #   哪件活：--id <任务板编号> 指定（验收提示给的就是它）；也可 --notes <交接文件>，或路径栏里的 PR/分支/提交链接（#1371）；不给时按 ws-handoff-last.json 里来源是当前聊天频道（CC_SESSION_KEY）的活，只有一件才自动认。
 import json, os, shutil, subprocess, sys, time
 from pathlib import Path
@@ -30,7 +31,7 @@ import board  # noqa: E402
 
 USAGE = ('ws-pass [--notes <交接>] --stitch <成品图>...\n'
          '       ws-pass [--notes <交接>] [--compare <并排图>] [--label <版本说明>]... <附件>... "<给用户的话>"\n'
-         '       ws-pass [--id <任务号> | --notes <交接>] --verdict "<逐条对照>"   （不带附件：放行文字汇报，随交回的成品桥一并贴出）')
+         '       ws-pass [--id <任务号> | --notes <交接>] [--no-video] [--scope-checked] [--unverified "<范围外>"] --verdict "<逐条对照>"   （不带附件：放行文字汇报，随交回的成品桥一并贴出）')
 IMG = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
 MEDIA = (".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi", ".mp3", ".wav", ".m4a", ".ogg", ".opus")
 OUT = Path(os.environ.get("WS_PASS_OUT") or Path.home() / "work" / "ref" / "compare")
@@ -107,7 +108,7 @@ def stitch(ref: str, shots: list) -> Path:
     chain = ";".join(f"[{i}:v]scale=-2:720,setsar=1[v{i}]" for i in range(len(srcs)))
     chain += ";" + "".join(f"[v{i}]" for i in range(len(srcs))) + f"hstack=inputs={len(srcs)}[out]"
     args += ["-filter_complex", chain, "-map", "[out]", "-frames:v", "1", str(out)]
-    r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode != 0 or not out.is_file():
         sys.exit(f"ws-pass: 拼并排图失败：{r.stderr.strip()[-500:]}")
     return out
@@ -162,7 +163,7 @@ def thumbs(shots: list) -> Path:
     chain = ";".join(f"[{i}:v]scale=320:-2,pad=320:240:(ow-iw)/2:(oh-ih)/2,setsar=1[v{i}]" for i in range(len(shots)))
     chain += ";" + "".join(f"[v{i}]" for i in range(len(shots))) + (f"hstack=inputs={len(shots)}[out]" if len(shots) > 1 else "null[out]")
     args += ["-filter_complex", chain, "-map", "[out]", "-frames:v", "1", str(out)]
-    r = subprocess.run(args, capture_output=True, text=True, timeout=120)
+    r = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode != 0 or not out.is_file():
         sys.exit(f"ws-pass: 拼缩略图失败：{r.stderr.strip()[-500:]}")
     return out
@@ -222,12 +223,24 @@ def say_diffs(rec, text):
         print(f"ws-pass: 三处差别没发出去（#{nid or '?'} 没记归属频道），手动补发：\n{text}", file=sys.stderr)
         return
     r = subprocess.run([cc_bin(), "send", "-p", _team.project(), "-s", chat, "--message", text],
-                       capture_output=True, text=True, timeout=300)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if r.returncode != 0:
         print(f"ws-pass: 三处差别没发出去（{(r.stderr or r.stdout).strip()}），手动补发：\n{text}", file=sys.stderr)
 
 
-def pass_text(rec, path, verdict, nid=0):
+def verdict_flags(no_video=False, scope_checked=False, unverified=""):
+    """构造传递给 report pass 的显式范围/交付声明参数。"""
+    flags = []
+    if no_video:
+        flags.append("--no-video")
+    if scope_checked:
+        flags.append("--scope-checked")
+    if unverified:
+        flags += ["--unverified", unverified]
+    return flags
+
+
+def pass_text(rec, path, verdict, nid=0, no_video=False, scope_checked=False, unverified=""):
     """放行桥扣下的文字 [report]：桥照原文贴 📬 到聊天频道，挂在任务板编号上。"""
     if not verdict.strip():  # #1527：只要写了就行，删掉「满 15 字」的形式检查
         sys.exit("ws-pass: 放行文字汇报要写 --verdict \"<验收结论>\"；没做到的用 ws-forward 打回。\n" + (expectations(rec.get("file") or path) or ""))
@@ -236,15 +249,46 @@ def pass_text(rec, path, verdict, nid=0):
         sys.exit(f"ws-pass: 任务板上找不到这份交接的条目（{rec.get('file') or path or '未指定交接'}），用 --id <任务号> 写明是哪件")
     body = held_body(nid)  # 桥上没有挂着的就没有东西要交给用户，对照件不查，下面 report pass 自己会说
     diffs = compare_gate(nid, [], body) if body is not None else ""
-    r = subprocess.run([cc_bin(), "report", "pass", "--id", str(nid), "--verdict", verdict],
-                       capture_output=True, text=True, timeout=120)
+    cmd = [cc_bin(), "report", "pass", "--id", str(nid), "--verdict", verdict,
+           *verdict_flags(no_video=no_video, scope_checked=scope_checked, unverified=unverified)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode != 0:
         sys.exit(f"ws-pass: 放行 #{nid} 的文字汇报失败：{(r.stderr or r.stdout).strip()}")
     print(f"ws-pass: #{nid} 的文字汇报已放行，桥已贴到聊天频道", file=sys.stderr)
     say_diffs(rec, diffs)
+    # #2287：放行这一刻就封存进交付账本（考卷），不再靠扫频道认「📬「」开头（11-24 改贴文格式后漏光）
+    _local.call("on_pass", nid, board.owner_chat(board.item_by_id(nid)), body or verdict)
 
 
-def close_text(rec, path, verdict, nid=0):
+def user_text(msg):
+    """#2410：给用户的话（带附件放行的那句）和工作区交回里给用户的那段过同一套检查（bothouse report check --user-text，
+    规则表 team-exit-rules.json）：每段超过 2 句的多出部分程序挪进「细节：」，有编号、路径、英文标识、表格的退回主角色改。
+    命令跑不了（桥旧、没装）不拦，原话照发。返回折叠后的话。"""
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+        f.write(msg)
+    try:
+        r = subprocess.run([cc_bin(), "report", "check", "--user-text", f.name], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=30)
+        if r.returncode == 1:
+            sys.exit("ws-pass: 给用户的话没过检查，没发，改成大白话再发（和交回给用户的那段同一套规则）：\n"
+                     + "\n".join(l for l in r.stdout.splitlines() if l.startswith(("- ", "程序已处理"))))
+        if r.returncode != 0:
+            return msg
+        for l in r.stdout.splitlines():
+            if l.startswith("程序已处理"):
+                print("ws-pass: " + l, file=sys.stderr)
+        return Path(f.name).read_text(encoding="utf-8")
+    except (OSError, subprocess.SubprocessError):
+        return msg
+    finally:
+        try:
+            os.unlink(f.name)
+        except OSError:
+            pass
+
+
+def close_text(rec, path, verdict, nid=0, files=(), no_video=False, scope_checked=False, unverified=""):
     """带附件放行时，同一件活挂在桥上的文字 [report] 一并放行，用同一句 --verdict（#1402）。
     11-10 #1395、#1398：附件放行了，文字汇报没人放，10 分钟后照原文贴出标「主角色未验收」，用户收到两遍，
     原话「为什么这会老有卡你的地方 为什么」。先放文字再发附件：文字放不行（如疑点要引用户原话）就整条不发，
@@ -252,9 +296,12 @@ def close_text(rec, path, verdict, nid=0):
     nid = nid or board_id(rec, path)
     if not nid:
         return
-    # --with-files：这次放行自己带着成品，桥不再拦「要用户审却没东西」（#1097）
-    r = subprocess.run([cc_bin(), "report", "pass", "--id", str(nid), "--verdict", verdict, "--with-files"],
-                       capture_output=True, text=True, timeout=120)
+    # --with-files：这次放行自己带着成品，桥不再拦「要用户审却没东西」（#1097）；
+    # --carries：汇报里同一份内容桥不再贴，由下面这次发送贴出
+    cmd = [cc_bin(), "report", "pass", "--id", str(nid), "--verdict", verdict, "--with-files",
+           *(x for p in files for x in ("--carries", p)),
+           *verdict_flags(no_video=no_video, scope_checked=scope_checked, unverified=unverified)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
     if r.returncode == 0:
         print(f"ws-pass: #{nid} 挂着的文字汇报一并放行，桥已照原文贴出", file=sys.stderr)
         return True
@@ -266,7 +313,7 @@ def main(argv):
     if not argv or any(a in ("-h", "--help") for a in argv):
         print(f"用法：{USAGE}")
         return
-    notes, compare, do_stitch, cover_ok, verdict, labels, rest, it = None, None, False, False, "", [], [], iter(argv)
+    notes, compare, do_stitch, cover_ok, no_video, scope_checked, unverified, verdict, labels, rest, it = None, None, False, False, False, False, "", "", [], [], iter(argv)
     rng_arg, override = "", None
     nid = 0
     for a in it:
@@ -294,6 +341,15 @@ def main(argv):
             verdict = next(it, "")
         elif a == "--cover-checked":
             cover_ok = True
+        elif a == "--no-video":
+            no_video = True
+        elif a == "--scope-checked":
+            scope_checked = True
+        elif a == "--unverified":
+            v = next(it, "")
+            if not v.strip():
+                sys.exit(f"用法：{USAGE}（--unverified 后面要跟范围外未验说明）")
+            unverified = v.strip()
         else:
             rest.append(a)
     key = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
@@ -327,7 +383,7 @@ def main(argv):
                   + cover_rules() + "\n全对再发，发时加 --cover-checked；照抄参考构图不算对。", file=sys.stderr)
         return
     if not rest:
-        pass_text(rec, path, verdict, nid)
+        pass_text(rec, path, verdict, nid, no_video=no_video, scope_checked=scope_checked, unverified=unverified)
         return
     if len(rest) < 2 or not rest[-1].strip() or rest[-1].startswith("-"):
         sys.exit(f"用法：{USAGE}（至少一个附件，最后一个参数是给用户的话；只放行文字汇报就不带附件和话，只写 --verdict）")
@@ -372,6 +428,7 @@ def main(argv):
     if is_cover_job(rec, path) and not cover_ok:
         sys.exit("ws-pass: 这是封面/宣传活，发前要对 bili-playbook 规则逐条看过手机列表大小的缩略图（--stitch 会顺带出）：\n"
                  + cover_rules() + "\n全对了再加 --cover-checked 发；不对用 ws-forward 打回。")
+    msg = user_text(msg)  # #2410：在拼上三处差别之前查，差别是系统写的
     diffs = compare_gate(nid or board_id(rec, path), [p for p in shots if p != compare and p not in made], msg)
     if diffs:
         msg = msg + "\n\n" + diffs  # 三处差别跟成品同一条消息到用户手里
@@ -383,7 +440,7 @@ def main(argv):
     chat = board.owner_or_exit(nid or board_id(rec, path), "ws-pass")  # 只按任务号查归属（11-25 传错频道根治）
     # #988：成品附件就是结果，开头 @ 布置人；同一次一并放行的文字汇报已 @ 过就不再 @
     # #2200：视频版本说明行与纯英文数字文件名由桥统一处理，脚本只把任务号和 --label 传给桥。
-    texted = close_text(rec, path, verdict, nid)
+    texted = close_text(rec, path, verdict, nid, shots, no_video=no_video, scope_checked=scope_checked, unverified=unverified)
     nid = nid or board_id(rec, path)
     args = [cc_bin(), "send", "-p", _team.project(), "-s", chat]
     if nid:
@@ -394,10 +451,11 @@ def main(argv):
         args += ["--label", lbl]
     for p in shots:
         args += ["--image" if p.lower().endswith(IMG) else "--file", p]
-    r = subprocess.run(args + ["--message", msg], capture_output=True, text=True, timeout=300)
+    r = subprocess.run(args + ["--message", msg], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
     if r.returncode != 0:
         sys.exit(f"ws-pass: 发到 {chat} 失败：{r.stderr.strip() or r.stdout.strip()}")
     print(f"ws-pass: 已发到聊天频道 {chat}（{len(shots)} 个附件）", file=sys.stderr)
+    _local.call("on_pass", nid or board_id(rec, path), chat, msg)  # #2287：同上，放行即封存进交付账本
 
 
 if __name__ == "__main__":

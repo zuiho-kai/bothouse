@@ -1036,3 +1036,25 @@ func TestProgressStyleProviderInterface(t *testing.T) {
 	}
 }
 
+func TestTelegramReloadAllowFromLive(t *testing.T) {
+	pl, err := New(map[string]any{"token": "tok", "allow_from": "111"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	if r := p.ReloadOptions(map[string]any{"token": "tok", "allow_from": "111,222"}); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !core.AllowList(p.allowFromCSV(), "222") {
+		t.Fatalf("allowFrom = %q, want 111,222", p.allowFromCSV())
+	}
+	// Non-string allow_from must retain the existing restriction rather than opening to all.
+	_ = p.ReloadOptions(map[string]any{"token": "tok", "allow_from": 333})
+	if core.AllowList(p.allowFromCSV(), "999") || !core.AllowList(p.allowFromCSV(), "222") {
+		t.Fatalf("non-string allow_from altered restriction: %q", p.allowFromCSV())
+	}
+	p.SetAllowFrom("333")
+	if !core.AllowList(p.allowFromCSV(), "333") || core.AllowList(p.allowFromCSV(), "111") {
+		t.Fatalf("SetAllowFrom = %q, want 333", p.allowFromCSV())
+	}
+}

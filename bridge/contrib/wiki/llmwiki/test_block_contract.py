@@ -163,6 +163,22 @@ class BlockContract(unittest.TestCase):
         self.assertEqual(json.loads((self.repo / c.CATALOG).read_text())["plan"], plan)
         self.assertEqual(coverage["plan"]["moves"][0]["block"], row["id"])
 
+    def test_check_3000_old_by_3000_new_blocks_is_fast(self):
+        """回归（11-30 克隆恢复卡 3 分钟+）：check() 每个旧块扫全部新块、每对跑一次帖标注正则。3000×3000 要在 2 秒内（旧写法本机 6 秒+）。"""
+        c, N = I.block_contract, 3000
+        old = "".join(f"- old fact {i}: {i} units <!-- 帖 t{i:010x}·1楼 结论 题「对象 {i}」 -->\n" for i in range(N))
+        (self.repo / "misc/source.md").write_text(PAGE + old, encoding="utf-8")
+        self.commit("200 tagged blocks")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        refs = c.catalog(self.repo, self.repo, coverage)
+        coverage["plan"] = c.plan_output(c.PLAN_PREFIX + json.dumps(dict(moves=[], updates=[])), refs)
+        new = "".join(f"- new fact {i}: {i} units\n" for i in range(N))
+        (self.repo / "misc/source.md").write_text(PAGE + old + new, encoding="utf-8")
+        getattr(c.key, "cache_clear", lambda: None)()
+        t = time.monotonic()
+        self.assertEqual(c.check(self.repo, coverage, c.working_tree(self.repo)), [])
+        self.assertLess(time.monotonic() - t, 2.0)
+
     def test_numbered_references_do_not_repair_unknown_or_malformed_ids(self):
         c = I.block_contract
         coverage = c.freeze(self.repo, ["HEAD"])
@@ -332,14 +348,32 @@ class BlockContract(unittest.TestCase):
         errors = c.check(self.repo, coverage, c.working_tree(self.repo), "restructure")
         self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
 
-    def test_historical_paths_require_a_declared_accepted_relocation(self):
+    def test_main_relocation_without_trailer_counts_for_older_sources(self):
+        # #2326: a page or line moved by an ordinary commit (a person, wiki-commit) carries no coverage trailer; the
+        # pending reflections of 12-02 and 12-03 were refused for blocks main had only moved. Main's own snapshot is
+        # checked in full, so its new place is the destination; a candidate that drops it there is still caught.
         before = self.git("rev-parse", "HEAD")
         self.git("mv", "misc/source.md", "misc/renamed.md")
         (self.repo / "misc/README.md").write_text("# Misc\n- [renamed](renamed.md) — renamed page\n")
         after = self.commit("unrecorded relocation")
         coverage = I.block_contract.freeze(self.repo, [before, after])
+        self.assertEqual(I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo),
+                                                "restructure"), [])
+        (self.repo / "misc/renamed.md").write_text(PAGE + FACT)
         errors = I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo), "restructure")
-        self.assertTrue(any("no declared searchable destination" in error for error in errors))
+        self.assertTrue(any("missing" in e or "no declared searchable destination" in e for e in errors), errors)
+
+    def test_a_relocation_only_the_older_source_saw_still_needs_a_declaration(self):
+        # the exemption is main's own placement: text moved somewhere main does not have it is still refused
+        before = self.git("rev-parse", "HEAD")
+        (self.repo / "misc/other.md").write_text(PAGE + "- unrelated\n")
+        (self.repo / "misc/README.md").write_text("# Misc\n- [source](source.md) — s\n- [other](other.md) — o\n")
+        after = self.commit("main adds an unrelated page")
+        coverage = I.block_contract.freeze(self.repo, [before, after])
+        (self.repo / "misc/source.md").write_text(PAGE)
+        (self.repo / "misc/other.md").write_text(PAGE + "- unrelated\n" + FACT + FACT)
+        errors = I.block_contract.check(self.repo, coverage, I.block_contract.working_tree(self.repo), "restructure")
+        self.assertTrue(any("no declared searchable destination" in e for e in errors), errors)
 
     def test_update_waits_for_exact_tree_review_and_resumes_without_model(self):
         policy = patch.dict(I.CFG, fact_update_review=True)
@@ -740,6 +774,187 @@ class BlockContract(unittest.TestCase):
         self.assertEqual(db.execute("select offset from ingested").fetchone(), (123,))
         self.assertEqual(db.execute("select * from pending_parts").fetchall(), [])
         db.close()
+
+    def test_deliver_stash_conflict_on_deleted_page_rolls_back_cleanly(self):
+        facts = [f"- synthetic rule {i}: keep split pages focused on topic {i}\n" for i in range(6)]
+        old_page = self.repo / "misc/old_page.md"
+        old_page.write_text(PAGE + "".join(facts), encoding="utf-8")
+        other_page = self.repo / "misc/other.md"
+        other_page.write_text(PAGE + "- unrelated baseline\n", encoding="utf-8")
+        (self.repo / "misc/README.md").write_text(
+            "# Misc\n- [source](source.md) — synthetic source\n- [old_page](old_page.md) — old page\n- [other](other.md) — other\n",
+            encoding="utf-8",
+        )
+        before = self.commit("page to split")
+
+        old_edit = PAGE + "".join(facts[:5]) + "- uncommitted hand edit replacing last line\n"
+        other_edit = PAGE + "- unrelated baseline\n- uncommitted hand edit on other\n"
+        old_page.write_text(old_edit, encoding="utf-8")
+        other_page.write_text(other_edit, encoding="utf-8")
+        untracked = self.repo / "misc/untracked.txt"
+        untracked.write_text("keep untracked\n", encoding="utf-8")
+
+        def split_model(instruction, stdin="", label="?", context=None):
+            c = I.block_contract
+            catalog = json.loads((I.WORK / c.CATALOG).read_text(encoding="utf-8"))
+            rows = [r for r in catalog["blocks"] if r["path"] == "misc/old_page.md"]
+            (I.WORK / "misc/part1.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/part2.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/part3.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/old_page.md").unlink()
+            (I.WORK / "misc/README.md").write_text(
+                "# Misc\n- [source](source.md) — synthetic source\n- [other](other.md) — other\n"
+                "- [part1](part1.md) — part 1\n- [part2](part2.md) — part 2\n- [part3](part3.md) — part 3\n",
+                encoding="utf-8",
+            )
+            targets = ["misc/part1.md", "misc/part1.md", "misc/part2.md", "misc/part2.md", "misc/part3.md", "misc/part3.md"]
+            plan = dict(moves=[dict(block=row["ref"], to=to, section="## 关键事实") for row, to in zip(rows, targets)],
+                        updates=[])
+            return True, c.PLAN_PREFIX + json.dumps(plan), 0
+
+        with patch.object(I, "runner", return_value=split_model):
+            self.assertIs(I.model_pass("split deleted page", "split", engine="fake", kind="restructure"), False)
+
+        self.assertEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertEqual(self.git("ls-files", "-u"), "")
+        self.assertEqual(self.git("stash", "list"), "")
+        self.assertFalse((self.repo / ".git" / I.PICKING).exists())
+        self.assertFalse((self.repo / "misc/part1.md").exists())
+        self.assertFalse((self.repo / "misc/part2.md").exists())
+        self.assertFalse((self.repo / "misc/part3.md").exists())
+        self.assertEqual(old_page.read_text(encoding="utf-8"), old_edit)
+        self.assertEqual(other_page.read_text(encoding="utf-8"), other_edit)
+        self.assertEqual(untracked.read_text(encoding="utf-8"), "keep untracked\n")
+        self.assertIn("NOT DELIVERED", I.LOG.read_text(encoding="utf-8"))
+
+    def test_deliver_stash_conflict_with_rename_and_delete_rolls_back_cleanly(self):
+        fact_a = "- synthetic alpha rule: keep each topic focused\n"
+        fact_b = "- synthetic beta rule: split oversized pages\n"
+        old_page = self.repo / "misc/旧页面.md"
+        old_page.write_text(PAGE + fact_a + fact_b, encoding="utf-8")
+        rename_src = self.repo / "misc/rename_src.md"
+        rename_src.write_text(PAGE + "- line 1\n- line 2\n- line 3\n- line 4\n", encoding="utf-8")
+        other_page = self.repo / "misc/other.md"
+        other_page.write_text(PAGE + "- unrelated baseline\n", encoding="utf-8")
+        (self.repo / "misc/README.md").write_text(
+            "# Misc\n- [source](source.md) — synthetic source\n- [旧页面](旧页面.md) — old page\n"
+            "- [rename_src](rename_src.md) — rename source\n- [other](other.md) — other\n",
+            encoding="utf-8",
+        )
+        before = self.commit("split and rename fixture")
+
+        I.sync_work()
+        c = I.block_contract
+        coverage = c.freeze(self.repo, ["HEAD"])
+        coverage["kind"] = "restructure"
+        (I.WORK / "misc/旧页面.md").unlink()
+        (I.WORK / "misc/part1.md").write_text(PAGE + fact_a, encoding="utf-8")
+        (I.WORK / "misc/part2.md").write_text(PAGE + fact_b, encoding="utf-8")
+        (I.WORK / "misc/rename_src.md").rename(I.WORK / "misc/rename_dst.md")
+        (I.WORK / "misc/README.md").write_text(
+            "# Misc\n- [source](source.md) — synthetic source\n- [part1](part1.md) — part 1\n"
+            "- [part2](part2.md) — part 2\n- [rename_dst](rename_dst.md) — rename dest\n- [other](other.md) — other\n",
+            encoding="utf-8",
+        )
+        coverage["plan"] = c.scripted_moves(self.repo, coverage, c.working_tree(I.WORK))
+        I.git("add", "-A", cwd=I.WORK)
+        I.git("commit", "-qm", "split and rename\n\n" + c.TRAILER + c.canonical(coverage), cwd=I.WORK)
+
+        old_edit = PAGE + fact_a + fact_b + "- uncommitted hand edit on old page\n"
+        rename_edit = PAGE + "- line 1\n- uncommitted hand edit on rename\n- line 3\n- line 4\n"
+        other_edit = PAGE + "- unrelated baseline\n- uncommitted hand edit on other\n"
+        old_page.write_text(old_edit, encoding="utf-8")
+        rename_src.write_text(rename_edit, encoding="utf-8")
+        other_page.write_text(other_edit, encoding="utf-8")
+
+        self.assertEqual(I.deliver("split-and-rename"), [])
+        self.assertEqual(self.git("rev-parse", "HEAD"), before)
+        self.assertEqual(self.git("ls-files", "-u"), "")
+        self.assertEqual(self.git("stash", "list"), "")
+        self.assertFalse((self.repo / ".git" / I.PICKING).exists())
+        self.assertFalse((self.repo / "misc/part1.md").exists())
+        self.assertFalse((self.repo / "misc/part2.md").exists())
+        self.assertFalse((self.repo / "misc/rename_dst.md").exists())
+        self.assertEqual(old_page.read_text(encoding="utf-8"), old_edit)
+        self.assertEqual(rename_src.read_text(encoding="utf-8"), rename_edit)
+        self.assertEqual(other_page.read_text(encoding="utf-8"), other_edit)
+        self.assertIn("NOT DELIVERED", I.LOG.read_text(encoding="utf-8"))
+
+    def test_acceptance_allows_non_rename_deletion_of_non_ascii_page(self):
+        facts = [f"- synthetic rule {i}: keep split pages focused on topic {i}\n" for i in range(6)]
+        old_page = self.repo / "misc/旧页面.md"
+        old_page.write_text(PAGE + "".join(facts), encoding="utf-8")
+        (self.repo / "misc/README.md").write_text(
+            "# Misc\n- [source](source.md) — synthetic source\n- [旧页面](旧页面.md) — old page\n",
+            encoding="utf-8",
+        )
+        self.commit("non-ascii page to split")
+        self.git("config", "core.quotepath", "true")
+
+        def split_model(instruction, stdin="", label="?", context=None):
+            c = I.block_contract
+            catalog = json.loads((I.WORK / c.CATALOG).read_text(encoding="utf-8"))
+            rows = [r for r in catalog["blocks"] if r["path"] == "misc/旧页面.md"]
+            (I.WORK / "misc/part1.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/part2.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/part3.md").write_text(PAGE, encoding="utf-8")
+            (I.WORK / "misc/旧页面.md").unlink()
+            (I.WORK / "misc/README.md").write_text(
+                "# Misc\n- [source](source.md) — synthetic source\n"
+                "- [part1](part1.md) — part 1\n- [part2](part2.md) — part 2\n- [part3](part3.md) — part 3\n",
+                encoding="utf-8",
+            )
+            targets = ["misc/part1.md", "misc/part1.md", "misc/part2.md", "misc/part2.md", "misc/part3.md", "misc/part3.md"]
+            plan = dict(moves=[dict(block=row["ref"], to=to, section="## 关键事实") for row, to in zip(rows, targets)],
+                        updates=[])
+            return True, c.PLAN_PREFIX + json.dumps(plan), 0
+
+        with patch.object(I, "runner", return_value=split_model):
+            self.assertEqual(I.model_pass("split non-ascii page", "split", engine="fake", kind="restructure"), "changed")
+
+        self.assertFalse(old_page.exists())
+        self.assertTrue((self.repo / "misc/part1.md").exists())
+        self.assertTrue((self.repo / "misc/part2.md").exists())
+        self.assertTrue((self.repo / "misc/part3.md").exists())
+
+        # Direct acceptance checks on non-ASCII paths: conflict markers and R9 reporting stay unquoted.
+        with patch.object(I, "WIKI", self.repo):
+            (self.repo / "misc/part1.md").write_text(PAGE + "<<<<<<< HEAD\n", encoding="utf-8")
+            (self.repo / "misc/非页面.txt").write_text("outside wiki\n", encoding="utf-8")
+            errs = I.acceptance(kind="restructure")
+            self.assertIn("R9:", errs)
+            self.assertIn("misc/非页面.txt", errs)
+            self.assertIn("unresolved conflict markers: misc/part1.md", errs)
+            (self.repo / "misc/注释冲突.md").write_text(PAGE + "<<<<<<< ours\n", encoding="utf-8")
+            errs2 = I.acceptance(kind="restructure")
+            self.assertIn("misc/注释冲突.md", errs2)
+
+    def test_quotepath_off_in_other_wiki_checks(self):
+        self.git("config", "core.quotepath", "true")
+        (self.repo / "中文域").mkdir()
+        reflect = self.repo / "中文域/daily-reflection.md"
+        reflect.write_text(PAGE + "- 2026-12-01 反思\n  - 钱：无\n", encoding="utf-8")
+        (self.repo / "中文域/README.md").write_text(
+            "# 中文域\n- [daily-reflection](daily-reflection.md) — reflect\n",
+            encoding="utf-8",
+        )
+        (self.repo / "MEMORY.md").write_text(
+            "- [misc](misc/README.md) — fixtures\n- [中文域](中文域/README.md) — non-ascii domain\n",
+            encoding="utf-8",
+        )
+        self.commit("add non-ascii domain reflect page")
+
+        # added_diff / pack_misquotes should emit unquoted +++ b/中文域/daily-reflection.md headers and read old_files.
+        reflect.write_text(PAGE + "- 2026-12-01 反思\n  - 钱：无\n- 2026-12-02 反思\n  - 钱：消费 $99\n", encoding="utf-8")
+        diff_out = I.added_diff("HEAD", (I.REFLECT_PAGES, I.DREAM_PAGES))
+        self.assertIn("+++ b/中文域/daily-reflection.md", diff_out)
+        self.assertIn("$99", I.pack_misquotes("今日数据无金额"))
+
+        # compress_check should report unquoted untracked non-ASCII filename.
+        (self.repo / "misc/未跟踪页.md").write_text(PAGE, encoding="utf-8")
+        self.assertIn("misc/未跟踪页.md", I.compress_check(["misc/source.md"]))
+        (self.repo / "misc/未跟踪页.md").unlink()
+
 
 
 class ArchiveRotation(unittest.TestCase):

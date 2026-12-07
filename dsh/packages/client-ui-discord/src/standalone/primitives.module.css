@@ -1,0 +1,122 @@
+/* #2404 standalone stand-in for the host markdown sheet. Every value below is copied from
+   @deepseek-ai/dsh-client-ui-primitives lib/markdown/MarkdownText.module.css (MT) or
+   CodeBlock.module.css (CB); the rule comment names the source rule. Font tokens the standalone
+   scheme.css does not define (--dsw-font-*) fall back to inherit. */
+
+/* MT .markdown */
+.markdown {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-primary);
+}
+
+/* MT .markdown strong */
+.markdown strong { font-weight: 600; }
+
+/* MT .markdown h1-h3: margin 32px 0 16px */
+.markdown :where(h1, h2, h3) { margin: 32px 0 16px; }
+/* MT .markdown h4-h6: margin 16px 0 */
+.markdown :where(h4, h5, h6) { margin: 16px 0; }
+
+/* MT .markdown p */
+.markdown p { margin: 16px 0; }
+
+/* MT .markdown a */
+.markdown a { color: var(--dsw-alias-link); font-weight: 500; text-decoration: none; }
+/* MT .markdown a:hover: underline dotted, offset 3px */
+.markdown a:hover, .markdown a:focus { text-decoration: underline dotted var(--dsw-alias-link); text-underline-offset: 3px; }
+
+/* MT .markdown :where(ul, ol) */
+.markdown :where(ul, ol) { margin: 16px 0; padding-left: 18px; }
+/* MT .markdown li:not(:first-child) */
+.markdown li:not(:first-child) { margin-top: 6px; }
+/* MT .markdown li > :where(ul, ol) */
+.markdown li > :where(ul, ol) { margin-top: 4px; }
+/* MT .markdown li::marker */
+.markdown li::marker { color: var(--dsw-alias-label-secondary); }
+/* MT .markdown li > p */
+.markdown li > p { margin: 8px 0; }
+.markdown li > *:first-child { margin-top: 0; }
+.markdown li.task-list-item { list-style: none; }
+/* MT .markdown input[type='checkbox']: margin 0 8px 0 0 */
+.markdown input[type='checkbox'] { margin: 0 8px 0 0; accent-color: var(--dsw-alias-label-secondary); }
+
+/* MT .markdown hr: height 0.5px, margin 32px 0 */
+.markdown hr { display: block; border: none; height: 0.5px; margin: 32px 0; background: var(--dsw-alias-border-l2); }
+
+/* MT .markdown blockquote: border 2px, margin 16px 0 0, padding-left 14px */
+.markdown blockquote { border-left: 2px solid var(--dsw-alias-label-caption); margin: 16px 0 0; padding-left: 14px; color: var(--dsw-alias-label-secondary); }
+
+/* MT .markdown :not(pre) > code: 0.875em, 0.5px border, padding 0 5px */
+.markdown :not(pre) > code {
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.875em;
+  background-color: var(--dsw-alias-markdown-inline-code);
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm, 4px); /* 宿主同名令牌；兜底值抄本包 ChannelsPage.module.css 已有的 border-radius: 4px */
+  padding: 0 5px;
+}
+
+/* CB .block: margin 16px 0, radius --dsw-radius-lg */
+.codeBlock {
+  margin: 16px 0;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-markdown-code-block);
+  border-radius: var(--dsw-radius-lg, 9px); /* 宿主同名令牌；兜底值抄本包 css 已有的 border-radius: 9px */
+  overflow: hidden;
+}
+/* CB .banner: padding 9px 14px, gap 12px, font 11px/18px */
+.codeBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 14px;
+  font-size: 11px;
+  line-height: 18px;
+  background: var(--dsw-alias-markdown-code-block-banner);
+}
+/* CB .infostring */
+.codeLang {
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* CB .copyButton */
+.copy {
+  flex-shrink: 0;
+  background-color: rgb(255 255 255 / 0);
+  border: none;
+  padding: 0;
+  margin: 0;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.copy:hover { color: var(--dsw-alias-link); }
+/* CB .block pre: padding 16px; MT .markdown pre overflow auto */
+.codeBlock pre {
+  margin: 0;
+  padding: 16px;
+  overflow: auto;
+  font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 13px; /* 抄本包 PanelPages.module.css:39 已有的 font-size: 13px（宿主 code-block 令牌本仓库无定义，没核） */
+}
+
+/* MT .tableScroll */
+.tableScroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; margin: 16px 0; }
+/* MT .tableScroll table */
+.tableScroll table { border-collapse: collapse; width: max-content; max-width: max-content; }
+/* MT .tableScroll th/td: padding 10px 16px, 0.5px border, max-width min(30vw, 320px), min-width 100px */
+.tableScroll :where(th, td) { text-align: start; padding: 10px 16px; max-width: min(30vw, 320px); min-width: 100px; }
+.tableScroll th { border-bottom: 0.5px solid var(--dsw-alias-border-l3); font-weight: 600; }
+.tableScroll td { border-bottom: 0.5px solid var(--dsw-alias-border-l2); }
+/* MT .tableScroll th:first-child / td:first-child / td:last-child */
+.tableScroll :where(th, td):first-child { padding-left: 0; }
+.tableScroll td:last-child { padding-right: 0; }
+
+/* MT .markdown > *:first-child / :last-child */
+.markdown > *:first-child, .markdown p:first-child { margin-top: 0 !important; }
+.markdown > *:last-child, .markdown p:last-child { margin-bottom: 0 !important; }

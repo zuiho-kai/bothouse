@@ -70,6 +70,12 @@ class ModelHelperTest(unittest.TestCase):
         self.assertIsNone(_model.apply("discord:ws3", None, None))  # 没指定：不调桥
         self.assertEqual(len(self.calls()), 2)
 
+    def test_apply_behind_turn(self):
+        """#2410：排在正跑的这一轮后面时带 --behind-turn，桥不因工作区还在跑而拒。"""
+        self.assertIsNone(_model.apply("discord:ws3", "opus", None, "deep", behind_turn=True))
+        self.assertEqual(self.calls()[-1], ["model", "set", "opus", "--handoff", "--project", "deep",
+                                            "--session-key", "discord:ws3", "--json", "--behind-turn"])
+
 
 class ForwardModelTest(unittest.TestCase):
     def setUp(self):
@@ -128,16 +134,17 @@ class ResumeModelTest(unittest.TestCase):
         self.ns = functions("ws-handoff", {"start"}, dict(
             board=self.board, held=lambda prev, chat: ("discord:ws5", "工作区5", "discord:main"),
             pick_pool=Mock(), own_workspace=lambda prev, nid: "", _lead_name=lambda p: "C酱", append_skeleton=Mock(), record_last=Mock(),
-            timer_cmd=lambda *a: ["cc", "timer", "add"], cc_bin=lambda: "cc", GUARD=None,
+            timer_cmd=lambda *a: ["cc", "timer", "add"], cc_bin=lambda: "cc", GUARD=None, register_refs=Mock(),
             subprocess=types.SimpleNamespace(run=self.run, CompletedProcess=sp.CompletedProcess),
             sys=types.SimpleNamespace(exit=lambda m: (_ for _ in ()).throw(SystemExit(m)), stderr=self.stderr),
             EXIT_CONFIG=3,
             _model=types.SimpleNamespace(label=_model.label, check=lambda m, e, p=None: self.check_err,
-                                         apply=lambda ws, m, e, p=None: self.applied.append((ws, m, e, p)) or self.apply_err)))
+                                         apply=lambda ws, m, e, p=None, behind_turn=False: self.applied.append((ws, m, e, p, behind_turn)) or self.apply_err)))
 
     def test_resume_reapplies_task_model(self):
         self.ns["start"]("/n.md", "交活指定模型", "discord:main", 961, "cjiang", "答复")
-        self.assertEqual(self.applied, [("discord:ws5", "opus", "high", "cjiang")])
+        # #2410：叫醒那一轮排在工作区正跑的这一轮后面，切模型不能因为它还在跑就拒（12-05 23:19 #2407「叫醒失败」）
+        self.assertEqual(self.applied, [("discord:ws5", "opus", "high", "cjiang", True)])
         self.run.assert_called_once()
 
     def test_switch_failure_rolls_back(self):

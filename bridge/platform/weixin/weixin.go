@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -57,6 +58,8 @@ type Platform struct {
 	baseURL      string
 	cdnBaseURL   string
 	allowFrom    string
+	liveMu       sync.RWMutex
+	startOpts    map[string]any
 	routeTag     string
 	stateDir     string
 	longPollMS   int
@@ -201,6 +204,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		baseURL:         baseURL,
 		cdnBaseURL:      cdnBaseURL,
 		allowFrom:       allowFrom,
+		startOpts:       maps.Clone(opts),
 		routeTag:        routeTag,
 		stateDir:        stateDir,
 		longPollMS:      lp,
@@ -241,7 +245,29 @@ func pickInt(v any) int {
 	}
 }
 
+var (
+	_ core.OptionsReloader  = (*Platform)(nil)
+	_ core.AllowFromUpdater = (*Platform)(nil)
+)
+
+func (p *Platform) allowFromCSV() string {
+	return core.ReadLiveString(&p.liveMu, &p.allowFrom)
+}
+
+// SetAllowFrom updates allow_from in memory while running.
+func (p *Platform) SetAllowFrom(allowFrom string) {
+	core.WriteLiveString(&p.liveMu, &p.allowFrom, allowFrom)
+}
+
+// ReloadOptions applies allow_from live without reconnecting.
+func (p *Platform) ReloadOptions(opts map[string]any) []string {
+	return core.ReloadAllowFromOption(&p.liveMu, &p.allowFrom, p.startOpts, opts)
+}
+
 func (p *Platform) Name() string { return "weixin" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 func (p *Platform) loadSyncBuf() {
 	if p.syncBufPath == "" {
@@ -473,7 +499,7 @@ func (p *Platform) dispatchInbound(ctx context.Context, m *weixinMessage, h core
 	if from == "" {
 		return
 	}
-	if !core.AllowList(p.allowFrom, from) {
+	if !core.AllowList(p.allowFromCSV(), from) {
 		slog.Debug("weixin: sender not in allow_from", "from", from)
 		return
 	}

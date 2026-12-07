@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/chenhg5/cc-connect/agent/antigravityhook"
 	"github.com/chenhg5/cc-connect/core"
@@ -55,9 +56,22 @@ func inboxHookFile(workDir string) string { return filepath.Join(workDir, ".agen
 // inboxHookSpec is the hooks.json entry for the inbox hook. Outside a bothouse agy process (no
 // EnvInbox) or with an empty inbox, the shell answers "go on" without starting bothouse.
 func inboxHookSpec(exe string) map[string]any {
-	q := shellQuote(exe)
-	pre := `[ -n "$` + antigravityhook.EnvInbox + `" ] && [ -x ` + q + ` ] && ls "$` + antigravityhook.EnvInbox + `"/*.msg >/dev/null 2>&1 || { echo '{}'; exit 0; }; exec ` + q + " " + antigravityhook.InboxHookArg + " PreInvocation"
-	stop := `[ -n "$` + antigravityhook.EnvInbox + `" ] && [ -x ` + q + ` ] || { echo '{"decision":"allow"}'; exit 0; }; exec ` + q + " " + antigravityhook.InboxHookArg + " Stop"
+	return inboxHookSpecForOS(exe, runtime.GOOS)
+}
+
+func inboxHookSpecForOS(exe, goos string) map[string]any {
+	var pre, stop string
+	if goos == "windows" {
+		// agy runs hooks.json commands via cmd.exe on Windows.
+		q := `"` + exe + `"`
+		env := antigravityhook.EnvInbox
+		pre = `if not defined ` + env + ` (echo {}) else if not exist ` + q + ` (echo {}) else if not exist "%` + env + `%\*.msg" (echo {}) else (` + q + ` ` + antigravityhook.InboxHookArg + ` PreInvocation)`
+		stop = `if not defined ` + env + ` (echo {"decision":"allow"}) else if not exist ` + q + ` (echo {"decision":"allow"}) else (` + q + ` ` + antigravityhook.InboxHookArg + ` Stop)`
+	} else {
+		q := shellQuote(exe)
+		pre = `[ -n "$` + antigravityhook.EnvInbox + `" ] && [ -x ` + q + ` ] && ls "$` + antigravityhook.EnvInbox + `"/*.msg >/dev/null 2>&1 || { echo '{}'; exit 0; }; exec ` + q + " " + antigravityhook.InboxHookArg + " PreInvocation"
+		stop = `[ -n "$` + antigravityhook.EnvInbox + `" ] && [ -x ` + q + ` ] || { echo '{"decision":"allow"}'; exit 0; }; exec ` + q + " " + antigravityhook.InboxHookArg + " Stop"
+	}
 	return map[string]any{
 		"PreInvocation": []any{map[string]any{"type": "command", "command": pre, "timeout": 10}},
 		"Stop":          []any{map[string]any{"type": "command", "command": stop, "timeout": 10}},

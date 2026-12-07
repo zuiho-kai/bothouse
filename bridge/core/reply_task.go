@@ -172,7 +172,7 @@ func (e *Engine) noteInjectedMessage(interactiveKey, msgID string) {
 // task (user 10-30 11:05 replied to their own request to change its acceptance criteria; the
 // reply was not tied to the work and never reached the workspace).
 func (e *Engine) noteTurnHandoffs(sessionKey string, msgIDs []string, start time.Time) {
-	if e == nil || e.team == nil || len(msgIDs) == 0 || sessionKey == "" || !e.isTeamLead() {
+	if e == nil || e.team == nil || len(msgIDs) == 0 || sessionKey == "" {
 		return
 	}
 	chat := teamChatKey(sessionKey)
@@ -180,7 +180,7 @@ func (e *Engine) noteTurnHandoffs(sessionKey string, msgIDs []string, start time
 		return
 	}
 	for _, it := range readTeamTaskBoard(e.team.dir) {
-		if it.Chat != chat || !boardItemSince(it, start) {
+		if it.Chat != chat || !boardItemSince(it, start) || !speaksForWork(e, &it) {
 			continue
 		}
 		for _, id := range msgIDs {
@@ -259,6 +259,24 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 		return
 	}
 	msg.Reference.task = e.replyTaskOf(msg.Reference.ID)
+	// #2386 (12-05 16:15): the user's reply is tied to the work its quote belongs to, so the bot's
+	// answer to it (composeTurnResult: replyTaskBoard of the turn's message) belongs there too and
+	// a reply to that answer — e.g. a progress answer — reaches the workspace again. Only the bot
+	// that speaks for the work records it, and only in a chat channel.
+	t := msg.Reference.task
+	if t == nil || t.board <= 0 || msg.MessageID == "" || !msg.steersWork() {
+		return
+	}
+	ch := msg.ChannelID
+	if ch == "" {
+		ch = sessionChannel(msg.SessionKey)
+	}
+	if _, inWorkspace := e.workspaceOwner(ch); ch == "" || inWorkspace {
+		return
+	}
+	if it := e.boardItemByID(t.board); it != nil && it.DoneAt == "" && speaksForWork(e, it) {
+		e.noteReplyTask(msg.MessageID, t.board)
+	}
 }
 
 // replyForwardPrefix marks a user's reply handed to a running workspace: it changes the work.
@@ -271,13 +289,14 @@ const replyAnswerPrefix = "用户在聊天频道答复了这件活的提问（�
 // the work it quotes (ws-forward --interrupt), so a changed requirement reaches the workspace at
 // once (user 10-30 复盘: an 11:05 reply that changed the acceptance criteria stayed in the chat
 // channel; the workspace built the old version). The chat lead's turn still runs and is told the
-// words were handed over. Only the lead forwards, and only replies made in a chat channel.
+// words were handed over. Only the bot that speaks for the work forwards (speaksForWork: who
+// handed it over, else the lead), and only replies made in a chat channel.
 func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
-	if msg == nil || msg.FromBot || p == nil || msg.Reference == nil || msg.Reference.task == nil {
+	if !msg.steersWork() || p == nil || msg.Reference == nil || msg.Reference.task == nil {
 		return
 	}
 	t := msg.Reference.task
-	if t.board <= 0 || !e.isTeamLead() {
+	if t.board <= 0 {
 		return
 	}
 	ch := msg.ChannelID
@@ -291,7 +310,7 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 		return
 	}
 	it := e.boardItemByID(t.board)
-	if it == nil || it.DoneAt != "" || it.Where == "" {
+	if it == nil || it.DoneAt != "" || it.Where == "" || !speaksForWork(e, it) {
 		return
 	}
 	// Work paused on its own question (ws-up --ask) waits for exactly this reply: ws-forward
@@ -404,7 +423,7 @@ func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 		case t.forwarded:
 			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。用户这条已由系统原样转过去并标了「打断：按新要求做」，不要再 ws-forward；用一句话告诉用户已转给在做的那边。")
 		case t.fwdFailed:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 ws-forward --interrupt 转过去。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 ws-forward --interrupt 转过去（已交回的活：用户改了要求加 --user-change，原要求没做到不加）。")
 		default:
 			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中，追加要求用 ws-forward 转过去。")
 		}

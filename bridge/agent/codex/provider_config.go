@@ -2,11 +2,14 @@ package codex
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 )
 
 // ensureCodexProviderConfig writes or updates a [model_providers.<name>] section
@@ -73,14 +76,10 @@ func resolveCodexHomeForConfig(explicit string) (string, error) {
 	if h := strings.TrimSpace(explicit); h != "" {
 		return h, nil
 	}
-	if h := strings.TrimSpace(os.Getenv("CODEX_HOME")); h != "" {
+	if h := codexhome.Dir(); h != "" {
 		return h, nil
 	}
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(homeDir, ".codex"), nil
+	return "", errors.New("no CODEX_HOME and no home folder")
 }
 
 func buildProviderSection(name, baseURL, wireAPI string, headers map[string]string) string {

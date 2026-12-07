@@ -24,6 +24,18 @@ class T(unittest.TestCase):
             self.assertTrue(ctxsvc.in_prompt("- 做完照交回骨架交 report，任务板 board update", boiler))
             self.assertFalse(ctxsvc.in_prompt("- 做短片换时代时石头人物不跳位", boiler))
 
+    def test_kickoff_reads_h3_goal(self):
+        # 11-25 起的交接：总目标是「## 主角色的话」下面的 ###（#2245）
+        h = ("# 盘前审稿修上游\n\n## 用户原话\n- 「仓位对不上」\n\n## 主角色的话（只作参考）\n\n"
+             "### 总目标（橘写的，只作参考）\n盘前判断时间和引用价对齐。\n\n### 主角色写的范围\n- 改：别的东西\n")
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "h.md"
+            f.write_text(h, encoding="utf-8")
+            q = ctxsvc.kickoff_query(f"工作区接手：盘前审稿。先读交接 {f}。")
+            self.assertIn("仓位对不上", q)
+            self.assertIn("引用价对齐", q)
+            self.assertNotIn("别的东西", q)
+
     def test_not_kickoff(self):
         self.assertIsNone(ctxsvc.kickoff_query("今天按钮颜色怎么定"))
         self.assertIsNone(ctxsvc.kickoff_query("先读交接 /nonexistent/x.md"))  # 交接文件不存在不算开工

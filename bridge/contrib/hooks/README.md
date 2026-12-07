@@ -178,6 +178,19 @@ stderr; requirement sheets still apply. This is transcript evidence, not visual
 approval. `python3 <data_dir>/hooks/run.py --role /path/to/role off deliver-check`
 disables this check for that role. Helper errors pass through with a diagnostic.
 
+Reply fact check (#2259, off by default; switch `reply_check.enabled` on the panel's
+功能开关 page or in `[reply_check]` of config.toml): before a reply goes out, `run.py`
+gives `reply-check.py` the reply and the session's tool calls and outputs; a judge
+model lists factual sentences with no support there. It hangs off hooks already
+installed (Stop: `choice-ask-guard`, Codex `codemap-fill`; SubagentStop:
+`codemap-fill`), so no role settings change. Judge model: `model`/`base_url`/`api_key`
+(OpenAI-compatible); unset = a `workspace_ds_provider` already configured, else
+DeepSeek's API with `DEEPSEEK_API_KEY`. Until its replay passes (gate_trials) it only
+logs, judging in the background so replies do not wait; findings go to
+`gate-trials.tsv`, every judgment to `<data_dir>/logs/reply-check.tsv`. A judge that
+cannot be reached passes the reply and says so on stderr.
+`run.py --role /path/to/role off reply-check` turns it off for one role.
+
 Copy drafts (#1907): a sent `.md`/`.markdown`/`.txt`/`README` file or `-m/--message`
 body whose headings, bold lines or labels read as external copy (简介, README,
 首屏, 宣传语, 标语, 标题, 帖子, 文案, 卖点, bio/tagline/slogan/profile/pitch), or that

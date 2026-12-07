@@ -542,6 +542,29 @@ func TestAppServerSession_NoThreadYetPassesAll(t *testing.T) {
 // run (2026-10-19): code mode exec cell -> exec_command (interactive python),
 // write_stdin, empty write_stdin poll, view_image. Each must reach the engine as
 // an event, or its idle watchdog kills a session that is busy in a long REPL.
+func TestAppServerSession_ReasoningAndMCPSearchActivity(t *testing.T) {
+	s := &appServerSession{events: make(chan core.Event, 4)}
+	s.handleNotification("item/started", json.RawMessage(`{"item":{"type":"reasoning","id":"r1","summary":[]}}`))
+	select {
+	case ev := <-s.events:
+		if ev.Type != core.EventActivity || ev.ToolName != "" || ev.Content != "" {
+			t.Fatalf("reasoning start = %+v, want a status-only event", ev)
+		}
+	default:
+		t.Fatal("reasoning did not update the role until completion")
+	}
+
+	s.handleNotification("item/started", json.RawMessage(`{"item":{"type":"mcpToolCall","server":"search_service","tool":"web_run","arguments":{"query":"private"}}}`))
+	select {
+	case ev := <-s.events:
+		if ev.Type != core.EventToolUse || ev.ToolName != "MCP" || ev.Metadata[core.MetaToolIdentifier] != "web_run" {
+			t.Fatalf("MCP search = %+v, want the structured name alongside the existing display label", ev)
+		}
+	default:
+		t.Fatal("MCP search start did not emit a tool event")
+	}
+}
+
 func TestAppServerSession_CodeModeToolsEmitEvents(t *testing.T) {
 	s := &appServerSession{events: make(chan core.Event, 16), currentTurn: "turn-1"}
 	s.threadID.Store("th")

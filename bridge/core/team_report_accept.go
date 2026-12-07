@@ -27,7 +27,7 @@ const (
 	// unchecked. 来源：团队规矩「分发的活系统每10分钟看进展」、主角色手册「10 分钟砍活」的同一节奏；
 	// teamReportRecoveryGrace（2 分钟）只防记录刚写、叫醒还没排上，不够主角色读交接逐条对。
 	leadAcceptTimeout = 10 * time.Minute
-	leadAcceptMark    = "【待主角色验收，用户未见】"
+	leadAcceptMark    = "【待主角色验收】"
 	leadUncheckedMark = "主角色未验收"
 )
 
@@ -87,18 +87,22 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	heldReportImages.files[rec.Key] = heldFiles
 	heldReportImages.mu.Unlock()
 	queued := false
+	show := lead != nil && lead.timerScheduler != nil && showHeldWanted(sessionKey, body, item, rec.Waiting, heldImgs, heldFiles)
 	if lead != nil && lead.timerScheduler != nil {
 		silent := true
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after)),
+			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
+		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
+		// that did not do the work (ExecuteTimerJob switches the session before the turn).
+		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
 		if item.Dispatcher != "" && item.Dispatcher == lead.name {
 			job.Prompt = dispatcherAcceptNote + job.Prompt
 		}
-		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles))
+		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
 			job.Prompt += refLeadPrompt(hid)
 		}
@@ -120,6 +124,14 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 	acceptor := ""
 	if queued {
 		acceptor = lead.name
+		if show {
+			// the product goes to the user now, marked 验收中 (team_report_show.go); the verdict follows
+			markDir := ""
+			if e.dataDir != "" && hid > 0 {
+				markDir = filepath.Join(e.dataDir, "team", "held-media", fmt.Sprint(hid))
+			}
+			showHeldReport(owner, ctx, p, rec.Key, markDir, heldImgs, heldFiles)
+		}
 	}
 	// the event layer (cron_event.go): any `bothouse cron add --event workspace.report` job runs
 	e.fireTrigger(TriggerEvent{Name: EventWorkspaceReport, Text: body, Fields: map[string]string{
@@ -241,9 +253,41 @@ func waitAfter(waiting bool, after time.Duration) time.Duration {
 	return after
 }
 
-func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration) string {
+// planAcceptQuestions: a report that hands back a plan or a list of fixes is the only review the plan
+// gets (user 12-05 「工作区返回的不是验收吗？这个也算是审核吧」), so its acceptor answers the three
+// questions a second look used to catch; other reports skip it.
+const planAcceptQuestions = "交回是方案或改法清单（不是做好的成品）时，放行前在 --verdict 里逐条答这三句，答不上或有一条没盖住就打回：" +
+	"①要解决的每个问题都盖住了没有，逐条对上；②有没有现成的做法或代码，是不是把现成的当新做；③这些问题上面有没有同一个更上游的原因，方案修的是不是它。" +
+	"不是方案的交回不用答。\n"
+
+// reportAddedJudge: the judge's per-item verdicts on the report's 「我加的」, written next to the handoff by
+// ws-up --report (contrib/lead/_added_judge.py report_block, <handoff>.added-judge.txt). #2443, user 12-07
+// 09:24 「你也知道为什么没有打回」: #2437's report narrowed who may call the bot and swapped its model in
+// 「我加的」, and nothing at handback or acceptance looked at that line.
+func reportAddedJudge(notes string) string {
+	if notes == "" || strings.Contains(notes, "://") {
+		return ""
+	}
+	if strings.HasPrefix(notes, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			notes = filepath.Join(home, notes[2:])
+		}
+	}
+	raw, err := os.ReadFile(strings.TrimSuffix(notes, filepath.Ext(notes)) + ".added-judge.txt")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// shown: the product was already posted to the user marked 验收中 (team_report_show.go).
+func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d 的 [report]。系统先交给你验收，没有贴进本频道，用户还没看到。\n", leadAcceptMark, wsLabel, bot, hid)
+	seen := "用户还没看到"
+	if shown {
+		seen = "成品已标「验收中」贴给用户看了，你的结论跟在后面"
+	}
+	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d 的 [report]。系统先交给你验收，四段汇报没有贴进本频道，%s。\n", leadAcceptMark, wsLabel, bot, hid, seen)
 	if notes != "" {
 		fmt.Fprintf(&b, "交接：%s\n", notes)
 	}
@@ -255,6 +299,9 @@ func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt,
 	b.WriteString("\n全文：\n" + truncateRelayMore(dataDir, "workspace-report", body, chatLeadWakeLimit) + "\n")
 	if check != "" {
 		b.WriteString("\n系统核对没过（只给你看，用户看不到；按它判合格还是打回）：" + check + "\n")
+	}
+	if added := reportAddedJudge(notes); added != "" {
+		b.WriteString("\n判官对「我加的」逐条结论（交回时程序已判，缩小或改变用户原话的当场退回了，这里是放过的；只给你看）：\n" + added + "\n")
 	}
 	if doubt != "" {
 		b.WriteString("\n对题检查：有疑点——" + doubt + "\n" + doubtPassRule + "\n")
@@ -283,13 +330,18 @@ func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt,
 	now := time.Now()
 	// #1888: #1885's lead spent 26 minutes on a 35-second clip (sprite-sheet json, rebuilt montages)
 	// and the report went out unchecked at minute 10. User 11-23: 「他看多少就验收多少，或者不用完全看完」.
-	fmt.Fprintf(&b, "\n逐条对照交接里的用户原话、总目标和验收，看汇报说的是不是真做到了。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
-		"先读四段，再看随交回的附件（视频抽一张帧拼图就够）；不翻工作区的中间产物、不自己重做拼图或重渲。"+
-		"结论必须说清用户原话要的目标做到没有：只核数字、文件在不在不算。结论里写「没看完」「没过关」「等谁定/等用户定」，系统会拒绝放行。二选一：\n"+
-		"- 合格：ws-pass%s --verdict \"逐条：哪条做到、证据是什么\"（不带附件也行：工作区随交回带上的文件和图片，系统跟在文字后面一并贴出，汇报里有链接的文档不发；「要你做的」要用户审或看东西、却既没有随交回的文件也没有链接时，放行会报错，带上成品放行或打回让工作区补；另带附件放行时这份文字一并放行，不用再跑一次），系统照原文贴给用户。\n"+
-		"- 不合格或没看完：ws-forward%s \"打回：哪条没做到、要补什么\"，汇报不贴，活回到工作区返工；要用户定就先 bothouse send --ask-user 把问题发出去，不能写完「等谁定」就放行。\n"+
-		"%d 分钟内两样都没做，系统会照原文贴出并注明「%s」。放行后用户在聊天频道看到的就是这份汇报原文，你再讲一遍，他同一件事要读两遍：放行后回 NO_REPLY。"+
-		"只有你查到汇报里没写的事（和汇报对不上、还没上线、要用户动手）才说，最多两句，只说对不上的那一点。\n",
+	// 12-01 user: 「验收的人只看一件事：成品合不合你的原话。」 Format, screenshots, CI and products on disk
+	// were checked when the workspace handed back (team_report_precheck.go, ReportPreflight).
+	fmt.Fprintf(&b, "\n格式、截图、CI、成品文件在不在，交回时程序已经查过，没过的当场退回工作区，到不了你这里。"+
+		"你只判一件事：成品合不合用户原话和交接里的验收。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
+		"看随交回的附件就够（视频抽一张帧拼图），不翻工作区的中间产物、不自己重做。结论里写「没看完」「没过关」「等谁定」，系统会拒绝放行。\n"+
+		planAcceptQuestions+
+		"二选一：\n"+
+		"- 合格：ws-pass%s --verdict \"逐条：用户原话哪条做到、证据是什么\"，系统贴出汇报原文和附件（已贴过的不重贴；另带附件放行时这份文字一并放行，不用再跑一次）。"+
+		"只提到旧视频、本活不交视频加 --no-video；范围外没验的写进 --unverified \"<说明>\"。\n"+
+		"- 不合格：ws-forward%s \"打回：引用没做到的那句用户原话或验收标准，再写要补什么\"，活回工作区返工。引不出原话或验收标准的，不能打回。"+
+		"要用户定就先 bothouse send --ask-user，不能写「等谁定」就放行。\n"+
+		"%d 分钟内两样都没做，系统照原文贴出并注明「%s」。放行后回 NO_REPLY；只有你查到汇报里没写的事（对不上、没上线、要用户动手）才说，最多两句。\n",
 		now.Add(5*time.Minute).Format("15:04"), now.Format("15:04"), notesArg, notesArg, int(leadAcceptTimeout/time.Minute), leadUncheckedMark)
 	return b.String()
 }
@@ -338,7 +390,18 @@ func (e *Engine) heldReportFor(hid int) *pendingReport {
 
 // rejectHeldReport ends a held report without posting it (the lead sent the work back).
 func (e *Engine) rejectHeldReport(key, why string) bool {
-	return e.endHeldReportAs(key, "打回："+why, true)
+	if !e.endHeldReportAs(key, "打回："+why, true) {
+		return false
+	}
+	e.teamExit.mu.Lock()
+	var cp pendingReport
+	if rec := e.loadReportsLocked()[key]; rec != nil {
+		cp = *rec
+	}
+	e.teamExit.mu.Unlock()
+	// the user saw the product marked 验收中: the verdict follows in the same channel
+	go tellShownRejected(e, cp, why)
+	return true
 }
 
 // heldWaitExpired: the verdict of a progress report (等外部) the lead did not judge in time.
@@ -450,7 +513,8 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 
 // deliverHeldReport posts a held report as the 📬 headline: released by the lead (verdict) or,
 // unchecked, after leadAcceptTimeout. The workspace was already freed when it was held.
-func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
+// carried: content hashes of the files the lead sends itself with this pass; they are not posted here too.
+func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried ...string) error {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
 	if rec == nil || !rec.Held || rec.delivered() || rec.sending {
@@ -498,6 +562,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 	// #1951: at timeout nobody judged; the attachments still go out, marked not judged yet.
 	ref := refGated(item)
 	withhold := ref && !unchecked
+	refNote := ""
 	if ref {
 		heldReportImages.mu.Lock()
 		n := len(heldReportImages.m[key]) + len(heldReportImages.files[key])
@@ -507,16 +572,29 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 			if unchecked {
 				note = refUncheckedNote
 			}
-			text += "\n" + fmt.Sprintf(note, n)
+			refNote = fmt.Sprintf(note, n)
+			text += "\n" + refNote
 			slog.Info("report accept: reference task attachments", "board_item", cp.Board, "attachments", n, "withheld", withhold)
 		}
 	}
 	_, detail := team.ExitSplit(cp.Body)
 	chatText, forumRC := e.taskForumExitText(ctx, p, cp.Session, cp.Board, text, detail, false)
-	// #1965 ③做完: the chat gets the result first, without the background; the forum post and
-	// task thread keep the whole four parts.
-	if done := chatDoneText(name, text, unchecked, cp.Waiting); done != "" && strings.HasPrefix(chatText, text) {
-		chatText = done + chatText[len(text):]
+	forumSuffix := ""
+	if strings.HasPrefix(chatText, text) {
+		forumSuffix = chatText[len(text):]
+	}
+	if line := heldReleaseLine(cp, name, unchecked); line != "" {
+		// Summary and links were already posted to this chat marked 「验收中」; emit only the
+		// verdict line (plus any reference note and forum link) so content is not duplicated.
+		chatText = line
+		if refNote != "" {
+			chatText += "\n" + refNote
+		}
+		chatText += forumSuffix
+	} else if done := chatDoneText(name, text, unchecked, cp.Waiting); done != "" && strings.HasPrefix(chatText, text) {
+		// #1965 ③做完: the chat gets the result first, without the background; the forum post and
+		// task thread keep the whole four parts.
+		chatText = done + forumSuffix
 	}
 	inForum := forumRC != nil
 	// The result reaches the person who set the task: the chat post opens with their mention (#988);
@@ -549,8 +627,12 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 	// Attachments go where the user reads the result: the chat channel, also when the text has a
 	// task forum post (#1888: #1885's video went only into the forum post, archived a second later).
 	if !withhold {
-		e.postHeldImages(ctx, p, rc, cp.Chat, imgs, cp.Body)
-		e.postExitFiles(ctx, p, rc, cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false))
+		skip := map[string]bool{}
+		for _, sum := range carried {
+			skip[sum] = true
+		}
+		e.postHeldImages(ctx, p, rc, cp.Chat, cp.Board, imgs, cp.Body, skip)
+		e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, exitFilesFor(cp.Session, cp.Body, e.boardItemByID(cp.Board), files, false), skip)
 	}
 	if !cp.Batch {
 		e.exitMarkPosted(team.ExitKindReport, cp.Board, cp.Headline)
@@ -578,9 +660,10 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool) error {
 
 // postHeldImages posts, in chat channel parent, the images kept with the held report, then those
 // its text names that are not another chat channel's (namedImagesOfChat, team_exit_images.go).
-func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent string, kept []ImageAttachment, body string) {
+func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent string, boardID int, kept []ImageAttachment, body string, skip map[string]bool) {
 	chat := exitImageChat(p.Name(), parent)
 	all := append(append([]ImageAttachment{}, kept...), namedImagesOfChat(e.dataDir, chat, reportNamedImages(body))...)
+	all = unpostedImages(unpostedImages(all, postedMedia(e.dataDir, chat, boardID)), skip)
 	if len(all) == 0 {
 		return
 	}
@@ -601,6 +684,7 @@ func (e *Engine) postHeldImages(ctx context.Context, p Platform, rc any, parent 
 			continue
 		}
 		sent = append(sent, img)
+		notePostedMedia(e.dataDir, chat, boardID, mediaSum(img.Data))
 	}
 	noteExitImagesShown(e.dataDir, chat, sent)
 	slog.Info("report accept: images posted with the report in the chat channel", "chat", chat, "images", len(sent), "of", len(seen))
@@ -650,7 +734,17 @@ func saveHeldMedia(dataDir string, hid int, imgs []ImageAttachment, files []File
 
 // heldMediaPrompt lists the held attachments for the lead, with one command that turns a video
 // into a single contact sheet.
-func heldMediaPrompt(paths []string) string {
+func heldMediaPrompt(paths []string, body string) string {
+	seen := map[string]bool{}
+	for _, p := range paths {
+		seen[p] = true
+	}
+	for _, p := range reportImagePaths(body) {
+		if !seen[p] {
+			seen[p] = true
+			paths = append(paths, p)
+		}
+	}
 	if len(paths) == 0 {
 		return ""
 	}
@@ -672,19 +766,36 @@ func heldMediaPrompt(paths []string) string {
 func chatDoneText(name, full string, unchecked, waiting bool) string {
 	var did, ask, added, give string
 	var rest []string
+	inGive := false
+	var giveBlock team.GiveBlock
 	for _, l := range strings.Split(full, "\n") {
 		t := strings.TrimSpace(l)
 		switch {
-		case t == "" || strings.HasPrefix(t, exitPrefix) || strings.HasPrefix(t, "【背景】"):
+		case t == "":
+			inGive = false
+		case strings.HasPrefix(t, exitPrefix) || strings.HasPrefix(t, "【背景】"):
+			inGive = false
 		case strings.HasPrefix(t, "【做了什么】"):
+			inGive = false
 			did = strings.TrimSpace(strings.TrimPrefix(t, "【做了什么】"))
 		case strings.HasPrefix(t, "【要你做的】"):
+			inGive = false
 			ask = strings.TrimSpace(strings.TrimPrefix(t, "【要你做的】"))
 		case strings.HasPrefix(t, "【我加的】"):
+			inGive = false
 			added = strings.TrimSpace(strings.TrimPrefix(t, "【我加的】"))
 		case strings.HasPrefix(t, "【给你的】"):
+			inGive = true
 			give = strings.TrimSpace(strings.TrimPrefix(t, "【给你的】"))
+			giveBlock = team.NewGiveBlock(give)
+		case inGive && giveBlock.Accept(t):
+			if give == "" {
+				give = t
+			} else {
+				give += "\n" + t
+			}
 		default:
+			inGive = false
 			rest = append(rest, t)
 		}
 	}
@@ -700,14 +811,18 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 		out = head + "【" + name + "】（" + leadUncheckedMark + "）" + did
 	}
 	nothing := func(s string) bool {
-		s = strings.Trim(strings.TrimSpace(s), "。.！!")
+		s = strings.Trim(strings.TrimSpace(strings.TrimLeft(s, "-*• ")), "。.！!")
 		return s == "" || s == "没有" || s == "无"
 	}
 	if !nothing(ask) {
 		out += "\n要你做的：" + ask
 	}
 	if !nothing(give) {
-		out += "\n给你的：" + give
+		if strings.Contains(give, "\n") {
+			out += "\n给你的：\n" + give
+		} else {
+			out += "\n给你的：" + give
+		}
 	}
 	if !nothing(added) {
 		out += "\n我加的：" + added

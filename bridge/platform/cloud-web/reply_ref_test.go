@@ -74,3 +74,18 @@ func TestRecordSentMessagesGetsReplyAck(t *testing.T) {
 		t.Fatalf("plain reply frame = %s", fmt.Sprint(rec.frames[0]))
 	}
 }
+
+// The gateway keeps a reply's ref_id as its dedup key for good (#2484), so the ref of a recorded
+// reply must not repeat after a restart: a counter starting at 1 again would drop the new reply.
+func TestRecordedReplyRefCarriesProcessEpoch(t *testing.T) {
+	rec := &recordingTransport{ackingTransport: ackingTransport{waiters: map[string]chan string{}}}
+	p := &Platform{name: "cloud_web", tp: rec, replyCtxs: map[string]string{}}
+	rc := p.RecordSentMessages(replyContext{SessionKey: "cloud_web:room-2", ReplyCtx: "room-2"}, func(string) {})
+	if err := p.Reply(context.Background(), rc, "x"); err != nil {
+		t.Fatal(err)
+	}
+	ref, _ := rec.frames[0]["ref_id"].(string)
+	if want := fmt.Sprintf("reply-%d-", replyRefEpoch); len(ref) <= len(want) || ref[:len(want)] != want {
+		t.Fatalf("ref_id = %q, want prefix %q", ref, want)
+	}
+}

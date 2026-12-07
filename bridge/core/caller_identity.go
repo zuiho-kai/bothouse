@@ -221,9 +221,28 @@ func callerKindOf(userID string, fromBot, scheduled, local bool) string {
 
 // noteCallerTurn records who started the turn now being sent in session. Called at every send point
 // (direct, queued, chained queued), next to withPublicProgress.
-func (e *Engine) noteCallerTurn(session, platform, userID, userName, channelKey string, fromBot, scheduled, local bool) {
+//
+// injected: a message just folded into the turn already running (gate, task post and local
+// mid-turn inserts). #2302: only send points recorded the caller, so a person's message injected
+// into a running scheduled turn left it "scheduled" and every `bothouse member gh` in it was
+// refused (agentm 12-03: 「授权你推送pr」「推」 each folded into a report turn, push refused three
+// times). An injected person now becomes the caller of a turn no person started (timer, hand-off,
+// teammate bot); a turn a person started keeps that person, so a second person's words never make
+// it act on their account, and an injected bot or timer changes nothing.
+func (e *Engine) noteCallerTurn(session, platform, userID, userName, channelKey string, fromBot, scheduled, local, injected bool) {
 	if session == "" {
 		return
+	}
+	if injected {
+		if callerKindOf(userID, fromBot, scheduled, local) != CallerHuman {
+			return
+		}
+		e.callerMu.Lock()
+		cur, ok := e.callerTurns[session]
+		e.callerMu.Unlock()
+		if ok && cur.kind == CallerHuman && time.Since(cur.at) <= callerTurnMaxAge {
+			return
+		}
 	}
 	chat := channelKey
 	if chat == "" {

@@ -263,3 +263,68 @@ func TestTurnSpendCapWarnsThenStopsUnpricedModel(t *testing.T) {
 		t.Fatalf("want one stop notice, got %v", sent)
 	}
 }
+
+// #2271: a turn that goes over its cap while a tool call is open is stopped only once that call
+// returns, so a command that places orders and posts a signal is not cut half way.
+func TestTurnSpendCapLetsOpenToolCallFinish(t *testing.T) {
+	x := newSpendWarnFixture(t)
+	x.add("m1", 0.85)
+	x.e.checkTurnSpend(x.w) // reminder
+	x.w.state.toolsOpen.Store(1)
+	x.w.state.toolSeq.Store(3)
+	x.add("m2", 0.30) // 1.15, over the cap of 1.00
+	if !x.e.checkTurnSpend(x.w) || x.f.stopped(t, "p|discord:c1") {
+		t.Fatal("turn stopped while its tool call was open")
+	}
+	if !x.e.checkTurnSpend(x.w) || x.f.stopped(t, "p|discord:c1") {
+		t.Fatal("turn stopped before its tool call returned")
+	}
+	x.w.state.toolsOpen.Store(0) // the call returned
+	if x.e.checkTurnSpend(x.w) || !x.f.stopped(t, "p|discord:c1") {
+		t.Fatal("turn kept running after the open call returned")
+	}
+}
+
+// Only the call open when the cap was crossed is waited for: a later call is stopped.
+func TestTurnSpendCapDoesNotWaitForNextToolCall(t *testing.T) {
+	x := newSpendWarnFixture(t)
+	x.add("m1", 0.85)
+	x.e.checkTurnSpend(x.w)
+	x.w.state.toolsOpen.Store(1)
+	x.w.state.toolSeq.Store(3)
+	x.add("m2", 0.30)
+	if !x.e.checkTurnSpend(x.w) {
+		t.Fatal("turn stopped while its tool call was open")
+	}
+	x.w.state.toolSeq.Store(4) // returned, and the next call started
+	if x.e.checkTurnSpend(x.w) || !x.f.stopped(t, "p|discord:c1") {
+		t.Fatal("turn was let run a second tool call over its cap")
+	}
+}
+
+// A call that does not return within turnSpendToolGrace does not keep the turn running.
+func TestTurnSpendCapToolGraceRunsOut(t *testing.T) {
+	x := newSpendWarnFixture(t)
+	x.add("m1", 0.85)
+	x.e.checkTurnSpend(x.w)
+	x.w.state.toolsOpen.Store(1)
+	x.add("m2", 0.30)
+	if !x.e.checkTurnSpend(x.w) {
+		t.Fatal("turn stopped while its tool call was open")
+	}
+	x.w.holdSince = time.Now().Add(-turnSpendToolGrace - time.Second)
+	if x.e.checkTurnSpend(x.w) || !x.f.stopped(t, "p|discord:c1") {
+		t.Fatal("turn kept running past the grace for its tool call")
+	}
+}
+
+// A turn over its cap with no call open is stopped at once, as before.
+func TestTurnSpendCapNoOpenToolStopsAtOnce(t *testing.T) {
+	x := newSpendWarnFixture(t)
+	x.add("m1", 0.85)
+	x.e.checkTurnSpend(x.w)
+	x.add("m2", 0.30)
+	if x.e.checkTurnSpend(x.w) || !x.f.stopped(t, "p|discord:c1") {
+		t.Fatal("turn over its cap with no open call kept running")
+	}
+}

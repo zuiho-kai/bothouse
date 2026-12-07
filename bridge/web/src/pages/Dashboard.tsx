@@ -12,6 +12,7 @@ import { getStatus, type SystemStatus } from '@/api/status';
 import { listProjects, shownName, type ProjectSummary } from '@/api/projects';
 import { connectedSources, dshStatus, getDSHSummary, type DSHSummary } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
+import { platformMeta } from '@/lib/platformMeta';
 import { dshChannelsUrl } from '@/lib/collabPages';
 import { goToDsh } from '@/lib/openDsh';
 import { getDSHStatus, openDSHDesktop } from '@/api/wizard';
@@ -266,7 +267,7 @@ export default function Dashboard() {
           <aside className="min-w-0 space-y-6">
             {recentChannels.length > 0 && (
               <section>
-                {cardHead(t('dsh.channels', 'DSH 频道'))}
+                {cardHead(t('dsh.channels', '频道'))}
                 <ul className="divide-y divide-hairline overflow-hidden rounded-card bg-surface shadow-ui-1" role="list">
                   {recentChannels.map((ch) => {
                     const preview = ch.last_message ? `${ch.last_message.name}：${ch.last_message.content.slice(0, 80)}` : ch.error ? '' : t('dsh.noMessages', '还没有消息');
@@ -298,7 +299,7 @@ export default function Dashboard() {
               {cardHead(t('dashboard.platforms'))}
               <div className="rounded-card bg-surface p-4 shadow-ui-1">
                 {platformCount > 0 ? (
-                  <div className="flex flex-wrap gap-1.5">{platformNames.map((n) => <Badge key={n} variant="success">{n}</Badge>)}</div>
+                  <div className="flex flex-wrap gap-1.5">{platformNames.map((n) => <Badge key={n} variant="success">{t(`platformName.${n.toLowerCase()}`, platformMeta[n.toLowerCase()]?.label ?? n)}</Badge>)}</div>
                 ) : <p className="text-sm text-ink-mute">{t('dashboard.noData')}</p>}
                 <p className="mt-3 text-xs leading-5 text-ink-mute">{t('dshManage.projectScope')}</p>
               </div>

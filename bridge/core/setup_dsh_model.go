@@ -125,17 +125,23 @@ var dshDotenvEntry = regexp.MustCompile("(?m)^[\t ]*(?:export[\t ]+)?([A-Za-z_][
 
 // dshDotenvHas checks presence only, without loading values into the bridge environment.
 func dshDotenvHas(dshHome, name string) bool {
-	b, err := os.ReadFile(filepath.Join(DSHHome(dshHome), ".env"))
+	return dotenvValue(filepath.Join(DSHHome(dshHome), ".env"), name) != ""
+}
+
+// dotenvValue: name's value in the .env file at path ("" when the file or the name is missing), parsed
+// with dshDotenvEntry; the last assignment wins. Nothing is loaded into the bridge environment.
+func dotenvValue(path, name string) string {
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return false
+		return ""
 	}
-	present := false
+	value := ""
 	for _, entry := range dshDotenvEntry.FindAllStringSubmatch(strings.ReplaceAll(string(b), "\r", ""), -1) {
 		if entry[1] == name {
-			present = entry[2] != "" || entry[3] != "" || entry[4] != "" || strings.TrimSpace(entry[5]) != ""
+			value = entry[2] + entry[3] + entry[4] + strings.TrimSpace(entry[5]) // one group matched
 		}
 	}
-	return present
+	return value
 }
 
 // dshModelSetup checks that a new DSH role will have a model and a key, before anything is written. It returns

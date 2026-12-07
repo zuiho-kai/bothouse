@@ -1,4 +1,4 @@
-"""当主注入含主角色工作手册、当次不含：python3 -I contrib/gate/test_lead_playbook.py（不加载模型）"""
+"""团队工作手册谁回话都附（#2255 起不看谁当主）：python3 -I contrib/gate/test_lead_playbook.py（不加载模型）"""
 import re
 import json, os, shutil, subprocess, sys, tempfile, unittest
 from pathlib import Path
@@ -27,16 +27,16 @@ class T(unittest.TestCase):
     def tearDown(self):
         Path(os.environ["GATE_LEAD_FILE"]).unlink(missing_ok=True)
 
-    def test_default_lead_gets_playbook_subs_do_not(self):
-        self.assertTrue(has_playbook(""))
-        for k in lead.KEYS[1:]:
-            self.assertFalse(has_playbook(k), k)
+    def test_every_member_gets_playbook(self):
+        # #2255 用户 12-02「主模型很多的东西没必要搞特殊性，应该通用化」：以前只附主角色，次角色接工作区时收不到
+        for k in lead.KEYS:
+            self.assertTrue(has_playbook(k), k)
 
-    def test_after_switch_new_lead_gets_it_old_lead_does_not(self):
+    def test_after_switch_everyone_gets_it_again(self):
         new = lead.KEYS[1]
         lead.set_lead(new)
         self.assertTrue(has_playbook(new))
-        self.assertFalse(has_playbook(""))
+        self.assertTrue(has_playbook(""))
         self.assertIn(lead.state()["at"], lead.playbook(new)["path"])  # 换主后 path 变，cc-connect 会再推一次
 
     def test_auto_selected_lead_is_no_user_switch(self):
@@ -96,13 +96,12 @@ class SameWord(unittest.TestCase):
         self.assertEqual(lead.member("dsh:222"), "dsh:222")  # 非 DSH 条目的 id 不认
         self.assertEqual(lead.member("dsh:nobody"), "dsh:nobody")
 
-    def test_dsh_lead_playbook_not_given_to_bridge_bot(self):
-        lead.set_lead("dsh-claude")
-        self.assertTrue(has_playbook("dsh:claude"))
-        self.assertFalse(has_playbook("claude"))
-        lead.set_lead("claude")
-        self.assertTrue(has_playbook("claude"))
-        self.assertFalse(has_playbook("dsh:claude"))
+    def test_dsh_member_gets_short_bridge_bot_full(self):
+        # 谁当主都一样：DSH 成员拿短版，桥 bot 拿完整版（#2255）
+        for who in ("dsh-claude", "claude"):
+            lead.set_lead(who)
+            self.assertIn("DSH 版", lead.playbook("dsh:claude")["desc"])
+            self.assertIn("ws-handoff", lead.playbook("claude")["desc"])
 
 
 DM_MARK = "部门经理"
@@ -125,7 +124,7 @@ class FakeBoard:
 
 
 class DeptManager(unittest.TestCase):
-    """工作区里有绑定的活 → 当前主角色收到部门经理做法；聊天频道、当次的、暂停的活都不收。"""
+    """工作区里有绑定的活 → 在那干活的角色收到部门经理做法，不看谁当主（#2255）；聊天频道、暂停的活都不收。"""
 
     def setUp(self):
         self.saved = FakeBoard._real = ctxsvc.board
@@ -148,7 +147,7 @@ class DeptManager(unittest.TestCase):
         self.assertEqual(self.got("", "discord:1"), [])  # 聊天频道
         self.assertEqual(self.got("", "discord:5"), [])  # 暂停的活
         for k in lead.KEYS[1:]:
-            self.assertEqual(self.got(k, "discord:9"), [], k)  # 当次的
+            self.assertEqual(len(self.got(k, "discord:9")), 1, k)  # 次角色在工作区干活也收到（#2255）
 
     def test_off(self):
         ctxsvc.board = FakeBoard([{"id": 7, "what": "a", "ws": "discord:9"}])

@@ -40,7 +40,7 @@ const (
 // ErrTurnEnding: the running turn already decided to end; the message must be queued.
 var ErrTurnEnding = errors.New("agy inbox: the turn is ending")
 
-// errLockUnsupported: no cross-process lock on this platform (Windows); mid-turn input is off.
+// errLockUnsupported: no cross-process lock on this platform; mid-turn input is off.
 var errLockUnsupported = errors.New("agy inbox: file lock not supported on this platform")
 
 // InboxSupported reports whether mid-turn input works on this platform.

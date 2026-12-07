@@ -26,6 +26,7 @@ const sw = (over: Partial<FeatureState>): FeatureState => ({
 const list: FeatureState[] = [
   sw({}),
   sw({ key: 'instant_reply.enabled', name: '收到先回一句', restart: false, on: false, default: false, running: false }),
+  sw({ key: 'channel_isolation.enabled', name: '频道记忆与上下文隔离', restart: false, on: false, default: false, running: false }),
   sw({ key: 'team_board', scope: 'project', project: 'juzi', name: '团队状态板', restart: false }),
   sw({ key: 'team_board', scope: 'project', project: 'whale', name: '团队状态板', restart: false, on: false, running: false }),
 ];
@@ -64,6 +65,7 @@ describe('功能开关页', () => {
     expect(instant.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('false');
     expect(q(c, 'feature-juzi/team_board')!.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('true');
     expect(q(c, 'feature-whale/team_board')!.querySelector('[role="switch"]')!.getAttribute('aria-checked')).toBe('false');
+    expect(q(c, 'feature-channel_isolation.enabled')!.querySelector('a')!.getAttribute('href')).toContain('/isolation');
     expect(q(c, 'features-pending')).toBeNull();
   });
 
@@ -84,7 +86,7 @@ describe('功能开关页', () => {
   it("a role's switch is written with its role and takes effect at once", async () => {
     vi.mocked(getFeatures).mockResolvedValue({ features: list, lang: 'zh' });
     vi.mocked(setFeature).mockResolvedValue({
-      features: [...list.slice(0, 3), { ...list[3], on: true, running: true }], lang: 'zh', restart_required: false,
+      features: [...list.slice(0, 4), { ...list[4], on: true, running: true }], lang: 'zh', restart_required: false,
     });
     const c = await render();
     await click(q(c, 'feature-whale/team_board')!.querySelector('[role="switch"]'));

@@ -6,6 +6,7 @@
  * @module dsh-pet/src/shared/chat/dialog
  */
 import { ROUTE_PATH } from '../constants.ts';
+import type { MenuText } from '../../locales/menu/index.ts';
 import { createChatDom } from './dom.ts';
 import { createCompositionWatch, decideEnter } from './enter.ts';
 import type { EncodedImage } from './encode.ts';
@@ -36,8 +37,10 @@ export interface ChatDialogMount {
 interface SendBinding {
   readonly input: HTMLTextAreaElement;
   readonly err: HTMLElement;
+  readonly text: Pick<MenuText, 'chatFailed' | 'chatError'>;
   /** 已含 `?pet=&surface=` 的对话地址。 */
   readonly url: string;
+  readonly timeout: number | undefined;
   readonly isClosed: () => boolean;
   /** 发送成功（弹窗尚未关闭）。 */
   readonly onOk: () => void;
@@ -79,16 +82,18 @@ function bindSend(binding: SendBinding): void {
     if (!text) return;
     sending = true;
     binding.input.disabled = true;
-    sendChat(binding.url, text, binding.attachment())
+    sendChat(binding.url, text, binding.attachment(), binding.timeout)
       .then((state) => {
         if (state.ok) binding.onOk();
         else {
-          binding.err.textContent = '对话失败：' + (state.message ?? state.reason);
+          binding.err.textContent = state.message
+            ? binding.text.chatFailed + state.message
+            : binding.text.chatFailed.trimEnd();
           binding.err.style.display = 'block';
         }
       })
       .catch((e) => {
-        binding.err.textContent = '对话异常：' + String(e && e.message ? e.message : e);
+        binding.err.textContent = binding.text.chatError + String(e && e.message ? e.message : e);
         binding.err.style.display = 'block';
       })
       .finally(() => {
@@ -122,6 +127,7 @@ function hearUrlOf(baseUrl: string): string {
 /** 挂载对话弹窗的入参。 */
 export interface ChatDialogOptions {
   petId: string;
+  text: Pick<MenuText, 'chatFailed' | 'chatError'>;
   /** 端点基址：浏览器默认相对路径，桌面传绝对 URL（file:// 页面需要绝对）。 */
   baseUrl?: string;
   /** 这个弹窗开在哪一端：POST /chat 的 ?surface= 是必填的，宿主据此提前拒掉不可能的组合。 */
@@ -186,7 +192,9 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
   bindSend({
     input,
     err,
+    text: opts.text,
     url: withPet,
+    timeout: surface === 'desktop' ? 6 * 60_000 + 5_000 : undefined,
     isClosed: () => closed,
     onOk: () => {
       close();

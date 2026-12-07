@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -265,7 +266,7 @@ Subcommands:
   file-frequency     Files read most often (also: reads)
   check              Check a workspace [report]/[ask] draft before sending it (same rules as the bridge)
   skeleton           Print the [report] to fill in for a board item, one line per scope item
-  pass               Release a workspace [report] held for the lead: --id <board> --verdict "..." (ws-pass)
+  pass               Release a workspace [report] held for the lead: --id <board> [--no-video] [--scope-checked] [--unverified "..."] --verdict "..." (ws-pass)
   reject             Drop a held [report] unposted: --id <board> --reason "..." (ws-forward)
 
 Run 'bothouse report file-frequency -h' for flags.
@@ -310,14 +311,18 @@ func reportCheckCommand(args []string, stdin io.Reader, out, errOut io.Writer) i
 	fs.SetOutput(errOut)
 	notesPath := fs.String("notes", "", "handoff file of the task (its 「## 范围」 改 items must be in the draft)")
 	selfRoute := fs.Bool("self-route", false, "only check that 「要你做的」 does not hand the user a file to place, a command to run or a setting to change (ws-up --ask, choice-ask-guard)")
+	userText := fs.Bool("user-text", false, "check text written to the user (ws-pass <附件> \"<话>\"): fold sentences past the limit into 「细节：」 in the file, send back 编号/英文标识/表格 (needs no --notes)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: bothouse report check [--self-route] --notes <交接文件> [<草稿文件>|-]\n  交回前核对 [report]/[ask] 草稿，规则和桥转发时一样；不给文件就从标准输入读草稿")
+		fmt.Fprintln(fs.Output(), "usage: bothouse report check [--self-route|--user-text] --notes <交接文件> [<草稿文件>|-]\n  交回前核对 [report]/[ask] 草稿，规则和桥转发时一样；不给文件就从标准输入读草稿")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	notes, err := readReportNotes(*notesPath)
+	notes, err := "", error(nil)
+	if !*userText {
+		notes, err = readReportNotes(*notesPath)
+	}
 	if err != nil {
 		fmt.Fprintln(errOut, err)
 		return 2
@@ -333,10 +338,43 @@ func reportCheckCommand(args []string, stdin io.Reader, out, errOut io.Writer) i
 		return 2
 	}
 	var problems []string
-	if *selfRoute {
+	if *userText {
+		// #2410: the text a lead sends the user with an attachment follows the report rules for the user
+		if folded, notes := team.FoldUserText(string(draft)); len(notes) > 0 {
+			draft = []byte(folded)
+			if p := fs.Arg(0); p != "" && p != "-" {
+				if err := os.WriteFile(p, draft, 0o644); err != nil {
+					fmt.Fprintln(errOut, err)
+					return 2
+				}
+			} else {
+				fmt.Fprintln(out, folded)
+			}
+			for _, n := range notes {
+				fmt.Fprintln(out, "程序已处理："+n)
+			}
+		}
+		problems = team.UserTextProblems(string(draft))
+	} else if *selfRoute {
 		problems = team.SelfRouteProblems(string(draft))
 	} else {
+		// #2410: what the program can settle (blockers from the vent list, sentences past the limit,
+		// evidence shared across rows) is done in the draft file, not sent back.
+		vents := taskVents(reportTaskID(string(draft)))
+		if folded, notes := team.FoldReportDraft(string(draft), vents); len(notes) > 0 {
+			draft = []byte(folded)
+			if p := fs.Arg(0); p != "" && p != "-" {
+				if err := os.WriteFile(p, draft, 0o644); err != nil {
+					fmt.Fprintln(errOut, err)
+					return 2
+				}
+			}
+			for _, n := range notes {
+				fmt.Fprintln(out, "程序已处理："+n)
+			}
+		}
 		problems = team.ReportPreflight(string(draft), notes)
+		problems = append(problems, team.VentReportProblems(string(draft), vents)...)
 	}
 	if len(problems) == 0 {
 		fmt.Fprintln(out, "OK：桥会转发这条")
@@ -368,7 +406,39 @@ func reportSkeletonCommand(args []string, out, errOut io.Writer) int {
 		return 2
 	}
 	fmt.Fprint(out, team.ReportSkeleton(*id, notes))
+	if vents := taskVents(*id); len(vents) > 0 {
+		fmt.Fprintln(out, "卡点对账：")
+		for _, v := range vents {
+			fmt.Fprintln(out, team.VentReportLine(v))
+		}
+	}
 	return 0
+}
+
+var reportTaskRe = regexp.MustCompile(`^\s*\[(?:report|ask)\]\s*#(\d+)`)
+
+// reportTaskID is the board item a draft reports on (first line 「[report] #编号」); 0 when not stated.
+func reportTaskID(draft string) int {
+	m := reportTaskRe.FindStringSubmatch(draft)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(m[1])
+	return n
+}
+
+// taskVents: texts of the 卡点 (`bothouse vent`) recorded for board item id (#2301 hand-back reconciliation).
+func taskVents(id int) []string {
+	if id <= 0 {
+		return nil
+	}
+	var out []string
+	for _, e := range readVents(ventTeamDir("")) {
+		if e.Task == id {
+			out = append(out, e.Text)
+		}
+	}
+	return out
 }
 
 func readReportNotes(path string) (string, error) {

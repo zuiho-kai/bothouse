@@ -130,6 +130,25 @@ class RoleCodexRetry(unittest.TestCase):
         self.assertEqual([c[c.index('-m') + 1] for c in self.calls], ['m1'] * 4 + ['m2'] * 4 + ['m3'])
         self.assertTrue(all('resume' not in c for c in self.calls))
 
+    def test_no_channel_for_a_model_moves_to_the_next_model_at_once(self):
+        # #2326 12-04: gpt-6-luna answered 「无可用渠道」 for hours; three more tries of it burned the round
+        self.m.CODEX_CHAIN = ['m1', 'm2']
+        self.m.AFTER_CODEX = []
+        self.m.budget.remaining.return_value = None
+        def invoke(cmd, **kwargs):
+            self.calls.append(cmd)
+            model = cmd[cmd.index('-m') + 1]
+            events = [{'type': 'thread.started', 'thread_id': 'fixture-thread'}]
+            if model == 'm1':
+                events.append({'type': 'error', 'message': 'upstream_status: HTTP 503; cause: 分组 auto 下模型 m1 无可用渠道（distributor）'})
+                return subprocess.CompletedProcess(cmd, 1, '\n'.join(map(json.dumps, events)), '')
+            Path(cmd[cmd.index('-o') + 1]).write_text('Completed the requested work.')
+            events.append({'type': 'turn.completed', 'usage': {}})
+            return subprocess.CompletedProcess(cmd, 0, '\n'.join(map(json.dumps, events)), '')
+        with patch.object(self.m, 'engine_run', side_effect=invoke):
+            self.assertTrue(self.run_pass())
+        self.assertEqual([c[c.index('-m') + 1] for c in self.calls], ['m1', 'm2'])
+
     def test_budget_slots_and_short_remainder(self):
         self.stderr = json.loads(self.production_fixtures()[0].read_text())['stderr']
         with patch.object(self.m.budget, 'remaining', return_value=510):
