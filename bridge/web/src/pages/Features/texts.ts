@@ -25,6 +25,11 @@ export interface FeatureTexts {
   reloadError: string
   inverted: string
   configureIsolation: string
+  /** #2447: the model service behind the vector / rerank switches */
+  service: Record<'off' | 'installing' | 'downloading' | 'starting' | 'ready' | 'failed', string>
+  resident: string
+  idleUnload: string
+  external: string
 }
 
 const zh: FeatureTexts = {
@@ -51,6 +56,10 @@ const zh: FeatureTexts = {
   reloadError: '配置存上了，但运行中的角色没读进去：',
   inverted: '配置里反着写',
   configureIsolation: '配置频道规则 →',
+  service: { off: '没开', installing: '正在装依赖', downloading: '正在下模型', starting: '正在启动', ready: '就绪', failed: '没起来' },
+  resident: '内存够，模型常驻',
+  idleUnload: '空闲 5 分钟卸载模型',
+  external: '用本机已在跑的服务',
 }
 
 const en: FeatureTexts = {
@@ -77,6 +86,10 @@ const en: FeatureTexts = {
   reloadError: 'Saved, but the running roles did not reload:',
   inverted: 'inverted in config',
   configureIsolation: 'Configure rules →',
+  service: { off: 'off', installing: 'installing dependencies', downloading: 'downloading the model', starting: 'starting', ready: 'ready', failed: 'not running' },
+  resident: 'models stay loaded (enough memory)',
+  idleUnload: 'models unloaded after 5 idle minutes',
+  external: 'using the service already running here',
 }
 
 const ja: FeatureTexts = {
@@ -103,6 +116,10 @@ const ja: FeatureTexts = {
   reloadError: '保存しましたが、動作中のロールが再読み込みできません：',
   inverted: '設定では逆に書く',
   configureIsolation: 'ルールを設定 →',
+  service: { off: 'オフ', installing: '依存関係をインストール中', downloading: 'モデルをダウンロード中', starting: '起動中', ready: '準備完了', failed: '起動していません' },
+  resident: 'メモリが十分なのでモデル常駐',
+  idleUnload: '5 分間使わないとモデルを解放',
+  external: '既に動いているサービスを使用',
 }
 
 const all: Record<string, FeatureTexts> = { zh, en, ja }

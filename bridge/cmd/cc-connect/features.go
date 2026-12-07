@@ -26,7 +26,16 @@ func featureList() (core.FeatureList, error) {
 	if err != nil {
 		return core.FeatureList{}, err
 	}
-	return core.FeatureList{Features: states, Lang: lang}, nil
+	out := core.FeatureList{Features: states, Lang: lang}
+	if st := core.EmbedStatusNow(); st != nil { // #2447: what the model service behind the two switches is doing
+		out.Services = map[string]any{}
+		for _, s := range states {
+			if (s.Key == "gate.vector" || s.Key == "gate.rerank") && s.Running {
+				out.Services[s.Key] = st
+			}
+		}
+	}
+	return out, nil
 }
 
 // wireFeatures backs the 功能开关 page. Normal mode and the setup wizard both wire it, like

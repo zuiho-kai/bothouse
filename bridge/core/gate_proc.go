@@ -201,11 +201,12 @@ var (
 // GateSupervisor starts, restarts and stops the local gate for one bothouse data dir.
 type GateSupervisor struct {
 	dataDir  string
-	dir      string // <data_dir>/gate
-	roleWiki string // the directory of the role wikis' bots.json (SetRoleWikiDir); "" = RoleWikiDir(dataDir)
-	vector   string // embedding service for the memory push's vector search (SetVectorURL); "" = off
-	rerank   string // cross-encoder endpoint for the memory push (SetRerankURL); "" = off
-	noSource bool   // memory push without source conversations (SetSources(false))
+	dir      string           // <data_dir>/gate
+	roleWiki string           // the directory of the role wikis' bots.json (SetRoleWikiDir); "" = RoleWikiDir(dataDir)
+	vector   string           // embedding service for the memory push's vector search (SetVectorURL); "" = off
+	rerank   string           // cross-encoder endpoint for the memory push (SetRerankURL); "" = off
+	noSource bool             // memory push without source conversations (SetSources(false))
+	embed    *EmbedSupervisor // the vector / rerank model service (embed_proc.go, SetEmbed); stopped with the gate
 
 	op           sync.Mutex // one step / stop at a time: a gate being stopped is never seen as someone else's
 	mu           sync.Mutex
@@ -360,10 +361,23 @@ func (g *GateSupervisor) Want() {
 	g.poke()
 }
 
-// Stop stops the loop and the gate.
+// SetEmbed hands over the vector / rerank model service, so Stop stops it too. Set before Run.
+func (g *GateSupervisor) SetEmbed(e *EmbedSupervisor) {
+	g.mu.Lock()
+	g.embed = e
+	g.mu.Unlock()
+}
+
+// Stop stops the loop and the gate (and the model service).
 func (g *GateSupervisor) Stop() {
 	g.stopOnce.Do(func() { close(g.done) })
 	g.stopChild()
+	g.mu.Lock()
+	e := g.embed
+	g.mu.Unlock()
+	if e != nil {
+		e.Stop()
+	}
 }
 
 func (g *GateSupervisor) poke() {
