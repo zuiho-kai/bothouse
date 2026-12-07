@@ -1,4 +1,4 @@
-"""th（薄路径）回归：任务文件缺节不派；派活上板带 thin、认领工作区、开工提示只给任务文件和一条交回命令；
+"""th 回归：任务文件缺节不派；派活上板、认领工作区、开工提示只给任务文件和一条交回命令；
 交回首行自动带任务号。桥是假脚本，任务板和数据目录都在临时目录里。"""
 import json, subprocess, sys, tempfile, unittest
 from pathlib import Path
@@ -43,7 +43,7 @@ class ThTest(unittest.TestCase):
         self.assertEqual(self.board(), [])
         self.assertEqual(self.bridge_calls(), [])
 
-    def test_give_puts_a_thin_task_on_the_board_and_wakes_the_workspace(self):
+    def test_give_puts_the_task_on_the_board_and_wakes_the_workspace(self):
         p = self.root / "t.md"
         p.write_text(TASK, encoding="utf-8")
         r = self.th("give", "--notes", str(p), "--short", "列表分页", "列表接口改分页")
@@ -51,7 +51,6 @@ class ThTest(unittest.TestCase):
         items = self.board()
         self.assertEqual(len(items), 1)
         it = items[0]
-        self.assertTrue(it.get("thin"))
         self.assertEqual(it["ws"], "test:900")
         calls = [c["argv"] for c in self.bridge_calls()]
         claim = next(a for a in calls if a[:2] == ["workspace", "claim"])

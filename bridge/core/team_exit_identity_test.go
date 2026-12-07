@@ -37,10 +37,10 @@ func TestWorkspaceLegacyReportKeepsNamedTask(t *testing.T) {
 		defer store.mu.Unlock()
 		return store.jobs[0].Fired
 	})
-	if jobs[0].ReplyBoard != 65 || strings.Contains(jobs[0].Prompt, "任务板 #60") || !strings.Contains(jobs[0].Prompt, "任务板 #65") {
+	if jobs[0].ReplyBoard != 65 || strings.Contains(jobs[0].Prompt, "#60") || !strings.Contains(jobs[0].Prompt, "交回了 #65") {
 		t.Fatalf("old report attributed to another task: board=%d prompt=%s", jobs[0].ReplyBoard, jobs[0].Prompt)
 	}
-	if !strings.Contains(jobs[0].Prompt, "没有贴进本频道") {
+	if !strings.Contains(jobs[0].Prompt, "用户还没看到") {
 		t.Fatal("a rewrite must not claim that the report was already posted")
 	}
 }

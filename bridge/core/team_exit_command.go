@@ -140,8 +140,10 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		return res, nil
 	}
 	out := &exitOutcome{batch: kind == exitKindBatch}
-	if it := e.boardItemByID(res.Board); it != nil && it.Thin {
-		res.Posted = e.forwardThinExit(context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, body, it)
+	// One path for a report: held as written for the lead's one acceptance (team_thin.go). A probe
+	// and a report naming no board item keep the legacy forward, which posts nothing for a probe.
+	if it := e.boardItemByID(res.Board); it != nil && !it.Probe {
+		res.Posted = forwardThinExit(e, context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, body, it)
 	} else {
 		res.Posted = e.forwardWorkspaceExitKind(context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, team.ExitKindReport, body)
 	}

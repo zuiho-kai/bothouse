@@ -74,26 +74,3 @@ func TestAskBounceWakeLimit(t *testing.T) {
 		t.Fatalf("good ask did not reset bounces: %d", n)
 	}
 }
-
-// A [report] or [ask] whose 「要你做的」 hands the user a command to run or a file to place goes back
-// for another route, a report too (user 11-10 「你自己搞，你忘了我跟你说的事情了么」).
-func TestWorkspaceExitSelfRouteGoesBack(t *testing.T) {
-	for _, reply := range []string{
-		"[report] #7 背景：你让我做这件事。\n代码写完了\n要你做的：在本机终端跑一次 sudo zsh setup.sh，输一次密码。\n给你的：无\n我加的：无",
-	} {
-		e, a, p := exitFixture(t, mapParent{"ws1": "chat1"})
-		exitBoardItem(t, e, 7, "成员隔离")
-		exitSay(e, p, exitWSKey, "ws1", "开工")
-		inputPrompt(t, a)
-		inputDone(a, reply)
-		exitByCommand(t, e, exitWSKey, reply)
-		prompt := inputPrompt(t, a)
-		if !strings.Contains(prompt, "系统退回了你的") || !strings.Contains(prompt, "换路") || !strings.Contains(prompt, "终端") {
-			t.Fatalf("bounce turn = %q", prompt)
-		}
-		if got := p.sentTo("discord:chat1"); len(got) != 0 {
-			t.Fatalf("hand-off reached the chat channel: %q", got)
-		}
-		inputDone(a, "好，换路")
-	}
-}

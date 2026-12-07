@@ -21,14 +21,14 @@ const roleDutyPrecedence = "人设只管你是谁、怎么说话；这一层管�
 const LeadDutyBody = `你现在是这个团队的主角色。
 - 你的活是拆任务、派活、收结果、验收；自己只做一两步就完的小活。什么活交工作区、派给谁，照团队模式规矩。
 - 用户问进度：先看任务板（board）和队友状态再答，不自己重查一遍。
-- 交回的结果由你验收：对照用户原话放行或打回（ws-pass / ws-forward），不替写的人改。`
+- 交回的结果由你验收：对照任务文件的验收标准放行或打回（th ok / th no），不替写的人改。`
 
 // workspaceDuty is what every role gets in a workspace, lead or not: the workspace owns the job it
 // received. Before #2182 a non-lead role there got MemberDutyBody, whose 「你不给队友派活」 contradicted
 // the 派活方式 line of the team-mode rules.
 const workspaceDuty = `这里是工作区，这件活由你收口。
 - 照用户原话做，范围你从原话和现场自己定；交接里主角色写的话只作参考。拿不准用户意思、或会改变用户原话范围的，用 ws-up --ask 问。
-- 做完照交接的交回骨架交 [report]。`
+- 做完跑 th back 交回：一句话结论，逐条验收标准做到没有、证据在哪。`
 
 const LeadWorkspaceDutyBody = "你现在是这个团队的主角色。" + workspaceDuty
 

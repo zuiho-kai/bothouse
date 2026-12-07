@@ -70,10 +70,6 @@ type teamTaskBoardItem struct {
 	// DependsOn: board add --depends-on / board depends (#2619): the items this one waits for. Once
 	// all of them are closed, the chat's lead is woken once to take this one on (wakeDepsReady).
 	DependsOn []int `json:"depends_on,omitempty"`
-	// Thin: handed out by `th give` (contrib/lead/th, core/team_thin.go). Its handback skips the
-	// report rules and the intent check: products on disk and green checks are still refused at the
-	// exit command, then the lead judges it once against the task file's acceptance list.
-	Thin bool `json:"thin,omitempty"`
 	// Goal: a long-running goal (board goal / ws-handoff --goal, #2475). What holds the user's words,
 	// DependsOn the current step, GoalSteps every step so far. When the step closes, wakeDepsReady
 	// wakes the lead with goalStepPrompt to hand out the next step; board done ends the goal.

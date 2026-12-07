@@ -120,7 +120,7 @@ func TestHeldWaitingReportPromptAndTimeout(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("lead wakes = %d", len(jobs))
 	}
-	for _, want := range []string{"这是中间进度", "约 30 分钟后", "ws-pass --id 46", "ws-forward --id 46", "这份中间进度不贴"} {
+	for _, want := range []string{"这是中间进度", "只看它说的进度属不属实", "th ok 46", "th no 46"} {
 		if !strings.Contains(jobs[0].Prompt, want) {
 			t.Fatalf("lead prompt misses %q:\n%s", want, jobs[0].Prompt)
 		}
