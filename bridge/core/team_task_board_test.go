@@ -72,7 +72,7 @@ func TestTeamTaskBoardOverlongKeepsRunning(t *testing.T) {
 	var items []teamTaskBoardItem
 	for i := 1; i <= 17; i++ {
 		items = append(items, teamTaskBoardItem{ID: i, What: fmt.Sprintf("第%d件", i), Who: "橘",
-			Status: "在做", At: "10-26 02:00", Ch: "1562131004234276945"})
+			Status: "在做", At: time.Now().Format("01-02 15:04"), Ch: "1562131004234276945"})
 	}
 	for i := 100; i < 160; i++ {
 		items = append(items, teamTaskBoardItem{ID: i, What: fmt.Sprintf("等拍板的第%d件事情", i), Who: "橘", At: "10-26 02:00",
