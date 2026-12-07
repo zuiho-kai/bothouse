@@ -610,9 +610,9 @@ func (it teamTaskBoardItem) shownIn(chat string) bool {
 // teamTaskBoardLive: chat has execution or pending verification. A returned task keeps the
 // aggregate card open without claiming that its released workspace is busy. The card uses it,
 // from the same placed items the section is rendered from.
-func teamTaskBoardLive(items []teamTaskBoardItem, chat string) bool {
+func teamTaskBoardLive(items []teamTaskBoardItem, chat string, now time.Time) bool {
 	for _, it := range items {
-		if it.shownIn(chat) && it.Backlog == "" && (!it.ReturnedAt.IsZero() || it.Paused == "" && !it.wsEnded) {
+		if it.shownIn(chat) && it.Backlog == "" && (!it.ReturnedAt.IsZero() || it.Paused == "" && !it.wsEnded && !it.unowned(now)) {
 			return true
 		}
 	}
@@ -878,6 +878,9 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 		return teamTaskStuck, it.wsStuckWhy
 	}
 	last := teamTaskBoardLastActive(it, now)
+	if it.unowned(now) {
+		return teamTaskStuck, fmt.Sprintf("%s起没人在做", teamTaskBoardAgo(last, now))
+	}
 	if it.WS != "" {
 		last = teamTaskBoardWorkspaceActive(it, now)
 	}
@@ -889,6 +892,23 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 		return teamTaskStuck, fmt.Sprintf("%d 小时无进展", hours)
 	}
 	return teamTaskRunning, teamTaskBoardAgo(last, now)
+}
+
+// teamTaskUnownedAfter: an open item in no workspace with no update this long has nobody on it.
+// Source: board.py PRUNE_IDLE_DEFAULT_H, the same day after which a paused item counts as idle.
+const teamTaskUnownedAfter = 24 * time.Hour
+
+// unowned: open on the board, but in no workspace and not touched for a day (#2486). The watch and
+// the one-hour 卡住 rule only look at items in a workspace, so such a row read 「在做」 for a month
+// (#1187, 11-07) and, counted as live, kept its chat's keep-running wake from ever firing. A goal
+// and an item waiting on its prerequisites have their own wake (wakeDepsReady).
+func (it teamTaskBoardItem) unowned(now time.Time) bool {
+	if it.WS != "" || it.Paused != "" || it.Backlog != "" || !it.ReturnedAt.IsZero() || it.ReleaseHold != nil ||
+		it.AwaitDeploy != nil || it.Goal || len(it.DependsOn) > 0 || it.waitsOn(teamWaitUser) || it.waitsOn(teamWaitRelease) {
+		return false
+	}
+	last := teamTaskBoardLastActive(it, now)
+	return !last.IsZero() && now.Sub(last) >= teamTaskUnownedAfter
 }
 
 // teamTaskBoardHold: a paused item that waits on something with a set time or event, and what it

@@ -206,8 +206,40 @@ def items():
     return _read()
 
 
+_TOOL_STEP = re.compile(r"在做：(?:已开工$|(?:Bash|Read|Edit|Write|Grep|Glob|Agent|Task|Skill|ToolSearch|WebFetch|WebSearch|mcp__\w+)(?:\s|$))", re.I)
+
+
+def _ago(sec):
+    return f"{int(sec // 60)} 分钟" if sec < 3600 else f"{int(sec // 3600)} 小时" if sec < 2 * 86400 else f"{int(sec // 86400)} 天"
+
+
+def shown_status(i, now=None):
+    """板上给人看的状态（#2486）：桥填的「在做：Bash cd…」是工具命令片段，看不出在动还是卡住，换成多久前有动静。
+    人写的状态原样；在工作区里的后面补动静。门槛同 STALE_AFTER、桥的 teamTaskUnownedAfter。"""
+    now = time.time() if now is None else now
+    st = i.get("status") or "-"
+    auto = bool(_TOOL_STEP.match(st))
+    if i.get("paused") or i.get("backlog") or i.get("returned_at"):
+        return "-" if auto else st
+    ts = [i.get("progress_at") or 0]
+    with suppress(TypeError, ValueError):
+        ts.append(datetime.fromisoformat(i["bound"]).timestamp() if i.get("bound") else 0)
+    last = max(ts)
+    if i.get("ws") and last:
+        idle = max(0, now - last)
+        beat = f"卡住，{_ago(idle)}没动静" if idle >= STALE_AFTER else f"{_ago(idle)}前有动静"
+        return f"{'在做' if auto else st}（{beat}）"
+    if not i.get("ws") and not i.get("goal") and not i.get("depends_on"):
+        with suppress(TypeError, ValueError):
+            last = max(last, _ts(i.get("at"), now) or 0)
+        if last and now - last >= 86400:
+            return f"没人在做，{_ago(now - last)}没动" + ("" if auto else f"（{st}）")
+    return "在做" if auto else st
+
+
 def fmt(i):
-    nxt = f"｜下次看 {i['next']}" if i.get("next") else ""
+    # 过了点的「下次看」不再列：定时已经响过，留着只会让人以为还有人要看（#2486）
+    nxt = f"｜下次看 {i['next']}" if i.get("next") and (i.get("next_ts") or time.time()) >= time.time() - 60 else ""
     pz = f"｜暂停（{i['paused']}{'：' + i['pause_why'] if i.get('pause_why') else ''}{ask_note(i)}）" if i.get("paused") else ""
     bl = f"｜待办（{i['backlog']}{'：' + i['backlog_why'] if i.get('backlog_why') else ''}）" if i.get("backlog") else ""
     card = f"｜卡 {i['card']}" if i.get("card") else ""
@@ -217,7 +249,7 @@ def fmt(i):
     dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
     if i.get("goal"):  # #2475：目标条目的前置就是当前一步
         dep = "｜当前一步 " + "、".join(f"#{d}" for d in i.get("depends_on") or []) + "｜做过 " + "、".join(f"#{d}" for d in i.get("goal_steps") or [])
-    return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{i.get('status') or '-'}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
+    return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{shown_status(i)}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
 
 def model_label(i):
@@ -1130,8 +1162,10 @@ def ask_to_user(nid, kind, plain=""):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
-        if hit is None or not hit.get("paused") or not asking(hit) or not isinstance(hit.get("ask"), dict):
+        if hit is None or not hit.get("paused") or not (asking(hit) or wait_kind_of(hit) == "lead"):
             return None
+        if not isinstance(hit.get("ask"), dict):  # 没走 ws-up --ask 停下的（两轮未过、老条目）也能转给用户（#2486）
+            hit["ask"] = {"at": _bound_now()}
         if plain.strip():
             f = ask_file(nid)
             if f.is_file():

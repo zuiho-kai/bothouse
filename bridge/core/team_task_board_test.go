@@ -168,7 +168,7 @@ func TestUpdateTeamBoardsPostsTaskBoard(t *testing.T) {
 	defer e.cancel()
 	dir := t.TempDir()
 	e.team = &teamState{dir: dir, board: true}
-	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":7,"what":"出板","status":"在做","who":"橘","at":"10-26 03:00","sk":"feishu:oc_a"}`+"\n")
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":7,"what":"出板","status":"在做","who":"橘","at":"`+time.Now().Format("01-02 15:04")+`","sk":"feishu:oc_a"}`+"\n")
 	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":6,"what":"做完了","who":"龙娘","sk":"feishu:oc_a","done_at":"`+time.Now().Format("01-02 15:04")+`"}`+"\n")
 	boards := map[string]*boardChat{}
 	if !e.updateTeamBoards(nil, boards) {
@@ -222,7 +222,7 @@ func TestCloudWebSingleRoleBoardOnce(t *testing.T) {
 	e.team = &teamState{dir: dir, board: true}
 	now := time.Now()
 	files := []teamFile{{Project: "a", Name: "橘", Updated: now, Sessions: []teamEntry{{Key: "cloud_web:room-1", Chat: "room-1", Task: "写文档", Worked: true, Since: now, DoneAt: now}}}}
-	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":1,"what":"修登录","status":"在做","who":"橘","at":"10-26 03:00","sk":"cloud_web:room-1"}`+"\n")
+	writeTaskBoard(t, dir, team.TaskBoardFile, `{"id":1,"what":"修登录","status":"在做","who":"橘","at":"`+time.Now().Format("01-02 15:04")+`","sk":"cloud_web:room-1"}`+"\n")
 	writeTaskBoard(t, dir, team.TaskBoardDoneFile, `{"id":2,"what":"写文档","who":"橘","sk":"cloud_web:room-1","done_at":"`+now.Format("01-02 15:04")+`"}`+"\n")
 	if !e.updateTeamBoards(files, map[string]*boardChat{}) {
 		t.Fatal("no board posted")

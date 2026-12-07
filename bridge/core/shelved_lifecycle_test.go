@@ -37,7 +37,7 @@ func TestShelvedLifecycle_EndedWorkspaceIsNotAcceptance(t *testing.T) {
 			t.Errorf("%s lost unaccepted work: %s", name, got)
 		}
 	}
-	if teamTaskBoardLive(items, "feishu:oc_a") {
+	if teamTaskBoardLive(items, "feishu:oc_a", time.Now()) {
 		t.Fatal("ended handoff must not count as active work")
 	}
 }
