@@ -504,6 +504,13 @@ func runMain() {
 	for _, proj := range cfg.Projects {
 		if wd, _ := proj.Agent.Options["work_dir"].(string); wd != "" {
 			pruneRetiredHooks(proj.Agent.Type, wd)
+			if proj.TeamName != "" { // #2482: the team-wide guards go on every member, not role by role
+				if added, err := core.EnsureTeamAgentHooks(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+					slog.Warn("team hooks not switched on", "project", proj.Name, "error", err)
+				} else if len(added) > 0 {
+					slog.Info("team hooks switched on", "project", proj.Name, "hooks", added)
+				}
+			}
 		}
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
@@ -2693,4 +2700,13 @@ func coreGitHubEvents(c config.GitHubEventsConfig) core.GitHubEventsConfig {
 		out.Repos = append(out.Repos, repo)
 	}
 	return out
+}
+
+// teamHookCLI is the hook CLI of a team member's agent: its type, except Grok, which bothouse runs over ACP
+// (type "acp", cmd .../grok) and whose hooks are written with --cli grok (#2482).
+func teamHookCLI(agentType string, opts map[string]any) string {
+	if cmd, _ := opts["cmd"].(string); agentType == "acp" && filepath.Base(cmd) == "grok" {
+		return "grok"
+	}
+	return agentType
 }
