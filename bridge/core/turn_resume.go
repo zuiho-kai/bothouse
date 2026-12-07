@@ -310,6 +310,7 @@ func (e *Engine) ResumeInterruptedTurns() {
 	// #2481: a chat a retiring process still runs a turn on is its own until it lets go.
 	entries, deferred := splitPeerEntries(e, entries)
 	deferToPeer(e, deferred)
+	markInheritedTaken(e, entries)
 	resumeEntries(e, entries)
 }
 
@@ -470,6 +471,10 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 		if !retry("平台未就绪", err) {
 			return
 		}
+	}
+	if ProcessRetiring() {
+		slog.Info("turn resume: left to the newer process", "turn", en.TurnID, "key", en.InteractiveKey)
+		return
 	}
 	reap := e.turnResumeHooks.reap
 	if reap == nil {

@@ -278,7 +278,7 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 func (j *TurnJournal) Hold(base TurnJournalEntry, msgs, ids []string) error {
 	j.mu.Lock()
 	for id, en := range j.entries {
-		if en.Held && !j.inherited[id] && en.InteractiveKey == base.InteractiveKey {
+		if en.Held && !j.inherited[id] && en.ResumedAt.IsZero() && en.InteractiveKey == base.InteractiveKey { // one being delivered takes no more
 			en.HeldMessages = append(en.HeldMessages, msgs...)
 			en.QueuedMessageIDs = append(en.QueuedMessageIDs, ids...)
 			err := j.saveLocked()

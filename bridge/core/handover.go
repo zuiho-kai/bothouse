@@ -329,6 +329,10 @@ func holdMessageForPeer(e *Engine, msg *Message, interactiveKey, workspaceDir st
 	if trigger == "relay" || trigger == "relay_task" || trigger == TurnTriggerHeartbeat {
 		return false
 	}
+	if keepResumed(e, msg.resumedFrom) {
+		msg.restartHeld = true
+		return true
+	}
 	en := TurnJournalEntry{SessionKey: msg.SessionKey, InteractiveKey: interactiveKey, WorkspaceDir: workspaceDir,
 		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID}
 	if session != nil {
@@ -366,13 +370,14 @@ type handoverTakeover struct {
 	running  bool
 	deferred map[string]TurnJournalEntry // inherited entries left to a retiring process, by TurnID
 	adopted  map[string]bool             // peer side-journal TurnIDs already taken over
+	again    map[string]bool             // TurnIDs whose delivery was held: deliver once the chat is free
 }
 
 // takeovers: per engine, kept off Engine (engine_shape_test.go ratchet).
 var takeovers sync.Map // *Engine -> *handoverTakeover
 
 func takeover(e *Engine) *handoverTakeover {
-	t, _ := takeovers.LoadOrStore(e, &handoverTakeover{deferred: map[string]TurnJournalEntry{}, adopted: map[string]bool{}})
+	t, _ := takeovers.LoadOrStore(e, &handoverTakeover{deferred: map[string]TurnJournalEntry{}, adopted: map[string]bool{}, again: map[string]bool{}})
 	return t.(*handoverTakeover)
 }
 
@@ -429,6 +434,9 @@ func takeoverStep(e *Engine) bool {
 	if j == nil {
 		return true
 	}
+	if ProcessRetiring() {
+		return true // #2521: what is left runs in the newer process; delivered here it would only be held again
+	}
 	if restartDrainActive(e.dataDir) {
 		return false // a drain holds messages for the next process; not ours to run now
 	}
@@ -441,6 +449,7 @@ func takeoverStep(e *Engine) bool {
 	type sideEntry struct {
 		en     *TurnJournalEntry
 		exited bool
+		pid    int
 	}
 	side := map[string]sideEntry{} // what the retiring processes' journals hold, by TurnID
 	for _, st := range peers {
@@ -452,8 +461,12 @@ func takeoverStep(e *Engine) bool {
 				}
 			}
 		}
+		taken := readTaken(e.dataDir, st.PID)
 		for id, en := range readJournalFile(jpath + retiringSuffix(st.PID)) {
-			side[id] = sideEntry{en: en, exited: st.Exited}
+			if taken[id] {
+				continue // an earlier new process took it over; the side file still lists it
+			}
+			side[id] = sideEntry{en: en, exited: st.Exited, pid: st.PID}
 		}
 	}
 	var resume []TurnJournalEntry
@@ -489,6 +502,9 @@ func takeoverStep(e *Engine) bool {
 				slog.Warn("handover: adopt held messages failed", "key", en.InteractiveKey, "error", err)
 				continue
 			}
+			if err := j.Delete(id); err != nil { // inherited under the same id: moved, not copied
+				slog.Warn("handover: delete adopted entry failed", "turn", id, "error", err)
+			}
 			slog.Info("handover: took over messages held by the retiring process", "project", e.name, "key", en.InteractiveKey, "messages", len(en.HeldMessages))
 			released[en.InteractiveKey] = *en
 		case se.exited:
@@ -504,6 +520,9 @@ func takeoverStep(e *Engine) bool {
 			// alive, chat let go, entry still there: an older process's entry it did not run; not ours
 		}
 		t.adopted[id] = true
+		if en.Held || se.exited {
+			markTaken(e.dataDir, se.pid, id)
+		}
 	}
 	t.mu.Unlock()
 	// a chat let go: its session state from the retiring process first, then the held messages on it
@@ -511,6 +530,10 @@ func takeoverStep(e *Engine) bool {
 		mergePeerSessions(e, peers, en)
 	}
 	for _, en := range j.List() {
+		if t.takeAgain(en.TurnID, busy[en.InteractiveKey]) {
+			resume = append(resume, en)
+			continue
+		}
 		if !en.Held || j.isInherited(en.TurnID) || busy[en.InteractiveKey] || t.isDelivering(en.TurnID) {
 			continue
 		}
@@ -533,6 +556,84 @@ func takeoverStep(e *Engine) bool {
 		return true
 	}
 	return false
+}
+
+// takeAgain: turnID's delivery was held and its chat is free now; clears the mark.
+func (t *handoverTakeover) takeAgain(turnID string, busy bool) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if busy || !t.again[turnID] {
+		return false
+	}
+	delete(t.again, turnID)
+	return true
+}
+
+// keepResumed: a message being held is the delivery of journal entry turnID. That entry stays as it
+// is and is delivered later; a held copy next to it ran the message twice, and a copy of the copy at
+// every further restart (#2521). False when there is no such entry.
+func keepResumed(e *Engine, turnID string) bool {
+	j := e.turnJournalStore()
+	if j == nil || turnID == "" {
+		return false
+	}
+	ok, err := j.Update(turnID, func(x *TurnJournalEntry) { x.ResumedAt = time.Time{} }) // not a resume without progress
+	if err != nil {
+		slog.Warn("handover: keep resumed entry failed", "turn", turnID, "error", err)
+	}
+	if !ok {
+		return false
+	}
+	slog.Info("handover: resume held; its entry stays for later", "project", e.name, "turn", turnID)
+	if !ProcessRetiring() {
+		t := takeover(e)
+		t.mu.Lock()
+		t.again[turnID] = true
+		t.mu.Unlock()
+		startHandoverTakeover(e)
+	}
+	return true
+}
+
+// takenPath lists the side-journal entries of retiring process pid that a newer process has taken
+// over. The side file belongs to the retiring process and keeps listing them, so without this every
+// later process took the same messages over again (#2521).
+func takenPath(dataDir string, pid int) string {
+	return filepath.Join(handoverDir(dataDir), strconv.Itoa(pid)+".taken")
+}
+
+func readTaken(dataDir string, pid int) map[string]bool {
+	data, err := os.ReadFile(takenPath(dataDir, pid))
+	if err != nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, id := range strings.Fields(string(data)) {
+		out[id] = true
+	}
+	return out
+}
+
+func markTaken(dataDir string, pid int, turnID string) {
+	f, err := os.OpenFile(takenPath(dataDir, pid), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		slog.Warn("handover: taken list not written", "pid", pid, "turn", turnID, "error", err)
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(turnID + "\n")
+}
+
+// markInheritedTaken: entries this process inherited and runs itself are not also taken from a side file.
+func markInheritedTaken(e *Engine, entries []TurnJournalEntry) {
+	for _, st := range handoverPeerStates(e.dataDir) {
+		side := readJournalFile(TurnJournalPath(e.dataDir, e.name) + retiringSuffix(st.PID))
+		for _, en := range entries {
+			if side[en.TurnID] != nil {
+				markTaken(e.dataDir, st.PID, en.TurnID)
+			}
+		}
+	}
 }
 
 func (t *handoverTakeover) isDelivering(turnID string) bool {
@@ -589,6 +690,7 @@ func cleanupPeerFiles(e *Engine, pid int) {
 	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(TurnJournalPath(e.dataDir, e.name)), "*"+suffix))
 	if len(matches) == 0 {
 		_ = os.Remove(handoverStatePath(e.dataDir, pid))
+		_ = os.Remove(takenPath(e.dataDir, pid))
 	}
 }
 
