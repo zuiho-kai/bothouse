@@ -1,4 +1,4 @@
-"""#2303：用户新原话插进交接顶部原话节、标目标已改；别的频道的话随转话导入；5 分钟没回执就催。"""
+"""#2303/#2505：用户新原话按时间接进原话节、标「和前面各句一起算」；别的频道的话随转话导入；5 分钟没回执就催。"""
 import os, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
@@ -43,18 +43,20 @@ class PromoteTest(unittest.TestCase):
         t = Path(p).read_text(encoding="utf-8")
         self.assertEqual(t.count(_source.GOAL_CHANGED), 1)
         self.assertIn("最近一次 12-03 17:27", t)
-        self.assertLess(t.index("快速测试"), t.index("差不多就测一下"))  # 最新在上
-        self.assertLess(t.index("差不多就测一下"), t.index("做，十分钟"))
+        self.assertLess(t.index("做，十分钟"), t.index("差不多就测一下"))  # 按时间，旧的不被盖
+        self.assertLess(t.index("差不多就测一下"), t.index("快速测试"))
         self.assertLess(t.index(_source.GOAL_CHANGED), t.index("## 用户原话"))
+        self.assertNotIn("照新原话做", t)
+        self.assertIn("每一句都还有效", t)
         words = [w for _, w in _source._auto_quotes(p)]
-        self.assertEqual(words, ["10分钟，快速测试", "差不多就测一下", "做，十分钟"])
+        self.assertEqual(words, ["做，十分钟", "差不多就测一下", "10分钟，快速测试"])
 
     def test_plain_handoff_list_item_and_other_channel(self):
         p = self.write("h.md", PLAIN)
         _source.promote(p, [("12-03 17:44", "同频道的给工作区的", "discord:9")])
         t = Path(p).read_text(encoding="utf-8")
-        self.assertIn("- 12-03 17:44（新原话，目标已按它改，别的频道 discord:9）「同频道的给工作区的」", t)
-        self.assertLess(t.index("同频道的给工作区的"), t.index("说过要的"))
+        self.assertIn(f"- 12-03 17:44（{_source._NEW_TAG}，别的频道 discord:9）「同频道的给工作区的」", t)
+        self.assertLess(t.index("说过要的"), t.index("同频道的给工作区的"))
         self.assertTrue(any("同频道的给工作区的" in i for i in _source._handoff_quote_items(p)[0]))
 
     def test_no_quote_section_untouched(self):
@@ -128,3 +130,19 @@ class AckTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TitleMentionsQuoteSection(unittest.TestCase):
+    """#2505：标题里含「用户原话」时，新话也要进「## 用户原话」节，不插到标题下面。"""
+
+    def test_title_with_section_name(self):
+        d = tempfile.mkdtemp()
+        p = Path(d, "handoff-auto-2.md")
+        p.write_text("# 修根因：用户原话传偏\n\n## 用户原话\n\nzuiho_kai（12-07 17:53，原样）：\n"
+                     + _source.AUTO_BODY + "\n> 我们要修问题\n\n## 交回骨架\nx\n", encoding="utf-8")
+        self.assertEqual(_source.promote(str(p), [("12-07 17:59", "对的", "")]), 1)
+        t = p.read_text(encoding="utf-8")
+        self.assertLess(t.index("## 用户原话"), t.index("对的"))
+        self.assertLess(t.index("我们要修问题"), t.index("对的"))
+        self.assertLess(t.index("对的"), t.index("## 交回骨架"))
+        self.assertEqual([w for _, w in _source._auto_quotes(str(p))], ["我们要修问题", "对的"])

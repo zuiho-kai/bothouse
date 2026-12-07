@@ -79,7 +79,8 @@ func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir
 	if msg.MessageID != "" {
 		ids = []string{msg.MessageID}
 	}
-	if !holdForRestart(e, en, []string{msg.Content}, ids) {
+	held := heldWithSender(e, msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+	if !holdForRestart(e, en, []string{held}, ids) {
 		return false
 	}
 	msg.restartHeld = true
@@ -103,16 +104,27 @@ func holdQueuedForRestart(e *Engine, queued []queuedMessage, interactiveKey, wor
 			if c.messageID != "" {
 				ids = append(ids, c.messageID)
 			}
-			msgs = append(msgs, withVoiceNote(c.content, c.fromVoice && !c.voiceMarked))
+			msgs = append(msgs, heldWithSender(e, withVoiceNote(c.content, c.fromVoice && !c.voiceMarked), c.userID, c.userName, c.msgPlatform, c.msgSessionKey, c.channelKey))
 		}
 		if q.messageID != "" {
 			ids = append(ids, q.messageID)
 		}
-		msgs = append(msgs, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked))
+		msgs = append(msgs, heldWithSender(e, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked), q.userID, q.userName, q.msgPlatform, q.msgSessionKey, q.channelKey))
 	}
 	if !holdForRestart(e, en, msgs, ids) {
 		slog.Error("restart drain: queued messages could not be held; they are lost", "key", interactiveKey, "count", len(msgs))
 	}
+}
+
+// heldWithSender keeps who sent a held message on the message itself (#2505). After the restart
+// the held messages go out as one timer turn, whose header names the timer, not the senders: a
+// teammate's message held there was read as the user's words by the handoff export
+// (contrib/lead/_source.py) and put at the top of a workspace handoff as the user's new goal.
+func heldWithSender(e *Engine, content, userID, userName, platform, sessionKey, channelKey string) string {
+	if strings.HasPrefix(content, "[bothouse sender_id=") {
+		return content
+	}
+	return e.buildSenderPrompt(content, userID, userName, platform, sessionKey, channelKey)
 }
 
 // buildHeldTurnPrompt is what a held turn sends after the restart: the held messages as they

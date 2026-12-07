@@ -67,3 +67,16 @@ func TestTurnJournalHoldAppendsPerChatAndResumesVerbatim(t *testing.T) {
 		t.Fatalf("a single held message is sent unchanged, got %q", one)
 	}
 }
+
+// #2505: a held teammate message keeps its own sender header, so the batch sent after the restart
+// (one timer turn) still says who wrote each part.
+func TestHeldMessageKeepsSender(t *testing.T) {
+	e := &Engine{injectSender: true}
+	got := heldWithSender(e, "【Claude二号】我搞反了", "1579153805545574473", "Claude二号", "discord", "discord:1566735536247537724", "")
+	if !strings.HasPrefix(got, `[bothouse sender_id=1579153805545574473 sender_name="Claude二号"`) || !strings.HasSuffix(got, "\n【Claude二号】我搞反了") {
+		t.Fatalf("held message lost its sender: %q", got)
+	}
+	if again := heldWithSender(e, got, "timer", "timer", "discord", "discord:1", ""); again != got {
+		t.Fatalf("a message that already names its sender is kept as is: %q", again)
+	}
+}

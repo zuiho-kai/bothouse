@@ -329,10 +329,33 @@ class RawHandoffTest(unittest.TestCase):
         ]
         out = _source._discussion(msgs, [], start, extra_names=senders)
         user_only = [t for _, who, t in out if _source.is_user(who, t)]
-        self.assertEqual(user_only, ["可以"])
-        self.assertEqual(out[0][1], "用户")
+        self.assertEqual(user_only, [])  # #2505：认不准是谁说的不算用户原话
+        self.assertEqual(out[0][1], _source.UNKNOWN_WHO)
         self.assertEqual(out[1][1], "helper（bot）")
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeldBatchSpeakers(unittest.TestCase):
+    """#2505：桥重启后一起补送的几条，队友那条不能被标成用户原话，也不能吞掉后面几条。"""
+
+    def test_held_batch_keeps_each_sender(self):
+        now = dt.datetime.now().astimezone()
+        start = now - dt.timedelta(hours=2)
+        body = (_source.HELD_HEAD + "\n\n1. [bothouse sender_id=2 sender_name=\"Claude二号\" platform=discord chat_id=9]\n"
+                "（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）\n"
+                f"[{now:%H:%M}，4 分钟前] zuiho_kai: 都叫你团队智能体，给团队用的\n\n（最新，回这条）\n【Claude二号】我搞反了\n\n"
+                "2. [bothouse sender_id=timer sender_name=\"timer\" platform=discord chat_id=9]\n（定时任务，回这条）\n验收提示")
+        out = _source._discussion([(now.isoformat(), "user", body)], [], start)
+        users = [t for _, who, t in out if _source.is_user(who, t)]
+        self.assertEqual(users, ["都叫你团队智能体，给团队用的"])
+        self.assertIn(("Claude二号", "【Claude二号】我搞反了"), [(w, t) for _, w, t in out])
+
+    def test_held_batch_without_headers_is_not_user(self):
+        now = dt.datetime.now().astimezone()
+        body = _source.HELD_HEAD + "\n\n1. （最新，回这条）\n【某新队友】我搞反了\n\n2. （最新，回这条）\n没人认领的一句"
+        out = _source._discussion([(now.isoformat(), "user", body)], [], now - dt.timedelta(hours=1))
+        self.assertEqual([t for _, who, t in out if _source.is_user(who, t)], [])
+        self.assertEqual(len(out), 2)  # 第一条没吞掉第二条
