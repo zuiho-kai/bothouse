@@ -5,6 +5,7 @@
 """
 import os, sys, tempfile, unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import search as S
@@ -145,6 +146,15 @@ class T(unittest.TestCase):
             self.assertNotIn("不相关帖", out.getvalue())
             self.assertEqual(len(heads), 3)
             self.assertTrue(heads[0].startswith(d) and heads[1].startswith("【论坛】相关帖") and heads[2].startswith(d))
+
+    def test_mix_boosts_posts_both_found_and_drops_repeats(self):
+        idx = SimpleNamespace(desc={"a.md": "", "b.md": ""}, family=lambda r: r)
+        hits = [("a.md", 1, "", 1, [], []), ("b.md", 1, "", 1, [], [])]
+        posts = [{"title": "only", "ce": 2, "sources": ["c.md"]}, {"title": "both", "ce": 1, "sources": ["b.md#x"]},
+                 {"title": "again", "ce": .5, "sources": ["b.md"]}, {"title": "nosrc", "ce": .1}]
+        got = [h["title"] if f else h[0] for _, f, _, h in S.mix(idx, hits, posts)]
+        self.assertEqual(got, ["both", "a.md", "only", "b.md", "nosrc"])
+
 
 if __name__ == "__main__":
     unittest.main()
