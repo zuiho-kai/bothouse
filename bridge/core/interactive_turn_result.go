@@ -327,6 +327,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	// through BuildRichCard, so re-appending the legacy footer here
 	// would double-print model/ctx/workdir into the card body.
 	e.noteContextWindow(turn.agentSession.CurrentSessionID(), turn.agentSession)
+	e.keepContextWindow(turn.session, turn.sessions, turn.agentSession.CurrentSessionID())
 	var statusFooter string
 	var legacyStatusFooter string
 	if !isSilent {
