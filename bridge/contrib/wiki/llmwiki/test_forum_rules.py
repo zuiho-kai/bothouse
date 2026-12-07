@@ -497,6 +497,18 @@ class BrokenTag(unittest.TestCase):
         ok = ["- 一条记录。 <!-- 帖 t0123456789·1楼 -->", "- 没标注的记录"]
         self.assertEqual(fr.broken_tags({"p": ok}, [("p", 0), ("p", 1)]), [])
 
+    def test_broken_line_in_history_is_frozen_not_blocking(self):
+        # 历史节里原样留存的残缺旧行（wiki 无损规则不让删）：不分帖、不拦整个主题；新楼照常落帖（basics.md:25 连报三晚）
+        ls = tagged()
+        ls, nk = insert(ls, "## 关键事实", "- H3 显存峰值 48 GB，开两路会 OOM。")
+        ls += ["", "## 历史", "", "- 旧记录。 <!-- 帖 t0123456789·9楼 题「x 述「截断", "  - 断行的后半段。」 -->"]
+        hk = len(ls) - 2
+        self.assertEqual(fr.broken_tags({"p": ls}, [("p", hk)]), [("p", hk)])
+        new, rep = fr.plan("ai/h3", {"ai/h3.md": ls}, reply({"thread": 0, "items": [0], "conclusion": None}), mode="sweep")
+        self.assertEqual([e for e in rep["errors"] if "标注残缺" in e], [])
+        self.assertIsNotNone(new, rep)
+        self.assertEqual(new["ai/h3.md"][hk], ls[hk])
+
     def test_untouched_broken_line_does_not_block_links(self):
         # 只落 links（ingest 推翻）时不碰别的行：残缺行不在落帖范围，照常过
         ls = tagged()
