@@ -469,7 +469,9 @@ func platformConfigType(p Platform) string {
 	return p.Name()
 }
 
-func lookupPlatformAllowFrom(byType map[string]string, name, cfgType string) (string, bool) {
+// LookupPlatformAllowFrom resolves a platform allow_from override by matching an
+// explicit instance name first (when distinct from cfgType), then the config type.
+func LookupPlatformAllowFrom(byType map[string]string, name, cfgType string) (string, bool) {
 	name = strings.TrimSpace(name)
 	if name != "" && !strings.EqualFold(name, cfgType) {
 		for k, v := range byType {
@@ -495,7 +497,7 @@ func setPlatformAllowFrom(e *Engine, byType map[string]string) {
 		if !ok {
 			continue
 		}
-		if af, matched := lookupPlatformAllowFrom(byType, p.Name(), platformConfigType(p)); matched {
+		if af, matched := LookupPlatformAllowFrom(byType, p.Name(), platformConfigType(p)); matched {
 			u.SetAllowFrom(af)
 		}
 	}
@@ -898,150 +900,6 @@ func ReloadPlatformEntries(e *Engine, entries, started []PlatformReloadEntry) []
 			}
 		}
 		restart = append(restart, key)
-	}
-	return restart
-}
-
-func lookupPlatformOptions(m map[string]map[string]any, p Platform, cfgType, baseKey string, baseOrd, baseCount, typeCount int) (string, map[string]any, bool) {
-	if len(m) == 0 {
-		return "", nil, false
-	}
-	if baseCount > 1 {
-		k := fmt.Sprintf("%s#%d", baseKey, baseOrd)
-		opts, ok := m[k]
-		return k, opts, ok
-	}
-	if opts, ok := m[baseKey]; ok {
-		return baseKey, opts, true
-	}
-	if name := strings.TrimSpace(p.Name()); name != "" && name != baseKey {
-		if opts, ok := m[name]; ok {
-			return name, opts, true
-		}
-	}
-	if typeCount != 1 {
-		return "", nil, false
-	}
-	if opts, ok := m[cfgType]; ok {
-		return cfgType, opts, true
-	}
-	var matchedKey string
-	var matched map[string]any
-	matchCount := 0
-	prefix := cfgType + "#"
-	for k, v := range m {
-		if strings.HasPrefix(k, prefix) {
-			matchedKey = k
-			matched = v
-			matchCount++
-		}
-	}
-	if matchCount == 1 {
-		return matchedKey, matched, true
-	}
-	return "", nil, false
-}
-
-// ReloadPlatformOptions hands each running platform its options from the reloaded config
-// (keyed by platform instance identity or platform type). It returns "<key>.<opt>" for every change
-// that needs a restart; a platform without OptionsReloader reports "<key>" when its options changed at all.
-func (e *Engine) ReloadPlatformOptions(byInstance map[string]map[string]any, started map[string]map[string]any) []string {
-	typeCount := make(map[string]int, len(e.platforms))
-	baseCount := make(map[string]int, len(e.platforms))
-	type platformKeyMeta struct {
-		cfgType       string
-		baseKey       string
-		hasCustomName bool
-		baseOrd       int
-		typeOrd       int
-		keyPrefix     string
-	}
-	metas := make([]platformKeyMeta, len(e.platforms))
-	for i, p := range e.platforms {
-		cfgType, baseKey := platformInstanceLookupKey(p)
-		metas[i] = platformKeyMeta{
-			cfgType:       cfgType,
-			baseKey:       baseKey,
-			hasCustomName: platformHasCustomName(p, cfgType),
-		}
-		typeCount[cfgType]++
-		baseCount[baseKey]++
-	}
-	seenBase := make(map[string]int, len(e.platforms))
-	seenType := make(map[string]int, len(e.platforms))
-	for i, p := range e.platforms {
-		metas[i].baseOrd = seenBase[metas[i].baseKey]
-		seenBase[metas[i].baseKey]++
-		metas[i].typeOrd = seenType[metas[i].cfgType]
-		seenType[metas[i].cfgType]++
-		keyPrefix := strings.TrimSpace(p.Name())
-		if keyPrefix == "" {
-			keyPrefix = metas[i].cfgType
-		}
-		if typeCount[metas[i].cfgType] > 1 && strings.EqualFold(keyPrefix, metas[i].cfgType) {
-			keyPrefix = fmt.Sprintf("%s#%d", keyPrefix, metas[i].typeOrd)
-		}
-		metas[i].keyPrefix = keyPrefix
-	}
-
-	consumed := make(map[string]bool, len(byInstance))
-	matchedRun := make([]bool, len(e.platforms))
-	var restart []string
-	for i, p := range e.platforms {
-		meta := metas[i]
-		matchedKey, opts, ok := lookupPlatformOptions(byInstance, p, meta.cfgType, meta.baseKey, meta.baseOrd, baseCount[meta.baseKey], typeCount[meta.cfgType])
-		if !ok {
-			continue
-		}
-		consumed[matchedKey] = true
-		matchedRun[i] = true
-		_, startOpts, _ := lookupPlatformOptions(started, p, meta.cfgType, meta.baseKey, meta.baseOrd, baseCount[meta.baseKey], typeCount[meta.cfgType])
-		applyReloadToPlatform(reloadRunMeta{plat: p, keyPrefix: meta.keyPrefix}, opts, startOpts, &restart)
-	}
-
-	// Handle any remaining unconsumed keys in byInstance (e.g. an identity option changed on one
-	// of multiple same-type instances, or a new instance added) so they are never silently dropped.
-	if len(consumed) < len(byInstance) {
-		unconsumedByType := make(map[string][]string)
-		var otherUnconsumed []string
-		for k := range byInstance {
-			if consumed[k] {
-				continue
-			}
-			ct := k
-			if prefix, _, ok := strings.Cut(k, "#"); ok {
-				ct = prefix
-			}
-			if typeCount[ct] > 0 {
-				unconsumedByType[ct] = append(unconsumedByType[ct], k)
-			} else {
-				otherUnconsumed = append(otherUnconsumed, k)
-			}
-		}
-		for ct, keys := range unconsumedByType {
-			sort.Strings(keys)
-			var unmatched []int
-			for i := range e.platforms {
-				if !matchedRun[i] && !metas[i].hasCustomName && metas[i].cfgType == ct {
-					unmatched = append(unmatched, i)
-				}
-			}
-			if len(unmatched) > 0 && len(unmatched) == len(keys) {
-				for kIdx, rIdx := range unmatched {
-					k := keys[kIdx]
-					consumed[k] = true
-					matchedRun[rIdx] = true
-					_, startOpts, _ := lookupPlatformOptions(started, e.platforms[rIdx], metas[rIdx].cfgType, metas[rIdx].baseKey, metas[rIdx].baseOrd, baseCount[metas[rIdx].baseKey], typeCount[metas[rIdx].cfgType])
-					applyReloadToPlatform(reloadRunMeta{plat: e.platforms[rIdx], keyPrefix: metas[rIdx].keyPrefix}, byInstance[k], startOpts, &restart)
-				}
-				continue
-			}
-			for _, k := range keys {
-				restart = append(restart, k)
-			}
-		}
-		sort.Strings(otherUnconsumed)
-		restart = append(restart, otherUnconsumed...)
 	}
 	return restart
 }

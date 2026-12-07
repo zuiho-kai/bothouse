@@ -15,6 +15,34 @@ type UserRole struct {
 	RateLimitCfg *RateLimitCfg   // nil = no role-specific limit; use global fallback
 }
 
+// DefaultUserRoleName is the fallback role name when default_role is omitted.
+const DefaultUserRoleName = "member"
+
+// NormalizeDefaultRole returns role or DefaultUserRoleName when role is empty.
+func NormalizeDefaultRole(role string) string {
+	if role == "" {
+		return DefaultUserRoleName
+	}
+	return role
+}
+
+// DefaultRoleRateLimit builds a RateLimitCfg using standard defaults
+// when either maxMessages or windowSecs is omitted.
+func DefaultRoleRateLimit(maxMessages, windowSecs *int) *RateLimitCfg {
+	// source: default 20 msgs / 60s window shared by role config and management API.
+	maxMsgs, winSecs := 20, 60
+	if maxMessages != nil {
+		maxMsgs = *maxMessages
+	}
+	if windowSecs != nil {
+		winSecs = *windowSecs
+	}
+	return &RateLimitCfg{
+		MaxMessages: maxMsgs,
+		Window:      time.Duration(winSecs) * time.Second,
+	}
+}
+
 // RoleInput is the configuration data used to build a UserRoleManager.
 type RoleInput struct {
 	Name             string

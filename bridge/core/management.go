@@ -1346,26 +1346,12 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				DisabledCommands: rc.DisabledCommands,
 			}
 			if rc.RateLimit != nil {
-				// source: default 20 msgs / 60s window matches buildRoleInputs in cmd/cc-connect/main.go.
-				maxMsgs, winSecs := 20, 60
-				if rc.RateLimit.MaxMessages != nil {
-					maxMsgs = *rc.RateLimit.MaxMessages
-				}
-				if rc.RateLimit.WindowSecs != nil {
-					winSecs = *rc.RateLimit.WindowSecs
-				}
-				ri.RateLimit = &RateLimitCfg{
-					MaxMessages: maxMsgs,
-					Window:      time.Duration(winSecs) * time.Second,
-				}
+				ri.RateLimit = DefaultRoleRateLimit(rc.RateLimit.MaxMessages, rc.RateLimit.WindowSecs)
 			}
 			roles = append(roles, ri)
 		}
 
-		defaultRole := body.DefaultRole
-		if defaultRole == "" {
-			defaultRole = "member"
-		}
+		defaultRole := NormalizeDefaultRole(body.DefaultRole)
 
 		if err := ValidateRoleInputs(defaultRole, roles); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid users config: "+err.Error())

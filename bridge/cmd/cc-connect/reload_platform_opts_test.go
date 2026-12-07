@@ -57,7 +57,7 @@ func TestReloadConfigHotUpdatesRunningRoleAllowBots(t *testing.T) {
 	// lead and sets the unset group_reply_all / share_session_in_channel to true
 	both := "group_reply_all = true\nshare_session_in_channel = true\n"
 	writeHotConfig(t, cfgPath, head+discordRoleProject("old-role", "111,222", "999", both))
-	res, err := reloadConfig(cfgPath, "old-role", b.engine, platformOptsByType(cfg.Projects[0].Platforms))
+	res, err := reloadConfigEntries(cfgPath, "old-role", b.engine, toPlatformReloadEntries(cfg.Projects[0].Platforms))
 	if err != nil {
 		t.Fatal(err)
 	}

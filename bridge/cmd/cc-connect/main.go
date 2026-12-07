@@ -1336,7 +1336,7 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		return b, fmt.Errorf("public progress: %w", err)
 	}
 
-	// Everything a config reload may change is applied by one function, shared with reloadConfig.
+	// Everything a config reload may change is applied by one function, shared with reloadConfigEntries.
 	applyProjectSettings(engine, cfg, proj)
 
 	// Wire speech-to-text if enabled
@@ -1930,17 +1930,6 @@ func setupLogger(level string, w io.Writer) {
 	})))
 }
 
-// reloadConfig re-reads config.toml and applies hot-reloadable settings
-// (display, providers, commands) to the given engine.
-// platformOptsByType keys a project's platform options by platform type.
-func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
-	out := make(map[string]map[string]any, len(ps))
-	for _, p := range ps {
-		out[p.Type] = p.Options
-	}
-	return out
-}
-
 func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEntry {
 	out := make([]core.PlatformReloadEntry, len(ps))
 	for i, p := range ps {
@@ -1998,38 +1987,6 @@ func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {
 	}
 }
 
-// platformOptsForReload keys active platforms by instance identity, skipping
-// disabled entries so they cannot overwrite active instances.
-func platformOptsForReload(ps []config.PlatformConfig) map[string]map[string]any {
-	active := make([]config.PlatformConfig, 0, len(ps))
-	baseKeys := make([]string, 0, len(ps))
-	baseCounts := make(map[string]int, len(ps))
-	for _, p := range ps {
-		if p.Disabled {
-			continue
-		}
-		baseKey := core.PlatformInstanceBaseKey(p.Type, p.Options)
-		active = append(active, p)
-		baseKeys = append(baseKeys, baseKey)
-		baseCounts[baseKey]++
-	}
-	out := make(map[string]map[string]any, len(active))
-	seenBase := make(map[string]int, len(active))
-	for i, p := range active {
-		baseKey := baseKeys[i]
-		ord := seenBase[baseKey]
-		seenBase[baseKey]++
-		key := baseKey
-		if baseCounts[baseKey] > 1 {
-			key = fmt.Sprintf("%s#%d", baseKey, ord)
-		}
-		out[key] = p.Options
-	}
-	return out
-}
-
-// started is the project's platform options as the engine was built with; options a platform
-// cannot take while running are reported in result.RestartKeys.
 // projectTeamStatus is the team status setup (SetTeam) of proj: what config.toml says, or, when it
 // sets no team_status_dir, the defaults of a team made by the setup wizard
 // (core.WizardTeamDefaults), so that team's lead gets the team board and workspaces on install and
@@ -2084,7 +2041,7 @@ func configuredLeadCandidates(dataDir string, projs []config.ProjectConfig) []co
 }
 
 // applyProjectSettings applies every setting that may change while the bridge runs. buildProject
-// calls it once at startup and reloadConfig calls it on every reload, so a setting cannot be
+// calls it once at startup and reloadConfigEntries calls it on every reload, so a setting cannot be
 // wired in one path and forgotten in the other. Each value is set unconditionally (an option
 // removed from the config goes back to its default). Settings that need a restart (work dir,
 // platforms, hooks, shell, speech, TTS, stream preview, references) stay in buildProject; the
@@ -2254,19 +2211,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetDispatchMode(proj.DispatchMode)
 }
 
-func reloadConfig(configPath, projName string, engine *core.Engine, started map[string]map[string]any) (*core.ConfigReloadResult, error) {
-	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
-		return engine.ReloadPlatformOptions(platformOptsForReload(ps), started)
-	})
-}
-
 func reloadConfigEntries(configPath, projName string, engine *core.Engine, started []core.PlatformReloadEntry) (*core.ConfigReloadResult, error) {
-	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
-		return core.ReloadPlatformEntries(engine, toPlatformReloadEntries(ps), started)
-	})
-}
-
-func reloadConfigWithPlatforms(configPath, projName string, engine *core.Engine, reloadPlatforms func([]config.PlatformConfig) []string) (*core.ConfigReloadResult, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
@@ -2315,7 +2260,7 @@ func reloadConfigWithPlatforms(configPath, projName string, engine *core.Engine,
 
 	slog.Info("config reloaded", "project", projName)
 	// platform options the setup wizard rewrites on running roles (allow_bots, team_lead_bot, …)
-	result.RestartKeys = reloadPlatforms(proj.Platforms)
+	result.RestartKeys = core.ReloadPlatformEntries(engine, toPlatformReloadEntries(proj.Platforms), started)
 	return result, nil
 }
 
@@ -2324,17 +2269,7 @@ func buildRoleInputs(uc *config.UsersConfig) (string, []core.RoleInput) {
 	for name, rc := range uc.Roles {
 		var rlCfg *core.RateLimitCfg
 		if rc.RateLimit != nil {
-			maxMsg, windowSecs := 20, 60
-			if rc.RateLimit.MaxMessages != nil {
-				maxMsg = *rc.RateLimit.MaxMessages
-			}
-			if rc.RateLimit.WindowSecs != nil {
-				windowSecs = *rc.RateLimit.WindowSecs
-			}
-			rlCfg = &core.RateLimitCfg{
-				MaxMessages: maxMsg,
-				Window:      time.Duration(windowSecs) * time.Second,
-			}
+			rlCfg = core.DefaultRoleRateLimit(rc.RateLimit.MaxMessages, rc.RateLimit.WindowSecs)
 		}
 		roles = append(roles, core.RoleInput{
 			Name:             name,
@@ -2343,11 +2278,7 @@ func buildRoleInputs(uc *config.UsersConfig) (string, []core.RoleInput) {
 			RateLimit:        rlCfg,
 		})
 	}
-	defaultRole := "member"
-	if uc.DefaultRole != "" {
-		defaultRole = uc.DefaultRole
-	}
-	return defaultRole, roles
+	return core.NormalizeDefaultRole(uc.DefaultRole), roles
 }
 
 func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
