@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,7 +28,7 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	if w == nil || w.e == nil || p == nil || h.Board <= 0 {
 		return
 	}
-	text, at := w.workspaceNews(key, h, since)
+	text, at, stuck := w.workspaceNews(key, h, since, now)
 	if text == "" {
 		// #2524 修法第 5 条: nothing real happened in this window (no background command, no task
 		// post, no branch push); the turn's own last words are not read any more (#2503 19:2x 用户
@@ -36,15 +37,17 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		return
 	}
 	on := w.e.progressOn.Load() // held and posted lines are tracked apart (progressNewWords)
-	if !progressNewWords(w.e.dataDir, h.Board, on, text) {
-		// 20:12/20:13 a restart re-checked #2503 a minute after the last check: the same words again.
-		slog.Info("team watch: chat progress skipped, same words as last time", "workspace", key, "board", h.Board)
+	if !progressNewWords(w.e.dataDir, h.Board, on, progressWordsKey(text)) {
+		// 20:12/20:13 a restart re-checked #2503 a minute after the last check: the same words again;
+		// 12-07 23:40/23:50 #2452 differed only in the minute count of a log line. Time numbers do not
+		// count as new words (progressWordsKey).
+		slog.Info("team watch: chat progress held", "workspace", key, "board", h.Board, "why", "和上次一样", "text", text)
 		return
 	}
 	if it := w.e.boardItemByID(h.Board); it != nil && strings.TrimSpace(it.Short) != "" {
 		h.Title = it.Short // the board's short name; h.Title is the whole task text
 	}
-	msg := watchChatProgressText(h, text, at, progressed, background, since, now)
+	msg := watchChatProgressText(h, text, at, progressed, background, stuck, since, now)
 	if err := w.sendProgress(p, h, msg); err != nil {
 		slog.Warn("team watch: chat progress not posted", "workspace", key, "board", h.Board, "error", err)
 		return
@@ -71,8 +74,9 @@ func (w *handoffWatch) sendProgress(p Platform, h TeamHandoff, msg string) error
 }
 
 // watchChatProgressText builds the line: 做到哪 from what really happened (workspaceNews), 卡在哪
-// from what the check saw. background: no turn runs, only a background command or sub-agent.
-func watchChatProgressText(h TeamHandoff, text string, at time.Time, progressed watchProgress, background bool, since, now time.Time) string {
+// from what the check saw. stuck: the 卡在哪 line of a background command that stopped writing, when
+// there is one. background: no turn runs, only a background command or sub-agent.
+func watchChatProgressText(h TeamHandoff, text string, at time.Time, progressed watchProgress, background bool, stuck string, since, now time.Time) string {
 	name := h.Name
 	if name == "" {
 		name = "工作区"
@@ -89,6 +93,8 @@ func watchChatProgressText(h TeamHandoff, text string, at time.Time, progressed 
 	}
 	b.WriteString("\n卡在哪：")
 	switch {
+	case stuck != "":
+		b.WriteString(stuck)
 	case background:
 		b.WriteString("在等后台命令跑完，跑完会自动接着做")
 	case progressed == watchProgressBusy:
@@ -117,48 +123,75 @@ func watchSpan(d time.Duration) string {
 // progressLineLen: the longest 做到哪 piece (runes). 本次加的：一行进度里放得下一行日志或一句帖子。
 const progressLineLen = 160
 
-// workspaceNews: what really happened in workspace key since the last check, in this order
-// (修法第 5 条): a live background command — its name and the last line of its log; else the
-// newest post in the task's post; else a branch pushed from the workspace. "" when none: the
-// progress line is then not posted.
-func (w *handoffWatch) workspaceNews(key string, h TeamHandoff, since time.Time) (string, time.Time) {
+// progressSaidMaxAge: a line the workspace said earlier than this no longer tells where it is.
+// 30 minutes is the longest gap between two patrols (user 12-07「不超过30分钟，最短3分钟」): a line
+// older than that has been through a whole patrol without the workspace saying anything new.
+// 12-07 #2540 showed a log line 「1 小时 57 分钟前」 as the progress.
+const progressSaidMaxAge = 30 * time.Minute
+
+// workspaceNews: what really happened in workspace key, in this order. The workspace's own words
+// first (saidNews: the newest post in the task's post, else a branch pushed from the workspace;
+// none older than progressSaidMaxAge); when a background command is live, 「后台在跑 <name>（已跑 N
+// 分钟）」 follows them, or stands alone when the workspace has no words — the raw last log line is
+// never shown (12-07: 「日志末行：[chrome_driver +5.1m] DevEnv id=…」). stuck: the 卡在哪 of a
+// command whose output stopped. "" text when there is nothing: the line is then not posted.
+func (w *handoffWatch) workspaceNews(key string, h TeamHandoff, since, now time.Time) (text string, at time.Time, stuck string) {
 	for _, e := range w.engines() {
 		if e == nil {
 			continue
 		}
 		if run := e.watchBackgroundRun(key); run != "" {
-			return backgroundRunNews(filepath.Join(e.backgroundRunsDir(), run), run)
+			bg, stuck := backgroundRunNews(filepath.Join(e.backgroundRunsDir(), run), run, now)
+			said, sat := w.saidNews(key, h, now.Add(-progressSaidMaxAge), now)
+			if said == "" {
+				return bg, time.Time{}, stuck
+			}
+			return fmt.Sprintf("%s（%s前）。%s", said, watchSpan(now.Sub(sat)), bg), time.Time{}, stuck
 		}
 	}
-	if text, at := taskPostLatest(key, h.Board); text != "" && at.After(since) {
+	text, at = w.saidNews(key, h, since, now)
+	return text, at, ""
+}
+
+// saidNews: the workspace's newest words not before from and not older than progressSaidMaxAge.
+func (w *handoffWatch) saidNews(key string, h TeamHandoff, from, now time.Time) (string, time.Time) {
+	if min := now.Add(-progressSaidMaxAge); from.Before(min) {
+		from = min
+	}
+	if text, at := taskPostLatest(key, h.Board); text != "" && !at.Before(from) {
 		return "任务帖最新一条：" + truncateRunes(text, progressLineLen), at
 	}
 	for dir := range w.workspaceDirs(key) {
-		if branch, subject, at := lastBranchPush(w.e.ctx, dir); branch != "" && !at.Before(since) {
+		if branch, subject, at := lastBranchPush(w.e.ctx, dir); branch != "" && !at.Before(from) {
 			return truncateRunes(fmt.Sprintf("推了分支 %s：%s", branch, subject), progressLineLen), at
 		}
 	}
 	return "", time.Time{}
 }
 
-// backgroundRunNews: 「后台在跑 <name>，日志末行：<line>」 for the bgrun run in dir; the time is the
-// log's last write (the run's start when it has not written yet).
-func backgroundRunNews(dir, run string) (string, time.Time) {
+// bgrunStalled: the marker bgrun writes as its last log line when the output stopped.
+var bgrunStalled = regexp.MustCompile(`疑似卡住：已跑 \d+ 分钟，最近 (\d+) 分钟日志一点没长`)
+
+// backgroundRunNews: 「后台在跑 <name>（已跑 N 分钟）」 for the bgrun run in dir (N from its start,
+// the cmd file; left out when unknown). The log is read only to see the stall marker: stuck is then
+// 「后台命令 <name> N 分钟没有新输出」.
+func backgroundRunNews(dir, run string, now time.Time) (news, stuck string) {
 	name := bgrunName(run)
-	var at time.Time
+	news = "后台在跑 " + name
 	if fi, err := os.Stat(filepath.Join(dir, "cmd")); err == nil {
-		at = fi.ModTime()
+		news += fmt.Sprintf("（已跑 %s）", watchSpan(now.Sub(fi.ModTime())))
 	}
-	var last string
-	if fi, err := os.Stat(filepath.Join(dir, "log")); err == nil {
-		at = fi.ModTime()
-		last = firstPlainLine(lastLogLine(filepath.Join(dir, "log"))) // setup_dsh_configure.go
+	if m := bgrunStalled.FindStringSubmatch(lastLogLine(filepath.Join(dir, "log"))); m != nil {
+		stuck = fmt.Sprintf("后台命令 %s %s 分钟没有新输出", name, m[1])
 	}
-	if last == "" {
-		return fmt.Sprintf("后台在跑 %s，日志还没输出", name), at
-	}
-	return truncateRunes(fmt.Sprintf("后台在跑 %s，日志末行：%s", name, last), progressLineLen), at
+	return news, stuck
 }
+
+var progressTimeWords = regexp.MustCompile(`（已跑 [^）]*）|（(?:不到 1|\d+)[^）]*前）`)
+
+// progressWordsKey: text with its time numbers (「已跑 N 分钟」, 「N 分钟前」) taken out, the key for
+// 「same words as last time」.
+func progressWordsKey(text string) string { return progressTimeWords.ReplaceAllString(text, "") }
 
 // bgrunName: the name given to bgrun, from its run directory 「1207-200835-<name>-<pid>」.
 func bgrunName(run string) string {
