@@ -121,6 +121,24 @@ class ConfigPathTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIn("[alpha]", res.stdout)
 
+    def test_iso_check_falls_back_to_legacy_cc_connect_gate(self):
+        legacy = self.home / ".cc-connect"
+        gate = legacy / "gate"
+        gate.mkdir(parents=True)
+        (legacy / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
+        (legacy / "channel_isolation.json").write_text(
+            '{"channels":{"discord:9001":{"deny_bots":["sub-a"]}}}', encoding="utf-8"
+        )
+        (gate / "datadir.py").write_text((HERE.parent / "gate" / "datadir.py").read_text(encoding="utf-8"), encoding="utf-8")
+        installed = self.tmp / "isolated_tools" / "peek.py"
+        installed.parent.mkdir(parents=True)
+        shutil.copy2(PEEK_SRC, installed)
+        log = self.tmp / "sess.jsonl"
+        log.write_text('{"message":"[bothouse chat_id=9001] secret"}\n', encoding="utf-8")
+        peek = load_peek(installed)
+        with mock.patch.dict(os.environ, {**self.clean_env, "HOME": str(self.home), "CC_PROJECT": "sub-a"}, clear=False):
+            self.assertTrue(peek._iso_check("", {"kind": "claudecode"}, str(log)))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

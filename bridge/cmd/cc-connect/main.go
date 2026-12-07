@@ -2281,6 +2281,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetTeamWorkspaces(proj.TeamWorkspacesEnabled())
 	engine.SetMemberWorkspaces(proj.MemberWorkspacesEnabled())
 	engine.SetMemberWorkspacesSaver(saveMemberWorkspaces)
+	engine.SetChannelIsolationEnabled(cfg.ChannelIsolation.Enabled)
 	engine.SetDispatchMode(proj.DispatchMode)
 }
 

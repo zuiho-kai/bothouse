@@ -630,7 +630,7 @@ func (e *Engine) handoffTaskLines(sessionKey string) string {
 		return ""
 	}
 	chat := teamChatKey(sessionKey)
-	iso := LoadChannelIsolator(e.dataDir)
+	iso := e.loadChannelIsolator()
 	now := time.Now()
 	var lines []string
 	for _, it := range placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(dir)) {

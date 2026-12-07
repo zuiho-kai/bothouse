@@ -1135,7 +1135,7 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // by-the-words wiki search on cron/timer/heartbeat turns that carry no task (2026-12-08); sender "" alone cannot say
 // that, it is also empty for handoffs, relays and system messages.
 func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string) string {
-	if IsChatDeniedForBot(e.dataDir, e.name, sessionKey, nil) {
+	if e.isChatDenied(sessionKey, nil) {
 		return ""
 	}
 	g := e.gate.Load()

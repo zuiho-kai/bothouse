@@ -1,24 +1,27 @@
 package core
 
 import (
-	"bytes"
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
+func installTestIsolationLookup(t *testing.T, fn func(string) (bool, bool)) {
+	t.Helper()
+	SetChannelIsolationConfigLookup(fn)
+	t.Cleanup(func() { SetChannelIsolationConfigLookup(nil) })
+}
+
 func setupIsolationFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	installTestIsolationLookup(t, func(string) (bool, bool) { return true, true })
 	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
 		"channels": {
 			"discord:9001": {"deny_bots": ["sub-a"]}
@@ -279,43 +282,21 @@ func TestChannelIsolationFixesF1ToF6(t *testing.T) {
 
 func TestChannelIsolationConfigDefaultOffAndRuleCRUD(t *testing.T) {
 	dir := setupIsolationFixture(t)
-	cfgPath := filepath.Join(dir, "config.toml")
 
-	// Without config.toml, isolation is unconfigured (off).
-	if err := os.Remove(cfgPath); err != nil {
-		t.Fatal(err)
-	}
+	// Without a registered config lookup, non-Engine isolation stays off by default.
+	SetChannelIsolationConfigLookup(nil)
 	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
-		t.Fatal("expected isolation to be off when config.toml is missing")
-	}
-
-	// Present but malformed config.toml fails closed (treats isolation as enabled) and logs a warning.
-	var logBuf bytes.Buffer
-	prevLogger := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
-	defer slog.SetDefault(prevLogger)
-	if err := os.WriteFile(cfgPath, []byte("[channel_isolation\nbroken ="), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
-		t.Fatal("expected isolation to fail closed (enabled) when config.toml fails to parse")
-	}
-	if !strings.Contains(logBuf.String(), "failed to parse") {
-		t.Fatalf("expected parse warning in slog output, got %q", logBuf.String())
-	}
-
-	// When config.toml exists without [channel_isolation], isolation stays off by default.
-	if err := os.WriteFile(cfgPath, []byte("language = \"zh\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
-		t.Fatal("expected isolation to be off by default when config.toml omits [channel_isolation]")
+		t.Fatal("expected isolation to be off when config lookup is nil")
 	}
 
 	// Explicit enabled = false keeps isolation off, even when CC_CHANNEL_ISOLATION overrides the rules path.
-	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = false\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	var mu sync.Mutex
+	enabled := false
+	installTestIsolationLookup(t, func(string) (bool, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		return true, enabled
+	})
 	if IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
 		t.Fatal("expected isolation to be off when enabled = false")
 	}
@@ -325,12 +306,25 @@ func TestChannelIsolationConfigDefaultOffAndRuleCRUD(t *testing.T) {
 	}
 
 	// Explicit enabled = true activates rules.
-	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mu.Lock()
+	enabled = true
+	mu.Unlock()
 	if !IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
 		t.Fatal("expected isolation to be active when enabled = true")
 	}
+
+	// Engine.SetChannelIsolationEnabled controls Engine checks directly without config lookup.
+	SetChannelIsolationConfigLookup(nil)
+	eng := &Engine{name: "sub-a", dataDir: dir}
+	eng.SetChannelIsolationEnabled(false)
+	if eng.isChatDenied("discord:9001", nil) {
+		t.Fatal("expected engine isolation to be off after SetChannelIsolationEnabled(false)")
+	}
+	eng.SetChannelIsolationEnabled(true)
+	if !eng.isChatDenied("discord:9001", nil) {
+		t.Fatal("expected engine isolation to be active after SetChannelIsolationEnabled(true)")
+	}
+	installTestIsolationLookup(t, func(string) (bool, bool) { return true, true })
 
 	// CRUD operations normalize, deduplicate, and persist rules.
 	rules, err := SetChannelIsolationRule(dir, "discord:9002", []string{"dsh:bot-x", "bot-y", "bot-x"})
@@ -412,10 +406,6 @@ func TestLoadChannelIsolatorCacheAndWorkspaceMigration(t *testing.T) {
 
 func TestDispatchMessageBlocksHeldMessageAfterIsolationEnabled(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := filepath.Join(dir, "config.toml")
-	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = false\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
 		"channels": {"discord:9001": {"deny_bots": ["sub-a"]}}
 	}`), 0o644); err != nil {
@@ -425,6 +415,7 @@ func TestDispatchMessageBlocksHeldMessageAfterIsolationEnabled(t *testing.T) {
 	e, a, p := newMidTurnEngine(t)
 	e.name = "sub-a"
 	e.dataDir = dir
+	e.SetChannelIsolationEnabled(false)
 	// Dead gate port + fallback "reply" forces Mentioned messages onto the mid-turn inject path if not blocked.
 	e.SetGate("http://127.0.0.1:1/decide", 50, "reply")
 	e.SetGateBurstWindow(60_000)
@@ -458,9 +449,7 @@ func TestDispatchMessageBlocksHeldMessageAfterIsolationEnabled(t *testing.T) {
 	}
 
 	// Enable isolation while the message is waiting in the burst timer.
-	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	e.SetChannelIsolationEnabled(true)
 
 	merged := releaseHeld(t, e, key)
 	e.releaseHeldMessage(p, merged)
@@ -473,5 +462,52 @@ func TestDispatchMessageBlocksHeldMessageAfterIsolationEnabled(t *testing.T) {
 	}
 	if sent := p.getSent(); len(sent) != 0 {
 		t.Fatalf("expected no platform reply/notice after isolation enabled, got %+v", sent)
+	}
+}
+
+func TestChannelIsolationOwnerChatGuardAndBacklogCount(t *testing.T) {
+	dir := setupIsolationFixture(t)
+	// A workspace channel in parents must not act as owner for another workspace.
+	wsNested := `{
+		"parents": {
+			"discord:9901": [{"name": "nested", "id": "9902"}],
+			"discord:9001": [{"name": "ws9", "id": "9901"}]
+		},
+		"handoffs": {}
+	}`
+	if err := os.WriteFile(filepath.Join(dir, teamWorkspaceFile), []byte(wsNested), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{
+		"channels": {
+			"discord:9001": {"deny_bots": ["sub-a"]},
+			"discord:9901": {"deny_bots": ["sub-a"]}
+		}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	teamWorkspaceStore.mu.Lock()
+	delete(teamWorkspaceStore.cache, teamWorkspacePath(dir))
+	teamWorkspaceStore.mu.Unlock()
+
+	iso := LoadChannelIsolator(dir)
+	if owner := iso.OwnerChat("discord:9902", nil); owner != "" {
+		t.Fatalf("expected workspace parent 9901 not to own 9902, got %q", owner)
+	}
+
+	items := []teamTaskBoardItem{
+		{ID: 1, Chat: "discord:9001", Backlog: "later", own: "discord:9001"},
+		{ID: 2, Chat: "discord:9001", SK: "discord:9901", Backlog: "later", own: "discord:9901", parent: "discord:9001"},
+		{ID: 3, Chat: "discord:8001", Backlog: "later", own: "discord:8001"},
+		{ID: 4, Chat: "discord:8001", WS: "discord:9901", Backlog: "later", own: "discord:9901", parent: "discord:8001"},
+	}
+	if got := teamTaskBoardBacklogCountFor(items, "discord:9001", "sub-a", iso); got != 0 {
+		t.Fatalf("denied bot backlog count on isolated chat = %d, want 0", got)
+	}
+	if got := teamTaskBoardBacklogCountFor(items, "discord:9001", "lead-b", iso); got != 2 {
+		t.Fatalf("allowed bot backlog count on isolated chat = %d, want 2", got)
+	}
+	if got := teamTaskBoardBacklogCountFor(items, "discord:9901", "lead-b", iso); got != 1 {
+		t.Fatalf("pooled workspace backlog count = %d, want 1 (historic SK isolated item excluded)", got)
 	}
 }
