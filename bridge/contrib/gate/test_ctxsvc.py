@@ -798,6 +798,9 @@ class PushSentence(unittest.TestCase):
     def test_one_sentence_picks_matching_whole_sentence(self):
         self.assertEqual(ctxsvc.one_sentence("- 第一句讲天气。第二句讲 rsi 调度。", "rsi 调度"), "第二句讲 rsi 调度。")
         self.assertEqual(ctxsvc.one_sentence("- 第一句讲天气。第二句讲 rsi 调度。"), "第一句讲天气。")
+        # 出处里的原话不单独当一句，跟着前面的事实（#2509）
+        self.assertEqual(ctxsvc.one_sentence("- 只批准清单里三项。（用户原话「哪些可以删，快一点」）", "哪些可以删，快一点"),
+                         "只批准清单里三项。（用户原话「哪些可以删，快一点」）")
 
 
 class Budget(unittest.TestCase):

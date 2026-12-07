@@ -138,14 +138,24 @@ def sentences(text):
     return [x for x in out if x.strip(_ENDS + " ")]
 
 
+# 附在事实后面的出处：「（用户原话「…」）」「用户原话「…」（日期）」「｜源：…」。单独一段不是一句，挑句时不参加比，跟着前面那句走（#2509：
+# 记的就是这句话的那行，出处里的原话和这轮的话字字相同，挑出来推的只有「（用户原话「哪些可以删，快一点」）」，事实被切掉了）
+_CITE = re.compile(r"^(?:[（(｜]|[^「」]{0,8}原话)")
+
+
 def one_sentence(line, need=""):
-    """这行里和 need 共享词最多的那一整句（同分取前面的）；没给 need 取第一句。"""
-    ss = sentences(scrub(_title(line)))
+    """这行里和 need 共享词最多的那一整句（同分取前面的），连同它后面的出处；没给 need 取第一句。"""
+    ss = []  # [句, 后面跟着的出处]
+    for x in sentences(scrub(_title(line))):
+        if ss and _CITE.match(x):
+            ss[-1][1] += x
+        else:
+            ss.append([x, ""])
     if not ss:
         return ""
     nt = set(search.toks(need)) if need else set()
-    best = max(range(len(ss)), key=lambda i: (len(nt & set(search.toks(ss[i]))), -i))
-    return ss[best]
+    best = max(range(len(ss)), key=lambda i: (len(nt & set(search.toks(ss[i][0]))), -i))
+    return "".join(ss[best])
 
 
 _bots_env = os.environ.get("GATE_WIKI_BOTS", "").strip()
@@ -962,13 +972,15 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
         hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
         _step("kept", hits, root)
-    shown_th = set()
+    near = {_plain_row(h[2]) for h in hits} if need else None  # 这轮判了相关的行：帖的结论在里面才附
+    shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
     for (rel, ln, line), weak in zip(hits, weak_of):  # 按首次出现排页
         th = _thread(rel, line, root)
         if th and th["tid"] in shown_th:
-            continue  # 同一帖的别的楼已经推过标题和最高分楼
+            more.append((rel, ln, line, th))  # 这帖已经推了一楼：这楼排到最后，五条没满才补上（_cap_pages）
+            continue
         if rel not in pages:
             if len(pages) == k + 1:  # 多留一页：只有旧说法被沉底、前五条不够时才用它补位
                 continue
@@ -976,7 +988,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         mark = cred(rel, ln, line, root)  # 【旧】/【未核】
         if th:
             shown_th.add(th["tid"])
-            rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need)]
+            rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need, near)]
             if rows:
                 line_of.setdefault(rows[0]["id"], line)
             for r in rows:  # 旧楼逐条排到最后，新的照常
@@ -1007,6 +1019,15 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     items = list(pages.items())
     if len(items) > k and not defer:  # 没有旧说法要沉底：多留的那页不推
         items = items[:k]
+    # 帖是按模块归的，一帖几十上百楼讲很多件事（#2509：446 楼的也有），只推一楼会丢掉同帖里对题的另一楼
+    for rel, ln, line, th in more if need else ():
+        it = next((it for r, it in items if r == rel), None)
+        mark = cred(rel, ln, line, root)
+        if it is None or "【旧】" in mark or _plain_row(th.get("conclusion") or "") == _plain_row(line):
+            continue
+        fold = FORUM.label(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root))
+        row = _row(rel, line, f"{ln}: {fold}{mark}{one_sentence(line, need) or _title(line)}{exp_tag(rel, line)}", root=root, ln=ln)
+        it["rows"].append(dict(row, more=True))
     if part is not None:  # 附原对话要翻会话文件，常拖过整轮时限：翻之前先存一份，到点送没附的（#2476）
         part["found"] = [_render(dict(copy.deepcopy(it), path=_shown(rel, root))) for rel, it in items]
     _attach_sources(items, line_of)
@@ -1091,9 +1112,15 @@ def _floor_line(cid):
     return None
 
 
-def _thread_rows(th, rel, root, hit=None, mark="", need=""):
+def _plain_row(line):
+    """去掉列表符、帖标注的原文：帖的 conclusion（forum_scores.scan 去过列表符）和 wiki 行对得上。"""
+    return re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", _bare(line)).strip()
+
+
+def _thread_rows(th, rel, root, hit=None, mark="", need="", near=None):
     """楼层帖推一行「帖标题：结论楼 [#编号]」（命中的不是结论楼再带「；另：命中那楼的一句」），没结论楼推「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
-    一句 = 那楼里和这轮的话最相关的整句（one_sentence，11-30 用户批准，推翻 11-23 只推标题）。别的页上的楼写出页路径。"""
+    一句 = 那楼里和这轮的话最相关的整句（one_sentence，11-30 用户批准，推翻 11-23 只推标题）。别的页上的楼写出页路径。
+    near = 这轮判了相关的行：结论楼不在里面就不附结论，只推命中那楼（#2509：帖按模块归，结论多半讲的是另一件事，没过相关判定就排在命中那句前面）；不给 = 照附。"""
     floors = {f["id"]: f for f in th["floors"]}
     found = [(f, _floor_line(f["id"])) for f in FORUM.floors_ranked(th)]
     found = [(f, x) for f, x in found if x and is_item(x[2]) and not FORUM.collapsed(f["id"])
@@ -1120,6 +1147,8 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
     # 没有结论楼的帖照旧推命中那楼的一句。
     said = one_sentence(line, need)
     conc = scrub(_title(th["conclusion"]), keep_path=True).strip() if th.get("conclusion") else ""
+    if near is not None and not f.get("conclusion") and _plain_row(th.get("conclusion") or "") not in near:
+        conc = ""
     if conc:
         said = conc if f.get("conclusion") or not said or said.rstrip(_ENDS) in conc else f"{conc.rstrip(_ENDS)}；另：{said}"
     body = title if not said or scrub(said).rstrip(_ENDS) == title.rstrip(_ENDS) else f"{title}：{said}"
@@ -2194,9 +2223,10 @@ def _cap_pages(items, own_paths):
     """两库的新条按各自已有排名轮流取；只有一个库时独占剩余额度。
     标了 weak 的行（match_wiki：和这轮的话不相关）照样占它轮到的名额，但不推、不记推过、不从后面补位。"""
     groups = [collections.deque(), collections.deque()]
-    for i, w in enumerate(items):
-        if _hit_page(w):
-            groups[w["path"] in own_paths].extend((i, r) for r in w["rows"])
+    for late in (False, True):  # more：同一帖补的楼，排在别的行（含经验）后面，五条没满才轮到
+        for i, w in enumerate(items):
+            if _hit_page(w):
+                groups[w["path"] in own_paths].extend((i, r) for r in w["rows"] if bool(r.get("more")) == late)
     selected = collections.defaultdict(list)
     left = TURN_ROWS
     while left and any(groups):
