@@ -14,7 +14,7 @@ lead 也带 ?bot=，也查她自己的；bot 为空或不在 bots.json 里只查
 
 POST /context {key, text, bot}  → {wiki: [{path, desc}]}，desc = 页描述 | 行号: 原文 | …（cc-connect 原样拼成「- path — desc」）
 """
-import collections, hashlib, json, math, os, re, sqlite3, sys, threading, time, urllib.parse, urllib.request
+import collections, copy, hashlib, json, math, os, re, sqlite3, sys, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
 try:
@@ -1319,8 +1319,8 @@ def _search_start(fn):
     return _search_pool.submit(run)
 
 
-def _search_wait(fut):
-    """等搜索那块到截止前 SEARCH_MARGIN 秒；没好就这轮不推它（线程自己跑完作废，没推的不记「推过」）。"""
+def _search_wait(fut, part):
+    """等搜索那块到截止前 SEARCH_MARGIN 秒；没好就推已经搜好的那部分（part），一段都没好才整块不推（线程自己跑完作废，没推的不记「推过」）。"""
     at = getattr(_deadline, "at", None)
     left = (at - time.time() - SEARCH_MARGIN) if at else CONTEXT_BUDGET
     b = getattr(_deadline, "blocks", None)
@@ -1328,8 +1328,8 @@ def _search_wait(fut):
         res, ms = fut.result(timeout=max(0.0, left))
     except Exception as e:
         if b is not None:
-            b["wiki"] = "drop" if type(e).__name__ in ("TimeoutError", "CancelledError") else "err"
-        return [], []
+            b["wiki"] = "part" if part.get("found") else "drop" if type(e).__name__ in ("TimeoutError", "CancelledError") else "err"
+        return part.get("found") or [], part.get("mine") or []
     if b is not None and ms >= BLOCK_LOG_MS:
         b["wiki"] = ms
     return res
@@ -1377,9 +1377,14 @@ def _context(req):
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
+    part = {}  # 搜索那块做完一段存一段：到点还没全做完，先送已经搜好的（#2476）
+
     def wiki_search():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+        found = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need)
+        part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
-        return with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need), tq, skip, prepared=True, need=need), mine
+        part["mine"] = mine
+        return with_lessons(found, tq, skip, prepared=True, need=need), mine
     sfut = _search_start(wiki_search) if hits else None
     notices = []
     # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
@@ -1387,7 +1392,7 @@ def _context(req):
             + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
             + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key))
     dec = _timed("decision", decision_items, text, key, notices)
-    found, mine = _search_wait(sfut) if sfut else ([], [])
+    found, mine = _search_wait(sfut, part) if sfut else ([], [])
     out = {"wiki": head + found + mine + dec
            + (_timed("forum", forum_items, tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
