@@ -861,3 +861,15 @@ func SupportedCLIs() []SupportedCLI {
 	}
 	return out
 }
+
+// CompleteProcessPATH appends the common install dirs (ExtraBinDirs, and on Windows the saved PATH) to
+// this process's own PATH, once, at bridge start. Everything the bridge starts inherits it: cron --exec
+// jobs, the Python lookup, hooks. A start with the short launchd default PATH (/usr/bin:/bin:/usr/sbin:/sbin,
+// the app opened from Finder or reopened by System Settings) otherwise lost ~/.local/bin, so a cron job
+// running `claude` failed with "No such file or directory" (#2539). Entries already on PATH keep winning.
+func CompleteProcessPATH() {
+	cur := os.Getenv("PATH")
+	if next := AppendPathDirs(cur, append(savedPathDirs(), ExtraBinDirs()...)...); next != cur {
+		_ = os.Setenv("PATH", next)
+	}
+}

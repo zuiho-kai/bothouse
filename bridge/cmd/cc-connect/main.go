@@ -379,6 +379,25 @@ func runMain() {
 
 	configPath := resolveConfigPath(rootOpts.configPath)
 
+	// #2539: opened as an app (Finder, Dock, or System Settings' "Quit & Reopen" after a privacy switch,
+	// which quits every bothouse and reopens one through LaunchServices) while the launchd service is
+	// installed: start the service and leave, so the bridge always runs with the service's PATH and log.
+	// Only for the default config; a --config start is someone's own instance.
+	if rootOpts.configPath == "" && !rootOpts.force {
+		if handed, herr := daemon.HandOffToService(); handed {
+			if herr != nil {
+				slog.Error("app launch: could not start the bothouse service; running here instead", "error", herr)
+			} else {
+				requestOpenWindowAtStart(configPath)
+				slog.Info("app launch: handed off to the bothouse service")
+				os.Exit(0)
+			}
+		}
+	}
+	// Every child (cron --exec, hooks, the Python lookup) inherits this PATH; a short launchd default must
+	// not hide ~/.local/bin and the other usual install dirs (#2539).
+	core.CompleteProcessPATH()
+
 	// Handle --force: kill any existing instance before we try to acquire the lock
 	if rootOpts.force {
 		if KillExistingInstance(configPath) {
