@@ -379,7 +379,7 @@ LAST_FRESH_SECS = 1800  # 来源：用户 2026-10-23 10:4x 对『多久内算正
 
 _addr_cache = {}  # (频道, 本条原文) → [建立时刻, Event, 结果, 正在对话的成员]（结果在 set() 之后不再改）
 # 用户在本频道正跟谁说话：最近一条用户消息落到谁头上（被 @、回复她、点名、或她接了没 @ 的话）
-_talk = {}  # 频道 → (成员 key, 时刻)
+_talk = {}  # 频道 → (成员 key 或 ADDR_EXTERNAL, 时刻)
 _addr_lock = threading.Lock()
 _dc = {"conn": None, "proxy": "", "token": None}
 _dc_lock = threading.Lock()
@@ -446,34 +446,48 @@ def _discord_proxy():
     return proxies.get("https") or proxies.get("all") or proxies.get("http") or ""
 
 
+def _recv_exact(sock, n):
+    """从流式 socket 完整读取 n 字节，避免 TCP 分段短读破坏 SOCKS5 协议边界。"""
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise OSError("socks5 unexpected eof")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
 def _socks5_connect(host, port, user, pwd, timeout):
     """标准库实现 SOCKS5 CONNECT 隧道到 discord.com:443，再包一层 TLS。"""
     sock = socket.create_connection((host, port), timeout=timeout)
     try:
         methods = b"\x00\x02" if user is not None else b"\x00"
         sock.sendall(bytes([5, len(methods)]) + methods)
-        rep = sock.recv(2)
-        if len(rep) < 2 or rep[0] != 5 or rep[1] == 0xFF:
+        rep = _recv_exact(sock, 2)
+        if rep[0] != 5 or rep[1] not in (0, 2) or (rep[1] == 2 and user is None):
             raise OSError("socks5 greeting failed")
         if rep[1] == 2:
             ub, pb = (user or "").encode(), (pwd or "").encode()
+            if len(ub) > 255 or len(pb) > 255:
+                raise OSError("socks5 credentials too long")
             sock.sendall(bytes([1, len(ub)]) + ub + bytes([len(pb)]) + pb)
-            auth = sock.recv(2)
-            if len(auth) < 2 or auth[1] != 0:
+            auth = _recv_exact(sock, 2)
+            if auth[0] != 1 or auth[1] != 0:
                 raise OSError("socks5 auth failed")
         sock.sendall(b"\x05\x01\x00\x03\x0bdiscord.com\x01\xbb")
-        hdr = sock.recv(4)
-        if len(hdr) < 4 or hdr[1] != 0:
-            raise OSError(f"socks5 connect failed: {hdr[1] if len(hdr) > 1 else 'eof'}")
+        hdr = _recv_exact(sock, 4)
+        if hdr[0] != 5 or hdr[1] != 0:
+            raise OSError(f"socks5 connect failed: {hdr[1]}")
         atyp = hdr[3]
         if atyp == 1:
-            sock.recv(4 + 2)
+            _recv_exact(sock, 4 + 2)
         elif atyp == 3:
-            ln = sock.recv(1)
-            if ln:
-                sock.recv(ln[0] + 2)
+            ln = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, ln + 2)
         elif atyp == 4:
-            sock.recv(16 + 2)
+            _recv_exact(sock, 16 + 2)
+        else:
+            raise OSError(f"socks5 invalid atyp: {atyp}")
         return ssl.create_default_context().wrap_socket(sock, server_hostname="discord.com")
     except Exception:
         sock.close()
@@ -481,6 +495,7 @@ def _socks5_connect(host, port, user, pwd, timeout):
 
 
 def _open_discord_conn(proxy, timeout):
+    """建立到 discord.com:443 的连接；支持直连、http:// CONNECT 隧道与 socks5:// / socks5h://，明确拒绝 https:// 等未实现代理协议。"""
     if not proxy:
         return http.client.HTTPSConnection("discord.com", timeout=timeout)
     u = urllib.parse.urlsplit(proxy)
@@ -491,15 +506,15 @@ def _open_discord_conn(proxy, timeout):
         pwd = urllib.parse.unquote(u.password or "") if u.username is not None else None
         conn.sock = _socks5_connect(u.hostname, u.port or 1080, user, pwd, timeout)
         return conn
-    if scheme in ("http", "https"):
-        conn = http.client.HTTPSConnection(u.hostname, u.port or (443 if scheme == "https" else 80), timeout=timeout)
+    if scheme == "http":
+        conn = http.client.HTTPSConnection(u.hostname, u.port or 80, timeout=timeout)
         headers = {}
         if u.username is not None:
             cred = f"{urllib.parse.unquote(u.username)}:{urllib.parse.unquote(u.password or '')}".encode()
             headers["Proxy-Authorization"] = "Basic " + base64.b64encode(cred).decode("ascii")
         conn.set_tunnel("discord.com", 443, headers=headers or None)
         return conn
-    return http.client.HTTPSConnection("discord.com", timeout=timeout)
+    raise OSError(f"unsupported discord proxy scheme: {scheme or proxy}")
 
 
 def _discord_get(path):
@@ -532,48 +547,29 @@ def _discord_get_sync(path):
             if rem <= 0:
                 return None
             fresh = _dc["conn"] is None
-            if fresh:
-                _dc["conn"] = _open_discord_conn(proxy, rem)
-            else:
-                _dc["conn"].timeout = rem
-                if getattr(_dc["conn"], "sock", None) is not None:
-                    _dc["conn"].sock.settimeout(rem)
             try:
+                if fresh:
+                    _dc["conn"] = _open_discord_conn(proxy, rem)
+                else:
+                    _dc["conn"].timeout = rem
+                    if getattr(_dc["conn"], "sock", None) is not None:
+                        _dc["conn"].sock.settimeout(rem)
                 _dc["conn"].request("GET", "/api/v10" + path, headers={"Authorization": "Bot " + tok, "User-Agent": "DiscordBot (bothouse-gate, 1)"})
                 r = _dc["conn"].getresponse()
                 body = r.read()
                 return json.loads(body) if r.status == 200 else None
             except Exception:
-                try:
-                    _dc["conn"].close()
-                except Exception:
-                    pass
+                if _dc["conn"] is not None:
+                    try:
+                        _dc["conn"].close()
+                    except Exception:
+                        pass
                 _dc["conn"] = None
                 if fresh:
                     return None
     finally:
         _dc_lock.release()
     return None
-
-
-def _discord_prewarm():
-    """启动时预建立到 Discord 的连接（走配置的代理），避免首条消息撞冷握手超时。"""
-    if not _discord_token():
-        return
-    if not _dc_lock.acquire(timeout=DISCORD_DEADLINE):
-        return
-    try:
-        if _dc["conn"] is None:
-            proxy = _discord_proxy()
-            _dc["proxy"] = proxy
-            conn = _open_discord_conn(proxy, DISCORD_DEADLINE)
-            if conn.sock is None:
-                conn.connect()
-            _dc["conn"] = conn
-    except Exception:
-        _dc["conn"] = None
-    finally:
-        _dc_lock.release()
 
 
 def _bot_key(user):
@@ -836,7 +832,11 @@ def _talking(chat, now, msgs=()):
             if age is None or a < age:
                 age, k = a, w
             break
-    if k is None or age > LAST_FRESH_SECS or not team_online(k, chat):
+    if k is None or age > LAST_FRESH_SECS:
+        return None
+    if k is ADDR_EXTERNAL:
+        return ADDR_EXTERNAL
+    if not team_online(k, chat):
         return None
     return k
 
@@ -844,49 +844,56 @@ def _talking(chat, now, msgs=()):
 def route(req, bot=""):
     if datadir.is_chat_denied(bot, req.get("session_key") or ""):
         return "context", "rule: channel isolated", None
-    action, reason, sc = _route(req, bot)
+    action, reason, sc, addr = _route_decision(req, bot)
     p = _key_part(req)
-    # 只记「用户在跟她说」的：@ / 回复 / 点名她，或 jev 判给她。主角色按「攒满 / 提问 / 模型」接的话不算（bot 之间的 @ 也不算）
+    chat = _chat(req.get("session_key"))
+    # 只记「用户在跟她说」的：@ / 回复 / 点名她，或 jev 判给她；外部 AI 对话同样写回状态，避免后续历史失败时回退到旧团队成员
     if action in ("reply", "abort", "insert") and not p["from_bot"] and (user_addressed(p, bot) or ": 判给我；" in reason):
-        _talk[_chat(req.get("session_key"))] = (bot, time.time())
+        _talk[chat] = (bot, time.time())
+    elif addr is ADDR_EXTERNAL and not p["from_bot"]:
+        _talk[chat] = (ADDR_EXTERNAL, time.time())
     return action, reason, sc
 
 
 def _route(req, bot=""):
     """用户切换主角色的那句先处理（lead.py）；再判没 @ 的消息归谁（addressee）；其余按当前主角色分流：主角色走主的规则，其他成员走 sub 的规则。"""
+    return _route_decision(req, bot)[:3]
+
+
+def _route_decision(req, bot=""):
     to, own = split_reply((req.get("content") or "").strip())
     target = lead.parse(req, own, bot, to)
     if target is not None:
         lead.set_lead(target)
         if bot == target:
-            return "reply", f"rule: 用户把主角色切到{lead.NAME[target]}", None
-        return "context", f"rule: 用户把主角色切到{lead.NAME[target]}，不是我", None
+            return "reply", f"rule: 用户把主角色切到{lead.NAME[target]}", None, None
+        return "context", f"rule: 用户把主角色切到{lead.NAME[target]}，不是我", None, None
     addr, why, asc = addressee(req, bot)
     called = addr is not None and bot != addr and _called_in_burst(req, bot)
     if called:  # 连发前面有条叫的是她：按她自己的规则
         target_name = "外部AI或他人" if addr is ADDR_EXTERNAL else lead.NAME[addr]
         addr, why = None, f"{why}: 判给{target_name}，但连发里叫了我"
     if addr is ADDR_EXTERNAL:
-        return "context", why, asc
+        return "context", why, asc, ADDR_EXTERNAL
     # #827 用户 2026-11-16 23:4x「一个新的话题默认主bot。接着聊就是和你聊的那个bot接」：没 @ 的话 jev 没判给谁
     # （看不出 / 新话题 / 收件人不在线 / 超时又没人在对话）就归主角色，其他成员只收；以前忙着的 sub 会按 SUB_PROMPT 插话
     if why and addr is None and not called and bot != lead.current():
-        return "context", f"{why}；新话题归主角色", asc
+        return "context", f"{why}；新话题归主角色", asc, None
     if addr is not None:
         if bot != addr:
-            return "context", f"{why}: 判给{lead.NAME[addr]}", asc
+            return "context", f"{why}: 判给{lead.NAME[addr]}", asc, addr
         _set_task(req, bot, own)
         if req.get("busy") and STOP_WORDS.fullmatch(own):  # 判给她且她正忙、整句是停止词：直接打断，不调模型（下面 model=False 会回 reply，打断不了）
-            return "abort", f"{why}: 判给我；rule: 停止词", asc
+            return "abort", f"{why}: 判给我；rule: 停止词", asc, addr
         # 收件人只跑主角色那套的规则部分，不再串一次 judge：jev 已判给她，再打分要多等一次模型，
         # 加上拉历史和 jev 会超过 cc-connect 的 gate_timeout_ms（默认 3000ms），兜底成 context 就没人回了
         action, reason, sc = _decide_lead(req, bot, model=False)
         if action == "reply" and req.get("busy") and own:  # 忙时判给她：同 decide_sub 按意思定打断/插话（多一次打分，只在忙时）
             action, bwhy, sc = busy_action(req, bot, own, addressed=True)
             reason = f"{reason}；{bwhy}"
-        return action, f"{why}: 判给我；{reason}", sc or asc
+        return action, f"{why}: 判给我；{reason}", sc or asc, addr
     action, reason, sc = decide(req, bot) if bot == lead.current() else decide_sub(req, bot)
-    return action, (f"{why}；{reason}" if why else reason), sc or asc
+    return action, (f"{why}；{reason}" if why else reason), sc or asc, None
 
 
 def decide(req, me=""):
@@ -1093,7 +1100,6 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=ctxsvc.prewarm, daemon=True).start()
-    threading.Thread(target=_discord_prewarm, daemon=True).start()
     if SCORER_KIND != "none":
         try:
             judge("你好", False, [])  # warm up (first forward compiles kernels / first remote call)

@@ -890,7 +890,11 @@ class ExternalBotRouting(Base):
         ext = gate._ExternalBot("外部助手")
         self.history([(10, ext, [], "好的")])
         other_idx = len(gate.lead.KEYS) + 1
-        gate.addr_task = types.SimpleNamespace(score=lambda *a, **k: SC(other_idx, len(gate.lead.KEYS) + 2))
+        gate.addr_task = types.SimpleNamespace(
+            score=lambda *a, **k: types.SimpleNamespace(
+                choice=other_idx, probs=[], option_mass=1, logprobs=[], cached_tokens=0
+            )
+        )
         self.clear()
         a, why, _ = gate.route({"content": "看下\n接着问外部", "mentioned": True, "session_key": CHAT,
                                 "parts": [{"content": "看下", "mentioned": True}, {"content": "接着问外部", "mentioned": False}]}, "coder")
@@ -899,6 +903,87 @@ class ExternalBotRouting(Base):
         a2, why2, _ = gate.route({"content": "码农，看下\n接着问外部", "mentioned": False, "session_key": CHAT,
                                   "parts": [{"content": "码农，看下", "mentioned": False}, {"content": "接着问外部", "mentioned": False}]}, "coder")
         self.assertEqual(a2, "reply", why2)
+
+    def test_external_recipient_persists_across_history_and_scorer_failure(self):
+        import http.client
+        from http.server import ThreadingHTTPServer
+
+        ext = gate._ExternalBot("外部助手")
+        gate._talk[CHAT] = ("", time.time() - 120)
+        self.history([(10, ext, [], "我先帮你查一下")])
+        other_idx = len(gate.lead.KEYS) + 1
+        saved_tier_of = gate.tier_of
+        saved_scorer_kind = gate.SCORER_KIND
+        gate.tier_of = lambda *a, **k: (None, "", None)
+        gate.SCORER_KIND = "fake"
+        gate.addr_task = types.SimpleNamespace(
+            score=lambda *a, **k: types.SimpleNamespace(
+                choice=other_idx, probs=[], option_mass=1, logprobs=[], cached_tokens=0
+            )
+        )
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), gate.H)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        port = server.server_address[1]
+
+        def post(content, mentioned=False):
+            cli = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                cli.request("POST", "/decide",
+                            body=json.dumps({"content": content, "mentioned": mentioned, "session_key": CHAT}),
+                            headers={"Content-Type": "application/json"})
+                resp = cli.getresponse()
+                return resp.status, json.loads(resp.read())
+            finally:
+                cli.close()
+
+        try:
+            st1, body1 = post("怎么协作？")
+            self.assertEqual(st1, 200)
+            self.assertEqual(body1["action"], "context", body1)
+            self.assertIs(gate._talk[CHAT][0], gate.ADDR_EXTERNAL)
+
+            # 历史拉取失败且打分超时：不能回退到更早的本机角色
+            self.history([])
+            gate.addr_task = types.SimpleNamespace(score=lambda *a, **k: (_ for _ in ()).throw(TimeoutError("isolated timeout")))
+            st2, body2 = post("需要加白名单吗？")
+            self.assertEqual(st2, 200)
+            self.assertEqual(body2["action"], "context", body2)
+            self.assertIn("当前在和外部AI对话", body2["reason"])
+
+            # 全员路由仍保持静默，显式 @ 本机角色依旧优先响应并更新对话对象
+            r = self.all_route("还要开什么权限？")
+            self.assertEqual(set(r.values()), {"context"}, r)
+
+            st3, body3 = post("帮我看下这个", mentioned=True)
+            self.assertEqual(st3, 200)
+            self.assertEqual(body3["action"], "reply", body3)
+            self.assertEqual(gate._talk[CHAT][0], "")
+        finally:
+            server.shutdown()
+            worker.join(timeout=5)
+            server.server_close()
+            gate.tier_of = saved_tier_of
+            gate.SCORER_KIND = saved_scorer_kind
+
+    def test_empty_history_with_working_scorer_receives_persisted_external_hint(self):
+        ext = gate._ExternalBot("外部助手")
+        gate._talk[CHAT] = ("", time.time() - 120)
+        self.history([(10, ext, [], "我来处理")])
+        other_idx = len(gate.lead.KEYS) + 1
+        seen = []
+
+        def score(text, **k):
+            seen.append(text)
+            return SC(other_idx, len(gate.lead.KEYS) + 2)
+
+        gate.addr_task = types.SimpleNamespace(score=score)
+        self.assertEqual(set(self.all_route("下一步怎么做？").values()), {"context"})
+        self.history([])
+        self.assertEqual(set(self.all_route("大概多久好？").values()), {"context"})
+        self.assertEqual(len(seen), 2)
+        self.assertIn("最后一位说话的 AI：外部AI（非本团队成员）", seen[1])
 
 
 class DiscordProxyAndTimeout(unittest.TestCase):
@@ -1002,6 +1087,128 @@ proxy_password = "p1"
             srv.close()
         self.assertEqual(seen[0], b"\x05\x01\x00")
         self.assertEqual(seen[1], b"\x05\x01\x00\x03\x0bdiscord.com\x01\xbb")
+
+    def test_https_proxy_rejected_without_plaintext_connect(self):
+        import socket
+        srv = socket.socket()
+        srv.settimeout(0.1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        accepted = []
+        stop = threading.Event()
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    c, _ = srv.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                accepted.append(c.recv(1024))
+                c.close()
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        try:
+            with self.assertRaises(OSError):
+                gate._open_discord_conn(f"https://u1:p1@127.0.0.1:{port}", 1.0)
+
+            toml = f"""
+[[projects]]
+name = "coordinator"
+[[projects.platforms]]
+type = "discord"
+[projects.platforms.options]
+token = "bot-tok"
+proxy = "https://127.0.0.1:{port}"
+proxy_username = "u1"
+proxy_password = "p1"
+"""
+            saved = {m: sys.modules.get(m) for m in ("gate", "lead", "ctxsvc")}
+            try:
+                g = load_gate(config_toml=toml)
+                self.assertIsNone(g._discord_get_sync("/channels/1/messages?limit=1"))
+            finally:
+                for m, mod in saved.items():
+                    if mod is None:
+                        sys.modules.pop(m, None)
+                    else:
+                        sys.modules[m] = mod
+        finally:
+            stop.set()
+            t.join(2)
+            srv.close()
+        self.assertEqual(accepted, [])
+
+    def test_socks5_fragmented_handshake_succeeds_across_atyp(self):
+        import socket
+        import ssl
+
+        cases = [
+            (None, None, b"\x05\x00", None, b"\x05\x00\x00\x01\x7f\x00\x00\x01\x01\xbb"),
+            ("u1", "p1", b"\x05\x02", b"\x01\x00", b"\x05\x00\x00\x03\x07example\x01\xbb"),
+            (None, None, b"\x05\x00", None, b"\x05\x00\x00\x04" + b"\x00" * 16 + b"\x01\xbb"),
+        ]
+        for user, pwd, greeting, auth_reply, connect_reply in cases:
+            with self.subTest(user=user, atyp=connect_reply[3]):
+                srv = socket.socket()
+                srv.settimeout(3)
+                srv.bind(("127.0.0.1", 0))
+                srv.listen(1)
+                port = srv.getsockname()[1]
+                seen = []
+
+                def serve(s=srv, g_rep=greeting, a_rep=auth_reply, c_rep=connect_reply):
+                    c, _ = s.accept()
+                    try:
+                        seen.append(c.recv(64))
+                        for b in g_rep:
+                            c.sendall(bytes([b]))
+                            time.sleep(0.002)
+                        if a_rep is not None:
+                            seen.append(c.recv(64))
+                            for b in a_rep:
+                                c.sendall(bytes([b]))
+                                time.sleep(0.002)
+                        seen.append(c.recv(64))
+                        for b in c_rep:
+                            c.sendall(bytes([b]))
+                            time.sleep(0.002)
+                        # 验证客户端完整消费了 SOCKS5 bound address，不会把残余字节留给 TLS
+                        c.sendall(b"TLS_READY")
+                        c.shutdown(socket.SHUT_WR)
+                    finally:
+                        c.close()
+
+                t = threading.Thread(target=serve, daemon=True)
+                t.start()
+                captured = []
+
+                class FakeCtx:
+                    def wrap_socket(self, sock, server_hostname=None):
+                        captured.append((server_hostname, sock.recv(64)))
+                        return sock
+
+                old_ctx = gate.ssl.create_default_context
+                gate.ssl.create_default_context = lambda *a, **k: FakeCtx()
+                try:
+                    proxy = f"socks5://{user}:{pwd}@127.0.0.1:{port}" if user is not None else f"socks5://127.0.0.1:{port}"
+                    conn = gate._open_discord_conn(proxy, 2.0)
+                    conn.sock.close()
+                finally:
+                    gate.ssl.create_default_context = old_ctx
+                    t.join(2)
+                    srv.close()
+                self.assertEqual(captured, [("discord.com", b"TLS_READY")])
+                if user is not None:
+                    self.assertEqual(seen[0], b"\x05\x02\x00\x02")
+                    self.assertEqual(seen[1], b"\x01\x02u1\x02p1")
+                    self.assertEqual(seen[2], b"\x05\x01\x00\x03\x0bdiscord.com\x01\xbb")
+                else:
+                    self.assertEqual(seen[0], b"\x05\x01\x00")
+                    self.assertEqual(seen[1], b"\x05\x01\x00\x03\x0bdiscord.com\x01\xbb")
 
     def test_retry_does_not_exceed_discord_deadline(self):
         old_deadline = gate.DISCORD_DEADLINE
