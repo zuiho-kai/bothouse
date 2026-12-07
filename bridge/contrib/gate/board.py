@@ -905,7 +905,6 @@ def progress(nid):
             return False
         hit["progress_at"] = time.time()
         _write(cur)
-    schedule_stale_check(hit)
     return True
 
 
@@ -1576,28 +1575,6 @@ def _timer_command(windows=None):
     if os.environ.get("BOARD_PR_REPO"):
         env.append(f"BOARD_PR_REPO={shlex.quote(os.environ['BOARD_PR_REPO'])}")
     return f"env {' '.join(env)} {shlex.quote(sys.executable)} {shlex.quote(script)} refresh"
-
-
-def schedule_stale_check(it, delay="60m"):
-    if not it.get("ws") or not _cc_bin() or not it.get("sk"):
-        return
-    # #2052：每次 ws-up 报进度都挂一个，#2051 同时挂了 4 个。同一件只留一个：先撤上一个再挂，id 记在 stale_timer。
-    command = _timer_command()
-    _del_timer(it.get("stale_timer"))
-    r = subprocess.run([_cc_bin(), "timer", "add", "--session-key", it["sk"], "--delay", delay,
-                        "--exec", command, "--mute", "--desc", f"检查任务 #{it['id']} 是否停滞"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if r.returncode:
-        print(f"board: #{it['id']} 自动停滞检查未安排：{r.stderr.strip()[:200]}", file=sys.stderr)
-        return
-    m = TIMER_ID_RE.search(r.stdout)
-    if m:
-        with _locked():
-            cur = _read_locked()
-            hit = next((i for i in cur if i["id"] == it["id"]), None)
-            if hit is not None:
-                hit["stale_timer"] = m.group(1)
-                _write(cur)
 
 
 # 兜底定时器（用户 2026-10-29「他那边返回给你的时候，这个定时任务自动删了，你那边还是要有个定时任务，防止说他那边超时」）：
@@ -2725,7 +2702,7 @@ def take_back(nid):
 
 def schedule_prune_check(it):
     """暂停时挂两个定时跑 board refresh：PR 合/关满 PRUNE_PR_AFTER、闲置满门槛（③）各一个，没人动板也会收（方案二审第 C 条）。
-    不要求条目绑工作区（schedule_stale_check 要 ws，暂停时 ws 已解绑）；只要有桥和条目所在频道的会话 key（sk），
+    不要求条目绑工作区（暂停时 ws 已解绑）；只要有桥和条目所在频道的会话 key（sk），
     没有就跳过，靠每次 board 命令顺带清理兜底。挂失败只写 stderr，不拦 pause。到点晚一分钟跑，免得正好卡在门槛前。"""
     cc, sk = _cc_bin(), it.get("sk")
     if not prune_on() or not cc or not sk or _asking(it):

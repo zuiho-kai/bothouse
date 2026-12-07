@@ -129,23 +129,6 @@ class Board(unittest.TestCase):
         self.assertLessEqual(it["wait_until"], int(__import__("time").time()))
         self.assertNotIn("wait_task", it)
 
-    def test_stale_check_keeps_one_timer(self):
-        # #2052：每次报进度都挂一个「是否停滞」，同一件只留最新的一个
-        cli("add", "活", "~/n.md", "在做", "工作区1")
-        cur = board._read()
-        cur[0]["ws"], cur[0]["sk"] = "discord:ws1", "discord:ws1"
-        board._write(cur)
-        dels = []
-        orig = board._del_timer
-        board._del_timer = dels.append
-        try:
-            board.progress(cur[0]["id"])
-            board.progress(cur[0]["id"])
-        finally:
-            board._del_timer = orig
-        self.assertEqual(board._read()[0]["stale_timer"], "t-test")
-        self.assertEqual(dels, [None, "t-test"])
-
     def test_wait_stop(self):
         # #1972：到点重试是配置错（记的模型不在列表）就停：撤 wait_until，不再是等外部，条目留暂停
         self.assertEqual(cli("add", "PR9977 验证", "~/n.md", "在做", "工作区1"), (0, "#1"))
