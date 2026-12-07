@@ -235,6 +235,41 @@ class WsUpTest(unittest.TestCase):
         row = json.loads((team / "board.jsonl").read_text(encoding="utf-8").splitlines()[0])
         self.assertEqual(row["ask"]["title"], "Grok 每小时那条定时消息老是超时。")
 
+    def test_ask_user_runs_revert_gate_before_sending(self):
+        """#2469 用户 12-07「这种傻逼问题之后自己修」：14:47「要不要把被测试改脏的桥配置恢复原样」经 --ask-user 先发到了频道，
+        收尾检查才判出能撤回。发出前过同一个判断：能撤回的不发；真要用户点头的（往配置加用户没要的新角色）照发。"""
+        self._ask_board()
+        ask = "问题：要不要把被测试改过的配置恢复原样？\n背景：测试改了配置\n选项与推荐：\n推荐：恢复\n自验：无"
+        r = self.run_tool("ws-up", ask, "--ask", key="test:900")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.calls.unlink()
+        verdict = self.tmp / "verdict"
+        fake = self.tmp / "bin" / "claude"  # 假判断模型：读 verdict 文件，回 claude -p --output-format json 的样子
+        fake.write_text(f"#!{sys.executable}\nimport json,sys\nsys.stdin.read()\n"
+                        f"v=open({str(verdict)!r}).read().strip()\n"
+                        "print(json.dumps({'result': json.dumps({'verdict': v, 'question': '要不要恢复配置', "
+                        "'answer': '自己按备份撤回测试写进去的几处', 'basis': '测试误改，能改回'}, ensure_ascii=False), "
+                        "'total_cost_usd': 0}))\n")
+        fake.chmod(0o755)
+        restore = ("主角色被自动换掉那件，原因查到了。\n另一个工作区测试没隔离干净，改了你的桥配置。\n"
+                   "做法一：用备份原样盖回去。\n做法二：配置不动。\n推荐做法一。")
+        verdict.write_text("reversible")
+        r = self.run_tool("ws-forward", "--id", "7", "--ask-user", "权限", restore, key="test:100")
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("这事能撤回", r.stderr)
+        self.assertEqual([c for c in self.timers() if c[0] == "send"], [], "能撤回的提问不该发到用户频道")
+        # 判断器漏了：话里写明为什么撤不回，照发
+        r = self.run_tool("ws-forward", "--id", "7", "--ask-user", "权限", restore + "\n这一步撤不回：会删掉你刚加的角色。",
+                          key="test:100")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.calls.unlink()
+        new_role = ("你要的出图队友。\n要往桥配置里加一个新角色，连到频道里说话。\n"
+                    "做法一：新加。\n做法二：先不加。\n推荐做法一。")
+        verdict.write_text("pass")
+        r = self.run_tool("ws-forward", "--id", "7", "--ask-user", "权限", new_role, key="test:100")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue([c for c in self.timers() if c[0] == "send"], "真要用户点头的照发")
+
     def test_internal_ask_goes_to_lead_never_user(self):
         """#1827：任务状态转不过去（paused → failed）这类桥内部问题只给主角色处理，转用户被拒。"""
         self._ask_board()
