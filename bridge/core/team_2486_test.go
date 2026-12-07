@@ -23,7 +23,7 @@ func TestUnownedItemIsStuckNotLive(t *testing.T) {
 	}
 }
 
-// #2486: items waiting on the lead reach that chat's lead in one turn, once a day.
+// #2486: items waiting on the lead reach that chat's lead in one turn, each once a day.
 func TestLeadWaitsWakeOncePerDay(t *testing.T) {
 	calls := captureLeadAutowake(t)
 	now := time.Date(2026, 12, 7, 16, 0, 0, 0, time.Local)
@@ -40,8 +40,16 @@ func TestLeadWaitsWakeOncePerDay(t *testing.T) {
 	if len(*calls) != 1 || !strings.Contains((*calls)[0].prompt, "#2167") || !strings.Contains((*calls)[0].prompt, "#2373") || strings.Contains((*calls)[0].prompt, "#2467") {
 		t.Fatalf("calls %+v", *calls)
 	}
-	wakeLeadWaits(e, st, items, now.Add(25*time.Hour))
-	if len(*calls) != 2 {
+	fresh := a
+	fresh.ID = 2500
+	items = append(items, fresh) // a second one the same day is named at once, not tomorrow
+	wakeLeadWaits(e, st, items, now.Add(2*time.Hour))
+	wakeLeadWaits(e, st, items, now.Add(3*time.Hour))
+	if len(*calls) != 2 || !strings.Contains((*calls)[1].prompt, "#2500") {
+		t.Fatalf("new the same day: %+v", *calls)
+	}
+	wakeLeadWaits(e, st, items, now.Add(27*time.Hour))
+	if len(*calls) != 3 {
 		t.Fatalf("next day: %d calls", len(*calls))
 	}
 }
