@@ -947,10 +947,20 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     else:
         hits = [h for h in _timed("recall" + sfx, find, top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
     heads = idx.heads() if hasattr(idx, "heads") else {}
+    sc0, _ = idx.scores(q) if hasattr(idx, "scores") else ({}, set())
+    fresh = {}
+    if hasattr(idx, "fresh_rep"):
+        for rel in {h[0] for h in hits}:
+            i = idx.fresh_rep(rel, sc0)
+            if i is not None:
+                fresh[rel] = i
+    fresh_line = {rel: idx.lines[i][:2] for rel, i in fresh.items()}
 
-    def ctx_line(h):  # 重排/判相关看「页 description：这一楼」：整页在讲这件事、这一楼没重复题面词时也能判对（#2542）
+    def ctx_line(h):  # 今天/昨天的结果行看页说明（#2542）；别的行仍看帖标题，别让页说明把同页原命中行判掉（#2546）
         desc = idx.desc.get(h[0], "")
-        return _with_head(desc, h[2]) if desc else _with_head(heads.get((h[0], h[1]), ""), h[2])
+        if desc and fresh_line.get(h[0]) == (h[0], h[1]):
+            return _with_head(desc, h[2])
+        return _with_head(heads.get((h[0], h[1]), ""), h[2])
 
     _step("found", hits, root)
     hits = ce_sort(q, hits, ctx_line)
@@ -964,13 +974,6 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     # 不然它们占着 RERANK_ENOUGH 的名额，判够了数后面对题的行就没机会判（11-30 查「h3 生视频」：前两名是历史节的旧行）
     hits = [h for h in hits if not (in_history(h[0], h[1], root) or (FORUM and FORUM.collapsed(
         FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
-    sc0, _ = idx.scores(q) if hasattr(idx, "scores") else ({}, set())
-    fresh = {}
-    if hasattr(idx, "fresh_rep"):
-        for rel in {h[0] for h in hits}:
-            i = idx.fresh_rep(rel, sc0)
-            if i is not None:
-                fresh[rel] = i
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
         ensure = {(idx.lines[i][0], idx.lines[i][1]) for i in fresh.values()}
@@ -2255,11 +2258,15 @@ def _cap_pages(items, own_paths):
             if _hit_page(w):
                 groups[w["path"] in own_paths].extend((i, r) for r in w["rows"] if bool(r.get("more")) == late)
     selected = collections.defaultdict(list)
+    seen = set()
     left = TURN_ROWS
     while left and any(groups):
         for group in groups:
             if left and group:
                 i, row = group.popleft()
+                if row.get("id") in seen:  # 同一行（同页同内容）不重复推、不占名额（#2546）
+                    continue
+                seen.add(row.get("id"))
                 if not row.get("weak"):
                     selected[i].append(row)
                 left -= 1
