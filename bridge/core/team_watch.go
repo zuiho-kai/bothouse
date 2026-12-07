@@ -137,6 +137,9 @@ type handoffWatch struct {
 	// watches whose turn-end wake was armed again after the restart (rearmIdleWakes).
 	started time.Time
 	rearmed map[string]bool
+	// round: while tick runs, the posts to each owner chat, sent as one post per chat at its end
+	// (#2510: a chat is followed as a whole). nil outside a tick: sendOwner posts at once.
+	round map[string]*watchRoundPost
 }
 
 func newHandoffWatch(e *Engine) *handoffWatch {
@@ -419,11 +422,17 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 	if w.rearmIdleWakes(idle) {
 		next = now.Add(watchRearmRetry) // a platform is not connected yet: look again soon
 	}
+	if len(due) == 0 {
+		return next
+	}
+	w.round = map[string]*watchRoundPost{}
 	for _, d := range due {
 		if n := w.check(d, now); !n.IsZero() && (next.IsZero() || n.Before(next)) {
 			next = n
 		}
 	}
+	w.flushRound()
+	w.alignRounds(due, now)
 	return next
 }
 
@@ -895,6 +904,15 @@ func (w *handoffWatch) sendOwner(p Platform, h TeamHandoff, text string) error {
 	if err != nil {
 		slog.Error("team watch: no owner chat for the task; notice not posted", "handoff", h.Title, "board", h.Board, "error", err)
 		return err
+	}
+	if w.round != nil {
+		r := w.round[owner]
+		if r == nil {
+			r = &watchRoundPost{p: p}
+			w.round[owner] = r
+		}
+		r.texts = append(r.texts, text)
+		return nil
 	}
 	return w.send(p, owner, text)
 }

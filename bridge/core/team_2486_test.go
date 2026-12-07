@@ -35,20 +35,20 @@ func TestLeadWaitsWakeOncePerDay(t *testing.T) {
 	ordered.ID, ordered.PauseWhy = 2467, "用户 14:44：先别做，等用户"
 	e, st := &Engine{}, &teamChatState{}
 	items := []teamTaskBoardItem{a, b, ordered}
-	wakeLeadWaits(e, st, items, now)
-	wakeLeadWaits(e, st, items, now.Add(time.Hour))
+	wakeLeadRound(e, st, items, now)
+	wakeLeadRound(e, st, items, now.Add(time.Hour))
 	if len(*calls) != 1 || !strings.Contains((*calls)[0].prompt, "#2167") || !strings.Contains((*calls)[0].prompt, "#2373") || strings.Contains((*calls)[0].prompt, "#2467") {
 		t.Fatalf("calls %+v", *calls)
 	}
 	fresh := a
 	fresh.ID = 2500
 	items = append(items, fresh) // a second one the same day is named at once, not tomorrow
-	wakeLeadWaits(e, st, items, now.Add(2*time.Hour))
-	wakeLeadWaits(e, st, items, now.Add(3*time.Hour))
+	wakeLeadRound(e, st, items, now.Add(2*time.Hour))
+	wakeLeadRound(e, st, items, now.Add(3*time.Hour))
 	if len(*calls) != 2 || !strings.Contains((*calls)[1].prompt, "#2500") {
 		t.Fatalf("new the same day: %+v", *calls)
 	}
-	wakeLeadWaits(e, st, items, now.Add(27*time.Hour))
+	wakeLeadRound(e, st, items, now.Add(27*time.Hour))
 	if len(*calls) != 3 {
 		t.Fatalf("next day: %d calls", len(*calls))
 	}
