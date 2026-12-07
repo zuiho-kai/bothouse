@@ -95,8 +95,9 @@ func TestHandoffTurnMessagesBelongToTask(t *testing.T) {
 
 // #2386 (12-05 16:15): 彩虹猫, not the lead, handed #2346 to a workspace from her channel. The user
 // asked 「什么进度」 in reply to the task's message, she answered, and the user replied to her answer
-// with a new request. That answer belongs to the work (chain), and her engine — the dispatcher,
-// not the lead — hands the reply to the workspace. The lead's engine does not forward it twice.
+// with a new request. That answer is tied to the work (chain) as a free chat reply; since #2513 a
+// reply to it is not forwarded on its own (her engine, the dispatcher, judges with the work's
+// background). The lead's engine does not forward it either.
 func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	newEngine := func(name string, isLead bool) (*Engine, *replyRecPlatform, string, string) {
 		p := &replyRecPlatform{exitTestPlatform: &exitTestPlatform{inputTestPlatform: inputTestPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}}}}
@@ -137,7 +138,7 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	if ask.Reference.task == nil || ask.Reference.task.board != 7 {
 		t.Fatalf("reply to the task message not tied: %+v", ask.Reference.task)
 	}
-	rc := e.recordReplyTask(p, "chat1", e.replyTaskBoard(ask.MessageID))
+	rc := recordTalkReplyTask(e, p, "chat1", e.replyTaskBoard(ask.MessageID))
 	if err := p.Send(context.Background(), rc, "正在真机上跑着"); err != nil {
 		t.Fatal(err)
 	}
@@ -145,17 +146,23 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 		t.Fatalf("her progress answer tied to board %d, want 7", got)
 	}
 
-	// The user replies to her answer: handed to the workspace by her engine.
+	// The user replies to her answer. It is a free chat reply that may speak of other work too
+	// (#2513), so it is not handed over on its own: she gets the work's background and judges.
 	_ = os.Remove(args)
 	m := &Message{Platform: "discord", ChannelID: "chat1", MessageID: "u-new", UserName: "瑞凤", Content: "第二十题特征是什么，sub定位一下",
 		Reference: &MessageReference{ID: "sent-1"}}
 	e.noteReplyTaskOf(m)
 	e.forwardReplyToWorkspace(p, m)
-	raw, _ := os.ReadFile(args)
-	want := []string{"--interrupt", "--notes", where, replyForwardPrefix + "第二十题特征是什么，sub定位一下"}
-	if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("ws-forward args = %q, want %q", got, want)
+	if _, err := os.Stat(args); err == nil {
+		t.Fatal("a reply to a free chat answer was forwarded on a guess")
 	}
+	if m.Reference.task == nil || m.Reference.task.board != 7 || !m.Reference.task.unsure {
+		t.Fatalf("reply to her answer: %+v", m.Reference.task)
+	}
+	if text := e.replyTaskText(m.Reference.task, ""); !strings.Contains(text, "没有自动转给工作区") || !strings.Contains(text, "ws-forward") {
+		t.Fatalf("background = %q", text)
+	}
+	_ = where
 
 	// The lead's engine sees the same message but the work is not its own: no second forward.
 	l, lp, _, largs := newEngine("jingyu", true)
@@ -166,5 +173,90 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	l.forwardReplyToWorkspace(lp, lm)
 	if _, err := os.Stat(largs); err == nil {
 		t.Fatal("the lead forwarded work another bot handed over")
+	}
+}
+
+// #2513 现场重放 (12-07): the user's 17:53 message made 橘's turn hand #2505 to a workspace; her
+// answer reported that and ended by asking the user to confirm the #2479 plan. The user replied
+// 17:59 「对的，就是你最后总结的那样」 to that answer. It was handed to #2505's workspace marked
+// 「打断：按新要求做」. Now the answer is a free chat reply: the reply is not handed over, not tied
+// further, and the lead is told it may be about other work.
+func TestReplyToMixedLeadAnswerNotForwarded(t *testing.T) {
+	p := &replyRecPlatform{exitTestPlatform: &exitTestPlatform{inputTestPlatform: inputTestPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}}}}
+	e := NewEngine("maomao", &inputTestAgent{}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(func() { e.cancel(); _ = e.Stop() })
+	e.dataDir = t.TempDir()
+	e.SetWorkspaceParentResolver(mapParent{"1579350638549139578": "1566735536247537724"})
+	team := t.TempDir()
+	e.SetTeam(team, "橘", true)
+	where := writeReplyTaskHandoff(t, team)
+	it := map[string]any{"id": 2505, "what": "修根因：用户的话传到工作区后还是做偏", "short": "原话传偏", "status": "在做", "who": "工作区6maomao", "where": where,
+		"at": time.Now().Add(-6 * time.Minute).Format("01-02 15:04"), "sk": "discord:1579350638549139578", "ws": "discord:1579350638549139578",
+		"bound": time.Now().Add(-6 * time.Minute).UTC().Format(time.RFC3339), "chat": "discord:1566735536247537724"}
+	b, _ := json.Marshal(it)
+	writeTaskBoard(t, team, teampkg.TaskBoardFile, string(b)+"\n")
+	st := map[string]any{"version": teamWorkspaceStateVersion, "parents": map[string]any{}, "handoffs": map[string]any{"discord:1579350638549139578": []map[string]any{{"chat": "discord:1566735536247537724", "board": 2505, "at": time.Now().Add(-6 * time.Minute)}}}}
+	raw, _ := json.Marshal(st)
+	if err := os.WriteFile(teamWorkspacePath(e.dataDir), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lead := filepath.Join(e.dataDir, "collaboration", "runtime", "lead")
+	if err := os.MkdirAll(lead, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args := filepath.Join(t.TempDir(), "args")
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + "; done\n"
+	if err := os.WriteFile(filepath.Join(lead, "ws-forward"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 17:53 turn: the user's message handed #2505 over (noteTurnHandoffs), then the turn's answer
+	// is recorded the way composeTurnResult does it.
+	e.noteTurnHandoffs("discord:1566735536247537724:727153614614822942", []string{"1579420636546203720"}, time.Now().Add(-7*time.Minute))
+	if got := e.replyTaskBoard("1579420636546203720"); got != 2505 {
+		t.Fatalf("17:53 message tied to %d", got)
+	}
+	rc := recordTalkReplyTask(e, p, "1566735536247537724", e.replyTaskBoard("1579420636546203720"))
+	if err := p.Send(context.Background(), rc, "**现象**：你的话明明会传给工作区…**要你做的**：方案这头…你回个「对」或者改一句，我马上派。"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 17:59 reply.
+	full := "[replying to Claude橘: **现象**：你的话明明会传给工作区…你回个「对」或者改一句，我马上派。]\n"
+	m := &Message{Platform: "discord", ChannelID: "1566735536247537724", MessageID: "1579422226501865537", UserName: "zuiho_kai",
+		Content: full + "对的，就是你最后总结的那样", Reference: &MessageReference{ID: "sent-1", Full: full}}
+	e.noteReplyTaskOf(m)
+	e.forwardReplyToWorkspace(p, m)
+	if _, err := os.Stat(args); err == nil {
+		got, _ := os.ReadFile(args)
+		t.Fatalf("17:59 reply handed to #2505's workspace: %q", got)
+	}
+	if m.Reference.task == nil || !m.Reference.task.unsure || m.Reference.task.forwarded {
+		t.Fatalf("17:59 reply task = %+v", m.Reference.task)
+	}
+	if got := e.replyTaskBoard(m.MessageID); got != 0 {
+		t.Fatalf("17:59 reply itself tied to #%d", got)
+	}
+	text := e.replyTaskText(m.Reference.task, replyTaskQuote(m.Reference))
+	if strings.Contains(text, "已由系统原样转过去") || !strings.Contains(text, "可能讲了不止一件活") {
+		t.Fatalf("lead background = %q", text)
+	}
+
+	// A workspace report about #2505 is still about that work alone: a reply to it is handed over.
+	e.noteReplyTask("report-2505", 2505)
+	r := &Message{Platform: "discord", ChannelID: "1566735536247537724", MessageID: "u-r", UserName: "zuiho_kai", Content: "验收改成重放三条",
+		Reference: &MessageReference{ID: "report-2505"}}
+	e.noteReplyTaskOf(r)
+	e.forwardReplyToWorkspace(p, r)
+	got, _ := os.ReadFile(args)
+	if !strings.Contains(string(got), replyForwardPrefix+"验收改成重放三条") {
+		t.Fatalf("reply to the report not handed over: %q", got)
+	}
+
+	// A message recorded under two works is unsure too.
+	e.noteReplyTask("two", 2505)
+	e.noteReplyTask("two", 2479)
+	if _, unsure := replyTaskLookup(e, "two"); !unsure {
+		t.Fatal("message of two works not unsure")
 	}
 }
