@@ -528,9 +528,6 @@ func takeoverStep(e *Engine) bool {
 		}
 	}
 	t.mu.Unlock()
-	if pending > 0 {
-		return false
-	}
 	// #2532: an exited process's files go at once; kept until every peer was gone, one long turn kept
 	// the files of all the installs since, and each new process read them again.
 	for _, st := range peers {
@@ -538,7 +535,7 @@ func takeoverStep(e *Engine) bool {
 			cleanupPeerFiles(e, st.PID)
 		}
 	}
-	return !waiting
+	return !waiting && pending == 0
 }
 
 // peerSideEntry is an entry in the side journals of retiring processes.
