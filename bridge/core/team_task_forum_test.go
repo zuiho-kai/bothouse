@@ -141,6 +141,10 @@ var errForumGone = fmt.Errorf("gone")
 
 func (p *stubForumPlatform) TaskPostGone(err error) bool { return err == errForumGone }
 
+func (p *stubForumPlatform) ReconstructReplyCtx(sessionKey string) (any, error) {
+	return sessionKey, nil
+}
+
 func (p *stubForumPlatform) OwnsTaskPost(_ context.Context, id string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -843,8 +847,35 @@ func TestTaskForumReleaseNotBlockedBySlowPass(t *testing.T) {
 		close(gate)
 		t.Fatal("item 6's release waited for the pass stuck on item 5")
 	}
+	// The whole release text, as deliverHeldReport asks for it: the result goes into the post and
+	// the chat text comes back while the pass is still stuck (dump 12-07 16:06: it sat in
+	// taskForumRememberResult on the same lock).
+	text := make(chan string, 1)
+	go func() {
+		out, _ := e.taskForumExitText(context.Background(), p, "discord:333", 6, "📬 活6：做完了", "细节", false)
+		text <- out
+	}()
+	select {
+	case out := <-text:
+		if !strings.Contains(out, "📬 活6：做完了") || !strings.Contains(out, "📌") {
+			t.Fatalf("release text = %q", out)
+		}
+		if nodes := p.post("th2").nodes; len(nodes) == 0 || !strings.Contains(nodes[len(nodes)-1], "细节") {
+			t.Fatalf("report not in item 6's post: %v", nodes)
+		}
+	case <-time.After(2 * time.Second):
+		close(gate)
+		t.Fatal("item 6's release text waited for the pass stuck on item 5")
+	}
 	close(gate)
 	<-passDone
+	deadline := time.Now().Add(2 * time.Second)
+	for readForumState(t, e).Posts["6"].Result != "📬 活6：做完了" {
+		if time.Now().After(deadline) {
+			t.Fatal("the result never reached item 6's post state")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if fp := p.post("th1"); !strings.Contains(fp.card, "<#222>") {
 		t.Fatalf("item 5 not updated after the stuck edit: %+v", fp)
 	}
