@@ -10,6 +10,9 @@ import (
 	"unicode/utf8"
 )
 
+// quietChatPlatform uses role activity for progress and keeps diagnostics off the chat surface.
+type quietChatPlatform interface{ quietChat() }
+
 // initTurnOutput sets up where and how this turn's output reaches the
 // platform: the send helpers, the streaming card, the preview and the
 // progress card.
@@ -482,7 +485,8 @@ func (e *Engine) onTurnSpeechText(turn *interactiveTurn, p Platform, rv richCard
 // onTurnThinking shows one thinking event: on the rich card, the streaming
 // card, the progress card or as a standalone message.
 func (e *Engine) onTurnThinking(turn *interactiveTurn, p Platform, rv richCardView, event Event) turnFlow {
-	if isEllipsisOnly(event.Content) {
+	_, quiet := p.(quietChatPlatform)
+	if quiet || isEllipsisOnly(event.Content) {
 		return turnFlowContinue
 	}
 	if rv.has {
@@ -599,6 +603,9 @@ func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardVie
 	e.journalProgress(turn.sessionKey, strings.TrimSpace(event.ToolName+" "+event.ToolInput), "", true) // #618 K4
 	e.emitStreamEvent(StreamEventTool, turn.sessionKey, event.ToolInput, map[string]any{"tool": event.ToolName})
 	e.notePublicProgressTool(turn.state, event.ToolInput)
+	if _, quiet := p.(quietChatPlatform); quiet {
+		return turnFlowNext
+	}
 	// maomao fork: with progress_style=card (or an active compact
 	// progress writer when tool messages are shown), narration between
 	// tool calls ("Now my own file.") goes into the progress card and
@@ -746,7 +753,7 @@ func (e *Engine) onTurnToolResult(turn *interactiveTurn, p Platform, rv richCard
 			return turnFlowReturn
 		}
 	}
-	if e.display.ToolMessages {
+	if _, quiet := p.(quietChatPlatform); e.display.ToolMessages && !quiet {
 		result := strings.TrimSpace(event.ToolResult)
 		if result == "" {
 			result = strings.TrimSpace(event.Content)
@@ -1280,7 +1287,14 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 					break
 				}
 			}
-			if errorAnswer != "" {
+			_, quiet := p.(quietChatPlatform)
+			if quiet {
+				userMsg = e.i18n.T(MsgDesktopTurnFailed)
+				var backend *BackendUnavailableError
+				if errors.As(event.Error, &backend) && (backend.Kind == BackendErrorAuth || backend.Kind == BackendErrorQuota) {
+					userMsg, _ = BackendUnavailableText(event.Error, e.i18n.CurrentLang())
+				}
+			} else if errorAnswer != "" {
 				if !errorAnswerDelivered {
 					sendChunksWithStatusFooter(turn.outputCtx, p, turn.replyCtx, errorAnswer, "", turn.sendWorkspaceWithError)
 				}
@@ -1294,7 +1308,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// Keep failures on the error path while showing the same measured
 			// status (or explicit query failure) as a successful reply.
 			var statusFooter string
-			if !errorFooterDelivered {
+			if !errorFooterDelivered && !quiet {
 				statusFooter = e.buildClaudeStatusLineFooter(turn.replyAgent, turn.agentSession, turn.workspaceDir)
 				if statusFooter == "" {
 					statusFooter = e.buildReplyFooter(turn.replyAgent, turn.agentSession, turn.workspaceDir, "")

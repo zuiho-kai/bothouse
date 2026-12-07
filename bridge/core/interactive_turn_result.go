@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -41,6 +42,11 @@ type interactiveResult struct {
 	legacyStatusFooter string   // compose: the non-CCD footer, also shown inside a rich card
 	suppressDuplicate  bool     // compose: the answer equals the text a script already posted
 	turnSentTexts      []string // compose: every text scripts posted during this turn
+}
+
+// finalReplyFormatter lets a surface resolve its own final reply signals before history and delivery.
+type finalReplyFormatter interface {
+	formatFinalReply(context.Context, string) string
 }
 
 // settleTurnResult is the first step for a terminal EventResult: it checks the
@@ -204,6 +210,9 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) {
 	event, p := r.event, r.p
 	fullResponse := r.fullResponse
+	if formatter, ok := p.(finalReplyFormatter); ok && event.Error == nil {
+		fullResponse = formatter.formatFinalReply(turn.outputCtx, fullResponse)
+	}
 	// Strip any agent-self-reported "[ctx: ~XX%]" marker so it does not
 	// leak into the delivered text. The on-screen ctx indicator is now
 	// rendered exclusively in the reply footer.

@@ -22,12 +22,23 @@ type projectChatPlatform interface{ projectChat() }
 type desktopChatPlatform struct {
 	project string
 	output  *roleEventBroker
+	offer   func(context.Context, string) string
 }
 
 func (p desktopChatPlatform) Name() string             { return desktopChatPlatformName }
 func (desktopChatPlatform) Start(MessageHandler) error { return nil }
 func (desktopChatPlatform) Stop() error                { return nil }
 func (desktopChatPlatform) projectChat()               {}
+
+func (desktopChatPlatform) quietChat() {}
+
+func (desktopChatPlatform) ChannelReplyGuidance() string {
+	return "This request came from the desktop pet. " +
+		"Answer simple questions in one to three sentences, using existing context or a read-only wiki or status lookup. " +
+		"For work that requires commands, edits, outside research, or several steps, stop and reply with only " + desktopHandoffMarker + ". " +
+		"If the user picked a team channel by its exact key, add that key after the marker. The bridge will check availability. " +
+		"Leave reasoning and raw tool output out of the reply."
+}
 
 func (p desktopChatPlatform) Send(_ context.Context, _ any, text string) error {
 	p.output.publish(RoleEvent{Type: "desktop-reply", RoleKey: "bridge:" + p.project, SessionKey: desktopChatKey, Text: text})
@@ -90,7 +101,13 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusServiceUnavailable, "desktop reply connection is unavailable", "桌宠回复连接不可用")
 		return
 	}
-	p := desktopChatPlatform{project: e.name, output: s.desktopChatEvents}
+	p := desktopChatPlatform{
+		project: e.name,
+		output:  s.desktopChatEvents,
+		offer: func(ctx context.Context, channel string) string {
+			return s.desktopHandoffOffer(ctx, e, channel, chinese)
+		},
+	}
 	parts := strings.Fields(text)
 	if parts[0] == "/wiki" {
 		query := strings.TrimSpace(strings.TrimPrefix(text, "/wiki"))

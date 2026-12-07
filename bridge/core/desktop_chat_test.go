@@ -1,7 +1,9 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,7 +38,7 @@ func (f desktopChatFixture) send(text string) {
 	}
 }
 
-func (f desktopChatFixture) output(want string) {
+func (f desktopChatFixture) output(want string) []string {
 	f.t.Helper()
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
@@ -47,10 +49,10 @@ func (f desktopChatFixture) output(want string) {
 			if event.RoleKey != "bridge:"+f.project || event.SessionKey != desktopChatKey {
 				f.t.Fatalf("desktop event routed to wrong conversation: %+v", event)
 			}
-			if strings.Contains(event.Text, want) {
-				return
-			}
 			got = append(got, event.Text)
+			if strings.Contains(event.Text, want) {
+				return got
+			}
 		case <-deadline.C:
 			f.t.Fatalf("waiting for desktop output %q, received %q", want, got)
 		}
@@ -160,6 +162,11 @@ func TestDesktopChatUsesNormalIngressAndSession(t *testing.T) {
 	if id, history := f.history(); id != firstID || len(history) != 4 {
 		t.Fatalf("desktop follow-up used a different conversation: %s, %v", id, history)
 	}
+	prompts := agent.sentPrompts()
+	if guidance := "This request came from the desktop pet."; len(prompts) != 2 ||
+		!strings.Contains(prompts[0], guidance) || strings.Contains(prompts[1], guidance) {
+		t.Fatalf("desktop guidance must be sent once per agent context: %q", prompts)
+	}
 	f.send("/current")
 	f.output("Desktop")
 	if agent.sends() != 2 {
@@ -186,6 +193,83 @@ func TestDesktopChatUsesNormalIngressAndSession(t *testing.T) {
 		if ev.SessionKey == desktopChatKey && ev.Text != "" {
 			t.Fatal("desktop text escaped on the role status stream")
 		}
+	}
+}
+
+func TestDesktopChatKeepsToolDiagnosticsOutOfReplies(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		result Event
+		want   string
+	}{
+		{"recovered", Event{Type: EventResult, Content: "The file was found.", Done: true}, "The file was found."},
+		{"failed", Event{Type: EventError, Error: errors.New("PRIVATE_BACKEND_DIAGNOSTIC"), Content: "PRIVATE_PARTIAL_OUTPUT"}, "Desktop chat could not finish."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env := newCUJEnv(t)
+			env.engine.SetDisplayConfig(DisplayCfg{Mode: "full", ThinkingMessages: true, ToolMessages: true})
+			env.agent.nextSessionEvents = []Event{
+				{Type: EventThinking, Content: "PRIVATE_THOUGHT"},
+				{Type: EventToolUse, ToolName: "Bash", ToolInput: "PRIVATE_TOOL_INPUT"},
+				{Type: EventToolResult, ToolName: "Bash", ToolResult: "PRIVATE_TOOL_ERROR", ToolStatus: "failed"},
+				tt.result,
+			}
+			f := newDesktopChatFixture(t, env.engine)
+			f.send("Where is the file?")
+			output := f.output(tt.want)
+			if len(output) != 1 || strings.Contains(output[0], "PRIVATE_") {
+				t.Fatalf("desktop chat forwarded tool or error details: %q", output)
+			}
+		})
+	}
+}
+
+func TestDesktopChatSuggestsWorkspaceWithoutClaimingIt(t *testing.T) {
+	env := newCUJEnv(t)
+	guild := newWorkspaceGuild()
+	guild.channels[2].ActiveKnown, guild.channels[2].Active = true, 1
+	guild.channels = append(guild.channels, TeamChannel{
+		ID: "208", Name: "工作区2", ParentID: "catB", OwnerKnown: true, Owner: "200",
+	})
+	lead := newWorkspaceLead(t, guild, t.TempDir())
+	lead.teamWS = newTeamWorkspaces()
+	lead.sessions.GetOrCreateActive("discord:100:test")
+
+	// An old pool file is readable in a preview without saving format migrations.
+	path := teamWorkspacePath(lead.dataDir)
+	original := []byte(`{"parents":{}}`)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := newDesktopChatFixture(t, env.engine)
+	f.api.RegisterEngine(lead.name, lead)
+	env.agent.nextSessionEvents = []Event{{Type: EventResult, Content: desktopHandoffMarker, Done: true}}
+	f.send("Investigate the Windows build failure")
+	want := "Suggested workspace for this task: 工作区5 (discord:100)."
+	f.output(want)
+	_, history := f.history()
+	if len(history) != 2 || history[1].Content != want {
+		t.Fatalf("desktop history contains an unresolved routing signal: %+v", history)
+	}
+	if created := guild.createdNames(); len(created) != 0 {
+		t.Fatalf("proposal created a workspace: %v", created)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(original) {
+		t.Fatalf("proposal changed the workspace file: %s (%v)", after, err)
+	}
+
+	lead.sessions.GetOrCreateActive("discord:200:test")
+	if got := f.api.desktopHandoffOffer(context.Background(), env.engine, "", false); !strings.Contains(got, "Which team channel") {
+		t.Fatalf("multiple team channels = %q", got)
+	}
+	if got := f.api.desktopHandoffOffer(context.Background(), env.engine, "discord:999", false); !strings.Contains(got, "accessible team channel") {
+		t.Fatalf("unknown team channel = %q", got)
+	}
+	guild.mu.Lock()
+	guild.channels[3].ActiveKnown, guild.channels[3].Active = true, 1
+	guild.mu.Unlock()
+	if got := f.api.desktopHandoffOffer(context.Background(), env.engine, "discord:100", false); !strings.Contains(got, "No workspace") {
+		t.Fatalf("full pool = %q", got)
 	}
 }
 

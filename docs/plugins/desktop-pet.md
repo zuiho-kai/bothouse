@@ -18,6 +18,14 @@ bothouse pet stop     # 关掉
 
 在对话框输入 `/new` 可开启新的桌面会话，包括后端支持的上下文交接。消息走普通聊天入口，支持排队、聊天命令和文字审批。桌宠在收到回复或审批提示时弹出气泡。桌宠对话的桥接错误会跟随菜单语言显示。设置页读取当前桌面会话的历史，删除显示记录不会改变模型上下文。旧版桌宠记录保留在原来的记忆文件里。
 
+## Desktop chat replies
+
+The bound role receives guidance to keep desktop answers brief and recommend a workspace handoff for larger tasks.
+When it recommends a handoff, the bridge checks the team's workspace pool and suggests an available destination.
+If the team has multiple accessible channels, the pet asks which channel to check. A suggestion is a preview and leaves dispatch to the regular team chat.
+The pet shows the answer and approval prompts while keeping thinking text, tool input, and tool output out of the bubble.
+Detailed agent errors go to the bridge logs.
+
 ## Search the shared wiki
 
 In the desktop pet chat box, enter `/wiki <keywords>`, for example `/wiki Windows release checklist`.

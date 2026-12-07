@@ -424,6 +424,11 @@ func teamWorkspacePath(dataDir string) string {
 // parse is an error and nothing is cached: read as empty, every workspace would look free and
 // the next save would write that over the records the file holds. The file is left as it is.
 func loadTeamWorkspacesLocked(path string) (*teamWorkspaceState, error) {
+	return readTeamWorkspacesLocked(path, true)
+}
+
+// A read-only preview can use the in-memory state or parse the file without saving migrations.
+func readTeamWorkspacesLocked(path string, persist bool) (*teamWorkspaceState, error) {
 	if st := teamWorkspaceStore.cache[path]; st != nil {
 		return st, nil
 	}
@@ -437,6 +442,9 @@ func loadTeamWorkspacesLocked(path string) (*teamWorkspaceState, error) {
 	st, migrated, err := parseTeamWorkspaceState(raw)
 	if err != nil {
 		return nil, fmt.Errorf("team workspace: %s does not parse, left untouched: %w", path, err)
+	}
+	if !persist {
+		return st, nil
 	}
 	teamWorkspaceCacheLocked(path, st, raw)
 	if migrated {
@@ -2474,15 +2482,22 @@ func (e *Engine) retryTeamWorkspaceReleases(chat string) (released bool) {
 // free or their own; ClaimTeamWorkspace refuses one another chat owns. Recorded old names
 // are renamed into the pool first (teamWorkspaceMigrate).
 func (e *Engine) TeamWorkspacePool(channel string) ([]TeamWorkspace, error) {
+	return e.teamWorkspacePool(e.ctx, channel, true)
+}
+
+// A caller previewing a handoff can inspect the pool without reconciling channels.
+func (e *Engine) teamWorkspacePool(ctx context.Context, channel string, reconcile bool) ([]TeamWorkspace, error) {
 	chat := teamChatKey(channel)
-	if p, ok := e.WorkspaceParent(chat); ok {
-		chat = p
+	if reconcile {
+		if p, ok := e.WorkspaceParent(chat); ok {
+			chat = p
+		}
 	}
 	plat, ok := e.teamWorkspacePlatform(chat)
 	if !ok {
 		return nil, fmt.Errorf("team workspace: %s: no platform with workspaces", chat)
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	// The listing is read before teamWorkspaceOpMu, so a slow platform holds up only this call,
 	// not every claim, park and turn-end release on the bridge; it is read again under the lock
@@ -2491,30 +2506,37 @@ func (e *Engine) TeamWorkspacePool(channel string) ([]TeamWorkspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	teamWorkspaceOpMu.Lock()
-	defer teamWorkspaceOpMu.Unlock()
-	if e.retryTeamWorkspaceReleases(chat) {
-		if self, guild, err = plat.TeamGuildChannels(ctx, teamChannelID(chat)); err != nil {
-			return nil, err
+	if reconcile {
+		teamWorkspaceOpMu.Lock()
+		defer teamWorkspaceOpMu.Unlock()
+		if e.retryTeamWorkspaceReleases(chat) {
+			if self, guild, err = plat.TeamGuildChannels(ctx, teamChannelID(chat)); err != nil {
+				return nil, err
+			}
 		}
+	} else if isTeamWorkspaceName(self.Name) {
+		return nil, errTeamIsWorkspace
 	}
 	self, _ = teamWorkspacePoolHome(self, guild)
-	if e.dataDir != "" {
-		guild = e.teamWorkspaceMigrate(ctx, chat, plat, self, guild)
-	}
-	if e.gatherTeamWorkspaces(ctx, plat, self, guild) {
-		if _, again, err := plat.TeamGuildChannels(ctx, teamChannelID(chat)); err == nil {
-			guild = again
+	if reconcile {
+		if e.dataDir != "" {
+			guild = e.teamWorkspaceMigrate(ctx, chat, plat, self, guild)
+		}
+		if e.gatherTeamWorkspaces(ctx, plat, self, guild) {
+			if _, again, err := plat.TeamGuildChannels(ctx, teamChannelID(chat)); err == nil {
+				guild = again
+			}
 		}
 	}
 	pname, _, _ := strings.Cut(chat, ":")
 	owners := map[string]string{}
+	releasing := map[string]bool{}
 	counts := map[string][2]int{}  // workspace id → open, parked handoffs
 	dues := map[string]time.Time{} // workspace id → watch check time (watch started only)
 	watched := e.handoffWatchOn.Load()
 	if e.dataDir != "" {
 		teamWorkspaceStore.mu.Lock()
-		st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
+		st, err := readTeamWorkspacesLocked(teamWorkspacePath(e.dataDir), reconcile)
 		if err != nil {
 			teamWorkspaceStore.mu.Unlock()
 			return nil, err
@@ -2532,6 +2554,9 @@ func (e *Engine) TeamWorkspacePool(channel string) ([]TeamWorkspace, error) {
 			if p, _, _ := strings.Cut(parent, ":"); p == pname {
 				for _, w := range list {
 					owners[w.ID] = parent
+					if !reconcile && (w.ReleasePending || w.FreeAtTurnEnd) {
+						releasing[w.ID] = true
+					}
 				}
 			}
 		}
@@ -2539,7 +2564,7 @@ func (e *Engine) TeamWorkspacePool(channel string) ([]TeamWorkspace, error) {
 	}
 	var out []TeamWorkspace
 	for _, c := range guild {
-		if inPool(c, self) && c.ID != self.ID && isTeamWorkspaceName(c.Name) {
+		if inPool(c, self) && c.ID != self.ID && isTeamWorkspaceName(c.Name) && !releasing[c.ID] {
 			owner := owners[c.ID]
 			if c.OwnerKnown {
 				owner = ""
@@ -2549,6 +2574,9 @@ func (e *Engine) TeamWorkspacePool(channel string) ([]TeamWorkspace, error) {
 			}
 			w := TeamWorkspace{Name: c.Name, ID: c.ID, Owner: owner, Home: teamWorkspaceHome(pname, c)}
 			w.Open, w.Parked = counts[c.ID][0], counts[c.ID][1]
+			if !reconcile && c.ActiveKnown && c.Active > w.Open {
+				w.Open = c.Active
+			}
 			// #699 B: a turn running there is work in progress even with no open handoff — a
 			// claim refuses it, so the pool does not list it free either.
 			turns := teamTurnsOf(pname + ":" + c.ID)
