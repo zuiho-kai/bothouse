@@ -5,12 +5,16 @@
 
     python3 wiki_search.py <wiki 目录> <查询>
 """
-import collections, datetime, math, re, sys
+import collections, datetime, math, os, re, sys
 from pathlib import Path
 
 TOP = 10  # 来源：原 search.py，作者回放评测测的是「前 10 行含目标页」
 MIN_LINE = 6  # 来源：原 search.py，短于 6 字的行（空行、标题碎片）不进索引
 K1, B = 1.2, 0.75  # 来源：原 search.py（BM25 常用默认值）
+# 帖分加在帖里每一楼上，正文一个词没中的楼也拿到同样的分：一个 50 楼的兜底帖（页标题带「能不能」）就能占满候选，
+# 对题的行进不来（11-30 eval-b「能不能搞搞rsi和开销降低」前 20 条全是家规盘点页）。推送同一帖只推一楼，
+# 只靠帖标题进来的楼留前 3 楼就够重排判；正文命中的楼不限。
+HEAD_ONLY_PER_THREAD = 3
 # 旧行降分：行里写的日期越旧分越低（用户 2026-10-28 定「给记忆推送按日期和重要度降权」；推送前 10 行 22% 早于 7 天）
 GRACE, HALF, FLOOR = 7, 14, 0.3  # 7 天内不降；之后每 14 天减半；最低留 3 成，旧事实仍搜得到
 _DATE = re.compile(r"(?<![\d-])(?:(20\d\d)-)?(1[0-2]|0?[1-9])-([0-2]?\d|3[01])(?![\d-])")
@@ -54,14 +58,21 @@ def toks(text):
 
 
 def _pages(root):
-    for p in sorted(root.rglob("*.md")):
-        rel = p.relative_to(root)
-        if len(rel.parts) < 2 or p.name == "README.md" or rel.parts[0] == "bin" \
-                or any(x.startswith(".") for x in rel.parts):
+    """wiki 页：每一级目录都有 README.md 的 *.md（没有的是脚本写的数据目录，不是子域）。
+    边走边剪：点开头的目录、顶层 bin、没 README.md 的目录整棵不进。12-03 实测 ~/wiki 的 .ingest-archives 有 5.7 万个 .md，
+    原先 rglob 全走一遍再筛，建索引 2.2 秒里 1.4 秒花在这（#2556）。"""
+    root = Path(root)
+    found = []
+    for d, dirs, files in os.walk(root, followlinks=True):
+        top = Path(d) == root
+        # 顶层 episodes/：存来龙去脉写的数据（wiki 程序 episodes.py，#2428，默认关），没有 README 也搜
+        dirs[:] = [x for x in dirs if not x.startswith(".") and not (top and x == "bin")
+                   and ((Path(d) / x / "README.md").exists() or (top and x == "episodes"))]
+        if top:
             continue
-        # 每一级目录都要有 README.md：没有的是脚本写的数据目录，不是子域
-        if all((root.joinpath(*rel.parts[:i]) / "README.md").exists() for i in range(1, len(rel.parts))):
-            yield rel.as_posix(), p.read_text(encoding="utf-8-sig", errors="ignore").split("\n")
+        found += [Path(d) / f for f in files if f.endswith(".md") and f != "README.md" and not f.startswith(".")]
+    for p in sorted(found):
+        yield p.relative_to(root).as_posix(), p.read_text(encoding="utf-8-sig", errors="ignore").split("\n")
 
 
 # 楼层帖标注（语法同 wiki 程序 forum_rules.TAG，这里只取帖编号和一楼带的题、述；本文件要能单独装，不 import forum_rules，
@@ -105,6 +116,10 @@ class Index:
                 th_text.setdefault(th, heads.get(rel, ""))
             self.thread.append(th)
             self.lines.append((rel, ln, line, toks(body)))
+        self._stats(th_text)
+
+    def _stats(self, th_text):
+        """self.lines、self.thread 定好后算打分表（行的 BM25 + 帖字段 BM25）。"""
         self.thread_title = th_text
         today = datetime.date.today()
         self.decay = [decay(l[2], today) for l in self.lines]
@@ -131,6 +146,16 @@ class Index:
             for t, c in collections.Counter(v).items():
                 self.tinv[t].append((th, c))
 
+    def subset(self, keep):
+        """只含 keep（{(页, 行号)}）这些行的子索引，帖归属和帖标题沿用本索引；同一套构建，字段不会漏（#2556：
+        ctxsvc._decisions 原先手抄字段，11-30 加帖字段后漏了 tinv，定案块每次报错被吞，一次没推出去）。"""
+        d = Index.__new__(Index)
+        d.desc = self.desc
+        pick = [i for i, l in enumerate(self.lines) if (l[0], l[1]) in keep]
+        d.lines, d.thread = [self.lines[i] for i in pick], [self.thread[i] for i in pick]
+        d._stats({th: self.thread_title.get(th, "") for th in set(d.thread)})
+        return d
+
     def search(self, query, k=TOP):
         """前 k 行：(相对 wiki 的路径, 行号（从 1 起）, 原文)。"""
         return [self.lines[i][:3] for i in self.rank(query, k)]
@@ -154,12 +179,23 @@ class Index:
             for th, c in self.tinv.get(t, ()):
                 dl = self.tlen[th]
                 ts[th] += self.tidf[t] * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / self.tavg))
+        body = set(sc)  # 正文命中的楼
         for th, s in ts.items():
             for i in self.floors[th]:
                 sc[i] += s
         for i in sc:
             sc[i] *= self.decay[i]
-        return [i for i, _ in sorted(sc.items(), key=lambda x: -x[1])[:k]]
+        out, only_head = [], collections.Counter()
+        for i, _ in sorted(sc.items(), key=lambda x: -x[1]):
+            if i not in body:  # 只靠帖标题/说明进来的楼，每帖最多 HEAD_ONLY_PER_THREAD 楼（同 ES collapse、搜索引擎同站限条）
+                th = self.thread[i]
+                if only_head[th] >= HEAD_ONLY_PER_THREAD:
+                    continue
+                only_head[th] += 1
+            out.append(i)
+            if len(out) >= k:
+                break
+        return out
 
 
 if __name__ == "__main__":

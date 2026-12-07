@@ -18,6 +18,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -320,7 +321,7 @@ func (j *Janitor) references() janitorRefs {
 			skillDirs = []string{
 				filepath.Join(home, ".claude", "skills"),
 				filepath.Join(home, ".agents", "skills"),
-				filepath.Join(home, ".codex", "skills"),
+				filepath.Join(codexhome.Dir(), "skills"), // #2397: where Codex keeps it (on Windows not under %USERPROFILE%)
 			}
 		}
 	}

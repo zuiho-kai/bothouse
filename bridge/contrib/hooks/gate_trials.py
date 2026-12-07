@@ -17,11 +17,17 @@
   gate_trials.py replay ... --record --wrong 0,2 [--source <说明>]
       把这次回放写进登记表：回放几条、命中几条、拦错几条（--wrong 列的命中编号）。
   gate_trials.py status      每个检查现在是拦还是只记录
+  gate_trials.py record <检查名> --total N --hits N --wrong N --source "<说明>"
+      别处量好的回放（比如整轮回放、交付考卷）直接记进登记表。
+  gate_trials.py tally <检查名> [--ledger <在线账本>] [--log <tsv>] [--record]
+      拿历史交付当考卷（#2287）：LOG 里这个检查的 observe 行按任务号对上在线账本里有用户反应标签的交付，
+      打印「骂过的 X 条拦住 Y 条；没骂过的 Z 条错拦 W 条」；--record 记进登记表（回放 X+Z 条，拦错 W 条）。
 回放在临时数据目录里跑，不连桥、不写线上状态。
 """
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -199,10 +205,128 @@ def replay(argv):
                "wrong": len(wrong), "source": a.source or (a.texts or "最近 %g 天会话" % a.days),
                "wrong_samples": [" ".join(hits[w][0].split())[:80] for w in wrong]}
         reg["checks"].setdefault(a.check, {}).setdefault("replays", []).append(rec)
-        with open(REGISTRY, "w", encoding="utf-8") as f:
-            json.dump(reg, f, ensure_ascii=False, indent=2)
-            f.write("\n")
+        save(reg)
         print("已记进 %s；%s 现在%s" % (REGISTRY, a.check, "可以拦" if may_block(a.check, reg) else "只记录"))
+
+
+def save(reg):
+    with open(REGISTRY, "w", encoding="utf-8") as f:
+        json.dump(reg, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def add_replay(name, total, hits, wrong, source, samples=()):
+    """往登记表 checks.<name>.replays 追加一条，返回新登记表。"""
+    reg = load()
+    rec = {"date": time.strftime("%Y-%m-%d %H:%M"), "replayed": int(total), "blocked": int(hits),
+           "wrong": int(wrong), "source": source}
+    if samples:
+        rec["wrong_samples"] = list(samples)
+    reg["checks"].setdefault(name, {}).setdefault("replays", []).append(rec)
+    save(reg)
+    print("已记进 %s；%s 现在%s" % (REGISTRY, name, "可以拦" if may_block(name, reg) else "只记录"))
+    return reg
+
+
+def record(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="gate_trials.py record")
+    ap.add_argument("check")
+    ap.add_argument("--total", type=int, required=True)
+    ap.add_argument("--hits", type=int, required=True)
+    ap.add_argument("--wrong", type=int, required=True)
+    ap.add_argument("--source", required=True)
+    a = ap.parse_args(argv)
+    if not 0 <= a.wrong <= a.hits <= a.total:
+        sys.exit("要 0 <= --wrong <= --hits <= --total")
+    add_replay(a.check, a.total, a.hits, a.wrong, a.source)
+
+
+# ---- 交付考卷（#2287）----
+LEDGER = os.path.expanduser(os.environ.get("SHADOW_LEDGER") or "~/.bothouse/shadow/ledger.jsonl")
+TASK_IN_WHY = re.compile(r"#(\d+)")
+# 账本交付行的任务号：放行时封存的行带 task 字段（hooks.py on_pass）；之前的行只能从贴出的原文开头认
+# （📬「#号」是桥 exitHeadlineText，「🔍 验收中 #号」「#号 验收通过」是 team_report_show.go）
+TASK_IN_POST = re.compile(r"^(?:📬「#(\d+)」|🔍 验收中 #(\d+)|#(\d+) 验收通过)")
+LABELS = ("被骂", "过")  # shadow 对答案写的 label（shadow cmd_scan do_judge）；「无关」和没对上的不计
+
+
+def ledger_task(row):
+    t = str(row.get("task") or "").lstrip("#")
+    if t.isdigit():
+        return t
+    m = TASK_IN_POST.match(str(row.get("q") or "").strip())
+    return next((g for g in m.groups() if g), "") if m else ""
+
+
+def observed(name, log_path):
+    """LOG 里这个检查 observe 行的任务号 -> 最早那行的时间；还有这个检查第一行的时间（考卷从这之后算）。"""
+    tasks, first = {}, ""
+    try:
+        f = open(log_path, encoding="utf-8")
+    except OSError:
+        return tasks, first
+    with f:
+        for line in f:
+            col = line.rstrip("\n").split("\t")
+            if len(col) < 5 or col[1] != name:
+                continue
+            first = min(first, col[0]) if first else col[0]
+            if col[2] != "observe":
+                continue
+            for t in TASK_IN_WHY.findall(col[4]):
+                tasks.setdefault(t, col[0])
+    return tasks, first
+
+
+def labelled(ledger_path, since):
+    """在线账本里 since 之后封存、有用户反应标签的交付：任务号 -> 被骂/过（同一任务挨过一次骂就算骂过）。"""
+    out = {}
+    try:
+        f = open(ledger_path, encoding="utf-8")
+    except OSError:
+        sys.exit("读不到在线账本：%s" % ledger_path)
+    with f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(r, dict) or r.get("src") != "交付" or r.get("label") not in LABELS:
+                continue
+            if since and str(r.get("sealed_at") or "")[:19] < since[:19]:
+                continue
+            t = ledger_task(r)
+            if t:
+                out[t] = "被骂" if "被骂" in (out.get(t), r["label"]) else "过"
+    return out
+
+
+def tally(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog="gate_trials.py tally")
+    ap.add_argument("check")
+    ap.add_argument("--ledger", default=LEDGER)
+    ap.add_argument("--log", default=LOG)
+    ap.add_argument("--record", action="store_true")
+    a = ap.parse_args(argv)
+    seen, first = observed(a.check, os.path.expanduser(a.log))
+    if not first:
+        sys.exit("%s 里还没有 %s 的记录" % (a.log, a.check))
+    lab = labelled(os.path.expanduser(a.ledger), first)
+    scolded = sorted((t for t, v in lab.items() if v == "被骂"), key=int)
+    fine = sorted((t for t, v in lab.items() if v == "过"), key=int)
+    caught = [t for t in scolded if t in seen]
+    wrong = [t for t in fine if t in seen]
+    loose = sorted((t for t in seen if t not in lab), key=int)
+    print("骂过的 %d 条拦住 %d 条；没骂过的 %d 条错拦 %d 条" % (len(scolded), len(caught), len(fine), len(wrong)))
+    print("（考卷从 %s 起；拦住：%s；错拦：%s；observe 了但账本里没对上标签的 %d 件不计）"
+          % (first[:16], " ".join("#" + t for t in caught) or "无", " ".join("#" + t for t in wrong) or "无", len(loose)))
+    if a.record:
+        add_replay(a.check, len(scolded) + len(fine), len(caught) + len(wrong), len(wrong),
+                   "交付考卷：%s 起 %s 的 observe 对在线账本用户反应标签（骂过 %d 拦住 %d；没骂过 %d 错拦 %d）"
+                   % (first[:16], os.path.basename(a.log), len(scolded), len(caught), len(fine), len(wrong)),
+                   ["#" + t for t in wrong])
 
 
 def status():
@@ -219,5 +343,9 @@ if __name__ == "__main__":
         replay(sys.argv[2:])
     elif sys.argv[1:2] == ["status"]:
         status()
+    elif sys.argv[1:2] == ["record"]:
+        record(sys.argv[2:])
+    elif sys.argv[1:2] == ["tally"]:
+        tally(sys.argv[2:])
     else:
         sys.exit(__doc__)

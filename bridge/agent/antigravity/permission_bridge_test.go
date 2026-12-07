@@ -163,3 +163,31 @@ func TestBridgeTokenEqualRequiresMatchingLength(t *testing.T) {
 		t.Fatal("bridgeTokenEqual() = true for same-length mismatch, want false")
 	}
 }
+
+func TestPermissionHookCommandForOS(t *testing.T) {
+	if got, want := permissionHookCommandForOS(`/opt/bothouse/bothouse`, "darwin"), `'/opt/bothouse/bothouse' _agy-permission-hook`; got != want {
+		t.Fatalf("darwin command = %q, want %q", got, want)
+	}
+	if got, want := permissionHookCommandForOS(`/tmp/it's/bothouse`, "linux"), `'/tmp/it'"'"'s/bothouse' _agy-permission-hook`; got != want {
+		t.Fatalf("linux command with quote = %q, want %q", got, want)
+	}
+	if got, want := permissionHookCommandForOS(`C:\Program Files (x86)\bothouse\bothouse.exe`, "windows"), `"C:\Program Files (x86)\bothouse\bothouse.exe" _agy-permission-hook`; got != want {
+		t.Fatalf("windows command = %q, want %q", got, want)
+	}
+}
+
+func TestFormatAgyToolInputSingleLine(t *testing.T) {
+	if got := formatAgyToolInput(map[string]any{"CommandLine": "echo ok"}); got != "echo ok" {
+		t.Fatalf("CommandLine = %q, want echo ok", got)
+	}
+	if got := formatAgyToolInput(map[string]any{"Path": "/tmp/a.txt"}); got != "/tmp/a.txt" {
+		t.Fatalf("Path = %q, want /tmp/a.txt", got)
+	}
+	if got := formatAgyToolInput(map[string]any{"TargetFile": "/tmp/b.txt", "StartLine": 1}); got != "/tmp/b.txt" {
+		t.Fatalf("TargetFile = %q, want /tmp/b.txt", got)
+	}
+	got := formatAgyToolInput(map[string]any{"Foo": "bar", "Baz": 2})
+	if strings.Contains(got, "\n") || !strings.Contains(got, `"Foo":"bar"`) {
+		t.Fatalf("fallback format = %q, want compact single-line JSON", got)
+	}
+}

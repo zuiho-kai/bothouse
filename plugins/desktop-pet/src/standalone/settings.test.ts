@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { validateSettings, publicSettings } from './settings.ts';
 import { settingsPage, settingsScript, settingsStyle } from './settings-page.ts';
+import { settingsDicts, type SettingsText } from '../locales/settings/index.ts';
 
 /** 记录到的一条请求。 */
 type RecordedRequest = {
@@ -83,7 +84,7 @@ interface Page {
  *
  * 每个 test 都新建，避免用例之间互相污染——脚本在启动时会发请求、改元素状态。
  */
-async function setupPage(): Promise<Page> {
+async function setupPage(search = '', language = 'zh'): Promise<Page> {
   const elements = new Map<string, FakeElement>();
   const element = (id: string): FakeElement => {
     if (!elements.has(id))
@@ -148,12 +149,14 @@ async function setupPage(): Promise<Page> {
   const requests: RecordedRequest[] = [];
   let stripped = '';
   runInNewContext(settingsScript, {
+    AbortSignal,
     URLSearchParams,
     setTimeout,
     clearTimeout,
     console,
     window: { addEventListener() {}, removeEventListener() {}, innerHeight: 800, confirm: () => false },
     document: {
+      documentElement: { lang: language },
       getElementById: element,
       createElement: node,
       createElementNS: node,
@@ -163,7 +166,7 @@ async function setupPage(): Promise<Page> {
       removeEventListener() {},
       body,
     },
-    location: { hash: '#token=process-capability', pathname: '/standalone-ai/' },
+    location: { hash: '#token=process-capability', pathname: '/standalone-ai/', search },
     history: {
       replaceState: (_a: unknown, _b: unknown, path: string) => {
         stripped = path;
@@ -286,17 +289,42 @@ test('public settings are an allowlist even if backend accidentally includes cre
 });
 
 test('settings shell is accessible, self contained, and never saves browser secrets', () => {
-  assert.match(settingsPage, /lang="zh-CN"/);
-  assert.match(settingsPage, /type="password"/);
-  assert.match(settingsPage, /aria-live="polite"/);
-  assert.match(settingsPage, /data-tab="config"/);
-  assert.match(settingsPage, /data-tab="chat"/);
-  assert.match(settingsPage, /id="panel-config"/);
+  const page = settingsPage('zh');
+  assert.match(page, /lang="zh"/);
+  assert.match(page, /type="password"/);
+  assert.match(page, /aria-live="polite"/);
+  assert.match(page, /data-tab="config"/);
+  assert.match(page, /data-tab="chat"/);
+  assert.match(page, /id="panel-config"/);
   assert.match(settingsScript, /history\.replaceState/);
   assert.match(settingsScript, /X-DSH-Pet-Token/);
   assert.doesNotMatch(settingsScript, /localStorage|sessionStorage|document\.cookie|innerHTML/);
-  assert.doesNotMatch(settingsPage, /https?:\/\/(?!example)/);
+  assert.doesNotMatch(page, /https?:\/\/(?!example)/);
   assert.match(settingsStyle, /focus-visible/);
+});
+
+test('standalone settings use the saved language or the browser language in System mode', async () => {
+  const english = settingsPage('en', 'zh-CN,zh;q=0.9');
+  assert.match(english, /lang="en"/);
+  assert.match(english, /Save pet settings/);
+  assert.doesNotMatch(english, /\p{Script=Han}/u);
+  assert.match(settingsPage('zh', 'en-US'), /lang="zh"/);
+  assert.match(settingsPage('system', 'zh-TW,en;q=0.8'), /lang="zh"/);
+  assert.match(settingsPage('system', 'fr-FR'), /lang="en"/);
+  const page = await setupPage('', 'en');
+  assert.equal(page.element('key-state').textContent, 'Saved · hidden');
+  assert.equal(page.element('status').textContent, 'Settings are stored on this device.');
+});
+
+test('settings translations cover the same keys and interpolation fields in both languages', () => {
+  const keys = Object.keys(settingsDicts.zh).sort() as (keyof SettingsText)[];
+  assert.deepEqual(Object.keys(settingsDicts.en).sort(), keys);
+  for (const key of keys) {
+    assert.deepEqual(settingsDicts.en[key].match(/\{\w+\}/g), settingsDicts.zh[key].match(/\{\w+\}/g), key);
+  }
+  for (const [, key] of settingsScript.matchAll(/\bt\('([\w]+)'/g)) {
+    assert.ok(Object.prototype.hasOwnProperty.call(settingsDicts.en, key), key);
+  }
 });
 
 test('启动：地址片段被清掉，密钥框清空并显示已保存', async () => {
@@ -308,6 +336,11 @@ test('启动：地址片段被清掉，密钥框清空并显示已保存', async
     page.aiRequests().every(({ options }) => options.headers['X-DSH-Pet-Token'] === 'process-capability'),
     'AI 请求必须带本次运行的访问令牌',
   );
+});
+
+test('the menu-language link survives removing the token from the address', async () => {
+  const page = await setupPage('?section=menu-language');
+  assert.equal(page.stripped(), '/standalone-ai/?section=menu-language');
 });
 
 test('保存：密钥只写不回显，且不再提交启用位', async () => {

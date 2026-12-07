@@ -495,6 +495,9 @@ func (e *Engine) recordQuotaProbeFor(scope quotaScope, status string) {
 			return
 		}
 		e.quotaState.ProbeScope, e.quotaState.ProbeStatus = key, status
+		if status != "exhausted" {
+			e.quotaState.CronTrialAt = time.Time{} // the next exhausted period starts its trial interval afresh
+		}
 		e.saveQuotaLocked()
 	})
 }
@@ -560,4 +563,49 @@ func (e *Engine) quotaScopeOfSession(agent Agent, session AgentSession) quotaSco
 		model = getter.GetModel()
 	}
 	return e.quotaScopeFor(agent, model)
+}
+
+// quotaProbeExhausted reports whether the recorded verdict for scope is
+// "exhausted", whether or not a reset time came with it. quotaCoolingFor only
+// sees a deadline; a provider that gives none (Grok) leaves the verdict alone.
+func quotaProbeExhausted(e *Engine, scope quotaScope) bool {
+	e.quotaMu.Lock()
+	defer e.quotaMu.Unlock()
+	return e.quotaState.ProbeStatus == "exhausted" && e.quotaState.ProbeScope == scope.key()
+}
+
+// cronQuotaTrialInterval: how often a role that cannot be probed gets one
+// scheduled run through an exhausted verdict, to find out if quota is back.
+const cronQuotaTrialInterval = time.Hour
+
+// cronQuotaTrial decides, for a prompt cron job held by an exhausted verdict of
+// scope, whether this run is the trial. Only an agent quotaTick cannot probe gets
+// one (the same test quotaTick uses): a role with no usage query has no other way
+// to learn the quota is back. The check and the stamp are one step under quotaMu,
+// so jobs due in the same minute release one run, not one each. The stamp is in
+// the saved record, so a restart does not release a trial early. The first held
+// call only starts the interval: the turn that found the quota gone is just now.
+// An answered trial ends the verdict through recoverQuotaFor; a failed one leaves
+// it, and the next trial is an interval later.
+func cronQuotaTrial(e *Engine, scope quotaScope, now time.Time) bool {
+	if _, reportsUsage := e.agent.(UsageReporter); e.quotaProbeFn != nil || (reportsUsage && usageReporterAvailable(e.agent)) {
+		return false
+	}
+	e.quotaMu.Lock()
+	defer e.quotaMu.Unlock()
+	st := &e.quotaState
+	if st.ProbeStatus != "exhausted" || st.ProbeScope != scope.key() {
+		return false
+	}
+	if st.CronTrialAt.IsZero() || st.CronTrialAt.After(now) {
+		st.CronTrialAt = now
+		e.saveQuotaLocked()
+		return false
+	}
+	if now.Sub(st.CronTrialAt) < cronQuotaTrialInterval {
+		return false
+	}
+	st.CronTrialAt = now
+	e.saveQuotaLocked()
+	return true
 }

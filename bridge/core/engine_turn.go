@@ -59,6 +59,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// inside the turn checks this count, not only the main session's lock.
 	e.beginResetTurn(resetKey)
 	defer func() {
+		msg.turnEnd = snapshotTurnEnd(session)
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
@@ -77,7 +78,11 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if e.ctx.Err() != nil {
 		return
 	}
-	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg)); why != "" {
+	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) || (ccSessionKey != "" && IsChatDeniedForBot(e.dataDir, e.name, ccSessionKey, nil)) {
+		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
+		return
+	}
+	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
 		return
@@ -118,7 +123,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// before the agent (cold) starts; a bridge killed mid-turn leaves it on disk.
 	journalTurnID := e.journalTurnBegin(msg, interactiveKey, workspaceDir, session)
 	if msg.inputTurn == nil {
-		e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": turnTriggerOf(msg)})
+		emitMessageEvent(e, msg)
 	}
 	defer e.journalTurnEnd(journalTurnID)
 
@@ -356,7 +361,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				state.externalTaskInput = msg.externalInput
 				state.authorization = msg.authorization
 				state.mu.Unlock()
-				e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, msg.timerJobID != "" || msg.cronJobID != "", msg.inputTurn != nil)
+				e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, msg.timerJobID != "" || msg.cronJobID != "", msg.inputTurn != nil, false)
 				attemptPrompt = promptContent
 				if !msg.nativeCommand {
 					attemptPrompt = e.withPublicProgress(promptContent, state, msg.SessionKey, msg.FromBot, msg.FromVoice || msg.inputTurn != nil)
@@ -543,6 +548,11 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 		return nil, nil, fmt.Errorf("create workspace agent for %s: %w", workspace, err)
 	}
 
+	// #2230: the account picked for the project, also when switched after start.
+	if s, ok := agent.(AccountHomeSwitcher); ok {
+		s.SetAccountHome(accountHomeOf(e.agent))
+	}
+
 	// Wire providers if original agent has them
 	if ps, ok := e.agent.(ProviderSwitcher); ok {
 		if ps2, ok2 := agent.(ProviderSwitcher); ok2 {
@@ -701,6 +711,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		// If wantID is empty (/new, cleared session) but the process already has
 		// a concrete ID, reusing would keep --resume context — recycle (#238).
 		needRecycle := (currentID != "" && (wantID == "" || wantID != currentID)) || state.modelSettings != settings
+		// #2230: the account was switched since this process started: its reply has ended, the next turn
+		// starts under the new login (same conversation, resumed).
+		needRecycle = needRecycle || state.accountHome != accountHomeOf(state.agent)
 		if input != nil {
 			_, supported := state.agentSession.(StrictResumeSession)
 			if !supported || currentID != input.expectedID {
@@ -775,7 +788,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	// Inject per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
-	env := e.roleSessionEnv(ccKey)
+	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
 	if inj, ok := agent.(SessionEnvInjector); ok {
 		inj.SetSessionEnv(append(env, "CC_AGENT="+agent.Name()))
@@ -862,6 +875,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	startDone := make(chan struct{})
 	placeholder := &interactiveState{
 		modelSettings:    settings,
+		accountHome:      accountHomeOf(agent),
 		handoffID:        handoffID,
 		agentStartDone:   startDone,
 		platform:         p,
@@ -874,6 +888,16 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], placeholder)
 	e.interactiveStates[sessionKey] = placeholder
 	e.interactiveMu.Unlock()
+
+	// A paused task can come back before the process that ran it is gone (kept for
+	// background work, or closing slowly). Resuming the same saved conversation then
+	// starts a second claude on the same worktree (#2404: session 51ed8057, pids
+	// 31643 and 51785, each ran a set of subtasks into one tree). Stop the old
+	// process first; it carries this bridge's agent-prompts marker and is its own
+	// group leader, so nothing else is signalled.
+	if startSessionID != "" {
+		stopAgentProcessesResuming(e.dataDir, startSessionID)
+	}
 
 	startAt := time.Now()
 	var agentSession AgentSession
@@ -1008,6 +1032,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 	newState := &interactiveState{
 		modelSettings:    settings,
+		accountHome:      placeholder.accountHome,
 		handoffID:        handoffID,
 		agentSession:     agentSession,
 		processClaimed:   true,
@@ -1112,4 +1137,42 @@ func (e *Engine) cleanupInteractiveState(sessionKey string, expected ...*interac
 	}
 	delete(e.interactiveStates, sessionKey)
 	e.interactiveMu.Unlock()
+}
+
+// scheduledRunEnv adds to env, the role env of the agent process started for the interactive key
+// sessionKey, whether that process is a scheduled run. A cron/timer run in a session of its own
+// (new_per_run) shares CC_SESSION_KEY with its chat, so hooks could not tell it from the chat's
+// own session; CC_SCHEDULED_RUN=1 says it is a scheduled run (#2271: the chat-only "small edits"
+// hook made a judge run rewrite its whole judgment file).
+func scheduledRunEnv(env []string, sessionKey string) []string {
+	if isScheduledSideKey(sessionKey) {
+		env = append(env, "CC_SCHEDULED_RUN=1")
+	}
+	return env
+}
+
+// emitMessageEvent puts a message that starts a turn on the event stream; queued ones go on it when the
+// session takes them in (emitQueuedMessageEvent; #2410: they were not on it, so a seal could not tell which
+// corrections the person wrote).
+// human: a person sent it (not a teammate bot, guest, timer or cron).
+func emitMessageEvent(e *Engine, msg *Message) {
+	trig := turnTriggerOf(msg)
+	e.emitStreamEvent(StreamEventMessage, msg.SessionKey, msg.Content, map[string]any{"user": msg.UserName, "trigger": trig,
+		"human": msg.steersWork() && trig == TurnTriggerUser})
+}
+
+// emitQueuedMessageEvent is emitMessageEvent for a queued message when the running session takes it in
+// (its content final: a timer's backfill is added at dequeue). The role status is left as the turn set it.
+func emitQueuedMessageEvent(e *Engine, sessionKey string, q *queuedMessage) {
+	if e == nil || e.dataDir == "" {
+		return
+	}
+	if q.msgSessionKey != "" { // the key the message came in on, as emitMessageEvent uses
+		sessionKey = q.msgSessionKey
+	}
+	data := map[string]any{"user": q.userName, "trigger": queuedTurnTrigger(q), "human": q.human, "queued": true}
+	if err := AppendStreamEvent(e.dataDir, StreamEvent{Type: StreamEventMessage, Project: e.name, SessionKey: sessionKey,
+		Source: "bridge", Text: q.content, Data: data}); err != nil {
+		slog.Debug("event stream: append failed", "project", e.name, "error", err)
+	}
 }

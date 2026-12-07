@@ -36,7 +36,9 @@ Each script's `--help` (or its docstring) has the details.
 
 ### peek
 
-Reads bothouse's `config.toml` (`--config`, else `$CC_CONNECT_CONFIG`, `./config.toml`, `~/.bothouse/config.toml`).
+Reads bothouse's `config.toml` (`--config`, else `$CC_CONFIG_PATH` / `$BOTHOUSE_CONFIG` / `$CC_CONNECT_CONFIG`,
+`$BOTHOUSE_DATA_DIR` / `$GATE_SETUP_DIR` / `$CC_DATA_DIR` (`<dir>` or `<dir>/..`), `./config.toml`, the instance
+`<data_dir>` this script is installed under, or `~/.bothouse/config.toml`).
 Each `[[projects]]` entry is a bot, named by `team_name` or `name`; its agent type and `work_dir` say where the
 session log is: Claude Code (`~/.claude/projects/…`), Codex (`~/.codex/sessions`, matched by cwd), DSH
 (`$DSH_HOME/sessions`, matched by cwd; `DSH_HOME` from the project's agent env or its cmd script). Antigravity only
@@ -59,5 +61,12 @@ scraping until you fill in its `play_url()` with one of them.
 
 ### websearch
 
-`search "query" [n] [engine]` with engine `auto` (default), `global`, `cn`, `baidu`, `sogou`, `so360`, `zhihu`, `bili`.
-Optional `WEBSEARCH_CN_PROXY` for the Chinese engines. Zhihu answers that need a login come back partial.
+`search "query" [n] [engine]` with engine `auto` (default), `global`, `cn`, `baidu`, `sogou`, `so360`, `zhihu`, `bili`,
+`keenable`. Optional `WEBSEARCH_CN_PROXY` for the Chinese engines. Zhihu answers that need a login come back partial.
+
+`fetch URL [chars] [backend]` with backend `local` (default: download the page here, main text via trafilatura) or
+`keenable`.
+
+`keenable` is the [Keenable](https://keenable.ai) search and fetch API. It is used only when you name it (`keenable`,
+or combined like `keenable+cn`) and needs no key (1000 requests per hour per IP); `KEENABLE_API_KEY` raises the
+limits. The query or URL is sent to api.keenable.ai.

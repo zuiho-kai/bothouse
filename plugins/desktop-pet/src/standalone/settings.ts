@@ -5,7 +5,13 @@
  * 必须始终成立：只放行已知字段，密钥永远不会出现在白名单输出里。
  * @module dsh-pet/src/standalone/settings
  */
-import type { ModelDiscoveryInput, ModelDiscoveryResult } from './ai-provider/types.ts';
+import type { Language } from '../locales/index.ts';
+import type {
+  ModelDiscoveryInput,
+  ModelDiscoveryResult,
+  TestConnectionInput,
+  TestConnectionResult,
+} from './ai-provider/types.ts';
 import { z } from 'zod';
 
 /** 设置服务的对外形状，不绑定具体模型后端。 */
@@ -15,14 +21,9 @@ export interface StandaloneSettingsService {
   /** 保存设置并返回新视图。 */
   saveSettings(input: unknown): Promise<unknown>;
   /** 可选：用一次请求验证连接。 */
-  testConnection?(input: {
-    protocol?: string;
-    baseUrl?: string;
-    model?: string;
-    apiKey?: string;
-  }): Promise<{ ok: boolean; message: string; reply?: string }>;
+  testConnection?(input: TestConnectionInput, language?: Language): Promise<TestConnectionResult>;
   /** 可选：拉取端点声明可用的模型。 */
-  discoverModels?(input: ModelDiscoveryInput): Promise<ModelDiscoveryResult>;
+  discoverModels?(input: ModelDiscoveryInput, language?: Language): Promise<ModelDiscoveryResult>;
   /** 可选：按已保存的服务商与密钥查询余额。 */
   queryBalance?(): Promise<unknown>;
 }

@@ -117,6 +117,7 @@ cron / timer 的 shell 任务超时会取消其所属子进程；Mac / Linux 使
 整理在硬期限前预留现有的两秒子进程收尾等待；模型超时后先回收本次调用的后代，再走原有失败回滚。
 预算耗尽不增加模型失败次数，不推进未接受内容的偏移或片段检查点；已接受的本地提交保留，未推送的下轮再同步。
 `WIKI_STOP_AT` 保持批次之间停止的软期限语义，不打断正在执行的一批；硬期限仍由调度器约束。
+例外是 `--nightly`：它算出的期限（5 小时、`WIKI_STOP_AT`、调度器期限三者取最早）在各阶段运行期间同时是硬期限（`budget.cap`），每次模型调用（含修正轮、免费号池落帖 `free_ask`）的超时不超过剩余时间；到期后不再开下一阶段（split、dream、manuals、review、scold、restate），落帖余下的主题留给 06:00 扫尾。阶段结束后恢复原期限，git 推送照旧。
 这些运行环境由现有入口传递，无需另配定时任务或延长 90 分钟时限。
 升级前装的调度器不传 `CC_JOB_DEADLINE`：这时的角色 wiki 入口按该任务现有的外层时限自设一个兜底窗口
 （白天 `pending` 90 分钟，`nightly` / `lint` 30 分钟，与 jobs.json 里这三类任务的 `timeout_mins` 一致），
@@ -176,6 +177,8 @@ block ID、目标主题页 to 和已有 H2 标题 section。updates 还须包含
 需要人工批准时，在这本 wiki 的 `config.json` 设置 `"fact_update_review": true`（默认 `false`）。
 人工模式保存待审候选，不推进断点、不增加失败计数，等待期间不重复调用模型；日志给出 candidate SHA。
 独立审核者可用以下入口查看完整来源和提案，再决定是否批准：
+
+存来龙去脉（默认关）：`config.json` 写 `"episodes": true`，每批会话整理通过后再按 EverMemOS 的做法切段、每段写一行情节，追加到 `episodes/<年-月>.md`（`episodes.py`，提示词逐字在 `episode_prompts.py`）。每段会话多调 2–3 次模型，走 `forum_rules.free_ask` 的路由；不通就跳过，不算整理失败。
 
 ```sh
 python3 -I bin/block_contract.py show --repo /path/to/wiki --candidate <SHA>

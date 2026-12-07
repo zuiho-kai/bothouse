@@ -157,3 +157,41 @@ func TestTaskVerdictPassScanClosesBoardItem(t *testing.T) {
 		})
 	}
 }
+
+// When a platform disconnects during a lead pass, deliverHeldReport fails while the verdict is
+// already recorded. Reconnecting (OnPlatformUnavailable -> OnPlatformReady) must recover and
+// deliver the held report immediately instead of waiting for the next team watch tick.
+func TestOnPlatformReadyReconnectRecoversPendingHeldReport(t *testing.T) {
+	e, p, _, item := heldFixture(t)
+	// First ready marks the platform as having been online (initial boot).
+	e.OnPlatformReady(p)
+
+	holdForTest(t, e, p, item, "")
+	// Simulate platform drop during the lead's pass call.
+	e.OnPlatformUnavailable(p, os.ErrDeadlineExceeded)
+	p.mu.Lock()
+	p.failSends = 1
+	p.mu.Unlock()
+	if w := verdictCall(t, e, 46, "pass", "逐条：修好了，已上线，日志为证，入口走过一遍"); w.Code != 502 {
+		t.Fatalf("pass while disconnected = %d, want 502", w.Code)
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("expected no delivery while offline, got %q", got)
+	}
+
+	// Platform comes back online: OnPlatformReady must trigger immediate recovery
+	// (no expireHeld / leadAcceptTimeout wait needed).
+	e.OnPlatformReady(p)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(p.sentTo("discord:chat1")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	got := p.sentTo("discord:chat1")
+	if len(got) == 0 {
+		t.Fatal("held report was not recovered on platform reconnect")
+	}
+	if unchecked(p) {
+		t.Fatalf("recovered report was posted unchecked instead of with recorded verdict: %q", got)
+	}
+}

@@ -241,13 +241,19 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 			}
 		}
 		e.interactiveMu.Unlock()
-		quotaModel := replyFooterModel(activeSession, e.agent)
-		if quotaModel == "" {
-			quotaModel = model
-		}
+		// The footer caches quota under the model of the session that replied. Channel (DSH) replies run in
+		// workspace sessions, not interactiveStates, so with no live session here fall back to the model the
+		// role last talked with (#2279: the profile card showed no quota while the reply footer had one).
+		conversationModel := e.roleConversationModel()
 		var quota *RoleQuota
-		if report := e.CachedQuotaReport(activeSession, quotaModel); report != nil {
-			quota = roleQuotaFromReport(report)
+		for _, quotaModel := range []string{replyFooterModel(activeSession, e.agent), conversationModel, model} {
+			if quotaModel == "" {
+				continue
+			}
+			if report := e.CachedQuotaReport(activeSession, quotaModel); report != nil {
+				quota = roleQuotaFromReport(report)
+				break
+			}
 		}
 
 		roles = append(roles, RoleInfo{
@@ -263,7 +269,7 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 			SessionsCount: len(e.sessions.AllSessions()),
 			Quota:         quota,
 
-			ConversationModel: e.roleConversationModel(),
+			ConversationModel: conversationModel,
 		})
 	}
 	return roles

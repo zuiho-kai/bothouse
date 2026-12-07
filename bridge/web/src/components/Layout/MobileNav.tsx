@@ -9,7 +9,7 @@ import { Launcher } from './Launcher';
 
 const tabs = primaryNav;
 
-/** Phone navigation: the four tabs plus "more", which opens every other page as a bottom sheet. */
+/** Phone navigation: the primary tabs plus "more", which opens every other page as a bottom sheet. */
 export default function MobileNav() {
   const { t } = useTranslation();
   const { pathname } = useLocation();

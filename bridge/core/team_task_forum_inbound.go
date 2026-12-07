@@ -28,7 +28,8 @@ func sameTaskForumPost(a, b *TaskForumReply) bool {
 // event handler. A known post is consumed by every bot and every bot gets a reply
 // descriptor; the platform wakes a bot when the message @-s or replies to it
 // (#2121), or when a person posts an unaddressed comment in the post whose owner
-// is this bot (r.Owned).
+// is this bot (r.Owned). A thread of a task forum that is not a known post (one just opened, its
+// post not saved yet) gets a descriptor with no Board and false.
 type TaskForumInboundHandler interface {
 	ResolveTaskForumReply(platform, guild, parent, thread string) (*TaskForumReply, bool)
 }
@@ -65,21 +66,50 @@ func (e *Engine) ResolveTaskForumReply(platform, guild, parent, thread string) (
 		}
 	}
 	if board <= 0 {
+		if taskForumHosts(&s, platform, guild, parent) {
+			return &TaskForumReply{Thread: thread}, false
+		}
 		return nil, false
 	}
 	it := e.taskForumReplyItem(board)
-	var peerNames []string
-	hasPeers := e.relayManager != nil
-	if hasPeers {
-		for _, peer := range e.taskForumPeers() {
-			peerNames = append(peerNames, peer.name)
-		}
-	}
+	peerNames, hasPeers := taskForumPeerNames(e)
 	owned := taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), matched, it)
 	if it == nil {
 		return &TaskForumReply{Board: board, Thread: thread, Owned: owned}, true
 	}
 	return &TaskForumReply{Board: board, Thread: thread, Chat: firstNonEmpty(chat, taskForumChat(*it)), Owned: owned}, true
+}
+
+// taskForumHosts reports whether channel is a saved task forum. A private channel that hosts posts
+// as threads (Channel != "") is not one: its other threads are ordinary chat.
+func taskForumHosts(s *taskForumState, platform, guild, channel string) bool {
+	for key, f := range s.Forums {
+		if channel != "" && strings.HasPrefix(key, platform+":") && f.GuildID == guild && f.ID == channel && f.Channel == "" {
+			return true
+		}
+	}
+	return false
+}
+
+// taskForumPeerNames: the bot projects running in this process besides e (hasPeers false when
+// there is no relay manager to ask).
+func taskForumPeerNames(e *Engine) (peerNames []string, hasPeers bool) {
+	hasPeers = e.relayManager != nil
+	if hasPeers {
+		for _, peer := range e.taskForumPeers() {
+			peerNames = append(peerNames, peer.name)
+		}
+	}
+	return peerNames, hasPeers
+}
+
+// speaksForWork: of the bots that see one chat message, this engine is the one that acts on board
+// item it for the bridge — the bot that handed it over (Dispatcher), else the lead. The same rule
+// picks who answers in the item's task post (taskForumPostOwned). #2386: user replies to work
+// 彩虹猫 handed over in her own channel were only forwarded by the lead (鲸鱼娘), so none went.
+func speaksForWork(e *Engine, it *teamTaskBoardItem) bool {
+	peerNames, hasPeers := taskForumPeerNames(e)
+	return taskForumPostOwned(e.name, peerNames, hasPeers, e.isTeamLead(), nil, it)
 }
 
 // taskForumPostOwned reports whether this engine owns the task post for unaddressed
@@ -158,6 +188,9 @@ func (e *Engine) prepareTaskForumReply(p Platform, msg *Message) bool {
 		return false
 	}
 	r.Chat = firstNonEmpty(r.Chat, taskForumChat(*it))
+	if IsChatDeniedForBot(e.dataDir, e.name, r.Chat, nil) {
+		return false
+	}
 	it.Chat = r.Chat
 	msg.SessionKey = r.Chat
 	if keys, ok := p.(ChannelSessionKeyer); ok {

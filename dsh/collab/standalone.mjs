@@ -8,11 +8,14 @@
 //
 // Listens on 127.0.0.1 only. A request from the browser counts as the owner when its Host is this
 // machine's loopback and any Origin it sends is this page's own (a web page elsewhere cannot post here).
+// `Origin: null` (a sandboxed frame, a file:// page, the CSP-sandboxed `?view=page` attachment) is
+// someone else, and so is a browser's Sec-Fetch-Site other than same-origin / none (#2190 审查 1).
 // The state file <data>/standalone.json says which pid and port serve the page (bothouse reads it).
 import { createServer } from 'node:http';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const STATE_FILE = 'standalone.json';
 
@@ -33,11 +36,14 @@ export function rejection(req, port) {
   const host = String(req.headers.host ?? '').toLowerCase();
   const name = host.replace(/:\d+$/, '');
   if (!LOOPBACK_HOSTS.has(name) || (host !== name && host !== `${name}:${port}`)) return 403;
+  // 来源：Fetch Metadata（W3C）：浏览器发起的跨站/同站请求带 cross-site / same-site，本页自己的是 same-origin，地址栏直接打开是 none。
+  const site = req.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin' && site !== 'none') return 403;
   const origin = req.headers.origin;
-  if (origin !== undefined && origin !== 'null') {
+  if (origin !== undefined) {
     let u;
-    try { u = new URL(origin); } catch { return 403; }
-    if (!LOOPBACK_HOSTS.has(u.hostname.toLowerCase().replace(/^::1$/, '[::1]')) || Number(u.port || 80) !== port) return 403;
+    try { u = new URL(origin); } catch { return 403; } // 'null' lands here too
+    if (u.protocol !== 'http:' || !LOOPBACK_HOSTS.has(u.hostname.toLowerCase().replace(/^::1$/, '[::1]')) || Number(u.port || 80) !== port) return 403;
   }
   return undefined;
 }
@@ -60,8 +66,17 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
   const upgrades = [];
   const disposers = [];
   let listenPort = port;
+  // #2190 审查 13: a bad URL or a handler that throws answers 400/500 instead of taking the page down.
+  const fail = (res, status, error) => {
+    logger.warn('channel page: %s', error?.stack ?? error);
+    if (res.headersSent) return res.destroy();
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: status === 400 ? 'bad request' : 'internal error' }));
+  };
+  const pathOf = (req) => { try { return new URL(req.url ?? '/', 'http://127.0.0.1').pathname; } catch { return undefined; } };
   const server = createServer((req, res) => {
-    const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
+    const path = pathOf(req);
+    if (path === undefined) return fail(res, 400, `bad url ${req.url}`);
     if (path === '/' || path === '') {
       res.writeHead(302, { location: '/collab' });
       return res.end();
@@ -71,13 +86,17 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
       res.writeHead(404, { 'content-type': 'application/json; charset=utf-8' });
       return res.end(JSON.stringify({ error: 'not-found', path }));
     }
-    route.handler(req, res);
+    try {
+      Promise.resolve(route.handler(req, res)).catch(error => fail(res, 500, error));
+    } catch (error) { fail(res, 500, error); }
   });
   server.on('upgrade', (req, socket, head) => {
-    const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname;
-    const route = upgrades.find(r => r.path === path);
+    const path = pathOf(req);
+    const route = path === undefined ? undefined : upgrades.find(r => r.path === path);
     if (route === undefined) return socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
-    route.handler(req, socket, head);
+    try {
+      Promise.resolve(route.handler(req, socket, head)).catch(error => { logger.warn('channel page: upgrade: %s', error?.stack ?? error); socket.destroy(); });
+    } catch (error) { logger.warn('channel page: upgrade: %s', error?.stack ?? error); socket.destroy(); }
   });
   // Listen first: the plugin records this origin for bothouse (collab.owner.json) while it starts.
   await new Promise((ok, fail) => {
@@ -122,7 +141,17 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || resolve(process.argv[1] ?? '') === resolve(new URL(import.meta.url).pathname)) {
+// #2190 审查 2: compare file paths, not URLs — a URL percent-encodes spaces and non-ASCII (/Users/张三),
+// and on Windows its pathname is /C:/…; either way the page never started.
+export function isMain(argv1, metaUrl) {
+  if (!argv1) return false;
+  const here = fileURLToPath(metaUrl);
+  const real = p => { try { return realpathSync(p); } catch { return resolve(p); } }; // node runs a symlinked script by its real path
+  const norm = p => process.platform === 'win32' ? real(p).toLowerCase() : real(p);
+  return norm(argv1) === norm(here);
+}
+
+if (isMain(process.argv[1], import.meta.url)) {
   const a = parseArgs(process.argv.slice(2));
   const dataDir = a.data;
   if (!dataDir || !isAbsolute(dataDir)) {

@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,6 +70,9 @@ type sealEvent struct {
 	Text string
 	Fail bool
 	Took time.Duration
+	// Human: a message the person wrote (not a teammate bot, guest, timer or cron); only these can carry
+	// the user's corrections (sealKeepCorrected). Lines from before the "human" field use trigger "user".
+	Human bool
 }
 
 // sealRead collects the events of project/sessionKey after since from events.jsonl (and its rotated .1),
@@ -98,7 +103,16 @@ func sealRead(dataDir, project, sessionKey string, since time.Time) []sealEvent 
 			tool, _ := ev.Data["tool"].(string)
 			switch ev.Type {
 			case StreamEventTool, StreamEventMessage, StreamEventReply:
-				out = append(out, sealEvent{At: ev.Time, Kind: ev.Type, Tool: tool, Text: ev.Text})
+				se := sealEvent{At: ev.Time, Kind: ev.Type, Tool: tool, Text: ev.Text}
+				if ev.Type == StreamEventMessage {
+					if h, has := ev.Data["human"].(bool); has {
+						se.Human = h
+					} else {
+						trig, _ := ev.Data["trigger"].(string)
+						se.Human = trig == "" || trig == TurnTriggerUser
+					}
+				}
+				out = append(out, se)
 			case sealStreamToolDone:
 				for i := len(out) - 1; i >= 0; i-- {
 					if out[i].Kind == StreamEventTool {
@@ -118,6 +132,167 @@ func sealRead(dataDir, project, sessionKey string, since time.Time) []sealEvent 
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
 	return out
 }
+
+// sealUntil cuts the events at the first message after the old context's last model reply: that message
+// (and what follows) is the turn the new context answers, not the old one. sealRead has only a lower
+// bound and the seal runs inside the new turn, after its message is on the stream, so without this cut
+// the minutes took the new message for the old context's goal (#2410). A zero last keeps everything.
+func sealUntil(evs []sealEvent, last time.Time) []sealEvent {
+	if last.IsZero() {
+		return evs
+	}
+	for i, ev := range evs {
+		if ev.Kind == StreamEventMessage && ev.At.After(last) {
+			return evs[:i]
+		}
+	}
+	return evs
+}
+
+// sealKeepCorrected drops from the minutes' 「用户纠正过的」 section every entry whose quoted words are not in a
+// message the person wrote in the sealed events. The section is the cheap model's reading of the chat and it
+// took a teammate's or the assistant's own words for the user's (#2410: 「橘一直在等你一个字」 went to the other
+// channels as a user correction); the user's corrections are the user's words, so they are checked against them.
+// tail is the old context's last chat the minutes also read: its backfilled lines of people count too.
+func sealKeepCorrected(digest string, evs []sealEvent, tail []HistoryEntry) string {
+	var said []string
+	for _, ev := range evs {
+		if ev.Kind == StreamEventMessage {
+			said = append(said, sealNorm(sealPersonText(ev.Text, ev.Human)))
+		}
+	}
+	for _, t := range tail {
+		if t.Role == "user" {
+			said = append(said, sealNorm(sealPersonText(t.Content, false)))
+		}
+	}
+	var out []string
+	in := false
+	for _, l := range strings.Split(digest, "\n") {
+		t := strings.TrimSpace(l)
+		if rest, ok := strings.CutPrefix(t, sealColCorrected+"："); ok {
+			in = true
+			if r := strings.TrimSpace(rest); r != "" && r != "无" && !sealUserSaid(r, said) {
+				l = sealColCorrected + "："
+			}
+		} else if in {
+			if item, ok := strings.CutPrefix(t, "- "); ok {
+				if !sealUserSaid(item, said) {
+					continue
+				}
+			} else if t != "" {
+				in = false
+			}
+		}
+		out = append(out, l)
+	}
+	d := strings.Join(out, "\n")
+	if len(sealDigestItems(d, sealColCorrected)) == 0 {
+		d = strings.Replace(d, sealColCorrected+"：\n", sealColCorrected+"：无\n", 1)
+		if strings.HasSuffix(d, sealColCorrected+"：") {
+			d += "无"
+		}
+	}
+	return d
+}
+
+// sealUserSaid: every 「…」 or “…” quote of the entry (the whole entry when it has none) is in one of the user's messages.
+func sealUserSaid(item string, said []string) bool {
+	var quotes []string
+	for _, p := range [][2]string{{"「", "」"}, {"“", "”"}} {
+		for rest := item; ; {
+			i := strings.Index(rest, p[0])
+			if i < 0 {
+				break
+			}
+			rest = rest[i+len(p[0]):]
+			j := strings.Index(rest, p[1])
+			if j < 0 {
+				break
+			}
+			quotes = append(quotes, rest[:j])
+			rest = rest[j+len(p[1]):]
+		}
+	}
+	if len(quotes) == 0 {
+		quotes = []string{item}
+	}
+	for _, q := range quotes {
+		q = sealNorm(q)
+		if q == "" {
+			continue
+		}
+		found := false
+		for _, s := range said {
+			if strings.Contains(s, q) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+// sealPersonText is what people wrote in a message on the stream: the backfilled channel lines of people
+// (not of bots or of this account: 「（bot）」, 「（你这个账号…」, historyPrefix), and the message's own lines only
+// when a person sent it (own). Quoted replies are left out. The backfill carries a person's words into any turn,
+// a timer's too (12-02 18:49 「为什么工作区还是没有1」 reached 鲸鱼娘 in a timer turn), and a teammate's words
+// into a person's turn (#2410: 鲸鱼娘's 「橘一直在等你一个字」).
+func sealPersonText(text string, own bool) string {
+	var out []string
+	backfill, skip, inQuote := false, false, false
+	for _, l := range strings.Split(text, "\n") {
+		t := strings.TrimSpace(l)
+		switch {
+		case inQuote:
+			inQuote = !strings.HasSuffix(t, "]")
+			continue
+		case strings.HasPrefix(t, "（频道里你上次看到之后的消息"):
+			backfill, skip = true, false
+			continue
+		case isReplyMarkLine(t):
+			backfill, skip = false, false
+			continue
+		case strings.HasPrefix(t, "[replying to "):
+			inQuote = !strings.HasSuffix(t, "]")
+			continue
+		}
+		if backfill {
+			if who, ok := sealBackfillAuthor(t); ok {
+				skip = strings.Contains(who, "（bot）") || strings.Contains(who, "（你这个账号")
+			}
+			if skip {
+				continue
+			}
+		} else if !own {
+			continue
+		}
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
+
+// sealBackfillAuthor reads the author of a backfilled line 「[15:04，3 分钟前] 名字: …」 (historyPrefix).
+func sealBackfillAuthor(line string) (string, bool) {
+	if !strings.HasPrefix(line, "[") {
+		return "", false
+	}
+	end := strings.Index(line, "] ")
+	if end < 0 || !strings.Contains(line[:end], "前") {
+		return "", false
+	}
+	rest := line[end+2:]
+	colon := strings.Index(rest, ": ")
+	if colon < 0 {
+		return "", false
+	}
+	return rest[:colon], true
+}
+
+func sealNorm(s string) string { return strings.Join(strings.Fields(s), "") }
 
 func jsonString(s string) string {
 	b, _ := json.Marshal(s)
@@ -268,10 +443,88 @@ const sealDigestPrompt = `下面是一个 AI 助手上一段会话的操作记�
 
 `
 
-// cheapModelDigest runs the cheapest one-shot CLI on PATH: Claude Code on Haiku, else Codex (the order the
-// wiki's ingest uses: haiku, then codex). No tools, no hooks, no session saved.
+// magpieDigestURL is the local magpie gateway (DeepSeek through the free pool, no key; wiki bin/llmjson.py).
+var magpieDigestURL = "http://127.0.0.1:3425/v1/chat/completions" // a var so the test can point it at httptest
+
+const (
+	magpieDigestModel = "auto/deepseek-v4.1-flash"
+	magpieDigestHead  = "目标："
+)
+
+// magpieDigest writes the minutes with DeepSeek through magpie. Thinking cannot be switched off there: thinking
+// disabled, reasoning_effort none and enable_thinking false all still think (12-04 probe: 35 reasoning tokens for
+// 1+1). A last assistant message with prefix:true skips it (wiki reply-check.md; probe: 0 reasoning tokens, 1.8 s
+// against 3.5–4.5 s), and the minutes already start with 「目标：」, so the prefix also pins the first section.
+func magpieDigest(ctx context.Context, input string) (string, error) {
+	body, err := json.Marshal(map[string]any{
+		"model": magpieDigestModel,
+		"messages": []map[string]any{
+			{"role": "user", "content": sealDigestPrompt + input},
+			{"role": "assistant", "content": magpieDigestHead, "prefix": true},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, magpieDigestURL, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, clipRunes(oneLine(string(raw)), 200, true))
+	}
+	var got struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		return "", err
+	}
+	if len(got.Choices) == 0 {
+		return "", fmt.Errorf("no choices")
+	}
+	s := got.Choices[0].Message.Content
+	// Long inputs still think: the model writes <think>…</think> inside the content (12-04 live run, 12 s). The minutes
+	// are what follows the last closing tag; an open tag with no close is a failed run.
+	if i := strings.LastIndex(s, "</think>"); i >= 0 {
+		s = s[i+len("</think>"):]
+	} else if strings.Contains(s, "<think>") {
+		return "", fmt.Errorf("thinking not closed")
+	}
+	s = strings.TrimSpace(s)
+	// The gateway may return the continuation only or the whole message; either way the head comes first once.
+	if !strings.HasPrefix(s, magpieDigestHead) {
+		s = magpieDigestHead + s
+	}
+	if s == "" {
+		return "", fmt.Errorf("empty output")
+	}
+	return s, nil
+}
+
+// cheapModelDigest writes the minutes with DeepSeek on magpie first (user 12-04 「帮我会话整理改成优先ds，其次haiku」),
+// then Claude Code on Haiku, then Codex (the wiki ingest's last resort). No tools, no hooks, no session saved.
 func cheapModelDigest(ctx context.Context, input string) (string, error) {
 	prompt := sealDigestPrompt + input
+	var lastErr error
+	if out, err := magpieDigest(ctx, input); err == nil {
+		return out, nil
+	} else {
+		lastErr = fmt.Errorf("magpie: %w", err)
+	}
 	tries := []struct {
 		bin  string
 		args []string
@@ -280,8 +533,10 @@ func cheapModelDigest(ctx context.Context, input string) (string, error) {
 			"--settings", `{"hooks":{}}`, "--tools", "", "--output-format", "text"}},
 		{"codex", []string{"exec", "-c", "notify=[]", "--skip-git-repo-check", "-s", "read-only", "-"}},
 	}
-	var lastErr error
 	for _, t := range tries {
+		if ctx.Err() != nil {
+			break
+		}
 		bin, err := exec.LookPath(t.bin)
 		if err != nil {
 			continue
@@ -446,7 +701,14 @@ func appendSealCorrected(dataDir, bot, sessionKey string, at time.Time, lines []
 	if len(lines) == 0 {
 		return
 	}
-	b, err := json.Marshal(map[string]any{"at": at.Unix(), "bot": bot, "key": sessionKey, "lines": lines})
+	if IsChatDeniedForBot(dataDir, bot, sessionKey, &at) {
+		return
+	}
+	key := sessionKey
+	if owner := IsolatedOwnerChat(dataDir, sessionKey, &at); owner != "" {
+		key = owner
+	}
+	b, err := json.Marshal(map[string]any{"at": at.Unix(), "bot": bot, "key": key, "lines": lines})
 	if err != nil {
 		return
 	}
@@ -551,7 +813,7 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 			since = h.CompactedAt
 		}
 	}
-	evs := sealRead(e.dataDir, e.name, sessionKey, since)
+	evs := sealUntil(sealRead(e.dataDir, e.name, sessionKey, since), h.LastActivity)
 	res.Events = len(evs)
 	for _, ev := range evs {
 		if ev.Kind == StreamEventTool {
@@ -570,6 +832,9 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 		ctx, cancel := context.WithTimeout(context.Background(), sealDigestLateTimeout)
 		defer cancel()
 		out, err := sealDigestFn(ctx, input)
+		if err == nil {
+			out = sealKeepCorrected(sanitizeDigest(out), evs, h.Tail) // also for minutes that come late
+		}
 		done <- sealLateDigest{Out: out, Err: err}
 	}()
 	var out string

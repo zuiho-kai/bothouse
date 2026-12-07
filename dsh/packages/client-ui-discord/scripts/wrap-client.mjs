@@ -1,12 +1,16 @@
 // Wrap tsdown's CJS lib/client.js into DSH's browser plugin format and inline lib/style.css.
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = join(import.meta.dirname, '..')
 const file = join(root, 'lib/client.js')
 const cssFile = join(root, 'lib/style.css')
 const manifestFile = join(root, 'lib/build.json')
+// #2404: the no-DSH channel page (tsdown.config.ts third entry), served by dsh/collab/plugin.mjs.
+const standaloneFile = join(root, 'lib/standalone/app.js')
+const standaloneCss = join(root, 'lib/standalone/style.css')
+const standalonePrefix = '// dsh-standalone-source-sha256: '
 
 // Everything that changes the generated bundle. dsh/scripts/bundle.mjs rebuilds lib/ when
 // --check says the stamp no longer matches this list.
@@ -54,6 +58,21 @@ function bundleStamps() {
   return { source: lines[0].slice(sourcePrefix.length), style: lines[1].slice(stylePrefix.length) }
 }
 
+function standaloneStamp() {
+  if (!existsSync(standaloneCss)) throw new Error(`${standaloneCss}: missing`)
+  const first = readFileSync(standaloneFile, 'utf8').split('\n', 1)[0]
+  if (!first.startsWith(standalonePrefix)) throw new Error(`${standaloneFile}: missing build stamp`)
+  return first.slice(standalonePrefix.length)
+}
+
+// Same label strip as client.js below, then stamp the source digest so --check sees a stale page.
+function stampStandalone(source) {
+  let body = readFileSync(standaloneFile, 'utf8')
+  if (body.startsWith(standalonePrefix)) return
+  body = body.replace(/^\s*\/\/ .*node_modules\/.*(?:\r?\n|$)/gm, '')
+  writeFileSync(standaloneFile, `${standalonePrefix}${source}\n${body}`)
+}
+
 const mode = process.argv[2]
 if (mode === '--print-source-digest') {
   console.log(sourceDigest())
@@ -68,6 +87,11 @@ if (mode === '--check') {
       console.error(`bundle is stale: source ${stamps.source} (want ${source}), style ${stamps.style} (want ${style})`)
       process.exit(1)
     }
+    const standalone = standaloneStamp()
+    if (standalone !== source) {
+      console.error(`standalone page is stale: source ${standalone} (want ${source})`)
+      process.exit(1)
+    }
     console.log('bundle matches source')
     process.exit(0)
   } catch (err) {
@@ -75,6 +99,8 @@ if (mode === '--check') {
     process.exit(1)
   }
 }
+
+stampStandalone(sourceDigest())
 
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
 let body = readFileSync(file, 'utf8')

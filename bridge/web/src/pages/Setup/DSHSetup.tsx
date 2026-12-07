@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { cliDisplay, useSupportedCLIs } from '@/lib/supportedCLIs';
 import { Button, Card, Input, Textarea } from '@/components/ui';
 import {
   configureDSH, getCLIs, getDSHStatus, installDSHPlugin, openDSHDesktop, openDSHWeb,
@@ -136,6 +137,7 @@ export default function DSHSetup({ lang, onBack }: { lang: string; onBack: () =>
   const { lib, error: libError, reload: reloadLib } = useLibrary(lang);
   const LT = libraryTexts(lang);
   const draft = useRef(readDSHDraft()).current;
+  const supported = useSupportedCLIs();
   const [status, setStatus] = useState<DSHStatus | null>(null);
   // the done page (3) needs the save that happened before the reload; come back to the roles step instead
   const [step, setStep] = useState(draft ? Math.min(draft.step, 2) : 0);
@@ -282,7 +284,7 @@ export default function DSHSetup({ lang, onBack }: { lang: string; onBack: () =>
   };
 
   const stepIndex = (s: string) => INSTALL_STEPS.indexOf(s as typeof INSTALL_STEPS[number]);
-  const cliLabel = (c: LocalCLI) => `${c.label} · ${c.login === 'logged_in' ? t.loggedIn : c.login === 'not_logged_in' ? t.notLoggedIn : ''}`.replace(/ · $/, '');
+  const cliLabel = (c: LocalCLI) => `${cliDisplay(supported, c.agent_type, c.label)} · ${c.login === 'logged_in' ? t.loggedIn : c.login === 'not_logged_in' ? t.notLoggedIn : ''}`.replace(/ · $/, '');
 
   return <div className="space-y-4 max-w-3xl" data-testid="dsh-setup">
     <h2 className="text-lg font-bold">{t.title}</h2><p className="text-sm text-gray-500">{t.note}</p>

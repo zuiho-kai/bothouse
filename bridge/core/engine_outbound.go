@@ -61,6 +61,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 		return fmt.Errorf("no active session found (key=%q)", sessionKey)
 	}
 	replyCtx = e.recordReplyTask(p, replyCtx, opts.ReplyBoard)
+	postedIn := teamChatKey(target.sessionKey)
 
 	if message == "" && len(images) == 0 && len(files) == 0 {
 		return fmt.Errorf("message or attachment is required")
@@ -151,6 +152,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 		if err := imageSender.SendImage(e.ctx, replyCtx, img); err != nil {
 			return err
 		}
+		notePostedMedia(e.dataDir, postedIn, opts.BoardID, mediaSum(img.Data))
 		if state != nil {
 			// #181: an image does not enter turnSentTexts (that list holds text
 			// only), so the turn remembers separately that something non-text
@@ -186,6 +188,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 		if err := fileSender.SendFile(e.ctx, replyCtx, item.file); err != nil {
 			return err
 		}
+		notePostedMedia(e.dataDir, postedIn, opts.BoardID, mediaSum(item.file.Data))
 		if state != nil {
 			state.mu.Lock()
 			state.turnSentNonText = true
@@ -592,6 +595,7 @@ func (e *Engine) SendVideosToSessionWithOptions(sessionKey string, videos []File
 	// A workspace's video goes back with its [report]/[ask] like --file and --image do
 	// (team_exit_videos.go, #2157: it used to land in the workspace channel only).
 	e.noteWorkspaceFiles(sendSessionKeyFor(e, sessionKey, state), videos)
+	postedIn := teamChatKey(sendSessionKeyFor(e, sessionKey, state))
 
 	for _, item := range prepareFileSends(videos, opts.BoardID, opts.VideoLabels) {
 		if item.label != "" {
@@ -610,6 +614,7 @@ func (e *Engine) SendVideosToSessionWithOptions(sessionKey string, videos []File
 			if err := videoSender.SendVideo(e.ctx, replyCtx, item.file.Data, format, item.file.FileName); err != nil {
 				return err
 			}
+			notePostedMedia(e.dataDir, postedIn, opts.BoardID, mediaSum(item.file.Data))
 			continue
 		}
 		slog.Warn("send: platform has no VideoSender, falling back to SendFile",
@@ -617,6 +622,7 @@ func (e *Engine) SendVideosToSessionWithOptions(sessionKey string, videos []File
 		if err := fileSender.SendFile(e.ctx, replyCtx, item.file); err != nil {
 			return err
 		}
+		notePostedMedia(e.dataDir, postedIn, opts.BoardID, mediaSum(item.file.Data))
 	}
 	return nil
 }

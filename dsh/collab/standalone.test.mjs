@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { rejection } from './standalone.mjs';
+import { isMain, rejection } from './standalone.mjs';
+import { pathToFileURL } from 'node:url';
 
 test('standalone: only this page on this machine is the owner', () => {
   const req = (host, origin) => ({ headers: { host, ...(origin === undefined ? {} : { origin }) } });
@@ -14,6 +15,23 @@ test('standalone: only this page on this machine is the owner', () => {
   assert.equal(rejection(req('127.0.0.1:9830', 'https://evil.example'), 9830), 403, 'another site posting here');
   assert.equal(rejection(req('evil.example:9830'), 9830), 403, 'a rebound name');
   assert.equal(rejection(req('127.0.0.1:9831'), 9830), 403);
+  // #2190 审查 1: a sandboxed frame / file:// page sends Origin: null; a cross-site fetch says so in Sec-Fetch-Site.
+  assert.equal(rejection(req('127.0.0.1:9830', 'null'), 9830), 403, 'Origin: null is not this page');
+  assert.equal(rejection(req('127.0.0.1:9830', 'https://127.0.0.1:9830'), 9830), 403, 'https is not this page');
+  const site = (v, origin) => ({ headers: { host: '127.0.0.1:9830', 'sec-fetch-site': v, ...(origin ? { origin } : {}) } });
+  assert.equal(rejection(site('cross-site'), 9830), 403);
+  assert.equal(rejection(site('same-site'), 9830), 403);
+  assert.equal(rejection(site('same-origin', 'http://127.0.0.1:9830'), 9830), undefined);
+  assert.equal(rejection(site('none'), 9830), undefined, 'typed into the address bar');
+});
+
+test('#2190 standalone starts from a path with spaces and non-ASCII (the URL is percent-encoded)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'standalone 张三 '));
+  const file = join(dir, 'standalone.mjs');
+  writeFileSync(file, '');
+  assert.equal(isMain(file, pathToFileURL(file).href), true);
+  assert.equal(isMain(join(dir, 'other.mjs'), pathToFileURL(file).href), false);
+  assert.equal(isMain(undefined, pathToFileURL(file).href), false);
 });
 
 async function until(f, ms = 20000) {
@@ -42,10 +60,14 @@ test('standalone: page up, one member per local CLI (no DSH member), handed to b
     assert.equal(state.pid, child.pid);
     const page = await fetch(state.url);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /<textarea id="input"/);
+    // #2404: /collab is the React page's shell; its script comes from /collab/assets/app.js.
+    assert.match(await page.text(), /<div id="root"><\/div>[\s\S]*collab\/assets\/app\.js/);
+    const app = await fetch(`http://127.0.0.1:${state.port}/collab/assets/app.js`);
+    assert.equal(app.status, 200);
+    assert.match(app.headers.get('content-type'), /javascript/);
     assert.equal((await fetch(`http://127.0.0.1:${state.port}/collab/api/state`, { headers: { origin: 'https://evil.example' } })).status, 401);
     const apply = await until(() => existsSync(join(dir, 'apply.json')) && readFileSync(join(dir, 'apply.json'), 'utf8').trim() && JSON.parse(readFileSync(join(dir, 'apply.json'), 'utf8')));
-    assert.deepEqual(apply.roles.map(r => [r.name, r.agent_type]), [['Codex', 'codex']]);
+    assert.deepEqual(apply.roles.map(r => [r.name, r.agent_type]), [['Codex CLI', 'codex']]);
     assert.equal(apply.cloud_web.url, `http://127.0.0.1:${state.port}`);
   } finally {
     const exited = new Promise(r => child.once('exit', r));

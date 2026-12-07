@@ -10,7 +10,8 @@ import './scheme.css'
 
 export type Scheme = 'light' | 'dark'
 export const SCHEME_KEY = 'dsh-channels-scheme'
-export const DEFAULT_SCHEME: Scheme = 'light'
+// #2422: 用户 12-06 18:50 认可深色设计稿（「可以的 改吧」），默认改深色；浅色开关保留。
+export const DEFAULT_SCHEME: Scheme = 'dark'
 
 const listeners = new Set<() => void>()
 let current: Scheme | undefined

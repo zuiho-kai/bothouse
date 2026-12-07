@@ -86,7 +86,7 @@ func TestMemberGHUsesCallersOwnAuth(t *testing.T) {
 	aDir := authorize(t, e, "u-alice")
 	bDir := authorize(t, e, "u-bob")
 
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 	resp, _ := e.memberOp(context.Background(), MemberRequest{Session: "discord:c1", Op: "gh", Args: []string{"auth", "status"}})
 	if resp.Exit != 0 || !strings.Contains(resp.Stdout, filepath.Join(aDir, ".gh-config")) {
 		t.Fatalf("alice's turn: %+v", resp)
@@ -96,14 +96,14 @@ func TestMemberGHUsesCallersOwnAuth(t *testing.T) {
 	}
 
 	// Same session, bob talks next: his turn uses his own authorization.
-	e.noteCallerTurn("discord:c1", "discord", "u-bob", "bob", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-bob", "bob", "c1", false, false, false, false)
 	resp, _ = e.memberOp(context.Background(), MemberRequest{Session: "discord:c1", Op: "gh", Args: []string{"auth", "status"}})
 	if !strings.Contains(resp.Stdout, filepath.Join(bDir, ".gh-config")) || strings.Contains(resp.Stdout, aDir) {
 		t.Fatalf("bob's turn: %+v", resp)
 	}
 
 	// carol has no authorization of her own: refused, nobody else's is borrowed.
-	e.noteCallerTurn("discord:c1", "discord", "u-carol", "carol", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-carol", "carol", "c1", false, false, false, false)
 	resp, status := e.memberOp(context.Background(), MemberRequest{Session: "discord:c1", Op: "gh", Args: []string{"auth", "status"}})
 	if resp.Exit == 0 || status != 409 || resp.Stdout != "" {
 		t.Fatalf("carol without auth: %d %+v", status, resp)
@@ -118,7 +118,7 @@ func TestMemberRefusesNonHumanTurns(t *testing.T) {
 		t.Fatalf("no turn: %d %+v", st, r)
 	}
 	for name, turn := range map[string][3]bool{"bot": {true, false, false}, "timer": {false, true, false}, "local": {false, false, true}} {
-		e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", turn[0], turn[1], turn[2])
+		e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", turn[0], turn[1], turn[2], false)
 		if r, st := e.memberOp(context.Background(), MemberRequest{Session: "discord:c1", Op: "gh", Args: []string{"auth", "status"}}); st != 403 || r.Stdout != "" {
 			t.Fatalf("%s turn ran gh: %d %+v", name, st, r)
 		}
@@ -129,7 +129,7 @@ func TestMemberEnableOnlyByOwner(t *testing.T) {
 	e := &Engine{name: "lead", dataDir: t.TempDir(), adminFrom: "u-owner"}
 	saved := []bool{}
 	e.SetMemberWorkspacesSaver(func(on bool) error { saved = append(saved, on); return nil })
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 	if r, st := e.memberOp(context.Background(), MemberRequest{Session: "discord:c1", Op: "enable"}); st != 403 || e.MemberWorkspacesOn() {
 		t.Fatalf("non-owner enabled: %d %+v", st, r)
 	}
@@ -138,7 +138,7 @@ func TestMemberEnableOnlyByOwner(t *testing.T) {
 	} else if strings.Contains(r.Text, "主人") || strings.Contains(r.Text, "member enable") || !strings.Contains(r.Text, "不要让他去找谁开开关") {
 		t.Fatalf("member told to get a switch flipped: %q", r.Text)
 	}
-	e.noteCallerTurn("discord:c1", "discord", "u-owner", "owner", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-owner", "owner", "c1", false, false, false, false)
 	if r, st := e.memberOp(context.Background(), MemberRequest{Session: "discord:c1", Op: "enable"}); st != 200 || !e.MemberWorkspacesOn() || len(saved) != 1 || !saved[0] {
 		t.Fatalf("owner enable: %d %+v saved=%v", st, r, saved)
 	}

@@ -30,7 +30,11 @@ const (
 )
 
 var (
-	claudeUsagePromptRe     = regexp.MustCompile("(?m)^[>❯]\\s*$")
+	// Claude Code 2.1.335 draws the idle input box as "❯" + U+00A0 + placeholder
+	// text ("Claude Code"). Go's \s is ASCII-only, so the old "^[>❯]\s*$" never
+	// matched it and the probe typed nothing until the timeout. A menu cursor
+	// ("❯ 1. Yes", "❯ No, exit") uses a plain space, so U+00A0 keeps menus out.
+	claudeUsagePromptRe     = regexp.MustCompile("(?m)^[>❯](?:\\s*|\\x{00A0}.*)$")
 	claudeUsagePercentRe    = regexp.MustCompile(`(?i)\b(\d{1,3})\s*%\s*used\b`)
 	claudeUsageResetLineRe  = regexp.MustCompile(`(?i)^resets\s+(.+?)\s*$`)
 	claudeUsageParenTZRe    = regexp.MustCompile(`^(.*?)\s*\(([^()]+)\)\s*$`)
@@ -397,6 +401,12 @@ func trustDialogAction(screen string) string {
 }
 
 func usageReady(screen string) bool {
+	// Claude Code 2.1.335 paints the cached numbers first and shows "Refreshing
+	// usage…" for about half a second; the figures and reset time change when it
+	// ends (seen: 1:59pm -> 2pm). A snapshot taken before that is stale.
+	if strings.Contains(strings.ToLower(screen), "refreshing usage") {
+		return false
+	}
 	// Both windows must be complete before retaining a panel snapshot.
 	_, err := parseClaudeUsageReport(screen, time.Now())
 	return err == nil
@@ -442,7 +452,7 @@ func parseClaudeUsageReport(text string, now time.Time) (*core.UsageReport, erro
 
 	lines := strings.Split(text, "\n")
 	var windows []core.UsageWindow
-	var hasSession, hasWeek bool
+	var hasWeek bool
 	for i, line := range lines {
 		header := strings.ToLower(strings.TrimSpace(line))
 		if !strings.HasPrefix(header, "current ") {
@@ -452,7 +462,6 @@ func parseClaudeUsageReport(text string, now time.Time) (*core.UsageReport, erro
 		switch {
 		case header == "current session":
 			seconds = claudeUsageSessionWindowSeconds
-			hasSession = true
 		case header == "current week" || strings.HasPrefix(header, "current week ("):
 			seconds = claudeUsageWeekWindowSeconds
 			hasWeek = true
@@ -466,8 +475,11 @@ func parseClaudeUsageReport(text string, now time.Time) (*core.UsageReport, erro
 			windows = append(windows, window)
 		}
 	}
-	if !hasSession || !hasWeek {
-		return nil, fmt.Errorf("claudecode: missing Current session or Current week block in Claude Code /usage output")
+	// Claude Code 2.1.33x leaves out the Current session block (only "Current week (all models)" and per-model
+	// weeks), so a week block alone is a complete panel; requiring both kept every probe timing out and the
+	// reply footer on 「额度查询中」 (#2279). The session block renders above the weeks, so it is already in.
+	if !hasWeek {
+		return nil, fmt.Errorf("claudecode: missing Current week block in Claude Code /usage output")
 	}
 
 	report.Buckets = []core.UsageBucket{{

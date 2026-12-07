@@ -51,19 +51,15 @@ Each user gets an independent session with full conversation context. Manage ses
 
 During a session, the agent may request tool permissions. Reply **allow** / **deny** / **allow all**.
 
-bothouse rotates to a fresh session automatically after long inactivity:
+Set a project's `reset_on_idle_mins` to start a fresh session after a period of user inactivity.
 
 ```toml
 [[projects]]
 name = "demo"
-reset_on_idle_mins = 30   # default when unset; set to 0 to disable
+reset_on_idle_mins = 30   # disabled when unset or set to 0
 ```
 
-The next normal message after a long idle period starts in a fresh session automatically, without deleting the old session from `/list`.
-
-**Why this is on by default:** without idle rotation, every workspace-pool eviction (~15 min) caused the next message to resume the previous transcript via `--continue`. Over many cycles this re-ingests stale chat history (failed commands, debugging noise, abandoned tangents) and the model's attention drifts away from the original intent. Rotating after 30 minutes of user inactivity gives a clean slate when you come back to a task, while preserving the old session for `/list` and `/switch`.
-
-To restore the previous behavior of always continuing, set `reset_on_idle_mins = 0`.
+The next normal message after the configured idle period starts a fresh session. The previous channel session remains available through `/list` and `/switch`. Desktop pet chat uses the same idle-reset setting for its own conversation.
 
 ### Model switch preserves history
 
@@ -102,15 +98,6 @@ All agents support permission modes switchable at runtime via `/mode`.
 | Force (YOLO) | `force` / `yolo` | Auto-approve all |
 | Plan | `plan` | Read-only analysis |
 | Ask | `ask` | Q&A style, read-only |
-
-### Gemini CLI Modes
-
-| Mode | Config Value | Behavior |
-|------|-------------|----------|
-| Default | `default` | Prompt for approval |
-| Auto Edit | `auto_edit` / `edit` | Auto-approve edits |
-| YOLO | `yolo` | Auto-approve all |
-| Plan | `plan` | Read-only plan mode |
 
 ### Qoder CLI / OpenCode / iFlow CLI
 
@@ -209,7 +196,6 @@ bothouse provider import --project my-backend  # from cc-switch
 |-------|-----------|------------|
 | Claude Code | `ANTHROPIC_API_KEY` | `ANTHROPIC_BASE_URL` |
 | Codex | `OPENAI_API_KEY` | `OPENAI_BASE_URL` |
-| Gemini CLI | `GEMINI_API_KEY` | use `env` map |
 | OpenCode | `ANTHROPIC_API_KEY` | use `env` map |
 | iFlow CLI | `IFLOW_API_KEY` | `IFLOW_BASE_URL` |
 
@@ -1008,14 +994,13 @@ Cross-platform bot communication in group chats.
 ```
 /bind              Show bindings
 /bind claudecode   Add claudecode project
-/bind gemini       Add gemini project
 /bind -claudecode  Remove claudecode
 ```
 
 ### Bot-to-Bot Communication
 
 ```bash
-bothouse relay send --to gemini "What do you think about this architecture?"
+bothouse relay send --to claudecode "What do you think about this architecture?"
 ```
 
 ---
@@ -1219,7 +1204,7 @@ See [config.example.toml](../config.example.toml) for full examples.
 name = "my-project"
 
 [projects.agent]
-type = "claudecode"  # or codex, cursor, gemini, qoder, opencode, iflow
+type = "claudecode"  # or codex, cursor, qoder, opencode, iflow
 
 [projects.agent.options]
 work_dir = "/path/to/project"

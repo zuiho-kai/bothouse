@@ -33,6 +33,8 @@ import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 EXP = Path(__file__).resolve().parent  # bothouse 装的 gate 目录（<数据目录>/gate，ctxsvc 把推送记录写在这）
+sys.path.insert(0, str(EXP))
+import datadir  # noqa: E402
 DATA = Path(os.environ.get("MEMVOTE_DIR") or EXP)  # 隔离测试时指到副本目录（同 memvote.py）
 PUSH = DATA / "push.jsonl"
 VOTES = DATA / "votes.jsonl"
@@ -107,10 +109,13 @@ def turns(since):
         lines = PUSH.read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
+    iso = datadir.isolator()
     for ln in lines:
         try:
             r = json.loads(ln)
         except ValueError:
+            continue
+        if iso.isolated_chat_of(r.get("key") or "", ts=r.get("t")):
             continue
         r["ts"] = time.mktime(time.strptime(r["t"], "%Y-%m-%d %H:%M:%S"))
         r["ws"] = r.get("q", "").startswith(WS_START)
@@ -289,9 +294,13 @@ def err_kind(t):
 def log_events(since):
     """会话记录里的失败事件 [(频道, 秒, 种类)]。只扫 since 之后改过的文件，只解析含关键字的行。"""
     out = []
+    iso = datadir.isolator()
+    iso_sids = iso.isolated_session_ids()
     files = [f for d in claude_logs() for f in d.glob("*.jsonl")] + [(f, "codex") for f in CODEX_LOGS.rglob("*.jsonl")]
     for f in files:
         f, kind = (f if isinstance(f, tuple) else (f, "claude"))
+        if f.stem in iso_sids:
+            continue
         try:
             if f.stat().st_mtime < since:
                 continue
@@ -345,7 +354,8 @@ def log_events(since):
                         if e and _fail_out(e.group(1), o.split("Output:", 1)[-1]):
                             out.append((key, ts, "cmd_fail", "codex"))
     amap = agent_keys()
-    return out + agy_events(since, amap) + dsh_events(since, amap)
+    raw_events = out + agy_events(since, amap) + dsh_events(since, amap)
+    return [(k, ts, kd, src) for k, ts, kd, src in raw_events if not iso.isolated_chat_of(k, ts=ts)]
 
 
 def _board_done():
@@ -561,7 +571,7 @@ def main(dry=False, replay=None):
                 v = -1 if row["corrected"] or row["signals"] else 1  # 纠正、返工、被拦、命令失败：一轮只记一次失败
                 if v < 0 and not row["corrected"]:
                     stat["signal_only_failure"] += len(row["cited"])
-                outs.append((row["key"], row["t"], [(cid, v) for cid in row["cited"]]))
+                outs.append((row["key"], row["t"], [(cid, v) for cid in row["cited"]], bool(row["corrected"])))
                 stat["cited_turns"] += 1
                 stat["failure" if v < 0 else "success"] += len(row["cited"])
     n, c, moved, pages = invalidate.run_lines(fixes, root=WIKI, dry=dry) if invalidate and fixes else (0, 0, [], [])
@@ -572,12 +582,19 @@ def main(dry=False, replay=None):
         subprocess.run(["git", "commit", "-qm", "记忆论坛：用户纠正推翻的条目挪进历史（score_night，照 Graphiti）",
                         "--", *pages], cwd=WIKI, check=True)
     stat["moved"] = [{"page": r, "line": l.strip()[:200], "by": f[:200]} for r, l, f in moved]
+    if not dry:  # 每件活的成绩单和长活一次做成率（#2339，同目录 scorecard.py）：读刚写完的 tags.jsonl，出错不影响当晚结算
+        try:
+            import scorecard
+            new, failed = scorecard.run(log=lambda m: print(m, file=sys.stderr))
+            stat["first_try"] = {**scorecard.summary(list(scorecard._recs(scorecard.CARDS))), "new": len(new), "failed": failed}
+        except Exception as ex:
+            print(f"成绩单没出：{ex}", file=sys.stderr)
     print(json.dumps(stat, ensure_ascii=False))
     print(f"调模型 {CALLS[0]} 次，耗时 {time.time() - t0:.0f} 秒", file=sys.stderr)
     if dry:
         return
-    for key, t, items in outs:
-        memvote.outcome(items, key=key, turn=t)
+    for key, t, items, corrected in outs:
+        memvote.outcome(items, key=key, turn=t, corrected=corrected)
     with open(NIGHT, "a", encoding="utf-8") as fh:
         fh.write(json.dumps(stat, ensure_ascii=False) + "\n")
     if ts:

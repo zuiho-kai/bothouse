@@ -8,19 +8,22 @@ import {
 import { Badge, Button } from '@/components/ui';
 import { getSession, type SessionDetail } from '@/api/sessions';
 import { getProject, shownName } from '@/api/projects';
+import { EarlierHistoryButton } from '@/components/EarlierHistoryButton';
+import { HISTORY_PAGE_SIZE, historyRows, useEarlierHistory } from '@/hooks/useEarlierHistory';
 import { useSessionModel } from '@/hooks/useSessionModel';
 import { useBridgeSocket, fetchBridgeConfig, type BridgeConfig, type BridgeIncoming, type BridgeStatus } from '@/hooks/useBridgeSocket';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { cn } from '@/lib/utils';
+import { copyText } from '@/lib/clipboard';
 
 // ── Markdown renderers ───────────────────────────────────────
 
 function CopyButton({ code }: { code: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(code);
+    void copyText(code);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -99,6 +102,7 @@ interface ChatMsg {
   fileName?: string;
   fileSize?: number;
   streaming?: boolean;
+  previewHandle?: string;
   timestamp?: string;
 }
 
@@ -242,7 +246,7 @@ function StatusBadge({ status }: { status: BridgeStatus }) {
 function SessionMsgCopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
-    navigator.clipboard.writeText(text);
+    void copyText(text);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -276,43 +280,42 @@ export default function SessionChat() {
   const [bridgeCfg, setBridgeCfg] = useState<BridgeConfig | null>(null);
   const messagesEnd = useRef<HTMLDivElement>(null);
   const streamBufRef = useRef<Map<string, string>>(new Map());
-  const previewHandleCounter = useRef(0);
 
   const sessionKey = session?.session_key || '';
   const sessionModel = useSessionModel(project, session?.id === id ? sessionKey : '', id);
 
   // Load session data + bridge config
+  const loadVersion = useRef(0);
   const fetchSession = useCallback(async () => {
     if (!project || !id) return;
+    const version = ++loadVersion.current;
     try {
       setLoading(true);
       const [data, cfg] = await Promise.all([
-        getSession(project, id, 200),
+        getSession(project, id, HISTORY_PAGE_SIZE),
         fetchBridgeConfig(),
       ]);
+      if (loadVersion.current !== version) return;
       setSession(data);
       setBridgeCfg(cfg);
-      if (data.history) {
-        setMessages(data.history.map((h, i) => ({
-          id: `hist-${i}`,
-          role: h.role as 'user' | 'assistant',
-          content: h.content,
-          format: 'markdown',
-          timestamp: h.timestamp,
-        })));
-      }
+      setMessages(historyRows(data));
     } finally {
-      setLoading(false);
+      if (loadVersion.current === version) setLoading(false);
     }
   }, [project, id]);
 
-  useEffect(() => { fetchSession(); }, [fetchSession]);
+  useEffect(() => {
+    setSession(null);
+    setMessages([]);
+    void fetchSession();
+    return () => { loadVersion.current++; };
+  }, [fetchSession]);
 
   // Handle bridge incoming messages
   const handleBridgeMessage = useCallback((msg: BridgeIncoming) => {
     if (msg.type === 'reply') {
       setMessages(prev => {
-        const streamIdx = prev.findIndex(m => m.streaming && m.role === 'assistant');
+        const streamIdx = prev.findIndex(m => m.streaming && !m.previewHandle && m.role === 'assistant');
         if (streamIdx >= 0) {
           const updated = [...prev];
           updated[streamIdx] = { ...updated[streamIdx], content: msg.content, format: (msg as any).format === 'markdown' ? 'markdown' : 'text', streaming: false };
@@ -328,28 +331,19 @@ export default function SessionChat() {
       setTyping(false);
     } else if (msg.type === 'reply_stream') {
       const stream = msg as Extract<BridgeIncoming, { type: 'reply_stream' }>;
-      if (stream.done) {
-        setMessages(prev => {
-          const idx = prev.findIndex(m => m.streaming);
-          if (idx >= 0) {
-            const updated = [...prev];
-            updated[idx] = { ...updated[idx], content: stream.full_text, streaming: false };
-            return updated;
-          }
-          return [...prev, { id: `stream-done-${Date.now()}`, role: 'assistant', content: stream.full_text, format: 'markdown' }];
-        });
-        setTyping(false);
-      } else {
-        setMessages(prev => {
-          const idx = prev.findIndex(m => m.streaming);
-          if (idx >= 0) {
-            const updated = [...prev];
-            updated[idx] = { ...updated[idx], content: stream.full_text };
-            return updated;
-          }
-          return [...prev, { id: `stream-${Date.now()}`, role: 'assistant', content: stream.full_text, format: 'markdown', streaming: true }];
-        });
-      }
+      setMessages(prev => {
+        const idx = stream.preview_handle
+          ? prev.findIndex(m => m.previewHandle === stream.preview_handle)
+          : prev.findIndex(m => m.streaming && !m.previewHandle);
+        if (idx >= 0) {
+          const updated = [...prev];
+          updated[idx] = { ...updated[idx], content: stream.full_text, streaming: !stream.done };
+          return updated;
+        }
+        if (stream.preview_handle) return prev;
+        return [...prev, { id: `stream-${Date.now()}`, role: 'assistant', content: stream.full_text, format: 'markdown', streaming: !stream.done }];
+      });
+      if (stream.done) setTyping(false);
     } else if (msg.type === 'card') {
       const card = msg as Extract<BridgeIncoming, { type: 'card' }>;
       setMessages(prev => [...prev, {
@@ -373,13 +367,15 @@ export default function SessionChat() {
     } else if (msg.type === 'typing_start') {
       setTyping(true);
     } else if (msg.type === 'typing_stop') {
+      setMessages(prev => prev.map(m => m.previewHandle && m.streaming ? { ...m, streaming: false } : m));
       setTyping(false);
     } else if (msg.type === 'preview_start') {
       const ps = msg as Extract<BridgeIncoming, { type: 'preview_start' }>;
-      const handle = `web-preview-${++previewHandleCounter.current}`;
+      const handle = `web-preview-${ps.ref_id}`;
       sendPreviewAck(ps.ref_id, handle);
       setMessages(prev => [...prev, {
         id: `stream-${handle}`,
+        previewHandle: handle,
         role: 'assistant',
         content: ps.content,
         format: 'markdown',
@@ -387,23 +383,12 @@ export default function SessionChat() {
       }]);
     } else if (msg.type === 'update_message') {
       const um = msg as Extract<BridgeIncoming, { type: 'update_message' }>;
-      setMessages(prev => {
-        const idx = prev.findIndex(m => m.streaming);
-        if (idx >= 0) {
-          const updated = [...prev];
-          updated[idx] = { ...updated[idx], content: um.content };
-          return updated;
-        }
-        return prev;
-      });
+      if (!um.preview_handle) return;
+      setMessages(prev => prev.map(m => m.previewHandle === um.preview_handle ? { ...m, content: um.content } : m));
     } else if (msg.type === 'delete_message') {
-      setMessages(prev => {
-        const idx = prev.findIndex(m => m.streaming);
-        if (idx >= 0) {
-          return prev.filter((_, i) => i !== idx);
-        }
-        return prev;
-      });
+      const deleted = msg as Extract<BridgeIncoming, { type: 'delete_message' }>;
+      if (!deleted.preview_handle) return;
+      setMessages(prev => prev.filter(m => m.previewHandle !== deleted.preview_handle));
     }
   }, []);
 
@@ -413,10 +398,12 @@ export default function SessionChat() {
     onMessage: handleBridgeMessage,
   });
 
-  // Scroll to bottom on new messages
+  const earlier = useEarlierHistory(project, session);
+  const visibleMessages: ChatMsg[] = [...earlier.rows, ...messages];
+  const { readingEarlier } = earlier;
   useEffect(() => {
-    messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, typing]);
+    if (!readingEarlier.current) messagesEnd.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, typing, readingEarlier]);
 
   const handleSend = useCallback(() => {
     if (!input.trim() || bridgeStatus !== 'connected') return;
@@ -451,7 +438,7 @@ export default function SessionChat() {
   const canSend = bridgeStatus === 'connected';
 
   return (
-    <div className="flex flex-col flex-1 min-h-0 animate-fade-in">
+    <div className="flex h-[calc(100dvh-8rem)] flex-col animate-fade-in">
       {/* Header */}
       <div data-ui="chat-header" className="flex items-center justify-between pb-4 border-b border-gray-200 dark:border-gray-800">
         <div className="flex items-center gap-3">
@@ -477,15 +464,16 @@ export default function SessionChat() {
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto py-6 space-y-5">
+      <div ref={earlier.viewport} onScroll={earlier.onScroll} className="flex-1 overflow-y-auto py-6 space-y-5">
+        {earlier.before > 0 && <EarlierHistoryButton status={earlier.status} load={earlier.load} />}
         {messages.length === 0 && !loading && (
           <p className="text-center text-sm text-gray-400 py-12">{t('sessions.noMessages')}</p>
         )}
-        {messages.map((msg) => {
+        {visibleMessages.map((msg) => {
           const isUser = msg.role === 'user';
           const isEmpty = !msg.content && !msg.card && !msg.buttons && !msg.imageUrl && !msg.fileName;
           return (
-            <div key={msg.id} className={cn('flex gap-3', isUser ? 'justify-end' : 'justify-start')}>
+            <div key={msg.id} data-history-row={msg.id} className={cn('flex gap-3', isUser ? 'justify-end' : 'justify-start')}>
               {!isUser && (
                 <div className="w-8 h-8 rounded-lg bg-accent/10 flex items-center justify-center shrink-0 mt-1">
                   <Bot size={16} className="text-accent" />

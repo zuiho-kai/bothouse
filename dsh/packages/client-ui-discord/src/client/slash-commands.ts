@@ -18,7 +18,7 @@ export type SlashRun =
   /** Put `@<target> <text>` in the composer for the user to finish (the command takes an argument). */
   | { readonly kind: 'fill'; readonly text: string }
   /** Open a panel of this page. */
-  | { readonly kind: 'panel'; readonly panel: 'board' | 'help' }
+  | { readonly kind: 'panel'; readonly panel: 'board' | 'help' | 'guide' }
 
 /** Menu section a command is listed under (#1017: 控制 / 模型 / 查看). */
 export type SlashGroup = 'control' | 'model' | 'view'
@@ -34,7 +34,7 @@ export interface SlashCommand {
 
 export type SlashHintKey =
   | 'slashStop' | 'slashStopAll' | 'slashPs' | 'slashNew' | 'slashModel' | 'slashReasoning'
-  | 'slashCron' | 'slashStatus' | 'slashUsage' | 'slashCompress' | 'slashBoard' | 'slashHelp'
+  | 'slashCron' | 'slashStatus' | 'slashUsage' | 'slashCompress' | 'slashBoard' | 'slashHelp' | 'slashGuide'
 
 // Listed by section; the bare menu shows them in this order under the section titles.
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
@@ -50,6 +50,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: 'cron', group: 'view', hint: 'slashCron', run: { kind: 'send', text: '/cron' } },
   { name: 'board', group: 'view', hint: 'slashBoard', run: { kind: 'panel', panel: 'board' } },
   { name: 'help', group: 'view', hint: 'slashHelp', run: { kind: 'panel', panel: 'help' } },
+  { name: 'guide', group: 'view', hint: 'slashGuide', run: { kind: 'panel', panel: 'guide' } },
 ]
 
 /** 体检 #5: a command that goes to one bot; without one it is shown greyed out. */

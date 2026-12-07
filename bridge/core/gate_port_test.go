@@ -264,6 +264,7 @@ func TestDSHOpenMovesOffTakenGatePort(t *testing.T) {
 	defer g.Stop()
 
 	m := &ManagementServer{wizardStore: store, wizardDataDir: dataDir}
+	ownDSHWikiImports(t, m)
 	// Run before g.Stop and TempDir cleanup: the CI timeout otherwise loses the
 	// child state and Python traceback needed to distinguish startup from ownership.
 	defer func() {

@@ -176,6 +176,21 @@ class Said(unittest.TestCase):
         self.assertEqual(D.GONE, {"shut"})  # only when every bot got 403
         D.GONE.clear()
 
+    def test_strict_only_channel_forbidden_is_dropped_not_raised(self):
+        """12-04: a session that merely names a channel (an isolated test bridge's discord:<id>) must not make the
+        whole batch unavailable; a listed channel that every bot gets 403 on still does."""
+        def fetch(ch, lo, hi, tok):
+            raise D.Forbidden(ch)
+        D.GONE.clear()
+        got = D.said(T0, T0 + 100, "橘", True, fetch=fetch, cloud=lambda *a: [], strict=True, only=["999"])
+        self.assertEqual(got, [])
+        self.assertEqual(D.GONE, {"999"})
+        D.GONE.clear()
+        with self.assertRaises(D.Unavailable):
+            D.said(T0, T0 + 100, "橘", True, list_channels=lambda tok, uid, lo: [("c1", "#c1")], fetch=fetch,
+                   cloud=lambda *a: [], strict=True)
+        D.GONE.clear()
+
     def test_history_403_is_forbidden_not_empty(self):
         class E(Exception):
             code = 403
@@ -346,7 +361,7 @@ class InIngest(Fake):
         jsonl(p, [user("zuiho_kai: 别这样", iso(first))])
         said = [D.Msg(first - 40, "c", "#c", "别再加没要的开关")]  # 23:59:50 the night before
         asked = []
-        def words(lo, hi, strict=False):
+        def words(lo, hi, strict=False, only=None):
             asked.append((lo, hi))
             return [m for m in said if lo <= m.ts < hi]
         with mock.patch.object(I, "bridged", return_value=True), mock.patch.object(I, "discord_words", words):
@@ -386,6 +401,72 @@ class HistoryPages(unittest.TestCase):
         assert [m["timestamp"] for m in got] == [m["timestamp"] for m in msgs[10:220]]
         assert len(calls) == 3
 
+
+class HistoryCache(unittest.TestCase):
+    def test_a_later_process_reads_only_the_new_part(self):
+        """#2246: the history read by one run is on disk; the next run (empty memory cache) fetches only what is
+        newer than the stored span, and a message newer than SETTLE is not frozen into it."""
+        now = float(int(time.time()))  # whole seconds: a µs-rounded ISO stamp of m0 must not fall below the window
+        sent = [{"id": str(i), "timestamp": D.datetime.fromtimestamp(now - 3600 + i * 60, D.timezone.utc).isoformat(),
+                 "author": {"id": "u", "username": "x", "avatar": "a"}, "content": f"m{i}", "embeds": [1]}
+                for i in range(60)]
+        calls = []
+
+        def fetch(channel, lo, hi, tok):
+            calls.append((lo, hi))
+            return [m for m in sent if lo <= D._iso(m["timestamp"]) < hi]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D, "CACHE", Path(tmp) / "s.sqlite"), \
+                mock.patch.object(D, "history", fetch):
+            D._HISTORY.clear()
+            first = D._history("c", now - 3600, now - 600, "tok")
+            D._HISTORY.clear()  # a new process
+            again = D._history("c", now - 3000, now - 900, "tok")  # inside the stored span: no request
+            D._HISTORY.clear()
+            more = D._history("c", now - 3600, now, "tok")  # only the tail is fetched
+            D._HISTORY.clear()
+            last = D._history("c", now - 3600, now, "tok")  # the last SETTLE seconds are read again, nothing older
+        self.assertEqual([m["content"] for m in first], [f"m{i}" for i in range(50)])
+        self.assertEqual(calls[0], (now - 3600, now - 600))
+        self.assertEqual(calls[1], (now - 600, now))
+        self.assertEqual(len(calls), 3)
+        self.assertGreaterEqual(calls[2][0], now - D.SETTLE - 5)
+        self.assertEqual([m["content"] for m in more], [m["content"] for m in last])
+        self.assertEqual([m["content"] for m in more], [f"m{i}" for i in range(60)])
+        self.assertEqual(set(first[0]), {"id", "timestamp", "author", "content"})  # slimmed: no embeds, no avatar
+        self.assertEqual(len(again), 50)  # the stored span is returned; said() filters to its own window
+
+    def test_listing_is_reused_across_processes(self):
+        calls = []
+        def channels(tok, uid, lo):
+            calls.append(lo)
+            return [("c1", "#one")]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(D, "CACHE", Path(tmp) / "s.sqlite"), \
+                mock.patch.object(D, "channels", channels), mock.patch.object(D.time, "time", return_value=T0 + 10):
+            D._LISTED.clear()
+            self.assertEqual(D._listed("tok", UID, T0, T0 + 5), [("c1", "#one")])
+            D._LISTED.clear()  # a new process (the next 30-minute run)
+            self.assertEqual(D._listed("tok", UID, T0, T0 + 5), [("c1", "#one")])
+            raw = sqlite3.connect(str(Path(tmp) / "s.sqlite")).execute("select tok from discord_listing").fetchone()[0]
+        D._LISTED.clear()
+        self.assertEqual(calls, [T0 + 10 - D.LIST_SPAN])  # listed once, a week back
+        self.assertNotIn("tok", raw)  # a hash of the token, never the token
+
+
+class OnlyChannels(unittest.TestCase):
+    def test_only_reads_the_named_channels_without_listing(self):
+        def listing(tok, uid, lo):
+            raise AssertionError("listed every channel")
+        read = []
+        def fetch(ch, lo, hi, tok):
+            read.append((ch, tok))
+            if tok == "a" and ch == "222":
+                raise D.Forbidden(ch)  # this bot may not read it: the next one does
+            return [msg(T0 + 1, f"在 {ch} 说的")]
+        with mock.patch.object(D, "tokens", return_value=["a", "b"]), mock.patch.object(D, "user_id", return_value=UID):
+            got = D.said(T0, T0 + 10, "maomao", True, list_channels=listing, fetch=fetch, cloud=lambda *a: [],
+                         only=["111", "222", "111"])
+        self.assertEqual([m.text for m in got], ["在 111 说的", "在 222 说的"])
+        self.assertEqual(read, [("111", "a"), ("222", "a"), ("222", "b")])
 
 
 if __name__ == "__main__":

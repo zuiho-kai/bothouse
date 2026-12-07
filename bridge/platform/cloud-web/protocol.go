@@ -145,6 +145,10 @@ type wireInboundMessage struct {
 	// FromBot (maomao fork): sent by a teammate bot. Like Discord, the gate only lets it start
 	// a turn when Mentioned; otherwise it is listen-only context (core/gate.go applyGate).
 	FromBot bool `json:"from_bot,omitempty"`
+	// Guest (#2186): a friend the DSH collab owner let into the channel by invite. The gateway
+	// vouches for them (like FromBot), so allow_from, which names the owner, does not drop them;
+	// core keeps them out of commands and permission answers (Message.Guest).
+	Guest bool `json:"guest,omitempty"`
 	// ChatName (maomao fork): the channel's display name, for the team status block (core/team.go).
 	ChatName string `json:"chat_name,omitempty"`
 	// UserMentionID (maomao fork): the sending bot's <@id>; matched against team_lead_bot to know the

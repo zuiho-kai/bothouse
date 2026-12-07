@@ -138,7 +138,13 @@ export function createDesktopSpawn(deps: DesktopSpawnInput) {
         // bridge 协议处理器 = HTTP 路由同一份 handlePetRoute（业务逻辑唯一，两端天然一致）；
         // 形状转换在 ./bridge-response，本模块只管把请求转进去。
         bridgeHandler: async (req) => {
-          const result = await getHandlePetRoute()(req.url ?? '/', req.method ?? 'GET', req.body);
+          const result = await getHandlePetRoute()(
+            req.url ?? '/',
+            req.method ?? 'GET',
+            req.body,
+            undefined,
+            req.systemLanguage,
+          );
           return toBridgeResponse(req.id, result);
         },
       },

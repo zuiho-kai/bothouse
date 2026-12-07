@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,45 +25,29 @@ import (
 // right-click menu calls it instead of its own model, balance provider and todo file
 // (plugins/desktop-pet/src/host/bothouse.ts):
 //
-//	POST /chat?pet=<id>    {"text"} → that pet's role runs one turn on it; answers {"ok","text"} with its reply
+//	POST /chat?pet=<id>    {"text"} → send into that role's desktop conversation
+//	GET  /chat?pet=<id>             → the role's active desktop transcript
 //	GET  /whisper?pet=<id>          → a line that pet's role said lately
 //	GET  /balance                   → {"rows": [...]} bothouse usage today / this month, then per bound role
 //	                                  (/api/v1/usage/roles)
 //
-// One pet per bound role (#549): ?pet= picks the role (relay.roleOf); without it, or for a pet no role
-// owns, the first bound role answers as before.
+// One pet per bound role (#549): ?pet= picks the role (relay.roleOf); without it use the main pet.
+// The pet host sets Accept-Language to the resolved chat message language ("en" or "zh").
 //	GET  /todos             → {"items": [{"id","text"}]} open team task board items (/api/v1/team/board)
-
-// petChatTimeout bounds one 对话 turn; a role that takes longer still answers in its chat.
-const petChatTimeout = 5 * time.Minute
 
 // petTalk keeps what the API needs from the role event stream.
 type petTalk struct {
-	mu      sync.Mutex
-	session map[string]string   // role_key → session it last spoke or worked in
-	recent  []string            // final lines of bound roles, newest last
-	byRole  map[string][]string // role_key → its final lines, newest last
-	waiting map[string]chan string
+	mu     sync.Mutex
+	recent []string            // final lines of bound roles, newest last
+	byRole map[string][]string // role_key → its final lines, newest last
 }
 
 func newPetTalk() *petTalk {
-	return &petTalk{session: map[string]string{}, waiting: map[string]chan string{}, byRole: map[string][]string{}}
+	return &petTalk{byRole: map[string][]string{}}
 }
 
-func (t *petTalk) seen(role, session string) {
-	if t == nil {
-		return
-	}
-	t.mu.Lock()
-	t.session[role] = session
-	t.mu.Unlock()
-}
-
-// spoke records a final line; it reports whether a pending 对话 took it as its reply.
-func (t *petTalk) spoke(role, session, text string) bool {
-	if t == nil {
-		return false
-	}
+// spoke records a final line for the whisper menu.
+func (t *petTalk) spoke(role, text string) {
 	text = strings.TrimSpace(text)
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -74,33 +60,28 @@ func (t *petTalk) spoke(role, session, text string) bool {
 		mine = mine[len(mine)-30:]
 	}
 	t.byRole[role] = mine
-	if ch, ok := t.waiting[role+"\x00"+session]; ok {
-		delete(t.waiting, role+"\x00"+session)
-		ch <- text
-		return true
-	}
-	return false
 }
 
 type petAPI struct {
-	relay   *petRelay
-	bridge  string // management base URL
-	token   string // management token
-	socket  string // bothouse local API socket (POST /wake)
-	secret  string // bearer token of this API
-	http    *http.Client
-	wakeFn  func(project, session, text string) error // tests replace the socket call
-	chatMax time.Duration
-	packs   string // <data dir>/pets: where the plugin page downloads avatar packs (#609)
+	relay  *petRelay
+	bridge string // management base URL
+	token  string // management token
+	secret string // bearer token of this API
+	http   *http.Client
+	local  *http.Client // desktop ingress and replies over the bridge's Unix socket
+	packs  string       // <data dir>/pets: where the plugin page downloads avatar packs (#609)
 }
 
 func newPetAPI(relay *petRelay, bridge, token, socket string) *petAPI {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
-	a := &petAPI{relay: relay, bridge: bridge, token: token, socket: socket, secret: hex.EncodeToString(b),
-		http: &http.Client{Timeout: 10 * time.Second}, chatMax: petChatTimeout}
-	a.wakeFn = a.wake
-	return a
+	return &petAPI{
+		relay: relay, bridge: bridge, token: token, secret: hex.EncodeToString(b),
+		http: &http.Client{Timeout: 10 * time.Second},
+		local: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}}},
+	}
 }
 
 // serve listens on a free loopback port and returns its base URL.
@@ -146,44 +127,31 @@ func petAPIFail(w http.ResponseWriter, status int, msg string) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "message": msg})
 }
 
-// chatTarget picks the bound role to talk to: the role of the pet asked from (?pet=) when it has a known
-// session, else the first (by key) whose session is known. DSH roles (dsh:…) are skipped: a turn can only
-// be started for a bothouse project.
-func (a *petAPI) chatTarget(pet string) (role, session, name string, err error) {
+func petChatText(language, chinese, english string) string {
+	if language == "en" {
+		return english
+	}
+	return chinese
+}
+
+// chatTarget resolves the pet's binding independently of any channel activity.
+func (a *petAPI) chatTarget(pet, language string) (role, name string, err error) {
 	r := a.relay
-	own := ""
-	if pet != "" {
-		own = r.roleOf(pet)
+	if pet == "" {
+		pet = "main"
 	}
+	role = r.roleOf(pet)
 	r.mu.Lock()
-	keys := make([]string, 0, len(r.bound))
-	for k := range r.bound {
-		keys = append(keys, k)
+	defer r.mu.Unlock()
+	if _, bound := r.bound[role]; !bound {
+		return "", "", errors.New(petChatText(language, "还没有角色绑定桌宠：在管理页「插件」里给角色打开桌宠",
+			"No role is bound to this desktop pet. Enable the pet for a role on the Plugins page."))
 	}
-	names := map[string]string{}
-	for k, v := range r.names {
-		names[k] = v
+	if !strings.HasPrefix(role, "bridge:") {
+		return "", "", errors.New(petChatText(language, "当前绑定的角色不支持桌宠对话",
+			"The bound role does not support desktop pet chat."))
 	}
-	r.mu.Unlock()
-	sort.Strings(keys)
-	if len(keys) == 0 {
-		return "", "", "", fmt.Errorf("还没有角色绑定桌宠：在管理页「插件」里给角色打开桌宠")
-	}
-	t := r.talk
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if own != "" {
-		if s := t.session[own]; s != "" && !strings.HasPrefix(own, "dsh:") {
-			return own, s, names[own], nil
-		}
-		return "", "", "", fmt.Errorf("%s 这次启动后还没在哪个会话里说过话，先在聊天里跟它说一句", petNameOr(names[own], own))
-	}
-	for _, k := range keys {
-		if s := t.session[k]; s != "" && !strings.HasPrefix(k, "dsh:") {
-			return k, s, names[k], nil
-		}
-	}
-	return "", "", "", fmt.Errorf("绑定的角色这次启动后还没在哪个会话里说过话，先在聊天里跟它说一句")
+	return role, petNameOr(r.names[role], strings.TrimPrefix(role, "bridge:")), nil
 }
 
 func petNameOr(name, key string) string {
@@ -194,70 +162,104 @@ func petNameOr(name, key string) string {
 }
 
 func (a *petAPI) handleChat(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		petAPIFail(w, http.StatusMethodNotAllowed, "POST only")
+	language := r.Header.Get("Accept-Language") // The pet host sends its resolved "en" or "zh" locale.
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		petAPIFail(w, http.StatusMethodNotAllowed, "GET or POST required")
 		return
 	}
-	var body struct {
-		Text string `json:"text"`
-	}
-	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body) != nil || strings.TrimSpace(body.Text) == "" {
-		petAPIFail(w, http.StatusBadRequest, "text is required")
-		return
-	}
-	role, session, name, err := a.chatTarget(r.URL.Query().Get("pet"))
+	role, name, err := a.chatTarget(r.URL.Query().Get("pet"), language)
 	if err != nil {
 		petAPIFail(w, http.StatusConflict, err.Error())
 		return
 	}
-	ch := make(chan string, 1)
-	key := role + "\x00" + session
-	t := a.relay.talk
-	t.mu.Lock()
-	t.waiting[key] = ch
-	t.mu.Unlock()
-	drop := func() {
-		t.mu.Lock()
-		if t.waiting[key] == ch {
-			delete(t.waiting, key)
+	project := strings.TrimPrefix(role, "bridge:")
+	endpoint := "http://unix/desktop-chat"
+	var payload []byte
+	if r.Method == http.MethodGet {
+		endpoint += "?project=" + url.QueryEscape(project)
+	} else {
+		var input struct {
+			Text string `json:"text"`
 		}
-		t.mu.Unlock()
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&input) != nil || strings.TrimSpace(input.Text) == "" {
+			petAPIFail(w, http.StatusBadRequest, "text is required")
+			return
+		}
+		payload, _ = json.Marshal(map[string]string{"project": project, "text": input.Text})
 	}
-	text := "（主人在桌面桌宠里对你说，你的回复会显示在桌宠的对话框里）\n" + strings.TrimSpace(body.Text)
-	// role keys are "bridge:<project>" (role-bindings); /wake wants the bare project name.
-	if err := a.wakeFn(strings.TrimPrefix(role, "bridge:"), session, text); err != nil {
-		drop()
-		petAPIFail(w, http.StatusBadGateway, "叫醒 "+name+" 失败："+err.Error())
+	timeout := 10 * time.Second
+	if r.Method == http.MethodPost {
+		// Chat commands can close an existing backend before acknowledging.
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, r.Method, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		petAPIFail(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	select {
-	case reply := <-ch:
-		petAPIJSON(w, map[string]any{"text": reply, "role": name})
-	case <-time.After(a.chatMax):
-		drop()
-		petAPIFail(w, http.StatusGatewayTimeout, name+" 还在想，回话会出现在它的聊天里")
-	case <-r.Context().Done():
-		drop()
+	req.Header.Set("Accept-Language", language)
+	resp, err := a.local.Do(req)
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			petAPIFail(w, http.StatusGatewayTimeout, petChatText(language, "桌宠对话请求超时，请查看桌宠是否已收到这条消息",
+				"Desktop pet chat timed out. Check whether the pet received the message."))
+		} else if r.Context().Err() == nil {
+			petAPIFail(w, http.StatusBadGateway, petChatText(language, "连接 bothouse 失败：", "Could not connect to bothouse. ")+err.Error())
+		}
+		return
+	}
+	defer resp.Body.Close()
+	var reply struct {
+		Error          string          `json:"error"`
+		ConversationID string          `json:"conversation_id"`
+		History        json.RawMessage `json:"history"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
+		petAPIFail(w, http.StatusBadGateway, fmt.Sprintf(petChatText(language,
+			"bothouse 桌宠接口返回无效响应（HTTP %d）", "bothouse returned an invalid desktop chat response (HTTP %d)."), resp.StatusCode))
+		return
+	}
+	if resp.StatusCode == http.StatusAccepted {
+		petAPIJSON(w, map[string]any{"role": name})
+		return
+	}
+	if resp.StatusCode != http.StatusOK {
+		petAPIFail(w, resp.StatusCode, reply.Error)
+		return
+	}
+	petAPIJSON(w, map[string]any{"role": name, "conversation_id": reply.ConversationID, "history": reply.History})
+}
+
+func (a *petAPI) followDesktopChat(ctx context.Context) {
+	defer a.local.CloseIdleConnections()
+	for ctx.Err() == nil {
+		if err := a.streamDesktopChat(ctx); err != nil && ctx.Err() == nil {
+			a.relay.logf("desktop chat replies: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
 	}
 }
 
-// wake starts a turn in the role's session through the local API socket (same call as `bothouse wake`).
-func (a *petAPI) wake(project, session, text string) error {
-	payload, _ := json.Marshal(map[string]string{"project": project, "session_key": session, "text": text})
-	c := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-		return net.Dial("unix", a.socket)
-	}}}
-	resp, err := c.Post("http://unix/wake", "application/json", bytes.NewReader(payload))
+func (a *petAPI) streamDesktopChat(ctx context.Context) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://unix/desktop-chat/events", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := a.local.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusAccepted && resp.StatusCode != http.StatusOK {
-		var b bytes.Buffer
-		_, _ = b.ReadFrom(resp.Body)
-		return fmt.Errorf("HTTP %d %s", resp.StatusCode, strings.TrimSpace(b.String()))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return nil
+	return a.relay.readSSE(resp.Body)
 }
 
 func (a *petAPI) handleWhisper(w http.ResponseWriter, r *http.Request) {

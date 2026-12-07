@@ -127,6 +127,31 @@ func (e *Engine) DispatchMode() string { return e.dispatchMode.get() }
 // character) has no channels, workspaces or task board, so the rules are noise.
 func (e *Engine) SetTeamModeRulesEnabled(on bool) { e.skipTeamModeRules.Store(!on) }
 
+// soloMember: this role is the only configured member of its team (a fresh install has one), so the
+// team-mode rules (workspaces, ws-handoff, task board, vent…) have nobody to talk about and made the
+// model open with handoff talk. Membership is the config's role count for this team dir
+// (SetTeamMembers), not heartbeat files, so a peer that is briefly down still counts. A workspace
+// session is never solo; an unknown count (0) or a wizard team of 2+ roles keeps the rules.
+func soloMember(e *Engine, sessionKey string) bool {
+	if e == nil || e.team == nil || e.team.members != 1 {
+		return false
+	}
+	if sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
+		return false
+	}
+	if st := LoadSetupState(e.dataDir); len(st.Team) >= 2 || len(st.CloudWebTeam) >= 2 {
+		return false
+	}
+	return true
+}
+
+// SetTeamMembers records how many configured roles share e's team status dir; call it after SetTeam.
+func SetTeamMembers(e *Engine, n int) {
+	if e != nil && e.team != nil {
+		e.team.members = n
+	}
+}
+
 // contextRules is what goes once per agent context (teamRulesOnce): the team-mode rules unless
 // inject_team_rules is off, then the local house rules (<data dir>/rules/house.md, kept even when
 // inject_team_rules is off: they are the owner's own rules), plus bridgeInstructions for agents that do
@@ -134,7 +159,7 @@ func (e *Engine) SetTeamModeRulesEnabled(on bool) { e.skipTeamModeRules.Store(!o
 // same bridge instructions as Claude (send files back, cron, NO_REPLY, `bothouse about`…). The house file is read on every delivery; teamRulesOnce hashes the whole text,
 // so an edited file reaches each role on its next turn.
 func (e *Engine) contextRules(rules, sessionKey string, session *Session, agent Agent) string {
-	if e.skipTeamModeRules.Load() {
+	if e.skipTeamModeRules.Load() || soloMember(e, sessionKey) {
 		rules = ""
 	}
 	if house := readHouseRules(e.dataDir, houseRulesAudience(e, sessionKey)); house != "" {

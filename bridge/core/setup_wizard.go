@@ -455,7 +455,6 @@ func LoadJevConfig(dataDir string) (JevConfig, bool) {
 	return j, ok
 }
 
-
 // SystemReplyLanguage is the reply-language code of the process locale (LC_ALL / LC_MESSAGES /
 // LANG, e.g. "ja_JP.UTF-8" → "ja"); "C", "POSIX" or none → "en".
 func SystemReplyLanguage() string {
@@ -1384,20 +1383,26 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 			// a new role gets the small tools (peek, watchvid, websearch) and their lines in its persona; a failure
 			// here is reported but does not undo the role ("cc-connect setup tools on" later)
 			ts := fmt.Sprintf("role %d tools", i+1)
-			if t, err := EnableAgentTools(AgentToolOptions{DataDir: env.DataDir, WorkDir: r.workDir, AgentType: r.AgentType, Lang: r.ReplyLanguage}); err != nil {
+			if t, err := EnableAgentTools(AgentToolOptions{DataDir: env.DataDir, WorkDir: r.workDir, AgentType: r.AgentType, Lang: r.ReplyLanguage, NoDownload: true}); err != nil {
 				addStep(res, ts, err, "")
 			} else {
 				addStep(res, ts, nil, stepToolsOn(req.Language, t.Enabled, t.PersonaFile))
 			}
 		}
-		if !r.reused && r.project == pl.fallback && LeadToolFS != nil {
-			// Only the new primary role gets collaboration tools.
-			ls := fmt.Sprintf("role %d lead tools", i+1)
-			if tools, err := InstallLeadTools(env.DataDir, r.workDir, r.AgentType); err != nil {
-				addStep(res, ls, err, "")
-			} else {
-				addStep(res, ls, nil, tools["tools_dir"])
-			}
+	}
+
+	for i, r := range pl.roles {
+		if r.project != pl.fallback || len(pl.roles) < 2 || LeadToolFS == nil {
+			continue
+		}
+		// Only the primary role of a team of two or more gets collaboration tools (workspaces, ws-handoff):
+		// a lone role has nobody to hand work to, and the block made it open with handoff talk (#2353).
+		// When a second member joins, the existing primary gets them then (the marked block is rewritten in place).
+		ls := fmt.Sprintf("role %d lead tools", i+1)
+		if tools, err := InstallLeadTools(env.DataDir, r.workDir, r.AgentType); err != nil {
+			addStep(res, ls, err, "")
+		} else {
+			addStep(res, ls, nil, tools["tools_dir"])
 		}
 	}
 
@@ -1514,6 +1519,11 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	}
 	// every new role's own wiki + nightly reflection (core/rolewiki.go); the cron jobs below then run its sub-wiki.sh
 	env.WikiSubScript = applyRoleWikis(ctx, res, env, req, pl, clis)
+	if RoleWikiFS != nil {
+		if _, err := ProductPythonReady(env.DataDir); errors.Is(err, ErrPythonPending) {
+			recordPendingWiki(env, req, pl, wikiSession) // #2353: the bridge makes the wiki steps once Python is there
+		}
+	}
 	applyWizardWiki(res, env, req, pl.fallback, wikiSession)
 	if wikiSession != cloudWebWikiSession { // the hourly check needs a real channel to speak in
 		applyWizardMood(res, env, req, moodRoles, wikiSession)
@@ -2557,7 +2567,12 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) bool {
 }
 
 func (m *ManagementServer) handleSetupCLIs(w http.ResponseWriter, r *http.Request) {
-	mgmtJSON(w, http.StatusOK, map[string]any{"clis": DetectLocalCLIs(r.Context()), "acp_presets": ACPPresets(r.Context())})
+	mgmtJSON(w, http.StatusOK, map[string]any{"clis": DetectLocalCLIs(r.Context()), "acp_presets": ACPPresets(r.Context()), "supported": SupportedCLIs()})
+}
+
+// handleSetupCLISupported: the list alone (no detection), for pages that only need names, order and install lines.
+func (m *ManagementServer) handleSetupCLISupported(w http.ResponseWriter, r *http.Request) {
+	mgmtJSON(w, http.StatusOK, map[string]any{"supported": SupportedCLIs()})
 }
 
 func (m *ManagementServer) handleSetupMatrix(w http.ResponseWriter, r *http.Request) {

@@ -168,7 +168,7 @@ func TestMemberRunAsE2E(t *testing.T) {
 	}
 
 	// 2. alice's turn, through the real CLI as the role user: her own identity, her own token.
-	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-alice", "alice", "c1", false, false, false, false)
 	env := []string{"CC_PROJECT=lead", "CC_SESSION_KEY=discord:c1", "CC_DATA_DIR=" + data}
 	out, errOut, code = roleRun(t, role, bin, env, "member", "status")
 	if code != 0 || !strings.Contains(out, "个人目录") || !strings.Contains(out, "gh-alice") {
@@ -219,7 +219,7 @@ func TestMemberRunAsE2E(t *testing.T) {
 	}
 
 	// 5. bob's turn over the same session: his own token, and alice's file stays hers.
-	e.noteCallerTurn("discord:c1", "discord", "u-bob", "bob", "c1", false, false, false)
+	e.noteCallerTurn("discord:c1", "discord", "u-bob", "bob", "c1", false, false, false, false)
 	out, errOut, code = roleRun(t, role, bin, env, "member", "get", "report.txt")
 	if code == 0 {
 		t.Fatalf("bob got alice's file: %s%s", out, errOut)

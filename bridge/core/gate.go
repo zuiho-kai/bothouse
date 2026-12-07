@@ -425,6 +425,7 @@ func (g *gateState) decide(ctx context.Context, req gateRequest) gateResponse {
 // (buffered or injected) and must not continue down the normal path. Otherwise it may have
 // rewritten msg.Content (buffered context prepended, insert note) for the normal turn.
 func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interactiveKey string) bool {
+	WarmEmbed() // #2447: the vector / rerank models start loading when the message arrives, not on its turn's push
 	if msg.authorization != nil {
 		// The durable admission already selected this role. A routing model
 		// cannot merge the task into another turn or widen its authority.
@@ -467,7 +468,8 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	// While idle it skips the gate (nothing to judge). While a turn is running it goes through
 	// the gate like a group @-mention, so "stop / do X instead" aborts the turn and anything
 	// else is inserted, the same as in a group. DMs from anyone else always go through the gate.
-	ownerDM := msg.Direct && !msg.FromBot && e.isDMOwner(msg.UserID)
+	_, projectChat := p.(projectChatPlatform)
+	ownerDM := msg.Direct && !msg.FromBot && (projectChat || e.isDMOwner(msg.UserID))
 	if ownerDM {
 		msg.Mentioned = true
 	}
@@ -587,6 +589,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		// routing model, is never queued and gets no 📬 notice (addresseeOf, #1453).
 		g.bufferContext(interactiveKey, msg)
 		slog.Info("gate: message calls someone else; listening only", "session", msg.SessionKey, "project", e.name)
+		noticeWorkspaceNonOwnerCall(e, p, msg)
 		return true
 	case AddrSelf:
 		e.noteCalled(msg.SessionKey)
@@ -640,6 +643,10 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 	}
 	e.teamNoteTurn(msg, session)
 
+	if dec.Action == "abort" && msg.Guest {
+		// #2186 二审: a guest cannot call off the owner's turn; their words queue as a reply.
+		dec.Action = "reply"
+	}
 	if dec.Action == "abort" {
 		// maomao fork: "stop / pause / do X instead" while busy must not wait for the turn to end.
 		if busy && e.turnCancelKeepsQueue(interactiveKey) && e.turnIdleFor(interactiveKey) < deadTurnAfter {
@@ -700,6 +707,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		g.dropBuffered(interactiveKey, len(buffered))
 		g.mu.Unlock()
 		e.noteInjectedMessage(interactiveKey, msg.MessageID)
+		e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 		e.insertNotice(p, msg.ReplyCtx, "↪ 已插入")
 		return true
 	}
@@ -1123,11 +1131,16 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // sender: personKey of this turn's message ("" = no person: cron, timer, relay); ctxsvc pushes that person's
 // 懂你 page and no one else's (#1160).
 func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) string {
+	if IsChatDeniedForBot(e.dataDir, e.name, sessionKey, nil) {
+		return ""
+	}
 	g := e.gate.Load()
 	if g == nil {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(e.ctx, 2*time.Second)
+	// 4s: ctxsvc.CONTEXT_BUDGET (3.5s) plus margin. Since the 11-26 4B reranker the opening-turn search block needs
+	// 1.2-2.2s+, so the old 2s/1.5s pair dropped over half of those blocks (12-03: 84 of 152). Keep the two in step.
+	ctx, cancel := context.WithTimeout(e.ctx, 4*time.Second)
 	defer cancel()
 	var out gateContextResponse
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)

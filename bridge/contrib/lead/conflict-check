@@ -274,6 +274,10 @@ def rule_sources(aud):
         house = DATA / "rules" / "house.md"
     if house.is_file():
         out.append((str(house), house.read_text(encoding="utf-8")))
+    # 主角色手册：主角色每轮读它（gate 推 GATE_PLAYBOOK），手册里的说法和守则打架也算（#2451：手册 §8/§9 还在教派审稿，
+    # 这里原先不查，14 组冲突全出在别处，手册那段没人看见）
+    if aud == "lead" and (pb := HERE / "PLAYBOOK.zh-CN.md").is_file():
+        out.append((str(pb), pb.read_text(encoding="utf-8")))
     for p in sorted((DATA / "roles").glob("*/*.md")):
         if p.name in PERSONA_FILES:
             out.append((str(p), p.read_text(encoding="utf-8")))
@@ -290,14 +294,24 @@ def sentences_of(text):
     return out
 
 
+BRIDGE_SRC = "桥 rules show"
+
+
 def stance_rows(entries, sources_of=rule_sources):
-    """返回 (行, 冲突数)。一条 stance 的 to 不写就查全部三类会话。"""
+    """返回 (行, 冲突数)。一条 stance 的 to 不写就查全部三类会话。
+    stance 写了 house（正则）：桥自带规矩里的相反说法，若同一类会话收到的本机守则里有一句对得上 house，就是本机
+    有意覆盖产品默认（守则标题「和上面冲突时照这里」，桥 houseRulesHead），列成「覆盖」不算冲突；守则里那句没了
+    就又算冲突（#2451：#2407 登记「非作者只读审」时本机照守则压着、不改产品默认，检查却一直报冲突）。"""
     rows, bad = [], 0
     for st in entries:
         pats = [re.compile(x) for x in st["deny"]]
+        over = re.compile(st["house"]) if st.get("house") else None
         seen = set()  # 人设三类会话都收到，同一句只报一次
         for aud in st.get("to") or list(AUDIENCES):
-            for where, text in sources_of(aud):
+            srcs = sources_of(aud)
+            covered = over is not None and any(
+                over.search(s) for where, text in srcs if "/rules/house" in where for _, s in sentences_of(text))
+            for where, text in srcs:
                 if where == "错误":
                     rows.append({"check": st["id"], "aud": aud, "ok": False, "why": text})
                     bad += 1
@@ -305,6 +319,10 @@ def stance_rows(entries, sources_of=rule_sources):
                 for n, s in sentences_of(text):
                     if any(p.search(s) for p in pats) and (where, n, s) not in seen:
                         seen.add((where, n, s))
+                        if covered and where.startswith(BRIDGE_SRC):
+                            rows.append({"check": st["id"], "aud": aud, "ok": True,
+                                         "why": f"{where}:{n}「{s[:80]}」是产品默认，本机守则覆盖"})
+                            continue
                         rows.append({"check": st["id"], "aud": aud, "ok": False,
                                      "why": f"{where}:{n}「{s[:80]}」和定下的「{st.get('says', '')[:60]}」相反"})
                         bad += 1
@@ -331,8 +349,8 @@ def main():
     total_bad += bad
     print(f"\n## 规矩原文：{len(st)} 个主题（桥自带规矩、开工提示、本机守则、人设按会话种类拼起来查相反说法）")
     for r in rows:
-        print(f"- ✗ 冲突 {r['check']}（{r['aud']}）：{r['why']}")
-    if st and not rows:
+        print(f"- {'↷ 覆盖' if r['ok'] else '✗ 冲突'} {r['check']}（{r['aud']}）：{r['why']}")
+    if st and not any(not r["ok"] for r in rows):
         print("- ✓ 没有相反说法：" + "、".join(s["id"] for s in st))
     print(f"\n结果：{'有 ' + str(total_bad) + ' 组冲突' if total_bad else '没有冲突'}")
     return 1 if total_bad else 0

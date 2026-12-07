@@ -8,6 +8,7 @@ import { CollabError, MAX_NAME, MAX_TEXT, messageAttachments, publicMessage, quo
 import { oversizedNote } from './attachments.mjs';
 import { ChannelApprovals, parseCard } from './approvals.mjs';
 import { credentialHash, rowToExternal } from './roster.mjs';
+import { isBoardMessage } from './bridge-tasks.mjs';
 
 
 export const WS_PATH = '/cloud-web/ws';
@@ -331,6 +332,8 @@ export class CloudWebGateway {
     const capabilities = [...CAPABILITIES, ...(this.files ? MEDIA_CAPABILITIES : []), ...(supportsWorkspaces(this.hub.store) ? [CAP_TEAM_WORKSPACE] : [])];
     send(ws, { type: 'register_ack', ok: true, capabilities, server: { name: 'conest-dsh-collab' } });
     this.hub.setMember(member);
+    // #2230: its role runs with the account picked for its CLI (a role added or restarted since the pick).
+    this.onAdmit?.(member);
     // #1662: who is who, so the bridge shows its bot's @ as names (bridge hub_message.go displayMentions).
     send(ws, { type: 'roster', members: wireMembers(this.hub.routable()) });
     // #2185: held at a fresh start that has no first-start preparation (a bridge already running): the first
@@ -405,14 +408,18 @@ export class CloudWebGateway {
     if (msg.author_kind === 'system' || msg.card !== null) return;
     if (this.held !== undefined && msg.author_kind === 'user' && !this.hub.routableIn(msg.room_id).some(m => this.bots.has(m.id))) {
       this.held.push(msg.id);
-      this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text: '还在准备，准备好会接着回这条。' });
+      // #2226: no member at all (no CLI found on this machine): 「还在准备」 read as if one were coming by itself.
+      const text = this.hub.routableIn(msg.room_id).length === 0
+        ? '这条先记着：现在还没有成员能回话（见上面那条）。装好并登录一个命令行后，成员会自动加进来并回这条。'
+        : '还在准备，准备好会接着回这条。';
+      this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text });
       return;
     }
     // #321: a person calls an external member that is not connected: say so in the channel.
     if (msg.author_kind === 'user') {
       for (const m of this.hub.routableIn(msg.room_id)) {
         if (this.bots.has(m.id) || !mentionsMember(msg.text, m)) continue;
-        if (m.external) this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text: `${m.name} 现在不在线，这条消息它没有收到。` });
+        if (m.external) this.hub.post(msg.room_id, { authorKind: 'system', author: 'system', name: '系统', text: `${m.name} 暂时离线，未收到这条消息。` });
         // #1797: a member of this host whose bothouse role is not connected (no model key yet, the bridge
         // stopped): the plugin says what is missing and tries again (plugin.mjs onOfflineMember).
         else if (m.kind === 'dsh') this.onOfflineMember?.(m, msg);
@@ -444,8 +451,17 @@ export class CloudWebGateway {
     const defaultReply = fromAgent ? undefined : this.hub.defaultReplyIn(msg.room_id)?.id;
     // #1662: the raw text and the room's members go to every bot in the room; the bridge decides who
     // the message calls and how each bot reads it (bridge/platform/cloud-web/hub_message.go).
+    // #2226: a member whose CLI is not logged in (需登录, hub.setLogin) would answer with the CLI's raw 401:
+    // it is not given the message; when it is the one called, the plugin says how to log in (onLoginNeeded).
+    const needLogin = new Set(members.filter(m => m.login && !m.external).map(m => m.id));
+    if (needLogin.size) {
+      const mentioned = members.filter(m => mentionsMember(text, m));
+      const called = mentioned.length ? mentioned : members.filter(m => m.id === defaultReply);
+      for (const m of called) if (needLogin.has(m.id) && this.bots.has(m.id)) this.onLoginNeeded?.(m, msg);
+    }
     for (const { ws, member } of this.bots.values()) {
       if (!members.some(m => m.id === member.id)) continue;
+      if (needLogin.has(member.id)) continue;
       if (fromAgent && msg.author === member.id) continue;
       if (answered.has(member.id)) continue;
       const frame = {
@@ -453,6 +469,9 @@ export class CloudWebGateway {
         user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
       };
+      // #2186 审稿 P0-3: a friend the owner let in. The bridge takes it on this gateway's word (allow_from
+      // names the owner only) and never lets it run commands or answer permission prompts.
+      if (!fromAgent && msg.author_kind === 'user' && msg.author !== 'owner') frame.guest = true;
       // #321: a bothouse role's bridge works out who is called; an external bot is told (docs/external-member.md).
       if (member.external) frame.mentioned = mentionsMember(text, member);
       const quote = quotePrefix(quoted);
@@ -612,28 +631,34 @@ export class CloudWebGateway {
       }
       case 'reply': {
         const room = roomOf(d, this.hub.store);
-        if (typeof d.content !== 'string' || room === undefined) return;
+        // #2618: a reply with ref_id waits in the bridge's outbox for this ack; answer "stored nothing"
+        // so a reply to a room that is gone does not sit at the head of that queue.
+        if (typeof d.content !== 'string' || room === undefined) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         const content = ['ask', 'report'].includes(d.kind) ? `[${d.kind}]\n${d.content}` : d.content;
         const whole = content.trim();
-        if (!whole) return;
+        if (!whole) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         // Over the store's MAX_TEXT: post it as several rows, never drop it (user 11-26: 超限照发不砍并报警).
         const parts = [];
         for (let i = 0; i < whole.length; i += MAX_TEXT) parts.push(whole.slice(i, i + MAX_TEXT));
         if (parts.length > 1) console.warn(`[collab] reply from ${member.id} is ${whole.length} chars (> ${MAX_TEXT}): posted as ${parts.length} messages`);
         const [text, ...rest] = parts;
+        const refKey = typeof d.ref_id === 'string' && d.ref_id ? `reply:${member.id}:${d.ref_id}` : undefined;
         const postRest = () => {
           let id;
-          for (const t of rest) id = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text: t, fromTurn: d.agent === true }).message.id;
+          for (let i = 0; i < rest.length; i++) {
+            const clientKey = refKey ? `${refKey}:${i + 1}` : undefined;
+            id = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text: rest[i], fromTurn: d.agent === true, clientKey }).message.id;
+          }
           return id;
         };
         // reply_in_place (#121): the streamed preview becomes this reply; fall back to a new row if it is gone.
-        // A frame with ref_id asks for the posted row's id back (bridge SentMessageRecorder).
+        // A frame with ref_id is deduplicated by clientKey (matching preview_start) and acked with the posted row's id.
         const h = d.preview_handle;
         if (typeof h === 'string' && /^\d+$/.test(h)) {
           const row = this.hub.commit(Number(h), 'role', member.id, text, d.agent === true);
           if (row !== undefined) { sendPostedMessageAck(bot.ws, d.ref_id, postRest() ?? row.id); return; }
         }
-        const { message } = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text, fromTurn: d.agent === true });
+        const { message } = this.hub.post(room, { authorKind: 'role', author: member.id, name: member.name, text, fromTurn: d.agent === true, clientKey: refKey });
         sendPostedMessageAck(bot.ws, d.ref_id, postRest() ?? message.id);
         return;
       }
@@ -742,6 +767,8 @@ export class CloudWebGateway {
           if (!created && fresh) this.hub.edit(message.id, 'role', member.id, body.text, body.card);
           handle = String(message.id);
           // A late older frame must not reopen tasks the newer card already handed back.
+          // #2404: the bridge re-posts its board message when the board changes; the page re-reads its board.
+          if (d.ref_id.startsWith('teamboard-')) this.boardChanged(room);
         }
         // Always ack, or cc-connect waits out its 10 s timeout.
         send(bot.ws, { type: 'preview_ack', ref_id: d.ref_id, preview_handle: handle });
@@ -763,10 +790,16 @@ export class CloudWebGateway {
         const body = withSeq(this.body(d.content), seq);
         if (!body.text) return;
         const row = this.hub.edit(Number(h), 'role', member.id, body.text, body.card);
+        if (isBoardMessage(this.hub.store.message(Number(h))?.client_key)) this.boardChanged(this.hub.store.message(Number(h)).room_id);
         return;
       }
       default:
     }
+  }
+
+  /** #2404: tell pages the bridge's task board changed in `room`'s channel (they re-read GET rooms/:id/tasks). */
+  boardChanged(room) {
+    this.hub.emit({ type: 'board', room_id: this.hub.store.settingsRoom(room) });
   }
 
   /** #120: the owner's decision on permission card `msgId` (approvals.mjs decide). */

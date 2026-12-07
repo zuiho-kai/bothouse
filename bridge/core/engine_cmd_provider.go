@@ -337,7 +337,7 @@ func (e *Engine) switchProvider(p Platform, msg *Message, sessions *SessionManag
 // handlePendingProviderAdd checks for a pending provider add state (from the
 // card-driven add flow) and completes the add if the user sends the required input.
 func (e *Engine) handlePendingProviderAdd(p Platform, msg *Message, content string, interactiveKey string) bool {
-	if strings.HasPrefix(content, "/") {
+	if msg.Guest || strings.HasPrefix(content, "/") {
 		return false
 	}
 	if interactiveKey == "" {
