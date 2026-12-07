@@ -225,7 +225,7 @@ func (e *Engine) wakeStuckLeads(st *teamChatState, items []teamTaskBoardItem, no
 }
 
 // leadWaitAfter: how long an item may wait on the lead before it is named in the chat's reminder
-// (same hour as teamTaskBoardStuckAfter). leadWaitEvery: one reminder per chat per day.
+// (same hour as teamTaskBoardStuckAfter). leadWaitEvery: one reminder per item per day.
 const (
 	leadWaitAfter = time.Hour
 	leadWaitEvery = 24 * time.Hour
@@ -234,10 +234,10 @@ const (
 // wakeLeadWaits (#2486): an item that waits on its dispatcher (wait_kind lead: an unanswered
 // question, 「两轮未过，等用户」, a pause 「等用户…」 nobody passed on) is not 等你 for the user, not a ②
 // and never auto-pruned, so nothing moved it: on 12-07 thirteen hung there, the oldest since 11-08.
-// Once a day the chat's lead gets them all in one turn: carry on what needs no one, pass the rest to
+// When one of them has not been named for a day (a new one: at once), the chat's lead gets them all in one turn: carry on what needs no one, pass the rest to
 // the user. Items the lead passes on show in the chat's ①等你定 list. Reports whether st changed.
 func wakeLeadWaits(e *Engine, st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
-	rows := map[string][]string{}
+	rows, keys, due := map[string][]string{}, map[string][]string{}, map[string]bool{}
 	for _, it := range items {
 		if it.Backlog != "" || it.Probe || it.Paused == "" || !it.waitsOn(teamWaitLead) || strings.HasPrefix(strings.TrimSpace(it.PauseWhy), "用户") {
 			continue // a stop the user ordered waits for the user to say go on (chatStopOf)
@@ -249,21 +249,24 @@ func wakeLeadWaits(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		why := firstNonEmpty(it.askTitle(), shortLabel(it.PauseWhy, 60))
 		if chat := e.leadChatOf(it); chat != "" {
 			rows[chat] = append(rows[chat], fmt.Sprintf("- #%d【%s】%s停下：%s", it.ID, teamTaskBoardShort(it), teamTaskBoardAgo(at, now), why))
+			key := fmt.Sprintf("wait:%d@%s%s", it.ID, it.PausedAt, it.Paused)
+			keys[chat] = append(keys[chat], key)
+			if woke, ok := st.StuckWoke[key]; !ok || now.Sub(woke) >= leadWaitEvery {
+				due[chat] = true
+			}
 		}
 	}
 	changed := false
 	for chat, r := range rows {
-		key := "wait:" + chat
-		if at, ok := st.StuckWoke[key]; ok && now.Sub(at) < leadWaitEvery {
-			continue
-		}
-		if !leadAutowake(e, chat, "等你定的活", leadWaitsPrompt(r), 0) {
+		if !due[chat] || !leadAutowake(e, chat, "等你定的活", leadWaitsPrompt(r), 0) {
 			continue
 		}
 		if st.StuckWoke == nil {
 			st.StuckWoke = map[string]time.Time{}
 		}
-		st.StuckWoke[key] = now
+		for _, key := range keys[chat] {
+			st.StuckWoke[key] = now
+		}
 		changed = true
 	}
 	return changed
@@ -273,7 +276,7 @@ func leadWaitsPrompt(rows []string) string {
 	return fmt.Sprintf("[等主角色定] 本频道有 %d 件活停着等你定，用户没看到它们在等他：\n%s\n\n"+
 		"你是主角色，这一轮每件给一个去处：先核它等的事是不是已经发生（合并了、机器重启过、后来的活做掉了）；"+
 		"不用用户的就 ws-handoff --resume <编号> 接着做；真要用户定的用 ws-forward --id <编号> --ask-user <方向|花钱|成品|权限> \"<大白话，带推荐>\"，"+
-		"桥会把它们并进一条「等你定」单子；做完了的 board done。不要的先问用户再收。一天只提醒一次。", len(rows), strings.Join(rows, "\n"))
+		"桥会把它们并进一条「等你定」单子；做完了的 board done。不要的先问用户再收。同一件一天只提醒一次。", len(rows), strings.Join(rows, "\n"))
 }
 
 // depsReadyPrompt: the one wake of the lead when the last prerequisite of it closed.
