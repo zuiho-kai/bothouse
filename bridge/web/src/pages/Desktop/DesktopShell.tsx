@@ -72,12 +72,13 @@ export default function DesktopShell() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-canvas text-ink" data-testid="desktop-shell">
+      {/* 12-07 用户「左边的栏太宽了」: an icon rail like Discord's; the names are hover tooltips. */}
       <nav
-        className="flex w-[184px] shrink-0 flex-col gap-1 border-r border-hairline bg-surface px-2 py-3"
+        className="flex w-14 shrink-0 flex-col items-center gap-1.5 border-r border-hairline bg-surface py-3"
         aria-label={t('desktop.nav', '页面')}
       >
-        <div className="mb-3 px-3 pt-1 text-base font-bold tracking-tight text-ink">
-          bothouse<span className="text-accent">.</span>
+        <div className="mb-2 flex h-9 w-9 items-center justify-center rounded-control bg-accent text-sm font-bold text-white" aria-hidden>
+          B
         </div>
         {entries.map(({ key, icon: Icon, label }) => (
           <button
@@ -85,17 +86,18 @@ export default function DesktopShell() {
             type="button"
             onClick={() => open(key)}
             aria-current={active === key ? 'page' : undefined}
+            aria-label={label}
+            title={label}
             data-testid={`desktop-nav-${key}`}
             className={cn(
-              'flex items-center gap-2.5 rounded-control px-3 py-2 text-left text-sm transition-colors duration-base',
+              'flex h-10 w-10 items-center justify-center rounded-control transition-colors duration-base',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text',
               active === key
-                ? 'bg-accent-wash font-medium text-ink'
+                ? 'bg-accent-wash text-ink'
                 : 'text-ink-soft hover:bg-surface-sunken hover:text-ink',
             )}
           >
-            <Icon size={16} className="shrink-0" />
-            <span className="truncate">{label}</span>
+            <Icon size={20} />
           </button>
         ))}
       </nav>
