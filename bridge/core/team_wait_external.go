@@ -94,6 +94,9 @@ func waitExternalKey(e *Engine, it teamTaskBoardItem) string {
 
 // waitExternalFailed lets a failed hand-back of it be tried again soon.
 func waitExternalFailed(e *Engine, it teamTaskBoardItem, now time.Time) {
+	if e.team == nil {
+		return
+	}
 	key := waitExternalKey(e, it)
 	waitExternalTried.Lock()
 	defer waitExternalTried.Unlock()
