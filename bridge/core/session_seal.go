@@ -790,16 +790,10 @@ type sealResult struct {
 	Calls   int
 }
 
-// sealOldContext seals the context a handoff replaces: reads its events after the last seal, writes the
-// minutes and merges the rolling memory. sessionKey "" (no channel) skips it.
-func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult {
-	var res sealResult
-	if e.dataDir == "" || sessionKey == "" {
-		return res
-	}
-	path := sealMemoryPath(e.dataDir, e.name, sessionKey)
-	mem := loadSealMemory(path)
-	res.Memory = mem.Lines
+// sealCollect reads what a seal of sessionKey's old context h works on: the rolling memory and the context's
+// events after the last seal.
+func (e *Engine) sealCollect(sessionKey string, h *SessionHandoff) (sealMemory, []sealEvent) {
+	mem := loadSealMemory(sealMemoryPath(e.dataDir, e.name, sessionKey))
 	since := mem.SealedAt
 	if since.IsZero() {
 		// never sealed: from the old context's first kept entry (or its compaction, if earlier)
@@ -813,7 +807,19 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 			since = h.CompactedAt
 		}
 	}
-	evs := sealUntil(sealRead(e.dataDir, e.name, sessionKey, since), h.LastActivity)
+	return mem, sealUntil(sealRead(e.dataDir, e.name, sessionKey, since), h.LastActivity)
+}
+
+// sealOldContext seals the context a handoff replaces: reads its events after the last seal, writes the
+// minutes and merges the rolling memory. sessionKey "" (no channel) skips it.
+func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult {
+	var res sealResult
+	if e.dataDir == "" || sessionKey == "" {
+		return res
+	}
+	path := sealMemoryPath(e.dataDir, e.name, sessionKey)
+	mem, evs := e.sealCollect(sessionKey, h)
+	res.Memory = mem.Lines
 	res.Events = len(evs)
 	for _, ev := range evs {
 		if ev.Kind == StreamEventTool {
@@ -831,7 +837,7 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sealDigestLateTimeout)
 		defer cancel()
-		out, err := sealDigestFn(ctx, input)
+		out, err := e.sealDigest(ctx, sessionKey, input)
 		if err == nil {
 			out = sealKeepCorrected(sanitizeDigest(out), evs, h.Tail) // also for minutes that come late
 		}

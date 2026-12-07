@@ -284,6 +284,7 @@ type Engine struct {
 	coldFreshIdle      time.Duration
 	coldFreshMinTokens int
 	coldFreshMaxTokens int
+	sealAhead          sealAheadState // minutes written before the context swap (seal_ahead.go)
 	// ctxWindows: agent session ID -> context window its CLI reported (int), so the
 	// context-size check can stay under the CLI's own compaction point (see handoff.go).
 	ctxWindows sync.Map
@@ -922,6 +923,7 @@ func (e *Engine) Start() error {
 	e.startPublicProgress()
 	e.startObserver()
 	e.startQuotaCooling()
+	e.armSealAheadOnStart()
 	return nil
 }
 
