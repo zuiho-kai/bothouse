@@ -181,13 +181,16 @@ class T(unittest.TestCase):
             ctxsvc.context(req)
             self.assertIn(vps_page(Path(d)), ctxsvc.context(dict(req, text="代理端口多少"))["wiki"], "没话题那句不占开场推送")
 
-    def test_continued_context_is_not_an_opening(self):
+    def test_continued_context_pushes_only_on_a_topic(self):
         with tempfile.TemporaryDirectory() as d:
             make_wiki(d)
             ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
-            req = {"key": "discord:cont", "bot": "a", "sender": "u", "text": "代理端口多少", "epoch": "c1"}
-            self.assertNotIn(vps_page(Path(d)), ctxsvc.context(dict(req, continued="1"))["wiki"])
-            self.assertIn(vps_page(Path(d)), ctxsvc.context(dict(req, epoch="c2"))["wiki"])
+            req = {"key": "discord:cont", "bot": "a", "sender": "u", "text": "代理端口多少", "epoch": "c0"}
+            ctxsvc.context(req)
+            req.update(epoch="c1", continued="1")
+            for text, sender in (("[replying to A: 代理端口 7890]\n什么进度", "u"), ("代理端口多少", "")):
+                self.assertNotIn(vps_page(Path(d)), ctxsvc.context(dict(req, text=text, sender=sender))["wiki"], text)
+            self.assertIn(vps_page(Path(d)), ctxsvc.context(req)["wiki"])
 
     def test_vague_opening_searches_recent_topic(self):
         with tempfile.TemporaryDirectory() as d:
