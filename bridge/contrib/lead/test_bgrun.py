@@ -282,7 +282,7 @@ class BgrunTest(unittest.TestCase):
     def test_success_with_restart_wake_armed_does_not_wake(self):
         # #2500: safe-restart already armed the post-restart wake, so a clean success is not woken again.
         self.assertEqual(self.run_cli("/bin/sh", "-c", "echo '重启后叫醒已挂上：看线上'").returncode, 0)
-        self.assertEqual(self.run_cli("/bin/sh", "-c", "echo '重启后叫醒已挂上：看线上'; exit 3").returncode, 0)
+        self.assertEqual(self.run_cli("/bin/sh", "-c", "sleep 0.3; echo '重启后叫醒已挂上：看线上'; exit 3").returncode, 0)
         calls = self.wait_calls(1)
         time.sleep(1.0)
         calls = [json.loads(l) for l in self.calls.read_text().splitlines()]
