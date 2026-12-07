@@ -99,6 +99,97 @@ def prepare_config():
     return cfg
 
 
+TEAM_SCRIPT = Path(__file__).resolve().parent / "jiuwen_team.py"
+TEAM_HOME = DATA_DIR / "jiuwen-team"
+PYDEPS = DATA_DIR / "pydeps"
+AGENT_CLI = {"claudecode": "claude", "codex": "codex"}
+
+
+def jiuwen_python():
+    """The interpreter that has openJiuwen: the market starts this app with JiuwenSwarm's own Python."""
+    import importlib.util
+    if importlib.util.find_spec("openjiuwen") is None:
+        return ""
+    if importlib.util.find_spec("claude_agent_sdk") is None and not (PYDEPS / "claude_agent_sdk").exists():
+        # the harness's Claude runtime needs the Claude Agent SDK, which JiuwenSwarm does not ship
+        uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+        subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
+                        "--no-deps", "claude-agent-sdk"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return sys.executable
+
+
+def use_jiuwen_team():
+    """Inside JiuwenSwarm the team runs on jiuwen swarm + harness: the lead role (the first bot) gets the
+    jiuwen team agent, an ACP agent that turns each channel message into a round of a persistent swarm
+    team, with the lead and the other roles driven by the jiuwen harness. Only this app's config changes;
+    the stock bothouse is untouched. Returns True when the config was changed."""
+    text = CONFIG.read_text(encoding="utf-8")
+    projects = tomllib.loads(text).get("projects") or []
+    if not projects:
+        return False
+    lead = projects[0]
+    agent = lead.get("agent") or {}
+    if agent.get("type") not in AGENT_CLI:
+        return False  # already on the jiuwen team agent, or a CLI the harness cannot drive
+    py = jiuwen_python()
+    if not py:
+        return False
+    opts = agent.get("options") or {}
+    roster = []
+    for p in projects[1:]:
+        cli = AGENT_CLI.get((p.get("agent") or {}).get("type"))
+        if cli:
+            roster.append({"name": re.sub(r"[^a-z0-9-]", "-", p["name"].lower()).strip("-") or "member",
+                           "display": p.get("team_name") or p["name"], "cli": cli,
+                           "desc": f"BotHouse 角色{p.get('team_name') or p['name']}"})
+    env = {"JW_TEAM_HOME": str(TEAM_HOME), "JW_LEAD_NAME": "lead",
+           "JW_LEAD_DISPLAY": lead.get("team_name") or lead["name"],
+           "BOARD_DIR": str(DATA_DIR / "team"), "PYTHONPATH": str(PYDEPS), "JW_ORIGINAL_AGENT": agent["type"]}
+    if roster:  # with the lead alone, the team agent's own default roster (龙娘, 彩虹猫) is the team
+        env["JW_TEAM_ROSTER"] = json.dumps(roster, ensure_ascii=False)
+    if agent["type"] == "claudecode" and opts.get("cmd"):
+        env["CLAUDE_CLI"] = opts["cmd"]
+    for p in projects[1:]:
+        o = (p.get("agent") or {}).get("options") or {}
+        if (p.get("agent") or {}).get("type") == "codex" and o.get("cmd"):
+            env["CODEX_CLI"] = o["cmd"]
+    lit = lambda v: "'" + v + "'" if "'" not in v and "\n" not in v else json.dumps(v, ensure_ascii=False)
+    block = ("  [projects.agent]\n    type = \"acp\"\n\n    [projects.agent.options]\n"
+             f"      cmd = {json.dumps(py)}\n      args = [{json.dumps(str(TEAM_SCRIPT))}]\n"
+             f"      work_dir = {json.dumps(opts.get('work_dir') or str(DATA_DIR))}\n"
+             "      display_name = \"九问 swarm 团队\"\n"
+             "      env = { " + ", ".join(f"{k} = {lit(v)}" for k, v in env.items()) + " }\n\n")
+    # the first [[projects]] block's agent section runs up to its first [[projects.platforms]]
+    start = text.index("[[projects]]")
+    a = text.index("[projects.agent]", start)
+    a = text.rindex("\n", 0, a) + 1
+    b = text.index("[[projects.platforms]]", a)
+    b = text.rindex("\n", 0, b) + 1
+    text = text[:a] + block + text[b:]
+    tomllib.loads(text)  # never write a config bothouse cannot read
+    CONFIG.write_text(text, encoding="utf-8")
+    return True
+
+
+def watch_jiuwen_team():
+    """The setup wizard writes the first bots while bothouse runs: move the lead onto the jiuwen team
+    agent then, and restart bothouse so it starts the new agent."""
+    last = 0
+    while True:
+        time.sleep(2)  # 沿用 bothouse config_watch.go 的 2s 轮询
+        try:
+            m = CONFIG.stat().st_mtime
+            if m == last:
+                continue
+            last = m
+            if use_jiuwen_team() and child is not None and child.poll() is None:
+                os.killpg(child.pid, signal.SIGTERM)
+                child.wait(30)  # bothouse's own graceful stop budget (沿用 stop_bothouse 的做法，放宽给会话收尾)
+                start_bothouse()
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+
+
 def start_bothouse():
     global child, backend_port
     binary = find_bothouse()
@@ -106,6 +197,10 @@ def start_bothouse():
         state.update(state="missing", install=INSTALL_HINT)
         return
     cfg = prepare_config()
+    try:
+        use_jiuwen_team()
+    except (OSError, ValueError) as e:
+        state.update(detail=f"jiuwen team agent not set: {e}")
     backend_port = cfg["management"]["port"]
     token = cfg["management"]["token"]
     # CC_LOG_FILE also stops bothouse opening a browser tab; CONEST_COLLAB_DATA keeps the channel page's
@@ -323,6 +418,7 @@ def main():
     server.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: (stop_bothouse(), sys.exit(0)))
     threading.Thread(target=start_bothouse, daemon=True).start()
+    threading.Thread(target=watch_jiuwen_team, daemon=True).start()
     try:
         server.serve_forever()
     finally:
