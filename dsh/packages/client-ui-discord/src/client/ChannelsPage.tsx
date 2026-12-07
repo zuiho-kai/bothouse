@@ -1937,7 +1937,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             <TaskBoard
               tasks={state.tasks ?? []}
               rooms={state.rooms}
-              chatId={state.taskChat}
+              chatId={state.taskChat ?? (room?.kind === 'workspace' ? room.parent_id : room?.id)}
               roomId={state.roomId}
               t={t}
               onOpen={openMessage}

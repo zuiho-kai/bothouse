@@ -149,9 +149,9 @@ describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
     expect(chips[1].textContent).toContain('橘');
     expect(chips[1].textContent).toContain('62%');
 
-    // Hovering a chip reveals the dual-window detail popover above the bar
+    // Activating a chip reveals the dual-window detail popover above the bar
     await act(async () => {
-      chips[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      (chips[0] as HTMLButtonElement).click();
     });
     const pop = container.querySelector('[data-testid="desktop-quota-popover"]');
     expect(pop).toBeTruthy();

@@ -156,6 +156,7 @@ describe('live header integration (#113, #2461)', () => {
     const avatars = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button')
     expect(avatars.every(b => b.getAttribute('data-lead') === null)).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: zh.channelSettings }))
+    fireEvent.click(screen.getByRole('tab', { name: zh.settingsDispatch }))
     expect(screen.getByRole('combobox', { name: zh.channelLead })).toBeTruthy()
   })
 

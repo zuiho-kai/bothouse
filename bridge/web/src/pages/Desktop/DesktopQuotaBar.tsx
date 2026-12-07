@@ -182,6 +182,7 @@ export function DesktopQuotaBar({ roles }: { roles: RoleInfo[] }) {
       {activeEntry && (
         <section
           role="dialog"
+          data-testid="desktop-quota-popover"
           aria-label={`${activeEntry.label} 的额度`}
           className="absolute bottom-[33px] left-9 z-50 flex w-[296px] max-w-[calc(100vw-32px)] flex-col gap-2 rounded-[12px] border border-black/10 bg-white/98 p-3 text-[11.5px] text-[#161618] shadow-[0_14px_32px_-8px_rgba(24,22,18,0.22),0_4px_10px_-2px_rgba(24,22,18,0.08)] dark:border-white/10 dark:bg-[#1B1E27] dark:text-[#ECECEF]"
         >
