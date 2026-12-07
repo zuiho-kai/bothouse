@@ -63,3 +63,19 @@ func TestProgressIgnoresSilentReply(t *testing.T) {
 		t.Fatalf("NO_REPLY overwrote the last words: %q", got)
 	}
 }
+
+func TestProgressNewWords(t *testing.T) {
+	dir := t.TempDir()
+	if !progressNewWords(dir, 2503, true, "新版已上线") {
+		t.Fatal("first words are new")
+	}
+	if progressNewWords(dir, 2503, true, "新版已上线") {
+		t.Fatal("the same words again must be skipped")
+	}
+	if !progressNewWords(dir, 2503, true, "在看日志") || !progressNewWords(dir, 2515, true, "新版已上线") {
+		t.Fatal("changed words, or another board, are new")
+	}
+	if !progressNewWords(dir, 2503, false, "在看日志") {
+		t.Fatal("held lines are tracked apart from posted ones")
+	}
+}

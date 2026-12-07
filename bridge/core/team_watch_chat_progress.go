@@ -31,11 +31,17 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		slog.Info("team watch: chat progress skipped, no fresh words", "workspace", key, "board", h.Board, "text", text, "at", at)
 		return
 	}
+	on := chatProgressOn(w.e.dataDir)
+	if !progressNewWords(w.e.dataDir, h.Board, on, text) {
+		// 20:12/20:13 a restart re-checked #2503 a minute after the last check: the same words again.
+		slog.Info("team watch: chat progress skipped, same words as last time", "workspace", key, "board", h.Board)
+		return
+	}
 	if it := w.e.boardItemByID(h.Board); it != nil && strings.TrimSpace(it.Short) != "" {
 		h.Title = it.Short // the board's short name; h.Title is the whole task text
 	}
 	msg := watchChatProgressText(h, text, at, progressed, background, since, now)
-	if !chatProgressOn(w.e.dataDir) {
+	if !on {
 		slog.Info("team watch: chat progress held (off)", "workspace", key, "board", h.Board, "text", msg)
 		return
 	}
@@ -348,4 +354,38 @@ func isToolStepOnly(text string) bool {
 		return true
 	}
 	return strings.HasPrefix(text, "在用工具 ")
+}
+
+var progressLastMu sync.Mutex
+
+// progressNewWords: text differs from the words last said for board (kept in
+// <data dir>/team-watch-progress-last.json, shared by the role engines and by the old and new
+// process of a restart); records text when it does.
+// on: posts are going out; while off the held lines are tracked apart, so turning on does not
+// swallow the first real post.
+func progressNewWords(dataDir string, board int, on bool, text string) bool {
+	if dataDir == "" {
+		return true
+	}
+	progressLastMu.Lock()
+	defer progressLastMu.Unlock()
+	path := filepath.Join(dataDir, "team-watch-progress-last.json")
+	m := map[string]string{}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &m)
+	}
+	k := fmt.Sprint(board)
+	if !on {
+		k = "off:" + k
+	}
+	if m[k] == text {
+		return false
+	}
+	m[k] = text
+	if data, err := json.Marshal(m); err == nil {
+		if err := AtomicWriteFile(path, data, 0o600); err != nil {
+			slog.Debug("team watch: progress words not saved", "path", path, "error", err)
+		}
+	}
+	return true
 }
