@@ -1,0 +1,629 @@
+package core
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Overlapped restart (#2481). Installing a new bridge restarted the process, and every turn
+// running in any channel was cut and resumed (12-07: four installs in six minutes; even with the
+// drain, a turn still running at the two-minute cap was cut). A restart now overlaps the two
+// processes, like nginx's binary upgrade or Cloudflare's tableflip:
+//
+//   - The old process retires (SIGUSR2 from the keeper, keeper_unix.go in cmd): it gives up its
+//     listeners, schedulers and instance lock, ignores the platforms' inbound (the new process
+//     gets it), starts no new turn (one that would start is journaled as held), and keeps running
+//     the turns it has — agent processes, replies, background work — until they end. Its
+//     journal and session snapshots go to side files from then on (journalSavePath,
+//     sessionSnapshotPath), so the two processes never write the same file. It publishes the
+//     chats it is still busy with in run/handover/<pid>.json and exits when there are none.
+//   - The new process starts at once. A chat the old one is busy with is left to it: a message
+//     for it is held, its journal entry is not resumed. When the old process lets the chat go
+//     (or dies), the new one takes over what it left for the chat (held messages, a turn cut by
+//     a crash, the session's agent session id) and runs the held messages as their turn.
+
+var processRetiring atomic.Bool
+
+// ProcessRetiring: this process handed the bridge to a newer one and only finishes its turns.
+func ProcessRetiring() bool { return processRetiring.Load() }
+
+// handoverDir holds one state file per retiring process.
+func handoverDir(dataDir string) string { return filepath.Join(dataDir, "run", "handover") }
+
+func handoverStatePath(dataDir string, pid int) string {
+	return filepath.Join(handoverDir(dataDir), strconv.Itoa(pid)+".json")
+}
+
+// retiringSuffix: side files of a retiring process carry its pid.
+func retiringSuffix(pid int) string { return ".retiring-" + strconv.Itoa(pid) }
+
+// journalSavePath / sessionSnapshotPath: where this process writes a journal or session snapshot
+// whose normal place is path (the side file once it retires).
+func journalSavePath(path string) string {
+	if ProcessRetiring() {
+		return path + retiringSuffix(os.Getpid())
+	}
+	return path
+}
+
+func sessionSnapshotPath(path string) string { return journalSavePath(path) }
+
+// HandoverKey is a chat the retiring process still runs a turn or background work on.
+type HandoverKey struct {
+	Project        string `json:"project"`
+	InteractiveKey string `json:"interactive_key"`
+	SessionKey     string `json:"session_key,omitempty"`
+}
+
+// HandoverState is run/handover/<pid>.json.
+type HandoverState struct {
+	PID      int           `json:"pid"`
+	Since    time.Time     `json:"since"`
+	Released bool          `json:"released"` // listeners, schedulers and the instance lock are given up
+	Busy     []HandoverKey `json:"busy"`
+	Exited   bool          `json:"exited,omitempty"`
+	Updated  time.Time     `json:"updated"`
+}
+
+func writeHandoverState(dataDir string, st HandoverState) error {
+	if err := os.MkdirAll(handoverDir(dataDir), 0o755); err != nil {
+		return err
+	}
+	st.Updated = time.Now()
+	data, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	return AtomicWriteFile(handoverStatePath(dataDir, st.PID), data, 0o644)
+}
+
+// ReadHandoverState reads the state a retiring process published (the keeper waits on Released).
+func ReadHandoverState(dataDir string, pid int) (HandoverState, bool) {
+	data, err := os.ReadFile(handoverStatePath(dataDir, pid))
+	if err != nil {
+		return HandoverState{}, false
+	}
+	var st HandoverState
+	if json.Unmarshal(data, &st) != nil {
+		return HandoverState{}, false
+	}
+	return st, true
+}
+
+func pidAlive(pid int) bool { return pid > 0 && processAlive(pid) }
+
+// ---- retiring side ----
+
+// Retirement is the retiring process's view of its engines.
+type Retirement struct {
+	dataDir string
+	engines []*Engine
+	since   time.Time
+	abort   atomic.Bool
+}
+
+// Abort ends Wait now (the service is being stopped): the turns still running are cut and the
+// next process resumes them, as a plain stop always did.
+func (r *Retirement) Abort() { r.abort.Store(true) }
+
+// BeginRetire switches this process to retiring. The caller has already stopped its listeners,
+// schedulers and instance lock; the state file says so (the keeper starts the new process on it).
+func BeginRetire(dataDir string, engines []*Engine) *Retirement {
+	processRetiring.Store(true)
+	r := &Retirement{dataDir: dataDir, engines: engines, since: time.Now()}
+	for _, e := range engines {
+		if e.board != nil {
+			e.board.detach(e)
+		}
+		if j := e.turnJournalStore(); j != nil {
+			j.mu.Lock()
+			if err := j.saveLocked(); err != nil { // the side file exists from the start: the new process reads it
+				slog.Warn("handover: journal side file write failed", "project", e.name, "error", err)
+			}
+			j.mu.Unlock()
+		}
+	}
+	busy := r.Busy()
+	if err := writeHandoverState(dataDir, HandoverState{PID: os.Getpid(), Since: r.since, Released: true, Busy: busy}); err != nil {
+		slog.Error("handover: state file write failed", "error", err)
+	}
+	slog.Info("handover: retiring; finishing the turns this process runs", "busy", len(busy), "keys", handoverKeysText(busy))
+	return r
+}
+
+// Busy lists the chats this process still runs a turn or background work on.
+func (r *Retirement) Busy() []HandoverKey {
+	var out []HandoverKey
+	for _, e := range r.engines {
+		out = append(out, e.retireBusyKeys()...)
+	}
+	return out
+}
+
+// sessionsBusy: some session of this process is locked by a turn (also turns the journal does
+// not record: relays, input turns).
+func (r *Retirement) sessionsBusy() bool {
+	for _, e := range r.engines {
+		for _, sm := range e.allSessionManagers() {
+			for _, s := range sm.AllSessions() {
+				if s.Busy() {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Wait publishes the busy chats until none is left (or max passed) and returns how many were
+// still busy at the end (0: every turn ended by itself).
+func (r *Retirement) Wait(max time.Duration) int {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	last := ""
+	for {
+		busy := r.Busy()
+		text := handoverKeysText(busy)
+		if text != last {
+			if err := writeHandoverState(r.dataDir, HandoverState{PID: os.Getpid(), Since: r.since, Released: true, Busy: busy}); err != nil {
+				slog.Warn("handover: state file write failed", "error", err)
+			}
+			slog.Info("handover: still finishing", "busy", len(busy), "keys", text)
+			last = text
+		}
+		if len(busy) == 0 && !r.sessionsBusy() {
+			return 0
+		}
+		if r.abort.Load() {
+			slog.Warn("handover: stop requested while retiring; stopping the turns still running", "busy", len(busy), "keys", text)
+			return len(busy)
+		}
+		if time.Since(r.since) > max {
+			slog.Warn("handover: turns still running at the limit; stopping them (the new process resumes them)", "busy", len(busy), "keys", text)
+			return len(busy)
+		}
+		<-tick.C
+	}
+}
+
+// Finish marks the state file exited (the new process takes over everything left).
+func (r *Retirement) Finish() {
+	_ = writeHandoverState(r.dataDir, HandoverState{PID: os.Getpid(), Since: r.since, Released: true, Exited: true})
+	slog.Info("handover: retired process exits", "ran", time.Since(r.since).Round(time.Second))
+}
+
+func handoverKeysText(keys []HandoverKey) string {
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k.Project+" "+k.InteractiveKey)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// retireBusyKeys: chats with a turn this process runs (journal active) or background work it
+// kept the agent process for.
+func (e *Engine) retireBusyKeys() []HandoverKey {
+	j := e.turnJournalStore()
+	if j == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []HandoverKey
+	add := func(en *TurnJournalEntry, key string) {
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		k := HandoverKey{Project: e.name, InteractiveKey: key}
+		if en != nil {
+			k.SessionKey = en.SessionKey
+		}
+		out = append(out, k)
+	}
+	j.mu.Lock()
+	for key, id := range j.active {
+		add(j.entries[id], key)
+	}
+	for id, en := range j.entries {
+		if en.BackgroundWork != "" && !j.inherited[id] {
+			add(en, en.InteractiveKey)
+		}
+	}
+	j.mu.Unlock()
+	return out
+}
+
+// ---- taking-over side ----
+
+// handoverPeers caches the retiring processes' states (read at most once a second).
+type handoverPeers struct {
+	mu     sync.Mutex
+	read   time.Time
+	states []HandoverState
+}
+
+var peerCache handoverPeers
+
+// handoverPeerStates: states of other processes that retired on this data dir. A dead process
+// counts as exited.
+func handoverPeerStates(dataDir string) []HandoverState {
+	if dataDir == "" {
+		return nil
+	}
+	peerCache.mu.Lock()
+	defer peerCache.mu.Unlock()
+	if time.Since(peerCache.read) < time.Second {
+		return peerCache.states
+	}
+	peerCache.read = time.Now()
+	peerCache.states = nil
+	ents, err := os.ReadDir(handoverDir(dataDir))
+	if err != nil {
+		return nil
+	}
+	for _, de := range ents {
+		name := de.Name()
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSuffix(name, ".json"))
+		if err != nil || pid == os.Getpid() {
+			continue
+		}
+		st, ok := ReadHandoverState(dataDir, pid)
+		if !ok {
+			continue
+		}
+		if !st.Exited && !pidAlive(pid) {
+			st.Exited = true
+		}
+		peerCache.states = append(peerCache.states, st)
+	}
+	return peerCache.states
+}
+
+func resetHandoverPeerCache() {
+	peerCache.mu.Lock()
+	peerCache.read = time.Time{}
+	peerCache.mu.Unlock()
+}
+
+// peerBusyOn: a live retiring process still runs a turn of this project on this chat.
+func (e *Engine) peerBusyOn(interactiveKey string) bool {
+	return peerBusy(e.dataDir, e.name, interactiveKey)
+}
+
+// peerBusy: a live retiring process still runs a turn on key (an interactive or session key) of
+// project ("" = any project).
+func peerBusy(dataDir, project, key string) bool {
+	if ProcessRetiring() || key == "" {
+		return false
+	}
+	for _, st := range handoverPeerStates(dataDir) {
+		if st.Exited {
+			continue
+		}
+		for _, k := range st.Busy {
+			if project != "" && k.Project != project {
+				continue
+			}
+			if k.InteractiveKey == key || (k.SessionKey != "" && k.SessionKey == key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// holdForPeer holds a message for a chat a retiring process is busy with; the takeover runs it
+// when the chat is let go.
+func holdMessageForPeer(e *Engine, msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
+	if msg == nil || msg.inputTurn != nil || !e.peerBusyOn(interactiveKey) {
+		return false
+	}
+	trigger := turnTriggerOf(msg)
+	if trigger == "relay" || trigger == "relay_task" || trigger == TurnTriggerHeartbeat {
+		return false
+	}
+	en := TurnJournalEntry{SessionKey: msg.SessionKey, InteractiveKey: interactiveKey, WorkspaceDir: workspaceDir,
+		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID}
+	if session != nil {
+		en.AgentSessionID = session.GetAgentSessionID()
+	}
+	var ids []string
+	if msg.MessageID != "" {
+		ids = []string{msg.MessageID}
+	}
+	if !holdForRestart(e, en, []string{msg.Content}, ids) {
+		return false
+	}
+	slog.Info("handover: the retiring process is busy on this chat; held until it lets go", "project", e.name, "key", interactiveKey)
+	e.startHandoverTakeover()
+	msg.restartHeld = true
+	return true
+}
+
+// splitPeerEntries takes out of entries the ones on a chat a live retiring process is busy with;
+// the takeover handles them when the chat is let go.
+func (e *Engine) splitPeerEntries(entries []TurnJournalEntry) (mine, deferred []TurnJournalEntry) {
+	for _, en := range entries {
+		if e.peerBusyOn(en.InteractiveKey) {
+			deferred = append(deferred, en)
+			continue
+		}
+		mine = append(mine, en)
+	}
+	return mine, deferred
+}
+
+// takeover state of one engine
+type handoverTakeover struct {
+	mu       sync.Mutex
+	running  bool
+	deferred map[string]TurnJournalEntry // inherited entries left to a retiring process, by TurnID
+	adopted  map[string]bool             // peer side-journal TurnIDs already taken over
+}
+
+func (e *Engine) takeover() *handoverTakeover {
+	e.handoverOnce.Do(func() {
+		e.handover = &handoverTakeover{deferred: map[string]TurnJournalEntry{}, adopted: map[string]bool{}}
+	})
+	return e.handover
+}
+
+// deferToPeer remembers inherited entries a retiring process still works on and starts the loop.
+func (e *Engine) deferToPeer(entries []TurnJournalEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	t := e.takeover()
+	t.mu.Lock()
+	for _, en := range entries {
+		t.deferred[en.TurnID] = en
+	}
+	t.mu.Unlock()
+	slog.Info("handover: left to the retiring process until it lets go", "project", e.name, "entries", len(entries))
+	e.startHandoverTakeover()
+}
+
+// handoverTakeoverEvery: how often the takeover looks at the retiring processes.
+var handoverTakeoverEvery = 2 * time.Second
+
+func (e *Engine) startHandoverTakeover() {
+	t := e.takeover()
+	t.mu.Lock()
+	if t.running {
+		t.mu.Unlock()
+		return
+	}
+	t.running = true
+	t.mu.Unlock()
+	go func() {
+		tick := time.NewTicker(handoverTakeoverEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-e.ctx.Done():
+				return
+			case <-tick.C:
+			}
+			if done := e.takeoverStep(); done {
+				t.mu.Lock()
+				t.running = false
+				t.mu.Unlock()
+				return
+			}
+		}
+	}()
+}
+
+// takeoverStep takes over the chats the retiring processes let go of; true when nothing is left
+// to wait for.
+func (e *Engine) takeoverStep() bool {
+	j := e.turnJournalStore()
+	if j == nil {
+		return true
+	}
+	if restartDrainActive(e.dataDir) {
+		return false // a drain holds messages for the next process; not ours to run now
+	}
+	t := e.takeover()
+	resetHandoverPeerCache()
+	peers := handoverPeerStates(e.dataDir)
+	jpath := TurnJournalPath(e.dataDir, e.name)
+	waiting := false
+	busy := map[string]bool{} // chats a live retiring process still works on
+	type sideEntry struct {
+		en     *TurnJournalEntry
+		exited bool
+	}
+	side := map[string]sideEntry{} // what the retiring processes' journals hold, by TurnID
+	for _, st := range peers {
+		if !st.Exited {
+			waiting = true
+			for _, k := range st.Busy {
+				if k.Project == e.name {
+					busy[k.InteractiveKey] = true
+				}
+			}
+		}
+		for id, en := range readJournalFile(jpath + retiringSuffix(st.PID)) {
+			side[id] = sideEntry{en: en, exited: st.Exited}
+		}
+	}
+	var resume []TurnJournalEntry
+	released := map[string]TurnJournalEntry{} // interactive key let go in this step -> an entry on it (session key, workspace)
+	t.mu.Lock()
+	// inherited entries left to a retiring process: gone from its journal = it finished them
+	for id, d := range t.deferred {
+		if busy[d.InteractiveKey] {
+			continue
+		}
+		if _, still := side[id]; !still {
+			if err := j.Delete(id); err != nil {
+				slog.Warn("handover: delete finished entry failed", "turn", id, "error", err)
+			}
+			slog.Info("handover: the retiring process finished this turn", "project", e.name, "key", d.InteractiveKey, "turn", id)
+		}
+		delete(t.deferred, id)
+		released[d.InteractiveKey] = d
+	}
+	// what it left on chats it let go of
+	for id, se := range side {
+		en := se.en
+		if t.adopted[id] || busy[en.InteractiveKey] {
+			continue
+		}
+		switch {
+		case en.Kind != "" && en.Kind != TurnKindTurn && en.BackgroundWork == "":
+			// another part's entry (not a turn): left alone
+		case en.Held:
+			base := *en
+			base.TurnID, base.Held, base.HeldMessages, base.QueuedMessageIDs, base.StartedAt = "", false, nil, nil, time.Time{}
+			if err := j.Hold(base, en.HeldMessages, en.QueuedMessageIDs); err != nil {
+				slog.Warn("handover: adopt held messages failed", "key", en.InteractiveKey, "error", err)
+				continue
+			}
+			slog.Info("handover: took over messages held by the retiring process", "project", e.name, "key", en.InteractiveKey, "messages", len(en.HeldMessages))
+			released[en.InteractiveKey] = *en
+		case se.exited:
+			// it stopped (limit or crash) before this turn ended: resume it as an interrupted turn
+			if err := j.adopt(*en); err != nil {
+				slog.Warn("handover: adopt interrupted turn failed", "turn", id, "error", err)
+				continue
+			}
+			resume = append(resume, *en)
+			released[en.InteractiveKey] = *en
+			slog.Info("handover: the retiring process stopped before this turn ended; resuming it", "project", e.name, "key", en.InteractiveKey, "turn", id)
+		default:
+			// alive, chat let go, entry still there: an older process's entry it did not run; not ours
+		}
+		t.adopted[id] = true
+	}
+	t.mu.Unlock()
+	// a chat let go: its session state from the retiring process first, then the held messages on it
+	for _, en := range released {
+		e.mergePeerSessions(peers, en)
+	}
+	for _, en := range j.List() {
+		if !en.Held || j.isInherited(en.TurnID) || busy[en.InteractiveKey] || t.isDelivering(en.TurnID) {
+			continue
+		}
+		if _, ok := released[en.InteractiveKey]; !ok {
+			e.mergePeerSessions(peers, en) // held here while a peer was busy, let go since
+		}
+		resume = append(resume, en)
+	}
+	if len(resume) > 0 {
+		t.markDelivering(resume)
+		e.resumeEntries(resume)
+	}
+	t.mu.Lock()
+	pending := len(t.deferred)
+	t.mu.Unlock()
+	if !waiting && pending == 0 {
+		for _, st := range peers {
+			e.cleanupPeerFiles(st.PID)
+		}
+		return true
+	}
+	return false
+}
+
+func (t *handoverTakeover) isDelivering(turnID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.adopted["deliver:"+turnID]
+}
+
+func (t *handoverTakeover) markDelivering(entries []TurnJournalEntry) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, en := range entries {
+		t.adopted["deliver:"+en.TurnID] = true
+	}
+}
+
+// mergePeerSessions copies the session state of the chat from each retiring process's snapshot
+// side files (agent session id, last seen message), so the next turn resumes the conversation the
+// retiring process last ran.
+func (e *Engine) mergePeerSessions(peers []HandoverState, en TurnJournalEntry) {
+	if en.WorkspaceDir != "" {
+		_, _, _ = e.getOrCreateWorkspaceAgent(en.WorkspaceDir) // its session store must exist to take the state over
+	}
+	keys := []string{en.InteractiveKey, en.SessionKey}
+	for _, sm := range e.allSessionManagers() {
+		if sm.StorePath() == "" {
+			continue
+		}
+		for _, st := range peers {
+			side := sm.StorePath() + retiringSuffix(st.PID)
+			for _, k := range keys {
+				if k == "" {
+					continue
+				}
+				if n := sm.mergeUserFrom(side, k); n > 0 {
+					slog.Info("handover: took over session state from the retiring process", "project", e.name, "key", k, "sessions", n)
+				}
+			}
+		}
+	}
+}
+
+// cleanupPeerFiles removes an exited peer's state and side files once everything is taken over.
+func (e *Engine) cleanupPeerFiles(pid int) {
+	suffix := retiringSuffix(pid)
+	_ = os.Remove(TurnJournalPath(e.dataDir, e.name) + suffix)
+	for _, sm := range e.allSessionManagers() {
+		if sm.StorePath() != "" {
+			_ = os.Remove(sm.StorePath() + suffix)
+		}
+	}
+	// the state file is shared by all projects: the last engine to look removes it when every
+	// project's journal side file is gone
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(TurnJournalPath(e.dataDir, e.name)), "*"+suffix))
+	if len(matches) == 0 {
+		_ = os.Remove(handoverStatePath(e.dataDir, pid))
+	}
+}
+
+// readJournalFile reads a journal file as entries by TurnID (nil when absent).
+func readJournalFile(path string) map[string]*TurnJournalEntry {
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) == 0 {
+		return nil
+	}
+	var list []*TurnJournalEntry
+	if json.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	out := make(map[string]*TurnJournalEntry, len(list))
+	for _, en := range list {
+		if en != nil && en.TurnID != "" {
+			out[en.TurnID] = en
+		}
+	}
+	return out
+}
+
+// HandoverSummary is one line for logs: the retiring processes and what they are busy with.
+func HandoverSummary(dataDir string) string {
+	resetHandoverPeerCache()
+	var parts []string
+	for _, st := range handoverPeerStates(dataDir) {
+		state := "running"
+		if st.Exited {
+			state = "exited"
+		}
+		parts = append(parts, fmt.Sprintf("pid %d %s busy %d", st.PID, state, len(st.Busy)))
+	}
+	return strings.Join(parts, "; ")
+}

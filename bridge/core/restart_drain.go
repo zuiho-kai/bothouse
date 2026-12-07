@@ -36,6 +36,12 @@ func restartDrainActive(dataDir string) bool {
 	return err == nil && time.Now().Unix() < sec
 }
 
+// restartHolding: no new turn starts in this process — it drains for a restart, or it retired
+// and only finishes the turns it has (handover.go).
+func (e *Engine) restartHolding() bool {
+	return ProcessRetiring() || restartDrainActive(e.dataDir)
+}
+
 // ClearRestartDrain removes the drain mark; a starting process calls it before any turn runs.
 func ClearRestartDrain(dataDir string) {
 	if err := os.Remove(RestartDrainPath(dataDir)); err == nil {
@@ -63,7 +69,7 @@ func holdForRestart(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
 // holdMessageForRestart holds msg instead of starting its turn. Input turns (a caller waits on
 // them) and relays (another bot waits) still run.
 func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
-	if msg == nil || msg.inputTurn != nil || !restartDrainActive(e.dataDir) {
+	if msg == nil || msg.inputTurn != nil || !e.restartHolding() {
 		return false
 	}
 	trigger := turnTriggerOf(msg)

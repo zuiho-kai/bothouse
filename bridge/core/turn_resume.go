@@ -307,10 +307,19 @@ func (e *Engine) ResumeInterruptedTurns() {
 	// during the downtime still leaves orphans. Once per dataDir.
 	reapStrayAgentProcesses(e.dataDir, StartTime)
 	entries := j.Inherited()
-	if len(entries) == 0 {
+	// #2481: a chat a retiring process still runs a turn on is its own until it lets go.
+	entries, deferred := e.splitPeerEntries(entries)
+	e.deferToPeer(deferred)
+	e.resumeEntries(entries)
+}
+
+// resumeEntries plans and runs the resume of entries (inherited at start, or taken over from a
+// retiring process later).
+func (e *Engine) resumeEntries(entries []TurnJournalEntry) {
+	j := e.turnJournalStore()
+	if j == nil || len(entries) == 0 {
 		return
 	}
-
 	plans := planTurnResumes(entries, turnResumeEnv{
 		now:            time.Now(),
 		startTime:      StartTime,

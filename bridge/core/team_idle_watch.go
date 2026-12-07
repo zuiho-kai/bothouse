@@ -724,7 +724,9 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 	}
 	// #2481: while the bridge drains for a restart no turn starts, so a wake now would be held
 	// and then counted as unanswered. Look again later; do not count it or escalate.
-	if restartDrainActive(e.dataDir) {
+	// The same while a retiring process still runs this workspace's turn (handover.go): this
+	// process does not see that turn, and a wake would be held until it ends.
+	if e.restartHolding() || peerBusy(e.dataDir, "", a.key) {
 		armIdleWakeRetry(e, a)
 		return
 	}

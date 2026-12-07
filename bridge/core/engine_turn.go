@@ -92,6 +92,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if holdMessageForRestart(e, msg, interactiveKey, workspaceDir, session) {
 		return
 	}
+	// #2481: a retiring process still runs a turn on this chat; it is run when that one lets go.
+	if holdMessageForPeer(e, msg, interactiveKey, workspaceDir, session) {
+		return
+	}
 	// All interactive ingress paths own the session lock here, including
 	// no-gate messages, scheduled jobs and capacity redelivery.
 	if err := e.applyPendingSwitchOnAgent(agent, interactiveKey, msg.SessionKey, ccSessionKey); err != nil {

@@ -207,7 +207,30 @@ func (j *TurnJournal) saveLocked() error {
 		return err
 	}
 	// 0600: last_user_message may hold private channel text.
-	return AtomicWriteFile(j.path, data, 0o600)
+	// A retiring process writes its own side file (handover.go), never the one the new process owns.
+	return AtomicWriteFile(journalSavePath(j.path), data, 0o600)
+}
+
+// adopt puts an entry a retiring process left (a turn it stopped before it ended) into this
+// journal as left by an earlier process, so it resumes like an interrupted turn (handover.go).
+func (j *TurnJournal) adopt(en TurnJournalEntry) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp := en
+	if !cp.Interrupted {
+		cp.Interrupted = true
+		cp.InterruptedAt = time.Now()
+	}
+	j.entries[cp.TurnID] = &cp
+	j.inherited[cp.TurnID] = true
+	return j.saveLocked()
+}
+
+// isInherited: the entry was left by an earlier process (or adopted from a retiring one).
+func (j *TurnJournal) isInherited(turnID string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.inherited[turnID]
 }
 
 // Begin records a turn as started and makes it the active turn of its
