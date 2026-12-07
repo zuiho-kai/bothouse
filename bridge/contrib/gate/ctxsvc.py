@@ -1595,7 +1595,7 @@ def decision_items(text, key="", notices=None):
         # 12-07 推出的行里这块占 46%，抽 82 行有 57 行低于 4B 门槛（外出轮推配音写法）（#2497）
         idx = _index(WIKI)
         heads = idx.heads() if hasattr(idx, "heads") else {}
-        hits = relevant(kickoff_query(text) or query(text), hits, "", lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
+        hits = relevant(kickoff_query(text) or query(text), hits, "", lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), DEC_ROWS)  # 最多推 DEC_ROWS 行：判够就停，少占 4B，不拖慢同时在搜的那块
     except Exception as e:  # 读坏了不挡推页，但要看得见：11-30~12-03 这里每次报错被吞，定案块一次没推出去也没人发现（#2556）
         b = getattr(_deadline, "blocks", None)
         if b is not None:
