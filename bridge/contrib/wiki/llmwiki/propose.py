@@ -723,15 +723,24 @@ def ingest(root, transcript, sid8, date, rules, call, label, prepared=None, cach
     plan.write()
     if finish is not None:
         finish(plan)
-    entries = []
+    entries, empty = [], {}
+    title = got['title'].strip() or '-'
     for sid, day in sessions:
-        rows = [f"## [{day}] ingest | {sid} {got['title'].strip() or '-'}"]
+        rows = [f"## [{day}] ingest | {sid} {title}"]
         rows += [f"- {at}: {facts[i]['fact']}" for i, at in plan.placed.items() if facts[i]["session"] == sid]
         rows += [f"- 未写入（{why}）：{facts[i]['fact']}" for i, why in unplaced.items() if facts[i]["session"] == sid]
         rows += [f"- 未记（{why}）：{f['fact']}" for f, why in dropped if f["session"] == sid]
         if len(rows) == 1:
-            rows.append(f"- 无可记内容：{got['nothing_reason'].strip() or '会话里没有长期有用的事实'}")
+            # sessions with nothing to record, same day and title: one entry listing every sid (A2 matches sids in the heading)
+            if day not in empty:
+                empty[day] = (len(entries), [])
+                entries.append(None)
+            empty[day][1].append(sid)
+            continue
         entries.append("\n".join(rows) + "\n")
+    for day, (at, sids) in empty.items():
+        entries[at] = (f"## [{day}] ingest | {' '.join(sids)} {title}\n"
+                       f"- 无可记内容：{got['nothing_reason'].strip() or '会话里没有长期有用的事实'}\n")
     log_path = root / "log.md"
     old = log_path.read_text()
     log_path.write_text(old + ("\n" if old.endswith("\n") else "\n\n") + "\n".join(entries))
