@@ -191,5 +191,19 @@ class T(unittest.TestCase):
             p.write_text("# t\n## 现状\n- 跑完了\n- 曾以为 A → 其实 B\n## 历史\n- 还没跑完\n## 待办\n- x\n", encoding="utf-8")
             self.assertEqual(S.old_marks(p), {4, 6})
 
+    def test_page_two_stage_and_link_hop(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "t/README.md", "x")
+            put(d, "t/eval.md", PAGE.format(name="eval", desc="记忆召回评测结果", body="- 2026-12-07 #2511 小题库 233 题前 5 命中 216"))
+            put(d, "t/old.md", PAGE.format(name="old", desc="旧记录", body="- 记忆召回评测见 [[target]]"))
+            put(d, "t/target.md", PAGE.format(name="target", desc="杂项", body="- 2026-12-07 补充结论 64.4%"))
+            idx = S.Index(Path(d))
+            hits = idx.search_pages("记忆召回评测")
+            rels = [h[0] for h in hits]
+            self.assertIn("t/eval.md", rels)
+            self.assertIn("t/target.md", rels)
+            eval_hit = next(h for h in hits if h[0] == "t/eval.md")
+            self.assertIn("216", eval_hit[2])
+
 if __name__ == "__main__":
     unittest.main()
