@@ -396,7 +396,7 @@ const (
 func leadWaitRows(e *Engine, st *teamChatState, items []teamTaskBoardItem, now time.Time) (rows, keys map[string][]string, due map[string]bool) {
 	rows, keys, due = map[string][]string{}, map[string][]string{}, map[string]bool{}
 	for _, it := range items {
-		if it.Backlog != "" || it.Probe || it.Paused == "" || !it.waitsOn(teamWaitLead) || strings.HasPrefix(strings.TrimSpace(it.PauseWhy), "用户") {
+		if it.Backlog != "" || it.Probe || it.Paused == "" || !(it.waitsOn(teamWaitLead) || it.rejectedIdle()) || strings.HasPrefix(strings.TrimSpace(it.PauseWhy), "用户") {
 			continue // a stop the user ordered waits for the user to say go on (chatStopOf)
 		}
 		at, ok := teamTaskTableAsked(it, now)
@@ -414,6 +414,13 @@ func leadWaitRows(e *Engine, st *teamChatState, items []teamTaskBoardItem, now t
 		}
 	}
 	return rows, keys, due
+}
+
+// rejectedIdle: sent back at acceptance, and the hand-back to a workspace did not go through, so the
+// row stayed paused with no one on it (#2471: 12-07 16:02 rejected while its last turn was still
+// ending; the claim failed, and wait_kind is empty, so no reminder named it).
+func (it teamTaskBoardItem) rejectedIdle() bool {
+	return it.Paused != "" && it.ReviewRejected != "" && it.WS == "" && !it.Halted && it.WaitKind != nil && *it.WaitKind == ""
 }
 
 func leadWaitsPrompt(rows []string) string {

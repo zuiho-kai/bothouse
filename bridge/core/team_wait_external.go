@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,10 @@ import (
 const (
 	// waitExternalRetryGap: a failed resume (no free workspace script, bridge busy) is tried again after this.
 	waitExternalRetryGap = 10 * time.Minute
+	// waitExternalQuickGap, waitExternalQuickTries: the first failures of one wait are tried again this
+	// soon (#2486: 12-07 18:19 #2502, woken by the restart it waited for, failed once and slept on).
+	waitExternalQuickGap   = time.Minute
+	waitExternalQuickTries = 3
 	// waitExternalConfigExit: ws-handoff's exit code for a failure retrying cannot fix (EXIT_CONFIG).
 	waitExternalConfigExit = 3
 )
@@ -77,8 +82,39 @@ func (e *Engine) parkWaitingExternal(chat string, hid int, why string, after tim
 
 var waitExternalTried = struct {
 	sync.Mutex
-	at map[string]time.Time
-}{at: map[string]time.Time{}}
+	at    map[string]time.Time
+	fails map[string]int
+}{at: map[string]time.Time{}, fails: map[string]int{}}
+
+// waitExternalKey: one pause is one series of tries: an item parked again inside the gap of its last
+// hand-back and woken by its pull request (team_pr_events.go) is not held back by that older try.
+func waitExternalKey(e *Engine, it teamTaskBoardItem) string {
+	return e.team.dir + "#" + strconv.Itoa(it.ID) + "#" + it.PausedAt
+}
+
+// waitExternalFailed lets a failed hand-back of it be tried again soon.
+func waitExternalFailed(e *Engine, it teamTaskBoardItem, now time.Time) {
+	key := waitExternalKey(e, it)
+	waitExternalTried.Lock()
+	defer waitExternalTried.Unlock()
+	if waitExternalTried.fails[key]++; waitExternalTried.fails[key] <= waitExternalQuickTries {
+		waitExternalTried.at[key] = now.Add(waitExternalQuickGap - waitExternalRetryGap)
+	}
+}
+
+// chatConnecting: e's platform of chat has not connected yet (a bridge that just started), so no
+// workspace can be claimed.
+func chatConnecting(e *Engine, chat string) bool {
+	plat, _, _ := strings.Cut(chat, ":")
+	e.platformLifecycleMu.Lock()
+	defer e.platformLifecycleMu.Unlock()
+	for _, p := range e.platforms {
+		if _, async := p.(AsyncRecoverablePlatform); async && strings.EqualFold(p.Name(), plat) && !e.platformReady[p] {
+			return true
+		}
+	}
+	return false
+}
 
 // retryWaitingExternal hands every 「等外部」 item whose wait_until has come back to a free workspace
 // (ws-handoff --resume, the same path an answered [ask] takes). One lead engine per board directory does it.
@@ -87,13 +123,20 @@ func (w *handoffWatch) retryWaitingExternal(now time.Time) {
 		return
 	}
 	seen := map[string]bool{}
-	for _, e := range w.engines() {
+	engines := w.engines()
+	for _, e := range engines {
 		if e == nil || e.team == nil || e.team.dir == "" || !e.isTeamLead() || seen[e.team.dir] {
 			continue
 		}
 		seen[e.team.dir] = true
 		for _, it := range readTeamTaskBoard(e.team.dir) {
 			if !it.waitingExternal() || it.WS != "" || it.Chat == "" || (!it.restartCame(StartTime) && (it.WaitUntil <= 0 || now.Unix() < it.WaitUntil)) {
+				continue
+			}
+			// The workspace is claimed by the project that dispatched the item; the lead reports it.
+			if chatConnecting(e, it.Chat) || slices.ContainsFunc(engines, func(x *Engine) bool {
+				return x != nil && x.name == it.Dispatcher && chatConnecting(x, it.Chat)
+			}) {
 				continue
 			}
 			// #1786: the project is cooling down after quota exhaustion — every workspace claim would fail the
@@ -103,9 +146,7 @@ func (w *handoffWatch) retryWaitingExternal(now time.Time) {
 				coolingSkipLog(e.team.dir, it.ID, until)
 				continue
 			}
-			// One pause is one series of tries: an item parked again inside the gap of its last hand-back
-			// and woken by its pull request (team_pr_events.go) is not held back by that older try.
-			key := e.team.dir + "#" + strconv.Itoa(it.ID) + "#" + it.PausedAt
+			key := waitExternalKey(e, it)
 			waitExternalTried.Lock()
 			last := waitExternalTried.at[key]
 			if now.Sub(last) < waitExternalRetryGap {
@@ -167,6 +208,7 @@ func (e *Engine) resumeWaitingExternal(it teamTaskBoardItem) {
 			slog.Warn("team workspace: retry of a task waiting on external stopped: config error", "board_item", it.ID, "why", why)
 			return
 		}
+		waitExternalFailed(e, it, time.Now())
 		slog.Warn("team workspace: retry of a task waiting on external failed", "board_item", it.ID, "error", err, "output", strings.TrimSpace(string(out)))
 		return
 	}

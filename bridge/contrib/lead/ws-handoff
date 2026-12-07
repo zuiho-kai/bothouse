@@ -236,6 +236,7 @@ def _ws_state() -> dict:
 
 COOLING = "cooling down after quota exhaustion"  # 桥 ErrTeamWorkspaceCooling 的报错原文
 BUSY_ERRS = ("is still running there", "belongs to another chat channel")  # 桥报这两种 = 工作区真占着，可以新建
+ENDING_WAIT = 60  # 秒：打回时这件活自己的上一轮还在收尾，等它结束再认领（#2486）
 NEW_GAP = 30 * 60  # 同一件活 30 分钟内只新建一次工作区
 
 
@@ -273,11 +274,17 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
     # avoid：换路重开（#2483）不回原工作区：那里会接回上一轮的会话，排到最后，别的都占着才用它
     ok.sort(key=lambda w: (f"{plat}:{w['id']}" == avoid, f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
     idle_failed = []
+    ending_until = time.time() + ENDING_WAIT
     for w in ok:
-        c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True, env=env)
-        if c.returncode == 0:
-            return f"{plat}:{w['id']}", str(w.get("name") or w["id"]), parent
-        err = c.stderr.strip() or c.stdout.strip()
+        while True:
+            c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True, env=env)
+            if c.returncode == 0:
+                return f"{plat}:{w['id']}", str(w.get("name") or w["id"]), parent
+            err = c.stderr.strip() or c.stdout.strip()
+            # 这件活自己的上一轮还没结束：换哪个工作区都认领不了，等它结束（12-07 #2471 打回时只差 5 秒，没接回就停住了）
+            if not (nid and f"a turn of task #{nid} is still running" in err and time.time() < ending_until):
+                break
+            time.sleep(2)
         if COOLING in err:
             # 项目额度冷却：哪个工作区都一样跑不了，换下一个、新建都没用（会一直新建下去）
             sys.exit(f"ws-handoff: 项目额度冷却中，这次不派、不新建工作区：{err}")
