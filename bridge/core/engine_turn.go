@@ -88,6 +88,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		return
 	}
 
+	// #2481: the bridge is draining for a restart; the next process runs this turn.
+	if holdMessageForRestart(e, msg, interactiveKey, workspaceDir, session) {
+		return
+	}
 	// All interactive ingress paths own the session lock here, including
 	// no-gate messages, scheduled jobs and capacity redelivery.
 	if err := e.applyPendingSwitchOnAgent(agent, interactiveKey, msg.SessionKey, ccSessionKey); err != nil {
@@ -790,8 +794,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	// Inject per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
 	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
+	agentEnv := append(env, "CC_AGENT="+agent.Name())
 	if inj, ok := agent.(SessionEnvInjector); ok {
-		inj.SetSessionEnv(append(env, "CC_AGENT="+agent.Name()))
+		inj.SetSessionEnv(agentEnv)
 	}
 	e.applySessionModel(agent, ccKey)
 	if m := e.turnModelFor(sessionKey); m != "" {
@@ -907,10 +912,14 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		if !ok || !strict.SupportsStrictResume() {
 			err = errors.New("strict resume unsupported")
 		} else {
-			agentSession, err = strict.StartSessionStrict(WithSessionSettings(e.ctx, settings), startSessionID)
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return strict.StartSessionStrict(WithSessionSettings(e.ctx, settings), startSessionID)
+			})
 		}
 	} else {
-		agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+		agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+			return agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+		})
 	}
 	startElapsed := time.Since(startAt)
 	// A Codex app-server can still be releasing the thread after it exits.
@@ -918,7 +927,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if err != nil && startSessionID != "" && input == nil && strings.Contains(strings.ToLower(err.Error()), "already has an active writer") {
 		select {
 		case <-time.After(750 * time.Millisecond):
-			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+			})
 		case <-e.ctx.Done():
 			err = e.ctx.Err()
 		}
@@ -939,7 +950,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			}
 			sessions.Save()
 			startAt = time.Now()
-			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), "")
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return agent.StartSession(WithSessionSettings(e.ctx, settings), "")
+			})
 			startElapsed = time.Since(startAt)
 			startedFresh = true
 			if err == nil {

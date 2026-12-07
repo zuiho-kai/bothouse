@@ -51,6 +51,10 @@ def revision(repo, sha):
     return git(repo, 'rev-parse', '--verify', '--end-of-options', sha + '^{commit}').decode().strip()
 
 
+# Git's unresolved merge markers. Shared by ingest's acceptance and the pre-commit hook (#2492).
+CONFLICT_MARK = re.compile(r"^(<{7}|>{7})( |$)|^={7}$", re.M)
+
+
 def tree(repo, sha):
     """Read Markdown without checkout, extraction, hooks or model execution."""
     raw = git(repo, 'archive', revision(repo, sha))
@@ -390,6 +394,13 @@ def check(repo, coverage, files, kind='ingest'):
     """Prove exact body coverage and declared relocation, not natural-language truth."""
     by_id, snapshots = inventory(repo, coverage['sources'])
     final = pages(files, indexed=True)
+    # #2492: a page main itself already holds outside the index (12-06 a hand commit added wechat-reads-1206.md
+    # without its README line) is main's defect, not this candidate's loss: every batch was refused for its blocks
+    # and 34 sessions paused. Such a page counts where it is while it stays unindexed; the pre-commit hook and lint
+    # report it, and a candidate still owes every block it moves off it.
+    newest_tree = tree(repo, coverage['sources'][-1])
+    unindexed = set(pages(newest_tree)) - set(pages(newest_tree, indexed=True))
+    final = {**{p: t for p, t in pages(files).items() if p in unindexed and p not in final}, **final}
     rows = [row for path, text in final.items() for row in blocks(path, text)]
     counts = Counter(key(row['text']) for row in rows)
     # set lookups, not a scan of every final block per old block (O(old x final) made a fresh clone's recovery hang)

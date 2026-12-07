@@ -1288,7 +1288,7 @@ def activate_block_candidate(key):
     """Rebase pending output; only original sources and new main enter the inventory.
 
     A transformed candidate is never a fresh pre-plan source: that would count a
-    moved block twice. Conflicts remain saved for resolution, never discarded.
+    moved block twice. Conflicts are never discarded: model_pass keeps them under refs/wiki-ingest/stale/.
     """
     sha = git("rev-parse", "--verify", "refs/wiki-ingest/pending/" + key, cwd=REPO)
     if not sha or sha == git("rev-parse", "--verify", "refs/wiki-ingest/completed/" + key, cwd=REPO):
@@ -1662,7 +1662,7 @@ MERGE = """MERGE 任务（执行型）：你这一轮的结果已经通过验收
 冲突文件：{conflicts}
 别人的改动（git diff，从你开工时的 wiki 到现在的 wiki；含 git 已自动合好、你这一轮也改过的文件，这些文件里别人的改动同样要留下）：
 {theirs}"""
-CONFLICT_MARK = re.compile(r"^(<{7}|>{7})( |$)|^={7}$", re.M)
+CONFLICT_MARK = block_contract.CONFLICT_MARK
 FRONT_KEY = re.compile(r"\s*[A-Za-z_]\w*:\s|---$", re.A)  # frontmatter keys (ASCII): 「结论: …」 is a fact line
 # heading, code fence, table separator, rule: structure a new page repeats, not a fact the merge brings back
 STRUCTURE = re.compile(r"\s*(#|```|~~~|\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$|([-*_]\s*){3,}$)")
@@ -2496,7 +2496,10 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     sync_work()
     key = block_contract.digest([label, kind, checkpoint])
     pending = activate_block_candidate(key)
-    if pending and apply and (pending.get("conflict") or pending.get("advanced")):
+    # #2492: a conflicted candidate of a direct-edit pass (split-full) fared no better: its repair round 「Resolve saved
+    # candidate conflict markers」 never landed from 12-05 to 12-07 (each night RETAINED, then the same conflict again),
+    # so every saved conflict now runs fresh on current main; the old candidate stays under refs/wiki-ingest/stale/.
+    if pending and (pending.get("conflict") or (apply and pending.get("advanced"))):
         # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
         # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
         # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed

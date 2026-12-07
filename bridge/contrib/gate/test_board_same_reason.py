@@ -48,7 +48,7 @@ class SameReason(unittest.TestCase):
 
 
 class SameReasonCli(unittest.TestCase):
-    def run_reject(self, first, second):
+    def run_reject(self, first, second, prev_handed=None):
         tmp = tempfile.mkdtemp()
         args_log = Path(tmp) / "args.txt"
         fake = Path(tmp) / "fakebridge"
@@ -64,7 +64,8 @@ class SameReasonCli(unittest.TestCase):
         path = Path(tmp) / "board.jsonl"
         path.write_text(json.dumps({"id": 35, "what": "三条修法上线", "short": "三条修法上线", "chat": "room:chat",
                                     "ws": "room:work", "project": "lead", "where": str(notes),
-                                    "returned_at": "2026-12-01T03:21:00+00:00", "reject_reasons": [first]}) + "\n")
+                                    "returned_at": "2026-12-01T03:21:00+00:00", "reject_reasons": [first],
+                                    **({"reject_handed": board._reason_norm(prev_handed)} if prev_handed else {})}) + "\n")
         p = subprocess.run([sys.executable, "-I", str(HERE / "board.py"), "reject", "35", second],
                            env=env, text=True, capture_output=True, timeout=10)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -87,14 +88,27 @@ class SameReasonCli(unittest.TestCase):
         self.assertIn("工作区交的是：三条修法上了两条，第三条写进了文档", text)
         self.assertIn("要你定", text)
 
-    def test_different_second_reason_keeps_rework_cap(self):
+    def test_different_second_reason_reroutes(self):
+        # #2483（用户 12-07「自动搞，自动批，不要每次我说做」）：理由不同、交的东西也变了，不锁死、不问用户，换路接着做
         out, it, sent = self.run_reject("打回：用户原话「三条修法都要上线」，第三条没上线",
-                                        "打回：验收标准「入口自验附截图」，交回没附截图")
-        self.assertIn("两轮未过", out)
-        self.assertTrue(it["rework_cap"])
-        self.assertNotEqual((it.get("ask") or {}).get("to"), "user")
-        self.assertNotIn("--ask-user", sent)
+                                        "打回：验收标准「入口自验附截图」，交回没附截图", prev_handed="完全不同的上一份交回：只上了一条修法")
+        self.assertIn("换路重开", out)
+        self.assertNotIn("第二次退回", out)  # ws-forward 不停，照常 --resume
+        self.assertNotIn("rework_cap", it)
+        self.assertIn(board.REROUTE_WHY, it["pause_why"])
+        self.assertEqual(sent, [])  # 没问用户
 
+    def test_unchanged_report_two_rounds_goes_to_user(self):
+        # 连着两轮交回没有实质改动：停下转用户
+        out, it, sent = self.run_reject("打回：用户原话「三条修法都要上线」，第三条没上线",
+                                        "打回：验收标准「入口自验附截图」，交回没附截图",
+                                        prev_handed="[report] #35 三条修法上了两条，第三条写进了文档\n细节……\n")
+        self.assertIn("第二次退回", out)
+        self.assertIn("没有实质改动", out)
+        self.assertTrue(it["rework_cap"])
+        self.assertEqual(it["ask"]["to"], "user")
+        self.assertIn("--ask-user", sent)
+        self.assertIn("没有实质改动", "\n".join(sent))
 
 if __name__ == "__main__":
     unittest.main()

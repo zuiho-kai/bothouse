@@ -182,8 +182,9 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 		}
 	}()
 
+	relayEnv := append(e.roleSessionEnv(ccSessionKey), "CC_AGENT="+agent.Name())
 	if inj, ok := agent.(SessionEnvInjector); ok {
-		inj.SetSessionEnv(append(e.roleSessionEnv(ccSessionKey), "CC_AGENT="+agent.Name()))
+		inj.SetSessionEnv(relayEnv)
 	}
 	e.applySessionModel(agent, relaySessionKey)
 	e.applySessionInstructions(agent, relaySessionKey)
@@ -192,7 +193,9 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	// agent process is not killed when the relay deadline fires. The relay
 	// timeout only controls how long we *wait* for the response.
 	resumeID := session.GetAgentSessionID()
-	agentSession, err := agent.StartSession(WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey)), resumeID)
+	agentSession, err := startWithSessionEnv(agent, relayEnv, func() (AgentSession, error) {
+		return agent.StartSession(WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey)), resumeID)
+	})
 	startedFresh := resumeID == ""
 	if err != nil {
 		// Resume failed — fall back to a fresh session so the relay is not
@@ -202,7 +205,9 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 				"relay_key", relaySessionKey, "error", err)
 			session.SetAgentSessionID("", agent.Name())
 			sessions.Save()
-			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey)), "")
+			agentSession, err = startWithSessionEnv(agent, relayEnv, func() (AgentSession, error) {
+				return agent.StartSession(WithSessionSettings(e.ctx, e.sessionSettingsFor(ccSessionKey)), "")
+			})
 			startedFresh = true
 		}
 		if err != nil {

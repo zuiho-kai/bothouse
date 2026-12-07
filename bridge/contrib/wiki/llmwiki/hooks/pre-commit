@@ -4,7 +4,7 @@ import signal, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import lossless
+import block_contract, lossless
 
 TIMEOUT = 10
 
@@ -31,10 +31,39 @@ def index_corpus(root):
     return out
 
 
+def bad_pages(root, pages):
+    """Pages of this commit that ingest's own acceptance would refuse, by the same definitions (block_contract):
+    a page it adds that no README index reaches, or a page it changes that still holds merge markers.
+
+    #2492: 12-06 a hand commit added wechat-reads-1206.md with no README line; ingest counts only indexed pages, so
+    every later batch was refused for its blocks and 34 sessions paused. Only pages this commit adds or changes
+    count, so an older defect never blocks an unrelated commit."""
+    changed = git(root, "diff", "--cached", "--name-only", "--diff-filter=AMR", "-z").decode().split("\0")
+    added = set(git(root, "diff", "--cached", "--name-only", "--diff-filter=A", "-z").decode().split("\0"))
+    files = {p: t for p, t in pages.items() if p.endswith(".md")}
+    reachable = block_contract.pages(files, indexed=True)
+    out = []
+    for rel in filter(None, changed):
+        if rel not in files:
+            continue
+        if rel in added and rel in block_contract.pages(files) and rel not in reachable:
+            out.append(f"{rel}: new page is not listed in {rel.rpartition('/')[0]}/README.md")
+        if block_contract.CONFLICT_MARK.search(files[rel]):
+            out.append(f"{rel}: unresolved conflict markers")
+    return out
+
+
 def check(root):
     if subprocess.run(["git", "rev-parse", "-q", "--verify", "HEAD^{commit}"], cwd=root, capture_output=True).returncode:
         return 0
-    miss = lossless.missing(lossless.corpus("HEAD", root), index_corpus(root))
+    pages = index_corpus(root)
+    bad = bad_pages(root, pages)
+    if bad:
+        print("\n".join(bad), file=sys.stderr)
+        print("pre-commit: commit rejected; list a new page in its directory README (`- [title](page.md) — hook`) "
+              "and resolve merge markers before committing.", file=sys.stderr)
+        return 1
+    miss = lossless.missing(lossless.corpus("HEAD", root), pages)
     if not miss:
         return 0
     print(lossless.report(miss, limit=len(miss)), file=sys.stderr)

@@ -149,6 +149,20 @@ class RoleCodexRetry(unittest.TestCase):
             self.assertTrue(self.run_pass())
         self.assertEqual([c[c.index('-m') + 1] for c in self.calls], ['m1', 'm2'])
 
+    def test_empty_balance_skips_the_rest_of_that_provider(self):
+        # #2492 12-07: 403 「用户额度不足」 for gpt-6-luna then gpt-6.1-sol, 8 calls on one empty account
+        self.m.CODEX_CHAIN = ['m1', 'm2']
+        self.m.AFTER_CODEX = []
+        self.m.budget.remaining.return_value = None
+        def invoke(cmd, **kwargs):
+            self.calls.append(cmd)
+            events = [{'type': 'thread.started', 'thread_id': 'fixture-thread'},
+                      {'type': 'error', 'message': 'upstream_status: HTTP 403; cause: 用户额度不足, 剩余额度: ＄-0.000008'}]
+            return subprocess.CompletedProcess(cmd, 1, '\n'.join(map(json.dumps, events)), '')
+        with patch.object(self.m, 'engine_run', side_effect=invoke):
+            self.assertFalse(self.run_pass())
+        self.assertEqual([c[c.index('-m') + 1] for c in self.calls], ['m1'])
+
     def test_budget_slots_and_short_remainder(self):
         self.stderr = json.loads(self.production_fixtures()[0].read_text())['stderr']
         with patch.object(self.m.budget, 'remaining', return_value=510):
