@@ -139,6 +139,7 @@ func (e *Engine) contextOverLimit(agent Agent, session *Session, chat string) *S
 	if id == "" || id == ContinueSession {
 		return nil
 	}
+	e.restoreContextWindow(session, id)
 	h, err := e.contextHandoff(agent, session, id)
 	if err != nil || h == nil || h.ContextTokens < e.contextFreshLimit(id, h) {
 		return nil
@@ -181,6 +182,31 @@ func (e *Engine) noteContextWindow(id string, live AgentSession) {
 	}
 	if w := r.ReportedContextWindow(); w > 0 {
 		e.ctxWindows.Store(id, w)
+	}
+}
+
+// keepContextWindow saves the window known for agent session id with the session, for after a restart.
+func (e *Engine) keepContextWindow(session *Session, sessions *SessionManager, id string) {
+	v, ok := e.ctxWindows.Load(id)
+	if !ok {
+		return
+	}
+	session.mu.Lock()
+	changed := session.ContextWindow != v.(int) || session.ContextWindowOf != id
+	session.ContextWindow, session.ContextWindowOf = v.(int), id
+	session.mu.Unlock()
+	if changed {
+		sessions.Save()
+	}
+}
+
+// restoreContextWindow brings back the window saved before a restart.
+func (e *Engine) restoreContextWindow(session *Session, id string) {
+	session.mu.Lock()
+	w, of := session.ContextWindow, session.ContextWindowOf
+	session.mu.Unlock()
+	if w > 0 && of == id {
+		e.ctxWindows.LoadOrStore(id, w)
 	}
 }
 
