@@ -151,6 +151,9 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 	if e.wakeStuckLeads(st, items, now) {
 		changed = true
 	}
+	if wakeLeadWaits(e, st, items, now) {
+		changed = true
+	}
 	if e.wakeKeepRunning(st, items, now) {
 		changed = true
 	}

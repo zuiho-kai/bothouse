@@ -700,11 +700,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
             it = next((i for i in board.items() if i["id"] == nid), None)
     if it is None or not it.get("chat") or not os.path.isfile(it.get("where") or ""):
         sys.exit(f"ws-handoff: #{nid} 不是 ws-handoff 交的活，没法接回")
-    if not back and it.get("rework_cap") and it.get("paused") and not board.asking(it):
-        # 同一理由第二次打回已转给用户（board.reject 标成等待用户答复）：用户的答复照提问接回，不拦。
-        # 返工上限（board.reject 第二次退回）：不再续做，等用户定；用户定了接着改，按用户的标准另交一次。
-        sys.exit(f"ws-handoff: #{nid} {board.REWORK_CAP_WHY}，不再续做。先问用户（聊天频道已发 [ask]）；"
-                 "用户定了接着改，把用户定的标准写进交接，用 ws-handoff 另交一次")
+    # 打回两次不再锁死（#2483）：早先被锁住、没在等答复的也照常接着做（#2486）
     # 提问还在主角色手里（没转给用户）时到的答复是主角色定的，不写成用户说的
     by_lead = (it.get("pause_why") or "").startswith(board.ASK_LEAD_WHY)
     is_ask = by_lead or (it.get("pause_why") or "") == board.ASK_WHY or (it.get("pause_why") or "").startswith(board.ASK_WHY)

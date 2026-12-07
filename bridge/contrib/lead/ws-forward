@@ -333,11 +333,12 @@ def ask_user(last: dict, nid: int, kind: str, plain: str = ""):
         sys.exit(f"ws-forward: --ask-user 后面只能是 {'、'.join(_ask.KINDS)} 之一；不属于这四类的你直接定，"
                  "用 ws-forward \"<定案>\" 转回工作区")
     ids = [nid] if nid else [int(x) for x in (last.get("board") or []) if str(x).isdigit()]
-    it = next((i for i in board.items() if i.get("id") in ids and i.get("paused") and board.asking(i)), None)
+    it = next((i for i in board.items() if i.get("id") in ids and i.get("paused")
+               and (board.asking(i) or board.wait_kind_of(i) == "lead")), None)
     if it is None:
         sys.exit("ws-forward: 这件活现在没有等着定的提问（任务板上不是提问暂停），没转给用户")
     text = board.ask_text(it["id"])
-    if not text:
+    if not text and it.get("ask"):  # 没走 ws-up --ask 停下的（两轮未过、老条目）本来就没有原文，用主角色写的大白话（#2486）
         sys.exit(f"ws-forward: #{it['id']} 的提问原文没存下来（{board.ask_file(it['id'])}），没转给用户；让工作区用 ws-up --ask 重提")
     hit = _ask.internal(text)
     if hit:

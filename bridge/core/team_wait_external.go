@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,16 @@ func (it teamTaskBoardItem) waitingExternal() bool {
 	return it.Paused != "" && it.waitsOn(teamWaitExternal)
 }
 
+var waitsBridgeRestart = regexp.MustCompile(`(?:桥|bothouse|safe-restart|bh-deploy)[^，,；;。]{0,12}重启|重启[^，,；;。]{0,4}桥`)
+
+// restartCame: the item waits on the bridge restarting, and this process started after the item was
+// last handed out (#2486: 12-07 #2475 wrote 「等桥重启」 twelve seconds after that restart and would
+// have slept an hour). Carrying on binds it anew, so one restart wakes it once.
+func (it teamTaskBoardItem) restartCame(started time.Time) bool {
+	bound, err := time.Parse(time.RFC3339Nano, it.Bound)
+	return err == nil && started.After(bound) && waitsBridgeRestart.MatchString(it.PauseWhy)
+}
+
 // parkWaitingExternal runs board.py wait for item hid: pause as 「等外部：why」, wait_until now+after,
 // free the workspace. Off the turn's goroutine: freeing the workspace resets this very session.
 // prs are the pull requests the report links: board.py records them, and they are watched while the
@@ -82,7 +93,7 @@ func (w *handoffWatch) retryWaitingExternal(now time.Time) {
 		}
 		seen[e.team.dir] = true
 		for _, it := range readTeamTaskBoard(e.team.dir) {
-			if !it.waitingExternal() || it.WS != "" || it.WaitUntil <= 0 || it.Chat == "" || now.Unix() < it.WaitUntil {
+			if !it.waitingExternal() || it.WS != "" || it.Chat == "" || (!it.restartCame(StartTime) && (it.WaitUntil <= 0 || now.Unix() < it.WaitUntil)) {
 				continue
 			}
 			// #1786: the project is cooling down after quota exhaustion — every workspace claim would fail the

@@ -32,7 +32,7 @@ func TestTeamTaskBoardMergedReviewsAreDisplayOnly(t *testing.T) {
 				}
 			}
 			after, _ := json.Marshal(items)
-			if !reflect.DeepEqual(before, after) || !teamTaskBoardLive(items, chat) {
+			if !reflect.DeepEqual(before, after) || !teamTaskBoardLive(items, chat, time.Now()) {
 				t.Fatal("display consolidation changed pending acceptance or source records")
 			}
 		})

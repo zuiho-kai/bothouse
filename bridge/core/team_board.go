@@ -381,7 +381,7 @@ func (e *Engine) updateTeamBoards(files []teamFile, boards map[string]*boardChat
 		// The board keeps its task-card index entries and board.py items; the 谁在干啥 member
 		// roster is gone (user, 2026-10-28: 「老是刷新没必要」), so bot busy/idle no longer edits it.
 		var content string
-		live := teamTaskBoardLive(items, chat)
+		live := teamTaskBoardLive(items, chat, time.Now())
 		index, indexLive := renderTeamTaskIndex(files, chat, e.i18n.CurrentLang())
 		if kind == teamBoardFull {
 			content = withTeamTaskBoard(index, func(budget int) string {
