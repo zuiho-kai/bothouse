@@ -53,10 +53,7 @@ from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec  # noqa: E40
 
 LEAD = os.environ.get("JW_LEAD_NAME", "ju")
 LEAD_DISPLAY = os.environ.get("JW_LEAD_DISPLAY", "橘")
-ROSTER = json.loads(os.environ.get("JW_TEAM_ROSTER") or json.dumps([
-    {"name": "longniang", "display": "龙娘", "cli": "claude", "desc": "主力写代码，接口、后端、脚本"},
-    {"name": "caihongmao", "display": "彩虹猫", "cli": "claude", "desc": "查资料、写说明、核对结果"},
-]))
+ROSTER = json.loads(os.environ.get("JW_TEAM_ROSTER") or "[]")  # the other BotHouse roles; set by app_server.py
 CLIS = {"claude": os.environ.get("CLAUDE_CLI", os.path.expanduser("~/.local/bin/claude")),
         "codex": os.environ.get("CODEX_CLI", os.path.expanduser("~/.local/bin/codex"))}
 BOARD_DIR = os.environ.get("BOARD_DIR") or (

@@ -145,8 +145,7 @@ def use_jiuwen_team():
     env = {"JW_TEAM_HOME": str(TEAM_HOME), "JW_LEAD_NAME": "lead",
            "JW_LEAD_DISPLAY": lead.get("team_name") or lead["name"],
            "BOARD_DIR": str(DATA_DIR / "team"), "PYTHONPATH": str(PYDEPS), "JW_ORIGINAL_AGENT": agent["type"]}
-    if roster:  # with the lead alone, the team agent's own default roster (龙娘, 彩虹猫) is the team
-        env["JW_TEAM_ROSTER"] = json.dumps(roster, ensure_ascii=False)
+    env["JW_TEAM_ROSTER"] = json.dumps(roster, ensure_ascii=False)
     if agent["type"] == "claudecode" and opts.get("cmd"):
         env["CLAUDE_CLI"] = opts["cmd"]
     for p in projects[1:]:
