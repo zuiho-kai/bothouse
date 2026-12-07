@@ -79,3 +79,9 @@ func TestProgressNewWords(t *testing.T) {
 		t.Fatal("held lines are tracked apart from posted ones")
 	}
 }
+
+func TestHasCJK(t *testing.T) {
+	if hasCJK("No failing checks. Merge (pinned to sha)") || !hasCJK("CI 绿了，正在合并") {
+		t.Fatal("hasCJK")
+	}
+}
