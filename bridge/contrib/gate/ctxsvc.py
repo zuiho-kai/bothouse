@@ -739,8 +739,7 @@ CE_POOL = 30  # 来源：同上实验的候选数（PowerContext --top-k 30、#2
 CE_WAIT = 1.5  # 秒：bge 30 行实测约 0.2 秒（Mac MPS 热模型）；冷加载约 3 秒，超了这轮照关键词顺序，下一轮模型已热
 
 
-CE_JUDGE = 2
-CE_MIN = 0.0  # 精排分（bge 原始 logit）过这条线才算和这轮相关；241 题公平标签回放定，见 PR 说明
+CE_JUDGE = 2  # 开精排时 4B 只判精排分最高的 CE_JUDGE×enough 行；241 题回放：1 倍 85.1%、2 倍 90.0%、全判 90.9%、改前 83.8%（#2449）
 _ce_memo = collections.OrderedDict()  # (问句, 行) → 精排分：排序和判相关共用，同一轮不重算
 
 
@@ -862,8 +861,8 @@ def _cold(name):
 
 def relevant(need, hits, topic, line_of, enough):
     """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。
-    开了精排：精排分直接当相关门槛（过 CE_MIN 的留下、按分排），一次判完全部候选，不再叫 4B（#2449：
-    两道相关性模型串着用，4B 一次只判一批，几个角色同时取同一条消息就排队撞整轮时限、整块被丢）。精排冷、没答才走下面的 4B 判法。"""
+    开了精排：先按精排分排，4B 只判前 CE_JUDGE×enough 行（#2449：4B 一次只判一批，几个角色同时取同一条消息
+    就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
     if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的 CE_JUDGE 倍 enough 行（#2449）
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:

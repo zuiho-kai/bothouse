@@ -185,17 +185,23 @@ class ColdSkip(unittest.TestCase):
             ctxsvc._deadline.cold, ctxsvc._deadline.blocks = None, None
 
 
-class CeGate(unittest.TestCase):
-    """#2449：开了精排就拿精排分当相关门槛，不再叫 4B 判相关；精排没答才退回 4B。"""
+class CeJudge(unittest.TestCase):
+    """#2449：开了精排，4B 只判精排分最高的 CE_JUDGE×enough 行（4B 一行约 37 毫秒，全判会吃满整轮时限、整块被丢）；精排没答照旧全判。"""
 
-    def _run(self, answers):
-        seen = []
+    hits = [("a.md", 1, "- a"), ("a.md", 2, "- b"), ("a.md", 3, "- c"), ("a.md", 4, "- d")]
+
+    def _run(self, ce):
+        sent = {}
 
         def fake(req, timeout=None):
-            seen.append(req.full_url)
-            a = answers[req.full_url]
-            if isinstance(a, Exception):
-                raise a
+            body = json.loads(req.data)
+            sent.setdefault(req.full_url, []).extend(body["docs"])
+            if req.full_url == "http://ce/rerank":
+                if isinstance(ce, Exception):
+                    raise ce
+                a = {"s": ce}
+            else:
+                a = {"p": [0.9] * len(body["docs"])}
 
             class R:
                 def read(self):
@@ -208,21 +214,19 @@ class CeGate(unittest.TestCase):
                     return False
             return R()
         with patch.object(ctxsvc, "CE_URL", "http://ce/rerank"), patch.object(ctxsvc, "RERANK_URL", "http://4b/rerank"), \
-                patch.object(ctxsvc, "CE_MIN", 0.0), patch.object(ctxsvc, "_ce_memo", collections.OrderedDict()), \
+                patch.object(ctxsvc, "CE_JUDGE", 2), patch.object(ctxsvc, "_ce_memo", collections.OrderedDict()), \
                 patch.object(ctxsvc, "_rr_memo", collections.OrderedDict()), patch.object(ctxsvc.urllib.request, "urlopen", fake):
-            hits = [("a.md", 1, "- a"), ("a.md", 2, "- b")]
-            kept = ctxsvc.relevant("q", hits, "", lambda h: h[2], 8)
-            return [h not in kept for h in hits], seen
+            kept = ctxsvc.relevant("q", self.hits, "", lambda h: h[2], 1)
+        return kept, sent.get("http://4b/rerank", [])
 
-    def test_ce_score_is_the_gate(self):
-        weak, seen = self._run({"http://ce/rerank": {"s": [1.0, -5.0]}})
-        self.assertEqual(weak, [False, True])
-        self.assertEqual(seen, ["http://ce/rerank"])
+    def test_4b_judges_only_ce_top(self):
+        kept, judged = self._run([0.1, 3.0, -2.0, 1.0])
+        self.assertEqual(sorted(judged), ["- b", "- d"])
+        self.assertEqual({h[2] for h in kept}, {"- b", "- d"})
 
-    def test_ce_down_falls_back_to_4b(self):
-        weak, seen = self._run({"http://ce/rerank": OSError("refused"), "http://4b/rerank": {"p": [0.1, 0.9]}})
-        self.assertEqual(weak, [True, False])
-        self.assertEqual(seen, ["http://ce/rerank", "http://4b/rerank"])
+    def test_ce_down_judges_in_keyword_order(self):
+        kept, judged = self._run(OSError("refused"))
+        self.assertEqual(judged[:2], ["- a", "- b"])
 
 
 if __name__ == "__main__":
