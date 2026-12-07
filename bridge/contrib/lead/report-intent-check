@@ -80,7 +80,10 @@ def log(nid, verdict, cost, why):
 
 
 def cache_key(notes, body):
-    return hashlib.sha256((notes + "\0" + body.strip()).encode("utf-8")).hexdigest()[:32]
+    # 桥收交回时先去掉开头的「[report]」标记再调本脚本（core/team/exit_rules.go ParseExitKind），ws-up 预判拿的是草稿原文：
+    # 两边都去掉再算，才对得上（#2516 线上首批 3 次全没对上）
+    body = re.sub(r"^\[[a-z]+\]", "", body.strip(), count=1, flags=re.I).strip()
+    return hashlib.sha256((notes + "\0" + body).encode("utf-8")).hexdigest()[:32]
 
 
 def cached(key):
