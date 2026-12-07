@@ -224,3 +224,21 @@ func TestHandoverMessageIsTakenOverOnceAcrossProcesses(t *testing.T) {
 		t.Fatal("a retiring process delivered a resume")
 	}
 }
+
+// #2521: a snapshot older than what this process has does not put the chat back on an old conversation.
+func TestHandoverKeepsNewerSessionState(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "p.json")
+	sm := NewSessionManager(store)
+	s := sm.GetOrCreateActive("discord:1")
+	s.SetAgentSessionID("sid-stale", "claudecode")
+	processRetiring.Store(true)
+	sm.Save()
+	processRetiring.Store(false)
+	s.SetAgentSessionID("sid-now", "claudecode")
+	s.mu.Lock()
+	s.UpdatedAt = time.Now().Add(time.Second)
+	s.mu.Unlock()
+	if n := sm.mergeUserFrom(store+retiringSuffix(os.Getpid()), "discord:1"); n != 0 || s.GetAgentSessionID() != "sid-now" {
+		t.Fatalf("merged %d, agent session %q", n, s.GetAgentSessionID())
+	}
+}
