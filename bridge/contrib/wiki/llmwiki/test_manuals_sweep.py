@@ -39,10 +39,12 @@ class Sweep(unittest.TestCase):
         skill("idle", "## 起步\n- 跑 `/Users/nobody/gone/x.sh`\n## 坑\n- `/Users/nobody/also-gone` 不存在，别找")
         skill("used", f"## 起步\n- 用 `{ROOT}/lead/board`")
         skill("young", "## 起步\n- 没路径")
+        skill("vendor", "## 起步\n- 没路径")  # 别的软件装的：挪走会被它当场装回来
+        (ROOT / "skills/vendor/.pebrel-managed").write_text("x")
         idx = ROOT / "wiki" / M.INDEX
         idx.parent.mkdir(parents=True)
         idx.write_text("# 自动起草的操作手册\n" + "".join(f"- 手册 {n}（{d} 夜里起草）：x；正文 y，用到才读\n"
-                                                    for n, d in (("idle", old), ("used", old), ("young", new))))
+                                                    for n, d in (("idle", old), ("used", old), ("young", new), ("vendor", old))))
         ses = ROOT / "sessions/p"
         ses.mkdir(parents=True)
         ts = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(now - 2 * DAY))
@@ -58,6 +60,8 @@ class Sweep(unittest.TestCase):
         self.assertIn(("archived", "idle"), acts)
         self.assertNotIn(("archived", "used"), acts)
         self.assertNotIn(("archived", "young"), acts)
+        self.assertNotIn(("archived", "vendor"), acts)
+        self.assertTrue((ROOT / "skills/vendor/SKILL.md").exists())
         self.assertIn(("paths-fixed", "used"), acts)
         self.assertTrue((ROOT / "archive/idle/SKILL.md").exists())
         self.assertFalse((ROOT / "skills/idle").exists() or (ROOT / "links/idle").is_symlink())

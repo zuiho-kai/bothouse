@@ -269,7 +269,7 @@ PROMPT = """你在给一组 AI 编码助手维护「操作手册」（skill）�
 
 - 不值得（碰巧找同名文件、一次性查找、没找到结果、只是在读某个项目自己的代码、找的是变量名）：{{"id": 组号, "skip": "一句理由"}}
 - 下面的已有手册已经管这件事：只补它没写的新路径、新坑：{{"id": 组号, "append": "<已有手册 name>", "add": "补充的 markdown，只写已有手册里没有的，每条带出处 会话文件:行"}}；没有新东西就 skip 写「已有手册 <name> 已覆盖」
-- 值得新写：{{"id": 组号, "name": "小写英文短横线名", "description": "一行：做什么 + 什么时候用（带用户会说的中文说法和关键词）", "body": "markdown 正文"}}
+- 值得新写：{{"id": 组号, "name": "小写英文短横线名", "description": "一句话：做什么 + 什么时候用，带 2~5 个用户会说的关键词，不超过 60 个字", "body": "markdown 正文"}}
 
 append 只能填上面「已有手册」里的 name，或本次回答里你另一组新写的 name；要补的手册还不存在，就在这一组新写。几组说的是同一件事，就只在其中一组新写，其余组 append 到这个新名字（同一次回答里新写的也算已有手册）。
 下面「已记的现状」是人工维护的代码地图：手册里的路径、命令、版本一律以它为准，会话里和它冲突的旧做法写进「坑」（标明已被统一掉）；地图已经把这件事写全的，skip 写「代码地图已覆盖」。
@@ -454,6 +454,7 @@ def tidy(f, day, ask_fn=None):
 # SKILLS 和 LINKS，挪走就不进会话开头的列表）。不删：原样挪到 archive_dir()，wiki 的 ARCHIVE_PAGE 记一行（名、简介、
 # 新路径），搜得到；要用就挪回。──
 IDLE_DAYS = 14
+VENDOR_MARKS = (".pebrel-managed",)
 ARCHIVE_PAGE = "tooling/agent-tools/wiki/archived-manuals.md"
 # 搬过家的目录：手册里旧前缀的路径不在、换成新前缀在了，就直接改（其余失效的只标出）
 MOVED = {"~/.bothouse/collaboration/lead/": "~/.bothouse/collaboration/runtime/lead/"}
@@ -632,7 +633,9 @@ def sweep(day, names=None, now=None, dry=False, opens=None):
     now = now or time.time()
     since = now - IDLE_DAYS * 86400
     have = existing()
-    todo = [n for n in (names or list(have)) if n in have and have[n][1].parent != PENDING]
+    # 别的软件装的手册（目录里有它的标记文件，如 Pebrel 的 .pebrel-managed）不碰：挪走它当场又装回来（12-07 #2462）
+    todo = [n for n in (names or list(have)) if n in have and have[n][1].parent != PENDING
+            and not any((have[n][1].parent / m).exists() for m in VENDOR_MARKS)]
     seen = last_opens(todo, since) if opens is None else opens
     out = []
     for n in todo:
@@ -762,7 +765,7 @@ TOOL_PROMPT = """你在给一组 AI 助手（不同 CLI 的聊天角色）维护
 
 逐组判断：助手在聊天或干活时会不会需要主动调它。只回一个 JSON 对象 {{"groups": [每组一项]}}，不要别的字。每项带 "id"（组号），再加下面之一：
 - 不需要（定时任务、钩子、别的程序内部调用的、测试或一次性脚本、已废弃；通用的语言运行时、包管理器、系统命令如 go、python3、uv、pnpm、ffprobe，助手本来就会用）：{{"id": 组号, "skip": "一句理由"}}
-- 需要：{{"id": 组号, "name": "小写英文短横线名", "description": "一行：做什么 + 什么时候用（带用户会说的中文说法和关键词，例如链接长什么样）", "body": "markdown 正文"}}
+- 需要：{{"id": 组号, "name": "小写英文短横线名", "description": "一句话：做什么 + 什么时候用，带 2~5 个用户会说的关键词（例如链接长什么样），不超过 60 个字", "body": "markdown 正文"}}
 
 正文照人工范本：开头一句直接给命令（程序完整路径）；「## 起步」最短能用的步骤；「## 坑」写 wiki 里记的坑；「## 出处」每条一行 wiki 页:行。只写下面原文里出现过的路径、参数和事实，不编。不写密钥、cookie 的值。
 
