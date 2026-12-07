@@ -53,6 +53,7 @@
                                          #   桥换复杂档的审核人再审一遍（用户 2026-11-04「简单的交给便宜模型」）
   board watch-pr <编号> <GitHub PR URL>   # 这件事暂停在「等外部」时盯这个合并请求：有新评论、新审核、检查失败或跑完、合并或关闭，
                                          #   桥几分钟内交回工作区接着做（交回正文里的合并请求链接桥自动记，这条用来手动补）
+  board main-red                        # 主线红了：找弄红它的合并对应的活，打印要叫醒的（桥每 2 分钟调，见 _main_red.py）
   board pr-events                       # 查一遍暂停在「等外部」的条目盯的合并请求（桥每 2 分钟调）；有新动静才改「再看」时间并打印，没有就不出声
   board merged                          # 核对绑定 PR：已合并且不部署转待收口（不代替验收）；要部署的转「等发布」（不算卡住）
   board deployed <提交> [编号...]         # 桥以 <提交> 版本起来后（桥自己会跑）：等发布的条目已含在这次部署里的转「待上线验收」，
@@ -1448,6 +1449,44 @@ def pr_events():
             _write(cur)
         woke.append((item["id"], len(new)))
     return woke
+
+
+# 主线红了叫醒弄红它的那件活（修法 1207 第 4 条，#2527；判定在 _main_red.py）。桥每 2 分钟和 pr-events 一起调 board main-red：
+# 合并闸门放行过合并的仓库分支，主线最新出结论的一轮是红的，就按弄红它的那次合并的 PR 编号找到这块板上的活，
+# 每个弄红的提交只叫一次（记在 <BOARD_DIR>/main-red.json），转绿清掉。打印「wake<TAB>编号<TAB>频道<TAB>怎么叫<TAB>话」交给桥：
+# 活还在工作区里做（没暂停、没交回）用 forward（ws-forward 插进去），别的（做完、交回、暂停）用 resume（ws-handoff --resume）。
+def main_red():
+    import _main_red
+    try:
+        seen = json.loads(_path("main-red.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    out, keep = [], {}
+    for repo, base in _main_red.watched():
+        key = f"{repo}@{base}"
+        s = _main_red.state(repo, base)
+        if not s:
+            continue  # 绿或判不出：清掉记录，下次再红重新叫
+        keep[key] = seen.get(key) if (seen.get(key) or {}).get("culprit") == s["culprit"] else None
+        if keep[key]:
+            continue
+        keep[key] = {"culprit": s["culprit"], "board": s.get("board"), "at": _now()}
+        it = item_by_id(s["board"]) if s.get("board") else None
+        if not it or not it.get("chat"):
+            print(f"main-red: {repo} {base} 红了，弄红它的是 {s['culprit'][:9]}"
+                  f"（{(s.get('pr') or {}).get('url') or '没查到合并请求'}），这块板上没有对应的活，没叫人", file=sys.stderr)
+            continue
+        live = any(i.get("id") == it["id"] for i in _read()) and it.get("ws") and not it.get("paused") and not it.get("returned_at")
+        note = _main_red.wake_note(repo, base, s).replace("\t", " ").replace("\n", " ")
+        out.append(f"wake\t{it['id']}\t{it['chat']}\t{'forward' if live else 'resume'}\t{note}")
+        keep[key]["woke"] = it["id"]
+    keep = {k: v for k, v in keep.items() if v}
+    if keep != seen:
+        with _locked():
+            tmp = _path("main-red.json.tmp")
+            tmp.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, _path("main-red.json"))
+    return out
 
 
 def _in_own_workspace(it):
@@ -3062,6 +3101,9 @@ def main(argv):
             if not ok:
                 sys.exit("要完整的合并请求链接：https://github.com/<owner>/<repo>/pull/<编号>")
             print("已记：暂停在等外部时盯这个合并请求")
+        elif cmd == "main-red" and len(argv) == 1:
+            for line in main_red():
+                print(line)
         elif cmd == "pr-events" and len(argv) == 1:
             for nid, n in pr_events():
                 print(f"#{nid} 合并请求有新动静 {n} 条，交回工作区")
