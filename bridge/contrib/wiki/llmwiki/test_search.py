@@ -68,6 +68,18 @@ class T(unittest.TestCase):
             self.assertEqual(top[1], 9)  # 文件里的真实行号（1 起）
             self.assertEqual(idx.desc["bots/chat/gate.md"], "gate 页")
 
+    def test_current_facts_newest_result_line_is_the_representative(self):
+        # #2542：整页在讲这个题（页描述命中）、逐行里最新那行没有题面词，代表行也要取「关键事实」里最新的结果行
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "infra/README.md", "x")
+            put(d, "infra/eval.md", PAGE.format(name="eval", desc="记忆推送测试与召回评测口径", body=(
+                "- 2026-11-26 241 题前 5 命中 235/241 = 97.5%\n"
+                "- 2026-12-07 20:25 233 题四遍对照：210 / 217 / 216")))
+            top = S.Index(Path(d)).search_pages("记忆推送测试")[0]
+            self.assertEqual(top[0], "infra/eval.md")
+            self.assertIn("2026-12-07", top[2])
+            self.assertNotIn("97.5%", top[2])
+
     def test_frontmatter_not_indexed(self):
         with tempfile.TemporaryDirectory() as d:
             put(d, "infra/README.md", "x")

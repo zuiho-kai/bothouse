@@ -857,7 +857,7 @@ def _cold(name):
     return name in (getattr(_deadline, "cold", None) or ())
 
 
-def relevant(need, hits, topic, line_of, enough, judge=0):
+def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。
     开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
@@ -865,7 +865,15 @@ def relevant(need, hits, topic, line_of, enough, judge=0):
     if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的几行（#2449）
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
-            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))][:judge or enough]
+            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
+            if judge and ensure:  # 页→段召回的代表行必判：整页在讲这件事、但这一行没有题面词，精排分可能排到 12 名外（#2542）
+                ens = [h for h in hits if (h[0], h[1]) in ensure]
+                ids = {(h[0], h[1]) for h in ens}
+                pick = ens + [h for h in hits[:judge] if (h[0], h[1]) not in ids]
+                hits = pick
+                chunk = max(chunk, len(pick))  # 代表行和精排前几名同一批判完，不能判够 8 行就停（#2542）
+            else:
+                hits = hits[:judge or enough]
             chunk = max(chunk, judge)  # 一次问完再按分挑：分两批问，前 8 行够数就轮不到后面更对题的
     keep = []
     for i in range(0, len(hits), chunk):
@@ -923,17 +931,28 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
 
     def find(n):  # 关键词名单；开了向量一路（GATE_VECTOR）就是关键词+向量 RRF 合并的名单，向量按这轮的话查（同离线实验）
         if vector is None or _cold("embed"):  # 向量模型没加载好：这轮只走关键词（#2442）
-            return idx.search(q, k=n)
-        wait = None if getattr(_deadline, "at", None) is None else _rerank_wait()
-        return [idx.lines[i][:3] for i in _timed("vec" + sfx, vector.rank, idx, root, q, need or q, n, wait)]
+            got = idx.search(q, k=n)
+        else:
+            wait = None if getattr(_deadline, "at", None) is None else _rerank_wait()
+            got = [idx.lines[i][:3] for i in _timed("vec" + sfx, vector.rank, idx, root, q, need or q, n, wait)]
+        try:  # 页→段两级召回（#2542）：检索到的页，第一次出现的那行换成「现状/关键事实」节里今天/最新的结果行
+            got = _timed("rep" + sfx, idx.representatives, q, got)
+        except Exception:
+            pass
+        return got[:n]
     top = CE_POOL if CE_URL else search.TOP  # 开了精排：多拿候选给它重排
     if skip:  # 多取一些，跳掉的行由后面的补上（名额不放宽）
         hits = [h for h in _timed("recall" + sfx, find, top * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
     else:
         hits = [h for h in _timed("recall" + sfx, find, top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
     heads = idx.heads() if hasattr(idx, "heads") else {}
+
+    def ctx_line(h):  # 重排/判相关看「页 description：这一楼」：整页在讲这件事、这一楼没重复题面词时也能判对（#2542）
+        desc = idx.desc.get(h[0], "")
+        return _with_head(desc, h[2]) if desc else _with_head(heads.get((h[0], h[1]), ""), h[2])
+
     _step("found", hits, root)
-    hits = ce_sort(q, hits, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]))
+    hits = ce_sort(q, hits, ctx_line)
     _step("ce", hits, root)
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
@@ -946,7 +965,11 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
-        hits = _timed("judge" + sfx, relevant, need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH, CE_JUDGE)
+        ensure = {(r[0], r[1]) for r in (idx.lines[i][:3] for _, i in idx.page_reps(q))} if hasattr(idx, "page_reps") else ()
+        if ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE, ensure)
+        else:
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE)
         _step("kept", hits, root)
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
