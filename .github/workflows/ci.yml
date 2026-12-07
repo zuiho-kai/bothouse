@@ -16,9 +16,11 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 concurrency:
-  group: conest-${{ github.workflow }}-${{ github.ref }}
-  # #2481: only PR runs are cancelled by a newer push; a develop/main run finishes (GitHub keeps the newest
-  # waiting run and drops older waiting ones), so merges batch and every install waits on a finished run.
+  # #2495: a push to develop/main gets its own group per commit, so its run starts at once instead of
+  # queueing behind the previous merge's run (12-07: a merge waited up to 9 min for the run ahead, and a
+  # waiting run was dropped when the next merge came). Every merged commit gets a finished run; bh-deploy
+  # waits only for that commit's Mac-relevant jobs. PR runs still cancel on a newer push (#2481).
+  group: conest-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
