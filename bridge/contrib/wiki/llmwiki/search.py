@@ -339,7 +339,7 @@ def old_marks(path):
         if line.lstrip().startswith("```"):
             fence = not fence
         elif not fence and (m := re.match(r"##\s+(.*)", line)):
-            sec = m.group(1).strip()
+            sec = re.sub(r"[（(].*", "", m.group(1)).strip()
         elif sec in OLD_HEADS or OLD_LINE.search(line):
             out.add(n)
     return out
