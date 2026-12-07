@@ -1042,9 +1042,10 @@ def handoff_of(it):
 
 
 # 暂停：条目留在 board.jsonl（不写 board-done.jsonl，不算完成），带 paused（暂停时刻）和 pause_why；团队板上单列「暂停」块。
-def pause(nid, why=None, ordered=False):
+def pause(nid, why=None, ordered=False, fill=None):
     """ordered：有人用 board pause 叫停的（不是提问让出、等外部）。记 halted，桥（core/team_lead_autowake.go stopWakesLead）
-    见到它不叫醒主角色续派（11-25 #1990「先别做，等某人看一下」被 #2206 的停摆唤醒当成卡住续派）。"""
+    见到它不叫醒主角色续派（11-25 #1990「先别做，等某人看一下」被 #2206 的停摆唤醒当成卡住续派）。
+    fill(条目, 全表)：和暂停同一次写盘的其余字段（wait_external 用）。"""
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -1074,6 +1075,8 @@ def pause(nid, why=None, ordered=False):
         else:
             hit.pop("pause_why", None)
         tid = hit.pop("guard", None)  # 暂停、提问让出（ask 也走这里）：不再等工作区交回
+        if fill:
+            fill(hit, cur)
         _write(cur)
         event(nid, "paused", hit, why)
     _del_timer(tid)
@@ -1188,51 +1191,51 @@ def wait_external(nid, why, minutes, prs=(), event_only=False):
     prs：交回正文里的合并请求链接，记进 watch_pr，暂停期间 pr_events 盯它们。
     event_only（#2052）：写了 #编号/合并请求、没约时间的，只等事件叫醒——不排到点重试（wait_until=0、记 wait_event），
     wait_task 那件交回/收口/被自动收起、或 watch_pr 的合并请求有动静，_wake_dependents / pr_events 当场把它改成到点。"""
-    hit = pause(nid, WAIT_EXT + (why or "外部条件"))
-    if not hit:
-        return hit
     until = int(time.time()) + minutes * 60
     is_event = False
     done_ids = {r.get("id") for r in _read("board-done.jsonl")}  # 锁外读：_read 自己拿锁
-    with _locked():
-        cur = _read_locked()
-        it = next((i for i in cur if i["id"] == nid), None)
-        if it is not None:
-            it["wait_until"] = until
-            it.pop("pr_news", None)
-            for url in prs:
-                if PR_URL.fullmatch(url) and url not in it.setdefault("watch_pr", []):
-                    it["watch_pr"].append(url)
-            it.pop("wait_news", None)
-            on_board = {i["id"] for i in cur}
-            deps = [int(n) for n in dict.fromkeys(TASK_REF.findall(why or "")) if int(n) != nid]
-            it["wait_task"] = [d for d in deps if d in on_board]
-            for d in deps:  # 等的那件已经收口：不用等，当场到点
-                if d not in on_board and d in done_ids:
-                    it.setdefault("wait_news", []).append(f"#{d} 等外部时已收口")
-                    it["wait_until"] = until = int(time.time())
-            if not it["wait_task"]:
-                it.pop("wait_task")
-            # 有事件源（等另一件活 / 盯合并请求 / 那件已收口）就只等事件；写了个板上没有也查不到的 #编号，退回 1 小时再看，免得空转。
-            has_event = bool(it.get("wait_task")) or bool(it.get("watch_pr")) or bool(it.get("wait_news"))
-            if event_only and has_event:
-                it["wait_event"] = True
-                until = 0
-                it["wait_until"] = 0
-                is_event = True
-            else:
-                it.pop("wait_event", None)
-                if event_only:  # 写了 #编号/链接却没有事件源：按 1 小时再看一次，不每分钟空转
-                    until = int(time.time()) + 3600
-                    it["wait_until"] = until
-            on = "、".join(f"#{d}" for d in it.get("wait_task") or [])
-            if on:
-                it["status"] = (f"等外部（{on} 交回或收口就叫醒）：{why}")[:120]
-            elif is_event:
-                it["status"] = (f"等外部（合并请求有动静就叫醒）：{why}")[:120]
-            else:
-                it["status"] = (f"等外部（{time.strftime('%H:%M', time.localtime(until))} 再看）：{why}")[:120]
-            _write(cur)
+
+    def fill(it, cur):
+        # 和暂停同一次写盘（#2522）：以前先写「等外部」再写到点时刻，中间读到的条目没有 wait_until，主线用例偶发红
+        nonlocal until, is_event
+        it["wait_until"] = until
+        it.pop("pr_news", None)
+        for url in prs:
+            if PR_URL.fullmatch(url) and url not in it.setdefault("watch_pr", []):
+                it["watch_pr"].append(url)
+        it.pop("wait_news", None)
+        on_board = {i["id"] for i in cur}
+        deps = [int(n) for n in dict.fromkeys(TASK_REF.findall(why or "")) if int(n) != nid]
+        it["wait_task"] = [d for d in deps if d in on_board]
+        for d in deps:  # 等的那件已经收口：不用等，当场到点
+            if d not in on_board and d in done_ids:
+                it.setdefault("wait_news", []).append(f"#{d} 等外部时已收口")
+                it["wait_until"] = until = int(time.time())
+        if not it["wait_task"]:
+            it.pop("wait_task")
+        # 有事件源（等另一件活 / 盯合并请求 / 那件已收口）就只等事件；写了个板上没有也查不到的 #编号，退回 1 小时再看，免得空转。
+        has_event = bool(it.get("wait_task")) or bool(it.get("watch_pr")) or bool(it.get("wait_news"))
+        if event_only and has_event:
+            it["wait_event"] = True
+            until = 0
+            it["wait_until"] = 0
+            is_event = True
+        else:
+            it.pop("wait_event", None)
+            if event_only:  # 写了 #编号/链接却没有事件源：按 1 小时再看一次，不每分钟空转
+                until = int(time.time()) + 3600
+                it["wait_until"] = until
+        on = "、".join(f"#{d}" for d in it.get("wait_task") or [])
+        if on:
+            it["status"] = (f"等外部（{on} 交回或收口就叫醒）：{why}")[:120]
+        elif is_event:
+            it["status"] = (f"等外部（合并请求有动静就叫醒）：{why}")[:120]
+        else:
+            it["status"] = (f"等外部（{time.strftime('%H:%M', time.localtime(until))} 再看）：{why}")[:120]
+
+    hit = pause(nid, WAIT_EXT + (why or "外部条件"), fill=fill)
+    if not hit:
+        return hit
     hit["wait_until"] = until
     _pr_baseline(nid, hit.get("paused_at"))
     if os.path.isfile(hit.get("where") or ""):
