@@ -739,6 +739,41 @@ CE_POOL = 30  # 来源：同上实验的候选数（PowerContext --top-k 30、#2
 CE_WAIT = 1.5  # 秒：bge 30 行实测约 0.2 秒（Mac MPS 热模型）；冷加载约 3 秒，超了这轮照关键词顺序，下一轮模型已热
 
 
+CE_JUDGE = 2
+CE_MIN = 0.0  # 精排分（bge 原始 logit）过这条线才算和这轮相关；241 题公平标签回放定，见 PR 说明
+_ce_memo = collections.OrderedDict()  # (问句, 行) → 精排分：排序和判相关共用，同一轮不重算
+
+
+def _ce_scores(q, docs):
+    """docs 每行的精排分；没开、模型冷、没答、超时、条数不对都回 None。同一句同一行判过的记住。"""
+    if not CE_URL or not docs or _cold("rerank"):
+        return None
+    q = q[:RERANK_Q]
+    with _rr_lock:
+        todo = [d for d in dict.fromkeys(docs) if (q, d) not in _ce_memo]
+    if todo:
+        wait = min(CE_WAIT, _rerank_wait())
+        if wait < 0.05:
+            return None
+        try:
+            req = urllib.request.Request(CE_URL, json.dumps({"q": q, "docs": todo}, ensure_ascii=False).encode(),
+                                         {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=wait) as r:
+                sc = json.loads(r.read())["s"]
+        except Exception:
+            return None
+        if len(sc) != len(todo):
+            return None
+        with _rr_lock:
+            for d, x in zip(todo, sc):
+                _ce_memo[(q, d)] = x
+            while len(_ce_memo) > RR_MEMO_KEEP:
+                _ce_memo.popitem(last=False)
+    with _rr_lock:
+        out = [_ce_memo.get((q, d)) for d in docs]
+    return None if None in out else out
+
+
 def ce_sort(q, hits, line_of):
     """按精排服务的分给 hits 重排；没开、没答、条数不对都原样返回。这轮精排答没答记进 push.jsonl 的 blk（ce / ce_miss，毫秒）。"""
     if not CE_URL or len(hits) < 2:
@@ -748,20 +783,11 @@ def ce_sort(q, hits, line_of):
         if b is not None:
             b["ce_miss"] = "cold"
         return hits
-    t0, sc = time.time(), None
-    try:
-        wait = min(CE_WAIT, _rerank_wait())
-        if wait >= 0.05:
-            req = urllib.request.Request(CE_URL, json.dumps({"q": q[:RERANK_Q], "docs": [_bare(line_of(h)) for h in hits]},
-                                                            ensure_ascii=False).encode(), {"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=wait) as r:
-                sc = json.loads(r.read())["s"]
-    except Exception:
-        sc = None
-    ok = sc is not None and len(sc) == len(hits)
+    t0 = time.time()
+    sc = _ce_scores(q, [_bare(line_of(h)) for h in hits])
     if b is not None:
-        b["ce" if ok else "ce_miss"] = int((time.time() - t0) * 1000)
-    if not ok:
+        b["ce" if sc is not None else "ce_miss"] = int((time.time() - t0) * 1000)
+    if sc is None:
         return hits
     return [h for _, h in sorted(zip(sc, hits), key=lambda x: -x[0])]
 
@@ -835,7 +861,13 @@ def _cold(name):
 
 
 def relevant(need, hits, topic, line_of, enough):
-    """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。"""
+    """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。
+    开了精排：精排分直接当相关门槛（过 CE_MIN 的留下、按分排），一次判完全部候选，不再叫 4B（#2449：
+    两道相关性模型串着用，4B 一次只判一批，几个角色同时取同一条消息就排队撞整轮时限、整块被丢）。精排冷、没答才走下面的 4B 判法。"""
+    if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的 CE_JUDGE 倍 enough 行（#2449）
+        sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
+        if sc is not None:
+            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -t[0])][:int(CE_JUDGE * enough)]
     keep = []
     for i in range(0, len(hits), RERANK_CHUNK):
         part = hits[i:i + RERANK_CHUNK]
@@ -893,7 +925,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     else:
         hits = [h for h in find(top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
     heads = idx.heads() if hasattr(idx, "heads") else {}
-    hits = ce_sort(need or q, hits, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]))
+    hits = ce_sort(q, hits, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]))
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
     if key and _same(root, WIKI):  # 按项目排序只对主 wiki（角色 wiki 是各角色自己的经验，不分项目）

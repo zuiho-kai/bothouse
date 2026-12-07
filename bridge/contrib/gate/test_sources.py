@@ -1,4 +1,5 @@
 """附原对话（sources.py）和精排（ctxsvc.ce_sort）的测试，不加载模型：python3 -I contrib/gate/test_sources.py"""
+import collections
 import json, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -182,6 +183,46 @@ class ColdSkip(unittest.TestCase):
             self.assertEqual(ctxsvc._deadline.blocks, {"ce_miss": "cold"})
         finally:
             ctxsvc._deadline.cold, ctxsvc._deadline.blocks = None, None
+
+
+class CeGate(unittest.TestCase):
+    """#2449：开了精排就拿精排分当相关门槛，不再叫 4B 判相关；精排没答才退回 4B。"""
+
+    def _run(self, answers):
+        seen = []
+
+        def fake(req, timeout=None):
+            seen.append(req.full_url)
+            a = answers[req.full_url]
+            if isinstance(a, Exception):
+                raise a
+
+            class R:
+                def read(self):
+                    return json.dumps(a).encode()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *x):
+                    return False
+            return R()
+        with patch.object(ctxsvc, "CE_URL", "http://ce/rerank"), patch.object(ctxsvc, "RERANK_URL", "http://4b/rerank"), \
+                patch.object(ctxsvc, "CE_MIN", 0.0), patch.object(ctxsvc, "_ce_memo", collections.OrderedDict()), \
+                patch.object(ctxsvc, "_rr_memo", collections.OrderedDict()), patch.object(ctxsvc.urllib.request, "urlopen", fake):
+            hits = [("a.md", 1, "- a"), ("a.md", 2, "- b")]
+            kept = ctxsvc.relevant("q", hits, "", lambda h: h[2], 8)
+            return [h not in kept for h in hits], seen
+
+    def test_ce_score_is_the_gate(self):
+        weak, seen = self._run({"http://ce/rerank": {"s": [1.0, -5.0]}})
+        self.assertEqual(weak, [False, True])
+        self.assertEqual(seen, ["http://ce/rerank"])
+
+    def test_ce_down_falls_back_to_4b(self):
+        weak, seen = self._run({"http://ce/rerank": OSError("refused"), "http://4b/rerank": {"p": [0.1, 0.9]}})
+        self.assertEqual(weak, [True, False])
+        self.assertEqual(seen, ["http://ce/rerank", "http://4b/rerank"])
 
 
 if __name__ == "__main__":
