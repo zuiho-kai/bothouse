@@ -388,7 +388,9 @@ def render(repo, coverage, files, kind):
         for intent in plan.get(operation, ()):
             text = intent.get('text') if operation != 'moves' else by_id[intent['block']]['text']
             raws.setdefault(key(text), text)
-    split = kind == 'restructure'
+    # one frozen source: a fresh split (ingest runs a split fresh once main rewrote its pages); a resumed candidate
+    # with several sources keeps the declared-operations render below
+    split = kind == 'restructure' and len(coverage['sources']) == 1
     if split:
         # #2508: a pure split is program-owned. The model only builds pages, headings and indexes and names where each
         # block goes; every body byte on a page it touched comes from the frozen sources. A copy it typed (12-07: the

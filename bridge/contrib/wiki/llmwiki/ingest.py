@@ -2669,7 +2669,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                     proposed = dict(moves=[], updates=[])
                 if any(proposed.values()) or not any(coverage["plan"].values()):
                     coverage["plan"] = proposed
-            if kind == "restructure" and not apply:
+            if kind == "restructure" and not apply and len(coverage["sources"]) == 1:
                 coverage["plan"] = block_contract.own_split(REPO, coverage, block_contract.working_tree(WORK))
             return accept()
         except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
