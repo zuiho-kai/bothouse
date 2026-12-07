@@ -463,6 +463,8 @@ OPEN_ROOTS = [Path(p) for p in os.environ.get("MANUALS_OPEN_ROOTS", os.pathsep.j
     [str(HOME / ".claude/projects"), str(HOME / ".codex/sessions")])).split(os.pathsep) if p]
 EDIT_CMD = re.compile(r"(>\s*\S*skills/|\btee\s|\bcp\s|\bmv\s|\bmkdir\b|\brm\s|\bln\s|sed\s+-i|perl\s+-pi|\bgit\s)")
 _TRIM = ".,;:)）」』、`'\""
+# 命令往这条路径里写（`> 路径`、`-o 路径`、`--out 路径`）：它本来就是跑了才有的输出，不算失效（#2451：两份手册这样误报）
+OUTPUT_ARG = re.compile(r"(>>?|\s-o|--out(?:put)?=?)\s*$")
 
 
 def archive_dir():
@@ -482,7 +484,7 @@ def dead_paths(body):
         for l in ls:
             for m in PATH_RE.finditer(l):
                 p = m.group(1).rstrip(_TRIM)
-                if any(c in p for c in "<>{}*") or p in out:
+                if any(c in p for c in "<>{}*") or p in out or OUTPUT_ARG.search(l[:m.start()]):
                     continue
                 if not _real(p):
                     out.append(p)
@@ -494,6 +496,11 @@ def fix_paths(text):
     n = 0
     for p in sorted({m.group(1).rstrip(_TRIM) for m in PATH_RE.finditer(text)}, key=len, reverse=True):
         if _real(p):
+            continue
+        # wiki 页拆成同名目录（X.md → X/X.md，consolidate 的 split）：页还在，换到新位置（#2451：三份手册指着拆前的页）
+        if p.endswith(".md") and _real(split := p[:-3] + "/" + p.rsplit("/", 1)[-1]):
+            n += text.count(p)
+            text = re.sub(re.escape(p) + r"(?![\w/.-])", split, text)
             continue
         for old, new in MOVED.items():
             for o, nw in ((old, new), (old.replace("~", str(HOME), 1), new.replace("~", str(HOME), 1))):

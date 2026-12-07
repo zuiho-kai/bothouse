@@ -5267,9 +5267,30 @@ def bridge_data_dir():
 PERSONA_KEEP = "rules/history/persona"  # 角色说明被画像覆盖前的留底（#2311），同人设改前留底的目录
 
 
+# 说明文件文件名：Claude Code、Codex/DSH/grok、Gemini/agy 各读工作目录里的这一个（profiles.to_roles 只写要画像的那份）。
+PERSONA_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
+
+def config_personas():
+    """{项目名: 说明文件}：桥配置里每个项目工作目录下的说明文件（PERSONA_FILES 里第一份存在的）。bots.json 只登记有自己
+    wiki 的队友，主 wiki 自己那个角色（本机的橘）不在里面，它的 owner-profile.md 从 11-27 起就没再写过（#2451）；
+    从桥配置补上，写不写仍由说明文件自己决定（标记或 `@owner-profile.md`，profiles.to_roles）。"""
+    out = {}
+    for p in consolidate.bridge_projects():
+        wd = ((p.get("agent") or {}).get("options") or {}).get("work_dir")
+        if not p.get("name") or not isinstance(wd, str) or not wd.strip():
+            continue
+        for fn in PERSONA_FILES:
+            f = Path(os.path.expanduser(wd)) / fn
+            if f.is_file():
+                out[p["name"]] = str(f)
+                break
+    return out
+
+
 def owner_to_roles(done):
     """今晚重写了主人（桥配置里的 admin_from）那页 → 写进各角色的说明文件（profiles.to_roles，#1757：每个会话本来就读
-    说明文件，不靠每轮推送）。角色和说明文件照 bots.json。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
+    说明文件，不靠每轮推送）。角色和说明文件照 bots.json，再加桥配置里各项目工作目录的说明文件（config_personas）。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
     （.bothouse-role）、试跑副本（WIKI_DIR、PROFILE_NO_COMMIT）不写。"""
     import profiles
     try:
@@ -5277,11 +5298,12 @@ def owner_to_roles(done):
     except discord_said.Unavailable:  # 桥配置里没有主人
         return
     bots = Path(os.environ.get("WIKI_BOTS") or Path(bridge_data_dir()) / "wiki/bots.json").expanduser()
-    if key not in done or not bots.is_file() or (REPO / ".bothouse-role").exists() \
+    if key not in done or (REPO / ".bothouse-role").exists() \
             or REPO.resolve() != HOME.resolve() or os.environ.get("PROFILE_NO_COMMIT"):
         return []
     personas = {k: v["persona"] for k, v in json.loads(bots.read_text(encoding="utf-8")).items()
-                if isinstance(v, dict) and v.get("persona")}
+                if isinstance(v, dict) and v.get("persona")} if bots.is_file() else {}
+    personas.update((k, f) for k, f in config_personas().items() if k not in personas)
     kept = []  # 覆盖前的旧说明文件（#2311），随画像 log 一起提交，能从这里恢复
     roles = profiles.to_roles(REPO / profiles.page_rel(key), key, personas, bots.parent / profiles.ROLE_STATE,
                               counts=profiles.COUNTS.get(key), days=PROFILE_FIX_DAYS,

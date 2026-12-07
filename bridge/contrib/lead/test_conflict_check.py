@@ -90,6 +90,25 @@ class ConflictCheck(unittest.TestCase):
         rows, bad = self.cc.stance_rows([self.STANCE], lambda aud: [("错误", "bothouse rules show 退出 2")])
         self.assertEqual(bad, 1, rows)
 
+    # #2451：桥自带的产品默认被本机守则有意覆盖（守则里有 house 那句）→ 列「覆盖」不算冲突；守则里那句没了就算冲突。
+    REVIEW = {"id": "review-merge", "says": "不派代码审查", "deny": ["非作者只读审"], "house": "不派代码审查"}
+
+    def test_bridge_default_overridden_by_house_rules_passes(self):
+        src = {"lead": [("桥 rules show lead team", "- 先跑 core 测试，留一名非作者只读审再合。"),
+                        ("/d/rules/house.lead.md", "- [R-review] 不派代码审查和方案审稿。")]}
+        rows, bad = self.cc.stance_rows([dict(self.REVIEW, to=["lead"])], lambda aud: src.get(aud, []))
+        self.assertEqual(bad, 0, rows)
+        self.assertTrue(rows and rows[0]["ok"] and "覆盖" in rows[0]["why"], rows)
+
+    def test_override_gone_or_outside_bridge_is_a_conflict(self):
+        no_house = {"lead": [("桥 rules show lead team", "- 留一名非作者只读审再合。")]}
+        rows, bad = self.cc.stance_rows([dict(self.REVIEW, to=["lead"])], lambda aud: no_house.get(aud, []))
+        self.assertEqual(bad, 1, rows)
+        in_playbook = {"lead": [("/d/PLAYBOOK.zh-CN.md", "- 留一名非作者只读审再合。"),
+                                ("/d/rules/house.lead.md", "- 不派代码审查。")]}
+        rows, bad = self.cc.stance_rows([dict(self.REVIEW, to=["lead"])], lambda aud: in_playbook.get(aud, []))
+        self.assertEqual(bad, 1, rows)
+
 
 if __name__ == "__main__":
     unittest.main()
