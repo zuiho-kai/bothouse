@@ -43,6 +43,12 @@ class Judge(unittest.TestCase):
         s = mr.red_streak(NIGHT)
         self.assertTrue(s['culprit'].startswith('acd2d4148'))
 
+    def test_no_green_in_window_names_nobody(self):
+        # 12-07 20:24：排队的轮次把 acd2d4148 挤出窗口，窗口里全是红，不能把 4b37b4ac4 当成弄红的
+        s = mr.red_streak([run('4b37b4ac4', '2026-12-07T11:07:47Z', 'completed', 'failure')])
+        self.assertIsNone(s['culprit'])
+        self.assertFalse(mr.is_fix(s, 'fix: x (#2522)', 'fix/2522-x', ''))
+
     def test_cancelled_is_no_verdict(self):
         rs = [run('bbbbbbb', '2026-12-07T12:00:00Z', 'completed', 'cancelled')] + NIGHT[2:]
         self.assertIsNone(mr.red_streak(rs))
@@ -125,6 +131,11 @@ class BoardMainRed(unittest.TestCase):
 
     def test_unknown_task_wakes_nobody(self):
         self.write('board.jsonl', [])
+        self.assertEqual(self.board.main_red(), [])
+
+    def test_window_without_green_wakes_nobody(self):
+        self.write('board.jsonl', [{'id': 2522, 'what': 'x', 'chat': 'discord:1', 'where': '/x.md'}])
+        self.runs = [run('4b37b4ac4', '2026-12-07T11:07:47Z', 'completed', 'failure')]
         self.assertEqual(self.board.main_red(), [])
 
     def test_nothing_watched_no_gh(self):

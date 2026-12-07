@@ -1474,6 +1474,10 @@ def main_red():
         s = _main_red.state(repo, base)
         if not s:
             continue  # 绿或判不出：清掉记录，下次再红重新叫
+        if not s.get("culprit"):
+            keep[key] = seen.get(key)
+            print(f"main-red: {repo} {base} 红着，最早红的提交不在查到的检查记录里，没叫人", file=sys.stderr)
+            continue
         keep[key] = seen.get(key) if (seen.get(key) or {}).get("culprit") == s["culprit"] else None
         if keep[key]:
             continue

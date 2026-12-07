@@ -71,7 +71,8 @@ def watched():
 
 def runs(repo, base):
     """推到 base 的检查轮次（gh 默认条数）。查不到返回 None。"""
-    return _gh_json(['run', 'list', '-R', repo, '--branch', base, '--event', 'push',
+    # 条数：12-07 20:24 主线红着时又排进十几轮，gh 默认 20 条把最早红的 acd2d4148 挤出窗口，错叫了 #2522；取到 gh 单页上限 100
+    return _gh_json(['run', 'list', '-R', repo, '--branch', base, '--event', 'push', '--limit', '100',
                      '--json', 'headSha,status,conclusion,url,createdAt,workflowName'])
 
 
@@ -110,6 +111,8 @@ def red_streak(rs):
         if st != 'red':
             break
         streak.append((sha, url))
+    if len(streak) == len(j):  # 窗口里一个绿的都没有：最早红的那个可能在窗口外，不猜（宁可不叫，也不叫错人）
+        return {'culprit': None, 'url': streak[-1][1], 'latest': streak[0][0]}
     return {'culprit': streak[-1][0], 'url': streak[-1][1], 'latest': streak[0][0]}
 
 
@@ -137,6 +140,9 @@ def state(repo, base):
     s = red_streak(rs)
     if not s:
         return None
+    if not s['culprit']:
+        s['pr'], s['board'] = None, None
+        return s
     s['pr'] = pr_of_commit(repo, s['culprit'])
     s['board'] = board_id(s['pr']['title'], s['pr']['branch']) if s['pr'] else None
     return s
@@ -146,6 +152,8 @@ def is_fix(s, title, branch, body):
     """这个 PR 是不是修主线红的那一个：带着弄红它那件活的编号，或同一行写了修它和那个 PR 号、那个提交的前 7 位。"""
     if s.get('board') and board_id(title, branch) == s['board']:
         return True
+    if not s.get('culprit'):
+        return False
     n = (s.get('pr') or {}).get('number')
     refs = ([rf'#{n}\b'] if n else []) + [re.escape(s['culprit'][:7])]
     # 只提到不算（PR 正文里回放、引用那次红很常见）：同一行要说是修它，「修 #2810」「fixes acd2d41」
