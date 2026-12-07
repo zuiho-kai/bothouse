@@ -330,6 +330,58 @@ class BlockContract(unittest.TestCase):
         self.assertTrue(any('no declared searchable destination' in error
                             for error in c.check(self.repo, coverage, files, 'restructure')))
 
+    def test_split_program_places_bytes_after_model_copies_renamed_page(self):
+        # #2508 12-07: the model moved X.md to X/X.md with every block AND declared moves of some blocks to a part
+        # page: 65 duplicates, 「pure split body multiset differs」 every round. It also typed a pointer line.
+        c = I.block_contract
+        other = "- synthetic budget: 4 units\n"
+        (self.repo / "misc/source.md").write_text(PAGE + FACT + other)
+        self.commit("two facts")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        coverage["kind"] = "restructure"
+        (self.repo / "misc/source").mkdir()
+        self.git("mv", "misc/source.md", "misc/source/source.md")
+        (self.repo / "misc/source/source.md").write_text(PAGE + FACT + other + "- 分页见 [[part]]\n")
+        (self.repo / "misc/source/part.md").write_text(PAGE + FACT)
+        (self.repo / "misc/source/README.md").write_text(
+            "# Source\n- [source](source.md) — overview\n- [part](part.md) — part\n")
+        (self.repo / "misc/README.md").write_text("# Misc\n- [source](source/README.md) — synthetic source\n")
+        refs = c.catalog(self.repo, self.repo, coverage)
+        catalog = json.loads((self.repo / c.CATALOG).read_text())
+        ref = next(r["ref"] for r in catalog["blocks"] if r["text"] == FACT.strip())
+        coverage["plan"] = c.plan_output(c.PLAN_PREFIX + json.dumps(dict(
+            moves=[dict(block=ref, to="misc/source/part.md", section="## 关键事实")], updates=[])), refs)
+        files = c.working_tree(self.repo)
+        coverage["plan"] = c.own_split(self.repo, coverage, files)
+        final = c.render(self.repo, coverage, files, "restructure")
+        self.assertEqual(c.check(self.repo, coverage, final, "restructure"), [])
+        self.assertNotIn(FACT, final["misc/source/source.md"])
+        self.assertIn(other, final["misc/source/source.md"])
+        self.assertNotIn("分页见", final["misc/source/source.md"])
+        self.assertEqual(c.render(self.repo, coverage, final, "restructure"), final)
+
+    def test_split_keeps_a_thread_on_one_page(self):
+        # #2508: a plan that sends one floor of a 帖 elsewhere is completed so the whole 帖 lands on one page
+        c = I.block_contract
+        tag = lambda n: f" <!-- 帖 t0123456789·{n}楼 -->"
+        floors = [f"- synthetic thread floor {n}{tag(n)}\n" for n in (1, 2, 3)]
+        (self.repo / "misc/source.md").write_text(PAGE + "".join(floors))
+        (self.repo / "misc/dest.md").write_text(PAGE)
+        with (self.repo / "misc/README.md").open("a") as f:
+            f.write("- [dest](dest.md) — destination\n")
+        self.commit("one thread")
+        coverage = c.freeze(self.repo, ["HEAD"])
+        by_id, _ = c.inventory(self.repo, coverage["sources"])
+        moved = [i for i, r in by_id.items() if "floor 1" in r["text"] or "floor 2" in r["text"]]
+        coverage["plan"] = dict(moves=[dict(block=i, to="misc/dest.md", section="## 关键事实") for i in moved],
+                                updates=[])
+        files = c.working_tree(self.repo)
+        coverage["plan"] = c.own_split(self.repo, coverage, files)
+        final = c.render(self.repo, coverage, files, "restructure")
+        self.assertEqual(c.check(self.repo, coverage, final, "restructure"), [])
+        self.assertEqual(final["misc/dest.md"].count("t0123456789"), 3)
+        self.assertNotIn("t0123456789", final["misc/source.md"])
+
     def test_pending_rebase_does_not_blame_candidate_for_main_in_place_rewrites(self):
         # #2126: a reflection saved a day earlier was held for every block that later ingests rewrote on main
         c = I.block_contract
