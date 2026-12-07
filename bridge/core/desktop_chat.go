@@ -91,6 +91,13 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p := desktopChatPlatform{project: e.name, output: s.desktopChatEvents}
+	parts := strings.Fields(text)
+	if parts[0] == "/wiki" {
+		query := strings.TrimSpace(strings.TrimPrefix(text, "/wiki"))
+		_ = p.Send(r.Context(), nil, desktopWikiReply(r.Context(), e.dataDir, query, chinese))
+		apiJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+		return
+	}
 	var id [16]byte
 	_, _ = rand.Read(id[:])
 	msg := &Message{

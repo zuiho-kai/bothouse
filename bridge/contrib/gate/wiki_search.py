@@ -57,14 +57,19 @@ def toks(text):
     return out
 
 
-def _pages(root):
+def _pages(root, followlinks=True):
     """wiki 页：每一级目录都有 README.md 的 *.md（没有的是脚本写的数据目录，不是子域）。
     边走边剪：点开头的目录、顶层 bin、没 README.md 的目录整棵不进。12-03 实测 ~/wiki 的 .ingest-archives 有 5.7 万个 .md，
     原先 rglob 全走一遍再筛，建索引 2.2 秒里 1.4 秒花在这（#2556）。"""
     root = Path(root)
     found = []
-    for d, dirs, files in os.walk(root, followlinks=True):
+    if not followlinks:
+        root = root.resolve()
+    for d, dirs, files in os.walk(root, followlinks=followlinks):
         top = Path(d) == root
+        if not followlinks:
+            # resolve() also detects Windows junctions, which are not always symlinks.
+            dirs[:] = [x for x in dirs if (Path(d) / x).resolve() == Path(d) / x]
         # 顶层 episodes/：存来龙去脉写的数据（wiki 程序 episodes.py，#2428，默认关），没有 README 也搜
         dirs[:] = [x for x in dirs if not x.startswith(".") and not (top and x == "bin")
                    and ((Path(d) / x / "README.md").exists() or (top and x == "episodes"))]
@@ -72,7 +77,8 @@ def _pages(root):
             continue
         found += [Path(d) / f for f in files if f.endswith(".md") and f != "README.md" and not f.startswith(".")]
     for p in sorted(found):
-        yield p.relative_to(root).as_posix(), p.read_text(encoding="utf-8-sig", errors="ignore").split("\n")
+        if followlinks or p.resolve() == p:
+            yield p.relative_to(root).as_posix(), p.read_text(encoding="utf-8-sig", errors="ignore").split("\n")
 
 
 # 楼层帖标注（语法同 wiki 程序 forum_rules.TAG，这里只取帖编号和一楼带的题、述；本文件要能单独装，不 import forum_rules，
@@ -87,10 +93,10 @@ class Index:
     帖字段单独算 BM25（每帖一篇文档，自己的词频表），加到这帖每一楼的分上：命中帖标题/说明时帖里的楼都进候选，
     同帖的楼之间仍按正文分和日期降分排先后。行的正文分按去掉标注后的行算（一楼那行的题、述不再重复算一次）。"""
 
-    def __init__(self, root):
+    def __init__(self, root, followlinks=True):
         self.lines, self.desc = [], {}
         heads, raw = {}, []
-        for rel, txt in _pages(Path(root)):
+        for rel, txt in _pages(Path(root), followlinks):
             start = 0
             if txt and txt[0] == "---":
                 for j in range(1, len(txt)):
@@ -201,6 +207,22 @@ class Index:
 if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit("usage: python3 wiki_search.py <wiki 目录> <查询>")
-    idx = Index(Path(sys.argv[1]).expanduser())
-    for rel, ln, text in idx.search(" ".join(sys.argv[2:])) or []:
-        print(f"{rel}:{ln}  {text.strip()}\n    — {idx.desc[rel]}")
+    if sys.argv[1] == "--desktop":
+        if len(sys.argv) != 4:
+            sys.exit("usage: python3 wiki_search.py --desktop <wiki directory> <query>")
+        idx = Index(Path(sys.argv[2]), followlinks=False)
+        pages = set()
+        for rel, ln, text in idx.search(sys.argv[3]):
+            if rel in pages:
+                continue
+            excerpt = _TAG.sub("", text).strip()
+            if len(excerpt) > 110:
+                excerpt = excerpt[:110].rstrip() + "…"
+            print(f"{rel}:{ln}\n{excerpt}")
+            pages.add(rel)
+            if len(pages) == 2:
+                break
+    else:
+        idx = Index(Path(sys.argv[1]).expanduser())
+        for rel, ln, text in idx.search(" ".join(sys.argv[2:])) or []:
+            print(f"{rel}:{ln}  {text.strip()}\n    — {idx.desc[rel]}")

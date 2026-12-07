@@ -17,3 +17,9 @@ bothouse pet stop     # 关掉
 - 需要本机有 Node.js 22.12+（npm）且管理页已开（`bothouse web` 会打开它）。本地调试用 `BOTHOUSE_PET_DIR` 指向编好的 `plugins/desktop-pet`，或用 `BOTHOUSE_PET_PACKAGE` 指定别的包。桌宠外观、大小、动画沿用 dsh-pet 自己的配置（`$DSH_HOME/dsh-pet/main-config.jsonc`，默认 `~/.dsh`）。
 
 在对话框输入 `/new` 可开启新的桌面会话，包括后端支持的上下文交接。消息走普通聊天入口，支持排队、聊天命令和文字审批。桌宠在收到回复或审批提示时弹出气泡。桌宠对话的桥接错误会跟随菜单语言显示。设置页读取当前桌面会话的历史，删除显示记录不会改变模型上下文。旧版桌宠记录保留在原来的记忆文件里。
+
+## Search the shared wiki
+
+In the desktop pet chat box, enter `/wiki <keywords>`, for example `/wiki Windows release checklist`.
+The pet searches this bothouse instance's shared wiki and shows up to two excerpts with page and line references.
+The lookup runs locally using Python and uses no model or web service. If it finds no match, the pet says so.

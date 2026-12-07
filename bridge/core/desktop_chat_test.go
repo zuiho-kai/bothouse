@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -86,6 +88,39 @@ func TestDesktopChatLocalizesIngressErrors(t *testing.T) {
 				t.Fatalf("desktop history = %d %s (%v), want HTTP 404 with %q", out.Code, out.Body, err, test.want)
 			}
 		})
+	}
+}
+
+func TestDesktopChatWikiLookupBypassesAgent(t *testing.T) {
+	useRepoHooks(t)
+	wiki := t.TempDir()
+	t.Setenv("WIKI_DIR", wiki)
+	for rel, body := range map[string]string{
+		"bin/ingest.py":      "",
+		"release/README.md":  "# Releases",
+		"release/windows.md": "# Windows\n- Verify the release checklist in OBS before broadcasting.\n",
+	} {
+		path := filepath.Join(wiki, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agent := &outboundAgent{}
+	e := NewEngine("fish", agent, nil, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+	t.Cleanup(func() { _ = e.Stop() })
+	f := newDesktopChatFixture(t, e)
+
+	f.send("/wiki")
+	f.output("Search the shared wiki with /wiki <keywords>.")
+	f.send("/wiki\trelease checklist")
+	f.output("release/windows.md:2\n- Verify the release checklist in OBS before broadcasting.")
+	f.send("/wiki xyzzyunmatched")
+	f.output("No matching pages in the shared wiki.")
+	if id, history := f.history(); id != "" || len(history) != 0 || agent.sends() != 0 {
+		t.Fatalf("wiki lookup started a conversation: %q %v, agent sends %d", id, history, agent.sends())
 	}
 }
 

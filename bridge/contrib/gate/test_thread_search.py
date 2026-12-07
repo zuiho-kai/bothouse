@@ -58,6 +58,17 @@ class IndexThreadField(unittest.TestCase):
             self.assertIn(("a/rsi.md", 2), [(r, n) for r, n, _ in got])
             self.assertEqual(sum(r == "a/big.md" for r, _, _ in got), search.HEAD_ONLY_PER_THREAD + 1)  # 标题行正文命中，另外 3 楼
 
+    def test_desktop_search_excludes_linked_pages(self):
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside) / "external.md"
+            external.write_text("# External\n- zircon confidential outside the wiki\n", encoding="utf-8")
+            try:
+                (self.d / "ai/linked.md").symlink_to(external)
+            except OSError as exc:
+                self.skipTest(f"symlinks unavailable: {exc}")
+            self.assertEqual(search.Index(self.d, followlinks=False).search("zircon"), [])
+            self.assertEqual(search.Index(self.d).search("zircon")[0][0], "ai/linked.md")
+
     def test_heads(self):
         h = self.idx.heads()
         self.assertEqual(h[("ai/h3.md", 7)], "[H3] 生视频现状 这帖管本机生视频能不能跑")
