@@ -111,17 +111,13 @@ func holdQueuedForRestart(e *Engine, queued []queuedMessage, interactiveKey, wor
 	var msgs, ids []string
 	for _, q := range queued {
 		for _, c := range q.contextBefore {
-			if c.messageID != "" {
-				ids = append(ids, c.messageID)
-			}
+			ids = append(ids, c.messageID)
 			msgs = append(msgs, heldWithSender(e, withVoiceNote(c.content, c.fromVoice && !c.voiceMarked), c.userID, c.userName, c.msgPlatform, c.msgSessionKey, c.channelKey))
 		}
 		if keepResumed(e, q.resumedFrom) {
 			continue
 		}
-		if q.messageID != "" {
-			ids = append(ids, q.messageID)
-		}
+		ids = append(ids, q.messageID)
 		msgs = append(msgs, heldWithSender(e, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked), q.userID, q.userName, q.msgPlatform, q.msgSessionKey, q.channelKey))
 	}
 	if len(msgs) > 0 && !holdForRestart(e, en, msgs, ids) {
