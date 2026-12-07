@@ -88,6 +88,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
+		e.journalTurnEnd(msg.resumedFrom) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
