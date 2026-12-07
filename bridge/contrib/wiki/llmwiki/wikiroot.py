@@ -18,7 +18,7 @@ def wiki_root(file, name):
 
 
 def load_datadir(*extra):
-    """Load gate/datadir.py from GATE_DIR, data-dir env vars, caller paths, or ~/.bothouse/gate."""
+    """Load gate/datadir.py from GATE_DIR, data-dir env vars, caller paths, or ~/.bothouse(~/.cc-connect)/gate."""
     import importlib.util
     cands = []
     if os.environ.get("GATE_DIR"):
@@ -27,7 +27,10 @@ def load_datadir(*extra):
         if os.environ.get(k):
             cands.append(Path(os.environ[k]).expanduser() / "gate")
     cands.extend(Path(p) for p in extra if p)
-    cands.append(Path.home() / ".bothouse" / "gate")
+    cands.append(Path(__file__).resolve().parents[2] / "gate")
+    preferred = Path.home() / ".bothouse"
+    legacy = Path.home() / ".cc-connect"
+    cands.append((legacy if not preferred.exists() and legacy.is_dir() else preferred) / "gate")
     for g in cands:
         p = g / "datadir.py"
         if p.is_file():

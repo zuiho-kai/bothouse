@@ -1018,13 +1018,42 @@ var teamTaskBoardMarks = map[teamTaskBoardState]string{teamTaskStuck: "⚠", tea
 // teamTaskBoardNames: the state's word on the board.
 var teamTaskBoardNames = map[teamTaskBoardState]string{teamTaskStuck: "卡住", teamTaskRunning: "在做", teamTaskWaiting: "等你", teamTaskReview: "待验收", teamTaskPaused: "暂停", teamTaskRelease: "等发布", teamTaskOnHold: "在等"}
 
+// teamTaskBoardItemVisible matches board.py visible_here isolation rules for a rendered board.
+func teamTaskBoardItemVisible(it teamTaskBoardItem, chat, bot string, iso *ChannelIsolator) bool {
+	if !it.shownIn(chat) {
+		return false
+	}
+	if iso == nil || len(iso.rules) == 0 {
+		return true
+	}
+	if bot != "" && iso.IsItemDenied(bot, it.Chat, it.WS, it.Ch) {
+		return false
+	}
+	if iso.IsItemDenied("", it.Chat, it.WS, it.Ch) {
+		owner := normIsoChat(it.Chat)
+		if owner == "" && strings.TrimSpace(it.Ch) != "" {
+			owner = "discord:" + strings.TrimSpace(it.Ch)
+		}
+		ws := normIsoChat(it.WS)
+		target := normIsoChat(chat)
+		if target != owner && (ws == "" || target != ws) {
+			return false
+		}
+	}
+	return true
+}
+
 // teamTaskBoardBacklogCount: chat's items that board.py moved to 待办. They are not rows on any
 // board: a board ends with 「待办 N 件」 instead, and `board backlog` lists them (user, 2026-11-05:
 // 「任务板怎么还有一堆任务」 — 排在 bug 后面的小问题不该和在做的活挤在一起).
 func teamTaskBoardBacklogCount(items []teamTaskBoardItem, chat string) int {
+	return teamTaskBoardBacklogCountFor(items, chat, "", nil)
+}
+
+func teamTaskBoardBacklogCountFor(items []teamTaskBoardItem, chat, bot string, iso *ChannelIsolator) int {
 	n := 0
 	for _, it := range items {
-		if it.Backlog != "" && it.shownIn(chat) {
+		if it.Backlog != "" && teamTaskBoardItemVisible(it, chat, bot, iso) {
 			n++
 		}
 	}
@@ -1033,7 +1062,11 @@ func teamTaskBoardBacklogCount(items []teamTaskBoardItem, chat string) int {
 
 // teamTaskBoardBacklogLine: 「待办 N 件（board backlog 看）」, "" when the chat has none.
 func teamTaskBoardBacklogLine(items []teamTaskBoardItem, chat string) string {
-	if n := teamTaskBoardBacklogCount(items, chat); n > 0 {
+	return teamTaskBoardBacklogLineFor(items, chat, "", nil)
+}
+
+func teamTaskBoardBacklogLineFor(items []teamTaskBoardItem, chat, bot string, iso *ChannelIsolator) string {
+	if n := teamTaskBoardBacklogCountFor(items, chat, bot, iso); n > 0 {
 		return fmt.Sprintf("待办 %d 件（board backlog 看）", n)
 	}
 	return ""
@@ -1205,14 +1238,18 @@ func teamTaskTableIdleSuffix(idle []string, used map[string]bool) string {
 // open item. links: the task cards (readTeamFiles' Tasks), for a row's activity time and, when the
 // item has no forum post, its link.
 func renderTeamTaskTable(items []teamTaskBoardItem, links []teamTaskLink, chat string, now time.Time) string {
-	return renderTeamTaskTableAsks(items, links, chat, now, true)
+	return renderTeamTaskTableFor(items, links, chat, "", nil, now, true)
 }
 
 // renderTeamTaskTableAsks: the table with each 等你看 row's stored question below it in full
 // (fullAsks), or with only its title on the row. The caller falls back to titles when the whole
 // table does not fit one post: a question is shown whole or named with its post link, never cut.
 func renderTeamTaskTableAsks(items []teamTaskBoardItem, links []teamTaskLink, chat string, now time.Time, fullAsks bool) string {
-	backlog := teamTaskBoardBacklogLine(items, chat)
+	return renderTeamTaskTableFor(items, links, chat, "", nil, now, fullAsks)
+}
+
+func renderTeamTaskTableFor(items []teamTaskBoardItem, links []teamTaskLink, chat, bot string, iso *ChannelIsolator, now time.Time, fullAsks bool) string {
+	backlog := teamTaskBoardBacklogLineFor(items, chat, bot, iso)
 	newestBound := map[string]time.Time{} // workspace → its newest binding, over every chat's items
 	for _, it := range items {
 		if b, err := time.Parse(time.RFC3339Nano, it.Bound); err == nil && it.WS != "" && b.After(newestBound[it.WS]) {
@@ -1445,7 +1482,11 @@ func renderTeamTaskTableAsks(items []teamTaskBoardItem, links []teamTaskLink, ch
 // per line (卡住, 在做, 等你), paused ones counted. Nothing from other channels (user, 2026-10-28:
 // 「不应该挂到其他频道，其他频道自己收敛」). "" when nothing to show.
 func renderWorkspaceTaskBoardFit(items []teamTaskBoardItem, chat string, now time.Time, budget int) string {
-	backlog := teamTaskBoardBacklogLine(items, chat)
+	return renderWorkspaceTaskBoardFitFor(items, chat, "", nil, now, budget)
+}
+
+func renderWorkspaceTaskBoardFitFor(items []teamTaskBoardItem, chat, bot string, iso *ChannelIsolator, now time.Time, budget int) string {
+	backlog := teamTaskBoardBacklogLineFor(items, chat, bot, iso)
 	items = teamTaskBoardDisplayItems(items, chat, now)
 	rows := map[teamTaskBoardState][]string{}
 	paused := 0

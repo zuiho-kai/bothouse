@@ -136,10 +136,10 @@ func (s *APIServer) handleChannelHistory(w http.ResponseWriter, r *http.Request)
 // bot is in. Reading through another role's bot is limited to channels that some role has
 // recorded a real name for and nobody saw a direct message in; unknown counts as private.
 func (s *APIServer) historyAllowed(caller string, e *Engine, chat string) bool {
-	if caller != "" && IsChatDeniedForBot(e.dataDir, caller, chat, nil) {
+	if caller != "" && e.loadChannelIsolator().IsDenied(caller, chat, nil) {
 		return false
 	}
-	if IsChatDeniedForBot(e.dataDir, e.name, chat, nil) {
+	if e.isChatDenied(chat, nil) {
 		return false
 	}
 	if caller == "" || caller == e.name {

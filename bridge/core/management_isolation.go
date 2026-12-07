@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"sort"
@@ -144,6 +145,37 @@ func (m *ManagementServer) isolationChannelOptions(rules []ChannelIsolationRule)
 	return out
 }
 
+func (m *ManagementServer) isolationFeatureEnabled(dataDir string) bool {
+	if m.featureList != nil {
+		if list, err := m.featureList(); err == nil && list.Features != nil {
+			if raw, err := json.Marshal(list.Features); err == nil {
+				var states []struct {
+					Key string `json:"key"`
+					On  bool   `json:"on"`
+				}
+				if json.Unmarshal(raw, &states) == nil {
+					for _, s := range states {
+						if s.Key == "channel_isolation.enabled" {
+							return s.On
+						}
+					}
+				}
+			}
+		}
+	}
+	m.mu.RLock()
+	for _, e := range m.engines {
+		if e != nil && e.channelIsolationConfigured.Load() {
+			on := e.ChannelIsolationEnabled()
+			m.mu.RUnlock()
+			return on
+		}
+	}
+	m.mu.RUnlock()
+	_, enabled := channelIsolationLookupEnabled(dataDir)
+	return enabled
+}
+
 func (m *ManagementServer) handleIsolation(w http.ResponseWriter, r *http.Request) {
 	dataDir := m.isolationDataDir()
 	var reloadErr string
@@ -185,7 +217,7 @@ func (m *ManagementServer) handleIsolation(w http.ResponseWriter, r *http.Reques
 	if rules == nil {
 		rules = []ChannelIsolationRule{}
 	}
-	_, enabled := channelIsolationConfigEnabled(dataDir)
+	enabled := m.isolationFeatureEnabled(dataDir)
 	mgmtJSON(w, http.StatusOK, IsolationSettingsResp{
 		Enabled:       enabled,
 		RulesPath:     ChannelIsolationRulesPath(dataDir),

@@ -386,7 +386,7 @@ func (e *Engine) teamSummary(sessionKey string) (string, string) {
 	}
 	files, _ := filepath.Glob(filepath.Join(t.dir, "*"+teamStatusFileExt))
 	here := chatOf(sessionKey)
-	iso := LoadChannelIsolator(e.dataDir)
+	iso := e.loadChannelIsolator()
 	now := time.Now()
 	var lines, keys []string
 	for _, path := range files {

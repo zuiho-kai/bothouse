@@ -290,7 +290,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 	for {
 		e.stopUnsolicitedReader(state)
 		noTask := workspaceHoldsNoTask(e, sessionKey) // before state.mu: it reads the workspace record
-		iso := LoadChannelIsolator(e.dataDir)
+		iso := e.loadChannelIsolator()
 		state.mu.Lock()
 		// A time limit claimed for the turn that just ended finishes its stop
 		// first: it drops the queue itself, so a message dequeued meanwhile is

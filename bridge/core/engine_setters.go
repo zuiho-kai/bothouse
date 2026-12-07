@@ -1050,6 +1050,23 @@ func (e *Engine) SetConfigReloadFunc(fn func() (*ConfigReloadResult, error)) {
 	e.configReloadFunc = fn
 }
 
+// SetChannelIsolationEnabled applies [channel_isolation].enabled from config.
+func (e *Engine) SetChannelIsolationEnabled(enabled bool) {
+	if e == nil {
+		return
+	}
+	e.channelIsolationEnabled.Store(enabled)
+	e.channelIsolationConfigured.Store(true)
+}
+
+// ChannelIsolationEnabled reports the configured [channel_isolation].enabled flag.
+func (e *Engine) ChannelIsolationEnabled() bool {
+	if e == nil {
+		return false
+	}
+	return e.channelIsolationEnabled.Load()
+}
+
 // GetAgent returns the engine's agent (for type assertions like ProviderSwitcher).
 func (e *Engine) GetAgent() Agent {
 	return e.agent

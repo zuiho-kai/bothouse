@@ -527,25 +527,15 @@ func teamChannelID(chatKey string) string {
 	return id
 }
 
-// WorkspaceParent returns the chat channel a workspace channel belongs to. channelID may be
-// a bare Discord channel ID or a session key ("discord:<id>[:user]"); parentID has the same
-// form as the input (bare ID in, bare ID out). ok is false for channels that are not a
-// recorded workspace. Used by the unified exit (team mode C).
-func (e *Engine) WorkspaceParent(channelID string) (parentID string, ok bool) {
-	if e == nil || e.dataDir == "" || channelID == "" {
+// workspaceParentLocked returns the canonical parent chat key for key when st
+// records it as a child workspace, ignoring parents that are themselves workspaces.
+func workspaceParentLocked(st *teamWorkspaceState, key string) (string, bool) {
+	if st == nil || key == "" {
 		return "", false
 	}
-	key := teamChatKey(channelID)
-	path := teamWorkspacePath(e.dataDir)
-	teamWorkspaceStore.mu.Lock()
-	defer teamWorkspaceStore.mu.Unlock()
-	st, err := loadTeamWorkspacesLocked(path)
-	if err != nil {
-		slog.Error("team workspace: state unreadable; owner unknown", "channel", key, "error", err)
-		return "", false
-	}
-	plat, _, _ := strings.Cut(key, ":")
-	id := teamChannelID(key)
+	normKey := teamChatKey(key)
+	plat, _, _ := strings.Cut(normKey, ":")
+	id := teamChannelID(normKey)
 	workspaces := workspaceChannelKeysLocked(st)
 	for parent, list := range st.Parents {
 		if p, _, _ := strings.Cut(parent, ":"); p != plat {
@@ -557,14 +547,37 @@ func (e *Engine) WorkspaceParent(channelID string) (parentID string, ok bool) {
 		}
 		for _, w := range list {
 			if w.ID == id {
-				if strings.Contains(channelID, ":") {
-					return parent, true
-				}
-				return teamChannelID(parent), true
+				return parent, true
 			}
 		}
 	}
 	return "", false
+}
+
+// WorkspaceParent returns the chat channel a workspace channel belongs to. channelID may be
+// a bare Discord channel ID or a session key ("discord:<id>[:user]"); parentID has the same
+// form as the input (bare ID in, bare ID out). ok is false for channels that are not a
+// recorded workspace. Used by the unified exit (team mode C).
+func (e *Engine) WorkspaceParent(channelID string) (parentID string, ok bool) {
+	if e == nil || e.dataDir == "" || channelID == "" {
+		return "", false
+	}
+	path := teamWorkspacePath(e.dataDir)
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	st, err := loadTeamWorkspacesLocked(path)
+	if err != nil {
+		slog.Error("team workspace: state unreadable; owner unknown", "channel", teamChatKey(channelID), "error", err)
+		return "", false
+	}
+	parent, found := workspaceParentLocked(st, channelID)
+	if !found {
+		return "", false
+	}
+	if strings.Contains(channelID, ":") {
+		return parent, true
+	}
+	return teamChannelID(parent), true
 }
 
 // workspaceChannelKeysLocked returns every channel key the state knows as a workspace: a handoff

@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 func TestIsolationCLIWorkflow(t *testing.T) {
@@ -74,5 +77,50 @@ func TestIsolationCLIWorkflow(t *testing.T) {
 	}
 	if st.Enabled || len(st.Rules) != 0 {
 		t.Fatalf("expected disabled and empty after remove+disable, got %+v", st)
+	}
+}
+
+func TestChannelIsolationConfigLookupViaConfigPackage(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	t.Setenv("CC_CONFIG_PATH", "")
+	if err := os.WriteFile(filepath.Join(dir, "channel_isolation.json"), []byte(`{"channels":{"discord:9001":{"deny_bots":["sub-a"]}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing config.toml stays off.
+	if core.IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected isolation off when config.toml is missing")
+	}
+
+	// Malformed config.toml fails closed and logs parse warning.
+	var logBuf bytes.Buffer
+	prevLogger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, nil)))
+	defer slog.SetDefault(prevLogger)
+	if err := os.WriteFile(cfgPath, []byte("[channel_isolation\nbroken ="), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !core.IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected malformed config.toml to fail closed")
+	}
+	if !strings.Contains(logBuf.String(), "failed to parse") {
+		t.Fatalf("expected parse warning in slog output, got %q", logBuf.String())
+	}
+
+	// Omitted [channel_isolation] defaults to off.
+	if err := os.WriteFile(cfgPath, []byte("language = \"zh\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if core.IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected omitted [channel_isolation] to stay off")
+	}
+
+	// Explicit enabled = true activates isolation.
+	if err := os.WriteFile(cfgPath, []byte("[channel_isolation]\nenabled = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !core.IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
+		t.Fatal("expected enabled = true to activate isolation")
 	}
 }

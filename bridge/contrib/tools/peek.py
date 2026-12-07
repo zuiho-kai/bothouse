@@ -374,12 +374,17 @@ def _iso_check(cfg_file, bot, log_path):
         return False
     import importlib.util
     base = os.path.dirname(os.path.abspath(cfg_file)) if cfg_file else ""
+    tools_root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
     cands = [os.path.expanduser(os.environ[k]) for k in ("GATE_DIR",) if os.environ.get(k)]
     cands += [os.path.join(os.path.expanduser(os.environ[k]), "gate")
               for k in ("BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR") if os.environ.get(k)]
     if base:
         cands += [os.path.join(base, "gate"), os.path.join(base, "data", "gate")]
-    cands.append(os.path.join(HOME, ".bothouse", "gate"))
+    cands.append(os.path.join(tools_root, "gate"))
+    home = os.path.expanduser("~")
+    preferred = os.path.join(home, ".bothouse")
+    legacy = os.path.join(home, ".cc-connect")
+    cands.append(os.path.join(legacy if not os.path.exists(preferred) and os.path.isdir(legacy) else preferred, "gate"))
     dp = next((os.path.join(g, "datadir.py") for g in cands if os.path.isfile(os.path.join(g, "datadir.py"))), None)
     dd = None
     if dp:

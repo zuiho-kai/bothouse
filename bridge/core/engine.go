@@ -258,6 +258,8 @@ type Engine struct {
 	displayName                  atomic.Pointer[string]          // team_name from config ("" / nil = the project name); see DisplayName
 	teamWS                       *teamWorkspaces                 // team mode D: Discord 工作区 channels (team_workspace.go; nil = off)
 	teamWSGatherFailed           sync.Map                        // workspace channel ID → not movable into the workspace category this run (gatherTeamWorkspaces)
+	channelIsolationConfigured   atomic.Bool
+	channelIsolationEnabled      atomic.Bool
 	board                        *channelBoardHub                // maomao fork: channel task board (channel_board.go); shared by the process
 	memoryIndex                  string                          // maomao fork: MEMORY.md for fresh contexts (memoryindex.go; "" = off)
 	experienceDir                string                          // team memory folder for personal agents' lessons (team_experience.go; "" = off)
@@ -1457,10 +1459,11 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	if msg.TaskForum != nil && !e.prepareTaskForumReply(p, msg) {
 		return
 	}
-	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+	if e.isChatDenied(msg.SessionKey, nil) {
 		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
 		return
 	}
+	msg.isolationChecked = true
 	if !e.enterMessageWork(msg) {
 		return
 	}
@@ -1710,6 +1713,8 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 	if e.discardStaleUserMessageIfNeeded(route.interactiveKey, msg) {
 		return
 	}
+	// Re-check channel isolation after a burst hold before dispatching.
+	msg.isolationChecked = false
 	e.dispatchMessage(p, msg, route)
 }
 
@@ -1794,10 +1799,11 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 // message (held for its burst, buffered as context, inserted into the running turn); otherwise
 // the turn starts, or the message queues behind the one running.
 func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
-	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+	if !msg.isolationChecked && e.isChatDenied(msg.SessionKey, nil) {
 		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
 		return
 	}
+	msg.isolationChecked = true
 	sessions, agent, interactiveKey, resolvedWorkspace := route.sessions, route.agent, route.interactiveKey, route.workspace
 	session := sessions.GetOrCreateActive(msg.SessionKey)
 	sessions.UpdateUserMeta(msg.SessionKey, msg.UserName, msg.ChatName)

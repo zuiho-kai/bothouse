@@ -24,18 +24,23 @@ func TestIsolationEndpointGetAndSave(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	reloads := 0
-	e.SetConfigReloadFunc(func() (*ConfigReloadResult, error) { reloads++; return &ConfigReloadResult{}, nil })
+	featureOn := false
+	e.SetConfigReloadFunc(func() (*ConfigReloadResult, error) {
+		reloads++
+		e.SetChannelIsolationEnabled(featureOn)
+		return &ConfigReloadResult{}, nil
+	})
 	m.SetFeatureFuncs(
-		nil,
+		func() (FeatureList, error) {
+			return FeatureList{
+				Features: []map[string]any{
+					{"key": "channel_isolation.enabled", "on": featureOn},
+				},
+			}, nil
+		},
 		func(project, key string, on bool) (bool, error) {
 			if project == "" && key == "channel_isolation.enabled" {
-				val := "false"
-				if on {
-					val = "true"
-				}
-				if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[channel_isolation]\nenabled = "+val+"\n"), 0o600); err != nil {
-					return false, err
-				}
+				featureOn = on
 			}
 			return false, nil
 		},

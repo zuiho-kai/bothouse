@@ -113,15 +113,11 @@ def own_text(text):
     return re.sub(r"<@!?\d+>\s*", "", t).strip()
 
 
-def _iso_datadir():
-    import wikiroot  # noqa: PLC0415
-    return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
-
-
 def people_words(lo, hi, root=None):
     """{key: (latest name, [(ts, channel, text)])} of every person's messages in [lo, hi), oldest first."""
     out = {}
-    dd = _iso_datadir()
+    import wikiroot  # noqa: PLC0415
+    dd = wikiroot.load_datadir()
     iso = dd.isolator() if dd else None
     d = (root or store()) / "people"
     for f in sorted(d.glob("*.jsonl")) if d.is_dir() else []:

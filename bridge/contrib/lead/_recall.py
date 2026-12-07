@@ -163,7 +163,9 @@ def _checker(datadir):
 
 def _recall_denied(chat_key="", ts=None, sid="", text=""):
     """True when recall should hide an isolated channel/session/record from the current context."""
-    sys.path.insert(0, os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate"))
+    gate_dir = os.environ.get("GATE_DIR") or str(Path(__file__).resolve().parent.parent / "gate")
+    if gate_dir not in sys.path:
+        sys.path.insert(0, gate_dir)
     try:
         import datadir  # noqa: PLC0415
     except ImportError:

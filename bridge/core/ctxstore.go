@@ -3,10 +3,12 @@ package core
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -91,4 +93,94 @@ func ReadCtxForCaller(dataDir, id, caller string) (string, error) {
 		}
 	}
 	return ReadCtx(dataDir, id)
+}
+
+// ReadCtxScopes returns the owner channels recorded in <dataDir>/ctx/<id>.scope and whether
+// a generic "isolated" fallback marker is present.
+func ReadCtxScopes(dataDir, id string) ([]string, bool) {
+	id = strings.ToLower(strings.Trim(strings.TrimSpace(id), "[]#"))
+	if dataDir == "" || !ctxIDRe.MatchString(id) {
+		return nil, false
+	}
+	b, err := os.ReadFile(filepath.Join(CtxStoreDir(dataDir), id+".scope"))
+	if err != nil {
+		return nil, false
+	}
+	var doc struct {
+		Chat  string   `json:"chat"`
+		Chats []string `json:"chats"`
+	}
+	if json.Unmarshal(b, &doc) == nil {
+		var chats []string
+		wildcard := false
+		seen := make(map[string]bool)
+		add := func(raw string) {
+			c := strings.TrimSpace(raw)
+			if c == "" {
+				return
+			}
+			if c == "isolated" {
+				wildcard = true
+				return
+			}
+			if !seen[c] {
+				seen[c] = true
+				chats = append(chats, c)
+			}
+		}
+		add(doc.Chat)
+		for _, c := range doc.Chats {
+			add(c)
+		}
+		if len(chats) > 0 || wildcard {
+			return chats, wildcard
+		}
+	}
+	raw := strings.TrimSpace(string(b))
+	if raw == "" {
+		return nil, false
+	}
+	if raw == "isolated" {
+		return nil, true
+	}
+	return []string{raw}, false
+}
+
+// WriteCtxScopes records one or more owner channels in <dataDir>/ctx/<id>.scope.
+func WriteCtxScopes(dataDir, id string, chats []string) {
+	id = strings.ToLower(strings.Trim(strings.TrimSpace(id), "[]#"))
+	if dataDir == "" || !ctxIDRe.MatchString(id) {
+		return
+	}
+	seen := make(map[string]bool)
+	var clean []string
+	for _, c := range chats {
+		c = strings.TrimSpace(c)
+		if c != "" && c != "isolated" && !seen[c] {
+			seen[c] = true
+			clean = append(clean, c)
+		}
+	}
+	if len(clean) == 0 {
+		return
+	}
+	sort.Strings(clean)
+	var payload any
+	if len(clean) == 1 {
+		payload = map[string]string{"chat": clean[0]}
+	} else {
+		payload = map[string][]string{"chats": clean}
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	dir := CtxStoreDir(dataDir)
+	_ = os.MkdirAll(dir, 0o755)
+	_ = AtomicWriteFile(filepath.Join(dir, id+".scope"), b, 0o644)
+}
+
+// WriteCtxScope records the owner channel sidecar for an isolated ctx/<id>.md entry.
+func WriteCtxScope(dataDir, id, chat string) {
+	WriteCtxScopes(dataDir, id, []string{chat})
 }

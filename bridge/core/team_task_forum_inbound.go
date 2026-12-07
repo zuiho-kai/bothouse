@@ -188,7 +188,7 @@ func (e *Engine) prepareTaskForumReply(p Platform, msg *Message) bool {
 		return false
 	}
 	r.Chat = firstNonEmpty(r.Chat, taskForumChat(*it))
-	if IsChatDeniedForBot(e.dataDir, e.name, r.Chat, nil) {
+	if e.isChatDenied(r.Chat, nil) {
 		return false
 	}
 	it.Chat = r.Chat

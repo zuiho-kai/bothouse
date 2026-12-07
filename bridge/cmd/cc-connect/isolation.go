@@ -5,13 +5,45 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 )
+
+func init() {
+	core.SetChannelIsolationConfigLookup(lookupChannelIsolationConfigEnabled)
+}
+
+func lookupChannelIsolationConfigEnabled(dataDir string) (configured, enabled bool) {
+	candidates := make([]string, 0, 2)
+	if p := strings.TrimSpace(os.Getenv("CC_CONFIG_PATH")); p != "" {
+		candidates = append(candidates, p)
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		candidates = append(candidates, filepath.Join(dataDir, "config.toml"))
+	}
+	var cfgFile string
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			cfgFile = p
+			break
+		}
+	}
+	if cfgFile == "" {
+		return false, false
+	}
+	cfg, err := config.LoadPermissive(cfgFile)
+	if err != nil {
+		slog.Warn("channel isolation: failed to parse config.toml, treating isolation as enabled", "path", cfgFile, "error", err)
+		return true, true
+	}
+	return true, cfg.ChannelIsolation.Enabled
+}
 
 type stringSliceFlag []string
 

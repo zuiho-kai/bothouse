@@ -110,7 +110,7 @@ func (e *Engine) deliverApprovedText(sessionKey string) string {
 		if !ok || !deliverInChat(rec.Chat, it, chat) {
 			continue
 		}
-		if IsChatDeniedForBot(e.dataDir, e.name, rec.Chat, nil) || IsChatDeniedForBot(e.dataDir, e.name, it.Chat, nil) {
+		if e.isChatDenied(rec.Chat, nil) || e.isChatDenied(it.Chat, nil) {
 			continue
 		}
 		title := strings.TrimSpace(rec.Title)

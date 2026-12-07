@@ -74,7 +74,7 @@ func (e *Engine) CheckTaskAuthorization(task *Task, scope string) error {
 	if task == nil {
 		return ErrAuthorizationDenied
 	}
-	if IsChatDeniedForBot(e.dataDir, e.name, task.SessionKey, nil) {
+	if e.isChatDenied(task.SessionKey, nil) {
 		return ErrAuthorizationDenied
 	}
 	if task.AuthorizationDecisionID == "" {

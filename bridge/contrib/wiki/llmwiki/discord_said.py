@@ -231,14 +231,6 @@ def _skippable(e):
     return getattr(e, "code", None) in (403, 404)  # 403 the bot can't read it, 404 deleted: no history to read
 
 
-def _datadir():
-    import wikiroot  # noqa: PLC0415
-    return wikiroot.load_datadir(
-        Path(CONFIG).expanduser().parent / "gate",
-        Path(__file__).resolve().parents[2] / "gate",
-    )
-
-
 def _iso_denied_cids(iso):
     return iso.denied_channel_ids() if iso else set()
 
@@ -246,7 +238,8 @@ def _iso_denied_cids(iso):
 def channels(tok, uid, lo):
     """[(id, label)] every channel this bot can read that may hold a message at or after `lo`."""
     out = []
-    dd = _datadir()
+    import wikiroot  # noqa: PLC0415
+    dd = wikiroot.load_datadir(Path(CONFIG).expanduser().parent / "gate")
     iso = dd.isolator() if dd else None
     denied = _iso_denied_cids(iso)
     try:
@@ -541,7 +534,8 @@ def cloud_said(lo, hi, assistant, main, get=None, strict=False):
     """[Msg] the user's own messages (author_kind "user") on the cloud_web hub(s) in [lo, hi), every room including
     archived ones. `get(url, tok)` is injectable (tests). Any failure is Unavailable, as for Discord."""
     get = get or _hub_get
-    dd = _datadir()
+    import wikiroot  # noqa: PLC0415
+    dd = wikiroot.load_datadir(Path(CONFIG).expanduser().parent / "gate")
     iso = dd.isolator() if dd else None
     denied = iso.denied_chats() if iso else set()
     out = []
@@ -611,7 +605,8 @@ def _channel_msgs(uid, lo, hi, assistant, main, list_channels=None, fetch=None, 
     `only` (channel ids): read just those, no listing. #2246: a session's quote check needs the user's words in the
     channels the session names (its bridge headers' chat_id, a handoff's discord:<id>), not every guild channel,
     active and archived thread of every bot — that listing was most of a batch's Discord requests and its 429s."""
-    dd = _datadir()
+    import wikiroot  # noqa: PLC0415
+    dd = wikiroot.load_datadir(Path(CONFIG).expanduser().parent / "gate")
     iso = dd.isolator() if dd else None
     denied = _iso_denied_cids(iso)
     toks = tokens(assistant, main)

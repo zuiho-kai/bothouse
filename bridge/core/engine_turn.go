@@ -78,7 +78,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if e.ctx.Err() != nil {
 		return
 	}
-	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) || (ccSessionKey != "" && IsChatDeniedForBot(e.dataDir, e.name, ccSessionKey, nil)) {
+	if (!msg.isolationChecked && e.isChatDenied(msg.SessionKey, nil)) || (ccSessionKey != "" && ccSessionKey != msg.SessionKey && e.isChatDenied(ccSessionKey, nil)) {
 		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
 		return
 	}

@@ -453,7 +453,8 @@ type Message struct {
 	BackfillRan  bool
 	// burstDone: the gate collected this message's burst and its window has passed; the next
 	// applyGate judges it instead of holding it again (set by the burst timer, cleared when read).
-	burstDone   bool
+	burstDone        bool
+	isolationChecked bool
 	userText    string     // maomao fork: Content before media notes were appended — the gate's input
 	userTextSet bool       // maomao fork: userText is set (see userTextOf)
 	gateParts   []gatePart // maomao fork: the messages an idle gate burst folded into this one, as each was (gate.go)
