@@ -119,6 +119,7 @@ type Platform struct {
 	threadOps                  discordThreadOps // tests only; nil = the live session
 	respondToAtEveryoneAndHere bool
 	proxyURL                   *url.URL
+	restTransport              *http.Transport // this bot's own REST connection (rest_transport.go)
 	handler                    core.MessageHandler
 	identityMu                 sync.RWMutex // guards botID/appID (identity.go)
 	botID                      string
@@ -770,9 +771,11 @@ func (p *Platform) buildSession() (*discordgo.Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discord: create session: %w", err)
 	}
-	var base http.RoundTripper = http.DefaultTransport
+	if p.restTransport == nil {
+		p.restTransport = newRESTTransport(p.proxyURL)
+	}
+	var base http.RoundTripper = &stallRetryTransport{base: p.restTransport}
 	if p.proxyURL != nil {
-		base = &http.Transport{Proxy: http.ProxyURL(p.proxyURL)}
 		session.Dialer = &websocket.Dialer{Proxy: http.ProxyURL(p.proxyURL)}
 		slog.Info("discord: using proxy", "proxy", p.proxyURL.Host)
 	}

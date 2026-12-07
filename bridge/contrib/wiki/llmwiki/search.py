@@ -145,16 +145,32 @@ def load_synonyms(root):
 
 
 def _pages(root):
-    for p in sorted(root.rglob("*.md")):
-        rel = p.relative_to(root)
-        if len(rel.parts) < 2 or p.name == "README.md" or rel.parts[0] == "bin" \
-                or any(x.startswith(".") for x in rel.parts):
+    # 走目录时就剪掉不搜的：点开头的、bin、没有 README.md 的目录整棵不进。原先 rglob 全量再筛，
+    # 要把 .ingest-archives 的 4.5 万份存档逐个走一遍，一次搜索 5 秒里 4 秒花在这（#2464 实测）。
+    found = []
+    for dirpath, dirs, files in os.walk(root):
+        d = Path(dirpath)
+        rel_dir = d.relative_to(root).parts
+        keep = []
+        for name in dirs:
+            if name.startswith(".") or (not rel_dir and name == "bin"):
+                continue
+            # 每一级目录都要有 README.md：没有的是脚本写的数据目录（如 refs/media/），不是子域
+            # episodes/：存来龙去脉（episodes.py，#2428）写的数据，没有 README 也搜（只搜它下面一层）
+            if (d / name / "README.md").exists() or (not rel_dir and name == "episodes"):
+                keep.append(name)
+        dirs[:] = keep
+        if not rel_dir:
             continue
-        # 每一级目录都要有 README.md：没有的是脚本写的数据目录（如 refs/media/），不是子域
-        # episodes/：存来龙去脉（episodes.py，#2428）写的数据，没有 README 也搜
-        if rel.parts[0] == "episodes" and len(rel.parts) == 2 or \
-                all((root.joinpath(*rel.parts[:i]) / "README.md").exists() for i in range(1, len(rel.parts))):
-            yield rel.as_posix(), p.read_text(errors="ignore").split("\n")
+        if rel_dir[0] == "episodes" and not (d / "README.md").exists():
+            dirs[:] = []
+            if len(rel_dir) > 1:
+                continue
+        for name in files:
+            if name.endswith(".md") and name != "README.md" and not name.startswith("."):
+                found.append(d / name)
+    for p in sorted(found):
+        yield p.relative_to(root).as_posix(), p.read_text(errors="ignore").split("\n")
 
 
 class Index:
