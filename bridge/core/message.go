@@ -522,6 +522,12 @@ type Message struct {
 	// "produced an empty response").
 	capacityHeld bool
 
+	// restartHeld: a restart drain held this turn (holdMessageForRestart journals it and the next
+	// process runs it), so it wrote no answer now; a cron job reads it instead of reporting an
+	// empty response (2026-12-07: two cron runs held at 17:00/17:36 were reported as failed and
+	// woke the failure self-check, though both ran after the restart).
+	restartHeld bool
+
 	// turnEnd: this turn's session history as it stood when the turn ended, taken
 	// before a queued `session new --after-turn` clears it. A cron job judges
 	// "replied or empty" from this, not from the live session (2026-12-04 3ef8b484:
