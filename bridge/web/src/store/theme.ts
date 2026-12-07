@@ -29,6 +29,9 @@ function applyTheme(theme: Theme, resolved: 'light' | 'dark') {
   try {
     localStorage.setItem('dsh-channels-scheme', resolved);
     window.dispatchEvent(new CustomEvent('bothouse:scheme-changed', { detail: resolved }));
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'bothouse:set-theme', theme }, window.location.origin);
+    }
   } catch {
     // storage or window dispatch unavailable in isolated environments
   }

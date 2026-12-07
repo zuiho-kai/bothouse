@@ -13,8 +13,10 @@ import {
 import type { LucideIcon } from 'lucide-react';
 import { api } from '@/api/client';
 import { listInbox } from '@/api/inbox';
+import { shownName } from '@/api/projects';
 import { listRoles, type RoleInfo } from '@/api/roles';
 import { BASE_PATH } from '@/lib/basePath';
+import { dshOnlyRows } from '@/lib/dshMerge';
 import { cn } from '@/lib/utils';
 import { useThemeStore } from '@/store/theme';
 import { DesktopQuotaBar } from './DesktopQuotaBar';
@@ -95,7 +97,17 @@ export default function DesktopShell() {
         listRoles().catch(() => ({ roles: [], dsh: undefined })),
       ]);
       setInboxCount(ib.items?.length ?? 0);
-      const roleRows = rl.roles ?? [];
+      const rawRows = rl.roles ?? [];
+      const bridgeFiltered = dshOnlyRows(
+        rawRows,
+        rawRows.filter((r) => r.source !== 'dsh').map((r) => r.name),
+      );
+      const bridgeDisplayNames = new Set(
+        bridgeFiltered.filter((r) => r.source !== 'dsh').map((r) => shownName(r).trim().toLowerCase()),
+      );
+      const roleRows = bridgeFiltered.filter(
+        (r) => r.source !== 'dsh' || !bridgeDisplayNames.has(shownName(r).trim().toLowerCase()),
+      );
       setRoles(roleRows);
       const anyNotice =
         rl.dsh?.status === 'error' ||

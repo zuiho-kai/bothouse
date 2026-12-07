@@ -6,8 +6,6 @@ import { Card, Button, PageHeader, LoadingState } from '@/components/ui';
 import { getStatus, restartSystem, reloadConfig } from '@/api/status';
 import { listRoles } from '@/api/roles';
 import { shownName } from '@/api/projects';
-import { useThemeStore, type Theme } from '@/store/theme';
-import { cn } from '@/lib/utils';
 import api from '@/api/client';
 import GlobalSettings from './GlobalSettings';
 
@@ -22,19 +20,6 @@ export default function SystemConfig() {
   const [version, setVersion] = useState('');
   const [params] = useSearchParams();
   const isEmbed = params.get('embed') === 'desktop';
-  const theme = useThemeStore((s) => s.theme);
-  const setTheme = useThemeStore((s) => s.setTheme);
-
-  const pickWindowTheme = (next: Theme) => {
-    setTheme(next);
-    try {
-      if (window.parent && window.parent !== window) {
-        window.parent.postMessage({ type: 'bothouse:set-theme', theme: next }, window.location.origin);
-      }
-    } catch {
-      // ignore cross-frame errors
-    }
-  };
 
   const fetchConfig = useCallback(async () => {
     setLoading(true);
@@ -152,39 +137,9 @@ export default function SystemConfig() {
         </div>
       )}
 
-      {/* 全局窗口主题与版本单一归宿（去掉各子页重复的明暗切换按钮与底部常驻版本号噪音） */}
-      <Card className="divide-y divide-hairline p-0">
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5" data-testid="settings-window-theme">
-          <div>
-            <div className="text-[13.5px] font-semibold text-ink">全局窗口主题</div>
-            <div className="mt-0.5 text-xs text-ink-mute">全窗统一同步，去掉各子页重复的明暗按钮</div>
-          </div>
-          <div className="inline-flex rounded-[9px] bg-[#EFECE6] p-0.5 dark:bg-[#222530]">
-            {(
-              [
-                { key: 'yellow' as Theme, active: theme === 'yellow' || theme === 'light', label: '暖石浅色' },
-                { key: 'dark' as Theme, active: theme === 'dark', label: '曜石深色' },
-                { key: 'system' as Theme, active: theme === 'system', label: '随系统' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => pickWindowTheme(opt.key)}
-                aria-pressed={opt.active}
-                className={cn(
-                  'rounded-[7px] px-3 py-1 text-xs font-semibold transition-colors',
-                  opt.active
-                    ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
-                    : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5" data-testid="settings-version-home">
+      {/* 版本号单一归宿（去掉每页页脚常驻版本号噪音；外观主题由下方 GlobalSettings 唯一「外观」卡片统一控制） */}
+      <Card className="px-5 py-3.5" data-testid="settings-version-home">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-[13.5px] font-semibold text-ink">
               当前版本 {version ? (version.startsWith('v') ? version : `v${version}`) : 'bothouse'}
