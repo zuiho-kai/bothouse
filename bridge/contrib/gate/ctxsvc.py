@@ -774,6 +774,20 @@ def _ce_scores(q, docs):
     return None if None in out else out
 
 
+# 按日期降分（wiki_search.decay）原来只管关键词那步，精排和 4B 一重排就没了，旧内容又排回前面（#2476，用户 12-07「2做」）。
+# 只影响推送里的先后，不删、不改 wiki。关掉：GATE_DATE_RANK=off。
+DATE_RANK = os.environ.get("GATE_DATE_RANK", "").strip().lower() not in ("off", "0", "false")
+
+
+def _sigmoid(x):
+    return 1 / (1 + math.exp(-max(-50.0, min(50.0, x))))
+
+
+def _dated(p, line):
+    """相关分（0–1）乘这行的日期系数。"""
+    return p * search.decay(line) if DATE_RANK else p
+
+
 def ce_sort(q, hits, line_of):
     """按精排服务的分给 hits 重排；没开、没答、条数不对都原样返回。这轮精排答没答记进 push.jsonl 的 blk（ce / ce_miss，毫秒）。"""
     if not CE_URL or len(hits) < 2:
@@ -789,7 +803,7 @@ def ce_sort(q, hits, line_of):
         b["ce" if sc is not None else "ce_miss"] = int((time.time() - t0) * 1000)
     if sc is None:
         return hits
-    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -x[0])]
+    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -_dated(_sigmoid(x[0]), line_of(x[1])))]
 
 
 # ---- 先把模型加载好（#2442）：embed_svc 空闲 EMBED_IDLE 秒卸模型，记忆推送又只在会话开场那轮搜，
@@ -867,7 +881,7 @@ def relevant(need, hits, topic, line_of, enough):
     if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的 CE_JUDGE 倍 enough 行（#2449）
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
-            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -t[0])][:int(CE_JUDGE * enough)]
+            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), line_of(t[1])))][:int(CE_JUDGE * enough)]
     keep = []
     for i in range(0, len(hits), RERANK_CHUNK):
         part = hits[i:i + RERANK_CHUNK]
@@ -880,7 +894,7 @@ def relevant(need, hits, topic, line_of, enough):
     with _rr_lock:
         sc = [_rr_memo.get((q, _bare(line_of(h)))) for h in keep]
     if keep and None not in sc:
-        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -x[0])]
+        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -_dated(x[0], line_of(x[1])))]
     return keep
 
 
