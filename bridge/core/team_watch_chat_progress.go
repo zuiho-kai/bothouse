@@ -134,7 +134,8 @@ func (w *handoffWatch) workspaceLatest(key string) (string, time.Time) {
 			}
 		}
 	}
-	if t := firstPlainLine(text); t != "" {
+	// 19:53 a progress line read 「做到哪：NO_REPLY」: a silent-reply marker is not progress.
+	if t := firstPlainLine(stripSilentReply(text)); t != "" {
 		return t, at
 	}
 	if s := plainToolStep(step); s != "" {
@@ -206,6 +207,7 @@ func (s *lastWordsStore) mergeDiskLocked() {
 // remember records the words of session key; the file is written at most once per
 // turnJournalProgressSave (the journal's own progress throttle).
 func (s *lastWordsStore) remember(key, text, step string, at time.Time) {
+	text = stripSilentReply(text) // a NO_REPLY turn keeps what the session said before
 	if s == nil || key == "" || text == "" && step == "" {
 		return
 	}
