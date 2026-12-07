@@ -576,7 +576,8 @@ Options:
       --for <id>           The task board item this message is for. Without -s/--channel the bridge posts it
                            to that task's own chat. With one, a target that is not the task's chat, its forum
                            thread or a workspace is refused. In a workspace, CC_HANDOFF names the task.
-      --cross-channel      Send a task's message to another chat on purpose (skips the check above)
+      --cross-channel      Send a task's message to another chat on purpose (skips the check above);
+                           the lead of that chat is woken for one turn to act on it
       --label <text>       Version label line sent right before each video attachment (repeatable)
       --ask-user           Ask a human to decide/answer: allows @ human mentions on this message (auto-mentions the owner if no <@id> is in the message)
       --experience         Hand work to a personal agent: append related team lessons and ask for 【经验】 lines back

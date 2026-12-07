@@ -530,6 +530,9 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 			engine.recordHumanMention(req.SessionKey, u, req.MentionAssigner)
 		}
 		proactiveSent()
+		if req.CrossChannel && !req.DM {
+			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
+		}
 	}
 
 	if len(req.Audios) > 0 {
