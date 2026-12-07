@@ -360,6 +360,29 @@ def show_section(path, shown_path, ln):
     return f"    ┌ 整节 第 {a}-{b} 行\n" + "\n".join(out)
 
 
+def mix(idx, hits, posts):
+    """wiki 行和论坛帖混排（#2476）：[(分, 是不是帖, 在自己那路的名次, 命中)]，同分 wiki 在前。
+    帖子按精排分排；帖子的来源页也在 wiki 结果里 = 两路都找到，帖子加上那页的 RRF 分（几页都中只加名次最前的一页，来源多的帖子不占便宜）；
+    来源页前面都已出过的帖子不再占位（同 ES collapse）。引擎没给 sources 的帖子只按名次排。
+    64 轮真实查询的三份缓存（~/work/forum-regen-2265/runs/cache_{pre,post,r2273}.json）目标进前 3：只按名次 RRF 37/38/38 → 每页都加分的版本 41/41/42；现在只加一页，没另量。"""
+    def fams(h):
+        return {idx.family(p) if p in idx.desc else p for p in (s.partition("#")[0] for s in h.get("sources") or ())}
+    at = {}
+    for i, h in enumerate(hits):
+        at.setdefault(idx.family(h[0]), i)
+    rows = [(1 / (RRF_K + i + 1), 0, i, h) for i, h in enumerate(hits)]
+    for j, h in enumerate(sorted(posts, key=lambda h: -(h.get("ce") or 0))):
+        rows.append((1 / (RRF_K + j + 1) + max((1 / (RRF_K + at[f] + 1) for f in fams(h) if f in at), default=0), 1, j, h))
+    seen, out = set(), []
+    for r in sorted(rows, key=lambda r: (-r[0], r[1])):
+        f = fams(r[3]) if r[1] else {idx.family(r[3][0])}
+        if r[1] and f and f <= seen:
+            continue
+        seen |= f
+        out.append(r)
+    return out
+
+
 def main():
     args, root = sys.argv[1:], WIKI
     if "--root" in args[:-1]:
@@ -385,8 +408,7 @@ def main():
     if not hits and not posts:
         print("(no hits)")
     shown = "~/" + str(root.relative_to(Path.home())) if root.is_relative_to(Path.home()) else str(root)
-    rows = [(1 / (RRF_K + i + 1), 0, i, h) for i, h in enumerate(hits)] + [(1 / (RRF_K + j + 1), 1, j, h) for j, h in enumerate(posts)]
-    for _, forum, i, h in sorted(rows, key=lambda r: (-r[0], r[1]))[:TOP]:  # 同名次 wiki 在前
+    for _, forum, i, h in mix(idx, hits, posts)[:TOP]:
         if forum:
             names.append(f"【论坛】{h.get('title')}  {h.get('url')}")
             bodies.append(f"▼ 【论坛】{h.get('title')}\n    — {h.get('snippet') or ''}")

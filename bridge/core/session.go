@@ -100,7 +100,10 @@ type TurnCtxSent struct {
 	// Epoch names this agent context to the gate (POST /context "epoch"); the gate keeps what it
 	// already pushed per (key, bot, epoch) and returns only new entries. A new context gets a new
 	// epoch because TurnCtx is dropped with it (11-03: the gate alone decides what was pushed).
-	Epoch          string          `json:"epoch,omitempty"`
+	Epoch string `json:"epoch,omitempty"`
+	// Continued: the chat goes on from an earlier context (full, compacted, resume failed), so the gate
+	// does not take its first message for the opening one (#2488). See next.
+	Continued      bool            `json:"continued,omitempty"`
 	ReferenceSince time.Time       `json:"-"` // deliberately unknown after a bridge restart
 	ReferenceIDs   map[string]bool `json:"-"` // agent output sent by this context only
 	// LeadHandoff is the switch record this agent context already received, and
@@ -206,6 +209,16 @@ func (s *Session) SetLastSeenMsgID(id string) {
 	s.LastSeenMsgID = id
 }
 
+// next is the record for the context that replaces t in the same conversation: nothing sent yet, but
+// if the gate was already asked in t (or before it), the conversation had its opening message.
+// /new and the like make a new Session instead, which starts without a record.
+func (t *TurnCtxSent) next() *TurnCtxSent {
+	if t == nil || (t.Epoch == "" && !t.Continued) {
+		return nil
+	}
+	return &TurnCtxSent{Continued: true}
+}
+
 func (t *TurnCtxSent) clone() *TurnCtxSent {
 	if t == nil {
 		return nil
@@ -245,13 +258,20 @@ func (s *Session) noteContextTokens(tokens int) {
 		s.TurnCtx = &TurnCtxSent{}
 	}
 	if tokens*rulesCompactedRatio < s.TurnCtx.ContextTokens {
-		s.TurnCtx = &TurnCtxSent{}
+		s.TurnCtx = &TurnCtxSent{Continued: s.TurnCtx.next() != nil}
 	}
 	s.TurnCtx.ContextTokens = tokens
 }
 
 // ResetTurnCtx forgets what was sent: the agent's context was compacted or replaced.
 func (s *Session) ResetTurnCtx() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.TurnCtx = s.TurnCtx.next()
+}
+
+// startNewConversation makes the next message count as an opening one (Continued).
+func (s *Session) startNewConversation() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.TurnCtx = nil
@@ -341,7 +361,7 @@ func (s *Session) SetAgentSessionID(id, agentType string) {
 		s.recordPastAgentSessionID()
 	}
 	if id == "" {
-		s.TurnCtx = nil // the next process starts with an empty context
+		s.TurnCtx = s.TurnCtx.next() // the next process starts with an empty context
 	}
 	s.AgentSessionID = id
 	s.AgentType = agentType
