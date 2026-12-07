@@ -66,3 +66,11 @@ func TestWaitOnRestartThatCame(t *testing.T) {
 		t.Fatal("not a restart wait")
 	}
 }
+
+// #2486: the lead is woken in the chat that dispatched the item, not in a deleted old workspace channel.
+func TestLeadChatOfIsTheDispatchChat(t *testing.T) {
+	it := teamTaskBoardItem{ID: 1233, Chat: "discord:chat", own: "discord:goneworkspace"}
+	if got := (&Engine{}).leadChatOf(it); got != "discord:chat" {
+		t.Fatalf("leadChatOf = %q", got)
+	}
+}

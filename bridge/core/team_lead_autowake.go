@@ -249,7 +249,7 @@ func wakeLeadWaits(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		why := firstNonEmpty(it.askTitle(), shortLabel(it.PauseWhy, 60))
 		if chat := e.leadChatOf(it); chat != "" {
 			rows[chat] = append(rows[chat], fmt.Sprintf("- #%d【%s】%s停下：%s", it.ID, teamTaskBoardShort(it), teamTaskBoardAgo(at, now), why))
-			key := fmt.Sprintf("wait:%d@%s%s", it.ID, it.PausedAt, it.Paused)
+			key := fmt.Sprintf("wait:%s:%d@%s%s", chat, it.ID, it.PausedAt, it.Paused)
 			keys[chat] = append(keys[chat], key)
 			if woke, ok := st.StuckWoke[key]; !ok || now.Sub(woke) >= leadWaitEvery {
 				due[chat] = true
@@ -385,7 +385,12 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 
 // leadChatOf: the chat (not a workspace) an item is shown on, where its lead talks with the user.
 func (e *Engine) leadChatOf(it teamTaskBoardItem) string {
-	for _, c := range it.chats() {
+	// The chat that dispatched it first: own can be a past binding's workspace channel, and once that
+	// channel is deleted nothing marks it as one (#2486: #1233, #1520 and #2331 were woken there, 404).
+	for _, c := range append([]string{it.Chat}, it.chats()...) {
+		if c == "" {
+			continue
+		}
 		if _, isWS := e.workspaceOwner(teamChannelID(c)); !isWS {
 			return c
 		}
