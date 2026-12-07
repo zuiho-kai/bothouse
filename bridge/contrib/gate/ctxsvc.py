@@ -743,6 +743,11 @@ def ce_sort(q, hits, line_of):
     """按精排服务的分给 hits 重排；没开、没答、条数不对都原样返回。这轮精排答没答记进 push.jsonl 的 blk（ce / ce_miss，毫秒）。"""
     if not CE_URL or len(hits) < 2:
         return hits
+    b = getattr(_deadline, "blocks", None)
+    if _cold("rerank"):  # 模型没加载好：这轮不等，照关键词顺序（后台在加载，下一轮用上）
+        if b is not None:
+            b["ce_miss"] = "cold"
+        return hits
     t0, sc = time.time(), None
     try:
         wait = min(CE_WAIT, _rerank_wait())
@@ -753,7 +758,6 @@ def ce_sort(q, hits, line_of):
                 sc = json.loads(r.read())["s"]
     except Exception:
         sc = None
-    b = getattr(_deadline, "blocks", None)
     ok = sc is not None and len(sc) == len(hits)
     if b is not None:
         b["ce" if ok else "ce_miss"] = int((time.time() - t0) * 1000)
@@ -800,6 +804,34 @@ def _warm_one(base, body):
 
 
 WARM_WAIT = 60  # 秒：后台等加载，不占这轮预算；来源：#2442 隔离实测两模型从盘上冷读共 4 秒，留足余量
+WARM_ASK = 0.2  # 秒：每轮问「模型加载着没有」最多等这么久；服务只读两个变量就回，本机几毫秒，没答就当冷的
+
+
+def models_ready():
+    """每轮开场问 embed_svc 要用的模型加载着没有（POST /warm wait=false：没加载的它在后台开始加载，立刻回）。
+    #2442 打回：空闲卸载后的首轮在这轮里等加载（两个模型约 2 秒）+ 推理，整块推送超了时限被丢，一条记忆都没推出去。
+    冷的那路这轮直接不用（向量不查、精排不排），照关键词顺序在时限内推，下一轮模型已热。回没加载好的那几路（"embed" / "rerank"）。"""
+    want = {}
+    if CE_URL:
+        want.setdefault(_svc_base(CE_URL), {})["rerank"] = True
+    if vector is not None and getattr(vector, "URL", ""):
+        want.setdefault(_svc_base(vector.URL), {})["embed"] = True
+    cold = set()
+    for base, body in want.items():
+        try:
+            req = urllib.request.Request(base + "/warm", json.dumps(dict(body, wait=False)).encode(),
+                                         {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=WARM_ASK) as r:
+                got = json.loads(r.read())
+        except Exception:  # 服务没起、没答：当冷的，这轮只走关键词
+            got = {}
+        cold |= {k for k in body if got.get(k) is not True}
+    return cold
+
+
+def _cold(name):
+    """这轮 models_ready() 说 name 那路模型没加载好。不在 context() 里调（离线回放、终端 hook）= 不管冷热，照旧调服务。"""
+    return name in (getattr(_deadline, "cold", None) or ())
 
 
 def relevant(need, hits, topic, line_of, enough):
@@ -851,9 +883,10 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     pages, defer = {}, []
 
     def find(n):  # 关键词名单；开了向量一路（GATE_VECTOR）就是关键词+向量 RRF 合并的名单，向量按这轮的话查（同离线实验）
-        if vector is None:
+        if vector is None or _cold("embed"):  # 向量模型没加载好：这轮只走关键词（#2442）
             return idx.search(q, k=n)
-        return [idx.lines[i][:3] for i in vector.rank(idx, root, q, need or q, n)]
+        wait = None if getattr(_deadline, "at", None) is None else _rerank_wait()
+        return [idx.lines[i][:3] for i in vector.rank(idx, root, q, need or q, n, wait)]
     top = CE_POOL if CE_URL else search.TOP  # 开了精排：多拿候选给它重排
     if skip:  # 多取一些，跳掉的行由后面的补上（名额不放宽）
         hits = [h for h in find(top * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
@@ -1180,12 +1213,14 @@ def context(req):
     _deadline.at = time.time() + CONTEXT_BUDGET
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
+    _deadline.cold = None  # 这轮哪路模型没加载好（_context 里 models_ready 填）
     try:
         return _context(req)
     finally:
         _deadline.at = None
         _deadline.rr_ok = False
         _deadline.blocks = None
+        _deadline.cold = None
 
 
 BLOCK_LOG_MS = 50  # 耗时到这个数的块才记进 blk，不刷屏
@@ -1216,14 +1251,15 @@ def _search_start(fn):
     # 搜索自己按「收它的时刻」收尾（重排等多久看 _deadline.at）：给它整轮截止的话，它总比收它的那一刻晚一点，回回被丢（12-02 线上实测 3 次全丢）
     stop = at - SEARCH_MARGIN - 0.05 if at else None
     blocks = getattr(_deadline, "blocks", None)  # 精排答没答（ce_sort 记的 ce / ce_miss）也记进这轮的 blk（#2442）
+    cold = getattr(_deadline, "cold", None)  # 这轮哪路模型没加载好（models_ready）
 
     def run():
-        _deadline.at, _deadline.rr_ok, _deadline.blocks = stop, False, blocks
+        _deadline.at, _deadline.rr_ok, _deadline.blocks, _deadline.cold = stop, False, blocks, cold
         t = time.time()
         try:
             return fn(), int((time.time() - t) * 1000)
         finally:
-            _deadline.at = None
+            _deadline.at, _deadline.cold = None, None
     return _search_pool.submit(run)
 
 
@@ -1262,8 +1298,13 @@ def _context(req):
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     # 每轮都叫一声（#2442）：模型热着时只是把服务的空闲计时清零，频道里有人说话模型就一直在，开新会话那轮不用等冷加载；
-    # 全家安静过 EMBED_IDLE 才卸，之后第一条消息就开始加载（只开场轮叫的话，两次开场隔 5 分钟就冷，12-01–07 开场轮四成四是这样）
-    warm_models()
+    # 全家安静过 EMBED_IDLE 才卸，之后第一条消息就开始加载（只开场轮叫的话，两次开场隔 5 分钟就冷，12-01–07 开场轮四成四是这样）。
+    # 要搜的轮当场问冷热：冷的那路这轮不用，照关键词顺序推（models_ready）；不搜的轮后台叫一声就行
+    if hits:
+        _deadline.cold = models_ready()
+    else:
+        _deadline.cold = None
+        warm_models()
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
     if hits and kq is None and exp_is_user(text) and req.get("sender") != "":

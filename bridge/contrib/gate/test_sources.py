@@ -136,5 +136,53 @@ class Warm(unittest.TestCase):
             ctxsvc.warm_models()
 
 
+class ColdSkip(unittest.TestCase):
+    """#2442 打回：模型没加载好的那轮不等加载，向量不查、精排不排，照关键词顺序推；服务在后台加载。"""
+
+    def _svc(self, got):
+        seen = []
+
+        def fake(req, timeout=None):
+            seen.append((req.full_url, json.loads(req.data), timeout))
+
+            class R:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+                def read(self):
+                    return json.dumps(got).encode()
+            return R()
+        return seen, fake
+
+    def test_ready_asks_without_waiting(self):
+        seen, fake = self._svc({"embed": True, "rerank": False})
+        with patch.object(ctxsvc, "CE_URL", "http://127.0.0.1:9931/rerank"), \
+                patch.object(ctxsvc, "vector", type("V", (), {"URL": "http://127.0.0.1:9931"})), \
+                patch.object(ctxsvc.urllib.request, "urlopen", fake):
+            self.assertEqual(ctxsvc.models_ready(), {"rerank"})
+        self.assertEqual(seen, [("http://127.0.0.1:9931/warm", {"rerank": True, "embed": True, "wait": False}, ctxsvc.WARM_ASK)])
+
+    def test_service_down_counts_as_cold(self):
+        def down(*a, **k):
+            raise OSError("refused")
+        with patch.object(ctxsvc, "CE_URL", "http://127.0.0.1:9931/rerank"), patch.object(ctxsvc, "vector", None), \
+                patch.object(ctxsvc.urllib.request, "urlopen", down):
+            self.assertEqual(ctxsvc.models_ready(), {"rerank"})
+
+    def test_cold_rerank_keeps_keyword_order_without_calling(self):
+        hits = [("a.md", 1, "x"), ("a.md", 2, "y"), ("a.md", 3, "z")]
+        ctxsvc._deadline.cold, ctxsvc._deadline.blocks = {"rerank"}, {}
+        try:
+            with patch.object(ctxsvc, "CE_URL", "http://x/rerank"), \
+                    patch.object(ctxsvc.urllib.request, "urlopen", lambda *a, **k: self.fail("冷的不该叫")):
+                self.assertEqual(ctxsvc.ce_sort("q", hits, lambda h: h[2]), hits)
+            self.assertEqual(ctxsvc._deadline.blocks, {"ce_miss": "cold"})
+        finally:
+            ctxsvc._deadline.cold, ctxsvc._deadline.blocks = None, None
+
+
 if __name__ == "__main__":
     unittest.main()

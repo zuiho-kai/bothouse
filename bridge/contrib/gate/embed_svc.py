@@ -20,7 +20,8 @@ EMBED_IDLE（空闲多少秒卸载模型，0 = 不卸）、EMBED_MAX_MB（进程
     POST /search {"table": 名, "q": 这轮的话, "k": 取前几行}  → {"ready": true, "ids": [键, ...], "model": 名}
                  表还没建完回 {"ready": false}。
     POST /warm   {"embed": true, "rerank": true}  → {"embed": 已加载, "rerank": 已加载, "mem_mb": 进程内存}
-                 先把模型加载好（gate 启动、会话开场时 ctxsvc 调，#2442）：不然空闲卸载后第一轮要等冷加载，超了精排限时就退回关键词顺序。
+                 先把模型加载好（gate 启动时 ctxsvc 调，#2442）：不然空闲卸载后第一轮要等冷加载，超了精排限时就退回关键词顺序。
+                 带 "wait": false 不等：立刻回现在加载着没有，没加载的在后台开始加载（ctxsvc 每轮问一次，冷的这轮就不用向量和精排）。
     POST /rerank {"q": 这轮的话, "docs": [行, ...]}  → {"s": [每行分数, ...], "model": 名}
                  精排（[gate] rerank = true 时 ctxsvc 调）：交叉编码器给候选行打分，ctxsvc 按分重排。
                  模型 EMBED_RERANK_MODEL，默认 BAAI/bge-reranker-v2-m3（#2423 LoCoMo 实测：关键词+向量前 30 → 它重排取前 10，
@@ -106,6 +107,27 @@ def rerank(q, docs):
         del b
         _free()
     return {"s": s, "model": RR_MODEL}
+
+
+_bg_warm = threading.Lock()  # 后台加载一次只起一个
+
+
+def warm_nowait(embed, rr):
+    """立刻回要的模型现在加载着没有；没加载的在后台开始加载（#2442 打回：冷态这轮不能等加载，
+    等了整块推送超时被丢，比不用精排还差）。都加载着就只把空闲计时清零。"""
+    global _used
+    have = {"embed": model is not None, "rerank": rr_model is not None}
+    if (embed and not have["embed"]) or (rr and not have["rerank"]):
+        if _bg_warm.acquire(blocking=False):
+            def run():
+                try:
+                    warm(embed, rr)
+                finally:
+                    _bg_warm.release()
+            threading.Thread(target=run, daemon=True).start()
+    else:
+        _used = time.time()
+    return have
 
 
 def warm(embed, rr):
@@ -242,7 +264,7 @@ class H(BaseHTTPRequestHandler):
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
             if self.path == "/warm":
-                out = warm(bool(req.get("embed")), bool(req.get("rerank")))
+                out = (warm if req.get("wait", True) else warm_nowait)(bool(req.get("embed")), bool(req.get("rerank")))
             elif self.path == "/rerank":
                 out = rerank(str(req.get("q") or ""), [str(d) for d in req.get("docs") or ()])
             elif self.path == "/sync":
