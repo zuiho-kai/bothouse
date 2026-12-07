@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>BotHouse · 群聊 AI 团队</title>
+<meta name="application-name" content="BotHouse · 群聊 AI 团队">
+<meta name="description" content="把本机的 Claude Code、Codex、Gemini 等编程助手拉进飞书、Discord、QQ、Telegram 群里，像同事一样分工干活。打开即在本机启动 BotHouse，并直接显示它的网页管理台和安装向导；配置和数据存在这个应用自己的目录里，关掉应用就停。">
+<meta name="application-version" content="0.1.0">
+<link rel="icon" href="assets/app-icon.png">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 15px/1.6 -apple-system, "PingFang SC", sans-serif; margin: 0; display: grid; place-items: center; min-height: 100vh; background: #fafafa; color: #222; }
+  .box { max-width: 520px; padding: 32px; text-align: center; }
+  img { width: 64px; height: 64px; }
+  pre { text-align: left; background: #f0f0f0; padding: 12px; border-radius: 8px; white-space: pre-wrap; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <img src="assets/app-icon.png" alt="">
+  <h2 id="title">正在启动 BotHouse…</h2>
+  <p id="detail">第一次启动要几秒钟。</p>
+  <pre id="log" hidden></pre>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+async function poll() {
+  let s;
+  try { s = await (await fetch('/_bothouse/state', { cache: 'no-store' })).json(); }
+  catch (e) { setTimeout(poll, 1000); return; }
+  if (s.state === 'ready') { location.replace(s.open_path); return; }
+  if (s.state === 'missing') {
+    $('title').textContent = '这台电脑还没装 BotHouse';
+    $('detail').textContent = '在终端运行下面这条命令安装，装好后在应用市场里停止再启动本应用。';
+    $('log').hidden = false;
+    $('log').textContent = s.install;
+    return;
+  }
+  if (s.state === 'failed') {
+    $('title').textContent = 'BotHouse 没起来';
+    $('detail').textContent = s.detail || '';
+    $('log').hidden = false;
+    $('log').textContent = s.log_tail || '';
+    return;
+  }
+  setTimeout(poll, 800);
+}
+poll();
+</script>
+</body>
+</html>
