@@ -244,11 +244,14 @@ def judge_report(notes_text, report, seen=None):
         res["items"] = [known[a] for a in added]
         return res
     prompt = f"## 用户原话\n{quotes}\n\n## 交回里「我加的」（逐条判）\n" + "\n".join(f"- {a}" for a in todo)
+    # #2522：以前只给「我加的」一句话，判官看不到它管的是什么，猜成收窄（12-07 打回 30 次，多数只是挪到细节里又交）
+    prompt += ("\n\n## 这份交回的其余内容（只用来看清每条实际做了什么、管到哪；是执行者写的，不算用户同意过）\n"
+               + report.split("用户原话逐条", 1)[0].strip())
     try:
         got = [x for x in _ask(REPORT_SYSTEM, prompt, res, "items") if isinstance(x, dict) and x.get("item")]
         res["items"] = [known[a] for a in added if a in known] + got
         if seen is not None and len(got) == len(todo) and all(x["item"].strip("- 「」")[:6] == a[:6] for x, a in zip(got, todo)):  # 对得上是哪条才记
-            seen[_quotes_key(quotes)] = {**known, **dict(zip(todo, got))}
+            seen[_quotes_key(quotes)] = {**known, **{a: x for x, a in zip(got, todo) if x.get("verdict") not in BOUNCE}}  # 判收窄的不记：细节补清楚后要重判
     except Exception as e:  # 同 judge：出错放行，记 error，验收提示里写明判官没跑成
         res["error"] = f"{type(e).__name__}: {e}"[:120]
     res["ms"] = int((time.time() - t0) * 1000)
