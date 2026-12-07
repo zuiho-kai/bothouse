@@ -493,9 +493,31 @@ def append_skeleton(path, nid):
         return False
 
 
-# 交出去到工作区开工之间的延迟：只留给交活脚本记完「这份交接交给了谁」（record_last、兜底定时，一两秒）。
-# 原先写死一分钟，工作区空着也干等，白白拖慢调度。
-KICKOFF_DELAY = "5s"
+# 交出去到工作区开工之间的延迟。原先 5 秒是留给交活脚本在叫醒之后记「这份交接交给了谁」（record_last）；
+# 现在 record_last 挪到叫醒之前（叫醒失败按 restore_last 撤回），工作区一开轮就读得到，不用再等（#2504）。
+# 桥的定时器只收正数时长（core/timer.go ParseDelayOrTime），写最小的 1 毫秒。
+KICKOFF_DELAY = "1ms"
+
+
+def snapshot_last():
+    """叫醒前先记交接（record_last），叫醒失败要原样撤回：先留一份改前的内容（None＝原来没有这个文件）。"""
+    try:
+        return _team.LAST.read_bytes()
+    except OSError:
+        return None
+
+
+def restore_last(snap):
+    """叫醒失败：把最近一次交接的记录退回改前，不留一条指向没叫醒的工作区的记录。"""
+    try:
+        if snap is None:
+            _team.LAST.unlink(missing_ok=True)
+        else:
+            tmp = _team.LAST.with_suffix(".restore.tmp")
+            tmp.write_bytes(snap)
+            os.replace(tmp, _team.LAST)
+    except OSError as e:
+        print(f"ws-handoff: 最近交接记录没撤回（{e}）", file=sys.stderr)
 
 
 def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=None, project=None, chat=None):
@@ -687,9 +709,12 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False, reroute
     register_refs(nid)
     # 交活指定过模型的活接回、续做时照它再切：新认领的工作区放回时已换回它自己的模型
     why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project, behind_turn=True)
+    snap = snapshot_last()
+    record_last(path, ws, task, chat, nid, project)  # 叫醒前记好，工作区一开轮就读得到（KICKOFF_DELAY）
     r = (subprocess.run(timer_cmd(ws, path, task, nid, answer, project, chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(previous.get('model'), previous.get('effort'))} 没切成：{why}"))
     if r.returncode != 0:
+        restore_last(snap)
         # 没叫醒：工作区放回、任务板整条退回改前（原先只放工作区，板停在「已交接」绑着那个工作区）
         parked = board._park_once(cc_bin(), ws, parent)
         back = board.restore(previous) if previous else False
@@ -700,7 +725,6 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False, reroute
             print(msg, file=sys.stderr)
             sys.exit(EXIT_CONFIG)
         sys.exit(msg)
-    record_last(path, ws, task, chat, nid, project)
     md = _model.label(previous.get("model"), previous.get("effort"))
     print(f"ws-handoff: #{nid} 交给 {name}" + (f"，模型 {md}" if md else ""), file=sys.stderr)
 
@@ -1061,10 +1085,13 @@ def main(argv):
         board.set_model(nid, model, effort)
         why = _model.apply(key, model, effort, behind_turn=True)
     lap("切模型")
+    snap = snapshot_last()
+    record_last(path, ws, task, chat, nid)  # 叫醒前记好，工作区一开轮就读得到（KICKOFF_DELAY）
     r = (subprocess.run(timer_cmd(ws, path, task, nid, chat=chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(model, effort)} 没切成：{why}"))
     lap("叫醒工作区（timer add）")
     if r.returncode != 0:
+        restore_last(snap)
         # 叫醒失败：撤掉刚上的板和刚 claim 的那一件交接（只放这一件，同 board pause 的 park），不留给看门判无进展
         # _park_once 返回 None（桥没响应、拒绝或出错）时交接还记在桥里，不能说撤掉了
         board.unadd(nid)
@@ -1081,7 +1108,6 @@ def main(argv):
                      f"任务板已撤，交接没放回（{reason}），桥恢复后跑 workspace park --session-key {key} --chat {parent}")
         sys.exit(f"ws-handoff: timer add 失败（已撤掉任务板 #{nid} 和这件交接）：{why}")
     recall_bg(path, key, nid)
-    record_last(path, ws, task, chat, nid)
     print(f"ws-handoff: 任务板 #{nid}" + (f"，模型 {_model.label(model, effort)}" if model else ""), file=sys.stderr)
     print((r.stdout.strip().splitlines() or [""])[0])  # cc-connect 第一行就是 timer id
     # 交出后主角色就收手：G27 实测里没有这句时，主角色在本轮 sleep 50 秒查任务板等工作区，聊天频道被占 8–11 分钟
