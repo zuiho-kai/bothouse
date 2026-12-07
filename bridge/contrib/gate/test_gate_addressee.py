@@ -693,19 +693,26 @@ allow_from = "*"
         finally:
             g.addr_task = old
 
-    def test_recent_messages_names(self):  # 用户按 allow_from 认；bot 按团队文件 id 认，没写 id 的按用户名
+    def test_recent_messages_names(self):  # 用户按 allow_from 认；bot 按团队文件 id 认，外部 bot 也保留并区分
         g = self.g
         data = [{"content": "做吧", "author": {"id": "42"}, "timestamp": "2026-10-23T01:00:00.123+00:00"},
                 {"content": "路过", "author": {"id": "77", "username": "路人"}},
                 {"content": "好了", "author": {"id": "1003", "bot": True}, "mentions": [{"id": "9", "username": "码农", "bot": True}]},
-                {"content": "?", "author": {"id": "8", "bot": True, "username": "别家bot"}}]
+                {"content": "?", "author": {"id": "8", "bot": True, "username": "别家bot"}},
+                {"content": "请问", "author": {"id": "42"},
+                 "referenced_message": {"author": {"id": "8", "bot": True, "username": "别家bot"}},
+                 "mentions": [{"id": "8", "bot": True, "username": "别家bot"}]}]
         old = g._discord_get
         g._discord_get = lambda path: data
         try:
             out = g.recent_messages(CHAT, 10)
         finally:
             g._discord_get = old
-        self.assertEqual([(w, to, t) for _, w, to, t in out], [(None, [], "做吧"), ("路人", [], "路过"), ("analyst", ["coder"], "好了")])
+        self.assertEqual([(w, to, t) for _, w, to, t in out],
+                         [(None, [], "做吧"), ("路人", [], "路过"), ("analyst", ["coder"], "好了"),
+                          ("别家bot", [], "?"), (None, ["别家bot"], "请问")])
+        self.assertTrue(isinstance(out[3][1], g._ExternalBot))
+        self.assertTrue(isinstance(out[4][2][0], g._ExternalBot))
 
 
 class CoMention(unittest.TestCase):
@@ -848,6 +855,191 @@ class PromptTemplates(unittest.TestCase):
         self.assertIn("你是群聊里「C酱」", g2.tasks["cj"].prompt)
         self.assertIn("群里还有C。", g2.tasks["cj"].prompt)
         self.assertIn("\nC 回复：用户在等C酱回话", g2.tasks["cj"].prompt)
+
+
+class ExternalBotRouting(Base):
+    """非团队外部 AI 在群内发言或被用户点名后，门闸应保留上下文并在追问时静默放行，不抢答。"""
+
+    def test_external_bot_history_and_other_option_keep_all_team_silent(self):
+        ext = gate._ExternalBot("外部助手")
+        self.history([(10, ext, [], "我先帮你查一下"), (20, None, [ext], "看看这个问题"), (300, "", [], "我之前做完了")])
+        seen = []
+        other_idx = len(gate.lead.KEYS) + 1  # ADDR_OTHER
+
+        def score(text, **k):
+            seen.append(text)
+            return SC(other_idx, len(gate.lead.KEYS) + 2)
+
+        gate.addr_task = types.SimpleNamespace(score=score)
+        r = self.all_route("为什么还会这样？")
+        self.assertEqual(set(r.values()), {"context"}, r)
+        self.assertEqual(len(seen), 1)
+        self.assertIn("外部AI「外部助手」", seen[0])
+        self.assertIn("最后一位说话的 AI：外部AI「外部助手」", seen[0])
+        self.assertNotIn("最后一位说话的 AI：协调员", seen[0])
+
+    def test_external_bot_addressed_by_user_supersedes_older_team_turn_on_timeout(self):
+        ext = gate._ExternalBot("外部助手")
+        gate._talk[CHAT] = ("", time.time() - 120)
+        self.history([(10, None, [ext], "思考下怎么协作"), (120, "", [], "之前做完了")])
+        self.jev_timeout(lead_key="")
+        r = self.route_plain("需不需要加白名单？")
+        self.assertEqual({b: v[0] for b, v in r.items()}, {b: "context" for b in gate.lead.KEYS})
+
+    def test_burst_calling_team_member_still_replies_when_tail_is_external(self):
+        ext = gate._ExternalBot("外部助手")
+        self.history([(10, ext, [], "好的")])
+        other_idx = len(gate.lead.KEYS) + 1
+        gate.addr_task = types.SimpleNamespace(score=lambda *a, **k: SC(other_idx, len(gate.lead.KEYS) + 2))
+        self.clear()
+        a, why, _ = gate.route({"content": "看下\n接着问外部", "mentioned": True, "session_key": CHAT,
+                                "parts": [{"content": "看下", "mentioned": True}, {"content": "接着问外部", "mentioned": False}]}, "coder")
+        self.assertEqual(a, "reply", why)
+        self.clear()
+        a2, why2, _ = gate.route({"content": "码农，看下\n接着问外部", "mentioned": False, "session_key": CHAT,
+                                  "parts": [{"content": "码农，看下", "mentioned": False}, {"content": "接着问外部", "mentioned": False}]}, "coder")
+        self.assertEqual(a2, "reply", why2)
+
+
+class DiscordProxyAndTimeout(unittest.TestCase):
+    """_discord_get_sync 应读取 Discord 代理或环境代理，并在重连时受剩余 DISCORD_DEADLINE 约束。"""
+
+    def test_proxy_from_discord_options_and_tunnel(self):
+        import socket
+        toml = """
+[[projects]]
+name = "coordinator"
+[[projects.platforms]]
+type = "discord"
+[projects.platforms.options]
+token = "bot-tok"
+proxy = "http://127.0.0.1:{port}"
+proxy_username = "u1"
+proxy_password = "p1"
+"""
+        srv = socket.socket()
+        srv.settimeout(3)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        seen = []
+
+        def serve():
+            c, _ = srv.accept()
+            seen.append(c.recv(2048).decode("utf-8", "replace"))
+            c.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            c.close()
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        saved = {m: sys.modules.get(m) for m in ("gate", "lead", "ctxsvc")}
+        try:
+            g = load_gate(config_toml=toml.format(port=port))
+            self.assertEqual(g._discord_proxy(), f"http://u1:p1@127.0.0.1:{port}")
+            self.assertIsNone(g._discord_get_sync("/channels/1/messages?limit=1"))
+        finally:
+            t.join(2)
+            srv.close()
+            for m, mod in saved.items():
+                if mod is None:
+                    sys.modules.pop(m, None)
+                else:
+                    sys.modules[m] = mod
+        self.assertEqual(len(seen), 1)
+        self.assertIn("CONNECT discord.com:443 HTTP/1.1", seen[0])
+        self.assertIn("Proxy-Authorization: Basic ", seen[0])
+
+    def test_proxy_from_env_and_no_proxy_bypass(self):
+        old_https = os.environ.get("HTTPS_PROXY")
+        old_no = os.environ.get("NO_PROXY")
+        saved = {m: sys.modules.get(m) for m in ("gate", "lead", "ctxsvc")}
+        try:
+            os.environ["HTTPS_PROXY"] = "http://127.0.0.1:7897"
+            os.environ["NO_PROXY"] = "localhost,127.0.0.1"
+            g = load_gate(config_toml="")
+            self.assertEqual(g._discord_proxy(), "http://127.0.0.1:7897")
+            os.environ["NO_PROXY"] = "discord.com"
+            self.assertEqual(g._discord_proxy(), "")
+        finally:
+            if old_https is None:
+                os.environ.pop("HTTPS_PROXY", None)
+            else:
+                os.environ["HTTPS_PROXY"] = old_https
+            if old_no is None:
+                os.environ.pop("NO_PROXY", None)
+            else:
+                os.environ["NO_PROXY"] = old_no
+            for m, mod in saved.items():
+                if mod is None:
+                    sys.modules.pop(m, None)
+                else:
+                    sys.modules[m] = mod
+
+    def test_socks5_tunnel_handshake_and_error(self):
+        import socket
+        srv = socket.socket()
+        srv.settimeout(3)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        seen = []
+
+        def serve():
+            c, _ = srv.accept()
+            seen.append(c.recv(64))
+            c.sendall(b"\x05\x00")
+            seen.append(c.recv(64))
+            c.sendall(b"\x05\x01\x00\x01\x00\x00\x00\x00\x00\x00")  # general SOCKS failure
+            c.close()
+
+        t = threading.Thread(target=serve, daemon=True)
+        t.start()
+        try:
+            with self.assertRaises(OSError):
+                gate._open_discord_conn(f"socks5://127.0.0.1:{port}", 2.0)
+        finally:
+            t.join(2)
+            srv.close()
+        self.assertEqual(seen[0], b"\x05\x01\x00")
+        self.assertEqual(seen[1], b"\x05\x01\x00\x03\x0bdiscord.com\x01\xbb")
+
+    def test_retry_does_not_exceed_discord_deadline(self):
+        old_deadline = gate.DISCORD_DEADLINE
+        old_open = gate._open_discord_conn
+        old_tok = gate._dc["token"]
+        old_conn = gate._dc["conn"]
+        old_proxy = gate._dc["proxy"]
+        gate.DISCORD_DEADLINE = 0.25
+        gate._dc["token"] = "tok"
+        gate._dc["proxy"] = ""
+
+        class SlowStaleConn:
+            sock = None
+            timeout = 0.25
+
+            def request(self, *a, **k):
+                time.sleep(0.22)
+                raise ConnectionResetError("stale")
+
+            def close(self):
+                pass
+
+        gate._dc["conn"] = SlowStaleConn()
+        opened = []
+        gate._open_discord_conn = lambda proxy, timeout: opened.append(timeout) or SlowStaleConn()
+        try:
+            t0 = time.monotonic()
+            res = gate._discord_get_sync("/channels/1/messages?limit=1")
+            elapsed = time.monotonic() - t0
+        finally:
+            gate.DISCORD_DEADLINE = old_deadline
+            gate._open_discord_conn = old_open
+            gate._dc["token"] = old_tok
+            gate._dc["conn"] = old_conn
+            gate._dc["proxy"] = old_proxy
+        self.assertIsNone(res)
+        self.assertLess(elapsed, 0.35)
+        self.assertEqual(opened, [])
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ sub（/decide?bot=<key>）听群里每句话，但只在被 @ 时回；没 @ 时
 没 @、没回复、没点名的用户消息先过 addressee：jev 读频道最近几条判是说给谁的，只有她按主角色的规则接，
 判不出就接着用户正在说话的那位，再没有才归主角色（见下面「没 @ 的消息该归谁」一节）。
 """
-import http.client, json, os, re, threading, time, urllib.parse
+import base64, http.client, json, os, re, socket, ssl, threading, time, urllib.parse, urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -344,22 +344,27 @@ TEAM_DIR = _team_dir()
 USER_IDS = _user_ids()
 BOT_BY_ID = {i: k for k, i in lead.ID.items()}
 
-ADDR_PROMPT = """群里有用户和 {n} 个 AI 成员：{names}。用户刚发了一条消息，没有 @ 谁，没有回复谁的消息，开头也没叫名字。
+ADDR_PROMPT = """群里有用户、{n} 个本团队 AI 成员（{names}），有时还有外部 AI 或其他群友。用户刚发了一条消息，没有 @ 谁，没有回复谁的消息，开头也没叫名字。
 根据最近的聊天、本频道谁刚干完活，判断这条消息是说给谁的：
 {options}
-{unsure} 看不出：和最近的聊天接不上，或者是对大家说的
-用户常接着刚跟他说话的那位往下说：同意、追问、补要求、让她去做、评价她刚发的东西。
+{unsure} 看不出：新话题、和最近的聊天接不上，或者是对本团队大家说的
+{other} 外部AI或他人：在接着跟群里非本团队成员（标记为「外部AI…」或其他人）说话，本团队成员都不应插话
+规则：
+- 用户常接着最后一位说话或被叫的对象往下说（同意、追问、补要求、让它去做、评价刚发的内容）。
+- 只有名单里的 {names} 才是本团队成员；凡是「外部AI…」或不在名单里的角色，都不属于本团队。如果最近聊天里是用户在和外部AI对话或刚由外部AI回话，这里接话仍应选 {other}，不要改选本团队成员。
 只答一个字母。
 
 """
-ADDR_SUFFIX = "最近的聊天（旧→新）：\n{history}\n本频道队友：\n{team}\n{last}用户刚发：「{msg}」\n\n判断（{choices} / {unsure} 看不出）："
+ADDR_SUFFIX = "最近的聊天（旧→新）：\n{history}\n本频道队友：\n{team}\n{last}用户刚发：「{msg}」\n\n判断（{choices} / {unsure} 看不出 / {other} 外部AI或他人）："
 # {last}「最后一位说话的 AI」：不写时模型偏向主角色，8 个情景对 6 个；写上 8 个全对（本机 gate 2026-10-22 实测）
-ADDR_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXY"[:len(lead.KEYS)]  # 顺序 = lead.KEYS（主角色在前）；下一个字母 = 看不出
+ADDR_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXY"[:len(lead.KEYS)]  # 顺序 = lead.KEYS（主角色在前）；接着是 看不出、外部AI或他人
 ADDR_UNSURE = chr(ord("A") + len(lead.KEYS))
+ADDR_OTHER = chr(ord("A") + len(lead.KEYS) + 1)
+ADDR_EXTERNAL = object()  # 判给外部 AI 或其他人：全员（含主角色）只收上下文，不回复
 addr_task = scorer.prepare(
-    ADDR_PROMPT.format(n=len(lead.KEYS), names="、".join(lead.NAME[k] for k in lead.KEYS), unsure=ADDR_UNSURE,
+    ADDR_PROMPT.format(n=len(lead.KEYS), names="、".join(lead.NAME[k] for k in lead.KEYS), unsure=ADDR_UNSURE, other=ADDR_OTHER,
                        options="\n".join(f"{ADDR_LETTERS[i]} {lead.NAME[k]}" for i, k in enumerate(lead.KEYS))),
-    options=list(ADDR_LETTERS) + [ADDR_UNSURE], prefill="答案：")
+    options=list(ADDR_LETTERS) + [ADDR_UNSURE, ADDR_OTHER], prefill="答案：")
 ADDR_HISTORY = 6      # 来源：用户原话「最近几条」；条数沿用 judge 的 buffered[-6:]（本机 gate 同值）
 ADDR_MSG_CHARS = 100  # 来源：沿用本机 gate 同值。每条只截开头：6 条聊天 + 队友 + 本条要塞进本机打分器 2048 token 上限（scorer.py）
 # cc-connect 只等 gate gate_timeout_ms（默认 3000ms），超时各 bot 按 gate_fallback 兜底：拉历史总共最多给一半，剩下的给打分
@@ -376,8 +381,12 @@ _addr_cache = {}  # (频道, 本条原文) → [建立时刻, Event, 结果, 正
 # 用户在本频道正跟谁说话：最近一条用户消息落到谁头上（被 @、回复她、点名、或她接了没 @ 的话）
 _talk = {}  # 频道 → (成员 key, 时刻)
 _addr_lock = threading.Lock()
-_dc = {"conn": None, "token": None}
+_dc = {"conn": None, "proxy": "", "token": None}
 _dc_lock = threading.Lock()
+
+
+class _ExternalBot(str):
+    """外部 AI 展示名（非本团队成员）：和普通群友名字区分，供历史标注与路由识别。"""
 
 
 def _chat(key):
@@ -410,6 +419,89 @@ def _discord_token():
     return _dc["token"] or ""
 
 
+def _discord_proxy():
+    """Discord 代理 URL：优先读 config.toml discord options.proxy，否则读环境变量/系统代理（遵循 NO_PROXY）。"""
+    for o in _discord_opts():
+        raw = os.path.expandvars(str(o.get("proxy") or "")).strip()
+        if not raw or "${" in raw:
+            continue
+        u = urllib.parse.urlsplit(raw)
+        if not u.hostname:
+            continue
+        if not u.username:
+            user = os.path.expandvars(str(o.get("proxy_username") or "")).strip()
+            pwd = os.path.expandvars(str(o.get("proxy_password") or "")).strip()
+            if user and "${" not in user:
+                auth = urllib.parse.quote(user, safe="")
+                if pwd and "${" not in pwd:
+                    auth += ":" + urllib.parse.quote(pwd, safe="")
+                hostport = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+                if u.port:
+                    hostport += f":{u.port}"
+                u = u._replace(netloc=f"{auth}@{hostport}")
+        return u.geturl()
+    if urllib.request.proxy_bypass("discord.com"):
+        return ""
+    proxies = urllib.request.getproxies()
+    return proxies.get("https") or proxies.get("all") or proxies.get("http") or ""
+
+
+def _socks5_connect(host, port, user, pwd, timeout):
+    """标准库实现 SOCKS5 CONNECT 隧道到 discord.com:443，再包一层 TLS。"""
+    sock = socket.create_connection((host, port), timeout=timeout)
+    try:
+        methods = b"\x00\x02" if user is not None else b"\x00"
+        sock.sendall(bytes([5, len(methods)]) + methods)
+        rep = sock.recv(2)
+        if len(rep) < 2 or rep[0] != 5 or rep[1] == 0xFF:
+            raise OSError("socks5 greeting failed")
+        if rep[1] == 2:
+            ub, pb = (user or "").encode(), (pwd or "").encode()
+            sock.sendall(bytes([1, len(ub)]) + ub + bytes([len(pb)]) + pb)
+            auth = sock.recv(2)
+            if len(auth) < 2 or auth[1] != 0:
+                raise OSError("socks5 auth failed")
+        sock.sendall(b"\x05\x01\x00\x03\x0bdiscord.com\x01\xbb")
+        hdr = sock.recv(4)
+        if len(hdr) < 4 or hdr[1] != 0:
+            raise OSError(f"socks5 connect failed: {hdr[1] if len(hdr) > 1 else 'eof'}")
+        atyp = hdr[3]
+        if atyp == 1:
+            sock.recv(4 + 2)
+        elif atyp == 3:
+            ln = sock.recv(1)
+            if ln:
+                sock.recv(ln[0] + 2)
+        elif atyp == 4:
+            sock.recv(16 + 2)
+        return ssl.create_default_context().wrap_socket(sock, server_hostname="discord.com")
+    except Exception:
+        sock.close()
+        raise
+
+
+def _open_discord_conn(proxy, timeout):
+    if not proxy:
+        return http.client.HTTPSConnection("discord.com", timeout=timeout)
+    u = urllib.parse.urlsplit(proxy)
+    scheme = u.scheme.lower()
+    if scheme in ("socks5", "socks5h"):
+        conn = http.client.HTTPSConnection("discord.com", timeout=timeout)
+        user = urllib.parse.unquote(u.username) if u.username is not None else None
+        pwd = urllib.parse.unquote(u.password or "") if u.username is not None else None
+        conn.sock = _socks5_connect(u.hostname, u.port or 1080, user, pwd, timeout)
+        return conn
+    if scheme in ("http", "https"):
+        conn = http.client.HTTPSConnection(u.hostname, u.port or (443 if scheme == "https" else 80), timeout=timeout)
+        headers = {}
+        if u.username is not None:
+            cred = f"{urllib.parse.unquote(u.username)}:{urllib.parse.unquote(u.password or '')}".encode()
+            headers["Proxy-Authorization"] = "Basic " + base64.b64encode(cred).decode("ascii")
+        conn.set_tunnel("discord.com", 443, headers=headers or None)
+        return conn
+    return http.client.HTTPSConnection("discord.com", timeout=timeout)
+
+
 def _discord_get(path):
     """GET discord.com/api/v10<path>，总共最多等 DISCORD_DEADLINE 秒；超时或失败返回 None。"""
     box = {}
@@ -421,27 +513,67 @@ def _discord_get(path):
 
 def _discord_get_sync(path):
     """复用一条 HTTPS 连接（每次新建连接实测 0.7–2.5s，复用 0.4s，本机 gate 2026-10-22）。"""
+    deadline = time.monotonic() + DISCORD_DEADLINE
     tok = _discord_token()
     if not tok or not _dc_lock.acquire(timeout=DISCORD_DEADLINE):
         return None
     try:
+        proxy = _discord_proxy()
+        if proxy != _dc.get("proxy"):
+            if _dc["conn"] is not None:
+                try:
+                    _dc["conn"].close()
+                except Exception:
+                    pass
+                _dc["conn"] = None
+            _dc["proxy"] = proxy
         for attempt in (0, 1):  # 复用的连接可能已被对面关掉：换新连接再试一次
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return None
             fresh = _dc["conn"] is None
             if fresh:
-                _dc["conn"] = http.client.HTTPSConnection("discord.com", timeout=DISCORD_DEADLINE)
+                _dc["conn"] = _open_discord_conn(proxy, rem)
+            else:
+                _dc["conn"].timeout = rem
+                if getattr(_dc["conn"], "sock", None) is not None:
+                    _dc["conn"].sock.settimeout(rem)
             try:
                 _dc["conn"].request("GET", "/api/v10" + path, headers={"Authorization": "Bot " + tok, "User-Agent": "DiscordBot (bothouse-gate, 1)"})
                 r = _dc["conn"].getresponse()
                 body = r.read()
                 return json.loads(body) if r.status == 200 else None
             except Exception:
-                _dc["conn"].close()
+                try:
+                    _dc["conn"].close()
+                except Exception:
+                    pass
                 _dc["conn"] = None
                 if fresh:
                     return None
     finally:
         _dc_lock.release()
     return None
+
+
+def _discord_prewarm():
+    """启动时预建立到 Discord 的连接（走配置的代理），避免首条消息撞冷握手超时。"""
+    if not _discord_token():
+        return
+    if not _dc_lock.acquire(timeout=DISCORD_DEADLINE):
+        return
+    try:
+        if _dc["conn"] is None:
+            proxy = _discord_proxy()
+            _dc["proxy"] = proxy
+            conn = _open_discord_conn(proxy, DISCORD_DEADLINE)
+            if conn.sock is None:
+                conn.connect()
+            _dc["conn"] = conn
+    except Exception:
+        _dc["conn"] = None
+    finally:
+        _dc_lock.release()
 
 
 def _bot_key(user):
@@ -473,13 +605,15 @@ def recent_messages(chat, limit):
         if a.get("bot"):
             who = _bot_key(a)
             if who is None:
-                continue
+                who = _ExternalBot(a.get("global_name") or a.get("username") or "外部AI")
         else:
             who = None if USER_IDS is None or a.get("id") in USER_IDS else (a.get("global_name") or a.get("username") or "某人")
         to = []
         ref = (m.get("referenced_message") or {}).get("author")
         for u in ([ref] if ref else []) + list(m.get("mentions") or []):
             k = _bot_key(u)
+            if k is None and u.get("bot"):
+                k = _ExternalBot(u.get("global_name") or u.get("username") or "外部AI")
             if k is not None and k not in to:
                 to.append(k)
         t = _ts(m.get("timestamp"))
@@ -575,6 +709,14 @@ def _called_in_burst(req, bot):
     return any(user_addressed({"content": p.get("content") or "", "mentioned": p.get("mentioned")}, bot) for p in parts)
 
 
+def _actor_label(x):
+    if x is None:
+        return "用户"
+    if isinstance(x, _ExternalBot):
+        return f"外部AI「{x}」"
+    return lead.NAME.get(x, x)
+
+
 def _judge_addressee(chat, msg, msgs=None, talking=None, now=None):
     """talking：正在对话的成员（_talking 的结果）。拉不到历史时把它作为「最后一位说话的 AI」喂给 jev，仍由 jev 判。"""
     if msgs is None:
@@ -586,20 +728,39 @@ def _judge_addressee(chat, msg, msgs=None, talking=None, now=None):
             break
     hist = []
     for ago, who, to, text in reversed(msgs[:ADDR_HISTORY]):
-        name = "用户" if who is None else lead.NAME.get(who, who)
-        tail = f"（对{'、'.join(lead.NAME[t] for t in to)}说）" if to else ""
+        name = _actor_label(who)
+        tail = f"（对{'、'.join(_actor_label(t) for t in to)}说）" if to else ""
         text = re.sub(r"\s+", " ", text)[:ADDR_MSG_CHARS]
         hist.append(f"- {_ago(ago)} {name}{tail}：{text}")
-    last = next((f"最后一位说话的 AI：{lead.NAME[w]}（{_ago(a)}）\n" for a, w, _, _ in msgs[:ADDR_HISTORY] if w in lead.NAME), "")
-    if not last and talking is not None:  # 拉不到历史（Discord 超时 / 没 token）：用本进程记下的对话对象
+    last = ""
+    for a, w, to, _ in msgs[:ADDR_HISTORY]:
+        if isinstance(w, _ExternalBot):
+            last = f"最后一位说话的 AI：{_actor_label(w)}（{_ago(a)}，非本团队成员）\n"
+            break
+        if w in lead.NAME:
+            last = f"最后一位说话的 AI：{lead.NAME[w]}（{_ago(a)}）\n"
+            break
+        if w is None and to:
+            ext_tos = [t for t in to if isinstance(t, _ExternalBot)]
+            team_tos = [t for t in to if t in lead.NAME]
+            if ext_tos and not team_tos:
+                last = f"最后一位被叫的 AI：{_actor_label(ext_tos[0])}（{_ago(a)}，非本团队成员）\n"
+                break
+            if team_tos:
+                break
+    if not last and talking is ADDR_EXTERNAL:
+        last = "最后一位说话的 AI：外部AI（非本团队成员）\n"
+    elif not last and talking is not None:  # 拉不到历史（Discord 超时 / 没 token）：用本进程记下的对话对象
         at = _talk.get(chat, (None, 0))[1] if _talk.get(chat, (None,))[0] == talking else 0
         last = f"最后一位说话的 AI：{lead.NAME[talking]}" + (f"（{_ago((now or time.time()) - at)}）" if at else "") + "\n"
     team = team_recent(chat)
     if not hist and not team and not last:
         return None, "没有上下文", None
     sc = addr_task.score(ADDR_SUFFIX.format(history="\n".join(hist) or "（拉不到）", team="\n".join(team) or "（没人在本频道干活）",
-                                            last=last, msg=msg[:500], unsure=ADDR_UNSURE,
+                                            last=last, msg=msg[:500], unsure=ADDR_UNSURE, other=ADDR_OTHER,
                                             choices=" / ".join(f"{ADDR_LETTERS[i]} {lead.NAME[k]}" for i, k in enumerate(lead.KEYS))))
+    if sc.choice == len(lead.KEYS) + 1:
+        return ADDR_EXTERNAL, "jev 判给外部AI或他人", sc
     if sc.choice >= len(lead.KEYS):
         return None, "jev 看不出", sc
     k = lead.KEYS[sc.choice]
@@ -616,7 +777,10 @@ def _settle(ent, result, fallback=False):
         if not ent[1].is_set():
             k, why, sc = result
             if fallback and k is None and ent[3] is not None:  # 在锁里定一次，各 bot 看到同一个
-                result = (ent[3], f"{why}，接着和{lead.NAME[ent[3]]}的对话", sc)
+                if ent[3] is ADDR_EXTERNAL:
+                    result = (ADDR_EXTERNAL, f"{why}，当前在和外部AI对话", sc)
+                else:
+                    result = (ent[3], f"{why}，接着和{lead.NAME[ent[3]]}的对话", sc)
             ent[2] = result
             ent[1].set()
 
@@ -655,13 +819,23 @@ def addressee(req, bot):
 
 
 def _talking(chat, now, msgs=()):
-    """用户在这个频道正跟谁说话，取两个来源里较新的那个：_talk（她接了用户的话）和频道历史里最后发言的 bot
-    （她真正发出消息的时刻，含主动来报结果；@ 别的 bot 的那条不算）。要在 LAST_FRESH_SECS 之内、且在线在本频道，没有返回 None。"""
+    """用户在这个频道正跟谁说话，取较新的那个：_talk（她接了用户的话）、频道历史里最后发言的 bot
+    （含外部 AI，@ 本团队 bot 的那条不算），或用户最近直接叫外部 AI 的消息。要在 LAST_FRESH_SECS 之内、且在线在本频道，没有返回 None。"""
     k, at = _talk.get(chat, (None, 0))
     age = now - at if k is not None else None
-    said = next(((a, w) for a, w, to, _ in msgs if w in lead.NAME and not to), None)  # msgs 新的在前（recent_messages）
-    if said is not None and (age is None or said[0] < age):
-        age, k = said
+    for a, w, to, _ in msgs:  # msgs 新的在前（recent_messages）
+        if isinstance(w, _ExternalBot) and not any(t in lead.NAME for t in to):
+            if age is None or a < age:
+                return ADDR_EXTERNAL if a <= LAST_FRESH_SECS else None
+            break
+        if w is None and any(isinstance(t, _ExternalBot) for t in to) and not any(t in lead.NAME for t in to):
+            if age is None or a < age:
+                return ADDR_EXTERNAL if a <= LAST_FRESH_SECS else None
+            break
+        if w in lead.NAME and not to:
+            if age is None or a < age:
+                age, k = a, w
+            break
     if k is None or age > LAST_FRESH_SECS or not team_online(k, chat):
         return None
     return k
@@ -690,7 +864,10 @@ def _route(req, bot=""):
     addr, why, asc = addressee(req, bot)
     called = addr is not None and bot != addr and _called_in_burst(req, bot)
     if called:  # 连发前面有条叫的是她：按她自己的规则
-        addr, why = None, f"{why}: 判给{lead.NAME[addr]}，但连发里叫了我"
+        target_name = "外部AI或他人" if addr is ADDR_EXTERNAL else lead.NAME[addr]
+        addr, why = None, f"{why}: 判给{target_name}，但连发里叫了我"
+    if addr is ADDR_EXTERNAL:
+        return "context", why, asc
     # #827 用户 2026-11-16 23:4x「一个新的话题默认主bot。接着聊就是和你聊的那个bot接」：没 @ 的话 jev 没判给谁
     # （看不出 / 新话题 / 收件人不在线 / 超时又没人在对话）就归主角色，其他成员只收；以前忙着的 sub 会按 SUB_PROMPT 插话
     if why and addr is None and not called and bot != lead.current():
@@ -916,6 +1093,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     threading.Thread(target=ctxsvc.prewarm, daemon=True).start()
+    threading.Thread(target=_discord_prewarm, daemon=True).start()
     if SCORER_KIND != "none":
         try:
             judge("你好", False, [])  # warm up (first forward compiles kernels / first remote call)
