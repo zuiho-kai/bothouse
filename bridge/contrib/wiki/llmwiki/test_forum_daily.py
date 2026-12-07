@@ -218,12 +218,26 @@ class RunTest(Base):
 class LlmTest(unittest.TestCase):
     def make(self, free_err, relay=None):
         slept = []
-        llm = forum_llm.Llm(sleep=slept.append, relay=relay or (lambda m: "relay 回复"))
+        llm = forum_llm.Llm(sleep=slept.append, relay=relay or (lambda m: "relay 回复"), use_free=True)
 
         def bad(m):
             raise free_err
         llm.free = {True: bad, False: bad}
         return llm, slept
+
+    def test_default_never_touches_free_pool(self):
+        slept, calls = [], []
+        def relay(m):
+            calls.append(1)
+            if len(calls) < 3:
+                raise RuntimeError("断")
+            return "好"
+        llm = forum_llm.Llm(sleep=slept.append, relay=relay)
+        def free(m):
+            raise AssertionError("默认不该碰免费池")
+        llm.free = {True: free, False: free}
+        self.assertEqual(llm.sender(False)([{"role": "user", "content": "x"}]), "好")
+        self.assertEqual((slept, llm.stats["relay"], llm.stats["free"]), ([30, 90], 1, 0))
 
     def test_backoff_then_relay(self):
         llm, slept = self.make(OSError("断连"))

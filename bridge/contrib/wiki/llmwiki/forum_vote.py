@@ -29,7 +29,7 @@ VOTE_LOG = os.path.join(FORUM_DIR, "vote_log.jsonl")
 # 每晚 6000 条：约 4 万帖回答里的积压按 4-5 晚清完；每条约 600 token，全走 relay 也只是约 $1-2；
 # 12 路并发，免费池实测一条几秒，6000 条约 1 小时内。
 MAX_JOBS = int(os.environ.get("FORUM_VOTE_MAX", "6000"))
-THREADS = int(os.environ.get("FORUM_VOTE_THREADS", "12"))
+THREADS = int(os.environ.get("FORUM_VOTE_THREADS", "4"))
 BUDGET_MIN = int(os.environ.get("FORUM_VOTE_MINUTES", "150"))
 PAGE = "page_size=20"
 ROLES = ["橘", "龙娘", "鲸鱼娘", "彩虹猫"]
