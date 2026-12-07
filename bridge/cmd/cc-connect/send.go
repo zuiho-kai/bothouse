@@ -517,13 +517,23 @@ func buildSendPayload(req core.SendRequest) ([]byte, error) {
 	return json.Marshal(req)
 }
 
+// resolveSocketPath picks the bridge API socket: --data-dir, then the injected CC_DATA_DIR /
+// BOTHOUSE_DATA_DIR, then data_dir from the active config file, then the default home directory.
 func resolveSocketPath(dataDir string) string {
 	if dataDir != "" {
 		return filepath.Join(dataDir, "run", "api.sock")
 	}
-	// Check CC_DATA_DIR env var for custom data_dir configuration
 	if envDataDir := ccconnect.GuardTestDataDir(strings.TrimSpace(os.Getenv("CC_DATA_DIR"))); envDataDir != "" {
 		return filepath.Join(envDataDir, "run", "api.sock")
+	}
+	if os.Getenv(ccconnect.DataDirEnv) == "" {
+		if cfgPath := resolveConfigPath(""); cfgPath != "" {
+			if cfg, err := config.LoadPermissive(cfgPath); err == nil {
+				if d := strings.TrimSpace(cfg.DataDir); d != "" {
+					return filepath.Join(ccconnect.GuardTestDataDir(d), "run", "api.sock")
+				}
+			}
+		}
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		return filepath.Join(ccconnect.DataDir(home), "run", "api.sock")
