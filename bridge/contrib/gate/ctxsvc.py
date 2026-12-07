@@ -1354,8 +1354,12 @@ def _context(req):
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     chat = kq is None and exp_is_user(text) and req.get("sender") != ""
-    wait = bool(hits and chat and no_topic(text))
+    vague = bool(hits and chat and no_topic(text))
+    recent = recent_topic(key, text) if hits and chat and (vague or short_of_topic(text)) else ""
+    wait = vague and not recent
     hits = hits and not wait
+    if recent:  # 新会话第一句没说清话题：拿频道最近聊的一起搜、一起判相关，不拿「go」「你看看」撞字（#2488）
+        tq = need = focus = recent if vague else f"{focus} {recent}"
     # 每轮都叫一声（#2442）：模型热着时只是把服务的空闲计时清零，频道里有人说话模型就一直在，开新会话那轮不用等冷加载；
     # 全家安静过 EMBED_IDLE 才卸，之后第一条消息就开始加载（只开场轮叫的话，两次开场隔 5 分钟就冷，12-01–07 开场轮四成四是这样）。
     # 要搜的轮当场问冷热：冷的那路这轮不用，照关键词顺序推（models_ready）；不搜的轮后台叫一声就行
@@ -1366,7 +1370,7 @@ def _context(req):
         warm_models()
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
-    if hits and chat:
+    if hits and chat and not recent:
         tq, need, focus, skip_hits = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
         if skip_hits:
             hits, wait = False, True
@@ -2225,7 +2229,10 @@ def _load_pushed():
 
 
 def opening_turn(req):
-    """这轮是不是这个会话的第一轮（only_new 还没记过它）。没带 epoch 的旧调用方分不出会话，当每轮都是第一轮，照旧推。"""
+    """这轮是不是这个会话的第一轮（only_new 还没记过它）。没带 epoch 的旧调用方分不出会话，当每轮都是第一轮，照旧推。
+    continued：桥说这是上一段接着聊（上下文满了自动换、压缩），代号新了但不是开场（#2488，core/session.go TurnCtxSent.Continued）。"""
+    if req.get("continued"):
+        return False
     epoch = str(req.get("epoch") or "")
     if not epoch:
         return True
@@ -2256,6 +2263,32 @@ def no_topic(text):
         return False
     left = re.sub(r"[\W_]+", "", _MENTION.sub(" ", denoise(own)))
     return bool(left) and not _GENERIC.sub("", left)
+
+
+def short_of_topic(text):
+    """这句话题词太少或指着前文说（with_prev 同一条线）；回复别人的话题在引用里，不算。"""
+    if split_reply(_strip_blocks(text))[0]:
+        return False
+    q = _MENTION.sub(" ", query(text)).strip()
+    try:
+        return _refers_back(q) or len(_content_toks(q, _index(WIKI).idf)) <= PREV_SKIP_TOKS
+    except Exception:
+        return False
+
+
+def recent_topic(key, text):
+    """这个频道用户最近 PREV_TURNS 句有话题的话（新在前）。从 push.jsonl 读：换会话、换角色、gate 重启都还在。"""
+    cur, out = query(text), []
+    for r in reversed(_jsonl_tail(EXP / "push.jsonl", 1_000_000)):
+        q = r.get("q") or ""
+        if r.get("key") != key or not r.get("user") or not q or q == cur or no_topic(q):
+            continue
+        q = core_topic(_MENTION.sub(" ", q).strip())
+        if q and q not in out:
+            out.append(q)
+            if len(out) == PREV_TURNS:
+                break
+    return " ".join(out)
 
 
 # ---- 每块用到率（#2410，用户批过「每块注入记被用到的比例，长期没人用的自动降成只给标题，不删」）----

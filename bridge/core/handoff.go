@@ -76,6 +76,7 @@ func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
 	reason := fmt.Sprintf("空闲 %s、上下文约 %s token，缓存已过期", formatIdle(idle), formatWan(h.ContextTokens))
 	slog.Info("cold cache: starting fresh with handoff", "old_agent_session", id, "idle", idle, "context_tokens", h.ContextTokens)
 	session.SetAgentSessionID("", agent.Name())
+	session.startNewConversation() // the user was away: what comes next opens a conversation
 	session.SetHandoffFrom(id, reason)
 	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
 }

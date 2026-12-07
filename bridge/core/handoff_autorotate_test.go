@@ -38,7 +38,7 @@ func TestFreshOnContextSizeScope(t *testing.T) {
 	if n := e.freshOnContextSize(a, chat, "discord:chat1"); !strings.Contains(n, "31.2 万") {
 		t.Fatalf("chat channel: notice = %q", n)
 	}
-	if chat.GetAgentSessionID() != "" || chat.HandoffFrom != "big" || chat.TurnCtx != nil {
+	if chat.GetAgentSessionID() != "" || chat.HandoffFrom != "big" || chat.TurnCtx == nil || !chat.TurnCtx.Continued || chat.TurnCtx.Epoch != "" || chat.TurnCtx.Once != nil {
 		t.Fatalf("agent id %q handoff %q turnctx %+v", chat.GetAgentSessionID(), chat.HandoffFrom, chat.TurnCtx)
 	}
 }

@@ -181,6 +181,22 @@ class T(unittest.TestCase):
             ctxsvc.context(req)
             self.assertIn(vps_page(Path(d)), ctxsvc.context(dict(req, text="代理端口多少"))["wiki"], "没话题那句不占开场推送")
 
+    def test_continued_context_is_not_an_opening(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+            req = {"key": "discord:cont", "bot": "a", "sender": "u", "text": "代理端口多少", "epoch": "c1"}
+            self.assertNotIn(vps_page(Path(d)), ctxsvc.context(dict(req, continued="1"))["wiki"])
+            self.assertIn(vps_page(Path(d)), ctxsvc.context(dict(req, epoch="c2"))["wiki"])
+
+    def test_vague_opening_searches_recent_topic(self):
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+            req = {"key": "discord:recent", "bot": "a", "sender": "u", "text": "代理端口多少", "epoch": "r1"}
+            ctxsvc.context(req)
+            self.assertIn(vps_page(Path(d)), ctxsvc.context(dict(req, text="go", epoch="r2"))["wiki"])
+
     def test_old_rows_rank_after_newer_equally_relevant(self):
         hits = [("a.md", 1, "- 2020-01-01 端口 1"), ("a.md", 2, "- 端口 2")]
         with patch.object(ctxsvc, "CE_URL", "x"), patch.object(ctxsvc, "_cold", return_value=False), \
