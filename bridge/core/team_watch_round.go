@@ -48,13 +48,23 @@ func (w *handoffWatch) roundChat(h TeamHandoff) string {
 // claimed since the last round waits for the next one; a retry (watchRetryDelay: platform down,
 // quota, release hold) keeps its own time and starts no round.
 func (w *handoffWatch) alignRounds(checked []watchDue, now time.Time) {
+	was := map[string]bool{}
+	for _, d := range checked {
+		was[d.key+"|"+d.h.Chat+"|"+d.h.At.String()] = true
+	}
 	teamWorkspaceStore.mu.Lock()
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(w.e.dataDir))
 	var open []watchDue
 	if err == nil {
 		for key, list := range st.Handoffs {
 			for _, h := range list {
-				if teamHandoffOpen(h) && !h.Idle.Returned && h.Due.After(now.Add(watchRetryDelay)) {
+				// A checked one due again within the retry delay is a retry. One not checked now is
+				// not: claimed within a minute of the last round, it would make a round of its own.
+				from := now
+				if was[key+"|"+h.Chat+"|"+h.At.String()] {
+					from = now.Add(watchRetryDelay)
+				}
+				if teamHandoffOpen(h) && !h.Idle.Returned && h.Due.After(from) {
 					open = append(open, watchDue{key, h})
 				}
 			}
@@ -64,10 +74,6 @@ func (w *handoffWatch) alignRounds(checked []watchDue, now time.Time) {
 	if err != nil {
 		slog.Warn("team watch: rounds not aligned", "error", err)
 		return
-	}
-	was := map[string]bool{}
-	for _, d := range checked {
-		was[d.key+"|"+d.h.Chat+"|"+d.h.At.String()] = true
 	}
 	chats := make([]string, len(open))
 	next, seen := map[string]time.Time{}, map[string]int{}
