@@ -1050,6 +1050,10 @@ func runMain() {
 		gateSup.Stop()
 		instanceLock.Release()
 		r := core.BeginRetire(cfg.DataDir, runningEngines)
+		go func() { // daemon stop / logout while retiring: stop as before
+			<-sigCh
+			r.Abort()
+		}()
 		left := r.Wait(retireMaxWait)
 		for _, e := range runningEngines {
 			if err := e.Stop(); err != nil {

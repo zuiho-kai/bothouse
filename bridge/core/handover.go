@@ -107,7 +107,12 @@ type Retirement struct {
 	dataDir string
 	engines []*Engine
 	since   time.Time
+	abort   atomic.Bool
 }
+
+// Abort ends Wait now (the service is being stopped): the turns still running are cut and the
+// next process resumes them, as a plain stop always did.
+func (r *Retirement) Abort() { r.abort.Store(true) }
 
 // BeginRetire switches this process to retiring. The caller has already stopped its listeners,
 // schedulers and instance lock; the state file says so (the keeper starts the new process on it).
@@ -176,6 +181,10 @@ func (r *Retirement) Wait(max time.Duration) int {
 		}
 		if len(busy) == 0 && !r.sessionsBusy() {
 			return 0
+		}
+		if r.abort.Load() {
+			slog.Warn("handover: stop requested while retiring; stopping the turns still running", "busy", len(busy), "keys", text)
+			return len(busy)
 		}
 		if time.Since(r.since) > max {
 			slog.Warn("handover: turns still running at the limit; stopping them (the new process resumes them)", "busy", len(busy), "keys", text)
