@@ -694,6 +694,12 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 			return
 		}
 	}
+	// #2481: while the bridge drains for a restart no turn starts, so a wake now would be held
+	// and then counted as unanswered. Look again later; do not count it or escalate.
+	if restartDrainActive(e.dataDir) {
+		armIdleWakeRetry(e, a)
+		return
+	}
 	escalate, wake := false, false
 	h, ok := e.updateIdle(a, func(h *TeamHandoff) {
 		// Ignore timers belonging to a prior turn or a task already handed back.

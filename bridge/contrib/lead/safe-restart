@@ -18,6 +18,8 @@ set -u
 # 最多等 BG_WAIT 秒，到点照样重启：桥起来后会叫醒那个会话接着做。来源：子 agent 时限 30 分钟。
 JOURNAL_DIR=${CC_DATA_DIR:-$HOME/.bothouse}/turn-journal
 BG_WAIT=1800
+# 停收新轮最多多久（#2481）：到点还没跑完的轮照样重启、续做。来源：今天各轮用时中位 1 分钟。
+DRAIN_MAX=120
 bg_running() {
   [ -d "$JOURNAL_DIR" ] || return 0
   /usr/bin/env python3 -I - "$JOURNAL_DIR" <<'PY' 2>/dev/null
@@ -42,9 +44,9 @@ PY
 }
 # 在跑的轮（#2481）：turn-journal 里本进程开的、没标中断/留待/放弃的轮。桥起来后才开的才算（api.sock 是启动时建的），
 # 上个进程留下没续上的旧条目不算，免得永远等不完。
-turns_running() {
-  /usr/bin/env python3 -I - "$JOURNAL_DIR" "${CC_DATA_DIR:-$HOME/.bothouse}/run/api.sock" <<'PY' 2>/dev/null
-import glob, json, os, sys
+turns_running() {  # $1：只列跑了至少这么多秒的轮（不给就全列）
+  /usr/bin/env python3 -I - "$JOURNAL_DIR" "${CC_DATA_DIR:-$HOME/.bothouse}/run/api.sock" ${1:-} <<'PY' 2>/dev/null
+import glob, json, os, sys, time
 from datetime import datetime
 try:
     born = os.stat(sys.argv[2]).st_mtime
@@ -66,7 +68,10 @@ for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
             continue
         if t < born:
             continue
-        print("%s %s" % (en.get("project", ""), en.get("session_key", "")))
+        age = int(time.time() - t)
+        if len(sys.argv) > 3 and age < int(sys.argv[3]):
+            continue
+        print("%s %s %d分钟" % (en.get("project", ""), en.get("session_key", ""), age // 60))
 PY
 }
 held_count() {
@@ -82,7 +87,7 @@ print(n)
 PY
 }
 [ "${1:-}" = --bg-running ] && { bg_running; exit 0; }
-[ "${1:-}" = --turns-running ] && { turns_running; exit 0; }
+[ "${1:-}" = --turns-running ] && { turns_running "${2:-}"; exit 0; }
 [ "${1:-}" = --held-count ] && { held_count; exit 0; }
 here=$(cd "$(dirname "$0")" && pwd)
 LOG=${CC_LOG:-${CC_LOG_FILE:-}}
@@ -171,24 +176,33 @@ nohup $det sh -c '
     i=$((i + 1))
   done
   sleep 3
-  echo $(( $(date +%s) + $8 + 300 )) > "${10}"
+  # 第一段（不拦新消息）：等后台活交回、等跑了 5 分钟以上的长轮结束，最多 $8 秒。这段各频道照常开新轮。
+  # 12-07 16:59 第一版一上来就拦新轮，等一条跑了 24 分钟的轮，全桥 16 分钟不开新轮、攒了 46 条。
   waited=0
-  busy=$($7 --turns-running); bg=$($7 --bg-running)
-  if [ -n "$busy$bg" ]; then
-    echo "$(date "+%Y-%m-%d %H:%M:%S") 排空：不再开新的轮，等在跑的 $(printf "%s\n" "$busy" | grep -c .) 轮、后台活 $(printf "%s\n" "$bg" | grep -c .) 件结束再重启：$(printf "%s\n" "$busy" "$bg" | grep . | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")" >> "$4"
-    while [ -n "$busy$bg" ] && [ "$waited" -lt "$8" ]; do
-      sleep 5; waited=$((waited + 5)); busy=$($7 --turns-running); bg=$($7 --bg-running)
+  long=$($7 --turns-running 300); bg=$($7 --bg-running)
+  if [ -n "$long$bg" ]; then
+    echo "$(date "+%Y-%m-%d %H:%M:%S") 等长活：新消息照常处理，等跑了 5 分钟以上的轮和后台活结束：$(printf "%s\n" "$long" "$bg" | grep . | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")" >> "$4"
+    while [ -n "$long$bg" ] && [ "$waited" -lt "$8" ]; do
+      sleep 10; waited=$((waited + 10)); long=$($7 --turns-running 300); bg=$($7 --bg-running)
     done
-    if [ -n "$busy$bg" ]; then
-      echo "$(date "+%Y-%m-%d %H:%M:%S") 等满 ${waited} 秒还有没结束的，照样重启，桥起来后接着做：$(printf "%s\n" "$busy" "$bg" | grep . | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")" >> "$4"
-    else
-      echo "$(date "+%Y-%m-%d %H:%M:%S") 排空完成：在跑的轮都结束了（等了 ${waited} 秒），留到重启后处理的消息 $($7 --held-count) 条" >> "$4"
-    fi
+  fi
+  # 第二段（排空，最多 ${11} 秒）：写排空标记，桥不开新轮，新消息记下来重启后照原样处理；剩下的短轮跑完就重启。
+  echo $(( $(date +%s) + ${11} + 60 )) > "${10}"
+  t0=$(date +%s)
+  busy=$($7 --turns-running)
+  while [ -n "$busy" ] && [ $(( $(date +%s) - t0 )) -lt "${11}" ]; do
+    sleep 2; busy=$($7 --turns-running)
+  done
+  held=$($7 --held-count)
+  if [ -n "$busy" ]; then
+    echo "$(date "+%Y-%m-%d %H:%M:%S") 排空 $(( $(date +%s) - t0 )) 秒到上限，先等长活 ${waited} 秒；还在跑的照样重启、桥起来后接着做：$(printf "%s\n" "$busy" | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")；留到重启后的消息 $held 条" >> "$4"
+  else
+    echo "$(date "+%Y-%m-%d %H:%M:%S") 排空完成：先等长活 ${waited} 秒，再停收新轮 $(( $(date +%s) - t0 )) 秒，在跑的轮都结束了；留到重启后的消息 $held 条" >> "$4"
   fi
   reasons=$(awk "{printf (NR>1 ? \"；\" : \"\") \$0}" "$9/reasons")
   rm -rf "$9"
   echo "$(date "+%Y-%m-%d %H:%M:%S") 重启：$reasons" >> "$4"
   if [ -n "$5" ]; then launchctl kickstart -k "gui/$(id -u)/$5"; else "$6" daemon restart; fi >> "$4" 2>&1
-' _ "$start" "$LOG" "$reason" "$OUT" "$LABEL" "$cc" "$here/$(basename "$0")" "$BG_WAIT" "$PENDING" "$RUN_DIR/restart-drain" >/dev/null 2>&1 &
+' _ "$start" "$LOG" "$reason" "$OUT" "$LABEL" "$cc" "$here/$(basename "$0")" "$BG_WAIT" "$PENDING" "$RUN_DIR/restart-drain" "$DRAIN_MAX" >/dev/null 2>&1 &
 echo $! > "$PENDING/pid"
-echo "已安排：本轮回复发出后，等所有频道在跑的轮结束再重启（期间新消息留到重启后处理，最多等 $((BG_WAIT / 60)) 分钟）。原因：$reason"
+echo "已安排：本轮回复发出后，先等长活和后台活结束（最多 $((BG_WAIT / 60)) 分钟，期间照常接活），再停收新轮最多 $DRAIN_MAX 秒等短轮跑完后重启。原因：$reason"
