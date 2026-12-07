@@ -384,6 +384,9 @@ func runMain() {
 
 	// Acquire instance lock to prevent duplicate processes
 	instanceLock, err := AcquireInstanceLock(configPath)
+	if err != nil && trayMode && showRunningInstanceWindow(configPath) {
+		os.Exit(0)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		fmt.Fprintf(os.Stderr, "Use --force to kill the existing instance.\n")
