@@ -344,6 +344,7 @@ def ask_user(last: dict, nid: int, kind: str, plain: str = ""):
     if hit:
         sys.exit(f"ws-forward: 没转给用户。#{it['id']} 问的是桥内部问题（「{hit}」），不是用户该定的事：你自己处理"
                  f"（比如 ws-handoff --resume 这份交接，让工作区接着交回），再用 ws-forward --id {it['id']} \"<定案>\" 转回")
+    plain = _ask.split_plain(plain)
     bad = _ask.plain_problems(plain)
     if bad:
         sys.exit(f"ws-forward: 没转给用户。转给用户的话要你改写成大白话：{'；'.join(bad)}。"

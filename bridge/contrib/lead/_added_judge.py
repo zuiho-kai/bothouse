@@ -8,7 +8,7 @@
 # 模型：claude -p（无工具、不读设置、不挂 hook），默认 sonnet（ADDED_JUDGE_MODEL 可改）；超时、出错、没装 claude 都放行。
 # 命令行：_added_judge.py <交接文件>  → 打一行 JSON（有加的 exit 3，否则 0）。
 #   交回场景（#2443，ws-up --report 调 report_block）：_added_judge.py --report <交接> <交回草稿>，打回 exit 3。
-import json, os, re, subprocess, sys, tempfile, time
+import hashlib, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 MODEL = os.environ.get("ADDED_JUDGE_MODEL", "sonnet")
@@ -199,6 +199,7 @@ REPORT_SYSTEM = """你是交回检查器。执行者做完活交回，在「我�
 {"items":[{"item":"「我加的」里那一条（原样）","verdict":"收窄|改变|不碍事","why":"原话怎么说的，这条让用户拿到的少了/变了什么"}]}"""
 BOUNCE = ("收窄", "改变")
 REPORT_SIDE = ".added-judge.txt"
+REPORT_SEEN = ".added-judge.json"  # 判过的条目和结论，重交时沿用（#2522）
 _NONE = re.compile(r"^[\s「」（）()]*(无|没有|无。|没有。|none)[\s。.]*$", re.I)
 
 
@@ -225,16 +226,29 @@ def side_path(notes):
     return Path(os.path.expanduser(notes)).with_suffix(REPORT_SIDE)
 
 
-def judge_report(notes_text, report):
+def _quotes_key(quotes):
+    return hashlib.sha256((MODEL + REPORT_SYSTEM + quotes).encode("utf-8")).hexdigest()[:16]
+
+
+def judge_report(notes_text, report, seen=None):
     """返回 dict(items=[{item, verdict, why}], cost, ms, error)；没写「我加的」或写「无」不调模型。"""
     t0, res = time.time(), {"items": [], "cost": 0, "ms": 0, "error": ""}
     added = report_added(report)
     quotes = sections(notes_text, lambda h: QUOTE_HEAD in h and not SKIP_HEAD.search(h)).strip()
     if not added or not quotes:
         return res
-    prompt = f"## 用户原话\n{quotes}\n\n## 交回里「我加的」（逐条判）\n" + "\n".join(f"- {a}" for a in added)
+    # #2522：原话没变、这一条一字没改的，沿用上一遍的结论：改别处重交不再等一次模型，也不会这遍放过、下遍又拦
+    known = seen.get(_quotes_key(quotes)) or {} if seen else {}
+    todo = [a for a in added if a not in known]
+    if not todo:
+        res["items"] = [known[a] for a in added]
+        return res
+    prompt = f"## 用户原话\n{quotes}\n\n## 交回里「我加的」（逐条判）\n" + "\n".join(f"- {a}" for a in todo)
     try:
-        res["items"] = [x for x in _ask(REPORT_SYSTEM, prompt, res, "items") if isinstance(x, dict) and x.get("item")]
+        got = [x for x in _ask(REPORT_SYSTEM, prompt, res, "items") if isinstance(x, dict) and x.get("item")]
+        res["items"] = [known[a] for a in added if a in known] + got
+        if seen is not None and len(got) == len(todo) and all(x["item"].strip("- 「」")[:6] == a[:6] for x, a in zip(got, todo)):  # 对得上是哪条才记
+            seen[_quotes_key(quotes)] = {**known, **dict(zip(todo, got))}
     except Exception as e:  # 同 judge：出错放行，记 error，验收提示里写明判官没跑成
         res["error"] = f"{type(e).__name__}: {e}"[:120]
     res["ms"] = int((time.time() - t0) * 1000)
@@ -267,7 +281,16 @@ def report_block(notes, draft):
     added = report_added(report)
     if not added:
         return ""
-    res = judge_report(notes_text, report)
+    seen_file = Path(os.path.expanduser(notes)).with_suffix(REPORT_SEEN)
+    try:
+        seen = json.loads(seen_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    res = judge_report(notes_text, report, seen)
+    try:
+        seen_file.write_text(json.dumps(seen, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
     lines = report_lines(res, added)
     if not lines:
         return ""

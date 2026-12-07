@@ -394,28 +394,17 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
         draft = str(Path(os.path.expanduser(path)).with_suffix(".report.md"))
         Path(draft).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
     c = subprocess.run([cc_bin(), "report", "check", "--notes", path, draft], capture_output=True, text=True)
-    if c.returncode != 0:
-        sys.exit(f"ws-up: 草稿没过检查，没有交回（草稿在 {draft}，改它后跑 ws-up --notes {notes_ref} --report {draft}）：\n"
-                 f"{(c.stdout + c.stderr).strip()}")
-    if not failed:
-        prefetch_intent(path, draft, int(headline[1]) if headline else (rec_ids[0] if rec_ids else 0))
     for ln in c.stdout.splitlines():  # #2410：检查器替草稿做掉的事（补卡点对账、折叠超句、共用证据），草稿文件已改
         if ln.startswith("程序已处理："):
             print("ws-up: " + ln, file=sys.stderr)
-    for gate in (lambda: _read_gate.report_block(path, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
-                 lambda: _added_judge.report_block(path, draft),  # #2443：写「无」不调模型；结论文件给验收提示
-                 lambda: _local.call("report_block", path, draft, failed)):
-        stop = gate()
-        if stop:
-            sys.exit(f"ws-up: 没有交回。{stop}（草稿在 {draft}）")
-    stop = _ui_gate.report_block(draft, files, failed)  # #2042：界面活的走查截图按实际改动文件查（交活时不再按字眼拦）
-    if stop:
-        sys.exit(f"ws-up: 没有交回。{stop}（草稿在 {draft}）")
-    if not failed:
-        # #1855：写「等外部」又带合并请求链接的交回，当前提交的检查一项没出结论或有失败没提的不收（board.wait_report_pr_problem）
-        why = board.wait_report_pr_problem(Path(draft).read_text(encoding="utf-8"))
-        if why:
-            sys.exit(f"ws-up: 没有交回（草稿在 {draft}，处理后跑 ws-up --notes {notes_ref} --report {draft}）：\n{why}")
+    if c.returncode == 0 and not failed:
+        prefetch_intent(path, draft, int(headline[1]) if headline else (rec_ids[0] if rec_ids else 0))
+    # #2522：以前一道不过就退、改完才看得到下一道（12-07 有 8 次先退格式、重交又退「我加的」）；现在几道一起跑，不合格的一次列全。
+    stops = [(c.stdout + c.stderr).strip()] if c.returncode != 0 else []
+    stops += report_stops(path, draft, failed, files)
+    if stops:
+        listed = "\n".join(f"【{n}】{t}" for n, t in enumerate(stops, 1)) if len(stops) > 1 else stops[0]
+        sys.exit(f"ws-up: 没有交回，不合格的都列在下面，一次改完（草稿在 {draft}，改它后跑 ws-up --notes {notes_ref} --report {draft}）：\n{listed}")
     have = {files[i + 1] for i in range(0, len(files), 2)}
     too_big = []
     auto = [f for f in named_deliverables(Path(draft).read_text(encoding="utf-8"), path,
@@ -454,6 +443,24 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     print(r.stdout.strip())
     print("ws-up: 已交回，等主角色验收", file=sys.stderr)
     fill_map(draft, key)
+
+
+def report_stops(notes, draft, failed, files):
+    """交回草稿的各道检查一起跑，返回所有退回理由（按固定顺序）。哪道自己出错照旧抛出来，不当没事。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def wait_pr():
+        # #1855：写「等外部」又带合并请求链接的交回，当前提交的检查一项没出结论或有失败没提的不收（board.wait_report_pr_problem）
+        return "" if failed else board.wait_report_pr_problem(Path(draft).read_text(encoding="utf-8"))
+
+    gates = (lambda: _read_gate.report_block(notes, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
+             lambda: _added_judge.report_block(notes, draft),  # #2443：写「无」不调模型；结论文件给验收提示
+             lambda: _local.call("report_block", notes, draft, failed),
+             lambda: _ui_gate.report_block(draft, files, failed),  # #2042：界面活的走查截图按实际改动文件查
+             wait_pr)
+    with ThreadPoolExecutor(len(gates)) as ex:
+        runs = [ex.submit(g) for g in gates]
+    return [str(stop).strip() for stop in (r.result() for r in runs) if stop]
 
 
 def prefetch_intent(notes, draft, nid):
