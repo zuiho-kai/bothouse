@@ -303,7 +303,7 @@ func applyWizardProject(doc map[string]any, o WizardProjectOptions) error {
 	if err != nil {
 		return err
 	}
-	if o.AgentType != "" {
+	if o.AgentType != "" && !onJiuwenTeam(agentOpts, o.AgentType) {
 		agent["type"] = o.AgentType
 	}
 	if o.WorkDir != "" {
@@ -407,6 +407,13 @@ func applyWizardProject(doc map[string]any, o WizardProjectOptions) error {
 		agentOpts["provider"] = o.Provider.Name
 	}
 	return nil
+}
+
+// onJiuwenTeam: the JiuwenSwarm app (jiuwenswarm/hub-app) runs this role's CLI through its jiuwen team agent.
+// The channel page applies its members again on every start; that must not move the role back.
+func onJiuwenTeam(agentOpts map[string]any, agentType string) bool {
+	env, _ := agentOpts["env"].(map[string]any)
+	return env["JW_ORIGINAL_AGENT"] == agentType
 }
 
 // defaultFeishuDirectCodex applies to newly provisioned, single-platform roles.

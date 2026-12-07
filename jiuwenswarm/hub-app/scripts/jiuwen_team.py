@@ -1,8 +1,8 @@
 """BotHouse team on openJiuwen swarm + harness (JiuwenSwarm app only).
 
-An ACP agent (stdio JSON-RPC) that the BotHouse bridge starts as the lead role's agent
-(`[projects.agent] type = "acp"`, cmd = this script). Each message the channel sends the lead
-becomes one round of a persistent jiuwen swarm team (lifecycle="persistent", one team per channel,
+An ACP agent (stdio JSON-RPC) that the BotHouse bridge starts as a Claude Code / Codex role's agent
+(`[projects.agent] type = "acp"`, cmd = this script). Each message the channel sends the role
+becomes one round of a persistent jiuwen swarm team (lifecycle="persistent", one team per role and channel,
 never an expert-group template):
 
 - task split, dispatch and teammate messages run on the swarm (build_team / spawn_teammate /
@@ -15,21 +15,34 @@ What the swarm does is put back into the channel the BotHouse way: teammates' me
 board.jsonl, and the lead's answers as the reply.
 
 Env:
-  JW_TEAM_HOME   where the swarm keeps its sqlite, checkpoints and workspace (required)
-  JW_TEAM_ROSTER JSON list of teammates: [{"name","display","cli","desc"}]
-  JW_LEAD_NAME / JW_LEAD_DISPLAY  lead member name / display name (default ju / 橘)
+  JW_TEAM_HOME   where the swarm keeps its sqlite, checkpoints and workspaces
+  JW_CONFIG      the app's config.toml: the roles, their CLIs and personas
+  CC_PROJECT / CC_SESSION_KEY  which role, in which channel (set by the bridge)
   BOARD_DIR      the BotHouse team dir holding board.jsonl (default $BOTHOUSE_DATA_DIR/team)
-  CLAUDE_CLI / CODEX_CLI  CLI paths for the harness
 """
 import asyncio
 import hashlib
 import json
 import os
+import re
+import shutil
 import sys
 import time
+import tomllib
 import traceback
 
-HOME = os.environ.get("JW_TEAM_HOME") or os.path.join(os.getcwd(), ".jiuwen-team")
+SESSION_KEY = os.environ.get("CC_SESSION_KEY", "")
+PROJECT = os.environ.get("CC_PROJECT", "")
+
+
+def short_hash(s):
+    # 10 hex chars: same length as the swarm team ids in the v6/v8 runs (沿用已有做法)
+    return hashlib.sha1(s.encode()).hexdigest()[:10]
+
+
+# One team, one home: each role in each channel has its own process, so they never share a sqlite.
+TEAM_ID = short_hash(f"{PROJECT}|{SESSION_KEY}")
+HOME = os.path.join(os.environ.get("JW_TEAM_HOME") or os.path.join(os.getcwd(), ".jiuwen-team"), TEAM_ID)
 os.makedirs(HOME, exist_ok=True)
 os.environ.setdefault("OPENJIUWEN_HOME", HOME)
 LOGF = open(os.path.join(HOME, "sidecar.log"), "a", buffering=1)
@@ -51,36 +64,61 @@ from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec, LeaderSpec, S
 from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec, ExternalCliMemberSpec  # noqa: E402
 from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec  # noqa: E402
 
-LEAD = os.environ.get("JW_LEAD_NAME", "ju")
-LEAD_DISPLAY = os.environ.get("JW_LEAD_DISPLAY", "橘")
-ROSTER = json.loads(os.environ.get("JW_TEAM_ROSTER") or "[]")  # the other BotHouse roles; set by app_server.py
-CLIS = {"claude": os.environ.get("CLAUDE_CLI", os.path.expanduser("~/.local/bin/claude")),
-        "codex": os.environ.get("CODEX_CLI", os.path.expanduser("~/.local/bin/codex"))}
+AGENT_CLI = {"claudecode": "claude", "codex": "codex"}
+PERSONA_FILE = {"claude": "CLAUDE.md", "codex": "AGENTS.md"}
+CLIS = {c: shutil.which(c) or os.path.expanduser(f"~/.local/bin/{c}") for c in PERSONA_FILE}
+
+
+def load_roles():
+    """The BotHouse roles the harness can drive, read from the app's config: (this role, the others)."""
+    with open(os.environ["JW_CONFIG"], "rb") as f:
+        projects = tomllib.load(f).get("projects") or []
+    me, others = None, []
+    for p in projects:
+        agent = p.get("agent") or {}
+        opts = agent.get("options") or {}
+        env = opts.get("env") or {}
+        cli = AGENT_CLI.get(env.get("JW_ORIGINAL_AGENT") or agent.get("type"))
+        if not cli:
+            continue
+        if env.get("JW_CLI"):
+            CLIS[cli] = env["JW_CLI"]
+        try:
+            with open(os.path.join(opts.get("work_dir", ""), PERSONA_FILE[cli]), encoding="utf-8") as f:
+                persona = f.read().split("<!-- conest:hooks -->")[0].strip()
+        except OSError:
+            persona = ""
+        display = p.get("team_name") or p["name"]
+        role = {"name": re.sub(r"[^a-z0-9-]", "-", p["name"].lower()).strip("-") or "member", "display": display,
+                "cli": cli, "desc": f"BotHouse 角色{display}", "persona": persona}
+        if p["name"] == PROJECT:
+            me = role
+        else:
+            others.append(role)
+    return me, others
+
+
+ME, ROSTER = load_roles()
+if ME is None:
+    sys.exit(f"jiuwen team: role {PROJECT!r} is not a Claude Code / Codex role in {os.environ['JW_CONFIG']}")
+LEAD, LEAD_DISPLAY = ME["name"], ME["display"]
 BOARD_DIR = os.environ.get("BOARD_DIR") or (
     os.path.join(os.environ["BOTHOUSE_DATA_DIR"], "team") if os.environ.get("BOTHOUSE_DATA_DIR") else "")
-SESSION_KEY = os.environ.get("CC_SESSION_KEY", "")
 DISPLAY = {LEAD: LEAD_DISPLAY, **{m["name"]: m["display"] for m in ROSTER}}
 
 
-def short_hash(s):
-    # 10 hex chars: same length as the swarm team ids in the v6/v8 runs (沿用已有做法)
-    return hashlib.sha1(s.encode()).hexdigest()[:10]
-
-
-def team_ids(cwd):
-    """One persistent team per channel: the bridge gives each channel its own session key/work dir."""
-    h = short_hash(SESSION_KEY or cwd or "default")
-    return f"bothouse_{h}", f"bothouse-{h}"
+TEAM_NAME, TEAM_SESSION = f"bothouse_{TEAM_ID}", f"bothouse-{TEAM_ID}"
 
 
 def leader_prompt():
     roster = "\n".join(f"- {m['name']}（{m['display']}）：{m['desc']}" for m in ROSTER)
     return (
-        f"你是 BotHouse 常驻团队的主角色{LEAD_DISPLAY}，团队给一群真人一起用。频道里的人把活交给你，你用团队工具拆活派活。"
+        f"你是 BotHouse 常驻团队的{LEAD_DISPLAY}，团队给一群真人一起用。频道里的人把活交给你，你用团队工具拆活派活。"
+        "闲聊和一句话能答的直接答，不建任务。派活只用团队工具，不用 ws-handoff、board、bothouse relay 这些命令。"
         "队友已经固定在队伍里（名单如下），不要另外 spawn 新成员；用 create_task 建任务并指派给名单里的人，"
         "队友之间、你和队友之间用 send_message 传话。队友做完你自己打开产物验收，再用一两句中文向频道交回结果。"
         "不要向用户提问，信息不全就按最合理的做法做完并说明。\n"
-        f"队友名单：\n{roster}"
+        f"队友名单：\n{roster}\n\n你的人设：\n{ME['persona']}"
     )
 
 
@@ -88,7 +126,8 @@ def members():
     """The BotHouse roles are the team's fixed members, each driven by its CLI through the jiuwen harness."""
     return [ExternalCliMemberSpec(member_name=m["name"], display_name=m["display"], desc=m["desc"],
                                   prompt=f"你是 BotHouse 团队的{m['display']}。只做指派给你的任务，产物写在团队工作区，"
-                                         "做完用 claim_task 标完成，按任务要求用 send_message 传话。",
+                                         "做完用 claim_task 标完成，按任务要求用 send_message 传话。\n\n"
+                                         f"你的人设：\n{m['persona']}",
                                   external_cli=ExternalCliAgentSpec(cli_agent=m["cli"], cli_path=CLIS[m["cli"]]))
             for m in ROSTER]
 
@@ -101,7 +140,7 @@ def spec(team):
         spawn_mode="inprocess",
         agents={"leader": DeepAgentSpec()},
         external_cli_agents=[ExternalCliAgentSpec(cli_agent=c, cli_path=CLIS[c]) for c in clis],
-        leader=LeaderSpec(member_name=LEAD, display_name=LEAD_DISPLAY, cli_agent="claude", prompt=leader_prompt()),
+        leader=LeaderSpec(member_name=LEAD, display_name=LEAD_DISPLAY, cli_agent=ME["cli"], prompt=leader_prompt()),
         predefined_members=members(),
         workspace={"enabled": True},
         storage=StorageSpec(type="sqlite", params={"connection_string": os.path.join(HOME, "team.db")}),
@@ -214,7 +253,7 @@ class Team:
         """One channel message = one swarm round; returns when the team concludes the round
         (the persistent team pauses itself and the stream ends)."""
         await self.ensure_ck()
-        team, session = team_ids(self.sessions.get(sid, ""))
+        team, session = TEAM_NAME, TEAM_SESSION
         finals = []
         names = {}
 
@@ -293,7 +332,7 @@ async def handle(msg):
             res = {"protocolVersion": 1, "agentInfo": {"name": "bothouse-jiuwen-team", "version": "0.1"},
                    "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": False}}, "authMethods": []}
         elif method == "session/new":
-            sid = "jw-" + short_hash(SESSION_KEY or params.get("cwd", ""))
+            sid = "jw-" + TEAM_ID
             TEAM.sessions[sid] = params.get("cwd", "")
             res = {"sessionId": sid}
         elif method in ("session/load", "session/resume"):

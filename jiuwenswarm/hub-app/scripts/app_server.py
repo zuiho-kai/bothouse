@@ -119,59 +119,47 @@ def jiuwen_python():
 
 
 def use_jiuwen_team():
-    """Inside JiuwenSwarm the team runs on jiuwen swarm + harness: the lead role (the first bot) gets the
-    jiuwen team agent, an ACP agent that turns each channel message into a round of a persistent swarm
-    team, with the lead and the other roles driven by the jiuwen harness. Only this app's config changes;
-    the stock bothouse is untouched. Returns True when the config was changed."""
+    """Inside JiuwenSwarm the team runs on jiuwen swarm + harness: every Claude Code / Codex role gets the
+    jiuwen team agent, an ACP agent that turns each message for the role into a round of a persistent swarm
+    team it leads, with the other roles as teammates, all driven by the jiuwen harness. Only this app's
+    config changes; the stock bothouse is untouched. Returns True when the config was changed."""
     text = CONFIG.read_text(encoding="utf-8")
     projects = tomllib.loads(text).get("projects") or []
-    if not projects:
+    if not any((p.get("agent") or {}).get("type") in AGENT_CLI for p in projects):
         return False
-    lead = projects[0]
-    agent = lead.get("agent") or {}
-    if agent.get("type") not in AGENT_CLI:
-        return False  # already on the jiuwen team agent, or a CLI the harness cannot drive
     py = jiuwen_python()
     if not py:
         return False
-    opts = agent.get("options") or {}
-    roster = []
-    for p in projects[1:]:
-        cli = AGENT_CLI.get((p.get("agent") or {}).get("type"))
+    q = lambda v: json.dumps(v, ensure_ascii=False)
+    parts = re.split(r"(?m)^(?=\[\[projects\]\])", text)
+    for i, p in enumerate(projects, 1):
+        agent = p.get("agent") or {}
+        if agent.get("type") not in AGENT_CLI:
+            continue  # already on the jiuwen team agent, or a CLI the harness cannot drive
+        opts = agent.get("options") or {}
+        env = {"JW_TEAM_HOME": str(TEAM_HOME), "JW_CONFIG": str(CONFIG), "BOARD_DIR": str(DATA_DIR / "team"),
+               "PYTHONPATH": str(PYDEPS), "JW_ORIGINAL_AGENT": agent["type"]}
+        # An older bothouse's channel page puts the type back on start and leaves our cmd behind.
+        cli = opts.get("cmd") if opts.get("cmd") != py else (opts.get("env") or {}).get("JW_CLI")
         if cli:
-            roster.append({"name": re.sub(r"[^a-z0-9-]", "-", p["name"].lower()).strip("-") or "member",
-                           "display": p.get("team_name") or p["name"], "cli": cli,
-                           "desc": f"BotHouse 角色{p.get('team_name') or p['name']}"})
-    env = {"JW_TEAM_HOME": str(TEAM_HOME), "JW_LEAD_NAME": "lead",
-           "JW_LEAD_DISPLAY": lead.get("team_name") or lead["name"],
-           "BOARD_DIR": str(DATA_DIR / "team"), "PYTHONPATH": str(PYDEPS), "JW_ORIGINAL_AGENT": agent["type"]}
-    env["JW_TEAM_ROSTER"] = json.dumps(roster, ensure_ascii=False)
-    if agent["type"] == "claudecode" and opts.get("cmd"):
-        env["CLAUDE_CLI"] = opts["cmd"]
-    for p in projects[1:]:
-        o = (p.get("agent") or {}).get("options") or {}
-        if (p.get("agent") or {}).get("type") == "codex" and o.get("cmd"):
-            env["CODEX_CLI"] = o["cmd"]
-    lit = lambda v: "'" + v + "'" if "'" not in v and "\n" not in v else json.dumps(v, ensure_ascii=False)
-    block = ("  [projects.agent]\n    type = \"acp\"\n\n    [projects.agent.options]\n"
-             f"      cmd = {json.dumps(py)}\n      args = [{json.dumps(str(TEAM_SCRIPT))}]\n"
-             f"      work_dir = {json.dumps(opts.get('work_dir') or str(DATA_DIR))}\n"
-             "      display_name = \"九问 swarm 团队\"\n"
-             "      env = { " + ", ".join(f"{k} = {lit(v)}" for k, v in env.items()) + " }\n\n")
-    # the first [[projects]] block's agent section runs up to its first [[projects.platforms]]
-    start = text.index("[[projects]]")
-    a = text.index("[projects.agent]", start)
-    a = text.rindex("\n", 0, a) + 1
-    b = text.index("[[projects.platforms]]", a)
-    b = text.rindex("\n", 0, b) + 1
-    text = text[:a] + block + text[b:]
+            env["JW_CLI"] = cli
+        block = ("  [projects.agent]\n    type = \"acp\"\n\n    [projects.agent.options]\n"
+                 f"      cmd = {q(py)}\n      args = [{q(str(TEAM_SCRIPT))}]\n"
+                 f"      work_dir = {q(opts.get('work_dir') or str(DATA_DIR))}\n"
+                 "      display_name = \"九问 swarm 团队\"\n"
+                 "      env = { " + ", ".join(f"{k} = {q(v)}" for k, v in env.items()) + " }\n\n")
+        # the agent's tables run up to the next table that is not [projects.agent...]
+        m = re.search(r"(?ms)^[ \t]*\[projects\.agent\].*?(?=^[ \t]*\[(?!projects\.agent[.\]])|\Z)", parts[i])
+        if m:
+            parts[i] = parts[i][:m.start()] + block + parts[i][m.end():]
+    text = "".join(parts)
     tomllib.loads(text)  # never write a config bothouse cannot read
     CONFIG.write_text(text, encoding="utf-8")
     return True
 
 
 def watch_jiuwen_team():
-    """The setup wizard writes the first bots while bothouse runs: move the lead onto the jiuwen team
+    """The setup wizard writes the first bots while bothouse runs: move them onto the jiuwen team
     agent then, and restart bothouse so it starts the new agent."""
     last = 0
     while True:
