@@ -1,0 +1,206 @@
+package core
+
+import (
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+)
+
+// #2503: the ten-minute watch renewed a working handoff silently (team_watch.go check), so a chat
+// heard nothing of a running task unless the workspace itself ran ws-up: 12-07 #2452 was in work
+// from 17:03 to 17:45 and its chat got no message (user 17:45「不是定期汇报进度么，为什么一个小时没
+// 消息」「不是搞定期+事件推送了么」). Now every renewal also posts one plain progress line to the
+// task's owner chat (where it is, whether it is stuck), whatever the workspace posts itself, and a
+// turn cut by a bridge restart says so in that chat at once (deliverTurnResume).
+
+// postChatProgress posts the periodic progress of handoff h (workspace key) to its owner chat.
+// Non-fatal: a failed post is one log line, the renewal stands.
+func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, progressed watchProgress, background bool, since, now time.Time) {
+	if w == nil || w.e == nil || p == nil || h.Board <= 0 {
+		return
+	}
+	text, at := w.workspaceLatest(key)
+	msg := watchChatProgressText(h, text, at, progressed, background, since, now)
+	if err := w.sendOwner(p, h, msg); err != nil {
+		slog.Warn("team watch: chat progress not posted", "workspace", key, "board", h.Board, "error", err)
+		return
+	}
+	slog.Info("team watch: chat progress posted", "workspace", key, "board", h.Board, "chat", h.Chat)
+}
+
+// watchChatProgressText builds the line: 做到哪 from the workspace's latest words (or its latest
+// tool step said plainly), 卡在哪 from what the check saw. background: no turn runs, only a
+// background command or sub-agent.
+func watchChatProgressText(h TeamHandoff, text string, at time.Time, progressed watchProgress, background bool, since, now time.Time) string {
+	name := h.Name
+	if name == "" {
+		name = "工作区"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "⏳ #%d 进度（%s，已做 %s）", h.Board, name, watchSpan(now.Sub(h.At)))
+	if t := strings.TrimSpace(h.Title); t != "" {
+		fmt.Fprintf(&b, "：%s", t)
+	}
+	b.WriteString("\n做到哪：")
+	if text == "" {
+		b.WriteString("工作区还没说话")
+	} else {
+		b.WriteString(text)
+		if !at.IsZero() {
+			fmt.Fprintf(&b, "（%s前）", watchSpan(now.Sub(at)))
+		}
+	}
+	b.WriteString("\n卡在哪：")
+	switch {
+	case background:
+		b.WriteString("在等后台命令跑完，跑完会自动接着做")
+	case progressed == watchProgressBusy:
+		fmt.Fprintf(&b, "这 %s没新动静，还占着在跑；再没动静会被叫醒重来", watchSpan(now.Sub(since)))
+	default:
+		b.WriteString("没卡，在往下做")
+	}
+	return b.String()
+}
+
+// watchSpan: a duration in 分钟 / 小时 for the chat line.
+func watchSpan(d time.Duration) string {
+	if d < time.Minute {
+		return "不到 1 分钟"
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%d 分钟", int(d/time.Minute))
+	}
+	h, m := int(d/time.Hour), int(d%time.Hour/time.Minute)
+	if m == 0 {
+		return fmt.Sprintf("%d 小时", h)
+	}
+	return fmt.Sprintf("%d 小时 %d 分钟", h, m)
+}
+
+// workspaceLatest: the newest words of any session of workspace key from the turn journal — the
+// first line of its latest text, else its latest tool step said plainly — and when it changed.
+// Empty when no turn of the workspace is on record (the journal drops an entry when its turn ends).
+func (w *handoffWatch) workspaceLatest(key string) (string, time.Time) {
+	var text, step string
+	var at time.Time
+	for _, x := range w.engines() {
+		if x == nil {
+			continue
+		}
+		j := x.turnJournalStore()
+		if j == nil {
+			continue
+		}
+		for _, en := range j.List() {
+			if en.LastText == "" && en.LastStep == "" || !en.ProgressAt.After(at) {
+				continue
+			}
+			if _, ok := interactiveSessionInWorkspace(en.InteractiveKey, key); !ok {
+				continue
+			}
+			text, step, at = en.LastText, en.LastStep, en.ProgressAt
+		}
+	}
+	if t := firstPlainLine(text); t != "" {
+		return t, at
+	}
+	if s := plainToolStep(step); s != "" {
+		return s, at
+	}
+	return "", at
+}
+
+// firstPlainLine: the first non-empty line of s, whitespace collapsed, escapes and control
+// characters dropped.
+func firstPlainLine(s string) string {
+	s = ansiEscape.ReplaceAllString(s, "")
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.Join(strings.Fields(line), " ")
+		line = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, line)
+		if line != "" {
+			return line
+		}
+	}
+	return ""
+}
+
+// plainToolStep: a journal tool step（「Bash cd ~/…」「Read {…}」）said plainly, without the command.
+func plainToolStep(step string) string {
+	tool, _, _ := strings.Cut(strings.TrimSpace(step), " ")
+	if tool == "" {
+		return ""
+	}
+	switch strings.ToLower(tool) {
+	case "bash", "run_command", "shell", "exec_command":
+		return "在跑命令"
+	case "read", "read_file", "view_file":
+		return "在读文件"
+	case "edit", "write", "multiedit", "write_file", "replace_file_content", "apply_patch":
+		return "在改文件"
+	case "grep", "glob", "grep_search", "find_by_name", "list_dir":
+		return "在搜代码"
+	case "agent", "task":
+		return "在派子任务"
+	case "websearch", "webfetch", "search_web", "read_url_content":
+		return "在查网页"
+	}
+	return "在用工具 " + tool
+}
+
+// The restart event: a resumed workspace turn tells its task's owner chat at once. At most one
+// notice per task per watch window (watchCheckAfter, the periodic progress cadence), so a burst of
+// restarts (12-07 17:37/17:40/17:43) is one line, not three.
+var turnResumeChatSent = struct {
+	sync.Mutex
+	at map[string]time.Time
+}{at: map[string]time.Time{}}
+
+// notifyResumeOwnerChat: the turn en of a workspace was cut by a restart and is resumed; say so in
+// the owner chat of the task in work there. Nothing for a session outside a workspace.
+func (e *Engine) notifyResumeOwnerChat(en TurnJournalEntry) {
+	if e == nil || en.SessionKey == "" {
+		return
+	}
+	key := teamChatKey(en.SessionKey)
+	if !e.isWorkspaceKey(key) {
+		return
+	}
+	id := e.workspaceHandoffID(en.SessionKey)
+	if id == "" {
+		return
+	}
+	h, ok := e.workspaceHandoffByID(key, id)
+	if !ok || h.Board <= 0 {
+		return
+	}
+	now := time.Now()
+	turnResumeChatSent.Lock()
+	if last, ok := turnResumeChatSent.at[id]; ok && now.Sub(last) < watchCheckAfter() {
+		turnResumeChatSent.Unlock()
+		return
+	}
+	turnResumeChatSent.at[id] = now
+	turnResumeChatSent.Unlock()
+	plat, _, _ := strings.Cut(key, ":")
+	p := e.lookupReadyPlatform(plat)
+	if p == nil {
+		return
+	}
+	name := h.Name
+	if name == "" {
+		name = "工作区"
+	}
+	msg := fmt.Sprintf("🔁 #%d 被桥重启打断了一轮（%s），已自动接着做", h.Board, name)
+	if err := newHandoffWatch(e).sendOwner(p, h, msg); err != nil {
+		slog.Warn("turn resume: owner chat notice failed", "board", h.Board, "workspace", key, "error", err)
+		return
+	}
+	slog.Info("turn resume: owner chat told of the restart", "board", h.Board, "workspace", key)
+}
