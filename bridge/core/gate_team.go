@@ -24,7 +24,7 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		return false, nil // Gate disabled or external; its team is not ours.
 	}
 	path := filepath.Join(dataDir, gateTeamFile)
-	prev := map[string]any{}
+	var prev map[string]any
 	if b, err := os.ReadFile(path); err == nil {
 		if err := json.Unmarshal(b, &prev); err != nil {
 			return false, fmt.Errorf("read gate team: %w", err)
@@ -61,11 +61,7 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		ids[b.Project] = b.BotID
 	}
 	subs := map[string]any{}
-	team := map[string]any{}
-	for k, v := range prev {
-		team[k] = v
-	}
-	team["subs"] = subs
+	team := map[string]any{"subs": subs}
 	for _, p := range projects {
 		old, _ := oldSubs[p.Name].(map[string]any)
 		// A promoted sub keeps its own identity; only reuse a matching or legacy lead.
@@ -74,11 +70,6 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 				p.Name == oldLead["name"] || gateMemberAlias(oldLead, p.Name) || len(oldLeadAliases) == 0) {
 			old = oldLead
 		}
-		member := map[string]any{}
-		for k, v := range old {
-			member[k] = v
-		}
-		delete(member, "kind") // A configured project is not a native DSH member.
 		name := p.DisplayName
 		oldName, _ := old["name"].(string)
 		if name == "" {
@@ -87,12 +78,8 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		if name == "" {
 			name = p.Name
 		}
-		member["name"], member["workspace"] = name, p.WorkDir
-		if ids[p.Name] != "" {
-			member["id"] = ids[p.Name]
-		}
 		var aliases []string
-		if values, ok := member["aliases"].([]any); ok {
+		if values, ok := old["aliases"].([]any); ok {
 			for _, value := range values {
 				if alias, ok := value.(string); ok {
 					aliases = append(aliases, alias)
@@ -105,29 +92,51 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		if oldName != "" && oldName != name && !slices.Contains(aliases, oldName) {
 			aliases = append(aliases, oldName)
 		}
-		member["aliases"] = aliases
+		botID := ids[p.Name]
+		if botID == "" {
+			botID, _ = old["id"].(string)
+		}
+		member := newGateTeamMember(name, aliases, botID, p.WorkDir)
 		if p.Name == root {
 			team["lead"] = member
 		} else {
 			subs[p.Name] = member
 		}
 	}
-	keepDSHGateTeamEntries(path, team)
-	data, err := json.MarshalIndent(team, "", "  ")
-	if err != nil {
-		return false, fmt.Errorf("encode gate team: %w", err)
-	}
-	var normalized map[string]any
-	if err := json.Unmarshal(data, &normalized); err != nil {
-		return false, err
-	}
-	if reflect.DeepEqual(prev, normalized) {
-		return false, nil
-	}
-	if err := AtomicWriteFile(path, data, 0o644); err != nil { // source: existing gate team file permissions.
-		return false, fmt.Errorf("write gate team: %w", err)
+	changed, err := saveGateTeam(dataDir, team, prev, true)
+	if err != nil || !changed {
+		return changed, err
 	}
 	reloadGateAfterWizard(dataDir, snapshot)
+	return true, nil
+}
+
+// saveGateTeam merges preserved metadata and DSH entries into gt and writes gate-team.json atomically.
+func saveGateTeam(dataDir string, gt, prev map[string]any, skipUnchanged bool) (bool, error) {
+	path := filepath.Join(dataDir, gateTeamFile)
+	if prev == nil {
+		readJSONFile(path, &prev)
+	}
+	if prev != nil {
+		mergeGateTeam(gt, prev)
+		preserveDSHGateTeamEntries(gt, prev)
+	}
+	if skipUnchanged && prev != nil {
+		data, err := json.MarshalIndent(gt, "", "  ")
+		if err != nil {
+			return false, fmt.Errorf("encode gate team: %w", err)
+		}
+		var normalized map[string]any
+		if err := json.Unmarshal(data, &normalized); err != nil {
+			return false, err
+		}
+		if reflect.DeepEqual(prev, normalized) {
+			return false, nil
+		}
+	}
+	if err := writeJSONFile(path, gt, 0o644); err != nil { // source: existing gate team file permissions.
+		return false, fmt.Errorf("write gate team: %w", err)
+	}
 	return true, nil
 }
 

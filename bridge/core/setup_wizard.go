@@ -1437,14 +1437,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	if (req.Platform == "discord" || cloudWeb || isFeishu) && (len(pl.team) > 1 || len(pl.team) == 1 && !pl.soloShared) && req.gateOn() {
 		after, _ := env.Store.Snapshot()
 		gt := gateTeamJSON(pl.team, pl.fallback, pl.fallbackName, after)
-		path := filepath.Join(env.DataDir, gateTeamFile)
-		var prev map[string]any
-		if readJSONFile(path, &prev) {
-			mergeGateTeam(gt, prev)
-		}
-		// the file is rewritten whole: DSH's members (kind "dsh") go back in as they were
-		keepDSHGateTeamEntries(path, gt)
-		if err := writeJSONFile(path, gt, 0o644); err != nil {
+		if _, err := saveGateTeam(env.DataDir, gt, nil, false); err != nil {
 			return fail("gate team", err)
 		}
 		addStep(res, "team", nil, stepTeam(req.Language, len(pl.team), pl.fallbackName))
@@ -3010,7 +3003,8 @@ func mergeGateTeam(gt, prev map[string]any) {
 	fill := func(key string, m map[string]any) {
 		if o := find(key, m); o != nil {
 			for k, v := range o {
-				if k == "id" || k == "workspace" {
+				// A configured project is not a native DSH member, and id/workspace belong to the current config.
+				if k == "id" || k == "workspace" || k == "kind" {
 					continue
 				}
 				if _, ok := m[k]; !ok {
@@ -3046,6 +3040,17 @@ func warnFeishuBotIDUnknown(lang, project string, err error) WizardWarning {
 // wizardFeishuBotOpenID is FeishuBotOpenID; tests swap it (no network in core tests).
 var wizardFeishuBotOpenID = FeishuBotOpenID
 
+func newGateTeamMember(name string, aliases []string, botID, workDir string) map[string]any {
+	m := map[string]any{"name": name, "aliases": aliases}
+	if botID != "" {
+		m["id"] = botID
+	}
+	if workDir != "" {
+		m["workspace"] = workDir
+	}
+	return m
+}
+
 // gateTeamJSON is <data_dir>/gate-team.json, the one team file the gate and the collaboration
 // scripts (contrib/lead/_team.py: d10, ws-handoff) read to know who is who: every member has its
 // platform user id ("id": a Discord bot id, a Feishu open_id, a DSH member id — kept as the string
@@ -3053,14 +3058,11 @@ var wizardFeishuBotOpenID = FeishuBotOpenID
 // when the wizard does not know them.
 func gateTeamJSON(team []SetupTeamEntry, fallback, fallbackName string, s WizardSnapshot) map[string]any {
 	member := func(t SetupTeamEntry, name string, aliases []string) map[string]any {
-		m := map[string]any{"name": name, "aliases": aliases}
-		if t.BotID != "" {
-			m["id"] = t.BotID
+		workDir := ""
+		if p, ok := s.project(t.Project); ok {
+			workDir = p.WorkDir
 		}
-		if p, ok := s.project(t.Project); ok && p.WorkDir != "" {
-			m["workspace"] = p.WorkDir
-		}
-		return m
+		return newGateTeamMember(name, aliases, t.BotID, workDir)
 	}
 	subs := map[string]any{}
 	gt := map[string]any{"lead": map[string]any{"name": fallbackName, "aliases": []string{fallback}}, "subs": subs}

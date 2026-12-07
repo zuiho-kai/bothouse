@@ -78,8 +78,17 @@ func (e *Engine) watchOwns(p Platform, owner string) bool {
 	if owner == e.name || owner == e.DisplayName() {
 		return true
 	}
-	m, ok := p.(SelfMentioner)
-	return ok && watchOwnerID(m.SelfMention()) == watchOwnerID(owner)
+	wantID := watchOwnerID(owner)
+	if p != nil {
+		m, ok := p.(SelfMentioner)
+		return ok && watchOwnerID(m.SelfMention()) == wantID
+	}
+	for _, ep := range e.platforms {
+		if m, ok := ep.(SelfMentioner); ok && watchOwnerID(m.SelfMention()) == wantID {
+			return true
+		}
+	}
+	return false
 }
 
 // watchOwnerIsPerson: owner is a person, not a bot (a claim that named the user who asked for

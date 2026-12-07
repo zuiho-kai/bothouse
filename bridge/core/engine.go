@@ -1985,7 +1985,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 	}
 	// Keep interactiveMu until state.mu is held. Otherwise a starting session can
 	// replace a placeholder state between lookup and queue append, losing the
-	// queued message before adoptPendingFromPlaceholder sees it.
+	// queued message before adoptPendingMessages sees it.
 	state.mu.Lock()
 	e.interactiveMu.Unlock()
 	defer e.journalSyncQueued(state, interactiveKey) // #618 K4 #12: runs after the unlock below
