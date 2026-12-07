@@ -442,6 +442,7 @@ func (j *TurnJournal) Progress(turnID, step, text string, clearCount bool) error
 		en.LastText = truncateRunes(text, turnJournalMaxUserMessage)
 	}
 	en.ProgressAt = now
+	rememberLastWords(en.InteractiveKey, en.LastText, en.LastStep, now)
 	countChanged := clearCount && en.NoProgressCount != 0
 	if clearCount {
 		en.NoProgressCount = 0
