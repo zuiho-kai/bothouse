@@ -60,6 +60,13 @@ type productPythonFailure struct {
 	err error
 }
 
+// productPythonResolving is true while ProductPython is looking for (and maybe downloading) the Python.
+var productPythonResolving atomic.Bool
+
+// ProductPythonResolving reports whether ProductPython is fetching the Python right now (the first-run download):
+// a caller that must answer quickly says "downloading" instead of waiting on productPythonMu.
+func ProductPythonResolving() bool { return productPythonResolving.Load() }
+
 // ErrPythonTooOld: a Python is on PATH but older than 3.12, and none could be fetched.
 var ErrPythonTooOld = errors.New("python on PATH is older than 3.12")
 
@@ -78,7 +85,9 @@ func ProductPython(dataDir string) (string, error) {
 	}
 	f, failed := productPythonFailed[dataDir]
 	cooling := failed && time.Since(f.at) < productPythonRetry
+	productPythonResolving.Store(true)
 	p, err := resolveProductPython(dataDir)
+	productPythonResolving.Store(false)
 	if err != nil {
 		if !cooling { // once per failure, not on every cached retry inside the cool-down
 			slog.Warn("python: no Python >= 3.12 for gate / role wikis; memory and board injection stay off until it is there",
@@ -126,6 +135,40 @@ func productPythonLink(dataDir, py string) (string, error) {
 		return dir, nil
 	}
 	return "", err
+}
+
+// ErrPythonPending: no Python >= 3.12 is there yet and fetching one would mean a download. Callers on the
+// setup apply path (prepareRoleWikis) must not wait for it: the channel page gives apply 120 s, a slow
+// first download takes longer (#2353). The first-run prefetch (PrefetchFirstRunTools) fetches it meanwhile.
+var ErrPythonPending = errors.New("Python 3.12+ is still downloading in the background")
+
+// ProductPythonReady is ProductPython without any download: PATH, the cache, or a Python uv already has
+// (its own uv: PATH, else <dataDir>/tools/uv when that exists). ErrPythonPending when only a download
+// would give one.
+func ProductPythonReady(dataDir string) (string, error) {
+	if p := pathPython312(); p != "" {
+		return ProductPython(dataDir)
+	}
+	productPythonMu.Lock()
+	p, ok := productPythonCache[dataDir]
+	productPythonMu.Unlock()
+	if ok {
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+	}
+	uv := FindUV()
+	if uv == "" {
+		if own := ownUV(dataDir); fileExists(own) {
+			uv = own
+		}
+	}
+	if uv != "" {
+		if uvFind(uv, dataDir, uvBaseEnv) != "" || uvFind(uv, dataDir, uvOwnEnv(dataDir)) != "" {
+			return ProductPython(dataDir) // found without downloading: quick
+		}
+	}
+	return "", ErrPythonPending
 }
 
 // productPythonTmpSeq makes productPythonLink's tmp names unique within this process (the pid covers other
@@ -295,8 +338,23 @@ func uvPython(dataDir string) (string, error) {
 	if p := uvFind(uv, dataDir, own); p != "" { // one bothouse installed before
 		return p, nil
 	}
-	if out, err := uvRun(productPythonTimeout, uv, dataDir, own, "python", "install", "3.12"); err != nil {
-		return "", fmt.Errorf("uv python install 3.12: %w: %s", err, lastLines(out, 400))
+	// GitHub or npmmirror first (pythonInstallSources), the other when that fails
+	var errs []error
+	sources := pythonInstallSources()
+	for i, src := range sources {
+		limit := productPythonTimeout
+		if i < len(sources)-1 { // a source that passed the probe and then crawls gives way to the next one
+			limit = pythonFirstTryLimit
+		}
+		out, err := uvRun(limit, uv, dataDir, append(append([]string{}, own...), src...), "python", "install", "3.12")
+		if err == nil {
+			errs = nil
+			break
+		}
+		errs = append(errs, fmt.Errorf("uv python install 3.12: %w: %s", err, lastLines(out, 400)))
+	}
+	if len(errs) > 0 {
+		return "", errors.Join(errs...)
 	}
 	if p := uvFind(uv, dataDir, own); p != "" {
 		return p, nil
@@ -370,25 +428,19 @@ func uvAsset(goos, goarch string) string {
 // fetchUV is swappable in tests: the release file and its .sha256.
 var fetchUV = func(url string) ([]byte, error) { return downloadFile(url) }
 
-// downloadUV puts uv's standalone binary at dst, checked against the release's .sha256.
+// downloadUV puts uv's standalone binary at dst: from its GitHub release (checked against the release's
+// .sha256) or its wheel on a PyPI mirror (checked against the index's sha256), whichever side goes first
+// here (mirrorsFirst, download_mirror.go), the other when that fails.
 func downloadUV(dst string) error {
 	asset := uvAsset(runtime.GOOS, runtime.GOARCH)
 	if asset == "" {
 		return fmt.Errorf("no uv build for %s/%s", runtime.GOOS, runtime.GOARCH)
 	}
-	url := uvDownloadBase + uvVersion + "/" + asset
-	data, err := fetchUV(url)
-	if err != nil {
-		return fmt.Errorf("%s: %w", url, err)
+	first, second := func() ([]byte, error) { return uvFromGitHub(asset) }, uvFromPyPIMirrors
+	if mirrorsFirst() {
+		first, second = second, first
 	}
-	sum, err := fetchUV(url + ".sha256")
-	if err != nil {
-		return fmt.Errorf("%s.sha256: %w", url, err)
-	}
-	if err := VerifyReleaseChecksum(data, sum, asset); err != nil {
-		return err
-	}
-	bin, err := extractNamed(data, asset, uvExe())
+	bin, err := hedged(first, second, uvHedgeAfter)
 	if err != nil {
 		return err
 	}

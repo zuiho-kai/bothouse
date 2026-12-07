@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -86,11 +87,21 @@ func TestTurnEnd_StopPreservesClosingBarrier(t *testing.T) {
 		t.Fatal("/stop let the next message resume before old Close completed")
 	}
 	unblock()
-	waitForInteractiveStateRemoved(t, e, key)
-	starts, processes := base.snapshot()
-	if len(starts) != 2 || starts[1] != "conv-1" || !processes[1].closed.Load() || session.Busy() {
-		t.Fatalf("ordinary message after /stop did not resume and finish: %q", starts)
+	// The state is briefly gone between the old Close finishing and the queued "continue" starting its
+	// process, so waiting for the state to go once can return before the second turn ran (CI flake on
+	// #2402): poll until the second turn resumed, closed and the session went idle.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		starts, processes := base.snapshot()
+		if len(starts) == 2 && len(processes) == 2 && starts[1] == "conv-1" && processes[1].closed.Load() && !session.Busy() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ordinary message after /stop did not resume and finish: %q", starts)
+		}
+		time.Sleep(time.Millisecond)
 	}
+	waitForInteractiveStateRemoved(t, e, key)
 	if sent := strings.Join(e.platforms[0].(*stubPlatformEngine).getSent(), "\n"); !strings.Contains(sent, "ok") {
 		t.Fatalf("no answer after /stop: %s", sent)
 	}
@@ -401,5 +412,25 @@ func TestTurnEnd_ResumeWaitsForPreviousProcessClose(t *testing.T) {
 		e.cleanupInteractiveState(key, next)
 	case <-time.After(time.Second):
 		t.Fatal("resume did not continue after close")
+	}
+}
+
+// A closer can already own the process (it is no longer in interactiveStates)
+// when Stop finishes joining the reader that scheduled the close.
+func TestLateAgentCloseSkipsJournalAfterStop(t *testing.T) {
+	e := newTurnLifetimeEngine(t, strictTurnLifetimeAgent{&turnLifetimeAgent{}})
+	e.dataDir = t.TempDir()
+	if err := e.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	as := &turnLifetimeSession{id: "detached"}
+	done := make(chan struct{})
+	e.closeAgentSessionAndSignal("test:chat", as, done)
+	<-done
+	if !as.closed.Load() {
+		t.Fatal("detached agent process was not closed")
+	}
+	if _, err := os.Stat(filepath.Dir(TurnJournalPath(e.dataDir, e.name))); !os.IsNotExist(err) {
+		t.Fatalf("late close touched the journal directory after Stop: %v", err)
 	}
 }

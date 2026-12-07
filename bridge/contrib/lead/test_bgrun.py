@@ -84,6 +84,28 @@ class BgrunTest(unittest.TestCase):
             for stream in (starter.stdin, starter.stdout, starter.stderr):
                 stream.close()
 
+    def test_records_commit_of_the_tested_code(self):
+        # #2408: the run says which commit it tested; a sh -c 'cd <repo> && …' run counts the cd'd repo
+        repo = self.home / "repo"
+        repo.mkdir()
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        (repo / "a").write_text("1\n")
+        subprocess.run(git + ["add", "a"], check=True)
+        subprocess.run(git + ["commit", "-q", "-m", "one"], check=True)
+        head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        (repo / "a").write_text("2\n")
+        result = self.run_cli("sh", "-c", f"cd {repo} && true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        state = json.loads((self.run_dir() / "git").read_text())
+        self.assertEqual(state, {"dir": str(repo.resolve()), "head": head, "dirty": True})
+
+    def test_no_commit_record_outside_git(self):
+        result = subprocess.run([str(HERE / "bgrun"), "probe", "10", "true"], cwd=self.home,
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.run_dir() / "git").exists())
+
     def test_immediate_failure_is_not_reported_as_started(self):
         result = self.run_cli("/bin/sh", "-c", "echo intentional-failure >&2; exit 7")
         self.assertNotEqual(result.returncode, 0, result.stdout)
@@ -125,6 +147,85 @@ class BgrunTest(unittest.TestCase):
         self.assertEqual(self.wait_file(run / "exit").strip(), "0")
         self.wait_file(self.calls)
         self.assertFalse((self.home / ".bothouse/runs").exists())
+
+    def stall_run(self, script, seconds=20):
+        self.env["BGRUN_STALL_SECS"] = "1"
+        result = subprocess.run([str(HERE / "bgrun"), "stall", str(seconds), "/bin/sh", "-c", script],
+                                env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        deadline = time.monotonic() + seconds + 5
+        while time.monotonic() < deadline and not (run / "exit").exists():
+            time.sleep(0.1)
+        time.sleep(0.3)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        return run, [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 疑似卡住")]
+
+    def test_running_but_silent_wakes_once(self):
+        # #2231：进程活着、日志不涨，没人被叫醒；现在叫醒一次，写 stalled 给桥的看门看
+        run, stalls = self.stall_run("echo start; sleep 4; echo end")
+        self.assertEqual(len(stalls), 1, stalls)
+        prompt = stalls[0][stalls[0].index("--prompt") + 1]
+        self.assertIn("一点没长", prompt)
+        self.assertIn("kill -TERM", prompt)
+        self.assertIn("疑似卡住", (run / "log").read_text())
+
+    def test_output_rate_collapse_wakes(self):
+        # 12-01 投票：十分钟三千行掉到五十行，日志还在长，也算卡住
+        run, stalls = self.stall_run(
+            "i=0; while [ $i -lt 30 ]; do printf '%0200d\\n' $i; i=$((i+1)); sleep 0.1; done;"
+            " j=0; while [ $j -lt 5 ]; do echo x; j=$((j+1)); sleep 1; done")
+        self.assertEqual(len(stalls), 1, stalls)
+        self.assertIn("之前最快时", stalls[0][stalls[0].index("--prompt") + 1])
+
+    def test_steady_slow_output_is_not_stalled(self):
+        run, stalls = self.stall_run("i=0; while [ $i -lt 10 ]; do echo $i; i=$((i+1)); sleep 0.3; done")
+        self.assertEqual(stalls, [])
+        self.assertFalse((run / "stalled").exists())
+
+    def test_output_elsewhere_is_not_stalled(self):
+        # 12-02 23:21 论坛投票：命令把输出重定向到 runs/supp/gen.log，bgrun 自己的 log 一直是空的，
+        # 十分钟没长就被判卡住。log 从没量到过出量时，不能据此说它卡住。
+        run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 3")
+        self.assertEqual(stalls, [])
+        self.assertFalse((run / "stalled").exists())
+
+    def fail_run(self, script):
+        run, _ = self.stall_run(script)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        return run, calls
+
+    def test_mostly_failing_output_wakes_and_records_blocker(self):
+        # #2301：12-03 论坛全量刷了一千多行 429，日志照长不算卡，跑到被杀才有人看
+        run, calls = self.fail_run(
+            "i=0; while [ $i -lt 12 ]; do echo 'ds 失败 HTTP Error 429: Too Many Requests'; i=$((i+1)); done; sleep 3")
+        vents = [c for c in calls if c[:1] == ["vent"]]
+        wakes = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 失败过半")]
+        self.assertEqual(len(vents), 1, calls)
+        self.assertIn("失败行 12/12", vents[0][1])
+        self.assertIn("429", vents[0][1])
+        self.assertEqual(len(wakes), 1, calls)
+        self.assertIn("不要只换参数", wakes[0][wakes[0].index("--prompt") + 1])
+        end = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 结束")]
+        self.assertIn("过半，已自动记一条卡点", end[0][end[0].index("--prompt") + 1])
+        self.assertTrue((run / "failing").exists())
+
+    def test_unit_test_failures_are_not_blockers(self):
+        run, calls = self.fail_run(
+            "i=0; while [ $i -lt 12 ]; do echo \"FAIL: test_x$i (test_mod.T.test_x$i)\"; i=$((i+1)); done; sleep 2")
+        self.assertEqual([c for c in calls if c[:1] == ["vent"]], [])
+        self.assertFalse((run / "failing").exists())
+        end = [c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 结束")]
+        self.assertIn("失败行 0/12", end[0][end[0].index("--prompt") + 1])
+
+    def test_fast_failing_run_records_blocker_at_end(self):
+        # 看门还没数到就结束的，结束叫醒时补记卡点
+        result = self.run_cli("/bin/sh", "-c", "i=0; while [ $i -lt 10 ]; do echo 'connect: Connection refused'; i=$((i+1)); done; sleep 0.5; exit 1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.wait_calls(2)
+        self.assertEqual(len([c for c in calls if c[:1] == ["vent"]]), 1, calls)
+        end = [c for c in calls if "--desc" in c][0]
+        self.assertIn("失败行 10/10，过半", end[end.index("--prompt") + 1])
 
     def test_timeout_writes_exit_and_wakes(self):
         result = subprocess.run([str(HERE / "bgrun"), "timeout", "1", "/bin/sh", "-c", "sleep 10"],
@@ -186,6 +287,113 @@ class BgrunTest(unittest.TestCase):
         subprocess.run([str(HERE / "bgrun"), "--wake", str(live), "0"], env=env, check=True, timeout=10)
         calls = self.wait_calls(1)
         self.assertIn("先结束的：运行号 b", calls[0][calls[0].index("--prompt") + 1])
+
+    def runs(self):
+        return sorted((self.home / ".bothouse/runs").iterdir())
+
+    def test_then_chains_without_waking_between_steps(self):
+        result = self.run_cli("--then", "echo two", "--then", "echo three", "/bin/sh", "-c", "echo one")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        log = (run / "log").read_text()
+        self.assertLess(log.index("one"), log.index("two"))
+        self.assertLess(log.index("two"), log.index("three"))
+        self.assertIn("第 3/3 步", log)
+        self.assertEqual(len(self.wait_calls(1)), 1)  # one wake for the whole chain
+
+    def test_then_stops_at_first_failure(self):
+        self.run_cli("--then", "exit 3", "--then", "echo never", "/bin/sh", "-c", "echo one")
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "3")
+        self.assertNotIn("never", (run / "log").read_text())
+        self.assertIn("退出码 3", self.wait_calls(1)[0][-1])
+
+    def test_trailing_then_is_refused_not_swallowed(self):
+        # #2241 复现：`sh -c '…' --then 'gh pr merge …'` 里 --then 被 sh 当 $0，
+        # 合并那步整条没跑、退出码还是 0，被当成成功。这种写法现在当场报错、整条不跑。
+        result = self.run_cli("/bin/sh", "-c", "exit 0", "--then", "exit 3")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("--then 写在命令后面", result.stderr)
+        self.assertIn("整条没跑", result.stderr)
+        self.assertFalse((self.home / ".bothouse/runs").exists())
+
+    def test_double_dash_keeps_literal_then_for_command(self):
+        # 命令自己要用 --then 这个词时用 -- 隔开，别被当成 bgrun 的接续选项。
+        result = self.run_cli("--", "/bin/sh", "-c", "printf '%s' \"$*\"", "sh", "--then", "literal")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.assertEqual((run / "log").read_text().strip(), "--then literal")
+        self.assertFalse((run / "chain.json").exists())
+
+    def test_after_waits_for_another_run(self):
+        self.run_cli("/bin/sh", "-c", "sleep 0.5; echo first")
+        first = self.run_dir()
+        time.sleep(1.1)  # run names are per-second
+        self.run_cli("--after", first.name, "/bin/sh", "-c", "echo second")
+        second = [r for r in self.runs() if r != first][0]
+        self.assertEqual(self.wait_file(second / "exit").strip(), "0")
+        self.assertTrue((first / "exit").exists())
+        self.assertLess((first / "exit").stat().st_mtime, (second / "exit").stat().st_mtime + 0.01)
+        self.assertIn("已成功结束", (second / "log").read_text())
+
+    def test_after_dead_run_without_exit_does_not_run(self):
+        dead = self.home / ".bothouse/runs" / "0101-000000-dead-1"
+        dead.mkdir(parents=True)
+        (dead / "pid").write_text("999999\n")
+        self.run_cli("--after", dead.name, "/bin/sh", "-c", "echo never")
+        run = [r for r in self.runs() if r != dead][0]
+        self.assertEqual(self.wait_file(run / "exit").strip(), "1")
+        log = (run / "log").read_text()
+        self.assertIn("已死、没写退出码", log)
+        self.assertNotIn("never", log)
+
+    def test_after_unknown_run_is_refused(self):
+        result = self.run_cli("--after", "nope", "/bin/true")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("不存在", result.stderr)
+
+    def test_supervisor_sigterm_writes_exit_and_wakes(self):
+        env = dict(self.env, CC_HANDOFF="handoff-42")
+        result = subprocess.run([str(HERE / "bgrun"), "probe", "10", "/bin/sh", "-c", "sleep 30"],
+                                env=env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        pid = int(self.wait_file(run / "pid"))
+        time.sleep(0.3)
+        os.kill(pid, signal.SIGTERM)
+        self.assertEqual(self.wait_file(run / "exit").strip(), "143")
+        self.assertIn("退出码 143", self.wait_calls(1)[0][-1])
+        self.assertEqual((run / "project").read_text().strip(), "isolated")
+        self.assertEqual((run / "handoff").read_text().strip(), "handoff-42")
+        self.assertEqual(self.wait_file(run / "wake-sent").strip(), "143")
+
+    def test_failed_wake_does_not_mark_wake_sent_and_stops_when_already_recovered(self):
+        bridge = Path(self.env["CC_BIN"])
+        bridge.write_text(f"#!{sys.executable}\nimport sys\n"
+                          f"with open({str(self.calls)!r}, 'a') as f: print('called', file=f)\n"
+                          f"sys.exit(1)\n")
+        bridge.chmod(0o755)
+        self.run_cli("/bin/sh", "-c", "sleep 0.2")
+        run = self.run_dir()
+        self.assertEqual(self.wait_file(run / "exit").strip(), "0")
+        self.wait_file(self.calls)
+        self.assertFalse((run / "wake-sent").exists())
+        # Bridge startup recovery writes wake-sent; retry loop must stop without extra calls.
+        (run / "wake-sent").write_text("recovered\n")
+        deadline = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            if not (run / "wake").exists():
+                time.sleep(0.05)
+                continue
+            try:
+                os.kill(int((run / "pid").read_text().strip()), 0)
+                time.sleep(0.05)
+            except (ProcessLookupError, OSError, ValueError):
+                break
+        self.assertLess(len(self.calls.read_text().splitlines()), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

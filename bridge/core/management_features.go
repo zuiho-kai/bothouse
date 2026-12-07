@@ -14,6 +14,9 @@ import (
 type FeatureList struct {
 	Features any    `json:"features"`
 	Lang     string `json:"lang"`
+	// Services: the state of the service behind a switch, by switch key (gate.vector / gate.rerank → EmbedStatus,
+	// #2447); absent when nothing runs behind it.
+	Services map[string]any `json:"services,omitempty"`
 }
 
 // SetFeatureFuncs wires the 功能开关 page: list reads every switch, set writes one to config.toml
@@ -60,6 +63,9 @@ func (m *ManagementServer) handleFeatures(w http.ResponseWriter, r *http.Request
 		return
 	}
 	out["features"], out["lang"] = list.Features, list.Lang
+	if len(list.Services) > 0 {
+		out["services"] = list.Services
+	}
 	mgmtJSON(w, http.StatusOK, out)
 }
 

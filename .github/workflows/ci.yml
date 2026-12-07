@@ -162,6 +162,8 @@ jobs:
       - run: python3 -I contrib/wiki/llmwiki/test_claude_model.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_block_contract.py
+      - run: python3 -I contrib/wiki/llmwiki/test_night_robust.py
+      - run: python3 -I contrib/wiki/llmwiki/test_manuals_sweep.py
       - run: python3 -I contrib/wiki/llmwiki/test_consolidate_pinned.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_pending_round.py
@@ -186,6 +188,8 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/tools/test_watchvid_adapters.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+      - run: python3 -I contrib/tools/test_websearch_keenable.py
+        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/routine/test_newsdigest.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       # gate tests read config.toml with tomllib (3.11+) and skip below it; pin 3.11 here, after the steps above,
@@ -194,51 +198,37 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
         with:
           python-version: '3.11'
-      - run: python3 -I contrib/gate/test_ctxsvc.py
+      # Every contrib/gate/test_*.py, so a new one runs without anyone adding it here (11-30: the hand-written list
+      # had left 11 of 29 out, and 4 of those had been failing unseen). Each runs on its own with a fresh HOME;
+      # the step fails if any does, after running them all. Leave a file out only when it cannot run on this
+      # runner, and say why:
+      #   test_scorer.py  loads the local scorer (scorer.py imports mlx, Apple silicon only)
+      - name: gate tests (contrib/gate/test_*.py)
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_ctxsvc_kickoff.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_gate_context.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_gate_addressee.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_gate_lead_project.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_lead_playbook.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_datadir.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_windows_compat.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
+        run: |
+          skip=" test_scorer.py "
+          failed=""
+          for f in contrib/gate/test_*.py; do
+            name=$(basename "$f")
+            case "$skip" in *" $name "*) echo "::notice::skip $name (needs this machine, see ci.yml)"; continue ;; esac
+            echo "::group::$name"
+            if HOME=$(mktemp -d) python3 -I "$f"; then echo "::endgroup::"; else echo "::endgroup::"; echo "::error::$name failed"; failed="$failed $name"; fi
+          done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
       - run: python3 -I -m unittest discover -s contrib/qq-gate -p 'test_*.py' -v
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: |
-          python3 -I contrib/gate/test_board.py
-          python3 -I contrib/gate/test_board_workspace_lookup.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_board_prune.py
-      - run: python3 -I contrib/gate/test_board_review.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_deliver.py
+      - run: python3 -I contrib/tools/test_peek.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
           python3 -I contrib/lead/test_handoff_rules.py
           python3 -I contrib/lead/test_ref_source.py
           python3 -I contrib/lead/test_added_judge.py
+          python3 -I contrib/lead/test_ws_forward_user_change.py
+          python3 -I contrib/lead/test_ws_forward_routing.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
           python3 -I contrib/lead/test_ws_pass_compare.py
           python3 -I contrib/hooks/test_delivery_check.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_sync_gate_modules.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_memory_forum.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_score_night.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_forum_page.py
-        if: ${{ !cancelled() && env.RUN_GO == 'true' }}
-      - run: python3 -I contrib/gate/test_thread_search.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - name: Install channel test dependencies
         if: ${{ !cancelled() }}
@@ -392,6 +382,11 @@ jobs:
         run: |
           auto=$(grep -ho '^func Test[A-Za-z0-9_]*' core/*_windows_test.go cmd/cc-connect/*_windows_test.go | sed 's/^func //' | paste -sd'|' -)
           go test -tags no_web -count=1 -timeout 10m -run "^(TestProcessAliveWindows|TestDSHWebParentPIDWindows|TestDSHWebCommandLineNativeWindows|TestDSHWebOwnedWhenTheRecordedPIDLaunchedTheListener|TestDSHWebListenersWindows|TestWindowsLeadArgvRunsScripts|TestLeadShimsRunByName|TestStartOldThenExit|TestPythonChildUsesUTF8|TestDSHProxy.*|TestWriteYAMLWindows.*|TestRenameDSHYAMLWindows.*|TestManagementDSHConfigureWindowsLocks|TestPluginsUninstallWindowsTimeoutStopsTreeBeforeUnlock|TestPluginsUninstallWindowsJobWaitGivesUp|$auto)$" ./core ./cmd/cc-connect
+      - name: Antigravity mid-turn inbox on Windows
+        # #2480: the inbox lock and the cmd.exe hook commands only mean something when run on Windows.
+        run: |
+          go test -tags no_web -count=1 -timeout 5m ./agent/antigravityhook/
+          go test -tags no_web -count=1 -timeout 5m -run '^(TestInboxHookWindowsCommandExec|TestInboxHookSpecForOS|TestEnsureInboxHookPreservesExistingHooks|TestPermissionHookCommandForOS)$' ./agent/antigravity/
       - name: QQ package and candidate CLI (ACP media and receipts)
         # #1749: run on Windows, including the real candidate binary, rather than only cross-compile.
         env:
@@ -621,8 +616,32 @@ jobs:
             ${{ runner.temp }}/jw-solo/*/model-requests.json
           if-no-files-found: ignore
 
+  # The bundled desktop pet's own unit tests (plugins/desktop-pet, ~2.5k cases). Before this only release.yml
+  # touched the plugin, to pack it, so a PR could break its tests with every check green (#2387 left /quit at 500).
+  desktop-pet:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: plugins/desktop-pet
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - run: npx -y pnpm@10 install --frozen-lockfile
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
   bridge:
-    needs: [changes, bridge-checks, bridge-go, bridge-windows, windows-e2e, dsh-collab-windows, dsh-plugin-solo, jiuwenswarm-plugin-solo]
+    needs: [changes, bridge-checks, bridge-go, bridge-windows, windows-e2e, dsh-collab-windows, dsh-plugin-solo, jiuwenswarm-plugin-solo, desktop-pet]
     if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -636,13 +655,14 @@ jobs:
           WIN_COLLAB: ${{ needs.dsh-collab-windows.result }}
           SOLO: ${{ needs.dsh-plugin-solo.result }}
           JW_SOLO: ${{ needs.jiuwenswarm-plugin-solo.result }}
+          PET: ${{ needs.desktop-pet.result }}
         run: |
-          echo "bridge-checks=$CHECKS bridge-go=$GO bridge-windows=$WIN windows-e2e=$WIN_E2E dsh-collab-windows=$WIN_COLLAB dsh-plugin-solo=$SOLO jiuwenswarm-plugin-solo=$JW_SOLO"
+          echo "bridge-checks=$CHECKS bridge-go=$GO bridge-windows=$WIN windows-e2e=$WIN_E2E dsh-collab-windows=$WIN_COLLAB dsh-plugin-solo=$SOLO jiuwenswarm-plugin-solo=$JW_SOLO desktop-pet=$PET"
           okish() { [ "$1" = success ] || [ "$1" = skipped ]; }
-          [ "$CHECKS" = success ] && okish "$GO" && okish "$WIN" && okish "$WIN_E2E" && okish "$WIN_COLLAB" && okish "$SOLO" && okish "$JW_SOLO"
+          [ "$CHECKS" = success ] && okish "$GO" && okish "$WIN" && okish "$WIN_E2E" && okish "$WIN_COLLAB" && okish "$SOLO" && okish "$JW_SOLO" && okish "$PET"
 
   bridge-fork:
-    needs: [changes, bridge-checks, bridge-go]
+    needs: [changes, bridge-checks, bridge-go, desktop-pet]
     if: ${{ always() && (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && (needs.changes.result != 'success' || needs.changes.outputs.go == 'true' || needs.changes.outputs.dsh == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -651,6 +671,7 @@ jobs:
       - env:
           CHECKS: ${{ needs.bridge-checks.result }}
           GO: ${{ needs.bridge-go.result }}
+          PET: ${{ needs.desktop-pet.result }}
         run: |
-          echo "bridge-checks=$CHECKS bridge-go=$GO"
-          [ "$CHECKS" = success ] && { [ "$GO" = success ] || [ "$GO" = skipped ]; }
+          echo "bridge-checks=$CHECKS bridge-go=$GO desktop-pet=$PET"
+          [ "$CHECKS" = success ] && { [ "$GO" = success ] || [ "$GO" = skipped ]; } && { [ "$PET" = success ] || [ "$PET" = skipped ]; }

@@ -26,8 +26,8 @@ export interface AssetSource {
  * @param source - 地址来源与标识。
  * @returns 可直接 fetch 的地址；`cueUrl` 优先。
  */
-export function animationAssetUrl(source: AssetSource): string {
+export function animationAssetUrl(source: AssetSource, base = ROUTE_PATH): string {
   if (source.cueUrl) return source.cueUrl;
   const root = source.assetRoot === '' ? source.id : source.assetRoot;
-  return ROUTE_PATH + '/thumb/' + encodeURIComponent(root) + '/' + encodeURIComponent(source.anim) + source.ext;
+  return base + '/thumb/' + encodeURIComponent(root) + '/' + encodeURIComponent(source.anim) + source.ext;
 }

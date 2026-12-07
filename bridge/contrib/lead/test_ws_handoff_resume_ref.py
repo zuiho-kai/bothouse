@@ -158,6 +158,43 @@ class ResumeRefTest(unittest.TestCase):
         woke = self.timers("工作区接回")
         self.assertEqual([c[c.index("-s") + 1] for c in woke], [old["ws"]])
 
+    def test_resume_reclaims_preferred_workspace_with_matching_running_task(self):
+        old = self.start_old()
+        self.assertEqual(self.board("pause", str(old["id"])).returncode, 0)
+        (self.tmp / "setup" / "team_workspaces.json").write_text(json.dumps({
+            "handoffs": {},
+            "tasks": {str(old["id"]): {"state": "paused", "session_ws": old["ws"]}},
+        }))
+        old_id = old["ws"].split(":")[1]
+        other_id = "2" if old_id == "1" else "1"
+        Path(str(self.fake) + ".json").write_text(json.dumps({"ws": [
+            {"id": old_id, "name": f"工作区{old_id}", "owner": "test:100", "open": 1, "parked": 1, "running_task": old["id"]},
+            {"id": other_id, "name": f"工作区{other_id}", "owner": "", "open": 0, "parked": 0}]}))
+        Path(str(self.fake) + ".calls").write_text("")
+        r = self.resume(old["id"], "继续原会话")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.claimed(), [old_id])
+        woke = self.timers("工作区接回")
+        self.assertEqual([c[c.index("-s") + 1] for c in woke], [old["ws"]])
+
+    def test_reassigned_resume_stops_previous_free_at_turn_end_workspace(self):
+        old = self.start_old()
+        self.assertEqual(self.board("pause", str(old["id"])).returncode, 0)
+        old_id = old["ws"].split(":")[1]
+        (self.tmp / "setup" / "team_workspaces.json").write_text(json.dumps({
+            "handoffs": {},
+            "parents": {"test:100": [{"id": old_id, "free_at_turn_end": True}]},
+            "tasks": {str(old["id"]): {"state": "paused", "session_ws": old["ws"]}},
+        }))
+        Path(str(self.fake) + ".calls").write_text("")
+        r = subprocess.run([sys.executable, "-I", str(HERE / "ws-handoff"), "--resume", str(old["id"]), "--project", "sub-proj", "改派新成员"],
+                           capture_output=True, text=True, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = [json.loads(l) for l in Path(str(self.fake) + ".calls").read_text().splitlines()]
+        park_idx = next(i for i, c in enumerate(calls) if c[:2] == ["workspace", "park"] and "--stop" in c and old["ws"] in c)
+        claim_idx = next(i for i, c in enumerate(calls) if c[:2] == ["workspace", "claim"])
+        self.assertLess(park_idx, claim_idx)
+
 
 if __name__ == "__main__":
     unittest.main()

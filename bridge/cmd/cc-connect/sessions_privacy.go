@@ -21,17 +21,24 @@ func sessionsViewer() string {
 	return strings.TrimSpace(os.Getenv("CC_PROJECT"))
 }
 
-// visibleSessions drops other roles' private chats for viewer. Order is kept, so the #N
-// indexes of `list` and `show` agree for the same viewer.
+// visibleSessions drops other roles' private chats and channel-isolated sessions for viewer.
+// Order is kept, so the #N indexes of `list` and `show` agree for the same viewer.
 func visibleSessions(dataDir string, records []sessionRecord) []sessionRecord {
 	viewer := sessionsViewer()
-	if viewer == "" || viewer == sessionsLeadProject(dataDir) {
+	if viewer == "" {
 		return records
 	}
+	isLead := viewer == sessionsLeadProject(dataDir)
+	iso := core.LoadChannelIsolator(dataDir)
 	private := privateChats(records)
 	out := make([]sessionRecord, 0, len(records))
 	for _, r := range records {
-		if matchesProject(r.Project+".json", viewer) || !private[recordChatKey(r)] {
+		chatKey := recordChatKey(r)
+		lastAt := r.LastActive
+		if iso.IsDenied(viewer, chatKey, &lastAt) || iso.IsDenied(viewer, chatKey, nil) {
+			continue
+		}
+		if isLead || matchesProject(r.Project+".json", viewer) || !private[chatKey] {
 			out = append(out, r)
 		}
 	}

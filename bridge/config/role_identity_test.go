@@ -107,3 +107,41 @@ func TestRoleIdentitySwitchRenamesPersonaIdentity(t *testing.T) {
 		t.Fatalf("persona identity not renamed:\n%s", b)
 	}
 }
+
+func TestSaveProjectSettings_RollsBackOnIdentityRefreshError(t *testing.T) {
+	dir := t.TempDir()
+	old := ConfigPath
+	ConfigPath = filepath.Join(dir, "config.toml")
+	t.Cleanup(func() { ConfigPath = old })
+
+	dataDir := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origCfg := "data_dir = \"" + filepath.ToSlash(dataDir) + "\"\n\n[[projects]]\nname = \"coder\"\nadmin_from = \"a1\"\n[projects.agent]\ntype = \"codex\"\n[[projects.platforms]]\ntype = \"telegram\"\n[projects.platforms.options]\nallow_from = \"u1\"\n"
+	if err := os.WriteFile(ConfigPath, []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt conest-setup.json so RefreshSetupRoleIdentity fails when display_name changes.
+	if err := os.WriteFile(filepath.Join(dataDir, "conest-setup.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	display := "New Name"
+	admin := "a2"
+	err := SaveProjectSettings("coder", ProjectSettingsUpdate{
+		DisplayName:       &display,
+		AdminFrom:         &admin,
+		PlatformAllowFrom: map[string]string{"telegram": "u2"},
+	})
+	if err == nil {
+		t.Fatal("expected error when conest-setup.json is invalid")
+	}
+	after, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != origCfg {
+		t.Fatalf("config.toml was not rolled back after failure:\n%s", string(after))
+	}
+}

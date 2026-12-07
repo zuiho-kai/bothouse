@@ -15,11 +15,8 @@ import (
 // appending to it. A missing file is created from lifePageTemplate. Empty option = off, the default.
 
 const (
-	lifePageHead = "（我的小日子 "
-	lifePageEnd  = "（小日子页到此）"
-	// Spec asks for a length cap with truncation; the five hand-written pages of 2026-11-08 are 352–511 runes,
-	// so 2000 (about 4x the largest) keeps any page that only says "how she is now".
-	lifePageMaxRunes = 2000
+	lifePageHead     = "（我的小日子 "
+	lifePageEnd      = "（小日子页到此）"
 	lifePageTemplate = "# 我的小日子\n\n## 兜里\n\n## 住在\n\n## 答应过\n\n## 手上在做\n"
 )
 
@@ -54,14 +51,23 @@ func (e *Engine) lifePageBlock() string {
 		return ""
 	}
 	body := strings.TrimSpace(string(data))
-	if n := utf8.RuneCountInString(body); n > lifePageMaxRunes {
-		body = string([]rune(body)[:lifePageMaxRunes]) +
-			fmt.Sprintf("\n…（页面共 %d 字，超过 %d 字只附前面部分，全文看文件；这页只写现在的样子，请精简）", n, lifePageMaxRunes)
-	}
 	shown := path
 	if home, err := os.UserHomeDir(); err == nil && strings.HasPrefix(shown, home+"/") {
 		shown = "~" + shown[len(home):]
 	}
-	return fmt.Sprintf("%s%s，系统每个会话第一轮附上，之后不再附：这是你现在的样子；有变化直接改这个文件，不要往下追加）\n%s\n%s",
-		lifePageHead, shown, body, lifePageEnd)
+	// #2407 push to pull: 12-05 the maomao page was 15206 runes, cut to 2000 and pushed every new context although
+	// a hand-off turn never used it. Give only its section titles and size; the role reads the file when it needs it.
+	var heads []string
+	for _, l := range strings.Split(body, "\n") {
+		if strings.HasPrefix(l, "## ") {
+			heads = append(heads, strings.TrimSpace(l[3:]))
+		}
+	}
+	toc := strings.Join(heads, "；")
+	if toc == "" {
+		toc = "没有小标题"
+	}
+	return fmt.Sprintf("%s%s，系统每个会话第一轮附上目录，之后不再附：这是你现在的样子；有变化直接改这个文件，不要往下追加）\n"+
+		"小标题：%s（全文 %d 字，用到再读这个文件）\n%s",
+		lifePageHead, shown, toc, utf8.RuneCountInString(body), lifePageEnd)
 }

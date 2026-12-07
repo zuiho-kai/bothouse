@@ -120,7 +120,14 @@ export function createPetLookup(deps: PetLookupInput) {
     cfg: () => Record<string, Record<string, unknown>>,
     opts?: { surface?: boolean },
   ):
-    | { ok: true; petId: string; entry: string; conf: Record<string, unknown>; pet: Record<string, unknown> }
+    | {
+        ok: true;
+        petId: string;
+        entry: string;
+        conf: Record<string, unknown>;
+        pet: Record<string, unknown>;
+        locale?: unknown;
+      }
     | { ok: false; res: RouteResult } => {
     const fail = (reason: 'pet-required' | 'unknown-pet', message: string): { ok: false; res: RouteResult } => ({
       ok: false,
@@ -137,13 +144,14 @@ export function createPetLookup(deps: PetLookupInput) {
     }
     // 一次查找同时给出「存在性」与「所属条目」（entry 即素材根，/chat 读记忆分桶要用）+ 条目配置
     // （/chat 取 chatMemoryRounds 要用）——调用方拿到的就是校验时那份快照里的值，不必再查一次。
-    const found = findPetInstance(cfg(), petId);
+    const config = cfg();
+    const found = findPetInstance(config, petId);
     if (!found) return fail('unknown-pet', '没有这只桌宠：' + petId);
     if (want !== null) {
       const mismatch = surfaceMismatch(found.pet, petId, want);
       if (mismatch) return { ok: false, res: mismatch };
     }
-    return { ok: true, petId, entry: found.entry, conf: found.conf, pet: found.pet };
+    return { ok: true, petId, entry: found.entry, conf: found.conf, pet: found.pet, locale: config.main?.locale };
   };
 
   /**

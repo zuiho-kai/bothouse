@@ -169,6 +169,8 @@ const BRIDGE = process.env.DSH_PET_BRIDGE === '1';
  *  'web'        = dsh web / 手写 start-desktop（无该变量）→ 默认浏览器打开站点。 */
 const OPEN_TARGET_RAW = process.env.DSH_PET_OPEN_TARGET;
 const OPEN_TARGET = OPEN_TARGET_RAW === 'desktop' || OPEN_TARGET_RAW === 'standalone' ? OPEN_TARGET_RAW : 'web';
+const adminUrl = process.env.BOTHOUSE_ADMIN_URL || '';
+const bothouseAdminUrl = /^https?:[/][/]/.test(adminUrl) ? adminUrl : '';
 /** 协议行前缀（与 helper-process.ts 的 BRIDGE_PREFIX 一致） */
 const BRIDGE_PREFIX = 'dsh-pet-bridge:';
 
@@ -205,9 +207,16 @@ if (BRIDGE) {
 const PET_ROUTE = '/dsh-pet-7340';
 const ORIGIN = new URL(process.env.DSH_PET_CONFIG_URL || 'http://127.0.0.1:3080/dsh-pet-7340/config').origin;
 const TRAY_PLATFORM = trayPlatform(process.platform);
+const systemLanguage = () => app.getPreferredSystemLanguages()[0] ?? app.getLocale();
 
 /** 与宿主的通道：bridge 走管道 + 本地回调，否则 HTTP 直连。 */
-const bridge = createBridge({ isBridge: BRIDGE, prefix: BRIDGE_PREFIX, origin: ORIGIN, token: APP_TOKEN });
+const bridge = createBridge({
+  isBridge: BRIDGE,
+  prefix: BRIDGE_PREFIX,
+  origin: ORIGIN,
+  token: APP_TOKEN,
+  systemLanguage,
+});
 
 /** 窗口能力：建窗、整窗穿透镜像、宠物状态广播、两条实时泵。 */
 const petWindows = createWindows({
@@ -218,6 +227,8 @@ const petWindows = createWindows({
   helperDir: __dirname,
   isBridge: BRIDGE,
   openTarget: OPEN_TARGET,
+  opensBothouseDashboard: bothouseAdminUrl !== '',
+  systemLanguage,
   platform: TRAY_PLATFORM,
   shouldReassertTopmost,
   topmostLevel,
@@ -226,6 +237,8 @@ const petWindows = createWindows({
 /** 托盘：显示开关与退出入口。 */
 const tray = createTray({
   app,
+  systemLanguage,
+  getMenuText: (preference, language) => require('./menu-locales.cjs').getMenuText(preference, language),
   Tray,
   Menu,
   nativeImage,
@@ -301,7 +314,7 @@ app.whenReady().then(() => {
   powerMonitor.on('resume', reassertTaskbar);
   powerMonitor.on('unlock-screen', reassertTaskbar);
 
-  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, petRoute: PET_ROUTE });
+  registerIpc({ ipcMain, petWindows, shell, openTarget: OPEN_TARGET, bothouseAdminUrl, petRoute: PET_ROUTE });
   createDisplaySync({ screen, petWindows, dpi });
 
   // 冒烟自检（默认关闭）：DSH_PET_SMOKE=1 时延时截图到 DSH_PET_SMOKE_OUT 后退出，

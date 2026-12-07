@@ -105,6 +105,10 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		return false
 	}
 
+	// Count the turn for the bot-loop pause before its reply goes out, so the teammate's answer
+	// to it is judged on the new count (bot_loop_pause.go).
+	noteBotLoopTurn(e, turn.sessionKey, turn.toolCount)
+
 	// Mark clean exit so unsolicited reader preserves buffered events.
 	turn.state.mu.Lock()
 	turn.state.eventsNeedResync = false
@@ -278,6 +282,16 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 			}
 		}
 	}
+	// #2313 跑完再判: the final reply of a frequent scheduled job is judged at the proactive door
+	// (the chat's level, min gap, budget). History keeps it; the chat does not get it.
+	if !isSilent {
+		if ob := e.outbox(); ob != nil {
+			if why := ob.holdReply(turn.sessionKey, baseResponse); why != "" {
+				slog.Info("proactive: reply held after the run", "session", turn.sessionKey, "why", why)
+				isSilent = true
+			}
+		}
+	}
 	if isSilent {
 		// A turn that says nothing leaves nothing: take its progress card (and the thread copy) down.
 		// A workspace keeps it: the user watches the work there (workspace_display.go).
@@ -377,6 +391,10 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turn.state.injectedMsgIDs = nil
 	turn.state.mu.Unlock()
 	e.noteTurnHandoffs(turn.sessionKey, turnMsgIDs, turn.turnStart)
+	// What this turn posts belongs to the work its message was about (#2386, reply_task.go).
+	if b := e.replyTaskBoard(turn.msgID); b > 0 {
+		turn.replyCtx = e.recordReplyTask(p, turn.replyCtx, b)
+	}
 
 	normalizedBaseResponse := strings.TrimSpace(baseResponse)
 	turn.state.mu.Lock()
@@ -843,7 +861,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 			queuedPrompt = e.withSharedMemoryHint(queuedPrompt, turn.replyAgent, &Message{SessionKey: queued.msgSessionKey, ChannelKey: queued.channelKey}, turn.workspaceDir)
 			queuedPrompt = e.withChannelAgentInstructions(queuedPrompt, queued.userID, queued.fromBot, queued.platform, queued.msgSessionKey, turn.session, turn.replyAgent)
 		}
-		e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false)
+		e.noteCallerTurn(queued.msgSessionKey, queued.msgPlatform, queued.userID, queued.userName, queued.channelKey, queued.fromBot, queued.timerJobID != "" || queued.cronJobID != "", false, false)
 		if !queued.nativeCommand {
 			queuedPrompt = e.withPublicProgress(queuedPrompt, turn.state, queued.msgSessionKey, queued.fromBot, queued.fromVoice)
 		}
@@ -962,6 +980,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		}
 
 		turn.session.AddHistory("user", queued.content)
+		emitQueuedMessageEvent(e, turn.sessionKey, &queued)
 		// Persist queued user message immediately (mirror of the
 		// initial AddHistory("user",...) save above).
 		turn.sessions.Save()

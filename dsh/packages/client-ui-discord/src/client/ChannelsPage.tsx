@@ -18,7 +18,7 @@ import { useCollabUrl } from './collab-url.ts'
 import { boardGroupOf, isLiveTask } from './task-board.ts'
 import { TaskBoard, TaskCard } from './TaskBoard.tsx'
 import { ProgressCard, channelProgress, loadProgressFolded, saveProgressFolded } from './ProgressCard.tsx'
-import { CHAT_RUN_STEPS, StepChips, chipsOf, compactBrief, stepKind, stepLine, type StepChip } from './StepChips.tsx'
+import { CHAT_RUN_STEPS, StepChips, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
 import { hasExitMark, tidyNotice, withoutExitMark } from './notice-tidy.ts'
 import { CapabilityList } from './CapabilityList.tsx'
 import { SlashMenu } from './SlashMenu.tsx'
@@ -27,13 +27,23 @@ import { activeMention, applyMention, insertMention, rankMembers } from './menti
 import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './mention-highlight.tsx'
 import { MemberDialog } from './MemberDialog.tsx'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
+// #2404: the old page's accounts card, quota, settings menu, devices link, join bar and friends.
+import { AccountsCard } from './panels/AccountsCard.tsx'
+import { DevicesLink } from './panels/DevicesLink.tsx'
+import { GearMenu } from './panels/GearMenu.tsx'
+import { JoinBar } from './panels/JoinBar.tsx'
+import { QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
+import { StatusBar } from './panels/StatusBar.tsx'
+import { peopleOf } from './panels/people.ts'
 import { Avatar, memberLook } from './Avatar.tsx'
 import { HeadTeam, headTeam } from './HeadTeam.tsx'
 import { PermissionCard, type PermissionCardData } from './PermissionCard.tsx'
 import { DecideTray, openQuestions } from './DecideTray.tsx'
 import type { NS } from './locales.ts'
-import { createLiveTracker, ENTER_STAGGER_MS, lastOwnEditable, prefersReducedMotion, trackLive, unreadCount, WITHDRAW_UNDO_MS } from './chat-motion.ts'
+import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefersReducedMotion, trackLive, unreadCount, WITHDRAW_UNDO_MS } from './chat-motion.ts'
 import css from './ChannelsPage.module.css'
+import { copyText } from './clipboard.ts'
+import { useGuide } from './guide/useGuide.tsx'
 import { setScheme, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
@@ -60,7 +70,13 @@ type T = TranslateNS<typeof NS>
 const CLI_TAG = { claude: 'kindClaude', codex: 'kindCodex', gemini: 'kindGemini' } as const
 
 function KindTag({ kind, cli, name, t }: { name?: string; kind: ChannelMember['kind'] | undefined; cli?: ChannelMember['cli']; t: T }) {
-  if (cli !== undefined) { const label = t(CLI_TAG[cli]); return name === label ? null : <span className={css.tag}>{label}</span> }
+  if (cli !== undefined) {
+    // #2404: a cli this page has no tag for (the server may add one first) shows no tag rather than t(undefined).
+    const key = Object.hasOwn(CLI_TAG, cli) ? CLI_TAG[cli] : undefined
+    if (key === undefined) return null
+    const label = t(key)
+    return name === label ? null : <span className={css.tag}>{label}</span>
+  }
   if (kind === 'dsh') return <span className={css.tag}>{t('kindDsh')}</span>
   if (kind === 'bot') return <span className={css.tag}>{t('kindBot')}</span>
   return null
@@ -404,9 +420,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   }
   const copy = (): void => {
     const done = (): void => { note('copy', t('toolCopied')) }
-    const clip = globalThis.navigator?.clipboard
-    if (clip === undefined) { note('copy', t('toolCopyFailed')); return }
-    clip.writeText(message.text).then(done, () => { note('copy', t('toolCopyFailed')) })
+    void copyText(message.text).then(ok => { if (ok) done(); else note('copy', t('toolCopyFailed')) })
   }
   const toTask = (): void => {
     if (onTask === undefined || toolNote?.tool === 'task') return
@@ -455,7 +469,9 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   )
 
   // #115: a row that arrived live rises in once (yours from the composer); history never animates.
-  const enterClass = enter === undefined ? '' : message.author_kind === 'user' ? css.enterOwn : css.enter
+  // #2186 审稿 10: a friend the owner invited is also author_kind 'user'; only the owner's own rows are "mine".
+  const mine = fromOwner(message)
+  const enterClass = enter === undefined ? '' : mine ? css.enterOwn : css.enter
   const enterStyle = enter ? { animationDelay: `${enter * ENTER_STAGGER_MS}ms` } : undefined
 
   // #113: a system notice (task reminders, joins) is a centered divider, not a member speaking;
@@ -499,8 +515,8 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   }
 
   const classes = [
-    css.message, grouped ? css.grouped : '', message.author_kind === 'user' ? css.own : '', focused ? css.focused : '',
-    enterClass, enter !== undefined && message.author_kind !== 'user' ? css.enterGlow : '',
+    css.message, grouped ? css.grouped : '', mine ? css.own : '', focused ? css.focused : '',
+    enterClass, enter !== undefined && !mine ? css.enterGlow : '',
   ].filter(Boolean).join(' ')
   // A task opened from this message (an @ dispatch, a handoff) shows its card here: the server posts
   // no 派活 record beside it (dsh/collab/tasks.mjs assign). A task record carries its own card, and a
@@ -519,6 +535,7 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
   const progressFolded = role === 'progress' && cardView === 'brief' && card?.state === 'completed'
   const chips = role === 'progress' ? chipsOf(card) : undefined
   const failedSteps = chips?.filter(chip => chip.state === 'failed').length ?? 0
+  const progressNarrations = role === 'progress' && chips !== undefined ? progressNarrationsOf(message.text, chips) : []
   // System notices and progress cards are not conversation turns, so they take no reply.
   // #1016: hover toolbar — copy the Markdown, reply with a quote, put the message on the task board.
   const tools = message.author_kind !== 'system' && card === undefined
@@ -639,6 +656,13 @@ function MessageRow({ message, member, members, t, onConfigure, menuOpen, onAvat
                     </div>
                   )}
                 </div>
+                {progressNarrations.length > 0 && (
+                  <div className={css.runNarration} data-state={card.state ?? 'running'}>
+                    {(card.state === 'running' ? progressNarrations.slice(-2) : progressNarrations.slice(-1)).map((line, i) => (
+                      <div key={i} className={css.runNarrationLine} title={line}>{line}</div>
+                    ))}
+                  </div>
+                )}
                 {/* #125: the brief view shows step chips when the card carries them; older cards keep the lines. */}
                 {chips !== undefined
                   ? <StepChips chips={chips} runState={card.state} t={t} latest={foldSteps ? CHAT_RUN_STEPS : undefined} />
@@ -733,8 +757,10 @@ function CommandRow({ message, target, command, answer, t }: {
   )
 }
 
-function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, t }: {
+function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQuota, t }: {
   title: string
+  /** #2404: 额度 beside each agent (old page: the profile's quota part); undefined hides it. */
+  onQuota?: (member: ChannelMember) => void
   /** #1023 发私信 beside each agent; undefined hides it. */
   onDm?: (member: ChannelMember) => void
   members: readonly ChannelMember[]
@@ -768,9 +794,10 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, t }
             </span>
             <span className={css.memberStatus} data-status={m.error ? 'error' : m.login ? 'login' : busy.has(m.id) ? 'busy' : m.online ? 'online' : 'offline'} title={m.login}>{m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? t('online') : t('offline')}</span>
           </button>
-          {(m.kind === 'dsh' || (onDm !== undefined && m.kind !== 'human')) && (
+          {(m.kind === 'dsh' || ((onDm !== undefined || onQuota !== undefined) && m.kind !== 'human')) && (
             <span className={css.memberActions} title={m.kind === 'dsh' && m.editable !== true ? t('configMember') : undefined}>
               {onDm !== undefined && <button type="button" className={css.linkButton} onClick={() => { onDm(m) }}>{t('dmOpen')}</button>}
+              {onQuota !== undefined && <button type="button" className={css.linkButton} onClick={() => { onQuota(m) }}>{t('quotaOpen')}</button>}
               {m.kind === 'dsh' && (m.editable === true
                 ? <>
                     <button type="button" className={css.linkButton} onClick={() => { onEdit(m) }}>{t('editMember')}</button>
@@ -790,7 +817,7 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, t }
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #148: the own message being edited, and the last edit/withdraw outcome to show.
@@ -867,7 +894,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       }).finally(() => { uploading.current.delete(entry.key) })
       uploading.current.set(entry.key, { done, controller })
     })
-  })
+  }, state.roomId === undefined || sending[state.roomId] === true)
   const removeFile = (roomId: number, key: string): void => {
     const gone = (pendingRef.current[roomId] ?? []).find(file => file.key === key)
     if (gone?.preview !== undefined) URL.revokeObjectURL(gone.preview)
@@ -994,6 +1021,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const [memberError, setMemberError] = useState<string | undefined>(undefined)
   const [retryingId, setRetryingId] = useState<number | undefined>(undefined)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [quotaFor, setQuotaFor] = useState<ChannelMember | undefined>(undefined)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('basic')
   const settingsButtonRef = useRef<HTMLButtonElement>(null)
   const settingsReturnRef = useRef<HTMLButtonElement | null>(null)
@@ -1140,7 +1168,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     const log = logRef.current
     if (log !== null && stickRef.current) { log.scrollTop = log.scrollHeight; return }
     if (roomId === undefined) return
-    const first = visibleMessages.find(m => m.id > since && fresh.has(m.id) && m.author_kind !== 'user')
+    const first = visibleMessages.find(m => m.id > since && fresh.has(m.id) && !fromOwner(m))
     if (first !== undefined && (unread === undefined || unread.roomId !== roomId || unread.seen)) setUnread({ roomId, fromId: first.id, seen: false })
   }, [state.messages, state.roomId, visibleMessages])
 
@@ -1245,6 +1273,26 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     const timer = setTimeout(() => { setStopping(undefined) }, stopping.phase === 'stopped' ? 2000 : 30_000)
     return () => { clearTimeout(timer) }
   }, [stopping, stillAnswering])
+  // #2404: 新手引导 card, 添加 AI 队友 dialog and the column foot (guide/); all null where the host has no CLI routes.
+  // Called before the not-ready return so the hook order never changes; 发第一条消息 reaches setDraft through a ref.
+  const guideFill = useRef<(text: string) => void>(() => {})
+  const [scrollGuideTick, setScrollGuideTick] = useState(0)
+  const guideUi = useGuide({
+    actions: guide, data: state.guide, guest: state.guest, local: state.local, standalone: state.standalone, roomId: state.roomId,
+    dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
+    members: state.members, messages: state.messages, t,
+    fill: (text) => { guideFill.current(text) },
+    openMember: (member) => { setDrawer(undefined); setDialog(member) },
+  })
+  useEffect(() => {
+    if (scrollGuideTick === 0) return
+    const log = logRef.current
+    if (log === null) return
+    stickRef.current = false
+    if (typeof log.scrollTo === 'function') log.scrollTo({ top: 0, behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+    else log.scrollTop = 0
+    setAtBottom(log.scrollHeight <= log.clientHeight + 40)
+  }, [scrollGuideTick])
   if (state.phase !== 'ready') {
     const notice = state.phase === 'locked'
       ? state.lockFree === true ? t('lockedFree')
@@ -1275,7 +1323,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // A progress update may hide the original unread row; place the divider at
   // the next visible unread message without losing the original reading boundary.
   const firstUnread = unread !== undefined && unread.roomId === state.roomId
-    ? visibleMessages.find(m => m.id >= unread.fromId && m.author_kind !== 'user')?.id : undefined
+    ? visibleMessages.find(m => m.id >= unread.fromId && !fromOwner(m))?.id : undefined
   const visibleUnreadCount = unread !== undefined && unread.roomId === state.roomId && !unread.seen
     ? unreadCount(visibleMessages, unread.fromId) : 0
   const typingNames = (state.roomId === undefined ? [] : state.thinking[String(state.roomId)] ?? []).map(id => byId.get(id)?.name ?? id)
@@ -1308,7 +1356,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   })
   const pendingPerms = state.messages.filter(pendingPermission)
   const questions = openQuestions(state.tasks ?? [], channelRooms)
-  const channelActive = room === undefined ? 0 : state.rooms.filter(r => channelRooms.has(r.id)).reduce((n, r) => n + (r.active ?? 0), 0)
   const mention = activeMention(draft, caret)
   const candidates = mention === undefined || mention.start === dismissedAt ? [] : rankMembers(visibleMembers, mention.query)
   const popupOpen = mention !== undefined && candidates.length > 0
@@ -1318,10 +1365,17 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // 体检 #5: in a private chat the commands go to the one agent there.
   const dmPeer = dmWith === undefined ? undefined : byId.get(dmWith)
   const commandTarget = dmWith !== undefined ? (dmPeer?.kind === 'bot' ? dmPeer : undefined) : lead?.kind === 'bot' ? lead : undefined
+  const openGuide = guideUi.reopen === undefined ? undefined : (): void => {
+    setDrawer(undefined)
+    guideUi.reopen?.()
+    setScrollGuideTick(n => n + 1)
+  }
   const slash = slashQuery(draft)
-  // 体检 #5: a private chat has no 停频道全部 and no task board.
+  // 体检 #5: a private chat has no 停频道全部 and no task board; /guide only appears when the guide is available in this room.
   const slashCommands = slash === undefined || capabilitiesDismissed || popupOpen ? []
-    : matchCommands(slash, key => t(key)).filter(c => dmWith === undefined || (c.name !== 'stop all' && c.name !== 'board'))
+    : matchCommands(slash, key => t(key)).filter(c =>
+      (dmWith === undefined || (c.name !== 'stop all' && c.name !== 'board')) &&
+      (c.name !== 'guide' || openGuide !== undefined))
   const slashOpen = slashCommands.length > 0
   const slashSelected = Math.min(slashHighlight, Math.max(slashCommands.length - 1, 0))
   // #1017: agents answering in this room; the send key stops one of them (the primary role
@@ -1369,6 +1423,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setHighlight(0)
     pendingCaret.current = nextCaret
   }
+
+  guideFill.current = (text) => { setDraft(text, text.length); inputRef.current?.focus() }
+  const openAddMember = (): void => { setDrawer(undefined); if (guideUi.openInstall !== undefined) guideUi.openInstall(); else setDialog(null) }
 
   const choose = (member: ChannelMember): void => {
     if (mention === undefined) return
@@ -1419,7 +1476,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   }
 
   const ownActions = (m: ChannelMessage): OwnActions | undefined => {
-    if (m.author_kind !== 'user' || m.card !== null) return undefined
+    if (!fromOwner(m) || m.card !== null) return undefined
     return {
       editing: editing?.id === m.id ? editing.text : undefined,
       editingOther: editing !== undefined && editing.id !== m.id,
@@ -1524,6 +1581,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     if (run.kind === 'panel') {
       setDraft('', 0)
       if (run.panel === 'help') { setCapabilitiesDismissed(false); setHelpOpen(true); return }
+      if (run.panel === 'guide') { openGuide?.(); return }
       chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click()
       return
     }
@@ -1680,8 +1738,11 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     <div className={[css.page, roomsHidden ? css.roomsHidden : '', membersHidden ? css.membersHidden : '', boardOpen ? css.panelOpen : ''].filter(Boolean).join(' ')} data-dc-scheme={scheme}>
       {drawer !== undefined && <button className={css.drawerBackdrop} aria-label={t('closeDrawer')} onClick={() => setDrawer(undefined)} />}
       <nav ref={roomsRef} className={drawer === 'rooms' ? `${css.rooms} ${css.drawerOpen}` : css.rooms} aria-label={t('rooms')} role={drawer === 'rooms' ? 'dialog' : undefined} aria-modal={drawer === 'rooms' ? true : undefined} tabIndex={drawer === 'rooms' ? -1 : undefined}>
+        {/* #2422 认可稿（12-06「可以的 改吧」）.brand：左栏顶部是 BotHouse 品牌行。 */}
+        <div className={css.brand}><span className={css.brandLogo} aria-hidden>B</span><b className={css.brandName}>BotHouse</b></div>
         {/* 白色方案：左栏顶部置顶当前主角色（总管）卡，和右上胶囊同一份状态；没有总管时显示兜底文字。 */}
         {/* 没设主角色时，频道设置在收起的活动栏里，新用户找不到：卡片本身就是去频道设置选主角色的入口。 */}
+        {/* #2422：换肤后缩成品牌行下的一行（名字 + 主角色·状态），点它照旧进频道设置选主角色。 */}
         <div className={css.leadCard} role="group" aria-label={t('leadCard')}>
           <button
             ref={leadCardRef}
@@ -1691,11 +1752,11 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             title={`${lead === undefined ? leadStatus : `${lead.name} · ${leadStatus}`}\n${t('leadCardChange')}`}
             onClick={() => { settingsReturnRef.current = leadCardRef.current; setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }}
           >
-            {lead !== undefined && <Avatar id={lead.id} name={lead.name} avatar={lead.avatar} avatarVersion={lead.avatarVersion} {...memberLook(lead)} />}
+            {lead !== undefined && <Avatar id={lead.id} name={lead.name} avatar={lead.avatar} avatarVersion={lead.avatarVersion} {...memberLook(lead)} small />}
             <span className={css.leadCardText}>
               <span className={css.leadCardName}>{lead?.name ?? t('headLead')}</span>
               <span className={css.leadCardStatus}>{t('leadPinned')} · {leadStatus}</span>
-              <span className={css.leadCardHint}>{leadId == null ? t('leadCardSet') : t('leadCardHint')}</span>
+              {leadId == null && <span className={css.leadCardHint}>{t('leadCardSet')}</span>}
             </span>
           </button>
         </div>
@@ -1758,6 +1819,32 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </div>
           )
         })}
+        {/* #2422 认可稿 .mem：频道下面列本频道的 AI 成员，头像带状态点，右侧写在干活/空闲/未登录/离线；点一行同右栏成员列表（@ 进输入框）。 */}
+        {(() => {
+          const agents = visibleMembers.filter(m => m.kind !== 'human')
+          if (agents.length === 0) return null
+          const working = new Set(Object.values(state.thinking).flat())
+          const statusOf = (m: ChannelMember): 'working' | 'login' | 'offline' | 'idle' =>
+            working.has(m.id) ? 'working' : m.login !== undefined ? 'login' : !m.online ? 'offline' : 'idle'
+          const label = { working: t('statusWorking'), login: t('statusNeedsLogin'), offline: t('statusOffline'), idle: t('statusIdle') } as const
+          return (
+            <>
+              <div className={css.groupHead}>
+                <h3 className={css.groupTitle}>{t('sideMembers', { count: String(agents.filter(m => statusOf(m) === 'working' || statusOf(m) === 'idle').length) })}</h3>
+              </div>
+              {agents.map((m) => {
+                const status = statusOf(m)
+                return (
+                  <button key={m.id} type="button" className={`${css.room} ${css.sideMember}`} data-side-member={m.id} data-status={status} title={`${m.name} · ${label[status]}`} onClick={() => { pickFromList(m) }}>
+                    <span className={css.sideMemberAvatar}><Avatar id={m.id} name={m.name} avatar={m.avatar} avatarVersion={m.avatarVersion} {...memberLook(m)} small /><span className={css.sideMemberDot} aria-hidden /></span>
+                    <span className={css.roomLabel}>{m.name}</span>
+                    <small className={css.sideMemberStatus}>{label[status]}</small>
+                  </button>
+                )
+              })}
+            </>
+          )
+        })()}
         <div className={`${css.groupHead} ${css.dmHead}`}>
           <h3 className={css.groupTitle}>{t('dmGroup')}</h3>
           {startDm !== undefined && <button type="button" className={css.iconButton} title={t('dmNew')} aria-label={t('dmNew')} aria-expanded={dmPicker} onClick={() => { setDmPicker(!dmPicker) }}>+</button>}
@@ -1801,8 +1888,22 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </div>
           )
         })}
+        {guideUi.foot}
       </nav>
-      <section ref={chatRef} className={css.chat}>
+      <section
+        ref={chatRef}
+        className={css.chat}
+        data-dragging={attach.dragging ? 'true' : undefined}
+        onDragEnter={attach.onDragEnter}
+        onDragOver={attach.onDragOver}
+        onDragLeave={attach.onDragLeave}
+        onDrop={attach.onDrop}
+      >
+        {attach.dragging && (
+          <div className={css.dropOverlay} role="status" aria-live="polite">
+            <div className={css.dropCard}>{t('dropFilesHint')}</div>
+          </div>
+        )}
         <header className={css.chatHead}>
           <button ref={roomsToggleRef} type="button" className={css.mobileButton} aria-label={t('showRooms')} aria-expanded={drawer === 'rooms'} onClick={() => setDrawer(drawer === 'rooms' ? undefined : 'rooms')}>☰</button>
           <button type="button" className={css.panelToggle} title={t(roomsHidden ? 'expandRooms' : 'collapseRooms')} aria-label={t(roomsHidden ? 'expandRooms' : 'collapseRooms')} aria-expanded={!roomsHidden} onClick={() => { setRoomsHidden(!roomsHidden) }}>{roomsHidden ? '»' : '«'}</button>
@@ -1810,21 +1911,26 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           {/* 体检 #1/#4: the member count opens the member list; a private chat shows neither it nor the board. */}
           {dmWith === undefined && (
             <button type="button" className={css.headMeta} title={t('showMembersList')} onClick={openActivity}>
-              {/* #1616 (Fable #21: 「3 位成员」 for two roles the person made): the count is the roles; the list still shows everyone. */}
-              {t('headMembers', { count: visibleMembers.filter(m => m.kind !== 'human').length })}
-              {channelActive > 0 && <> · {t('activeTasks', { count: channelActive })}</>}
+              {/* #2422 认可稿 .top .sub「4 个 AI · 1 个人」；在跑的件数挪到「任务板」页签上的数字。 */}
+              {t('headMembers', { ai: visibleMembers.filter(m => m.kind !== 'human').length, humans: visibleMembers.filter(m => m.kind === 'human').length })}
             </button>
           )}
+          {/* #2422 认可稿 .tabs：对话 = 当前聊天；任务板 = 原任务板入口，点开行为不变。 */}
+          {dmWith === undefined && <span className={css.headTab} aria-current="page">{t('headTabChat')}</span>}
+          {dmWith === undefined && <TaskBoard tasks={state.tasks ?? []} rooms={state.rooms} chatId={state.taskChat} roomId={state.roomId} t={t} onOpen={openMessage} onReview={reviewTask} onTerminate={terminateTask} dock={boardDock} onDocked={setBoardDocked} />}
+          <span className={css.headSpacer} />
           {dmWith === undefined && <HeadTeam mates={headTeam(visibleMembers, leadId, state.tasks ?? [], state.thinking, channelRooms)} t={t} onOpen={openActivity} />}
-          {dmWith === undefined
-            ? <TaskBoard tasks={state.tasks ?? []} rooms={state.rooms} chatId={state.taskChat} roomId={state.roomId} t={t} onOpen={openMessage} onReview={reviewTask} onTerminate={terminateTask} dock={boardDock} onDocked={setBoardDocked} />
-            : <span className={css.headSpacer} />}
-          {/* 体检 #6: the primary role shows once, on the card at the top of the channel list. */}
+          {!state.guest && inboxCount !== undefined && <GearMenu inboxCount={inboxCount} onAddMember={() => { setDrawer(undefined); setDialog(null) }} onDispatch={() => { setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }} onGuide={openGuide} t={t} />}
           <button type="button" className={css.schemeToggle} title={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-label={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{scheme === 'light' ? '☾' : '☀'}</button>
+          {/* 体检 #6: the primary role shows once, on the card at the top of the channel list. */}
+          {!state.guest && state.local === true && <DevicesLink t={t} />}
+          {/* #2422 认可稿 .btn.pri「＋ 邀请 AI」：走页面现有的添加成员入口；访客和私聊不显示。 */}
+          {!state.guest && dmWith === undefined && <button type="button" className={css.inviteButton} onClick={openAddMember}>{t('inviteAi')}</button>}
           <button type="button" className={`${css.panelToggle} ${css.panelToggleEnd}`} title={t(membersHidden ? 'expandMembers' : 'collapseMembers')} aria-label={t(membersHidden ? 'expandMembers' : 'collapseMembers')} aria-expanded={!membersHidden} onClick={() => { setMembersHidden(!membersHidden) }}>{membersHidden ? '«' : '»'}</button>
           <button ref={membersToggleRef} type="button" className={css.mobileButton} aria-label={t('showMembers')} aria-expanded={drawer === 'members'} onClick={() => setDrawer(drawer === 'members' ? undefined : 'members')}>{t('membersButton')}</button>
         </header>
         {/* 体检 #3: 本频道进展 is its own row under the title bar, so it never covers a message. */}
+        {!state.guest && decideJoin !== undefined && <JoinBar joins={state.joins ?? []} decideJoin={decideJoin} t={t} />}
         {dmWith === undefined && <ProgressCard lines={channelProgress(state.tasks ?? [], channelRooms)} t={t} onOpen={openMessage} folded={folded} onToggle={toggleProgress} />}
         {/* #115: the log and its floating pill/undo toast share one box, so they sit just above the composer and any tray. */}
         <div className={css.logWrap}>
@@ -1847,10 +1953,11 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           }}
         >
           {/* #1145: the empty-channel guide offers the same add entry, which a private chat cannot take. */}
-          {dmWith === undefined && !visibleMembers.some(m => m.kind !== 'human') && (
+          {guideUi.card}
+          {dmWith === undefined && guideUi.card === null && !visibleMembers.some(m => m.kind !== 'human') && (
             <div className={css.guide}>
               <div>{t('guideNoMembers')}</div>
-              <button type="button" className={css.primaryButton} onClick={() => { setDialog(null) }}>{t('addMember')}</button>
+              <button type="button" className={css.primaryButton} onClick={openAddMember}>{t('addMember')}</button>
             </div>
           )}
           {loadingOlder && <div className={css.olderLoading} role="status">{t('loadingOlder')}</div>}
@@ -1863,14 +1970,14 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                 pendingWithdraw?.id === m.id
                   ? <div key={m.id} className={css.withdrawnRow} data-message-id={m.id}>{t('withdrawPending')}</div>
                   : answerIds.has(m.id) ? null
-                  : m.author_kind === 'user' && m.card === null && commandLine(m.text) !== undefined
+                  : fromOwner(m) && m.card === null && commandLine(m.text) !== undefined
                   ? <CommandRow key={m.id} message={m} target={commandLine(m.text)?.target} command={commandLine(m.text)?.command ?? ''} answer={answers.get(m.id)} t={t} />
                   : <MessageRow
                   key={m.id}
                   enter={fresh.get(m.id)}
                   message={m}
                   // #1017: a command line or its folded answer above is no bubble to group under.
-                  grouped={continues(visibleMessages[index - 1], m) && !answerIds.has(visibleMessages[index - 1]?.id ?? -1) && !(visibleMessages[index - 1]?.author_kind === 'user' && commandLine(visibleMessages[index - 1]?.text ?? '') !== undefined)}
+                  grouped={continues(visibleMessages[index - 1], m) && !answerIds.has(visibleMessages[index - 1]?.id ?? -1) && !(fromOwner(visibleMessages[index - 1]) && commandLine(visibleMessages[index - 1]?.text ?? '') !== undefined)}
                   member={byId.get(m.author)}
                   members={visibleMembers}
                   t={t}
@@ -2020,8 +2127,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                 onCompositionEnd={() => setComposing(false)}
                 onKeyDown={onKeyDown}
                 onPaste={attach.onPaste}
-                onDragOver={attach.onDragOver}
-                onDrop={attach.onDrop}
               />
               <div ref={inputHighlightsRef} className={css.inputHighlights} data-composer-highlights aria-hidden="true">
                 {splitMentions(draft, visibleMembers).map((segment, index) => segment.member
@@ -2086,10 +2191,10 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           {dmWith === undefined && <button type="button" className={css.secondaryButton} onClick={openBoard}>{t('drawerBoard')}</button>}
           <button type="button" className={css.secondaryButton} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{t('drawerDark')}</button>
         </div>
-        <button ref={settingsButtonRef} type="button" className={`${css.addMemberButton} ${css.settingsButton}`} disabled={room === undefined} onClick={() => { settingsReturnRef.current = drawer === 'members' ? membersToggleRef.current : settingsButtonRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}>
+        {!state.guest && <button ref={settingsButtonRef} type="button" className={`${css.addMemberButton} ${css.settingsButton}`} disabled={room === undefined} onClick={() => { settingsReturnRef.current = drawer === 'members' ? membersToggleRef.current : settingsButtonRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9.5 3-.7 2.3-2 .9-2.2-.6-2.5 4.3 1.6 1.7v2.3l-1.6 1.7 2.5 4.3 2.2-.6 2 .9.7 2.3h5l.7-2.3 2-.9 2.2.6 2.5-4.3-1.6-1.7v-2.3l1.6-1.7-2.5-4.3-2.2.6-2-.9L14.5 3Z" /><circle cx="12" cy="12.75" r="3" /></svg>
           {t('channelSettings')}
-        </button>
+        </button>}
         {activity.length > 0 && (
           <section className={css.activityNow} aria-label={t('activityNow')}>
             <h3 className={css.groupTitle}>{t('activityNow')}</h3>
@@ -2107,12 +2212,20 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         )}
         {/* #1145: a private chat holds exactly its one agent (hub.membersInRoom), so a member added
             here would be stored against it and never show up — no add entry in a private chat. */}
-        {dmWith === undefined && <button type="button" className={css.addMemberButton} onClick={() => { setDrawer(undefined); setDialog(null) }}>+ {t('addMember')}</button>}
+        {dmWith === undefined && !state.guest && <button type="button" className={css.addMemberButton} onClick={openAddMember}>+ {t('addMember')}</button>}
+        {!state.guest && listAccounts !== undefined && selectAccount !== undefined && addAccount !== undefined && (
+          <AccountsCard listAccounts={listAccounts} selectAccount={selectAccount} addAccount={addAccount} roomId={state.roomId} tick={state.accountsTick ?? 0} memberCount={state.members.length} t={t} />
+        )}
         {memberError !== undefined && <div className={css.sendError} role="alert">{memberError}</div>}
         <hr className={css.memberListDivider} />
-        <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} onDm={dmWith === undefined ? startDm : undefined} t={t} />
-        <MemberGroup title={t('humans', { count: String(visibleMembers.filter(m => m.kind === 'human').length) })} members={visibleMembers.filter(m => m.kind === 'human')} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
+        <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} onDm={dmWith === undefined ? startDm : undefined} onQuota={!state.guest && memberQuota !== undefined ? setQuotaFor : undefined} t={t} />
+        {(() => {
+          const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
+          return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
+        })()}
       </aside>
+      <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} t={t} />
+      {quotaFor !== undefined && memberQuota !== undefined && <QuotaDialog member={quotaFor} memberQuota={memberQuota} onClose={() => { setQuotaFor(undefined) }} t={t} />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}
         room={room}
@@ -2143,11 +2256,13 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           listClis={listClis}
           listPersonas={listPersonas}
           members={state.members}
+          memberQuota={dialog !== null && !state.guest && showsQuota(dialog, state.guest) ? memberQuota : undefined}
           onSubmit={input => (dialog === null ? addMember(input) : updateMember(dialog.id, input))}
           onClose={() => { setDialog(undefined) }}
           t={t}
         />
       )}
+      {guideUi.dialog}
     </div>
   )
 }

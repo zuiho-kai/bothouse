@@ -156,7 +156,8 @@ export class ChannelApprovals {
     if (memo !== undefined) return memo;
     const answered = new Set();
     this.answers.set(msg, answered);
-    if (msg.author_kind !== 'user') return answered;
+    // #2186 审稿 P0-1: only the owner answers a role's question; a friend's reply is just a message.
+    if (msg.author_kind !== 'user' || msg.author !== 'owner') return answered;
     const replied = this.hub.store.message(msg.reply_to);
     const replyCard = parseCard(replied?.card);
     if (replyCard?.kind === 'question' && replyCard.state === 'pending' && msg.text.trim()) {

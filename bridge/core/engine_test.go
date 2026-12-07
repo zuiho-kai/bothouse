@@ -16308,3 +16308,26 @@ func TestExecuteCronJob_MutedShellNeedsNoReplyCtx(t *testing.T) {
 		t.Fatalf("unmuted: %v", err)
 	}
 }
+
+// #2271: a cron/timer run in a session of its own tells its hooks it is a scheduled run;
+// the chat's own session does not.
+func TestScheduledSideSessionGetsScheduledRunEnv(t *testing.T) {
+	e := NewEngine("p", &stubAgent{}, nil, "", LangEnglish)
+	val := func(env []string, k string) string {
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, k+"="); ok {
+				return v
+			}
+		}
+		return ""
+	}
+	for _, key := range []string{"discord:c1#timer:s1", "discord:c1#cron:s2"} {
+		env := scheduledRunEnv(e.roleSessionEnv("discord:c1"), key)
+		if val(env, "CC_SCHEDULED_RUN") != "1" || val(env, "CC_SESSION_KEY") != "discord:c1" {
+			t.Fatalf("%s: want CC_SCHEDULED_RUN=1 and the chat key, got %v", key, env)
+		}
+	}
+	if v := val(scheduledRunEnv(e.roleSessionEnv("discord:c1"), "discord:c1"), "CC_SCHEDULED_RUN"); v != "" {
+		t.Fatalf("chat session: CC_SCHEDULED_RUN=%q, want unset", v)
+	}
+}

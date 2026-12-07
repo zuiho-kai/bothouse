@@ -21,8 +21,18 @@ export interface FeatureState {
   pending_restart: boolean;
 }
 
+/** #2447: what the service behind a switch is doing (core/embed_proc.go EmbedStatus). */
+export interface ServiceStatus {
+  state: 'off' | 'installing' | 'downloading' | 'starting' | 'ready' | 'failed';
+  detail?: string;
+  resident: boolean;
+  external?: boolean;
+}
+
 export interface FeatureList {
   features: FeatureState[];
+  /** by switch key; only switches with a service running behind them */
+  services?: Record<string, ServiceStatus>;
   lang: string;
   /** set on a save: this switch only acts after a restart */
   restart_required?: boolean;

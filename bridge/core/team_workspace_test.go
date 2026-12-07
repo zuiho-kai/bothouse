@@ -217,16 +217,16 @@ func TestTeamWorkspacesOnlyOnFirstNew(t *testing.T) {
 	if got := g.createdNames(); len(got) != 0 {
 		t.Fatalf("created = %v, want none (both adopted)", got)
 	}
-	// After a restart the recorded workspaces are kept; the next new numbers past 工作区5 in the pool's category.
+	// After a restart the recorded workspaces are kept; the next new takes the lowest free number in the pool's category (#2269).
 	e.cancel()
 	forgetWorkspaceCache(dataDir)
 	e2 := newWorkspaceLead(t, g, dataDir)
 	e2.SetTeamWorkspaces(true)
-	if _, w, err := e2.NewTeamWorkspace("discord:100"); err != nil || w.Name != "工作区6" {
+	if _, w, err := e2.NewTeamWorkspace("discord:100"); err != nil || w.Name != "工作区2" {
 		t.Fatalf("new after restart = %+v %v", w, err)
 	}
-	if got := g.createdNames(); len(got) != 1 || got[0] != "catB/工作区6" {
-		t.Fatalf("created = %v, want [catB/工作区6]", got)
+	if got := g.createdNames(); len(got) != 1 || got[0] != "catB/工作区2" {
+		t.Fatalf("created = %v, want [catB/工作区2]", got)
 	}
 }
 
@@ -239,22 +239,22 @@ func TestTeamWorkspacesNewNumbering(t *testing.T) {
 	e.sessions.GetOrCreateActive("discord:200")
 
 	// One shared pool: #100 adopts the free 工作区1, then the free 工作区5, lowest first; only then
-	// does it number past 工作区5 in the pool's category.
+	// does it create the lowest free number in the pool's category (#2269: 2, 3, 4).
 	adoptWorkspacePool(t, e, "discord:100:u1")
 	parent, w1, err := e.NewTeamWorkspace("discord:100:u1")
-	if err != nil || parent != "discord:100" || w1.Name != "工作区6" {
+	if err != nil || parent != "discord:100" || w1.Name != "工作区2" {
 		t.Fatalf("third new = %q %+v %v", parent, w1, err)
 	}
 	// Called from inside a workspace (a working role there): goes to its chat channel.
 	parent, w7, err := e.NewTeamWorkspace("discord:" + w1.ID)
-	if err != nil || parent != "discord:100" || w7.Name != "工作区7" {
+	if err != nil || parent != "discord:100" || w7.Name != "工作区3" {
 		t.Fatalf("new from workspace = %q %+v %v", parent, w7, err)
 	}
-	// #200 shares the pool: nothing left to adopt, so it numbers on (工作区8), not a second 工作区1.
-	if _, w, err := e.NewTeamWorkspace("discord:200"); err != nil || w.Name != "工作区8" {
+	// #200 shares the pool: nothing left to adopt, so it takes the next free number (工作区4), not a second 工作区1.
+	if _, w, err := e.NewTeamWorkspace("discord:200"); err != nil || w.Name != "工作区4" {
 		t.Fatalf("new in #200 = %+v %v", w, err)
 	}
-	if got := g.createdNames(); strings.Join(got, ",") != "catB/工作区6,catB/工作区7,catB/工作区8" {
+	if got := g.createdNames(); strings.Join(got, ",") != "catB/工作区2,catB/工作区3,catB/工作区4" {
 		t.Fatalf("created = %v", got)
 	}
 	// A deleted workspace is dropped; the chat still has others, so ensure creates nothing.
@@ -273,8 +273,13 @@ func TestTeamWorkspacesNewNumbering(t *testing.T) {
 	for _, w := range e.TeamWorkspacesOf("100") {
 		names[w.Name] = true
 	}
-	if !names["工作区1"] || !names["工作区5"] || !names["工作区7"] || len(names) != 3 {
+	if !names["工作区1"] || !names["工作区5"] || !names["工作区3"] || len(names) != 3 {
 		t.Fatalf("after delete+ensure = %v", names)
+	}
+	// #2269 (12-02 user: 「不是动态释放然后从1开始么」): the deleted low number comes back —
+	// the next new takes 工作区2 again, not 工作区5.
+	if _, w, err := e.NewTeamWorkspace("discord:200"); err != nil || w.Name != "工作区2" {
+		t.Fatalf("new after delete = %+v %v, want the freed 工作区2", w, err)
 	}
 }
 
@@ -439,20 +444,21 @@ func TestTeamWorkspacesSharedPoolInCategory(t *testing.T) {
 	if w := e.TeamWorkspacesOf("300"); len(w) != 1 || w[0].Name != "工作区5" {
 		t.Fatalf("300 workspaces = %+v, want [工作区5]", w)
 	}
-	// One pool, unique numbers: no chat-name prefix, max+1 over the whole category.
-	if _, w, err := e.NewTeamWorkspace("discord:300"); err != nil || w.Name != "工作区6" {
-		t.Fatalf("300 new = %+v, %v; want 工作区6", w, err)
+	// One pool, unique numbers: no chat-name prefix, the lowest free number over the whole
+	// category (#2269: 1 and 5 are taken, so 2, 3, 4 come next).
+	if _, w, err := e.NewTeamWorkspace("discord:300"); err != nil || w.Name != "工作区2" {
+		t.Fatalf("300 new = %+v, %v; want 工作区2", w, err)
 	}
-	if _, w, err := e.NewTeamWorkspace("discord:200"); err != nil || w.Name != "工作区7" {
-		t.Fatalf("200 new = %+v, %v; want 工作区7", w, err)
+	if _, w, err := e.NewTeamWorkspace("discord:200"); err != nil || w.Name != "工作区3" {
+		t.Fatalf("200 new = %+v, %v; want 工作区3", w, err)
 	}
 	ws := e.TeamWorkspacesOf("300")
-	if parent, w, err := e.NewTeamWorkspace("discord:" + ws[1].ID); err != nil || parent != "discord:300" || w.Name != "工作区8" {
+	if parent, w, err := e.NewTeamWorkspace("discord:" + ws[1].ID); err != nil || parent != "discord:300" || w.Name != "工作区4" {
 		t.Fatalf("new from workspace = %s %+v %v", parent, w, err)
 	}
 	// The pool lists every 工作区n of the category, lowest first, whoever owns it.
 	pool, err := e.TeamWorkspacePool("discord:300")
-	if err != nil || len(pool) != 5 || pool[0].Name != "工作区1" || pool[4].Name != "工作区8" {
+	if err != nil || len(pool) != 5 || pool[0].Name != "工作区1" || pool[4].Name != "工作区5" {
 		t.Fatalf("pool = %+v %v", pool, err)
 	}
 	if pool[0].Owner != "discord:200" || pool[1].Owner != "discord:300" {
@@ -516,7 +522,7 @@ func TestWorkspaceParentNotBlockedByCreate(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if w := e.TeamWorkspacesOf("200"); len(w) != 3 || w[2].Name != "工作区6" {
+	if w := e.TeamWorkspacesOf("200"); len(w) != 3 || w[2].Name != "工作区2" {
 		t.Fatalf("after create = %+v", w)
 	}
 }
@@ -805,8 +811,8 @@ func TestTeamWorkspaceLegacyNamesMigrated(t *testing.T) {
 		if p, ok := e.WorkspaceParent("301"); !ok || p != "300" {
 			t.Fatalf("parent of 301 = %q,%v", p, ok)
 		}
-		// Idempotent, and the next 「工作区n」 continues after the renamed ones once the free
-		// 工作区1 and 工作区5 are taken.
+		// Idempotent, and the next 「工作区n」 is the lowest free number once the free
+		// 工作区1 and 工作区5 are taken (#2269: 2, below the renamed 6 and 7).
 		if _, err := e.TeamWorkspacePool("discord:300"); err != nil || len(g.renames) != 2 {
 			t.Fatalf("second pool: %v renames %v", err, g.renames)
 		}
@@ -815,8 +821,8 @@ func TestTeamWorkspaceLegacyNamesMigrated(t *testing.T) {
 				t.Fatalf("new = %+v %v, want the free %s", w, err, id)
 			}
 		}
-		if _, w, err := e.NewTeamWorkspace("discord:300"); err != nil || w.Name != "工作区8" {
-			t.Fatalf("new = %+v %v, want 工作区8", w, err)
+		if _, w, err := e.NewTeamWorkspace("discord:300"); err != nil || w.Name != "工作区2" {
+			t.Fatalf("new = %+v %v, want 工作区2", w, err)
 		}
 	})
 

@@ -17,19 +17,22 @@ const { parseRange } = require('../range.js');
  * @param deps.prefix - 协议行前缀（与宿主 helper-process 的 prefix 一致）。
  * @param deps.origin - 非 bridge 模式下的宿主 HTTP 源。
  * @param deps.token - 独立应用的访问凭据（只进请求头）。
+ * @param deps.systemLanguage - 桌面系统的首选语言。
  */
-function createBridge({ isBridge, prefix, origin, token }) {
+function createBridge({ isBridge, prefix, origin, token, systemLanguage }) {
   let bridgeSeq = 0;
   /** id -> {resolve, reject}：一个请求对应宿主的一次回调应答 */
   const bridgePending = new Map();
   let bridgeCallbackUrl = '';
 
   /** 渲染端请求 → 宿主（请求行带回调 URL）；返回宿主应答（{status, contentType?, body?, file?}），超时抛错 */
-  function bridgeRequest(method, url, body, timeoutMs = 45000) {
+  function bridgeRequest(method, url, body, timeoutMs = 45000, language) {
     return new Promise((resolve, reject) => {
       const id = ++bridgeSeq;
       bridgePending.set(id, { resolve, reject });
-      process.stdout.write(prefix + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl }) + '\n');
+      process.stdout.write(
+        prefix + JSON.stringify({ id, method, url, body, cb: bridgeCallbackUrl, systemLanguage: language }) + '\n',
+      );
       // 宿主若长期不应答（进程退出/宿主动作挂起）不无限挂起：默认 45s 兜底（LLM 生成最长 30-60s）
       setTimeout(() => {
         const p = bridgePending.get(id);
@@ -95,8 +98,15 @@ function createBridge({ isBridge, prefix, origin, token }) {
       body = await request.text();
     }
     // 装推荐形象要从作者仓库逐个下文件（宿主每个文件限 120s），常要一两分钟：45s 会先报「没装上」，宿主其实还在装
-    const timeoutMs = url.pathname.endsWith('/skins/install') ? 15 * 60000 : undefined;
-    const resp = await bridgeRequest(method, url.pathname + url.search, body, timeoutMs);
+    let timeoutMs;
+    if (url.pathname.endsWith('/skins/install')) {
+      timeoutMs = 15 * 60000;
+    } else if (method === 'POST' && url.pathname.endsWith('/chat')) {
+      // A chat command can wait for the previous agent process to close.
+      timeoutMs = 6 * 60000 + 2000;
+    }
+    const language = url.pathname.endsWith('/chat') ? systemLanguage() : undefined;
+    const resp = await bridgeRequest(method, url.pathname + url.search, body, timeoutMs, language);
     const headers = { 'access-control-allow-origin': '*' }; // 渲染端页面是 file:// 源，scheme 跨源需 CORS
     if (resp.contentType) headers['content-type'] = resp.contentType;
     if (resp.file) {

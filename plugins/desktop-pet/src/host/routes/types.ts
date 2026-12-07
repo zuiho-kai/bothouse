@@ -6,6 +6,7 @@
  * 不负责生命周期：store 的创建与销毁归 `apply`，路由只调用。
  * @module dsh-pet/src/host/routes/types
  */
+import type { Language } from '../../locales/index.ts';
 import type { ChatMemoryMessage } from '../chat.ts';
 import type { ConfigPaths } from '../config.ts';
 import type { RouteResult } from '../http.ts';
@@ -35,6 +36,8 @@ export interface RouteInput {
   readonly body?: string;
   /** 调用方断开信号：挂起等待的路由据此提前收尾。 */
   readonly signal?: AbortSignal;
+  /** 首选语言：HTTP 的 Accept-Language 或桌面 Helper 的系统语言。 */
+  readonly systemLanguage?: string;
 }
 
 /** 碎碎念与对话共用的生成结果。 */
@@ -52,6 +55,7 @@ export type PetLookup =
       ok: true;
       petId: string;
       entry: string;
+      locale?: unknown;
       conf: Record<string, unknown>;
       pet: Record<string, unknown>;
     }
@@ -139,16 +143,27 @@ export interface PetRouteDeps {
   ) => Promise<GeneratedReply>;
   /** 读取对话记忆文件。 */
   readonly readMemory: () => Promise<Record<string, Record<string, { messages: ChatMemoryMessage[] }>>>;
+  readonly readChatHistory: (
+    petId: string,
+    entry: string,
+    language: Language,
+  ) => Promise<ChatMemoryMessage[] | undefined>;
   /** 对话记忆文件路径。 */
   readonly memoryPath: string;
   /** 单次对话保留的轮数。 */
   readonly memoryRounds: (conf: Record<string, unknown>) => number;
   /** 与本机宠物对话；image 缺省 = 纯文本，数据路径与加入图片前一致。 */
-  readonly chatWithPet: (petId: string, text: string, image?: PetImageRef) => Promise<GeneratedReply>;
+  readonly chatWithPet: (
+    petId: string,
+    text: string,
+    image?: PetImageRef,
+    language?: Language,
+  ) => Promise<GeneratedReply>;
   /** 删除该宠物的对话记忆：ts 缺省 = 清空全部，否则只删命中的轮（成对）。 */
   readonly deleteHistory: (
     petId: string,
-    ts?: readonly number[],
+    ts: readonly number[] | undefined,
+    language: Language,
   ) => Promise<{ ok: true; removed: number } | { ok: false; reason: 'unknown-pet'; message: string }>;
   /** 已删宠物残留的记忆桶（配置里已没有这只宠物）。 */
   readonly orphanHistory: () => Promise<{ entry: string; petId: string; messages: number; lastTs: number }[]>;

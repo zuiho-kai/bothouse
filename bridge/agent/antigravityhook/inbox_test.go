@@ -1,5 +1,3 @@
-//go:build !windows
-
 package antigravityhook
 
 import (
@@ -8,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestInboxHookFlow(t *testing.T) {
@@ -75,5 +74,41 @@ func TestInboxHookNoDir(t *testing.T) {
 	_ = RunInboxHook("Stop", strings.NewReader("{}"), &out, "")
 	if strings.TrimSpace(out.String()) != `{"decision":"allow"}` {
 		t.Fatal(out.String())
+	}
+}
+
+func TestLockDirExclusive(t *testing.T) {
+	dir := t.TempDir()
+	unlock1, err := lockDir(dir)
+	if err != nil {
+		t.Fatalf("first lockDir: %v", err)
+	}
+	acquired := make(chan struct{})
+	errCh := make(chan error, 1)
+	go func() {
+		unlock2, err := lockDir(dir)
+		if err != nil {
+			errCh <- err
+			return
+		}
+		close(acquired)
+		unlock2()
+		errCh <- nil
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("second lockDir acquired while first lock was held")
+	case err := <-errCh:
+		t.Fatalf("second lockDir returned early: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	unlock1()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("second lockDir after unlock: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("second lockDir did not acquire after first unlock")
 	}
 }

@@ -21,6 +21,7 @@ import { failureText, pluginTexts, rowErrorText, uninstallFailureText } from './
 import api from '@/api/client';
 import { dshHomeUrl } from '@/lib/collabPages';
 import { goToDsh } from '@/lib/openDsh';
+import { copyText } from '@/lib/clipboard';
 
 /**
  * 插件 (#150 第 b 项): the DSH profile's own plugin list, with the two writes that matter —
@@ -176,12 +177,8 @@ export default function PluginList() {
   };
 
   const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-    } catch {
-      /* clipboard blocked: the command stays on screen and is selectable */
-    }
+    // clipboard blocked: the command stays on screen and is selectable
+    if (await copyText(text)) setCopied(true);
   };
 
   const toggle = async (p: DSHPlugin) => {

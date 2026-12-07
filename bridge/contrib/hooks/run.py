@@ -777,7 +777,10 @@ def main():
     draft = last_reply(payload.get("transcript_path")) if stop else ""
     proc, checked_by = None, name
     try:
-        if "deliver-check" not in off and (
+        if "reply-check" not in off and reply_check_host(name, payload.get("hook_event_name")):
+            proc = reply_check(payload)
+            checked_by = "reply-check"
+        if proc is None and "deliver-check" not in off and (
                 (name == "bash-guard" and payload.get("hook_event_name") == "PreToolUse") or
                 (name == "choice-ask-guard" and stop)):  # 聊天回复正文的文案检查（#1907）走 Stop，先于 choice-ask-guard
             proc = deliver_check(payload, None if stop else path)
@@ -873,6 +876,27 @@ def trial_gate(proc, check, session, excerpt):
         return proc
     gt.log(named or check, "observe", session, why, excerpt)
     return subprocess.CompletedProcess(proc.args, 0, "", proc.stderr)
+
+
+def reply_check_host(name, event):
+    """#2259 回复出口对账挂在哪个已装的钩子上跑（不用改各角色的设置文件）：Stop 用 choice-ask-guard，Codex 的 Stop 只装了
+    codemap-fill 就用它；子任务交回（SubagentStop）用 codemap-fill。每轮只跑一次。"""
+    if event == "Stop":
+        return name == ("codemap-fill" if OPTS["codex"] else "choice-ask-guard")
+    return event == "SubagentStop" and name == "codemap-fill"
+
+
+def reply_check(payload):
+    """Run reply-check.py (#2259). Its result is returned only when it blocks (then the host hook is skipped this
+    time); otherwise None and the host hook runs as before. Switched off in config, it returns at once."""
+    target = os.path.join(HERE, "reply-check.py")
+    if not os.path.isfile(target):
+        return None
+    proc = subprocess.run([sys.executable, "-I", target], input=json.dumps(payload, ensure_ascii=False),
+                          capture_output=True, text=True)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return proc if stop_blocked(proc) else None
 
 
 def deliver_check(payload, dsh_log):
@@ -1053,6 +1077,8 @@ def agy_tool(name, args):
     if name in AGY_EDITS:
         path = args.get("TargetFile") or args.get("AbsolutePath") or args.get("FilePath") or ""
         return AGY_EDITS[name], dict(args, file_path=str(path))
+    if name == "invoke_subagent":  # agy 1.4.x 开子 agent：Model、Prompt（彩虹猫 12-05 会话 0e16e3e2 第 82 步）
+        return "Agent", dict(args, prompt=str(args.get("Prompt") or ""), description="")
     return AGY_NAMES.get(name, name), args
 
 

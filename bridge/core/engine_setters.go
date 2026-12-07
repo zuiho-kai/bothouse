@@ -1,11 +1,14 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"maps"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -373,23 +376,672 @@ type OptionsReloader interface {
 	ReloadOptions(opts map[string]any) []string
 }
 
-// ReloadPlatformOptions hands each running platform its options from the reloaded config
-// (keyed by platform type). It returns "<type>.<key>" for every change that needs a restart;
-// a platform without OptionsReloader reports "<type>" when its options changed at all.
-func (e *Engine) ReloadPlatformOptions(byType map[string]map[string]any, started map[string]map[string]any) []string {
-	var restart []string
+// AllowFromUpdater is optionally implemented by platforms that can update allow_from
+// in memory while running (e.g. from management API PATCH).
+type AllowFromUpdater interface {
+	SetAllowFrom(allowFrom string)
+}
+
+// ParseLiveStringOption reads key from opts during live reload. An absent key
+// clears to "" (matching startup defaults); a present non-string keeps cur so a
+// malformed config edit cannot silently drop allowlist restrictions.
+func ParseLiveStringOption(opts map[string]any, key, cur string) (string, bool) {
+	raw, exists := opts[key]
+	if !exists {
+		return "", true
+	}
+	s, ok := raw.(string)
+	if !ok {
+		slog.Warn("config reload: ignoring non-string allowlist option", "key", key, "type", fmt.Sprintf("%T", raw))
+		return cur, false
+	}
+	return strings.TrimSpace(s), true
+}
+
+// ReadLiveString safely reads a string field guarded by mu.
+func ReadLiveString(mu *sync.RWMutex, src *string) string {
+	mu.RLock()
+	defer mu.RUnlock()
+	return *src
+}
+
+// WriteLiveString safely writes a trimmed string field guarded by mu.
+func WriteLiveString(mu *sync.RWMutex, dst *string, val string) {
+	mu.Lock()
+	*dst = strings.TrimSpace(val)
+	mu.Unlock()
+}
+
+// ChangedOptionKeys returns sorted option keys whose value in opts differs from
+// startOpts, excluding keys in liveKeys (applied without restart) and internal "cc_*" keys.
+func ChangedOptionKeys(startOpts, opts map[string]any, liveKeys ...string) []string {
+	skip := make(map[string]bool, len(liveKeys))
+	for _, k := range liveKeys {
+		skip[k] = true
+	}
+	seen := make(map[string]bool, len(startOpts)+len(opts))
+	var changed []string
+	for _, m := range []map[string]any{startOpts, opts} {
+		for k := range m {
+			if seen[k] || skip[k] || strings.HasPrefix(k, "cc_") {
+				continue
+			}
+			seen[k] = true
+			a, inStart := startOpts[k]
+			b, inNew := opts[k]
+			if inStart != inNew || fmt.Sprint(a) != fmt.Sprint(b) {
+				changed = append(changed, k)
+			}
+		}
+	}
+	sort.Strings(changed)
+	return changed
+}
+
+// ReloadAllowFromOption applies opts["allow_from"] to dst under mu and returns
+// ChangedOptionKeys(startOpts, opts, "allow_from", extraLiveKeys...).
+func ReloadAllowFromOption(mu *sync.RWMutex, dst *string, startOpts, opts map[string]any, extraLiveKeys ...string) []string {
+	mu.Lock()
+	if val, ok := ParseLiveStringOption(opts, "allow_from", *dst); ok {
+		*dst = val
+	}
+	mu.Unlock()
+	live := make([]string, 0, 1+len(extraLiveKeys))
+	live = append(live, "allow_from")
+	live = append(live, extraLiveKeys...)
+	return ChangedOptionKeys(startOpts, opts, live...)
+}
+
+var accessReloadMu sync.Mutex
+
+// WithAccessReloadLock serializes config reload and management save+apply steps
+// so an older snapshot cannot overwrite a newer allowlist or admin_from update.
+func WithAccessReloadLock(fn func()) {
+	accessReloadMu.Lock()
+	defer accessReloadMu.Unlock()
+	fn()
+}
+
+func platformConfigType(p Platform) string {
+	if pt, ok := p.(interface{ PlatformType() string }); ok {
+		return pt.PlatformType()
+	}
+	return p.Name()
+}
+
+func lookupPlatformAllowFrom(byType map[string]string, name, cfgType string) (string, bool) {
+	name = strings.TrimSpace(name)
+	if name != "" && !strings.EqualFold(name, cfgType) {
+		for k, v := range byType {
+			if strings.EqualFold(strings.TrimSpace(k), name) {
+				return v, true
+			}
+		}
+	}
+	for k, v := range byType {
+		if strings.EqualFold(strings.TrimSpace(k), cfgType) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+func setPlatformAllowFrom(e *Engine, byType map[string]string) {
+	if len(byType) == 0 {
+		return
+	}
 	for _, p := range e.platforms {
-		opts, ok := byType[p.Name()]
+		u, ok := p.(AllowFromUpdater)
 		if !ok {
 			continue
 		}
-		if r, ok := p.(OptionsReloader); ok {
-			for _, k := range r.ReloadOptions(opts) {
-				restart = append(restart, p.Name()+"."+k)
-			}
-		} else if started != nil && fmt.Sprint(started[p.Name()]) != fmt.Sprint(opts) {
-			restart = append(restart, p.Name())
+		if af, matched := lookupPlatformAllowFrom(byType, p.Name(), platformConfigType(p)); matched {
+			u.SetAllowFrom(af)
 		}
+	}
+}
+
+func hasRunningPlatform(e *Engine, platType string) bool {
+	for _, p := range e.platforms {
+		if strings.EqualFold(p.Name(), platType) || strings.EqualFold(platformConfigType(p), platType) {
+			return true
+		}
+	}
+	return false
+}
+
+// StartOptionsProvider is optionally implemented by platforms that retain their
+// startup options so reload dispatch can match each running instance stably.
+type StartOptionsProvider interface {
+	StartOptions() map[string]any
+}
+
+var platformIdentityKeys = []string{
+	"agent_id",
+	"app_id",
+	"app_token",
+	"base_url",
+	"bot_id",
+	"bot_token",
+	"callback_path",
+	"corp_id",
+	"domain",
+	"dsh_member_name",
+	"guild_id",
+	"http_url",
+	"listen",
+	"mode",
+	"port",
+	"token",
+	"transport",
+	"webhook_path",
+	"ws_url",
+	LocalDSHRoomOption,
+}
+
+// platformIdentityHashChars is the short hex prefix of SHA-256 used to identify
+// platform instances without exposing secrets in map keys or restart notices.
+// source: 6-byte SHA-256 prefix provides collision-safe per-project instance keys.
+const platformIdentityHashChars = 12
+
+// PlatformInstanceBaseKey returns a deterministic instance key for a platform
+// configuration based on its explicit name or immutable identity options,
+// falling back to the normalized platform type.
+func PlatformInstanceBaseKey(platType string, opts map[string]any) string {
+	normType := strings.ToLower(strings.TrimSpace(platType))
+	if opts != nil {
+		if name, _ := opts["name"].(string); strings.TrimSpace(name) != "" {
+			return strings.TrimSpace(name)
+		}
+		h := sha256.New()
+		hasField := false
+		for _, k := range platformIdentityKeys {
+			v, ok := opts[k]
+			if !ok || v == nil {
+				continue
+			}
+			s := strings.TrimSpace(fmt.Sprint(v))
+			if s == "" {
+				continue
+			}
+			if !hasField {
+				h.Write([]byte(normType))
+				h.Write([]byte{0})
+				hasField = true
+			}
+			h.Write([]byte(k))
+			h.Write([]byte{'='})
+			h.Write([]byte(s))
+			h.Write([]byte{0})
+		}
+		if hasField {
+			sum := hex.EncodeToString(h.Sum(nil))
+			return normType + "#" + sum[:platformIdentityHashChars]
+		}
+	}
+	return normType
+}
+
+func platformInstanceLookupKey(p Platform) (cfgType, baseKey string) {
+	cfgType = strings.ToLower(strings.TrimSpace(platformConfigType(p)))
+	if sp, ok := p.(StartOptionsProvider); ok {
+		return cfgType, PlatformInstanceBaseKey(cfgType, sp.StartOptions())
+	}
+	if name := strings.TrimSpace(p.Name()); name != "" && !strings.EqualFold(name, cfgType) {
+		return cfgType, name
+	}
+	return cfgType, cfgType
+}
+
+// PlatformReloadEntry describes one configured platform entry for hot-reload matching.
+type PlatformReloadEntry struct {
+	Type     string
+	Disabled bool
+	Options  map[string]any
+}
+
+type reloadRunMeta struct {
+	plat            Platform
+	isInternal      bool
+	cfgType         string
+	platName        string
+	hasCustomName   bool
+	baseKey         string
+	baseOrd         int
+	typeOrd         int
+	keyPrefix       string
+	startIdx        int
+	startAllBaseOrd int
+	startOpts       map[string]any
+}
+
+type reloadEntryMeta struct {
+	entry         PlatformReloadEntry
+	cfgType       string
+	customName    string
+	hasCustomName bool
+	baseKey       string
+	allBaseOrd    int
+	typeOrd       int
+}
+
+func platformHasCustomName(p Platform, cfgType string) bool {
+	if sp, ok := p.(StartOptionsProvider); ok {
+		if n, _ := sp.StartOptions()["name"].(string); strings.TrimSpace(n) != "" {
+			return true
+		}
+		return false
+	}
+	name := strings.TrimSpace(p.Name())
+	return name != "" && !strings.EqualFold(name, cfgType)
+}
+
+func platformTypeKey(cfgType, baseKey string) string {
+	return cfgType + "\x00" + baseKey
+}
+
+func buildReloadEntryMetas(entries []PlatformReloadEntry) (metas []reloadEntryMeta, allBaseCount, activeBaseCount, typeCount map[string]int) {
+	metas = make([]reloadEntryMeta, len(entries))
+	allBaseCount = make(map[string]int, len(entries))
+	activeBaseCount = make(map[string]int, len(entries))
+	typeCount = make(map[string]int, len(entries))
+	for i, ent := range entries {
+		cfgType := strings.ToLower(strings.TrimSpace(ent.Type))
+		var customName string
+		if ent.Options != nil {
+			customName, _ = ent.Options["name"].(string)
+			customName = strings.TrimSpace(customName)
+		}
+		baseKey := PlatformInstanceBaseKey(cfgType, ent.Options)
+		tKey := platformTypeKey(cfgType, baseKey)
+		allOrd := allBaseCount[tKey]
+		allBaseCount[tKey]++
+		if !ent.Disabled {
+			activeBaseCount[tKey]++
+		}
+		tOrd := typeCount[cfgType]
+		typeCount[cfgType]++
+		metas[i] = reloadEntryMeta{
+			entry:         ent,
+			cfgType:       cfgType,
+			customName:    customName,
+			hasCustomName: customName != "",
+			baseKey:       baseKey,
+			allBaseOrd:    allOrd,
+			typeOrd:       tOrd,
+		}
+	}
+	return metas, allBaseCount, activeBaseCount, typeCount
+}
+
+func buildReloadRunMetas(e *Engine, started []PlatformReloadEntry) (runs []reloadRunMeta, runBaseCount, runTypeCount, startBaseCount map[string]int) {
+	runs = make([]reloadRunMeta, len(e.platforms))
+	runBaseCount = make(map[string]int, len(e.platforms))
+	runTypeCount = make(map[string]int, len(e.platforms))
+	var nonInternalIdx []int
+	for i, p := range e.platforms {
+		if _, isBridge := p.(*BridgePlatform); isBridge {
+			runs[i] = reloadRunMeta{plat: p, isInternal: true, startIdx: -1, startAllBaseOrd: -1}
+			continue
+		}
+		cfgType, baseKey := platformInstanceLookupKey(p)
+		tKey := platformTypeKey(cfgType, baseKey)
+		platName := strings.TrimSpace(p.Name())
+		bOrd := runBaseCount[tKey]
+		runBaseCount[tKey]++
+		tOrd := runTypeCount[cfgType]
+		runTypeCount[cfgType]++
+		runs[i] = reloadRunMeta{
+			plat:            p,
+			cfgType:         cfgType,
+			platName:        platName,
+			hasCustomName:   platformHasCustomName(p, cfgType),
+			baseKey:         baseKey,
+			baseOrd:         bOrd,
+			typeOrd:         tOrd,
+			startIdx:        -1,
+			startAllBaseOrd: -1,
+		}
+		nonInternalIdx = append(nonInternalIdx, i)
+	}
+	for i := range runs {
+		if runs[i].isInternal {
+			continue
+		}
+		keyPrefix := runs[i].platName
+		if keyPrefix == "" {
+			keyPrefix = runs[i].cfgType
+		}
+		if runTypeCount[runs[i].cfgType] > 1 && strings.EqualFold(keyPrefix, runs[i].cfgType) {
+			keyPrefix = fmt.Sprintf("%s#%d", keyPrefix, runs[i].typeOrd)
+		}
+		runs[i].keyPrefix = keyPrefix
+	}
+	if len(started) > 0 {
+		startedMetas, sAllBaseCount, _, _ := buildReloadEntryMetas(started)
+		startBaseCount = sAllBaseCount
+		var activeStarted []int
+		for idx, sm := range startedMetas {
+			if !sm.entry.Disabled {
+				activeStarted = append(activeStarted, idx)
+			}
+		}
+		if len(activeStarted) == len(nonInternalIdx) {
+			aligned := true
+			for k, rIdx := range nonInternalIdx {
+				if runs[rIdx].cfgType != startedMetas[activeStarted[k]].cfgType {
+					aligned = false
+					break
+				}
+			}
+			if aligned {
+				for k, rIdx := range nonInternalIdx {
+					sIdx := activeStarted[k]
+					runs[rIdx].startIdx = sIdx
+					runs[rIdx].startAllBaseOrd = startedMetas[sIdx].allBaseOrd
+					runs[rIdx].startOpts = startedMetas[sIdx].entry.Options
+				}
+			}
+		}
+	}
+	return runs, runBaseCount, runTypeCount, startBaseCount
+}
+
+func applyReloadToPlatform(run reloadRunMeta, opts, startOpts map[string]any, restart *[]string) {
+	if r, ok := run.plat.(OptionsReloader); ok {
+		emitted := r.ReloadOptions(opts)
+		seen := make(map[string]bool, len(emitted))
+		for _, k := range emitted {
+			seen[k] = true
+			*restart = append(*restart, run.keyPrefix+"."+k)
+		}
+		if startOpts != nil {
+			for _, k := range platformIdentityKeys {
+				if seen[k] {
+					continue
+				}
+				a, inStart := startOpts[k]
+				b, inNew := opts[k]
+				if inStart != inNew || fmt.Sprint(a) != fmt.Sprint(b) {
+					*restart = append(*restart, run.keyPrefix+"."+k)
+				}
+			}
+		}
+		return
+	}
+	if startOpts != nil && fmt.Sprint(startOpts) != fmt.Sprint(opts) {
+		*restart = append(*restart, run.keyPrefix)
+	}
+}
+
+// ReloadPlatformEntries matches configured platform entries (including disabled ones)
+// against e's running platforms without shifting duplicate ordinals or letting a disabled
+// instance take over another entry's policy. Unmatched active entries always report restart keys.
+func ReloadPlatformEntries(e *Engine, entries, started []PlatformReloadEntry) []string {
+	runs, runBaseCount, runTypeCount, startBaseCount := buildReloadRunMetas(e, started)
+	entryMetas, allBaseCount, activeBaseCount, entryTypeCount := buildReloadEntryMetas(entries)
+
+	// Duplicate groups whose membership changed (entry removed or identity edited) have shifted
+	// ordinals and cannot be disambiguated safely; hold live updates and report restart instead.
+	ambiguousDup := make(map[string]bool)
+	expectedBaseCount := runBaseCount
+	if startBaseCount != nil {
+		expectedBaseCount = startBaseCount
+	}
+	for tKey, expCount := range expectedBaseCount {
+		if expCount > 1 && allBaseCount[tKey] != expCount {
+			ambiguousDup[tKey] = true
+		}
+	}
+
+	matchedRun := make([]bool, len(runs))
+	disabledRun := make([]bool, len(runs))
+	matchedEntry := make([]bool, len(entryMetas))
+	var restart []string
+
+	// Pass 1a: match custom-named active entries first (same platform type) so a disabled shadow cannot win.
+	for r, run := range runs {
+		if run.isInternal || !run.hasCustomName {
+			continue
+		}
+		tKey := platformTypeKey(run.cfgType, run.baseKey)
+		if activeBaseCount[tKey] != 1 {
+			continue
+		}
+		for c, em := range entryMetas {
+			if matchedEntry[c] || em.entry.Disabled || em.cfgType != run.cfgType || em.baseKey != run.baseKey {
+				continue
+			}
+			matchedRun[r] = true
+			matchedEntry[c] = true
+			applyReloadToPlatform(run, em.entry.Options, run.startOpts, &restart)
+			break
+		}
+	}
+
+	// Pass 1b: match remaining platforms by (cfgType, baseKey) and unshifted all-entry ordinal for duplicates.
+	for r, run := range runs {
+		if run.isInternal || matchedRun[r] {
+			continue
+		}
+		tKey := platformTypeKey(run.cfgType, run.baseKey)
+		if ambiguousDup[tKey] {
+			continue
+		}
+		wantOrd := run.baseOrd
+		if run.startAllBaseOrd >= 0 {
+			wantOrd = run.startAllBaseOrd
+		}
+		multi := allBaseCount[tKey] > 1 || runBaseCount[tKey] > 1
+		for c, em := range entryMetas {
+			if matchedEntry[c] || em.cfgType != run.cfgType || em.baseKey != run.baseKey {
+				continue
+			}
+			if multi && em.allBaseOrd != wantOrd {
+				continue
+			}
+			matchedRun[r] = true
+			matchedEntry[c] = true
+			if em.entry.Disabled {
+				disabledRun[r] = true
+			} else {
+				applyReloadToPlatform(run, em.entry.Options, run.startOpts, &restart)
+			}
+			break
+		}
+	}
+
+	// Pass 2: only when a single non-disabled unnamed platform and a single active unnamed entry
+	// of the same type remain (and neither belongs to an ambiguous duplicate group), pair them
+	// so editing one instance's identity option (e.g. token) updates its allowlist and signals restart.
+	// Multi-instance simultaneous changes remain unmatched to avoid swapping policies across reordered entries.
+	unmatchedRunsByType := make(map[string][]int)
+	for r, run := range runs {
+		if run.isInternal || matchedRun[r] || disabledRun[r] || run.hasCustomName {
+			continue
+		}
+		if ambiguousDup[platformTypeKey(run.cfgType, run.baseKey)] {
+			continue
+		}
+		unmatchedRunsByType[run.cfgType] = append(unmatchedRunsByType[run.cfgType], r)
+	}
+	unmatchedEntriesByType := make(map[string][]int)
+	for c, em := range entryMetas {
+		if matchedEntry[c] || em.entry.Disabled || em.hasCustomName {
+			continue
+		}
+		if ambiguousDup[platformTypeKey(em.cfgType, em.baseKey)] {
+			continue
+		}
+		unmatchedEntriesByType[em.cfgType] = append(unmatchedEntriesByType[em.cfgType], c)
+	}
+	for cfgType, rList := range unmatchedRunsByType {
+		cList := unmatchedEntriesByType[cfgType]
+		if len(rList) == 1 && len(cList) == 1 {
+			r, c := rList[0], cList[0]
+			matchedRun[r] = true
+			matchedEntry[c] = true
+			applyReloadToPlatform(runs[r], entryMetas[c].entry.Options, runs[r].startOpts, &restart)
+		}
+	}
+
+	// Pass 3: never drop an unmatched active entry silently; signal restart required.
+	for c, em := range entryMetas {
+		if matchedEntry[c] || em.entry.Disabled {
+			continue
+		}
+		key := em.customName
+		if key == "" {
+			key = em.cfgType
+			if entryTypeCount[em.cfgType] > 1 || runTypeCount[em.cfgType] > 0 {
+				key = fmt.Sprintf("%s#%d", em.cfgType, em.typeOrd)
+			}
+		}
+		restart = append(restart, key)
+	}
+	return restart
+}
+
+func lookupPlatformOptions(m map[string]map[string]any, p Platform, cfgType, baseKey string, baseOrd, baseCount, typeCount int) (string, map[string]any, bool) {
+	if len(m) == 0 {
+		return "", nil, false
+	}
+	if baseCount > 1 {
+		k := fmt.Sprintf("%s#%d", baseKey, baseOrd)
+		opts, ok := m[k]
+		return k, opts, ok
+	}
+	if opts, ok := m[baseKey]; ok {
+		return baseKey, opts, true
+	}
+	if name := strings.TrimSpace(p.Name()); name != "" && name != baseKey {
+		if opts, ok := m[name]; ok {
+			return name, opts, true
+		}
+	}
+	if typeCount != 1 {
+		return "", nil, false
+	}
+	if opts, ok := m[cfgType]; ok {
+		return cfgType, opts, true
+	}
+	var matchedKey string
+	var matched map[string]any
+	matchCount := 0
+	prefix := cfgType + "#"
+	for k, v := range m {
+		if strings.HasPrefix(k, prefix) {
+			matchedKey = k
+			matched = v
+			matchCount++
+		}
+	}
+	if matchCount == 1 {
+		return matchedKey, matched, true
+	}
+	return "", nil, false
+}
+
+// ReloadPlatformOptions hands each running platform its options from the reloaded config
+// (keyed by platform instance identity or platform type). It returns "<key>.<opt>" for every change
+// that needs a restart; a platform without OptionsReloader reports "<key>" when its options changed at all.
+func (e *Engine) ReloadPlatformOptions(byInstance map[string]map[string]any, started map[string]map[string]any) []string {
+	typeCount := make(map[string]int, len(e.platforms))
+	baseCount := make(map[string]int, len(e.platforms))
+	type platformKeyMeta struct {
+		cfgType       string
+		baseKey       string
+		hasCustomName bool
+		baseOrd       int
+		typeOrd       int
+		keyPrefix     string
+	}
+	metas := make([]platformKeyMeta, len(e.platforms))
+	for i, p := range e.platforms {
+		cfgType, baseKey := platformInstanceLookupKey(p)
+		metas[i] = platformKeyMeta{
+			cfgType:       cfgType,
+			baseKey:       baseKey,
+			hasCustomName: platformHasCustomName(p, cfgType),
+		}
+		typeCount[cfgType]++
+		baseCount[baseKey]++
+	}
+	seenBase := make(map[string]int, len(e.platforms))
+	seenType := make(map[string]int, len(e.platforms))
+	for i, p := range e.platforms {
+		metas[i].baseOrd = seenBase[metas[i].baseKey]
+		seenBase[metas[i].baseKey]++
+		metas[i].typeOrd = seenType[metas[i].cfgType]
+		seenType[metas[i].cfgType]++
+		keyPrefix := strings.TrimSpace(p.Name())
+		if keyPrefix == "" {
+			keyPrefix = metas[i].cfgType
+		}
+		if typeCount[metas[i].cfgType] > 1 && strings.EqualFold(keyPrefix, metas[i].cfgType) {
+			keyPrefix = fmt.Sprintf("%s#%d", keyPrefix, metas[i].typeOrd)
+		}
+		metas[i].keyPrefix = keyPrefix
+	}
+
+	consumed := make(map[string]bool, len(byInstance))
+	matchedRun := make([]bool, len(e.platforms))
+	var restart []string
+	for i, p := range e.platforms {
+		meta := metas[i]
+		matchedKey, opts, ok := lookupPlatformOptions(byInstance, p, meta.cfgType, meta.baseKey, meta.baseOrd, baseCount[meta.baseKey], typeCount[meta.cfgType])
+		if !ok {
+			continue
+		}
+		consumed[matchedKey] = true
+		matchedRun[i] = true
+		_, startOpts, _ := lookupPlatformOptions(started, p, meta.cfgType, meta.baseKey, meta.baseOrd, baseCount[meta.baseKey], typeCount[meta.cfgType])
+		applyReloadToPlatform(reloadRunMeta{plat: p, keyPrefix: meta.keyPrefix}, opts, startOpts, &restart)
+	}
+
+	// Handle any remaining unconsumed keys in byInstance (e.g. an identity option changed on one
+	// of multiple same-type instances, or a new instance added) so they are never silently dropped.
+	if len(consumed) < len(byInstance) {
+		unconsumedByType := make(map[string][]string)
+		var otherUnconsumed []string
+		for k := range byInstance {
+			if consumed[k] {
+				continue
+			}
+			ct := k
+			if prefix, _, ok := strings.Cut(k, "#"); ok {
+				ct = prefix
+			}
+			if typeCount[ct] > 0 {
+				unconsumedByType[ct] = append(unconsumedByType[ct], k)
+			} else {
+				otherUnconsumed = append(otherUnconsumed, k)
+			}
+		}
+		for ct, keys := range unconsumedByType {
+			sort.Strings(keys)
+			var unmatched []int
+			for i := range e.platforms {
+				if !matchedRun[i] && !metas[i].hasCustomName && metas[i].cfgType == ct {
+					unmatched = append(unmatched, i)
+				}
+			}
+			if len(unmatched) > 0 && len(unmatched) == len(keys) {
+				for kIdx, rIdx := range unmatched {
+					k := keys[kIdx]
+					consumed[k] = true
+					matchedRun[rIdx] = true
+					_, startOpts, _ := lookupPlatformOptions(started, e.platforms[rIdx], metas[rIdx].cfgType, metas[rIdx].baseKey, metas[rIdx].baseOrd, baseCount[metas[rIdx].baseKey], typeCount[metas[rIdx].cfgType])
+					applyReloadToPlatform(reloadRunMeta{plat: e.platforms[rIdx], keyPrefix: metas[rIdx].keyPrefix}, byInstance[k], startOpts, &restart)
+				}
+				continue
+			}
+			for _, k := range keys {
+				restart = append(restart, k)
+			}
+		}
+		sort.Strings(otherUnconsumed)
+		restart = append(restart, otherUnconsumed...)
 	}
 	return restart
 }
@@ -488,6 +1140,21 @@ func (e *Engine) SetUserRoles(urm *UserRoleManager) {
 		e.userRoles.Stop()
 	}
 	e.userRoles = urm
+}
+
+// EngineUserRolesSnapshot returns a normalized snapshot of the engine's currently applied user role policies.
+func EngineUserRolesSnapshot(e *Engine) map[string]any {
+	e.userRolesMu.RLock()
+	urm := e.userRoles
+	e.userRolesMu.RUnlock()
+	return urm.Snapshot()
+}
+
+// EngineAdminFrom returns the engine's currently applied admin allowlist string.
+func EngineAdminFrom(e *Engine) string {
+	e.userRolesMu.RLock()
+	defer e.userRolesMu.RUnlock()
+	return e.adminFrom
 }
 
 // SetAdminFrom sets the admin allowlist for privileged commands.

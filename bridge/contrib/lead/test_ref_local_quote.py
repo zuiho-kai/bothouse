@@ -49,6 +49,8 @@ class RefLocalQuoteTest(unittest.TestCase):
             if _team._load() is None:
                 self.skipTest("团队文件格式不认")
             self.assertFalse(_source.is_user("龙娘", "【龙娘】【接】本龙的判断是"))
+            self.assertFalse(_source.is_user("用户", "【龙娘】请看这条审稿意见"))
+            self.assertFalse(_source.is_user("用户", "@龙娘(你)"))
             self.assertTrue(_source.is_user("zuiho_kai", "改，并行"))
         finally:
             import importlib, lead

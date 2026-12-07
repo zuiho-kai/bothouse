@@ -26,30 +26,30 @@ const memoryStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (
 beforeEach(() => { vi.stubGlobal('localStorage', memoryStorage); store.clear(); resetSchemeCache() })
 afterEach(() => { cleanup(); document.body.removeAttribute('data-ds-dark-theme'); store.clear(); resetSchemeCache(); vi.unstubAllGlobals() })
 
-it('opens white even when the host body is in its dark palette', () => {
-  document.body.setAttribute('data-ds-dark-theme', '')
+// #2422: the page opens dark by default (the approved redesign is dark), whatever the host body says.
+it('opens dark even when the host body is in its light palette', () => {
   const { container } = render(<ChannelsPage {...props} />)
-  expect(page(container).getAttribute('data-dc-scheme')).toBe('light')
+  expect(page(container).getAttribute('data-dc-scheme')).toBe('dark')
 })
 
-it('switches to dark from the header, remembers it in plugin storage, and leaves the host theme alone', () => {
+it('switches to light from the header, remembers it in plugin storage, and leaves the host theme alone', () => {
   const { container, unmount } = render(<ChannelsPage {...props} />)
-  fireEvent.click(screen.getByRole('button', { name: zh.schemeToDark }))
-  expect(page(container).getAttribute('data-dc-scheme')).toBe('dark')
-  expect(localStorage.getItem(SCHEME_KEY)).toBe('dark')
+  fireEvent.click(screen.getByRole('button', { name: zh.schemeToLight }))
+  expect(page(container).getAttribute('data-dc-scheme')).toBe('light')
+  expect(localStorage.getItem(SCHEME_KEY)).toBe('light')
   expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
   unmount(); resetSchemeCache()
   const again = render(<ChannelsPage {...props} />)
-  expect(page(again.container).getAttribute('data-dc-scheme')).toBe('dark')
-  fireEvent.click(screen.getByRole('button', { name: zh.schemeToLight }))
   expect(page(again.container).getAttribute('data-dc-scheme')).toBe('light')
-  expect(localStorage.getItem(SCHEME_KEY)).toBe('light')
+  fireEvent.click(screen.getByRole('button', { name: zh.schemeToDark }))
+  expect(page(again.container).getAttribute('data-dc-scheme')).toBe('dark')
+  expect(localStorage.getItem(SCHEME_KEY)).toBe('dark')
 })
 
-it('ignores a garbage stored value and falls back to white', () => {
+it('ignores a garbage stored value and falls back to the dark default', () => {
   localStorage.setItem(SCHEME_KEY, 'system')
   const { container } = render(<ChannelsPage {...props} />)
-  expect(page(container).getAttribute('data-dc-scheme')).toBe('light')
+  expect(page(container).getAttribute('data-dc-scheme')).toBe('dark')
 })
 
 it('carries the plugin scheme onto the task board dialog it portals into the body', () => {
@@ -66,7 +66,7 @@ it('keeps the theme switch out of the panel-toggle class that narrow windows hid
   // ChannelsPage.module.css hides .panelToggle at max-width 900px (drawers take over there);
   // the theme switch must stay on phones, so it has its own class only.
   render(<ChannelsPage {...props} />)
-  const button = screen.getByRole('button', { name: zh.schemeToDark })
+  const button = screen.getByRole('button', { name: zh.schemeToLight })
   expect(button.classList.contains(css.schemeToggle)).toBe(true)
   expect(button.classList.contains(css.panelToggle)).toBe(false)
 })

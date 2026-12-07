@@ -11,6 +11,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -433,6 +434,10 @@ func applyWizardWiki(res *WizardResult, env WizardEnv, req WizardRequest, projec
 		if req.Wiki != nil && *req.Wiki != (WizardWiki{}) {
 			addStep(res, "wiki", fmt.Errorf("no wiki at %s (bin/ingest.py missing): models not saved", dir), "")
 		}
+		if _, err := ProductPythonReady(env.DataDir); errors.Is(err, ErrPythonPending) { // #2353: made on the next apply
+			addStep(res, "wiki cron", nil, pythonPendingDetail(req.Language))
+			return
+		}
 		addStep(res, "wiki cron", nil, tr3(req.Language,
 			"跳过：没有主 wiki（"+dir+" 里没有 bin/ingest.py），所以没加 wiki 整理定时",
 			"スキップ：メイン wiki がない（"+dir+" に bin/ingest.py がありません）ため、wiki の定期整理を追加していません",
@@ -545,11 +550,12 @@ func AddForumCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string)
 // threadsCronDesc: the nightly memory-forum threading (contrib/gate/forum_threads.py assign). Same description = same job.
 const threadsCronDesc = "记忆论坛夜间归帖"
 
-// AddThreadsCronJob adds the nightly `forum_threads.py assign` unless it is there: new forum entries are put, one model
-// call per wiki page, under the thread that asks the same thing (a new floor) or open a new thread, so the forum page
-// shows one thread per question instead of one per entry. 06:00 = the author's launchd job (com.zuiho.gate-exp-threads),
-// after the 05:30 settlement. It runs `claude -p` on the bridge's own credentials; the first night threads every
-// entry, later nights only the new ones. Muted. User 11-24 「1+2」: agentm and every install thread nightly.
+// AddThreadsCronJob adds the nightly `forum_threads.py assign` unless it is there: the 06:00 sweep puts every wiki line
+// that has no thread tag yet into a thread of its topic, with the same placement function ingest uses
+// (forum_rules.plan: join a thread of the same object, unsure → the overview thread, a new name → a new thread).
+// 06:00 = the author's launchd job (com.zuiho.gate-exp-threads), after the 05:30 settlement. It asks the free model pool
+// (forum_rules.FREE_BASE, user 11-25 「用ds去做，不要钱」); topics it could not place wait for the next night. Muted.
+// User 11-24 「1+2」: agentm and every install thread nightly; 11-30 「定时总结也要改」.
 func AddThreadsCronJob(c WizardCron, project, sessionKey, gateDir, wikiDir string) (bool, error) {
 	jobs, err := c.List()
 	if err != nil {

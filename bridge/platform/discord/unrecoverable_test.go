@@ -196,3 +196,68 @@ func TestEnsureTaskCardRepostsDeletedCard(t *testing.T) {
 		t.Fatalf("repost refused: err=%v posts=%d", err, tr.posts)
 	}
 }
+
+func TestTaskForumPlatformUnrecoverable(t *testing.T) {
+	ctx := context.Background()
+	p, _ := statusPlatform(403, discordgo.ErrCodeMissingAccess)
+	forum := model.TaskForum{ID: "forum", GuildID: "g1", Tags: map[string]string{core.TaskForumTagRunning: "t1"}}
+	post := model.TaskForumPost{Marker: "m", Title: "t", Card: "c", Tag: core.TaskForumTagRunning}
+
+	if _, err := p.TaskForumScope(ctx, "chat"); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("TaskForumScope 403: %v", err)
+	}
+	if _, err := p.TaskForumForPost(ctx, "thread", nil); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("TaskForumForPost 403: %v", err)
+	}
+	if _, err := p.EnsureTaskForum(ctx, "chat", "", nil); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("EnsureTaskForum 403: %v", err)
+	}
+	if _, err := p.OwnsTaskPost(ctx, "thread"); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("OwnsTaskPost 403: %v", err)
+	}
+	if _, err := p.OpenTaskPost(ctx, forum, post); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("OpenTaskPost 403: %v", err)
+	}
+	if err := p.UpdateTaskPost(ctx, forum, "thread", post); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("UpdateTaskPost 403: %v", err)
+	}
+	if err := p.PostTaskNode(ctx, "thread", "node"); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("PostTaskNode 403: %v", err)
+	}
+	if err := p.PostTaskUserNode(ctx, "thread", "node", "user"); !errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("PostTaskUserNode 403: %v", err)
+	}
+
+	// 404 keeps TaskPostGone working alongside ErrDeliveryUnrecoverable.
+	p404, _ := statusPlatform(404, discordgo.ErrCodeUnknownChannel)
+	if _, err := p404.TaskForumForPost(ctx, "thread", nil); !errors.Is(err, core.ErrDeliveryUnrecoverable) || !p404.TaskPostGone(err) {
+		t.Fatalf("TaskForumForPost 404: %v", err)
+	}
+	if _, err := p404.OwnsTaskPost(ctx, "thread"); !errors.Is(err, core.ErrDeliveryUnrecoverable) || !p404.TaskPostGone(err) {
+		t.Fatalf("OwnsTaskPost 404: %v", err)
+	}
+
+	// 502 stays temporary across the same entrypoints.
+	p502, _ := statusPlatform(502, 0)
+	if _, err := p502.TaskForumScope(ctx, "chat"); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("TaskForumScope 502: %v", err)
+	}
+	if _, err := p502.TaskForumForPost(ctx, "thread", nil); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("TaskForumForPost 502: %v", err)
+	}
+	if _, err := p502.OwnsTaskPost(ctx, "thread"); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("OwnsTaskPost 502: %v", err)
+	}
+
+	// Reopenable archived-thread refusal (50083) is excluded from unrecoverable classification on task forum writes.
+	p50083, _ := statusPlatform(400, discordgo.ErrCodePerformedOperationOnArchivedThread)
+	if err := p50083.PostTaskNode(ctx, "thread", "node"); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("PostTaskNode 50083: %v", err)
+	}
+	if err := p50083.PostTaskUserNode(ctx, "thread", "node", "user"); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("PostTaskUserNode 50083: %v", err)
+	}
+	if err := p50083.UpdateTaskPost(ctx, forum, "thread", post); err == nil || errors.Is(err, core.ErrDeliveryUnrecoverable) {
+		t.Fatalf("UpdateTaskPost 50083: %v", err)
+	}
+}

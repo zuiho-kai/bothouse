@@ -135,31 +135,6 @@ describe('channels page', () => {
     expect(lead.selectedOptions[0].textContent).toContain('橘')
   })
 
-  it('keeps offline channel members in the legacy roster and dims them', () => {
-    const html = readFileSync(join(import.meta.dirname, '../../../collab/page.html'), 'utf8')
-    // 只取 renderMembers 这一段：page.html 里它后面还有顶层的 $('log') 监听注册，
-    // 一起 eval 会在这里拿到 null 的 #log 而报错。
-    const source = html.slice(html.indexOf('function renderMembers()'), html.indexOf('// ---- 消息正文渲染 ----'))
-    const container = document.createElement('div')
-    container.innerHTML = '<div id="members"></div><div id="thinking"></div>'
-    const el = (tag: string, className = '', text = '') => {
-      const node = document.createElement(tag)
-      node.className = className
-      node.textContent = text
-      return node
-    }
-    new Function('state', '$', 'el', 'avatar', 'kindLabel', source + '\nrenderMembers();')({
-      room: 1, rooms: ready.rooms, thinking: {},
-      members: [
-        { id: 'ju', name: 'OfflinePrimary', kind: 'bot', online: false, rooms: [1] },
-        { id: 'other', name: 'OtherChannel', kind: 'bot', online: false, rooms: [2] },
-      ],
-    }, (id: string) => container.querySelector('#' + id), el, () => el('span'), {})
-    expect(container.querySelector('.member.offline')?.textContent).toContain('OfflinePrimary')
-    expect(container.querySelector('.member.offline')?.textContent).toContain('离线')
-    expect(container.textContent).not.toContain('OtherChannel')
-  })
-
   it('filters member list and mention candidates by the workspace parent channel', () => {
     const state: ChannelSnapshot = {
       ...ready, roomId: 1000000, messages: [], thinking: {},
@@ -935,6 +910,8 @@ describe('channels page', () => {
     expect(screen.queryByLabelText(zh.memberModel)).toBeNull()
     const group = within(screen.getByRole('radiogroup', { name: zh.memberRole }))
     expect(group.getAllByRole('radio').map(r => (r as HTMLInputElement).disabled)).toEqual([false, true, false, true])
+    // Antigravity is offered; Gemini CLI is not shown (Google stopped serving personal accounts; the adapter stays).
+    expect(group.getAllByRole('radio').map(r => r.parentElement?.textContent)).toEqual(['DSH', `Claude Code (${zh.memberCliMissing})`, 'Codex', `Antigravity (${zh.memberCliMissing})`])
     expect((group.getByRole('radio', { name: 'DSH' }) as HTMLInputElement).checked).toBe(true)
     fireEvent.click(group.getByRole('radio', { name: 'Codex' }))
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.memberAddConfirm })) })

@@ -118,9 +118,33 @@ test('invalid URL and percent encodings return 400 and leave the app service ava
     assert.equal(health.status, 200);
     assert.deepEqual(await health.json(), { audit: true, port: server.port });
     assert.equal(await (await fetch(server.base)).text(), '<html>local app</html>');
-    const shell = await fetch(server.base + '/standalone-ai/');
+    const shell = await fetch(server.base + '/standalone-ai/', { headers: { 'Accept-Language': 'zh-TW,en;q=0.9' } });
     assert.equal(shell.status, 200);
-    assert.ok(!(await shell.text()).includes(server.security.token));
+    const html = await shell.text();
+    assert.match(html, /lang="zh"/);
+    assert.ok(!html.includes(server.security.token));
+  } finally {
+    await server.close();
+  }
+});
+
+test('the loopback overlay can read plugin state without a desktop token', async () => {
+  const server = await start([
+    {
+      kind: 'prefix',
+      path: '/dsh-pet-7340',
+      handler: (_req, res) => res.end('state'),
+    },
+  ]);
+  try {
+    const url = server.base + '/dsh-pet-7340/state';
+    const metadata = { 'Sec-Fetch-Site': 'same-origin' };
+    const state = await fetch(url, { headers: metadata });
+    assert.equal(state.status, 200);
+    assert.equal(await state.text(), 'state');
+
+    assert.equal((await fetch(url, { method: 'POST', headers: metadata })).status, 403);
+    assert.equal((await fetch(url, { headers: { ...metadata, Origin: 'null' } })).status, 403);
   } finally {
     await server.close();
   }

@@ -8,6 +8,7 @@ import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from './locales.ts'
 import { randomUUID } from './uuid.ts'
+import { createCliGuide, NO_GUIDE, type GuideActions, type GuideData } from './guide/cli-source.ts'
 
 /** One stored channel message, as the collab service serializes it. */
 export interface ChannelMessage {
@@ -363,10 +364,54 @@ export interface ChannelSnapshot {
   readonly maxUploadBytes?: number
   /** #1445: the service's message-text cap in characters (`max_text_chars`), read back from `/collab/api/state`. */
   readonly maxTextChars?: number
+  /** #2404: the 新手引导 / 安装 slice (guide/cli-source.ts); absent until the first check. */
+  readonly guide?: GuideData
+  /** #2404 (#2186): this page is a friend's (state `guest: true`): no settings, quota, devices or joins. */
+  readonly guest?: boolean
+  /** #2404 (#2186 审稿 10): friends the owner invited; they show among the people. */
+  readonly guests?: readonly ChannelMember[]
+  /** #2404 (#2186 审稿 7): friends waiting for the owner's yes; only this machine's own page gets any. */
+  readonly joins?: readonly JoinRequest[]
+  /** #2404 (#2186 审稿 11): the page runs on this machine (not a remote owner's phone). */
+  readonly local?: boolean
+  /** #2404 (#2185): run without DSH (standalone.mjs). */
+  readonly standalone?: boolean
+  /** #2404 (#2186): who this page is (state `me`): `owner` on the owner's page, the friend's id on a friend's. */
+  readonly me?: string
+  /** #2404: bumped on each state read (stream open) and each `accounts` event: the accounts card reads its list again. */
+  readonly accountsTick?: number
+}
+
+/** #2404: a friend asking to join through an invite link (dsh/collab/pairing.mjs joinList). */
+export interface JoinRequest {
+  readonly id: string
+  readonly name: string
+}
+
+/** #2404 (#2230): one CLI's accounts, as GET collab/api/accounts lists them. */
+export interface CliAccounts {
+  readonly cli: string
+  readonly label: string
+  readonly accounts: readonly { readonly id: string; readonly email?: string }[]
+  /** Account id in use; null = this machine's default login. */
+  readonly active: string | null
+  /** A login for a new account is open in the browser. */
+  readonly adding?: boolean
+}
+
+/** #2404 (#2279): one quota window of a member (bridge GET /api/v1/roles quota). */
+export interface QuotaWindow {
+  readonly name?: string
+  readonly label?: string
+  readonly remaining_percent?: number
+  readonly used_percent?: number
+  readonly reset_after_seconds?: number
 }
 
 /** Actions the panel can take; each returns once the service answered. */
 export interface ChannelActions {
+  /** #2404: 新手引导 / 安装 (check, install, log in, connect, 接 API). */
+  readonly guide: GuideActions
   reviewTask(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
   terminateTask?(id: number, action: 'cancel' | 'supersede', reason: string, supersededBy?: number): Promise<void>
   /** #1016 转任务: put a message on the task board for `owner`. The DSH channel host has none since #1662 (the board is the bridge's). */
@@ -428,6 +473,18 @@ export interface ChannelActions {
   editMessage(messageId: number, text: string): Promise<void>
   /** Withdraw a message you wrote (#148); stopped names members whose running turn on it was cancelled, stillRunning those it could not reach. */
   withdrawMessage(messageId: number): Promise<{ readonly stopped: readonly string[]; readonly stillRunning: readonly string[] }>
+  /** #2404 (#2230): the accounts of each CLI the members run on. */
+  listAccounts?(): Promise<readonly CliAccounts[]>
+  /** #2404: use account `id` (null = this machine's default login) from the next message on. */
+  selectAccount?(cli: string, id: string | null): Promise<void>
+  /** #2404: open the CLI's login in the browser to add another account. */
+  addAccount?(cli: string, roomId: number | undefined): Promise<void>
+  /** #2404 (#2279): a member's quota windows; null when the bridge has none yet. */
+  memberQuota?(id: string): Promise<{ readonly windows?: readonly QuotaWindow[] } | null>
+  /** #2404 (#2186 审稿 7): let a friend in, or not. */
+  decideJoin?(id: string, approve: boolean): Promise<void>
+  /** #2404: how many items wait for the owner in the management page's inbox; 0 when it does not answer. */
+  inboxCount?(): Promise<number>
 }
 
 /** Decisions a permission prompt accepts (dsh/collab/cloudweb.mjs PERM_DECISIONS). */
@@ -461,7 +518,14 @@ type ServiceEvent =
   | { readonly type: 'rooms'; readonly rooms: readonly ChannelRoom[] }
   | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number }
   | { readonly type: 'task'; readonly task: ChannelTask; readonly chat_id: number }
+  /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
+  | { readonly type: 'board'; readonly room_id: number }
   | { readonly type: 'lead'; readonly lead_id: string | null; readonly effective_lead_id?: string | null }
+  | { readonly type: 'clis'; readonly cli: string }
+  /** #2404: dsh/collab/plugin.mjs emits these three: accounts changed, join requests, friends. */
+  | { readonly type: 'accounts' }
+  | { readonly type: 'joins'; readonly joins: readonly JoinRequest[] }
+  | { readonly type: 'guests'; readonly guests: readonly ChannelMember[] }
 
 const INITIAL: ChannelSnapshot = {
   phase: 'idle', error: undefined, rooms: [], roomId: undefined, members: [], thinking: {}, messages: [], leadId: null, tasks: [], taskChat: undefined,
@@ -737,6 +801,16 @@ export function createChannelSource(transport: ChannelTransport): {
     return await response.json() as T
   }
 
+  // #2404: the guide's slice lives here so a refresh (which rebuilds the snapshot) keeps it.
+  let guideData: GuideData = NO_GUIDE
+  const guide = createCliGuide({
+    request,
+    get: () => guideData,
+    set: (next) => { guideData = next; set({ guide: next }) },
+    delay: ms => transport.delay?.(ms) ?? new Promise(resolve => setTimeout(resolve, ms)),
+    alive: () => lifetime !== undefined,
+  })
+
   /**
    * #216: a 404 from the channel service means one of two things — no service is configured,
    * or another DSH on this machine already holds the channel data and its plugin refused to
@@ -828,6 +902,9 @@ export function createChannelSource(transport: ChannelTransport): {
       case 'rooms': return { ...current, rooms: event.rooms.map(r => ({ ...current.rooms.find(old => old.id === r.id), ...r })) }
       case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay } : r) }
       case 'lead': return { ...current, leadId: event.lead_id, effectiveLeadId: event.effective_lead_id ?? event.lead_id }
+      case 'accounts': return { ...current, accountsTick: (current.accountsTick ?? 0) + 1 }
+      case 'joins': return { ...current, joins: event.joins ?? [] }
+      case 'guests': return { ...current, guests: event.guests ?? [] }
       case 'task': {
         if (current.taskChat === undefined) {
           if (newer(earlyTasks.get(event.task.id)?.task, event.task)) earlyTasks.set(event.task.id, { chat: event.chat_id, task: event.task })
@@ -843,14 +920,18 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const onEvent = (event: ServiceEvent): void => {
+    if (event.type === 'clis') { guide.onClisEvent(event.cli); return }
     pending?.events.push(event)
     set(applyEvent(snapshot, event))
+    // #2404: the board is the bridge's; its change is a signal to read it again, as a whole (items leave it too).
+    if (event.type === 'board' && lifetime !== undefined && snapshot.roomId !== undefined &&
+      (snapshot.taskChat === undefined || snapshot.taskChat === event.room_id)) void loadBoard(lifetime, snapshot.roomId, true)
   }
 
   // The task board is off the critical path: messages render first, and a
   // collab service without team mode B (404) just leaves the board empty.
   let boardRead: AbortController | undefined
-  const loadBoard = async (owner: object, roomId: number): Promise<void> => {
+  const loadBoard = async (owner: object, roomId: number, whole = false): Promise<void> => {
     boardRead?.abort()
     const read = new AbortController()
     boardRead = read
@@ -860,7 +941,8 @@ export function createChannelSource(transport: ChannelTransport): {
       )
       if (lifetime !== owner || boardRead !== read || snapshot.roomId !== roomId) return
       // Task events that arrived while the board was loading are newer than it.
-      const live = snapshot.taskChat === board.chat_id ? snapshot.tasks ?? [] : []
+      // A whole re-read (board event) replaces the list: the bridge drops finished and removed items.
+      const live = !whole && snapshot.taskChat === board.chat_id ? snapshot.tasks ?? [] : []
       const early = [...earlyTasks.values()].filter(e => e.chat === board.chat_id).map(e => e.task)
       earlyTasks.clear()
       const rows = new Map(board.tasks.map(t => [t.id, t]))
@@ -884,7 +966,8 @@ export function createChannelSource(transport: ChannelTransport): {
     const previous = snapshot
     const current = (): boolean => lifetime === owner && pending === read && !read.controller.signal.aborted
     try {
-      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; max_upload_bytes?: number; max_text_chars?: number }>(
+      const state = await request<{ rooms: ChannelRoom[]; members: ChannelMember[]; thinking: Record<string, string[]>; queued?: Record<string, Record<string, number[]>>; lead_id?: string | null; effective_lead_id?: string | null; max_upload_bytes?: number; max_text_chars?: number;
+        guest?: boolean; guests?: ChannelMember[]; joins?: JoinRequest[]; local?: boolean; standalone?: boolean; me?: string }>(
         'collab/api/state', { signal: read.controller.signal },
       )
       if (!current()) return
@@ -972,6 +1055,8 @@ export function createChannelSource(transport: ChannelTransport): {
         maxTextChars: textLimit,
         tasks: keepBoard ? previous.tasks : [], taskChat: keepBoard ? previous.taskChat : undefined,
         outbox: outbox.filter(entry => entry.roomId === roomId),
+        guide: guideData, guest: state.guest === true, guests: state.guests ?? [], joins: state.joins ?? [], local: state.local === true, standalone: state.standalone === true, me: state.me,
+        accountsTick: (previous.accountsTick ?? 0) + 1,
       }
       for (const row of rows) newestSeen = Math.max(newestSeen, row.id)
       if (roomId !== undefined) unreadIds.delete(String(roomId))
@@ -1168,6 +1253,7 @@ export function createChannelSource(transport: ChannelTransport): {
   }
 
   const actions: ChannelActions = {
+    guide,
     uploadAttachment: upload,
     async reviewTask(id, verdict, note) {
       const { task } = await request<{ task: ChannelTask }>(`collab/api/tasks/${id}/review`, json('POST', { verdict, note }))
@@ -1283,6 +1369,31 @@ export function createChannelSource(transport: ChannelTransport): {
     },
     async renewRoom(roomId) {
       await request(`collab/api/rooms/${roomId}/renew`, json('POST', {}))
+    },
+    async listAccounts() {
+      return (await request<{ clis?: CliAccounts[] }>('collab/api/accounts')).clis ?? []
+    },
+    async selectAccount(cli, id) {
+      await request('collab/api/accounts/select', json('POST', { cli, id }))
+    },
+    async addAccount(cli, roomId) {
+      await request('collab/api/accounts/add', json('POST', { cli, room_id: roomId }))
+    },
+    async memberQuota(id) {
+      return (await request<{ quota?: { windows?: QuotaWindow[] } | null }>(`collab/api/members/${encodeURIComponent(id)}/quota`)).quota ?? null
+    },
+    async decideJoin(id, approve) {
+      await request(`collab/api/pair/joins/${encodeURIComponent(id)}`, json('POST', { approve }))
+    },
+    async inboxCount() {
+      // The old page's pollInbox (dsh/collab/page.html): the management inbox's items; anything else reads as none.
+      try {
+        const body = await request<{ data?: { items?: unknown[] } }>('collab/panel/api/v1/team/inbox', { headers: { accept: 'application/json' } })
+        return body.data?.items?.length ?? 0
+      } catch (error) {
+        void error
+        return 0
+      }
     },
     async decidePermission(messageId, decision) {
       const owner = lifetime

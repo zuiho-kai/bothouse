@@ -8,11 +8,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/chenhg5/cc-connect/core"
@@ -187,7 +190,11 @@ func taskCommand(args []string, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		return writeJSON(out, b)
+		if err := writeJSON(out, b); err != nil {
+			return err
+		}
+		warnSharedTaskFiles(os.Stderr, b)
+		return nil
 	case "artifact":
 		if *id == "" {
 			return errors.New("id is required")
@@ -279,6 +286,31 @@ func writeTasks(out io.Writer, raw []byte) error {
 		}
 	}
 	return nil
+}
+
+func warnSharedTaskFiles(stderr io.Writer, raw []byte) {
+	var detail struct{ Task core.Task }
+	if json.Unmarshal(raw, &detail) != nil {
+		return
+	}
+	groups := make(map[string][]core.TaskArtifact)
+	for _, a := range detail.Task.Artifacts {
+		if a.Kind == "file" && a.Role == core.TaskArtifactOutput && a.Ref != "" {
+			groups[a.Ref] = append(groups[a.Ref], a)
+		}
+	}
+	for _, ref := range slices.Sorted(maps.Keys(groups)) {
+		group := groups[ref]
+		if !slices.ContainsFunc(group, func(a core.TaskArtifact) bool { return a.Revision != group[0].Revision }) {
+			continue
+		}
+		var records []string
+		for _, a := range group {
+			records = append(records, fmt.Sprintf("v%d (%s)", a.Revision, a.ID))
+		}
+		lang := core.NewI18n(core.Language(core.SystemLanguage()))
+		fmt.Fprintln(stderr, lang.Tf(core.MsgTaskSharedFile, detail.Task.ID, strings.Join(records, ", "), ref))
+	}
 }
 
 func writeJSON(out io.Writer, raw []byte) error {

@@ -10,7 +10,7 @@ import css from '../src/client/ChannelsPage.module.css'
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
 const msg = (id: number, author_kind: ChannelMessage['author_kind'] = 'role', text = `m${id}`): ChannelMessage =>
-  ({ id, room_id: 1, author_kind, author: author_kind === 'user' ? 'me' : 'ju', name: author_kind === 'user' ? '我' : '橘', text, created_at: id, card: null, from_turn: null })
+  ({ id, room_id: 1, author_kind, author: author_kind === 'user' ? 'owner' : 'ju', name: author_kind === 'user' ? '我' : '橘', text, created_at: id, card: null, from_turn: null })
 
 const base: ChannelSnapshot = {
   phase: 'ready', error: undefined,
@@ -54,6 +54,14 @@ describe('chat motion helpers', () => {
     expect(unreadCount(rows, 2)).toBe(2)
     expect(lastOwnEditable(rows, undefined)?.id).toBe(2)
     expect(lastOwnEditable(rows, 2)).toBeUndefined()
+  })
+
+  // #2186 二审: a friend the owner invited is author_kind 'user' too, but their rows are someone else's.
+  it('counts a friend\'s rows as unread and never offers them for editing', () => {
+    const friend = { ...msg(3, 'user'), author: 'guest-1a2b3c4d', name: '小陈' }
+    const rows = [msg(1), msg(2, 'user'), friend]
+    expect(unreadCount(rows, 2)).toBe(1)
+    expect(lastOwnEditable(rows, undefined)?.id).toBe(2)
   })
 })
 

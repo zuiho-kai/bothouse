@@ -77,8 +77,15 @@ function sleepGated(rest: string, method: string): boolean {
  */
 export function createPetRouter(
   deps: PetRouteDeps,
-): (url: URL, rest: string, method: string, body?: string, signal?: AbortSignal) => Promise<RouteResult> {
-  return async (url, rest, method, body, signal) => {
+): (
+  url: URL,
+  rest: string,
+  method: string,
+  body?: string,
+  signal?: AbortSignal,
+  systemLanguage?: string,
+) => Promise<RouteResult> {
+  return async (url, rest, method, body, signal, systemLanguage) => {
     // 睡觉闸门放在分发之前：各领域处理器完全不用知道「睡觉」这回事，也不会漏掉某一处。
     // 只挡带 ?pet= 的请求（/todos 的清单是全局的，没有归属宠物就不拦）。
     if (sleepGated(rest, method)) {
@@ -89,7 +96,7 @@ export function createPetRouter(
       }
     }
     for (const handle of HANDLERS) {
-      const result = await handle(deps, { url, rest, method, body, signal });
+      const result = await handle(deps, { url, rest, method, body, signal, systemLanguage });
       if (result !== undefined) return result;
     }
     // 素材处理器总会给出应答，这条只在新增领域处理器漏掉兜底时才会走到。

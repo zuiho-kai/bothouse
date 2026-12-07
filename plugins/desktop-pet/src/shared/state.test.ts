@@ -303,6 +303,11 @@ describe('readSay —— 说话叶子（弹气泡 / 清空 两种形态）', () 
     assert.equal(hit?.image, undefined);
   });
 
+  test('only a marked chat reply gets desktop bubble priority', () => {
+    assert.equal(say({ text: '2', chatReply: true })?.chatReply, true);
+    assert.equal(say({ text: '2', chatReply: 'true' })?.chatReply, undefined);
+  });
+
   test('配图两种形态并列、由字段名区分：两个都给时两个都取到（host 判定层保证不会这么写）', () => {
     const hit = say({ text: 'x', image: '可爱', url: 'https://cdn.example.com/拒绝.png' });
     assert.equal(hit?.image, '可爱');

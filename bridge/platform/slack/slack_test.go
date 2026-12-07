@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/chenhg5/cc-connect/core"
 	"github.com/slack-go/slack/slackevents"
 )
 
@@ -194,5 +195,23 @@ func TestProcessSlackFileShares_EmptyMimeBecomesOctetStream(t *testing.T) {
 	})
 	if len(docs) != 1 || docs[0].MimeType != "application/octet-stream" {
 		t.Fatalf("got %+v", docs)
+	}
+}
+
+func TestSlackReloadAllowFromLive(t *testing.T) {
+	pl, err := New(map[string]any{"bot_token": "xoxb-1", "app_token": "xapp-1", "allow_from": "U1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := pl.(*Platform)
+	if r := p.ReloadOptions(map[string]any{"bot_token": "xoxb-1", "app_token": "xapp-1", "allow_from": "U1,U2"}); len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if !core.AllowList(p.allowFromCSV(), "U2") {
+		t.Fatalf("allowFrom = %q, want U1,U2", p.allowFromCSV())
+	}
+	p.SetAllowFrom("U3")
+	if !core.AllowList(p.allowFromCSV(), "U3") || core.AllowList(p.allowFromCSV(), "U1") {
+		t.Fatalf("SetAllowFrom = %q, want U3", p.allowFromCSV())
 	}
 }

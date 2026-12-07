@@ -50,3 +50,17 @@ func TestHandleMessage_FromBotBypassesAllowFrom(t *testing.T) {
 		t.Fatalf("got %d messages, want only the bot one", len(got))
 	}
 }
+
+// #2186 审稿 P0-3：主人邀请进来的朋友由网关担保（guest），allow_from 只写了 owner 也要放行，并带上 Guest。
+func TestHandleMessage_GuestBypassesAllowFromAndIsMarked(t *testing.T) {
+	p := mustNew(t, map[string]any{"token": "t", "transport": "websocket", "ws_url": "ws://127.0.0.1:1/ws",
+		"group_reply_all": true, "allow_from": "owner"})
+	var got []*core.Message
+	p.handler = func(_ core.Platform, m *core.Message) { got = append(got, m) }
+	p.handleMessage([]byte(`{"type":"message","msg_id":"g1","chat_id":"1","user_id":"guest-1a2b3c4d","content":"@x hi","chat_type":"group","mentioned":true,"guest":true}`))
+	p.handleMessage([]byte(`{"type":"message","msg_id":"g2","chat_id":"1","user_id":"guest-99999999","content":"hi","chat_type":"group"}`))
+	p.handleMessage([]byte(`{"type":"message","msg_id":"g3","chat_id":"1","user_id":"owner","content":"hi","chat_type":"group"}`))
+	if len(got) != 2 || got[0].UserID != "guest-1a2b3c4d" || !got[0].Guest || got[1].UserID != "owner" || got[1].Guest {
+		t.Fatalf("got %+v", got)
+	}
+}

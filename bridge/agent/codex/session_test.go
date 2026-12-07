@@ -15,6 +15,24 @@ import (
 	"github.com/chenhg5/cc-connect/core"
 )
 
+func TestExecSession_ReportsSearchBeforeCompletion(t *testing.T) {
+	s := &codexSession{events: make(chan core.Event, 4), ctx: context.Background()}
+	for _, tc := range []struct{ itemType, tool string }{
+		{"reasoning", ""},
+		{"web_search", "WebSearch"},
+	} {
+		s.handleEvent(map[string]any{"type": "item.started", "item": map[string]any{"type": tc.itemType}})
+		select {
+		case ev := <-s.events:
+			if ev.Type != core.EventActivity || ev.ToolName != tc.tool || ev.Content != "" {
+				t.Fatalf("%s = %+v, want a status-only %q event", tc.itemType, ev, tc.tool)
+			}
+		default:
+			t.Fatalf("%s did not report activity before completion", tc.itemType)
+		}
+	}
+}
+
 func TestNormalizeReasoningEffort_RejectsMinimal(t *testing.T) {
 	if got := normalizeReasoningEffort("minimal"); got != "" {
 		t.Fatalf("normalizeReasoningEffort(minimal) = %q, want empty", got)

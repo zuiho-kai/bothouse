@@ -539,6 +539,9 @@ func (e *Engine) backgroundRunsDir() string {
 // however quiet its log (#1972: a long build or test that prints nothing for ten minutes was taken
 // for idle and the workspace was told to carry on; 11-20 #1807 got 35 such wakes in 15 minutes).
 // bgrun's own timeout ends a hung command, and its exit wakes the session.
+// A stalled marker does not change that (12-04 #2321): bgrun already wakes the session once when
+// the output stops (contrib/lead/bgrun _stall_watch), but the process is still there, so the watch
+// counts it as work and neither nudges nor escalates. Only the exit record ends the run.
 func (e *Engine) watchBackgroundRun(key string) string {
 	dir := e.backgroundRunsDir()
 	runs, err := os.ReadDir(dir)
@@ -554,12 +557,18 @@ func (e *Engine) watchBackgroundRun(key string) string {
 		if _, err := os.Stat(filepath.Join(d, "exit")); err == nil {
 			continue
 		}
-		raw, _ := os.ReadFile(filepath.Join(d, "pid"))
-		if pid, _ := strconv.Atoi(strings.TrimSpace(string(raw))); pid > 0 && processAlive(pid) {
+		if backgroundRunAlive(d) {
 			return r.Name()
 		}
 	}
 	return ""
+}
+
+// backgroundRunAlive: the run's process is still there (its exit record is what ends it).
+func backgroundRunAlive(d string) bool {
+	raw, _ := os.ReadFile(filepath.Join(d, "pid"))
+	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
+	return pid > 0 && processAlive(pid)
 }
 
 // backgroundRunStartedSince: session key started a bgrun run at or after since (the turn's start).

@@ -442,6 +442,7 @@ type workspaceInitFlow struct {
 // The message is NOT sent to agent stdin at queue time; the event loop
 // sends it after the current turn completes to avoid mid-turn interference.
 type queuedMessage struct {
+	human         bool // a person sent it (Message.steersWork, trigger user); a batch only when every part is
 	authorization *AuthorizationTurn
 	taskForum     *TaskForumReply // keep post delivery separate within the source conversation
 	turnTrigger   string          // #618 K1: Message.turnTrigger, kept across the queue
@@ -497,6 +498,7 @@ type queuedMessage struct {
 // interactiveState tracks a running interactive agent session and its permission state.
 type interactiveState struct {
 	modelSettings SessionSettings // immutable startup selection; effort-only changes also recycle
+	accountHome   string          // immutable: the login directory the process was started with (#2230)
 	handoffID     string          // immutable: the workspace task the process was started for (CC_HANDOFF), "" when none
 	quotaScope    quotaScope      // immutable attribution captured at session creation
 	authorization *AuthorizationTurn
@@ -619,6 +621,11 @@ type interactiveState struct {
 	// and when the running turn last received an agent event (dead-turn check).
 	startErr    string
 	lastEventAt atomic.Int64
+	// toolsOpen: tool calls of the running turn that have started and not yet returned;
+	// toolSeq counts every tool call the turn started. The spend cap lets an open call
+	// finish before it stops the turn (#2271).
+	toolsOpen atomic.Int32
+	toolSeq   atomic.Uint64
 
 	// lastCompletedUserMessageTimeMs is the max platform user-message create time
 	// (ms) for which an agent turn has finished with EventResult.
@@ -640,6 +647,7 @@ func (s *interactiveState) markTurnStartLocked() {
 	s.awaitScheduledCancelLocked()
 	s.scheduledWatch = 0
 	s.spendWatch = 0
+	s.toolsOpen.Store(0)
 	s.turnCancelled = false
 	s.turnStartedAt = time.Now()
 }
@@ -1020,6 +1028,10 @@ func (e *Engine) ReceiveMessage(p Platform, msg *Message) {
 }
 
 func (e *Engine) onPlatformReady(p Platform) {
+	// A key in platformReady means p was ready before: markPlatformUnavailable keeps it as false.
+	e.platformLifecycleMu.Lock()
+	_, reconnected := e.platformReady[p]
+	e.platformLifecycleMu.Unlock()
 	if !e.markPlatformReady(p) {
 		return
 	}
@@ -1033,6 +1045,10 @@ func (e *Engine) onPlatformReady(p Platform) {
 	if _, done := e.missedCaughtUp.LoadOrStore(p, true); !done {
 		skip := e.missedSkip
 		e.startMessageWorker(func() { e.catchUpMissed(p, skip) })
+	}
+	if reconnected {
+		// A report whose post failed while p was down goes out now, not at the next team watch tick.
+		e.startMessageWorker(func() { e.recoverPendingReports(true) })
 	}
 	e.releaseHoldOnce.Do(func() { e.startMessageWorker(e.resumeReleaseHolds) })
 }
@@ -1441,6 +1457,10 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	if msg.TaskForum != nil && !e.prepareTaskForumReply(p, msg) {
 		return
 	}
+	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
+		return
+	}
 	if !e.enterMessageWork(msg) {
 		return
 	}
@@ -1460,8 +1480,9 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		// lead-only board/workspace services before handling the next message.
 		e.setDynamicTeamLead(e.isTeamLead())
 	}
-	if msg.authorization == nil && msg.TaskForum == nil {
+	if msg.authorization == nil && msg.TaskForum == nil && !msg.Guest {
 		// #139 C: a user reply to a forwarded workspace [ask] goes back to that workspace.
+		// #2186 二审: a guest's reply never answers the owner's [ask] nor reaches a workspace.
 		if e.routeWorkspaceAnswer(p, msg) {
 			return
 		}
@@ -1478,7 +1499,7 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	// "/stop all" stops this bot's work in the whole channel. It runs before
 	// any mention/gate filtering so every bot in the channel honours it.
 	// A stop word that calls no bot (no @, no reply) means the same.
-	if msg.TaskForum == nil && !msg.FromBot && len(msg.Images) == 0 && (IsStopAllCommand(msg.Content) || e.isUnaddressedStop(msg)) {
+	if msg.TaskForum == nil && msg.steersWork() && len(msg.Images) == 0 && (IsStopAllCommand(msg.Content) || e.isUnaddressedStop(msg)) {
 		e.cmdStopAll(p, msg)
 		return
 	}
@@ -1547,7 +1568,8 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	}
 	interactiveKey := route.interactiveKey
 
-	if len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
+	// #2186: a guest's "/…", "!…" and "允许" are plain text for the role, never commands or a decision.
+	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "/") {
 		if e.handleCommand(p, msg, content) {
 			return
 		}
@@ -1556,13 +1578,13 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 
 	// Permission responses bypass the session lock.
 	// Must be after workspace resolution so interactiveKey is correct.
-	if e.handlePendingPermission(p, msg, content, interactiveKey) {
+	if !msg.Guest && e.handlePendingPermission(p, msg, content, interactiveKey) {
 		return
 	}
 
 	// "!" prefix: treat as shell command (same as /shell)
 	// Placed after permission handling so "!yes" doesn't hijack permission responses.
-	if len(msg.Images) == 0 && strings.HasPrefix(content, "!") {
+	if !msg.Guest && len(msg.Images) == 0 && strings.HasPrefix(content, "!") {
 		shellCmd := strings.TrimSpace(content[1:])
 		if shellCmd != "" {
 			// Check disabled / admin just like handleCommand does for "shell"
@@ -1591,8 +1613,8 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 		}
 	}
 
-	// Pending provider add (card-driven multi-step flow)
-	if e.handlePendingProviderAdd(p, msg, content, interactiveKey) {
+	// Pending provider add (card-driven multi-step flow); a guest's words never fill it (#2186 二审).
+	if !msg.Guest && e.handlePendingProviderAdd(p, msg, content, interactiveKey) {
 		return
 	}
 
@@ -1696,6 +1718,9 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 // false: the message ends here (no workspace bound and the init flow took it, or an error was
 // replied).
 func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (messageRoute, bool) {
+	if _, ok := p.(projectChatPlatform); ok {
+		return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: msg.SessionKey}, true
+	}
 	// Multi-workspace resolution
 	var wsAgent Agent
 	var wsSessions *SessionManager
@@ -1769,6 +1794,10 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 // message (held for its burst, buffered as context, inserted into the running turn); otherwise
 // the turn starts, or the message queues behind the one running.
 func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
+	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
+		return
+	}
 	sessions, agent, interactiveKey, resolvedWorkspace := route.sessions, route.agent, route.interactiveKey, route.workspace
 	session := sessions.GetOrCreateActive(msg.SessionKey)
 	sessions.UpdateUserMeta(msg.SessionKey, msg.UserName, msg.ChatName)
@@ -1789,6 +1818,7 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		content = e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked),
 			msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
 		if e.injectIntoRunningTurn(interactiveKey, content, msg.ReplyCtx, msg.Images, msg.Files) {
+			e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 			e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
 			return
 		}
@@ -1989,6 +2019,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		state.queuedBehindCompact = true
 	}
 	q := queuedMessage{
+		human:               msg.steersWork() && turnTriggerOf(msg) == TurnTriggerUser,
 		authorization:       msg.authorization,
 		taskForum:           msg.TaskForum,
 		messageID:           msg.MessageID,
@@ -2114,7 +2145,14 @@ func (e *Engine) queueForBusySession(p Platform, msg *Message, session *Session,
 	if session.TryLock() {
 		// conest #14: register the drain with messageWorkers so Stop waits for
 		// it; a stopping engine refuses it and the lock is handed back.
-		if !e.startMessageWorker(func() { e.drainOrphanedQueue(session, sessions, interactiveKey, agent, workspaceDir) }) {
+		resetKey := msg.SessionKey
+		if !e.startMessageWorker(func() {
+			e.drainOrphanedQueue(session, sessions, interactiveKey, agent, workspaceDir)
+			// The previous foreground worker may already have checked while
+			// this queue's recovery report was still owed. The drain released
+			// its lock and delivered that report; retry the ordinary checks.
+			e.applyPendingReset(resetKey)
+		}) {
 			session.Unlock()
 		}
 	}

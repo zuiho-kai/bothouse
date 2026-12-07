@@ -3,8 +3,11 @@ package discord
 import (
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 func TestAllowBotsFile_ReadsIDsAndReloadsOnChange(t *testing.T) {
@@ -149,4 +152,61 @@ func TestReloadOptionsAppliesGroupReplyAllAndShareLive(t *testing.T) {
 	if !p.shareInChannel() {
 		t.Fatal("share_session_in_channel dropped while permission_approvers is set")
 	}
+}
+
+func TestReloadOptionsAllowFromAndGuildsLive(t *testing.T) {
+	p := &Platform{
+		allowFrom:   "100",
+		allowGuilds: map[string]bool{"g1": true},
+		dmDenyFrom:  map[string]bool{"d1": true},
+	}
+	if p.OwnerUserID() != "100" || !p.guildAllowed("g1") || p.guildAllowed("g2") || !p.dmDenied("", "d1") {
+		t.Fatal("initial allowlists mismatch")
+	}
+	r := p.ReloadOptions(map[string]any{
+		"allow_from":   "200,300",
+		"allow_guilds": "g1,g2",
+		"dm_deny_from": "d2",
+	})
+	if len(r) != 0 {
+		t.Fatalf("restart keys = %v, want none", r)
+	}
+	if p.OwnerUserID() != "200" || !core.AllowList(p.allowFromCSV(), "300") || core.AllowList(p.allowFromCSV(), "100") {
+		t.Fatalf("allow_from not reloaded: %q", p.allowFromCSV())
+	}
+	if !p.guildAllowed("g2") || p.dmDenied("", "d1") || !p.dmDenied("", "d2") {
+		t.Fatal("allow_guilds / dm_deny_from not reloaded")
+	}
+	p.SetAllowFrom("400")
+	if p.OwnerUserID() != "400" {
+		t.Fatalf("SetAllowFrom = %q, want 400", p.OwnerUserID())
+	}
+
+	// Malformed non-string values must preserve existing restrictions rather than clearing them.
+	_ = p.ReloadOptions(map[string]any{
+		"allow_from":   []int{1, 2},
+		"allow_guilds": 12345,
+		"dm_deny_from": []string{"d9"},
+	})
+	if p.OwnerUserID() != "400" || !p.guildAllowed("g2") || p.guildAllowed("g9") || !p.dmDenied("", "d2") {
+		t.Fatalf("malformed reload widened restrictions: owner=%q g2=%v g9=%v d2=%v",
+			p.OwnerUserID(), p.guildAllowed("g2"), p.guildAllowed("g9"), p.dmDenied("", "d2"))
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			p.SetAllowFrom("400,500")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			_ = core.AllowList(p.allowFromCSV(), "400")
+			_ = p.guildAllowed("g2")
+		}
+	}()
+	wg.Wait()
 }

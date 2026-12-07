@@ -71,6 +71,9 @@ type pendingReport struct {
 	// Batch publishes one delivery without ending the task or releasing its workspace.
 	Batch    bool `json:"batch,omitempty"`
 	Rejected bool `json:"rejected,omitempty"` // Lead rejected this delivery; identical rework can be submitted again.
+	// ShownAt: this handback's product was posted to the chat marked 「验收中」 while the lead judges it
+	// (team_report_show.go); set once, so a restart or a duplicate does not post it again.
+	ShownAt time.Time `json:"shown_at,omitzero"`
 	// HeldBound / HeldDone: the board item's bind time and whether it was already closed when the report
 	// was held. A later rebind, a newer handoff of the same notes or a close ends the hold (#1378).
 	HeldBound   string    `json:"held_bound,omitempty"`

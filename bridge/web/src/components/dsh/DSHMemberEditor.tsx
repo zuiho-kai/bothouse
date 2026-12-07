@@ -4,6 +4,7 @@ import { Input, Modal, Textarea } from '@/components/ui';
 import { createDSHMember, updateDSHMember, getDSHCliOptions, getDSHModelRoutes, type DSHCli, type DSHCliOptions, type DSHManagedMember, type DSHMemberInput, type DSHModelRoute } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { DSHSetupForm } from './DSHSetupForm';
+import { cliDisplay, useSupportedCLIs } from '@/lib/supportedCLIs';
 
 const field = 'w-full rounded-control border border-hairline bg-surface px-3 py-2 text-sm text-ink focus:outline-none focus:ring-2 focus:ring-accent-text disabled:opacity-60';
 
@@ -11,6 +12,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
   const { t } = useTranslation();
   const [name, setName] = useState(member?.name ?? '');
   const [persona, setPersona] = useState(member?.persona ?? '');
+  const supported = useSupportedCLIs();
   const [cli, setCli] = useState<DSHCli | ''>(member?.cli ?? '');
   const [provider, setProvider] = useState(member?.model?.provider ?? '');
   const [model, setModel] = useState(member?.model?.model ?? '');
@@ -54,7 +56,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
       <label className="block text-sm text-ink-soft">{t('dshManage.name')}<Input aria-label={t('dshManage.name')} required value={name} onChange={e => setName(e.target.value)} /></label>
       <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.type')}
         <select className={field} value={cli} onChange={e => { setCli(e.target.value as DSHCli | ''); setConfigChanged(false); setCliModel(''); setEffort(''); setProvider(''); setModel(''); }}>
-          <option value="">DSH</option><option value="codex">Codex CLI</option><option value="claude">Claude CLI</option><option value="gemini">Gemini CLI</option>
+          <option value="">DSH</option><option value="codex">{cliDisplay(supported, 'codex', 'Codex CLI')}</option><option value="claude">{cliDisplay(supported, 'claudecode', 'Claude Code')}</option>
         </select>
       </label>
       <label className="block text-sm text-ink-soft">{t('dshManage.persona')}<Textarea aria-label={t('dshManage.persona')} rows={3} value={persona} onChange={e => setPersona(e.target.value)} /></label>

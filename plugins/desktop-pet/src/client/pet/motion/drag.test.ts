@@ -32,6 +32,7 @@ function fakeEl() {
 function pointer(el: ReturnType<typeof fakeEl>, x: number, y: number, button = 0, pointerType = 'mouse') {
   return {
     button,
+    buttons: 0,
     pointerId: 1,
     pointerType,
     clientX: x,
@@ -143,6 +144,7 @@ function harness(extra: Partial<DragCard> = {}) {
     physics: DEFAULT_PHYSICS,
     dragAnims: ['drag1'],
     clickAnims: ['click1'],
+    reactionAnim: () => undefined,
     idleAnims: ['idle1'],
     currentAnim: 'idle1',
     setOnce: () => {},
@@ -150,7 +152,7 @@ function harness(extra: Partial<DragCard> = {}) {
     bumpSeq: () => {
       calls.seqs++;
     },
-    markSquash: () => {
+    squash: () => {
       calls.squashes++;
     },
     resumeWork: () => false,
@@ -169,7 +171,6 @@ function harness(extra: Partial<DragCard> = {}) {
     playClickSound: () => {
       calls.clicks++;
     },
-    tipOn: () => false,
     placeTip: () => {},
     setTipOn: (on) => calls.tipOn.push(on),
     root: () => el as unknown as HTMLDivElement,
@@ -434,14 +435,176 @@ describe('createDrag —— 按压已结束时松手', () => {
 });
 
 describe('createDrag —— 点击', () => {
-  test('单击：点击音效 + 点击动画 + 标记 Q 弹 + 递增换源序号', () => {
+  test('身体移到头顶时收起名字，轻点头顶后保持隐藏，回到身体时恢复', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let nameVisible = false;
+    const { drag, el, calls } = harness({
+      reactionAnim: (reaction) => reaction,
+      setTipOn: (on) => {
+        nameVisible = on;
+      },
+    });
+    const head = pointer(el, 500, 310);
+    const body = pointer(el, 500, 370);
+    drag.onPointerEnter(body);
+    assert.equal(nameVisible, true);
+    drag.onPointerMove(head);
+    assert.equal(nameVisible, false);
+    t.mock.timers.tick(450);
+    assert.deepEqual(calls.plays, ['pat']);
+    drag.onPointerDown(head);
+    drag.onPointerUp(head);
+    drag.onClick(head);
+    assert.equal(nameVisible, false);
+    assert.equal(calls.clicks, 0, '摸头保持安静');
+    drag.onPointerMove(body);
+    assert.equal(nameVisible, true);
+    drag.dispose();
+  });
+
+  test('鼠标进入发顶后静止也会开心，停在脸上与触屏进入都不会触发悬停', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { drag, el, calls } = harness({ reactionAnim: (reaction) => reaction });
+    drag.onPointerEnter(pointer(el, 500, 330));
+    t.mock.timers.tick(450);
+    drag.onPointerEnter(pointer(el, 500, 310, 0, 'touch'));
+    t.mock.timers.tick(450);
+    assert.deepEqual(calls.plays, []);
+    drag.onPointerEnter(pointer(el, 500, 310));
+    t.mock.timers.tick(450);
+    assert.deepEqual(calls.plays, ['pat']);
+    drag.dispose();
+  });
+
+  test('脸上连续三次轻点只播完整的一次惊讶，第二次按住拖走则交给弹弓', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const clock = withFakeFrames();
+    try {
+      const { drag, el, calls } = harness({ reactionAnim: (reaction) => reaction });
+      const face = pointer(el, 500, 370);
+      const tap = () => {
+        drag.onPointerDown(face);
+        drag.onPointerUp(face);
+        drag.onClick(face);
+      };
+      tap();
+      assert.deepEqual(calls.plays, []);
+      assert.equal(calls.clicks, 0);
+      clock.advance(100);
+      tap();
+      assert.equal(calls.clicks, 1, '第二下轻点时与受惊动画一起响');
+      clock.advance(80);
+      tap();
+      t.mock.timers.tick(400);
+      assert.deepEqual(calls.plays, ['poke']);
+      assert.equal(calls.clicks, 1, '同一串连点只响一次');
+      clock.advance(600);
+      tap();
+      clock.advance(90);
+      drag.onPointerDown(face);
+      clock.advance(30);
+      drag.onPointerMove(pointer(el, 440, 370));
+      drag.onPointerUp(pointer(el, 440, 370));
+      drag.onClick(face);
+      t.mock.timers.tick(400);
+      assert.equal(calls.flights.length, 1);
+      assert.deepEqual(calls.plays, ['poke', 'drag1', 'idle1']);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('快甩后松手立即请求待机，抛掷和一次快甩反馈照常触发', () => {
+    const clock = withFakeFrames();
+    try {
+      const { drag, el, calls } = harness();
+      drag.onPointerDown(pointer(el, 500, 370));
+      clock.advance(25);
+      drag.onPointerMove(pointer(el, 550, 370));
+      clock.advance(25);
+      drag.onPointerMove(pointer(el, 610, 370));
+      drag.onPointerUp(pointer(el, 610, 370));
+      assert.equal(calls.flights.length, 1);
+      assert.equal(calls.squashes, 1);
+      assert.deepEqual(calls.plays, ['drag1', 'idle1']);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('拖动时循环播放，按住停顿后继续移动沿用同一段，慢放时原地恢复待机', () => {
+    const clock = withFakeFrames();
+    try {
+      const modes: boolean[] = [];
+      const { drag, el, calls } = harness({ setOnce: (once) => modes.push(once) });
+      drag.onPointerDown(pointer(el, 500, 370));
+      clock.advance(200);
+      drag.onPointerMove(pointer(el, 510, 370));
+      clock.advance(3000);
+      drag.onPointerMove(pointer(el, 520, 370));
+      clock.advance(25);
+      drag.onPointerMove(pointer(el, 580, 370));
+      assert.deepEqual(calls.plays, ['drag1']);
+      assert.deepEqual(modes, [false]);
+      assert.equal(calls.squashes, 1);
+      clock.advance(600);
+      drag.onPointerUp(pointer(el, 580, 370));
+      assert.equal(calls.places.length, 1);
+      assert.equal(calls.flights.length, 0);
+      assert.equal(calls.plays[calls.plays.length - 1], 'idle1');
+      assert.deepEqual(modes, [false, true]);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('自定义形象没有待机片段时，松手不会留下永久循环', (t) => {
+    const clock = withFakeFrames();
+    t.after(clock.restore);
+    const modes: boolean[] = [];
+    const { drag, el, calls } = harness({ idleAnims: [], setOnce: (once) => modes.push(once) });
+    drag.onPointerDown(pointer(el, 500, 370));
+    clock.advance(100);
+    drag.onPointerMove(pointer(el, 510, 370));
+    drag.onPointerUp(pointer(el, 510, 370));
+    assert.deepEqual(modes, [true]);
+    assert.deepEqual(calls.plays, ['drag1']);
+  });
+
+  test('形象没有拖拽片段时，拖过身体也会打断连续轻点', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const clock = withFakeFrames();
+    try {
+      const { drag, el, calls } = harness({ dragAnims: [], reactionAnim: (reaction) => reaction });
+      const face = pointer(el, 500, 370);
+      drag.onPointerDown(face);
+      drag.onPointerUp(face);
+      drag.onClick(face);
+      clock.advance(60);
+      drag.onPointerDown(face);
+      clock.advance(20);
+      const moved = pointer(el, 530, 370);
+      drag.onPointerMove(moved);
+      drag.onPointerUp(moved);
+      clock.advance(120);
+      drag.onPointerDown(face);
+      drag.onPointerUp(face);
+      drag.onClick(face);
+      t.mock.timers.tick(300);
+      assert.deepEqual(calls.plays, ['idle1', 'click1']);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  test('单击静音，点击动画和 Q 弹照常', () => {
     const frames = withFakeFrames();
     try {
       const { drag, el, calls } = harness();
       drag.onPointerDown(pointer(el, 500, 350));
       drag.onPointerUp(pointer(el, 500, 350));
       drag.onClick();
-      assert.equal(calls.clicks, 1);
+      assert.equal(calls.clicks, 0);
       assert.deepEqual(calls.plays, ['click1']);
       assert.equal(calls.squashes, 1);
       assert.equal(calls.seqs, 1);
@@ -463,20 +626,21 @@ describe('createDrag —— 点击', () => {
       assert.equal(calls.clicks, 0);
       frames.advance(150);
       drag.onClick();
-      assert.equal(calls.clicks, 1);
+      assert.equal(calls.clicks, 0);
+      assert.equal(calls.plays[calls.plays.length - 1], 'click1');
     } finally {
       frames.restore();
     }
   });
 
-  test('点击动画池为空：照样出声，但不播动画', () => {
+  test('点击动画池为空时单击也保持静音', () => {
     const frames = withFakeFrames();
     try {
       const { drag, el, calls } = harness({ clickAnims: [] });
       drag.onPointerDown(pointer(el, 500, 350));
       drag.onPointerUp(pointer(el, 500, 350));
       drag.onClick();
-      assert.equal(calls.clicks, 1);
+      assert.equal(calls.clicks, 0);
       assert.deepEqual(calls.plays, []);
     } finally {
       frames.restore();

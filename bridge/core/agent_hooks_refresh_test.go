@@ -19,8 +19,8 @@ func TestRefreshAgentHookScripts(t *testing.T) {
 	guard := filepath.Join(AgentHooksDir(data), "bash-guard.py")
 	stale := []byte("# stale 11-06 copy\n")
 	os.WriteFile(guard, stale, 0o755)
-	// dev / git-describe builds keep what is on disk
-	for _, v := range []string{"dev", "v0.1.61-dev1283", "v0.1.43-1040-gbb61d17f"} {
+	// dev builds keep what is on disk
+	for _, v := range []string{"dev", "v0.1.61-dev1283"} {
 		if ok, _ := RefreshAgentHookScripts(data, v); ok {
 			t.Fatalf("%s should not refresh", v)
 		}
@@ -38,5 +38,13 @@ func TestRefreshAgentHookScripts(t *testing.T) {
 	}
 	if ok, _ := RefreshAgentHookScripts(data, "v0.1.63"); !ok {
 		t.Fatal("next release did not refresh")
+	}
+	// #2386: a deployed develop build (git describe) refreshes too
+	os.WriteFile(guard, stale, 0o755)
+	if ok, _ := RefreshAgentHookScripts(data, "v0.1.102-155-gf0cb47b76"); !ok {
+		t.Fatal("deployed develop build did not refresh")
+	}
+	if b, _ := os.ReadFile(guard); string(b) == string(stale) {
+		t.Fatal("stale guard not replaced by the develop build")
 	}
 }

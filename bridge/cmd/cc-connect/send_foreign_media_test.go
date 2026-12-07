@@ -61,3 +61,27 @@ func TestParseSendArgs_AllowsDeliverableInItsOwnChannels(t *testing.T) {
 		t.Fatalf("own test clip to test channel: %v", err)
 	}
 }
+
+func TestParseSendArgs_AllowsSameChatTaskFromItsWorkspace(t *testing.T) {
+	const workspace = "discord:1576000000000000001"
+	for _, c := range []struct {
+		name, handoff string
+		refused       bool
+	}{
+		{"holds a task of the same chat", `{"chat":"discord:1571341010225729617"}`, false},
+		{"holds a task of another chat", `{"chat":"discord:1562782851852800020"}`, true},
+		{"task of the same chat already closed", `{"chat":"discord:1571341010225729617","closed":"2026-01-02T03:04:05Z"}`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dataDir, video := writeForeignMediaFixture(t)
+			st := `{"handoffs":{"` + workspace + `":[` + c.handoff + `]}}`
+			if err := os.WriteFile(filepath.Join(dataDir, "team_workspaces.json"), []byte(st), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := parseSendArgs([]string{"--data-dir", dataDir, "-s", workspace, "--video", video, "-m", "x"})
+			if (err != nil) != c.refused {
+				t.Fatalf("err = %v, want refused = %v", err, c.refused)
+			}
+		})
+	}
+}

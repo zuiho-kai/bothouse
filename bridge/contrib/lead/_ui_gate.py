@@ -85,7 +85,9 @@ def report_block(draft, files=(), failed=False):
         text = Path(draft).read_text(encoding="utf-8")
     except OSError:
         return None
-    ui = [f for f in changed_files(text) if re.search(rule["files_re"], f)]
+    # 「用户原话逐条」是照抄的原话，里面提到的 PR 不是这件活的改动（#2204 纯调研被别的 PR 拦回）
+    own = text.split("用户原话逐条", 1)[0]
+    ui = [f for f in changed_files(own) if re.search(rule["files_re"], f)]
     if not ui or _has_shot(text, files):
         return None
     return rule["msg"].replace("{files}", "、".join(ui[:5]) + ("等" if len(ui) > 5 else ""))

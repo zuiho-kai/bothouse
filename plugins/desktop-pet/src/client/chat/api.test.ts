@@ -20,7 +20,14 @@ import {
   playAction,
   roundsToRevealMemory,
   toChatMessages,
+  fetchHistory,
 } from './api.ts';
+
+test('history surfaces a localized bridge failure instead of showing an empty transcript', async (context) => {
+  const message = 'No role is bound to this desktop pet.';
+  context.mock.method(globalThis, 'fetch', async () => Response.json({ ok: false, reason: 'generate-error', message }));
+  await assert.rejects(fetchHistory('main'), { message });
+});
 
 describe('toChatMessages —— GET /chat 响应整形', () => {
   test('正常消息 → 原样保留 role / content / ts', () => {

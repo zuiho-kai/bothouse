@@ -12,7 +12,7 @@ import (
 func TestWorkspaceTurnRefusedOnceItsTaskLeft(t *testing.T) {
 	e, _, _, _ := progressFixtureBoard(t, "", 2132)
 	const ws = "discord:ws1"
-	if why := workspaceTurnRefused(e, ws, TurnTriggerTimer); why != "" {
+	if why := workspaceTurnRefused(e, ws, TurnTriggerTimer, false); why != "" {
 		t.Fatalf("the workspace holds #2132 (dispatched): timer turn refused: %s", why)
 	}
 	teamWorkspaceStore.mu.Lock()
@@ -22,14 +22,20 @@ func TestWorkspaceTurnRefusedOnceItsTaskLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tr := range []string{TurnTriggerTimer, TurnTriggerWorkspace, TurnTriggerCron} {
-		if workspaceTurnRefused(e, ws, tr) == "" {
+		if workspaceTurnRefused(e, ws, tr, false) == "" {
 			t.Fatalf("13:55:20: a %s turn ran in 工作区10 after #2132 was handed back", tr)
 		}
 	}
-	if why := workspaceTurnRefused(e, ws, TurnTriggerUser); why != "" {
+	if why := workspaceTurnRefused(e, ws, TurnTriggerUser, false); why != "" {
 		t.Fatalf("a person writing in the workspace is refused: %s", why)
 	}
-	if why := workspaceTurnRefused(e, "discord:chatA", TurnTriggerTimer); why != "" {
+	// #2216 follow-up: a teammate's post in the handed-back workspace is not a person writing.
+	// At 07:52:39 a bot's @ there woke a fresh session with no task; ws-forward already refuses
+	// to send there (「话发过去没人接」), so the turn takes the same check.
+	if why := workspaceTurnRefused(e, ws, TurnTriggerUser, true); why == "" {
+		t.Fatal("a teammate's post woke a workspace that holds no task")
+	}
+	if why := workspaceTurnRefused(e, "discord:chatA", TurnTriggerTimer, false); why != "" {
 		t.Fatalf("a chat channel is not a workspace: %s", why)
 	}
 
