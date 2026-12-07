@@ -61,16 +61,8 @@ func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
 		return ""
 	}
 	id := session.GetAgentSessionID()
-	r, ok := agent.(SessionHandoffReader)
-	if id == "" || !ok {
-		return ""
-	}
-	h, err := r.ReadSessionHandoff(id)
-	if err != nil || h.LastActivity.IsZero() {
-		return ""
-	}
-	idle := time.Since(h.LastActivity)
-	if idle < e.coldFreshIdle || h.ContextTokens < e.coldFreshMinTokens {
+	h, idle := e.coldCacheHandoff(agent, id)
+	if h == nil {
 		return ""
 	}
 	reason := fmt.Sprintf("空闲 %s、上下文约 %s token，缓存已过期", formatIdle(idle), formatWan(h.ContextTokens))
@@ -79,6 +71,24 @@ func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
 	session.startNewConversation() // the user was away: what comes next opens a conversation
 	session.SetHandoffFrom(id, reason)
 	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
+}
+
+// coldCacheHandoff returns agent session id's handoff and idle time when freshOnColdCache would replace it now,
+// nil otherwise.
+func (e *Engine) coldCacheHandoff(agent Agent, id string) (*SessionHandoff, time.Duration) {
+	r, ok := agent.(SessionHandoffReader)
+	if id == "" || !ok {
+		return nil, 0
+	}
+	h, err := r.ReadSessionHandoff(id)
+	if err != nil || h.LastActivity.IsZero() {
+		return nil, 0
+	}
+	idle := time.Since(h.LastActivity)
+	if idle < e.coldFreshIdle || h.ContextTokens < e.coldFreshMinTokens {
+		return nil, 0
+	}
+	return h, idle
 }
 
 // freshOnContextSize clears the session's agent ID once its last reply's
@@ -102,21 +112,9 @@ func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
 // run in the same context (the event loop drains them without coming back
 // here); the check happens on the first new message after the queue is empty.
 func (e *Engine) freshOnContextSize(agent Agent, session *Session, chat string) string {
-	if !e.coldFreshEnabled || e.coldFreshMaxTokens <= 0 {
-		return ""
-	}
-	if e.autoCompressEnabled && e.autoCompressMaxTokens > 0 {
-		return ""
-	}
-	if chat != "" && e.isTeamWorkspaceChat(chat) {
-		return ""
-	}
 	id := session.GetAgentSessionID()
-	if id == "" || id == ContinueSession {
-		return ""
-	}
-	h, err := e.contextHandoff(agent, session, id)
-	if err != nil || h == nil || h.ContextTokens < e.contextFreshLimit(id, h) {
+	h := e.contextOverLimit(agent, session, chat)
+	if h == nil {
 		return ""
 	}
 	reason := fmt.Sprintf("上下文约 %s token", formatWan(h.ContextTokens))
@@ -124,6 +122,28 @@ func (e *Engine) freshOnContextSize(agent Agent, session *Session, chat string) 
 	session.SetAgentSessionID("", agent.Name())
 	session.SetHandoffFrom(id, reason)
 	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
+}
+
+// contextOverLimit returns the session's handoff when freshOnContextSize would replace its context now, nil otherwise.
+func (e *Engine) contextOverLimit(agent Agent, session *Session, chat string) *SessionHandoff {
+	if !e.coldFreshEnabled || e.coldFreshMaxTokens <= 0 {
+		return nil
+	}
+	if e.autoCompressEnabled && e.autoCompressMaxTokens > 0 {
+		return nil
+	}
+	if chat != "" && e.isTeamWorkspaceChat(chat) {
+		return nil
+	}
+	id := session.GetAgentSessionID()
+	if id == "" || id == ContinueSession {
+		return nil
+	}
+	h, err := e.contextHandoff(agent, session, id)
+	if err != nil || h == nil || h.ContextTokens < e.contextFreshLimit(id, h) {
+		return nil
+	}
+	return h
 }
 
 // contextHandoff keeps provider transcripts authoritative where available. An

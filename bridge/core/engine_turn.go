@@ -63,6 +63,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
+		if agent == e.agent && !isScheduledSideKey(interactiveKey) {
+			go e.sealAheadAfterTurn(msg.SessionKey, contextFreshChat(p, interactiveKey), session)
+		}
 	}()
 	// session.Unlock() is NOT deferred here — it is called explicitly in
 	// the drain loop below while holding state.mu to close the race window
