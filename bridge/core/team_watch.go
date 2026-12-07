@@ -247,6 +247,9 @@ func (w *handoffWatch) run(ctx context.Context) {
 	go w.prEventLoop(ctx)
 	var recovered, reviewHour time.Time
 	for {
+		if ProcessRetiring() { // the new process keeps the watch (handover.go); two would post each round twice (#2510)
+			return
+		}
 		w.beat.Store(w.now().UnixNano())
 		if now := w.now(); now.Sub(recovered) >= teamReportRecoveryEvery {
 			recovered = now
@@ -287,6 +290,9 @@ func (w *handoffWatch) run(ctx context.Context) {
 // collects evidence; the root cause of that stall is not known (the restart lost it).
 func (w *handoffWatch) sweepLoop(ctx context.Context) {
 	for {
+		if ProcessRetiring() {
+			return
+		}
 		freed := w.reconcileTeamWorkspaces(w.now())
 		slog.Info("team workspace: hourly sweep", "freed", len(freed))
 		t := time.NewTimer(teamWorkspaceReconcileEvery)
