@@ -516,6 +516,20 @@ func (w *handoffWatch) updateHandoff(key string, h TeamHandoff, f func(*TeamHand
 	return false, nil
 }
 
+// updateHandoffIfDue is updateHandoff that also requires the stored Due to be still h.Due: the
+// watch of every role engine reads the one shared store, and three of them renewed #2508 at
+// 19:32:22 and posted its progress three times (#2503). Only the first to claim this due time acts.
+func (w *handoffWatch) updateHandoffIfDue(key string, h TeamHandoff, f func(*TeamHandoff)) (bool, error) {
+	claimed := false
+	ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
+		if x.Due.Equal(h.Due) {
+			f(x)
+			claimed = true
+		}
+	})
+	return ok && claimed, err
+}
+
 // check handles one due handoff; returns its next check time (zero: no longer watched).
 func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	key, h := d.key, d.h
@@ -595,7 +609,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 			if !due.After(now) {
 				due = now.Add(watchCheckAfter())
 			}
-			ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
+			ok, err := w.updateHandoffIfDue(key, h, func(x *TeamHandoff) {
 				x.Due = due
 				x.Renewed++
 				x.Since = time.Time{}

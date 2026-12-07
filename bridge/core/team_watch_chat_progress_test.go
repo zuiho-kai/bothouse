@@ -1,6 +1,8 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -30,5 +32,21 @@ func TestPlainToolStepAndLine(t *testing.T) {
 	}
 	if got := firstPlainLine("\n\x1b[31m  先看  日志\x07\n第二行"); got != "先看 日志" {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestChatProgressSwitchAndStepOnly(t *testing.T) {
+	dir := t.TempDir()
+	if chatProgressOn(dir) {
+		t.Fatal("progress posts must be off by default")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "team-watch-progress.on"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !chatProgressOn(dir) {
+		t.Fatal("the on file turns progress posts on")
+	}
+	if !isToolStepOnly("在读文件") || !isToolStepOnly("在用工具 Foo") || isToolStepOnly("先把改动抽回开关") {
+		t.Fatal("isToolStepOnly")
 	}
 }
