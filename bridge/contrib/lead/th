@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""th：薄路径。一份任务文件（用户原话、验收标准）→ 工作区只认这份文件 → 交回一份 → 主角色对着验收标准验一次。
+
+  th give --notes <任务文件> [--goal <目标编号>] [--short <活名>] "<一句话任务>"   主角色派活
+  th goal [--short <名>] "<用户原话>"                                            上一条长程目标，回编号
+  th back --id <编号> --file <交回文件>（- 读标准输入）                           工作区交回
+  th ok <编号> "<逐条：哪条过了、证据是什么>"                                    主角色放行，交回贴给用户
+  th no <编号> "<哪条没过、要补什么>"                                            主角色打回，活回工作区返工
+
+任务文件要有两节：「## 用户原话」「## 验收标准」。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
+（core/team_report_precheck.go），其余交给主角色验收那一次（core/team_thin.go）。
+"""
+import json, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+sys.path.insert(0, os.environ.get("GATE_DIR") or str(here.parent / "gate"))
+sys.path.insert(0, str(here))
+import board  # noqa: E402
+import _team  # noqa: E402
+
+NEED = ("用户原话", "验收标准")
+BUSY_ERRS = ("is still running there", "belongs to another chat channel")
+
+
+def die(msg):
+    sys.exit("th: " + msg)
+
+
+def cc():
+    return os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect") or "cc-connect"
+
+
+def run(args, **kw):
+    return subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", **kw)
+
+
+def here_chat():
+    chat = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
+    if ":" not in chat:
+        die("要在桥的会话里跑（读 CC_SESSION_KEY）")
+    return chat
+
+
+def section(text, name):
+    m = re.search(rf"^##\s*{re.escape(name)}\s*\n(.*?)(?=^##\s|\Z)", text, re.S | re.M)
+    return m.group(1).strip() if m else ""
+
+
+def read_task(path):
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as e:
+        die(f"读不到任务文件 {path}：{e}")
+    missing = [n for n in NEED if not section(text, n)]
+    if missing:
+        die(f"任务文件 {path} 缺「## " + "」「## ".join(missing) + "」（各要有内容）")
+    return text
+
+
+def opt(argv, name):
+    """取出 --name 值，返回（值或 None，剩下的参数）。"""
+    if name not in argv:
+        return None, argv
+    i = argv.index(name)
+    if i + 1 >= len(argv):
+        die(f"{name} 后面要有值")
+    return argv[i + 1], argv[:i] + argv[i + 2:]
+
+
+def ws_json(chat, *args):
+    r = run([cc(), "workspace", *args, "--session-key", chat, "--json"])
+    if r.returncode != 0:
+        die(f"workspace {args[0]} 失败：{r.stderr.strip() or r.stdout.strip()}")
+    return json.loads(r.stdout or "{}")
+
+
+def claim(chat, wid, task, nid):
+    return run([cc(), "workspace", "claim", "--session-key", chat, "--title", task[:60], "--board", str(nid), str(wid)])
+
+
+def pick(chat, task, nid):
+    """池里挑一个空的工作区认领；都占着就新建一个。返回（工作区会话 key，工作区名）。"""
+    plat = chat.split(":", 1)[0]
+    r = ws_json(chat, "list")
+    parent = str(r.get("parent") or chat)
+    pool = [w for w in r.get("pool") or [] if isinstance(w, dict) and w.get("id")
+            and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
+            and int(w.get("open") or 0) < 1]
+    for w in pool:
+        c = claim(chat, w["id"], task, nid)
+        if c.returncode == 0:
+            return f"{plat}:{w['id']}", str(w.get("name") or w["id"])
+        err = c.stderr.strip() or c.stdout.strip()
+        if not any(b in err for b in BUSY_ERRS):
+            die(f"{w.get('name')} 空着但认领失败：{err}")
+    w = ws_json(chat, "new").get("workspace") or {}
+    if not w.get("id"):
+        die("workspace new 没回工作区")
+    c = claim(chat, w["id"], task, nid)
+    if c.returncode != 0:
+        die(f"workspace claim 失败：{c.stderr.strip() or c.stdout.strip()}")
+    return f"{plat}:{w['id']}", str(w.get("name") or w["id"])
+
+
+def kickoff(task, nid, path, text, again=""):
+    # 首句别改：contrib/gate/ctxsvc.py 的 _KICK_TASK 靠它认任务
+    return (f"你是工作区频道里的主角色，从主频道接手一整块大活：{task}（任务板 #{nid}）。\n"
+            + (f"这是返工。主角色验收没过：{again}\n" if again else "")
+            + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止。怎么做你定。\n"
+            f"做完写一份交回文件：第一行一句话结论；然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
+            f"最后写你偏离了什么、多做了什么、有什么担心。卡住要人定的，也写进交回照样交。\n"
+            f"交回只有这一条命令：th back --id {nid} --file <交回文件>\n\n"
+            f"【任务文件 {path}】\n{text.rstrip()}")
+
+
+def wake(project, key, task, nid, path, text, again=""):
+    r = run([cc(), "timer", "add", "-p", project, "-s", key, "--delay", "1ms", "--timeout-mins", "0", "--handoff",
+             "--desc", f"工作区{'接回' if again else '接手'}：{task}", "--prompt", kickoff(task, nid, path, text, again)])
+    if r.returncode != 0:
+        die(f"#{nid} 叫醒工作区失败：{r.stderr.strip() or r.stdout.strip()}")
+
+
+def give(argv):
+    path, argv = opt(argv, "--notes")
+    goal, argv = opt(argv, "--goal")
+    short, argv = opt(argv, "--short")
+    if not path or len(argv) != 1 or not argv[0].strip():
+        die('用法：th give --notes <任务文件> [--goal <目标编号>] [--short <活名>] "<一句话任务>"')
+    task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
+    text = read_task(path)
+    chat, project = here_chat(), _team.project()
+    gid = int(goal) if goal else 0
+    if gid and not any(g["id"] == gid for g in board.open_goals()):
+        die(f"板上没有没收口的长程目标 #{gid}")
+    nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task))
+    try:
+        board.set_thin(nid)
+        key, name = pick(chat, task, nid)
+    except SystemExit:
+        board.unadd(nid)
+        raise
+    board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}")
+    board.rebind(nid, key, chat=chat)
+    if gid:
+        board.goal_step(gid, nid)
+    try:
+        wake(project, key, task, nid, path, text)
+    except SystemExit:
+        board._park_once(cc(), key, chat)
+        board.unadd(nid)
+        raise
+    print(f"th: #{nid} 已交给{name}。本轮到此结束，交回后系统叫你验收。")
+
+
+def goal(argv):
+    short, argv = opt(argv, "--short")
+    if len(argv) != 1 or not argv[0].strip():
+        die('用法：th goal [--short <名>] "<用户原话>"')
+    said = argv[0].strip()
+    gid = board.add_goal("长程目标：" + said, ("目标·" + (short or board.short_of(said)))[:board.SHORT_RUNES], chat=here_chat())
+    board.set_thin(gid)
+    print(f"th: 长程目标 #{gid}。派每一步：th give --goal {gid} --notes <任务文件> \"<这一步>\"")
+
+
+def back(argv):
+    nid, argv = opt(argv, "--id")
+    f, argv = opt(argv, "--file")
+    if not nid or not nid.isdigit() or not f or argv:
+        die("用法：th back --id <编号> --file <交回文件>（- 读标准输入）")
+    text = (sys.stdin.read() if f == "-" else Path(f).expanduser().read_text(encoding="utf-8")).strip()
+    if not text:
+        die("交回是空的")
+    if not re.match(rf"#{nid}\b", text):
+        text = f"#{nid} {text}"
+    r = subprocess.run([cc(), "workspace", "exit", "--file", "-"], input=text, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if r.returncode != 0:
+        die(f"#{nid} 没交成：{r.stderr.strip() or r.stdout.strip()}")
+    print(f"th: #{nid} 已交回，等主角色验收。本轮到此结束。")
+
+
+def ok(argv):
+    if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
+        die('用法：th ok <编号> "<逐条：哪条过了、证据是什么>"')
+    r = run([cc(), "report", "pass", "--id", argv[0], "--verdict", argv[1]], timeout=120)
+    if r.returncode != 0:
+        die(f"#{argv[0]} 没放行：{r.stderr.strip() or r.stdout.strip()}")
+    print(f"th: #{argv[0]} 已放行，交回贴给用户了。")
+
+
+def no(argv):
+    if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
+        die('用法：th no <编号> "<哪条没过、要补什么>"')
+    nid, why = int(argv[0]), argv[1].strip()
+    it = board.item_by_id(nid)
+    if not it or not it.get("thin"):
+        die(f"#{nid} 不是薄路径的活（或板上没有）")
+    path, task = str(it.get("where") or ""), str(it.get("what") or "")
+    r = run([cc(), "report", "reject", "--id", str(nid), "--reason", why], timeout=120)
+    if r.returncode != 0:
+        die(f"#{nid} 没打回：{r.stderr.strip() or r.stdout.strip()}")
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(f"\n\n## 返工 {time.strftime('%m-%d %H:%M')}\n验收没过：{why}\n")
+    text = read_task(path)
+    board.reject(nid, why)
+    chat, project = here_chat(), _team.project()
+    key, name = pick(chat, task, nid)
+    board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}")
+    board.rebind(nid, key, chat=chat)
+    wake(project, key, task, nid, path, text, again=why)
+    print(f"th: #{nid} 已打回给{name}返工。本轮到此结束。")
+
+
+CMDS = {"give": give, "goal": goal, "back": back, "ok": ok, "no": no}
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[1] not in CMDS:
+        sys.exit(__doc__)
+    CMDS[sys.argv[1]](sys.argv[2:])

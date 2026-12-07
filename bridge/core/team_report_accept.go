@@ -101,11 +101,13 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
 		// that did not do the work (ExecuteTimerJob switches the session before the turn).
 		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
-		if item.Dispatcher != "" && item.Dispatcher == lead.name {
+		if item.Thin {
+			job.Prompt = thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, item, goalOfStep(e, hid))
+		} else if item.Dispatcher != "" && item.Dispatcher == lead.name {
 			job.Prompt = dispatcherAcceptNote + job.Prompt
 		}
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
-		if refGated(item) {
+		if refGated(item) && !item.Thin {
 			job.Prompt += refLeadPrompt(hid)
 		}
 		if batch {

@@ -1901,6 +1901,18 @@ def mark_deployed(commit, nids=None):
 REVIEW_TIERS = {"simple": "simple", "简单": "simple", "complex": "complex", "复杂": "complex"}
 
 
+def set_thin(nid):
+    """这件活走薄路径（contrib/lead/th，core/team_thin.go）：交回不过格式规则和对题检查，主角色对着任务文件的验收标准验一次。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        hit["thin"] = True
+        _write(cur)
+    return True
+
+
 def set_model(nid, model, effort=None):
     """这件活交活时指定的模型和推理强度（ws-handoff / ws-forward --model，#2075）：任务板显示，接回、续做时照它再切。"""
     with _locked():
