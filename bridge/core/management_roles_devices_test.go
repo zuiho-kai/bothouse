@@ -623,3 +623,31 @@ func TestManagementRoles_QuotaSessionAttributionAndStaleRead(t *testing.T) {
 		t.Fatal("reading the same stale report renewed its observation time")
 	}
 }
+
+// #2279: a channel (DSH) reply runs in a workspace session, not interactiveStates, and the role has no
+// configured model; the footer cached the quota under the model that replied, so the roles API (and the
+// channel page's profile card) must find it through the role's conversation model.
+func TestManagementRoles_QuotaFollowsConversationModel(t *testing.T) {
+	a := &stubAgent{}
+	e := NewEngine("codex-cli", a, nil, "", LangChinese)
+	t.Cleanup(func() { e.Stop() })
+	mgmt := NewManagementServer(0, "test-token", nil)
+	mgmt.RegisterEngine("codex-cli", e)
+
+	report := &UsageReport{ObservedAt: time.Now(), Buckets: []UsageBucket{{Windows: []UsageWindow{
+		{Name: "5h", WindowSeconds: 18000, UsedPercent: 30},
+	}}}}
+	e.cacheRoleQuotaReport(a, "gpt-6.1-terra", e.quotaScopeFor(a, "gpt-6.1-terra"), report)
+	if role := mgmt.bridgeRoles(context.Background())[0]; role.Quota != nil {
+		t.Fatalf("before any conversation quota = %+v, want nil (no model to look it up by)", role.Quota)
+	}
+	s := e.sessions.NewSession("dsh:general", "general")
+	s.SetLastModel("gpt-6.1-terra")
+	role := mgmt.bridgeRoles(context.Background())[0]
+	if role.Model != "" || role.ConversationModel != "gpt-6.1-terra" {
+		t.Fatalf("role model=%q conversation=%q, want empty / gpt-6.1-terra", role.Model, role.ConversationModel)
+	}
+	if role.Quota == nil || len(role.Quota.Windows) != 1 || role.Quota.Windows[0].RemainingPercent != 70 {
+		t.Fatalf("role quota = %+v, want the 5h window cached under the conversation model (70%% left)", role.Quota)
+	}
+}

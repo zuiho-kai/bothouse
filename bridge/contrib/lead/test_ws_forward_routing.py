@@ -15,8 +15,12 @@ from unittest.mock import Mock
 HERE = Path(__file__).resolve().parent
 import sys  # noqa: E402
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "gate"))
+import board as real_board  # noqa: E402
 import _model  # noqa: E402  没写 --model 时 parse/check 原样放行、不调桥（#2075）
 import _extra_action  # noqa: E402  #2167 转话对原话；这里的交接路径不存在，读不到原话就不拦
+import _bounce  # noqa: E402  打回要引原话；这里的交接路径不存在，读不到原话和验收标准就不拦
+import _said  # noqa: E402  打回挂行；交接没有用户原话清单时退回 _bounce 的检查
 import _source  # noqa: E402  转话文本：用户新原话在前，主角色的话标「只作参考」（#1956）；这里的交接路径不存在，不读写文件
 
 
@@ -48,10 +52,13 @@ class ForwardRecipientTest(unittest.TestCase):
             workspace_state=lambda: {},
             owner_chat=lambda it: str((it or {}).get("chat") or ""),  # 同 board.owner_chat：只认条目的 chat（#2010）
             item_by_id=lambda n: next((i for i in self.board.items() if i.get("id") == n), None),
+            _ts_before=real_board._ts_before,
         )
         self.run = Mock(return_value=types.SimpleNamespace(returncode=0, stdout="Timer created: fake", stderr=""))
+        self.ack = types.SimpleNamespace(schedule=Mock())  # #2303 新原话 5 分钟回执检查
         self.ns = functions("ws-forward", {"append_result", "wake_prompt", "timer_cmd", "recipient_project", "other_chat_work", "reject_held_report",
                                                 "task_ids", "find_live", "find_done", "reject_first", "reject_on_board", "by_id",
+                                                "in_work_ws", "active_return",
                                                 "early_check", "resume_handoff", "main", "paused_hit"}, dict(
             _team=self.team, board=self.board, json=json, re=re, os=os,
             subprocess=types.SimpleNamespace(run=self.run),
@@ -59,7 +66,8 @@ class ForwardRecipientTest(unittest.TestCase):
             time=types.SimpleNamespace(strftime=lambda fmt: "2026-11-08"),
             PROMPT_MAX=1500, Path=Path,
             forward_forbid=lambda text: "",
-            _model=_model, _source=_source, _extra_action=_extra_action, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _model=_model, _source=_source, _extra_action=_extra_action, _bounce=_bounce, _said=_said, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _ack=self.ack,
         ))
 
     def forward(self, *args):
@@ -184,6 +192,111 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(any("--resume" in c for c in cmds), cmds)
 
+    def test_active_bridge_state_ignores_stale_returned_at(self):
+        """When bridge task state is dispatched/working, stale returned_at on the board must not trigger board reject."""
+        for state in ("dispatched", "working"):
+            for drop_ws in (False, True):
+                with self.subTest(state=state, drop_ws=drop_ws):
+                    self.run.reset_mock()
+                    self.live = dict(
+                        id=362, where=self.notes, chat="discord:chat", who="工作区3肥鱼",
+                        returned_at="2026-11-12T09:00:00+00:00",
+                        bound="2026-11-12T10:00:00+00:00",
+                        reject_reasons=["first round"],
+                    )
+                    if not drop_ws:
+                        self.live["ws"] = "discord:ws3"
+                    self.record["tasks"] = {self.notes: {**self.record, "board": [362]}}
+                    self.board.workspace_state = lambda s=state: {"tasks": {"362": {"state": s, "ws": "discord:ws3", "since": "2026-11-12T10:00:00+00:00"}}}
+                    self.board.__file__ = "/gate/board.py"
+                    cmd = self.forward("--id", "362")
+                    cmds = [c.args[0] for c in self.run.call_args_list]
+                    self.assertEqual(cmd[cmd.index("-s") + 1], "discord:ws3")
+                    self.assertFalse(any("reject" in c and "/gate/board.py" in c for c in cmds), cmds)
+                    self.assertFalse(any("--resume" in c for c in cmds), cmds)
+
+    def test_active_bridge_state_allows_bridge_relayed_reply_with_stale_returned_at(self):
+        """Bridge-relayed user reply on an active task with stale returned_at routes normally instead of being refused."""
+        self.live.update(returned_at="2026-11-12T09:00:00+00:00", bound="2026-11-12T10:00:00+00:00")
+        self.record["tasks"] = {self.notes: {**self.record, "board": [362]}}
+        self.board.workspace_state = lambda: {"tasks": {"362": {"state": "working", "ws": "discord:ws3", "since": "2026-11-12T10:00:00+00:00"}}}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["--id", "362", _source.BRIDGE_RAW[0] + "new instruction"])
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertTrue(any("timer" in c and "discord:ws3" in c for c in cmds), cmds)
+        self.ack.schedule.assert_called_once()  # 桥原样转的用户原话：挂 5 分钟回执检查（#2303）
+        self.assertFalse(any("reject" in c and "/gate/board.py" in c for c in cmds), cmds)
+
+    def test_rebound_task_with_older_returned_at_does_not_reject(self):
+        """Without bridge task state, a bound workspace row whose returned_at predates bound is stale and must not reject."""
+        self.live.update(ws="discord:ws3", bound="2026-11-12T10:00:00+00:00", returned_at="2026-11-12T09:00:00+00:00",
+                         reject_reasons=["first round"])
+        self.record["tasks"] = {self.notes: {**self.record, "board": [362]}}
+        self.board.workspace_state = lambda: {}
+        self.board.__file__ = "/gate/board.py"
+        cmd = self.forward("--id", "362")
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertEqual(cmd[cmd.index("-s") + 1], "discord:ws3")
+        self.assertFalse(any("reject" in c and "/gate/board.py" in c for c in cmds), cmds)
+        self.assertFalse(any("--resume" in c for c in cmds), cmds)
+
+    def test_real_returned_after_bound_still_rejects_and_caps(self):
+        """Counter-case: a returned_at at or after bound still runs board reject and stops at REWORK_CAP."""
+        self.live.update(ws="discord:ws3", bound="2026-11-12T10:00:00+00:00", returned_at="2026-11-12T10:05:00+00:00",
+                         reject_reasons=["first round"])
+        self.record["tasks"] = {self.notes: {**self.record, "board": [362]}}
+        self.board.workspace_state = lambda: {}
+        self.board.__file__ = "/gate/board.py"
+        self.ns["sys"].executable = "py"
+        self.ns["__file__"] = str(HERE / "ws-forward")
+        self.run.side_effect = lambda cmd, **kw: types.SimpleNamespace(
+            returncode=0,
+            stdout="第二次退回：已暂停「两轮未过，等用户」，已在聊天频道发 [ask] 请用户定" if cmd[:3] == ["py", "/gate/board.py", "reject"] else "",
+            stderr="",
+        )
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["--id", "362", "reject real handback"])
+        self.assertEqual(cm.exception.code, 0)
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertIn(["py", "/gate/board.py", "reject", "362", "reject real handback"], cmds)
+        self.assertFalse(any("--resume" in c for c in cmds), cmds)
+
+    def test_bridge_returned_with_since_before_bound_reconciles_without_at(self):
+        """When authoritative bridge state is returned but since < bound, ws-forward omits stale at so board.returned succeeds."""
+        self.live.update(ws="discord:ws3", bound="2026-11-12T10:00:00+00:00", dispatcher="lead")
+        self.live.pop("returned_at", None)
+        self.record["tasks"] = {self.notes: {**self.record, "board": [362]}}
+        self.board.workspace_state = lambda: {"tasks": {"362": {"state": "returned", "since": "2026-11-12T09:50:00+00:00"}}}
+        self.board.returned = Mock(return_value=True)
+        self.board.__file__ = "/gate/board.py"
+        self.ns["sys"].executable = "py"
+        self.ns["__file__"] = str(HERE / "ws-forward")
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["--id", "362", "rework this"])
+        self.assertEqual(cm.exception.code, 0)
+        self.board.returned.assert_called_once_with(362, "lead", at=None)
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertIn(["py", "/gate/board.py", "reject", "362", "rework this"], cmds)
+        self.assertTrue(any("--resume" in c and "362" in c for c in cmds), cmds)
+
+    def test_paused_asking_item_with_stale_returned_at_resumes_without_reject(self):
+        """Paused asking/waiting items with stale returned_at resume without calling board reject."""
+        parked = dict(id=1376, where=self.notes, chat="discord:chat", paused="11-12 10:00",
+                      pause_why="等主角色定", returned_at="2026-11-12T09:00:00+00:00")
+        self.record["board"] = [1376]
+        self.board.items = lambda: [parked]
+        self.board.paused_item = lambda p: parked if p == self.notes else None
+        self.board.ASK_WHY, self.board.WAIT_EXT = "等待用户答复", "等外部："
+        self.board.asking = lambda item: True
+        self.board.__file__ = "/gate/board.py"
+        self.ns["__file__"] = str(HERE / "ws-forward")
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["proceed with decision"])
+        self.assertEqual(cm.exception.code, 0)
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertFalse(any("reject" in c and "/gate/board.py" in c for c in cmds), cmds)
+        self.assertTrue(any("--resume" in c and "1376" in c for c in cmds), cmds)
+
     def test_live_task_not_mis_paused_by_same_file_paused_item(self):
         # 11-29 #2134: #2120 (paused) and #2127 (live) shared one handoff file; ws-forward to #2127
         # looked the paused item up by file path and told the live workspace to stop.
@@ -233,6 +346,13 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-p")+1], "deep")
         self.assertEqual(cmd[cmd.index("-s")+1], "discord:ws4")
         self.assertIn("--inject-if-busy", cmd)
+
+    def test_user_new_words_inject_without_interrupt_flag(self):
+        # #2358: 带用户新原话的转话不靠转话人记得写 --interrupt，也插进正在跑的一轮
+        cmd = self.ns["timer_cmd"]("discord:ws3", self.notes, "跑完记得释放", project="deep", new_words=True)
+        self.assertIn("--inject-if-busy", cmd)
+        plain = self.ns["timer_cmd"]("discord:ws3", self.notes, "补充信息", project="deep")
+        self.assertNotIn("--inject-if-busy", plain)
 
     def test_unknown_owner_does_not_append_or_dispatch(self):
         self.live["who"] = "工作区3未绑定成员"
@@ -298,16 +418,60 @@ class ForwardRecipientTest(unittest.TestCase):
         self.assertEqual(saved["project"], "deep")
         self.assertEqual(saved["tasks"][self.notes]["project"], "deep")
 
+    def test_same_task_back_to_same_workspace_keeps_one_record(self):
+        """打回后同一件活又交到同一个工作区：只留一条；别的任务、别的工作区的记录不动。"""
+        last = Path(tempfile.mkdtemp()) / "ws-handoff-last.json"
+        ns = functions("ws-handoff", {"record_last"}, dict(json=json, _team=types.SimpleNamespace(LAST=last, project=lambda: "gge")))
+        for ws, nid in (("discord:ws3", 361), ("discord:ws3", 362), ("discord:ws4", 362), ("discord:ws3", 362), ("discord:ws3", 362)):
+            ns["record_last"](self.notes, ws, "task", "discord:chat", nid, "deep")
+        tasks = json.loads(last.read_text(encoding="utf-8"))["tasks"]
+        self.assertEqual(sorted((v["channel"], v["board"]) for v in tasks.values()), [("ws3", [361]), ("ws3", [362]), ("ws4", [362])])
+        self.assertTrue(all(k == self.notes or v["file"] == self.notes for k, v in tasks.items()))
+
     def test_queued_handoff_wakes_recorded_project(self):
         ns = functions("ws-handoff", {"timer_cmd"}, dict(
             _team=self.team, cc_bin=lambda: "bothouse", KICKOFF="", KICKOFF_DELAY="5s",
             kickoff_maps=lambda *args: "", kickoff_existing=lambda *args: "", kickoff_long=lambda: "", Path=Path, re=re, SOURCE="source", _QUOTE_SEC="quote",
-            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _local=types.SimpleNamespace(call=lambda *a, **k: None),
+            _recall=types.SimpleNamespace(SECTION="recall"), SKELETON="skeleton", _source=_source, _extra_action=_extra_action, _bounce=_bounce, _said=_said, _local=types.SimpleNamespace(call=lambda *a, **k: None),
         ))
         cmd = ns["timer_cmd"]("discord:ws3", self.notes, "task", 362, project="deep")
         self.assertEqual(cmd[cmd.index("-p")+1], "deep")
         self.assertEqual(cmd[cmd.index("-s")+1], "discord:ws3")
         self.team.project.assert_not_called()
+
+    def test_by_id_prefers_live_workspace_over_stale_records(self):
+        self.live.update(id=501, ws="discord:ws24", who="工作区24Lead", dispatcher="lead-proj")
+        last = {"tasks": {
+            self.notes: dict(file=self.notes, channel="ws1", ws_key="discord:ws1", chat="discord:chat", project="sub", board=[501]),
+            self.notes + "@ws24@task501": dict(file=self.notes, channel="ws24", ws_key="discord:ws24", chat="discord:chat", project="lead-proj", board=[501]),
+        }}
+        got = self.ns["by_id"](last, 501)
+        self.assertEqual((got["channel"], got["project"]), ("discord:ws24", "lead-proj"))
+        # Without a matching cache entry on ws24, keep the latest record and use board dispatcher as project hint.
+        stale_only = {"tasks": {
+            self.notes: dict(file=self.notes, channel="ws1", ws_key="discord:ws1", chat="discord:chat", project="sub", board=[501]),
+        }}
+        fallback = self.ns["by_id"](stale_only, 501)
+        self.assertEqual(fallback["project"], "lead-proj")
+
+    def test_recipient_project_resolves_lead_dispatcher_without_config_project(self):
+        self.record["project"] = "sub"
+        self.live.update(who="工作区2Lead", dispatcher="lead-proj")
+        self.team.name_of = lambda p: {"deep": "肥鱼", "lead-proj": "Lead"}.get(p, p)
+        self.team.project_of = lambda w: None
+        cmd = self.forward()
+        self.assertEqual(cmd[cmd.index("-p")+1], "lead-proj")
+
+    def test_forward_resumes_when_bridge_state_is_paused_despite_board_ws(self):
+        self.live.update(id=362, ws="discord:ws3")
+        self.board.workspace_state = lambda: {"tasks": {"362": {"state": "paused", "ws": "discord:ws3"}}}
+        self.ns["__file__"] = str(HERE / "ws-forward")
+        with self.assertRaises(SystemExit) as cm, contextlib.redirect_stdout(io.StringIO()):
+            self.ns["main"](["continue after pause"])
+        self.assertEqual(cm.exception.code, 0)
+        cmds = [c.args[0] for c in self.run.call_args_list]
+        self.assertTrue(any("--resume" in c and "362" in c for c in cmds), cmds)
+        self.assertFalse(any("timer" in c for c in cmds), cmds)
 
 
 if __name__ == "__main__":

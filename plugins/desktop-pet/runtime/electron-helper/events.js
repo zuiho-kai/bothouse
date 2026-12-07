@@ -32,6 +32,7 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
     // 宠物会卡在那段工作动画上。只改当前段：它结束后走 handleEnded → playIdle。
     // 睡觉时前台那段是睡姿循环：改掉它的 loop/onended 会既打断睡姿又把随机链拽回来，跳过。
     if (!this.sleeping && S.poolIncludes(this.animations.events?.workStatus ?? [], this.anim)) {
+      this.pending = null;
       const frontEl = this.front === 0 ? this.videoA : this.videoB;
       if (frontEl) {
         frontEl.loop = false;
@@ -71,7 +72,6 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
       '] ' +
       name,
   );
-  this.stopMove();
   // 气泡文本：任务详情优先，否则从条目级 workStatusTexts[档位] 随机抽一句；整档缺失则只播动画。
   const textGroup = Array.isArray(this.pet.workStatusTexts) ? this.pet.workStatusTexts[idx] : undefined;
   const configuredText =
@@ -94,6 +94,8 @@ PetSprite.prototype.onWorkTick = function onWorkTick(snapshot, tick) {
   this.renderBubble();
   // 睡觉：气泡与 workState 已经更新，动画不换——自动来源不该打断睡姿（睡姿循环归睡觉状态机）。
   if (this.sleeping) return;
+  if (!stateChanged && !terminal) return;
+  this.stopMove();
   // 循环语义：终态播一遍回 idle；非终态多候选档位播一遍 → ended 轮换到下一候选；
   // 非终态单候选档位无限循环。
   const rotating = !terminal && Array.isArray(slot) && slot.length > 1;
@@ -175,6 +177,7 @@ PetSprite.prototype.applyWhisperHold = function applyWhisperHold(event) {
 PetSprite.prototype.clearWhisper = function clearWhisper() {
   this.whisperText = '';
   this.whisperView = null;
+  this.whisperIsChatReply = false;
   this.whisperImage = '';
   this.whisperUrl = '';
   this.applyWhisperHold({ kind: 'clear' });
@@ -185,7 +188,7 @@ PetSprite.prototype.clearWhisper = function clearWhisper() {
 // 由字段名区分、不靠嗅探。anim === false 时整段跳过动画联动（不查池、不换源、不 stopMove），
 // 于是缺 events.whisper 时只弹气泡也走得通。duration === 0 表示这一条不显示，且不动当前气泡
 // （要收起请用 POST /bubble/clear，两件事不重叠）。
-PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim) {
+PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duration, anim, chatReply) {
   let name = null;
   if (anim !== false) {
     const pool = this.animations.events?.whisper;
@@ -216,6 +219,7 @@ PetSprite.prototype.showWhisper = function showWhisper(text, image, url, duratio
   if (duration === 0) return;
   this.whisperView = S.whisperBubbleView({ ok: true, text, ts: 0 });
   this.whisperText = text;
+  this.whisperIsChatReply = chatReply === true;
   this.whisperImage = typeof image === 'string' ? image : '';
   this.whisperUrl = typeof url === 'string' ? url : '';
   // 收起时机交给收起计划：这句要念时，随后的语音开始事件会把它挂起（见 applyWhisperHold）。
@@ -330,7 +334,7 @@ function applySayLeaf(petId, leaf) {
       s.clearWhisper();
       continue;
     }
-    s.showWhisper(said.text, said.image, said.url, said.duration, said.anim);
+    s.showWhisper(said.text, said.image, said.url, said.duration, said.anim, said.chatReply);
     // 两端各判各的：叶子点名 desktop 才念，没点名或点了网页端就只弹气泡。
     // 必须留在按 petId 过滤的循环里：每个窗口都收到全部叶子（全局计数器唤醒所有窗口），
     // 放到循环外会让没装这只宠物的窗口跟着一起念，N 只桌面宠物就是 N 份语音。
@@ -349,7 +353,7 @@ function applyWorkStatusLeaf(leaf) {
   if (!snap) return;
   const pets = snap.pets || {};
   for (const [id, slot] of Object.entries(pets)) {
-    const key = String(slot.state) + '\u0000' + String(slot.task);
+    const key = JSON.stringify([slot.state, slot.task, slot.activity]);
     const prev = petWork.get(id);
     if (!prev || prev.key !== key) petWork.set(id, { key, tick: (prev ? prev.tick : 0) + 1 });
   }
@@ -360,8 +364,10 @@ function applyWorkStatusLeaf(leaf) {
   for (const s of sprites) {
     if (s.sleeping) continue;
     const own = pets[s.pet.id];
-    if (own) s.onWorkTick({ state: own.state, task: own.task, sessionId: null }, petWork.get(s.pet.id).tick);
-    else s.onWorkTick(snap, workTick);
+    if (own) {
+      const task = own.task ?? S.workActivityText(own.activity, config.menuText);
+      s.onWorkTick({ state: own.state, task, sessionId: null }, petWork.get(s.pet.id).tick);
+    } else s.onWorkTick(snap, workTick);
   }
 }
 

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -543,7 +544,7 @@ func TestAgentHooksAntigravity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bash-guard"}
+	want := []string{"bash-guard", "dispatch-review-guard"}
 	if !slices.Equal(res.Enabled, want) || res.SettingsFile != AgyHookFile(wd) {
 		t.Fatalf("res = %+v", res)
 	}
@@ -556,10 +557,18 @@ func TestAgentHooksAntigravity(t *testing.T) {
 		t.Fatalf("user hook dropped:\n%s", b)
 	}
 	pre := m["bothouse"]["PreToolUse"]
-	if len(pre) != 1 || pre[0]["matcher"] != "run_command" {
+	byMatcher := map[string]map[string]any{}
+	for _, e := range pre {
+		byMatcher[fmt.Sprint(e["matcher"])] = e
+	}
+	// #2386: invoke_subagent (agy's subagent tool) runs dispatch-review-guard
+	if len(pre) != 2 || byMatcher["run_command"] == nil || byMatcher["invoke_subagent"] == nil {
 		t.Fatalf("PreToolUse = %v", pre)
 	}
-	h := pre[0]["hooks"].([]any)[0].(map[string]any)
+	if sub := byMatcher["invoke_subagent"]["hooks"].([]any)[0].(map[string]any)["command"].(string); ourHook(sub) != "dispatch-review-guard" {
+		t.Fatalf("invoke_subagent command = %s", sub)
+	}
+	h := byMatcher["run_command"]["hooks"].([]any)[0].(map[string]any)
 	if cmd := h["command"].(string); !regexp.MustCompile(`--agy ['"]?PreToolUse`).MatchString(cmd) || !strings.HasSuffix(cmd, " bash-guard") ||
 		ourHook(cmd) != "bash-guard" {
 		t.Fatalf("command = %s", cmd)

@@ -179,12 +179,21 @@ func readTeamTaskAsk(dir string, id int) string {
 
 // readTeamTaskBoardFile loads <dir>/<name>; a missing file or bad lines are skipped.
 func readTeamTaskBoardFile(dir, name string) []teamTaskBoardItem {
+	items, _ := readTeamTaskBoardFileStrict(dir, name)
+	return items
+}
+
+// readTeamTaskBoardFileStrict loads <dir>/<name>; missing files yield nil, nil, while read/scan errors are returned.
+func readTeamTaskBoardFileStrict(dir, name string) ([]teamTaskBoardItem, error) {
 	if dir == "" {
-		return nil
+		return nil, nil
 	}
 	f, err := os.Open(filepath.Join(dir, name))
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer f.Close()
 	var items []teamTaskBoardItem
@@ -199,12 +208,17 @@ func readTeamTaskBoardFile(dir, name string) []teamTaskBoardItem {
 			items = append(items, it)
 		}
 	}
-	return items
+	return items, sc.Err() // the lenient reader keeps the rows before the error
 }
 
 // readTeamTaskBoard loads the open items of <dir>/board.jsonl.
 func readTeamTaskBoard(dir string) []teamTaskBoardItem {
 	return readTeamTaskBoardFile(dir, team.TaskBoardFile)
+}
+
+// readTeamTaskBoardStrict loads open items of <dir>/board.jsonl, returning I/O or scan errors.
+func readTeamTaskBoardStrict(dir string) ([]teamTaskBoardItem, error) {
+	return readTeamTaskBoardFileStrict(dir, team.TaskBoardFile)
 }
 
 // Wait kinds of a board row (teamTaskBoardItem.WaitKind). board.py is the one place that decides

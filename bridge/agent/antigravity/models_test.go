@@ -51,8 +51,12 @@ printf 'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n'
 	if got := e.ModelStatus(context.Background(), "test").Pending; got != r.Model {
 		t.Fatalf("pending = %q, want %q", got, r.Model)
 	}
-	if r := e.QueueModelSwitch(context.Background(), "other", "invented-model", "", false); r.OK {
-		t.Fatal("unadvertised model was accepted")
+	// #2343: an unlisted ID goes to the CLI as typed; only a display name is refused.
+	if r := e.QueueModelSwitch(context.Background(), "other", "gemini-9-unlisted", "", false); !r.OK || r.Model != "gemini-9-unlisted" {
+		t.Fatalf("unlisted ID refused: %+v", r)
+	}
+	if r := e.QueueModelSwitch(context.Background(), "other2", "Gemini 3.8 Flash", "", false); r.OK {
+		t.Fatal("display name was accepted")
 	}
 }
 
@@ -81,8 +85,8 @@ printf 'gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n'
 	if ag.(*Agent).GetModel() != "gemini-4-argon-medium" {
 		t.Fatal("queue changed current model")
 	}
-	if r := e.QueueModelSwitch(context.Background(), "other", "invented-model", "", false); r.OK {
-		t.Fatal("snapshot accepted an unadvertised model")
+	if r := e.QueueModelSwitch(context.Background(), "other", "Invented Model", "", false); r.OK {
+		t.Fatal("snapshot accepted a display name")
 	}
 }
 

@@ -19,6 +19,13 @@ EMBED_IDLE（空闲多少秒卸载模型，0 = 不卸）、EMBED_MAX_MB（进程
                  只算新键、删掉 rows 里没有的键；在后台算，算完存盘（重启不重算）。
     POST /search {"table": 名, "q": 这轮的话, "k": 取前几行}  → {"ready": true, "ids": [键, ...], "model": 名}
                  表还没建完回 {"ready": false}。
+    POST /warm   {"embed": true, "rerank": true}  → {"embed": 已加载, "rerank": 已加载, "mem_mb": 进程内存}
+                 先把模型加载好（gate 启动时 ctxsvc 调，#2442）：不然空闲卸载后第一轮要等冷加载，超了精排限时就退回关键词顺序。
+                 带 "wait": false 不等：立刻回现在加载着没有，没加载的在后台开始加载（ctxsvc 每轮问一次，冷的这轮就不用向量和精排）。
+    POST /rerank {"q": 这轮的话, "docs": [行, ...]}  → {"s": [每行分数, ...], "model": 名}
+                 精排（[gate] rerank = true 时 ctxsvc 调）：交叉编码器给候选行打分，ctxsvc 按分重排。
+                 模型 EMBED_RERANK_MODEL，默认 BAAI/bge-reranker-v2-m3（#2423 LoCoMo 实测：关键词+向量前 30 → 它重排取前 10，
+                 1540 题严格 50.1%→64.4%）；第一次调才加载，和向量模型一起空闲卸载、受内存上限管。
 
 做法照模型卡和离线实验 gen-memory/amr/v5/run.py：查询前加任务说明，取最后一个 token 的隐层，归一化。
 离线实验实测（Mac Studio，0.6B）：2.67 万行建表 192 秒、表 109MB、每句查询中位 21ms、进程约 1.7GB。
@@ -33,21 +40,26 @@ sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != _HERE]
 
 import numpy as np
 import torch
-from transformers import AutoModel, AutoTokenizer
+from transformers import AutoModel, AutoModelForSequenceClassification, AutoTokenizer
 
 MODEL = os.environ.get("EMBED_MODEL") or "Qwen/Qwen3-Embedding-0.6B"  # 来源：用户 11-27 认可「换成 0.6B 效果没掉」
 PORT = int(os.environ.get("EMBED_PORT") or 9931)  # 来源：沿用 gate 默认 9930（gate.py），取紧挨着的下一个；同 config [gate] vector_url 默认
 DIR = Path(os.environ.get("EMBED_DIR") or _HERE / "vec")
+RR_MODEL = os.environ.get("EMBED_RERANK_MODEL") or "BAAI/bge-reranker-v2-m3"  # 来源：#2423 LoCoMo 全量实测用的精排模型
+RR_MAX_TOK = 512  # 来源：bge-reranker-v2-m3 模型卡示例 max_length=512
 # 模型卡要求按任务写一句说明，加在查询前；被检索的行不加（同离线实验 run.py）
 INS = "Instruct: Given a user request to an AI assistant, retrieve memory notes that help answer it\nQuery: "
 BATCH, MAX_TOK, Q_CHARS = 64, 2048, 2000  # 来源：离线实验 run.py 的同名设置
 DEV = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
 IDLE = float(os.environ.get("EMBED_IDLE") or 300)  # 来源：Ollama 默认 keep_alive 5 分钟（docs/faq.mdx），qmd 同为空闲 5 分钟释放
-MAX_MB = float(os.environ.get("EMBED_MAX_MB") or 4096)  # 来源：离线实验实测进程峰值约 1.7GB，上限取它的两倍多，正常建表、查询碰不到
+# 来源：#2442 隔离实测（Mac MPS）向量和精排两个模型都加载、各跑一次查询，进程 4.2–4.4GB；取约两倍。
+# 原值 4096 是只有向量模型时定的（峰值约 1.7GB），#2428 加了精排后两模型一加载就超，10 秒内被卸，下一轮又冷加载。
+MAX_MB = float(os.environ.get("EMBED_MAX_MB") or 8192)
 CHECK = 10  # 秒：多久量一次内存、看一次空闲；来源：同 IDLE 比够细（5 分钟里看 30 次），ps 一次几毫秒
 
 tok = AutoTokenizer.from_pretrained(MODEL, padding_side="left")
 model, _used = None, time.time()
+rr_tok, rr_model = None, None  # 精排模型：第一次 /rerank 才加载（只开向量一路的不占这份内存）
 _model = threading.Lock()  # 模型一次只跑一批：查询插在建表的两批之间；加载、卸载也在这把锁里
 
 
@@ -70,12 +82,76 @@ def _load():
     return model
 
 
-def unload(why):
-    global model
+def _load_rr():
+    """锁内调：精排模型没加载就加载。"""
+    global rr_tok, rr_model, _used
+    if rr_model is None:
+        t0 = time.time()
+        rr_tok = rr_tok or AutoTokenizer.from_pretrained(RR_MODEL)
+        rr_model = AutoModelForSequenceClassification.from_pretrained(
+            RR_MODEL, torch_dtype=torch.float32 if DEV == "cpu" else torch.float16).to(DEV).eval()
+        print(f"embed_svc: loaded {RR_MODEL} in {time.time() - t0:.1f}s", flush=True)
+    _used = time.time()
+    return rr_model
+
+
+def rerank(q, docs):
+    """每行一个分数（模型原始 logit，越大越相关），顺序同 docs；做法照离线实验 locomo-2409/run.py Ret.search。"""
+    if not docs:
+        return {"s": [], "model": RR_MODEL}
+    with _model, torch.no_grad():
+        m = _load_rr()
+        b = rr_tok([[q[:Q_CHARS], d] for d in docs], padding=True, truncation=True, max_length=RR_MAX_TOK,
+                   return_tensors="pt").to(DEV)
+        s = m(**b).logits.view(-1).float().cpu().tolist()
+        del b
+        _free()
+    return {"s": s, "model": RR_MODEL}
+
+
+_bg_warm = threading.Lock()  # 后台加载一次只起一个
+
+
+def warm_nowait(embed, rr):
+    """立刻回要的模型现在加载着没有；没加载的在后台开始加载（#2442 打回：冷态这轮不能等加载，
+    等了整块推送超时被丢，比不用精排还差）。都加载着就只把空闲计时清零。"""
+    global _used
+    have = {"embed": model is not None, "rerank": rr_model is not None}
+    if (embed and not have["embed"]) or (rr and not have["rerank"]):
+        if _bg_warm.acquire(blocking=False):
+            def run():
+                try:
+                    warm(embed, rr)
+                finally:
+                    _bg_warm.release()
+            threading.Thread(target=run, daemon=True).start()
+    else:
+        _used = time.time()
+    return have
+
+
+def warm(embed, rr):
+    """把要的模型加载好，回现在各自加载着没有。刚加载的先空跑一句：MPS 第一次推理要编译算子，
+    不空跑的话这份开销落到会话第一轮（#2442 实测冷态首轮 3.7 秒、整块超时被丢，热态 0.4–1.0 秒）。"""
+    cold = embed and model is None, rr and rr_model is None
+    if cold[0]:
+        enc([INS + "warm"])
+    if cold[1]:
+        rerank("warm", ["warm"])
     with _model:
-        if model is None:
+        if embed:
+            _load()
+        if rr:
+            _load_rr()
+        return {"embed": model is not None, "rerank": rr_model is not None, "mem_mb": round(mem_mb())}
+
+
+def unload(why):
+    global model, rr_model
+    with _model:
+        if model is None and rr_model is None:
             return
-        model = None
+        model, rr_model = None, None
         _free()
     print(f"embed_svc: unloaded model ({why}), memory {mem_mb():.0f}MB", flush=True)
 
@@ -95,7 +171,7 @@ def mem_mb():
 def _watch():
     while True:
         time.sleep(CHECK)
-        if model is not None and IDLE > 0 and time.time() - _used >= IDLE:
+        if (model is not None or rr_model is not None) and IDLE > 0 and time.time() - _used >= IDLE:
             unload(f"idle {IDLE:.0f}s")
         if MAX_MB > 0 and mem_mb() > MAX_MB:
             unload(f"over {MAX_MB:.0f}MB")
@@ -187,11 +263,14 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-            name = str(req["table"])
-            if self.path == "/sync":
-                out = get(name).sync(req["rows"])
+            if self.path == "/warm":
+                out = (warm if req.get("wait", True) else warm_nowait)(bool(req.get("embed")), bool(req.get("rerank")))
+            elif self.path == "/rerank":
+                out = rerank(str(req.get("q") or ""), [str(d) for d in req.get("docs") or ()])
+            elif self.path == "/sync":
+                out = get(str(req["table"])).sync(req["rows"])
             elif self.path == "/search":
-                out = get(name).search(str(req.get("q") or ""), int(req["k"]))
+                out = get(str(req["table"])).search(str(req.get("q") or ""), int(req["k"]))
             else:
                 self.send_error(404)
                 return

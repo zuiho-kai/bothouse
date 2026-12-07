@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, RotateCw, ToggleRight } from 'lucide-react';
-import { Badge, Button, LoadingState, PageHeader, Section } from '@/components/ui';
+import { Badge, Button, LoadingState, PageHeader, Section, Switch } from '@/components/ui';
 import { cn } from '@/lib/utils';
-import { getFeatures, setFeature, type FeatureState } from '@/api/features';
+import { withBase } from '@/lib/basePath';
+import { getFeatures, setFeature, type FeatureState, type ServiceStatus } from '@/api/features';
 import { featureTexts, type FeatureTexts } from './texts';
 
 /**
@@ -19,6 +20,7 @@ export default function FeaturesPage() {
   const zh = lang.toLowerCase().startsWith('zh');
 
   const [features, setFeatures] = useState<FeatureState[] | null>(null);
+  const [services, setServices] = useState<Record<string, ServiceStatus>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -27,7 +29,9 @@ export default function FeaturesPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      setFeatures((await getFeatures()).features);
+      const r = await getFeatures();
+      setFeatures(r.features);
+      setServices(r.services ?? {});
       setError('');
     } catch (e: any) {
       setError(e?.message || String(e));
@@ -38,6 +42,16 @@ export default function FeaturesPage() {
 
   useEffect(() => { load(); }, [load]);
 
+  // #2447: while the model service installs / downloads / starts, refresh its state every few seconds
+  const settling = Object.values(services).some((s) => s.state !== 'ready' && s.state !== 'failed' && s.state !== 'off');
+  useEffect(() => {
+    if (!settling) return;
+    const t = setInterval(async () => {
+      try { setServices((await getFeatures()).services ?? {}); } catch { /* keep the last state */ }
+    }, 3000);
+    return () => clearInterval(t);
+  }, [settling]);
+
   const flip = async (f: FeatureState) => {
     const id = idOf(f);
     setBusy(id);
@@ -45,6 +59,7 @@ export default function FeaturesPage() {
     try {
       const r = await setFeature({ project: f.project, key: f.key, on: !f.on });
       setFeatures(r.features);
+      setServices(r.services ?? {});
       setNote({ msg: r.restart_required ? T.savedRestart : T.saved, err: r.reload_error ? `${T.reloadError} ${r.reload_error}` : '' });
     } catch (e: any) {
       setNote({ msg: '', err: `${T.saveFailed}：${e?.message || e}` });
@@ -99,7 +114,7 @@ export default function FeaturesPage() {
             <ul className="divide-y divide-hairline" data-testid="features-global">
               {globals.map((f) => (
                 <li key={f.key} className="flex items-center justify-between gap-4 py-3" data-testid={`feature-${f.key}`}>
-                  <FeatureLabel f={f} T={T} name={label(f)} desc={desc(f)} showDefault />
+                  <FeatureLabel f={f} T={T} name={label(f)} desc={desc(f)} showDefault service={services[f.key]} />
                   <Switch on={f.on} busy={busy === idOf(f)} label={label(f)} onClick={() => flip(f)} />
                 </li>
               ))}
@@ -158,7 +173,7 @@ export default function FeaturesPage() {
 const idOf = (f: FeatureState) => (f.project ? `${f.project}/${f.key}` : f.key);
 
 /** Name, what it does, its config key, and the notes a click depends on. */
-function FeatureLabel({ f, T, name, desc, showDefault }: { f: FeatureState; T: FeatureTexts; name: string; desc: string; showDefault?: boolean }) {
+function FeatureLabel({ f, T, name, desc, showDefault, service }: { f: FeatureState; T: FeatureTexts; name: string; desc: string; showDefault?: boolean; service?: ServiceStatus }) {
   return (
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -168,28 +183,31 @@ function FeatureLabel({ f, T, name, desc, showDefault }: { f: FeatureState; T: F
         {showDefault && f.pending_restart && <Badge variant="danger">{T.pending}</Badge>}
       </div>
       <p className="mt-0.5 text-xs leading-relaxed text-ink-mute">{desc}</p>
-      <code className="mt-1 inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
-        {f.key}{f.inverted ? ` · ${T.inverted}` : ''}
-      </code>
+      {service && <ServiceLine s={service} T={T} />}
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        <code className="inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
+          {f.key}{f.inverted ? ` · ${T.inverted}` : ''}
+        </code>
+        {f.key === 'channel_isolation.enabled' && (
+          <a
+            href={withBase('/isolation')}
+            className="text-[11px] font-medium text-accent-text hover:underline"
+          >
+            {T.configureIsolation}
+          </a>
+        )}
+      </div>
     </div>
   );
 }
 
-function Switch({ on, busy, label, onClick }: { on: boolean; busy: boolean; label: string; onClick: () => void }) {
+/** #2447: the state of the model service behind the vector / rerank switch. */
+function ServiceLine({ s, T }: { s: ServiceStatus; T: FeatureTexts }) {
+  const color = s.state === 'ready' ? 'text-emerald-600' : s.state === 'failed' ? 'text-red-500' : 'text-amber-600';
+  const extra = s.external ? T.external : s.state === 'ready' ? (s.resident ? T.resident : T.idleUnload) : s.detail ?? '';
   return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={on}
-      aria-label={label}
-      disabled={busy}
-      onClick={onClick}
-      className={cn(
-        'h-6 w-10 shrink-0 rounded-pill transition-colors duration-base ease-ui-standard disabled:opacity-50',
-        on ? 'bg-accent' : 'bg-hairline-strong',
-      )}
-    >
-      <span className={cn('mx-1 block h-4 w-4 rounded-full bg-surface shadow-sm transition-transform duration-base ease-ui-out', on ? 'translate-x-4' : 'translate-x-0')} />
-    </button>
+    <p className={cn('mt-1 break-words text-[11px] font-medium', color)} data-testid="feature-service">
+      {T.service[s.state] ?? s.state}{extra ? ` · ${extra}` : ''}
+    </p>
   );
 }

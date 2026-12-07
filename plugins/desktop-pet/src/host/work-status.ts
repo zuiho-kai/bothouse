@@ -138,6 +138,7 @@ export interface WorkStatusSnapshot {
 
 /** bothouse fork：单只宠物的外部槽。 */
 export interface PetWorkSlot {
+  activity?: import('../shared/work-status.ts').WorkActivity;
   state: HostWorkStatusState | null;
   task: string | null;
 }
@@ -205,9 +206,18 @@ export class WorkStatusStore {
   }
 
   /** bothouse fork：写某只宠物自己的槽；state = null 是回空闲（条目保留，宠物继续只看自己的）。 */
-  setPet(petId: string, state: HostWorkStatusState | null, task?: string | null): PetWorkSlot {
+  setPet(
+    petId: string,
+    state: HostWorkStatusState | null,
+    task?: string | null,
+    activity?: PetWorkSlot['activity'],
+  ): PetWorkSlot {
     const prev = this.petSlots.get(petId);
-    const next: PetWorkSlot = { state, task: task === undefined ? (state === null ? null : (prev?.task ?? null)) : task };
+    const next: PetWorkSlot = {
+      state,
+      task: task === undefined ? (state === null ? null : (prev?.task ?? null)) : task,
+    };
+    if (state !== null && activity) next.activity = activity;
     this.petSlots.set(petId, next);
     return next;
   }

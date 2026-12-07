@@ -62,10 +62,11 @@ type dshStatus struct {
 	Error  string `json:"error,omitempty"`
 }
 type dshStateRoom struct {
-	ID       json.Number `json:"id"`
-	Name     string      `json:"name"`
-	Kind     string      `json:"kind"`
-	DMMember string      `json:"dm_member"`
+	ID              json.Number `json:"id"`
+	Name            string      `json:"name"`
+	Kind            string      `json:"kind"`
+	DMMember        string      `json:"dm_member"`
+	EffectiveLeadID string      `json:"effective_lead_id"`
 }
 
 type dshState struct {

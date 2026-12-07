@@ -122,17 +122,25 @@ type Config struct {
 	Management ManagementConfig `toml:"management"`
 	Plugins    PluginsConfig    `toml:"plugins"`
 	Gate       GateConfig       `toml:"gate"`
+	// ChannelIsolation: per-channel memory and context isolation (default off; rules in <data_dir>/channel_isolation.json).
+	ChannelIsolation ChannelIsolationConfig `toml:"channel_isolation"`
+	// ReplyCheck: the reply-exit fact check (contrib/hooks/reply-check.py, #2259). The hook reads this section of
+	// config.toml itself on every reply; the bridge only shows and flips the switch.
+	ReplyCheck ReplyCheckConfig `toml:"reply_check"`
+	// ExitCompare: every product handed to the user is compared side by side with its original or an approved
+	// sample first (contrib/gate/deliver.py, #2287). The script reads this section of config.toml itself.
+	ExitCompare ExitCompareConfig `toml:"exit_compare"`
 	// Cleanup: the janitor (core/janitor.go, #1825). On unless enabled = false; dirs adds places
 	// whose children nobody touched for a week are removed, on top of the bridge's own (bgrun runs,
 	// iso-check test dirs, walkthrough runs).
-	Cleanup         CleanupConfig `toml:"cleanup"`
+	Cleanup CleanupConfig `toml:"cleanup"`
 	// Proactive: the door for messages roles send on their own (core/proactive_outbox.go, #1857):
 	// merge reminders due together, per-chat budget, back off when nobody answers. Off unless
 	// enabled = true (#1860).
-	Proactive ProactiveConfig `toml:"proactive"`
-	Hooks           []HookConfig  `toml:"hooks"`
-	IdleTimeoutMins *int          `toml:"idle_timeout_mins,omitempty"`  // max minutes between consecutive agent events; 0 = no timeout; default 120
-	MaxTurnTimeMins *int          `toml:"max_turn_time_mins,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
+	Proactive       ProactiveConfig `toml:"proactive"`
+	Hooks           []HookConfig    `toml:"hooks"`
+	IdleTimeoutMins *int            `toml:"idle_timeout_mins,omitempty"`  // max minutes between consecutive agent events; 0 = no timeout; default 120
+	MaxTurnTimeMins *int            `toml:"max_turn_time_mins,omitempty"` // absolute wall-clock cap per turn in minutes; 0 = disabled (default)
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
@@ -273,6 +281,44 @@ type GateConfig struct {
 	// needs the embedding service contrib/gate/embed_svc.py running. Default off (user 11-27「可配置项…默认关」).
 	Vector    bool   `toml:"vector,omitempty"`
 	VectorURL string `toml:"vector_url,omitempty"` // embedding service address; "" = DefaultGateVectorURL
+	// Rerank: the memory push takes 30 candidates and orders them with a cross-encoder (bge-reranker-v2-m3) served by
+	// the same embed_svc.py (/rerank) before picking what to push (#2423: LoCoMo 1540 questions, strict 50.1%→64.4%).
+	// Needs a local model, so default off (user 12-06「如果需要额外模型…可选配置，默认关」); service down = keyword order.
+	Rerank bool `toml:"rerank,omitempty"`
+	// Sources: a pushed memory line that cites a conversation (sid8「…」 / MM-DD HH:MM #频道「…」) carries the few
+	// messages around the quote (contrib/gate/sources.py; #2423 small batch strict 62.7%→78.1%). No model needed:
+	// default on; false turns it off.
+	Sources *bool `toml:"sources,omitempty"`
+}
+
+// ChannelIsolationConfig controls per-channel memory and context isolation (default off).
+// Rules live in <data_dir>/channel_isolation.json (or CC_CHANNEL_ISOLATION).
+type ChannelIsolationConfig struct {
+	Enabled bool `toml:"enabled,omitempty"`
+}
+
+// ReplyCheckConfig: before a reply goes out, a model compares each factual sentence with what the agent actually read
+// and ran in its session; unsupported sentences are sent back. User 12-02「做，都行，用户可选自己配，默认关闭，进入统一控制页，
+// 然后我们用ds」: off by default, model chosen by the user, DeepSeek when none is set (the role's workspace_ds_provider,
+// else DeepSeek's own API with DEEPSEEK_API_KEY).
+type ReplyCheckConfig struct {
+	Enabled bool   `toml:"enabled,omitempty"`
+	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as above
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	APIKey  string `toml:"api_key,omitempty"`
+}
+
+// ExitCompareConfig: the delivery exit checks every product, not only those registered (#2287; user 12-03「有没有通用化
+// 方案」「可以」「要考虑不同场景，包括别人单模型配置，怎么选择模型，功能默认是否关闭」). Off by default (user 12-02
+// 「默认关闭，进入统一控制页」). The judge model is chosen the same way as [reply_check] (contrib/hooks/judge_model.py):
+// Model/BaseURL/APIKey here first, else the role's workspace_ds_provider, else DeepSeek's own API — user 12-02「然后我们用ds」.
+// Judge = codex | gemini | claudecode asks that local CLI in a clean session instead; "" or "api" = the model above.
+type ExitCompareConfig struct {
+	Enabled bool   `toml:"enabled,omitempty"`
+	Judge   string `toml:"judge,omitempty"`    // codex | gemini | claudecode | api | "" (= the shared judge model, DeepSeek by default)
+	Model   string `toml:"model,omitempty"`    // judge model; "" = DeepSeek as for [reply_check]
+	BaseURL string `toml:"base_url,omitempty"` // OpenAI-compatible endpoint (…/v1/chat/completions)
+	APIKey  string `toml:"api_key,omitempty"`
 }
 
 // DefaultGateVectorURL: where contrib/gate/embed_svc.py listens by default (EMBED_PORT).
@@ -288,6 +334,22 @@ func (g GateConfig) GateVectorURL() string {
 	}
 	return DefaultGateVectorURL
 }
+
+// GateRerankURL: the cross-encoder endpoint the gate should ask ([gate] rerank), "" when off. Same service as the
+// vector search (embed_svc.py serves /rerank next to /search), so vector_url names it for both.
+func (g GateConfig) GateRerankURL() string {
+	if !g.Rerank {
+		return ""
+	}
+	base := g.VectorURL
+	if base == "" {
+		base = DefaultGateVectorURL
+	}
+	return strings.TrimRight(base, "/") + "/rerank"
+}
+
+// GateSources: whether pushed memory lines carry their source conversation (default on).
+func (g GateConfig) GateSources() bool { return g.Sources == nil || *g.Sources }
 
 // Display mode constants.
 const (
@@ -1782,6 +1844,13 @@ func SaveAgentModel(projectName, model string) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	return patchProjectAgentOption(projectName, "model", model)
+}
+
+// SaveAgentOption persists one string option of a project's agent (#2230: account_home, codex_home).
+func SaveAgentOption(projectName, key, value string) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	return patchProjectAgentOption(projectName, key, value)
 }
 
 // SaveAgentReasoningEffort persists the project agent's reasoning effort.
@@ -3612,6 +3681,7 @@ type ProjectSettingsUpdate struct {
 	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
 	MemberWorkspaces     *bool
+	Users                *UsersConfig
 }
 
 // SaveProjectSettings persists project-level settings and the global language to config.toml.
@@ -3791,20 +3861,17 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 				proj.Agent.Options["mode"] = mode
 			}
 		}
+		if update.Users != nil {
+			proj.Users = update.Users
+		}
 		if update.PlatformAllowFrom != nil {
 			for j := range proj.Platforms {
 				typ := strings.TrimSpace(proj.Platforms[j].Type)
 				if typ == "" {
 					continue
 				}
-				var af string
-				var found bool
-				for k, v := range update.PlatformAllowFrom {
-					if strings.EqualFold(strings.TrimSpace(k), typ) {
-						af, found = v, true
-						break
-					}
-				}
+				platName, _ := proj.Platforms[j].Options["name"].(string)
+				af, found := lookupPlatformAllowFromConfig(update.PlatformAllowFrom, strings.TrimSpace(platName), typ)
 				if !found {
 					continue
 				}
@@ -3822,6 +3889,7 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 			if dataDir == "" {
 				home, err := os.UserHomeDir()
 				if err != nil {
+					_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
 					return fmt.Errorf("resolve setup data directory: %w", err)
 				}
 				dataDir = ccconnect.DataDir(home)
@@ -3833,11 +3901,32 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 					Platforms: p.Platforms, GateURL: p.GateURL, GateFallback: p.GateFallback,
 				})
 			}
-			return core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName)
+			if err := core.RefreshSetupRoleIdentity(dataDir, snapshot, projectName, oldName); err != nil {
+				_ = core.AtomicWriteFile(ConfigPath, data, 0o600)
+				return err
+			}
 		}
 		return nil
 	}
 	return fmt.Errorf("project %q not found", projectName)
+}
+
+// lookupPlatformAllowFromConfig matches core.lookupPlatformAllowFrom priority:
+// explicit instance name first (when distinct from type), then platform type.
+func lookupPlatformAllowFromConfig(byKey map[string]string, name, typ string) (string, bool) {
+	if name != "" && !strings.EqualFold(name, typ) {
+		for k, v := range byKey {
+			if strings.EqualFold(strings.TrimSpace(k), name) {
+				return v, true
+			}
+		}
+	}
+	for k, v := range byKey {
+		if strings.EqualFold(strings.TrimSpace(k), typ) {
+			return v, true
+		}
+	}
+	return "", false
 }
 
 // GetProjectConfigDetails returns persisted project fields from the config file for the management API.
@@ -4203,6 +4292,10 @@ type TeamReviewConfig struct {
 	Complex      string `toml:"complex,omitempty"`
 	SimpleModel  string `toml:"simple_model,omitempty"`
 	ComplexModel string `toml:"complex_model,omitempty"`
+	// AcceptModels: the models a workspace handback is accepted on, first one the acceptor's backend
+	// offers wins (user 12-05「现在验收优先改成claude-mythos-5-2-，没有才fable」). Empty = the default
+	// order in core (defaultAcceptModels).
+	AcceptModels []string `toml:"accept_models,omitempty"`
 }
 
 // GlobalSettingsUpdate holds fields to update in global config.

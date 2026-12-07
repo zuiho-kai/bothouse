@@ -1,5 +1,5 @@
 """任务板（board.py）和它进每轮上下文（ctxsvc.board_items）的最小测试：python3 -I test_board.py"""
-import contextlib, io, json, os, subprocess, sys, tempfile, unittest
+import contextlib, io, json, os, re, subprocess, sys, tempfile, unittest
 from datetime import datetime
 from pathlib import Path
 
@@ -306,7 +306,7 @@ class Board(unittest.TestCase):
         env = {**os.environ, "BOARD_DIR": TMP, "BOARD_LATER": "1"}
         p = subprocess.run([str(HERE.parent / "lead" / "board"), "next", "1", "14:30"], capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(p.stdout.splitlines(), ["{}", "x"])
+        self.assertEqual(p.stdout.splitlines(), ["{}", board.short(board.items()[0])])  # 第二行是短名（#2231）
         self.assertEqual(board.items()[0]["next"], "14:30")
         p = subprocess.run([str(HERE.parent / "lead" / "board"), "next", "1", "--restore", "{}"], capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -326,7 +326,10 @@ class Board(unittest.TestCase):
             os.environ.pop("CC_SESSION_KEY")
         one = ctxsvc.board_items("discord:1")
         self.assertNotEqual(empty[0]["path"], one[0]["path"])  # 板子变了 path 就变，cc-connect 会重推
-        self.assertIn("#1 x｜y｜z｜橘", one[0]["desc"])
+        # #2407：每件只列编号、事由、进度、谁；交接路径（y）这些进全文，按编号取
+        self.assertIn("#1 x｜z｜橘", one[0]["desc"])
+        cid = re.search(r"全文 \[#([0-9a-f]{8})\]", one[0]["desc"]).group(1)
+        self.assertIn("#1 x｜y｜z｜橘", (ctxsvc.store_dir() / f"{cid}.md").read_text(encoding="utf-8"))
         self.assertEqual(one, ctxsvc.board_items("discord:1"))  # 不变就不重推
         self.assertIn("别的频道还有 1 件在做", ctxsvc.board_items("discord:2")[0]["desc"])  # 别的频道只计数（#611、#836）
         self.assertIn(one[0], ctxsvc.context({"key": "discord:1", "text": "hi", "bot": "jingyu"})["wiki"])
@@ -344,6 +347,17 @@ class Board(unittest.TestCase):
         self.assertIn("#1 在做的活", desc)
         self.assertNotIn("顺手的小事", desc)
         self.assertIn("另有 1 件待办", desc)
+
+    def test_context_board_row_cut_long(self):
+        """#2407：事由和进度太长只留前面，暂停写原因；全文按编号取。"""
+        os.environ["CC_SESSION_KEY"] = "discord:1"
+        try:
+            board.add("长" * 300, "~/notes/h.md", "进" * 200, "橘")
+        finally:
+            os.environ.pop("CC_SESSION_KEY")
+        desc = ctxsvc.board_items("discord:1")[0]["desc"]
+        self.assertIn("#1 " + "长" * ctxsvc.BOARD_WHAT + "…｜" + "进" * ctxsvc.BOARD_STATUS + "…｜橘", desc)
+        self.assertLess(len(desc), 300)
 
     def test_not_a_team_status_file(self):  # cc-connect 把 team/*.json 当队友状态读，任务板不能叫 .json
         board.add("x", "y", "z", "橘")
@@ -995,6 +1009,23 @@ class WriteAtomic(unittest.TestCase):
         self.assertGreater(len(calls), 1, "应当重试多次才放弃")
         self.assertEqual([p.name for p in Path(TMP).glob("board.jsonl.*.tmp")], [])
         self.assertEqual([r["short"] for r in board._read()], ["A"])
+
+
+
+class WaitNoneTest(unittest.TestCase):
+    """#2219：「等外部：无。」不是在等；和桥跑同一份样例（core/team/testdata/wait_external_cases.json）。"""
+
+    def test_shared_cases(self):
+        cases = json.loads((Path(__file__).resolve().parents[2] / "core/team/testdata/wait_external_cases.json").read_text(encoding="utf-8"))
+        for c in cases:
+            self.assertEqual(board.report_waits_outside(c["body"]), c["waits"], c["why"])
+
+    def test_user_and_release_none(self):
+        self.assertFalse(board._status_awaits_release("等发布：无"))
+        self.assertTrue(board._status_awaits_release("等发布：随 #133 上线"))
+        self.assertEqual(board.wait_kind_of({"status": "等用户：无，已做完"}), "")
+        self.assertEqual(board.wait_kind_of({"status": "等用户看片"}), "lead")
+        self.assertEqual(board.wait_kind_of({"status": "等用户没回"}), "lead")
 
 
 if __name__ == "__main__":

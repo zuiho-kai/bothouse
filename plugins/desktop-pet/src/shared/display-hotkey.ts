@@ -5,6 +5,7 @@
  * 每个键作用于鼠标停着的那只宠物；`3`/`4` 会让它从网页端消失，因此这两个键是单向门。
  * @module dsh-pet/src/shared/display-hotkey
  */
+import { dicts, formatMenuKey } from '../locales/menu/index.ts';
 import { isBareKey } from './hotkey.ts';
 import type { HotkeyEvent } from './hotkey.ts';
 import type { PetDisplay } from './types.ts';
@@ -12,8 +13,10 @@ import type { PetDisplay } from './types.ts';
 /** 数字键对应的显示位置，下标从 1 起；改顺序等于改快捷键，必须同步菜单。 */
 export const DISPLAY_ORDER = ['web', 'desktop', 'both', 'none'] as const satisfies readonly PetDisplay[];
 
+export const DISPLAY_HOTKEYS: readonly string[] = DISPLAY_ORDER.map((_, index) => String(index + 1));
+
 /** 菜单项右侧的键帽文案；下标与 {@link DISPLAY_ORDER} 对齐。 */
-export const DISPLAY_HOTKEY_HINTS: readonly string[] = DISPLAY_ORDER.map((_, index) => String(index + 1) + ' 键');
+export const DISPLAY_HOTKEY_HINTS: readonly string[] = DISPLAY_HOTKEYS.map((key) => formatMenuKey(dicts.zh, key));
 
 /**
  * 这次按键该切到哪个显示位置。
@@ -23,7 +26,7 @@ export const DISPLAY_HOTKEY_HINTS: readonly string[] = DISPLAY_ORDER.map((_, ind
  */
 export function displayOfHotkey(e: HotkeyEvent): PetDisplay | undefined {
   for (let index = 0; index < DISPLAY_ORDER.length; index += 1) {
-    if (isBareKey(e, String(index + 1))) return DISPLAY_ORDER[index];
+    if (isBareKey(e, DISPLAY_HOTKEYS[index])) return DISPLAY_ORDER[index];
   }
   return undefined;
 }

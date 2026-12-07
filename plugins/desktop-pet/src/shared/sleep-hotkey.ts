@@ -6,11 +6,12 @@
  * 用 `Z` 而不是 `S`：`S` 让给了截图，一个裸键不能挂两件事。
  * @module dsh-pet/src/shared/sleep-hotkey
  */
+import { dicts, formatMenuKey } from '../locales/menu/index.ts';
 import { isBareKey } from './hotkey.ts';
 import type { HotkeyEvent } from './hotkey.ts';
 
-/** 快捷键的显示文案（菜单项右侧灰字）。与 {@link isSleepHotkey} 的按键保持同一份事实。 */
-export const SLEEP_HOTKEY_HINT = 'Z 键';
+export const SLEEP_HOTKEY = 'z';
+export const SLEEP_HOTKEY_HINT = formatMenuKey(dicts.zh, SLEEP_HOTKEY);
 
 /**
  * 这次按键该不该切换睡觉状态。
@@ -19,5 +20,5 @@ export const SLEEP_HOTKEY_HINT = 'Z 键';
  * @returns 裸按 `Z`（含大写）时为 true，输入框里打字则为 false。
  */
 export function isSleepHotkey(e: HotkeyEvent): boolean {
-  return isBareKey(e, 'z');
+  return isBareKey(e, SLEEP_HOTKEY);
 }

@@ -35,16 +35,19 @@ import filelock  # exclusive file lock on Mac/Linux/Windows
 import codex_retry
 import budget  # the scheduler's deadline; WIKI_STOP_AT stays a between-batch stop
 import discord_said  # bridge-authoritative user words
+import llmjson  # the shared ask-a-model-for-JSON module (#2288)
 import daypack  # the day's objective record (cost, slow commands, promises) dream's 今日反思 reads
 import search  # page candidates for the ingest prompt
 import consolidate  # shared family merge/split rules
 import lossless  # reject writes that forget existing facts
 import lint  # MAX_TOPICS and README topic counting: split_pass must count topics exactly as lint does
 import sessionlog  # the unified session record: every runtime's sessions, one format (sessionlog.py docstring)
+import forum_rules  # memory forum: thread/floor tags; new lines are placed in threads right after invalidate
 import invalidate  # write-time contradiction check (Graphiti): superseded lines → the page's 「## 历史」
 import block_contract  # immutable source blocks, program-owned moves and reviewed replacements
 import restate  # nightly: one page's old and new statements of the same thing → one current line, old lines → 「## 历史」
 import propose  # day ingest: two tool-less calls (facts, operations); this script searches, writes and checks
+import episodes  # #2428 存来龙去脉（config.json "episodes"，默认关）
 
 
 
@@ -152,6 +155,9 @@ DEFAULTS = {
     "dream": True,
     # 来源：用户 PR1853 返工要求，人工批准可选、默认自动更新。
     "fact_update_review": False,
+    # #2428 存来龙去脉：整理通过的会话再切段写情节（episodes.py），每段会话多调 2–3 次模型，默认关
+    # （用户 12-06 21:51「需要额外模型……可选配置，默认关」）
+    "episodes": False,
     "discord_source": False,
     # dsh engine: the command that starts dsh (the wizard writes [node, dsh's bin.js] so a service PATH without node
     # works), an extra overlay (`dsh --patch`, the role's wizard-picked API; "" = none) and a KEY=VALUE file whose
@@ -262,6 +268,7 @@ def persona(text):
 
 
 STATE = WIKI / ".ingest.sqlite"
+discord_said.CACHE = STATE  # #2246: Discord history read once, later runs read only what is new
 LOG = WIKI / ".ingest.log"
 LOCK = WIKI / ".ingest.lock"
 QUEUE = WIKI / ".ingest.queue"  # sessions closed while a run held the lock; that run picks them up before exiting
@@ -282,6 +289,7 @@ API_DAILY_USD = float(os.environ.get("WIKI_API_DAILY_USD", 0))
 # 用户 2026-11-09「以后这种问自己兜底啊…同一原因还要跑三次啊，这种不应该马上你去触发介入去修吗」：同一原因连续
 # SELF_FIX_STREAK 批被拒（修复轮也没救回）就暂停这些会话、交给 wiki 主人修（self_fix），--selffix-done 解除
 SELF_FIX_STREAK = 2
+SELF_FIX_RENOTIFY = 24 * 3600  # #2246: an open self-fix nobody closed for this long is sent again when sessions join it
 MAX_FAILS = 6  # 来源：existing failure threshold; now alerts while retaining unread work, quota refusals don't count
 # Engine per pass: claude | agy (Antigravity CLI, Google login) | gemini (dead relay, kept) | codex (ChatGPT subscription).
 # Engines: haiku | sonnet | opus | claude (= WIKI_CLAUDE_MODEL) | codex (luna, ChatGPT subscription) | agy | gemini |
@@ -585,6 +593,8 @@ R4 只改 MEMORY.md、log.md、各域目录里的 *.md（含子域子目录）�
 1. 读 CLAUDE.md、下列每个页面所在目录的 README、下列每个页面。
 2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：保留现状要点，加一行指向各分页的 [[链接]]）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
    按原页的小节或子主题把其余行原样搬进同目录的分页（完整 frontmatter：name、description、metadata.scope），各页都降到预算 @SPLIT_TARGET@ 以下。
+   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行是记忆论坛的一个帖，按帖编号分组，同一帖的行（连同标注原样）搬进同一页，不拆帖；
+   一帖就是一个子主题，先按帖分页，没标注的行再按小节归到最近的帖所在页。脚本核对，一帖散到两页整次回滚。
 3. 写 `<d>/<X>/README.md`（标题行 + 每页一行 `- [名](名.md) — 描述`）；父目录 README 里原来那一行改成目录行 `- [<X>](<X>/README.md) — <描述>`，不新增父目录条目（页面已是总览时只在 `<d>/<X>/README.md` 加分页行）。
 4. grep 全库 `[[<X>]]`，指向已搬到分页内容的改成分页名；相对路径链接 `](…<X>.md)` 改到新位置。
 5. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md，如 refs/papers/x>`，下面每页一行说明搬了什么。
@@ -607,6 +617,7 @@ R4 只改下列页面、它同目录的已有页面和 log.md（只追加）；�
 ## SOP
 1. 读 CLAUDE.md、页面所在目录的 README 和目录里每一页。
 2. 按子主题挑出原页里能归到某张同目录页的整段，原样搬过去；原页降到预算 @SPLIT_TARGET@ 以下，接收的页不超过预算 @WARN@（下面列了各页余量）。
+   整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行，同一帖编号的行要么都留下、要么一起搬进同一页（标注原样），不拆帖（脚本核对）。
 3. 原页「现状」里加一行，用 [[链接]] 指向接收了内容的页；接收页的 description 必要时补一句新主题（不改其他行）。
 4. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md>`，下面每页一行说明搬了什么去哪。
 5. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出原页。
@@ -744,6 +755,9 @@ R3 只写今天真发生的问题。某一类没有问题就写「无」，不�
 R4 每条反思给一个具体改法（改哪个脚本/流程/子 agent 定义/派活方式/wiki 页，改成什么），并标类别：
    a = {assistant}自己能改的（脚本、流水线提速、子 agent 定义、派活方式、wiki）；
    b = 要改常驻规则（{rules}、人设）。
+   提改法前先在 wiki 根目录跑 `python3 bin/search.py <改法的关键词>` 查同主题的旧决定（只读命中段）。命中用户已定的
+   结论且与改法相反时，不提相反改法，改成照写既定结论（如「维持 <既定结论>，不再重提」）（11-28 今日反思：11-26 提
+   「换新会话的线从 250k 降到 200k」，用户 10-24 早否过，11-28 又说「新的话他会等于重新读一遍…反而更浪费」）。
 R5 只改 {page}、{rc_page}、它们所在的 README、MEMORY.md、log.md。只读、不改：{rules}。不运行 git，不改 bin/、隐藏文件、其他页面。
 R6 b 类不自己改规则，只在 {rc_page} 写候选，由用户拍板。a 类也不在这里动手，写进「明早待办」，由{assistant}白天做。
 R7 资料可能分批送来。先读工作区已写的今天反思：本批增补、纠正并合并同一问题，保留前批仍有依据的结论和来源。
@@ -805,13 +819,28 @@ DISCORD_SOURCE = bool(CFG.get("discord_source", False))
 
 QUOTE = re.compile(r"(\d{2}-\d{2} (?:[0-9a-f]{8}|\d{2}:\d{2} [^\s「」『』]+))「([^」]+)」")
 
+# 经验怎么写（#2359，用户 12-04「都做 看看有用吗」，接 #2356 实测：同一条对口教训带上当时的纠正原话和错成什么，
+# 重犯回放净好 41 → 57 轮；纠正里的具体事实 269 轮里 129 轮有，教训表只留下 3 条——「写成跨任务通用」把事实抽没了）。
+# 夜里反思和交付后两处提示词共用这段；原话、错成由 lesson_head 接在「- 经验：」那一行上，推送只给这一行也带得到。
+LESSON_WRITE_RULES = """- 类：纠正里说出了某个具体东西的具体情况或用户定过的具体设定（数量、谁负责、它是什么，如「我们两个号，应该 32 并发」
+  「盯盘是 ds」）写「事实」；只是评价、抱怨、要求怎么做（「一坨」「太慢」「你自己修」）写「做法」。拿不准写「做法」。
+- 事实：内容先照用户原话的词写这条事实，不抽象、不改写成方法论，再接「，所以…」写以后照做的动作；
+  对象写它挂的名字（用户和活里出现的叫法 2–4 个）。
+- 做法：内容是一句祈使句，≤60 字，具体到能照做（「先看详情页图片和规格书，再下结论」比「要仔细」好）；
+  原话里有的数字、名字、设定照写，不为了「通用」删掉。场景 ≤30 字。
+- 新写的每条（「同」为空）必填「错成」：当时实际做成了什么样（做了哪件事、写了什么数），≤40 字；
+  用户纠正引出的必填「原话」（那句的 U 编号）。缺了打回。
+"""
+
 SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚本代写，你不改文件）只改") + """
 ## 交付（只交内容，不改任何文件；读文件可以用 cat、rg 这类只读命令；页面、待办、日志、篇幅都由脚本写）
 只输出一个 JSON 对象，不要别的文字：
-{"钱": {"无": true} 或 {"问题": "…", "来源": "…", "根因": "…", "改法": [{"类": "a", "内容": "…"}, {"类": "b", "内容": "规则草稿", "规则": "<文件>/<节>"}]},
+{"钱": {"无": true} 或 {"问题": "…", "来源": "…", "根因": "…", "改法": [{"类": "a", "内容": "…", "旧决定": "…"}, {"类": "b", "内容": "规则草稿", "规则": "<文件>/<节>", "旧决定": "…"}]},
  "慢": …, "返工": …, "答应了没做": …（同上）,
  "昨日对照": "<上一次的改法> → <对照数字>，生效/没生效/无对照"}
 - 「来源」是单独的字段，每个问题都要有；「问题」只写问题本身，不写「来源：…」。
+- 每条改法必填「旧决定」（R4，缺了打回）：写搜过的词和命中的同主题已定结论，格式「搜「<词>」：<页>:<行>「<原文短摘>」」；
+  没有同主题旧决定写「搜「<词>」：无」。脚本把非「无」的旧决定接在改法行后（「既定：…」）。
 - 来源里引用户的话只写 USER 行上的 U 编号（如 U17），脚本回填；数据包原句用『』逐字照抄，$ 数字照抄。
 - 一类有几个问题就写成数组 [{…}, {…}]。没有问题写 {"无": true}；证据不足写 {"无法判断": "原因"}。
 
@@ -819,10 +848,9 @@ SOP_REFLECT_JSON = SOP_REFLECT.split("## SOP")[0].replace("R5 只改", "R5（脚
 「弯路信号」里找真正走了弯路的地方，每处写一条下次能直接照做的经验，脚本写进教训表（{lesson_page}）「关键事实」的
 「- 经验：」行，之后每轮推给所有角色前三条。不只看用户骂：自己报错重试、被拦、被打回、被砍、改了又撤回同样是坑；
 没有 ⚑ 标记但明显来回试了好几次、做了又推翻、把该自己查的事推给用户的也算。
- "经验": [{"内容": "先…，再…；不…", "场景": "什么时候该想起这条", "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>", "来源": "…"}]
-- 内容是一句祈使句，≤60 字；写成跨任务通用的做法（不写文件名、型号、编号），但要具体到能照做
-  （「先看详情页图片和规格书，再下结论」比「要仔细」好）。场景 ≤30 字。
-- 先读教训表里现有的「- 经验：」行：和某条是同一个坑就填「同」（内容可留空），脚本给那条记一次；不重复新写。同一批同一个坑只写一条。
+ "经验": [{"类": "做法|事实", "内容": "先…，再…；不…", "场景": "什么时候该想起这条", "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>", "来源": "…",
+   "原话": "<纠正那句的 U 编号；不是用户纠正的写空串>", "错成": "<当时实际做成了什么样，≤40 字>", "对象": ["<这条挂的名字>"]}]
+""" + LESSON_WRITE_RULES + """- 先读教训表里现有的「- 经验：」行：和某条是同一个坑就填「同」（内容可留空），脚本给那条记一次；不重复新写。同一批同一个坑只写一条。
 - 来源同上（数据包原句用『』逐字抄，用户的话写 U 编号）。偶发网络错误、一次就改对的小报错、纯工具噪音不写；没有就写 []。
 """
 
@@ -1276,6 +1304,13 @@ def activate_block_candidate(key):
         pending["coverage"] = coverage
     elif head not in coverage["sources"]:
         coverage["sources"] = block_contract.freeze(REPO, coverage["sources"] + [head])["sources"]
+        # Main moved on since the candidate was saved. It is stale only if main touched the pages it rewrote;
+        # an unrelated commit landing mid-delivery must not throw a finished pass away (#2326 12-02 16:45).
+        base = git("merge-base", head, sha, cwd=REPO)
+        if base:
+            ours = set(git("diff", "--name-only", base, sha, cwd=REPO).split())
+            theirs = set(git("diff", "--name-only", base, head, cwd=REPO).split())
+            pending["advanced"] = bool(ours & theirs)
     merged = subprocess.run(["git", "merge-tree", "--write-tree", head, sha], cwd=REPO,
                             capture_output=True, text=True)
     if merged.returncode not in (0, 1):
@@ -1493,6 +1528,15 @@ def sync_work():
     replace_work(head)
 
 
+DELIVERY_WHY = ""  # #2326: why the last deliver() did not land, for the night's alert (was "model gave nothing")
+
+
+def not_delivered(msg):
+    global DELIVERY_WHY
+    DELIVERY_WHY = re.sub(r"^\s*(\(retry later\))?:?\s*", "", msg.split("NOT DELIVERED", 1)[-1])[:300]
+    log(msg)
+
+
 def deliver(label):
     """Cherry-pick WORK's new commit onto REPO. Returns True when it landed; else the files it conflicts on with
     commits REPO got while the pass ran (model_pass merges those in the same pass), or [] when it failed for
@@ -1509,19 +1553,19 @@ def deliver(label):
     busy = [n for n in ("CHERRY_PICK_HEAD", "MERGE_HEAD", "rebase-merge", "rebase-apply") if (gitdir / n).exists()]
     unmerged = sorted({l.split("\t", 1)[-1] for l in git("-c", "core.quotepath=off", "ls-files", "-u", cwd=REPO).splitlines()})
     if busy or unmerged:
-        log(f"{label} NOT DELIVERED (retry later): the wiki has an unfinished git operation, left untouched: "
+        not_delivered(f"{label} NOT DELIVERED (retry later): the wiki has an unfinished git operation, left untouched: "
             f"{', '.join(busy) or 'no operation'}; unmerged files: {', '.join(unmerged) or 'none'}")
         return []
     sha = git("rev-parse", "HEAD", cwd=WORK)
     coverage = block_contract.from_message(git("show", "-s", "--format=%B", sha, cwd=WORK))
     if coverage is None:
-        log(f"{label} NOT DELIVERED: candidate has no frozen block contract")
+        not_delivered(f"{label} NOT DELIVERED: candidate has no frozen block contract")
         return []
     errors = block_contract.check(REPO, coverage, block_contract.tree(REPO, sha), coverage.get("kind", "ingest"))
     if git("rev-parse", "HEAD", cwd=REPO) not in coverage["sources"]:
         errors.append("block coverage: delivery target advanced; resume the saved candidate against the new source")
     if errors:
-        log(f"{label} NOT DELIVERED: " + "\n".join(errors))
+        not_delivered(f"{label} NOT DELIVERED: " + "\n".join(errors))
         return []
     # uncommitted edits in REPO that are only what this commit (or lint's code wrap) would write anyway — a hand
     # `lint.py --wrap` left uncommitted while acceptance wrapped the same lines in WORK — are dropped, not blamed:
@@ -1542,23 +1586,48 @@ def deliver(label):
     # committed, 2026-11-03): set aside, pick, put back on top (log.md merges by union); if they don't go back
     # cleanly the pick is undone and they are restored untouched — retried on a later run, as before
     dirty = set(git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD", cwd=REPO).splitlines())
+    # #2326: a file someone staged (`git add`) and has not committed blocks the whole pick even when this commit
+    # never touches it ("your local changes would be overwritten by cherry-pick", exit 128; 75 times since 10-14,
+    # 12-04 03:25–08:08 every ingest batch and the night's reflection). Set those aside too.
+    staged = set(git("-c", "core.quotepath=off", "diff", "--cached", "--name-only", cwd=REPO).splitlines())
     held = sorted(dirty & set(git("-c", "core.quotepath=off", "diff-tree", "--no-commit-id", "--name-only", "-r",
-                                  sha, cwd=REPO).splitlines()))
+                                  sha, cwd=REPO).splitlines()) | staged)
     if held:
         before = git("rev-parse", "HEAD", cwd=REPO)
         git("stash", "push", "-q", "-m", f"ingest deliver {label}", "--", *held, cwd=REPO)
+
+    def unstash():
+        """Put the set-aside edits back; staged ones staged again (#2326), plain pop when the index can't be restored."""
+        r = subprocess.run(["git", "stash", "pop", "-q", "--index"], cwd=REPO, capture_output=True, text=True)
+        if r.returncode and f"ingest deliver {label}" in git("stash", "list", "-n", "1", cwd=REPO):
+            r = subprocess.run(["git", "stash", "pop", "-q"], cwd=REPO, capture_output=True, text=True)
+        return r
     picking.write_text(sha + "\n")
     # An accepted final piece may change no page; its durable progress is still a delivery.
     r = subprocess.run(["git", "cherry-pick", "--allow-empty", sha], cwd=REPO, capture_output=True, text=True)
     if held:
         if not r.returncode:
-            p = subprocess.run(["git", "stash", "pop", "-q"], cwd=REPO, capture_output=True, text=True)
+            p = unstash()
             if p.returncode:
-                git("checkout", "HEAD", "--", *held, cwd=REPO)
+                # Reset every path touched by the stash or cherry-pick before `--keep`: the commit may have
+                # deleted or renamed a stashed file, so `HEAD` can lack `held` paths and `stash pop` can leave
+                # conflicts or merged edits on rename/split targets outside `held`.
+                changed = sorted(set(held) | set(git("-c", "core.quotepath=off", "diff", "--name-only",
+                                                     before, "HEAD", cwd=REPO).splitlines()))
+                in_head = set(git("-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "HEAD",
+                                  "--", *changed, cwd=REPO).splitlines())
+                in_repo = [f for f in changed if f in in_head]
+                removed = [f for f in changed if f not in in_head]
+                if in_repo:
+                    git("checkout", "HEAD", "--", *in_repo, cwd=REPO)
+                if removed:
+                    git("rm", "-qf", "--ignore-unmatch", "--", *removed, cwd=REPO)
+                    for f in removed:
+                        (REPO / f).unlink(missing_ok=True)
                 git("reset", "-q", "--keep", before, cwd=REPO)
-                git("stash", "pop", "-q", cwd=REPO)
+                unstash()
                 picking.unlink()
-                log(f"{label} NOT DELIVERED (retry later): uncommitted edits in {', '.join(held)} don't merge back "
+                not_delivered(f"{label} NOT DELIVERED (retry later): uncommitted edits in {', '.join(held)} don't merge back "
                     f"over this commit; left as they were")
                 return []
             log(f"{label} note: delivered over uncommitted edits in {', '.join(held)}, kept on top")
@@ -1572,9 +1641,9 @@ def deliver(label):
         git("cherry-pick", "--abort", cwd=REPO)
     picking.unlink()
     if held:
-        git("stash", "pop", "-q", cwd=REPO)
+        unstash()
     if not files:
-        log(f"{label} NOT DELIVERED (retry later): {(r.stderr or r.stdout).strip()[-300:]}")
+        not_delivered(f"{label} NOT DELIVERED (retry later): {(r.stderr or r.stdout).strip()[-300:]}")
     return files
 
 
@@ -1912,11 +1981,16 @@ def round_remaining():
     return left
 
 
+_ROUND_WAIT_LOGGED = set()  # labels already logged "the rest waits" this process: callers retry every few s (#2246)
+
+
 def round_ready(label):
     left = round_remaining()
     if left is None or left >= ROUND_SECONDS:
         return True
-    log(f"{label}: {max(0, left):.0f} s left, less than one round ({ROUND_SECONDS} s); the rest waits")
+    if label not in _ROUND_WAIT_LOGGED:
+        _ROUND_WAIT_LOGGED.add(label)
+        log(f"{label}: {max(0, left):.0f} s left, less than one round ({ROUND_SECONDS} s); the rest waits")
     return False
 
 
@@ -2203,6 +2277,58 @@ def lint_errors():
     return "" if r.returncode == 0 else (r.stdout.strip() or r.stderr.strip()[-500:] or f"lint exit {r.returncode}")
 
 
+def free_ask(prompt):
+    """forum_rules.free_ask within this run's hard deadline (nightly caps it at stop_at): none after it, none, retries
+    included, running past it. A soft WIKI_STOP_AT alone still lets an admitted pass finish placing its threads."""
+    left = budget.remaining()
+    return forum_rules.free_ask(prompt, deadline=None if left is None else time.time() + left)
+
+
+def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
+    """落帖（用户 11-30「我们要搭好框架……要全量做完」）：这一轮改过的事实页所在主题里，没标注的楼落进帖。
+    links = invalidate.run(links=…) 交回的 [(页, 旧行原文, 推翻它的新行原文)]：新行接旧行的帖号，旧行是结论楼则新行接任结论。
+    没推翻的交 forum_rules.plan 在同主题已有帖里挑，拿不准进总览帖，新名字对象才开新帖；模型走免费号池（forum_rules.free_ask）。
+    主题还没分过帖的不在这里整主题分（一轮 ingest 不替整主题重标），留给 06:00 扫尾（forum_threads.py assign）。
+    出错只记日志：落帖不挡这一轮入库，没落上的行 06:00 扫尾再落。返回落过的主题数。"""
+    root = Path(root)
+    exists = lambda rel: (root / rel).is_file()
+
+    def one(topic):
+        if budget.exhausted():  # 12-01: 150 topics placed one by one ran 2 h past the night's deadline
+            log(f"forum {topic}: 到期限，留给 06:00 扫尾")
+            return False
+        try:
+            rels = forum_rules.topic_pages(root, topic)
+            pages = {r: (root / r).read_text(encoding="utf-8").split("\n") for r in rels}
+            if not forum_rules.threads(pages):
+                if forum_rules.untagged(pages):
+                    log(f"forum {topic}: 主题还没分帖，新行留给 06:00 扫尾")
+                return False
+            lk = []
+            for rel, old, new in links:
+                tag = forum_rules.parse(old)
+                if rel in pages and tag:
+                    k = next((i for i, line in enumerate(pages[rel]) if line.strip() == new.strip()), None)
+                    if k is not None:
+                        lk.append((rel, k, tag))
+            out, _ = forum_rules.plan(topic, pages, ask or free_ask, lk, mode="ingest", log=log)
+            for rel, ls in (out or {}).items():
+                if ls != pages[rel]:
+                    (root / rel).write_text("\n".join(ls), encoding="utf-8")
+            return out is not None
+        except Exception as e:  # noqa: BLE001 — 落帖不挡入库；06:00 扫尾兜底
+            log(f"forum {topic}: 落帖失败 {type(e).__name__}: {e}"[:300])
+            return False
+    # #2257 (12-02 15:05「为什么那么慢」): topics were placed one by one, ~10 s of model call each and up to 9 a batch
+    # (14:55–14:59 one batch spent 90 s here, 15:00–15:03 another 3 min). A topic's pages are its own (topic_pages),
+    # so topics run side by side, at most api_concurrency at once.
+    topics = list(forum_rules.group_topics(invalidate.changed(root, head), exists))
+    if len(topics) < 2:
+        return sum(one(t) for t in topics)
+    with ThreadPoolExecutor(min(len(topics), max(1, int(CFG["api_concurrency"])))) as pool:
+        return sum(pool.map(one, topics))
+
+
 def acceptance(sids=(), max_delete=None, kind="ingest", coverage=None):
     """Checks run() does itself, whatever the model claims: lint (A1), a log.md entry per session (A2),
     only wiki pages touched (R9), no old line lost (lossless), no mass deletion. Models never commit, so their work is exactly the
@@ -2214,7 +2340,7 @@ def acceptance(sids=(), max_delete=None, kind="ingest", coverage=None):
     # New formatting errors still fail new_lint_errors; existing ones stay baseline.
     git("add", "-AN")  # intent-to-add so new files show in the diff
     errs = [new_lint_errors(base)]
-    files = git("diff", "--name-only", base).split()
+    files = git("-c", "core.quotepath=off", "diff", "--name-only", base).splitlines()
     markers = [f for f in files if (WIKI / f).is_file() and f.endswith('.md')
                and CONFLICT_MARK.search((WIKI / f).read_text())]
     if markers:
@@ -2370,6 +2496,20 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     sync_work()
     key = block_contract.digest([label, kind, checkpoint])
     pending = activate_block_candidate(key)
+    if pending and apply and (pending.get("conflict") or pending.get("advanced")):
+        # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
+        # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
+        # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed
+        # candidates still carried 12-01's old outcome lines and were refused for block coverage. Keep the old
+        # candidate under a ref and run the pass fresh on current main.
+        old_sha = git("rev-parse", "refs/wiki-ingest/pending/" + key, cwd=REPO)
+        block_contract.git(REPO, "update-ref", f"refs/wiki-ingest/stale/{key}/{old_sha}", old_sha)
+        block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, old_sha)
+        log(f"{label}: saved candidate {old_sha[:9]} {'conflicts with' if pending.get('conflict') else 'predates'} main; "
+            f"kept as refs/wiki-ingest/stale/{key[:12]}…, "
+            "running fresh")
+        discard()
+        pending = None
     execution = dict(engine=name, model=None, effort=(effort or EFFORT) if name == "codex" else None)
     source = None
     if pending:
@@ -2473,7 +2613,12 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         log(f"{label} part {n}/{len(extra_contexts) + 1} ${c2:.3f}: {out[-400:]}")
     out = combined() if ok else out
 
-    asked = {}
+    asked, placed = {}, {}
+
+    def thread_ask(prompt):  # 落帖走免费号池；accept() 会跑多次（修正轮、合并后重验），同一份输入只问一次
+        if prompt not in placed:
+            placed[prompt] = free_ask(prompt)
+        return placed[prompt]
 
     def ask(prompt):  # 过时检测用这一轮自己的引擎；同一份输入（修正轮、合并后重验）只问一次
         if prompt not in asked:
@@ -2487,11 +2632,14 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         if error:
             return error
         # Pure structure changes do not ask a model to reinterpret old facts.
+        # Reviewed replacements bind the exact final tree: neither invalidate nor thread placement touches them.
         if kind != "restructure" and not coverage["plan"]["updates"]:
+            links = []
             try:
-                invalidate.run(WIKI, ask=ask, log=lambda m: log(f"{label} {m}"))
+                invalidate.run(WIKI, ask=ask, log=lambda m: log(f"{label} {m}"), links=links)
             except Exception as e:  # noqa: BLE001 — preserve the product's existing diagnostic behavior
                 log(f"{label} invalidate failed: {type(e).__name__}: {e}")
+            forum_place(WIKI, links, thread_ask, log=lambda m: log(f"{label} {m}"))
         return "\n".join(e for e in (acceptance(sids, max_delete, kind, coverage=coverage), check and check()) if e)
 
     def settle(answer):
@@ -2645,6 +2793,14 @@ def mirror(db):
         log(f"mirror FAILED (will retry next run): {e}")
 
 
+def _iso_datadir():
+    return wikiroot.load_datadir(Path(__file__).resolve().parents[2] / "gate")
+
+
+def _is_isolated_transcript(path, dd=None, iso=None):
+    return wikiroot.is_isolated_source(dd or _iso_datadir(), path.stem, path, iso=iso)
+
+
 def ready(db, only=None, closed=()):
     """Sessions with new content that are idle ≥ IDLE_MIN, closed (hook / queue: no need to wait), or still active but
     last ingested ≥ IDLE_MIN ago (first seen that long ago when never ingested): only the tail past the offset goes in,
@@ -2652,8 +2808,12 @@ def ready(db, only=None, closed=()):
     User 2026-10-22「半小时力度的总结到wiki」: an always-busy bot session never went idle, so it waited for hours."""
     done = {sid: (off, at) for sid, off, at in db.execute("select id, offset, at from ingested")}
     now = time.time()
+    dd = _iso_datadir()
+    iso = dd.isolator() if dd else None
     for p in transcripts(live=True).values():
         if only and p.stem != only:
+            continue
+        if _is_isolated_transcript(p, dd, iso=iso):
             continue
         st = p.stat()
         off, at = done.get(p.stem, (0, None))
@@ -2704,7 +2864,10 @@ def run(a, engines=None):
         lint_pass(db)
         dream(db, time.time() + NIGHT_BUDGET)
         return
-    delivery_pass(db, engines)
+    # openai route (#2246): delivery's agent pass (minutes) runs after the concurrent batches, not ahead of them
+    late_delivery = openai_route(engines)
+    if not late_delivery:
+        delivery_pass(db, engines)
     items = []
     # A bounded pending run must not consume closure hints for deferred sessions.
     pending = getattr(a, "pending", False) and not a.nightly
@@ -2735,7 +2898,9 @@ def run(a, engines=None):
         items.append(it)
     db.commit()
     if not items:
-        return  # nothing new: no model call
+        if late_delivery:
+            delivery_pass(db, engines)
+        return  # nothing new: no ingest call
     if os.environ.get("WIKI_NEWEST_FIRST") and not a.nightly:  # Source: #852 nightly drains old backlog.
         items.sort(key=lambda it: it["path"].stat().st_mtime, reverse=True)
     elif a.nightly:
@@ -2754,6 +2919,8 @@ def run(a, engines=None):
         return
     split_pass(db)
     ingest_batches(db, items, engines or [ENGINE, FALLBACK_ENGINE], pending=pending)
+    if late_delivery and not budget.stopped():
+        delivery_pass(db, engines)
 
 
 def session_chunk(it):
@@ -2787,6 +2954,13 @@ def is_claude(engine):
 
 
 def page_sha(page):
+    """The page's committed content: a split reads WORK at HEAD, so uncommitted edits in REPO are not its input.
+    Hashing the file on disk made every rejection's fingerprint (taken in WORK) disagree with the next run's
+    (taken in REPO), so an unchanged page was retried every 30 min (12-02: paper-trade.md had 4 uncommitted lines).
+    An untracked page has no HEAD blob: its own content is the only stable input."""
+    blob = git("rev-parse", f"HEAD:{page}")
+    if blob:
+        return blob
     f = WIKI / page
     return hashlib.sha256(f.read_bytes()).hexdigest() if f.exists() else None
 
@@ -2813,10 +2987,10 @@ def compress_check(pages):
     and headings included — is a whole line of the new log.md lines. Exempt only: a line still on the page word for
     word (moved), blank lines. Whole lines, not substrings: "X 已启用" → "X 已启用的说法有误" must log the old line."""
     errs = []
-    new = git("ls-files", "--others", "--exclude-standard").split()
+    new = git("-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard").splitlines()
     if new:
         errs.append(f"COMPRESS R2: new files {', '.join(new)} — no new pages; delete them")
-    extra = [f for f in git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD").split()
+    extra = [f for f in git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD").splitlines()
              if f not in pages and f != "log.md"]
     if extra:
         errs.append(f"COMPRESS R2: changed files outside the listed pages: {', '.join(extra)} — revert those edits")
@@ -2863,9 +3037,34 @@ def split_check(pages):
     if fam:
         out.append(f"SPLIT: family name(s): {', '.join(fam)} — a part may not be named <X>-… next to <X> (or <X> next "
                    "to <X>-…): the family merge would put it back; name parts by their subtopic")
-    return "\n".join(out)
+    return "\n".join(out + [x for x in [thread_whole(pages)] if x])
 
 
+def thread_whole(pages):
+    """SPLIT 整帖搬（用户 11-30「做梦那个也要改」，记忆论坛一帖一个对象）：拆之前只在一页上的帖（HEAD 里看），
+    拆完还得只在一页上（原页目录、split_home 里找）。帖编号、标注语法见 forum_rules。返回违规说明，"" = 过。"""
+    before = {}
+    for p in pages:
+        for ln in git("show", f"HEAD:{p}").split("\n"):
+            t = forum_rules.parse(ln)
+            if t:
+                before.setdefault(t.tid, set()).add(p)
+    want = {tid for tid, ps in before.items() if len(ps) == 1}
+    if not want:
+        return ""
+    where = {}
+    for d in sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages}):
+        for f in sorted((WIKI / d).glob("*.md")) if (WIKI / d).is_dir() else []:
+            rel = f.relative_to(WIKI).as_posix()
+            for ln in f.read_text(encoding="utf-8", errors="replace").split("\n"):
+                t = forum_rules.parse(ln)
+                if t and t.tid in want:
+                    where.setdefault(t.tid, set()).add(rel)
+    bad = sorted((tid, sorted(ps)) for tid, ps in where.items() if len(ps) > 1)
+    if not bad:
+        return ""
+    return ("SPLIT: thread(s) cut across pages: " + "; ".join(f"{tid} → {', '.join(ps)}" for tid, ps in bad[:5])
+            + " — move whole threads: every line tagged with one 帖 id goes to the same page")
 
 
 def no_new_pages():
@@ -2907,7 +3106,7 @@ def split_pass(db, at=SPLIT_AT):
     if not round_ready("split"):
         return
     sync_work()
-    family_pass()
+    family_pass(db)
     done = dict(db.execute("select page, sha from restructured"))
     # first a full README is split into subdomains, so the pages below find free slots in their new READMEs
     # recomputed after every split: a full child README a parent's split moved is split at its new path, this run
@@ -2974,7 +3173,8 @@ def split_pass(db, at=SPLIT_AT):
         log(f"split: {p} sits in a full README at MAX_DEPTH {MAX_DEPTH} → move lines into its directory's pages ({SPLIT_ENGINE})")
         sync_work()
         res = model_pass("split-full", SOP_SPLIT_FULL + "\n" + line + "\n同目录各页余量：\n" + sibling_room(p),
-                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure", check=no_new_pages)
+                         engine=SPLIT_ENGINE, max_delete=MAX_NET_DELETE * 3, kind="restructure",
+                         check=lambda: "\n".join(x for x in (no_new_pages(), thread_whole([p])) if x))
         remember(db, [p], res)
 
 
@@ -3032,12 +3232,11 @@ def apply_groups(d, answer, st):
     st["moved"] = {}
     lines = st["lines"]
     target = {LINK.search(l).group(1) if LINK.search(l) else None: l for l in lines}
-    m = re.search(r"\{.*\}", answer, re.S)
     try:
-        groups = json.loads(m.group(0))["subdomains"] if m else None
+        groups = llmjson.loads(answer or "")["subdomains"]
         groups = [(g["name"], g["desc"], g["pages"]) for g in groups]
-    except (ValueError, KeyError, TypeError, IndexError):
-        return 'SPLIT-DOMAIN: the answer is not the JSON asked for: {"subdomains": [{"name", "desc", "pages"}]}'
+    except (ValueError, KeyError, TypeError, IndexError) as e:
+        return f'SPLIT-DOMAIN: the answer is not the JSON asked for ({e}): {{"subdomains": [{{"name", "desc", "pages"}}]}}'
     # types before anything hashes them (code review 2026-10-18 A: a dict in pages crashed the whole run)
     if not all(isinstance(n, str) and isinstance(s, str) and isinstance(ps, list) and all(isinstance(p, str) for p in ps)
                for n, s, ps in groups):
@@ -3295,6 +3494,52 @@ def api_json(prompt, schema, label):
     return ok, out, not ok and codex_retry.provider_unavailable(status)
 
 
+def api_send(schema, sub):
+    """schema_ask's send() for the openai route; a refused call raises RouteFailed((error, route_down))."""
+    def send(text):
+        ok, out, down = api_json(text, schema, sub)
+        if not ok:
+            raise RouteFailed((out, down))
+        return out
+    return send
+
+
+class RouteFailed(Exception):
+    """schema_ask's send(): the route itself failed (not the answer's shape); .out is what the caller records."""
+    def __init__(self, out):
+        super().__init__(str(out)[:200])
+        self.out = out
+
+
+def schema_ask(sub, prompt, schema, send):
+    """#2326: one structured call through llmjson.ask (the shared re-ask): an answer that is not JSON or does not
+    match `schema` goes back once with the error; still wrong, the items that are valid are kept (propose.prune)
+    and only the bad ones dropped. Before, a missing key in one fact raised in propose.validate, read as a script
+    error (CRASHED), and rolled back the whole batch of 3–9 sessions (12-02..12-04, 3 of 142 DeepSeek calls).
+    send(prompt) -> answer text, or raises RouteFailed. Returns (value, None) or (None, failure)."""
+    def one(messages):
+        text = messages[0]["content"]
+        for answer, fix in zip(messages[1::2], messages[2::2]):
+            text += f"\n\n你上一次的回答：\n{answer['content']}\n\n{fix['content']}"
+        return send(text)
+    try:
+        return llmjson.ask(prompt, label=sub, parse=lambda raw: propose.validate(llmjson.loads(raw, want=None), schema),
+                           send=one, system=None, tries=2, limit=0, log=log), None
+    except RouteFailed as e:
+        return None, e.out
+    except llmjson.Failed as e:
+        saved = PROPOSE_DIR / "rejected" / f"{time.strftime('%Y%m%d-%H%M%S')}-{sub.replace(' ', '_')}.txt"
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        saved.write_text("\n".join(e.errors) + "\n\n" + (e.raw or ""), encoding="utf-8")
+        try:
+            value, dropped = propose.prune(llmjson.loads(e.raw, want=None), schema)
+        except ValueError as bad:
+            return None, f"answer unusable after one re-ask: {bad} (raw kept in {saved})"
+        log(f"{sub}: still invalid after one re-ask; kept the valid part, dropped {len(dropped)}: "
+            f"{'; '.join(dropped)[:300]} (raw kept in {saved})")
+        return value, None
+
+
 # Devin CLI refusals that hold for every model of the account. Source: #931 measurement 2026-11-21 — eight
 # concurrent free-model sessions got "Reached request rate limit ... reset in N seconds", and while it lasted
 # adaptive, a paid lightning model and claude-opus-5-5-low were refused with the same line (account-wide, ~1 min).
@@ -3417,17 +3662,15 @@ class Prefetch:
         failed = []
 
         def call(prompt, schema, sub):
-            ok, out, down = api_json(prompt, schema, sub)
-            if ok:
-                try:
-                    return json.loads(out)
-                except ValueError:
-                    out, down = f"not JSON: {out[:300]}", False
-            failed.append((out, down))
-            return None
+            got, err = schema_ask(sub, prompt, schema, api_send(schema, sub))
+            if got is None:
+                failed.append(err if isinstance(err, tuple) else (err, False))
+            return got
         try:
-            got = propose.prepare(REPO, text, role_rules(sources, text)[1], call, label,
-                                  cache=PROPOSE_DIR / "facts")
+            rules = role_rules(sources, text)[1]
+            got = propose.prepare(REPO, text, rules, call, label, cache=PROPOSE_DIR / "facts")
+            if got is not None and not self.stopped:  # #2257: the fix round too, off the serial loop
+                got = propose.prefix(REPO, got, rules, call, label, log=lambda msg: log(f"{label} {msg}"))
         except (HouseholdError, discord_said.Unavailable):
             raise  # source failures retain their type through Future.result(); never try another writing route
         except Exception as e:  # noqa: BLE001 — propose_pass raises it again as its own script error
@@ -3456,12 +3699,57 @@ class Prefetch:
 PREFETCH = None  # set by ingest_batches while the openai engine ingests
 
 
+def history_edits(root, before):
+    """[(page, old block, new block)]: blocks invalidate.run shortened by moving a superseded sub-line to the same
+    page's 「## 历史」 (to_history keeps every line on the page). block_contract.scripted_moves registers them as program
+    edits; unregistered, the parent block read as lost and the batch was rejected (#2246, 12-02 14:25)."""
+    out = []
+    for rel, old_text in before.items():
+        new_text = (root / rel).read_text(encoding="utf-8")
+        if new_text == old_text:
+            continue
+        old_b, new_b = block_contract.blocks(rel, old_text), block_contract.blocks(rel, new_text)
+        olds = {(b["section"], b["text"]) for b in old_b}
+        news = {(b["section"], b["text"]) for b in new_b}
+        fresh = [b for b in new_b if (b["section"], b["text"]) not in olds]
+        for g in (b for b in old_b if (b["section"], b["text"]) not in news):
+            lines = [l.strip() for l in g["text"].splitlines() if l.strip()]
+            for f in fresh:
+                kept = [l.strip() for l in f["text"].splitlines() if l.strip()]
+                if f["section"] == g["section"] and kept and kept[0] == lines[0] and set(kept) < set(lines):
+                    out.append((rel, g["text"], f["text"]))
+                    fresh.remove(f)
+                    break
+    return out
+
+
+def catch_up(label):
+    """#2257: someone committed to the wiki while this pass ran (12-02 15:18 a reads page landed mid-pass). The
+    coverage is frozen from REPO's HEAD, which WORK never saw, so every block of that commit read as lost, the batch
+    was rejected and fell through to the agentic engine (minutes). Carry this pass's edits onto the new HEAD; if they
+    do not apply cleanly, put WORK back exactly as it was (the old outcome)."""
+    head, base = git("rev-parse", "HEAD", cwd=REPO), git("rev-parse", "HEAD", cwd=WORK)
+    if not head or head == base:
+        return
+    git("add", "-A", cwd=WORK)
+    patch = subprocess.run(["git", "diff", "--cached", "--binary", base], cwd=WORK, capture_output=True).stdout
+    git("reset", "-q", "--hard", head, cwd=WORK)
+    r = subprocess.run(["git", "apply", "--index", "--3way", "-"], cwd=WORK, input=patch, capture_output=True)
+    if r.returncode == 0 and not git("ls-files", "-u", cwd=WORK):
+        log(f"{label} note: wiki moved during the pass ({base[:8]}→{head[:8]}); this pass's edits carried onto it")
+        return
+    git("reset", "-q", "--hard", base, cwd=WORK)
+    subprocess.run(["git", "apply", "--index", "-"], cwd=WORK, input=patch, capture_output=True, check=True)
+    log(f"{label} note: wiki moved during the pass ({base[:8]}→{head[:8]}) and this pass's edits clash with it: "
+        f"{r.stderr.decode(errors='replace')[:200]}")
+
+
 def propose_pass(label, it, text, sids, sources, engine):
     """Ingest one batch through propose.py: two tool-less calls, the script
     searches, writes, then the same acceptance (lint, lossless, log, quotes) and delivery as _one_pass. Replaces the
     agentic pass whose every tool step re-read the whole context and whose rejections re-ran the same input.
     Returns like model_pass; a delivery conflict is retried on a later run from the accepted offset (cheap now)."""
-    global WIKI, LAST_ENGINE, LAST_REJECTED, CRASHED, ROUTE_DOWN, OUT_OF_TIME
+    global WIKI, LAST_ENGINE, LAST_REJECTED, CRASHED, ROUTE_DOWN, OUT_OF_TIME, BLOCK_PENDING
     LAST_REJECTED, CRASHED = False, ""
     if budget.exhausted():
         return False
@@ -3470,17 +3758,20 @@ def propose_pass(label, it, text, sids, sources, engine):
     sync_work()
     propose_dir()
     failed = []
+    # #2246: deliver() takes only a commit that carries its frozen block contract (#1853, 11-24); this pass committed
+    # a bare label, so every batch it wrote ended NOT DELIVERED and fell through to the next, agentic engine (12-02
+    # 13:42 the first openai batch). Freeze the sources before writing, like restate()/restructure() do.
+    coverage = None  # frozen from REPO's HEAD once there is something to accept (REPO is not written meanwhile)
+    history_moves = []  # invalidate's in-place block edits (a sub-line moved to the page's 「## 历史」)
 
     def call(prompt, schema, sub):
         global LAST_ENGINE, ROUTE_DOWN, OUT_OF_TIME
         if name == "openai":
-            ok, out, down = api_json(prompt, schema, sub)
-            if ok:
-                try:
-                    LAST_ENGINE = f"openai:{CFG['api_model']}"
-                    return json.loads(out)
-                except ValueError:
-                    out = f"not JSON: {out[:300]}"
+            got, err = schema_ask(sub, prompt, schema, api_send(schema, sub))
+            if got is not None:
+                LAST_ENGINE = f"openai:{CFG['api_model']}"
+                return got
+            out, down = err if isinstance(err, tuple) else (err, False)
             ROUTE_DOWN, OUT_OF_TIME = ROUTE_DOWN or down, OUT_OF_TIME or out_of_time(out)
             failed.append(out)
             return None
@@ -3495,14 +3786,19 @@ def propose_pass(label, it, text, sids, sources, engine):
             return None
         # Source: measured 2026-11-20 over 110 tool-less proposal calls: median 29 s, longest 97 s. The session itself
         # is bounded by the run's deadline; each call only needs room for one such call.
-        ok, out, _, _, model = codex_retry.run(lambda m, _tid: codex_json(prompt, schema, sub, m, effort), CODEX_CHAIN,
-                                               budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"))
-        if ok:
-            try:
-                LAST_ENGINE = f"codex:{model}"
-                return json.loads(out)
-            except ValueError:
-                out = f"not JSON: {out[:300]}"
+        used = []
+
+        def send(text):
+            ok, out, _, _, model = codex_retry.run(lambda m, _tid: codex_json(text, schema, sub, m, effort),
+                                                   CODEX_CHAIN, budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"))
+            if not ok:
+                raise RouteFailed(out)
+            used.append(model)
+            return out
+        got, out = schema_ask(sub, prompt, schema, send)
+        if got is not None:
+            LAST_ENGINE = f"codex:{used[-1]}"
+            return got
         if getattr(out, "provider_down", False):
             ROUTE_DOWN = True  # source: #906 only global failures stop the run uncounted
         failed.append(out)
@@ -3531,13 +3827,24 @@ def propose_pass(label, it, text, sids, sources, engine):
                 return json.dumps(answer)
             order = {lossless.norm(line): min(op["facts"]) for op, _ in plan.done
                      for line in plan.quoted(op, op["lines"])}
-            invalidate.run(WORK, ask=ask, log=lambda msg: log(f"{label} {msg}"), order=order)
+            links = []
+            before = {rel: (WORK / rel).read_text(encoding="utf-8") for rel in invalidate.changed(WORK)}
+            invalidate.run(WORK, ask=ask, log=lambda msg: log(f"{label} {msg}"), order=order, links=links)
+            history_moves.extend(history_edits(WORK, before))
+            forum_place(WORK, links, log=lambda msg: log(f"{label} {msg}"))
         summary = None if failed else propose.ingest(WORK, text, it["id"][:8], it["date"], rules, call, label, prepared,
                                                      cache=PROPOSE_DIR / "facts",
                                                      sessions=it.get("_sessions"), finish=finish,
                                                      log=lambda msg: log(f"{label} {msg}"))
+        if summary is not None:
+            catch_up(label)
+            coverage = dict(block_contract.freeze(REPO, ["HEAD"]), kind="ingest")
+            # the program's own relocations (forum placement, invalidate's moves to 「## 历史」) are declared, not
+            # read as lost blocks (12-02 14:25: a superseded sub-line moved to 历史 rejected the whole batch)
+            coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WORK),
+                                                             edits=history_moves)
         errs = "" if summary is None else "\n".join(
-            e for e in (acceptance(sids, MAX_NET_DELETE, "ingest"), page_checks(label, sources)) if e)
+            e for e in (acceptance(sids, MAX_NET_DELETE, "ingest", coverage=coverage), page_checks(label, sources)) if e)
     except Exception as e:  # noqa: BLE001 — a script error fails this pass like model_pass does, not the run
         CRASHED = f"{type(e).__name__}: {e}"[:300]
         log(f"{label} CRASHED (script error, counted as a failed pass): {CRASHED}\n{traceback.format_exc().rstrip()}")
@@ -3553,8 +3860,16 @@ def propose_pass(label, it, text, sids, sources, engine):
     git("add", "-A")
     if not git("status", "--porcelain"):
         return True
-    git("commit", "-qm", label)
-    return "changed" if deliver(label) is True else False
+    key = block_contract.digest([label, "propose", sids])
+    sha = save_block_candidate(label, coverage, key, "deliver", None)
+    if deliver(label) is True:
+        block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, sha)
+        return "changed"
+    # accepted but not landed (main moved, someone's edits): redo this batch on a later run, not through the next
+    # engine now — another engine would rewrite what was already accepted (12-02 13:42: openai → dsh, minutes wasted)
+    BLOCK_PENDING = True
+    log(f"{label} PENDING: delivery did not land; candidate {sha}; offsets unchanged")
+    return False
 
 
 def openai_route(engines):
@@ -3599,7 +3914,8 @@ def _ingest_batches(db, batches, engines, pending):
         retained = 0
         res, quota_hit, CRASHED, ROUTE_DOWN, OUT_OF_TIME, BLOCK_PENDING = False, False, "", False, False, False
         REJECT_REASONS.clear()
-        cands = candidates_note(text)
+        # #2257: a whole-wiki search (17.6 s measured 12-02 15:10) the tool-less engines never read; agentic ones only
+        cands = None
         checkpoint = []
         for it in {it["id"]: it for it, _ in batch}.values():
             start = (db.execute("select offset from ingested where id=?", (it["id"],)).fetchone() or [0])[0]
@@ -3621,12 +3937,15 @@ def _ingest_batches(db, batches, engines, pending):
                     REJECT_REASONS.append(str(exc))
                     break  # unreadable evidence cannot become readable by switching writing engines
             else:
+                cands = candidates_note(text) if cands is None else cands
                 prompt = (SOP_INGEST if family(engine) in SOP_ENGINES else INGEST) + cands
                 res = model_pass(label, prompt, context=text, engine=engine, sids=sids, max_delete=MAX_NET_DELETE,
                                  check=lambda: page_checks(label, sources), checkpoint=checkpoint)
             if res or CRASHED or ROUTE_DOWN or OUT_OF_TIME or BLOCK_PENDING:  # an outage or the deadline: no expensive fallback
                 break
         crashed = CRASHED
+        if res and CFG["episodes"]:
+            episodes_pass(batch)
         db.execute("create table if not exists meta(key text primary key, value text)")
         if res:
             db.execute("delete from meta where key='route_down'")  # the route served a batch: the outage streak ends
@@ -3644,7 +3963,7 @@ def _ingest_batches(db, batches, engines, pending):
                     db.execute("insert or replace into reviewed values (?,?,?)", (it["id"], it["end"], time.time()))
         elif BLOCK_PENDING:
             log(f"{label}: candidate waiting for review or delivery; offsets and failure count unchanged")
-        elif budget.exhausted() or OUT_OF_TIME:
+        elif (budget.exhausted() or OUT_OF_TIME) and not REJECT_REASONS:
             log(f"{label}: job deadline reached; checkpoint retained, not counted as a model failure")
             db.commit()
             break
@@ -3662,6 +3981,11 @@ def _ingest_batches(db, batches, engines, pending):
             db.commit()
             break
         else:
+            # #2246: a batch the checks rejected and whose fix round then found no time is a failed batch, not only
+            # the deadline. Uncounted, it stayed first in the queue (12-01 15:35 → 12-02 08:17, 9 runs) and every
+            # session behind it waited (165 by 12-02 09:13); counted, MAX_FAILS/SELF_FIX_STREAK set it aside.
+            if budget.exhausted() or OUT_OF_TIME:
+                log(f"{label}: rejected, then the job deadline left no fix round; counted as a failed batch")
             for it in {it["id"]: it for it, _ in batch}.values():
                 n = failures(db, it["id"]) + 1
                 db.execute("insert or replace into fails (id, n, offset) values (?,?,"
@@ -3682,12 +4006,23 @@ def _ingest_batches(db, batches, engines, pending):
                 REJECT_REASONS.clear()
             reject_streaks(db, ids)
         db.commit()
+        if not res and REJECT_REASONS and (budget.exhausted() or OUT_OF_TIME):
+            break  # counted above; no time is left for the next batch either
         # run() keeps a pending round of the other routes to one session, but an oversized session still splits
         # into several batches here: stop after the first so each round's cost stays one batch. The openai route
         # takes several batches per round.
         if (pending and not openai_route(engines)) or \
                 (not res and any(len(session_chunk(it)) > MAX_CHARS for it, _ in batch)):
             return  # never skip ahead within an unfinished record
+
+
+def episodes_pass(batch):
+    """#2428 存来龙去脉：这一批整理已交进 REPO，再把每段会话写成情节行（episodes.py），单独提交。走 free_ask 那条路由；
+    不通或回答不合格只跳过，整理不算失败。"""
+    items = [{**it, "text": re.sub(r"\A=== SESSION [^\n]*\n", "", piece)} for it, piece in batch]
+    files = episodes.run(REPO, items, free_ask, log)
+    if files and (REPO / ".git").exists():
+        commit_pages("ingest: 来龙去脉 " + ", ".join(dict.fromkeys(it["id"][:8] for it in items)), files)
 
 
 def day_commits(sids, since):
@@ -3915,6 +4250,20 @@ def heard(msgs):
     return [t for m in msgs for t in dict.fromkeys((flat(m), *(flat(l) for l in m.splitlines() if l.strip()))) if t]
 
 
+SESSION_CHANNEL = re.compile(r"\bchat_id=(\d{15,21})\b|\bdiscord:(\d{15,21})\b")
+
+
+def session_channels(p):
+    """The Discord channel ids a bridged session names: its bridge headers' chat_id=…, and discord:<id> (a handoff's
+    chat channel, where the quoted user words were said). None (read every channel) when it names none (#2246)."""
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    ids = list(dict.fromkeys(a or b for a, b in SESSION_CHANNEL.findall(text)))
+    return ids or None
+
+
 def user_texts(p, strict=False):
     """The USER/USER→ lines of one session, normalized, one per message line; unreadable: none, so its quotes count
     as misquotes."""
@@ -3928,7 +4277,11 @@ def user_texts(p, strict=False):
             # a day before its first turn: the message that started it may have waited behind a turn, across
             # midnight too (the old local-midnight bound missed 23:59 → 00:00); one day is that bound's widest
             lo = min(ts) - QUOTE_LEAD
-            return heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict))
+            only = session_channels(p)
+            got = heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict, only=only))
+            # its own channels deleted (a closed workspace thread, 12-02 13:50 061c86db) or silent: read every channel
+            # as before, rather than calling the session's words unreadable
+            return got if got or only is None else heard(m.text for m in discord_words(lo, max(ts) + 1, strict=strict))
         return heard(dialog(p, 0)["said"])
     except HouseholdError as e:
         if strict:
@@ -3972,7 +4325,9 @@ def claim_msgs(added, old_text, sessions, said=None):
     old = flat(old_text())
     bad, every = [], None
     for l in added:
-        if not l.strip() or PTR.fullmatch(l) or flat(l) in old:
+        # a forum thread tag the placement just appended (<!-- 帖 …·N楼 -->) does not make an old line new: compare
+        # the facts like block_contract.key (12-02 14:36: a superseded line moved to 历史 and tagged, read as new)
+        if not l.strip() or PTR.fullmatch(l) or flat(block_contract.key(l)) in old:
             continue
         quotes = quotes_on(l)
         if not quotes:
@@ -4054,9 +4409,10 @@ def review(db, deadline):
         except sqlite3.Error as e:
             log(f"review: can't read {host}: {e}")
     items = []
+    dd = _iso_datadir()
     for sid, end in spans:
         start, p = done.get(sid, 0), paths.get(sid)
-        if p is None or end <= start:
+        if p is None or end <= start or _is_isolated_transcript(p, dd):
             continue
         try:
             it = extract(p, start, end)
@@ -4115,6 +4471,7 @@ def restate_pass():
         ok, summary, _ = ((True, "resumed candidate", []) if pending else
                           restate.restate(WIKI, commit=True, label=label,
                                           ask=lambda prompt: json.dumps(profile_ask(prompt), ensure_ascii=False),
+                                          thread_ask=free_ask,  # 按帖修：免费号池（用户 11-30）
                                           log=lambda m: log(f"{label}: {m}")))
     except Exception as e:
         log(f"{label} failed: {type(e).__name__}: {e}")
@@ -4152,14 +4509,45 @@ def nightly(a):
     if left is not None:
         deadline = min(deadline, time.time() + left)
     log(f"nightly: shared stop_at={os.environ['WIKI_STOP_AT']} scheduler={os.environ.get('CC_JOB_DEADLINE', '')}")
+    # The night's deadline is also every model call's hard limit (budget.run, codex_retry admission, free_ask), not only
+    # a check between batches: 12-01 a review fix round admitted at 07:31 placed forum threads until 10:25 (stop_at 08:21).
+    with budget.cap(deadline):
+        night_stages(a, deadline)
+    log(f"nightly: ended stopped={budget.stopped()}")
+
+
+def night_stages(a, deadline):
+    """The night's steps; afterwards the scold count's outcome feeds scold_watch (a stage that never ran counts too)."""
+    scold = {"ok": False, "why": "没跑到挨骂计数这一步（前面的步骤用完了当晚时间或路由断了）"}
+    try:
+        _night_steps(a, deadline, scold)
+    finally:
+        scold_watch(scold)
+
+
+def _night_steps(a, deadline, scold):
+    def stage(name):  # no new stage once the deadline is reached; what is left runs the next night
+        stopped = budget.stopped()
+        log(f"nightly: stage={name} stopped={stopped}")
+        return not stopped
+
     log("nightly: stage=ingest")
     run(a, engines=[NIGHT_ENGINE])
     if ROUTE_DOWN:
         return  # the outage ends this round, including paid maintenance
-    log(f"nightly: stage=split stopped={budget.stopped()}")
+    if not stage("split"):
+        return
     split_pass(state())
-    log(f"nightly: stage=dream stopped={budget.stopped()}")
+    if not stage("dream"):
+        return
     dream(state(), deadline)  # before review: review backlog can eat the whole budget
+    # The scold count runs right after dream, whose reflect() fills SCOLD_INPUT: after review (#2051 merge, 11-27) it
+    # found the night's budget gone three nights out of three (11-28, 12-01, 12-03 stage=scold stopped=True), and
+    # rules/scold-counts.tsv kept only its header (#2287).
+    if not stage("scold"):
+        scold["why"] = "dream 用完了当晚时间，挨骂计数没开跑"
+        return
+    scold.update(scold_pass() or {})
     data_dir = bridge_data_dir()
     import manuals
     role = manuals.role_project(REPO, data_dir)
@@ -4173,15 +4561,15 @@ def nightly(a):
         manuals.LINKS = []
         manuals.PENDING = data_dir / "skills" / "pending" / role
         manuals.ROLE = role
-    log(f"nightly: stage=manuals stopped={budget.stopped()}")
+    if not stage("manuals"):
+        return
     manuals.run(deadline=deadline, ask_fn=profile_ask, transcripts=ROOT)
-    log(f"nightly: stage=review stopped={budget.stopped()}")
+    if not stage("review"):
+        return
     review(state(), deadline)
-    log(f"nightly: stage=scold stopped={budget.stopped()}")
-    scold_pass()
-    log(f"nightly: stage=restate stopped={budget.stopped()}")
+    if not stage("restate"):
+        return
     restate_pass()  # last: whatever budget is left; a skipped night just runs it the next night
-    log(f"nightly: ended stopped={budget.stopped()}")
 
 
 def lint_pass(db):
@@ -4192,6 +4580,21 @@ def lint_pass(db):
     if model_pass("lint", prompt, engine=LINT_ENGINE, max_delete=MAX_NET_DELETE * 3):
         db.execute("insert or replace into ingested values ('__lint__', 0, ?)", (time.time(),))
         db.commit()
+    forum_lint()
+
+
+def forum_lint():
+    """周 lint 的记忆论坛四项（lint.forum_warns：每行有帖、帖大小、一帖一结论、标题）：只记日志不拦（回填没跑完前大半主题没帖，
+    见 lint.FORUM_KINDS 旁的说明）；修是 06:00 扫尾和夜里 restate 修帖的事，不交 lint 模型手改标注。"""
+    try:
+        warns = lint.forum_warns(WIKI)
+    except Exception as e:  # noqa: BLE001 — 周检只是报数，坏了不挡 lint
+        log(f"lint forum: {type(e).__name__}: {e}")
+        return []
+    n = lint.forum_summary(warns)
+    log("lint forum (warn only): " + ", ".join(f"{k} {v}" for k, v in n.items())
+        + (f"; e.g. {warns[0][:200]}" if warns else ""))
+    return warns
 
 
 def dialog(path, offset, after=0, before=0, citations=None):
@@ -4275,7 +4678,7 @@ def misquotes(said, base="HEAD", pages=(DREAM_PAGES,), citations=None):
     # a quote already on the pages at `base` was checked the night it was added: a rewrapped or moved line, or one
     # the budget step shortened, is not a new claim (structured dream rewrites lines it didn't author)
     olds = set()
-    for f in git("ls-files", "--", *pages).splitlines():  # ls-tree ignores the :(glob) pathspec magic
+    for f in git("-c", "core.quotepath=off", "ls-files", "--", *pages).splitlines():  # ls-tree ignores the :(glob) pathspec magic
         olds |= {(m["sid"], m["quote"]) for m in HAND_CITE.finditer(git("show", f"{base}:{f}"))}
     for line in diff.splitlines():
         if not line.startswith("+") or line.startswith("+++"):
@@ -4318,7 +4721,7 @@ def misquotes(said, base="HEAD", pages=(DREAM_PAGES,), citations=None):
 def added_diff(base, pages):
     """`git diff --unified=0 base` of `pages` (pathspecs), pages created in this pass included."""
     git("add", "-N", "--", *pages)  # a page just created is untracked: without this the diff is empty
-    diff = git("diff", "--unified=0", base, "--", *pages)
+    diff = git("-c", "core.quotepath=off", "diff", "--unified=0", base, "--", *pages)
     git("reset", "-q", "--", *pages)
     return diff
 
@@ -4430,7 +4833,7 @@ def pack_misquotes(pack, base="HEAD", logical=RENDERED, drop=None):
     # A page split may move older verified sections verbatim. Those are preservation, not new claims about today.
     # git ls-tree refuses :(glob) pathspecs (fatal, empty stdout): the exemption below never had any old page and
     # every re-wrapped old line reverted the night (10-29 … 11-02, five nights). Filter the names here instead.
-    old_files = [p for p in git("ls-tree", "-r", "--name-only", base).splitlines()
+    old_files = [p for p in git("-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", base).splitlines()
                  if fnmatch.fnmatch(p.rsplit("/", 1)[-1], REFLECT_GLOB) or fnmatch.fnmatch(p.rsplit("/", 1)[-1], DREAM_GLOB)]
     old_pages = [git("show", f"{base}:{p}") for p in old_files]
     old_lines = {l.strip() for t in old_pages for l in t.splitlines()}
@@ -4481,7 +4884,7 @@ def reflect_check(pack, said, known, day):
     errs = [pack_misquotes(pack), misquotes(said, pages=(REFLECT_PAGES, DREAM_PAGES)), dream_counts(known)]
     # R5 is enforced, not merely requested: the generic acceptance guard permits any .md page.
     changed = set(git("-c", "core.quotepath=off", "diff", "--name-only", "HEAD").splitlines())
-    changed.update(git("ls-files", "--others", "--exclude-standard").splitlines())
+    changed.update(git("-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard").splitlines())
     owners = reflect_files() + dream_files()
     allowed = {"MEMORY.md", "log.md"} | {str(p.relative_to(WIKI).parent / "README.md") for p in owners}
     outside = [p for p in changed if Path(p).name not in (REFLECT_NAME, "rule-candidates.md")
@@ -4557,6 +4960,72 @@ def reflect_batches(text, limit=MAX_CHARS):
             for n, c in enumerate(chunks, 1)]
 
 
+def reflect_once(db, deadline, day=None):
+    """(result, why): one reflect() and, on failure, its real reason (#2326: every failure used to say 「模型没交出结果，
+    或今晚预算已用完」; 12-04 the answer was written and git refused the commit, which no rerun of the model fixes)."""
+    global DELIVERY_WHY
+    mark, DELIVERY_WHY = len(REJECT_REASONS), ""
+    try:
+        res = reflect(db, deadline, day)
+    except Exception as e:  # e.g. daypack's FileNotFoundError/ValueError: a failed reflection, the night goes on
+        log(f"reflect failed: {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
+        return False, f"脚本出错 {type(e).__name__}: {e}"
+    if res:
+        return res, ""
+    if REJECT_REASONS[mark:]:
+        return res, "检查没过：" + REJECT_REASONS[-1]
+    if DELIVERY_WHY:
+        return res, "反思已写好，提交进 wiki 时被挡住：" + DELIVERY_WHY
+    if time.time() > deadline:
+        return res, "今晚的时间用完了"
+    return res, f"模型没交出结果（日志 {LOG} 里 reflect 开头的行）"
+
+
+REFLECT_CATCH_UP_TRIES = 3  # a missed day redone on 3 nights and still failing is left to the alert (and --reflect-day)
+
+
+def reflect_catch_up(db, deadline):
+    """#2326: redo the days earlier nights failed to reflect (table reflect_missed), oldest first, before tonight's."""
+    db.execute("create table if not exists reflect_missed(day text primary key, tries integer)")
+    changed = False
+    today = time.strftime("%Y-%m-%d")
+    for day, tries in db.execute("select day, tries from reflect_missed where day < ? order by day", (today,)).fetchall():
+        if time.time() > deadline:
+            break
+        res, why = reflect_once(db, deadline, day)
+        changed |= res == "changed"
+        if res:
+            db.execute("delete from reflect_missed where day=?", (day,))
+            db.commit()
+            log(f"reflect {day}: missed day caught up")
+            continue
+        tries += 1
+        if tries >= REFLECT_CATCH_UP_TRIES:
+            db.execute("delete from reflect_missed where day=?", (day,))
+            alert(db, [f"reflect-missed:{day}"], f"夜间反思 {day} 补了 {tries} 晚仍没写进去，最后卡在：{why[:300]}。"
+                                                 f"不再自动补，要补跑 ingest.py --reflect-day {day}。")
+        else:
+            db.execute("update reflect_missed set tries=? where day=?", (tries, day))
+        db.commit()
+    return changed
+
+
+def reflect_days(days):
+    """--reflect-day: the given past days join reflect_missed and every missed day is redone now (#2326: the flag the
+    comments and alerts named had been dropped from the CLI; 12-01..12-03 could only wait)."""
+    db = state()
+    db.execute("create table if not exists reflect_missed(day text primary key, tries integer)")
+    for day in days:
+        time.strptime(day, "%Y-%m-%d")  # a malformed day fails here, before any model call
+        db.execute("insert or ignore into reflect_missed values (?, 0)", (day,))
+    db.commit()
+    deadline = time.time() + NIGHT_BUDGET
+    with budget.cap(deadline):
+        reflect_catch_up(db, deadline)
+    left = [d for d, in db.execute("select day from reflect_missed order by day")]
+    log(f"--reflect-day: done; still missed: {', '.join(left) or 'none'}")
+
+
 def reflect(db, deadline, day=None):
     """今日反思, after dream's rule candidates in the same run: the day's data pack (daypack.py, no model) plus what the
     user said → one model pass writing today's section (problems, root cause, a/b fix) on reflect_page(). The pack's
@@ -4585,10 +5054,16 @@ def reflect(db, deadline, day=None):
         # only the last 24 h: a failed night no longer snowballs the next window (10-25 → 11-02 grew to 4 batches and
         # every re-run failed again); the days a failure skips stay redoable with --reflect-day
         start = max(last or 0, end - 86400)  # 来源：沿用 dream() 首晚只读最近一天（time.time() - 86400）
+    day = day or time.strftime("%Y-%m-%d", time.localtime((start + end) / 2))  # the day the window mostly covers
+    # #2326: a night's day that failed is redone by the next nights (reflect_catch_up), not left to --reflect-day by
+    # hand (12-01..12-03 three nights missed and none came back by itself)
+    db.execute("create table if not exists reflect_missed(day text primary key, tries integer)")
+    if not redo:
+        db.execute("insert or ignore into reflect_missed values (?, 0)", (day,))
+        db.commit()
     if time.time() > deadline:
         log("reflect: night budget used up, waits for tomorrow")
         return False
-    day = day or time.strftime("%Y-%m-%d", time.localtime((start + end) / 2))  # the day the window mostly covers
     if not redo:
         # compare against the last day before this one: a --reflect-day redo of yesterday run after midnight stores
         # yesterday's row with the newest `at`, and the night run (whose window is mostly yesterday too) would take
@@ -4636,6 +5111,7 @@ def reflect(db, deadline, day=None):
                     merge=reflect_merge, check=lambda: pack_misquotes(pack),
                     fix_context=pack if len(pack) <= MAX_CHARS else None)
     if ok:
+        db.execute("delete from reflect_missed where day=?", (day,))
         db.execute("insert or replace into reflected values (?,?,?)", (day, end, json.dumps(totals) if totals else None))
         if not redo:
             db.execute("insert into reflect_nights values (?)", (end,))
@@ -4647,6 +5123,8 @@ def dream(db, deadline):
     """Every night: luna reads what the user said since the last dream (all sessions, mirrored hosts too) and keeps
     DREAM_PAGE — recurring corrections and preferences as rule candidates the user decides on."""
     done = dict(db.execute("select id, offset from dreamed"))
+    rules_before = rule_lines()  # #2311 ③：跑完比对，多出来的是今晚新候选
+    MEM_EXCEPTIONS.clear()
     # first night: the last day only, not all history. A fixed start (not the last dream's time) so sessions a
     # failed batch left behind stay eligible: their offset is still short of their size.
     if "__start__" not in done:
@@ -4670,11 +5148,12 @@ def dream(db, deadline):
         words = {}
     paths = list(transcripts(hosts=True).values())
     items, replies = [], []
+    dd = _iso_datadir()
     for p in paths if words is not None else ():
         st = p.stat()
         if st.st_mtime < since or done.get(p.stem, 0) >= st.st_size:
             continue
-        if scripted(p):  # scripted runs (replays, evals): not the user talking
+        if scripted(p) or _is_isolated_transcript(p, dd):  # scripted runs (replays, evals): not the user talking
             continue
         # sessions dream has never seen start at `since`, not at their first line (bot sessions run for months)
         try:
@@ -4744,23 +5223,21 @@ def dream(db, deadline):
             db.commit()
     # a failed reflection runs once more by itself; only a second failure is said, with where it is stuck — not "read
     # the log" (五晚无声到 11-02；用户 11-20「修一下，以后问题你自己修」，7046c351c)
+    changed |= reflect_catch_up(db, deadline)
     res, why = False, ""
     for attempt in (1, 2):
-        mark = len(REJECT_REASONS)
-        try:
-            res = reflect(db, deadline)
-            why = "" if res else (REJECT_REASONS[mark:] or ["模型没交出结果，或今晚预算已用完"])[-1]
-        except Exception as e:  # e.g. daypack's FileNotFoundError/ValueError: a failed reflection, the night goes on
-            log(f"reflect failed: {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
-            res, why = False, f"脚本出错 {type(e).__name__}: {e}"
+        res, why = reflect_once(db, deadline)
         changed |= res == "changed"
-        if res:
+        if res or time.time() > deadline:  # #2326: out of time, a rerun cannot get further
             break
         if attempt == 1:
             log(f"reflect: failed ({why[:200]}), retrying once")
     if not res:
-        alert(db, ["reflect"], f"夜间反思今晚没写进去：已自动重跑一次，仍卡在：{why[:300]}")
+        missed = [d for d, in db.execute("select day from reflect_missed order by day")]
+        alert(db, ["reflect"], f"夜间反思今晚没写进去，卡在：{why[:300]}。"
+                               + (f"没写进去的日子（{'、'.join(missed)}）下一晚会自动补。" if missed else ""))
     profiles_pass(db, deadline)
+    notify_exceptions(db, rules_before)
     if changed and DREAM_NOTIFY:
         notify_dream()
 
@@ -4787,9 +5264,33 @@ def bridge_data_dir():
             os.environ.get("CC_DATA_DIR") or str(Path.home() / ".bothouse"))
 
 
+PERSONA_KEEP = "rules/history/persona"  # 角色说明被画像覆盖前的留底（#2311），同人设改前留底的目录
+
+
+# 说明文件文件名：Claude Code、Codex/DSH/grok、Gemini/agy 各读工作目录里的这一个（profiles.to_roles 只写要画像的那份）。
+PERSONA_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
+
+def config_personas():
+    """{项目名: 说明文件}：桥配置里每个项目工作目录下的说明文件（PERSONA_FILES 里第一份存在的）。bots.json 只登记有自己
+    wiki 的队友，主 wiki 自己那个角色（本机的橘）不在里面，它的 owner-profile.md 从 11-27 起就没再写过（#2451）；
+    从桥配置补上，写不写仍由说明文件自己决定（标记或 `@owner-profile.md`，profiles.to_roles）。"""
+    out = {}
+    for p in consolidate.bridge_projects():
+        wd = ((p.get("agent") or {}).get("options") or {}).get("work_dir")
+        if not p.get("name") or not isinstance(wd, str) or not wd.strip():
+            continue
+        for fn in PERSONA_FILES:
+            f = Path(os.path.expanduser(wd)) / fn
+            if f.is_file():
+                out[p["name"]] = str(f)
+                break
+    return out
+
+
 def owner_to_roles(done):
     """今晚重写了主人（桥配置里的 admin_from）那页 → 写进各角色的说明文件（profiles.to_roles，#1757：每个会话本来就读
-    说明文件，不靠每轮推送）。角色和说明文件照 bots.json。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
+    说明文件，不靠每轮推送）。角色和说明文件照 bots.json，再加桥配置里各项目工作目录的说明文件（config_personas）。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
     （.bothouse-role）、试跑副本（WIKI_DIR、PROFILE_NO_COMMIT）不写。"""
     import profiles
     try:
@@ -4797,14 +5298,19 @@ def owner_to_roles(done):
     except discord_said.Unavailable:  # 桥配置里没有主人
         return
     bots = Path(os.environ.get("WIKI_BOTS") or Path(bridge_data_dir()) / "wiki/bots.json").expanduser()
-    if key not in done or not bots.is_file() or (REPO / ".bothouse-role").exists() \
+    if key not in done or (REPO / ".bothouse-role").exists() \
             or REPO.resolve() != HOME.resolve() or os.environ.get("PROFILE_NO_COMMIT"):
-        return
+        return []
     personas = {k: v["persona"] for k, v in json.loads(bots.read_text(encoding="utf-8")).items()
-                if isinstance(v, dict) and v.get("persona")}
+                if isinstance(v, dict) and v.get("persona")} if bots.is_file() else {}
+    personas.update((k, f) for k, f in config_personas().items() if k not in personas)
+    kept = []  # 覆盖前的旧说明文件（#2311），随画像 log 一起提交，能从这里恢复
     roles = profiles.to_roles(REPO / profiles.page_rel(key), key, personas, bots.parent / profiles.ROLE_STATE,
-                              counts=profiles.COUNTS.get(key), days=PROFILE_FIX_DAYS)
-    log(f"profile: owner's page written into role instructions: {', '.join(roles) or 'no role asks for it'}")
+                              counts=profiles.COUNTS.get(key), days=PROFILE_FIX_DAYS,
+                              keep=REPO / PERSONA_KEEP, kept=kept)
+    log(f"profile: owner's page written into role instructions: {', '.join(roles) or 'no role asks for it'}"
+        + (f"; old versions kept in {PERSONA_KEEP}: {', '.join(k.name for k in kept)}" if kept else ""))
+    return [str(k.relative_to(REPO)) for k in kept]
 
 
 def profiles_pass(db, deadline):
@@ -4831,7 +5337,7 @@ def profiles_pass(db, deadline):
         if r.returncode:  # git() drops the exit code: say it, undo the pages, keep the window
             log(f"profile: commit refused, pages put back, window kept: {(r.stderr or r.stdout).strip()[-600:]}")
             subprocess.run(["git", "reset", "-q", "--", *files], cwd=REPO, capture_output=True, text=True)
-            tracked = git("ls-files", "--", *files, cwd=REPO).split("\n")
+            tracked = git("-c", "core.quotepath=off", "ls-files", "--", *files, cwd=REPO).splitlines()
             git("checkout", "--", *[f for f in files if f in tracked], cwd=REPO)
             for f in files:
                 if f not in tracked:
@@ -4842,13 +5348,57 @@ def profiles_pass(db, deadline):
     if not files:
         log("profile: nothing rewritten")
         return
-    owner_to_roles(done)
+    kept = owner_to_roles(done) or []
     with open(REPO / "log.md", "a") as f:
-        f.write(f"\n## [{time.strftime('%Y-%m-%d')}] dream | 画像\n" + "".join(f"- {k}: {v}\n" for k, v in done.items()))
+        f.write(f"\n## [{time.strftime('%Y-%m-%d')}] dream | 画像\n" + "".join(f"- {k}: {v}\n" for k, v in done.items())
+                + (f"- 覆盖前留底：{'、'.join(kept)}\n" if kept else ""))
     if (REPO / ".git").exists() and not os.environ.get("PROFILE_NO_COMMIT"):
-        git("add", "--", "log.md", cwd=REPO)
-        git("commit", "-qm", "dream: 画像（log）", "--", "log.md", cwd=REPO)
+        git("add", "--", "log.md", *kept, cwd=REPO)
+        git("commit", "-qm", "dream: 画像（log）", "--", "log.md", *kept, cwd=REPO)
     log(f"profile: {len(done)} people rewritten")
+
+
+# 记忆例外通知（#2311 ③，用户 12-04「可以的」，橘 02:29 三层设计第三层）：夜里只有两种情况才发一条消息——新旧打架
+# 系统定不下来（MEM_EXCEPTIONS，由写入处追加），或今晚冒出要加规矩的新候选。人不回就保留旧的，流程不停、不等人。
+MEM_EXCEPTIONS = []
+EXCEPTION_SHOW = 3  # 每类最多列几条，多的只报数
+
+
+PROPOSAL = re.compile(r"是否把「(.+?)」加进 ?([^：]*)|已有规则仍犯：(.+?) → 建议改写为「(.+?)」")  # dream_render 写的两种提议
+
+
+def rule_lines():
+    """候选页里现在等人拍板的加规矩、改规矩提议 {提议: 显示文字}。按提议原文认，「出现 N 次」变了不算新提议。"""
+    out = {}
+    for p in dream_files():
+        for l in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = PROPOSAL.search(l) if l.startswith("- ") else None
+            if m:
+                out[m.group(0)] = (f"把「{m.group(1)}」加进{m.group(2) or '常驻规则'}" if m.group(1)
+                                   else f"把规则「{m.group(3)}」改成「{m.group(4)}」")
+    return out
+
+
+def exceptions_text(rules_before):
+    """今晚要人看的例外，排成一条纯文字；没有就是 ""（大多数夜里一条都不发）。"""
+    now = rule_lines()
+    new_rules = [now[k] for k in sorted(set(now) - set(rules_before))]
+    parts = []
+    for title, rows in (("新旧打架、系统定不下来（旧的照用）", MEM_EXCEPTIONS),
+                        ("今晚新冒出的加规矩候选（不回就不加）", new_rules)):
+        if rows:
+            more = f"（另有 {len(rows) - EXCEPTION_SHOW} 条）" if len(rows) > EXCEPTION_SHOW else ""
+            parts.append(f"{title}：\n" + "\n".join(f"- {r.removeprefix('- ')[:160]}" for r in rows[:EXCEPTION_SHOW]) + more)
+    return ("记忆夜里有拿不准的，你有空看一眼，不回也不影响：\n" + "\n".join(parts)) if parts else ""
+
+
+def notify_exceptions(db, rules_before):
+    text = exceptions_text(rules_before)
+    MEM_EXCEPTIONS.clear()
+    if text:
+        alert(db, ["mem-exceptions"], text)
+    else:
+        log("memory exceptions: none tonight, nothing sent")
 
 
 def notify_dream():
@@ -5022,12 +5572,10 @@ def answer_json(answer):
     jingyu's 2026-10-22 11:35 reflection: one extra closing brace failed the whole pass. An object carrying 「error」 is
     the model declining the task, not an answer (longniang's dream 11:33/11:39 said 「无法完成评估」 with 「ops: []」,
     which would have marked its sessions dreamed with nothing read)."""
-    i = (answer or "").find("{")
-    if i < 0:
-        raise ValueError("no JSON object")
-    data, _ = json.JSONDecoder().raw_decode(answer[i:])
-    if not isinstance(data, dict):
-        raise ValueError("no JSON object")
+    # #2288: llmjson.loads repairs what models break (unescaped " inside a string — 12-03 05:07's RETAINED reflection
+    # wrote 「你说一声"开"」 — fences, trailing commas, a cut-off end) and, when it cannot, names the line/column with
+    # the text around it, so the fix round sees where, not just 「char 1564」.
+    data = llmjson.loads(answer or "")
     if data.get("error"):
         raise ValueError(f"the answer declines the task: {str(data['error'])[:200]}; files can be read with read-only "
                          "commands (cat, rg), only editing is not yours")
@@ -5125,10 +5673,11 @@ def depth(d):
     return d.count("/") + 1
 
 
-def discord_words(lo, hi, strict=False):
-    """The user's own Discord messages in [lo, hi), every channel and DM (discord_said.said); a deleted or unreadable
-    channel is logged and read as empty. discord_said.Unavailable propagates: the caller must not go on without them."""
-    msgs = discord_said.said(lo, hi, ASSISTANT, ASSISTANT == DEFAULTS["assistant"], strict=strict)
+def discord_words(lo, hi, strict=False, only=None):
+    """The user's own Discord messages in [lo, hi), every channel and DM (discord_said.said), or just the channel ids
+    `only`; a deleted or unreadable channel is logged and read as empty. discord_said.Unavailable propagates: the
+    caller must not go on without them."""
+    msgs = discord_said.said(lo, hi, ASSISTANT, ASSISTANT == DEFAULTS["assistant"], strict=strict, only=only)
     if discord_said.GONE:
         log(f"discord: {len(discord_said.GONE)} channel(s) deleted or unreadable, read as empty: "
             + ", ".join(sorted(discord_said.GONE)))
@@ -5277,7 +5826,34 @@ def family(engine):
     return engine.split("|")[0].split(":")[0].removeprefix("api-")
 
 
-def family_pass():
+def pass_streak(db, kind, why, head):
+    """#2326: a pass that fails the same way run after run (consolidate families: 41 times from 12-03 17:57, nobody
+    told) reports it once at ALERT_STREAK in a row, with its reason; pass_stuck() then skips it until the wiki
+    changes. why None = it passed (the streak ends)."""
+    db.execute("create table if not exists pass_streak(kind text primary key, why text, n integer, head text)")
+    if why is None:
+        db.execute("delete from pass_streak where kind=?", (kind,))
+        db.commit()
+        return 0
+    key = "\n".join(sorted(reasons_of([why])))
+    row = db.execute("select why, n from pass_streak where kind=?", (kind,)).fetchone()
+    n = row[1] + 1 if row and row[0] == key else 1
+    db.execute("insert or replace into pass_streak values (?,?,?,?)", (kind, key, n, head))
+    db.commit()
+    if n == ALERT_STREAK:
+        alert(db, [f"streak:{kind}:{hashlib.sha1(key.encode()).hexdigest()[:8]}"],
+              f"wiki 夜间脚本的「{kind}」连续 {n} 次因同一原因失败，wiki 没变之前不再重跑，修好后自动恢复。原因：{why[:300]}")
+    return n
+
+
+def pass_stuck(db, kind, head):
+    """True while `kind` has failed ALERT_STREAK+ times the same way and the wiki's HEAD is still the one it failed on."""
+    db.execute("create table if not exists pass_streak(kind text primary key, why text, n integer, head text)")
+    row = db.execute("select n, head from pass_streak where kind=?", (kind,)).fetchone()
+    return bool(row and row[0] >= ALERT_STREAK and row[1] == head)
+
+
+def family_pass(db):
     """SOP v2: before any split, consolidate.py merges every X-*.md family back into X.md (mechanical, lossless- and
     lint-checked; reverted otherwise) and the result is delivered like a model pass's commit."""
     label = "consolidate families"
@@ -5286,12 +5862,18 @@ def family_pass():
     if pending and pending.get("conflict"):
         log(f"{label}: pending candidate conflicts with newer main; retained")
         return
+    head = git("rev-parse", "HEAD", cwd=REPO)
+    if not pending and pass_stuck(db, label, head):
+        log(f"{label}: skipped — failed {ALERT_STREAK}+ times in a row for the same reason and the wiki has not "
+            f"changed since (reported once)")
+        return
     coverage = pending["coverage"] if pending else block_contract.freeze(REPO, ["HEAD"])
     coverage["kind"] = "restructure"
     ok, summary = (True, "resumed candidate") if pending else consolidate.consolidate(
-        WIKI, ("families",), label=label, commit=False)
+        WIKI, ("families",), label=label, commit=False, lint_errors=new_lint_errors)
+    pass_streak(db, label, None if ok else summary, head)
     if not ok:
-        log(f"{label}: REVERTED: {summary[:500]}")
+        log(f"{label}: REVERTED: {summary}")
     elif summary != "nothing to do":
         if not pending:
             coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WIKI))
@@ -5399,6 +5981,11 @@ _OUTCOME = re.compile(r"^  - 效果（截至 (\d\d-\d\d)）：(\d\d-\d\d) 记下
 
 def outcome_line(rec, ev, today, old=""):
     """一条经验的效果行。ev：证据日期（MM-DD）；结论没变就留旧行（截至日期不天天变，免得每晚整页 diff）。"""
+    seen = _OUTCOME.match(old) if old else None
+    if seen and seen.group(1) > today:
+        # #2326: a --reflect-day redo of an older day must not take a later night's 「截至」 back (12-04 the 12-01
+        # redo rewrote 「截至 12-02」 to 「截至 12-01」, and the saved 12-02/12-03 reflections no longer matched main)
+        return old
     after = sorted(d for d in set(ev) if d > rec)
     y = time.localtime().tm_year
     days = (time.mktime(time.strptime(f"{y}-{today}", "%Y-%m-%d")) - time.mktime(time.strptime(f"{y}-{rec}", "%Y-%m-%d"))) // 86400
@@ -5453,6 +6040,40 @@ def lesson_outcomes(today, since=None, pages=None):
     return n
 
 
+WRONG_MAX = 60  # 「错成」进教训表的字数上限（提示词写 ≤40，留余量不截断正常长度）
+SAID_MAX = 120  # 接在经验行上的纠正原话字数上限
+
+
+_REPLY_HEAD = re.compile(r"^\s*(?:\[\d\d:\d\d\]\s*)?(?:\[回复 [^：:\]]{1,40}[：:](?:.{0,41}\] |[^\]]*\] ?))?")  # 同 dialog 的回复头
+
+
+def said_text(cite, citations):
+    """「原话」U 编号 → 「那句纠正」：取引用表里整句（不是 short_quote 的第一句），多行并一行，去掉「[时:分] [回复 某某：…]」
+    引用头，最多 SAID_MAX 字。#2359 回放：截第一句时常常只截到引用头，用户真说的那半句没带上。"""
+    v = (citations or {}).get(str(cite or "").strip())
+    if not v or v[0] == "?":
+        return ""
+    t = " ".join(str(v[2]).split())
+    t = _REPLY_HEAD.sub("", t).strip() or t
+    return "「" + (t[:SAID_MAX] + "…" if len(t) > SAID_MAX else t) + "」"
+
+
+def lesson_head(it, what, when2, fill, wrong):
+    """新经验那一行「- 经验：」后面的正文（#2359）：事实类加「事实：」照原话写；行尾接「｜当时用户<原话>；错成：…」。
+    推送（ctxsvc.with_lessons）只给这一行，原话和错法写在行上才送得到；下面缩进的证据行推送看不到。"""
+    said = said_text(it.get("原话"), getattr(fill, "citations", None)) or fill(it.get("原话")).strip()
+    kind = "事实：" if str(it.get("类") or "").strip() == "事实" else ""
+    tail = "；".join(x for x in (f"当时用户{said}" if said else "", f"错成：{wrong}" if wrong else "") if x)
+    return kind + what + (f"（场景：{when2}）" if when2 else "") + (f"｜{tail}" if tail else "")
+
+
+def lesson_missing(items):
+    """新写的经验（「同」为空）缺「错成」的，给打回提示用；再踩旧条的不要求（#2359）。"""
+    return [str(it.get("内容") or "")[:30] for it in as_list(items) if isinstance(it, dict)
+            and not str(it.get("同") or "").strip() and str(it.get("内容") or "").strip()
+            and not str(it.get("错成") or "").strip()]
+
+
 def _lesson_write(items, day, fill, pack=None):
     """今日反思 JSON 的「经验」→ 教训表：同一个坑（「同」能唯一找到那行，或内容一字不差）给那条加一行证据，否则新写一条。
     「同」和一字不差在主页加拆出的子页全体里找（#1447），命中子页就加在子页那条下面；新条只写主页「关键事实」。
@@ -5471,9 +6092,16 @@ def _lesson_write(items, day, fill, pack=None):
         when = fill(it.get("场景")).strip().rstrip("。")
         same = str(it.get("同") or "").strip().removeprefix(LESSON_HEAD)
         src = fill(it.get("来源"))
+        wrong = fill(it.get("错成")).strip().rstrip("。")[:WRONG_MAX]
         ev = (f"  - {src}" if src.startswith(day[5:] + " ") else f"  - {day[5:]} {src}")[:280]  # U 号回填已带 MM-DD
+        if wrong:  # #2359：再踩时也记下这次错成什么，同一条以后带出的是最近的真实错法
+            ev += f"（错成：{wrong}）"
         if not src or (pack is not None and pack_bad(ev, rel, pack)):
             log(f"reflect {day}: 经验 dropped (no source / not in pack): {what or same}")
+            continue
+        fake = unfound_quotes(ev, pack) if pack is not None else []
+        if fake:  # #2311 ①：原话在记录里找不到就不写（程序按 U 编号回填的引文是从记录取的，不再查）
+            log(f"reflect {day}: 经验 dropped (quote not in the record: {'、'.join(fake)[:120]}): {what or same}")
             continue
         heads = [(p, k) for p in pages for k, l in enumerate(texts[p]) if l.startswith(LESSON_HEAD)]
         hit = ([(p, k) for p, k in heads if same and same in texts[p][k]]
@@ -5493,12 +6121,14 @@ def _lesson_write(items, day, fill, pack=None):
         elif what and len(what) <= LESSON_MAX:
             obj = obj_words(it, pack)
             when2 = "；".join(x for x in (when, f"对象：{obj}" if obj else "") if x)
-            head = LESSON_HEAD + what + (f"（场景：{when2}）" if when2 else "")
+            head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong)
             texts[page] = put("\n".join(texts[page]), "关键事实", [head, ev]).rstrip("\n").split("\n")
             changed.add(page)
             done.append(f"新增 — {what}")
         else:
             log(f"reflect {day}: 经验 skipped (「同」 matched {len(hit)} lines, or no/too long 内容): {what or same}")
+            if len(hit) > 1:  # #2311 ③：新经验像好几条旧的、定不下是哪条 → 旧的不动，进例外通知
+                MEM_EXCEPTIONS.append(f"新经验「{(what or same)[:60]}」像 {len(hit)} 条旧经验，定不下是哪条，没写，旧的不动")
     for p in changed:
         p.write_text("\n".join(texts[p]) + "\n")
     return done
@@ -5617,6 +6247,7 @@ def make_fill(citations, day):
         t = re.sub(r"[（(]\s*[、，；,]?\s*[)）]", "", t)
         t = re.sub(r"[、，；,]\s*(?=[)）]|$)", "", t)
         return lint.META.sub("", t).replace("未答复", "未回").strip()
+    fill.citations = citations  # lesson_head 取整句原话用（#2359）
     return fill
 
 
@@ -5628,13 +6259,15 @@ SOP_DELIVERY = """DELIVERY 任务（执行型：根据交付后的用户反应�
 {
   "经验": [
     {
-      "内容": "先…，再…；不…（跨任务通用的做法，祈使句，≤60字）",
+      "类": "做法|事实",
+      "内容": "做法：祈使句，≤60字；事实：照用户原话的词写那条事实",
       "场景": "什么时候该想起这条（活的类别和环节，≤30字，不写项目名）",
       "同": "<教训表里已有那条「- 经验：」行的一段原文，没有写空串>",
       "来源": "频道",
       "项目页": "<那件活所在的项目页路径，如 projects/.../xxx.md；没有用户纠正写空串>",
       "做法": "做<活的类别>、<出错的环节>的时候 → <以后照着就能做的具体动作>",
       "原话": "<用户纠正那句的 U 编号>",
+      "错成": "<当时交付实际做成了什么样，≤40字>",
       "会话": "<交付行里写的会话 sid8，没有写空串>",
       "任务": "<交付行里的 #编号，没有写空串>",
       "对象": ["<这件活的具体对象词 4–8 个：项目/产品名、交付物和文件类型、工具或平台、动作名，只挑数据包里真出现的>"]
@@ -5642,7 +6275,7 @@ SOP_DELIVERY = """DELIVERY 任务（执行型：根据交付后的用户反应�
   ]
 }
 如果没有批评或不需要提取经验，输出 {"经验": []}。不要输出任何其他文字。
-"""
+""" + LESSON_WRITE_RULES
 
 
 def delivery_render(answer, day, citations, pack):
@@ -5652,6 +6285,8 @@ def delivery_render(answer, day, citations, pack):
         return f"DELIVERY: answer is not the JSON object asked for ({e}); output only that JSON"
     fill = make_fill(citations, day)
     items = data.get("经验") or []
+    if (miss := lesson_missing(items)):
+        return "DELIVERY: every new 经验 needs 「错成」（当时实际做成了什么样，≤40 字）: " + "、".join(miss)
     lessons = lesson_write(items, day, fill, pack)
     practices = practice_write(items, day, fill, pack)
     if lessons or practices:
@@ -5708,6 +6343,8 @@ def delivery_pass(db, engines=None):
     log(f"{label}: {len(pack)} chars → {ENGINE}")
 
     engine = (engines or [ENGINE])[0]
+    if family(engine) == "openai":  # tool-less API cannot edit pages: delivery takes the agent fallback (#2246)
+        engine = FALLBACK_ENGINE
     ok = model_pass(label, SOP_DELIVERY, context=pack, engine=engine,
                     max_delete=MAX_NET_DELETE, kind="delivery",
                     apply=lambda out: delivery_render(out, day, citations, pack),
@@ -5779,12 +6416,18 @@ def self_fix(db, kind, ids, why):
     for it join the pause. A trial copy (REPO is not HOME) only logs the command; a failed timer only logs and the next
     failing batch tries again."""
     _selffix_table(db)
-    row = db.execute("select ids from selffix where kind=?", (kind,)).fetchone()
+    row = db.execute("select ids, at from selffix where kind=?", (kind,)).fetchone()
     if row:
         joined = sorted(set(json.loads(row[0])) | set(ids))
         db.execute("update selffix set ids=? where kind=?", (json.dumps(joined), kind))
-        log(f"self-fix {kind[:80]}: already open, {len(joined)} session(s) paused")
-        return
+        hours = (time.time() - (row[1] or 0)) / 3600
+        if hours * 3600 < SELF_FIX_RENOTIFY:
+            log(f"self-fix {kind[:80]}: already open, {len(joined)} session(s) paused")
+            return
+        # #2246: the 11-27 16:02 self-fix was never closed; 21 sessions sat paused 5 days and later failures joined
+        # it silently. Past SELF_FIX_RENOTIFY the notice goes out again with every paused session.
+        log(f"self-fix {kind[:80]}: open {hours:.0f}h and not closed, {len(joined)} session(s) paused; notifying again")
+        ids, why = joined, f"{why}（这条自修 {hours:.0f} 小时前就开了还没收尾，已暂停 {len(joined)} 个会话）"
     home = "~/" + str(HOME.relative_to(Path.home())) if HOME.is_relative_to(Path.home()) else str(HOME)
     prompt = (f"【wiki 整理自修】这是 {home} 自动整理的自修通知，不是用户消息。{why}。"
               f"这 {len(ids)} 个会话已暂停重跑（{', '.join(i[:8] for i in ids[:12])}{' 等' if len(ids) > 12 else ''}）。"
@@ -5838,29 +6481,64 @@ def commit_pages(msg, files):
     return r.returncode == 0
 
 
+def scold_home():
+    """挨骂计数只在本机主 wiki 记（子 wiki、试跑副本不记，也不为它报警）。"""
+    return ROOT is None and ASSISTANT == DEFAULTS["assistant"] and REPO.resolve() == HOME.resolve()
+
+
 def scold_pass():
-    """挨骂归四类记数：只在本机主 wiki 跑；出错只记日志，不拦当晚别的步。"""
+    """挨骂归四类记数：只在本机主 wiki 跑；出错只记日志，不拦当晚别的步。
+    返回 {"ok": 记进计数表没有, "why": 没记进的原因}，给 scold_watch 数连续几晚断了。"""
     items, day = SCOLD_INPUT.get("items") or [], SCOLD_INPUT.get("day")
     SCOLD_INPUT.clear()
-    if not (items and day and ROOT is None and ASSISTANT == DEFAULTS["assistant"] and REPO.resolve() == HOME.resolve()):
-        return
+    if not scold_home():
+        return {"ok": None, "why": "不是本机主 wiki"}
+    if not (items and day):
+        return {"ok": False, "why": "今日反思没交出用户原话（SCOLD_INPUT 空）"}
     try:
         import scold_count
         res = scold_count.record(items, day, wiki=REPO)
         if res["error"]:
             log(f"scold_count: {res['error']}")
-            return
+            return {"ok": False, "why": f"归类出错：{res['error'][:120]}"}
         log(f"scold_count: {len(items)} 句，新记 {res['new']} 条，不算 {res['none']} 条，${res['cost']}")
         if res["files"] and (REPO / ".git").exists():
             if not commit_pages("dream: 挨骂四类记数", res["files"]):  # 同画像：没提交上就放回上一版，脏文件不留给后面的 deliver
                 git("reset", "-q", "--", *res["files"], cwd=REPO)
                 git("checkout", "HEAD", "--", *res["files"], cwd=REPO)
-                return
+                return {"ok": False, "why": "计数表提交被拒（看 .ingest.log 的 commit refused）"}
             with open(REPO / "log.md", "a", encoding="utf-8") as fh:
                 fh.write(f"\n## [{time.strftime('%Y-%m-%d')}] dream | 挨骂四类记数\n{res['line']}\n")
             commit_pages("dream: 挨骂四类记数（log）", ["log.md"])
+        return {"ok": True, "why": ""}
     except Exception as e:  # noqa: BLE001
         log(f"scold_pass failed: {e!r}")
+        return {"ok": False, "why": f"出错：{e!r}"[:160]}
+
+
+SCOLD_MISS_ALERT = 2  # SPEC：#2287 用户批的方案「挨骂计数断了要报警」，交接定的「连续 2 晚」
+
+
+def scold_watch(scold):
+    """记连续几晚挨骂计数没写进计数表（meta.scold_miss），满 SCOLD_MISS_ALERT 晚就 alert() 一次；写进了清零。"""
+    if scold.get("ok") is None or not scold_home():
+        return
+    try:
+        db = state()
+        db.execute("create table if not exists meta(key text primary key, value text)")
+        if scold.get("ok"):
+            db.execute("delete from meta where key='scold_miss'")
+            db.commit()
+            return
+        n = int((db.execute("select value from meta where key='scold_miss'").fetchone() or [0])[0]) + 1
+        db.execute("insert or replace into meta values ('scold_miss', ?)", (str(n),))
+        db.commit()
+        log(f"scold_watch: 挨骂计数连续 {n} 晚没写进计数表：{scold.get('why')}")
+        if n >= SCOLD_MISS_ALERT:
+            alert(db, ["scold_miss"], f"挨骂计数已经连续 {n} 晚没写进 rules/scold-counts.tsv，最近一晚的原因：{scold.get('why')}。"
+                                      f"考卷和闸门的「骂过几条」靠这张表，断着就量不准；看 {LOG} 里 stage=scold 和 scold_count 那几行。")
+    except Exception as e:  # noqa: BLE001 — 报警没发成只记日志，不拦夜里别的步
+        log(f"scold_watch failed: {e!r}")
 
 
 def reflect_sop(day, page=None):
@@ -5928,6 +6606,44 @@ def lint_key(line):
     return re.sub(r"\d+", "#", line)
 
 
+BODY_LINE_ERROR = re.compile(r"(?P<path>.+?\.md): body line (?P<line>\d+) is \d+ chars > \d+;")
+
+
+def moved_long_line(diagnostic, baseline):
+    """True when `diagnostic` is an over-long body line this pass only moved: the identical line already sits in
+    `base`, on another page. A split moves old blocks verbatim and the block contract forbids rewording them, so an
+    old over-long line follows its block into the new page; comparing diagnostics by page name blamed that page and
+    rejected the same split on every run (12-02: paper-trade.md -> monitoring.md, 360/310 chars, every half hour)."""
+    m = BODY_LINE_ERROR.match(diagnostic)
+    if not m:
+        return False
+    try:
+        text = (WIKI / m["path"]).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    body = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
+    body_lines = body.splitlines()
+    n = int(m["line"])
+    return 1 <= n <= len(body_lines) and forum_rules.FLOOR_TAG.sub("", body_lines[n - 1]).strip() in baseline
+
+
+def baseline_lines(tree):
+    """Stripped body lines of every topic page in an extracted baseline tree: what a pass cannot have added."""
+    out = set()
+    for p in Path(tree).rglob("*.md"):
+        rel = p.relative_to(tree).as_posix()
+        if rel in ("MEMORY.md", "log.md", "CLAUDE.md") or rel.endswith("/README.md"):
+            continue
+        if rel.startswith(("bin/", "schema/", "tests/", "launchd/")) or any(x.startswith(".") for x in Path(rel).parts):
+            continue
+        try:
+            out.update(forum_rules.FLOOR_TAG.sub("", l).strip()
+                       for l in p.read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            continue
+    return out
+
+
 def native_source(path, src):
     """sessionlog.cli_source() of the Claude Code line a record came from (by its `src` end offset), for records
     written before sessionlog kept it. {} when the native log is gone (an archive, another host)."""
@@ -5952,9 +6668,12 @@ def new_lint_errors(base="HEAD"):
     if not now or died:
         return now  # a lint that died is a failure whatever HEAD says
     lines = now.splitlines()
+    baseline = set()
     with tempfile.TemporaryDirectory(prefix="wiki-lint-base-") as d:
         a = subprocess.run(["git", "archive", base], cwd=WIKI, capture_output=True)
         t = a.returncode == 0 and subprocess.run(["tar", "-x", "-C", d], input=a.stdout, capture_output=True).returncode == 0
+        if t:
+            baseline = baseline_lines(d)
         old, old_died = run_lint(root=d) if t else ("", True)
     if old_died:
         return now  # no baseline: judge everything, as before
@@ -5971,18 +6690,39 @@ def new_lint_errors(base="HEAD"):
             new_path = next(fields)
             if status == "R100":
                 renamed[new_path] = old_path
+    # #2326: lint.py runs the house-rules check (bin/rules.py check: hooks registered, checks not conflicting) only on
+    # the live wiki, never on the --root baseline, so every such error read as this pass's own — 12-04 a hook left
+    # unregistered rejected the reflection's fix round. A pass that did not touch rules/ did not cause them.
+    rules_py = WIKI / "bin" / "rules.py"
+    if rules_py.exists() and not git("diff", "--name-only", base, "--", "rules/"):
+        old += "\n" + subprocess.run([sys.executable, "-I", str(rules_py), "check"], capture_output=True,
+                                     text=True).stdout
     left = collections.Counter(lint_key(l) for l in old.splitlines())
-    new = []
+    # #2326: a page this pass deleted (consolidate merges X-a.md into X.md) carries its old errors to wherever its
+    # lines went; matched by the diagnostic alone, an error that was already on a gone page is not the pass's
+    deleted = {f for f in git("-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=D", base, "--")
+               .splitlines() if f}
+    gone = collections.Counter(lint_key(l.partition(": ")[2]) for l in old.splitlines()
+                               if l.partition(": ")[0] in deleted)
+    new, moved = [], []
     for l in lines:
         path, sep, diagnostic = l.partition(": ")
         k = lint_key(renamed.get(path, path) + sep + diagnostic)
         if left[k] > 0:
             left[k] -= 1
+        elif gone[lint_key(diagnostic)] > 0:
+            gone[lint_key(diagnostic)] -= 1
+            moved.append(l)
+        elif moved_long_line(l, baseline):
+            moved.append(l)
         else:
             new.append(l)
+    if moved:
+        log(f"lint: {len(moved)} error(s) moved verbatim from {base}'s pages, not blamed on this pass: "
+            + " | ".join(moved)[:500])
     if len(new) < len(lines):
         log(f"lint: {len(lines) - len(new)} error(s) already on {base}, not blamed on this pass: "
-            + " | ".join(l for l in lines if l not in new)[:500])
+            + " | ".join(l for l in lines if l not in new and l not in moved)[:500])
     return "\n".join(new)
 
 
@@ -6015,6 +6755,46 @@ def over_budget(text):
 def over_chars(text):
     """over_budget's character half: what moving 原话 to log.md can bring down."""
     return len(text) > lint.PAGE_CHARS * lint.WARN
+
+
+MENTION = re.compile(r"<@[!&]?\d+>|@[^\s…，,。；;！!？?」）)]{1,20}(?=[\s…，,。；;！!？?」）)]|$)")  # Discord stores <@id>, a page writes @名字 (up to a space or mark): neither is the words
+
+
+def said_anywhere():
+    """The users' own messages in every record the disk cache holds (discord_said.cached_said), flattened, read once
+    per run: unfound_quotes' second place to look (#2315)."""
+    global _SAID
+    if _SAID is None:
+        try:
+            _SAID = [flat(MENTION.sub(" ", t)) for t in discord_said.cached_said()]
+        except Exception as e:  # noqa: BLE001 — unreadable: only the pack counts, as before
+            log(f"quote check: cached user words unreadable ({type(e).__name__}: {e}); the night's pack only")
+            _SAID = []
+    return _SAID
+
+
+_SAID = None
+
+
+def unfound_quotes(line, pack, said=None):
+    """`line` 里自己写的「原话」（不是程序按 U 编号回填的 MM-DD sid8「…」）在当晚数据包里、也不在用户全部记录里
+    （said()：本地缓存里用户在所有频道、所有日子自己打的话）的那些。
+    #2311 ①（用户 12-04「可以的」，橘 02:29 三层设计第一层）：写进去之前程序先查证据，找不到就不写。
+    #2315：只查当晚数据包时 463 条来源行误丢 75 条（模型也引当晚「用户的话」段和前几天的原话），所以数据包找不到再查全部记录；
+    『』里的（数据包原句，pack_bad 已查）和「标题」任务 #N（任务标题）不是原话，不查。
+    分段查：省略号、；（几句拼在一起）、（…）（模型加的注解）、@ 提及两边各查，每段要在同一处找到。"""
+    line = re.sub(r"\d{2}-\d{2} [0-9a-f]{8}「[^」]+」", "", line)  # make_fill 回填的（手写的这种已被 HAND_CITE 删掉）
+    line = re.sub(r"『[^』]*(?:』|$)", "", line)  # 截断在 280 字的『也算
+    line = re.sub(r"「[^」]+」\s*任务\s*#\d+", "", line)
+    text, bad, every = flat(pack), [], None
+    for q in re.findall(r"「([^」]+)」", line):
+        frags = [flat(f) for f in re.split(r"…+|\.\.\.|[；;]|（[^）]*）|\([^)]*\)", MENTION.sub("…", q)) if flat(f)]
+        missing = [f for f in frags if f not in text]
+        if missing:
+            every = (said or said_anywhere)() if every is None else every
+            if any(not any(f in t for t in every) for f in missing):
+                bad.append(f"「{q}」")
+    return bad
 
 
 def pack_bad(line, page, pack):
@@ -6185,6 +6965,17 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
     except ValueError as e:
         return f"REFLECT: answer is not the JSON object asked for ({e}); output only that JSON"
     fill = make_fill(citations, day)
+    # every fix carries 旧决定 (the search.py words and the settled conclusion it hit, or 无) before anything is written:
+    # a missing one goes back to the fix round (11-28 今日反思: 11-26 re-proposed a switch line the user refused 10-24)
+    nodec = [f"{cat}「{str(fx.get('内容') if isinstance(fx, dict) else fx)[:30]}」"
+             for cat in CATS for it in reflect_items(data.get(cat)) if not (it.get("无") and not it.get("问题"))
+             and not it.get("无法判断") for fx in as_list(it.get("改法"))
+             if not (isinstance(fx, dict) and str(fx.get("旧决定") or "").strip())]
+    if (miss := lesson_missing(data.get("经验"))):
+        return "REFLECT: every new 经验 needs 「错成」（当时实际做成了什么样，≤40 字）: " + "、".join(miss)
+    if nodec:
+        return ("REFLECT R4: every 改法 needs 「旧决定」 — run `python3 bin/search.py <words>` and write "
+                "「搜「<词>」：<页>:<行>「<原文短摘>」」 or 「搜「<词>」：无」: " + "、".join(nodec))
     unsure = lambda cat: f"  - {cat}：无法判断（有数字或数据包原句对不上，见 .ingest.log）"  # not echoed: pack_misquotes
     body, todos, cands = [f"- {day} 反思"], [], []
     for cat in CATS:
@@ -6214,9 +7005,11 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
                 if not what:
                     log(f"reflect {day}: empty 改法 skipped in {cat}: {fx}")
                     continue
-                lines_.append(f"    - 改法 {kind}：{what}")
+                prior = fill(fx.get("旧决定"))  # a hit is shown with the fix, so the next day sees what was settled
+                shown = what if not prior or re.fullmatch(r"(?:.*[：:])?\s*无[。.]?", prior) else f"{what}（既定：{prior}）"
+                lines_.append(f"    - 改法 {kind}：{shown}")
                 if kind == "a":
-                    todos_.append((f"- 明早待办（{day} 反思，a 类）：{what}", f"（来源：{src}）"))
+                    todos_.append((f"- 明早待办（{day} 反思，a 类）：{shown}", f"（来源：{src}）"))
                 else:
                     rule = fill(fx.get("规则")) or "常驻规则"
                     cands_.append(f"- 是否把「{what}」加进 {rule}：{day} 今日反思（{src}）；dream 建议，用户未答复")
@@ -6279,7 +7072,7 @@ def reflect_render(answer, day, citations, rel, pack=None, logical=None):
         _, k, q = max(qs, key=lambda x: x[0])
         body[k] = body[k][:q.start()] + q[1] + body[k][q.end():]
         cut.append(q[0])
-    text = with_history(old, build(text), rel, hist)
+    text = with_history(old, build(text), rel, hist, moved=[l for l in moved if l.strip()])
     if over_budget(text):
         log(f"reflect {day}: {rel} still over the line budget, left for split_pass")
     page.write_text(text)
@@ -6454,11 +7247,17 @@ def split_home(page):
     return d + "/" if posixpath.basename(d) == x else page[:-3] + "/"
 
 
-def with_history(old, new, path="page.md", hist=()):
-    """`new` with a last `## 历史` section holding `hist` (the page's history so far), the history `new` has, and every
-    content line of `old` that `new` lost (lossless.lost), word for word: a script that rewrites a page forgets nothing."""
+def with_history(old, new, path="page.md", hist=(), moved=()):
+    """`new` with a last `## 历史` section holding `hist` (the page's history so far), the history `new` has, `moved`
+    (whole blocks the script itself moved out, lines as they were, indentation kept) and every content line of `old`
+    that `new` still lost (lossless.lost), word for word: a script that rewrites a page forgets nothing.
+    #2326: `hist` and `moved` are kept line for line, not deduplicated, and `moved` keeps its sub-bullets indented: a
+    reflection that pushed an older day to 历史 used to get it back through lossless.lost, stripped and deduplicated
+    (「  - 慢：无」 twice became one 「- 慢：无」), so the day's block was on no page and the 12-01 reflection was refused."""
     main, have = cut_history(new)
-    keep = list(dict.fromkeys(list(hist) + have))
+    keep = list(hist) + list(moved)
+    seen = set(keep)
+    keep += [l for l in have if l not in seen]
     keep += lossless.lost(old, main + "\n".join(keep), path)
     return main.rstrip("\n") + ("\n\n## " + HISTORY + "\n" + "\n".join(keep) + "\n" if keep else "\n")
 
@@ -6469,6 +7268,8 @@ def main():
     ap.add_argument("--session")
     ap.add_argument("--lint", action="store_true")
     ap.add_argument("--nightly", action="store_true")
+    ap.add_argument("--reflect-day", action="append", metavar="YYYY-MM-DD",
+                    help="redo a past day's reflection now (with the other missed days); repeatable")
     ap.add_argument("--status", action="store_true")
     ap.add_argument("--usage", nargs="?", const=7, type=int, metavar="DAYS", help="token totals per day (default 7 days)")
     ap.add_argument("--hook", action="store_true")
@@ -6537,13 +7338,22 @@ def main():
             rc = make_room(a.make_room)
             push()
         sys.exit(rc)
-    if ROLE_WIKI:  # 角色 wiki 的直接入口（手工触发、hook-run）也受同一兜底约束：没传期限就自设，见 budget.py
-        budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint else None)
+    # 没传期限的入口（SessionEnd hook 起的 --session、手工触发）都自设兜底时限，见 budget.py。原先只管角色 wiki：
+    # 12-01 主 wiki 的一个 --session 接手了夜里积下的整条队列，跑完又见新排队就再来一轮，10:53 起占 ingest 锁
+    # 两个半小时，回填一直等锁。白天单会话按 cron 默认的 30 分钟收；没做完的会话留着读取位置，下一轮 --pending 接着做。
+    # 主 wiki 的 --nightly/--lint 由 launchd 在 03:00 起，没有调度器期限，也不是 cron 的 30 分钟任务：兜底用夜间预算
+    # NIGHT_BUDGET（nightly() 本来就按它收）。12-02 #2213：上一行对主 wiki 也给 30 分钟后，03:06 拿到锁、03:30 就到期，
+    # dream/反思一轮没跑就「night budget used up」。
+    if (a.nightly or a.lint or a.reflect_day) and not ROLE_WIKI:
+        budget.window(NIGHT_BUDGET)
+    else:
+        budget.window(budget.FALLBACK_NIGHT_WINDOW if a.nightly or a.lint or a.session else None)
     while not budget.stopped():
         with open(LOCK, "w") as lk:
             try:
                 # scheduled night/week runs wait for a day run to finish; day runs never wait
-                take_lock(lk, a.nightly or a.lint, "nightly" if a.nightly else "lint" if a.lint else
+                take_lock(lk, a.nightly or a.lint or bool(a.reflect_day), "nightly" if a.nightly else "lint" if a.lint else
+                          "--reflect-day" if a.reflect_day else
                           "--pending" if a.pending else "--session" if a.session else "run")
             except BlockingIOError:
                 if a.session:  # a run is going: leave the closed session for it instead of queueing a process
@@ -6552,17 +7362,22 @@ def main():
                 return
             pull()
             prepare()
-            nightly(a) if a.nightly else run(a)
+            nightly(a) if a.nightly else reflect_days(a.reflect_day) if a.reflect_day else run(a)
             push()
             clean_archives(auto=True)
             if MIRROR_TO and not budget.exhausted():
                 mirror(state())
+        if a.reflect_day:
+            return
         # Pending is one round, including hooks queued while it ran. Their hints
         # and unread byte offsets remain for the next scheduled invocation.
         if a.pending and not a.nightly:
             return
         # sessions queued while we ran (or between our last check and the unlock): go again
         if not (QUEUE.exists() and QUEUE.read_text().strip()):
+            return
+        # less than one round left: the queue waits for the next invocation instead of re-pulling every few s (#2246)
+        if (left := round_remaining()) is not None and left < ROUND_SECONDS:
             return
         a.session = None
         a.lint = a.nightly = False  # the queue is day work: ingest it, don't lint/dream/review again

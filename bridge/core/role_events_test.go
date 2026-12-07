@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 func roleTestEngine(m *ManagementServer, name string) *Engine {
@@ -61,6 +63,80 @@ func TestRoleEventsAggregatePriorityAndSourceIsolation(t *testing.T) {
 	}
 }
 
+func TestRoleEventsReasoningAndExplicitWebTools(t *testing.T) {
+	m := NewManagementServer(0, "test", nil)
+	e := roleTestEngine(m, "deep")
+	const key = "discord:a"
+	session := e.sessions.NewSession(key, "a")
+	session.TryLock()
+	defer session.Unlock()
+
+	e.emitStreamEvent(StreamEventMessage, key, "private input", nil)
+	if role := m.bridgeRoleStates()[0]; role.Status != "thinking" || role.Activity != "" {
+		t.Fatalf("initial turn = %+v, want thinking", role)
+	}
+	for _, tc := range []struct {
+		event        Event
+		wantState    string
+		wantActivity RoleActivity
+	}{
+		{Event{Type: EventToolUse, ToolName: "MCP", Metadata: map[string]any{MetaToolIdentifier: "web_run"}}, "working", RoleActivityResearch},
+		{Event{Type: EventActivity, ToolName: "WebSearch"}, "working", RoleActivityResearch},
+		{Event{Type: EventToolUse, ToolName: "mcp__search_service__web_run"}, "working", RoleActivityResearch},
+		{Event{Type: EventToolUse, ToolName: "google_web_search"}, "working", RoleActivityResearch},
+		{Event{Type: EventToolUse, ToolName: "MCP", ToolInput: "web search in a file"}, "working", ""},
+		{Event{Type: EventActivity}, "thinking", ""},
+	} {
+		e.observeRoleAgentEvent(key, tc.event, nil)
+		if role := m.bridgeRoleStates()[0]; role.Status != tc.wantState || role.Activity != tc.wantActivity {
+			t.Fatalf("%+v = %s/%s, want %s/%s", tc.event, role.Status, role.Activity, tc.wantState, tc.wantActivity)
+		}
+	}
+}
+
+func TestRoleEventsWorkActivitySurvivesSnapshotAndClears(t *testing.T) {
+	m := NewManagementServer(0, "test", nil)
+	e := roleTestEngine(m, "deep")
+	const sessionKey = "discord:a"
+	session := e.sessions.NewSession(sessionKey, "a")
+	session.TryLock()
+	defer session.Unlock()
+	events, done := m.roleEvents.subscribe()
+	defer done()
+
+	for _, tc := range []struct {
+		tool string
+		want RoleActivity
+	}{
+		{"WebSearch", RoleActivityResearch},
+		{"WebFetch", RoleActivityResearch},
+		{"Patch", RoleActivityEdit},
+		{"Bash", RoleActivityCommand},
+		{"unknown", ""},
+	} {
+		e.observeRoleAgentEvent(sessionKey, Event{Type: EventToolUse, ToolName: tc.tool, ToolInput: "private"}, nil)
+		ev := <-events
+		role := m.bridgeRoleStates()[0]
+		if ev.Activity != tc.want || ev.Status != "working" || ev.Text != "" || role.Activity != tc.want {
+			t.Fatalf("%s: event = %+v, snapshot = %+v, want activity %q", tc.tool, ev, role, tc.want)
+		}
+	}
+
+	publishRoleActivity(e, sessionKey, "working", "", RoleActivityWaiting)
+	wait := <-events
+	role := m.bridgeRoleStates()[0]
+	if role.Activity != RoleActivityWaiting || role.BusyCount != 1 || wait.Activity != RoleActivityWaiting {
+		t.Fatalf("waiting: event = %+v, snapshot = %+v", wait, role)
+	}
+	e.publishRoleEvent(sessionKey, "working", "")
+	if role := roleWithEvent(role, <-events); role.Activity != "" || role.BusyCount != 1 {
+		t.Fatalf("resumed: %+v", role)
+	}
+	if role := m.bridgeRoleStates()[0]; role.Activity != "" {
+		t.Fatalf("resumed snapshot: %+v", role)
+	}
+}
+
 func nextRoleSSE(t *testing.T, scanner *bufio.Scanner) (string, []byte) {
 	t.Helper()
 	name := ""
@@ -75,6 +151,64 @@ func nextRoleSSE(t *testing.T, scanner *bufio.Scanner) (string, []byte) {
 	}
 	t.Fatalf("SSE ended: %v", scanner.Err())
 	return "", nil
+}
+
+func TestRoleEventsTaskBoardAsk(t *testing.T) {
+	m := NewManagementServer(0, "test", nil)
+	dir := t.TempDir()
+	lead := roleTestEngine(m, "lead")
+	lead.team = &teamState{dir: dir, inject: true}
+	worker := roleTestEngine(m, "worker")
+	worker.team = &teamState{dir: dir}
+
+	leadWait, userWait := teamWaitLead, teamWaitUser
+	row := teamTaskBoardItem{ID: 42, Dispatcher: "worker", Paused: "first pause", WaitKind: &leadWait,
+		Ask: &teamTaskAsk{To: teamWaitLead, Title: "private question"}}
+	writeForumReplyItem(t, dir, team.TaskBoardFile, row)
+	server := httptest.NewServer(m.buildHandler(http.NewServeMux()))
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	connect := func() *bufio.Scanner {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+"/api/v1/roles/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer test")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { res.Body.Close() })
+		return bufio.NewScanner(res.Body)
+	}
+	reader := connect()
+	if kind, raw := nextRoleSSE(t, reader); kind != "snapshot" || strings.Contains(string(raw), "waiting_on_task_board") {
+		t.Fatalf("lead-only question: %s %s", kind, raw)
+	}
+
+	row.WaitKind, row.Ask.To = &userWait, teamWaitUser
+	writeForumReplyItem(t, dir, team.TaskBoardFile, row)
+	if kind, raw := nextRoleSSE(t, reader); kind != "idle" || !strings.Contains(string(raw), `"role_key":"bridge:worker"`) ||
+		!strings.Contains(string(raw), `"waiting_on_task_board":true`) || !strings.Contains(string(raw), `"busy_count":0`) ||
+		strings.Contains(string(raw), row.Ask.Title) {
+		t.Fatalf("forwarded question: %s %s", kind, raw)
+	}
+
+	reconnected := connect()
+	if kind, raw := nextRoleSSE(t, reconnected); kind != "snapshot" || strings.Count(string(raw), `"waiting_on_task_board":true`) != 1 {
+		t.Fatalf("reconnected question: %s %s", kind, raw)
+	}
+	markInboxAnswered(lead, row.ID, row.Paused)
+	if kind, raw := nextRoleSSE(t, reader); kind != "idle" || strings.Contains(string(raw), "waiting_on_task_board") {
+		t.Fatalf("answered question: %s %s", kind, raw)
+	}
+	row.Paused = "second pause"
+	writeForumReplyItem(t, dir, team.TaskBoardFile, row)
+	if kind, raw := nextRoleSSE(t, reader); kind != "idle" || !strings.Contains(string(raw), `"waiting_on_task_board":true`) {
+		t.Fatalf("new question on the same task: %s %s", kind, raw)
+	}
 }
 
 func TestRoleEventsHTTPReconnectSnapshotAndLiveEvents(t *testing.T) {

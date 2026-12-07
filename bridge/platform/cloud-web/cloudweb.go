@@ -63,6 +63,11 @@ type Platform struct {
 	startOpts    map[string]any // options as read in New; ReloadOptions reports other changed keys for a restart
 	leadReturned sync.Map       // maomao fork: trigger message ID → time the reply was routed back to the lead
 	wsAcks       sync.Map       // team mode E: ref_id → chan wireTeamWorkspaceAck (workspaces.go)
+
+	outbox           *replyOutbox  // durable final-reply outbox for reconnect redelivery (reply_outbox.go)
+	outboxAckTimeout time.Duration // zero means taskCardAckTimeout (tests shrink it)
+	flushMu          sync.Mutex    // serializes outbox flushes to preserve FIFO order
+	outboxRecorders  sync.Map      // ref_id → func(string) from RecordSentMessages
 }
 
 // Compile-time interface checks.
@@ -196,6 +201,11 @@ func New(opts map[string]any) (core.Platform, error) {
 		tp = newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
 	}
 
+	var outbox *replyOutbox
+	if dataDir, _ := opts["cc_data_dir"].(string); transportKind == "websocket" && strings.TrimSpace(dataDir) != "" {
+		outbox = newReplyOutbox(replyOutboxPath(dataDir, name, project))
+	}
+
 	return &Platform{
 		name:             name,
 		project:          project,
@@ -216,6 +226,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		botName:          botName,
 		teamLead:         strings.TrimSpace(teamLead),
 		startOpts:        copyOpts(opts),
+		outbox:           outbox,
 	}, nil
 }
 
@@ -240,6 +251,12 @@ func pickInt(v any) int {
 }
 
 func (p *Platform) Name() string { return p.name }
+
+// PlatformType returns the config platform type ("cloud_web") even when p.name is customized.
+func (p *Platform) PlatformType() string { return "cloud_web" }
+
+// StartOptions returns a clone of the options this instance started with.
+func (p *Platform) StartOptions() map[string]any { return copyOpts(p.startOpts) }
 
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
 func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
@@ -313,6 +330,10 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 }
 
 func (p *Platform) notifyReady() {
+	if p.outbox != nil {
+		// Run off the WS connectOnce goroutine so the read loop can receive preview_ack.
+		go p.flushReplyOutbox()
+	}
 	if p.lifecycleHandler != nil {
 		p.lifecycleHandler.OnPlatformReady(p)
 	}
@@ -404,12 +425,13 @@ func (p *Platform) handleMessage(raw []byte) {
 	}
 	// maomao fork: teammate bots are vouched for by the gateway (same as Discord's allow_bots path),
 	// so allow_from only restricts people.
-	if !m.FromBot && !core.AllowList(p.allowFrom, m.UserID) {
+	// #2186: a friend the gateway let in (Guest) is vouched for the same way.
+	if !m.FromBot && !m.Guest && !core.AllowList(p.allowFromCSV(), m.UserID) {
 		slog.Debug("cloud_web: unauthorized user", "user", m.UserID)
 		return
 	}
 	// "/stop all" from a user reaches every bot in the chat, mentioned or not.
-	stopAll := !m.FromBot && core.IsStopAllCommand(m.Content)
+	stopAll := !m.FromBot && !m.Guest && core.IsStopAllCommand(m.Content) // #2186 二审: a guest stops nothing
 	// #1662: a gateway that sends the room's members leaves the @ rule to this platform.
 	addressedElsewhere := false
 	if len(m.Members) > 0 {
@@ -470,6 +492,7 @@ func (p *Platform) handleMessage(raw []byte) {
 		// maomao fork: the gate decides who answers from these (core/gate.go).
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
+		Guest:              m.Guest && !m.FromBot,
 		AddressedElsewhere: addressedElsewhere,
 		// A private chat calls the bot (core/gate_local.go built-in busy rules). Only the documented
 		// chat_type "direct" (docs/cloud-web.md); a missing chat_type is not taken as a DM.
@@ -635,8 +658,14 @@ func (p *Platform) Reply(ctx context.Context, replyCtx any, content string) erro
 	return p.sendRecorded(ctx, rc, frame)
 }
 
-// replyRefSeq numbers the ref_id of recorded replies and file receipts.
-var replyRefSeq atomic.Uint64
+// replyRefSeq numbers the ref_id of recorded replies and file receipts. replyRefEpoch keeps the
+// ids of one process apart from the last one's: the gateway keeps a reply's ref_id as its
+// clientKey for good (dsh/collab/cloudweb.mjs), so a counter that restarts at 1 would match a
+// row from before the restart and the new reply would be dropped.
+var (
+	replyRefSeq   atomic.Uint64
+	replyRefEpoch = time.Now().UnixNano()
+)
 
 // RecordSentMessages implements core.SentMessageRecorder: record gets the gateway id of every
 // reply posted with the returned context. The gateway acks a reply frame that has a ref_id with
@@ -656,14 +685,17 @@ func (p *Platform) RecordSentMessages(replyCtx any, record func(string)) any {
 	return replyCtx
 }
 
-// sendRecorded sends frame; when rc records sent ids it asks the gateway for the posted id
-// and records it when the ack comes, without holding up the send.
+// sendRecorded sends frame; final replies go through the durable outbox when enabled,
+// and recorded non-final replies ask the gateway for the posted id without holding up send.
 func (p *Platform) sendRecorded(ctx context.Context, rc replyContext, frame map[string]any) error {
 	waiter, ok := p.tp.(previewWaiter)
+	if rc.final && p.outbox != nil && ok && p.supportsReplyAck() {
+		return p.sendFinalReliable(ctx, rc, frame)
+	}
 	if rc.recordSent == nil || !ok {
 		return p.sendWire(ctx, frame)
 	}
-	refID := fmt.Sprintf("reply-%d", replyRefSeq.Add(1))
+	refID := fmt.Sprintf("reply-%d-%d", replyRefEpoch, replyRefSeq.Add(1))
 	frame["ref_id"] = refID
 	wait := waiter.expectPreviewAck(refID)
 	if err := p.sendWire(ctx, frame); err != nil {
@@ -921,7 +953,7 @@ func (p *Platform) SendFile(ctx context.Context, replyCtx any, file core.FileAtt
 	if !ok {
 		return fmt.Errorf("cloud_web: transport does not support file receipts")
 	}
-	refID := fmt.Sprintf("file-%d", replyRefSeq.Add(1))
+	refID := fmt.Sprintf("file-%d-%d", replyRefEpoch, replyRefSeq.Add(1))
 	frame["ref_id"] = refID
 	wait := waiter.expectPreviewAck(refID)
 	if err := p.sendWire(ctx, frame); err != nil {

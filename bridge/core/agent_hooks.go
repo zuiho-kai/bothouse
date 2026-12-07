@@ -45,6 +45,9 @@ var agentHooks = []agentHook{
 		"Agent|Task|Edit|Write|MultiEdit|NotebookEdit|subagent|subagent_fork|workflow|edit|write|str_replace_editor", 10},
 	// Blocks a reply that puts a choice/decision question to the user without the agent's own answer first.
 	{"choice-ask-guard", "Stop", "", 30},
+	// Blocks once a reply listing two or more numbered proposals when the user asked for a plan and this turn never
+	// ran `bothouse about` (what the product already has). Facts only, no model (#2255).
+	{"plan-check", "Stop", "", 10},
 	{"wiki-context", "UserPromptSubmit", "", 5},
 	// Only PreToolUse, every tool: once a subagent's context is past the line its tool calls are denied with the
 	// handoff instructions as the reason. No agent_id in the payload (main session, CLIs without subagents) = pass.
@@ -123,6 +126,12 @@ func InstallAgentHookScripts(dataDir string) (string, error) {
 			return nil
 		}
 		dst := filepath.Join(dir, base)
+		if strings.HasPrefix(p, "contrib/hooks/third_party/") { // keep the package layout (e.g. third_party/tomli/_parser.py)
+			dst = filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(p, "contrib/hooks/")))
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+		}
 		switch path.Base(path.Dir(p)) {
 		case "rules":
 			dst = filepath.Join(dir, "rules", base)
@@ -159,13 +168,16 @@ func InstallAgentHookScripts(dataDir string) (string, error) {
 // agentHooksVersionFile records which release last wrote the scripts in AgentHooksDir.
 const agentHooksVersionFile = ".bothouse-version"
 
-var releaseVersionRe = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+// releaseVersionRe: a release (vX.Y.Z) or a build bh-deploy installs from a commit past one (git describe,
+// vX.Y.Z-N-g<sha>). #2386: develop builds were deployed and kept the old guards on disk, so a merged guard had to
+// be copied in by hand. "dev" (go run) and other suffixes still keep what is on disk.
+var releaseVersionRe = regexp.MustCompile(`^v\d+\.\d+\.\d+(-\d+-g[0-9a-f]+)?$`)
 
 // RefreshAgentHookScripts brings already-installed hook scripts up to this binary after an upgrade.
 // The scripts were only written by `setup hooks on`, so an auto-update or a swapped binary kept
 // running the old guards forever (agentm 11-10: 11-06 guards under an 11-09 bridge). Runs only when
-// hooks are installed (run.py present), this is a release build (vX.Y.Z — dev and git-describe builds
-// keep whatever is on disk), and the stamp names a different version. Returns whether it rewrote.
+// hooks are installed (run.py present), this is a release or deployed build (releaseVersionRe — "dev"
+// keeps whatever is on disk), and the stamp names a different version. Returns whether it rewrote.
 func RefreshAgentHookScripts(dataDir, version string) (bool, error) {
 	if AgentHookFS == nil || !releaseVersionRe.MatchString(version) {
 		return false, nil
@@ -1290,9 +1302,12 @@ const agyHookKey = "bothouse"
 
 // agyMatchers: the hooks whose payload run.py --agy can turn into Claude Code's shape, with the Antigravity tool
 // they apply to (a regex; "" = an event without matcher). run_command is agy's shell tool (its PreToolUse payload,
-// tested with agy 1.4.5). Edit/subagent hooks are left out: their agy argument names are not verified.
+// tested with agy 1.4.5). invoke_subagent is agy's subagent tool (Model, Prompt; caihongmao's 12-05 transcript):
+// dispatch-review-guard only runs its #2386 check there (a chat channel whose work runs in a workspace spawns
+// no subagent). Edit hooks are left out: their agy argument names are not verified.
 var agyMatchers = map[string]string{
-	"bash-guard": "run_command",
+	"bash-guard":            "run_command",
+	"dispatch-review-guard": "invoke_subagent",
 }
 
 // AgyHookFile is the role's Antigravity workspace hook file.

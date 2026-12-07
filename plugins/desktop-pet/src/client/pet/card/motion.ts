@@ -106,18 +106,18 @@ export function createCardMotion(rt: CardMotionRuntime) {
 
     /** 当前宠物中心的视口 X 坐标。 */
     const currentCenterX = (): number => {
-      const cp = card.customPosRef.current;
-      if (cp) return cp.rx * window.innerWidth;
       const rootEl = root();
       if (rootEl) return rootEl.getBoundingClientRect().left + motionRef.current.halfW;
+      const cp = card.customPosRef.current;
+      if (cp) return cp.rx * window.innerWidth;
       return window.innerWidth - 24 - motionRef.current.halfW;
     };
     /** 当前宠物中心的视口 Y 坐标。 */
     const currentCenterY = (): number => {
-      const cp = card.customPosRef.current;
-      if (cp) return cp.ry * window.innerHeight;
       const rootEl = root();
       if (rootEl) return rootEl.getBoundingClientRect().top + motionRef.current.halfH;
+      const cp = card.customPosRef.current;
+      if (cp) return cp.ry * window.innerHeight;
       return window.innerHeight - 20 - motionRef.current.halfH;
     };
 

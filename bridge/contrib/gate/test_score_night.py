@@ -99,6 +99,29 @@ class T(unittest.TestCase):
         st = json.loads((self.exp / "score-state.json").read_text())
         self.assertGreater(st["since"], 0)
 
+    def test_main_writes_scorecard_stat(self):
+        """非 --dry 结算末尾调 scorecard.run，summary 写进当晚统计 first_try；--dry 不调（#2339）。"""
+        import scorecard
+        b, e = datetime(2026, 11, 3, 6, 0, 0), datetime(2026, 11, 3, 7, 0, 0)  # 本机时间；收口+2h（09:00）早于 tags 最晚时刻（10:xx）
+        utc = lambda d: d.astimezone().isoformat()
+        board = Path(os.environ["SCORE_BOARD_DONE"])
+        board.write_text(json.dumps({"id": 9, "short": "活", "what": "活", "status": "已完成", "ws_was": "ws1", "chat": "discord:1",
+                                     "bound": utc(b), "review_accepted_at": utc(e)}) + "\n", encoding="utf-8")
+        reply = {"kind": "改代码", "corrections": [], "reworks": []}
+        try:
+            with patch.object(score_night, "judge", self.judge), patch.object(scorecard, "ask", lambda p, label: reply), \
+                    patch.object(score_night.invalidate, "codex_ask", lambda p: '{"results": []}'), \
+                    patch.object(forum_scores, "path", lambda: self.exp / "scores.json"):
+                score_night.main(dry=True)
+                self.assertFalse(scorecard.CARDS.exists())
+                score_night.main()
+        finally:
+            board.unlink()
+        stat = [json.loads(x) for x in (self.exp / "nightly.jsonl").read_text(encoding="utf-8").splitlines()][-1]
+        ft = stat["first_try"]
+        self.assertEqual((ft["new"], ft["failed"], ft["all"]["n"], ft["all"]["rate"]), (1, [], 1, 1.0))
+        self.assertEqual([c["id"] for c in scorecard._recs(scorecard.CARDS)], [9])
+
     def test_dry_writes_nothing(self):
         with patch.object(score_night, "judge", self.judge), \
                 patch.object(score_night.invalidate, "codex_ask", lambda p: '{"results": []}'):

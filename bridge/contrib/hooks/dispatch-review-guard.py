@@ -268,6 +268,39 @@ def in_workspace():
     return chan in ids
 
 
+def scheduled_run():
+    """定时任务自己开的会话（cron/timer new_per_run）不是聊天主会话，它写的是本职产物（如盯盘判断文件），不按「分工」小改拦。
+    桥给这种会话的进程设 CC_SCHEDULED_RUN=1（#2271：判断轮写判断文件被拦，登记后整份重写一遍，撞花费上限）。"""
+    return os.environ.get("CC_SCHEDULED_RUN") == "1"
+
+
+def chat_work_in_ws():
+    """本聊天频道交给工作区、还在做的活（team_workspaces.json 的 tasks，状态同桥 teamTaskInWork：dispatched/working）。"""
+    key = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
+    parts = key.split(":")
+    if len(parts) < 2 or not parts[1]:
+        return []
+    chat = parts[0] + ":" + parts[1]
+    tasks = datadir.team_workspaces().get("tasks") or {}
+    items = tasks.values() if isinstance(tasks, dict) else tasks
+    return [t for t in items if isinstance(t, dict) and t.get("chat") == chat and t.get("state") in ("dispatched", "working")]
+
+
+WS_GATE_MSG = ("本频道有工作区在做的活（{ids}），聊天频道不自己{what}。用户的话是给那件活的：`ws-forward --id {first} \"<用户原话>\"` 转过去；"
+               "是新的大活：写交接跑 `ws-handoff` 交工作区；和它无关的小事直接答，不开子任务。"
+               "（#2386，用户 12-05「你自己不要处理，让工作区处理」）")
+
+
+def check_ws_gate(d, what):
+    """聊天频道主会话（不是工作区、子 agent、定时轮）在本频道已有工作区在做活时，不开子 agent、不起长命令（#2386）。
+    出处：12-05 16:15 用户回彩虹猫进度贴提新要求，她在聊天频道自己开子 agent 去查，没交给正在做那件活的工作区。"""
+    if d.get("agent_id") or scheduled_run() or in_workspace():
+        return
+    work = chat_work_in_ws()
+    if work:
+        deny(WS_GATE_MSG.format(ids="、".join(f"#{t.get('id')}" for t in work), what=what, first=work[0].get("id")))
+
+
 def small_edit(tool, inp):
     """聊天频道主会话：几行的小改直接改（作者同日「主命令如果简单的话，就直接可以直接改」）。"""
     if tool == "Edit":
@@ -283,6 +316,11 @@ def small_edit(tool, inp):
 
 def check_call(d):
     tool, inp = d.get("tool_name", ""), d.get("tool_input", {}) or {}
+    if d.get("agy"):
+        # agy 只挂了开子 agent（invoke_subagent）：只查 #2386 聊天频道收工具，其余规矩没按 agy 核过
+        if tool == "Agent":
+            check_ws_gate(d, "开子 agent")
+        return
     if not d.get("agent_id") and tool in ("Agent", "Task", "Edit", "Write", "MultiEdit", "NotebookEdit"):
         p = os.path.realpath(os.path.expanduser(inp.get("file_path") or inp.get("notebook_path") or ""))
         free = p and any(p == x or p.startswith(os.path.realpath(x) + os.sep) for x in FREE_DIRS + [NOTES_DIR, os.path.join(d.get("cwd") or os.getcwd(), "notes")])
@@ -291,6 +329,7 @@ def check_call(d):
             if asked:
                 deny(plan_gate.message(asked))
     if tool in ("Agent", "Task"):
+        check_ws_gate(d, "开子 agent")
         check_bot_model(d.get("cwd", ""), inp)
         check_agent(inp.get("prompt") or inp.get("message") or "", inp.get("description") or "", d.get("cwd") or "")
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") and not d.get("agent_id"):
@@ -299,7 +338,7 @@ def check_call(d):
         notes = os.path.join(d.get("cwd") or os.getcwd(), "notes")
         if p and not any(p == x or p.startswith(os.path.realpath(x) + os.sep) for x in FREE_DIRS + [NOTES_DIR, notes]) \
                 and not doc_tagged(d.get("session_id"), p) \
-                and not in_workspace() and not small_edit(tool, inp):
+                and not in_workspace() and not scheduled_run() and not small_edit(tool, inp):
             deny(f"聊天频道主会话只直接改 {SMALL_EDIT_LINES} 行以内的小改（人设里的 hook 规则「分工」）：{p}。"
                  f"大改交工作区（ws-handoff），工作区里直接改；或派给 subagent（小改动在派活 prompt 开头写【免审:小改动】）；"
                  f"若是文档，先跑 `python3 {HERE}/doc-ok.py <文件>` 登记。")

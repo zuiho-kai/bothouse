@@ -8,6 +8,7 @@
  */
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { isOverlayPath } from '../host/overlay.ts';
 
 /** 请求安全门面。 */
 export interface RequestSecurity {
@@ -33,6 +34,7 @@ function publicRead(req: IncomingMessage): boolean {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   if (['/standalone-ai/settings', '/shutdown'].includes(path)) return false;
   if (/^\/dsh-pet-\d+\/(?:whisper|chat)(?:\/|$)/.test(path)) return false;
+  if (isOverlayPath(path)) return true;
   return (
     [
       '/',
@@ -94,7 +96,9 @@ export function createRequestSecurity(): RequestSecurity {
       // 既不是 null 也不是省略，漏掉它会让打包应用的字体一律 403。
       const fileOrigin =
         allowFileOrigin &&
-        (req.headers.origin === 'null' || req.headers.origin === undefined || req.headers.origin === 'file://');
+        (req.headers.origin === 'null' ||
+          req.headers.origin === 'file://' ||
+          (req.headers.origin === undefined && req.headers['sec-fetch-site'] !== 'same-origin'));
       if (
         !fileOrigin &&
         ((req.headers.origin !== undefined && req.headers.origin !== `http://${host}`) ||

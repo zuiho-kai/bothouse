@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/chenhg5/cc-connect/agent/antigravityhook"
 	"io"
 	"log/slog"
 	"os"
@@ -18,6 +17,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/chenhg5/cc-connect/agent/antigravityhook"
+	"github.com/chenhg5/cc-connect/internal/codexhome"
 
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
@@ -228,6 +230,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"handoff":      runHandoff,
 	"cron":         runCron,
 	"model":        runModel,
+	"proactive":    runProactive,
 	"workspace":    runWorkspace,
 	"channel":      runChannel,
 	"ctx":          runCtx,
@@ -250,6 +253,7 @@ var topLevelCommandHandlers = map[string]func([]string){
 	"setup":        runSetup,
 	"module":       runModule,
 	"features":     runFeatures,
+	"isolation":    runIsolation,
 	"rules":        runRules,
 }
 
@@ -344,6 +348,12 @@ func runMain() {
 		printUsage()
 		os.Exit(1)
 	}
+	// #2373: an AI told to install bothouse starts it from its own shell; inside Codex's no-network sandbox the bridge
+	// can reach no platform and install no CLI. Say so and stop, so the agent reruns it outside the sandbox.
+	if marker := core.CodexSandboxNoNetwork(os.Getenv); marker != "" {
+		fmt.Fprint(os.Stderr, core.SandboxStartRefusal(marker))
+		os.Exit(4)
+	}
 
 	// Only the server owns the daemon log. Agent-side commands can inherit
 	// CC_LOG_FILE while running in a read-only sandbox.
@@ -402,12 +412,19 @@ func runMain() {
 	}
 
 	cfg, err := config.Load(configPath)
+	// #2349: a config that does not load goes back to the last one roles answered on; the owner is told once platforms are up.
+	if err != nil && core.LoadLastGoodConfigFallback(configPath, err, func(p string) error { _, lerr := config.Load(p); return lerr }) {
+		cfg, err = config.Load(configPath)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config (%s): %v\n", configPath, err)
 		os.Exit(1)
 	}
+	core.InitLineHealth(configPath)
 
 	config.ConfigPath = configPath
+	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
+	core.SetBridgeDataDir(cfg.DataDir)
 	// Roles inherit this env: `bothouse about` reads the same config the bridge runs with,
 	// wherever --config put it (doctor already reads CC_CONFIG_PATH).
 	if abs, err := filepath.Abs(configPath); err == nil {
@@ -488,6 +505,8 @@ func runMain() {
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
 	go core.EnsureLocalHub(context.Background(), cfg.DataDir)
+	// the setup wizard named bothouse's own uv for the agent tools without waiting for its download (#2195)
+	go core.EnsureToolsUV(cfg.DataDir)
 	// #2185: the standalone channel page a fresh install opened stays up (after a reboot, a crash).
 	defer core.KeepChannelPage(configPath)()
 
@@ -513,6 +532,7 @@ func runMain() {
 		effectiveWorkDirs = append(effectiveWorkDirs, b.workDir)
 		builtProjs = append(builtProjs, proj)
 		rt.addRunning(proj.Name, b.engine)
+		rt.setEngineStartedPlatforms(b.engine, proj.Platforms)
 	}
 	// #462: record the config's current lead in the shared lead.json. A team that
 	// predates the setup wizard has no conest-setup.json and its switch script only
@@ -587,12 +607,6 @@ func runMain() {
 		os.Exit(1)
 	}
 
-	// installed agent tools are also shared skills, so a rewritten persona cannot make a role forget them
-	if names, err := core.SyncAgentToolSkills(cfg.DataDir); err != nil {
-		slog.Warn("agent tools: shared skills update failed", "error", err)
-	} else if len(names) > 0 {
-		slog.Info("agent tools: shared skills up to date", "skills", names)
-	}
 	// a wizard-made main wiki runs its own copy of the wiki programs: bring it to this build's (#1650)
 	if updated, err := core.SyncRoleWikiPrograms(cfg.DataDir); err != nil {
 		slog.Warn("wiki programs: role install update failed", "error", err)
@@ -605,12 +619,6 @@ func runMain() {
 		slog.Info("wiki programs: main wiki bin updated to this build")
 	}
 	if cronStore != nil {
-		// an install from before the wizard added the wiki / forum jobs without a default channel gets them now, once
-		if added, err := core.EnsureWizardWikiCron(cfg.DataDir, core.CronOfStore(cronStore), subWikiScript(cfg)); err != nil {
-			slog.Warn("wiki cron: upgrade check failed", "error", err)
-		} else if len(added) > 0 {
-			slog.Info("wiki cron: added on upgrade", "jobs", added)
-		}
 		// jobs made with an unchecked PATH python get the product one (#2184); off the start path, it may download
 		go func() {
 			if changed, err := core.RefreshWikiCronPython(cfg.DataDir, core.CronOfStore(cronStore)); err != nil {
@@ -633,6 +641,42 @@ func runMain() {
 	}
 
 	heartbeatSched.Start()
+
+	// #2353: what may wait on a download (uv for the agent tools, the product Python for the wiki jobs) runs
+	// off the start path: on a fresh install the Python download took ~95 s, and the management API, cron and
+	// timers waited for it, so the channel page's first check said the bridge was not up. Cron jobs go through
+	// the scheduler, so ones added now run without a restart.
+	go func() {
+		// installed agent tools are also shared skills, so a rewritten persona cannot make a role forget them
+		if names, err := core.SyncAgentToolSkills(cfg.DataDir); err != nil {
+			slog.Warn("agent tools: shared skills update failed", "error", err)
+		} else if len(names) > 0 {
+			slog.Info("agent tools: shared skills up to date", "skills", names)
+		}
+		if cronStore == nil {
+			return
+		}
+		cr := core.CronOfStore(cronStore)
+		if cronSched != nil {
+			cr = core.CronOfScheduler(cronSched)
+		}
+		// an install from before the wizard added the wiki / forum jobs without a default channel gets them now, once
+		if added, err := core.EnsureWizardWikiCron(cfg.DataDir, cr, subWikiScript(cfg)); err != nil {
+			slog.Warn("wiki cron: upgrade check failed", "error", err)
+		} else if len(added) > 0 {
+			slog.Info("wiki cron: added on upgrade", "jobs", added)
+		}
+		// setup apply returned before the Python download ended; make the wiki steps it left for later
+		if _, err := core.ProductPython(cfg.DataDir); err != nil {
+			return // the next start tries again
+		}
+		env := core.WizardEnv{Store: configWizardStore{}, DataDir: cfg.DataDir, Cron: cr, WikiSubScript: subWikiScript(cfg)}
+		if done, err := core.ResumePendingWiki(context.Background(), env); err != nil {
+			slog.Warn("wiki pending: resume failed", "error", err)
+		} else if done {
+			slog.Info("wiki pending: the memory wiki and its cron jobs were made")
+		}
+	}()
 
 	// #1825: clear what the bridge's own tools leave behind, tell the owner when the disk runs low
 	if j := newJanitor(cfg, builtProjs, engines); j != nil {
@@ -704,6 +748,7 @@ func runMain() {
 			port = 9820
 		}
 		mgmtSrv = core.NewManagementServer(port, cfg.Management.Token, cfg.Management.CORSOrigins)
+		mgmtSrv.SetAccountHomeSave(config.SaveAgentOption) // #2230
 		mgmtSrv.SetHost(cfg.Management.Host)
 		mgmtSrv.SetUsageLedger(usageLedger)
 		mgmtSrv.SetUsageImporter(core.NewUsageImporter(cfg.DataDir, usageLedger, usageSources...))
@@ -778,22 +823,7 @@ func runMain() {
 			return config.AddPlatformToProject(projectName, config.PlatformConfig{Type: platType, Options: opts}, workDir, agentType)
 		})
 		mgmtSrv.SetRemoveProject(config.RemoveProject)
-		mgmtSrv.SetSaveProjectSettings(func(name string, u core.ProjectSettingsUpdate) error {
-			return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
-				DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
-				Language:             u.Language,
-				AdminFrom:            u.AdminFrom,
-				DisabledCommands:     u.DisabledCommands,
-				WorkDir:              u.WorkDir,
-				Mode:                 u.Mode,
-				AgentType:            u.AgentType,
-				ShowContextIndicator: u.ShowContextIndicator,
-				ShowWorkdirIndicator: u.ShowWorkdirIndicator,
-				ReplyFooter:          u.ReplyFooter,
-				InjectSender:         u.InjectSender,
-				PlatformAllowFrom:    u.PlatformAllowFrom,
-			})
-		})
+		mgmtSrv.SetSaveProjectSettings(saveProjectSettingsFunc)
 		mgmtSrv.SetGetProjectConfig(config.GetProjectConfigDetails)
 		mgmtSrv.SetQQSettingsFuncs(
 			func(name string) (*core.QQSettings, error) {
@@ -931,10 +961,18 @@ func runMain() {
 		apiSrv.Start()
 	}
 
-	gateSup := startGate(cfg)
+	gateSup, err := startGate(cfg)
+	if err != nil {
+		slog.Error("gate team synchronization failed; local gate not started, other projects continue", "error", err)
+	}
 
 	slog.Info("bothouse is running", "projects", len(engines))
 	rt.setReady(true)
+	watchCtx, watchCancel := context.WithCancel(context.Background())
+	defer watchCancel()
+	go watchConfigAccess(watchCtx, configPath, rt.runningEnginesByName, cfg, withStartedEntriesLookup(rt.startedEntriesForEngine))
+	// #2349: tell the owner when startup had to put the last good config back (platforms need a moment to connect).
+	go func() { time.Sleep(20 * time.Second); core.FlushLineHealthStartNote(rt.runningEngines()) }()
 
 	// After startup, check if we were restarted and queue the success
 	// notification. The engine dispatches it on the first OnPlatformReady
@@ -968,6 +1006,7 @@ func runMain() {
 	}
 
 	slog.Info("shutting down...")
+	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
 	if trayMode {
 		quitDesktopTray()
@@ -1500,9 +1539,9 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 	// Wire config reload
 	capturedEngine := engine
 	capturedProjName := projName
-	startedPlatformOpts := platformOptsByType(proj.Platforms)
+	startedPlatformEntries := toPlatformReloadEntries(proj.Platforms)
 	engine.SetConfigReloadFunc(func() (*core.ConfigReloadResult, error) {
-		return reloadConfig(configPath, capturedProjName, capturedEngine, startedPlatformOpts)
+		return reloadConfigEntries(configPath, capturedProjName, capturedEngine, startedPlatformEntries)
 	})
 
 	// Wire /web command callbacks
@@ -1827,6 +1866,11 @@ Commands:
     format           Format the config file (alias: fmt)
     path             Print the resolved config file path
 
+  isolation          Manage per-channel memory and context isolation
+    status           Show isolation state and rules
+    enable/disable   Turn channel_isolation.enabled on or off in config.toml
+    set / remove     Configure blocked roles for a channel
+
   update             Check for updates and upgrade the binary (--pre for beta)
   check-update       Check if a newer version is available
   config-example     (deprecated: use 'config example' instead)
@@ -1879,6 +1923,93 @@ func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
 	return out
 }
 
+func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEntry {
+	out := make([]core.PlatformReloadEntry, len(ps))
+	for i, p := range ps {
+		out[i] = core.PlatformReloadEntry{
+			Type:     p.Type,
+			Disabled: p.Disabled,
+			Options:  p.Options,
+		}
+	}
+	return out
+}
+
+func saveProjectSettingsFunc(name string, u core.ProjectSettingsUpdate) error {
+	return config.SaveProjectSettings(name, config.ProjectSettingsUpdate{
+		DisplayName: u.DisplayName, NameCustomized: u.NameCustomized,
+		Language:             u.Language,
+		AdminFrom:            u.AdminFrom,
+		DisabledCommands:     u.DisabledCommands,
+		WorkDir:              u.WorkDir,
+		Mode:                 u.Mode,
+		AgentType:            u.AgentType,
+		ShowContextIndicator: u.ShowContextIndicator,
+		ShowWorkdirIndicator: u.ShowWorkdirIndicator,
+		ReplyFooter:          u.ReplyFooter,
+		InjectSender:         u.InjectSender,
+		PlatformAllowFrom:    u.PlatformAllowFrom,
+		Users:                usersUpdateToConfig(u.Users),
+	})
+}
+
+func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {
+	if u == nil {
+		return nil
+	}
+	roles := make(map[string]config.RoleConfig, len(u.Roles))
+	for _, r := range u.Roles {
+		var rl *config.RateLimitConfig
+		if r.RateLimit != nil {
+			maxMsg := r.RateLimit.MaxMessages
+			winSecs := int(r.RateLimit.Window / time.Second)
+			rl = &config.RateLimitConfig{
+				MaxMessages: &maxMsg,
+				WindowSecs:  &winSecs,
+			}
+		}
+		roles[r.Name] = config.RoleConfig{
+			UserIDs:          append([]string(nil), r.UserIDs...),
+			DisabledCommands: append([]string(nil), r.DisabledCommands...),
+			RateLimit:        rl,
+		}
+	}
+	return &config.UsersConfig{
+		DefaultRole: u.DefaultRole,
+		Roles:       roles,
+	}
+}
+
+// platformOptsForReload keys active platforms by instance identity, skipping
+// disabled entries so they cannot overwrite active instances.
+func platformOptsForReload(ps []config.PlatformConfig) map[string]map[string]any {
+	active := make([]config.PlatformConfig, 0, len(ps))
+	baseKeys := make([]string, 0, len(ps))
+	baseCounts := make(map[string]int, len(ps))
+	for _, p := range ps {
+		if p.Disabled {
+			continue
+		}
+		baseKey := core.PlatformInstanceBaseKey(p.Type, p.Options)
+		active = append(active, p)
+		baseKeys = append(baseKeys, baseKey)
+		baseCounts[baseKey]++
+	}
+	out := make(map[string]map[string]any, len(active))
+	seenBase := make(map[string]int, len(active))
+	for i, p := range active {
+		baseKey := baseKeys[i]
+		ord := seenBase[baseKey]
+		seenBase[baseKey]++
+		key := baseKey
+		if baseCounts[baseKey] > 1 {
+			key = fmt.Sprintf("%s#%d", baseKey, ord)
+		}
+		out[key] = p.Options
+	}
+	return out
+}
+
 // started is the project's platform options as the engine was built with; options a platform
 // cannot take while running are reported in result.RestartKeys.
 // projectTeamStatus is the team status setup (SetTeam) of proj: what config.toml says, or, when it
@@ -1898,6 +2029,21 @@ func projectTeamStatus(dataDir string, proj config.ProjectConfig) (dir, name str
 		name = wizardName
 	}
 	return dir, name, lead || proj.TeamStatusInject
+}
+
+// teamMemberCount is how many configured projects share proj's team status dir (0 = no team dir).
+func teamMemberCount(dataDir string, projs []config.ProjectConfig, proj config.ProjectConfig) int {
+	dir, _, _ := projectTeamStatus(dataDir, proj)
+	if dir == "" {
+		return 0
+	}
+	n := 0
+	for _, p := range projs {
+		if d, _, _ := projectTeamStatus(dataDir, p); d == dir {
+			n++
+		}
+	}
+	return n
 }
 
 // configuredLeadCandidates is the config.toml lead flags for core.SeedConfiguredLead.
@@ -2020,6 +2166,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetProactiveOutbox(cfg.Proactive.Enabled != nil && *cfg.Proactive.Enabled,
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
+	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
 	// Session lifetime and context.
 	if proj.AutoCompress.Enabled != nil && *proj.AutoCompress.Enabled {
@@ -2065,6 +2212,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 
 	// Team.
 	engine.SetTeam(projectTeamStatus(cfg.DataDir, proj))
+	core.SetTeamMembers(engine, teamMemberCount(cfg.DataDir, cfg.Projects, proj))
 	engine.SetChannelBoard(proj.ChannelBoard)
 	engine.SetMemoryIndex(proj.MemoryIndex)
 	engine.SetTeamExperience(proj.TeamExperienceDir, proj.PersonalAgents)
@@ -2082,6 +2230,18 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 }
 
 func reloadConfig(configPath, projName string, engine *core.Engine, started map[string]map[string]any) (*core.ConfigReloadResult, error) {
+	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
+		return engine.ReloadPlatformOptions(platformOptsForReload(ps), started)
+	})
+}
+
+func reloadConfigEntries(configPath, projName string, engine *core.Engine, started []core.PlatformReloadEntry) (*core.ConfigReloadResult, error) {
+	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
+		return core.ReloadPlatformEntries(engine, toPlatformReloadEntries(ps), started)
+	})
+}
+
+func reloadConfigWithPlatforms(configPath, projName string, engine *core.Engine, reloadPlatforms func([]config.PlatformConfig) []string) (*core.ConfigReloadResult, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
@@ -2091,6 +2251,9 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	// Re-apply process-global hot-reloadable settings.
 	core.SetLocalGatePort(cfg.Gate.Port)
+	if err := syncConfiguredGateTeam(cfg); err != nil {
+		return nil, fmt.Errorf("reload gate team: %w", err)
+	}
 	if globalAPIServer != nil {
 		globalAPIServer.SetMaxAttachmentSize(resolveMaxAttachmentSize(cfg))
 	}
@@ -2127,11 +2290,11 @@ func reloadConfig(configPath, projName string, engine *core.Engine, started map[
 
 	slog.Info("config reloaded", "project", projName)
 	// platform options the setup wizard rewrites on running roles (allow_bots, team_lead_bot, …)
-	result.RestartKeys = engine.ReloadPlatformOptions(platformOptsByType(proj.Platforms), started)
+	result.RestartKeys = reloadPlatforms(proj.Platforms)
 	return result, nil
 }
 
-func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
+func buildRoleInputs(uc *config.UsersConfig) (string, []core.RoleInput) {
 	var roles []core.RoleInput
 	for name, rc := range uc.Roles {
 		var rlCfg *core.RateLimitCfg
@@ -2159,6 +2322,11 @@ func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
 	if uc.DefaultRole != "" {
 		defaultRole = uc.DefaultRole
 	}
+	return defaultRole, roles
+}
+
+func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
+	defaultRole, roles := buildRoleInputs(uc)
 	urm := core.NewUserRoleManager()
 	urm.Configure(defaultRole, roles)
 	return urm
@@ -2452,10 +2620,7 @@ func usageLogSources(projects []config.ProjectConfig) []core.UsageLogSource {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
 		claudeDir = d
 	}
-	codexHome := filepath.Join(home, ".codex")
-	if d := os.Getenv("CODEX_HOME"); d != "" {
-		codexHome = d
-	}
+	codexHome := codexhome.Dir() // #2396: where Codex itself keeps it (on Windows not under %USERPROFILE%)
 	sources := []core.UsageLogSource{core.ClaudeCodeUsageSource{Dir: filepath.Join(claudeDir, "projects")}}
 	for _, h := range codexUsageHomes(codexHome, projects) {
 		sources = append(sources, core.CodexUsageSource{Home: h})
