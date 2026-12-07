@@ -57,7 +57,7 @@ func (e *Engine) recordPersonSaid(msg *Message) {
 	if key == "" || text == "" || dir == "" {
 		return
 	}
-	if IsolatedOwnerChat(e.dataDir, msg.SessionKey, nil) != "" {
+	if e.loadChannelIsolator().OwnerChat(msg.SessionKey, nil) != "" {
 		return
 	}
 	ts := time.Now().UTC()

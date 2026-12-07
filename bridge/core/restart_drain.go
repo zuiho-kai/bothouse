@@ -36,6 +36,12 @@ func restartDrainActive(dataDir string) bool {
 	return err == nil && time.Now().Unix() < sec
 }
 
+// restartHolding: no new turn starts in this process — it drains for a restart, or it retired
+// and only finishes the turns it has (handover.go).
+func restartHolding(e *Engine) bool {
+	return ProcessRetiring() || restartDrainActive(e.dataDir)
+}
+
 // ClearRestartDrain removes the drain mark; a starting process calls it before any turn runs.
 func ClearRestartDrain(dataDir string) {
 	if err := os.Remove(RestartDrainPath(dataDir)); err == nil {
@@ -63,12 +69,16 @@ func holdForRestart(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
 // holdMessageForRestart holds msg instead of starting its turn. Input turns (a caller waits on
 // them) and relays (another bot waits) still run.
 func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
-	if msg == nil || msg.inputTurn != nil || !restartDrainActive(e.dataDir) {
+	if msg == nil || msg.inputTurn != nil || !restartHolding(e) {
 		return false
 	}
 	trigger := turnTriggerOf(msg)
 	if trigger == "relay" || trigger == "relay_task" || trigger == TurnTriggerHeartbeat {
 		return false
+	}
+	if keepResumed(e, msg.resumedFrom) {
+		msg.restartHeld = true
+		return true
 	}
 	en := TurnJournalEntry{SessionKey: msg.SessionKey, InteractiveKey: interactiveKey, WorkspaceDir: workspaceDir,
 		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID}
@@ -79,7 +89,8 @@ func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir
 	if msg.MessageID != "" {
 		ids = []string{msg.MessageID}
 	}
-	if !holdForRestart(e, en, []string{msg.Content}, ids) {
+	held := heldWithSender(e, msg.Content, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
+	if !holdForRestart(e, en, []string{held}, ids) {
 		return false
 	}
 	msg.restartHeld = true
@@ -100,19 +111,29 @@ func holdQueuedForRestart(e *Engine, queued []queuedMessage, interactiveKey, wor
 	var msgs, ids []string
 	for _, q := range queued {
 		for _, c := range q.contextBefore {
-			if c.messageID != "" {
-				ids = append(ids, c.messageID)
-			}
-			msgs = append(msgs, withVoiceNote(c.content, c.fromVoice && !c.voiceMarked))
+			ids = append(ids, c.messageID)
+			msgs = append(msgs, heldWithSender(e, withVoiceNote(c.content, c.fromVoice && !c.voiceMarked), c.userID, c.userName, c.msgPlatform, c.msgSessionKey, c.channelKey))
 		}
-		if q.messageID != "" {
-			ids = append(ids, q.messageID)
+		if keepResumed(e, q.resumedFrom) {
+			continue
 		}
-		msgs = append(msgs, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked))
+		ids = append(ids, q.messageID)
+		msgs = append(msgs, heldWithSender(e, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked), q.userID, q.userName, q.msgPlatform, q.msgSessionKey, q.channelKey))
 	}
-	if !holdForRestart(e, en, msgs, ids) {
+	if len(msgs) > 0 && !holdForRestart(e, en, msgs, ids) {
 		slog.Error("restart drain: queued messages could not be held; they are lost", "key", interactiveKey, "count", len(msgs))
 	}
+}
+
+// heldWithSender keeps who sent a held message on the message itself (#2505). After the restart
+// the held messages go out as one timer turn, whose header names the timer, not the senders: a
+// teammate's message held there was read as the user's words by the handoff export
+// (contrib/lead/_source.py) and put at the top of a workspace handoff as the user's new goal.
+func heldWithSender(e *Engine, content, userID, userName, platform, sessionKey, channelKey string) string {
+	if strings.HasPrefix(content, "[bothouse sender_id=") {
+		return content
+	}
+	return e.buildSenderPrompt(content, userID, userName, platform, sessionKey, channelKey)
 }
 
 // buildHeldTurnPrompt is what a held turn sends after the restart: the held messages as they

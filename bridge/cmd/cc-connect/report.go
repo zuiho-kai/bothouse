@@ -312,6 +312,7 @@ func reportCheckCommand(args []string, stdin io.Reader, out, errOut io.Writer) i
 	notesPath := fs.String("notes", "", "handoff file of the task (its 「## 范围」 改 items must be in the draft)")
 	selfRoute := fs.Bool("self-route", false, "only check that 「要你做的」 does not hand the user a file to place, a command to run or a setting to change (ws-up --ask, choice-ask-guard)")
 	userText := fs.Bool("user-text", false, "check text written to the user (ws-pass <附件> \"<话>\"): fold sentences past the limit into 「细节：」 in the file, send back 编号/英文标识/表格 (needs no --notes)")
+	failed := fs.Bool("failed", false, "the hand-back says the work failed: named files need not exist")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: bothouse report check [--self-route|--user-text] --notes <交接文件> [<草稿文件>|-]\n  交回前核对 [report]/[ask] 草稿，规则和桥转发时一样；不给文件就从标准输入读草稿")
 		fs.PrintDefaults()
@@ -375,6 +376,9 @@ func reportCheckCommand(args []string, stdin io.Reader, out, errOut io.Writer) i
 		}
 		problems = team.ReportPreflight(string(draft), notes)
 		problems = append(problems, team.VentReportProblems(string(draft), vents)...)
+		if !*failed {
+			problems = append(problems, core.ReportProductProblems(string(draft))...)
+		}
 	}
 	if len(problems) == 0 {
 		fmt.Fprintln(out, "OK：桥会转发这条")

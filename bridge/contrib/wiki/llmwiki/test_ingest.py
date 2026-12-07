@@ -387,6 +387,20 @@ class ThreadWhole(Fake):
         self.assertIn(a, msg)
         self.assertIn("move whole threads", msg)
 
+    def test_thread_already_on_two_pages_is_not_blamed_on_the_split(self):
+        # #2508 12-07: t628aa9dc61 sat on 5 pages of the directory in main; split-full of one was refused every round
+        (self.w / "ai").mkdir()
+        ls = h3_tagged(split_at=3)
+        import forum_rules
+        tags = [(i, forum_rules.parse(x)) for i, x in enumerate(ls) if forum_rules.parse(x)]
+        a = {t.tid for _, t in tags if t.title == "H3 本机出视频"}.pop()
+        first = [ls[i] for i, t in tags if t.tid == a]
+        head = "---\nname: {n}\ndescription: d\n---\n# {n}\n\n"
+        (self.w / "ai/h3.md").write_text(head.format(n="h3") + first[0] + "\n")
+        (self.w / "ai/other.md").write_text(head.format(n="other") + "\n".join(first[1:]) + "\n")
+        self.commit("thread already spread")
+        self.assertEqual(I.thread_whole(["ai/h3.md"]), "")
+
 
 class Speakers(unittest.TestCase):
     BLOCK = ("（频道里你上次看到之后的消息，按时间顺序；这是真实记录，先读它再回答）\n"

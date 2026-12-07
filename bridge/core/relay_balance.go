@@ -207,6 +207,9 @@ func (g *relayBalanceGuard) watch(rm *RelayManager) {
 	t := time.NewTicker(relayBalancePoll)
 	defer t.Stop()
 	for range t.C {
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
+		}
 		g.checkAll(rm)
 	}
 }

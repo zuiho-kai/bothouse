@@ -5,13 +5,48 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 )
+
+func init() {
+	core.SetChannelIsolationConfigLookup(lookupChannelIsolationConfigEnabled)
+}
+
+func lookupChannelIsolationConfigEnabled(dataDir string) (configured, enabled bool) {
+	candidates := make([]string, 0, 2)
+	if p := strings.TrimSpace(os.Getenv("CC_CONFIG_PATH")); p != "" {
+		candidates = append(candidates, p)
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		candidates = append(candidates, filepath.Join(dataDir, "config.toml"))
+	}
+	var cfgFile string
+	for _, p := range candidates {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() {
+			cfgFile = p
+			break
+		}
+	}
+	if cfgFile == "" {
+		return false, false
+	}
+	var doc struct {
+		ChannelIsolation config.ChannelIsolationConfig `toml:"channel_isolation"`
+	}
+	if _, err := toml.DecodeFile(cfgFile, &doc); err != nil {
+		slog.Warn("channel isolation: failed to parse config.toml, treating isolation as enabled", "path", cfgFile, "error", err)
+		return true, true
+	}
+	return true, doc.ChannelIsolation.Enabled
+}
 
 type stringSliceFlag []string
 
@@ -106,7 +141,7 @@ func resolveIsolationPaths(cfgFlag, dirFlag string) (cfgPath, dataDir string, en
 	cfgPath = resolveConfigPath(cfgFlag)
 	var cfgDataDir string
 	if cfgPath != "" {
-		if cfg, err := config.LoadPermissive(cfgPath); err == nil {
+		if cfg, err := config.LoadForSetup(cfgPath); err == nil {
 			enabled = cfg.ChannelIsolation.Enabled
 			cfgDataDir = strings.TrimSpace(cfg.DataDir)
 		}
@@ -303,11 +338,11 @@ func runIsolationRemove(w io.Writer, args []string) error {
 	}
 	if *jsonOut {
 		return writeIsolationJSON(w, map[string]any{
-			"removed":    removed,
-			"enabled":    enabled,
+			"removed":     removed,
+			"enabled":     enabled,
 			"config_path": cfgPath,
-			"rules_path": core.ChannelIsolationRulesPath(dataDir),
-			"rules":      rules,
+			"rules_path":  core.ChannelIsolationRulesPath(dataDir),
+			"rules":       rules,
 		})
 	}
 	if !removed {

@@ -291,6 +291,9 @@ func (e *Engine) runTeamWriter() {
 			return
 		case <-tick.C:
 		}
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
+		}
 		t := e.team
 		if t == nil {
 			continue
@@ -386,7 +389,7 @@ func (e *Engine) teamSummary(sessionKey string) (string, string) {
 	}
 	files, _ := filepath.Glob(filepath.Join(t.dir, "*"+teamStatusFileExt))
 	here := chatOf(sessionKey)
-	iso := LoadChannelIsolator(e.dataDir)
+	iso := e.loadChannelIsolator()
 	now := time.Now()
 	var lines, keys []string
 	for _, path := range files {

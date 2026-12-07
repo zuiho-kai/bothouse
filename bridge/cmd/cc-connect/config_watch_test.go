@@ -190,40 +190,67 @@ allow_from = "u1,u2"
 	}
 }
 
-func TestPlatformOptsForReload_PreservesCustomNamesAndSkipsDisabled(t *testing.T) {
+type watchNamedPlatform struct {
+	watchTestPlatform
+	platType  string
+	startOpts map[string]any
+}
+
+func (p *watchNamedPlatform) PlatformType() string         { return p.platType }
+func (p *watchNamedPlatform) StartOptions() map[string]any { return p.startOpts }
+
+func TestToPlatformReloadEntries_PreservesCustomNamesAndSkipsDisabled(t *testing.T) {
+	deskA := &watchNamedPlatform{
+		watchTestPlatform: watchTestPlatform{name: "deskA", allowFrom: "u0"},
+		platType:          "cloud_web",
+		startOpts:         map[string]any{"name": "deskA", "allow_from": "u0"},
+	}
+	deskB := &watchNamedPlatform{
+		watchTestPlatform: watchTestPlatform{name: "deskB", allowFrom: "u0"},
+		platType:          "cloud_web",
+		startOpts:         map[string]any{"name": "deskB", "allow_from": "u0"},
+	}
+	tg := &watchTestPlatform{name: "telegram", allowFrom: "tg0"}
+	eng := core.NewEngine("demo", &stubMainAgent{}, []core.Platform{deskA, deskB, tg}, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+
 	ps := []config.PlatformConfig{
 		{Type: "cloud_web", Options: map[string]any{"name": "deskA", "allow_from": "u1"}},
 		{Type: "cloud_web", Options: map[string]any{"name": "deskB", "allow_from": "u2"}},
 		{Type: "cloud_web", Disabled: true, Options: map[string]any{"name": "deskB", "allow_from": "disabled-shadow"}},
 		{Type: "telegram", Options: map[string]any{"allow_from": "tg1"}},
 	}
-	got := platformOptsForReload(ps)
-	if got["deskA"]["allow_from"] != "u1" {
-		t.Fatalf("deskA allow_from = %v, want u1", got["deskA"]["allow_from"])
+	core.ReloadPlatformEntries(eng, toPlatformReloadEntries(ps), nil)
+	if deskA.getAllowFrom() != "u1" {
+		t.Fatalf("deskA allow_from = %q, want u1", deskA.getAllowFrom())
 	}
-	if got["deskB"]["allow_from"] != "u2" {
-		t.Fatalf("deskB allow_from = %v, want u2 (disabled entry must not shadow)", got["deskB"]["allow_from"])
+	if deskB.getAllowFrom() != "u2" {
+		t.Fatalf("deskB allow_from = %q, want u2 (disabled entry must not shadow)", deskB.getAllowFrom())
 	}
-	if got["telegram"]["allow_from"] != "tg1" {
-		t.Fatalf("telegram allow_from = %v, want tg1", got["telegram"]["allow_from"])
+	if tg.getAllowFrom() != "tg1" {
+		t.Fatalf("telegram allow_from = %q, want tg1", tg.getAllowFrom())
 	}
 
 	// Same-type instances without custom names must not overwrite each other.
+	d1 := &watchNamedPlatform{
+		watchTestPlatform: watchTestPlatform{name: "discord", allowFrom: "old1"},
+		platType:          "discord",
+		startOpts:         map[string]any{"token": "tok-a", "allow_from": "old1"},
+	}
+	d2 := &watchNamedPlatform{
+		watchTestPlatform: watchTestPlatform{name: "discord", allowFrom: "old2"},
+		platType:          "discord",
+		startOpts:         map[string]any{"token": "tok-b", "allow_from": "old2"},
+	}
+	engMulti := core.NewEngine("multi", &stubMainAgent{}, []core.Platform{d1, d2}, "", core.LangEnglish)
+	t.Cleanup(func() { _ = engMulti.Stop() })
 	multi := []config.PlatformConfig{
 		{Type: "discord", Options: map[string]any{"token": "tok-a", "allow_from": "u1"}},
 		{Type: "discord", Options: map[string]any{"token": "tok-b", "allow_from": "u2"}},
 	}
-	gotMulti := platformOptsForReload(multi)
-	if len(gotMulti) != 2 {
-		t.Fatalf("len(platformOptsForReload) = %d, want 2: %v", len(gotMulti), gotMulti)
-	}
-	seenAllow := map[string]bool{}
-	for _, opts := range gotMulti {
-		af, _ := opts["allow_from"].(string)
-		seenAllow[af] = true
-	}
-	if !seenAllow["u1"] || !seenAllow["u2"] {
-		t.Fatalf("multi-instance allow_from lost: %v", gotMulti)
+	core.ReloadPlatformEntries(engMulti, toPlatformReloadEntries(multi), nil)
+	if d1.getAllowFrom() != "u1" || d2.getAllowFrom() != "u2" {
+		t.Fatalf("multi-instance allow_from mismatch: d1=%q d2=%q", d1.getAllowFrom(), d2.getAllowFrom())
 	}
 }
 
@@ -298,13 +325,13 @@ allow_from = "u1"
 		t.Fatalf("users after management revert = %v, want %v", core.EngineUserRolesSnapshot(eng), wantInitialUsers)
 	}
 
-	// 2. Explicit reloadConfig applies an intermediate disk state without touching watcher prev,
+	// 2. Explicit reloadConfigEntries applies an intermediate disk state without touching watcher prev,
 	// then disk reverts back to initial before the next watcher step.
 	intermediateTOML := strings.ReplaceAll(initialTOML, `admin_from = "a1"`, `admin_from = "a1,a3"`)
 	intermediateTOML = strings.ReplaceAll(intermediateTOML, `user_ids = ["u1"]`, `user_ids = ["u1", "u3"]`)
 	writeUpdatedConfig(t, cfgPath, intermediateTOML)
 	core.WithAccessReloadLock(func() {
-		if _, err := reloadConfig(cfgPath, "demo", eng, platformOptsForReload(cfg.Projects[0].Platforms)); err != nil {
+		if _, err := reloadConfigEntries(cfgPath, "demo", eng, toPlatformReloadEntries(cfg.Projects[0].Platforms)); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -484,4 +511,63 @@ func writeUpdatedConfig(t *testing.T, path, content string) {
 	// Ensure mtime advances on filesystems with coarse timestamp resolution.
 	now := time.Now().Add(2 * time.Second)
 	_ = os.Chtimes(path, now, now)
+}
+
+func TestConfigAccessWatcher_SyncsChannelIsolationOnChange(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CC_CONFIG_PATH", "")
+	cfgPath := filepath.Join(dir, "config.toml")
+	text := `[channel_isolation]
+enabled = false
+
+[[projects]]
+name = "demo"
+[projects.agent]
+type = "claudecode"
+[[projects.platforms]]
+type = "telegram"
+[projects.platforms.options]
+token = "synthetic"
+`
+	if err := os.WriteFile(cfgPath, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := core.NewEngine("demo", &stubMainAgent{}, nil, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+	eng.SetChannelIsolationEnabled(cfg.ChannelIsolation.Enabled)
+
+	w := newConfigAccessWatcher(cfgPath, func() map[string]*core.Engine {
+		return map[string]*core.Engine{"demo": eng}
+	}, cfg)
+	w.step()
+	if eng.ChannelIsolationEnabled() {
+		t.Fatal("expected isolation disabled initially")
+	}
+
+	var out bytes.Buffer
+	if err := runIsolationToggle(&out, true, []string{"--config", cfgPath}); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure mtime advances if toggle completed within the same filesystem timestamp tick.
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+	w.step()
+	if !eng.ChannelIsolationEnabled() {
+		t.Fatal("expected config watcher to enable runtime channel isolation")
+	}
+
+	out.Reset()
+	if err := runIsolationToggle(&out, false, []string{"--config", cfgPath}); err != nil {
+		t.Fatal(err)
+	}
+	future = future.Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+	w.step()
+	if eng.ChannelIsolationEnabled() {
+		t.Fatal("expected config watcher to disable runtime channel isolation")
+	}
 }

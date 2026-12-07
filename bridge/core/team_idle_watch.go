@@ -44,6 +44,9 @@ type watchIdleState struct {
 	Fails    int       `json:"fails,omitempty"`   // consecutive turns that ended in an agent error
 	CantDo   int       `json:"cant_do,omitempty"` // consecutive turns that answered "can't do it"
 	Reported bool      `json:"reported,omitempty"`
+	// ToLead: two wakes did not get it going; the chat's next lead round names it (#2510,
+	// wakeLeadRound), instead of one post and one lead turn per assignment.
+	ToLead bool `json:"to_lead,omitempty"`
 }
 
 // watchBoardWaiting: a board status that says the item waits on someone else (等上游, 等待…, 等用户):
@@ -724,7 +727,9 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 	}
 	// #2481: while the bridge drains for a restart no turn starts, so a wake now would be held
 	// and then counted as unanswered. Look again later; do not count it or escalate.
-	if restartDrainActive(e.dataDir) {
+	// The same while a retiring process still runs this workspace's turn (handover.go): this
+	// process does not see that turn, and a wake would be held until it ends.
+	if restartHolding(e) || peerBusy(e.dataDir, "", a.key) {
 		armIdleWakeRetry(e, a)
 		return
 	}
@@ -736,6 +741,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 		}
 		if h.Idle.Wakes >= 2 {
 			h.Idle.Reported = true
+			h.Idle.ToLead = true
 			escalate = true
 		} else {
 			h.Idle.Wakes++
@@ -747,7 +753,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 		return
 	}
 	if escalate {
-		e.escalateIdle(a.key, h, MsgWatchIdleEscalate)
+		slog.Info("idle watch: not resumed after two wakes; left to the chat's lead round", "workspace", a.key, "board", h.Board)
 		return
 	}
 	e.sendIdleWake(a, h)

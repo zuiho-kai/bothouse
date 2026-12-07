@@ -19,7 +19,7 @@
 votes.jsonl 和 scores.json 在同一目录：默认本文件所在目录（bothouse 装的 gate 目录），FORUM_SCORES 指向别的 scores.json 时取它旁边的。
 条目编号同 ctxsvc.exp_id：页 + 这行内容的 sha1 前 10 位；主 wiki 的页用相对路径，别的库（角色 wiki）用 ~/ 开头的全路径。
 分数所有角色、所有频道共用一份。"""
-import hashlib, json, math, os, re
+import hashlib, json, math, os, re, threading, time
 from pathlib import Path
 
 HOME = Path.home()
@@ -218,11 +218,28 @@ def scan():
     return list(by.values())
 
 
+_tlock = threading.Lock()
+
+
+def _rescan():
+    try:
+        data = {x["id"]: th for th in scan() for x in th["floors"]}
+        _tcache.update(at=time.time(), data=data)
+    finally:
+        _tlock.release()
+
+
 def thread_table():
-    """{楼编号: 帖子}，30 秒内用缓存。"""
-    import time
-    if time.time() - _tcache.get("at", 0) > RESCAN:
-        _tcache.update(at=time.time(), data={x["id"]: th for th in scan() for x in th["floors"]})
+    """{楼编号: 帖子}。过了 RESCAN 先回旧表、后台换新，同 ctxsvc._index：扫一遍要 1 秒多，推送隔几分钟一次，
+    当场扫就每次都等，拖过整轮时限把搜好的行丢掉（#2476）。没有旧表才当场扫。"""
+    if "data" not in _tcache:
+        _tlock.acquire()
+        if "data" in _tcache:  # 等锁时别的线程扫好了
+            _tlock.release()
+        else:
+            _rescan()
+    elif time.time() - _tcache.get("at", 0) > RESCAN and _tlock.acquire(blocking=False):
+        threading.Thread(target=_rescan, daemon=True).start()
     return _tcache["data"]
 
 

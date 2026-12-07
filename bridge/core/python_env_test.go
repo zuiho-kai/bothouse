@@ -316,3 +316,44 @@ func TestResumePendingWikiMakesWikiAndClearsMarker(t *testing.T) {
 		t.Fatal("main wiki not made")
 	}
 }
+
+// #2539: a start with a shorter PATH (app opened from Finder / reopened by System Settings) must keep the
+// interpreter the shared python3 link already points at, not move it to whatever PATH or uv offers.
+func TestProductPythonKeepsLinkedInterpreter(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no link on Windows")
+	}
+	dataDir, _ := stubPythonEnv(t)
+	py := filepath.Join(t.TempDir(), "python3.12")
+	if err := os.WriteFile(py, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gatePythonOK.Store(py, true)
+	t.Cleanup(func() { gatePythonOK.Delete(py) })
+	if _, err := productPythonLink(dataDir, py); err != nil {
+		t.Fatal(err)
+	}
+	pathPython312 = func() string { return "/opt/py/bin/python3.14" }
+	fetchUV = func(string) ([]byte, error) { t.Error("downloaded although the linked Python works"); return nil, errors.New("x") }
+	if p, err := ProductPython(dataDir); err != nil || p != py {
+		t.Fatalf("ProductPython = %q %v, want the linked %q", p, err, py)
+	}
+	if p, err := ProductPythonReady(dataDir); err != nil || p != py {
+		t.Fatalf("ProductPythonReady = %q %v, want %q", p, err, py)
+	}
+}
+
+// A link whose target is gone falls back to the normal lookup.
+func TestProductPythonIgnoresDeadLink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no link on Windows")
+	}
+	dataDir, _ := stubPythonEnv(t)
+	if _, err := productPythonLink(dataDir, filepath.Join(t.TempDir(), "gone", "python3.12")); err != nil {
+		t.Fatal(err)
+	}
+	pathPython312 = func() string { return "/opt/py/bin/python3.12" }
+	if p, err := ProductPython(dataDir); err != nil || p != "/opt/py/bin/python3.12" {
+		t.Fatalf("%q %v", p, err)
+	}
+}

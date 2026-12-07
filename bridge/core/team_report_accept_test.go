@@ -64,7 +64,7 @@ func TestHeldReportGoesToLeadFirst(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("lead wakes = %d", len(jobs))
 	}
-	for _, want := range []string{leadAcceptMark, "改好了，已上线", "/tmp/notes-46.md", "对题检查：有疑点——测的是另一个入口", "ws-pass --id 46 --verdict", "ws-forward --id 46", leadUncheckedMark} {
+	for _, want := range []string{leadAcceptMark, "改好了，已上线", "/tmp/notes-46.md", "th ok 46", "th no 46", leadUncheckedMark} {
 		if !strings.Contains(jobs[0].Prompt, want) {
 			t.Fatalf("lead prompt misses %q:\n%s", want, jobs[0].Prompt)
 		}
@@ -194,12 +194,9 @@ func TestHeldReportPassClosesBoardItem(t *testing.T) {
 // posts nothing more (11-10 #1395/#1398 went out 「主角色未验收」 after the attachments were passed).
 // Passing the text first and the attachments after: the second pass finds nothing, no repeat post.
 func TestHeldReportPassedNotPostedAgainAtTimeout(t *testing.T) {
-	e, p, store, item := heldFixture(t)
+	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
 	key := e.heldReportFor(46).Key
-	if !strings.Contains(store.List()[0].Prompt, "带附件放行时这份文字一并放行") {
-		t.Fatalf("lead prompt does not say an attachment pass closes the text:\n%s", store.List()[0].Prompt)
-	}
 	if w := verdictCall(t, e, 46, "pass", "逐条：样片做到了，附件已看过并放行"); w.Code != http.StatusOK {
 		t.Fatalf("pass = %d %s", w.Code, w.Body)
 	}

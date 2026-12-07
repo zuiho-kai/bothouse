@@ -36,6 +36,22 @@ class IndexThreadField(unittest.TestCase):
         self.assertIn(("ai/h3.md", 7), got)  # 二楼正文没有这个词，靠帖标题进来
         self.assertIn(("ai/h3.md", 6), got)
 
+    def test_page_representative_is_newest_current_fact(self):
+        # #2542：页被整页召回时，代表行取「关键事实」里日期最新的结果行，不取 11-26 的旧口径行
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a").mkdir()
+            (d / "a/README.md").write_text("x", encoding="utf-8")
+            (d / "a/eval.md").write_text("---\nname: eval\ndescription: 记忆推送测试与召回评测口径\n---\n# 评测\n## 关键事实\n"
+                                         "- 2026-11-26 241 题前 5 命中 235/241 = 97.5%\n"
+                                         "- 2026-12-07 20:25 233 题四遍对照：210 / 217 / 216\n", encoding="utf-8")
+            idx = search.Index(d)
+            got = idx.search("记忆推送测试", k=5)
+            self.assertIn("2026-12-07", got[0][2])
+            self.assertNotIn("97.5%", got[0][2])
+            rep = idx.representatives("记忆推送测试", [("a/eval.md", 6, "- 2026-11-26 241 题前 5 命中 235/241 = 97.5%")])
+            self.assertIn("2026-12-07", rep[0][2])
+
     def test_page_heading_is_fallback_thread(self):
         got = [(r, n) for r, n, _ in self.idx.search("杂项")]
         self.assertEqual(sorted(got), [("ai/misc.md", 2), ("ai/misc.md", 3)])
@@ -106,11 +122,11 @@ class Conclusion(unittest.TestCase):
             return [r["text"] for r in ctxsvc._thread_rows(th, "ai/h3.md", Path("/w"), hit=line, need=need)]
 
     def test_push_conclusion_and_hit_sentence(self):
-        # 命中的不是结论楼：帖标题：结论；另：命中那句
+        # 命中的不是结论楼：帖标题：命中那句；另：结论
         got = self.rows({"tid": "t0123456789", "title": "H3 本机出视频", "conclusion": "能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv"},
                         need="自动退出")
         self.assertEqual(len(got), 1)
-        self.assertIn("【帖·2楼】H3 本机出视频：能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv；另：一进程出完自动退出", got[0])
+        self.assertIn("【帖·2楼】H3 本机出视频：一进程出完自动退出；另：能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv", got[0])
         self.assertTrue(got[0].startswith("7: "))  # 编号、行号仍是命中那楼的
 
     def test_push_conclusion_only_when_hit_is_conclusion(self):
@@ -155,7 +171,7 @@ class HistoryBeforeRerank(unittest.TestCase):
             (d / "ai/h3.md").write_text(PAGE + "## 历史\n- 旧：H3 删了，本机生视频不能出片\n", encoding="utf-8")
             seen = []
 
-            def rel(need, hits, topic, line_of, enough):
+            def rel(need, hits, topic, line_of, enough, judge=0):
                 seen.extend(line_of(h) for h in hits)
                 return hits
             with patch.object(ctxsvc, "WIKI", d), patch.object(ctxsvc, "_idx", {}), patch.object(ctxsvc, "FORUM", None), \
@@ -163,7 +179,7 @@ class HistoryBeforeRerank(unittest.TestCase):
                 ctxsvc.match_wiki("生视频 出片", prepared=True, need="生视频 出片")
         self.assertTrue(seen)
         self.assertFalse([x for x in seen if "不能出片" in x])
-        self.assertTrue(all(x.startswith(("[H3] 生视频现状 这帖管本机生视频能不能跑：", "本机 H3 生视频：", "杂项："))
+        self.assertTrue(all(x.startswith(("H3：", "[H3] 生视频现状 这帖管本机生视频能不能跑：", "本机 H3 生视频：", "杂项："))
                             for x in seen), seen)  # 重排模型看「帖标题：这一楼」
 
 

@@ -10,8 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/BurntSushi/toml"
 )
 
 // ChannelIsolationRule is one channel's isolation rule in channel_isolation.json.
@@ -86,7 +84,6 @@ type fileStamp struct {
 }
 
 type cachedIsolationRules struct {
-	cfg   fileStamp
 	rules fileStamp
 	data  map[string]map[string]bool
 }
@@ -97,6 +94,21 @@ type cachedIsolationRules struct {
 var channelIsolationRulesCache struct {
 	mu    sync.Mutex
 	byKey map[string]cachedIsolationRules
+}
+
+var channelIsolationConfigLookup func(dataDir string) (configured, enabled bool)
+
+// SetChannelIsolationConfigLookup registers the config-backed [channel_isolation].enabled
+// lookup used by non-Engine callers (CLI tools and standalone helpers).
+func SetChannelIsolationConfigLookup(fn func(dataDir string) (configured, enabled bool)) {
+	channelIsolationConfigLookup = fn
+}
+
+func channelIsolationLookupEnabled(dataDir string) (configured, enabled bool) {
+	if channelIsolationConfigLookup == nil {
+		return false, false
+	}
+	return channelIsolationConfigLookup(dataDir)
 }
 
 func statFileStamp(path string) fileStamp {
@@ -113,42 +125,6 @@ func statFileStamp(path string) fileStamp {
 		modUnix: info.ModTime().UnixNano(),
 		size:    info.Size(),
 	}
-}
-
-func resolveIsolationConfigPath(dataDir string) string {
-	candidates := make([]string, 0, 2)
-	if p := strings.TrimSpace(os.Getenv("CC_CONFIG_PATH")); p != "" {
-		candidates = append(candidates, p)
-	}
-	if strings.TrimSpace(dataDir) != "" {
-		candidates = append(candidates, filepath.Join(dataDir, "config.toml"))
-	}
-	for _, p := range candidates {
-		info, err := os.Stat(p)
-		if err == nil && !info.IsDir() {
-			return p
-		}
-	}
-	return ""
-}
-
-// channelIsolationConfigEnabled checks [channel_isolation].enabled in CC_CONFIG_PATH or <dataDir>/config.toml.
-// configured is false when no config.toml exists at either location.
-func channelIsolationConfigEnabled(dataDir string) (configured bool, enabled bool) {
-	p := resolveIsolationConfigPath(dataDir)
-	if p == "" {
-		return false, false
-	}
-	var doc struct {
-		ChannelIsolation struct {
-			Enabled bool `toml:"enabled"`
-		} `toml:"channel_isolation"`
-	}
-	if _, err := toml.DecodeFile(p, &doc); err != nil {
-		slog.Warn("channel isolation: failed to parse config.toml, treating isolation as enabled", "path", p, "error", err)
-		return true, true
-	}
-	return true, doc.ChannelIsolation.Enabled
 }
 
 func normalizeChannelIsolationRule(r ChannelIsolationRule) (ChannelIsolationRule, error) {
@@ -300,32 +276,27 @@ func RemoveChannelIsolationRule(dataDir, channel string) ([]ChannelIsolationRule
 	return kept, true, nil
 }
 
-// ChannelIsolationRules reads <dataDir>/channel_isolation.json (or CC_CHANNEL_ISOLATION)
-// and returns ownerChannel -> set(deniedBots) when channel isolation is active.
-func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
-	cfgStamp := statFileStamp(resolveIsolationConfigPath(dataDir))
+func loadParsedIsolationRules(dataDir string) map[string]map[string]bool {
 	rulesStamp := statFileStamp(ChannelIsolationRulesPath(dataDir))
 	channelIsolationRulesCache.mu.Lock()
-	if ent, ok := channelIsolationRulesCache.byKey[dataDir]; ok && ent.cfg == cfgStamp && ent.rules == rulesStamp {
+	if ent, ok := channelIsolationRulesCache.byKey[dataDir]; ok && ent.rules == rulesStamp {
 		channelIsolationRulesCache.mu.Unlock()
 		return ent.data
 	}
 	channelIsolationRulesCache.mu.Unlock()
 
 	var out map[string]map[string]bool
-	if configured, enabled := channelIsolationConfigEnabled(dataDir); configured && enabled {
-		cfg, rules, err := readChannelIsolationFile(dataDir)
-		if err != nil {
-			slog.Warn("channel isolation: failed to load rules", "error", err)
-		} else if (cfg.Enabled == nil || *cfg.Enabled) && len(rules) > 0 {
-			out = make(map[string]map[string]bool, len(rules))
-			for _, r := range rules {
-				bots := make(map[string]bool, len(r.DenyBots))
-				for _, b := range r.DenyBots {
-					bots[b] = true
-				}
-				out[r.Channel] = bots
+	cfg, rules, err := readChannelIsolationFile(dataDir)
+	if err != nil {
+		slog.Warn("channel isolation: failed to load rules", "error", err)
+	} else if (cfg.Enabled == nil || *cfg.Enabled) && len(rules) > 0 {
+		out = make(map[string]map[string]bool, len(rules))
+		for _, r := range rules {
+			bots := make(map[string]bool, len(r.DenyBots))
+			for _, b := range r.DenyBots {
+				bots[b] = true
 			}
+			out[r.Channel] = bots
 		}
 	}
 
@@ -334,7 +305,6 @@ func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
 		channelIsolationRulesCache.byKey = make(map[string]cachedIsolationRules)
 	}
 	channelIsolationRulesCache.byKey[dataDir] = cachedIsolationRules{
-		cfg:   cfgStamp,
 		rules: rulesStamp,
 		data:  out,
 	}
@@ -342,9 +312,17 @@ func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
 	return out
 }
 
-// LoadChannelIsolator loads isolation rules and workspace state once for repeated checks.
-func LoadChannelIsolator(dataDir string) *ChannelIsolator {
-	rules := ChannelIsolationRules(dataDir)
+// ChannelIsolationRules reads <dataDir>/channel_isolation.json (or CC_CHANNEL_ISOLATION)
+// and returns ownerChannel -> set(deniedBots) when channel isolation is active.
+func ChannelIsolationRules(dataDir string) map[string]map[string]bool {
+	configured, enabled := channelIsolationLookupEnabled(dataDir)
+	if !configured || !enabled {
+		return nil
+	}
+	return loadParsedIsolationRules(dataDir)
+}
+
+func loadChannelIsolatorWithRules(dataDir string, rules map[string]map[string]bool) *ChannelIsolator {
 	if len(rules) == 0 {
 		return &ChannelIsolator{}
 	}
@@ -371,6 +349,31 @@ func LoadChannelIsolator(dataDir string) *ChannelIsolator {
 		teamWorkspaceStore.mu.Unlock()
 	}
 	return iso
+}
+
+// LoadChannelIsolator loads isolation rules and workspace state once for repeated checks.
+func LoadChannelIsolator(dataDir string) *ChannelIsolator {
+	return loadChannelIsolatorWithRules(dataDir, ChannelIsolationRules(dataDir))
+}
+
+func (e *Engine) loadChannelIsolator() *ChannelIsolator {
+	if e == nil {
+		return &ChannelIsolator{}
+	}
+	if e.channelIsolationConfigured.Load() {
+		if !e.channelIsolationEnabled.Load() {
+			return &ChannelIsolator{}
+		}
+		return loadChannelIsolatorWithRules(e.dataDir, loadParsedIsolationRules(e.dataDir))
+	}
+	return LoadChannelIsolator(e.dataDir)
+}
+
+func (e *Engine) isChatDenied(key string, at *time.Time) bool {
+	if e == nil || strings.TrimSpace(e.name) == "" {
+		return false
+	}
+	return e.loadChannelIsolator().IsDenied(e.name, key, at)
 }
 
 func botDeniedInSet(bots map[string]bool, bot string) bool {
@@ -417,30 +420,37 @@ func (c *ChannelIsolator) OwnerChat(key string, at *time.Time) string {
 			return bareRuleMatch(normIsoChat(h.Chat), c.rules)
 		}
 	}
-	plat, wsID, hasPlat := strings.Cut(k, ":")
-	if !hasPlat {
-		wsID = k
-	}
-	for pchat, list := range c.st.Parents {
-		m := bareRuleMatch(normIsoChat(pchat), c.rules)
-		if m == "" {
-			continue
-		}
-		if hasPlat && strings.Contains(pchat, ":") {
-			pPlat, _, _ := strings.Cut(pchat, ":")
-			if pPlat != plat {
-				continue
-			}
-		}
-		for _, w := range list {
-			if w.ID == wsID {
-				if len(rows) == 0 || (normIsoChat(rows[len(rows)-1].Chat) == m && rows[len(rows)-1].Closed.IsZero()) {
-					return m
-				}
+	if parent, ok := workspaceParentLocked(&c.st, k); ok {
+		if m := bareRuleMatch(normIsoChat(parent), c.rules); m != "" {
+			if len(rows) == 0 || (normIsoChat(rows[len(rows)-1].Chat) == m && rows[len(rows)-1].Closed.IsZero()) {
+				return m
 			}
 		}
 	}
 	return ""
+}
+
+// IsItemDenied reports whether a task-board item belongs to an isolated channel
+// that denies bot (or any isolated channel when bot is empty).
+func (c *ChannelIsolator) IsItemDenied(bot, itemChat, itemWS, itemCh string) bool {
+	if c == nil || len(c.rules) == 0 {
+		return false
+	}
+	owner := normIsoChat(itemChat)
+	if owner == "" {
+		owner = normIsoChat(itemWS)
+	}
+	if owner == "" && strings.TrimSpace(itemCh) != "" {
+		owner = "discord:" + strings.TrimSpace(itemCh)
+	}
+	m := bareRuleMatch(owner, c.rules)
+	if m == "" {
+		return false
+	}
+	if strings.TrimSpace(bot) == "" {
+		return true
+	}
+	return botDeniedInSet(c.rules[m], bot)
 }
 
 // IsDenied reports whether `bot` is barred from accessing `key` (optionally at `at`).
@@ -480,96 +490,6 @@ func (c *ChannelIsolator) AnyBotDenied(bot string) bool {
 		}
 	}
 	return false
-}
-
-// ReadCtxScopes returns the owner channels recorded in <dataDir>/ctx/<id>.scope and whether
-// a generic "isolated" fallback marker is present.
-func ReadCtxScopes(dataDir, id string) ([]string, bool) {
-	id = strings.ToLower(strings.Trim(strings.TrimSpace(id), "[]#"))
-	if dataDir == "" || !ctxIDRe.MatchString(id) {
-		return nil, false
-	}
-	b, err := os.ReadFile(filepath.Join(dataDir, "ctx", id+".scope"))
-	if err != nil {
-		return nil, false
-	}
-	var doc struct {
-		Chat  string   `json:"chat"`
-		Chats []string `json:"chats"`
-	}
-	if json.Unmarshal(b, &doc) == nil {
-		var chats []string
-		wildcard := false
-		seen := make(map[string]bool)
-		add := func(raw string) {
-			c := strings.TrimSpace(raw)
-			if c == "" {
-				return
-			}
-			if c == "isolated" {
-				wildcard = true
-				return
-			}
-			if !seen[c] {
-				seen[c] = true
-				chats = append(chats, c)
-			}
-		}
-		add(doc.Chat)
-		for _, c := range doc.Chats {
-			add(c)
-		}
-		if len(chats) > 0 || wildcard {
-			return chats, wildcard
-		}
-	}
-	raw := strings.TrimSpace(string(b))
-	if raw == "" {
-		return nil, false
-	}
-	if raw == "isolated" {
-		return nil, true
-	}
-	return []string{raw}, false
-}
-
-// WriteCtxScopes records one or more owner channels in <dataDir>/ctx/<id>.scope.
-func WriteCtxScopes(dataDir, id string, chats []string) {
-	id = strings.ToLower(strings.Trim(strings.TrimSpace(id), "[]#"))
-	if dataDir == "" || !ctxIDRe.MatchString(id) {
-		return
-	}
-	seen := make(map[string]bool)
-	var clean []string
-	for _, c := range chats {
-		c = strings.TrimSpace(c)
-		if c != "" && c != "isolated" && !seen[c] {
-			seen[c] = true
-			clean = append(clean, c)
-		}
-	}
-	if len(clean) == 0 {
-		return
-	}
-	sort.Strings(clean)
-	var payload any
-	if len(clean) == 1 {
-		payload = map[string]string{"chat": clean[0]}
-	} else {
-		payload = map[string][]string{"chats": clean}
-	}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return
-	}
-	dir := CtxStoreDir(dataDir)
-	_ = os.MkdirAll(dir, 0o755)
-	_ = os.WriteFile(filepath.Join(dir, id+".scope"), b, 0o644)
-}
-
-// WriteCtxScope records the owner channel sidecar for an isolated ctx/<id>.md entry.
-func WriteCtxScope(dataDir, id, chat string) {
-	WriteCtxScopes(dataDir, id, []string{chat})
 }
 
 // rejectIsolatedTurn cleanly closes an inbound, queued, or authorized turn blocked by channel isolation.

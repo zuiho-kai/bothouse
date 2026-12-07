@@ -242,6 +242,28 @@ class ChannelIsolationWikiTests(unittest.TestCase):
         self.assertNotIn("9001", fetched_cids)
         self.assertIn("9901", fetched_cids)
 
+    def test_load_datadir_falls_back_to_legacy_cc_connect(self):
+        import wikiroot
+        fake_home = self.root / "home"
+        legacy_gate = fake_home / ".cc-connect" / "gate"
+        legacy_gate.mkdir(parents=True)
+        (legacy_gate / "datadir.py").write_text("MARKER = 'legacy-cc-connect'\n", encoding="utf-8")
+        clean = {k: v for k, v in os.environ.items() if k not in ("GATE_DIR", "BOTHOUSE_DATA_DIR", "GATE_SETUP_DIR", "CC_DATA_DIR")}
+        clean["HOME"] = str(fake_home)
+        with mock.patch.dict(os.environ, clean, clear=True):
+            # Also hide repo-local contrib/gate by pointing a copied wikiroot outside repo tree.
+            tmp_bin = self.root / "wiki" / "bin"
+            tmp_bin.mkdir(parents=True, exist_ok=True)
+            wr_copy = tmp_bin / "wikiroot_copy.py"
+            wr_copy.write_text((LLMWIKI_DIR / "wikiroot.py").read_text(encoding="utf-8"), encoding="utf-8")
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("wikiroot_copy", wr_copy)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            dd = mod.load_datadir()
+            self.assertIsNotNone(dd)
+            self.assertEqual(getattr(dd, "MARKER", None), "legacy-cc-connect")
+
 
 if __name__ == "__main__":
     unittest.main()
