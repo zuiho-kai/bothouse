@@ -437,7 +437,7 @@ class T(unittest.TestCase):
             req = {"bot": "proj-a", "key": "k:floor"}
             for epoch in ("", "floor"):
                 with self.subTest(epoch=epoch):
-                                ctxsvc.context(dict(req, text="代理端口多少", epoch=epoch and epoch + "-1"))
+                    ctxsvc.context(dict(req, text="代理端口多少", epoch=epoch and epoch + "-1"))
                     out = ctxsvc.context(dict(req, text="显卡驱动怎么装", epoch=epoch and epoch + "-2"))["wiki"]
                     texts = [r["text"] for w in out for r in w["rows"]]
                     self.assertTrue(any("显卡驱动" in t for t in texts), texts)
