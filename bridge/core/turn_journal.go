@@ -152,6 +152,9 @@ type TurnJournal struct {
 	lastEnded map[string]TurnJournalEntry
 	// progressSaved: when Progress last wrote each entry (writes are throttled).
 	progressSaved map[string]time.Time
+	// leftToPeer: inherited TurnIDs an older retiring process still runs; its side journal tells
+	// whether they ended, so this process's side journal leaves them out (#2532).
+	leftToPeer map[string]bool
 }
 
 // TurnJournalPath is where a project's journal lives under the data dir.
@@ -198,7 +201,11 @@ func OpenTurnJournal(path string) (*TurnJournal, error) {
 
 func (j *TurnJournal) saveLocked() error {
 	list := make([]*TurnJournalEntry, 0, len(j.entries))
-	for _, en := range j.entries {
+	retiring := ProcessRetiring()
+	for id, en := range j.entries {
+		if retiring && j.leftToPeer[id] {
+			continue
+		}
 		list = append(list, en)
 	}
 	sort.Slice(list, func(a, b int) bool { return list[a].StartedAt.Before(list[b].StartedAt) })
@@ -209,6 +216,19 @@ func (j *TurnJournal) saveLocked() error {
 	// 0600: last_user_message may hold private channel text.
 	// A retiring process writes its own side file (handover.go), never the one the new process owns.
 	return AtomicWriteFile(journalSavePath(j.path), data, 0o600)
+}
+
+func (j *TurnJournal) setLeftToPeer(turnID string, left bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !left {
+		delete(j.leftToPeer, turnID)
+		return
+	}
+	if j.leftToPeer == nil {
+		j.leftToPeer = map[string]bool{}
+	}
+	j.leftToPeer[turnID] = true
 }
 
 // adopt puts an entry a retiring process left (a turn it stopped before it ended) into this
