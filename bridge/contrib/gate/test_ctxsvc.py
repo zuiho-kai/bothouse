@@ -223,6 +223,45 @@ class T(unittest.TestCase):
             self.assertTrue(ctxsvc.opening_turn({"key": "c", "bot": "b", "epoch": "e1"}))
             self.assertTrue(ctxsvc.opening_turn({"key": "c", "bot": "a", "epoch": "e2"}))
 
+    def test_task_wakeups_do_not_repush_same_rows(self):
+        # 同一件活每次叫醒都是新会话（新 epoch），会话内去重从零开始，连着几轮推同一批；按「频道 + 任务号」窗口内不再推。用户消息轮不受影响
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+            wake = {"key": "discord:ws1", "bot": "", "text": "代理端口多少", "sender": "", "epoch": "w1"}
+            with patch.object(ctxsvc, "exp_task", lambda k: {"id": 7}), \
+                    patch.object(ctxsvc, "_pushed", ctxsvc.collections.OrderedDict()), patch.object(ctxsvc, "_pushed_loaded", True):
+                self.assertEqual(ctxsvc.context(wake), {"wiki": [vps_page(Path(d))]}, "第一次叫醒照推")
+                self.assertEqual(ctxsvc.context(dict(wake, epoch="w2")), {"wiki": []}, "新会话再叫醒：这件活推过的不再推")
+                self.assertEqual(ctxsvc.context(dict(wake, key="discord:ws2", epoch="w3")), {"wiki": [vps_page(Path(d))]}, "别的频道另记")
+                user = dict(wake, sender="u1", epoch="u1")
+                self.assertEqual(ctxsvc.context(user), {"wiki": [vps_page(Path(d))]}, "用户消息轮不受影响")
+                t = ctxsvc.time.time()
+                with patch.object(ctxsvc.time, "time", lambda: t + ctxsvc.TASK_PUSH_WINDOW + 1):
+                    self.assertEqual(ctxsvc.context(dict(wake, epoch="w4")), {"wiki": [vps_page(Path(d))]}, "过了窗口重推")
+
+    def test_task_pushed_rows_remembered_after_restart(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(ctxsvc, "EXP", Path(d)), \
+                patch.object(ctxsvc, "_pushed", ctxsvc.collections.OrderedDict()), patch.object(ctxsvc, "_pushed_loaded", False):
+            now = ctxsvc.time.strftime("%Y-%m-%d %H:%M:%S")
+            rec = {"t": now, "key": "c", "bot": "", "user": False, "task": 7, "ep": "e1", "refs": ["a.md:1#abc123", "b.md:2"]}
+            (Path(d) / "push.jsonl").write_text(json.dumps(rec) + "\n")
+            with ctxsvc._pushed_lock:
+                ctxsvc._load_pushed()
+            self.assertIn("#abc123", ctxsvc._pushed[("c", "", "task:7")])
+            self.assertNotIn("#", "".join(k for k in ctxsvc._pushed[("c", "", "task:7")] if k != "#abc123"), "没指纹的 ref 不记")
+
+    def test_search_steps_timed_into_blk(self):
+        # 搜索块各步毫秒（召回 recall、向量 vec、精排 ce、相关判定 judge）记进 push.jsonl 的 blk，查哪步慢；只加记录
+        with tempfile.TemporaryDirectory() as d:
+            make_wiki(d)
+            ctxsvc.WIKI, ctxsvc._idx = Path(d), {}
+            with patch.object(ctxsvc, "BLOCK_LOG_MS", 0):
+                ctxsvc.context({"key": "discord:blk", "bot": "a", "text": "代理端口多少", "epoch": "b1"})
+            rec = json.loads((ctxsvc.EXP / "push.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            self.assertIn("recall", rec["blk"])
+            self.assertIn("judge", rec["blk"])
+
     def test_hits_only_on_opening_turn(self):
         # #2243 用户 12-02「先把它干掉，还是不推了」：按这轮话搜出的 wiki 命中只在会话开场那轮推，之后角色自己搜；
         # 换会话（新 epoch）再推一次；GATE_PUSH_EVERY_TURN=1 开回每轮推
