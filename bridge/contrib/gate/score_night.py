@@ -457,11 +457,13 @@ def batches(ts, prompt, fmt):
 CALLS = [0]  # 本次跑调了几次模型（打印用）
 
 
-def judge(batch, prompt, fmt, schema):
-    """一批交 codex；--output-schema 固定输出格式（codex exec --help：Path to a JSON Schema file describing the
-    model's final response shape）。返回 turns 列表。"""
-    text = prompt + "\n\n".join(fmt(i, t) for i, t in enumerate(batch))
-    CALLS[0] += 1
+RETRY_WAITS = (30, 90)  # codex 失败（403 额度、网络）退避重试：第 1、2 次失败后各等这么多秒
+_sleep = time.sleep
+
+
+def _codex(text, schema):
+    """一次 codex 调用；--output-schema 固定输出格式（codex exec --help：Path to a JSON Schema file describing the
+    model's final response shape）。失败抛 RuntimeError。"""
     with tempfile.TemporaryDirectory() as tmp:  # Windows（#2184）：开着的 NamedTemporaryFile 别的进程写不进去
         sf, out = Path(tmp) / "schema.json", Path(tmp) / "out.txt"
         sf.write_text(json.dumps(schema), encoding="utf-8")
@@ -471,6 +473,78 @@ def judge(batch, prompt, fmt, schema):
         if r.returncode != 0:
             raise RuntimeError(f"codex 失败：rc={r.returncode} {r.stderr[-400:]}")
         return json.loads(out.read_text(encoding="utf-8"))["turns"]
+
+
+def _ds(text, schema):
+    """codex 退避用完还不通：改问免费 DS（wiki 共用的 llmjson，本机 magpie 号池）。没有 llmjson（产品 gate 目录不带）就抛 ImportError，
+    调用方照旧抛原来的 codex 错。"""
+    for d in (os.path.expanduser("~/wiki/bin"), os.path.expanduser("~/.bothouse/wiki/llmwiki")):
+        if d not in sys.path and os.path.isdir(d):
+            sys.path.append(d)
+    import llmjson
+
+    def check(o):
+        t = o.get("turns") if isinstance(o, dict) else None
+        if not isinstance(t, list) or not all(isinstance(x, dict) and isinstance(x.get("i"), int) and isinstance(x.get("corrected"), bool)
+                                              and isinstance(x.get("repeat"), bool) for x in t):
+            return '要 {"turns":[{"i":整数,"corrected":true/false,"repeat":true/false}, ...]}'
+        return ""
+    send = llmjson.free_send(model="deepseek-v4.1-flash", json_mode=True)
+    return llmjson.ask(text + "\n\n只输出一个 JSON 对象，格式：" + json.dumps(schema, ensure_ascii=False),
+                       label="score_night", check=check, send=send)["turns"]
+
+
+def _cache_path():
+    return DATA / "score-judge-cache.json"
+
+
+def _cache_get(key):
+    try:
+        return json.loads(_cache_path().read_text(encoding="utf-8")).get(key)
+    except (OSError, ValueError):
+        return None
+
+
+def _cache_put(key, turns):
+    """已判完的批落盘：中途失败重跑时这些批不再问模型（续跑）。只留最近 200 批。"""
+    try:
+        d = json.loads(_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    d[key] = turns
+    d = dict(list(d.items())[-200:])
+    tmp = _cache_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, _cache_path())
+
+
+def judge(batch, prompt, fmt, schema):
+    """一批交 codex；失败退避重试（RETRY_WAITS），仍不通改 DS；两条都不通才抛错。返回 turns 列表。
+    判完的批按内容哈希缓存，整夜中途失败后重跑不重判。"""
+    text = prompt + "\n\n".join(fmt(i, t) for i, t in enumerate(batch))
+    key = hashlib.sha1(text.encode("utf-8")).hexdigest()
+    hit = _cache_get(key)
+    if hit is not None:
+        return hit
+    CALLS[0] += 1
+    err = None
+    for n in range(len(RETRY_WAITS) + 1):
+        try:
+            turns = _codex(text, schema)
+            _cache_put(key, turns)
+            return turns
+        except RuntimeError as e:
+            err = e
+            if n < len(RETRY_WAITS):
+                _sleep(RETRY_WAITS[n])
+    try:
+        turns = _ds(text, schema)
+        _cache_put(key, turns)
+        return turns
+    except ImportError:
+        raise err
+    except Exception as e:
+        raise RuntimeError(f"{err}；改用 DS 也失败：{e!r}"[:900])
 
 
 def cites():
