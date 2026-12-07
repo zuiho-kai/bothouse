@@ -463,10 +463,14 @@ func takeoverStep(e *Engine) bool {
 		switch {
 		case en.Kind != "" && en.Kind != TurnKindTurn && en.BackgroundWork == "":
 			// another part's entry (not a turn): left alone
+		case en.Held && en.Abandoned:
+			// given up on and said so: nothing to take over
 		case en.Held:
 			base := *en
-			base.TurnID, base.Held, base.HeldMessages, base.QueuedMessageIDs, base.StartedAt = "", false, nil, nil, time.Time{}
-			if err := j.Hold(base, en.HeldMessages, en.QueuedMessageIDs); err != nil {
+			base.TurnID, base.Held, base.HeldMessages, base.QueuedMessages, base.QueuedMessageIDs, base.StartedAt = "", false, nil, nil, nil, time.Time{}
+			base.ResumedAt, base.NoProgressCount = time.Time{}, 0 // it never ran (#2534)
+			msgs, ids := en.heldMessages()
+			if err := j.Hold(base, msgs, ids); err != nil {
 				slog.Warn("handover: adopt held messages failed", "key", en.InteractiveKey, "error", err)
 				continue
 			}

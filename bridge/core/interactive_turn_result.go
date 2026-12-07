@@ -179,6 +179,12 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	if event.Error == nil && !turn.state.isStopped() {
 		if _, exhausted := QuotaExhaustedReset(event); !exhausted {
 			e.confirmLeadHandoff(turn.session)
+			if isErr, _ := event.Metadata[MetaResultIsError].(bool); !isErr && turn.input == nil {
+				turn.state.mu.Lock()
+				msgID := turn.state.currentMessageID
+				turn.state.mu.Unlock()
+				noteAnswered(e, turn.sessionKey, msgID)
+			}
 			if model := replyFooterModel(turn.agentSession, nil); model != "" {
 				turn.session.SetLastModel(model)
 			}
