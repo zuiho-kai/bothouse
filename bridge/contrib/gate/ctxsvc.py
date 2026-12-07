@@ -635,6 +635,17 @@ RERANK_Q = 1500  # 问重排时这句+前两轮最多取这么多字
 # 门槛跟模型走：重排服务答话里带 model（rerank_svc.py），表里有的用表里的线，没有（旧服务不带 model）用 RERANK_MIN。
 # 4B 的 0.5 同样来自 241 题回放：前 5 命中 97.1%、推出行里无关的 6%（0.6B 在 0.2 是 15%），见 gen-memory/logs/rr-thresh-2031.txt
 RERANK_MIN_OF = {"Qwen3-Reranker-4B": 0.5}
+# 用户自己说的话线放低（#2515）：口语短句对的行多只得 0.3–0.5。53 句真人话、DS 判过对错的行：0.5 → 0.3 有对的 31→37 句，
+# 推出的行里对的占比不变（82%）。定时、派活这些消息不放：同一份 241 题里放到 0.3，无关行 6%→13%。
+RERANK_MIN_CHAT = {"Qwen3-Reranker-4B": 0.3}
+_rr_slack = 0.0  # 现在这个模型，用户的话比别的低多少
+
+
+def _slack():
+    """这轮是用户自己说的话（_context 的 wiki_search 设）就把线放低这么多。"""
+    return _rr_slack if getattr(_deadline, "chat", False) else 0.0
+
+
 # 4B 一行约 35 毫秒、服务一次只判一批，整轮预算 CONTEXT_BUDGET（3.5 秒）：按排好的顺序一批 RERANK_CHUNK 行地判，够 RERANK_ENOUGH 行就停；
 # 同一句、同一行判过的分记住（几个角色回同一条消息、经验和推页撞同一行时不重算）
 RERANK_CHUNK = 8
@@ -662,6 +673,7 @@ def _rerank_wait():
 def weak_lines(need, lines, topic=""):
     """每行是不是和 need（这轮的话）不相关。need 空 = 不判（终端 hook 等不给 need 的调用方）。
     topic = 这句+上文（_context 拼的 tq）：重排按它判——口语追问自己不带话题，话题在前两轮（#2031）；词法退路仍只看这句。"""
+    global _rr_slack
     if not need or not lines:
         return [False] * len(lines)
     docs = [_bare(l) for l in lines]
@@ -681,6 +693,7 @@ def weak_lines(need, lines, topic=""):
                 if len(got["p"]) != len(todo):
                     raise ValueError("条数不对")
                 lo = RERANK_MIN_OF.get(str(got.get("model") or ""), RERANK_MIN)
+                _rr_slack = lo - RERANK_MIN_CHAT.get(str(got.get("model") or ""), lo)
                 with _rr_lock:
                     for d, p in zip(todo, got["p"]):
                         _rr_memo[(q, d)] = p - lo  # 高出门槛多少：<0 不相关；relevant 按它给留下的行排先后
@@ -688,14 +701,14 @@ def weak_lines(need, lines, topic=""):
                         _rr_memo.popitem(last=False)
             _deadline.rr_ok = True  # 这轮重排答过（含整批都记住了分）
             with _rr_lock:
-                return [_rr_memo[(q, d)] < 0 for d in docs]
+                return [_rr_memo[(q, d)] < -_slack() for d in docs]
         except Exception:  # 服务没起是立刻连接被拒，不等；卡住的最多等 RERANK_WAIT
             # 这一轮重排已经答过（服务在、只是预算用完或这批超时）：判过的照记住的分，没判的算不相关，不走词法退路。
             # 词法退路「一个共同词就算相关」会把预算外的行全放进来，推送还随重排快慢变（11-30 查 eval-b：
             # 「我现在需要 h3 生视频」两次推送不同、「能不能搞搞rsi和开销降低」推出整页家规盘点）。
             if getattr(_deadline, "rr_ok", False):
                 with _rr_lock:
-                    return [_rr_memo.get((q, d), -1) < 0 for d in docs]
+                    return [_rr_memo.get((q, d), -1) < -_slack() for d in docs]
     nt = set(search.toks(need))
     return [bool(nt) and not (nt & set(search.toks(d))) for d in docs]
 
@@ -709,8 +722,8 @@ CE_POOL = 30  # 来源：同上实验的候选数（PowerContext --top-k 30、#2
 CE_WAIT = 1.5  # 秒：bge 30 行实测约 0.2 秒（Mac MPS 热模型）；冷加载约 3 秒，超了这轮照关键词顺序，下一轮模型已热
 
 
-CE_JUDGE = 1  # 开精排时 4B 只判精排分最高的 CE_JUDGE×enough 行（#2449）。241 题回放前 5 命中：1 倍 85.1%、2 倍 90.0%、全判 90.9%、改前 83.8%；
-# 今天被丢的 15 条真实消息单跑不限时：改前中位 4.4 秒、9 条过 3.5 秒线（4B 判约 50 行花 3 秒）；1 倍中位 2.0 秒、0 条过线。2 倍并发时和改前一样撞线，取 1。
+CE_JUDGE = 12  # 开精排时按话搜的 4B 判精排分最高的 12 行（经验、定案两块仍只判 enough 行）。#2449 定 8 行是因为 4B 逐行判太慢；
+# #2515 起本机 4B 服务一批一起算，12 行和原来逐行 8 行差不多快。小题库「被 4B 砍掉」的 6 题有 5 题其实排第 9、10，没轮到判。
 _ce_memo = collections.OrderedDict()  # (问句, 行) → 精排分：排序和判相关共用，同一轮不重算
 
 
@@ -844,17 +857,19 @@ def _cold(name):
     return name in (getattr(_deadline, "cold", None) or ())
 
 
-def relevant(need, hits, topic, line_of, enough):
+def relevant(need, hits, topic, line_of, enough, judge=0):
     """按 hits 的顺序一批 RERANK_CHUNK 行地判相关，留下相关的；攒够 enough 行就不再往下判。
-    开了精排：先按精排分排，4B 只判前 CE_JUDGE×enough 行（#2449：4B 一次只判一批，几个角色同时取同一条消息
+    开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
-    if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的 CE_JUDGE 倍 enough 行（#2449）
+    chunk = RERANK_CHUNK
+    if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的几行（#2449）
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
-            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))][:int(CE_JUDGE * enough)]
+            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))][:judge or enough]
+            chunk = max(chunk, judge)  # 一次问完再按分挑：分两批问，前 8 行够数就轮不到后面更对题的
     keep = []
-    for i in range(0, len(hits), RERANK_CHUNK):
-        part = hits[i:i + RERANK_CHUNK]
+    for i in range(0, len(hits), chunk):
+        part = hits[i:i + chunk]
         keep += [h for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic)) if not weak]
         if len(keep) >= enough:
             break
@@ -864,7 +879,7 @@ def relevant(need, hits, topic, line_of, enough):
     with _rr_lock:
         sc = [_rr_memo.get((q, _bare(line_of(h)))) for h in keep]
     if keep and None not in sc:
-        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -_dated(x[0], x[1][2]))]
+        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -_dated(x[0] + _slack(), x[1][2]))]  # 加上放低的量：过线的都不为负，乘日期系数才不反
     return keep
 
 
@@ -930,7 +945,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
-        hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
+        hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH, CE_JUDGE)
         _step("kept", hits, root)
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
@@ -1370,7 +1385,14 @@ def _context(req):
 
     part = {}  # 搜索那块做完一段存一段：到点还没全做完，先送已经搜好的（#2476）
 
-    def wiki_search():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+    def wiki_search():
+        _deadline.chat = chat
+        try:
+            return wiki_hits()
+        finally:
+            _deadline.chat = False
+
+    def wiki_hits():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
         found = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need, part=part)
         part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
