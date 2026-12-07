@@ -764,7 +764,7 @@ def ce_sort(q, hits, line_of):
 
 # ---- 先把模型加载好（#2442）：embed_svc 空闲 EMBED_IDLE 秒卸模型，记忆推送又只在会话开场那轮搜，
 # 开场那轮回回撞上冷加载（精排 0.6–2.9 秒，#2442 实测），超了 CE_WAIT 就照关键词顺序推，精排等于没开。
-# 所以 gate 启动时、每个会话开场那轮一进来，就叫服务把模型加载好（POST /warm，后台跑不等）；同一个服务正在热着的不重复叫。
+# 所以 gate 启动时、每轮 /context 一进来，就叫服务把模型加载好（POST /warm，后台跑不等）；同一个服务正在热着的不重复叫。
 _warming, _warm_lock = set(), threading.Lock()
 
 
@@ -1261,8 +1261,9 @@ def _context(req):
     need = kq or (core_topic(query(text)) if exp_is_user(text) else query(text))  # 相关度下限按这句话判（开工轮按活本身；聊天轮长消息按话题子句，#2410）
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
-    if hits:  # 会话开场：先叫模型加载，和下面的改写、关键词搜索同时进行（#2442）
-        warm_models()
+    # 每轮都叫一声（#2442）：模型热着时只是把服务的空闲计时清零，频道里有人说话模型就一直在，开新会话那轮不用等冷加载；
+    # 全家安静过 EMBED_IDLE 才卸，之后第一条消息就开始加载（只开场轮叫的话，两次开场隔 5 分钟就冷，12-01–07 开场轮四成四是这样）
+    warm_models()
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
     if hits and kq is None and exp_is_user(text) and req.get("sender") != "":
