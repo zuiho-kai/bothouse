@@ -95,7 +95,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show, e.goalOfStep(hid)),
+			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show, goalOfStep(e.team, hid)),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
@@ -864,11 +864,11 @@ func passNextLine(hid int, goal *teamTaskBoardItem) string {
 }
 
 // goalOfStep: the open goal on the board whose steps include hid (board.py goal_of_step), nil if none.
-func (e *Engine) goalOfStep(hid int) *teamTaskBoardItem {
-	if e.team == nil || hid <= 0 {
+func goalOfStep(t *teamState, hid int) *teamTaskBoardItem {
+	if t == nil || hid <= 0 {
 		return nil
 	}
-	return goalOfStepIn(readTeamTaskBoardFile(e.team.dir, team.TaskBoardFile), hid)
+	return goalOfStepIn(readTeamTaskBoardFile(t.dir, team.TaskBoardFile), hid)
 }
 
 func goalOfStepIn(items []teamTaskBoardItem, hid int) *teamTaskBoardItem {
