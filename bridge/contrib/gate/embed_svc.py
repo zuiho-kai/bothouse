@@ -19,6 +19,8 @@ EMBED_IDLE（空闲多少秒卸载模型，0 = 不卸）、EMBED_MAX_MB（进程
                  只算新键、删掉 rows 里没有的键；在后台算，算完存盘（重启不重算）。
     POST /search {"table": 名, "q": 这轮的话, "k": 取前几行}  → {"ready": true, "ids": [键, ...], "model": 名}
                  表还没建完回 {"ready": false}。
+    POST /warm   {"embed": true, "rerank": true}  → {"embed": 已加载, "rerank": 已加载, "mem_mb": 进程内存}
+                 先把模型加载好（gate 启动、会话开场时 ctxsvc 调，#2442）：不然空闲卸载后第一轮要等冷加载，超了精排限时就退回关键词顺序。
     POST /rerank {"q": 这轮的话, "docs": [行, ...]}  → {"s": [每行分数, ...], "model": 名}
                  精排（[gate] rerank = true 时 ctxsvc 调）：交叉编码器给候选行打分，ctxsvc 按分重排。
                  模型 EMBED_RERANK_MODEL，默认 BAAI/bge-reranker-v2-m3（#2423 LoCoMo 实测：关键词+向量前 30 → 它重排取前 10，
@@ -49,7 +51,9 @@ INS = "Instruct: Given a user request to an AI assistant, retrieve memory notes 
 BATCH, MAX_TOK, Q_CHARS = 64, 2048, 2000  # 来源：离线实验 run.py 的同名设置
 DEV = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
 IDLE = float(os.environ.get("EMBED_IDLE") or 300)  # 来源：Ollama 默认 keep_alive 5 分钟（docs/faq.mdx），qmd 同为空闲 5 分钟释放
-MAX_MB = float(os.environ.get("EMBED_MAX_MB") or 4096)  # 来源：离线实验实测进程峰值约 1.7GB，上限取它的两倍多，正常建表、查询碰不到
+# 来源：#2442 隔离实测（Mac MPS）向量和精排两个模型都加载、各跑一次查询，进程 4.2–4.4GB；取约两倍。
+# 原值 4096 是只有向量模型时定的（峰值约 1.7GB），#2428 加了精排后两模型一加载就超，10 秒内被卸，下一轮又冷加载。
+MAX_MB = float(os.environ.get("EMBED_MAX_MB") or 8192)
 CHECK = 10  # 秒：多久量一次内存、看一次空闲；来源：同 IDLE 比够细（5 分钟里看 30 次），ps 一次几毫秒
 
 tok = AutoTokenizer.from_pretrained(MODEL, padding_side="left")
@@ -102,6 +106,22 @@ def rerank(q, docs):
         del b
         _free()
     return {"s": s, "model": RR_MODEL}
+
+
+def warm(embed, rr):
+    """把要的模型加载好，回现在各自加载着没有。刚加载的先空跑一句：MPS 第一次推理要编译算子，
+    不空跑的话这份开销落到会话第一轮（#2442 实测冷态首轮 3.7 秒、整块超时被丢，热态 0.4–1.0 秒）。"""
+    cold = embed and model is None, rr and rr_model is None
+    if cold[0]:
+        enc([INS + "warm"])
+    if cold[1]:
+        rerank("warm", ["warm"])
+    with _model:
+        if embed:
+            _load()
+        if rr:
+            _load_rr()
+        return {"embed": model is not None, "rerank": rr_model is not None, "mem_mb": round(mem_mb())}
 
 
 def unload(why):
@@ -221,7 +241,9 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
-            if self.path == "/rerank":
+            if self.path == "/warm":
+                out = warm(bool(req.get("embed")), bool(req.get("rerank")))
+            elif self.path == "/rerank":
                 out = rerank(str(req.get("q") or ""), [str(d) for d in req.get("docs") or ()])
             elif self.path == "/sync":
                 out = get(str(req["table"])).sync(req["rows"])
