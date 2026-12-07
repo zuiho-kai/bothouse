@@ -72,5 +72,18 @@ class Sweep(unittest.TestCase):
         self.assertFalse([a for a, _ in again if a in ("archived", "paths-fixed")])
 
 
+class PathRules(unittest.TestCase):
+    def test_split_page_and_output_file(self):
+        d = ROOT / "pr" / "page"
+        d.mkdir(parents=True)
+        (d / "page.md").write_text("x")
+        split_from = str(ROOT / "pr" / "page.md")
+        text, n = M.fix_paths(f"看 {split_from} 那页\n")
+        self.assertEqual((text, n), (f"看 {d / 'page.md'} 那页\n", 1))
+        gone = str(ROOT / "pr" / "nope.txt")
+        self.assertEqual(M.dead_paths(f"## 步骤\n- 跑 x > {gone}\n- curl -o {gone}\n"), [])
+        self.assertEqual(M.dead_paths(f"## 步骤\n- 读 {gone}\n"), [gone])
+
+
 if __name__ == "__main__":
     unittest.main()
