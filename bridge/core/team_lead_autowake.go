@@ -241,8 +241,9 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 	}
 	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
 		"你是主角色，这一轮就派下一步：看这一步的交回，按目标原话挑下一项，ws-handoff 交活时带 --goal %d，不问用户、不等用户说做；"+
-		"能撤回的自己定。撤不回、花钱、换方向的先问用户。目标原话说到的都做到了、或用户叫停了，就 board done %d 0 并在频道说一句目标收了。"+
-		"手上在救别的火也先把下一步派出去再回去救火。", it.ID, teamTaskBoardShort(it), strings.Join(deps, "、"), it.What, it.ID, it.ID)
+		"能撤回的自己定；不按步数设上限，不做完几步就回头问。按结果停：连着两步量不出进展、要花钱、撤不回、换方向才停下找用户；"+
+		"用户叫停或改方向就 board pause %d 冻结。目标原话说到的都做到了，就 board done %d 0 并在频道说一句目标收了。"+
+		"手上在救别的火也先把下一步派出去再回去救火。", it.ID, teamTaskBoardShort(it), strings.Join(deps, "、"), it.What, it.ID, it.ID, it.ID)
 }
 
 // depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
