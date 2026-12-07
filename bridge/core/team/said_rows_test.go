@@ -74,3 +74,27 @@ func TestSaidNamedReplay2397(t *testing.T) {
 		t.Fatalf("same-as-above row must pass: %v", p)
 	}
 }
+
+// #2522: a quote shortened in the middle still answers its row; a teammate's message on the list is nobody's ask.
+func TestSaidRowsMiddleCutAndBotRow(t *testing.T) {
+	notes := "用户原话逐条：\n- 「[replying to 橘: 做完了清理硬盘腾空间，细节如下] 那剩下的呢」—— （待填）\n- 「【彩虹猫】收到，傍晚那次提交」—— （待填）\n- 「【片名】 https://b23.tv/x」—— （待填）\n"
+	body := "#1 背景：x\n用户原话逐条：\n- 「[replying to 橘: 做完了清理硬盘……] 那剩下的呢」—— 无关\n"
+	p := strings.Join(SaidRowsReportProblems(notes, body), "\n")
+	if strings.Contains(p, "replying") || strings.Contains(p, "彩虹猫") || !strings.Contains(p, "片名") {
+		t.Fatalf("problems = %q", p)
+	}
+}
+
+// #2522: 「没用上」「没用过」 say something was not used, not that the result is useless.
+func TestResponsibilityNotUsedIsNotUseless(t *testing.T) {
+	for _, s := range []string{"第一轮精排没用上", "还没用真的安装包装一遍", "四个没用过的插件", "我没用瑞凤的账号"} {
+		if p := ResponsibilityReportProblems(s + "\n细节：\nx"); p != nil {
+			t.Errorf("%q: %v", s, p)
+		}
+	}
+	for _, s := range []string{"换了几种问法都没用。", "这招没用了", "试过，没用"} {
+		if ResponsibilityReportProblems(s+"\n细节：\nx") == nil {
+			t.Errorf("%q: want a problem", s)
+		}
+	}
+}

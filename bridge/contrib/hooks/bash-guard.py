@@ -728,6 +728,7 @@ def main():
             serial_note = check_speed(cmd, turn, d.get("tool_use_id"))
     if live_config.shell_writes_live(cmd, d.get("cwd")):
         deny(live_config.HOW)
+    fwd_note = None
     for seg in segments(cmd):
         t = toks(seg)
         if t and t[0] == "pkill" and any(re.match(r"^-[a-zA-Z]*f", a) for a in t[1:]):
@@ -739,11 +740,18 @@ def main():
         if sys.platform == "darwin" and "# tcc-ok" not in cmd and t[:2] == ["go", "build"] and re.search(r"-o\s+\S*bothouse", seg):
             deny("不要直接 go build -o 覆盖正在用的 bothouse：macOS 上签名会变回 ad-hoc，TCC 授权失效。"
                  "编到别的路径，再用原来的证书 codesign 后替换；确实要覆盖就在命令末尾加 `# tcc-ok`。")
-        if any(x.endswith("ws-forward") for x in t[:1]) and "--interrupt" not in t and "# queue-ok" not in cmd \
-                and FWD_CHANGE.search(seg):
-            deny("这条 ws-forward 是在改工作区的方向（纠正、叫停、改做法），却没加 --interrupt：话会排到工作区这一轮跑完才到，"
-                 "错的那部分会接着跑完。改方向一律加 --interrupt 当场插进去，也不要写「跑完再停」。"
-                 "确实只是补充信息、不改做法，就在命令末尾加 `# queue-ok`。\n被拦的片段：" + seg.strip()[:200])
+        if any(x.endswith("ws-forward") for x in t[:1]) and not {"--interrupt", "--ask-user"} & set(t) and "# queue-ok" not in cmd \
+                and FWD_CHANGE.search(seg) and seg.strip() in HEREDOC.sub("", cmd):
+            # #2522：以前退回让主角色自己加 --interrupt（12-07 一天 15 次，真改方向的都照加了），现在直接替她加上
+            head = seg.strip()
+            at = head.find("ws-forward") + len("ws-forward")
+            if inp["command"].count(head) == 1:
+                inp = {**inp, "command": inp["command"].replace(head, head[:at] + " --interrupt" + head[at:])}
+                fwd_note = ("这条 ws-forward 在改工作区的方向，已替你加上 --interrupt 当场插进去（照常执行）。"
+                            "只是补充信息、不改做法的，下次在命令末尾加 `# queue-ok`。")
+            else:
+                deny("这条 ws-forward 是在改工作区的方向（纠正、叫停、改做法），却没加 --interrupt：话会排到工作区这一轮跑完才到，"
+                     "错的那部分会接着跑完。加 --interrupt 当场插进去；只是补充信息就在命令末尾加 `# queue-ok`。\n被拦的片段：" + head[:200])
     direct_ok = not PROXY_URL or "# direct-ok" in cmd or PROXY.search(cmd)
     for seg in ([] if direct_ok else segments(cmd)):
         if not is_download(seg):
@@ -760,10 +768,10 @@ def main():
         deny(reason)
     fixed, test_msg = pipefail_fix(inp)
     mcap = main_cap(fixed or inp, d)
-    capped = sub_cap(fixed or inp, d) or mcap or fixed
+    capped = sub_cap(fixed or inp, d) or mcap or fixed or (inp if fwd_note else None)
     if capped:  # 规则 10/12：只改 timeout；规则 15：测试管道加 pipefail。命令照常执行（别的规则已在上面查过）
         cap_msg = LONG_FG_MSG if mcap else SUB_CAP_MSG
-        msg = "\n".join(m for m in ((cap_msg if capped.get("timeout") != inp.get("timeout") else None), test_msg, serial_note) if m)
+        msg = "\n".join(m for m in ((cap_msg if capped.get("timeout") != inp.get("timeout") else None), test_msg, serial_note, fwd_note) if m)
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                                  "updatedInput": capped, "additionalContext": msg}},
                          ensure_ascii=False))

@@ -84,6 +84,23 @@ _PLAIN_CHECKS = (
 )
 
 
+def split_plain(text):
+    """转给用户的话自动拆行：一句一行，还超长的在逗号处再断。字一个不改，只加换行（#2522：只因没拆行就退，一天 9 次）。"""
+    out = []
+    for line in str(text).strip().splitlines():
+        for s in re.split(r"(?<=[。；！？])(?![」』”）])", line):
+            s = s.strip()
+            while len(s) > PLAIN_LINE_MAX:
+                at = max(s.rfind(c, 0, PLAIN_LINE_MAX) for c in "，：")
+                if at < 1:
+                    break
+                out.append(s[:at + 1])
+                s = s[at + 1:].strip()
+            if s:
+                out.append(s)
+    return "\n".join(out)
+
+
 def plain_problems(text):
     """主角色转给用户的大白话有哪些不合格：带代码、路径、英文报错、内部状态词，超字数，或没写推荐。合格返回空列表。"""
     t = str(text).strip()

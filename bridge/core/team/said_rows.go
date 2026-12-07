@@ -1,6 +1,7 @@
 package team
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -77,21 +78,67 @@ func reportSaidAnswers(body string) map[string]string {
 			continue
 		}
 		if m := ExitRules.saidRow.FindStringSubmatch(ln); m != nil {
-			out[saidNorm(m[1])] = strings.TrimSpace(m[2])
+			out[saidKey(m[1])] = strings.TrimSpace(m[2])
 		}
 	}
 	return out
+}
+
+// saidKey is the normalized quote of an answered row. A quote the worker shortened in the middle
+// (「头……尾」) keeps its pieces apart, so it is matched piece by piece (#2522: such rows counted as
+// left out and the report went back, twice in a row for one of them).
+func saidKey(quote string) string {
+	var parts []string
+	for _, p := range strings.FieldsFunc(strings.ReplaceAll(quote, "...", "…"), func(r rune) bool { return r == '…' }) {
+		if n := saidNorm(p); n != "" {
+			parts = append(parts, n)
+		}
+	}
+	return strings.Join(parts, saidCut)
+}
+
+const saidCut = "\x00"
+
+// saidCutHead: the piece before the first 「…」 must be at least this long to name a row.
+const saidCutHead = 6
+
+// saidCutMatch: q starts with the first piece of a middle-shortened quote and has the others after it, in order.
+func saidCutMatch(q, key string) bool {
+	parts := strings.Split(key, saidCut)
+	if len(parts) < 2 || len([]rune(parts[0])) < saidCutHead || !strings.HasPrefix(q, parts[0]) {
+		return false
+	}
+	q = q[len(parts[0]):]
+	for _, p := range parts[1:] {
+		i := strings.Index(q, p)
+		if i < 0 {
+			return false
+		}
+		q = q[i+len(p):]
+	}
+	return true
+}
+
+// saidBotRe: a row that opens with a teammate's name tag (「【彩虹猫】收到…」) is that bot's message, put
+// on the list by mistake; nobody has to answer it as the user's words. A title the user shared
+// (「【视频名】 https://…」) is the user's.
+var saidBotRe = regexp.MustCompile(`^\s*【[\p{L}\p{N}]{1,8}】`)
+
+func saidFromBot(quote string) bool {
+	return saidBotRe.MatchString(quote) && !strings.Contains(quote, "http")
 }
 
 // saidAnswerOf finds the report's answer to one row: the same words, or the row cut short with 「…」
 // by the worker (the report's quote is the start of the row).
 func saidAnswerOf(answers map[string]string, quote string) (string, bool) {
 	q := saidNorm(quote)
-	if a, ok := answers[q]; ok {
-		return a, true
+	for _, k := range []string{q, saidKey(quote)} {
+		if a, ok := answers[k]; ok {
+			return a, true
+		}
 	}
 	for k, a := range answers {
-		if k != "" && strings.HasPrefix(q, k) {
+		if k != "" && (strings.HasPrefix(q, k) || saidCutMatch(q, k)) {
 			return a, true
 		}
 	}
@@ -121,6 +168,7 @@ func SaidRowsReportProblems(notes, body string) []string {
 	for _, r := range rows {
 		a, ok := saidAnswerOf(answers, r.Quote)
 		switch {
+		case !ok && len(r.Bounces) == 0 && saidFromBot(r.Quote):
 		case !ok:
 			missing = append(missing, saidShort(r.Quote))
 		case strings.Contains(a, ReportBlank):
