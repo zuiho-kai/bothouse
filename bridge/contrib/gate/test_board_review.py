@@ -17,6 +17,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # python3 -I drops the script dir (like test_board.py / test_board_prune.py)
 
 
+
+def board_norm(s):
+    """board._reason_norm 的同一写法（这个文件不 import board）：去掉标点和空白。"""
+    import re
+    return re.sub(r"[\W_]+", "", s or "")
+
+
 class HandbackReview(unittest.TestCase):
     def test_report_after_worker_closed_still_requires_dispatcher(self):
         tmp = tempfile.mkdtemp()
@@ -425,8 +432,3 @@ class AutoCloseSimple(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
-
-def board_norm(s):
-    """board._reason_norm 的同一写法（这个文件不 import board）：去掉标点和空白。"""
-    import re
-    return re.sub(r"[\W_]+", "", s or "")
