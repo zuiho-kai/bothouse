@@ -1356,9 +1356,11 @@ def _context(req):
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     chat = kq is None and exp_is_user(text) and req.get("sender") != ""
-    vague = bool(hits and chat and no_topic(text))
-    recent = recent_topic(key, text) if hits and chat and (vague or points_back(text)) else ""
-    wait = vague and not recent
+    cont = bool(hits and kq is None and req.get("continued"))
+    vague = bool(hits and chat and (no_topic(text) or cont and not own_topic(text)))
+    recent = recent_topic(key, text) if hits and chat and (points_back(text) or vague) and not (cont and vague) else ""
+    # 接着聊时换了上下文（continued，#2488）：用户这句自己有话题才推；没话题的话、定时任务都不推，留给下一句有话题的
+    wait = vague and not recent or cont and not chat
     hits = hits and not wait
     if recent:  # 新会话第一句没说清话题：拿频道最近聊的一起搜、一起判相关，不拿「go」「你看看」撞字（#2488）
         tq = need = focus = recent if vague else f"{focus} {recent}"
@@ -2241,10 +2243,7 @@ def _load_pushed():
 
 
 def opening_turn(req):
-    """这轮是不是这个会话的第一轮（only_new 还没记过它）。没带 epoch 的旧调用方分不出会话，当每轮都是第一轮，照旧推。
-    continued：桥说这是上一段接着聊（上下文满了自动换、压缩），代号新了但不是开场（#2488，core/session.go TurnCtxSent.Continued）。"""
-    if req.get("continued"):
-        return False
+    """这轮是不是这个会话的第一轮（only_new 还没记过它）。没带 epoch 的旧调用方分不出会话，当每轮都是第一轮，照旧推。"""
     epoch = str(req.get("epoch") or "")
     if not epoch:
         return True
@@ -2275,6 +2274,15 @@ def no_topic(text):
         return False
     left = re.sub(r"[\W_]+", "", _MENTION.sub(" ", denoise(own)))
     return bool(left) and not _GENERIC.sub("", left)
+
+
+_BACKFILL = re.compile(r"（这条是桥停机时发来的[^）]*）|（用户 @ 了你[^）]*）")  # 桥附的说明，不是用户的话
+
+
+def own_topic(text):
+    """用户自己这句（不算引用的话、不算桥附的说明）有没有话题。"""
+    own = split_reply(_BACKFILL.sub("", _strip_blocks(text)).strip())[1]
+    return bool(_GENERIC.sub("", re.sub(r"[\W_]+", "", _MENTION.sub(" ", denoise(own)))))
 
 
 def points_back(text):
