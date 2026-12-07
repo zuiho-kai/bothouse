@@ -78,14 +78,7 @@ func SyncGateTeam(dataDir string, snapshot WizardSnapshot, fallback string) (boo
 		if name == "" {
 			name = p.Name
 		}
-		var aliases []string
-		if values, ok := old["aliases"].([]any); ok {
-			for _, value := range values {
-				if alias, ok := value.(string); ok {
-					aliases = append(aliases, alias)
-				}
-			}
-		}
+		aliases := append([]string(nil), gateMemberAliases(old)...)
 		if !slices.Contains(aliases, p.Name) {
 			aliases = append(aliases, p.Name)
 		}
@@ -140,12 +133,29 @@ func saveGateTeam(dataDir string, gt, prev map[string]any, skipUnchanged bool) (
 	return true, nil
 }
 
-func gateMemberAlias(member map[string]any, name string) bool {
-	aliases, _ := member["aliases"].([]any)
-	for _, alias := range aliases {
-		if alias == name {
-			return true
-		}
+func gateMemberAliases(member map[string]any) []string {
+	if member == nil {
+		return nil
 	}
-	return false
+	switch raw := member["aliases"].(type) {
+	case []string:
+		return raw
+	case []any:
+		out := make([]string, 0, len(raw))
+		for _, v := range raw {
+			if s, ok := v.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func gateMemberAlias(member map[string]any, name string) bool {
+	if name == "" {
+		return false
+	}
+	return slices.Contains(gateMemberAliases(member), name)
 }

@@ -2998,6 +2998,23 @@ func mergeGateTeam(gt, prev map[string]any) {
 				return o
 			}
 		}
+		// Fall back to alias matching so renaming a member without an id retains preserved metadata.
+		for _, o := range olds {
+			if isDSHEntry(o) {
+				continue
+			}
+			if on, _ := o["name"].(string); on != "" && gateMemberAlias(m, on) {
+				return o
+			}
+			if name != "" && gateMemberAlias(o, name) {
+				return o
+			}
+			for _, alias := range gateMemberAliases(m) {
+				if gateMemberAlias(o, alias) {
+					return o
+				}
+			}
+		}
 		return nil
 	}
 	fill := func(key string, m map[string]any) {

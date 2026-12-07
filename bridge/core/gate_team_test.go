@@ -115,3 +115,73 @@ func TestWatchOwnsNilPlatformMatchesRegisteredPlatform(t *testing.T) {
 		t.Fatal("watchOwns(nil, non-matching mention) = true, want false")
 	}
 }
+
+func TestSyncGateTeam_PreservesMetadataAcrossLeadRenameAndPromotion(t *testing.T) {
+	wizardGateTestEnv(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, gateTeamFile)
+	prev := map[string]any{
+		"lead": map[string]any{
+			"name":      "OldLead",
+			"aliases":   []string{"alpha"},
+			"wt":        "/fixture/branch-alpha",
+			"specialty": "review",
+		},
+		"subs": map[string]any{
+			"beta": map[string]any{
+				"name":      "OldSub",
+				"aliases":   []string{"beta"},
+				"wt":        "/fixture/branch-beta",
+				"specialty": "frontend",
+			},
+		},
+	}
+	if err := writeJSONFile(path, prev, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rename lead without an id: preserved fields must survive via alias matching.
+	snap := WizardSnapshot{
+		Projects: []WizardExistingProject{
+			{Name: "alpha", DisplayName: "NewLead", GateURL: "http://127.0.0.1:9930/decide", WorkDir: "/fixture/work-alpha"},
+			{Name: "beta", DisplayName: "OldSub", GateURL: "http://127.0.0.1:9930/decide?bot=beta", WorkDir: "/fixture/work-beta"},
+		},
+	}
+	changed, err := SyncGateTeam(dir, snap, "alpha")
+	if err != nil || !changed {
+		t.Fatalf("rename SyncGateTeam = (%v, %v), want (true, nil)", changed, err)
+	}
+	var got map[string]any
+	if !readJSONFile(path, &got) {
+		t.Fatal("missing gate-team.json after rename")
+	}
+	lead, _ := got["lead"].(map[string]any)
+	if lead["name"] != "NewLead" || lead["wt"] != "/fixture/branch-alpha" || lead["specialty"] != "review" {
+		t.Fatalf("renamed lead lost preserved metadata: %+v", lead)
+	}
+
+	// Promote beta to lead with a new display name and demote alpha to sub.
+	promoSnap := WizardSnapshot{
+		Projects: []WizardExistingProject{
+			{Name: "alpha", DisplayName: "NewLead", GateURL: "http://127.0.0.1:9930/decide?bot=alpha", WorkDir: "/fixture/work-alpha"},
+			{Name: "beta", DisplayName: "PromotedLead", GateURL: "http://127.0.0.1:9930/decide", WorkDir: "/fixture/work-beta"},
+		},
+	}
+	changed, err = SyncGateTeam(dir, promoSnap, "beta")
+	if err != nil || !changed {
+		t.Fatalf("promotion SyncGateTeam = (%v, %v), want (true, nil)", changed, err)
+	}
+	got = nil
+	if !readJSONFile(path, &got) {
+		t.Fatal("missing gate-team.json after promotion")
+	}
+	lead, _ = got["lead"].(map[string]any)
+	if lead["name"] != "PromotedLead" || lead["wt"] != "/fixture/branch-beta" || lead["specialty"] != "frontend" {
+		t.Fatalf("promoted lead lost preserved metadata: %+v", lead)
+	}
+	subs, _ := got["subs"].(map[string]any)
+	alphaSub, _ := subs["alpha"].(map[string]any)
+	if alphaSub["wt"] != "/fixture/branch-alpha" || alphaSub["specialty"] != "review" {
+		t.Fatalf("demoted sub lost preserved metadata: %+v", alphaSub)
+	}
+}
