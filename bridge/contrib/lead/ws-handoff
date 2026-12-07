@@ -760,7 +760,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
     if source != "到点重试":
         # 用户后面再纠正：聊天频道里新说的原话原样补进讨论原文、排在前面；主角色写的这句标「只作参考」。
         # 「到点重试」那句不动：timer_cmd 靠它开头分支。
-        # 带上这句答复当引用：桥原样转来的用户答复里就是那句原话，引到了才进「用户原话」节（#2505：#2479 的 15:59、
+        # 带上这句答复当引用：桥原样转来的用户答复里就是那句原话，引到了才进引语节（#2505：#2479 的 15:59、
         # 16:21、16:50 三句走这条路，没带引用，只进了文末「转交结果」，交接原话节里一直只有两句）
         fresh = _source.append_new(it["where"], it["chat"], os.environ.get("CC_PROJECT") or it.get("dispatcher") or "",
                                    cite="\n".join([answer, *("「" + u + "」" for u in USER_SAID)]))
