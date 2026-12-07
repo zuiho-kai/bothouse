@@ -597,6 +597,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 				// record it on the board row too (#208 交接 :10), or the table keeps counting from
 				// the hand edit and calls live work stuck.
 				w.markBoardProgress(key, h, since, now)
+				w.postChatProgress(p, key, h, progressed, background && !busy, since, now)
 				return due
 			}
 			slog.Warn("team watch: save renewal failed; parking instead", "workspace", key, "error", err)

@@ -533,6 +533,7 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 				slog.Debug("turn resume: notice failed", "turn", en.TurnID, "error", err)
 			} else {
 				noticed = true
+				e.notifyResumeOwnerChat(en)
 			}
 		}
 		// ResumedAt marks the hand-off (a resume still queued when the bridge

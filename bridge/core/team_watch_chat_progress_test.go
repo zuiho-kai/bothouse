@@ -1,0 +1,34 @@
+package core
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWatchChatProgressText(t *testing.T) {
+	at := time.Date(2026, 12, 7, 17, 3, 0, 0, time.Local)
+	now := at.Add(45 * time.Minute)
+	h := TeamHandoff{Board: 2452, Name: "工作区5", Title: "昇腾真机合测", At: at}
+	got := watchChatProgressText(h, "先把污染公共路径的改动抽回开关", now.Add(-2*time.Minute), watchProgressReal, false, now.Add(-10*time.Minute), now)
+	for _, want := range []string{"#2452", "工作区5", "已做 45 分钟", "做到哪：先把污染公共路径的改动抽回开关（2 分钟前）", "卡在哪：没卡"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if got := watchChatProgressText(h, "", time.Time{}, watchProgressReal, true, now, now); !strings.Contains(got, "在等后台命令跑完") {
+		t.Fatalf("background: %q", got)
+	}
+	if got := watchChatProgressText(h, "", time.Time{}, watchProgressBusy, false, now.Add(-10*time.Minute), now); !strings.Contains(got, "这 10 分钟没新动静") {
+		t.Fatalf("busy: %q", got)
+	}
+}
+
+func TestPlainToolStepAndLine(t *testing.T) {
+	if got := plainToolStep("Bash cd ~/im-bridge && go test"); got != "在跑命令" {
+		t.Fatal(got)
+	}
+	if got := firstPlainLine("\n\x1b[31m  先看  日志\x07\n第二行"); got != "先看 日志" {
+		t.Fatalf("%q", got)
+	}
+}
