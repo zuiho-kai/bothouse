@@ -88,14 +88,14 @@ func (p *Platform) guildAllowedIn(guildID string, allowGuilds map[string]bool) b
 	return !servers || allowGuilds[guildID]
 }
 
-// commandGuilds is where slash commands go: guild_id if set, else every allowed server.
+// commandGuilds is where slash commands go: guild_id plus every allowed server, each once.
 func (p *Platform) commandGuilds() []string {
-	if p.guildID != "" {
-		return []string{p.guildID}
-	}
 	var out []string
+	if p.guildID != "" {
+		out = append(out, p.guildID)
+	}
 	for g := range p.allowGuildsSet() {
-		if !isDMMarker(g) {
+		if !isDMMarker(g) && g != p.guildID {
 			out = append(out, g)
 		}
 	}
