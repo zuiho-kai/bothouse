@@ -6,6 +6,8 @@
 #   --follow <编号>：这件接着那件旧活做（用户回的是它的成品、要续改它）。新活的归属频道跟着旧活，汇报、放行、看门都回那边；
 #     不写就归跑命令的这个聊天频道。在工作区里交活必须写（工作区不是谁的归属）。任务句写了「#N 续办」而 #N 归别的频道、
 #     又没写 --follow 的不交，要你说清是不是续它（按交接正文、成品文件名猜会传错频道）。
+#   --goal <编号|new|none>：这一步属于哪个长程目标（#2475）。这一步收口桥当场叫主角色派下一步，不等用户催。
+#     不写时：接的上一棒是某目标的一步就接着挂；用户原话带 goal 就挂本频道的目标（没有就新建）；none 不挂。
 #   --probe：内部探针（自检、验收探针）。条目带 probe=true，交回和提问只进工作区和日志，不进用户的聊天频道。
 #   --force：同一份交接文件已有进行中（没完成、没暂停）的活时照样再交（见 live_dup）；同名撞活也放行（见 live_overlap）。
 #   任务句或交接标题以「接回 #N」「续 #N」「续做 #N」「接着做 #N」开头、#N 还在工作区做着：不新开任务，内容转进那个工作区（见 join）。
@@ -58,6 +60,7 @@ USAGE = ('用法：ws-handoff "<一句话任务>" --short 活名（≤20 字） 
          '      ws-handoff <交接文件> "<一句话任务>" --short 活名（≤20 字） [--model <id> [--effort <级别>]]\n'
          '      ws-handoff --resume <编号> "<补充>"    任务板上已有的活（暂停、等你、等外部、已完成要返工）接着交给工作区\n'
          '      --quote "MM-DD HH:MM" 一句话交活时点名更早的用户消息，可重复；本日可只写 HH:MM\n'
+         '      --goal <编号|new|none> 这一步属于哪个长程目标：收口后桥当场叫你派下一步；不写时上一棒在目标里、或原话带 goal 就自动挂\n'
          '      --user-said "<用户原话>" 只对 --resume 的答复有用；首次交活收下但不起作用：要不要先问由工作区读原话定\n'
          "交接文件写在当前目录（角色目录）的 notes/<名>.md，不放 /tmp 这类公共目录：隔离和清理都管不到那里。\n"
          "交活是聊天频道收到大活后的第一步：不用先读 README 或本脚本源码。")
@@ -794,6 +797,52 @@ def wants_help(argv):
     return any(a in ("-h", "--help") for a in argv)
 
 
+# 长程目标（#2475）：12-07 用户 12:25 说「你接着优化一项，goal」，做完一步后主角色去救火，下一步 28 分钟没人派，
+# 用户 15:27「你怎么忘记了你的目标goal」。目标原来只在主角色会话里，换会话、救火就丢；现在挂在任务板上，
+# 这一步收口桥当场叫主角色派下一步（board.py add_goal / goal_step，core wakeDepsReady）。
+GOAL_WORD = re.compile(r"\bgoal\b|长程目标|一直(做|推进|优化)下去", re.I)
+
+
+def _said_section(notes):
+    m = re.search(r"^## 用户原话\n(.*?)(?=^## |\Z)", notes, re.S | re.M)
+    return m.group(1) if m else ""
+
+
+def link_goal(arg, nid, ref, chat, notes, short_name):
+    """把这一步挂到长程目标上：--goal 编号/new 照写的；没写时，接的上一棒是某目标的一步就接着挂，
+    用户原话带 goal 就挂本频道唯一的目标、没有就新建；--goal none 不挂。挂不上只提示，不拦交活。"""
+    if arg == "none":
+        return
+    gid = None
+    try:
+        if arg and arg.isdigit():
+            gid = int(arg)
+        elif arg != "new":
+            prev = board.goal_of_step(ref["id"]) if ref else None
+            if prev:
+                gid = prev["id"]
+            elif GOAL_WORD.search(_said_section(notes)):
+                mine = board.open_goals(chat)
+                if len(mine) > 1:
+                    print("ws-handoff: 用户原话带 goal，本频道有几个长程目标（" + "、".join(f"#{g['id']}" for g in mine) +
+                          "），这一步没挂；要挂跑 board depends <目标编号> " + str(nid), file=sys.stderr)
+                    return
+                gid = mine[0]["id"] if mine else None
+                arg = "new" if gid is None else arg
+            else:
+                return
+        if arg == "new" and gid is None:
+            said = " ".join(l.lstrip("> ").strip() for l in _said_section(notes).splitlines()
+                            if l.strip("> ").strip() and not l.lstrip().startswith("<!--"))
+            gid = board.add_goal("长程目标：" + (said or short_name)[:600], ("目标·" + short_name)[:board.SHORT_RUNES], chat=chat, step=nid)
+        elif not board.goal_step(gid, nid):
+            print(f"ws-handoff: 板上没有长程目标 #{gid}，这一步没挂", file=sys.stderr)
+            return
+        print(f"ws-handoff: 已挂长程目标 #{gid}：这一步收口桥当场叫你派下一步（目标做完或用户叫停就 board done {gid}）", file=sys.stderr)
+    except SystemExit as e:  # board 里拒了（成环、编号不在）：照实说，不拦交活
+        print(f"ws-handoff: 长程目标没挂上：{e}", file=sys.stderr)
+
+
 def main(argv):
     if wants_help(argv):
         print(USAGE)
@@ -836,6 +885,13 @@ def main(argv):
         if not v.isdigit():
             sys.exit("ws-handoff: --follow 后面要跟任务板编号，如 --follow 1148")
         follow_id, argv = int(v), argv[:k] + argv[k + 2:]
+    goal_arg = None  # --goal <编号|new|none>：这一步挂到哪个长程目标（#2475，见 link_goal）
+    if "--goal" in argv:
+        k = argv.index("--goal")
+        goal_arg = (argv[k + 1] if k + 1 < len(argv) else "").lstrip("#").lower()
+        if not (goal_arg.isdigit() or goal_arg in ("new", "none")):
+            sys.exit("ws-handoff: --goal 后面跟目标编号、new（新目标）或 none（不挂目标）")
+        argv = argv[:k] + argv[k + 2:]
     short_name = None
     argv, model, effort = _model.parse(argv)
     if "--short" in argv:
@@ -972,6 +1028,8 @@ def main(argv):
         board.update(nid, "已交接", who=f"{name}{lead_name}")
         board.rebind(nid, key, chat=chat)
     lap("挑工作区、上任务板")
+    if not probe:
+        link_goal(goal_arg, nid, ref, chat, notes, short_name)
     block = _recall.finish(recall, path)
     lap("等旧定案搜完（recall 在后台和上一步同时跑，自身：" + "，".join(f"{k} {v:.1f}s" for k, v in _recall.TIMES.items()) + "）")
     if block and _recall.FAIL_LINE in block:

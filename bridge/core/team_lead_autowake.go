@@ -230,6 +230,21 @@ func depsReadyPrompt(it teamTaskBoardItem) string {
 		"用户叫停的、要花钱部署重启的先问用户；确实不用动就回 NO_REPLY。", it.ID, teamTaskBoardShort(it), strings.Join(deps, "、"))
 }
 
+// goalStepPrompt: the wake of the lead when the current step of a long-running goal closed (#2475:
+// 12-07 a step of 「流程加速，goal」 closed at 14:59, the lead was busy with a broken restart and handed
+// out nothing until the user asked at 15:27 「你怎么忘记了你的目标goal」). The goal's words come with it, so
+// a new session, a restart or another lead still knows what it is for.
+func goalStepPrompt(it teamTaskBoardItem) string {
+	deps := make([]string, len(it.DependsOn))
+	for i, d := range it.DependsOn {
+		deps[i] = fmt.Sprintf("#%d", d)
+	}
+	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
+		"你是主角色，这一轮就派下一步：看这一步的交回，按目标原话挑下一项，ws-handoff 交活时带 --goal %d，不问用户、不等用户说做；"+
+		"能撤回的自己定。撤不回、花钱、换方向的先问用户。目标原话说到的都做到了、或用户叫停了，就 board done %d 0 并在频道说一句目标收了。"+
+		"手上在救别的火也先把下一步派出去再回去救火。", it.ID, teamTaskBoardShort(it), strings.Join(deps, "、"), it.What, it.ID, it.ID)
+}
+
 // depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
 func depsWokeKey(it teamTaskBoardItem) string {
 	deps := make([]string, len(it.DependsOn))
@@ -287,7 +302,11 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 			continue
 		}
 		chat := e.leadChatOf(it)
-		if chat == "" || !leadAutowake(e, chat, fmt.Sprintf("前置齐了 #%d", it.ID), depsReadyPrompt(it), it.ID) {
+		desc, prompt := fmt.Sprintf("前置齐了 #%d", it.ID), depsReadyPrompt(it)
+		if it.Goal {
+			desc, prompt = fmt.Sprintf("长程目标下一步 #%d", it.ID), goalStepPrompt(it)
+		}
+		if chat == "" || !leadAutowake(e, chat, desc, prompt, it.ID) {
 			continue
 		}
 		if st.DepsWoke == nil {
