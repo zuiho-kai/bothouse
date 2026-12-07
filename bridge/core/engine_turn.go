@@ -93,10 +93,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 
 	// #2481: the bridge is draining for a restart; the next process runs this turn.
 	if holdMessageForRestart(e, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
 		return
 	}
 	// #2481: a retiring process still runs a turn on this chat; it is run when that one lets go.
 	if holdMessageForPeer(e, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
 		return
 	}
 	// All interactive ingress paths own the session lock here, including
