@@ -789,7 +789,9 @@ def ce_sort(q, hits, line_of):
         b["ce" if sc is not None else "ce_miss"] = int((time.time() - t0) * 1000)
     if sc is None:
         return hits
-    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -x[0])]
+    # 精排只看对不对题，不看新旧：按日期降分（wiki_search.decay，用户 10-28 定）只管进候选，精排一重排就没了（#2476）。
+    # 分先过 sigmoid（logit 有正有负，不能直接乘），再乘同一个日期系数。
+    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -search.decay(x[1][2]) / (1 + math.exp(-x[0])))]
 
 
 # ---- 先把模型加载好（#2442）：embed_svc 空闲 EMBED_IDLE 秒卸模型，记忆推送又只在会话开场那轮搜，
@@ -1329,6 +1331,9 @@ def _context(req):
     need = kq or (core_topic(query(text)) if exp_is_user(text) else query(text))  # 相关度下限按这句话判（开工轮按活本身；聊天轮长消息按话题子句，#2410）
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
+    chat = kq is None and exp_is_user(text) and req.get("sender") != ""
+    wait = bool(hits and chat and no_topic(text))
+    hits = hits and not wait
     # 每轮都叫一声（#2442）：模型热着时只是把服务的空闲计时清零，频道里有人说话模型就一直在，开新会话那轮不用等冷加载；
     # 全家安静过 EMBED_IDLE 才卸，之后第一条消息就开始加载（只开场轮叫的话，两次开场隔 5 分钟就冷，12-01–07 开场轮四成四是这样）。
     # 要搜的轮当场问冷热：冷的那路这轮不用，照关键词顺序推（models_ready）；不搜的轮后台叫一声就行
@@ -1339,10 +1344,10 @@ def _context(req):
         warm_models()
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
-    if hits and kq is None and exp_is_user(text) and req.get("sender") != "":
+    if hits and chat:
         tq, need, focus, skip_hits = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
         if skip_hits:
-            hits = False
+            hits, wait = False, True
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
@@ -1362,6 +1367,8 @@ def _context(req):
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
+    if hits or wait:
+        opening_wait(req, wait)
     if notices:
         out["notice"] = notices  # 给人看的提醒，gate.go turnContext 发到这个聊天（静音群转主人私聊）
     try:
@@ -2178,7 +2185,30 @@ def opening_turn(req):
         return True
     with _pushed_lock:
         seen = _pushed.get((req.get("key") or "", req.get("bot") or "", epoch))
-        return not seen or not seen.get("#")
+        return not seen or not seen.get("#") or bool(seen.get("wait"))
+
+
+def opening_wait(req, wait):
+    """开场那句没有话题（no_topic）、没推：记下来，开场的推送留给下一句。"""
+    with _pushed_lock:
+        seen = _pushed.get((req.get("key") or "", req.get("bot") or "", str(req.get("epoch") or "")))
+        if seen is not None:
+            seen["wait"] = wait
+
+
+# 没有话题的短话（「go」「预计还要多久」「你觉得下一步做啥」）：去掉这些词就不剩字。拿它去搜只会撞字
+# （12-07 线上「go」推出「Go 版 @ 解析」），还把一个会话只有一次的开场推送用掉（#2476）。
+_GENERIC = re.compile(r"okay|ok|go|yes|继续|进度|情况|结果|怎么样|怎么说|怎么搞|怎么做|怎么办|怎么回事|怎么|为什么|什么|多久|预计|还要|大概|"
+                      r"下一步|干啥|做啥|啥|思考|想想|想|一下|看看|看|说|觉得|应该|该|好|行|可以|收到|返回|做|搞|弄|完|到哪|哪|了|吗|呢|吧|啊|的|"
+                      r"我们|你|我|他|这|那|个|些|几|事情|事|现在|然后|到底|还|是|在|有|没|都|也|就|要|会|能|再|又|去|来|对|嗯", re.I)
+
+
+def no_topic(text):
+    quote, own = split_reply(_strip_blocks(text))
+    if quote:  # 回复别人的话：话题在引用里
+        return False
+    left = re.sub(r"[\W_]+", "", _MENTION.sub(" ", denoise(own)))
+    return bool(left) and not _GENERIC.sub("", left)
 
 
 # ---- 每块用到率（#2410，用户批过「每块注入记被用到的比例，长期没人用的自动降成只给标题，不删」）----
