@@ -468,6 +468,13 @@ namespace BothouseWindowShell
 
     internal sealed class ShellForm : Form
     {
+        // WinForms on .NET Framework reports DeviceDpi as 96 unless app.config opts in, even though
+        // app.manifest makes the process PerMonitorV2; on a 250% screen the title bar came out 36 px.
+        // Ask Windows directly (GetDpiForWindow / GetDpiForSystem need Windows 10 1607+).
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForSystem();
         [DllImport("dwmapi.dll")]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int size);
         [DllImport("user32.dll")]
@@ -554,8 +561,7 @@ namespace BothouseWindowShell
             catch { }
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(1320, 860);
-            MinimumSize = new Size(960, 640);
+            SizeToScreen();
             BackColor = _surface;
             DoubleBuffered = true;
 
@@ -567,9 +573,12 @@ namespace BothouseWindowShell
             FormClosing += delegate { _closing = true; };
 
             Resize += delegate { LayoutAll(); };
+            HandleCreated += delegate { ApplyMetrics(); LayoutAll(); };
             DpiChanged += delegate(object s, DpiChangedEventArgs e)
             {
                 ApplyMetrics();
+                MinimumSize = new Size(Scale(960), Scale(640));
+                Bounds = e.SuggestedRectangle;
                 LayoutAll();
             };
         }
@@ -587,9 +596,30 @@ namespace BothouseWindowShell
         }
 
         // ---------- metrics / DPI ----------
+        private int Dpi()
+        {
+            try
+            {
+                uint dpi = IsHandleCreated ? GetDpiForWindow(Handle) : GetDpiForSystem();
+                if (dpi >= 96) return (int)dpi;
+            }
+            catch (EntryPointNotFoundException) { }
+            return DeviceDpi;
+        }
+
         private int Scale(int value)
         {
-            return (int)Math.Round(value * DeviceDpi / 96.0);
+            return (int)Math.Round(value * Dpi() / 96.0);
+        }
+
+        // 1320x860 DIP, but never more than 90% of the working area.
+        private void SizeToScreen()
+        {
+            Rectangle area = Screen.PrimaryScreen.WorkingArea;
+            int w = Math.Min(Scale(1320), area.Width * 9 / 10);
+            int h = Math.Min(Scale(860), area.Height * 9 / 10);
+            MinimumSize = new Size(Math.Min(Scale(960), w), Math.Min(Scale(640), h));
+            ClientSize = new Size(w, h);
         }
 
         private void ApplyMetrics()
