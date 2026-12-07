@@ -189,20 +189,74 @@ def _pages(root):
         yield p.relative_to(root).as_posix(), p.read_text(errors="ignore").split("\n")
 
 
+W_META = 2.0  # ES multi_match 风格字段加权：页元信息（name/H1/description/scope/节标题）
+W_DOC = 1.5   # 整页正文 BM25 权重（页→段两级召回第一级）
+PAGE_LINE_BIAS = 0.25  # 页级分向页内事实行的传递系数（让不含字面词的最新数据行在同页内露出来）
+LINK_HOP = 0.98  # wiki 双链一跳扩展折扣系数
+_LINK_RE = re.compile(r"\[\[([^\]|#]+?)(?:#[^\]]*)?\]\]|\b([a-z0-9_-]+\.md)(?::(\d+))?")
+
+
+def _bm25_index(docs):
+    """Build BM25 index (lens, avg, inv, idf) from {key: [tokens]}."""
+    n = max(len(docs), 1)
+    lens = {k: len(v) for k, v in docs.items()}
+    avg = sum(lens.values()) / n or 1
+    inv = collections.defaultdict(list)
+    for k, tl in docs.items():
+        for t, c in collections.Counter(tl).items():
+            inv[t].append((k, c))
+    idf = {t: math.log(1 + (n - len(p) + 0.5) / (len(p) + 0.5)) for t, p in inv.items()}
+    return lens, avg, inv, idf
+
+
+def _bm25_scores(bdata, clauses):
+    """Score {key: bm25} against pre-parsed clauses."""
+    lens, avg, inv, idf = bdata
+    sc = collections.defaultdict(float)
+    for alts in clauses:
+        best = collections.defaultdict(float)
+        for boost, words in alts:
+            got = collections.defaultdict(float)
+            for t in words:
+                ti = idf.get(t, 0)
+                for k, c in inv.get(t, ()):
+                    dl = lens[k]
+                    got[k] += ti * c * (K1 + 1) / (c + K1 * (1 - B + B * dl / avg))
+            for k, v in got.items():
+                best[k] = max(best[k], boost * v)
+        for k, v in best.items():
+            sc[k] += v
+    return sc
+
+
 class Index:
     def __init__(self, root=WIKI, scored=False, today=None):
         self.root = Path(root)
         self.scored = bool(scored and forum_scores)
         self.lines, self.desc, self.weight = [], {}, []
+        self._by_page = collections.defaultdict(list)
+        self._name_to_rel = {}
+        page_meta, page_doc = {}, {}
         for rel, txt in _pages(self.root):
+            self._name_to_rel[Path(rel).stem] = rel
+            self._name_to_rel[Path(rel).name] = rel
             start = 0
             if txt and txt[0] == "---":
                 for j in range(1, len(txt)):
                     if txt[j] == "---":
                         start = j + 1
                         break
-            m = re.search(r"^description:\s*(.+)$", "\n".join(txt[:start]), re.M)
+            fm = "\n".join(txt[:start])
+            m = re.search(r"^description:\s*(.+)$", fm, re.M)
             self.desc[rel] = m.group(1).strip().strip('"') if m else ""
+            name_m = re.search(r"^name:\s*(.+)$", fm, re.M)
+            scope_m = re.search(r"^\s+scope:\s*(.+)$", fm, re.M)
+            h1 = next((x.lstrip("# ").strip() for x in txt[start:] if x.startswith("# ")), "")
+            heads = " ".join(x.lstrip("# ").strip() for x in txt[start:] if re.match(r"##\s", x))
+            title_str = " ".join(filter(None, [name_m.group(1) if name_m else "", h1]))
+            desc_str = " ".join(filter(None, [self.desc[rel], scope_m.group(1) if scope_m else ""]))
+            page_meta[rel] = toks(title_str) * 3 + toks(desc_str) * 2 + toks(heads)
+            page_doc[rel] = toks("\n".join(txt[start:]))
             sec, fence = "", False
             ref = None
             if wiki_search is not None:
@@ -215,7 +269,9 @@ class Index:
                 elif not fence and (m := re.match(r"##\s+(.*)", txt[k])):
                     sec = re.sub(r"[（(].*", "", m.group(1)).strip()
                 if len(txt[k].strip()) >= MIN_LINE:
+                    idx_i = len(self.lines)
                     self.lines.append((rel, k + 1, txt[k], toks(txt[k])))
+                    self._by_page[rel].append(idx_i)
                     old = sec in OLD_HEADS or OLD_LINE.search(txt[k]) or catalog_page or _CATALOG.match(txt[k])
                     w = OLD_BOOST if old else NOW_BOOST if sec in NOW_HEADS else 1.0
                     # ⑥ 日期新的在前（12-08，用户「记忆推送测试…一直推1126的」）：同一件事新旧多条时，行里写的日期越旧乘得越小，
@@ -235,6 +291,8 @@ class Index:
         self.idf = {t: math.log(1 + (n - len(p) + .5) / (len(p) + .5)) for t, p in self.inv.items()}
         self.latin = [t for t in self.inv if _LATIN.fullmatch(t)]
         self.synonyms = load_synonyms(self.root)
+        self._meta_bm25 = _bm25_index(page_meta)
+        self._doc_bm25 = _bm25_index(page_doc)
 
     def clauses(self, query):
         """查询拆成子句，每句是几个说法 [(打折, [词…]), …]，一行在这句上的分取说法里最高的（同 ES 同义词、fuzzy 的 dis_max）。
@@ -296,27 +354,76 @@ class Index:
 
     def search_pages(self, query, k=TOP):
         """Show the best line per page family, with its count and other matching pages.
-        每页再带最多 MORE_LINES 条同页命中行 (行号, 原文)（第 6 项），同 ES highlight number_of_fragments：
-        一页命中好几行时讲事实的行也露出来，不只露分最高的那行（12-02「老鼠仓」只露 55 行，38、40 行被合进「命中 4 行」）。"""
-        hits = self.search(query, k=len(self.lines))
-        per_page = collections.Counter(rel for rel, _, _ in hits)
+        两级召回（页元信息+整页 BM25 → 页内选最新/相关行 + wiki 双链一跳），再按页族折叠。"""
+        cl = self.clauses(query)
+        lsc = self.scores(query)
+        msc = _bm25_scores(self._meta_bm25, cl)
+        dsc = _bm25_scores(self._doc_bm25, cl)
+        ps = {}
+        comb = {}
+        hit_cnt = {}
+        page_lines = {}
+        for rel, idxs in self._by_page.items():
+            bl = max((lsc.get(i, 0.0) for i in idxs), default=0.0)
+            p = W_META * msc.get(rel, 0.0) + W_DOC * dsc.get(rel, 0.0)
+            if bl > 0 or p > 0:
+                ps[rel] = p
+                comb[rel] = bl + p
+                hit_cnt[rel] = sum(1 for i in idxs if i in lsc)
+                # 页内选行：行分 + 页级偏置 * 权重（排除纯标题/纯跳转行作为兜底）
+                scored_rows = []
+                for i in idxs:
+                    ls = lsc.get(i, 0.0)
+                    txt = self.lines[i][2]
+                    if ls == 0.0 and (txt.lstrip().startswith("#") or _JUMP.search(txt)):
+                        continue
+                    v = ls + (PAGE_LINE_BIAS * p * self.weight[i] if p > 0 else 0.0)
+                    if v > 0:
+                        scored_rows.append((ls > 0, v, i))
+                if not scored_rows:
+                    scored_rows = [(True, lsc.get(i, 0.0), i) for i in idxs if i in lsc]
+                scored_rows.sort(key=lambda x: (-x[1], -int(x[0])))
+                # 已有直接命中行时，extra 只放命中行（保 test_more_lines_and_jump_last）；靠页级召回无命中行时取代表行
+                has_hit = any(x[0] for x in scored_rows)
+                page_lines[rel] = [self.lines[i][:3] for hit, _, i in scored_rows if not has_hit or hit]
+                if not page_lines[rel]:
+                    page_lines[rel] = [self.lines[scored_rows[0][2]][:3]]
+        # wiki 双链一跳扩展：前 10 页代表行中指向的页面一跳拉入候选
+        for rel in sorted(comb, key=lambda r: -comb[r])[:TOP]:
+            if not page_lines.get(rel):
+                continue
+            btxt = page_lines[rel][0][2]
+            for m in _LINK_RE.finditer(btxt):
+                target = m.group(1) or m.group(2)
+                trel = self._name_to_rel.get(target)
+                if trel and trel != rel and trel in self._by_page:
+                    bsc = comb[rel] * LINK_HOP
+                    if bsc > comb.get(trel, 0.0):
+                        comb[trel] = bsc
+                        if trel not in page_lines:
+                            idxs = self._by_page[trel]
+                            scored_rows = [(self.weight[i], i) for i in idxs if not self.lines[i][2].lstrip().startswith("#") and not _JUMP.search(self.lines[i][2])]
+                            scored_rows.sort(key=lambda x: -x[0])
+                            page_lines[trel] = [self.lines[i][:3] for _, i in scored_rows]
+                            hit_cnt[trel] = 0
         out, where = [], {}
-        for rel, ln, text in hits:
+        for rel in sorted(comb, key=lambda r: -comb[r]):
+            rows = page_lines.get(rel)
+            if not rows:
+                continue
             family = self.family(rel)
+            _, ln, text = rows[0]
             if family not in where:
                 if len(out) == k:
                     continue
                 where[family] = len(out)
-                out.append([rel, ln, text, per_page[rel], [], []])
+                extra = [(n, t) for _, n, t in rows[1:] if _bare(t) != _bare(text)]
+                out.append([rel, ln, text, hit_cnt.get(rel, 0), [], extra])
             else:
                 row = out[where[family]]
-                if rel != row[0]:
-                    if rel not in row[4]:
-                        row[4].append(rel)
-                elif _bare(text) != _bare(row[2]):
-                    row[5].append((ln, text))
-        # 同帖新楼先露（12-08）：和最好那行同一个帖号、楼数更大（= 更新）的命中行排到同页另露行的最前（其余仍按分数），
-        # 新数那行常缺查询里那个词、分低，不靠分数就挤不进 MORE_LINES。只在已命中的行里挪，没命中的行不会进来。
+                if rel != row[0] and rel not in row[4]:
+                    row[4].append(rel)
+        # 同帖新楼先露（12-08）：和最好那行同一个帖号、楼数更大（= 更新）的命中行排到同页另露行的最前
         for row in out:
             b = _floor(row[2])
             if b:
