@@ -27,6 +27,7 @@ class MergeGate(unittest.TestCase):
         mg.fetch = lambda h, r, n: PRS[(h, r, n)]
         mg.gh_resolve = lambda repo, sel, cwd: ('github', 'Kuddev/bothouse', 12)
         mg.reverts = lambda repo, n, cwd=None: None
+        mg.main_red = lambda repo, n: None
         self.shot = os.path.join(self.tmp, 'real-login.png')
         open(self.shot, 'wb').write(b'png')
 
@@ -179,6 +180,58 @@ class Reverts(unittest.TestCase):
             self.assertEqual(e.exception.code, 1)
         finally:
             mg.reverts = REVERTS
+
+
+
+MAIN_RED = mg.main_red
+
+
+class MainRed(unittest.TestCase):
+    """主线红着拒绝新的合并，修它的那个放行（修法 1207 第 4 条，#2527）。回放 12-07：2810（#2515）把 develop 弄红，
+    2813（#2503）19:46 要合。"""
+    RED = {'culprit': '11c826ae8' + '0' * 31, 'url': 'https://github.com/zuiho-kai/bothouse/actions/runs/1',
+           'latest': '6643625f7' + '0' * 31, 'board': 2515,
+           'pr': {'number': 2810, 'url': 'https://github.com/zuiho-kai/bothouse/pull/2810'}}
+    PRS = {2813: {'baseRefName': 'develop', 'title': 'fix(team): progress posts off until fixed (#2503)',
+                  'headRefName': 'fix/2503-progress-off', 'body': ''},
+           2814: {'baseRefName': 'develop', 'title': 'test: fake judge takes the 6th argument (#2515)',
+                  'headRefName': 'fix/2515-test-fake', 'body': ''},
+           2815: {'baseRefName': 'develop', 'title': 'fix tests', 'headRefName': 'hotfix', 'body': 'fixes #2810'}}
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='mergegate-red.')
+        self.mr = mg._main_red
+        self.saved = (self.mr.EVID, self.mr.state, mg.pr_meta)
+        self.mr.EVID = self.tmp
+        self.red = True
+        self.mr.state = lambda repo, base: dict(self.RED) if self.red else None
+        mg.pr_meta = lambda repo, n: self.PRS[n]
+
+    def tearDown(self):
+        self.mr.EVID, self.mr.state, mg.pr_meta = self.saved
+
+    def test_other_merge_refused_while_red(self):
+        why = MAIN_RED('zuiho-kai/bothouse', 2813)
+        self.assertIn('主线红着', why)
+        self.assertIn('2810', why)
+        self.assertEqual(self.mr.watched(), [('zuiho-kai/bothouse', 'develop')])  # 拒了也记，桥照它盯主线
+
+    def test_fix_of_the_breaking_task_allowed(self):
+        self.assertIsNone(MAIN_RED('zuiho-kai/bothouse', 2814))  # 同一件活 #2515 的修复
+        self.assertIsNone(MAIN_RED('zuiho-kai/bothouse', 2815))  # 正文写明修 #2810
+        self.assertEqual(self.mr.watched(), [('zuiho-kai/bothouse', 'develop')])
+
+    def test_green_allows_and_records_branch(self):
+        self.red = False
+        self.assertIsNone(MAIN_RED('zuiho-kai/bothouse', 2813))
+        self.assertIsNone(MAIN_RED('zuiho-kai/bothouse', 2814))
+        self.assertEqual(self.mr.watched(), [('zuiho-kai/bothouse', 'develop')])  # 记一次
+
+    def test_pr_lookup_failure_refuses(self):
+        def boom(repo, n):
+            raise RuntimeError('查不到 PR：timeout')
+        mg.pr_meta = boom
+        self.assertIn('查不到就不合', MAIN_RED('zuiho-kai/bothouse', 2813))
 
 
 if __name__ == '__main__':

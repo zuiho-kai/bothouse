@@ -32,6 +32,9 @@ func TestPREventsWakeWaitingTask(t *testing.T) {
 	origCheck := prEventsFn
 	prEventsFn = func(_ *Engine, _ string) ([]byte, error) { calls++; return nil, nil }
 	t.Cleanup(func() { prEventsFn = origCheck })
+	origRed := mainRedFn
+	mainRedFn = func(_ *Engine) ([]byte, error) { return nil, nil }
+	t.Cleanup(func() { mainRedFn = origRed })
 	w := newHandoffWatch(e)
 	w.engines = func() []*Engine { return []*Engine{e} }
 
@@ -78,5 +81,38 @@ func TestPREventsWakeWaitingTask(t *testing.T) {
 	w.retryWaitingExternal(now.Add(time.Minute))
 	if len(got) != 2 {
 		t.Fatalf("a second pause woken inside the retry gap was not handed back: %d", len(got))
+	}
+}
+
+// #2527: `board main-red` names the task whose merge turned the main line red; the watch wakes it the way
+// the line says (forward into a live workspace, resume a done one) and ignores everything else it prints.
+func TestMainRedWakesTheBreakingTask(t *testing.T) {
+	e := NewEngine("lead", &stubAgent{}, reviewTestPlatforms(), "", LangChinese)
+	t.Cleanup(e.cancel)
+	e.SetDataDir(t.TempDir())
+	e.SetTeam(t.TempDir(), "lead", true)
+	origRed, origWake := mainRedFn, mainRedWakeFn
+	t.Cleanup(func() { mainRedFn, mainRedWakeFn = origRed, origWake })
+	mainRedFn = func(_ *Engine) ([]byte, error) {
+		return []byte("main-red: o/r develop 红了，这块板上没有对应的活，没叫人\n" +
+			"wake\t2515\troom:main\tresume\t你合进 o/r 的 develop 的合并请求在主线上检查失败了\n" +
+			"wake\t2503\troom:two\tforward\t另一件\n"), nil
+	}
+	type call struct {
+		chat, how string
+		id        int
+		note      string
+	}
+	var got []call
+	mainRedWakeFn = func(_ *Engine, chat, how string, id int, note string) ([]byte, error) {
+		got = append(got, call{chat, how, id, note})
+		return nil, nil
+	}
+	w := newHandoffWatch(e)
+	w.engines = func() []*Engine { return []*Engine{e} }
+	w.checkPREvents()
+	if len(got) != 2 || got[0] != (call{"room:main", "resume", 2515, "你合进 o/r 的 develop 的合并请求在主线上检查失败了"}) ||
+		got[1].how != "forward" || got[1].id != 2503 {
+		t.Fatalf("woke %+v", got)
 	}
 }

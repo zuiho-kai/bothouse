@@ -15,6 +15,10 @@
   merge-gate guard --cmd '<shell 命令>' [--cwd <目录>]
       给 ~/.claude/hooks/bash-guard.py 用：命令里有合并、转非草稿、/lgtm /approve /merge 评论、建非草稿发布分支 PR，
       就按上面检查；gh pr merge 另查 reverts；不该放行时把原因打到 stdout、exit 1。
+主线红着不合：gh pr merge 的目标分支最新出结论的一轮检查是红的，就拒绝，修复那一个除外（PR 标题或分支带着弄红它的
+那件活的编号，或标题、正文写了那个 PR 号、合并提交前 7 位）。要合的仓库分支记进登记目录 merges.jsonl，桥照它盯主线、
+红了叫醒弄红它的那件活（board main-red，判定在 ../gate/_main_red.py）。出处：12-07 PR 2810 把 develop 弄红后
+2811–2813 又叠着合进去，停进度播报的改动装不上线（notes/why-stupid-1207.修法.md 第 4 条）。
 钉住审过的提交：gh pr merge（任何目标分支，含 develop）必须带 --match-head-commit <审过的完整 sha>，PR 当前头不是它就拒绝、
 提示重审。GitHub 合并时也按这个 sha 再比一次（原子），审完之后作者再推的提交合不进去。照抄 magpie 的做法
 （wiki refs/agents/magpie/magpie-dev-workflow.md:13）。出处：11-30 #2414 审完后作者又推新提交，合进 develop 的不是审过的内容，
@@ -27,6 +31,9 @@ PR 写法：gitcode:openJiuwen/jiuwenswarm!9279、github:Kuddev/bothouse#12，�
 登记放 ~/.bothouse/merge-evidence/（MERGE_EVIDENCE_DIR 可改，测试用）。验证跟着 commit 走：PR 再推新提交，旧登记不算。
 """
 import argparse, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, urllib.request
+
+sys.path[:0] = [os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'gate')] + ([os.environ['GATE_DIR']] if os.environ.get('GATE_DIR') else [])
+import _main_red  # noqa: E402  主线红了拒绝新的合并、修它的那个除外（修法 1207 第 4 条，#2527）
 
 EVID = os.environ.get('MERGE_EVIDENCE_DIR') or os.path.expanduser('~/.bothouse/merge-evidence')
 RELEASE = re.compile(r'^(v?\d+\.\d+(\.\d+)*|release[/-].+)$')
@@ -290,6 +297,34 @@ def reverts(repo, n, cwd=None):
             '先把分支 rebase 到最新的目标分支、补回这些改动再合；确实要退回的，在 PR 正文写「Reverts <sha 前 7 位或 #PR 号>」。')
 
 
+def pr_meta(repo, n):
+    """GitHub PR 的目标分支、标题、分支名、正文；查不到抛 RuntimeError。"""
+    r = subprocess.run(['gh', 'pr', 'view', str(n), '-R', repo, '--json', 'baseRefName,title,headRefName,body'],
+                       capture_output=True, text=True, timeout=15)
+    if r.returncode:
+        raise RuntimeError(f'查不到 PR：{r.stderr.strip()[:200]}')
+    return json.loads(r.stdout)
+
+
+def main_red(repo, n):
+    """None = 目标分支没红着（或这个就是修它的），放行并记下这个仓库分支以后盯；否则返回拒绝原因。"""
+    try:
+        pr = pr_meta(repo, n)
+    except RuntimeError as e:
+        return f'合并 {repo}#{n} 前要看目标分支主线红没红，但{e}。查不到就不合。'
+    base = pr['baseRefName']
+    _main_red.note_merge(repo, base)  # 要往这个分支合，就是要盯的主线（拒了也记：桥从这里知道看哪个仓库）
+    s = _main_red.state(repo, base)
+    if s and not _main_red.is_fix(s, pr.get('title') or '', pr.get('headRefName') or '', pr.get('body') or ''):
+        who = s.get('pr') or {}
+        return (f'{repo} 的 {base} 主线红着（最早红的是合并提交 {s["culprit"][:9]}，{who.get("url") or "没查到合并请求"}，'
+                f'失败那轮 {s["url"]}），现在只放修它的合并请求，别的合进去会叠在坏的主线上、也装不上线。\n'
+                f'等主线变绿再合；这个就是修它的，标题写上那件活的编号'
+                f'{"（#" + str(s["board"]) + "）" if s.get("board") else ""}或写明修的是 #{who.get("number") or "?"}。'
+                '出处：修法 1207 第 4 条。')
+    return None
+
+
 def cmd_guard(a):
     cmd = a.cmd
     for repo, n, act in gitcode_actions(cmd):
@@ -313,7 +348,8 @@ def cmd_guard(a):
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             print(f'gh pr merge 前要核对真实入口验证，但查不到是哪个 PR：{e}')
             sys.exit(1)
-        why = pinned(host, r, n, head) or check(host, r, n) or (reverts(r, n, a.cwd) if host == 'github' else None)
+        why = (pinned(host, r, n, head) or check(host, r, n)
+               or (reverts(r, n, a.cwd) or main_red(r, n) if host == 'github' else None))
         if why:
             print(why)
             sys.exit(1)
