@@ -7,7 +7,7 @@ pass = 真是方向/花钱/对外/删除，或与定案无关，放行。
 用户最近的话或 wiki 里有「先给方案/先别做/没让你做/等我说做」就直接放行，不调模型（2026-11-02 事故）。超时、出错、没装 claude 一律 pass，不卡回复、不卡交接。
 来源：用户 2026-10-31「这个太笨了……我不想什么事情都要我说，你自己思考」「有没有更好的办法，更智能的办法」——
 关键词拦截只认字面、推不出答案，换成带意图卡的模型判断。
-调用方：choice-ask-guard.py（Stop，发问出口）、../lead/ws-handoff（交接出口）。
+调用方：choice-ask-guard.py（Stop，发问出口）、../lead/ws-forward --ask-user（转问用户出口，#2469）、../lead/ws-handoff（交接出口）。
 
 意图卡：本文件同目录 intent-cards.txt 一行一个路径（# 开头是注释，~ 可用）；没有这个文件就只看用户原话。
 模型：Haiku（claude -p，无工具、不读设置、不挂 hook）；每次延迟和花费记到 ~/.bothouse/logs/intent-judge.tsv。
@@ -43,7 +43,7 @@ SYSTEM = """你是一个判断器。助手（产品经理）准备把一段话�
    - 只有用户原话逐字明确说出答案，且原话与草稿是同一件事时，才能判 conflict；basis 必须写日期并逐字引用那句话。
    - 先按时间顺序核对用户原话：交接「用户原话」里的本轮新话若明确涉及同一件事，优先于更早的 wiki 定案；它可能消除旧冲突，也可能形成新定案。
 @@ASK@@   - 卡上没写的事不算冲突：卡只列用户定过的，没列的不等于被否定。
-   - 先问一句「这事能不能撤回」（用户 2026-11-10 定：沙盒、测试、能撤回的直接干；真钱、发到外面、删东西、换方向才问他）：要用户批准或动手的事能撤回、出错也能改回（测试目录、隔离环境、本机文件、自己的分支、能重装的设置、能再改的草稿）→ reversible，answer 写助手自己怎么做、怎么撤回。
+   - 先问一句「这事能不能撤回」（用户 2026-11-10 定：沙盒、测试、能撤回的直接干；真钱、发到外面、删东西、换方向才问他）：要用户批准或动手的事能撤回、出错也能改回（测试目录、隔离环境、本机文件、自己的分支、能重装的设置、能再改的草稿；把测试、工作区误改的桥配置或设置撤回用户原样也算，守则「改桥的 config 要等用户点确认」不管这种撤回）→ reversible，answer 写助手自己怎么做、怎么撤回。往桥配置、设置里加用户没要的新改动（新角色、新连接）不算撤回，照下一条。
    - 卡和原话都推不出来、用户没选过的路线（方向），或要花真钱、发到外面（发帖、发版、给外人发消息）、删掉恢复不了的东西，或只有用户本人能做（扫码、验证码、付款、实物动手）、要用户看成品才能定 → pass。
    - 草稿里没有要用户拍板的事 → pass。
    - 草稿问的是「要不要开工/说一声做我就做/要我做吗」这类授权：用户定过「先给方案，等我说做」，这类只有用户能答 → pass，绝不判 self（不能替用户授权）。
@@ -181,11 +181,23 @@ def _validate_conflict(r, draft, user_msgs):
     return r
 
 
-def judge(draft, user_msgs=(), kind="reply"):
-    """返回 dict(verdict, question, answer, basis, ms, cost)；出任何错都返回 verdict=pass。"""
+def block_reason(r):
+    """reversible / conflict 判定拦回时给助手看的话；choice-ask-guard（回复出口）和 ws-forward --ask-user（转问用户出口）共用（#2469）。"""
+    if r["verdict"] == "reversible":
+        return (f"这事能撤回，按用户 11-10 定的规矩自己做，不问用户：「{r['question']}」→ {r['answer']}（{r['basis'].rstrip('。')}）。"
+                "沙盒、测试、能撤回的直接干；只有真钱、发到外面、删东西、换方向才问他。删掉这个问题，自己做完再报结果。"
+                "要是判断器漏了什么（这步其实撤不回），就照常发问，写明为什么撤不回。")
+    return (f"这条和用户定过的冲突：「{r['question']}」违背 {r['basis'].rstrip('。')}。合定案的做法：{r['answer']}。"
+            "按定案改，不要拿冲突的选项去问用户；确实要推翻定案，才问用户，并引用那条原话。")
+
+
+def judge(draft, user_msgs=(), kind="reply", go_ask=True):
+    """返回 dict(verdict, question, answer, basis, ms, cost)；出任何错都返回 verdict=pass。
+    go_ask=False：不走「开不开工」快速放行。ws-forward --ask-user 用：工作区中途的提问出在用户已经交下来的活里，
+    「要你点头」问的是某一步要不要做，不是开不开工（#2469：「改桥配置要你点头」被当授权题直接放行，没过能否撤回）。"""
     t0 = time.time()
     res = {"verdict": "pass", "kind": "", "question": "", "answer": "", "basis": "", "ms": 0, "cost": 0}
-    if kind == "reply":
+    if kind == "reply" and go_ask:
         why = go_ask_pass(draft, user_msgs)
         if why:
             q_name = "换方向/新路线" if ("新路线" in why or "换方向" in why) else "开不开工"

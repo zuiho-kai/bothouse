@@ -286,6 +286,45 @@ def forward_forbid(summary: str):
     return None
 
 
+def _intent_judge():
+    """../hooks/intent_judge.py（choice-ask-guard 用的那份判断）：仓库里在 ../hooks/（同版本优先），装好的在数据目录 hooks/；找不到返回 None。"""
+    import importlib.util
+    data = os.environ.get("CC_DATA_DIR")
+    for d in [Path(__file__).resolve().parent.parent / "hooks"] + ([Path(data) / "hooks"] if data else []) + [
+            Path.home() / ".bothouse" / "hooks"]:
+        f = d / "intent_judge.py"
+        if f.is_file():
+            sys.path.insert(0, str(d))
+            spec = importlib.util.spec_from_file_location("intent_judge", f)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def recent_user_words(chat: str, n: int = 10, tail: int = 600):
+    """聊天频道最近 n 条用户消息（每条取末尾 tail 字，同 choice-ask-guard）；读不到返回空列表。"""
+    try:
+        msgs, _ = _source.session_history(chat if ":" in chat else f"discord:{chat}", _team.project())
+    except Exception:
+        return []
+    return [str(c)[-tail:] for _, role, c in msgs if role == "user" and str(c).strip()][-n:]
+
+
+def revert_gate(chat: str, text: str):
+    """--ask-user 发出前过 choice-ask-guard 同一个判断（#2469）：判为能撤回或和用户定过的冲突就不发，返回拦回的话；放行返回 ""。
+    14:47 那次「改桥配置要你点头」先发到了频道，收尾检查才判出能撤回，拦晚了。判断器出错、超时一律放行（同 choice-ask-guard）。"""
+    ij = _intent_judge()
+    if ij is None:
+        return ""
+    r = ij.judge(text, recent_user_words(chat), kind="reply", go_ask=False)
+    if r.get("verdict") not in ("reversible", "conflict"):
+        return ""
+    if r["verdict"] == "reversible" and re.search(r"撤不回|改不回|恢复不了|收不回|没法撤回", text):
+        return ""  # 判断器漏了：话里已写明为什么撤不回，照常发（choice-ask-guard 同样让「写明为什么撤不回」的照发）
+    return ij.block_reason(r)
+
+
 def ask_user(last: dict, nid: int, kind: str, plain: str = ""):
     """主角色把工作区的提问转给用户：她先改写成大白话（_ask.plain_problems 拦代码、路径、英文报错、内部状态词、超字数、
     没写推荐），程序发到交活的聊天频道，任务板转「等待用户答复」。工作区原文不发给用户（用户 11-20「根本看不懂」，#1827）；
@@ -313,6 +352,10 @@ def ask_user(last: dict, nid: int, kind: str, plain: str = ""):
     chat = board.owner_chat(it)  # 只按任务号查归属（11-25 传错频道根治），不退到交接记录里抄的频道
     if not chat:
         sys.exit(f"ws-forward: #{it['id']} 没记归属频道，没转给用户；先 board move {it['id']} --to <频道会话 key> 补上")
+    why = revert_gate(chat, text)
+    if why:
+        sys.exit(f"ws-forward: 没转给用户。{why}真撤不回就在给用户的话里加一行说明为什么撤不回，再跑一遍。"
+                 f"自己定了就用 ws-forward --id {it['id']} \"<定案>\" 转回工作区")
     msg = _ask.to_user(board.short(it), kind, text, it.get("post") or "")
     r = subprocess.run([_team.cc_bin() or "cc-connect", "send", "-p", _team.project(), "-s", chat if ":" in chat else f"discord:{chat}",
                         "--message", msg], capture_output=True, text=True, timeout=60)
