@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	ccconnect "github.com/chenhg5/cc-connect"
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
@@ -37,12 +38,14 @@ func lookupChannelIsolationConfigEnabled(dataDir string) (configured, enabled bo
 	if cfgFile == "" {
 		return false, false
 	}
-	cfg, err := config.LoadPermissive(cfgFile)
-	if err != nil {
+	var doc struct {
+		ChannelIsolation config.ChannelIsolationConfig `toml:"channel_isolation"`
+	}
+	if _, err := toml.DecodeFile(cfgFile, &doc); err != nil {
 		slog.Warn("channel isolation: failed to parse config.toml, treating isolation as enabled", "path", cfgFile, "error", err)
 		return true, true
 	}
-	return true, cfg.ChannelIsolation.Enabled
+	return true, doc.ChannelIsolation.Enabled
 }
 
 type stringSliceFlag []string
@@ -138,7 +141,7 @@ func resolveIsolationPaths(cfgFlag, dirFlag string) (cfgPath, dataDir string, en
 	cfgPath = resolveConfigPath(cfgFlag)
 	var cfgDataDir string
 	if cfgPath != "" {
-		if cfg, err := config.LoadPermissive(cfgPath); err == nil {
+		if cfg, err := config.LoadForSetup(cfgPath); err == nil {
 			enabled = cfg.ChannelIsolation.Enabled
 			cfgDataDir = strings.TrimSpace(cfg.DataDir)
 		}
@@ -335,11 +338,11 @@ func runIsolationRemove(w io.Writer, args []string) error {
 	}
 	if *jsonOut {
 		return writeIsolationJSON(w, map[string]any{
-			"removed":    removed,
-			"enabled":    enabled,
+			"removed":     removed,
+			"enabled":     enabled,
 			"config_path": cfgPath,
-			"rules_path": core.ChannelIsolationRulesPath(dataDir),
-			"rules":      rules,
+			"rules_path":  core.ChannelIsolationRulesPath(dataDir),
+			"rules":       rules,
 		})
 	}
 	if !removed {

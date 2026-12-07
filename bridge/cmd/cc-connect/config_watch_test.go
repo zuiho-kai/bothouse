@@ -485,3 +485,62 @@ func writeUpdatedConfig(t *testing.T, path, content string) {
 	now := time.Now().Add(2 * time.Second)
 	_ = os.Chtimes(path, now, now)
 }
+
+func TestConfigAccessWatcher_SyncsChannelIsolationOnChange(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CC_CONFIG_PATH", "")
+	cfgPath := filepath.Join(dir, "config.toml")
+	text := `[channel_isolation]
+enabled = false
+
+[[projects]]
+name = "demo"
+[projects.agent]
+type = "claudecode"
+[[projects.platforms]]
+type = "telegram"
+[projects.platforms.options]
+token = "synthetic"
+`
+	if err := os.WriteFile(cfgPath, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := core.NewEngine("demo", &stubMainAgent{}, nil, "", core.LangEnglish)
+	t.Cleanup(func() { _ = eng.Stop() })
+	eng.SetChannelIsolationEnabled(cfg.ChannelIsolation.Enabled)
+
+	w := newConfigAccessWatcher(cfgPath, func() map[string]*core.Engine {
+		return map[string]*core.Engine{"demo": eng}
+	}, cfg)
+	w.step()
+	if eng.ChannelIsolationEnabled() {
+		t.Fatal("expected isolation disabled initially")
+	}
+
+	var out bytes.Buffer
+	if err := runIsolationToggle(&out, true, []string{"--config", cfgPath}); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure mtime advances if toggle completed within the same filesystem timestamp tick.
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+	w.step()
+	if !eng.ChannelIsolationEnabled() {
+		t.Fatal("expected config watcher to enable runtime channel isolation")
+	}
+
+	out.Reset()
+	if err := runIsolationToggle(&out, false, []string{"--config", cfgPath}); err != nil {
+		t.Fatal(err)
+	}
+	future = future.Add(2 * time.Second)
+	_ = os.Chtimes(cfgPath, future, future)
+	w.step()
+	if eng.ChannelIsolationEnabled() {
+		t.Fatal("expected config watcher to disable runtime channel isolation")
+	}
+}

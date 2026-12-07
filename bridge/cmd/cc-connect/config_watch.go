@@ -105,6 +105,7 @@ func (w *configAccessWatcher) stepLocked() {
 		}
 		return
 	}
+	wasInitialized := w.initialized
 	w.lastLoadErr = ""
 	w.initialized = true
 	w.lastInfo = st
@@ -114,6 +115,20 @@ func (w *configAccessWatcher) stepLocked() {
 	engines := w.enginesFn()
 	if len(engines) == 0 {
 		return
+	}
+
+	var isoChanged bool
+	for _, e := range engines {
+		if e == nil {
+			continue
+		}
+		if wasInitialized && e.ChannelIsolationEnabled() != cfg.ChannelIsolation.Enabled {
+			isoChanged = true
+		}
+		e.SetChannelIsolationEnabled(cfg.ChannelIsolation.Enabled)
+	}
+	if isoChanged {
+		slog.Info("config watch: reloaded channel isolation", "enabled", cfg.ChannelIsolation.Enabled)
 	}
 
 	for _, proj := range cfg.Projects {

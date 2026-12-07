@@ -123,4 +123,17 @@ func TestChannelIsolationConfigLookupViaConfigPackage(t *testing.T) {
 	if !core.IsChatDeniedForBot(dir, "sub-a", "discord:9001", nil) {
 		t.Fatal("expected enabled = true to activate isolation")
 	}
+
+	// CLI status reports enabled without requiring [[projects]] entries.
+	var out, errBuf bytes.Buffer
+	if err := runIsolationTo(&out, &errBuf, []string{"status", "--config", cfgPath, "--data-dir", dir, "--json"}); err != nil {
+		t.Fatalf("status without projects: %v", err)
+	}
+	var st isolationCLIState
+	if err := json.Unmarshal(out.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Enabled {
+		t.Fatalf("expected status enabled=true without [[projects]], got %+v", st)
+	}
 }
