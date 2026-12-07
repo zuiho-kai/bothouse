@@ -52,6 +52,27 @@ class IndexThreadField(unittest.TestCase):
             rep = idx.representatives("记忆推送测试", [("a/eval.md", 6, "- 2026-11-26 241 题前 5 命中 235/241 = 97.5%")])
             self.assertIn("2026-12-07", rep[0][2])
 
+    def test_fresh_result_or_correction_is_representative(self):
+        # #2544：同一页 7 天内已有结果/更正行时，代表行取它，不再取 7 天前的旧待办；
+        # 「更正」行本身引了「用户定」也算（12-08 的更正行就是这种）。
+        import datetime
+        today = datetime.date.today()
+        old = (today - datetime.timedelta(days=30)).isoformat()
+        new = (today - datetime.timedelta(days=1)).isoformat()
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a").mkdir()
+            (d / "a/README.md").write_text("x", encoding="utf-8")
+            (d / "a/f.md").write_text("---\nname: f\ndescription: 记忆推送\n---\n# 推送\n## 现状\n"
+                                      f"- {old} 14:02 上线后自动回归：241 题前 5 命中 235/241 = 97.5%\n"
+                                      f"  - 更正（{new}，较新测试结果见 new.md）：{new} 用户定：以后看新的\n"
+                                      f"## 待办\n- {old} 记忆推送剩三项，用户原话「都做吧」\n", encoding="utf-8")
+            idx = search.Index(d)
+            rep = idx.representative("a/f.md", {})
+            self.assertIn("更正", idx.lines[rep][2])
+            got = idx.representatives("记忆推送", [("a/f.md", 7, f"- {old} 记忆推送剩三项，用户原话「都做吧」")])
+            self.assertIn("更正", got[0][2])
+
     def test_page_heading_is_fallback_thread(self):
         got = [(r, n) for r, n, _ in self.idx.search("杂项")]
         self.assertEqual(sorted(got), [("ai/misc.md", 2), ("ai/misc.md", 3)])

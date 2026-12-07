@@ -26,6 +26,9 @@ GRACE, HALF, FLOOR = 7, 14, 0.3  # 7 天内不降；之后每 14 天减半；最
 _DATE = re.compile(r"(?<![\d-])(?:(20\d\d)-)?(1[0-2]|0?[1-9])-([0-2]?\d|3[01])(?![\d-])")
 _PIN = re.compile(r"用户[^。\n]{0,12}(?:定|原话)|定案|常驻")  # 用户定的、定案：不降（相当于置顶）
 _JUMP = re.compile(r"^\s*(?:[-*]\s*)?(?:→|详见|参见|见)\s*\[\[|^\s*[-*]?\s*\[\[")  # 纯跳转行不当代表行
+# 7 天内的结果/更正行（#2544）：更正行本身引了「用户定/原话」也要算；结果行要有实测字样，光写「用户定」的决策行不算
+_CORRECT = re.compile(r"^\s*[-*]?\s*(?:更正|纠正|修正)")
+_RESULT = re.compile(r"\d+\s*(?:题|秒|%|次|轮|条)|命中|答对|上线|合入|改前|改后|PR\s*#?\d+")
 
 
 def age_days(line, today=None):
@@ -292,9 +295,36 @@ class Index:
                     out.append((p, i))
         return sorted(out, key=lambda x: -x[0])
 
+    def fresh_rep(self, rel, sc=None):
+        """页里 7 天内最新日期的结果/更正行（#2544）：同一页已经有新结果时，代表行不能再是 7 天前的旧行。
+        结果行 = 带数字/命中/上线这类实测字样；「用户定/原话/定案」行不算结果行（同 decay 的 _PIN），
+        但「更正」行要算——12-08 的更正行本身就引了用户原话。同一天优先分高，都没分取靠后（后写的更正）。
+        没有返回 None，交给 representative 照旧走「现状/关键事实」。"""
+        if getattr(self, "_by_page", None) is None:
+            return None
+        best = None
+        for i in self._by_page.get(rel, ()):
+            line = self.lines[i][2]
+            if line.lstrip().startswith("#") or _JUMP.search(line):
+                continue
+            a = lead_age(line)
+            if a is None or a > GRACE:
+                continue
+            if _PIN.search(line) and not _CORRECT.search(line):
+                continue
+            if not (_CORRECT.search(line) or _RESULT.search(line)):
+                continue
+            if best is None or (a, -(sc or {}).get(i, 0.0), -i) < (best[0], -(sc or {}).get(best[1], 0.0), -best[1]):
+                best = (a, i)
+        return None if best is None else best[1]
+
     def representative(self, rel, sc):
-        """页的代表行：「现状/关键事实」节里日期最新、且和这轮最相关的一行；没有这一节就取页内分最高的一行。
+        """页的代表行：7 天内最新的结果/更正行优先（fresh_rep，全页不限节，用户 12-07「一直推 1126 的」#2544）；
+        没有就照旧取「现状/关键事实」节里日期最新、且和这轮最相关的一行。
         「用户定/原话/定案」行不算结果行（同 decay 的 _PIN），最新那天里有实测数字的那一行才是今天的结果（#2542）。"""
+        i = self.fresh_rep(rel, sc)
+        if i is not None:
+            return i
         cand = []
         for head in NOW_HEADS:
             for i in self._secs.get(rel, {}).get(head, ()):

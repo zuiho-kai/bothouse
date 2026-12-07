@@ -878,7 +878,8 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     keep = []
     for i in range(0, len(hits), chunk):
         part = hits[i:i + chunk]
-        keep += [h for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic)) if not weak]
+        keep += [h for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic))
+                 if not weak or (h[0], h[1]) in ensure]  # 页级召回的代表行不因这一行没有题面词被 4B 判掉（#2542）
         if len(keep) >= enough:
             break
     # 留下的行按重排分排先后（同分照原顺序）：关键词排第 13 的行重排判得最对题，也该排第一（11-30 查「h3 生视频」：
@@ -914,6 +915,21 @@ def _step(name, hits, root):
     b = getattr(_deadline, "blocks", None)
     if b is not None and _same(root, WIKI):
         b.setdefault("steps", {})[name] = [f"{h[0]}:{h[1]}" for h in hits[:TURN_ROWS * 2]]
+
+
+def _fresh_reps(idx, hits):
+    """这轮命中的页里，7 天内最新日期的结果/更正行（#2544）：{页: 行下标}；没有的页不放。
+    只算名单里真的有的页，没命中的页不凭空造行。"""
+    out = {}
+    fn = getattr(idx, "fresh_rep", None)
+    if fn is None:
+        return out
+    for h in hits:
+        if h[0] not in out:
+            i = fn(h[0])
+            if i is not None:
+                out[h[0]] = i
+    return out
 
 
 def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", focus="", need="", part=None):
@@ -963,14 +979,45 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     # 不然它们占着 RERANK_ENOUGH 的名额，判够了数后面对题的行就没机会判（11-30 查「h3 生视频」：前两名是历史节的旧行）
     hits = [h for h in hits if not (in_history(h[0], h[1], root) or (FORUM and FORUM.collapsed(
         FORUM.entry_id(h[0], h[2], None if _same(root, WIKI) else root))))]
+    fresh = _fresh_reps(idx, hits)  # 页 → 7 天内最新结果/更正行的下标（#2544）
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
-        ensure = {(r[0], r[1]) for r in (idx.lines[i][:3] for _, i in idx.page_reps(q))} if hasattr(idx, "page_reps") else ()
+        ensure = set()
+        if hasattr(idx, "representative") and hasattr(search, "lead_age"):
+            have = {(h[0], h[1]) for h in hits}
+            sc, _ = idx.scores(q)
+            for rel in {h[0] for h in hits}:
+                i = idx.representative(rel, sc)
+                if i is not None:
+                    r = idx.lines[i][:3]
+                    a = search.lead_age(r[2])
+                    if a is not None and a <= 1 and (r[0], r[1]) in have:  # 只让今天/昨天才测出的结果行走页级必判
+                        ensure.add((r[0], r[1]))
+        for rel, i in fresh.items():  # 这页还有 7 天前的旧行在名单里：新结果/更正行也得判，不然换不到页首（#2544）
+            if any(h[0] == rel and (search.lead_age(h[2]) or 0) > search.GRACE for h in hits):
+                ensure.add((idx.lines[i][0], idx.lines[i][1]))
         if ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
             hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE, ensure)
         else:
             hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE)
         _step("kept", hits, root)
+    rep_of = {rel: (idx.lines[i][0], idx.lines[i][1]) for rel, i in fresh.items()}
+    if rep_of:  # 每页的新结果/更正行换到这页第一次出现的位置：这页的第一行不再是 11-26 的旧待办（#2544）
+        ordered, placed = [], set()
+        for h in hits:
+            rel, rk = h[0], rep_of.get(h[0])
+            if rk and rel not in placed:
+                placed.add(rel)
+                if (h[0], h[1]) == rk:
+                    ordered.append(h)
+                    continue
+                rep = next((x for x in hits if (x[0], x[1]) == rk), None)
+                if rep is not None:
+                    ordered.append(rep)
+            if rk and (h[0], h[1]) == rk:
+                continue  # 已经在页首放过
+            ordered.append(h)
+        hits = ordered
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
@@ -984,6 +1031,11 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
                 continue
             pages[rel] = {"head": idx.desc.get(rel, "")[:DESC_CHARS], "sep": " | ", "rows": []}
         mark = cred(rel, ln, line, root)  # 【旧】/【未核】
+        rk = rep_of.get(rel)
+        if rk and (rel, ln) != rk:
+            a = search.lead_age(line)
+            if a is not None and a > search.GRACE:  # 这页已有 7 天内新结果/更正：更旧的旧行带【旧】排到最后（#2544）
+                mark = "【旧】"
         if th:
             shown_th.add(th["tid"])
             rows = [dict(r, weak=True) if weak else r for r in _thread_rows(th, rel, root, line, mark, need)]
