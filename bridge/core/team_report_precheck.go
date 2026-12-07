@@ -32,6 +32,13 @@ var ErrWorkspaceExitPrecheck = errors.New("交回预检没过，没有交回，�
 // archive (absolute or ~/). Source code is not a product and is not checked here.
 var reportProductPathRe = regexp.MustCompile(`(?i)(?:~/|/)[^\s"'` + "`" + `<>()（）「」，。；：、]*\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm|mkv|m4v|avi|mp3|wav|m4a|md|markdown|txt|pdf|html?|csv|docx?|xlsx?|pptx?|zip)`)
 
+// reportNameGoesOn: the text right after a matched path is still the file's name.
+var reportNameGoesOn = regexp.MustCompile(`^(?:\.?[A-Za-z0-9_-])`)
+
+// reportVentLine: a blocker line is the vent list's own text (team.VentReportLine); the program
+// writes it into the report, so a path in it is not a product.
+var reportVentLine = regexp.MustCompile(`^[\t ]*-[\t ]*卡点「`)
+
 // reportGoneWords: a line saying the file was removed on purpose; its path is not a product.
 var reportGoneWords = regexp.MustCompile(`(?i)删[了掉除]|删除|移除|清[理掉]了|deleted|removed|\brm\b`)
 
@@ -65,6 +72,9 @@ func missingReportProducts(body string, exists func(string) bool) []string {
 		if !pathStartsHere(body, m[0]) {
 			continue // part of a URL or a longer word
 		}
+		if reportNameGoesOn.MatchString(body[m[1]:]) {
+			continue // restart.md.before is not restart.md (#2522: a backup's name sent the report back)
+		}
 		quoted := false
 		for _, f := range fenced {
 			if m[0] >= f[0] && m[0] < f[1] {
@@ -80,7 +90,7 @@ func missingReportProducts(body string, exists func(string) bool) []string {
 		if le < 0 {
 			le = len(body) - m[1]
 		}
-		if reportGoneWords.MatchString(reportProductPathRe.ReplaceAllString(body[ls:m[1]+le], " ")) {
+		if reportVentLine.MatchString(body[ls:]) || reportGoneWords.MatchString(reportProductPathRe.ReplaceAllString(body[ls:m[1]+le], " ")) {
 			continue
 		}
 		raw := body[m[0]:m[1]]
@@ -189,9 +199,18 @@ func reportPrecheckProblems(ctx context.Context, body string) []string {
 	if _, _, waiting := team.WaitExternalOf(body); waiting {
 		return nil
 	}
+	return append(ReportProductProblems(body), prCheckProblems(ctx, body)...)
+}
+
+// ReportProductProblems: the products a report names that are not on disk. `report check` lists them
+// with the draft's other problems, so a report does not pass there only to be refused here (#2522).
+func ReportProductProblems(body string) []string {
+	if _, _, waiting := team.WaitExternalOf(body); waiting {
+		return nil
+	}
 	var problems []string
 	for _, p := range missingReportProducts(body, team.LocalFileExists) {
 		problems = append(problems, "汇报里写的 "+p+" 不在这台机器上：写错了路径就改对，还没生成就做出来再交")
 	}
-	return append(problems, prCheckProblems(ctx, body)...)
+	return problems
 }
