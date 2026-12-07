@@ -424,7 +424,7 @@ export async function apply(ctx, rawConfig) {
     dropConnection: (id) => gateway.disconnect(id, 'credential replaced'),
     dropExternal: (id) => { gateway.disconnect(id, 'member removed'); hub.removeMember(id); },
   };
-  const roster = new Roster(hub, members, ctx.llm, avatarUploads);
+  const roster = new Roster(hub, members, ctx.llm, avatarUploads, config.standalone ? () => bridge.dshModelRoutes() : undefined);
   roster.load(config.dshMembers);
   const wizard = await roster.importWizard(join(config.dataDir, 'wizard-members.json'), ctx.logger);
   if (wizard.length) ctx.logger.info('conest-collab: added wizard members %s', wizard.join(', '));

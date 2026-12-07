@@ -125,8 +125,8 @@ type WizardRole struct {
 	EditPersona     bool              `json:"edit_persona,omitempty"` // an existing bot's persona file is only written when this is true
 	ReplyLanguage   string            `json:"reply_language,omitempty"`
 	Provider        *WizardProvider   `json:"provider,omitempty"` // nil = the CLI's own local login
-	// Model: the agent's model option ("" = leave). DSH takes its ACP model value, `["<provider route>","<model>"]`.
-	Model string `json:"model,omitempty"`
+	// Model is the agent's model option. DSH takes its ACP model value, or "" to follow its default.
+	Model *string `json:"model,omitempty"`
 	// Library picks; nil / "" = keep what the state already has for this project.
 	PersonaPreset *string `json:"persona_preset,omitempty"` // library persona slug ("" via pointer = clear)
 	Avatar        *string `json:"avatar,omitempty"`         // library avatar slug ("" via pointer = clear)
@@ -1950,11 +1950,13 @@ func planWizard(s WizardSnapshot, ids []wizardIdentity, req WizardRequest, state
 				}
 			}
 		}
-		if m := strings.TrimSpace(r.Model); m != "" {
-			if pw.AgentOptions == nil {
-				pw.AgentOptions = map[string]any{}
+		if r.Model != nil {
+			if m := strings.TrimSpace(*r.Model); m != "" || r.AgentType == "dsh" {
+				if pw.AgentOptions == nil {
+					pw.AgentOptions = map[string]any{}
+				}
+				pw.AgentOptions["model"] = m
 			}
-			pw.AgentOptions["model"] = m
 		}
 		if cloudWeb {
 			pw.PlatformType = "cloud_web"

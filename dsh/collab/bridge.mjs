@@ -82,6 +82,7 @@ export function memberRole(m) {
   if (typeof m.model === 'string' && m.model) role.model = m.model;
   // DSH's ACP names a model as the JSON pair it lists in its model option: ["<provider route>","<model>"].
   else if (m.model?.provider && m.model?.model) role.model = JSON.stringify([m.model.provider, m.model.model]);
+  else if (!m.cli && m.source === 'ui') role.model = ''; // Clear a previous selection when the member follows DSH's default.
   if (m.avatar && !m.avatar.startsWith('upload:')) role.avatar = m.avatar;
   return role;
 }
@@ -316,6 +317,19 @@ export class Bridge {
   async cliLogins() {
     const list = await this.localClis();
     return list ? Object.fromEntries(list.filter(c => c?.agent_type).map(c => [c.agent_type, c.login])) : {};
+  }
+
+  /** Model routes advertised by the same local DSH ACP profile that runs standalone members. */
+  async dshModelRoutes() {
+    const bin = bridgeBinary(this.env);
+    if (bin === undefined) return [];
+    // Let the bridge's 12 s ACP deadline terminate the probe before timing out its caller.
+    const result = await run(bin, this.cli(['setup', 'dsh-models']), { timeout: 15_000, env: this.env, stdoutOnly: true });
+    if (result.code !== 0 || result.timedOut) return [];
+    try {
+      const routes = JSON.parse(result.out);
+      return Array.isArray(routes) ? routes : [];
+    } catch { return []; }
   }
 
   /** #2351: `bothouse setup supported`: every agent CLI the bridge has an adapter for, with its install command. */

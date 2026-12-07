@@ -124,7 +124,6 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
       },
     },
     connection: { requestRejection: req => rejection(req, listenPort) },
-    llm: { listProviders: () => [], listModels: async () => [] }, // no DSH models: members are local CLIs
   };
   const plugin = await import(new URL('./plugin.mjs', import.meta.url).href);
   await plugin.apply(ctx, { dataDir, workspacePath, standalone: true });

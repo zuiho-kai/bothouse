@@ -555,6 +555,15 @@ func runSetup(args []string) {
 		}
 	case "supported":
 		_ = enc.Encode(core.SupportedCLIs())
+	case "dsh-models":
+		ctx, cancel := context.WithTimeout(context.Background(), dshModelProbeTimeout)
+		defer cancel()
+		routes, err := probeDSHModelRoutes(ctx)
+		if err != nil {
+			fail(err)
+			return
+		}
+		_ = enc.Encode(routes)
 	case "matrix":
 		_ = enc.Encode(map[string]any{"vendors": core.WizardVendors, "matrix": core.VendorMatrix()})
 	case "dsh":

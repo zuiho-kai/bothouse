@@ -9,6 +9,7 @@ const setupUsage = `Usage:
                          Run "bothouse setup apply -h" for every JSON field.
   bothouse setup dsh [install] [--lang zh|en]
                          Detect DSH or install the plugins into its web profile; returns the launch command.
+  bothouse setup dsh-models  Model routes advertised by the local DSH ACP profile (JSON).
   bothouse setup clis       Local CLIs (claude, codex, gemini, …): path, version, logged in or not
   bothouse setup matrix     Third-party API providers × CLIs: native or converted
   bothouse setup hub        The self-hosted platform (cloud_web) on this machine: running or not, can it be started
@@ -56,7 +57,7 @@ Request JSON (only the fields marked REQUIRED must be given; everything else has
     persona          text of the persona file (CLAUDE.md / AGENTS.md / GEMINI.md in work_dir).
                      Empty = no persona, only the reply-language line. Examples: "setup personas".
     edit_persona     true = also overwrite the persona of a reused bot (otherwise its file is left as is)
-    model            the agent's model (default: its own). dsh: its ACP value, ["<provider route>","<model>"]
+    model            the agent's model. dsh: its ACP value, ["<provider route>","<model>"], or "" to follow its default
     reply_language   this role's reply language (default: language). For a bot that is already set up it
                      changes only the reply-language line of its persona file
     provider         {"vendor", "api_key", "base_url", "model", "max_tokens"}: a third-party API instead of the

@@ -4,6 +4,22 @@ import {Store} from './store.mjs';
 import {Hub} from './hub.mjs';
 import {Roster} from './roster.mjs';
 import {managementMembers,managementCreate,managementUpdate,managementDelete} from './member-management.mjs';
+import {memberRole} from './bridge.mjs';
+
+test('standalone DSH members list and save ACP model routes and can return to the default', async t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const hub = new Hub(store, { warn() {}, info() {} });
+  const routes = [{ provider: 'relay', name: 'Relay', models: [{ id: 'm', name: 'Model M' }] }];
+  const roster = new Roster(hub, { putMember(m) { hub.setMember({ ...m, kind: 'dsh' }); } }, undefined, undefined, async () => routes);
+  assert.deepEqual(await roster.models(), routes);
+  await assert.rejects(managementCreate(roster, { name: 'Writer', model: { provider: 'wrong', model: 'm' } }), /not available/);
+  const saved = await managementCreate(roster, { name: 'Writer', model: { provider: 'relay', model: 'm' } });
+  assert.equal(memberRole(saved).model, '["relay","m"]');
+  const reset = await managementUpdate(roster, saved.id, { model: null });
+  assert.equal(reset.model, null);
+  assert.equal(memberRole({ ...reset, cli: undefined }).model, '');
+});
 
 test('management persists codex config, partial edit, clearing and source permissions', async () => {
  const store=new Store(':memory:');const hub=new Hub(store,{warn(){},info(){}});hub.setMember({id:'owner',name:'owner',kind:'human'});
