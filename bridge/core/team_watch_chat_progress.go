@@ -277,14 +277,7 @@ func plainToolStep(step string) string {
 	return "在用工具 " + tool
 }
 
-// The restart event: a resumed workspace turn tells its task's owner chat at once. At most one
-// notice per task per watch window (watchCheckAfter, the periodic progress cadence), so a burst of
-// restarts (12-07 17:37/17:40/17:43) is one line, not three.
-var turnResumeChatSent = struct {
-	sync.Mutex
-	at map[string]time.Time
-}{at: map[string]time.Time{}}
-
+// The restart event: a resumed workspace turn tells its task's owner chat at once, every time.
 // notifyResumeOwnerChat: the turn en of a workspace was cut by a restart and is resumed; say so in
 // the owner chat of the task in work there. Nothing for a session outside a workspace.
 func notifyResumeOwnerChat(e *Engine, en TurnJournalEntry) {
@@ -303,14 +296,6 @@ func notifyResumeOwnerChat(e *Engine, en TurnJournalEntry) {
 	if !ok || h.Board <= 0 {
 		return
 	}
-	now := time.Now()
-	turnResumeChatSent.Lock()
-	if last, ok := turnResumeChatSent.at[id]; ok && now.Sub(last) < watchCheckAfter() {
-		turnResumeChatSent.Unlock()
-		return
-	}
-	turnResumeChatSent.at[id] = now
-	turnResumeChatSent.Unlock()
 	plat, _, _ := strings.Cut(key, ":")
 	p := e.lookupReadyPlatform(plat)
 	if p == nil {
