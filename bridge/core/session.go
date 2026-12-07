@@ -911,9 +911,75 @@ func (sm *SessionManager) saveLocked() {
 		slog.Error("session: failed to create dir", "error", err)
 		return
 	}
-	if err := AtomicWriteFile(sm.storePath, data, 0o644); err != nil {
+	// A retiring process writes its own side file (handover.go), never the one the new process owns.
+	if err := AtomicWriteFile(sessionSnapshotPath(sm.storePath), data, 0o644); err != nil {
 		slog.Error("session: failed to write", "path", sm.storePath, "error", err)
 	}
+}
+
+// mergeUserFrom takes over userKey's sessions from another process's snapshot file (a retiring
+// process's side file, handover.go): their agent session ids and per-turn state, and which one is
+// active. History is not in the snapshot (each session's own append-only file). Returns how many
+// sessions were taken over; 0 when the file or the user is not there.
+func (sm *SessionManager) mergeUserFrom(path, userKey string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	var snap sessionSnapshot
+	if json.Unmarshal(data, &snap) != nil {
+		return 0
+	}
+	ids := snap.UserSessions[userKey]
+	if len(ids) == 0 {
+		return 0
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	n := 0
+	for _, id := range ids {
+		src := snap.Sessions[id]
+		if src == nil {
+			continue
+		}
+		dst := sm.sessions[id]
+		if dst == nil {
+			dst = &Session{ID: id, Name: src.Name, CreatedAt: src.CreatedAt}
+			sm.sessions[id] = dst
+		}
+		dst.mu.Lock()
+		dst.AgentSessionID = src.AgentSessionID
+		dst.AgentType = src.AgentType
+		dst.PastAgentSessionIDs = append([]string(nil), src.PastAgentSessionIDs...)
+		dst.LastModel = src.LastModel
+		dst.ActiveProvider = src.ActiveProvider
+		dst.LastSeenMsgID = src.LastSeenMsgID
+		dst.TurnCtx = src.TurnCtx.clone()
+		dst.PendingOutbound = append([]ChannelHistoryMessage(nil), src.PendingOutbound...)
+		dst.HandoffFrom, dst.HandoffReason = src.HandoffFrom, src.HandoffReason
+		if src.UpdatedAt.After(dst.UpdatedAt) {
+			dst.UpdatedAt = src.UpdatedAt
+		}
+		dst.mu.Unlock()
+		n++
+	}
+	if sm.userSessions == nil {
+		sm.userSessions = map[string][]string{}
+	}
+	sm.userSessions[userKey] = append([]string(nil), ids...)
+	if a := snap.ActiveSession[userKey]; a != "" {
+		if sm.activeSession == nil {
+			sm.activeSession = map[string]string{}
+		}
+		sm.activeSession[userKey] = a
+	}
+	if snap.Counter > sm.counter {
+		sm.counter = snap.Counter
+	}
+	if n > 0 {
+		sm.saveLocked()
+	}
+	return n
 }
 
 func (sm *SessionManager) load() {

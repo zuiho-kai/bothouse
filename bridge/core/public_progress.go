@@ -787,6 +787,9 @@ func (p *PublicProgress) startFinishedThreadArchiveLoop(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
+				if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+					continue
+				}
 				p.archiveFinishedThreads(ctx, now)
 			}
 		}

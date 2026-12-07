@@ -144,6 +144,9 @@ func (o *sessionObserver) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+				continue
+			}
 			o.poll(ctx)
 		}
 	}

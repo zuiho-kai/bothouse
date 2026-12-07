@@ -265,6 +265,10 @@ func main() {
 }
 
 func runMain() {
+	// #2481: the launchd job is a keeper that runs the bridge as its worker (keeper_unix.go)
+	if keeperWanted() {
+		os.Exit(runKeeper())
+	}
 	ensureHiddenConsole()
 	reapInheritedChildren()
 	if trayMode {
@@ -1004,7 +1008,11 @@ func runMain() {
 	handleDumpSignal() // maomao fork: `kill -USR1 <pid>` logs goroutine stacks (unix only)
 
 	var restartReq *core.RestartRequest
+	retire := false
 	select {
+	case <-retireSignals:
+		retire = true
+		slog.Info("shutdown requested", "source", "keeper_handover")
 	case sig := <-sigCh:
 		slog.Info("shutdown requested", "source", "system_signal", "signal", sig.String())
 	case <-desktopShutdown:
@@ -1014,6 +1022,46 @@ func runMain() {
 		restartReq = &req
 		slog.Info("shutdown requested", "source", "restart_command", "session", req.SessionKey)
 		slog.Info("restart requested via /restart command", "session", req.SessionKey, "platform", req.Platform)
+	}
+
+	if retire {
+		// #2481 overlapped restart: give the bridge to the next worker now, finish this one's turns.
+		watchCancel()
+		runningEngines := rt.stopAccepting()
+		if mgmtSrv != nil {
+			mgmtSrv.Stop()
+		}
+		if bridgeSrv != nil {
+			bridgeSrv.Stop()
+		}
+		if webhookSrv != nil {
+			webhookSrv.Stop()
+		}
+		heartbeatSched.Stop()
+		if timerSched != nil {
+			timerSched.Stop()
+		}
+		if cronSched != nil {
+			cronSched.Stop()
+		}
+		if apiSrv != nil {
+			apiSrv.Stop()
+		}
+		gateSup.Stop()
+		instanceLock.Release()
+		r := core.BeginRetire(cfg.DataDir, runningEngines)
+		left := r.Wait(retireMaxWait)
+		for _, e := range runningEngines {
+			if err := e.Stop(); err != nil {
+				slog.Error("shutdown error", "error", err)
+			}
+		}
+		r.Finish()
+		slog.Info("bye (retired)", "cut_turns", left)
+		if logCloser != nil {
+			logCloser.Close()
+		}
+		return
 	}
 
 	slog.Info("shutting down...")
@@ -1080,6 +1128,10 @@ func runMain() {
 
 	slog.Info("bye")
 }
+
+// retireMaxWait: a retired worker stops the turns still running after this long (the new worker
+// resumes them). Same as the oldest turn a restart still resumes (core turnResumeMaxAge).
+const retireMaxWait = 2 * time.Hour
 
 // errSkipProject: buildProject left the project out (all its platforms are disabled, its agent CLI is not installed, or its multi-workspace base_dir could not be
 // created). Startup goes on without it, as it always did.
