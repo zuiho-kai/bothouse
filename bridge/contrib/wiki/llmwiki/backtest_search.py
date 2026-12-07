@@ -27,6 +27,12 @@ QUESTIONS = [
     ("常驻规矩现在有几条", ["claude-rules.md"]),
     ("抖音 MV v5c 出片了吗", ["douyin-mv-sample"]),
     ("即时入库版上线了吗", ["forum-experiments"]),
+    # 12-08, same fact written several times over days; the expected value is the page:line of the NEWEST line (line numbers drift when the page is edited: re-check with grep before trusting a miss)
+    ("本机硬盘空闲多少", ["disk-usage.md:50"]),
+    ("重启前排空上限", ["board-facts.md:60"]),
+    ("九问专家团常驻吗", ["hub-and-update.md:17"]),
+    ("工作区要不要切备用号", ["dispatch-routing.md:68"]),
+    ("search.py 手工拷到线上生效吗", ["retrieval-search.md:14"]),
 ]
 
 

@@ -13,10 +13,19 @@ Skipped: MEMORY.md / log.md / CLAUDE.md at the root, README.md, hidden dirs, bin
 dirs without README.md (e.g. refs/media/, written by a script).
 Tokenizer and scoring are the same as /tmp/wiki-retrieval-eval/bm25.py (report.md, 2026-10-18).
 """
-import collections, hashlib, importlib.util, math, os, re, sys
+import collections, datetime, hashlib, importlib.util, math, os, re, sys
 from pathlib import Path
 
 _FLOOR_TAG = re.compile(r"\s*<!-- 帖 t[0-9a-f]{10}·\d+楼.*?-->\s*$")  # 楼层帖标注（#1177，同 forum_scores.TAG）：算编号、显示时去掉
+
+
+_FLOOR_ID = re.compile(r"<!-- 帖 (t[0-9a-f]{10})·(\d+)楼")
+
+
+def _floor(s):
+    """(帖号, 楼数) of a line's floor tag, or None. Same 帖号 = same topic; bigger 楼数 = written later."""
+    m = _FLOOR_ID.search(s)
+    return (m.group(1), int(m.group(2))) if m else None
 
 
 def _bare(s):
@@ -44,6 +53,7 @@ def _load_scores(name="forum_scores"):
 
 forum_scores = _load_scores()
 forum_engine = _load_scores("forum_engine")
+wiki_search = _load_scores("wiki_search")  # the gate's date decay (decay/age_days): the push already ranks by it, search.py now does too (12-08)
 
 WIKI = Path.home() / "wiki"
 SHARED_TOOL = 1  # marker: this search.py takes --root; teammate/ shims refuse a tool without it
@@ -180,7 +190,7 @@ def _pages(root):
 
 
 class Index:
-    def __init__(self, root=WIKI, scored=False):
+    def __init__(self, root=WIKI, scored=False, today=None):
         self.root = Path(root)
         self.scored = bool(scored and forum_scores)
         self.lines, self.desc, self.weight = [], {}, []
@@ -194,6 +204,10 @@ class Index:
             m = re.search(r"^description:\s*(.+)$", "\n".join(txt[:start]), re.M)
             self.desc[rel] = m.group(1).strip().strip('"') if m else ""
             sec, fence = "", False
+            ref = None
+            if wiki_search is not None:
+                ages = [a for a in (wiki_search.age_days(t, today) for t in txt[start:]) if a is not None]
+                ref = (today or datetime.date.today()) - datetime.timedelta(days=min(ages)) if ages else today
             catalog_page = "manuals-catalog" in rel or rel.endswith("archived-manuals.md")
             for k in range(start, len(txt)):
                 if txt[k].lstrip().startswith("```"):
@@ -203,7 +217,15 @@ class Index:
                 if len(txt[k].strip()) >= MIN_LINE:
                     self.lines.append((rel, k + 1, txt[k], toks(txt[k])))
                     old = sec in OLD_HEADS or OLD_LINE.search(txt[k]) or catalog_page or _CATALOG.match(txt[k])
-                    self.weight.append(OLD_BOOST if old else NOW_BOOST if sec in NOW_HEADS else 1.0)
+                    w = OLD_BOOST if old else NOW_BOOST if sec in NOW_HEADS else 1.0
+                    # ⑥ 日期新的在前（12-08，用户「记忆推送测试…一直推1126的」）：同一件事新旧多条时，行里写的日期越旧乘得越小，
+                    #    用门闸推送同一套 wiki_search.decay（7 天内不降、每 14 天减半、最低 0.3、「用户定/原话」「定案」行不降）。
+                    #    「今天」换成「这页最新那行的日期」：只在同一页里比新旧，页内最新的不降、旧的降；整页都是旧的不降（对照全局按今天算，
+                    #    13 题回放从 9 掉到 7：答案本来就是旧页上的稳定事实，按今天算会让它们输给近几天写的无关行）。
+                    #    行里没日期的不受影响；只是乘数，行都还在。
+                    if wiki_search is not None:
+                        w *= wiki_search.decay(txt[k], ref)
+                    self.weight.append(w)
         n = max(len(self.lines), 1)
         self.avg = sum(len(l[3]) for l in self.lines) / n or 1
         self.inv = collections.defaultdict(list)
@@ -291,8 +313,15 @@ class Index:
                 if rel != row[0]:
                     if rel not in row[4]:
                         row[4].append(rel)
-                elif len(row[5]) < MORE_LINES and _bare(text) != _bare(row[2]):
+                elif _bare(text) != _bare(row[2]):
                     row[5].append((ln, text))
+        # 同帖新楼先露（12-08）：和最好那行同一个帖号、楼数更大（= 更新）的命中行排到同页另露行的最前（其余仍按分数），
+        # 新数那行常缺查询里那个词、分低，不靠分数就挤不进 MORE_LINES。只在已命中的行里挪，没命中的行不会进来。
+        for row in out:
+            b = _floor(row[2])
+            if b:
+                row[5].sort(key=lambda x: 0 if (f := _floor(x[1])) and f[0] == b[0] and f[1] > b[1] else 1)
+            del row[5][MORE_LINES:]
         if self.scored:
             out = forum_scores.rerank(out, self.root)
         out.sort(key=lambda row: bool(_JUMP.search(row[2])))  # 稳定排序：最好一行只是跳转的页挪到最后（④）

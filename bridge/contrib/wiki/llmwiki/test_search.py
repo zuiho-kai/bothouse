@@ -159,6 +159,32 @@ class T(unittest.TestCase):
             self.assertTrue(heads[0].startswith(d) and heads[1].startswith("【论坛】相关帖") and heads[2].startswith(d))
 
 
+    def test_newer_dated_line_on_same_page_ranks_first_and_nothing_dropped(self):
+        # 12-08: same fact written twice on one page; the line with the newer date goes first (gate wiki_search.decay,
+        # reference day = newest line of the page). Undated lines are untouched; a page of only old lines is not decayed.
+        import datetime
+        today = datetime.date(2026, 12, 8)
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "t/README.md", "x")
+            put(d, "t/a.md", PAGE.format(name="a", desc="d", body="- 2026-11-01 题库命中 233 题\n- 2026-12-07 题库命中 216 题\n- 题库命中 无日期行"))
+            put(d, "t/old.md", PAGE.format(name="old", desc="d", body="- 2026-01-01 题库命中 100 题"))
+            idx = S.Index(Path(d), today=today)
+            got = [(r, ln) for r, ln, _ in idx.search("题库命中", k=10)]
+            self.assertEqual(len(got), 4)  # nothing dropped
+            self.assertLess(got.index(("t/a.md", 10)), got.index(("t/a.md", 9)))  # 12-07 line before the 11-01 line
+            w = {(idx.lines[i][0], idx.lines[i][1]): idx.weight[i] for i in range(len(idx.lines))}
+            self.assertEqual(w[("t/old.md", 9)], w[("t/a.md", 11)])  # old-only page and undated line: same weight
+
+    def test_newer_floor_of_same_thread_shown_first_among_extra_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            put(d, "t/README.md", "x")
+            tag = lambda n: f" <!-- 帖 t0123456789·{n}楼 -->"
+            body = "\n".join([f"- 召回测试结果甲 乙 丙 丁{tag(1)}", "- 别的帖 召回测试 一行", "- 另一帖 召回测试 两行",
+                              f"- 召回测试新数{tag(5)}", "- 又一帖 召回测试 三行"])
+            put(d, "t/a.md", PAGE.format(name="a", desc="d", body=body))
+            hit = S.Index(Path(d)).search_pages("召回测试 结果 甲乙丙丁")[0]
+            self.assertIn("新数", hit[5][0][1])  # the newer floor leads the extras
+
     def test_old_marks(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "p.md"
