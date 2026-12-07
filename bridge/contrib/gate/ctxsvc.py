@@ -223,6 +223,8 @@ def prewarm():
         if WIKI is not None and WIKI.is_dir():
             _index(WIKI)
             _profiles()
+            if FORUM and hasattr(FORUM, "thread_table"):
+                FORUM.thread_table()
         if BOTS is not None and BOTS.is_file():
             bots = json.loads(BOTS.read_text(encoding="utf-8"))
             if isinstance(bots, dict):
