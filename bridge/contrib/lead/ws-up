@@ -34,7 +34,7 @@ import _added_judge  # noqa: E402  #2443 交回的「我加的」逐条过判官
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(here.parent / "gate"))
 import board  # noqa: E402
 
-USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]...  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）  |  ws-up [--notes <交接文件>] --kickoff <复述|-> [--user-said <用户原话>]...（开工复述对过用户原话再发到聊天频道）'
+USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]...  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）  |  ws-up [--notes <交接文件>] --kickoff <复述|-> [--eta <分钟>] [--user-said <用户原话>]...（开工复述对过用户原话再发到聊天频道；--eta 报这件活预计用时，桥按它定巡查间隔，夹在 3 到 30 分钟，之后单独 ws-up --eta <分钟> 可再改）'
 
 
 def bare(key: str) -> str:
@@ -492,7 +492,14 @@ def compare_block(nid, files, msg="？"):
     return deliver.handback_block(nid, files, msg)  # #2287：交回正文也进出口判断（有没有问话、跳过理由）
 
 
-def send_kickoff(text, notes, user_said):
+def send_eta(mins):
+    """工作区报（或改）这件活的预估用时：桥按它定这件的巡查间隔（夹在配置的下限、上限之间）。用户 12-07「让模型按照预估时间…最短3分钟…后续可以改」。"""
+    r = subprocess.run([cc_bin(), "send", "-p", _team.project(), "--eta", str(mins)], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"ws-up: 预估时间没记上：{r.stderr.strip() or r.stdout.strip()}")
+
+
+def send_kickoff(text, notes, user_said, eta=0):
     """开工复述先拿用户原话对：「做完」里有原话没说过的动作（出成品、登号、花钱……）就不发，让工作区删掉或先问（#2167）。
     对过了照旧发到交这件活的聊天频道（同 ws-handoff 开工话里原来那条 send）。"""
     key = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
@@ -500,6 +507,8 @@ def send_kickoff(text, notes, user_said):
     bad = _extra_action.check(text, path, user_said, "开工复述")
     if bad:
         sys.exit(f"ws-up: 没发。{bad}")
+    if eta:
+        send_eta(eta)
     r = subprocess.run([cc_bin(), "send", "-p", _team.project(), "-s", chat, "--stdin"], input=text, capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"ws-up: 开工复述没发出去：{r.stderr.strip() or r.stdout.strip()}")
@@ -512,7 +521,7 @@ def main(argv):
         return
     argv, user_said = _extra_action.take_user_said(argv)
     ask, notes, rest, files, it = False, None, [], [], iter(argv)
-    kickoff = None
+    kickoff, eta = None, 0
     report, failed, stdin_report, batch, final = "", False, False, False, False
     for a in it:
         if a == "--ask":
@@ -532,6 +541,11 @@ def main(argv):
                 kickoff = sys.stdin.read()
             if not kickoff.strip():
                 sys.exit(f"用法：{USAGE}（--kickoff 后面要跟复述，- 表示从标准输入读）")
+        elif a == "--eta":  # 预估用时（分钟）：桥按它定这件的巡查间隔，可随时再报一次改
+            v = next(it, "")
+            if not v.isdigit() or int(v) <= 0:
+                sys.exit(f"用法：{USAGE}（--eta 后面要跟分钟数，整数）")
+            eta = int(v)
         elif a == "--failed":
             failed = True
         elif a == "--batch":
@@ -552,7 +566,9 @@ def main(argv):
     if sum((batch, final, failed)) > 1:
         sys.exit("ws-up: --batch、--final、--failed 只能选一个")
     if kickoff is not None:
-        return send_kickoff(kickoff, notes, user_said)
+        return send_kickoff(kickoff, notes, user_said, eta)
+    if eta and not (rest or report or stdin_report):
+        return send_eta(eta)
     if stdin_report:
         return hand_back(None, notes, failed, sys.stdin.read(), files, batch)
     if report:

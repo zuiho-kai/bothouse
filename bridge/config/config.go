@@ -144,6 +144,10 @@ type Config struct {
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
+	// TeamWatchCheckMinMins / TeamWatchCheckMaxMins: the bounds (minutes) of the check time a
+	// workspace estimates for its own task (ws-up --eta). Unset or <= 0 = 3 / 30.
+	TeamWatchCheckMinMins *int `toml:"team_watch_check_min_mins,omitempty"`
+	TeamWatchCheckMaxMins *int `toml:"team_watch_check_max_mins,omitempty"`
 	// WorkspaceIdleTimeoutMins controls the workspace idle reaper timeout
 	// (multi-workspace mode) for every engine in the process. 0 disables
 	// reaping. Default: 15 minutes. Defined as a top-level (process-global)

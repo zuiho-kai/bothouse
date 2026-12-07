@@ -64,6 +64,86 @@ func SetTeamWatchCheckAfter(d time.Duration) {
 	watchCheckAfterNs.Store(int64(d))
 }
 
+// Bounds of a workspace's own check time (TeamHandoff.CheckEvery): 12-07 user「不超过30分钟，最短3分钟…后续可以改」.
+// config.toml team_watch_check_min_mins / team_watch_check_max_mins change them.
+const (
+	watchCheckMinDefault = 3 * time.Minute
+	watchCheckMaxDefault = 30 * time.Minute
+)
+
+var watchCheckMinNs, watchCheckMaxNs atomic.Int64
+
+func init() {
+	watchCheckMinNs.Store(int64(watchCheckMinDefault))
+	watchCheckMaxNs.Store(int64(watchCheckMaxDefault))
+}
+
+// SetTeamWatchCheckBounds sets the lower and upper bound of a workspace's own check time; a value
+// <= 0 restores its default, and an upper bound under the lower one is raised to it.
+func SetTeamWatchCheckBounds(lo, hi time.Duration) {
+	if lo <= 0 {
+		lo = watchCheckMinDefault
+	}
+	if hi <= 0 {
+		hi = watchCheckMaxDefault
+	}
+	if hi < lo {
+		hi = lo
+	}
+	watchCheckMinNs.Store(int64(lo))
+	watchCheckMaxNs.Store(int64(hi))
+}
+
+// checkAfter is the check time of this handoff: the workspace's own estimate (CheckEvery) held
+// between the bounds, else the global check time.
+func (h TeamHandoff) checkAfter() time.Duration {
+	if h.CheckEvery <= 0 {
+		return watchCheckAfter()
+	}
+	d := h.CheckEvery
+	if lo := time.Duration(watchCheckMinNs.Load()); d < lo {
+		d = lo
+	}
+	if hi := time.Duration(watchCheckMaxNs.Load()); d > hi {
+		d = hi
+	}
+	return d
+}
+
+// SetHandoffCheckEvery records the workspace's estimate (minutes) for the task id (teamHandoffID)
+// in workspace session key, and moves the next check to now + that time (clamped). It can be
+// called again while the task runs to change it.
+func (e *Engine) SetHandoffCheckEvery(key, id string, mins int) (time.Duration, error) {
+	if e == nil || e.dataDir == "" || key == "" || id == "" || mins <= 0 {
+		return 0, fmt.Errorf("eta needs a workspace session, its task and minutes > 0")
+	}
+	path := teamWorkspacePath(e.dataDir)
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	st, err := loadTeamWorkspacesLocked(path)
+	if err != nil {
+		return 0, err
+	}
+	wk := teamChatKey(key)
+	for i, x := range st.Handoffs[wk] {
+		if teamHandoffID(x) != id {
+			continue
+		}
+		if !teamHandoffOpen(x) {
+			return 0, fmt.Errorf("the task is no longer in work")
+		}
+		x.CheckEvery = time.Duration(mins) * time.Minute
+		d := x.checkAfter()
+		if !x.Due.IsZero() {
+			x.Due = time.Now().Add(d)
+		}
+		x.Nudged, x.Since = false, time.Time{}
+		st.Handoffs[wk][i] = x
+		return d, saveTeamWorkspacesLocked(path, st)
+	}
+	return 0, fmt.Errorf("no such task in %s", wk)
+}
+
 // watchCheckSecondsEnv: "BOTHOUSE_WATCH_CHECK_SECONDS=<n>" for a child that keeps its own watch.
 func watchCheckSecondsEnv() string {
 	return WatchCheckSecondsEnv + "=" + strconv.Itoa(int(watchCheckAfter()/time.Second))
@@ -533,6 +613,7 @@ func (w *handoffWatch) updateHandoffIfDue(key string, h TeamHandoff, f func(*Tea
 // check handles one due handoff; returns its next check time (zero: no longer watched).
 func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	key, h := d.key, d.h
+	ca := h.checkAfter() // this task's own check time (CheckEvery, from the workspace's estimate), else the global one
 	plat, _, _ := strings.Cut(key, ":")
 	p := w.e.lookupReadyPlatform(plat)
 	if p == nil {
@@ -585,17 +666,17 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	// pushed the next check ten minutes out without renewing the handoff or recording board
 	// progress (#2280: #2277's fin2277 run and #2278's subagent were live, progress_at stayed 0,
 	// and the table woke the lead at exactly +1h with 「交出 1 小时没人接」).
-	background, _ := w.workspaceBackgroundProgress(key, h.Due.Add(-watchCheckAfter()))
+	background, _ := w.workspaceBackgroundProgress(key, h.Due.Add(-ca))
 	if !busy && !background && target != nil && !h.Idle.Ended.IsZero() && !h.Idle.Returned && !h.Idle.Reported {
 		target.armIdleWake(idleAssignment{key, h, false})
-		due := now.Add(watchCheckAfter())
+		due := now.Add(ca)
 		_, _ = w.updateHandoff(key, h, func(x *TeamHandoff) { x.Due = due })
 		return due
 	}
 	if h.ParkFails == 0 && (watchCanRenew(h.Renewed) || background && h.Renewed < watchMaxBackgroundRenew) && w.progress != nil {
 		since := h.Since
 		if since.IsZero() {
-			since = h.Due.Add(-watchCheckAfter())
+			since = h.Due.Add(-ca)
 			if h.At.After(since) {
 				since = h.At
 			}
@@ -605,9 +686,9 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 			slog.Warn("team watch: progress signal unreadable; counted as no progress", "workspace", key, "error", perr)
 		}
 		if progressed != watchProgressNone {
-			due := h.Due.Add(watchCheckAfter())
+			due := h.Due.Add(ca)
 			if !due.After(now) {
-				due = now.Add(watchCheckAfter())
+				due = now.Add(ca)
 			}
 			ok, err := w.updateHandoffIfDue(key, h, func(x *TeamHandoff) {
 				x.Due = due
@@ -640,7 +721,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	// is saved before the send: a task handed back meanwhile gets no nudge, and a crash between
 	// the two loses at most that one nudge, never sends it twice.
 	if !h.Nudged {
-		due := now.Add(watchCheckAfter())
+		due := now.Add(ca)
 		ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
 			x.Nudged = true
 			x.Due = due
@@ -666,7 +747,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	// continue once (a hung request or a killed session otherwise parks the task silently); the
 	// next no-progress check parks.
 	if !h.AutoResumed && h.ParkFails == 0 && w.resume != nil {
-		due := now.Add(watchCheckAfter())
+		due := now.Add(ca)
 		ok, err := w.updateHandoff(key, h, func(x *TeamHandoff) {
 			x.AutoResumed = true
 			x.Nudged = true // the resume is the warning: the next check without progress parks
