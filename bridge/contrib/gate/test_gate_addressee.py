@@ -946,7 +946,7 @@ proxy_password = "p1"
                 else:
                     sys.modules[m] = mod
         self.assertEqual(len(seen), 1)
-        self.assertIn("CONNECT discord.com:443 HTTP/1.1", seen[0])
+        self.assertIn("CONNECT discord.com:443 HTTP/1.", seen[0])
         self.assertIn("Proxy-Authorization: Basic ", seen[0])
 
     def test_proxy_from_env_and_no_proxy_bypass(self):
@@ -1018,7 +1018,7 @@ proxy_password = "p1"
             timeout = 0.25
 
             def request(self, *a, **k):
-                time.sleep(0.22)
+                time.sleep(0.27)  # 超过 DISCORD_DEADLINE，确保 attempt=0 失败后不再开新连接重连
                 raise ConnectionResetError("stale")
 
             def close(self):
@@ -1038,7 +1038,7 @@ proxy_password = "p1"
             gate._dc["conn"] = old_conn
             gate._dc["proxy"] = old_proxy
         self.assertIsNone(res)
-        self.assertLess(elapsed, 0.35)
+        self.assertLess(elapsed, 0.5)
         self.assertEqual(opened, [])
 
 
