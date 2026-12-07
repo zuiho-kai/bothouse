@@ -2238,6 +2238,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	core.SetTeamReviewTiers(cfg.TeamReview.Simple, cfg.TeamReview.Complex) // bridge-wide; each load re-applies
 	core.SetTeamReviewDisabled(cfg.TeamReview.Disabled)
 	core.SetTeamWatchCheckAfter(time.Duration(derefInt(cfg.TeamWatchCheckMins)) * time.Minute) // bridge-wide; <= 0 = the default
+	core.SetTeamWatchCheckBounds(time.Duration(derefInt(cfg.TeamWatchCheckMinMins))*time.Minute, time.Duration(derefInt(cfg.TeamWatchCheckMaxMins))*time.Minute) // bounds of a workspace's own estimate; <= 0 = 3 / 30
 	// #1860: off unless [proactive] enabled = true. #1866: min_gap (default on) keeps the 11-20
 	// two-hour rhythm while nobody answers, in one place instead of each role's script.
 	engine.SetProactiveOutbox(cfg.Proactive.Enabled != nil && *cfg.Proactive.Enabled,

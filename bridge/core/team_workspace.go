@@ -374,6 +374,9 @@ type TeamHandoff struct {
 	// #699 design §4: the channel-history read and its ReadFails retry are gone; progress is the
 	// turn fact and the journal, which cannot fail to read.
 	Since time.Time `json:"since,omitzero"`
+	// CheckEvery: the check time the workspace estimated for this task (ws-up --eta), held
+	// between the watch bounds (checkAfter); zero: the global check time.
+	CheckEvery time.Duration `json:"check_every,omitempty"`
 }
 
 // teamHandoffOpen: the handoff is in work (neither closed nor paused).

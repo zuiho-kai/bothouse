@@ -270,6 +270,16 @@ func parseSendArgs(args []string) (core.SendRequest, string, error) {
 				return req, "", fmt.Errorf("--for requires a task board ID")
 			}
 			req.ForTask = n
+		case "--eta":
+			if i+1 >= len(args) {
+				return req, "", fmt.Errorf("--eta requires minutes")
+			}
+			i++
+			n, err := strconv.Atoi(strings.TrimSpace(args[i]))
+			if err != nil || n <= 0 {
+				return req, "", fmt.Errorf("--eta requires minutes (a whole number > 0)")
+			}
+			req.ETAMins = n
 		case "--cross-channel":
 			req.CrossChannel = true
 		case "--label":
@@ -383,7 +393,7 @@ func parseSendArgs(args []string) (core.SendRequest, string, error) {
 	req.Audios = audioFiles
 	req.Videos = videoFiles
 
-	if req.Message == "" && req.TTSText == "" && len(req.Images) == 0 && len(req.Files) == 0 && len(req.Audios) == 0 && len(req.Videos) == 0 {
+	if req.Message == "" && req.TTSText == "" && req.ETAMins == 0 && len(req.Images) == 0 && len(req.Files) == 0 && len(req.Audios) == 0 && len(req.Videos) == 0 {
 		return req, "", fmt.Errorf("message, tts text, or attachment is required")
 	}
 
@@ -576,6 +586,8 @@ Options:
       --for <id>           The task board item this message is for. Without -s/--channel the bridge posts it
                            to that task's own chat. With one, a target that is not the task's chat, its forum
                            thread or a workspace is refused. In a workspace, CC_HANDOFF names the task.
+      --eta <minutes>      A workspace's estimate of its task's run time: sets that task's check time
+                           (held to 3..30 min, config team_watch_check_min_mins / _max_mins); alone it sends nothing
       --cross-channel      Send a task's message to another chat on purpose (skips the check above);
                            the lead of that chat is woken for one turn to act on it
       --label <text>       Version label line sent right before each video attachment (repeatable)

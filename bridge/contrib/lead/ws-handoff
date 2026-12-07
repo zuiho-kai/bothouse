@@ -567,7 +567,9 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
            f"「做完」里只写用户原话说到的结果；原话没说定、要你自己选的做法（选哪个工具、哪种方案、走哪条路）不写成做完，"
            f"单列成拿不准的选项并标推荐。「做完」只按原话最小的意思写：原话没说的出成品、登号、花钱、批量都不写进去，"
            f"程序会拿它对用户原话，多出来的动作发不出去。原话已明确要求、不涉及待确认事项的部分，发完接着做，不等批："
-           f"ws-up --notes {path} --kickoff - <<'EOF'，下面写这句，最后一行 EOF。"
+           f"ws-up --notes {path} --kickoff - --eta <预计做完要几分钟，整数> <<'EOF'，下面写这句，最后一行 EOF。"
+           f"--eta 是你按这件活估的总用时（分钟）：桥按它定多久来巡查一次（夹在 3 到 30 分钟之间），估长了会晚发现卡住，估短了会被早催。"
+           f"做到一半发现估错了，随时 ws-up --eta <分钟> 再报一次改。"
            if answer is None and ":" in (chat or "") else "")
     draft = str(Path(path).with_suffix(".report.md"))
     skel = (f"照交接「{SKELETON}」节填空" if f"## {SKELETON}" in note else
