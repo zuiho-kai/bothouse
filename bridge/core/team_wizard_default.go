@@ -76,3 +76,33 @@ func teamHas(team []SetupTeamEntry, project string) bool {
 	}
 	return false
 }
+
+// WizardTeamOfLead is the team dir of the wizard team on platformType whose lead (its fallback
+// role, else its first role) has the bot id leadBot: a role added to config.toml by hand, outside
+// the wizard, that names that lead in team_lead_bot is a member of that team (#2487: Claude二号,
+// team_lead_bot = 橘, had no team dir, so its workspace handbacks found no task board item and
+// were dropped). ok is false when no wizard team on that platform has that lead.
+func WizardTeamOfLead(dataDir, platformType, leadBot string) (dir string, ok bool) {
+	if dataDir == "" || platformType == "" || leadBot == "" {
+		return "", false
+	}
+	s := LoadSetupState(dataDir)
+	members, fallback := s.Team, s.FallbackRole
+	if platformType == "cloud_web" {
+		members, fallback = s.CloudWebTeam, s.CloudWebFallback
+	} else if platformType != s.Platform {
+		return "", false
+	}
+	if len(members) == 0 {
+		return "", false
+	}
+	if fallback == "" {
+		fallback = members[0].Project
+	}
+	for _, m := range members {
+		if m.Project == fallback && m.BotID == leadBot {
+			return filepath.Join(dataDir, "team"), true
+		}
+	}
+	return "", false
+}
