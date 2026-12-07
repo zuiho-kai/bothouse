@@ -249,6 +249,9 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 		srv.Stop()
 		gateSup.Stop()
 		release()
+		if trayMode {
+			rememberDesktopWindowForRestart()
+		}
 		exe, err := os.Executable()
 		if err == nil {
 			err = restartProcess(core.BinaryFromBackupPath(exe))

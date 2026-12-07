@@ -33,3 +33,6 @@ func bhDesktopReopen() { go showDesktopWindow("") }
 
 //export bhDesktopQuit
 func bhDesktopQuit() { go requestDesktopShutdown() }
+
+//export bhDesktopClosed
+func bhDesktopClosed() { go markDesktopWindowClosed() }

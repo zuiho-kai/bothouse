@@ -1012,7 +1012,14 @@ func runMain() {
 	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
 	if trayMode {
-		quitDesktopTray()
+		if restartReq != nil && restartReplacesImage {
+			// #2463: exec(2) below swaps this image in place; the tray and the window go with it and the
+			// new image puts them back. Quitting the tray here is [NSApp terminate:] on macOS, which
+			// exited the whole app before the exec ran.
+			rememberDesktopWindowForRestart()
+		} else {
+			quitDesktopTray()
+		}
 	}
 	if mgmtSrv != nil {
 		mgmtSrv.Stop()

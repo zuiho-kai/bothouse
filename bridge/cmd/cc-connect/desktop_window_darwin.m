@@ -11,6 +11,7 @@
 
 extern void bhDesktopReopen(void);
 extern void bhDesktopQuit(void);
+extern void bhDesktopClosed(void);
 
 @interface BHDesktop : NSObject <NSWindowDelegate, WKNavigationDelegate, WKUIDelegate>
 @property(strong) NSWindow *window;
@@ -31,6 +32,7 @@ static BOOL bhSameHost(NSURL *u, NSString *origin) {
 @implementation BHDesktop
 
 - (void)windowWillClose:(NSNotification *)n {
+	bhDesktopClosed();
 	// Back to a menu-bar-only app: no Dock icon while no window is open.
 	[NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
