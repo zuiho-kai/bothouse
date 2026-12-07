@@ -88,6 +88,10 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		return
 	}
 
+	// #2481: the bridge is draining for a restart; the next process runs this turn.
+	if e.holdMessageForRestart(msg, interactiveKey, workspaceDir, session) {
+		return
+	}
 	// All interactive ingress paths own the session lock here, including
 	// no-gate messages, scheduled jobs and capacity redelivery.
 	if err := e.applyPendingSwitchOnAgent(agent, interactiveKey, msg.SessionKey, ccSessionKey); err != nil {

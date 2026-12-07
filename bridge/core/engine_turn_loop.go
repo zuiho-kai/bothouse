@@ -308,6 +308,15 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			state.mu.Unlock()
 			return true
 		}
+		if len(state.pendingMessages) > 0 && e.restartDraining() {
+			// #2481: draining for a restart: the queue waits for the next process.
+			held := state.pendingMessages
+			state.pendingMessages = nil
+			workspaceDir := state.workspaceDir
+			state.mu.Unlock()
+			e.holdQueuedForRestart(held, sessionKey, workspaceDir)
+			continue
+		}
 		if state.stopped && state.resetHandoff {
 			// A gate abort had to close the process. This worker still owns the
 			// conversation lock: move unsent messages to the replacement state

@@ -40,7 +40,50 @@ for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
         print("%s %s：%s" % (en.get("project", ""), en.get("session_key", ""), work))
 PY
 }
+# 在跑的轮（#2481）：turn-journal 里本进程开的、没标中断/留待/放弃的轮。桥起来后才开的才算（api.sock 是启动时建的），
+# 上个进程留下没续上的旧条目不算，免得永远等不完。
+turns_running() {
+  /usr/bin/env python3 -I - "$JOURNAL_DIR" "${CC_DATA_DIR:-$HOME/.bothouse}/run/api.sock" <<'PY' 2>/dev/null
+import glob, json, os, sys
+from datetime import datetime
+try:
+    born = os.stat(sys.argv[2]).st_mtime
+except OSError:
+    born = 0
+for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
+    try:
+        entries = json.load(open(f)) or []
+    except Exception:
+        continue
+    for en in entries:
+        if en.get("held") or en.get("interrupted") or en.get("abandoned") or en.get("background_work"):
+            continue
+        if en.get("kind", "turn") != "turn":
+            continue
+        try:
+            t = datetime.fromisoformat(en.get("started_at", "")).timestamp()
+        except Exception:
+            continue
+        if t < born:
+            continue
+        print("%s %s" % (en.get("project", ""), en.get("session_key", "")))
+PY
+}
+held_count() {
+  /usr/bin/env python3 -I - "$JOURNAL_DIR" <<'PY' 2>/dev/null
+import glob, json, os, sys
+n = 0
+for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
+    try:
+        n += sum(len(e.get("held_messages") or []) for e in (json.load(open(f)) or []) if e.get("held"))
+    except Exception:
+        pass
+print(n)
+PY
+}
 [ "${1:-}" = --bg-running ] && { bg_running; exit 0; }
+[ "${1:-}" = --turns-running ] && { turns_running; exit 0; }
+[ "${1:-}" = --held-count ] && { held_count; exit 0; }
 here=$(cd "$(dirname "$0")" && pwd)
 LOG=${CC_LOG:-${CC_LOG_FILE:-}}
 if [ -z "$LOG" ]; then
@@ -86,11 +129,6 @@ fi
 if [ -n "${CC_PRE_RESTART:-}" ]; then
   chk=$(sh -c "$CC_PRE_RESTART" 2>&1) || echo "⚠️ 警告（不影响重启）：$chk" >&2
 fi
-bg_now=$(bg_running)
-if [ -n "$bg_now" ]; then
-  echo "有后台活还没交回，等它们交回再重启（最多 $((BG_WAIT / 60)) 分钟，到点照样重启、重启后叫醒对应会话）："
-  echo "$bg_now" | sed 's/^/  /'
-fi
 start=$(wc -l < "$LOG")
 nid=${3:-}
 if [ -n "$next" ]; then
@@ -105,10 +143,25 @@ if [ -n "$next" ]; then
     echo "（没给任务板编号，重启叫醒不上任务板；要上板写第三个参数：safe-restart 原因 接着做 <编号>）" >&2
   fi
 fi
+# 合并（#2481）：已有一个重启在等，就把这次的原因并进去、不再另起一次重启；新程序已经换进 .app，那一次重启会装上它。
+# 12-07 15:47–15:53 四件活各自装新版、桥连重启四次，同一个频道被打断三回。
+RUN_DIR=${CC_DATA_DIR:-$HOME/.bothouse}/run
+PENDING=$RUN_DIR/safe-restart.pending
+mkdir -p "$RUN_DIR"
+if [ -f "$PENDING/pid" ] && kill -0 "$(cat "$PENDING/pid" 2>/dev/null)" 2>/dev/null; then
+  echo "$reason" >> "$PENDING/reasons"
+  echo "$(date "+%Y-%m-%d %H:%M:%S") 并入等待中的重启：$reason" >> "$OUT"
+  echo "已有一次重启在等（在跑的轮都结束后重启），这次并进去，不另外重启。原因：$reason"
+  exit 0
+fi
+rm -rf "$PENDING"; mkdir -p "$PENDING"
+echo "$reason" > "$PENDING/reasons"
 # 脱离调用者的进程组：桥停时会按进程组杀会话里的子进程，重启脚本跟着死就没人把桥拉起来
 if command -v setsid >/dev/null 2>&1; then det=setsid
 elif command -v perl >/dev/null 2>&1; then det="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)or(die)"
 else det=; fi
+# 排空（#2481）：写排空标记后，桥不再开新的轮（新消息、排队的话记进 turn-journal，重启后照原样处理），
+# 等所有频道在跑的轮都结束、回复发完再重启。标记带截止时间，脚本中途死了也不会让桥一直不接活。
 # shellcheck disable=SC2086
 nohup $det sh -c '
   i=0
@@ -118,20 +171,24 @@ nohup $det sh -c '
     i=$((i + 1))
   done
   sleep 3
+  echo $(( $(date +%s) + $8 + 300 )) > "${10}"
   waited=0
-  bg=$($7)
-  if [ -n "$bg" ]; then
-    echo "$(date "+%Y-%m-%d %H:%M:%S") 等后台活交回再重启：$(echo "$bg" | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")" >> "$4"
-    while [ -n "$bg" ] && [ "$waited" -lt "$8" ]; do
-      sleep 10; waited=$((waited + 10)); bg=$($7)
+  busy=$($7 --turns-running); bg=$($7 --bg-running)
+  if [ -n "$busy$bg" ]; then
+    echo "$(date "+%Y-%m-%d %H:%M:%S") 排空：不再开新的轮，等在跑的 $(printf "%s\n" "$busy" | grep -c .) 轮、后台活 $(printf "%s\n" "$bg" | grep -c .) 件结束再重启：$(printf "%s\n" "$busy" "$bg" | grep . | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")" >> "$4"
+    while [ -n "$busy$bg" ] && [ "$waited" -lt "$8" ]; do
+      sleep 5; waited=$((waited + 5)); busy=$($7 --turns-running); bg=$($7 --bg-running)
     done
-    if [ -n "$bg" ]; then
-      echo "$(date "+%Y-%m-%d %H:%M:%S") 等满 ${waited} 秒还没交回，照样重启，桥起来后叫醒：$(echo "$bg" | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")" >> "$4"
+    if [ -n "$busy$bg" ]; then
+      echo "$(date "+%Y-%m-%d %H:%M:%S") 等满 ${waited} 秒还有没结束的，照样重启，桥起来后接着做：$(printf "%s\n" "$busy" "$bg" | grep . | awk "{printf (NR>1 ? \"；\" : \"\") \$0}")" >> "$4"
     else
-      echo "$(date "+%Y-%m-%d %H:%M:%S") 后台活都交回了（等了 ${waited} 秒）" >> "$4"
+      echo "$(date "+%Y-%m-%d %H:%M:%S") 排空完成：在跑的轮都结束了（等了 ${waited} 秒），留到重启后处理的消息 $($7 --held-count) 条" >> "$4"
     fi
   fi
-  echo "$(date "+%Y-%m-%d %H:%M:%S") 重启：$3" >> "$4"
+  reasons=$(awk "{printf (NR>1 ? \"；\" : \"\") \$0}" "$9/reasons")
+  rm -rf "$9"
+  echo "$(date "+%Y-%m-%d %H:%M:%S") 重启：$reasons" >> "$4"
   if [ -n "$5" ]; then launchctl kickstart -k "gui/$(id -u)/$5"; else "$6" daemon restart; fi >> "$4" 2>&1
-' _ "$start" "$LOG" "$reason" "$OUT" "$LABEL" "$cc" "$here/$(basename "$0") --bg-running" "$BG_WAIT" >/dev/null 2>&1 &
-echo "已安排：本轮回复发出后约 10 秒重启桥（最多等 5 分钟）。原因：$reason"
+' _ "$start" "$LOG" "$reason" "$OUT" "$LABEL" "$cc" "$here/$(basename "$0")" "$BG_WAIT" "$PENDING" "$RUN_DIR/restart-drain" >/dev/null 2>&1 &
+echo $! > "$PENDING/pid"
+echo "已安排：本轮回复发出后，等所有频道在跑的轮结束再重启（期间新消息留到重启后处理，最多等 $((BG_WAIT / 60)) 分钟）。原因：$reason"
