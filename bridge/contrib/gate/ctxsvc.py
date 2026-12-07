@@ -1355,7 +1355,7 @@ def _context(req):
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
     chat = kq is None and exp_is_user(text) and req.get("sender") != ""
     vague = bool(hits and chat and no_topic(text))
-    recent = recent_topic(key, text) if hits and chat and (vague or short_of_topic(text)) else ""
+    recent = recent_topic(key, text) if hits and chat and (vague or points_back(text)) else ""
     wait = vague and not recent
     hits = hits and not wait
     if recent:  # 新会话第一句没说清话题：拿频道最近聊的一起搜、一起判相关，不拿「go」「你看看」撞字（#2488）
@@ -2265,15 +2265,9 @@ def no_topic(text):
     return bool(left) and not _GENERIC.sub("", left)
 
 
-def short_of_topic(text):
-    """这句话题词太少或指着前文说（with_prev 同一条线）；回复别人的话题在引用里，不算。"""
-    if split_reply(_strip_blocks(text))[0]:
-        return False
-    q = _MENTION.sub(" ", query(text)).strip()
-    try:
-        return _refers_back(q) or len(_content_toks(q, _index(WIKI).idf)) <= PREV_SKIP_TOKS
-    except Exception:
-        return False
+def points_back(text):
+    """这句指着前文说（「这个」「继续」，with_prev 同一组词）；回复别人的话题在引用里，不算。"""
+    return not split_reply(_strip_blocks(text))[0] and _refers_back(query(text))
 
 
 def recent_topic(key, text):
