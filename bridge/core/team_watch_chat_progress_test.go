@@ -16,13 +16,13 @@ func TestWatchChatProgressText(t *testing.T) {
 	at := time.Date(2026, 12, 7, 17, 3, 0, 0, time.Local)
 	now := at.Add(45 * time.Minute)
 	h := TeamHandoff{Board: 2452, Name: "工作区5", Title: "昇腾真机合测", At: at}
-	got := watchChatProgressText(h, "后台在跑 fin2452，日志末行：ok 12/40", now.Add(-2*time.Minute), watchProgressReal, false, now.Add(-10*time.Minute), now)
+	got := watchChatProgressText(h, "后台在跑 fin2452，日志末行：ok 12/40", now.Add(-2*time.Minute), watchProgressReal, false, "", now.Add(-10*time.Minute), now)
 	for _, want := range []string{"#2452", "工作区5", "已做 45 分钟", "做到哪：后台在跑 fin2452，日志末行：ok 12/40（2 分钟前）", "卡在哪：没卡"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("missing %q in %q", want, got)
 		}
 	}
-	if got := watchChatProgressText(h, "x", now, watchProgressReal, true, now, now); !strings.Contains(got, "在等后台命令跑完") {
+	if got := watchChatProgressText(h, "x", now, watchProgressReal, true, "", now, now); !strings.Contains(got, "在等后台命令跑完") {
 		t.Fatalf("background: %q", got)
 	}
 }
@@ -37,15 +37,16 @@ func TestWorkspaceNewsSources(t *testing.T) {
 	since := time.Now().Add(-10 * time.Minute)
 	h := TeamHandoff{Board: 92524}
 
-	if text, _ := w.workspaceNews(key, h, since); text != "" {
+	now := time.Now()
+	if text, _, _ := w.workspaceNews(key, h, since, now); text != "" {
 		t.Fatalf("nothing happened, got %q", text)
 	}
 
 	noteTaskPost(taskPostBoardKey(92524), "\n已合 PR 2813，正在装线上\n第二行")
-	if text, _ := w.workspaceNews(key, h, since); text != "任务帖最新一条：已合 PR 2813，正在装线上" {
+	if text, _, _ := w.workspaceNews(key, h, since, now); text != "任务帖最新一条：已合 PR 2813，正在装线上" {
 		t.Fatalf("task post: %q", text)
 	}
-	if text, _ := w.workspaceNews(key, h, time.Now().Add(time.Minute)); text != "" {
+	if text, _, _ := w.workspaceNews(key, h, now.Add(time.Minute), now); text != "" {
 		t.Fatalf("a post before the window is old news: %q", text)
 	}
 
@@ -58,8 +59,13 @@ func TestWorkspaceNewsSources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if text, _ := w.workspaceNews(key, h, since); text != "后台在跑 fin2524，日志末行：--- PASS: A (0.1s)" {
+	// the workspace's own words come first, the command after; the log line is never shown
+	text, _, _ := w.workspaceNews(key, h, since, now)
+	if !strings.HasPrefix(text, "任务帖最新一条：已合 PR 2813，正在装线上（不到 1 分钟前）。后台在跑 fin2524") {
 		t.Fatalf("background run: %q", text)
+	}
+	if strings.Contains(text, "PASS") {
+		t.Fatalf("raw log line leaked: %q", text)
 	}
 }
 
@@ -176,5 +182,118 @@ func TestProgressNewWords(t *testing.T) {
 	}
 	if !progressNewWords(dir, 2503, false, "在看日志") {
 		t.Fatal("held lines are tracked apart from posted ones")
+	}
+}
+
+func writeBgRun(t *testing.T, e *Engine, key, name, cmdAge, log string) {
+	t.Helper()
+	run := filepath.Join(e.backgroundRunsDir(), "1207-200835-"+name+"-"+strconv.Itoa(os.Getpid()))
+	if err := os.MkdirAll(run, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for n, body := range map[string]string{"session": key + ":u1", "pid": strconv.Itoa(os.Getpid()), "cmd": "x", "log": log} {
+		if err := os.WriteFile(filepath.Join(run, n), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, _ := time.ParseDuration(cmdAge)
+	old := time.Now().Add(-d)
+	if err := os.Chtimes(filepath.Join(run, "cmd"), old, old); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 修法 1: a live background command no longer puts its raw last log line into 做到哪. The workspace's
+// own words first, then 「后台在跑 <名>（已跑 N 分钟）」; without words only the latter.
+func TestBackgroundNewsHidesRawLog(t *testing.T) {
+	e := newTestEngine()
+	e.dataDir = t.TempDir()
+	w := newHandoffWatch(e)
+	key := "discord:ws-news-bg1"
+	h := TeamHandoff{Board: 92601}
+	now := time.Now()
+	writeBgRun(t, e, key, "run-a3", "7m30s", "[chrome_driver +5.1m] DevEnv id=2129564011072655360 status=stopped\n")
+
+	text, at, stuck := w.workspaceNews(key, h, now.Add(-10*time.Minute), now)
+	if text != "后台在跑 run-a3（已跑 7 分钟）" || !at.IsZero() || stuck != "" {
+		t.Fatalf("no words: %q %v %q", text, at, stuck)
+	}
+
+	taskPosts.Lock()
+	taskPosts.m[taskPostBoardKey(92601)] = sessionWords{Text: "退出那半已复现，在查打开那半", At: now.Add(-3 * time.Minute)}
+	taskPosts.Unlock()
+	text, _, _ = w.workspaceNews(key, h, now.Add(-10*time.Minute), now)
+	if want := "任务帖最新一条：退出那半已复现，在查打开那半（3 分钟前）。后台在跑 run-a3（已跑 7 分钟）"; text != want {
+		t.Fatalf("with words: %q", text)
+	}
+	if strings.Contains(text, "日志末行") || strings.Contains(text, "DevEnv") {
+		t.Fatalf("raw log: %q", text)
+	}
+}
+
+// 修法 1: a stalled command is said in 卡在哪 in plain words.
+func TestBackgroundStalledSaidInStuck(t *testing.T) {
+	e := newTestEngine()
+	e.dataDir = t.TempDir()
+	w := newHandoffWatch(e)
+	key := "discord:ws-news-bg2"
+	now := time.Now()
+	writeBgRun(t, e, key, "wait2521d", "6m30s", "x\n[bgrun] 疑似卡住：已跑 5 分钟，最近 5 分钟日志一点没长，已叫醒发起的会话\n")
+	text, at, stuck := w.workspaceNews(key, TeamHandoff{Board: 92602}, now.Add(-10*time.Minute), now)
+	if stuck != "后台命令 wait2521d 5 分钟没有新输出" || strings.Contains(text, "疑似卡住") {
+		t.Fatalf("%q / %q", text, stuck)
+	}
+	h := TeamHandoff{Board: 92602, Name: "工作区3", At: now.Add(-40 * time.Minute)}
+	msg := watchChatProgressText(h, text, at, watchProgressReal, true, stuck, now.Add(-10*time.Minute), now)
+	if !strings.Contains(msg, "卡在哪：后台命令 wait2521d 5 分钟没有新输出") || strings.Contains(msg, "在等后台命令跑完") {
+		t.Fatalf("%q", msg)
+	}
+}
+
+// 修法 3: words older than progressSaidMaxAge (30 minutes) are not shown; with no command and no
+// newer words nothing is posted; a command alone still is.
+func TestSaidNewsTooOld(t *testing.T) {
+	e := newTestEngine()
+	e.dataDir = t.TempDir()
+	w := newHandoffWatch(e)
+	key := "discord:ws-news-old"
+	h := TeamHandoff{Board: 92603}
+	now := time.Now()
+	taskPosts.Lock()
+	taskPosts.m[taskPostBoardKey(92603)] = sessionWords{Text: "旧话", At: now.Add(-31 * time.Minute)}
+	taskPosts.Unlock()
+	if text, _, _ := w.workspaceNews(key, h, now.Add(-2*time.Hour), now); text != "" {
+		t.Fatalf("31 minutes old must not be posted: %q", text)
+	}
+	taskPosts.Lock()
+	taskPosts.m[taskPostBoardKey(92603)] = sessionWords{Text: "新话", At: now.Add(-29 * time.Minute)}
+	taskPosts.Unlock()
+	if text, _, _ := w.workspaceNews(key, h, now.Add(-2*time.Hour), now); !strings.HasPrefix(text, "任务帖最新一条：新话") {
+		t.Fatalf("29 minutes old is fine: %q", text)
+	}
+	// old words + live command: the command alone
+	taskPosts.Lock()
+	taskPosts.m[taskPostBoardKey(92603)] = sessionWords{Text: "旧话", At: now.Add(-117 * time.Minute)}
+	taskPosts.Unlock()
+	writeBgRun(t, e, key, "jw2507e", "20m30s", "2026-12-07 21:57:47.011 INFO x\n")
+	if text, _, _ := w.workspaceNews(key, h, now.Add(-2*time.Hour), now); text != "后台在跑 jw2507e（已跑 20 分钟）" {
+		t.Fatalf("%q", text)
+	}
+}
+
+// 修法 2: time numbers do not make new words.
+func TestProgressWordsKeyIgnoresTimeNumbers(t *testing.T) {
+	a := "任务帖最新一条：在查（3 分钟前）。后台在跑 r8e（已跑 7 分钟）"
+	b := "任务帖最新一条：在查（13 分钟前）。后台在跑 r8e（已跑 1 小时 7 分钟）"
+	c := "任务帖最新一条：在查（不到 1 分钟前）。后台在跑 r8e（已跑 7 分钟）"
+	if progressWordsKey(a) != progressWordsKey(b) || progressWordsKey(a) != progressWordsKey(c) {
+		t.Fatalf("%q %q %q", progressWordsKey(a), progressWordsKey(b), progressWordsKey(c))
+	}
+	if progressWordsKey(a) == progressWordsKey("任务帖最新一条：改好了。后台在跑 r8e（已跑 7 分钟）") {
+		t.Fatal("different words must differ")
+	}
+	dir := t.TempDir()
+	if !progressNewWords(dir, 1, true, progressWordsKey(a)) || progressNewWords(dir, 1, true, progressWordsKey(b)) {
+		t.Fatal("second post with only the numbers changed must be held")
 	}
 }
