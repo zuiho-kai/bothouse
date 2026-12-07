@@ -1387,7 +1387,7 @@ def pr_news(pr, since, seen):
             out.append((f"r{r['databaseId']}", f"新审核 {r['state']}（{who(r)}）：{r['url']}"))
     if pr["state"] != "OPEN":
         if after(pr.get("mergedAt") or pr.get("closedAt")):
-            out.append((f"state:{pr['state']}", f"合并请求已{'合并' if pr['state'] == 'MERGED' else '关闭'}：{pr['url']}"))
+            out.append((f"state:{pr['state']}:{pr['url']}", f"合并请求已{'合并' if pr['state'] == 'MERGED' else '关闭'}：{pr['url']}"))
     else:
         oid, checks = _head_checks(pr)
         out += [(c["key"], f"检查失败 {c['name']}：{c['url']}") for c in checks if c["state"] == "bad"]

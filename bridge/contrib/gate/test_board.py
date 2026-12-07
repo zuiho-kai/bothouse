@@ -198,6 +198,14 @@ class Board(unittest.TestCase):
         self.assertNotEqual(cli("watch-pr", "1", "https://github.com/o/r/issues/8")[0], 0)
         self.assertEqual(board._read()[0]["watch_pr"], [url, "https://github.com/o/r/pull/8"])
 
+    def test_pr_merged_is_seen_per_pull_request(self):
+        # #2486：12-07 #2505 盯两个合并请求，早合的那个记过「已合并」，后一个合了就不叫，一直睡着
+        merged = {"state": "MERGED", "mergedAt": "2026-12-07T09:25:17Z", "comments": {"nodes": []}, "reviews": {"nodes": []}}
+        first, second = dict(merged, url="https://github.com/o/r/pull/7"), dict(merged, url="https://github.com/o/r/pull/8")
+        seen = {k for k, _ in board.pr_news(first, None, ())}
+        self.assertEqual(board.pr_news(first, None, seen), [])
+        self.assertEqual(len(board.pr_news(second, None, seen)), 1)
+
     def test_add_update_done(self):
         self.assertEqual(cli("add", "@ 路由修复", "PR #236", "等实测", "橘"), (0, "#1"))
         self.assertEqual(cli("add", "release 0.1.1", "~/code/x", "写说明", "鲸鱼娘"), (0, "#2"))
