@@ -50,3 +50,16 @@ func TestChatProgressSwitchAndStepOnly(t *testing.T) {
 		t.Fatal("isToolStepOnly")
 	}
 }
+
+func TestProgressIgnoresSilentReply(t *testing.T) {
+	if got := firstPlainLine(stripSilentReply("NO_REPLY")); got != "" {
+		t.Fatalf("NO_REPLY read as progress: %q", got)
+	}
+	s := &lastWordsStore{path: filepath.Join(t.TempDir(), "last-words.json"), m: map[string]sessionWords{}}
+	now := time.Now()
+	s.remember("k", "改完开关，正在装线上", "", now)
+	s.remember("k", "NO_REPLY", "Bash ls", now.Add(time.Second))
+	if got := s.m["k"].Text; got != "改完开关，正在装线上" {
+		t.Fatalf("NO_REPLY overwrote the last words: %q", got)
+	}
+}
