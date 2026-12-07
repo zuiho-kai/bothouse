@@ -8,7 +8,6 @@ import { useThemeStore, NEXT_THEME } from '@/store/theme';
 import { THEME_ICONS } from '@/components/Theme/themeIcons';
 import { api } from '@/api/client';
 import { getStatus, getVersion } from '@/api/status';
-import { initialServerUrl } from '@/lib/serverUrl';
 import { sameSitePath } from '@/lib/nextPath';
 
 const languages = [
@@ -28,7 +27,6 @@ export default function Login() {
   const loginStore = useAuthStore((s) => s.login);
   const { theme, setTheme } = useThemeStore();
   const [token, setToken] = useState('');
-  const [serverUrl, setServerUrl] = useState(initialServerUrl);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [version, setVersion] = useState('');
@@ -73,7 +71,7 @@ export default function Login() {
     try {
       api.setToken(token.trim());
       await getStatus();
-      loginStore(token.trim(), serverUrl.trim());
+      loginStore(token.trim());
       // Same target the /login route picks for a token link: `next` when it is a same-site path.
       navigate(sameSitePath(searchParams.get('next')));
     } catch {
@@ -133,8 +131,9 @@ export default function Login() {
 
           <form onSubmit={handleSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">{t('login.token')}</label>
+              <label htmlFor="login-token" className="block text-sm font-medium text-gray-700 dark:text-gray-300">{t('login.token')}</label>
               <input
+                id="login-token"
                 type="password"
                 value={token}
                 onChange={(e) => setToken(e.target.value)}
@@ -144,14 +143,14 @@ export default function Login() {
               />
             </div>
             <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                {t('login.serverUrl')} <span className="text-gray-400 font-normal">({t('common.optional')})</span>
+              <label htmlFor="login-server-url" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                {t('login.serverUrl')}
               </label>
               <input
+                id="login-server-url"
                 type="text"
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-                placeholder={window.location.origin}
+                value={window.location.origin}
+                readOnly
                 className="w-full px-4 py-2.5 text-sm rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800/50 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-colors placeholder:text-gray-400"
               />
             </div>

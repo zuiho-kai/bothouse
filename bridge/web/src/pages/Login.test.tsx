@@ -17,6 +17,7 @@ const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
   containers.splice(0).forEach((container) => container.remove());
+  localStorage.removeItem('cc_server_url');
   vi.resetAllMocks();
 });
 
@@ -43,6 +44,15 @@ async function renderLogin(entry = '/login') {
   });
   return container;
 }
+
+it('shows the current server address as read-only even with a legacy address saved', async () => {
+  localStorage.setItem('cc_server_url', 'http://localhost:9821');
+  vi.mocked(getVersion).mockResolvedValue({ version: 'v0-test' });
+  const container = await renderLogin();
+  const address = container.querySelector<HTMLInputElement>('input[type="text"]');
+  expect(address?.readOnly).toBe(true);
+  expect(address?.value).toBe(window.location.origin);
+});
 
 describe('login runtime version', () => {
   it('shows the server version before a token is entered', async () => {
