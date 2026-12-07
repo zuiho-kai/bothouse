@@ -155,7 +155,7 @@ class HistoryBeforeRerank(unittest.TestCase):
             (d / "ai/h3.md").write_text(PAGE + "## 历史\n- 旧：H3 删了，本机生视频不能出片\n", encoding="utf-8")
             seen = []
 
-            def rel(need, hits, topic, line_of, enough):
+            def rel(need, hits, topic, line_of, enough, judge=0):
                 seen.extend(line_of(h) for h in hits)
                 return hits
             with patch.object(ctxsvc, "WIKI", d), patch.object(ctxsvc, "_idx", {}), patch.object(ctxsvc, "FORUM", None), \
