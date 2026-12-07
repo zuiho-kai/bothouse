@@ -136,15 +136,17 @@ if [ -n "${CC_PRE_RESTART:-}" ]; then
 fi
 start=$(wc -l < "$LOG")
 nid=${3:-}
+# 这行 bgrun 认：跑成功、下一步已挂在重启后叫醒上，就不再另叫醒一趟（#2500，12-07 近三天装新桥成功的叫醒一半白醒）
+ARMED="重启后叫醒已挂上：$next"
 if [ -n "$next" ]; then
   wake="桥刚重启。先查 $LOG 里每个已配置的平台都已连接，然后马上做：$next"
   if [ -n "$nid" ]; then
     # 走 later：叫醒记在原条目的「下次看」上，用户看得见；定时挂不上 later 会把 next 改回原值（用户 2026-10-23「补，我要大家都能这样」）
-    "$here/later" "$nid" 2m "$wake" >/dev/null || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
+    "$here/later" "$nid" 2m "$wake" >/dev/null && echo "$ARMED" || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
   else
     sk=${CC_SESSION_KEY:-${CC_SESSION:-}}
     { [ -n "${CC_PROJECT:-}" ] && [ -n "$sk" ] && "$cc" timer add -p "$CC_PROJECT" -s "$sk" --delay 2m --desc "重启后接着做" --prompt "$wake" >/dev/null; } \
-      || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
+      && echo "$ARMED" || echo "⚠️ 重启后叫醒没挂上，重启完要自己接着做" >&2
     echo "（没给任务板编号，重启叫醒不上任务板；要上板写第三个参数：safe-restart 原因 接着做 <编号>）" >&2
   fi
 fi

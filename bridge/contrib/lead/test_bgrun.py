@@ -279,6 +279,16 @@ class BgrunTest(unittest.TestCase):
         self.assertIn("先结束的", prompt)
         self.assertFalse(list((self.home / ".bothouse/runs").glob("*/wake-held")))
 
+    def test_success_with_restart_wake_armed_does_not_wake(self):
+        # #2500: safe-restart already armed the post-restart wake, so a clean success is not woken again.
+        self.assertEqual(self.run_cli("/bin/sh", "-c", "echo '重启后叫醒已挂上：看线上'").returncode, 0)
+        self.assertEqual(self.run_cli("/bin/sh", "-c", "echo '重启后叫醒已挂上：看线上'; exit 3").returncode, 0)
+        calls = self.wait_calls(1)
+        time.sleep(1.0)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()]
+        self.assertEqual(len(calls), 1)
+        self.assertIn("退出码 3", calls[0][calls[0].index("--prompt") + 1])
+
     def test_failure_wakes_at_once(self):
         # A non-zero exit is not held even while another run of the session is still going.
         self.assertEqual(self.run_cli("/bin/sh", "-c", "sleep 2").returncode, 0)
