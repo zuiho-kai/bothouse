@@ -199,6 +199,7 @@ type leadRow struct {
 	id                int
 	key, line, prompt string
 	done              func() // after the wake was queued
+	post              string // what the chat itself is told; a round's are one post
 }
 
 // wakeLeadRound (#2510, user 12-07 「定时跟踪改成整体跟踪，不要一个个跟踪，每个频道」): everything the
@@ -210,7 +211,7 @@ func wakeLeadRound(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	for chat, rows := range idleLeadRows(e) {
 		for _, r := range rows {
 			if i := slices.IndexFunc(stuck[chat], func(x leadRow) bool { return x.id == r.id }); i >= 0 {
-				stuck[chat][i].done = r.done // the same item, already named as stuck
+				stuck[chat][i].done, stuck[chat][i].post = r.done, r.post // the same item, already named as stuck
 				continue
 			}
 			stuck[chat] = append(stuck[chat], r)
@@ -261,6 +262,7 @@ func wakeLeadRound(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 				r.done()
 			}
 		}
+		postLeadRound(e, chat, rows)
 		if len(waiting) > 0 {
 			for _, key := range waitKeys[chat] {
 				st.StuckWoke[key] = now
@@ -271,9 +273,31 @@ func wakeLeadRound(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	return changed
 }
 
+// postLeadRound tells the chat which items two wakes did not get going, in one post per round.
+func postLeadRound(e *Engine, chat string, rows []leadRow) {
+	var texts []string
+	for _, r := range rows {
+		if r.post != "" {
+			texts = append(texts, r.post)
+		}
+	}
+	if len(texts) == 0 {
+		return
+	}
+	plat, _, _ := strings.Cut(chat, ":")
+	p := e.lookupReadyPlatform(plat)
+	if p == nil {
+		slog.Warn("team lead round: platform not ready; chat not told", "chat", chat)
+		return
+	}
+	if err := newHandoffWatch(e).send(p, chat, strings.Join(texts, "\n")); err != nil {
+		slog.Warn("team lead round: chat post failed", "chat", chat, "error", err)
+	}
+}
+
 func leadRoundPrompt(rows []leadRow, waiting []string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[整体跟踪] 本频道这一轮有 %d 件活要你看，一次看完。这条没贴给用户。\n", len(rows)+len(waiting))
+	fmt.Fprintf(&b, "[整体跟踪] 本频道这一轮有 %d 件活要你看，一次看完。\n", len(rows)+len(waiting))
 	if len(rows) > 0 {
 		b.WriteString("\n卡住的：\n")
 		for _, r := range rows {
@@ -372,9 +396,10 @@ func idleLeadRows(e *Engine) map[string][]leadRow {
 			continue
 		}
 		name := firstNonEmpty(a.h.Name, "工作区")
-		out[chat] = append(out[chat], leadRow{id: a.h.Board,
+		said := e.i18n.Tf(MsgWatchIdleEscalate, name, a.h.Title)
+		out[chat] = append(out[chat], leadRow{id: a.h.Board, post: said,
 			line: fmt.Sprintf("- #%d【%s】（%s）：一轮结束没交回，叫醒两次仍没接着做", a.h.Board, shortLabel(a.h.Title, 40), name),
-			prompt: "[卡住唤醒] " + e.i18n.Tf(MsgWatchIdleEscalate, name, a.h.Title) + fmt.Sprintf("（任务板 #%d）这条没贴给用户。\n", a.h.Board) +
+			prompt: "[卡住唤醒] " + said + fmt.Sprintf("（任务板 #%d）这条已贴进频道，不用再贴。\n", a.h.Board) +
 				"你是主角色，这一轮把它接上：看工作区在干什么，干完没交回就催它交，卡住就换路或改派。处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。",
 			done: func() { x.updateIdle(a, func(h *TeamHandoff) { h.Idle.ToLead = false }) }})
 	}
