@@ -70,6 +70,11 @@ type teamTaskBoardItem struct {
 	// DependsOn: board add --depends-on / board depends (#2619): the items this one waits for. Once
 	// all of them are closed, the chat's lead is woken once to take this one on (wakeDepsReady).
 	DependsOn []int `json:"depends_on,omitempty"`
+	// Goal: a long-running goal (board goal / ws-handoff --goal, #2475). What holds the user's words,
+	// DependsOn the current step, GoalSteps every step so far. When the step closes, wakeDepsReady
+	// wakes the lead with goalStepPrompt to hand out the next step; board done ends the goal.
+	Goal      bool  `json:"goal,omitempty"`
+	GoalSteps []int `json:"goal_steps,omitempty"`
 	// PauseReq: the workspace ran `board pause` on its own task inside its own turn (board.py
 	// self_pause). Nothing was paused or parked; the turn owes a [report] (workspace_report.go).
 	PauseReq string `json:"pause_req"`

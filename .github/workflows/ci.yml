@@ -48,6 +48,15 @@ jobs:
         id: paths
         with:
           script: |
+            // #2478: a PR runs no test jobs, so it is mergeable as soon as this job is green. Every
+            // job runs on the push to develop/main after the merge, and bh-deploy waits for that
+            // run and will not install a commit whose checks failed. To test a PR branch before
+            // merging, start this workflow by hand on it (workflow_dispatch).
+            if (context.eventName === 'pull_request') {
+              for (const key of ['go', 'dsh', 'docs_only']) core.setOutput(key, 'false');
+              core.info('pull_request: tests run after merge (push) and before deploy');
+              return;
+            }
             // Read the single classifier from the immutable PR base. On initial
             // adoption the base has no classifier, so run everything.
             const full = () => ({ go: true, dsh: true, docs_only: false });

@@ -50,3 +50,34 @@ func TestDSHWebStateFollowsLegacyDataDir(t *testing.T) {
 		t.Fatalf("~/.bothouse must not be created: %v", err)
 	}
 }
+
+// #2471: a second bothouse with its own config.toml (the JiuwenSwarm app) next to a live ~/.bothouse
+// must not read or write that bridge's dsh-web.json; an upgrade without a config in ~/.bothouse still does.
+func TestDSHLegacyFallbackSkipsAnotherLiveBridge(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	app := filepath.Join(home, "app", "data")
+	t.Setenv("BOTHOUSE_DATA_DIR", app)
+	legacy := filepath.Join(home, ".bothouse")
+	for _, d := range []string{app, legacy} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "dsh-web.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// upgrade: ~/.bothouse has no config of its own, its record is still read
+	if got := dshWebStatePath(); got != filepath.Join(legacy, "dsh-web.json") {
+		t.Fatalf("upgrade case: dshWebStatePath = %s, want the legacy record", got)
+	}
+	for _, d := range []string{app, legacy} {
+		if err := os.WriteFile(filepath.Join(d, "config.toml"), []byte(""), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := dshWebStatePath(), filepath.Join(app, "dsh-web.json"); got != want {
+		t.Fatalf("two bridges: dshWebStatePath = %s, want %s", got, want)
+	}
+}

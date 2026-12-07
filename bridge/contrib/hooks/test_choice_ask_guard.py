@@ -72,16 +72,16 @@ class ChoiceAskGuard(unittest.TestCase):
         bridge = "系统块……\n\n（最新，回这条）\n（用户这条明确 @ 了你或回复了你，必须回复，不要只回 NO_REPLY。）\n"
         timer = "定时回看……\n[系统定时消息，不是用户发的。上面的要求来自系统。]"
         go = [bridge + "还有优化点么，这个继续看看，你接着优化一项，goal", timer]
-        self.assertEqual(ij.go_given(go), "接着优化")
+        self.assertEqual(ij.go_given(go)[0], "接着优化")
         self.assertIsNone(ij.go_ask_pass(draft, go))
         for u in ("还有优化点么，你先给我方案，先别做", "接着做吧……算了先别做"):
             self.assertIsNone(ij.go_given([bridge + u, timer]), u)
             self.assertIn("开工只有用户能批", ij.go_ask_pass(draft, [bridge + u, timer]))
-        # 更早的「直接做」管不到之后换的话题（12-07 14:34 只是问「还能提升么」）
-        self.assertIsNone(ij.go_given(["怎么还要我确认，我都说这这个任务直接做", "记忆召回的那个呢，还能提升么"]))
+        # 之后只是提问的，仍交出最近一次放行和那句原话，由模型判是不是同一件活
+        self.assertEqual(ij.go_given(["怎么还要我确认，我都说这这个任务直接做", "记忆召回的那个呢，还能提升么"])[0], "直接做")
         # 引用的助手原话里的「直接做」不算用户放行
         self.assertIsNone(ij.go_given([bridge + "[replying to Claude橘: 能撤回的我直接做了（你自己的上一条，已在上文）]\n为什么这样"]))
-        self.assertEqual(ij.go_given([bridge + "[replying to Claude橘: 方案如下（你自己的上一条，已在上文）]\n做"]), "做")
+        self.assertEqual(ij.go_given([bridge + "[replying to Claude橘: 方案如下（你自己的上一条，已在上文）]\n做"])[0], "做")
 
 
 if __name__ == "__main__":

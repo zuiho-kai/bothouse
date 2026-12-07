@@ -183,12 +183,30 @@ class BgrunTest(unittest.TestCase):
         self.assertEqual(stalls, [])
         self.assertFalse((run / "stalled").exists())
 
-    def test_output_elsewhere_is_not_stalled(self):
-        # 12-02 23:21 论坛投票：命令把输出重定向到 runs/supp/gen.log，bgrun 自己的 log 一直是空的，
-        # 十分钟没长就被判卡住。log 从没量到过出量时，不能据此说它卡住。
-        run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 3")
-        self.assertEqual(stalls, [])
-        self.assertFalse((run / "stalled").exists())
+    def test_output_elsewhere_wakes_after_expected_time(self):
+        # #2470：12-07 #2449 回放把输出写进别的文件，log 一直空，旧规则「从没长过不算卡」让它挂了一小时没人管。
+        # 过了预计用时还一点没出，叫醒负责人看一眼（只叫一次，不杀）。
+        run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 4")
+        self.assertEqual(len(stalls), 1, stalls)
+        self.assertIn("结果写在别的文件里", stalls[0][stalls[0].index("--prompt") + 1])
+        self.assertEqual((run / "exit").read_text().strip(), "0")
+
+    def test_first_check_follows_history(self):
+        # #2470：第一次检查按同类命令的历史用时（中位 ×1.5），不是一小时起步；没有历史用 5 分钟
+        runs = self.home / ".bothouse/runs"
+        for i, secs in enumerate((100, 120, 140)):
+            old = runs / f"0101-00000{i}-old-{i}"
+            old.mkdir(parents=True)
+            (old / "cmd").write_text("go test ./...\n")
+            (old / "exit").write_text("0\n")
+            os.utime(old / "cmd", (1000, 1000))
+            os.utime(old / "exit", (1000 + secs, 1000 + secs))
+        result = self.run_cli("/bin/sh", "-c", "cd /tmp && go test ./... >/dev/null 2>&1; true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("第一次检查在 3.0 分钟后", result.stdout)
+        self.assertIn("同类最近 3 次用时中位 2.0 分钟", result.stdout)
+        fresh = self.run_cli("/bin/echo", "never-seen")
+        self.assertIn("没有同类历史，用默认 5 分钟", fresh.stdout)
 
     def fail_run(self, script):
         run, _ = self.stall_run(script)
