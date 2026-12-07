@@ -13,7 +13,9 @@
 本地不同处：到点只叫醒负责人看一眼，不自动催、不杀、不暂停（交接原文）。
 
 规则：
-1. 第一次检查 = 同类命令最近几次成功用时的中位数 × 1.5；没有同类历史用 5 分钟。
+1. 第一次检查 = 起命令的模型报的预计用时（bgrun --eta <分钟>）；没报就用同类命令最近几次成功用时的中位数 × 1.5，
+   没有同类历史用 5 分钟。都夹在 3 到 30 分钟之间；跑着跑着发现估错了，bgrun eta <运行号> <分钟> 再报一次改，
+   从改的那一刻重新算（用户 12-07「让模型按预估时间…不超过30分钟，最短3分钟，设置巡查时间，后续可以改」）。
 2. 每次检查后间隔翻倍，翻到 10 分钟为止。这段时间里有动静（有新输出、任务板有新事件）就不出声。
 3. 结束（命令退出、任务交回或收口）就不再检查。
 """
@@ -24,6 +26,9 @@ from pathlib import Path
 
 # 没有同类历史时的第一次检查。来源：交接「没有历史就用几分钟的短默认」；实测本机 1267 次 bgrun 用时中位 5.0 分钟（12-07）。
 FIRST_DEFAULT = 300
+# 第一次检查的下限、上限，秒。来源：用户 12-07「不超过30分钟，最短3分钟」。
+CHECK_MIN = 180
+CHECK_MAX = 1800
 # 中位数放宽的倍数：同类下一次有 84% 在第一次检查前跑完（×1.0 时 50%，×2.0 时 91%，交接「再放宽一点」）。
 # 来源：实测回放本机 bgrun 历史（notes/runs/2470/replay.txt），取同类最近 5 次中位
 SLACK = 1.5
@@ -119,14 +124,28 @@ def history(runs_dir, sig, exclude=None, limit=HISTORY):
     return out
 
 
-def first_check(durations):
-    """第一次检查在几秒后，和依据（写给人看）。"""
+def clamp(secs):
+    """夹在 CHECK_MIN 到 CHECK_MAX 之间。"""
+    return max(CHECK_MIN, min(CHECK_MAX, int(secs)))
+
+
+def _bounded(secs, why):
+    held = clamp(secs)
+    if held != int(secs):
+        why += f"，夹到 {held / 60:.0f} 分钟（只在 {CHECK_MIN // 60} 到 {CHECK_MAX // 60} 分钟之间）"
+    return held, why
+
+
+def first_check(durations, eta_mins=0):
+    """第一次检查在几秒后，和依据（写给人看）。eta_mins：模型自己报的预计用时，报了就用它。"""
+    if eta_mins and eta_mins > 0:
+        return _bounded(eta_mins * 60, f"你报的预计 {eta_mins:g} 分钟")
     if not durations:
-        return FIRST_DEFAULT, f"没有同类历史，用默认 {FIRST_DEFAULT // 60} 分钟"
+        return _bounded(FIRST_DEFAULT, f"没报预计用时、也没有同类历史，用默认 {FIRST_DEFAULT // 60} 分钟")
     xs = sorted(durations)  # 不 import statistics：它拖慢 bgrun 起步，同会话两条命令攒着叫醒靠起步快（#1972 测试）
     med = (xs[(len(xs) - 1) // 2] + xs[len(xs) // 2]) / 2
     secs = max(1, int(med * SLACK))
-    return secs, f"同类最近 {len(durations)} 次用时中位 {med / 60:.1f} 分钟，放宽到 {secs / 60:.1f} 分钟"
+    return _bounded(secs, f"没报预计用时，按同类最近 {len(durations)} 次用时中位 {med / 60:.1f} 分钟放宽到 {secs / 60:.1f} 分钟")
 
 
 def next_interval(interval, cap=INTERVAL_CAP):
