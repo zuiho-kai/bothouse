@@ -273,6 +273,9 @@ type ProactiveConfig struct {
 	// MinGap: while nobody has answered, at most one proactive message per chat every two hours
 	// (the rhythm from 11-20 「他没回也没关系，过一阵再找他」). Default true; only matters while Enabled.
 	MinGap *bool `toml:"min_gap,omitempty"`
+	// Progress: the periodic workspace progress line in the task's chat (#2524). Default false
+	// (user 12-07 「其他进展报告都暂停，纯浪费」「修好再开」); goes through the chat's level either way.
+	Progress *bool `toml:"progress,omitempty"`
 }
 
 type GateConfig struct {

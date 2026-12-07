@@ -1,11 +1,14 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,16 +27,15 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	if w == nil || w.e == nil || p == nil || h.Board <= 0 {
 		return
 	}
-	text, at := w.workspaceLatest(key)
-	if text == "" || isToolStepOnly(text) || !at.After(since) || !hasCJK(text) {
-		// !hasCJK: 20:2x a held line read 「做到哪：No failing checks. Merge (pinned to …」, the
-		// workspace's English self-talk, not a plain-words progress for the chat.
-		// #2503 19:2x (user「你这个毫无任何价值」): a line without the workspace's own fresh words
-		// says nothing; skip it rather than post 「工作区还没说话」 or 「在读文件」.
-		slog.Info("team watch: chat progress skipped, no fresh words", "workspace", key, "board", h.Board, "text", text, "at", at)
+	text, at := w.workspaceNews(key, h, since)
+	if text == "" {
+		// #2524 修法第 5 条: nothing real happened in this window (no background command, no task
+		// post, no branch push); the turn's own last words are not read any more (#2503 19:2x 用户
+		// 「你这个毫无任何价值」 on lines that could only say 「工作区还没说话」).
+		slog.Info("team watch: chat progress skipped, nothing real", "workspace", key, "board", h.Board)
 		return
 	}
-	on := chatProgressOn(w.e.dataDir)
+	on := w.e.progressOn.Load() // held and posted lines are tracked apart (progressNewWords)
 	if !progressNewWords(w.e.dataDir, h.Board, on, text) {
 		// 20:12/20:13 a restart re-checked #2503 a minute after the last check: the same words again.
 		slog.Info("team watch: chat progress skipped, same words as last time", "workspace", key, "board", h.Board)
@@ -43,20 +45,33 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 		h.Title = it.Short // the board's short name; h.Title is the whole task text
 	}
 	msg := watchChatProgressText(h, text, at, progressed, background, since, now)
-	if !on {
-		slog.Info("team watch: chat progress held (off)", "workspace", key, "board", h.Board, "text", msg)
-		return
-	}
-	if err := w.sendOwner(p, h, msg); err != nil {
+	if err := w.sendProgress(p, h, msg); err != nil {
 		slog.Warn("team watch: chat progress not posted", "workspace", key, "board", h.Board, "error", err)
 		return
 	}
-	slog.Info("team watch: chat progress posted", "workspace", key, "board", h.Board, "chat", h.Chat)
 }
 
-// watchChatProgressText builds the line: 做到哪 from the workspace's latest words (or its latest
-// tool step said plainly), 卡在哪 from what the check saw. background: no turn runs, only a
-// background command or sub-agent.
+// sendProgress is the only way a progress post of this file reaches a chat: the owner chat of h,
+// judged at the proactive door (holdProgress). A held post is logged with its text, so the line
+// can be read before the switch is turned on. TestTimedChatPostsGoThroughDoor keeps it that way.
+func (w *handoffWatch) sendProgress(p Platform, h TeamHandoff, msg string) error {
+	owner, err := w.e.handoffOwnerChat(h)
+	if err != nil {
+		return err
+	}
+	if why := w.e.holdProgress(owner); why != "" {
+		slog.Info("team watch: chat progress held", "board", h.Board, "chat", owner, "why", why, "text", msg)
+		return nil
+	}
+	if err := w.send(p, owner, msg); err != nil {
+		return err
+	}
+	slog.Info("team watch: chat progress posted", "board", h.Board, "chat", owner, "text", msg)
+	return nil
+}
+
+// watchChatProgressText builds the line: 做到哪 from what really happened (workspaceNews), 卡在哪
+// from what the check saw. background: no turn runs, only a background command or sub-agent.
 func watchChatProgressText(h TeamHandoff, text string, at time.Time, progressed watchProgress, background bool, since, now time.Time) string {
 	name := h.Name
 	if name == "" {
@@ -68,13 +83,9 @@ func watchChatProgressText(h TeamHandoff, text string, at time.Time, progressed 
 		fmt.Fprintf(&b, "：%s", t)
 	}
 	b.WriteString("\n做到哪：")
-	if text == "" {
-		b.WriteString("工作区还没说话")
-	} else {
-		b.WriteString(text)
-		if !at.IsZero() {
-			fmt.Fprintf(&b, "（%s前）", watchSpan(now.Sub(at)))
-		}
+	b.WriteString(text)
+	if !at.IsZero() {
+		fmt.Fprintf(&b, "（%s前）", watchSpan(now.Sub(at)))
 	}
 	b.WriteString("\n卡在哪：")
 	switch {
@@ -103,156 +114,143 @@ func watchSpan(d time.Duration) string {
 	return fmt.Sprintf("%d 小时 %d 分钟", h, m)
 }
 
-// workspaceLatest: the newest words of any session of workspace key from the turn journal — the
-// first line of its latest text, else its latest tool step said plainly — and when it changed.
-// Empty when no turn of the workspace is on record (the journal drops an entry when its turn ends).
-func (w *handoffWatch) workspaceLatest(key string) (string, time.Time) {
-	var text, step string
+// progressLineLen: the longest 做到哪 piece (runes). 本次加的：一行进度里放得下一行日志或一句帖子。
+const progressLineLen = 160
+
+// workspaceNews: what really happened in workspace key since the last check, in this order
+// (修法第 5 条): a live background command — its name and the last line of its log; else the
+// newest post in the task's post; else a branch pushed from the workspace. "" when none: the
+// progress line is then not posted.
+func (w *handoffWatch) workspaceNews(key string, h TeamHandoff, since time.Time) (string, time.Time) {
+	for _, e := range w.engines() {
+		if e == nil {
+			continue
+		}
+		if run := e.watchBackgroundRun(key); run != "" {
+			return backgroundRunNews(filepath.Join(e.backgroundRunsDir(), run), run)
+		}
+	}
+	if text, at := taskPostLatest(key, h.Board); text != "" && at.After(since) {
+		return "任务帖最新一条：" + truncateRunes(text, progressLineLen), at
+	}
+	for dir := range w.workspaceDirs(key) {
+		if branch, subject, at := lastBranchPush(w.e.ctx, dir); branch != "" && !at.Before(since) {
+			return truncateRunes(fmt.Sprintf("推了分支 %s：%s", branch, subject), progressLineLen), at
+		}
+	}
+	return "", time.Time{}
+}
+
+// backgroundRunNews: 「后台在跑 <name>，日志末行：<line>」 for the bgrun run in dir; the time is the
+// log's last write (the run's start when it has not written yet).
+func backgroundRunNews(dir, run string) (string, time.Time) {
+	name := bgrunName(run)
 	var at time.Time
-	for _, x := range w.engines() {
-		if x == nil {
-			continue
-		}
-		j := x.turnJournalStore()
-		if j == nil {
-			continue
-		}
-		for _, en := range j.List() {
-			if en.LastText == "" && en.LastStep == "" || !en.ProgressAt.After(at) {
-				continue
-			}
-			if _, ok := interactiveSessionInWorkspace(en.InteractiveKey, key); !ok {
-				continue
-			}
-			text, step, at = en.LastText, en.LastStep, en.ProgressAt
-		}
+	if fi, err := os.Stat(filepath.Join(dir, "cmd")); err == nil {
+		at = fi.ModTime()
 	}
-	// The journal drops an entry when its turn ends (a workspace waiting on a background command
-	// has none): fall back to the last words its sessions said in this process (#2503 18:53, every
-	// line read 「工作区还没说话」 while the four workspaces waited on bgrun).
-	if text == "" && step == "" {
-		for _, x := range w.engines() {
-			if x == nil {
-				continue
-			}
-			if j := x.turnJournalStore(); j != nil {
-				if t, st, a := lastWordsFor(j.path).in(key); a.After(at) {
-					text, step, at = t, st, a
+	var last string
+	if fi, err := os.Stat(filepath.Join(dir, "log")); err == nil {
+		at = fi.ModTime()
+		last = firstPlainLine(lastLogLine(filepath.Join(dir, "log"))) // setup_dsh_configure.go
+	}
+	if last == "" {
+		return fmt.Sprintf("后台在跑 %s，日志还没输出", name), at
+	}
+	return truncateRunes(fmt.Sprintf("后台在跑 %s，日志末行：%s", name, last), progressLineLen), at
+}
+
+// bgrunName: the name given to bgrun, from its run directory 「1207-200835-<name>-<pid>」.
+func bgrunName(run string) string {
+	parts := strings.Split(run, "-")
+	if len(parts) >= 4 {
+		return strings.Join(parts[2:len(parts)-1], "-")
+	}
+	return run
+}
+
+// workspaceDirs: the working directories of the sessions in workspace key.
+func (w *handoffWatch) workspaceDirs(key string) map[string]bool {
+	dirs := map[string]bool{}
+	for _, e := range w.engines() {
+		if e == nil {
+			continue
+		}
+		e.interactiveMu.Lock()
+		for k, state := range e.interactiveStates {
+			if _, ok := interactiveSessionInWorkspace(k, key); ok {
+				state.mu.Lock()
+				if state.workspaceDir != "" {
+					dirs[state.workspaceDir] = true
 				}
+				state.mu.Unlock()
 			}
 		}
+		e.interactiveMu.Unlock()
 	}
-	// 19:53 a progress line read 「做到哪：NO_REPLY」: a silent-reply marker is not progress.
-	if t := firstPlainLine(stripSilentReply(text)); t != "" {
-		return t, at
-	}
-	if s := plainToolStep(step); s != "" {
-		return s, at
-	}
-	return "", at
+	return dirs
 }
 
-// lastWords: the latest text and tool step of each interactive session (key as in the turn journal),
-// kept after its turn ends — and across restarts, in last-words.json next to the journal — so the
-// periodic progress still says what the workspace last did (#2503 19:13: the first line after a
-// restart read 「工作区还没说话」 again). One store per journal file (each engine has its own).
-type sessionWords struct {
-	Text string    `json:"text,omitempty"`
-	Step string    `json:"step,omitempty"`
-	At   time.Time `json:"at"`
-}
-
-type lastWordsStore struct {
-	mu     sync.Mutex
-	path   string
-	m      map[string]sessionWords
-	loaded bool
-	saved  time.Time
-}
-
-var lastWordsStores sync.Map // last-words.json path -> *lastWordsStore
-
-func lastWordsFor(journalPath string) *lastWordsStore {
-	if journalPath == "" {
-		return nil
+// lastBranchPush: the latest push from the repository at dir to its upstream — the branch, the
+// pushed commit's subject and when (the push, not the commit). Empty when dir has none.
+func lastBranchPush(ctx context.Context, dir string) (branch, subject string, at time.Time) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	path := filepath.Join(filepath.Dir(journalPath), "last-words.json")
-	v, _ := lastWordsStores.LoadOrStore(path, &lastWordsStore{path: path, m: map[string]sessionWords{}})
-	return v.(*lastWordsStore)
-}
-
-func (s *lastWordsStore) loadLocked() {
-	if s.loaded {
-		return
-	}
-	s.loaded = true
-	if data, err := os.ReadFile(s.path); err == nil {
-		_ = json.Unmarshal(data, &s.m)
-	}
-	if s.m == nil {
-		s.m = map[string]sessionWords{}
-	}
-}
-
-// mergeDiskLocked takes the newer words from the file: the watch and the workspace's turns can
-// run in different processes (an overlapped restart keeps the old one finishing its turns).
-func (s *lastWordsStore) mergeDiskLocked() {
-	data, err := os.ReadFile(s.path)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "reflog", "show", "@{upstream}", "--grep-reflog=^update by push$", "-1", "--date=unix", "--format=%gD%x09%s").Output()
 	if err != nil {
-		return
+		return "", "", time.Time{}
 	}
-	var disk map[string]sessionWords
-	if json.Unmarshal(data, &disk) != nil {
-		return
+	ref, subject, _ := strings.Cut(strings.TrimSpace(string(out)), "\t")
+	name, stamp, ok := strings.Cut(ref, "@{")
+	if !ok {
+		return "", "", time.Time{}
 	}
-	for k, w := range disk {
-		if w.At.After(s.m[k].At) {
-			s.m[k] = w
-		}
+	sec, err := strconv.ParseInt(strings.TrimSuffix(stamp, "}"), 10, 64)
+	if err != nil {
+		return "", "", time.Time{}
 	}
+	name = strings.TrimPrefix(name, "refs/remotes/")
+	if _, b, ok := strings.Cut(name, "/"); ok {
+		name = b
+	}
+	return name, firstPlainLine(subject), time.Unix(sec, 0)
 }
 
-// remember records the words of session key; the file is written at most once per
-// turnJournalProgressSave (the journal's own progress throttle).
-func (s *lastWordsStore) remember(key, text, step string, at time.Time) {
-	text = stripSilentReply(text) // a NO_REPLY turn keeps what the session said before
-	if s == nil || key == "" || text == "" && step == "" {
+// taskPosts: the newest post each workspace (by chat key) and each board item put into its task's
+// post (taskPoster), with when — the 「任务帖最新一条」 of the progress line.
+var taskPosts = struct {
+	sync.Mutex
+	m map[string]sessionWords
+}{m: map[string]sessionWords{}}
+
+func noteTaskPost(key, text string) {
+	if key == "" || strings.TrimSpace(text) == "" {
 		return
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.loadLocked()
-	if text == "" {
-		text = s.m[key].Text // a new turn that only ran tools so far: keep what the session last said
-	}
-	s.m[key] = sessionWords{text, step, at}
-	if at.Sub(s.saved) < turnJournalProgressSave {
-		return
-	}
-	s.saved = at
-	s.mergeDiskLocked() // never write back over newer words another process saved
-	if data, err := json.Marshal(s.m); err == nil {
-		if err := AtomicWriteFile(s.path, data, 0o600); err != nil {
-			slog.Debug("last words: save failed", "path", s.path, "error", err)
-		}
-	}
+	taskPosts.Lock()
+	taskPosts.m[key] = sessionWords{Text: firstPlainLine(text), At: time.Now()}
+	taskPosts.Unlock()
 }
 
-// in: the newest remembered words of any session of workspace key.
-func (s *lastWordsStore) in(key string) (text, step string, at time.Time) {
-	if s == nil {
-		return
+func taskPostBoardKey(hid int) string { return fmt.Sprintf("board:%d", hid) }
+
+// taskPostLatest: the newer of what workspace key and board item hid last posted.
+func taskPostLatest(key string, hid int) (string, time.Time) {
+	taskPosts.Lock()
+	defer taskPosts.Unlock()
+	a, b := taskPosts.m[key], taskPosts.m[taskPostBoardKey(hid)]
+	if b.At.After(a.At) {
+		a = b
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.loadLocked()
-	s.mergeDiskLocked()
-	for k, w := range s.m {
-		if _, ok := interactiveSessionInWorkspace(k, key); ok && w.At.After(at) {
-			text, step, at = w.Text, w.Step, w.At
-		}
-	}
-	return text, step, at
+	return a.Text, a.At
+}
+
+type sessionWords struct {
+	Text string
+	At   time.Time
 }
 
 // firstPlainLine: the first non-empty line of s, whitespace collapsed, escapes and control
@@ -272,29 +270,6 @@ func firstPlainLine(s string) string {
 		}
 	}
 	return ""
-}
-
-// plainToolStep: a journal tool step（「Bash cd ~/…」「Read {…}」）said plainly, without the command.
-func plainToolStep(step string) string {
-	tool, _, _ := strings.Cut(strings.TrimSpace(step), " ")
-	if tool == "" {
-		return ""
-	}
-	switch strings.ToLower(tool) {
-	case "bash", "run_command", "shell", "exec_command":
-		return "在跑命令"
-	case "read", "read_file", "view_file":
-		return "在读文件"
-	case "edit", "write", "multiedit", "write_file", "replace_file_content", "apply_patch":
-		return "在改文件"
-	case "grep", "glob", "grep_search", "find_by_name", "list_dir":
-		return "在搜代码"
-	case "agent", "task":
-		return "在派子任务"
-	case "websearch", "webfetch", "search_web", "read_url_content":
-		return "在查网页"
-	}
-	return "在用工具 " + tool
 }
 
 // The restart event: a resumed workspace turn tells its task's owner chat at once, every time.
@@ -326,36 +301,11 @@ func notifyResumeOwnerChat(e *Engine, en TurnJournalEntry) {
 		name = "工作区"
 	}
 	msg := fmt.Sprintf("🔁 #%d 被桥重启打断了一轮（%s），已自动接着做", h.Board, name)
-	if !chatProgressOn(e.dataDir) {
-		slog.Info("turn resume: owner chat notice held (off)", "board", h.Board, "workspace", key)
-		return
-	}
-	if err := newHandoffWatch(e).sendOwner(p, h, msg); err != nil {
+	if err := newHandoffWatch(e).sendProgress(p, h, msg); err != nil {
 		slog.Warn("turn resume: owner chat notice failed", "board", h.Board, "workspace", key, "error", err)
 		return
 	}
 	slog.Info("turn resume: owner chat told of the restart", "board", h.Board, "workspace", key)
-}
-
-// chatProgressOn: the progress posts of this file go to the chats only while the file
-// <data dir>/team-watch-progress.on exists. User 12-07 19:23「其他进展报告都暂停，纯浪费」「修好再开」:
-// off by default; while off the line that would have gone out is logged (held), so it can be read
-// before turning it on (touch the file; rm it to stop again, no restart).
-func chatProgressOn(dataDir string) bool {
-	if dataDir == "" {
-		return false
-	}
-	_, err := os.Stat(filepath.Join(dataDir, "team-watch-progress.on"))
-	return err == nil
-}
-
-// isToolStepOnly: text is only a plainToolStep phrase (「在读文件」), not the workspace's own words.
-func isToolStepOnly(text string) bool {
-	switch text {
-	case "在跑命令", "在读文件", "在改文件", "在搜代码", "在派子任务", "在查网页":
-		return true
-	}
-	return strings.HasPrefix(text, "在用工具 ")
 }
 
 var progressLastMu sync.Mutex
@@ -390,14 +340,4 @@ func progressNewWords(dataDir string, board int, on bool, text string) bool {
 		}
 	}
 	return true
-}
-
-// hasCJK: text has at least one Chinese character.
-func hasCJK(text string) bool {
-	for _, r := range text {
-		if r >= 0x4e00 && r <= 0x9fff {
-			return true
-		}
-	}
-	return false
 }

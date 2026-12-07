@@ -2242,6 +2242,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	// two-hour rhythm while nobody answers, in one place instead of each role's script.
 	engine.SetProactiveOutbox(cfg.Proactive.Enabled != nil && *cfg.Proactive.Enabled,
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
+	engine.SetProactiveProgress(cfg.Proactive.Progress != nil && *cfg.Proactive.Progress) // #2524
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
