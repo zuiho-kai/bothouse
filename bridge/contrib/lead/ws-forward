@@ -61,7 +61,7 @@ def wake_prompt(path: str, summary: str, interrupt: bool = False, ids=(), new_wo
     """叫醒提示直接带这次转的原文，不让工作区去文件里找（找错节读到旧的「接着做」，见 board.append_forward）。"""
     text = summary if len(summary) <= PROMPT_MAX else summary[:PROMPT_MAX] + f"…（全文见 {path}「转交结果」节最新一条）"
     # 新原话到了要当场回一句（#2303 用户 17:44）：ws-up 一条就记进任务板 progress_at，5 分钟后 _ack.py 查，没回就催
-    ACK_ASK = ("5 分钟内用 ws-up \"按新原话改了：<改了哪步计划、哪些旧的不做了；不用改就说为什么>\" 回一句"
+    ACK_ASK = ("5 分钟内用 ws-up \"按新原话改了：<新话改了哪一点、前面哪几句还管着这件活；不用改就说为什么>\" 回一句"
                "（不用 --report），没回看门会催")
     hit = paused_hit(path, ids)
     if hit:
@@ -71,11 +71,11 @@ def wake_prompt(path: str, summary: str, interrupt: bool = False, ids=(), new_wo
         return (f"主频道转来一条话，这件活已暂停（#{hit['id']}）：停手，不要再起后台命令，正在跑的停掉，"
                 f"别按交接里更早的话接着做。原文：{text}")
     if interrupt:
-        return (f"打断：用户改了要求（已插进 {path} 顶部「用户原话」节、标了目标已改）。先停下按旧要求做的部分，"
-                f"正在跑的旧命令该停就停，对照新原话改计划，{ACK_ASK}：{text}")
+        return (f"打断：用户改了要求（已插进 {path} 「用户原话」节，和前面各句一起算）。先停下和新话冲突的部分，"
+                f"正在跑的旧命令该停就停，把节里全部原话合起来改计划，{ACK_ASK}：{text}")
     # 用户 11-24 批：后面再纠正时只把新原话追加给工作区，主角色的话照样只作参考（原先是「按这条做」）
     if new_words:  # 转话引了用户新原话（已提到交接顶部）：同样要当场对照改计划、回一句（#2303）
-        return f"主频道转来用户新原话（已插进 {path} 顶部「用户原话」节、标了目标已改），用户原话是准绳，主角色的话只作参考；{ACK_ASK}：\n{text}"
+        return f"主频道转来用户新原话（已接进 {path}「用户原话」节，和前面各句一起算），用户原话是准绳，主角色的话只作参考；{ACK_ASK}：\n{text}"
     return f"主频道转来一条话（已记进 {path}「转交结果」节），用户原话是准绳，主角色的话只作参考：\n{text}"
 
 

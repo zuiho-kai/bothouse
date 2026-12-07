@@ -47,8 +47,8 @@ def due(nid, since, ws):
 
 def nag_prompt(nid, path):
     return (f"看门：用户新原话转到 #{nid} 已经 {DELAY.rstrip('m')} 分钟，你还没回按新原话改了什么。"
-            f"先读 {path} 顶部「用户原话」节标了「新原话」的几条，对照改计划，马上用 "
-            f"ws-up --notes {path} \"按新原话改了：<改了哪步、哪些旧的不做了>\" 回一句，再接着做。")
+            f"先读 {path}「用户原话」节全部原话（后来说的和前面各句一起算），合起来改计划，马上用 "
+            f"ws-up --notes {path} \"按新原话改了：<新话改了哪一点、前面哪几句还管着>\" 回一句，再接着做。")
 
 
 def check(nid, since, ws, project, path):
