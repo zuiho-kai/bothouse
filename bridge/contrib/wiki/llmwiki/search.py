@@ -229,11 +229,31 @@ def _bm25_scores(bdata, clauses):
     return sc
 
 
+_PIN = re.compile(r"用户[^。\n]{0,12}(?:定|原话)|定案|常驻")  # 同 gate wiki_search._PIN：用户定/原话/定案行不算「今天测出的结果」
+_DATE = re.compile(r"(?<![\d-])(?:(20\d\d)-)?(1[0-2]|0?[1-9])-([0-2]?\d|3[01])(?![\d-])")
+
+
+def lead_age(line, today=None):
+    """行里第一个日期离今天几天（代表行看这行是哪天写的，不取行里提到的最晚日期）。"""
+    today = today or datetime.date.today()
+    for y, m, d in _DATE.findall(line):
+        try:
+            t = datetime.date(int(y) if y else today.year, int(m), int(d))
+        except ValueError:
+            continue
+        if not y and t > today:
+            t = t.replace(year=t.year - 1)
+        a = (today - t).days
+        if a >= 0:
+            return a
+    return None
+
+
 class Index:
     def __init__(self, root=WIKI, scored=False, today=None):
         self.root = Path(root)
         self.scored = bool(scored and forum_scores)
-        self.lines, self.desc, self.weight = [], {}, []
+        self.lines, self.desc, self.weight, self.sec = [], {}, [], []
         self._by_page = collections.defaultdict(list)
         self._name_to_rel = {}
         page_meta, page_doc = {}, {}
@@ -272,6 +292,7 @@ class Index:
                     idx_i = len(self.lines)
                     self.lines.append((rel, k + 1, txt[k], toks(txt[k])))
                     self._by_page[rel].append(idx_i)
+                    self.sec.append(sec)
                     old = sec in OLD_HEADS or OLD_LINE.search(txt[k]) or catalog_page or _CATALOG.match(txt[k])
                     w = OLD_BOOST if old else NOW_BOOST if sec in NOW_HEADS else 1.0
                     # ⑥ 日期新的在前（12-08，用户「记忆推送测试…一直推1126的」）：同一件事新旧多条时，行里写的日期越旧乘得越小，
@@ -352,6 +373,24 @@ class Index:
         """Top k lines as (path relative to the wiki, 1-based line number, line text)."""
         return [self.lines[i][:3] for i in self.rank(query, k)]
 
+    def now_rep(self, rel, lsc):
+        """这页「现状/关键事实」节里日期最新、且和这轮最相关的一行（页→段两级召回的第二级）。
+        「用户定/原话/定案」行和纯跳转行不算：最新那天里实测的那一行才是今天的结果（#2542）。"""
+        cand = []
+        for i in self._by_page.get(rel, ()):
+            if self.sec[i] not in NOW_HEADS:
+                continue
+            line = self.lines[i][2]
+            if line.lstrip().startswith("#") or _JUMP.search(line) or _PIN.search(line):
+                continue
+            a = lead_age(line)
+            if a is not None:
+                cand.append((a, i))
+        if not cand:
+            return None
+        newest = min(a for a, _ in cand)
+        return max((i for a, i in cand if a == newest), key=lambda i: lsc.get(i, 0.0))
+
     def search_pages(self, query, k=TOP):
         """Show the best line per page family, with its count and other matching pages.
         两级召回（页元信息+整页 BM25 → 页内选最新/相关行 + wiki 双链一跳），再按页族折叠。"""
@@ -388,6 +427,13 @@ class Index:
                 page_lines[rel] = [self.lines[i][:3] for hit, _, i in scored_rows if not has_hit or hit]
                 if not page_lines[rel]:
                     page_lines[rel] = [self.lines[scored_rows[0][2]][:3]]
+                # 整页的匹配强过任何单行（p >= bl）= 这页就是在讲这个题：代表行换成「现状/关键事实」里最新的结果行，
+                # 不让 12-06 的旧口径行占着代表位（#2542，用户「今天才测，结果一直推 1126 的」）。
+                if p >= bl:
+                    j = self.now_rep(rel, lsc)
+                    if j is not None:
+                        page_lines[rel] = [self.lines[j][:3]] + [r for r in page_lines[rel]
+                                                               if (r[0], r[1]) != (self.lines[j][0], self.lines[j][1])]
         # wiki 双链一跳扩展：前 10 页代表行中指向的页面一跳拉入候选
         for rel in sorted(comb, key=lambda r: -comb[r])[:TOP]:
             if not page_lines.get(rel):
