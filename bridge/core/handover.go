@@ -163,9 +163,9 @@ func (r *Retirement) sessionsBusy() bool {
 	return false
 }
 
-// Wait publishes the busy chats until none is left (or max passed) and returns how many were
-// still busy at the end (0: every turn ended by itself).
-func (r *Retirement) Wait(max time.Duration) int {
+// Wait publishes the busy chats until none is left — no time limit: a running turn is never cut
+// by an install (#2481) — or until Abort (the service is stopped); returns how many were still busy.
+func (r *Retirement) Wait() int {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	last := ""
@@ -184,10 +184,6 @@ func (r *Retirement) Wait(max time.Duration) int {
 		}
 		if r.abort.Load() {
 			slog.Warn("handover: stop requested while retiring; stopping the turns still running", "busy", len(busy), "keys", text)
-			return len(busy)
-		}
-		if time.Since(r.since) > max {
-			slog.Warn("handover: turns still running at the limit; stopping them (the new process resumes them)", "busy", len(busy), "keys", text)
 			return len(busy)
 		}
 		<-tick.C

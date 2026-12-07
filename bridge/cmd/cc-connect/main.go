@@ -1054,7 +1054,7 @@ func runMain() {
 			<-sigCh
 			r.Abort()
 		}()
-		left := r.Wait(retireMaxWait)
+		left := r.Wait()
 		for _, e := range runningEngines {
 			if err := e.Stop(); err != nil {
 				slog.Error("shutdown error", "error", err)
@@ -1132,10 +1132,6 @@ func runMain() {
 
 	slog.Info("bye")
 }
-
-// retireMaxWait: a retired worker stops the turns still running after this long (the new worker
-// resumes them). Same as the oldest turn a restart still resumes (core turnResumeMaxAge).
-const retireMaxWait = 2 * time.Hour
 
 // errSkipProject: buildProject left the project out (all its platforms are disabled, its agent CLI is not installed, or its multi-workspace base_dir could not be
 // created). Startup goes on without it, as it always did.
