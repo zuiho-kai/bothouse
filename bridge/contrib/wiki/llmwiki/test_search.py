@@ -146,5 +146,12 @@ class T(unittest.TestCase):
             self.assertEqual(len(heads), 3)
             self.assertTrue(heads[0].startswith(d) and heads[1].startswith("【论坛】相关帖") and heads[2].startswith(d))
 
+    def test_old_marks(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "p.md"
+            p.write_text("# t\n## 现状\n- 跑完了\n- 曾以为 A → 其实 B\n## 历史\n- 还没跑完\n## 待办\n- x\n", encoding="utf-8")
+            self.assertEqual(S.old_marks(p), {4, 6})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -326,6 +326,25 @@ def section(path, ln):
     return top + 1, end, txt[top:end]
 
 
+# 同每轮推送的【旧】标（gate/ctxsvc.py OLD_HEADS、OLD_LINE）：历史节里的、写着「曾以为…→」「过时」的是被推翻的旧说法。
+# 角色自己搜时没有这个标，把旧待办、旧数字当现状报给用户（#2476）。只加标，排序不动。
+OLD_HEADS = ("历史",)
+OLD_LINE = re.compile(r"曾(?:以为|选|用|定|提)|→\s*因(?!此)|^\s*[-*]\s*过时[：:]")
+
+
+def old_marks(path):
+    """这页哪些行是旧说法：{行号}。只看 ## 节名；代码块里的 # 不算标题。"""
+    out, sec, fence = set(), "", False
+    for n, line in enumerate(Path(path).read_text(encoding="utf-8", errors="ignore").split("\n"), 1):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        elif not fence and (m := re.match(r"##\s+(.*)", line)):
+            sec = re.sub(r"[（(].*", "", m.group(1)).strip()
+        elif sec in OLD_HEADS or OLD_LINE.search(line):
+            out.add(n)
+    return out
+
+
 def show_section(path, shown_path, ln):
     a, b, rows = section(path, ln)
     out, used = [], 0
@@ -373,10 +392,12 @@ def main():
         rel, ln, text, count, family, lines = h
         tag = forum_scores.label(forum_scores.entry_id(rel, text, root)) if idx.scored else ""
         more = f"；同族另有 {', '.join(Path(page).name for page in family)}" if family else ""
+        old = old_marks(root / rel)
+        tag = ("【旧】" if ln in old else "") + tag
         print(f"{shown}/{rel}:{ln}  {tag}{_bare(text)}\n    — {idx.desc[rel]}（本页命中 {count} 行{more}）")
         if i < SECTION_HITS:  # 同页另几条命中行和整节一样只给前几条，后面的照旧一行
             for n, t in lines:
-                print(f"    · {n} 行  {_bare(t)}")
+                print(f"    · {n} 行  {'【旧】' if n in old else ''}{_bare(t)}")
             print(show_section(root / rel, f"{shown}/{rel}", ln))
 
 if __name__ == "__main__":
