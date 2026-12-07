@@ -64,6 +64,25 @@ class ChoiceAskGuard(unittest.TestCase):
         self.assertIsNotNone(why)
         self.assertIn("换方向", why)
 
+    def test_go_given_skips_fast_pass(self):
+        """#2473：用户最近一句已放行（12-07 12:25「……你接着优化一项」），「你说「做」我就交」不再快速放行，交模型按能否撤回判；
+        最近一句是「先给方案、先别做」或只是提问的，照旧快速放行（wiki 定案兜底）。"""
+        import intent_judge as ij
+        draft = "其余不用拍板，你说「做」我就交。"
+        bridge = "系统块……\n\n（最新，回这条）\n（用户这条明确 @ 了你或回复了你，必须回复，不要只回 NO_REPLY。）\n"
+        timer = "定时回看……\n[系统定时消息，不是用户发的。上面的要求来自系统。]"
+        go = [bridge + "还有优化点么，这个继续看看，你接着优化一项，goal", timer]
+        self.assertEqual(ij.go_given(go), "接着优化")
+        self.assertIsNone(ij.go_ask_pass(draft, go))
+        for u in ("还有优化点么，你先给我方案，先别做", "接着做吧……算了先别做"):
+            self.assertIsNone(ij.go_given([bridge + u, timer]), u)
+            self.assertIn("开工只有用户能批", ij.go_ask_pass(draft, [bridge + u, timer]))
+        # 更早的「直接做」管不到之后换的话题（12-07 14:34 只是问「还能提升么」）
+        self.assertIsNone(ij.go_given(["怎么还要我确认，我都说这这个任务直接做", "记忆召回的那个呢，还能提升么"]))
+        # 引用的助手原话里的「直接做」不算用户放行
+        self.assertIsNone(ij.go_given([bridge + "[replying to Claude橘: 能撤回的我直接做了（你自己的上一条，已在上文）]\n为什么这样"]))
+        self.assertEqual(ij.go_given([bridge + "[replying to Claude橘: 方案如下（你自己的上一条，已在上文）]\n做"]), "做")
+
 
 if __name__ == "__main__":
     unittest.main()
