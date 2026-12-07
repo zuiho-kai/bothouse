@@ -942,16 +942,32 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         else:
             wait = None if getattr(_deadline, "at", None) is None else _rerank_wait()
             got = [idx.lines[i][:3] for i in _timed("vec" + sfx, vector.rank, idx, root, q, need or q, n, wait)]
+        base = got[:n]  # 关键词名次的前 n 行；代表行另算，不占这 n 个名额（#2552）
+        base_keys, reps, out, seen = {(h[0], h[1]) for h in base}, set(), [], set()
         try:  # 把这页今天/昨天的结果行插到页首行后面，给后面的必判/换页首用（#2542）
-            got = _timed("rep" + sfx, idx.add_reps, q, got)
+            for h in _timed("rep" + sfx, idx.add_reps, q, base):
+                k = (h[0], h[1])
+                if k in seen:  # 已在名单里的行不再插一遍，免得重复行顶掉队尾
+                    continue
+                seen.add(k)
+                out.append(h)
+                if k not in base_keys:
+                    reps.add(k)
+            got = out
         except Exception:
-            pass
-        return got[:n]
+            got = base
+        return base, got, reps
     top = CE_POOL if CE_URL else search.TOP  # 开了精排：多拿候选给它重排
+    # #2552：原来 find 把这页代表行插进候选后又 [:n]，插进来的行会把关键词第 n 名挤掉（9319 那类：在 20 条内却被挤出去）。
+    # 现在代表行只加不减：前 n 名的原候选一个不少，代表行跟在它那页第一行后面。
     if skip:  # 多取一些，跳掉的行由后面的补上（名额不放宽）
-        hits = [h for h in _timed("recall" + sfx, find, top * 3) if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
+        base, found, reps = _timed("recall" + sfx, find, top * 3)
+        core = [h for h in base if is_item(h[2]) and not in_prompt(h[2], skip)][:top]
+        core_keys, pages = {(h[0], h[1]) for h in core}, {h[0] for h in core}
+        hits = [h for h in found if (h[0], h[1]) in core_keys or ((h[0], h[1]) in reps and h[0] in pages)]
     else:
-        hits = [h for h in _timed("recall" + sfx, find, top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
+        base, found, reps = _timed("recall" + sfx, find, top * (1 if CE_URL else 2 if key else 1))  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
+        hits = [h for h in found if is_item(h[2])]
     heads = idx.heads() if hasattr(idx, "heads") else {}
     sc0, _ = idx.scores(q) if hasattr(idx, "scores") else ({}, set())
     fresh = {}
