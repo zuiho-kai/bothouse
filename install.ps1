@@ -154,6 +154,8 @@ function Install-Bothouse {
       Write-Host "Installed: $winTarget (app window)"
     } catch {
       Write-Warning "app window not installed ($($_.Exception.Message)); bothouse opens its pages in the browser instead."
+      # a failed `gh release download` above leaves a non-zero exit code; the install itself succeeded
+      $global:LASTEXITCODE = 0
     }
 
     # 4. PATH: add the folder to the user PATH (new windows) and to this window's PATH.
