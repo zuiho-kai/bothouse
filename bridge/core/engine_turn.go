@@ -89,7 +89,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 
 	// #2481: the bridge is draining for a restart; the next process runs this turn.
-	if e.holdMessageForRestart(msg, interactiveKey, workspaceDir, session) {
+	if holdMessageForRestart(e, msg, interactiveKey, workspaceDir, session) {
 		return
 	}
 	// All interactive ingress paths own the session lock here, including

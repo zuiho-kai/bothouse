@@ -43,11 +43,9 @@ func ClearRestartDrain(dataDir string) {
 	}
 }
 
-func (e *Engine) restartDraining() bool { return restartDrainActive(e.dataDir) }
-
 // holdForRestart writes messages that would start a turn while the bridge drains as one held
 // journal entry per chat (appended to when more arrive); the next process runs them.
-func (e *Engine) holdForRestart(base TurnJournalEntry, msgs, ids []string) bool {
+func holdForRestart(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
 	j := e.turnJournalStore()
 	if j == nil || len(msgs) == 0 {
 		return false
@@ -64,8 +62,8 @@ func (e *Engine) holdForRestart(base TurnJournalEntry, msgs, ids []string) bool 
 
 // holdMessageForRestart holds msg instead of starting its turn. Input turns (a caller waits on
 // them) and relays (another bot waits) still run.
-func (e *Engine) holdMessageForRestart(msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
-	if msg == nil || msg.inputTurn != nil || !e.restartDraining() {
+func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
+	if msg == nil || msg.inputTurn != nil || !restartDrainActive(e.dataDir) {
 		return false
 	}
 	trigger := turnTriggerOf(msg)
@@ -81,11 +79,11 @@ func (e *Engine) holdMessageForRestart(msg *Message, interactiveKey, workspaceDi
 	if msg.MessageID != "" {
 		ids = []string{msg.MessageID}
 	}
-	return e.holdForRestart(en, []string{msg.Content}, ids)
+	return holdForRestart(e, en, []string{msg.Content}, ids)
 }
 
 // holdQueuedForRestart holds the messages queued behind a turn that just ended.
-func (e *Engine) holdQueuedForRestart(queued []queuedMessage, interactiveKey, workspaceDir string) {
+func holdQueuedForRestart(e *Engine, queued []queuedMessage, interactiveKey, workspaceDir string) {
 	if len(queued) == 0 {
 		return
 	}
@@ -108,7 +106,7 @@ func (e *Engine) holdQueuedForRestart(queued []queuedMessage, interactiveKey, wo
 		}
 		msgs = append(msgs, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked))
 	}
-	if !e.holdForRestart(en, msgs, ids) {
+	if !holdForRestart(e, en, msgs, ids) {
 		slog.Error("restart drain: queued messages could not be held; they are lost", "key", interactiveKey, "count", len(msgs))
 	}
 }
