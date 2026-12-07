@@ -172,6 +172,21 @@ func (e *Engine) recordReplyTask(p Platform, rc any, board int) any {
 	return r.RecordSentMessages(rc, func(id string) { e.noteReplyTask(id, board) })
 }
 
+// recordTurnReplyTask ties what a turn posts to the work its message msgID is about; before is
+// the work msgID was tied to when the turn started. Sure only when that is the same one work and
+// the turn handed over no other; else a free chat reply (Talk), when there is any work at all.
+func recordTurnReplyTask(e *Engine, p Platform, rc any, msgID string, before int) any {
+	b, unsure := replyTaskLookup(e, msgID)
+	switch {
+	case b <= 0:
+		return rc
+	case b == before && !unsure:
+		return e.recordReplyTask(p, rc, b)
+	default:
+		return recordTalkReplyTask(e, p, rc, b)
+	}
+}
+
 // recordTalkReplyTask is recordReplyTask for a bot's free chat reply (replyTaskEntry.Talk).
 func recordTalkReplyTask(e *Engine, p Platform, rc any, board int) any {
 	r, ok := p.(SentMessageRecorder)

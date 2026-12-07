@@ -95,9 +95,9 @@ func TestHandoffTurnMessagesBelongToTask(t *testing.T) {
 
 // #2386 (12-05 16:15): 彩虹猫, not the lead, handed #2346 to a workspace from her channel. The user
 // asked 「什么进度」 in reply to the task's message, she answered, and the user replied to her answer
-// with a new request. That answer is tied to the work (chain) as a free chat reply; since #2513 a
-// reply to it is not forwarded on its own (her engine, the dispatcher, judges with the work's
-// background). The lead's engine does not forward it either.
+// with a new request. That answer belongs to the work (chain: her turn's message was already about
+// it and the turn handed nothing else over), and her engine — the dispatcher, not the lead — hands
+// the reply to the workspace. The lead's engine does not forward it twice.
 func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	newEngine := func(name string, isLead bool) (*Engine, *replyRecPlatform, string, string) {
 		p := &replyRecPlatform{exitTestPlatform: &exitTestPlatform{inputTestPlatform: inputTestPlatform{stubPlatformEngine: stubPlatformEngine{n: "discord"}}}}
@@ -138,7 +138,7 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	if ask.Reference.task == nil || ask.Reference.task.board != 7 {
 		t.Fatalf("reply to the task message not tied: %+v", ask.Reference.task)
 	}
-	rc := recordTalkReplyTask(e, p, "chat1", e.replyTaskBoard(ask.MessageID))
+	rc := recordTurnReplyTask(e, p, "chat1", ask.MessageID, e.replyTaskBoard(ask.MessageID))
 	if err := p.Send(context.Background(), rc, "正在真机上跑着"); err != nil {
 		t.Fatal(err)
 	}
@@ -146,23 +146,17 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 		t.Fatalf("her progress answer tied to board %d, want 7", got)
 	}
 
-	// The user replies to her answer. It is a free chat reply that may speak of other work too
-	// (#2513), so it is not handed over on its own: she gets the work's background and judges.
+	// The user replies to her answer: handed to the workspace by her engine.
 	_ = os.Remove(args)
 	m := &Message{Platform: "discord", ChannelID: "chat1", MessageID: "u-new", UserName: "瑞凤", Content: "第二十题特征是什么，sub定位一下",
 		Reference: &MessageReference{ID: "sent-1"}}
 	e.noteReplyTaskOf(m)
 	e.forwardReplyToWorkspace(p, m)
-	if _, err := os.Stat(args); err == nil {
-		t.Fatal("a reply to a free chat answer was forwarded on a guess")
+	raw, _ := os.ReadFile(args)
+	want := []string{"--interrupt", "--notes", where, replyForwardPrefix + "第二十题特征是什么，sub定位一下"}
+	if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("ws-forward args = %q, want %q", got, want)
 	}
-	if m.Reference.task == nil || m.Reference.task.board != 7 || !m.Reference.task.unsure {
-		t.Fatalf("reply to her answer: %+v", m.Reference.task)
-	}
-	if text := e.replyTaskText(m.Reference.task, ""); !strings.Contains(text, "没有自动转给工作区") || !strings.Contains(text, "ws-forward") {
-		t.Fatalf("background = %q", text)
-	}
-	_ = where
 
 	// The lead's engine sees the same message but the work is not its own: no second forward.
 	l, lp, _, largs := newEngine("jingyu", true)
@@ -212,11 +206,12 @@ func TestReplyToMixedLeadAnswerNotForwarded(t *testing.T) {
 
 	// 17:53 turn: the user's message handed #2505 over (noteTurnHandoffs), then the turn's answer
 	// is recorded the way composeTurnResult does it.
+	before := e.replyTaskBoard("1579420636546203720") // 0: a new message, not a reply to any work
 	e.noteTurnHandoffs("discord:1566735536247537724:727153614614822942", []string{"1579420636546203720"}, time.Now().Add(-7*time.Minute))
 	if got := e.replyTaskBoard("1579420636546203720"); got != 2505 {
 		t.Fatalf("17:53 message tied to %d", got)
 	}
-	rc := recordTalkReplyTask(e, p, "1566735536247537724", e.replyTaskBoard("1579420636546203720"))
+	rc := recordTurnReplyTask(e, p, "1566735536247537724", "1579420636546203720", before)
 	if err := p.Send(context.Background(), rc, "**现象**：你的话明明会传给工作区…**要你做的**：方案这头…你回个「对」或者改一句，我马上派。"); err != nil {
 		t.Fatal(err)
 	}
