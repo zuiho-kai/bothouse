@@ -273,7 +273,6 @@ export async function apply(ctx, rawConfig) {
       if (hooks.check) hooks.check().then(l => hub.setLogin(m.id, l[AGENT_TYPES[m.cli]] === 'logged_in' ? undefined : '发消息叫它时会自动打开登录页，在浏览器里确认账号就行')).catch(() => {});
       else hub.setLogin(m.id, items.find(i => i.member === m.id)?.hint);
     }
-    autoLead();
   };
   // #1797: someone called a member whose role is not connected: apply again (starts a stopped bridge, picks up
   // a key saved since) and say in the channel what is missing; the card's 重试 sends the message again.
@@ -300,17 +299,7 @@ export async function apply(ctx, rawConfig) {
     if (logins[AGENT_TYPES[m.cli]] === 'not_logged_in') return false;
     hub.setLogin(m.id, undefined);
     bridge.sync();
-    autoLead();
     return true;
-  };
-  // #2282 (#2278 设计一·主角色): a primary role the install picked (auto) follows the first member that can answer
-  // (not 需登录), in member order; one the user picked stays while it exists. Removed → the next usable one.
-  const autoLead = () => {
-    const next = nextAutoLead(hub, leadState);
-    if (next === undefined) return;
-    leadState.set(next.id, next.name, { auto: true });
-    bridge.sync();
-    hub.emit({ type: 'lead', lead_id: next.id, effective_lead_id: hub.primaryMember()?.id ?? null });
   };
   // #2282 (#2278 设计一·检测常驻): a CLI installed since is added as a member (as the first start's seedDefaults
   // does), except one whose member the user removed. Used at every start and by the page's 重新检测.
@@ -865,7 +854,6 @@ export async function apply(ctx, rawConfig) {
         if (result !== 'logged_in') { line = loginLine(room, `${name} 没登录上，可以再点一次「一键登录」。`, line); return; }
         for (const m of store.members()) if (m.cli === cli) hub.setLogin(m.id, undefined);
         bridge.sync();
-        autoLead();
         line = loginLine(room, `${name} 已登录，现在可以 @ 它了。`, line);
       });
       return { started: true };
@@ -979,7 +967,6 @@ export async function apply(ctx, rawConfig) {
       return withBody(req, res, () => {
         roster.remove(decodeURIComponent(mm[1]));
         hub.emit({ type: 'rooms', rooms: store.roomsView() }); // #155: its private chat leaves the list too.
-        autoLead(); // #2282: the primary role removed → the next member that can answer.
         return { ok: true };
       }, false);
     }
@@ -1007,18 +994,6 @@ export async function apply(ctx, rawConfig) {
  * checks the author), attachments and avatars. Everything else (panel, wiki, desk, settings,
  * members, private chats, permission cards, retry, pairing) is the owner's.
  */
-/**
- * #2282: the member a primary role the install picked (auto) moves to: the first member that can answer (not
- * 需登录), in member order. undefined = stay (the user's own pick that still exists, or an auto pick that can answer).
- */
-export function nextAutoLead(hub, leadState) {
-  const cur = hub.members.get(leadState.selected() ?? '');
-  const usable = m => m !== undefined && m.kind !== 'human' && !m.external && !m.login;
-  if (cur !== undefined && cur.kind !== 'human' && !cur.external && (!leadState.auto() || usable(cur))) return undefined;
-  const next = hub.routable().find(usable);
-  return next === undefined || next.id === cur?.id ? undefined : next;
-}
-
 export function guestMay(method, path, hidden) {
   if (method === 'GET' && (path === '/collab' || path === '/collab/api/state' || path === '/collab/api/events')) return true;
   // #2404: the new channel page and its two files, open to whoever may open /collab.
