@@ -994,18 +994,34 @@ def note_stop_blocked(draft, withhold=False, replace=""):
     key, data = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION"), os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR")
     if not key or not data:
         return
+    import shutil
     import socket
+    sock_path = os.path.join(data, "run", "api.sock")
     body = json.dumps({"project": os.environ.get("CC_PROJECT", ""), "session_key": key, "draft": draft,
                        "withhold": bool(withhold), "replace": replace}, ensure_ascii=False).encode()
     try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(3)
-        s.connect(os.path.join(data, "run", "api.sock"))
-        s.sendall(b"POST /stop-blocked HTTP/1.0\r\nHost: bothouse\r\nContent-Type: application/json\r\n"
-                  b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-        s.recv(4096)
-        s.close()
-    except OSError as e:
+        if hasattr(socket, "AF_UNIX"):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(3)
+            s.connect(sock_path)
+            s.sendall(b"POST /stop-blocked HTTP/1.0\r\nHost: bothouse\r\nContent-Type: application/json\r\n"
+                      b"Content-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+            s.recv(4096)
+            s.close()
+        else:
+            curl = shutil.which("curl.exe") or shutil.which("curl") or r"C:\Windows\System32\curl.exe"
+            if not os.path.isfile(curl) and not shutil.which("curl"):
+                raise OSError("Windows AF_UNIX bridge requires curl.exe")
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                [curl, "--unix-socket", sock_path, "-sS", "--max-time", "3",
+                 "-X", "POST", "-H", "Content-Type: application/json",
+                 "--data-binary", "@-", "http://localhost/stop-blocked"],
+                input=body, capture_output=True, timeout=5, creationflags=flags,
+            )
+            if proc.returncode != 0:
+                raise OSError(proc.stderr.decode("utf-8", "replace").strip() or f"curl exited {proc.returncode}")
+    except (OSError, subprocess.SubprocessError) as e:
         sys.stderr.write(f"stop-blocked: bridge not told ({e})\n")
 
 
