@@ -289,6 +289,10 @@ class BgrunTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertIn("退出码 3", calls[0][calls[0].index("--prompt") + 1])
 
+    def test_safe_restart_prints_the_line_bgrun_reads(self):
+        # #2500: a #2481 merge dropped this line from safe-restart once and the skip went dead unnoticed.
+        self.assertIn('ARMED="重启后叫醒已挂上：', (HERE / "safe-restart").read_text())
+
     def test_failure_wakes_at_once(self):
         # A non-zero exit is not held even while another run of the session is still going.
         self.assertEqual(self.run_cli("/bin/sh", "-c", "sleep 2").returncode, 0)
