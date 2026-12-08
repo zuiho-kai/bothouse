@@ -193,19 +193,21 @@ func (s *APIServer) returnDesktopWorkspaceReport(worker *Engine, board int, kind
 	if session == nil || session.CreatedAt.UnixNano() != origin.CreatedAt {
 		return
 	}
-	title := desktopHandoffText(origin.Chinese, "Workspace report for task #%d (submitted for team review)", "任务 #%d 的工作区汇报（已提交团队验收）")
-	if kind == exitKindFailed {
-		title = desktopHandoffText(origin.Chinese, "Workspace reported task #%d failed", "工作区报告任务 #%d 失败")
-	} else if kind == exitKindBatch {
-		title = desktopHandoffText(origin.Chinese, "Workspace update for task #%d", "任务 #%d 的工作区阶段汇报")
-	}
-	reply := fmt.Sprintf(title, board) + "\n\n" + strings.TrimSpace(report)
+	workspaceReport := &desktopWorkspaceReport{Task: board, Kind: kind, Body: report}
+	reply := workspaceReport.summary(origin.Chinese)
+	legacy := workspaceReport.legacyTitle(origin.Chinese) + "\n\n" + strings.TrimSpace(report)
 	session.mu.Lock()
 	duplicate := slices.ContainsFunc(session.History, func(entry HistoryEntry) bool {
-		return entry.Role == "assistant" && entry.Content == reply
+		if entry.WorkspaceReport != nil {
+			previous := entry.WorkspaceReport
+			return previous.Task == board && previous.Kind == kind && strings.TrimSpace(previous.Body) == strings.TrimSpace(report)
+		}
+		return entry.Role == "assistant" && entry.Content == legacy
 	})
 	if !duplicate {
-		session.History = append(session.History, HistoryEntry{Role: "assistant", Content: reply, Timestamp: time.Now()})
+		session.History = append(session.History, HistoryEntry{
+			Role: "assistant", Content: reply, Timestamp: time.Now(), WorkspaceReport: workspaceReport,
+		})
 	}
 	session.mu.Unlock()
 	if duplicate {
@@ -213,6 +215,9 @@ func (s *APIServer) returnDesktopWorkspaceReport(worker *Engine, board int, kind
 	}
 	actor.sessions.Save()
 	if actor.sessions.ActiveSessionID(desktopChatKey) == origin.Session && s.desktopChatEvents != nil {
-		s.desktopChatEvents.publish(RoleEvent{Type: "desktop-reply", RoleKey: "bridge:" + actor.name, SessionKey: desktopChatKey, Text: reply})
+		s.desktopChatEvents.publish(RoleEvent{
+			Type: "desktop-reply", RoleKey: "bridge:" + actor.name, SessionKey: desktopChatKey,
+			Text: reply, WorkspaceReport: true,
+		})
 	}
 }

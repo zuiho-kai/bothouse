@@ -68,6 +68,12 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		if session != nil {
 			id = fmt.Sprintf("%s/%s/%d", e.name, session.ID, session.CreatedAt.UnixNano())
 			history = session.GetHistory(400)
+			for i, entry := range history {
+				if report, chinese := legacyDesktopWorkspaceReport(entry); report != nil {
+					history[i].Content = report.summary(chinese)
+					history[i].WorkspaceReport = report
+				}
+			}
 		}
 		apiJSON(w, http.StatusOK, map[string]any{"ok": true, "conversation_id": id, "history": history})
 		return

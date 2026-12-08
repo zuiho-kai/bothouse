@@ -149,7 +149,12 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, bothouseAdminUrl,
     if (section) {
       if (target === url) return;
       const page = new URL(target);
-      page.searchParams.set('section', section);
+      if (section === 'chat') {
+        const petId = new URL(url).searchParams.get('chatPet');
+        if (petId) page.searchParams.set('chatPet', petId);
+      } else {
+        page.searchParams.set('section', section);
+      }
       target = page.href;
     }
     shell.openExternal(target).catch((error) => {
@@ -166,8 +171,8 @@ function registerIpc({ ipcMain, petWindows, shell, openTarget, bothouseAdminUrl,
   ipcMain.on('pet:open-site', (event, payload) => {
     const url = payload && typeof payload === 'object' ? String(payload.url || '') : '';
     if (!/^https?:[/][/]/.test(url)) return;
-    if (payload.section === 'menu-language' && openTarget === 'standalone') {
-      openSite(url, 'menu-language');
+    if ((payload.section === 'menu-language' || payload.section === 'chat') && openTarget === 'standalone') {
+      openSite(url, payload.section);
       return;
     }
     // bothouse pet run 给出管理页地址时，菜单首项打开 bothouse 管理页。

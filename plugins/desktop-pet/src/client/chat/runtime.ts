@@ -31,6 +31,7 @@ export interface ChatPanelRuntime {
   useRef: <T>(initial: T) => { current: T };
   /** 文案翻译；读取的是宿主当前语言，随语言切换即时生效。 */
   readonly t: ChatTranslate;
+  readonly initialPetId?: string;
   /** 平台 UI 原语；缺失时确认弹窗退化为内联确认条。 */
   readonly ui?: PetChatUi;
 }

@@ -147,15 +147,23 @@ function create(base: string | undefined, token: string | undefined): BothouseBa
     async history(petId, language) {
       const data = (await call('GET', '/chat' + petQuery(petId), undefined, undefined, language)) as {
         conversation_id: string;
-        history: { role: 'user' | 'assistant'; content: string; timestamp: string }[];
+        history: {
+          role: 'user' | 'assistant';
+          content: string;
+          timestamp: string;
+          workspace_report?: { body?: unknown };
+        }[];
       };
       let pendingUserTs: number | undefined;
-      const messages = data.history.map(({ role, content, timestamp }) => {
+      let lastTs = 0;
+      const messages = data.history.map(({ role, content, timestamp, workspace_report }) => {
         // The pet history panel groups each question and answer by timestamp.
-        const entryTs = Date.parse(timestamp);
-        const ts = role === 'assistant' ? (pendingUserTs ?? entryTs) : entryTs;
-        pendingUserTs = role === 'user' ? entryTs : undefined;
-        return { role, content, ts };
+        const entryTs = Math.max(Date.parse(timestamp) || 0, lastTs + 1);
+        const report = workspace_report?.body;
+        const ts = role === 'assistant' && typeof report !== 'string' ? (pendingUserTs ?? entryTs) : entryTs;
+        pendingUserTs = role === 'user' ? ts : undefined;
+        lastTs = ts;
+        return { role, content, ts, ...(typeof report === 'string' ? { workspaceReport: report } : {}) };
       });
       return { id: data.conversation_id, messages };
     },

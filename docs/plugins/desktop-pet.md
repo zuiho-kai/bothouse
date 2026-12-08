@@ -22,7 +22,7 @@ bothouse pet stop     # 关掉
 
 The bound role answers quick questions in the pet chat. When you explicitly ask it to do work that needs a workspace, the bridge checks capacity and access, then sends your request through the team handoff and shows the task number.
 If several team channels are available, reply with a channel key from the pet's list. The pet dispatches the original request after you choose.
-The workspace's report appears in the originating desktop conversation when it is submitted. The normal team review of that report still takes place in the selected team channel.
+The pet shows a short summary with the task number and report status. Choose **View full report** to open the pet's chat, then expand the report in its history. The team reviews the report in the selected team channel.
 The pet shows the answer and approval prompts while keeping thinking text, tool input, and tool output out of the bubble.
 Detailed agent errors go to the bridge logs.
 

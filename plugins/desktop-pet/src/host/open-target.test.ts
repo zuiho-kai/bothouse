@@ -97,9 +97,12 @@ test('the menu language shortcut opens pet preferences when the normal shortcut 
   open({}, { url: 'http://127.0.0.1:3080' });
   open({}, { url: 'http://127.0.0.1:3080', section: 'menu-language' });
   open({}, { url: 'https://example.com', section: 'menu-language' });
+  open({}, { url: 'http://127.0.0.1:3080/?chatPet=second-pet', section: 'chat' });
+  open({}, { url: 'https://example.com/?chatPet=second-pet', section: 'chat' });
   assert.deepEqual(opened, [
     'http://127.0.0.1:9820/',
     'http://127.0.0.1:3080/standalone-ai/?section=menu-language#token=test-only',
+    'http://127.0.0.1:3080/standalone-ai/?chatPet=second-pet#token=test-only',
   ]);
 });
 

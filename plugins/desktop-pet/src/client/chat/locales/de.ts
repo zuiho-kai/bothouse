@@ -46,6 +46,7 @@ export const de: Record<Key, string> = {
   speakFailed: 'Wiedergabe fehlgeschlagen, klicken zum Wiederholen',
   speakPlay: 'Diese Nachricht abspielen',
   speakAction: 'Aktion abspielen: {name}',
+  viewWorkspaceReport: 'Vollständigen Bericht anzeigen',
   imageOpen: 'Zum Vergrößern klicken',
   imageAlt: 'Unterhaltungsbild',
   lightboxDialog: 'Bildvorschau',

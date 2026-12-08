@@ -189,14 +189,16 @@ func TestPetChatErrorLanguage(t *testing.T) {
 
 func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 	var got []string
+	var reportLinks []bool
 	host := &dshPetClient{base: "http://pet", http: &http.Client{Transport: petTestTransport(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPost || req.URL.Path != "/broadcast" || req.URL.Query().Get("surface") != "any" {
 			t.Fatalf("unexpected pet host request: %s %s", req.Method, req.URL)
 		}
 		var body struct {
-			Text      string `json:"text"`
-			ChatReply bool   `json:"chatReply"`
-			Anim      *bool  `json:"anim"`
+			Text            string `json:"text"`
+			ChatReply       bool   `json:"chatReply"`
+			WorkspaceReport bool   `json:"workspaceReport"`
+			Anim            *bool  `json:"anim"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Fatal(err)
@@ -205,6 +207,7 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 			t.Fatalf("desktop text reply should take bubble priority without needing a speech animation: %+v", body)
 		}
 		got = append(got, req.URL.Query().Get("pet")+"|"+body.Text)
+		reportLinks = append(reportLinks, body.WorkspaceReport)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})}}
 	r := newPetRelay(host)
@@ -217,13 +220,17 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 		`data: {"role_key":"bridge:fish","text":"fish reply"}`,
 		"",
 		"event: desktop-reply",
+		`data: {"role_key":"bridge:bird","text":"Task #46 · Progress","workspace_report":true}`,
+		"",
+		"event: desktop-reply",
 		`data: {"role_key":"bridge:other","text":"unbound reply"}`,
 		"",
 		"",
 	}, "\n")
 	_ = r.readSSE(strings.NewReader(sse))
-	if len(got) != 1 || got[0] != "bh-bridge-fish|fish reply" {
-		t.Fatalf("desktop replies routed as %v", got)
+	if len(got) != 2 || got[0] != "bh-bridge-fish|fish reply" || got[1] != "main|Task #46 · Progress" ||
+		reportLinks[0] || !reportLinks[1] {
+		t.Fatalf("desktop replies routed as %v with report links %v", got, reportLinks)
 	}
 	if len(r.talk.recent) != 0 {
 		t.Fatal("private desktop reply reached the whisper menu")

@@ -133,7 +133,7 @@ core 通过接口使用后端能力；agent 与 platform 适配器不互相导�
 
 ## 团队与记忆
 
-Desktop pet chat dispatches explicit work requests through the team workspace claim, board and timer workflow. The task board records the originating project and desktop session on the task before the workspace starts. The workspace exit handler uses that binding to save the submitted report in the original desktop transcript. It sends a live pet reply only while that transcript is active. The team channel keeps its normal report review.
+Desktop pet chat dispatches explicit work requests through the team workspace claim, board and timer workflow. The task board records the originating project and desktop session on the task before the workspace starts. The workspace exit handler uses that binding to store a short summary and the original report in the desktop transcript. The live event carries the summary and a link to that pet's chat while the originating transcript is active. The team channel keeps its normal report review.
 
 本机 gate 的桥成员表由已加载配置里的本机 gate 项目生成：启动、配置重载和角色热加载时同步到 gate-team.json。成员名、项目别名、工作目录和可从平台配置解析的身份跟随项目；已有手工别名、协作字段及 DSH 原生成员保留，已移除的桥项目退出名单。gate 的候选列表、历史作者识别和判定入口共读这份表；名单有变化时重载本进程管理的 gate。
 

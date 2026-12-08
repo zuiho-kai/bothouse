@@ -505,6 +505,9 @@ paths:
                 chatReply:
                   type: boolean
                   description: 设为 `true` 时，桌面端优先展示这条对话回复。
+                workspaceReport:
+                  type: boolean
+                  description: When set with chatReply, the desktop pet offers to open the report in chat history.
                 speak:
                   type: boolean
                   default: false
@@ -4310,6 +4313,9 @@ components:
         chatReply:
           type: boolean
           description: 为 `true` 时，桌面端在任务结束提示前显示这条对话回复。
+        workspaceReport:
+          type: boolean
+          description: Chat history contains the full workspace report for this summary.
         voiceTo:
           type: string
           enum: [web, desktop]
@@ -4391,6 +4397,9 @@ components:
           description: |
             该轮 AI 表演的动作名（`animations.categories` 内的名字），只出现在 assistant 消息里；
             缺失 = 这一轮没有演动作。与 `meme` 同类：只供聊天记录展示，不进上下文。
+        workspaceReport:
+          type: string
+          description: Full workspace report for a bothouse assistant message whose content is the summary.
 
     Provider:
       type: object

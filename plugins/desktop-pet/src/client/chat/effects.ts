@@ -40,7 +40,7 @@ export function createChatEffects(rt: ChatPanelRuntime): (input: ChatEffectsInpu
         try {
           // 孤儿历史与配置一起拉：配置里还带着每个条目的记忆轮数（记忆边界线要用）
           const [config, orphans] = await Promise.all([fetchChatConfig(), fetchOrphans().catch(() => [])]);
-          const first = config.pets[0]?.id ?? '';
+          const first = config.pets.find((pet) => pet.id === rt.initialPetId)?.id ?? config.pets[0]?.id ?? '';
           patch({
             pets: config.pets,
             roundsByEntry: config.roundsByEntry,

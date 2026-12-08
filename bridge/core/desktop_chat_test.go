@@ -333,18 +333,18 @@ func TestDesktopChatReceivesWorkspaceExit(t *testing.T) {
 			t.Fatalf("batch workspace exit = %d %s", out.Code, out.Body)
 		}
 	}
-	f.output("Workspace update for task #46")
+	batch := f.output("Task #46 · Progress\n测试通过。")[0]
 	_, history := f.history()
-	if len(history) != 1 {
-		t.Fatalf("repeated batch should make one desktop entry, got %d", len(history))
+	if len(history) != 1 || history[0].Content != batch || history[0].WorkspaceReport == nil || history[0].WorkspaceReport.Body != report {
+		t.Fatalf("expected one concise batch with its full report: %+v", history)
 	}
 	if out := exit("report"); out.Code != http.StatusOK {
 		t.Fatalf("workspace exit = %d %s", out.Code, out.Body)
 	}
-	f.output("Workspace report for task #46")
+	reply := f.output("Task #46 · Awaiting review\n测试通过。")[0]
 	_, history = f.history()
-	if len(history) != 2 || !strings.Contains(history[1].Content, "测试通过。") {
-		t.Fatalf("workspace report missing from desktop history: %+v", history)
+	if len(history) != 2 || history[1].Content != reply || history[1].WorkspaceReport == nil || history[1].WorkspaceReport.Body != report {
+		t.Fatalf("expected the same concise reply and the original report in desktop history: %+v", history)
 	}
 	if out := exit("report"); out.Code != http.StatusConflict {
 		t.Fatalf("duplicate workspace exit = %d %s", out.Code, out.Body)
@@ -352,6 +352,24 @@ func TestDesktopChatReceivesWorkspaceExit(t *testing.T) {
 	_, history = f.history()
 	if len(history) != 2 {
 		t.Fatalf("duplicate report in desktop history: %+v", history)
+	}
+}
+
+func TestDesktopChatProjectsLegacyWorkspaceReports(t *testing.T) {
+	env := newCUJEnv(t)
+	f := newDesktopChatFixture(t, env.engine)
+	session := env.engine.sessions.GetOrCreateActive(desktopChatKey)
+	report := desktopWorkspaceReport{Task: 12, Kind: exitKindFailed, Body: "[report] #12 背景：检查构建。\n签名证书已过期。"}
+	legacy := report.legacyTitle(true) + "\n\n" + report.Body
+	session.AddHistory("assistant", legacy)
+	session.AddHistory("assistant", "An ordinary message about task #12.\n\nExtra context.")
+	_, history := f.history()
+	if len(history) != 2 || history[0].Content != "任务 #12 · 失败\n签名证书已过期。" ||
+		history[0].WorkspaceReport == nil || *history[0].WorkspaceReport != report || history[1].WorkspaceReport != nil {
+		t.Fatalf("unexpected legacy workspace history: %+v", history)
+	}
+	if session.GetHistory(2)[0].Content != legacy {
+		t.Fatal("the history projection mutated the saved transcript")
 	}
 }
 

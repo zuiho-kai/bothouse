@@ -176,6 +176,16 @@
       /* 可点：气泡默认 pointer-events:none（不挡下层应用），只有这张可展开的余额气泡才开命中。
          光有 DOM 可点还不够——窗口级穿透由 main 的 setIgnoreMouseEvents 管，气泡矩形要经
          syncInputRegions 上报给主进程，见 sprite.js */
+      .pet-bub-report {
+        margin-top: 4px;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        text-decoration: underline;
+        cursor: pointer;
+      }
       .pet-bubble.is-clickable {
         pointer-events: auto;
         cursor: pointer;

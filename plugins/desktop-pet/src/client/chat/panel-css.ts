@@ -310,6 +310,20 @@ export const PANEL_CSS = `
   white-space: pre-wrap;
 }
 
+.pet-chat-report {
+  margin-top: 6px;
+}
+
+.pet-chat-report summary {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.pet-chat-report > .pet-chat-text {
+  margin-top: 6px;
+}
+
 .pet-chat-msg.is-me .pet-chat-bubble {
   background: var(--dsw-specific-bubble);
   color: var(--dsw-alias-label-primary);

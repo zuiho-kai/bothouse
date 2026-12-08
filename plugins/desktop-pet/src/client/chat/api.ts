@@ -31,6 +31,7 @@ export interface ChatMessageView {
   readonly meme?: string;
   /** 该轮 AI 表演的动作名（重播按钮的入参）；缺省 = 没演动作。 */
   readonly action?: string;
+  readonly workspaceReport?: string;
 }
 
 /** 一轮对话：一问一答共享同一个 ts，缺一侧（例如删过）也只占一轮。 */
@@ -76,6 +77,10 @@ export function toChatMessages(body: unknown): ChatMessageView[] {
     const image = imageRefOf(m.image);
     const meme = typeof m.meme === 'string' && m.meme !== '' ? m.meme : undefined;
     const action = typeof m.action === 'string' && m.action !== '' ? m.action : undefined;
+    const workspaceReport =
+      role === 'assistant' && typeof m.workspaceReport === 'string' && m.workspaceReport !== ''
+        ? m.workspaceReport
+        : undefined;
     out.push({
       role,
       text: m.content,
@@ -83,6 +88,7 @@ export function toChatMessages(body: unknown): ChatMessageView[] {
       ...(image === undefined ? {} : { image }),
       ...(meme === undefined ? {} : { meme }),
       ...(action === undefined ? {} : { action }),
+      ...(workspaceReport === undefined ? {} : { workspaceReport }),
     });
   }
   return out;

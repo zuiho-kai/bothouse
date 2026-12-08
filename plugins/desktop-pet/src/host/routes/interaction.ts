@@ -156,6 +156,7 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
         duration: d.duration,
         anim: d.anim,
         ...(o.chatReply === true ? { chatReply: true } : {}),
+        ...(o.chatReply === true && o.workspaceReport === true ? { workspaceReport: true } : {}),
         ...(speak && voiceTo ? { voiceTo } : {}),
       });
       return okResult({ ok: true });

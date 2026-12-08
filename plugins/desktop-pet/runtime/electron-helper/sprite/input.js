@@ -255,7 +255,8 @@ Object.assign(PetSprite.prototype, {
       this.chatOpen ||
       this.todoOpen ||
       this.balanceClickable() ||
-      this.workClickable()
+      this.workClickable() ||
+      this.workspaceReportClickable()
     );
   },
 
@@ -274,6 +275,12 @@ Object.assign(PetSprite.prototype, {
   /** 工作气泡此刻是否可点：它正占着气泡槽，且拿到了可跳转的会话。 */
   workClickable() {
     return this.bubbleSlot === 'work' && !!this.workSessionId;
+  },
+
+  workspaceReportClickable() {
+    return (
+      OPEN_TARGET === 'standalone' && !this.todoOpen && this.bubbleSlot === 'whisper' && this.whisperHasWorkspaceReport
+    );
   },
 
   /**

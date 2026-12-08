@@ -173,6 +173,15 @@ export function messageNode(h: ChatPanelRuntime['h'], t: ChatPanelRuntime['t'], 
       : message.meme !== undefined
         ? memeUrl(message.meme, assetRoot)
         : undefined;
+  const reportLinkAt = message.text.lastIndexOf('\n') + 1;
+  const reportLink = message.text.slice(reportLinkAt);
+  const text =
+    message.workspaceReport !== undefined && reportLinkAt > 0 && /^https?:\/\/[^\s]+$/.test(reportLink)
+      ? [
+          message.text.slice(0, reportLinkAt),
+          h('a', { href: reportLink, target: '_blank', rel: 'noreferrer', children: reportLink }),
+        ]
+      : message.text;
   return h('div', {
     className: 'pet-chat-msg ' + (isMe ? 'is-me' : 'is-pet'),
     children: [
@@ -180,7 +189,16 @@ export function messageNode(h: ChatPanelRuntime['h'], t: ChatPanelRuntime['t'], 
       h('div', {
         className: 'pet-chat-bubble',
         children: [
-          h('div', { className: 'pet-chat-text', children: message.text }),
+          h('div', { className: 'pet-chat-text', children: text }),
+          message.workspaceReport === undefined
+            ? null
+            : h('details', {
+                className: 'pet-chat-report',
+                children: [
+                  h('summary', { children: t('viewWorkspaceReport') }),
+                  h('div', { className: 'pet-chat-text', children: message.workspaceReport }),
+                ],
+              }),
           image === undefined
             ? null
             : h('button', {
@@ -215,7 +233,7 @@ export function roundNode(
       ? (event: { target: unknown }) => {
           const target = event.target;
           if (!(target instanceof Element)) return;
-          if (target.closest('.pet-chat-pick, button, a, [role="button"]') !== null) return;
+          if (target.closest('.pet-chat-pick, button, a, details, [role="button"]') !== null) return;
           state.toggleRound(round.ts);
         }
       : undefined,

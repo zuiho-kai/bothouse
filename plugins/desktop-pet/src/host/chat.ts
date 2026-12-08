@@ -36,6 +36,7 @@ export interface ChatMemoryMessage {
   meme?: string;
   /** 该轮 AI 表演的动作名（animations.categories 内的名字）；回放历史时以 `[动作:名称]` 回填。 */
   action?: string;
+  workspaceReport?: string;
 }
 
 /** 单次生成超时（ms）：对话等 LLM 回复，60s 足够。 */

@@ -13,6 +13,7 @@
   "workWaiting": "Waiting for you",
   "whisper": "Say something",
   "chat": "Chat",
+  "viewWorkspaceReport": "View full report",
   "chatFailed": "Could not send the message. ",
   "chatError": "Chat error. ",
   "wake": "Wake up",

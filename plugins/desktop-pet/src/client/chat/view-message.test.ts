@@ -52,6 +52,26 @@ describe('avatarNode', () => {
 });
 
 describe('messageNode', () => {
+  test('the workspace summary links to its artifact and the original report is collapsible', () => {
+    const original = '[report] #12 Background\nThe build passed.\nExtra verification output';
+    const node = messageNode(h, t, {
+      message: {
+        ...message,
+        text: 'Task #12 · Awaiting review\nThe build passed.\nhttps://example.com/build',
+        workspaceReport: original,
+      },
+      isMe: false,
+      assetRoot: '',
+      avatarVersion: 3,
+      onOpenImage: () => {},
+    }) as Node;
+    const bubble = (node.props.children as Node[])[1];
+    const [summary, detail] = bubble.props.children as Node[];
+    assert.equal((summary.props.children as Node[])[1].props.href, 'https://example.com/build');
+    assert.equal(detail.tag, 'details');
+    assert.equal(detail.props.open, undefined);
+    assert.equal((detail.props.children as Node[])[1].props.children, original);
+  });
   test('宠物消息的头像跟随传入的素材根与版本号', () => {
     const node = messageNode(h, t, {
       message,

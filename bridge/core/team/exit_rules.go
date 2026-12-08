@@ -268,6 +268,28 @@ func ExitSplit(body string) (summary, detail string) {
 	return summary, strings.TrimSpace(strings.Join(rest, "\n"))
 }
 
+// ReportOutcome extracts the first two sentences of the result from a workspace report.
+// A plain failure report may have no background or other report fields.
+func ReportOutcome(summary string) string {
+	var result []string
+	for _, line := range strings.Split(summary, "\n") {
+		line = strings.TrimSpace(line)
+		if ExitRules.background.MatchString(line) && len(result) == 0 {
+			continue
+		}
+		if ExitRules.todo.MatchString(line) || ExitRules.added.MatchString(line) ||
+			ExitRules.give.MatchString(line) || ExitRules.entryLabel.MatchString(line) ||
+			isDetailStart(line) || strings.HasPrefix(line, "```") {
+			break
+		}
+		if line != "" {
+			result = append(result, line)
+		}
+	}
+	text, _ := cutSentences(strings.Join(result, " "), 2)
+	return strings.TrimSpace(text)
+}
+
 // summaryProblems: the part for the user lacks its background, what was done, what the user is
 // to do, or what the agent added that the user never asked for.
 func summaryProblems(summary string) []string {

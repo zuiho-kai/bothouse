@@ -46,6 +46,7 @@ export const ru: Record<Key, string> = {
   speakFailed: 'Не удалось воспроизвести, нажмите для повтора',
   speakPlay: 'Воспроизвести это сообщение',
   speakAction: 'Воспроизвести действие: {name}',
+  viewWorkspaceReport: 'Показать полный отчёт',
   imageOpen: 'Нажмите, чтобы увеличить',
   imageAlt: 'Изображение из разговора',
   lightboxDialog: 'Предпросмотр изображения',

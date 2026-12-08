@@ -46,6 +46,7 @@ export const ja: Record<Key, string> = {
   speakFailed: '再生に失敗しました。クリックで再試行',
   speakPlay: 'このメッセージを再生',
   speakAction: 'アクションを再生：{name}',
+  viewWorkspaceReport: 'レポート全文を表示',
   imageOpen: 'クリックして拡大表示',
   imageAlt: '会話画像',
   lightboxDialog: '画像プレビュー',

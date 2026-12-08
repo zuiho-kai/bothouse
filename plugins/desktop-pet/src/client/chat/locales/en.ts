@@ -46,6 +46,7 @@ export const en: Record<Key, string> = {
   speakFailed: 'Playback failed, click to retry',
   speakPlay: 'Play this message',
   speakAction: 'Play action: {name}',
+  viewWorkspaceReport: 'View full report',
   imageOpen: 'Click to view full size',
   imageAlt: 'Conversation image',
   lightboxDialog: 'Image preview',

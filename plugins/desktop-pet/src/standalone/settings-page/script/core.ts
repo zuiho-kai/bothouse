@@ -38,8 +38,11 @@ export interface ScriptConsts {
 export function coreScript(routePath: string, consts: ScriptConsts): string {
   return `
 const TOKEN = new URLSearchParams(location.hash.slice(1)).get('token') || '';
-const OPEN_MENU_LANGUAGE = new URLSearchParams(location.search).get('section') === 'menu-language';
-history.replaceState(null, '', location.pathname + (OPEN_MENU_LANGUAGE ? '?section=menu-language' : ''));
+const pageParams = new URLSearchParams(location.search);
+const OPEN_MENU_LANGUAGE = pageParams.get('section') === 'menu-language';
+const chatPet = pageParams.get('chatPet');
+const pageQuery = OPEN_MENU_LANGUAGE ? '?section=menu-language' : chatPet ? '?chatPet=' + encodeURIComponent(chatPet) : '';
+history.replaceState(null, '', location.pathname + pageQuery);
 const SETTINGS_TEXT = ${JSON.stringify(settingsDicts)};
 const text = SETTINGS_TEXT[document.documentElement.lang] || SETTINGS_TEXT.en;
 const API = ${JSON.stringify(routePath)};

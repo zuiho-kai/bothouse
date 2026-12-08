@@ -44,6 +44,7 @@ export const zh = {
   speakFailed: '播放失败，点击重试',
   speakPlay: '播放这句',
   speakAction: '播放动作：{name}',
+  viewWorkspaceReport: '查看完整汇报',
   imageOpen: '点开看大图',
   imageAlt: '对话图片',
   lightboxDialog: '图片预览',

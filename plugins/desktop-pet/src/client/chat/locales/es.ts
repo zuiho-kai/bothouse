@@ -46,6 +46,7 @@ export const es: Record<Key, string> = {
   speakFailed: 'Error de reproducción, clic para reintentar',
   speakPlay: 'Reproducir este mensaje',
   speakAction: 'Reproducir acción: {name}',
+  viewWorkspaceReport: 'Ver informe completo',
   imageOpen: 'Haz clic para ampliar',
   imageAlt: 'Imagen de la conversación',
   lightboxDialog: 'Vista previa de la imagen',

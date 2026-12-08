@@ -102,8 +102,7 @@ Object.assign(PetSprite.prototype, {
     const balanceOn = !!(this.bubbleOn && this.balanceView);
     const workTerminal = this.workState === 'success' || this.workState === 'error';
     const workFirst = workTerminal && workOn && !(whisperOn && this.whisperIsChatReply);
-    const slot =
-      workFirst ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
+    const slot = workFirst ? 'work' : whisperOn ? 'whisper' : balanceOn ? 'balance' : workOn ? 'work' : 'none';
     // 记住当前槽位：点击处理在 init.js，必须知道「现在显示的是哪一种气泡」才能分清翻页与跳会话。
     this.bubbleSlot = slot;
     // 配图两种形态二选一：url 用完整地址，image 按素材根拼表情包路径；样式/class 共用。
@@ -123,7 +122,8 @@ Object.assign(PetSprite.prototype, {
     // 展开态仅内置 windows 的窗口明细与用量页使用；custom 各页是对等页面，翻页不切紧凑字号。
     const isCustom = !!(this.balanceState && S.customViews(this.balanceState));
     const workClickable = this.workClickable();
-    const clickable = (slot === 'balance' && this.balanceClickable()) || workClickable;
+    const reportClickable = this.workspaceReportClickable();
+    const clickable = (slot === 'balance' && this.balanceClickable()) || workClickable || reportClickable;
     const expanded = slot === 'balance' && clickable && !isCustom && this.balanceViewIndex > 0;
     this.bubble.classList.toggle('is-clickable', clickable);
     this.bubble.classList.toggle('is-expanded', expanded);
@@ -149,6 +149,19 @@ Object.assign(PetSprite.prototype, {
       line.className = 'pet-bub-text';
       line.textContent = this.whisperView[0]?.text ?? '';
       this.bubble.appendChild(line);
+      if (reportClickable) {
+        const report = document.createElement('button');
+        report.type = 'button';
+        report.className = 'pet-bub-report';
+        report.textContent = config.menuText.viewWorkspaceReport;
+        report.addEventListener('click', (event) => {
+          event.stopPropagation();
+          const url = new URL(ORIGIN);
+          url.searchParams.set('chatPet', this.pet.id);
+          window.petBridge?.openDshSite(url.href, 'chat');
+        });
+        this.bubble.appendChild(report);
+      }
       // 语音状态角标：idle 时什么都不加；failed 用静音喇叭，表示这句没念出来
       const voice = S.getVoiceState();
       if (voice !== 'idle') {

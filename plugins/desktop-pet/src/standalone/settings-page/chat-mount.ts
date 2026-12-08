@@ -30,6 +30,7 @@ const runtime: ChatPanelRuntime = {
   useState,
   useEffect,
   useRef,
+  initialPetId: new URLSearchParams(location.search).get('chatPet') ?? undefined,
   t: createTranslator(dicts[resolveLocale(document.documentElement.lang)]),
 };
 

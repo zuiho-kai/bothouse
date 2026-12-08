@@ -455,10 +455,10 @@ type Message struct {
 	// applyGate judges it instead of holding it again (set by the burst timer, cleared when read).
 	burstDone        bool
 	isolationChecked bool
-	userText    string     // maomao fork: Content before media notes were appended — the gate's input
-	userTextSet bool       // maomao fork: userText is set (see userTextOf)
-	gateParts   []gatePart // maomao fork: the messages an idle gate burst folded into this one, as each was (gate.go)
-	abortFront  bool       // maomao fork: a gate abort; queued first, then the running turn is cancelled (gate.go)
+	userText         string     // maomao fork: Content before media notes were appended — the gate's input
+	userTextSet      bool       // maomao fork: userText is set (see userTextOf)
+	gateParts        []gatePart // maomao fork: the messages an idle gate burst folded into this one, as each was (gate.go)
+	abortFront       bool       // maomao fork: a gate abort; queued first, then the running turn is cancelled (gate.go)
 	// nativeCommand: one of the agent's own slash commands (NativeCommandAgent), in a message that
 	// calls this role, from someone allowed to run it (handleCommand). It runs as a turn of its own
 	// and reaches the agent as typed: not held, merged or routed, no blocks, no instructions (#2041).
@@ -679,9 +679,10 @@ func QuotaExhaustedReset(ev Event) (reset string, ok bool) {
 
 // HistoryEntry is one turn in a conversation.
 type HistoryEntry struct {
-	Role      string    `json:"role"` // "user" or "assistant"
-	Content   string    `json:"content"`
-	Timestamp time.Time `json:"timestamp"`
+	Role            string                  `json:"role"` // "user" or "assistant"
+	Content         string                  `json:"content"`
+	Timestamp       time.Time               `json:"timestamp"`
+	WorkspaceReport *desktopWorkspaceReport `json:"workspace_report,omitempty"`
 }
 
 // AgentSessionInfo describes one session as reported by the agent backend.
