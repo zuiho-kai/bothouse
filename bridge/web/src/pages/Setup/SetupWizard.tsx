@@ -632,20 +632,36 @@ export default function SetupWizard() {
               </div>
               <p className="text-xs text-gray-500">{picked === 'dsh' ? T.prereqDSH : T.prereqOne}</p>
               {cliError && <p role="alert" className="text-sm text-red-500" data-testid="cli-recheck-error">{T.prereqError}</p>}
-              {clis && supported.filter((o) => picked !== 'dsh' || o.agent_type === 'dsh').map((o) => {
-                const found = clis.find((c) => c.agent_type === o.agent_type && c.supported);
-                const status = !found ? 'missing' : found.login === 'not_logged_in' ? 'login' : 'ready';
+              {/* #2907: every CLI bothouse can drive, installed ones first; the missing ones say so and how to install them */}
+              {clis && ([[T.prereqHave, true], [T.prereqCanAdd, false]] as const).map(([title, installed]) => {
+                const rows = supported.map((o) => ({ o, found: clis.find((c) => c.agent_type === o.agent_type && c.supported) })).filter((x) => !!x.found === installed);
+                if (rows.length === 0) return null;
                 return (
-                  <div key={o.agent_type} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid={`cli-prereq-${o.agent_type}`} data-status={status}>
-                    <span className="font-medium text-gray-900 dark:text-gray-100">{o.display || o.label}</span>
-                    {status === 'missing' ? <Badge>{T.prereqMissing}</Badge> : status === 'login' ? <Badge variant="warning">{T.prereqLogin}</Badge>
-                      : found?.login === 'logged_in' ? <Badge variant="success">{T.prereqReady}</Badge> : <Badge>{T.unknownLogin}</Badge>}
-                    {status === 'missing' && o.install && <><span className="text-xs text-gray-500">{T.prereqInstall} <code>{o.install}</code></span><CLIInstallButton agentType={o.agent_type} T={T} onDone={recheckCLIs} /></>}
-                    {status === 'login' && o.login && <span className="text-xs text-gray-500">{T.prereqLoginHow} <code>{o.login}</code></span>}
-                    {found && <span className="text-[11px] text-gray-400 truncate">{found.version || found.path}</span>}
+                  <div key={title} className="space-y-1.5 pt-1" data-testid={installed ? 'cli-group-installed' : 'cli-group-missing'}>
+                    <p className="text-xs font-medium text-gray-500 dark:text-gray-400">{title} ({rows.length})</p>
+                    {rows.map(({ o, found }) => {
+                      const status = !found ? 'missing' : found.login === 'not_logged_in' ? 'login' : 'ready';
+                      const note = zh ? o.install_note_zh : o.install_note_en;
+                      return (
+                        <div key={o.agent_type} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm" data-testid={`cli-prereq-${o.agent_type}`} data-status={status}>
+                          <span className={`w-32 shrink-0 font-medium ${found ? 'text-gray-900 dark:text-gray-100' : 'text-gray-500 dark:text-gray-400'}`}>{o.display || o.label}</span>
+                          {status === 'missing' ? <Badge>{T.prereqMissing}</Badge> : status === 'login' ? <Badge variant="warning">{T.prereqLogin}</Badge>
+                            : found?.login === 'logged_in' ? <Badge variant="success">{T.prereqReady}</Badge> : <Badge>{T.unknownLogin}</Badge>}
+                          {status === 'missing' && o.install && <>
+                            <code className="min-w-0 break-all text-xs text-gray-600 dark:text-gray-300 select-all" title={T.prereqInstall}>{o.install}</code>
+                            {/* a Windows PowerShell line has no one-click install (core planCLIInstall): only the command */}
+                            {!o.install.startsWith('powershell') && <CLIInstallButton agentType={o.agent_type} T={T} onDone={recheckCLIs} />}
+                          </>}
+                          {status === 'missing' && note && <span className="text-xs text-amber-700 dark:text-amber-400">{note}</span>}
+                          {status === 'login' && o.login && <span className="text-xs text-gray-500">{T.prereqLoginHow} <code>{o.login}</code></span>}
+                          {found && <span className="text-[11px] text-gray-400 truncate">{found.version || found.path}</span>}
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })}
+              {clis && picked !== 'dsh' && acpPresets.length > 0 && <p className="text-xs text-gray-500" data-testid="cli-acp">{T.prereqACP}{acpPresets.map((p) => p.label).join(zh ? '、' : ', ')}</p>}
             </div>
             <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{T.platformQ}</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -104,10 +104,18 @@ func planCLIInstall(agentType, install, goos, npm string) cliInstallPlan {
 	return cliInstallPlan{Err: "这个命令行没有一键安装，请按官方说明安装"}
 }
 
-// typedCLIInstall: the install as typed in a terminal, shown when the one in the background failed.
+// windowsTyped: the official Windows install of CLIs whose usual line is a bash script (cursor.com/install,
+// docs.devin.ai/cli), written so it works from cmd and PowerShell alike.
+var windowsTyped = map[string]string{
+	"antigravity": "winget " + agyWingetArgs,
+	"cursor":      `powershell -c "irm 'https://cursor.com/install?win32=true' | iex"`,
+	"devin":       `powershell -c "irm https://static.devin.ai/cli/setup.ps1 | iex"`,
+}
+
+// typedCLIInstall: the install as typed in a terminal of goos, shown by the pages (SupportedCLIs).
 func typedCLIInstall(agentType, install, goos string) string {
-	if agentType == "antigravity" && goos == "windows" {
-		return "winget " + agyWingetArgs
+	if w := windowsTyped[agentType]; w != "" && goos == "windows" {
+		return w
 	}
 	return install
 }
