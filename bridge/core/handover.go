@@ -324,7 +324,7 @@ func peerBusy(dataDir, project, key string) bool {
 
 // holdForPeer holds a message for a chat a retiring process is busy with; the takeover runs it
 // when the chat is let go.
-func holdMessageForPeer(e *Engine, msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
+func holdMessageForPeer(e *Engine, p Platform, msg *Message, interactiveKey, workspaceDir string, session *Session) bool {
 	if msg == nil || msg.inputTurn != nil || !peerBusyOn(e, interactiveKey) {
 		return false
 	}
@@ -345,10 +345,13 @@ func holdMessageForPeer(e *Engine, msg *Message, interactiveKey, workspaceDir st
 	if msg.MessageID != "" {
 		ids = []string{msg.MessageID}
 	}
-	if !holdForRestart(e, en, []string{msg.Content}, ids) {
+	if !holdJournaled(e, en, []string{msg.Content}, ids) {
 		return false
 	}
-	slog.Info("handover: the retiring process is busy on this chat; held until it lets go", "project", e.name, "key", interactiveKey)
+	peer, ranFor := peerTurnInfo(e, interactiveKey)
+	slog.Info("handover: message queued because the previous turn of this chat still runs in a retiring process",
+		"project", e.name, "key", interactiveKey, "peer_pid", peer, "turn_running", ranFor.Round(time.Second))
+	notifyPeerHold(e, p, msg.ReplyCtx, interactiveKey)
 	startHandoverTakeover(e)
 	msg.restartHeld = true
 	return true

@@ -52,6 +52,15 @@ func ClearRestartDrain(dataDir string) {
 // holdForRestart writes messages that would start a turn while the bridge drains as one held
 // journal entry per chat (appended to when more arrive); the next process runs them.
 func holdForRestart(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
+	if !holdJournaled(e, base, msgs, ids) {
+		return false
+	}
+	slog.Info("restart drain: held a turn until the restart", "project", e.name, "key", base.InteractiveKey, "messages", len(msgs))
+	return true
+}
+
+// holdJournaled writes the held journal entry; callers log why they hold.
+func holdJournaled(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
 	j := e.turnJournalStore()
 	if j == nil || len(msgs) == 0 {
 		return false
@@ -62,7 +71,6 @@ func holdForRestart(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
 		slog.Warn("restart drain: hold failed", "key", base.InteractiveKey, "error", err)
 		return false
 	}
-	slog.Info("restart drain: held a turn until the restart", "project", e.name, "key", base.InteractiveKey, "messages", len(msgs))
 	return true
 }
 

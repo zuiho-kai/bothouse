@@ -185,6 +185,7 @@ const (
 	MsgToolAllowFailed           MsgKey = "tool_allow_failed"
 	MsgToolAllowedNew            MsgKey = "tool_allowed_new"
 	MsgError                     MsgKey = "error"
+	MsgPeerHoldNotice            MsgKey = "peer_hold_notice"
 	MsgQuotaExhausted            MsgKey = "quota_exhausted"
 	MsgQuotaExhaustedResets      MsgKey = "quota_exhausted_resets"
 	MsgBackendUnavailable        MsgKey = "backend_unavailable"
@@ -1571,6 +1572,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "❌ 錯誤: %v",
 		LangJapanese:           "❌ エラー: %v",
 		LangSpanish:            "❌ Error: %v",
+	},
+	MsgPeerHoldNotice: {
+		LangEnglish:            "⏳ The previous turn in this chat is still running in the old process (%s so far). Your new message is queued behind it. Send /stop to stop that turn.",
+		LangChinese:            "⏳ 这个会话的上一轮还在旧进程里跑（已 %s），你的新消息在排队。可以发 /stop 停掉上一轮。",
+		LangTraditionalChinese: "⏳ 這個會話的上一輪還在舊進程裡跑（已 %s），你的新訊息在排隊。可以發 /stop 停掉上一輪。",
+		LangJapanese:           "⏳ このチャットの前のターンが旧プロセスでまだ実行中です（%s 経過）。新しいメッセージは待機中です。/stop で前のターンを止められます。",
+		LangSpanish:            "⏳ El turno anterior de este chat sigue ejecutándose en el proceso antiguo (%s). Tu mensaje nuevo está en cola. Envía /stop para detenerlo.",
 	},
 	MsgQuotaExhausted: {
 		LangEnglish:            "⚠️ %s has run out of quota",

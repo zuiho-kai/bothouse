@@ -170,18 +170,49 @@ if [ "$full" -eq 0 ] && [ -n "$KEEPER" ] && kill -0 "$KEEPER" 2>/dev/null; then
   if command -v setsid >/dev/null 2>&1; then det=setsid
   elif command -v perl >/dev/null 2>&1; then det="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)or(die)"
   else det=; fi
+  # 换新前 keeper 下不止一个子进程：更早的退休 worker 还没退（12-08：一轮跑了 13 小时不结束）。列出来。
+  kids=$(pgrep -P "$KEEPER" | sort -n | tr '\n' ' ')
+  if [ "$(echo $kids | wc -w)" -gt 1 ]; then
+    info=$(/usr/bin/env python3 -I - "$RUN_DIR/handover" $kids <<'PY' 2>/dev/null
+import json, os, sys, time
+from datetime import datetime
+parts = []
+for pid in sys.argv[2:]:
+    try:
+        d = json.load(open(os.path.join(sys.argv[1], pid + ".json")))
+    except Exception:
+        parts.append(pid)
+        continue
+    busy = "、".join(k.get("project", "") + " " + k.get("interactive_key", "") for k in d.get("busy") or []) or "无在跑的轮"
+    try:
+        since = d.get("since", "")
+        t = datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp()
+        ran = "，已退休 %d 分钟" % ((time.time() - t) // 60)
+    except Exception:
+        ran = ""
+    parts.append("%s（%s%s）" % (pid, busy, ran))
+print("；".join(parts))
+PY
+)
+    msg="$(date "+%Y-%m-%d %H:%M:%S") ⚠️ 换新前 keeper ${KEEPER} 下已有多个子进程，更早的退休 worker 还没退：${info:-$kids}"
+    echo "$msg" >> "$OUT"
+    echo "$msg"
+  fi
   # shellcheck disable=SC2086
   nohup $det sh -c '
     sleep 2
+    before=$(pgrep -P "$1" | sort -n | tr "\n" " ")
     old=$(pgrep -P "$1" | sort -n | tail -1)
     echo "$(date "+%Y-%m-%d %H:%M:%S") 换新（不打断在跑的轮）：$2" >> "$3"
     kill -HUP "$1"
     i=0; new=
     while [ "$i" -lt 90 ]; do
       sleep 1; i=$((i + 1))
-      new=$(pgrep -P "$1" | sort -n | tail -1)
-      [ -n "$new" ] && [ "$new" != "$old" ] && break
-      new=
+      # 新进程 = HUP 前不在 keeper 子进程集合里的 pid（不比大小：pid 回绕后新的可能比旧的小）
+      for p in $(pgrep -P "$1" | sort -n); do
+        case " $before " in *" $p "*) ;; *) new=$p ;; esac
+      done
+      [ -n "$new" ] && break
     done
     st="$4/handover/$old.json"
     busy=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print("；".join(k["project"]+" "+k["interactive_key"] for k in d.get("busy") or []))" "$st" 2>/dev/null)
