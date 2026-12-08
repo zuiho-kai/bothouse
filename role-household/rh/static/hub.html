@@ -16,7 +16,7 @@
           --text:#dbdee1; --head:#f2f3f5; --muted:#949ba4; --faint:#80848e; --blurple:#5865f2; --green:#23a55a;
           --red:#f23f43; --input:#383a40; --accent:#f0a020;
           --sep:#35363c; --line:#3f4147; --quote:#4e5058; --btnhover:#4e5058; --msghover:#2e3035; --actline:#26272b; --link:#00a8fc;
-          --code:#2b2d31; --codeline:#1e1f22; --mention:rgba(88,101,242,.3); --mentiontext:#c9cdfb; --idle:.62; --offline:.45;
+          --code:#2b2d31; --codeline:#1e1f22; --mention:rgba(88,101,242,.3); --mentiontext:#c9cdfb; --idle:.62; --btn:#4e5058; --btntext:#fff; --offline:.45;
           --role1:#f0a020; --role2:#4aa8ff; --role3:#c67bff; --role4:#3ecf8e; --role5:#ff6b8a; }
   /* 角色色既当名字的字色又当头像底（上面白字），浅色里压深到白底上看得清 */
   :root[data-theme=light] { color-scheme:light;
@@ -24,7 +24,7 @@
           --text:#313338; --head:#060607; --muted:#4e5058; --faint:#5c5e66; --green:#1a7f45;
           --red:#d22d39; --input:#ebedef;
           --sep:#cdd0d5; --line:#d9dbdf; --quote:#c4c9ce; --btnhover:#d7d9dc; --msghover:#f7f7f8; --actline:#dcdee1; --link:#0067d6;
-          --code:#f2f3f5; --codeline:#e3e5e8; --mention:rgba(88,101,242,.15); --mentiontext:#4048b8; --idle:.82; --offline:.65;
+          --code:#f2f3f5; --codeline:#e3e5e8; --mention:rgba(88,101,242,.15); --mentiontext:#4048b8; --idle:.82; --btn:#d7d9dc; --btntext:#313338; --offline:.65;
           --role1:#9a5b00; --role2:#0b66c2; --role3:#8a35cc; --role4:#0f7a4b; --role5:#c4264e; }
   * { box-sizing:border-box; }
   html, body { height:100%; }
@@ -75,8 +75,8 @@
   #meta { color:var(--muted); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; display:block; }
   #sound { border:none; border-radius:4px; padding:5px 8px; background:var(--blurple); color:#fff; font-size:12px; cursor:pointer; white-space:nowrap; }
   #sound:disabled { background:transparent; color:var(--green); cursor:default; padding:5px 2px; }
-  #mic { border:none; border-radius:4px; padding:5px 8px; background:#4e5058; color:#fff; font-size:12px; cursor:pointer; white-space:nowrap; }
-  #mic.off { background:var(--red); }
+  #mic { border:none; border-radius:4px; padding:5px 8px; background:var(--btn); color:var(--btntext); font-size:12px; cursor:pointer; white-space:nowrap; }
+  #mic.off { background:var(--red); color:#fff; }
   /* ---- 头像 ---- */
   .av { width:40px; height:40px; border-radius:50%; flex:none; overflow:hidden; display:flex; align-items:center; justify-content:center;
         color:#fff; font-weight:600; font-size:16px; position:relative; }
