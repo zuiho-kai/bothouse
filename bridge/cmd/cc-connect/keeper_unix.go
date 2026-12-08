@@ -11,7 +11,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -25,7 +27,10 @@ import (
 // starts a worker from the binary now on disk at once. launchd still sees one job with one pid.
 // SIGTERM (daemon stop/restart, logout) stops every worker as before.
 
-const workerEnv = "BOTHOUSE_WORKER"
+const (
+	workerEnv         = "BOTHOUSE_WORKER"
+	keeperRetiringEnv = "BOTHOUSE_KEEPER_RETIRING"
+)
 
 // keeperRetireWait: how long the keeper waits for a worker to give up its listeners and lock
 // before it stops it the old way. The worker only stops services there; seconds are enough.
@@ -86,7 +91,19 @@ func runKeeper() int {
 	sig := make(chan os.Signal, 4)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 
+	retiring := map[int]bool{}
+	inheritedRaw := os.Getenv(keeperRetiringEnv)
+	_ = os.Unsetenv(keeperRetiringEnv)
+
 	exits := make(chan workerExit, 16)
+	for _, pid := range parseRetiringPIDs(inheritedRaw) {
+		retiring[pid] = true
+		go waitInheritedWorker(pid, exits)
+	}
+	if len(retiring) > 0 {
+		lg.Printf("keeper %d: inherited %d retiring worker(s): %s", os.Getpid(), len(retiring), formatRetiringPIDs(retiring))
+	}
+
 	start := func() (*os.Process, error) {
 		cmd := exec.Command(exe, os.Args[1:]...)
 		cmd.Env = append(os.Environ(), workerEnv+"=1")
@@ -120,12 +137,11 @@ func runKeeper() int {
 		return 1
 	}
 	lg.Printf("keeper %d: worker %d started (%s)", os.Getpid(), cur.Pid, exe)
-	retiring := map[int]bool{}
 	for {
 		select {
 		case s := <-sig:
 			if s == syscall.SIGHUP {
-				next, err := keeperHandover(lg, dataDir, cur, retiring, start)
+				next, err := keeperHandover(lg, dataDir, exe, cur, retiring, start)
 				if err != nil {
 					lg.Printf("keeper: handover failed: %v", err)
 				}
@@ -164,14 +180,14 @@ func runKeeper() int {
 	}
 }
 
-// keeperHandover retires cur and starts the next worker. The next worker starts once cur has
-// given up its listeners and lock (its handover state says released) or has exited; a worker that
-// does neither in keeperRetireWait is stopped first.
-func keeperHandover(lg *log.Logger, dataDir string, cur *os.Process, retiring map[int]bool, start func() (*os.Process, error)) (*os.Process, error) {
+// keeperHandover retires cur and re-execs the keeper from the latest binary on disk so the
+// launchd top-level process stays on a valid signed inode (preserving macOS TCC grants).
+// If syscall.Exec fails, it falls back to starting the next worker directly.
+func keeperHandover(lg *log.Logger, dataDir, exe string, cur *os.Process, retiring map[int]bool, start func() (*os.Process, error)) (*os.Process, error) {
 	t0 := time.Now()
 	pid := cur.Pid
 	if err := cur.Signal(syscall.SIGUSR2); err != nil {
-		lg.Printf("keeper: worker %d did not take the retire signal (%v); starting a new one", pid, err)
+		lg.Printf("keeper: worker %d did not take the retire signal (%v); handing over", pid, err)
 	} else {
 		retiring[pid] = true
 		released := false
@@ -193,10 +209,99 @@ func keeperHandover(lg *log.Logger, dataDir string, cur *os.Process, retiring ma
 			}
 		}
 	}
+
+	targetExe := exe
+	if _, err := os.Stat(targetExe); err != nil {
+		if curExe, exErr := os.Executable(); exErr == nil {
+			targetExe = core.BinaryFromBackupPath(curExe)
+		}
+	}
+
+	env := buildKeeperExecEnv(os.Environ(), retiring)
+	lg.Printf("keeper %d: worker %d retiring (%s), execing %s (retiring=%s)",
+		os.Getpid(), pid, time.Since(t0).Round(time.Millisecond), targetExe, formatRetiringPIDs(retiring))
+	if err := syscall.Exec(targetExe, os.Args, env); err != nil {
+		lg.Printf("keeper: exec %s failed (%v); falling back to starting worker directly", targetExe, err)
+	}
+
 	next, err := start()
 	if err != nil {
 		return nil, fmt.Errorf("start worker: %w", err)
 	}
 	lg.Printf("keeper: worker %d retiring, worker %d started (%s)", pid, next.Pid, time.Since(t0).Round(time.Millisecond))
 	return next, nil
+}
+
+func parseRetiringPIDs(raw string) []int {
+	if raw == "" {
+		return nil
+	}
+	seen := map[int]bool{}
+	var pids []int
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		pid, err := strconv.Atoi(part)
+		if err != nil || pid <= 0 || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+func formatRetiringPIDs(retiring map[int]bool) string {
+	if len(retiring) == 0 {
+		return ""
+	}
+	pids := make([]int, 0, len(retiring))
+	for pid, ok := range retiring {
+		if ok && pid > 0 {
+			pids = append(pids, pid)
+		}
+	}
+	sort.Ints(pids)
+	parts := make([]string, len(pids))
+	for i, pid := range pids {
+		parts[i] = strconv.Itoa(pid)
+	}
+	return strings.Join(parts, ",")
+}
+
+func buildKeeperExecEnv(base []string, retiring map[int]bool) []string {
+	prefix := keeperRetiringEnv + "="
+	env := make([]string, 0, len(base)+1)
+	for _, entry := range base {
+		if strings.HasPrefix(entry, prefix) {
+			continue
+		}
+		env = append(env, entry)
+	}
+	if formatted := formatRetiringPIDs(retiring); formatted != "" {
+		env = append(env, prefix+formatted)
+	}
+	return env
+}
+
+func waitInheritedWorker(pid int, exits chan<- workerExit) {
+	var ws syscall.WaitStatus
+	for {
+		_, err := syscall.Wait4(pid, &ws, 0, nil)
+		if err == syscall.EINTR {
+			continue
+		}
+		code := 0
+		if err == nil {
+			if ws.Exited() {
+				code = ws.ExitStatus()
+			} else if ws.Signaled() {
+				code = 1
+			}
+		}
+		exits <- workerExit{pid: pid, code: code}
+		return
+	}
 }
