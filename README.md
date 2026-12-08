@@ -43,6 +43,8 @@ Download, open, and start in your browser. No chat bots to register, no keys to 
 
 On first launch the built-in Channels page opens, finds the AI CLIs installed on your computer and adds them as channel members. Requirements: at least one AI CLI, and Node.js 22.5 or later.
 
+If a member is retrying after a rate limit or a temporary outage, send `@member /stop` to cancel its retries for the current conversation. You can send a new message when you're ready.
+
 Prefer the terminal? On macOS / Linux, install with one command, then run `bothouse`:
 
 ```sh

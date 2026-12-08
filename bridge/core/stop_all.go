@@ -98,7 +98,7 @@ func (e *Engine) stopChannel(platform, sessionKey, onlyBy string) int {
 	}
 	e.interactiveMu.Unlock()
 
-	stopped := 0
+	liveStopped := make(map[string]bool)
 	for _, k := range keys {
 		if onlyBy != "" { // read outside interactiveMu: state.mu is never taken under it here
 			st := states[k]
@@ -111,10 +111,17 @@ func (e *Engine) stopChannel(platform, sessionKey, onlyBy string) int {
 		}
 		e.revokeInteractiveAuthorization(k)
 		if e.stopInteractiveSessionWithOptions(k, true) {
-			stopped++
+			liveStopped[k] = true
 		}
 	}
-	return stopped
+	held := e.cancelCapacityPending(func(entry capPendingEntry) bool {
+		ch, ok := sessionKeyChannel(entry.key, platform)
+		return ok && ch == target && (onlyBy == "" || entry.userID == onlyBy)
+	})
+	for key := range held {
+		liveStopped[key] = true
+	}
+	return len(liveStopped)
 }
 
 // cmdStopAll handles "/stop all" and an unaddressed stop word. "/stop all" stops this bot's work

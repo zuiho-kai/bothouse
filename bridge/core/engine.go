@@ -601,6 +601,7 @@ type interactiveState struct {
 	// not complete successfully") is then only logged, not sent to the channel. Cleared when
 	// the next turn starts. Guarded by mu.
 	turnCancelled bool
+	retryCancel   context.CancelFunc // interrupts only the current turn's capacity backoff, guarded by mu
 
 	// currentJobID: the timer job this turn is running (a workspace-handback wake settles
 	// against it, team_report_delivery.go); empty for a user turn. Guarded by mu.
@@ -810,6 +811,9 @@ func (s *interactiveState) markStopped() {
 		return
 	}
 	s.stopped = true
+	if s.retryCancel != nil {
+		s.retryCancel()
+	}
 	if s.stopCh == nil {
 		s.stopCh = make(chan struct{})
 	}
@@ -1152,6 +1156,11 @@ func (e *Engine) handleMessageRecall(p Platform, msg *Message) {
 		return
 	}
 
+	if len(e.cancelCapacityPending(func(entry capPendingEntry) bool {
+		return entry.platform == p.Name() && entry.messageID == messageID
+	})) > 0 {
+		return
+	}
 	if sessionKey, ok := e.findCurrentMessageSession(messageID); ok {
 		e.revokeInteractiveAuthorization(sessionKey)
 		if e.stopInteractiveSessionSilently(sessionKey) {
