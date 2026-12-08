@@ -1,0 +1,1 @@
+join|member.joined|u1|Alice（alice）|conest-e2e-test|c1|;react-c2|reaction.added|u2|bob||c2|👍;bob|reaction.added|u2|bob||c2|👍;
