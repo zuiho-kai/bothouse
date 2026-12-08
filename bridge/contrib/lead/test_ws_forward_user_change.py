@@ -56,8 +56,10 @@ class UserChange(unittest.TestCase):
     def assert_second_reject(self, said):
         it = self.items()[-1]
         self.assertEqual(it["reject_reasons"], ["第一次：缺截图", said])
-        self.assertTrue(it["rework_cap"])
-        self.assertIn("两轮未过", it["pause_why"])
+        # #2483：理由不同的第二次打回不锁死等用户，换干净工作区接着做（同一理由、没实质改动才转用户，见 gate/test_board_same_reason.py）
+        self.assertNotIn("rework_cap", it)
+        self.assertNotIn("paused", it)
+        self.assertTrue(it.get("ws"))  # 已接回工作区（换路时挑干净的那个，见 test_reroute_opens_a_clean_workspace_2483）
 
     def test_quoted_reply(self):
         """同样引用户的新消息：没做到原要求计次停下，写明 --user-change 才不计、续回工作区。"""
@@ -137,7 +139,7 @@ class UserChange(unittest.TestCase):
         self.assertEqual(argv[argv.index("-s") + 1], "test:1")
 
     def test_real_second_return_in_bridge_still_hits_rework_cap(self):
-        """Real returned state in bridge still increments reject_reasons and pauses at REWORK_CAP."""
+        """Real returned state in bridge still increments reject_reasons; past REWORK_CAP a different reason reroutes (#2483)."""
         self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0}])
         notes = self.note("realcap")
         self.handoff(notes, "realcap", force=True)
@@ -155,6 +157,23 @@ class UserChange(unittest.TestCase):
         }))
         self.send(notes, "打回：仍未修复")
         self.assert_second_reject("打回：仍未修复")
+
+    def test_reroute_opens_a_clean_workspace_2483(self):
+        """#2483：理由不同的第二次打回，不回上一轮的工作区（那里会接回旧会话），换一个空的开新会话。"""
+        notes = self.returned_task("reroute", "底色用绿的，还是没做对")
+        rows = self.items()
+        rows[-1]["ws_was"] = "test:1"
+        (self.tmp / "board" / "board.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        self.pool([{"id": "1", "name": "工作区1", "owner": "", "open": 0, "parked": 0},
+                   {"id": "2", "name": "工作区2", "owner": "", "open": 0, "parked": 0}])
+        err = self.send(notes, "打回：用户说「底色用绿的」，底色仍不是绿的")
+        print(err)
+        it = self.items()[-1]
+        self.assertEqual(it["reject_reasons"], ["第一次：缺截图", "打回：用户说「底色用绿的」，底色仍不是绿的"])
+        self.assertNotIn("rework_cap", it)
+        self.assertEqual(it.get("ws"), "test:2")
+        self.assertIn("换路重开", err)
+        self.assertIn("没回原工作区 1", err)
 
     def test_bridge_returned_with_since_before_bound_reconciles_end_to_end(self):
         """Bridge state=returned with since < bound still reconciles board.returned and runs reject instead of dead-exiting."""

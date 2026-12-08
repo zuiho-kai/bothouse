@@ -16,18 +16,18 @@ func TestLeadAcceptPromptListsAddedJudge(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := "[report] #2437 背景：x\n做了\n要你做的：没有\n给你的：无\n我加的：机器人名字叫「Claude二号」"
-	if got := leadAcceptPrompt(dir, "<#1>", "橘", body, 2437, notes, "", "", "", 0, false); strings.Contains(got, "判官对「我加的」") {
+	if got := leadAcceptPrompt(dir, "<#1>", "橘", body, 2437, notes, "", "", "", 0, false, nil); strings.Contains(got, "判官对「我加的」") {
 		t.Fatalf("no verdict file, prompt still mentions the judge:\n%s", got)
 	}
 	side := strings.TrimSuffix(notes, ".md") + ".added-judge.txt"
 	if err := os.WriteFile(side, []byte("- 「机器人名字叫「Claude二号」」：不碍事（原话没定名字）\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got := leadAcceptPrompt(dir, "<#1>", "橘", body, 2437, notes, "", "", "", 0, false)
+	got := leadAcceptPrompt(dir, "<#1>", "橘", body, 2437, notes, "", "", "", 0, false, nil)
 	if !strings.Contains(got, "判官对「我加的」逐条结论") || !strings.Contains(got, "不碍事（原话没定名字）") {
 		t.Fatalf("verdicts missing from acceptance prompt:\n%s", got)
 	}
-	if strings.Contains(leadAcceptPrompt(dir, "<#1>", "橘", body, 2437, "https://github.com/x/pull/1", "", "", "", 0, false), "判官") {
+	if strings.Contains(leadAcceptPrompt(dir, "<#1>", "橘", body, 2437, "https://github.com/x/pull/1", "", "", "", 0, false, nil), "判官") {
 		t.Fatal("a link in the notes slot must not be read as a file")
 	}
 }

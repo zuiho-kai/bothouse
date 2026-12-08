@@ -236,6 +236,7 @@ def _ws_state() -> dict:
 
 COOLING = "cooling down after quota exhaustion"  # 桥 ErrTeamWorkspaceCooling 的报错原文
 BUSY_ERRS = ("is still running there", "belongs to another chat channel")  # 桥报这两种 = 工作区真占着，可以新建
+ENDING_WAIT = 60  # 秒：打回时这件活自己的上一轮还在收尾，等它结束再认领（#2486）
 NEW_GAP = 30 * 60  # 同一件活 30 分钟内只新建一次工作区
 
 
@@ -255,7 +256,7 @@ def _new_recent(save=None) -> dict:
         return {}
 
 
-def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str = "", eligible=None):
+def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str = "", avoid: str = "", eligible=None):
     """共享池里挑一个工作区并 claim（记一件交接），返回（工作区会话 key <平台>:<id>，工作区名，交接的聊天频道 parent）；
     没有空位时新建工作区。
     claim 不带 --owner：桥按 claim 请求里的 CC_PROJECT 记谁在做（core/team_workspace_api.go：不是主角色就记成 owner），
@@ -271,13 +272,20 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
           and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
           and (int(w.get("open") or 0) < BUSY
                or (nid and f"{plat}:{w['id']}" == preferred and int(w.get("running_task") or 0) == nid))]  # home：只有平台自己记归属的（自建平台）才有；Discord、飞书空着的谁都能拿
-    ok.sort(key=lambda w: (f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
+    # avoid：换路重开（#2483）不回原工作区：那里会接回上一轮的会话，排到最后，别的都占着才用它
+    ok.sort(key=lambda w: (f"{plat}:{w['id']}" == avoid, f"{plat}:{w['id']}" != preferred, int(w.get("open") or 0), num(w.get("name"))))
     idle_failed = []
+    ending_until = time.time() + ENDING_WAIT
     for w in ok:
-        c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True, env=env)
-        if c.returncode == 0:
-            return f"{plat}:{w['id']}", str(w.get("name") or w["id"]), parent
-        err = c.stderr.strip() or c.stdout.strip()
+        while True:
+            c = subprocess.run(claim_cmd(chat, w["id"], task, nid), capture_output=True, text=True, env=env)
+            if c.returncode == 0:
+                return f"{plat}:{w['id']}", str(w.get("name") or w["id"]), parent
+            err = c.stderr.strip() or c.stdout.strip()
+            # 这件活自己的上一轮还没结束：换哪个工作区都认领不了，等它结束（12-07 #2471 打回时只差 5 秒，没接回就停住了）
+            if not (nid and f"a turn of task #{nid} is still running" in err and time.time() < ending_until):
+                break
+            time.sleep(2)
         if COOLING in err:
             # 项目额度冷却：哪个工作区都一样跑不了，换下一个、新建都没用（会一直新建下去）
             sys.exit(f"ws-handoff: 项目额度冷却中，这次不派、不新建工作区：{err}")
@@ -495,9 +503,31 @@ def append_skeleton(path, nid):
         return False
 
 
-# 交出去到工作区开工之间的延迟：只留给交活脚本记完「这份交接交给了谁」（record_last、兜底定时，一两秒）。
-# 原先写死一分钟，工作区空着也干等，白白拖慢调度。
-KICKOFF_DELAY = "5s"
+# 交出去到工作区开工之间的延迟。原先 5 秒是留给交活脚本在叫醒之后记「这份交接交给了谁」（record_last）；
+# 现在 record_last 挪到叫醒之前（叫醒失败按 restore_last 撤回），工作区一开轮就读得到，不用再等（#2504）。
+# 桥的定时器只收正数时长（core/timer.go ParseDelayOrTime），写最小的 1 毫秒。
+KICKOFF_DELAY = "1ms"
+
+
+def snapshot_last():
+    """叫醒前先记交接（record_last），叫醒失败要原样撤回：先留一份改前的内容（None＝原来没有这个文件）。"""
+    try:
+        return _team.LAST.read_bytes()
+    except OSError:
+        return None
+
+
+def restore_last(snap):
+    """叫醒失败：把最近一次交接的记录退回改前，不留一条指向没叫醒的工作区的记录。"""
+    try:
+        if snap is None:
+            _team.LAST.unlink(missing_ok=True)
+        else:
+            tmp = _team.LAST.with_suffix(".restore.tmp")
+            tmp.write_bytes(snap)
+            os.replace(tmp, _team.LAST)
+    except OSError as e:
+        print(f"ws-handoff: 最近交接记录没撤回（{e}）", file=sys.stderr)
 
 
 def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=None, project=None, chat=None):
@@ -545,7 +575,10 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
             f"先跑 {cc_bin()} report skeleton --id {nid} --notes {path} 出骨架再填空")
     prompt = (head + talk + KICKOFF + (_local.call("kickoff_line", path) or "") + kickoff_maps(path, task) + kickoff_long() + "\n" +
               f"讨论原文里用户的话、交接里的「{_QUOTE_SEC}」和「{_recall.SECTION}」是准绳；交接「{_source.LEAD_SAYS}」那节是主角色"
-              f"自己的理解，只作参考，和原话冲突时信原话。照用户原话做，范围你从原话和现场自己定，怎么做你定。"
+              f"自己的理解，只作参考，和原话冲突时信原话。"
+              + (f"「{_recall.SECTION}」还在后台搜（十几秒），搜完追加进交接并插话发给你，到了和计划对一遍。"
+                 if f"## {_recall.SECTION}" not in note else "") +
+              f"照用户原话做，范围你从原话和现场自己定，怎么做你定。"
               # 每次都写、不看交接里有没有这类词：用户同没同意要读懂原话才知道，程序按词组判放宽就漏、收紧就误。
               f"动账号、花钱、出成品、成批地做之前，先在这件活的用户原话里找到明确要求它的那一句，在开工复述里用「」引出来；"
               f"询价、提到功能名、别的活的话、叫停的话都不算；频道里出现过或带了 --user-said 也不等于本任务已获授权。"
@@ -570,6 +603,21 @@ def timer_cmd(ws: str, path: str, task: str, nid="<任务板编号>", answer=Non
     key = ws if ":" in ws else f"discord:{ws}"
     return [cc_bin(), "timer", "add", "-p", project or _team.project(), "-s", key, "--delay", KICKOFF_DELAY, "--timeout-mins", "0",
             "--handoff", "--desc", f"工作区{'接回' if answer is not None else '接手'}：{task}", "--prompt", prompt]
+
+
+def recall_bg(path: str, key: str, nid):
+    """旧定案不挡交活（#2499）：工作区叫醒后另起后台进程搜，搜完追加进交接、插话发给工作区（_recall.deliver）。
+    原先交活要等它搜完（中位 14 秒、最长 36 秒）再叫醒工作区，主角色和工作区一起干等。日志在回执旁的 .recall.log。"""
+    try:
+        RUNS_DIR.mkdir(parents=True, exist_ok=True)
+        log = RUNS_DIR / f"{datetime.now().strftime('%m%d-%H%M%S')}-{nid}.recall.log"
+        with open(log, "w") as fe:
+            subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(Path(__file__).resolve().with_name("_recall.py")), "--deliver",
+                              path, _team.project(), key, str(nid), cc_bin()],
+                             stdin=subprocess.DEVNULL, stdout=fe, stderr=fe, start_new_session=True)
+        print(f"ws-handoff: 「{_recall.SECTION}」在后台搜，搜完追加进交接、插话给工作区（日志 {log}）", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001  搜旧定案只是附加，不能让交活失败；接回时 append_to 会补
+        print(f"ws-handoff: 旧定案后台搜没起来（{type(e).__name__}: {e}），接回时补", file=sys.stderr)
 
 
 def record_last(path: str, ws: str, task: str, chat: str, nid=None, project=None):
@@ -630,7 +678,7 @@ def own_workspace(previous, nid) -> str:
 EXIT_CONFIG = 3
 
 
-def start(path, task, chat, nid, project, answer=None, reassigned=False):
+def start(path, task, chat, nid, project, answer=None, reassigned=False, reroute=False):
     """续做：挑工作区（原来占着的优先，没有空的 pick_pool 会新建或退出）、绑任务板 #nid、叫醒。"""
     dd = getattr(board, "datadir", None)
     if dd and dd.is_chat_denied(project, chat):
@@ -657,17 +705,26 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
                     owner_chat = chat
             if owner_chat:
                 board._park_once(cc_bin(), prev_ws, owner_chat, stop=True)
-    preferred = "" if reassigned else own_workspace(previous, nid)
-    ws, name, parent = (None if reassigned else held(previous, chat)) or pick_pool(chat, task, nid, preferred, project)
+    # 换路重开（board.reject 第二次起理由不同，#2483；resume_answered 在 board.resume 清掉 pause_why 前认出来传进来）：
+    # 挑另一个干净的工作区开新会话，不接上一轮的会话（桥只在原工作区恢复会话）
+    avoid = (own_workspace(previous, nid) or str(previous.get("ws") or "")) if reroute else ""
+    preferred = "" if reassigned or reroute else own_workspace(previous, nid)
+    ws, name, parent = (None if reassigned or reroute else held(previous, chat)) or pick_pool(chat, task, nid, preferred, project, avoid)
+    if reroute:
+        print(f"ws-handoff: #{nid} 换路重开：" + (f"没回原工作区 {avoid.split(':')[-1]}，" if avoid and ws != avoid else
+              "") + (f"别的工作区都占着，仍用原工作区 {name}（会接回上一轮的会话）" if avoid and ws == avoid else f"在 {name} 开新会话"), file=sys.stderr)
     board.update(nid, "已交接", who=f"{name}{_lead_name(project)}", dispatcher=project)
     board.rebind(nid, ws)
     append_skeleton(path, nid)
     register_refs(nid)
     # 交活指定过模型的活接回、续做时照它再切：新认领的工作区放回时已换回它自己的模型
     why = _model.apply(ws if ":" in ws else f"discord:{ws}", previous.get("model"), previous.get("effort"), project, behind_turn=True)
+    snap = snapshot_last()
+    record_last(path, ws, task, chat, nid, project)  # 叫醒前记好，工作区一开轮就读得到（KICKOFF_DELAY）
     r = (subprocess.run(timer_cmd(ws, path, task, nid, answer, project, chat), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(previous.get('model'), previous.get('effort'))} 没切成：{why}"))
     if r.returncode != 0:
+        restore_last(snap)
         # 没叫醒：工作区放回、任务板整条退回改前（原先只放工作区，板停在「已交接」绑着那个工作区）
         parked = board._park_once(cc_bin(), ws, parent)
         back = board.restore(previous) if previous else False
@@ -678,7 +735,6 @@ def start(path, task, chat, nid, project, answer=None, reassigned=False):
             print(msg, file=sys.stderr)
             sys.exit(EXIT_CONFIG)
         sys.exit(msg)
-    record_last(path, ws, task, chat, nid, project)
     md = _model.label(previous.get("model"), previous.get("effort"))
     print(f"ws-handoff: #{nid} 交给 {name}" + (f"，模型 {md}" if md else ""), file=sys.stderr)
 
@@ -696,11 +752,7 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
             it = next((i for i in board.items() if i["id"] == nid), None)
     if it is None or not it.get("chat") or not os.path.isfile(it.get("where") or ""):
         sys.exit(f"ws-handoff: #{nid} 不是 ws-handoff 交的活，没法接回")
-    if not back and it.get("rework_cap") and it.get("paused") and not board.asking(it):
-        # 同一理由第二次打回已转给用户（board.reject 标成等待用户答复）：用户的答复照提问接回，不拦。
-        # 返工上限（board.reject 第二次退回）：不再续做，等用户定；用户定了接着改，按用户的标准另交一次。
-        sys.exit(f"ws-handoff: #{nid} {board.REWORK_CAP_WHY}，不再续做。先问用户（聊天频道已发 [ask]）；"
-                 "用户定了接着改，把用户定的标准写进交接，用 ws-handoff 另交一次")
+    # 打回两次不再锁死（#2483）：早先被锁住、没在等答复的也照常接着做（#2486）
     # 提问还在主角色手里（没转给用户）时到的答复是主角色定的，不写成用户说的
     by_lead = (it.get("pause_why") or "").startswith(board.ASK_LEAD_WHY)
     is_ask = by_lead or (it.get("pause_why") or "") == board.ASK_WHY or (it.get("pause_why") or "").startswith(board.ASK_WHY)
@@ -718,7 +770,10 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
     if source != "到点重试":
         # 用户后面再纠正：聊天频道里新说的原话原样补进讨论原文、排在前面；主角色写的这句标「只作参考」。
         # 「到点重试」那句不动：timer_cmd 靠它开头分支。
-        fresh = _source.append_new(it["where"], it["chat"], os.environ.get("CC_PROJECT") or it.get("dispatcher") or "")
+        # 带上这句答复当引用：桥原样转来的用户答复里就是那句原话，引到了才进引语节（#2505：#2479 的 15:59、
+        # 16:21、16:50 三句走这条路，没带引用，只进了文末「转交结果」，交接原话节里一直只有两句）
+        fresh = _source.append_new(it["where"], it["chat"], os.environ.get("CC_PROJECT") or it.get("dispatcher") or "",
+                                   cite="\n".join([answer, *("「" + u + "」" for u in USER_SAID)]))
         answer = _source.relay_text(fresh, answer) or answer
     if answer:
         board.append_forward(it["where"], f"{board._now()} {source}（#{nid}）：{answer}")
@@ -751,9 +806,10 @@ def resume_answered(nid, answer, project=None, model=None, effort=None):
         if effort:
             it["effort"] = effort
 
+    reroute = str(it.get("pause_why") or "").startswith(board.REROUTE_WHY)  # board.resume 会清掉 pause_why
     board.resume(nid)
     try:
-        start(it["where"], it["what"], it["chat"], nid, target_project, answer, reassigned=reassigned)
+        start(it["where"], it["what"], it["chat"], nid, target_project, answer, reassigned=reassigned, reroute=reroute)
     except SystemExit as e:
         # 叫醒失败：start 已把板退回到续做前一刻；再退回接回前（暂停 / 待验收退回），答复留在交接里注明没送到，
         # 下次接回时照常再走
@@ -1016,10 +1072,9 @@ def main(argv, desktop=None):
     err = _model.check(model, effort)
     if err:
         sys.exit(f"ws-handoff: {err}")
-    # 交活前按原话和总目标搜旧定案，追加成交接的「旧定案（程序搜出）」节；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
+    # 旧定案（按原话和总目标搜，追加成交接的「旧定案（程序搜出）」节）在叫醒工作区后由 recall_bg 后台搜、插话补给工作区；搜不到写「没搜到」，小模型没调成写「没搜成（原因）」
     # 并照实打印（接回时重搜），都不拦交活
     lap("选模型")
-    recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
     if auto or desktop is not None:  # 已保存原话，桌宠交接不能混入目标频道的讨论原文。
         pass
     elif append_source(path, said):
@@ -1062,13 +1117,6 @@ def main(argv, desktop=None):
     lap("挑工作区、上任务板")
     if not probe and desktop is None:
         link_goal(goal_arg, nid, ref, chat, notes, short_name)
-    block = _recall.finish(recall, path)
-    lap("等旧定案搜完（recall 在后台和上一步同时跑，自身：" + "，".join(f"{k} {v:.1f}s" for k, v in _recall.TIMES.items()) + "）")
-    if block and _recall.FAIL_LINE in block:
-        why = block.split(_recall.FAIL_LINE, 1)[1].strip().splitlines()[0]
-        print(f"ws-handoff: {_recall.FAIL_LINE}{why}，交接里照实写了，接回时重搜", file=sys.stderr)
-    elif block:
-        print(f"ws-handoff: 已附「{_recall.SECTION}」", file=sys.stderr)
     append_skeleton(path, nid)
     lap("交回骨架")
     register_refs(nid)
@@ -1079,10 +1127,13 @@ def main(argv, desktop=None):
         board.set_model(nid, model, effort)
         why = _model.apply(key, model, effort, behind_turn=True)
     lap("切模型")
+    snap = snapshot_last()
+    record_last(path, ws, task, chat, nid)  # 叫醒前记好，工作区一开轮就读得到（KICKOFF_DELAY）
     r = (subprocess.run(timer_cmd(ws, path, task, nid, chat=chat if desktop is None else None), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(model, effort)} 没切成：{why}"))
     lap("叫醒工作区（timer add）")
     if r.returncode != 0:
+        restore_last(snap)
         # 叫醒失败：撤掉刚上的板和刚 claim 的那一件交接（只放这一件，同 board pause 的 park），不留给看门判无进展
         # _park_once 返回 None（桥没响应、拒绝或出错）时交接还记在桥里，不能说撤掉了
         board.unadd(nid)
@@ -1098,7 +1149,7 @@ def main(argv, desktop=None):
             sys.exit(f"ws-handoff: timer add 失败：{why}\n"
                      f"任务板已撤，交接没放回（{reason}），桥恢复后跑 workspace park --session-key {key} --chat {parent}")
         sys.exit(f"ws-handoff: timer add 失败（已撤掉任务板 #{nid} 和这件交接）：{why}")
-    record_last(path, ws, task, chat, nid)
+    recall_bg(path, key, nid)
     if desktop is not None:
         print("DESKTOP_HANDOFF_RECEIPT " + json.dumps({"board": nid, "workspace": name}))
         return

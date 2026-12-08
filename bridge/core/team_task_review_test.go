@@ -252,7 +252,7 @@ func TestTaskReviewUnavailableEscalatesWithoutChangingOwner(t *testing.T) {
 func TestTaskReviewPendingBoardAndRejectedVisibility(t *testing.T) {
 	now := time.Now()
 	it := teamTaskBoardItem{ID: 46, What: "review", own: "room:main", ReturnedAt: now, wsEnded: true}
-	if !teamTaskBoardLive([]teamTaskBoardItem{it}, "room:main") {
+	if !teamTaskBoardLive([]teamTaskBoardItem{it}, "room:main", time.Now()) {
 		t.Fatal("cloud-web would mark pending verification completed")
 	}
 	it.ReturnedAt = time.Time{}

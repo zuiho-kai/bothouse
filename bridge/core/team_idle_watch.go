@@ -44,6 +44,9 @@ type watchIdleState struct {
 	Fails    int       `json:"fails,omitempty"`   // consecutive turns that ended in an agent error
 	CantDo   int       `json:"cant_do,omitempty"` // consecutive turns that answered "can't do it"
 	Reported bool      `json:"reported,omitempty"`
+	// ToLead: two wakes did not get it going; the chat's next lead round names it (#2510,
+	// wakeLeadRound), instead of one post and one lead turn per assignment.
+	ToLead bool `json:"to_lead,omitempty"`
 }
 
 // watchBoardWaiting: a board status that says the item waits on someone else (等上游, 等待…, 等用户):
@@ -177,7 +180,35 @@ func idleWakeUnconsumed(e *Engine, key string, h TeamHandoff) bool {
 // wake and again right before escalating to the primary role; a true here only postpones the
 // escalation (armIdleWakeRetry), never reports the workspace stopped.
 func idleWorkInFlight(e *Engine, a idleAssignment) bool {
-	return e.watchBusy(a.key) || e.watchDelegatedWork(a.key) || idleWakeUnconsumed(e, a.key, a.h)
+	return e.watchBusy(a.key) || e.watchDelegatedWork(a.key) || idleWakeUnconsumed(e, a.key, a.h) || e.watchPendingTimer(a.key)
+}
+
+// watchTimerWaitMax: a timer the workspace set for itself (`later`) counts as "waiting on purpose"
+// only when it is due within this long; a far-off one does not switch the watch off.
+const watchTimerWaitMax = time.Hour
+
+// watchPendingTimer: the workspace set a timer for itself that has not fired yet. A turn that
+// ended with only NO_REPLY after `later` is waiting for that timer, not stopped (12-07 #2499: the
+// owner hung `later 2499 30m` at 17:40, two wakes 35 s apart got NO_REPLY, and the watch told the
+// lead it was stuck at 17:46). The timer's own firing is a turn, and its terminal event re-arms
+// the watch, so skipping the wake here loses nothing. The watch's own wakes (Handoff), a job
+// waiting for its task (WaitsTask) and fired jobs are not such a wait.
+func (e *Engine) watchPendingTimer(key string) bool {
+	now := time.Now()
+	for _, x := range e.watchEngines() {
+		if x == nil || x.timerScheduler == nil {
+			continue
+		}
+		for _, j := range x.timerScheduler.Store().ListBySessionKey(key) {
+			if j.Fired || j.Handoff || j.Guard || j.WaitsTask != 0 {
+				continue
+			}
+			if d := j.ScheduledAt.Sub(now); d > -time.Minute && d <= watchTimerWaitMax {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // A coordinator waiting for its dispatched work is not an idle worker.
@@ -694,6 +725,14 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 			return
 		}
 	}
+	// #2481: while the bridge drains for a restart no turn starts, so a wake now would be held
+	// and then counted as unanswered. Look again later; do not count it or escalate.
+	// The same while a retiring process still runs this workspace's turn (handover.go): this
+	// process does not see that turn, and a wake would be held until it ends.
+	if restartHolding(e) || peerBusy(e.dataDir, "", a.key) {
+		armIdleWakeRetry(e, a)
+		return
+	}
 	escalate, wake := false, false
 	h, ok := e.updateIdle(a, func(h *TeamHandoff) {
 		// Ignore timers belonging to a prior turn or a task already handed back.
@@ -702,6 +741,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 		}
 		if h.Idle.Wakes >= 2 {
 			h.Idle.Reported = true
+			h.Idle.ToLead = true
 			escalate = true
 		} else {
 			h.Idle.Wakes++
@@ -713,7 +753,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 		return
 	}
 	if escalate {
-		e.escalateIdle(a.key, h, MsgWatchIdleEscalate)
+		slog.Info("idle watch: not resumed after two wakes; left to the chat's lead round", "workspace", a.key, "board", h.Board)
 		return
 	}
 	e.sendIdleWake(a, h)

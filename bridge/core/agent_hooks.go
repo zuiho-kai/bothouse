@@ -594,12 +594,12 @@ func (o AgentHookOptions) dshPatch() string {
 
 // codexHooks are the hooks run.py --codex can adapt; codexMatchers their Codex matcher. Codex's shell tool is
 // Bash and its file edits are apply_patch (PreToolUse fires for both, tool_name stays apply_patch).
-var codexHooks = []string{"bash-guard", "dispatch-review-guard", "codemap-inject", "codemap-fill"}
+var codexHooks = []string{"bash-guard", "dispatch-review-guard", "choice-ask-guard", "codemap-inject", "codemap-fill"}
 var codexMatchers = map[string]string{"bash-guard": "Bash", "dispatch-review-guard": "Agent|apply_patch", "codemap-inject": "Agent"}
 
 // grokHooks are the hooks run.py --grok adapts. Grok (run by bothouse over ACP) reads the role's
 // .claude/settings.json hooks and matches the Claude Code names in a matcher against its own tools.
-var grokHooks = []string{"bash-guard", "dispatch-review-guard", "codemap-inject", "codemap-fill"}
+var grokHooks = []string{"bash-guard", "dispatch-review-guard", "choice-ask-guard", "codemap-inject", "codemap-fill"}
 
 func (o AgentHookOptions) names() ([]string, error) {
 	if len(o.Only) == 0 {
@@ -1308,6 +1308,9 @@ const agyHookKey = "bothouse"
 var agyMatchers = map[string]string{
 	"bash-guard":            "run_command",
 	"dispatch-review-guard": "invoke_subagent",
+	// agy's Stop (a handler without matcher); run.py --agy turns its transcript into Claude Code's and a block into
+	// {"decision": "continue"} (#2482: the reply-exit ask check on every team member).
+	"choice-ask-guard": "",
 }
 
 // AgyHookFile is the role's Antigravity workspace hook file.
@@ -1390,7 +1393,7 @@ func agyNames(o AgentHookOptions, names []string) ([]string, error) {
 		if _, ok := agyMatchers[n]; ok {
 			out = append(out, n)
 		} else if len(o.Only) > 0 {
-			return nil, fmt.Errorf("hook %q does not run under antigravity (antigravity hooks: bash-guard)", n)
+			return nil, fmt.Errorf("hook %q does not run under antigravity (antigravity hooks: bash-guard, dispatch-review-guard, choice-ask-guard)", n)
 		}
 	}
 	return out, nil
@@ -1536,4 +1539,35 @@ func PruneRetiredAgentHooks(cli, workDir string) (string, error) {
 		return "", nil
 	}
 	return p, writeSettings(p, m)
+}
+
+// teamHooks are switched on for every team member (a project with team_name) at each start, whatever its CLI, so
+// a guard the whole team needs lives in this one list instead of each role's own setup (#2482: the reply-exit ask
+// check was on 橘 and 鲸鱼娘 only; 龙娘, 彩虹猫, grok娘 and Claude二号 asked the user things they could do themselves).
+var teamHooks = []string{"choice-ask-guard"}
+
+// EnsureTeamAgentHooks switches teamHooks on in a team member's settings when one is missing (the role's other
+// hooks are left as they are). Returns the hooks it added; nil when all were already on or the CLI has no hooks.
+func EnsureTeamAgentHooks(dataDir, cli, workDir string) ([]string, error) {
+	if workDir == "" || !slices.Contains(AgentHookCLIs, cli) || AgentHookFS == nil {
+		return nil, nil
+	}
+	on, err := AgentHooksEnabled(cli, workDir)
+	if err != nil {
+		return nil, err
+	}
+	off := AgentHooksSwitchedOff(workDir)
+	var missing []string
+	for _, n := range teamHooks {
+		if !slices.Contains(on, n) && !slices.Contains(off, n) && !slices.Contains(off, "all") {
+			missing = append(missing, n)
+		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	if _, err := EnableAgentHooks(AgentHookOptions{DataDir: dataDir, WorkDir: workDir, CLI: cli, Only: missing}); err != nil {
+		return nil, err
+	}
+	return missing, nil
 }

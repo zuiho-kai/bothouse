@@ -703,6 +703,7 @@ func (p *Platform) RegisterCommands(commands []core.BotCommandInfo) error {
 	// is DM-only, so an instance never shows commands in servers it ignores.
 	guilds := p.commandGuilds()
 	scopes := append(append([]string{}, guilds...), "")
+	var errs []error
 	for _, guildID := range scopes {
 		if guildID == "" {
 			contexts := []discordgo.InteractionContextType{discordgo.InteractionContextBotDM}
@@ -717,14 +718,16 @@ func (p *Platform) RegisterCommands(commands []core.BotCommandInfo) error {
 		if err != nil {
 			slog.Error("discord: failed to register slash commands — "+
 				"make sure the bot was invited with BOTH 'bot' AND 'applications.commands' OAuth2 scopes. "+
-				"Re-invite URL: "+core.DiscordInviteURL(p.selfAppID(), p.guildID),
-				"error", err, "guild_id", guildID)
-			return fmt.Errorf("discord: register slash commands (guild_id=%q): %w", guildID, err)
+				"Re-invite URL: "+core.DiscordInviteURL(p.selfAppID(), guildID),
+				"error", err, "guild_id", guildID, "bot", p.selfID())
+			// One server failing must not keep commands out of the others.
+			errs = append(errs, fmt.Errorf("discord: register slash commands (guild_id=%q): %w", guildID, err))
+			continue
 		}
-		slog.Info("discord: registered slash commands", "count", len(registered), "guild_id", guildID)
+		slog.Info("discord: registered slash commands", "count", len(registered), "guild_id", guildID, "bot", p.selfID())
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // SetLifecycleHandler registers a handler that will be notified when the

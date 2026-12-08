@@ -118,6 +118,10 @@ type TurnJournalEntry struct {
 	// Abandoned: resuming stopped (no progress / too old) and the channel was
 	// told; the next start removes it.
 	Abandoned bool `json:"abandoned,omitempty"`
+	// Held (#2481): no turn ran; HeldMessages arrived while the bridge drained for a restart
+	// and are sent as they are by the next process (restart_drain.go).
+	Held         bool     `json:"held,omitempty"`
+	HeldMessages []string `json:"held_messages,omitempty"`
 	// BackgroundWork marks an entry written when a turn ended but its agent process was
 	// kept for background work (sub-agents, background commands) that had not reported
 	// back; the text says what that work is. A restart stops the process, so the entry
@@ -203,7 +207,30 @@ func (j *TurnJournal) saveLocked() error {
 		return err
 	}
 	// 0600: last_user_message may hold private channel text.
-	return AtomicWriteFile(j.path, data, 0o600)
+	// A retiring process writes its own side file (handover.go), never the one the new process owns.
+	return AtomicWriteFile(journalSavePath(j.path), data, 0o600)
+}
+
+// adopt puts an entry a retiring process left (a turn it stopped before it ended) into this
+// journal as left by an earlier process, so it resumes like an interrupted turn (handover.go).
+func (j *TurnJournal) adopt(en TurnJournalEntry) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp := en
+	if !cp.Interrupted {
+		cp.Interrupted = true
+		cp.InterruptedAt = time.Now()
+	}
+	j.entries[cp.TurnID] = &cp
+	j.inherited[cp.TurnID] = true
+	return j.saveLocked()
+}
+
+// isInherited: the entry was left by an earlier process (or adopted from a retiring one).
+func (j *TurnJournal) isInherited(turnID string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.inherited[turnID]
 }
 
 // Begin records a turn as started and makes it the active turn of its
@@ -245,6 +272,29 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 		j.active[en.InteractiveKey] = en.TurnID
 	}
 	return en, j.saveLocked()
+}
+
+// Hold appends msgs to this process's held entry for base.InteractiveKey, or adds one (#2481).
+func (j *TurnJournal) Hold(base TurnJournalEntry, msgs, ids []string) error {
+	j.mu.Lock()
+	for id, en := range j.entries {
+		if en.Held && !j.inherited[id] && en.InteractiveKey == base.InteractiveKey {
+			en.HeldMessages = append(en.HeldMessages, msgs...)
+			en.QueuedMessageIDs = append(en.QueuedMessageIDs, ids...)
+			err := j.saveLocked()
+			j.mu.Unlock()
+			return err
+		}
+	}
+	j.mu.Unlock()
+	base.Held = true
+	base.HeldMessages = append([]string{}, msgs...)
+	base.QueuedMessageIDs = append([]string{}, ids...)
+	if len(msgs) > 0 {
+		base.LastUserMessage = msgs[len(msgs)-1]
+	}
+	_, err := j.begin(base, false)
+	return err
 }
 
 // Active returns the turn id this process is running on key ("" if none).
@@ -392,6 +442,7 @@ func (j *TurnJournal) Progress(turnID, step, text string, clearCount bool) error
 		en.LastText = truncateRunes(text, turnJournalMaxUserMessage)
 	}
 	en.ProgressAt = now
+	lastWordsFor(j.path).remember(en.InteractiveKey, en.LastText, en.LastStep, now)
 	countChanged := clearCount && en.NoProgressCount != 0
 	if clearCount {
 		en.NoProgressCount = 0

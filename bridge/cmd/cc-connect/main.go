@@ -265,6 +265,10 @@ func main() {
 }
 
 func runMain() {
+	// #2481: the launchd job is a keeper that runs the bridge as its worker (keeper_unix.go)
+	if keeperWanted() {
+		os.Exit(runKeeper())
+	}
 	ensureHiddenConsole()
 	reapInheritedChildren()
 	if trayMode {
@@ -428,6 +432,7 @@ func runMain() {
 	config.ConfigPath = configPath
 	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
 	core.SetBridgeDataDir(cfg.DataDir)
+	core.ClearRestartDrain(cfg.DataDir) // #2481: the drain was for the process this one replaces
 	// Roles inherit this env: `bothouse about` reads the same config the bridge runs with,
 	// wherever --config put it (doctor already reads CC_CONFIG_PATH).
 	if abs, err := filepath.Abs(configPath); err == nil {
@@ -504,6 +509,13 @@ func runMain() {
 	for _, proj := range cfg.Projects {
 		if wd, _ := proj.Agent.Options["work_dir"].(string); wd != "" {
 			pruneRetiredHooks(proj.Agent.Type, wd)
+			if proj.TeamName != "" { // #2482: the team-wide guards go on every member, not role by role
+				if added, err := core.EnsureTeamAgentHooks(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+					slog.Warn("team hooks not switched on", "project", proj.Name, "error", err)
+				} else if len(added) > 0 {
+					slog.Info("team hooks switched on", "project", proj.Name, "hooks", added)
+				}
+			}
 		}
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
@@ -996,7 +1008,11 @@ func runMain() {
 	handleDumpSignal() // maomao fork: `kill -USR1 <pid>` logs goroutine stacks (unix only)
 
 	var restartReq *core.RestartRequest
+	retire := false
 	select {
+	case <-retireSignals:
+		retire = true
+		slog.Info("shutdown requested", "source", "keeper_handover")
 	case sig := <-sigCh:
 		slog.Info("shutdown requested", "source", "system_signal", "signal", sig.String())
 	case <-desktopShutdown:
@@ -1006,6 +1022,50 @@ func runMain() {
 		restartReq = &req
 		slog.Info("shutdown requested", "source", "restart_command", "session", req.SessionKey)
 		slog.Info("restart requested via /restart command", "session", req.SessionKey, "platform", req.Platform)
+	}
+
+	if retire {
+		// #2481 overlapped restart: give the bridge to the next worker now, finish this one's turns.
+		watchCancel()
+		runningEngines := rt.stopAccepting()
+		if mgmtSrv != nil {
+			mgmtSrv.Stop()
+		}
+		if bridgeSrv != nil {
+			bridgeSrv.Stop()
+		}
+		if webhookSrv != nil {
+			webhookSrv.Stop()
+		}
+		heartbeatSched.Stop()
+		if timerSched != nil {
+			timerSched.Stop()
+		}
+		if cronSched != nil {
+			cronSched.Stop()
+		}
+		if apiSrv != nil {
+			apiSrv.Stop()
+		}
+		gateSup.Stop()
+		instanceLock.Release()
+		r := core.BeginRetire(cfg.DataDir, runningEngines)
+		go func() { // daemon stop / logout while retiring: stop as before
+			<-sigCh
+			r.Abort()
+		}()
+		left := r.Wait()
+		for _, e := range runningEngines {
+			if err := e.Stop(); err != nil {
+				slog.Error("shutdown error", "error", err)
+			}
+		}
+		r.Finish()
+		slog.Info("bye (retired)", "cut_turns", left)
+		if logCloser != nil {
+			logCloser.Close()
+		}
+		return
 	}
 
 	slog.Info("shutting down...")
@@ -2032,6 +2092,13 @@ func projectTeamStatus(dataDir string, proj config.ProjectConfig) (dir, name str
 	}
 	dir, wizardName, lead, ok := core.WizardTeamDefaults(dataDir, proj.Name)
 	if !ok {
+		// a role added by hand that names a wizard team's lead in team_lead_bot is in that team (#2487)
+		for _, pc := range proj.Platforms {
+			lb, _ := pc.Options["team_lead_bot"].(string)
+			if d, in := core.WizardTeamOfLead(dataDir, pc.Type, strings.TrimSpace(lb)); in && !pc.Disabled {
+				return d, proj.TeamName, proj.TeamStatusInject
+			}
+		}
 		return "", proj.TeamName, proj.TeamStatusInject
 	}
 	name = proj.TeamName
@@ -2693,4 +2760,13 @@ func coreGitHubEvents(c config.GitHubEventsConfig) core.GitHubEventsConfig {
 		out.Repos = append(out.Repos, repo)
 	}
 	return out
+}
+
+// teamHookCLI is the hook CLI of a team member's agent: its type, except Grok, which bothouse runs over ACP
+// (type "acp", cmd .../grok) and whose hooks are written with --cli grok (#2482).
+func teamHookCLI(agentType string, opts map[string]any) string {
+	if cmd, _ := opts["cmd"].(string); agentType == "acp" && filepath.Base(cmd) == "grok" {
+		return "grok"
+	}
+	return agentType
 }

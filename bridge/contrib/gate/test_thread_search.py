@@ -117,11 +117,11 @@ class Conclusion(unittest.TestCase):
             return [r["text"] for r in ctxsvc._thread_rows(th, "ai/h3.md", Path("/w"), hit=line, need=need)]
 
     def test_push_conclusion_and_hit_sentence(self):
-        # 命中的不是结论楼：帖标题：结论；另：命中那句
+        # 命中的不是结论楼：帖标题：命中那句；另：结论
         got = self.rows({"tid": "t0123456789", "title": "H3 本机出视频", "conclusion": "能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv"},
                         need="自动退出")
         self.assertEqual(len(got), 1)
-        self.assertIn("【帖·2楼】H3 本机出视频：能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv；另：一进程出完自动退出", got[0])
+        self.assertIn("【帖·2楼】H3 本机出视频：一进程出完自动退出；另：能出片，入口 ~/ai/h3/h3batch.sh 列表.tsv", got[0])
         self.assertTrue(got[0].startswith("7: "))  # 编号、行号仍是命中那楼的
 
     def test_push_conclusion_only_when_hit_is_conclusion(self):

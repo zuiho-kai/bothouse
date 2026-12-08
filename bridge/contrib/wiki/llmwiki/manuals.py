@@ -414,19 +414,36 @@ TIDY_PROMPT = """下面是一份给 AI 编码助手看的操作手册（skill）
 """
 
 
+FRONT_RE = re.compile(r"\A---\n.*?\n---\n", re.S)  # 手册开头的 frontmatter，追加的旧版不重复带
 HISTORY = "rules/history/manuals"  # 改写前的手册原文（相对 WIKI），一份手册一页，旧版靠 git 历史
 
 
 def keep_old(name, old, day):
-    """改写前的原文写进 wiki 历史页并提交，不在手册旁边留 SKILL.md.bak-*（用户 11-26「备份让他全滚蛋」）。返回页路径。"""
+    """改写前的原文写进 wiki 历史页并提交，不在手册旁边留 SKILL.md.bak-*（用户 11-26「备份让他全滚蛋」）。返回页路径。
+
+    同一份手册第二次改写时追加一节，不覆盖上一版：覆盖会丢上一版的行，提交被无损检查拒，改动又一直留在主 wiki
+    （#2492：12-01 起 12 页这样留着，整理每次拉代码都要暂存它们）。提交没成就把页面退回提交前，不留残留。"""
     rel = f"{HISTORY}/{name}.md"
     page = WIKI / rel
     page.parent.mkdir(parents=True, exist_ok=True)
-    page.write_text(old)
+    before = page.read_text() if page.exists() else None
+    if before is None:
+        page.write_text(old)
+    elif old.strip() not in before:
+        page.write_text(before.rstrip("\n") + f"\n\n## {day} 改写前\n\n" + FRONT_RE.sub("", old, count=1).lstrip("\n"))
+    else:
+        return rel  # 这一版已经留过
     if (WIKI / ".git").exists() and not os.environ.get("MANUALS_NO_COMMIT"):
         subprocess.run(["git", "-C", str(WIKI), "add", rel], capture_output=True)
-        subprocess.run(["git", "-C", str(WIKI), "commit", "-m", f"manuals: {day} 改写前留 {name} 原文", "--", rel],
-                       capture_output=True)
+        r = subprocess.run(["git", "-C", str(WIKI), "commit", "-m", f"manuals: {day} 改写前留 {name} 原文", "--", rel],
+                           capture_output=True, text=True)
+        if r.returncode:
+            log(f"keep_old {name}: commit refused, page restored: {(r.stderr or r.stdout).strip()[-300:]}")
+            subprocess.run(["git", "-C", str(WIKI), "reset", "-q", "--", rel], capture_output=True)
+            if before is None:
+                page.unlink()
+            else:
+                page.write_text(before)
     return rel
 
 

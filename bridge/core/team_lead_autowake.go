@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -155,7 +156,7 @@ func (e *Engine) wakeKeepRunning(st *teamChatState, items []teamTaskBoardItem, n
 			changed = true
 		}
 		a := st.KeepArm[chat]
-		if teamTaskBoardLive(items, chat) {
+		if teamTaskBoardLive(items, chat, now) {
 			if a == nil || !a.Idle.IsZero() {
 				st.KeepArm[chat] = &keepArm{}
 				changed = true
@@ -182,15 +183,145 @@ func stuckLeadPrompt(it teamTaskBoardItem, why string) string {
 	if it.wsName != "" {
 		where = "（" + it.wsName + "）"
 	}
+	if it.WS == "" && it.Paused == "" {
+		return fmt.Sprintf("[卡住唤醒] 本频道任务板 #%d【%s】还挂着「在做」，但没有工作区在做它：%s。这条没贴给用户。\n"+
+			"你是主角色，这一轮给它一个去处：先核做完没有（合并请求、后来的活），做完了 board done；没做完就 ws-handoff 派出去；"+
+			"不值得做了就问用户要不要收。处理完一两句说清你怎么办的。", it.ID, teamTaskBoardShort(it), why)
+	}
 	return fmt.Sprintf("[卡住唤醒] 本频道任务板 #%d【%s】%s卡住了：%s。这条没贴给用户。\n"+
 		"你是主角色，这一轮把它接上：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派，确实做不下去就派下一件。"+
 		"用户叫停的、要花钱部署重启的先问用户。处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。", it.ID, teamTaskBoardShort(it), where, why)
 }
 
-// wakeStuckLeads wakes the lead once for each item that went stuck (per binding); reports
-// whether st changed.
-func (e *Engine) wakeStuckLeads(st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
+// leadRow: one item a chat's lead has to look at. key: its StuckWoke key; prompt: the whole turn
+// when it is the only one.
+type leadRow struct {
+	id                int
+	key, line, prompt string
+	done              func() // after the wake was queued
+	post              string // what the chat itself is told; a round's are one post
+}
+
+// wakeLeadRound (#2510, user 12-07 「定时跟踪改成整体跟踪，不要一个个跟踪，每个频道」): everything the
+// watch wants the lead of one chat to look at — stuck items, items whose workspace did not carry on
+// after two wakes, items waiting on the lead — is one turn, at most one per watchCheckAfter per
+// chat. What turns up in between waits for the next round. Reports whether st changed.
+func wakeLeadRound(e *Engine, st *teamChatState, items []teamTaskBoardItem, now time.Time) bool {
+	stuck := stuckLeadRows(e, st, items, now)
+	for chat, rows := range idleLeadRows(e) {
+		for _, r := range rows {
+			if i := slices.IndexFunc(stuck[chat], func(x leadRow) bool { return x.id == r.id }); i >= 0 {
+				stuck[chat][i].done, stuck[chat][i].post = r.done, r.post // the same item, already named as stuck
+				continue
+			}
+			stuck[chat] = append(stuck[chat], r)
+		}
+	}
+	waits, waitKeys, waitDue := leadWaitRows(e, st, items, now)
+	chats := map[string]bool{}
+	for c := range stuck {
+		chats[c] = true
+	}
+	for c := range waitDue {
+		chats[c] = true
+	}
 	changed := false
+	for chat := range chats {
+		if last, ok := st.LeadRound[chat]; ok && now.Sub(last) < watchCheckAfter() {
+			continue
+		}
+		rows, waiting := stuck[chat], waits[chat]
+		if !waitDue[chat] {
+			waiting = nil
+		}
+		desc, prompt, board := "", "", 0
+		switch {
+		case len(rows) == 0:
+			desc, prompt = "等你定的活", leadWaitsPrompt(waiting)
+		case len(rows) == 1 && len(waiting) == 0:
+			desc, prompt, board = fmt.Sprintf("卡住唤醒 #%d", rows[0].id), rows[0].prompt, rows[0].id
+		default:
+			desc, prompt = fmt.Sprintf("整体跟踪 %d 件", len(rows)+len(waiting)), leadRoundPrompt(rows, waiting)
+		}
+		if !leadAutowake(e, chat, desc, prompt, board) {
+			continue
+		}
+		slog.Info("team lead round", "chat", chat, "stuck", len(rows), "waiting", len(waiting))
+		if st.StuckWoke == nil {
+			st.StuckWoke = map[string]time.Time{}
+		}
+		if st.LeadRound == nil {
+			st.LeadRound = map[string]time.Time{}
+		}
+		st.LeadRound[chat] = now
+		for _, r := range rows {
+			if r.key != "" {
+				st.StuckWoke[r.key] = now
+			}
+			if r.done != nil {
+				r.done()
+			}
+		}
+		postLeadRound(e, chat, rows)
+		if len(waiting) > 0 {
+			for _, key := range waitKeys[chat] {
+				st.StuckWoke[key] = now
+			}
+		}
+		changed = true
+	}
+	return changed
+}
+
+// postLeadRound tells the chat which items two wakes did not get going, in one post per round.
+func postLeadRound(e *Engine, chat string, rows []leadRow) {
+	var texts []string
+	for _, r := range rows {
+		if r.post != "" {
+			texts = append(texts, r.post)
+		}
+	}
+	if len(texts) == 0 {
+		return
+	}
+	plat, _, _ := strings.Cut(chat, ":")
+	p := e.lookupReadyPlatform(plat)
+	if p == nil {
+		slog.Warn("team lead round: platform not ready; chat not told", "chat", chat)
+		return
+	}
+	if err := newHandoffWatch(e).send(p, chat, strings.Join(texts, "\n")); err != nil {
+		slog.Warn("team lead round: chat post failed", "chat", chat, "error", err)
+	}
+}
+
+func leadRoundPrompt(rows []leadRow, waiting []string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[整体跟踪] 本频道这一轮有 %d 件活要你看，一次看完。\n", len(rows)+len(waiting))
+	if len(rows) > 0 {
+		b.WriteString("\n卡住的：\n")
+		for _, r := range rows {
+			b.WriteString(r.line + "\n")
+		}
+	}
+	if len(waiting) > 0 {
+		b.WriteString("\n停着等你定的：\n" + strings.Join(waiting, "\n") + "\n")
+	}
+	b.WriteString("\n你是主角色，这一轮每件给一个去处：\n")
+	if len(rows) > 0 {
+		b.WriteString("- 卡住的：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派；没有工作区在做的，做完了 board done，没做完 ws-handoff 派出去，不值得做了就问用户要不要收。\n")
+	}
+	if len(waiting) > 0 {
+		b.WriteString("- 等你定的：先核它等的事是不是已经发生；不用用户的就 ws-handoff --resume <编号> 接着做；真要用户定的用 ws-forward --id <编号> --ask-user <方向|花钱|成品|权限> \"<大白话，带推荐>\"；不要的先问用户再收。\n")
+	}
+	b.WriteString("用户叫停的、要花钱部署重启的先问用户。处理完合成一段说清每件怎么办的；确实都不用动就回 NO_REPLY。")
+	return b.String()
+}
+
+// stuckLeadRows: the items that went stuck and whose lead has not been woken for it (per binding),
+// by chat.
+func stuckLeadRows(e *Engine, st *teamChatState, items []teamTaskBoardItem, now time.Time) map[string][]leadRow {
+	out := map[string][]leadRow{}
 	for _, it := range items {
 		if it.Backlog != "" || it.Probe {
 			continue
@@ -207,16 +338,121 @@ func (e *Engine) wakeStuckLeads(st *teamChatState, items []teamTaskBoardItem, no
 			continue
 		}
 		chat := e.leadChatOf(it)
-		if chat == "" || !leadAutowake(e, chat, fmt.Sprintf("卡住唤醒 #%d", it.ID), stuckLeadPrompt(it, why), it.ID) {
+		if chat == "" {
 			continue
 		}
-		if st.StuckWoke == nil {
-			st.StuckWoke = map[string]time.Time{}
+		where := it.wsName
+		if it.WS == "" && it.Paused == "" {
+			where = "没有工作区在做"
 		}
-		st.StuckWoke[key] = now
-		changed = true
+		if where != "" {
+			where = "（" + where + "）"
+		}
+		out[chat] = append(out[chat], leadRow{id: it.ID, key: key, prompt: stuckLeadPrompt(it, why),
+			line: fmt.Sprintf("- #%d【%s】%s：%s", it.ID, teamTaskBoardShort(it), where, why)})
 	}
-	return changed
+	return out
+}
+
+// idleLeadRows: the assignments two wakes did not get going (fireIdleWake), by owner chat. One
+// that is working again by now is left out; it is named if it stops again without a handback.
+func idleLeadRows(e *Engine) map[string][]leadRow {
+	out := map[string][]leadRow{}
+	if e.dataDir == "" {
+		return out
+	}
+	var pending []idleAssignment
+	teamWorkspaceStore.mu.Lock()
+	ws, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
+	if err == nil {
+		for script, m := range map[bool]map[string][]TeamHandoff{false: ws.Handoffs, true: ws.ScriptWatches} {
+			for key, list := range m {
+				for _, h := range list {
+					if h.Idle.ToLead && teamHandoffOpen(h) && !h.Idle.Returned {
+						pending = append(pending, idleAssignment{key, h, script})
+					}
+				}
+			}
+		}
+	}
+	teamWorkspaceStore.mu.Unlock()
+	if err != nil {
+		slog.Warn("team lead round: workspace state unreadable", "error", err)
+		return out
+	}
+	for _, a := range pending {
+		x := e.watchTarget(a.key, a.h.Owner)
+		if x == nil {
+			x = e
+		}
+		if idleWorkInFlight(x, a) || restartDrainActive(e.dataDir) {
+			continue
+		}
+		if running, _ := newHandoffWatch(x).workspaceBackgroundProgress(a.key, a.h.Idle.Ended); running {
+			continue
+		}
+		chat, err := e.handoffOwnerChat(a.h)
+		if err != nil {
+			continue
+		}
+		name := firstNonEmpty(a.h.Name, "工作区")
+		said := e.i18n.Tf(MsgWatchIdleEscalate, name, a.h.Title)
+		out[chat] = append(out[chat], leadRow{id: a.h.Board, post: said,
+			line: fmt.Sprintf("- #%d【%s】（%s）：一轮结束没交回，叫醒两次仍没接着做", a.h.Board, shortLabel(a.h.Title, 40), name),
+			prompt: "[卡住唤醒] " + said + fmt.Sprintf("（任务板 #%d）这条已贴进频道，不用再贴。\n", a.h.Board) +
+				"你是主角色，这一轮把它接上：看工作区在干什么，干完没交回就催它交，卡住就换路或改派。处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。",
+			done: func() { x.updateIdle(a, func(h *TeamHandoff) { h.Idle.ToLead = false }) }})
+	}
+	return out
+}
+
+// leadWaitAfter: how long an item may wait on the lead before it is named in the chat's reminder
+// (same hour as teamTaskBoardStuckAfter). leadWaitEvery: one reminder per item per day.
+const (
+	leadWaitAfter = time.Hour
+	leadWaitEvery = 24 * time.Hour
+)
+
+// leadWaitRows (#2486): an item that waits on its dispatcher (wait_kind lead: an unanswered
+// question, 「两轮未过，等用户」, a pause 「等用户…」 nobody passed on) is not 等你 for the user, not a ②
+// and never auto-pruned, so nothing moved it: on 12-07 thirteen hung there, the oldest since 11-08.
+// When one of them has not been named for a day (a new one: at once), the chat's lead gets them all in one turn: carry on what needs no one, pass the rest to
+// the user. Items the lead passes on show in the chat's ①等你定 list. due: the chats to wake.
+func leadWaitRows(e *Engine, st *teamChatState, items []teamTaskBoardItem, now time.Time) (rows, keys map[string][]string, due map[string]bool) {
+	rows, keys, due = map[string][]string{}, map[string][]string{}, map[string]bool{}
+	for _, it := range items {
+		if it.Backlog != "" || it.Probe || it.Paused == "" || !(it.waitsOn(teamWaitLead) || it.rejectedIdle()) || strings.HasPrefix(strings.TrimSpace(it.PauseWhy), "用户") {
+			continue // a stop the user ordered waits for the user to say go on (chatStopOf)
+		}
+		at, ok := teamTaskTableAsked(it, now)
+		if !ok || now.Sub(at) < leadWaitAfter {
+			continue
+		}
+		why := firstNonEmpty(it.askTitle(), shortLabel(it.PauseWhy, 60))
+		if chat := e.leadChatOf(it); chat != "" {
+			rows[chat] = append(rows[chat], fmt.Sprintf("- #%d【%s】%s停下：%s", it.ID, teamTaskBoardShort(it), teamTaskBoardAgo(at, now), why))
+			key := fmt.Sprintf("wait:%s:%d@%s%s", chat, it.ID, it.PausedAt, it.Paused)
+			keys[chat] = append(keys[chat], key)
+			if woke, ok := st.StuckWoke[key]; !ok || now.Sub(woke) >= leadWaitEvery {
+				due[chat] = true
+			}
+		}
+	}
+	return rows, keys, due
+}
+
+// rejectedIdle: sent back at acceptance, and the hand-back to a workspace did not go through, so the
+// row stayed paused with no one on it (#2471: 12-07 16:02 rejected while its last turn was still
+// ending; the claim failed, and wait_kind is empty, so no reminder named it).
+func (it teamTaskBoardItem) rejectedIdle() bool {
+	return it.Paused != "" && it.ReviewRejected != "" && it.WS == "" && !it.Halted && it.WaitKind != nil && *it.WaitKind == ""
+}
+
+func leadWaitsPrompt(rows []string) string {
+	return fmt.Sprintf("[等主角色定] 本频道有 %d 件活停着等你定，用户没看到它们在等他：\n%s\n\n"+
+		"你是主角色，这一轮每件给一个去处：先核它等的事是不是已经发生（合并了、机器重启过、后来的活做掉了）；"+
+		"不用用户的就 ws-handoff --resume <编号> 接着做；真要用户定的用 ws-forward --id <编号> --ask-user <方向|花钱|成品|权限> \"<大白话，带推荐>\"，"+
+		"桥会把它们并进一条「等你定」单子；做完了的 board done。不要的先问用户再收。同一件一天只提醒一次。", len(rows), strings.Join(rows, "\n"))
 }
 
 // depsReadyPrompt: the one wake of the lead when the last prerequisite of it closed.
@@ -239,11 +475,15 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 	for i, d := range it.DependsOn {
 		deps[i] = fmt.Sprintf("#%d", d)
 	}
+	cur := strings.Join(deps, "、")
 	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
 		"你是主角色，这一轮就派下一步：看这一步的交回，按目标原话挑下一项，ws-handoff 交活时带 --goal %d，不问用户、不等用户说做；"+
 		"能撤回的自己定；不按步数设上限，不做完几步就回头问。按结果停：连着两步量不出进展、要花钱、撤不回、换方向才停下找用户；"+
 		"用户叫停或改方向就 board pause %d 冻结。目标原话说到的都做到了，就 board done %d 0 并在频道说一句目标收了。"+
-		"手上在救别的火也先把下一步派出去再回去救火。", it.ID, teamTaskBoardShort(it), strings.Join(deps, "、"), it.What, it.ID, it.ID, it.ID)
+		"手上在救别的火也先把下一步派出去再回去救火。"+
+		// 放行那一轮已经派了下一棒（#2483 passNextLine），这条排在它后面到：板上当前一步已不是它就不再派。
+		"放行时已经派过下一步（任务板上 #%d 的当前一步已不是 %s）就回 NO_REPLY。",
+		it.ID, teamTaskBoardShort(it), cur, it.What, it.ID, it.ID, it.ID, it.ID, cur)
 }
 
 // depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
@@ -321,7 +561,12 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 
 // leadChatOf: the chat (not a workspace) an item is shown on, where its lead talks with the user.
 func (e *Engine) leadChatOf(it teamTaskBoardItem) string {
-	for _, c := range it.chats() {
+	// The chat that dispatched it first: own can be a past binding's workspace channel, and once that
+	// channel is deleted nothing marks it as one (#2486: #1233, #1520 and #2331 were woken there, 404).
+	for _, c := range append([]string{it.Chat}, it.chats()...) {
+		if c == "" {
+			continue
+		}
 		if _, isWS := e.workspaceOwner(teamChannelID(c)); !isWS {
 			return c
 		}

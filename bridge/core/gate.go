@@ -1145,6 +1145,11 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) 
 	var out gateContextResponse
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)
 	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender}
+	session.UpdateTurnCtx(func(t *TurnCtxSent) {
+		if t.Continued {
+			req["continued"] = "1"
+		}
+	})
 	if err := g.post(ctx, "/context", req, &out); err != nil {
 		slog.Warn("gate: context fetch failed", "session", sessionKey, "error", err)
 		return ""
@@ -1169,6 +1174,7 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) 
 
 // turnEpoch is this agent context's name for the gate's push dedup: made on first use and
 // dropped with TurnCtx (/new, switched conversation, compaction), so a new context gets a new one.
+// Whether that context also opens a conversation is TurnCtxSent.Continued.
 func turnEpoch(session *Session) string {
 	var ep string
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {

@@ -367,7 +367,7 @@ func (h *channelBoardHub) loadLocked() {
 }
 
 func (h *channelBoardHub) saveLocked() {
-	if h.path == "" {
+	if h.path == "" || ProcessRetiring() { // the new process owns the board file (handover.go)
 		return
 	}
 	out := make(map[string]*boardChannel, len(h.channels))
@@ -845,11 +845,25 @@ func boardJobDesc(desc, prompt, exec string) string {
 	return boardShort(prompt)
 }
 
+// detach stops this hub's edits without a last one: the process retired and the new process
+// keeps the boards (handover.go).
+func (h *channelBoardHub) detach(e *Engine) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.writer != e {
+		return
+	}
+	h.stopping = true
+	if h.cancel != nil {
+		h.cancel()
+	}
+}
+
 // shutdown gives every channel with a board one last edit, running turns moved
 // to done as stopped (the agents die with the process), then turns the hub off.
 func (h *channelBoardHub) shutdown(e *Engine) {
 	h.mu.Lock()
-	if h.writer != e {
+	if h.writer != e || ProcessRetiring() { // a retired process leaves the boards to the new one
 		h.mu.Unlock()
 		return
 	}

@@ -135,7 +135,10 @@ def run(invoke, models, remaining, round_seconds, log, reset=None):
     retries = 3
     tid, previous = None, None
     ok, out, cost = False, Failure("no Codex round admitted", "budget_exhausted", started=False), 0
+    broke = set()  # providers whose account has no balance left
     for model in models:
+        if model.partition(":")[0] in broke:
+            continue
         for retry in range(retries + 1):
             left = remaining()
             if left is not None and left < round_seconds:
@@ -154,6 +157,9 @@ def run(invoke, models, remaining, round_seconds, log, reset=None):
             log(f"{model} failed: {out[-200:]}")
             if model_unavailable(out):
                 break  # this model has no channel at all: retrying it only burns the round, the next model may have one
+            if balance_exhausted(out):
+                broke.add(model.partition(":")[0])
+                break  # the account is empty for every model of this provider: go to the next provider at once
     return ok, out, cost, tid, models[-1]
 
 
@@ -165,3 +171,14 @@ NO_CHANNEL = re.compile(r"无可用渠道|no available channel|model_not_found|m
 
 def model_unavailable(out):
     return bool(NO_CHANNEL.search(str(out or "")))
+
+
+# #2492 12-07 16:22: the relay answered 403 「用户额度不足, 剩余额度: ＄-0.000008」 for gpt-6-luna and gpt-6.1-sol alike;
+# eight 20 s calls on one empty account ran out the split-full round. The balance belongs to the account, so every
+# model behind the same provider fails the same way until someone tops it up.
+NO_BALANCE = re.compile(r"额度不足|余额不足|insufficient_quota|insufficient (?:balance|credit)|"
+                        r"exceeded your current quota", re.I)
+
+
+def balance_exhausted(out):
+    return bool(NO_BALANCE.search(str(out or "")))

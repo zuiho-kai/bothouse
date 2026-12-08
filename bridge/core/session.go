@@ -101,7 +101,10 @@ type TurnCtxSent struct {
 	// Epoch names this agent context to the gate (POST /context "epoch"); the gate keeps what it
 	// already pushed per (key, bot, epoch) and returns only new entries. A new context gets a new
 	// epoch because TurnCtx is dropped with it (11-03: the gate alone decides what was pushed).
-	Epoch          string          `json:"epoch,omitempty"`
+	Epoch string `json:"epoch,omitempty"`
+	// Continued: the chat goes on from an earlier context (full, compacted, resume failed), so the gate
+	// does not take its first message for the opening one (#2488). See next.
+	Continued      bool            `json:"continued,omitempty"`
 	ReferenceSince time.Time       `json:"-"` // deliberately unknown after a bridge restart
 	ReferenceIDs   map[string]bool `json:"-"` // agent output sent by this context only
 	// LeadHandoff is the switch record this agent context already received, and
@@ -207,6 +210,16 @@ func (s *Session) SetLastSeenMsgID(id string) {
 	s.LastSeenMsgID = id
 }
 
+// next is the record for the context that replaces t in the same conversation: nothing sent yet, but
+// if the gate was already asked in t (or before it), the conversation had its opening message.
+// /new and the like make a new Session instead, which starts without a record.
+func (t *TurnCtxSent) next() *TurnCtxSent {
+	if t == nil || (t.Epoch == "" && !t.Continued) {
+		return nil
+	}
+	return &TurnCtxSent{Continued: true}
+}
+
 func (t *TurnCtxSent) clone() *TurnCtxSent {
 	if t == nil {
 		return nil
@@ -246,13 +259,20 @@ func (s *Session) noteContextTokens(tokens int) {
 		s.TurnCtx = &TurnCtxSent{}
 	}
 	if tokens*rulesCompactedRatio < s.TurnCtx.ContextTokens {
-		s.TurnCtx = &TurnCtxSent{}
+		s.TurnCtx = &TurnCtxSent{Continued: s.TurnCtx.next() != nil}
 	}
 	s.TurnCtx.ContextTokens = tokens
 }
 
 // ResetTurnCtx forgets what was sent: the agent's context was compacted or replaced.
 func (s *Session) ResetTurnCtx() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.TurnCtx = s.TurnCtx.next()
+}
+
+// startNewConversation makes the next message count as an opening one (Continued).
+func (s *Session) startNewConversation() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.TurnCtx = nil
@@ -342,7 +362,7 @@ func (s *Session) SetAgentSessionID(id, agentType string) {
 		s.recordPastAgentSessionID()
 	}
 	if id == "" {
-		s.TurnCtx = nil // the next process starts with an empty context
+		s.TurnCtx = s.TurnCtx.next() // the next process starts with an empty context
 	}
 	s.AgentSessionID = id
 	s.AgentType = agentType
@@ -893,9 +913,75 @@ func (sm *SessionManager) saveLocked() {
 		slog.Error("session: failed to create dir", "error", err)
 		return
 	}
-	if err := AtomicWriteFile(sm.storePath, data, 0o644); err != nil {
+	// A retiring process writes its own side file (handover.go), never the one the new process owns.
+	if err := AtomicWriteFile(sessionSnapshotPath(sm.storePath), data, 0o644); err != nil {
 		slog.Error("session: failed to write", "path", sm.storePath, "error", err)
 	}
+}
+
+// mergeUserFrom takes over userKey's sessions from another process's snapshot file (a retiring
+// process's side file, handover.go): their agent session ids and per-turn state, and which one is
+// active. History is not in the snapshot (each session's own append-only file). Returns how many
+// sessions were taken over; 0 when the file or the user is not there.
+func (sm *SessionManager) mergeUserFrom(path, userKey string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	var snap sessionSnapshot
+	if json.Unmarshal(data, &snap) != nil {
+		return 0
+	}
+	ids := snap.UserSessions[userKey]
+	if len(ids) == 0 {
+		return 0
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	n := 0
+	for _, id := range ids {
+		src := snap.Sessions[id]
+		if src == nil {
+			continue
+		}
+		dst := sm.sessions[id]
+		if dst == nil {
+			dst = &Session{ID: id, Name: src.Name, CreatedAt: src.CreatedAt}
+			sm.sessions[id] = dst
+		}
+		dst.mu.Lock()
+		dst.AgentSessionID = src.AgentSessionID
+		dst.AgentType = src.AgentType
+		dst.PastAgentSessionIDs = append([]string(nil), src.PastAgentSessionIDs...)
+		dst.LastModel = src.LastModel
+		dst.ActiveProvider = src.ActiveProvider
+		dst.LastSeenMsgID = src.LastSeenMsgID
+		dst.TurnCtx = src.TurnCtx.clone()
+		dst.PendingOutbound = append([]ChannelHistoryMessage(nil), src.PendingOutbound...)
+		dst.HandoffFrom, dst.HandoffReason = src.HandoffFrom, src.HandoffReason
+		if src.UpdatedAt.After(dst.UpdatedAt) {
+			dst.UpdatedAt = src.UpdatedAt
+		}
+		dst.mu.Unlock()
+		n++
+	}
+	if sm.userSessions == nil {
+		sm.userSessions = map[string][]string{}
+	}
+	sm.userSessions[userKey] = append([]string(nil), ids...)
+	if a := snap.ActiveSession[userKey]; a != "" {
+		if sm.activeSession == nil {
+			sm.activeSession = map[string]string{}
+		}
+		sm.activeSession[userKey] = a
+	}
+	if snap.Counter > sm.counter {
+		sm.counter = snap.Counter
+	}
+	if n > 0 {
+		sm.saveLocked()
+	}
+	return n
 }
 
 func (sm *SessionManager) load() {

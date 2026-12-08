@@ -141,10 +141,11 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 		if n := newest[turnAuthorizationGroup(en)]; n != i {
 			if en.BackgroundWork != "" {
 				folded[n] = append(folded[n], "（桥重启停掉了这个会话派出去、还没交回的后台活："+en.BackgroundWork+"。先核对它已写出的产物，没做完的接着做或重新派出）")
-			} else if en.LastUserMessage != "" {
+			} else if en.LastUserMessage != "" && !en.Held {
 				folded[n] = append(folded[n], en.LastUserMessage)
 			}
 			folded[n] = append(folded[n], en.QueuedMessages...)
+			folded[n] = append(folded[n], en.HeldMessages...)
 			plans = append(plans, turnResumePlan{entry: en, action: turnResumeDrop, reason: "older entry on the same chat, folded into the newest"})
 		}
 	}
@@ -168,7 +169,7 @@ func planTurnResumes(entries []TurnJournalEntry, env turnResumeEnv) []turnResume
 		case (en.Trigger == TurnTriggerTimer || en.Trigger == TurnTriggerWorkspace) && en.TimerJobID != "" &&
 			env.timerWillRerun != nil && env.timerWillRerun(en.TimerJobID):
 			p.action, p.reason = turnResumeDrop, "the timer re-runs the job itself"
-		case env.repliedBetween != nil && env.repliedBetween(en, from, env.startTime):
+		case !en.Held && env.repliedBetween != nil && env.repliedBetween(en, from, env.startTime):
 			p.action, p.reason = turnResumeDrop, "a reply came after the interruption"
 		default:
 			if !en.ResumedAt.IsZero() {
@@ -306,10 +307,19 @@ func (e *Engine) ResumeInterruptedTurns() {
 	// during the downtime still leaves orphans. Once per dataDir.
 	reapStrayAgentProcesses(e.dataDir, StartTime)
 	entries := j.Inherited()
-	if len(entries) == 0 {
+	// #2481: a chat a retiring process still runs a turn on is its own until it lets go.
+	entries, deferred := splitPeerEntries(e, entries)
+	deferToPeer(e, deferred)
+	resumeEntries(e, entries)
+}
+
+// resumeEntries plans and runs the resume of entries (inherited at start, or taken over from a
+// retiring process later).
+func resumeEntries(e *Engine, entries []TurnJournalEntry) {
+	j := e.turnJournalStore()
+	if j == nil || len(entries) == 0 {
 		return
 	}
-
 	plans := planTurnResumes(entries, turnResumeEnv{
 		now:            time.Now(),
 		startTime:      StartTime,
@@ -486,6 +496,12 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 	if resumable {
 		fallback = buildTurnResumePrompt(en, true)
 	}
+	if en.Held { // #2481: it never ran; send the held messages themselves
+		prompt, fallback = buildHeldTurnPrompt(en), ""
+		if resumable {
+			fallback = prompt
+		}
+	}
 	silent := true
 	job := &TimerJob{
 		ID:          "resume-" + en.TurnID,
@@ -521,11 +537,12 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 			slog.Warn("turn resume: authorization changed before delivery", "turn", en.TurnID, "error", err)
 			return
 		}
-		if !noticed && e.turnResumeHooks.deliver == nil {
+		if !noticed && !en.Held && e.turnResumeHooks.deliver == nil {
 			if err := e.turnResumeNotify(en, turnResumeNotice); err != nil {
 				slog.Debug("turn resume: notice failed", "turn", en.TurnID, "error", err)
 			} else {
 				noticed = true
+				notifyResumeOwnerChat(e, en)
 			}
 		}
 		// ResumedAt marks the hand-off (a resume still queued when the bridge

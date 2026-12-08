@@ -251,7 +251,7 @@ class Timers(unittest.TestCase):
         return [json.loads(x) for x in self.log.read_text().splitlines()]
 
     def test_pause_schedules_two_checks(self):
-        """聊天频道里直接 pause、没绑工作区的条目也挂（不复用要求 ws 的 schedule_stale_check）。"""
+        """聊天频道里直接 pause、没绑工作区的条目也挂。"""
         os.environ["CC_SESSION_KEY"] = "discord:100:u1"
         try:
             board.add("修登录", "-", "在做", "龙娘")

@@ -399,11 +399,13 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turnMsgIDs := append([]string{turn.msgID}, turn.state.injectedMsgIDs...)
 	turn.state.injectedMsgIDs = nil
 	turn.state.mu.Unlock()
+	// What this turn posts belongs to the work its message was about (#2386, reply_task.go). It is
+	// sure only when the message was already about that one work before the turn (a reply to its
+	// report or answer) and the turn handed over no other work; an answer in a turn that handed
+	// work over is a free chat reply that may speak of other work too (#2513, 12-07 17:54).
+	before, _ := replyTaskLookup(e, turn.msgID)
 	e.noteTurnHandoffs(turn.sessionKey, turnMsgIDs, turn.turnStart)
-	// What this turn posts belongs to the work its message was about (#2386, reply_task.go).
-	if b := e.replyTaskBoard(turn.msgID); b > 0 {
-		turn.replyCtx = e.recordReplyTask(p, turn.replyCtx, b)
-	}
+	turn.replyCtx = recordTurnReplyTask(e, p, turn.replyCtx, turn.msgID, before)
 
 	normalizedBaseResponse := strings.TrimSpace(baseResponse)
 	turn.state.mu.Lock()
@@ -798,7 +800,8 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	}
 	// maomao fork: during a capacity cooldown or a session recycle, leave the
 	// queue to the drain loop, which defers it or restarts the process cleanly.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle {
+	// #2481: while draining for a restart the drain loop holds the queue for the next process.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw

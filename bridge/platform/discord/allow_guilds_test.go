@@ -18,6 +18,10 @@ func TestGuildAllowed(t *testing.T) {
 	if got := p.commandGuilds(); len(got) != 1 || got[0] != "g1" {
 		t.Fatalf("commandGuilds = %v", got)
 	}
+	two := &Platform{guildID: "g1", allowGuilds: parseAllowGuilds(map[string]any{"allow_guilds": "g1,g2,dm"})}
+	if got := two.commandGuilds(); len(got) != 2 || got[0] != "g1" || got[1] != "g2" {
+		t.Fatalf("guild_id plus allow_guilds: commandGuilds = %v", got)
+	}
 	p.allowGuilds = parseAllowGuilds(map[string]any{"allow_guilds": "g1,-dm"})
 	if p.guildAllowed("") || !p.guildAllowed("g1") || p.guildAllowed("g2") {
 		t.Fatalf("-dm turns DMs off: %v", p.allowGuilds)

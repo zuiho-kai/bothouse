@@ -137,6 +137,9 @@ type handoffWatch struct {
 	// watches whose turn-end wake was armed again after the restart (rearmIdleWakes).
 	started time.Time
 	rearmed map[string]bool
+	// round: while tick runs, the posts to each owner chat, sent as one post per chat at its end
+	// (#2510: a chat is followed as a whole). nil outside a tick: sendOwner posts at once.
+	round map[string]*watchRoundPost
 }
 
 func newHandoffWatch(e *Engine) *handoffWatch {
@@ -244,6 +247,9 @@ func (w *handoffWatch) run(ctx context.Context) {
 	go w.prEventLoop(ctx)
 	var recovered, reviewHour time.Time
 	for {
+		if ProcessRetiring() { // the new process keeps the watch (handover.go); two would post each round twice (#2510)
+			return
+		}
 		w.beat.Store(w.now().UnixNano())
 		if now := w.now(); now.Sub(recovered) >= teamReportRecoveryEvery {
 			recovered = now
@@ -284,6 +290,9 @@ func (w *handoffWatch) run(ctx context.Context) {
 // collects evidence; the root cause of that stall is not known (the restart lost it).
 func (w *handoffWatch) sweepLoop(ctx context.Context) {
 	for {
+		if ProcessRetiring() {
+			return
+		}
 		freed := w.reconcileTeamWorkspaces(w.now())
 		slog.Info("team workspace: hourly sweep", "freed", len(freed))
 		t := time.NewTimer(teamWorkspaceReconcileEvery)
@@ -337,6 +346,9 @@ func (w *handoffWatch) stallLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
 		}
 		reported = w.checkStall(w.now(), reported)
 	}
@@ -419,11 +431,17 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 	if w.rearmIdleWakes(idle) {
 		next = now.Add(watchRearmRetry) // a platform is not connected yet: look again soon
 	}
+	if len(due) == 0 {
+		return next
+	}
+	w.round = map[string]*watchRoundPost{}
 	for _, d := range due {
 		if n := w.check(d, now); !n.IsZero() && (next.IsZero() || n.Before(next)) {
 			next = n
 		}
 	}
+	w.flushRound()
+	w.alignRounds(due, now)
 	return next
 }
 
@@ -597,6 +615,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 				// record it on the board row too (#208 交接 :10), or the table keeps counting from
 				// the hand edit and calls live work stuck.
 				w.markBoardProgress(key, h, since, now)
+				w.postChatProgress(p, key, h, progressed, background && !busy, since, now)
 				return due
 			}
 			slog.Warn("team watch: save renewal failed; parking instead", "workspace", key, "error", err)
@@ -894,6 +913,15 @@ func (w *handoffWatch) sendOwner(p Platform, h TeamHandoff, text string) error {
 	if err != nil {
 		slog.Error("team watch: no owner chat for the task; notice not posted", "handoff", h.Title, "board", h.Board, "error", err)
 		return err
+	}
+	if w.round != nil {
+		r := w.round[owner]
+		if r == nil {
+			r = &watchRoundPost{p: p}
+			w.round[owner] = r
+		}
+		r.texts = append(r.texts, text)
+		return nil
 	}
 	return w.send(p, owner, text)
 }

@@ -14,7 +14,7 @@ lead 也带 ?bot=，也查她自己的；bot 为空或不在 bots.json 里只查
 
 POST /context {key, text, bot}  → {wiki: [{path, desc}]}，desc = 页描述 | 行号: 原文 | …（cc-connect 原样拼成「- path — desc」）
 """
-import collections, hashlib, json, math, os, re, sqlite3, sys, threading, time, urllib.parse, urllib.request
+import collections, copy, hashlib, json, math, os, re, sqlite3, sys, threading, time, urllib.parse, urllib.request
 from pathlib import Path
 
 try:
@@ -138,14 +138,24 @@ def sentences(text):
     return [x for x in out if x.strip(_ENDS + " ")]
 
 
+# 附在事实后面的出处：「（用户原话「…」）」「用户原话「…」（日期）」「｜源：…」。单独一段不是一句，挑句时不参加比，跟着前面那句走（#2509：
+# 记的就是这句话的那行，出处里的原话和这轮的话字字相同，挑出来推的只有「（用户原话「哪些可以删，快一点」）」，事实被切掉了）
+_CITE = re.compile(r"^(?:[（(｜]|[^「」]{0,8}原话)")
+
+
 def one_sentence(line, need=""):
-    """这行里和 need 共享词最多的那一整句（同分取前面的）；没给 need 取第一句。"""
-    ss = sentences(scrub(_title(line)))
+    """这行里和 need 共享词最多的那一整句（同分取前面的），连同它后面的出处；没给 need 取第一句。"""
+    ss = []  # [句, 后面跟着的出处]
+    for x in sentences(scrub(_title(line))):
+        if ss and _CITE.match(x):
+            ss[-1][1] += x
+        else:
+            ss.append([x, ""])
     if not ss:
         return ""
     nt = set(search.toks(need)) if need else set()
-    best = max(range(len(ss)), key=lambda i: (len(nt & set(search.toks(ss[i]))), -i))
-    return ss[best]
+    best = max(range(len(ss)), key=lambda i: (len(nt & set(search.toks(ss[i][0]))), -i))
+    return "".join(ss[best])
 
 
 _bots_env = os.environ.get("GATE_WIKI_BOTS", "").strip()
@@ -213,6 +223,8 @@ def prewarm():
         if WIKI is not None and WIKI.is_dir():
             _index(WIKI)
             _profiles()
+            if FORUM and hasattr(FORUM, "thread_table"):
+                FORUM.thread_table()
         if BOTS is not None and BOTS.is_file():
             bots = json.loads(BOTS.read_text(encoding="utf-8"))
             if isinstance(bots, dict):
@@ -284,7 +296,15 @@ def denoise(text):
 _MENTION = re.compile(r"<@!?&?\d+>|@\S+\(你\)")
 
 
+# 工作区开工提示（ws-handoff 叫醒语）的开头。它后面附的讨论原文里会带着聊天频道的「（最新，回这条）」，不能再按标记切：
+# 切了就丢掉活本身，拿一段旧聊天去搜（12-07 17:26–19:13 工作区约一半开工轮这样，#2476）。
+_KICK_HEAD = re.compile(r"(?:\A|^（(?:定时任务|最新)，回这条）\s*)(?=你是工作区频道里的主角色，)", re.M)
+
+
 def _strip_blocks(text):
+    m = _KICK_HEAD.search(text)
+    if m:
+        return _BLOCKS.sub("", text[m.end():]).strip()
     for mark in ("（最新，回这条）", "（最新）"):  # gate.go：补发块/缓冲消息之后的才是这条
         if mark in text:
             text = text.split(mark)[-1]
@@ -301,18 +321,11 @@ def query(text):
     return denoise(text)
 
 
-# 查询带前两轮作者的话：开工那句常没有话题词（「这个你修一下」），话题在前两轮里。
-# 作者 11-03 用 17 条真实案例离线对照：这轮 + 前两轮拼起来，命中 3→10，不用模型。
-PREV_TURNS = 2  # 来源：上面的离线对照（取前 2 轮 10/17，只取 1 轮 6/17）
-_prev = {}  # 会话 key → 最近几句作者的话（已清洗），旧在前；进程内，重启清空
-
-
-PREV_TOKS = 20  # 前两轮只取最少见的这么多个词（11-11 重放：试 4/8/12/20，20 是保住旧考题命中的最小值）
-PREV_SKIP_TOKS = 3  # 来源：离线实测，当前句在索引词表中的有效实词 >3 时已自含话题，不再硬拼前两轮历史词
-# 来源：审稿实测，二字碎片会把「按这个思路出一个新的版本」数成 4 个有效词；这些指代承接句仍要保留前轮
+# 「这个」「继续」这类指着前文说的话，话题在这个频道用户最近 PREV_TURNS 句里（recent_topic）
+PREV_TURNS = 2  # 来源：作者 11-03 用 17 条真实案例离线对照（取前 2 轮 10/17，只取 1 轮 6/17）
 PREV_KEEP_CUES = ("再出一版", "照这个", "按这个", "这个", "那个", "刚才", "继续")
-# 前两轮的碎词：二字切分会切出跨词碎片（「么没」「为什」「你推」）和口头常用词（「问题」「然后」），idf 和实词差不多、
-# 分不开（么没 5.9、美股 5.2），按字面滤：带虚字的二字词和下面的常用词不并进查询。
+# 碎词：二字切分会切出跨词碎片（「么没」「为什」「你推」）和口头常用词（「问题」「然后」），idf 和实词差不多、
+# 分不开（么没 5.9、美股 5.2），按字面滤：带虚字的二字词和下面的常用词不算实词。
 FRAG_CH = re.compile(r"[的了是不吗呢吧啊呀嘛这那个就都也还么什你我他她们怎哪谁啥没只再又才很太把着过得它]")
 COMMON = set("问题 然后 现在 一下 感觉 这样 怎么 为何 东西 可以 应该 时候 已经 自己 知道 觉得 一样 一个 之前 之后 以后 所以 但是 因为 如果 还是 直接 其实 一些 时间 情况".split())
 
@@ -324,38 +337,6 @@ def _content_toks(text, idf):
 def _refers_back(text):
     """指代、承接句。二字切分会把跨词碎片算进有效实词，单靠个数会误判成已自含话题。"""
     return any(cue in text for cue in PREV_KEEP_CUES)
-
-
-def rare_toks(text, n=PREV_TOKS):
-    """一句话里在 wiki 索引中最少见的 n 个实词，空格拼起来（二字词用空格隔开，再切分仍是原词）。"""
-    try:
-        idf = _index(WIKI).idf
-    except Exception:
-        return text
-    ts = _content_toks(text, idf)
-    return " ".join(sorted(ts, key=lambda t: -idf[t])[:n])
-
-
-def with_prev(q, prev):
-    """这轮 + 前 PREV_TURNS 轮的话（新在前）。当前句有效实词超过 PREV_SKIP_TOKS、且不是指代承接句时只搜本句：
-    长句已自含话题，再拼前两轮稀有词会把当前页挤出截断结果。指代承接句的二字碎片会把计数抬过阈值，仍保留前轮。
-    前几轮只取最少见的 PREV_TOKS 个实词，不整句拼——整句拼时旧话长、压过这一句。"""
-    q_nom = _MENTION.sub(" ", q).strip()
-    try:
-        idf = _index(WIKI).idf
-    except Exception:
-        idf = None
-    if idf and not _refers_back(q_nom) and len(_content_toks(q_nom, idf)) > PREV_SKIP_TOKS:
-        return q
-    return " ".join([q] + [rare_toks(p) for p in prev if p and p != q and _MENTION.sub(" ", p).strip() != q_nom][:PREV_TURNS]).strip()
-
-
-def _own_clean(text):
-    """作者自己说的正文（剥离系统块与 [replying to ...] 引用块），避免把被回复的机器人长文存进前轮历史。"""
-    stripped = _strip_blocks(text)
-    quote, own = split_reply(stripped)
-    raw = own if quote else stripped
-    return _MENTION.sub(" ", denoise(raw)).strip() if raw.strip() else ""
 
 
 # ---- 聊天轮长消息先抽话题再搜（#2410）----
@@ -394,27 +375,16 @@ def core_topic(q, idf=None):
     return " ".join(c for _, c in sorted(keep))
 
 
-def turn_query(text, key=""):
-    """检索用的查询：作者的话 → 拼上同一 key 前两轮作者的话，并记下这句；不是作者的话（派活、系统消息）只用这句。
-    同一 key 几个角色都会来问同一句：按清洗后的作者正文去重，避免 @ 提及不同导致本轮占掉前轮名额。"""
-    q = query(text)
-    if not key or not exp_is_user(text):
-        return q
-    q = core_topic(q)  # 长消息只搜话题子句（#2410）；前两轮历史仍存整句清洗正文
-    mem_q = _own_clean(text)
-    seen = _prev.setdefault(key, collections.deque(maxlen=PREV_TURNS + 1))  # 多留一条：别的角色已记下这轮时，去掉它仍剩前两轮
-    prev = [p for p in reversed(seen) if p and p != mem_q]
-    out = with_prev(q, prev)
-    if mem_q and (not seen or seen[-1] != mem_q):
-        seen.append(mem_q)
-    return out
+def turn_query(text):
+    """这轮自己的检索词：作者的话抽话题子句（#2410），别的（派活、系统消息）整句。上文由 _context 接（said_before）。"""
+    return core_topic(query(text)) if exp_is_user(text) else query(text)
 
 
 # ---- 开工那一轮按活本身匹配（#1436，用户 11-11「不是说推过的不会再推了……为什么还有这问题」）----
 # 开工提示（ws-handoff 叫醒语）大半是固定的工作区规矩，拿它整段去搜，每次开工都命中同一批规矩行（11-08 起 244 次开工，
 # 最常见 5 条占全部推送 56%）。开工那一轮改用：提示里的任务那句 + 它点名的交接文件的标题、「用户原话」「总目标」两节；
 # 交接没有这两节就用交接开头。提示里已经写着的规矩（行的词大半出现在提示的套话里）这一轮不占推送名额，票和分不动。
-_KICK_TASK = re.compile(r"(?:从主频道接手一整块大活|工作区接手)[：:]\s*(.+?)(?:。\s*先读交接|\n|$)")
+_KICK_TASK = re.compile(r"(?:从主频道接手一整块大活|接着做一件提问后停下的活|工作区接手)[：:]\s*(.+?)(?:。\s*先读交接|\n|$)")
 # 交接不长时 ws-handoff 把全文附在提示末尾，措辞是「交接全文附在本条末尾（文件 <路径>）」（11-14 起）；
 # 只认「先读交接」时这类开工轮整段（套话 + 交接全文）当查询，重排超过桥当时的 2 秒限时，整轮没推送（#1902；现在桥等 4 秒）
 _KICK_FILE = re.compile(r"(?:先读交接|交接全文附在本条末尾（文件)\s*((?:~|/)[^\s`'\"（）()「」]*?\.md)")
@@ -651,7 +621,7 @@ def _by_project(hits, prof, rule=False, focus=""):
 
 
 # ---- 相关度下限：不相关的记忆不硬推，宁可少推（作者 11-13 定）----
-# 查询带着前两轮的话（with_prev），排在前面的行可能只和旧话题沾边、和这一句一个词都不共享。这类行照样占它排到的名额，
+# 查询带着上文（said_before），排在前面的行可能只和旧话题沾边、和这一句一个词都不共享。这类行照样占它排到的名额，
 # 但不推、不从后面补位：试过先筛候选再补位，补上来的多是凑数的规矩页。
 # #2031 起改为先筛再补位：判法换成「这句+前两轮」问重排、线提到 RERANK_MIN，补上来的也得过这条线，不再是凑数的；
 # 原来那条 0.005 的线几乎不拦，才会补上凑数行。
@@ -691,7 +661,7 @@ def _rerank_wait():
 
 def weak_lines(need, lines, topic=""):
     """每行是不是和 need（这轮的话）不相关。need 空 = 不判（终端 hook 等不给 need 的调用方）。
-    topic = 这句+前两轮（turn_query 的结果）：重排按它判——口语追问自己不带话题，话题在前两轮（#2031）；词法退路仍只看这句。"""
+    topic = 这句+上文（_context 拼的 tq）：重排按它判——口语追问自己不带话题，话题在前两轮（#2031）；词法退路仍只看这句。"""
     if not need or not lines:
         return [False] * len(lines)
     docs = [_bare(l) for l in lines]
@@ -774,6 +744,20 @@ def _ce_scores(q, docs):
     return None if None in out else out
 
 
+# 按日期降分（wiki_search.decay）原来只管关键词那步，精排和 4B 一重排就没了，旧内容又排回前面（#2476，用户 12-07「2做」）。
+# 只影响推送里的先后，不删、不改 wiki。关掉：GATE_DATE_RANK=off。
+DATE_RANK = os.environ.get("GATE_DATE_RANK", "").strip().lower() not in ("off", "0", "false")
+
+
+def _sigmoid(x):
+    return 1 / (1 + math.exp(-max(-50.0, min(50.0, x))))
+
+
+def _dated(p, line):
+    """相关分（0–1）乘这行的日期系数。"""
+    return p * search.decay(line) if DATE_RANK else p
+
+
 def ce_sort(q, hits, line_of):
     """按精排服务的分给 hits 重排；没开、没答、条数不对都原样返回。这轮精排答没答记进 push.jsonl 的 blk（ce / ce_miss，毫秒）。"""
     if not CE_URL or len(hits) < 2:
@@ -789,7 +773,7 @@ def ce_sort(q, hits, line_of):
         b["ce" if sc is not None else "ce_miss"] = int((time.time() - t0) * 1000)
     if sc is None:
         return hits
-    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -x[0])]
+    return [h for _, h in sorted(zip(sc, hits), key=lambda x: -_dated(_sigmoid(x[0]), x[1][2]))]
 
 
 # ---- 先把模型加载好（#2442）：embed_svc 空闲 EMBED_IDLE 秒卸模型，记忆推送又只在会话开场那轮搜，
@@ -867,7 +851,7 @@ def relevant(need, hits, topic, line_of, enough):
     if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的 CE_JUDGE 倍 enough 行（#2449）
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
-            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -t[0])][:int(CE_JUDGE * enough)]
+            hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))][:int(CE_JUDGE * enough)]
     keep = []
     for i in range(0, len(hits), RERANK_CHUNK):
         part = hits[i:i + RERANK_CHUNK]
@@ -880,7 +864,7 @@ def relevant(need, hits, topic, line_of, enough):
     with _rr_lock:
         sc = [_rr_memo.get((q, _bare(line_of(h)))) for h in keep]
     if keep and None not in sc:
-        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -x[0])]
+        keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -_dated(x[0], x[1][2]))]
     return keep
 
 
@@ -902,7 +886,14 @@ def _attach_sources(items, line_of):
                 r["text"] += " " + got
 
 
-def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", focus="", need=""):
+def _step(name, hits, root):
+    """这轮主 wiki 每一步的名单（搜到 found、精排后 ce、4B 留下 kept），记进 push.jsonl 的 blk.steps：推错了看坏在哪步（#2480）。"""
+    b = getattr(_deadline, "blocks", None)
+    if b is not None and _same(root, WIKI):
+        b.setdefault("steps", {})[name] = [f"{h[0]}:{h[1]}" for h in hits[:TURN_ROWS * 2]]
+
+
+def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", focus="", need="", part=None):
     """root 不给 = 主 wiki（hooks/wiki-context.py 终端会话就这样调）。skip = 开工套话的词：提示里已经带着的行不占名额。
     prepared=True：text 已经是 query() 清过的（context() 的 tq 带前两轮，再清一次会把前几轮里的引用块当块尾切掉）。
     key = 会话 key：按这个频道主要在做的项目给页排序（通用规矩页靠后）。
@@ -925,7 +916,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     else:
         hits = [h for h in find(top * (1 if CE_URL else 2 if key else 1)) if is_item(h[2])]  # 有频道时多取一倍候选：旧说法沉底后要有新的补位
     heads = idx.heads() if hasattr(idx, "heads") else {}
+    _step("found", hits, root)
     hits = ce_sort(q, hits, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]))
+    _step("ce", hits, root)
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
     if key and _same(root, WIKI):  # 按项目排序只对主 wiki（角色 wiki 是各角色自己的经验，不分项目）
@@ -938,13 +931,15 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     if need:  # 先判相关、不相关的直接去掉，再排名额（#2031：不相关的行占着前三页，对题的行排在后面挤不进来）
         # 重排模型看「帖标题：这一楼」：帖标题和帖说明参加检索后，有的楼是靠帖标题进来的，单看这楼判不出它讲的是什么（用户 11-30）
         hits = relevant(need, hits, q, lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), RERANK_ENOUGH)
-    shown_th = set()
+        _step("kept", hits, root)
+    shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
     for (rel, ln, line), weak in zip(hits, weak_of):  # 按首次出现排页
         th = _thread(rel, line, root)
         if th and th["tid"] in shown_th:
-            continue  # 同一帖的别的楼已经推过标题和最高分楼
+            more.append((rel, ln, line, th))  # 这帖已经推了一楼：这楼排到最后，五条没满才补上（_cap_pages）
+            continue
         if rel not in pages:
             if len(pages) == k + 1:  # 多留一页：只有旧说法被沉底、前五条不够时才用它补位
                 continue
@@ -983,6 +978,17 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     items = list(pages.items())
     if len(items) > k and not defer:  # 没有旧说法要沉底：多留的那页不推
         items = items[:k]
+    # 帖是按模块归的，一帖几十上百楼讲很多件事（#2509：446 楼的也有），只推一楼会丢掉同帖里对题的另一楼
+    for rel, ln, line, th in more if need else ():
+        it = next((it for r, it in items if r == rel), None)
+        mark = cred(rel, ln, line, root)
+        if it is None or "【旧】" in mark or _plain_row(th.get("conclusion") or "") == _plain_row(line):
+            continue
+        fold = FORUM.label(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root))
+        row = _row(rel, line, f"{ln}: {fold}{mark}{one_sentence(line, need) or _title(line)}{exp_tag(rel, line)}", root=root, ln=ln)
+        it["rows"].append(dict(row, more=True))
+    if part is not None:  # 附原对话要翻会话文件，常拖过整轮时限：翻之前先存一份，到点送没附的（#2476）
+        part["found"] = [_render(dict(copy.deepcopy(it), path=_shown(rel, root))) for rel, it in items]
     _attach_sources(items, line_of)
     # 旧话题行占名额只由 need 的相关度判定（weak_lines）一处管，这里不再按本句稀有词另筛一道：
     # #1972 的稀有词筛法多是二字碎片、比对的又只有标题，#2031 用 241 题公平标签回放，前 5 命中从 85% 掉到 28%。
@@ -1065,9 +1071,15 @@ def _floor_line(cid):
     return None
 
 
+def _plain_row(line):
+    """去掉列表符、帖标注的原文：帖的 conclusion（forum_scores.scan 去过列表符）和 wiki 行对得上。"""
+    return re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", _bare(line)).strip()
+
+
 def _thread_rows(th, rel, root, hit=None, mark="", need=""):
-    """楼层帖推一行「帖标题：结论楼 [#编号]」（命中的不是结论楼再带「；另：命中那楼的一句」），没结论楼推「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
-    一句 = 那楼里和这轮的话最相关的整句（one_sentence，11-30 用户批准，推翻 11-23 只推标题）。别的页上的楼写出页路径。"""
+    """楼层帖推一行「帖标题：结论楼 [#编号]」（命中的不是结论楼就推「帖标题：命中那楼的一句；另：结论」），没结论楼推「帖标题：那一楼的一句 [#编号]」，编号是命中那楼（不在帖里就取最高分楼）的，投票记到那一楼；
+    一句 = 那楼里和这轮的话最相关的整句（one_sentence，11-30 用户批准，推翻 11-23 只推标题）。别的页上的楼写出页路径。
+    命中那句在前、结论在后（#2509：帖按模块归，结论多半讲的是另一件事，排前面会盖住对的那句）。"""
     floors = {f["id"]: f for f in th["floors"]}
     found = [(f, _floor_line(f["id"])) for f in FORUM.floors_ranked(th)]
     found = [(f, x) for f, x in found if x and is_item(x[2]) and not FORUM.collapsed(f["id"])
@@ -1095,7 +1107,7 @@ def _thread_rows(th, rel, root, hit=None, mark="", need=""):
     said = one_sentence(line, need)
     conc = scrub(_title(th["conclusion"]), keep_path=True).strip() if th.get("conclusion") else ""
     if conc:
-        said = conc if f.get("conclusion") or not said or said.rstrip(_ENDS) in conc else f"{conc.rstrip(_ENDS)}；另：{said}"
+        said = conc if f.get("conclusion") or not said or said.rstrip(_ENDS) in conc else f"{said.rstrip(_ENDS)}；另：{conc}"
     body = title if not said or scrub(said).rstrip(_ENDS) == title.rstrip(_ENDS) else f"{title}：{said}"
     return [_row(file.as_posix(), line, f"{where}: {fm}{FORUM.label(f['id'])}【帖·{len(floors)}楼】{body}{exp_tag(rel, line)}",
                  root=Path("/"), ln=n)]
@@ -1220,11 +1232,10 @@ def _maybe_rewrite(text, key, tq, need):
         if quote and own_clean:
             q_body = re.sub(r"^\[replying to [^:\]]*:\s*", "", quote).rstrip("]\n ").strip()
             prev_hint = q_body[:REWRITE_PREV_CHARS]
-        elif key and key in _prev:
-            # turn_query 已把本轮压在 seen[-1]，取其前面那轮作者的话
-            hist = [p for p in _prev[key] if p != own_clean and p != q_clean]
+        elif key:
+            hist = _said(key, text)
             if hist:
-                prev_hint = hist[-1][:REWRITE_PREV_CHARS]
+                prev_hint = hist[0][:REWRITE_PREV_CHARS]
     wait = REWRITE_MAX_WAIT if at is None else max(0.05, min(REWRITE_MAX_WAIT, at - time.time() - 0.3))
     try:
         rw = _rewrite_call(cfg, q_clean, prev_hint, timeout=wait)
@@ -1295,8 +1306,8 @@ def _search_start(fn):
     return _search_pool.submit(run)
 
 
-def _search_wait(fut):
-    """等搜索那块到截止前 SEARCH_MARGIN 秒；没好就这轮不推它（线程自己跑完作废，没推的不记「推过」）。"""
+def _search_wait(fut, part):
+    """等搜索那块到截止前 SEARCH_MARGIN 秒；没好就推已经搜好的那部分（part），一段都没好才整块不推（线程自己跑完作废，没推的不记「推过」）。"""
     at = getattr(_deadline, "at", None)
     left = (at - time.time() - SEARCH_MARGIN) if at else CONTEXT_BUDGET
     b = getattr(_deadline, "blocks", None)
@@ -1304,8 +1315,8 @@ def _search_wait(fut):
         res, ms = fut.result(timeout=max(0.0, left))
     except Exception as e:
         if b is not None:
-            b["wiki"] = "drop" if type(e).__name__ in ("TimeoutError", "CancelledError") else "err"
-        return [], []
+            b["wiki"] = "part" if part.get("found") else "drop" if type(e).__name__ in ("TimeoutError", "CancelledError") else "err"
+        return part.get("found") or [], part.get("mine") or []
     if b is not None and ms >= BLOCK_LOG_MS:
         b["wiki"] = ms
     return res
@@ -1324,11 +1335,22 @@ def _context(req):
     text = req.get("text") or ""
     kq = kickoff_query(text)  # 开工那一轮：拿活本身（任务那句 + 交接的用户原话、总目标）去搜，不拿开工套话
     skip = set(search.toks(kickoff_boiler(text))) if kq else None  # 提示里已经带着的规矩这一轮不占名额
-    tq = kq or turn_query(text, key)  # 推页和经验用：这轮 + 前两轮作者的话（定案块仍只看这轮，它要判开工）
+    tq = kq or turn_query(text)  # 推页和经验用（定案块仍只看这轮，它要判开工）
     own = role_wiki(bot) if WIKI is not None else None  # GATE_WIKI=off/空 = 什么 wiki 都不推，角色 wiki 也不查
-    need = kq or (core_topic(query(text)) if exp_is_user(text) else query(text))  # 相关度下限按这句话判（开工轮按活本身；聊天轮长消息按话题子句，#2410）
+    need = tq  # 相关度下限按这句话判（开工轮按活本身；聊天轮长消息按话题子句，#2410）
     focus = query(text)
     hits = PUSH_EVERY_TURN or kq is not None or opening_turn(req)  # 按这轮话搜出的 wiki/经验/论坛只在会话开场那轮和开工轮推（#2243）
+    chat = kq is None and exp_is_user(text) and req.get("sender") != ""
+    cont = bool(hits and kq is None and req.get("continued"))
+    vague = bool(hits and chat and (no_topic(text) or cont and not own_topic(text)))
+    recent = recent_topic(key, text) if hits and chat and (points_back(text) or vague) and not (cont and vague) else ""
+    if hits and chat and not recent and not vague:
+        recent = said_before(key, text)
+    # 接着聊时换了上下文（continued，#2488）：用户这句自己有话题才推；没话题的话、定时任务都不推，留给下一句有话题的
+    wait = vague and not recent or cont and not chat
+    hits = hits and not wait
+    if recent:  # 新会话第一句没说清话题：拿频道最近聊的一起搜、一起判相关，不拿「go」「你看看」撞字（#2488）
+        tq = need = focus = recent if vague else f"{need} {recent}"
     # 每轮都叫一声（#2442）：模型热着时只是把服务的空闲计时清零，频道里有人说话模型就一直在，开新会话那轮不用等冷加载；
     # 全家安静过 EMBED_IDLE 才卸，之后第一条消息就开始加载（只开场轮叫的话，两次开场隔 5 分钟就冷，12-01–07 开场轮四成四是这样）。
     # 要搜的轮当场问冷热：冷的那路这轮不用，照关键词顺序推（models_ready）；不搜的轮后台叫一声就行
@@ -1339,16 +1361,21 @@ def _context(req):
         warm_models()
     if WIKI is None:
         return only_new({"wiki": [x for x in (who, pb, dm) if x] + board_items(key, bot)}, req)
-    if hits and kq is None and exp_is_user(text) and req.get("sender") != "":
+    if hits and chat and not recent:
         tq, need, focus, skip_hits = _timed("rewrite", _maybe_rewrite, text, key, tq, need)
         if skip_hits:
-            hits = False
+            hits, wait = False, True
     roots = [WIKI] + ([own] if own and not _same(own, WIKI) else [])
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
+    part = {}  # 搜索那块做完一段存一段：到点还没全做完，先送已经搜好的（#2476）
+
     def wiki_search():  # 主 wiki 在前；经验并进 wiki 推荐，按话题命中才出
+        found = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need, part=part)
+        part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
-        return with_lessons(match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need), tq, skip, prepared=True, need=need), mine
+        part["mine"] = mine
+        return with_lessons(found, tq, skip, prepared=True, need=need), mine
     sfut = _search_start(wiki_search) if hits else None
     notices = []
     # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
@@ -1356,18 +1383,20 @@ def _context(req):
             + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
             + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key))
     dec = _timed("decision", decision_items, text, key, notices)
-    found, mine = _search_wait(sfut) if sfut else ([], [])
+    found, mine = _search_wait(sfut, part) if sfut else ([], [])
     out = {"wiki": head + found + mine + dec
            + (_timed("forum", forum_items, tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）
     if MEMVOTE.exists() and any(EXP_TAG.search(w.get("desc", "")) for w in out["wiki"]):
         out["wiki"].append(VOTE_ITEM)  # 固定 path：每个会话只推一次（gate.go turnContext 按 path 去重）
     out = only_new(out, req, own_paths={w["path"] for w in mine})  # 去重后再在两库间分配额度
+    if hits or wait:
+        opening_wait(req, wait)
     if notices:
         out["notice"] = notices  # 给人看的提醒，gate.go turnContext 发到这个聊天（静音群转主人私聊）
     try:
         exp_log(key, bot, text, out["wiki"], tq, ep=str(req.get("epoch") or ""), sender=req.get("sender"),
                 ms=int((time.time() - _deadline.at + CONTEXT_BUDGET) * 1000) if getattr(_deadline, "at", None) else None,
-                blocks=getattr(_deadline, "blocks", None))
+                blocks=getattr(_deadline, "blocks", None), wait=wait)
     except Exception:
         pass
     return out
@@ -1551,6 +1580,11 @@ def decision_items(text, key="", notices=None):
             _dec_used[key] = 0
             _dec_noticed.discard(key)
         pages, hits = decisions(text)
+        # 和按话搜的行过同一道相关度判定（精排挑先后、4B 去掉不相关的），再取前 DEC_ROWS 行：原来只按关键词和票排、从不判，
+        # 12-07 推出的行里这块占 46%，抽 82 行有 57 行低于 4B 门槛（外出轮推配音写法）（#2497）
+        idx = _index(WIKI)
+        heads = idx.heads() if hasattr(idx, "heads") else {}
+        hits = relevant(kickoff_query(text) or query(text), hits, "", lambda h: _with_head(heads.get((h[0], h[1]), ""), h[2]), DEC_ROWS)  # 最多推 DEC_ROWS 行：判够就停，少占 4B，不拖慢同时在搜的那块
     except Exception as e:  # 读坏了不挡推页，但要看得见：11-30~12-03 这里每次报错被吞，定案块一次没推出去也没人发现（#2556）
         b = getattr(_deadline, "blocks", None)
         if b is not None:
@@ -2147,9 +2181,10 @@ def _cap_pages(items, own_paths):
     """两库的新条按各自已有排名轮流取；只有一个库时独占剩余额度。
     标了 weak 的行（match_wiki：和这轮的话不相关）照样占它轮到的名额，但不推、不记推过、不从后面补位。"""
     groups = [collections.deque(), collections.deque()]
-    for i, w in enumerate(items):
-        if _hit_page(w):
-            groups[w["path"] in own_paths].extend((i, r) for r in w["rows"])
+    for late in (False, True):  # more：同一帖补的楼，排在别的行（含经验）后面，五条没满才轮到
+        for i, w in enumerate(items):
+            if _hit_page(w):
+                groups[w["path"] in own_paths].extend((i, r) for r in w["rows"] if bool(r.get("more")) == late)
     selected = collections.defaultdict(list)
     left = TURN_ROWS
     while left and any(groups):
@@ -2171,14 +2206,120 @@ def _cap_pages(items, own_paths):
 PUSH_EVERY_TURN = os.environ.get("GATE_PUSH_EVERY_TURN", "").strip() == "1"
 
 
+_pushed_loaded = False
+
+
+def _load_pushed():
+    """重启后从 push.jsonl 认回推过的会话（#2480）：_pushed 只在内存，gate 一重启，聊到一半的话又被当成开场
+    （12-07 精排打开后用户的 30 次搜索里 10 次是这样）。只认回「开场过了」，逐条去重照旧从零开始。在 _pushed_lock 里调。"""
+    global _pushed_loaded
+    if _pushed_loaded:
+        return
+    _pushed_loaded = True
+    try:
+        for r in _jsonl_tail(EXP / "push.jsonl"):
+            if r.get("ep"):
+                k = (r.get("key") or "", r.get("bot") or "", r["ep"])
+                if k not in _pushed:
+                    _pushed[k] = {}
+                _pushed[k].update({"#": 1, "wait": bool(r.get("wait"))})
+                _pushed.move_to_end(k)
+                while len(_pushed) > PUSHED_KEEP:
+                    _pushed.popitem(last=False)
+    except Exception:
+        pass
+
+
 def opening_turn(req):
     """这轮是不是这个会话的第一轮（only_new 还没记过它）。没带 epoch 的旧调用方分不出会话，当每轮都是第一轮，照旧推。"""
     epoch = str(req.get("epoch") or "")
     if not epoch:
         return True
     with _pushed_lock:
+        _load_pushed()
         seen = _pushed.get((req.get("key") or "", req.get("bot") or "", epoch))
-        return not seen or not seen.get("#")
+        return not seen or not seen.get("#") or bool(seen.get("wait"))
+
+
+def opening_wait(req, wait):
+    """开场那句没有话题（no_topic）、没推：记下来，开场的推送留给下一句。"""
+    with _pushed_lock:
+        seen = _pushed.get((req.get("key") or "", req.get("bot") or "", str(req.get("epoch") or "")))
+        if seen is not None:
+            seen["wait"] = wait
+
+
+# 没有话题的短话（「go」「预计还要多久」「你觉得下一步做啥」）：去掉这些词就不剩字。拿它去搜只会撞字
+# （12-07 线上「go」推出「Go 版 @ 解析」），还把一个会话只有一次的开场推送用掉（#2476）。
+_GENERIC = re.compile(r"okay|ok|go|yes|继续|进度|情况|结果|怎么样|怎么说|怎么搞|怎么做|怎么办|怎么回事|怎么|为什么|什么|多久|预计|还要|大概|"
+                      r"下一步|干啥|做啥|啥|思考|想想|想|快一点|快点|一下|看看|看|说|觉得|应该|该|好|行|可以|收到|返回|做|搞|弄|完|到哪|哪|了|吗|呢|吧|啊|的|"
+                      r"我们|你|我|他|这|那|个|些|几|事情|事|现在|然后|到底|还|是|在|有|没|都|也|就|要|会|能|再|又|去|来|对|嗯", re.I)
+
+
+def no_topic(text):
+    quote, own = split_reply(_strip_blocks(text))
+    if quote:  # 回复别人的话：话题在引用里
+        return False
+    left = re.sub(r"[\W_]+", "", _MENTION.sub(" ", denoise(own)))
+    return bool(left) and not _GENERIC.sub("", left)
+
+
+_BACKFILL = re.compile(r"（这条是桥停机时发来的[^）]*）|（用户 @ 了你[^）]*）")  # 桥附的说明，不是用户的话
+
+
+def own_topic(text):
+    """用户自己这句（不算引用的话、不算桥附的说明）有没有话题。"""
+    own = split_reply(_BACKFILL.sub("", _strip_blocks(text)).strip())[1]
+    return bool(_GENERIC.sub("", re.sub(r"[\W_]+", "", _MENTION.sub(" ", denoise(own)))))
+
+
+def points_back(text):
+    """这句指着前文说（「这个」「继续」，PREV_KEEP_CUES）；回复别人的话题在引用里，不算。"""
+    return not split_reply(_strip_blocks(text))[0] and _refers_back(query(text))
+
+
+def _said(key, text):
+    """这个频道用户之前说过、有话题的话，新在前。从 push.jsonl 读：换会话、换角色、gate 重启都还在。"""
+    clean = lambda x: _MENTION.sub(" ", x).strip()
+    cur, out = clean(query(text)), []
+    for r in reversed(_jsonl_tail(EXP / "push.jsonl", 1_000_000)):
+        q = r.get("q") or ""
+        if r.get("key") != key or not r.get("user") or not q or no_topic(q):
+            continue
+        q = clean(query(q))
+        if q and q != cur and q not in out:
+            out.append(q)
+    return out
+
+
+def recent_topic(key, text):
+    """这个频道用户最近 PREV_TURNS 句有话题的话（新在前）。"""
+    return " ".join(core_topic(q) for q in _said(key, text)[:PREV_TURNS])
+
+
+def said_before(key, text):
+    """这句接着哪句说的（#2514）：回复别人的 = 引用里的话题；不然 = 这个频道用户说过的话里，和这句共同实词最稀有的那句（同分取新的）。
+    整句给，不拆成词：拆出来的二字碎片按稀有排，排前面的全是跨词碎片，关键词、精排、4B 都被带偏。长句自己有话题，不接。"""
+    quote, _ = split_reply(_strip_blocks(text))
+    q = query(text)
+    if len(q) > LONG_CHARS:
+        return ""
+    if quote:
+        body = re.sub(r"^\[replying to [^:\]]*:\s*", "", quote)
+        body = re.sub(r"\n\*[^\n]*\*\]?\s*$", "", body).rstrip("]\n ")  # 末行是桥附的模型、额度
+        return "" if quote in q or body in q else core_topic(body)
+    try:
+        idf = _index(WIKI).idf
+    except Exception:
+        return ""
+    own = _content_toks(q, idf)
+    best = max(((sum(idf[t] for t in own & _content_toks(p, idf)), -i, p) for i, p in enumerate(_said(key, text))), default=(0, 0, ""))
+    if best[0] <= 0:
+        return ""
+    if len(best[2]) <= LONG_CHARS:
+        return best[2]
+    # 长话只接和这句有共同实词的子句
+    return core_topic(" ".join(c.strip() for c in _CLAUSE.split(best[2]) if own & _content_toks(c, idf)), idf)
 
 
 # ---- 每块用到率（#2410，用户批过「每块注入记被用到的比例，长期没人用的自动降成只给标题，不删」）----
@@ -2468,7 +2609,7 @@ def _cids_of(items):
     return out
 
 
-def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=None):
+def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=None, wait=False):
     """sender = 桥给的这轮发话人（core/gate.go turnContext，personKey）：空串 = 没有人发话（定时任务、计时器、交接、
     机器人转发），这轮不算用户轮，即使文字不像套话（「先读 …brief.md」「看门：…」这类定时提示，11-30 查到占了 user 轮）。
     None = 调用方没给（DSH、终端 hook），照旧只按文字判。ms = 这轮 /context 用了多少毫秒（桥等 4 秒，超了这条推送其实没送到）。"""
@@ -2480,6 +2621,8 @@ def exp_log(key, bot, text, items, tq="", ep="", sender=None, ms=None, blocks=No
     cids = _cids_of(items)
     if cids:
         rec["cids"] = cids  # 这轮推的块 {取正文编号: 块名}；桥 ctx-fetch.jsonl 按编号对上，算用到率（#2410）
+    if wait:
+        rec["wait"] = True  # 开场那句没话题，推送留给下一句（opening_wait）；重启后照样认得
     if ep:
         rec["ep"] = ep  # 会话代号（only_new）：同一代号内 refs 不重复
     if ms is not None:

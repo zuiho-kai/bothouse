@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -49,14 +48,12 @@ class DesktopHandoffTest(unittest.TestCase):
                     "append_skeleton": lambda *args: None,
                     "register_refs": lambda *args: None,
                     "record_last": lambda *args: None,
+                    "recall_bg": lambda *args: None,
                     "timer_cmd": lambda ws, path, task, nid, **kwargs: ["timer", "add", ws, str(nid)],
                 }
                 output = io.StringIO()
                 with (patch.dict(main.__globals__, overrides), patch.object(Path, "cwd", return_value=root),
-                      patch.object(subprocess, "run", side_effect=run),
-                      patch.object(script["_recall"], "start", return_value=None),
-                      patch.object(script["_recall"], "finish", return_value=""),
-                      contextlib.redirect_stdout(output)):
+                      patch.object(subprocess, "run", side_effect=run), contextlib.redirect_stdout(output)):
                     main([], desktop=request)
                     with self.assertRaises(FileExistsError):
                         main([], desktop=request)

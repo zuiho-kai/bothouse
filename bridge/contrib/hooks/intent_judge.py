@@ -221,6 +221,9 @@ def _validate_conflict(r, draft, user_msgs):
 
 def block_reason(r):
     """reversible / conflict 判定拦回时给助手看的话；choice-ask-guard（回复出口）和 ws-forward --ask-user（转问用户出口）共用（#2469）。"""
+    if r["verdict"] == "self":
+        return (f"这个不用问用户，按他定过的话能推出来：「{r['question']}」→ {r['answer']}（{r['basis'].rstrip('。')}）。"
+                "删掉这个问题，照这个答案做完再报结果。要是判断器漏了什么（这事其实要用户拍板），就照常发问，写明为什么推不出来。")
     if r["verdict"] == "reversible":
         return (f"这事能撤回，按用户 11-10 定的规矩自己做，不问用户：「{r['question']}」→ {r['answer']}（{r['basis'].rstrip('。')}）。"
                 "沙盒、测试、能撤回的直接干；只有真钱、发到外面、删东西、换方向才问他。删掉这个问题，自己做完再报结果。"
