@@ -91,8 +91,8 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
   const [clis, setClis] = useState<readonly LocalCli[] | undefined>(undefined)
   const [cli, setCli] = useState<string>(member?.cli ?? '')
   const [preset, setPreset] = useState<PermissionPreset>(member?.permissionPreset ?? DEFAULT_PRESET)
-  const [avatar, setAvatar] = useState(member?.avatar ?? '')
-  const [pendingPng, setPendingPng] = useState<string | undefined>()
+  const [avatarChoice, setAvatarChoice] = useState<string>()
+  const avatar = avatarChoice ?? member?.avatar ?? ''
   const [preview, setPreview] = useState<string | undefined>()
   const fileInput = useRef<HTMLInputElement>(null)
   const [cropImage, setCropImage] = useState<HTMLImageElement>()
@@ -109,10 +109,9 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
     setBusy(true)
     setError(undefined)
     try {
-      if (member) {
-        const updated = await uploadAvatar(member.id, png, collabUrl)
-        setAvatar(updated.avatar ?? '')
-      } else { setPendingPng(png); setAvatar('') }
+      if (member === undefined) return
+      await uploadAvatar(member.id, png, collabUrl)
+      setAvatarChoice(undefined)
       setPreview(png ? `data:image/png;base64,${png}` : undefined)
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
@@ -167,9 +166,11 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
     setBusy(true)
     setError(undefined)
     const identity = nameCustomized === undefined ? {} : { nameCustomized }
+    // Upload and reset are already saved by the avatar endpoint.
+    const avatarFields = adding ? { avatar: '' } : avatarChoice === undefined ? {} : { avatar: avatarChoice }
     const input: MemberInput = type === 'cli'
-      ? { name: name.trim(), ...identity, persona, avatar, ...(pendingPng ? { avatarPng: pendingPng } : {}), cli, permissionPreset: preset, ...(cli === 'claude' && (member?.cli !== 'claude' || claudeModelChanged) ? { model: claudeModel.trim() || null } : {}) }
-      : { name: name.trim(), ...identity, persona, avatar, ...(pendingPng ? { avatarPng: pendingPng } : {}), model: provider !== undefined && model !== undefined ? { provider, model } : null }
+      ? { name: name.trim(), ...identity, persona, ...avatarFields, cli, permissionPreset: preset, ...(cli === 'claude' && (member?.cli !== 'claude' || claudeModelChanged) ? { model: claudeModel.trim() || null } : {}) }
+      : { name: name.trim(), ...identity, persona, ...avatarFields, model: provider !== undefined && model !== undefined ? { provider, model } : null }
     onSubmit(input).then(onClose).catch((reason: unknown) => {
       setError(errorText(reason, t, 'member', input.name))
     }).finally(() => { setBusy(false) })
@@ -228,17 +229,17 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
                 key={slug === '' ? 'none' : slug}
                 type="button"
                 role="radio"
-                aria-checked={avatar === slug}
+                aria-checked={!preview && avatar === slug}
                 className={css.avatarOption}
                 title={slug === '' ? t('memberAvatarNone') : slug}
                 disabled={busy}
-                onClick={() => { setAvatar(slug); setPendingPng(undefined); setPreview(undefined) }}
+                onClick={() => { setAvatarChoice(slug); setPreview(undefined) }}
               >
                 <Avatar id={member?.id ?? (name.trim() || 'new')} name={name.trim() || '?'} avatar={slug} />
               </button>
             ))}
           </span>
-          {(preview || avatar.startsWith('upload:')) && <span>{preview ? <img src={preview} width={64} height={64} alt={t('memberAvatarCustom')} /> : <Avatar id={member?.id ?? 'new'} name={name} avatar={avatar} />}</span>}
+          {(preview || avatar.startsWith('upload:')) && <span>{preview ? <img src={preview} width={64} height={64} alt={t('memberAvatarCustom')} /> : <Avatar id={member?.id ?? 'new'} name={name} avatar={avatar} avatarVersion={member?.avatarVersion} />}</span>}
           <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" hidden aria-label={t('memberAvatarUpload')} onChange={event => {
             const file = event.target.files?.[0]
             event.target.value = ''
@@ -249,11 +250,11 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           <span>{t('memberAvatarHint')}</span>
         </div>
         <label className={css.field}><span><input type="checkbox" checked={keepName} onChange={e => setKeepName(e.target.checked)} />{t('memberKeepName')}</span></label>
-        <select className={css.fieldInput} aria-label={t('memberPersonaLibrary')} value={personaSlug} onChange={e => {
+        <select className={css.fieldInput} aria-label={t('memberPersonaLibrary')} value={personaSlug} disabled={busy} onChange={e => {
           setPersonaSlug(e.target.value)
           const p = personas.find(p => p.slug === e.target.value)
           setPersona(p ? (keepName ? renamePersonaIdentity(p.text, p.name, name) : p.text) : '')
-          if (p) { setAvatar(p.avatar || ''); if (!keepName) { setName(p.name); setNameCustomized(true) } }
+          if (p) { setAvatarChoice(p.avatar || ''); setPreview(undefined); if (!keepName) { setName(p.name); setNameCustomized(true) } }
         }}><option value="">{t('memberPersonaNone')}</option>{personas.map(p => <option key={p.slug} value={p.slug}>{p.name}</option>)}</select>
         <label className={css.field}><span>{t('memberPersona')}</span><textarea className={css.fieldInput} rows={4} value={persona} maxLength={4000} onChange={e => setPersona(e.target.value)} /></label>
         </details>
