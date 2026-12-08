@@ -421,7 +421,7 @@ func sealDigestInput(rules string, evs []sealEvent, tail []HistoryEntry) string 
 	for i := len(lines) - 1; i >= 0; i-- {
 		b.WriteString(lines[i] + "\n")
 	}
-	return b.String()
+	return redactSecrets(b.String())
 }
 
 // The minutes prompt: 沿用 clowder-ai HandoffDigestGenerator.ts:94 「Keep it under 500 words」; the sections follow
@@ -593,7 +593,7 @@ func sanitizeDigest(s string) string {
 			return r
 		}, l))
 	}
-	return strings.TrimSpace(strings.Join(keep, "\n"))
+	return redactSecrets(strings.TrimSpace(strings.Join(keep, "\n")))
 }
 
 // ── rolling memory ─────────────────────────────────────────────
@@ -830,7 +830,7 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 	if rules == "" {
 		return res
 	}
-	res.Digest = rules
+	res.Digest = redactSecrets(rules)
 	start := time.Now()
 	done := make(chan sealLateDigest, 1)
 	input := sealDigestInput(rules, evs, h.Tail)
@@ -866,7 +866,7 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 	} else {
 		slog.Warn("session seal: minutes fell back to the rule summary", "session", sessionKey, "error", err, "took", time.Since(start))
 	}
-	mem = mergeSealMemory(mem, line, sealMemoryKeep)
+	mem = mergeSealMemory(mem, redactSecrets(line), sealMemoryKeep)
 	mem.SealedAt = evs[len(evs)-1].At
 	saveSealMemory(path, mem)
 	slog.Info("session seal", "session", sessionKey, "events", len(evs), "calls", res.Calls, "by_model", res.ByModel,

@@ -423,6 +423,7 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
 	if seal.Digest != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + "\n" + sealSections(seal) + handoffEnd
 	}
+	full = redactSecrets(full)
 	cid := StashCtxForChat(e.dataDir, full, sessionKey)
 	if seal.Late != nil && cid != "" {
 		go sealLate(e.dataDir, cid, sessionKey, seal.Late, time.Now())
@@ -430,7 +431,7 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
 	if cid == "" { // no store: the whole handoff as before
 		return full
 	}
-	return formatHandoffIndex(id, reason, h, tasks, owed, cid, seal)
+	return redactSecrets(formatHandoffIndex(id, reason, h, tasks, owed, cid, seal))
 }
 
 // sealSections renders the minutes and the rolling memory (session_seal.go); "" when there is neither.
