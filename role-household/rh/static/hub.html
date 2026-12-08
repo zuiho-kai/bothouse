@@ -16,7 +16,7 @@
           --text:#dbdee1; --head:#f2f3f5; --muted:#949ba4; --faint:#80848e; --blurple:#5865f2; --green:#23a55a;
           --red:#f23f43; --input:#383a40; --accent:#f0a020;
           --sep:#35363c; --line:#3f4147; --quote:#4e5058; --btnhover:#4e5058; --msghover:#2e3035; --actline:#26272b; --link:#00a8fc;
-          --code:#2b2d31; --codeline:#1e1f22; --mention:rgba(88,101,242,.3); --mentiontext:#c9cdfb; --offline:.45;
+          --code:#2b2d31; --codeline:#1e1f22; --mention:rgba(88,101,242,.3); --mentiontext:#c9cdfb; --idle:.62; --offline:.45;
           --role1:#f0a020; --role2:#4aa8ff; --role3:#c67bff; --role4:#3ecf8e; --role5:#ff6b8a; }
   /* 角色色既当名字的字色又当头像底（上面白字），浅色里压深到白底上看得清 */
   :root[data-theme=light] { color-scheme:light;
@@ -24,7 +24,7 @@
           --text:#313338; --head:#060607; --muted:#4e5058; --faint:#5c5e66; --green:#1a7f45;
           --red:#d22d39; --input:#ebedef;
           --sep:#cdd0d5; --line:#d9dbdf; --quote:#c4c9ce; --btnhover:#d7d9dc; --msghover:#f7f7f8; --actline:#dcdee1; --link:#0067d6;
-          --code:#f2f3f5; --codeline:#e3e5e8; --mention:rgba(88,101,242,.15); --mentiontext:#4048b8; --offline:.65;
+          --code:#f2f3f5; --codeline:#e3e5e8; --mention:rgba(88,101,242,.15); --mentiontext:#4048b8; --idle:.82; --offline:.65;
           --role1:#9a5b00; --role2:#0b66c2; --role3:#8a35cc; --role4:#0f7a4b; --role5:#c4264e; }
   * { box-sizing:border-box; }
   html, body { height:100%; }
@@ -140,7 +140,7 @@
   .member .wrap { position:relative; flex:none; }
   .member .dot { position:absolute; right:-2px; bottom:-2px; width:14px; height:14px; border-radius:50%; background:var(--green); border:3px solid var(--side); }
   .member.idle .dot { background:#f0b232; }
-  .member.idle { opacity:.62; }
+  .member.idle { opacity:var(--idle); }
   .member.idle:hover { opacity:1; }
   .member .vol { display:flex; align-items:center; gap:4px; font-size:11px; color:var(--faint); margin-top:2px; }
   .member .vol input { width:96px; accent-color:var(--accent); }
