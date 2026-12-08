@@ -8,13 +8,13 @@
 | cli-member.mjs（378）Claude/Codex/Gemini 的 ACP 接入 | agent/claudecode、codex、gemini | 删；成员 = 桥的对应角色 |
 | tasks.mjs（1594）任务板、接问退升、交回验收、十分钟看门 | contrib/gate/board.py、core/team_idle_watch.go、handoff.go、relay_task.go、reply_task.go | 删；cloud_web 网关去掉 task 帧和 tasks 能力 |
 | later.mjs（241）一次性回查 | core/timer.go（bothouse timer） | 删；网关不再往消息里塞回查命令 |
-| team-exit.mjs（440）工作区 ask/report 检查 | core/team_exit*.go、core/team/exit_rules.go、contrib/lead/ws-up | 删；共享用例挪到 bridge/core/team_rules/testdata |
-| handoff-rules.mjs + 拷来的 handoff-rules.json | contrib/lead/_handoff_rules.py、ws-handoff | 删；桥不再往插件目录写 handoff-rules.json |
+| team-exit.mjs（440）工作区 ask/report 检查 | core/team_exit*.go、core/team/exit_rules.go、contrib/lead/th | 删；共享用例挪到 bridge/core/team_rules/testdata |
+| handoff-rules.mjs + 拷来的 handoff-rules.json | contrib/lead/_handoff_rules.py、th | 删；桥不再往插件目录写 handoff-rules.json |
 | team-rules-file.mjs + 打包拷的 team-mode-rules.md / team-exit-rules.json | core/team_rules（go:embed） | 删；打包不再拷 |
 | quota-cooling.mjs（174） | core/quota_cooling*.go、quota_scope.go | 删 |
 | gate-context.mjs、memory-index.mjs、memory-sources.mjs | core/gate.go、memoryindex.go、contrib/gate | 删 |
 | managed-skills.mjs、model-errors.mjs、approvals 里 DSH 成员那半 | 桥的技能管理、capacity_retry.go、权限卡（buttons 帧） | 删；网关保留 bot 的权限卡转发 |
-| plugin.mjs 的 /later、/memory、/tasks、/workspaces、/team 路由 | bothouse timer、ws-handoff、bothouse workspace、setup apply | 删 |
+| plugin.mjs 的 /later、/memory、/tasks、/workspaces、/team 路由 | bothouse timer、th、bothouse workspace、setup apply | 删 |
 | mentions.mjs（751）@ 解析，hub.replyRoute（回复给谁），approvals 的文字批准词表 | 第二批挪进桥：platform/cloud-web/mentions.go（逐函数移植，原 JS 测试录下的 986 条输入输出对照全一致）、hub_message.go（点名、回复路由、各 bot 读到的文字、发出时换成 @名字）；文字批准走桥 core/engine.go handlePendingPermission | 删。网关只转原文 + 房间成员名单（members）+ 引用（quote），桥判断谁被叫；桥用 permission_resolved 帧告诉插件关权限卡；页面画 @ 高亮/细光照旧（界面），对照表 client-ui-discord/tests/backend-mentions.json 由桥的 Go 测试核 |
 | lead-state.mjs（30） | core/team.go 的 lead.json | 保留：它就是读写桥那份 lead.json（只剩转发） |
 | team-status.mjs（179） | core/team.go 写的 team_status_dir/<project>.json | 留：只读桥写的忙闲文件给页面显示（转发） |
