@@ -686,7 +686,7 @@ export default function SetupWizard() {
   );
 
   return (
-    <div ref={rootRef} className="setup-wizard animate-fade-in space-y-6 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
+    <div ref={rootRef} className="setup-wizard animate-fade-in space-y-4 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
       {!choosing && <div className="setup-welcome">
         <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
         <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
