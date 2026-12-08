@@ -195,7 +195,7 @@ class Board:
             row["who"] = DISPLAY.get(who, who)
         if status:
             row["status"] = status
-        row["at"] = now
+        row["progress_at"] = time.time()  # "at" stays the start: the card counts 用时 from it
         if done:
             rows = [r for r in rows if r.get("id") != bid]
             row.update(status="已完成", done_at=now)  # board.py's own format
