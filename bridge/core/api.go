@@ -569,12 +569,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
 		}
 		if req.MentionAssigner > 0 && !req.DM && req.TaskText == nil {
-			if plat, chatID, ok := strings.Cut(teamChatKey(req.SessionKey), ":"); ok {
-				wakeAssignerOnPassWith(engine, plat, chatID, req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", req.Message, false, passWakeOptions{
-					deliveryContent: rawMessage,
-					mediaSums:       passReportMediaSums(req.Images, req.Files),
-				})
-			}
+			wakeAssignerOnPass(engine, teamChatKey(req.SessionKey), req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", rawMessage, false, false)
 		}
 	}
 

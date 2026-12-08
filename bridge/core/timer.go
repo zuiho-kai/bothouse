@@ -692,37 +692,27 @@ func (ts *TimerScheduler) Stop() {
 }
 
 func (ts *TimerScheduler) AddJob(job *TimerJob) error {
-	_, err := ts.addJobResult(job, false)
-	return err
-}
-
-func (ts *TimerScheduler) addJobOnce(job *TimerJob) (bool, error) {
-	return ts.addJobResult(job, true)
+	return ts.addJob(job, false)
 }
 
 func (ts *TimerScheduler) addJob(job *TimerJob, once bool) error {
-	_, err := ts.addJobResult(job, once)
-	return err
-}
-
-func (ts *TimerScheduler) addJobResult(job *TimerJob, once bool) (bool, error) {
 	if err := validateTimerJob(job); err != nil {
-		return false, err
+		return err
 	}
 	job.SessionMode = NormalizeCronSessionMode(job.SessionMode)
 	ts.mu.Lock()
 	if ts.stopped {
 		ts.mu.Unlock()
-		return false, fmt.Errorf("timer scheduler is stopped")
+		return fmt.Errorf("timer scheduler is stopped")
 	}
 	added, err := ts.store.add(job, once)
 	if err != nil {
 		ts.mu.Unlock()
-		return false, err
+		return err
 	}
 	if !added {
 		ts.mu.Unlock()
-		return false, nil
+		return nil
 	}
 	delay := time.Until(job.ScheduledAt)
 	if delay <= 0 {
@@ -734,7 +724,7 @@ func (ts *TimerScheduler) addJobResult(job *TimerJob, once bool) (bool, error) {
 	}
 	ts.mu.Unlock()
 	ts.boardTouch(job) // maomao fork: channel task board
-	return true, nil
+	return nil
 }
 
 func (ts *TimerScheduler) RemoveJob(id string) bool {
