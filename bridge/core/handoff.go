@@ -405,7 +405,14 @@ func (s *interactiveState) takePromptTooLong() (string, *queuedMessage) {
 // handoffBlock renders the handoff a fresh context gets on its first turn.
 // sessionKey picks the channel whose open board items the handoff lists
 // (handoffTaskLines); "" lists none.
-func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
+//
+// The first turn carries only what the program copied or read from the bridge's own state (clowder F296:
+// verified state, not a model's retelling): the dialogue word for word (handoffDialogue), the workspace's
+// task, the board, what is owed, the background runs still running, the rule summary and where to look.
+// The cheap model's minutes go into the full handoff stored as cid, marked as possibly wrong.
+//
+// current is the message this turn delivers, already in the history: it is not part of the old dialogue.
+func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...string) string {
 	id, reason := session.TakeHandoffFrom()
 	if id == "" {
 		return ""
@@ -413,29 +420,40 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
 	h, err := e.contextHandoff(e.agent, session, id)
 	if err != nil {
 		slog.Warn("handoff: read old session failed", "agent_session", id, "error", err)
-		return ""
 	}
 	if h == nil {
-		return ""
+		// no transcript and no usage reader: the bridge's own history is still there, the same for every agent
+		h = &SessionHandoff{Tail: session.GetHistory(0)}
 	}
-	tasks := e.handoffTaskLines(sessionKey)
-	owed := e.handoffOwed(sessionKey, h)
+	hist := session.GetHistory(0)
+	if len(current) > 0 {
+		hist = dropCurrentTurn(hist, current[0])
+	}
+	dialogue := handoffDialogue(hist, handoffDialogueCutoff(hist, h), handoffDialogueTokens)
+	if dialogue == "" && len(h.Tail) > 0 {
+		// the bridge's history holds none of it (cleared, or kept elsewhere): the agent's own transcript
+		dialogue = handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens)
+	}
+	parts := handoffIndexParts{
+		Dialogue:  dialogue,
+		Workspace: e.handoffWorkspaceTask(sessionKey),
+		Tasks:     e.handoffTaskLines(sessionKey),
+		Owed:      e.handoffOwed(sessionKey, h),
+		Running:   e.handoffRunningLines(sessionKey),
+	}
 	seal := e.sealOldContext(sessionKey, h)
-	full := formatHandoff(id, reason, h, tasks)
-	if owed != "" {
-		full = strings.TrimSuffix(full, handoffEnd) + owed + handoffEnd
+	full := formatHandoff(id, reason, h, parts.Tasks)
+	if parts.Owed != "" {
+		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + handoffEnd
 	}
-	if seal.Digest != "" {
+	if seal.Digest != "" || len(seal.Memory) > 0 {
 		full = strings.TrimSuffix(full, handoffEnd) + "\n" + sealSections(seal) + handoffEnd
 	}
 	cid := StashCtxForChat(e.dataDir, full, sessionKey)
 	if seal.Late != nil && cid != "" {
 		go sealLate(e.dataDir, cid, sessionKey, seal.Late, time.Now())
 	}
-	if cid == "" { // no store: the whole handoff as before
-		return full
-	}
-	return formatHandoffIndex(id, reason, h, tasks, owed, cid, seal)
+	return formatHandoffIndex(id, reason, h, parts, cid, seal)
 }
 
 // sealSections renders the minutes and the rolling memory (session_seal.go); "" when there is neither.
@@ -452,112 +470,55 @@ func sealSections(seal sealResult) string {
 		b.WriteString("## 上个会话的交接纪要（" + src + "）\n" + seal.Digest + "\n")
 	}
 	if len(seal.Memory) > 0 {
-		b.WriteString("\n## 更早的会话（滚动记忆，新的在上）\n" + strings.Join(seal.Memory, "\n") + "\n")
+		b.WriteString("\n## 更早的会话（滚动记忆，新的在上；带「目标」「用户拍板的」「用户纠正过的」栏的行是便宜模型写的，可能有误）\n" + strings.Join(seal.Memory, "\n") + "\n")
 	}
 	return b.String()
 }
-
-// Index form of the handoff (user 2026-11-04 「做」: only titles and [#编号], the rest fetched on demand).
-//
-// Sizes raised 2026-12-08 (user 「都搞」 on the plan for 「经桥用比直接用 Claude Code 笨」; was 3 turns / 120
-// runes): in five real swaps of 12-07, 8 of the 15 「用户最近说的」 lines were timer turns cut to their
-// closing note, and a stop point cut at 120 runes lost the old context's closing question
-// (「你说『做』我就交」). Timer turns are now skipped (isTimerTurn) and the stop point keeps the reply's last
-// line too.
-const (
-	handoffIndexUserTurns = 5   // the user's last few messages, as short lines (was 3)
-	handoffIndexLineRunes = 200 // each user line, and each of the stop point's two lines (was 120)
-)
 
 // isTimerTurn: a scheduled timer turn (engine_sched.go appends timerSourceNote), not the user's words.
 func isTimerTurn(text string) bool {
 	return strings.Contains(text, timerSourceMark)
 }
 
-// stopPoint: where the old context stopped, from its last reply: the first line (the conclusion) and, when
-// different, the last line (what it asked or was about to do).
-func stopPoint(reply string) string {
-	var lines []string
-	for _, l := range strings.Split(reply, "\n") {
-		if l = strings.TrimSpace(l); l != "" {
-			lines = append(lines, l)
-		}
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	s := clipRunes(lines[0], handoffIndexLineRunes, false)
-	if len(lines) > 1 {
-		s += " … " + clipRunes(lines[len(lines)-1], handoffIndexLineRunes, true)
-	}
-	return s
+// handoffIndexParts is what the first turn of a fresh context carries besides the head and the rule summary;
+// each part "" when there is none.
+type handoffIndexParts struct {
+	Dialogue  string // handoffDialogue: the dialogue word for word
+	Workspace string // handoffWorkspaceTask: the workspace's task and its 用户原话
+	Tasks     string // handoffTaskLines: the channel's open board items
+	Owed      string // handoffOwed: timers set and results owed
+	Running   string // handoffRunningLines: background runs still running
 }
 
-// formatHandoffIndex is the handoff a fresh context gets: the user's last few messages as short lines, where
-// the old context stopped (its last reply, first line) and the channel's open tasks as 「#编号 标题 · 停点」;
-// everything else (summary, the dialogue, each task's goal) is the full handoff stored as cid.
-//
-// With a seal (session_seal.go) the minutes and the rolling memory follow; the whole block stays within
-// sealBootstrapTokens: head, the user's words and the stop point first, then open tasks, minutes, memory, each
-// cut to what is left (clowder-ai SessionBootstrap.ts: identity > thread memory > digest > task snapshot, but
-// the task list stays whole here: user 11-04 「任务列表常驻」 in the approved plan).
-func formatHandoffIndex(id, reason string, h *SessionHandoff, tasks, owed, cid string, seals ...sealResult) string {
+// formatHandoffIndex is the handoff a fresh context gets (user 2026-11-04 「做」: an index, the rest fetched on
+// demand). User 12-08 「原生压缩会把执行也一起压缩，这些没什么屁用的」: it carries the dialogue whole and the
+// execution not at all, and nothing a model rewrote (clowder F296): the head with where to look, the dialogue,
+// the workspace's task, the open tasks as 「#编号 标题 · 停点」, what is owed, the runs still running, then the
+// program's rule summary and the rule-only rolling memory lines within sealBootstrapTokens. The cheap model's
+// minutes and memory lines stay in the full handoff stored as cid (no store: cid "", they are left out).
+func formatHandoffIndex(id, reason string, h *SessionHandoff, p handoffIndexParts, cid string, seals ...sealResult) string {
 	var seal sealResult
 	if len(seals) > 0 {
 		seal = seals[0]
 	}
 	var b strings.Builder
-	what := "用户原话和停点"
-	if seal.Digest != "" {
-		what = "交接纪要、用户原话和停点"
+	fmt.Fprintf(&b, "%s %s 已换掉（%s）。下面是程序原样取的对话原文和桥里记着的状态，没有经模型改写；可能过时，和频道原文冲突时信原文，要做什么以用户的新消息为准",
+		handoffHead, id, reason)
+	if cid != "" {
+		fmt.Fprintf(&b, "；交接全文（每件活的总目标等）[#%s]，跑 `%s %s` 取", cid, ctxCmd(), cid)
 	}
-	fmt.Fprintf(&b, "%s %s 已换掉（%s）。下面只列%s，可能过时，和频道原文冲突时信原文，要做什么以用户的新消息为准；交接全文（压缩摘要、之后的对话、每件活的总目标）[#%s]，跑 `%s %s` 取",
-		handoffHead, id, reason, what, cid, ctxCmd(), cid)
-	if h.Path != "" {
+	if h != nil && h.Path != "" {
 		// Claude Code's own compaction points at the transcript the same way ("If you need specific details
-		// from before compaction ... read the full transcript at"); 2026-12-08: in five real swaps the new
-		// context fetched the full handoff once and read the transcript never.
-		fmt.Fprintf(&b, "；会话记录 %s。要接着做旧会话的活，或要它读过的文件内容、命令输出、核过的数字、用户原话时，先取交接全文，不够再在会话记录里 grep，不要重新查一遍或再问用户", h.Path)
+		// from before compaction ... read the full transcript at").
+		fmt.Fprintf(&b, "；会话记录 %s（含工具调用和输出）", h.Path)
 	}
-	b.WriteString("）")
-	var said []string
-	stop := ""
-	seen := map[string]bool{}
-	for i := len(h.Tail) - 1; i >= 0 && len(said) < handoffIndexUserTurns; i-- {
-		t := h.Tail[i]
-		if t.Role != "user" {
-			if stop == "" && len(said) == 0 {
-				if s := stopPoint(t.Content); s != "" {
-					stop = "[" + stamp(t.Timestamp) + " 你] " + s
-				}
-			}
-			continue
-		}
-		if isTimerTurn(t.Content) {
-			continue // the old context's wake-ups take no slot from the user's words
-		}
-		text := oneLine(slimHandoffEntry(stripStaleBlocks(t.Content)))
-		if text == "" || seen[text] {
-			continue
-		}
-		seen[text] = true
-		said = append(said, "["+stamp(t.Timestamp)+"] "+clipRunes(text, handoffIndexLineRunes, true))
-	}
-	if len(said) > 0 {
-		b.WriteString("\n\n## 用户最近说的（新的在下）\n")
-		for i := len(said) - 1; i >= 0; i-- {
-			b.WriteString(said[i] + "\n")
-		}
-	} else {
-		b.WriteString("\n")
-	}
-	if stop != "" {
-		b.WriteString("\n## 停点\n" + stop + "\n")
-	}
-	if tasks != "" {
-		b.WriteString("\n## 本频道没做完的活（编号 标题 · 停点）\n")
-		for _, l := range strings.Split(tasks, "\n") {
-			if g := strings.Index(l, " · 总目标："); g >= 0 {
+	b.WriteString("。要旧会话读过的文件内容、命令输出、核过的数字时，先取交接全文，不够再在会话记录里 grep，不要重新查一遍或再问用户）\n")
+	b.WriteString(p.Dialogue)
+	b.WriteString(p.Workspace)
+	if p.Tasks != "" {
+		b.WriteString("\n## 本频道没做完的活（任务板，一件一行）\n")
+		for _, l := range strings.Split(p.Tasks, "\n") {
+			if g := strings.Index(l, " · 总目标："); g >= 0 && cid != "" { // no store: the goal stays here
 				if st := strings.Index(l[g:], " · 停点："); st >= 0 {
 					l = l[:g] + l[g+st:]
 				}
@@ -565,18 +526,28 @@ func formatHandoffIndex(id, reason string, h *SessionHandoff, tasks, owed, cid s
 			b.WriteString(l + "\n")
 		}
 	}
-	b.WriteString(owed)
-	if seal.Digest != "" || len(seal.Memory) > 0 {
-		left := sealBootstrapTokens - sealTokens(b.String()+handoffEnd)
-		sealed := seal
-		sealed.Digest = sealCut(seal.Digest, left-40)
-		left -= sealTokens(sealed.Digest) + 40
-		sealed.Memory = strings.Split(sealCut(strings.Join(seal.Memory, "\n"), left-30), "\n")
-		if len(sealed.Memory) == 1 && sealed.Memory[0] == "" {
-			sealed.Memory = nil
+	b.WriteString(p.Owed)
+	b.WriteString(p.Running)
+	var memory []string
+	for _, l := range seal.Memory {
+		if !sealMemoryByModel(l) {
+			memory = append(memory, l)
 		}
-		if sec := sealSections(sealed); sec != "" {
-			b.WriteString("\n" + sec)
+	}
+	if seal.Rules != "" || len(memory) > 0 {
+		// the dialogue has its own budget; the rest stays within sealBootstrapTokens as before
+		left := sealBootstrapTokens - sealTokens(strings.TrimPrefix(b.String(), p.Dialogue)+handoffEnd)
+		if r := sealCut(seal.Rules, left-40); r != "" {
+			b.WriteString("\n## 上个会话的规则摘要（程序按操作记录写的）\n" + r + "\n")
+			left -= sealTokens(r) + 40
+		}
+		if m := sealCut(strings.Join(memory, "\n"), left-30); m != "" {
+			b.WriteString("\n## 更早的会话（滚动记忆里程序写的行，新的在上）\n" + m + "\n")
+		}
+	}
+	if seal.ByModel || seal.Late != nil || len(memory) < len(seal.Memory) {
+		if cid != "" {
+			fmt.Fprintf(&b, "\n便宜模型写的交接纪要和滚动记忆在交接全文 [#%s] 里，可能有误，要看自己取。\n", cid)
 		}
 	}
 	b.WriteString(handoffEnd)
@@ -895,7 +866,11 @@ func teamRulesPrefix(text string) string {
 // posted itself (timers, watch nudges, ⏰/📬 notices), delivery notes, model footers, image paths
 // and the team rules go; in the channel backfill each message keeps its first line only, and a
 // quoted reply keeps its start. The words after the backfill (the message itself) stay whole.
-func slimHandoffEntry(text string) string {
+func slimHandoffEntry(text string) string { return slimEntry(text, true) }
+
+// slimEntry is slimHandoffEntry; clip=false keeps each backfilled message and quoted reply whole
+// (dialogueText).
+func slimEntry(text string, clip bool) string {
 	var out []string
 	inQuote, inRules, backfill := false, false, false
 	for _, l := range strings.Split(text, "\n") {
@@ -932,12 +907,12 @@ func slimHandoffEntry(text string) string {
 			strings.HasPrefix(t, "⏰"), strings.HasPrefix(t, "📬"),
 			strings.HasPrefix(t, "*") && strings.Contains(t, " · "):
 			continue
-		case backfill:
+		case backfill && clip:
 			if !strings.HasPrefix(t, "[") {
 				continue // a backfilled message's later lines
 			}
 			t = clipRunes(t, 120, false)
-		case strings.HasPrefix(t, "[replying to "):
+		case clip && strings.HasPrefix(t, "[replying to "):
 			inQuote = !strings.HasSuffix(t, "]")
 			t = "[回复：" + clipRunes(strings.TrimPrefix(t, "[replying to "), 60, false) + "]"
 		}
