@@ -958,7 +958,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				// maomao fork: never lose context silently.
 				notice := "⚠️ 旧会话恢复失败，已改开新会话；之前的上下文靠频道记录补回"
 				if canHandoff {
-					notice = "⚠️ 旧会话恢复失败，已改开新会话；带上旧会话的压缩摘要和最近对话，再加频道记录补回"
+					notice = "⚠️ 旧会话恢复失败，已改开新会话；带上最近的对话原文和任务状态，再加频道记录补回"
 				}
 				go e.send(p, replyCtx, notice)
 			}
