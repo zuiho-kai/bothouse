@@ -30,7 +30,7 @@ for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
         entries = json.load(open(f)) or []
     except Exception:
         continue
-    for en in entries:
+    for en in (entries if isinstance(entries, list) else []):  # last-words.json 是 dict，不是轮（#2543）
         work, pid = en.get("background_work"), en.get("agent_pid") or 0
         if not work or pid <= 0:
             continue
@@ -58,7 +58,7 @@ for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
         entries = json.load(open(f)) or []
     except Exception:
         continue
-    for en in entries:
+    for en in (entries if isinstance(entries, list) else []):  # last-words.json 是 dict，不是轮（#2543）
         if en.get("held") or en.get("interrupted") or en.get("abandoned") or en.get("background_work"):
             continue
         if en.get("kind", "turn") != "turn":
@@ -81,7 +81,7 @@ import glob, json, os, sys
 n = 0
 for f in glob.glob(os.path.join(sys.argv[1], "*.json")):
     try:
-        n += sum(len(e.get("held_messages") or []) for e in (json.load(open(f)) or []) if e.get("held"))
+        n += sum(len(e.get("held_messages") or []) for e in (json.load(open(f)) or []) if isinstance(e, dict) and e.get("held"))
     except Exception:
         pass
 print(n)
