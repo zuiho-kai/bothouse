@@ -2062,7 +2062,9 @@ def agy(instruction, stdin="", label="?", context=None):
     log(f"{label} tokens: {u}")
     out = (res.get("response") or "").strip()
     ok = r.returncode == 0 and res.get("status") == "SUCCESS" and bool(out)
-    return ok, out or f"rc={r.returncode} status={res.get('status')} {r.stderr[-300:]}", 0
+    # the CLI's own error first: 12-07 its 「invalid model selection」 head was cut off and only the model list remained
+    err = str(res.get("error") or "")[:300]
+    return ok, out or f"rc={r.returncode} status={res.get('status')} {err} {r.stderr[-300:]}", 0
 
 
 def codex(instruction, stdin="", label="?", context=None, effort=None, model=None, resume=None):
@@ -2577,7 +2579,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
             return finished(ok, out, last), out, spent, tid
         # Source: #848/#791 measured admission time; every engine now shares the user's retry policy.
         return codex_retry.run(invoke, choices(), round_remaining, ROUND_SECONDS,
-                               lambda msg: log(f"{label}: {msg}"), reset=reset)[:3]
+                               lambda msg: log(f"{label}: {msg}"), reset=reset, skip_db=STATE)[:3]
 
     if pending:
         LAST_ENGINE = pending["engine"]
@@ -3816,11 +3818,14 @@ def propose_pass(label, it, text, sids, sources, engine):
         used = []
 
         def send(text):
-            ok, out, _, _, model = codex_retry.run(lambda m, _tid: codex_json(text, schema, sub, m, effort),
-                                                   CODEX_CHAIN, budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"))
+            # "codex:" names: the same skip keys as model_pass's chain (an empty balance skips the whole provider)
+            ok, out, _, _, model = codex_retry.run(
+                lambda m, _tid: codex_json(text, schema, sub, m.partition(":")[2], effort),
+                [f"codex:{m}" for m in CODEX_CHAIN], budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"),
+                skip_db=STATE)
             if not ok:
                 raise RouteFailed(out)
-            used.append(model)
+            used.append(model.partition(":")[2])
             return out
         got, out = schema_ask(sub, prompt, schema, send)
         if got is not None:

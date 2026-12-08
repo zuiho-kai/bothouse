@@ -28,6 +28,12 @@ def failure(message):
 
 
 class ProviderFailure(unittest.TestCase):
+    def setUp(self):
+        # model skips (codex_retry.skip, kept in STATE) are per test: one test's empty balance must not skip the next's calls
+        state = patch.object(I, "STATE", Path(tempfile.mkdtemp(dir=ROOT)) / "state.sqlite")
+        state.start()
+        self.addCleanup(state.stop)
+
     def test_request_errors_are_not_provider_outages(self):
         for message in REQUEST_ERRORS:
             with self.subTest(message=message):

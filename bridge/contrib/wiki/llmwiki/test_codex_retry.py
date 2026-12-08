@@ -163,6 +163,66 @@ class RoleCodexRetry(unittest.TestCase):
             self.assertFalse(self.run_pass())
         self.assertEqual([c[c.index('-m') + 1] for c in self.calls], ['m1'])
 
+    def test_dead_model_and_empty_balance_are_skipped_by_later_batches(self):
+        # 用户 12-08「同一晚不反复撞同一个坏模型」: the next batch (and the next process) goes straight to a live model
+        self.m.CODEX_CHAIN = ['m1', 'm2', 'm3']
+        self.m.AFTER_CODEX = []
+        self.m.budget.remaining.return_value = None
+        dead = {'m1': 'upstream_status: HTTP 503; cause: 分组 auto 下模型 m1 无可用渠道（distributor）'}
+        def invoke(cmd, **kwargs):
+            self.calls.append(cmd)
+            model = cmd[cmd.index('-m') + 1]
+            events = [{'type': 'thread.started', 'thread_id': 'fixture-thread'}]
+            if model in dead:
+                events.append({'type': 'error', 'message': dead[model]})
+                return subprocess.CompletedProcess(cmd, 1, '\n'.join(map(json.dumps, events)), '')
+            Path(cmd[cmd.index('-o') + 1]).write_text('Completed the requested work.')
+            events.append({'type': 'turn.completed', 'usage': {}})
+            return subprocess.CompletedProcess(cmd, 0, '\n'.join(map(json.dumps, events)), '')
+        models = lambda: [c[c.index('-m') + 1] for c in self.calls]
+        with patch.object(self.m, 'engine_run', side_effect=invoke):
+            self.assertTrue(self.run_pass())
+            self.assertEqual(models(), ['m1', 'm2'])
+            self.calls.clear()
+            self.assertTrue(self.run_pass())
+            self.assertEqual(models(), ['m2'])  # m1 not called again
+            self.assertIn('本次跳过 codex:m1，原因 模型不可用', self.m.LOG.read_text())
+            # an empty account: the whole provider is skipped by the next batch
+            dead['m2'] = 'upstream_status: HTTP 403; cause: 用户额度不足, 剩余额度: ＄-0.000008'
+            self.calls.clear()
+            self.assertFalse(self.run_pass())
+            self.assertEqual(models(), ['m2'])
+            self.calls.clear()
+            self.assertFalse(self.run_pass())
+            self.assertEqual(models(), [])
+            self.assertIn('本次跳过全部模型：codex:m1、codex:m2、codex:m3', self.m.LOG.read_text())
+        self.assertIn('本次跳过 codex:m3，原因 额度不足（codex:m2）', self.m.LOG.read_text())
+
+    def test_capacity_and_429_are_not_remembered(self):
+        # 503 capacity / 429 may heal: retried as before, nothing stored for later batches
+        retry = self.m.codex_retry
+        store = self.root / 'skip.sqlite'
+        for text in ['Selected model is at capacity', 'exceeded retry limit, last status: 429 Too Many Requests']:
+            out = retry.failure([{'message': text}], 'thread', 'turn.failed', set())
+            calls = []
+            def invoke(model, _tid, out=out):
+                calls.append(model)
+                return False, out, 0, 'thread'
+            retry.run(invoke, ['codex:a', 'codex:b'], lambda: None, 1, lambda msg: None, skip_db=store)
+            self.assertEqual(calls, ['codex:a'] * 4 + ['codex:b'] * 4)
+        self.assertEqual(retry.skipped(store), {})
+
+    def test_skip_expires_after_hours(self):
+        retry = self.m.codex_retry
+        store = self.root / 'skip.sqlite'
+        with patch.object(retry.time, 'time', return_value=1000.0):
+            retry.skip(store, 'agy', '模型不可用')
+        with patch.object(retry.time, 'time', return_value=1000.0 + retry.SKIP_HOURS * 3600 - 1):
+            self.assertEqual(retry.skipped(store), {'agy': '模型不可用'})
+        with patch.object(retry.time, 'time', return_value=1000.0 + retry.SKIP_HOURS * 3600 + 1):
+            self.assertEqual(retry.skipped(store), {})
+        self.assertTrue(retry.model_unavailable('error: invalid model selection (--model "gemini-3.8-flash-high")'))
+
     def test_budget_slots_and_short_remainder(self):
         self.stderr = json.loads(self.production_fixtures()[0].read_text())['stderr']
         with patch.object(self.m.budget, 'remaining', return_value=510):
