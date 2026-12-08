@@ -10,7 +10,8 @@
 #   CC_SIGN_BIN / CC_SIGN_ID  可选：二进制路径和期望的 codesign Identifier；都给了才检查，签名不对就拒绝重启
 #   CC_PRE_RESTART   可选：重启前跑的检查命令，失败只警告
 #   CC_INSTANCE_LOCK 可选：桥的实例锁文件（默认 <CC_DATA_DIR 或 ~/.bothouse>/.config.toml.lock），重启后看它换没换进程
-# 用法：safe-restart "原因" "重启后接着做的事|无" [任务板编号]
+# 用法：safe-restart [--full] "原因" "重启后接着做的事|无" [任务板编号]
+# --full：跳过 keeper SIGHUP 换新分支，走排空 + daemon restart/kickstart 整桥重启（用于替换旧版 keeper）
 # 第三个参数：给了就用 later 记在这条任务板条目的「下次看」上（later 只记原条目，不新建回看条目）；没给就裸挂桥定时叫醒，不上任务板
 # 第二个参数：重启后约 2 分钟自动叫醒本会话接着做，免得重启完干等（用户 2026-10-23「为什么看到后续了以后只能搞个定时任务跟踪一下」，起因 12:38 重启后空等 8 分钟）
 set -u
@@ -90,6 +91,11 @@ PY
 [ "${1:-}" = --bg-running ] && { bg_running; exit 0; }
 [ "${1:-}" = --turns-running ] && { turns_running "${2:-}"; exit 0; }
 [ "${1:-}" = --held-count ] && { held_count; exit 0; }
+full=0
+if [ "${1:-}" = --full ]; then
+  full=1
+  shift
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 LOG=${CC_LOG:-${CC_LOG_FILE:-}}
 if [ -z "$LOG" ]; then
@@ -160,7 +166,7 @@ mkdir -p "$RUN_DIR"
 # 不再接新活，只把手上在跑的轮跑完（回复照发）再退；新进程马上起来接新消息。各频道一轮都不打断、不停收新活。
 # 12-07 17:39、17:42 排空到两分钟上限，还在跑的轮照样被打断再续做。
 KEEPER=$(cat "$RUN_DIR/keeper.pid" 2>/dev/null)
-if [ -n "$KEEPER" ] && kill -0 "$KEEPER" 2>/dev/null; then
+if [ "$full" -eq 0 ] && [ -n "$KEEPER" ] && kill -0 "$KEEPER" 2>/dev/null; then
   if command -v setsid >/dev/null 2>&1; then det=setsid
   elif command -v perl >/dev/null 2>&1; then det="perl -MPOSIX -e POSIX::setsid();exec(@ARGV)or(die)"
   else det=; fi
