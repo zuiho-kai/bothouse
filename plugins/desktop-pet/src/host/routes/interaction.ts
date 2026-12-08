@@ -156,6 +156,9 @@ export async function handleInteractionRoutes(deps: PetRouteDeps, input: RouteIn
         duration: d.duration,
         anim: d.anim,
         ...(o.chatReply === true ? { chatReply: true } : {}),
+        ...(o.chatReply === true && typeof o.replyDetails === 'string' && o.replyDetails.trim()
+          ? { replyDetails: o.replyDetails.trim() }
+          : {}),
         ...(speak && voiceTo ? { voiceTo } : {}),
       });
       return okResult({ ok: true });

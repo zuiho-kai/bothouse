@@ -505,6 +505,9 @@ paths:
                 chatReply:
                   type: boolean
                   description: 设为 `true` 时，桌面端优先展示这条对话回复。
+                replyDetails:
+                  type: string
+                  description: Optional bridge footer for a live chat reply.
                 speak:
                   type: boolean
                   default: false
@@ -1979,6 +1982,43 @@ paths:
                   - $ref: "#/components/schemas/FailureResponse"
         "405":
           $ref: "#/components/responses/MethodNotAllowed"
+
+  /dsh-pet-7340/pet-reply-details:
+    post:
+      tags: [Config]
+      operationId: setPetReplyDetails
+      summary: Set whether a desktop pet shows bridge reply details
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, enabled]
+              properties:
+                id:
+                  type: string
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Saved preference or a structured application error.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [ok]
+                    properties:
+                      ok:
+                        const: true
+                  - $ref: '#/components/schemas/FailureResponse'
+        '400':
+          description: Invalid JSON.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FailureResponse'
 
   /dsh-pet-7340/pet-size:
     post:
@@ -4310,6 +4350,9 @@ components:
         chatReply:
           type: boolean
           description: 为 `true` 时，桌面端在任务结束提示前显示这条对话回复。
+        replyDetails:
+          type: string
+          description: Optional bridge footer for a live chat reply.
         voiceTo:
           type: string
           enum: [web, desktop]

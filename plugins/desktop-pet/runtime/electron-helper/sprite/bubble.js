@@ -149,6 +149,12 @@ Object.assign(PetSprite.prototype, {
       line.className = 'pet-bub-text';
       line.textContent = this.whisperView[0]?.text ?? '';
       this.bubble.appendChild(line);
+      if (this.pet.replyDetailsEnabled !== false && this.whisperReplyDetails) {
+        const details = document.createElement('div');
+        details.className = 'pet-bub-reply-details';
+        details.textContent = this.whisperReplyDetails;
+        this.bubble.appendChild(details);
+      }
       // 语音状态角标：idle 时什么都不加；failed 用静音喇叭，表示这句没念出来
       const voice = S.getVoiceState();
       if (voice !== 'idle') {

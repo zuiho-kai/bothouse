@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -67,6 +68,26 @@ func (f desktopChatFixture) history() (string, []HistoryEntry) {
 		f.t.Fatalf("desktop history = %d %s (%v)", out.Code, out.Body, err)
 	}
 	return history.ID, history.History
+}
+
+func TestDesktopChatPublishesReplyDetailsSeparately(t *testing.T) {
+	broker := newRoleEventBroker()
+	events, cancel := broker.subscribe()
+	defer cancel()
+	platform := desktopChatPlatform{project: "fish", output: broker}
+	ctx := context.Background()
+	send := func(p Platform, replyCtx any, text string) error { return p.Send(ctx, replyCtx, text) }
+	if !sendChunksWithStatusFooter(ctx, platform, nil, "2", "model · ctx 10%", send) {
+		t.Fatal("desktop reply was not sent")
+	}
+	select {
+	case event := <-events:
+		if event.Text != "2" || event.ReplyDetails != "model · ctx 10%" {
+			t.Fatalf("desktop reply mixed answer and footer: %+v", event)
+		}
+	default:
+		t.Fatal("no desktop reply event")
+	}
 }
 
 func TestDesktopChatLocalizesIngressErrors(t *testing.T) {

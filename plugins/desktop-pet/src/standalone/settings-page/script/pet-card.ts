@@ -107,6 +107,7 @@ function petCard() {
     ]),
     numberField('pet-margin-y', t('verticalMargin'), pet.position.marginY, (value) => { pet.position.marginY = value; }, { step: 1 }),
     toggleRow('pet-balance', t('petBalance'), t('petBalanceHint'), pet.balanceEnabled !== false, (value) => { pet.balanceEnabled = value; }),
+    toggleRow('pet-reply-details', t('replyDetails'), t('replyDetailsHint'), pet.replyDetailsEnabled !== false, (value) => { pet.replyDetailsEnabled = value; }),
     toggleRow('pet-whisper', t('whisper'), t('whisperHint'), pet.whisperEnabled !== false, (value) => { pet.whisperEnabled = value; }),
     toggleRow('pet-work', t('workStatus'), t('workStatusHint'), pet.workStatusEnabled !== false, (value) => { pet.workStatusEnabled = value; }),
     toggleRow('pet-fixed', t('fixedPet'), t('fixedPetHint'), pet.fixedEnabled === true, (value) => { pet.fixedEnabled = value; }),

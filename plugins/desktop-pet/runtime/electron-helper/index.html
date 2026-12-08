@@ -140,6 +140,13 @@
         max-width: min(calc(var(--f) * 10.989), calc(100% - var(--f) * 1.3186));
       }
       /* 对话、碎碎念和任务提示是纯文本，保留换行，长 URL 或标识符也能在气泡内折行。 */
+      .pet-bub-reply-details {
+        margin-top: 0.5em;
+        font-size: 0.8em;
+        opacity: 0.75;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
       .pet-bub-text {
         white-space: pre-wrap;
         overflow-wrap: anywhere;

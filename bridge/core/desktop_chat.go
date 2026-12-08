@@ -29,8 +29,18 @@ func (desktopChatPlatform) Start(MessageHandler) error { return nil }
 func (desktopChatPlatform) Stop() error                { return nil }
 func (desktopChatPlatform) projectChat()               {}
 
-func (p desktopChatPlatform) Send(_ context.Context, _ any, text string) error {
-	p.output.publish(RoleEvent{Type: "desktop-reply", RoleKey: "bridge:" + p.project, SessionKey: desktopChatKey, Text: text})
+func (p desktopChatPlatform) Send(ctx context.Context, replyCtx any, text string) error {
+	return p.SendWithStatusFooter(ctx, replyCtx, text, "")
+}
+
+func (p desktopChatPlatform) SendWithStatusFooter(_ context.Context, _ any, text, footer string) error {
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	p.output.publish(RoleEvent{
+		Type: "desktop-reply", RoleKey: "bridge:" + p.project, SessionKey: desktopChatKey,
+		Text: text, ReplyDetails: footer,
+	})
 	return nil
 }
 
