@@ -65,6 +65,7 @@ func (tp taskPoster) post(ctx context.Context, p Platform, session string, kind 
 			return
 		}
 	}
+	noteTaskPost(teamChatKey(session), text) // #2524: the progress line's 「任务帖最新一条」
 	slog.Info("task thread: workspace post copied", "session", session, "task_id", t.ID, "thread", t.ThreadID)
 }
 
@@ -73,5 +74,6 @@ func (tp taskPoster) postBoard(hid int, text string) {
 	if !tp.admits(taskPostStage, text) {
 		return
 	}
+	noteTaskPost(taskPostBoardKey(hid), text)
 	tp.e.sendTaskForumNode(hid, text)
 }

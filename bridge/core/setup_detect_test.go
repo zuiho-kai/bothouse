@@ -1,6 +1,10 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -56,5 +60,29 @@ func TestSupportedCLIDisplayNames(t *testing.T) {
 		if c.Display == "" {
 			t.Fatalf("%s has no display name", c.AgentType)
 		}
+	}
+}
+
+// #2539: the short launchd default PATH gets the usual install dirs; what was there keeps its place.
+func TestCompleteProcessPATH(t *testing.T) {
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	CompleteProcessPATH()
+	got := strings.Split(os.Getenv("PATH"), string(filepath.ListSeparator))
+	if runtime.GOOS != "windows" && (len(got) < 5 || got[0] != "/usr/bin" || got[3] != "/sbin") {
+		t.Fatalf("existing entries moved: %v", got)
+	}
+	home, _ := os.UserHomeDir()
+	want := filepath.Join(home, ".local", "bin")
+	found := false
+	for _, d := range got {
+		found = found || d == want
+	}
+	if !found {
+		t.Fatalf("%s not added: %v", want, got)
+	}
+	before := os.Getenv("PATH")
+	CompleteProcessPATH()
+	if os.Getenv("PATH") != before {
+		t.Fatal("second call changed PATH")
 	}
 }

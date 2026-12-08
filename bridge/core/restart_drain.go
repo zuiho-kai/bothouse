@@ -76,6 +76,10 @@ func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir
 	if trigger == "relay" || trigger == "relay_task" || trigger == TurnTriggerHeartbeat {
 		return false
 	}
+	if keepResumed(e, msg.resumedFrom) {
+		msg.restartHeld = true
+		return true
+	}
 	en := TurnJournalEntry{SessionKey: msg.SessionKey, InteractiveKey: interactiveKey, WorkspaceDir: workspaceDir,
 		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID}
 	if session != nil {
@@ -107,17 +111,16 @@ func holdQueuedForRestart(e *Engine, queued []queuedMessage, interactiveKey, wor
 	var msgs, ids []string
 	for _, q := range queued {
 		for _, c := range q.contextBefore {
-			if c.messageID != "" {
-				ids = append(ids, c.messageID)
-			}
+			ids = append(ids, c.messageID)
 			msgs = append(msgs, heldWithSender(e, withVoiceNote(c.content, c.fromVoice && !c.voiceMarked), c.userID, c.userName, c.msgPlatform, c.msgSessionKey, c.channelKey))
 		}
-		if q.messageID != "" {
-			ids = append(ids, q.messageID)
+		if keepResumed(e, q.resumedFrom) {
+			continue
 		}
+		ids = append(ids, q.messageID)
 		msgs = append(msgs, heldWithSender(e, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked), q.userID, q.userName, q.msgPlatform, q.msgSessionKey, q.channelKey))
 	}
-	if !holdForRestart(e, en, msgs, ids) {
+	if len(msgs) > 0 && !holdForRestart(e, en, msgs, ids) {
 		slog.Error("restart drain: queued messages could not be held; they are lost", "key", interactiveKey, "count", len(msgs))
 	}
 }

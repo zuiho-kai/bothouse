@@ -66,18 +66,3 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 		}
 	}
 }
-
-// The lead's acceptance turn on a reference task says the attachments leave only through ws-pass.
-func TestHeldReportRefTaskLeadPrompt(t *testing.T) {
-	e, p, store, item := heldFixture(t)
-	notes := filepath.Join(t.TempDir(), "handoff.md")
-	if err := os.WriteFile(notes, []byte("## 原件\n- 文章体例：原件=原文；我们=原文；证据=/tmp/a.md\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	item.Where = notes
-	holdForTest(t, e, p, item, "")
-	jobs := store.List()
-	if len(jobs) != 1 || !strings.Contains(jobs[0].Prompt, fmt.Sprintf("ws-pass --id %d <附件路径…>", item.ID)) {
-		t.Fatalf("lead prompt lacks the reference route: %+v", jobs)
-	}
-}

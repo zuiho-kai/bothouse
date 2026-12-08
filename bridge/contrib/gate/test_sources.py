@@ -186,7 +186,7 @@ class ColdSkip(unittest.TestCase):
 
 
 class CeJudge(unittest.TestCase):
-    """#2449：开了精排，4B 只判精排分最高的 CE_JUDGE×enough 行（4B 一行约 37 毫秒，全判会吃满整轮时限、整块被丢）；精排没答照旧全判。"""
+    """#2449：开了精排，4B 只判精排分最高的 judge 行（4B 一行约 37 毫秒，全判会吃满整轮时限、整块被丢）；精排没答照旧全判。"""
 
     hits = [("a.md", 1, "- a"), ("a.md", 2, "- b"), ("a.md", 3, "- c"), ("a.md", 4, "- d")]
 
@@ -214,9 +214,9 @@ class CeJudge(unittest.TestCase):
                     return False
             return R()
         with patch.object(ctxsvc, "CE_URL", "http://ce/rerank"), patch.object(ctxsvc, "RERANK_URL", "http://4b/rerank"), \
-                patch.object(ctxsvc, "CE_JUDGE", 2), patch.object(ctxsvc, "_ce_memo", collections.OrderedDict()), \
+                patch.object(ctxsvc, "_ce_memo", collections.OrderedDict()), \
                 patch.object(ctxsvc, "_rr_memo", collections.OrderedDict()), patch.object(ctxsvc.urllib.request, "urlopen", fake):
-            kept = ctxsvc.relevant("q", self.hits, "", lambda h: h[2], 1)
+            kept = ctxsvc.relevant("q", self.hits, "", lambda h: h[2], 1, 2)
         return kept, sent.get("http://4b/rerank", [])
 
     def test_4b_judges_only_ce_top(self):

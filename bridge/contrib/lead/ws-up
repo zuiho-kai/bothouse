@@ -17,7 +17,7 @@
 #   老格式（没有 tasks）只认顶层 channel/chat。
 #   叫醒的身份是调用者自己的 CC_PROJECT（即正在当主的那位，见 _team.py），平台/频道 ID 都不写死。
 #   Discord 工作区里另发一条看得见的短消息（不 @ 任何人），发不出只警告。
-import json, os, re, shutil, subprocess, sys
+import json, os, re, shutil, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
 
@@ -34,7 +34,7 @@ import _added_judge  # noqa: E402  #2443 交回的「我加的」逐条过判官
 sys.path.insert(0, os.environ.get("GATE_DIR") or str(here.parent / "gate"))
 import board  # noqa: E402
 
-USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]...  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）  |  ws-up [--notes <交接文件>] --kickoff <复述|-> [--user-said <用户原话>]...（开工复述对过用户原话再发到聊天频道）'
+USAGE = 'ws-up [--notes <交接文件>] "<内容>" [--ask] [--image <图>]... [--file <文件>]...  |  ws-up [--notes <交接文件>] --report <草稿文件|-> [--batch | --final | --failed] [--image <图>]... [--file <成品>]...（--batch 分批交回并保留工作区；--final 最终交回，兼容默认；- 从标准输入读草稿，存到 <交接>.report.md）  |  ws-up [--notes <交接文件>] --kickoff <复述|-> [--eta <分钟>] [--user-said <用户原话>]...（开工复述对过用户原话再发到聊天频道；--eta 报这件活预计用时，桥按它定巡查间隔，夹在 3 到 30 分钟，之后单独 ws-up --eta <分钟> 可再改）'
 
 
 def bare(key: str) -> str:
@@ -255,6 +255,13 @@ def say(session_key: str, text: str, proj: str):
         print(f"ws-up: 工作区发消息失败（timer 已建，不影响）：{e}", file=sys.stderr)
 
 
+def acceptor(ids) -> str:
+    """聊天频道里叫谁验收、定提问：固定执行者在跑的活（任务板记了 executor，#2531）找派活人（当前主角色），其余是自己。"""
+    ids = {str(i) for i in ids or []}
+    it = next((i for i in board.items() if str(i.get("id")) in ids and i.get("executor") and i.get("dispatcher")), None)
+    return it["dispatcher"] if it else _team.project()
+
+
 def review_cmd(chat: str, text: str, notes: str, rec: dict, files: list):
     """叫醒来源聊天频道的主角色验收附件：只给她看路径，不发到频道里（#1223）。"""
     paths = files[1::2]
@@ -275,7 +282,7 @@ def review_cmd(chat: str, text: str, notes: str, rec: dict, files: list):
     lines.append("对照用户原话、交接验收标准、旧定案和参考图看一遍：")
     lines.append(f"- 合格：{here / 'ws-pass'} --notes {file} --verdict \"<逐条对照>\" {' '.join(paths)} \"<给用户的话>\" 发给用户；")
     lines.append(f"- 不合格：{here / 'ws-forward'} --notes {file} \"<哪里不对、照什么改>\" 打回工作区，不发给用户，也不跟用户转述这张图。")
-    return [cc_bin(), "timer", "add", "-p", _team.project(), "-s", chat, "--delay", "1s", "--timeout-mins", "0",
+    return [cc_bin(), "timer", "add", "-p", acceptor(rec.get("board")), "-s", chat, "--delay", "1s", "--timeout-mins", "0",
             "--inject-if-busy", "--silent", "--forward", "--desc", "工作区成品待验收", "--prompt", "\n".join(lines)]
 
 
@@ -393,27 +400,18 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
             sys.exit("ws-up: --report - 没从标准输入读到草稿，没有交回")
         draft = str(Path(os.path.expanduser(path)).with_suffix(".report.md"))
         Path(draft).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
-    c = subprocess.run([cc_bin(), "report", "check", "--notes", path, draft], capture_output=True, text=True)
-    if c.returncode != 0:
-        sys.exit(f"ws-up: 草稿没过检查，没有交回（草稿在 {draft}，改它后跑 ws-up --notes {notes_ref} --report {draft}）：\n"
-                 f"{(c.stdout + c.stderr).strip()}")
+    c = subprocess.run([cc_bin(), "report", "check", *(["--failed"] if failed else []), "--notes", path, draft], capture_output=True, text=True)
     for ln in c.stdout.splitlines():  # #2410：检查器替草稿做掉的事（补卡点对账、折叠超句、共用证据），草稿文件已改
         if ln.startswith("程序已处理："):
             print("ws-up: " + ln, file=sys.stderr)
-    for gate in (lambda: _read_gate.report_block(path, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
-                 lambda: _added_judge.report_block(path, draft),  # #2443：写「无」不调模型；结论文件给验收提示
-                 lambda: _local.call("report_block", path, draft, failed)):
-        stop = gate()
-        if stop:
-            sys.exit(f"ws-up: 没有交回。{stop}（草稿在 {draft}）")
-    stop = _ui_gate.report_block(draft, files, failed)  # #2042：界面活的走查截图按实际改动文件查（交活时不再按字眼拦）
-    if stop:
-        sys.exit(f"ws-up: 没有交回。{stop}（草稿在 {draft}）")
-    if not failed:
-        # #1855：写「等外部」又带合并请求链接的交回，当前提交的检查一项没出结论或有失败没提的不收（board.wait_report_pr_problem）
-        why = board.wait_report_pr_problem(Path(draft).read_text(encoding="utf-8"))
-        if why:
-            sys.exit(f"ws-up: 没有交回（草稿在 {draft}，处理后跑 ws-up --notes {notes_ref} --report {draft}）：\n{why}")
+    if c.returncode == 0 and not failed:
+        prefetch_intent(path, draft, int(headline[1]) if headline else (rec_ids[0] if rec_ids else 0))
+    # #2522：以前一道不过就退、改完才看得到下一道（12-07 有 8 次先退格式、重交又退「我加的」）；现在几道一起跑，不合格的一次列全。
+    stops = [(c.stdout + c.stderr).strip()] if c.returncode != 0 else []
+    stops += report_stops(path, draft, failed, files)
+    if stops:
+        listed = "\n".join(f"【{n}】{t}" for n, t in enumerate(stops, 1)) if len(stops) > 1 else stops[0]
+        sys.exit(f"ws-up: 没有交回，不合格的都列在下面，一次改完（草稿在 {draft}，改它后跑 ws-up --notes {notes_ref} --report {draft}）：\n{listed}")
     have = {files[i + 1] for i in range(0, len(files), 2)}
     too_big = []
     auto = [f for f in named_deliverables(Path(draft).read_text(encoding="utf-8"), path,
@@ -446,12 +444,45 @@ def hand_back(draft, notes, failed: bool, text=None, files=(), batch=False):
     cmd = [cc_bin(), "workspace", "exit", "--file", draft] + (["--kind", "failed"] if failed else ["--kind", "batch"] if batch else [])
     if key:
         cmd += ["--session-key", key]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    for wait in (2, 3, 5, 10, 0):  # 桥换新那几秒连不上（EOF、拒绝连接）：等它起来再交，不退给模型重跑（#2522）。桥对同一份交回只贴一次
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0 or not wait or not re.search(r"unix/\S*\"?: (EOF|.*connection re(fused|set)|.*no such file)", r.stderr + r.stdout):
+            break
+        time.sleep(wait)
     if r.returncode != 0:
         sys.exit(f"ws-up: 交回失败（桥没收下）：{(r.stderr or r.stdout).strip()}")
     print(r.stdout.strip())
     print("ws-up: 已交回，等主角色验收", file=sys.stderr)
     fill_map(draft, key)
+
+
+def report_stops(notes, draft, failed, files):
+    """交回草稿的各道检查一起跑，返回所有退回理由（按固定顺序）。哪道自己出错照旧抛出来，不当没事。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def wait_pr():
+        # #1855：写「等外部」又带合并请求链接的交回，当前提交的检查一项没出结论或有失败没提的不收（board.wait_report_pr_problem）
+        return "" if failed else board.wait_report_pr_problem(Path(draft).read_text(encoding="utf-8"))
+
+    gates = (lambda: _read_gate.report_block(notes, draft),  # #1943：原话里 2 个以上链接/BV 号才查，不调模型
+             lambda: _added_judge.report_block(notes, draft),  # #2443：写「无」不调模型；结论文件给验收提示
+             lambda: _local.call("report_block", notes, draft, failed),
+             lambda: _ui_gate.report_block(draft, files, failed),  # #2042：界面活的走查截图按实际改动文件查
+             wait_pr)
+    with ThreadPoolExecutor(len(gates)) as ex:
+        runs = [ex.submit(g) for g in gates]
+    return [str(stop).strip() for stop in (r.result() for r in runs) if stop]
+
+
+def prefetch_intent(notes, draft, nid):
+    """#2516：桥收下交回后要跑对题检查（report-intent-check，小模型判一次 5–12 秒），以前和这里后面几道检查串着跑。
+    草稿过了 report check 就在后台先判，结论按交接全文+正文存起来；桥再调同一份时直接取、还在判就等。起不来不挡交回。"""
+    try:
+        subprocess.Popen([str(here / "report-intent-check"), "--notes", notes, "--body", draft, "--id", str(nid), "--prefetch"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    except OSError:
+        pass
 
 
 def compare_block(nid, files, msg="？"):
@@ -468,7 +499,14 @@ def compare_block(nid, files, msg="？"):
     return deliver.handback_block(nid, files, msg)  # #2287：交回正文也进出口判断（有没有问话、跳过理由）
 
 
-def send_kickoff(text, notes, user_said):
+def send_eta(mins):
+    """工作区报（或改）这件活的预估用时：桥按它定这件的巡查间隔（夹在配置的下限、上限之间）。用户 12-07「让模型按照预估时间…最短3分钟…后续可以改」。"""
+    r = subprocess.run([cc_bin(), "send", "-p", _team.project(), "--eta", str(mins)], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"ws-up: 预估时间没记上：{r.stderr.strip() or r.stdout.strip()}")
+
+
+def send_kickoff(text, notes, user_said, eta=0):
     """开工复述先拿用户原话对：「做完」里有原话没说过的动作（出成品、登号、花钱……）就不发，让工作区删掉或先问（#2167）。
     对过了照旧发到交这件活的聊天频道（同 ws-handoff 开工话里原来那条 send）。"""
     key = os.environ.get("CC_SESSION_KEY") or os.environ.get("CC_SESSION", "")
@@ -476,6 +514,8 @@ def send_kickoff(text, notes, user_said):
     bad = _extra_action.check(text, path, user_said, "开工复述")
     if bad:
         sys.exit(f"ws-up: 没发。{bad}")
+    if eta:
+        send_eta(eta)
     r = subprocess.run([cc_bin(), "send", "-p", _team.project(), "-s", chat, "--stdin"], input=text, capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit(f"ws-up: 开工复述没发出去：{r.stderr.strip() or r.stdout.strip()}")
@@ -488,7 +528,7 @@ def main(argv):
         return
     argv, user_said = _extra_action.take_user_said(argv)
     ask, notes, rest, files, it = False, None, [], [], iter(argv)
-    kickoff = None
+    kickoff, eta = None, 0
     report, failed, stdin_report, batch, final = "", False, False, False, False
     for a in it:
         if a == "--ask":
@@ -508,6 +548,11 @@ def main(argv):
                 kickoff = sys.stdin.read()
             if not kickoff.strip():
                 sys.exit(f"用法：{USAGE}（--kickoff 后面要跟复述，- 表示从标准输入读）")
+        elif a == "--eta":  # 预估用时（分钟）：桥按它定这件的巡查间隔，可随时再报一次改
+            v = next(it, "")
+            if not v.isdigit() or int(v) <= 0:
+                sys.exit(f"用法：{USAGE}（--eta 后面要跟分钟数，整数）")
+            eta = int(v)
         elif a == "--failed":
             failed = True
         elif a == "--batch":
@@ -528,7 +573,9 @@ def main(argv):
     if sum((batch, final, failed)) > 1:
         sys.exit("ws-up: --batch、--final、--failed 只能选一个")
     if kickoff is not None:
-        return send_kickoff(kickoff, notes, user_said)
+        return send_kickoff(kickoff, notes, user_said, eta)
+    if eta and not (rest or report or stdin_report):
+        return send_eta(eta)
     if stdin_report:
         return hand_back(None, notes, failed, sys.stdin.read(), files, batch)
     if report:
@@ -602,7 +649,7 @@ def main(argv):
     for nid in ids:
         board.ask_save(nid, text, name)
     text = next((t for t in (board.ask_text(n) for n in ids) if t), text)
-    r = subprocess.run(timer_cmd(chat, text, ask, path, _team.project(), rec.get("task") or "", rec.get("file") or path,
+    r = subprocess.run(timer_cmd(chat, text, ask, path, acceptor(ids), rec.get("task") or "", rec.get("file") or path,
                                  next(iter(ids), 0)),
                        capture_output=True, text=True)
     if r.returncode != 0:

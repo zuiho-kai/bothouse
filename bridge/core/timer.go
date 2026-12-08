@@ -448,6 +448,7 @@ type TimerScheduler struct {
 	timers             map[string]*time.Timer // job ID → active timer
 	callbacks          sync.WaitGroup         // scheduled callbacks, including in-flight store writers
 	stopped            bool
+	retiring           bool // stopped by Retire: the running turns go on in this process
 	pruneStarted       bool
 	pruneInterval      time.Duration
 	stopCh             chan struct{}
@@ -644,6 +645,34 @@ func (ts *TimerScheduler) taskReviewKeeper() func(*TimerJob) bool {
 	}
 }
 
+// Retire stops the scheduler of a process that hands over and only finishes its turns (#2481). A
+// job whose turn runs here is done with; left pending, the next process ran it a second time (#2521).
+func (ts *TimerScheduler) Retire() {
+	ts.mu.Lock()
+	ts.retiring = true
+	ts.mu.Unlock()
+	ts.Stop()
+}
+
+// leaveRunning: the scheduler stopped while the job runs. In a retiring process a job whose turn is
+// in the journal counts as fired: the turn goes on there, and a crash resumes it from the journal.
+func (ts *TimerScheduler) leaveRunning(e *Engine, jobID string) {
+	ts.mu.RLock()
+	retiring := ts.retiring
+	ts.mu.RUnlock()
+	j := e.turnJournalStore()
+	if !retiring || j == nil {
+		return
+	}
+	for _, en := range j.List() {
+		if en.TimerJobID == jobID && !en.Held {
+			ts.store.MarkFired(jobID, nil)
+			slog.Info("timer: job left to its running turn", "id", jobID)
+			return
+		}
+	}
+}
+
 func (ts *TimerScheduler) Stop() {
 	ts.mu.Lock()
 	if !ts.stopped {
@@ -826,7 +855,8 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		select {
 		case err = <-done:
 		case <-ts.stopCh:
-			return // leave the interrupted job pending; Engine.Stop owns its turn
+			ts.leaveRunning(engine, jobID)
+			return // otherwise leave the interrupted job pending; Engine.Stop owns its turn
 		case <-time.After(timeout):
 			err = fmt.Errorf("job timed out after %v", timeout)
 			engine.StopScheduledTurn(job.ID)
@@ -835,6 +865,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		select {
 		case err = <-done:
 		case <-ts.stopCh:
+			ts.leaveRunning(engine, jobID)
 			return
 		}
 	}

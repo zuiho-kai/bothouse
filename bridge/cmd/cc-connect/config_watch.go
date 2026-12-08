@@ -28,7 +28,7 @@ type configAccessWatcher struct {
 	lastSize         int64
 	statErrLogged    bool
 	lastLoadErr      string
-	prevPlatOpts     map[string]map[string]map[string]any
+	prevPlatEntries  map[string][]core.PlatformReloadEntry
 	startedEntries   map[string][]core.PlatformReloadEntry
 }
 
@@ -40,15 +40,15 @@ func withStartedEntriesLookup(fn func(*core.Engine) []core.PlatformReloadEntry) 
 
 func newConfigAccessWatcher(path string, enginesFn func() map[string]*core.Engine, initial *config.Config, opts ...func(*configAccessWatcher)) *configAccessWatcher {
 	w := &configAccessWatcher{
-		path:           path,
-		enginesFn:      enginesFn,
-		loadCfg:        config.Load,
-		prevPlatOpts:   make(map[string]map[string]map[string]any),
-		startedEntries: make(map[string][]core.PlatformReloadEntry),
+		path:            path,
+		enginesFn:       enginesFn,
+		loadCfg:         config.Load,
+		prevPlatEntries: make(map[string][]core.PlatformReloadEntry),
+		startedEntries:  make(map[string][]core.PlatformReloadEntry),
 	}
 	if initial != nil {
 		for _, proj := range initial.Projects {
-			w.prevPlatOpts[proj.Name] = clonePlatformOpts(proj.Platforms)
+			w.prevPlatEntries[proj.Name] = clonePlatformEntries(proj.Platforms)
 			w.startedEntries[proj.Name] = clonePlatformEntries(proj.Platforms)
 		}
 	}
@@ -66,14 +66,6 @@ func clonePlatformEntries(ps []config.PlatformConfig) []core.PlatformReloadEntry
 		entries[i].Options = maps.Clone(entries[i].Options)
 	}
 	return entries
-}
-
-func clonePlatformOpts(ps []config.PlatformConfig) map[string]map[string]any {
-	opts := platformOptsForReload(ps)
-	for k, v := range opts {
-		opts[k] = maps.Clone(v)
-	}
-	return opts
 }
 
 func (w *configAccessWatcher) step() {
@@ -105,6 +97,7 @@ func (w *configAccessWatcher) stepLocked() {
 		}
 		return
 	}
+	wasInitialized := w.initialized
 	w.lastLoadErr = ""
 	w.initialized = true
 	w.lastInfo = st
@@ -116,13 +109,27 @@ func (w *configAccessWatcher) stepLocked() {
 		return
 	}
 
+	var isoChanged bool
+	for _, e := range engines {
+		if e == nil {
+			continue
+		}
+		if wasInitialized && e.ChannelIsolationEnabled() != cfg.ChannelIsolation.Enabled {
+			isoChanged = true
+		}
+		e.SetChannelIsolationEnabled(cfg.ChannelIsolation.Enabled)
+	}
+	if isoChanged {
+		slog.Info("config watch: reloaded channel isolation", "enabled", cfg.ChannelIsolation.Enabled)
+	}
+
 	for _, proj := range cfg.Projects {
 		e, ok := engines[proj.Name]
 		if !ok || e == nil {
 			continue
 		}
-		curPlatOpts := clonePlatformOpts(proj.Platforms)
-		prevPlatOpts, seen := w.prevPlatOpts[proj.Name]
+		curPlatEntries := clonePlatformEntries(proj.Platforms)
+		prevPlatEntries, seen := w.prevPlatEntries[proj.Name]
 
 		// Compare against the live engine state rather than prev alone so an out-of-band
 		// management PATCH or explicit /reload followed by a disk revert is never skipped.
@@ -161,8 +168,8 @@ func (w *configAccessWatcher) stepLocked() {
 		}
 		core.ReloadPlatformEntries(e, toPlatformReloadEntries(proj.Platforms), started)
 
-		platChanged := seen && !reflect.DeepEqual(prevPlatOpts, curPlatOpts)
-		w.prevPlatOpts[proj.Name] = curPlatOpts
+		platChanged := seen && !reflect.DeepEqual(prevPlatEntries, curPlatEntries)
+		w.prevPlatEntries[proj.Name] = curPlatEntries
 		if seen && (adminChanged || usersChanged || platChanged) {
 			slog.Info("config watch: reloaded access allowlists", "project", proj.Name)
 		}

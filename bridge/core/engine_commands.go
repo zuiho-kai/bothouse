@@ -665,6 +665,7 @@ func (e *Engine) startFreshSession(sessions *SessionManager, interactiveKey, ses
 	if _, ok := e.agent.(SessionHandoffReader); ok {
 		if oldAgentID != "" && oldAgentID != ContinueSession {
 			fresh.SetHandoffFrom(oldAgentID, handoffReason)
+			go e.sealWriteAhead(sessionKey, oldAgentID, fresh)
 		} else if pendingFrom != "" {
 			fresh.SetHandoffFrom(pendingFrom, pendingReason)
 		}

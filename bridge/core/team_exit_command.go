@@ -141,7 +141,14 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		return res, nil
 	}
 	out := &exitOutcome{batch: kind == exitKindBatch}
-	res.Posted = e.forwardWorkspaceExitKind(context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, team.ExitKindReport, body)
+	// One path for a report: held as written for the lead's one acceptance (team_thin.go). A probe,
+	// a proactive task's turn and a report naming no board item keep the legacy forward.
+	_, proactive := ctx.Value(proactiveExecutionKey{}).(proactiveExecution)
+	if it := e.boardItemByID(res.Board); it != nil && !it.Probe && !proactive {
+		res.Posted = forwardThinExit(e, context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, body, it)
+	} else {
+		res.Posted = e.forwardWorkspaceExitKind(context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, team.ExitKindReport, body)
+	}
 	if !out.batch && res.State != "" && (out.bounced || out.dropped != "") {
 		// #1492 常识：没交到的不算交回。A report sent back for a repair turn, or one that found no
 		// chat to go to, did not hand the task back: the task stays in this workspace, so the

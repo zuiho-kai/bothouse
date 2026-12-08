@@ -36,6 +36,23 @@ class IndexThreadField(unittest.TestCase):
         self.assertIn(("ai/h3.md", 7), got)  # 二楼正文没有这个词，靠帖标题进来
         self.assertIn(("ai/h3.md", 6), got)
 
+    def test_page_representative_is_newest_current_fact(self):
+        # #2542：页被整页召回时，代表行取「关键事实」里日期最新的结果行，不取 11-26 的旧口径行
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a").mkdir()
+            (d / "a/README.md").write_text("x", encoding="utf-8")
+            (d / "a/eval.md").write_text("---\nname: eval\ndescription: 记忆推送测试与召回评测口径\n---\n# 评测\n## 关键事实\n"
+                                         "- 2026-12-06 记忆推送测试口径：旧说法\n"
+                                         "- 2026-11-26 241 题前 5 命中 235/241 = 97.5%\n"
+                                         "- 2026-12-07 20:25 233 题四遍对照：210 / 217 / 216\n", encoding="utf-8")
+            idx = search.Index(d)
+            i = idx.fresh_rep("a/eval.md")
+            self.assertIsNotNone(i)
+            self.assertIn("2026-12-07", idx.lines[i][2])
+            got = idx.add_reps("记忆推送测试", idx.search("记忆推送测试", k=5))
+            self.assertTrue(any("2026-12-07" in t for _, _, t in got), got)
+
     def test_page_heading_is_fallback_thread(self):
         got = [(r, n) for r, n, _ in self.idx.search("杂项")]
         self.assertEqual(sorted(got), [("ai/misc.md", 2), ("ai/misc.md", 3)])
@@ -166,7 +183,7 @@ class HistoryBeforeRerank(unittest.TestCase):
             (d / "ai/h3.md").write_text(PAGE + "## 历史\n- 旧：H3 删了，本机生视频不能出片\n", encoding="utf-8")
             seen = []
 
-            def rel(need, hits, topic, line_of, enough):
+            def rel(need, hits, topic, line_of, enough, judge=0):
                 seen.extend(line_of(h) for h in hits)
                 return hits
             with patch.object(ctxsvc, "WIKI", d), patch.object(ctxsvc, "_idx", {}), patch.object(ctxsvc, "FORUM", None), \
@@ -174,7 +191,7 @@ class HistoryBeforeRerank(unittest.TestCase):
                 ctxsvc.match_wiki("生视频 出片", prepared=True, need="生视频 出片")
         self.assertTrue(seen)
         self.assertFalse([x for x in seen if "不能出片" in x])
-        self.assertTrue(all(x.startswith(("[H3] 生视频现状 这帖管本机生视频能不能跑：", "本机 H3 生视频：", "杂项："))
+        self.assertTrue(all(x.startswith(("H3：", "[H3] 生视频现状 这帖管本机生视频能不能跑：", "本机 H3 生视频：", "杂项："))
                             for x in seen), seen)  # 重排模型看「帖标题：这一楼」
 
 
