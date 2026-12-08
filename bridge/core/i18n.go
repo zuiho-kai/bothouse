@@ -5194,3 +5194,17 @@ func (i *I18n) Tf(key MsgKey, args ...interface{}) string {
 // MsgReplyFooterQuotaRemaining renders "<window> <n>% left" for the first
 // quota window in the reply footer (see formatReplyFooterUsage).
 const MsgReplyFooterQuotaRemaining MsgKey = "reply_footer_quota_remaining"
+
+// MsgHandoffNotePrompt asks a context near its size limit to leave a handoff note (handoff_note.go).
+// Args: the command, the per-field limit.
+const MsgHandoffNotePrompt MsgKey = "handoff_note_prompt"
+
+func init() {
+	messages[MsgHandoffNotePrompt] = map[Language]string{
+		LangChinese:            "（桥的提示：这个会话的上下文快到上限了，过几轮会换新会话。在下一个合适的断点（一步做完、还没开始下一步时），跑一次 `%[1]s --done \"做完了什么\" --next \"下一步做什么\" --branch \"worktree 或分支\" --commits \"相关提交\" --gotchas \"踩过的坑、别再试的路\"` 给新会话留交接留言，每栏最多 %[2]d 字，没有的栏不填。新会话第一轮会原样看到它；不留也行，不会有别人替你写。这条只提示一次，不用回复它。）",
+		LangTraditionalChinese: "（橋的提示：這個會話的上下文快到上限了，過幾輪會換新會話。在下一個合適的斷點（一步做完、還沒開始下一步時），跑一次 `%[1]s --done \"做完了什麼\" --next \"下一步做什麼\" --branch \"worktree 或分支\" --commits \"相關提交\" --gotchas \"踩過的坑、別再試的路\"` 給新會話留交接留言，每欄最多 %[2]d 字，沒有的欄不填。新會話第一輪會原樣看到它；不留也行，不會有別人替你寫。這條只提示一次，不用回覆它。）",
+		LangEnglish:            "(Bridge note: this session's context is close to its limit; a fresh session will replace it within a few turns. At the next good stopping point (one step finished, the next not started), run `%[1]s --done \"what is done\" --next \"what to do next\" --branch \"worktree or branch\" --commits \"related commits\" --gotchas \"traps hit, paths not to retry\"` once to leave a handoff note for the new session, at most %[2]d characters per field; leave out fields with nothing to say. The new session's first turn shows it word for word; if you leave none, nobody writes one for you. This is said once; do not reply to it.)",
+		LangJapanese:           "（ブリッジからの通知：このセッションのコンテキストが上限に近づいています。数ターン以内に新しいセッションに切り替わります。次の区切り（一つの作業が終わり、次をまだ始めていないとき）で `%[1]s --done \"済んだこと\" --next \"次にやること\" --branch \"worktree またはブランチ\" --commits \"関連コミット\" --gotchas \"ハマった点・再挑戦しない方法\"` を一度実行し、新しいセッションへの引き継ぎメモを残してください。各欄 %[2]d 文字まで、書くことのない欄は省略。新しいセッションの最初のターンにそのまま渡されます。残さなくても構いませんが、代わりに書く者はいません。この通知は一度だけです。返信は不要です。）",
+		LangSpanish:            "(Aviso del puente: el contexto de esta sesión está cerca de su límite; una sesión nueva la reemplazará en pocos turnos. En el próximo buen punto de parada (un paso terminado, el siguiente sin empezar), ejecuta una vez `%[1]s --done \"lo hecho\" --next \"lo siguiente\" --branch \"worktree o rama\" --commits \"commits relacionados\" --gotchas \"trampas encontradas, caminos que no repetir\"` para dejar una nota de traspaso a la sesión nueva, como máximo %[2]d caracteres por campo; omite los campos sin contenido. El primer turno de la sesión nueva la verá tal cual; si no dejas ninguna, nadie la escribe por ti. Este aviso sale una sola vez; no respondas a él.)",
+	}
+}
