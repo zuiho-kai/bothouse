@@ -75,7 +75,7 @@ func handoffDialogue(hist []HistoryEntry, cutoff time.Time, budget int) string {
 		}
 	}
 	var b strings.Builder
-	b.WriteString("\n## 对话原文（旧会话里的人话和你发给人的回复，按时间顺序，程序原样拷贝，没有改写；工具调用和输出不在这里）\n")
+	b.WriteString("\n## 对话原文（本频道最近的人话和你的回复，含更早会话的对话；按时间顺序原样拷贝；工具调用和输出不在这里）\n")
 	skipped := 0
 	first := true
 	flush := func() {

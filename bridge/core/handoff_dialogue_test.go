@@ -201,3 +201,42 @@ func TestHandoffRunningLines(t *testing.T) {
 		t.Fatalf("running lines:\n%s", got)
 	}
 }
+
+// Verify 12-08: messages this bot account posted outside the session (cron failures, progress posts,
+// handbacks, task links) came back in the channel backfill and their later lines stayed in the dialogue,
+// under a person's message. Such a message goes whole; a person's lines and the agent's own replies stay.
+func TestHandoffDialogueDropsOwnAccountBackfillWhole(t *testing.T) {
+	at := time.Date(2026, 12, 8, 14, 57, 0, 0, time.Local)
+	self := "橘（你这个账号，但不是你在会话里写的，如定时任务输出）"
+	turn := strings.Join([]string{
+		"（频道里你上次看到之后的消息，按时间顺序，都是本条消息之前的旧消息；这是真实记录，先读它再回答）",
+		"[14:50，7 分钟前] 瑞凤: 真人第一行",
+		"真人第二行",
+		"[14:51，6 分钟前] " + self + ": ❌ cron 失败",
+		"/usr/bin/python3: can't open file '/tmp/reflector.py'",
+		"",
+		"做到哪：long.sh 已写好",
+		"卡在哪：在等后台命令",
+		"[14:53，4 分钟前] 瑞凤: 紧跟其后的真人消息",
+		"[14:55，2 分钟前] " + self + ": # 交回：长程目标 #8 第二步",
+		"📌 [out2-step2](https://discord.com/channels/1/2)",
+		latestMark,
+		"瑞凤：现在这条",
+		"它的第二行",
+	}, "\n")
+	hist := []HistoryEntry{
+		{Role: "user", Content: turn, Timestamp: at},
+		{Role: "assistant", Content: "我在会话里回的\n第二行也留", Timestamp: at.Add(time.Minute)},
+	}
+	got := handoffDialogue(hist, time.Time{}, handoffDialogueTokens)
+	for _, want := range []string{"真人第一行\n真人第二行", "紧跟其后的真人消息", "现在这条\n它的第二行", "我在会话里回的\n第二行也留", "含更早会话的对话"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q:\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"你这个账号", "cron 失败", "can't open", "做到哪", "卡在哪", "交回", "out2-step2"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("own-account backfill line %q kept:\n%s", bad, got)
+		}
+	}
+}

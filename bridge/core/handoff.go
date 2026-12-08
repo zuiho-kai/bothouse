@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -876,9 +877,17 @@ func slimHandoffEntry(text string) string { return slimEntry(text, true) }
 // (dialogueText).
 func slimEntry(text string, clip bool) string {
 	var out []string
-	inQuote, inRules, backfill := false, false, false
+	inQuote, inRules, backfill, own := false, false, false, false
 	for _, l := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(l)
+		if own {
+			// a backfilled message this bot account posted outside the session (cron output, progress
+			// posts, handbacks, task links): all its lines go, up to the next message or the end of the
+			// backfill
+			if own = backfill && !isBackfillHead(t) && !isReplyMarkLine(t) && !strings.HasPrefix(t, "（频道里你上次看到之后的消息"); own {
+				continue
+			}
+		}
 		if inQuote {
 			inQuote = !strings.HasSuffix(t, "]")
 			continue
@@ -905,8 +914,10 @@ func slimEntry(text string, clip bool) string {
 		case strings.HasPrefix(t, "[团队模式规矩"), strings.HasPrefix(t, "[工作区规矩"), strings.HasPrefix(t, "[Bridge delegation policy"):
 			inRules = true
 			continue
-		case strings.Contains(t, "（你这个账号，但不是你在会话里写的"),
-			strings.HasPrefix(t, "（用户这条明确 @ 了你"), strings.HasPrefix(t, "（新会话：旧会话里看过的频道图片"),
+		case strings.Contains(t, "（你这个账号，但不是你在会话里写的"):
+			own = backfill
+			continue
+		case strings.HasPrefix(t, "（用户这条明确 @ 了你"), strings.HasPrefix(t, "（新会话：旧会话里看过的频道图片"),
 			strings.HasPrefix(t, "(Images also saved locally"), strings.HasPrefix(t, "看门："),
 			strings.HasPrefix(t, "⏰"), strings.HasPrefix(t, "📬"),
 			strings.HasPrefix(t, "*") && strings.Contains(t, " · "):
@@ -924,6 +935,11 @@ func slimEntry(text string, clip bool) string {
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
+
+// backfillHead matches historyPrefix's "[15:04，N 分钟前] who: " head of a backfilled message.
+var backfillHead = regexp.MustCompile(`^\[\d{1,2}:\d{2}，`)
+
+func isBackfillHead(line string) bool { return backfillHead.MatchString(line) }
 
 func isSummaryPara(p string) bool {
 	p = strings.TrimSpace(p)
