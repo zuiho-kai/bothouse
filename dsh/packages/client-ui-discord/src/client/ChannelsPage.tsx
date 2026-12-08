@@ -906,6 +906,13 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const draft = state.roomId === undefined ? '' : drafts[state.roomId] ?? ''
   const sendError = state.roomId === undefined ? undefined : errors[state.roomId]
   const replying = state.roomId === undefined ? undefined : replies[state.roomId]
+  // The cached window can lose a row during paging without the message being deleted.
+  const firstLoaded = state.messages[0]
+  const lastLoaded = state.messages.at(-1)
+  const replyDeleted = replying !== undefined && firstLoaded !== undefined && lastLoaded !== undefined
+    && (!state.hasMoreOlder || replying.id >= firstLoaded.id)
+    && (!state.hasMoreNewer || replying.id <= lastLoaded.id)
+    && !state.messages.some(m => m.id === replying.id)
   const logRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   // #115 reading position: whether the reader is at the bottom, where unread rows
@@ -2118,7 +2125,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               <div className={css.replyBar}>
                 <span className={css.replyBarText}>
                   {t('replyingTo', { name: replying.name })}
-                  {state.messages.some(m => m.id === replying.id) ? '' : ` · ${t('replyDeleted')}`}
+                  {replyDeleted && ` · ${t('replyDeleted')}`}
                 </span>
                 <button type="button" className={css.replyCancel} title={t('cancelReply')} aria-label={t('cancelReply')} onClick={cancelReply}>×</button>
               </div>

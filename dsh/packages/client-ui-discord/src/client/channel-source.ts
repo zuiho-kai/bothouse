@@ -667,6 +667,7 @@ export function errorText(error: unknown, t: TranslateNS<typeof NS>, place: Erro
   // its English sentence. The cap holds for an edit as much as for a send, so no `place` here.
   if (error.code === 'too-long') return t('messageTooLarge', { limit: t('charCount', { count: limits.textChars ?? DEFAULT_MAX_TEXT_CHARS }) })
   const code = error.code
+  if (code === 'reply-missing' && place === 'send') return t('replyUnavailable')
   // A channel name reaches the store with a leading # already dropped (collab/plugin.mjs), while a
   // member name is only trimmed (collab/roster.mjs), so word the name each one actually answered for.
   const name = place === 'room' ? typed.trim().replace(/^#/, '') : typed.trim()

@@ -423,6 +423,7 @@ export const zh = {
   toolPlan: '计划',
   replyingTo: '回复 {name}',
   replyDeleted: '原消息已删除',
+  replyUnavailable: '原消息无法引用。取消回复后可重新发送。',
   cancelReply: '取消回复',
   // #2404: 新手引导 / 安装 (guide/), copy from the old page dsh/collab/page.html.
   guideProgress: '新手引导 · 已完成 {done}/{total}',
@@ -1000,6 +1001,7 @@ export const en: Record<keyof typeof zh, string> = {
   toolPlan: 'Plan',
   replyingTo: 'Replying to {name}',
   replyDeleted: 'Original message was deleted',
+  replyUnavailable: 'The original message is unavailable. Cancel the reply to send your message.',
   cancelReply: 'Cancel reply',
   guideProgress: 'Getting started · {done}/{total} done',
   guideClose: 'Close the getting-started guide',
