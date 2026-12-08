@@ -149,6 +149,8 @@ class Workspace(unittest.TestCase):
         out = h.check(mk_ws([199000, 201000], ws=False, chat=True))["hookSpecificOutput"]
         self.assertIn("聊天会话", out["additionalContext"])
         self.assertIn("session new --after-turn", out["additionalContext"])
+        self.assertIn("交工作区（th give）", out["additionalContext"])
+        self.assertNotIn("ws-handoff", out["additionalContext"])
         self.assertNotIn("permissionDecision", out)
 
     def test_scheduled_side_run_not_told_to_reset(self):

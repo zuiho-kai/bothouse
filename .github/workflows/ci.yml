@@ -243,6 +243,8 @@ jobs:
       - run: |
           python3 -I contrib/lead/test_ws_pass_compare.py
           python3 -I contrib/hooks/test_delivery_check.py
+          python3 -I contrib/hooks/test_accept_shot_gate.py
+          python3 -I contrib/hooks/test_bash_guard_th.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - name: Install channel test dependencies
         if: ${{ !cancelled() }}

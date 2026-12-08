@@ -66,8 +66,12 @@ def pending(transcript_path):
     return asked
 
 
-ACT = re.compile(r"(^|[\s/;&|])(ws-handoff|safe-restart|codesign)\b|gh\s+pr\s+(create|merge)|git\s+(commit|push|cherry-pick)|make\s+build")
-FORWARD = re.compile(r"(^|[\s/;&|])ws-forward\b")
+# ACT：开做的动作，待批时一律拦。派活 = th give（交新活）、th again（把停下或收口的活重新交出去做）、旧名 ws-handoff。
+# FORWARD：给在做的工作区转话，待批时只放行叫停的（正文带 STOPWORDS）。th say、旧名 ws-forward。
+# 旧名先并列认：线上会话还在用，去掉会漏拦。
+ACT = re.compile(r"(^|[\s/;&|])(ws-handoff|safe-restart|codesign)\b|(^|[\s/;&|])th['\"]?\s+(give|again)\b"
+                 r"|gh\s+pr\s+(create|merge)|git\s+(commit|push|cherry-pick)|make\s+build")
+FORWARD = re.compile(r"(^|[\s/;&|])ws-forward\b|(^|[\s/;&|])th['\"]?\s+say\b")
 STOPWORDS = re.compile(r"停|撤回|暂停|别做|不做|回退")
 
 
@@ -79,4 +83,4 @@ def bash_blocked(cmd):
 
 def message(asked):
     return ("用户要的是方案，还没拍板（原话：「" + asked[:80] + "」）。这一轮只给方案、不派活、不转工作区、"
-            "不改代码、不提交合并、不重启；等用户回「做」「可以」这类话再动手。要叫停已派出去的活，ws-forward 正文写「停/撤回」可以放行。")
+            "不改代码、不提交合并、不重启；等用户回「做」「可以」这类话再动手。要叫停已派出去的活，`th say <编号> \"<话>\"` 的话里写「停/撤回」可以放行。")
