@@ -1221,7 +1221,7 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	add("reply_task", e.replyTaskBlock(session, ref))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
-	add("handoff", e.handoffBlock(session, sessionKey))
+	add("handoff", e.handoffBlock(session, sessionKey, content))
 	add("memory", e.memoryBlock(session)) // before the handoff: the index, then what the old context did
 	// A workspace chat does one handed-over job by itself (#1625): the life page, the member-directory note and
 	// the teammate status are written for the lead chatting in its channel, so a workspace turn skips them.

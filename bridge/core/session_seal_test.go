@@ -114,7 +114,7 @@ func TestSealDigestInputCapped(t *testing.T) {
 	for i := 0; i < 2000; i++ {
 		evs = append(evs, sealEvent{At: time.Now(), Kind: StreamEventTool, Tool: "Bash", Text: strings.Repeat("长", 300)})
 	}
-	in := sealDigestInput("rules", evs, nil)
+	in := sealDigestInput("rules", evs)
 	if n := len([]rune(in)); n > sealDigestMaxInput {
 		t.Fatalf("input %d runes > %d", n, sealDigestMaxInput)
 	}
@@ -123,24 +123,33 @@ func TestSealDigestInputCapped(t *testing.T) {
 	}
 }
 
+// 12-08 (clowder F296): the cheap model's minutes and memory lines are not in the first turn, only the
+// program's rule summary and rule-only memory lines, within sealBootstrapTokens apart from the dialogue.
 func TestHandoffIndexWithSealCapped(t *testing.T) {
 	h := &SessionHandoff{Path: "/x.jsonl", Tail: []HistoryEntry{{Role: "user", Content: "继续", Timestamp: time.Now()}}}
 	var mem []string
 	for i := 0; i < 200; i++ {
 		mem = append(mem, fmt.Sprintf("会话 %d（%s）", i, strings.Repeat("记", 100)))
 	}
-	seal := sealResult{Digest: strings.Repeat("纪要内容。\n", 400), ByModel: true, Calls: 9, Memory: mem}
-	out := formatHandoffIndex("old", "空闲", h, "#1 活 · 停点：在做", "", "abcd1234", seal)
-	if n := sealTokens(out); n > sealBootstrapTokens {
+	mem = append([]string{"12-07 10:00–11:00｜目标：模型写的目标"}, mem...)
+	seal := sealResult{Digest: strings.Repeat("纪要内容。\n", 400), ByModel: true, Rules: "规则摘要：3 次调用", Calls: 9, Memory: mem}
+	dialogue := handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens)
+	out := formatHandoffIndex("old", "空闲", h, handoffIndexParts{Dialogue: dialogue, Tasks: "#1 活 · 停点：在做"}, "abcd1234", seal)
+	if n := sealTokens(strings.TrimPrefix(out, dialogue)); n > sealBootstrapTokens+sealTokens(dialogue) {
 		t.Fatalf("handoff %d tokens > %d", n, sealBootstrapTokens)
 	}
-	for _, want := range []string{"## 上个会话的交接纪要", "## 更早的会话", "#1 活", "继续", handoffEnd} {
+	for _, want := range []string{"## 上个会话的规则摘要", "规则摘要：3 次调用", "## 更早的会话", "会话 0（", "#1 活", "继续", "便宜模型写的交接纪要", "[#abcd1234]", handoffEnd} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in\n%s", want, out)
 		}
 	}
-	// no seal: same as before
-	if plain := formatHandoffIndex("old", "空闲", h, "", "", "abcd1234"); strings.Contains(plain, "纪要") {
+	for _, bad := range []string{"纪要内容", "模型写的目标"} {
+		if strings.Contains(out, bad) {
+			t.Fatalf("model-written %q in the first turn:\n%s", bad, out)
+		}
+	}
+	// no seal: no minutes mentioned
+	if plain := formatHandoffIndex("old", "空闲", h, handoffIndexParts{Dialogue: dialogue}, "abcd1234"); strings.Contains(plain, "纪要") {
 		t.Fatalf("plain index mentions minutes:\n%s", plain)
 	}
 }

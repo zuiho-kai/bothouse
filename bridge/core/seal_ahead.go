@@ -97,7 +97,7 @@ func (e *Engine) sealWriteAhead(sessionKey, id string, session *Session) {
 	if rules == "" {
 		return
 	}
-	input := sealDigestInput(rules, evs, h.Tail)
+	input := sealDigestInput(rules, evs)
 	path := sealAheadPath(e.dataDir, e.name, sessionKey)
 	if loadSealAhead(path, input) != "" {
 		return
