@@ -254,6 +254,59 @@ describe('Usage page - token unit switching and custom date range', () => {
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('usage.dateRangeInvalid');
   });
 
+  it('rejects a 366-day range when it exceeds one calendar year', async () => {
+    const container = await renderUsage();
+    const [startInput, endInput] = dateInputElements(container);
+    await act(async () => {
+      setInputValue(startInput, '2025-03-01');
+    });
+    vi.mocked(getUsage).mockClear();
+
+    await act(async () => {
+      setInputValue(endInput, '2026-03-02');
+    });
+
+    expect(getUsage).not.toHaveBeenCalled();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('usage.dateRangeTooLong');
+  });
+
+  it('stops the refresh spinner when a pending query is replaced by a range over one year', async () => {
+    const container = await renderUsage();
+    const [startInput, endInput] = dateInputElements(container);
+    const refreshIcon = container.querySelector('[aria-label="usage.refresh"] svg')!;
+    vi.mocked(getUsage).mockReturnValueOnce(new Promise<UsageResult>(() => {}));
+
+    await act(async () => {
+      setInputValue(startInput, '2025-03-01');
+    });
+    expect(getUsage).toHaveBeenCalledWith('daily', { from: '2025-03-01' });
+    expect(refreshIcon.classList.contains('animate-spin')).toBe(true);
+
+    await act(async () => {
+      setInputValue(endInput, '2026-03-02');
+    });
+
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('usage.dateRangeTooLong');
+    expect(refreshIcon.classList.contains('animate-spin')).toBe(false);
+  });
+
+  it.each([
+    ['2025-03-01', '2026-03-01'],
+    ['2023-03-01', '2024-03-01'],
+    ['2024-02-29', '2025-03-01'],
+  ])('queries the full calendar year from %s to %s', async (from, to) => {
+    const container = await renderUsage();
+    const [startInput, endInput] = dateInputElements(container);
+
+    await act(async () => {
+      setInputValue(startInput, from);
+      setInputValue(endInput, to);
+    });
+
+    expect(getUsage).toHaveBeenCalledWith('daily', { from, to });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('resets custom date range when reset button is clicked', async () => {
     const container = await renderUsage();
     const startInput = container.querySelector<HTMLInputElement>('[data-testid="usage-start-date"]')!;
