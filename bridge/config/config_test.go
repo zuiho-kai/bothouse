@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -3091,6 +3092,86 @@ func TestFormatConfigFile(t *testing.T) {
 			t.Error("expected error for invalid TOML")
 		}
 	})
+}
+
+func TestConfigFormattingPreservesMultilineStrings(t *testing.T) {
+	for _, tc := range []struct {
+		name, prompt string
+	}{
+		{"literal", "'''\nKeep these instructions.  \n[example]\n[next]\n\n\nFinish.\t\n'''"},
+		{"basic", "\"\"\"\nKeep these instructions.  \n[example]\n[next]\n\n\nFinish.\t\n\"\"\""},
+		{"escaped delimiter", `"""
+Escaped \""" delimiter
+[example]
+[next]
+
+
+Finish.
+"""`},
+		{"line continuation", `"""
+Keep \
+
+  these instructions.
+[example]
+[next]
+"""`},
+		{"quotes at end", `"""
+[example]
+[next]
+Finish."""""`},
+		{"single line quotes and comments", `"the ''' and \"\"\" are text" # ''' and """
+other = 'literal """ text'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := "language = \"en\"\n\n[[projects]]\nname = \"demo\"\n[projects.agent]\ntype = \"codex\"\n[projects.agent.options]\nsystem_prompt = " + tc.prompt + "\n\n[[projects.platforms]]\ntype = \"telegram\"\n[projects.platforms.options]\ntoken = \"test-only\"\n"
+			for _, operation := range []string{"format", "save language"} {
+				t.Run(operation, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "config.toml")
+					if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					var want map[string]any
+					if _, err := toml.Decode(original, &want); err != nil {
+						t.Fatalf("invalid fixture: %v", err)
+					}
+					if operation == "format" {
+						if err := FormatConfigFile(path); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						oldPath := ConfigPath
+						ConfigPath = path
+						t.Cleanup(func() { ConfigPath = oldPath })
+						if err := SaveLanguage("zh"); err != nil {
+							t.Fatal(err)
+						}
+						want["language"] = "zh"
+					}
+					var got map[string]any
+					if _, err := toml.DecodeFile(path, &got); err != nil {
+						t.Fatalf("written config is invalid TOML: %v", err)
+					}
+					if !reflect.DeepEqual(got, want) {
+						t.Fatalf("config values changed: got %#v; want %#v", got, want)
+					}
+					before, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := FormatConfigFile(path); err != nil {
+						t.Fatal(err)
+					}
+					after, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if string(before) != string(after) {
+						t.Fatal("formatting is not idempotent")
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestResolveProviderRefs(t *testing.T) {
