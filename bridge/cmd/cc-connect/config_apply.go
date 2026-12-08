@@ -121,8 +121,10 @@ func checkCandidateConfig(path, live string, all bool, timeout time.Duration) er
 	probed, failed := len(todo), []string{}
 	for i, proj := range todo {
 		if errs[i] != nil {
-			fmt.Printf("probe %s (%s): FAIL: %v\n", proj.Name, proj.Agent.Type, errs[i])
-			failed = append(failed, proj.Name+": "+errs[i].Error())
+			// one line per role: callers grep this output by line
+			msg := strings.Join(strings.Fields(errs[i].Error()), " ")
+			fmt.Printf("probe %s (%s): FAIL: %s\n", proj.Name, proj.Agent.Type, msg)
+			failed = append(failed, proj.Name+": "+msg)
 			continue
 		}
 		fmt.Printf("probe %s (%s): ok\n", proj.Name, proj.Agent.Type)
