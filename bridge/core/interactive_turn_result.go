@@ -46,7 +46,7 @@ type interactiveResult struct {
 
 // finalReplyFormatter lets a surface resolve its own final reply signals before history and delivery.
 type finalReplyFormatter interface {
-	formatFinalReply(context.Context, string) string
+	formatFinalReply(context.Context, *Session, string) string
 }
 
 // settleTurnResult is the first step for a terminal EventResult: it checks the
@@ -211,7 +211,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	event, p := r.event, r.p
 	fullResponse := r.fullResponse
 	if formatter, ok := p.(finalReplyFormatter); ok && event.Error == nil {
-		fullResponse = formatter.formatFinalReply(turn.outputCtx, fullResponse)
+		fullResponse = formatter.formatFinalReply(turn.outputCtx, turn.session, fullResponse)
 	}
 	// Strip any agent-self-reported "[ctx: ~XX%]" marker so it does not
 	// leak into the delivered text. The on-screen ctx indicator is now

@@ -255,7 +255,7 @@ def _new_recent(save=None) -> dict:
         return {}
 
 
-def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str = ""):
+def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str = "", eligible=None):
     """共享池里挑一个工作区并 claim（记一件交接），返回（工作区会话 key <平台>:<id>，工作区名，交接的聊天频道 parent）；
     没有空位时新建工作区。
     claim 不带 --owner：桥按 claim 请求里的 CC_PROJECT 记谁在做（core/team_workspace_api.go：不是主角色就记成 owner），
@@ -267,6 +267,7 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
     r = ws_cmd(chat, "list")
     parent = str(r.get("parent") or chat)
     ok = [w for w in r.get("pool") or [] if isinstance(w, dict) and w.get("id")
+          and (eligible is None or str(w["id"]) in eligible)
           and str(w.get("owner") or "") in ("", parent) and str(w.get("home") or "") in ("", parent)
           and (int(w.get("open") or 0) < BUSY
                or (nid and f"{plat}:{w['id']}" == preferred and int(w.get("running_task") or 0) == nid))]  # home：只有平台自己记归属的（自建平台）才有；Discord、飞书空着的谁都能拿
@@ -283,6 +284,8 @@ def pick_pool(chat: str, task: str, nid: int, preferred: str = "", project: str 
         if not any(b in err for b in BUSY_ERRS):  # 不是「其实在忙/归别的频道」，就是空闲工作区认领失败
             idle_failed.append(f"{w.get('name')}（{err}）")
         print(f"ws-handoff: {w.get('name')} 认领不了（{err}），换下一个", file=sys.stderr)
+    if eligible is not None:
+        return None
     if idle_failed:
         sys.exit("ws-handoff: 池里有空闲工作区但认领失败，不新建工作区（新建的也会同样失败）：" + "；".join(idle_failed))
     recent = _new_recent()
@@ -843,7 +846,31 @@ def link_goal(arg, nid, ref, chat, notes, short_name):
         print(f"ws-handoff: 长程目标没挂上：{e}", file=sys.stderr)
 
 
-def main(argv):
+def desktop_notes(request):
+    origin = request["origin"]
+    if not re.fullmatch(r"[0-9a-f]{32}", origin["request_id"]):
+        sys.exit("ws-handoff: invalid desktop request ID")
+    title = " ".join(request["text"].split())[:180]
+    if not title:
+        sys.exit("ws-handoff: empty desktop request")
+    directory = Path.cwd() / "notes" / "desktop"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = directory / ("handoff-auto-desktop-" + origin["request_id"] + ".md")
+    original = "\n".join("> " + line for line in request["text"].splitlines())
+    note = (f"# 桌宠交接\n\n## {_QUOTE_SEC}\n\n桌宠用户（{datetime.now():%m-%d %H:%M}，原样）：\n{_source.AUTO_BODY}\n{original}\n"
+            "\n## 总目标\n\n完成这次桌宠请求，结果交回桌宠对话。\n"
+            "\n## 范围\n\n- 改：只做用户原话要求的工作。\n- 不改：原话以外的工作。\n"
+            "\n## 参照实现\n\n待工作区查\n\n## 已查过什么\n\n无（没查过）\n"
+            "\n## 进度\n\n待工作区接手。\n\n## 相关改动\n\n冲突：无\n"
+            "\n## 规矩\n\n以用户原话为准，实际需要决定时走团队提问。\n")
+    # The notes contain a private chat request. Never replace a request already handed off.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(note)
+    return str(path), title
+
+
+def main(argv, desktop=None):
     if wants_help(argv):
         print(USAGE)
         return 0
@@ -909,7 +936,10 @@ def main(argv):
     if bad:
         sys.exit("ws-handoff: 不认这些参数或后面缺值：" + "、".join(bad) + "。去掉它们和后面跟的值再交；要写的内容放进交接或任务句。\n" + USAGE)
     auto = len(argv) == 1 and bool(argv[0].strip())
-    if auto:  # 一句话交活，交接文件程序写
+    if desktop is not None:
+        argv = desktop_notes(desktop)
+        short_name = board.short_of(argv[1])[:board.SHORT_RUNES]
+    elif auto:  # 一句话交活，交接文件程序写
         argv = [auto_notes(argv[0], stamps), argv[0]]
         lap("写交接文件（导原话）")
     elif stamps:
@@ -918,7 +948,7 @@ def main(argv):
         sys.exit(USAGE)
     # 活名由交活人写，不再从任务句截字（没写就退回让写）。
     short_name = (short_name or "").strip()
-    given_short = short_name  # 交活人自己写的短名才查同名撞活；从任务句截的不算（截出来同名的多）
+    given_short = short_name if desktop is None else ""  # 程序截的短名不查同名。
     if not short_name and not _handoff_rules.load()["flags"].get("require_short"):
         short_name = board.short_of(argv[1])[:board.SHORT_RUNES]
     if not short_name or len(short_name) > board.SHORT_RUNES:
@@ -963,7 +993,7 @@ def main(argv):
     else:
         chat = here
     said = chat if in_ws else here  # 用户说话的频道：原话从这导
-    ref = follow or resume_ref(task, notes)
+    ref = (follow or resume_ref(task, notes)) if desktop is None else None
     if ref is not follow and ref and board.owner_chat(ref) and board.owner_chat(ref) != ":".join(chat.split(":", 2)[:2]):
         sys.exit(f"ws-handoff: 任务句写的是 #{ref['id']}，它归 {board.owner_chat(ref)}，不是这里。是续它就加 --follow {ref['id']}"
                  "（归属跟着它）；不是就把编号从任务句和标题里去掉")
@@ -975,7 +1005,7 @@ def main(argv):
         return join(dup, path, task, model, effort)
     if dup:
         sys.exit(f"ws-handoff: {dup_error(dup)}")
-    hits = [] if force else live_overlap(path, given_short, notes)
+    hits = [] if force or desktop is not None else live_overlap(path, given_short, notes)
     if hits:
         sys.exit(f"ws-handoff: {overlap_error(hits)}")
     # 新开的活才按本项目核模型（模型 id 不在列表里不交，列出可选项）。并进已有任务的两条（上面 join）不在这核：
@@ -990,7 +1020,7 @@ def main(argv):
     # 并照实打印（接回时重搜），都不拦交活
     lap("选模型")
     recall = _recall.start(path)  # 和下面挑工作区、上任务板同时跑，叫醒工作区前收
-    if auto:  # auto_notes 已保存同一份背景，不能立即再把背景追加成用户的新要求。
+    if auto or desktop is not None:  # 已保存原话，桌宠交接不能混入目标频道的讨论原文。
         pass
     elif append_source(path, said):
         print(f"ws-handoff: 已附「{SOURCE}」", file=sys.stderr)
@@ -1002,15 +1032,17 @@ def main(argv):
     parent = ""  # 走共享池时交接记在桥里的聊天频道；叫醒失败按它撤掉刚 claim 的那件
     nid = None
     by = assigner()
-    if _team.workspace():
+    if desktop is None and _team.workspace():
         ws, name = fixed_channel(chat), "工作区"
     elif ":" not in chat:
         sys.exit("ws-handoff: 没配工作区频道（WS_CHANNEL / 团队文件 \"workspace\"），也不在桥的会话里（CC_SESSION_KEY），没法从池里挑工作区")
     else:
         # 先上板拿编号再 claim：桥按编号记这件活的状态，claim 不带编号看门就只能猜是哪一行
-        nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short_name, probe=probe, assigner=by)
+        board_options = {"desktop": desktop["origin"]} if desktop is not None else {}
+        pool_options = {"eligible": set(desktop["eligible"])} if desktop is not None else {}
+        nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short_name, probe=probe, assigner=by, **board_options)
         try:
-            picked = pick_pool(chat, task, nid)
+            picked = pick_pool(chat, task, nid, **pool_options)
         except SystemExit:
             board.unadd(nid)  # 没交出去：撤掉刚上的板，不留一条没人做的排队
             raise
@@ -1028,7 +1060,7 @@ def main(argv):
         board.update(nid, "已交接", who=f"{name}{lead_name}")
         board.rebind(nid, key, chat=chat)
     lap("挑工作区、上任务板")
-    if not probe:
+    if not probe and desktop is None:
         link_goal(goal_arg, nid, ref, chat, notes, short_name)
     block = _recall.finish(recall, path)
     lap("等旧定案搜完（recall 在后台和上一步同时跑，自身：" + "，".join(f"{k} {v:.1f}s" for k, v in _recall.TIMES.items()) + "）")
@@ -1047,7 +1079,7 @@ def main(argv):
         board.set_model(nid, model, effort)
         why = _model.apply(key, model, effort, behind_turn=True)
     lap("切模型")
-    r = (subprocess.run(timer_cmd(ws, path, task, nid, chat=chat), capture_output=True, text=True) if why is None else
+    r = (subprocess.run(timer_cmd(ws, path, task, nid, chat=chat if desktop is None else None), capture_output=True, text=True) if why is None else
          subprocess.CompletedProcess([], 1, "", f"模型 {_model.label(model, effort)} 没切成：{why}"))
     lap("叫醒工作区（timer add）")
     if r.returncode != 0:
@@ -1067,6 +1099,9 @@ def main(argv):
                      f"任务板已撤，交接没放回（{reason}），桥恢复后跑 workspace park --session-key {key} --chat {parent}")
         sys.exit(f"ws-handoff: timer add 失败（已撤掉任务板 #{nid} 和这件交接）：{why}")
     record_last(path, ws, task, chat, nid)
+    if desktop is not None:
+        print("DESKTOP_HANDOFF_RECEIPT " + json.dumps({"board": nid, "workspace": name}))
+        return
     print(f"ws-handoff: 任务板 #{nid}" + (f"，模型 {_model.label(model, effort)}" if model else ""), file=sys.stderr)
     print((r.stdout.strip().splitlines() or [""])[0])  # cc-connect 第一行就是 timer id
     # 交出后主角色就收手：G27 实测里没有这句时，主角色在本轮 sleep 50 秒查任务板等工作区，聊天频道被占 8–11 分钟
@@ -1162,4 +1197,7 @@ def run(argv):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1:])
+    if sys.argv[1:] == ["--desktop"]:
+        main([], desktop=json.load(sys.stdin))
+    else:
+        run(sys.argv[1:])

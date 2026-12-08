@@ -20,9 +20,9 @@ bothouse pet stop     # 关掉
 
 ## Desktop chat replies
 
-The bound role receives guidance to keep desktop answers brief and recommend a workspace handoff for larger tasks.
-When it recommends a handoff, the bridge checks the team's workspace pool and suggests an available destination.
-If the team has multiple accessible channels, the pet asks which channel to check. A suggestion is a preview and leaves dispatch to the regular team chat.
+The bound role answers quick questions in the pet chat. When you explicitly ask it to do work that needs a workspace, the bridge checks capacity and access, then sends your request through the team handoff and shows the task number.
+If several team channels are available, reply with a channel key from the pet's list. The pet dispatches the original request after you choose.
+The workspace's report appears in the originating desktop conversation when it is submitted. The normal team review of that report still takes place in the selected team channel.
 The pet shows the answer and approval prompts while keeping thinking text, tool input, and tool output out of the bubble.
 Detailed agent errors go to the bridge logs.
 

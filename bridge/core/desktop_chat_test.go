@@ -224,7 +224,10 @@ func TestDesktopChatKeepsToolDiagnosticsOutOfReplies(t *testing.T) {
 	}
 }
 
-func TestDesktopChatSuggestsWorkspaceWithoutClaimingIt(t *testing.T) {
+func TestDesktopChatDispatchesToAnEligibleWorkspace(t *testing.T) {
+	if _, err := FindPython(); err != nil {
+		t.Skip(err)
+	}
 	env := newCUJEnv(t)
 	guild := newWorkspaceGuild()
 	guild.channels[2].ActiveKnown, guild.channels[2].Active = true, 1
@@ -235,41 +238,108 @@ func TestDesktopChatSuggestsWorkspaceWithoutClaimingIt(t *testing.T) {
 	lead.teamWS = newTeamWorkspaces()
 	lead.sessions.GetOrCreateActive("discord:100:test")
 
-	// An old pool file is readable in a preview without saving format migrations.
-	path := teamWorkspacePath(lead.dataDir)
-	original := []byte(`{"parents":{}}`)
-	if err := os.WriteFile(path, original, 0o600); err != nil {
+	path := filepath.Join(lead.dataDir, "collaboration", "runtime", "lead", "ws-handoff")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+assert sys.argv[1:] == ["--desktop"]
+request = json.load(sys.stdin)
+assert request["eligible"] == ["205"], request
+assert os.environ["CC_SESSION_KEY"] == "discord:100"
+with Path("desktop-dispatch.jsonl").open("a", encoding="utf-8") as journal:
+    journal.write(json.dumps(request) + "\n")
+print('DESKTOP_HANDOFF_RECEIPT {"board":46,"workspace":"Workspace 5"}')
+`), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	f := newDesktopChatFixture(t, env.engine)
 	f.api.RegisterEngine(lead.name, lead)
 	env.agent.nextSessionEvents = []Event{{Type: EventResult, Content: desktopHandoffMarker, Done: true}}
 	f.send("Investigate the Windows build failure")
-	want := "Suggested workspace for this task: 工作区5 (discord:100)."
+	want := "Task #46 is queued in Workspace 5."
 	f.output(want)
 	_, history := f.history()
-	if len(history) != 2 || history[1].Content != want {
+	if len(history) != 2 || !strings.Contains(history[1].Content, want) {
 		t.Fatalf("desktop history contains an unresolved routing signal: %+v", history)
 	}
-	if created := guild.createdNames(); len(created) != 0 {
-		t.Fatalf("proposal created a workspace: %v", created)
-	}
-	if after, err := os.ReadFile(path); err != nil || string(after) != string(original) {
-		t.Fatalf("proposal changed the workspace file: %s (%v)", after, err)
-	}
-
 	lead.sessions.GetOrCreateActive("discord:200:test")
-	if got := f.api.desktopHandoffOffer(context.Background(), env.engine, "", false); !strings.Contains(got, "Which team channel") {
+	session := env.engine.sessions.FindByID(env.engine.sessions.ActiveSessionID(desktopChatKey))
+	request := desktopHandoffRequest{ID: "pending-id", Text: "Check the other fixture"}
+	if got := f.api.desktopHandoffReply(context.Background(), env.engine, session, request, desktopHandoffMarker); !strings.Contains(got, "Which team channel") {
 		t.Fatalf("multiple team channels = %q", got)
 	}
-	if got := f.api.desktopHandoffOffer(context.Background(), env.engine, "discord:999", false); !strings.Contains(got, "accessible team channel") {
-		t.Fatalf("unknown team channel = %q", got)
+	choice := desktopHandoffRequest{ID: "choice-id", Text: "discord:100"}
+	if got := f.api.desktopHandoffReply(context.Background(), env.engine, session, choice, "Okay"); !strings.Contains(got, want) {
+		t.Fatalf("dispatch after choosing the channel = %q", got)
+	}
+	if got := f.api.desktopHandoffReply(context.Background(), env.engine, session, choice, desktopHandoffMarker); !strings.Contains(got, "No desktop task") {
+		t.Fatalf("repeated choice = %q", got)
+	}
+	data, err := os.ReadFile(filepath.Join(lead.dataDir, "desktop-dispatch.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected two dispatches, got %d", len(lines))
+	}
+	for i, expected := range []string{"Investigate the Windows build failure", request.Text} {
+		var dispatch struct {
+			Origin desktopHandoffOrigin `json:"origin"`
+			Text   string               `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(lines[i]), &dispatch); err != nil {
+			t.Fatal(err)
+		}
+		if dispatch.Text != expected || dispatch.Origin.Project != env.engine.name || dispatch.Origin.Session != session.ID {
+			t.Fatalf("wrong desktop task origin or text: %+v", dispatch)
+		}
 	}
 	guild.mu.Lock()
 	guild.channels[3].ActiveKnown, guild.channels[3].Active = true, 1
 	guild.mu.Unlock()
-	if got := f.api.desktopHandoffOffer(context.Background(), env.engine, "discord:100", false); !strings.Contains(got, "No workspace") {
+	if got := f.api.dispatchDesktopHandoff(context.Background(), env.engine, session, request, "discord:100"); !strings.Contains(got, "No workspace") {
 		t.Fatalf("full pool = %q", got)
+	}
+}
+
+func TestDesktopChatReceivesWorkspaceExit(t *testing.T) {
+	worker, _, _, item := heldFixture(t)
+	env := newCUJEnv(t)
+	f := newDesktopChatFixture(t, env.engine)
+	f.api.RegisterEngine(worker.name, worker)
+	session := env.engine.sessions.GetOrCreateActive(desktopChatKey)
+	item.Desktop = &desktopHandoffOrigin{Project: env.engine.name, Session: session.ID, CreatedAt: session.CreatedAt.UnixNano()}
+	writeReviewBoard(t, worker, *item)
+	if err := worker.ClaimTeamWorkspaceTask("discord:chat1", "ws1", "工作区1", "", "Test report", item.ID); err != nil {
+		t.Fatal(err)
+	}
+	report := "[report] #46 背景：你让我查测试。\n测试通过。\n要你做的：没有。\n给你的：无\n我加的：无\n入口自验：\n```\nok\n```"
+	payload, err := json.Marshal(map[string]string{"project": worker.name, "session_key": exitWSKey, "kind": "report", "text": report})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := httptest.NewRecorder()
+	f.api.handleTeamWorkspaceExit(out, httptest.NewRequest(http.MethodPost, "/team/workspace/exit", strings.NewReader(string(payload))))
+	if out.Code != http.StatusOK {
+		t.Fatalf("workspace exit = %d %s", out.Code, out.Body)
+	}
+	f.output("Workspace report for task #46")
+	_, history := f.history()
+	if len(history) != 1 || !strings.Contains(history[0].Content, "测试通过。") {
+		t.Fatalf("workspace report missing from desktop history: %+v", history)
+	}
+	out = httptest.NewRecorder()
+	f.api.handleTeamWorkspaceExit(out, httptest.NewRequest(http.MethodPost, "/team/workspace/exit", strings.NewReader(string(payload))))
+	if out.Code != http.StatusConflict {
+		t.Fatalf("duplicate workspace exit = %d %s", out.Code, out.Body)
+	}
+	_, history = f.history()
+	if len(history) != 1 {
+		t.Fatalf("duplicate report in desktop history: %+v", history)
 	}
 }
 

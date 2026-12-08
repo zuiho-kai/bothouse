@@ -133,6 +133,8 @@ core 通过接口使用后端能力；agent 与 platform 适配器不互相导�
 
 ## 团队与记忆
 
+Desktop pet chat dispatches explicit work requests through the team workspace claim, board and timer workflow. The task board records the originating project and desktop session on the task before the workspace starts. The workspace exit handler uses that binding to save the submitted report in the original desktop transcript. It sends a live pet reply only while that transcript is active. The team channel keeps its normal report review.
+
 本机 gate 的桥成员表由已加载配置里的本机 gate 项目生成：启动、配置重载和角色热加载时同步到 gate-team.json。成员名、项目别名、工作目录和可从平台配置解析的身份跟随项目；已有手工别名、协作字段及 DSH 原生成员保留，已移除的桥项目退出名单。gate 的候选列表、历史作者识别和判定入口共读这份表；名单有变化时重载本进程管理的 gate。
 
 Discord 任务论坛以服务器与来源聊天频道的现有类别寻址，同类频道共用论坛，未归类时只提示归类并保留任务板。共享的 task_forum.json 将任务编号绑定到帖子、父论坛、创建角色和原聊天频道；频道移动只影响新任务的发帖位置，旧帖依保存的身份继续更新、回话和归档。历史服务器级论坛映射保留供旧帖恢复。入站消息保留原频道会话与帖子回执的不同目标。类别帖的收口按实际论坛归属计算；旧全服论坛中的待拍板帖按保存的原来源频道当前类别计数，并附原帖链接，来源不存在或未归类时不计入类别汇总。状态仍只来自任务板。

@@ -22,7 +22,7 @@ type projectChatPlatform interface{ projectChat() }
 type desktopChatPlatform struct {
 	project string
 	output  *roleEventBroker
-	offer   func(context.Context, string) string
+	handoff func(context.Context, *Session, string) string
 }
 
 func (p desktopChatPlatform) Name() string             { return desktopChatPlatformName }
@@ -35,8 +35,8 @@ func (desktopChatPlatform) quietChat() {}
 func (desktopChatPlatform) ChannelReplyGuidance() string {
 	return "This request came from the desktop pet. " +
 		"Answer simple questions in one to three sentences, using existing context or a read-only wiki or status lookup. " +
-		"For work that requires commands, edits, outside research, or several steps, stop and reply with only " + desktopHandoffMarker + ". " +
-		"If the user picked a team channel by its exact key, add that key after the marker. The bridge will check availability. " +
+		"When the user explicitly asks you to do work that requires commands, edits, outside research, or several steps, reply with only " + desktopHandoffMarker + ". " +
+		"This starts a workspace task. For advice, hypothetical questions, or a request to check availability, answer without this marker. " +
 		"Leave reasoning and raw tool output out of the reply."
 }
 
@@ -101,11 +101,14 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusServiceUnavailable, "desktop reply connection is unavailable", "桌宠回复连接不可用")
 		return
 	}
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	request := desktopHandoffRequest{ID: hex.EncodeToString(id[:]), Text: text, Chinese: chinese}
 	p := desktopChatPlatform{
 		project: e.name,
 		output:  s.desktopChatEvents,
-		offer: func(ctx context.Context, channel string) string {
-			return s.desktopHandoffOffer(ctx, e, channel, chinese)
+		handoff: func(ctx context.Context, session *Session, reply string) string {
+			return s.desktopHandoffReply(ctx, e, session, request, reply)
 		},
 	}
 	parts := strings.Fields(text)
@@ -115,10 +118,8 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		apiJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 		return
 	}
-	var id [16]byte
-	_, _ = rand.Read(id[:])
 	msg := &Message{
-		SessionKey: desktopChatKey, Platform: p.Name(), MessageID: hex.EncodeToString(id[:]),
+		SessionKey: desktopChatKey, Platform: p.Name(), MessageID: request.ID,
 		UserID: desktopChatPlatformName, UserName: "Desktop user",
 		Content: text, Direct: true, Mentioned: true,
 	}
