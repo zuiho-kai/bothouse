@@ -40,8 +40,10 @@ const (
 	sealDigestChatTurns = 8     // 沿用 HandoffDigestGenerator.ts:128 slice(-8)（用户 11-04 认可）
 	sealDigestChatRunes = 200   // 沿用 HandoffDigestGenerator.ts:132 slice(0, 200)（用户 11-04 认可）
 	sealCallInputRunes  = 80    // 沿用 clowder-ai TranscriptFormatter.ts:32 MAX_KEY_MESSAGE_LEN
-	sealBootstrapTokens = 2000  // 沿用 clowder-ai SessionBootstrap.ts:37 MAX_BOOTSTRAP_TOKENS（用户 11-04 认可）
-	sealMemoryKeep      = 3000  // 沿用 SessionSealer.ts:263 min(3000, 3% 窗口)；200k 窗口的 3% 超过 3000
+	// 原 2000，沿用 clowder-ai SessionBootstrap.ts:37 MAX_BOOTSTRAP_TOKENS（用户 11-04 认可）。12-08 用户「都搞」：
+	// 用户原话从 3 条 120 字放到 5 条 200 字、停点多带末行，2000 会把纪要挤掉，改 3000（首轮多写约 1000 token 缓存）。
+	sealBootstrapTokens = 3000
+	sealMemoryKeep      = 3000 // 沿用 SessionSealer.ts:263 min(3000, 3% 窗口)；200k 窗口的 3% 超过 3000
 	sealStreamToolDone  = "tool_done"
 )
 

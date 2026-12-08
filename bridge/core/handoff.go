@@ -38,10 +38,15 @@ const (
 	// Handoff budget (user 2026-10-28「那大的东西其实没有什么信息量可言」): the new context keeps the
 	// user's words and where the work stopped; automation, quotes and long reports are cut at the
 	// source (slimHandoffEntry), and the whole block stays short.
-	handoffSummaryRunes = 2000
-	handoffTailRunes    = 1500
-	handoffEntryRunes   = 400
-	handoffReplyRunes   = 300 // one reply of the old context: its first lines (the conclusion)
+	// 2026-12-08 (user 「都搞」): the full handoff is no longer injected (the index form is,
+	// formatHandoffIndex) but fetched on demand with `ctx`, so its summary and dialogue are doubled:
+	// summary was 2000, dialogue was handoffTailRunes (1500). handoffTailRunes still caps the task,
+	// timer and returned-work lists, which the index form carries, so it stays 1500.
+	handoffSummaryRunes  = 4000 // was 2000 (user 2026-10-28)
+	handoffDialogueRunes = 3000 // was handoffTailRunes = 1500 (user 2026-10-28)
+	handoffTailRunes     = 1500
+	handoffEntryRunes    = 400
+	handoffReplyRunes    = 300 // one reply of the old context: its first lines (the conclusion)
 )
 
 // SetColdCacheFresh configures starting a fresh session (with a handoff)
@@ -453,10 +458,40 @@ func sealSections(seal sealResult) string {
 }
 
 // Index form of the handoff (user 2026-11-04 「做」: only titles and [#编号], the rest fetched on demand).
+//
+// Sizes raised 2026-12-08 (user 「都搞」 on the plan for 「经桥用比直接用 Claude Code 笨」; was 3 turns / 120
+// runes): in five real swaps of 12-07, 8 of the 15 「用户最近说的」 lines were timer turns cut to their
+// closing note, and a stop point cut at 120 runes lost the old context's closing question
+// (「你说『做』我就交」). Timer turns are now skipped (isTimerTurn) and the stop point keeps the reply's last
+// line too.
 const (
-	handoffIndexUserTurns = 3   // the user's last few messages, as short lines
-	handoffIndexLineRunes = 120 // each user line and the stop point
+	handoffIndexUserTurns = 5   // the user's last few messages, as short lines (was 3)
+	handoffIndexLineRunes = 200 // each user line, and each of the stop point's two lines (was 120)
 )
+
+// isTimerTurn: a scheduled timer turn (engine_sched.go appends timerSourceNote), not the user's words.
+func isTimerTurn(text string) bool {
+	return strings.Contains(text, timerSourceMark)
+}
+
+// stopPoint: where the old context stopped, from its last reply: the first line (the conclusion) and, when
+// different, the last line (what it asked or was about to do).
+func stopPoint(reply string) string {
+	var lines []string
+	for _, l := range strings.Split(reply, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			lines = append(lines, l)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	s := clipRunes(lines[0], handoffIndexLineRunes, false)
+	if len(lines) > 1 {
+		s += " … " + clipRunes(lines[len(lines)-1], handoffIndexLineRunes, true)
+	}
+	return s
+}
 
 // formatHandoffIndex is the handoff a fresh context gets: the user's last few messages as short lines, where
 // the old context stopped (its last reply, first line) and the channel's open tasks as 「#编号 标题 · 停点」;
@@ -479,7 +514,10 @@ func formatHandoffIndex(id, reason string, h *SessionHandoff, tasks, owed, cid s
 	fmt.Fprintf(&b, "%s %s 已换掉（%s）。下面只列%s，可能过时，和频道原文冲突时信原文，要做什么以用户的新消息为准；交接全文（压缩摘要、之后的对话、每件活的总目标）[#%s]，跑 `%s %s` 取",
 		handoffHead, id, reason, what, cid, ctxCmd(), cid)
 	if h.Path != "" {
-		fmt.Fprintf(&b, "；会话记录 %s", h.Path)
+		// Claude Code's own compaction points at the transcript the same way ("If you need specific details
+		// from before compaction ... read the full transcript at"); 2026-12-08: in five real swaps the new
+		// context fetched the full handoff once and read the transcript never.
+		fmt.Fprintf(&b, "；会话记录 %s。要接着做旧会话的活，或要它读过的文件内容、命令输出、核过的数字、用户原话时，先取交接全文，不够再在会话记录里 grep，不要重新查一遍或再问用户", h.Path)
 	}
 	b.WriteString("）")
 	var said []string
@@ -489,11 +527,14 @@ func formatHandoffIndex(id, reason string, h *SessionHandoff, tasks, owed, cid s
 		t := h.Tail[i]
 		if t.Role != "user" {
 			if stop == "" && len(said) == 0 {
-				if first := firstLine(t.Content); first != "" {
-					stop = "[" + stamp(t.Timestamp) + " 你] " + clipRunes(first, handoffIndexLineRunes, false)
+				if s := stopPoint(t.Content); s != "" {
+					stop = "[" + stamp(t.Timestamp) + " 你] " + s
 				}
 			}
 			continue
+		}
+		if isTimerTurn(t.Content) {
+			continue // the old context's wake-ups take no slot from the user's words
 		}
 		text := oneLine(slimHandoffEntry(stripStaleBlocks(t.Content)))
 		if text == "" || seen[text] {
@@ -559,9 +600,9 @@ func formatHandoff(id, reason string, h *SessionHandoff, tasks string) string {
 		fmt.Fprintf(&b, "\n\n## 旧会话 %s 压缩时自动生成的摘要（距今 %s，可能有误）\n", stamp(h.CompactedAt), formatIdle(time.Since(h.CompactedAt)))
 		b.WriteString(clipRunes(s, handoffSummaryRunes, false))
 	}
-	budget := handoffTailRunes
+	budget := handoffDialogueRunes
 	if strings.TrimSpace(h.CompactSummary) == "" {
-		budget += handoffTailRunes // never compacted: the dialogue is all there is
+		budget += handoffDialogueRunes // never compacted: the dialogue is all there is
 	}
 	var lines []string
 	total := 0
