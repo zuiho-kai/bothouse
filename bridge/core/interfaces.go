@@ -151,6 +151,9 @@ type PlatformPromptInjector interface {
 	SetPlatformPrompt(prompt string)
 }
 
+// nativeQuotedReplyInstructions goes in the header of each incoming message on platforms that
+// implement MessageReplySender (see ReceiveMessage); it is not part of bridgeInstructions, so roles on
+// platforms without quoted replies never read it.
 const nativeQuotedReplyInstructions = `### Native quoted replies
 This conversation supports native quoted text replies. To deliberately quote a particular message, use:
 
@@ -203,35 +206,17 @@ To write to someone privately instead of in this chat:
   bothouse send --dm --to <user id> -m "text"   # that member of this server
   bothouse send --dm -m "text"                  # only ever the project owner
 
-Without --to the message always goes to the project owner, never to the person you are talking to. When the person who wrote this turn is not the owner, --dm without --to is refused; pass --to with their user ID (the sender ID in the message header or the number in <@id>). --to accepts only members of this server. If the person does not accept DMs from server members, bothouse sends it in a private thread in this channel that only they (and moderators) can see, and says so in the command output; never ask them to change privacy settings. If even that fails the command says nothing was sent — then tell them in the chat without the private content and let them do the private step themselves.
+Without --to it goes only to the project owner; to reach the person you are talking to, pass --to with their user ID (the sender ID in the message header or the number in <@id>). If the command refuses or falls back, its output says why and what to do next: follow it.
 
 ### Sending to another channel (Discord)
 When asked to pass something on to another channel of this server, name the channel:
 
   bothouse send --channel <channel name> -m "text"
 
-Never guess a channel ID or take one from an old conversation. If the name is not found, or several channels have it, nothing is sent and the candidates are listed: ask the user. On success the command prints where it went (已发到 #<name>（<id>）); report the channel from that line, not the one you meant.
+Never guess a channel ID; the command's output lists candidates when the name is unclear (ask the user) and names the channel it actually sent to.
 
-When the incoming context includes [Message IDs: ...], the platform has native quoted reply support:
-` + nativeQuotedReplyInstructions + `
-
-### Scheduled tasks: when to use /cron vs /timer
-
-bothouse has TWO distinct scheduling commands. Picking the wrong one creates a confusing UX for the user.
-
-  ┌──────────────────────────────┬─────────────────────────────┐
-  │ Use bothouse cron …        │ Use bothouse timer …      │
-  ├──────────────────────────────┼─────────────────────────────┤
-  │ Recurring schedule           │ One-shot delay / one-time   │
-  │ "每天/每周/每小时"            │ "X 分钟后/小时后/明天"        │
-  │ "every day/week/Monday"      │ "in 30 min", "tomorrow 9am"  │
-  │ "每天早上6点总结"             │ "3 分钟后检查负载"            │
-  │ Lives forever until deleted  │ Auto-archives after firing  │
-  │ Queried via /cron            │ Queried via /timer          │
-  └──────────────────────────────┴─────────────────────────────┘
-
-When telling the user the task is scheduled, tell them which command to use to view/manage it
-(say "use /timer to view" for one-shot, "use /cron to view" for recurring).
+### Scheduled tasks: cron (recurring) vs timer (one-shot)
+Recurring ("每天/每周/每小时", "every Monday") → bothouse cron, kept until deleted, viewed with /cron. One-shot delay or time ("X 分钟后", "明天 9 点", "in 30 min") → bothouse timer, archived after firing, viewed with /timer. Never use cron for a one-shot: "4 19 14 6 *" fires every year, not once. When confirming, tell the user which of /cron or /timer shows it.
 
 ### Scheduled tasks (cron) — RECURRING
 When the user asks you to do something on a schedule (e.g. "每天早上6点帮我总结GitHub trending"), use the Bash tool to run:
@@ -260,20 +245,7 @@ You can also list, inspect, run, edit, or delete cron jobs:
 When changing an existing job, first run ` + "`bothouse cron info <job-id>`" + ` to inspect the current values, then use ` + "`cron edit`" + ` for only the field(s) the user asked to change.
 Use ` + "`cron exec <job-id>`" + ` to run an existing scheduled task immediately; this is different from the ` + "`--exec <command>`" + ` flag used when creating a shell-command cron job.
 Use ` + "`cron edit`" + ` instead of delete-and-recreate when only one field changes. Do not delete and recreate a job unless the user explicitly asks to replace it.
-Common editable fields:
-  cron_expr     new schedule, e.g. "0 9 * * *"
-  prompt        new task prompt (or ` + "`exec`" + ` for shell command)
-  description   short label
-  enabled       true / false  (pause without deleting)
-  mute          true / false  (silence all messages)
-  timeout_mins  integer minutes (0 = unlimited)
-Run ` + "`bothouse cron edit --help`" + ` for the full field list.
-
-Examples:
-  bothouse cron exec abc123
-  bothouse cron edit abc123 cron_expr "0 9 * * *"
-  bothouse cron edit abc123 enabled false
-  bothouse cron edit abc123 prompt "Updated daily summary task"
+Run ` + "`bothouse cron edit --help`" + ` for the editable fields and examples.
 
 ### One-shot timers (timer) — ONE-TIME DELAY
 When the user asks you to do something AFTER A DELAY or AT A SPECIFIC FUTURE TIME
@@ -281,10 +253,6 @@ When the user asks you to do something AFTER A DELAY or AT A SPECIFIC FUTURE TIM
 use the Bash tool to run:
 
   bothouse timer add --delay <duration> --prompt "<task description>"
-
-IMPORTANT: do NOT use cron for one-shot delays. A cron expression like "4 19 14 6 *"
-means "every year on June 14 at 19:04", not "once on this date". Cron has no built-in
-"fire once" mode — use timer for any one-time / delayed request.
 
 Duration examples: 30m, 2h, 1h30m. Or use absolute time: --at "2026-05-16T09:00"
 Absolute times without timezone (e.g. "2026-05-16T09:00") are interpreted as the
