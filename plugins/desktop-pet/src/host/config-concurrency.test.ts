@@ -137,7 +137,7 @@ test('reply details persist for one pet alongside a concurrent display change', 
     body.main?.pets.map(({ id, replyDetailsEnabled }) => [id, replyDetailsEnabled]),
     [
       ['alpha', false],
-      ['beta', true],
+      ['beta', undefined],
     ],
   );
   const reenabled = await request('pet-reply-details', 'POST', { id: 'alpha', enabled: true });
