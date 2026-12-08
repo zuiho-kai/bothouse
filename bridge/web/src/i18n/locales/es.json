@@ -137,9 +137,28 @@
     "stateClientUi": "Paquete de interfaz de cliente",
     "clientUiNote": "Lo proporciona DSH; el panel no puede activarlo ni desactivarlo."
   },
+  "desktop": {
+    "channels": "Chat",
+    "inbox": "Bandeja de entrada",
+    "tasks": "Tareas globales y horarios",
+    "team": "Equipo y roles",
+    "memory": "Foro de memoria compartida y galaxia Wiki",
+    "devices": "Dispositivos y asistentes",
+    "settings": "Ajustes",
+    "nav": "Páginas"
+  },
+  "devices": {
+    "title": "Asistentes",
+    "subtitle": "Administra mascotas de escritorio, clientes de bandeja y otros asistentes conectados mediante la API local",
+    "noDevices": "No hay asistentes conectados. Las mascotas de escritorio y los clientes de bandeja pueden conectarse automáticamente mediante la API local."
+  },
   "roles": {
     "title": "Gestión de roles",
-    "all": "All"
+    "all": "All",    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
+    "noRoles": "No hay roles configurados",
+    "membersIntentOff": "La opción Server Members Intent está desactivada",
+    "openDeveloperPortal": "Abrir Discord Developer Portal"
+
   },
   "dashboard": {
     "title": "Panel",
@@ -204,7 +223,33 @@
       "heartbeat": "Latido",
       "settings": "Ajustes",
       "social": "Publicaciones"
-    }
+    },    "select": "Seleccionar",
+    "preview": "Vista previa",
+    "noPlatforms": "No hay plataformas conectadas",
+    "on": "Activado",
+    "off": "Desactivado",
+    "connected": "Conectado",
+    "disconnected": "Desconectado",
+    "openDetail": "Abrir página del proyecto",
+    "searchPlaceholder": "Buscar proyectos, agentes o plataformas",
+    "view": "Ver",
+    "viewGrid": "Vista de tarjetas",
+    "viewList": "Vista de lista",
+    "heartbeatOn": "Heartbeat activado",
+    "withSessions": "Con sesiones",
+    "noMatch": "No hay proyectos coincidentes",
+    "noMatchHint": "Prueba otro término de búsqueda o borra los filtros.",
+    "unselectAll": "Deseleccionar todo",
+    "selectAll": "Seleccionar todos los mostrados",
+    "selectedHint": "Puedes eliminar los proyectos seleccionados a la vez",
+    "clearSelection": "Borrar selección",
+    "deleteFailed": "No se pudieron eliminar los proyectos ({{count}}): {{names}}",
+    "deleteNeedsRestart": "Proyectos eliminados. Reinicia el servicio para aplicar los cambios.",
+    "deleteBody": "Se eliminarán los {{count}} proyectos seleccionados y su configuración. Esta acción no se puede deshacer.",
+    "showContextIndicator": "Indicador de contexto",
+    "showWorkdirIndicator": "Línea 2 del pie: directorio de trabajo",
+    "showWorkdirIndicatorHint": "Mostrar el directorio de trabajo en el pie de la respuesta"
+
   },
   "sessions": {
     "title": "Sesiones",
@@ -231,7 +276,23 @@
     "bridgeConnected": "conectado",
     "bridgeConnecting": "conectando...",
     "bridgeDisconnected": "desconectado",
-    "bridgeNotAvailable": "Bridge no disponible. Habilite [bridge] en config.toml para chatear desde la web."
+    "bridgeNotAvailable": "Bridge no disponible. Habilite [bridge] en config.toml para chatear desde la web.",    "select": "Seleccionar",
+    "preview": "Vista previa",
+    "lastMessage": "Último mensaje",
+    "searchPlaceholder": "Buscar sesiones, miembros o mensajes",
+    "view": "Ver",
+    "viewCards": "Vista de tarjetas",
+    "viewRows": "Vista compacta",
+    "liveOnly": "En línea",
+    "withMessages": "Con mensajes",
+    "emptyHint": "Envía un mensaje al bot en cualquier plataforma y la sesión aparecerá aquí.",
+    "noMatch": "No hay sesiones coincidentes",
+    "noMatchHint": "Prueba otro término de búsqueda o borra los filtros de proyecto y estado.",
+    "selectedHint": "Eliminar sesiones seleccionadas solo borra sus registros. La configuración del proyecto se conserva.",
+    "deleteFailed": "No se pudieron eliminar los registros de sesión: {{count}}.",
+    "deleteTitle": "Eliminar sesiones",
+    "deleteBody": "Se eliminarán los registros de las {{count}} sesiones seleccionadas. Esta acción no se puede deshacer."
+
   },
   "providers": {
     "title": "Proveedores",
@@ -362,7 +423,10 @@
     "confirmDelete": "¿Seguro que desea eliminar esto?",
     "close": "Cerrar",
     "saving": "Guardando…",
-    "saved": "Guardado"
+    "saved": "Guardado",    "clearSearch": "Borrar búsqueda",
+    "name": "Nombre",
+    "deleting": "Eliminando…"
+
   },
   "setup": {
     "addPlatform": "Añadir plataforma",
@@ -405,7 +469,8 @@
       "invalidHttpUrl": "{{field}} debe ser una URL http(s) válida o host[:puerto]",
       "invalidWsUrl": "La URL de WebSocket debe comenzar con ws:// o wss://",
       "publicUrlRequiredGateway": "La URL pública del webhook es obligatoria cuando se establece la URL de registro"
-    }
+    },    "acpCommand": "Comando de inicio de ACP"
+
   },
   "fields": {
     "botToken": "Token del bot",
@@ -465,7 +530,12 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "{{count}} sesiones",
-    "empty": "Sin mensajes todavía"
+    "empty": "Sin mensajes todavía",    "send": "Enviar",
+    "user": "Miembro",
+    "chat": "Nombre de la sesión",
+    "unsupportedMessage": "[Mensaje no compatible]",
+    "sessionUnavailable": "Esta conversación no está disponible. Elige otra en la lista de sesiones."
+
   },
   "cmd": {
     "search": "Buscar comandos...",
@@ -605,7 +675,24 @@
     "download": "Descargar",
     "free": "Gratis",
     "freemium": "Freemium",
-    "paid": "De pago"
+    "paid": "De pago",    "global": "Global, visible para todos los roles",
+    "managed": "Habilidades administradas",
+    "pending": "Pendiente de aprobación",
+    "awaiting": "Pendiente de aprobación",
+    "learned": "Aprendida automáticamente",
+    "uses": "Usos",
+    "unknown": "No disponible",
+    "approve": "Aprobar",
+    "enabled": "Activada",
+    "view": "Ver contenido",
+    "edit": "Editar habilidad",
+    "delete": "Eliminar",
+    "deleteConfirm": "¿Eliminar {{name}}?",
+    "body": "Contenido de la habilidad",
+    "installUnavailable": "No hay una fuente de instalación disponible",
+    "installed": "Instalada",
+    "install": "Instalar en la biblioteca administrada"
+
   },
   "theme": {
     "light": "Claro",
