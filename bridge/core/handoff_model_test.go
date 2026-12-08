@@ -35,7 +35,7 @@ func TestHandoffModelRestoredOnGiveBack(t *testing.T) {
 	if got := e.sessionModelFor("discord:ws1"); got != "gemini-4-neon-high" {
 		t.Fatalf("ws1 task model = %q", got)
 	}
-	// Re-picked for the same task (ws-forward --model): the remembered selection stays the first one.
+	// Re-picked for the same task (th again --model): the remembered selection stays the first one.
 	if r := e.QueueHandoffModelSwitch(context.Background(), "discord:ws1", "gemini-pro-orchestrator-neon", ""); !r.OK {
 		t.Fatalf("re-pick = %+v", r)
 	}
@@ -228,9 +228,9 @@ func TestHandoffModelRefusedWhileTurnRuns(t *testing.T) {
 	}
 }
 
-// #2410 (12-05 23:19, #2407 "叫醒失败"): ws-handoff's wake-up turn starts after the turn running in
+// #2410 (12-05 23:19, #2407 "叫醒失败"): th give's wake-up turn starts after the turn running in
 // the workspace, so its model pick is queued behind that turn instead of refused; it applies when
-// the wake turn starts. Plain QueueHandoffModelSwitch (ws-forward may inject) still refuses.
+// the wake turn starts. Plain QueueHandoffModelSwitch (th say may inject) still refuses.
 func TestHandoffModelQueuedBehindRunningTurn(t *testing.T) {
 	agent := &stubStrictModelAgent{stubModelModeAgent: stubModelModeAgent{model: "gemini-3.8-flash-high"},
 		models: []ModelOption{{Name: "gemini-3.8-flash-high"}, {Name: "gemini-4-neon-high"}}}
@@ -272,7 +272,7 @@ func TestParkSaveFailureKeepsHandoffModel(t *testing.T) {
 	}
 	e.applyPendingSwitch(exitWSKey) // the task runs on its model
 	if err := e.queueHandoffSwitch(exitWSKey, pendingModelSwitch{Model: "task-model-2"}); err != nil {
-		t.Fatal(err) // re-picked by ws-forward, not applied yet
+		t.Fatal(err) // re-picked by th again, not applied yet
 	}
 	wsDir := filepath.Dir(teamWorkspacePath(e.dataDir))
 	if err := os.Chmod(wsDir, 0o555); err != nil {

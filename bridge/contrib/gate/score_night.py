@@ -69,7 +69,7 @@ DSH_LOGS = Path(os.environ.get("SCORE_DSH_LOGS") or HOME / ".dsh/sessions")
 NODE = os.environ.get("SCORE_NODE") or shutil.which("node") or "node"
 
 
-WS_START = "你是工作区频道里的主角色"  # ws-handoff 叫醒工作区的开头（同 ctxsvc._NOT_USER）
+WS_START = "你是工作区频道里的主角色"  # th 叫醒工作区的开头（同 ctxsvc._NOT_USER）
 sys.path.insert(0, str(EXP))
 import memvote  # 引用（by=self）和成功/失败（by=outcome）都记在 votes.jsonl
 

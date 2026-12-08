@@ -55,7 +55,7 @@ func TestReportMentionsAssigner(t *testing.T) {
 	}
 }
 
-// The question passed on to the user (ws-forward --ask-user) calls the person who set the task;
+// The question passed on to the user (th ask) calls the person who set the task;
 // a timer-set task calls the owner, as do rows from before the field.
 func TestAskCallsAssigner(t *testing.T) {
 	for _, tc := range []struct{ name, assigner, want string }{
@@ -117,7 +117,7 @@ func TestAssignerOwnerFallback(t *testing.T) {
 	}
 }
 
-// ws-pass posting the finished files (send --mention-assigner) is the result too (lead 11-23: 「很多活的
+// th ok posting the finished files (send --mention-assigner) is the result too (lead 11-23: 「很多活的
 // 最终结果就是视频、图片这类附件」): the message opens with the assigner's mention, once; a row from
 // before the field gets none.
 func TestSendMentionAssigner(t *testing.T) {

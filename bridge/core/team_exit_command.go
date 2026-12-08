@@ -14,13 +14,13 @@ import (
 )
 
 // #699 batch C: a workspace hands its task back, or reports it failed, only through this explicit
-// command (ws-up --report → `bothouse workspace exit` → POST /team/workspace/exit). The bridge no
+// command (th back → `bothouse workspace exit` → POST /team/workspace/exit). The bridge no
 // longer reads a marker out of a turn's reply — not the first-line [report] either (design §7.2):
 // reading the reply text was where handbacks were lost (10-28 on: 93 「marker is not on the first
 // line」 on this machine, six fixes of the same symptom). The reply stays what the people in the
 // workspace read; the command's text is what goes to the chat channel.
 //
-// Asking the user stays ws-up --ask (its own command, unchanged).
+// Asking the user stays th ask (its own command, unchanged).
 
 const (
 	exitKindFailed = "failed"
@@ -171,7 +171,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 	}
 	if !out.bounced && out.dropped == "" {
 		// The handback is done: the turn's end must not ask for the report again, and the reset
-		// ws-up queued may run (#1500: 11-12 工作区6 was nagged 13–30 s after each command).
+		// th back queued may run (#1500: 11-12 工作区6 was nagged 13–30 s after each command).
 		// A workspace without a task record counts too: since #1802 the reply text no
 		// longer stands in for the command, so without this its turn end asked for the report again.
 		e.markWorkspaceReportDelivered(sessionKey)

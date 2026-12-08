@@ -151,7 +151,7 @@ func TestHeldWaitingReportPassPosts(t *testing.T) {
 }
 
 // #1382: the handback itself (board returned) moves the item to board-done.jsonl with returned_at
-// just after the hold. That is no reason to withdraw: the lead can still ws-pass, and unjudged it
+// just after the hold. That is no reason to withdraw: the lead can still th ok, and unjudged it
 // still posts unchecked.
 func TestHeldReportKeptWhenHandbackClosesItem(t *testing.T) {
 	e, p, _, item := heldFixture(t)

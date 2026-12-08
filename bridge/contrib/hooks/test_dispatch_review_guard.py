@@ -117,8 +117,6 @@ class WSGate(unittest.TestCase):
         reason = json.loads(buf.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn('th say 7 "', reason)
         self.assertIn("th give --notes", reason)
-        for old in ("ws-forward", "ws-handoff"):
-            self.assertNotIn(old, reason)
 
     def test_no_running_work_allowed(self):
         self.run_gate("discord:chat2:u1", {})  # 只有已收口的活

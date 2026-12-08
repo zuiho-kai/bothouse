@@ -18,30 +18,10 @@
   gate 的 `/context` 只在工作区会话里、任务板上有绑到这个工作区且没暂停的活时附给在这个工作区干活的角色（`lead.py` 的 `dept_manager()`，不看谁当主），每接一件新活收到一次；聊天频道不附。
   跟主角色手册同目录；`GATE_DEPT_MANAGER=<文件>` 换成自己的，`off` = 不附。
 - 手册里用到的脚本（都从 gate 已有的配置读，见 `_team.py`，不写死名字和 ID）：
-  - `t10 <pid>`：后台活满 10 分钟连子进程一起停。
-  - `d10 <队友名字/别名/ID> "<简称>"`：登记派活并挂十分钟检查。队友一轮结束却没有 `[report]`、`【交回】` 或任务卡 result 时，桥在 15 秒后于原频道叫醒；连续叫两次仍没继续，报给聊天频道的主角色。合法 `[ask]` 等用户时不叫醒。
-    到点先查桥：已交回就结束；已停工只叫醒；仍在干且有新进展就续十分钟，否则请她交回做到哪。桥内工作区看门或 G6 relay 已覆盖的，不重复挂十分钟定时器。
-    `_watch.py` 走本地 api.sock，不读平台 token；老桥没有 `/team/watch` 时提示降级并保留原到点检查。`d10-fire ... --dry-run` 不发消息。
-  - `ws-handoff <交接文件> "<任务>"` / `ws-forward "<摘要>"`：把大活交给「工作区」频道里的主角色、之后转结果。
-    一句话交活用 `ws-handoff "<任务>" --short 活名`：默认原话只选本轮用户连续发言，回答主角色问句或回复其旧消息时带上对应的前一批用户话。
-    更早的本活消息可用 `--quote "MM-DD HH:MM"` 点名（可重复，本日可只写 `HH:MM`），不受三小时限制；系统触发的轮次必须点名。
-    未选用户话的时刻和开头会列在标准错误中供核对；三小时讨论全文仍单独导出，点名更早消息时背景窗口随之扩展。
-    发言人按桥身份头、群聊署名或消息编号识别；无法确认时会提示用 `--quote` 点名，不把相邻消息猜成同一个人。
-    忙时补入的连续发言遇其他发言人或机器人即停止；回复旧用户消息及无法唯一定位的旧消息仍需用 `--quote` 点名。
-    交接文件要过 `handoff-rules.json`（唯一一份交接规则，DSH collab 建工作区与派活也读它），要有「用户原话」「总目标」「范围」「已查过什么」「进度」「相关改动」「规矩」小节和「参照实现」（`文件:行`，非代码活写「无（新建）」），缺了报
-    「缺参照实现：写 文件:行，非代码活写「无（新建）」」；「范围」节要有「改：…」「不改：…」各至少一行（没有不改的写「不改：无」）；「已查过什么」节写已查过的 `文件:行` 或文档路径（下一棒不重查，没查过写「无（没查过）」）；「相关改动」节要有一行「冲突：无」或「冲突：…（已问用户：<答复>）」，写了冲突没问过用户就拒，提示先在聊天频道问用户；
-    「总部判断」节要有「要的效果：」「好的样子：」「教训和定案：」三行，每行至少十字，至少带一处文档 文件:行或原话日期；开工先读导出的原话，再读总部判断。
-    检查分两档（每条的 `tier`）：核事实（不引用 /tmp；参照实现、已查过什么写的家目录下路径真存在；总部判断里带日期的原话在桥的消息记录里搜得到；相关改动写的 PR 号 gh 查得到，没网络跳过）所有主角色都过，一次最多核五条、问题一次报完；核格式（各小节、改/不改行、总部判断三行、底分支、参考图、照抄对象、标签页 id、复用盘点）ws-handoff 不再查（2026-11-24 拿掉：主角色不写规格，做什么、范围多大由工作区照用户原话定）。
-    有「共改文件」/「多人改」标题时还要一行「底分支：<分支名>」。
-    工作区：配了 `WS_CHANNEL` 或团队文件顶层 `"workspace"` 就固定用它（不读平台 token、不自己建频道）；
-    没配就走桥的共享池（`<桥> workspace list/claim/new`，Discord、飞书、DSH、网页版同一套）：空着或本频道名下
-    进行中不到 3 件的先用（件数少、编号小的先），都忙才 `new`。交活时在任务板上记一条并绑这个工作区（`ws`），
-    编号记进交接记录的 `board`。
-    ws-handoff 按交接文件把来源聊天频道（`CC_SESSION_KEY`）记进 `<GATE_SETUP_DIR>/ws-handoff-last.json` 的 `tasks`；
-    `ws-forward --notes <交接文件>` 按它转给那份交接的工作区。
-  - `ws-up [--notes <交接文件>] "<内容>" [--ask]`：工作区里的主角色往交活进来的聊天频道上报（默认）或提问（`--ask`），
-    以调用者的 `CC_PROJECT` 用 timer 叫醒那边；活来自多个聊天频道时必须给 `--notes`。工作区里另用 `<桥> send` 发一条不 @ 人的短消息（四平台通用）。
-    timer 命令读 `CC_BIN`，否则找 `bothouse`、`cc-connect`。测试：`python3 -I test_ws_up.py`（临时目录、假 timer，不走网络）。
+  - `th`：把活交给工作区、收回来的唯一入口（give、back、ask、ok、no、again、say、goal），不带参数跑一次看用法。
+    工作区：配了 `WS_CHANNEL` 或团队文件顶层 `"workspace"` 就固定用它；没配就走桥的共享池（`<桥> workspace list/claim/new`，各平台同一套）。
+    交活时在任务板上记一条并绑这个工作区。`th ok <编号> "<逐条>" <成品路径…>` 放行时把成品一起发到交活的聊天频道，照原件做的活先过原件对照。
+    测试：`python3 test_th.py`（临时目录、假桥，不走网络）。
 
 ## 测试隔离和预演（PLAYBOOK 第 7 节）
 
@@ -71,7 +51,7 @@
 
   派活人用 `board pr <编号> <完整 GitHub PR 链接> no-deploy` 绑定本次交接明确“不部署”的 PR；需要部署时填 `deploy`。绑定只针对当前执行代次，不从报告正文猜测部署范围。现有每小时看门核对绑定的 PR，合并且无需部署时转“待收口”并复用验收提醒；合并不等于验收。验收人核对后用 `board done` 收口。绑定 `deploy` 的 PR 合并后转「等发布」（团队板单列，不算卡住、不算没人验收）；桥以新版本起来后（启动时和每小时收口），主角色用本进程的版本提交自动跑 `board deployed <提交>`：已含在这次部署里的转「待上线验收」，再按自动选审核人派非作者做上线验收。手跑 `board deployed <提交> [编号...]` 效果相同。`board merged` 可立即核对，不部署、不合并 PR。无人验收的默认超时沿用看门周期，已有显式配置仍优先。
   `board add` 拒收纯回看条目（事情以「#编号」开头指向板上另一条，或状态以「等着」开头又没有 PR 号/路径），回看用 `later <编号>`；`board next` 只给 later 用（要 `BOARD_LATER=1`）。
-  ws-handoff 建的条目绑着工作区：`board pause`，或 `board update` 把「谁」改成别人时，跑 `<桥> workspace park`
+  th give 建的条目绑着工作区：`board pause`，或 `board update` 把「谁」改成别人时，跑 `<桥> workspace park`
   放掉它在那里的那件交接；那里没别的活在做，桥把工作区放回池子并清会话。手动 add 的条目不动桥。板子存 `BOARD_DIR`（默认 `<GATE_SETUP_DIR>/team`），
   `../gate/ctxsvc.py` 把整张板附进每个 bot 每轮的上下文（板子变了才重推，没用过任务板不附）。
   板子不自己发置顶卡、不读平台 token：桥的原生团队板读同一个 `board.jsonl`，在条目所在频道的团队板里出一节「任务板」
@@ -106,7 +86,7 @@ Python 3 and a POSIX-compatible shell are required. Configure `GATE_TEAM` or
 `GATE_SETUP_DIR/gate-team.json`, `BOARD_DIR`, and platform credentials separately;
 the example team is only a template. The scripts are installed, not a gate service.
 
-`later`, `d10`, `d10-fire` and `ws-forward` accept `CC_BIN` for the bridge executable and otherwise search
+`later` and `th` accept `CC_BIN` for the bridge executable and otherwise search
 `bothouse`, then `cc-connect`. DSH exports `CC_SESSION`
 from its runtime session key before its subprocess environment filter.
 `board done <id> <rework-count> "<reason>"` archives rework data (count required, reason required when it is above 0);

@@ -2,7 +2,7 @@ package core
 
 // #988: the person who set a task gets the task's result and its questions (user 11-22 「以后谁布置的
 // 任务 需要拍板或者做完了要@他一下 通知一下，就是@真人」, 11-23 「我只关心用户 也就是说真人角色能得到反馈
-// 就是结果或者需要拍板」). ws-handoff writes the sender of the turn that handed the task off (bothouse
+// 就是结果或者需要拍板」). th give writes the sender of the turn that handed the task off (bothouse
 // identity show, signed by the bridge) to the board row; the report post and the question call read it.
 
 // teamTaskAssigner: who set the task, as the bridge recorded the turn's sender (callerKindOf).
@@ -93,7 +93,7 @@ func (e *Engine) prepareAssignerMention(p Platform, sessionKey string, item *tea
 }
 
 // prepareAssignerMentionFor is prepareAssignerMention for a message sent to sessionKey that
-// delivers the result of board item id (ws-pass posting the finished files, #988 / #2091).
+// delivers the result of board item id (th ok posting the finished files, #988 / #2091).
 func (e *Engine) prepareAssignerMentionFor(sessionKey string, id int, text string) (string, string) {
 	name, _, err := parseSessionKeyParts(sessionKey)
 	if err != nil {

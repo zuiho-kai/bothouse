@@ -16,7 +16,7 @@ import (
 )
 
 // #2503: the ten-minute watch renewed a working handoff silently (team_watch.go check), so a chat
-// heard nothing of a running task unless the workspace itself ran ws-up: 12-07 #2452 was in work
+// heard nothing of a running task unless the workspace itself ran th back: 12-07 #2452 was in work
 // from 17:03 to 17:45 and its chat got no message (user 17:45「不是定期汇报进度么，为什么一个小时没
 // 消息」「不是搞定期+事件推送了么」). Now every renewal also posts one plain progress line to the
 // task's owner chat (where it is, whether it is stuck), whatever the workspace posts itself, and a
@@ -300,23 +300,11 @@ func taskPostBridgeLine(line string) bool {
 	return strings.HasPrefix(line, turnResumeNotice)
 }
 
-// boardEchoMark ends the stock phrase ws-up echoes into the workspace's task post after
-// 「📝 进度已记在任务板，没报到聊天频道（只有 [report] 和 --ask 才转）：」 (bridge/contrib/lead/ws-up:639,
-// the `say(...)` of a plain progress). Python cannot be imported here, so the phrase is cut by its
-// stable mark: from the leading 「📝 」 to the first 「）：」. ws-up:639 points back here.
-const boardEchoPrefix = "📝 进度已记在任务板"
-
-// taskPostWords: the words of a task post line for the progress line: "" for a bridge notice, the
-// ws-up stock phrase cut off the front.
+// taskPostWords: the words of a task post line for the progress line: "" for a bridge notice.
 func taskPostWords(line string) string {
 	line = strings.TrimSpace(line)
 	if taskPostBridgeLine(line) {
 		return ""
-	}
-	if strings.HasPrefix(line, boardEchoPrefix) {
-		if _, rest, ok := strings.Cut(line, "）："); ok {
-			return strings.TrimSpace(rest)
-		}
 	}
 	return line
 }

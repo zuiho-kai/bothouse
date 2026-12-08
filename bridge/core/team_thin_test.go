@@ -30,7 +30,7 @@ func TestThinExitHeldOnceAndPassed(t *testing.T) {
 			t.Fatalf("thin lead prompt misses %q:\n%s", want, jobs[0].Prompt)
 		}
 	}
-	for _, old := range []string{"对题检查", "ws-pass", "ws-forward", "判官"} {
+	for _, old := range []string{"对题检查", "判官"} {
 		if strings.Contains(jobs[0].Prompt, old) {
 			t.Fatalf("thin lead prompt carries the old path's %q:\n%s", old, jobs[0].Prompt)
 		}
@@ -59,7 +59,7 @@ func TestThinAcceptPromptCarriesGoal(t *testing.T) {
 			t.Fatalf("goal step prompt misses %q:\n%s", want, got)
 		}
 	}
-	if next := goalStepPrompt(teamTaskBoardItem{ID: 3, What: goal.What, Goal: true, DependsOn: []int{7}}); !strings.Contains(next, "th give 交活时带 --goal 3") || strings.Contains(next, "ws-handoff") {
+	if next := goalStepPrompt(teamTaskBoardItem{ID: 3, What: goal.What, Goal: true, DependsOn: []int{7}}); !strings.Contains(next, "th give 交活时带 --goal 3") {
 		t.Fatalf("thin goal's next-step wake points at the old path:\n%s", next)
 	}
 }

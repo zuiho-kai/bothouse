@@ -42,12 +42,12 @@ const turnJournalMaxUserMessage = 2000 // runes
 // turnJournalMaxQueuedMessage caps one queued message. The journal copy is the
 // only one a restart has (the queue is in memory), so it is replayed as the
 // message itself, not a summary: a lead-accept wake (#1278, ~4–5k runes: four
-// paragraphs, the 2000-rune report, then the ws-pass / ws-forward lines) must
+// paragraphs, the 2000-rune report, then the th ok / th no lines) must
 // arrive whole. 5 queued × 12k runes keeps the file small.
 const turnJournalMaxQueuedMessage = 12000 // runes
 
 // truncateKeepEnds cuts s to max runes keeping its head and its tail: a message
-// ends with what to do (ws-pass / ws-forward, 「回 NO_REPLY」), so a plain head
+// ends with what to do (th ok / th no, 「回 NO_REPLY」), so a plain head
 // cut (truncateRunes) dropped exactly that part (#1278).
 func truncateKeepEnds(s string, max int) string {
 	runes := []rune(s)

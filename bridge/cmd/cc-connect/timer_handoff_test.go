@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-// #597 G25: ws-handoff passes --handoff so the wake-up turn opens the automatic card.
+// #597 G25: th give passes --handoff so the wake-up turn opens the automatic card.
 func TestRunTimerAdd_HandoffFlag(t *testing.T) {
 	body := runTimerAddCapture(t, "--handoff", "--inject-if-busy")
 	if v, _ := body["handoff"].(bool); !v {

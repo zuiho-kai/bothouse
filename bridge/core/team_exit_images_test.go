@@ -107,7 +107,7 @@ func TestWorkspaceReportLeavesOutAnotherChannelsImage(t *testing.T) {
 
 	// #1617, from another chat channel, quotes that path as a test sample and names its own picture.
 	// The first copy sits in quoted output (the real report); the second is in plain words.
-	body := "[report] #1617 背景：你要我验收更自主。\n没看图时放行被拦。\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：旧汇报是已贴出的 #1614。\n```\n$ ws-pass --id 1614 --verdict 逐条\ndeny：【没看过截图】#1614 的汇报里列了 1 张图，你这个会话还没打开过 1 张：\n  " + sheet + "\n```\n试的那份旧汇报的图是 " + sheet + " 。\n截图 " + own
+	body := "[report] #1617 背景：你要我验收更自主。\n没看图时放行被拦。\n要你做的：没有\n给你的：无\n我加的：无\n细节：\n入口自验：旧汇报是已贴出的 #1614。\n```\n$ th ok 1614 逐条\ndeny：【没看过截图】#1614 的汇报里列了 1 张图，你这个会话还没打开过 1 张：\n  " + sheet + "\n```\n试的那份旧汇报的图是 " + sheet + " 。\n截图 " + own
 	e.forwardWorkspaceExit(p, "discord:ws2:u1", body)
 	inputWait(t, func() bool { return len(p.imagesTo("discord:chat2")) == 1 })
 	time.Sleep(50 * time.Millisecond)

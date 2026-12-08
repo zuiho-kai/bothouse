@@ -81,7 +81,7 @@ func (e *Engine) SetWorkspaceParentResolver(r WorkspaceParentResolver) {
 // the chat of its latest handoff (a parked/closed workspace whose turn was still running).
 //
 // Choosing the target from records is all that happens here; which chat a handoff is recorded
-// under is decided when it is claimed (ws-handoff's home_chat, ClaimTeamWorkspaceFor). On 10-28
+// under is decided when it is claimed (ClaimTeamWorkspaceFor). On 10-28
 // a claim recorded 「彩虹猫的外出」 as 工作区1's owner, so 工作区1's #674 report went there. That
 // record was indistinguishable from a real handoff after the fact (the handoff row carried the
 // same channel), so this path cannot repair it — the write side is where it is prevented, and
@@ -152,7 +152,7 @@ func newAskID() string {
 
 // forwardWorkspaceExitKind forwards a workspace's answer of kind (report/ask) to the chat channel
 // that handed the task off, with every check of the report. Since #699 batch C the bridge calls it
-// only from the explicit exit command (WorkspaceExit: ws-up --report, POST /team/workspace/exit).
+// only from the explicit exit command (WorkspaceExit: th back, POST /team/workspace/exit).
 // No text marker in a reply is a handback, the first-line one included (design §7.2); the entry
 // that read the kind from a reply's marker is gone from the bridge.
 func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessionKey, kind, body string) string {
@@ -255,7 +255,7 @@ func (e *Engine) forwardWorkspaceExitKind(ctx context.Context, p Platform, sessi
 	// Where the answer goes is the task's owner chat on the board and nothing else: not the
 	// workspace's current owner, not the workspace's last chat. No task number, no owner chat or
 	// one on another platform: the answer stays, the sender is told why (team_exit_command.go
-	// returns the error to ws-up), and the lead fixes the item with board move (11-25 #2010).
+	// returns the error to th back), and the lead fixes the item with board move (11-25 #2010).
 	if item != nil && item.ID != hid {
 		item = nil
 	}
@@ -448,7 +448,7 @@ func (e *Engine) postExitHeadline(ctx context.Context, p Platform, rc any, paren
 		return ""
 	}
 	// Attachments go to the chat channel the user reads, also when the text has a forum post (#1888);
-	// a reference task's report keeps them for ws-pass's judge against the original (#1897).
+	// a reference task's report keeps them for th ok's judge against the original (#1897).
 	if kind != team.ExitKindReport || !refGated(item) {
 		e.postExitImages(ctx, p, rc, parent, sessionKey, body, item)
 	}
@@ -568,7 +568,7 @@ func (e *Engine) postExitOriginalErr(ctx context.Context, p Platform, rc any, pa
 // [ask]/[report] is not forwarded (user 2026-10-28 「我都说不做了，你还问我」: a turn already
 // running when the task was paused still sent an [ask]). Stopped means no handoff is in work
 // there and the board item last bound to it is paused for a reason other than waiting on the
-// user (ws-up --ask pauses its own item with 「等待用户答复」; that [ask] still goes out).
+// user (th ask pauses its own item with 「等待用户答复」; that [ask] still goes out).
 // named is the item the first line's #id names: when it was bound to this workspace it is the
 // one judged (a newer item stopped there no longer swallows its answer), and only a handoff
 // open for it (or one without an item) counts as work in progress.

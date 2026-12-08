@@ -1,13 +1,12 @@
-"""d10 / ws-handoff / ws-forward 共用：团队名单、当前主角色、工作区频道都从 gate 已有的配置读，不写死。
+"""协作脚本共用：团队名单、当前主角色、工作区频道都从 gate 已有的配置读，不写死。
 
 - 团队文件：只认向导写的那一份（GATE_TEAM，否则 <GATE_SETUP_DIR>/gate-team.json），不回退到 team.example.json；
   成员的 "id" 是平台用户 ID 原样字符串（Discord 数字、飞书 ou_…、DSH 成员 id 都认），"workspace" 是她的工作目录。
 - 当前主角色：复用 ../gate/lead.py（默认存产品数据目录的 lead.json，GATE_LEAD_FILE 可显式覆盖）。gate 不在 ../gate 时设 GATE_DIR。
-- 工作区频道：环境变量 WS_CHANNEL，否则团队文件顶层 "workspace"（平台频道 ID）；都没有 → None（ws-handoff 会新建）。
+- 工作区频道：环境变量 WS_CHANNEL，否则团队文件顶层 "workspace"（平台频道 ID）；都没有 → None（th give 会新建）。
 - 不读平台 token：发消息、建工作区都走桥（<桥> send / workspace / timer），读频道历史走桥的 api.sock GET /channel/history（channel_history），四平台通用。
 - 发消息/定时器用的身份：调用者自己的 CC_PROJECT（cc-connect 给每个会话设的），即正在当主的那位。
-- 队友工作目录：团队文件成员的 "wt"，没有就用 "workspace"（一个路径或路径列表，git 副本本身或放 git 副本的目录），d10-fire 看里面有没有新提交来续期；
-  不写就只看频道里的动静。
+- 队友工作目录：团队文件成员的 "wt"，没有就用 "workspace"（一个路径或路径列表，git 副本本身或放 git 副本的目录）。
 """
 import http.client, json, os, re, sys, urllib.parse
 from pathlib import Path
@@ -18,10 +17,9 @@ sys.path.insert(0, str(Path(os.environ.get("GATE_DIR") or _here.parent / "gate")
 import lead  # noqa: E402  gate/lead.py
 import datadir  # noqa: E402  gate/datadir.py：数据目录只解析这一处
 import _bridge  # noqa: E402  调桥的唯一出口
-from _bridge import cc_bin  # noqa: E402,F401  d10、d10-fire、later、ws-* 从这里取
+from _bridge import cc_bin  # noqa: E402,F401  later 等从这里取
 
 SETUP = datadir.setup_dir()
-LAST = SETUP / "ws-handoff-last.json"  # 最近一次 ws-handoff 的交接（ws-forward 读）
 
 
 _TEAM = None
@@ -66,22 +64,6 @@ def member_id(who):
     return lead.ID.get(k) if k is not None else None
 
 
-def worktrees(tid):
-    """平台 ID → 团队文件里她的 "wt" 下的 git 副本目录列表（路径本身是 git 副本就是它，否则取它下面一层的子目录）。"""
-    t = team()
-    members = [t.get("lead") or {}, *(t.get("subs") or {}).values()]
-    m = next((x for x in members if isinstance(x, dict) and str(x.get("id") or "") == str(tid)), None)
-    raw = (m or {}).get("wt") or (m or {}).get("workspace") or []
-    out = []
-    for p in [raw] if isinstance(raw, str) else raw:
-        d = Path(str(p)).expanduser()
-        if (d / ".git").exists():
-            out.append(d)
-        elif d.is_dir():
-            out += sorted(x for x in d.iterdir() if x.is_dir())
-    return out
-
-
 def project():
     p = os.environ.get("CC_PROJECT", "")
     if not p:
@@ -99,7 +81,7 @@ def name_of(proj):
 
 def project_of(who):
     """团队文件里的名字 / 别名 / 项目键 / 主角色中文名 → cc-connect 项目名；认不出 → None。
-    ws-forward 认接收方用：负责人写「工作区1gge」「工作区9肥鱼」「工作区1G哥」都落到同一个项目名。"""
+    负责人写「工作区1gge」「工作区9肥鱼」「工作区1G哥」都落到同一个项目名。"""
     if _load() is None:
         return None
     k = lead.resolve(who)

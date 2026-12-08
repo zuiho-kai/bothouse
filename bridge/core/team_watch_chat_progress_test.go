@@ -301,12 +301,9 @@ func TestProgressWordsKeyIgnoresTimeNumbers(t *testing.T) {
 }
 
 // The 做到哪 words are the workspace's own: the bridge's restart notice is skipped for the earlier
-// human line, and the ws-up stock phrase is cut off the front.
-func TestTaskPostWordsSkipNoticeAndEcho(t *testing.T) {
-	echo := "📝 进度已记在任务板，没报到聊天频道（只有 [report] 和 --ask 才转）：停点 12-08 00:55（Claude二号）：已改成长期占卡"
-	if got := taskPostWords(echo); got != "停点 12-08 00:55（Claude二号）：已改成长期占卡" {
-		t.Fatalf("echo: %q", got)
-	}
+// human line.
+func TestTaskPostWordsSkipNotice(t *testing.T) {
+	line := "停点 12-08 00:55（Claude二号）：已改成长期占卡"
 	if got := taskPostWords(turnResumeNotice); got != "" {
 		t.Fatalf("notice: %q", got)
 	}
@@ -322,11 +319,11 @@ func TestTaskPostWordsSkipNoticeAndEcho(t *testing.T) {
 	now := time.Now()
 	since := now.Add(-10 * time.Minute)
 	taskPosts.Lock()
-	taskPosts.m[taskPostBoardKey(92856)] = sessionWords{Text: echo, At: now.Add(-5 * time.Minute)}
+	taskPosts.m[taskPostBoardKey(92856)] = sessionWords{Text: line, At: now.Add(-5 * time.Minute)}
 	taskPosts.Unlock()
 	noteTaskPost(taskPostBoardKey(92856), turnResumeNotice) // newer, but the bridge's own
 	text, at, _ := w.workspaceNews(key, h, since, now)
-	if text != "停点 12-08 00:55（Claude二号）：已改成长期占卡" || at.IsZero() {
+	if text != line || at.IsZero() {
 		t.Fatalf("earlier human line: %q %v", text, at)
 	}
 	msg := watchChatProgressText(h, text, at, watchProgressReal, false, "", since, now)

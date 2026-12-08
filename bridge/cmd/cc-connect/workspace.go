@@ -132,7 +132,7 @@ func runWorkspace(args []string) {
 			os.Exit(1)
 		}
 	case "exit":
-		// #699 C: the only handback. ws-up --report runs it after `report check` passes.
+		// #699 C: the only handback. th back runs it.
 		var raw []byte
 		var err error
 		switch *file {

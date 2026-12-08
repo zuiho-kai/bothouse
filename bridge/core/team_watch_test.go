@@ -32,8 +32,8 @@ func watchFixtureBoard(t *testing.T, owner, title string, board int) (*Engine, *
 	e.SetTeam(t.TempDir(), "橘", true)
 	e.markPlatformReady(p)
 	e.handoffWatchOn.Store(true) // as startHandoffWatch does, without the goroutine
-	// #699 D: the board id comes from the claim (ws-handoff passes --board), never from the title;
-	// a fixture titled "#N …" is claimed for board item N the way ws-handoff does it.
+	// #699 D: the board id comes from the claim (th give passes --board), never from the title;
+	// a fixture titled "#N …" is claimed for board item N the way th give does it.
 	if rest, ok := strings.CutPrefix(title, "#"); ok && board == 0 {
 		num, _, _ := strings.Cut(rest, " ")
 		board, _ = strconv.Atoi(num)

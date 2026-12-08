@@ -17,10 +17,9 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// A workspace's text [report] goes to the chat lead before the user sees it, like ws-up's
-// attachments (user 11-09 「我都说工作群返回你要看一眼，结果你他妈就图片跟视频，你看一眼文字你不看」;
+// A workspace's text [report] goes to the chat lead before the user sees it (user 11-09 「我都说工作群返回你要看一眼，结果你他妈就图片跟视频，你看一眼文字你不看」;
 // 11-08 #1223 「他给了你的时候你再看一下是否符合预期，然后看打回还是说重做」). The lead releases it
-// with ws-pass --verdict (posted as the usual 📬 headline) or sends it back with ws-forward
+// with th ok (posted as the usual 📬 headline) or sends it back with th no
 // (nothing posted). A lead that does neither within leadAcceptTimeout gets the report posted
 // as written with 「主角色未验收」 on its first line, so a report is never lost (10-29 「我这看不见」).
 
@@ -56,7 +55,7 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		owner = lead
 	}
 	// One handoff, one report: a repair turn's copy is not held while the first still waits for
-	// the lead. Only a post counts as reported: a held report the lead sent back (ws-forward) is
+	// the lead. Only a post counts as reported: a held report the lead sent back (th no) is
 	// ended unposted, and the reworked report after it is held again (#1491: #1489's second report
 	// was dropped as 「already posted」 after the first was rejected).
 	if e.exitReportedSinceBound(hid, item.Bound) || owner.heldReportFor(hid) != nil || e.exitPostedRecently(team.ExitKindReport, hid, hline) {
@@ -339,8 +338,8 @@ func (e *Engine) heldReportWaiting(key string) bool {
 }
 
 // heldReportSuperseded says why a held report has nothing left to accept, or "": its board item
-// was closed after the hold (board done), bound to a workspace again (ws-handoff --resume), or
-// the same handoff notes went to a newer item (a fresh ws-handoff). #1378: the lead closed #1376
+// was closed after the hold (board done), bound to a workspace again (th again), or
+// the same handoff notes went to a newer item (a fresh th give). #1378: the lead closed #1376
 // and handed its notes on as #1377, and the held report still went out 「主角色未验收」 10 minutes later.
 func (e *Engine) heldReportSuperseded(key string) string {
 	e.teamExit.mu.Lock()
@@ -384,7 +383,7 @@ func (e *Engine) heldReportSuperseded(key string) string {
 
 // returnedThisBind: the item was closed by this handback itself (board returned stamps returned_at
 // and moves it to board-done.jsonl right after the hold), not by the lead or a new handoff. #1382:
-// #1377's normal final report was withdrawn 11 s after the hold as 「已结束」 and ws-pass found nothing.
+// #1377's normal final report was withdrawn 11 s after the hold as 「已结束」 and th ok found nothing.
 func returnedThisBind(item *teamTaskBoardItem) bool {
 	if item.ReturnedAt.IsZero() {
 		return false
@@ -475,7 +474,7 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		name = teamTaskBoardShort(*item)
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
-	// #1897: a reference task's attachments go out only through ws-pass's judge against the original.
+	// #1897: a reference task's attachments go out only through th ok's judge against the original.
 	// #1951: at timeout nobody judged; the attachments still go out, marked not judged yet.
 	ref := refGated(item)
 	withhold := ref && !unchecked
@@ -484,7 +483,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		heldReportImages.mu.Lock()
 		n := len(heldReportImages.m[key]) + len(heldReportImages.files[key])
 		heldReportImages.mu.Unlock()
-		if n += len(reportNamedImages(cp.Body)) + len(exitFilesFor(cp.Session, cp.Body, item, nil, false)); n > 0 {
+		// what the lead sends itself with this pass (th ok <files>) was judged and is not withheld
+		if n += len(reportNamedImages(cp.Body)) + len(exitFilesFor(cp.Session, cp.Body, item, nil, false)) - len(carried); n > 0 {
 			note := refWithheldNote
 			if unchecked {
 				note = refUncheckedNote

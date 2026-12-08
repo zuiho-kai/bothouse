@@ -1,5 +1,5 @@
 """#836：聊天频道里 board list 只列本频道派的活，--all 看全表标来源；别的频道的活续办、放行、转交、改板一律拒绝。
-现场：#834 从频道 1561556710097952888 派出，主频道 1560508467733860372 跑 board list 看到它、ws-handoff --resume 续办成功。"""
+现场：#834 从频道 1561556710097952888 派出，主频道 1560508467733860372 跑 board list 看到它、续办成功。"""
 import io, json, os, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -23,14 +23,13 @@ ITEMS = [  # 字段照 11-17 现场 #834 / #836
 
 def run(tool, *args, key=MAIN):
     path = HERE / "board.py" if tool == "board" else HERE.parent / "lead" / tool
-    env = dict(os.environ, CC_SESSION_KEY=key, WS_HANDOFF_INLINE="1")
+    env = dict(os.environ, CC_SESSION_KEY=key)
     return subprocess.run([sys.executable, "-I", str(path), *args], capture_output=True, text=True, env=env, timeout=60)
 
 
 class Channel(unittest.TestCase):
     def setUp(self):
         Path(NOTES).write_text("# h\n", encoding="utf-8")
-        Path(TMP, "ws-handoff-last.json").write_text(json.dumps({"tasks": {}}), encoding="utf-8")
         # #834 的暂停时刻取现在：写死 11-17 00:58 的话，过了闲置门槛（24 小时）每个 board 命令顺带的自动收起
         # （board.prune_why ③，b7c52fc7e #457）会把它收进 board-done.jsonl，测的就不是频道过滤了
         now = board._now()
@@ -64,8 +63,7 @@ class Channel(unittest.TestCase):
     def test_writes_refused_elsewhere(self):
         for tool, args in [("board", ["update", "834", "接着做"]), ("board", ["resume", "834"]),
                            ("board", ["pause", "834"]), ("board", ["backlog", "834"]), ("board", ["done", "834", "0"]),
-                           ("ws-handoff", ["--resume", "834", "接着做"]), ("ws-pass", ["--id", "834", "--verdict", "x"]),
-                           ("ws-forward", ["--id", "834", "接着做"])]:
+                           ("th", ["ok", "834", "x", str(HERE / "board.py")])]:
             r = run(tool, *args)
             self.assertNotEqual(r.returncode, 0, (tool, args))
             self.assertIn("这件是 <#1561556710097952888> 派的，到那边处理", r.stderr, (tool, args, r.stderr))

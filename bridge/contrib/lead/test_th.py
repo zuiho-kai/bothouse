@@ -68,7 +68,7 @@ class ThTest(unittest.TestCase):
         self.assertIn("--handoff", timer)
         self.assertIn(f"th back --id {it['id']} --file", prompt)
         self.assertIn("把列表接口改成分页", prompt)
-        for old in ("ws-up", "骨架", "旧定案", "我加的"):
+        for old in ("骨架", "旧定案", "我加的"):
             self.assertNotIn(old, prompt)
 
     def test_give_refuses_inside_a_workspace_session(self):
@@ -376,9 +376,85 @@ class ThTest(unittest.TestCase):
         it = self.board()[0]
         self.assertTrue(it.get("paused"))
         self.assertTrue(any(c["argv"][:2] == ["workspace", "park"] for c in self.bridge_calls()))
+        self.env["CC_SESSION_KEY"] = "test:900"
         again = self.th("ask", "--id", str(nid), "--file", "-", stdin="再问一次\n")
         self.assertNotEqual(again.returncode, 0)
         self.assertEqual(self.th("again", str(nid), "用 20").returncode, 0)
+
+    def test_ask_from_the_chat_passes_the_pending_question_to_the_user(self):
+        p, nid = self.asked()
+        self.assertEqual(self.board()[0]["ask"]["to"], "lead")
+        self.assertIn(f"th ask --id {nid} --file - 问用户", self.prompt())
+        self.fail("send--p", "没连上")
+        self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="一页几条？\n推荐 20\n").returncode, 1)
+        self.assertEqual(self.board()[0]["ask"]["to"], "lead")  # 没发出去就不标
+        (self.root / "fail-send--p").unlink()
+        r = self.th("ask", "--id", nid, "--file", "-", stdin="一页几条？\n推荐 20\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sent = self.bridge_calls()[-1]["argv"]
+        self.assertEqual((sent[0], sent[sent.index("-s") + 1], sent[sent.index("--message") + 1]), ("send", "test:100", "一页几条？\n推荐 20"))
+        it = self.board()[0]
+        self.assertEqual((it["ask"]["to"], it["ask"]["title"], it["wait_kind"]), ("user", "一页几条？", "user"))
+        self.assertNotEqual(self.th("ask", "--id", nid, "--file", "-", stdin="再问？\n").returncode, 0)  # 已经在等用户，不重发
+        self.assertEqual(self.th("again", "--user", nid, "20 条").returncode, 0)
+        self.assertNotIn("paused", self.board()[0])
+
+    def hooks(self, code):
+        (self.root / "hooks.py").write_text(code, encoding="utf-8")
+        self.env["LEAD_LOCAL_HOOKS"] = str(self.root / "hooks.py")
+
+    def test_give_uses_the_fixed_executor_and_falls_back_when_it_is_cooling(self):
+        self.hooks("def pick_project(path, task):\n    return 'second'\n")
+        _, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        it = self.board()[-1]
+        self.assertEqual((it["executor"], it["dispatcher"]), ("second", "lead-proj"))
+        self.assertEqual(self.timers()[-1][self.timers()[-1].index("-p") + 1], "second")
+        self.fail("workspace-claim", "project model is cooling down after quota exhaustion", "second")
+        _, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        it = self.board()[-1]
+        self.assertEqual((it.get("executor") or "", it["dispatcher"]), ("", "lead-proj"))
+        self.assertEqual(self.timers()[-1][self.timers()[-1].index("-p") + 1], "lead-proj")
+
+    def test_ok_with_files_goes_through_the_machines_pass_gate(self):
+        p, r = self.give_one()
+        nid = str(self.board()[0]["id"])
+        shot, side = self.root / "out.png", self.root / "side.png"
+        shot.write_bytes(b"png")
+        side.write_bytes(b"png")
+        self.hooks(f"def pass_gate(rec, notes, have, shots, rng):\n"
+                   f"    open({str(self.root / 'gate.txt')!r}, 'a').write(repr((rec['file'], notes, have, shots, rng)) + '\\n')\n"
+                   f"    import os\n    return [{str(side)!r}], (['不像'] if os.path.exists({str(self.root / 'bad')!r}) else [])\n")
+        (self.root / "bad").write_text("")
+        before = len(self.bridge_calls())
+        r = self.th("ok", nid, "都做到", str(shot))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("不像", r.stderr)
+        self.assertIn(f"th no {nid}", r.stderr)
+        self.assertEqual(self.bridge_calls()[before:], [])  # 判没过：文字、成品都没放行
+        (self.root / "bad").unlink()
+        r = self.th("ok", nid, "都做到", str(shot), "--no-video")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        where, files = str(p.resolve()), [str(shot.resolve())]
+        self.assertEqual((self.root / "gate.txt").read_text().splitlines()[-1], repr((where, where, [], files, "")))
+        passed, sent = [c["argv"] for c in self.bridge_calls()[before:]]
+        self.assertEqual(passed, ["report", "pass", "--id", nid, "--verdict", "都做到", "--no-video", "--with-files", "--carries", *files])
+        self.assertEqual(sent[:sent.index("--message")], ["send", "-p", "lead-proj", "-s", "test:100", "--board-id", nid,
+                                                          "--image", str(side), "--image", *files])
+        self.assertNotEqual(self.th("ok", nid, "都做到", str(self.root / "gone.png")).returncode, 0)
+
+    def test_ok_with_files_without_a_machine_gate_needs_a_comparison(self):
+        p, r = self.give_one()
+        nid = str(self.board()[0]["id"])
+        shot = self.root / "out.png"
+        shot.write_bytes(b"png")
+        p.write_text(p.read_text(encoding="utf-8") + "\n## 原件\n- 封面：原件=静图；我们=静图；证据=/x.png\n", encoding="utf-8")
+        before = len(self.bridge_calls())
+        r = self.th("ok", nid, "都做到", str(shot))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("有原件没登记", r.stderr)
+        self.assertEqual(self.bridge_calls()[before:], [])
 
 
 if __name__ == "__main__":

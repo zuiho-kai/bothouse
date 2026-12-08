@@ -1,7 +1,7 @@
 package main
 
 // `bothouse report pass|reject --id <board>`: end a workspace [report] the bridge holds for the
-// chat lead (core/team_report_accept.go). ws-pass calls pass, ws-forward calls reject.
+// chat lead (core/team_report_accept.go). th ok calls pass, th no calls reject.
 
 import (
 	"crypto/sha256"

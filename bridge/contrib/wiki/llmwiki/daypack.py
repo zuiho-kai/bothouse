@@ -494,7 +494,7 @@ BOARD_DIR = Path(os.environ.get("BOARD_DIR") or Path.home() / ".bothouse" / "tea
 
 
 def board_ids(titles, d=None):
-    """{📬 标题: 任务板编号}：标题对上条目的 short（ws-handoff --short），否则是 what 的开头；在做和已完成的都找。"""
+    """{📬 标题: 任务板编号}：标题对上条目的 short（th give --short），否则是 what 的开头；在做和已完成的都找。"""
     d = Path(d or BOARD_DIR)
     rows = []
     for name in ("board.jsonl", "board-done.jsonl"):

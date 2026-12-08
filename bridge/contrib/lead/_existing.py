@@ -10,7 +10,6 @@ import math, os, re, sys, time
 from datetime import datetime
 from pathlib import Path
 
-SECTION = "手里现成的（程序列出）"
 # 下面几个值是初定后在被骂回放上实测过的（eval.md：17 件「现成的没用」列到 10 件，平均每件 4 行左右）
 MAX_TASKS = 2  # 来源：回放实测 eval.md
 MAX_SKILLS = 2  # 来源：回放实测 eval.md
@@ -266,24 +265,8 @@ def _board_records():
     """任务板上做完的和进行中的活（../gate/board.py）。读不到返回 []。
     自动收起的暂停条目（auto_pruned）不是做完，是作废的暂停活，不当「上一棒」列（同 board.done_item）。"""
     try:
-        import board  # noqa: PLC0415  ws-handoff 已把 gate 目录放进 sys.path
+        import board  # noqa: PLC0415  调用方已把 gate 目录放进 sys.path
         return [r for r in board.done_records() if not r.get("auto_pruned")] + list(board.items())
-    except Exception:  # noqa: BLE001
-        return []
-
-
-def append_to(path, task=""):
-    """给交接追加本节（已有就不加，返回已有的行），返回列出的行；没有可列的或出错返回 []。"""
-    try:
-        text = Path(path).read_text(encoding="utf-8")
-        if f"## {SECTION}" in text:
-            return [ln for ln in _sections(text, (SECTION,)).splitlines() if ln.strip()]
-        rows = listing(text, task, self_where=path)
-        if not rows:
-            return []
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(("" if text.endswith("\n") else "\n") + f"\n## {SECTION}\n" + "\n".join(rows) + "\n")
-        return rows
     except Exception:  # noqa: BLE001
         return []
 

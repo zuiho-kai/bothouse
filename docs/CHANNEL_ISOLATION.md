@@ -81,7 +81,7 @@ When enabled, a denied role is blocked from:
    - Shared workspace channels serving an isolated channel are also treated as isolated during their active handoff window (and historical windows around `at`), preventing leaks through reused workspace channels.
 3. **Gate, Lead, and Tools (`bridge/contrib/`)**:
    - Gate routing (`gate.py`), context memory push (`ctxsvc.py`), memory forum rendering (`forum_page.py`), nightly reflection and scoring (`reflector.py`, `score_night.py`), and task board visibility/operations (`board.py`)
-   - Lead recall/search (`_recall.py`, `_existing.py`), channel log search (`chanlog`), and `ws-handoff` / `ws-forward`
+   - Lead search (`_existing.py`), channel log search (`chanlog`), and `th`
    - Teammate activity inspection (`tools/peek.py`)
 4. **Wiki ingestion & export (`bridge/contrib/wiki/`)**:
    - Channel message export (`discord_said.py`), transcript export/ingest (`export.py`, `ingest.py`), manual sync (`manuals.py`), and speaker profile extraction (`profiles.py`)

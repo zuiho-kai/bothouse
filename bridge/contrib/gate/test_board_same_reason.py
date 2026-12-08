@@ -75,11 +75,11 @@ class SameReasonCli(unittest.TestCase):
     def test_same_reason_goes_to_user(self):
         out, it, sent = self.run_reject("打回：用户原话「三条修法都要上线」，第三条没上线",
                                         "打回：「三条修法都要上线」还是没做到")
-        self.assertIn("第二次退回", out)  # ws-forward 认这几个字停下，不发工作区
+        self.assertIn("第二次退回", out)  # th no 认这几个字停下，不发工作区
         self.assertIn("同一个理由", out)
         self.assertEqual(it["ask"]["to"], "user")
         self.assertEqual(it["wait_kind"], "user")  # 任务帖标「等你」并 @ 用户
-        self.assertTrue(board.asking(it))  # 用户答了照提问接回（ws-handoff 不拦）
+        self.assertTrue(board.asking(it))  # 用户答了照提问接回
         self.assertNotIn("review_rejected", it)
         self.assertIn("--ask-user", sent)
         msg = sent[sent.index("--message") + 1:]
@@ -93,7 +93,7 @@ class SameReasonCli(unittest.TestCase):
         out, it, sent = self.run_reject("打回：用户原话「三条修法都要上线」，第三条没上线",
                                         "打回：验收标准「入口自验附截图」，交回没附截图", prev_handed="完全不同的上一份交回：只上了一条修法")
         self.assertIn("换路重开", out)
-        self.assertNotIn("第二次退回", out)  # ws-forward 不停，照常 --resume
+        self.assertNotIn("第二次退回", out)  # th no 照常重新交出
         self.assertNotIn("rework_cap", it)
         self.assertIn(board.REROUTE_WHY, it["pause_why"])
         self.assertEqual(sent, [])  # 没问用户

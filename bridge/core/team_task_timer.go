@@ -12,7 +12,7 @@ import (
 // delivered where the task is when it comes due.
 //
 // Before, the job only carried the session key of the workspace it was set in. 11-21 #928: the
-// task asked (ws-up --ask) from 工作区1, its turn ended 15:21:52 and the workspace went back to
+// task asked (th ask) from 工作区1, its turn ended 15:21:52 and the workspace went back to
 // the pool; the command it had started ended 15:24:00 and its wake opened a fresh session in the
 // free 工作区1, which worked on the paused task while the answer resumed it in 工作区7. With the
 // old workspace taken by another task, the wake would have gone into that task's session.
@@ -67,7 +67,7 @@ func (ts *TimerScheduler) deliverToTask(engine *Engine, job *TimerJob) bool {
 		ts.store.setTask(job.ID, to, 0)
 		return true
 	case teamTurnOfTask(here, t.ID):
-		// The turn that paused it (ws-up --ask) still runs here: that turn is the task's session.
+		// The turn that paused it (th ask) still runs here: that turn is the task's session.
 		return true
 	case t.State == TeamTaskClosed:
 		slog.Info("timer: the job's task is closed; not delivered", "id", job.ID, "board", t.ID, "session", job.SessionKey)

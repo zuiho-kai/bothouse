@@ -118,7 +118,7 @@ func TestReportPrecheckPRChecks(t *testing.T) {
 			t.Logf("%s: %s", c.name, got[0])
 		})
 	}
-	// a report waiting outside is progress: its PR is watched by ws-up, not refused here
+	// a report waiting outside is progress: its PR is watched while it waits, not refused here
 	stubPRChecks(t, func(context.Context, string) ([]prCheck, error) { return []prCheck{{"test", "pending"}}, nil })
 	if got := reportPrecheckProblems(context.Background(), "等外部：CI 跑完\nPR："+pr); len(got) != 0 {
 		t.Fatalf("waiting report refused: %q", got)
@@ -384,7 +384,7 @@ func TestHeldReportShownWithForumKeepsForumLinkWithoutRepeatingBody(t *testing.T
 	}
 }
 
-// ws-forward after the product was shown: one line 「#46 已打回：原因」 in the same channel.
+// th no after the product was shown: one line 「#46 已打回：原因」 in the same channel.
 func TestHeldReportShownThenRejectedSaysSo(t *testing.T) {
 	e, p, _ := showFixture(t, "")
 	waitFor(t, "the 验收中 post", func() bool { return len(showPosts(p)) == 1 })

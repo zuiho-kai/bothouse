@@ -18,7 +18,7 @@ type TeamReportVerdictResult struct {
 }
 
 // handleTeamReportVerdict ends a [report] held for the lead (team_report_accept.go): action
-// "pass" posts it as the 📬 headline, "reject" drops it unposted (ws-forward sends the work back).
+// "pass" posts it as the 📬 headline, "reject" drops it unposted (th no sends the work back).
 func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -28,10 +28,10 @@ func (s *APIServer) handleTeamReportVerdict(w http.ResponseWriter, r *http.Reque
 		Board        int    `json:"board"`
 		Action       string `json:"action"`
 		Verdict      string `json:"verdict"`
-		Carried      bool   `json:"carried"`       // pass: the lead sends files with this pass itself (ws-pass <files> --verdict)
-		NoVideo      bool   `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (ws-pass --no-video)
-		ScopeChecked bool   `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (ws-pass --scope-checked)
-		Unverified   string `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (ws-pass --unverified)
+		Carried      bool   `json:"carried"`       // pass: the lead sends files with this pass itself (th ok <files>)
+		NoVideo      bool   `json:"no_video"`      // pass: the lead explicitly declares no video deliverable is due (th ok --no-video)
+		ScopeChecked bool   `json:"scope_checked"` // pass: the lead explicitly declares all assigned expectations were verified (th ok --scope-checked)
+		Unverified   string `json:"unverified"`    // pass: out-of-scope items disclosed as unverified (th ok --unverified)
 		// CarriedSums: content hashes of those files; the report leaves its copies of them out
 		CarriedSums []string `json:"carried_sums"`
 	}

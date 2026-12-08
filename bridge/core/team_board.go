@@ -92,7 +92,7 @@ func (e *Engine) runTeamBoard(gen uint64) {
 		}
 	}
 	cardTries := 0 // retireBoardPyCards runs on the first ticks until done (platforms may still be connecting)
-	// The task board file changes on ws-handoff, [report], [ask] and board update/pause/done: the
+	// The task board file changes on th give, [report], [ask] and board update/pause/done: the
 	// boards follow within teamBoardFileCheck instead of the next teamBoardInterval tick (user,
 	// 2026-10-30 approved plan: 表的刷新改成事件驱动).
 	fileTick := time.NewTicker(teamBoardFileCheck)

@@ -3,7 +3,7 @@
 用户 11-23：「复盘不再一件活补一条规矩，改成把挨骂的情况归到固定几类，分类记数，哪类多就收紧对应的那一步。」
 四类和各自的闸（Fable 11-23 复盘定、用户回「可以」，~/.bothouse/roles/maomao/notes/fable-retro-1123.md:223-225）见 CLASSES。
 
-做什么：把当天用户说的话逐句交给一次 `claude -p`（无工具、不读设置、不挂 hook，写法照 _added_judge.py），每句归进
+做什么：把当天用户说的话逐句交给一次 `claude -p`（无工具、不读设置、不挂 hook），每句归进
 四类之一或「不算」；四类的条目追加到明细表，计数页加一行本周累计和「本周最多的类 → 该收紧的那道闸」。
 原话只认编号：模型只回编号和类，原话、日期、来源由脚本按编号回填，模型编不出一句用户没说过的话。
 
@@ -20,7 +20,7 @@ import argparse, datetime, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
 MODEL = os.environ.get("SCOLD_MODEL", "haiku")  # 便宜模型够用；一天一次
-# 沿用 _added_judge.py 的 ADDED_JUDGE_TIMEOUT 默认值（同一种无工具 claude -p 调用）；实测近十天话最多的一天
+# 实测近十天话最多的一天
 # （11-17，161 句 19681 字）haiku 一次 38 秒、$0.010（notes/runs/1904/scold-timing.md）
 TIMEOUT = int(os.environ.get("SCOLD_TIMEOUT", "90"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I drops the script dir
@@ -115,13 +115,13 @@ def _ask(lines):
                        input="## 用户的话（逐句贴标签）\n" + "\n".join(lines), capture_output=True, text=True,
                        timeout=TIMEOUT, cwd=tempfile.gettempdir(), env={**os.environ, "WIKI_INGEST": "1"})
     d = json.loads(p.stdout)
-    if p.returncode != 0 or d.get("is_error"):  # 同 _added_judge：退出码非 0、is_error 都算出错，不当「全不算」
+    if p.returncode != 0 or d.get("is_error"):  # 退出码非 0、is_error 都算出错，不当「全不算」
         raise RuntimeError(f"claude 退出码 {p.returncode}{'，is_error' if d.get('is_error') else ''}")
     txt = (d.get("result") or "").strip()
     j = json.loads(txt[txt.find("{"):txt.rfind("}") + 1])
     if not isinstance(j, dict) or not isinstance(j.get("items"), list):
         raise ValueError("结果里没有 items 数组")
-    return j["items"], round(d.get("total_cost_usd") or 0, 5)  # 同 _added_judge：花费留 5 位小数
+    return j["items"], round(d.get("total_cost_usd") or 0, 5)  # 花费留 5 位小数
 
 
 def classify(items, ask=_ask):

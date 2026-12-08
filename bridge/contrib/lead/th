@@ -14,10 +14,11 @@ sys.path.insert(0, os.environ.get("GATE_DIR") or str(here.parent / "gate"))
 sys.path.insert(0, str(here))
 import board  # noqa: E402
 import _bridge  # noqa: E402  调桥只走这里（找桥程序、当前会话、挂定时叫醒）
-import _local  # noqa: E402  本机自己加的口子（这里只用 pick_project）
+import _handoff_rules  # noqa: E402  任务文件里的参考材料（ok 带成品时对原件用）
+import _local  # noqa: E402  本机自己加的口子（pick_project、pass_gate）
 import _team  # noqa: E402
 import _source  # noqa: E402  聊天原文导出、续派补导、转话文本（_source.py）
-import _model  # noqa: E402  指定工作区模型（_model.py，ws-handoff 同用）
+import _model  # noqa: E402  指定工作区模型
 
 QUOTE = _source.QUOTE_SEC  # 任务文件里用户原话那一节的节名
 NEED = (QUOTE, "验收标准")
@@ -35,15 +36,16 @@ USAGE = {
              "主角色派活\n聊天频道里的原话和讨论自动附在任务文件末尾；--model 指定工作区做这件活用的模型"),
     "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
     "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
-    "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
-           "主角色放行，交回贴给用户"),
+    "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [<成品路径>…] [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
+           "主角色放行，交回贴给用户\n带成品路径：先把成品和原件并排判过，过了连成品一起发给用户（照原件做的活，成品只能这样发）"),
     "no": ('th no <编号> "<哪条没过、要补什么>"', "主角色打回，活回工作区返工"),
     "again": ('th again [--user] [--model <id>] <编号> "<要补的话>"',
               "停下的活（暂停、等答复）或已收口的活，带着这句话重新交给工作区（编号、任务文件、归属不变）\n"
               "--user：这句是用户原话，原样记进任务文件；--model 换个模型接着做"),
     "say": ('th say [--user] <编号> "<话>"', "主角色给还在做的工作区补一句话；--user：这句是用户原话"),
     "ask": ("th ask --id <编号> --file <问题文件>（- 读标准输入）",
-            "工作区卡住要人定：问主角色，工作区让出；答复用 th again 带回"),
+            "工作区卡住要人定：问主角色，工作区让出；答复用 th again 带回\n"
+            "主角色在聊天频道里对这件等着定的活再跑一次：问题发给用户，任务帖标「等你」"),
 }
 USAGE_COL = 81  # 总用法里说明起始的显示列（全角字算两格）
 
@@ -182,7 +184,7 @@ def wake(project, key, task, nid, path, text, again=""):
 
 
 def attach_source(path, chat):
-    """聊天频道里的原话和讨论附进任务文件（ws-handoff 同一套：_source.append_source，时间窗规则在那）；
+    """聊天频道里的原话和讨论附进任务文件（_source.append_source，时间窗规则在那）；
     文件里已有就只补上次之后新说的（append_new）。导出出错只提一句，不拦派活。"""
     try:
         got = _source.append_source(path, chat)
@@ -205,33 +207,25 @@ def give(argv):
         bad_args("give")
     task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
     read_task(path)
-    chat, project = here_chat(), _team.project()
-    # 工作区不是谁的归属频道（判法同 ws-handoff）：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
+    chat = here_chat()
+    # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
-    bad = _model.check(model, None) if model else None
-    if bad:
-        die(bad)
     attach_source(path, chat)
     text = Path(path).read_text(encoding="utf-8")
     gid = int(goal) if goal else 0
     if gid and not any(g["id"] == gid for g in board.open_goals()):
         die(f"板上没有没收口的长程目标 #{gid}")
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task))
+    it = {"id": nid, "what": task, "where": path}
     try:
-        key, name = pick(chat, task, nid, project)
+        to = take(it, chat, model)
     except SystemExit:
         board.unadd(nid)
         raise
+    key, name = to[:2]
     try:
-        board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}")
-        board.rebind(nid, key, chat=chat)
-        if model:
-            board.set_model(nid, model)
-            why = _model.apply(key, model, None, None, behind_turn=True)
-            if why:
-                die(f"模型 {model} 没切成：{why}")
-        wake(project, key, task, nid, path, text)
+        hand_over(it, chat, to, model, path, text)
     except BaseException:
         board._park_once(_bridge.cc(), key, chat)
         board.unadd(nid)
@@ -270,13 +264,54 @@ def back(argv):
     print(f"th: #{nid} 已交回，等主角色验收。本轮到此结束。")
 
 
+IMG = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif")
+NOT_HELD = 3  # bothouse report pass：桥上没有这件活等验收的交回（cmd/cc-connect/report_verdict.go）
+
+
+def against_original(nid, it, chat, files):
+    """成品发给用户前对原件：本机写了 pass_gate 就由它判（原件和成品并排，_local.py），没写就看任务板登记的对照件
+    （deliver.exit_check）。没过就退出，什么都不放行。返回（要一起发的并排图，跟成品一起说给用户的差别）。"""
+    notes = board.handoff_of(it)
+    have = _handoff_rules.ref_material(Path(notes).read_text(encoding="utf-8"))[1] if notes else []
+    rec = {"file": notes, "task": it.get("what") or "", "board": [nid], "chat": chat}
+    judged = _local.call("pass_gate", rec, notes, have, files, "")
+    if judged is not None:
+        shots, bad = judged
+        said = ""
+    else:
+        import deliver
+        bad, passed = deliver.exit_check(files, "", nid)
+        shots, said = [], "\n\n".join(one["text"] for one in passed)
+    if bad:
+        die(f"#{nid} 成品对原件没过，没放行：\n  " + "\n  ".join(bad) + f"\n成品不对就打回：th no {nid} \"<哪里不对>\"")
+    return list(shots), said
+
+
 def ok(argv):
-    if len(argv) < 2 or not argv[0].isdigit() or not argv[1].strip() or (len(argv) > 2 and not argv[2].startswith("--")):
+    if len(argv) < 2 or not argv[0].isdigit() or not argv[1].strip():
         bad_args("ok")
-    r = _bridge.run("report", "pass", "--id", argv[0], "--verdict", argv[1], *argv[2:], timeout=120)
-    if r.returncode != 0:
-        die(f"#{argv[0]} 没放行：{_bridge.why(r)}")
-    print(f"th: #{argv[0]} 已放行，交回贴给用户了。")
+    nid, verdict, rest = int(argv[0]), argv[1], argv[2:]
+    k = next((i for i, a in enumerate(rest) if a.startswith("--")), len(rest))
+    files, flags = [str(Path(f).expanduser().resolve()) for f in rest[:k]], rest[k:]
+    if files:
+        gone = [f for f in files if not os.path.isfile(f)]
+        if gone:
+            die("成品不存在：" + "、".join(gone))
+        board.refuse_foreign([nid], "th")
+        chat, it = board.owner_or_exit(nid, "th"), board.item_by_id(nid)
+        shots, said = against_original(nid, it, chat, files)
+        flags += ["--with-files", *(x for f in files for x in ("--carries", f))]  # 成品由下面发，桥不再贴同一份
+    r = _bridge.run("report", "pass", "--id", str(nid), "--verdict", verdict, *flags, timeout=120)
+    if r.returncode != 0 and not (files and r.returncode == NOT_HELD):  # 文字早已放行过的，照样补发成品
+        die(f"#{nid} 没放行：{_bridge.why(r)}")
+    if files:
+        tag = ["--mention-assigner", str(nid)] if r.returncode else []  # 刚贴出的交回已 @ 过布置人，不 @ 第二次
+        put = [x for f in shots + files for x in ("--image" if f.lower().endswith(IMG) else "--file", f)]
+        msg = f"「{board.short(it)}」的成品" + (f"\n\n{said}" if said else "")
+        s = _bridge.run("send", "-p", _team.project(), "-s", chat, "--board-id", str(nid), *tag, *put, "--message", msg, timeout=300)
+        if s.returncode != 0:
+            die(f"#{nid} 文字已放行，成品没发出去（原样再跑一遍补发）：{_bridge.why(s)}")
+    print(f"th: #{nid} 已放行，交回{'和成品' if files else ''}贴给用户了。")
 
 
 def working(it):
@@ -309,7 +344,7 @@ def isolated(project, chat):
 
 
 def workers(it, chat):
-    """续做由谁接，按先后：本机指定的固定执行者（_local.pick_project）、原来派的人、跑这条命令的人。排前面的额度冷却才轮到下一个。
+    """活由谁接（新活、续做都按它），按先后：本机指定的固定执行者（_local.pick_project）、原来派的人、跑这条命令的人。排前面的额度冷却才轮到下一个。
     频道对谁隔离就不交给谁。返回（名单，固定执行者或 ""）。"""
     fixed = str(_local.call("pick_project", str(it.get("where") or ""), str(it.get("what") or "")) or "").strip()
     names = [p for p in dict.fromkeys((fixed, it.get("dispatcher"), _team.project())) if p and not isolated(p, chat)]
@@ -317,25 +352,25 @@ def workers(it, chat):
 
 
 def model_for(it, project, model):
-    """续做用的（模型，强度）：这次指定的，没有就照这件活记着的。用不了按配置错退出；
+    """这件活用的（模型，强度）：这次指定的，没有就照这件活记着的。用不了按配置错退出；
     只是换了人接、新的人没有记着的那个模型，就用他自己的。"""
     want, effort = (model, None) if model else (it.get("model"), it.get("effort"))
     bad = _model.check(want, effort, project) if want else None
     if not bad:
         return want, effort
     if model or project == (it.get("executor") or it.get("dispatcher")):
-        die(f"#{it['id']} 的模型 {want} 不能用：{bad}；换一个：th again --model <id> {it['id']} \"<话>\"", EXIT_CONFIG)
+        die(f"#{it['id']} 的模型 {want} 不能用：{bad}；用 --model <id> 换一个", EXIT_CONFIG)
     print(f"th: {project} 用不了记着的模型 {want}，按它自己的模型做", file=sys.stderr)
     return None, None
 
 
-def take(it, chat, task, model):
-    """给要续做的活认领一个工作区。返回（工作区 key，工作区名，接活的项目，它是不是固定执行者，模型，强度）。"""
+def take(it, chat, model):
+    """给活认领一个工作区。返回（工作区 key，工作区名，接活的项目，它是不是固定执行者，模型，强度）。"""
     names, fixed = workers(it, chat)
     if not names:
         die(f"#{it['id']} 的来源频道对接活的人都隔离了，没交", EXIT_CONFIG)
     state = (board.workspace_state().get("tasks") or {}).get(str(it["id"])) or {}
-    own = str(state.get("session_ws") or it.get("ws_was") or "")
+    own, task = str(state.get("session_ws") or it.get("ws_was") or ""), str(it.get("what") or "")
     for k, project in enumerate(names):
         want, effort = model_for(it, project, model)
         same = project == (it.get("executor") or it.get("dispatcher"))  # 换了人接：原工作区没有他的会话，不优先
@@ -347,6 +382,22 @@ def take(it, chat, task, model):
             if k + 1 == len(names):
                 raise
             print(f"th: {project} 额度不够，换 {names[k + 1]}（{e}）", file=sys.stderr)
+
+
+def hand_over(it, chat, to, model, path, text, again=""):
+    """活交给认领到的工作区（to 是 take 的结果）：记上板、切模型、叫醒。哪步没成就退出，放回工作区和板由调用方做。"""
+    nid, (key, name, project, fixed, want, effort) = it["id"], to
+    caller = _team.project()
+    # 固定执行者只跑活，验收、提问找派活的人：跑这条命令的，或（就是执行者自己在跑时）原来派的
+    boss = project if not fixed else it.get("dispatcher") or caller if caller == project else caller
+    if model:
+        board.set_model(nid, model)
+    board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}", dispatcher=boss, executor=project if fixed else "")
+    board.rebind(nid, key, chat=chat)
+    bad = _model.apply(key, want, effort, project, behind_turn=True)
+    if bad:
+        die(f"模型 {want} 没切成：{bad}", EXIT_CONFIG)
+    wake(project, key, str(it.get("what") or ""), nid, path, text, again)
 
 
 def redo(nid, head, why, user=False, model=None):
@@ -363,14 +414,12 @@ def redo(nid, head, why, user=False, model=None):
             board.goal_step(g["id"], nid)
     if working(it):
         die(f"#{nid} 还在工作区里做着，不重新交；要补话用 th say {nid} \"<话>\"")
-    path, task = str(it.get("where") or ""), str(it.get("what") or "")
-    chat, has_file = board.owner_chat(it) or here_chat(), os.path.isfile(str(it.get("where") or ""))
-    key, name, project, fixed, want, effort = take(it, chat, task, model)
+    path = str(it.get("where") or "")
+    chat, has_file = board.owner_chat(it) or here_chat(), os.path.isfile(path)
+    to = take(it, chat, model)
+    key, name = to[:2]
     asked = board.wait_kind_of(it) in ("user", "lead")
     line = ("主频道带来的话（不是用户说的）：" if not user else _source.USER_ANSWER if asked else "用户原话：") + why
-    caller = _team.project()
-    # 固定执行者只跑活，验收、提问找派活的人：跑这条命令的，或（就是执行者自己在跑时）原来派的
-    boss = project if not fixed else it.get("dispatcher") or caller if caller == project else caller
     try:
         text = ""
         if has_file:
@@ -381,15 +430,7 @@ def redo(nid, head, why, user=False, model=None):
                 fh.write(f"\n\n## {head} {time.strftime('%m-%d %H:%M')}\n{line if user else why}\n")
             text = Path(path).read_text(encoding="utf-8")
         board.resume(nid)  # 暂停、待办的标记清掉：重新交出去的活是在做的活
-        if model:
-            board.set_model(nid, model)
-        board.update(nid, "已交接", who=f"{name}{_team.name_of(project)}",
-                     dispatcher=boss, executor=project if fixed else "")
-        board.rebind(nid, key, chat=chat)
-        bad = _model.apply(key, want, effort, project, behind_turn=True)
-        if bad:
-            die(f"模型 {want} 没切成：{bad}", EXIT_CONFIG)
-        wake(project, key, task, nid, path or "（没有任务文件）", text or task, again=line)
+        hand_over(it, chat, to, model, path or "（没有任务文件）", text or str(it.get("what") or ""), again=line)
     except BaseException:
         board._park_once(_bridge.cc(), key, chat)
         board.restore(it)
@@ -451,6 +492,15 @@ def say(argv):
     print(f"th: 已把这句话补给 #{nid} 的工作区。")
 
 
+def ask_user(nid, chat, text):
+    """工作区的提问转给用户：发到聊天频道，任务帖标「等你」。"""
+    r = _bridge.run("send", "-p", _team.project(), "-s", chat, "--message", text)
+    if r.returncode != 0:
+        die(f"#{nid} 的问题没发到聊天频道：{_bridge.why(r)}")
+    board.ask_to_user(nid, text)
+    print(f"th: #{nid} 的问题已发给用户，任务帖标了「等你」，别再说一遍；用户答了用 th again --user {nid} \"<用户原话>\"。")
+
+
 def ask(argv):
     nid, argv = opt(argv, "--id")
     f, argv = opt(argv, "--file")
@@ -463,10 +513,11 @@ def ask(argv):
     it = on_board(nid)
     if not it:
         die(f"#{nid} 不在任务板上")
-    old = board.pending_ask(nid)
+    old, chat = board.pending_ask(nid), board.owner_chat(it)
+    if old and old["to"] == "lead" and _bridge.session_key().split(":")[:2] == chat.split(":"):
+        return ask_user(nid, chat, text)  # 主角色在聊天频道里接着往上问
     if old:
         die(f"#{nid} 上次的提问还没答（{old['at']}），不重发；答复到了会叫你，先停手等着")
-    chat = board.owner_chat(it)
     if not chat:
         die(f"#{nid} 没记归属频道，没发")
     board.ask_save(nid, text, text.splitlines()[0].strip()[:60])
@@ -474,7 +525,7 @@ def ask(argv):
     path, task = str(it.get("where") or ""), str(it.get("what") or "")
     r = _bridge.timer_add(project, chat, "工作区提问",
              f"【工作区提问，先由你定】\n{text}\n\n这件活：{task}（#{nid}，任务文件 {path}）\n"
-             f"——这是工作区交上来的问题，不是用户说的。你能定的直接定；要用户定的你来问用户。"
+             f"——这是工作区交上来的问题，不是用户说的。你能定的直接定；要用户定的写成大白话（卡在哪、有哪几个做法、推荐哪个）用 th ask --id {nid} --file - 问用户。"
              f"定了（或用户答了）用 th again {nid} \"<定案>\" 带回（用户答的就 th again --user {nid} \"<用户原话>\"）：工作区已让出，这句话会连同任务文件重新交给工作区。",
              "--inject-if-busy", "--silent", "--forward")
     if r.returncode != 0:

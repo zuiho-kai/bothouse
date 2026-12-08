@@ -85,7 +85,7 @@ class SameWord(unittest.TestCase):
         short = lead.playbook("dsh:claude")["desc"]
         self.assertIn("DSH 版", short)
         self.assertIn("【开工作区】", short)
-        for gone in ("ws-handoff", "ws-forward", "ws-up", "board pause", "bothouse workspace new"):
+        for gone in ("th give", "board pause", "bothouse workspace new"):
             self.assertNotIn(gone, short)
         self.assertIn("th give", lead.playbook("dsh-claude")["desc"])  # 桥 bot 带键，照发完整版
 

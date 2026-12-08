@@ -145,9 +145,9 @@ class WindowsCompat(unittest.TestCase):
         self.assertTrue(cmd.startswith("env BOARD_DIR="))
         self.assertTrue(cmd.endswith(" refresh"))
 
-    def test_board_and_ws_pass_subprocess_text_enforce_utf8(self):
+    def test_board_and_bridge_subprocess_text_enforce_utf8(self):
         import ast
-        for target in (HERE / "board.py", HERE.parent / "lead" / "ws-pass"):
+        for target in (HERE / "board.py", HERE.parent / "lead" / "_bridge.py"):
             tree = ast.parse(target.read_text(encoding="utf-8"), filename=str(target))
             missing = []
             for node in ast.walk(tree):
