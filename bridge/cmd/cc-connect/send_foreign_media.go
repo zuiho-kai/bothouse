@@ -10,6 +10,7 @@ import (
 	"time"
 
 	ccconnect "github.com/chenhg5/cc-connect"
+	"github.com/chenhg5/cc-connect/core/team"
 )
 
 // foreignMediaProblem refuses attachments that are another channel's real deliverables.
@@ -17,7 +18,8 @@ import (
 // channel into the test channel; the user took them for a real delivery ("串频道呢").
 // A file belongs to a workspace task when it sits in that task's work folder: the handoff file
 // without its ".handoff.md" (or ".md") suffix, e.g. notes/code-art-metaphor-video-20261125/deliver/…
-// for notes/code-art-metaphor-video-20261125.handoff.md (ws-handoff-last.json records each task's chat).
+// for notes/code-art-metaphor-video-20261125.handoff.md (the task board, open and done rows, records
+// each task's handoff file and chat).
 // Sending it to a conversation other than that task's chat, its workspace, or a workspace now
 // holding another task of the same chat is refused.
 func foreignMediaProblem(dataDir, target string, paths []string) string {
@@ -25,19 +27,8 @@ func foreignMediaProblem(dataDir, target string, paths []string) string {
 	if target == "" || len(paths) == 0 {
 		return ""
 	}
-	raw, err := os.ReadFile(filepath.Join(sendDataDir(dataDir), "ws-handoff-last.json"))
-	if err != nil {
-		return ""
-	}
-	var last struct {
-		Tasks map[string]struct {
-			File  string `json:"file"`
-			Chat  string `json:"chat"`
-			WSKey string `json:"ws_key"`
-			Board []any  `json:"board"`
-		} `json:"tasks"`
-	}
-	if json.Unmarshal(raw, &last) != nil {
+	tasks := boardTasks(dataDir)
+	if len(tasks) == 0 {
 		return ""
 	}
 	holds := workspaceTaskChat(sendDataDir(dataDir), target)
@@ -50,16 +41,13 @@ func foreignMediaProblem(dataDir, target string, paths []string) string {
 			abs = real
 		}
 		owners, allowed := map[string]bool{}, false
-		for key, t := range last.Tasks {
-			handoff := t.File
-			if handoff == "" {
-				handoff, _, _ = strings.Cut(key, "@")
-			}
+		for _, t := range tasks {
+			handoff := team.ExpandHome(t.Where)
 			dir := strings.TrimSuffix(handoff, ".handoff.md")
 			if dir == handoff {
 				dir = strings.TrimSuffix(handoff, ".md")
 			}
-			if dir == handoff || t.Chat == "" {
+			if dir == handoff || !filepath.IsAbs(dir) || t.Chat == "" {
 				continue
 			}
 			if real, err := filepath.EvalSymlinks(dir); err == nil {
@@ -68,15 +56,11 @@ func foreignMediaProblem(dataDir, target string, paths []string) string {
 			if !strings.HasPrefix(abs, dir+string(filepath.Separator)) {
 				continue
 			}
-			if chatOf(t.Chat) == target || chatOf(t.WSKey) == target || (holds != "" && chatOf(t.Chat) == holds) {
+			if chatOf(t.Chat) == target || chatOf(t.WS) == target || chatOf(t.WSWas) == target || (holds != "" && chatOf(t.Chat) == holds) {
 				allowed = true
 				break
 			}
-			ids := make([]string, 0, len(t.Board))
-			for _, b := range t.Board {
-				ids = append(ids, fmt.Sprintf("#%v", b))
-			}
-			owners[strings.Join(ids, "/")+"（"+t.Chat+"）"] = true
+			owners[fmt.Sprintf("#%d（%s）", t.ID, t.Chat)] = true
 		}
 		if allowed || len(owners) == 0 {
 			continue
@@ -89,6 +73,38 @@ func foreignMediaProblem(dataDir, target string, paths []string) string {
 		return fmt.Sprintf("附件 %s 是别的频道那件活 %s 的成品，不能发到 %s；自测、探针请用自己做的测试素材", p, strings.Join(list, "、"), target)
 	}
 	return ""
+}
+
+// boardTask is what foreignMediaProblem reads of a task-board row (contrib/gate/board.py).
+type boardTask struct {
+	ID    int    `json:"id"`
+	Where string `json:"where"` // the handoff file
+	Chat  string `json:"chat"`
+	WS    string `json:"ws"`
+	WSWas string `json:"ws_was"` // the workspace it was in before a pause or hand-back
+}
+
+// boardTasks reads the task board's open and done rows. The board is BOARD_DIR, which the bridge
+// gives every role's session, else <data dir>/team.
+func boardTasks(dataDir string) []boardTask {
+	dir := os.Getenv("BOARD_DIR")
+	if dir == "" {
+		dir = filepath.Join(sendDataDir(dataDir), "team")
+	}
+	var out []boardTask
+	for _, name := range []string{team.TaskBoardFile, team.TaskBoardDoneFile} {
+		raw, err := os.ReadFile(filepath.Join(team.ExpandHome(dir), name))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			var t boardTask
+			if json.Unmarshal([]byte(line), &t) == nil && t.ID > 0 {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
 }
 
 // workspaceTaskChat is the chat of the task the workspace session holds now, "" when target is not
