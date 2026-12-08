@@ -56,15 +56,21 @@ func TestGoalWakeSkippedWhenNextStepOut(t *testing.T) {
 	}
 	write("board-done.jsonl", `{"id":92}`)
 	write("board.jsonl", `{"id":90,"goal":true,"depends_on":[92]}`)
-	if _, skip := goalWakeSuperseded(e, job); skip {
+	if _, why := goalWakeSuperseded(e, job); why != "" {
 		t.Fatal("next step not dispatched: wake must go ahead")
 	}
 	write("board.jsonl", `{"id":90,"goal":true,"depends_on":[93]}`, `{"id":93}`)
-	if step, skip := goalWakeSuperseded(e, job); !skip || step != 93 {
-		t.Fatalf("next step #93 is out: want skip, got %d %v", step, skip)
+	if step, why := goalWakeSuperseded(e, job); why != "next_step_out" || step != 93 {
+		t.Fatalf("next step #93 is out: want skip, got %d %q", step, why)
 	}
+	// the whole goal is closed: its row is gone from the board
 	write("board.jsonl", `{"id":93}`)
-	if _, skip := goalWakeSuperseded(e, job); skip {
-		t.Fatal("goal done: unchanged")
+	if _, why := goalWakeSuperseded(e, job); why != "goal_closed" {
+		t.Fatalf("goal done: want goal_closed, got %q", why)
+	}
+	// paused goal: the wake is skipped too
+	write("board.jsonl", `{"id":90,"goal":true,"depends_on":[92],"paused":"user"}`)
+	if _, why := goalWakeSuperseded(e, job); why != "goal_closed" {
+		t.Fatalf("goal paused: want goal_closed, got %q", why)
 	}
 }
