@@ -1700,3 +1700,22 @@ func (a *Agent) SetAccountHome(dir string) {
 }
 
 func (a *Agent) AccountHomeOption() string { return "account_home" }
+
+// UserInstructionsPath implements core.UserInstructionsLoader: the CLAUDE.md that Claude Code
+// loads as user memory in every session this agent starts (the picked account's config dir, else
+// $CLAUDE_CONFIG_DIR or ~/.claude). "" when sessions run as another OS user, whose home differs.
+func (a *Agent) UserInstructionsPath() string {
+	a.mu.RLock()
+	dir, other := a.accountHome, a.spawnOpts.RunAsUser
+	a.mu.RUnlock()
+	if other != "" {
+		return ""
+	}
+	if dir == "" {
+		dir = claudeConfigHomeDir()
+	}
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "CLAUDE.md")
+}
