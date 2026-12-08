@@ -418,7 +418,7 @@ export interface ChannelActions {
   dispatchTask?(roomId: number, task: { readonly title: string; readonly owner: string; readonly messageId: number }): Promise<void>
   /** Show another room and load its recent messages. */
   selectRoom(roomId: number): Promise<void>
-  /** Post one human message into the selected room, optionally replying to `replyTo`; rejects with the service's reason. */
+  /** Post a human message, or retry the room's latest failed submission when its contents match. */
   send(text: string, replyTo?: number, attachments?: readonly OutgoingAttachment[], roomId?: number): Promise<void>
   /**
    * #197: stream one file up before the message is posted; `onProgress` gets bytes sent and
@@ -752,6 +752,8 @@ export function createChannelSource(transport: ChannelTransport): {
   /** #1445: how many characters one message may hold, as `/collab/api/state` reported it (`max_text_chars`). */
   let textLimit = DEFAULT_MAX_TEXT_CHARS
   let outbox: OutboxMessage[] = []
+  /** Key for each room's latest submission, until it is confirmed or dismissed. */
+  const lastSendByRoom = new Map<number, string>()
   /**
    * Page-back request in flight per room, tagged with the ticket and the epoch
    * it was issued under. Only a latch from the current epoch blocks a new page:
@@ -790,6 +792,13 @@ export function createChannelSource(transport: ChannelTransport): {
   /** Re-publishes the outbox, narrowed to the selected room. */
   const publishOutbox = (): void => {
     set({ outbox: outbox.filter(entry => entry.roomId === snapshot.roomId) })
+  }
+
+  const forgetSend = (clientKey: string): void => {
+    const entry = outbox.find(row => row.clientKey === clientKey)
+    if (entry !== undefined && lastSendByRoom.get(entry.roomId) === clientKey) lastSendByRoom.delete(entry.roomId)
+    outbox = outbox.filter(row => row.clientKey !== clientKey)
+    publishOutbox()
   }
 
   const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
@@ -1223,8 +1232,7 @@ export function createChannelSource(transport: ChannelTransport): {
         body: JSON.stringify({ text, client_key: clientKey, ...(replyTo === undefined ? {} : { reply_to: replyTo }), ...(files === undefined ? {} : { attachments: files }) }),
       })
       if (lifetime !== owner) return
-      outbox = outbox.filter(entry => entry.clientKey !== clientKey)
-      publishOutbox()
+      forgetSend(clientKey)
       onEvent({ type: 'message', message })
     } catch (error) {
       if (lifetime === owner) show('failed', error instanceof Error ? error.message : String(error))
@@ -1267,7 +1275,20 @@ export function createChannelSource(transport: ChannelTransport): {
     async send(text, replyTo, attachments, targetRoomId) {
       const roomId = targetRoomId ?? snapshot.roomId
       if (roomId === undefined) throw new Error('No channel is open')
-      await post(roomId, randomUUID(), text, replyTo, attachments)
+      // The composer keeps its draft on failure. Sending that draft again retries
+      // the last submission, whose POST might already have reached the service.
+      const lastKey = lastSendByRoom.get(roomId)
+      const failed = outbox.find(entry => entry.clientKey === lastKey && entry.state === 'failed')
+      const files = attachments ?? []
+      const previousFiles = failed?.attachments ?? []
+      const sameSubmission = failed !== undefined && failed.text === text && failed.replyTo === replyTo
+        && files.length === previousFiles.length && files.every((file, i) => {
+          const previous = previousFiles[i]
+          return previous?.id === file.id && previous.name === file.name && previous.mime === file.mime && previous.size === file.size
+        })
+      const clientKey = sameSubmission ? failed.clientKey : randomUUID()
+      lastSendByRoom.set(roomId, clientKey)
+      await post(roomId, clientKey, text, replyTo, attachments)
     },
     async retrySend(clientKey) {
       const roomId = snapshot.roomId
@@ -1278,10 +1299,7 @@ export function createChannelSource(transport: ChannelTransport): {
       }
       await post(entry.roomId, entry.clientKey, entry.text, entry.replyTo, entry.attachments)
     },
-    dismissSend(clientKey) {
-      outbox = outbox.filter(entry => entry.clientKey !== clientKey)
-      publishOutbox()
-    },
+    dismissSend: forgetSend,
     async createRoom(name) {
       const { room, workspace } = await request<{ room: ChannelRoom; workspace?: ChannelRoom }>('collab/api/rooms', json('POST', { name }))
       const added = [room, workspace].filter((r): r is ChannelRoom => r !== undefined && !snapshot.rooms.some(s => s.id === r.id))
