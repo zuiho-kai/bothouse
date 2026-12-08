@@ -1,17 +1,17 @@
 {
   "repository": "zuiho-kai/bothouse",
-  "updatedAt": "2026-12-07T08:11:47Z",
+  "updatedAt": "2026-12-08T02:00:00Z",
   "defaultBranch": "main",
   "defaultBranchSha": "4d1d480112780422cf36331a67f811ef0edd7c74",
-  "stars": 391,
+  "stars": 393,
   "forks": 62,
-  "issues": 19,
-  "pullRequests": 21,
+  "issues": 23,
+  "pullRequests": 29,
   "release": "v0.1.105",
   "activity": {
-    "since": "2026-11-07T08:11:47Z",
-    "until": "2026-12-07T08:11:47Z",
-    "closedPullRequests": 1204,
-    "commits": 2248
+    "since": "2026-11-08T02:00:00Z",
+    "until": "2026-12-08T02:00:00Z",
+    "closedPullRequests": 1255,
+    "commits": 2127
   }
 }
