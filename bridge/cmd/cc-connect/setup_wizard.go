@@ -705,6 +705,9 @@ func wizardApplyCLI(req core.WizardRequest, configFile string) (*core.WizardResu
 		}
 		dataDir = cfg.DataDir
 		wikiSub = subWikiScript(cfg)
+		// #2590: the saved gate port is this install's. Without it the apply planned from 9930 and, with another
+		// install's gate there, saved a new port every time, which restarted the bridge on every channel page start.
+		core.SetLocalGatePort(cfg.Gate.Port)
 	}
 	env := core.WizardEnv{Store: store, DataDir: dataDir, AlwaysWriteCmd: true, WikiSubScript: wikiSub, CLIs: wizardCLIs}
 	if sock := resolveSocketPath(dataDir); !req.DryRun && fileExistsCmd(sock) && instanceRunning(config.ConfigPath) {
