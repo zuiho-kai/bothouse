@@ -60,6 +60,7 @@ type Platform struct {
 
 	liveMu       sync.RWMutex   // guards teamLead, which ReloadOptions swaps while running
 	botName      string         // maomao fork: the hub's name for this bot, for leading-name calls (name_call.go)
+	currentLead  func() string  // the team's primary role right now (SetCurrentLead)
 	teamLead     string         // maomao fork: team_lead_bot, the lead's <@id>; a reply to its @ is routed back to it (lead_return.go)
 	startOpts    map[string]any // options as read in New; ReloadOptions reports other changed keys for a restart
 	leadReturned sync.Map       // maomao fork: trigger message ID → time the reply was routed back to the lead
@@ -260,7 +261,7 @@ func (p *Platform) PlatformType() string { return "cloud_web" }
 func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
-func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
+func (p *Platform) HasConfiguredTeamLead() bool { return p.ConfiguredLeadID() != "" }
 
 // ProgressStyle implements core.ProgressStyleProvider (maomao fork).
 func (p *Platform) ProgressStyle() string {
