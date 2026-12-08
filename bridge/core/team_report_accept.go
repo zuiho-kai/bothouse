@@ -172,6 +172,7 @@ func (e *Engine) postUncheckedNow(ctx context.Context, p Platform, rec *pendingR
 		return
 	}
 	rc = e.recordReplyTask(p, rc, rec.Board)
+	rc = markSystemNotice(p, rc) // same route as the 📬 card in deliverHeldReport (12-08)
 	chatKey := rec.Platform + ":" + rec.Chat
 	text := spaceExitLines(heldHeadlineText(teamTaskBoardShort(*item), rec.Headline, true))
 	text, mentionUser := e.prepareAssignerMention(p, chatKey, item, text)
@@ -563,6 +564,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		return fmt.Errorf("chat %s unreachable: %w", cp.Chat, err)
 	}
 	rc = e.recordReplyTask(p, rc, cp.Board)
+	// 12-08 quant channel: the 📬 card (text and its attachments) is bridge output, not a reply to
+	// the user; a chat with a log channel (Discord aux_channels) gets it there.
+	rc = markSystemNotice(p, rc)
 	item := e.boardItemByID(cp.Board)
 	name := fmt.Sprintf("#%d", cp.Board)
 	if item != nil {

@@ -452,7 +452,9 @@ func (e *Engine) turnResumeNotify(en TurnJournalEntry, text string) error {
 	if e.turnResumeHooks.notify != nil {
 		return e.turnResumeHooks.notify(en, text)
 	}
-	return e.SendToSession(en.SessionKey, text)
+	// The routine 「接着做」 line is a bridge notice (12-07 20:16–20:34 the quant channel got 8);
+	// the stop lines that need a person (需要人看) stay in the chat itself.
+	return e.SendToSessionWithOptions(en.SessionKey, text, nil, nil, SendOptions{Notice: text == turnResumeNotice})
 }
 
 // deliverTurnResume resumes one entry: its platform ready, the old agent

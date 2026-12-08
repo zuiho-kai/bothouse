@@ -105,6 +105,8 @@ func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir str
 		slog.Warn("report show: chat unreachable; product not shown", "board_item", cp.Board, "chat", cp.Chat, "error", err)
 		return
 	}
+	// 🔍 验收中 card and its attachments are system posts: they follow aux_channels to the log channel (12-08).
+	rc = markSystemNotice(p, rc)
 	if octx, err := e.turnOutputContext(cp.Authorization); err == nil {
 		ctx = octx
 	}
@@ -188,6 +190,7 @@ func tellShownRejected(e *Engine, rec pendingReport, why string) {
 	if octx, err := e.turnOutputContext(rec.Authorization); err == nil {
 		ctx = octx
 	}
+	rc = markSystemNotice(p, rc) // the 打回 line is a system post: aux_channels log channel (12-08)
 	text := fmt.Sprintf("#%d 已打回：%s", rec.Board, rejectBrief(why))
 	if err := e.sendRenderedWithContext(ctx, p, rc, text); err != nil {
 		slog.Warn("report show: rejection post failed", "board_item", rec.Board, "error", err)
