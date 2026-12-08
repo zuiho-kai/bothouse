@@ -185,6 +185,7 @@ const (
 	MsgToolAllowFailed           MsgKey = "tool_allow_failed"
 	MsgToolAllowedNew            MsgKey = "tool_allowed_new"
 	MsgError                     MsgKey = "error"
+	MsgDesktopTurnFailed         MsgKey = "desktop_turn_failed"
 	MsgQuotaExhausted            MsgKey = "quota_exhausted"
 	MsgQuotaExhaustedResets      MsgKey = "quota_exhausted_resets"
 	MsgBackendUnavailable        MsgKey = "backend_unavailable"
@@ -1571,6 +1572,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "❌ 錯誤: %v",
 		LangJapanese:           "❌ エラー: %v",
 		LangSpanish:            "❌ Error: %v",
+	},
+	MsgDesktopTurnFailed: {
+		LangEnglish:            "Desktop chat could not finish. Check the bothouse logs for details.",
+		LangChinese:            "桌宠对话未能完成。请查看 bothouse 日志了解详情。",
+		LangTraditionalChinese: "桌寵對話未能完成。請查看 bothouse 日誌了解詳情。",
+		LangJapanese:           "デスクトップペットの応答が完了しませんでした。詳細は bothouse のログを確認してください。",
+		LangSpanish:            "El chat de la mascota no pudo terminar. Consulta los registros de bothouse.",
 	},
 	MsgQuotaExhausted: {
 		LangEnglish:            "⚠️ %s has run out of quota",

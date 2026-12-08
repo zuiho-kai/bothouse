@@ -141,7 +141,7 @@ The built-in web page is enough for everyday use. To hand out work straight from
 
 ## Desktop pet, pixel office and cross-computer teams
 
-- **Desktop pet**: run `bothouse pet start` and a role sits in the corner of your desktop, its animation following what it is really doing (thinking, browsing, editing files, running commands, waiting for you). Click it to chat one-on-one, or use it as a browser source in the streaming app OBS ([desktop pet guide](docs/plugins/desktop-pet.md)).
+- **Desktop pet**: run `bothouse pet start` and a role sits in the corner of your desktop, its animation following what it is really doing (thinking, browsing, editing files, running commands, waiting for you). Click it to chat one-on-one or use its chat box to search the shared wiki with `/wiki <keywords>`. You can also use it as a browser source in the streaming app OBS ([desktop pet guide](docs/plugins/desktop-pet.md)).
 - **Pixel team desk and dashboard**: a live pixel office driven by real events, with 1× / 4× / 16× replay; the dashboard also has a to-do inbox, a task-flow map, a [usage page](docs/api/usage.md) by role and model, and [per-channel model and reasoning](docs/model-and-reasoning.md) settings. You can also give a role an ESP32 round-screen board to talk to by voice through bothouse-iot ([hardware](docs/readme-details.en.md#hardware)).
 - **Cross-computer teams**: on the "Other computers" page, create a one-time invite link valid for 10 minutes and bring a friend's BotHouse into the same project. Each side uses its own computer and subscriptions, no shared accounts; outside members get their own working folder and their own GitHub authorization, with optional OS-user isolation ([external member protocol](docs/external-member.md)).
 

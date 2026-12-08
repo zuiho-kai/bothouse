@@ -32,10 +32,11 @@ var ErrWorkspaceExitNoTask = errors.New("no task in work in this workspace")
 
 // WorkspaceExitResult is the reply of POST /team/workspace/exit.
 type WorkspaceExitResult struct {
-	Workspace string `json:"workspace"`
-	Board     int    `json:"board,omitempty"`
-	State     string `json:"state,omitempty"` // the task's state after the command
-	Posted    string `json:"posted,omitempty"`
+	Workspace  string `json:"workspace"`
+	Board      int    `json:"board,omitempty"`
+	State      string `json:"state,omitempty"` // the task's state after the command
+	Posted     string `json:"posted,omitempty"`
+	handedBack bool
 }
 
 // WorkspaceExit hands back the task of workspace sessionKey: kind report (final, for acceptance),
@@ -175,6 +176,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		// A workspace without a task record counts too: since #1802 the reply text no
 		// longer stands in for the command, so without this its turn end asked for the report again.
 		e.markWorkspaceReportDelivered(sessionKey)
+		res.handedBack = true
 	}
 	slog.Info("team exit: handed back by command", "workspace", res.Workspace, "board", res.Board, "kind", kind, "state", res.State)
 	return res, nil
@@ -242,6 +244,9 @@ func (s *APIServer) handleTeamWorkspaceExit(w http.ResponseWriter, r *http.Reque
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusBadRequest)
 	default:
+		if res.handedBack {
+			s.returnDesktopWorkspaceReport(e, res.Board, req.Kind, req.Text)
+		}
 		apiJSON(w, http.StatusOK, res)
 	}
 }

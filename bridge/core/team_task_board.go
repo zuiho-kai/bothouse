@@ -114,8 +114,9 @@ type teamTaskBoardItem struct {
 	// Post: the item's task-forum post link (board post, written by team_task_forum.go).
 	Post string `json:"post"`
 
-	ReviewRejected string `json:"review_rejected"`
-	Dispatcher     string `json:"dispatcher"`
+	ReviewRejected string                `json:"review_rejected"`
+	Dispatcher     string                `json:"dispatcher"`
+	Desktop        *desktopHandoffOrigin `json:"desktop,omitempty"`
 	// Assigner: who set the task (ws-handoff, from the turn's caller identity); the final report and
 	// the question call mention them (team_task_assigner.go, #988). nil on rows from before.
 	Assigner *teamTaskAssigner `json:"assigner,omitempty"`

@@ -629,14 +629,17 @@ def _back_to_chat(it):
         it["ch"] = chat.split(":", 1)[1]
 
 
-def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None):
+def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None, probe=False, assigner=None, depends_on=None, desktop=None):
     """ws：ws-handoff 交活时建的条目绑到这个工作区（<平台>:<id>，桥里那一件交接）；pause、把「谁」改走时放掉那一件。
     chat：交活的聊天频道（<平台>:<id>），恢复/改回工作区时按它向桥收回占用（reoccupy）。
     assigner：布置这件活的人 {"id", "name", "kind"}（kind 是桥的 human/bot/scheduled/local，ws-handoff 取自
     bothouse identity show）；桥贴最终汇报、叫人拍板时 @ 他，不是真人就 @ 主人（#988 用户 11-22「谁布置的任务 需要拍板或者做完了要@他」）。"""
     with _locked():
         cur = _read_locked()
-        nid = max([i["id"] for i in cur + _read_locked("board-done.jsonl")] + [0]) + 1
+        known = cur + _read_locked("board-done.jsonl")
+        if desktop and any((i.get("desktop") or {}).get("request_id") == desktop["request_id"] for i in known):
+            sys.exit("board add: this desktop request already has a task")
+        nid = max([i["id"] for i in known] + [0]) + 1
         it = {"id": nid, "what": what, "short": (short_name or "").strip()[:SHORT_RUNES] or short_of(what),
               "where": where, "status": status, "who": who, "at": _now(), "dispatcher": os.environ.get("CC_PROJECT", "")}
         if probe:
@@ -645,6 +648,8 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
             it["depends_on"] = _check_depends(nid, depends_on, cur + _read_locked("board-done.jsonl"))
         if assigner:
             it["assigner"] = assigner
+        if desktop:
+            it["desktop"] = desktop
         if nxt:
             it["next"], it["next_ts"] = nxt, _deadline(nxt)
         if _cur_channel():

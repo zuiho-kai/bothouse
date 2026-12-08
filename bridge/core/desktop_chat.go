@@ -22,12 +22,23 @@ type projectChatPlatform interface{ projectChat() }
 type desktopChatPlatform struct {
 	project string
 	output  *roleEventBroker
+	handoff func(context.Context, *Session, string) string
 }
 
 func (p desktopChatPlatform) Name() string             { return desktopChatPlatformName }
 func (desktopChatPlatform) Start(MessageHandler) error { return nil }
 func (desktopChatPlatform) Stop() error                { return nil }
 func (desktopChatPlatform) projectChat()               {}
+
+func (desktopChatPlatform) quietChat() {}
+
+func (desktopChatPlatform) ChannelReplyGuidance() string {
+	return "This request came from the desktop pet. " +
+		"Answer simple questions in one to three sentences, using existing context or a read-only wiki or status lookup. " +
+		"When the user explicitly asks you to do work that requires commands, edits, outside research, or several steps, reply with only " + desktopHandoffMarker + ". " +
+		"This starts a workspace task. For advice, hypothetical questions, or a request to check availability, answer without this marker. " +
+		"Leave reasoning and raw tool output out of the reply."
+}
 
 func (p desktopChatPlatform) Send(_ context.Context, _ any, text string) error {
 	p.output.publish(RoleEvent{Type: "desktop-reply", RoleKey: "bridge:" + p.project, SessionKey: desktopChatKey, Text: text})
@@ -90,11 +101,25 @@ func (s *APIServer) handleDesktopChat(w http.ResponseWriter, r *http.Request) {
 		reject(http.StatusServiceUnavailable, "desktop reply connection is unavailable", "桌宠回复连接不可用")
 		return
 	}
-	p := desktopChatPlatform{project: e.name, output: s.desktopChatEvents}
 	var id [16]byte
 	_, _ = rand.Read(id[:])
+	request := desktopHandoffRequest{ID: hex.EncodeToString(id[:]), Text: text, Chinese: chinese}
+	p := desktopChatPlatform{
+		project: e.name,
+		output:  s.desktopChatEvents,
+		handoff: func(ctx context.Context, session *Session, reply string) string {
+			return s.desktopHandoffReply(ctx, e, session, request, reply)
+		},
+	}
+	parts := strings.Fields(text)
+	if parts[0] == "/wiki" {
+		query := strings.TrimSpace(strings.TrimPrefix(text, "/wiki"))
+		_ = p.Send(r.Context(), nil, desktopWikiReply(r.Context(), e.dataDir, query, chinese))
+		apiJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
+		return
+	}
 	msg := &Message{
-		SessionKey: desktopChatKey, Platform: p.Name(), MessageID: hex.EncodeToString(id[:]),
+		SessionKey: desktopChatKey, Platform: p.Name(), MessageID: request.ID,
 		UserID: desktopChatPlatformName, UserName: "Desktop user",
 		Content: text, Direct: true, Mentioned: true,
 	}

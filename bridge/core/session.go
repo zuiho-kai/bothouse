@@ -41,6 +41,7 @@ type Session struct {
 	histRewrite bool
 	// Successful external text sends awaiting delivery to this conversation's model.
 	PendingOutbound []ChannelHistoryMessage `json:"pending_outbound,omitempty"`
+	DesktopHandoff  *desktopHandoffRequest  `json:"desktop_handoff,omitempty"`
 	CreatedAt       time.Time               `json:"created_at"`
 	UpdatedAt       time.Time               `json:"updated_at"`
 	// LastUserActivity records when a real user message was last received.
@@ -869,6 +870,7 @@ func (sm *SessionManager) saveLocked() {
 			PastAgentSessionIDs: append([]string(nil), s.PastAgentSessionIDs...),
 			LastModel:           s.LastModel,
 			PendingOutbound:     append([]ChannelHistoryMessage(nil), s.PendingOutbound...),
+			DesktopHandoff:      s.DesktopHandoff,
 			CreatedAt:           s.CreatedAt,
 			UpdatedAt:           s.UpdatedAt,
 			ActiveProvider:      s.ActiveProvider,

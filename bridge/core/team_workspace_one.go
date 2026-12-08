@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -38,6 +39,10 @@ const (
 // When this binary carries no collaboration tools, "board" falls back to <dataDir>/gate/board.py
 // (installed by GateSupervisor or GateScriptFS) so workspace [report]/[ask] still update the board.
 func (e *Engine) runLeadScript(chat, name string, args ...string) ([]byte, error) {
+	return e.runLeadScriptWithInput(chat, nil, name, args...)
+}
+
+func (e *Engine) runLeadScriptWithInput(chat string, input io.Reader, name string, args ...string) ([]byte, error) {
 	if e == nil || e.dataDir == "" {
 		return nil, os.ErrNotExist
 	}
@@ -86,6 +91,7 @@ func (e *Engine) runLeadScript(chat, name string, args ...string) ([]byte, error
 	ctx, cancel := context.WithTimeout(e.ctx, leadScriptTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Stdin = input
 	cmd.Env = append(os.Environ(), e.roleSessionEnv(chat)...)
 	if runtimeDir != "" {
 		cmd.Env = append(cmd.Env, "GATE_DIR="+filepath.Join(runtimeDir, "gate"))
