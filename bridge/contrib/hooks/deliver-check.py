@@ -21,7 +21,7 @@
      我们的每句文案（我们：/中文：/英文：/→ 开头的行）后面标「照：第 N 条」。没摆就拦。
      聊天回复正文也查：run.py 在 Stop 时先于 choice-ask-guard 调本脚本，回复里有文案稿没摆原句就 block（桥撤回已流出的草稿、
      不拼回回复里）；同一轮第二次还没补原句就换成一句「文案检查没过，草稿没发出」，原文不出频道。没覆盖：--stdin、位置参数正文。
-另有一项验收门（#1617）：主角色跑 ws-pass（放行，--stitch 预检不算）或 board done <号> 时，桥扣着的那件活的 [report]
+另有一项验收门（#1617）：主角色跑 th ok <号> / ws-pass（放行，--stitch 预检不算）或 board done <号> 时，桥扣着的那件活的 [report]
 正文里写到的本地图片，本会话都要 Read 打开过（打开后没再改）；内容完全相同的截图也拦下，要打回补拍。
 由 run.py 在 bash-guard 之前调用（共用 bash-guard 在各家 CLI 的注册），可单独 `run.py off deliver-check` 关掉。
 钩子自己出错时放行。"""
@@ -423,7 +423,7 @@ def deny(reason):
 
 
 # ---- 验收放行前看过截图（#1617）----
-# 主角色 ws-pass（放行）或 board done（收口）一件工作区交回的活之前，桥扣着的 [report] 正文里写到的本地图片
+# 主角色 th ok / ws-pass（放行）或 board done（收口）一件工作区交回的活之前，桥扣着的 [report] 正文里写到的本地图片
 # 本会话都要用 Read 打开过（打开后没再改）；内容完全相同的截图也报出来，打回补拍。
 # 来源：#1609 只核了 PR 状态和测试数就放行，用户一眼看出页面乱；同类错 10-22、10-26、11-14 第三次
 # （用户 11-14「我希望你能更加自主，不要老是我给你提醒」）。图片路径的认法照桥 core/team_exit_images.go exitImagePathRe。
@@ -432,7 +432,7 @@ PATH_LEAD = set(" \t\n:：(（「`'\"")
 
 
 def accept_targets(command):
-    """命令里每个 ws-pass（不含 --stitch 预检）/ board done 调用：[(工具, 任务号 0=没写, 交接文件)]。"""
+    """命令里每个 th ok <号> / ws-pass（不含 --stitch 预检）/ board done 调用：[(工具, 任务号 0=没写, 交接文件)]。"""
     try:
         lex = shlex.shlex(command, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
@@ -442,7 +442,7 @@ def accept_targets(command):
     out, i = [], 0
     while i < len(toks):
         name = os.path.basename(toks[i])
-        if name in ("ws-pass", "board"):
+        if name in ("ws-pass", "board", "th"):
             j, args = i + 1, []
             while j < len(toks) and toks[j] not in SEPS:
                 args.append(toks[j])
@@ -457,6 +457,8 @@ def accept_targets(command):
                 out.append(("ws-pass", nid, notes))
             elif name == "board" and args[:1] == ["done"] and len(args) > 1 and args[1].lstrip("#").isdigit():
                 out.append(("board done", int(args[1].lstrip("#")), ""))
+            elif name == "th" and args[:1] == ["ok"] and len(args) > 1 and args[1].lstrip("#").isdigit():
+                out.append(("th ok", int(args[1].lstrip("#")), ""))
             i = j
             continue
         i += 1
@@ -566,8 +568,9 @@ def accept_problems(targets, reads, cwd):
                                    "" if (nid or notes) else "（没写编号时本频道挂着的每份都查；只放行一件就带 --id）"))
             if dup:
                 problems.append("【重复截图】%s 的汇报里这些截图内容完全相同（同一张图换了名字，证明不了它说的不同场景）：\n  %s\n"
-                                "用 ws-forward --id %s \"打回：这几张截图是同一张，补拍各自的场景\" 打回补拍。"
-                                % (tag, "\n  ".join(" = ".join(g) for g in dup), r.get("board")))
+                                "用 %s \"打回：这几张截图是同一张，补拍各自的场景\" 打回补拍。"
+                                % (tag, "\n  ".join(" = ".join(g) for g in dup),
+                                   ("th no %s" if tool == "th ok" else "ws-forward --id %s") % r.get("board")))
     return problems
 
 
@@ -699,7 +702,7 @@ def main():
     if payload.get("tool_name") != "Bash":
         return
     cmd = strip_heredocs((payload.get("tool_input") or {}).get("command") or "")
-    if "ws-pass" in cmd or "board" in cmd:
+    if "ws-pass" in cmd or "board" in cmd or re.search(r"\bth\b", cmd):
         accept_gate(payload, cmd, payload.get("cwd") or os.getcwd())
     if "bothouse" not in cmd or "send" not in cmd:
         return

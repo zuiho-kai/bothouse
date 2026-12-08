@@ -183,6 +183,9 @@ def give(argv):
     task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
     read_task(path)
     chat, project = here_chat(), _team.project()
+    # 工作区不是谁的归属频道（判法同 ws-handoff）：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
+    if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
+        die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
     bad = _model.check(model, None) if model else None
     if bad:
         die(bad)

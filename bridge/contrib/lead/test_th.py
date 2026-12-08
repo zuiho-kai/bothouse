@@ -65,6 +65,24 @@ class ThTest(unittest.TestCase):
         for old in ("ws-up", "骨架", "旧定案", "我加的"):
             self.assertNotIn(old, prompt)
 
+    def test_give_refuses_inside_a_workspace_session(self):
+        """工作区会话里交新活会把归属记成工作区频道：拒绝，不上板、不认领、不叫醒；聊天频道照常。"""
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        (self.root / "data" / "team_workspaces.json").write_text(
+            json.dumps({"parents": {"test:100": [{"id": "900", "name": "工作区1"}]}, "handoffs": {"test:901": []}}))
+        for key in ("test:900", "test:901", "test:900:u1"):
+            self.env["CC_SESSION_KEY"] = key
+            r = self.th("give", "--notes", str(p), "列表接口改分页")
+            self.assertNotEqual(r.returncode, 0, key)
+            self.assertIn('th again <编号> "<要补的话>"', r.stderr)
+            self.assertIn("回聊天频道交", r.stderr)
+            self.assertEqual(self.board(), [])
+            self.assertEqual(self.bridge_calls(), [])
+        self.env["CC_SESSION_KEY"] = "test:100"
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        self.assertEqual(self.board()[0]["chat"], "test:100")
+
     def test_back_sends_the_report_with_its_task_number_first(self):
         r = self.th("back", "--id", "7", "--file", "-", stdin="分页做好了\n1 curl 返回 page：见 /tmp/out.txt\n")
         self.assertEqual(r.returncode, 0, r.stderr)

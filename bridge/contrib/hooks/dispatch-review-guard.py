@@ -286,8 +286,8 @@ def chat_work_in_ws():
     return [t for t in items if isinstance(t, dict) and t.get("chat") == chat and t.get("state") in ("dispatched", "working")]
 
 
-WS_GATE_MSG = ("本频道有工作区在做的活（{ids}），聊天频道不自己{what}。用户的话是给那件活的：`ws-forward --id {first} \"<用户原话>\"` 转过去；"
-               "是新的大活：写交接跑 `ws-handoff` 交工作区；和它无关的小事直接答，不开子任务。"
+WS_GATE_MSG = ("本频道有工作区在做的活（{ids}），聊天频道不自己{what}。用户的话是给那件活的：`th say {first} \"<用户原话>\"` 转过去；"
+               "是新的大活：写任务文件跑 `th give --notes <任务文件> \"<一句话任务>\"` 交工作区；和它无关的小事直接答，不开子任务。"
                "（#2386，用户 12-05「你自己不要处理，让工作区处理」）")
 
 
@@ -334,13 +334,13 @@ def check_call(d):
         check_agent(inp.get("prompt") or inp.get("message") or "", inp.get("description") or "", d.get("cwd") or "")
     elif tool in ("Edit", "Write", "MultiEdit", "NotebookEdit") and not d.get("agent_id"):
         p = os.path.realpath(os.path.expanduser(inp.get("file_path") or inp.get("notebook_path") or ""))
-        # notes/ 是方案和交接稿（ws-handoff 必需），按会话 cwd 算，不是代码改动
+        # notes/ 是方案和任务文件（th give 必需），按会话 cwd 算，不是代码改动
         notes = os.path.join(d.get("cwd") or os.getcwd(), "notes")
         if p and not any(p == x or p.startswith(os.path.realpath(x) + os.sep) for x in FREE_DIRS + [NOTES_DIR, notes]) \
                 and not doc_tagged(d.get("session_id"), p) \
                 and not in_workspace() and not scheduled_run() and not small_edit(tool, inp):
             deny(f"聊天频道主会话只直接改 {SMALL_EDIT_LINES} 行以内的小改（人设里的 hook 规则「分工」）：{p}。"
-                 f"大改交工作区（ws-handoff），工作区里直接改；或派给 subagent（小改动在派活 prompt 开头写【免审:小改动】）；"
+                 f"大改交工作区（th give），工作区里直接改；或派给 subagent（小改动在派活 prompt 开头写【免审:小改动】）；"
                  f"若是文档，先跑 `python3 {HERE}/doc-ok.py <文件>` 登记。")
 
 
