@@ -16,7 +16,11 @@ function fixture() {
   const uploads = new AvatarUploads(join(dir, 'avatars'));
   const store = new Store(join(dir, 'test.sqlite3'));
   const hub = new Hub(store, { warn() {} });
-  const dsh = { putMember(m) { hub.setMember({ ...m, kind: 'dsh' }); }, dropMember(id) { hub.removeMember(id); } };
+  const reapplied = [];
+  const dsh = {
+    putMember(m) { reapplied.push(m.id); hub.setMember({ ...m, kind: 'dsh' }); },
+    dropMember(id) { hub.removeMember(id); },
+  };
   const roster = new Roster(hub, dsh, undefined, uploads);
   const call = async (method, png, owner = true, id = 'coder') => {
     const req = Readable.from([Buffer.from(JSON.stringify({ png }))]);
@@ -26,8 +30,26 @@ function fixture() {
     await memberAvatarRoute(req, res, `/collab/api/members/${id}/avatar`, { roster, owner: () => owner });
     return { status, result };
   };
-  return { dir, uploads, store, hub, roster, call };
+  return { dir, uploads, store, hub, roster, call, reapplied };
 }
+
+test('uploading, saving or resetting a custom avatar does not reapply the bridge role', async () => {
+  const f = fixture();
+  await f.roster.create({ name: 'coder', cli: 'codex', persona: 'existing', permissionPreset: 'workspace-write' });
+  f.hub.setLogin('coder', 'sign in');
+  const png = avatarImage('orange').toString('base64');
+  const upload = await f.call('POST', png);
+  assert.equal(upload.status, 200);
+  const afterUpload = f.hub.members.get('coder');
+  assert.equal(afterUpload.login, 'sign in');
+  assert.equal(afterUpload.avatar, 'upload:coder.png');
+  await f.roster.update('coder', { name: 'coder', cli: 'codex', persona: 'existing', avatar: afterUpload.avatar, permissionPreset: 'workspace-write' });
+  assert.equal((await f.call('DELETE')).status, 200);
+  assert.deepEqual(f.reapplied, ['coder']);
+  await f.roster.update('coder', { persona: 'changed' });
+  assert.deepEqual(f.reapplied, ['coder', 'coder']);
+  f.store.close();
+});
 
 test('avatar upload: owner stores PNG locally, emits members, replaces, survives reload and deletes', async () => {
   const f = fixture();

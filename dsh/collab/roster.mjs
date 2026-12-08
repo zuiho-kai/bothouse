@@ -4,6 +4,7 @@
 // because @-mentions are matched by name.
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { CollabError, MAX_NAME } from './store.mjs';
 import { checkAvatar } from './avatars.mjs';
 // DSH's permission preset names (@deepseek-ai/dsh-base cordis.patch.yml presets), kept on the member for the panel.
@@ -292,7 +293,7 @@ export class Roster {
     }
     const row = this.store.updateMember(id, m);
     const member = rowToMember(row);
-    this.dsh.putMember(member);
+    if (!isDeepStrictEqual(member, old)) this.dsh.putMember(member);
     return member;
   }
 
@@ -322,7 +323,8 @@ export class Roster {
     else avatar = this.avatars.save(id, png);
     const row = this.store.updateMember(id, { ...rowToMember(existing), avatar });
     const member = rowToMember(row);
-    this.dsh.putMember(member);
+    // Uploaded images belong to the channel host and aren't part of the bridge's role config.
+    this.hub.setMember({ ...this.hub.members.get(id), avatar: member.avatar });
     return member;
   }
 
