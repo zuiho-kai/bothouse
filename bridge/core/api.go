@@ -567,6 +567,11 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		if req.CrossChannel && !req.DM {
 			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
 		}
+		if req.MentionAssigner > 0 && !req.DM && req.TaskText == nil {
+			if plat, chatID, ok := strings.Cut(teamChatKey(req.SessionKey), ":"); ok {
+				wakeAssignerOnPass(engine, plat, chatID, req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", req.Message, false)
+			}
+		}
 	}
 
 	if len(req.Audios) > 0 {

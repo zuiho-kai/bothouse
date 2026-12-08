@@ -669,6 +669,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.taskPoster().post(ctx, p, cp.Session, taskPostStage, text)
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
+	if !cp.Waiting {
+		wakeAssignerOnPass(e, cp.Platform, cp.Chat, cp.Board, item, verdict, cp.Body, unchecked)
+	}
 	slog.Info("report accept: report posted", "board_item", cp.Board, "workspace", cp.Workspace, "parent", cp.Chat, "unchecked", unchecked, "verdict", truncateStr(verdict, 200))
 	return nil
 }
