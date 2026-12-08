@@ -9,11 +9,23 @@
 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="角色小家">
 <title>角色小家</title>
+<script src="/rh-theme.js"></script>   <!-- 放在样式前同步跑：先定好明暗再画，不闪一下深色 -->
 <style>
-  /* 配色照 Discord 深色主题。 */
+  /* 配色照 Discord 深色主题；下面 data-theme=light 那组是 Discord 浅色主题。新加颜色时两组都要写，别在规则里写死。 */
   :root { --server:#1e1f22; --side:#2b2d31; --chat:#313338; --panel:#232428; --hover:#2e3035; --sel:#404249;
           --text:#dbdee1; --head:#f2f3f5; --muted:#949ba4; --faint:#80848e; --blurple:#5865f2; --green:#23a55a;
-          --red:#f23f43; --input:#383a40; --accent:#f0a020; }
+          --red:#f23f43; --input:#383a40; --accent:#f0a020;
+          --sep:#35363c; --line:#3f4147; --quote:#4e5058; --btnhover:#4e5058; --msghover:#2e3035; --actline:#26272b; --link:#00a8fc;
+          --code:#2b2d31; --codeline:#1e1f22; --mention:rgba(88,101,242,.3); --mentiontext:#c9cdfb; --offline:.45;
+          --role1:#f0a020; --role2:#4aa8ff; --role3:#c67bff; --role4:#3ecf8e; --role5:#ff6b8a; }
+  /* 角色色既当名字的字色又当头像底（上面白字），浅色里压深到白底上看得清 */
+  :root[data-theme=light] { color-scheme:light;
+          --server:#e3e5e8; --side:#f2f3f5; --chat:#ffffff; --panel:#ebedef; --hover:#e6e7ea; --sel:#d7d9dc;
+          --text:#313338; --head:#060607; --muted:#4e5058; --faint:#5c5e66; --green:#1a7f45;
+          --red:#d22d39; --input:#ebedef;
+          --sep:#cdd0d5; --line:#d9dbdf; --quote:#c4c9ce; --btnhover:#d7d9dc; --msghover:#f7f7f8; --actline:#dcdee1; --link:#0067d6;
+          --code:#f2f3f5; --codeline:#e3e5e8; --mention:rgba(88,101,242,.15); --mentiontext:#4048b8; --offline:.65;
+          --role1:#9a5b00; --role2:#0b66c2; --role3:#8a35cc; --role4:#0f7a4b; --role5:#c4264e; }
   * { box-sizing:border-box; }
   html, body { height:100%; }
   body { margin:0; background:var(--chat); color:var(--text); font:15px/1.375 "gg sans","Noto Sans",-apple-system,"PingFang SC","Helvetica Neue",sans-serif;
@@ -28,11 +40,13 @@
   .srv.on { background:var(--accent); color:#1e1f22; }
   .srv.on::before { content:""; position:absolute; left:-16px; width:8px; height:40px; border-radius:0 4px 4px 0; background:var(--head); }
   .srv:not(.on):hover { background:var(--green); color:#fff; }
-  .sep { width:32px; height:2px; background:#35363c; border-radius:1px; }
+  .sep { width:32px; height:2px; background:var(--sep); border-radius:1px; }
   /* ---- 频道列表 ---- */
   #channels { width:240px; flex:none; background:var(--side); display:flex; flex-direction:column; }
   #channels .top { height:48px; padding:0 16px; display:flex; align-items:center; font-weight:600; color:var(--head);
                    box-shadow:0 1px 0 rgba(4,4,5,.2),0 1.5px 0 rgba(6,6,7,.05),0 2px 0 rgba(4,4,5,.05); }
+  #channels .top .nm { flex:1; min-width:0; }
+  #theme { margin-right:-8px; }
   #chlist { flex:1; padding:16px 8px; overflow-y:auto; }
   .cat { font-size:12px; font-weight:600; color:var(--muted); letter-spacing:.02em; padding:0 8px 4px; text-transform:uppercase; }
   .ch { display:flex; align-items:center; gap:6px; padding:6px 8px; border-radius:4px; color:var(--muted); text-decoration:none; margin-bottom:2px; }
@@ -74,13 +88,13 @@
                box-shadow:0 1px 0 rgba(4,4,5,.2),0 1.5px 0 rgba(6,6,7,.05),0 2px 0 rgba(4,4,5,.05); }
   #main .top .hash { font-size:24px; color:var(--faint); }
   #room { font-weight:600; color:var(--head); }
-  #main .top .topic { color:var(--muted); font-size:14px; border-left:1px solid #3f4147; padding-left:12px; margin-left:4px;
+  #main .top .topic { color:var(--muted); font-size:14px; border-left:1px solid var(--line); padding-left:12px; margin-left:4px;
                       white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   #log { flex:1; overflow-y:auto; padding:16px 0 8px; display:flex; flex-direction:column; }
   #log::before { content:""; flex:1 0 0; }   /* 消息少时贴底，同 Discord */
   .msg { flex:none; }
   .msg { display:flex; gap:16px; padding:2px 48px 2px 16px; margin-top:17px; position:relative; }
-  .msg:hover { background:#2e3035; }
+  .msg:hover { background:var(--msghover); }
   .msg.cont { margin-top:0; }
   .msg.cont .av, .msg.cont .hdr { display:none; }
   .msg .gut { width:40px; flex:none; }
@@ -114,7 +128,7 @@
   form#f .box button { margin-bottom:6px; }
   #in::placeholder { color:var(--faint); }
   form#f button { border:none; background:transparent; color:var(--muted); padding:6px 10px; border-radius:4px; cursor:pointer; font-weight:600; }
-  form#f button:hover { color:var(--head); background:#4e5058; }
+  form#f button:hover { color:var(--head); background:var(--btnhover); }
   /* ---- 右侧成员 ---- */
   #members { width:240px; flex:none; background:var(--side); overflow-y:auto; padding:16px 8px; }
   #members .cat { padding:16px 8px 4px; }
@@ -138,7 +152,7 @@
   .head.interrupted .state { color:var(--red); }
   /* cc-connect 的 bot（rh/cloudweb.py）：离线同 Discord 灰点、变淡；名字后的 BOT 标同 Discord 的应用标签 */
   .member.bot.off .dot { background:#80848e; }
-  .member.bot.off { opacity:.45; }
+  .member.bot.off { opacity:var(--offline); }
   .member.bot.thinking .state { color:var(--head); }
   .tag { display:inline-block; margin-left:4px; padding:0 4px; border-radius:3px; background:var(--blurple); color:#fff;
          font-size:10px; font-weight:600; line-height:15px; vertical-align:1px; }
@@ -147,7 +161,7 @@
   .text .foot { font-style:italic; font-size:12px; line-height:1.4; color:var(--faint); margin-top:4px; overflow-wrap:anywhere; }
   /* 跨天的日期分隔线（照 Discord：一道细线中间写日期） */
   .daydiv { flex:none; display:flex; align-items:center; gap:8px; margin:24px 16px 8px; color:var(--faint); font-size:12px; font-weight:600; }
-  .daydiv::before, .daydiv::after { content:""; flex:1; height:1px; background:#3f4147; }
+  .daydiv::before, .daydiv::after { content:""; flex:1; height:1px; background:var(--line); }
   .daydiv + .msg, .daydiv + .newdiv { margin-top:0; }
   .pcard { margin-top:4px; max-width:520px; border-left:4px solid var(--blurple); background:var(--side); border-radius:4px;
            padding:8px 12px 10px; }
@@ -181,7 +195,7 @@
   .msg.failed .text { color:var(--red); }
   .sendst { font-size:12px; color:var(--faint); }
   .msg.failed .sendst { color:var(--red); }
-  .sendst button { border:none; background:none; color:#00a8fc; padding:0 2px; cursor:pointer; font-size:12px; }
+  .sendst button { border:none; background:none; color:var(--link); padding:0 2px; cursor:pointer; font-size:12px; }
   .sendst button:hover { text-decoration:underline; }
   /* ---- 手机（窄屏）：服务器栏+频道栏做成左抽屉，成员栏做成右抽屉；闭麦、开声音、连接状态在顶栏 ---- */
   @media (max-width: 900px) {
@@ -256,18 +270,18 @@
   .text .h { font-weight:700; color:var(--head); margin:8px 0 4px; line-height:1.25; }
   .text .h1 { font-size:1.5em; } .text .h2 { font-size:1.25em; } .text .h3 { font-size:1.1em; }
   .text ul, .text ol { margin:4px 0; padding-left:24px; }
-  .text blockquote { margin:4px 0; padding:0 0 0 12px; border-left:4px solid #4e5058; }
-  .text hr { border:none; border-top:1px solid #3f4147; margin:8px 0; }
-  .text code { background:#2b2d31; border-radius:4px; padding:.1em .3em; font:0.875em/1.4 Consolas,"SF Mono",Menlo,monospace; }
-  .text pre { background:#2b2d31; border:1px solid #1e1f22; border-radius:4px; padding:8px; margin:4px 0; overflow-x:auto; max-width:100%; }
+  .text blockquote { margin:4px 0; padding:0 0 0 12px; border-left:4px solid var(--quote); }
+  .text hr { border:none; border-top:1px solid var(--line); margin:8px 0; }
+  .text code { background:var(--code); border-radius:4px; padding:.1em .3em; font:0.875em/1.4 Consolas,"SF Mono",Menlo,monospace; }
+  .text pre { background:var(--code); border:1px solid var(--codeline); border-radius:4px; padding:8px; margin:4px 0; overflow-x:auto; max-width:100%; }
   .text pre code { background:none; padding:0; white-space:pre; display:block; }
-  .text a { color:#00a8fc; text-decoration:none; } .text a:hover { text-decoration:underline; }
-  .mention { background:rgba(88,101,242,.3); color:#c9cdfb; border-radius:3px; padding:0 2px; font-weight:500; }
+  .text a { color:var(--link); text-decoration:none; } .text a:hover { text-decoration:underline; }
+  .mention { background:var(--mention); color:var(--mentiontext); border-radius:3px; padding:0 2px; font-weight:500; }
   /* 别人 @ 到我（@你）：照 Discord 提到自己，整条淡金底、左边一道金线（颜色取 Discord 深色主题的提及高亮） */
   .msg.mentioned, .msg.mentioned:hover { background:rgba(250,168,26,.1); border-left:2px solid #f0b232; padding-left:14px; }
   .msg.interrupted .text > .p:last-child, .msg.speaking.cont .text > .p:last-child { display:inline; }
   .msg.edited .text > :last-child::after { content:"（已编辑）"; font-size:10px; color:var(--faint); margin-left:4px; white-space:normal; }
-  .msg .acts { display:none; position:absolute; right:16px; top:-14px; background:var(--chat); border:1px solid #26272b; border-radius:6px;
+  .msg .acts { display:none; position:absolute; right:16px; top:-14px; background:var(--chat); border:1px solid var(--actline); border-radius:6px;
           box-shadow:0 2px 6px rgba(0,0,0,.3); z-index:2; }
   .msg:hover .acts { display:flex; }
   .msg .acts button, #msgmenu button { border:none; background:transparent; color:var(--muted); cursor:pointer; font-size:12px; padding:4px 8px; }
@@ -280,13 +294,13 @@
   #mention-pop [role=option][aria-selected=true] { background:var(--sel); color:var(--head); }
   form#f { position:relative; }
   #editing { font-size:12px; color:var(--muted); padding:0 20px 6px; flex:none; }
-  #editing button { border:none; background:none; color:#00a8fc; cursor:pointer; padding:0 4px; font-size:12px; }
+  #editing button { border:none; background:none; color:var(--link); cursor:pointer; padding:0 4px; font-size:12px; }
   #msgmenu { display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:8; align-items:flex-end; justify-content:center; }
   #msgmenu.on { display:flex; }
   #msgmenu .sheet { background:var(--side); width:100%; max-width:480px; border-radius:12px 12px 0 0; padding:8px 8px calc(8px + env(safe-area-inset-bottom)); }
   #msgmenu button { display:block; width:100%; text-align:left; font-size:16px; padding:14px 12px; color:var(--text); border-radius:8px; }
   #msgmenu button[data-act=delete] { color:var(--red); }
-  #toast { position:fixed; left:50%; bottom:96px; transform:translateX(-50%); background:#111214; color:var(--head); padding:6px 12px;
+  #toast { position:fixed; left:50%; bottom:96px; transform:translateX(-50%); background:#111214; color:#f2f3f5; padding:6px 12px;
            border-radius:6px; font-size:13px; z-index:9; pointer-events:none; }
   #toast:empty { display:none; }
   @media (pointer: coarse) {
@@ -303,7 +317,7 @@
   <div class="sep"></div>
 </nav>
 <aside id="channels">
-  <div class="top">角色小家</div>
+  <div class="top"><span class="nm">角色小家</span><button class="tb" id="theme" type="button" aria-label="切换主题"></button></div>
   <div id="chlist">
     <div class="cat row">文字频道<button id="newroom" title="新建频道">＋</button></div>
     <div id="newrow"><input id="roomname" placeholder="新频道名，回车建好" maxlength="64" autocomplete="off"></div>
@@ -377,7 +391,7 @@ window.rhHooks = {
 <script>
 // 网页是云端的投影：WebSocket 收推送、HTTP 发消息（连接和设备代码在 rh-client.js）。token 存在本机浏览器 localStorage，
 // 也可以用 地址#token=... 打开一次（# 后面的部分不会发给服务器）。
-const COLORS = ["#f0a020", "#4aa8ff", "#c67bff", "#3ecf8e", "#ff6b8a"];
+const COLORS = [1, 2, 3, 4, 5].map(i => `var(--role${i})`);   // 深浅两组值在最上面的样式里
 // 同一个人连续发言、间隔不超过这么多秒就合并成一组（不再重复头像和名字）。来源：实现者定，照 Discord 的观感。
 const GROUP_SEC = 7 * 60;
 const STATE_TEXT = {speaking: "正在说", thinking: "思考中…", interrupted: "被打断", idle: "待机"};
