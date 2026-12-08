@@ -318,27 +318,39 @@ func TestDesktopChatReceivesWorkspaceExit(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := "[report] #46 背景：你让我查测试。\n测试通过。\n要你做的：没有。\n给你的：无\n我加的：无\n入口自验：\n```\nok\n```"
-	payload, err := json.Marshal(map[string]string{"project": worker.name, "session_key": exitWSKey, "kind": "report", "text": report})
-	if err != nil {
-		t.Fatal(err)
+	exit := func(kind string) *httptest.ResponseRecorder {
+		t.Helper()
+		payload, err := json.Marshal(map[string]string{"project": worker.name, "session_key": exitWSKey, "kind": kind, "text": report})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := httptest.NewRecorder()
+		f.api.handleTeamWorkspaceExit(out, httptest.NewRequest(http.MethodPost, "/team/workspace/exit", strings.NewReader(string(payload))))
+		return out
 	}
-	out := httptest.NewRecorder()
-	f.api.handleTeamWorkspaceExit(out, httptest.NewRequest(http.MethodPost, "/team/workspace/exit", strings.NewReader(string(payload))))
-	if out.Code != http.StatusOK {
+	for range 2 {
+		if out := exit("batch"); out.Code != http.StatusOK {
+			t.Fatalf("batch workspace exit = %d %s", out.Code, out.Body)
+		}
+	}
+	f.output("Workspace update for task #46")
+	_, history := f.history()
+	if len(history) != 1 {
+		t.Fatalf("repeated batch should make one desktop entry, got %d", len(history))
+	}
+	if out := exit("report"); out.Code != http.StatusOK {
 		t.Fatalf("workspace exit = %d %s", out.Code, out.Body)
 	}
 	f.output("Workspace report for task #46")
-	_, history := f.history()
-	if len(history) != 1 || !strings.Contains(history[0].Content, "测试通过。") {
+	_, history = f.history()
+	if len(history) != 2 || !strings.Contains(history[1].Content, "测试通过。") {
 		t.Fatalf("workspace report missing from desktop history: %+v", history)
 	}
-	out = httptest.NewRecorder()
-	f.api.handleTeamWorkspaceExit(out, httptest.NewRequest(http.MethodPost, "/team/workspace/exit", strings.NewReader(string(payload))))
-	if out.Code != http.StatusConflict {
+	if out := exit("report"); out.Code != http.StatusConflict {
 		t.Fatalf("duplicate workspace exit = %d %s", out.Code, out.Body)
 	}
 	_, history = f.history()
-	if len(history) != 1 {
+	if len(history) != 2 {
 		t.Fatalf("duplicate report in desktop history: %+v", history)
 	}
 }

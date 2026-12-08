@@ -200,7 +200,17 @@ func (s *APIServer) returnDesktopWorkspaceReport(worker *Engine, board int, kind
 		title = desktopHandoffText(origin.Chinese, "Workspace update for task #%d", "任务 #%d 的工作区阶段汇报")
 	}
 	reply := fmt.Sprintf(title, board) + "\n\n" + strings.TrimSpace(report)
-	session.AddHistory("assistant", reply)
+	session.mu.Lock()
+	duplicate := slices.ContainsFunc(session.History, func(entry HistoryEntry) bool {
+		return entry.Role == "assistant" && entry.Content == reply
+	})
+	if !duplicate {
+		session.History = append(session.History, HistoryEntry{Role: "assistant", Content: reply, Timestamp: time.Now()})
+	}
+	session.mu.Unlock()
+	if duplicate {
+		return
+	}
 	actor.sessions.Save()
 	if actor.sessions.ActiveSessionID(desktopChatKey) == origin.Session && s.desktopChatEvents != nil {
 		s.desktopChatEvents.publish(RoleEvent{Type: "desktop-reply", RoleKey: "bridge:" + actor.name, SessionKey: desktopChatKey, Text: reply})
