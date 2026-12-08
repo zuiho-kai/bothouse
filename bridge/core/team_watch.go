@@ -162,7 +162,8 @@ var watchMaxRenew = 0
 // pre-#429 watchMaxRenew default of 2.
 const watchBusyMaxRenew = 2
 
-// Live native background work retains its six-renewal budget.
+// Live native background work has six renewals running (TeamHandoff.BgRenewed). Counted over the
+// whole task, a task an hour in was nudged and parked at its first wait on a background command.
 const watchMaxBackgroundRenew = 6
 
 // watchCanRenew: a watch renewed n times may renew again on progress.
@@ -676,7 +677,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 	// pushed the next check ten minutes out without renewing the handoff or recording board
 	// progress (#2280: #2277's fin2277 run and #2278's subagent were live, progress_at stayed 0,
 	// and the table woke the lead at exactly +1h with 「交出 1 小时没人接」).
-	background, _ := w.workspaceBackgroundProgress(key, h.Due.Add(-ca))
+	background, observed := w.workspaceBackgroundProgress(key, h.Due.Add(-ca))
 	if !busy && !background && target != nil && !h.Idle.Ended.IsZero() && !h.Idle.Returned && !h.Idle.Reported {
 		target.armIdleWake(idleAssignment{key, h, false})
 		due := now.Add(ca)
@@ -700,9 +701,15 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 			if !due.After(now) {
 				due = now.Add(ca)
 			}
+			bgOnly := background && !observed && !w.workspaceEventActive(key, since) && !w.workspaceTurnSince(key, since)
 			ok, err := w.updateHandoffIfDue(key, h, func(x *TeamHandoff) {
 				x.Due = due
 				x.Renewed++
+				if bgOnly {
+					x.BgRenewed++
+				} else {
+					x.BgRenewed = 0
+				}
 				x.Since = time.Time{}
 				x.Nudged = false
 				if progressed == watchProgressBusy {
@@ -762,7 +769,7 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 			x.AutoResumed = true
 			x.Nudged = true // the resume is the warning: the next check without progress parks
 			x.Renewed = 0
-			x.BusyRenewed = 0
+			x.BusyRenewed, x.BgRenewed = 0, 0
 			x.Since = now
 			x.Due = due
 		})
@@ -864,7 +871,7 @@ var watchFeishuMention = regexp.MustCompile(`user_id="([^"]+)"`)
 // retries it).
 func (w *handoffWatch) workspaceProgress(key string, h TeamHandoff, since time.Time) (watchProgress, error) {
 	running, observed := w.workspaceBackgroundProgress(key, since)
-	if observed || running && h.Renewed < watchMaxBackgroundRenew {
+	if observed || running && h.BgRenewed < watchMaxBackgroundRenew {
 		return watchProgressReal, nil
 	}
 	if !running && w.workspaceBusy(key) {
@@ -925,6 +932,9 @@ func (w *handoffWatch) workspaceBackgroundProgress(key string, since time.Time) 
 			}
 		}
 	}
+	if _, turns := w.peerTurns(key); peerOnlyBackground(turns) {
+		return true, false
+	}
 	// Successful pushes update remote-tracking reflogs with "update by push".
 	// Use the local observation time, not a commit's author/committer timestamp;
 	// a freshly pushed older commit still represents progress in this window.
@@ -960,8 +970,8 @@ func (w *handoffWatch) workspaceBusy(key string) bool {
 	if teamTurnRunning(key) {
 		return true
 	}
-	busy, _ := w.peerTurns(key)
-	return busy
+	busy, turns := w.peerTurns(key)
+	return busy && !peerOnlyBackground(turns)
 }
 
 // interactiveSessionInWorkspace: the session key of an interactiveStates entry when it belongs to

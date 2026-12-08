@@ -47,3 +47,14 @@ func (w *handoffWatch) peerActiveSince(key string, since time.Time) bool {
 	}
 	return false
 }
+
+// peerOnlyBackground: what a retiring process has left in the workspace is background work its
+// ended turn waits for (a command, a sub-agent), no running turn.
+func peerOnlyBackground(turns []TurnJournalEntry) bool {
+	for _, en := range turns {
+		if en.BackgroundWork == "" {
+			return false
+		}
+	}
+	return len(turns) > 0
+}

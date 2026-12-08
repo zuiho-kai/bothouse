@@ -222,3 +222,32 @@ func TestLateHandbackOfATaskTheWatchParked(t *testing.T) {
 		}
 	})
 }
+
+// The retiring process only waits for a background command, in a task already renewed many times:
+// the six background renewals start at the wait.
+func TestWatchBackgroundWaitInARetiringProcess(t *testing.T) {
+	e, p, w := stallFixture(t, 1)
+	peer := fakePeer(t)
+	if err := writeHandoverState(e.dataDir, HandoverState{PID: peer, Released: true,
+		Busy: []HandoverKey{{Project: "test", InteractiveKey: "discord:ws1", SessionKey: "discord:ws1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	writePeerJournal(t, e.dataDir, peer, TurnJournalEntry{TurnID: "t1", InteractiveKey: "discord:ws1", BackgroundWork: "1 个后台命令"})
+	resetHandoverPeerCache()
+	if _, err := w.updateHandoff("discord:ws1", handoffsOf(e, "discord:ws1")[0], func(x *TeamHandoff) { x.Renewed = 9 }); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= watchMaxBackgroundRenew; i++ {
+		w.tick(handoffsOf(e, "discord:ws1")[0].Due)
+		if got := handoffsOf(e, "discord:ws1")[0]; got.Nudged || got.BgRenewed != i || got.BusyRenewed != 0 {
+			t.Fatalf("check %d: %+v", i, got)
+		}
+	}
+	if sent := p.sentTo("discord:chatA"); len(sent) == 0 || !strings.Contains(sent[0], "后台任务还在跑") || !strings.Contains(sent[0], "在等后台命令跑完") {
+		t.Fatalf("%q", sent)
+	}
+	w.tick(handoffsOf(e, "discord:ws1")[0].Due)
+	if got := handoffsOf(e, "discord:ws1")[0]; !got.Nudged {
+		t.Fatalf("budget used up: %+v", got)
+	}
+}
