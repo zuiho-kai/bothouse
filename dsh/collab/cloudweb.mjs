@@ -103,9 +103,12 @@ export function progressCardOf(p) {
   }
   const agent = String(p.agent ?? 'Agent').trim() || 'Agent';
   const run = toolSteps(items);
+  const isBoard = agent.startsWith('📋') && run.length === 0 && steps === 0 && sec === 0 && lines.length > 1;
   const brief = [lines[0], ...briefSteps(run, state)].join('\n');
   const chips = stepChips(run, state);
-  const card = { text: lines.join('\n'), card: JSON.stringify({ title: `${agent} · ${CARD_STATES[state]}`, state, steps, elapsed_sec: sec, brief, chips }) };
+  const card = isBoard
+    ? { text: lines.slice(1).join('\n'), card: JSON.stringify({ kind: 'board', title: agent, state }) }
+    : { text: lines.join('\n'), card: JSON.stringify({ title: `${agent} · ${CARD_STATES[state]}`, state, steps, elapsed_sec: sec, brief, chips }) };
   // Bridge task card (cloud-web public_progress.go): its members feed the task board (tasks.mjs fromCard).
   return Array.isArray(p.task_members) ? { ...card, members: p.task_members } : card;
 }
@@ -639,7 +642,13 @@ export class CloudWebGateway {
         if (!whole) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         // Over the store's MAX_TEXT: post it as several rows, never drop it (user 11-26: 超限照发不砍并报警).
         const parts = [];
-        for (let i = 0; i < whole.length; i += MAX_TEXT) parts.push(whole.slice(i, i + MAX_TEXT));
+        for (let i = 0; i < whole.length;) {
+          let end = Math.min(i + MAX_TEXT, whole.length);
+          // SQLite replaces isolated surrogates: keep a supplementary character in one row.
+          if (end < whole.length && /[\uD800-\uDBFF]/.test(whole[end - 1]) && /[\uDC00-\uDFFF]/.test(whole[end])) end--;
+          parts.push(whole.slice(i, end));
+          i = end;
+        }
         if (parts.length > 1) console.warn(`[collab] reply from ${member.id} is ${whole.length} chars (> ${MAX_TEXT}): posted as ${parts.length} messages`);
         const [text, ...rest] = parts;
         const refKey = typeof d.ref_id === 'string' && d.ref_id ? `reply:${member.id}:${d.ref_id}` : undefined;

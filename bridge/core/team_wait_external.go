@@ -4,6 +4,8 @@ import (
 	"errors"
 	"log/slog"
 	"os/exec"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,30 +24,45 @@ import (
 // outside. It skips the intent check (it cannot test what it cannot get), is held for the lead and posted like
 // any report, and then, instead of 「已交回待验收」, the board item is paused as 「等外部：…」 with wait_until
 // (board.py wait): the workspace is freed, the guard timer is dropped, and nothing watches it. When
-// wait_until comes, the watch loop hands it to a free workspace again (ws-handoff --resume), which first checks
+// wait_until comes, the watch loop hands it to a free workspace again (th again), which first checks
 // whether the condition is met.
 
 const (
 	// waitExternalRetryGap: a failed resume (no free workspace script, bridge busy) is tried again after this.
 	waitExternalRetryGap = 10 * time.Minute
-	// waitExternalConfigExit: ws-handoff's exit code for a failure retrying cannot fix (EXIT_CONFIG).
-	waitExternalConfigExit = 3
+	// waitExternalQuickGap, waitExternalQuickTries: the first failures of one wait are tried again this
+	// soon (#2486: 12-07 18:19 #2502, woken by the restart it waited for, failed once and slept on).
+	waitExternalQuickGap   = time.Minute
+	waitExternalQuickTries = 3
+	// thExitConfig: th's exit code for a failure retrying cannot fix (contrib/lead/th EXIT_CONFIG).
+	thExitConfig = 3
 )
 
-// waitExternalConfigWhy: the line of ws-handoff's output that says what is misconfigured, for the board.
+// waitExternalConfigWhy: what is misconfigured, for the board. A failed th ends its output with
+// 「th: <why>」 (contrib/lead/th); earlier lines of that form are notes.
 func waitExternalConfigWhy(out string) string {
+	why := "配置错，再试也一样"
 	for _, l := range strings.Split(out, "\n") {
-		l = strings.TrimSpace(l)
-		if strings.Contains(l, "不能用") || strings.Contains(l, "没切成") {
-			return shortLabel(strings.TrimPrefix(l, "ws-handoff: "), 150)
+		if w, ok := strings.CutPrefix(strings.TrimSpace(l), "th: "); ok {
+			why = shortLabel(w, 150)
 		}
 	}
-	return "配置错，再试也一样"
+	return why
 }
 
 // waitingExternal: the board item is paused waiting on something outside (board.py wait).
 func (it teamTaskBoardItem) waitingExternal() bool {
 	return it.Paused != "" && it.waitsOn(teamWaitExternal)
+}
+
+var waitsBridgeRestart = regexp.MustCompile(`(?:桥|bothouse|safe-restart|bh-deploy)[^，,；;。]{0,12}重启|重启[^，,；;。]{0,4}桥`)
+
+// restartCame: the item waits on the bridge restarting, and this process started after the item was
+// last handed out (#2486: 12-07 #2475 wrote 「等桥重启」 twelve seconds after that restart and would
+// have slept an hour). Carrying on binds it anew, so one restart wakes it once.
+func (it teamTaskBoardItem) restartCame(started time.Time) bool {
+	bound, err := time.Parse(time.RFC3339Nano, it.Bound)
+	return err == nil && started.After(bound) && waitsBridgeRestart.MatchString(it.PauseWhy)
 }
 
 // parkWaitingExternal runs board.py wait for item hid: pause as 「等外部：why」, wait_until now+after,
@@ -66,35 +83,74 @@ func (e *Engine) parkWaitingExternal(chat string, hid int, why string, after tim
 
 var waitExternalTried = struct {
 	sync.Mutex
-	at map[string]time.Time
-}{at: map[string]time.Time{}}
+	at    map[string]time.Time
+	fails map[string]int
+}{at: map[string]time.Time{}, fails: map[string]int{}}
+
+// waitExternalKey: one pause is one series of tries: an item parked again inside the gap of its last
+// hand-back and woken by its pull request (team_pr_events.go) is not held back by that older try.
+func waitExternalKey(e *Engine, it teamTaskBoardItem) string {
+	return e.team.dir + "#" + strconv.Itoa(it.ID) + "#" + it.PausedAt
+}
+
+// waitExternalFailed lets a failed hand-back of it be tried again soon.
+func waitExternalFailed(e *Engine, it teamTaskBoardItem, now time.Time) {
+	if e.team == nil {
+		return
+	}
+	key := waitExternalKey(e, it)
+	waitExternalTried.Lock()
+	defer waitExternalTried.Unlock()
+	if waitExternalTried.fails[key]++; waitExternalTried.fails[key] <= waitExternalQuickTries {
+		waitExternalTried.at[key] = now.Add(waitExternalQuickGap - waitExternalRetryGap)
+	}
+}
+
+// chatConnecting: e's platform of chat has not connected yet (a bridge that just started), so no
+// workspace can be claimed.
+func chatConnecting(e *Engine, chat string) bool {
+	plat, _, _ := strings.Cut(chat, ":")
+	e.platformLifecycleMu.Lock()
+	defer e.platformLifecycleMu.Unlock()
+	for _, p := range e.platforms {
+		if _, async := p.(AsyncRecoverablePlatform); async && strings.EqualFold(p.Name(), plat) && !e.platformReady[p] {
+			return true
+		}
+	}
+	return false
+}
 
 // retryWaitingExternal hands every 「等外部」 item whose wait_until has come back to a free workspace
-// (ws-handoff --resume, the same path an answered [ask] takes). One lead engine per board directory does it.
+// (th again, the same path an answered [ask] takes). One lead engine per board directory does it.
 func (w *handoffWatch) retryWaitingExternal(now time.Time) {
 	if w.engines == nil {
 		return
 	}
 	seen := map[string]bool{}
-	for _, e := range w.engines() {
+	engines := w.engines()
+	for _, e := range engines {
 		if e == nil || e.team == nil || e.team.dir == "" || !e.isTeamLead() || seen[e.team.dir] {
 			continue
 		}
 		seen[e.team.dir] = true
 		for _, it := range readTeamTaskBoard(e.team.dir) {
-			if !it.waitingExternal() || it.WS != "" || it.WaitUntil <= 0 || it.Chat == "" || now.Unix() < it.WaitUntil {
+			if !it.waitingExternal() || it.WS != "" || it.Chat == "" || (!it.restartCame(StartTime) && (it.WaitUntil <= 0 || now.Unix() < it.WaitUntil)) {
+				continue
+			}
+			// The workspace is claimed by the project that dispatched the item; the lead reports it.
+			if chatConnecting(e, it.Chat) || slices.ContainsFunc(engines, func(x *Engine) bool {
+				return x != nil && x.name == it.Dispatcher && chatConnecting(x, it.Chat)
+			}) {
 				continue
 			}
 			// #1786: the project is cooling down after quota exhaustion — every workspace claim would fail the
-			// same way, and ws-handoff used to create a new workspace each time (11-18: 工作区12–37, one per
+			// same way, and the hand-back used to create a new workspace each time (11-18: 工作区12–37, one per
 			// ten minutes). Skip this round; the item stays due and is tried once the cooldown is over.
 			if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, it.Chat)); !until.IsZero() {
 				coolingSkipLog(e.team.dir, it.ID, until)
 				continue
 			}
-			// One pause is one series of tries: an item parked again inside the gap of its last hand-back
-			// and woken by its pull request (team_pr_events.go) is not held back by that older try.
-			key := e.team.dir + "#" + strconv.Itoa(it.ID) + "#" + it.PausedAt
+			key := waitExternalKey(e, it)
 			waitExternalTried.Lock()
 			last := waitExternalTried.at[key]
 			if now.Sub(last) < waitExternalRetryGap {
@@ -142,10 +198,10 @@ func (e *Engine) resumeWaitingExternal(it teamTaskBoardItem) {
 			note += "\n" + prNewsNote(it.PRNews)
 		}
 	}
-	out, err := e.runLeadScript(it.Chat, "ws-handoff", "--resume", strconv.Itoa(it.ID), note)
+	out, err := e.runLeadScript(it.Chat, "th", "again", strconv.Itoa(it.ID), note)
 	if err != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == waitExternalConfigExit {
+		if errors.As(err, &ee) && ee.ExitCode() == thExitConfig {
 			// #1972: a config failure (the recorded model is not in the list, or will not switch) fails the
 			// same way every ten minutes (11-24: 210 failed retries, all 「模型 保持现状 没切成」). Stop the
 			// retries once; the item stays paused and the chat hears ② once (team_chat_state.go).
@@ -156,6 +212,7 @@ func (e *Engine) resumeWaitingExternal(it teamTaskBoardItem) {
 			slog.Warn("team workspace: retry of a task waiting on external stopped: config error", "board_item", it.ID, "why", why)
 			return
 		}
+		waitExternalFailed(e, it, time.Now())
 		slog.Warn("team workspace: retry of a task waiting on external failed", "board_item", it.ID, "error", err, "output", strings.TrimSpace(string(out)))
 		return
 	}

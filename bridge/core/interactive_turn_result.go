@@ -179,6 +179,12 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	if event.Error == nil && !turn.state.isStopped() {
 		if _, exhausted := QuotaExhaustedReset(event); !exhausted {
 			e.confirmLeadHandoff(turn.session)
+			if isErr, _ := event.Metadata[MetaResultIsError].(bool); !isErr && turn.input == nil {
+				turn.state.mu.Lock()
+				msgID := turn.state.currentMessageID
+				turn.state.mu.Unlock()
+				noteAnswered(e, turn.sessionKey, msgID)
+			}
 			if model := replyFooterModel(turn.agentSession, nil); model != "" {
 				turn.session.SetLastModel(model)
 			}
@@ -327,6 +333,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	// through BuildRichCard, so re-appending the legacy footer here
 	// would double-print model/ctx/workdir into the card body.
 	e.noteContextWindow(turn.agentSession.CurrentSessionID(), turn.agentSession)
+	e.keepContextWindow(turn.session, turn.sessions, turn.agentSession.CurrentSessionID())
 	var statusFooter string
 	var legacyStatusFooter string
 	if !isSilent {
@@ -390,11 +397,13 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	turnMsgIDs := append([]string{turn.msgID}, turn.state.injectedMsgIDs...)
 	turn.state.injectedMsgIDs = nil
 	turn.state.mu.Unlock()
+	// What this turn posts belongs to the work its message was about (#2386, reply_task.go). It is
+	// sure only when the message was already about that one work before the turn (a reply to its
+	// report or answer) and the turn handed over no other work; an answer in a turn that handed
+	// work over is a free chat reply that may speak of other work too (#2513, 12-07 17:54).
+	before, _ := replyTaskLookup(e, turn.msgID)
 	e.noteTurnHandoffs(turn.sessionKey, turnMsgIDs, turn.turnStart)
-	// What this turn posts belongs to the work its message was about (#2386, reply_task.go).
-	if b := e.replyTaskBoard(turn.msgID); b > 0 {
-		turn.replyCtx = e.recordReplyTask(p, turn.replyCtx, b)
-	}
+	turn.replyCtx = recordTurnReplyTask(e, p, turn.replyCtx, turn.msgID, before)
 
 	normalizedBaseResponse := strings.TrimSpace(baseResponse)
 	turn.state.mu.Lock()
@@ -789,7 +798,8 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 	}
 	// maomao fork: during a capacity cooldown or a session recycle, leave the
 	// queue to the drain loop, which defers it or restarts the process cleanly.
-	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle {
+	// #2481: while draining for a restart the drain loop holds the queue for the next process.
+	if len(turn.state.pendingMessages) > 0 && e.capacityWait() == 0 && !needsRecycle && !restartHolding(e) {
 		queued := takeQueuedBatchLocked(turn.state) // a burst from one sender runs as one turn
 		raw := queued                               // maomao fork: raw copy (content not yet expanded), put back if this turn hits capacity
 		turn.chainedQueued = &raw
@@ -856,7 +866,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		queued.content = turn.session.renderReference(queued.content, queued.reference)
 		queuedPrompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queued.content, queued.turnCtx, queued.reference)
+			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
 			queuedPrompt = e.buildSenderPrompt(withVoiceNote(queued.content, queued.fromVoice && !queued.voiceMarked), queued.userID, queued.userName, queued.msgPlatform, queued.msgSessionKey, queued.channelKey)
 			queuedPrompt = e.withSharedMemoryHint(queuedPrompt, turn.replyAgent, &Message{SessionKey: queued.msgSessionKey, ChannelKey: queued.channelKey}, turn.workspaceDir)
 			queuedPrompt = e.withChannelAgentInstructions(queuedPrompt, queued.userID, queued.fromBot, queued.platform, queued.msgSessionKey, turn.session, turn.replyAgent)

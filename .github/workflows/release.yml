@@ -339,8 +339,48 @@ jobs:
           if (($help -join "`n") -notmatch 'setup apply') { throw "setup --help has no 'setup apply'" }
           if ($LASTEXITCODE -ne 0) { throw "setup --help exit code $LASTEXITCODE" }
 
+  # The Windows app window (#2453): bridge/contrib/webview2-window built into one exe. bothouse.exe's tray
+  # starts BothouseWindow.exe from its own folder; install.ps1 downloads this asset under that name.
+  build-window:
+    needs: preempt
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+      - name: Build BothouseWindow.exe (single file)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./bridge/contrib/webview2-window/build.ps1 -SingleFile -OutDir "$env:RUNNER_TEMP\window"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\window\BothouseWindow.exe" dist/bothouse-window-windows.exe
+          # A window app: GUI subsystem (2), so double-clicking it opens no console
+          $bytes = [System.IO.File]::ReadAllBytes((Resolve-Path dist/bothouse-window-windows.exe))
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ([BitConverter]::ToUInt16($bytes, $pe) -ne 0x4550) { throw "not a PE file" }
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
+          if ($subsystem -ne 2) { throw "PE subsystem $subsystem, want 2 (GUI)" }
+          Get-Item dist/bothouse-window-windows.exe | Format-List Name,Length
+      - name: Cache the window exe
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          enableCrossOsArchive: true
+          path: dist
+          key: release-dist-winshell-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check the cache entry exists
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          enableCrossOsArchive: true
+          path: dist
+          key: release-dist-winshell-${{ github.run_id }}-${{ github.run_attempt }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
   publish:
-    needs: [build, smoke-windows]
+    needs: [build, smoke-windows, build-window]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -367,6 +407,14 @@ jobs:
           path: dist
           key: release-dist-macos-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: release-dist-macos-${{ github.run_id }}-
+          fail-on-cache-miss: true
+      - name: Restore the Windows window exe from cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          enableCrossOsArchive: true
+          path: dist
+          key: release-dist-winshell-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: release-dist-winshell-${{ github.run_id }}-
           fail-on-cache-miss: true
       - name: gh CLI (preinstalled on hosted runners; otherwise kept in the runner tool cache)
         run: |
@@ -622,6 +670,12 @@ jobs:
           $up = "`$env:BOTHOUSE_VERSION = '$env:TAG'; & '$PWD\install.ps1'; & '$exe' --version | Select-String -SimpleMatch '$env:TAG' -Quiet | ForEach-Object { if (-not `$_) { throw 'not upgraded to $env:TAG' } }"
           python .github/release-check/windows_e2e.py --exe $exe --old --upgrade $up --out "$env:RUNNER_TEMP\e2e"
           exit $LASTEXITCODE
+      - name: install.ps1 put the app window next to bothouse.exe (#2453)
+        shell: pwsh
+        run: |
+          $w = "$HOME\.local\bin\BothouseWindow.exe"
+          if (-not (Test-Path -LiteralPath $w)) { throw "BothouseWindow.exe not installed next to bothouse.exe" }
+          Get-Item -LiteralPath $w | Format-List Name,Length
       - name: Keep logs and screenshots
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -631,7 +685,7 @@ jobs:
           if-no-files-found: ignore
 
   resume-pr-checks:
-    needs: [preempt, build, smoke-windows, publish, dsh-plugin, verify-windows]
+    needs: [preempt, build, smoke-windows, build-window, publish, dsh-plugin, verify-windows]
     if: always() && needs.preempt.outputs.runs != '' && needs.preempt.outputs.runs != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 5

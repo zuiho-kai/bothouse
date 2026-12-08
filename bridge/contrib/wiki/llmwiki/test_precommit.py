@@ -67,6 +67,33 @@ class T(unittest.TestCase):
         put(self.w, "log.md", "# log\n- 事实乙\n")
         self.assertNotEqual(self.commit().returncode, 0)
 
+    def test_new_orphan_page_refused(self):
+        """#2492: a page added without its README line poisoned every later ingest batch."""
+        put(self.w, "MEMORY.md", "- [infra](infra/README.md) — infra\n")
+        put(self.w, "infra/README.md", "# infra\n- [a](a.md) — a\n")
+        self.base()
+        put(self.w, "infra/b.md", PAGE)
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("infra/b.md: new page is not listed in infra/README.md", r.stderr)
+        put(self.w, "infra/README.md", "# infra\n- [a](a.md) — a\n- [b](b.md) — b\n")
+        r = self.commit()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_conflict_markers_refused(self):
+        self.base()
+        put(self.w, "infra/a.md", PAGE + "<<<<<<< ours\n- 事实丙\n=======\n- 事实丁\n>>>>>>> theirs\n")
+        r = self.commit()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("infra/a.md: unresolved conflict markers", r.stderr)
+
+    def test_old_orphan_does_not_block(self):
+        put(self.w, "infra/README.md", "# infra\n")
+        self.base()  # a.md is an orphan already in HEAD
+        put(self.w, "infra/a.md", PAGE + "- 事实丙\n")
+        r = self.commit()
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_log_bin_and_new_text_pass(self):
         self.base()
         put(self.w, "log.md", "")

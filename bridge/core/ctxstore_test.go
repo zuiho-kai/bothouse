@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-func TestHandoffIndexKeepsUserWordsAndStopAndStoresFull(t *testing.T) {
+func TestHandoffIndexKeepsDialogueAndStoresFull(t *testing.T) {
 	dir := t.TempDir()
 	at := time.Date(2026, 11, 4, 11, 0, 0, 0, time.Local)
 	h := &SessionHandoff{Path: "/x.jsonl", CompactSummary: strings.Repeat("摘要", 500), Tail: []HistoryEntry{
@@ -16,13 +16,16 @@ func TestHandoffIndexKeepsUserWordsAndStopAndStoresFull(t *testing.T) {
 	tasks := "#1008 注入目录化 · 总目标：首轮降到一千字 · 停点：进行中"
 	full := formatHandoff("old", "x", h, tasks)
 	cid := StashCtx(dir, full)
-	got := formatHandoffIndex("old", "x", h, tasks, "", cid)
+	got := formatHandoffIndex("old", "x", h, handoffIndexParts{Dialogue: handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens), Tasks: tasks}, cid)
 	for _, want := range []string{"先把注入改成目录", "好，我改了推送服务。", "#1008 注入目录化 · 停点：进行中", "[#" + cid + "]", handoffEnd} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("index missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "摘要摘要") || strings.Contains(got, "总目标：首轮") || strings.Contains(got, "长长长") {
+	if !strings.Contains(got, strings.Repeat("长", 800)) {
+		t.Fatalf("reply cut in the index:\n%s", got)
+	}
+	if strings.Contains(got, "摘要摘要") || strings.Contains(got, "总目标：首轮") {
 		t.Fatalf("index carries what the full handoff holds:\n%s", got)
 	}
 	if !strings.HasPrefix(got, handoffHead) {
@@ -34,8 +37,5 @@ func TestHandoffIndexKeepsUserWordsAndStopAndStoresFull(t *testing.T) {
 	}
 	if _, err := ReadCtx(dir, "zz"); err == nil {
 		t.Fatal("bad id must fail")
-	}
-	if len([]rune(got)) > 1000 {
-		t.Fatalf("index too long: %d", len([]rune(got)))
 	}
 }

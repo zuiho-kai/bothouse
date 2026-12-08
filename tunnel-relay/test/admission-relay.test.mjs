@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, sign } from "node:crypto";
+import { execFile } from "node:child_process";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import WebSocket from "ws";
 import { createAdmission } from "../src/admission.mjs";
 import { createRelay } from "../src/server.mjs";
@@ -80,18 +85,32 @@ test("the relay admits an authenticated known identity without its initial opera
   assert.deepEqual(replacement.reply, first.reply);
 });
 
-test("blocking a host denies key lookup and forwarding and disconnects it on heartbeat", { timeout: 5000 }, async (t) => {
-  const { admission, origin, endpoint } = await start(t, { heartbeatMs: 100 });
+test("the admin CLI blocks an online host until it is unblocked", { timeout: 5000 }, async (t) => {
+  const databasePath = join(tmpdir(), `relay-admin-live-${randomUUID()}.sqlite`);
+  const { origin, endpoint } = await start(t, { heartbeatMs: 100, policy: { databasePath } });
+  t.after(() => rmSync(databasePath, { force: true }));
+  const script = fileURLToPath(new URL("../src/admin.mjs", import.meta.url));
+  const run = promisify(execFile);
   const { ws, keys, reply } = await register(endpoint);
   assert.equal(reply.type, "ready");
+  async function changeBlock(command, blocked) {
+    const { stdout } = await run(process.execPath, [script, command, reply.hostId], {
+      timeout: 4000,
+      windowsHide: true,
+      env: { ...process.env, RELAY_DB: databasePath },
+    });
+    assert.deepEqual(JSON.parse(stdout), { host_id: reply.hostId, blocked });
+  }
   const closed = once(ws, "close");
-  admission.setBlocked(reply.hostId, true);
+  await changeBlock("block", true);
   await assertError(await fetch(`${origin}/h/${reply.hostId}/key`), 403, "host_blocked");
   await assertError(await visit(origin, reply.hostId, "{}"), 403, "host_blocked");
-  assert.equal((await closed)[0], 1008);
+  const [closeCode, reason] = await closed;
+  assert.equal(closeCode, 1008);
+  assert.equal(reason.toString(), "host_blocked");
   assert.deepEqual((await register(endpoint, { keys })).reply, { type: "reject", code: "host_blocked" });
 
-  admission.setBlocked(reply.hostId, false);
+  await changeBlock("unblock", false);
   assert.deepEqual((await register(endpoint, { keys })).reply, reply);
 });
 

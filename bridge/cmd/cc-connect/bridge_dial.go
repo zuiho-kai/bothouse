@@ -21,8 +21,8 @@ var bridgeDialNotice sync.Once
 // there and nothing listens on it: the bridge is restarting (a deploy, `daemon restart`), which
 // takes ten to twenty seconds here. The dial is tried again until the bridge is back or
 // bridgeDialWait has passed, so a command run during a restart is carried out instead of lost
-// (#1729: 11-16 21:23 a ws-forward, its report reject and the timer meant to retry it all failed
-// with 「connect: connection refused」 within eight seconds; 11-17 00:57 the same for a ws-forward
+// (#1729: 11-16 21:23 a forwarded message, its report reject and the timer meant to retry it all failed
+// with 「connect: connection refused」 within eight seconds; 11-17 00:57 the same for one
 // that carried the lead's decision to a workspace). Any other error is returned at once.
 func dialBridge(ctx context.Context, sock string) (net.Conn, error) {
 	deadline := time.Now().Add(bridgeDialWait)

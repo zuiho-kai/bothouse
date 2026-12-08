@@ -18,7 +18,7 @@ import (
 
 // Handback precheck (user 12-01 「做」: 「交回那一刻程序先检查格式、截图有没有、CI 绿没绿、产物在不在。
 // 不过的当场退回给干活的人，不叫醒验收的人。验收的人只看一件事：成品合不合你的原话。」).
-// Every workspace handback goes through WorkspaceExit (ws-up --report, POST /team/workspace/exit,
+// Every workspace handback goes through WorkspaceExit (th back, POST /team/workspace/exit,
 // DSH), so the check sits there, before the task's state moves: a failing report is refused with
 // the reason, the task stays in the workspace, and the lead is never woken for it. Format and
 // screenshot checks stay where they were (ReportPreflight, forwardWorkspaceExitKind); this adds the
@@ -31,6 +31,13 @@ var ErrWorkspaceExitPrecheck = errors.New("交回预检没过，没有交回，�
 // reportProductPathRe: a local path to a product file — an image, a video, audio, a document or an
 // archive (absolute or ~/). Source code is not a product and is not checked here.
 var reportProductPathRe = regexp.MustCompile(`(?i)(?:~/|/)[^\s"'` + "`" + `<>()（）「」，。；：、]*\.(?:png|jpe?g|gif|webp|svg|mp4|mov|webm|mkv|m4v|avi|mp3|wav|m4a|md|markdown|txt|pdf|html?|csv|docx?|xlsx?|pptx?|zip)`)
+
+// reportNameGoesOn: the text right after a matched path is still the file's name.
+var reportNameGoesOn = regexp.MustCompile(`^(?:\.?[A-Za-z0-9_-])`)
+
+// reportVentLine: a blocker line is the vent list's own text (team.VentReportLine); the program
+// writes it into the report, so a path in it is not a product.
+var reportVentLine = regexp.MustCompile(`^[\t ]*-[\t ]*卡点「`)
 
 // reportGoneWords: a line saying the file was removed on purpose; its path is not a product.
 var reportGoneWords = regexp.MustCompile(`(?i)删[了掉除]|删除|移除|清[理掉]了|deleted|removed|\brm\b`)
@@ -65,6 +72,9 @@ func missingReportProducts(body string, exists func(string) bool) []string {
 		if !pathStartsHere(body, m[0]) {
 			continue // part of a URL or a longer word
 		}
+		if reportNameGoesOn.MatchString(body[m[1]:]) {
+			continue // restart.md.before is not restart.md (#2522: a backup's name sent the report back)
+		}
 		quoted := false
 		for _, f := range fenced {
 			if m[0] >= f[0] && m[0] < f[1] {
@@ -80,7 +90,7 @@ func missingReportProducts(body string, exists func(string) bool) []string {
 		if le < 0 {
 			le = len(body) - m[1]
 		}
-		if reportGoneWords.MatchString(reportProductPathRe.ReplaceAllString(body[ls:m[1]+le], " ")) {
+		if reportVentLine.MatchString(body[ls:]) || reportGoneWords.MatchString(reportProductPathRe.ReplaceAllString(body[ls:m[1]+le], " ")) {
 			continue
 		}
 		raw := body[m[0]:m[1]]
@@ -152,8 +162,7 @@ var reportPRChecks = func(ctx context.Context, url string) ([]prCheck, error) {
 }
 
 // prCheckProblems: a red or still-running check on a pull request the report hands over. A failing
-// check the report names (it says why it is not this change's) passes, as board.py's
-// wait_report_pr_problem lets it. gh missing or the PR not found: logged, not blocked.
+// check the report names (it says why it is not this change's) passes. gh missing or the PR not found: logged, not blocked.
 func prCheckProblems(ctx context.Context, body string) []string {
 	var problems []string
 	for _, url := range reportPullRequests(body) {
@@ -184,8 +193,17 @@ func prCheckProblems(ctx context.Context, body string) []string {
 
 // reportPrecheckProblems is why a handback is refused before anyone is woken; nil: it goes on.
 // A report waiting outside (「等外部：」) is progress, not a product: its PR is watched while it waits
-// (board.py wait_report_pr_problem checks it at ws-up) and its products may not exist yet.
+// and its products may not exist yet.
 func reportPrecheckProblems(ctx context.Context, body string) []string {
+	if _, _, waiting := team.WaitExternalOf(body); waiting {
+		return nil
+	}
+	return append(ReportProductProblems(body), prCheckProblems(ctx, body)...)
+}
+
+// ReportProductProblems: the products a report names that are not on disk. `report check` lists them
+// with the draft's other problems, so a report does not pass there only to be refused here (#2522).
+func ReportProductProblems(body string) []string {
 	if _, _, waiting := team.WaitExternalOf(body); waiting {
 		return nil
 	}
@@ -193,5 +211,5 @@ func reportPrecheckProblems(ctx context.Context, body string) []string {
 	for _, p := range missingReportProducts(body, team.LocalFileExists) {
 		problems = append(problems, "汇报里写的 "+p+" 不在这台机器上：写错了路径就改对，还没生成就做出来再交")
 	}
-	return append(problems, prCheckProblems(ctx, body)...)
+	return problems
 }

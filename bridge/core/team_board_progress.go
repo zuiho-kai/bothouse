@@ -12,7 +12,7 @@ import (
 )
 
 // #208: the watch renews a workspace every ten minutes when it sees progress, but the board row
-// kept the time of the last hand edit (or of the last ws-up report), so a workspace that worked
+// kept the time of the last hand edit (or of the last th back report), so a workspace that worked
 // for hours showed 「上次进展 3 小时前」 on the table and then 卡住 (1h) / 搁置 (24h) on live work.
 // Every renewal now writes the row's 最后活动时间 (progress_at, the field board.py progress and
 // _touch_progress already maintain) and the latest tool step of that workspace.

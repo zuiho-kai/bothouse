@@ -119,6 +119,7 @@ type Platform struct {
 	threadOps                  discordThreadOps // tests only; nil = the live session
 	respondToAtEveryoneAndHere bool
 	proxyURL                   *url.URL
+	restTransport              *http.Transport // this bot's own REST connection (rest_transport.go)
 	handler                    core.MessageHandler
 	identityMu                 sync.RWMutex // guards botID/appID (identity.go)
 	botID                      string
@@ -702,6 +703,7 @@ func (p *Platform) RegisterCommands(commands []core.BotCommandInfo) error {
 	// is DM-only, so an instance never shows commands in servers it ignores.
 	guilds := p.commandGuilds()
 	scopes := append(append([]string{}, guilds...), "")
+	var errs []error
 	for _, guildID := range scopes {
 		if guildID == "" {
 			contexts := []discordgo.InteractionContextType{discordgo.InteractionContextBotDM}
@@ -716,14 +718,16 @@ func (p *Platform) RegisterCommands(commands []core.BotCommandInfo) error {
 		if err != nil {
 			slog.Error("discord: failed to register slash commands — "+
 				"make sure the bot was invited with BOTH 'bot' AND 'applications.commands' OAuth2 scopes. "+
-				"Re-invite URL: "+core.DiscordInviteURL(p.selfAppID(), p.guildID),
-				"error", err, "guild_id", guildID)
-			return fmt.Errorf("discord: register slash commands (guild_id=%q): %w", guildID, err)
+				"Re-invite URL: "+core.DiscordInviteURL(p.selfAppID(), guildID),
+				"error", err, "guild_id", guildID, "bot", p.selfID())
+			// One server failing must not keep commands out of the others.
+			errs = append(errs, fmt.Errorf("discord: register slash commands (guild_id=%q): %w", guildID, err))
+			continue
 		}
-		slog.Info("discord: registered slash commands", "count", len(registered), "guild_id", guildID)
+		slog.Info("discord: registered slash commands", "count", len(registered), "guild_id", guildID, "bot", p.selfID())
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 // SetLifecycleHandler registers a handler that will be notified when the
@@ -770,9 +774,11 @@ func (p *Platform) buildSession() (*discordgo.Session, error) {
 	if err != nil {
 		return nil, fmt.Errorf("discord: create session: %w", err)
 	}
-	var base http.RoundTripper = http.DefaultTransport
+	if p.restTransport == nil {
+		p.restTransport = newRESTTransport(p.proxyURL)
+	}
+	var base http.RoundTripper = &stallRetryTransport{base: p.restTransport}
 	if p.proxyURL != nil {
-		base = &http.Transport{Proxy: http.ProxyURL(p.proxyURL)}
 		session.Dialer = &websocket.Dialer{Proxy: http.ProxyURL(p.proxyURL)}
 		slog.Info("discord: using proxy", "proxy", p.proxyURL.Host)
 	}
@@ -1512,6 +1518,7 @@ func (p *Platform) SendImage(ctx context.Context, rctx any, img core.ImageAttach
 		p.noteInteractionSent(rc, sent)
 		return nil
 	case replyContext:
+		rc = p.redirectNotice(rc) // maomao fork: a notice's attachments go with it to the log channel
 		sent, err := p.session.ChannelMessageSendComplex(rc.targetChannelID(), &discordgo.MessageSend{
 			Files: []*discordgo.File{newFile()},
 		})
@@ -1566,6 +1573,7 @@ func (p *Platform) SendFile(ctx context.Context, rctx any, file core.FileAttachm
 		p.noteInteractionSent(rc, sent)
 		return nil
 	case replyContext:
+		rc = p.redirectNotice(rc) // maomao fork: a notice's attachments go with it to the log channel
 		sent, err := p.session.ChannelMessageSendComplex(rc.targetChannelID(), &discordgo.MessageSend{
 			Files: []*discordgo.File{newFile()},
 		})

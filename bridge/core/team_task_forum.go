@@ -618,7 +618,7 @@ func taskForumQuestion(it teamTaskBoardItem, fallback string) string {
 		return it.askText // the one stored copy, whole (board.py ask_save)
 	}
 	for _, q := range []string{it.PauseWhy, taskForumHumanStatus(it, "")} {
-		// The 「等待用户答复」 head alone is no question (ws-up --ask writes the question after it).
+		// The 「等待用户答复」 head alone is no question (th ask writes the question after it).
 		if q = strings.TrimSpace(teamTaskBoardWaitTag.ReplaceAllString(boardLabel(q), "")); q != "" && q != "-" {
 			return q
 		}
@@ -678,53 +678,67 @@ func (e *Engine) syncTaskForum() {
 	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
 		done[it.ID] = it // the last record of an id wins (a reopened then closed item)
 	}
+	// One item at a time under the lock, not the whole board: each item may wait on Discord (up
+	// to 30 s, taskForumApplyLocked), and a held report's release takes the same lock in
+	// taskForumDestination. Holding it for the whole pass made the lead's pass wait 57-150 s
+	// before the report reached the chat (#2474: #2455 #2465 #2469 on 12-07).
 	t := e.taskForumRT()
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	s := e.taskForumLoadLocked()
-	changed := false
+	locked := func(step func(s *taskForumState) bool) {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if step(e.taskForumLoadLocked()) {
+			e.taskForumSaveLocked()
+		}
+	}
 	seen := map[string]bool{}
 	for _, it := range open {
 		if !taskForumWant(it) {
 			continue
 		}
-		key := strconv.Itoa(it.ID)
-		seen[key] = true
+		seen[strconv.Itoa(it.ID)] = true
 		tag, sentence := taskForumTagOf(it, now)
-		if updated, _ := e.taskForumApplyLocked(s, it, tag, sentence, now); updated {
-			changed = true
-		}
+		locked(func(s *taskForumState) bool {
+			updated, _ := e.taskForumApplyLocked(s, it, tag, sentence, now)
+			return updated
+		})
 	}
-	for key, ps := range s.Posts {
-		if seen[key] {
-			continue
+	var gone []string
+	locked(func(s *taskForumState) bool {
+		for key, ps := range s.Posts {
+			if _, ok := done[atoiOr0(key)]; ok && !seen[key] && (ps.Tag != TaskForumTagDone || !ps.Archived) {
+				gone = append(gone, key)
+			}
 		}
-		id, _ := strconv.Atoi(key)
-		it, ok := done[id]
-		if !ok {
-			// Off the board without a done record (board unadd, test cleanup): leave the post as it is.
-			continue
-		}
-		if ps.Tag != TaskForumTagDone {
-			updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, "已完成", now)
-			if updated {
+		return false
+	})
+	for _, key := range gone {
+		it := done[atoiOr0(key)]
+		locked(func(s *taskForumState) bool {
+			ps := s.Posts[key]
+			if ps == nil {
+				return false
+			}
+			changed := false
+			if ps.Tag != TaskForumTagDone {
+				updated, ok := e.taskForumApplyLocked(s, it, TaskForumTagDone, "已完成", now)
+				changed = updated
+				if ps = s.Posts[key]; !ok || ps == nil || ps.Tag != TaskForumTagDone {
+					return changed
+				}
+			}
+			// Archived as soon as it is done (用户「完成就归档」); a reopened item is unarchived by
+			// taskForumApplyLocked when it is back on the board.
+			if !ps.Archived && e.taskForumArchiveLocked(s, it, ps, now) {
 				changed = true
 			}
-			if ps = s.Posts[key]; !ok || ps == nil || ps.Tag != TaskForumTagDone {
-				continue
-			}
-		}
-		// Archived as soon as it is done (用户「完成就归档」); a reopened item is unarchived by
-		// taskForumApplyLocked when it is back on the board.
-		if !ps.Archived {
-			if e.taskForumArchiveLocked(s, it, ps, now) {
-				changed = true
-			}
-		}
+			return changed
+		})
 	}
-	if changed {
-		e.taskForumSaveLocked()
-	}
+}
+
+func atoiOr0(s string) int {
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 // Resolve current category before using a cached forum; a source channel may
@@ -1068,10 +1082,10 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			user = e.taskForumWaitingUser(plat, chat, it.Dispatcher)
 		}
 		// Only a question the item itself carries mentions the user; a waiting move without one
-		// (an old ws-up --ask wrote no question) posts its line unmentioned.
+		// (an old row with no question) posts its line unmentioned.
 		waitingNow := tag != ps.Tag && tag == TaskForumTagWaiting && user != "" && taskForumQuestion(it, "") != ""
 		if waitingNow && it.askText != "" && e.taskForumCallInChat(ctx, p, chat, user, it) {
-			// The whole question is already in the chat channel (ws-forward --ask-user) and the
+			// The whole question is already in the chat channel (th ask) and the
 			// user answers it there, so that is where they are called; the post only records it
 			// (#1732, user 11-17 「我不想在帖子那边回，我想聊天这边统一处理」).
 			err = poster.PostTaskNode(ctx, ps.Thread, node)
@@ -1080,7 +1094,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 		} else if lead := watchOwnerID(it.Dispatcher); canMention && tag != ps.Tag && tag == TaskForumTagPaused &&
 			it.waitsOn(teamWaitLead) && e.watchOwnerIsPerson(plat, chat, lead) {
 			// Waits on the dispatcher: a person who dispatched is called here; a role dispatcher
-			// already has the question in its chat channel (ws-up --ask, #1728) and is only named.
+			// already has the question in its chat channel (th ask, #1728) and is only named.
 			err = notifier.PostTaskUserNode(ctx, ps.Thread, node, lead)
 		} else {
 			err = poster.PostTaskNode(ctx, ps.Thread, node)
@@ -1451,6 +1465,15 @@ func (e *Engine) taskForumDestination(ctx context.Context, it teamTaskBoardItem)
 	if !e.taskForumEnabled() || !taskForumWant(it) || ctx.Err() != nil {
 		return nil
 	}
+	// A post already open and live is all a release needs: read where it is as last saved and
+	// leave the card to the next board pass. Taking the lock here waited for a board pass busy on
+	// other items' Discord calls, 57-150 s between the lead's pass and the report in the chat
+	// (#2474: #2455 #2465 #2469 on 12-07).
+	if ps := e.taskForumReadSaved().Posts[strconv.Itoa(it.ID)]; ps != nil && ps.Thread != "" && !ps.Archived && ps.GaveUpAt.IsZero() {
+		if _, _, ok := e.taskForumPosterOf(ps); ok {
+			return ps
+		}
+	}
 	it = placeTeamTaskBoard(e.teamTaskBoardPlacer(), []teamTaskBoardItem{it})[0]
 	rt := e.taskForumRT()
 	rt.mu.Lock()
@@ -1527,7 +1550,11 @@ func (e *Engine) taskForumExitText(ctx context.Context, p Platform, session stri
 	if ask {
 		return link, rc
 	}
-	e.taskForumRememberResult(hid, headline)
+	// In the background: it takes the lock a board pass holds while it fetches channel history
+	// for every card, and the report must not wait for that (#2474, goroutine dump 12-07 16:06:
+	// the release sat in this call while the pass read history for #2167's card). The next pass
+	// puts the result on the card either way.
+	go e.taskForumRememberResult(hid, headline)
 	return headline + "\n\n" + link, rc
 }
 

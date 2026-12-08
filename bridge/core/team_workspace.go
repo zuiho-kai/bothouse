@@ -9,12 +9,13 @@ package core
 //
 // Source: user 2026-10-24 00:50「默认给我们频道建立工作区1，我们预期是一个频道管理全部工作……
 // 如果工作区1频道繁忙的话，在聊天的频道会新建工作区n+1去分配工作……这个由工作角色或者主角色决定」;
-// 00:52「做成产品功能」. Ported from the operator script ws-handoff (contrib/lead/ws-handoff).
+// 00:52「做成产品功能」.
 //
 // The parent → workspaces relation lives in <data_dir>/team_workspaces.json so any
 // project of the process can answer WorkspaceParent.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -131,7 +132,7 @@ const (
 	teamWorkspaceBarePlat = "discord"
 )
 
-// 「工作区」 without a number is the name the old ws-handoff script used. Workspaces are one
+// 「工作区」 without a number is a name used before they were numbered. Workspaces are one
 // shared pool per server/category, numbered 「工作区1..n」 with unique numbers; any chat channel
 // of the category uses the first free one and the pool grows by the lowest free 「工作区n」 (#2269). The chat
 // channel that handed off to a workspace last owns its record, so asks and reports go back to
@@ -167,7 +168,7 @@ type TeamWorkspace struct {
 	// and before every claim, create or pool listing on the platform (retryTeamWorkspaceReleases).
 	ReleasePending bool `json:"release_pending,omitempty"`
 	// FreeAtTurnEnd: its last task in work was paused by a park that left the turn running there
-	// (ws-up --ask from that turn); the workspace is given back when the turn ends
+	// (th ask from that turn); the workspace is given back when the turn ends
 	// (freeParkedWorkspace), or by the hourly reconcile when a restart ended the turn first.
 	FreeAtTurnEnd bool `json:"free_at_turn_end,omitempty"`
 	// Park: the pending release comes from ParkTeamWorkspace (its tasks were paused, not
@@ -214,14 +215,16 @@ type teamWorkspaceState struct {
 	Handoffs map[string][]TeamHandoff `json:"handoffs,omitempty"`
 	// Version of the record format: 1 = single owner (a Parents record means the chat owns the
 	// workspace now). 0 = written before; migrated on load (teamWorkspaceMigrateOwners).
-	Version       int                      `json:"version,omitempty"`
+	Version int `json:"version,omitempty"`
+	// Rev counts the saves, so overlapped processes (handover.go) tell newer from older.
+	Rev           int64                    `json:"rev,omitempty"`
 	ScriptWatches map[string][]TeamHandoff `json:"script_watches,omitempty"`
 	// Tasks: task-board id → the task's state record (#699, team_task_state.go). Kept in this
 	// file so a claim or a park changes a task's state and its workspace records in one write.
 	Tasks map[int]TeamTask `json:"tasks,omitempty"`
 }
 
-const teamWorkspaceStateVersion = 3
+const teamWorkspaceStateVersion = 4
 
 // teamWorkspaceMigrateStrayParents drops ownership records held by a channel no handoff ever
 // came from. A Parents key is written by a claim, so it should always be a chat that handed
@@ -268,7 +271,24 @@ func teamWorkspaceMigrateOwners(st *teamWorkspaceState) bool {
 	if st.Version < 3 {
 		changed = teamWorkspaceMigrateStrayParents(st) || changed
 	}
+	if st.Version < 4 {
+		changed = teamWorkspaceMigrateHandoffOwners(st) || changed
+	}
 	st.Version = teamWorkspaceStateVersion
+	return changed
+}
+
+// teamWorkspaceMigrateHandoffOwners names the owner of each unfinished handoff claimed without
+// one: the primary role at the claim, which is its Sender (ClaimTeamWorkspaceTask).
+func teamWorkspaceMigrateHandoffOwners(st *teamWorkspaceState) bool {
+	changed := false
+	for _, list := range st.Handoffs {
+		for i := range list {
+			if h := &list[i]; h.Closed.IsZero() && h.Owner == "" && h.Sender != "" {
+				h.Owner, changed = h.Sender, true
+			}
+		}
+	}
 	return changed
 }
 
@@ -355,7 +375,7 @@ type TeamHandoff struct {
 	// before the watch existed). Renewed: renewals given for progress. Nudged: the nudge was
 	// sent. ParkFails: parks that failed at the check time (retried, then reported).
 	Idle   watchIdleState `json:"idle,omitzero"`
-	Sender string         `json:"sender,omitempty"` // d10 caller project
+	Sender string         `json:"sender,omitempty"` // caller project
 	Board  int            `json:"board,omitempty"`  // task-board item watched at turn completion
 	Owner  string         `json:"owner,omitempty"`
 	Title  string         `json:"title,omitempty"`
@@ -374,6 +394,9 @@ type TeamHandoff struct {
 	// #699 design §4: the channel-history read and its ReadFails retry are gone; progress is the
 	// turn fact and the journal, which cannot fail to read.
 	Since time.Time `json:"since,omitzero"`
+	// CheckEvery: the check time the workspace estimated for this task, held
+	// between the watch bounds (checkAfter); zero: the global check time.
+	CheckEvery time.Duration `json:"check_every,omitempty"`
 }
 
 // teamHandoffOpen: the handoff is in work (neither closed nor paused).
@@ -410,9 +433,40 @@ func newTeamWorkspaces() *teamWorkspaces {
 // failed write never leaves in memory what the file does not hold, and never makes the next
 // read go back to a disk that may not read (#715 review of #1632).
 var teamWorkspaceStore struct {
-	mu        sync.Mutex
+	mu        teamWorkspaceMutex
 	cache     map[string]*teamWorkspaceState // path → state
 	committed map[string][]byte              // path → bytes of the cached state on disk
+	stamp     map[string]os.FileInfo         // path → the file as last looked at (nil: look again)
+}
+
+// teamWorkspaceMutex takes up, at each Lock, what another process saved meanwhile. After a restart
+// the retiring processes and the new one all write this file; each wrote its own cached copy
+// back whole and dropped the others' claims, pauses and owners (#2536, 12-07 20:46).
+type teamWorkspaceMutex struct{ sync.Mutex }
+
+func (m *teamWorkspaceMutex) Lock() {
+	m.Mutex.Lock()
+	for path, cur := range teamWorkspaceStore.cache {
+		fi, err := os.Stat(path)
+		if err != nil {
+			continue
+		}
+		if old := teamWorkspaceStore.stamp[path]; old != nil && os.SameFile(old, fi) && old.ModTime().Equal(fi.ModTime()) && old.Size() == fi.Size() {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		teamWorkspaceStore.stamp[path] = fi
+		if bytes.Equal(raw, teamWorkspaceStore.committed[path]) {
+			continue
+		}
+		// An older save (or one by a version without Rev) does not replace what is known here.
+		if st, _, err := parseTeamWorkspaceState(raw); err == nil && st.Rev >= cur.Rev {
+			teamWorkspaceStore.cache[path], teamWorkspaceStore.committed[path] = st, raw
+		}
+	}
 }
 
 func teamWorkspacePath(dataDir string) string {
@@ -440,7 +494,7 @@ func loadTeamWorkspacesLocked(path string) (*teamWorkspaceState, error) {
 	}
 	teamWorkspaceCacheLocked(path, st, raw)
 	if migrated {
-		slog.Info("team workspace: state upgraded to single owner; finished workspaces are free", "path", path)
+		slog.Info("team workspace: state upgraded", "path", path, "version", st.Version)
 		if err := saveTeamWorkspacesLocked(path, st); err != nil {
 			slog.Warn("team workspace: save upgraded state", "path", path, "error", err)
 			// The save put the cache back to the file as read; use that.
@@ -472,6 +526,10 @@ func teamWorkspaceCacheLocked(path string, st *teamWorkspaceState, raw []byte) {
 		teamWorkspaceStore.cache = map[string]*teamWorkspaceState{}
 		teamWorkspaceStore.committed = map[string][]byte{}
 	}
+	if teamWorkspaceStore.stamp == nil {
+		teamWorkspaceStore.stamp = map[string]os.FileInfo{}
+	}
+	delete(teamWorkspaceStore.stamp, path)
 	teamWorkspaceStore.cache[path] = st
 	teamWorkspaceStore.committed[path] = raw
 }
@@ -481,6 +539,10 @@ func teamWorkspaceCacheLocked(path string, st *teamWorkspaceState, raw []byte) {
 // records and task states alike). On failure the file is unchanged and the cache is put back to
 // it, dropping the caller's in-memory changes; the caller returns the error.
 func saveTeamWorkspacesLocked(path string, st *teamWorkspaceState) error {
+	if cur := teamWorkspaceStore.cache[path]; cur != nil && cur.Rev > st.Rev {
+		st.Rev = cur.Rev
+	}
+	st.Rev++
 	out, err := json.MarshalIndent(st, "", "  ")
 	if err == nil {
 		if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
@@ -527,25 +589,15 @@ func teamChannelID(chatKey string) string {
 	return id
 }
 
-// WorkspaceParent returns the chat channel a workspace channel belongs to. channelID may be
-// a bare Discord channel ID or a session key ("discord:<id>[:user]"); parentID has the same
-// form as the input (bare ID in, bare ID out). ok is false for channels that are not a
-// recorded workspace. Used by the unified exit (team mode C).
-func (e *Engine) WorkspaceParent(channelID string) (parentID string, ok bool) {
-	if e == nil || e.dataDir == "" || channelID == "" {
+// workspaceParentLocked returns the canonical parent chat key for key when st
+// records it as a child workspace, ignoring parents that are themselves workspaces.
+func workspaceParentLocked(st *teamWorkspaceState, key string) (string, bool) {
+	if st == nil || key == "" {
 		return "", false
 	}
-	key := teamChatKey(channelID)
-	path := teamWorkspacePath(e.dataDir)
-	teamWorkspaceStore.mu.Lock()
-	defer teamWorkspaceStore.mu.Unlock()
-	st, err := loadTeamWorkspacesLocked(path)
-	if err != nil {
-		slog.Error("team workspace: state unreadable; owner unknown", "channel", key, "error", err)
-		return "", false
-	}
-	plat, _, _ := strings.Cut(key, ":")
-	id := teamChannelID(key)
+	normKey := teamChatKey(key)
+	plat, _, _ := strings.Cut(normKey, ":")
+	id := teamChannelID(normKey)
 	workspaces := workspaceChannelKeysLocked(st)
 	for parent, list := range st.Parents {
 		if p, _, _ := strings.Cut(parent, ":"); p != plat {
@@ -557,14 +609,37 @@ func (e *Engine) WorkspaceParent(channelID string) (parentID string, ok bool) {
 		}
 		for _, w := range list {
 			if w.ID == id {
-				if strings.Contains(channelID, ":") {
-					return parent, true
-				}
-				return teamChannelID(parent), true
+				return parent, true
 			}
 		}
 	}
 	return "", false
+}
+
+// WorkspaceParent returns the chat channel a workspace channel belongs to. channelID may be
+// a bare Discord channel ID or a session key ("discord:<id>[:user]"); parentID has the same
+// form as the input (bare ID in, bare ID out). ok is false for channels that are not a
+// recorded workspace. Used by the unified exit (team mode C).
+func (e *Engine) WorkspaceParent(channelID string) (parentID string, ok bool) {
+	if e == nil || e.dataDir == "" || channelID == "" {
+		return "", false
+	}
+	path := teamWorkspacePath(e.dataDir)
+	teamWorkspaceStore.mu.Lock()
+	defer teamWorkspaceStore.mu.Unlock()
+	st, err := loadTeamWorkspacesLocked(path)
+	if err != nil {
+		slog.Error("team workspace: state unreadable; owner unknown", "channel", teamChatKey(channelID), "error", err)
+		return "", false
+	}
+	parent, found := workspaceParentLocked(st, channelID)
+	if !found {
+		return "", false
+	}
+	if strings.Contains(channelID, ":") {
+		return parent, true
+	}
+	return teamChannelID(parent), true
 }
 
 // workspaceChannelKeysLocked returns every channel key the state knows as a workspace: a handoff
@@ -1187,7 +1262,7 @@ func teamWorkspacePlan(path, chat string, self TeamChannel, guild []TeamChannel,
 		list = append(list, w)
 	}
 	// Take the lowest free 「工作区n」 of this chat channel (released by it after its last task,
-	// or never handed off yet, e.g. made by ws-handoff) before creating one: when this chat has
+	// or never handed off yet, e.g. made by th give) before creating one: when this chat has
 	// none, or when it asks for the next one. A workspace another chat channel owns is skipped,
 	// and so is one the platform keeps for another chat or lists with tasks in progress.
 	if len(list) == 0 || next {
@@ -1453,6 +1528,16 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 		}
 	}
 	platform, _, _ := strings.Cut(chat, ":")
+	if taskOwner == "" {
+		// Recorded, not left to mean "the primary role": a later role switch would move the task to
+		// the new lead, and the role working it could not hand it back (#2516, 12-07 20:38).
+		taskOwner = e.name
+		if m, ok := e.lookupReadyPlatform(platform).(SelfMentioner); ok {
+			if id := watchOwnerID(m.SelfMention()); id != "" {
+				taskOwner = id
+			}
+		}
+	}
 	if wait := worker.capacityWait(worker.admissionQuotaScope(worker.agent, chat, platform+":"+wsID)); wait > 0 {
 		slog.Warn("team workspace claim: project model cooling, task not handed off",
 			"chat", chat, "workspace", wsID, "project", worker.name, "cooling_for", wait)
@@ -1541,7 +1626,7 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 		w.Name = name
 	}
 	if w.Name == "" {
-		// Not recorded and not given (ws-handoff passes only the id): the listing fetched above
+		// Not recorded and not given (th give passes only the id): the listing fetched above
 		// names it. #1729: the claim API used to build the whole pool for this one name — a second
 		// guild listing with its migrations under the workspace lock on every claim, and a claim
 		// refused as 「"" is not a 工作区n channel」 whenever that listing failed.
@@ -1813,7 +1898,6 @@ func (e *Engine) releaseTeamWorkspace(sessionKey string, lastActive time.Time, k
 	}
 	if !platformReleases {
 		slog.Info("team workspace: released after its last task", "workspace", key, "owner", owner)
-		e.drainTeamWorkspaceQueue(owner)
 		// Moving it to the workspace category is cosmetic: off the reset path, and a failure only
 		// logs. A platform that releases itself shelves once its release succeeded.
 		if _, ok := e.platformForName(plat).(TeamWorkspaceShelver); ok {
@@ -1911,7 +1995,7 @@ func (e *Engine) ParkTeamWorkspaceFor(workspace, chat string, before time.Time) 
 // claim can take the workspace between "freed" and "stopped".
 //
 // stop says who pauses: anyone outside the workspace's own turn (the user's board pause, the
-// watch) stops it; the turn pausing itself (ws-up --ask, a board pause typed inside the
+// watch) stops it; the turn pausing itself (th ask, a board pause typed inside the
 // workspace) does not, its reply is the [ask] that ends it. The watch is outside the turn but
 // parked with stop=false (team_watch.go:174 before #699), so on 11-11 15:42 the paused #677 kept
 // running in 工作区3 while the queue drain handed #679 to the same workspace (15:52).
@@ -2025,12 +2109,12 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 	}
 	now := time.Now()
 	st.Handoffs[key][pick].Parked = now
-	// #1729: a park that does not stop the turn (ws-up --ask run by the workspace's own turn) while
+	// #1729: a park that does not stop the turn (th ask run by the workspace's own turn) while
 	// a turn still runs there only pauses the task now; the workspace is given back when that turn
 	// ends (freeParkedWorkspace, the same moment a handback frees it). Freeing it here reset the
 	// session of the turn that was running the command: the close waited two minutes for that turn
 	// under teamWorkspaceOpMu, so every workspace list, claim and park on the bridge waited too
-	// (11-17 00:40 and 00:52: 「slow agent session close elapsed=2m0s」, ws-forward and ws-handoff
+	// (11-17 00:40 and 00:52: 「slow agent session close elapsed=2m0s」, later hand-offs
 	// failed with 「workspace list … context deadline exceeded」), the work the turn went on doing
 	// was cut off, and the workspace was in the pool with a turn still running in it.
 	if later {
@@ -2160,12 +2244,10 @@ func (e *Engine) freeParkedWorkspace(key string) bool {
 }
 
 // afterWorkspaceGivenBack runs once workspace key has left its owner chat with its sessions
-// reset: the chat's queued handoffs may take a workspace, and the platform is told (release where
-// it records the owner, else the move into the workspace category). Caller holds teamWorkspaceOpMu.
+// reset: the platform is told (release where it records the owner, else the move into the workspace category). Caller holds teamWorkspaceOpMu.
 func (e *Engine) afterWorkspaceGivenBack(key, owner string, platformReleases bool) {
 	plat, _, _ := strings.Cut(key, ":")
 	wsID := teamChannelID(key)
-	e.drainTeamWorkspaceQueue(owner)
 	if platformReleases {
 		go func() {
 			teamWorkspaceOpMu.Lock()

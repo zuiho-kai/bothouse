@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -745,5 +747,50 @@ func TestDSHProxyEmbeddedPageCookieAndAssets(t *testing.T) {
 	}
 	if status, _ := request("GET", "/dsh/collab/app.js", bare, "cross-site", panel.URL+"/dsh/", "no-cors"); status != http.StatusForbidden {
 		t.Errorf("cross-site asset: %d", status)
+	}
+}
+
+// #2453: with no dsh web but a running standalone channel page, /dsh/ reaches the page, which
+// refuses any Origin/Sec-Fetch-Site from another origin and any Host but its own loopback address.
+func TestDSHProxyFallsBackToStandaloneChannelPage(t *testing.T) {
+	var seen atomic.Value
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen.Store(r.Header.Get("Origin") + "|" + r.Header.Get("Sec-Fetch-Site") + "|" + r.Header.Get("Cookie"))
+		if r.URL.Path == "/" {
+			http.Redirect(w, r, "/collab", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "page:"+r.URL.Path)
+	}))
+	t.Cleanup(page.Close)
+	panel := setupDSHProxyTest(t, nil, "secret")
+	t.Setenv("CONEST_COLLAB_DATA", t.TempDir())
+	port := page.Listener.Addr().(*net.TCPAddr).Port
+	b, _ := json.Marshal(ChannelPage{PID: os.Getpid(), Port: port, URL: fmt.Sprintf("http://127.0.0.1:%d/collab", port)})
+	if err := os.WriteFile(channelPagePath(channelPageState), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := dshSignIn(t, panel, "secret")
+	req, _ := http.NewRequest(http.MethodGet, panel.URL+"/dsh/collab/devices", nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK || string(body) != "page:/collab/devices" {
+		t.Fatalf("status %d body %q", res.StatusCode, body)
+	}
+	if got := seen.Load().(string); got != "||" {
+		t.Fatalf("page saw Origin|Sec-Fetch-Site|Cookie = %q, want none", got)
+	}
+	res, err = c.Get(panel.URL + "/dsh/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if loc := res.Header.Get("Location"); loc != "/dsh/collab" {
+		t.Fatalf("redirect Location = %q, want /dsh/collab", loc)
 	}
 }

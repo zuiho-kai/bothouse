@@ -23,8 +23,7 @@ const (
 	// boardAutostartStepRunes: the step on the board row. Source: 沿用 teamTaskBoardReasonRunes
 	// (the board's own cap for a row's free text).
 	boardAutostartStepRunes = teamTaskBoardReasonRunes
-	// boardHandedOff: the status ws-handoff writes when it hands a task to a workspace
-	// (contrib/lead/ws-handoff board.update / board.add "已交接").
+	// boardHandedOff: the status th writes when it hands a task to a workspace (contrib/lead/th).
 	boardHandedOff = "已交接"
 	// boardStartedNoStep: what the watch writes for a started turn with no tool step yet.
 	boardStartedNoStep = "在做：" + boardNoStep
@@ -45,6 +44,9 @@ func (w *handoffWatch) autostartLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+		if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+			continue
 		}
 		w.markStartedHandoffs(w.now(), tried)
 	}

@@ -22,14 +22,22 @@ export class CliInstall {
    */
   constructor({ api, agentType = cli => cli, hint = () => undefined, onDone = () => {}, logger, pollMs = 2000, giveUpMs = 12 * 60_000, now = Date.now } = {}) {
     Object.assign(this, { api, agentType, hint, onDone, logger, pollMs, giveUpMs, now });
-    this.watching = new Set();
+    this.watching = new Map();
   }
 
   async ask(cli, method, body) {
     const t = this.agentType(cli) ?? cli;
     const what = 'setup/cli/install' + (method === 'GET' ? `?agent_type=${encodeURIComponent(t)}` : '');
     const r = await this.api(method, what, body === undefined ? undefined : { agent_type: t });
-    if (r?.ok && r.data) return pageView(cli, r.data);
+    const watch = method === 'GET' ? this.watching.get(cli) : undefined;
+    if (r?.ok && r.data) {
+      const view = pageView(cli, r.data);
+      if (watch && view.state === 'running') watch.progress = view;
+      return view;
+    }
+    // A missed status check says nothing about an install the bridge already started.
+    const retryableStatus = r?.status === 408 || r?.status === 429 || r?.status >= 500;
+    if (watch && this.now() < watch.until && (!r || retryableStatus)) return watch.progress;
     const v = pageView(cli, undefined);
     return { ...v, ...(r ? { error: '安装服务没有答复（HTTP ' + r.status + '）' } : {}), typed: this.hint(cli) || undefined };
   }
@@ -40,19 +48,19 @@ export class CliInstall {
   async start(cli) {
     const v = await this.ask(cli, 'POST', {});
     this.logger?.info?.('conest-collab: install %s asked of the bridge: %s%s', cli, v.state, v.error ? ` (${v.error})` : '');
-    if (v.state === 'running') this.watch(cli);
+    if (v.state === 'running') this.watch(cli, v);
     else if (v.state !== 'none') this.finish(cli, v);
     return v;
   }
 
   /** Look until it ends, whether or not the page does, so the new CLI joins as a member. */
-  watch(cli) {
+  watch(cli, progress) {
     if (this.watching.has(cli)) return;
-    this.watching.add(cli);
-    const until = this.now() + this.giveUpMs;
+    const watch = { progress, until: this.now() + this.giveUpMs };
+    this.watching.set(cli, watch);
     const tick = async () => {
       const v = await this.view(cli).catch(() => undefined);
-      if (v?.state === 'running' && this.now() < until) return schedule();
+      if ((!v || v.state === 'running') && this.now() < watch.until) return schedule();
       this.watching.delete(cli);
       if (v && v.state !== 'running') this.finish(cli, v);
     };

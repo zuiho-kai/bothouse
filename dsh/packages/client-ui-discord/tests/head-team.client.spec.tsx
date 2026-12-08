@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// #125: teammates in the title bar with a busy/idle dot, from this channel's state only.
+// #125 & #2461: topbar avatar pill is the single home for channel busy state and primary role (★).
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
@@ -30,37 +30,43 @@ function props(state: ChannelSnapshot): ChannelsPageProps {
 }
 const team = () => screen.getByRole('group', { name: zh.headTeam })
 
-it('derives busy/idle/error/offline from this channel only, without the lead or humans', () => {
+it('derives busy/idle/error/offline from this channel only, placing lead first and excluding humans', () => {
   const rooms = new Set([1, 2])
   const got = headTeam(members, 'lead', [task(7, 'a'), task(9, 'a', { paused_at: 5 }), task(8, 'b', { room_id: 9 })], { 2: ['b'] }, rooms)
-  expect(got.map(m => [m.member.id, m.state, m.task?.id, m.replying])).toEqual([
-    ['a', 'busy', 7, false], ['b', 'busy', undefined, true], ['c', 'error', undefined, false], ['d', 'offline', undefined, false],
+  expect(got.map(m => [m.member.id, m.isLead, m.state, m.task?.id, m.replying])).toEqual([
+    ['lead', true, 'idle', undefined, false],
+    ['a', false, 'busy', 7, false],
+    ['b', false, 'busy', undefined, true],
+    ['c', false, 'error', undefined, false],
+    ['d', false, 'offline', undefined, false],
   ])
   expect(headTeam([bot('x')], null, [task(8, 'x', { room_id: 9 })], {}, rooms)[0]?.state).toBe('idle')
 })
 
-it('shows each teammate with its dot and what it is on in the title bar', () => {
+it('shows the primary role ★ and each teammate state in the title bar', () => {
   render(<ChannelsPage {...props(base)} />)
+  const lead = within(team()).getByRole('button', { name: `lead · ${zh.leadPinned} · ${zh.mateIdle}` })
+  expect(lead.dataset.lead).toBe('true')
   const a = within(team()).getByRole('button', { name: `a · ${zh.mateBusy} · ${tr('mateTask', { id: 7, title: '任务7' })}` })
   expect(a.dataset.state).toBe('busy')
   expect(within(team()).getByRole('button', { name: `b · ${zh.mateBusy} · ${zh.mateReplying}` }).dataset.state).toBe('busy')
   expect(within(team()).getByRole('button', { name: `c · ${zh.mateError}` }).dataset.state).toBe('error')
   expect(within(team()).getByRole('button', { name: `d · ${zh.mateOffline}` }).dataset.state).toBe('offline')
-  expect(within(team()).queryByRole('button', { name: /^lead/ })).toBeNull()
 })
 
 it('caps the portraits and folds the rest into +n', () => {
-  const many = [bot('lead'), ...Array.from({ length: HEAD_TEAM_MAX + 2 }, (_, i) => bot(`m${i}`))]
+  const many = [bot('lead'), ...Array.from({ length: HEAD_TEAM_MAX + 1 }, (_, i) => bot(`m${i}`))]
   render(<ChannelsPage {...props({ ...base, members: many, tasks: [], thinking: {} })} />)
   expect(within(team()).getAllByRole('button').length).toBe(HEAD_TEAM_MAX + 1)
   expect(within(team()).getByRole('button', { name: tr('headTeamMore', { count: 2 }) }).textContent).toBe('+2')
 })
 
-it('opens the activity column on click', () => {
-  render(<ChannelsPage {...props(base)} />)
-  const toggle = screen.getByRole('button', { name: zh.expandMembers })
-  expect(toggle.getAttribute('aria-expanded')).toBe('false')
-  fireEvent.click(within(team()).getAllByRole('button')[0]!)
+it('opens the right member drawer on avatar click and closes via ×', () => {
+  const view = render(<ChannelsPage {...props(base)} />)
+  const page = view.container.firstElementChild as HTMLElement
+  expect(page.className).toMatch(/membersHidden/)
+  fireEvent.click(within(team()).getAllByRole('button')[1]!)
+  expect(page.className).not.toMatch(/membersHidden/)
   expect(screen.getByRole('button', { name: zh.collapseMembers }).getAttribute('aria-expanded')).toBe('true')
 })
 
@@ -71,11 +77,12 @@ it('opens the activity drawer on narrow screens', () => {
   expect(screen.getByRole('dialog', { name: zh.activityPanel })).toBeTruthy()
 })
 
-it('#1798 a member whose CLI is not logged in says 需登录 with how to log in, not online', () => {
+it('#1798 a member whose CLI is not logged in says 需登录 with ! badge and how to log in', () => {
   const hint = '在终端运行 codex login，按提示登录一次'
   render(<ChannelsPage {...props({ ...base, members: [bot('lead'), bot('cx', { online: false, login: hint })], tasks: [], thinking: {} })} />)
-  expect(within(team()).getByRole('button', { name: `cx · ${zh.needsLogin}：${hint}` }).dataset.state).toBe('offline')
-  fireEvent.click(screen.getByRole('button', { name: zh.expandMembers }))
+  const cxBtn = within(team()).getByRole('button', { name: `cx · ${zh.needsLogin}：${hint}` })
+  expect(cxBtn.dataset.state).toBe('login')
+  fireEvent.click(cxBtn)
   const status = screen.getAllByText(zh.needsLogin).find(el => el.getAttribute('title') === hint)
   expect(status?.dataset.status).toBe('login')
 })

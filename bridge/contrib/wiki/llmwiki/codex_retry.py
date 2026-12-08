@@ -1,6 +1,8 @@
 """Codex event evidence and the bounded retry policy shared by wiki engines."""
 import json
 import re
+import sqlite3
+import time
 
 
 class Failure(str):
@@ -129,13 +131,26 @@ def failure(errors, tid, terminal, active, progress=False, result="", stderr="",
     return value
 
 
-def run(invoke, models, remaining, round_seconds, log, reset=None):
-    """Retry from the same round baseline, then change model; deadlines still govern admission."""
+def run(invoke, models, remaining, round_seconds, log, reset=None, skip_db=None):
+    """Retry from the same round baseline, then change model; deadlines still govern admission.
+    skip_db (a sqlite path): models/providers that failed in a way that does not heal by itself are skipped by every
+    later call until SKIP_HOURS pass, in this process and the next ones (wiki-ingest every 30 min, nightly)."""
     # Source: user 2026-11-17 12:5x「有问题都直接重试 3次不行就换模型」: initial call + three retries.
     retries = 3
     tid, previous = None, None
     ok, out, cost = False, Failure("no Codex round admitted", "budget_exhausted", started=False), 0
+    broke = set()  # providers whose account has no balance left
+    dead = skipped(skip_db)
+    passed = []
     for model in models:
+        provider = model.partition(":")[0]
+        why = dead.get(model) or dead.get(provider)
+        if why:
+            log(f"本次跳过 {model}，原因 {why}")
+            passed.append(model)
+            continue
+        if provider in broke:
+            continue
         for retry in range(retries + 1):
             left = remaining()
             if left is not None and left < round_seconds:
@@ -153,15 +168,88 @@ def run(invoke, models, remaining, round_seconds, log, reset=None):
                 return ok, out, cost, tid, model
             log(f"{model} failed: {out[-200:]}")
             if model_unavailable(out):
+                skip(skip_db, model, why_unavailable(out), log)
                 break  # this model has no channel at all: retrying it only burns the round, the next model may have one
+            if balance_exhausted(out):
+                broke.add(provider)
+                skip(skip_db, provider, "额度不足（" + model + "）", log)
+                break  # the account is empty for every model of this provider: go to the next provider at once
+    if passed and previous is None:  # nothing was called: every model is known dead, same as an outage for the caller
+        return False, Failure("本次跳过全部模型：" + "、".join(passed), "provider", provider_down=True), 0, None, models[-1]
     return ok, out, cost, tid, models[-1]
+
+
+# User 2026-12-08「同一晚不反复撞同一个坏模型」: 12-07..08 every batch of the night first called gpt-6-luna again
+# (403 额度不足 / 503 无可用渠道) and agy with a model name the CLI no longer knows, three retries each, before the next
+# model; 54 batches RETAINED and 50 deadlines hit. Only failures that do not heal by themselves are remembered (no
+# channel, unknown model, empty balance); 503 capacity, 429 and timeouts keep the normal retries. In hours, so a
+# top-up or a relay fix is picked up the next night.
+SKIP_HOURS = 6
+
+
+def _skip_table(path):
+    db = sqlite3.connect(path, timeout=30)
+    db.execute("create table if not exists model_skip(key text primary key, until real, why text)")
+    return db
+
+
+def skipped(path):
+    """{model or provider: reason} still in force; {} without a store or when it cannot be read."""
+    if not path:
+        return {}
+    try:
+        db = _skip_table(path)
+        try:
+            return dict(db.execute("select key, why from model_skip where until > ?", (time.time(),)).fetchall())
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return {}
+
+
+def skip(path, key, why, log=None):
+    if not path:
+        return
+    try:
+        db = _skip_table(path)
+        try:
+            with db:
+                db.execute("insert or replace into model_skip values (?, ?, ?)",
+                           (key, time.time() + SKIP_HOURS * 3600, why))
+        finally:
+            db.close()
+    except sqlite3.Error as e:
+        if log:
+            log(f"model skip not stored ({key}): {e}")
+        return
+    if log:
+        log(f"{key} 记为 {SKIP_HOURS} 小时内跳过，原因 {why}")
 
 
 # The relay answers a model it has no channel for with 503 「分组 auto 下模型 X 无可用渠道」; 12-04 gpt-6-luna said
 # so on every call for hours while gpt-6.1-sol answered. A retry of the same model can't get a channel, so the
 # user's 「重试 3次不行就换模型」 moves to the next model at once for this answer.
-NO_CHANNEL = re.compile(r"无可用渠道|no available channel|model_not_found|model not found", re.I)
+# agy 12-07 14:42..: 「invalid model selection (--model "gemini-3.8-flash-high"): model … is not recognized as a known
+# model」 on every call — the configured name is gone from the CLI, no retry can fix it.
+NO_CHANNEL = re.compile(r"无可用渠道|no available channel|model_not_found|model not found|"
+                        r"invalid model selection|not recognized as a known model", re.I)
 
 
 def model_unavailable(out):
     return bool(NO_CHANNEL.search(str(out or "")))
+
+
+def why_unavailable(out):
+    m = NO_CHANNEL.search(str(out or ""))
+    return ("模型不可用（" + m.group(0) + "）") if m else "模型不可用"
+
+
+# #2492 12-07 16:22: the relay answered 403 「用户额度不足, 剩余额度: ＄-0.000008」 for gpt-6-luna and gpt-6.1-sol alike;
+# eight 20 s calls on one empty account ran out the split-full round. The balance belongs to the account, so every
+# model behind the same provider fails the same way until someone tops it up.
+NO_BALANCE = re.compile(r"额度不足|余额不足|insufficient_quota|insufficient (?:balance|credit)|"
+                        r"exceeded your current quota", re.I)
+
+
+def balance_exhausted(out):
+    return bool(NO_BALANCE.search(str(out or "")))

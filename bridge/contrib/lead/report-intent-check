@@ -11,10 +11,6 @@
 import argparse, json, os, re, subprocess, sys, tempfile, time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
-import _recall  # noqa: E402
-
 MODEL = os.environ.get("REPORT_INTENT_MODEL", "haiku")  # 实测 11-07：#1158 回放 4/4 拦对、#1160 4/4 放行；sonnet 同样对但贵十倍
 TIMEOUT = 90  # 秒；桥那边 leadScriptTimeout 是 2 分钟
 LOG = Path.home() / ".bothouse" / "logs" / "report-intent.tsv"
@@ -33,7 +29,7 @@ note：其余的拿不准（措辞、细节、没写清、小出入）写这里�
 
 
 def call(system, prompt):
-    """claude -p 小模型，无工具、不读设置；返回（结果文字, 花费美元）；出错返回（"", 0）。同 _recall.claude，时限放长。"""
+    """claude -p 小模型，无工具、不读设置；返回（结果文字, 花费美元）；出错返回（"", 0）。"""
     try:
         p = subprocess.run(
             ["claude", "-p", "--model", MODEL, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
@@ -45,16 +41,35 @@ def call(system, prompt):
         return "", 0
 
 
+def section(text, name):
+    """任务文件里标题含 name 的那些节的正文。"""
+    out, on = [], False
+    for l in text.splitlines():
+        if l.lstrip().startswith("#"):
+            on = name in l
+        elif on:
+            out.append(l)
+    return "\n".join(out).strip()
+
+
+def parse_json(txt):
+    m = re.search(r"[\[{].*[\]}]", txt or "", re.S)
+    try:
+        return json.loads(m.group(0)) if m else None
+    except ValueError:
+        return None
+
+
 def judge(notes, body):
     """返回（problems, doubt, cost, note）。doubt 才展示给主角色验收页；note 只落日志。"""
-    words = _recall.section(notes, "用户原话")
+    words = section(notes, "用户原话")
     if not words:
         return [], "", 0, ""
-    task = (f"## 用户原话\n{words}\n\n## 总目标\n{_recall.section(notes, '总目标') or '（没有）'}\n\n"
-            f"## 用户以前定过的事\n{_recall.section(notes, _recall.SECTION) or '（没有）'}\n\n"
+    task = (f"## 用户原话\n{words}\n\n## 总目标\n{section(notes, '总目标') or '（没有）'}\n\n"
+            f"## 用户以前定过的事\n{section(notes, '旧定案（程序搜出）') or '（没有）'}\n\n"
             f"## 执行者交回的汇报\n{body.strip()}")
     txt, cost = call(SYSTEM, task)
-    d = _recall.parse_json(txt)
+    d = parse_json(txt)
     if not isinstance(d, dict):
         return [], "", cost, ""
     problems = []
@@ -75,6 +90,13 @@ def log(nid, verdict, cost, why):
         pass
 
 
+def run(notes, body, nid):
+    problems, doubt, cost, note = judge(notes, body) if notes and body.strip() else ([], "", 0, "")
+    verdict = "block" if problems else ("doubt" if doubt else ("note" if note else "pass"))
+    log(nid, verdict, cost, " / ".join(problems) or doubt or note)
+    return {"problems": problems, "doubt": doubt, "cost": cost}
+
+
 def main():
     ap = argparse.ArgumentParser(description="交回对题检查")
     ap.add_argument("--notes", required=True)
@@ -86,10 +108,8 @@ def main():
         body = Path(a.body).read_text(encoding="utf-8")
     except OSError:
         notes, body = "", ""
-    problems, doubt, cost, note = judge(notes, body) if notes and body.strip() else ([], "", 0, "")
-    verdict = "block" if problems else ("doubt" if doubt else ("note" if note else "pass"))
-    log(a.id, verdict, cost, " / ".join(problems) or doubt or note)
-    print(json.dumps({"problems": problems, "doubt": doubt, "cost": cost}, ensure_ascii=False))
+    out = run(notes, body, a.id)
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 

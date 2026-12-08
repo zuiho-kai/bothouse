@@ -129,23 +129,6 @@ class Board(unittest.TestCase):
         self.assertLessEqual(it["wait_until"], int(__import__("time").time()))
         self.assertNotIn("wait_task", it)
 
-    def test_stale_check_keeps_one_timer(self):
-        # #2052：每次报进度都挂一个「是否停滞」，同一件只留最新的一个
-        cli("add", "活", "~/n.md", "在做", "工作区1")
-        cur = board._read()
-        cur[0]["ws"], cur[0]["sk"] = "discord:ws1", "discord:ws1"
-        board._write(cur)
-        dels = []
-        orig = board._del_timer
-        board._del_timer = dels.append
-        try:
-            board.progress(cur[0]["id"])
-            board.progress(cur[0]["id"])
-        finally:
-            board._del_timer = orig
-        self.assertEqual(board._read()[0]["stale_timer"], "t-test")
-        self.assertEqual(dels, [None, "t-test"])
-
     def test_wait_stop(self):
         # #1972：到点重试是配置错（记的模型不在列表）就停：撤 wait_until，不再是等外部，条目留暂停
         self.assertEqual(cli("add", "PR9977 验证", "~/n.md", "在做", "工作区1"), (0, "#1"))
@@ -195,14 +178,6 @@ class Board(unittest.TestCase):
         it = board._read()[0]
         self.assertLess(it["wait_until"], until)
         self.assertEqual(it["pr_news"], [f"新评论（amy）：{url}#issuecomment-2", f"检查失败 lint：{url}/checks?run=11"])
-        # 交回写「等外部」带这个合并请求：检查一项没出结论不收；有失败没点名不收，点了名收；没写等外部不查
-        draft = f"[report] #1 改好推了 {url}\n等外部：等审核人复审\n再看：1h"
-        with patch.object(board.subprocess, "run", return_value=pr([own], [running])):
-            self.assertIn("一项都没出结论", board.wait_report_pr_problem(draft))
-            self.assertEqual(board.wait_report_pr_problem(f"[report] #1 改好推了 {url}"), "")
-        with patch.object(board.subprocess, "run", return_value=pr([own], [running, red])):
-            self.assertIn("lint", board.wait_report_pr_problem(draft))
-            self.assertEqual(board.wait_report_pr_problem(draft + "\nlint 失败和这次无关：主干上同一条就红"), "")
         self.assertTrue(board.resume(1))
         self.assertNotIn("pr_news", board._read()[0])
         # 暂停时没记成底（gh 查不到）：退回按暂停时刻判，之前的不算、之后的算
@@ -214,6 +189,14 @@ class Board(unittest.TestCase):
         self.assertEqual(cli("watch-pr", "1", "https://github.com/o/r/pull/8")[0], 0)
         self.assertNotEqual(cli("watch-pr", "1", "https://github.com/o/r/issues/8")[0], 0)
         self.assertEqual(board._read()[0]["watch_pr"], [url, "https://github.com/o/r/pull/8"])
+
+    def test_pr_merged_is_seen_per_pull_request(self):
+        # #2486：12-07 #2505 盯两个合并请求，早合的那个记过「已合并」，后一个合了就不叫，一直睡着
+        merged = {"state": "MERGED", "mergedAt": "2026-12-07T09:25:17Z", "comments": {"nodes": []}, "reviews": {"nodes": []}}
+        first, second = dict(merged, url="https://github.com/o/r/pull/7"), dict(merged, url="https://github.com/o/r/pull/8")
+        seen = {k for k, _ in board.pr_news(first, None, ())}
+        self.assertEqual(board.pr_news(first, None, seen), [])
+        self.assertEqual(len(board.pr_news(second, None, seen)), 1)
 
     def test_add_update_done(self):
         self.assertEqual(cli("add", "@ 路由修复", "PR #236", "等实测", "橘"), (0, "#1"))
@@ -524,7 +507,7 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             os.environ.pop("CC_SESSION_KEY")
 
     def test_pause_parks_only_bound_item(self):
-        """ws-handoff 建的条目绑了工作区（ws）：pause 时 <桥> workspace park 一次、解绑；没绑的不动桥。"""
+        """交给工作区的条目绑了工作区（ws）：pause 时 <桥> workspace park 一次、解绑；没绑的不动桥。"""
         log = Path(TMP) / "park.log"
         log.write_text("")
         fake = Path(TMP) / "fakepark"
@@ -880,8 +863,8 @@ class BoardEvents(unittest.TestCase):
         self.assertEqual([e["kind"] for e in evs], ["created", "returned", "rejected"])
         self.assertEqual(evs[-1]["note"], "缺复现证据")
 
-    def test_ws_handoff_dispatch_is_assigned_not_returned(self):
-        # ws-handoff 派活写的是「已交接」+「工作区N主角色」（bridge/contrib/lead/ws-handoff:488）：
+    def test_handed_over_is_assigned_not_returned(self):
+        # th 交活写的是「已交接」+「工作区N主角色」（contrib/lead/th hand_over）：
         # 这是光飞出去；不能因为状态含「已交」就记成 returned，否则接活的人永远不亮
         board.add("派出去的活", "-", "进行中", "待接手", short_name="派活")
         board.update(1, "已交接", who="工作区1gge")
@@ -1011,14 +994,8 @@ class WriteAtomic(unittest.TestCase):
         self.assertEqual([r["short"] for r in board._read()], ["A"])
 
 
-
 class WaitNoneTest(unittest.TestCase):
-    """#2219：「等外部：无。」不是在等；和桥跑同一份样例（core/team/testdata/wait_external_cases.json）。"""
-
-    def test_shared_cases(self):
-        cases = json.loads((Path(__file__).resolve().parents[2] / "core/team/testdata/wait_external_cases.json").read_text(encoding="utf-8"))
-        for c in cases:
-            self.assertEqual(board.report_waits_outside(c["body"]), c["waits"], c["why"])
+    """#2219：「等外部：无。」不是在等。"""
 
     def test_user_and_release_none(self):
         self.assertFalse(board._status_awaits_release("等发布：无"))

@@ -33,14 +33,6 @@ func (p *Platform) replyAll() bool {
 	return p.groupReplyAll
 }
 
-func copyOpts(opts map[string]any) map[string]any {
-	out := make(map[string]any, len(opts))
-	for k, v := range opts {
-		out[k] = v
-	}
-	return out
-}
-
 // ReloadOptions applies the options from config.toml that a running cloud_web bot takes without
 // reconnecting: allow_from, team_lead_bot and group_reply_all.
 // It returns every other option that differs from what the bot started with (keys injected by

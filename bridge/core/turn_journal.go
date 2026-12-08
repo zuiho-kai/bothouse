@@ -42,12 +42,12 @@ const turnJournalMaxUserMessage = 2000 // runes
 // turnJournalMaxQueuedMessage caps one queued message. The journal copy is the
 // only one a restart has (the queue is in memory), so it is replayed as the
 // message itself, not a summary: a lead-accept wake (#1278, ~4–5k runes: four
-// paragraphs, the 2000-rune report, then the ws-pass / ws-forward lines) must
+// paragraphs, the 2000-rune report, then the th ok / th no lines) must
 // arrive whole. 5 queued × 12k runes keeps the file small.
 const turnJournalMaxQueuedMessage = 12000 // runes
 
 // truncateKeepEnds cuts s to max runes keeping its head and its tail: a message
-// ends with what to do (ws-pass / ws-forward, 「回 NO_REPLY」), so a plain head
+// ends with what to do (th ok / th no, 「回 NO_REPLY」), so a plain head
 // cut (truncateRunes) dropped exactly that part (#1278).
 func truncateKeepEnds(s string, max int) string {
 	runes := []rune(s)
@@ -112,12 +112,19 @@ type TurnJournalEntry struct {
 	// ones, so restart catch-up (missed_catchup.go) does not answer them a second time.
 	MessageID        string   `json:"message_id,omitempty"`
 	QueuedMessageIDs []string `json:"queued_message_ids,omitempty"`
+	// CarriedIDs: messages whose words this turn's prompt carries besides MessageID (those of the
+	// entry it resumes, and messages put into it while it ran); answered when it is (#2534).
+	CarriedIDs []string `json:"carried_ids,omitempty"`
 	// ResumedAt is set when a resume of this entry was handed off; an entry
 	// still on disk with it set at the next start was not resumed to the end.
 	ResumedAt time.Time `json:"resumed_at,omitempty"`
 	// Abandoned: resuming stopped (no progress / too old) and the channel was
 	// told; the next start removes it.
 	Abandoned bool `json:"abandoned,omitempty"`
+	// Held (#2481): no turn ran; HeldMessages arrived while the bridge drained for a restart
+	// and are sent as they are by the next process (restart_drain.go).
+	Held         bool     `json:"held,omitempty"`
+	HeldMessages []string `json:"held_messages,omitempty"`
 	// BackgroundWork marks an entry written when a turn ended but its agent process was
 	// kept for background work (sub-agents, background commands) that had not reported
 	// back; the text says what that work is. A restart stops the process, so the entry
@@ -148,6 +155,9 @@ type TurnJournal struct {
 	lastEnded map[string]TurnJournalEntry
 	// progressSaved: when Progress last wrote each entry (writes are throttled).
 	progressSaved map[string]time.Time
+	// leftToPeer: inherited TurnIDs an older retiring process still runs; its side journal tells
+	// whether they ended, so this process's side journal leaves them out (#2532).
+	leftToPeer map[string]bool
 }
 
 // TurnJournalPath is where a project's journal lives under the data dir.
@@ -194,7 +204,11 @@ func OpenTurnJournal(path string) (*TurnJournal, error) {
 
 func (j *TurnJournal) saveLocked() error {
 	list := make([]*TurnJournalEntry, 0, len(j.entries))
-	for _, en := range j.entries {
+	retiring := ProcessRetiring()
+	for id, en := range j.entries {
+		if retiring && j.leftToPeer[id] {
+			continue
+		}
 		list = append(list, en)
 	}
 	sort.Slice(list, func(a, b int) bool { return list[a].StartedAt.Before(list[b].StartedAt) })
@@ -203,7 +217,43 @@ func (j *TurnJournal) saveLocked() error {
 		return err
 	}
 	// 0600: last_user_message may hold private channel text.
-	return AtomicWriteFile(j.path, data, 0o600)
+	// A retiring process writes its own side file (handover.go), never the one the new process owns.
+	return AtomicWriteFile(journalSavePath(j.path), data, 0o600)
+}
+
+func (j *TurnJournal) setLeftToPeer(turnID string, left bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !left {
+		delete(j.leftToPeer, turnID)
+		return
+	}
+	if j.leftToPeer == nil {
+		j.leftToPeer = map[string]bool{}
+	}
+	j.leftToPeer[turnID] = true
+}
+
+// adopt puts an entry a retiring process left (a turn it stopped before it ended) into this
+// journal as left by an earlier process, so it resumes like an interrupted turn (handover.go).
+func (j *TurnJournal) adopt(en TurnJournalEntry) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	cp := en
+	if !cp.Interrupted {
+		cp.Interrupted = true
+		cp.InterruptedAt = time.Now()
+	}
+	j.entries[cp.TurnID] = &cp
+	j.inherited[cp.TurnID] = true
+	return j.saveLocked()
+}
+
+// isInherited: the entry was left by an earlier process (or adopted from a retiring one).
+func (j *TurnJournal) isInherited(turnID string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.inherited[turnID]
 }
 
 // Begin records a turn as started and makes it the active turn of its
@@ -230,10 +280,14 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if en.ResumedFrom != "" {
+		if old, ok := j.entries[en.ResumedFrom]; ok {
+			en.CarriedIDs = append(en.CarriedIDs, old.messageIDs()...)
+		}
 		delete(j.entries, en.ResumedFrom)
 	}
 	if en.Supersedes != "" {
 		if old, ok := j.entries[en.Supersedes]; ok {
+			en.CarriedIDs = append(en.CarriedIDs, old.CarriedIDs...)
 			j.clearActiveLocked(old.InteractiveKey, en.Supersedes)
 			delete(j.entries, en.Supersedes)
 		}
@@ -245,6 +299,29 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 		j.active[en.InteractiveKey] = en.TurnID
 	}
 	return en, j.saveLocked()
+}
+
+// Hold appends msgs to this process's held entry for base.InteractiveKey, or adds one (#2481).
+func (j *TurnJournal) Hold(base TurnJournalEntry, msgs, ids []string) error {
+	j.mu.Lock()
+	for id, en := range j.entries {
+		if en.Held && !en.Abandoned && !j.inherited[id] && en.ResumedAt.IsZero() && en.InteractiveKey == base.InteractiveKey { // one being delivered takes no more
+			en.HeldMessages = append(en.HeldMessages, msgs...)
+			en.QueuedMessageIDs = append(en.QueuedMessageIDs, pairIDs(msgs, ids)...)
+			err := j.saveLocked()
+			j.mu.Unlock()
+			return err
+		}
+	}
+	j.mu.Unlock()
+	base.Held = true
+	base.HeldMessages = append([]string{}, msgs...)
+	base.QueuedMessageIDs = append([]string{}, pairIDs(msgs, ids)...)
+	if len(msgs) > 0 {
+		base.LastUserMessage = msgs[len(msgs)-1]
+	}
+	_, err := j.begin(base, false)
+	return err
 }
 
 // Active returns the turn id this process is running on key ("" if none).
@@ -617,6 +694,10 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 		return "", false
 	}
 	now := time.Now()
+	var carried []string
+	if old, ok := j.Get(q.resumedFrom); ok {
+		carried = old.messageIDs()
+	}
 	if id := j.Active(interactiveKey); id != "" {
 		ok, err := j.Update(id, func(en *TurnJournalEntry) {
 			en.LastUserMessage = withVoiceNote(q.content, q.fromVoice && !q.voiceMarked)
@@ -627,6 +708,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 			en.Platform = q.msgPlatform
 			// #618 K4: the chained message is a new turn on this entry.
 			en.ResumedFrom = q.resumedFrom
+			en.MessageID, en.CarriedIDs = q.messageID, carried
 			en.TimerJobID = q.timerJobID
 			en.NoProgressCount = q.resumeNoProgress
 			en.LastStep, en.LastText, en.ProgressAt = "", "", time.Time{}
@@ -657,6 +739,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 		Trigger:         queuedTurnTrigger(q),
 		LastUserMessage: withVoiceNote(q.content, q.fromVoice && !q.voiceMarked),
 		StartedAt:       now,
+		MessageID:       q.messageID,
 		ResumedFrom:     q.resumedFrom, // Begin removes the entry it continues (S4)
 		AgentType:       e.agentTypeName(),
 		TimerJobID:      q.timerJobID,

@@ -62,6 +62,32 @@ func embeddedDSHDir() (string, error) {
 	return legacy, nil
 }
 
+// dshLegacyIsAnotherBridge: this bridge keeps its own config.toml in its data directory while
+// ~/.bothouse has one too, so ~/.bothouse is a second, live bothouse (the JiuwenSwarm app next to the
+// user's own install), not data an earlier release of this one left. Borrowing it then wrote the other
+// bridge's dsh-web.json and log (#2471). An upgrade still borrows: there ~/.bothouse holds no config
+// (BOTHOUSE_DATA_DIR from the start) or holds this bridge's own (data_dir set in it).
+func dshLegacyIsAnotherBridge() bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	data := ccconnect.DataDir(home)
+	if d := bridgeDataDir.Load(); d != nil && *d != "" {
+		data = *d
+	}
+	legacyHome := filepath.Join(home, ".bothouse")
+	if filepath.Clean(data) == filepath.Clean(legacyHome) {
+		return false
+	}
+	for _, d := range []string{data, legacyHome} {
+		if _, err := os.Stat(filepath.Join(d, "config.toml")); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // dshLegacyLogged: each fallback is logged once per process, not on every call.
 var dshLegacyLogged sync.Map
 
@@ -71,6 +97,9 @@ var dshLegacyLogged sync.Map
 // falls back, so an install that already lives in the custom directory never reads the old one.
 func dshLegacyFallback(what, current, legacy, probe string) string {
 	if filepath.Clean(current) == filepath.Clean(legacy) {
+		return current
+	}
+	if dshLegacyIsAnotherBridge() {
 		return current
 	}
 	if _, err := os.Stat(filepath.Join(current, probe)); err == nil {

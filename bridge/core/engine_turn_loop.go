@@ -290,7 +290,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 	for {
 		e.stopUnsolicitedReader(state)
 		noTask := workspaceHoldsNoTask(e, sessionKey) // before state.mu: it reads the workspace record
-		iso := LoadChannelIsolator(e.dataDir)
+		iso := e.loadChannelIsolator()
 		state.mu.Lock()
 		// A time limit claimed for the turn that just ended finishes its stop
 		// first: it drops the queue itself, so a message dequeued meanwhile is
@@ -307,6 +307,15 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			session.Unlock()
 			state.mu.Unlock()
 			return true
+		}
+		if len(state.pendingMessages) > 0 && restartHolding(e) {
+			// #2481: draining for a restart: the queue waits for the next process.
+			held := state.pendingMessages
+			state.pendingMessages = nil
+			workspaceDir := state.workspaceDir
+			state.mu.Unlock()
+			holdQueuedForRestart(e, held, sessionKey, workspaceDir)
+			continue
 		}
 		if state.stopped && state.resetHandoff {
 			// A gate abort had to close the process. This worker still owns the
@@ -437,7 +446,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		state.mu.Unlock()
 		prompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			queued.content = e.withTurnBlocksRef(session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queued.content, queued.turnCtx, queued.reference)
+			queued.content = e.withTurnBlocksRef(session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
 			prompt = e.buildSenderPrompt(withVoiceNote(queued.content, queued.fromVoice && !queued.voiceMarked), queued.userID, queued.userName, queued.msgPlatform, queued.msgSessionKey, queued.channelKey)
 			prompt = e.withSharedMemoryHint(prompt, queuedAgent, &Message{SessionKey: queued.msgSessionKey, ChannelKey: queued.channelKey}, queuedWorkspace)
 			prompt = e.withChannelAgentInstructions(prompt, queued.userID, queued.fromBot, queued.platform, queued.msgSessionKey, session, queuedAgent)

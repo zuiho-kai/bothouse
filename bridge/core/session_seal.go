@@ -37,11 +37,12 @@ import (
 // SessionBootstrap.ts.
 const (
 	sealDigestMaxInput  = 16000 // 沿用 clowder-ai HandoffDigestGenerator.ts:101 MAX_INPUT_CHARS（用户 11-04 认可）
-	sealDigestChatTurns = 8     // 沿用 HandoffDigestGenerator.ts:128 slice(-8)（用户 11-04 认可）
 	sealDigestChatRunes = 200   // 沿用 HandoffDigestGenerator.ts:132 slice(0, 200)（用户 11-04 认可）
 	sealCallInputRunes  = 80    // 沿用 clowder-ai TranscriptFormatter.ts:32 MAX_KEY_MESSAGE_LEN
-	sealBootstrapTokens = 2000  // 沿用 clowder-ai SessionBootstrap.ts:37 MAX_BOOTSTRAP_TOKENS（用户 11-04 认可）
-	sealMemoryKeep      = 3000  // 沿用 SessionSealer.ts:263 min(3000, 3% 窗口)；200k 窗口的 3% 超过 3000
+	// 原 2000，沿用 clowder-ai SessionBootstrap.ts:37 MAX_BOOTSTRAP_TOKENS（用户 11-04 认可）。12-08 用户「都搞」：
+	// 用户原话从 3 条 120 字放到 5 条 200 字、停点多带末行，2000 会把纪要挤掉，改 3000（首轮多写约 1000 token 缓存）。
+	sealBootstrapTokens = 3000
+	sealMemoryKeep      = 3000 // 沿用 SessionSealer.ts:263 min(3000, 3% 窗口)；200k 窗口的 3% 超过 3000
 	sealStreamToolDone  = "tool_done"
 )
 
@@ -380,26 +381,14 @@ func capList(s []string, n int) []string {
 	return append(append([]string{}, s[:n]...), fmt.Sprintf("等 %d 个", len(s)))
 }
 
-// sealDigestInput is what the cheap model reads: rule summary, the last chat entries and the call lines
-// (newest kept when over the cap), sealDigestMaxInput runes at most. The raw transcript never goes in.
-func sealDigestInput(rules string, evs []sealEvent, tail []HistoryEntry) string {
-	var chat []string
-	for i := len(tail) - 1; i >= 0 && len(chat) < sealDigestChatTurns; i-- {
-		t := tail[i]
-		who, text, keepEnd := "助手", oneLine(t.Content), false
-		if t.Role == "user" {
-			who, text, keepEnd = "用户", oneLine(slimHandoffEntry(stripStaleBlocks(t.Content))), true
-		}
-		if text == "" {
-			continue
-		}
-		chat = append(chat, "["+stamp(t.Timestamp)+" "+who+"] "+clipRunes(text, sealDigestChatRunes, keepEnd))
-	}
+// sealDigestInput is what the cheap model reads: the rule summary and the call lines (newest kept when over
+// the cap), sealDigestMaxInput runes at most. The raw transcript never goes in, nor the dialogue: the new
+// context gets that word for word (handoffDialogue), and the minutes are about the execution (user 12-08
+// 「原生压缩会把执行也一起压缩」). The user's words still reach the model as the 收到：/回复： call lines, which
+// the 用户纠正过的 column (#1902) is written from.
+func sealDigestInput(rules string, evs []sealEvent) string {
 	var head strings.Builder
-	head.WriteString("## 规则摘要\n" + rules + "\n\n## 最近的对话（新的在下）\n")
-	for i := len(chat) - 1; i >= 0; i-- {
-		head.WriteString(chat[i] + "\n")
-	}
+	head.WriteString("## 规则摘要\n" + rules + "\n")
 	budget := sealDigestMaxInput - utf8.RuneCountInString(head.String())
 	var lines []string
 	for i := len(evs) - 1; i >= 0; i-- {
@@ -672,6 +661,17 @@ func sealDigestItems(digest, col string) []string {
 
 // sealMemoryLine is a sealed session's line in the rolling memory, from its minutes:
 // 「时间段｜目标：…｜用户拍板的：…｜用户纠正过的：…」; "" when the minutes have none of the three.
+// sealMemoryByModel: a rolling memory line built from the cheap model's minutes (sealMemoryLine), not the
+// program's rule summary.
+func sealMemoryByModel(line string) bool {
+	for _, col := range sealMemoryCols {
+		if strings.Contains(line, "｜"+col+"：") {
+			return true
+		}
+	}
+	return false
+}
+
 func sealMemoryLine(evs []sealEvent, digest string) string {
 	var parts []string
 	for _, col := range sealMemoryCols {
@@ -784,22 +784,17 @@ func sealCut(s string, tokens int) string {
 type sealResult struct {
 	Digest  string                // minutes (model) or the rule summary ("" when the stream had nothing)
 	ByModel bool                  // Digest came from the model
+	Rules   string                // the rule summary, written by the program from the event stream (Digest when !ByModel)
 	Late    <-chan sealLateDigest // the model is still writing past sealDigestTimeout (nil otherwise)
 	Memory  []string              // rolling memory of the earlier contexts, newest first (the one just sealed excluded)
 	Events  int
 	Calls   int
 }
 
-// sealOldContext seals the context a handoff replaces: reads its events after the last seal, writes the
-// minutes and merges the rolling memory. sessionKey "" (no channel) skips it.
-func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult {
-	var res sealResult
-	if e.dataDir == "" || sessionKey == "" {
-		return res
-	}
-	path := sealMemoryPath(e.dataDir, e.name, sessionKey)
-	mem := loadSealMemory(path)
-	res.Memory = mem.Lines
+// sealCollect reads what a seal of sessionKey's old context h works on: the rolling memory and the context's
+// events after the last seal.
+func (e *Engine) sealCollect(sessionKey string, h *SessionHandoff) (sealMemory, []sealEvent) {
+	mem := loadSealMemory(sealMemoryPath(e.dataDir, e.name, sessionKey))
 	since := mem.SealedAt
 	if since.IsZero() {
 		// never sealed: from the old context's first kept entry (or its compaction, if earlier)
@@ -813,7 +808,19 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 			since = h.CompactedAt
 		}
 	}
-	evs := sealUntil(sealRead(e.dataDir, e.name, sessionKey, since), h.LastActivity)
+	return mem, sealUntil(sealRead(e.dataDir, e.name, sessionKey, since), h.LastActivity)
+}
+
+// sealOldContext seals the context a handoff replaces: reads its events after the last seal, writes the
+// minutes and merges the rolling memory. sessionKey "" (no channel) skips it.
+func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult {
+	var res sealResult
+	if e.dataDir == "" || sessionKey == "" {
+		return res
+	}
+	path := sealMemoryPath(e.dataDir, e.name, sessionKey)
+	mem, evs := e.sealCollect(sessionKey, h)
+	res.Memory = mem.Lines
 	res.Events = len(evs)
 	for _, ev := range evs {
 		if ev.Kind == StreamEventTool {
@@ -824,14 +831,14 @@ func (e *Engine) sealOldContext(sessionKey string, h *SessionHandoff) sealResult
 	if rules == "" {
 		return res
 	}
-	res.Digest = rules
+	res.Digest, res.Rules = rules, rules
 	start := time.Now()
 	done := make(chan sealLateDigest, 1)
-	input := sealDigestInput(rules, evs, h.Tail)
+	input := sealDigestInput(rules, evs)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), sealDigestLateTimeout)
 		defer cancel()
-		out, err := sealDigestFn(ctx, input)
+		out, err := e.sealDigest(ctx, sessionKey, input)
 		if err == nil {
 			out = sealKeepCorrected(sanitizeDigest(out), evs, h.Tail) // also for minutes that come late
 		}

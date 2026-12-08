@@ -55,6 +55,36 @@ proxies that set or append the client address to `X-Forwarded-For`.
 | `RELAY_HOST_MONTHLY_BYTES` | 1 GiB per host per UTC calendar month |
 | `RELAY_MONTHLY_BYTES` | 100 GiB per relay per UTC calendar month |
 
+### Operator commands
+
+The CLI uses `RELAY_DB` or the same default path as the desktop relay. Pass
+`--db <file>` before the command to select another existing database. Commands
+print JSON. `usage` reports bytes by registered host for the current UTC month.
+
+```bash
+node tunnel-relay/src/admin.mjs list
+node tunnel-relay/src/admin.mjs usage
+node tunnel-relay/src/admin.mjs block HOST_ID
+node tunnel-relay/src/admin.mjs unblock HOST_ID
+```
+
+A block takes effect for new requests immediately. A blocked host's existing
+connection closes at its next heartbeat, and it can reconnect after you unblock it.
+
+If your local relay settings are in a `.env` file, load that file with
+`node --env-file=.env src/admin.mjs list` from `tunnel-relay/`.
+
+With the desktop relay running in Docker Compose, run these from `tunnel-relay/`.
+The CLI inherits the container's `RELAY_DB` and uses the same mounted database
+as the relay.
+
+```bash
+docker compose exec relay node src/admin.mjs list
+docker compose exec relay node src/admin.mjs usage
+docker compose exec relay node src/admin.mjs block HOST_ID
+docker compose exec relay node src/admin.mjs unblock HOST_ID
+```
+
 The default mode serves the existing phone clients and the routes below.
 
 ## 接口（v1）
@@ -68,7 +98,42 @@ The default mode serves the existing phone clients and the routes below.
 - `GET /m`（#2186）：手机打开的连接页（`public/m.html`），连上后在页面里显示电脑的频道页。
 - `/h/<hostId>/t` 整包转发默认关掉（返回 404），设 `RELAY_FORWARD=1` 才开：用户 11-30 定了不让服务器转聊天。
 
-## 部署
+## Desktop relay with Docker Compose
+
+In `tunnel-relay/`, create a local `.env` with your relay's HTTPS origin.
+The origin is recorded on the container as metadata for the reverse proxy
+setup. The reverse proxy provides HTTPS and forwards requests to the
+loopback port.
+
+```dotenv
+RELAY_ORIGIN=https://relay.example.org
+```
+
+```bash
+docker compose up -d --build
+curl -i http://127.0.0.1:4321/healthz
+```
+
+The health endpoint should return an empty HTTP 200. Compose publishes only
+on `127.0.0.1`. Set `RELAY_PORT` to change the host port. Set
+`RELAY_ADMISSION_CODE` to an operator code before exposing the relay through
+the proxy, and set `RELAY_FORWARD=1` when ready to allow desktop forwarding.
+
+The container runs as the image's unprivileged `node` user, with a read-only
+root filesystem, all Linux capabilities dropped, and a 512 MiB memory limit.
+Docker checks `/healthz` inside the container. The named `relay-state` volume
+holds the SQLite database for desktop admission and quotas (item 1.4).
+
+```bash
+docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Memory}} {{.State.Health.Status}}' $(docker compose ps -q relay)
+docker image inspect --format '{{.Size}}' $(docker compose images -q relay)
+```
+
+The first command shows the read-only flag, memory limit in bytes, and health.
+The second reports the image size in bytes. The packaging target is at most
+200 MB.
+
+## 部署（手机信令）
 
 ```bash
 docker build -t bothouse-tunnel-relay .

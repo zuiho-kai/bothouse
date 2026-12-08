@@ -137,9 +137,28 @@
     "stateClientUi": "クライアント UI パッケージ",
     "clientUiNote": "DSH が提供するもので、このパネルからは切り替えられません。"
   },
+  "desktop": {
+    "channels": "チャット",
+    "inbox": "受信トレイ",
+    "tasks": "全体タスクとスケジュール",
+    "team": "チームとロール",
+    "memory": "共有メモリフォーラムと Wiki ギャラクシー",
+    "devices": "デバイスとコンパニオン",
+    "settings": "設定",
+    "nav": "ページ"
+  },
+  "devices": {
+    "title": "コンパニオン",
+    "subtitle": "ローカル API 経由で接続されたデスクトップペット、トレイクライアントなどを管理します",
+    "noDevices": "接続中のコンパニオンはありません。デスクトップペットやトレイクライアントはローカル API 経由で自動接続できます。"
+  },
   "roles": {
     "title": "ロール管理",
-    "all": "All"
+    "all": "All",    "subtitle": "すべてのロールの状態、現在の作業、モデル設定、使用量をまとめて確認できます",
+    "noRoles": "ロールが設定されていません",
+    "membersIntentOff": "Server Members Intent がオフです",
+    "openDeveloperPortal": "Discord Developer Portal を開く"
+
   },
   "dashboard": {
     "title": "ダッシュボード",
@@ -204,7 +223,33 @@
       "heartbeat": "ハートビート",
       "settings": "設定",
       "social": "投稿"
-    }
+    },    "select": "選択",
+    "preview": "プレビュー",
+    "noPlatforms": "プラットフォーム未接続",
+    "on": "オン",
+    "off": "オフ",
+    "connected": "接続済み",
+    "disconnected": "未接続",
+    "openDetail": "プロジェクトページを開く",
+    "searchPlaceholder": "プロジェクト、エージェント、プラットフォームを検索",
+    "view": "表示",
+    "viewGrid": "カード表示",
+    "viewList": "リスト表示",
+    "heartbeatOn": "ハートビート有効",
+    "withSessions": "セッションあり",
+    "noMatch": "一致するプロジェクトがありません",
+    "noMatchHint": "別の検索語を試すか、フィルターをクリアしてください。",
+    "unselectAll": "すべて選択解除",
+    "selectAll": "表示中をすべて選択",
+    "selectedHint": "選択したプロジェクトをまとめて削除できます",
+    "clearSelection": "選択を解除",
+    "deleteFailed": "削除できなかったプロジェクト（{{count}}件）：{{names}}",
+    "deleteNeedsRestart": "プロジェクトを削除しました。変更を適用するにはサービスを再起動してください。",
+    "deleteBody": "選択した{{count}}件のプロジェクトと設定を削除します。この操作は取り消せません。",
+    "showContextIndicator": "コンテキスト表示",
+    "showWorkdirIndicator": "フッターの2行目：作業ディレクトリ",
+    "showWorkdirIndicatorHint": "返信フッターに作業ディレクトリを表示"
+
   },
   "sessions": {
     "title": "セッション",
@@ -231,7 +276,23 @@
     "bridgeConnected": "接続済み",
     "bridgeConnecting": "接続中...",
     "bridgeDisconnected": "未接続",
-    "bridgeNotAvailable": "ブリッジが利用できません。config.toml で [bridge] を有効にしてください。"
+    "bridgeNotAvailable": "ブリッジが利用できません。config.toml で [bridge] を有効にしてください。",    "select": "選択",
+    "preview": "プレビュー",
+    "lastMessage": "最新メッセージ",
+    "searchPlaceholder": "セッション、メンバー、メッセージを検索",
+    "view": "表示",
+    "viewCards": "カード表示",
+    "viewRows": "コンパクト表示",
+    "liveOnly": "オンライン",
+    "withMessages": "メッセージあり",
+    "emptyHint": "いずれかのプラットフォームでボットにメッセージを送ると、ここにセッションが表示されます。",
+    "noMatch": "一致するセッションがありません",
+    "noMatchHint": "別の検索語を試すか、プロジェクトと状態のフィルターをクリアしてください。",
+    "selectedHint": "選択したセッションを削除すると記録だけが削除され、プロジェクト設定は保持されます。",
+    "deleteFailed": "削除できなかったセッション記録：{{count}}件。",
+    "deleteTitle": "セッションを削除",
+    "deleteBody": "選択した{{count}}件のセッション記録を削除します。この操作は取り消せません。"
+
   },
   "providers": {
     "title": "プロバイダー",
@@ -362,7 +423,10 @@
     "confirmDelete": "本当に削除しますか？",
     "close": "閉じる",
     "saving": "保存中…",
-    "saved": "保存しました"
+    "saved": "保存しました",    "clearSearch": "検索をクリア",
+    "name": "名前",
+    "deleting": "削除中…"
+
   },
   "setup": {
     "addPlatform": "プラットフォームを追加",
@@ -405,7 +469,8 @@
       "invalidHttpUrl": "{{field}} は有効な http(s) URL または host[:port] である必要があります",
       "invalidWsUrl": "WebSocket URL は ws:// または wss:// で始める必要があります",
       "publicUrlRequiredGateway": "登録 URL を設定する場合は公開 Webhook URL が必須です"
-    }
+    },    "acpCommand": "ACP 起動コマンド"
+
   },
   "fields": {
     "botToken": "ボットトークン",
@@ -465,7 +530,12 @@
     "search": "Find a role",
     "you": "You",
     "sessionCount": "{{count}} 件のセッション",
-    "empty": "まだメッセージはありません"
+    "empty": "まだメッセージはありません",    "send": "送信",
+    "user": "メンバー",
+    "chat": "セッション名",
+    "unsupportedMessage": "[未対応のメッセージ]",
+    "sessionUnavailable": "このセッションは利用できません。セッション一覧から別のセッションを選んでください。"
+
   },
   "cmd": {
     "search": "コマンドを検索...",
@@ -605,7 +675,24 @@
     "download": "ダウンロード",
     "free": "無料",
     "freemium": "フリーミアム",
-    "paid": "有料"
+    "paid": "有料",    "global": "全ロールに表示",
+    "managed": "管理対象スキル",
+    "pending": "承認待ち",
+    "awaiting": "承認待ち",
+    "learned": "自動学習",
+    "uses": "使用回数",
+    "unknown": "利用不可",
+    "approve": "承認",
+    "enabled": "有効",
+    "view": "内容を表示",
+    "edit": "スキルを編集",
+    "delete": "削除",
+    "deleteConfirm": "{{name}}を削除しますか？",
+    "body": "スキルの内容",
+    "installUnavailable": "インストール元がありません",
+    "installed": "インストール済み",
+    "install": "管理ライブラリにインストール"
+
   },
   "theme": {
     "light": "ライト",

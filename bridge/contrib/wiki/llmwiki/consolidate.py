@@ -46,6 +46,25 @@ def git(root, *args):
 PROFILE_DIR, PROFILE_GLOB = "tooling/workflow/workflow/preferences", "profile-*.md"
 
 
+def bridge_projects():
+    """The bridge config's [[projects]] as dicts, read by the bridge itself (`bothouse config get projects`, #2051):
+    python 3.9 has no tomllib, and a second TOML reader here drifts. Bridge binary found like the team scripts do
+    (_team.cc_bin: CC_BIN, then bothouse / cc-connect on PATH); WIKI_BRIDGE_CONFIG picks another config.
+    No bridge, a failed call or unreadable output = [] (pinned and ingest.owner_to_roles share this)."""
+    bin_ = os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect")
+    if not bin_:
+        return []
+    cmd = [bin_, "config", "get", "projects"]
+    if os.environ.get("WIKI_BRIDGE_CONFIG"):
+        cmd[3:3] = ["--config", os.path.expanduser(os.environ["WIKI_BRIDGE_CONFIG"])]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        projects = json.loads(r.stdout) if r.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return [p for p in projects or [] if isinstance(p, dict)]
+
+
 def pinned(root):
     """Wiki-relative pages under `root` the bridge reads at a fixed path: a role's life_page (橘's 小日子页 etc.) from the
     bridge config, and every person's 画像页 PROFILE_DIR/profile-*.md (gate GATE_PROFILE): the
@@ -60,20 +79,10 @@ def pinned(root):
     # dream 也按这条路径重写（profiles.py page()）。11-18 split_pass 把 profile-discord-1498889779377602672.md 拆进同名
     # 子目录，11-19 dream 在原路径只写了新行，旧画像全留在子目录、gate 读不到，lint 报同名两页。
     out = {p.relative_to(root).as_posix() for p in (root / PROFILE_DIR).glob(PROFILE_GLOB)}
-    bin_ = os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect")
-    if not bin_:
-        return out
-    cmd = [bin_, "config", "get", "projects"]
-    if os.environ.get("WIKI_BRIDGE_CONFIG"):
-        cmd[3:3] = ["--config", os.path.expanduser(os.environ["WIKI_BRIDGE_CONFIG"])]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        projects = json.loads(r.stdout) if r.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return out
+    projects = bridge_projects()
     bases = [root] + ([root.parent] if root.name == ".ingest-work" else [])
-    for p in projects or []:
-        life = p.get("life_page") if isinstance(p, dict) else None
+    for p in projects:
+        life = p.get("life_page")
         if not isinstance(life, str) or not life.strip():
             continue
         page = Path(os.path.expanduser(life)).resolve()

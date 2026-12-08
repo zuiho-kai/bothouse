@@ -1,19 +1,15 @@
 /**
- * 等你定 tray above the composer (#125, the owner's 11:53 sample v1 and the lead's reading of
- * 「直接回复那需要加个发送键吗」): questions members asked (tasks in `asked`, the question is the
- * task note) and pending permission requests stay pinned while the log scrolls, under one header
- * that folds them away. Each question takes a direct reply with a small ↑ send button (grey while
- * empty, Enter still sends) and a short undo window before the reply goes out.
- * The reply endpoint is not live yet (#107/#118): without `onAnswer` the button says so instead of
- * pretending the reply was delivered.
+ * #125 & #2461: Unified "等你拍板" decision tray above the composer — questions members asked
+ * (`asked` tasks), pending permission requests, and friend join requests (`joins`, merged from the
+ * former standalone JoinBar per #2458/#2460 subtraction spec) live together in one warm-amber tray.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { ChannelTask } from './channel-source.ts'
+import { ServiceError, type ChannelActions, type ChannelTask, type JoinRequest } from './channel-source.ts'
 import type { T } from './task-board.ts'
 import css from './ChannelsPage.module.css'
 
-// 来源：主角色 11-04 11:53 定案「发出后原地显示『已回复：xxx』并能撤回5秒」。
 export const UNDO_SECONDS = 5
+const FORBIDDEN = 403
 
 /** Questions waiting on the lead/user in these rooms, oldest first so the longest wait is on top. */
 export function openQuestions(tasks: readonly ChannelTask[], rooms: ReadonlySet<number>): ChannelTask[] {
@@ -21,8 +17,6 @@ export function openQuestions(tasks: readonly ChannelTask[], rooms: ReadonlySet<
 }
 
 type Phase = { kind: 'draft' } | { kind: 'pending'; text: string; left: number } | { kind: 'sent'; text: string } | { kind: 'unavailable' }
-/** One question's reply state. It lives in the tray, not the row, so folding the tray or the task
- * leaving `asked` mid-countdown neither drops the draft nor silently cancels a reply (#972 review). */
 type Reply = { draft: string; phase: Phase; error?: string; task: ChannelTask }
 
 function AskItem({ reply, t, onDraft, onSend, onUndo, isImeEnter }: {
@@ -70,37 +64,29 @@ function AskItem({ reply, t, onDraft, onSend, onUndo, isImeEnter }: {
   )
 }
 
-/** A reply keeps its row while it counts down or after it failed, even once the task left `asked`,
- * so the user can still undo it or see the error. Drafts and delivered replies of tasks no longer
- * asked are not shown. */
 function inFlight(reply: Reply): boolean {
   return reply.phase.kind === 'pending' || reply.error !== undefined
 }
 
-/**
- * The folding tray. `permissions` is the existing permission list (rendered by the page), so
- * its buttons and server-driven states stay exactly as before; the tray only adds the header
- * and the questions. Renders nothing when neither waits.
- */
-export function DecideTray({ questions, permissionCount, permissions, t, onAnswer, isImeEnter }: {
+export function DecideTray({ questions, permissionCount, permissions, joins = [], decideJoin, t, onAnswer, isImeEnter }: {
   questions: readonly ChannelTask[]
   permissionCount: number
   permissions: ReactNode
+  joins?: readonly JoinRequest[]
+  decideJoin?: ChannelActions['decideJoin']
   t: T
   onAnswer?: (taskId: number, text: string) => Promise<void>
   isImeEnter: (event: { nativeEvent: Event }) => boolean
 }) {
   const [open, setOpen] = useState(true)
   const [replies, setReplies] = useState<ReadonlyMap<number, Reply>>(new Map())
+  const [busyJoins, setBusyJoins] = useState<ReadonlySet<string>>(new Set())
   const timers = useRef(new Map<number, ReturnType<typeof setInterval>>())
-  // Latest props for the countdown callbacks, which outlive the render that started them.
   const answerRef = useRef(onAnswer)
   answerRef.current = onAnswer
   useEffect(() => () => { for (const id of timers.current.values()) clearInterval(id) }, [])
 
   const asked = new Map(questions.map(task => [task.id, task]))
-  // Drop the state of replies whose task left `asked` once nothing is left to undo or show (a
-  // draft or a delivered reply); a task asked again starts from an empty box.
   const askedKey = questions.map(task => task.id).join(',')
   useEffect(() => {
     setReplies(prev => {
@@ -156,6 +142,15 @@ export function DecideTray({ questions, permissionCount, permissions, t, onAnswe
     patch(taskId, r => ({ ...r, draft: text, phase: r.phase.kind === 'unavailable' ? { kind: 'draft' } : r.phase }))
   }
 
+  const handleJoin = (j: JoinRequest, approve: boolean): void => {
+    if (decideJoin === undefined) return
+    setBusyJoins(s => new Set([...s, j.id]))
+    decideJoin(j.id, approve).catch((error: unknown) => {
+      setBusyJoins(s => { const n = new Set(s); n.delete(j.id); return n })
+      globalThis.alert(error instanceof ServiceError && error.status === FORBIDDEN ? t('joinLocalOnly') : error instanceof Error ? error.message : String(error))
+    })
+  }
+
   const rows: Reply[] = questions.map(task => {
     const known = replies.get(task.id)
     return known === undefined ? { draft: '', phase: { kind: 'draft' }, task } : { ...known, task }
@@ -163,16 +158,16 @@ export function DecideTray({ questions, permissionCount, permissions, t, onAnswe
   for (const reply of replies.values()) {
     if (!asked.has(reply.task.id) && inFlight(reply)) rows.push(reply)
   }
-  if (rows.length === 0 && permissionCount === 0) return null
-  // #1017: one count of what waits on the user (「等你点头 · 2 件」), questions and permissions together.
-  const head = t('trayAsks', { count: String(rows.length + permissionCount) })
+  const visibleJoins = decideJoin !== undefined ? joins : []
+  const totalCount = rows.length + permissionCount + visibleJoins.length
+  if (totalCount === 0) return null
+  const head = t('trayAsks', { count: String(totalCount) })
   return (
     <section className={css.decideTray} role="region" aria-label={t('decideTray')} data-open={open}>
       <button type="button" className={css.decideTrayHead} aria-expanded={open} onClick={() => { setOpen(!open) }}>
-        <strong>{head}</strong>
+        <strong className={css.decideTrayPill}>{head}</strong>
         <span className={css.decideTrayToggle}>{t(open ? 'trayCollapse' : 'trayExpand')}</span>
       </button>
-      {/* Folded rows stay mounted (hidden), so a running countdown or a draft is not lost. */}
       <div hidden={!open}>
         {rows.length > 0 && <div className={css.askList}>
           {rows.map(reply => <AskItem key={reply.task.id} reply={reply} t={t}
@@ -182,6 +177,19 @@ export function DecideTray({ questions, permissionCount, permissions, t, onAnswe
             isImeEnter={isImeEnter} />)}
         </div>}
         {permissions}
+        {visibleJoins.length > 0 && (
+          <div className={css.trayJoins} role="region" aria-label={t('joinYes')}>
+            {visibleJoins.map(j => (
+              <div key={j.id} className={css.trayJoinRow}>
+                <span className={css.trayJoinText}>{t('joinAsk', { name: j.name })}</span>
+                <div className={css.trayJoinBtns}>
+                  <button type="button" className={css.primaryButton} disabled={busyJoins.has(j.id)} onClick={() => { handleJoin(j, true) }}>{t('joinYes')}</button>
+                  <button type="button" className={css.secondaryButton} disabled={busyJoins.has(j.id)} onClick={() => { handleJoin(j, false) }}>{t('joinNo')}</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   )

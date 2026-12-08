@@ -201,9 +201,12 @@ var (
 // GateSupervisor starts, restarts and stops the local gate for one bothouse data dir.
 type GateSupervisor struct {
 	dataDir  string
-	dir      string // <data_dir>/gate
-	roleWiki string // the directory of the role wikis' bots.json (SetRoleWikiDir); "" = RoleWikiDir(dataDir)
-	vector   string // embedding service for the memory push's vector search (SetVectorURL); "" = off
+	dir      string           // <data_dir>/gate
+	roleWiki string           // the directory of the role wikis' bots.json (SetRoleWikiDir); "" = RoleWikiDir(dataDir)
+	vector   string           // embedding service for the memory push's vector search (SetVectorURL); "" = off
+	rerank   string           // cross-encoder endpoint for the memory push (SetRerankURL); "" = off
+	noSource bool             // memory push without source conversations (SetSources(false))
+	embed    *EmbedSupervisor // the vector / rerank model service (embed_proc.go, SetEmbed); stopped with the gate
 
 	op           sync.Mutex // one step / stop at a time: a gate being stopped is never seen as someone else's
 	mu           sync.Mutex
@@ -245,6 +248,22 @@ func (g *GateSupervisor) SetRoleWikiDir(dir string) {
 func (g *GateSupervisor) SetVectorURL(url string) {
 	g.mu.Lock()
 	g.vector = url
+	g.mu.Unlock()
+}
+
+// SetRerankURL turns on the memory push's rerank ([gate] rerank): the gate gets GATE_CE=url (contrib/gate/ctxsvc.py
+// ce_sort). "" = off. Set before Run.
+func (g *GateSupervisor) SetRerankURL(url string) {
+	g.mu.Lock()
+	g.rerank = url
+	g.mu.Unlock()
+}
+
+// SetSources: false = pushed memory lines go without their source conversations ([gate] sources = false;
+// the gate gets GATE_SOURCES=off, contrib/gate/sources.py). Set before Run.
+func (g *GateSupervisor) SetSources(on bool) {
+	g.mu.Lock()
+	g.noSource = !on
 	g.mu.Unlock()
 }
 
@@ -342,10 +361,23 @@ func (g *GateSupervisor) Want() {
 	g.poke()
 }
 
-// Stop stops the loop and the gate.
+// SetEmbed hands over the vector / rerank model service, so Stop stops it too. Set before Run.
+func (g *GateSupervisor) SetEmbed(e *EmbedSupervisor) {
+	g.mu.Lock()
+	g.embed = e
+	g.mu.Unlock()
+}
+
+// Stop stops the loop and the gate (and the model service).
 func (g *GateSupervisor) Stop() {
 	g.stopOnce.Do(func() { close(g.done) })
 	g.stopChild()
+	g.mu.Lock()
+	e := g.embed
+	g.mu.Unlock()
+	if e != nil {
+		e.Stop()
+	}
 }
 
 func (g *GateSupervisor) poke() {
@@ -530,6 +562,12 @@ func (g *GateSupervisor) startLocked(python string) error {
 		"PYTHONUNBUFFERED=1", "PYTHONIOENCODING=utf-8")
 	if g.vector != "" { // g.mu is held (startLocked)
 		cmd.Env = append(cmd.Env, "GATE_VECTOR="+g.vector)
+	}
+	if g.rerank != "" {
+		cmd.Env = append(cmd.Env, "GATE_CE="+g.rerank)
+	}
+	if g.noSource {
+		cmd.Env = append(cmd.Env, "GATE_SOURCES=off")
 	}
 	cmd.Stdout, cmd.Stderr = logf, logf
 	hideWindow(cmd)

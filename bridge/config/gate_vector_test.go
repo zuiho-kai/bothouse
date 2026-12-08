@@ -29,3 +29,21 @@ func TestGateVectorURL(t *testing.T) {
 		t.Fatal("[gate] vector = true not read")
 	}
 }
+
+// TestGateRerankSources: [gate] rerank is off unless set (user 12-06「需要额外模型…可选配置，默认关」) and asks the
+// vector service's /rerank; [gate] sources needs no model and is on unless set to false.
+func TestGateRerankSources(t *testing.T) {
+	if got := (GateConfig{}).GateRerankURL(); got != "" {
+		t.Fatalf("default rerank = %q, want off", got)
+	}
+	if got := (GateConfig{Rerank: true}).GateRerankURL(); got != DefaultGateVectorURL+"/rerank" {
+		t.Fatalf("rerank = %q", got)
+	}
+	if got := (GateConfig{Rerank: true, VectorURL: "http://127.0.0.1:1/"}).GateRerankURL(); got != "http://127.0.0.1:1/rerank" {
+		t.Fatalf("rerank with vector_url = %q", got)
+	}
+	off := false
+	if !(GateConfig{}).GateSources() || (GateConfig{Sources: &off}).GateSources() {
+		t.Fatal("sources should default on and follow sources = false")
+	}
+}

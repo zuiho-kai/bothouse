@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -63,7 +64,7 @@ func TestHeldReportGoesToLeadFirst(t *testing.T) {
 	if len(jobs) != 1 {
 		t.Fatalf("lead wakes = %d", len(jobs))
 	}
-	for _, want := range []string{leadAcceptMark, "改好了，已上线", "/tmp/notes-46.md", "对题检查：有疑点——测的是另一个入口", "ws-pass --id 46 --verdict", "ws-forward --id 46", leadUncheckedMark} {
+	for _, want := range []string{leadAcceptMark, "改好了，已上线", "/tmp/notes-46.md", "th ok 46", "th no 46", leadUncheckedMark} {
 		if !strings.Contains(jobs[0].Prompt, want) {
 			t.Fatalf("lead prompt misses %q:\n%s", want, jobs[0].Prompt)
 		}
@@ -83,7 +84,7 @@ func TestHeldReportGoesToLeadFirst(t *testing.T) {
 	}
 }
 
-// ws-pass (report pass) posts it as the usual 📬 headline, without the unchecked mark, once.
+// th ok (report pass) posts it as the usual 📬 headline, without the unchecked mark, once.
 func TestHeldReportPassPosts(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
@@ -108,7 +109,7 @@ func TestHeldReportPassPosts(t *testing.T) {
 	}
 }
 
-// ws-forward (report reject) drops it: nothing posted, not even after the timeout.
+// th no (report reject) drops it: nothing posted, not even after the timeout.
 func TestHeldReportRejectNotPosted(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
@@ -189,16 +190,13 @@ func TestHeldReportPassClosesBoardItem(t *testing.T) {
 	}
 }
 
-// #1402: ws-pass with attachments passes the held text with the same verdict; the timeout after it
+// #1402: th ok with attachments passes the held text with the same verdict; the timeout after it
 // posts nothing more (11-10 #1395/#1398 went out 「主角色未验收」 after the attachments were passed).
 // Passing the text first and the attachments after: the second pass finds nothing, no repeat post.
 func TestHeldReportPassedNotPostedAgainAtTimeout(t *testing.T) {
-	e, p, store, item := heldFixture(t)
+	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
 	key := e.heldReportFor(46).Key
-	if !strings.Contains(store.List()[0].Prompt, "带附件放行时这份文字一并放行") {
-		t.Fatalf("lead prompt does not say an attachment pass closes the text:\n%s", store.List()[0].Prompt)
-	}
 	if w := verdictCall(t, e, 46, "pass", "逐条：样片做到了，附件已看过并放行"); w.Code != http.StatusOK {
 		t.Fatalf("pass = %d %s", w.Code, w.Body)
 	}
@@ -215,7 +213,7 @@ func TestHeldReportPassedNotPostedAgainAtTimeout(t *testing.T) {
 	}
 }
 
-// #1491: a held report the lead sent back (ws-forward) was counted as posted, so the reworked
+// #1491: a held report the lead sent back (th no) was counted as posted, so the reworked
 // report of the same handoff was dropped as 「already posted」 and never reached the lead. Only a
 // post counts: the rework is held again, and once it is passed a further copy is not.
 func TestHeldReportRejectedThenReworkIsHeldAgain(t *testing.T) {
@@ -255,7 +253,7 @@ func TestHeldReportRejectedThenReworkIsHeldAgain(t *testing.T) {
 
 // #1097: 「要你做的」 asks the user to review something the report neither carries nor links. The
 // lead's text-only pass is refused (409) and nothing is posted; a pass that carries files itself
-// (ws-pass <files> --verdict sends "carried") goes through.
+// (th ok <files> sends "carried") goes through.
 func TestVerdictPassRefusesReviewWithoutDeliverable(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	body := "[report] #46 背景：你让我改两份英文稿。\n两份都改完了\n要你做的：审两份定稿。\n给你的：无\n我加的：无\n细节：在工作区"
@@ -276,5 +274,29 @@ func TestVerdictPassRefusesReviewWithoutDeliverable(t *testing.T) {
 	s.handleTeamReportVerdict(w, httptest.NewRequest(http.MethodPost, "/team/report/verdict", bytes.NewReader(b)))
 	if w.Code != http.StatusOK {
 		t.Fatalf("carried pass = %d %q", w.Code, w.Body.String())
+	}
+}
+
+// #2455: while the pass call's own post is still running, the recovery sweep must not treat the
+// report as settled (it logged 「settled」 every minute and closed the item before the post).
+func TestSettleFromVerdictWhilePostInFlight(t *testing.T) {
+	e, p, _, item := heldFixture(t)
+	holdForTest(t, e, p, item, "")
+	key := e.heldReportFor(46).Key
+	recordTaskVerdict(e.dataDir, 46, "pass", "逐条：已核", time.Now())
+	e.teamExit.mu.Lock()
+	e.teamExit.reports[key].sending = true
+	e.teamExit.mu.Unlock()
+	if err := e.deliverHeldReport(key, "逐条：已核", false); !errors.Is(err, errHeldReportSending) {
+		t.Fatalf("deliver while sending = %v, want errHeldReportSending", err)
+	}
+	if !e.settleFromTaskVerdict(key) {
+		t.Fatal("sweep should leave an in-flight post to its owner and report true")
+	}
+	if got := p.sentTo("discord:chat1"); len(got) != 0 {
+		t.Fatalf("sweep posted while another call was posting: %q", got)
+	}
+	if e.heldReportFor(46) == nil {
+		t.Fatal("held record ended before its post finished")
 	}
 }

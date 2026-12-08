@@ -26,7 +26,7 @@ import (
 // stopped. On a card the lead no longer holds (taskRelayActive false) the
 // watch's notes go to the thread without moving the card's summary.
 
-// errRelayWatchStopped marks a run the watch stopped, like d10 stopping a turn.
+// errRelayWatchStopped marks a run the watch stopped.
 var errRelayWatchStopped = errors.New("十分钟看门停止：提醒后仍没有交回结果，会话已关，做到的部分作为部分结果交回")
 
 // errRelayWatchInterrupted marks a run lost to a bridge restart; the watch reports it once

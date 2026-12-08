@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// Source: ~/im-bridge/bin/ws-handoff has_ref_impl/multi_editor/has_base; the Go
+// The Go
 // task card must enforce the same delegation contract as the lead's handoff.
 func TestAssignMemberRequiresRef(t *testing.T) {
 	platform := newProgressPlatform()
@@ -32,7 +32,7 @@ func TestAssignMemberRequiresRef(t *testing.T) {
 	for i, good := range []TaskMemberAssignment{
 		req("w1", "写文案", "无（新建）", ""),
 		req("w2", "Work", "bridge/core/task_members.go:35（照它的校验）", ""),
-		req("w3", "Work", "~/im-bridge/bin/ws-handoff:68", ""),
+		req("w3", "Work", "~/im-bridge/bin/board:68", ""),
 	} {
 		if _, err := p.AssignMember(good); err != nil {
 			t.Fatalf("case %d ref %q rejected: %v", i, good.Ref, err)

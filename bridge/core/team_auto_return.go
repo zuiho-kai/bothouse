@@ -204,7 +204,7 @@ func chatLeadPrompt(dataDir, wsLabel, bot, kind, body, background string, posted
 	}
 	switch {
 	case posted && kind == team.ExitKindAsk:
-		b.WriteString("问题已经贴给用户，不要再问一遍。先对照上面的用户原话和本频道最近的用户消息：用户已经答过或意图已经明确，就用 ws-forward 把答案（附用户原话）转回工作区，再说一句你怎么定的；没答过就回 NO_REPLY，等用户回复。\n")
+		b.WriteString("问题已经贴给用户，不要再问一遍。先对照上面的用户原话和本频道最近的用户消息：用户已经答过或意图已经明确，就把答案（附用户原话）带回工作区（活还在做用 th say <编号> \"<话>\"，已让出工作区用 th again <编号> \"<话>\"），再说一句你怎么定的；没答过就回 NO_REPLY，等用户回复。\n")
 	case posted:
 		b.WriteString("不用转述。你有用户需要知道、那句话里没有的事（比如要用户动手），补一两句；没有就回 NO_REPLY。\n")
 	default:
@@ -215,8 +215,8 @@ func chatLeadPrompt(dataDir, wsLabel, bot, kind, body, background string, posted
 		b.WriteString("只说待协调、待审核不算汇报：还差什么、下一步谁接要写清楚；没有安排就明说尚未安排。\n")
 		if kind == team.ExitKindAsk {
 			b.WriteString("这是提问：先对照上面的用户原话和本频道最近的用户消息，看用户是不是已经答过或意图已经明确。" +
-				"答过就不问用户，直接用 ws-forward 把答案（附用户原话）转回工作区，再跟用户说一句你怎么定的；" +
-				"真没答过才问用户，只问一句要定什么、为什么，用户答了用 ws-forward 转回。\n")
+				"答过就不问用户，直接把答案（附用户原话）带回工作区（活还在做用 th say <编号> \"<话>\"，已让出工作区用 th again <编号> \"<话>\"），再跟用户说一句你怎么定的；" +
+				"真没答过才问用户，只问一句要定什么、为什么，用户答了照样带回。\n")
 		}
 	}
 	b.WriteString("这是回传给你看的，不是新的用户指令：不要把这件活重新派一遍，不要 @ 工作区里的 bot。" +
@@ -258,7 +258,7 @@ func (e *Engine) releaseReturnedWorkspace(key string) {
 	if teamTurnRunning(key) {
 		return
 	}
-	if e.freeParkedWorkspace(key) { // its last task was paused by the turn that just ended (ws-up --ask)
+	if e.freeParkedWorkspace(key) { // its last task was paused by the turn that just ended (th ask)
 		return
 	}
 	if _, pending := teamReleaseAtTurnEnd.LoadAndDelete(key); pending {

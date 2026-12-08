@@ -2,11 +2,13 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"mime"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -15,10 +17,9 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// A workspace's text [report] goes to the chat lead before the user sees it, like ws-up's
-// attachments (user 11-09 「我都说工作群返回你要看一眼，结果你他妈就图片跟视频，你看一眼文字你不看」;
+// A workspace's text [report] goes to the chat lead before the user sees it (user 11-09 「我都说工作群返回你要看一眼，结果你他妈就图片跟视频，你看一眼文字你不看」;
 // 11-08 #1223 「他给了你的时候你再看一下是否符合预期，然后看打回还是说重做」). The lead releases it
-// with ws-pass --verdict (posted as the usual 📬 headline) or sends it back with ws-forward
+// with th ok (posted as the usual 📬 headline) or sends it back with th no
 // (nothing posted). A lead that does neither within leadAcceptTimeout gets the report posted
 // as written with 「主角色未验收」 on its first line, so a report is never lost (10-29 「我这看不见」).
 
@@ -54,14 +55,14 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		owner = lead
 	}
 	// One handoff, one report: a repair turn's copy is not held while the first still waits for
-	// the lead. Only a post counts as reported: a held report the lead sent back (ws-forward) is
+	// the lead. Only a post counts as reported: a held report the lead sent back (th no) is
 	// ended unposted, and the reworked report after it is held again (#1491: #1489's second report
 	// was dropped as 「already posted」 after the first was rejected).
 	if e.exitReportedSinceBound(hid, item.Bound) || owner.heldReportFor(hid) != nil || e.exitPostedRecently(team.ExitKindReport, hid, hline) {
 		slog.Info("team exit: report for this handoff already held or posted; not held again", "board_item", hid, "workspace", ws)
 		return false
 	}
-	_, after, waiting := team.WaitExternalOf(body)
+	_, _, waiting := team.WaitExternalOf(body)
 	batch := workspaceBatchReport(ctx)
 	keyKind := team.ExitKindReport
 	if batch {
@@ -93,17 +94,16 @@ func (e *Engine) holdReportForLead(ctx context.Context, p Platform, parent, ws, 
 		job := &TimerJob{
 			ID: GenerateTimerID(), Project: lead.name, SessionKey: p.Name() + ":" + parent,
 			ScheduledAt: time.Now(), CreatedAt: time.Now(), Silent: &silent, ReplyBoard: hid, ReportID: rec.Key,
-			Prompt:      leadAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, hid, item.Where, doubt, check, e.workspaceTaskBackground(sessionKey, hid), waitAfter(waiting, after), show),
+			Prompt:      thinAcceptPrompt(e.dataDir, channelLabel(p.Name(), ws), bot, body, check, item, goalOfStep(e, hid), rec.Waiting, show),
 			Description: "工作区汇报待验收 #" + fmt.Sprint(hid),
 		}
 		// #2371: the acceptor's chat may be its light tier; the review turn runs on a strong model
 		// that did not do the work (ExecuteTimerJob switches the session before the turn).
 		job.Model = lead.tiers.acceptModel(lead.agent, item, e.currentSessionModel(sessionKey, e.agent))
-		if item.Dispatcher != "" && item.Dispatcher == lead.name {
-			job.Prompt = dispatcherAcceptNote + job.Prompt
-		}
 		job.Prompt += heldMediaPrompt(saveHeldMedia(e.dataDir, hid, heldImgs, heldFiles), body)
 		if refGated(item) {
+			// attachments of a task done after an original are withheld on a plain pass
+			// (deliverHeldReport): the lead must be told the one way they go out
 			job.Prompt += refLeadPrompt(hid)
 		}
 		if batch {
@@ -171,6 +171,7 @@ func (e *Engine) postUncheckedNow(ctx context.Context, p Platform, rec *pendingR
 		return
 	}
 	rc = e.recordReplyTask(p, rc, rec.Board)
+	rc = markSystemNotice(p, rc) // same route as the 📬 card in deliverHeldReport (12-08)
 	chatKey := rec.Platform + ":" + rec.Chat
 	text := spaceExitLines(heldHeadlineText(teamTaskBoardShort(*item), rec.Headline, true))
 	text, mentionUser := e.prepareAssignerMention(p, chatKey, item, text)
@@ -243,84 +244,12 @@ func heldHeadlineText(name, hline string, unchecked bool) string {
 	return text
 }
 
-// leadAcceptPrompt is the lead's turn for a held report: the four parts as written, where the
-// handoff is, what the intent check said, and the two ways out.
 // waitAfter: how long a waiting task stays parked; 0 for a report that is not waiting outside.
 func waitAfter(waiting bool, after time.Duration) time.Duration {
 	if !waiting {
 		return 0
 	}
 	return after
-}
-
-// planAcceptQuestions: a report that hands back a plan or a list of fixes is the only review the plan
-// gets (user 12-05 「工作区返回的不是验收吗？这个也算是审核吧」), so its acceptor answers the three
-// questions a second look used to catch; other reports skip it.
-const planAcceptQuestions = "交回是方案或改法清单（不是做好的成品）时，放行前在 --verdict 里逐条答这三句，答不上或有一条没盖住就打回：" +
-	"①要解决的每个问题都盖住了没有，逐条对上；②有没有现成的做法或代码，是不是把现成的当新做；③这些问题上面有没有同一个更上游的原因，方案修的是不是它。" +
-	"不是方案的交回不用答。\n"
-
-// shown: the product was already posted to the user marked 验收中 (team_report_show.go).
-func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool) string {
-	var b strings.Builder
-	seen := "用户还没看到"
-	if shown {
-		seen = "成品已标「验收中」贴给用户看了，你的结论跟在后面"
-	}
-	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d 的 [report]。系统先交给你验收，四段汇报没有贴进本频道，%s。\n", leadAcceptMark, wsLabel, bot, hid, seen)
-	if notes != "" {
-		fmt.Fprintf(&b, "交接：%s\n", notes)
-	}
-	if background != "" {
-		b.WriteString("\n这件活的背景：\n" + background + "\n")
-	}
-	head, _ := team.ExitSplit(body)
-	b.WriteString("\n给用户的四段（原文）：\n" + head + "\n")
-	b.WriteString("\n全文：\n" + truncateRelayMore(dataDir, "workspace-report", body, chatLeadWakeLimit) + "\n")
-	if check != "" {
-		b.WriteString("\n系统核对没过（只给你看，用户看不到；按它判合格还是打回）：" + check + "\n")
-	}
-	if doubt != "" {
-		b.WriteString("\n对题检查：有疑点——" + doubt + "\n" + doubtPassRule + "\n")
-	} else {
-		b.WriteString("\n对题检查：通过（只查了做的是不是用户点名的那件，不等于合格）。\n")
-	}
-	// 按任务号指明这件活：路径栏是交接文件还是 PR/分支/提交链接都认得出（#1371；#1350 只盖了 PR 链接、
-	// 不带 --notes 时本频道交出去好几件就认不出）。没有编号的旧记录才退回 --notes <交接文件>。
-	notesArg := ""
-	if hid > 0 {
-		notesArg = fmt.Sprintf(" --id %d", hid)
-	} else if notes != "" && !strings.Contains(notes, "://") {
-		notesArg = " --notes " + notes
-	}
-	if waitFor > 0 {
-		// progress on a task blocked outside: the work is not finished and does not need to be; the
-		// lead judges whether what it says is true (#1378: read as a final report, it was left unjudged)
-		fmt.Fprintf(&b, "\n这是中间进度：工作区写了「等外部」，活已暂停、工作区已放回，约 %d 分钟后系统自动交工作区接着做。"+
-			"只看它说的进度是不是属实，没做完不算不合格。\n"+
-			"- 属实：ws-pass%s --verdict \"逐条：哪条属实、证据是什么\"，系统照原文贴给用户，活不关、到点照常接着做。\n"+
-			"- 不属实或要现在接着做：ws-forward%s \"要补什么\"，汇报不贴，系统找空工作区接着做。\n"+
-			"改派、重新交接或关掉这件活，这份汇报自动撤销。%d 分钟内没定，这份中间进度不贴，等活做完的汇报再验。验收完回 NO_REPLY 或一句你怎么定的。\n",
-			int(waitFor/time.Minute), notesArg, notesArg, int(leadAcceptTimeout/time.Minute))
-		return b.String()
-	}
-	now := time.Now()
-	// #1888: #1885's lead spent 26 minutes on a 35-second clip (sprite-sheet json, rebuilt montages)
-	// and the report went out unchecked at minute 10. User 11-23: 「他看多少就验收多少，或者不用完全看完」.
-	// 12-01 user: 「验收的人只看一件事：成品合不合你的原话。」 Format, screenshots, CI and products on disk
-	// were checked when the workspace handed back (team_report_precheck.go, ReportPreflight).
-	fmt.Fprintf(&b, "\n格式、截图、CI、成品文件在不在，交回时程序已经查过，没过的当场退回工作区，到不了你这里。"+
-		"你只判一件事：成品合不合用户原话和交接里的验收。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
-		"看随交回的附件就够（视频抽一张帧拼图），不翻工作区的中间产物、不自己重做。结论里写「没看完」「没过关」「等谁定」，系统会拒绝放行。\n"+
-		planAcceptQuestions+
-		"二选一：\n"+
-		"- 合格：ws-pass%s --verdict \"逐条：用户原话哪条做到、证据是什么\"，系统贴出汇报原文和附件（已贴过的不重贴；另带附件放行时这份文字一并放行，不用再跑一次）。"+
-		"只提到旧视频、本活不交视频加 --no-video；范围外没验的写进 --unverified \"<说明>\"。\n"+
-		"- 不合格：ws-forward%s \"打回：引用没做到的那句用户原话或验收标准，再写要补什么\"，活回工作区返工。引不出原话或验收标准的，不能打回。"+
-		"要用户定就先 bothouse send --ask-user，不能写「等谁定」就放行。\n"+
-		"%d 分钟内两样都没做，系统照原文贴出并注明「%s」。放行后回 NO_REPLY；只有你查到汇报里没写的事（对不上、没上线、要用户动手）才说，最多两句。\n",
-		now.Add(5*time.Minute).Format("15:04"), now.Format("15:04"), notesArg, notesArg, int(leadAcceptTimeout/time.Minute), leadUncheckedMark)
-	return b.String()
 }
 
 // reportHeldForLead: board item hid has a report held for the lead of platform that is neither
@@ -409,8 +338,8 @@ func (e *Engine) heldReportWaiting(key string) bool {
 }
 
 // heldReportSuperseded says why a held report has nothing left to accept, or "": its board item
-// was closed after the hold (board done), bound to a workspace again (ws-handoff --resume), or
-// the same handoff notes went to a newer item (a fresh ws-handoff). #1378: the lead closed #1376
+// was closed after the hold (board done), bound to a workspace again (th again), or
+// the same handoff notes went to a newer item (a fresh th give). #1378: the lead closed #1376
 // and handed its notes on as #1377, and the held report still went out 「主角色未验收」 10 minutes later.
 func (e *Engine) heldReportSuperseded(key string) string {
 	e.teamExit.mu.Lock()
@@ -454,7 +383,7 @@ func (e *Engine) heldReportSuperseded(key string) string {
 
 // returnedThisBind: the item was closed by this handback itself (board returned stamps returned_at
 // and moves it to board-done.jsonl right after the hold), not by the lead or a new handoff. #1382:
-// #1377's normal final report was withdrawn 11 s after the hold as 「已结束」 and ws-pass found nothing.
+// #1377's normal final report was withdrawn 11 s after the hold as 「已结束」 and th ok found nothing.
 func returnedThisBind(item *teamTaskBoardItem) bool {
 	if item.ReturnedAt.IsZero() {
 		return false
@@ -488,13 +417,20 @@ func (e *Engine) endHeldReportAs(key, verdict string, rejected bool) bool {
 	return true
 }
 
+// errHeldReportSending: another call is posting this held report right now; it ends the record and closes the item.
+var errHeldReportSending = errors.New("held report is being posted by another call")
+
 // deliverHeldReport posts a held report as the 📬 headline: released by the lead (verdict) or,
 // unchecked, after leadAcceptTimeout. The workspace was already freed when it was held.
 // carried: content hashes of the files the lead sends itself with this pass; they are not posted here too.
 func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried ...string) error {
 	e.teamExit.mu.Lock()
 	rec := e.loadReportsLocked()[key]
-	if rec == nil || !rec.Held || rec.delivered() || rec.sending {
+	if rec != nil && rec.Held && !rec.delivered() && rec.sending {
+		e.teamExit.mu.Unlock()
+		return errHeldReportSending
+	}
+	if rec == nil || !rec.Held || rec.delivered() {
 		e.teamExit.mu.Unlock()
 		return nil
 	}
@@ -529,13 +465,16 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		return fmt.Errorf("chat %s unreachable: %w", cp.Chat, err)
 	}
 	rc = e.recordReplyTask(p, rc, cp.Board)
+	// 12-08 quant channel: the 📬 card (text and its attachments) is bridge output, not a reply to
+	// the user; a chat with a log channel (Discord aux_channels) gets it there.
+	rc = markSystemNotice(p, rc)
 	item := e.boardItemByID(cp.Board)
 	name := fmt.Sprintf("#%d", cp.Board)
 	if item != nil {
 		name = teamTaskBoardShort(*item)
 	}
 	text := spaceExitLines(heldHeadlineText(name, cp.Headline, unchecked))
-	// #1897: a reference task's attachments go out only through ws-pass's judge against the original.
+	// #1897: a reference task's attachments go out only through th ok's judge against the original.
 	// #1951: at timeout nobody judged; the attachments still go out, marked not judged yet.
 	ref := refGated(item)
 	withhold := ref && !unchecked
@@ -544,7 +483,8 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		heldReportImages.mu.Lock()
 		n := len(heldReportImages.m[key]) + len(heldReportImages.files[key])
 		heldReportImages.mu.Unlock()
-		if n += len(reportNamedImages(cp.Body)) + len(exitFilesFor(cp.Session, cp.Body, item, nil, false)); n > 0 {
+		// what the lead sends itself with this pass (th ok <files>) was judged and is not withheld
+		if n += len(reportNamedImages(cp.Body)) + len(exitFilesFor(cp.Session, cp.Body, item, nil, false)) - len(carried); n > 0 {
 			note := refWithheldNote
 			if unchecked {
 				note = refUncheckedNote
@@ -630,6 +570,9 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 	if !inForum {
 		e.taskPoster().post(ctx, p, cp.Session, taskPostStage, text)
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
+	}
+	if !cp.Waiting {
+		wakeAssignerOnPass(e, chatKey, cp.Board, item, verdict, cp.Body, unchecked, !cp.Batch && !unchecked)
 	}
 	slog.Info("report accept: report posted", "board_item", cp.Board, "workspace", cp.Workspace, "parent", cp.Chat, "unchecked", unchecked, "verdict", truncateStr(verdict, 200))
 	return nil
@@ -808,4 +751,22 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 		out += "\n" + r
 	}
 	return out
+}
+
+// goalOfStep: the open goal on the board whose steps include hid (board.py goal_of_step), nil if none.
+// A package function: Engine is at its method ceiling (engine_shape_test.go).
+func goalOfStep(e *Engine, hid int) *teamTaskBoardItem {
+	if e.team == nil || hid <= 0 {
+		return nil
+	}
+	return goalOfStepIn(readTeamTaskBoardFile(e.team.dir, team.TaskBoardFile), hid)
+}
+
+func goalOfStepIn(items []teamTaskBoardItem, hid int) *teamTaskBoardItem {
+	for i := range items {
+		if items[i].Goal && slices.Contains(items[i].GoalSteps, hid) {
+			return &items[i]
+		}
+	}
+	return nil
 }

@@ -425,6 +425,7 @@ func (g *gateState) decide(ctx context.Context, req gateRequest) gateResponse {
 // (buffered or injected) and must not continue down the normal path. Otherwise it may have
 // rewritten msg.Content (buffered context prepended, insert note) for the normal turn.
 func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interactiveKey string) bool {
+	WarmEmbed() // #2447: the vector / rerank models start loading when the message arrives, not on its turn's push
 	if msg.authorization != nil {
 		// The durable admission already selected this role. A routing model
 		// cannot merge the task into another turn or widen its authority.
@@ -438,8 +439,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		msg.Content = "（队友 " + msg.UserName + " 报错了。你是负责人：查原因，告诉用户，必要时换人接手）\n" + msg.Content
 	}
 	if msg.FromBot && !msg.Mentioned && e.workspaceTaskFromLead(p, msg) {
-		// The primary role handed this role a task in a workspace channel without @-ing it
-		// (ws-handoff posts the handoff note with mentions disabled): start, not just listen.
+		// The primary role handed this role a task in a workspace channel without @-ing it: start, not just listen.
 		msg.Mentioned = true
 		slog.Info("gate: workspace task from the primary role", "session", msg.SessionKey, "from", msg.UserName, "project", e.name)
 	}
@@ -706,6 +706,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		g.dropBuffered(interactiveKey, len(buffered))
 		g.mu.Unlock()
 		e.noteInjectedMessage(interactiveKey, msg.MessageID)
+		noteCarried(e, interactiveKey, msg.MessageID)
 		e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 		e.insertNotice(p, msg.ReplyCtx, "↪ 已插入")
 		return true
@@ -1129,8 +1130,11 @@ func (g *gateState) post(ctx context.Context, path string, req any, out any) err
 // only names the context (turnEpoch) and does not parse the entries.
 // sender: personKey of this turn's message ("" = no person: cron, timer, relay); ctxsvc pushes that person's
 // 懂你 page and no one else's (#1160).
-func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) string {
-	if IsChatDeniedForBot(e.dataDir, e.name, sessionKey, nil) {
+// trigger: what started this turn (turnTriggerOf: user, cron, timer, heartbeat, workspace, relay). ctxsvc skips the
+// by-the-words wiki search on cron/timer/heartbeat turns that carry no task (2026-12-08); sender "" alone cannot say
+// that, it is also empty for handoffs, relays and system messages.
+func (e *Engine) turnContext(session *Session, sessionKey, text, sender, trigger string) string {
+	if e.isChatDenied(sessionKey, nil) {
 		return ""
 	}
 	g := e.gate.Load()
@@ -1143,7 +1147,12 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) 
 	defer cancel()
 	var out gateContextResponse
 	// bot: the gate_url's ?bot= (a sub); ctxsvc then searches her own wiki first (maomao fork, 2026-10-20)
-	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender}
+	req := map[string]string{"key": sessionKey, "text": text, "bot": g.bot(), "epoch": turnEpoch(session), "sender": sender, "trigger": trigger}
+	session.UpdateTurnCtx(func(t *TurnCtxSent) {
+		if t.Continued {
+			req["continued"] = "1"
+		}
+	})
 	if err := g.post(ctx, "/context", req, &out); err != nil {
 		slog.Warn("gate: context fetch failed", "session", sessionKey, "error", err)
 		return ""
@@ -1168,6 +1177,7 @@ func (e *Engine) turnContext(session *Session, sessionKey, text, sender string) 
 
 // turnEpoch is this agent context's name for the gate's push dedup: made on first use and
 // dropped with TurnCtx (/new, switched conversation, compaction), so a new context gets a new one.
+// Whether that context also opens a conversation is TurnCtxSent.Continued.
 func turnEpoch(session *Session) string {
 	var ep string
 	session.UpdateTurnCtx(func(t *TurnCtxSent) {
@@ -1183,7 +1193,7 @@ func turnEpoch(session *Session) string {
 
 // withTurnBlocksRef also puts the background of the work a reply quotes (ref, reply_task.go)
 // right before the message, once per agent context.
-func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, content string, turnCtx bool, ref *MessageReference) string {
+func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, trigger, content string, turnCtx bool, ref *MessageReference) string {
 	// Record how many characters each block adds every turn (11-02 reflection: a turn read 7k more and nobody
 	// could say what was injected). One log line per turn that injected anything: "turn blocks injected".
 	var sizes []any
@@ -1210,7 +1220,7 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	add("reply_task", e.replyTaskBlock(session, ref))
 	add("outbound", session.takeOutboundContext())
 	add("lead_handoff", e.leadHandoffBlock(session, sessionKey))
-	add("handoff", e.handoffBlock(session, sessionKey))
+	add("handoff", e.handoffBlock(session, sessionKey, content))
 	add("memory", e.memoryBlock(session)) // before the handoff: the index, then what the old context did
 	// A workspace chat does one handed-over job by itself (#1625): the life page, the member-directory note and
 	// the teammate status are written for the lead chatting in its channel, so a workspace turn skips them.
@@ -1223,10 +1233,12 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	// What the user approved in this chat's open tasks: once per context, a workspace too, since that is
 	// where the approved product gets changed (deliver_approved.go).
 	add("approved", e.deliverApprovedBlock(session, sessionKey))
+	// once per context, when it nears the size limit (handoff_note.go); every agent, with or without turn context
+	add("handoff_note", handoffNotePrompt(session, e.i18n))
 	if !turnCtx {
 		return content
 	}
-	add("turn_ctx", e.turnContext(session, sessionKey, query, sender))
+	add("turn_ctx", e.turnContext(session, sessionKey, query, sender, trigger))
 	if !ws {
 		add("team", e.teamBlock(session, sessionKey))
 	}

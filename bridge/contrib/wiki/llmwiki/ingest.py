@@ -47,6 +47,7 @@ import invalidate  # write-time contradiction check (Graphiti): superseded lines
 import block_contract  # immutable source blocks, program-owned moves and reviewed replacements
 import restate  # nightly: one page's old and new statements of the same thing → one current line, old lines → 「## 历史」
 import propose  # day ingest: two tool-less calls (facts, operations); this script searches, writes and checks
+import episodes  # #2428 存来龙去脉（config.json "episodes"，默认关）
 
 
 
@@ -147,13 +148,18 @@ DEFAULTS = {
     "ingest_engine": "haiku", "fallback_engine": "sonnet", "night_engine": "codex:high", "review_engine": "codex:high",
     "lint_engine": "codex:max", "dream_engine": "codex:high", "split_engine": "codex:high",
     "codex_models": ["gpt-6-luna", "gpt-6.1-sol"], "after_codex": ["agy", "haiku"],
-    "agy_model": "gemini-3.8-flash-high",  # Existing default; each wiki can choose its own Antigravity model.
+    # gemini-3.8-flash-high no longer exists (`agy models` 12-08 lists only gemini-4-*). Closest cheap/fast tier: gemini-4-hydrogen-medium
+    # (the one agy runs most on the live machine: 287 log hits 12-08 vs carbon-high 128, hydrogen-xhigh 44). Each wiki can choose its own.
+    "agy_model": "gemini-4-hydrogen-medium",
     "agy_cmd": "agy",  # Existing CLI name; installations outside PATH can supply an absolute executable.
     # the nightly reflection (dream) on or off: the role turns it off when its user asks in chat (export.py --switch;
     # user 2026-10-22 「插件默认全开，别人可关」「用户直接跟机器人说，就可以关了」)
     "dream": True,
     # 来源：用户 PR1853 返工要求，人工批准可选、默认自动更新。
     "fact_update_review": False,
+    # #2428 存来龙去脉：整理通过的会话再切段写情节（episodes.py），每段会话多调 2–3 次模型，默认关
+    # （用户 12-06 21:51「需要额外模型……可选配置，默认关」）
+    "episodes": False,
     "discord_source": False,
     # dsh engine: the command that starts dsh (the wizard writes [node, dsh's bin.js] so a service PATH without node
     # works), an extra overlay (`dsh --patch`, the role's wizard-picked API; "" = none) and a KEY=VALUE file whose
@@ -587,12 +593,12 @@ R4 只改 MEMORY.md、log.md、各域目录里的 *.md（含子域子目录）�
 
 ## SOP
 1. 读 CLAUDE.md、下列每个页面所在目录的 README、下列每个页面。
-2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：保留现状要点，加一行指向各分页的 [[链接]]）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
+2. 对页面 `<d>/<X>.md`：建子目录 `<d>/<X>/`，把 `<X>.md` 移进去成为 `<d>/<X>/<X>.md`（总览：留下没搬走的行；不加新行，分页由 README 导航）；页面已是 `<d>/<X>/<X>.md` 时不再建子目录，就地当总览；
    按原页的小节或子主题把其余行原样搬进同目录的分页（完整 frontmatter：name、description、metadata.scope），各页都降到预算 @SPLIT_TARGET@ 以下。
    整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行是记忆论坛的一个帖，按帖编号分组，同一帖的行（连同标注原样）搬进同一页，不拆帖；
    一帖就是一个子主题，先按帖分页，没标注的行再按小节归到最近的帖所在页。脚本核对，一帖散到两页整次回滚。
 3. 写 `<d>/<X>/README.md`（标题行 + 每页一行 `- [名](名.md) — 描述`）；父目录 README 里原来那一行改成目录行 `- [<X>](<X>/README.md) — <描述>`，不新增父目录条目（页面已是总览时只在 `<d>/<X>/README.md` 加分页行）。
-4. grep 全库 `[[<X>]]`，指向已搬到分页内容的改成分页名；相对路径链接 `](…<X>.md)` 改到新位置。
+4. `[[<X>]]` 仍指向同名总览，不用改；别的页正文不改（正文行由脚本按原文落位，改了也会被还原）。
 5. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md，如 refs/papers/x>`，下面每页一行说明搬了什么。
 6. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出这些页面。
 
@@ -614,7 +620,7 @@ R4 只改下列页面、它同目录的已有页面和 log.md（只追加）；�
 1. 读 CLAUDE.md、页面所在目录的 README 和目录里每一页。
 2. 按子主题挑出原页里能归到某张同目录页的整段，原样搬过去；原页降到预算 @SPLIT_TARGET@ 以下，接收的页不超过预算 @WARN@（下面列了各页余量）。
    整帖搬：行尾带 `<!-- 帖 t…·N楼 … -->` 标注的行，同一帖编号的行要么都留下、要么一起搬进同一页（标注原样），不拆帖（脚本核对）。
-3. 原页「现状」里加一行，用 [[链接]] 指向接收了内容的页；接收页的 description 必要时补一句新主题（不改其他行）。
+3. 正文不加新行（拆页只搬原行，新写的行脚本会去掉）；接收页的 description 必要时补一句新主题（frontmatter，不改其他行）。
 4. log.md 末尾追加一条 `## [YYYY-MM-DD] restructure | split <页面路径去掉 .md>`，下面每页一行说明搬了什么去哪。
 5. 运行 `python3 bin/lint.py --wrap` 直到 lint ok，`python3 bin/lint.py --warn` 不再列出原页。
 
@@ -1284,7 +1290,7 @@ def activate_block_candidate(key):
     """Rebase pending output; only original sources and new main enter the inventory.
 
     A transformed candidate is never a fresh pre-plan source: that would count a
-    moved block twice. Conflicts remain saved for resolution, never discarded.
+    moved block twice. Conflicts are never discarded: model_pass keeps them under refs/wiki-ingest/stale/.
     """
     sha = git("rev-parse", "--verify", "refs/wiki-ingest/pending/" + key, cwd=REPO)
     if not sha or sha == git("rev-parse", "--verify", "refs/wiki-ingest/completed/" + key, cwd=REPO):
@@ -1658,7 +1664,7 @@ MERGE = """MERGE 任务（执行型）：你这一轮的结果已经通过验收
 冲突文件：{conflicts}
 别人的改动（git diff，从你开工时的 wiki 到现在的 wiki；含 git 已自动合好、你这一轮也改过的文件，这些文件里别人的改动同样要留下）：
 {theirs}"""
-CONFLICT_MARK = re.compile(r"^(<{7}|>{7})( |$)|^={7}$", re.M)
+CONFLICT_MARK = block_contract.CONFLICT_MARK
 FRONT_KEY = re.compile(r"\s*[A-Za-z_]\w*:\s|---$", re.A)  # frontmatter keys (ASCII): 「结论: …」 is a fact line
 # heading, code fence, table separator, rule: structure a new page repeats, not a fact the merge brings back
 STRUCTURE = re.compile(r"\s*(#|```|~~~|\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$|([-*_]\s*){3,}$)")
@@ -2058,7 +2064,9 @@ def agy(instruction, stdin="", label="?", context=None):
     log(f"{label} tokens: {u}")
     out = (res.get("response") or "").strip()
     ok = r.returncode == 0 and res.get("status") == "SUCCESS" and bool(out)
-    return ok, out or f"rc={r.returncode} status={res.get('status')} {r.stderr[-300:]}", 0
+    # the CLI's own error first: 12-07 its 「invalid model selection」 head was cut off and only the model list remained
+    err = str(res.get("error") or "")[:300]
+    return ok, out or f"rc={r.returncode} status={res.get('status')} {err} {r.stderr[-300:]}", 0
 
 
 def codex(instruction, stdin="", label="?", context=None, effort=None, model=None, resume=None):
@@ -2492,7 +2500,12 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     sync_work()
     key = block_contract.digest([label, kind, checkpoint])
     pending = activate_block_candidate(key)
-    if pending and apply and (pending.get("conflict") or pending.get("advanced")):
+    # #2492: a conflicted candidate of a direct-edit pass (split-full) fared no better: its repair round 「Resolve saved
+    # candidate conflict markers」 never landed from 12-05 to 12-07 (each night RETAINED, then the same conflict again),
+    # so every saved conflict now runs fresh on current main; the old candidate stays under refs/wiki-ingest/stale/.
+    # #2508: a split is likewise a pure function of the pages it splits; once main rewrote them, the saved plan
+    # addresses blocks main has moved (12-04/12-05 split candidates, resumed with 2-4 sources, never passed).
+    if pending and (pending.get("conflict") or ((apply or kind == "restructure") and pending.get("advanced"))):
         # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
         # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
         # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed
@@ -2568,7 +2581,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
             return finished(ok, out, last), out, spent, tid
         # Source: #848/#791 measured admission time; every engine now shares the user's retry policy.
         return codex_retry.run(invoke, choices(), round_remaining, ROUND_SECONDS,
-                               lambda msg: log(f"{label}: {msg}"), reset=reset)[:3]
+                               lambda msg: log(f"{label}: {msg}"), reset=reset, skip_db=STATE)[:3]
 
     if pending:
         LAST_ENGINE = pending["engine"]
@@ -2649,9 +2662,19 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
                                                              edits=PROGRAM_EDITS)
         try:
             if not apply and (not pending or answer):
-                proposed = block_contract.plan_output(answer, block_refs)
+                try:
+                    proposed = block_contract.plan_output(answer, block_refs)
+                except ValueError as exc:
+                    if kind != "restructure":
+                        raise
+                    # #2508: a split's tree is its evidence; a garbled Wiki-Blocks line (12-07 17:30 「Expecting
+                    # value」) loses only the declared addresses, which own_split recovers from the moved bytes
+                    log(f"{label}: unreadable block plan ({exc}); placing blocks from the pages the model built")
+                    proposed = dict(moves=[], updates=[])
                 if any(proposed.values()) or not any(coverage["plan"].values()):
                     coverage["plan"] = proposed
+            if kind == "restructure" and not apply and len(coverage["sources"]) == 1:
+                coverage["plan"] = block_contract.own_split(REPO, coverage, block_contract.working_tree(WORK))
             return accept()
         except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
             return f"block coverage: invalid candidate: {exc}"
@@ -3039,17 +3062,29 @@ def split_check(pages):
 def thread_whole(pages):
     """SPLIT 整帖搬（用户 11-30「做梦那个也要改」，记忆论坛一帖一个对象）：拆之前只在一页上的帖（HEAD 里看），
     拆完还得只在一页上（原页目录、split_home 里找）。帖编号、标注语法见 forum_rules。返回违规说明，"" = 过。"""
-    before = {}
+    # #2508: 「拆之前只在一页上」 is judged over the same directories the after-count scans, not the listed pages
+    # alone: 12-07 t628aa9dc61 already sat on 5 pages of rule-candidates-recurrence/ in main, so every split-full of
+    # one of them was refused as 「cut」 for a spread the split had not made, and each fix round was spent for nothing.
+    dirs = sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages})
+    listed, before = set(), {}
     for p in pages:
         for ln in git("show", f"HEAD:{p}").split("\n"):
             t = forum_rules.parse(ln)
             if t:
-                before.setdefault(t.tid, set()).add(p)
+                listed.add(t.tid)
+    for d in dirs:
+        for f in git("-c", "core.quotepath=off", "ls-tree", "--name-only", "HEAD", d + "/").splitlines():
+            if not f.endswith(".md"):
+                continue
+            for ln in git("show", f"HEAD:{f}").split("\n"):
+                t = forum_rules.parse(ln)
+                if t and t.tid in listed:
+                    before.setdefault(t.tid, set()).add(f)
     want = {tid for tid, ps in before.items() if len(ps) == 1}
     if not want:
         return ""
     where = {}
-    for d in sorted({posixpath.dirname(p) for p in pages} | {split_home(p).rstrip("/") for p in pages}):
+    for d in dirs:
         for f in sorted((WIKI / d).glob("*.md")) if (WIKI / d).is_dir() else []:
             rel = f.relative_to(WIKI).as_posix()
             for ln in f.read_text(encoding="utf-8", errors="replace").split("\n"):
@@ -3785,11 +3820,14 @@ def propose_pass(label, it, text, sids, sources, engine):
         used = []
 
         def send(text):
-            ok, out, _, _, model = codex_retry.run(lambda m, _tid: codex_json(text, schema, sub, m, effort),
-                                                   CODEX_CHAIN, budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"))
+            # "codex:" names: the same skip keys as model_pass's chain (an empty balance skips the whole provider)
+            ok, out, _, _, model = codex_retry.run(
+                lambda m, _tid: codex_json(text, schema, sub, m.partition(":")[2], effort),
+                [f"codex:{m}" for m in CODEX_CHAIN], budget.remaining, 97, lambda msg: log(f"{sub}: {msg}"),
+                skip_db=STATE)
             if not ok:
                 raise RouteFailed(out)
-            used.append(model)
+            used.append(model.partition(":")[2])
             return out
         got, out = schema_ask(sub, prompt, schema, send)
         if got is not None:
@@ -3940,6 +3978,8 @@ def _ingest_batches(db, batches, engines, pending):
             if res or CRASHED or ROUTE_DOWN or OUT_OF_TIME or BLOCK_PENDING:  # an outage or the deadline: no expensive fallback
                 break
         crashed = CRASHED
+        if res and CFG["episodes"]:
+            episodes_pass(batch)
         db.execute("create table if not exists meta(key text primary key, value text)")
         if res:
             db.execute("delete from meta where key='route_down'")  # the route served a batch: the outage streak ends
@@ -4008,6 +4048,15 @@ def _ingest_batches(db, batches, engines, pending):
         if (pending and not openai_route(engines)) or \
                 (not res and any(len(session_chunk(it)) > MAX_CHARS for it, _ in batch)):
             return  # never skip ahead within an unfinished record
+
+
+def episodes_pass(batch):
+    """#2428 存来龙去脉：这一批整理已交进 REPO，再把每段会话写成情节行（episodes.py），单独提交。走 free_ask 那条路由；
+    不通或回答不合格只跳过，整理不算失败。"""
+    items = [{**it, "text": re.sub(r"\A=== SESSION [^\n]*\n", "", piece)} for it, piece in batch]
+    files = episodes.run(REPO, items, free_ask, log)
+    if files and (REPO / ".git").exists():
+        commit_pages("ingest: 来龙去脉 " + ", ".join(dict.fromkeys(it["id"][:8] for it in items)), files)
 
 
 def day_commits(sids, since):
@@ -5252,9 +5301,30 @@ def bridge_data_dir():
 PERSONA_KEEP = "rules/history/persona"  # 角色说明被画像覆盖前的留底（#2311），同人设改前留底的目录
 
 
+# 说明文件文件名：Claude Code、Codex/DSH/grok、Gemini/agy 各读工作目录里的这一个（profiles.to_roles 只写要画像的那份）。
+PERSONA_FILES = ("CLAUDE.md", "AGENTS.md", "GEMINI.md")
+
+
+def config_personas():
+    """{项目名: 说明文件}：桥配置里每个项目工作目录下的说明文件（PERSONA_FILES 里第一份存在的）。bots.json 只登记有自己
+    wiki 的队友，主 wiki 自己那个角色（本机的橘）不在里面，它的 owner-profile.md 从 11-27 起就没再写过（#2451）；
+    从桥配置补上，写不写仍由说明文件自己决定（标记或 `@owner-profile.md`，profiles.to_roles）。"""
+    out = {}
+    for p in consolidate.bridge_projects():
+        wd = ((p.get("agent") or {}).get("options") or {}).get("work_dir")
+        if not p.get("name") or not isinstance(wd, str) or not wd.strip():
+            continue
+        for fn in PERSONA_FILES:
+            f = Path(os.path.expanduser(wd)) / fn
+            if f.is_file():
+                out[p["name"]] = str(f)
+                break
+    return out
+
+
 def owner_to_roles(done):
     """今晚重写了主人（桥配置里的 admin_from）那页 → 写进各角色的说明文件（profiles.to_roles，#1757：每个会话本来就读
-    说明文件，不靠每轮推送）。角色和说明文件照 bots.json。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
+    说明文件，不靠每轮推送）。角色和说明文件照 bots.json，再加桥配置里各项目工作目录的说明文件（config_personas）。只在主 wiki 做（gate 推的是主 wiki 那页）：角色自己的 wiki
     （.bothouse-role）、试跑副本（WIKI_DIR、PROFILE_NO_COMMIT）不写。"""
     import profiles
     try:
@@ -5262,11 +5332,12 @@ def owner_to_roles(done):
     except discord_said.Unavailable:  # 桥配置里没有主人
         return
     bots = Path(os.environ.get("WIKI_BOTS") or Path(bridge_data_dir()) / "wiki/bots.json").expanduser()
-    if key not in done or not bots.is_file() or (REPO / ".bothouse-role").exists() \
+    if key not in done or (REPO / ".bothouse-role").exists() \
             or REPO.resolve() != HOME.resolve() or os.environ.get("PROFILE_NO_COMMIT"):
         return []
     personas = {k: v["persona"] for k, v in json.loads(bots.read_text(encoding="utf-8")).items()
-                if isinstance(v, dict) and v.get("persona")}
+                if isinstance(v, dict) and v.get("persona")} if bots.is_file() else {}
+    personas.update((k, f) for k, f in config_personas().items() if k not in personas)
     kept = []  # 覆盖前的旧说明文件（#2311），随画像 log 一起提交，能从这里恢复
     roles = profiles.to_roles(REPO / profiles.page_rel(key), key, personas, bots.parent / profiles.ROLE_STATE,
                               counts=profiles.COUNTS.get(key), days=PROFILE_FIX_DAYS,

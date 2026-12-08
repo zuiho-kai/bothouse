@@ -183,12 +183,60 @@ class BgrunTest(unittest.TestCase):
         self.assertEqual(stalls, [])
         self.assertFalse((run / "stalled").exists())
 
-    def test_output_elsewhere_is_not_stalled(self):
-        # 12-02 23:21 论坛投票：命令把输出重定向到 runs/supp/gen.log，bgrun 自己的 log 一直是空的，
-        # 十分钟没长就被判卡住。log 从没量到过出量时，不能据此说它卡住。
-        run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 3")
-        self.assertEqual(stalls, [])
-        self.assertFalse((run / "stalled").exists())
+    def test_output_elsewhere_wakes_after_expected_time(self):
+        # #2470：12-07 #2449 回放把输出写进别的文件，log 一直空，旧规则「从没长过不算卡」让它挂了一小时没人管。
+        # 过了预计用时还一点没出，叫醒负责人看一眼（只叫一次，不杀）。
+        run, stalls = self.stall_run("exec >/dev/null 2>&1; sleep 4")
+        self.assertEqual(len(stalls), 1, stalls)
+        self.assertIn("结果写在别的文件里", stalls[0][stalls[0].index("--prompt") + 1])
+        self.assertEqual((run / "exit").read_text().strip(), "0")
+
+    def test_first_check_follows_history(self):
+        # #2470：第一次检查按同类命令的历史用时（中位 ×1.5），不是一小时起步；没有历史用 5 分钟
+        runs = self.home / ".bothouse/runs"
+        for i, secs in enumerate((100, 120, 140)):
+            old = runs / f"0101-00000{i}-old-{i}"
+            old.mkdir(parents=True)
+            (old / "cmd").write_text("go test ./...\n")
+            (old / "exit").write_text("0\n")
+            os.utime(old / "cmd", (1000, 1000))
+            os.utime(old / "exit", (1000 + secs, 1000 + secs))
+        result = self.run_cli("/bin/sh", "-c", "cd /tmp && go test ./... >/dev/null 2>&1; true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("第一次检查在 3.0 分钟后", result.stdout)
+        self.assertIn("同类最近 3 次用时中位 2.0 分钟", result.stdout)
+        fresh = self.run_cli("/bin/echo", "never-seen")
+        self.assertIn("没有同类历史，用默认 5 分钟", fresh.stdout)
+
+    def test_reported_eta_sets_first_check_and_can_change(self):
+        # 用户 12-07「让模型按预估时间…不超过30分钟，最短3分钟，设置巡查时间，后续可以改」
+        result = self.run_cli("--eta", "8", "/bin/sh", "-c", "sleep 3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("第一次检查在 8.0 分钟后（你报的预计 8 分钟）", result.stdout)
+        run = self.run_dir()
+        self.assertEqual((run / "expect").read_text().splitlines()[0], "480")
+        changed = subprocess.run([str(HERE / "bgrun"), "eta", run.name, "45"], env=self.env,
+                                 capture_output=True, text=True, timeout=10)
+        self.assertEqual(changed.returncode, 0, changed.stderr)
+        self.assertIn("改在 30.0 分钟后", changed.stdout)
+        self.assertEqual((run / "expect").read_text().splitlines()[0], "1800")
+        bad = self.run_cli("--eta", "abc", "/bin/echo", "x")
+        self.assertEqual(bad.returncode, 2)
+
+    def test_changed_eta_moves_the_running_check(self):
+        # 跑着改预计用时：巡查从改的那一刻按新时间算。测试设 1 秒首检，起跑后马上改成 30 秒，4 秒的安静命令不该被叫醒
+        self.env["BGRUN_STALL_SECS"] = "1"
+        result = subprocess.run([str(HERE / "bgrun"), "stall", "20", "/bin/sh", "-c", "echo a; sleep 4; echo b"],
+                                env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        run = self.run_dir()
+        (run / "expect").write_text("30\n测试改\n")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not (run / "exit").exists():
+            time.sleep(0.1)
+        time.sleep(0.3)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()] if self.calls.exists() else []
+        self.assertEqual([c for c in calls if "--desc" in c and c[c.index("--desc") + 1].startswith("bgrun 疑似卡住")], [])
 
     def fail_run(self, script):
         run, _ = self.stall_run(script)
@@ -261,6 +309,20 @@ class BgrunTest(unittest.TestCase):
         self.assertIn("先结束的", prompt)
         self.assertFalse(list((self.home / ".bothouse/runs").glob("*/wake-held")))
 
+    def test_success_with_restart_wake_armed_does_not_wake(self):
+        # #2500: safe-restart already armed the post-restart wake, so a clean success is not woken again.
+        self.assertEqual(self.run_cli("/bin/sh", "-c", "echo '重启后叫醒已挂上：看线上'").returncode, 0)
+        self.assertEqual(self.run_cli("/bin/sh", "-c", "sleep 0.3; echo '重启后叫醒已挂上：看线上'; exit 3").returncode, 0)
+        calls = self.wait_calls(1)
+        time.sleep(1.0)
+        calls = [json.loads(l) for l in self.calls.read_text().splitlines()]
+        self.assertEqual(len(calls), 1)
+        self.assertIn("退出码 3", calls[0][calls[0].index("--prompt") + 1])
+
+    def test_safe_restart_prints_the_line_bgrun_reads(self):
+        # #2500: a #2481 merge dropped this line from safe-restart once and the skip went dead unnoticed.
+        self.assertIn('ARMED="重启后叫醒已挂上：', (HERE / "safe-restart").read_text())
+
     def test_failure_wakes_at_once(self):
         # A non-zero exit is not held even while another run of the session is still going.
         self.assertEqual(self.run_cli("/bin/sh", "-c", "sleep 2").returncode, 0)
@@ -268,6 +330,20 @@ class BgrunTest(unittest.TestCase):
         calls = self.wait_calls(1)
         self.assertIn("退出码 4", calls[0][calls[0].index("--prompt") + 1])
         self.assertEqual(len(self.wait_calls(2)), 2)
+
+    def test_wake_tail_is_capped_but_short_log_is_verbatim(self):
+        # 12-08: one 77k-char log line put 111k chars into a running session.
+        self.assertEqual(self.run_cli("/bin/sh", "-c", "sleep 0.3; head -c 80000 /dev/zero | tr '\\0' x; echo; echo done; exit 3").returncode, 0)
+        prompt = (lambda c: c[0][c[0].index("--prompt") + 1])(self.wait_calls(1))
+        self.assertLess(len(prompt), 3500)
+        self.assertIn("本行共 80000 字，已截", prompt)
+        self.assertIn("/log 末尾", prompt)
+        self.assertTrue(prompt.rstrip().count("done") >= 1)
+
+    def test_wake_short_log_text_unchanged(self):
+        self.assertEqual(self.run_cli("/bin/sh", "-c", "sleep 0.3; echo one; echo two; exit 3").returncode, 0)
+        prompt = (lambda c: c[0][c[0].index("--prompt") + 1])(self.wait_calls(1))
+        self.assertIn("末尾：\none\ntwo\n\n", prompt)
 
     def test_wake_entry_for_other_launchers(self):
         # #1972：本机 zsh 版 bgrun 结束时调 bgrun --wake <运行目录> <退出码>，同样按会话攒着

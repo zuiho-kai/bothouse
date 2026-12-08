@@ -10,8 +10,8 @@ import (
 
 // #2091: human mentions are gated at the bridge so ordinary bot replies never ping a human
 // (the <@id> text stays visible, while Discord allowed_mentions omits human users). Only two
-// explicit exits allow human pings: task release posts (ws-pass / timeout report, controlled by
-// mention_assigner) and decision asks (ws-forward --ask-user / bothouse send --ask-user).
+// explicit exits allow human pings: task release posts (th ok / timeout report, controlled by
+// mention_assigner) and decision asks (th ask / bothouse send --ask-user).
 
 type allowHumanMentionsKey struct{}
 

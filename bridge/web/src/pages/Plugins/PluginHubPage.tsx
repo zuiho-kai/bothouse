@@ -515,7 +515,6 @@ export default function PluginHubPage() {
               <thead className="border-b border-hairline bg-surface-sunken/50 text-[11px] font-semibold text-ink-soft">
                 <tr>
                   <th className="py-2.5 px-4">角色标识</th>
-                  <th className="py-2.5 px-3">当前状态</th>
                   <th className="py-2.5 px-3">桌宠插件联动</th>
                   <th className="py-2.5 px-4">绑定动作形象包</th>
                 </tr>
@@ -525,7 +524,6 @@ export default function PluginHubPage() {
                   const k = getRoleKey(r);
                   const bindings = roleBindings[k] || [];
                   const cfg = bindings.find(binding => binding.plugin_id === PET_ADAPTER_ID);
-                  const currentStatus = deriveRoleStatus(r);
 
                   return (
                     <tr key={k} className="hover:bg-surface-sunken/30 transition-colors" data-testid={`role-config-row-${k}`}>
@@ -534,30 +532,6 @@ export default function PluginHubPage() {
                           <span className="font-semibold text-ink text-sm">{r.display_name || r.name}</span>
                           <span className="text-[10px] font-mono text-ink-mute">({k})</span>
                         </div>
-                        <span className="text-[10px] text-ink-soft font-mono">{r.model || 'model'}</span>
-                      </td>
-
-                      <td className="py-3 px-3">
-                        <Badge
-                          variant={
-                            currentStatus === 'working'
-                              ? 'info'
-                              : currentStatus === 'celebrate'
-                              ? 'success'
-                              : currentStatus === 'error'
-                              ? 'danger'
-                              : 'default'
-                          }
-                          className="text-[10px]"
-                        >
-                          {currentStatus === 'working'
-                            ? '干活中'
-                            : currentStatus === 'celebrate'
-                            ? '交活庆祝'
-                            : currentStatus === 'error'
-                            ? '出错/离线'
-                            : '待机中'}
-                        </Badge>
                       </td>
 
                       <td className="py-3 px-3">

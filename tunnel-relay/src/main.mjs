@@ -1,9 +1,8 @@
 // Start the relay from environment variables. Put it behind an HTTPS reverse
 // proxy (Caddy, nginx, Cloudflare Tunnel); it speaks plain HTTP/WS itself.
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { createAdmission } from "./admission.mjs";
+import { dirname } from "node:path";
+import { createAdmission, relayDatabasePath } from "./admission.mjs";
 import { createRelay } from "./server.mjs";
 
 const num = (name, fallback) => (process.env[name] ? Number(process.env[name]) : fallback);
@@ -21,7 +20,7 @@ const admissionCode = process.env.RELAY_ADMISSION_CODE ?? "";
 const maxHosts = desktop ? limit("RELAY_MAX_HOSTS") : num("RELAY_MAX_HOSTS", undefined);
 let admission;
 if (desktop) {
-  const databasePath = process.env.RELAY_DB ?? join(homedir(), ".bothouse-tunnel-relay", "relay.sqlite");
+  const databasePath = relayDatabasePath();
   mkdirSync(dirname(databasePath), { recursive: true });
   admission = createAdmission({
     databasePath,

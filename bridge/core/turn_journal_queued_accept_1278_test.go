@@ -6,12 +6,12 @@ import (
 )
 
 // #1278: a lead-accept wake queued behind a turn the restart cut off reached the
-// resumed turn cut at 2000 runes, without its ws-pass / ws-forward lines, so the
+// resumed turn cut at 2000 runes, without its pass / reject command lines, so the
 // lead never released the report and it went out 「主角色未验收」 ten minutes later.
 func TestTurnJournalQueuedAcceptKeepsInstructionsAcrossRestart(t *testing.T) {
 	body := "[report] #1274 背景：做了，换了做法：没改 ParkTeamWorkspace，因为" + strings.Repeat("细", 3000)
 	notes := "/n/handoff-1274.md"
-	accept := leadAcceptPrompt(t.TempDir(), "<#1>", "橘", body, 1274, notes, "", "", "用户原话：……", 0, false)
+	accept := thinAcceptPrompt(t.TempDir(), "<#1>", "橘", body, "", &teamTaskBoardItem{ID: 1274, Where: notes}, nil, false, false)
 	if n := len([]rune(accept)); n <= turnJournalMaxUserMessage {
 		t.Fatalf("fixture too short to exercise the cut: %d runes", n)
 	}
@@ -28,7 +28,7 @@ func TestTurnJournalQueuedAcceptKeepsInstructionsAcrossRestart(t *testing.T) {
 		t.Fatalf("entries: %+v", got)
 	}
 	prompt := buildTurnResumePrompt(got[0], false)
-	for _, want := range []string{leadAcceptMark, "ws-pass --id 1274", "ws-forward --id 1274", leadUncheckedMark} {
+	for _, want := range []string{leadAcceptMark, "th ok 1274", "th no 1274", leadUncheckedMark} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("resume prompt lost %q", want)
 		}
@@ -39,12 +39,12 @@ func TestTurnJournalQueuedAcceptKeepsInstructionsAcrossRestart(t *testing.T) {
 }
 
 func TestTruncateKeepEndsKeepsTail(t *testing.T) {
-	s := "开头" + strings.Repeat("中", 30000) + "末尾：跑 ws-pass"
+	s := "开头" + strings.Repeat("中", 30000) + "末尾：跑 th ok"
 	out := truncateKeepEnds(s, turnJournalMaxQueuedMessage)
 	if n := len([]rune(out)); n > turnJournalMaxQueuedMessage {
 		t.Fatalf("over cap: %d", n)
 	}
-	if !strings.HasPrefix(out, "开头") || !strings.HasSuffix(out, "末尾：跑 ws-pass") || !strings.Contains(out, "中间略去") {
+	if !strings.HasPrefix(out, "开头") || !strings.HasSuffix(out, "末尾：跑 th ok") || !strings.Contains(out, "中间略去") {
 		t.Fatalf("ends not kept: %q…%q", string([]rune(out)[:10]), string([]rune(out)[len([]rune(out))-20:]))
 	}
 	if truncateKeepEnds("短", 10) != "短" {

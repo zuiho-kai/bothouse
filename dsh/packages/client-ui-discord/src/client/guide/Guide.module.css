@@ -47,19 +47,6 @@
   transition: width 0.3s ease;
 }
 
-.later {
-  padding: 5px 10px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-sm);
-  color: var(--dsw-alias-label-secondary);
-  background: transparent;
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.later:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
-
 .close {
   display: inline-flex;
   align-items: center;
@@ -206,7 +193,7 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
 }
 
 .primary:disabled, .secondary:disabled { cursor: default; opacity: 0.6; }
-.primary:focus-visible, .secondary:focus-visible, .later:focus-visible, .close:focus-visible, .linkButton:focus-visible, .rowMain:focus-visible, .footLine:focus-visible, .footGuide:focus-visible {
+.primary:focus-visible, .secondary:focus-visible, .close:focus-visible, .linkButton:focus-visible, .rowMain:focus-visible, .footLine:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color);
   outline-offset: 1px;
 }
@@ -350,7 +337,7 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
   background: var(--dsw-alias-bg-layer-2);
 }
 
-.footGuide, .footLine {
+.footLine {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -366,15 +353,7 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
   cursor: pointer;
 }
 
-.footGuide {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  color: var(--dsw-alias-label-primary);
-  font-weight: 600;
-}
-
-.footGuide:hover, .footLine:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.footLine:hover { background: var(--dsw-alias-interactive-bg-hover); }
 
 .dot, .dotOk {
   flex: 0 0 auto;

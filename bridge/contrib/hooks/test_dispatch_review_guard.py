@@ -109,6 +109,15 @@ class WSGate(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_gate("discord:chat1:u1", {})
 
+    def test_denial_teaches_th(self):
+        import contextlib, io, json
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), self.assertRaises(SystemExit):
+            self.run_gate("discord:chat1:u1", {})
+        reason = json.loads(buf.getvalue())["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn('th say 7 "', reason)
+        self.assertIn("th give --notes", reason)
+
     def test_no_running_work_allowed(self):
         self.run_gate("discord:chat2:u1", {})  # 只有已收口的活
         self.run_gate("discord:chat3:u1", {})  # 没有活

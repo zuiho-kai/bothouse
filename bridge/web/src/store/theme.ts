@@ -26,6 +26,15 @@ function applyTheme(theme: Theme, resolved: 'light' | 'dark') {
   const root = document.documentElement.classList;
   root.toggle('dark', resolved === 'dark');
   root.toggle('theme-yellow', theme === 'yellow');
+  try {
+    localStorage.setItem('dsh-channels-scheme', resolved);
+    window.dispatchEvent(new CustomEvent('bothouse:scheme-changed', { detail: resolved }));
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'bothouse:set-theme', theme }, window.location.origin);
+    }
+  } catch {
+    // storage or window dispatch unavailable in isolated environments
+  }
 }
 
 const isTheme = (v: string | null): v is Theme => THEMES.includes(v as Theme);

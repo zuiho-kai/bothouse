@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// #597 G25: the ws-handoff wake-up (timer --handoff) is handed-over work, not a
+// #597 G25: the th give wake-up (timer --handoff) is handed-over work, not a
 // routine timer, so its turn opens the automatic progress card in the workspace.
 func TestAutoProgress_HandoffTimerTurnGetsAutoCard(t *testing.T) {
 	if got := timerTurnUser(&TimerJob{Handoff: true}); got != "handoff" {
@@ -48,7 +48,7 @@ func TestTimerAddRequest_HandoffReachesJob(t *testing.T) {
 	}
 }
 
-// #75: ws-forward's --forward mark must reach the job the same way --handoff does, so the
+// #75: th say's --forward mark must reach the job the same way --handoff does, so the
 // API does not take a forwarded notice for a status poll.
 func TestTimerAddRequest_ForwardReachesJob(t *testing.T) {
 	var req TimerAddRequest

@@ -1,6 +1,7 @@
 package cloudweb
 
 import (
+	"maps"
 	"reflect"
 	"testing"
 
@@ -20,7 +21,7 @@ func TestReloadOptionsAppliesTeamLeadLive(t *testing.T) {
 	if p.HasConfiguredTeamLead() {
 		t.Fatal("lead set before reload")
 	}
-	reloaded := copyOpts(start)
+	reloaded := maps.Clone(start)
 	delete(reloaded, "cc_project") // config.toml holds no cc_* keys
 	delete(reloaded, "cc_data_dir")
 	reloaded["team_lead_bot"] = "2"
@@ -50,7 +51,7 @@ func TestCloudWebReloadAllowFromLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := pl.(*Platform)
-	reloaded := copyOpts(start)
+	reloaded := maps.Clone(start)
 	delete(reloaded, "cc_project")
 	delete(reloaded, "cc_data_dir")
 	reloaded["allow_from"] = "user1,user2"

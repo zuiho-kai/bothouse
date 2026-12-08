@@ -1,9 +1,9 @@
 /**
- * #2404: the three places the guide shows up.
- * - GuideCard: the 新手引导 card at the top of the message log (old page 1519–1577), with 「新手引导 · 已完成 x/y」,
- *   a progress bar, 稍后再说 and × in its head (the old 关闭新手引导 link was hard to find, user 12-05).
+ * #2404 / #2434: the three places the guide shows up.
+ * - GuideCard: the 新手引导 card at the top of the message log, with 「新手引导 · 已完成 x/y」,
+ *   a progress bar, and × in its head (stays at the top of the log until the user clicks ×).
  * - InstallDialog: 添加 AI 队友, the install list on its own (old openInstallList), with 自定义添加 → MemberDialog.
- * - GuideFoot: the bottom-left line of the channel column (old renderFoot 1578–1589) plus 「新手引导 x/y」 to reopen.
+ * - GuideFoot: the bottom-left CLI readiness line of the channel column (reopening the guide lives in the gear menu and /guide).
  */
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
@@ -65,11 +65,10 @@ interface CardProps extends RowsProps {
   readonly onFill: (text: string) => void
   readonly onCheck: () => void
   readonly onClose: () => void
-  readonly onLater: () => void
 }
 
 /** The 新手引导 card at the top of the log. */
-export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck, onClose, onLater, ...rows }: CardProps) {
+export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck, onClose, ...rows }: CardProps) {
   const { data, t } = rows
   const collabUrl = useCollabUrl()
   const percent = progress.total === 0 ? 0 : Math.round(progress.done / progress.total * 100)
@@ -82,7 +81,6 @@ export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck
             <span className={css.barFill} style={{ width: `${percent}%` }} />
           </span>
         </div>
-        <button type="button" className={css.later} onClick={onLater}>{t('guideLater')}</button>
         <button type="button" className={css.close} title={t('guideClose')} aria-label={t('guideClose')} onClick={onClose}>×</button>
       </header>
       <h3 className={css.welcome}>{t('guideWelcome')}</h3>
@@ -157,35 +155,24 @@ export function InstallDialog({ onCheck, onCustom, onClose, ...rows }: DialogPro
 
 interface FootProps {
   readonly readiness: { readonly ready: number; readonly installed: number; readonly total: number }
-  /** 「新手引导 x/y」 when the card is closed and not finished. */
-  readonly reopen: { readonly done: number; readonly total: number } | undefined
   /** The readiness line (hidden while the card is open, like the old page). */
   readonly showReadiness: boolean
-  readonly onReopen: () => void
   readonly onInstall: () => void
   readonly t: T
 }
 
 /** Bottom of the channel column. */
-export function GuideFoot({ readiness, reopen, showReadiness, onReopen, onInstall, t }: FootProps) {
-  if (reopen === undefined && !showReadiness) return null
+export function GuideFoot({ readiness, showReadiness, onInstall, t }: FootProps) {
+  if (!showReadiness) return null
   const all = readiness.ready === readiness.total
   return (
     <div className={css.foot} data-guide-foot="">
-      {reopen !== undefined && (
-        <button type="button" className={css.footGuide} title={t('guideFootTitle')} onClick={onReopen}>
-          <span>{t('guideFoot', { done: String(reopen.done), total: String(reopen.total) })}</span>
-          <span className={css.bar}><span className={css.barFill} style={{ width: `${reopen.total === 0 ? 0 : Math.round(reopen.done / reopen.total * 100)}%` }} /></span>
-        </button>
-      )}
-      {showReadiness && (
-        <button type="button" className={css.footLine} title={t('guideFootTitleInstall')} onClick={onInstall}>
-          <span className={all ? css.dotOk : css.dot} aria-hidden="true" />
-          {all
-            ? t('guideFootReadyAll', { ready: String(readiness.ready), total: String(readiness.total) })
-            : t('guideFootReady', { installed: String(readiness.installed), total: String(readiness.total), ready: String(readiness.ready) })}
-        </button>
-      )}
+      <button type="button" className={css.footLine} title={t('guideFootTitleInstall')} onClick={onInstall}>
+        <span className={all ? css.dotOk : css.dot} aria-hidden="true" />
+        {all
+          ? t('guideFootReadyAll', { ready: String(readiness.ready), total: String(readiness.total) })
+          : t('guideFootReady', { installed: String(readiness.installed), total: String(readiness.total), ready: String(readiness.ready) })}
+      </button>
     </div>
   )
 }

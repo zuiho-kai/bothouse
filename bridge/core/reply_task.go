@@ -18,7 +18,7 @@ import (
 // chat bot kept not getting what a reply meant). The bridge finds the work from the quoted
 // message's id and gives the turn its background once per agent context: the board number and
 // title, the handoff's 总目标/相关改动/用户原话 sections, the latest report, and a pointer to
-// ws-forward when the work still runs in a workspace. The quote itself is kept whole
+// th say when the work still runs in a workspace. The quote itself is kept whole
 // (Session.renderReference).
 //
 // Ids of workspace reports in a chat channel (the 📬 posts and the lead's turn on a handback)
@@ -51,6 +51,12 @@ type replyTaskEntry struct {
 	ID    string    `json:"id"`
 	Board int       `json:"board"`
 	At    time.Time `json:"at"`
+	// Talk: the message is a bot's free reply in a chat turn (the turn's message was tied to the
+	// work, or the turn handed it over), not a post that is about this one work by construction
+	// (a workspace report, an accept post, a task card). Such a reply can speak of several works
+	// at once (#2513, 12-07 17:54: 橘's answer reported on #2505 and ended by asking the user to
+	// confirm the #2479 plan), so a reply to it is not handed over on its own.
+	Talk bool `json:"talk,omitempty"`
 }
 
 var replyTaskStore struct {
@@ -81,7 +87,10 @@ func loadReplyTasksLocked(path string) []replyTaskEntry {
 }
 
 // noteReplyTask records that message id reports on board item board.
-func (e *Engine) noteReplyTask(id string, board int) {
+func (e *Engine) noteReplyTask(id string, board int) { noteReplyTaskEntry(e, id, board, false) }
+
+// noteReplyTaskEntry records id under board; talk marks a bot's free chat reply (replyTaskEntry.Talk).
+func noteReplyTaskEntry(e *Engine, id string, board int, talk bool) {
 	if e == nil || e.dataDir == "" || id == "" || board <= 0 {
 		return
 	}
@@ -97,7 +106,7 @@ func (e *Engine) noteReplyTask(id string, board int) {
 			list = append(list, en)
 		}
 	}
-	list = append(list, replyTaskEntry{ID: id, Board: board, At: time.Now()})
+	list = append(list, replyTaskEntry{ID: id, Board: board, At: time.Now(), Talk: talk})
 	replyTaskStore.cache[path] = list
 	raw, err := json.Marshal(list)
 	if err != nil {
@@ -126,18 +135,32 @@ func (e *Engine) openBoardIDs() map[int]bool {
 }
 
 func (e *Engine) replyTaskBoard(id string) int {
+	b, _ := replyTaskLookup(e, id)
+	return b
+}
+
+// replyTaskLookup is the work message id was last recorded under, and whether that tie is unsure:
+// the id was recorded under more than one work, or it is a bot's free chat reply (Talk).
+func replyTaskLookup(e *Engine, id string) (board int, unsure bool) {
 	if e == nil || e.dataDir == "" || id == "" {
-		return 0
+		return 0, false
 	}
 	replyTaskStore.mu.Lock()
 	defer replyTaskStore.mu.Unlock()
 	list := loadReplyTasksLocked(replyTaskPath(e.dataDir))
 	for i := len(list) - 1; i >= 0; i-- {
-		if list[i].ID == id {
-			return list[i].Board
+		en := list[i]
+		if en.ID != id {
+			continue
+		}
+		if board == 0 {
+			board = en.Board
+		}
+		if en.Talk || en.Board != board {
+			unsure = true
 		}
 	}
-	return 0
+	return board, unsure
 }
 
 // recordReplyTask makes every message posted with rc report on board item board.
@@ -147,6 +170,30 @@ func (e *Engine) recordReplyTask(p Platform, rc any, board int) any {
 		return rc
 	}
 	return r.RecordSentMessages(rc, func(id string) { e.noteReplyTask(id, board) })
+}
+
+// recordTurnReplyTask ties what a turn posts to the work its message msgID is about; before is
+// the work msgID was tied to when the turn started. Sure only when that is the same one work and
+// the turn handed over no other; else a free chat reply (Talk), when there is any work at all.
+func recordTurnReplyTask(e *Engine, p Platform, rc any, msgID string, before int) any {
+	b, unsure := replyTaskLookup(e, msgID)
+	switch {
+	case b <= 0:
+		return rc
+	case b == before && !unsure:
+		return e.recordReplyTask(p, rc, b)
+	default:
+		return recordTalkReplyTask(e, p, rc, b)
+	}
+}
+
+// recordTalkReplyTask is recordReplyTask for a bot's free chat reply (replyTaskEntry.Talk).
+func recordTalkReplyTask(e *Engine, p Platform, rc any, board int) any {
+	r, ok := p.(SentMessageRecorder)
+	if !ok || board <= 0 || e == nil || e.dataDir == "" {
+		return rc
+	}
+	return r.RecordSentMessages(rc, func(id string) { noteReplyTaskEntry(e, id, board, true) })
 }
 
 // noteInjectedMessage remembers a user message folded into interactiveKey's running turn, so
@@ -209,6 +256,9 @@ type replyTask struct {
 	// forwarded: the user's words were already handed to the workspace running this work
 	// (forwardReplyToWorkspace); fwdFailed: that hand-over was tried and failed.
 	forwarded, fwdFailed bool
+	// unsure: the quoted message may be about more than this work (replyTaskLookup), so the reply
+	// is neither handed over nor tied further; the lead judges which work it is about (#2513).
+	unsure bool
 }
 
 func (t *replyTask) key() string {
@@ -224,8 +274,8 @@ func (e *Engine) replyTaskOf(id string) *replyTask {
 	if id == "" {
 		return nil
 	}
-	if b := e.replyTaskBoard(id); b > 0 {
-		return &replyTask{board: b}
+	if b, unsure := replyTaskLookup(e, id); b > 0 {
+		return &replyTask{board: b, unsure: unsure}
 	}
 	if t := e.taskCardByMessage(id); t != nil {
 		return &replyTask{card: t}
@@ -264,7 +314,7 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 	// a reply to that answer — e.g. a progress answer — reaches the workspace again. Only the bot
 	// that speaks for the work records it, and only in a chat channel.
 	t := msg.Reference.task
-	if t == nil || t.board <= 0 || msg.MessageID == "" || !msg.steersWork() {
+	if t == nil || t.board <= 0 || t.unsure || msg.MessageID == "" || !msg.steersWork() {
 		return
 	}
 	ch := msg.ChannelID
@@ -279,14 +329,8 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 	}
 }
 
-// replyForwardPrefix marks a user's reply handed to a running workspace: it changes the work.
-const replyForwardPrefix = "打断：按新要求做。用户在聊天频道回复这件活："
-
-// replyAnswerPrefix marks a user's reply to the question a paused task asked (ws-up --ask).
-const replyAnswerPrefix = "用户在聊天频道答复了这件活的提问（原话）："
-
 // forwardReplyToWorkspace hands a user's reply in a chat channel to the workspace still running
-// the work it quotes (ws-forward --interrupt), so a changed requirement reaches the workspace at
+// the work it quotes (th say, which breaks into a running turn), so a changed requirement reaches the workspace at
 // once (user 10-30 复盘: an 11:05 reply that changed the acceptance criteria stayed in the chat
 // channel; the workspace built the old version). The chat lead's turn still runs and is told the
 // words were handed over. Only the bot that speaks for the work forwards (speaksForWork: who
@@ -296,7 +340,7 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 		return
 	}
 	t := msg.Reference.task
-	if t.board <= 0 {
+	if t.board <= 0 || t.unsure { // #2513: a guess never interrupts a workspace; the lead judges
 		return
 	}
 	ch := msg.ChannelID
@@ -313,8 +357,8 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 	if it == nil || it.DoneAt != "" || it.Where == "" || !speaksForWork(e, it) {
 		return
 	}
-	// Work paused on its own question (ws-up --ask) waits for exactly this reply: ws-forward
-	// resumes it with the answer in a free workspace (ws-handoff --resume). 11-01 #855: the user
+	// Work paused on its own question (th ask) waits for exactly this reply: th again resumes it
+	// with the answer in a free workspace. 11-01 #855: the user
 	// answered the lead's relay of the question, the answer stayed in the chat channel and the
 	// workspace asked again.
 	asked := it.waitsAnswer()
@@ -331,11 +375,12 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 	if n := len(msg.Images) + len(msg.Files); n > 0 {
 		words += "\n（附了 " + strconv.Itoa(n) + " 个图片/文件，在聊天频道的原消息里）"
 	}
-	args := []string{"--interrupt", "--notes", it.Where, replyForwardPrefix + words}
+	// --user: the words are the user's own; th files and marks them so.
+	verb := "say"
 	if asked {
-		args = []string{"--notes", it.Where, replyAnswerPrefix + words}
+		verb = "again"
 	}
-	out, err := e.runLeadScript(p.Name()+":"+ch, "ws-forward", args...)
+	out, err := e.runLeadScript(p.Name()+":"+ch, "th", verb, "--user", strconv.Itoa(it.ID), words)
 	if err != nil {
 		t.fwdFailed = true
 		slog.Warn("reply task: forward to workspace failed", "board_item", it.ID, "error", err, "output", strings.TrimSpace(string(out)))
@@ -386,7 +431,11 @@ func replyTaskQuote(ref *MessageReference) string {
 
 func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 	var b strings.Builder
-	b.WriteString("（用户回复的那条消息属于下面这件活，系统附上它的背景，不用回应这段）\n")
+	if t.unsure {
+		b.WriteString("（用户回复的那条消息是一条对话回复，可能讲了不止一件活；系统只知道它和下面这件活有关，没有自动转给工作区。先看用户这句答的是哪件：是这件活的新要求再转过去，是别的事就照别的事处理。背景不用回应）\n")
+	} else {
+		b.WriteString("（用户回复的那条消息属于下面这件活，系统附上它的背景，不用回应这段）\n")
+	}
 	if t.card != nil {
 		c := t.card
 		b.WriteString("任务卡 " + c.ID + "「" + c.Title + "」，状态：" + string(c.State) + "\n")
@@ -421,11 +470,11 @@ func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 		}
 		switch {
 		case t.forwarded:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。用户这条已由系统原样转过去并标了「打断：按新要求做」，不要再 ws-forward；用一句话告诉用户已转给在做的那边。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。用户这条已由系统原样转过去并标了「打断：按新要求做」，不要再用 th say 转一遍；用一句话告诉用户已转给在做的那边。")
 		case t.fwdFailed:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 ws-forward --interrupt 转过去（已交回的活：用户改了要求加 --user-change，原要求没做到不加）。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 th say " + strconv.Itoa(it.ID) + " \"<用户这条原话>\" 转过去。")
 		default:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中，追加要求用 ws-forward 转过去。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中，追加要求用 th say " + strconv.Itoa(it.ID) + " \"<话>\" 转过去。")
 		}
 	} else if owner := taskOwnerOf(*it); owner != "" {
 		// 续改要明写是哪件（11-25 #2010）：新交接带 --follow，归属跟着旧活，不按用户在哪个频道说的
@@ -433,7 +482,7 @@ func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 			b.WriteString("\n")
 		}
 		plat, id, _ := strings.Cut(owner, ":")
-		b.WriteString("这件活归 " + channelLabel(plat, id) + "。用户要续改就 ws-handoff <交接> \"<任务>\" --follow " + strconv.Itoa(it.ID) + "，汇报和放行跟着回那里。")
+		b.WriteString("这件活归 " + channelLabel(plat, id) + "。用户要续改就 th again " + strconv.Itoa(it.ID) + " \"<要补的话>\"，汇报和放行跟着回那里。")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

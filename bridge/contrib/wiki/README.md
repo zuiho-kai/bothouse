@@ -178,6 +178,8 @@ block ID、目标主题页 to 和已有 H2 标题 section。updates 还须包含
 人工模式保存待审候选，不推进断点、不增加失败计数，等待期间不重复调用模型；日志给出 candidate SHA。
 独立审核者可用以下入口查看完整来源和提案，再决定是否批准：
 
+存来龙去脉（默认关）：`config.json` 写 `"episodes": true`，每批会话整理通过后再按 EverMemOS 的做法切段、每段写一行情节，追加到 `episodes/<年-月>.md`（`episodes.py`，提示词逐字在 `episode_prompts.py`）。每段会话多调 2–3 次模型，走 `forum_rules.free_ask` 的路由；不通就跳过，不算整理失败。
+
 ```sh
 python3 -I bin/block_contract.py show --repo /path/to/wiki --candidate <SHA>
 python3 -I bin/block_contract.py approve --repo /path/to/wiki --candidate <SHA> --reviewer <name> --reason <review-result>

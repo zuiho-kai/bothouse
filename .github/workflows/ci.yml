@@ -16,8 +16,12 @@ env:
   PYTHONDONTWRITEBYTECODE: '1'
 
 concurrency:
-  group: conest-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # #2495: a push to develop/main gets its own group per commit, so its run starts at once instead of
+  # queueing behind the previous merge's run (12-07: a merge waited up to 9 min for the run ahead, and a
+  # waiting run was dropped when the next merge came). Every merged commit gets a finished run; bh-deploy
+  # waits only for that commit's Mac-relevant jobs. PR runs still cancel on a newer push (#2481).
+  group: conest-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -48,6 +52,15 @@ jobs:
         id: paths
         with:
           script: |
+            // #2478: a PR runs no test jobs, so it is mergeable as soon as this job is green. Every
+            // job runs on the push to develop/main after the merge, and bh-deploy waits for that
+            // run and will not install a commit whose checks failed. To test a PR branch before
+            // merging, start this workflow by hand on it (workflow_dispatch).
+            if (context.eventName === 'pull_request') {
+              for (const key of ['go', 'dsh', 'docs_only']) core.setOutput(key, 'false');
+              core.info('pull_request: tests run after merge (push) and before deploy');
+              return;
+            }
             // Read the single classifier from the immutable PR base. On initial
             // adoption the base has no classifier, so run everything.
             const full = () => ({ go: true, dsh: true, docs_only: false });
@@ -163,6 +176,7 @@ jobs:
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_block_contract.py
       - run: python3 -I contrib/wiki/llmwiki/test_night_robust.py
+      - run: python3 -I contrib/wiki/llmwiki/test_manuals_sweep.py
       - run: python3 -I contrib/wiki/llmwiki/test_consolidate_pinned.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: python3 -I contrib/wiki/llmwiki/test_pending_round.py
@@ -219,15 +233,14 @@ jobs:
       - run: python3 -I contrib/tools/test_peek.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
-          python3 -I contrib/lead/test_handoff_rules.py
-          python3 -I contrib/lead/test_ref_source.py
-          python3 -I contrib/lead/test_added_judge.py
-          python3 -I contrib/lead/test_ws_forward_user_change.py
-          python3 -I contrib/lead/test_ws_forward_routing.py
+          python3 -I contrib/lead/test_th.py
+          python3 -I contrib/lead/test_retired.py
+          python3 -I contrib/lead/test_source.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
-          python3 -I contrib/lead/test_ws_pass_compare.py
           python3 -I contrib/hooks/test_delivery_check.py
+          python3 -I contrib/hooks/test_accept_shot_gate.py
+          python3 -I contrib/hooks/test_bash_guard_th.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - name: Install channel test dependencies
         if: ${{ !cancelled() }}
@@ -381,6 +394,7 @@ jobs:
         run: |
           auto=$(grep -ho '^func Test[A-Za-z0-9_]*' core/*_windows_test.go cmd/cc-connect/*_windows_test.go | sed 's/^func //' | paste -sd'|' -)
           go test -tags no_web -count=1 -timeout 10m -run "^(TestProcessAliveWindows|TestDSHWebParentPIDWindows|TestDSHWebCommandLineNativeWindows|TestDSHWebOwnedWhenTheRecordedPIDLaunchedTheListener|TestDSHWebListenersWindows|TestWindowsLeadArgvRunsScripts|TestLeadShimsRunByName|TestStartOldThenExit|TestPythonChildUsesUTF8|TestDSHProxy.*|TestWriteYAMLWindows.*|TestRenameDSHYAMLWindows.*|TestManagementDSHConfigureWindowsLocks|TestPluginsUninstallWindowsTimeoutStopsTreeBeforeUnlock|TestPluginsUninstallWindowsJobWaitGivesUp|$auto)$" ./core ./cmd/cc-connect
+          go test -tags no_web -count=1 -timeout 5m -run '^(TestWindowsTaskInstallWritesUTF8BOM|TestPowerShellLiteral.*)$' ./daemon
       - name: Antigravity mid-turn inbox on Windows
         # #2480: the inbox lock and the cmd.exe hook commands only mean something when run on Windows.
         run: |

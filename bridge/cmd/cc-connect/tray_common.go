@@ -34,10 +34,12 @@ func onTrayReady() {
 	trayRoles = systray.AddMenuItem("角色：检查中…", "已登记角色与配置的平台")
 	trayUsage = systray.AddMenuItem("今日用量：检查中…", "今日 token 和估算开销")
 	trayUpdate = systray.AddMenuItem("升级：检查中…", "升级状态")
-	trayOpen = systray.AddMenuItem("打开管理面板", "在浏览器中打开本机管理面板")
+	trayOpen = systray.AddMenuItem("打开 Bothouse", "打开 Bothouse 窗口：频道、管理面板、设备配对、设置")
 	trayAdd = systray.AddMenuItem("添加角色/模型", "打开添加角色向导")
 	trayQuit = systray.AddMenuItem("退出 bothouse", "停止桥和托盘")
 	path := trayConfigPath(os.Args[1:])
+	hookDesktopReopen()
+	go openDesktopAtLaunch(path)
 	client, on, err := trayManagement(path)
 	if err != nil {
 		// Keep "退出 bothouse" working even when the config cannot be read (PR #1011: the
@@ -58,9 +60,11 @@ func onTrayReady() {
 		trayUpdate.SetTitle("升级：—")
 	}
 	go func() {
+		// #2453: every row opens the Bothouse window; the info rows and 添加 open its panel entry on
+		// their page, 打开 Bothouse the window as it was (the channels the first time).
 		open := func(page string) {
 			client = trayCurrentClient(path, client)
-			_ = openBrowser(client.loginURL(page))
+			showDesktopWindow(client.desktopURL(desktopQuery("", page)))
 		}
 		for {
 			select {
@@ -73,7 +77,7 @@ func onTrayReady() {
 			case <-trayUpdate.ClickedCh:
 				open(trayPageUpdate)
 			case <-trayOpen.ClickedCh:
-				open("/")
+				showDesktopWindow("")
 			case <-trayAdd.ClickedCh:
 				open("/setup?add=1")
 			case <-trayQuit.ClickedCh:

@@ -1,15 +1,12 @@
-"""ws-handoff append_source：交接自动附聊天频道讨论原文（用户 11-21「我是说之后给工作区都要这样做」）。
+"""append_source：任务文件自动附聊天频道讨论原文（用户 11-21「我是说之后给工作区都要这样做」）。
 桥把会话记录挪到 sessions/<项目>_*.history/<会话 id>.jsonl 后，只读内嵌 history 的旧写法导出是 0 条。"""
 import datetime as dt, json, os, sys, tempfile, unittest
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-_loader = SourceFileLoader("ws_handoff", str(HERE / "ws-handoff"))
-wsh = module_from_spec(spec_from_loader("ws_handoff", _loader))
-_loader.exec_module(wsh)
+sys.path.insert(0, str(HERE.parent / "gate"))
+import _source  # noqa: E402
 
 
 class AppendSourceTest(unittest.TestCase):
@@ -34,7 +31,7 @@ class AppendSourceTest(unittest.TestCase):
         os.environ["CC_DATA_DIR"] = str(self.tmp)
 
     def test_reads_history_dir_and_keeps_lead_asks_only(self):
-        dump = wsh.append_source(str(self.handoff), "discord:42", project="proj")
+        dump = _source.append_source(str(self.handoff), "discord:42", project="proj")
         self.assertTrue(dump)
         text = Path(dump).read_text(encoding="utf-8")
         self.assertIn("，3 条）", text)
@@ -44,7 +41,7 @@ class AppendSourceTest(unittest.TestCase):
         self.assertNotIn("窗口外的旧话", text)
         self.assertIn("主角色（程序只留了她问用户的问句）\n要不要连首页一起？\n", text)  # 主角色的话只留问句
         self.assertNotIn("好，我交出去", text)
-        lead = Path(wsh._source.lead_path(str(self.handoff)))
+        lead = Path(_source.lead_path(str(self.handoff)))
         self.assertIn("主角色（只作参考）\n好，我交出去。要不要连首页一起？", lead.read_text(encoding="utf-8"))  # 全文另存
         h = self.handoff.read_text(encoding="utf-8")
         self.assertIn("讨论原文：", h)

@@ -265,6 +265,10 @@ func main() {
 }
 
 func runMain() {
+	// #2481: the launchd job is a keeper that runs the bridge as its worker (keeper_unix.go)
+	if keeperWanted() {
+		os.Exit(runKeeper())
+	}
 	ensureHiddenConsole()
 	reapInheritedChildren()
 	if trayMode {
@@ -375,6 +379,25 @@ func runMain() {
 
 	configPath := resolveConfigPath(rootOpts.configPath)
 
+	// #2539: opened as an app (Finder, Dock, or System Settings' "Quit & Reopen" after a privacy switch,
+	// which quits every bothouse and reopens one through LaunchServices) while the launchd service is
+	// installed: start the service and leave, so the bridge always runs with the service's PATH and log.
+	// Only for the default config; a --config start is someone's own instance.
+	if rootOpts.configPath == "" && !rootOpts.force {
+		if handed, herr := daemon.HandOffToService(); handed {
+			if herr != nil {
+				slog.Error("app launch: could not start the bothouse service; running here instead", "error", herr)
+			} else {
+				requestOpenWindowAtStart(configPath)
+				slog.Info("app launch: handed off to the bothouse service")
+				os.Exit(0)
+			}
+		}
+	}
+	// Every child (cron --exec, hooks, the Python lookup) inherits this PATH; a short launchd default must
+	// not hide ~/.local/bin and the other usual install dirs (#2539).
+	core.CompleteProcessPATH()
+
 	// Handle --force: kill any existing instance before we try to acquire the lock
 	if rootOpts.force {
 		if KillExistingInstance(configPath) {
@@ -384,6 +407,9 @@ func runMain() {
 
 	// Acquire instance lock to prevent duplicate processes
 	instanceLock, err := AcquireInstanceLock(configPath)
+	if err != nil && trayMode && showRunningInstanceWindow(configPath) {
+		os.Exit(0)
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		fmt.Fprintf(os.Stderr, "Use --force to kill the existing instance.\n")
@@ -425,6 +451,7 @@ func runMain() {
 	config.ConfigPath = configPath
 	// The channel data (and the standalone channel page) follows this config's data_dir too (#2190 审查 13).
 	core.SetBridgeDataDir(cfg.DataDir)
+	core.ClearRestartDrain(cfg.DataDir) // #2481: the drain was for the process this one replaces
 	// Roles inherit this env: `bothouse about` reads the same config the bridge runs with,
 	// wherever --config put it (doctor already reads CC_CONFIG_PATH).
 	if abs, err := filepath.Abs(configPath); err == nil {
@@ -501,6 +528,13 @@ func runMain() {
 	for _, proj := range cfg.Projects {
 		if wd, _ := proj.Agent.Options["work_dir"].(string); wd != "" {
 			pruneRetiredHooks(proj.Agent.Type, wd)
+			if proj.TeamName != "" { // #2482: the team-wide guards go on every member, not role by role
+				if added, err := core.EnsureTeamAgentHooks(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+					slog.Warn("team hooks not switched on", "project", proj.Name, "error", err)
+				} else if len(added) > 0 {
+					slog.Info("team hooks switched on", "project", proj.Name, "hooks", added)
+				}
+			}
 		}
 	}
 	core.NoteUpdateStart(cfg.DataDir) // a waiting update self-check needs our PID
@@ -993,7 +1027,11 @@ func runMain() {
 	handleDumpSignal() // maomao fork: `kill -USR1 <pid>` logs goroutine stacks (unix only)
 
 	var restartReq *core.RestartRequest
+	retire := false
 	select {
+	case <-retireSignals:
+		retire = true
+		slog.Info("shutdown requested", "source", "keeper_handover")
 	case sig := <-sigCh:
 		slog.Info("shutdown requested", "source", "system_signal", "signal", sig.String())
 	case <-desktopShutdown:
@@ -1005,11 +1043,62 @@ func runMain() {
 		slog.Info("restart requested via /restart command", "session", req.SessionKey, "platform", req.Platform)
 	}
 
+	if retire {
+		// #2481 overlapped restart: give the bridge to the next worker now, finish this one's turns.
+		watchCancel()
+		runningEngines := rt.stopAccepting()
+		if mgmtSrv != nil {
+			mgmtSrv.Stop()
+		}
+		if bridgeSrv != nil {
+			bridgeSrv.Stop()
+		}
+		if webhookSrv != nil {
+			webhookSrv.Stop()
+		}
+		heartbeatSched.Stop()
+		if timerSched != nil {
+			timerSched.Retire()
+		}
+		if cronSched != nil {
+			cronSched.Stop()
+		}
+		if apiSrv != nil {
+			apiSrv.Stop()
+		}
+		gateSup.Stop()
+		instanceLock.Release()
+		r := core.BeginRetire(cfg.DataDir, runningEngines)
+		go func() { // daemon stop / logout while retiring: stop as before
+			<-sigCh
+			r.Abort()
+		}()
+		left := r.Wait()
+		for _, e := range runningEngines {
+			if err := e.Stop(); err != nil {
+				slog.Error("shutdown error", "error", err)
+			}
+		}
+		r.Finish()
+		slog.Info("bye (retired)", "cut_turns", left)
+		if logCloser != nil {
+			logCloser.Close()
+		}
+		return
+	}
+
 	slog.Info("shutting down...")
 	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
 	if trayMode {
-		quitDesktopTray()
+		if restartReq != nil && restartReplacesImage {
+			// #2463: exec(2) below swaps this image in place; the tray and the window go with it and the
+			// new image puts them back. Quitting the tray here is [NSApp terminate:] on macOS, which
+			// exited the whole app before the exec ran.
+			rememberDesktopWindowForRestart()
+		} else {
+			quitDesktopTray()
+		}
 	}
 	if mgmtSrv != nil {
 		mgmtSrv.Stop()
@@ -1318,7 +1407,7 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		return b, fmt.Errorf("public progress: %w", err)
 	}
 
-	// Everything a config reload may change is applied by one function, shared with reloadConfig.
+	// Everything a config reload may change is applied by one function, shared with reloadConfigEntries.
 	applyProjectSettings(engine, cfg, proj)
 
 	// Wire speech-to-text if enabled
@@ -1912,17 +2001,6 @@ func setupLogger(level string, w io.Writer) {
 	})))
 }
 
-// reloadConfig re-reads config.toml and applies hot-reloadable settings
-// (display, providers, commands) to the given engine.
-// platformOptsByType keys a project's platform options by platform type.
-func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
-	out := make(map[string]map[string]any, len(ps))
-	for _, p := range ps {
-		out[p.Type] = p.Options
-	}
-	return out
-}
-
 func toPlatformReloadEntries(ps []config.PlatformConfig) []core.PlatformReloadEntry {
 	out := make([]core.PlatformReloadEntry, len(ps))
 	for i, p := range ps {
@@ -1980,38 +2058,6 @@ func usersUpdateToConfig(u *core.ProjectUsersUpdate) *config.UsersConfig {
 	}
 }
 
-// platformOptsForReload keys active platforms by instance identity, skipping
-// disabled entries so they cannot overwrite active instances.
-func platformOptsForReload(ps []config.PlatformConfig) map[string]map[string]any {
-	active := make([]config.PlatformConfig, 0, len(ps))
-	baseKeys := make([]string, 0, len(ps))
-	baseCounts := make(map[string]int, len(ps))
-	for _, p := range ps {
-		if p.Disabled {
-			continue
-		}
-		baseKey := core.PlatformInstanceBaseKey(p.Type, p.Options)
-		active = append(active, p)
-		baseKeys = append(baseKeys, baseKey)
-		baseCounts[baseKey]++
-	}
-	out := make(map[string]map[string]any, len(active))
-	seenBase := make(map[string]int, len(active))
-	for i, p := range active {
-		baseKey := baseKeys[i]
-		ord := seenBase[baseKey]
-		seenBase[baseKey]++
-		key := baseKey
-		if baseCounts[baseKey] > 1 {
-			key = fmt.Sprintf("%s#%d", baseKey, ord)
-		}
-		out[key] = p.Options
-	}
-	return out
-}
-
-// started is the project's platform options as the engine was built with; options a platform
-// cannot take while running are reported in result.RestartKeys.
 // projectTeamStatus is the team status setup (SetTeam) of proj: what config.toml says, or, when it
 // sets no team_status_dir, the defaults of a team made by the setup wizard
 // (core.WizardTeamDefaults), so that team's lead gets the team board and workspaces on install and
@@ -2022,6 +2068,13 @@ func projectTeamStatus(dataDir string, proj config.ProjectConfig) (dir, name str
 	}
 	dir, wizardName, lead, ok := core.WizardTeamDefaults(dataDir, proj.Name)
 	if !ok {
+		// a role added by hand that names a wizard team's lead in team_lead_bot is in that team (#2487)
+		for _, pc := range proj.Platforms {
+			lb, _ := pc.Options["team_lead_bot"].(string)
+			if d, in := core.WizardTeamOfLead(dataDir, pc.Type, strings.TrimSpace(lb)); in && !pc.Disabled {
+				return d, proj.TeamName, proj.TeamStatusInject
+			}
+		}
 		return "", proj.TeamName, proj.TeamStatusInject
 	}
 	name = proj.TeamName
@@ -2059,7 +2112,7 @@ func configuredLeadCandidates(dataDir string, projs []config.ProjectConfig) []co
 }
 
 // applyProjectSettings applies every setting that may change while the bridge runs. buildProject
-// calls it once at startup and reloadConfig calls it on every reload, so a setting cannot be
+// calls it once at startup and reloadConfigEntries calls it on every reload, so a setting cannot be
 // wired in one path and forgotten in the other. Each value is set unconditionally (an option
 // removed from the config goes back to its default). Settings that need a restart (work dir,
 // platforms, hooks, shell, speech, TTS, stream preview, references) stay in buildProject; the
@@ -2161,10 +2214,12 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	core.SetTeamReviewTiers(cfg.TeamReview.Simple, cfg.TeamReview.Complex) // bridge-wide; each load re-applies
 	core.SetTeamReviewDisabled(cfg.TeamReview.Disabled)
 	core.SetTeamWatchCheckAfter(time.Duration(derefInt(cfg.TeamWatchCheckMins)) * time.Minute) // bridge-wide; <= 0 = the default
+	core.SetTeamWatchCheckBounds(time.Duration(derefInt(cfg.TeamWatchCheckMinMins))*time.Minute, time.Duration(derefInt(cfg.TeamWatchCheckMaxMins))*time.Minute) // bounds of a workspace's own estimate; <= 0 = 3 / 30
 	// #1860: off unless [proactive] enabled = true. #1866: min_gap (default on) keeps the 11-20
 	// two-hour rhythm while nobody answers, in one place instead of each role's script.
 	engine.SetProactiveOutbox(cfg.Proactive.Enabled != nil && *cfg.Proactive.Enabled,
 		cfg.Proactive.MinGap == nil || *cfg.Proactive.MinGap)
+	engine.SetProactiveProgress(cfg.Proactive.Progress != nil && *cfg.Proactive.Progress) // #2524
 	core.SetTeamReviewModels(cfg.TeamReview.SimpleModel, cfg.TeamReview.ComplexModel)
 	core.SetAcceptModels(cfg.TeamReview.AcceptModels)
 
@@ -2226,22 +2281,11 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetTeamWorkspaces(proj.TeamWorkspacesEnabled())
 	engine.SetMemberWorkspaces(proj.MemberWorkspacesEnabled())
 	engine.SetMemberWorkspacesSaver(saveMemberWorkspaces)
+	engine.SetChannelIsolationEnabled(cfg.ChannelIsolation.Enabled)
 	engine.SetDispatchMode(proj.DispatchMode)
 }
 
-func reloadConfig(configPath, projName string, engine *core.Engine, started map[string]map[string]any) (*core.ConfigReloadResult, error) {
-	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
-		return engine.ReloadPlatformOptions(platformOptsForReload(ps), started)
-	})
-}
-
 func reloadConfigEntries(configPath, projName string, engine *core.Engine, started []core.PlatformReloadEntry) (*core.ConfigReloadResult, error) {
-	return reloadConfigWithPlatforms(configPath, projName, engine, func(ps []config.PlatformConfig) []string {
-		return core.ReloadPlatformEntries(engine, toPlatformReloadEntries(ps), started)
-	})
-}
-
-func reloadConfigWithPlatforms(configPath, projName string, engine *core.Engine, reloadPlatforms func([]config.PlatformConfig) []string) (*core.ConfigReloadResult, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, fmt.Errorf("reload config: %w", err)
@@ -2290,7 +2334,7 @@ func reloadConfigWithPlatforms(configPath, projName string, engine *core.Engine,
 
 	slog.Info("config reloaded", "project", projName)
 	// platform options the setup wizard rewrites on running roles (allow_bots, team_lead_bot, …)
-	result.RestartKeys = reloadPlatforms(proj.Platforms)
+	result.RestartKeys = core.ReloadPlatformEntries(engine, toPlatformReloadEntries(proj.Platforms), started)
 	return result, nil
 }
 
@@ -2299,17 +2343,7 @@ func buildRoleInputs(uc *config.UsersConfig) (string, []core.RoleInput) {
 	for name, rc := range uc.Roles {
 		var rlCfg *core.RateLimitCfg
 		if rc.RateLimit != nil {
-			maxMsg, windowSecs := 20, 60
-			if rc.RateLimit.MaxMessages != nil {
-				maxMsg = *rc.RateLimit.MaxMessages
-			}
-			if rc.RateLimit.WindowSecs != nil {
-				windowSecs = *rc.RateLimit.WindowSecs
-			}
-			rlCfg = &core.RateLimitCfg{
-				MaxMessages: maxMsg,
-				Window:      time.Duration(windowSecs) * time.Second,
-			}
+			rlCfg = core.DefaultRoleRateLimit(rc.RateLimit.MaxMessages, rc.RateLimit.WindowSecs)
 		}
 		roles = append(roles, core.RoleInput{
 			Name:             name,
@@ -2318,11 +2352,7 @@ func buildRoleInputs(uc *config.UsersConfig) (string, []core.RoleInput) {
 			RateLimit:        rlCfg,
 		})
 	}
-	defaultRole := "member"
-	if uc.DefaultRole != "" {
-		defaultRole = uc.DefaultRole
-	}
-	return defaultRole, roles
+	return core.NormalizeDefaultRole(uc.DefaultRole), roles
 }
 
 func buildUserRoleManager(uc *config.UsersConfig) *core.UserRoleManager {
@@ -2683,4 +2713,13 @@ func coreGitHubEvents(c config.GitHubEventsConfig) core.GitHubEventsConfig {
 		out.Repos = append(out.Repos, repo)
 	}
 	return out
+}
+
+// teamHookCLI is the hook CLI of a team member's agent: its type, except Grok, which bothouse runs over ACP
+// (type "acp", cmd .../grok) and whose hooks are written with --cli grok (#2482).
+func teamHookCLI(agentType string, opts map[string]any) string {
+	if cmd, _ := opts["cmd"].(string); agentType == "acp" && filepath.Base(cmd) == "grok" {
+		return "grok"
+	}
+	return agentType
 }

@@ -34,7 +34,7 @@ func TestWSClaimCLI(t *testing.T) {
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	// This is the deployed board/ws-handoff argument order: positional ID first.
+	// This is the deployed board/th give argument order: positional ID first.
 	runWorkspace([]string{"claim", "ws1", "--data-dir", dir, "--session-key", "discord:chat", "--owner", "123456789", "--title", "recovery"})
 	got := <-requests
 	if got["session_key"] != "discord:chat" || got["workspace_id"] != "ws1" || got["owner"] != "123456789" || got["title"] != "recovery" {

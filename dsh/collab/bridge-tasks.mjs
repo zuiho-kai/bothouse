@@ -18,12 +18,17 @@ const STATUS = {
 const PARKED = new Set(['paused', 'release', 'on_hold']);
 
 /**
- * Board times are local "MM-DD HH:MM" (team_task_board.go teamTaskBoardLocal); a full
- * "YYYY-MM-DD HH:MM" is read too. A date without a year that lands in the future is last year's.
+ * board.py records pause times as RFC 3339. The board also carries local "MM-DD HH:MM"
+ * and "YYYY-MM-DD HH:MM" times. A date without a year that lands in the future is last year's.
  * @returns {number | null} unix seconds
  */
 export function boardTime(value, now = new Date()) {
-  const m = /^(?:(\d{4})-)?(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(value ?? '').trim());
+  const text = String(value ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(text)) {
+    const ms = Date.parse(text);
+    return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
+  }
+  const m = /^(?:(\d{4})-)?(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(text);
   if (m === null) return null;
   const year = m[1] === undefined ? now.getFullYear() : Number(m[1]);
   let at = new Date(year, Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));

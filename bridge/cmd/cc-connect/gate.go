@@ -34,11 +34,29 @@ func startGate(cfg *config.Config) (*core.GateSupervisor, error) {
 		gs.SetRoleWikiDir(filepath.Dir(sub))
 	}
 	gs.SetVectorURL(cfg.Gate.GateVectorURL())
+	gs.SetRerankURL(cfg.Gate.GateRerankURL())
+	gs.SetSources(cfg.Gate.GateSources())
+	// #2447: the switches alone are enough: bothouse installs, downloads, starts and watches the model service
+	base := cfg.Gate.VectorURL
+	if base == "" {
+		base = config.DefaultGateVectorURL
+	}
+	es := core.NewEmbedSupervisor(cfg.DataDir, base, cfg.Gate.Vector, cfg.Gate.Rerank)
+	gs.SetEmbed(es)
+	es.Run()
 	core.SetActiveGateSupervisor(gs)
 	// A broken roster stops routing, not unrelated projects or the repair wizard.
 	// Keep the failure visible to both startup callers, and leave the file untouched.
 	gs.Run(want && syncErr == nil)
 	return gs, syncErr
+}
+
+func platformOptsByType(ps []config.PlatformConfig) map[string]map[string]any {
+	out := make(map[string]map[string]any, len(ps))
+	for _, p := range ps {
+		out[p.Type] = p.Options
+	}
+	return out
 }
 
 func syncConfiguredGateTeam(cfg *config.Config) error {

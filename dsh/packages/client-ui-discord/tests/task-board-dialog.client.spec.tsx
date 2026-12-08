@@ -2,9 +2,10 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { TaskBoard } from '../src/client/TaskBoard.tsx'
+import { browserTransport, createChannelSource, type ChannelTask } from '../src/client/channel-source.ts'
+import { injectedFor } from '../src/client/injected.ts'
 import { en, zh } from '../src/client/locales.ts'
 import type { T } from '../src/client/task-board.ts'
-import type { ChannelTask } from '../src/client/channel-source.ts'
 
 afterEach(cleanup)
 
@@ -34,12 +35,22 @@ it('submits explicit cancellation/replacement, shows failures, and archives succ
   expect(screen.queryByRole('button', { name: zh.taskCancel })).toBeNull()
 })
 
-it('does not offer terminal actions without an authenticated action handler', () => {
+it('shows bridge task states without offering unsupported task actions', () => {
   const t = ((key: keyof typeof zh) => zh[key]) as T
-  render(<TaskBoard tasks={[task(1)]} rooms={rooms} chatId={1} roomId={1} t={t} onOpen={vi.fn()} />)
+  const { reviewTask, terminateTask } = injectedFor(createChannelSource(browserTransport()), () => false)
+  render(<TaskBoard
+    tasks={[task(1), task(2, { status: 'returned' })]}
+    rooms={rooms} chatId={1} roomId={1} t={t} onOpen={vi.fn()}
+    onReview={reviewTask} onTerminate={terminateTask}
+  />)
   fireEvent.click(screen.getByRole('button', { name: zh.taskBoardOpen }))
-  expect(screen.queryByRole('button', { name: zh.taskCancel })).toBeNull()
-  expect(screen.queryByRole('button', { name: zh.taskSupersede })).toBeNull()
+  fireEvent.click(screen.getByRole('tab', { name: `${zh.taskTabAll} 2` }))
+  const board = within(screen.getByRole('dialog'))
+  expect(board.getByText('#1 Task 1')).toBeTruthy()
+  expect(board.getByText('#2 Task 2')).toBeTruthy()
+  for (const label of [zh.taskApprove, zh.taskSendBack, zh.taskCancel, zh.taskSupersede]) {
+    expect(board.queryAllByRole('button', { name: label }), label).toHaveLength(0)
+  }
 })
 it('keeps all Chinese and English locale keys present and nonempty', () => {
   expect(Object.keys(en).sort()).toEqual(Object.keys(zh).sort())
@@ -63,7 +74,7 @@ for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
       const tasks = [task(1), ...Array.from({ length: 100 }, (_, i) => task(i + 2, { room_id: 10, status: 'done' }))]
       const { container } = render(<aside><TaskBoard tasks={tasks} rooms={rooms} chatId={1} roomId={1} t={t} onOpen={onOpen} /></aside>)
       const sidebar = container.querySelector('aside')!
-      expect(sidebar.textContent).toContain(t('taskBoardSummary', { decide: '0', working: '1' }))
+      expect(sidebar.textContent).toContain(t('taskPillCount', { count: '1' }))
       expect(sidebar.querySelectorAll('li')).toHaveLength(0)
       expect(sidebar.textContent).not.toContain('Task 1')
       const trigger = screen.getByRole('button', { name: t('taskBoardOpen') })
@@ -150,7 +161,7 @@ for (const [lang, dict] of [['zh', zh], ['en', en]] as const) {
     it('opens empty state and closes with button, Escape and backdrop, restoring focus', () => {
       render(<TaskBoard tasks={[]} rooms={rooms} chatId={1} roomId={1} t={t} onOpen={vi.fn()} />)
       const trigger = screen.getByRole('button', { name: t('taskBoardOpen') })
-      expect(trigger.textContent).toContain(dict.taskBoardNoTasks)
+      expect(trigger.textContent).toBe(dict.taskPillIdle)
       trigger.focus()
       fireEvent.click(trigger)
       expect(within(screen.getByRole('dialog')).getByText(dict.taskBoardEmptyInModal)).toBeTruthy()

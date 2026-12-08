@@ -218,7 +218,7 @@ func TestTeamNoteWorkResetsOnFreshTurn(t *testing.T) {
 	}
 }
 
-// #597 G36: a timer turn (ws-handoff wake-up) shows its job label on 谁在干啥, not the prompt the
+// #597 G36: a timer turn (th give wake-up) shows its job label on 谁在干啥, not the prompt the
 // bridge sends the agent (v0.1.24 web check: 「✅ 做完：你是工作区频道里的主角色，从主频道接手…」).
 func TestTeamNoteTurnTimerUsesJobLabel(t *testing.T) {
 	e := newTestEngine()

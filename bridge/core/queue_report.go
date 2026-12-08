@@ -29,6 +29,9 @@ func (e *Engine) queueReportLoop() {
 		case <-e.ctx.Done():
 			return
 		case <-t.C:
+			if ProcessRetiring() { // #2481: a retired process leaves this to the new one (handover.go)
+				continue
+			}
 			last = e.reportQueues(last)
 		}
 	}

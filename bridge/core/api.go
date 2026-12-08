@@ -94,12 +94,15 @@ type SendRequest struct {
 	// Handoff (with SessionFromEnv): the workspace task the calling process was started for
 	// (CC_HANDOFF). Its attachments move to the chat channel only while that task is in work.
 	Handoff string `json:"handoff,omitempty"`
+	// ETAMins: the workspace's estimate of the task's run time in minutes (send --eta); it sets
+	// the task's check time, and a send with only this field is allowed.
+	ETAMins int `json:"eta_mins,omitempty"`
 	// Experience: append the related team lessons and the hand-back rule (team_experience.go).
 	Experience bool `json:"experience,omitempty"`
 	// Channel: send to the channel with this name in the server of FromSession instead of
 	// SessionKey (send_channel.go). Not found or ambiguous is an error; nothing is sent.
 	Channel string `json:"channel,omitempty"`
-	// MentionAssigner: the board item this message delivers the result of (ws-pass with
+	// MentionAssigner: the board item this message delivers the result of (th ok with
 	// attachments). The text opens with the mention of whoever set that task (#988).
 	MentionAssigner int `json:"mention_assigner,omitempty"`
 	// BoardID: optional task board item ID used to prefix sanitized ASCII filenames for video
@@ -188,7 +191,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	s.mux.HandleFunc("/team/workspace/exit", s.handleTeamWorkspaceExit)
 	s.mux.HandleFunc("/team/task/transition", s.handleTeamTaskTransition)
 	s.mux.HandleFunc("/team/watch", s.handleTeamIdleWatch)
-	s.mux.HandleFunc("/team/report/verdict", s.handleTeamReportVerdict) // ws-pass / ws-forward on a held [report] (team_report_accept.go)
+	s.mux.HandleFunc("/team/report/verdict", s.handleTeamReportVerdict) // th ok / th no on a held [report] (team_report_accept.go)
 	s.mux.HandleFunc("/version", handleSocketVersion)                   // update self-check probe without management
 	s.mux.HandleFunc("/update", handleSocketUpdate)                     // `bothouse update` while bothouse is running
 	// `bothouse features list` (management_features.go)
@@ -309,6 +312,28 @@ func apiJSON(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// applySendETA records send --eta: the calling workspace's estimate for the task it was started
+// for (CC_HANDOFF), as that task's check time. false: an error was written.
+func (s *APIServer) applySendETA(w http.ResponseWriter, req SendRequest) bool {
+	s.mu.RLock()
+	engine := s.engines[req.Project]
+	if engine == nil && req.Project == "" && len(s.engines) == 1 {
+		for _, e := range s.engines {
+			engine = e
+		}
+	}
+	s.mu.RUnlock()
+	if engine == nil {
+		http.Error(w, "--eta: project not found", http.StatusBadRequest)
+		return false
+	}
+	if _, err := engine.SetHandoffCheckEvery(req.FromSession, req.Handoff, req.ETAMins); err != nil {
+		http.Error(w, "--eta: "+err.Error()+" (run it inside the workspace that holds the task)", http.StatusConflict)
+		return false
+	}
+	return true
+}
+
 func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -325,6 +350,15 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, s.sendBodyLimit())).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+	if req.ETAMins > 0 {
+		if !s.applySendETA(w, req) {
+			return
+		}
+		if req.Message == "" && strings.TrimSpace(req.TTSText) == "" && len(req.Images) == 0 && len(req.Files) == 0 && len(req.Audios) == 0 && len(req.Videos) == 0 {
+			apiJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+			return
+		}
 	}
 	if req.Message == "" && strings.TrimSpace(req.TTSText) == "" && len(req.Images) == 0 && len(req.Files) == 0 && len(req.Audios) == 0 && len(req.Videos) == 0 {
 		http.Error(w, "message, tts_text, or attachment is required", http.StatusBadRequest)
@@ -439,6 +473,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, why, http.StatusConflict)
 		return
 	}
+	rawMessage := req.Message
 	var allowHumans []string
 	var recordMentionUsers []string
 	if req.MentionAssigner > 0 && req.Message != "" {
@@ -530,6 +565,12 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 			engine.recordHumanMention(req.SessionKey, u, req.MentionAssigner)
 		}
 		proactiveSent()
+		if req.CrossChannel && !req.DM {
+			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
+		}
+		if req.MentionAssigner > 0 && !req.DM && req.TaskText == nil {
+			wakeAssignerOnPass(engine, teamChatKey(req.SessionKey), req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", rawMessage, false, false)
+		}
 	}
 
 	if len(req.Audios) > 0 {
@@ -926,7 +967,7 @@ type TimerAddRequest struct {
 	// for the caller's own session; the job follows that task (TimerJob.TaskHandoff).
 	TaskHandoff string `json:"task_handoff,omitempty"`
 	// ReplyBoard: the turn's posts report on this task-board item (reply_task.go), so a user's
-	// reply to them reaches the work (ws-up --ask: the lead relays a workspace's question).
+	// reply to them reaches the work (th ask: the lead relays a workspace's question).
 	ReplyBoard int `json:"reply_board,omitempty"`
 }
 
@@ -1279,7 +1320,7 @@ func (s *APIServer) handleModelSet(w http.ResponseWriter, r *http.Request) {
 		Model      string `json:"model"`
 		Effort     string `json:"effort"`
 		Auto       bool   `json:"auto"`
-		Handoff    bool   `json:"handoff"` // #2075: for one handed-off task, undone when the workspace is given back
+		Handoff    bool   `json:"handoff"`     // #2075: for one handed-off task, undone when the workspace is given back
 		BehindTurn bool   `json:"behind_turn"` // #2410: with handoff: queue even while a turn runs; the caller's wake turn starts after it
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1319,6 +1360,8 @@ func (s *APIServer) handleSessionNew(w http.ResponseWriter, r *http.Request) {
 		Project    string `json:"project"`
 		SessionKey string `json:"session_key"`
 		AfterTurn  bool   `json:"after_turn"`
+		// ScheduledRun: the caller is a cron/timer run in a session of its own (CC_SCHEDULED_RUN=1).
+		ScheduledRun bool `json:"scheduled_run"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -1335,6 +1378,14 @@ func (s *APIServer) handleSessionNew(w http.ResponseWriter, r *http.Request) {
 	e, err := s.engineFor(req.Project)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.ScheduledRun {
+		// A side run carries its chat's CC_SESSION_KEY, so resetting that key would wipe the chat's
+		// conversation, not the caller's: 15 of 18 resets of the main chat on 12-07/08 came from
+		// such runs, and the acceptance and goal wake-ups after them started from a handoff summary.
+		// The side session itself ends with the run, so there is nothing to reset.
+		apiJSON(w, http.StatusOK, SessionResetResult{OK: true, Message: scheduledRunResetMessage})
 		return
 	}
 	res, err := e.QueueSessionReset(req.SessionKey)

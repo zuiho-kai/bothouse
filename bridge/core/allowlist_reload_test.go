@@ -162,8 +162,8 @@ func TestMgmt_PatchQQAndQQBotSettingsReloadLive(t *testing.T) {
 	e.platforms = []Platform{qqPlat}
 	savedCmdAllow := "100"
 	e.SetConfigReloadFunc(func() (*ConfigReloadResult, error) {
-		restart := e.ReloadPlatformOptions(map[string]map[string]any{
-			"qq": {"allow_from": savedCmdAllow},
+		restart := ReloadPlatformEntries(e, []PlatformReloadEntry{
+			{Type: "qq", Options: map[string]any{"allow_from": savedCmdAllow}},
 		}, nil)
 		return &ConfigReloadResult{RestartKeys: restart}, nil
 	})
@@ -241,30 +241,39 @@ func TestMgmt_PatchQQAndQQBotSettingsReloadLive(t *testing.T) {
 	}
 }
 
-func TestReloadPlatformOptions_CustomNamedInstances(t *testing.T) {
+func TestReloadPlatformEntries_CustomNamedInstances(t *testing.T) {
 	deskA := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "deskA", allowFrom: "u1"}}
 	deskB := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "deskB", allowFrom: "u2"}}
 	e := NewEngine("demo", &stubAgent{}, []Platform{deskA, deskB}, "", LangEnglish)
 	t.Cleanup(func() { _ = e.Stop() })
 
 	// Keyed by instance name: each custom-named instance receives its own options.
-	e.ReloadPlatformOptions(map[string]map[string]any{
-		"deskA": {"allow_from": "u1,u3"},
-		"deskB": {"allow_from": "u2,u4"},
+	ReloadPlatformEntries(e, []PlatformReloadEntry{
+		{Type: "cloud_web", Options: map[string]any{"name": "deskA", "allow_from": "u1,u3"}},
+		{Type: "cloud_web", Options: map[string]any{"name": "deskB", "allow_from": "u2,u4"}},
 	}, nil)
 	if deskA.AllowFrom() != "u1,u3" || deskB.AllowFrom() != "u2,u4" {
 		t.Fatalf("custom-named reload mismatch: deskA=%q deskB=%q", deskA.AllowFrom(), deskB.AllowFrom())
 	}
 
-	// Single custom-named instance still falls back to platform type key when caller provides it.
+	// Single custom-named instance without StartOptionsProvider matches its named entry
+	// and does not silently adopt an unnamed/renamed entry.
 	single := &fakeCustomNamedCloudWeb{fakeLiveAllowPlatform{name: "deskSingle", allowFrom: "u1"}}
 	e2 := NewEngine("single", &stubAgent{}, []Platform{single}, "", LangEnglish)
 	t.Cleanup(func() { _ = e2.Stop() })
-	e2.ReloadPlatformOptions(map[string]map[string]any{
-		"cloud_web": {"allow_from": "u9"},
+	if rk := ReloadPlatformEntries(e2, []PlatformReloadEntry{
+		{Type: "cloud_web", Options: map[string]any{"allow_from": "u8"}},
+	}, nil); len(rk) == 0 {
+		t.Fatal("expected restart key when custom-named instance receives unnamed entry")
+	}
+	if single.AllowFrom() != "u1" {
+		t.Fatalf("custom-named instance changed on unnamed entry: %q", single.AllowFrom())
+	}
+	ReloadPlatformEntries(e2, []PlatformReloadEntry{
+		{Type: "cloud_web", Options: map[string]any{"name": "deskSingle", "allow_from": "u9"}},
 	}, nil)
 	if single.AllowFrom() != "u9" {
-		t.Fatalf("single custom-named fallback = %q, want u9", single.AllowFrom())
+		t.Fatalf("single custom-named match = %q, want u9", single.AllowFrom())
 	}
 }
 
@@ -305,7 +314,7 @@ func (p *fakeStartOptsPlatform) ReloadOptions(opts map[string]any) []string {
 	return ReloadAllowFromOption(&p.mu, &p.allowFrom, p.startOpts, opts)
 }
 
-func TestReloadPlatformOptions_SameTypeMultipleInstances(t *testing.T) {
+func TestReloadPlatformEntries_SameTypeMultipleInstances(t *testing.T) {
 	p1 := &fakeStartOptsPlatform{
 		fakeLiveAllowPlatform: fakeLiveAllowPlatform{name: "discord", allowFrom: "u1"},
 		platType:              "discord",
@@ -325,20 +334,21 @@ func TestReloadPlatformOptions_SameTypeMultipleInstances(t *testing.T) {
 		t.Fatalf("distinct tokens produced identical keys: %q", key1)
 	}
 
-	e.ReloadPlatformOptions(map[string]map[string]any{
-		key1: {"token": "tok-a", "allow_from": "u1,u3"},
-		key2: {"token": "tok-b", "allow_from": "u2,u4"},
+	ReloadPlatformEntries(e, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "tok-a", "allow_from": "u1,u3"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-b", "allow_from": "u2,u4"}},
 	}, nil)
 	if p1.AllowFrom() != "u1,u3" || p2.AllowFrom() != "u2,u4" {
 		t.Fatalf("same-type reload mismatch: p1=%q p2=%q", p1.AllowFrom(), p2.AllowFrom())
 	}
 
-	// Omitting the first instance (e.g. disabled on disk) must not overwrite it with the second.
-	e.ReloadPlatformOptions(map[string]map[string]any{
-		key2: {"token": "tok-b", "allow_from": "u2,u5"},
+	// Disabling the first instance on disk must not overwrite it with the second.
+	ReloadPlatformEntries(e, []PlatformReloadEntry{
+		{Type: "discord", Disabled: true, Options: map[string]any{"token": "tok-a", "allow_from": "u1,u3"}},
+		{Type: "discord", Options: map[string]any{"token": "tok-b", "allow_from": "u2,u5"}},
 	}, nil)
 	if p1.AllowFrom() != "u1,u3" || p2.AllowFrom() != "u2,u5" {
-		t.Fatalf("omitted first instance overwritten: p1=%q p2=%q", p1.AllowFrom(), p2.AllowFrom())
+		t.Fatalf("disabled first instance overwritten: p1=%q p2=%q", p1.AllowFrom(), p2.AllowFrom())
 	}
 
 	// Identical base keys fall back to ordinal disambiguation (#0, #1).
@@ -354,10 +364,9 @@ func TestReloadPlatformOptions_SameTypeMultipleInstances(t *testing.T) {
 	}
 	eDup := NewEngine("dup", &stubAgent{}, []Platform{dup1, dup2}, "", LangEnglish)
 	t.Cleanup(func() { _ = eDup.Stop() })
-	dupBase := PlatformInstanceBaseKey("telegram", dup1.startOpts)
-	eDup.ReloadPlatformOptions(map[string]map[string]any{
-		dupBase + "#0": {"token": "same", "allow_from": "t1,t3"},
-		dupBase + "#1": {"token": "same", "allow_from": "t2,t4"},
+	ReloadPlatformEntries(eDup, []PlatformReloadEntry{
+		{Type: "telegram", Options: map[string]any{"token": "same", "allow_from": "t1,t3"}},
+		{Type: "telegram", Options: map[string]any{"token": "same", "allow_from": "t2,t4"}},
 	}, nil)
 	if dup1.AllowFrom() != "t1,t3" || dup2.AllowFrom() != "t2,t4" {
 		t.Fatalf("duplicate-key ordinal reload mismatch: dup1=%q dup2=%q", dup1.AllowFrom(), dup2.AllowFrom())
@@ -371,9 +380,8 @@ func TestReloadPlatformOptions_SameTypeMultipleInstances(t *testing.T) {
 	}
 	eSingle := NewEngine("single", &stubAgent{}, []Platform{single}, "", LangEnglish)
 	t.Cleanup(func() { _ = eSingle.Stop() })
-	newKey := PlatformInstanceBaseKey("discord", map[string]any{"token": "tok-new"})
-	eSingle.ReloadPlatformOptions(map[string]map[string]any{
-		newKey: {"token": "tok-new", "allow_from": "u9"},
+	ReloadPlatformEntries(eSingle, []PlatformReloadEntry{
+		{Type: "discord", Options: map[string]any{"token": "tok-new", "allow_from": "u9"}},
 	}, nil)
 	if single.AllowFrom() != "u9" {
 		t.Fatalf("single instance token-change fallback = %q, want u9", single.AllowFrom())

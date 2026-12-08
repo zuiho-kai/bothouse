@@ -206,6 +206,16 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	target, launchToken, err := runningDSHWeb()
+	// #2453: without DSH the channels are served by the standalone channel page (channel_page.go). It
+	// refuses frames and requests from another origin (standalone.mjs rejection), so the desktop window,
+	// which shows every page under the panel's origin, reaches it through this same mount. It has no
+	// launch token or cookie: the proxy only has to present a loopback Host without Origin/Sec-Fetch-*.
+	standalone := false
+	if errors.Is(err, errDSHWebNotRunning) {
+		if page, ok := recordedChannelPage(); ok && processAlive(page.PID) {
+			target, launchToken, err, standalone = fmt.Sprintf("127.0.0.1:%d", page.Port), "", nil, true
+		}
+	}
 	if err != nil {
 		msg := dshWebNotRunningMsg
 		if !errors.Is(err, errDSHWebNotRunning) {
@@ -215,6 +225,10 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	p := m.dshProxyHandler()
+	var transport http.RoundTripper = &dshProxyTransport{p: p, target: target, launchToken: launchToken}
+	if standalone {
+		transport = p.transport
+	}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			out := pr.Out
@@ -233,7 +247,7 @@ func (m *ManagementServer) handleDSHProxy(w http.ResponseWriter, r *http.Request
 				out.Header.Del(h)
 			}
 		},
-		Transport:     &dshProxyTransport{p: p, target: target, launchToken: launchToken},
+		Transport:     transport,
 		FlushInterval: -1, // SSE: write every chunk through
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del("Set-Cookie") // DSH's cookie stays with the proxy

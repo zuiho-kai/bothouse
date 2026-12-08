@@ -34,7 +34,16 @@ name=$(printf '%s\n' "$out" | sed -n 2p)
 # 到点时频道里那条「⏰ …」就是这个描述：写这次回来做什么，不原样重复交接长标题（12-01 #2231）
 what="到点回来看 #${id} ${name}：${todo}"
 # 卡片上有「下次看」⇔ 定时真挂上了：timer 失败就把 next 改回原值再报错
-"$cc" timer add -p "$proj" -s "$sk" --delay "$delay" --desc "$what" --prompt "【later 到点】任务板 #${id}：${todo}；做完：在工作区里用 ws-up --report 交回（交回后系统自动标完成，工作区里 board done 会被拒），在聊天频道收口才用 board done $id <返工次数> [原因]；没做完 later $id <延时> \"<到点要做什么>\" 再挂。" >/dev/null || {
+# 到点先由 later-fire 看这件活有没有新动静（#2470 用户 12-07「定时巡查如果他返回了，到点依然在巡查，这个应该自动延后」）：
+# 交回或收口了不叫；挂上后有事件就从最后一次事件起再等满 $mins 分钟；满了没动静才叫醒，提示词照旧。
+q() { printf "'%s' " "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+envs=""
+for k in CC_PROJECT CC_SESSION_KEY CC_BIN BOARD_DIR GATE_SETUP_DIR GATE_DIR; do
+  eval "v=\${$k:-}"; [ -n "$v" ] && envs="$envs$k=$(q "$v")"
+done
+[ -n "${CC_BIN:-}" ] || envs="${envs}CC_BIN=$(q "$cc")"
+fire="$envs$(q "$here/later-fire")$(q "$id")$((mins * 60)) $(date +%s) $(q "$todo")"
+"$cc" timer add -p "$proj" -s "$sk" --delay "$delay" --silent --desc "$what" --exec "$fire" >/dev/null || {
   setnext "$id" --restore "$prev" >/dev/null || true
   echo "定时没挂上，#$id 的「下次看」已改回原值" >&2; exit 1; }
 echo "已挂：$at 回来，任务板 #$id"

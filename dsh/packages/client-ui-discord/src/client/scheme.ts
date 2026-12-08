@@ -1,26 +1,61 @@
-// 体检 #11 (11-05「都修一下」): with the DSH theme service present the page follows the host's
-// light/dark, and the page's switch sets the host theme too, so the DSH sidebar and the page
-// never show two schemes side by side. Without it (tests, standalone) the rules below apply.
-// Plugin-owned colour scheme. The user's direction (11-03「学一下这种设计？ 白色」,
-// 11-04 10:48「白色整体风格…这些你来做」) is a white page by default, regardless of the
-// DSH host/system dark setting; a manual switch is remembered in this plugin's own
-// storage only — the host theme is never written.
+// 体检 #11 (11-05「都修一下」) & #2461: syncs with host theme, ?scheme= query parameter, and DesktopShell
+// postMessage/storage broadcasts so the 44px desktop rail and framed pages share Warm Stone / Obsidian Dark.
 import { useSyncExternalStore } from 'react'
 import './scheme.css'
 
 export type Scheme = 'light' | 'dark'
 export const SCHEME_KEY = 'dsh-channels-scheme'
-// #2422: 用户 12-06 18:50 认可深色设计稿（「可以的 改吧」），默认改深色；浅色开关保留。
 export const DEFAULT_SCHEME: Scheme = 'dark'
 
 const listeners = new Set<() => void>()
 let current: Scheme | undefined
+let globalsBound = false
+
+function readQueryScheme(): Scheme | undefined {
+  try {
+    const q = new URLSearchParams(globalThis.location?.search ?? '').get('scheme')
+    return q === 'light' || q === 'dark' ? q : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function isDesktopEmbed(): boolean {
+  try {
+    return new URLSearchParams(globalThis.location?.search ?? '').get('embed') === 'desktop'
+  } catch {
+    return false
+  }
+}
 
 function readStored(): Scheme {
+  const fromQuery = readQueryScheme()
+  if (fromQuery !== undefined) return fromQuery
   try {
     const raw = globalThis.localStorage?.getItem(SCHEME_KEY)
     return raw === 'dark' || raw === 'light' ? raw : DEFAULT_SCHEME
-  } catch (error) { void error /* storage unavailable: default */ ; return DEFAULT_SCHEME }
+  } catch {
+    return DEFAULT_SCHEME
+  }
+}
+
+function ensureGlobalSync(): void {
+  if (globalsBound || typeof globalThis.addEventListener !== 'function') return
+  globalsBound = true
+  globalThis.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key === SCHEME_KEY && (event.newValue === 'light' || event.newValue === 'dark')) {
+      current = event.newValue
+      notify()
+    }
+  })
+  globalThis.addEventListener('message', (event: MessageEvent) => {
+    const data = event.data as { type?: unknown; scheme?: unknown } | null
+    if (data?.type === 'bothouse:scheme' && (data.scheme === 'light' || data.scheme === 'dark')) {
+      current = data.scheme
+      try { globalThis.localStorage?.setItem(SCHEME_KEY, data.scheme) } catch { /* ignore */ }
+      notify()
+    }
+  })
 }
 
 /** The DSH host theme, when the theme service is there. */
@@ -52,14 +87,17 @@ export function bindHostTheme(next: HostTheme): () => void {
   }
 }
 
-export function getScheme(): Scheme { return current ??= readStored() }
+export function getScheme(): Scheme {
+  ensureGlobalSync()
+  return current ??= readStored()
+}
 
 export function setScheme(next: Scheme): void {
   current = next
   if (host !== undefined) {
-    try { host.set(next) } catch (error) { void error /* host refused: keep the page's own choice */ }
+    try { host.set(next) } catch { /* host refused: keep the page's own choice */ }
   }
-  try { globalThis.localStorage?.setItem(SCHEME_KEY, next) } catch (error) { void error /* storage unavailable: keep the choice in memory */ }
+  try { globalThis.localStorage?.setItem(SCHEME_KEY, next) } catch { /* storage unavailable */ }
   for (const fn of listeners) fn()
 }
 
@@ -67,6 +105,7 @@ export function setScheme(next: Scheme): void {
 export function resetSchemeCache(): void { current = undefined }
 
 function subscribe(fn: () => void): () => void {
+  ensureGlobalSync()
   listeners.add(fn)
   return () => { listeners.delete(fn) }
 }

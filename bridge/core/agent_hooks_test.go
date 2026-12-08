@@ -544,7 +544,7 @@ func TestAgentHooksAntigravity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bash-guard", "dispatch-review-guard"}
+	want := []string{"bash-guard", "dispatch-review-guard", "choice-ask-guard"}
 	if !slices.Equal(res.Enabled, want) || res.SettingsFile != AgyHookFile(wd) {
 		t.Fatalf("res = %+v", res)
 	}
@@ -573,9 +573,10 @@ func TestAgentHooksAntigravity(t *testing.T) {
 		ourHook(cmd) != "bash-guard" {
 		t.Fatalf("command = %s", cmd)
 	}
-	// #1807: the two Stop guards antigravity ran (fix-claim-guard, promise-guard) are retired.
-	if stop, ok := m["bothouse"]["Stop"]; ok {
-		t.Fatalf("Stop has no antigravity guard left, got %v", stop)
+	// #1807: the two Stop guards antigravity ran (fix-claim-guard, promise-guard) are retired; #2482: the reply-exit
+	// ask check is its one Stop guard.
+	if stop := m["bothouse"]["Stop"]; len(stop) != 1 || ourHook(fmt.Sprint(stop[0]["command"])) != "choice-ask-guard" {
+		t.Fatalf("Stop = %v", stop)
 	}
 	if _, err := os.Stat(AgentHookSettingsPath("claudecode", wd)); err == nil {
 		t.Fatal(".claude/settings.json written for antigravity")

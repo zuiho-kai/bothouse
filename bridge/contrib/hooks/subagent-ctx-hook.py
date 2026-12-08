@@ -71,8 +71,13 @@ MAIN_TIP = ("【上下文到线】这个工作区会话的上下文已约 {n} to
             "做完手上这一步就收口：把做到哪（产出文件在哪）、下一步要动的「文件:行」写进交接页，照交接的交回方式交回，"
             "剩下的开新会话接着做。只是提醒，工具不拦。")
 CHAT_TIP = ("【上下文到线】这个聊天会话的上下文已约 {n} token（≥20 万），之后每一步都要重读整段上下文。"
-            "这一轮不再开新的长读：剩下要查要改的交工作区（ws-handoff），回完这条就跑 bothouse session new --after-turn 换新会话。"
+            "这一轮不再开新的长读：剩下要查要改的交工作区（th give），回完这条就跑 bothouse session new --after-turn 换新会话。"
             "只是提醒，工具不拦。")
+# 定时任务旁路会话（桥给它 CC_SCHEDULED_RUN=1）带的是主频道的 CC_SESSION_KEY：在这里跑 session new 换掉的是主频道会话。
+# 12-07/08 主频道 18 次换新里 15 次出自旁路，之后的验收和叫醒只能从交接摘要起步。旁路会话跑完即丢，不用换新。
+SIDE_TIP = ("【上下文到线】这个定时任务会话的上下文已约 {n} token（≥20 万），之后每一步都要重读整段上下文。"
+            "这是定时任务自己的会话，跑完即丢，不要跑 bothouse session new（换掉的会是主频道会话）。"
+            "这一轮不再开新的长读，做完手上这一步就收口。只是提醒，工具不拦。")
 
 
 def _ts(rec):
@@ -261,7 +266,13 @@ def main_check(d):
     step = lambda x: (x - MAIN_START) // MAIN_STEP if x >= MAIN_START else -1
     if step(n) < 0 or step(n) == step(prev):
         return None
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": (MAIN_TIP if kind == "ws" else CHAT_TIP).format(n=n)}}
+    if kind == "ws":
+        tip = MAIN_TIP
+    elif os.environ.get("CC_SCHEDULED_RUN") == "1":
+        tip = SIDE_TIP
+    else:
+        tip = CHAT_TIP
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": tip.format(n=n)}}
 
 
 def context_tokens(d):

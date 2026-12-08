@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Plug, Plus, Trash2, Pencil, ExternalLink, Star, Sparkles, X, Eye, EyeOff, Check,
@@ -17,6 +17,10 @@ import api from '@/api/client';
 
 type Tab = 'providers' | 'presets';
 
+// Only the error box scrolls (a model-name error can list a dozen IDs): scrolling the whole form
+// would clip the model picker's dropdown.
+const modalErrorClass = 'rounded-card border border-amber-200 dark:border-amber-500/20 bg-amber-50 dark:bg-amber-900/10 p-4 text-sm text-amber-700 dark:text-amber-400 max-h-40 overflow-y-auto break-words whitespace-pre-wrap';
+
 export default function ProviderList() {
   const { t, i18n } = useTranslation();
   const [tab, setTab] = useState<Tab>('providers');
@@ -27,6 +31,8 @@ export default function ProviderList() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [editProvider, setEditProvider] = useState<GlobalProvider | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const deleteConfirmation = useRef(0);
   const [showCCSwitchModal, setShowCCSwitchModal] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -52,13 +58,28 @@ export default function ProviderList() {
     if (tab === 'presets' && presets.length === 0) loadPresets();
   }, [tab, presets.length, loadPresets]);
 
+  const selectDeleteTarget = (name: string | null) => {
+    deleteConfirmation.current += 1;
+    setDeleteTarget(name);
+    setDeleteError('');
+  };
+
   const handleDelete = async () => {
-    if (!deleteTarget) return;
+    const target = deleteTarget;
+    if (!target) return;
+    const confirmation = deleteConfirmation.current;
+    setDeleteError('');
     try {
-      await removeGlobalProvider(deleteTarget);
+      await removeGlobalProvider(target);
       await refresh();
-    } catch { /* empty */ }
-    setDeleteTarget(null);
+      if (deleteConfirmation.current === confirmation) selectDeleteTarget(null);
+      // A confirmation reopened for the provider just deleted has nothing left to delete.
+      else setDeleteTarget(current => (current === target ? null : current));
+    } catch (e) {
+      if (deleteConfirmation.current === confirmation) {
+        setDeleteError(e instanceof Error ? e.message : String(e));
+      }
+    }
   };
 
   const handleAddFromPreset = (preset: ProviderPreset) => {
@@ -147,7 +168,7 @@ export default function ProviderList() {
           providers={providers}
           loading={loading}
           onEdit={p => { setEditProvider(p); setShowAddModal(true); }}
-          onDelete={name => setDeleteTarget(name)}
+          onDelete={selectDeleteTarget}
           t={t}
         />
       )}
@@ -182,12 +203,13 @@ export default function ProviderList() {
       )}
 
       {/* Delete confirm */}
-      <Modal open={!!deleteTarget} onClose={() => setDeleteTarget(null)} title={t('common.confirmDelete')}>
+      <Modal open={!!deleteTarget} onClose={() => selectDeleteTarget(null)} title={t('common.confirmDelete')}>
         <p className="text-sm text-ink-soft mb-4">
           {t('globalProviders.deleteHint', { name: deleteTarget })}
         </p>
+        {deleteError && <div role="alert" className={cn(modalErrorClass, 'mb-4')}>{deleteError}</div>}
         <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={() => setDeleteTarget(null)}>{t('common.cancel')}</Button>
+          <Button variant="ghost" onClick={() => selectDeleteTarget(null)}>{t('common.cancel')}</Button>
           <Button variant="danger" onClick={handleDelete}>{t('common.delete')}</Button>
         </div>
       </Modal>
@@ -618,6 +640,7 @@ function ProviderFormModal({
   const isEdit = !!provider?.name;
   const [form, setForm] = useState<GlobalProvider>(provider || { name: '' });
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [perAgent, setPerAgent] = useState<Record<string, AgentConfigEntry>>(() =>
     provider ? buildPerAgentConfigs(provider) : {},
@@ -659,12 +682,16 @@ function ProviderFormModal({
 
   const handleSubmit = async () => {
     if (!form.name) return;
+    setError('');
     setSaving(true);
     try {
       const final = multiAgent ? mergePerAgentToForm(form, perAgent) : form;
       await onSave(final);
-    } catch { /* empty */ }
-    setSaving(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -836,6 +863,7 @@ function ProviderFormModal({
           </div>
         </div>
 
+        {error && <div role="alert" className={modalErrorClass}>{error}</div>}
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button onClick={handleSubmit} disabled={!form.name || saving}>

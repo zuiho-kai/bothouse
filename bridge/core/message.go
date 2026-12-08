@@ -453,7 +453,8 @@ type Message struct {
 	BackfillRan  bool
 	// burstDone: the gate collected this message's burst and its window has passed; the next
 	// applyGate judges it instead of holding it again (set by the burst timer, cleared when read).
-	burstDone   bool
+	burstDone        bool
+	isolationChecked bool
 	userText    string     // maomao fork: Content before media notes were appended — the gate's input
 	userTextSet bool       // maomao fork: userText is set (see userTextOf)
 	gateParts   []gatePart // maomao fork: the messages an idle gate burst folded into this one, as each was (gate.go)
@@ -521,6 +522,12 @@ type Message struct {
 	// response (2026-11-24 bf8654ba: Sydney admission timed out, the run was held, the job said
 	// "produced an empty response").
 	capacityHeld bool
+
+	// restartHeld: a restart drain held this turn (holdMessageForRestart journals it and the next
+	// process runs it), so it wrote no answer now; a cron job reads it instead of reporting an
+	// empty response (2026-12-07: two cron runs held at 17:00/17:36 were reported as failed and
+	// woke the failure self-check, though both ran after the restart).
+	restartHeld bool
 
 	// turnEnd: this turn's session history as it stood when the turn ended, taken
 	// before a queued `session new --after-turn` clears it. A cron job judges

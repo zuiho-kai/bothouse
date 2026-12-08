@@ -33,6 +33,9 @@ def op(**kw):
 class ProposeReview(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(dir=ROOT))
+        state = patch.object(I, "STATE", self.root.parent / (self.root.name + "-state.sqlite"))  # model skips per test
+        state.start()
+        self.addCleanup(state.stop)
         (self.root / "tooling").mkdir()
         (self.root / "MEMORY.md").write_text("# Wiki\n- [工具](tooling/README.md) — 配置\n")
         (self.root / "tooling/README.md").write_text("# 工具\n- [配置](a.md) — 配置\n")
@@ -200,8 +203,10 @@ class ProposeReview(unittest.TestCase):
                 patch.object(I, "reject_streaks"):
             I.ingest_batches(db, items, ["openai:high"], pending=True)
         self.assertEqual(seen, [["aaaaaaaa", "bbbbbbbb"]])
-        for sid in ["aaaaaaaa", "bbbbbbbb"]:
-            self.assertIn("ingest | " + sid, (self.root / "log.md").read_text())
+        # sessions with nothing to record, same day and title: one merged entry that lists every sid
+        log = (self.root / "log.md").read_text()
+        self.assertEqual(log.count("## [2026-11-20] ingest | "), 1)
+        self.assertIn("ingest | aaaaaaaa bbbbbbbb 配置", log)
         self.assertEqual(db.execute("SELECT count(*) FROM ingested").fetchone(), (2,))
 
     def test_one_readable_source_cannot_hide_an_unreadable_session(self):

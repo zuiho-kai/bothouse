@@ -27,6 +27,8 @@ with open(os.path.join(os.environ["GATE_SETUP_DIR"], "wiki_env.txt"), "w") as f:
     f.write(os.environ.get("GATE_WIKI", "") + "\n" + os.environ.get("GATE_WIKI_BOTS", ""))
 with open(os.path.join(os.environ["GATE_SETUP_DIR"], "vector_env.txt"), "w") as f:
     f.write(os.environ.get("GATE_VECTOR", ""))
+with open(os.path.join(os.environ["GATE_SETUP_DIR"], "memory_env.txt"), "w") as f:
+    f.write(os.environ.get("GATE_CE", "") + "|" + os.environ.get("GATE_SOURCES", ""))
 if os.environ.get("FAKE_GATE_MODE") == "exit":
     sys.exit(3)
 class H(http.server.BaseHTTPRequestHandler):
@@ -288,6 +290,31 @@ func TestGateSupervisorVectorSwitch(t *testing.T) {
 			waitGate(t, "gate listening", 10*time.Second, GateRunning)
 			if b, _ := os.ReadFile(filepath.Join(dataDir, "vector_env.txt")); string(b) != want {
 				t.Fatalf("GATE_VECTOR = %q, want %q", b, want)
+			}
+		})
+	}
+}
+
+// TestGateSupervisorRerankSources: [gate] rerank off (default) starts the gate without GATE_CE; on, it gets the
+// /rerank address. [gate] sources on (default) leaves GATE_SOURCES unset (contrib/gate/sources.py: on); off passes "off".
+func TestGateSupervisorRerankSources(t *testing.T) {
+	t.Setenv("GATE_CE", "")
+	t.Setenv("GATE_SOURCES", "")
+	for _, c := range []struct {
+		rerank  string
+		sources bool
+		want    string
+	}{{"", true, "|"}, {"http://127.0.0.1:1/rerank", false, "http://127.0.0.1:1/rerank|off"}} {
+		t.Run(c.want, func(t *testing.T) {
+			dataDir := setupFakeGate(t, true)
+			g := NewGateSupervisor(dataDir)
+			g.SetRerankURL(c.rerank)
+			g.SetSources(c.sources)
+			g.Run(true)
+			defer g.Stop()
+			waitGate(t, "gate listening", 10*time.Second, GateRunning)
+			if b, _ := os.ReadFile(filepath.Join(dataDir, "memory_env.txt")); string(b) != c.want {
+				t.Fatalf("GATE_CE|GATE_SOURCES = %q, want %q", b, c.want)
 			}
 		})
 	}

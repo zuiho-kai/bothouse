@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -15,6 +14,10 @@ import (
 const (
 	// source: matches contrib/lead/bgrun wake_session tail length.
 	bgrunTailLines = 15
+	// source: per-line and total character caps; keep equal to TAIL_LINE_CHARS / TAIL_TOTAL_CHARS in
+	// contrib/lead/bgrun (_log_tail). The message names the log path, so the session can read the rest.
+	bgrunTailLineChars  = 300
+	bgrunTailTotalChars = 3000
 	// source: bounded tail read for wake prompt snippet.
 	bgrunLogTailBytes = 64 * 1024
 	// source: exceeds contrib/lead/bgrun three-attempt retry budget (~105s).
@@ -211,11 +214,7 @@ func readBgrunRecord(dir, name string) (bgrunRecord, bool) {
 	if handoffRaw, err := os.ReadFile(filepath.Join(dir, "handoff")); err == nil {
 		rec.handoff = strings.TrimSpace(string(handoffRaw))
 	}
-	if pidRaw, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil {
-		if pid, perr := strconv.Atoi(strings.TrimSpace(string(pidRaw))); perr == nil && pid > 0 {
-			rec.alive = processAlive(pid)
-		}
-	}
+	rec.alive = backgroundRunAlive(dir)
 	if exitInfo, err := os.Stat(filepath.Join(dir, "exit")); err == nil {
 		rec.hasExit = true
 		rec.exitMod = exitInfo.ModTime()
@@ -292,7 +291,7 @@ func resolveBackgroundRunEngine(project, session string, engines []*Engine) *Eng
 	}
 	if owner := lookupWorkspaceOwner(engines[0].dataDir, session); owner != "" {
 		for _, e := range engines {
-			if engineOwnsOwner(e, owner) {
+			if e.watchOwns(nil, owner) {
 				return e
 			}
 		}
@@ -332,22 +331,6 @@ func lookupWorkspaceOwner(dataDir, session string) string {
 		}
 	}
 	return fallback
-}
-
-func engineOwnsOwner(e *Engine, owner string) bool {
-	if owner == "" {
-		return e.isTeamLead()
-	}
-	if owner == e.name || owner == e.DisplayName() {
-		return true
-	}
-	wantID := watchOwnerID(owner)
-	for _, p := range e.platforms {
-		if m, ok := p.(SelfMentioner); ok && watchOwnerID(m.SelfMention()) == wantID {
-			return true
-		}
-	}
-	return false
 }
 
 func existingRecoveredJobID(store *TimerStore, project, handoff, desc string, now time.Time) string {
@@ -446,5 +429,29 @@ func tailFileLines(path string, n int) string {
 			lines = lines[len(lines)-n:]
 		}
 	}
-	return strings.Join(lines, "\n")
+	return capBgrunTail(strings.Join(lines, "\n"))
+}
+
+// capBgrunTail mirrors contrib/lead/bgrun _log_tail: cut each line to bgrunTailLineChars, keep the
+// last lines within bgrunTailTotalChars.
+func capBgrunTail(text string) string {
+	parts := strings.Split(text, "\n")
+	for i, p := range parts {
+		if r := []rune(p); len(r) > bgrunTailLineChars {
+			parts[i] = string(r[:bgrunTailLineChars]) + fmt.Sprintf("…（本行共 %d 字，已截）", len(r))
+		}
+	}
+	size, keep := 0, len(parts)
+	for keep > 0 {
+		l := len([]rune(parts[keep-1])) + 1
+		if size+l > bgrunTailTotalChars+1 && keep < len(parts) {
+			break
+		}
+		size += l
+		keep--
+	}
+	if keep > 0 {
+		return "（前面略）\n" + strings.Join(parts[keep:], "\n")
+	}
+	return strings.Join(parts, "\n")
 }

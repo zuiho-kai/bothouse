@@ -36,7 +36,7 @@ func FoldReportDraft(draft string, vents []string) (string, []string) {
 }
 
 // FoldExitLength moves the sentences past the limit of 背景/做了什么 into the details (the bridge
-// applies it too, for a hand-back that did not come through the checked ws-up path).
+// applies it too, for a hand-back that did not come through the checked th back path).
 func FoldExitLength(body string) string {
 	out, _ := foldLengthBody(body)
 	return out

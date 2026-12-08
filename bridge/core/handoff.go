@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -38,10 +39,15 @@ const (
 	// Handoff budget (user 2026-10-28「那大的东西其实没有什么信息量可言」): the new context keeps the
 	// user's words and where the work stopped; automation, quotes and long reports are cut at the
 	// source (slimHandoffEntry), and the whole block stays short.
-	handoffSummaryRunes = 2000
-	handoffTailRunes    = 1500
-	handoffEntryRunes   = 400
-	handoffReplyRunes   = 300 // one reply of the old context: its first lines (the conclusion)
+	// 2026-12-08 (user 「都搞」): the full handoff is no longer injected (the index form is,
+	// formatHandoffIndex) but fetched on demand with `ctx`, so its summary and dialogue are doubled:
+	// summary was 2000, dialogue was handoffTailRunes (1500). handoffTailRunes still caps the task,
+	// timer and returned-work lists, which the index form carries, so it stays 1500.
+	handoffSummaryRunes  = 4000 // was 2000 (user 2026-10-28)
+	handoffDialogueRunes = 3000 // was handoffTailRunes = 1500 (user 2026-10-28)
+	handoffTailRunes     = 1500
+	handoffEntryRunes    = 400
+	handoffReplyRunes    = 300 // one reply of the old context: its first lines (the conclusion)
 )
 
 // SetColdCacheFresh configures starting a fresh session (with a handoff)
@@ -61,23 +67,34 @@ func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
 		return ""
 	}
 	id := session.GetAgentSessionID()
-	r, ok := agent.(SessionHandoffReader)
-	if id == "" || !ok {
-		return ""
-	}
-	h, err := r.ReadSessionHandoff(id)
-	if err != nil || h.LastActivity.IsZero() {
-		return ""
-	}
-	idle := time.Since(h.LastActivity)
-	if idle < e.coldFreshIdle || h.ContextTokens < e.coldFreshMinTokens {
+	h, idle := e.coldCacheHandoff(agent, id)
+	if h == nil {
 		return ""
 	}
 	reason := fmt.Sprintf("空闲 %s、上下文约 %s token，缓存已过期", formatIdle(idle), formatWan(h.ContextTokens))
 	slog.Info("cold cache: starting fresh with handoff", "old_agent_session", id, "idle", idle, "context_tokens", h.ContextTokens)
 	session.SetAgentSessionID("", agent.Name())
+	session.startNewConversation() // the user was away: what comes next opens a conversation
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态"
+}
+
+// coldCacheHandoff returns agent session id's handoff and idle time when freshOnColdCache would replace it now,
+// nil otherwise.
+func (e *Engine) coldCacheHandoff(agent Agent, id string) (*SessionHandoff, time.Duration) {
+	r, ok := agent.(SessionHandoffReader)
+	if id == "" || !ok {
+		return nil, 0
+	}
+	h, err := r.ReadSessionHandoff(id)
+	if err != nil || h.LastActivity.IsZero() {
+		return nil, 0
+	}
+	idle := time.Since(h.LastActivity)
+	if idle < e.coldFreshIdle || h.ContextTokens < e.coldFreshMinTokens {
+		return nil, 0
+	}
+	return h, idle
 }
 
 // freshOnContextSize clears the session's agent ID once its last reply's
@@ -101,28 +118,52 @@ func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
 // run in the same context (the event loop drains them without coming back
 // here); the check happens on the first new message after the queue is empty.
 func (e *Engine) freshOnContextSize(agent Agent, session *Session, chat string) string {
-	if !e.coldFreshEnabled || e.coldFreshMaxTokens <= 0 {
-		return ""
-	}
-	if e.autoCompressEnabled && e.autoCompressMaxTokens > 0 {
-		return ""
-	}
-	if chat != "" && e.isTeamWorkspaceChat(chat) {
-		return ""
-	}
 	id := session.GetAgentSessionID()
-	if id == "" || id == ContinueSession {
-		return ""
-	}
-	h, err := e.contextHandoff(agent, session, id)
-	if err != nil || h == nil || h.ContextTokens < e.contextFreshLimit(id, h) {
+	h, limit := e.contextSize(agent, session, chat)
+	if h == nil || h.ContextTokens < limit {
+		if h != nil && h.ContextTokens >= limit*handoffNoteWarnPct/100 {
+			session.setNoteDue(id) // close to the limit: the next turn asks for a handoff note (handoff_note.go)
+		}
 		return ""
 	}
 	reason := fmt.Sprintf("上下文约 %s token", formatWan(h.ContextTokens))
 	slog.Info("context size: starting fresh with handoff", "old_agent_session", id, "context_tokens", h.ContextTokens)
 	session.SetAgentSessionID("", agent.Name())
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态"
+}
+
+// overLimit returns h when freshOnContextSize would replace its context now (contextSize's limit
+// reached), nil otherwise: overLimit(e.contextSize(agent, session, chat)).
+func overLimit(h *SessionHandoff, limit int) *SessionHandoff {
+	if h == nil || h.ContextTokens < limit {
+		return nil
+	}
+	return h
+}
+
+// contextSize returns the session's handoff and the prompt size at which freshOnContextSize replaces it;
+// nil when that check does not apply to this session.
+func (e *Engine) contextSize(agent Agent, session *Session, chat string) (*SessionHandoff, int) {
+	if !e.coldFreshEnabled || e.coldFreshMaxTokens <= 0 {
+		return nil, 0
+	}
+	if e.autoCompressEnabled && e.autoCompressMaxTokens > 0 {
+		return nil, 0
+	}
+	if chat != "" && e.isTeamWorkspaceChat(chat) {
+		return nil, 0
+	}
+	id := session.GetAgentSessionID()
+	if id == "" || id == ContinueSession {
+		return nil, 0
+	}
+	e.restoreContextWindow(session, id)
+	h, err := e.contextHandoff(agent, session, id)
+	if err != nil || h == nil {
+		return nil, 0
+	}
+	return h, e.contextFreshLimit(id, h)
 }
 
 // contextHandoff keeps provider transcripts authoritative where available. An
@@ -160,6 +201,31 @@ func (e *Engine) noteContextWindow(id string, live AgentSession) {
 	}
 	if w := r.ReportedContextWindow(); w > 0 {
 		e.ctxWindows.Store(id, w)
+	}
+}
+
+// keepContextWindow saves the window known for agent session id with the session, for after a restart.
+func (e *Engine) keepContextWindow(session *Session, sessions *SessionManager, id string) {
+	v, ok := e.ctxWindows.Load(id)
+	if !ok {
+		return
+	}
+	session.mu.Lock()
+	changed := session.ContextWindow != v.(int) || session.ContextWindowOf != id
+	session.ContextWindow, session.ContextWindowOf = v.(int), id
+	session.mu.Unlock()
+	if changed {
+		sessions.Save()
+	}
+}
+
+// restoreContextWindow brings back the window saved before a restart.
+func (e *Engine) restoreContextWindow(session *Session, id string) {
+	session.mu.Lock()
+	w, of := session.ContextWindow, session.ContextWindowOf
+	session.mu.Unlock()
+	if w > 0 && of == id {
+		e.ctxWindows.LoadOrStore(id, w)
 	}
 }
 
@@ -213,7 +279,7 @@ func (e *Engine) freshOnImageBloat(agent Agent, session *Session) string {
 	slog.Info("image bloat: starting fresh with handoff", "old_agent_session", id, "image_bytes", imageBytes)
 	session.SetAgentSessionID("", agent.Name())
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话（不带图）"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态（不带图）"
 }
 
 // freshOnImageBloatMidTurn is freshOnImageBloat for a running turn, checked
@@ -276,7 +342,7 @@ func (e *Engine) freshOnPromptTooLong(agent Agent, session *Session) string {
 		return "♻️ " + reason + "：开新会话重跑这条，之前的上下文靠频道记录补回"
 	}
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话（不带图），重跑这条"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态（不带图），重跑这条"
 }
 
 // retryFreshOnPromptTooLong handles a turn that failed with errMsg because the
@@ -353,7 +419,14 @@ func (s *interactiveState) takePromptTooLong() (string, *queuedMessage) {
 // handoffBlock renders the handoff a fresh context gets on its first turn.
 // sessionKey picks the channel whose open board items the handoff lists
 // (handoffTaskLines); "" lists none.
-func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
+//
+// The first turn carries only what the program copied or read from the bridge's own state (clowder F296:
+// verified state, not a model's retelling): the dialogue word for word (handoffDialogue), the workspace's
+// task, the board, what is owed, the background runs still running, the rule summary and where to look.
+// The cheap model's minutes go into the full handoff stored as cid, marked as possibly wrong.
+//
+// current is the message this turn delivers, already in the history: it is not part of the old dialogue.
+func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...string) string {
 	id, reason := session.TakeHandoffFrom()
 	if id == "" {
 		return ""
@@ -361,29 +434,48 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
 	h, err := e.contextHandoff(e.agent, session, id)
 	if err != nil {
 		slog.Warn("handoff: read old session failed", "agent_session", id, "error", err)
-		return ""
 	}
 	if h == nil {
-		return ""
+		// no transcript and no usage reader: the bridge's own history is still there, the same for every agent
+		h = &SessionHandoff{Tail: session.GetHistory(0)}
 	}
-	tasks := e.handoffTaskLines(sessionKey)
-	owed := e.handoffOwed(sessionKey, h)
+	hist := session.GetHistory(0)
+	if len(current) > 0 {
+		hist = dropCurrentTurn(hist, current[0])
+	}
+	dialogue := handoffDialogue(hist, handoffDialogueCutoff(hist, h), handoffDialogueTokens)
+	if dialogue == "" && len(h.Tail) > 0 {
+		// the bridge's history holds none of it (cleared, or kept elsewhere): the agent's own transcript
+		dialogue = handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens)
+	}
+	var task *teamTaskBoardItem
+	if sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
+		task = e.workspaceBoardItem(sessionKey, 0)
+	}
+	parts := handoffIndexParts{
+		Note:      formatHandoffNote(readHandoffNote(e.dataDir, e.name, id)),
+		Dialogue:  dialogue,
+		Workspace: handoffWorkspaceTask(task),
+		Tasks:     e.handoffTaskLines(sessionKey),
+		Owed:      e.handoffOwed(sessionKey, h),
+		Running:   handoffRunningLines(e.dataDir, sessionKey),
+	}
 	seal := e.sealOldContext(sessionKey, h)
-	full := formatHandoff(id, reason, h, tasks)
-	if owed != "" {
-		full = strings.TrimSuffix(full, handoffEnd) + owed + handoffEnd
+	full := formatHandoff(id, reason, h, parts.Tasks)
+	if parts.Owed != "" {
+		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + handoffEnd
 	}
-	if seal.Digest != "" {
+	if parts.Note != "" {
+		full = strings.TrimSuffix(full, handoffEnd) + "\n" + parts.Note + handoffEnd
+	}
+	if seal.Digest != "" || len(seal.Memory) > 0 {
 		full = strings.TrimSuffix(full, handoffEnd) + "\n" + sealSections(seal) + handoffEnd
 	}
 	cid := StashCtxForChat(e.dataDir, full, sessionKey)
 	if seal.Late != nil && cid != "" {
 		go sealLate(e.dataDir, cid, sessionKey, seal.Late, time.Now())
 	}
-	if cid == "" { // no store: the whole handoff as before
-		return full
-	}
-	return formatHandoffIndex(id, reason, h, tasks, owed, cid, seal)
+	return formatHandoffIndex(id, reason, h, parts, cid, seal)
 }
 
 // sealSections renders the minutes and the rolling memory (session_seal.go); "" when there is neither.
@@ -400,76 +492,57 @@ func sealSections(seal sealResult) string {
 		b.WriteString("## 上个会话的交接纪要（" + src + "）\n" + seal.Digest + "\n")
 	}
 	if len(seal.Memory) > 0 {
-		b.WriteString("\n## 更早的会话（滚动记忆，新的在上）\n" + strings.Join(seal.Memory, "\n") + "\n")
+		b.WriteString("\n## 更早的会话（滚动记忆，新的在上；带「目标」「用户拍板的」「用户纠正过的」栏的行是便宜模型写的，可能有误）\n" + strings.Join(seal.Memory, "\n") + "\n")
 	}
 	return b.String()
 }
 
-// Index form of the handoff (user 2026-11-04 「做」: only titles and [#编号], the rest fetched on demand).
-const (
-	handoffIndexUserTurns = 3   // the user's last few messages, as short lines
-	handoffIndexLineRunes = 120 // each user line and the stop point
-)
+// isTimerTurn: a scheduled timer turn (engine_sched.go appends timerSourceNote), not the user's words.
+func isTimerTurn(text string) bool {
+	return strings.Contains(text, timerSourceMark)
+}
 
-// formatHandoffIndex is the handoff a fresh context gets: the user's last few messages as short lines, where
-// the old context stopped (its last reply, first line) and the channel's open tasks as 「#编号 标题 · 停点」;
-// everything else (summary, the dialogue, each task's goal) is the full handoff stored as cid.
-//
-// With a seal (session_seal.go) the minutes and the rolling memory follow; the whole block stays within
-// sealBootstrapTokens: head, the user's words and the stop point first, then open tasks, minutes, memory, each
-// cut to what is left (clowder-ai SessionBootstrap.ts: identity > thread memory > digest > task snapshot, but
-// the task list stays whole here: user 11-04 「任务列表常驻」 in the approved plan).
-func formatHandoffIndex(id, reason string, h *SessionHandoff, tasks, owed, cid string, seals ...sealResult) string {
+// handoffIndexParts is what the first turn of a fresh context carries besides the head and the rule summary;
+// each part "" when there is none.
+type handoffIndexParts struct {
+	Note      string // formatHandoffNote: what the old context wrote for its successor (handoff_note.go)
+	Dialogue  string // handoffDialogue: the dialogue word for word
+	Workspace string // handoffWorkspaceTask: the workspace's task and its 用户原话
+	Tasks     string // handoffTaskLines: the channel's open board items
+	Owed      string // handoffOwed: timers set and results owed
+	Running   string // handoffRunningLines: background runs still running
+}
+
+// formatHandoffIndex is the handoff a fresh context gets (user 2026-11-04 「做」: an index, the rest fetched on
+// demand). User 12-08 「原生压缩会把执行也一起压缩，这些没什么屁用的」: it carries the dialogue whole and the
+// execution not at all, and nothing a model rewrote (clowder F296): the head with where to look, the dialogue,
+// the workspace's task, the open tasks as 「#编号 标题 · 停点」, what is owed, the runs still running, then the
+// program's rule summary and the rule-only rolling memory lines within sealBootstrapTokens. The cheap model's
+// minutes and memory lines stay in the full handoff stored as cid (no store: cid "", they are left out).
+func formatHandoffIndex(id, reason string, h *SessionHandoff, p handoffIndexParts, cid string, seals ...sealResult) string {
 	var seal sealResult
 	if len(seals) > 0 {
 		seal = seals[0]
 	}
 	var b strings.Builder
-	what := "用户原话和停点"
-	if seal.Digest != "" {
-		what = "交接纪要、用户原话和停点"
+	fmt.Fprintf(&b, "%s %s 已换掉（%s）。下面是程序原样取的对话原文和桥里记着的状态，没有经模型改写；可能过时，和频道原文冲突时信原文，要做什么以用户的新消息为准",
+		handoffHead, id, reason)
+	if cid != "" {
+		fmt.Fprintf(&b, "；交接全文（每件活的总目标等）[#%s]，跑 `%s %s` 取", cid, ctxCmd(), cid)
 	}
-	fmt.Fprintf(&b, "%s %s 已换掉（%s）。下面只列%s，可能过时，和频道原文冲突时信原文，要做什么以用户的新消息为准；交接全文（压缩摘要、之后的对话、每件活的总目标）[#%s]，跑 `%s %s` 取",
-		handoffHead, id, reason, what, cid, ctxCmd(), cid)
-	if h.Path != "" {
-		fmt.Fprintf(&b, "；会话记录 %s", h.Path)
+	if h != nil && h.Path != "" {
+		// Claude Code's own compaction points at the transcript the same way ("If you need specific details
+		// from before compaction ... read the full transcript at").
+		fmt.Fprintf(&b, "；会话记录 %s（含工具调用和输出）", h.Path)
 	}
-	b.WriteString("）")
-	var said []string
-	stop := ""
-	seen := map[string]bool{}
-	for i := len(h.Tail) - 1; i >= 0 && len(said) < handoffIndexUserTurns; i-- {
-		t := h.Tail[i]
-		if t.Role != "user" {
-			if stop == "" && len(said) == 0 {
-				if first := firstLine(t.Content); first != "" {
-					stop = "[" + stamp(t.Timestamp) + " 你] " + clipRunes(first, handoffIndexLineRunes, false)
-				}
-			}
-			continue
-		}
-		text := oneLine(slimHandoffEntry(stripStaleBlocks(t.Content)))
-		if text == "" || seen[text] {
-			continue
-		}
-		seen[text] = true
-		said = append(said, "["+stamp(t.Timestamp)+"] "+clipRunes(text, handoffIndexLineRunes, true))
-	}
-	if len(said) > 0 {
-		b.WriteString("\n\n## 用户最近说的（新的在下）\n")
-		for i := len(said) - 1; i >= 0; i-- {
-			b.WriteString(said[i] + "\n")
-		}
-	} else {
-		b.WriteString("\n")
-	}
-	if stop != "" {
-		b.WriteString("\n## 停点\n" + stop + "\n")
-	}
-	if tasks != "" {
-		b.WriteString("\n## 本频道没做完的活（编号 标题 · 停点）\n")
-		for _, l := range strings.Split(tasks, "\n") {
-			if g := strings.Index(l, " · 总目标："); g >= 0 {
+	b.WriteString("。要旧会话读过的文件内容、命令输出、核过的数字时，先取交接全文，不够再在会话记录里 grep，不要重新查一遍或再问用户）\n")
+	b.WriteString(p.Note)
+	b.WriteString(p.Dialogue)
+	b.WriteString(p.Workspace)
+	if p.Tasks != "" {
+		b.WriteString("\n## 本频道没做完的活（任务板，一件一行）\n")
+		for _, l := range strings.Split(p.Tasks, "\n") {
+			if g := strings.Index(l, " · 总目标："); g >= 0 && cid != "" { // no store: the goal stays here
 				if st := strings.Index(l[g:], " · 停点："); st >= 0 {
 					l = l[:g] + l[g+st:]
 				}
@@ -477,18 +550,28 @@ func formatHandoffIndex(id, reason string, h *SessionHandoff, tasks, owed, cid s
 			b.WriteString(l + "\n")
 		}
 	}
-	b.WriteString(owed)
-	if seal.Digest != "" || len(seal.Memory) > 0 {
-		left := sealBootstrapTokens - sealTokens(b.String()+handoffEnd)
-		sealed := seal
-		sealed.Digest = sealCut(seal.Digest, left-40)
-		left -= sealTokens(sealed.Digest) + 40
-		sealed.Memory = strings.Split(sealCut(strings.Join(seal.Memory, "\n"), left-30), "\n")
-		if len(sealed.Memory) == 1 && sealed.Memory[0] == "" {
-			sealed.Memory = nil
+	b.WriteString(p.Owed)
+	b.WriteString(p.Running)
+	var memory []string
+	for _, l := range seal.Memory {
+		if !sealMemoryByModel(l) {
+			memory = append(memory, l)
 		}
-		if sec := sealSections(sealed); sec != "" {
-			b.WriteString("\n" + sec)
+	}
+	if seal.Rules != "" || len(memory) > 0 {
+		// the dialogue has its own budget; the rest stays within sealBootstrapTokens as before
+		left := sealBootstrapTokens - sealTokens(strings.TrimPrefix(b.String(), p.Dialogue)+handoffEnd)
+		if r := sealCut(seal.Rules, left-40); r != "" {
+			b.WriteString("\n## 上个会话的规则摘要（程序按操作记录写的）\n" + r + "\n")
+			left -= sealTokens(r) + 40
+		}
+		if m := sealCut(strings.Join(memory, "\n"), left-30); m != "" {
+			b.WriteString("\n## 更早的会话（滚动记忆里程序写的行，新的在上）\n" + m + "\n")
+		}
+	}
+	if seal.ByModel || seal.Late != nil || len(memory) < len(seal.Memory) {
+		if cid != "" {
+			fmt.Fprintf(&b, "\n便宜模型写的交接纪要和滚动记忆在交接全文 [#%s] 里，可能有误，要看自己取。\n", cid)
 		}
 	}
 	b.WriteString(handoffEnd)
@@ -512,9 +595,9 @@ func formatHandoff(id, reason string, h *SessionHandoff, tasks string) string {
 		fmt.Fprintf(&b, "\n\n## 旧会话 %s 压缩时自动生成的摘要（距今 %s，可能有误）\n", stamp(h.CompactedAt), formatIdle(time.Since(h.CompactedAt)))
 		b.WriteString(clipRunes(s, handoffSummaryRunes, false))
 	}
-	budget := handoffTailRunes
+	budget := handoffDialogueRunes
 	if strings.TrimSpace(h.CompactSummary) == "" {
-		budget += handoffTailRunes // never compacted: the dialogue is all there is
+		budget += handoffDialogueRunes // never compacted: the dialogue is all there is
 	}
 	var lines []string
 	total := 0
@@ -567,7 +650,7 @@ func contextFreshChat(p Platform, sessionKey string) string {
 	return chatOf(sessionKey)
 }
 
-// goalHeading: ws-handoff's 总目标 section (contrib/lead/ws-handoff REQUIRED).
+// goalHeading: the task file's 总目标 section.
 const goalHeading = "总目标"
 
 // handoffTaskLines: one line per open task-board item shown in sessionKey's channel (shownIn,
@@ -583,7 +666,7 @@ func (e *Engine) handoffTaskLines(sessionKey string) string {
 		return ""
 	}
 	chat := teamChatKey(sessionKey)
-	iso := LoadChannelIsolator(e.dataDir)
+	iso := e.loadChannelIsolator()
 	now := time.Now()
 	var lines []string
 	for _, it := range placeTeamTaskBoard(e.teamTaskBoardPlacer(), readTeamTaskBoard(dir)) {
@@ -807,11 +890,23 @@ func teamRulesPrefix(text string) string {
 // posted itself (timers, watch nudges, ⏰/📬 notices), delivery notes, model footers, image paths
 // and the team rules go; in the channel backfill each message keeps its first line only, and a
 // quoted reply keeps its start. The words after the backfill (the message itself) stay whole.
-func slimHandoffEntry(text string) string {
+func slimHandoffEntry(text string) string { return slimEntry(text, true) }
+
+// slimEntry is slimHandoffEntry; clip=false keeps each backfilled message and quoted reply whole
+// (dialogueText).
+func slimEntry(text string, clip bool) string {
 	var out []string
-	inQuote, inRules, backfill := false, false, false
+	inQuote, inRules, backfill, own := false, false, false, false
 	for _, l := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(l)
+		if own {
+			// a backfilled message this bot account posted outside the session (cron output, progress
+			// posts, handbacks, task links): all its lines go, up to the next message or the end of the
+			// backfill
+			if own = backfill && !isBackfillHead(t) && !isReplyMarkLine(t) && !strings.HasPrefix(t, "（频道里你上次看到之后的消息"); own {
+				continue
+			}
+		}
 		if inQuote {
 			inQuote = !strings.HasSuffix(t, "]")
 			continue
@@ -838,18 +933,20 @@ func slimHandoffEntry(text string) string {
 		case strings.HasPrefix(t, "[团队模式规矩"), strings.HasPrefix(t, "[工作区规矩"), strings.HasPrefix(t, "[Bridge delegation policy"):
 			inRules = true
 			continue
-		case strings.Contains(t, "（你这个账号，但不是你在会话里写的"),
-			strings.HasPrefix(t, "（用户这条明确 @ 了你"), strings.HasPrefix(t, "（新会话：旧会话里看过的频道图片"),
+		case strings.Contains(t, "（你这个账号，但不是你在会话里写的"):
+			own = backfill
+			continue
+		case strings.HasPrefix(t, "（用户这条明确 @ 了你"), strings.HasPrefix(t, "（新会话：旧会话里看过的频道图片"),
 			strings.HasPrefix(t, "(Images also saved locally"), strings.HasPrefix(t, "看门："),
 			strings.HasPrefix(t, "⏰"), strings.HasPrefix(t, "📬"),
 			strings.HasPrefix(t, "*") && strings.Contains(t, " · "):
 			continue
-		case backfill:
+		case backfill && clip:
 			if !strings.HasPrefix(t, "[") {
 				continue // a backfilled message's later lines
 			}
 			t = clipRunes(t, 120, false)
-		case strings.HasPrefix(t, "[replying to "):
+		case clip && strings.HasPrefix(t, "[replying to "):
 			inQuote = !strings.HasSuffix(t, "]")
 			t = "[回复：" + clipRunes(strings.TrimPrefix(t, "[replying to "), 60, false) + "]"
 		}
@@ -857,6 +954,11 @@ func slimHandoffEntry(text string) string {
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
+
+// backfillHead matches historyPrefix's "[15:04，N 分钟前] who: " head of a backfilled message.
+var backfillHead = regexp.MustCompile(`^\[\d{1,2}:\d{2}，`)
+
+func isBackfillHead(line string) bool { return backfillHead.MatchString(line) }
 
 func isSummaryPara(p string) bool {
 	p = strings.TrimSpace(p)

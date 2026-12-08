@@ -1,5 +1,7 @@
 package main
 
+import "github.com/chenhg5/cc-connect/core"
+
 // Help text for `cc-connect setup`. Field meanings follow core.WizardRequest / core.WizardResult
 // (bridge/core/setup_wizard.go); keep the two in step.
 
@@ -38,7 +40,8 @@ Guide: docs/connect-discord-feishu.md in the bothouse repo.
 
 const setupApplyFields = `
 Request JSON (only the fields marked REQUIRED must be given; everything else has a default):
-  platform           "discord" (default) | "feishu" | "lark" | "cloud_web" (self-hosted platform, e.g. the role-household hub)
+  platform           "discord" (default) | "feishu" | "lark" | "cloud_web" | "qq" (NapCat / OneBot 11)
+                     "cloud_web" is a self-hosted platform (e.g. the role-household hub).
   language           reply language of the bots: "zh" | "en" | "ja" (any language code works) — ask the user.
                      Not given: this machine's locale (LANG); the
                      result says which (roles[].reply_language / reply_language_from + a
@@ -88,6 +91,11 @@ Request JSON (only the fields marked REQUIRED must be given; everything else has
                      A reused Discord bot (reuse_project) keeps its Discord settings and also joins the platform.
                      Wrong address or token: nothing is written (error says how to fix). Platform down right
                      now: saved with the blocking warning cloud_web_unreachable.
+  qq                 {ws_url (default ` + core.QQDefaultWSURL + `), token (NapCat access token if set),
+                     http_url (optional OneBot HTTP API for file sending, dry-run checks URL format only),
+                     allow_from REQUIRED (your QQ number, "*" = anyone),
+                     clear_token (true = remove the saved token, otherwise an empty token keeps it),
+                     share_session_in_channel (true = share the group session, false or omitted keeps the setting)}
   wiki               optional {"daily", "night", "split"}: models of the memory wiki (~/wiki or $WIKI_DIR with
                      bin/ingest.py). daily = every 30 minutes, new sessions into the wiki; night = nightly review,
                      reflection and the weekly lint; split = splitting pages/domains that are full. Values: haiku |
@@ -99,14 +107,22 @@ Request JSON (only the fields marked REQUIRED must be given; everything else has
                      off by default. Same as "setup hooks on|off --global memory".
   global_guards      optional true/false: the same for the guard hooks (plus their rules block in ~/.claude/CLAUDE.md
                      and the long-task subagent). Same as "setup hooks on|off --global guards".
+  member_workspaces  true = personal directories and GitHub authorization for members. Omitted = keep.
+                     Written only to the roles in this request, and only for teams of 2+ roles; a new
+                     member gets a directory when the lead role's own project has it on.
   remove_projects    project names to take out of config.toml (a channel host dropped those members);
                      only cloud_web-only roles are removed, others are kept and named in the steps
   dry_run            true = same as --dry-run: check everything (token, server, intent), write nothing
+  append_only        true = every roles[] entry must create a new project. Team settings such as gate still apply.
+                     Omit gate when adding roles to keep the saved participation mode. fallback_role and
+                     fallback_bot_id are ignored: the recorded lead role stays.
 
 Minimal Discord request:
   {"discord": {"guild_id": "<server ID>"}, "roles": [{"token": "<bot token>"}]}
 Minimal self-hosted platform request (after "bothouse setup hub start"):
   {"platform": "cloud_web", "roles": [{"name": "<display name>"}]}
+Minimal QQ request (requires exactly one role):
+  {"platform": "qq", "qq": {"ws_url": "` + core.QQDefaultWSURL + `", "allow_from": "<QQ number>"}, "roles": [{}]}
 
 Output JSON:
   ok                 true = saved (or, with --dry-run, would save) and nothing is left for the user to do
@@ -124,6 +140,10 @@ Output JSON:
   invite_urls        links that add bots to the server (bots not in it yet)
   allow_from         who the new bots take orders from
   cloud_web          platform "cloud_web": the connection test {ok, code, message, fix, page_url}
+  qq                 NapCat WebSocket connection test {code, message, fix, user_id, nickname}.
+                     Codes: ok, unreachable, unauthorized, error.
+  jev_test           routing model test {reachable, logprobs, options, latency_ms, slow, top_logprobs,
+                     no_thinking, error}
   next_steps         how to start or restart bothouse (in the background: bothouse daemon install;
                      never run bothouse in the foreground from an agent's shell — it does not exit)
   steps, roles, fallback_role, gate_running, gate_hint, jev_ok, jev_reason, jev_hint, config_backup, error

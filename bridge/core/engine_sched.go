@@ -295,6 +295,10 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		if err := takeTurnSpendStop(e, iKey); err != nil {
 			return err
 		}
+		if msg.restartHeld {
+			slog.Info("cron: run held for the restart, the next process runs it", "id", job.ID, "session", runSessionKey)
+			return nil
+		}
 		if msg.capacityHeld {
 			// deferForCapacity already told the channel this run is skipped.
 			slog.Warn("cron: model cooling down, run skipped", "id", job.ID, "session", runSessionKey)
@@ -349,6 +353,11 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	e.forgetScheduledTurn(job.ID, iKey)
 	if err := takeTurnSpendStop(e, iKey); err != nil {
 		return err
+	}
+	if msg.restartHeld {
+		// Journaled by the restart drain: the next process runs it, as a queued run counts as run.
+		slog.Info("cron: run held for the restart, the next process runs it", "id", job.ID, "session", sessionKey)
+		return nil
 	}
 	if msg.capacityHeld {
 		// Held for re-delivery after the cooldown: the job counts as run from here, as a queued one does.
@@ -619,7 +628,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		timerJobID:      job.ID,
 		handoffSeenMark: handoffSeenMark,
 	}
-	// A handoff wake-up (ws-handoff, report bounce, ws-forward) starts or resumes a whole task in a workspace
+	// A handoff wake-up (th give, again, no) starts or resumes a whole task in a workspace
 	// session: give it the same wiki recall, standing practices and decisions a chat turn gets (cron does the
 	// same above). The prompt names the handoff file, which is how the gate's context service tells a start.
 	if job.Handoff {

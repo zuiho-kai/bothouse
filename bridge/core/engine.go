@@ -225,6 +225,7 @@ type Engine struct {
 	outgoingRL       atomic.Pointer[OutgoingRateLimiter] // swapped by SetOutgoingRateLimitCfg
 	proactive        *proactiveOutbox                    // #1857: one door for scheduled messages (proactive_outbox.go)
 	proactiveOn      atomic.Bool                         // #1860: [proactive] enabled; off by default, then everything goes straight through
+	progressOn       atomic.Bool                         // #2524: [proactive] progress, the workspace progress posts (holdProgress)
 	streamPreview    StreamPreviewCfg
 	instantReply     InstantReplyCfg
 	references       ReferenceRenderCfg
@@ -258,6 +259,8 @@ type Engine struct {
 	displayName                  atomic.Pointer[string]          // team_name from config ("" / nil = the project name); see DisplayName
 	teamWS                       *teamWorkspaces                 // team mode D: Discord 工作区 channels (team_workspace.go; nil = off)
 	teamWSGatherFailed           sync.Map                        // workspace channel ID → not movable into the workspace category this run (gatherTeamWorkspaces)
+	channelIsolationConfigured   atomic.Bool
+	channelIsolationEnabled      atomic.Bool
 	board                        *channelBoardHub                // maomao fork: channel task board (channel_board.go); shared by the process
 	memoryIndex                  string                          // maomao fork: MEMORY.md for fresh contexts (memoryindex.go; "" = off)
 	experienceDir                string                          // team memory folder for personal agents' lessons (team_experience.go; "" = off)
@@ -284,6 +287,7 @@ type Engine struct {
 	coldFreshIdle      time.Duration
 	coldFreshMinTokens int
 	coldFreshMaxTokens int
+	sealAhead          sealAheadState // minutes written before the context swap (seal_ahead.go)
 	// ctxWindows: agent session ID -> context window its CLI reported (int), so the
 	// context-size check can stay under the CLI's own compaction point (see handoff.go).
 	ctxWindows sync.Map
@@ -922,6 +926,7 @@ func (e *Engine) Start() error {
 	e.startPublicProgress()
 	e.startObserver()
 	e.startQuotaCooling()
+	e.armSealAheadOnStart()
 	return nil
 }
 
@@ -1457,10 +1462,11 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 	if msg.TaskForum != nil && !e.prepareTaskForumReply(p, msg) {
 		return
 	}
-	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+	if e.isChatDenied(msg.SessionKey, nil) {
 		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
 		return
 	}
+	msg.isolationChecked = true
 	if !e.enterMessageWork(msg) {
 		return
 	}
@@ -1710,6 +1716,8 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 	if e.discardStaleUserMessageIfNeeded(route.interactiveKey, msg) {
 		return
 	}
+	// Re-check channel isolation after a burst hold before dispatching.
+	msg.isolationChecked = false
 	e.dispatchMessage(p, msg, route)
 }
 
@@ -1794,10 +1802,11 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 // message (held for its burst, buffered as context, inserted into the running turn); otherwise
 // the turn starts, or the message queues behind the one running.
 func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
-	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) {
+	if !msg.isolationChecked && e.isChatDenied(msg.SessionKey, nil) {
 		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
 		return
 	}
+	msg.isolationChecked = true
 	sessions, agent, interactiveKey, resolvedWorkspace := route.sessions, route.agent, route.interactiveKey, route.workspace
 	session := sessions.GetOrCreateActive(msg.SessionKey)
 	sessions.UpdateUserMeta(msg.SessionKey, msg.UserName, msg.ChatName)
@@ -1818,6 +1827,7 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		content = e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked),
 			msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
 		if e.injectIntoRunningTurn(interactiveKey, content, msg.ReplyCtx, msg.Images, msg.Files) {
+			noteCarried(e, interactiveKey, msg.MessageID)
 			e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
 			e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
 			return
@@ -1985,7 +1995,7 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 	}
 	// Keep interactiveMu until state.mu is held. Otherwise a starting session can
 	// replace a placeholder state between lookup and queue append, losing the
-	// queued message before adoptPendingFromPlaceholder sees it.
+	// queued message before adoptPendingMessages sees it.
 	state.mu.Lock()
 	e.interactiveMu.Unlock()
 	defer e.journalSyncQueued(state, interactiveKey) // #618 K4 #12: runs after the unlock below

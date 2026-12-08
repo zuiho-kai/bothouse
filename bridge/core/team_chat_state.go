@@ -59,6 +59,10 @@ type teamChatState struct {
 	KeepOnSeen map[string]string `json:"keep_on_seen,omitempty"`
 	// StuckWoke: "<id>@s<bound>" → when the lead was woken for that stuck item (not a ②, #1993).
 	StuckWoke map[string]time.Time `json:"stuck_woke,omitempty"`
+	// LeadRound: chat → when its lead was last woken to look at its items as a whole (#2510).
+	LeadRound map[string]time.Time `json:"lead_round,omitempty"`
+	// DepsWoke: "<id>@<its depends_on>" → when the lead was woken because all of them closed (#2619).
+	DepsWoke map[string]time.Time `json:"deps_woke,omitempty"`
 }
 
 type chatStopSaid struct {
@@ -146,10 +150,13 @@ func (e *Engine) updateTeamChatStates(now time.Time) {
 			changed = true
 		}
 	}
-	if e.wakeStuckLeads(st, items, now) {
+	if wakeLeadRound(e, st, items, now) {
 		changed = true
 	}
 	if e.wakeKeepRunning(st, items, now) {
+		changed = true
+	}
+	if wakeDepsReady(e, st, items, now) {
 		changed = true
 	}
 	for k, at := range st.StuckWoke {
@@ -346,7 +353,7 @@ func chatStopOf(it teamTaskBoardItem, now time.Time) (stamp string, at time.Time
 			at = teamTaskBoardLastActive(it, now)
 		}
 		// a pause that is over within chatStopSettle was a step, not a stop: rework and
-		// ws-handoff --resume pause the item and dispatch it seconds later (#2000)
+		// th again pause the item and dispatch it seconds later (#2000)
 		if at.IsZero() || now.Sub(at) < chatStopSettle {
 			return "", time.Time{}, ""
 		}

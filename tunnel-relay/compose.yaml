@@ -1,0 +1,27 @@
+services:
+  relay:
+    build: .
+    init: true
+    restart: unless-stopped
+    labels:
+      io.bothouse.relay.origin: "${RELAY_ORIGIN:?Set RELAY_ORIGIN to the public HTTPS origin}"
+    environment:
+      RELAY_DESKTOP: "1"
+      RELAY_FORWARD: "${RELAY_FORWARD:-0}"
+      RELAY_ADMISSION: "${RELAY_ADMISSION:-code}"
+      RELAY_ADMISSION_CODE: "${RELAY_ADMISSION_CODE:-}"
+      RELAY_ALLOWLIST: "${RELAY_ALLOWLIST:-}"
+      RELAY_TRUSTED_PROXY_IPS: "${RELAY_TRUSTED_PROXY_IPS:-}"
+    ports:
+      - "127.0.0.1:${RELAY_PORT:-4321}:4321"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    volumes:
+      - relay-state:/var/lib/bothouse-relay
+
+volumes:
+  relay-state:

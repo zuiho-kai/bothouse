@@ -39,7 +39,7 @@ function useSideBySide(): boolean {
   return wide
 }
 
-export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, onTerminate, dock, onDocked }: {
+export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, onTerminate, dock, onDocked, onSwitchToMember }: {
   tasks: readonly ChannelTask[]
   rooms: readonly ChannelRoom[]
   chatId: number | undefined
@@ -52,6 +52,8 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
   dock?: HTMLElement | null
   /** Told whether the board currently occupies the dock, so the page can make room for it. */
   onDocked?: (docked: boolean) => void
+  /** Switch the unified right context drawer to the member card tab. */
+  onSwitchToMember?: () => void
 }) {
   const [opened, setOpened] = useState(false)
   const wide = useSideBySide()
@@ -158,20 +160,38 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
       </form>}
     </li>
   )
+  const activeCount = groupCount('decide') + groupCount('working')
   return (
     <>
-      <button type="button" className={css.taskBoardTrigger} aria-label={t('taskBoardOpen')} aria-haspopup={wide && dock != null ? undefined : 'dialog'} aria-expanded={opened} onClick={() => { if (docked) { close(); return } setSelectedTab((BOARD_TABS.find(tab => tab.groups.length > 0 && scopedTasks.some(task => inTab(tab, task))) ?? BOARD_TABS.find(tab => tab.initial)!).id); setOpened(true) }}>
-        <span>{t('taskBoard')}</span>
-        <span className={css.taskBoardSummary}>{all === 0 ? t('taskBoardNoTasks') : t('taskBoardSummary', { decide: String(groupCount('decide')), working: String(groupCount('working')) })}</span>
-        {/* #2422 认可稿 .tabs em「任务板 3」：顶栏页签只显示等你定 + 在做的件数（摘要在顶栏里本来就藏着）。 */}
-        {groupCount('decide') + groupCount('working') > 0 && <em className={css.taskBoardCount} aria-hidden="true">{groupCount('decide') + groupCount('working')}</em>}
-        <span className={css.taskBoardChevron} aria-hidden="true">›</span>
+      <button
+        type="button"
+        className={css.taskBoardTrigger}
+        data-active={activeCount > 0 || undefined}
+        aria-label={t('taskBoardOpen')}
+        aria-haspopup={wide && dock != null ? undefined : 'dialog'}
+        aria-expanded={opened}
+        onClick={() => {
+          if (docked) { close(); return }
+          setSelectedTab((BOARD_TABS.find(tab => tab.groups.length > 0 && scopedTasks.some(task => inTab(tab, task))) ?? BOARD_TABS.find(tab => tab.initial)!).id)
+          setOpened(true)
+        }}
+      >
+        {activeCount > 0 && <span className={css.pulseAmber} aria-hidden="true" />}
+        <span>{activeCount > 0 ? t('taskPillCount', { count: String(activeCount) }) : t('taskPillIdle')}</span>
       </button>
       {docked && createPortal(
-        // Side by side: no backdrop, no focus trap, the chat stays usable; Escape or × closes.
+        // Side by side: unified right context drawer with segmented header.
         <section ref={dialog} className={`${css.dialog} ${css.taskBoardDialog} ${css.sidePanel}`} role="region" aria-labelledby={titleId} tabIndex={-1} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
+          <div className={css.drawerTopTabs}>
+            {onSwitchToMember !== undefined ? (
+              <div className={css.segMini}>
+                <button type="button" className={css.segMiniBtn} onClick={() => { close(); onSwitchToMember() }}>{t('activityPanel')}</button>
+                <span className={`${css.segMiniBtn} ${css.segMiniOn}`}>{t('drawerBoardTab', { count: String(activeCount) })}</span>
+              </div>
+            ) : <span />}
+            <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={close}>×</button>
+          </div>
           <h2 id={titleId} className={css.dialogTitle}>{t('taskBoard')} · {roomName}</h2>
-          {docked && <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={close}>×</button>}
           {error !== undefined && <div role="alert">{error}</div>}
           <div className={css.taskBoardScope}>{t('taskBoardScope', { room: rooms.find(room => room.id === chatId)?.name ?? roomName, channel: String(channelTotal), workspaces: String(workspaceTotal) })}</div>
           <div className={css.boardTabs} role="tablist" aria-label={t('taskTabLabel')}>

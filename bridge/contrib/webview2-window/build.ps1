@@ -9,13 +9,14 @@
 # Examples:
 #   .\build.ps1                       # dev build: bin\BothouseWindow.exe + 3 WebView2 DLLs
 #   .\build.ps1 -SingleFile           # one exe with the 3 DLLs embedded as resources
-#   .\build.ps1 -SingleFile -Icon ..\..\artifacts\bothouse-desktop\assets\bothouse.ico
+#   .\build.ps1 -SingleFile -Icon D:\icons\other.ico   # default icon: bridge\cmd\cc-connect\tray-icon.ico
 #   .\build.ps1 -NuGetVersion ""      # use the latest WebView2 SDK (not reproducible)
 
 param(
     [string]$OutDir = "$PSScriptRoot\bin",
     [switch]$SingleFile,
-    [string]$Icon,
+    # Defaults to the bothouse app icon the tray uses (16-256 px); pass -Icon "" for none.
+    [string]$Icon = (Join-Path $PSScriptRoot "..\..\cmd\cc-connect\tray-icon.ico"),
     [string]$SdkRoot = "$PSScriptRoot\.webview2-sdk",
     # Pinned so a rebuild uses the SDK that was tested. Pass "" for latest.
     [string]$NuGetVersion = "1.0.4314.35",
@@ -147,6 +148,7 @@ $common = @(
     "/reference:System.Windows.Forms.dll",
     "/reference:System.Drawing.dll",
     "/reference:System.Security.dll",
+    "/reference:System.Core.dll",
     $source
 )
 

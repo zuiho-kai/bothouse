@@ -60,7 +60,7 @@ type pendingReport struct {
 	Session   string `json:"session"`
 	Posted    bool   `json:"posted"` // the headline is already in the chat channel
 	// Held: a [report] waiting for the chat lead's acceptance (team_report_accept.go); the user
-	// has not seen it. Only ws-pass (release), ws-forward (reject) or leadAcceptTimeout end it.
+	// has not seen it. Only th ok (release), th no (reject) or leadAcceptTimeout end it.
 	Held    bool   `json:"held,omitempty"`
 	Verdict string `json:"verdict,omitempty"` // the lead's item-by-item check, or why it went back
 	Doubt   string `json:"doubt,omitempty"`   // the intent check's doubt; pass then needs the user's own words (team_report_doubt.go)
@@ -548,7 +548,7 @@ func (e *Engine) recoverPendingReports(onlyFailed bool) {
 						continue
 					}
 				}
-				if err := e.deliverHeldReport(k, "", true); err != nil {
+				if err := e.deliverHeldReport(k, "", true); err != nil && !errors.Is(err, errHeldReportSending) {
 					slog.Error("report accept: unchecked fallback post failed; record kept", "key", k, "error", err)
 				}
 			}

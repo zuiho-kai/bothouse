@@ -63,6 +63,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
+		if agent == e.agent && !isScheduledSideKey(interactiveKey) {
+			go e.sealAheadAfterTurn(msg.SessionKey, contextFreshChat(p, interactiveKey), session)
+		}
 	}()
 	// session.Unlock() is NOT deferred here — it is called explicitly in
 	// the drain loop below while holding state.mu to close the race window
@@ -78,16 +81,29 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if e.ctx.Err() != nil {
 		return
 	}
-	if IsChatDeniedForBot(e.dataDir, e.name, msg.SessionKey, nil) || (ccSessionKey != "" && IsChatDeniedForBot(e.dataDir, e.name, ccSessionKey, nil)) {
+	if (!msg.isolationChecked && e.isChatDenied(msg.SessionKey, nil)) || (ccSessionKey != "" && ccSessionKey != msg.SessionKey && e.isChatDenied(ccSessionKey, nil)) {
 		rejectIsolatedTurn(e, msg.authorization, msg.inputTurn, msg.wakeID)
 		return
 	}
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
+		e.journalTurnEnd(msg.resumedFrom) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
+	// #2481: the bridge is draining for a restart; the next process runs this turn.
+	if holdMessageForRestart(e, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
+		return
+	}
+	// #2481: a retiring process still runs a turn on this chat; it is run when that one lets go.
+	if holdMessageForPeer(e, p, msg, interactiveKey, workspaceDir, session) {
+		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
+		unlocked = true
+		return
+	}
 	// All interactive ingress paths own the session lock here, including
 	// no-gate messages, scheduled jobs and capacity redelivery.
 	if err := e.applyPendingSwitchOnAgent(agent, interactiveKey, msg.SessionKey, ccSessionKey); err != nil {
@@ -279,7 +295,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// A local input turn (msg.inputTurn) is never deferred: its caller waits on it.
 	// A real person's new message asks the model once even while cooling down
 	// (2026-11-01: 「复活」之后发一句话就该恢复正常). Bots, cron/timer/heartbeat
-	// turns and ws-handoff wake-ups still wait: they are not someone sitting
+	// turns and th give wake-ups still wait: they are not someone sitting
 	// there, and key suffixes alone do not prove where a message came from.
 	//
 	// The same holds for a quota cooldown: a deadline is a prediction, and a person
@@ -322,7 +338,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				content = note + "\n\n" + content
 				images = append(imgs, images...)
 			}
-			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, content, msg.TurnCtx, msg.Reference)
+			content = e.withTurnBlocksRef(session, msg.SessionKey, msg.TurnCtxQuery, msg.TurnCtxSender, turnTriggerOf(msg), content, msg.TurnCtx, msg.Reference)
 			// voiceMarked: a merged queue batch already carries its per-part marks, so this
 			// turn must not mark the whole text again (#215).
 			content = withVoiceNote(content, msg.FromVoice && !msg.voiceMarked)
@@ -600,31 +616,16 @@ func (e *Engine) workspaceContext(workspace, sessionKey string) (Agent, *Session
 	return wsAgent, wsSessions, interactiveKey, effectiveDir, nil
 }
 
-// adoptPendingMessages moves queued messages from a recycled state to newState
-// without carrying over per-session permission flags such as approveAll.
+// adoptPendingMessages moves queued messages from existing to newState.
+// When preserveApproveAll is true (replacing a placeholder), approveAll is also carried over;
+// when false (recycling a finished session), per-session permission flags are reset.
 // Must be called under interactiveMu.
-func adoptPendingMessages(existing, newState *interactiveState) {
+func adoptPendingMessages(existing, newState *interactiveState, preserveApproveAll bool) {
 	if existing == nil || existing == newState {
 		return
 	}
 	existing.mu.Lock()
-	if len(existing.pendingMessages) > 0 {
-		newState.pendingMessages = append(newState.pendingMessages, existing.pendingMessages...)
-		existing.pendingMessages = nil
-	}
-	existing.mu.Unlock()
-}
-
-// getOrCreateInteractiveStateWith accepts an optional agent override for multi-workspace mode.
-// adoptPendingFromPlaceholder copies pendingMessages from an existing placeholder
-// state to newState so queued messages are not lost when the map entry is replaced.
-// Must be called under interactiveMu.
-func adoptPendingFromPlaceholder(existing, newState *interactiveState) {
-	if existing == nil || existing == newState {
-		return
-	}
-	existing.mu.Lock()
-	if existing.approveAll {
+	if preserveApproveAll && existing.approveAll {
 		newState.approveAll = true
 	}
 	if len(existing.pendingMessages) > 0 {
@@ -790,8 +791,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	// Inject per-session env vars so the agent subprocess can call `cc-connect cron add` etc.
 	env := scheduledRunEnv(e.roleSessionEnv(ccKey), sessionKey)
 	handoffID := roleEnvValue(env, "CC_HANDOFF") // kept for an agent that takes no env too, so it is not restarted every turn (staleHandoffEnv)
+	agentEnv := append(env, "CC_AGENT="+agent.Name())
 	if inj, ok := agent.(SessionEnvInjector); ok {
-		inj.SetSessionEnv(append(env, "CC_AGENT="+agent.Name()))
+		inj.SetSessionEnv(agentEnv)
 	}
 	e.applySessionModel(agent, ccKey)
 	if m := e.turnModelFor(sessionKey); m != "" {
@@ -816,8 +818,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if e.ctx.Err() != nil {
 		slog.Debug("skipping session start: context canceled", "session_key", sessionKey)
 		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true}
-		adoptPendingMessages(recycledState, newState)
-		adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], newState)
+		adoptPendingMessages(recycledState, newState, false)
+		adoptPendingMessages(e.interactiveStates[sessionKey], newState, true)
 		e.interactiveStates[sessionKey] = newState
 		e.interactiveMu.Unlock()
 		return newState
@@ -884,8 +886,8 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		eventsNeedResync: true,
 		approveAll:       isYoloMode(agent),
 	}
-	adoptPendingMessages(recycledState, placeholder)
-	adoptPendingFromPlaceholder(e.interactiveStates[sessionKey], placeholder)
+	adoptPendingMessages(recycledState, placeholder, false)
+	adoptPendingMessages(e.interactiveStates[sessionKey], placeholder, true)
 	e.interactiveStates[sessionKey] = placeholder
 	e.interactiveMu.Unlock()
 
@@ -907,10 +909,14 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		if !ok || !strict.SupportsStrictResume() {
 			err = errors.New("strict resume unsupported")
 		} else {
-			agentSession, err = strict.StartSessionStrict(WithSessionSettings(e.ctx, settings), startSessionID)
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return strict.StartSessionStrict(WithSessionSettings(e.ctx, settings), startSessionID)
+			})
 		}
 	} else {
-		agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+		agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+			return agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+		})
 	}
 	startElapsed := time.Since(startAt)
 	// A Codex app-server can still be releasing the thread after it exits.
@@ -918,7 +924,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	if err != nil && startSessionID != "" && input == nil && strings.Contains(strings.ToLower(err.Error()), "already has an active writer") {
 		select {
 		case <-time.After(750 * time.Millisecond):
-			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return agent.StartSession(WithSessionSettings(e.ctx, settings), startSessionID)
+			})
 		case <-e.ctx.Done():
 			err = e.ctx.Err()
 		}
@@ -939,7 +947,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			}
 			sessions.Save()
 			startAt = time.Now()
-			agentSession, err = agent.StartSession(WithSessionSettings(e.ctx, settings), "")
+			agentSession, err = startWithSessionEnv(agent, agentEnv, func() (AgentSession, error) {
+				return agent.StartSession(WithSessionSettings(e.ctx, settings), "")
+			})
 			startElapsed = time.Since(startAt)
 			startedFresh = true
 			if err == nil {
@@ -948,7 +958,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				// maomao fork: never lose context silently.
 				notice := "⚠️ 旧会话恢复失败，已改开新会话；之前的上下文靠频道记录补回"
 				if canHandoff {
-					notice = "⚠️ 旧会话恢复失败，已改开新会话；带上旧会话的压缩摘要和最近对话，再加频道记录补回"
+					notice = "⚠️ 旧会话恢复失败，已改开新会话；带上最近的对话原文和任务状态，再加频道记录补回"
 				}
 				go e.send(p, replyCtx, notice)
 			}
@@ -979,7 +989,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			Error:      fmt.Sprintf("failed to start session: %v", err),
 		})
 		newState := &interactiveState{platform: p, replyCtx: replyCtx, agent: agent, eventsNeedResync: true, startErr: err.Error()}
-		adoptPendingFromPlaceholder(placeholder, newState)
+		adoptPendingMessages(placeholder, newState, true)
 		e.interactiveStates[sessionKey] = newState
 		return newState
 	}
@@ -1043,7 +1053,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		eventsNeedResync: true,
 		approveAll:       isYoloMode(agent),
 	}
-	adoptPendingFromPlaceholder(placeholder, newState)
+	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState
 
 	slog.Info("session spawned", "session_key", sessionKey, "agent_session", session.GetAgentSessionID(), "is_resume", isResume, "elapsed", startElapsed)

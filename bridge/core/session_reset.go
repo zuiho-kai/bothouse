@@ -18,6 +18,11 @@ type SessionResetResult struct {
 
 const afterTurnResetReason = "上一轮结束后由 session new --after-turn 新开"
 
+// scheduledRunResetMessage answers `session new --after-turn` from a cron/timer run in a session of
+// its own: that session ends with the run, and the chat session it shares CC_SESSION_KEY with is
+// left alone.
+const scheduledRunResetMessage = "nothing reset: this is a scheduled run in a session of its own, which ends with the run; the chat session keeps its context"
+
 // QueueSessionReset resets sessionKey's conversation after its running turn,
 // or immediately when no turn is running. sessionKey is the caller's
 // CC_SESSION_KEY; an unknown key is an error so a typo cannot reset nothing

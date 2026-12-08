@@ -285,6 +285,8 @@ def check(old, new, topic_pages=None, tids=None, sizes=True, untagged=False, leg
             k = f["ln"]
             t = parse(ls[k])
             if not t:
+                if f["hist"] and _MARK.search(ls[k]) and not FLOOR_TAG.search(ls[k]):
+                    continue  # 历史节里原样留存的残缺旧行：冻结，不当毛病
                 if not untagged or FLOOR_TAG.search(ls[k]):
                     errs.append(f"{p}:{k + 1}: 楼没有合法标注：{bare(ls[k])[:40]}")
             else:
@@ -547,6 +549,10 @@ def plan(topic, pages, ask, links=(), mode="sweep", log=None):
     new = {}  # 新帖：key → {title, desc, floors, con}
     if items and mode != "links":
         bt = broken_tags(lines, items)
+        if any(info[x]["hist"] for x in bt):  # 历史节里原样留存的残缺旧行：冻结不动，不分帖、不拦整个主题
+            frozen = {x for x in bt if info[x]["hist"]}
+            items = [x for x in items if x not in frozen]
+            bt = [x for x in bt if x not in frozen]
         if bt:  # 行尾标注残缺的行：落了必报「行文变了」，不白问模型；这行要人先修
             p, k = bt[0]
             rep["errors"].append(f"{p}:{k + 1} 行尾标注残缺（被截断或后面还有正文），先修这行再分帖（共 {len(bt)} 行）")
