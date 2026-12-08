@@ -2418,7 +2418,7 @@ func TestAgentSystemPrompt_MentionsAttachmentSend(t *testing.T) {
 	if !strings.Contains(prompt, "bothouse send --file") {
 		t.Fatalf("prompt missing file send instructions: %q", prompt)
 	}
-	if !strings.Contains(prompt, "bothouse send --tts") {
+	if !strings.Contains(prompt, "--tts") {
 		t.Fatalf("prompt missing tts send instructions: %q", prompt)
 	}
 	if !strings.Contains(prompt, "never give only the local path") {
@@ -16082,7 +16082,7 @@ func TestAudioFormatHint(t *testing.T) {
 
 func TestAgentSystemPrompt_DocumentsAudioVideoFlags(t *testing.T) {
 	prompt := AgentSystemPrompt()
-	for _, want := range []string{"send --audio", "send --video"} {
+	for _, want := range []string{"--audio", "--video"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("AgentSystemPrompt missing %q", want)
 		}

@@ -21,8 +21,9 @@ func TestWatchClaimForPersonDropsOwner(t *testing.T) {
 	if err := e.ClaimTeamWorkspaceFor("discord:chatA", "ws1", "工作区2", "<@"+watchPersonID+">", "验证vllm-omni PR9977"); err != nil {
 		t.Fatal(err)
 	}
-	if got := handoffsOf(e, "discord:ws1")[0].Owner; got != "" {
-		t.Fatalf("a person must not become the task owner, got %q", got)
+	// #2516: the claim records the lead (its own name when the platform gives no identity), never the person.
+	if got := handoffsOf(e, "discord:ws1")[0].Owner; got != e.name {
+		t.Fatalf("a person must not become the task owner; want the lead %q, got %q", e.name, got)
 	}
 }
 
