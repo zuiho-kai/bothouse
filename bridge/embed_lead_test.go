@@ -43,7 +43,7 @@ func TestEmbeddedLeadInstallAndExecute(t *testing.T) {
 		t.Fatalf("persona: %s", data)
 	}
 	bin := result["tools_dir"]
-	for _, name := range []string{"board", "later", "safe-restart", "lead", "d10", "d10-fire", "t10", "ws-forward", "ws-handoff", "ws-up", "iso-check", "rehearse-copy", "report-intent-check"} {
+	for _, name := range []string{"board", "later", "safe-restart", "lead", "th", "iso-check", "rehearse-copy", "report-intent-check"} {
 		p := filepath.Join(bin, name)
 		info, err := os.Stat(p)
 		if err != nil {
@@ -116,4 +116,53 @@ func TestEmbeddedLeadInstallAndExecute(t *testing.T) {
 	if strings.Count(active, "\n") != 2 {
 		t.Fatalf("later added items: %s", active)
 	}
+}
+
+// Installing over an earlier version removes the files this one dropped, and only those: the
+// operator's own files in runtime/lead stay.
+func TestEmbeddedLeadInstallRemovesDroppedFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	old := core.LeadToolFS
+	core.LeadToolFS = ccconnect.LeadToolFiles
+	t.Cleanup(func() { core.LeadToolFS = old })
+	lead := filepath.Join(home, "data", "collaboration", "runtime", "lead")
+	if err := os.MkdirAll(filepath.Join(lead, "fixtures", "read_gate"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	gone := []string{"drift-check", "_added_judge.py", "_watch.py", "d10", "t10", "handoff-rules.json", "test_ws_up.py", "test_th.py", "fixtures/read_gate/x.md"}
+	kept := []string{"my-tool", "_mine.py", "notes.md", "mytest_x.py", "testing.py"}
+	for _, name := range append(append([]string{}, gone...), kept...) {
+		if err := os.WriteFile(filepath.Join(lead, name), []byte("old"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := core.InstallLeadTools(filepath.Join(home, "data"), filepath.Join(home, "role"), "codex"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range append(gone, "fixtures") {
+		if _, err := os.Lstat(filepath.Join(lead, name)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there: %v", name, err)
+		}
+	}
+	for _, name := range kept {
+		if b, err := os.ReadFile(filepath.Join(lead, name)); err != nil || string(b) != "old" {
+			t.Errorf("%s was touched: %q %v", name, b, err)
+		}
+	}
+	// the notices for the four commands th replaced
+	for _, name := range []string{"th", "_retired.py", "ws-" + "handoff", "ws-" + "up", "ws-" + "forward", "ws-" + "pass"} {
+		if _, err := os.Stat(filepath.Join(lead, name)); err != nil {
+			t.Error(err)
+		}
+	}
+	entries, err := os.ReadDir(lead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	t.Logf("runtime/lead: %s", strings.Join(names, " "))
 }
