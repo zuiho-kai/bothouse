@@ -186,7 +186,7 @@ class Board:
             json.dump(self.ids, open(self.map_path, "w"))
             name = title or task_id
             rows.append({"id": bid, "what": name, "short": name, "status": status or "在做",
-                         "who": DISPLAY.get(who, who or ""), "where": "九问 swarm", "at": now, "sk": SESSION_KEY,
+                         "who": DISPLAY.get(who, who or ""), "where": "九问 swarm", "dispatcher": LEAD_DISPLAY, "at": now, "sk": SESSION_KEY,
                          "swarm_task": task_id})
         row = next((r for r in rows if r.get("id") == bid), None)
         if row is None:
@@ -198,7 +198,7 @@ class Board:
         row["at"] = now
         if done:
             rows = [r for r in rows if r.get("id") != bid]
-            row["done_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+            row.update(status="已完成", done_at=now)  # board.py's own format
             self._write("board-done.jsonl", self._rows("board-done.jsonl") + [row])
         self._write("board.jsonl", rows)
         log("board", bid, task_id, row.get("status"), "done" if done else "")
@@ -261,12 +261,35 @@ class Team:
             m = ch.get("source_member") or ""
             return DISPLAY.get(m, names.get(m, m))
 
+        # The harness streams the lead's words as deltas. The closing "final" chunk carries only what the
+        # deltas had not, so it may be missing, or repeat the whole text under another output_id.
+        part = {"id": None, "text": ""}
+
+        def flush():
+            c = part["text"].strip()
+            part.update(id=None, text="")
+            if c and c != (finals[-1] if finals else None):
+                finals.append(c)
+                say(sid, "\n" + c + "\n")
+
+        def hear(p):
+            if p.get("output_id") != part["id"]:
+                flush()
+            part.update(id=p.get("output_id"), text=part["text"] + str(p.get("content") or ""))
+            if p.get("operation") == "final":
+                flush()
+
         async def consume():
             async for ch in Runner.run_agent_team_streaming(spec(team), {"query": text}, session=session):
                 d = ch if isinstance(ch, dict) else (ch.model_dump() if hasattr(ch, "model_dump") else {})
                 t, p = d.get("type"), d.get("payload") or {}
                 if not isinstance(p, dict):
                     continue
+                if d.get("source_member") in (LEAD, None):
+                    if t == "llm_output":
+                        hear(p)
+                        continue
+                    flush()
                 if t == "message" and p.get("event_type") == "team.runtime_ready":
                     log("ready", p.get("activation_kind"), team, session)
                     tool(sid, f"ready-{time.time()}", f"九问 swarm 常驻队伍 {p.get('activation_kind')}（{team}）")
@@ -298,11 +321,6 @@ class Team:
                     elif name == "send_message":
                         to = args.get("to") or "全队"
                         say(sid, f"\n「{who(d)} → {DISPLAY.get(to, names.get(to, to))}」{args.get('content', '')}\n")
-                elif t == "llm_output" and p.get("operation") == "final" and d.get("source_member") in (LEAD, None):
-                    c = str(p.get("content") or "").strip()
-                    if c:
-                        finals.append(c)
-                        say(sid, "\n" + c + "\n")
                 elif t == "__interaction__":
                     log("interaction (not answered)", json.dumps(p, ensure_ascii=False)[:500])
 
@@ -312,6 +330,7 @@ class Team:
             try:
                 await task
             finally:
+                flush()
                 self.running.pop(sid, None)
         return finals
 

@@ -111,7 +111,7 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 		}
 		return true
 	}
-	turn.cp = newCompactProgressWriter(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), markAgentReply(turn.state.platform, turn.state.replyCtx, turn.session), e.agent.Name(), e.i18n.CurrentLang(), workspaceRenderer)
+	turn.cp = newCompactProgressWriter(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), markAgentReply(turn.state.platform, turn.state.replyCtx, turn.session), progressAgentName(e.agent), e.i18n.CurrentLang(), workspaceRenderer)
 	turn.cp.mirrorFor = e.taskThreadProgressContext(turn.outputCtx, inputOutputPlatform(turn.state.platform, turn.input), turn.sessionKey, workspaceRenderer)
 	if workspaceDisplay(e, turn.sessionKey) {
 		startCardsDetailed(inputOutputPlatform(turn.state.platform, turn.input), turn.state.replyCtx)

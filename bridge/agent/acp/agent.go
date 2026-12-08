@@ -310,6 +310,11 @@ func (a *Agent) CLIBinaryName() string {
 	return filepath.Base(a.cmd)
 }
 
+// StandsInFor: the agent type the JiuwenSwarm app moved onto its team agent (jiuwenswarm/hub-app), "" otherwise.
+func (a *Agent) StandsInFor() string {
+	return a.staticEnv["JW_ORIGINAL_AGENT"]
+}
+
 func (a *Agent) CLIDisplayName() string {
 	a.mu.RLock()
 	n := a.displayName
