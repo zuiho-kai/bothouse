@@ -11,7 +11,7 @@ import { createChatDom } from './dom.ts';
 import { createCompositionWatch, decideEnter } from './enter.ts';
 import type { EncodedImage } from './encode.ts';
 import { sendChat, type ChatAttachment } from './send.ts';
-import { injectChatCss } from './styles.ts';
+import { CHAT_MIN_W, injectChatCss } from './styles.ts';
 
 /** 对话弹窗挂载句柄。 */
 export interface ChatDialogMount {
@@ -124,6 +124,25 @@ function hearUrlOf(baseUrl: string): string {
   return baseUrl.replace(/\/chat$/, '') + '/voice/hear';
 }
 
+type ChatClamp = { x: number; y: number; w: number; h: number };
+const CHAT_GUTTER = 4;
+const DESKTOP_CHAT_MAX_W = 420;
+type DesktopAnchor = Pick<DOMRectReadOnly, 'left' | 'right'>;
+
+/** Use horizontal space next to the pet without changing the vertical anchor. */
+function desktopChatSpace(area: ChatClamp, pet: DesktopAnchor): ChatClamp {
+  const right = area.x + area.w;
+  const petLeft = Math.max(area.x, pet.left);
+  const petRight = Math.min(right, pet.right);
+  if (petLeft >= petRight) return area;
+
+  const besideRight = { ...area, x: petRight, w: right - petRight };
+  const besideLeft = { ...area, w: petLeft - area.x };
+  if (besideRight.w >= CHAT_MIN_W + 2 * CHAT_GUTTER) return besideRight;
+  const widerSide = besideLeft.w > besideRight.w ? besideLeft : besideRight;
+  return widerSide.w >= 40 ? widerSide : area;
+}
+
 /** 挂载对话弹窗的入参。 */
 export interface ChatDialogOptions {
   petId: string;
@@ -138,7 +157,9 @@ export interface ChatDialogOptions {
   onSent?: () => void;
   onClose?: () => void;
   /** 弹窗允许占用的矩形（视口局部坐标）；缺省 = 整个视口。 */
-  clamp?: { x: number; y: number; w: number; h: number };
+  clamp?: ChatClamp | (() => ChatClamp | null);
+  /** Desktop pet body bounds. The draft grows within the space beside this rectangle. */
+  desktopAnchor?: () => DesktopAnchor;
   /** 打开时就带着的图片（拖拽落到宠物身上走的这条）；缺省 = 空弹窗。 */
   initialImage?: File;
   /** 打开时就带着的已编码图片（截图快捷键走的这条：截屏没有 File，只有 base64）。 */
@@ -158,30 +179,62 @@ export interface ChatDialogOptions {
  *  clamp 由调用方给：桌面传「窗口 ∩ 工作区」，宠物贴边时弹窗照样完整显示、窗口零移动。 */
 export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
   injectChatCss();
-  const { petId, surface, x, y, onSent, onClose, clamp } = opts;
+  const { petId, surface, x, y, onSent, onClose, clamp, desktopAnchor } = opts;
   const baseUrl = opts.baseUrl ?? ROUTE_PATH + '/chat';
   // `surface` 必填（宿主校验）；这个 URL 只用于 POST 发送——GET 读记忆那条路不需要它
   const withPet = baseUrl + '?pet=' + encodeURIComponent(petId) + '&surface=' + surface;
-  const c =
-    clamp && Number.isFinite(clamp.x + clamp.y + clamp.w + clamp.h)
-      ? clamp
-      : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
-
-  const dom = createChatDom({ capture: opts.capture, hearUrl: opts.hearUrl ?? hearUrlOf(baseUrl) });
+  const dom = createChatDom({
+    capture: opts.capture,
+    hearUrl: opts.hearUrl ?? hearUrlOf(baseUrl),
+    desktop: surface === 'desktop',
+  });
   const { root, input, err } = dom;
 
-  /** 以 (x,y) 落点，超出 clamp 矩形夹回。 */
+  let area: ChatClamp;
+  let anchored = false;
   const place = (): void => {
+    if (anchored) return;
     const r = root.getBoundingClientRect();
-    root.style.left = Math.max(c.x + 4, Math.min(x, c.x + c.w - r.width - 4)) + 'px';
-    root.style.top = Math.max(c.y + 4, Math.min(y, c.y + c.h - r.height - 4)) + 'px';
+    root.style.left = Math.max(area.x + CHAT_GUTTER, Math.min(x, area.x + area.w - r.width - CHAT_GUTTER)) + 'px';
+    root.style.top = Math.max(area.y + CHAT_GUTTER, Math.min(y, area.y + area.h - r.height - CHAT_GUTTER)) + 'px';
   };
+  const fit = (): void => {
+    const bounds = typeof clamp === 'function' ? clamp() : clamp;
+    area =
+      bounds && bounds.w > 0 && bounds.h > 0 && Number.isFinite(bounds.x + bounds.y + bounds.w + bounds.h)
+        ? bounds
+        : { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight };
+    const space = desktopAnchor && desktopChatSpace(area, desktopAnchor());
+    anchored = Boolean(space);
+    if (space) {
+      const width = Math.min(DESKTOP_CHAT_MAX_W, window.innerWidth * 0.8, space.w - 2 * CHAT_GUTTER);
+      const right = space.x + space.w - CHAT_GUTTER;
+      const bottom = space.y + space.h - CHAT_GUTTER;
+      const top = Math.max(space.y + CHAT_GUTTER, Math.min(y, bottom));
+      root.style.left = Math.max(space.x + CHAT_GUTTER, Math.min(x, right - width)) + 'px';
+      root.style.top = top + 'px';
+      // Keep both edges fixed as the draft grows. Only the textarea height adapts.
+      root.style.minWidth = root.style.maxWidth = width + 'px';
+      root.style.maxHeight = bottom - top + 'px';
+      input.style.minHeight = '32px';
+    } else {
+      root.style.minWidth = '';
+      root.style.maxWidth = `min(80vw, ${Math.max(0, area.w - 2 * CHAT_GUTTER)}px)`;
+      root.style.maxHeight = Math.max(0, area.h - 2 * CHAT_GUTTER) + 'px';
+    }
+    dom.resizeInput();
+    place();
+  };
+  // Text, attachments, and error messages can all change the dimensions after opening.
+  const observer = new ResizeObserver(place);
 
   let closed = false;
   let unbindDismiss = (): void => {};
   const close = (): void => {
     if (closed) return;
     closed = true;
+    observer.disconnect();
+    window.removeEventListener('resize', fit);
     unbindDismiss();
     dom.dispose();
     dom.clearAttach();
@@ -206,8 +259,9 @@ export function mountChatDialog(opts: ChatDialogOptions): ChatDialogMount {
   });
   // 截屏按钮的接线在 dom 里（依赖注入的 capture），这里只负责发送与关闭
 
-  dom.resizeInput(); // append 后再量一次（此时样式已生效）
-  place();
+  fit();
+  observer.observe(root);
+  window.addEventListener('resize', fit);
   if (opts.initialImage) void dom.setImageFile(opts.initialImage);
   if (opts.initialEncoded) dom.setEncoded(opts.initialEncoded);
   input.focus();
