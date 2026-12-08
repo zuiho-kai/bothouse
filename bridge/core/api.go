@@ -1316,7 +1316,7 @@ func (s *APIServer) handleModelSet(w http.ResponseWriter, r *http.Request) {
 		Model      string `json:"model"`
 		Effort     string `json:"effort"`
 		Auto       bool   `json:"auto"`
-		Handoff    bool   `json:"handoff"` // #2075: for one handed-off task, undone when the workspace is given back
+		Handoff    bool   `json:"handoff"`     // #2075: for one handed-off task, undone when the workspace is given back
 		BehindTurn bool   `json:"behind_turn"` // #2410: with handoff: queue even while a turn runs; the caller's wake turn starts after it
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1356,6 +1356,8 @@ func (s *APIServer) handleSessionNew(w http.ResponseWriter, r *http.Request) {
 		Project    string `json:"project"`
 		SessionKey string `json:"session_key"`
 		AfterTurn  bool   `json:"after_turn"`
+		// ScheduledRun: the caller is a cron/timer run in a session of its own (CC_SCHEDULED_RUN=1).
+		ScheduledRun bool `json:"scheduled_run"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
@@ -1372,6 +1374,14 @@ func (s *APIServer) handleSessionNew(w http.ResponseWriter, r *http.Request) {
 	e, err := s.engineFor(req.Project)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.ScheduledRun {
+		// A side run carries its chat's CC_SESSION_KEY, so resetting that key would wipe the chat's
+		// conversation, not the caller's: 15 of 18 resets of the main chat on 12-07/08 came from
+		// such runs, and the acceptance and goal wake-ups after them started from a handoff summary.
+		// The side session itself ends with the run, so there is nothing to reset.
+		apiJSON(w, http.StatusOK, SessionResetResult{OK: true, Message: scheduledRunResetMessage})
 		return
 	}
 	res, err := e.QueueSessionReset(req.SessionKey)
