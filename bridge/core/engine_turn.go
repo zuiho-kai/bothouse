@@ -99,7 +99,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		return
 	}
 	// #2481: a retiring process still runs a turn on this chat; it is run when that one lets go.
-	if holdMessageForPeer(e, msg, interactiveKey, workspaceDir, session) {
+	if holdMessageForPeer(e, p, msg, interactiveKey, workspaceDir, session) {
 		session.UnlockWithoutUpdate() // nothing ran here: the retiring process's state stays the newer one
 		unlocked = true
 		return

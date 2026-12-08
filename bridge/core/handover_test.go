@@ -66,10 +66,10 @@ func TestHandoverTakesOverAChatWhenTheRetiringProcessLetsGo(t *testing.T) {
 		t.Fatal("a turn the retiring process still runs must not be resumed here")
 	}
 	msg := &Message{SessionKey: "discord:1", Platform: "discord", Content: "new while busy", MessageID: "m9"}
-	if !holdMessageForPeer(e, msg, "discord:1", "", nil) || !msg.restartHeld {
+	if !holdMessageForPeer(e, nil, msg, "discord:1", "", nil) || !msg.restartHeld {
 		t.Fatal("a message for a chat the retiring process is busy on must be held")
 	}
-	if holdMessageForPeer(e, &Message{SessionKey: "discord:2", Content: "other chat"}, "discord:2", "", nil) {
+	if holdMessageForPeer(e, nil, &Message{SessionKey: "discord:2", Content: "other chat"}, "discord:2", "", nil) {
 		t.Fatal("a chat the retiring process is not busy on runs here at once")
 	}
 	if takeoverStep(e) {
@@ -240,5 +240,31 @@ func TestHandoverKeepsNewerSessionState(t *testing.T) {
 	s.mu.Unlock()
 	if n := sm.mergeUserFrom(store+retiringSuffix(os.Getpid()), "discord:1"); n != 0 || s.GetAgentSessionID() != "sid-now" {
 		t.Fatalf("merged %d, agent session %q", n, s.GetAgentSessionID())
+	}
+}
+
+func TestPeerTurnInfoReadsTurnStartFromPeerJournal(t *testing.T) {
+	dataDir := t.TempDir()
+	e := newResumeEngine(t, dataDir, &stubPlatformEngine{n: "discord"})
+	peer := os.Getpid() + 1000000
+	old := time.Now().Add(-13 * time.Hour)
+	writePeerJournal(t, dataDir, peer, TurnJournalEntry{TurnID: "t1", Project: "test", SessionKey: "discord:1",
+		InteractiveKey: "discord:1", Trigger: TurnTriggerUser, StartedAt: old})
+	if err := writeHandoverState(dataDir, HandoverState{PID: os.Getpid(), Released: true}); err != nil {
+		t.Fatal(err)
+	}
+	// a state file of another pid that is alive: use the parent process
+	pp := os.Getppid()
+	if err := writeHandoverState(dataDir, HandoverState{PID: pp, Since: time.Now().Add(-time.Hour), Released: true,
+		Busy: []HandoverKey{{Project: "test", InteractiveKey: "discord:1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(TurnJournalPath(dataDir, "test")+retiringSuffix(peer), TurnJournalPath(dataDir, "test")+retiringSuffix(pp)); err != nil {
+		t.Fatal(err)
+	}
+	resetHandoverPeerCache()
+	pid, ran := peerTurnInfo(e, "discord:1")
+	if pid != pp || ran < 12*time.Hour {
+		t.Fatalf("got pid %d ran %v", pid, ran)
 	}
 }
