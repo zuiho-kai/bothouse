@@ -337,7 +337,11 @@ func (e *Engine) cmdCronDel(p Platform, msg *Message, args []string) {
 
 func (e *Engine) cmdCronToggle(p Platform, msg *Message, args []string, enable bool) {
 	if len(args) == 0 {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCronDelUsage))
+		sub := "disable"
+		if enable {
+			sub = "enable"
+		}
+		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgCronIDUsage, sub))
 		return
 	}
 	id := args[0]
@@ -360,7 +364,11 @@ func (e *Engine) cmdCronToggle(p Platform, msg *Message, args []string, enable b
 
 func (e *Engine) cmdCronMute(p Platform, msg *Message, args []string, mute bool) {
 	if len(args) == 0 {
-		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgCronDelUsage))
+		sub := "unmute"
+		if mute {
+			sub = "mute"
+		}
+		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgCronIDUsage, sub))
 		return
 	}
 	id := args[0]

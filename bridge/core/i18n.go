@@ -295,6 +295,7 @@ const (
 	MsgCronTriggered          MsgKey = "cron_triggered"
 	MsgCronProjectUnavailable MsgKey = "cron_project_unavailable"
 	MsgCronDelUsage           MsgKey = "cron_del_usage"
+	MsgCronIDUsage            MsgKey = "cron_id_usage"
 	MsgCronDeleted            MsgKey = "cron_deleted"
 	MsgCronNotFound           MsgKey = "cron_not_found"
 	MsgCronEnabled            MsgKey = "cron_enabled"
@@ -2744,6 +2745,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "用法：/cron del <id>",
 		LangJapanese:           "使い方: /cron del <id>",
 		LangSpanish:            "Uso: /cron del <id>",
+	},
+	MsgCronIDUsage: {
+		LangEnglish:            "Usage: /cron %s <id>",
+		LangChinese:            "用法：/cron %s <id>",
+		LangTraditionalChinese: "用法：/cron %s <id>",
+		LangJapanese:           "使い方: /cron %s <id>",
+		LangSpanish:            "Uso: /cron %s <id>",
 	},
 	MsgCronDeleted: {
 		LangEnglish:            "✅ Cron job `%s` deleted.",
