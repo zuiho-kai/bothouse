@@ -101,7 +101,7 @@ func TestCUJ_TaskForum1_ReplyUsesSourceConversationAndPostReceipt(t *testing.T) 
 		item             teamTaskBoardItem
 	}{
 		{"waiting answer", "选A继续", "等待用户确认：选择方案A还是B", teamTaskBoardItem{Paused: "yes", PauseWhy: "等待用户确认：选择方案A还是B"}},
-		{"running supplement", "加上失败回执", "ws-forward --id 779", teamTaskBoardItem{WS: "discord:workspace"}},
+		{"running supplement", "加上失败回执", "th say 779", teamTaskBoardItem{WS: "discord:workspace"}},
 		{"pause resume close", "暂停", "board pause 779 / board resume 779 / board done 779", teamTaskBoardItem{WS: "discord:workspace"}},
 		{"completed rework", "这里再改一下", "返工", teamTaskBoardItem{DoneAt: "11-14 23:00"}},
 	}

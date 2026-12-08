@@ -1,7 +1,10 @@
 package core
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +117,40 @@ func TestMainRedWakesTheBreakingTask(t *testing.T) {
 	if len(got) != 2 || got[0] != (call{"room:main", "resume", 2515, "你合进 o/r 的 develop 的合并请求在主线上检查失败了"}) ||
 		got[1].how != "forward" || got[1].id != 2503 {
 		t.Fatalf("woke %+v", got)
+	}
+}
+
+// The command line the watch builds for a main-line-red wake: a task still at work gets the note through
+// `th say <id> "<note>"`, one that left its workspace is resumed by ws-handoff --resume.
+func TestMainRedWakeCommandLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
+	e := NewEngine("lead", &stubAgent{}, reviewTestPlatforms(), "", LangChinese)
+	t.Cleanup(e.cancel)
+	e.SetDataDir(t.TempDir())
+	lead := filepath.Join(e.dataDir, "collaboration", "runtime", "lead")
+	if err := os.MkdirAll(lead, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args := filepath.Join(t.TempDir(), "args")
+	for _, name := range []string{"th", "ws-handoff", "ws-forward"} {
+		script := "#!/bin/sh\nprintf '%s\\n' " + name + " >> " + args + "\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + "; done\n"
+		if err := os.WriteFile(filepath.Join(lead, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for how, want := range map[string]string{
+		"forward": "th|say|2503|主线红了",
+		"resume":  "ws-handoff|--resume|2503|主线红了",
+	} {
+		_ = os.Remove(args)
+		if out, err := mainRedWakeFn(e, "room:two", how, 2503, "主线红了"); err != nil {
+			t.Fatalf("%s: %v %s", how, err, out)
+		}
+		raw, _ := os.ReadFile(args)
+		if got := strings.Join(strings.Split(strings.TrimSpace(string(raw)), "\n"), "|"); got != want {
+			t.Errorf("%s: argv = %q, want %q", how, got, want)
+		}
 	}
 }

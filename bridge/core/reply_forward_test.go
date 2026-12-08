@@ -36,7 +36,7 @@ func TestReplyToRunningWorkHandedToWorkspace(t *testing.T) {
 	}
 	args := filepath.Join(t.TempDir(), "args")
 	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + "; done\n"
-	if err := os.WriteFile(filepath.Join(lead, "ws-forward"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(lead, "th"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -49,18 +49,32 @@ func TestReplyToRunningWorkHandedToWorkspace(t *testing.T) {
 	e.forwardReplyToWorkspace(p, m)
 	raw, _ := os.ReadFile(args)
 	got := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	want := []string{"--interrupt", "--notes", where, replyForwardPrefix + "验收改成：选免费模型就不显示按钮"}
+	want := []string{"say", "7", replyForwardPrefix + "验收改成：选免费模型就不显示按钮"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("ws-forward args = %q, want %q", got, want)
+		t.Fatalf("th args = %q, want %q", got, want)
 	}
 	if !m.Reference.task.forwarded {
 		t.Fatal("reply not marked as handed over")
 	}
-	if text := e.replyTaskText(m.Reference.task, ""); !strings.Contains(text, "已由系统原样转过去") || strings.Contains(text, "追加要求用 ws-forward") {
+	if text := e.replyTaskText(m.Reference.task, ""); !strings.Contains(text, "已由系统原样转过去") || strings.Contains(text, "追加要求用 th say") {
 		t.Fatalf("lead background = %q", text)
 	}
 
+	// The answer to a question the work paused on still goes through ws-forward, which resumes it.
+	if err := os.WriteFile(filepath.Join(lead, "ws-forward"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	it, _ := json.Marshal(map[string]any{"id": 7, "what": "修登录掉线", "where": where, "chat": "discord:chat1", "paused": "10-29 11:00", "wait_kind": "user"})
+	writeTaskBoard(t, team, teampkg.TaskBoardFile, string(it)+"\n")
+	_ = os.Remove(args)
+	e.forwardReplyToWorkspace(p, msg("chat1"))
+	raw, _ = os.ReadFile(args)
+	if got, want := strings.TrimSpace(string(raw)), "--notes\n"+where+"\n"+replyAnswerPrefix+"验收改成：选免费模型就不显示按钮"; got != want {
+		t.Fatalf("ws-forward args = %q, want %q", got, want)
+	}
+
 	// A reply made inside the workspace itself is not forwarded again.
+	writeReplyTaskBoard(t, team, where, "discord:ws1")
 	_ = os.Remove(args)
 	e.forwardReplyToWorkspace(p, msg("ws1"))
 	if _, err := os.Stat(args); err == nil {
@@ -123,12 +137,12 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 		}
 		args := filepath.Join(t.TempDir(), "args")
 		script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + "; done\n"
-		if err := os.WriteFile(filepath.Join(lead, "ws-forward"), []byte(script), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(lead, "th"), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		return e, p, where, args
 	}
-	e, p, where, args := newEngine("caihongmao", false)
+	e, p, _, args := newEngine("caihongmao", false)
 	e.noteReplyTask("task-msg", 7) // the message that handed the work over
 
 	// 「什么进度」 replies to the task's message: tied to the work, and her answer is too.
@@ -153,9 +167,9 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	e.noteReplyTaskOf(m)
 	e.forwardReplyToWorkspace(p, m)
 	raw, _ := os.ReadFile(args)
-	want := []string{"--interrupt", "--notes", where, replyForwardPrefix + "第二十题特征是什么，sub定位一下"}
+	want := []string{"say", "7", replyForwardPrefix + "第二十题特征是什么，sub定位一下"}
 	if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("ws-forward args = %q, want %q", got, want)
+		t.Fatalf("th args = %q, want %q", got, want)
 	}
 
 	// The lead's engine sees the same message but the work is not its own: no second forward.
@@ -200,7 +214,7 @@ func TestReplyToMixedLeadAnswerNotForwarded(t *testing.T) {
 	}
 	args := filepath.Join(t.TempDir(), "args")
 	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + "; done\n"
-	if err := os.WriteFile(filepath.Join(lead, "ws-forward"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(lead, "th"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 

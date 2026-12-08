@@ -466,7 +466,7 @@ func heldReportReviewProblemWithNoVideo(e *Engine, rec *pendingReport, noVideo b
 			linked := exitURLRe.MatchString(head + "\n" + rec.Headline + "\n" + strings.Join(chatItems(rec.Body), "\n"))
 			if !linked && !heldReportCarriesVideo(e, rec) {
 				return "汇报说「" + claim + "」，但成品视频没随交回，贴给用户的那几段里也没有链接（只写在细节里的用户看不到）：" +
-					"放行时带上成品（ws-pass <成品> \"<给用户的话>\" --verdict ...），或 ws-forward 打回让工作区用 --video 交回视频或把链接写进「给你的」；" +
+					fmt.Sprintf("用 th no %d \"<要补什么>\" 打回让工作区在交回里写上视频路径（会随交回带上）或把链接写进「给你的」；", rec.Board) +
 					"若本任务不交付视频，放行时加 --no-video"
 			}
 		}
@@ -486,5 +486,5 @@ func heldReportReviewProblemWithNoVideo(e *Engine, rec *pendingReport, noVideo b
 		return ""
 	}
 	return "汇报「要你做的」要用户" + m + "（" + truncateStr(todo, 80) + "），但这份汇报没有随交回的文件、视频、图片，贴给用户的那几段里也没有链接（只写在细节里的用户看不到），只放行文字用户收不到要" + m +
-		"的东西：成品在手就带上放行（ws-pass <成品> \"<给用户的话>\" --verdict ...），否则 ws-forward 打回让工作区用 --file/--video 交回成品或把链接写进「要你做的」那几段"
+		"的东西：用 th no " + strconv.Itoa(rec.Board) + " \"<要补什么>\" 打回让工作区在交回里写上成品路径（会随交回带上）或把链接写进「要你做的」那几段"
 }

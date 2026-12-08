@@ -59,7 +59,7 @@ func WaitUserProblems(body string) []string {
 	if !ok || !waitOnUserWords.MatchString(why) {
 		return nil
 	}
-	return []string{"「等外部：」写的是等用户发话（" + truncateStr(why, 40) + "），用户不算外部条件：改用 ws-up --ask 提给主角色（问题、背景、选项与推荐、自验），由她转给用户进「等你定」，不排到点重跑"}
+	return []string{"「等外部：」写的是等用户发话（" + truncateStr(why, 40) + "），用户不算外部条件：改用 th ask --id <编号> --file <问题文件> 提给主角色（问题、背景、选项与推荐、自验），由她转给用户进「等你定」，不排到点重跑"}
 }
 
 // waitRestate: words that only say "not done, continue later" — they restate 再看 and give no reason.

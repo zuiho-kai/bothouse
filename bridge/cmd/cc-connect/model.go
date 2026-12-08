@@ -45,8 +45,8 @@ func runModel(args []string) {
 	dataDir := fs.String("data-dir", "", "data directory (default: $CC_DATA_DIR or ~/.bothouse)")
 	effort := fs.String("effort", "", "reasoning effort to set together with the model")
 	jsonOut := fs.Bool("json", false, "print raw JSON")
-	handoff := fs.Bool("handoff", false, "set: for the task handed to this workspace session; undone when the workspace is given back (ws-handoff --model)")
-	behind := fs.Bool("behind-turn", false, "set --handoff: queue even while the workspace runs a turn (the wake-up turn of ws-handoff starts after it)")
+	handoff := fs.Bool("handoff", false, "set: for the task handed to this workspace session; undone when the workspace is given back (th give --model)")
+	behind := fs.Bool("behind-turn", false, "set --handoff: queue even while the workspace runs a turn (the wake-up turn of the handoff starts after it)")
 	// Allow flags after the positional model name: `model set sol --effort high`.
 	var pos []string
 	for len(rest) > 0 {

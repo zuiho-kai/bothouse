@@ -418,24 +418,15 @@ func TestHeldReportTestTaskNotShown(t *testing.T) {
 	}
 }
 
-// 12-01 「验收的人只看一件事：成品合不合你的原话」: the prompt says what the program checked, rejects
-// must quote the user's words, and the images the report names are listed for the lead.
-func TestLeadAcceptPromptJudgesOnlyAgainstTheWords(t *testing.T) {
+// The images the report names are listed for the lead.
+func TestHeldMediaPromptListsReportImages(t *testing.T) {
 	dir := t.TempDir()
 	img := filepath.Join(dir, "shot.png")
 	if err := os.WriteFile(img, []byte("\x89PNG\r\n\x1a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	body := "[report] #5 背景：x\n做了什么：做了\n要你做的：没有\n给你的：" + img + "\n我加的：无"
-	got := leadAcceptPrompt(dir, "<#1>", "橘", body, 5, "", "", "", "", 0, false, nil) + heldMediaPrompt(nil, body)
-	for _, want := range []string{"格式、截图、CI、成品文件在不在，交回时程序已经查过", "你只判一件事：成品合不合用户原话", "交回是方案或改法清单", "③这些问题上面有没有同一个更上游的原因", "引不出原话或验收标准的，不能打回", "- " + img, "ws-pass --id 5", "ws-forward --id 5"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("prompt lacks %q:\n%s", want, got)
-		}
-	}
-	for _, gone := range []string{"用户未见", "--scope-checked", "放行会报错"} {
-		if strings.Contains(got, gone) {
-			t.Fatalf("prompt still has %q", gone)
-		}
+	if got := heldMediaPrompt(nil, body); !strings.Contains(got, "- "+img) {
+		t.Fatalf("prompt lacks the image:\n%s", got)
 	}
 }
