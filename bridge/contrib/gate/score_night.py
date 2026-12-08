@@ -478,10 +478,8 @@ def _codex(text, schema):
 def _ds(text, schema):
     """codex 退避用完还不通：改问免费 DS（wiki 共用的 llmjson，本机 magpie 号池）。没有 llmjson（产品 gate 目录不带）就抛 ImportError，
     调用方照旧抛原来的 codex 错。"""
-    for d in (os.path.expanduser("~/wiki/bin"), os.path.expanduser("~/.bothouse/wiki/llmwiki")):
-        if d not in sys.path and os.path.isdir(d):
-            sys.path.append(d)
-    import llmjson
+    import forum_scores  # 同目录；wiki_module 只从 wiki 程序目录取 llmjson（全系统一份源）
+    llmjson = forum_scores.wiki_module("llmjson")
 
     def check(o):
         t = o.get("turns") if isinstance(o, dict) else None
