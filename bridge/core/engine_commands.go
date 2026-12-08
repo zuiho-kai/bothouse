@@ -899,18 +899,23 @@ func (e *Engine) matchSession(sessions []AgentSessionInfo, manager *SessionManag
 }
 
 // Refresh the pointer on every turn, including warm CLI sessions and queued input.
+// The hints go before the prompt so the user's words stay last in the turn input.
 func (e *Engine) withSharedMemoryHint(prompt string, agent Agent, msg *Message, workspaceDir string) string {
 	dir := workspaceDir
 	if dir == "" {
 		dir = e.commandWorkDir(agent, msg)
 	}
+	var hints []string
 	if hint := e.experienceHint(); hint != "" {
-		prompt += "\n\n" + hint
+		hints = append(hints, hint)
 	}
 	if hint := sharedMemoryHint(dir, msg.SessionKey); hint != "" {
-		return prompt + "\n\n" + hint
+		hints = append(hints, hint)
 	}
-	return prompt
+	if len(hints) == 0 {
+		return prompt
+	}
+	return strings.Join(append(hints, prompt), "\n\n")
 }
 
 func (e *Engine) commandWorkDir(agent Agent, msg *Message) string {

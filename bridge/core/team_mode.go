@@ -162,7 +162,8 @@ func (e *Engine) contextRules(rules, sessionKey string, session *Session, agent 
 	if e.skipTeamModeRules.Load() || soloMember(e, sessionKey) {
 		rules = ""
 	}
-	if house := readHouseRules(e.dataDir, houseRulesAudience(e, sessionKey)); house != "" {
+	// A line the agent's CLI already loads from its own user instructions file goes once (user_instructions.go).
+	if house := dropLinesAgentLoads(readHouseRules(e.dataDir, houseRulesAudience(e, sessionKey)), agent); house != "" {
 		if rules == "" {
 			rules = house
 		} else {
