@@ -22,7 +22,8 @@ func TestHandoffIndexKeepsUserWordsAndStopAndStoresFull(t *testing.T) {
 			t.Fatalf("index missing %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "摘要摘要") || strings.Contains(got, "总目标：首轮") || strings.Contains(got, "长长长") {
+	if strings.Contains(got, "摘要摘要") || strings.Contains(got, "总目标：首轮") || strings.Contains(got, strings.Repeat("长", handoffIndexLineRunes+1)) {
+		// 12-08: the stop point keeps the reply's last line too (clipped), so only the full body is barred.
 		t.Fatalf("index carries what the full handoff holds:\n%s", got)
 	}
 	if !strings.HasPrefix(got, handoffHead) {
