@@ -95,6 +95,21 @@ class ThTest(unittest.TestCase):
         call = next(c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "exit"])
         self.assertTrue(call["stdin"].startswith("#7 分页做好了"))
 
+    def test_again_takes_work_the_bridge_parked_while_the_board_row_still_says_running(self):
+        """看门暂停只改桥的状态，板上这条还挂着工作区：again 要能接上，say 不往放回的工作区送。"""
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        nid = str(self.board()[0]["id"])
+        store = self.root / "data" / "team_workspaces.json"
+        store.write_text(json.dumps({"tasks": {nid: {"id": int(nid), "state": "working", "ws": "test:900"}}}))
+        self.assertIn("还在工作区里做着", self.th("again", nid, "接着做").stderr)
+        store.write_text(json.dumps({"tasks": {nid: {"id": int(nid), "state": "paused", "by": "park"}}}))
+        self.assertIn("th again", self.th("say", nid, "快点").stderr)
+        r = self.th("again", nid, "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls()), 2)
+
     def test_again_refuses_work_still_running_and_clears_the_pause_of_stopped_work(self):
         p = self.root / "t.md"
         p.write_text(TASK, encoding="utf-8")

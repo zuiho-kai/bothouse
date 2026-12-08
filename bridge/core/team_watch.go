@@ -298,12 +298,16 @@ func (s *APIServer) startHandoffWatch() {
 	slog.Info("team workspace watch started", "project", e.name, "check_after", watchCheckAfter())
 }
 
+// watchParkWhy: the reason on a task the watch itself paused, not a person (a late handback of it
+// is still taken, WorkspaceExit).
+const watchParkWhy = "watch: no progress"
+
 // watchPark is the watch's park: the watch is outside the turn, so its park stops what still runs
 // in the workspace before giving it back (#699; 11-11 15:42 it passed stop=false and the paused
 // #677 kept running while #679 was handed to the same workspace, #698 ①).
 func (s *APIServer) watchPark(e *Engine) func(key, chat string, at time.Time) (bool, error) {
 	return func(key, chat string, at time.Time) (bool, error) {
-		return s.parkAndReset(e, key, chat, at, "watch: no progress", true)
+		return s.parkAndReset(e, key, chat, at, watchParkWhy, true)
 	}
 }
 
@@ -475,7 +479,7 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 		return time.Time{}
 	}
 	path := teamWorkspacePath(e.dataDir)
-	var due []watchDue
+	var due, soon []watchDue
 	var next time.Time
 	teamWorkspaceStore.mu.Lock()
 	st, err := loadTeamWorkspacesLocked(path)
@@ -491,8 +495,13 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 			}
 			if !now.Before(h.Due) {
 				due = append(due, watchDue{key, h})
-			} else if next.IsZero() || h.Due.Before(next) {
+				continue
+			}
+			if next.IsZero() || h.Due.Before(next) {
 				next = h.Due
+			}
+			if h.Due.Sub(now) <= watchRoundWindow(h) {
+				soon = append(soon, watchDue{key, h})
 			}
 		}
 	}
@@ -514,6 +523,7 @@ func (w *handoffWatch) tick(now time.Time) time.Time {
 	if len(due) == 0 {
 		return next
 	}
+	due = w.joinRound(due, soon)
 	w.round = map[string]*watchRoundPost{}
 	for _, d := range due {
 		if n := w.check(d, now); !n.IsZero() && (next.IsZero() || n.Before(next)) {
@@ -773,8 +783,15 @@ func (w *handoffWatch) check(d watchDue, now time.Time) time.Time {
 		if w.e.chatHearsStops(p, h.Chat) {
 			return time.Time{}
 		}
-		if serr := w.sendOwner(p, h, w.e.i18n.Tf(MsgWatchParkedNotice, channelLabel(plat, teamChannelID(key)), h.Title)); serr != nil {
+		notice := w.e.i18n.Tf(MsgWatchParkedNotice, channelLabel(plat, teamChannelID(key)), h.Title)
+		if serr := w.sendOwner(p, h, notice); serr != nil {
 			slog.Warn("team watch: park notice failed", "chat", h.Chat, "error", serr)
+		}
+		// This chat has no ② line, and the ② line is what wakes the lead (announceChatStops).
+		if owner, oerr := w.e.handoffOwnerChat(h); oerr == nil && h.Board > 0 {
+			if !leadAutowake(w.e, owner, "停摆唤醒 #"+strconv.Itoa(h.Board), stopLeadPrompt(teamTaskBoardItem{ID: h.Board}, notice), h.Board) {
+				slog.Warn("team watch: lead not woken for the parked task", "chat", owner, "board", h.Board)
+			}
 		}
 		return time.Time{}
 	case errors.Is(err, ErrTeamWorkspaceNotOwned):
@@ -938,7 +955,14 @@ func (w *handoffWatch) workspaceTurnSince(key string, since time.Time) bool {
 
 // workspaceBusy: a turn is running in workspace key on any role engine (the turn fact, #699 B;
 // team_turn_fact.go), whichever session table holds its session.
-func (w *handoffWatch) workspaceBusy(key string) bool { return teamTurnRunning(key) }
+// A turn a retiring process still runs there counts too (team_watch_peer.go).
+func (w *handoffWatch) workspaceBusy(key string) bool {
+	if teamTurnRunning(key) {
+		return true
+	}
+	busy, _ := w.peerTurns(key)
+	return busy
+}
 
 // interactiveSessionInWorkspace: the session key of an interactiveStates entry when it belongs to
 // workspace key. A multi-workspace engine keys the map "<workspace path>:<session key>"
@@ -984,7 +1008,7 @@ func (w *handoffWatch) workspaceEventActive(key string, since time.Time) bool {
 			}
 		}
 	}
-	return false
+	return w.peerActiveSince(key, since)
 }
 
 // watchOwnerID: the platform id in a claim's owner (a bare id, "<@id>", "@id" or a Feishu

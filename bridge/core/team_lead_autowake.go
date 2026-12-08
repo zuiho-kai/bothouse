@@ -93,7 +93,8 @@ func stopWakesLead(it teamTaskBoardItem) bool {
 func stopLeadPrompt(it teamTaskBoardItem, text string) string {
 	return fmt.Sprintf("[停摆唤醒] 本频道任务板 #%d 停了，桥已把下面这条贴进本频道，不用再贴：\n%s\n\n"+
 		"你是主角色，这一轮把它接上：看这一项的工作区和交回，干完没交回就催它交，卡在环境或外部就换路或改派，确实做不下去就派下一件。"+
-		"用户叫停的、要花钱部署重启的先问用户。处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。", it.ID, text)
+		"工作区已经放回的，先看它在后台或远端跑的东西还在不在、出没出结果，再 th again %d \"<接着做什么>\" 接上。"+
+		"用户叫停的、要花钱部署重启的先问用户。处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。", it.ID, text, it.ID)
 }
 
 func keepRunningPrompt() string {
