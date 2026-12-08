@@ -142,12 +142,8 @@ func dialogueText(text string) string {
 // handoffWorkspaceTask: for a workspace context, the task it was handed (the board item bound to it,
 // workspaceBoardItem): the handoff file's path and its 用户原话 section as written. Such a context is one
 // dispatch and a long run, with little dialogue; it goes on from the task, so the new context gets the
-// task's own words, not a summary. "" elsewhere.
-func (e *Engine) handoffWorkspaceTask(sessionKey string) string {
-	if sessionKey == "" || !e.isTeamWorkspaceChat(sessionKey) {
-		return ""
-	}
-	it := e.workspaceBoardItem(sessionKey, 0)
+// task's own words, not a summary. "" when it is nil (not a workspace, or no task bound).
+func handoffWorkspaceTask(it *teamTaskBoardItem) string {
 	if it == nil || it.Where == "" {
 		return ""
 	}
@@ -161,12 +157,12 @@ func (e *Engine) handoffWorkspaceTask(sessionKey string) string {
 
 // handoffRunningLines: the background runs (bgrun) of sessionKey's chat still running, one line each with
 // the command's first line and the run directory; "" when there is none. Read from the run records
-// (watchBackgroundRun's rule: no exit record and the process alive).
-func (e *Engine) handoffRunningLines(sessionKey string) string {
-	if e.dataDir == "" || sessionKey == "" {
+// (watchBackgroundRun's rule: no exit record and the process alive) in dataDir/runs.
+func handoffRunningLines(dataDir, sessionKey string) string {
+	if dataDir == "" || sessionKey == "" {
 		return ""
 	}
-	dir := e.backgroundRunsDir()
+	dir := filepath.Join(dataDir, "runs")
 	runs, err := os.ReadDir(dir)
 	if err != nil {
 		return ""

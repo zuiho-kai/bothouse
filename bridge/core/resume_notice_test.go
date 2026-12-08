@@ -50,6 +50,8 @@ func TestTurnResume_RecoveryNoticePolicy(t *testing.T) {
 				t.Cleanup(func() { e.Stop() })
 				session := e.sessions.GetOrCreateActive(key)
 				session.SetAgentSessionID("old-sid", a.Name())
+				// the old context's dialogue as the bridge keeps it; the handoff copies it from here
+				session.AddHistory("user", "earlier context")
 				message := func(content, fallback string) *Message {
 					return &Message{SessionKey: key, Platform: p.Name(), UserID: "u", UserName: "u", Content: content, ReplyCtx: replyCtx, GroupChat: chat != "private", resumeFallback: fallback}
 				}

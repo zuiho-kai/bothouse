@@ -196,7 +196,7 @@ func TestHandoffRunningLines(t *testing.T) {
 	mk("run-a", "discord:chat1:u1", false)
 	mk("run-b", "discord:chat1:u1", true)
 	mk("run-c", "discord:chat2:u1", false)
-	got := e.handoffRunningLines("discord:chat1:u1")
+	got := handoffRunningLines(e.dataDir, "discord:chat1:u1")
 	if !strings.Contains(got, "run-a：go test ./core/") || strings.Contains(got, "second line") || strings.Contains(got, "run-b") || strings.Contains(got, "run-c") {
 		t.Fatalf("running lines:\n%s", got)
 	}

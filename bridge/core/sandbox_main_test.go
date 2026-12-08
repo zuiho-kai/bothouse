@@ -37,6 +37,11 @@ func TestMain(m *testing.M) {
 	reportPRChecks = func(context.Context, string) ([]prCheck, error) {
 		return nil, errors.New("no gh in core tests")
 	}
+	// the seal's minutes go to magpie or `claude -p`/`codex exec`; tests never call a model (a seal under a
+	// loaded run took seconds and timed out TestTurnResume_RecoveryNoticePolicy). A test that needs it stubs it.
+	sealDigestFn = func(context.Context, string) (string, error) {
+		return "", errors.New("no model in core tests")
+	}
 	// #2078: the DSH web self-heal reads this machine's real listeners. A test only ever looks for its
 	// own fake hosts, so it sees the ports this test process serves or has claimed — never another
 	// service on the Mac (FutuOpenD's login console took the probes as account and password).

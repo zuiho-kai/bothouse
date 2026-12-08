@@ -434,12 +434,16 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...st
 		// the bridge's history holds none of it (cleared, or kept elsewhere): the agent's own transcript
 		dialogue = handoffDialogue(h.Tail, time.Time{}, handoffDialogueTokens)
 	}
+	var task *teamTaskBoardItem
+	if sessionKey != "" && e.isTeamWorkspaceChat(sessionKey) {
+		task = e.workspaceBoardItem(sessionKey, 0)
+	}
 	parts := handoffIndexParts{
 		Dialogue:  dialogue,
-		Workspace: e.handoffWorkspaceTask(sessionKey),
+		Workspace: handoffWorkspaceTask(task),
 		Tasks:     e.handoffTaskLines(sessionKey),
 		Owed:      e.handoffOwed(sessionKey, h),
-		Running:   e.handoffRunningLines(sessionKey),
+		Running:   handoffRunningLines(e.dataDir, sessionKey),
 	}
 	seal := e.sealOldContext(sessionKey, h)
 	full := formatHandoff(id, reason, h, parts.Tasks)
