@@ -486,6 +486,45 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 		it.ID, teamTaskBoardShort(it), cur, it.What, it.ID, it.ID, it.ID, it.ID, cur)
 }
 
+// goalWakeDesc: the description prefix of the goal-step wake job (wakeDepsReady queues it).
+const goalWakeDesc = "长程目标下一步 #"
+
+// goalWakeSuperseded: the goal-step wake sat in the timer queue (WaitUserQuiet holds it) while the lead
+// already handed out the next step in the acceptance turn (th give --goal moves depends_on to the new
+// step). Checked when the job is about to run: the goal's row is still open and one of its depends_on
+// steps is not closed (next_step_out). A goal whose row is gone (done/accepted) or paused has nothing
+// to hand out either (goal_closed): the wake would only spin the lead for one empty turn (bridge test,
+// 3 of 3). holdForUser only holds for a talking user, so pause is judged here. Returns the open step
+// (0 for goal_closed) and the reason ("" = run the wake).
+func goalWakeSuperseded(e *Engine, job *TimerJob) (int, string) {
+	if e == nil || e.team == nil || job.ReplyBoard <= 0 || !strings.HasPrefix(job.Description, goalWakeDesc) {
+		return 0, ""
+	}
+	var goal *teamTaskBoardItem
+	for _, it := range readTeamTaskBoard(e.team.dir) {
+		if it.ID == job.ReplyBoard && it.Goal {
+			it := it
+			goal = &it
+			break
+		}
+	}
+	if goal == nil || goal.Paused != "" {
+		return 0, "goal_closed"
+	}
+	closed := map[int]bool{}
+	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
+		if it.AutoPruned == "" {
+			closed[it.ID] = true
+		}
+	}
+	for _, d := range goal.DependsOn {
+		if !closed[d] {
+			return d, "next_step_out"
+		}
+	}
+	return 0, ""
+}
+
 // depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
 func depsWokeKey(it teamTaskBoardItem) string {
 	deps := make([]string, len(it.DependsOn))

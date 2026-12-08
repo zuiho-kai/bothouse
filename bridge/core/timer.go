@@ -836,6 +836,12 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 	if ts.holdForUser(engine, job) || ts.holdGuardWhileWorking(engine, job) {
 		return
 	}
+	if step, reason := goalWakeSuperseded(engine, job); reason != "" {
+		goal := job.ReplyBoard
+		slog.Info("timer: goal step wake skipped", "id", jobID, "goal", goal, "step", step, "reason", reason)
+		ts.store.MarkFired(jobID, fmt.Errorf("goal #%d wake skipped: %s (step #%d)", goal, reason, step))
+		return
+	}
 	if !ts.deliverToTask(engine, job) {
 		return
 	}
