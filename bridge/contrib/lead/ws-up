@@ -636,6 +636,7 @@ def main(argv):
         # 她会把工作区写的进度说成「你要求……」。进度只记在任务板和工作区；聊天频道只收 [report] 和 --ask。
         for nid in rec.get("board") or []:
             board.progress(nid)
+        # 这句的开头会被桥播报「做到哪」时切掉（core/team_watch_chat_progress.go taskPostWords，按「📝 进度已记在任务板」到第一个「）：」切）；改这句要同步改那边。
         say(key, f"📝 进度已记在任务板，没报到聊天频道（只有 [report] 和 --ask 才转）：{rest[0][:300]}", _team.project())
         print(f"ws-up: 进度只记在任务板，没叫醒聊天频道 {chat}", file=sys.stderr)
         return
