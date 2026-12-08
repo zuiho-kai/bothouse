@@ -329,7 +329,7 @@ function ManagedSkillCard({ skill, project, pending = false, refresh, t }: {
           <label className="inline-flex items-center gap-2 text-xs text-ink-soft"><input type="checkbox" checked={skill.enabled?.[project] === true} onChange={async e => { setBusy(true); try { await setManagedSkillEnabled(skill.name, project, e.target.checked); refresh(); } catch (e) { window.alert(String(e)); } finally { setBusy(false); } }} disabled={busy} />{t('skills.enabled', '启用')}</label>}
         <Button size="sm" className="!p-2" variant="ghost" title={t('skills.view', '查看正文')} aria-label={t('skills.view', '查看正文')} onClick={loadBody}><Eye size={15} /></Button>
         <Button size="sm" className="!p-2" variant="ghost" title={t('skills.edit', '编辑')} aria-label={t('skills.edit', '编辑')} onClick={async () => { await loadBody(); setEditing(true); }}><Pencil size={15} /></Button>
-        <Button size="sm" className="!p-2" variant="ghost" title={t('skills.delete', '删除')} aria-label={t('skills.delete', '删除')} onClick={async () => { if (window.confirm(t('skills.deleteConfirm', `删除 ${skill.name}？`))) {
+        <Button size="sm" className="!p-2" variant="ghost" title={t('skills.delete', '删除')} aria-label={t('skills.delete', '删除')} onClick={async () => { if (window.confirm((t as ReturnType<typeof useTranslation>['t'])('skills.deleteConfirm', { name: skill.name }))) {
           try {
             if (pending) await deletePendingSkill(skill.name, project);
             else await deleteManagedSkill(skill.name);
