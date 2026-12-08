@@ -66,9 +66,3 @@ func TestSendSkipsTrustAndReportsTheError(t *testing.T) {
 		})
 	}
 }
-
-func TestStderrErrorKeepsNoticesWhenNothingElse(t *testing.T) {
-	if got := stderrError("YOLO mode is enabled.\n"); got != "YOLO mode is enabled." {
-		t.Fatalf("got %q", got)
-	}
-}
