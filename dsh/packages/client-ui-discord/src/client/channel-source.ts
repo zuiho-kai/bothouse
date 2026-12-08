@@ -412,7 +412,8 @@ export interface QuotaWindow {
 export interface ChannelActions {
   /** #2404: 新手引导 / 安装 (check, install, log in, connect, 接 API). */
   readonly guide: GuideActions
-  reviewTask(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
+  /** Optional task actions supplied by the host. The bridge-backed channel board reads task state. */
+  reviewTask?(id: number, verdict: 'done' | 'rework', note?: string): Promise<void>
   terminateTask?(id: number, action: 'cancel' | 'supersede', reason: string, supersededBy?: number): Promise<void>
   /** #1016 转任务: put a message on the task board for `owner`. The DSH channel host has none since #1662 (the board is the bridge's). */
   dispatchTask?(roomId: number, task: { readonly title: string; readonly owner: string; readonly messageId: number }): Promise<void>
@@ -1255,14 +1256,6 @@ export function createChannelSource(transport: ChannelTransport): {
   const actions: ChannelActions = {
     guide,
     uploadAttachment: upload,
-    async reviewTask(id, verdict, note) {
-      const { task } = await request<{ task: ChannelTask }>(`collab/api/tasks/${id}/review`, json('POST', { verdict, note }))
-      set({ tasks: (snapshot.tasks ?? []).map(row => row.id === task.id ? task : row) })
-    },
-    async terminateTask(id, action, reason, supersededBy) {
-      const { task } = await request<{ task: ChannelTask }>(`collab/api/tasks/${id}/${action}`, json('POST', { reason, superseded_by: supersededBy }))
-      set({ tasks: (snapshot.tasks ?? []).map(row => row.id === task.id ? task : row) })
-    },
     selectRoom,
     async send(text, replyTo, attachments, targetRoomId) {
       const roomId = targetRoomId ?? snapshot.roomId
