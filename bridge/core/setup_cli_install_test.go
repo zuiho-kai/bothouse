@@ -39,6 +39,11 @@ func TestPlanCLIInstallAntigravityAndScripts(t *testing.T) {
 	if got := typedCLIInstall("antigravity", line, "windows"); got != "winget "+agyWingetArgs {
 		t.Fatalf("typed on windows = %q", got)
 	}
+	for _, a := range []string{"cursor", "devin"} { // #2907: Windows users get the PowerShell line, not a bash one
+		if got := typedCLIInstall(a, "curl x | bash", "windows"); !strings.HasPrefix(got, "powershell ") {
+			t.Fatalf("%s typed on windows = %q", a, got)
+		}
+	}
 	if got := typedCLIInstall("antigravity", line, "darwin"); got != line {
 		t.Fatalf("typed on mac = %q", got)
 	}

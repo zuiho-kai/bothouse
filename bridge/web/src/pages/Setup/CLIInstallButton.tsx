@@ -24,7 +24,7 @@ export default function CLIInstallButton({ agentType, T, onDone }: { agentType: 
   };
   const running = job.state === 'running';
   return <>
-    <Button size="sm" variant="secondary" disabled={running} onClick={start} data-testid={`cli-install-${agentType}`}>
+    <Button size="sm" variant="secondary" className="ml-auto h-6" disabled={running} onClick={start} data-testid={`cli-install-${agentType}`}>
       {running ? <><Loader2 size={12} className="animate-spin" />{T.prereqInstalling}{job.elapsed_s ? ` ${job.elapsed_s}s` : ''}</> : T.prereqInstallBtn}
     </Button>
     {running && job.line && <span className="text-xs text-gray-500 truncate max-w-xs" data-testid={`cli-install-line-${agentType}`}>{job.line}</span>}

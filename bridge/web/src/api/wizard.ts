@@ -101,7 +101,7 @@ export const testCloudWeb = (body: { url: string; token: string; lang: string })
 export const getSetupState = (lang: string, fallbackName = '') => api.get<SetupStateResp>('/setup/state', { lang, fallback_name: fallbackName });
 /** One CLI of the bridge's supported list (core.SupportedCLIs): the one list, order, display name and install line the
  * channel page (dsh/collab) and the admin pages share. */
-export interface SupportedCLI { agent_type: string; label: string; display: string; bins: string[]; install?: string; login?: string }
+export interface SupportedCLI { agent_type: string; label: string; display: string; bins: string[]; install?: string; install_note_zh?: string; install_note_en?: string; login?: string }
 export const getCLIs = () => api.get<{ clis: LocalCLI[]; acp_presets?: ACPPreset[]; supported?: SupportedCLI[] }>('/setup/clis');
 export const getSupportedCLIs = () => api.get<{ supported: SupportedCLI[] }>('/setup/cli/supported');
 /** The 安装 button: runs the supported list's install line on the bridge machine (core/setup_cli_install.go; the channel
