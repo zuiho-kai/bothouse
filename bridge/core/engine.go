@@ -287,7 +287,8 @@ type Engine struct {
 	coldFreshIdle      time.Duration
 	coldFreshMinTokens int
 	coldFreshMaxTokens int
-	sealAhead          sealAheadState // minutes written before the context swap (seal_ahead.go)
+	sealAhead          sealAheadState   // minutes written before the context swap (seal_ahead.go)
+	mainHandoff        mainHandoffState // handoffs the main model is writing (main_handoff.go)
 	// ctxWindows: agent session ID -> context window its CLI reported (int), so the
 	// context-size check can stay under the CLI's own compaction point (see handoff.go).
 	ctxWindows sync.Map

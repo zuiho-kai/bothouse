@@ -415,7 +415,7 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string) string {
 	}
 	tasks := e.handoffTaskLines(sessionKey)
 	owed := e.handoffOwed(sessionKey, h)
-	seal := e.sealOldContext(sessionKey, h)
+	seal := e.sealWithMainHandoff(sessionKey, id, h)
 	full := formatHandoff(id, reason, h, tasks)
 	if owed != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + owed + handoffEnd
@@ -443,6 +443,9 @@ func sealSections(seal sealResult) string {
 		}
 		if seal.ByModel {
 			src = fmt.Sprintf("便宜模型按 %d 次调用的一行摘要写的，可能有误", seal.Calls)
+		}
+		if seal.ByMain {
+			src = "旧会话的主模型换新前自己写的"
 		}
 		b.WriteString("## 上个会话的交接纪要（" + src + "）\n" + seal.Digest + "\n")
 	}

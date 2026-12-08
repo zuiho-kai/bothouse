@@ -147,14 +147,39 @@ func (e *Engine) sealAheadAfterTurn(sessionKey, chat string, session *Session) {
 	if id == "" || id == ContinueSession {
 		return
 	}
-	if e.contextOverLimit(e.agent, session, chat) != nil {
-		e.sealWriteAhead(sessionKey, id, session)
+	if h := e.contextOverLimit(e.agent, session, chat); h != nil {
+		e.writeHandoffAhead(sessionKey, id, session, h)
 		return
 	}
-	e.armSealAhead(sessionKey, session, e.coldFreshIdle)
+	e.armSealAhead(sessionKey, session, e.mainHandoffIdle())
 }
 
-// armSealAhead writes the minutes once the context has been idle for coldFreshIdle (freshOnColdCache's rule).
+// writeHandoffAhead writes agent session id's handoff (h) before its context is replaced: the main model's
+// (main_handoff.go), or the cheap minutes when that fails or the agent cannot fork.
+func (e *Engine) writeHandoffAhead(sessionKey, id string, session *Session, h *SessionHandoff) {
+	if err := e.prewriteMainHandoff(sessionKey, id, h, mainHandoffTimeout); err != nil {
+		e.sealWriteAhead(sessionKey, id, session)
+	}
+}
+
+// idleHandoffDue returns agent session id's handoff when freshOnColdCache will replace it once it has been
+// idle for coldFreshIdle (big enough), nil otherwise. Unlike coldCacheHandoff it does not wait for the idle
+// time: the handoff is written while the cache is still warm.
+func (e *Engine) idleHandoffDue(id string) *SessionHandoff {
+	r, ok := e.agent.(SessionHandoffReader)
+	if id == "" || id == ContinueSession || !ok {
+		return nil
+	}
+	h, err := r.ReadSessionHandoff(id)
+	if err != nil || h == nil || h.LastActivity.IsZero() || h.ContextTokens < e.coldFreshMinTokens {
+		return nil
+	}
+	return h
+}
+
+// armSealAhead writes the handoff once the context has been idle for wait (mainHandoffIdle: before the cache
+// expires) when freshOnColdCache will replace it at coldFreshIdle. A turn re-arms it, so a handoff written
+// before the turn is never used (takeMainHandoff checks the last reply).
 func (e *Engine) armSealAhead(sessionKey string, session *Session, wait time.Duration) {
 	id := session.GetAgentSessionID()
 	e.sealAhead.mu.Lock()
@@ -169,8 +194,8 @@ func (e *Engine) armSealAhead(sessionKey string, session *Session, wait time.Dur
 		if e.ctx.Err() != nil || session.Busy() || session.GetAgentSessionID() != id {
 			return
 		}
-		if h, _ := e.coldCacheHandoff(e.agent, id); h != nil {
-			e.sealWriteAhead(sessionKey, id, session)
+		if h := e.idleHandoffDue(id); h != nil {
+			e.writeHandoffAhead(sessionKey, id, session, h)
 		}
 	})
 }
@@ -185,8 +210,8 @@ func (e *Engine) armSealAheadOnStart() {
 		if s == nil || s.GetAgentSessionID() == "" || isScheduledSideKey(key) || e.isTeamWorkspaceChat(key) {
 			continue
 		}
-		if left := e.coldFreshIdle - time.Since(s.GetUpdatedAt()); left > 0 {
-			e.armSealAhead(key, s, left)
+		if idle := time.Since(s.GetUpdatedAt()); idle < e.coldFreshIdle {
+			e.armSealAhead(key, s, max(e.mainHandoffIdle()-idle, 0))
 		}
 	}
 }

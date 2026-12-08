@@ -784,6 +784,7 @@ func sealCut(s string, tokens int) string {
 type sealResult struct {
 	Digest  string                // minutes (model) or the rule summary ("" when the stream had nothing)
 	ByModel bool                  // Digest came from the model
+	ByMain  bool                  // Digest was written by the old context's own model (main_handoff.go)
 	Late    <-chan sealLateDigest // the model is still writing past sealDigestTimeout (nil otherwise)
 	Memory  []string              // rolling memory of the earlier contexts, newest first (the one just sealed excluded)
 	Events  int
