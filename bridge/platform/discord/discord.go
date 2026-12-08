@@ -1518,6 +1518,7 @@ func (p *Platform) SendImage(ctx context.Context, rctx any, img core.ImageAttach
 		p.noteInteractionSent(rc, sent)
 		return nil
 	case replyContext:
+		rc = p.redirectNotice(rc) // maomao fork: a notice's attachments go with it to the log channel
 		sent, err := p.session.ChannelMessageSendComplex(rc.targetChannelID(), &discordgo.MessageSend{
 			Files: []*discordgo.File{newFile()},
 		})
@@ -1572,6 +1573,7 @@ func (p *Platform) SendFile(ctx context.Context, rctx any, file core.FileAttachm
 		p.noteInteractionSent(rc, sent)
 		return nil
 	case replyContext:
+		rc = p.redirectNotice(rc) // maomao fork: a notice's attachments go with it to the log channel
 		sent, err := p.session.ChannelMessageSendComplex(rc.targetChannelID(), &discordgo.MessageSend{
 			Files: []*discordgo.File{newFile()},
 		})

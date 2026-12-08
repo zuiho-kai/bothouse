@@ -14,6 +14,10 @@ import (
 const (
 	// source: matches contrib/lead/bgrun wake_session tail length.
 	bgrunTailLines = 15
+	// source: per-line and total character caps; keep equal to TAIL_LINE_CHARS / TAIL_TOTAL_CHARS in
+	// contrib/lead/bgrun (_log_tail). The message names the log path, so the session can read the rest.
+	bgrunTailLineChars  = 300
+	bgrunTailTotalChars = 3000
 	// source: bounded tail read for wake prompt snippet.
 	bgrunLogTailBytes = 64 * 1024
 	// source: exceeds contrib/lead/bgrun three-attempt retry budget (~105s).
@@ -425,5 +429,29 @@ func tailFileLines(path string, n int) string {
 			lines = lines[len(lines)-n:]
 		}
 	}
-	return strings.Join(lines, "\n")
+	return capBgrunTail(strings.Join(lines, "\n"))
+}
+
+// capBgrunTail mirrors contrib/lead/bgrun _log_tail: cut each line to bgrunTailLineChars, keep the
+// last lines within bgrunTailTotalChars.
+func capBgrunTail(text string) string {
+	parts := strings.Split(text, "\n")
+	for i, p := range parts {
+		if r := []rune(p); len(r) > bgrunTailLineChars {
+			parts[i] = string(r[:bgrunTailLineChars]) + fmt.Sprintf("…（本行共 %d 字，已截）", len(r))
+		}
+	}
+	size, keep := 0, len(parts)
+	for keep > 0 {
+		l := len([]rune(parts[keep-1])) + 1
+		if size+l > bgrunTailTotalChars+1 && keep < len(parts) {
+			break
+		}
+		size += l
+		keep--
+	}
+	if keep > 0 {
+		return "（前面略）\n" + strings.Join(parts[keep:], "\n")
+	}
+	return strings.Join(parts, "\n")
 }

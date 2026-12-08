@@ -1033,6 +1033,20 @@ func (w *handoffWatch) send(p Platform, key, text string) error {
 	return p.Send(w.e.ctx, rc, text)
 }
 
+// sendNotice is send for a bridge notice (⏳ progress, 🔁 restart): marked for SystemNoticeMarker,
+// so a chat with a log channel (Discord aux_channels) gets it there.
+func (w *handoffWatch) sendNotice(p Platform, key, text string) error {
+	rec, ok := p.(ReplyContextReconstructor)
+	if !ok {
+		return fmt.Errorf("platform %s cannot send to a channel by id", p.Name())
+	}
+	rc, err := rec.ReconstructReplyCtx(key)
+	if err != nil {
+		return err
+	}
+	return p.Send(w.e.ctx, markSystemNotice(p, rc), text)
+}
+
 // watchNudgeText is the nudge at the check time; it mentions the owner when the claim named one.
 func watchNudgeText(plat string, h TeamHandoff) string {
 	var b strings.Builder

@@ -28,6 +28,14 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	if w == nil || w.e == nil || p == nil || h.Board <= 0 {
 		return
 	}
+	// 12-08 #2542: handed back 02:04, accepted 02:07, yet 02:10 still posted 「在往下做」: a live bgrun
+	// command keeps the watch renewing (check: background), and the renewal posts. A task that is
+	// no longer in work in this workspace (returned, closed, paused, claimed elsewhere) has no
+	// progress to tell.
+	if w.taskLeftWorkspace(key, h) {
+		slog.Info("team watch: chat progress skipped, task not in work here", "workspace", key, "board", h.Board)
+		return
+	}
 	text, at, stuck := w.workspaceNews(key, h, since, now)
 	if text == "" {
 		// #2524 修法第 5 条: nothing real happened in this window (no background command, no task
@@ -66,7 +74,7 @@ func (w *handoffWatch) sendProgress(p Platform, h TeamHandoff, msg string) error
 		slog.Info("team watch: chat progress held", "board", h.Board, "chat", owner, "why", why, "text", msg)
 		return nil
 	}
-	if err := w.send(p, owner, msg); err != nil {
+	if err := w.sendNotice(p, owner, msg); err != nil {
 		return err
 	}
 	slog.Info("team watch: chat progress posted", "board", h.Board, "chat", owner, "text", msg)
@@ -159,7 +167,9 @@ func (w *handoffWatch) saidNews(key string, h TeamHandoff, from, now time.Time) 
 		from = min
 	}
 	if text, at := taskPostLatest(key, h.Board); text != "" && !at.Before(from) {
-		return "任务帖最新一条：" + truncateRunes(text, progressLineLen), at
+		if text = taskPostWords(text); text != "" {
+			return truncateRunes(text, progressLineLen), at
+		}
 	}
 	for dir := range w.workspaceDirs(key) {
 		if branch, subject, at := lastBranchPush(w.e.ctx, dir); branch != "" && !at.Before(from) {
@@ -263,6 +273,9 @@ func noteTaskPost(key, text string) {
 	if key == "" || strings.TrimSpace(text) == "" {
 		return
 	}
+	if taskPostBridgeLine(firstPlainLine(text)) {
+		return // the bridge's own notice says nothing of the work: the earlier human line stays the latest
+	}
 	taskPosts.Lock()
 	taskPosts.m[key] = sessionWords{Text: firstPlainLine(text), At: time.Now()}
 	taskPosts.Unlock()
@@ -279,6 +292,33 @@ func taskPostLatest(key string, hid int) (string, time.Time) {
 		a = b
 	}
 	return a.Text, a.At
+}
+
+// taskPostBridgeLine: line is a notice the bridge itself posted (the restart notice), not words of
+// the workspace. Same source as the post: turnResumeNotice (turn_resume.go).
+func taskPostBridgeLine(line string) bool {
+	return strings.HasPrefix(line, turnResumeNotice)
+}
+
+// boardEchoMark ends the stock phrase ws-up echoes into the workspace's task post after
+// 「📝 进度已记在任务板，没报到聊天频道（只有 [report] 和 --ask 才转）：」 (bridge/contrib/lead/ws-up:639,
+// the `say(...)` of a plain progress). Python cannot be imported here, so the phrase is cut by its
+// stable mark: from the leading 「📝 」 to the first 「）：」. ws-up:639 points back here.
+const boardEchoPrefix = "📝 进度已记在任务板"
+
+// taskPostWords: the words of a task post line for the progress line: "" for a bridge notice, the
+// ws-up stock phrase cut off the front.
+func taskPostWords(line string) string {
+	line = strings.TrimSpace(line)
+	if taskPostBridgeLine(line) {
+		return ""
+	}
+	if strings.HasPrefix(line, boardEchoPrefix) {
+		if _, rest, ok := strings.Cut(line, "）："); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return line
 }
 
 type sessionWords struct {

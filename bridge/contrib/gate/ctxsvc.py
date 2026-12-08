@@ -875,13 +875,19 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
             else:
                 hits = hits[:judge or enough]
             chunk = max(chunk, judge)  # 一次问完再按分挑：分两批问，前 8 行够数就轮不到后面更对题的
-    keep = []
+    keep, rejected = [], []
+    seen = set()
     for i in range(0, len(hits), chunk):
         part = hits[i:i + chunk]
-        keep += [h for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic))
-                 if not weak or (h[0], h[1]) in ensure]  # 页级召回的代表行不因这一行没有题面词被 4B 判掉（#2542）
+        for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic)):
+            if not weak or (h[0], h[1]) in ensure:  # 页级召回的代表行不因这一行没有题面词被 4B 判掉（#2542）
+                keep.append(h); seen.add((h[0], h[1]))
+            elif (h[0], h[1]) not in seen:
+                rejected.append(h)
         if len(keep) >= enough:
             break
+    if len(keep) < TURN_ROWS:  # #2547：判相关的行不够五条时，用判掉的行按原顺序补满，别只推一两条
+        keep += [h for h in rejected if (h[0], h[1]) not in {(x[0], x[1]) for x in keep}][:TURN_ROWS - len(keep)]
     # 留下的行按重排分排先后（同分照原顺序）：关键词排第 13 的行重排判得最对题，也该排第一（11-30 查「h3 生视频」：
     # 最对题的 h3-video-sana.md:47 重排 0.969，按关键词顺序推不到第一）。只有词法判的（重排没答）照原顺序。
     q = (topic or need)[:RERANK_Q]

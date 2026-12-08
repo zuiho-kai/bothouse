@@ -22,6 +22,30 @@ from datadir import data_dir
 import _deadline
 
 
+# Caps for log text put into a wake message; the message names the log path, so the session can read the rest.
+# Keep equal to bgrunTailLineChars / bgrunTailTotalChars in bridge/core/background_run_recovery.go.
+TAIL_LINE_CHARS = 300
+TAIL_TOTAL_CHARS = 3000
+
+
+def _log_tail(run, n):
+    """Last n lines of run/log like `tail -n`, each line cut to TAIL_LINE_CHARS, whole text to TAIL_TOTAL_CHARS."""
+    raw = subprocess.check_output(["tail", "-n", str(n), str(run / "log")], text=True, errors="replace")
+    lines = raw.split("\n")
+    last = lines.pop()  # "" when the log ends with a newline
+    lines = [x + "\n" for x in lines] + ([last] if last else [])
+    lines = [x if len(x.rstrip("\n")) <= TAIL_LINE_CHARS else
+             f"{x.rstrip(chr(10))[:TAIL_LINE_CHARS]}…（本行共 {len(x.rstrip(chr(10)))} 字，已截）" + x[len(x.rstrip(chr(10))):]
+             for x in lines]
+    out, size = [], 0
+    for x in reversed(lines):
+        if size + len(x) > TAIL_TOTAL_CHARS and out:
+            return "（前面略）\n" + "".join(reversed(out))
+        out.append(x)
+        size += len(x)
+    return "".join(reversed(out))
+
+
 def _alive(run):
     """同目录另一条运行还没结束：没写 exit、监督进程还在。"""
     if (run / "exit").exists():
@@ -93,7 +117,7 @@ def wake_session(run, rc):
     blocked = (f"其中{count.text()}，过半，已自动记一条卡点：先查为什么失败，交回时写清原因或「没核」。\n"
                if (run / "failing").exists() else f"{count.text()}。\n")
     # 来源：原 bgrun 叫醒接口保留末尾 15 行。
-    tail = subprocess.check_output(["tail", "-n", "15", str(run / "log")], text=True, errors="replace")
+    tail = _log_tail(run, 15)
     earlier = "".join(f"先结束的：运行号 {o.name}，退出码 {(o / 'exit').read_text().strip()}，日志 {o}/log\n" for o in held)
     message = (f"后台命令结束：运行号 {run.name}，退出码 {rc}（142 是超时）。日志 {run}/log 末尾：\n"
                f"{tail}\n{blocked}{earlier}接着做依赖它的下一步；没有要做的就不用回复。")
@@ -221,7 +245,7 @@ def _wake_blocked(run, count, pid):
     text = _record_blocker(run, count)
     if not text or not (os.environ.get("CC_PROJECT") and session) or os.environ.get("BGRUN_NO_WAKE") == "1":
         return
-    tail = subprocess.check_output(["tail", "-n", "5", str(run / "log")], text=True, errors="replace")
+    tail = _log_tail(run, 5)
     message = (f"后台命令还在跑，但一半以上的输出是失败：运行号 {run.name}，{count.text()}。日志 {run}/log 末尾：\n{tail}\n"
                f"先查为什么失败（限流、服务挂了、没权限还是参数错），不要只换参数再跑一遍绕开；"
                f"没用了就停掉它{f'（kill -TERM -{pid}）' if pid else ''}。已自动记了一条卡点，"
@@ -287,7 +311,7 @@ def _stall_watch(run, stop, pid_of, first):
         own += len(line.encode())
         if not (os.environ.get("CC_PROJECT") and session) or os.environ.get("BGRUN_NO_WAKE") == "1":
             continue
-        tail = subprocess.check_output(["tail", "-n", "5", str(run / "log")], text=True, errors="replace")
+        tail = _log_tail(run, 5)
         pid = pid_of()
         message = (f"后台命令还在跑，但几乎不出结果了：运行号 {run.name}，已跑 {ran} 分钟"
                    f"{f'（预计：{expect}）' if expect else ''}，{how}。日志 {run}/log 末尾：\n{tail}\n"
