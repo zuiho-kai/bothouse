@@ -66,6 +66,23 @@
 .setup-platform { min-height: 142px; border-radius: 16px; }
 .setup-platform p { line-height: 1.8; margin-top: 12px; }
 .setup-platform:hover { transform: translateY(-2px); }
+/* #2590: 直接在这里用 is the biggest thing on the first page, centred; the platforms below it are smaller. */
+.setup-here {
+  display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; padding: 36px 24px; text-align: center;
+  border: 2px solid rgb(var(--ui-hairline)); border-radius: 22px; background: rgb(var(--color-accent) / .04);
+  transition: transform 160ms ease, border-color 160ms ease, background-color 160ms ease;
+}
+.setup-here[aria-pressed="true"], .setup-here:hover { border-color: rgb(var(--color-accent)); background: rgb(var(--color-accent) / .09); }
+.setup-here:hover:not(:disabled) { transform: translateY(-2px); }
+.setup-here strong { font-size: clamp(24px, 3.4vw, 32px); font-weight: 750; letter-spacing: -.02em; color: rgb(var(--ui-ink)); }
+.setup-here-desc { max-width: 520px; font-size: 14px; line-height: 1.8; color: rgb(var(--ui-ink-soft)); }
+.setup-here-go {
+  display: inline-flex; align-items: center; gap: 8px; padding: 11px 30px; border-radius: 12px; font-weight: 600;
+  color: #fff; background: rgb(var(--color-accent));
+}
+.dark .setup-here-go { color: #000; }
+.setup-others .setup-platform { min-height: 0; padding: 12px; }
+.setup-others .setup-platform p { margin-top: 6px; line-height: 1.6; }
 .setup-wizard :is(button, a, input, select, textarea):focus-visible {
   outline: 2px solid rgb(var(--color-accent-text)); outline-offset: 3px; /* >= 3:1 in every style */
 }

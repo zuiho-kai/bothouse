@@ -213,13 +213,14 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 	// #2453: the desktop app (tray) shows its own window on the channel page (desktop_window.go
 	// openDesktopAtLaunch); a browser tab beside it would be a second copy.
 	tryBrowser := os.Getenv("CC_LOG_FILE") == "" && !overSSH() && !trayMode
-	// #2185: a fresh install opens the channel page and is chatting at once; the wizard stays for Discord and the rest.
+	// #2590: a fresh install opens the wizard, whose first page offers the channel page (直接在这里用, the default) and
+	// the chat platforms. A machine that picked the channel page opens it again here.
 	// #2195: start the downloads the first apply needs (uv, Python) now, not when the page applies the members
 	go core.PrefetchFirstRunTools(cfg.DataDir)
 	if page, err := startChannelPageFn(configPath); err == nil {
 		announceChannelPage(page.URL, linkFile, tryBrowser)
 	} else {
-		if err != errChannelPageNotFresh {
+		if err != errChannelPageNotFresh && err != errChannelPageNotChosen {
 			fmt.Fprintf(os.Stderr, "channel page not started (%v); opening the setup wizard instead\n", err)
 		}
 		announceSetupWizard(link, linkFile, port, tryBrowser)
@@ -249,6 +250,11 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 		srv.Stop()
 		gateSup.Stop()
 		release()
+		// #2590: the wizard set up a chat platform. The desktop window's 对话 page is the channel page, so it
+		// comes up with the restarted bridge, as it did when it was started before the wizard.
+		if !needsSetup(configPath) {
+			core.WantChannelPage()
+		}
 		if trayMode {
 			rememberDesktopWindowForRestart()
 		}
@@ -267,12 +273,17 @@ func setupLinkFile(configPath string) string {
 	return filepath.Join(filepath.Dir(configPath), "setup-link.txt")
 }
 
-var errChannelPageNotFresh = errors.New("not a fresh install")
+var (
+	errChannelPageNotFresh  = errors.New("not a fresh install")
+	errChannelPageNotChosen = errors.New("the channel page was not picked yet")
+)
 
 // startChannelPageFn is swapped in tests (they do not start node).
 var startChannelPageFn = startChannelPageFirst
 
-// startChannelPageFirst: on a fresh install (no DSH set up for this machine), start the standalone channel page.
+// startChannelPageFirst: start the standalone channel page when this machine uses it (no DSH set up for it). A fresh
+// install has not picked it yet: the page adds the local CLIs as roles and restarts the bridge, which would throw out
+// whoever is filling in a platform, so it only starts from the wizard (core handleSetupChannelPage, #2590).
 // DSH is checked first also when the marker is there: a machine that once ran the page and has DSH set up
 // since (or a DSH holding the channels) keeps DSH; the marker is dropped so the page is not kept up beside
 // it (#2190 审查 10).
@@ -280,6 +291,9 @@ func startChannelPageFirst(configPath string) (core.ChannelPage, error) {
 	if core.ChannelPageYieldsToDSH() {
 		core.DropChannelPage("DSH serves this machine's channels")
 		return core.ChannelPage{}, errChannelPageNotFresh
+	}
+	if !core.ChannelPageWanted() {
+		return core.ChannelPage{}, errChannelPageNotChosen
 	}
 	return core.StartChannelPage(context.Background(), configPath)
 }

@@ -1,12 +1,12 @@
 package core
 
-// #2185 装好就能聊：a fresh install (no bots configured) opens the channel page in the browser instead of
-// the setup wizard. The page is the DSH Channels plugin (dsh/collab) run by its own small host
+// #2185 装好就能聊：a fresh install (no bots configured) is offered the channel page first in the setup wizard
+// (#2590, management_channel_page.go). The page is the DSH Channels plugin (dsh/collab) run by its own small host
 // (dsh/collab/standalone.mjs) under node, without DSH. The plugin then does what it does inside DSH: it adds
 // one member per local CLI (Claude Code / Codex / Gemini) and writes them as bothouse roles through
 // `bothouse setup apply`, which restarts this bridge with the roles on the page.
 //
-//   bothouse (no bots) ─▶ StartChannelPage ─▶ node standalone.mjs ─▶ http://127.0.0.1:<port>/collab (browser)
+//   wizard 直接在这里用 ─▶ StartChannelPage ─▶ node standalone.mjs ─▶ http://127.0.0.1:<port>/collab (browser)
 //                                                   └▶ bothouse setup apply (roles = cloud_web bots of this page)
 //
 // The page keeps running after that: KeepChannelPage starts it again (after a reboot, a crash) for as long
@@ -222,6 +222,23 @@ func markChannelPage() {
 	if err := os.WriteFile(channelPagePath(channelPageMarker), []byte(time.Now().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 		slog.Warn("channel page: marker not written", "error", err)
 	}
+}
+
+// WantChannelPage marks this machine as using the page, for KeepChannelPage to start it, unless DSH serves the
+// channels or there is no node to run it (it would be retried for good).
+func WantChannelPage() {
+	if ChannelPageWanted() || ChannelPageYieldsToDSH() {
+		return
+	}
+	if _, err := channelPageNode(); err != nil {
+		slog.Info("channel page: not kept up", "why", err)
+		return
+	}
+	if err := os.MkdirAll(collabDataDir(), 0o700); err != nil {
+		slog.Warn("channel page: marker not written", "error", err)
+		return
+	}
+	markChannelPage()
 }
 
 // ChannelPageYieldsToDSH: DSH serves this machine's channels, so the standalone page is not started:
