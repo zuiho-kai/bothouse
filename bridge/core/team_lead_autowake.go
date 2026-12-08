@@ -534,6 +534,25 @@ func depsWokeKey(it teamTaskBoardItem) string {
 	return fmt.Sprintf("%d@%s", it.ID, strings.Join(deps, ","))
 }
 
+func closedBoardIDs(dir string) map[int]bool {
+	closed := map[int]bool{}
+	for _, it := range readTeamTaskBoardFile(dir, team.TaskBoardDoneFile) {
+		if it.AutoPruned == "" {
+			closed[it.ID] = true
+		}
+	}
+	return closed
+}
+
+func boardDepsClosed(deps []int, closed map[int]bool, assumeClosed int) bool {
+	for _, d := range deps {
+		if d != assumeClosed && !closed[d] {
+			return false
+		}
+	}
+	return true
+}
+
 // wakeDepsReady (#2619; a package function: Engine is at its method ceiling, fan-out → fan-in): an item with depends_on wakes its chat's lead once, as
 // soon as every prerequisite is closed (board done / accepted moved it to board-done.jsonl; an
 // auto-pruned row is not work done). It runs in the board pass, which follows a write of
@@ -560,25 +579,10 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	if len(waiting) == 0 || e.team == nil {
 		return changed
 	}
-	closed := map[int]bool{}
-	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
-		if it.AutoPruned == "" {
-			closed[it.ID] = true
-		}
-	}
+	closed := closedBoardIDs(e.team.dir)
 	for _, it := range waiting {
 		key := depsWokeKey(it)
-		if _, ok := st.DepsWoke[key]; ok {
-			continue
-		}
-		ready := true
-		for _, d := range it.DependsOn {
-			if !closed[d] {
-				ready = false
-				break
-			}
-		}
-		if !ready {
+		if _, ok := st.DepsWoke[key]; ok || !boardDepsClosed(it.DependsOn, closed, 0) {
 			continue
 		}
 		chat := e.leadChatOf(it)

@@ -473,6 +473,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, why, http.StatusConflict)
 		return
 	}
+	rawMessage := req.Message
 	var allowHumans []string
 	var recordMentionUsers []string
 	if req.MentionAssigner > 0 && req.Message != "" {
@@ -566,6 +567,9 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		proactiveSent()
 		if req.CrossChannel && !req.DM {
 			engine.crossChannelWake(req.FromSession, req.SessionKey, req.Message)
+		}
+		if req.MentionAssigner > 0 && !req.DM && req.TaskText == nil {
+			wakeAssignerOnPass(engine, teamChatKey(req.SessionKey), req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", rawMessage, false, false)
 		}
 	}
 
