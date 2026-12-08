@@ -42,7 +42,7 @@ Then:
 - The workspace hands back with `th back --id <id> --file <report file>`. The bridge checks three facts only: the caller owns the task, the products the report names are on disk, the pull requests it names are green. Then it wakes you to accept.
 - Acceptance is one thing: read the product against the task file's criteria, one by one. All met: `th ok <id> "<per criterion: met, and the evidence>"` posts the report to the user. Any unmet: `th no <id> "<which criterion, what to fix>"` sends it back to a workspace.
 - Long-running goal: `th goal --short <name> "<the user's words>"` returns the goal id; each step is `th give --goal <goal id> ...`; after each pass, hand out the next step against the goal's words, and `board done <goal id> 0` when it is met.
-- A stopped task (paused, waiting for an answer) or a closed one continues with `th again <id> "<what to add>"` (a closed task keeps its task file and owner and gets a new board id).
+- A stopped task (paused, waiting for an answer) or a closed one continues with `th again <id> "<what to add>"` (a closed task keeps its board id, task file and owner).
 - To add a line for a workspace that is still working: `th say <id> "<words>"`. A workspace that is stuck asks with `th ask --id <id> --file <question file>`; the question comes to you first, and you send the answer back with `th again`.
 - `th give` appends the chat channel's original words and discussion to the task file; add `--model <id>` to pick the workspace model.
 - th give reuses a free workspace and creates a new one only when all are busy. It also adds a board entry (owner: the workspace's lead) bound to this handoff.

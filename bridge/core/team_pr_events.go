@@ -81,8 +81,8 @@ func (w *handoffWatch) checkPREvents() {
 // gate let a merge into (contrib/gate/_main_red.py), the newest push run with a verdict being red, it finds the
 // earliest red merge commit, its pull request and the board number in that request's title or branch, and prints
 // one line per item to wake — once per red commit. The item still at work in its workspace gets the note through
-// `th say`; one done, handed back or paused is resumed with it (ws-handoff --resume, the 「等外部」 path: th again
-// gives a finished task a new number, has no rollback when the handoff fails and takes the caller's project).
+// `th say`; one done, handed back or paused is resumed with it (th again, the 「等外部」 path): under its own
+// number, which is how the merge gate knows the fix (contrib/gate/_main_red.py is_fix).
 
 // mainRedFn and mainRedWakeFn are swapped in tests.
 var mainRedFn = func(e *Engine) ([]byte, error) {
@@ -90,10 +90,11 @@ var mainRedFn = func(e *Engine) ([]byte, error) {
 }
 
 var mainRedWakeFn = func(e *Engine, chat, how string, id int, note string) ([]byte, error) {
+	verb := "again"
 	if how == "forward" {
-		return e.runLeadScript(chat, "th", "say", strconv.Itoa(id), note)
+		verb = "say"
 	}
-	return e.runLeadScript(chat, "ws-handoff", "--resume", strconv.Itoa(id), note)
+	return e.runLeadScript(chat, "th", verb, strconv.Itoa(id), note)
 }
 
 func (w *handoffWatch) checkMainRed(e *Engine) {

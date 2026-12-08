@@ -1,5 +1,5 @@
 """ws-handoff no longer keeps a queue (removed 2026-11-24): an answered task is started directly.
-board.py still reads ws-queue.json left by older versions and still calls `ws-handoff --drain` (now a no-op)."""
+board.py still reads ws-queue.json left by older versions (such an entry is not put back into its old workspace)."""
 from contextlib import ExitStack
 import json
 import os
@@ -21,7 +21,7 @@ class Drain(unittest.TestCase):
         self.g = self.mod["resume_answered"].__globals__
 
 
-    def test_board_resume_drains_existing_queue_without_reclaiming_old_workspace(self):
+    def test_board_resume_of_a_queued_entry_without_reclaiming_old_workspace(self):
         board = self.g["board"]
         queue = Path(self.tmp) / "ws-queue.json"
         queue.parent.mkdir(parents=True, exist_ok=True)
@@ -37,7 +37,7 @@ class Drain(unittest.TestCase):
             board._write([item])
             board.main(["resume", "70"])
             self.assertNotIn("paused", board.items()[0])
-            self.assertTrue(any("--drain" in call.args[0] for call in run.call_args_list))
+            self.assertFalse(any("ws-handoff" in str(a) for call in run.call_args_list for a in call.args[0]))
 
     def test_answered_item_is_started_directly_once(self):
         board = self.g["board"]

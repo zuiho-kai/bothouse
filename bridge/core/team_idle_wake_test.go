@@ -11,13 +11,14 @@ import (
 	"github.com/chenhg5/cc-connect/core/team"
 )
 
-// #1972: a retry that fails on config (ws-handoff exit 3: the recorded model is not in the list)
+// #1972: a retry that fails on config (th exit 3: the recorded model is not in the list)
 // stops the retries once — board wait-stop — instead of trying again every ten minutes.
 func TestResumeWaitingExternalStopsOnConfigError(t *testing.T) {
+	// Any other failure is tried again a minute later.
 	for _, tc := range []struct {
 		exit    string
 		stopped bool
-	}{{"3", true}, {"1", false}} {
+	}{{strconv.Itoa(thExitConfig), true}, {"1", false}} {
 		e := NewEngine("lead", &stubAgent{}, reviewTestPlatforms(), "", LangChinese)
 		t.Cleanup(e.cancel)
 		e.SetDataDir(t.TempDir())
@@ -26,15 +27,27 @@ func TestResumeWaitingExternalStopsOnConfigError(t *testing.T) {
 			t.Fatal(err)
 		}
 		args := filepath.Join(t.TempDir(), "board-args")
-		ws := "#!/bin/sh\necho 'ws-handoff: #5 记着的模型 保持现状 不能用：模型 保持现状 不在本项目的模型列表里' >&2\nexit " + tc.exit + "\n"
+		ws := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + ".th; done\necho 'th: 已附聊天原文' >&2\necho 'th: #5 的模型 保持现状 不能用：不在本项目的模型列表里' >&2\nexit " + tc.exit + "\n"
 		board := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + "; done\n"
-		if err := os.WriteFile(filepath.Join(lead, "ws-handoff"), []byte(ws), 0o700); err != nil {
+		if err := os.WriteFile(filepath.Join(lead, "th"), []byte(ws), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(lead, "board"), []byte(board), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		e.resumeWaitingExternal(teamTaskBoardItem{ID: 5, Chat: "room:main", Paused: "11-24 08:00", PauseWhy: team.WaitExternalWhy + "等 CI"})
+		e.SetTeam(t.TempDir(), "lead", true)
+		it := teamTaskBoardItem{ID: 5, Chat: "room:main", Paused: "11-24 08:00", PauseWhy: team.WaitExternalWhy + "等 CI"}
+		e.resumeWaitingExternal(it)
+		argv, _ := os.ReadFile(args + ".th")
+		if !strings.HasPrefix(string(argv), "again\n5\n到点重试：上次卡在「等 CI」") {
+			t.Fatalf("th args = %q", argv)
+		}
+		waitExternalTried.Lock()
+		fails := waitExternalTried.fails[waitExternalKey(e, it)]
+		waitExternalTried.Unlock()
+		if want := map[bool]int{true: 0, false: 1}[tc.stopped]; fails != want {
+			t.Fatalf("exit %s: %d quick retries booked, want %d", tc.exit, fails, want)
+		}
 		raw, _ := os.ReadFile(args)
 		got := strings.Split(strings.TrimSpace(string(raw)), "\n")
 		if !tc.stopped {
@@ -43,7 +56,7 @@ func TestResumeWaitingExternalStopsOnConfigError(t *testing.T) {
 			}
 			continue
 		}
-		if len(got) != 3 || got[0] != "wait-stop" || got[1] != "5" || !strings.Contains(got[2], "不能用") {
+		if len(got) != 3 || got[0] != "wait-stop" || got[1] != "5" || got[2] != "#5 的模型 保持现状 不能用：不在本项目的模型列表里" {
 			t.Fatalf("exit %s: board args = %q", tc.exit, got)
 		}
 	}

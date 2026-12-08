@@ -19,14 +19,9 @@ import (
 var goTextRoots = []string{".", "../cmd"}
 
 // "file command" (slash path from bridge/core) → why that file's string literals still name it.
-// Each entry is a place the bridge still runs the old script because th lacks a behaviour the caller
-// needs, a file name the old script writes, or the one prompt kept on purpose.
+// Each entry is a file name the old script writes or the one prompt kept on purpose; nothing runs an
+// old script.
 var oldWorkspaceCommandGoExempt = map[string]string{
-	"reply_task.go ws-forward":                           "runs it for one case: the user's answer to a paused question; th again has no rollback when no workspace takes it and files the words as the lead's",
-	"team_pr_events.go ws-handoff":                       "runs --resume: keeps the task's number (a finished task too) and dispatcher and rolls the board back when the handoff fails; th again does not",
-	"team_wait_external.go ws-handoff":                   "runs --resume (same reasons, plus exit code 3 stops the retries) and strips the script's own prefix from its error line",
-	"team_workspace_one.go ws-handoff":                   "runs --resume with the user's answer (kept verbatim as the user's words; th again files it as the lead's) and --drain (a no-op in the script, no th counterpart)",
-	"team_task_review.go ws-handoff":                     "rewrites a bare command name in the review prompt to its full path; the prompt says th now, the entry goes with the script",
 	"team_report_ref_gate.go ws-pass":                    "a reference task's attachments go out only through ws-pass (the side-by-side judge); th ok takes no attachment",
 	"team_report_ref_gate.go ws-forward":                 "same prompt as the ws-pass line above, kept as one piece",
 	"../cmd/cc-connect/send_foreign_media.go ws-handoff": "a file name (ws-handoff-last.json) the script writes, not a command shown to anyone",

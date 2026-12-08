@@ -21,7 +21,7 @@ import (
 const (
 	maxEngineGoLines  = 3000 // engine.go is a 2234-line core; topics live in engine_<topic>.go
 	wantEngineFields  = 202
-	wantEngineMethods = 1183
+	wantEngineMethods = 1182
 	wantEngineSetters = 101
 )
 

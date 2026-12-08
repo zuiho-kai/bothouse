@@ -1898,7 +1898,6 @@ func (e *Engine) releaseTeamWorkspace(sessionKey string, lastActive time.Time, k
 	}
 	if !platformReleases {
 		slog.Info("team workspace: released after its last task", "workspace", key, "owner", owner)
-		e.drainTeamWorkspaceQueue(owner)
 		// Moving it to the workspace category is cosmetic: off the reset path, and a failure only
 		// logs. A platform that releases itself shelves once its release succeeded.
 		if _, ok := e.platformForName(plat).(TeamWorkspaceShelver); ok {
@@ -2245,12 +2244,10 @@ func (e *Engine) freeParkedWorkspace(key string) bool {
 }
 
 // afterWorkspaceGivenBack runs once workspace key has left its owner chat with its sessions
-// reset: the chat's queued handoffs may take a workspace, and the platform is told (release where
-// it records the owner, else the move into the workspace category). Caller holds teamWorkspaceOpMu.
+// reset: the platform is told (release where it records the owner, else the move into the workspace category). Caller holds teamWorkspaceOpMu.
 func (e *Engine) afterWorkspaceGivenBack(key, owner string, platformReleases bool) {
 	plat, _, _ := strings.Cut(key, ":")
 	wsID := teamChannelID(key)
-	e.drainTeamWorkspaceQueue(owner)
 	if platformReleases {
 		go func() {
 			teamWorkspaceOpMu.Lock()

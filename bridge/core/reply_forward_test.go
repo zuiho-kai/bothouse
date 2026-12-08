@@ -49,7 +49,7 @@ func TestReplyToRunningWorkHandedToWorkspace(t *testing.T) {
 	e.forwardReplyToWorkspace(p, m)
 	raw, _ := os.ReadFile(args)
 	got := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	want := []string{"say", "7", replyForwardPrefix + "验收改成：选免费模型就不显示按钮"}
+	want := []string{"say", "--user", "7", "验收改成：选免费模型就不显示按钮"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("th args = %q, want %q", got, want)
 	}
@@ -60,17 +60,26 @@ func TestReplyToRunningWorkHandedToWorkspace(t *testing.T) {
 		t.Fatalf("lead background = %q", text)
 	}
 
-	// The answer to a question the work paused on still goes through ws-forward, which resumes it.
-	if err := os.WriteFile(filepath.Join(lead, "ws-forward"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// The answer to a question the work paused on resumes it (th again); a th that fails leaves the
+	// reply to the lead (fwdFailed).
 	it, _ := json.Marshal(map[string]any{"id": 7, "what": "修登录掉线", "where": where, "chat": "discord:chat1", "paused": "10-29 11:00", "wait_kind": "user"})
 	writeTaskBoard(t, team, teampkg.TaskBoardFile, string(it)+"\n")
 	_ = os.Remove(args)
 	e.forwardReplyToWorkspace(p, msg("chat1"))
 	raw, _ = os.ReadFile(args)
-	if got, want := strings.TrimSpace(string(raw)), "--notes\n"+where+"\n"+replyAnswerPrefix+"验收改成：选免费模型就不显示按钮"; got != want {
-		t.Fatalf("ws-forward args = %q, want %q", got, want)
+	if got, want := strings.TrimSpace(string(raw)), "again\n--user\n7\n验收改成：选免费模型就不显示按钮"; got != want {
+		t.Fatalf("th args = %q, want %q", got, want)
+	}
+	if err := os.WriteFile(filepath.Join(lead, "th"), []byte("#!/bin/sh\necho 'th: 没空的工作区' >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	failed := msg("chat1")
+	e.forwardReplyToWorkspace(p, failed)
+	if tk := failed.Reference.task; tk.forwarded || !tk.fwdFailed {
+		t.Fatalf("failed hand-over: forwarded=%v fwdFailed=%v", tk.forwarded, tk.fwdFailed)
+	}
+	if err := os.WriteFile(filepath.Join(lead, "th"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
 	}
 
 	// A reply made inside the workspace itself is not forwarded again.
@@ -167,7 +176,7 @@ func TestReplyChainToDispatchedWorkHandedToWorkspace(t *testing.T) {
 	e.noteReplyTaskOf(m)
 	e.forwardReplyToWorkspace(p, m)
 	raw, _ := os.ReadFile(args)
-	want := []string{"say", "7", replyForwardPrefix + "第二十题特征是什么，sub定位一下"}
+	want := []string{"say", "--user", "7", "第二十题特征是什么，sub定位一下"}
 	if got := strings.Split(strings.TrimSpace(string(raw)), "\n"); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("th args = %q, want %q", got, want)
 	}
@@ -258,7 +267,7 @@ func TestReplyToMixedLeadAnswerNotForwarded(t *testing.T) {
 	e.noteReplyTaskOf(r)
 	e.forwardReplyToWorkspace(p, r)
 	got, _ := os.ReadFile(args)
-	if !strings.Contains(string(got), replyForwardPrefix+"验收改成重放三条") {
+	if !strings.Contains(string(got), "say\n--user\n2505\n验收改成重放三条") {
 		t.Fatalf("reply to the report not handed over: %q", got)
 	}
 
