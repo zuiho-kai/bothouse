@@ -78,9 +78,7 @@
 .setup-here-desc { max-width: 520px; font-size: 14px; line-height: 1.8; color: rgb(var(--ui-ink-soft)); }
 .setup-here-go {
   display: inline-flex; align-items: center; gap: 8px; padding: 11px 30px; border-radius: 12px; font-weight: 600;
-  color: #fff; background: rgb(var(--color-accent));
 }
-.dark .setup-here-go { color: #000; }
 .setup-others .setup-platform { min-height: 0; padding: 12px; }
 .setup-others .setup-platform p { margin-top: 6px; line-height: 1.6; }
 .setup-wizard :is(button, a, input, select, textarea):focus-visible {

@@ -646,14 +646,14 @@ export default function SetupWizard() {
   const platformCards = [['qq', 'QQ', T.qqDesc, MessageCircle], ['discord', 'Discord', T.discordDesc, MessageSquare], ['feishu', zh ? '飞书 / Lark' : 'Feishu / Lark', T.feishuDesc, Smartphone],
           ['dsh', 'DSH', T.dshDesc, Puzzle] /* 自建平台入口停用（用户 11-05 定不再维护）：, ['cloud_web', T.cloudWebLabel, T.cloudWebDesc, Globe] */] as const;
   const platformCard = ([k, label, desc, Icon]: (typeof platformCards)[number]) => (
-    <button key={k} disabled={hereBusy} aria-pressed={picked === k} data-testid={`platform-${k}`} onClick={() => {
+    <button key={k} disabled={hereBusy} aria-pressed={!here && picked === k} data-testid={`platform-${k}`} onClick={() => {
       setPlatform(k);
       if (here) setStep(1); // the choice is the step: go straight to that platform's setup
       if (k === 'feishu' || k === 'qq') setRoles((rs) => rs.slice(0, 1));
       if ((k as string) === 'cloud_web' || k === 'dsh') setRoles((rs) => rs.map((r, i) => (i === 0 && !r.name && !r.reuse_project ? { ...r, name: T.cwDefaultName } : r)));
     }}
-      className={`setup-platform w-full text-left p-4 rounded-xl border transition-all ${picked === k ? 'border-accent bg-accent/5' : 'border-gray-200 dark:border-gray-700 hover:border-accent/50'}`}>
-      <div className="flex items-center gap-2 font-medium text-gray-900 dark:text-white"><Icon size={16} />{label}{picked === k && <Check size={14} className="text-accent" />}
+      className={`setup-platform w-full text-left p-4 rounded-xl border transition-all ${!here && picked === k ? 'border-accent bg-accent/5' : 'border-gray-200 dark:border-gray-700 hover:border-accent/50'}`}>
+      <div className="flex items-center gap-2 font-medium text-gray-900 dark:text-white"><Icon size={16} />{label}{!here && picked === k && <Check size={14} className="text-accent" />}
         {state?.configured_platforms?.[k] && <Badge variant="success">{T.platformConfigured}</Badge>}</div>
       <p className="text-xs text-gray-500 mt-1">{desc}</p>
     </button>
@@ -662,11 +662,11 @@ export default function SetupWizard() {
     <>
       {here ? <>
         <h1 className="pb-2 text-center text-2xl font-bold text-gray-900 dark:text-white">{T.hereQ}</h1>
-        <button type="button" autoFocus className="setup-here" aria-pressed={picked === 'here'} disabled={hereBusy} data-testid="platform-here" onClick={() => { setPlatform('here'); void openHere(); }}>
+        <button type="button" className="setup-here" aria-pressed={true} disabled={hereBusy} data-testid="platform-here" onClick={() => { setPlatform('here'); void openHere(); }}>
           <span className="setup-home" aria-hidden="true"><MessagesSquare size={34} strokeWidth={1.6} /></span>
           <strong>{T.hereTitle}</strong>
           <span className="setup-here-desc">{T.hereDesc}</span>
-          <span className="setup-here-go">{hereBusy ? <><Loader2 size={16} className="animate-spin" />{T.hereOpening}</> : T.hereGo}</span>
+          <span className="setup-here-go bg-accent text-white dark:text-black yellow:text-gray-900">{hereBusy ? <><Loader2 size={16} className="animate-spin" />{T.hereOpening}</> : T.hereGo}</span>
         </button>
         {hereError && <p role="alert" className="text-center text-sm text-red-500" data-testid="here-error">{T.hereFailed}{hereError}</p>}
         <p className="pt-2 text-center text-sm text-gray-500 dark:text-gray-400">{T.hereOr}</p>
