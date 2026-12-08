@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -208,6 +209,45 @@ func TestSessionResetRejectsBadSession(t *testing.T) {
 		if w.Code != tc.code {
 			t.Errorf("%s: code %d, want %d (%s)", name, w.Code, tc.code, w.Body.String())
 		}
+	}
+}
+
+// A scheduled side run (CC_SCHEDULED_RUN=1) carries its chat's CC_SESSION_KEY.
+// Its session new must leave the chat session alone: 15 of 18 resets of the
+// main chat on 12-07/08 came from such runs.
+func TestSessionResetScheduledRunKeepsChatSession(t *testing.T) {
+	e := newTestEngine()
+	defer e.Stop()
+	chat := e.sessions.GetOrCreateActive("test:c1")
+	chat.SetAgentSessionID("agent-chat", "stub")
+
+	api := &APIServer{engines: map[string]*Engine{"test": e}}
+	w := httptest.NewRecorder()
+	api.handleSessionNew(w, httptest.NewRequest(http.MethodPost, "/session/new",
+		bytes.NewBufferString(`{"project":"test","session_key":"test:c1","after_turn":true,"scheduled_run":true}`)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("code %d (%s)", w.Code, w.Body.String())
+	}
+	var r SessionResetResult
+	if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil || !r.OK || r.Queued || r.Message != scheduledRunResetMessage {
+		t.Fatalf("result = %+v (%v)", r, err)
+	}
+	if s := e.sessions.GetOrCreateActive("test:c1"); s != chat || s.GetAgentSessionID() != "agent-chat" {
+		t.Fatal("chat session was reset by a scheduled run")
+	}
+	e.pendingResetMu.Lock()
+	pending := e.pendingReset["test:c1"]
+	e.pendingResetMu.Unlock()
+	if pending {
+		t.Fatal("a scheduled run queued a reset of the chat session")
+	}
+
+	// the same request without scheduled_run still resets the chat
+	w = httptest.NewRecorder()
+	api.handleSessionNew(w, httptest.NewRequest(http.MethodPost, "/session/new",
+		bytes.NewBufferString(`{"project":"test","session_key":"test:c1","after_turn":true}`)))
+	if w.Code != http.StatusOK || e.sessions.GetOrCreateActive("test:c1") == chat {
+		t.Fatalf("plain session new did not reset: %d %s", w.Code, w.Body.String())
 	}
 }
 
