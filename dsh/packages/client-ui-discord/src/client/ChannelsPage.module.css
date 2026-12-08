@@ -796,12 +796,10 @@
   pointer-events: none;
 }
 
-/* Badge colors are shared with messages; decoration must not move the native caret. */
-.inputHighlights .inputMention {
-  display: inline;
-  padding: 0;
-  font-weight: inherit;
-  cursor: inherit;
+/* Keep inline mentions in the same text layout as the native textarea. */
+.inputMention {
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
 }
 
 /* Leave IME preedit text and underlines to the native control. */
@@ -2993,10 +2991,13 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
 .page .own.grouped > .messageBody > .bubbleLine > .text {
   border-radius: 14px 4px 4px 14px;
 }
-.page .mentionBadge {
+.page .mentionBadge,
+.page .inputMention {
   color: var(--bh-amber-deep);
   background: var(--bh-amber-soft);
   border-radius: 5px;
+}
+.page .mentionBadge {
   padding: 1px 5px;
   font-weight: 600;
 }

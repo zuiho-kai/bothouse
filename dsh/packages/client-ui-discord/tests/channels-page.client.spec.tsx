@@ -45,6 +45,7 @@ describe('channels page', () => {
     expect(mirror).not.toBeNull()
     expect(mirror.getAttribute('aria-hidden')).toBe('true')
     expect(Array.from(mirror.querySelectorAll('[data-mention]'), el => el.textContent)).toEqual(['@橘', '<@12345>'])
+    expect(mirror.querySelector('[data-mention]')?.classList.contains(css.mentionBadge)).toBe(false)
     expect(mirror.textContent).toBe(text + '\n')
     expect(mirror.querySelector('script')).toBeNull()
     expect(input.value).toBe(text)
@@ -1344,7 +1345,7 @@ describe('multi-line messages and the narrow composer', () => {
     const input = rule('.input')
     expect(input).toContain('flex: 1')
     expect(input).toContain('min-width: 0')
-    expect(cssText()).toMatch(/@media \(max-width: 600px\) \{\n {2}\.composer \{ padding: 0 8px 8px; \}/)
+    expect(cssText()).toMatch(/@media \(max-width: 600px\) \{\r?\n {2}\.composer \{ padding: 0 8px 8px; \}/)
   })
 
   // 用户 2026-11-06 09:15「dsh肥鱼这个头像被压扁了 修一下」：左栏主角色卡是 flex 行，

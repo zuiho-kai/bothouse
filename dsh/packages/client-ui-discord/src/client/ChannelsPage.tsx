@@ -2164,7 +2164,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               />
               <div ref={inputHighlightsRef} className={css.inputHighlights} data-composer-highlights aria-hidden="true">
                 {splitMentions(draft, visibleMembers).map((segment, index) => segment.member
-                  ? <span key={index} className={`${css.mentionBadge} ${css.inputMention}`} data-mention={segment.member.id}>{segment.text}</span>
+                  ? <span key={index} className={css.inputMention} data-mention={segment.member.id}>{segment.text}</span>
                   : segment.text)}
                 {/* A final empty line must occupy the same line box as in a textarea. */}
                 {'\n'}
