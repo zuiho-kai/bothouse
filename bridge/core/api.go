@@ -473,6 +473,7 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, why, http.StatusConflict)
 		return
 	}
+	rawMessage := req.Message
 	var allowHumans []string
 	var recordMentionUsers []string
 	if req.MentionAssigner > 0 && req.Message != "" {
@@ -569,7 +570,10 @@ func (s *APIServer) handleSend(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.MentionAssigner > 0 && !req.DM && req.TaskText == nil {
 			if plat, chatID, ok := strings.Cut(teamChatKey(req.SessionKey), ":"); ok {
-				wakeAssignerOnPass(engine, plat, chatID, req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", req.Message, false)
+				wakeAssignerOnPassWith(engine, plat, chatID, req.MentionAssigner, engine.boardItemByID(req.MentionAssigner), "", req.Message, false, passWakeOptions{
+					deliveryContent: rawMessage,
+					mediaSums:       passReportMediaSums(req.Images, req.Files),
+				})
 			}
 		}
 	}

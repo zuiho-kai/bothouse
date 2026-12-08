@@ -364,3 +364,181 @@ func TestSendMentionAssignerWakesBotAssigner(t *testing.T) {
 		t.Fatalf("send callback jobs = %+v, want 1", jobs)
 	}
 }
+
+func TestPassWakeCallbackReusesConversationUnderNewPerRunDefault(t *testing.T) {
+	teamDir, dataDir := t.TempDir(), t.TempDir()
+	lead, leadP, store := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
+	worker, _, _ := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
+	as := newResultAgentSession("lead resumed")
+	lead.agent = &resultAgent{session: as}
+	rm := NewRelayManager(t.TempDir())
+	rm.RegisterEngine(lead.name, lead)
+	rm.RegisterEngine(worker.name, worker)
+	lead.relayManager, worker.relayManager = rm, rm
+	lead.timerScheduler.SetDefaultSessionMode("new_per_run")
+
+	item := teamTaskBoardItem{
+		ID:       51,
+		What:     "review deliverable",
+		Chat:     "discord:chat1",
+		Assigner: &teamTaskAssigner{ID: "1001", Kind: CallerBot},
+	}
+	if !wakeAssignerOnPass(worker, "discord", "chat1", item.ID, &item, "review complete", "result", false) {
+		t.Fatal("expected callback job to be scheduled")
+	}
+	jobs := store.List()
+	if len(jobs) != 1 {
+		t.Fatalf("callback jobs = %d, want 1", len(jobs))
+	}
+	if jobs[0].SessionMode != "reuse" {
+		t.Fatalf("SessionMode = %q, want reuse", jobs[0].SessionMode)
+	}
+	if lead.timerScheduler.UsesNewSession(jobs[0]) {
+		t.Fatal("callback inherits global new_per_run; expected original conversation reuse")
+	}
+	if err := lead.ExecuteTimerJob(jobs[0]); err != nil {
+		t.Fatalf("ExecuteTimerJob: %v", err)
+	}
+	if got := leadP.sentTo("discord:chat1"); len(got) != 1 || got[0] != "lead resumed" {
+		t.Fatalf("callback output = %q", got)
+	}
+	if len(as.sentPrompts) != 1 || !strings.Contains(as.sentPrompts[0], "[队友验收放行]") {
+		t.Fatalf("prompts = %q", as.sentPrompts)
+	}
+}
+
+func TestPassWakeGoalRouting(t *testing.T) {
+	t.Run("historical goal step still wakes assigner while current dep is open", func(t *testing.T) {
+		teamDir, dataDir := t.TempDir(), t.TempDir()
+		lead, _, store := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
+		worker, _, _ := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
+		rm := NewRelayManager(t.TempDir())
+		rm.RegisterEngine(lead.name, lead)
+		rm.RegisterEngine(worker.name, worker)
+		lead.relayManager, worker.relayManager = rm, rm
+
+		item := teamTaskBoardItem{ID: 41, What: "recheck earlier step", Chat: "discord:chat1", Assigner: &teamTaskAssigner{ID: "1001", Kind: CallerBot}}
+		goal := teamTaskBoardItem{ID: 50, Goal: true, What: "overall work", Chat: "discord:chat1", GoalSteps: []int{41, 42}, DependsOn: []int{42}}
+		writeReviewBoard(t, worker, goal, teamTaskBoardItem{ID: 42, What: "current step", Chat: "discord:chat1"})
+		if err := os.WriteFile(filepath.Join(teamDir, "board-done.jsonl"), []byte("{\"id\":41}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !wakeAssignerOnPassWith(worker, "discord", "chat1", item.ID, &item, "recheck done", "new finding", false, passWakeOptions{closingBoard: true}) {
+			t.Fatal("historical goal step was suppressed even though current goal dependency is still open")
+		}
+		calls := captureLeadAutowake(t)
+		wakeDepsReady(lead, &teamChatState{}, []teamTaskBoardItem{goal, {ID: 42}}, time.Now())
+		if len(store.List()) != 1 || len(*calls) != 0 {
+			t.Fatalf("callbacks=%d autowake=%d, want 1 and 0", len(store.List()), len(*calls))
+		}
+	})
+
+	t.Run("current goal step skips only when closing sole remaining dependency", func(t *testing.T) {
+		teamDir, dataDir := t.TempDir(), t.TempDir()
+		lead, _, store := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
+		worker, _, _ := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
+		rm := NewRelayManager(t.TempDir())
+		rm.RegisterEngine(lead.name, lead)
+		rm.RegisterEngine(worker.name, worker)
+		lead.relayManager, worker.relayManager = rm, rm
+
+		item := teamTaskBoardItem{ID: 42, What: "current step", Chat: "discord:chat1", Assigner: &teamTaskAssigner{ID: "1001", Kind: CallerBot}}
+		goal := teamTaskBoardItem{ID: 50, Goal: true, What: "overall work", Chat: "discord:chat1", GoalSteps: []int{41, 42}, DependsOn: []int{42}}
+		writeReviewBoard(t, worker, goal, item)
+
+		// Non-closing /send does not trigger wakeDepsReady, so it still wakes the assigner.
+		if !wakeAssignerOnPassWith(worker, "discord", "chat1", item.ID, &item, "", "attached summary", false, passWakeOptions{}) {
+			t.Fatal("non-closing send should still wake assigner")
+		}
+		if len(store.List()) != 1 {
+			t.Fatalf("callbacks = %d, want 1", len(store.List()))
+		}
+		// Closing delivery on the active goal dependency defers to wakeDepsReady.
+		if wakeAssignerOnPassWith(worker, "discord", "chat1", item.ID, &item, "pass", "done", false, passWakeOptions{closingBoard: true}) {
+			t.Fatal("closing sole goal dependency should defer to wakeDepsReady")
+		}
+		if len(store.List()) != 1 {
+			t.Fatalf("callbacks = %d, want 1", len(store.List()))
+		}
+	})
+
+	t.Run("multi-dependency goal step still wakes when sibling dep is open", func(t *testing.T) {
+		teamDir, dataDir := t.TempDir(), t.TempDir()
+		lead, _, store := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
+		worker, _, _ := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
+		rm := NewRelayManager(t.TempDir())
+		rm.RegisterEngine(lead.name, lead)
+		rm.RegisterEngine(worker.name, worker)
+		lead.relayManager, worker.relayManager = rm, rm
+
+		item := teamTaskBoardItem{ID: 41, What: "step a", Chat: "discord:chat1", Assigner: &teamTaskAssigner{ID: "1001", Kind: CallerBot}}
+		goal := teamTaskBoardItem{ID: 50, Goal: true, What: "overall work", Chat: "discord:chat1", GoalSteps: []int{41, 42}, DependsOn: []int{41, 42}}
+		writeReviewBoard(t, worker, goal, item, teamTaskBoardItem{ID: 42, What: "step b", Chat: "discord:chat1"})
+
+		if !wakeAssignerOnPassWith(worker, "discord", "chat1", item.ID, &item, "pass", "step a done", false, passWakeOptions{closingBoard: true}) {
+			t.Fatal("expected wake when sibling dependency #42 is still open")
+		}
+		if len(store.List()) != 1 {
+			t.Fatalf("callbacks = %d, want 1", len(store.List()))
+		}
+	})
+}
+
+func TestSendMentionAssignerDeduplicatesSameRoundAndAllowsNewRound(t *testing.T) {
+	teamDir, dataDir := t.TempDir(), t.TempDir()
+	lead, _, store := passWakeEngine(t, "lead", teamDir, dataDir, "LeadBot", "<@1001>", true)
+	worker, _, _ := passWakeEngine(t, "worker", teamDir, dataDir, "WorkerBot", "<@1002>", false)
+	rm := NewRelayManager(t.TempDir())
+	rm.RegisterEngine(lead.name, lead)
+	rm.RegisterEngine(worker.name, worker)
+	lead.relayManager, worker.relayManager = rm, rm
+	worker.SetAdminFrom("777")
+	lead.SetMentionAssigner(true)
+
+	item := teamTaskBoardItem{
+		ID:       41,
+		What:     "attached result",
+		Chat:     "discord:chat1",
+		Bound:    "2026-12-08T18:00:00Z",
+		Assigner: &teamTaskAssigner{ID: "1001", Kind: CallerBot},
+	}
+	writeReviewBoard(t, worker, item)
+	s := &APIServer{engines: map[string]*Engine{worker.name: worker, lead.name: lead}}
+	b, _ := json.Marshal(SendRequest{Project: worker.name, SessionKey: "discord:chat1", Message: "review complete", MentionAssigner: item.ID})
+
+	// Resending the exact same result (even when human mention dedup alters the second chat post)
+	// must enqueue only one assigner callback.
+	for range []string{"initial send", "same result resend"} {
+		w := httptest.NewRecorder()
+		s.handleSend(w, httptest.NewRequest(http.MethodPost, "/send", bytes.NewReader(b)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("send = %d %s", w.Code, w.Body)
+		}
+	}
+	if len(store.List()) != 1 {
+		t.Fatalf("same result created %d callback jobs, want 1", len(store.List()))
+	}
+
+	// A new handoff round (Bound updated) with the same summary text must wake again.
+	item.Bound = "2026-12-08T19:00:00Z"
+	writeReviewBoard(t, worker, item)
+	w := httptest.NewRecorder()
+	s.handleSend(w, httptest.NewRequest(http.MethodPost, "/send", bytes.NewReader(b)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("new round send = %d %s", w.Code, w.Body)
+	}
+	if len(store.List()) != 2 {
+		t.Fatalf("new round created %d callback jobs, want 2", len(store.List()))
+	}
+
+	// A distinct result message in the current round also wakes.
+	b2, _ := json.Marshal(SendRequest{Project: worker.name, SessionKey: "discord:chat1", Message: "follow-up diff", MentionAssigner: item.ID})
+	w2 := httptest.NewRecorder()
+	s.handleSend(w2, httptest.NewRequest(http.MethodPost, "/send", bytes.NewReader(b2)))
+	if w2.Code != http.StatusOK {
+		t.Fatalf("distinct result send = %d %s", w2.Code, w2.Body)
+	}
+	if len(store.List()) != 3 {
+		t.Fatalf("distinct result created %d callback jobs, want 3", len(store.List()))
+	}
+}

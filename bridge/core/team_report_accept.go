@@ -670,7 +670,10 @@ func (e *Engine) deliverHeldReport(key, verdict string, unchecked bool, carried 
 		e.taskPoster().postBoard(cp.Board, joinExitDetail(text, detail))
 	}
 	if !cp.Waiting {
-		wakeAssignerOnPass(e, cp.Platform, cp.Chat, cp.Board, item, verdict, cp.Body, unchecked)
+		wakeAssignerOnPassWith(e, cp.Platform, cp.Chat, cp.Board, item, verdict, cp.Body, unchecked, passWakeOptions{
+			closingBoard: !cp.Batch && !unchecked,
+			mediaSums:    passReportMediaSums(imgs, files),
+		})
 	}
 	slog.Info("report accept: report posted", "board_item", cp.Board, "workspace", cp.Workspace, "parent", cp.Chat, "unchecked", unchecked, "verdict", truncateStr(verdict, 200))
 	return nil

@@ -1,11 +1,22 @@
 package core
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chenhg5/cc-connect/core/team"
 )
+
+type passWakeOptions struct {
+	closingBoard    bool
+	deliveryContent string
+	mediaSums       []string
+}
 
 // wakeAssignerOnPass wakes the upstream bot that delegated a task (or the chat's team lead when a
 // non-lead teammate accepted a workspace report / deliverable), so cross-teammate reviews and
@@ -15,6 +26,10 @@ import (
 // release posts resolve bot assigners to human owners, notice filters may drop 📬/③ prefixes
 // before checking mentions, and a direct TimerJob avoids bot-to-bot channel ping-pong loops.
 func wakeAssignerOnPass(e *Engine, platform, chat string, boardID int, item *teamTaskBoardItem, verdict, body string, unchecked bool) bool {
+	return wakeAssignerOnPassWith(e, platform, chat, boardID, item, verdict, body, unchecked, passWakeOptions{})
+}
+
+func wakeAssignerOnPassWith(e *Engine, platform, chat string, boardID int, item *teamTaskBoardItem, verdict, body string, unchecked bool, opts passWakeOptions) bool {
 	if e == nil || platform == "" || chat == "" {
 		return false
 	}
@@ -32,30 +47,128 @@ func wakeAssignerOnPass(e *Engine, platform, chat string, boardID int, item *tea
 	if target == nil || target == e || target.name == e.name || target.timerScheduler == nil {
 		return false
 	}
-	if !unchecked && target.isTeamLead() && goalOfStep(e, boardID) != nil {
-		// Long-running goal steps trigger wakeDepsReady with goalStepPrompt upon board acceptance.
+	if opts.closingBoard && target.isTeamLead() && goalDepsWillWakeLead(e, target, chatKey, boardID) {
+		// Only skip when closing this step immediately satisfies an open goal's current DependsOn
+		// and wakeDepsReady has not already woken the lead for that dependency set.
 		return false
+	}
+	content := opts.deliveryContent
+	if content == "" {
+		content = body
 	}
 	silent := true
 	job := &TimerJob{
-		ID:           GenerateTimerID(),
+		ID:           passWakeJobID(chatKey, target.name, boardID, item, verdict, content, unchecked, opts.mediaSums),
 		Project:      target.name,
 		SessionKey:   chatKey,
 		ScheduledAt:  time.Now(),
 		Prompt:       assignerPassWakePrompt(e.dataDir, e.exitBotName(), boardID, item, verdict, body, unchecked),
 		Description:  passWakeDescription(boardID),
 		Silent:       &silent,
+		SessionMode:  "reuse",
 		Forward:      true,
 		InjectIfBusy: true,
 		ReplyBoard:   boardID,
 		CreatedAt:    time.Now(),
 	}
-	if err := target.timerScheduler.AddJob(job); err != nil {
+	added, err := target.timerScheduler.addJobOnce(job)
+	if err != nil {
 		slog.Warn("report accept: waking assigner after pass failed", "board_item", boardID, "target", target.name, "error", err)
+		return false
+	}
+	if !added {
+		slog.Info("report accept: duplicate assigner wake skipped", "board_item", boardID, "target", target.name, "chat", chatKey, "job", job.ID)
 		return false
 	}
 	slog.Info("report accept: assigner woken after teammate pass", "board_item", boardID, "from", e.name, "target", target.name, "chat", chatKey)
 	return true
+}
+
+func goalDepsWillWakeLead(e, target *Engine, chatKey string, boardID int) bool {
+	t := target.team
+	if t == nil {
+		t = e.team
+	}
+	if t == nil || boardID <= 0 {
+		return false
+	}
+	items := readTeamTaskBoardFile(t.dir, team.TaskBoardFile)
+	done := readTeamTaskBoardFile(t.dir, team.TaskBoardDoneFile)
+	closed := make(map[int]bool, len(done))
+	for _, it := range done {
+		if it.AutoPruned == "" {
+			closed[it.ID] = true
+		}
+	}
+	if closed[boardID] {
+		return false
+	}
+	st := loadTeamChatState(target.teamChatStatePath())
+	for _, it := range items {
+		if !it.Goal || !slices.Contains(it.DependsOn, boardID) {
+			continue
+		}
+		if target.leadChatOf(it) != chatKey {
+			continue
+		}
+		if _, woke := st.DepsWoke[depsWokeKey(it)]; woke {
+			continue
+		}
+		othersClosed := true
+		for _, d := range it.DependsOn {
+			if d != boardID && !closed[d] {
+				othersClosed = false
+				break
+			}
+		}
+		if othersClosed {
+			return true
+		}
+	}
+	return false
+}
+
+func passReportMediaSums(imgs []ImageAttachment, files []FileAttachment) []string {
+	if len(imgs) == 0 && len(files) == 0 {
+		return nil
+	}
+	sums := make([]string, 0, len(imgs)+len(files))
+	for _, img := range imgs {
+		sums = append(sums, mediaSum(img.Data))
+	}
+	for _, f := range files {
+		sums = append(sums, mediaSum(f.Data))
+	}
+	return sums
+}
+
+func passWakeJobID(chatKey, targetName string, boardID int, item *teamTaskBoardItem, verdict, content string, unchecked bool, mediaSums []string) string {
+	bound, returnedAt, rejected := "", "", ""
+	if item != nil {
+		bound = item.Bound
+		if !item.ReturnedAt.IsZero() {
+			returnedAt = item.ReturnedAt.UTC().Format(time.RFC3339Nano)
+		}
+		rejected = item.ReviewRejected
+	}
+	uncheckedFlag := "0"
+	if unchecked {
+		uncheckedFlag = "1"
+	}
+	parts := []string{
+		chatKey,
+		targetName,
+		strconv.Itoa(boardID),
+		bound,
+		returnedAt,
+		rejected,
+		uncheckedFlag,
+		strings.TrimSpace(verdict),
+		strings.TrimSpace(content),
+	}
+	parts = append(parts, mediaSums...)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	return fmt.Sprintf("pass-wake-%x", sum[:10])
 }
 
 func resolvePassWakeTarget(e *Engine, platform string, item *teamTaskBoardItem) *Engine {
