@@ -76,7 +76,7 @@ func (e *Engine) freshOnColdCache(agent Agent, session *Session) string {
 	session.SetAgentSessionID("", agent.Name())
 	session.startNewConversation() // the user was away: what comes next opens a conversation
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态"
 }
 
 // coldCacheHandoff returns agent session id's handoff and idle time when freshOnColdCache would replace it now,
@@ -127,7 +127,7 @@ func (e *Engine) freshOnContextSize(agent Agent, session *Session, chat string) 
 	slog.Info("context size: starting fresh with handoff", "old_agent_session", id, "context_tokens", h.ContextTokens)
 	session.SetAgentSessionID("", agent.Name())
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态"
 }
 
 // contextOverLimit returns the session's handoff when freshOnContextSize would replace its context now, nil otherwise.
@@ -266,7 +266,7 @@ func (e *Engine) freshOnImageBloat(agent Agent, session *Session) string {
 	slog.Info("image bloat: starting fresh with handoff", "old_agent_session", id, "image_bytes", imageBytes)
 	session.SetAgentSessionID("", agent.Name())
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话（不带图）"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态（不带图）"
 }
 
 // freshOnImageBloatMidTurn is freshOnImageBloat for a running turn, checked
@@ -329,7 +329,7 @@ func (e *Engine) freshOnPromptTooLong(agent Agent, session *Session) string {
 		return "♻️ " + reason + "：开新会话重跑这条，之前的上下文靠频道记录补回"
 	}
 	session.SetHandoffFrom(id, reason)
-	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话（不带图），重跑这条"
+	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态（不带图），重跑这条"
 }
 
 // retryFreshOnPromptTooLong handles a turn that failed with errMsg because the
