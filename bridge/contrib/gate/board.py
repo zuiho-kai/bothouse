@@ -1515,7 +1515,7 @@ def unreturned_in_workspace(it):
 
 
 NO_SILENT_DONE = ("board: #{nid} 还没交回，工作区里不能直接标完成——标了原聊天频道看不到结果。"
-                  "用 ws-up --notes <交接文件> --report - 交回（照交接「交回骨架」写），交回后系统自动标完成。")
+                  "用 th back --id {nid} --file <交回文件> 交回，主角色放行后系统自动标完成。")
 
 
 def self_pause(nid, why=None):
@@ -2973,7 +2973,7 @@ def main(argv):
             if not got:
                 sys.exit("条目不在待验收状态，未退回")
             if user_change:
-                print("已记录用户新要求（不算验收退回）；用 ws-handoff --resume <编号> <要求> 续办")
+                print("已记录用户新要求（不算验收退回）；用 th again <编号> \"<要求>\" 续办")
                 return
             if got == "same":
                 print("第二次退回、同一个理由：没发给工作区，已在聊天频道问用户定（任务帖标「等你」）；用户答了照提问接回")
@@ -2983,10 +2983,10 @@ def main(argv):
                 print("第二次退回、连着两轮交回没有实质改动：没发给工作区，任务板已标等用户" +
                       ("，已在聊天频道问用户定；用户答了照提问接回" if got == "stale" else "，但问用户的话没发出去（原文见上面的报错），请你转给用户"))
             elif got == "reroute":
-                print(f"第二次起退回、理由不同：不问用户，「{REROUTE_WHY}」——ws-handoff --resume 找干净工作区开新会话接着做，可加 --model 换模型、在话里缩小范围；"
+                print(f"第二次起退回、理由不同：不问用户，「{REROUTE_WHY}」——用 th again <编号> \"<问题>\" 接着做，可在话里缩小范围；"
                       "同一个理由再打回、或连着两轮没有实质改动才停下找用户")
             else:
-                print("已记录退回问题；用 ws-handoff --resume <编号> <问题> 续办")
+                print("已记录退回问题；用 th again <编号> \"<问题>\" 续办")
         elif cmd == "accepted" and len(argv) == 2:
             # 主角色放行了交回的汇报（ws-pass，桥 team_report_accept_api.go）：那就是验收，当场收口。
             # 不收口时任务留在「已交回待验收」，几小时后「没人验收」再叫主角色验一遍，它拿 GitHub
@@ -3069,7 +3069,7 @@ def main(argv):
                 # 暂停的条目又会让桥把交回扣在工作区（agentm #26，11-09）。改成记一笔「要停手」，不放回：
                 # 这一轮照常写 [report] 交回，桥收到后放回工作区；没写，桥叫它补交，补不上就把最后一段话转给主角色。
                 print(f"已记停手（#{nid}）：工作区里不自己暂停。把 [report] #{nid} 写进草稿文件，"
-                      "说做到哪、卡在哪、要谁定，跑 ws-up --report <草稿文件> 交回；交回后桥自动放回工作区。")
+                      "说做到哪、卡在哪、要谁定，跑 th back --id {nid} --file <草稿文件> 交回；交回后桥自动放回工作区。")
                 return
             before = next((i for i in _read() if i["id"] == nid), None)
             if not before:

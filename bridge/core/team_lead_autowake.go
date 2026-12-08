@@ -185,8 +185,8 @@ func stuckLeadPrompt(it teamTaskBoardItem, why string) string {
 	}
 	if it.WS == "" && it.Paused == "" {
 		return fmt.Sprintf("[卡住唤醒] 本频道任务板 #%d【%s】还挂着「在做」，但没有工作区在做它：%s。这条没贴给用户。\n"+
-			"你是主角色，这一轮给它一个去处：先核做完没有（合并请求、后来的活），做完了 board done；没做完就 ws-handoff 派出去；"+
-			"不值得做了就问用户要不要收。处理完一两句说清你怎么办的。", it.ID, teamTaskBoardShort(it), why)
+			"你是主角色，这一轮给它一个去处：先核做完没有（合并请求、后来的活），做完了 board done；没做完就 th again %d \"<接着做什么>\" 派出去；"+
+			"不值得做了就问用户要不要收。处理完一两句说清你怎么办的。", it.ID, teamTaskBoardShort(it), why, it.ID)
 	}
 	return fmt.Sprintf("[卡住唤醒] 本频道任务板 #%d【%s】%s卡住了：%s。这条没贴给用户。\n"+
 		"你是主角色，这一轮把它接上：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派，确实做不下去就派下一件。"+
@@ -309,10 +309,10 @@ func leadRoundPrompt(rows []leadRow, waiting []string) string {
 	}
 	b.WriteString("\n你是主角色，这一轮每件给一个去处：\n")
 	if len(rows) > 0 {
-		b.WriteString("- 卡住的：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派；没有工作区在做的，做完了 board done，没做完 ws-handoff 派出去，不值得做了就问用户要不要收。\n")
+		b.WriteString("- 卡住的：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派；没有工作区在做的，做完了 board done，没做完 th again <编号> \"<接着做什么>\" 派出去，不值得做了就问用户要不要收。\n")
 	}
 	if len(waiting) > 0 {
-		b.WriteString("- 等你定的：先核它等的事是不是已经发生；不用用户的就 ws-handoff --resume <编号> 接着做；真要用户定的用 ws-forward --id <编号> --ask-user <方向|花钱|成品|权限> \"<大白话，带推荐>\"；不要的先问用户再收。\n")
+		b.WriteString("- 等你定的：先核它等的事是不是已经发生；不用用户的就 th again <编号> \"<接着做什么>\" 接着做；真要用户定的在本频道用大白话问用户，带推荐；不要的先问用户再收。\n")
 	}
 	b.WriteString("用户叫停的、要花钱部署重启的先问用户。处理完合成一段说清每件怎么办的；确实都不用动就回 NO_REPLY。")
 	return b.String()
@@ -451,8 +451,8 @@ func (it teamTaskBoardItem) rejectedIdle() bool {
 func leadWaitsPrompt(rows []string) string {
 	return fmt.Sprintf("[等主角色定] 本频道有 %d 件活停着等你定，用户没看到它们在等他：\n%s\n\n"+
 		"你是主角色，这一轮每件给一个去处：先核它等的事是不是已经发生（合并了、机器重启过、后来的活做掉了）；"+
-		"不用用户的就 ws-handoff --resume <编号> 接着做；真要用户定的用 ws-forward --id <编号> --ask-user <方向|花钱|成品|权限> \"<大白话，带推荐>\"，"+
-		"桥会把它们并进一条「等你定」单子；做完了的 board done。不要的先问用户再收。同一件一天只提醒一次。", len(rows), strings.Join(rows, "\n"))
+		"不用用户的就 th again <编号> \"<接着做什么>\" 接着做；真要用户定的在本频道用大白话问用户，带推荐；"+
+		"做完了的 board done。不要的先问用户再收。同一件一天只提醒一次。", len(rows), strings.Join(rows, "\n"))
 }
 
 // depsReadyPrompt: the one wake of the lead when the last prerequisite of it closed.

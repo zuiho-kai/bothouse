@@ -143,7 +143,7 @@ func TestReplyTaskBlockOncePerContext(t *testing.T) {
 	s := &Session{}
 	ref := &MessageReference{ID: "m1", task: &replyTask{board: 7}}
 	got := e.withTurnBlocksRef(s, "discord:chat1", "", "", "", "继续", false, ref)
-	for _, want := range []string{"任务板 #7「修登录」：修登录掉线", "总目标：\n- 登录不再掉线", "相关改动：\n- bridge/core/login.go", "用户原话：\n- 「登录老掉，修一下」", "最近汇报：改完待验", "工作区 <#ws1> 进行中，追加要求用 ws-forward"} {
+	for _, want := range []string{"任务板 #7「修登录」：修登录掉线", "总目标：\n- 登录不再掉线", "相关改动：\n- bridge/core/login.go", "用户原话：\n- 「登录老掉，修一下」", "最近汇报：改完待验", "工作区 <#ws1> 进行中，追加要求用 th say 7"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("block missing %q in %q", want, got)
 		}

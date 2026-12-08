@@ -36,6 +36,22 @@ class T(unittest.TestCase):
             self.assertIn("引用价对齐", q)
             self.assertNotIn("别的东西", q)
 
+    def test_kickoff_of_th(self):
+        # 提示照 contrib/lead/th 的 kickoff() 生成，那边改了措辞这里会红
+        src = (Path(__file__).resolve().parent.parent / "lead" / "th").read_text(encoding="utf-8")
+        ns = {}
+        exec(src[src.index("def kickoff("):src.index("def wake(")], ns)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "task.md"
+            f.write_text(HANDOFF, encoding="utf-8")
+            for again in ("", "字再大一点"):
+                q = ctxsvc.kickoff_query(ns["kickoff"]("石头短片返工", 7, str(f), HANDOFF, again))
+                self.assertIsNotNone(q)
+                self.assertIn("石头短片返工", q)
+                self.assertIn("第一帧要能当封面", q)
+                self.assertNotIn("th back", q)
+                self.assertNotIn("别的东西", q)
+
     def test_not_kickoff(self):
         self.assertIsNone(ctxsvc.kickoff_query("今天按钮颜色怎么定"))
         self.assertIsNone(ctxsvc.kickoff_query("先读交接 /nonexistent/x.md"))  # 交接文件不存在不算开工

@@ -203,6 +203,18 @@ class ThTest(unittest.TestCase):
         self.assertNotEqual(self.th("say", "999", "x").returncode, 0)
         self.assertNotEqual(self.th("say", str(nid)).returncode, 0)
 
+    def test_say_passes_a_user_reply_from_the_bridge_as_the_users_words(self):
+        # core/reply_task.go replyForwardPrefix：桥原样转来的用户回复不标成主角色的话
+        src = (HERE.parent.parent / "core" / "reply_task.go").read_text(encoding="utf-8")
+        prefix = src.split('const replyForwardPrefix = "', 1)[1].split('"', 1)[0]
+        p, r = self.give_one()
+        r = self.th("say", str(self.board()[0]["id"]), prefix + "验收改成不显示按钮")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        timer = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]][-1]
+        self.assertIn("--inject-if-busy", timer)
+        self.assertTrue(timer[timer.index("--prompt") + 1].endswith("\n" + prefix + "验收改成不显示按钮"))
+        self.assertIn("验收改成不显示按钮", p.read_text(encoding="utf-8"))
+
     def test_ask_sends_the_question_to_the_lead_and_frees_the_workspace(self):
         p, r = self.give_one()
         nid = self.board()[0]["id"]

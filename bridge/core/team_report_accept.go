@@ -245,110 +245,12 @@ func heldHeadlineText(name, hline string, unchecked bool) string {
 	return text
 }
 
-// leadAcceptPrompt is the lead's turn for a held report: the four parts as written, where the
-// handoff is, what the intent check said, and the two ways out.
 // waitAfter: how long a waiting task stays parked; 0 for a report that is not waiting outside.
 func waitAfter(waiting bool, after time.Duration) time.Duration {
 	if !waiting {
 		return 0
 	}
 	return after
-}
-
-// planAcceptQuestions: a report that hands back a plan or a list of fixes is the only review the plan
-// gets (user 12-05 「工作区返回的不是验收吗？这个也算是审核吧」), so its acceptor answers the three
-// questions a second look used to catch; other reports skip it.
-const planAcceptQuestions = "交回是方案或改法清单（不是做好的成品）时，放行前在 --verdict 里逐条答这三句，答不上或有一条没盖住就打回：" +
-	"①要解决的每个问题都盖住了没有，逐条对上；②有没有现成的做法或代码，是不是把现成的当新做；③这些问题上面有没有同一个更上游的原因，方案修的是不是它。" +
-	"不是方案的交回不用答。\n"
-
-// reportAddedJudge: the judge's per-item verdicts on the report's 「我加的」, written next to the handoff by
-// ws-up --report (contrib/lead/_added_judge.py report_block, <handoff>.added-judge.txt). #2443, user 12-07
-// 09:24 「你也知道为什么没有打回」: #2437's report narrowed who may call the bot and swapped its model in
-// 「我加的」, and nothing at handback or acceptance looked at that line.
-func reportAddedJudge(notes string) string {
-	if notes == "" || strings.Contains(notes, "://") {
-		return ""
-	}
-	if strings.HasPrefix(notes, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			notes = filepath.Join(home, notes[2:])
-		}
-	}
-	raw, err := os.ReadFile(strings.TrimSuffix(notes, filepath.Ext(notes)) + ".added-judge.txt")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(raw))
-}
-
-// shown: the product was already posted to the user marked 验收中 (team_report_show.go).
-// goal: the open long-running goal hid is a step of (#2475), nil if none; the pass line then tells the
-// lead to hand out its next step in the same turn (#2483).
-func leadAcceptPrompt(dataDir, wsLabel, bot, body string, hid int, notes, doubt, check, background string, waitFor time.Duration, shown bool, goal *teamTaskBoardItem) string {
-	var b strings.Builder
-	seen := "用户还没看到"
-	if shown {
-		seen = "成品已标「验收中」贴给用户看了，你的结论跟在后面"
-	}
-	fmt.Fprintf(&b, "%s 工作区 %s 的「%s」交回了 #%d 的 [report]。系统先交给你验收，四段汇报没有贴进本频道，%s。\n", leadAcceptMark, wsLabel, bot, hid, seen)
-	if notes != "" {
-		fmt.Fprintf(&b, "交接：%s\n", notes)
-	}
-	if background != "" {
-		b.WriteString("\n这件活的背景：\n" + background + "\n")
-	}
-	head, _ := team.ExitSplit(body)
-	b.WriteString("\n给用户的四段（原文）：\n" + head + "\n")
-	b.WriteString("\n全文：\n" + truncateRelayMore(dataDir, "workspace-report", body, chatLeadWakeLimit) + "\n")
-	if check != "" {
-		b.WriteString("\n系统核对没过（只给你看，用户看不到；按它判合格还是打回）：" + check + "\n")
-	}
-	if added := reportAddedJudge(notes); added != "" {
-		b.WriteString("\n判官对「我加的」逐条结论（交回时程序已判，缩小或改变用户原话的当场退回了，这里是放过的；只给你看）：\n" + added + "\n")
-	}
-	if doubt != "" {
-		b.WriteString("\n对题检查：有疑点——" + doubt + "\n" + doubtPassRule + "\n")
-	} else {
-		b.WriteString("\n对题检查：通过（只查了做的是不是用户点名的那件，不等于合格）。\n")
-	}
-	// 按任务号指明这件活：路径栏是交接文件还是 PR/分支/提交链接都认得出（#1371；#1350 只盖了 PR 链接、
-	// 不带 --notes 时本频道交出去好几件就认不出）。没有编号的旧记录才退回 --notes <交接文件>。
-	notesArg := ""
-	if hid > 0 {
-		notesArg = fmt.Sprintf(" --id %d", hid)
-	} else if notes != "" && !strings.Contains(notes, "://") {
-		notesArg = " --notes " + notes
-	}
-	if waitFor > 0 {
-		// progress on a task blocked outside: the work is not finished and does not need to be; the
-		// lead judges whether what it says is true (#1378: read as a final report, it was left unjudged)
-		fmt.Fprintf(&b, "\n这是中间进度：工作区写了「等外部」，活已暂停、工作区已放回，约 %d 分钟后系统自动交工作区接着做。"+
-			"只看它说的进度是不是属实，没做完不算不合格。\n"+
-			"- 属实：ws-pass%s --verdict \"逐条：哪条属实、证据是什么\"，系统照原文贴给用户，活不关、到点照常接着做。\n"+
-			"- 不属实或要现在接着做：ws-forward%s \"要补什么\"，汇报不贴，系统找空工作区接着做。\n"+
-			"改派、重新交接或关掉这件活，这份汇报自动撤销。%d 分钟内没定，这份中间进度不贴，等活做完的汇报再验。验收完回 NO_REPLY 或一句你怎么定的。\n",
-			int(waitFor/time.Minute), notesArg, notesArg, int(leadAcceptTimeout/time.Minute))
-		return b.String()
-	}
-	now := time.Now()
-	// #1888: #1885's lead spent 26 minutes on a 35-second clip (sprite-sheet json, rebuilt montages)
-	// and the report went out unchecked at minute 10. User 11-23: 「他看多少就验收多少，或者不用完全看完」.
-	// 12-01 user: 「验收的人只看一件事：成品合不合你的原话。」 Format, screenshots, CI and products on disk
-	// were checked when the workspace handed back (team_report_precheck.go, ReportPreflight).
-	fmt.Fprintf(&b, "\n格式、截图、CI、成品文件在不在，交回时程序已经查过，没过的当场退回工作区，到不了你这里。"+
-		"你只判一件事：成品合不合用户原话和交接里的验收。看多少判多少，但没看到的不能放行：到 %s 前定（现在 %s）。"+
-		"看随交回的附件就够（视频抽一张帧拼图），不翻工作区的中间产物、不自己重做。结论里写「没看完」「没过关」「等谁定」，系统会拒绝放行。\n"+
-		planAcceptQuestions+
-		"二选一：\n"+
-		"- 合格：ws-pass%s --verdict \"逐条：用户原话哪条做到、证据是什么\"，系统贴出汇报原文和附件（已贴过的不重贴；另带附件放行时这份文字一并放行，不用再跑一次）。"+
-		"只提到旧视频、本活不交视频加 --no-video；范围外没验的写进 --unverified \"<说明>\"。\n"+
-		"- 不合格：ws-forward%s \"打回：引用没做到的那句用户原话或验收标准，再写要补什么\"，活回工作区返工。引不出原话或验收标准的，不能打回。"+
-		"要用户定就先 bothouse send --ask-user，不能写「等谁定」就放行。\n"+
-		"%d 分钟内两样都没做，系统照原文贴出并注明「%s」。\n",
-		now.Add(5*time.Minute).Format("15:04"), now.Format("15:04"), notesArg, notesArg, int(leadAcceptTimeout/time.Minute), leadUncheckedMark)
-	b.WriteString(passNextLine(hid, goal))
-	return b.String()
 }
 
 // reportHeldForLead: board item hid has a report held for the lead of platform that is neither
@@ -849,24 +751,6 @@ func chatDoneText(name, full string, unchecked, waiting bool) string {
 		out += "\n" + r
 	}
 	return out
-}
-
-// passNextLine: what the lead does after ws-pass (#2483, 彩虹猫 12-07 15:52, user 15:55 「可以，做，快一点」):
-// it used to end 「放行后回 NO_REPLY」, so a multi-step job stopped after a middle step until the user
-// asked again. Now the same turn hands out the next step: a goal's next step, or the next step the
-// report itself names within the user's words. Only with neither does the turn end silent.
-func passNextLine(hid int, goal *teamTaskBoardItem) string {
-	var b strings.Builder
-	b.WriteString("放行后这一轮接着派下一棒，不停在放行：")
-	if goal != nil {
-		fmt.Fprintf(&b, "这件是长程目标 #%d【%s】的一步，目标原话：%s\n按目标原话挑下一项，ws-handoff 交活带 --goal %d，不问用户、不等用户说做；"+
-			"目标原话说到的都做到了就 board done %d 0 并在频道说一句目标收了。",
-			goal.ID, teamTaskBoardShort(*goal), truncateRunes(goal.What, 300), goal.ID, goal.ID)
-	} else {
-		fmt.Fprintf(&b, "交回里写了还要接着做的下一步、且在用户原话范围内，就 ws-handoff --follow %d 派出去，不问用户、不等用户说做；没写下一步才回 NO_REPLY。", hid)
-	}
-	b.WriteString("撤不回、花钱、换方向的先问用户。另外只有你查到汇报里没写的事（对不上、没上线、要用户动手）才说，最多两句。\n")
-	return b.String()
 }
 
 // goalOfStep: the open goal on the board whose steps include hid (board.py goal_of_step), nil if none.
