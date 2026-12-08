@@ -493,7 +493,8 @@ class T(unittest.TestCase):
             self.assertEqual(got[0], (main / "notes/port.md").as_posix())
             self.assertTrue(1 < len(got) <= 1 + ctxsvc.TOP_PAGES)
             self.assertTrue(all(p.startswith(wa.as_posix()) for p in got[1:]))
-            self.assertEqual(sum(len(w["rows"]) for w in out), ctxsvc.TURN_ROWS, "一轮最多推 TURN_ROWS 条")
+            n = sum(len(w["rows"]) for w in out)  # #2564：不够格不补满，所以只卡上限，不要求推满
+            self.assertTrue(1 <= n <= ctxsvc.TURN_ROWS, "一轮最多推 TURN_ROWS 条")
 
     @patch.object(ctxsvc, "PUSH_EVERY_TURN", True)  # 测的是每轮推时的去重（GATE_PUSH_EVERY_TURN=1）
     def test_turn_cap_and_no_heading(self):

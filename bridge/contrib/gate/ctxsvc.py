@@ -886,8 +886,9 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
                 rejected.append(h)
         if len(keep) >= enough:
             break
-    if len(keep) < TURN_ROWS:  # #2547：判相关的行不够五条时，用判掉的行按原顺序补满，别只推一两条
-        keep += [h for h in rejected if (h[0], h[1]) not in {(x[0], x[1]) for x in keep}][:TURN_ROWS - len(keep)]
+    # #2564：判相关的行不够五条就少推，不拿判掉的行补满。12-08 同一批真人 11 轮盲判：补满时无关 22/54，
+    # 不补 6/45，每轮有用的条数 2.73 → 3.45；241 题 228 → 222（6 题答案行被判官误杀后推空，另行修判官）。
+    # #2547 的旧写法：if len(keep) < TURN_ROWS: keep += [判掉的行里不重复的][:TURN_ROWS - len(keep)]
     # 留下的行按重排分排先后（同分照原顺序）：关键词排第 13 的行重排判得最对题，也该排第一（11-30 查「h3 生视频」：
     # 最对题的 h3-video-sana.md:47 重排 0.969，按关键词顺序推不到第一）。只有词法判的（重排没答）照原顺序。
     q = (topic or need)[:RERANK_Q]
