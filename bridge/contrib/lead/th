@@ -1,20 +1,12 @@
 #!/usr/bin/env python3
 """th：派活、交回、验收。一份任务文件（用户原话、验收标准）→ 工作区只认这份文件 → 交回一份 → 主角色对着验收标准验一次。
 
-  th give --notes <任务文件> [--goal <目标编号>] [--short <活名>] [--model <id>] "<一句话任务>"   主角色派活
-      聊天频道里的原话和讨论自动附在任务文件末尾；--model 指定工作区做这件活用的模型
-  th goal [--short <名>] "<用户原话>"                                            上一条长程目标，回编号
-  th back --id <编号> --file <交回文件>（- 读标准输入）                           工作区交回
-  th ok <编号> "<逐条：哪条过了、证据是什么>"                                    主角色放行，交回贴给用户
-  th no <编号> "<哪条没过、要补什么>"                                            主角色打回，活回工作区返工
-  th again <编号> "<要补的话>"                                                   停下的活（暂停、等答复）或已收口的活，带着这句话重新交给工作区（同一份任务文件，归属跟着旧活）
-  th say <编号> "<话>"                                                           主角色给还在做的工作区补一句话
-  th ask --id <编号> --file <问题文件>（- 读标准输入）                           工作区卡住要人定：问主角色，工作区让出；答复用 th again 带回
+各子命令的用法只写在下面的 USAGE 表里：不带参数跑 th 打印的总用法、各子命令参数不对时报的那一行，都从它取。
 
 任务文件要有两节标题：用户原话、验收标准（几级标题都行）。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
 （core/team_report_precheck.go），其余交给主角色验收那一次（core/team_thin.go）。
 """
-import json, os, re, shutil, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -28,9 +20,48 @@ import _model  # noqa: E402  指定工作区模型（_model.py，ws-handoff 同�
 NEED = ("用户原话", "验收标准")
 BUSY_ERRS = ("is still running there", "belongs to another chat channel")
 
+# 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
+USAGE = {
+    "give": ('th give --notes <任务文件> [--goal <目标编号>] [--short <活名>] [--model <id>] "<一句话任务>"',
+             "主角色派活\n聊天频道里的原话和讨论自动附在任务文件末尾；--model 指定工作区做这件活用的模型"),
+    "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
+    "back": ("th back --id <编号> --file <交回文件>（- 读标准输入）", "工作区交回"),
+    "ok": ('th ok <编号> "<逐条：哪条过了、证据是什么>" [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]',
+           "主角色放行，交回贴给用户"),
+    "no": ('th no <编号> "<哪条没过、要补什么>"', "主角色打回，活回工作区返工"),
+    "again": ('th again <编号> "<要补的话>"',
+              "停下的活（暂停、等答复）或已收口的活，带着这句话重新交给工作区（同一份任务文件，归属跟着旧活）"),
+    "say": ('th say <编号> "<话>"', "主角色给还在做的工作区补一句话"),
+    "ask": ("th ask --id <编号> --file <问题文件>（- 读标准输入）",
+            "工作区卡住要人定：问主角色，工作区让出；答复用 th again 带回"),
+}
+USAGE_COL = 81  # 总用法里说明起始的显示列（全角字算两格）
+
 
 def die(msg):
     sys.exit("th: " + msg)
+
+
+def bad_args(cmd):
+    die("用法：" + USAGE[cmd][0])
+
+
+def overview():
+    """总用法：文件头说明的首尾两段，中间夹 USAGE 表的每一行。"""
+    head, _, tail = __doc__.strip("\n").partition("\n\n")
+    tail = tail.partition("\n\n")[2]
+    rows = []
+    for use, note in USAGE.values():
+        first, *more = note.split("\n")
+        width = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in use) + 2
+        rows.append("  " + use + " " * max(3, USAGE_COL - width) + first)
+        rows += ["      " + m for m in more]
+    return head + "\n\n" + "\n".join(rows) + "\n\n" + tail + "\n"
+
+
+def read_input(f):
+    """--file 的内容：- 读标准输入，否则读文件。"""
+    return (sys.stdin.read() if f == "-" else Path(f).expanduser().read_text(encoding="utf-8")).strip()
 
 
 def cc():
@@ -148,7 +179,7 @@ def give(argv):
     goal, argv = opt(argv, "--goal")
     short, argv = opt(argv, "--short")
     if not path or len(argv) != 1 or not argv[0].strip():
-        die('用法：th give --notes <任务文件> [--goal <目标编号>] [--short <活名>] [--model <id>] "<一句话任务>"')
+        bad_args("give")
     task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
     read_task(path)
     chat, project = here_chat(), _team.project()
@@ -187,7 +218,7 @@ def give(argv):
 def goal(argv):
     short, argv = opt(argv, "--short")
     if len(argv) != 1 or not argv[0].strip():
-        die('用法：th goal [--short <名>] "<用户原话>"')
+        bad_args("goal")
     said = argv[0].strip()
     gid = board.add_goal("长程目标：" + said, ("目标·" + (short or board.short_of(said)))[:board.SHORT_RUNES], chat=here_chat())
     print(f"th: 长程目标 #{gid}。派每一步：th give --goal {gid} --notes <任务文件> \"<这一步>\"")
@@ -197,8 +228,8 @@ def back(argv):
     nid, argv = opt(argv, "--id")
     f, argv = opt(argv, "--file")
     if not nid or not nid.isdigit() or not f or argv:
-        die("用法：th back --id <编号> --file <交回文件>（- 读标准输入）")
-    text = (sys.stdin.read() if f == "-" else Path(f).expanduser().read_text(encoding="utf-8")).strip()
+        bad_args("back")
+    text = read_input(f)
     if not text:
         die("交回是空的")
     if not re.match(rf"#{nid}\b", text):
@@ -215,7 +246,7 @@ def back(argv):
 
 def ok(argv):
     if len(argv) < 2 or not argv[0].isdigit() or not argv[1].strip() or (len(argv) > 2 and not argv[2].startswith("--")):
-        die('用法：th ok <编号> "<逐条：哪条过了、证据是什么>" [--scope-checked] [--no-video] [--unverified "<范围外没验的>"]')
+        bad_args("ok")
     r = run([cc(), "report", "pass", "--id", argv[0], "--verdict", argv[1], *argv[2:]], timeout=120)
     if r.returncode != 0:
         die(f"#{argv[0]} 没放行：{r.stderr.strip() or r.stdout.strip()}")
@@ -273,7 +304,7 @@ def redo(nid, head, why):
 
 def no(argv):
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
-        die('用法：th no <编号> "<哪条没过、要补什么>"')
+        bad_args("no")
     nid, why = int(argv[0]), argv[1].strip()
     r = run([cc(), "report", "reject", "--id", str(nid), "--reason", why], timeout=120)
     if r.returncode != 0:  # 没有挂着的汇报（超时已照原文贴出）：返工照做
@@ -285,14 +316,14 @@ def no(argv):
 
 def again(argv):
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
-        die('用法：th again <编号> "<要补的话>"')
+        bad_args("again")
     name, nid = redo(int(argv[0]), "接着做", argv[1].strip())
     print(f"th: #{nid} 已重新交给{name}" + (f"（接着已收口的 #{argv[0]}，同一份任务文件）" if str(nid) != argv[0] else "") + "。本轮到此结束。")
 
 
 def say(argv):
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
-        die('用法：th say <编号> "<话>"')
+        bad_args("say")
     nid, said = int(argv[0]), argv[1].strip()
     it = next((i for i in board.items() if i.get("id") == nid), None)
     if not it:
@@ -318,8 +349,8 @@ def ask(argv):
     nid, argv = opt(argv, "--id")
     f, argv = opt(argv, "--file")
     if not nid or not nid.isdigit() or not f or argv:
-        die("用法：th ask --id <编号> --file <问题文件>（- 读标准输入）")
-    text = (sys.stdin.read() if f == "-" else Path(f).expanduser().read_text(encoding="utf-8")).strip()
+        bad_args("ask")
+    text = read_input(f)
     if not text:
         die("问题是空的")
     nid = int(nid)
@@ -352,5 +383,5 @@ CMDS = {"give": give, "goal": goal, "back": back, "ok": ok, "no": no, "again": a
 
 if __name__ == "__main__":
     if len(sys.argv) < 2 or sys.argv[1] not in CMDS:
-        sys.exit(__doc__)
+        sys.exit(overview())
     CMDS[sys.argv[1]](sys.argv[2:])
