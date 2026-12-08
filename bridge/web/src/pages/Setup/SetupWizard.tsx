@@ -172,6 +172,10 @@ export default function SetupWizard() {
       if (!platformParam && !readDSHDraft()) setPlatform('here');
     }).catch(() => {}); // not offered: the platforms alone, as before
   }, [addMode, platformParam]);
+  // the first screen of a fresh install is only the choice (no welcome, steps or nav): it fits the desktop window
+  const choosing = here && step === 0;
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { const page = rootRef.current?.closest('main'); if (page) page.scrollTop = 0; }, [step, here]); // a new step starts at its top
   const openHere = async () => {
     setHereBusy(true); setHereError('');
     try {
@@ -657,8 +661,8 @@ export default function SetupWizard() {
   const platformChoice = (
     <>
       {here ? <>
-        <h2 className="text-center text-xl font-bold text-gray-900 dark:text-white">{T.hereQ}</h2>
-        <button type="button" className="setup-here" aria-pressed={picked === 'here'} disabled={hereBusy} data-testid="platform-here" onClick={() => { setPlatform('here'); void openHere(); }}>
+        <h1 className="pb-2 text-center text-2xl font-bold text-gray-900 dark:text-white">{T.hereQ}</h1>
+        <button type="button" autoFocus className="setup-here" aria-pressed={picked === 'here'} disabled={hereBusy} data-testid="platform-here" onClick={() => { setPlatform('here'); void openHere(); }}>
           <span className="setup-home" aria-hidden="true"><MessagesSquare size={34} strokeWidth={1.6} /></span>
           <strong>{T.hereTitle}</strong>
           <span className="setup-here-desc">{T.hereDesc}</span>
@@ -682,8 +686,8 @@ export default function SetupWizard() {
   );
 
   return (
-    <div className="setup-wizard animate-fade-in space-y-6 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
-      <div className="setup-welcome">
+    <div ref={rootRef} className="setup-wizard animate-fade-in space-y-6 w-full max-w-4xl mx-auto" data-testid="setup-wizard">
+      {!choosing && <div className="setup-welcome">
         <span className="setup-home" aria-hidden="true"><House size={26} strokeWidth={1.7} /></span>
         <p className="setup-eyebrow">{T.welcomeEyebrow}</p>
         <h1>{addPlatformMode ? T.addPlatformTitle : addMode ? (zh ? '添加角色 / 模型' : 'Add a role / model') : T.welcomeTitle}</h1>
@@ -704,12 +708,12 @@ export default function SetupWizard() {
             </span>
           ))}
         </div>
-      </div>
-      <div className="flex items-start justify-between gap-4">
+      </div>}
+      {!choosing && <div className="flex items-start justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-gray-900 dark:text-white">{T.title}</h2>
-          <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="setup-subtitle">{picked === 'dsh' ? (zh ? '检测 dsh → 安装插件 → 打开 DSH 网页。角色、CLI 和人设在 DSH 页面上配置。' : 'Detect dsh → install plugins → open DSH web. Configure roles, CLIs and personas in DSH.') : picked === 'here' ? T.hereTitle : visibleSteps.map(s => T.steps[s]).join(' → ')}</p>
-          {picked !== 'dsh' && picked !== 'here' && roles.some((r) => !keptLang(r)) && (
+          <p className="text-sm text-gray-500 dark:text-gray-400" data-testid="setup-subtitle">{picked === 'dsh' ? (zh ? '检测 dsh → 安装插件 → 打开 DSH 网页。角色、CLI 和人设在 DSH 页面上配置。' : 'Detect dsh → install plugins → open DSH web. Configure roles, CLIs and personas in DSH.') : visibleSteps.map(s => T.steps[s]).join(' → ')}</p>
+          {picked !== 'dsh' && roles.some((r) => !keptLang(r)) && (
             <p className="text-sm text-gray-700 dark:text-gray-300 mt-1" data-testid="reply-lang-line">{T.replyLangLine}<b>{langLabel(lang)}</b><span className="text-xs text-gray-500">{T.replyLangHow}</span></p>
           )}
           {keptRoles.length > 0 && (
@@ -719,16 +723,16 @@ export default function SetupWizard() {
           )}
         </div>
         <Link to="/projects?manual=1" className="text-xs text-gray-400 hover:text-accent whitespace-nowrap">{T.manualOther}</Link>
-      </div>
+      </div>}
 
       {/* stepper */}
-      <div className="setup-steps flex flex-wrap gap-1.5" aria-label={T.title}>
-        {(picked === 'dsh' || picked === 'here' ? [0] : visibleSteps).map((s, i) => (
+      {!choosing && <div className="setup-steps flex flex-wrap gap-1.5" aria-label={T.title}>
+        {(picked === 'dsh' ? [0] : visibleSteps).map((s, i) => (
           <span key={s} aria-current={s === step ? 'step' : undefined} className={`px-2.5 py-1 rounded-full text-xs ${s === step ? 'bg-accent text-white dark:text-black yellow:text-gray-900' : i < pos ? 'bg-accent/15 text-accent' : 'bg-gray-100 dark:bg-white/[0.06] text-gray-500 yellow:bg-white yellow:ring-1 yellow:ring-inset yellow:ring-gray-200'}`}>
             {i + 1}. {T.steps[s]}
           </span>
         ))}
-      </div>
+      </div>}
 
       <Card className="setup-card space-y-6 text-gray-800 dark:text-gray-200">
         {/* 0 platform */}
@@ -1355,13 +1359,13 @@ export default function SetupWizard() {
         )}
 
         {/* nav */}
-        <div className="flex justify-between pt-2 border-t border-gray-100 dark:border-gray-800">
+        {!choosing && <div className="flex justify-between pt-2 border-t border-gray-100 dark:border-gray-800">
           <Button variant="secondary" onClick={() => go(-1)} disabled={pos === 0 || !!result?.ok || !!result?.saved} data-testid="back">{T.back}</Button>
           {step === 5 && existingJev && <Button variant="danger" size="sm" data-testid="jev-remove" onClick={() => jevNext('remove')}>{T.jevRemove}</Button>}
           {step === 5 && jevTest.usable !== false && <Button variant="ghost" data-testid="jev-skip-nav" onClick={() => jevNext('skip')}>{T.jevSkip}</Button>}
-          {step < 6 && <Button onClick={() => (step === 5 ? jevNext() : picked === 'here' ? void openHere() : go(1))} disabled={!stepOK[step] || hereBusy} data-testid="next">{T.next}</Button>}
+          {step < 6 && <Button onClick={() => (step === 5 ? jevNext() : go(1))} disabled={!stepOK[step]} data-testid="next">{T.next}</Button>}
           {step === 6 && !result?.ok && !result?.saved && <Button onClick={save} disabled={saving || (platform === 'discord' && !allowFromValue.trim())} data-testid="save">{saving ? T.saving : T.save}</Button>}
-        </div>
+        </div>}
       </Card>
     </div>
   );

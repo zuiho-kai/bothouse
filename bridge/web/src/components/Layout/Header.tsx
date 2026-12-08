@@ -51,7 +51,7 @@ function useDismiss(open: boolean, close: () => void) {
 export default function Header() {
   const { t, i18n } = useTranslation();
   const { theme, resolved, setTheme } = useThemeStore();
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const isSetup = pathname === '/setup';
   const current = navItemFor(pathname);
   const pageKey = navKeyFor(pathname);
@@ -105,7 +105,7 @@ export default function Header() {
       </NavLink>
 
       {isSetup ? (
-        <span className="mr-auto truncate text-sm font-medium text-ink">{t('nav.addRole')}</span>
+        <span className="mr-auto truncate text-sm font-medium text-ink">{new URLSearchParams(search).get('add') === '1' ? t('nav.addRole') : T.title}</span>
       ) : (
         <>
           {/* Phone: the page name; the tabs live in the bottom bar */}
