@@ -117,8 +117,14 @@ func (w *handoffWatch) openHandoffSince(it teamTaskBoardItem) (time.Time, bool) 
 // workspaceLastStep: the latest tool step a turn of workspace key recorded at or after since
 // (turn journal LastStep, "<tool> <input>"); "" when none yet.
 func (w *handoffWatch) workspaceLastStep(key string, since time.Time) string {
-	var best string
-	var bestAt time.Time
+	step, _ := w.workspaceLastStepAt(key, since)
+	return step
+}
+
+// workspaceLastStepAt is workspaceLastStep with when that turn last moved; a turn still running in
+// a retiring process counts (team_watch_peer.go).
+func (w *handoffWatch) workspaceLastStepAt(key string, since time.Time) (best string, bestAt time.Time) {
+	_, turns := w.peerTurns(key)
 	for _, x := range w.engines() {
 		if x == nil {
 			continue
@@ -128,16 +134,19 @@ func (w *handoffWatch) workspaceLastStep(key string, since time.Time) string {
 			continue
 		}
 		for _, en := range j.List() {
-			if en.LastStep == "" || en.ProgressAt.Before(since) || !en.ProgressAt.After(bestAt) {
-				continue
-			}
-			if _, ok := interactiveSessionInWorkspace(en.InteractiveKey, key); !ok {
-				continue
-			}
-			best, bestAt = en.LastStep, en.ProgressAt
+			turns = append(turns, en)
 		}
 	}
-	return best
+	for _, en := range turns {
+		if en.LastStep == "" || en.ProgressAt.Before(since) || !en.ProgressAt.After(bestAt) {
+			continue
+		}
+		if _, ok := interactiveSessionInWorkspace(en.InteractiveKey, key); !ok {
+			continue
+		}
+		best, bestAt = en.LastStep, en.ProgressAt
+	}
+	return best, bestAt
 }
 
 // workspaceLastEvent: the newest agent event of any session of workspace key (zero: none).

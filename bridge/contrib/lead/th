@@ -315,6 +315,10 @@ def ok(argv):
 
 
 def working(it):
+    # 桥把活停了、工作区放回了（看门暂停），板上这条可能还写着在做：以桥记的状态为准
+    state = ((board.workspace_state().get("tasks") or {}).get(str(it.get("id"))) or {}).get("state")
+    if state and state not in ("dispatched", "working"):
+        return False
     return bool(it.get("ws")) and not (it.get("paused") or it.get("backlog") or it.get("returned_at") or it.get("review_rejected"))
 
 

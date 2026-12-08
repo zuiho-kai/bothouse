@@ -38,11 +38,9 @@ func (w *handoffWatch) postChatProgress(p Platform, key string, h TeamHandoff, p
 	}
 	text, at, stuck := w.workspaceNews(key, h, since, now)
 	if text == "" {
-		// #2524 修法第 5 条: nothing real happened in this window (no background command, no task
-		// post, no branch push); the turn's own last words are not read any more (#2503 19:2x 用户
-		// 「你这个毫无任何价值」 on lines that could only say 「工作区还没说话」).
-		slog.Info("team watch: chat progress skipped, nothing real", "workspace", key, "board", h.Board)
-		return
+		// No words, branch push or bgrun in this window, yet the check renewed it: it is at work. Saying
+		// nothing here left the chat without a message for up to 50 minutes (12-08 #2582, 12-09 #2594).
+		text, at = w.workingNews(key, h, background, since)
 	}
 	on := w.e.progressOn.Load() // held and posted lines are tracked apart (progressNewWords)
 	if !progressNewWords(w.e.dataDir, h.Board, on, progressWordsKey(text)) {
@@ -142,7 +140,7 @@ const progressSaidMaxAge = 30 * time.Minute
 // none older than progressSaidMaxAge); when a background command is live, 「后台在跑 <name>（已跑 N
 // 分钟）」 follows them, or stands alone when the workspace has no words — the raw last log line is
 // never shown (12-07: 「日志末行：[chrome_driver +5.1m] DevEnv id=…」). stuck: the 卡在哪 of a
-// command whose output stopped. "" text when there is nothing: the line is then not posted.
+// command whose output stopped. "" text when there is nothing (postChatProgress then says what it is busy with, workingNews).
 func (w *handoffWatch) workspaceNews(key string, h TeamHandoff, since, now time.Time) (text string, at time.Time, stuck string) {
 	for _, e := range w.engines() {
 		if e == nil {
@@ -373,7 +371,7 @@ var progressLastMu sync.Mutex
 
 // progressNewWords: text differs from the words last said for board (kept in
 // <data dir>/team-watch-progress-last.json, shared by the role engines and by the old and new
-// process of a restart); records text when it does.
+// process of a restart); records text when it does. The same words are held once, not twice running.
 // on: posts are going out; while off the held lines are tracked apart, so turning on does not
 // swallow the first real post.
 func progressNewWords(dataDir string, board int, on bool, text string) bool {
@@ -391,14 +389,16 @@ func progressNewWords(dataDir string, board int, on bool, text string) bool {
 	if !on {
 		k = "off:" + k
 	}
-	if m[k] == text {
-		return false
+	same := m[k] == text
+	if same {
+		delete(m, k) // held once: the next check posts even the same words, so the chat is never silent for two
+	} else {
+		m[k] = text
 	}
-	m[k] = text
 	if data, err := json.Marshal(m); err == nil {
 		if err := AtomicWriteFile(path, data, 0o600); err != nil {
 			slog.Debug("team watch: progress words not saved", "path", path, "error", err)
 		}
 	}
-	return true
+	return !same
 }

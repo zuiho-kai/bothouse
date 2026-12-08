@@ -153,6 +153,8 @@ type teamTaskBoardItem struct {
 	// wsEnded: WS has stopped working on the item's handoff (finished or paused there,
 	// TeamHandoffEnded); the item waits for the lead (board done / resume) and is not live work.
 	wsEnded bool
+	// wsParkedByWatch: wsEnded because the ten-minute watch nudged it, resumed it and then paused it.
+	wsParkedByWatch bool
 	// wsStuckWhy: watchdog/retry-exhaustion stuck reason from an open TeamHandoff; "" = none.
 	wsStuckWhy string
 	// idleByChat: chat key → sorted idle workspace names in that chat's pool.
@@ -450,6 +452,7 @@ func (p teamTaskBoardPlacer) place(it *teamTaskBoardItem) {
 			if h, ok := p.handoffOf(it.WS, chat, bound); ok && teamHandoffBelongsToItem(h, *it, bound) {
 				if !teamHandoffOpen(h) {
 					it.wsEnded = true
+					it.wsParkedByWatch = !h.Parked.IsZero() && h.Nudged && h.AutoResumed
 				} else {
 					it.wsStuckWhy = teamHandoffStuckReason(h, it.ProgressAt)
 				}
@@ -873,6 +876,13 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 		return teamTaskWaiting, teamTaskBoardReason(it.Status)
 	case it.wsEnded:
 		// Releasing an execution workspace is not acceptance of its still-open board item.
+		if it.wsParkedByWatch {
+			why := "催过、重启过还是没动静，看门把它暂停了"
+			if s := strings.TrimSpace(it.Status); s != "" && s != boardHandedOff && !strings.Contains(s, "{") {
+				why += "；停前" + s
+			}
+			return teamTaskPaused, why
+		}
 		return teamTaskPaused, "工作区已释放，任务暂停"
 	case it.wsStuckWhy != "":
 		return teamTaskStuck, it.wsStuckWhy
