@@ -33,6 +33,9 @@ def op(**kw):
 class ProposeReview(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(dir=ROOT))
+        state = patch.object(I, "STATE", self.root.parent / (self.root.name + "-state.sqlite"))  # model skips per test
+        state.start()
+        self.addCleanup(state.stop)
         (self.root / "tooling").mkdir()
         (self.root / "MEMORY.md").write_text("# Wiki\n- [工具](tooling/README.md) — 配置\n")
         (self.root / "tooling/README.md").write_text("# 工具\n- [配置](a.md) — 配置\n")
