@@ -16,9 +16,6 @@ export function injectedFor(channels: ReturnType<typeof createChannelSource>, op
     selectRoom: channels.actions.selectRoom,
     send: channels.actions.send,
     uploadAttachment: channels.actions.uploadAttachment,
-    reviewTask: channels.actions.reviewTask,
-    terminateTask: channels.actions.terminateTask,
-    // #1662: no 转任务 here: the task board is the bridge's now, the channel host has no task API.
     openDm: channels.actions.openDm,
     closeDm: channels.actions.closeDm,
     deleteWorkspace: channels.actions.deleteWorkspace,
