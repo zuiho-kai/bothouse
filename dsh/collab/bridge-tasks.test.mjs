@@ -25,6 +25,23 @@ test('#2404 board times: MM-DD HH:MM is this year, a future date is last year', 
   assert.equal(boardTime(undefined, NOW), null);
 });
 
+test('board times preserve moments recorded in RFC 3339', () => {
+  const pausedAt = Date.UTC(2026, 11, 5, 3, 0, 37) / 1000;
+  assert.equal(boardTime('2026-12-05T03:00:37.192089+00:00', NOW), pausedAt);
+  assert.equal(boardTime('2026-12-05T03:00:37Z', NOW), pausedAt);
+  assert.equal(boardTime('2026-12-05T11:00:37+08:00', NOW), pausedAt);
+});
+
+test('chatTasks uses the recorded pause time for a parked item without a start time', () => {
+  const [task] = chatTasks([
+    { id: 1, state: 'paused', chats: ['cloud_web:room-3'], paused_at: '2026-12-05T03:00:37.192089+00:00' },
+  ], { chatId: 3, chatOf, members }, NOW);
+  const pausedAt = Date.UTC(2026, 11, 5, 3, 0, 37) / 1000;
+  assert.equal(task.paused_at, pausedAt);
+  assert.equal(task.created_at, pausedAt);
+  assert.equal(task.updated_at, pausedAt);
+});
+
 test('#2404 chatTasks keeps this channel and its workspaces, maps states and members', () => {
   const items = [
     { id: 1, name: '登录', what: '修登录', state: 'running', who: '龙娘', dispatcher: 'maomao', chats: ['cloud_web:room-3'], at: '12-05 10:00', next_ts: 1800000000 },
