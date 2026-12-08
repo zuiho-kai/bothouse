@@ -32,6 +32,9 @@ type SendOptions struct {
 	// ReplyBoard: the board item the message is for; each posted message id is recorded with it
 	// (team_reply_tasks.json), so a user's reply to it is known to be about that task (#2010).
 	ReplyBoard int
+	// Notice: the message is a bridge notice (markSystemNotice), not a reply; a chat with a log
+	// channel (Discord aux_channels) gets it there.
+	Notice bool
 }
 
 func (e *Engine) SendToSessionWithAttachments(sessionKey, message string, images []ImageAttachment, files []FileAttachment, atUsers []string, atAll bool) error {
@@ -61,6 +64,9 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 		return fmt.Errorf("no active session found (key=%q)", sessionKey)
 	}
 	replyCtx = e.recordReplyTask(p, replyCtx, opts.ReplyBoard)
+	if opts.Notice {
+		replyCtx = markSystemNotice(p, replyCtx)
+	}
 	postedIn := teamChatKey(target.sessionKey)
 
 	if message == "" && len(images) == 0 && len(files) == 0 {

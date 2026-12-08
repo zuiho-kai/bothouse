@@ -66,7 +66,7 @@ func (w *handoffWatch) sendProgress(p Platform, h TeamHandoff, msg string) error
 		slog.Info("team watch: chat progress held", "board", h.Board, "chat", owner, "why", why, "text", msg)
 		return nil
 	}
-	if err := w.send(p, owner, msg); err != nil {
+	if err := w.sendNotice(p, owner, msg); err != nil {
 		return err
 	}
 	slog.Info("team watch: chat progress posted", "board", h.Board, "chat", owner, "text", msg)

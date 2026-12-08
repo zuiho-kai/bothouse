@@ -15,7 +15,9 @@ import (
 //   - the progress card and the sub-agent table (SendPreviewStart with a
 //     progress-card / sub-task-table payload, then the edits on that message),
 //   - cc-connect's own notices the engine marks with core.SystemNoticeMarker
-//     (♻️ new session, ⏰ cron/timer start, ⏳ capacity cooldown).
+//     (♻️ new session, ⏰ cron/timer start, ⏳ capacity cooldown; since 12-08 also
+//     the 📬 report card of `report pass` with its attachments, the ⏳ #N workspace
+//     progress line and the 🔁 restart/resume lines — 「需要人看」 stop lines stay).
 // The agent's replies, the streamed text preview, cron/timer results, errors
 // and command replies stay in the main channel. Channels not in the table are
 // untouched.
@@ -107,7 +109,8 @@ func (p *Platform) redirectNotice(rc replyContext) replyContext {
 	if !ok {
 		return rc
 	}
-	return replyContext{channelID: aux, notice: true}
+	// recordSent goes along: a reply to a 📬 card in the log channel still finds its task (reply_task.go).
+	return replyContext{channelID: aux, notice: true, recordSent: rc.recordSent}
 }
 
 // MarkSystemNotice implements core.SystemNoticeMarker.

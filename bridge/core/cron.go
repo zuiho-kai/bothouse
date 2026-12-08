@@ -464,6 +464,12 @@ type CronScheduler struct {
 
 	eventMu      sync.Mutex
 	eventRunning map[string]bool // event job ID → a run it started is still going (cron_event.go)
+
+	// failNoticeMu guards failNoticed: job ID → the failure notice text last posted for it.
+	// The same failure is posted once; a success clears it (in memory only: after a
+	// restart the next failure is posted again).
+	failNoticeMu sync.Mutex
+	failNoticed  map[string]string
 }
 
 func NewCronScheduler(store *CronStore) *CronScheduler {
@@ -475,6 +481,7 @@ func NewCronScheduler(store *CronStore) *CronScheduler {
 		stopCh:  make(chan struct{}),
 
 		eventRunning: make(map[string]bool),
+		failNoticed:  make(map[string]string),
 	}
 }
 
@@ -796,6 +803,7 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 		wakeOnCronFailure(engine, job, err, streak)
 	} else {
 		runLog("cron: job completed", "id", job.ID, "manual", manual)
+		cs.clearFailureNotice(job.ID)
 	}
 }
 
@@ -1051,6 +1059,30 @@ func padZero(s string) string {
 	return s
 }
 
+// firstFailureNotice records text as the failure notice for jobID and reports
+// whether it differs from the one already posted (11-26: one job timing out
+// every few minutes posted 36 identical notices in a day).
+func (cs *CronScheduler) firstFailureNotice(jobID, text string) bool {
+	cs.failNoticeMu.Lock()
+	defer cs.failNoticeMu.Unlock()
+	if cs.failNoticed == nil {
+		cs.failNoticed = make(map[string]string)
+	}
+	if prev, ok := cs.failNoticed[jobID]; ok && prev == text {
+		return false
+	}
+	cs.failNoticed[jobID] = text
+	return true
+}
+
+// clearFailureNotice forgets jobID's posted failure after a successful run, so
+// the next failure is posted again.
+func (cs *CronScheduler) clearFailureNotice(jobID string) {
+	cs.failNoticeMu.Lock()
+	delete(cs.failNoticed, jobID)
+	cs.failNoticeMu.Unlock()
+}
+
 // notifyFailure tells the job's chat that it failed (maomao fork: failures used to
 // be log-only, so a missed daily digest went unnoticed). Uses the job's own
 // engine, or any engine whose platform can reach the session when the project
@@ -1065,6 +1097,10 @@ func (cs *CronScheduler) notifyFailure(job *CronJob, err error) {
 	}
 	// 600: room for the output tail a failed shell job carries (shellExitError), not just "exit code 1".
 	text := fmt.Sprintf("⚠️ 定时任务「%s」失败：%s", name, truncateStr(err.Error(), 600))
+	if !cs.firstFailureNotice(job.ID, text) {
+		slog.Info("cron: same failure already posted, not posting again until the job succeeds", "job", job.ID)
+		return
+	}
 	cs.mu.RLock()
 	engines := make([]*Engine, 0, len(cs.engines)+1)
 	if e, ok := cs.engines[job.Project]; ok {
