@@ -196,7 +196,7 @@ func (e *Engine) recordQuota(until time.Time, session string) {
 }
 
 // gateIsOurs: the gate on gateAddr serves dataDir (so it can be reused).
-func gateIsOurs(dataDir string) bool { return sameDir(gateWhoami(), dataDir) }
+func gateIsOurs(dataDir string) bool { return sameDir(gateWhoami(localGateAddr()), dataDir) }
 
 func resetUpdateCheckCache() {
 	updateCheckCache.Lock()

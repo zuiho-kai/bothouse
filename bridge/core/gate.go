@@ -73,6 +73,7 @@ const bufferedBacklogNote = "（之前没回复的消息，按时间顺序。每
 // shared by every copy, so a config reload keeps the silent context and bursts being collected.
 type gateState struct {
 	url             string
+	project         string
 	timeout         time.Duration
 	fallback        string        // action on gate error/timeout
 	inject          bool          // agent folds mid-turn input into the running turn (claudecode only)
@@ -297,6 +298,7 @@ func (e *Engine) SetGate(url string, timeoutMs int, fallback string) {
 	if next.gateRuntime == nil {
 		next.gateRuntime = e.heard() // one listen buffer for both modes (call_context.go)
 	}
+	next.project = e.name
 	next.url, next.timeout, next.fallback = url, time.Duration(timeoutMs)*time.Millisecond, fallback
 	next.inject, next.injectDyn = inject, injectDyn
 	e.gate.Store(next)
@@ -1073,10 +1075,14 @@ type gateContextResponse struct {
 	Notice []string `json:"notice"`
 }
 
-// bot returns the gate URL's ?bot= value ("" for the main bot).
+// bot returns the gate URL's ?bot= value ("" for the main bot). Every team's lead has a gate_url
+// without one; the lead of a team that is not the local gate's main one is known by its project name.
 func (g *gateState) bot() string {
-	if u, err := url.Parse(g.url); err == nil {
+	if u, err := url.Parse(g.url); err == nil && u.Query().Get("bot") != "" {
 		return u.Query().Get("bot")
+	}
+	if subs := gateSubs.Load(); subs != nil && (*subs)[g.project] && isWizardGateURL(g.url) {
+		return g.project
 	}
 	return ""
 }
@@ -1088,7 +1094,11 @@ func (g *gateState) liveURL() string {
 		return g.url
 	}
 	rest := strings.TrimPrefix(g.url, "http://127.0.0.1:")
-	return "http://" + localGateAddr() + rest[strings.Index(rest, "/"):]
+	live := "http://" + localGateAddr() + rest[strings.Index(rest, "/"):]
+	if bot := g.bot(); bot != "" && leadGateURL(live) {
+		live += "?bot=" + url.QueryEscape(bot)
+	}
+	return live
 }
 
 // endpoint returns the gate URL with its path replaced (query dropped).

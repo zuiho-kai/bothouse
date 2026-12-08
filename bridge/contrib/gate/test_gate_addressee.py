@@ -141,6 +141,59 @@ class DSHMembersNotRouted(unittest.TestCase):
                     sys.modules.pop(m, None)
                 else:
                     sys.modules[m] = mod
+class TwoTeams(unittest.TestCase):
+    """一份团队文件里两个团队（core/gate_team.go 给另一队的成员写 team）：各认各的主角色，没点名的话只在自己队里判。"""
+
+    def setUp(self):
+        self.saved = {m: sys.modules.get(m) for m in ("gate", "lead", "ctxsvc")}
+        # 网页那队的主角色和主团队的「码农」同名
+        self.g = load_gate(team={"lead": TEAM["lead"], "subs": {
+            "a-web": {"name": "码农", "aliases": ["a-web"], "team": "a-web"},
+            "web-sub": {"name": "小工", "aliases": [], "team": "a-web"}, **TEAM["subs"]}})
+
+    def tearDown(self):
+        for m, mod in self.saved.items():
+            if mod is None:
+                sys.modules.pop(m, None)
+            else:
+                sys.modules[m] = mod
+
+    def lead_file(self, key):
+        (self.g._test_data_dir / "lead.json").write_text(json.dumps({"lead": key, "at": "2026-12-07T11:33:57Z"}))
+
+    def test_each_team_has_its_own_lead(self):
+        lead = self.g.lead
+        self.assertEqual([lead.current(b) for b in ("", "coder", "a-web", "web-sub")], ["", "", "a-web", "a-web"])
+        self.lead_file("analyst")
+        self.assertEqual([lead.current(b) for b in ("", "coder", "a-web", "web-sub")], ["analyst", "analyst", "a-web", "a-web"])
+        self.assertIsNone(lead.identity("web-sub"))  # 换的不是她们队的主角色
+        self.assertIn("分析员", lead.identity("coder")["desc"])
+        self.lead_file("web-sub")
+        self.assertEqual([lead.current(b) for b in ("coder", "a-web")], ["", "web-sub"])
+
+    def test_names_resolve_inside_the_team(self):
+        g = self.g
+        self.assertEqual(g.lead.resolve("码农"), "coder")
+        self.assertEqual(g.called_names("码农，看下", "analyst"), {"coder"})
+        self.assertEqual(g.called_names("码农，看下", "web-sub"), {"a-web"})
+        self.assertEqual(g.called_names("小工，看下", "analyst"), set())
+        self.assertEqual(g.split_reply("[replying to 码农: 好]\n嗯嗯", "web-sub")[0], "a-web")
+
+    def test_unaddressed_message_is_judged_inside_the_team(self):
+        g = self.g
+        self.assertEqual(g._addr_options("web-sub")[0], ["a-web", "web-sub"])
+        self.assertEqual(g._addr_options("")[0], ["", *TEAM["subs"]])
+        self.assertNotIn("小工", g.addr_task.prompt)
+        self.assertNotIn("协调员", g.addr_tasks["a-web"].prompt)
+        self.lead_file("analyst")
+        unsure = types.SimpleNamespace(score=lambda *a, **k: SC(2, 4))  # 网页队两位，第三个选项是「看不出」
+        g.addr_tasks["a-web"] = unsure
+        g.tasks = {k: types.SimpleNamespace(score=lambda *a, **k: SC(2, 4)) for k in g.tasks}
+        g.recent_messages = lambda chat, limit: [(30, None, [], "刚才那句")]
+        got = {b: g.route({"content": "今天做点什么", "session_key": "cloud_web:1"}, b)[0] for b in ("a-web", "web-sub")}
+        self.assertEqual(got, {"a-web": "reply", "web-sub": "context"})
+
+
 SC = lambda choice, n: types.SimpleNamespace(choice=choice, probs=[0] * n)
 
 
@@ -194,7 +247,7 @@ class Base(unittest.TestCase):
 
     def jev_timeout(self, lead_key="analyst"):
         """主角色设成 lead_key，jev 每次都卡过截止（真 jev 的 2.5s 超时、网络慢）。"""
-        gate.lead.current = lambda: lead_key
+        gate.lead.current = lambda *_: lead_key
         gate.ADDR_DEADLINE = 0.05
         gate.addr_task = types.SimpleNamespace(score=lambda *a, **k: (time.sleep(0.3), SC(5, 6))[1])
 
@@ -237,7 +290,7 @@ class Symptom(Base):
 
     def test_lead_silent_while_user_talks_to_other(self):
         # 2026-10-23 09:26:16 用户回复协调员；09:26:52 没 @ 的一句 jev 超时，归了主角色分析员，她攒满条数抢答
-        gate.lead.current = lambda: "analyst"
+        gate.lead.current = lambda *_: "analyst"
         self.history([(30, "", [], "码农的声音，我也不会再去试十几条")])
         first = self.all_route("[replying to 领队: ] 怎么声音换了一个人啊，协调员的那个")
         self.assertEqual(self.replied(first), [""], first)
@@ -341,8 +394,7 @@ class Addressee(Base):
         self.assertEqual(len(self.calls), 1)
 
     def test_unsure_letter_follows_team_size(self):  # 团队几个人就几个选项，下一个字母是「看不出」
-        self.assertEqual(gate.ADDR_LETTERS, "ABCDE")
-        self.assertEqual(gate.ADDR_UNSURE, "F")
+        self.assertEqual("".join(gate._addr_options("")[1]), "ABCDEFG")  # 五位成员、看不出、外部AI或他人
 
     def test_merged_burst_shares_decision(self):  # 空闲的 bot 把连发合并成一条，忙的 bot 分条问：按最后一条对齐
         self.history([(30, "analyst", [], "要发布吗？")])
@@ -469,13 +521,13 @@ class Talk(Base):
 
     def test_unaddressed_insert_not_talk(self):  # 主角色按「只有附件」自己插话：用户没在跟她说，不记成对话（审查第 4 条）
         self.jev_timeout()
-        gate.lead.current = lambda: ""
+        gate.lead.current = lambda *_: ""
         self.history([])
         self.clear()
         a, _, _ = gate.route({"content": "", "busy": True, "has_images": True, "session_key": CHAT}, "")
         self.assertEqual(a, "insert")
         self.assertNotIn(CHAT, gate._talk)
-        gate.lead.current = lambda: "analyst"
+        gate.lead.current = lambda *_: "analyst"
         r = self.route_plain("但是你成片就很正常")
         self.assertEqual(self.replied({b: v[0] for b, v in r.items()}), ["analyst"], r)
 
@@ -671,7 +723,7 @@ allow_from = "*"
         g._note_asked(CHAT, "coder")
         self.assertFalse(g.team_online("coder", CHAT))  # 状态文件过期：仍不在线
         old = g.lead.current
-        g.lead.current = lambda: "coder"
+        g.lead.current = lambda *_: "coder"
         try:
             self.assertFalse(g.team_online("coder", CHAT))  # 过期的主角色也不在线
         finally:
