@@ -34,21 +34,3 @@ func supportsSkipTrust(parent context.Context, cmd string, extraArgs, env []stri
 	skipTrustKnown.Store(key, has)
 	return has
 }
-
-// cliNotices start the lines Gemini CLI prints on stderr on every run in that mode; they are not errors.
-var cliNotices = []string{"YOLO mode is enabled", "Approval mode overridden"}
-
-// stderrError is stderr without cliNotices, so its first line is the error. Nothing but notices
-// is returned as it is.
-func stderrError(stderr string) string {
-	var kept []string
-	for _, line := range strings.Split(stderr, "\n") {
-		if !slices.ContainsFunc(cliNotices, func(n string) bool { return strings.HasPrefix(strings.TrimSpace(line), n) }) {
-			kept = append(kept, line)
-		}
-	}
-	if msg := strings.TrimSpace(strings.Join(kept, "\n")); msg != "" {
-		return msg
-	}
-	return strings.TrimSpace(stderr)
-}
