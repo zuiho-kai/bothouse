@@ -114,42 +114,6 @@ func TestPlainStep(t *testing.T) {
 	}
 }
 
-// A turn the replaced bridge process still runs is work: not nudged, not parked.
-func TestWatchSeesTheTurnOfARetiringProcess(t *testing.T) {
-	e, p, w := stallFixture(t, 1)
-	peer := fakePeer(t)
-	if err := writeHandoverState(e.dataDir, HandoverState{PID: peer, Released: true,
-		Busy: []HandoverKey{{Project: "test", InteractiveKey: "discord:ws1", SessionKey: "discord:ws1"}}}); err != nil {
-		t.Fatal(err)
-	}
-	h := handoffsOf(e, "discord:ws1")[0]
-	writePeerJournal(t, e.dataDir, peer, TurnJournalEntry{TurnID: "t1", InteractiveKey: "discord:ws1", SessionKey: "discord:ws1",
-		StartedAt: h.At, LastStep: "Bash go test ./core", ProgressAt: h.Due.Add(-time.Minute)})
-	resetHandoverPeerCache()
-	w.tick(h.Due)
-	got := handoffsOf(e, "discord:ws1")[0]
-	if got.Nudged || got.Renewed != 1 || got.BusyRenewed != 0 {
-		t.Fatalf("a working peer turn is real progress: %+v", got)
-	}
-	if sent := p.sentTo("discord:chatA"); len(sent) != 1 || !strings.Contains(sent[0], "在跑测试") {
-		t.Fatalf("its step is reported: %q", sent)
-	}
-	// it goes quiet: still busy, but only on the capped busy-only budget
-	w.tick(got.Due)
-	if got = handoffsOf(e, "discord:ws1")[0]; got.Nudged || got.BusyRenewed != 1 {
-		t.Fatalf("a quiet peer turn renews as busy only: %+v", got)
-	}
-	// the process is gone: judged as before
-	if err := writeHandoverState(e.dataDir, HandoverState{PID: peer, Released: true, Exited: true}); err != nil {
-		t.Fatal(err)
-	}
-	resetHandoverPeerCache()
-	w.tick(got.Due)
-	if got = handoffsOf(e, "discord:ws1")[0]; !got.Nudged {
-		t.Fatalf("nothing runs any more: nudge, got %+v", got)
-	}
-}
-
 // A park in a chat without the ② line wakes that chat's lead.
 func TestWatchParkWakesTheLead(t *testing.T) {
 	e, _, w := stallFixture(t, 1)

@@ -385,6 +385,7 @@ type TeamHandoff struct {
 	Due         time.Time `json:"due,omitzero"`
 	Renewed     int       `json:"renewed,omitempty"`
 	BusyRenewed int       `json:"busy_renewed,omitempty"` // renewals given only because a session was busy
+	BgRenewed   int       `json:"bg_renewed,omitempty"`   // renewals running given only because native background work was live
 	Nudged      bool      `json:"nudged,omitempty"`
 	ParkFails   int       `json:"park_fails,omitempty"`
 	// AutoResumed: a check found no progress once and, instead of parking, stopped the stuck turn

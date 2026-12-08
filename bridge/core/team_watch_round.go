@@ -75,7 +75,8 @@ func (w *handoffWatch) joinRound(due, soon []watchDue) []watchDue {
 // one with the same check interval, so the chat ends up with one round per interval whatever the
 // claim times were. A check is only ever moved earlier, and only right after the handoff was
 // checked: moving the unchecked ones back to the round after next left a running task unseen for
-// twenty minutes. A nudged handoff keeps its whole window to answer; a retry (watchRetryDelay:
+// twenty minutes. A nudged handoff, or one on a counted busy or
+// background renewal, keeps its whole window; a retry (watchRetryDelay:
 // platform down, quota, release hold) keeps its own time and starts no round.
 func (w *handoffWatch) alignRounds(checked []watchDue, now time.Time) {
 	was := map[string]bool{}
@@ -122,7 +123,7 @@ func (w *handoffWatch) alignRounds(checked []watchDue, now time.Time) {
 	}
 	for i, d := range open {
 		due := next[rounds[i]]
-		if !was[id(d)] || d.h.Nudged || !d.h.Due.After(due) {
+		if !was[id(d)] || d.h.Nudged || d.h.BusyRenewed > 0 || d.h.BgRenewed > 0 || !d.h.Due.After(due) {
 			continue
 		}
 		if _, err := w.updateHandoff(d.key, d.h, func(x *TeamHandoff) { x.Due = due }); err != nil {
