@@ -66,13 +66,15 @@ func TestNativeQuoteContextReachesAgent(t *testing.T) {
 			if strings.Contains(prompt, "[Message IDs: current=104 reply_to=103]") != native {
 				t.Fatalf("message ID capability marker native=%v prompt=%q", native, prompt)
 			}
-			if native && !strings.Contains(prompt, "bothouse send --reply-to") { // every CLI also reads it in the shared bridge instructions (#1994)
-				t.Fatalf("native reply tool must be discoverable without backend system prompt support: native=%v prompt=%q", native, prompt)
+			// The usage rides in the message header only where the platform can quote.
+			if strings.Contains(prompt, "bothouse send --reply-to") != native {
+				t.Fatalf("native reply tool must be in the turn exactly when the platform can quote: native=%v prompt=%q", native, prompt)
 			}
 		})
 	}
-	if !strings.Contains(AgentSystemPrompt(), "bothouse send --reply-to <message-id>") {
-		t.Fatal("native send tool is not discoverable in shared agent instructions")
+	// Roles on platforms without quoted replies (Discord, Feishu, DSH…) must not carry it.
+	if strings.Contains(AgentSystemPrompt(), "--reply-to") || strings.Contains(bridgeInstructions, nativeQuotedReplyInstructions) {
+		t.Fatal("quoted-reply usage belongs in the message header of platforms that support it, not in the shared instructions")
 	}
 }
 
