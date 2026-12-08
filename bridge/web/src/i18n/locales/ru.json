@@ -231,7 +231,9 @@
     "bridgeConnected": "подключено",
     "bridgeConnecting": "подключение…",
     "bridgeDisconnected": "отключено",
-    "bridgeNotAvailable": "Мост недоступен. Включите [bridge] в config.toml, чтобы общаться из веба."
+    "bridgeNotAvailable": "Веб-чат недоступен. Проверьте, включён ли [bridge] в config.toml.",
+    "openBridgeStatus": "Открыть состояние моста в новой вкладке",
+    "recheckBridge": "Проверить соединение ещё раз"
   },
   "providers": {
     "title": "Провайдеры",
