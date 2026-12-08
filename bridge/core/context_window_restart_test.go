@@ -21,11 +21,11 @@ func TestContextWindowSurvivesRestart(t *testing.T) {
 
 	e2 := engine()
 	s2 := NewSessionManager(store).GetOrCreateActive("discord:1")
-	if e2.contextOverLimit(e2.agent, s2, "") != nil {
+	if overLimit(e2.contextSize(e2.agent, s2, "")) != nil {
 		t.Fatal("150k of a 1M window counted as over the 280k limit after a restart")
 	}
 	s2.SetAgentSessionID("a2", "x") // another context: its window is unknown
-	if e2.contextOverLimit(e2.agent, s2, "") == nil {
+	if overLimit(e2.contextSize(e2.agent, s2, "")) == nil {
 		t.Fatal("an unknown window must keep the 140k limit")
 	}
 }

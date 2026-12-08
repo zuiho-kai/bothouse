@@ -1234,6 +1234,8 @@ func (e *Engine) withTurnBlocksRef(session *Session, sessionKey, query, sender, 
 	// What the user approved in this chat's open tasks: once per context, a workspace too, since that is
 	// where the approved product gets changed (deliver_approved.go).
 	add("approved", e.deliverApprovedBlock(session, sessionKey))
+	// once per context, when it nears the size limit (handoff_note.go); every agent, with or without turn context
+	add("handoff_note", handoffNotePrompt(session, e.i18n))
 	if !turnCtx {
 		return content
 	}

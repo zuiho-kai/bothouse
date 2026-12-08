@@ -147,7 +147,7 @@ func (e *Engine) sealAheadAfterTurn(sessionKey, chat string, session *Session) {
 	if id == "" || id == ContinueSession {
 		return
 	}
-	if e.contextOverLimit(e.agent, session, chat) != nil {
+	if overLimit(e.contextSize(e.agent, session, chat)) != nil {
 		e.sealWriteAhead(sessionKey, id, session)
 		return
 	}

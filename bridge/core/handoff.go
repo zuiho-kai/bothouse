@@ -119,8 +119,11 @@ func (e *Engine) coldCacheHandoff(agent Agent, id string) (*SessionHandoff, time
 // here); the check happens on the first new message after the queue is empty.
 func (e *Engine) freshOnContextSize(agent Agent, session *Session, chat string) string {
 	id := session.GetAgentSessionID()
-	h := e.contextOverLimit(agent, session, chat)
-	if h == nil {
+	h, limit := e.contextSize(agent, session, chat)
+	if h == nil || h.ContextTokens < limit {
+		if h != nil && h.ContextTokens >= limit*handoffNoteWarnPct/100 {
+			session.setNoteDue(id) // close to the limit: the next turn asks for a handoff note (handoff_note.go)
+		}
 		return ""
 	}
 	reason := fmt.Sprintf("上下文约 %s token", formatWan(h.ContextTokens))
@@ -130,27 +133,37 @@ func (e *Engine) freshOnContextSize(agent Agent, session *Session, chat string) 
 	return "♻️ " + reason + "：开新会话，带上最近的对话原文和任务状态"
 }
 
-// contextOverLimit returns the session's handoff when freshOnContextSize would replace its context now, nil otherwise.
-func (e *Engine) contextOverLimit(agent Agent, session *Session, chat string) *SessionHandoff {
-	if !e.coldFreshEnabled || e.coldFreshMaxTokens <= 0 {
-		return nil
-	}
-	if e.autoCompressEnabled && e.autoCompressMaxTokens > 0 {
-		return nil
-	}
-	if chat != "" && e.isTeamWorkspaceChat(chat) {
-		return nil
-	}
-	id := session.GetAgentSessionID()
-	if id == "" || id == ContinueSession {
-		return nil
-	}
-	e.restoreContextWindow(session, id)
-	h, err := e.contextHandoff(agent, session, id)
-	if err != nil || h == nil || h.ContextTokens < e.contextFreshLimit(id, h) {
+// overLimit returns h when freshOnContextSize would replace its context now (contextSize's limit
+// reached), nil otherwise: overLimit(e.contextSize(agent, session, chat)).
+func overLimit(h *SessionHandoff, limit int) *SessionHandoff {
+	if h == nil || h.ContextTokens < limit {
 		return nil
 	}
 	return h
+}
+
+// contextSize returns the session's handoff and the prompt size at which freshOnContextSize replaces it;
+// nil when that check does not apply to this session.
+func (e *Engine) contextSize(agent Agent, session *Session, chat string) (*SessionHandoff, int) {
+	if !e.coldFreshEnabled || e.coldFreshMaxTokens <= 0 {
+		return nil, 0
+	}
+	if e.autoCompressEnabled && e.autoCompressMaxTokens > 0 {
+		return nil, 0
+	}
+	if chat != "" && e.isTeamWorkspaceChat(chat) {
+		return nil, 0
+	}
+	id := session.GetAgentSessionID()
+	if id == "" || id == ContinueSession {
+		return nil, 0
+	}
+	e.restoreContextWindow(session, id)
+	h, err := e.contextHandoff(agent, session, id)
+	if err != nil || h == nil {
+		return nil, 0
+	}
+	return h, e.contextFreshLimit(id, h)
 }
 
 // contextHandoff keeps provider transcripts authoritative where available. An
@@ -440,6 +453,7 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...st
 		task = e.workspaceBoardItem(sessionKey, 0)
 	}
 	parts := handoffIndexParts{
+		Note:      formatHandoffNote(readHandoffNote(e.dataDir, e.name, id)),
 		Dialogue:  dialogue,
 		Workspace: handoffWorkspaceTask(task),
 		Tasks:     e.handoffTaskLines(sessionKey),
@@ -450,6 +464,9 @@ func (e *Engine) handoffBlock(session *Session, sessionKey string, current ...st
 	full := formatHandoff(id, reason, h, parts.Tasks)
 	if parts.Owed != "" {
 		full = strings.TrimSuffix(full, handoffEnd) + parts.Owed + handoffEnd
+	}
+	if parts.Note != "" {
+		full = strings.TrimSuffix(full, handoffEnd) + "\n" + parts.Note + handoffEnd
 	}
 	if seal.Digest != "" || len(seal.Memory) > 0 {
 		full = strings.TrimSuffix(full, handoffEnd) + "\n" + sealSections(seal) + handoffEnd
@@ -488,6 +505,7 @@ func isTimerTurn(text string) bool {
 // handoffIndexParts is what the first turn of a fresh context carries besides the head and the rule summary;
 // each part "" when there is none.
 type handoffIndexParts struct {
+	Note      string // formatHandoffNote: what the old context wrote for its successor (handoff_note.go)
 	Dialogue  string // handoffDialogue: the dialogue word for word
 	Workspace string // handoffWorkspaceTask: the workspace's task and its 用户原话
 	Tasks     string // handoffTaskLines: the channel's open board items
@@ -518,6 +536,7 @@ func formatHandoffIndex(id, reason string, h *SessionHandoff, p handoffIndexPart
 		fmt.Fprintf(&b, "；会话记录 %s（含工具调用和输出）", h.Path)
 	}
 	b.WriteString("。要旧会话读过的文件内容、命令输出、核过的数字时，先取交接全文，不够再在会话记录里 grep，不要重新查一遍或再问用户）\n")
+	b.WriteString(p.Note)
 	b.WriteString(p.Dialogue)
 	b.WriteString(p.Workspace)
 	if p.Tasks != "" {

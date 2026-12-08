@@ -86,6 +86,7 @@ type Session struct {
 	memCtx               bool              // maomao fork: give the next turn the bot's MEMORY.md (memoryBlock)
 	memTaken             bool              // memCtx taken by a turn not yet sent
 	onceTaken            map[string]string // TurnCtxSent.Once marks a turn not yet sent replaced (injectBlock)
+	noteDue              string            // agent session near its size limit: ask it for a handoff note (handoff_note.go)
 	// maomao fork: posts up to freshDoneUpTo already went to an earlier fresh context
 	// (freshContextImages); freshDonePending replaces it once the turn is sent.
 	freshDoneUpTo, freshDonePending string
