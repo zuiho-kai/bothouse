@@ -648,20 +648,19 @@ export default function SetupWizard() {
                           {status === 'missing' ? <Badge>{T.prereqMissing}</Badge> : status === 'login' ? <Badge variant="warning">{T.prereqLogin}</Badge>
                             : found?.login === 'logged_in' ? <Badge variant="success">{T.prereqReady}</Badge> : <Badge>{T.unknownLogin}</Badge>}
                           {status === 'missing' && o.install && <>
-                            <code className="min-w-0 break-all text-xs text-gray-600 dark:text-gray-300 select-all" title={T.prereqInstall}>{o.install}</code>
-                            {/* a Windows PowerShell line has no one-click install (core planCLIInstall): only the command */}
-                            {!o.install.startsWith('powershell') && <CLIInstallButton agentType={o.agent_type} T={T} onDone={recheckCLIs} />}
+                            <code className="min-w-0 break-words text-xs text-gray-600 dark:text-gray-300 select-all" title={T.prereqInstall}>{o.install}</code>
+                            {note && <span className="text-xs text-amber-700 dark:text-amber-400">{note}</span>}
+                            {/* no button: a Windows PowerShell line has no one-click install (core planCLIInstall); iFlow was shut down by its vendor */}
+                            {!o.install.startsWith('powershell') && o.agent_type !== 'iflow' && <CLIInstallButton agentType={o.agent_type} T={T} onDone={recheckCLIs} />}
                           </>}
-                          {status === 'missing' && note && <span className="text-xs text-amber-700 dark:text-amber-400">{note}</span>}
                           {status === 'login' && o.login && <span className="text-xs text-gray-500">{T.prereqLoginHow} <code>{o.login}</code></span>}
-                          {found && <span className="text-[11px] text-gray-400 truncate">{found.version || found.path}</span>}
+                          {found && <span className="ml-auto text-[11px] text-gray-400 truncate">{found.version || found.path}</span>}
                         </div>
                       );
                     })}
                   </div>
                 );
               })}
-              {clis && picked !== 'dsh' && acpPresets.length > 0 && <p className="text-xs text-gray-500" data-testid="cli-acp">{T.prereqACP}{acpPresets.map((p) => p.label).join(zh ? '、' : ', ')}</p>}
             </div>
             <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{T.platformQ}</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

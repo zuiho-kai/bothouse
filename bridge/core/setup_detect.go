@@ -841,7 +841,7 @@ type SupportedCLI struct {
 }
 
 // cliLoginCmd: how each CLI signs in (shown by the channel page and the admin setup wizard, one copy here).
-var cliLoginCmd = map[string]string{"claudecode": "claude", "codex": "codex login", "gemini": "gemini", "opencode": "opencode auth login", "dsh": "dsh", "devin": "devin auth login"}
+var cliLoginCmd = map[string]string{"claudecode": "claude", "codex": "codex login", "gemini": "gemini", "opencode": "opencode auth login", "dsh": "dsh", "antigravity": "agy", "devin": "devin auth login"}
 
 // cliInstallNotes (#2907): {zh, en} shown next to the install command of a CLI that is not installed.
 var cliInstallNotes = map[string][2]string{
