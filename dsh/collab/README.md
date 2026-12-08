@@ -162,6 +162,8 @@ group_reply_all = false       # 见下方「只在被 @ 时回答」
 
 ## 附件上限
 
+频道的「复制图片」支持 PNG、JPEG、GIF 和 WebP，以 PNG 格式写入剪贴板。动图复制为静态画面，点「下载」可保存原格式文件。
+
 一个附件走的是单独的流式上传接口（`POST /collab/api/attachments`，源码 `dsh/collab/attachments.mjs` `saveStream`）：网页把文件按块直接写盘，不经过消息 JSON，也不整块读进内存，所以上限不再由消息体（8 MiB）决定，而是由配置项 `maxUploadBytes` 决定，默认 1 GB（`DEFAULT_MAX_UPLOAD_BYTES`）。
 
 - **默认值来源**：用户 2026-11-05 21:01「需要大一些 尽可能大」。实测（本机 macOS，`node --test dsh/collab/attachments.test.mjs`，同一个真实 HTTP 路由）：100 MB 用时 70–75 ms、进程 RSS +8～12 MB；500 MB 用时 350–520 ms、RSS 基本不涨；1 GB 用时 650–1050 ms、RSS 基本不涨。写入是流式的，内存不随文件变大。
