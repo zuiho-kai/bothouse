@@ -1,4 +1,4 @@
-"""#2303/#2505：用户新原话按时间接进原话节、标「和前面各句一起算」；别的频道的话随转话导入；5 分钟没回执就催。"""
+"""#2303/#2505：用户新原话按时间接进原话节、标「和前面各句一起算」；别的频道的话随转话导入。"""
 import os, sys, tempfile, time, unittest
 from pathlib import Path
 from unittest import mock
@@ -48,8 +48,6 @@ class PromoteTest(unittest.TestCase):
         self.assertLess(t.index(_source.GOAL_CHANGED), t.index("## 用户原话"))
         self.assertNotIn("照新原话做", t)
         self.assertIn("每一句都还有效", t)
-        words = [w for _, w in _source._auto_quotes(p)]
-        self.assertEqual(words, ["做，十分钟", "差不多就测一下", "10分钟，快速测试"])
 
     def test_plain_handoff_list_item_and_other_channel(self):
         p = self.write("h.md", PLAIN)
@@ -57,7 +55,6 @@ class PromoteTest(unittest.TestCase):
         t = Path(p).read_text(encoding="utf-8")
         self.assertIn(f"- 12-03 17:44（{_source._NEW_TAG}，别的频道 discord:9）「同频道的给工作区的」", t)
         self.assertLess(t.index("说过要的"), t.index("同频道的给工作区的"))
-        self.assertTrue(any("同频道的给工作区的" in i for i in _source._handoff_quote_items(p)[0]))
 
     def test_no_quote_section_untouched(self):
         p = self.write("x.md", "# 标题\n\n正文\n")
@@ -106,30 +103,6 @@ class PromoteTest(unittest.TestCase):
         self.assertFalse(_source.cited("几个事情什么进展", "「差不多就测一下」"))
 
 
-class AckTest(unittest.TestCase):
-    def test_due_only_without_progress_after_forward(self):
-        import _ack
-        it = {"id": 7, "ws": "discord:w1", "progress_at": 100}
-        with mock.patch.object(_ack.board, "item_by_id", return_value=it):
-            self.assertTrue(_ack.due(7, 200, "discord:w1"))
-            self.assertFalse(_ack.due(7, 50, "discord:w1"))
-            self.assertFalse(_ack.due(7, 200, "discord:w2"))  # 换了工作区不催
-        with mock.patch.object(_ack.board, "item_by_id", return_value={**it, "paused": True}):
-            self.assertFalse(_ack.due(7, 200, "discord:w1"))
-
-    def test_check_nags_workspace(self):
-        import _ack
-        with mock.patch.object(_ack, "due", return_value=True), mock.patch.object(_ack.subprocess, "run") as run:
-            run.return_value.returncode = 0
-            self.assertEqual(_ack.check(7, 1, "w1", "proj", "/h.md"), 0)
-        args = run.call_args[0][0]
-        self.assertIn("--inject-if-busy", args)
-        self.assertIn("discord:w1", args)
-        self.assertIn("ws-up --notes /h.md", args[-1])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TitleMentionsQuoteSection(unittest.TestCase):
@@ -145,4 +118,7 @@ class TitleMentionsQuoteSection(unittest.TestCase):
         self.assertLess(t.index("## 用户原话"), t.index("对的"))
         self.assertLess(t.index("我们要修问题"), t.index("对的"))
         self.assertLess(t.index("对的"), t.index("## 交回骨架"))
-        self.assertEqual([w for _, w in _source._auto_quotes(str(p))], ["我们要修问题", "对的"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -18,7 +18,7 @@ import (
 
 // Handback precheck (user 12-01 「做」: 「交回那一刻程序先检查格式、截图有没有、CI 绿没绿、产物在不在。
 // 不过的当场退回给干活的人，不叫醒验收的人。验收的人只看一件事：成品合不合你的原话。」).
-// Every workspace handback goes through WorkspaceExit (ws-up --report, POST /team/workspace/exit,
+// Every workspace handback goes through WorkspaceExit (th back, POST /team/workspace/exit,
 // DSH), so the check sits there, before the task's state moves: a failing report is refused with
 // the reason, the task stays in the workspace, and the lead is never woken for it. Format and
 // screenshot checks stay where they were (ReportPreflight, forwardWorkspaceExitKind); this adds the
@@ -162,8 +162,7 @@ var reportPRChecks = func(ctx context.Context, url string) ([]prCheck, error) {
 }
 
 // prCheckProblems: a red or still-running check on a pull request the report hands over. A failing
-// check the report names (it says why it is not this change's) passes, as board.py's
-// wait_report_pr_problem lets it. gh missing or the PR not found: logged, not blocked.
+// check the report names (it says why it is not this change's) passes. gh missing or the PR not found: logged, not blocked.
 func prCheckProblems(ctx context.Context, body string) []string {
 	var problems []string
 	for _, url := range reportPullRequests(body) {
@@ -194,7 +193,7 @@ func prCheckProblems(ctx context.Context, body string) []string {
 
 // reportPrecheckProblems is why a handback is refused before anyone is woken; nil: it goes on.
 // A report waiting outside (「等外部：」) is progress, not a product: its PR is watched while it waits
-// (board.py wait_report_pr_problem checks it at ws-up) and its products may not exist yet.
+// and its products may not exist yet.
 func reportPrecheckProblems(ctx context.Context, body string) []string {
 	if _, _, waiting := team.WaitExternalOf(body); waiting {
 		return nil

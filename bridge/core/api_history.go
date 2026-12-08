@@ -1,7 +1,7 @@
 package core
 
-// GET /channel/history: the last messages of a chat channel for local scripts (contrib/lead
-// d10-fire), so they need no platform token (#597 K9). Same api.sock and same project
+// GET /channel/history: the last messages of a chat channel for local scripts
+// so they need no platform token (#597 K9). Same api.sock and same project
 // resolution as /send; reading goes through the platform's ChannelHistoryReader.
 
 import (
@@ -102,7 +102,7 @@ func (s *APIServer) handleChannelHistory(w http.ResponseWriter, r *http.Request)
 	}
 	reader, ok := p.(ChannelHistoryReader)
 	if !ok {
-		// 501: scripts fall back to their non-history signals (d10-fire: commits only).
+		// 501: scripts fall back to their non-history signals.
 		http.Error(w, plat+": "+errHistoryUnsupported.Error(), http.StatusNotImplemented)
 		return
 	}

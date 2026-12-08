@@ -54,7 +54,7 @@ func scheduledTurnUser(userID string) bool {
 	return false
 }
 
-// timerTurnUser is the sender of a timer turn: "handoff" for a ws-handoff wake-up
+// timerTurnUser is the sender of a timer turn: "handoff" for a th give wake-up
 // (handed-over work, so it gets the automatic card), else the routine "timer".
 func timerTurnUser(job *TimerJob) string {
 	if job != nil && job.Handoff {

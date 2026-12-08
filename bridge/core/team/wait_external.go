@@ -14,7 +14,7 @@ import (
 const (
 	WaitExternalWhy = "等外部："
 	// WaitAgainHint: how a workspace writes when to look again — one wording for every prompt that
-	// teaches it (exit intent, hand-back, PR news; ws-handoff copies it). #1993: #1973 knew the quota came
+	// teaches it (exit intent, hand-back, PR news). #1993: #1973 knew the quota came
 	// back 11-27 14:00 and still asked to be retried the next morning, a hand-back that could only fail.
 	// #2052: waiting on another board item or a pull request needs no 再看 — the event wakes it.
 	WaitAgainHint = "「再看：<卡的那件事最早能好的时候，如 2h、11-23 18:00；知道它几点才好就写那个点或更晚，不写更早的例行时刻>」" +

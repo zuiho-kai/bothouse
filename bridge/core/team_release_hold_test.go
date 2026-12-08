@@ -49,7 +49,7 @@ func TestReleaseHoldShowsUnderReleaseNotStuck(t *testing.T) {
 	}
 }
 
-// The claim names the board item (ws-handoff claim --board); the title is only the task sentence.
+// The claim names the board item (th give claim --board); the title is only the task sentence.
 func TestReleaseHoldFailedTurnsDoNotEscalate(t *testing.T) {
 	e, p, _, h := watchFixtureBoard(t, "", "集中发布：切版本", 7) // #699 D: the claim names the item
 	held := map[string]any{"id": 7, "what": "集中发布", "status": "进行中", "who": "工作区1橘", "ws": "discord:ws1", "chat": "discord:chatA",

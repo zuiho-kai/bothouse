@@ -152,8 +152,7 @@ type TeamWorkspaceListResult struct {
 	// each with its owner ("" = free).
 	Pool []TeamWorkspace `json:"pool,omitempty"`
 	// WatchDue: when session_key is a workspace, the earliest check time of the bridge's
-	// ten-minute watch on its tasks in work (zero: not watched; the lead's d10 scripts skip a
-	// watched workspace).
+	// ten-minute watch on its tasks in work (zero: not watched).
 	WatchDue time.Time `json:"watch_due,omitzero"`
 	// Hint: what to do next when the chat channel has no workspace at all (none of its own and
 	// none in the pool) — workspaces are only made on request, so say how (#587).
@@ -205,7 +204,7 @@ func (s *APIServer) handleTeamWorkspaceClaim(w http.ResponseWriter, r *http.Requ
 		// Board (optional): the task-board item handed off. The handoff and the task's state
 		// record name it, so the watch and a later park act on exactly this task (#699).
 		Board int `json:"board"`
-		// Project (optional): the project whose turn runs the claim (CC_PROJECT). ws-handoff wakes
+		// Project (optional): the project whose turn runs the claim (CC_PROJECT). th give wakes
 		// the workspace under that same project, so it is who works the task.
 		Project string `json:"project"`
 	}
@@ -274,7 +273,7 @@ func (s *APIServer) handleTeamWorkspacePark(w http.ResponseWriter, r *http.Reque
 		Chat   string `json:"chat"`
 		Before string `json:"before"`
 		// Stop: the user stopped the task (board pause); a freed workspace's running turn is
-		// stopped too, so nothing more comes out of it. ws-up --ask parks without it.
+		// stopped too, so nothing more comes out of it. th ask parks without it.
 		Stop bool `json:"stop"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {

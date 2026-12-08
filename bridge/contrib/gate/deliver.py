@@ -21,9 +21,9 @@ approvals 只能往后追加：save 发现盘上已有的认可记录被改或�
 跟成品一起交给你。」）：
 - compare（board compare <编号>）：起一个不带工具、不读设置的干净模型（claude -p），只喂用户原话、原件或最新认可样、成品，
   让它写最大的三处差别，带成品指纹记进 compares。
-- exit_check：交给用户的出口共用的判断（hooks/deliver-check.py 的 bothouse send 带附件、lead/ws-pass 放行都调它）：
+- exit_check：交给用户的出口共用的判断（hooks/deliver-check.py 的 bothouse send 带附件、lead/th ok 没有本机对照钩子时都调它）：
   登记过的成品有原件或认可样，却没有和现在这份指纹一致的对照件 → 拦；没有原件也没有认可样 → 只许带一句问话。
-  #2178：知道是哪件活（ws-pass 给 nid）时，交接写了「原件」节（照原片、原文做，不是照现成代码改）也要查，没登记也拦；
+  #2178：知道是哪件活（th ok 给 nid）时，交接写了「原件」节（照原片、原文做，不是照现成代码改）也要查，没登记也拦；
   登记的原件不在本机、或原件会动却只登记了图（如 #2172 只有一张手法总表、原片在卡死的存储盒里），也拦，先把原片取回本机。
 """
 import base64, hashlib, json, os, re, shutil, subprocess, sys, tempfile
@@ -483,7 +483,7 @@ def _ask_model(content, judge="claudecode", model="", cfg=None):
 
 
 def _ask_claude(content, model=MODEL):
-    """不带工具、不读设置、不挂 hook 的 claude -p 问一次（写法同 lead/_added_judge.py；有图所以走 stream-json）。"""
+    """不带工具、不读设置、不挂 hook 的 claude -p 问一次（有图所以走 stream-json）。"""
     msg = {"type": "user", "message": {"role": "user", "content": content}}
     p = subprocess.run(["claude", "-p", "--model", model, "--tools", "", "--setting-sources", "", "--strict-mcp-config",
                         "--no-session-persistence", "--system-prompt", SYSTEM, "--input-format", "stream-json",
@@ -561,21 +561,6 @@ def ref_problems(rid, rec, rows):
         return [f"【原件是会动的，没登记原片】#{rid} 交接「原件」节写原件是「{moving[0]}」，登记的原件只有 {got}，"
                 f"截图、拆解表不算原片：{fix}"]
     return []
-
-
-def register_handoff_refs(nid):
-    """#2178 交活时（ws-handoff）按交接「原件」节自动登记原件，不靠人记：会动的原件只登记本机视频，别的登记本机文件。
-    登记了返回登记的原件列表；没有要对原件的行、或节里没有本机原件文件返回 []（放行时 exit_check 会拦着要先取回原片）。"""
-    refs = []
-    for kind, row in handoff_orig_rows(nid):
-        for raw in re.findall(r"(?:~|/)[^\s<>()（）「」，,、；;]+", row):
-            p = Path(re.sub(r":[0-9][0-9,-]*$", "", raw.rstrip(".,;:：，。；）)"))).expanduser()
-            if p.is_file() and (not MOVING.search(kind) or p.name.lower().endswith(MOVING_EXT)):
-                refs.append(str(p))
-    refs = list(dict.fromkeys(refs))
-    if refs:
-        set_stage(nid, (load(nid) or {}).get("stage") or "样", refs=refs)
-    return refs
 
 
 def against_of(rec):
@@ -659,7 +644,7 @@ def hit_problem(name, rec, c, sha):
 def sample_ask(rec, c, msg):
     """还在「样」、用户没认过、给用户的话带问话且带上了对照件的每一处差别 → 放行给用户看（不算交付）。
     #2422：差别落在用户点名的东西上就拦，可用户不看到这份样就没法 board approve，拦死在认可前一步。
-    工作区交回（handback_block 只给一个「？」）带不上差别，照旧拦。"""
+    话里带不上差别的照旧拦。"""
     return ((rec.get("stage") or "样") == "样" and not rec.get("approvals")
             and any(q in str(msg or "") for q in "？?") and carried(msg, c))
 
@@ -693,7 +678,7 @@ def _records():
 
 
 def exit_check(files, msg="", nid=None):
-    """交给用户的出口共用的判断。files：要发出去的本地文件；msg：跟着发的话；nid：知道是哪件活时给（ws-pass）。
+    """交给用户的出口共用的判断。files：要发出去的本地文件；msg：跟着发的话；nid：知道是哪件活时给（th ok）。
     管哪些：files 里是某份记录登记的成品（product）的，加上 nid 那份记录登记的本机成品；nid 那件活交接有「原件」节的，
     没登记也管（#2178：#2172 交接写了原件、没人登记，这里当没登记的不管放了行）。
     返回 (拦下的理由, 过了的对照件)：
@@ -781,41 +766,6 @@ def exit_check(files, msg="", nid=None):
             continue
         passed.append({"id": rid, "file": f, "compare": fresh[-1], "text": diff_text(fresh[-1])})
     return problems, passed
-
-
-def handback_block(nid, files=(), msg="？"):
-    """#2225 工作区交回（ws-up --report）前的对照：比出的差别落在用户点名的东西上就退回工作区，到不了验收人和用户。
-    成品取登记的 product，没登记就取交回带的第一个本机文件；没有对照件就当场跑一次 compare。
-    没原件也没认可样、或对照没跑成（比不出）：放行，打一行提示。返回拦下的理由，不拦返回空串。"""
-    nid = int(str(nid).lstrip("#"))
-    rec = load(nid) or {}
-    rows = handoff_orig_rows(nid)
-    if not (rec.get("refs") or rec.get("approvals") or rows):
-        if not enabled():
-            return ""
-        # #2287 默认全查：没原件没认可样的交回也过出口（只记录模式下只写一行，不拦）
-        ours = [f for f in files if f and not _is_link(f) and Path(f).expanduser().is_file()]
-        problems, _ = exit_check(ours, msg, nid)
-        return "\n".join(problems)
-    ours = [f for f in files if f and not _is_link(f) and Path(f).expanduser().is_file()]
-    prod = rec.get("product") or ""
-    prod = prod if prod and not _is_link(prod) and Path(prod).expanduser().is_file() else (ours[0] if ours else "")
-    if not prod:
-        if rows:
-            return (f"#{nid} 交接「原件」节写了照原件做，交回没登记也没带成品，比不了：board stage {nid} "
-                    f"{rec.get('stage') or '样'} --product <成品>，或交回时 --file/--image 带上成品")
-        return ""
-    problems, _ = exit_check([prod], "？", nid)
-    stale = [p for p in problems if p.startswith("【没有对照件】") or p.startswith("【有原件没登记成品】")]
-    if stale and len(stale) == len(problems):
-        try:
-            print(f"deliver: #{nid} 正在把成品 {prod} 和原件并排比（干净模型，最多 {TIMEOUT // 60} 分钟）…", file=sys.stderr)
-            compare(nid, prod)
-        except Refused as e:
-            print(f"deliver: #{nid} 对照没比成，按比不出放行：{e}", file=sys.stderr)
-            return ""
-        problems, _ = exit_check([prod], "？", nid)
-    return "\n".join(problems)
 
 
 def _pop_opts(argv, single=(), multi=()):

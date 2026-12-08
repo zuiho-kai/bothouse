@@ -1,4 +1,4 @@
-# #2156：用户原话节里顺带贴的链接（聊别的事时贴的推文）不再逼交接附参考图、也不再给 ws-pass 当参考比；
+# #2156：用户原话节里顺带贴的链接（聊别的事时贴的推文）不给 th ok 当参考比；
 # 用户说了要照参考做，原话节的链接照旧算。另：队友名字不带「（bot）」时不算用户原话。
 import os, sys, tempfile, unittest
 from pathlib import Path
@@ -16,17 +16,15 @@ C = {"id": "ref_local", "type": "ref_local", "skip_heading_re": "程序",
 
 class RefLocalQuoteTest(unittest.TestCase):
     def mat(self, text, c=C):
-        return R.ref_material(text, c, "-")
+        return R.ref_material(text, c)
 
     def test_unrelated_link_in_quote_ignored(self):
         t = f"# 改检查\n## 用户原话\nzuiho_kai（11-29 19:51，原样）：\n{LINK}\n\nzuiho_kai（11-29 20:14，原样）：\n记忆有没有被掺屎\n## 总目标\n修\n"
         self.assertEqual(self.mat(t)[0], [])
-        self.assertIsNone(R._check(C, t.splitlines(), "-"))
 
     def test_quote_link_counts_when_user_asks_to_copy(self):
         t = f"## 用户原话\nzuiho_kai：\n{LINK}\n\nzuiho_kai：\n照着这个做\n## 总目标\n出图\n"
         self.assertEqual(self.mat(t)[0], [LINK])
-        self.assertIn("缺参考图", R._check(C, t.splitlines(), "-"))
 
     def test_link_named_outside_quote_still_counts(self):
         t = f"## 用户原话\nzuiho_kai：\n修个 bug\n## 总目标\n照 {LINK} 的排版改\n"

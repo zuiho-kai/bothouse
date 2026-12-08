@@ -295,7 +295,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// A local input turn (msg.inputTurn) is never deferred: its caller waits on it.
 	// A real person's new message asks the model once even while cooling down
 	// (2026-11-01: 「复活」之后发一句话就该恢复正常). Bots, cron/timer/heartbeat
-	// turns and ws-handoff wake-ups still wait: they are not someone sitting
+	// turns and th give wake-ups still wait: they are not someone sitting
 	// there, and key suffixes alone do not prove where a message came from.
 	//
 	// The same holds for a quota cooldown: a deadline is a prediction, and a person

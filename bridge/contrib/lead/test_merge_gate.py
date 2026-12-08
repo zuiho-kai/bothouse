@@ -136,7 +136,7 @@ class Reverts(unittest.TestCase):
         lines[10:10] = ['def follow_chat():\n', '    return chat\n']
         self.write('handoff.py', ''.join(lines))
         self.write('test_follow.py', 'assert follow_chat()\n')
-        self.fix = self.commit('ws-handoff: keep the channel (#2205)')
+        self.fix = self.commit('th: keep the channel (#2205)')
 
     def branch_from_old(self, name):
         self.git('checkout', '-q', '-b', name, self.old)
@@ -165,10 +165,10 @@ class Reverts(unittest.TestCase):
         self.assertEqual(mg.reverted(self.d, 'develop', head), [])
 
     def test_waived_by_pr_text(self):
-        self.assertTrue(mg.waived(self.fix, 'ws-handoff: keep the channel (#2205)', 'Reverts #2205: broke X'))
+        self.assertTrue(mg.waived(self.fix, 'th: keep the channel (#2205)', 'Reverts #2205: broke X'))
         self.assertTrue(mg.waived(self.fix, 'x', f'This reverts {self.fix[:7]}.'))
-        self.assertFalse(mg.waived(self.fix, 'ws-handoff: keep the channel (#2205)', 'Closes #2203'))
-        self.assertFalse(mg.waived(self.fix, 'ws-handoff: keep the channel (#2205)', 'Reverts #22050'))
+        self.assertFalse(mg.waived(self.fix, 'th: keep the channel (#2205)', 'Closes #2203'))
+        self.assertFalse(mg.waived(self.fix, 'th: keep the channel (#2205)', 'Reverts #22050'))
 
     def test_guard_blocks_gh_merge_when_reverting(self):
         mg.gh_resolve = lambda repo, sel, cwd: ('github', 'Kuddev/bothouse', 2206)

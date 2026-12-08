@@ -39,12 +39,12 @@ func TestTurnJournalQueuedAcceptKeepsInstructionsAcrossRestart(t *testing.T) {
 }
 
 func TestTruncateKeepEndsKeepsTail(t *testing.T) {
-	s := "开头" + strings.Repeat("中", 30000) + "末尾：跑 ws-pass"
+	s := "开头" + strings.Repeat("中", 30000) + "末尾：跑 th ok"
 	out := truncateKeepEnds(s, turnJournalMaxQueuedMessage)
 	if n := len([]rune(out)); n > turnJournalMaxQueuedMessage {
 		t.Fatalf("over cap: %d", n)
 	}
-	if !strings.HasPrefix(out, "开头") || !strings.HasSuffix(out, "末尾：跑 ws-pass") || !strings.Contains(out, "中间略去") {
+	if !strings.HasPrefix(out, "开头") || !strings.HasSuffix(out, "末尾：跑 th ok") || !strings.Contains(out, "中间略去") {
 		t.Fatalf("ends not kept: %q…%q", string([]rune(out)[:10]), string([]rune(out)[len([]rune(out))-20:]))
 	}
 	if truncateKeepEnds("短", 10) != "短" {

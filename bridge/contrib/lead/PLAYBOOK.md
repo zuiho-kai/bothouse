@@ -64,7 +64,6 @@ The primary role in a workspace does not ask the user directly. The chat channel
 
 Work that cannot finish in 10 minutes must be cut.
 
-- For background work, run `t10 <pid>` right after starting it: at 10 minutes it stops the process and its children.
 - Do not claim a watchdog is set unless you set it.
 
 ## 7. Always isolate tests

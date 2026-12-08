@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// #75: the ws-forward notice must pass the API entry — 1m delay and the user's own wording
+// #75: the th say notice must pass the API entry — 1m delay and the user's own wording
 // (which can say 状态/回执). Since #1810 the anti-spin check counts wakes, not words, so the
 // same text without the mark is no longer refused here.
 func TestHandleTimerAdd_ForwardNoticeAccepted(t *testing.T) {

@@ -52,7 +52,7 @@ class HandbackReview(unittest.TestCase):
         self.assertTrue(json.loads((Path(tmp) / "board-done.jsonl").read_text())["review_accepted_at"])
 
     def test_lead_pass_closes_with_reject_rounds(self):
-        # agentm #35 11-10: the lead passed the report (ws-pass) but the item stayed 「已交回待验收」;
+        # agentm #35 11-10: the lead passed the report (th ok) but the item stayed 「已交回待验收」;
         # the review nudge reopened it four hours later. `board accepted` is what the bridge runs on pass.
         tmp = tempfile.mkdtemp()
         env = {**os.environ, "BOARD_DIR": tmp, "CC_BIN": NOBRIDGE, "CC_PROJECT": "lead", "CC_SESSION_KEY": "room:chat"}

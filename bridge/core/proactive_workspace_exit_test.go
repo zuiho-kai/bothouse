@@ -67,7 +67,7 @@ func TestProactiveWorkspaceExitSendScope(t *testing.T) {
 					e.processInteractiveEvents(state, session, e.sessions, exitWSKey, "", time.Now(), nil, nil, exitWSKey)
 				}()
 			}
-			// The exit command runs inside the turn (ws-up is a tool call), while the turn's state
+			// The exit command runs inside the turn (th back is a tool call), while the turn's state
 			// is still registered; once the turn ends the idle close may drop it at any moment.
 			e.platformReady = map[Platform]bool{platform: true}
 			e.interactiveMu.Lock()

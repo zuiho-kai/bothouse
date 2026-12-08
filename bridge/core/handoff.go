@@ -650,7 +650,7 @@ func contextFreshChat(p Platform, sessionKey string) string {
 	return chatOf(sessionKey)
 }
 
-// goalHeading: ws-handoff's 总目标 section (contrib/lead/ws-handoff REQUIRED).
+// goalHeading: the task file's 总目标 section.
 const goalHeading = "总目标"
 
 // handoffTaskLines: one line per open task-board item shown in sessionKey's channel (shownIn,

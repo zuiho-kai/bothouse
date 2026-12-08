@@ -30,10 +30,10 @@ type TimerJob struct {
 	// InjectIfBusy: when the target session is mid-turn, write the prompt into that turn
 	// instead of queuing a new one after it. Falls back to queuing when injection fails.
 	InjectIfBusy bool `json:"inject_if_busy,omitempty"`
-	// Handoff: the job wakes a workspace for a handed-over task (ws-handoff). Its turn is
+	// Handoff: the job wakes a workspace for a handed-over task (th give). Its turn is
 	// work, not a routine timer, so it runs as user "handoff" and gets the automatic card.
 	Handoff bool `json:"handoff,omitempty"`
-	// Forward: a one-shot notice the lead forwards into a workspace (ws-forward: the user's
+	// Forward: a one-shot notice the lead forwards into a workspace (th say: the user's
 	// new words for work already handed over). It is a delivery, not a status poll, so the
 	// anti-spin guard lets it through (anti_spin.go); unlike Handoff it changes nothing about
 	// the turn's user, card or inject-if-busy behaviour, so --interrupt still folds in.

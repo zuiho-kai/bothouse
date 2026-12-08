@@ -148,7 +148,7 @@ func (e *Engine) SendToSessionWithOptions(sessionKey, message string, images []I
 			state.mu.Unlock()
 		}
 		e.recordExternalSend(p, contextKey, workDir, message, "脚本/API")
-		// a workspace's own posts (ws-up stage results) also go into its task thread
+		// a workspace's own posts (th back stage results) also go into its task thread
 		e.taskPoster().post(e.ctx, p, sessionKey, taskPostStage, message)
 	}
 	for _, img := range images {

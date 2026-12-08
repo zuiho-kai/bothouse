@@ -8,8 +8,8 @@ import (
 
 // The user-words checklist (用户原话清单, user 12-01 16:25 「把那个原画做成产品，就是以后打回也就是在原画后面加」):
 // one list per task, in the handoff's 「交回骨架」 under 「用户原话逐条：」, one row per thing the user
-// said. ws-handoff writes the rows, ws-forward appends the user's later words as new rows and hangs
-// every bounce under the row it is about (an indented 「  - 打回…」 line). A [report] answers every
+// said. The user's later words are appended as new rows and
+// every bounce hangs under the row it is about (an indented 「  - 打回…」 line). A [report] answers every
 // row again each round: a row left out, a 「做到」 without evidence, or a bounced row called 无关
 // sends it back (12-01 forum sample: round six renamed away three titles round five had, and its
 // rows still said 做到 with nothing to look at).

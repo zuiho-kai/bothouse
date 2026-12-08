@@ -145,7 +145,7 @@ type Config struct {
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
 	// TeamWatchCheckMinMins / TeamWatchCheckMaxMins: the bounds (minutes) of the check time a
-	// workspace estimates for its own task (ws-up --eta). Unset or <= 0 = 3 / 30.
+	// workspace estimates for its own task. Unset or <= 0 = 3 / 30.
 	TeamWatchCheckMinMins *int `toml:"team_watch_check_min_mins,omitempty"`
 	TeamWatchCheckMaxMins *int `toml:"team_watch_check_max_mins,omitempty"`
 	// WorkspaceIdleTimeoutMins controls the workspace idle reaper timeout
@@ -837,8 +837,8 @@ type ProjectConfig struct {
 	// keep_running = false turns it off for every chat, board keep-running on|off overrides per chat.
 	KeepRunning *bool `toml:"keep_running,omitempty"`
 	// MentionHumanGate: gate human @ notifications so ordinary bot replies keep <@human> as text
-	// without pinging; only release posts (ws-pass, controlled by mention_assigner) and decision
-	// asks (ws-forward --ask-user / bothouse send --ask-user) ping, with short-window dedup
+	// without pinging; only release posts (th ok, controlled by mention_assigner) and decision
+	// asks (th ask / bothouse send --ask-user) ping, with short-window dedup
 	// (core/mention_gate.go, #2091). Default off (user 11-23 「依旧是开关默认关的形式 就是关了
 	// 用户也能通过添加规则让角色做完了或者啥时侯at它 就是不要影响或者导致冲突」).
 	MentionHumanGate *bool `toml:"mention_human_gate,omitempty"`

@@ -81,11 +81,11 @@ class T(unittest.TestCase):
         self.assertTrue(ctxsvc.is_item("  - 实现在 score_night.py，备份 bak-1107"))
 
     def test_kickoff_query_inline_handoff(self):
-        # #1902：交接全文附在提示末尾的开工轮也按活本身搜，不拿整段提示当查询
+        # #1902：任务文件全文附在提示末尾的开工轮也按活本身搜，不拿整段提示当查询
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "handoff-x.md"
             f.write_text("# 交接：画像排序\n\n## 用户原话\n- 都做吧\n\n## 总目标\n按纠正次数排\n\n## 范围\n- 改：别的\n", encoding="utf-8")
-            text = f"做 画像排序（任务板 #1）。交接全文附在本条末尾（文件 {f}），不用再读文件。\n" + "工作区规矩 " * 200
+            text = f"做 画像排序（任务板 #1）。任务文件全文在下面（{f}）。\n" + "工作区规矩 " * 200
             q = ctxsvc.kickoff_query(text)
             self.assertIsNotNone(q)
             self.assertIn("按纠正次数排", q)

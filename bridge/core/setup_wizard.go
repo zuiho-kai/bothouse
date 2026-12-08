@@ -814,7 +814,7 @@ type wizardPlan struct {
 }
 
 // makeRoleDir creates a role's work_dir with its notes/: the lead writes handoff files to
-// notes/<name>.md there (PLAYBOOK, ws-handoff), and a missing notes/ made its first write fail
+// notes/<name>.md there (PLAYBOOK, th give), and a missing notes/ made its first write fail
 // (#597 G38, v0.1.25 web check).
 func makeRoleDir(workDir string) error {
 	return os.MkdirAll(filepath.Join(workDir, "notes"), 0o755)
@@ -1081,7 +1081,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 			res.Roles = append(res.Roles, WizardRoleResult{})
 		} else {
 			if isFeishu {
-				// the bot's open_id goes into the team file (who is who for d10 / ws-handoff); not
+				// the bot's open_id goes into the team file (who is who for the collaboration scripts); not
 				// reachable now = the member is written without it, the role is still made
 				f := req.Feishu
 				if id, err := wizardFeishuBotOpenID(ctx, f.AppID, f.AppSecret, f.PlatformType); err == nil {
@@ -1395,7 +1395,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 		if r.project != pl.fallback || len(pl.roles) < 2 || LeadToolFS == nil {
 			continue
 		}
-		// Only the primary role of a team of two or more gets collaboration tools (workspaces, ws-handoff):
+		// Only the primary role of a team of two or more gets collaboration tools (workspaces, th give):
 		// a lone role has nobody to hand work to, and the block made it open with handoff talk (#2353).
 		// When a second member joins, the existing primary gets them then (the marked block is rewritten in place).
 		ls := fmt.Sprintf("role %d lead tools", i+1)
@@ -3043,7 +3043,7 @@ func mergeGateTeam(gt, prev map[string]any) {
 }
 
 // warnFeishuBotIDUnknown: the bot's open_id could not be looked up (network, or the app has no bot
-// capability); the role is made, but d10 / ws-handoff cannot tell who she is until a rerun finds it.
+// capability); the role is made, but the collaboration scripts cannot tell who she is until a rerun finds it.
 func warnFeishuBotIDUnknown(lang, project string, err error) WizardWarning {
 	return WizardWarning{Code: "feishu_bot_id_unknown", Project: project, Blocking: false,
 		Message: tr3(lang, "没查到这个飞书机器人的 open_id（"+err.Error()+"），协作脚本暂时认不出她。",
@@ -3069,7 +3069,7 @@ func newGateTeamMember(name string, aliases []string, botID, workDir string) map
 }
 
 // gateTeamJSON is <data_dir>/gate-team.json, the one team file the gate and the collaboration
-// scripts (contrib/lead/_team.py: d10, ws-handoff) read to know who is who: every member has its
+// scripts (contrib/lead/_team.py) read to know who is who: every member has its
 // platform user id ("id": a Discord bot id, a Feishu open_id, a DSH member id — kept as the string
 // the platform uses, never assumed numeric) and its work directory ("workspace"). Both are left out
 // when the wizard does not know them.

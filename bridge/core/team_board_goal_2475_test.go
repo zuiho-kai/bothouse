@@ -59,7 +59,7 @@ func TestGoalWakesLeadEachStep2475(t *testing.T) {
 	if len(*calls) != 1 {
 		t.Fatalf("rescan woke again: %+v", *calls)
 	}
-	// next step handed out: the lead (ws-handoff --goal 65) points the goal at it
+	// next step handed out: the lead (th give --goal 65) points the goal at it
 	if got := run("add", "交活提速第二项", "-", "在做", "lead", "--short", "交活提速二"); got != "#66" {
 		t.Fatalf("add printed %q", got)
 	}

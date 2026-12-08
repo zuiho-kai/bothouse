@@ -128,7 +128,7 @@ func (e *Engine) DispatchMode() string { return e.dispatchMode.get() }
 func (e *Engine) SetTeamModeRulesEnabled(on bool) { e.skipTeamModeRules.Store(!on) }
 
 // soloMember: this role is the only configured member of its team (a fresh install has one), so the
-// team-mode rules (workspaces, ws-handoff, task board, vent…) have nobody to talk about and made the
+// team-mode rules (workspaces, th give, task board, vent…) have nobody to talk about and made the
 // model open with handoff talk. Membership is the config's role count for this team dir
 // (SetTeamMembers), not heartbeat files, so a peer that is briefly down still counts. A workspace
 // session is never solo; an unknown count (0) or a wizard team of 2+ roles keeps the rules.

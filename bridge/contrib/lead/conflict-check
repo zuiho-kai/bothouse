@@ -1,10 +1,10 @@
 #!/usr/bin/env -S python3 -I
-# 同一份产物上的检查互查冲突：列出手里管交接、交回、回复的每道检查（总表 ~/wiki/rules/house-rules.toml 的 [[check]]），
+# 同一份产物上的检查互查冲突：列出手里管交回、回复的每道检查（总表 ~/wiki/rules/house-rules.toml 的 [[check]]），
 # 用固定样例互相喂——一道检查要求写的写法，交给同产物的其它检查判，报出互相否定的组合。
-# 新增或修改交接/交回检查后必跑：python3 conflict-check（仓库或线上副本目录里跑都行）。
+# 新增或修改交回/回复检查后必跑：python3 conflict-check（仓库或线上副本目录里跑都行）。
 # 来源：用户 11-23「这个不是修过么，规则统一管理，怎么还会冲突」；11-23 #1891 界面活的「用户视角走查」行
 #   是交接规则强制要写的，判官却判成多加的设定，来回退三次。按一类修：列出同一产物上的全部检查两两查冲突。
-# 只自动喂程序能判的检查（交接规则、判官放行表、交回格式、回复格式、提问自路由）；要模型的关卡
+# 只自动喂程序能判的检查（交回格式、回复格式、提问自路由）；要模型的关卡
 # （对照原话、宣传闸、尺子）不在这里烧钱，实测在用户实际用的入口走一遍时覆盖，这里只列出来提醒。
 import importlib.util
 import json
@@ -18,11 +18,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 HOUSE = Path(os.environ.get("HOUSE_RULES") or Path.home() / "wiki" / "rules" / "house-rules.toml")
-os.environ.setdefault("HOUSE_RULES", str(HOUSE))  # 判官（_added_judge）读同一份总表
 BIN = os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect")
 
-# 交接样例：能过产品默认 + 严格档 + 本机叠加的必填项（非界面活，避免顺手触发界面类门槛）。
-BASE = """# 交接：冲突检查样例
+# 任务文件样例：喂给交回检查的 --notes。
+BASE = """# 冲突检查样例
 
 ## 用户原话
 - [11-23] 用户：「把导出的表格改好」
@@ -33,27 +32,6 @@ BASE = """# 交接：冲突检查样例
 ## 范围
 - 改：导出的表格
 - 不改：无
-- 复用盘点：查过 ~/.bothouse/gate/board.py:1，管不到导出，所以新建
-
-## 参照实现
-- 无（新建）
-
-## 已查过什么
-- ~/wiki/rules/house-rules.toml:1
-
-## 进度
-- 未开工
-
-## 总部判断
-- 要的效果：导出表格不再挤成两列，用户一眼能看清
-- 好的样子：和旧版一样一行一项，列不再合并
-- 教训和定案：默认格式以前被退回，定案在 ~/wiki/log.md:1
-
-## 相关改动
-冲突：无
-
-## 规矩
-- 照本机守则
 """
 
 # 交回样例：五段 + 入口自验（要有 ``` 包住的输出或成品路径）+ 范围逐项。
@@ -108,33 +86,6 @@ def registry():
     return [c for c in cfg.get("check", []) if c.get("id")]
 
 
-def static_rows(text):
-    """交接规则表的判定：[(规则 id, 报错)]。全部规则一起跑（不分档，宁可多看）。"""
-    hr = load("_handoff_rules", HERE / "_handoff_rules.py")
-    rules = hr.load()
-    lines, lead = text.splitlines(), rules["lead"]
-    out = []
-    for c in rules["checks"]:
-        err = hr._check(c, lines, lead)
-        if err:
-            out.append((c["id"], err))
-    return out
-
-
-def judge_view(text):
-    """判官会送去问模型的正文（规则表强制行已拿掉）和拿掉的行。"""
-    aj = load("_added_judge", HERE / "_added_judge.py")
-    got = aj.parts(text)
-    if not got:
-        return "", []
-    return aj.mandated(got[1])
-
-
-def with_scope(base, sample):
-    i = base.index("## 参照实现")
-    return base[:i] + sample.strip("\n") + "\n\n" + base[i:]
-
-
 def report_rows(text):
     """交回检查（桥的 bothouse report check）：返回 [(检查名, 报错)]。没装命令行就返回 None。"""
     if not BIN:
@@ -167,43 +118,8 @@ def self_route_rows(text):
     return [] if p.returncode == 0 else [("self-route", (p.stdout or p.stderr).strip())]
 
 
-def handoff_rows(entries, base=BASE):
-    """交接：对每道检查强制写的每行，喂同产物的其它检查。返回 (行结果, 冲突数)。
-    requires 的一条可以有 name、re、sample（字符串或逐行列表）；可选 quote/goal 换掉样例里的原话和总目标。"""
-    rows, bad = [], 0
-    for c in entries:
-        for req in c.get("requires", []):
-            sample = req.get("sample")
-            if not (req.get("re") and sample):
-                continue
-            if isinstance(sample, list):
-                sample = "\n".join(sample)
-            text = with_scope(base, sample)
-            if req.get("quote"):
-                text = re.sub(r"(?m)^- \[11-23\] 用户：「[^\n]*」$", f"- [11-23] 用户：「{req['quote']}」", text)
-            if req.get("goal"):
-                text = re.sub(r"(?ms)^## 总目标\n.*?(?=^## )", f"## 总目标\n{req['goal']}\n", text)
-            owner = req.get("handoff_rule") or ""
-            errs = [e for e in static_rows(text) if e[0] != owner]
-            left, dropped = judge_view(text)
-            must = [l.strip() for l in sample.splitlines() if re.search(req["re"], l)]
-            missed = [l for l in must if l not in dropped]
-            verdict = []
-            if errs:
-                verdict.append("静态规则拒：" + "；".join(f"{i}: {m.splitlines()[0][:80]}" for i, m in errs))
-            if missed:
-                verdict.append("判官还会看这行（可能判成加的）：" + "；".join(m[:60] for m in missed))
-            ok = not verdict
-            bad += 0 if ok else 1
-            rows.append({"check": c["id"], "needs": req.get("name", ""), "ok": ok,
-                         "why": "；".join(verdict) or "放行"})
-    return rows, bad
-
-
 def artifact_rows(entries, artifact):
     group = [c for c in entries if c.get("artifact") == artifact]
-    if artifact == "交接":
-        return handoff_rows(group), group
     builtin = {"report-check": REPORT, "reply-format": REPLY, "self-route": REPLY}
     rows, bad = [], 0
     for c in group:
@@ -243,12 +159,12 @@ def stances():
 
 
 def kickoff_text():
-    """ws-handoff 的开工提示（KICKOFF 那几行字符串拼起来）。"""
-    p = HERE / "ws-handoff"
+    """th 的开工提示（kickoff 函数里那几行字符串拼起来）。"""
+    p = HERE / "th"
     if not p.is_file():
         return ""
-    m = re.search(r'(?ms)^KICKOFF = \((.*?)\)\n', p.read_text(encoding="utf-8"))
-    return "".join(re.findall(r'"([^"]*)"', m.group(1))) if m else ""
+    m = re.search(r"(?ms)^def kickoff\(.*?(?=^def )", p.read_text(encoding="utf-8"))
+    return "".join(re.findall(r'f?"([^"]*)"', m.group(0))).replace("\\n", "\n") if m else ""
 
 
 def bridge_text(kind, mode):
@@ -268,7 +184,7 @@ def rule_sources(aud):
             text, err = bridge_text(kind, mode)
             out.append((f"错误", err) if text is None else (f"桥 rules show {kind} {mode}", text))
     if aud == "workspace" and kickoff_text():
-        out.append((str(HERE / "ws-handoff") + " KICKOFF", kickoff_text()))
+        out.append((str(HERE / "th") + " kickoff", kickoff_text()))
     house = DATA / "rules" / f"house.{aud}.md"
     if not house.is_file():
         house = DATA / "rules" / "house.md"
@@ -331,7 +247,7 @@ def stance_rows(entries, sources_of=rule_sources):
 
 def main():
     entries = registry()
-    arts = [a for a in ("交接", "交回", "回复", "提交") if any(c.get("artifact") == a for c in entries)]
+    arts = [a for a in ("交回", "回复", "提交") if any(c.get("artifact") == a for c in entries)]
     total_bad = 0
     print(f"冲突检查：总表 {HOUSE}，登记 {len(entries)} 道检查")
     for a in arts:

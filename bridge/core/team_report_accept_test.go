@@ -84,7 +84,7 @@ func TestHeldReportGoesToLeadFirst(t *testing.T) {
 	}
 }
 
-// ws-pass (report pass) posts it as the usual 📬 headline, without the unchecked mark, once.
+// th ok (report pass) posts it as the usual 📬 headline, without the unchecked mark, once.
 func TestHeldReportPassPosts(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
@@ -109,7 +109,7 @@ func TestHeldReportPassPosts(t *testing.T) {
 	}
 }
 
-// ws-forward (report reject) drops it: nothing posted, not even after the timeout.
+// th no (report reject) drops it: nothing posted, not even after the timeout.
 func TestHeldReportRejectNotPosted(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	holdForTest(t, e, p, item, "")
@@ -190,7 +190,7 @@ func TestHeldReportPassClosesBoardItem(t *testing.T) {
 	}
 }
 
-// #1402: ws-pass with attachments passes the held text with the same verdict; the timeout after it
+// #1402: th ok with attachments passes the held text with the same verdict; the timeout after it
 // posts nothing more (11-10 #1395/#1398 went out 「主角色未验收」 after the attachments were passed).
 // Passing the text first and the attachments after: the second pass finds nothing, no repeat post.
 func TestHeldReportPassedNotPostedAgainAtTimeout(t *testing.T) {
@@ -213,7 +213,7 @@ func TestHeldReportPassedNotPostedAgainAtTimeout(t *testing.T) {
 	}
 }
 
-// #1491: a held report the lead sent back (ws-forward) was counted as posted, so the reworked
+// #1491: a held report the lead sent back (th no) was counted as posted, so the reworked
 // report of the same handoff was dropped as 「already posted」 and never reached the lead. Only a
 // post counts: the rework is held again, and once it is passed a further copy is not.
 func TestHeldReportRejectedThenReworkIsHeldAgain(t *testing.T) {
@@ -253,7 +253,7 @@ func TestHeldReportRejectedThenReworkIsHeldAgain(t *testing.T) {
 
 // #1097: 「要你做的」 asks the user to review something the report neither carries nor links. The
 // lead's text-only pass is refused (409) and nothing is posted; a pass that carries files itself
-// (ws-pass <files> --verdict sends "carried") goes through.
+// (th ok <files> sends "carried") goes through.
 func TestVerdictPassRefusesReviewWithoutDeliverable(t *testing.T) {
 	e, p, _, item := heldFixture(t)
 	body := "[report] #46 背景：你让我改两份英文稿。\n两份都改完了\n要你做的：审两份定稿。\n给你的：无\n我加的：无\n细节：在工作区"

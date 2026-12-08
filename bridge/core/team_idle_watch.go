@@ -360,8 +360,8 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 	text = strings.TrimSpace(watchLeadingMentions.ReplaceAllString(strings.TrimSpace(text), ""))
 	first, _, _ := strings.Cut(text, "\n")
 	accepted := strings.HasPrefix(strings.TrimSpace(first), "【接】")
-	// #699 C: handed back, asking or failed is the task's state (WorkspaceExit from ws-up --report,
-	// the park of ws-up --ask, board.py through the bridge), never a marker in the reply text: the
+	// #699 C: handed back, asking or failed is the task's state (WorkspaceExit from th back,
+	// the park of th ask, board.py through the bridge), never a marker in the reply text: the
 	// [report]/【交回】/PR-link/【接】≥300 guesses and the 「做不了」 pattern are gone (design §4 rows 1–2).
 	// A stale waiting-user card cannot turn a fresh acceptance into a handback.
 	returned := cardResult && !accepted
@@ -467,7 +467,7 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 			slog.Error("idle watch: close stale watch failed", "workspace", key, "error", err)
 		}
 	}
-	// Direct acceptance and board-owned active work have no handoff/d10
+	// Direct acceptance and board-owned active work have no handoff
 	// registration. Register unfinished work from this terminal event only.
 	// A chat-channel 「已交给工作区」 acceptance is not work left in the chat channel.
 	// Only board-owned work in a workspace with no handoff registration is registered here; a 【接】
@@ -559,8 +559,8 @@ func (e *Engine) watchTurnEnded(p Platform, key, text string, worked, failed, sc
 }
 
 // watchHandoffLeft: a handoff item (it came from a chat, it.Chat) is no longer bound to
-// workspace key. Asking the user (ws-up --ask) pauses the item and drops its workspace; the
-// answer (ws-handoff --resume) clears the pause before the item is bound again, possibly to
+// workspace key. Asking the user (th ask) pauses the item and drops its workspace; the
+// answer (th again) clears the pause before the item is bound again, possibly to
 // another workspace or only queued. The old workspace's watch must not wake it then: its
 // session never got the answer and asks the user again (11-01 #855: answered at 03:22:32,
 // the old workspace was told to carry on at 03:22:56 and posted the same [ask] at 03:23:11).
@@ -689,7 +689,7 @@ func (e *Engine) fireIdleWake(a idleAssignment) {
 					}
 					if watchBoardWaiting(it.Status) {
 						// #1492: in a workspace a 「等…」 written with `board update` is text, not a state
-						// (#699 D). Waiting on the user goes through ws-up --ask (the item pauses), on
+						// (#699 D). Waiting on the user goes through th ask (the item pauses), on
 						// something outside through 等外部 (it parks); a bare 「等用户确认」 asked no one,
 						// and the watch went quiet for good. A chat channel's own note still waits.
 						if _, inWS := e.WorkspaceParent(a.key); !inWS {
@@ -878,7 +878,7 @@ func (e *Engine) watchCardResult(state *interactiveState) bool {
 	return r.record.Task.State == TaskStateResultReady || r.record.Task.State == TaskStateWaitingUser
 }
 
-// /team/watch lets d10 register its assignment with terminal-event wakeups.
+// /team/watch registers an assignment with terminal-event wakeups.
 // Its existing ten-minute timer remains responsible for progress deadlines.
 func (s *APIServer) handleTeamIdleWatch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -988,7 +988,7 @@ func (s *APIServer) handleTeamIdleWatch(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if found == nil && req.Action == "register" {
-		// Reassignment supersedes the prior d10 for this role in this channel.
+		// Reassignment supersedes the prior watch for this role in this channel.
 		for i := range st.ScriptWatches[key] {
 			if h := &st.ScriptWatches[key][i]; h.Owner == req.Owner {
 				h.Closed = time.Now()

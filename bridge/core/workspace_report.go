@@ -49,7 +49,7 @@ func (e *Engine) workspaceReportBoard(key string) map[int]string {
 		}
 		if owner == "" && it.Ch != "" {
 			owner = "discord:" + it.Ch
-			// Older ws-handoff rows identify the workspace by its name in
+			// Older rows identify the workspace by its name in
 			// who, while ch still points to the parent chat.
 			if parent != "" && teamChatKey(owner) == teamChatKey(parent) &&
 				wsName != "" && strings.HasPrefix(it.Who, wsName) {
@@ -99,7 +99,7 @@ func (e *Engine) beginWorkspaceReportTurn(key string) {
 // never read for a marker.
 func (e *Engine) finishWorkspaceReportTurn(key, text string) bool {
 	board := e.workspaceReportBoard(key)
-	// The handback is the command (ws-up --report → WorkspaceExit), never the reply text (#699 C,
+	// The handback is the command (th back → WorkspaceExit), never the reply text (#699 C,
 	// #1500): a turn delivered when the task's state says handed back, or WorkspaceExit ran in it.
 	valid := false
 	switch e.workspaceTaskStateAt(key) {

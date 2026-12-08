@@ -102,7 +102,7 @@ type SendRequest struct {
 	// Channel: send to the channel with this name in the server of FromSession instead of
 	// SessionKey (send_channel.go). Not found or ambiguous is an error; nothing is sent.
 	Channel string `json:"channel,omitempty"`
-	// MentionAssigner: the board item this message delivers the result of (ws-pass with
+	// MentionAssigner: the board item this message delivers the result of (th ok with
 	// attachments). The text opens with the mention of whoever set that task (#988).
 	MentionAssigner int `json:"mention_assigner,omitempty"`
 	// BoardID: optional task board item ID used to prefix sanitized ASCII filenames for video
@@ -191,7 +191,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	s.mux.HandleFunc("/team/workspace/exit", s.handleTeamWorkspaceExit)
 	s.mux.HandleFunc("/team/task/transition", s.handleTeamTaskTransition)
 	s.mux.HandleFunc("/team/watch", s.handleTeamIdleWatch)
-	s.mux.HandleFunc("/team/report/verdict", s.handleTeamReportVerdict) // ws-pass / ws-forward on a held [report] (team_report_accept.go)
+	s.mux.HandleFunc("/team/report/verdict", s.handleTeamReportVerdict) // th ok / th no on a held [report] (team_report_accept.go)
 	s.mux.HandleFunc("/version", handleSocketVersion)                   // update self-check probe without management
 	s.mux.HandleFunc("/update", handleSocketUpdate)                     // `bothouse update` while bothouse is running
 	// `bothouse features list` (management_features.go)
@@ -967,7 +967,7 @@ type TimerAddRequest struct {
 	// for the caller's own session; the job follows that task (TimerJob.TaskHandoff).
 	TaskHandoff string `json:"task_handoff,omitempty"`
 	// ReplyBoard: the turn's posts report on this task-board item (reply_task.go), so a user's
-	// reply to them reaches the work (ws-up --ask: the lead relays a workspace's question).
+	// reply to them reaches the work (th ask: the lead relays a workspace's question).
 	ReplyBoard int `json:"reply_board,omitempty"`
 }
 

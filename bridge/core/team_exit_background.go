@@ -92,7 +92,7 @@ func handoffUserWords(path string) string {
 	return truncateRelay(strings.Join(out, "\n"), backgroundWordsLimit)
 }
 
-// handoffSection: the body of every section of handoff file path (ws-handoff's markdown)
+// handoffSection: the body of every section of handoff file path (th give's markdown)
 // whose heading line contains heading, in file order, blank lines inside kept and the whole
 // trimmed. "" when path is not an absolute readable file or has no such section.
 func handoffSection(path, heading string) string {

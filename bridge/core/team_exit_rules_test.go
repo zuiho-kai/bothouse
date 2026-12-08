@@ -195,7 +195,7 @@ func TestJargonStillRejectsInternalIdentifiers(t *testing.T) {
 // a test bridge asking him to place files) and asks that only-the-user and decision asks pass.
 func TestSelfRouteProblems(t *testing.T) {
 	back := []string{
-		// 11-10 14:18 #1359 ws-up --ask, verbatim (user: 「你自己搞，你忘了我跟你说的事情了么」)
+		// 11-10 14:18 #1359 th ask, verbatim (user: 「你自己搞，你忘了我跟你说的事情了么」)
 		"[ask] #1359 背景：成员隔离要做到系统拦截，代码已写完推上去，只差在本机真测一遍，这一步要你的管理员密码。\n做了什么：角色可以换一个单独的系统账号跑。\n要你做的：在本机终端跑一次 sudo zsh ~/.bothouse/roles/maomao/notes/runs/1359/setup-testuser.sh，输一次密码。跑完回我一句「好了」。\n我加的：新增三条命令。\n自验：本机单测过\n类别：权限确认",
 		// 11-10 13:2x test bridge reply in the e2e channel (screenshot), a plain reply
 		"请把更新后的规则文件和 gate 放进 /tmp/iso.O9CP9P/home/.bothouse/collaboration/。或者让我切到 iso.usWPPc 那份，我一收到确认就重交",

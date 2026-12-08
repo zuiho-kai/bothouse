@@ -164,7 +164,7 @@ func TestWorkspaceCurrentReportAfterOlderBoardWriteFailure(t *testing.T) {
 	e.sessions.GetOrCreateActive(exitWSKey)
 	e.beginResetTurn(exitWSKey)
 	defer e.endResetTurn(exitWSKey)
-	endTurn := beginTeamTurn(teamTurnFact{Chat: exitWSKey, Session: exitWSKey, Engine: e.name}) // the turn running ws-up
+	endTurn := beginTeamTurn(teamTurnFact{Chat: exitWSKey, Session: exitWSKey, Engine: e.name}) // the turn running th back
 	defer endTurn()
 	e.endWorkspaceTask("discord:chat1", exitWSKey, team.ExitKindReport, 60, "")
 	if it := e.boardItemByID(60); it == nil || it.ReturnedAt.IsZero() || it.WS != "" {

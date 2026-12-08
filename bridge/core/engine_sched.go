@@ -628,7 +628,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		timerJobID:      job.ID,
 		handoffSeenMark: handoffSeenMark,
 	}
-	// A handoff wake-up (ws-handoff, report bounce, ws-forward) starts or resumes a whole task in a workspace
+	// A handoff wake-up (th give, again, no) starts or resumes a whole task in a workspace
 	// session: give it the same wiki recall, standing practices and decisions a chat turn gets (cron does the
 	// same above). The prompt names the handoff file, which is how the gate's context service tells a start.
 	if job.Handoff {

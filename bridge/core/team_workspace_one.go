@@ -27,7 +27,7 @@ import (
 
 const (
 	teamWorkspaceReconcileEvery = time.Hour
-	// teamWorkspaceReconcileGrace: a handoff this young is left alone; ws-handoff claims the
+	// teamWorkspaceReconcileGrace: a handoff this young is left alone; th give claims the
 	// workspace a moment before it binds the board item.
 	teamWorkspaceReconcileGrace = 10 * time.Minute
 	leadScriptTimeout           = 2 * time.Minute
@@ -142,7 +142,7 @@ func (e *Engine) endWorkspaceTask(chat, sessionKey, kind string, hid int, body s
 		return
 	}
 	// The reporting engine owns its session; the current lead owns board writes.
-	// A deputy's final report must update the board before ws-forward can resume it.
+	// A deputy's final report must update the board before th no can resume it.
 	runner := e
 	if !e.isTeamLead() {
 		platform, _, _ := strings.Cut(chat, ":")

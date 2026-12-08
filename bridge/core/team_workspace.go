@@ -9,7 +9,7 @@ package core
 //
 // Source: user 2026-10-24 00:50「默认给我们频道建立工作区1，我们预期是一个频道管理全部工作……
 // 如果工作区1频道繁忙的话，在聊天的频道会新建工作区n+1去分配工作……这个由工作角色或者主角色决定」;
-// 00:52「做成产品功能」. Ported from the operator script ws-handoff (contrib/lead/ws-handoff).
+// 00:52「做成产品功能」.
 //
 // The parent → workspaces relation lives in <data_dir>/team_workspaces.json so any
 // project of the process can answer WorkspaceParent.
@@ -132,7 +132,7 @@ const (
 	teamWorkspaceBarePlat = "discord"
 )
 
-// 「工作区」 without a number is the name the old ws-handoff script used. Workspaces are one
+// 「工作区」 without a number is a name used before they were numbered. Workspaces are one
 // shared pool per server/category, numbered 「工作区1..n」 with unique numbers; any chat channel
 // of the category uses the first free one and the pool grows by the lowest free 「工作区n」 (#2269). The chat
 // channel that handed off to a workspace last owns its record, so asks and reports go back to
@@ -168,7 +168,7 @@ type TeamWorkspace struct {
 	// and before every claim, create or pool listing on the platform (retryTeamWorkspaceReleases).
 	ReleasePending bool `json:"release_pending,omitempty"`
 	// FreeAtTurnEnd: its last task in work was paused by a park that left the turn running there
-	// (ws-up --ask from that turn); the workspace is given back when the turn ends
+	// (th ask from that turn); the workspace is given back when the turn ends
 	// (freeParkedWorkspace), or by the hourly reconcile when a restart ended the turn first.
 	FreeAtTurnEnd bool `json:"free_at_turn_end,omitempty"`
 	// Park: the pending release comes from ParkTeamWorkspace (its tasks were paused, not
@@ -375,7 +375,7 @@ type TeamHandoff struct {
 	// before the watch existed). Renewed: renewals given for progress. Nudged: the nudge was
 	// sent. ParkFails: parks that failed at the check time (retried, then reported).
 	Idle   watchIdleState `json:"idle,omitzero"`
-	Sender string         `json:"sender,omitempty"` // d10 caller project
+	Sender string         `json:"sender,omitempty"` // caller project
 	Board  int            `json:"board,omitempty"`  // task-board item watched at turn completion
 	Owner  string         `json:"owner,omitempty"`
 	Title  string         `json:"title,omitempty"`
@@ -394,7 +394,7 @@ type TeamHandoff struct {
 	// #699 design §4: the channel-history read and its ReadFails retry are gone; progress is the
 	// turn fact and the journal, which cannot fail to read.
 	Since time.Time `json:"since,omitzero"`
-	// CheckEvery: the check time the workspace estimated for this task (ws-up --eta), held
+	// CheckEvery: the check time the workspace estimated for this task, held
 	// between the watch bounds (checkAfter); zero: the global check time.
 	CheckEvery time.Duration `json:"check_every,omitempty"`
 }
@@ -1262,7 +1262,7 @@ func teamWorkspacePlan(path, chat string, self TeamChannel, guild []TeamChannel,
 		list = append(list, w)
 	}
 	// Take the lowest free 「工作区n」 of this chat channel (released by it after its last task,
-	// or never handed off yet, e.g. made by ws-handoff) before creating one: when this chat has
+	// or never handed off yet, e.g. made by th give) before creating one: when this chat has
 	// none, or when it asks for the next one. A workspace another chat channel owns is skipped,
 	// and so is one the platform keeps for another chat or lists with tasks in progress.
 	if len(list) == 0 || next {
@@ -1626,7 +1626,7 @@ func (e *Engine) ClaimTeamWorkspaceTask(channel, wsID, name, taskOwner, title st
 		w.Name = name
 	}
 	if w.Name == "" {
-		// Not recorded and not given (ws-handoff passes only the id): the listing fetched above
+		// Not recorded and not given (th give passes only the id): the listing fetched above
 		// names it. #1729: the claim API used to build the whole pool for this one name — a second
 		// guild listing with its migrations under the workspace lock on every claim, and a claim
 		// refused as 「"" is not a 工作区n channel」 whenever that listing failed.
@@ -1995,7 +1995,7 @@ func (e *Engine) ParkTeamWorkspaceFor(workspace, chat string, before time.Time) 
 // claim can take the workspace between "freed" and "stopped".
 //
 // stop says who pauses: anyone outside the workspace's own turn (the user's board pause, the
-// watch) stops it; the turn pausing itself (ws-up --ask, a board pause typed inside the
+// watch) stops it; the turn pausing itself (th ask, a board pause typed inside the
 // workspace) does not, its reply is the [ask] that ends it. The watch is outside the turn but
 // parked with stop=false (team_watch.go:174 before #699), so on 11-11 15:42 the paused #677 kept
 // running in 工作区3 while the queue drain handed #679 to the same workspace (15:52).
@@ -2109,12 +2109,12 @@ func (e *Engine) ParkTeamWorkspaceWhy(workspace, chat string, before time.Time, 
 	}
 	now := time.Now()
 	st.Handoffs[key][pick].Parked = now
-	// #1729: a park that does not stop the turn (ws-up --ask run by the workspace's own turn) while
+	// #1729: a park that does not stop the turn (th ask run by the workspace's own turn) while
 	// a turn still runs there only pauses the task now; the workspace is given back when that turn
 	// ends (freeParkedWorkspace, the same moment a handback frees it). Freeing it here reset the
 	// session of the turn that was running the command: the close waited two minutes for that turn
 	// under teamWorkspaceOpMu, so every workspace list, claim and park on the bridge waited too
-	// (11-17 00:40 and 00:52: 「slow agent session close elapsed=2m0s」, ws-forward and ws-handoff
+	// (11-17 00:40 and 00:52: 「slow agent session close elapsed=2m0s」, later hand-offs
 	// failed with 「workspace list … context deadline exceeded」), the work the turn went on doing
 	// was cut off, and the workspace was in the pool with a turn still running in it.
 	if later {

@@ -6,7 +6,7 @@ import (
 )
 
 // A peer can call either role in a workspace. Channel identity must not depend
-// on its configured team position; a human decision goes through ws-up --ask.
+// on its configured team position; a human decision goes through th ask.
 func TestWorkspaceMentionInstructions863(t *testing.T) {
 	dir := t.TempDir()
 	writeSetupState(t, dir, wizardTwoRoles)

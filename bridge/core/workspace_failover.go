@@ -18,7 +18,7 @@ import (
 // provider proxy's stop after two context-exceeded answers in a row (providerproxy.go) — is
 // re-run once on a fresh agent session on the lead model, carrying only the handoff file (no
 // summary of the broken session), and a line in the chat the task came from says so.
-// A forward (ws-forward) into a workspace whose last turn ended with an API error also starts a
+// A forward (th say) into a workspace whose last turn ended with an API error also starts a
 // fresh session instead of appending to the old one.
 
 // workspaceTurnFailed: workspace chat → the API error its last turn ended with ("" or absent:
@@ -191,7 +191,7 @@ func (e *Engine) retryOnLeadAfterCheapFailure(p Platform, msg Message, errMsg st
 	return e.rerunOnFreshSession(p, msg, old, session, sessions, agent, interactiveKey, workspaceDir, ccSessionKey)
 }
 
-// freshForwardAfterFailure: a forward (ws-forward timer) into a workspace whose last turn ended
+// freshForwardAfterFailure: a forward (th say timer) into a workspace whose last turn ended
 // with an API error starts a fresh agent session with the handoff file, instead of appending to
 // the broken one. Returns the note to put before the forwarded text ("" = nothing done).
 func (e *Engine) freshForwardAfterFailure(sessionKey string, session *Session, sessions *SessionManager, agent Agent) string {

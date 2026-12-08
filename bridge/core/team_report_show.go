@@ -23,7 +23,7 @@ import (
 // engine that holds the record, passed in.
 
 // shownMark is the mark _show.py (collaboration/local) reads in held-media/<id>/: the product was
-// already posted, so ws-forward's and ws-pass's local hooks do not post it a second time.
+// already posted, so the local hooks of th ok and th no do not post it a second time.
 const shownMark = ".shown-to-user"
 
 // reportLinkRe: any web link in a report (a PR, a published page, a shared document).
@@ -120,7 +120,7 @@ func showHeldReport(e *Engine, ctx context.Context, p Platform, key, markDir str
 		slog.Warn("report show: the 验收中 post failed", "board_item", cp.Board, "error", err)
 		return
 	}
-	// postedMedia (content hash) keeps ws-pass from posting the same pictures and files again.
+	// postedMedia (content hash) keeps th ok from posting the same pictures and files again.
 	e.postHeldImages(ctx, p, rc, cp.Chat, cp.Board, imgs, cp.Body, nil)
 	e.postExitFiles(ctx, p, rc, exitImageChat(p.Name(), cp.Chat), cp.Board, exitFilesFor(cp.Session, cp.Body, item, files, false), nil)
 	if markDir != "" {

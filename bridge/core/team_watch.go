@@ -7,8 +7,8 @@ package core
 // channel. A second quiet check parks it (ParkTeamWorkspaceFor, as workspace park does). A
 // renewal justified only by a session still being busy is capped at watchBusyMaxRenew, so a
 // stuck turn cannot hold the workspace forever (PR #430 review P1). Same rule as the DSH
-// gateway's task watch (dsh/collab/tasks.mjs CHECK_AFTER_S, MAX_RENEWALS) and the lead's
-// d10-fire script. One watcher per bridge on the team workspace engine; the state lives in the
+// gateway's task watch (dsh/collab/tasks.mjs CHECK_AFTER_S, MAX_RENEWALS).
+// One watcher per bridge on the team workspace engine; the state lives in the
 // team workspace file, so a restart re-arms it and a check missed while down fires on start.
 //
 // B9a: the watcher, its tick and the claim fields. B9b part 1 (#597 K5a): the progress signals
@@ -830,7 +830,7 @@ func (w *handoffWatch) taskInWorkspace(key string, h TeamHandoff) bool {
 const watchHistoryLimit = 100
 
 // watchLeadingMentions: what a post opens with before its own text: mentions ("<@id>" live,
-// "@name" as channel history renders them; d10-fire LEADING_MENTION_RE) and the reply quote
+// "@name" as channel history renders them) and the reply quote
 // Discord's history puts first ("[回复 name：…] "). "@name" stops at 【 and [: "<@橘>【接】…" with no
 // space renders as "@橘【接】…" and the stance line must stay visible.
 var watchLeadingMentions = regexp.MustCompile(`^(?:(?:<@[!&]?\d+>|@[^\s【\[]+|\[回复 [^\]]*\])\s*)+`)
@@ -1091,8 +1091,7 @@ func watchMention(plat, owner string) string {
 }
 
 // teamWorkspaceWatchDue: the earliest check time of the tasks in work in workspace key
-// ("<platform>:<id>[:user]") that the bridge watches; zero = not watched, so the lead's d10
-// scripts keep watching it themselves.
+// ("<platform>:<id>[:user]") that the bridge watches; zero = not watched.
 // Zero while the watch is not started on e.
 func (e *Engine) teamWorkspaceWatchDue(key string) time.Time {
 	if e == nil || e.dataDir == "" || !e.handoffWatchOn.Load() {

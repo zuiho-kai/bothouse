@@ -258,7 +258,7 @@ func (e *Engine) releaseReturnedWorkspace(key string) {
 	if teamTurnRunning(key) {
 		return
 	}
-	if e.freeParkedWorkspace(key) { // its last task was paused by the turn that just ended (ws-up --ask)
+	if e.freeParkedWorkspace(key) { // its last task was paused by the turn that just ended (th ask)
 		return
 	}
 	if _, pending := teamReleaseAtTurnEnd.LoadAndDelete(key); pending {

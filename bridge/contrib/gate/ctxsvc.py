@@ -296,7 +296,7 @@ def denoise(text):
 _MENTION = re.compile(r"<@!?&?\d+>|@\S+\(你\)")
 
 
-# 工作区开工提示（ws-handoff 叫醒语）的开头。它后面附的讨论原文里会带着聊天频道的「（最新，回这条）」，不能再按标记切：
+# 工作区开工提示（th give 叫醒语）的开头。它后面附的讨论原文里会带着聊天频道的「（最新，回这条）」，不能再按标记切：
 # 切了就丢掉活本身，拿一段旧聊天去搜（12-07 17:26–19:13 工作区约一半开工轮这样，#2476）。
 _KICK_HEAD = re.compile(r"(?:\A|^（(?:定时任务|最新)，回这条）\s*)(?=你是工作区频道里的主角色，)", re.M)
 
@@ -381,14 +381,13 @@ def turn_query(text):
 
 
 # ---- 开工那一轮按活本身匹配（#1436，用户 11-11「不是说推过的不会再推了……为什么还有这问题」）----
-# 开工提示（ws-handoff 叫醒语）大半是固定的工作区规矩，拿它整段去搜，每次开工都命中同一批规矩行（11-08 起 244 次开工，
+# 开工提示（th give 叫醒语）大半是固定的工作区规矩，拿它整段去搜，每次开工都命中同一批规矩行（11-08 起 244 次开工，
 # 最常见 5 条占全部推送 56%）。开工那一轮改用：提示里的任务那句 + 它点名的交接文件的标题、「用户原话」「总目标」两节；
 # 交接没有这两节就用交接开头。提示里已经写着的规矩（行的词大半出现在提示的套话里）这一轮不占推送名额，票和分不动。
-_KICK_TASK = re.compile(r"(?:从主频道接手一整块大活|接着做一件提问后停下的活|工作区接手)[：:]\s*(.+?)(?:。\s*先读交接|\n|$)")
-# 交接不长时 ws-handoff 把全文附在提示末尾，措辞是「交接全文附在本条末尾（文件 <路径>）」（11-14 起）；
-# 只认「先读交接」时这类开工轮整段（套话 + 交接全文）当查询，重排超过桥当时的 2 秒限时，整轮没推送（#1902；现在桥等 4 秒）
+_KICK_TASK = re.compile(r"从主频道接手一整块大活[：:]\s*(.+?)(?:\n|$)")
+# 认不出时开工轮整段（套话 + 任务文件全文）当查询，重排超过桥当时的 2 秒限时，整轮没推送（#1902；现在桥等 4 秒）
 # th 的开工、续做提示写的是「任务文件全文在下面（<路径>）」（contrib/lead/th kickoff）
-_KICK_FILE = re.compile(r"(?:先读交接|交接全文附在本条末尾（文件|任务文件全文在下面（)\s*((?:~|/)[^\s`'\"（）()「」]*?\.md)")
+_KICK_FILE = re.compile(r"任务文件全文在下面（\s*((?:~|/)[^\s`'\"（）()「」]*?\.md)")
 KICK_SECTIONS = ("用户原话", "总目标")
 KICK_CHARS = 1500  # 交接里取的字数：用户原话 + 总目标一般 600–1200 字，再长就是转述了
 KICK_DUP = 0.7  # 一行的词有这么多出现在开工套话里，就算「提示里已经带着」（离线 #1436 回放定，见 notes/memfix1436）
@@ -416,7 +415,7 @@ def kickoff_query(text):
     if t:
         parts.append(t.group(1).strip())
     # 二级以下标题都认（到下一个二级以下标题止）：11-25 起「总目标」挂在「## 主角色的话」下面成了 ###，
-    # 只认 ## 时一周 114 份三级标题的交接全读不到（#2243、#2245）。和交活侧 _recall.section 一样不看级别
+    # 只认 ## 时一周 114 份三级标题的交接全读不到（#2243、#2245）。不看级别
     secs = [s.group(1).strip() for h in KICK_SECTIONS
             for s in [re.search(rf"^#{{2,}} {h}[^\n]*\n(.*?)(?=^#{{2,}} |\Z)", body, re.S | re.M)] if s]
     parts += secs or [body[:KICK_CHARS]]
@@ -1568,7 +1567,7 @@ DEC_PER_PAGE = 8  # 来源：上面的离线对比，各页 8 行
 DEC_TOP = 10  # 来源：同上，全库决策段前 10 行（= wiki_search.TOP）
 DEC_LINE = 100  # 每行截断字数：整块压在 3000 字内（作者定的每轮增量上限）
 DEC_ROWS = 3  # 只给标题+编号，最多这么多条；原 8，11-06 用户嫌一轮推太多（同 TURN_ROWS）
-_MD = re.compile(r"(?:~|/)[^\s`'\"（）()「」]*?\.md")  # 交接文件（ws-handoff 叫醒语里写着它的路径）
+_MD = re.compile(r"(?:~|/)[^\s`'\"（）()「」]*?\.md")  # 交接文件（th give 叫醒语里写着它的路径）
 
 
 def _build_decisions(root, idx):
@@ -1600,7 +1599,7 @@ def _decisions(root):
 
 
 def _task_text(text):
-    """查定案用的话：这条消息，加上它点名的交接文件（ws-handoff 叫醒时只写「读 …/notes/x.md」，活写在文件里）。"""
+    """查定案用的话：这条消息，加上它点名的交接文件。"""
     q = query(text)
     for m in dict.fromkeys(_MD.findall(q)):
         try:
@@ -1638,7 +1637,7 @@ def decisions(text, root=None):
 
 
 # 只在开工那一轮推：每轮都推的话，聊天里话题页轮轮不同，路径指纹去重不生效，10 轮真实消息累计约 2.1 万字。
-# 开工 = 消息点名了存在的交接文件（ws-handoff 叫醒语「先读交接 …/notes/x.md」），或是派活（relay 的「[甲 → 乙] …」、
+# 开工 = 消息点名了存在的交接文件（th 的开工提示），或是派活（relay 的「[甲 → 乙] …」、
 # 带派活/接手/开工/交接字样）。
 _START = re.compile(r"^\[[^\]\n]+ → [^\]\n]+\]|派活|派给|接手|开工|交接")
 DEC_BLOCK = 2600  # 单块上限：加上块头约 2.8k，守住作者定的单轮 3000 字
@@ -1955,7 +1954,7 @@ def with_lessons(pages, text, skip=None, prepared=False, need=""):
 
 
 def _existing_mod():
-    """开工清单程序（<数据目录>/collaboration/runtime/lead/_existing.py，ws-handoff 交活时用的同一份）；没装就 None。"""
+    """开工清单程序（<数据目录>/collaboration/runtime/lead/_existing.py）；没装就 None。"""
     import importlib.util
     here = Path(__file__).resolve().parent
     for f in (EXP.parent / "collaboration/runtime/lead/_existing.py", here.parent / "collaboration/runtime/lead/_existing.py",

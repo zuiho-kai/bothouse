@@ -56,7 +56,7 @@ func (p *heldMediaPlatform) sentMedia() []string {
 }
 
 // heldMediaFixture: a report held for the lead past leadAcceptTimeout, on a task with a forum
-// post, carrying what ws-up --report --file <video> --image <picture> sent from the workspace.
+// post, carrying the video and picture sent from the workspace.
 func heldMediaFixture(t *testing.T, jobID string) (*Engine, *heldMediaPlatform, string) {
 	t.Helper()
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}

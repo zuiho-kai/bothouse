@@ -20,8 +20,8 @@ import (
 //
 // 12-01 #2216 follow-up: 工作区8 handed #2216 back at 07:51:49 and was released to the pool at
 // 07:52:17; a teammate's post there at 07:52:39 carried @鲸鱼娘 and woke a fresh session that had
-// nothing to do but read a report the workspace had already sent. ws-forward already refuses to
-// send into a handed-back workspace (「工作区会话已清空…话发过去没人接」); a teammate's post is not a
+// nothing to do but read a report the workspace had already sent. The lead's own forward already refuses to
+// go into a handed-back workspace (「工作区会话已清空…话发过去没人接」); a teammate's post is not a
 // person writing, so it takes the same check.
 func workspaceTurnRefused(e *Engine, chat, trigger string, fromBot bool) string {
 	if (trigger == TurnTriggerUser && !fromBot) || !workspaceHoldsNoTask(e, chat) {
@@ -35,7 +35,7 @@ func workspaceTurnRefused(e *Engine, chat, trigger string, fromBot bool) string 
 // record, and no task
 // is dispatched or working there now. Two cases still hold it: a workspace handed work with no
 // board task (an install with no task board) has no task record to hold to; and the turn that
-// paused or asked its task (ws-up --ask) is still running there, which is that task's session
+// paused or asked its task (th ask) is still running there, which is that task's session
 // (deliverToTask sends the task's own wakes to it). A task handed back (returned, failed, closed)
 // is the lead's, even while the handing-back turn is still running.
 func workspaceHoldsNoTask(e *Engine, chat string) bool {
@@ -95,13 +95,13 @@ var errWorkspaceHoldsNoTask = errors.New("workspace holds no task in work")
 
 // workspaceProductProblem: why a send from workspace session from, carrying images, files, audio,
 // video or speech (media), may not go to target ("" when it may). A workspace's work reaches a
-// chat channel only through acceptance: ws-up hands it to the chat's lead, whose ws-pass posts it
+// chat channel only through acceptance: th back hands it to the chat's lead, whose th ok posts it
 // (user, 11-29: 「为什么你知道还验收」). Text may still go (the 「我理解做完是这样」 line), and
 // so may media to the workspace itself or the task's thread.
 //
 // Before, the bridge moved a workspace's attachments sent without -s to the owning chat on its own
-// (#1154), and ws-up told a refused report 「聊天频道里直接跟用户说就行」. 11-29 #2137: 工作区10, its
-// task already handed back, was refused by ws-up, then sent its new-song sample with
+// (#1154), and the old hand-back script told a refused report 「聊天频道里直接跟用户说就行」. 11-29 #2137: 工作区10, its
+// task already handed back, was refused by it, then sent its new-song sample with
 // `send -s <chat> --file` and it reached the user unaccepted.
 func workspaceProductProblem(e *Engine, from, target string, media bool) string {
 	if !media || from == "" || target == "" || !e.isTeamWorkspaceChat(from) {

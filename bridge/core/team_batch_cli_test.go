@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -22,7 +21,9 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 	}
 	binary, _ = filepath.Abs(binary)
 	lead, p, _, item := heldFixture(t)
-	worker, wp := reportFixture(t)
+	worker, base := reportFixture(t)
+	wp := memberPlatform{base}
+	worker.platforms = []Platform{wp}
 	worker.name, worker.dataDir = "worker", lead.dataDir
 	worker.SetTeam(lead.team.dir, "Worker", false)
 	worker.sessions.GetOrCreateActive("discord:ws1")
@@ -96,7 +97,7 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 	if err := lead.ClaimTeamWorkspace("discord:chat1", "ws1", "工作区1"); err != nil {
 		t.Fatal(err)
 	}
-	call("discord:chat1", lead.name, binary, "workspace", "claim", "ws1", "--board", "46")
+	call("discord:chat1", worker.name, binary, "workspace", "claim", "ws1", "--board", "46")
 	state(TeamTaskDispatched, true)
 	report := func(phase, kind string) {
 		t.Helper()
@@ -104,26 +105,22 @@ func TestCUJ_WorkspaceBatchCLI(t *testing.T) {
 		if err := os.WriteFile(draft, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
-		call("discord:ws1", worker.name, "python3", "-I", filepath.Join(root, "lead", "ws-up"), "--notes", notes, "--report", draft, kind)
+		call("discord:ws1", worker.name, binary, "workspace", "exit", "--file", draft, "--kind", kind)
 	}
 	pass := func() {
 		t.Helper()
-		call("discord:chat1", lead.name, "python3", "-I", filepath.Join(root, "lead", "ws-pass"), "--id", "46", "--verdict", "交付与证据相符")
+		call("discord:chat1", lead.name, "python3", "-I", filepath.Join(root, "lead", "th"), "ok", "46", "交付与证据相符")
 	}
-	report("第一批完成", "--batch")
+	report("第一批完成", "batch")
 	pass()
 	state(TeamTaskDispatched, true)
-	report("第二批完成", "--batch")
-	cache, _ := json.Marshal(map[string]any{"tasks": map[string]any{notes: map[string]any{"file": notes, "channel": "ws1", "chat": "discord:chat1", "project": worker.name, "board": []int{46}}}})
-	if err := os.WriteFile(filepath.Join(data, "ws-handoff-last.json"), cache, 0600); err != nil {
-		t.Fatal(err)
-	}
-	call("discord:chat1", lead.name, "python3", "-I", filepath.Join(root, "lead", "ws-forward"), "--id", "46", "第二批补证据后重交")
+	report("第二批完成", "batch")
+	call("discord:chat1", lead.name, binary, "report", "reject", "--id", "46", "--reason", "第二批补证据后重交")
 	state(TeamTaskDispatched, true)
-	report("第二批完成", "--batch")
+	report("第二批完成", "batch")
 	pass()
 	state(TeamTaskDispatched, true)
-	report("最终交回", "--final")
+	report("最终交回", "report")
 	state(TeamTaskReturned, false)
 	pass()
 	state(TeamTaskClosed, false)

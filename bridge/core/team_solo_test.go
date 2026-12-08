@@ -20,7 +20,7 @@ func writeTeamStatus(t *testing.T, dir, project string, updated time.Time) {
 	}
 }
 
-// A fresh install has one configured member: the team-mode rules (workspaces, ws-handoff, task
+// A fresh install has one configured member: the team-mode rules (workspaces, th give, task
 // board, vent) are not injected. Two configured members keep them even when the peer has no live
 // status file; an unknown count keeps them as before.
 func TestTeamModeRulesSkippedForSoloMember(t *testing.T) {

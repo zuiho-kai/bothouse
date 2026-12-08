@@ -272,7 +272,7 @@ def playbook(bot):
     if PLAYBOOK is None or not PLAYBOOK.is_file():
         return None
     book = PLAYBOOK
-    # DSH 成员没有桥会话：ws-handoff、bothouse workspace new 用不了，给同目录的短版（#597 G24）。
+    # DSH 成员没有桥会话：th give、bothouse workspace new 用不了，给同目录的短版（#597 G24）。
     if str(bot or "").startswith("dsh:") and (PLAYBOOK.parent / DSH_PLAYBOOK).is_file():
         book = PLAYBOOK.parent / DSH_PLAYBOOK
     return {"path": f"【主角色工作手册：{book}，{s['at'] or '默认主角色'}】",

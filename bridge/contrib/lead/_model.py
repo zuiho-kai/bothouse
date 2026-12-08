@@ -13,27 +13,6 @@ def _team():
     return t
 
 
-def parse(argv):
-    """从参数里取出 --model <id> 和 --effort <级别>，返回（剩下的参数，模型，强度）；没写的是 None。"""
-    out, model, effort = [], None, None
-    i = 0
-    while i < len(argv):
-        if argv[i] in ("--model", "--effort") and i + 1 < len(argv):
-            if argv[i] == "--model":
-                model = argv[i + 1].strip()
-            else:
-                effort = argv[i + 1].strip()
-            i += 2
-            continue
-        out.append(argv[i])
-        i += 1
-    return out, model, effort
-
-
-def label(model, effort):
-    return " ".join(x for x in (model, effort) if x)
-
-
 def check(model, effort, project=None, session=None):
     """模型 id 要在接活项目（project，不写是本项目）`model list` 里，强度要在它支持的级别里；
     不对返回一句带可选项的报错，对了返回 None。session 是接活的工作区会话，不写用调用者的。"""

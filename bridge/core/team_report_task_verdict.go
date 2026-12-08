@@ -16,7 +16,7 @@ import (
 //
 // 11-10 had 16 reports posted 「主角色未验收」; in 11 of them the lead had passed or sent the work
 // back, but the verdict only counted when it hit the one held record heldReportFor picked at that
-// moment: ws-pass with attachments did not touch the text (#1341 #1342 #1395 #1398), ws-forward that
+// moment: a pass with attachments did not touch the text (#1341 #1342 #1395 #1398), a bounce that
 // could not deliver its words exited before rejecting (#1318 #1348 #1359 #1374 #1376), a pass that
 // came while the record was wrongly withdrawn found nothing (#1377), a lookup by notes failed (#1327).
 // Each fix (#1371 #1378 #1382 #1402) covered one exit and the next one leaked.

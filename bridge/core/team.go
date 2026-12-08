@@ -246,7 +246,7 @@ func (e *Engine) teamNoteTurn(msg *Message, session *Session) {
 	if t == nil {
 		return
 	}
-	// What the user wrote, not the bridge's notes; a cron/timer turn (a ws-handoff wake-up too)
+	// What the user wrote, not the bridge's notes; a cron/timer turn (a th give wake-up too)
 	// has its job label, not the prompt the bridge sends the agent (#597 G36: the wake-up prompt
 	// showed as the task on 谁在干啥). Same text as the channel board (boardDescOf).
 	task := boardDescOf(msg)

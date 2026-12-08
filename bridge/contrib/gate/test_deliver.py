@@ -244,7 +244,7 @@ class Deliver(unittest.TestCase):
         self.assertEqual((passed[0]["id"], passed[0]["compare"]["diffs"]), ("1904", DIFFS))
         self.assertFalse(deliver.carried("做好了", passed[0]["compare"]))
         self.assertTrue(deliver.carried("做好了\n" + passed[0]["text"], passed[0]["compare"]))
-        self.assertEqual(deliver.exit_check([], "做好了", nid=1904)[1][0]["file"], str(self.made.resolve()))  # ws-pass 按任务号查
+        self.assertEqual(deliver.exit_check([], "做好了", nid=1904)[1][0]["file"], str(self.made.resolve()))  # th ok 按任务号查
         self.assertEqual(deliver.exit_check([], "做好了", nid=1905), ([], []))
         self.made.write_text("成品改过一版", encoding="utf-8")  # 成品换了：旧对照件作废
         problems, passed = deliver.exit_check([str(self.made)], "做好了")
@@ -291,32 +291,6 @@ class Deliver(unittest.TestCase):
         Path(TMP, "deliver", "1904.json").write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
         self.assertIn("没有对照件", deliver.exit_check([str(self.made)], "做好了")[0][0])
 
-    def test_handback_block(self):
-        """#2225 工作区交回前就比：没对照件当场比一次，差别落在用户点名的东西上退回；比不出放行。"""
-        env = {"PATH": f"{BIN}:{os.environ.get('PATH', '')}"}
-        old = os.environ.get("PATH", "")
-        os.environ.update(env)
-        try:
-            self.assertEqual(deliver.handback_block(1904, [str(self.made)]), "")  # 没原件没认可样：不比，放行
-            notes = Path(TMP, "handoff.md")
-            notes.write_text("# 交接\n## 用户原话\n- 标题要像贴吧那样\n", encoding="utf-8")
-            Path(TMP, "board.jsonl").write_text(json.dumps(dict(ITEMS[0], where=str(notes)), ensure_ascii=False) + "\n",
-                                                encoding="utf-8")
-            run("stage", "1904", "样", "--ref", str(self.orig))  # 像 #2223：只登记了原件，成品随交回带
-            (BIN / "said.json").write_text(json.dumps(["标题要像贴吧那样", "", ""]), encoding="utf-8")
-            why = deliver.handback_block(1904, [str(self.made)])
-            self.assertIn("用户点名", why)
-            self.assertIn(DIFFS[0], why)
-            self.assertEqual(record(1904)["compares"][-1]["product"], str(self.made.resolve()))  # 当场比过，记下了
-            self.made.write_text("成品修过：标题照贴吧写了", encoding="utf-8")
-            (BIN / "said.json").write_text(json.dumps(["", "", ""]), encoding="utf-8")
-            self.assertEqual(deliver.handback_block(1904, [str(self.made)]), "")  # 修完重比，没落在点名的东西上：放行
-            self.made.write_text("再改一版", encoding="utf-8")
-            (BIN / "fail").write_text("1")
-            self.assertEqual(deliver.handback_block(1904, [str(self.made)]), "")  # 比不出：放行
-        finally:
-            os.environ["PATH"] = old
-
     def handoff_item(self, rows):
         """#1906：交接写了「原件」节的活（任务板路径栏是这份交接）。"""
         notes = Path(TMP, "handoff-1906.md")
@@ -336,7 +310,6 @@ class Deliver(unittest.TestCase):
         self.assertIn("有原件没登记", problems[0])
         self.assertIn("board stage 1906", problems[0])
         self.assertEqual(deliver.exit_check([str(self.sample)], "第五版"), ([], []))  # 不知道是哪件活（主会话发附件）照旧不管
-        self.assertEqual(deliver.register_handoff_refs(1906), [])  # 原件会动，节里只有一张图：不当原片登记
         run("stage", "1906", "样", "--product", str(self.sample), "--ref", str(table))  # 只登记了图：拦，要原片
         problems, _ = deliver.exit_check([str(self.sample)], "第五版", nid=1906)
         self.assertIn("原件是会动的，没登记原片", problems[0])
@@ -352,19 +325,10 @@ class Deliver(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual(passed[0]["compare"]["against"], str(self.ref.resolve()))
 
-    def test_exit_check_orig_section_registered_at_handoff(self):
-        """交活时按原件节登记（ws-handoff 调 register_handoff_refs）：本机原片登记上，成品没登记时拦着要登记成品。"""
-        self.handoff_item([f"开头手：原件=视频片段；我们=视频片段；证据={self.ref}", f"标题：原件=原文；我们=原文；证据={self.orig}"])
-        self.assertEqual(deliver.register_handoff_refs(1906), [str(self.ref), str(self.orig)])
-        self.assertEqual(record(1906)["refs"], [str(self.ref.resolve()), str(self.orig.resolve())])
-        self.assertIn("没登记成品", deliver.exit_check([], "第五版", nid=1906)[0][0])  # 只放行文字、成品没登记
-        self.assertIn("没有对照件", deliver.exit_check([str(self.sample)], "第五版", nid=1906)[0][0])
-
     def test_exit_check_code_job_orig_section_not_gated(self):
         """原件节写的是现成实现（照现成代码改）：不是照原片做的成品活，不拦。"""
         self.handoff_item(["放行检查：原件=现成实现（deliver.py）；我们=现成实现（在它上面改）；证据=/tmp"])
         self.assertEqual(deliver.exit_check([], "改好了", nid=1906), ([], []))
-        self.assertEqual(deliver.register_handoff_refs(1906), [])
 
 
 

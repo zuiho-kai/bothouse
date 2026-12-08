@@ -246,7 +246,7 @@ func TestExitFilesForDedupVideosAndKeepFinal(t *testing.T) {
 	})
 }
 
-// #1097 (11-24): the lead releases a held text [report] with `ws-pass --verdict` and no attachments;
+// #1097 (11-24): the lead releases a held text [report] with `th ok` and no attachments;
 // the deliverable the workspace handed back must follow the text into the chat channel. #1095 used
 // no --file, said 「两份英文定稿和中文对照已写好」 and named the file in its details; the text went out
 // alone (「你没发我定稿啊 为什么会这样」).
@@ -262,7 +262,7 @@ func TestVerdictPassCarriesDeliverables(t *testing.T) {
 	}
 	cases := []struct {
 		name  string
-		sent  []FileAttachment // what ws-up --report --file sent in the workspace before the exit
+		sent  []FileAttachment // what was sent in the workspace before the exit
 		body  string
 		files []string
 		block bool // the lead may not pass it as text alone (heldReportReviewProblem)
