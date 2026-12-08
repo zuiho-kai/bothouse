@@ -354,10 +354,17 @@ func newCompactProgressWriter(ctx context.Context, p Platform, replyCtx any, age
 // progressAgentName: the CLI a progress card names. An ACP agent that stands in for another CLI (the
 // JiuwenSwarm app's team agent) names that one, so the card looks the same.
 func progressAgentName(a Agent) string {
-	if s, ok := a.(interface{ StandsInFor() string }); ok && s.StandsInFor() != "" {
-		return s.StandsInFor()
+	if n := standsInFor(a); n != "" {
+		return n
 	}
 	return a.Name()
+}
+
+func standsInFor(a Agent) string {
+	if s, ok := a.(interface{ StandsInFor() string }); ok {
+		return s.StandsInFor()
+	}
+	return ""
 }
 
 func normalizeProgressAgentLabel(name string) string {
