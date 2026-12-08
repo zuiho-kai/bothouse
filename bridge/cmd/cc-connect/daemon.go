@@ -101,9 +101,6 @@ func daemonInstall(args []string) {
 		os.Exit(1)
 	}
 
-	if cfg.WorkDir == "" {
-		cfg.WorkDir = defaultDaemonWorkDir()
-	}
 	if err := daemon.Resolve(&cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
@@ -185,7 +182,7 @@ func daemonInstall(args []string) {
 }
 
 // defaultDaemonWorkDir: without --config / --work-dir the service uses the config a plain
-// `cc-connect` would use (resolveConfigPath: ./config.toml, else ~/.cc-connect/config.toml).
+// `cc-connect` would use (resolveConfigPath: ./config.toml, else config.toml in the data dir).
 // It used to take the current directory only, so the `cc-connect daemon install` that setup
 // apply's next_steps and AGENTS.md give failed with "config.toml not found" unless run from
 // ~/.cc-connect.
@@ -266,6 +263,19 @@ func parseDaemonInstallArgs(args []string) (daemon.Config, bool, error) {
 			return daemon.Config{}, false, fmt.Errorf("unknown flag: %s", arg)
 		}
 	}
+
+	if cfg.WorkDir == "" {
+		cfg.WorkDir = defaultDaemonWorkDir()
+	}
+	if !filepath.IsAbs(cfg.WorkDir) {
+		abs, err := filepath.Abs(cfg.WorkDir)
+		if err != nil {
+			return daemon.Config{}, false, fmt.Errorf("resolve daemon work directory %q: %w", cfg.WorkDir, err)
+		}
+		cfg.WorkDir = abs
+	}
+	// A relative --log-file is left as given: the service starts in WorkDir (now absolute) and
+	// resolves it there, as before, including drive-relative Windows paths and symlinked "..".
 
 	return cfg, force, nil
 }
@@ -363,7 +373,7 @@ func requireInstalled(mgr daemon.Manager) {
 	st, _ := mgr.Status()
 	if st == nil || !st.Installed {
 		fmt.Fprintln(os.Stderr, "Service is not installed. Run first:")
-		fmt.Fprintln(os.Stderr, "  bothouse daemon install --work-dir /path/to/config-dir")
+		fmt.Fprintln(os.Stderr, "  bothouse daemon install")
 		os.Exit(1)
 	}
 }
@@ -563,7 +573,7 @@ Install flags:
   --config PATH         Path to config.toml (uses its parent as work dir)
   --log-file PATH       Log file path (default: ~/.bothouse/logs/bothouse.log)
   --log-max-size N      Max log file size in MB (default: 10)
-  --work-dir DIR        Directory containing config.toml (default: current dir)
+  --work-dir DIR        Directory containing config.toml (default: ./ if it has config.toml, else the data dir, usually ~/.bothouse)
   --force               Overwrite existing installation
   --no-capture-secrets  Do not capture config.toml ${ENV} placeholders into
                         the service file. Also enabled by setting
