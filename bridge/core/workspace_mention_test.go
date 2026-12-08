@@ -16,7 +16,7 @@ func TestWorkspaceMentionInstructions863(t *testing.T) {
 			e := wizardEngine(t, dir, role)
 			e.workspaceChatForTest = func(key string) bool { return teamChatKey(key) == "discord:201" }
 			prompt := e.withChannelAgentInstructions("队友点名：需要真人拍板", "200", true, p, "discord:201", nil, nil)
-			for _, want := range []string{"[工作区规矩", "不 @ 真人", "ws-up", "--ask"} {
+			for _, want := range []string{"[工作区规矩", "不 @ 真人", "th ask"} {
 				if !strings.Contains(prompt, want) {
 					t.Errorf("workspace %s missing %q", role, want)
 				}
@@ -52,11 +52,11 @@ func TestWorkspaceMentionIngress863(t *testing.T) {
 		Content: "点名主角色：需要真人拍板", FromBot: true, Mentioned: true, ReplyCtx: exitWSKey,
 	})
 	prompt := inputPrompt(t, a)
-	for _, want := range []string{"[工作区规矩", "不 @ 真人", "--ask", "点名主角色"} {
+	for _, want := range []string{"[工作区规矩", "不 @ 真人", "th ask", "点名主角色"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("peer-triggered workspace turn missing %q", want)
 		}
 	}
-	t.Log("ReceiveMessage(peer @ lead): workspace rules and ws-up --ask delivered")
+	t.Log("ReceiveMessage(peer @ lead): workspace rules and th ask delivered")
 	inputDone(a, "收到，需要决定的问题通过工作区提问入口交回。")
 }
