@@ -226,7 +226,7 @@ def member(bot):
 def identity(bot):
     """给 bot 这一轮附的主/次身份段（ctxsvc 拼进上下文）。没切换过 → None：人设文件现在写的就是橘为主。
     安装时自动选的（auto，#597 G32）也 → None：用户没切换过，不说「用户切换」。
-    第一步只改 gate；bridge 的交接回报/升级/仲裁仍发给 team_lead_bot（橘），第二步改成读这里。"""
+    桥的交接回报/升级/仲裁也认 lead.json（core/current_lead.go），没有它时才用 team_lead_bot。"""
     s = state()
     if not s["at"] or s["auto"]:
         return None

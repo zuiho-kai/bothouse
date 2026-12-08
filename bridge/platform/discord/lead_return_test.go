@@ -159,3 +159,21 @@ func TestAddressedOtherTeammate(t *testing.T) {
 		t.Fatal("unaddressed or self-addressed is not addressed to another")
 	}
 }
+
+// After the primary role moved from L to N (lead.json), N's @ is the one handed back, also to the
+// sub that used to be the lead; team membership still comes from team_lead_bot.
+func TestDispatchedByFollowsCurrentLead(t *testing.T) {
+	for _, self := range []string{"S", "L"} {
+		p := &Platform{botID: self, teamLead: "L"}
+		p.SetCurrentLead(func() string { return "N" })
+		if got := p.dispatchedBy(true, true, "N", "你来写"); got != "N" {
+			t.Errorf("%s: current lead's @ → %q, want N", self, got)
+		}
+		if got := p.dispatchedBy(true, true, "L", "你来写"); got != "" {
+			t.Errorf("%s: former lead's @ → %q, want none", self, got)
+		}
+		if !p.HasConfiguredTeamLead() || p.IsConfiguredTeamLead() != (self == "L") {
+			t.Errorf("%s: team membership changed with the current lead", self)
+		}
+	}
+}

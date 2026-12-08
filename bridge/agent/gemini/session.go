@@ -118,6 +118,14 @@ func (gs *geminiSession) Send(prompt string, messageID string, images []core.Ima
 		"--output-format", "stream-json",
 	)
 
+	env := os.Environ()
+	if len(gs.extraEnv) > 0 {
+		env = core.MergeEnv(env, gs.extraEnv)
+	}
+	if supportsSkipTrust(gs.ctx, gs.cmd, gs.extraArgs, env) {
+		args = append(args, "--skip-trust")
+	}
+
 	switch gs.mode {
 	case "yolo":
 		args = append(args, "-y")
@@ -175,10 +183,6 @@ func (gs *geminiSession) Send(prompt string, messageID string, images []core.Ima
 	// Set a short WaitDelay to ensure I/O goroutines don't block for long after the context is done
 	cmd.WaitDelay = 1 * time.Second
 	cmd.Dir = gs.workDir
-	env := os.Environ()
-	if len(gs.extraEnv) > 0 {
-		env = core.MergeEnv(env, gs.extraEnv)
-	}
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(fullPrompt)
 
@@ -212,7 +216,7 @@ func (gs *geminiSession) readLoop(ctx context.Context, cmd *exec.Cmd, stdout io.
 			os.Remove(f)
 		}
 		if err := cmd.Wait(); err != nil {
-			stderrMsg := strings.TrimSpace(stderrBuf.String())
+			stderrMsg := stderrError(stderrBuf.String())
 			if stderrMsg != "" {
 				slog.Error("geminiSession: process failed", "error", err, "stderr", stderrMsg)
 				evt := core.Event{Type: core.EventError, Error: fmt.Errorf("%s", stderrMsg)}

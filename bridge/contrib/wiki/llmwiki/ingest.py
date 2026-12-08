@@ -5435,6 +5435,11 @@ def notify_exceptions(db, rules_before):
         log("memory exceptions: none tonight, nothing sent")
 
 
+def cc_bin():
+    """The bridge program, found like the team scripts do (lead/_bridge.py): CC_BIN, then bothouse / cc-connect on PATH."""
+    return os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect") or "bothouse"
+
+
 def notify_dream():
     """Hands tonight's dream to the wiki's owner (橘, or the teammate whose wiki this is): a one-shot cc-connect timer
     that runs a turn in DREAM_NOTIFY's channel. A trial copy (REPO is not HOME) only logs the command."""
@@ -5452,7 +5457,7 @@ def notify_dream():
               "没有值得说的就回 NO_REPLY。")
     try:
         project, key = DREAM_NOTIFY.split()
-        cmd = ["cc-connect", "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "dream 结果处理",
+        cmd = [cc_bin(), "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "dream 结果处理",
                "--prompt", prompt]
         if REPO.resolve() != HOME.resolve():
             return log(f"dream notify skipped (trial copy {REPO}, home {HOME}): would run {cmd}")
@@ -5519,7 +5524,7 @@ def alert(db, kinds, text):
         return
     try:
         project, key = DREAM_NOTIFY.split()
-        cmd = ["cc-connect", "send", "-p", project, "-s", key, "-m", text]
+        cmd = [cc_bin(), "send", "-p", project, "-s", key, "-m", text]
         if REPO.resolve() != HOME.resolve():
             log(f"alert skipped (trial copy {REPO}, home {HOME}): would run {cmd}")
             err = ""
@@ -6472,7 +6477,7 @@ def self_fix(db, kind, ids, why):
               "频道里不转这条通知原文：修好了只回一句修了什么；修不了只回一句卡在哪、要谁做什么。")
     try:
         project, key = DREAM_NOTIFY.split()
-        cmd = ["cc-connect", "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "wiki 整理自修",
+        cmd = [cc_bin(), "timer", "add", "--delay", "1m", "-p", project, "-s", key, "--desc", "wiki 整理自修",
                "--prompt", prompt]
         if REPO.resolve() != HOME.resolve():
             log(f"self-fix skipped (trial copy {REPO}, home {HOME}): would run {cmd}")

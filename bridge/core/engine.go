@@ -889,6 +889,9 @@ func (e *Engine) Start() error {
 			// A released workspace is still a workspace (isTeamWorkspaceChat checks Handoffs too).
 			sc.SetSilentChannel(e.isTeamWorkspaceChat)
 		}
+		if lf, ok := p.(TeamLeadFollower); ok {
+			lf.SetCurrentLead(func() string { return currentLeadID(e, lf) })
+		}
 		if mg, ok := p.(HumanMentionGateAware); ok {
 			mg.SetHumanMentionGate(e.mentionHumanGateEnabled)
 		}

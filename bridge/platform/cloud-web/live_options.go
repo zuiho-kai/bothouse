@@ -9,10 +9,23 @@ import (
 var (
 	_ core.OptionsReloader  = (*Platform)(nil)
 	_ core.AllowFromUpdater = (*Platform)(nil)
+	_ core.TeamLeadFollower = (*Platform)(nil)
 )
 
-// lead returns team_lead_bot; ReloadOptions may change it while running.
+// lead is the mention id of the team's current primary role (core currentLeadID; team_lead_bot
+// before the engine started this platform).
 func (p *Platform) lead() string {
+	if p.currentLead != nil {
+		return p.currentLead()
+	}
+	return p.ConfiguredLeadID()
+}
+
+// SetCurrentLead implements core.TeamLeadFollower; called before Start.
+func (p *Platform) SetCurrentLead(id func() string) { p.currentLead = id }
+
+// ConfiguredLeadID is team_lead_bot; ReloadOptions may change it while running.
+func (p *Platform) ConfiguredLeadID() string {
 	return core.ReadLiveString(&p.liveMu, &p.teamLead)
 }
 

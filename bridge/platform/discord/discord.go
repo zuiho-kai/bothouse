@@ -95,6 +95,7 @@ type Platform struct {
 	allowBots                  string            // maomao fork: bot user IDs whose @-mentions of this bot are accepted
 	allowBotsFile              *allowBotsFile    // maomao fork: more allowed bot/webhook IDs, one per line; see allow_bots_file.go
 	testWebhookPeople          map[string]bool   // test only (test_webhook_people): these webhooks post as people, one per display name; off by default
+	currentLead                func() string     // the team's primary role right now (SetCurrentLead)
 	teamLead                   string            // maomao fork: bot ID of the primary role; a reply to its @ is routed back to it (lead_return.go)
 	botName                    string            // maomao fork: this bot's username, for self-mention marking and name calls (mentions.go)
 	auxChannels                map[string]string // maomao fork: main channel ID → log channel ID; see aux_channels.go

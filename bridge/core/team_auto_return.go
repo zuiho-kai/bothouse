@@ -132,13 +132,7 @@ func (e *Engine) wakeChatLeadContext(ctx context.Context, p Platform, parent, ws
 // board > 0: the turn reports on that task-board item; its posts are recorded under it.
 func (e *Engine) queueChatLeadTurn(p Platform, parent, ws, desc, prompt string, board int, rec *pendingReport) bool {
 	chat := p.Name() + ":" + parent
-	var lead *Engine
-	for _, x := range e.watchEngines() {
-		if x.isTeamLead() && x.lookupReadyPlatform(p.Name()) != nil {
-			lead = x
-			break
-		}
-	}
+	lead := currentLead(e, p)
 	if lead == nil {
 		slog.Error("team exit: no lead to read the forwarded reply", "parent", parent, "workspace", ws)
 		return false
@@ -311,13 +305,7 @@ func (e *Engine) workspaceTaskFromLead(p Platform, msg *Message) bool {
 	if _, isWS := e.WorkspaceParent(key); !isWS {
 		return false
 	}
-	var lead *Engine
-	for _, x := range e.watchEngines() {
-		if x != e && x.isTeamLead() {
-			lead = x
-			break
-		}
-	}
+	lead := currentLead(e, p) // not e: e is no lead (checked above)
 	if lead == nil {
 		return false
 	}

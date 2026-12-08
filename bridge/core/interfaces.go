@@ -480,6 +480,17 @@ type HumanMentionGateAware interface {
 	SetHumanMentionGate(enabled func() bool)
 }
 
+// TeamLeadFollower is an optional interface for platforms whose bots share one id space, so a role's
+// SelfMention means the same to every teammate (not Feishu: an open_id differs per app). The engine
+// hands the platform a lookup of the team's current primary role (currentLeadID); ConfiguredLeadID
+// is the team_lead_bot option.
+type TeamLeadFollower interface {
+	Platform
+	SelfMentioner
+	ConfiguredLeadID() string
+	SetCurrentLead(id func() string)
+}
+
 // MessageHandler is called by platforms when a new message arrives.
 type MessageHandler func(p Platform, msg *Message)
 
