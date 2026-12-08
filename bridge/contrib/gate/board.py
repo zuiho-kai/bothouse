@@ -18,7 +18,7 @@
   board add <事情> <分支/PR/路径> <状态> <谁> --short 短名 [--next 几点看] [--depends-on 编号,编号]   # 新加一条，打印编号
                                          #   活名（≤20 字）上团队板；不写就从事情去掉「用户点名：」「#N 续：」这类前缀再截
   board goal "<用户原话>" --short 目标名 [--depends-on 当前一步]   # 挂长程目标：当前一步收口桥当场叫主角色派下一步，
-                                         #   交活 ws-handoff --goal <编号> 换成新一步；目标做完或用户叫停 board done <编号>（#2475）
+                                         #   交活 th give --goal <编号> 换成新一步；目标做完或用户叫停 board done <编号>（#2475）
   board depends <编号> <编号,编号|none>  # 改前置：这几件都 done / accepted 后桥当场叫本频道主角色接这件（只叫一次）；
                                          #   拒绝依赖自己、成环、板上和完成记录里都没有的编号；none 清掉（#2619）
   board update <编号> <状态> [分支/PR/路径] [谁] [--next 几点看]
@@ -33,7 +33,7 @@
                                          #   只留一行「待办 N 件」；条目在工作区里时同 pause 放回工作区。恢复用 board resume <编号>
   board pause <编号> [原因]               # 暂停：留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
                                          #   条目在工作区里时同时 <桥> workspace park：那里没别的活就放回池子、清会话
-                                         #   （恢复后重新 ws-handoff，先复用空着的工作区，不保证回原号）
+                                         #   （恢复用 th again <编号> "<话>"，能回原工作区就回，不保证）
   board resume <编号>                     # 恢复：回到「在做」
   board hold [编号...] [--why 原因]        # 为集中发布暂停：标「为发布暂停」，不放回工作区、不清会话；不给编号 = 板上所有
                                          #   在工作区里、没交回、没暂停的条目。看门不把这期间的报错算失败；桥重启（发布切换）
@@ -81,7 +81,7 @@
   ① 「分支/PR/路径」（where）里的 PR 全部已合或已关，且合/关超过 2 小时（要设 BOARD_PR_REPO；gh 查不到就不按这条收）；
   ② 状态或暂停原因写了「并入 #N」/「并入主线 #N」，且 #N 还在板上；
   ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的不按③收。
-  提问暂停（ws-up --ask，原因以「等待用户答复」开头）一律不收。等用户的条目团队板暂停行标「等你 N 小时」（core/team_task_board.go）。
+  提问暂停（th ask，原因以「等待用户答复」开头）一律不收。等用户的条目团队板暂停行标「等你 N 小时」（core/team_task_board.go）。
   触发：每个 board 命令顺带跑（不查 gh）、board refresh / board prune（查 gh）、暂停时挂两个定时（2 小时、闲置门槛）跑 refresh。
   开关和门槛是整块板子的设定（多个角色共用一块板）：只存在 <BOARD_DIR>/board-prune.json，只有 board prune --off / --on /
   --idle <小时> 写它；所有角色的命令和桥跑的定时都只读它。文件没有 = 开、24 小时；文件坏了 = 不收并警告一行。
@@ -657,7 +657,7 @@ def add(what, where, status, who, nxt=None, ws=None, chat=None, short_name=None,
         owner = _norm_chat(chat) if chat and ":" in str(chat) else (it.get("sk") or "")
         if not owner or owner in _workspace_keys():
             sys.exit("board add: 这件活归哪个聊天频道没定（" + ("在工作区里建" if owner else "不在聊天频道里跑") +
-                     "，也没给归属频道），没上板。到派它的聊天频道建，或交活时写明续哪件（ws-handoff --follow <编号>）")
+                     "，也没给归属频道），没上板。到派它的聊天频道建，或续那件旧活（th again <编号> \"<要补的话>\"）")
         it["chat"] = owner
         if ws:
             it["ws"] = it["sk"] = ws
@@ -1640,7 +1640,7 @@ def _guard_prompt(it, delay):
     return (f"兜底到点：#{it['id']}「{it.get('what', '')}」交给{where} {delay} 了，还没交回。"
             f"先看任务板 #{it['id']}：已经完成或暂停就什么都不说，只回 NO_REPLY。"
             f"还在做就查卡在哪（工作区最后的发言、看门催促、命令是不是挂住），"
-            f"要接着等就用 ws-forward --id {it['id']} \"<要它做的>\" 催一下（会重挂兜底），不自己 timer add，然后只回 NO_REPLY。"
+            f"要接着等就用 th say {it['id']} \"<要它做的>\" 催一下，不自己 timer add，然后只回 NO_REPLY。"
             # #1188：兜底是系统内部检查，不对用户汇报进度；只有卡住要用户拍板或动手时才说
             f"只有卡住、非用户拍板或动手不可时，才跟用户说一句要用户做什么，并写明这是兜底检查发现的、不是用户要求的。")
 
@@ -1752,7 +1752,7 @@ def reoccupy(it, ws):
 
 def _refuse(nid, why):
     sys.exit(f"#{nid} 不能回到原工作区：{why}，板子没改。把「谁」改成「待接手」（board update {nid} <状态> \"\" 待接手），"
-             f"或用 ws-handoff 另交一个工作区")
+             f"或用 th again {nid} \"<要补的话>\" 另交一个工作区")
 
 
 def bind_pr(nid, url, no_deploy):
@@ -2175,7 +2175,7 @@ def _ask_rework_cap(it, same=False, stale=False):
                 "回「接着改」就接着做，回「就这样」按现在的收。")
     if it.get("where") and os.path.isfile(it["where"]):
         tail = ("连着两轮没有实质改动，已转用户定，用户答了照提问接回" if stale else
-                "同一个理由，已转用户定，用户答了照提问接回" if same else "ws-handoff --resume 已停用，等用户定")
+                "同一个理由，已转用户定，用户答了照提问接回" if same else "先停着，等用户定")
         append_forward(it["where"], f"{_now()} {REWORK_CAP_WHY}（#{nid}）：第二次退回「{rounds[-1]}」；{tail}。")
     chat, proj = it.get("chat") or it.get("sk") or "", it.get("project") or os.environ.get("CC_PROJECT", "")
     if not chat or not proj:
@@ -2885,7 +2885,7 @@ def main(argv):
                 sys.exit("目标只挂当前一步：--depends-on 写一个编号")
             gid = add_goal(argv[1], short_name, step=depends_on[0] if depends_on else None)
             print(f"#{gid} 长程目标" + (f"，当前一步 #{depends_on[0]}：它收口桥就叫主角色派下一步" if depends_on else
-                                    "：下一步交活写 ws-handoff --goal " + str(gid)))
+                                    "：下一步交活写 th give --goal " + str(gid)))
         elif cmd == "move" and len(argv) >= 4 and argv[2] == "--to":
             nid = int(argv[1].lstrip("#"))
             refuse_foreign([nid], "board move")  # 只在它现在的归属频道里改
@@ -3158,11 +3158,6 @@ def main(argv):
             if r is None:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print("已恢复" if r else f"#{nid} 没在暂停")
-            if in_queue:
-                script = Path(__file__).resolve().parent.parent / "lead" / "ws-handoff"
-                result = subprocess.run([sys.executable, "-I", str(script), "--drain"], timeout=60)
-                if result.returncode != 0:
-                    sys.exit("已恢复，队列派发失败；条目仍在原队列位置，请重试 ws-handoff --drain")
         elif cmd == "link" and len(argv) == 3:
             nid = int(argv[1].lstrip("#"))
             try:

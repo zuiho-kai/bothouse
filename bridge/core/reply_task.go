@@ -18,7 +18,7 @@ import (
 // chat bot kept not getting what a reply meant). The bridge finds the work from the quoted
 // message's id and gives the turn its background once per agent context: the board number and
 // title, the handoff's 总目标/相关改动/用户原话 sections, the latest report, and a pointer to
-// ws-forward when the work still runs in a workspace. The quote itself is kept whole
+// th say when the work still runs in a workspace. The quote itself is kept whole
 // (Session.renderReference).
 //
 // Ids of workspace reports in a chat channel (the 📬 posts and the lead's turn on a handback)
@@ -329,12 +329,6 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 	}
 }
 
-// replyForwardPrefix marks a user's reply handed to a running workspace: it changes the work.
-const replyForwardPrefix = "打断：按新要求做。用户在聊天频道回复这件活："
-
-// replyAnswerPrefix marks a user's reply to the question a paused task asked (ws-up --ask).
-const replyAnswerPrefix = "用户在聊天频道答复了这件活的提问（原话）："
-
 // forwardReplyToWorkspace hands a user's reply in a chat channel to the workspace still running
 // the work it quotes (th say, which breaks into a running turn), so a changed requirement reaches the workspace at
 // once (user 10-30 复盘: an 11:05 reply that changed the acceptance criteria stayed in the chat
@@ -363,8 +357,8 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 	if it == nil || it.DoneAt != "" || it.Where == "" || !speaksForWork(e, it) {
 		return
 	}
-	// Work paused on its own question (ws-up --ask) waits for exactly this reply: ws-forward
-	// resumes it with the answer in a free workspace (ws-handoff --resume). 11-01 #855: the user
+	// Work paused on its own question (th ask) waits for exactly this reply: th again resumes it
+	// with the answer in a free workspace. 11-01 #855: the user
 	// answered the lead's relay of the question, the answer stayed in the chat channel and the
 	// workspace asked again.
 	asked := it.waitsAnswer()
@@ -381,15 +375,12 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 	if n := len(msg.Images) + len(msg.Files); n > 0 {
 		words += "\n（附了 " + strconv.Itoa(n) + " 个图片/文件，在聊天频道的原消息里）"
 	}
-	// th say finds the task by its board number; ws-forward --notes only knows tasks ws-handoff recorded,
-	// so it refused every reply to work handed out with th give. The answer to a paused question stays on
-	// ws-forward: th again neither rolls the board back when no workspace takes it nor marks the words as
-	// the user's.
-	script, args := "th", []string{"say", strconv.Itoa(it.ID), replyForwardPrefix + words}
+	// --user: the words are the user's own; th files and marks them so.
+	verb := "say"
 	if asked {
-		script, args = "ws-forward", []string{"--notes", it.Where, replyAnswerPrefix + words}
+		verb = "again"
 	}
-	out, err := e.runLeadScript(p.Name()+":"+ch, script, args...)
+	out, err := e.runLeadScript(p.Name()+":"+ch, "th", verb, "--user", strconv.Itoa(it.ID), words)
 	if err != nil {
 		t.fwdFailed = true
 		slog.Warn("reply task: forward to workspace failed", "board_item", it.ID, "error", err, "output", strings.TrimSpace(string(out)))

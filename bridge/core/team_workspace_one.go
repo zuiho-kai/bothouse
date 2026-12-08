@@ -20,8 +20,7 @@ import (
 //   - a workspace's final [report] records pending verification and resets the session, which frees the
 //     workspace (releaseWorkspaceOnReset);
 //   - an [ask] pauses its board item as waiting for the user and frees the workspace; the user's
-//     answer hands the task to a free workspace again (ws-handoff --resume);
-//   - a freed workspace takes the next queued task (ws-handoff --drain);
+//     answer hands the task to a free workspace again (th again);
 //   - once an hour a workspace whose tasks are no longer live on the board is freed.
 // The board itself is written by the lead scripts (contrib/gate/board.py through
 // <dataDir>/collaboration/runtime/lead), which own its lock and fields.
@@ -226,25 +225,16 @@ func (e *Engine) resumeAskedTask(chat string, hid int, answer string) bool {
 	if !waiting {
 		return false
 	}
-	out, err := e.runLeadScript(chat, "ws-handoff", "--resume", strconv.Itoa(hid), answer)
+	if strings.TrimSpace(answer) == "" { // th takes no empty words
+		answer = "（用户没写字，只发了图片或文件，在聊天频道的原消息里）"
+	}
+	out, err := e.runLeadScript(chat, "th", "again", "--user", strconv.Itoa(hid), answer)
 	if err != nil {
 		slog.Warn("team workspace: resume after answer failed", "board_item", hid, "error", err, "output", strings.TrimSpace(string(out)))
 		return false
 	}
 	slog.Info("team workspace: answered task handed to a workspace again", "board_item", hid, "chat", chat)
 	return true
-}
-
-// drainTeamWorkspaceQueue starts the next queued task once a workspace of chat's pool is free.
-func (e *Engine) drainTeamWorkspaceQueue(chat string) {
-	if chat == "" || !e.isTeamLead() {
-		return
-	}
-	go func() {
-		if out, err := e.runLeadScript(chat, "ws-handoff", "--drain"); err != nil && !os.IsNotExist(err) {
-			slog.Warn("team workspace: queue drain failed", "chat", chat, "error", err, "output", strings.TrimSpace(string(out)))
-		}
-	}()
 }
 
 // reconcileTeamWorkspaces frees every workspace that holds handoffs but no live board item: an

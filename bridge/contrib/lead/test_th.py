@@ -14,8 +14,14 @@ class ThTest(unittest.TestCase):
             (root / d).mkdir()
         self.calls = root / "calls.jsonl"
         fake = root / "bin" / "cc-connect"
-        fake.write_text(f"#!{sys.executable}\nimport json,sys\na=sys.argv[1:]\n"
-                        f"open({str(self.calls)!r},'a').write(json.dumps({{'argv':a,'stdin':sys.stdin.read() if a[:2]==['workspace','exit'] else ''}})+'\\n')\n"
+        fake.write_text(f"#!{sys.executable}\nimport json,sys\nimport os,pathlib\na=sys.argv[1:]\n"
+                        f"open({str(self.calls)!r},'a').write(json.dumps({{'argv':a,'stdin':sys.stdin.read() if a[:2]==['workspace','exit'] else '','project':os.environ.get('CC_PROJECT')}})+'\\n')\n"
+                        # fail-<命令>-<子命令>：内容「项目|报错」，这个项目（* 是谁都算）跑这条就报错
+                        f"bad=pathlib.Path({str(root)!r})/('fail-'+'-'.join(a[:2]))\n"
+                        "who,_,err=bad.read_text().partition('|') if bad.exists() else ('','','')\n"
+                        "if who in ('*',os.environ.get('CC_PROJECT')): sys.exit(err)\n"
+                        f"pool=pathlib.Path({str(root)!r})/'pool.json'\n"
+                        "if a[:2]==['workspace','list'] and pool.exists(): print(pool.read_text()); sys.exit()\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
                         "elif a[:2]==['model','list']: print(json.dumps({'models':[{'Name':'opus-x'},{'Name':'haiku-y'}]}))\n"
                         "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
@@ -166,7 +172,9 @@ class ThTest(unittest.TestCase):
         rows = self.board()
         self.assertEqual(len(rows), 1)
         new = rows[0]
-        self.assertNotEqual(new["id"], old["id"])
+        self.assertEqual(new["id"], old["id"])  # 合并闸门按编号认修主线的合并请求（gate/_main_red.py is_fix）
+        self.assertEqual((self.root / "board" / "board-done.jsonl").read_text(encoding="utf-8").strip(), "")
+        self.assertTrue(any(c["argv"][:2] == ["workspace", "transition"] and "--reopen" in c["argv"] for c in self.bridge_calls()))
         self.assertEqual((new["where"], new["chat"], new["short"], new["ws"]), (old["where"], old["chat"], "列表分页", "test:900"))
         self.assertIn("再加一个总数字段", p.read_text(encoding="utf-8"))
         timers = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
@@ -203,17 +211,157 @@ class ThTest(unittest.TestCase):
         self.assertNotEqual(self.th("say", "999", "x").returncode, 0)
         self.assertNotEqual(self.th("say", str(nid)).returncode, 0)
 
-    def test_say_passes_a_user_reply_from_the_bridge_as_the_users_words(self):
-        # core/reply_task.go replyForwardPrefix：桥原样转来的用户回复不标成主角色的话
-        src = (HERE.parent.parent / "core" / "reply_task.go").read_text(encoding="utf-8")
-        prefix = src.split('const replyForwardPrefix = "', 1)[1].split('"', 1)[0]
-        p, r = self.give_one()
-        r = self.th("say", str(self.board()[0]["id"]), prefix + "验收改成不显示按钮")
+    def timers(self):
+        return [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
+
+    def prompt(self):
+        t = self.timers()[-1]
+        return t[t.index("--prompt") + 1]
+
+    def fail(self, cmd, err, project="*"):
+        (self.root / f"fail-{cmd}").write_text(f"{project}|{err}", encoding="utf-8")
+
+    def asked(self, *give):
+        """一件问了问题、暂停着等答复的活。"""
+        p, r = self.give_one(*give)
         self.assertEqual(r.returncode, 0, r.stderr)
-        timer = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]][-1]
-        self.assertIn("--inject-if-busy", timer)
-        self.assertTrue(timer[timer.index("--prompt") + 1].endswith("\n" + prefix + "验收改成不显示按钮"))
-        self.assertIn("验收改成不显示按钮", p.read_text(encoding="utf-8"))
+        nid = str(self.board()[0]["id"])
+        r = self.th("ask", "--id", nid, "--file", "-", stdin="分页大小用多少？\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return p, nid
+
+    @staticmethod
+    def quotes(p):
+        return p.read_text(encoding="utf-8").split("## 用户原话\n", 1)[1].split("\n## ", 1)[0]
+
+    def test_say_user_files_and_marks_the_words_as_the_users(self):
+        p, r = self.give_one()
+        r = self.th("say", "--user", str(self.board()[0]["id"]), "验收改成不显示按钮")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--inject-if-busy", self.timers()[-1])
+        self.assertTrue(self.prompt().endswith("\n打断：按新要求做。用户在聊天频道回复这件活：验收改成不显示按钮"))
+        self.assertNotIn("只作参考）：", self.prompt())
+        self.assertIn("「验收改成不显示按钮」", self.quotes(p))
+
+    def test_again_user_answer_goes_into_the_users_words(self):
+        p, nid = self.asked()
+        for i, words in enumerate(("走 B", "分页")):  # 「分页」是前面那句里的字：照样记成新的一句
+            if i:
+                self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="再问？\n").returncode, 0)
+            r = self.th("again", "--user", nid, words)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"「{words}」", self.quotes(p))
+            self.assertIn("用户在聊天频道答复了这件活的提问（原话）：" + words, self.prompt())
+            self.assertNotIn("不是用户说的", self.prompt())
+            it = self.board()[0]
+            self.assertNotIn("paused", it)
+            self.assertEqual((it["status"], it["ws"]), ("已交接", "test:900"))
+
+    def test_again_user_adds_the_section_an_old_task_file_lacks(self):
+        p, nid = self.asked()
+        p.write_text("# 旧活\n\n## 目标\n改分页\n", encoding="utf-8")
+        self.assertEqual(self.th("again", "--user", nid, "用 20 条").returncode, 0)
+        self.assertIn("「用 20 条」", self.quotes(p))
+
+    def test_again_without_user_is_not_filed_as_the_users_words(self):
+        p, nid = self.asked()
+        self.assertEqual(self.th("again", nid, "用 20 条").returncode, 0)
+        self.assertNotIn("用 20 条", self.quotes(p))
+        self.assertIn("（不是用户说的）：用 20 条", self.prompt())
+
+    def test_again_changes_nothing_when_no_workspace_is_claimed(self):
+        p, nid = self.asked()
+        board, text, woken = self.board(), p.read_text(encoding="utf-8"), len(self.timers())
+        self.fail("workspace-claim", "something odd")
+        r = self.th("again", "--user", nid, "用 20 条")
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(r.stderr.strip().splitlines()[-1].startswith("th: "), r.stderr)
+        self.assertEqual((self.board(), p.read_text(encoding="utf-8"), len(self.timers())), (board, text, woken))
+        (self.root / "fail-workspace-claim").unlink()
+        self.assertEqual(self.th("again", "--user", nid, "用 20 条").returncode, 0)
+
+    def test_again_restores_the_task_when_the_wake_fails(self):
+        p, nid = self.asked()
+        board = self.board()
+        self.fail("timer-add", "timer 坏了")
+        r = self.th("again", nid, "用 20 条")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("timer 坏了", r.stderr.strip().splitlines()[-1])
+        self.assertEqual(self.board(), board)
+        self.assertEqual(self.bridge_calls()[-1]["argv"][:2], ["workspace", "park"])
+        self.assertIn("没送到工作区", p.read_text(encoding="utf-8"))
+
+    def test_again_with_an_unusable_model_exits_config_and_changes_nothing(self):
+        p, nid = self.asked("--model", "opus-x")
+        rows = self.board()
+        rows[0]["model"] = "gone"
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(rows[0], ensure_ascii=False) + "\n", encoding="utf-8")
+        claims = sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls())
+        r = self.th("again", nid, "接着做")
+        self.assertEqual(r.returncode, 3)  # core/team_wait_external.go thExitConfig
+        self.assertRegex(r.stderr.strip().splitlines()[-1], r"^th: .*gone 不能用")
+        self.assertEqual(self.board(), rows)
+        self.assertEqual(sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls()), claims)
+        self.assertEqual(self.th("again", "--model", "haiku-y", nid, "接着做").returncode, 0)
+        self.assertEqual(self.board()[0]["model"], "haiku-y")
+
+    def test_again_with_a_model_that_does_not_switch_exits_config_and_restores(self):
+        p, nid = self.asked("--model", "opus-x")
+        board = self.board()
+        self.fail("model-set", "没切")
+        r = self.th("again", nid, "接着做")
+        self.assertEqual(r.returncode, 3)
+        self.assertRegex(r.stderr.strip().splitlines()[-1], r"^th: .*没切成")
+        self.assertEqual(self.board(), board)
+
+    def test_exit_code_matches_the_bridge(self):
+        go = (HERE.parent.parent / "core" / "team_wait_external.go").read_text(encoding="utf-8")
+        th = (HERE / "th").read_text(encoding="utf-8")
+        self.assertIn("thExitConfig = 3", go)
+        self.assertIn("EXIT_FAIL, EXIT_CONFIG = 1, 3", th)
+
+    def test_again_goes_back_to_the_tasks_own_workspace(self):
+        """提问那一轮还没收尾：原工作区排第一，占着也能认领；另起一个会有两个会话做同一件（#933）。"""
+        p, nid = self.asked()
+        (self.root / "pool.json").write_text(json.dumps({"parent": "test:100", "pool": [
+            {"id": "800", "name": "工作区0", "open": 0}, {"id": "900", "name": "工作区1", "open": 1, "running_task": int(nid)}]}))
+        self.assertEqual(self.th("again", nid, "用 20 条").returncode, 0)
+        self.assertEqual(self.board()[0]["ws"], "test:900")
+
+    def test_again_keeps_the_worker_and_falls_back_when_it_is_cooling(self):
+        p, nid = self.asked()
+        self.env["CC_PROJECT"] = "other"  # 桥用别的角色的身份跑：不改派
+        self.assertEqual(self.th("again", nid, "接着做").returncode, 0)
+        self.assertEqual(self.board()[0]["dispatcher"], "lead-proj")
+        self.assertEqual(self.timers()[-1][self.timers()[-1].index("-p") + 1], "lead-proj")
+        self.assertEqual(self.th("ask", "--id", nid, "--file", "-", stdin="再问？\n").returncode, 0)
+        self.fail("workspace-claim", "project model is cooling down after quota exhaustion", "lead-proj")
+        self.assertEqual(self.th("again", nid, "接着做").returncode, 0)
+        self.assertEqual(self.board()[0]["dispatcher"], "other")
+
+    def test_again_uses_the_fixed_executor_this_machine_names(self):
+        p, nid = self.asked()
+        (self.root / "hooks.py").write_text("def pick_project(path, task):\n    return 'second'\n")
+        self.env["LEAD_LOCAL_HOOKS"] = str(self.root / "hooks.py")
+        self.assertEqual(self.th("again", nid, "接着做").returncode, 0)
+        it = self.board()[0]
+        self.assertEqual((it["executor"], it["dispatcher"]), ("second", "lead-proj"))
+        claim = [c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "claim"]][-1]
+        self.assertEqual(claim["project"], "second")
+
+    def test_isolated_channel_is_not_sent_to_the_denied_worker(self):
+        p, r = self.give_one()
+        nid = str(self.board()[0]["id"])
+        (self.root / "setup" / "config.toml").write_text("[channel_isolation]\nenabled = true\n")
+        (self.root / "data" / "channel_isolation.json").write_text(json.dumps({"channels": {"test:100": {"deny_bots": ["lead-proj"]}}}))
+        woken = len(self.timers())
+        self.assertEqual(self.th("say", nid, "x").returncode, 3)
+        rows = self.board()
+        rows[0].update(paused="12-07 20:00", pause_why="等用户")
+        (self.root / "board" / "board.jsonl").write_text(json.dumps(rows[0], ensure_ascii=False) + "\n", encoding="utf-8")
+        self.assertEqual(self.th("again", nid, "x").returncode, 3)
+        self.assertEqual(len(self.timers()), woken)
+        self.assertEqual(self.board(), rows)
 
     def test_ask_sends_the_question_to_the_lead_and_frees_the_workspace(self):
         p, r = self.give_one()

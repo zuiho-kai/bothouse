@@ -8,9 +8,10 @@
 import json, os, re
 from pathlib import Path
 
+import _bridge
 import _handoff_rules
 
-_QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
+QUOTE_SEC = next(c for c in _handoff_rules.load()["checks"] if c["id"] == "sections")["names"][0]  # 原话节的节名，从规则读
 LEAD_SAYS = "主角色的话（只作参考）"
 _LEAD_WHO = "主角色（只作参考）"  # 主角色说的话的署名：.主角色的话.md 和 11-24 前导出的 .原话.md 里用
 # 11-24 回放：主角色一条里先提议做法再问两个问题，用户只答了问题，工作区把提议写成「做完」。标「只作参考」挡不住，
@@ -36,7 +37,7 @@ def _window_start(text):
     跳过「历史沿用」引用行，避免旧任务时间戳把整频道的导出窗拉长。"""
     import datetime as dt
     now = dt.datetime.now().astimezone()
-    lines = [l for seg in _handoff_rules._sections(text.splitlines(), _QUOTE_SEC, _handoff_rules.load().get("lead", ""))
+    lines = [l for seg in _handoff_rules._sections(text.splitlines(), QUOTE_SEC, _handoff_rules.load().get("lead", ""))
              for l in seg if not _CARRYOVER_LINE.match(l)]
     body = "\n".join(lines)
     got = []
@@ -656,7 +657,7 @@ def _handoff_quote_items(path):
         return [], False
     lead = _handoff_rules.load().get("lead", "")
     items, had_raw, pending = [], False, None  # pending = (indent, text, has_children)
-    for seg in _handoff_rules._sections(notes.splitlines(), _QUOTE_SEC, lead):
+    for seg in _handoff_rules._sections(notes.splitlines(), QUOTE_SEC, lead):
         for ln in seg[1:]:
             raw = ln.strip()
             indent = len(ln) - len(ln.lstrip())
@@ -705,7 +706,7 @@ def _auto_quotes(path):
     except OSError:
         return []
     out = []
-    for seg in _handoff_rules._sections(text.splitlines(), _QUOTE_SEC, _handoff_rules.load().get("lead", "")):
+    for seg in _handoff_rules._sections(text.splitlines(), QUOTE_SEC, _handoff_rules.load().get("lead", "")):
         current, body, quoted = None, [], False
         for line in seg[1:] + [""]:
             speaker = _AUTO_SPEAKER.fullmatch(line)
@@ -770,7 +771,7 @@ def promote(path, rows):
         f = Path(path)
         lines = f.read_text(encoding="utf-8").splitlines()
         # 节名要整行对上：标题里写着「用户原话」四个字的不算（#2505：17:59 那句插到了标题和原话节之间）
-        at = next((i for i, l in enumerate(lines) if _handoff_rules._head(l) and l.lstrip("#").strip() == _QUOTE_SEC), None)
+        at = next((i for i, l in enumerate(lines) if _handoff_rules._head(l) and l.lstrip("#").strip() == QUOTE_SEC), None)
         if at is None:
             return 0
         end = next((j for j in range(at + 1, len(lines)) if _handoff_rules._head(lines[j])), len(lines))
@@ -779,7 +780,8 @@ def promote(path, rows):
         add = []
         for when, text, where in rows:
             text = (text or "").strip()
-            if not text or _norm(text) in sec:
+            # 短答复（「可以」「走 B」）常是前面某句里的几个字：整句在引号里才算已有，不能当成说过
+            if not text or (_norm(text) in sec if len(_norm(text)) >= 4 else f"「{_norm(text)}」" in sec):
                 continue
             sec += _norm(text)
             src = f"，别的频道 {where}" if where else ""
@@ -818,7 +820,7 @@ OTHER_CHAT_WINDOW = 30 * 60  # 别的频道往回找这么久的用户话
 
 def _caller_chat(owner):
     """跑命令的聊天频道（CC_SESSION_KEY 的 <平台>:<id>），跟这件活归属的频道不同才返回。"""
-    sk = os.environ.get("CC_SESSION_KEY") or ""
+    sk = _bridge.session_key()
     c = ":".join(sk.split(":", 2)[:2]) if ":" in sk else ""
     return c if c and c.split(":")[-1] != (owner or "").split(":")[-1] else ""
 
@@ -892,8 +894,10 @@ def append_new(path, chat, project=None, cite=""):
         return []
 
 
-# 桥原样转来的用户原话（core/reply_task.go replyForwardPrefix、replyAnswerPrefix）：不是主角色的转述，不标「只作参考」
-BRIDGE_RAW = ("打断：按新要求做。用户在聊天频道回复这件活：", "用户在聊天频道答复了这件活的提问（原话）：")
+# 用户原话原样转给工作区时的开头（th say / th again --user）：不是主角色的转述，不标「只作参考」
+USER_REPLY = "打断：按新要求做。用户在聊天频道回复这件活："
+USER_ANSWER = "用户在聊天频道答复了这件活的提问（原话）："
+BRIDGE_RAW = (USER_REPLY, USER_ANSWER)
 
 
 def relay_text(fresh, said):

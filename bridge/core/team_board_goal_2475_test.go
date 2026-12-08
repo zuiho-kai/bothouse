@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,9 +72,35 @@ func TestGoalWakesLeadEachStep2475(t *testing.T) {
 	if len(*calls) != 2 || !strings.Contains((*calls)[1].prompt, "#66") {
 		t.Fatalf("second step accepted: want a second goal wake, got %+v", *calls)
 	}
+	// #66 reopened under its own number (th again on a closed task): closing it again wakes again.
+	done := filepath.Join(boardDir, "board-done.jsonl")
+	raw, err := os.ReadFile(done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept, reopened []string
+	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var row struct {
+			ID int `json:"id"`
+		}
+		if json.Unmarshal([]byte(l), &row); row.ID == 66 {
+			reopened = append(reopened, l)
+		} else {
+			kept = append(kept, l)
+		}
+	}
+	open, _ := os.ReadFile(filepath.Join(boardDir, "board.jsonl"))
+	writeTaskBoard(t, boardDir, "board-done.jsonl", strings.Join(kept, "\n")+"\n")
+	writeTaskBoard(t, boardDir, "board.jsonl", string(open)+strings.Join(reopened, "\n")+"\n")
+	e.updateTeamChatStates(time.Now())
+	run("accepted", "66")
+	e.updateTeamChatStates(time.Now())
+	if len(*calls) != 3 {
+		t.Fatalf("reopened step accepted again: want a third goal wake, got %+v", *calls)
+	}
 	run("done", "65", "0")
 	e.updateTeamChatStates(time.Now())
-	if len(*calls) != 2 {
+	if len(*calls) != 3 {
 		t.Fatalf("goal done: no more wakes, got %+v", *calls)
 	}
 }

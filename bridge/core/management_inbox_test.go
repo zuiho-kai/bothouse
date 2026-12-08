@@ -166,13 +166,13 @@ func TestInboxRejectsBadDecision(t *testing.T) {
 }
 
 // The answer goes the way a reply in the chat channel goes: the forwarded ask is taken and the
-// task handed to a workspace again with ws-handoff --resume <id> <answer>.
+// task handed to a workspace again with th again --user <id> <answer>.
 func TestInboxAnswerResumesTheAskedTask(t *testing.T) {
 	f := newInboxFixture(t)
 	f.askRow(41, "走 A 还是走 B", "问题：走 A 还是走 B", "discord:chat1")
 	f.e.putAsk(&teamAsk{ID: "ask-0000abcd", Platform: "discord", Workspace: "ws1", Parent: "chat1", SessionKey: "discord:ws1:u1", Board: 41, Bot: "龙娘", At: time.Now()})
-	argsFile := filepath.Join(f.e.dataDir, "ws-handoff.args")
-	bin := filepath.Join(f.e.dataDir, "collaboration", "runtime", "lead", "ws-handoff")
+	argsFile := filepath.Join(f.e.dataDir, "th.args")
+	bin := filepath.Join(f.e.dataDir, "collaboration", "runtime", "lead", "th")
 	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -184,10 +184,10 @@ func TestInboxAnswerResumesTheAskedTask(t *testing.T) {
 	}
 	got, err := os.ReadFile(argsFile)
 	if err != nil {
-		t.Fatalf("ws-handoff not run: %v", err)
+		t.Fatalf("th not run: %v", err)
 	}
-	if string(got) != "--resume\n41\n走 B\n" {
-		t.Errorf("ws-handoff args = %q", got)
+	if string(got) != "again\n--user\n41\n走 B\n" {
+		t.Errorf("th args = %q", got)
 	}
 	if askForBoard(f.e, 41) != nil {
 		t.Error("the forwarded ask is still open after the answer")

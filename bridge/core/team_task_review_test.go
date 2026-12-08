@@ -298,7 +298,7 @@ func TestTaskReviewUsesBundledCommandsWithOldInstallation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, "lead", "ws-handoff")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, "lead", "th")); err != nil {
 		t.Fatal("current resume command missing", err)
 	}
 }

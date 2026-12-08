@@ -2,7 +2,9 @@
 # 用的是桥现有的切模型（<桥> model list / model set，core/model_command.go）：交活前按本项目的模型列表核对，
 # 不在列表里就报错并列出可选项；交给工作区时 model set --handoff 排到工作区下一轮生效，工作区放回时桥换回它原来的
 # 模型（core/session_model_scope.go QueueHandoffModelSwitch / restoreHandoffModels）。
-import json, os, subprocess
+import json
+
+import _bridge
 
 
 def _team():
@@ -39,14 +41,13 @@ def check(model, effort, project=None, session=None):
         return None
     if not model:
         return "--effort 要和 --model 一起写（交活用法：--model <id> [--effort <级别>]）"
-    cc = _team().cc_bin()
-    if not cc:
+    if not _bridge.cc_bin():
         return "找不到桥程序（CC_BIN / bothouse / cc-connect），没法核对模型"
-    cmd = [cc, "model", "list", "--json", "--project", project or _team().project()]
-    sk = session or os.environ.get("CC_SESSION_KEY") or ""
+    cmd = ["model", "list", "--json", "--project", project or _team().project()]
+    sk = session or _bridge.session_key()
     if sk:
         cmd += ["--session-key", sk]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = _bridge.run(*cmd)
     try:
         st = json.loads(r.stdout)
     except ValueError:
@@ -67,13 +68,12 @@ def apply(ws_key, model, effort, project=None, behind_turn=False):
     """给工作区会话排上这件活的模型（下一轮生效，工作区放回时桥换回原来的）。成功返回 None，失败返回原因。"""
     if not model:
         return None
-    cmd = [_team().cc_bin() or "cc-connect", "model", "set", model, "--handoff",
-           "--project", project or _team().project(), "--session-key", ws_key, "--json"]
+    cmd = ["model", "set", model, "--handoff", "--project", project or _team().project(), "--session-key", ws_key, "--json"]
     if effort:
         cmd += ["--effort", effort]
     if behind_turn:  # 叫醒那一轮排在正在跑的这一轮后面、不插队：工作区正忙也照排（#2410）
         cmd.append("--behind-turn")
-    r = subprocess.run(cmd, capture_output=True, text=True)
+    r = _bridge.run(*cmd)
     try:
         res = json.loads(r.stdout)
     except ValueError:

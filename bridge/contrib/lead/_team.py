@@ -9,13 +9,16 @@
 - 队友工作目录：团队文件成员的 "wt"，没有就用 "workspace"（一个路径或路径列表，git 副本本身或放 git 副本的目录），d10-fire 看里面有没有新提交来续期；
   不写就只看频道里的动静。
 """
-import http.client, json, os, re, shutil, socket, subprocess, sys, urllib.parse
+import http.client, json, os, re, sys, urllib.parse
 from pathlib import Path
 
 _here = Path(__file__).resolve().parent
+sys.path.insert(0, str(_here))
 sys.path.insert(0, str(Path(os.environ.get("GATE_DIR") or _here.parent / "gate").expanduser()))
 import lead  # noqa: E402  gate/lead.py
 import datadir  # noqa: E402  gate/datadir.py：数据目录只解析这一处
+import _bridge  # noqa: E402  调桥的唯一出口
+from _bridge import cc_bin  # noqa: E402,F401  d10、d10-fire、later、ws-* 从这里取
 
 SETUP = datadir.setup_dir()
 LAST = SETUP / "ws-handoff-last.json"  # 最近一次 ws-handoff 的交接（ws-forward 读）
@@ -86,12 +89,6 @@ def project():
     return p
 
 
-def cc_bin():
-    """桥程序：CC_BIN，否则 PATH 里的 bothouse / cc-connect（同目录 later 的找法）；都没有返回 None。
-    只装了 bothouse 的用户也要能挂 d10、续期、发暂停（原先 d10 / d10-fire 写死 cc-connect）。"""
-    return os.environ.get("CC_BIN") or shutil.which("bothouse") or shutil.which("cc-connect")
-
-
 def name_of(proj):
     """cc-connect 项目名 → 团队文件里的名字（和群里叫的一致）；认不出（或没有团队文件）就原样返回项目名。later 写任务板「谁」用。"""
     if _load() is None:
@@ -117,77 +114,13 @@ def api_socket():
     return Path(datadir.guard(Path(base).expanduser())) / "run" / "api.sock" if base else datadir.data_dir() / "run" / "api.sock"
 
 
-class _CurlUnixResp:
-    def __init__(self, status, body):
-        self.status = status
-        self._body = body
-
-    def read(self):
-        return self._body
-
-
-def _curl_unix_http(sock_path, method, path, body=None, headers=None, timeout=10):
-    """Windows CPython builds without socket.AF_UNIX talk to Go's Unix socket via system curl.exe."""
-    curl = shutil.which("curl.exe") or shutil.which("curl") or r"C:\Windows\System32\curl.exe"
-    if not os.path.isfile(curl) and not shutil.which("curl"):
-        raise OSError("Windows AF_UNIX bridge requires curl.exe")
-    cmd = [
-        curl, "--unix-socket", str(sock_path), "-sS",
-        "--max-time", str(max(1, int(timeout or 10))),
-        "-w", "\n%{http_code}", "-X", method,
-    ]
-    for k, v in (headers or {}).items():
-        cmd += ["-H", f"{k}: {v}"]
-    stdin_bytes = None
-    if body is not None:
-        cmd += ["--data-binary", "@-"]
-        stdin_bytes = body if isinstance(body, (bytes, bytearray)) else str(body).encode("utf-8")
-    cmd.append(f"http://localhost{path}")
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        proc = subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=(timeout or 10) + 4, creationflags=flags)
-    except subprocess.SubprocessError as e:
-        raise OSError(f"curl unix socket failed: {e}") from e
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", "replace").strip() or f"curl exited {proc.returncode}"
-        raise OSError(err)
-    raw = proc.stdout
-    idx = raw.rfind(b"\n")
-    if idx < 0:
-        raise OSError("Unexpected unix socket response")
-    status = int(raw[idx + 1:].decode("ascii", "replace").strip() or "0")
-    return _CurlUnixResp(status, raw[:idx])
-
-
-class _UnixHTTP(http.client.HTTPConnection):
-    def __init__(self, path, timeout):
-        super().__init__("localhost", timeout=timeout)
-        self._path = path
-        self._fallback_resp = None
-
-    def connect(self):
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.settimeout(self.timeout)
-        self.sock.connect(str(self._path))
-
-    def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
-        if hasattr(socket, "AF_UNIX"):
-            return super().request(method, url, body=body, headers=headers or {}, encode_chunked=encode_chunked)
-        self._fallback_resp = _curl_unix_http(self._path, method, url, body=body, headers=headers, timeout=self.timeout)
-
-    def getresponse(self):
-        if self._fallback_resp is not None:
-            return self._fallback_resp
-        return super().getresponse()
-
-
 def channel_history(session_key, proj="", limit=50, timeout=10):
     """session_key 所在频道最近 limit 条（旧→新），经桥 GET /channel/history，不碰平台 token。
     每条 {"id","author_id","author_name","is_bot","is_self","content","time"}。
     平台不支持读历史（桥回 501）返回 None；桥不在、未连上、读失败抛 OSError。"""
     caller = os.environ.get("CC_PROJECT", "").strip()  # 桥按调用角色挡别家私聊（#1069）
     q = urllib.parse.urlencode({k: v for k, v in (("session_key", session_key), ("project", proj), ("caller", caller), ("limit", str(limit))) if v})
-    c = _UnixHTTP(api_socket(), timeout)
+    c = _bridge.UnixHTTP(api_socket(), timeout)
     try:
         c.request("GET", "/channel/history?" + q)
         r = c.getresponse()

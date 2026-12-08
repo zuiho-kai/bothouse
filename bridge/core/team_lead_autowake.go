@@ -582,6 +582,10 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	closed := closedBoardIDs(e.team.dir)
 	for _, it := range waiting {
 		key := depsWokeKey(it)
+		if _, woke := st.DepsWoke[key]; woke && slices.ContainsFunc(it.DependsOn, func(d int) bool { return open[d] }) {
+			delete(st.DepsWoke, key) // a closed prerequisite was reopened (th again keeps its number): its next closing wakes again
+			changed = true
+		}
 		if _, ok := st.DepsWoke[key]; ok || !boardDepsClosed(it.DependsOn, closed, 0) {
 			continue
 		}

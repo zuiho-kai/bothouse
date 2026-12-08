@@ -121,7 +121,7 @@ func TestMainRedWakesTheBreakingTask(t *testing.T) {
 }
 
 // The command line the watch builds for a main-line-red wake: a task still at work gets the note through
-// `th say <id> "<note>"`, one that left its workspace is resumed by ws-handoff --resume.
+// `th say <id> "<note>"`, one that left its workspace is resumed by th again.
 func TestMainRedWakeCommandLine(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stand-in")
@@ -134,7 +134,7 @@ func TestMainRedWakeCommandLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := filepath.Join(t.TempDir(), "args")
-	for _, name := range []string{"th", "ws-handoff", "ws-forward"} {
+	for _, name := range []string{"th"} {
 		script := "#!/bin/sh\nprintf '%s\\n' " + name + " >> " + args + "\nfor a in \"$@\"; do printf '%s\\n' \"$a\" >> " + args + "; done\n"
 		if err := os.WriteFile(filepath.Join(lead, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
@@ -142,7 +142,7 @@ func TestMainRedWakeCommandLine(t *testing.T) {
 	}
 	for how, want := range map[string]string{
 		"forward": "th|say|2503|主线红了",
-		"resume":  "ws-handoff|--resume|2503|主线红了",
+		"resume":  "th|again|2503|主线红了",
 	} {
 		_ = os.Remove(args)
 		if out, err := mainRedWakeFn(e, "room:two", how, 2503, "主线红了"); err != nil {
