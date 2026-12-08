@@ -139,8 +139,10 @@ func saveFeishuSetup(req core.FeishuSetupSaveRequest) error {
 
 // runSetupOnly serves the web wizard when config.toml has no projects yet, so
 // a fresh install can be configured from the browser. After the wizard saves,
-// "restart" re-executes cc-connect with the new config.
-func runSetupOnly(cfg *config.Config, configPath string, release func()) {
+// "restart" re-executes cc-connect with the new config. It returns true when the caller should go on
+// starting the bridge in this same process instead, the instance lock still held (keepDesktopWindow).
+func runSetupOnly(cfg *config.Config, configPath string, release func()) bool {
+	started := executableInfo()
 	port := cfg.Management.Port
 	if port <= 0 {
 		port = 9820 // 来源：沿用 main.go 管理接口的默认端口
@@ -249,6 +251,10 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 		stopDSHWeb()
 		srv.Stop()
 		gateSup.Stop()
+		if keepDesktopWindow(configPath, started) {
+			slog.Info("setup done: starting the roles in this process, the window stays open")
+			return true
+		}
 		release()
 		// #2590: the wizard set up a chat platform. The desktop window's 对话 page is the channel page, so it
 		// comes up with the restarted bridge, as it did when it was started before the wizard.
@@ -267,6 +273,29 @@ func runSetupOnly(cfg *config.Config, configPath string, release func()) {
 			os.Exit(1)
 		}
 	}
+	return false
+}
+
+func executableInfo() os.FileInfo {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil
+	}
+	fi, err := os.Stat(exe)
+	if err != nil {
+		return nil
+	}
+	return fi
+}
+
+// keepDesktopWindow (#2590): the desktop user picked 直接在这里用 and the channel page just added this machine's
+// CLIs as roles. The macOS window lives in this process, so an exec closes it under whoever is typing a first
+// message; the roles are started in place instead. An exec still follows an update (the program file was
+// replaced) and the wizard's own platform setup (its window has to move on to /desktop).
+func keepDesktopWindow(configPath string, started os.FileInfo) bool {
+	now := executableInfo()
+	return trayMode && core.ChannelPageWanted() && !needsSetup(configPath) &&
+		started != nil && now != nil && os.SameFile(started, now) && started.ModTime().Equal(now.ModTime())
 }
 
 func setupLinkFile(configPath string) string {
@@ -383,8 +412,8 @@ func pruneRetiredHooks(cli, workDir string) {
 }
 
 // startSetupWizard serves only the setup wizard for a config without projects
-// (writing the first-run config when there is none). lock is already held.
-func startSetupWizard(configPath string, release func()) {
+// (writing the first-run config when there is none). lock is already held. True: go on starting the bridge.
+func startSetupWizard(configPath string, release func()) bool {
 	if _, err := os.Stat(configPath); os.IsNotExist(err) {
 		if err := bootstrapSetupConfig(configPath); err != nil {
 			fmt.Fprintf(os.Stderr, "Error creating config: %v\n", err)
@@ -403,7 +432,7 @@ func startSetupWizard(configPath string, release func()) {
 	// #1727: this path returns into the wizard instead of continuing through main.go's startup,
 	// so the upgrade refresh of installed hook scripts has to happen here too.
 	refreshInstalledHookScripts(pc.DataDir)
-	runSetupOnlyFn(pc, configPath, release)
+	return runSetupOnlyFn(pc, configPath, release)
 }
 
 // runSetupOnlyFn is the blocking wizard server; swapped in tests.
