@@ -2,7 +2,9 @@ package core
 
 import (
 	"log/slog"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -186,6 +188,8 @@ func filterNonEmpty(parts []string) []string {
 // in config.toml) into a []string of KEY=VALUE pairs.
 //
 // Supports both map[string]string and map[string]any (from TOML parser).
+// String, integer, float64, and bool values are converted to strings.
+// Unsupported values are skipped with a warning for each key.
 // Returns nil when no env is configured.
 //
 // The returned slice should be stored separately from sessionEnv so that
@@ -206,9 +210,27 @@ func ParseConfigEnv(opts map[string]any) []string {
 	case map[string]any:
 		env := make([]string, 0, len(m))
 		for k, v := range m {
-			if s, ok := v.(string); ok {
-				env = append(env, k+"="+s)
+			var value string
+			switch v := v.(type) {
+			case string:
+				value = v
+			case int64:
+				value = strconv.FormatInt(v, 10)
+			case int:
+				value = strconv.Itoa(v)
+			case float64:
+				if math.IsInf(v, 0) || math.IsNaN(v) {
+					slog.Warn("ignoring unsupported value in projects.agent.options.env", "key", k)
+					continue
+				}
+				value = strconv.FormatFloat(v, 'f', -1, 64)
+			case bool:
+				value = strconv.FormatBool(v)
+			default:
+				slog.Warn("ignoring unsupported value in projects.agent.options.env", "key", k)
+				continue
 			}
+			env = append(env, k+"="+value)
 		}
 		return env
 	default:
