@@ -1437,6 +1437,9 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	if (req.Platform == "discord" || cloudWeb || isFeishu) && (len(pl.team) > 1 || len(pl.team) == 1 && !pl.soloShared) && req.gateOn() {
 		after, _ := env.Store.Snapshot()
 		gt := gateTeamJSON(pl.team, pl.fallback, pl.fallbackName, after)
+		var prev map[string]any
+		readJSONFile(filepath.Join(env.DataDir, gateTeamFile), &prev)
+		keepOtherGateTeams(gt, prev, after, req.Platform)
 		if _, err := saveGateTeam(env.DataDir, gt, nil, false); err != nil {
 			return fail("gate team", err)
 		}
@@ -2964,7 +2967,7 @@ func (m *ManagementServer) handleProjectPersona(w http.ResponseWriter, r *http.R
 // itself: top-level keys (e.g. the workspace channel id "workspace") and, per member, keys the user
 // added by hand (e.g. "wt"). A member is matched by its id, else by its project key / name; what the
 // wizard wrote now always wins. "id" and "workspace" (work dir) are the wizard's own keys and are never
-// carried over: a matched-by-name old member may be a deleted bot (the id comes from planWizard/state only).
+// carried over, nor is "team" (SyncGateTeam): a matched-by-name old member may be a deleted bot (the id comes from planWizard/state only).
 func mergeGateTeam(gt, prev map[string]any) {
 	for k, v := range prev {
 		if _, ok := gt[k]; !ok {
@@ -3021,7 +3024,7 @@ func mergeGateTeam(gt, prev map[string]any) {
 		if o := find(key, m); o != nil {
 			for k, v := range o {
 				// A configured project is not a native DSH member, and id/workspace belong to the current config.
-				if k == "id" || k == "workspace" || k == "kind" {
+				if k == "id" || k == "workspace" || k == "kind" || k == "team" {
 					continue
 				}
 				if _, ok := m[k]; !ok {
