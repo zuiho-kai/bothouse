@@ -129,7 +129,7 @@ func (s *Session) setNoteDue(id string) {
 
 // handoffNotePrompt asks the context to leave a handoff note when it is near its size limit; "" otherwise.
 // It goes through injectBlock, so a context is asked once.
-func (e *Engine) handoffNotePrompt(session *Session) string {
+func handoffNotePrompt(session *Session, i18n *I18n) string {
 	if session == nil {
 		return ""
 	}
@@ -140,7 +140,7 @@ func (e *Engine) handoffNotePrompt(session *Session) string {
 	if id == "" || due != id {
 		return ""
 	}
-	return fmt.Sprintf(e.i18n.TPrompt(MsgHandoffNotePrompt), bridgeCmd("handoff note"), HandoffNoteFieldRunes)
+	return fmt.Sprintf(i18n.TPrompt(MsgHandoffNotePrompt), bridgeCmd("handoff note"), HandoffNoteFieldRunes)
 }
 
 // bridgeCmd is this binary followed by sub, quoted for a shell (ctxCmd's rule).

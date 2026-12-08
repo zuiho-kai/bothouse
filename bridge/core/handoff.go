@@ -133,9 +133,9 @@ func (e *Engine) freshOnContextSize(agent Agent, session *Session, chat string) 
 	return "♻️ " + reason + "：开新会话，带上旧会话的压缩摘要和最近对话"
 }
 
-// contextOverLimit returns the session's handoff when freshOnContextSize would replace its context now, nil otherwise.
-func (e *Engine) contextOverLimit(agent Agent, session *Session, chat string) *SessionHandoff {
-	h, limit := e.contextSize(agent, session, chat)
+// overLimit returns h when freshOnContextSize would replace its context now (contextSize's limit
+// reached), nil otherwise: overLimit(e.contextSize(agent, session, chat)).
+func overLimit(h *SessionHandoff, limit int) *SessionHandoff {
 	if h == nil || h.ContextTokens < limit {
 		return nil
 	}
