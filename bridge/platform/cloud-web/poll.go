@@ -125,19 +125,46 @@ func (t *pollTransport) register(ctx context.Context) (map[string]bool, error) {
 	return parseRegisterAck(raw)
 }
 
+// pollLoop retries failed polls with the same backoff and log levels as the
+// websocket connectLoop: first failure of an outage at WARN, later ones at
+// DEBUG, one INFO on recovery.
 func (t *pollTransport) pollLoop(ctx context.Context) {
+	delay := wsReconnectMin
+	var downSince time.Time
+	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		if err := t.pollOnce(ctx); err != nil {
-			if ctx.Err() != nil {
-				return
+		err := t.pollOnce(ctx)
+		if err == nil {
+			if failures > 0 {
+				slog.Info("cloud_web: long poll recovered",
+					"down_for", time.Since(downSince).Round(time.Second), "failed_attempts", failures)
 			}
-			slog.Debug("cloud_web: long poll error", "error", err)
-			time.Sleep(time.Second)
+			failures = 0
+			delay = wsReconnectMin
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if failures == 0 {
+			downSince = time.Now()
+			slog.Warn("cloud_web: long poll failed; retrying with backoff, further failures are logged at debug level", "error", err, "retry_in", delay)
+		} else {
+			slog.Debug("cloud_web: long poll failed", "error", err, "retry_in", delay, "failures", failures+1)
+		}
+		failures++
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		if delay *= 2; delay > wsReconnectMax {
+			delay = wsReconnectMax
 		}
 	}
 }
