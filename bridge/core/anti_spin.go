@@ -3,8 +3,9 @@ package core
 import (
 	"errors"
 	"sort"
-	"strings"
 	"time"
+
+	"github.com/robfig/cron/v3"
 )
 
 // ErrAntiSpinBlocked is returned when a timer or cron job would wake the model for the same
@@ -57,17 +58,27 @@ func CheckAntiSpinTimer(j *TimerJob, others []*TimerJob) error {
 	return nil
 }
 
-// CheckAntiSpinCron refuses a prompt cron job whose minute field fires every 5 minutes or
-// oftener (three wakes inside one antiSpinWindow). Poll and Exec jobs run a script without
-// waking the model and pass.
+// CheckAntiSpinCron refuses a prompt cron job that would wake the model three times inside one
+// antiSpinWindow (e.g. */5 or oftener), judged from the parsed schedule so equivalent spellings
+// such as 0-59, 0-59/2 or @every 1m are caught too. Poll and Exec jobs run a script without
+// waking the model and pass. An unparsable expression is left to the caller's validation.
 func CheckAntiSpinCron(j *CronJob) error {
 	if j == nil || j.Poll || j.Exec != "" {
 		return nil
 	}
-	fields := strings.Fields(strings.TrimSpace(j.CronExpr))
-	if len(fields) >= 5 {
-		switch fields[0] {
-		case "*", "*/1", "*/2", "*/3", "*/4", "*/5":
+	sched, err := cron.ParseStandard(j.CronExpr)
+	if err != nil {
+		return nil
+	}
+	// The minute set repeats every active hour, so the first few dozen wakes (hour wrap included) show the densest gap.
+	t := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var times []time.Time
+	for k := 0; k < 64; k++ {
+		if t = sched.Next(t); t.IsZero() {
+			break
+		}
+		times = append(times, t)
+		if n := len(times); n > antiSpinMaxWakes && t.Sub(times[n-1-antiSpinMaxWakes]) <= antiSpinWindow {
 			return ErrAntiSpinBlocked
 		}
 	}
