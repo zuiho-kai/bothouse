@@ -31,7 +31,7 @@ func cooldownStandInText(cron bool, owner, standIn, name string, until time.Time
 	if !cron {
 		kind = "定时提醒"
 	}
-	return fmt.Sprintf("🔁 %s模型额度用完（冷却到 %s），%s「%s」由 %s 代跑；冷却结束后自动回到 %s。",
+	return fmt.Sprintf("🔁 %s 的模型额度用完（冷却到 %s），%s「%s」由 %s 代跑；冷却结束后自动回到 %s。",
 		owner, until.Local().Format("01-02 15:04"), kind, name, standIn, owner)
 }
 
