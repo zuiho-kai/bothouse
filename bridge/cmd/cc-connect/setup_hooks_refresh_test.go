@@ -66,7 +66,7 @@ func TestSetupModeRefreshesInstalledHookScripts(t *testing.T) {
 	version = "v0.1.62"
 	t.Cleanup(func() { version = oldVersion })
 	oldRun := runSetupOnlyFn
-	runSetupOnlyFn = func(*config.Config, string, func()) {} // the wizard server would block
+	runSetupOnlyFn = func(*config.Config, string, func()) bool { return false } // the wizard server would block
 	t.Cleanup(func() { runSetupOnlyFn = oldRun })
 
 	startSetupWizard(configPath, func() {})

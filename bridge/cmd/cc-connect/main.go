@@ -432,8 +432,7 @@ func runMain() {
 	// conest: no config, or one without any bot ([[projects]]) — e.g. the [log]-only file an older
 	// `setup apply --dry-run` left behind → serve the setup wizard instead of asking for TOML.
 	// Same test as `cc-connect web` (needsSetup).
-	if needsSetup(configPath) {
-		startSetupWizard(configPath, instanceLock.Release)
+	if needsSetup(configPath) && !startSetupWizard(configPath, instanceLock.Release) {
 		return
 	}
 
