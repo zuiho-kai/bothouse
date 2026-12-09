@@ -762,9 +762,16 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	}
 	if !job.IsShellJob() {
 		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
-			slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
-			notifyCooldownSkip(engine, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
-			return
+			peer := cooldownStandIn(engine, job.SessionKey)
+			if peer == nil {
+				slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
+				notifyCooldownSkip(engine, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+				return
+			}
+			// #2650: a teammate runs this one; the job stays the owner's.
+			slog.Info("cron: teammate runs job during provider cooldown", "id", job.ID, "project", job.Project, "stand_in", peer.name, "cooling_for", wait)
+			notifyCooldownStandIn(engine, peer, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+			engine = peer
 		}
 	}
 
