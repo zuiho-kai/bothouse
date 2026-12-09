@@ -1374,12 +1374,13 @@ func (cs *claudeSession) Send(prompt string, messageID string, images []core.Ima
 		ext := extFromMime(img.MimeType)
 		fname := fmt.Sprintf("img_%d_%d%s", time.Now().UnixMilli(), i, ext)
 		fpath := filepath.Join(attachDir, fname)
+		// A failed local save only loses the archive copy; the model still gets the base64 image.
 		if err := os.WriteFile(fpath, img.Data, 0o644); err != nil {
 			slog.Error("claudeSession: save image failed", "error", err)
-			continue
+		} else {
+			savedPaths = append(savedPaths, fpath)
+			slog.Debug("claudeSession: image saved", "path", fpath, "size", len(img.Data))
 		}
-		savedPaths = append(savedPaths, fpath)
-		slog.Debug("claudeSession: image saved", "path", fpath, "size", len(img.Data))
 
 		mimeType := img.MimeType
 		if mimeType == "" {
