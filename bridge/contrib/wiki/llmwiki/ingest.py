@@ -2460,30 +2460,30 @@ def model_pass(label, *a, **k):
 
 
 def _model_pass(label, instruction, stdin="", context=None, engine=None, sids=(), max_delete=None, kind="ingest", check=None,
-                apply=None, extra_contexts=(), fix_context=None, merge=None, checkpoint=None):
+                apply=None, extra_contexts=(), fix_context=None, merge=None, checkpoint=None, pieces=None, saved=None):
     """"first|rest": `first` (an api-* engine) unless today's API budget is spent; a failed call (not a rejected
     result) runs the same pass on `rest`, so the job never stops on the credits running out or the gateway being down."""
     first, bar, rest = (engine or ENGINE).partition("|")
     if not bar:
         return _one_pass(label, instruction, stdin, context, engine or ENGINE, sids, max_delete, kind, check, apply,
-                         extra_contexts, fix_context, merge, checkpoint)
+                         extra_contexts, fix_context, merge, checkpoint, pieces, saved)
     spent = api_spent_today()
     if spent >= API_DAILY_USD:
         log(f"{label}: API budget spent today (${spent:.2f} ≥ ${API_DAILY_USD:.2f}) → {rest}")
     else:
         res = _one_pass(label, instruction, stdin, context, first, sids, max_delete, kind, check, apply, extra_contexts,
-                        fix_context, merge, checkpoint)
+                        fix_context, merge, checkpoint, pieces, saved)
         if res or LAST_REJECTED or CRASHED or BLOCK_PENDING:
             return res
         if REJECT_REASONS and REJECT_REASONS[-1] == "model failed":
             REJECT_REASONS.pop()  # the fallback below decides whether this pass failed
         log(f"{label}: {first} call failed → {rest}")
     return _model_pass(label, instruction, stdin, context, rest, sids, max_delete, kind, check, apply, extra_contexts,
-                       fix_context, merge, checkpoint)
+                       fix_context, merge, checkpoint, pieces, saved)
 
 
 def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind, check, apply, extra_contexts,
-              fix_context, merge, checkpoint=None):
+              fix_context, merge, checkpoint=None, pieces=None, saved=None):
     """One model pass + acceptance checks + one fix round. Delivers on success, retains candidates on failure.
     Codex: continue safe interruptions within the shared deadline; quota/refused or unfinished-tool calls stop.
     Every failed engine retries three times from the round baseline, then uses the next configured model.
@@ -2492,7 +2492,10 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     `apply(answer)`: the model only answers (its own edits are dropped) and the script makes the edits from the
     answer; an error string from it fails the pass like acceptance does, and the fix round asks for a new answer,
     showing the previous one. `merge(answers)`: with apply and extra_contexts, the batches' answers are combined by the
-    script, so a later batch that leaves out an earlier batch's finding does not lose it (review L1)."""
+    script, so a later batch that leaves out an earlier batch's finding does not lose it (review L1).
+    `pieces` = (split(answer) → items, join(items) → answer): a rejected answer is not written again whole; only the items
+    that fail are sent back, and one that still fails is left out (用户 12-09「退回是不是每次都重新写还是小修改，有点笨了」,
+    #2607). `saved` (SavedAnswers): the batches' answers are kept as they come, a later run starts after the last one."""
     global WIKI, LAST_ENGINE, LAST_REJECTED, BLOCK_PENDING
     LAST_REJECTED = BLOCK_PENDING = False
     name, _, effort = (engine or ENGINE).partition(":")
@@ -2505,7 +2508,8 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     # so every saved conflict now runs fresh on current main; the old candidate stays under refs/wiki-ingest/stale/.
     # #2508: a split is likewise a pure function of the pages it splits; once main rewrote them, the saved plan
     # addresses blocks main has moved (12-04/12-05 split candidates, resumed with 2-4 sources, never passed).
-    if pending and (pending.get("conflict") or ((apply or kind == "restructure") and pending.get("advanced"))):
+    prior = list(saved.answers) if saved else []
+    if pending and (prior or pending.get("conflict") or ((apply or kind == "restructure") and pending.get("advanced"))):
         # #2326: the script renders an apply pass's pages from the model's answer, so a saved candidate rendered
         # against older main has nothing a repair turn can keep: the 12-02/12-03 reflections first spent their only
         # fix round on 「Resolve saved candidate conflict markers」; once 12-01 landed without conflict, the resumed
@@ -2514,7 +2518,7 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         old_sha = git("rev-parse", "refs/wiki-ingest/pending/" + key, cwd=REPO)
         block_contract.git(REPO, "update-ref", f"refs/wiki-ingest/stale/{key}/{old_sha}", old_sha)
         block_contract.git(REPO, "update-ref", "refs/wiki-ingest/completed/" + key, old_sha)
-        log(f"{label}: saved candidate {old_sha[:9]} {'conflicts with' if pending.get('conflict') else 'predates'} main; "
+        log(f"{label}: saved candidate {old_sha[:9]} {'conflicts with main' if pending.get('conflict') else 'has its answers saved' if prior else 'predates main'}; "
             f"kept as refs/wiki-ingest/stale/{key[:12]}…, "
             "running fresh")
         discard()
@@ -2537,9 +2541,15 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     # 来源：用户要求旧 pending 也按当前可选审批模式恢复；交付后契约固定用于断点恢复。
     coverage["review_required"] = CFG["fact_update_review"]
     block_refs = block_contract.catalog(REPO, WORK, coverage)
-    instruction += block_contract.instruction(coverage["review_required"])
-    instruction += (f"\nRead CLAUDE.md first. The wiki is {WIKI} (your working directory); edit files only there, "
-                    "never in any other copy. Never run git: committing and reverting are done for you.")
+    if apply:
+        # The program writes the pages from the JSON answer. Sent off to read CLAUDE.md and the block catalog as well,
+        # the 12-08 reflection's first batch filled its window, was compacted and read it all again: 15 min (#2607).
+        instruction += (f"\nThe wiki is {WIKI} (your working directory): read it only as far as the task above asks, "
+                        "edit nothing, never run git. Do not read CLAUDE.md or .ingest-work/.")
+    else:
+        instruction += block_contract.instruction(coverage["review_required"])
+        instruction += (f"\nRead CLAUDE.md first. The wiki is {WIKI} (your working directory); edit files only there, "
+                        "never in any other copy. Never run git: committing and reverting are done for you.")
     home_before = home_state()
     ok, out, cost = False, "", 0
     called = not pending
@@ -2586,8 +2596,14 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     if pending:
         LAST_ENGINE = pending["engine"]
         ok, out = True, ""
+    elif prior:
+        log(f"{label}: {len(prior)}/{len(extra_contexts) + 1} batch answers saved by an earlier run, not asked again")
+        LAST_ENGINE = name
+        ok, out = True, prior[0]
     else:
         ok, out, cost = call_chain(instruction, stdin, context=context, last=not extra_contexts)
+        if ok and saved:
+            saved.keep([out])
     if home_state() != home_before:  # warning only: other sessions edit the real wiki too
         log(f"{label} note: {HOME} changed during a trial on {WIKI} — check it wasn't this model")
     log(f"{label} ${cost:.3f}: {out[-400:]}")
@@ -2613,12 +2629,18 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
     for n, more in enumerate(() if pending else extra_contexts, 2):
         if not ok:
             break
+        if n <= len(prior):
+            out = prior[n - 1]
+            answers.append(out)
+            continue
         later = ("\n这是后续资料批次。上一批你交的 JSON 如下：在它基础上增补纠正，保留仍有依据的结论和来源，输出合并后的完整 JSON。\n"
                  + combined()) if apply else "\n这是后续资料批次；先读今天已写的反思，增补纠正，保留前批仍有依据的结论和来源。"
         ok, out, c2 = once(instruction + later, context=more, label=f"{label} part {n}/{len(extra_contexts) + 1}",
                           last=n == len(extra_contexts) + 1)
         ok = finished(ok, out, n == len(extra_contexts) + 1)
         answers.append(out)
+        if ok and saved:
+            saved.keep(answers)
         log(f"{label} part {n}/{len(extra_contexts) + 1} ${c2:.3f}: {out[-400:]}")
     out = combined() if ok else out
 
@@ -2679,6 +2701,79 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         except (ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:
             return f"block coverage: invalid candidate: {exc}"
 
+    def trial(items):
+        """The program's own checks on these items alone, no model call: their errors, "" when they can be delivered."""
+        git("reset", "-q", "--hard", "HEAD")
+        git("clean", "-fdq")
+        PROGRAM_EDITS.clear()
+        noted = len(MEM_EXCEPTIONS)
+        try:
+            error = apply(pieces[1](items))
+            if error:
+                return error
+            coverage["plan"] = block_contract.scripted_moves(REPO, coverage, block_contract.working_tree(WORK),
+                                                             edits=PROGRAM_EDITS)
+            error = block_contract.materialize(REPO, WORK, coverage, kind)
+            return error or "\n".join(e for e in (acceptance(sids, max_delete, kind, coverage=coverage), check and check()) if e)
+        except (ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as exc:
+            return f"block coverage: invalid candidate: {exc}"
+        finally:
+            del MEM_EXCEPTIONS[noted:]
+
+    def mend(answer, errors):
+        """(answer, errors) of a rejected answer with only its failing items changed or left out. None: the answer
+        does not parse."""
+        try:
+            items = pieces[0](answer)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return None
+        log(f"{label}: rejected, looking for the failing items among {len(items)}: {errors[:500]}")
+        kept, bad = [], []
+
+        def add(group):
+            if not group:
+                return
+            error = trial(kept + group)
+            if not error:
+                kept.extend(group)
+            elif len(group) == 1:
+                bad.append((group[0], error))
+            else:
+                half = len(group) // 2
+                add(group[:half])
+                add(group[half:])
+        if (base := trial([])):
+            log(f"{label}: the pages fail without any item too, asking again changes nothing: {base[:300]}")
+            return answer, errors
+        add(items)
+        # an error in pages the program wrote (a line too long, a block without a place) is not the model's to fix
+        ask_again = [(it, e) for it, e in bad if not e.startswith("block coverage") and not BODY_LINE_ERROR.match(e)]
+        if ask_again:
+            again = pieces[1]([it for it, _ in ask_again])
+            ids = set(re.findall(r"\bU\d+\b", again))
+            lines = [l for c in (context, *extra_contexts) for l in (c or "").splitlines()
+                     if (m := re.match(r"USER \[[^\]\n]*\] (U\d+): ", l)) and m[1] in ids]
+            ok_, out_, c_ = once(instruction + "\n\n上一次的输出里只有下面这几条没通过验收，其余已经收下。只改这几条，按同一 JSON 格式"
+                                 "只输出改好的这几条，别的不写。\n问题：\n" + "\n".join(dict.fromkeys(e[:600] for _, e in ask_again))
+                                 + "\n\n这几条：\n" + again + "\n\n这几条引用的原话：\n" + "\n".join(lines), label=label + " fix")
+            log(f"{label} fix ${c_:.3f}: {len(ask_again)} item(s): {out_[-300:]}")
+            try:
+                fixed = pieces[0](out_) if ok_ else []
+            except (ValueError, KeyError, TypeError, AttributeError):
+                fixed = []
+            if fixed:
+                bad = [b for b in bad if b not in ask_again]
+                add(fixed)
+        for it, e in bad:
+            log(f"{label}: item left out ({e[:200]}): {json.dumps(it, ensure_ascii=False)}")
+        answer = pieces[1](kept)
+        log(f"{label}: {len(kept)} item(s) kept, {len(bad)} left out")
+        # obsolete-line marking and thread placement as usual; if those break the pages, deliver without them (06:00 sweep)
+        if (errors := settle(answer)):
+            log(f"{label}: delivered without invalidate/thread placement, which failed: {errors[:300]}")
+            errors = trial(kept)
+        return answer, errors
+
     def held_for_review(errors):
         global BLOCK_PENDING
         if not errors.startswith("block review required"):
@@ -2695,7 +2790,10 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         errs = "Finish the saved incomplete model turn before this candidate can be accepted."
     if ok and held_for_review(errs):
         return False
-    if ok and errs:
+    mended = mend(out, errs) if ok and errs and pieces and apply and not pending else None
+    if mended:
+        out, errs = mended
+    if ok and errs and not mended:
         save_block_candidate(label, coverage, key, "fix", checkpoint,
                              execution if called else pending.get("execution"), source)
         block_contract.catalog(REPO, WORK, coverage)
@@ -2706,13 +2804,17 @@ def _one_pass(label, instruction, stdin, context, engine, sids, max_delete, kind
         # apply: the previous answer goes with the errors (the fix is to that answer; review M6)
         fix = (instruction + "\n\n" + REDO.format(errors=errs) + "\n\n上一次的输出：\n" + out) if apply else FIX.format(errors=errs) + block_contract.instruction(coverage["review_required"])
         original_source = block_contract.git(REPO, "cat-file", "blob", coverage["input"]).decode()
-        ok, out, c2 = once(fix, label=label + " fix", context=fix_context or original_source)
+        ok, out, c2 = once(fix, label=label + " fix", context=None if pieces else fix_context or original_source)
         ok = finished(ok, out)
         log(f"{label} fix ${c2:.3f}: {out[-300:]}")
         if ok and merge and apply and len(answers) > 1:  # the fix replaces the last batch's answer, earlier ones stay
             answers[-1] = out
             out = combined()
         errs = settle(out) if ok else ""
+        if ok and errs and pieces and apply and not pending:
+            out, errs = mend(out, errs) or (out, errs)
+        if saved and (not ok or errs):  # the last answer is what kept failing: the next run asks it again, not the others
+            saved.keep(answers[:-1])
         if ok and held_for_review(errs):
             return False
     if not ok or errs:
@@ -4569,11 +4671,9 @@ def _night_steps(a, deadline, scold):
     run(a, engines=[NIGHT_ENGINE])
     if ROUTE_DOWN:
         return  # the outage ends this round, including paid maintenance
-    if not stage("split"):
-        return
-    split_pass(state())
-    if not stage("dream"):
-        return
+    if stage("split"):
+        split_pass(state())
+    stage("dream")  # out of time: dream's own batches wait for tomorrow, the reflection inside it still runs (#2607)
     dream(state(), deadline)  # before review: review backlog can eat the whole budget
     # The scold count runs right after dream, whose reflect() fills SCOLD_INPUT: after review (#2051 merge, 11-27) it
     # found the night's budget gone three nights out of three (11-28, 12-01, 12-03 stage=scold stopped=True), and
@@ -4994,6 +5094,62 @@ def reflect_batches(text, limit=MAX_CHARS):
             for n, c in enumerate(chunks, 1)]
 
 
+class SavedAnswers:
+    """One day's reflection input and the batch answers so far (table reflect_saved), until it is written: a rejected or
+    interrupted reflection goes on after its last batch, on the same input (U numbers included). 12-09 the 12-07
+    reflection's 12 answers, 3 hours of calls, were thrown away over one 303-character line (#2607)."""
+
+    def __init__(self, db, day):
+        self.db, self.day = db, day
+        db.execute("create table if not exists reflect_saved(day text primary key, input text, answers text)")
+        row = db.execute("select input, answers from reflect_saved where day=?", (day,)).fetchone()
+        self.input, self.answers = (json.loads(row[0]), json.loads(row[1])) if row else (None, [])
+
+    def start(self, data):
+        self.input, self.answers = data, []
+        self.db.execute("insert or replace into reflect_saved values (?,?,'[]')", (self.day, json.dumps(data, ensure_ascii=False)))
+        self.db.commit()
+
+    def keep(self, answers):
+        self.answers = list(answers)
+        self.db.execute("update reflect_saved set answers=? where day=?", (json.dumps(self.answers, ensure_ascii=False), self.day))
+        self.db.commit()
+
+    def drop(self):
+        self.db.execute("delete from reflect_saved where day=?", (self.day,))
+        self.db.commit()
+
+
+def reflect_pieces():
+    """model_pass's `pieces` for the reflection JSON: its problems and 经验, one item each."""
+    seen = {}  # 昨日对照, which is not an item: from the first answer split
+
+    def split(answer):
+        data = answer_json(answer)
+        items = []
+        for cat in CATS:
+            items += [[cat, it] for it in reflect_items(data.get(cat))]
+        items += [["经验", it] for it in as_list(data.get("经验"))]
+        seen.setdefault("昨日对照", data.get("昨日对照"))
+        return items
+
+    def join(items):
+        data = {cat: [it for c, it in items if c == cat] or [{"无法判断": True}] for cat in CATS}
+        return json.dumps({**data, "经验": [it for c, it in items if c == "经验"], "昨日对照": seen.get("昨日对照") or "无对照"},
+                          ensure_ascii=False)
+    return split, join
+
+
+def dream_split(answer):
+    ops = answer_json(answer)["ops"]
+    if not isinstance(ops, list):
+        raise ValueError("ops is not a list")
+    return ops
+
+
+DREAM_PIECES = (dream_split, lambda ops: json.dumps({"ops": ops}, ensure_ascii=False))
+
+
 def reflect_once(db, deadline, day=None):
     """(result, why): one reflect() and, on failure, its real reason (#2326: every failure used to say 「模型没交出结果，
     或今晚预算已用完」; 12-04 the answer was written and git refused the commit, which no rerun of the model fixes)."""
@@ -5053,9 +5209,8 @@ def reflect_days(days):
         time.strptime(day, "%Y-%m-%d")  # a malformed day fails here, before any model call
         db.execute("insert or ignore into reflect_missed values (?, 0)", (day,))
     db.commit()
-    deadline = time.time() + NIGHT_BUDGET
-    with budget.cap(deadline):
-        reflect_catch_up(db, deadline)
+    with budget.unlimited() as free:  # #2607
+        reflect_catch_up(db, float("inf") if free else time.time() + max(0, budget.remaining()))
     left = [d for d, in db.execute("select day from reflect_missed order by day")]
     log(f"--reflect-day: done; still missed: {', '.join(left) or 'none'}")
 
@@ -5104,47 +5259,51 @@ def reflect(db, deadline, day=None):
         # that row and compare the day with itself (review 2026-10-23 third pass #2)
         row = db.execute("select day, at, totals from reflected where day < ? order by at desc limit 1",
                          (day,)).fetchone()
-    sessions = day_sessions(start, end)
-    prev_day, fixes = last_fixes(day, REPO)
-    prev = {"day": row[0], "totals": json.loads(row[2])} if row and row[2] else None
-    # usage and tool timings exist only in Claude Code's own logs: a wiki whose sessions come from elsewhere (ROOT, a
-    # teammate's export) gets no cost figures rather than 橘's
-    words, citations, reacts = [], {}, None
-    for sid, title, _, d in sessions:
-        lines = [f"USER [{dd}] {cite_user(citations, sid, dd, t)}: {t}" for dd, t in d["quotable"]]
-        if lines:
-            words.append(f"=== SESSION {sid[:8]} | {title or '-'}\n" + "\n\n".join(lines))
-    if DISCORD_SOURCE:  # discord_said.Unavailable propagates: no reflection rather than one without the user's words
-        for name, lines in said_lines(discord_words(start, end), citations).values():
-            words.append(f"=== SESSION {name} | Discord {name}（用户本人发的消息，按发送者 id 取）\n" + "\n\n".join(lines))
-        reacts = delivery_reacts(start, end, citations)
-    words = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", "\n\n".join(words))
+    saved = SavedAnswers(db, day)
+    if saved.input:
+        got = saved.input
+        end, pack, totals, contexts = got["end"], got["pack"], got["totals"], got["contexts"]
+        citations = {k: tuple(v) for k, v in got["citations"].items()}
+        about = "input saved by an earlier run"
+    else:
+        sessions = day_sessions(start, end)
+        prev_day, fixes = last_fixes(day, REPO)
+        prev = {"day": row[0], "totals": json.loads(row[2])} if row and row[2] else None
+        # usage and tool timings exist only in Claude Code's own logs: a wiki whose sessions come from elsewhere (ROOT, a
+        # teammate's export) gets no cost figures rather than 橘's
+        words, citations, reacts = [], {}, None
+        for sid, title, _, d in sessions:
+            lines = [f"USER [{dd}] {cite_user(citations, sid, dd, t)}: {t}" for dd, t in d["quotable"]]
+            if lines:
+                words.append(f"=== SESSION {sid[:8]} | {title or '-'}\n" + "\n\n".join(lines))
+        if DISCORD_SOURCE:  # discord_said.Unavailable propagates: no reflection rather than one without the user's words
+            for name, lines in said_lines(discord_words(start, end), citations).values():
+                words.append(f"=== SESSION {name} | Discord {name}（用户本人发的消息，按发送者 id 取）\n" + "\n\n".join(lines))
+            reacts = delivery_reacts(start, end, citations)
+        words = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", "\n\n".join(words))
+        # the pack after the user's words: its 「交付后用户的话」 section names them by the same U numbers
+        pack, totals = daypack.build(start, end, [(s, t, r) for s, t, r, _ in sessions], prev=prev,
+                                     prev_fixes=fixes, usage=ROOT is None and ASSISTANT == DEFAULTS["assistant"],
+                                     reply_chars=DREAM_REPLY_CHARS, reacts=reacts)
+        pack = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", pack)
+        text = pack + "\n=== 用户的话（当天，只列用户本人的 USER 行）===\n" + (words or "无") + "\n"
+        contexts = reflect_batches(text)
+        saved.start(dict(end=end, pack=pack, totals=totals, contexts=contexts, citations=citations))
+        about = f"{len(words)} chars of the user's words, {len(sessions)} sessions, prev {prev_day or '-'}"
     # 挨骂四类记数（scold_pass，nightly 在 dream 之后调）用的就是这份当天用户原话：U 编号 → 日期、会话或频道、原话（已去密钥）
     SCOLD_INPUT.clear()
     SCOLD_INPUT.update(day=day, items=[{"id": k, "day": v[0], "src": v[1], "text": v[2]} for k, v in citations.items()])
-    # the pack after the user's words: its 「交付后用户的话」 section names them by the same U numbers
-    pack, totals = daypack.build(start, end, [(s, t, r) for s, t, r, _ in sessions], prev=prev,
-                                 prev_fixes=fixes, usage=ROOT is None and ASSISTANT == DEFAULTS["assistant"],
-                                 reply_chars=DREAM_REPLY_CHARS, reacts=reacts)
-    pack = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", pack)
-    text = pack + "\n=== 用户的话（当天，只列用户本人的 USER 行）===\n" + (words or "无") + "\n"
-    contexts = reflect_batches(text)
-    said = {sid[:8]: d["user"] for sid, _, _, d in sessions}
-    known = countable(transcripts(hosts=True).values(), said)
     page = reflect_page()
     sop = reflect_sop(day, page)
     label = f"reflect {day}"
-    log(f"{label}: pack {len(pack)} + words {len(words)} chars, {len(sessions)} sessions, {len(contexts)} batches, "
-        f"prev {prev_day or '-'} → {DREAM_ENGINE}")
+    log(f"{label}: pack {len(pack)} chars, {about}, {len(contexts)} batches → {DREAM_ENGINE}")
     # the model answers JSON, reflect_render writes the pages; what's left to check is a made-up number (its line is
     # dropped first) and acceptance's wiki-safety guards
-    # the fix round only reshapes the answer it is shown: the pack (for numbers) when it fits one call, not the whole
-    # day again (10-21 was 32 万字 over 2 batches, past MAX_CHARS; review M6)
     ok = model_pass(label, sop, context=contexts[0], extra_contexts=contexts[1:], engine=DREAM_ENGINE,
                     max_delete=MAX_NET_DELETE, kind="reflect", apply=lambda out: reflect_render(out, day, citations, page, pack),
-                    merge=reflect_merge, check=lambda: pack_misquotes(pack),
-                    fix_context=pack if len(pack) <= MAX_CHARS else None)
+                    merge=reflect_merge, check=lambda: pack_misquotes(pack), pieces=reflect_pieces(), saved=saved)
     if ok:
+        saved.drop()
         db.execute("delete from reflect_missed where day=?", (day,))
         db.execute("insert or replace into reflected values (?,?,?)", (day, end, json.dumps(totals) if totals else None))
         if not redo:
@@ -5238,8 +5397,8 @@ def dream(db, deadline):
                 log(f"{label}: {len(text)} chars → {DREAM_ENGINE}")
                 ok = model_pass(label, SOP_DREAM_JSON, context=text, engine=DREAM_ENGINE, max_delete=MAX_NET_DELETE,
                                 kind="dreamed", apply=lambda out: dream_render(out, citations, known, verdicts, label),
-                                check=lambda: "\n".join(e for e in (misquotes(said, citations=citations), dream_counts(known)) if e),
-                                fix_context=text)
+                                pieces=DREAM_PIECES,
+                                check=lambda: "\n".join(e for e in (misquotes(said, citations=citations), dream_counts(known)) if e))
         except Exception as e:  # noqa: BLE001 — a script error fails this batch only; reflect and review still run (M1)
             log(f"{label} FAILED: {type(e).__name__}: {e}\n" + "".join(traceback.format_exc().splitlines(True)[-6:]))
             discard()
@@ -5257,15 +5416,17 @@ def dream(db, deadline):
             db.commit()
     # a failed reflection runs once more by itself; only a second failure is said, with where it is stuck — not "read
     # the log" (五晚无声到 11-02；用户 11-20「修一下，以后问题你自己修」，7046c351c)
-    changed |= reflect_catch_up(db, deadline)
-    res, why = False, ""
-    for attempt in (1, 2):
-        res, why = reflect_once(db, deadline)
-        changed |= res == "changed"
-        if res or time.time() > deadline:  # #2326: out of time, a rerun cannot get further
-            break
-        if attempt == 1:
-            log(f"reflect: failed ({why[:200]}), retrying once")
+    with budget.unlimited() as free:  # #2607: the night's time limit never cuts the reflection
+        until = float("inf") if free else deadline
+        changed |= reflect_catch_up(db, until)
+        res, why = False, ""
+        for attempt in (1, 2):
+            res, why = reflect_once(db, until)
+            changed |= res == "changed"
+            if res or time.time() > until:  # #2326: out of time, a rerun cannot get further
+                break
+            if attempt == 1:
+                log(f"reflect: failed ({why[:200]}), retrying once")
     if not res:
         missed = [d for d, in db.execute("select day from reflect_missed order by day")]
         alert(db, ["reflect"], f"夜间反思今晚没写进去，卡在：{why[:300]}。"
@@ -5781,14 +5942,23 @@ def dream_render(answer, citations, known, verdicts, label):
         hits = [(p, i) for p, t in texts.items() for i, l in enumerate(t.split("\n")) if l.startswith("- ") and needle in l]
         return hits[0] if len(hits) == 1 else None
 
+    def edit(p, i, head=None, more=()):
+        """Change the block starting at line i (its head line, lines added after it) and report it as the program's own
+        edit. Unreported, every op on an old block was refused by block coverage, whatever the model answered (#2607)."""
+        lines = texts[p].split("\n")
+        (s, e), = [b for b in dream_blocks(lines) if b[0] == i]
+        block = [head or lines[s], *lines[s + 1:e], *more]
+        note_edit(p, "\n".join(lines[s:e]), "\n".join(block))
+        lines[s:e] = block
+        texts[p] = "\n".join(lines)
+
     def attach(p, i, new):
         lines = texts[p].split("\n")
         (s, e), = [b for b in dream_blocks(lines) if b[0] == i]
         block = "\n".join(lines[s:e])
         add = [c for c in new if c not in block]
         if add:
-            lines[e:e] = wrap("  - " + "；".join(add))
-        texts[p] = "\n".join(lines)
+            edit(p, i, more=wrap("  - " + "；".join(add)))
 
     for op in ops:
         if not isinstance(op, dict):
@@ -5810,8 +5980,7 @@ def dream_render(answer, citations, known, verdicts, label):
             if op.get("建议") and hit:
                 lines = texts[hit[0]].split("\n")
                 if "建议改写为" not in lines[hit[1]]:
-                    lines[hit[1]] = lines[hit[1]].replace("已有规则仍犯：" + rule, f"已有规则仍犯：{rule} → 建议改写为「{op['建议']}」", 1)
-                    texts[hit[0]] = "\n".join(lines)
+                    edit(*hit, lines[hit[1]].replace("已有规则仍犯：" + rule, f"已有规则仍犯：{rule} → 建议改写为「{op['建议']}」", 1))
         elif kind == "add" and op.get("to"):
             new = cites(op.get("ids"))
             hit = find(str(op["to"]))
@@ -5823,8 +5992,7 @@ def dream_render(answer, citations, known, verdicts, label):
             if op.get("草稿"):
                 lines = texts[hit[0]].split("\n")
                 if "是否把" not in lines[hit[1]]:
-                    lines[hit[1]] = f"- 是否把「{op['草稿']}」加进 {op.get('规则') or '常驻规则'}：" + lines[hit[1]][2:]
-                    texts[hit[0]] = "\n".join(lines)
+                    edit(*hit, f"- 是否把「{op['草稿']}」加进 {op.get('规则') or '常驻规则'}：" + lines[hit[1]][2:])
         elif kind == "new" and op.get("模式"):
             new = cites(op.get("ids"))
             if new:
@@ -5836,13 +6004,20 @@ def dream_render(answer, citations, known, verdicts, label):
         for s_, e_ in reversed(dream_blocks(lines)):
             block = "\n".join(lines[s_:e_])
             sids = occurrences(block, known)
+            move = False
             if sids and re.search(r"出现 ?(?:\d+|N) ?次", lines[s_]):
                 lines[s_] = re.sub(r"出现 ?(?:\d+|N) ?次", f"出现 {len(sids)} 次", lines[s_], count=1)
             sec = next((l for l in reversed(lines[:s_]) if l.startswith("## ")), "")
             proposal = "是否把" in lines[s_] or "建议改写为" in lines[s_]
             if sec.startswith("## 关键事实") and proposal and len(sids) >= 2:
                 if "dream 建议" not in "\n".join(lines[s_:e_]):  # the whole block: wrap may have moved it
-                    lines[s_] += "；dream 建议，用户未答复"
+                    tag = lint.FLOOR_TAG.search(lines[s_])  # the thread tag stays at the line's end
+                    at = tag.start() if tag else len(lines[s_])
+                    lines[s_] = lines[s_][:at] + "；dream 建议，用户未答复" + lines[s_][at:]
+                move = True
+            if (after := "\n".join(lines[s_:e_])) != block:
+                note_edit(p, block, after)
+            if move:
                 moves.append(lines[s_:e_])
                 lines[s_:e_] = []
         t = "\n".join(lines)
@@ -5851,7 +6026,17 @@ def dream_render(answer, citations, known, verdicts, label):
         texts[p] = t
     # SOP v2: no budget step any more (it moved old 原话 to log.md); every line the rewrite lost goes to the page's 历史
     for p, t in texts.items():
-        t = with_history(olds.get(p, ""), "\n".join(w for l in t.split("\n") for w in wrap(l)), p.name, hists.get(p, ()))
+        kept = set(olds.get(p, "").split("\n"))  # only new lines are wrapped: an old block stays as it was
+        fold = lambda text: "\n".join(w for l in text.split("\n") for w in ([l] if l in kept else wrap(l)))
+        t = with_history(olds.get(p, ""), fold(t), p.name, hists.get(p, ()))
+        rel, gone = str(p.relative_to(WIKI)), []
+        for i, (r, o, n) in enumerate(PROGRAM_EDITS):
+            if r == rel:
+                PROGRAM_EDITS[i] = (r, o, fold(n))
+                if o in olds.get(p, ""):  # a head line that changed: its old wording goes to 历史 (R-memory)
+                    gone += [lint.FLOOR_TAG.sub("", l).strip() for l in block_contract.lost_lines(o, t)]
+        if gone:
+            t = put(t, HISTORY, list(dict.fromkeys(gone)))
         if over_budget(t):
             log(f"{label}: {p.relative_to(WIKI)} over budget, left for split_pass")
         p.write_text(t)
@@ -6132,9 +6317,11 @@ def _lesson_write(items, day, fill, pack=None):
         same = str(it.get("同") or "").strip().removeprefix(LESSON_HEAD)
         src = fill(it.get("来源"))
         wrong = fill(it.get("错成")).strip().rstrip("。")[:WRONG_MAX]
-        ev = (f"  - {src}" if src.startswith(day[5:] + " ") else f"  - {day[5:]} {src}")[:280]  # U 号回填已带 MM-DD
-        if wrong:  # #2359：再踩时也记下这次错成什么，同一条以后带出的是最近的真实错法
-            ev += f"（错成：{wrong}）"
+        # #2359：再踩时也记下这次错成什么，同一条以后带出的是最近的真实错法
+        tail = f"（错成：{wrong}）" if wrong else ""
+        # 来源和错成合起来不超过 lint 的单行上限（#2607：只截来源到 280 再接错成，303 字，12-07 整份反思作废）
+        ev = (f"  - {src}" if src.startswith(day[5:] + " ") else f"  - {day[5:]} {src}")  # U 号回填已带 MM-DD
+        ev = ev[:min(280, lint.BODY_LINE - len(tail))] + tail
         if not src or (pack is not None and pack_bad(ev, rel, pack)):
             log(f"reflect {day}: 经验 dropped (no source / not in pack): {what or same}")
             continue
@@ -6161,7 +6348,7 @@ def _lesson_write(items, day, fill, pack=None):
             obj = obj_words(it, pack)
             when2 = "；".join(x for x in (when, f"对象：{obj}" if obj else "") if x)
             head = LESSON_HEAD + lesson_head(it, what, when2, fill, wrong)
-            texts[page] = put("\n".join(texts[page]), "关键事实", [head, ev]).rstrip("\n").split("\n")
+            texts[page] = put("\n".join(texts[page]), "关键事实", wrap(head) + [ev]).rstrip("\n").split("\n")
             changed.add(page)
             done.append(f"新增 — {what}")
         else:

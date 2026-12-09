@@ -44,6 +44,13 @@ class LessonQuote(unittest.TestCase):
                      "# 教训\n## 关键事实\n- 经验：先查后说（场景：答事实）\n  - 12-01 旧证据\n")
         self.assertIn("（错成：并发定成 12 路）", text)
 
+    def test_evidence_line_stays_within_the_line_limit(self):
+        """#2607: a long 来源 plus 错成 made a 303-character line and threw the whole reflection away."""
+        text = write([{"同": "先查后说", "来源": "U1" + "长" * 400, "错成": "错" * 60}],
+                     "# 教训\n## 关键事实\n- 经验：先查后说（场景：答事实）\n  - 12-01 旧证据\n")
+        self.assertIn("（错成：" + "错" * 60 + "）", text)
+        self.assertLessEqual(max(map(len, text.split("\n"))), I.lint.BODY_LINE)
+
     def test_new_lesson_without_wrong_goes_back(self):
         self.assertEqual(I.lesson_missing([{"内容": "先查后说", "来源": "U1"}]), ["先查后说"])
         self.assertEqual(I.lesson_missing([{"同": "先查后说", "来源": "U1"}]), [])
