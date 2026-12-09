@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -1573,6 +1575,14 @@ func (p *Platform) UpdateMessage(ctx context.Context, previewHandle any, content
 // Telegram's limit is 4096 characters for text messages.
 const telegramMaxMessageLen = 4096
 
+var reHTMLTag = regexp.MustCompile(`<[^>]+>`)
+
+// htmlToPlain undoes MarkdownToSimpleHTML for the plain-text retry, so a chunk
+// Telegram can't parse isn't shown with raw tags and entities.
+func htmlToPlain(s string) string {
+	return html.UnescapeString(reHTMLTag.ReplaceAllString(s, ""))
+}
+
 // sendChunked splits a message that's too long and sends it as multiple messages.
 // It uses SplitMessageCodeFenceAware to respect code block boundaries.
 func (p *Platform) sendChunked(ctx context.Context, bot telegramBot, rc replyContext, html string) error {
@@ -1590,7 +1600,7 @@ func (p *Platform) sendChunked(ctx context.Context, bot telegramBot, rc replyCon
 		if _, err := bot.SendMessage(ctx, params); err != nil {
 			// If HTML fails, try plain text
 			if strings.Contains(err.Error(), "can't parse") {
-				params.Text = chunk
+				params.Text = htmlToPlain(chunk)
 				params.ParseMode = ""
 				if _, err2 := bot.SendMessage(ctx, params); err2 != nil {
 					return fmt.Errorf("telegram: send chunk %d: %w", i, err2)
@@ -1621,7 +1631,7 @@ func (p *Platform) sendChunkedWithButtons(ctx context.Context, bot telegramBot, 
 		if _, err := bot.SendMessage(ctx, params); err != nil {
 			// If HTML fails, try plain text
 			if strings.Contains(err.Error(), "can't parse") {
-				params.Text = chunk
+				params.Text = htmlToPlain(chunk)
 				params.ParseMode = ""
 				if _, err2 := bot.SendMessage(ctx, params); err2 != nil {
 					return fmt.Errorf("telegram: send chunk %d: %w", i, err2)
