@@ -12,29 +12,8 @@ import css from './panels.module.css'
 /** CLIs the bridge reads quota for (Claude subscription / Codex 5-hour and weekly), as page.html QUOTA_CLIS. */
 export const QUOTA_CLIS: ReadonlySet<string> = new Set(['claude', 'codex'])
 
-const MINUTE = 60 // seconds
-const HOUR = 3600 // seconds
-const DAY = 86400 // seconds
-export const LOW = 20 // percent left; page.html quotaSection's red bar
-export const MID = 50 // percent left; page.html quotaSection's amber bar
-
-/** page.html fmtLeft: minutes under an hour, hours (and minutes) under a day, else days (and hours). */
-export function fmtLeft(sec: number, t: T): string {
-  if (sec < HOUR) return t('quotaMinutes', { m: Math.max(1, Math.ceil(sec / MINUTE)) })
-  if (sec < DAY) {
-    const h = Math.floor(sec / HOUR)
-    const m = Math.round((sec % HOUR) / MINUTE)
-    return m ? t('quotaHoursMinutes', { h, m }) : t('quotaHours', { h })
-  }
-  const d = Math.floor(sec / DAY)
-  const h = Math.round((sec % DAY) / HOUR)
-  return h ? t('quotaDaysHours', { d, h }) : t('quotaDays', { d })
-}
-
-/** Percent left of one window, 0–100 (remaining_percent, else 100 − used_percent). */
-export function quotaLeft(w: QuotaWindow): number {
-  return Math.max(0, Math.min(100, Number(w.remaining_percent ?? 100 - (w.used_percent ?? 0))))
-}
+export { LOW, MID, fmtLeft, quotaLeft } from '../../shared/quota.ts'
+import { LOW, MID, fmtLeft, quotaLeft, measuredWindows } from '../../shared/quota.ts'
 
 /** Whether the profile shows a quota part for this member at all: not people, not on a friend's page. */
 export function showsQuota(member: ChannelMember, guest: boolean | undefined): boolean {
@@ -49,7 +28,7 @@ export function QuotaSection({ cli, quota, always = false, t }: {
   always?: boolean
   t: T
 }) {
-  const windows = quota?.windows ?? []
+  const windows = measuredWindows(quota)
   if (windows.length === 0 && !always && !QUOTA_CLIS.has(cli ?? '')) return null
   return (
     <section className={css.quota} aria-label={t('quotaTitle')}>

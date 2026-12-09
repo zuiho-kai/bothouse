@@ -107,6 +107,15 @@ afterEach(() => {
   container?.remove();
 });
 
+it.each([undefined, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the desktop footer: %j', async quota => {
+  mocks.roles.mockResolvedValue({ roles: [{ name: 'missing', agent_type: 'codex', model: 'gpt-5', platforms: [{ name: 'discord', ready: true }], online: true, quota }] });
+  await renderShell('/desktop?panel=/roles');
+  const bar = container.querySelector('[data-testid="desktop-quota-bar"]');
+  expect(bar?.textContent).toContain('未知');
+  expect(bar?.textContent).not.toMatch(/充足|OK/);
+  expect(bar?.querySelector('[role="meter"]')).toBeNull();
+});
+
 describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
   it('renders the 44px 7-entry rail, inbox badge, settings alert dot, and frames /dsh/collab?embed=desktop without outer DSH sidebar', async () => {
     await renderShell('/desktop');

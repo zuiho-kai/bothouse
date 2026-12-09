@@ -14,6 +14,15 @@ import { zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
+it.each([null, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the bottom bar: %j', async quota => {
+  render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => quota) })} />)
+  const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
+  await waitFor(() => expect(footer.textContent).toContain('未知'))
+  expect(footer.textContent).not.toMatch(/充足|OK/)
+  expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
+})
+
+
 const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
   .reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key]))
 const base: ChannelSnapshot = {
