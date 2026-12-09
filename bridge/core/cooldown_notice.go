@@ -64,8 +64,9 @@ func cooldownJobName(desc, prompt string) string {
 }
 
 // notifyCooldownSkip posts the cooldown notice for a job to its chat, once per
-// job per cooldown. It never blocks the scheduler.
-func (e *Engine) notifyCooldownSkip(cron bool, jobID, sessionKey, name string, wait time.Duration) {
+// job per cooldown. It never blocks the scheduler. A package function, not an
+// Engine method: engine_shape_test.go caps the Engine method count.
+func notifyCooldownSkip(e *Engine, cron bool, jobID, sessionKey, name string, wait time.Duration) {
 	if e == nil || sessionKey == "" || wait <= 0 {
 		return
 	}

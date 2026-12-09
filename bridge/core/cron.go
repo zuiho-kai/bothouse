@@ -763,7 +763,7 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	if !job.IsShellJob() {
 		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
 			slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
-			engine.notifyCooldownSkip(true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+			notifyCooldownSkip(engine, true, job.ID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
 			return
 		}
 	}
