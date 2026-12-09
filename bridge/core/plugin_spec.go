@@ -203,10 +203,10 @@ type PluginInstallPolicy struct {
 
 // registryURL is the registry to ask, normalised with a trailing slash.
 func (p PluginInstallPolicy) registryURL() string {
-	if p.Registry == "" {
+	u := strings.TrimSpace(p.Registry)
+	if u == "" {
 		return defaultPluginRegistry
 	}
-	u := strings.TrimSpace(p.Registry)
 	if !strings.HasSuffix(u, "/") {
 		u += "/"
 	}
