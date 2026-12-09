@@ -661,6 +661,7 @@ RERANK_WAIT = 2  # 秒；单次重排请求的限时，超了按词法判；整�
 # 12-04：搜索块实测要 1.2–2.2 秒以上（每句重排 3–5 次、14–29 行），旧值 1.5 秒（桥等 2 秒）下 12-03 全天 55% 的搜索块被丢；
 # 现在预算 3.5 秒、桥等 4 秒（core/gate.go turnContext）。这两个数要一起改。只有开场轮和开工轮跑搜索块，其余轮约 100 毫秒就回。
 CONTEXT_BUDGET = 3.5
+BARE_RETRY = os.environ.get("GATE_BARE_RETRY", "0") == "1"  # 整轮推空才补一次（#2657），默认关
 _deadline = threading.local()
 
 
@@ -886,6 +887,8 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
                 rejected.append(h)
         if len(keep) >= enough:
             break
+    if not keep and rejected and getattr(_deadline, "bare_retry", False):  # 整轮推空才补（#2657）：判掉的行只拿这一行重判
+        keep = [h for h, w in zip(rejected, weak_lines(need, [h[2] for h in rejected], topic)) if not w][:min(enough, TURN_ROWS)]
     # #2564：判相关的行不够五条就少推，不拿判掉的行补满。12-08 同一批真人 11 轮盲判：补满时无关 22/54，
     # 不补 6/45，每轮有用的条数 2.73 → 3.45；241 题 228 → 222（6 题答案行被判官误杀后推空，另行修判官）。
     # #2547 的旧写法：if len(keep) < TURN_ROWS: keep += [判掉的行里不重复的][:TURN_ROWS - len(keep)]
@@ -1444,6 +1447,7 @@ def _context(req):
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
     part = {}  # 搜索那块做完一段存一段：到点还没全做完，先送已经搜好的（#2476）
+    decided = threading.Event()  # 定案块算完（推空才补要等它判空，#2658）
 
     def wiki_search():
         _deadline.chat = chat
@@ -1457,14 +1461,24 @@ def _context(req):
         part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
         part["mine"] = mine
-        return with_lessons(found, tq, skip, prepared=True, need=need), mine
+        found = with_lessons(found, tq, skip, prepared=True, need=need)
+        # 主库、角色库、经验、定案块全都推不出才补（#2657/#2658）：主库判掉的行只拿这一行重判一次；定案块同时在算，最多等到这块截止
+        if BARE_RETRY and need and not any(not r.get("weak") for w in found + mine if _hit_page(w) for r in w["rows"]) \
+                and not (decided.wait(max(0.0, (_deadline.at or time.time() + CONTEXT_BUDGET) - time.time())) and part["dec"]):
+            _deadline.bare_retry = True
+            try:
+                found = part["found"] = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need, part=part)
+            finally:
+                _deadline.bare_retry = False
+        return found, mine
     sfut = _search_start(wiki_search) if hits else None
     notices = []
     # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
     head = ([x for x in (who, pb, dm) if x] + _timed("caps", memory_caps, roots, own) + _timed("standing", standing_items, roots)
             + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
             + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key))
-    dec = _timed("decision", decision_items, text, key, notices)
+    dec = part["dec"] = _timed("decision", decision_items, text, key, notices)
+    decided.set()
     found, mine = _search_wait(sfut, part) if sfut else ([], [])
     out = {"wiki": head + found + mine + dec
            + (_timed("forum", forum_items, tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）
