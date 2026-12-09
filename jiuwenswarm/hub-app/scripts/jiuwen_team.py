@@ -551,7 +551,18 @@ def human_words(prompt):
     if h.group(1) in ("timer", "handoff", "watch", "system", "cron") or h.group(1).startswith("bot"):
         return None, ""
     body = prompt[h.end():]
+    if "（最新，回这条）" in body:  # the bridge puts catch-up messages first and marks the one to answer
+        body = body.split("（最新，回这条）")[-1]
     body = re.split(r"\n\s*\n\[(?:系统|bothouse|团队|工作区|Bridge)", body)[0]
+    # what is left of the bridge's notes: paragraphs it opens with a 「（…）」 line (memory titles, catch-up)
+    note = re.compile(r"\s*（[^\n]*）\s*")
+    keep = []
+    for para in re.split(r"\n\s*\n", body):
+        lines = [l for l in para.splitlines() if l.strip()]
+        if lines and note.fullmatch(lines[0]) and all(l.lstrip().startswith(("-", "[", "（")) for l in lines[1:]):
+            continue  # a note with its list (memory titles, the wiki index, catch-up messages)
+        keep += [l for l in lines if not note.fullmatch(l)]
+    body = "\n".join(keep)
     body = re.sub(r"<@[^>]+>|@\S+\s", "", body).strip()
     return h.group(2) or h.group(1), body
 
@@ -687,6 +698,8 @@ class Team:
         held = []
 
         def speak(c):
+            if c.strip().upper() in ("NO_REPLY", "NOREPLY"):
+                return
             if in_topic:
                 say(sid, "\n" + c + "\n")
                 return
@@ -713,11 +726,11 @@ class Team:
                 flush()
 
         def step(tid, line):
-            """A dispatch or completion line: in the topic once there is one, else on the lead's card here."""
+            """A dispatch or completion line: on the lead's card here (in a chat channel that card is the job's
+            progress card, live while the job runs), and in the topic too once there is one."""
+            tool(sid, tid, line)
             if topic.key and not in_topic:
                 topic.say(LEAD, line)
-            else:
-                tool(sid, tid, line)
 
         async def consume():
             async for ch in Runner.run_agent_team_streaming(spec(team), {"query": query}, session=session):
@@ -770,20 +783,22 @@ class Team:
                             brief.append("团队项目记忆里定过的规矩：" + ("".join(f"\n- {r}" for r in rules) if rules else "暂时没有相关的"))
                             brief.append("派活：" + "".join(f"\n- {x}" for x in lines))
                             if topic.open(bids[0], job, "\n".join(brief)):
-                                tool(sid, f"topic-{tid}", f"这件活开了话题「{topic.name}」：派活、传话、交回都在那里，这里只挂进度卡")
+                                tool(sid, f"topic-{tid}", f"开了话题「{topic.name}」，来回都在那里")
+                                for i, x in enumerate(lines):  # the brief in the topic already lists them
+                                    tool(sid, f"{tid}-{i}", f"派活 {x}")
                                 lines = []
                         if topic.key:
                             BOARD.bind(bids, topic.key, topic.name)
                         for i, x in enumerate(lines):
-                            step(f"{tid}-{i}", f"{who(d)} 派活：{x}")
+                            step(f"{tid}-{i}", f"派活 {x}")
                     elif name == "update_task":
                         if args.get("task_id") and args.get("assignee"):
                             BOARD.upsert(args["task_id"], who=args["assignee"])
                     elif name == "claim_task":
                         done = (args.get("status") or "claimed") == "completed"
                         title = BOARD.upsert(args.get("task_id"), who=src, status="做完" if done else "在做", done=done)
-                        line = f"{who(d)} {'交了' if done else '接了'}任务 {title or args.get('task_id')}"
-                        if not topic.key or in_topic:
+                        line = f"{who(d)} {'做完' if done else '接了'}：{title or args.get('task_id')}"
+                        if done or not topic.key or in_topic:
                             tool(sid, tid, line)
                         if done and src != LEAD:
                             # the teammate hands back in its own name, like a BotHouse member does

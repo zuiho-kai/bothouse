@@ -95,6 +95,12 @@ def prepare_config():
             new = free_port()
             text = re.sub(rf"(\[{section}\][^\[]*?\bport\s*=\s*){port}\b", rf"\g<1>{new}", text, count=1)
             cfg[section]["port"] = new
+    # Every role asks the app's gate who answers a message (gate_url, written by the setup wizard with the port of
+    # that moment). A port moved above, now or on an earlier start, left them on a dead port: the bridge then only
+    # buffers messages nobody @-mentioned, so a person's words in a job's topic reached no one.
+    gate_port = cfg.get("gate", {}).get("port", 0)
+    if gate_port:
+        text = re.sub(r'(gate_url\s*=\s*"http://127\.0\.0\.1:)\d+(/decide)', rf"\g<1>{gate_port}\g<2>", text)
     CONFIG.write_text(text, encoding="utf-8")
     return cfg
 
