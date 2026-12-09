@@ -38,10 +38,9 @@ func TestProviderEnv_KeyAndCustomEnv(t *testing.T) {
 	}
 }
 
-// TestProviderEnv_BaseURLPropagated documents that a provider BaseURL must
-// reach the OpenCode child process; currently it is silently dropped.
+// TestProviderEnv_BaseURLPropagated verifies that a provider BaseURL reaches
+// the OpenCode child process as OPENAI_BASE_URL.
 func TestProviderEnv_BaseURLPropagated(t *testing.T) {
-	t.Skip("known bug: opencode providerEnvLocked drops ProviderConfig.BaseURL; unskip once the fix lands")
 	const url = "https://api.example.com/v1"
 	a := &Agent{providers: []core.ProviderConfig{{
 		Name:    "p",
@@ -52,12 +51,26 @@ func TestProviderEnv_BaseURLPropagated(t *testing.T) {
 	env := a.providerEnvLocked()
 	a.mu.Unlock()
 
-	for _, kv := range env {
-		if _, v, ok := cutEnv(kv); ok && v == url {
-			return
-		}
+	got := envSliceToMap(env)
+	if got["OPENAI_BASE_URL"] != url {
+		t.Fatalf("OPENAI_BASE_URL = %q, want %q (env keys: %v)", got["OPENAI_BASE_URL"], url, envKeys(env))
 	}
-	t.Fatalf("provider BaseURL %q not present in injected env %v", url, envKeys(env))
+}
+
+// TestProviderEnv_CustomEnvOverridesBaseURL ensures an explicit OPENAI_BASE_URL
+// in provider Env still wins over the BaseURL-derived value.
+func TestProviderEnv_CustomEnvOverridesBaseURL(t *testing.T) {
+	a := &Agent{providers: []core.ProviderConfig{{
+		Name:    "p",
+		BaseURL: "https://from-baseurl.example.com/v1",
+		Env:     map[string]string{"OPENAI_BASE_URL": "https://override.example.com/v1"},
+	}}, activeIdx: 0}
+	a.mu.Lock()
+	got := envSliceToMap(a.providerEnvLocked())
+	a.mu.Unlock()
+	if got["OPENAI_BASE_URL"] != "https://override.example.com/v1" {
+		t.Fatalf("OPENAI_BASE_URL = %q, want override", got["OPENAI_BASE_URL"])
+	}
 }
 
 func cutEnv(kv string) (string, string, bool) {
