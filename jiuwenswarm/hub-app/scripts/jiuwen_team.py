@@ -10,9 +10,10 @@ never an expert-group template):
 - the lead and the teammates are driven by the jiuwen harness (LeaderSpec / ExternalCliAgentSpec
   with cli_agent="claude" or "codex").
 
-What the swarm does is put back into the channel the BotHouse way: teammates' messages as
-「龙娘 → 彩虹猫」 lines, dispatches and completions as task board cards in the bridge's own
-board.jsonl, and the lead's answers as the reply.
+What the swarm does is put back into the channel the BotHouse way: each teammate speaks in the
+channel under its own name and avatar (its messages to others and its hand-back, posted through the
+bridge's send API as that role, which does not wake it), dispatches and completions become task
+board cards in the bridge's own board.jsonl, and the lead's answers are the reply.
 
 Env:
   JW_TEAM_HOME   where the swarm keeps its sqlite, checkpoints and workspaces
@@ -21,11 +22,14 @@ Env:
   BOARD_DIR      the BotHouse team dir holding board.jsonl (default $BOTHOUSE_DATA_DIR/team)
 """
 import asyncio
+import base64
 import hashlib
+import http.client
 import json
 import os
 import re
 import shutil
+import socket
 import sys
 import time
 import tomllib
@@ -63,10 +67,26 @@ from openjiuwen.core.runner.runner import Runner  # noqa: E402
 from openjiuwen.agent_teams.schema.blueprint import TeamAgentSpec, LeaderSpec, StorageSpec  # noqa: E402
 from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec, ExternalCliMemberSpec  # noqa: E402
 from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec  # noqa: E402
+from openjiuwen.agent_teams.experts.catalog import PackageLocation  # noqa: E402
+from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 AGENT_CLI = {"claudecode": "claude", "codex": "codex"}
 PERSONA_FILE = {"claude": "CLAUDE.md", "codex": "AGENTS.md"}
 CLIS = {c: shutil.which(c) or os.path.expanduser(f"~/.local/bin/{c}") for c in PERSONA_FILE}
+
+
+def persona_tags(persona):
+    """A role's tags when the app sets none (env JW_TAGS): the jobs its persona's first line names,
+    e.g. 「你是彩虹猫，查资料、核对结果，说话活泼。」 -> 查资料, 核对结果."""
+    first = next((l.strip() for l in persona.splitlines() if l.strip() and not l.startswith(("<!--", "#"))), "")
+    parts = re.split(r"[，,。；;]", first)[1:]
+    tags = []
+    for part in parts:
+        part = re.sub(r"^(主力|负责|擅长|专门|主要)", "", part.strip())
+        if part and not part.startswith(("说话", "语气", "性格")):
+            tags += [t for t in re.split(r"[、/]", part) if t]
+    return tags[:4]
 
 
 def load_roles():
@@ -89,7 +109,9 @@ def load_roles():
         except OSError:
             persona = ""
         display = p.get("team_name") or p["name"]
+        tags = [t.strip() for t in re.split(r"[,，、]", env.get("JW_TAGS", "")) if t.strip()] or persona_tags(persona)
         role = {"name": re.sub(r"[^a-z0-9-]", "-", p["name"].lower()).strip("-") or "member", "display": display,
+                "project": p["name"], "tags": tags,
                 "cli": cli, "desc": f"BotHouse 角色{display}", "persona": persona}
         if p["name"] == PROJECT:
             me = role
@@ -105,17 +127,58 @@ LEAD, LEAD_DISPLAY = ME["name"], ME["display"]
 BOARD_DIR = os.environ.get("BOARD_DIR") or (
     os.path.join(os.environ["BOTHOUSE_DATA_DIR"], "team") if os.environ.get("BOTHOUSE_DATA_DIR") else "")
 DISPLAY = {LEAD: LEAD_DISPLAY, **{m["name"]: m["display"] for m in ROSTER}}
+PROJECT_OF = {m["name"]: m["project"] for m in ROSTER}
 
 
 TEAM_NAME, TEAM_SESSION = f"bothouse_{TEAM_ID}", f"bothouse-{TEAM_ID}"
 
 
+# ---------------------------------------------------------------- jiuwen tags: the roles as tagged experts
+class RoleCatalog:
+    """jiuwen's expert catalog (openjiuwen ExpertCatalog) over the BotHouse roles: each teammate is an
+    agent_template package whose manifest carries its tags, so the leader finds the right teammate
+    with jiuwen's own view_experts tag search (tags weigh double there) before it assigns the task."""
+
+    def __init__(self, roles):
+        self.root = Path(HOME) / "experts"
+        self.locs = {}
+        for m in roles:
+            d = self.root / m["name"]
+            d.mkdir(parents=True, exist_ok=True)
+            manifest = {"package_type": "agent_template", "name": m["name"], "version": "1.0.0",
+                        "display_name": m["display"], "category": "BotHouse 队友",
+                        # view_experts' list shows the first line of the description, not the tags
+                        "description": f"{m['desc']}；标签：{'、'.join(m['tags']) or '无'}",
+                        "tags": m["tags"], "runtime": {"provider_name": {"claude": "claudecode"}.get(m["cli"], m["cli"])}}
+            (d / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
+            self.locs[m["name"]] = PackageLocation(name=m["name"], path=d, source="local")
+
+    async def list_expert_packages(self):
+        return list(self.locs.values())
+
+    async def locate_expert(self, name):
+        if name not in self.locs:
+            raise ValueError(f"not a BotHouse teammate: {name}")
+        return self.locs[name]
+
+    async def list_group_packages(self):
+        return []
+
+    async def locate_group(self, name):
+        raise ValueError("no expert groups in a BotHouse team")
+
+
+TeamRuntimeManager.set_expert_catalog(RoleCatalog(ROSTER))
+
+
 def leader_prompt():
-    roster = "\n".join(f"- {m['name']}（{m['display']}）：{m['desc']}" for m in ROSTER)
+    roster = "\n".join(f"- {m['name']}（{m['display']}）：标签 {'、'.join(m['tags']) or '无'}" for m in ROSTER)
     return (
         f"你是 BotHouse 常驻团队的{LEAD_DISPLAY}，团队给一群真人一起用。频道里的人把活交给你，你用团队工具拆活派活。"
         "闲聊和一句话能答的直接答，不建任务。派活只用团队工具，不用 ws-handoff、board、bothouse relay 这些命令。"
-        "队友已经固定在队伍里（名单如下），不要另外 spawn 新成员；用 create_task 建任务并指派给名单里的人，"
+        "队友已经固定在队伍里（名单如下），不要另外 spawn 新成员，也不要用 spawn_expert。"
+        "派活前先用 view_experts（action=list，query 写这件活要的本事，例如「核对」「写代码」）按九问标签找出该给谁，"
+        "再用 create_task 把任务指派给找到的那位队友（assignee 用名单里的英文名），"
         "队友之间、你和队友之间用 send_message 传话。队友做完你自己打开产物验收，再用一两句中文向频道交回结果。"
         "不要向用户提问，信息不全就按最合理的做法做完并说明。\n"
         f"队友名单：\n{roster}\n\n你的人设：\n{ME['persona']}"
@@ -185,9 +248,10 @@ class Board:
             self.ids[task_id] = bid
             json.dump(self.ids, open(self.map_path, "w"))
             name = title or task_id
+            # "at" is board.py's minute; at_ts is the second the card started, so 用时 is not rounded to a minute
             rows.append({"id": bid, "what": name, "short": name, "status": status or "在做",
-                         "who": DISPLAY.get(who, who or ""), "where": "九问 swarm", "dispatcher": LEAD_DISPLAY, "at": now, "sk": SESSION_KEY,
-                         "swarm_task": task_id})
+                         "who": DISPLAY.get(who, who or ""), "where": "九问 swarm", "dispatcher": LEAD_DISPLAY, "at": now,
+                         "at_ts": time.time(), "sk": SESSION_KEY, "swarm_task": task_id})
         row = next((r for r in rows if r.get("id") == bid), None)
         if row is None:
             return
@@ -202,9 +266,81 @@ class Board:
             self._write("board-done.jsonl", self._rows("board-done.jsonl") + [row])
         self._write("board.jsonl", rows)
         log("board", bid, task_id, row.get("status"), "done" if done else "")
+        return row.get("what")
 
 
 BOARD = Board()
+
+
+# ---------------------------------------------------------------- teammates speak in the channel
+def _api_sock():
+    d = os.environ.get("CC_DATA_DIR") or os.environ.get("BOTHOUSE_DATA_DIR") or os.path.dirname(os.environ["JW_CONFIG"])
+    return os.path.join(d, "run", "api.sock")
+
+
+class _UnixHTTP(http.client.HTTPConnection):
+    def __init__(self, path):
+        super().__init__("localhost", timeout=30)
+        self.path = path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(30)
+        self.sock.connect(self.path)
+
+
+def post_as(member, text, files=()):
+    """Post text in this channel as the BotHouse role `member` (`bothouse send -p <role> -s <chat>`):
+    the bridge sends it under that role's name and avatar and does not wake the role."""
+    project = PROJECT_OF.get(member)
+    if not project or not text.strip():
+        return False
+    body = {"project": project, "session_key": SESSION_KEY, "message": text}
+    att = []
+    for f in files:
+        try:
+            with open(f, "rb") as fh:
+                att.append({"FileName": os.path.basename(f), "MimeType": "text/plain",
+                            "Data": base64.b64encode(fh.read()).decode()})
+        except OSError:
+            pass
+    if att:
+        body["files"] = att
+    try:
+        c = _UnixHTTP(_api_sock())
+        c.request("POST", "/send", json.dumps(body, ensure_ascii=False).encode(), {"Content-Type": "application/json"})
+        r = c.getresponse()
+        out = r.read().decode(errors="replace")
+        log("post_as", member, r.status, out[:200])
+        return r.status in (200, 202)
+    except Exception as e:
+        log("post_as failed", member, repr(e))
+        return False
+
+
+def tag_hits(result):
+    """view_experts' text result -> 「彩虹猫（查资料、核对结果）」 per expert it lists."""
+    hits, name = [], None
+    for line in result.replace("\\n", "\n").splitlines():
+        line = line.strip().lstrip("-* ")
+        if line.startswith("display_name:"):
+            name = line.split(":", 1)[1].strip()
+        elif line.startswith("tags:") and name:
+            hits.append(f"{name}（{line.split(':', 1)[1].strip().replace(', ', '、')}）")
+            name = None
+    if not hits:  # list output: the experts that matched, best first; show them with their tags
+        found = [(result.find(m["name"]), m) for m in ROSTER if m["name"] in result]
+        hits = [f"{m['display']}（{'、'.join(m['tags']) or '无标签'}）" for _, m in sorted(found, key=lambda x: x[0])]
+    return hits
+
+
+def plain_names(text):
+    """「@彩虹猫」 in a teammate's words would wake that role's own bridge turn; the swarm already
+    delivers the message, so the channel shows the name without the @."""
+    for d in DISPLAY.values():
+        if d:
+            text = text.replace("@" + d, d)
+    return text
 
 
 # ---------------------------------------------------------------- ACP plumbing
@@ -256,6 +392,7 @@ class Team:
         team, session = TEAM_NAME, TEAM_SESSION
         finals = []
         names = {}
+        said = {}  # teammate -> what it has said in this round (its hand-back uses the last of it)
 
         def who(ch):
             m = ch.get("source_member") or ""
@@ -285,11 +422,15 @@ class Team:
                 t, p = d.get("type"), d.get("payload") or {}
                 if not isinstance(p, dict):
                     continue
-                if d.get("source_member") in (LEAD, None):
+                src = d.get("source_member")
+                if src in (LEAD, None):
                     if t == "llm_output":
                         hear(p)
                         continue
                     flush()
+                elif t == "llm_output":
+                    said[src] = (said.get(src, "") + str(p.get("content") or ""))[-4000:]
+                    continue
                 if t == "message" and p.get("event_type") == "team.runtime_ready":
                     log("ready", p.get("activation_kind"), team, session)
                     tool(sid, f"ready-{time.time()}", f"九问 swarm 常驻队伍 {p.get('activation_kind')}（{team}）")
@@ -300,7 +441,10 @@ class Team:
                     except Exception:
                         args = {}
                     tid = p.get("tool_call_id") or str(time.time())
-                    if name == "spawn_teammate":
+                    if name == "view_experts":
+                        q = args.get("query") or args.get("name") or ""
+                        tool(sid, tid, f"{who(d)} 按九问标签找队友「{q}」" if q else f"{who(d)} 看九问队友标签")
+                    elif name == "spawn_teammate":
                         names[args.get("member_name", "")] = args.get("display_name", "")
                         DISPLAY.setdefault(args.get("member_name", ""), args.get("display_name", ""))
                         tool(sid, tid, f"{who(d)} 拉队友 {args.get('display_name') or args.get('member_name')}"
@@ -316,11 +460,30 @@ class Team:
                             BOARD.upsert(args["task_id"], who=args["assignee"])
                     elif name == "claim_task":
                         done = (args.get("status") or "claimed") == "completed"
-                        BOARD.upsert(args.get("task_id"), who=d.get("source_member"), status="做完" if done else "在做", done=done)
-                        tool(sid, tid, f"{who(d)} {'交了' if done else '接了'}任务 {args.get('task_id')}")
+                        title = BOARD.upsert(args.get("task_id"), who=src, status="做完" if done else "在做", done=done)
+                        tool(sid, tid, f"{who(d)} {'交了' if done else '接了'}任务 {title or args.get('task_id')}")
+                        if done and src != LEAD:
+                            # the teammate hands back in its own name, like a BotHouse member does
+                            words = plain_names(said.pop(src, "").strip())
+                            words = words.split("\n\n")[-1].strip() if len(words) > 800 else words
+                            await asyncio.to_thread(post_as, src, f"交回「{title or args.get('task_id')}」" +
+                                                    (f"\n{words}" if words else "：做完了。"))
                     elif name == "send_message":
                         to = args.get("to") or "全队"
-                        say(sid, f"\n「{who(d)} → {DISPLAY.get(to, names.get(to, to))}」{args.get('content', '')}\n")
+                        to_name = DISPLAY.get(to, names.get(to, to))
+                        content = plain_names(str(args.get("content", "")))
+                        if src != LEAD and await asyncio.to_thread(post_as, src, f"→ {to_name}：{content}"):
+                            tool(sid, tid, f"{who(d)} → {to_name} 传话（{who(d)}已在频道里说）")
+                        else:
+                            say(sid, f"\n「{who(d)} → {to_name}」{content}\n")
+                elif t == "tool_result":
+                    name = str(p.get("tool_name") or p.get("name") or "").split("__")[-1]
+                    if name == "view_experts":
+                        res = str(p.get("tool_result") or p.get("result") or p.get("content") or "")
+                        log("view_experts result", res[:600].replace("\n", " | "))
+                        hits = tag_hits(res)
+                        if hits:
+                            tool(sid, f"tags-{time.time()}", "九问标签找到：" + "；".join(hits))
                 elif t == "__interaction__":
                     log("interaction (not answered)", json.dumps(p, ensure_ascii=False)[:500])
 

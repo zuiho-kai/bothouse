@@ -58,6 +58,7 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		Chats      []string `json:"chats"`
 		WSName     string   `json:"ws_name,omitempty"`
 		At         string   `json:"at,omitempty"`
+		AtTS       float64  `json:"at_ts,omitempty"`
 		PausedAt   string   `json:"paused_at,omitempty"`
 		DoneAt     string   `json:"done_at,omitempty"`
 		ProgressAt float64  `json:"progress_at,omitempty"`
@@ -76,7 +77,7 @@ func (m *ManagementServer) handleTeamBoard(w http.ResponseWriter, r *http.Reques
 		out := item{
 			ID: it.ID, Name: name, Status: strings.TrimSpace(it.Status), Who: it.Who, Paused: it.Paused != "",
 			What: strings.TrimSpace(it.What), State: state, Note: note, Chats: it.chats(), WSName: it.wsName,
-			At: it.At, PausedAt: it.PausedAt, DoneAt: it.DoneAt, ProgressAt: it.ProgressAt, Bound: it.Bound,
+			At: it.At, AtTS: it.AtTS, PausedAt: it.PausedAt, DoneAt: it.DoneAt, ProgressAt: it.ProgressAt, Bound: it.Bound,
 			Dispatcher: strings.TrimSpace(it.Dispatcher), NextTS: it.NextTS, WaitUntil: it.WaitUntil,
 		}
 		if it.Assigner != nil {

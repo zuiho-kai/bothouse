@@ -26,19 +26,22 @@ import (
 // board-done.jsonl is read for lookups of finished items, not for the board.
 
 type teamTaskBoardItem struct {
-	ID       int    `json:"id"`
-	What     string `json:"what"`
-	Short    string `json:"short"` // board.py add --short / short_of: the name the board shows
-	Status   string `json:"status"`
-	Who      string `json:"who"`
-	Model    string `json:"model"`  // the model ws-handoff --model picked for this task (#2075)
-	Effort   string `json:"effort"` // and its reasoning effort, when given
-	Where    string `json:"where"`
-	At       string `json:"at"`
-	Next     string `json:"next"`
-	NextTS   int64  `json:"next_ts"` // epoch of Next, written by board.py when set
-	Paused   string `json:"paused"`
-	PauseWhy string `json:"pause_why"`
+	ID     int    `json:"id"`
+	What   string `json:"what"`
+	Short  string `json:"short"` // board.py add --short / short_of: the name the board shows
+	Status string `json:"status"`
+	Who    string `json:"who"`
+	Model  string `json:"model"`  // the model ws-handoff --model picked for this task (#2075)
+	Effort string `json:"effort"` // and its reasoning effort, when given
+	Where  string `json:"where"`
+	At     string `json:"at"`
+	// AtTS: the second the item started (epoch), written by boards that keep it (the JiuwenSwarm
+	// app's swarm cards); "at" is only to the minute, so the page counts 用时 from AtTS when set.
+	AtTS     float64 `json:"at_ts,omitempty"`
+	Next     string  `json:"next"`
+	NextTS   int64   `json:"next_ts"` // epoch of Next, written by board.py when set
+	Paused   string  `json:"paused"`
+	PauseWhy string  `json:"pause_why"`
 	// Ask: the workspace's open question (ws-up --ask). The row keeps only its title and where it
 	// went; the whole text is one file, <dir>/asks/<id>.md (board.py ask_save), loaded into
 	// askText. The task post, the team board and the reply facts all show that one copy and none
