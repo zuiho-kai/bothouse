@@ -5,7 +5,7 @@ import { Avatar, memberLook } from '../Avatar.tsx'
 import { LOW, quotaLeft, tightestWindow } from '../../shared/quota.ts'
 import { QuotaBar } from '../../shared/QuotaBar.tsx'
 
-type Quota = { readonly windows?: readonly QuotaWindow[] } | null | undefined
+type Quota = Awaited<ReturnType<NonNullable<ChannelActions['memberQuota']>>> | undefined
 
 function modelName(m: ChannelMember | undefined): string | undefined {
   const raw = m?.model

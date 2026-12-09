@@ -541,17 +541,17 @@ func TestManagementRoles_QuotaReadOnlyScopeAndExpiry(t *testing.T) {
 	m.RegisterEngine("fixture", e)
 	scope := e.quotaScopeFor(agent, "same-model")
 	e.cacheRoleQuotaReport(agent, "same-model", scope, roleQuotaTestReport())
-	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil {
-		t.Fatal("normal cached report was hidden")
+	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind != "api" || len(got.Windows) != 0 || got.Balance != nil {
+		t.Fatal("API role exposed subscription windows")
 	}
 	agent.active = "b"
-	if got := m.bridgeRoles(context.Background())[0].Quota; got != nil {
+	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind != "api" || len(got.Windows) != 0 || got.Balance != nil {
 		t.Fatal("provider B inherited provider A snapshot")
 	}
 	agent.active = "a"
 	key := replyFooterUsageKey{agent: replyFooterAgentID(agent), model: "same-model"}
 	e.replyFooterUsage[key].reportAt = time.Now().Add(-replyFooterUsageMaxAge)
-	if got := m.bridgeRoles(context.Background())[0].Quota; got != nil {
+	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind != "api" || len(got.Windows) != 0 || got.Balance != nil {
 		t.Fatal("expired snapshot was revived from session")
 	}
 	if session.called {
@@ -561,7 +561,7 @@ func TestManagementRoles_QuotaReadOnlyScopeAndExpiry(t *testing.T) {
 	// A late result from A must not be attributed to B, even on the same model.
 	agent.active = "b"
 	e.cacheRoleQuotaReport(agent, "same-model", scope, roleQuotaTestReport())
-	if got := m.bridgeRoles(context.Background())[0].Quota; got != nil {
+	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind != "api" || len(got.Windows) != 0 || got.Balance != nil {
 		t.Fatal("late provider A report appeared on B")
 	}
 
@@ -569,7 +569,7 @@ func TestManagementRoles_QuotaReadOnlyScopeAndExpiry(t *testing.T) {
 	report := roleQuotaTestReport()
 	report.Buckets[0].Windows[0].ResetAtUnix = time.Now().Add(-time.Second).Unix()
 	e.cacheRoleQuotaReport(agent, "same-model", scope, report)
-	if got := m.bridgeRoles(context.Background())[0].Quota; got != nil {
+	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind != "api" || len(got.Windows) != 0 || got.Balance != nil {
 		t.Fatal("snapshot remained visible after provider reset")
 	}
 }

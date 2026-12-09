@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { LOW, MID, fmtLeft, quotaLeft, measuredWindows, type QuotaWindow, type QuotaTranslate } from './quota.ts'
+import { LOW, MID, fmtLeft, quotaLeft, measuredWindows, balanceText, type Quota, type QuotaWindow, type QuotaTranslate } from './quota.ts'
 import css from './QuotaBar.module.css'
 
 export interface QuotaEntry {
@@ -7,7 +7,7 @@ export interface QuotaEntry {
   name: string
   model?: string
   avatar: ReactNode
-  quota?: { readonly windows?: readonly QuotaWindow[] } | null
+  quota?: Quota | null
   tightest?: QuotaWindow
   left?: number
 }
@@ -84,7 +84,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
                 </span>
               )}
               <span className={css.qPct} data-level={lv}>
-                {left !== undefined ? `${left}%` : t('quotaUnknown')}
+                {m.quota?.kind === 'api' ? balanceText(m.quota, t) : left !== undefined ? `${left}%` : t('quotaUnknown')}
               </span>
               {resetShort !== '' && <span className={css.qReset}>{resetShort}</span>}
             </button>
@@ -122,7 +122,9 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
               <span className={css.qPopModel}>{activeEntry.model}</span>
             )}
           </div>
-          {measuredWindows(activeEntry.quota).length === 0 ? (
+          {activeEntry.quota?.kind === 'api' ? (
+            <div className={css.qPopEmpty}>{t('balanceTitle')}: {balanceText(activeEntry.quota, t)}</div>
+          ) : measuredWindows(activeEntry.quota).length === 0 ? (
             <div className={css.qPopEmpty}>{t('quotaNone')}</div>
           ) : (
             <div className={css.qPopWindows}>
@@ -158,7 +160,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
                   {m.avatar}
                   <span>{m.name}</span>
                 </span>
-                <b className={css.qPopWinPct}>{left !== undefined ? `${left}%` : t('quotaUnknown')}</b>
+                <b className={css.qPopWinPct}>{m.quota?.kind === 'api' ? balanceText(m.quota, t) : left !== undefined ? `${left}%` : t('quotaUnknown')}</b>
               </div>
             ))}
           </div>

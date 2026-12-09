@@ -301,10 +301,14 @@ export class Bridge {
     return r?.ok === true;
   }
 
-  /** #2279: the quota the bridge last saw for this member's role ({ windows: [...] }), undefined when it has none. */
+  /** Subscription windows or the current API account balance; undefined when unavailable. */
   async roleQuota(memberId, voter) {
     const r = await this.api('GET', 'roles');
     const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId || (voter && x?.name === voter)) : undefined;
+    if (role?.quota?.kind === 'api') {
+      const balance = await this.api('GET', 'roles/' + encodeURIComponent(role.name) + '/balance');
+      return balance?.ok ? balance.data?.quota : { kind: 'api' };
+    }
     return role?.quota?.windows?.length ? role.quota : undefined;
   }
 

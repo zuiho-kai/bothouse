@@ -4,7 +4,8 @@
  * once when shown. A CLI the bridge cannot read quota for, with nothing to show, takes no room.
  */
 import { useEffect, useState } from 'react'
-import type { ChannelActions, ChannelMember, QuotaWindow } from '../channel-source.ts'
+import { balanceText, type Quota } from '../../shared/quota.ts'
+import type { ChannelActions, ChannelMember } from '../channel-source.ts'
 import type { T } from '../task-board.ts'
 import shared from '../ChannelsPage.module.css'
 import css from './panels.module.css'
@@ -23,17 +24,18 @@ export function showsQuota(member: ChannelMember, guest: boolean | undefined): b
 /** The 额度 part: undefined = still reading, null / no windows = nothing yet. */
 export function QuotaSection({ cli, quota, always = false, t }: {
   cli: string | undefined
-  quota: { readonly windows?: readonly QuotaWindow[] } | null | undefined
+  quota: Quota | null | undefined
   /** The quota dialog shows the part for any member (it was opened for it); the member dialog only for QUOTA_CLIS or windows. */
   always?: boolean
   t: T
 }) {
   const windows = measuredWindows(quota)
-  if (windows.length === 0 && !always && !QUOTA_CLIS.has(cli ?? '')) return null
+  if (quota?.kind !== 'api' && windows.length === 0 && !always && !QUOTA_CLIS.has(cli ?? '')) return null
   return (
     <section className={css.quota} aria-label={t('quotaTitle')}>
       <h4 className={css.quotaTitle}>{t('quotaTitle')}</h4>
-      {quota === undefined ? <div className={css.quotaHint}>{t('quotaLoading')}</div>
+      {quota?.kind === 'api' ? <div className={css.quotaHint}>{t('balanceTitle')}: {balanceText(quota, t)}</div>
+        : quota === undefined ? <div className={css.quotaHint}>{t('quotaLoading')}</div>
         : windows.length === 0 ? <div className={css.quotaHint}>{t('quotaNone')}</div>
         : <div className={css.quotaGrid}>
             {windows.map((w, i) => {
@@ -55,7 +57,7 @@ export function QuotaSection({ cli, quota, always = false, t }: {
 
 /** Reads one member's quota and draws it; used in the member dialog and the quota dialog. */
 export function MemberQuota({ member, memberQuota, always, t }: { member: ChannelMember; memberQuota: NonNullable<ChannelActions['memberQuota']>; always?: boolean; t: T }) {
-  const [quota, setQuota] = useState<{ readonly windows?: readonly QuotaWindow[] } | null | undefined>(undefined)
+  const [quota, setQuota] = useState<Quota | null | undefined>(undefined)
   useEffect(() => {
     let live = true
     setQuota(undefined)

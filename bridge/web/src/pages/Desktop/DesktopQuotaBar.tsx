@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { RoleInfo } from '@/api/roles';
+import { useEffect, useState } from 'react';
+import { getRoleBalance, type RoleInfo, type RoleQuota } from '@/api/roles';
 import { shownName } from '@/api/projects';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
 import { cn } from '@/lib/utils';
@@ -56,11 +56,23 @@ function translate(key: ChannelsKey, values?: Record<string, unknown>): string {
 
 export function DesktopQuotaBar({ roles }: { roles: RoleInfo[] }) {
   const avatarStyle = useAvatarStyle();
+  const [balances, setBalances] = useState<{ source: RoleInfo[]; quotas: Record<string, RoleQuota> }>({ source: roles, quotas: {} });
+  useEffect(() => {
+    let cancelled = false;
+    setBalances({ source: roles, quotas: {} });
+    for (const role of roles.filter(role => role.quota?.kind === 'api')) {
+      void getRoleBalance(role.name).then(quota => {
+        if (!cancelled) setBalances(current => ({ source: roles, quotas: { ...current.quotas, [role.name]: quota } }));
+      }).catch(() => { /* The roles response already displays balance unknown. */ });
+    }
+    return () => { cancelled = true; };
+  }, [roles]);
   return <QuotaBar t={translate} testId="desktop-quota-bar" entries={roles.map(role => {
     const label = shownName(role);
-    const tightest = tightestWindow(role.quota);
+    const quota = (balances.source === roles && balances.quotas[role.name]) || role.quota;
+    const tightest = tightestWindow(quota);
     return { id: role.name, name: label, model: role.conversation_model || role.model,
-      quota: role.quota, tightest, left: tightest ? quotaLeft(tightest) : undefined,
+      quota, tightest, left: tightest ? quotaLeft(tightest) : undefined,
       avatar: <RoleQuotaAvatar role={role} label={label} avatarStyle={avatarStyle} sizeClass="h-[15px] w-[15px]" /> };
   })} />;
 }

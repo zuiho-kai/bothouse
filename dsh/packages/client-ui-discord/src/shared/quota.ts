@@ -7,6 +7,14 @@ export interface QuotaWindow {
   readonly used_percent?: number
   readonly reset_after_seconds?: number
 }
+export interface Quota {
+  readonly kind?: 'api'
+  readonly balance?: { readonly amount: number; readonly currency: string } | null
+  readonly windows?: readonly QuotaWindow[]
+}
+export function balanceText(quota: Quota, t: QuotaTranslate): string {
+  return quota.balance ? quota.balance.currency + ' ' + quota.balance.amount.toFixed(2) : t('balanceUnknown')
+}
 const MINUTE = 60 // 来源：沿用 MemberQuota 的秒/分钟换算
 const HOUR = 3600 // 来源：沿用 MemberQuota 的秒/小时换算
 const DAY = 86400 // 来源：沿用 MemberQuota 的秒/天换算
@@ -31,10 +39,10 @@ export function quotaLeft(w: QuotaWindow): number {
   return Math.max(0, Math.min(100, Math.round(w.remaining_percent ?? 100 - w.used_percent!)))
 }
 
-export function measuredWindows(quota: { readonly windows?: readonly QuotaWindow[] } | null | undefined): readonly QuotaWindow[] {
-  return (quota?.windows ?? []).filter(w => Number.isFinite(w.remaining_percent) || Number.isFinite(w.used_percent))
+export function measuredWindows(quota: Quota | null | undefined): readonly QuotaWindow[] {
+  return (quota?.kind === 'api' ? [] : quota?.windows ?? []).filter(w => Number.isFinite(w.remaining_percent) || Number.isFinite(w.used_percent))
 }
 
-export function tightestWindow(quota: { readonly windows?: readonly QuotaWindow[] } | null | undefined): QuotaWindow | undefined {
+export function tightestWindow(quota: Quota | null | undefined): QuotaWindow | undefined {
   return measuredWindows(quota).reduce<QuotaWindow | undefined>((a, b) => !a || quotaLeft(b) < quotaLeft(a) ? b : a, undefined)
 }

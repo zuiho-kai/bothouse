@@ -279,3 +279,14 @@ it('stops alert polling after a 404 response in standalone mode', async () => {
     window.history.replaceState(null, '', '/')
   }
 })
+
+it.each([{ amount: 12.34, currency: 'USD' }, { amount: 0, currency: 'CNY' }, null])('API balance survives the channel bottom bar and member dialog: %j', async balance => {
+  render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => ({ kind: 'api' as const, balance })) })} />)
+  const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
+  const money = balance ? balance.currency + ' ' + balance.amount.toFixed(2) : '余额未知'
+  await waitFor(() => expect(footer.textContent).toContain(money))
+  expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
+  fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
+  const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
+  await waitFor(() => expect(dialog.textContent).toContain(money))
+})
