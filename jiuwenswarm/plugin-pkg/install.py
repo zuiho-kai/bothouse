@@ -3,7 +3,7 @@
 
   1. copies extension/ into <JiuwenSwarm data dir>/application_plugins/bothouse/ (found there with no config:
      jiuwenswarm/extensions/manager.py _setup_search_paths)
-  2. applies the patches of patches/jiuwenswarm/ (the repository's folder for them) to the installed package:
+  2. applies the patches of jiuwenswarm/patches/ (this downstream's folder for them) to the installed package:
      only when importlib.metadata.version("workswarm") has an entry in its manifest.json and the target file's
      sha256 is the one recorded there. Anything else is skipped with a line saying so and JiuwenSwarm is left as
      it is; the extension then puts the role text in front of each message instead (extension/extension.py).
@@ -25,7 +25,7 @@ HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+\d+(?:,\d+)? @@")
 # In a checkout or as install.sh downloaded them (files.txt, same layout): bothouse's own wiki programs, and the
 # patches with their manifest.json
 WIKI_SRC = HERE.parent.parent / "bridge" / "contrib" / "wiki"
-PATCHES = HERE.parent.parent / "patches" / "jiuwenswarm"
+PATCHES = HERE.parent / "patches"
 
 # The default role. Its texts are bothouse's own, copied as they are:
 SEED_PROJECT, SEED_NAME = "jiuwenswarm", "橘"
