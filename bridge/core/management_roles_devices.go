@@ -29,9 +29,11 @@ type RoleQuotaWindow struct {
 	ResetAfterSeconds int    `json:"reset_after_seconds,omitempty"`
 }
 
-// RoleQuota holds the cached quota window snapshot for a role.
+// RoleQuota holds measured subscription windows or an API account balance.
 type RoleQuota struct {
 	Windows []RoleQuotaWindow `json:"windows,omitempty"`
+	Kind    string            `json:"kind,omitempty"`
+	Balance *AccountBalance   `json:"balance,omitempty"`
 }
 
 // RoleInfo represents the status of a role/engine in bothouse.
@@ -255,6 +257,9 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 				break
 			}
 		}
+		if quota == nil && apiBalanceProvider(e.agent) != nil {
+			quota = &RoleQuota{Kind: "api"}
+		}
 
 		roles = append(roles, RoleInfo{
 			Name:          name,
@@ -349,6 +354,12 @@ func (m *ManagementServer) handleRoleRoutes(w http.ResponseWriter, r *http.Reque
 	}
 
 	switch action {
+	case "balance":
+		if r.Method != http.MethodGet {
+			mgmtError(w, http.StatusMethodNotAllowed, "GET only")
+			return
+		}
+		mgmtJSON(w, http.StatusOK, map[string]any{"quota": accountBalance(r.Context(), e)})
 	case "restart":
 		if r.Method != http.MethodPost {
 			mgmtError(w, http.StatusMethodNotAllowed, "POST only")

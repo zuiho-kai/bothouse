@@ -137,7 +137,7 @@ func (g *relayBalanceGuard) fetch(ctx context.Context, conf relayBalanceConf) (f
 		Success bool   `json:"success"`
 		Message string `json:"message"`
 		Data    struct {
-			Quota float64 `json:"quota"`
+			Quota *float64 `json:"quota"`
 		} `json:"data"`
 	}
 	if err := g.getJSON(ctx, base+"/api/user/self", strings.TrimSpace(string(tok)), conf.UserID, &self); err != nil {
@@ -145,6 +145,9 @@ func (g *relayBalanceGuard) fetch(ctx context.Context, conf relayBalanceConf) (f
 	}
 	if !self.Success {
 		return 0, fmt.Errorf("user/self: %s", self.Message)
+	}
+	if self.Data.Quota == nil {
+		return 0, fmt.Errorf("user/self: account quota missing")
 	}
 	perUnit := relayBalanceDefPerUnit
 	var status struct {
@@ -155,7 +158,7 @@ func (g *relayBalanceGuard) fetch(ctx context.Context, conf relayBalanceConf) (f
 	if g.getJSON(ctx, base+"/api/status", "", "", &status) == nil && status.Data.QuotaPerUnit > 0 {
 		perUnit = status.Data.QuotaPerUnit
 	}
-	return self.Data.Quota / perUnit, nil
+	return *self.Data.Quota / perUnit, nil
 }
 
 func (g *relayBalanceGuard) getJSON(ctx context.Context, url, token, userID string, out any) error {

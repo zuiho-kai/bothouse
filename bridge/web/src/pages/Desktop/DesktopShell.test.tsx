@@ -7,6 +7,7 @@ import DesktopShell from './DesktopShell';
 const mocks = vi.hoisted(() => ({
   inbox: vi.fn(),
   roles: vi.fn(),
+  balance: vi.fn(),
   token: vi.fn(),
 }));
 
@@ -22,6 +23,7 @@ vi.mock('@/api/inbox', () => ({
 
 vi.mock('@/api/roles', () => ({
   listRoles: mocks.roles,
+  getRoleBalance: mocks.balance,
 }));
 
 vi.mock('@/api/client', () => ({
@@ -51,6 +53,7 @@ async function renderShell(initialEntry = '/desktop') {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.balance.mockRejectedValue(new Error('unavailable'));
   mocks.token.mockReturnValue('tok-test');
   mocks.inbox.mockResolvedValue({ items: [{ id: '1' }, { id: '2' }, { id: '3' }] });
   mocks.roles.mockResolvedValue({
@@ -107,6 +110,15 @@ afterEach(() => {
   container?.remove();
 });
 
+it.each([undefined, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the desktop footer: %j', async quota => {
+  mocks.roles.mockResolvedValue({ roles: [{ name: 'missing', agent_type: 'codex', model: 'gpt-5', platforms: [{ name: 'discord', ready: true }], online: true, quota }] });
+  await renderShell('/desktop?panel=/roles');
+  const bar = container.querySelector('[data-testid="desktop-quota-bar"]');
+  expect(bar?.textContent).toContain('未知');
+  expect(bar?.textContent).not.toMatch(/充足|OK/);
+  expect(bar?.querySelector('[role="meter"]')).toBeNull();
+});
+
 describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
   it('renders the 44px 7-entry rail, inbox badge, settings alert dot, and frames /dsh/collab?embed=desktop without outer DSH sidebar', async () => {
     await renderShell('/desktop');
@@ -160,4 +172,28 @@ describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
     expect(pop?.textContent).toContain('5 小时窗口');
     expect(pop?.textContent).toContain('7 天累计');
   });
+});
+
+
+it.each([{ amount: 12.34, currency: 'USD' }, { amount: 0, currency: 'CNY' }, null])('API accounts show money or balance unknown, never a quota meter: %j', async balance => {
+  mocks.roles.mockResolvedValue({ roles: [{ name: 'api', agent_type: 'codex', model: 'gpt', platforms: [], quota: { kind: 'api', balance } }] });
+  await renderShell('/desktop?panel=/roles');
+  const chip = container.querySelector('[data-testid="desktop-quota-chip-api"]');
+  expect(chip?.textContent).toContain(balance ? balance.currency + ' ' + balance.amount.toFixed(2) : '余额未知');
+  expect(chip?.querySelector('[role="meter"]')).toBeNull();
+  await act(async () => { (chip as HTMLButtonElement).click(); });
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(balance ? balance.currency + ' ' + balance.amount.toFixed(2) : '余额未知');
+});
+
+it('renders members before pending balance resolves', async () => {
+  let finish!: (value: unknown) => void;
+  mocks.balance.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  mocks.roles.mockResolvedValue({ roles: [{ name: 'api', agent_type: 'codex', model: 'gpt', platforms: [], quota: { kind: 'api', windows: [{ name: 'stale', remaining_percent: 90 }] } }] });
+  await renderShell('/desktop?panel=/roles');
+  const chip = () => container.querySelector('[data-testid="desktop-quota-chip-api"]');
+  expect(chip()?.textContent).toContain('余额未知');
+  expect(chip()?.querySelector('[role="meter"]')).toBeNull();
+  expect(container.querySelector('[data-testid="desktop-inbox-badge"]')?.textContent).toBe('3');
+  await act(async () => { finish({ kind: 'api', balance: { amount: 0, currency: 'USD' } }); });
+  expect(chip()?.textContent).toContain('USD 0.00');
 });
