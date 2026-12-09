@@ -600,6 +600,36 @@ func TestSendChunks_AppliesQuota(t *testing.T) {
 	}
 }
 
+// TestSendChunks_NoSendDoesNotConsumeQuota: an empty reply or a peer without a
+// context_token sends nothing, so it must not burn the ~5/day ilink budget.
+func TestSendChunks_NoSendDoesNotConsumeQuota(t *testing.T) {
+	var sendCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sendCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message_id":123}`))
+	}))
+	defer srv.Close()
+
+	p := &Platform{httpClient: &http.Client{}, sendQuotaLimit: 1, sendQuotaWindow: time.Hour}
+	p.api = newAPIClient(srv.URL, "tok", "", p.httpClient)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	if err := p.sendChunks(ctx, &replyContext{peerUserID: "peer-1", contextToken: "tok-1"}, "  "); err != nil {
+		t.Fatalf("empty send: %v", err)
+	}
+	if err := p.sendChunks(ctx, &replyContext{peerUserID: "no-token"}, "hi"); err == nil {
+		t.Fatal("missing context_token should fail")
+	}
+	if err := p.sendChunks(ctx, &replyContext{peerUserID: "peer-1", contextToken: "tok-1"}, "real"); err != nil {
+		t.Fatalf("real send after no-op sends should pass quota: %v", err)
+	}
+	if got := sendCalls.Load(); got != 1 {
+		t.Fatalf("sendmessage calls = %d, want 1", got)
+	}
+}
+
 func TestWeixinReloadAllowFromLive(t *testing.T) {
 	pl, err := New(map[string]any{"token": "tok", "allow_from": "wx1"})
 	if err != nil {
