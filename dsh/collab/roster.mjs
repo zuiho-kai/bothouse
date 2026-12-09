@@ -322,7 +322,8 @@ export class Roster {
     else avatar = this.avatars.save(id, png);
     const row = this.store.updateMember(id, { ...rowToMember(existing), avatar });
     const member = rowToMember(row);
-    this.dsh.putMember(member);
+    // An avatar change alone needs no bridge restart (a restart drops the panel and the /dsh/ proxy mid-dialog).
+    this.dsh.putMember(member, { avatarOnly: true });
     return member;
   }
 

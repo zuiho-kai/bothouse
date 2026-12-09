@@ -796,11 +796,15 @@
   pointer-events: none;
 }
 
-/* Badge colors are shared with messages; decoration must not move the native caret. */
-.inputHighlights .inputMention {
+/* Badge colors are shared with messages; decoration must not move the native caret.
+   Three classes so themed badge rules (e.g. `.page .mentionBadge`, two classes, declared later)
+   cannot add padding or bolder glyphs that would make this layer wider than the textarea text. */
+.inputSurface .inputHighlights .inputMention {
   display: inline;
   padding: 0;
+  border-radius: 0;
   font-weight: inherit;
+  letter-spacing: inherit;
   cursor: inherit;
 }
 
