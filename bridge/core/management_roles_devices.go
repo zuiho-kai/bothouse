@@ -359,7 +359,7 @@ func (m *ManagementServer) handleRoleRoutes(w http.ResponseWriter, r *http.Reque
 			mgmtError(w, http.StatusMethodNotAllowed, "GET only")
 			return
 		}
-		mgmtJSON(w, http.StatusOK, map[string]any{"quota": e.accountBalance(r.Context())})
+		mgmtJSON(w, http.StatusOK, map[string]any{"quota": accountBalance(r.Context(), e)})
 	case "restart":
 		if r.Method != http.MethodPost {
 			mgmtError(w, http.StatusMethodNotAllowed, "POST only")

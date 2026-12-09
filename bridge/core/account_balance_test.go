@@ -112,7 +112,7 @@ func TestAccountBalanceCanonicalPathRedirect(t *testing.T) {
 			}
 		}))
 		e := &Engine{agent: &balanceTestAgent{provider: &ProviderConfig{APIKey: "fixture-key", BaseURL: upstream.URL}}}
-		q := e.accountBalance(context.Background())
+		q := accountBalance(context.Background(), e)
 		upstream.Close()
 		if sameOrigin && (q.Balance == nil || q.Balance.Amount != 1) {
 			t.Fatal("same-origin canonical redirect hid the account balance")
@@ -151,12 +151,12 @@ func TestAccountBalanceUsesConfiguredAccountReader(t *testing.T) {
 			}
 			a := &balanceTestAgent{provider: &ProviderConfig{APIKey: "inference-key", BaseURL: upstream.URL + "/v1"}}
 			e := &Engine{name: "fixture", agent: a, dataDir: dir}
-			q := e.accountBalance(context.Background())
+			q := accountBalance(context.Background(), e)
 			if q == nil || (amount == nil && q.Balance != nil) || (amount != nil && (q.Balance == nil || q.Balance.Amount != *amount/100 || q.Balance.Currency != "USD")) {
 				t.Fatalf("configured account balance = %+v", q)
 			}
 			a.provider.BaseURL = "invalid"
-			if q := e.accountBalance(context.Background()); q.Balance != nil {
+			if q := accountBalance(context.Background(), e); q.Balance != nil {
 				t.Fatal("previous upstream balance leaked after switch")
 			}
 		})
@@ -184,19 +184,19 @@ func TestAccountBalanceKeySwitchAndUnavailable(t *testing.T) {
 	defer upstream.Close()
 	a := &balanceTestAgent{provider: &ProviderConfig{APIKey: "first", BaseURL: upstream.URL}}
 	e := &Engine{agent: a}
-	if q := e.accountBalance(context.Background()); q.Balance == nil || q.Balance.Amount != 1 {
+	if q := accountBalance(context.Background(), e); q.Balance == nil || q.Balance.Amount != 1 {
 		t.Fatal(q)
 	}
 	a.provider.APIKey = "second"
-	if q := e.accountBalance(context.Background()); q.Balance == nil || q.Balance.Amount != 0 {
+	if q := accountBalance(context.Background(), e); q.Balance == nil || q.Balance.Amount != 0 {
 		t.Fatal(q)
 	}
 	a.provider.APIKey = "unavailable"
-	if q := e.accountBalance(context.Background()); q.Balance != nil {
+	if q := accountBalance(context.Background(), e); q.Balance != nil {
 		t.Fatal(q)
 	}
 	a.provider = nil
-	if q := e.accountBalance(context.Background()); q != nil {
+	if q := accountBalance(context.Background(), e); q != nil {
 		t.Fatal("subscription must keep quota path")
 	}
 }

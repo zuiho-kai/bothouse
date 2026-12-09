@@ -33,7 +33,7 @@ func apiBalanceProvider(agent Agent) *ProviderConfig {
 	return nil
 }
 
-func (e *Engine) accountBalance(ctx context.Context) *RoleQuota {
+func accountBalance(ctx context.Context, e *Engine) *RoleQuota {
 	provider := apiBalanceProvider(e.agent)
 	if provider == nil {
 		return nil
