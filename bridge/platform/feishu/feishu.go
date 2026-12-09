@@ -537,20 +537,17 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 	p.handler = handler
 	p.mu.Unlock()
 
-	// In webhook mode (private/self-hosted Feishu/Lark), startup must not depend
-	// on a successful bot-info API call. Older private deployments may not support
-	// the same auth/bootstrap flow as the public SDK path, but the webhook server
-	// can still receive events and operate correctly. We therefore only attempt
-	// bot open_id discovery eagerly for WebSocket mode.
-	if !p.shouldUseWebhookMode() {
-		if openID, err := p.fetchBotOpenID(); err != nil {
-			slog.Warn(p.platformName+": failed to get bot open_id, group chat filtering disabled", "error", err)
-		} else {
-			p.mu.Lock()
-			p.botOpenID = openID
-			p.mu.Unlock()
-			slog.Info(p.platformName+": bot identified", "open_id", openID)
-		}
+	// Discover the bot open_id in both WebSocket and webhook mode: group @-mention
+	// filtering, self-mention and bot handoff all depend on it. A failure only
+	// logs a warning, so startup (notably webhook mode on older private
+	// deployments) never depends on the bot-info API succeeding.
+	if openID, err := p.fetchBotOpenID(); err != nil {
+		slog.Warn(p.platformName+": failed to get bot open_id, group chat filtering disabled", "error", err)
+	} else {
+		p.mu.Lock()
+		p.botOpenID = openID
+		p.mu.Unlock()
+		slog.Info(p.platformName+": bot identified", "open_id", openID)
 	}
 
 	// Register for shared WebSocket: multiple projects using the same app_id
