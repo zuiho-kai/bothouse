@@ -38,7 +38,26 @@ func (e *Engine) accountBalance(ctx context.Context) *RoleQuota {
 	if provider == nil {
 		return nil
 	}
-	client := &http.Client{Timeout: relayTimeoutBalance, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: relayTimeoutBalance, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// Source: net/http's default redirect limit. Keep credentials on the
+		// original origin while allowing the provider's canonical-path redirect.
+		if len(via) >= 10 || req.URL.Scheme != via[0].URL.Scheme || req.URL.Host != via[0].URL.Host {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}}
+	guard := &relayBalanceGuard{dataDir: e.dataDir, client: client}
+	conf, configured := guard.confs()[e.name]
+	// A saved account reader belongs to this project and upstream. Do not
+	// carry its balance to another upstream after a provider switch.
+	root := strings.TrimSuffix(strings.TrimRight(provider.BaseURL, "/"), "/v1")
+	if configured && root != "" && strings.TrimRight(conf.BaseURL, "/") == root {
+		quota := &RoleQuota{Kind: "api"}
+		if amount, err := guard.fetch(ctx, conf); err == nil {
+			quota.Balance = &AccountBalance{Amount: amount, Currency: "USD"}
+		}
+		return quota
+	}
 	return fetchAccountBalance(ctx, provider, client)
 }
 

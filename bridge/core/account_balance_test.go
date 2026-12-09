@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -85,6 +87,81 @@ func TestAccountBalance(t *testing.T) {
 	}
 }
 func balanceAmount(n float64) *float64 { return &n }
+
+func TestAccountBalanceCanonicalPathRedirect(t *testing.T) {
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("account credentials followed a cross-origin redirect")
+	}))
+	defer other.Close()
+	for _, sameOrigin := range []bool{true, false} {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/usage/token":
+				target := other.URL
+				if sameOrigin {
+					target = "/api/usage/token/"
+				}
+				http.Redirect(w, r, target, http.StatusMovedPermanently)
+			case "/api/usage/token/":
+				if r.Header.Get("Authorization") != "Bearer fixture-key" {
+					t.Error("canonical path lost authentication")
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": true, "data": map[string]any{"user_quota": map[string]any{"total_available": 100}}})
+			case "/api/status":
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 100}})
+			}
+		}))
+		e := &Engine{agent: &balanceTestAgent{provider: &ProviderConfig{APIKey: "fixture-key", BaseURL: upstream.URL}}}
+		q := e.accountBalance(context.Background())
+		upstream.Close()
+		if sameOrigin && (q.Balance == nil || q.Balance.Amount != 1) {
+			t.Fatal("same-origin canonical redirect hid the account balance")
+		}
+		if !sameOrigin && q.Balance != nil {
+			t.Fatal("cross-origin redirect was accepted")
+		}
+	}
+}
+
+func TestAccountBalanceUsesConfiguredAccountReader(t *testing.T) {
+	for name, amount := range map[string]*float64{"positive": balanceAmount(1234), "zero": balanceAmount(0), "unavailable": nil} {
+		t.Run(name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/user/self":
+					if r.Header.Get("Authorization") != "Bearer account-token" || r.Header.Get("New-Api-User") != "42" {
+						t.Error("account reader did not use its saved credentials")
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"quota": amount}})
+				case "/api/status":
+					_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "data": map[string]any{"quota_per_unit": 100}})
+				default:
+					t.Errorf("configured account should not query %s", r.URL.Path)
+				}
+			}))
+			defer upstream.Close()
+			dir := t.TempDir()
+			tokenFile := filepath.Join(dir, "account-token")
+			if err := os.WriteFile(tokenFile, []byte("account-token"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			conf, _ := json.Marshal(map[string]relayBalanceConf{"fixture": {BaseURL: upstream.URL, TokenFile: tokenFile, UserID: "42"}})
+			if err := os.WriteFile(filepath.Join(dir, relayBalanceFile), conf, 0600); err != nil {
+				t.Fatal(err)
+			}
+			a := &balanceTestAgent{provider: &ProviderConfig{APIKey: "inference-key", BaseURL: upstream.URL + "/v1"}}
+			e := &Engine{name: "fixture", agent: a, dataDir: dir}
+			q := e.accountBalance(context.Background())
+			if q == nil || (amount == nil && q.Balance != nil) || (amount != nil && (q.Balance == nil || q.Balance.Amount != *amount/100 || q.Balance.Currency != "USD")) {
+				t.Fatalf("configured account balance = %+v", q)
+			}
+			a.provider.BaseURL = "invalid"
+			if q := e.accountBalance(context.Background()); q.Balance != nil {
+				t.Fatal("previous upstream balance leaked after switch")
+			}
+		})
+	}
+}
 
 func TestAccountBalanceKeySwitchAndUnavailable(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

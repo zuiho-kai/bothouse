@@ -257,7 +257,7 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 				break
 			}
 		}
-		if apiBalanceProvider(e.agent) != nil {
+		if quota == nil && apiBalanceProvider(e.agent) != nil {
 			quota = &RoleQuota{Kind: "api"}
 		}
 

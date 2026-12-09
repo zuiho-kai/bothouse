@@ -532,7 +532,7 @@ func (s *roleQuotaSideEffectSession) CachedUsage() *UsageReport {
 
 func TestManagementRoles_QuotaReadOnlyScopeAndExpiry(t *testing.T) {
 	agent := &stubModelModeAgent{model: "same-model", active: "a", providers: []ProviderConfig{
-		{Name: "a", APIKey: "fixture-a"}, {Name: "b", APIKey: "fixture-b"},
+		{Name: "a", APIKey: "fixture-a", BaseURL: "http://127.0.0.1:49176"}, {Name: "b", APIKey: "fixture-b"},
 	}}
 	session := &roleQuotaSideEffectSession{cachedQuotaSession: codexFooterSession(roleQuotaTestReport())}
 	session.model = "same-model"
@@ -541,8 +541,8 @@ func TestManagementRoles_QuotaReadOnlyScopeAndExpiry(t *testing.T) {
 	m.RegisterEngine("fixture", e)
 	scope := e.quotaScopeFor(agent, "same-model")
 	e.cacheRoleQuotaReport(agent, "same-model", scope, roleQuotaTestReport())
-	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind != "api" || len(got.Windows) != 0 || got.Balance != nil {
-		t.Fatal("API role exposed subscription windows")
+	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind == "api" || len(got.Windows) == 0 || got.Balance != nil {
+		t.Fatal("local converter credentials hid the measured subscription windows")
 	}
 	agent.active = "b"
 	if got := m.bridgeRoles(context.Background())[0].Quota; got == nil || got.Kind != "api" || len(got.Windows) != 0 || got.Balance != nil {
