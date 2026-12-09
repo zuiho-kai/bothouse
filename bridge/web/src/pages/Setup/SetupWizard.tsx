@@ -182,6 +182,8 @@ export default function SetupWizard() {
   const [result, setResult] = useState<WizardResult | null>(null);
   const [saving, setSaving] = useState(false);
   const [restarted, setRestarted] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [restartError, setRestartError] = useState('');
   const [copied, setCopied] = useState('');
   // allow_from: defaults to * (everyone in the picked server) until the user edits it
   const [allowFrom, setAllowFrom] = useState<string | null>(null);
@@ -1277,7 +1279,13 @@ export default function SetupWizard() {
                 {result.config_backup && <p className="text-xs text-gray-500">{T.backupNote} <code>{result.config_backup}</code></p>}
                 {/* the judge model only decides between roles, and only in smart mode: nothing to say otherwise */}
                 {!(platform === 'cloud_web' && roles.length === 1) && gateMode === 'smart' && <p className="text-xs text-gray-500 bg-gray-50 dark:bg-white/[0.04] rounded-lg p-2.5">{result.jev_hint}</p>}
-                {result.restart_required && <Button onClick={async () => { await restartSystem().catch(() => {}); setRestarted(true); }} disabled={restarted}>{restarted ? T.restarted : T.restart}</Button>}
+                {result.restart_required && <Button data-testid="wizard-restart" loading={restarting} onClick={async () => {
+                  setRestarting(true); setRestartError('');
+                  try { await restartSystem(); setRestarted(true); }
+                  catch (e) { setRestartError(e instanceof Error ? e.message : String(e)); }
+                  finally { setRestarting(false); }
+                }} disabled={restarted}>{restarted ? T.restarted : T.restart}</Button>}
+                {restartError && <p role="alert" className="text-red-500 text-sm" data-testid="wizard-restart-error">{restartError}</p>}
                 {platform === 'cloud_web' && (
                   <div className="text-sm space-y-1" data-testid="cloud-web-open">
                     <a className="text-accent inline-flex items-center gap-1 underline" target="_blank" rel="noreferrer"
