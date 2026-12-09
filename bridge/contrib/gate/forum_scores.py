@@ -169,7 +169,7 @@ RESCAN = 30  # 秒：推送每轮都查帖子，30 秒内不重扫文件（wiki 
 
 def _roles_dir():
     """各角色 wiki 的上级目录：桥数据目录下的 roles/（datadir.data_dir，默认 ~/.bothouse，结果同原来写死的
-    ~/.bothouse/roles）。另起数据目录的实例（九问里的 BotHouse 应用）只收它自己的角色 wiki：原来写死 HOME 下的，
+    ~/.bothouse/roles）。另起数据目录的实例（例如打包进别的应用里的 BotHouse）只收它自己的角色 wiki：原来写死 HOME 下的，
     应用的记忆论坛混进了本机主实例各角色的几千条记忆。"""
     try:
         here = str(Path(__file__).resolve().parent)

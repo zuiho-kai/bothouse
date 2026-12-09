@@ -115,7 +115,7 @@ def load_roles():
         agent = p.get("agent") or {}
         opts = agent.get("options") or {}
         env = opts.get("env") or {}
-        cli = AGENT_CLI.get(env.get("JW_ORIGINAL_AGENT") or agent.get("type"))
+        cli = AGENT_CLI.get(env.get("BOTHOUSE_STANDS_IN_FOR") or env.get("JW_ORIGINAL_AGENT") or agent.get("type"))
         if not cli:
             continue
         if env.get("JW_CLI"):

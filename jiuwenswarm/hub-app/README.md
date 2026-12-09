@@ -1,7 +1,7 @@
 # BotHouse as a JiuwenSwarm app
 
-A thin JiuwenSwarm (九问) App Market wrapper around the stock bothouse release. Nothing in bothouse changes:
-the app starts the bothouse already installed on the machine and shows its web admin (first run: the setup
+A thin JiuwenSwarm (九问) App Market wrapper around the stock bothouse release. Nothing JiuwenSwarm-specific
+lives in bothouse itself (see 「Layers」 below): the app starts the bothouse already installed on the machine and shows its web admin (first run: the setup
 wizard) in the App Market panel.
 
 - `index.html`: entry page and market metadata (name, description, version, icon). It waits for bothouse and
@@ -60,8 +60,37 @@ After a restart the team is recovered from its sqlite (`cold_recover`), not crea
   file's name, and a file from the team workspace is attached to the post, once per version of the file.
 - **Card words.** The lead's progress card is named by the agent's `display_name` (「九问团队 · 处理中」; the stock
   bridge names a CLI's card after the CLI, e.g. 「CC」, and still does). Each step is a kind in a word
-  (找队友, 派活, 传话, 做完) with who and what as its detail, so the channel page groups them (「派活 ×2」) instead
-  of filing sentences with spaces under 「运行」.
+  (找队友, 派活, 传话, 做完) with who and what as its detail, so the channel page groups them under their kind instead of
+  filing sentences with spaces under 「运行」; custom step words carry no 「×N」 count (only built-in tools and
+  commands do).
+
+## Layers: what lives where
+
+Each downstream of bothouse keeps its own folder; the bridge (`bridge/`) and the channel page (`dsh/`) carry
+only generic hooks and never name a downstream.
+
+| Layer | Where | What it holds |
+|---|---|---|
+| JiuwenSwarm app | `jiuwenswarm/hub-app/` | market entry page, `app_server.py` (starts bothouse, rewrites this app's config), `jiuwen_team.py` (the swarm team agent), assets |
+| JiuwenSwarm plugin package | `jiuwenswarm/plugin-pkg/` | the plugin the market installs |
+| Bridge | `bridge/` | generic extension points only (below) |
+| Channel page | `dsh/` | generic display rules only (below) |
+
+Generic hooks the app plugs into, all through its own config:
+
+- **Stand-in agent.** An ACP agent whose `options.env` has `BOTHOUSE_STANDS_IN_FOR = "<original agent type>"`
+  (e.g. `"claudecode"`) stands in for that CLI: the setup wizard and the channel page do not move the role back
+  to the CLI, the progress card takes the agent's `display_name` instead of the CLI's name, and its chats keep a
+  task board. The app writes this env (`use_jiuwen_team` in `app_server.py`; configs written with the older
+  name `JW_ORIGINAL_AGENT` are renamed on start).
+- **Card name.** Any `display_name`, Latin or not, is shown as given.
+- **Board start to the second.** A board item may carry `at_ts` (epoch seconds); the board API passes it on
+  and the channel page counts 用时 from it. Boards without it are unchanged.
+- **Data directory.** The memory forum reads role wikis under the bridge's data directory, so an instance with
+  its own data directory (this app's `data/bothouse/`) sees only its own roles.
+- **Step words.** Steps whose name is not a built-in tool or a command are shown as written, without 「×N」.
+
+Check before merging into develop: `git diff develop -- bridge dsh | grep -i 'jiuwen\|九问\|swarm'` is empty.
 
 ## Try it locally
 

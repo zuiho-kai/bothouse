@@ -87,7 +87,7 @@ export const OUTPUT_LINES = 4 // 来源：交接参照「像 Claude Code、Codex
 interface StepGroup { kind: string; state: StepChip['state']; steps: Array<StepChip & { line: string; call: string | undefined }>; countable: boolean }
 
 /** 用户 2026-11-11：同一轮所有同名工具显示 ×N；沿用失败 > 在途 > 未知 > 成功。
- * 2026-12-09 用户：九问版团队自己的步骤（「派活」「做完」）不要次数——只有内置工具和命令行标题
+ * 2026-12-09 用户：应用自己定义的团队步骤（「派活」「做完」）不要次数——只有内置工具和命令行标题
  * 才计数，团队自定义的步骤词按原样显示。 */
 function countsSteps(name: string): boolean {
   const n = name.trim()

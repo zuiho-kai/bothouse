@@ -136,6 +136,11 @@ def use_jiuwen_team():
     relabeled = f'display_name = "{OLD_TEAM_LABEL}"' in text
     if relabeled:
         text = text.replace(f'display_name = "{OLD_TEAM_LABEL}"', f'display_name = "{TEAM_LABEL}"')
+    # bothouse reads the generic BOTHOUSE_STANDS_IN_FOR; configs this app wrote earlier carry the old name
+    if "JW_ORIGINAL_AGENT = " in text:
+        text = text.replace("JW_ORIGINAL_AGENT = ", "BOTHOUSE_STANDS_IN_FOR = ")
+        relabeled = True
+    if relabeled:
         CONFIG.write_text(text, encoding="utf-8")
     projects = tomllib.loads(text).get("projects") or []
     if not any((p.get("agent") or {}).get("type") in AGENT_CLI for p in projects):
@@ -151,7 +156,7 @@ def use_jiuwen_team():
             continue  # already on the jiuwen team agent, or a CLI the harness cannot drive
         opts = agent.get("options") or {}
         env = {"JW_TEAM_HOME": str(TEAM_HOME), "JW_CONFIG": str(CONFIG), "BOARD_DIR": str(DATA_DIR / "team"),
-               "PYTHONPATH": str(PYDEPS), "JW_ORIGINAL_AGENT": agent["type"]}
+               "PYTHONPATH": str(PYDEPS), "BOTHOUSE_STANDS_IN_FOR": agent["type"]}
         # An older bothouse's channel page puts the type back on start and leaves our cmd behind.
         cli = opts.get("cmd") if opts.get("cmd") != py else (opts.get("env") or {}).get("JW_CLI")
         if cli:
