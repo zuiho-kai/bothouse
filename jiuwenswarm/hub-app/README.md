@@ -73,6 +73,7 @@ only generic hooks and never name a downstream.
 |---|---|---|
 | JiuwenSwarm app | `jiuwenswarm/hub-app/` | market entry page, `app_server.py` (starts bothouse, rewrites this app's config), `jiuwen_team.py` (the swarm team agent), assets |
 | JiuwenSwarm plugin package | `jiuwenswarm/plugin-pkg/` | the plugin the market installs |
+| JiuwenSwarm source patches | `jiuwenswarm/patches/` | patches `plugin-pkg/install.py` applies to an installed workswarm, with their `manifest.json` |
 | Bridge | `bridge/` | generic extension points only (below) |
 | Channel page | `dsh/` | generic display rules only (below) |
 
