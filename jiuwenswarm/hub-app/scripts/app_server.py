@@ -158,6 +158,32 @@ def use_jiuwen_team():
     return True
 
 
+def share_team_memory():
+    """One memory for the whole team: every role on the jiuwen team agent reads the app's team wiki (the one the
+    memory forum lists and the team files corrections into) instead of a wiki of its own. Returns True when the
+    config was changed."""
+    wiki_index = str(DATA_DIR / "wiki" / "MEMORY.md")
+    if not Path(wiki_index).exists():
+        return False
+    text = CONFIG.read_text(encoding="utf-8")
+    parts = re.split(r"(?m)^(?=\[\[projects\]\])", text)
+    changed = False
+    for i in range(1, len(parts)):
+        if str(TEAM_SCRIPT) not in parts[i]:
+            continue
+        line = f"  memory_index = {json.dumps(wiki_index, ensure_ascii=False)}\n"
+        m = re.search(r"(?m)^[ \t]*memory_index\s*=.*\n", parts[i])
+        new = parts[i][:m.start()] + line + parts[i][m.end():] if m else parts[i].replace("\n", "\n" + line, 1)
+        changed |= new != parts[i]
+        parts[i] = new
+    if not changed:
+        return False
+    text = "".join(parts)
+    tomllib.loads(text)  # never write a config bothouse cannot read
+    CONFIG.write_text(text, encoding="utf-8")
+    return True
+
+
 def watch_jiuwen_team():
     """The setup wizard writes the first bots while bothouse runs: move them onto the jiuwen team
     agent then, and restart bothouse so it starts the new agent."""
@@ -169,7 +195,9 @@ def watch_jiuwen_team():
             if m == last:
                 continue
             last = m
-            if use_jiuwen_team() and child is not None and child.poll() is None:
+            changed = use_jiuwen_team()
+            changed = share_team_memory() or changed
+            if changed and child is not None and child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
                 child.wait(30)  # bothouse's own graceful stop budget (沿用 stop_bothouse 的做法，放宽给会话收尾)
                 start_bothouse()
@@ -186,6 +214,7 @@ def start_bothouse():
     cfg = prepare_config()
     try:
         use_jiuwen_team()
+        share_team_memory()
     except (OSError, ValueError) as e:
         state.update(detail=f"jiuwen team agent not set: {e}")
     backend_port = cfg["management"]["port"]

@@ -34,6 +34,7 @@ import sys
 import time
 import tomllib
 import traceback
+import urllib.parse
 
 SESSION_KEY = os.environ.get("CC_SESSION_KEY", "")
 PROJECT = os.environ.get("CC_PROJECT", "")
@@ -44,9 +45,25 @@ def short_hash(s):
     return hashlib.sha1(s.encode()).hexdigest()[:10]
 
 
-# One team, one home: each role in each channel has its own process, so they never share a sqlite.
-TEAM_ID = short_hash(f"{PROJECT}|{SESSION_KEY}")
-HOME = os.path.join(os.environ.get("JW_TEAM_HOME") or os.path.join(os.getcwd(), ".jiuwen-team"), TEAM_ID)
+# One team, one home: each role in each chat channel has its own team. A work topic (a BotHouse workspace
+# the team opened for one job) has no team of its own: its process serves the team of the chat channel that
+# opened it, read from the link that chat's process wrote when it claimed the topic.
+TEAM_ROOT = os.environ.get("JW_TEAM_HOME") or os.path.join(os.getcwd(), ".jiuwen-team")
+TOPICS = os.path.join(TEAM_ROOT, "topics")
+
+
+def topic_link_path(key):
+    return os.path.join(TOPICS, short_hash(key) + ".json")
+
+
+try:
+    TOPIC_LINK = json.load(open(topic_link_path(SESSION_KEY), encoding="utf-8"))
+except (OSError, ValueError):
+    TOPIC_LINK = None
+TEAM_ID = TOPIC_LINK["team_id"] if TOPIC_LINK else short_hash(f"{PROJECT}|{SESSION_KEY}")
+CHAT_KEY = TOPIC_LINK["parent"] if TOPIC_LINK else SESSION_KEY  # the chat channel whose team this is
+LEAD_PROJECT = TOPIC_LINK["project"] if TOPIC_LINK else PROJECT  # whose team it is (the lead of that chat)
+HOME = os.path.join(TEAM_ROOT, TEAM_ID)
 os.makedirs(HOME, exist_ok=True)
 os.environ.setdefault("OPENJIUWEN_HOME", HOME)
 LOGF = open(os.path.join(HOME, "sidecar.log"), "a", buffering=1)
@@ -113,7 +130,7 @@ def load_roles():
         role = {"name": re.sub(r"[^a-z0-9-]", "-", p["name"].lower()).strip("-") or "member", "display": display,
                 "project": p["name"], "tags": tags,
                 "cli": cli, "desc": f"BotHouse 角色{display}", "persona": persona}
-        if p["name"] == PROJECT:
+        if p["name"] == LEAD_PROJECT:
             me = role
         else:
             others.append(role)
@@ -122,12 +139,13 @@ def load_roles():
 
 ME, ROSTER = load_roles()
 if ME is None:
-    sys.exit(f"jiuwen team: role {PROJECT!r} is not a Claude Code / Codex role in {os.environ['JW_CONFIG']}")
+    sys.exit(f"jiuwen team: role {LEAD_PROJECT!r} is not a Claude Code / Codex role in {os.environ['JW_CONFIG']}")
 LEAD, LEAD_DISPLAY = ME["name"], ME["display"]
 BOARD_DIR = os.environ.get("BOARD_DIR") or (
     os.path.join(os.environ["BOTHOUSE_DATA_DIR"], "team") if os.environ.get("BOTHOUSE_DATA_DIR") else "")
 DISPLAY = {LEAD: LEAD_DISPLAY, **{m["name"]: m["display"] for m in ROSTER}}
 PROJECT_OF = {m["name"]: m["project"] for m in ROSTER}
+PROJECT_OF[LEAD] = LEAD_PROJECT
 
 
 TEAM_NAME, TEAM_SESSION = f"bothouse_{TEAM_ID}", f"bothouse-{TEAM_ID}"
@@ -180,7 +198,11 @@ def leader_prompt():
         "派活前先用 view_experts（action=list，query 写这件活要的本事，例如「核对」「写代码」）按九问标签找出该给谁，"
         "再用 create_task 把任务指派给找到的那位队友（assignee 用名单里的英文名），"
         "队友之间、你和队友之间用 send_message 传话。队友做完你自己打开产物验收，再用一两句中文向频道交回结果。"
-        "不要向用户提问，信息不全就按最合理的做法做完并说明。\n"
+        "聊天和干活分开：每件活的派活、传话、交回，程序会放进这件活自己的话题（工作区），主频道只挂一张自动更新的进度卡。"
+        "你在主频道只说两种话：最后一两句交回结果；或者要人拍板的事（缩小范围、花钱、合入、换方向），写清选项和你的推荐。"
+        "其余信息不全的，按最合理的做法做完并说明。\n"
+        "团队项目记忆全队共用：消息开头带了「团队项目记忆里定过的规矩」时，派活要把相关规矩原样写进任务描述；"
+        f"想查以前定过什么，用 {MEMORY.search_cmd()} <关键词>。\n"
         f"队友名单：\n{roster}\n\n你的人设：\n{ME['persona']}"
     )
 
@@ -189,7 +211,9 @@ def members():
     """The BotHouse roles are the team's fixed members, each driven by its CLI through the jiuwen harness."""
     return [ExternalCliMemberSpec(member_name=m["name"], display_name=m["display"], desc=m["desc"],
                                   prompt=f"你是 BotHouse 团队的{m['display']}。只做指派给你的任务，产物写在团队工作区，"
-                                         "做完用 claim_task 标完成，按任务要求用 send_message 传话。\n\n"
+                                         "做完用 claim_task 标完成，按任务要求用 send_message 传话。"
+                                         "任务描述里写的团队规矩照做；团队项目记忆全队共用，想查以前定过什么，用 "
+                                         f"{MEMORY.search_cmd()} <关键词>。\n\n"
                                          f"你的人设：\n{m['persona']}",
                                   external_cli=ExternalCliAgentSpec(cli_agent=m["cli"], cli_path=CLIS[m["cli"]]))
             for m in ROSTER]
@@ -249,9 +273,11 @@ class Board:
             json.dump(self.ids, open(self.map_path, "w"))
             name = title or task_id
             # "at" is board.py's minute; at_ts is the second the card started, so 用时 is not rounded to a minute
+            # chat: the chat channel the job belongs to (board.py owner_chat), so the chat channel's live task
+            # table lists it; ws/bound are added once its topic is claimed (bind)
             rows.append({"id": bid, "what": name, "short": name, "status": status or "在做",
                          "who": DISPLAY.get(who, who or ""), "where": "九问 swarm", "dispatcher": LEAD_DISPLAY, "at": now,
-                         "at_ts": time.time(), "sk": SESSION_KEY, "swarm_task": task_id})
+                         "at_ts": time.time(), "sk": CHAT_KEY, "chat": CHAT_KEY, "swarm_task": task_id})
         row = next((r for r in rows if r.get("id") == bid), None)
         if row is None:
             return
@@ -267,6 +293,18 @@ class Board:
         self._write("board.jsonl", rows)
         log("board", bid, task_id, row.get("status"), "done" if done else "")
         return row.get("what")
+
+    def id_of(self, task_id):
+        return self.ids.get(task_id)
+
+    def bind(self, bids, ws_key, ws_name):
+        """The job's cards are worked in its topic: the bridge's task table shows them under 「工作区N」."""
+        rows = self._rows("board.jsonl")
+        bound = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        for r in rows:
+            if r.get("id") in bids and r.get("ws") != ws_key:
+                r.update(ws=ws_key, sk=ws_key, bound=bound[:-2] + ":" + bound[-2:], where=ws_name)
+        self._write("board.jsonl", rows)
 
 
 BOARD = Board()
@@ -289,13 +327,14 @@ class _UnixHTTP(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
-def post_as(member, text, files=()):
-    """Post text in this channel as the BotHouse role `member` (`bothouse send -p <role> -s <chat>`):
-    the bridge sends it under that role's name and avatar and does not wake the role."""
+def post_as(member, text, files=(), key=None):
+    """Post text as the BotHouse role `member` (`bothouse send -p <role> -s <chat>`) in key (default this
+    channel; the job's topic for its back-and-forth): the bridge sends it under that role's name and avatar
+    and does not wake the role."""
     project = PROJECT_OF.get(member)
     if not project or not text.strip():
         return False
-    body = {"project": project, "session_key": SESSION_KEY, "message": text}
+    body = {"project": project, "session_key": key or SESSION_KEY, "message": text}
     att = []
     for f in files:
         try:
@@ -343,6 +382,180 @@ def plain_names(text):
     return text
 
 
+# ---------------------------------------------------------------- bridge API (api.sock)
+def api(method, path, body=None):
+    """One request to the bridge's local API; returns (status, parsed JSON or text). Never raises."""
+    try:
+        c = _UnixHTTP(_api_sock())
+        data = json.dumps(body, ensure_ascii=False).encode() if body is not None else None
+        c.request(method, path, data, {"Content-Type": "application/json"})
+        r = c.getresponse()
+        out = r.read().decode(errors="replace")
+        try:
+            return r.status, json.loads(out)
+        except ValueError:
+            return r.status, out
+    except Exception as e:
+        log("api failed", method, path, repr(e))
+        return 0, repr(e)
+
+
+# ---------------------------------------------------------------- one job, one topic
+class Topic:
+    """The work topic of one job: a BotHouse workspace of this chat channel (on the channel page a sub-channel
+    under it). The job's dispatches, teammate messages and hand-backs go there; the chat channel keeps the
+    bridge's live task table and the lead's closing words or questions for the people. The bridge's own
+    workspace calls do the work (list / new / claim / park), so the task table shows the job as 「工作区N」."""
+
+    def __init__(self):
+        self.key = self.name = None
+        self.boards = []
+
+    def open(self, board_id, title, brief):
+        if self.key:
+            return True
+        st, d = api("GET", "/team/workspace/list?session_key=" + urllib.parse.quote(CHAT_KEY))
+        pool = d.get("pool") or [] if st == 200 and isinstance(d, dict) else []
+        # a free workspace of the pool that no other chat channel calls home, lowest first (the bridge's order)
+        free = [w for w in pool if not w.get("owner") and not w.get("open") and w.get("home") in (None, "", CHAT_KEY)]
+        ws = free[0] if free else None
+        if ws is None:
+            st, d = api("POST", "/team/workspace/new", {"session_key": CHAT_KEY})
+            ws = d.get("workspace") if st == 200 and isinstance(d, dict) else None
+        if not ws:
+            log("topic: no workspace", st, str(d)[:300])
+            return False
+        st, d = api("POST", "/team/workspace/claim", {"session_key": CHAT_KEY, "workspace_id": ws["id"], "name": ws["name"],
+                                                      "title": title, "board": board_id, "project": LEAD_PROJECT})
+        if st != 200:
+            log("topic: claim refused", st, str(d)[:300])
+            return False
+        self.key, self.name = f"{CHAT_KEY.split(':', 1)[0]}:{ws['id']}", ws["name"]
+        os.makedirs(TOPICS, exist_ok=True)
+        link = {"team_id": TEAM_ID, "parent": CHAT_KEY, "project": LEAD_PROJECT, "title": title, "board": board_id,
+                "name": self.name, "at": time.time()}
+        tmp = topic_link_path(self.key) + ".tmp"
+        json.dump(link, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
+        os.replace(tmp, topic_link_path(self.key))
+        log("topic open", self.name, self.key, "board", board_id)
+        post_as(LEAD, brief, key=self.key)
+        return True
+
+    def say(self, member, text):
+        """Post in the topic as member (the lead included); False when there is no topic."""
+        return bool(self.key) and post_as(member, text, key=self.key)
+
+    def close(self):
+        """The job is done: give the workspace back to the pool (park frees it when nothing else runs there)."""
+        if not self.key:
+            return
+        st, d = api("POST", "/team/workspace/park", {"session_key": self.key, "chat": CHAT_KEY})
+        log("topic park", self.key, st, str(d)[:200])
+
+
+# ---------------------------------------------------------------- team memory (the memory forum)
+class Memory:
+    """The team's one shared memory: the app's team wiki, which the bridge's memory forum (管理页「记忆论坛」, gate
+    /forum) lists and searches. A person's words in a job's topic are filed there as a floor of that job's post
+    (one page per job under team/); a new job's message is matched against what was filed and the matching
+    rules ride along in its brief and in the lead's instructions."""
+
+    def __init__(self):
+        self.wiki = os.environ.get("JW_WIKI") or (os.path.join(os.path.dirname(os.environ["JW_CONFIG"]), "wiki")
+                                                  if os.environ.get("JW_CONFIG") else "")
+        self.dir = os.path.join(self.wiki, "team") if self.wiki else ""
+
+    def search_cmd(self):
+        return f"python3 {self.wiki}/bin/search.py --root {self.wiki}" if self.wiki else "（这台机器没装团队 wiki）"
+
+    def _ensure_domain(self):
+        os.makedirs(self.dir, exist_ok=True)
+        readme = os.path.join(self.dir, "README.md")
+        if not os.path.exists(readme):
+            with open(readme, "w", encoding="utf-8") as f:
+                f.write("# team\n\n团队项目记忆：大家在各件活的话题里纠正过、定过的规矩，一件活一页，每条一楼。\n")
+            idx = os.path.join(self.wiki, "MEMORY.md")
+            line = "- [team](team/README.md) — 团队项目记忆：话题里纠正过、定过的规矩\n"
+            try:
+                cur = open(idx, encoding="utf-8").read()
+            except OSError:
+                cur = ""
+            if "team/README.md" not in cur:
+                with open(idx, "a", encoding="utf-8") as f:
+                    f.write(("" if cur.endswith("\n") or not cur else "\n") + line)
+
+    def file(self, who, text, job, where):
+        """File one person's words from a job's topic as a floor of that job's post. Returns the page."""
+        if not self.dir or not text.strip():
+            return ""
+        self._ensure_domain()
+        slug = re.sub(r"[^\w一-鿿-]+", "-", job).strip("-")[:40] or "job"
+        page = os.path.join(self.dir, slug + ".md")
+        if not os.path.exists(page):
+            with open(page, "w", encoding="utf-8") as f:
+                f.write(f"---\ndescription: 「{job}」这件活里大家纠正过、定过的规矩\n---\n# {job}\n\n")
+        one = " ".join(text.split())
+        with open(page, "a", encoding="utf-8") as f:
+            f.write(f"- {one}（{who}在「{where}」话题里纠正，{time.strftime('%m-%d %H:%M')}）\n")
+        try:  # the wiki is a git repo: commit like its other writers do; a failed commit keeps the line all the same
+            import subprocess
+            subprocess.run(["git", "-C", self.wiki, "add", "MEMORY.md", "team"], capture_output=True, timeout=20)
+            subprocess.run(["git", "-C", self.wiki, "-c", "user.name=bothouse-team", "-c", "user.email=team@localhost",
+                            "commit", "-qm", f"team memory: {who} 在「{job}」话题里的纠正"], capture_output=True, timeout=20)
+        except Exception as e:
+            log("memory commit failed", repr(e))
+        log("memory filed", page, one[:120])
+        return page
+
+    @staticmethod
+    def _grams(t):
+        t = t.lower()
+        han = re.findall(r"[一-鿿]+", t)
+        return {h[i:i + 2] for h in han for i in range(len(h) - 1)} | set(re.findall(r"[a-z0-9]{2,}", t))
+
+    def rules_for(self, text, limit=5):
+        """The filed rules that share words with text (two or more two-character words), best first."""
+        if not self.dir or not os.path.isdir(self.dir):
+            return []
+        want = self._grams(text)
+        scored = []
+        for name in sorted(os.listdir(self.dir)):
+            if not name.endswith(".md") or name == "README.md":
+                continue
+            try:
+                lines = open(os.path.join(self.dir, name), encoding="utf-8").read().splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                if line.startswith("- "):
+                    rule = line[2:].strip()
+                    body = re.sub(r"（[^（）]*话题里纠正[^（）]*）$", "", rule)
+                    hit = len(want & self._grams(body))
+                    if hit >= 2:
+                        scored.append((hit, rule))
+        scored.sort(key=lambda x: -x[0])
+        return [r for _, r in scored[:limit]]
+
+
+MEMORY = Memory()
+TOPIC = Topic()
+
+
+def human_words(prompt):
+    """(who, what they said) from a bridge prompt: the text under the last 「[bothouse sender_id=… sender_name=…]」
+    header, without the bridge's bracketed notes after it. (None, "") for timers, watches and other non-people."""
+    heads = list(re.finditer(r'\[bothouse sender_id=(\S+) sender_name="([^"]*)"[^\]]*\]\n?', prompt))
+    if not heads:
+        return None, ""
+    h = heads[-1]
+    if h.group(1) in ("timer", "handoff", "watch", "system", "cron") or h.group(1).startswith("bot"):
+        return None, ""
+    body = prompt[h.end():]
+    body = re.split(r"\n\s*\n\[(?:系统|bothouse|团队|工作区|Bridge)", body)[0]
+    body = re.sub(r"<@[^>]+>|@\S+\s", "", body).strip()
+    return h.group(2) or h.group(1), body
+
+
 # ---------------------------------------------------------------- ACP plumbing
 def send(obj):
     _rpc_out.write(json.dumps(obj, ensure_ascii=False) + "\n")
@@ -385,18 +598,101 @@ class Team:
         CheckpointerFactory.set_default_checkpointer(ck)
         self.ck_ready = True
 
-    async def round(self, sid, text):
-        """One channel message = one swarm round; returns when the team concludes the round
-        (the persistent team pauses itself and the stream ends)."""
+    # -- a team works one round at a time, whichever process (its chat channel's or a topic's) runs it
+    RUNNING = os.path.join(HOME, "running.json")
+    INBOX = os.path.join(HOME, "inbox.jsonl")
+
+    @staticmethod
+    def round_owner():
+        """pid of the process running this team's round now, or 0."""
+        try:
+            pid = json.load(open(Team.RUNNING))["pid"]
+            os.kill(pid, 0)
+            return pid
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0
+
+    async def in_topic(self, sid, prompt):
+        """A message in a job's topic. A person's words are filed in the team memory and go to the team: into the
+        round running now (jiuwen interact), or, when the team is idle, as a new round worked in this topic.
+        Watches and timers in a topic get no answer: the chat channel's lead runs the job."""
+        who, words = human_words(prompt)
+        if not who or not words:
+            say(sid, "NO_REPLY")
+            return
+        job, where = TOPIC_LINK.get("title") or "这件活", TOPIC_LINK.get("name") or "话题"
+        page = MEMORY.file(who, words, job, where)
+        filed = f"这句记进了团队记忆论坛（{os.path.relpath(page, MEMORY.wiki)}）" if page else "团队记忆没装，这句没记"
+        if Team.round_owner():
+            with open(Team.INBOX, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"who": who, "text": words, "topic": SESSION_KEY, "at": time.time()},
+                                   ensure_ascii=False) + "\n")
+            say(sid, f"收到，已转给正在做「{job}」的队伍；{filed}。")
+            return
+        say(sid, f"收到，{filed}；队伍按这句接着改。\n")
+        TOPIC.key, TOPIC.name = SESSION_KEY, where
+        await self.round(sid, f"{who}在「{job}」这件活的话题里插了一句：{words}\n按这句接着改，改完在话题里交回。",
+                         in_topic=True)
+
+    async def pump_inbox(self):
+        """While a round runs, pass what people say in the job's topic to the team (jiuwen god-view message)."""
+        try:
+            off = os.path.getsize(Team.INBOX)
+        except OSError:
+            off = 0
+        while True:
+            await asyncio.sleep(1)
+            try:
+                with open(Team.INBOX, encoding="utf-8") as f:
+                    f.seek(off)
+                    lines = f.readlines()
+                    off = f.tell()
+            except OSError:
+                continue
+            for line in lines:
+                try:
+                    m = json.loads(line)
+                    r = await Runner.interact_agent_team(f"{m['who']}在这件活的话题里插了一句：{m['text']}",
+                                                         team_name=TEAM_NAME, session_id=TEAM_SESSION)
+                    log("inbox -> team", m["who"], m["text"][:80], r)
+                except Exception as e:
+                    log("inbox failed", repr(e))
+
+    async def round(self, sid, text, in_topic=False):
+        """One message = one swarm round; returns when the team concludes the round (the persistent team pauses
+        itself and the stream ends). In a chat channel the round's job gets its own topic on the first dispatch;
+        in a topic (in_topic) everything stays there."""
         await self.ensure_ck()
         team, session = TEAM_NAME, TEAM_SESSION
-        finals = []
+        topic = TOPIC if in_topic else Topic()
         names = {}
         said = {}  # teammate -> what it has said in this round (its hand-back uses the last of it)
+        bids = []  # this round's board cards
+        who_asked, words = human_words(text)
+        query = text
+        rules = MEMORY.rules_for(words) if words and not in_topic else []
+        if rules:
+            query = ("团队项目记忆里定过的规矩（派活时把相关的原样写进任务描述）：\n" + "\n".join(f"- {r}" for r in rules)
+                     + "\n\n" + text)
+            log("rules carried", len(rules), rules[0][:80])
 
         def who(ch):
             m = ch.get("source_member") or ""
             return DISPLAY.get(m, names.get(m, m))
+
+        # The lead's words: in a topic they are the reply. In a chat channel they are held until the round ends:
+        # with no topic they all go to the people here; once the job has a topic, only the last of them (the
+        # hand-back or a question for the people) stays here and the earlier ones go to the topic.
+        lead = {"last": None}
+        held = []
+
+        def speak(c):
+            if in_topic:
+                say(sid, "\n" + c + "\n")
+                return
+            held.append(c)
+            while topic.key and len(held) > 1:
+                topic.say(LEAD, held.pop(0))
 
         # The harness streams the lead's words as deltas. The closing "final" chunk carries only what the
         # deltas had not, so it may be missing, or repeat the whole text under another output_id.
@@ -405,9 +701,9 @@ class Team:
         def flush():
             c = part["text"].strip()
             part.update(id=None, text="")
-            if c and c != (finals[-1] if finals else None):
-                finals.append(c)
-                say(sid, "\n" + c + "\n")
+            if c and c != lead["last"]:
+                lead["last"] = c
+                speak(c)
 
         def hear(p):
             if p.get("output_id") != part["id"]:
@@ -416,8 +712,15 @@ class Team:
             if p.get("operation") == "final":
                 flush()
 
+        def step(tid, line):
+            """A dispatch or completion line: in the topic once there is one, else on the lead's card here."""
+            if topic.key and not in_topic:
+                topic.say(LEAD, line)
+            else:
+                tool(sid, tid, line)
+
         async def consume():
-            async for ch in Runner.run_agent_team_streaming(spec(team), {"query": text}, session=session):
+            async for ch in Runner.run_agent_team_streaming(spec(team), {"query": query}, session=session):
                 d = ch if isinstance(ch, dict) else (ch.model_dump() if hasattr(ch, "model_dump") else {})
                 t, p = d.get("type"), d.get("payload") or {}
                 if not isinstance(p, dict):
@@ -450,30 +753,53 @@ class Team:
                         tool(sid, tid, f"{who(d)} 拉队友 {args.get('display_name') or args.get('member_name')}"
                                        f"（{args.get('cli_agent', '')}，九问 harness）")
                     elif name == "create_task":
-                        for tk in args.get("tasks") or [args]:
+                        tasks = args.get("tasks") or [args]
+                        lines = []
+                        for tk in tasks:
                             a = tk.get("assignee") or ""
-                            tool(sid, f"{tid}-{tk.get('task_id')}",
-                                 f"{who(d)} 派活：{tk.get('title')} → {DISPLAY.get(a, a) or '待认领'}")
-                            BOARD.upsert(tk.get("task_id") or tk.get("title"), tk.get("title"), a, "在做" if a else "待认领")
+                            key = tk.get("task_id") or tk.get("title")
+                            BOARD.upsert(key, tk.get("title"), a, "在做" if a else "待认领")
+                            if BOARD.id_of(key) is not None:
+                                bids.append(BOARD.id_of(key))
+                            lines.append(f"{tk.get('title')} → {DISPLAY.get(a, a) or '待认领'}")
+                        if not topic.key and bids and not in_topic:
+                            job = tasks[0].get("title") or words[:30] or "这件活"
+                            brief = ["需求卡：" + (words[:60] or job)]
+                            if words:
+                                brief.append(f"原话（{who_asked}）：{words}")
+                            brief.append("团队项目记忆里定过的规矩：" + ("".join(f"\n- {r}" for r in rules) if rules else "暂时没有相关的"))
+                            brief.append("派活：" + "".join(f"\n- {x}" for x in lines))
+                            if topic.open(bids[0], job, "\n".join(brief)):
+                                tool(sid, f"topic-{tid}", f"这件活开了话题「{topic.name}」：派活、传话、交回都在那里，这里只挂进度卡")
+                                lines = []
+                        if topic.key:
+                            BOARD.bind(bids, topic.key, topic.name)
+                        for i, x in enumerate(lines):
+                            step(f"{tid}-{i}", f"{who(d)} 派活：{x}")
                     elif name == "update_task":
                         if args.get("task_id") and args.get("assignee"):
                             BOARD.upsert(args["task_id"], who=args["assignee"])
                     elif name == "claim_task":
                         done = (args.get("status") or "claimed") == "completed"
                         title = BOARD.upsert(args.get("task_id"), who=src, status="做完" if done else "在做", done=done)
-                        tool(sid, tid, f"{who(d)} {'交了' if done else '接了'}任务 {title or args.get('task_id')}")
+                        line = f"{who(d)} {'交了' if done else '接了'}任务 {title or args.get('task_id')}"
+                        if not topic.key or in_topic:
+                            tool(sid, tid, line)
                         if done and src != LEAD:
                             # the teammate hands back in its own name, like a BotHouse member does
-                            words = plain_names(said.pop(src, "").strip())
-                            words = words.split("\n\n")[-1].strip() if len(words) > 800 else words
+                            words_ = plain_names(said.pop(src, "").strip())
+                            words_ = words_.split("\n\n")[-1].strip() if len(words_) > 800 else words_
                             await asyncio.to_thread(post_as, src, f"交回「{title or args.get('task_id')}」" +
-                                                    (f"\n{words}" if words else "：做完了。"))
+                                                    (f"\n{words_}" if words_ else "：做完了。"), (), topic.key)
                     elif name == "send_message":
                         to = args.get("to") or "全队"
                         to_name = DISPLAY.get(to, names.get(to, to))
                         content = plain_names(str(args.get("content", "")))
-                        if src != LEAD and await asyncio.to_thread(post_as, src, f"→ {to_name}：{content}"):
-                            tool(sid, tid, f"{who(d)} → {to_name} 传话（{who(d)}已在频道里说）")
+                        if src != LEAD and await asyncio.to_thread(post_as, src, f"→ {to_name}：{content}", (), topic.key):
+                            if not topic.key or in_topic:
+                                tool(sid, tid, f"{who(d)} → {to_name} 传话（{who(d)}已在频道里说）")
+                        elif topic.key and not in_topic:
+                            await asyncio.to_thread(topic.say, LEAD, f"→ {to_name}：{content}")
                         else:
                             say(sid, f"\n「{who(d)} → {to_name}」{content}\n")
                 elif t == "tool_result":
@@ -488,14 +814,33 @@ class Team:
                     log("interaction (not answered)", json.dumps(p, ensure_ascii=False)[:500])
 
         async with self.lock:
+            import fcntl
+            lockf = open(os.path.join(HOME, "round.lock"), "a")
+            await asyncio.to_thread(fcntl.flock, lockf, fcntl.LOCK_EX)  # the chat's and its topics' processes
+            json.dump({"pid": os.getpid(), "sk": SESSION_KEY}, open(Team.RUNNING, "w"))
+            pump = asyncio.create_task(self.pump_inbox())
             task = asyncio.create_task(consume())
             self.running[sid] = task
             try:
                 await task
             finally:
                 flush()
+                while topic.key and len(held) > 1:
+                    topic.say(LEAD, held.pop(0))
+                for c in held:  # the hand-back or the question stays with the people
+                    say(sid, "\n" + c + "\n")
+                pump.cancel()
                 self.running.pop(sid, None)
-        return finals
+                try:
+                    os.remove(Team.RUNNING)
+                except OSError:
+                    pass
+                fcntl.flock(lockf, fcntl.LOCK_UN)
+                lockf.close()
+                if topic.key and not in_topic:
+                    open_ids = {r.get("id") for r in BOARD._rows("board.jsonl")}
+                    if not (set(bids) & open_ids):
+                        await asyncio.to_thread(topic.close)
 
 
 TEAM = Team()
@@ -511,10 +856,10 @@ async def handle(msg):
         return
     try:
         if method == "initialize":
-            res = {"protocolVersion": 1, "agentInfo": {"name": "bothouse-jiuwen-team", "version": "0.1"},
+            res = {"protocolVersion": 1, "agentInfo": {"name": "bothouse-jiuwen-team", "version": "0.2"},
                    "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": False}}, "authMethods": []}
         elif method == "session/new":
-            sid = "jw-" + TEAM_ID
+            sid = "jw-" + short_hash(f"{PROJECT}|{SESSION_KEY}")
             TEAM.sessions[sid] = params.get("cwd", "")
             res = {"sessionId": sid}
         elif method in ("session/load", "session/resume"):
@@ -523,9 +868,14 @@ async def handle(msg):
         elif method == "session/prompt":
             sid = params["sessionId"]
             text = "".join(b.get("text", "") for b in params.get("prompt") or [] if isinstance(b, dict))
-            log("prompt", sid, text[:200])
+            log("prompt", sid, "topic" if TOPIC_LINK else "chat", text[:200])
+            with open(os.path.join(HOME, "prompts.log"), "a", encoding="utf-8") as f:
+                f.write(f"==== {time.strftime('%H:%M:%S')} {SESSION_KEY}\n{text[-4000:]}\n")
             try:
-                await TEAM.round(sid, text)
+                if TOPIC_LINK:
+                    await TEAM.in_topic(sid, text)
+                else:
+                    await TEAM.round(sid, text)
                 res = {"stopReason": "end_turn"}
             except asyncio.CancelledError:
                 res = {"stopReason": "cancelled"}
@@ -544,7 +894,8 @@ async def main():
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=1 << 24)  # asyncio default 64 KiB is too small for pasted prompts (实测 ACP 长消息)
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
-    log("start pid", os.getpid(), "home", HOME, "board", BOARD_DIR, "sk", SESSION_KEY)
+    log("start pid", os.getpid(), "home", HOME, "board", BOARD_DIR, "sk", SESSION_KEY,
+        "topic of " + CHAT_KEY if TOPIC_LINK else "chat")
     while True:
         line = await reader.readline()
         if not line:
