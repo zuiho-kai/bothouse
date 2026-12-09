@@ -372,3 +372,14 @@ func TestPluginProfileLockTakesOverADeadHolder(t *testing.T) {
 		t.Fatalf("a lock whose holder is gone should be taken over: %v", err)
 	}
 }
+
+func TestPluginRegistryURLBlankFallsBackToDefault(t *testing.T) {
+	for _, reg := range []string{"", " ", "\t\n"} {
+		if got := (PluginInstallPolicy{Registry: reg}).registryURL(); got != defaultPluginRegistry {
+			t.Fatalf("registryURL(%q) = %q, want %q", reg, got, defaultPluginRegistry)
+		}
+	}
+	if got := (PluginInstallPolicy{Registry: " https://r.example/npm "}).registryURL(); got != "https://r.example/npm/" {
+		t.Fatalf("registryURL with spaces = %q, want https://r.example/npm/", got)
+	}
+}
