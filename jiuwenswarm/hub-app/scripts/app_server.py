@@ -197,6 +197,38 @@ def share_team_memory():
     return True
 
 
+TEAM_AVATARS = ("orange", "dragon", "rainbow", "whale", "lanxi", "grok")
+
+
+def style_team_avatars():
+    """The team's roles are all driven by the same CLI, so the channel page draws them the same. Give them
+    different built-in pictures — only where a role has none, so a picture picked in the page stays."""
+    try:
+        text = CONFIG.read_text(encoding="utf-8")
+        m = WS_URL.search(text)
+        cfg = tomllib.loads(text)
+        roles = [p for p in cfg.get("projects") or []
+                 if ((p.get("agent") or {}).get("options") or {}).get("display_name") == TEAM_LABEL]
+        if not m or not roles:
+            return
+        port = int(m.group(2))
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("GET", "/collab/api/state")
+        state = json.loads(c.getresponse().read().decode("utf-8", "replace"))
+        have = {x.get("id"): x.get("avatar") for x in state.get("members") or []}
+        for i, role in enumerate(roles):
+            name = role.get("name")
+            if not name or have.get(name):
+                continue
+            body = json.dumps({"avatar": TEAM_AVATARS[i % len(TEAM_AVATARS)]}).encode()
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("PATCH", "/collab/api/members/" + urllib.parse.quote(name), body,
+                      {"Content-Type": "application/json", "Content-Length": str(len(body))})
+            c.getresponse().read()
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        pass
+
+
 def watch_jiuwen_team():
     """The setup wizard writes the first bots while bothouse runs: move them onto the jiuwen team
     agent then, and restart bothouse so it starts the new agent."""
@@ -210,6 +242,8 @@ def watch_jiuwen_team():
             last = m
             changed = use_jiuwen_team()
             changed = share_team_memory() or changed
+            if changed:
+                style_team_avatars()
             if changed and child is not None and child.poll() is None:
                 os.killpg(child.pid, signal.SIGTERM)
                 child.wait(30)  # bothouse's own graceful stop budget (沿用 stop_bothouse 的做法，放宽给会话收尾)
@@ -238,6 +272,7 @@ def start_bothouse():
     env = dict(os.environ, CC_LOG_FILE=str(LOG), CONEST_COLLAB_DATA=str(COLLAB), BOTHOUSE_DATA_DIR=str(DATA_DIR))
     if cfg.get("projects"):
         start_channel_page(binary)  # first: it may move the port the roles dial, before bothouse reads them
+        style_team_avatars()
     out = open(DATA_DIR / "stdout.log", "ab")
     child = subprocess.Popen([binary, "--config", str(CONFIG), "--headless"], env=env, stdout=out,
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)

@@ -195,8 +195,8 @@ def leader_prompt():
         f"你是 BotHouse 常驻团队的{LEAD_DISPLAY}，团队给一群真人一起用。频道里的人把活交给你，你用团队工具拆活派活。"
         "闲聊和一句话能答的直接答，不建任务。派活只用团队工具，不用 ws-handoff、board、bothouse relay 这些命令。"
         "队友已经固定在队伍里（名单如下），不要另外 spawn 新成员，也不要用 spawn_expert。"
-        "每件活派活前都先调一次 view_experts（action=list，query 写这件活要的本事，例如「核对」「写代码」）按九问标签找出该给谁，记得谁擅长什么也照样先查；"
-        "用户点了名就派给点名的人，查标签只为核对。"
+        "每件活派活前都先调一次 view_experts（action=list，query 写这件活要的本事，例如「核对」「写代码」）按专长找出该给谁，记得谁擅长什么也照样先查；"
+        "用户点了名就派给点名的人，查专长只为核对。"
         "再用 create_task 把任务指派给找到的那位队友（assignee 用名单里的英文名），"
         "队友之间、你和队友之间用 send_message 传话。队友做完你自己打开产物验收，再用一两句中文向频道交回结果。"
         "聊天和干活分开：每件活的派活、传话、交回，程序会放进这件活自己的话题（工作区），主频道只挂一张自动更新的进度卡。"
@@ -208,7 +208,7 @@ def leader_prompt():
     )
 
 
-ROUND_NOTE = ("（团队做法，每轮都照做：要派活就先调 view_experts，query 写这件活要的本事，按九问标签查该给谁，记得也照样查，"
+ROUND_NOTE = ("（团队做法，每轮都照做：要派活就先调 view_experts，query 写这件活要的本事，按专长查该给谁，记得也照样查，"
               "用户点了名就派给点名的人；派活、传话、交回程序会放进这件活自己的话题，你在这里只交回结果，"
               "或者把要人拍板的事写清选项和推荐来问。）")
 
@@ -341,6 +341,7 @@ _PATH_END = r"\s，。；：、！？（）()「」『』《》<>|'\"`"
 _PATH = re.compile(r"(?<![\w:/.~-])(~?/(?:[^/%s]+/)+[^/%s]*)" % (_PATH_END, _PATH_END))
 _ATTACH_MAX = 1 << 20  # 1 MiB: a document the team wrote, not a build output
 _attached = {}  # product file -> its mtime when it was last put into the channel
+ROUND_PRODUCTS = []  # product files this round named, so the chat's hand-back can carry them
 
 
 def for_people(text):
@@ -385,6 +386,7 @@ def post_as(member, text, files=(), key=None):
     if not project or not text.strip():
         return False
     text, products = for_people(text)
+    ROUND_PRODUCTS.extend(products)
     files = list(files) + changed_products(products)
     body = {"project": project, "session_key": key or SESSION_KEY, "message": text}
     att = []
@@ -737,6 +739,7 @@ class Team:
         names = {}
         said = {}  # teammate -> what it has said in this round (its hand-back uses the last of it)
         bids = []  # this round's board cards
+        ROUND_PRODUCTS.clear()
         who_asked, words = human_words(text)
         # A persistent team keeps the leader prompt it was built with (cold_recover), so what every round needs
         # rides on the round's own message: find the teammate by jiuwen tags each time, and what goes where.
@@ -903,6 +906,11 @@ class Team:
                     topic.say(LEAD, held.pop(0))
                 for c in held:  # the hand-back or the question stays with the people
                     say(sid, "\n" + c + "\n")
+                if held and not in_topic and topic.key:  # the chat's hand-back carries the job's files, so the name opens
+                    products = [f for f in dict.fromkeys(ROUND_PRODUCTS) if os.path.isfile(f)][:5]
+                    if products:
+                        await asyncio.to_thread(post_as, LEAD, f"交回「{topic.name or '这件活'}」的文件：",
+                                                products, SESSION_KEY)
                 if not held and not in_topic and not words:
                     # a timer or a watch woke the lead and it had nothing to tell the people: stay silent,
                     # or the bridge posts its 「模型未生成公开答复」 warning in the chat channel

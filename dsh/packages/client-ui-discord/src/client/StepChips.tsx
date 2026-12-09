@@ -84,9 +84,16 @@ export function stepLine(input: string | undefined): string {
 
 export const OUTPUT_LINES = 4 // 来源：交接参照「像 Claude Code、Codex 的进度卡，长输出默认折叠」，Claude Code 只露输出开头几行再写「+N 行」
 
-interface StepGroup { kind: string; state: StepChip['state']; steps: Array<StepChip & { line: string; call: string | undefined }> }
+interface StepGroup { kind: string; state: StepChip['state']; steps: Array<StepChip & { line: string; call: string | undefined }>; countable: boolean }
 
-/** 用户 2026-11-11：同一轮所有同名工具显示 ×N；沿用失败 > 在途 > 未知 > 成功。 */
+/** 用户 2026-11-11：同一轮所有同名工具显示 ×N；沿用失败 > 在途 > 未知 > 成功。
+ * 2026-12-09 用户：九问版团队自己的步骤（「派活」「做完」）不要次数——只有内置工具和命令行标题
+ * 才计数，团队自定义的步骤词按原样显示。 */
+function countsSteps(name: string): boolean {
+  const n = name.trim()
+  return n === '' || looksLikeCommand(n) || KINDS.some(([re]) => re.test(n))
+}
+
 function groupTools(chips: readonly StepChip[], t: T): StepGroup[] {
   const groups: StepGroup[] = []
   const byKind = new Map<string, StepGroup>()
@@ -100,7 +107,7 @@ function groupTools(chips: readonly StepChip[], t: T): StepGroup[] {
       const states = [previous.state, chip.state]
       previous.state = states.includes('failed') ? 'failed' : states.includes('running') ? 'running' : states.includes('unknown') ? 'unknown' : 'ok'
     } else {
-      const group = { kind, state: chip.state, steps: [step] }
+      const group = { kind, state: chip.state, steps: [step], countable: countsSteps(chip.tool) }
       groups.push(group)
       byKind.set(key, group)
     }
@@ -190,7 +197,7 @@ export function StepChips({ chips: given, runState, t, latest }: { chips: readon
       {hidden > 0 && <span className={css.stepChip} data-state="unknown" data-steps-folded>{t('stepsFolded', { total: String(chips.length) })}</span>}
       {groups.map((chip, i) => {
         const detail = chip.steps.some(step => step.call !== undefined || step.output !== undefined)
-        const name = `${chip.kind}${chip.steps.length > 1 ? ` ×${chip.steps.length}` : ''}`
+        const name = `${chip.kind}${chip.countable && chip.steps.length > 1 ? ` ×${chip.steps.length}` : ''}`
         const label = `${name} · ${t(LABEL[chip.state])}`
         return (
           <button key={i} type="button" className={css.stepChip} data-state={chip.state} aria-expanded={detail ? open === i : undefined}
