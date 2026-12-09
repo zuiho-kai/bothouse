@@ -722,6 +722,61 @@ class Speakers(unittest.TestCase):
         self.assertIn("补漏 <标签>", I.SOP_INGEST)
         self.assertIn("补漏 <标签>", I.SOP_REVIEW)
 
+    def test_bridge_headers_stripped_and_non_roles_dir_detected(self):
+        msg = (
+            "[Bridge identity — current responder]\nYour conversation name is \"Claude二号\".\n"
+            "[Request and reference material]\n"
+            "[团队模式规矩 — 每个角色都适用]\n- 频道分两种：聊天频道和工作区。\n\n"
+            "[bothouse sender_id=727153614614822942 sender_name=\"zuiho_kai\" platform=discord chat_id=123]\n"
+            "（用户回复的那条消息属于下面这件活，系统附上它的背景，不用回应这段）\n任务板 #2585「发新版本」\n\n"
+            "（最新，回这条）\n真实用户原话"
+        )
+        self.assertEqual(I.speakers(msg, bridge=True), [("USER", "真实用户原话")])
+        ws_msg = (
+            "[工作区规矩 — 工作区会话适用]\n- 这件活由你收口。\n"
+            "[团队职责层 — 桥按配置附上]\n你现在是副手。\n"
+            "[bothouse sender_id=handoff sender_name=\"handoff\" platform=discord chat_id=123]\n"
+            "（定时任务，回这条）\n执行任务"
+        )
+        self.assertEqual(I.speakers(ws_msg, bridge=True), [("SYSTEM", "执行任务")])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "-Users-zuiho-custom-bot" / "b.jsonl"
+            jsonl(p, [dict(user(msg), entrypoint="sdk-cli")])
+            self.assertTrue(I.bridged(p))
+            with unittest.mock.patch.object(I, "DISCORD_SOURCE", False):
+                self.assertEqual(I.dialog(p, 0)["said"], ["真实用户原话"])
+
+    def test_auto_sender_and_workspace_accept_stripped(self):
+        timer_accept = (
+            "[bothouse sender_id=timer sender_name=\"timer\" platform=discord chat_id=123]\n"
+            "【待主角色验收】 工作区交上来的附件，还没发给用户。"
+        )
+        self.assertEqual(
+            I.speakers(timer_accept, bridge=True),
+            [("SYSTEM", "【待主角色验收】 工作区交上来的附件，还没发给用户。")],
+        )
+        handoff_ws = (
+            "[工作区规矩 — 工作区会话适用]\n- 这件活由你收口。\n"
+            "[bothouse sender_id=handoff sender_name=\"handoff\" platform=discord chat_id=456]\n"
+            "（你的记忆 wiki 目录页 ~/.bothouse/roles/caihongmao/wiki/MEMORY.md）\n"
+            "- [experiences](experiences/README.md)\n\n"
+            "你是工作区频道里的主角色，从主频道接手一整块大活：修抽取。"
+        )
+        self.assertEqual(
+            I.speakers(handoff_ws, bridge=True),
+            [("SYSTEM", "你是工作区频道里的主角色，从主频道接手一整块大活：修抽取。")],
+        )
+        direct_accept = "【待主角色验收，用户未见】工作区汇报"
+        self.assertEqual(I.speakers(direct_accept, bridge=True), [("SYSTEM", direct_accept)])
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "-Users-zuiho-bothouse-roles-caihongmao" / "s.jsonl"
+            jsonl(p, [dict(user(timer_accept), entrypoint="sdk-cli"),
+                      dict(user(handoff_ws), entrypoint="sdk-cli")])
+            with unittest.mock.patch.object(I, "DISCORD_SOURCE", False):
+                res = I.dialog(p, 0)
+                self.assertEqual(res["quotable"], [])
+                self.assertEqual(res["said"], [])
+
 
 class Todo(Fake):
     """② unanswered proposals: lint rejects them in 待办; SOPs no longer ask for them."""

@@ -872,6 +872,9 @@ LESSON_NAME = os.environ.get("WIKI_LESSON_PAGE", "rule-candidates-recurrence.md"
 LESSON_HEAD = "- 经验："
 LESSON_MAX = 80
 BRIDGE_DIRS = tuple(x for x in os.environ.get("WIKI_BRIDGE_DIR_MARKERS", ".bothouse/roles/|-bothouse-roles-").split("|") if x)
+_BRIDGE_MSG_MARKER = re.compile(
+    r"\[(?:Bridge identity — current responder|bothouse sender_id=|bothouse bridge instructions|"
+    r"团队模式规矩\s*—|工作区规矩\s*—|团队职责层\s*—)")
 KEEP_CLI = ("<pasted_content",)
 PROGRAM = "（程序）"
 _NATIVE = {}
@@ -1100,9 +1103,23 @@ def bridged(path):
     if not is_record(path):
         # Claude Code names a project dir after its cwd; bridge bots run under ~/im-bridge, open-source bothouse's
         # (since 2026-10-28) under ~/.bothouse/roles/<bot>: missing it read every user turn as （程序） (10-28 quote rejects)
-        return any(k in str(path) for k in BRIDGE_DIRS)
-    cwd = file_meta(path).get("cwd") or ""
-    return path.parent.name == "bridge" or any(k in cwd for k in BRIDGE_DIRS)
+        if any(k in str(path) for k in BRIDGE_DIRS) or "-bothouse-" in str(path):
+            return True
+    else:
+        meta = file_meta(path)
+        cwd = meta.get("cwd") or ""
+        if path.parent.name == "bridge" or any(k in cwd for k in BRIDGE_DIRS) or "/bothouse-" in cwd:
+            return True
+    try:
+        with open(path, "r", errors="replace") as f:
+            for i, raw in enumerate(f):
+                if i >= 12:
+                    break
+                if _BRIDGE_MSG_MARKER.search(raw):
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def scripted(path):
@@ -1793,16 +1810,31 @@ def speakers(text, bridge=True):
     if SAVED_ONLY.match(text.strip()):
         return []
     text = _cut_handoff(text)
-    out, block, cur = [], "latest", None
+    out, block, cur, auto_sender = [], "latest", None, False
     def add(label, t):
         t = t.strip()
         if t:
             out.append([label, t])
     for line in text.strip().split("\n"):
         st = line.strip()
+        m_sender = re.fullmatch(r"\[bothouse sender_id=([^\s\]]+)[^\]]*\]", st)
+        if m_sender:
+            sid = m_sender.group(1).strip("\"'")
+            auto_sender = bool(re.fullmatch(r"(?:timer|heartbeat|handoff|cron|relay|system)(?::.*)?", sid))
+            block, cur = ("system" if auto_sender else "latest"), None
+            continue
+        if re.match(r"\[(?:团队模式规矩|工作区规矩|团队职责层|bothouse bridge instructions|"
+                    r"bothouse model-control instructions|Task lifecycle|Request and reference material|"
+                    r"Bridge identity — current responder)\b", st):
+            block, cur = "bridge_sys", None
+            continue
+        if st.startswith("（用户回复的那条消息") or st.startswith("【工作区提问，先由你定】"):
+            block, cur = "drop", None
+            continue
         # only the bridge's own headers: a line like 「（arxiv 抓取失败）」 inside a message is content
         head = re.fullmatch(r"（((?:最新|之前没回复|补充附件|只 @ 了你|以下是补充信息|队友状态|可能相关的 wiki|本频道进展总结|"
-                            r"频道里你上次看到|定时任务|你的记忆 wiki 目录页|用户这条明确 @ 了你|队友 [^ ）]{1,20} 报错了)[^）]{0,80})）", st)
+                            r"频道里你上次看到|定时任务|你的记忆 wiki 目录页|用户这条明确 @ 了你|这条是桥停机时发来的|"
+                            r"用户 @ 了你，在等你回复|队友 [^ ）]{1,20} 报错了)[^）]{0,80})）", st)
         # 以下是补充信息: gate.go insertNote. 用户这条明确 @ / 队友 X 报错了: the gate's one-line notes before the user's
         # message or a teammate's ❌ forward (gate.go:226 「（队友 " + msg.UserName + " 报错了。你是负责人：…）」);
         # dream 2026-10-23 (fc2e847) quoted the first as the user's words (4ea4ab33). Seen in ~/.claude/projects on
@@ -1817,11 +1849,18 @@ def speakers(text, bridge=True):
             cur = None
             continue
         if st.startswith("[replying to"):  # the user's own message starts here, whatever block came before
-            block, cur = "latest", None
+            block, cur, auto_sender = "latest", None, False
+        if block == "bridge_sys":
+            if re.match(r"【(" + "|".join(map(re.escape, TEAMMATES)) + r"|系统)】", st):
+                block, cur = "latest", None
+            else:
+                continue
         if block == "drop" and not st:  # status and wiki hints are one list each, ended by a blank line
-            block = "latest"
+            block = "system" if auto_sender else "latest"
         if block in ("drop", "summary"):  # a summary has blank lines inside: it lasts until the next header
             continue
+        if st.startswith("你是工作区频道里的主角色") or re.match(r"【待主角色验收(?:[，,][^】]*)?】", st):
+            block, cur = "system", None
         if block == "channel":
             if re.fullmatch(r"\[[^\]]*\] [^:：\n]{1,40}?(（[^）]*）)?[:：] ?" + re.escape(EMPTY_MSG), st):
                 cur = None  # backfill.go's stand-in for an empty or attachment-only message: no words to quote
