@@ -336,6 +336,7 @@ export async function apply(ctx, rawConfig) {
   // #2366: an empty list (no bridge answered) is not kept: the next click asks again instead of every CLI outside
   // the four staying unknown until a restart.
   const loadSupported = () => (r.supported ??= bridge.supportedClis().then(l => { if (!l.length) r.supported = undefined; applySupported(l); return l; }).catch(() => { r.supported = undefined; return []; }));
+  bridge.ensureSupported = loadSupported;
   const cliChoices = () => [...new Set([...CLIS, ...SUPPORTED.keys()])].join(', ');
   loadSupported();
   // #2348: the page's 安装 for a CLI not on this machine: the CLI's own install runs in the background; once it
@@ -956,7 +957,10 @@ export async function apply(ctx, rawConfig) {
     }
     // #2279: a member's quota for its profile card: the bridge's cached snapshot (GET /api/v1/roles quota, no provider call).
     const quotaOf = /^\/collab\/api\/members\/([^/]+)\/quota$/.exec(path);
-    if (quotaOf !== null && req.method === 'GET') return r.bridge.roleQuota(decodeURIComponent(quotaOf[1])).then(quota => json(res, 200, { quota: quota ?? null }));
+    if (quotaOf !== null && req.method === 'GET') {
+      const id = decodeURIComponent(quotaOf[1]);
+      return r.bridge.roleQuota(id, hub.members.get(id)?.voter).then(quota => json(res, 200, { quota: quota ?? null }));
+    }
     const avatarResult = memberAvatarRoute(req, res, path, { roster, owner });
     if (avatarResult !== undefined) return avatarResult;
     const mm = /^\/collab\/api\/members\/([^/]+)$/.exec(path);

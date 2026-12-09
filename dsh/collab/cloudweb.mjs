@@ -43,6 +43,20 @@ export function audioMime(format) {
 }
 
 export const PERM_DECISIONS = { allow: 'perm:allow', deny: 'perm:deny', allow_all: 'perm:allow_all' };
+
+function normalizeBotCli(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.trim().toLowerCase();
+  if (!/^[a-z0-9_-]{1,32}$/.test(s)) return '';
+  if (s === 'claudecode') return 'claude';
+  if (s === 'deepseek') return 'dsh';
+  return s;
+}
+
+function normalizeBotModel(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, 128);
+}
 const REGISTER_TIMEOUT_MS = 10_000;
 const WS_BAD_REGISTER = 4002;
 const WS_REPLACED = 4003;
@@ -319,9 +333,30 @@ export class CloudWebGateway {
     try { avatar = checkAvatar(url.searchParams.get('avatar'), { allowUrl: true }); } catch { avatar = ''; }
     // voter: the bridge project, as which its agent cites memories (memvote.py CC_PROJECT; memory-sources.mjs).
     const mention = /^\d+$/.test(mentionId) ? mentionId : '';
+    const cli = normalizeBotCli(frame?.metadata?.agent_type ?? frame?.metadata?.cli);
+    const model = normalizeBotModel(frame?.metadata?.model);
     // #1662: a member stored here (kind 'dsh') is the bothouse role of that id: it keeps its entry and comes online.
-    const member = existing?.kind === 'dsh' ? { ...existing, mentionId: mention, online: true, voter: project || id }
-      : { id, name, rooms, kind: 'bot', mentionId: mention, online: true, ...(avatar ? { avatar } : {}), voter: project || id };
+    const member = existing?.kind === 'dsh'
+      ? {
+          ...existing,
+          ...(cli && !existing.cli ? { cli } : {}),
+          ...(model ? { model } : {}),
+          mentionId: mention,
+          online: true,
+          voter: project || id,
+        }
+      : {
+          id,
+          name,
+          rooms,
+          kind: 'bot',
+          mentionId: mention,
+          online: true,
+          ...(cli ? { cli } : {}),
+          ...(model ? { model } : {}),
+          ...(avatar ? { avatar } : {}),
+          voter: project || id,
+        };
     return this.admit(ws, member);
   }
 

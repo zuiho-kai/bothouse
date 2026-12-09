@@ -233,16 +233,23 @@ func joinURL(base, path string) string {
 	return base + path
 }
 
-func buildRegisterPayload(name, project, transport string) wireRegister {
+func buildRegisterPayload(name, project, transport, agentType, model string) wireRegister {
+	meta := map[string]any{
+		"protocol_version": protocolVersion,
+	}
+	if s := strings.TrimSpace(agentType); s != "" {
+		meta["agent_type"] = s
+	}
+	if s := strings.TrimSpace(model); s != "" {
+		meta["model"] = s
+	}
 	return wireRegister{
 		Type:      "register",
 		Platform:  name,
 		Client:    "bothouse",
 		Project:   project,
 		Transport: transport,
-		Metadata: map[string]any{
-			"protocol_version": protocolVersion,
-		},
+		Metadata:  meta,
 	}
 }
 

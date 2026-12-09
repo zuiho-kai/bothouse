@@ -167,6 +167,11 @@ func New(opts map[string]any) (core.Platform, error) {
 	cardHideThinking, _ := opts["progress_hide_thinking"].(bool)
 	teamLead, _ := opts["team_lead_bot"].(string)
 
+	agentType, _ := opts["cc_agent_type"].(string)
+	model, _ := opts["cc_model"].(string)
+	agentType = strings.TrimSpace(agentType)
+	model = strings.TrimSpace(model)
+
 	selfID, botName := hubBotID(wsURL, project), hubBotName(wsURL)
 	var tp transport
 	switch transportKind {
@@ -176,6 +181,7 @@ func New(opts map[string]any) (core.Platform, error) {
 			return nil, fmt.Errorf("cloud_web: ws_url or base_url is required for websocket transport")
 		}
 		ws := newWSTransport(resolved, token, name, project)
+		ws.agentType, ws.model = agentType, model
 		if localDSH {
 			ws.localDSHRoom = pickInt(room)
 			if ws.localDSHRoom <= 0 || project == "" {
@@ -189,7 +195,9 @@ func New(opts map[string]any) (core.Platform, error) {
 		if strings.TrimSpace(baseURL) == "" {
 			return nil, fmt.Errorf("cloud_web: base_url is required for long_poll transport")
 		}
-		tp = newPollTransport(baseURL, token, name, project, eventsPath, sendPath, longPollMS)
+		poll := newPollTransport(baseURL, token, name, project, eventsPath, sendPath, longPollMS)
+		poll.agentType, poll.model = agentType, model
+		tp = poll
 	case "gateway":
 		if strings.TrimSpace(baseURL) == "" && strings.TrimSpace(registerURL) != "" {
 			baseURL = deriveBaseURL(registerURL)
@@ -200,7 +208,9 @@ func New(opts map[string]any) (core.Platform, error) {
 		if strings.TrimSpace(registerURL) != "" && strings.TrimSpace(publicURL) == "" {
 			return nil, fmt.Errorf("cloud_web: public_url is required when register_url is set for gateway transport")
 		}
-		tp = newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
+		gw := newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
+		gw.agentType, gw.model = agentType, model
+		tp = gw
 	}
 
 	var outbox *replyOutbox

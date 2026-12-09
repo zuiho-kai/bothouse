@@ -27,6 +27,8 @@ type wsTransport struct {
 	token        string
 	name         string
 	project      string
+	agentType    string
+	model        string
 	localDSHRoom int
 	localDSHName string
 
@@ -206,7 +208,7 @@ func (t *wsTransport) connectOnce(ctx context.Context) error {
 		return err
 	}
 
-	reg, err := json.Marshal(buildRegisterPayload(t.name, t.project, "websocket"))
+	reg, err := json.Marshal(buildRegisterPayload(t.name, t.project, "websocket", t.agentType, t.model))
 	if err != nil {
 		_ = conn.Close()
 		return err

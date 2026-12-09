@@ -146,8 +146,10 @@ describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
     // Low quota (<20%) sorted first on the left with reset countdown
     expect(chips[0].textContent).toContain('龙娘');
     expect(chips[0].textContent).toContain('18%');
+    expect(chips[0].querySelector('img')?.getAttribute('src')).toMatch(/\/avatars\/brand-openai\.png$/);
     expect(chips[1].textContent).toContain('橘');
     expect(chips[1].textContent).toContain('62%');
+    expect(chips[1].querySelector('img')?.getAttribute('src')).toMatch(/\/avatars\/brand-claude\.png$/);
 
     // Activating a chip reveals the dual-window detail popover above the bar
     await act(async () => {

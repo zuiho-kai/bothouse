@@ -18,6 +18,8 @@ type pollTransport struct {
 	token      string
 	name       string
 	project    string
+	agentType  string
+	model      string
 	eventsPath string
 	sendPath   string
 	timeout    time.Duration
@@ -99,7 +101,7 @@ func (t *pollTransport) Stop() error {
 }
 
 func (t *pollTransport) register(ctx context.Context) (map[string]bool, error) {
-	body, err := json.Marshal(buildRegisterPayload(t.name, t.project, "long_poll"))
+	body, err := json.Marshal(buildRegisterPayload(t.name, t.project, "long_poll", t.agentType, t.model))
 	if err != nil {
 		return nil, err
 	}

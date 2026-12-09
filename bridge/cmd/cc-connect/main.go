@@ -1207,6 +1207,18 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		}
 		opts["cc_data_dir"] = cfg.DataDir
 		opts["cc_project"] = proj.Name
+		if pc.Type == "cloud_web" {
+			opts["cc_agent_type"] = proj.Agent.Type
+			model, _ := proj.Agent.Options["model"].(string)
+			if model == "" {
+				if ms, ok := agent.(core.ModelSwitcher); ok {
+					model = ms.GetModel()
+				}
+			}
+			if model != "" {
+				opts["cc_model"] = model
+			}
+		}
 		p, err := core.CreatePlatform(pc.Type, opts)
 		if err != nil {
 			slog.Error("failed to create platform", "project", proj.Name, "type", pc.Type, "error", err)
