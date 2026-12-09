@@ -9,6 +9,7 @@ import { createElement, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { browserTransport, createChannelSource, type ChannelSnapshot } from '../client/channel-source.ts'
 import { ChannelsPage, type ChannelsPageProps } from '../client/ChannelsPage.tsx'
+import { withDesktopRail } from '../client/DesktopRailShell.tsx'
 import { injectedFor } from '../client/injected.ts'
 import { en, zh } from '../client/locales.ts'
 
@@ -39,7 +40,8 @@ export function mount(root: Element, language = globalThis.navigator?.language):
   const { subscribe, getSnapshot } = channels.source
   const useChannels = (select: (s: ChannelSnapshot) => unknown) => select(useSyncExternalStore(subscribe, getSnapshot))
   const props = { ...seats, useChannels, t } as unknown as ChannelsPageProps
+  const BotHousePage = withDesktopRail(ChannelsPage)
   const app = createRoot(root)
-  app.render(createElement(ChannelsPage, props))
+  app.render(createElement(BotHousePage, props))
   return () => { app.unmount(); channels.dispose() }
 }

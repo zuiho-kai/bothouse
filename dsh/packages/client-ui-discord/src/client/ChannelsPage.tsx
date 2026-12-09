@@ -28,10 +28,10 @@ import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './menti
 import { MemberDialog } from './MemberDialog.tsx'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
-import { DevicesLink } from './panels/DevicesLink.tsx'
-import { GearMenu } from './panels/GearMenu.tsx'
 import { MemberQuota, QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
+import { DesktopMobileNav } from './DesktopRailShell.tsx'
+import type { DesktopPage } from '../shared/desktopRail.ts'
 import { peopleOf } from './panels/people.ts'
 import { Avatar, memberLook } from './Avatar.tsx'
 import { HeadTeam, headTeam } from './HeadTeam.tsx'
@@ -42,7 +42,7 @@ import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefer
 import css from './ChannelsPage.module.css'
 import { copyText } from './clipboard.ts'
 import { useGuide } from './guide/useGuide.tsx'
-import { isDesktopEmbed, setScheme, useScheme } from './scheme.ts'
+import { isDesktopEmbed, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
 export interface ChannelsInjected extends ChannelActions {
@@ -64,6 +64,8 @@ export type ChannelsPageProps = PropsRuntime<'main'> & InjectFace<ChannelsInject
   readonly closeDm?: ChannelActions['closeDm']
   /** #1904: delete an idle workspace from the channel list; absent hides the button. */
   readonly deleteWorkspace?: ChannelActions['deleteWorkspace']
+  /** Passed when wrapped by DesktopRailShell so mobile drawer can switch rail pages. */
+  readonly onSelectDesktopPage?: (page: DesktopPage) => void
 }
 
 type T = TranslateNS<typeof NS>
@@ -817,7 +819,7 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQ
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #148: the own message being edited, and the last edit/withdraw outcome to show.
@@ -1822,6 +1824,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               </button>
             )}
           </div>
+          {onSelectDesktopPage !== undefined && (
+            <DesktopMobileNav onSelect={(page) => { setDrawer(undefined); onSelectDesktopPage(page) }} t={t} />
+          )}
           {roomFilterOpen && (
             <input
               className={css.roomInput}
@@ -2046,19 +2051,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               lowQuotaIds={lowQuotaIds}
               t={t}
               onOpen={openActivity}
-            />
-          )}
-          {!desktopEmbed && !state.guest && state.local === true && <DevicesLink t={t} />}
-          {!desktopEmbed && (
-            <button type="button" className={css.schemeToggle} title={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-label={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{scheme === 'light' ? '☾' : '☀'}</button>
-          )}
-          {!desktopEmbed && !state.guest && inboxCount !== undefined && (
-            <GearMenu
-              inboxCount={inboxCount}
-              onAddMember={openAddMember}
-              onDispatch={() => { setDrawer(undefined); setSettingsTab('dispatch'); setSettingsOpen(true) }}
-              onGuide={openGuide}
-              t={t}
             />
           )}
           {!state.guest && dmWith === undefined && <button type="button" className={css.inviteButton} aria-label={`+ ${t('addMember')}`} onClick={openAddMember}>{t('inviteAi')}</button>}

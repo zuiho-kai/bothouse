@@ -584,6 +584,15 @@ export const zh = {
   memberRunModel: '运行模型',
   roomQuickSwitch: '⌘K 搜索对话或切换房间',
   roomQuickFilterPlaceholder: '搜索频道或私聊…',
+  desktopNav: '页面',
+  desktopChannels: '对话',
+  desktopInbox: '收件箱',
+  desktopTasks: '全局任务与定时',
+  desktopTeam: '团队与角色',
+  desktopMemory: '共享记忆论坛与星河',
+  desktopDevices: '设备与外接端',
+  desktopSettings: '设置',
+  desktopBackToChannels: '返回对话',
 } as const
 
 /** English dictionary. */
@@ -1165,6 +1174,15 @@ export const en: Record<keyof typeof zh, string> = {
   memberRunModel: 'Model',
   roomQuickSwitch: '⌘K Search or switch rooms',
   roomQuickFilterPlaceholder: 'Filter channels or DMs...',
+  desktopNav: 'Pages',
+  desktopChannels: 'Channels',
+  desktopInbox: 'Inbox',
+  desktopTasks: 'Tasks & schedules',
+  desktopTeam: 'Team & roles',
+  desktopMemory: 'Shared memory & galaxy',
+  desktopDevices: 'Devices & remotes',
+  desktopSettings: 'Settings',
+  desktopBackToChannels: 'Back to channels',
 }
 
 /** Keys of the channel panel dictionary. */

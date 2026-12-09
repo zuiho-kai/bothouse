@@ -1,7 +1,7 @@
 {
   "version": 1,
   "fixtureVersion": 1,
-  "generatedAt": "2026-12-09T10:03:58.422Z",
+  "generatedAt": "2026-12-09T10:43:44.827Z",
   "platform": "darwin",
   "arch": "arm64",
   "browser": "Chrome/158.0.8127.108",
@@ -22,5 +22,5 @@
   ],
   "pixelDelta": 16,
   "maxDiffRatio": 0.001,
-  "reason": "Update channel page baseline after Warm Stone/Obsidian layout, collapsible workspace group, and non-desktop topbar entries"
+  "reason": "Align non-desktop DSH/collab view with DesktopShell 44px icon rail and remove topbar gear/devices/scheme clutter"
 }

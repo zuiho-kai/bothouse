@@ -4,6 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
+import { withDesktopRail } from '../src/client/DesktopRailShell.tsx'
 import { ServiceError, type ChannelSnapshot, type CliAccounts } from '../src/client/channel-source.ts'
 import { AccountsCard } from '../src/client/panels/AccountsCard.tsx'
 import { GearMenu, INBOX_POLL_MS } from '../src/client/panels/GearMenu.tsx'
@@ -147,18 +148,35 @@ it('friends show among the people; a friend\'s page has no settings, quota, acco
   expect(p.inboxCount).not.toHaveBeenCalled()
 })
 
-it('shows compact GearMenu, DevicesLink, schemeToggle, and AccountsCard in !desktopEmbed and hides them in ?embed=desktop', async () => {
+it('shows 44px Desktop-synced rail and AccountsCard in !desktopEmbed and hides them in ?embed=desktop', async () => {
+  const BotHousePage = withDesktopRail(ChannelsPage)
   window.history.replaceState(null, '', '/')
   try {
-    render(<ChannelsPage {...props(base)} />)
-    expect(await screen.findByRole('button', { name: tr('gearLabelInbox', { count: 3 }) })).toBeTruthy()
-    expect(screen.getByRole('link', { name: zh.devicesLink })).toBeTruthy()
-    expect(screen.getByRole('button', { name: zh.schemeToLight })).toBeTruthy()
+    render(<BotHousePage {...props(base)} />)
+    expect(screen.getByTestId('dsh-desktop-shell')).toBeTruthy()
+    for (const key of ['channels', 'inbox', 'tasks', 'team', 'memory', 'devices', 'settings']) {
+      expect(screen.getByTestId(`desktop-nav-${key}`)).toBeTruthy()
+    }
+    expect((await screen.findByTestId('desktop-inbox-badge')).textContent).toBe('3')
+    expect(screen.queryByRole('button', { name: tr('gearLabelInbox', { count: 3 }) })).toBeNull()
+    expect(screen.queryByRole('link', { name: zh.devicesLink })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.schemeToLight })).toBeNull()
     expect(await screen.findByRole('region', { name: zh.acctTitle })).toBeTruthy()
+
+    // Clicking a 44px rail entry opens the corresponding embedded panel frame and keeps quota bar visible
+    fireEvent.click(screen.getByTestId('desktop-nav-inbox'))
+    const inboxFrame = screen.getByTestId('desktop-frame-inbox') as HTMLIFrameElement
+    expect(inboxFrame.getAttribute('src')).toContain('collab/panel/inbox?embed=desktop')
+
+    fireEvent.click(screen.getByTestId('desktop-nav-devices'))
+    const devicesFrame = screen.getByTestId('desktop-frame-devices') as HTMLIFrameElement
+    expect(devicesFrame.getAttribute('src')).toContain('collab/devices?embed=desktop')
     cleanup()
 
     window.history.replaceState(null, '', '?embed=desktop')
-    render(<ChannelsPage {...props(base)} />)
+    render(<BotHousePage {...props(base)} />)
+    expect(screen.queryByTestId('dsh-desktop-shell')).toBeNull()
+    expect(screen.queryByTestId('desktop-nav-inbox')).toBeNull()
     expect(screen.queryByRole('button', { name: /^设置/ })).toBeNull()
     expect(screen.queryByRole('link', { name: zh.devicesLink })).toBeNull()
     expect(screen.queryByRole('button', { name: zh.schemeToLight })).toBeNull()
