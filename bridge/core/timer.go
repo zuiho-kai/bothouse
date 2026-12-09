@@ -821,7 +821,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 			if job.Handoff {
 				noteHandoffQuotaHeld(engine, job.SessionKey, time.Now(), wait)
 			} else {
-				engine.notifyCooldownSkip(false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+				notifyCooldownSkip(engine, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
 			}
 			ts.scheduleAt(job, wait)
 			return
