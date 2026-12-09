@@ -115,7 +115,7 @@ export function DesktopRailShell({
   t,
   children,
 }: DesktopRailShellProps) {
-  const [opened, setOpened] = useState<ReadonlySet<DesktopPage>>(() => new Set<DesktopPage>([active]))
+  const [openedSchemes, setOpenedSchemes] = useState<Partial<Record<DesktopPage, Scheme>>>(() => ({ [active]: scheme }))
   const [inboxCount, setInboxCount] = useState(0)
   const [hasAlert, setHasAlert] = useState(false)
   const frameRefs = useRef<Partial<Record<DesktopPage, HTMLIFrameElement | null>>>({})
@@ -123,12 +123,12 @@ export function DesktopRailShell({
 
   const openPage = useCallback((key: DesktopPage) => {
     onSelect(key)
-    setOpened(prev => (prev.has(key) ? prev : new Set(prev).add(key)))
-  }, [onSelect])
+    setOpenedSchemes(prev => (prev[key] !== undefined ? prev : { ...prev, [key]: scheme }))
+  }, [onSelect, scheme])
 
   useEffect(() => {
-    setOpened(prev => (prev.has(active) ? prev : new Set(prev).add(active)))
-  }, [active])
+    setOpenedSchemes(prev => (prev[active] !== undefined ? prev : { ...prev, [active]: scheme }))
+  }, [active, scheme])
 
   // Poll inbox count for the inbox icon badge (same cadence as GearMenu).
   useEffect(() => {
@@ -149,11 +149,23 @@ export function DesktopRailShell({
   useEffect(() => {
     if (typeof globalThis.fetch !== 'function') return
     let live = true
+    let stopped = false
+    let timer: ReturnType<typeof setInterval> | undefined
+    const stop = () => {
+      stopped = true
+      if (timer !== undefined) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    }
     const pollAlert = async () => {
       try {
         const url = new URL('collab/panel/api/v1/roles', baseUri && baseUri !== 'about:blank' ? baseUri : 'http://localhost/')
         const res = await globalThis.fetch(url, { headers: { accept: 'application/json' }, credentials: 'same-origin' })
-        if (!res.ok) return
+        if (!res.ok) {
+          if (res.status >= 400 && res.status < 500) stop()
+          return
+        }
         const body = await res.json() as RolesAlertResponse
         const anyNotice =
           body.dsh?.status === 'error' ||
@@ -164,8 +176,10 @@ export function DesktopRailShell({
       }
     }
     void pollAlert()
-    const timer = setInterval(() => { void pollAlert() }, ALERT_POLL_MS)
-    return () => { live = false; clearInterval(timer) }
+    if (!stopped) {
+      timer = setInterval(() => { void pollAlert() }, ALERT_POLL_MS)
+    }
+    return () => { live = false; stop() }
   }, [baseUri])
 
   // Sync theme changes between embedded sub-page iframes and DSH host.
@@ -224,7 +238,7 @@ export function DesktopRailShell({
 
   const topEntries = DESKTOP_RAIL_ENTRIES.filter(e => e.group === 'top')
   const bottomEntries = DESKTOP_RAIL_ENTRIES.filter(e => e.group === 'bottom')
-  const subEntries = DESKTOP_RAIL_ENTRIES.filter(e => e.key !== 'channels' && opened.has(e.key))
+  const subEntries = DESKTOP_RAIL_ENTRIES.filter(e => e.key !== 'channels' && openedSchemes[e.key] !== undefined)
 
   return (
     <div
@@ -257,7 +271,7 @@ export function DesktopRailShell({
               {children}
             </div>
             {subEntries.map(entry => {
-              const src = dshSubpageUrl(baseUri, entry, scheme)
+              const src = dshSubpageUrl(baseUri, entry, openedSchemes[entry.key] ?? scheme)
               if (src === undefined) return null
               const label = t(RAIL_LOCALE_KEY[entry.key])
               return (
@@ -305,7 +319,7 @@ export function withDesktopRail(ChannelComponent: (props: ChannelsPageProps) => 
     const [active, setActive] = useState<DesktopPage>('channels')
     const desktopEmbed = isDesktopEmbed()
 
-    if (desktopEmbed || state.phase !== 'ready' || state.guest) {
+    if (desktopEmbed || state.guest) {
       return <ChannelComponent {...props} />
     }
 
