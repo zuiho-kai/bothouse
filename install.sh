@@ -24,14 +24,16 @@ main() {
   die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 
   # add_path_rc: put "$1" first on PATH in the user's shell config file (zsh: ~/.zshrc; bash: ~/.bash_profile
-  # on macOS, ~/.bashrc elsewhere; else ~/.zshrc). Prints the file; returns 1 if it cannot be written.
+  # on macOS, ~/.bashrc elsewhere; fish: ~/.config/fish/config.fish; else ~/.profile). Returns 1 if it cannot be written.
   # A file that already has the line is left as it is (reported, not written twice).
   add_path_rc() {
+    line="export PATH=\"$1:\$PATH\""
     case "${SHELL:-}" in
       */bash) if [ "$(uname -s)" = Darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi ;;
-      *) rc="$HOME/.zshrc" ;;
+      */zsh) rc="$HOME/.zshrc" ;;
+      */fish) rc="$HOME/.config/fish/config.fish"; line="fish_add_path -m $1"; mkdir -p "$HOME/.config/fish" 2>/dev/null || return 1 ;;
+      *) rc="$HOME/.profile" ;;
     esac
-    line="export PATH=\"$1:\$PATH\""
     rc_new=1
     if [ -f "$rc" ] && grep -qxF "$line" "$rc" 2>/dev/null; then rc_new=0; return 0; fi
     { [ ! -s "$rc" ] || [ -z "$(tail -c 1 "$rc")" ] || printf '\n' >> "$rc"; printf '%s\n' "$line" >> "$rc"; } 2>/dev/null || return 1
