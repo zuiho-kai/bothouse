@@ -522,6 +522,7 @@ namespace BothouseWindowShell
         private readonly Label _brand = new Label();
         private readonly PictureBox _iconBox = new PictureBox();
         private readonly Button _btnClose = new Button();
+        private readonly Button _btnSettings = new Button();
         private readonly Button _btnMin = new Button();
         private readonly Button _btnMax = new Button();
         private readonly Panel _titleBar = new Panel();
@@ -704,6 +705,23 @@ namespace BothouseWindowShell
             _brand.BackColor = Color.Transparent;
             _brand.MouseDown += DragWindow;
 
+            // 设置按钮：显示角色 / AI / 常见问题，非技术用户也能看懂
+            _btnSettings.Text = "\uE713"; // Segoe MDL2 齿轮
+            _btnSettings.Font = TrackFont(new Font("Segoe MDL2 Assets", 10f));
+            _btnSettings.FlatStyle = FlatStyle.Flat;
+            _btnSettings.FlatAppearance.BorderSize = 0;
+            _btnSettings.BackColor = _chrome;
+            _btnSettings.ForeColor = _text;
+            _btnSettings.TabStop = false;
+            _btnSettings.Cursor = Cursors.Hand;
+            _btnSettings.AccessibleName = "设置";
+            ToolTip settingsTip = new ToolTip();
+            settingsTip.SetToolTip(_btnSettings, "设置（角色 / 支持的 AI）");
+            _toolTips.Add(settingsTip);
+            _btnSettings.MouseEnter += delegate { _btnSettings.BackColor = _hover; };
+            _btnSettings.MouseLeave += delegate { _btnSettings.BackColor = _chrome; };
+            _btnSettings.Click += delegate { ShowSettings(); };
+
             MakeCaptionButton(_btnMin, GlyphMin, false, "最小化");
             MakeCaptionButton(_btnMax, GlyphMax, false, "最大化");
             MakeCaptionButton(_btnClose, GlyphClose, true, "关闭");
@@ -713,6 +731,7 @@ namespace BothouseWindowShell
 
             _titleBar.Controls.Add(_iconBox);
             _titleBar.Controls.Add(_brand);
+            _titleBar.Controls.Add(_btnSettings);
             _titleBar.Controls.Add(_btnMin);
             _titleBar.Controls.Add(_btnMax);
             _titleBar.Controls.Add(_btnClose);
@@ -773,6 +792,8 @@ namespace BothouseWindowShell
             _btnClose.Location = new Point(right - _captionW, 0);
             _btnMax.Location = new Point(right - _captionW * 2, 0);
             _btnMin.Location = new Point(right - _captionW * 3, 0);
+            _btnSettings.Size = new Size(_captionW, _barH);
+            _btnSettings.Location = new Point(right - _captionW * 4, 0);
         }
 
         protected override void OnResize(EventArgs e)
@@ -1201,6 +1222,39 @@ namespace BothouseWindowShell
                 return;
             }
             BeginInvoke(new Action(Reload));
+        }
+
+        // ---------- settings (non-technical) ----------
+        private void ShowSettings()
+        {
+            string configPath = ResolveConfigPath();
+            using (var dlg = new SettingsDialog(IsDarkTheme(), Math.Max(1, (int)Math.Round(Dpi() / 96.0)), configPath))
+                dlg.ShowDialog(this);
+        }
+
+        // config.toml 位置：安装版在 %LOCALAPPDATA%\bothouse，便携版在 exe 向上查找
+        private static string ResolveConfigPath()
+        {
+            string fromEnv = Environment.GetEnvironmentVariable("BOTHOUSE_CONFIG");
+            if (!string.IsNullOrEmpty(fromEnv) && File.Exists(fromEnv)) return fromEnv;
+
+            string installed = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "bothouse", "config.toml");
+            if (File.Exists(installed)) return installed;
+
+            try
+            {
+                DirectoryInfo dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+                while (dir != null)
+                {
+                    string c = Path.Combine(dir.FullName, "config.toml");
+                    if (File.Exists(c)) return c;
+                    dir = dir.Parent;
+                }
+            }
+            catch { }
+            return null;
         }
 
         private void ShowRuntimeMissing()
