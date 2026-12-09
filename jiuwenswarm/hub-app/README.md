@@ -33,6 +33,25 @@ wizard adds the first bots); the stock bothouse and its config elsewhere are unt
 runtime needs the Claude Agent SDK; the app installs it into `data/bothouse/pydeps/` when JiuwenSwarm lacks it.
 After a restart the team is recovered from its sqlite (`cold_recover`), not created again.
 
+## Chat and work apart, one memory for the team
+
+- **One job, one topic.** On a job's first dispatch the team agent takes a BotHouse workspace of the chat channel
+  (`/team/workspace/list|new|claim` on the bridge's `api.sock`; on the channel page a sub-channel 「工作区N」 under
+  it) and posts the job's brief there: the person's words, the team rules that match them, who does what. Every
+  dispatch, teammate message and hand-back of the job goes to that topic. The chat channel keeps the person's
+  message, the lead's one live card (「开了话题「工作区N」」, each task dispatched and done) and the lead's closing
+  words, which are the hand-back or a question that needs a person's decision. The cards carry the workspace
+  (`ws`, `chat`), so the bridge's task table and the 任务 panel show them under 「工作区N」. When the job is done
+  the workspace goes back to the pool (`/team/workspace/park`).
+- **Talking in a topic.** A message to the lead in a topic reaches the team of the chat channel that opened it
+  (`data/bothouse/jiuwen-team/topics/<hash>.json`): into the round running now (jiuwen `interact_agent_team`), or
+  as a new round worked in the topic.
+- **Team memory forum.** The whole team shares the app's team wiki (`data/bothouse/wiki`; every jiuwen role's
+  `memory_index` points at it), which the admin page's 记忆论坛 lists and searches. A person's words in a topic
+  are filed there as a floor of that job's post (`wiki/team/<job>.md`); the next job's message is matched against
+  them and the matching rules go into its brief and the lead's instructions. Roles search it with
+  `python3 <wiki>/bin/search.py --root <wiki> <keyword>`.
+
 ## Try it locally
 
 Register the folder in JiuwenSwarm 0.2.10+ (`jiuwenswarm-start` running, web on port 5173):
