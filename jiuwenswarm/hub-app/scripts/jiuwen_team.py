@@ -378,16 +378,16 @@ def changed_products(paths):
     return out
 
 
-def post_as(member, text, files=(), key=None):
+def post_as(member, text, files=(), key=None, attach_products=True):
     """Post text as the BotHouse role `member` (`bothouse send -p <role> -s <chat>`) in key (default this
     channel; the job's topic for its back-and-forth): the bridge sends it under that role's name and avatar
-    and does not wake the role."""
+    and does not wake the role. attach_products: also attach the team files the text names."""
     project = PROJECT_OF.get(member)
     if not project or not text.strip():
         return False
     text, products = for_people(text)
     ROUND_PRODUCTS.extend(products)
-    files = list(files) + changed_products(products)
+    files = list(files) + (changed_products(products) if attach_products else [])
     body = {"project": project, "session_key": key or SESSION_KEY, "message": text}
     att = []
     for f in files:
@@ -904,13 +904,13 @@ class Team:
                 flush()
                 while topic.key and len(held) > 1:
                     topic.say(LEAD, held.pop(0))
+                products = [f for f in dict.fromkeys(ROUND_PRODUCTS) if os.path.isfile(f)][:5]
                 for c in held:  # the hand-back or the question stays with the people
-                    say(sid, "\n" + c + "\n")
-                if held and not in_topic and topic.key:  # the chat's hand-back carries the job's files, so the name opens
-                    products = [f for f in dict.fromkeys(ROUND_PRODUCTS) if os.path.isfile(f)][:5]
-                    if products:
-                        await asyncio.to_thread(post_as, LEAD, f"交回「{topic.name or '这件活'}」的文件：",
-                                                products, SESSION_KEY)
+                    if products and not in_topic and topic.key:  # the chat's hand-back carries the job's files, so its name opens
+                        posted = await asyncio.to_thread(post_as, LEAD, c, products, SESSION_KEY, False)
+                        say(sid, "\n交回结果和文件发在下面了。\n" if posted else "\n" + c + "\n")
+                    else:
+                        say(sid, "\n" + c + "\n")
                 if not held and not in_topic and not words:
                     # a timer or a watch woke the lead and it had nothing to tell the people: stay silent,
                     # or the bridge posts its 「模型未生成公开答复」 warning in the chat channel
