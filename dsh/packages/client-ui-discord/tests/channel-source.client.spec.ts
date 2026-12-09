@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises'
 import { describe, expect, it, vi } from 'vitest'
-import { createChannelSource, groupRooms, type ChannelRoom, type ChannelTransport, type EventStreamLike } from '../src/client/channel-source.ts'
+import { createChannelSource, groupRooms, splitRooms, type ChannelRoom, type ChannelTransport, type EventStreamLike } from '../src/client/channel-source.ts'
 
 function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
@@ -501,6 +501,9 @@ describe('channel source', () => {
       { id: 7, name: 'legacy' },
     ]
     expect(groupRooms(rooms).map(r => [r.room.id, r.depth])).toEqual([[1, 0], [3, 1], [5, 1], [2, 0], [4, 1], [6, 0], [7, 0]])
+    const split = splitRooms(rooms)
+    expect(split.chats.map(r => r.id)).toEqual([1, 2, 7])
+    expect(split.workspaces.map(w => [w.room.id, w.parent?.id ?? null])).toEqual([[3, 1], [4, 2], [5, 1], [6, null]])
   })
 
   it('adds a new chat channel and its 工作区1 to the list, then selects the channel (#139)', async () => {

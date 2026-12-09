@@ -219,6 +219,29 @@ export interface RoomRow {
 /** #1023: the private chats, one per agent member, in id order. */
 export const dmRooms = (rooms: readonly ChannelRoom[]): ChannelRoom[] => rooms.filter(r => r.dm_member != null)
 
+/** One task workspace together with the chat channel it belongs to (if still present). */
+export interface WorkspaceEntry {
+  readonly room: ChannelRoom
+  readonly parent: ChannelRoom | undefined
+}
+
+/**
+ * Split non-DM rooms into top-level chat channels and an independent list of task
+ * workspaces (each carrying its owning chat channel for display), in id order.
+ */
+export function splitRooms(allRooms: readonly ChannelRoom[]): {
+  readonly chats: readonly ChannelRoom[]
+  readonly workspaces: readonly WorkspaceEntry[]
+} {
+  const rooms = allRooms.filter(r => r.dm_member == null)
+  const chats = rooms.filter(r => r.kind !== 'workspace')
+  const byId = new Map(chats.map(r => [r.id, r]))
+  const workspaces = rooms
+    .filter(r => r.kind === 'workspace')
+    .map(room => ({ room, parent: room.parent_id != null ? byId.get(room.parent_id) : undefined }))
+  return { chats, workspaces }
+}
+
 /**
  * Order rooms as chat channel, then its workspaces, in id order. A workspace whose
  * chat channel is missing is shown at the top level so it stays reachable.

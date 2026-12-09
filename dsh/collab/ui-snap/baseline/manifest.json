@@ -1,7 +1,7 @@
 {
   "version": 1,
   "fixtureVersion": 1,
-  "generatedAt": "2026-12-05T12:26:54.297Z",
+  "generatedAt": "2026-12-09T10:03:58.422Z",
   "platform": "darwin",
   "arch": "arm64",
   "browser": "Chrome/158.0.8127.108",
@@ -22,5 +22,5 @@
   ],
   "pixelDelta": 16,
   "maxDiffRatio": 0.001,
-  "reason": "#2404 频道页改用 DSH 插件的 React 界面（plugin.mjs PAGE 壳 + /collab/assets），旧 page.html 删除；假数据消息改成真实格式（author_kind role），暗色走页面自己的 dsh-channels-scheme 开关"
+  "reason": "Update channel page baseline after Warm Stone/Obsidian layout, collapsible workspace group, and non-desktop topbar entries"
 }

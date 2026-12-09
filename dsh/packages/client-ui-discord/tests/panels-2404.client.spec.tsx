@@ -146,3 +146,24 @@ it('friends show among the people; a friend\'s page has no settings, quota, acco
   expect(p.listAccounts).not.toHaveBeenCalled()
   expect(p.inboxCount).not.toHaveBeenCalled()
 })
+
+it('shows compact GearMenu, DevicesLink, schemeToggle, and AccountsCard in !desktopEmbed and hides them in ?embed=desktop', async () => {
+  window.history.replaceState(null, '', '/')
+  try {
+    render(<ChannelsPage {...props(base)} />)
+    expect(await screen.findByRole('button', { name: tr('gearLabelInbox', { count: 3 }) })).toBeTruthy()
+    expect(screen.getByRole('link', { name: zh.devicesLink })).toBeTruthy()
+    expect(screen.getByRole('button', { name: zh.schemeToLight })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: zh.acctTitle })).toBeTruthy()
+    cleanup()
+
+    window.history.replaceState(null, '', '?embed=desktop')
+    render(<ChannelsPage {...props(base)} />)
+    expect(screen.queryByRole('button', { name: /^设置/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: zh.devicesLink })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.schemeToLight })).toBeNull()
+    expect(screen.queryByRole('region', { name: zh.acctTitle })).toBeNull()
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})
