@@ -340,7 +340,7 @@ func powerShellBool(b bool) string {
 func (*schtasksManager) Autostart() (bool, error) {
 	out, err := runPowerShell(windowsAutostartQueryPS())
 	if err != nil {
-		return false, nil
+		return false, fmt.Errorf("query logon trigger: %s (%w)", out, err)
 	}
 	return strings.EqualFold(strings.TrimSpace(out), "true"), nil
 }
@@ -348,7 +348,7 @@ func (*schtasksManager) Autostart() (bool, error) {
 func windowsAutostartQueryPS() string {
 	return fmt.Sprintf(`
 $task = Get-ScheduledTask -TaskName %s -ErrorAction SilentlyContinue
-if ($null -eq $task) { exit 1 }
+if ($null -eq $task) { Write-Output 'false'; exit 0 }
 $on = $false
 foreach ($t in @($task.Triggers)) { if ($t.Enabled) { $on = $true } }
 Write-Output $on.ToString().ToLower()
