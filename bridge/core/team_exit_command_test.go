@@ -89,7 +89,7 @@ func TestExitCommandDoesNotReturnAnotherWorkspaceTask(t *testing.T) {
 }
 
 // exitByCommand hands the workspace's task back the only way there is since #699 C: the command
-// (ws-up --report → POST /team/workspace/exit → WorkspaceExit).
+// (th back → POST /team/workspace/exit → WorkspaceExit).
 func exitByCommand(t *testing.T, e *Engine, key, text string) WorkspaceExitResult {
 	t.Helper()
 	res, err := e.WorkspaceExit(e.ctx, key, team.ExitKindReport, text)
@@ -149,12 +149,12 @@ func TestExitCommandFailed(t *testing.T) {
 		t.Fatalf("failed exit = %+v, %v", res, err)
 	}
 	if _, err := e.WorkspaceExit(e.ctx, exitWSKey, "ask", "x"); err == nil {
-		t.Fatal("kind ask accepted; asking is ws-up --ask")
+		t.Fatal("kind ask accepted; asking is th ask")
 	}
 }
 
 // #1500: a handback by command inside the turn is the report. The turn's end must not ask for a
-// missing [report] (11-12 工作区6 was nagged 13–30 s after each ws-up --report), and the reset the
+// missing [report] (11-12 工作区6 was nagged 13–30 s after each th back), and the reset the
 // handback queued runs instead of staying blocked.
 func TestExitCommandInTurnIsNotNagged(t *testing.T) {
 	e, a, p := exitFixture(t, mapParent{"ws1": "chat1"})

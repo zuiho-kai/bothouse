@@ -396,6 +396,8 @@ var cliSpecs = []cliSpec{
 	{"qoder", "Qoder", []string{"qodercli"}, "", nil, "", "npm i -g @qoder-ai/qodercli"},
 	{"iflow", "iFlow", []string{"iflow"}, "", nil, "", "npm i -g @iflow-ai/iflow-cli"},
 	{"pi", "Pi", []string{"pi"}, "", nil, "", "npm i -g @earendil-works/pi-coding-agent"},
+	// Devin CLI (agent/devin, `devin acp`); install line: docs.devin.ai/cli.
+	{"devin", "Devin CLI", []string{"devin"}, "", nil, "", "curl -fsSL https://cli.devin.ai/install.sh | bash"},
 	{"", "WorkBuddy", []string{"workbuddy", "codebuddy"}, "", nil,
 		"bothouse 还没有 WorkBuddy 的适配器，装了只能显示，不能选 / no bothouse adapter yet", ""},
 }
@@ -829,13 +831,24 @@ type SupportedCLI struct {
 	// product's own name; Codex is "Codex CLI" and DSH's CLI "DSH CLI" so it never meets the DSH member.
 	Display string   `json:"display"`
 	Bins    []string `json:"bins"`
-	Install string   `json:"install,omitempty"`
+	// Install: the install command for the system the bridge runs on (Windows has its own for some CLIs).
+	Install string `json:"install,omitempty"`
+	// InstallNoteZh / InstallNoteEn: what to know before installing it ("" = nothing), see cliInstallNotes.
+	InstallNoteZh string `json:"install_note_zh,omitempty"`
+	InstallNoteEn string `json:"install_note_en,omitempty"`
 	// Login: the command a user types to sign in once the CLI is installed ("" = the CLI signs in by itself).
 	Login string `json:"login,omitempty"`
 }
 
 // cliLoginCmd: how each CLI signs in (shown by the channel page and the admin setup wizard, one copy here).
-var cliLoginCmd = map[string]string{"claudecode": "claude", "codex": "codex login", "gemini": "gemini", "opencode": "opencode auth login", "dsh": "dsh"}
+var cliLoginCmd = map[string]string{"claudecode": "claude", "codex": "codex login", "gemini": "gemini", "opencode": "opencode auth login", "dsh": "dsh", "antigravity": "agy", "devin": "devin auth login"}
+
+// cliInstallNotes (#2907): {zh, en} shown next to the install command of a CLI that is not installed.
+var cliInstallNotes = map[string][2]string{
+	"qoder": {"要的是 qodercli 命令行，只装 Qoder 桌面版不算", "needs the qodercli command; the Qoder desktop app alone does not count"},
+	// github.com/iflow-ai/iflow-cli README
+	"iflow": {"官方已于 2026-04-17 停止服务，不建议新装", "its vendor shut it down on 2026-04-17; not recommended for a new install"},
+}
 
 // cliDisplayName: see SupportedCLI.Display. dsh/collab/roster.mjs CLI_NAMES keeps the same four names (a test pins them).
 func cliDisplayName(agentType, label string) string {
@@ -856,8 +869,22 @@ func SupportedCLIs() []SupportedCLI {
 	out := []SupportedCLI{}
 	for _, s := range cliSpecs {
 		if s.agentType != "" {
-			out = append(out, SupportedCLI{AgentType: s.agentType, Label: s.label, Display: cliDisplayName(s.agentType, s.label), Bins: s.bins, Install: s.install, Login: cliLoginCmd[s.agentType]})
+			out = append(out, SupportedCLI{AgentType: s.agentType, Label: s.label, Display: cliDisplayName(s.agentType, s.label), Bins: s.bins,
+				Install: typedCLIInstall(s.agentType, s.install, runtime.GOOS), InstallNoteZh: cliInstallNotes[s.agentType][0], InstallNoteEn: cliInstallNotes[s.agentType][1],
+				Login: cliLoginCmd[s.agentType]})
 		}
 	}
 	return out
+}
+
+// CompleteProcessPATH appends the common install dirs (ExtraBinDirs, and on Windows the saved PATH) to
+// this process's own PATH, once, at bridge start. Everything the bridge starts inherits it: cron --exec
+// jobs, the Python lookup, hooks. A start with the short launchd default PATH (/usr/bin:/bin:/usr/sbin:/sbin,
+// the app opened from Finder or reopened by System Settings) otherwise lost ~/.local/bin, so a cron job
+// running `claude` failed with "No such file or directory" (#2539). Entries already on PATH keep winning.
+func CompleteProcessPATH() {
+	cur := os.Getenv("PATH")
+	if next := AppendPathDirs(cur, append(savedPathDirs(), ExtraBinDirs()...)...); next != cur {
+		_ = os.Setenv("PATH", next)
+	}
 }

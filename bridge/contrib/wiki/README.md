@@ -74,8 +74,8 @@ PR 开放或合并、任务进度、检查数量和部署进度不作为长期�
    ```sh
    S="--project <主角色项目> --session-key <会话 key> --mute"
    cc-connect cron add $S --cron "*/30 * * * *" --exec "python3 -I ~/wiki/bin/ingest.py --pending; sh <本目录>/sub-wiki.sh pending" --desc "wiki ingest"
-   cc-connect cron add $S --cron "0 3 * * 1-6"  --exec "python3 -I ~/wiki/bin/ingest.py --nightly; sh <本目录>/sub-wiki.sh nightly" --desc "wiki nightly + 反思"
-   cc-connect cron add $S --cron "0 3 * * 0"    --exec "python3 -I ~/wiki/bin/ingest.py --lint; sh <本目录>/sub-wiki.sh lint" --desc "wiki weekly lint"
+   cc-connect cron add $S --timeout-mins 0 --cron "0 3 * * 1-6"  --exec "python3 -I ~/wiki/bin/ingest.py --nightly; sh <本目录>/sub-wiki.sh nightly" --desc "wiki nightly + 反思"
+   cc-connect cron add $S --timeout-mins 0 --cron "0 3 * * 0"    --exec "python3 -I ~/wiki/bin/ingest.py --lint; sh <本目录>/sub-wiki.sh lint" --desc "wiki weekly lint"
    cc-connect cron add $S --cron "* * * * *" --exec "GATE_DEFAULT_BOT=<主角色项目> GATE_WIKI=~/wiki CODEMAP_DIR=~/.bothouse/codemaps python3 -I ~/.bothouse/gate/reflector.py" --desc "记忆论坛每轮反思"
    cc-connect cron add $S --cron "30 5 * * *" --exec "GATE_DEFAULT_BOT=<主角色项目> GATE_WIKI=~/wiki python3 -I ~/.bothouse/gate/score_night.py" --desc "记忆论坛夜间结算"
    ```
@@ -118,6 +118,9 @@ cron / timer 的 shell 任务超时会取消其所属子进程；Mac / Linux 使
 预算耗尽不增加模型失败次数，不推进未接受内容的偏移或片段检查点；已接受的本地提交保留，未推送的下轮再同步。
 `WIKI_STOP_AT` 保持批次之间停止的软期限语义，不打断正在执行的一批；硬期限仍由调度器约束。
 例外是 `--nightly`：它算出的期限（5 小时、`WIKI_STOP_AT`、调度器期限三者取最早）在各阶段运行期间同时是硬期限（`budget.cap`），每次模型调用（含修正轮、免费号池落帖 `free_ask`）的超时不超过剩余时间；到期后不再开下一阶段（split、dream、manuals、review、scold、restate），落帖余下的主题留给 06:00 扫尾。阶段结束后恢复原期限，git 推送照旧。
+今日反思不受上面这些时限（#2607）：5 小时、`WIKI_STOP_AT` 和兜底窗口都不截断它，到期后 dream 的其余批次停下，反思照样写完；
+只有调度器自己给任务设的 `timeout_mins` 仍会结束它（向导建的任务是 0 = 不限；手工加的要带 `--timeout-mins 0`）。
+反思每批的回答存盘（`reflect_saved` 表），没写成时下次从断的那批接着，不从头问；验收没过只改、只丢出错的那几条，其余照落。
 这些运行环境由现有入口传递，无需另配定时任务或延长 90 分钟时限。
 升级前装的调度器不传 `CC_JOB_DEADLINE`：这时的角色 wiki 入口按该任务现有的外层时限自设一个兜底窗口
 （白天 `pending` 90 分钟，`nightly` / `lint` 30 分钟，与 jobs.json 里这三类任务的 `timeout_mins` 一致），

@@ -233,15 +233,13 @@ jobs:
       - run: python3 -I contrib/tools/test_peek.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
-          python3 -I contrib/lead/test_handoff_rules.py
-          python3 -I contrib/lead/test_ref_source.py
-          python3 -I contrib/lead/test_added_judge.py
-          python3 -I contrib/lead/test_ws_forward_user_change.py
-          python3 -I contrib/lead/test_ws_forward_routing.py
+          python3 -I contrib/lead/test_th.py
+          python3 -I contrib/lead/test_source.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - run: |
-          python3 -I contrib/lead/test_ws_pass_compare.py
           python3 -I contrib/hooks/test_delivery_check.py
+          python3 -I contrib/hooks/test_accept_shot_gate.py
+          python3 -I contrib/hooks/test_bash_guard_th.py
         if: ${{ !cancelled() && env.RUN_GO == 'true' }}
       - name: Install channel test dependencies
         if: ${{ !cancelled() }}
@@ -395,6 +393,7 @@ jobs:
         run: |
           auto=$(grep -ho '^func Test[A-Za-z0-9_]*' core/*_windows_test.go cmd/cc-connect/*_windows_test.go | sed 's/^func //' | paste -sd'|' -)
           go test -tags no_web -count=1 -timeout 10m -run "^(TestProcessAliveWindows|TestDSHWebParentPIDWindows|TestDSHWebCommandLineNativeWindows|TestDSHWebOwnedWhenTheRecordedPIDLaunchedTheListener|TestDSHWebListenersWindows|TestWindowsLeadArgvRunsScripts|TestLeadShimsRunByName|TestStartOldThenExit|TestPythonChildUsesUTF8|TestDSHProxy.*|TestWriteYAMLWindows.*|TestRenameDSHYAMLWindows.*|TestManagementDSHConfigureWindowsLocks|TestPluginsUninstallWindowsTimeoutStopsTreeBeforeUnlock|TestPluginsUninstallWindowsJobWaitGivesUp|$auto)$" ./core ./cmd/cc-connect
+          go test -tags no_web -count=1 -timeout 5m -run '^(TestWindowsTaskInstallWritesUTF8BOM|TestPowerShellLiteral.*)$' ./daemon
       - name: Antigravity mid-turn inbox on Windows
         # #2480: the inbox lock and the cmd.exe hook commands only mean something when run on Windows.
         run: |

@@ -93,7 +93,8 @@ func stopWakesLead(it teamTaskBoardItem) bool {
 func stopLeadPrompt(it teamTaskBoardItem, text string) string {
 	return fmt.Sprintf("[停摆唤醒] 本频道任务板 #%d 停了，桥已把下面这条贴进本频道，不用再贴：\n%s\n\n"+
 		"你是主角色，这一轮把它接上：看这一项的工作区和交回，干完没交回就催它交，卡在环境或外部就换路或改派，确实做不下去就派下一件。"+
-		"用户叫停的、要花钱部署重启的先问用户。处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。", it.ID, text)
+		"工作区已经放回的，先看它在后台或远端跑的东西还在不在、出没出结果，再 th again %d \"<接着做什么>\" 接上。"+
+		"用户叫停的、要花钱部署重启的先问用户。处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。", it.ID, text, it.ID)
 }
 
 func keepRunningPrompt() string {
@@ -185,8 +186,8 @@ func stuckLeadPrompt(it teamTaskBoardItem, why string) string {
 	}
 	if it.WS == "" && it.Paused == "" {
 		return fmt.Sprintf("[卡住唤醒] 本频道任务板 #%d【%s】还挂着「在做」，但没有工作区在做它：%s。这条没贴给用户。\n"+
-			"你是主角色，这一轮给它一个去处：先核做完没有（合并请求、后来的活），做完了 board done；没做完就 ws-handoff 派出去；"+
-			"不值得做了就问用户要不要收。处理完一两句说清你怎么办的。", it.ID, teamTaskBoardShort(it), why)
+			"你是主角色，这一轮给它一个去处：先核做完没有（合并请求、后来的活），做完了 board done；没做完就 th again %d \"<接着做什么>\" 派出去；"+
+			"不值得做了就问用户要不要收。处理完一两句说清你怎么办的。", it.ID, teamTaskBoardShort(it), why, it.ID)
 	}
 	return fmt.Sprintf("[卡住唤醒] 本频道任务板 #%d【%s】%s卡住了：%s。这条没贴给用户。\n"+
 		"你是主角色，这一轮把它接上：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派，确实做不下去就派下一件。"+
@@ -309,10 +310,10 @@ func leadRoundPrompt(rows []leadRow, waiting []string) string {
 	}
 	b.WriteString("\n你是主角色，这一轮每件给一个去处：\n")
 	if len(rows) > 0 {
-		b.WriteString("- 卡住的：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派；没有工作区在做的，做完了 board done，没做完 ws-handoff 派出去，不值得做了就问用户要不要收。\n")
+		b.WriteString("- 卡住的：看工作区在干什么，干完没交回就催它交，卡在环境或外部就换路或改派；没有工作区在做的，做完了 board done，没做完 th again <编号> \"<接着做什么>\" 派出去，不值得做了就问用户要不要收。\n")
 	}
 	if len(waiting) > 0 {
-		b.WriteString("- 等你定的：先核它等的事是不是已经发生；不用用户的就 ws-handoff --resume <编号> 接着做；真要用户定的用 ws-forward --id <编号> --ask-user <方向|花钱|成品|权限> \"<大白话，带推荐>\"；不要的先问用户再收。\n")
+		b.WriteString("- 等你定的：先核它等的事是不是已经发生；不用用户的就 th again <编号> \"<接着做什么>\" 接着做；真要用户定的在本频道用大白话问用户，带推荐；不要的先问用户再收。\n")
 	}
 	b.WriteString("用户叫停的、要花钱部署重启的先问用户。处理完合成一段说清每件怎么办的；确实都不用动就回 NO_REPLY。")
 	return b.String()
@@ -451,8 +452,8 @@ func (it teamTaskBoardItem) rejectedIdle() bool {
 func leadWaitsPrompt(rows []string) string {
 	return fmt.Sprintf("[等主角色定] 本频道有 %d 件活停着等你定，用户没看到它们在等他：\n%s\n\n"+
 		"你是主角色，这一轮每件给一个去处：先核它等的事是不是已经发生（合并了、机器重启过、后来的活做掉了）；"+
-		"不用用户的就 ws-handoff --resume <编号> 接着做；真要用户定的用 ws-forward --id <编号> --ask-user <方向|花钱|成品|权限> \"<大白话，带推荐>\"，"+
-		"桥会把它们并进一条「等你定」单子；做完了的 board done。不要的先问用户再收。同一件一天只提醒一次。", len(rows), strings.Join(rows, "\n"))
+		"不用用户的就 th again <编号> \"<接着做什么>\" 接着做；真要用户定的在本频道用大白话问用户，带推荐；"+
+		"做完了的 board done。不要的先问用户再收。同一件一天只提醒一次。", len(rows), strings.Join(rows, "\n"))
 }
 
 // depsReadyPrompt: the one wake of the lead when the last prerequisite of it closed.
@@ -477,13 +478,52 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 	}
 	cur := strings.Join(deps, "、")
 	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
-		"你是主角色，这一轮就派下一步：看这一步的交回，按目标原话挑下一项，ws-handoff 交活时带 --goal %d，不问用户、不等用户说做；"+
+		"你是主角色，这一轮就派下一步：看这一步的交回，按目标原话挑下一项，写任务文件（用户原话、验收标准），th give 交活时带 --goal %d，不问用户、不等用户说做；"+
 		"能撤回的自己定；不按步数设上限，不做完几步就回头问。按结果停：连着两步量不出进展、要花钱、撤不回、换方向才停下找用户；"+
 		"用户叫停或改方向就 board pause %d 冻结。目标原话说到的都做到了，就 board done %d 0 并在频道说一句目标收了。"+
 		"手上在救别的火也先把下一步派出去再回去救火。"+
 		// 放行那一轮已经派了下一棒（#2483 passNextLine），这条排在它后面到：板上当前一步已不是它就不再派。
 		"放行时已经派过下一步（任务板上 #%d 的当前一步已不是 %s）就回 NO_REPLY。",
 		it.ID, teamTaskBoardShort(it), cur, it.What, it.ID, it.ID, it.ID, it.ID, cur)
+}
+
+// goalWakeDesc: the description prefix of the goal-step wake job (wakeDepsReady queues it).
+const goalWakeDesc = "长程目标下一步 #"
+
+// goalWakeSuperseded: the goal-step wake sat in the timer queue (WaitUserQuiet holds it) while the lead
+// already handed out the next step in the acceptance turn (th give --goal moves depends_on to the new
+// step). Checked when the job is about to run: the goal's row is still open and one of its depends_on
+// steps is not closed (next_step_out). A goal whose row is gone (done/accepted) or paused has nothing
+// to hand out either (goal_closed): the wake would only spin the lead for one empty turn (bridge test,
+// 3 of 3). holdForUser only holds for a talking user, so pause is judged here. Returns the open step
+// (0 for goal_closed) and the reason ("" = run the wake).
+func goalWakeSuperseded(e *Engine, job *TimerJob) (int, string) {
+	if e == nil || e.team == nil || job.ReplyBoard <= 0 || !strings.HasPrefix(job.Description, goalWakeDesc) {
+		return 0, ""
+	}
+	var goal *teamTaskBoardItem
+	for _, it := range readTeamTaskBoard(e.team.dir) {
+		if it.ID == job.ReplyBoard && it.Goal {
+			it := it
+			goal = &it
+			break
+		}
+	}
+	if goal == nil || goal.Paused != "" {
+		return 0, "goal_closed"
+	}
+	closed := map[int]bool{}
+	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
+		if it.AutoPruned == "" {
+			closed[it.ID] = true
+		}
+	}
+	for _, d := range goal.DependsOn {
+		if !closed[d] {
+			return d, "next_step_out"
+		}
+	}
+	return 0, ""
 }
 
 // depsWokeKey: one wake per item and prerequisite set (board depends to a new set may wake again).
@@ -493,6 +533,25 @@ func depsWokeKey(it teamTaskBoardItem) string {
 		deps[i] = strconv.Itoa(d)
 	}
 	return fmt.Sprintf("%d@%s", it.ID, strings.Join(deps, ","))
+}
+
+func closedBoardIDs(dir string) map[int]bool {
+	closed := map[int]bool{}
+	for _, it := range readTeamTaskBoardFile(dir, team.TaskBoardDoneFile) {
+		if it.AutoPruned == "" {
+			closed[it.ID] = true
+		}
+	}
+	return closed
+}
+
+func boardDepsClosed(deps []int, closed map[int]bool, assumeClosed int) bool {
+	for _, d := range deps {
+		if d != assumeClosed && !closed[d] {
+			return false
+		}
+	}
+	return true
 }
 
 // wakeDepsReady (#2619; a package function: Engine is at its method ceiling, fan-out → fan-in): an item with depends_on wakes its chat's lead once, as
@@ -521,25 +580,14 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 	if len(waiting) == 0 || e.team == nil {
 		return changed
 	}
-	closed := map[int]bool{}
-	for _, it := range readTeamTaskBoardFile(e.team.dir, team.TaskBoardDoneFile) {
-		if it.AutoPruned == "" {
-			closed[it.ID] = true
-		}
-	}
+	closed := closedBoardIDs(e.team.dir)
 	for _, it := range waiting {
 		key := depsWokeKey(it)
-		if _, ok := st.DepsWoke[key]; ok {
-			continue
+		if _, woke := st.DepsWoke[key]; woke && slices.ContainsFunc(it.DependsOn, func(d int) bool { return open[d] }) {
+			delete(st.DepsWoke, key) // a closed prerequisite was reopened (th again keeps its number): its next closing wakes again
+			changed = true
 		}
-		ready := true
-		for _, d := range it.DependsOn {
-			if !closed[d] {
-				ready = false
-				break
-			}
-		}
-		if !ready {
+		if _, ok := st.DepsWoke[key]; ok || !boardDepsClosed(it.DependsOn, closed, 0) {
 			continue
 		}
 		chat := e.leadChatOf(it)

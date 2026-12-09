@@ -63,7 +63,21 @@ class Deadline(unittest.TestCase):
 
         seen = self.nightly_with(dict(CC_JOB_DEADLINE="", WIKI_STOP_AT=""), clock, {"ingest": ingest},
                                  until=lambda: self.assertEqual(os.environ["CC_JOB_DEADLINE"], ""))
-        self.assertEqual(seen, ["ingest"])
+        # #2607: only dream still runs, for the reflection in it; its own batches check the deadline themselves
+        self.assertEqual(seen, ["ingest", "dream"])
+
+    def test_reflection_has_no_time_limit(self):
+        """#2607 用户「没有限制」: the night's cap, stop_at and fallback window never cut it; a scheduler's own does."""
+        with patch.dict(os.environ, {"CC_JOB_DEADLINE": "1", I.budget.FALLBACK_ENV: "1", "WIKI_STOP_AT": "1"}):
+            self.assertTrue(I.budget.stopped())
+            with I.budget.unlimited() as free:
+                self.assertTrue(free)
+                self.assertFalse(I.budget.stopped())
+                self.assertIsNone(I.round_remaining())
+            self.assertTrue(I.budget.stopped())
+            self.assertEqual(os.environ["WIKI_STOP_AT"], "1")
+        with patch.dict(os.environ, {"CC_JOB_DEADLINE": "1", I.budget.FALLBACK_ENV: ""}), I.budget.unlimited() as free:
+            self.assertFalse(free)
 
     def test_nightly_review_past_deadline_skips_only_restate(self):
         # #2287: the scold count runs right after dream, so a review that eats the night no longer starves it

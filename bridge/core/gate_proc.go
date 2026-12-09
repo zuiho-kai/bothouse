@@ -52,11 +52,11 @@ func UsesLocalGate(gateURL string) bool { return isWizardGateURL(gateURL) }
 // set by cmd/cc-connect (config.SetGatePort). nil = only this process knows the new port.
 var PersistGatePort func(port int) error
 
-// gateWhoami asks the gate on gateAddr which data dir it serves (gate.py GET /whoami); "" = no
+// gateWhoami asks the gate on addr which data dir it serves (gate.py GET /whoami); "" = no
 // answer (nothing there, an older gate without /whoami, or not a gate at all).
-func gateWhoami() string {
+func gateWhoami(addr string) string {
 	c := http.Client{Timeout: time.Second} // 本机接口，1s 足够
-	resp, err := c.Get("http://" + localGateAddr() + "/whoami")
+	resp, err := c.Get("http://" + addr + "/whoami")
 	if err != nil {
 		return ""
 	}
@@ -97,7 +97,7 @@ func gatePortHolder(dataDir string) gateHolder {
 	if portFree(LocalGatePort()) {
 		return gateHolderNone
 	}
-	who := gateWhoami()
+	who := gateWhoami(localGateAddr())
 	switch {
 	case who == "":
 		return gateHolderUnknown

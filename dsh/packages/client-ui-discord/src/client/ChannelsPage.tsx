@@ -48,6 +48,9 @@ export interface ChannelsInjected extends ChannelActions {
   readonly hooks: { readonly channels: HostObservable<ChannelSnapshot> }
 }
 
+/** How long a dropped connection may last before the page gives way to the notice. 来源：实现者定，就地启动角色实测不到 1 秒。 */
+const DROP_NOTICE_MS = 5000
+
 /** Full props of the channels main panel. */
 export type ChannelsPageProps = PropsRuntime<'main'> & InjectFace<ChannelsInjected> & PropsLocale<typeof NS> & {
   /** Direct reply to a member's question from the 等你定 tray; absent until the reply endpoint is live (#107/#118). */
@@ -906,6 +909,13 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const draft = state.roomId === undefined ? '' : drafts[state.roomId] ?? ''
   const sendError = state.roomId === undefined ? undefined : errors[state.roomId]
   const replying = state.roomId === undefined ? undefined : replies[state.roomId]
+  // The cached window can lose a row during paging without the message being deleted.
+  const firstLoaded = state.messages[0]
+  const lastLoaded = state.messages.at(-1)
+  const replyDeleted = replying !== undefined && firstLoaded !== undefined && lastLoaded !== undefined
+    && (!state.hasMoreOlder || replying.id >= firstLoaded.id)
+    && (!state.hasMoreNewer || replying.id <= lastLoaded.id)
+    && !state.messages.some(m => m.id === replying.id)
   const logRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
   // #115 reading position: whether the reader is at the bottom, where unread rows
@@ -1318,7 +1328,18 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     else log.scrollTop = 0
     setAtBottom(log.scrollHeight <= log.clientHeight + 40)
   }, [scrollGuideTick])
-  if (state.phase !== 'ready') {
+  // #2590: a bridge that starts its roles drops the connection for under a second. The page that was already up
+  // stays (the notice would take the composer away under whoever is typing); a longer outage shows the notice.
+  const wasReady = useRef(false)
+  if (state.phase === 'ready') wasReady.current = true
+  const dropped = state.phase === 'reconnecting' || state.phase === 'error'
+  const [dropLong, setDropLong] = useState(false)
+  useEffect(() => {
+    if (!dropped) { setDropLong(false); return }
+    const timer = setTimeout(() => { setDropLong(true) }, DROP_NOTICE_MS)
+    return () => { clearTimeout(timer) }
+  }, [dropped])
+  if (state.phase !== 'ready' && !(dropped && wasReady.current && !dropLong)) {
     const notice = state.phase === 'locked'
       ? state.lockFree === true ? t('lockedFree')
         : state.lockHolder === undefined ? t('lockedUnnamed', lockHolderText(undefined, state.lockDataDir, state.lockPath, t))
@@ -2118,7 +2139,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               <div className={css.replyBar}>
                 <span className={css.replyBarText}>
                   {t('replyingTo', { name: replying.name })}
-                  {state.messages.some(m => m.id === replying.id) ? '' : ` · ${t('replyDeleted')}`}
+                  {replyDeleted && ` · ${t('replyDeleted')}`}
                 </span>
                 <button type="button" className={css.replyCancel} title={t('cancelReply')} aria-label={t('cancelReply')} onClick={cancelReply}>×</button>
               </div>

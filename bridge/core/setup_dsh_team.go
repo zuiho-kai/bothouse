@@ -7,7 +7,7 @@ package core
 // clashes with a wizard project key (lead.member finds it by id). kind "dsh" keeps it out of the gate's
 // Discord routing (gate.py SUBS/NAMES). With no team file (only DSH is set up) a new one is made with the
 // first member as the lead, so the gate does not fall back to team.example.json. The bridge wizard rewrites
-// the file whole; keepDSHGateTeamEntries puts the kind "dsh" entries back.
+// the file whole; preserveDSHGateTeamEntries puts the kind "dsh" entries back.
 
 import (
 	"encoding/json"
@@ -27,30 +27,25 @@ func isDSHEntry(v any) bool {
 	return ok && m["kind"] == "dsh"
 }
 
-// keepDSHGateTeamEntries copies the kind "dsh" entries of the team file at path (if any) into gt, the file
-// the bridge wizard is about to write: subs not already keyed in gt are added; a DSH lead stays lead when gt
+// preserveDSHGateTeamEntries copies the kind "dsh" entries from prev (if any) into gt, the file
+// being written: subs not already keyed in gt are added; a DSH lead stays lead when gt
 // has none, otherwise it goes in as a sub "dsh-<id>".
-func keepDSHGateTeamEntries(path string, gt map[string]any) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var old map[string]any
-	if json.Unmarshal(b, &old) != nil {
+func preserveDSHGateTeamEntries(gt, prev map[string]any) {
+	if prev == nil {
 		return
 	}
 	subs, _ := gt["subs"].(map[string]any)
 	if subs == nil {
 		subs = map[string]any{}
 	}
-	if l := old["lead"]; isDSHEntry(l) {
+	if l := prev["lead"]; isDSHEntry(l) {
 		if gt["lead"] == nil {
 			gt["lead"] = l
 		} else if id, _ := l.(map[string]any)["id"].(string); id != "" && subs["dsh-"+id] == nil {
 			subs["dsh-"+id] = l
 		}
 	}
-	oldSubs, _ := old["subs"].(map[string]any)
+	oldSubs, _ := prev["subs"].(map[string]any)
 	for k, v := range oldSubs {
 		if isDSHEntry(v) && subs[k] == nil {
 			subs[k] = v

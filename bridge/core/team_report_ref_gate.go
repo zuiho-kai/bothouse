@@ -12,9 +12,9 @@ import (
 // A task done after a reference (copy a clip, an article's form, a UI, a picture, a reference
 // implementation) carries a 「## 原件」 section in its handoff: what the original is made of, what
 // we use, and the evidence (#1897). Its deliverable reaches the user only after a judge who did
-// not read the handoff compared it with the original side by side (the lead's ws-pass with the
+// not read the handoff compared it with the original side by side (the lead's th ok with the
 // attachments). So the bridge does not post the attachments of such a report itself — not on a
-// text-only release (ws-pass --verdict). The unchecked post after leadAcceptTimeout does post them,
+// text-only release (th ok without files). The unchecked post after leadAcceptTimeout does post them,
 // marked as not judged yet (#1951, user 11-24 「每次成品你也可以给我发看看什么成分……我说我都不知道
 // 你干什么样了」): nobody judged in time, so the user sees the product rather than nothing.
 // User 11-23 「根因……你就要思考为什么会这样，怎么规避」「别的场景也是一样」: four versions of a
@@ -55,7 +55,7 @@ func refGated(item *teamTaskBoardItem) bool {
 
 // refLeadPrompt tells the lead how a reference task's deliverable goes out.
 func refLeadPrompt(hid int) string {
-	return fmt.Sprintf("\n这件活的交接有「原件」节（照参考做的活）：附件不会随 --verdict 放行；%d 分钟没判会照原文贴出，附件也贴，标「验收人还没判」。"+
-		"成品要发给用户，只能走 ws-pass --id %d <附件路径…> \"给用户的话\" --verdict \"…\"：它让没看过交接的判定者拿原件和成品并排判像不像，判不像就拦。"+
-		"判不像用 ws-forward 打回；只放行文字照旧 --verdict。\n", int(leadAcceptTimeout/time.Minute), hid)
+	return fmt.Sprintf("\n这件活的交接有「原件」节（照参考做的活）：附件不会随文字放行；%d 分钟没判会照原文贴出，附件也贴，标「验收人还没判」。"+
+		"成品要发给用户，只能走 th ok %d \"<逐条>\" <成品路径…>：先对照原件判，判不像就不放行。"+
+		"判不像用 th no %d \"<哪里不像>\" 打回；只放行文字就不带成品路径。\n", int(leadAcceptTimeout/time.Minute), hid, hid)
 }

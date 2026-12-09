@@ -278,6 +278,77 @@ describe('channel data layer: optimistic send', () => {
     stop()
   })
 
+  it('resubmits an unchanged draft with the same key after a lost response', async () => {
+    const { hub, transport, bodies, pending, rows } = sendHarness()
+    const { channel, stop } = await ready(transport, hub)
+    const file = { id: 'file-1', name: 'note.txt', mime: 'text/plain', size: 3 }
+    try {
+      const first = channel.actions.send('please check this', undefined, [file])
+      const saved = message(1, 'please check this')
+      rows.push(saved)
+      hub.emit({ type: 'message', message: saved })
+      pending[0]!.release({ error: 'lost response' }, 502)
+      await expect(first).rejects.toThrow('lost response')
+
+      const retry = channel.actions.send('please check this', undefined, [{ ...file }])
+      const deduped = bodies[1]?.client_key === bodies[0]?.client_key
+      pending[1]!.release({ message: deduped ? saved : message(2, saved.text) })
+      await retry
+      expect(channel.source.getSnapshot().messages.map(row => row.id)).toEqual([1])
+      expect(channel.source.getSnapshot().outbox).toHaveLength(0)
+
+      const next = channel.actions.send('please check this', undefined, [file])
+      pending[2]!.release({ message: message(2, saved.text) })
+      await next
+      expect(bodies[2]?.client_key).not.toBe(bodies[0]?.client_key)
+    } finally { stop() }
+  })
+
+  it.each(['text', 'quote', 'attachment'])('gives a submission with a changed %s a new key', async (changed) => {
+    const { hub, transport, bodies, pending } = sendHarness()
+    const { channel, stop } = await ready(transport, hub)
+    const file = { id: 'file-1', name: 'note.txt', mime: 'text/plain', size: 3 }
+    try {
+      const first = channel.actions.send('reply', 1, [file])
+      pending[0]!.release({ error: 'lost response' }, 502)
+      await expect(first).rejects.toThrow('lost response')
+
+      const next = channel.actions.send(
+        changed === 'text' ? 'updated reply' : 'reply',
+        changed === 'quote' ? 2 : 1,
+        changed === 'attachment' ? [{ ...file, id: 'file-2' }] : [file],
+      )
+      pending[1]!.release({ message: message(2, 'reply') })
+      await next
+      expect(bodies[1]?.client_key).not.toBe(bodies[0]?.client_key)
+
+      const fresh = channel.actions.send('reply', 1, [file])
+      pending[2]!.release({ message: message(3, 'reply') })
+      await fresh
+      expect(bodies[2]?.client_key).not.toBe(bodies[0]?.client_key)
+    } finally { stop() }
+  })
+
+  it('does not reuse a failed key in a different room', async () => {
+    const { hub, transport, bodies, pending } = sendHarness()
+    const { channel, stop } = await ready(transport, hub)
+    try {
+      const first = channel.actions.send('same text', undefined, undefined, 1)
+      pending[0]!.release({ error: 'lost response' }, 502)
+      await expect(first).rejects.toThrow('lost response')
+
+      const other = channel.actions.send('same text', undefined, undefined, 2)
+      pending[1]!.release({ message: message(2, 'same text', 2) })
+      await other
+      expect(bodies[1]?.client_key).not.toBe(bodies[0]?.client_key)
+
+      const retry = channel.actions.send('same text', undefined, undefined, 1)
+      pending[2]!.release({ message: message(1, 'same text') })
+      await retry
+      expect(bodies[2]?.client_key).toBe(bodies[0]?.client_key)
+    } finally { stop() }
+  })
+
   it('drops a failed message on request', async () => {
     const { hub, transport, pending } = sendHarness()
     const { channel, stop } = await ready(transport, hub)

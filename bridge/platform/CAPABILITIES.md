@@ -280,7 +280,7 @@ Maps a bridge session to its native DSH room so the management Activity page can
 
 ## HumanMentionGateAware
 
-项目级开关 `mention_human_gate` 控制「收口真 @ 真人」（默认关，支持热加载；团队里主角色打开后全队生效，core/mention_gate.go，#2091）。开关关着时桥不拦，正文里的 `<@真人>` 按角色规矩照常提醒；开关开着时普通回复里的 `<@真人>` 只留文字不响提醒（保留队友机器人互 @），只在「放行交回」（`ws-pass` / 超时交回，由 `mention_assigner` 控制是否带 @ 布置人）和「要拍板」（`ws-forward --ask-user` / `bothouse send --ask-user`）两个出口响铃并做短窗去重。注意：`mention_human_gate` 开着时，角色规矩里写的 `@` 也只在这两个出口响，与 `mention_assigner` 各自独立、不冲突。
+项目级开关 `mention_human_gate` 控制「收口真 @ 真人」（默认关，支持热加载；团队里主角色打开后全队生效，core/mention_gate.go，#2091）。开关关着时桥不拦，正文里的 `<@真人>` 按角色规矩照常提醒；开关开着时普通回复里的 `<@真人>` 只留文字不响提醒（保留队友机器人互 @），只在「放行交回」（`th ok` / 超时交回，由 `mention_assigner` 控制是否带 @ 布置人）和「要拍板」（`th ask` / `bothouse send --ask-user`）两个出口响铃并做短窗去重。注意：`mention_human_gate` 开着时，角色规矩里写的 `@` 也只在这两个出口响，与 `mention_assigner` 各自独立、不冲突。
 
 - discord: 已接
 - feishu: 不支持：飞书没有类似 Discord `allowed_mentions` 的「正文留 `<@id>` 但不响提醒」发送字段，这次只接 Discord（#2091）
@@ -304,3 +304,11 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - discord: 不支持：进度使用 Discord embed 或普通消息，走各自的分段更新流程
 - cloud-web: 不支持：预览通过网关消息更新或原地结束，使用 `ReplyInPlace` 协议
 - dsh: 不支持：通过 cloud-web 网关更新预览
+
+## TeamLeadFollower
+
+换主角色后，队友答完 @ 回 lead.json 指的现任主角色（core/current_lead.go）。没接的平台沿用配置里的 team_lead_bot。
+
+- cloud-web: 已接
+- discord: 已接
+- feishu: 不支持：open_id 每个应用看到的不同，换算不出别的机器人的 id

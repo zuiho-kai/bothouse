@@ -13,7 +13,7 @@ import (
 )
 
 // #857: a second claim moved the task's state but left its original handoff and
-// session running. Reproduce through the same entry point ws-handoff calls.
+// session running. Reproduce through the same entry point th give calls.
 func TestWorkspaceActiveTaskCannotClaimAnotherWorkspace(t *testing.T) {
 	for _, working := range []bool{false, true} {
 		e, _, _ := exitFixture(t, nil)

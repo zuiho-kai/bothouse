@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// A handoff wake-up (ws-handoff) is the first turn of a workspace task: it gets the gate's wiki recall,
+// A handoff wake-up (th give) is the first turn of a workspace task: it gets the gate's wiki recall,
 // standing practices and decisions blocks like a chat turn; a plain timer does not.
 func TestExecuteTimerJob_HandoffGetsTurnContext(t *testing.T) {
 	for _, handoff := range []bool{true, false} {

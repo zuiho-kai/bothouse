@@ -15,11 +15,11 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.use
 function setupClipboard() {
   const write = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { write } })
-  const Item = vi.fn(class { constructor(public data: Record<string, Blob>) {} })
+  const Item = vi.fn(class { constructor(public data: Record<string, Blob | Promise<Blob>>) {} })
   vi.stubGlobal('ClipboardItem', Item)
   return { write, Item }
 }
-function show() { return render(<AttachmentList attachments={[image]} t={t} />) }
+function show(attachment = image) { return render(<AttachmentList attachments={[attachment]} t={t} />) }
 
 it('offers a named download link with new-tab fallback and keeps the image preview', () => {
   show()
@@ -42,15 +42,61 @@ it('writes the fetched image blob to the clipboard and briefly announces success
   show()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: copyLabel })) })
   expect(fetcher).toHaveBeenCalledWith(attachmentUrl(image.id))
-  expect(Item).toHaveBeenCalledWith({ [image.mime]: blob })
-  expect(write).toHaveBeenCalledWith([expect.objectContaining({ data: { [image.mime]: blob } })])
+  expect(Item).toHaveBeenCalledWith({ [image.mime]: expect.any(Promise) })
+  expect(write).toHaveBeenCalledWith([Item.mock.instances[0]])
+  await expect(Item.mock.calls[0]![0][image.mime]).resolves.toBe(blob)
   expect(screen.getByRole('button', { name: '已复制' }).textContent).toBe('已复制')
   act(() => { vi.advanceTimersByTime(2000) })
   expect(screen.getByRole('button', { name: copyLabel })).toBeTruthy()
 })
 
-it.each(['permission', 'network', 'http', 'format'])('shows a visible error and keeps download available after %s failure', async reason => {
+it.each(['jpeg', 'gif', 'webp'])('copies %s as PNG to a clipboard that only accepts PNG', async format => {
   const { write } = setupClipboard()
+  const original = new Blob(['original'], { type: `image/${format}` })
+  const png = new Blob(['converted'], { type: 'image/png' })
+  const bitmap = { width: 24, height: 12, close: vi.fn() }
+  const decode = vi.fn().mockResolvedValue(bitmap)
+  const drawImage = vi.fn()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, blob: async () => original }))
+  vi.stubGlobal('createImageBitmap', decode)
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D)
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (this: HTMLCanvasElement, callback) {
+    expect([this.width, this.height]).toEqual([bitmap.width, bitmap.height])
+    callback(png)
+  })
+  write.mockImplementation(async ([item]) => {
+    if (await item.data['image/png'] !== png) throw new Error('Only PNG is supported')
+  })
+  const attachment = { ...image, name: `photo.${format}`, mime: original.type }
+  show(attachment)
+  fireEvent.click(screen.getByRole('button', { name: copyLabel }))
+  await screen.findByRole('button', { name: '已复制' })
+  expect(decode).toHaveBeenCalledExactlyOnceWith(original)
+  expect(drawImage).toHaveBeenCalledExactlyOnceWith(bitmap, 0, 0)
+  expect(encode).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'image/png')
+  expect(bitmap.close).toHaveBeenCalledOnce()
+  expect(screen.getByRole('link', { name: downloadLabel }).getAttribute('download')).toBe(attachment.name)
+})
+
+it('starts the clipboard write before the image arrives and reports a failed decode', async () => {
+  const { write } = setupClipboard()
+  const original = new Blob(['broken image'], { type: 'image/jpeg' })
+  let receive!: () => void
+  const pendingResponse = new Promise(resolve => {
+    receive = () => resolve({ ok: true, blob: async () => original })
+  })
+  vi.stubGlobal('fetch', vi.fn().mockReturnValue(pendingResponse))
+  vi.stubGlobal('createImageBitmap', vi.fn().mockRejectedValue(new Error('Invalid image')))
+  show({ ...image, mime: original.type })
+  fireEvent.click(screen.getByRole('button', { name: copyLabel }))
+  expect(write).toHaveBeenCalledOnce()
+  receive()
+  expect((await screen.findByRole('alert')).textContent).toBe(failure)
+  expect(screen.getByRole('link', { name: downloadLabel })).toBeTruthy()
+})
+
+it.each(['permission', 'network', 'http', 'format'])('shows a visible error and keeps download available after %s failure', async reason => {
+  const { write, Item } = setupClipboard()
   const fetcher = vi.fn().mockResolvedValue({ ok: reason !== 'http', blob: async () => new Blob(['image'], { type: image.mime }) })
   if (reason === 'permission' || reason === 'format') write.mockRejectedValue(new Error(reason))
   if (reason === 'network') fetcher.mockRejectedValue(new Error('offline'))
@@ -61,7 +107,7 @@ it.each(['permission', 'network', 'http', 'format'])('shows a visible error and 
   const download = screen.getByRole('link', { name: downloadLabel })
   expect(download.getAttribute('download')).toBe(image.name)
   expect(download.closest('[data-copy-state]')?.getAttribute('data-copy-state')).toBe('error')
-  if (reason === 'http') expect(write).not.toHaveBeenCalled()
+  if (reason === 'http') await expect(Item.mock.calls[0]![0]['image/png']).rejects.toThrow('Image download failed')
 })
 
 it.each(['clipboard', 'ClipboardItem'])('explains missing %s support without fetching', async missing => {

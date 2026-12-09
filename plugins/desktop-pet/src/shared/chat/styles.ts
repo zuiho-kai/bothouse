@@ -9,7 +9,8 @@
  *  初始 160px，随输入增宽、封顶 340px 后折行增高；回车发送，Esc 或点外关闭。
  *  宽度由 JS 按文本测量覆盖根元素宽度。 */
 export const CHAT_CSS = [
-  '.dsh-pet-chat{position:fixed;z-index:2147483001;width:160px;max-width:80vw;',
+  '.dsh-pet-chat{position:fixed;z-index:2147483001;width:160px;max-width:80vw;box-sizing:border-box;',
+  'display:flex;flex-direction:column;overflow:auto;',
   'background:rgba(255,255,255,.98);border:1px solid rgba(0,0,0,.12);border-radius:10px;',
   'box-shadow:0 10px 32px rgba(0,0,0,.22);color:#2b2b2b;font-size:14px;line-height:1.5;',
   // 字体与桌宠气泡同款（NotoSerifSC-Regular，两端均已注入 @font-face），风格一致不显正式。
@@ -20,11 +21,13 @@ export const CHAT_CSS = [
   '.dsh-pet-chat *{box-sizing:border-box}',
   '.dsh-pet-chat-input{display:block;width:100%;border:none;outline:none;background:transparent;',
   'padding:8px 11px 9px;font-size:14px;line-height:1.45;color:#2b2b2b;font-family:inherit;',
-  'resize:none;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}',
+  'min-height:0;resize:none;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}',
+  // Three lines plus the textarea's 8px top and 9px bottom padding.
+  '.dsh-pet-chat-desktop .dsh-pet-chat-input{max-height:calc(3lh + 17px)}',
   '.dsh-pet-chat-input::placeholder{color:rgba(43,43,43,.45)}',
   '.dsh-pet-chat-input:disabled{opacity:.55}',
   // 操作行：上传 / 截屏 / 按住说话三枚图标按钮（无边框、悬停才显底）
-  '.dsh-pet-chat-actions{display:flex;align-items:center;gap:6px;padding:0 8px 7px}',
+  '.dsh-pet-chat-actions{display:flex;flex:none;flex-wrap:wrap;align-items:center;gap:6px;padding:0 8px 7px}',
   '.dsh-pet-chat-btn{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;',
   'border:none;border-radius:6px;background:transparent;color:rgba(43,43,43,.62);font-size:14px;line-height:1;',
   'cursor:pointer;transition:background .15s,color .15s}',
@@ -44,8 +47,8 @@ export const CHAT_CSS = [
   '.dsh-pet-chat-attach-x{border:none;background:transparent;color:rgba(43,43,43,.45);cursor:pointer;',
   'font-size:12px;line-height:1;padding:2px 3px;border-radius:4px}',
   '.dsh-pet-chat-attach-x:hover{background:rgba(0,0,0,.08);color:rgba(43,43,43,.85)}',
-  '.dsh-pet-chat-hint{display:none;color:rgba(43,43,43,.55);font-size:12px;padding:0 12px 8px}',
-  '.dsh-pet-chat-err{color:#d94f3d;font-size:12px;padding:0 12px 8px;white-space:pre-wrap;overflow-wrap:anywhere}',
+  '.dsh-pet-chat-hint{display:none;flex:none;color:rgba(43,43,43,.55);font-size:12px;padding:0 12px 8px}',
+  '.dsh-pet-chat-err{flex:none;color:#d94f3d;font-size:12px;padding:0 12px 8px;white-space:pre-wrap;overflow-wrap:anywhere}',
 ].join('');
 
 /** 输入框宽度自适应参数：初始小宽，随文本增宽，封顶后折行增高。 */

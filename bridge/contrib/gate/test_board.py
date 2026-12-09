@@ -178,14 +178,6 @@ class Board(unittest.TestCase):
         it = board._read()[0]
         self.assertLess(it["wait_until"], until)
         self.assertEqual(it["pr_news"], [f"新评论（amy）：{url}#issuecomment-2", f"检查失败 lint：{url}/checks?run=11"])
-        # 交回写「等外部」带这个合并请求：检查一项没出结论不收；有失败没点名不收，点了名收；没写等外部不查
-        draft = f"[report] #1 改好推了 {url}\n等外部：等审核人复审\n再看：1h"
-        with patch.object(board.subprocess, "run", return_value=pr([own], [running])):
-            self.assertIn("一项都没出结论", board.wait_report_pr_problem(draft))
-            self.assertEqual(board.wait_report_pr_problem(f"[report] #1 改好推了 {url}"), "")
-        with patch.object(board.subprocess, "run", return_value=pr([own], [running, red])):
-            self.assertIn("lint", board.wait_report_pr_problem(draft))
-            self.assertEqual(board.wait_report_pr_problem(draft + "\nlint 失败和这次无关：主干上同一条就红"), "")
         self.assertTrue(board.resume(1))
         self.assertNotIn("pr_news", board._read()[0])
         # 暂停时没记成底（gh 查不到）：退回按暂停时刻判，之前的不算、之后的算
@@ -515,7 +507,7 @@ case "$2" in park) echo '{{"freed":true}}' ;; claim) echo ok ;; esac
             os.environ.pop("CC_SESSION_KEY")
 
     def test_pause_parks_only_bound_item(self):
-        """ws-handoff 建的条目绑了工作区（ws）：pause 时 <桥> workspace park 一次、解绑；没绑的不动桥。"""
+        """交给工作区的条目绑了工作区（ws）：pause 时 <桥> workspace park 一次、解绑；没绑的不动桥。"""
         log = Path(TMP) / "park.log"
         log.write_text("")
         fake = Path(TMP) / "fakepark"
@@ -871,8 +863,8 @@ class BoardEvents(unittest.TestCase):
         self.assertEqual([e["kind"] for e in evs], ["created", "returned", "rejected"])
         self.assertEqual(evs[-1]["note"], "缺复现证据")
 
-    def test_ws_handoff_dispatch_is_assigned_not_returned(self):
-        # ws-handoff 派活写的是「已交接」+「工作区N主角色」（bridge/contrib/lead/ws-handoff:488）：
+    def test_handed_over_is_assigned_not_returned(self):
+        # th 交活写的是「已交接」+「工作区N主角色」（contrib/lead/th hand_over）：
         # 这是光飞出去；不能因为状态含「已交」就记成 returned，否则接活的人永远不亮
         board.add("派出去的活", "-", "进行中", "待接手", short_name="派活")
         board.update(1, "已交接", who="工作区1gge")
@@ -1002,14 +994,8 @@ class WriteAtomic(unittest.TestCase):
         self.assertEqual([r["short"] for r in board._read()], ["A"])
 
 
-
 class WaitNoneTest(unittest.TestCase):
-    """#2219：「等外部：无。」不是在等；和桥跑同一份样例（core/team/testdata/wait_external_cases.json）。"""
-
-    def test_shared_cases(self):
-        cases = json.loads((Path(__file__).resolve().parents[2] / "core/team/testdata/wait_external_cases.json").read_text(encoding="utf-8"))
-        for c in cases:
-            self.assertEqual(board.report_waits_outside(c["body"]), c["waits"], c["why"])
+    """#2219：「等外部：无。」不是在等。"""
 
     def test_user_and_release_none(self):
         self.assertFalse(board._status_awaits_release("等发布：无"))

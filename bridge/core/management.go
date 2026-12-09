@@ -400,6 +400,7 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/setup/dsh/api", m.wrap(m.handleSetupDSHAPI))
 	mux.HandleFunc(prefix+"/setup/dsh/open", traceDSHRequest(m.wrap(m.handleSetupDSHOpen)))
 	mux.HandleFunc(prefix+"/setup/dsh/open-desktop", m.wrap(m.handleSetupDSHOpenDesktop))
+	mux.HandleFunc(prefix+"/setup/channel-page", m.wrap(m.handleSetupChannelPage))
 	mux.HandleFunc(prefix+"/setup/state", m.wrap(m.handleSetupState))
 	mux.HandleFunc(prefix+"/setup/clis", m.wrap(m.handleSetupCLIs))
 	mux.HandleFunc(prefix+"/setup/cli/supported", m.wrap(m.handleSetupCLISupported))
@@ -1346,26 +1347,12 @@ func (m *ManagementServer) handleProjectUsers(w http.ResponseWriter, r *http.Req
 				DisabledCommands: rc.DisabledCommands,
 			}
 			if rc.RateLimit != nil {
-				// source: default 20 msgs / 60s window matches buildRoleInputs in cmd/cc-connect/main.go.
-				maxMsgs, winSecs := 20, 60
-				if rc.RateLimit.MaxMessages != nil {
-					maxMsgs = *rc.RateLimit.MaxMessages
-				}
-				if rc.RateLimit.WindowSecs != nil {
-					winSecs = *rc.RateLimit.WindowSecs
-				}
-				ri.RateLimit = &RateLimitCfg{
-					MaxMessages: maxMsgs,
-					Window:      time.Duration(winSecs) * time.Second,
-				}
+				ri.RateLimit = DefaultRoleRateLimit(rc.RateLimit.MaxMessages, rc.RateLimit.WindowSecs)
 			}
 			roles = append(roles, ri)
 		}
 
-		defaultRole := body.DefaultRole
-		if defaultRole == "" {
-			defaultRole = "member"
-		}
+		defaultRole := NormalizeDefaultRole(body.DefaultRole)
 
 		if err := ValidateRoleInputs(defaultRole, roles); err != nil {
 			mgmtError(w, http.StatusBadRequest, "invalid users config: "+err.Error())

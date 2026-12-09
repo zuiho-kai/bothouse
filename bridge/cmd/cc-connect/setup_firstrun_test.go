@@ -142,7 +142,7 @@ func TestSetupHelperProcess(t *testing.T) {
 		runModule(args)
 	case "wizard", "page":
 		rec := os.Getenv("CONEST_TEST_OPENED")
-		if mode == "page" { // #2185: a fresh install opens the channel page (a stand-in: no node here)
+		if mode == "page" { // the machine picked the channel page (a stand-in: no node here)
 			startChannelPageFn = func(string) (core.ChannelPage, error) {
 				return core.ChannelPage{URL: "http://127.0.0.1:9830/collab"}, nil
 			}
@@ -271,8 +271,8 @@ func init() {
 	startChannelPageFn = func(string) (core.ChannelPage, error) { return core.ChannelPage{}, errChannelPageNotFresh }
 }
 
-// #2185: a fresh install opens the channel page, and still serves the wizard for Discord and the rest.
-func TestFirstRunOpensTheChannelPage(t *testing.T) {
+// #2185, #2590: a machine that picked the channel page opens it again, and still serves the wizard.
+func TestChosenChannelPageOpensAgain(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.toml")
 	rec := filepath.Join(dir, "opened.txt")

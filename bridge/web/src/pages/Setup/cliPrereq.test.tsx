@@ -78,11 +78,19 @@ describe('CLI requirements on the first setup page', () => {
     expect(container.querySelector('[data-testid="cli-recheck-error"]')).toBeNull();
   });
 
-  it('the DSH route lists only dsh', async () => {
+  it('installed and missing CLIs are two groups', async () => {
+    fixture.clis = [{ agent_type: 'codex', label: 'Codex', supported: true, login: 'logged_in' }];
+    await mount();
+    expect(container.querySelector('[data-testid="cli-group-installed"]')!.contains(row('codex'))).toBe(true);
+    expect(container.querySelector('[data-testid="cli-group-missing"]')!.contains(row('claudecode'))).toBe(true);
+    expect(row('claudecode')?.textContent).toContain('未安装');
+  });
+
+  it('the DSH route also lists the other CLIs (#2907)', async () => {
     await mount();
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="platform-dsh"]')!.click());
     expect(container.querySelector('[data-testid="cli-prereq"]')?.textContent).toContain(T.prereqDSH);
     expect(row('dsh')).not.toBeNull();
-    expect(row('codex')).toBeNull();
+    expect(row('codex')).not.toBeNull();
   });
 });

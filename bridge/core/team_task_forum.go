@@ -618,7 +618,7 @@ func taskForumQuestion(it teamTaskBoardItem, fallback string) string {
 		return it.askText // the one stored copy, whole (board.py ask_save)
 	}
 	for _, q := range []string{it.PauseWhy, taskForumHumanStatus(it, "")} {
-		// The 「等待用户答复」 head alone is no question (ws-up --ask writes the question after it).
+		// The 「等待用户答复」 head alone is no question (th ask writes the question after it).
 		if q = strings.TrimSpace(teamTaskBoardWaitTag.ReplaceAllString(boardLabel(q), "")); q != "" && q != "-" {
 			return q
 		}
@@ -1082,10 +1082,10 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 			user = e.taskForumWaitingUser(plat, chat, it.Dispatcher)
 		}
 		// Only a question the item itself carries mentions the user; a waiting move without one
-		// (an old ws-up --ask wrote no question) posts its line unmentioned.
+		// (an old row with no question) posts its line unmentioned.
 		waitingNow := tag != ps.Tag && tag == TaskForumTagWaiting && user != "" && taskForumQuestion(it, "") != ""
 		if waitingNow && it.askText != "" && e.taskForumCallInChat(ctx, p, chat, user, it) {
-			// The whole question is already in the chat channel (ws-forward --ask-user) and the
+			// The whole question is already in the chat channel (th ask) and the
 			// user answers it there, so that is where they are called; the post only records it
 			// (#1732, user 11-17 「我不想在帖子那边回，我想聊天这边统一处理」).
 			err = poster.PostTaskNode(ctx, ps.Thread, node)
@@ -1094,7 +1094,7 @@ func (e *Engine) taskForumApplyLocked(s *taskForumState, it teamTaskBoardItem, t
 		} else if lead := watchOwnerID(it.Dispatcher); canMention && tag != ps.Tag && tag == TaskForumTagPaused &&
 			it.waitsOn(teamWaitLead) && e.watchOwnerIsPerson(plat, chat, lead) {
 			// Waits on the dispatcher: a person who dispatched is called here; a role dispatcher
-			// already has the question in its chat channel (ws-up --ask, #1728) and is only named.
+			// already has the question in its chat channel (th ask, #1728) and is only named.
 			err = notifier.PostTaskUserNode(ctx, ps.Thread, node, lead)
 		} else {
 			err = poster.PostTaskNode(ctx, ps.Thread, node)

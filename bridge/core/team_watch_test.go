@@ -32,8 +32,8 @@ func watchFixtureBoard(t *testing.T, owner, title string, board int) (*Engine, *
 	e.SetTeam(t.TempDir(), "橘", true)
 	e.markPlatformReady(p)
 	e.handoffWatchOn.Store(true) // as startHandoffWatch does, without the goroutine
-	// #699 D: the board id comes from the claim (ws-handoff passes --board), never from the title;
-	// a fixture titled "#N …" is claimed for board item N the way ws-handoff does it.
+	// #699 D: the board id comes from the claim (th give passes --board), never from the title;
+	// a fixture titled "#N …" is claimed for board item N the way th give does it.
 	if rest, ok := strings.CutPrefix(title, "#"); ok && board == 0 {
 		num, _, _ := strings.Cut(rest, " ")
 		board, _ = strconv.Atoi(num)
@@ -1138,5 +1138,55 @@ func TestWatchRenewLogReportsTrueBusyWhenSessionProducesEvents(t *testing.T) {
 	logged := buf.String()
 	if !strings.Contains(logged, `msg="team watch: progress, renewed"`) || !strings.Contains(logged, "busy=true") {
 		t.Fatalf("expected renew log to report busy=true for running turn, got:\n%s", logged)
+	}
+}
+
+// 12-07 user「让模型按照预估时间，不超过30分钟，最短3分钟，设置巡查时间，后续可以改」.
+func TestWatchEstimateSetsCheckTimeWithinBounds(t *testing.T) {
+	t.Cleanup(func() { SetTeamWatchCheckBounds(0, 0) })
+	for _, c := range []struct {
+		mins int
+		want time.Duration
+	}{
+		{1, 3 * time.Minute}, {3, 3 * time.Minute}, {17, 17 * time.Minute}, {30, 30 * time.Minute}, {90, 30 * time.Minute},
+	} {
+		if got := (TeamHandoff{CheckEvery: time.Duration(c.mins) * time.Minute}).checkAfter(); got != c.want {
+			t.Fatalf("estimate %d min: check time %v, want %v", c.mins, got, c.want)
+		}
+	}
+	if got := (TeamHandoff{}).checkAfter(); got != watchCheckAfter() {
+		t.Fatalf("no estimate: global check time, got %v", got)
+	}
+	SetTeamWatchCheckBounds(5*time.Minute, 20*time.Minute) // the bounds can be changed
+	if lo, hi := (TeamHandoff{CheckEvery: time.Minute}).checkAfter(), (TeamHandoff{CheckEvery: time.Hour}).checkAfter(); lo != 5*time.Minute || hi != 20*time.Minute {
+		t.Fatalf("changed bounds: got %v..%v", lo, hi)
+	}
+}
+
+func TestWatchEstimateMovesDueAndRenewsByIt(t *testing.T) {
+	t.Cleanup(func() { SetTeamWatchCheckBounds(0, 0) })
+	e, _, w, h := watchFixture(t, "u1", "")
+	d, err := e.SetHandoffCheckEvery("discord:ws1", teamHandoffID(h), 25)
+	if err != nil || d != 25*time.Minute {
+		t.Fatalf("estimate 25: %v, %v", d, err)
+	}
+	got := handoffsOf(e, "discord:ws1")[0]
+	if got.CheckEvery != 25*time.Minute || got.Due.Sub(time.Now()) < 24*time.Minute {
+		t.Fatalf("due must follow the estimate: %+v", got)
+	}
+	w.progress = func(string, TeamHandoff, time.Time) (watchProgress, error) { return watchProgressReal, nil }
+	now := got.Due.Add(time.Second)
+	next := w.check(watchDue{"discord:ws1", got}, now)
+	if next.Sub(got.Due) != 25*time.Minute {
+		t.Fatalf("renewal adds the estimate, got %v", next.Sub(got.Due))
+	}
+	if _, err := e.SetHandoffCheckEvery("discord:ws1", teamHandoffID(h), 2); err != nil { // re-report: clamped to 3
+		t.Fatal(err)
+	}
+	if got := handoffsOf(e, "discord:ws1")[0]; got.checkAfter() != 3*time.Minute {
+		t.Fatalf("re-report clamps to the lower bound: %v", got.checkAfter())
+	}
+	if _, err := e.SetHandoffCheckEvery("discord:ws1", "nope", 5); err == nil {
+		t.Fatal("unknown task must be refused")
 	}
 }

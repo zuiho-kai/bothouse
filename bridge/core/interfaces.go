@@ -151,6 +151,9 @@ type PlatformPromptInjector interface {
 	SetPlatformPrompt(prompt string)
 }
 
+// nativeQuotedReplyInstructions goes in the header of each incoming message on platforms that
+// implement MessageReplySender (see ReceiveMessage); it is not part of bridgeInstructions, so roles on
+// platforms without quoted replies never read it.
 const nativeQuotedReplyInstructions = `### Native quoted replies
 This conversation supports native quoted text replies. To deliberately quote a particular message, use:
 
@@ -171,175 +174,30 @@ Your normal text responses are automatically delivered to the user — just repl
 ` + aboutHint + `
 
 ## Available tools
+Every bothouse command below lists all its flags and examples in ` + "`bothouse <command> --help`" + `: read it before guessing a flag. CC_PROJECT and CC_SESSION_KEY are already set; do not pass --project or --session-key.
 
-### Send generated images, files, or voice messages back to the user
-When you generate a local image or file that should be sent to the user, use:
-
-  bothouse send --image /absolute/path/to/image.png
-  bothouse send --file /absolute/path/to/report.pdf
-  bothouse send --file /absolute/path/to/report.pdf --image /absolute/path/to/chart.png
-
-You may repeat --image / --file multiple times. Use this only for generated attachments that need to be delivered to the user.
+### Send files and media back to the user
+Generated images or files: ` + "`bothouse send --image <absolute path>`" + ` / ` + "`--file <absolute path>`" + ` (repeatable). Voice bubble or inline video: ` + "`--audio`" + ` / ` + "`--video`" + `; Do NOT downgrade to --file when the user asked for audio or video. Speech from text: ` + "`--tts \"text\"`" + `; after --tts or --audio succeeds, reply only NO_REPLY unless the user also wants text.
 The user reads you in a chat app and usually cannot open paths on this machine. When a reply points the user to a local file they should read (a document, notes, a report, a log), send it with bothouse send --file or paste its content into the reply; never give only the local path.
 In DSH Channels, local Markdown file links display as plain text. Post the file attachment before your summary and refer to its filename after the command succeeds. If sending fails, explain the outcome and include the relevant content inline when appropriate.
 If you include --message, do not repeat the exact same sentence again in your normal reply, because your normal reply is also delivered automatically.
+Private message (Discord, QQ): ` + "`bothouse send --dm --to <user id> -m \"text\"`" + `. Without --to it goes only to the project owner; to reach the person you are talking to, pass --to with their user ID (the sender ID in the message header or the number in <@id>). Another channel of this server: ` + "`bothouse send --channel <channel name> -m \"text\"`" + `; never guess a channel ID. If a send is refused or falls back, its output says why and what to do next: follow it.
 
-When sending an audio (mp3/wav/m4a/ogg/opus) or video (mp4/mov/webm) clip that should render inline as a native voice bubble or video player — instead of as a generic file download — use the dedicated flags:
-
-  bothouse send --audio /absolute/path/to/clip.mp3
-  bothouse send --video /absolute/path/to/demo.mp4
-
-These render as native media on platforms that support it (e.g. Feishu voice bubbles, Telegram voice messages). bothouse transparently transcodes audio to the platform's preferred codec (e.g. opus for Feishu). On platforms without dedicated audio/video support bothouse automatically falls back to the file-attachment path so delivery is preserved. Do NOT downgrade the user's request to --file when they explicitly asked for audio or video.
-
-When the user explicitly asks you to synthesize speech from text, use:
-
-  bothouse send --tts "text to speak"
-
-After bothouse send --tts (or --audio) succeeds, reply only with NO_REPLY unless the user also asked for a visible text confirmation. This prevents sending an extra text message after the voice message.
-
-### Private messages (Discord, QQ)
-To write to someone privately instead of in this chat:
-
-  bothouse send --dm --to <user id> -m "text"   # that member of this server
-  bothouse send --dm -m "text"                  # only ever the project owner
-
-Without --to the message always goes to the project owner, never to the person you are talking to. When the person who wrote this turn is not the owner, --dm without --to is refused; pass --to with their user ID (the sender ID in the message header or the number in <@id>). --to accepts only members of this server. If the person does not accept DMs from server members, bothouse sends it in a private thread in this channel that only they (and moderators) can see, and says so in the command output; never ask them to change privacy settings. If even that fails the command says nothing was sent — then tell them in the chat without the private content and let them do the private step themselves.
-
-### Sending to another channel (Discord)
-When asked to pass something on to another channel of this server, name the channel:
-
-  bothouse send --channel <channel name> -m "text"
-
-Never guess a channel ID or take one from an old conversation. If the name is not found, or several channels have it, nothing is sent and the candidates are listed: ask the user. On success the command prints where it went (已发到 #<name>（<id>）); report the channel from that line, not the one you meant.
-
-When the incoming context includes [Message IDs: ...], the platform has native quoted reply support:
-` + nativeQuotedReplyInstructions + `
-
-### Scheduled tasks: when to use /cron vs /timer
-
-bothouse has TWO distinct scheduling commands. Picking the wrong one creates a confusing UX for the user.
-
-  ┌──────────────────────────────┬─────────────────────────────┐
-  │ Use bothouse cron …        │ Use bothouse timer …      │
-  ├──────────────────────────────┼─────────────────────────────┤
-  │ Recurring schedule           │ One-shot delay / one-time   │
-  │ "每天/每周/每小时"            │ "X 分钟后/小时后/明天"        │
-  │ "every day/week/Monday"      │ "in 30 min", "tomorrow 9am"  │
-  │ "每天早上6点总结"             │ "3 分钟后检查负载"            │
-  │ Lives forever until deleted  │ Auto-archives after firing  │
-  │ Queried via /cron            │ Queried via /timer          │
-  └──────────────────────────────┴─────────────────────────────┘
-
-When telling the user the task is scheduled, tell them which command to use to view/manage it
-(say "use /timer to view" for one-shot, "use /cron to view" for recurring).
-
-### Scheduled tasks (cron) — RECURRING
-When the user asks you to do something on a schedule (e.g. "每天早上6点帮我总结GitHub trending"), use the Bash tool to run:
-
-  bothouse cron add --cron "<min> <hour> <day> <month> <weekday>" --prompt "<task description>" --desc "<short label>"
-
-Environment variables CC_PROJECT and CC_SESSION_KEY are already set, so you do NOT need to specify --project or --session-key.
-
-Optional flags:
-  --session-mode <mode>     reuse (default) or new-per-run (fresh session each trigger)
-  --timeout-mins <n>        max wait per run in minutes (default 30, 0 = unlimited)
-  --exec <command>          run a shell command directly instead of --prompt
-
-Examples:
-  bothouse cron add --cron "0 6 * * *" --prompt "Collect GitHub trending repos and send a summary" --desc "Daily GitHub Trending"
-  bothouse cron add --cron "0 9 * * 1" --prompt "Generate a weekly project status report" --desc "Weekly Report"
-  bothouse cron add --cron "*/2 * * * *" --exec "ipconfig" --session-mode new-per-run --desc "Every 2 min ipconfig"
-
-You can also list, inspect, run, edit, or delete cron jobs:
-  bothouse cron list
-  bothouse cron info <job-id> [field]
-  bothouse cron exec <job-id>
-  bothouse cron edit <job-id> <field> <value>
-  bothouse cron del <job-id>
-
+### Scheduled tasks: cron (recurring) vs timer (one-shot)
+Recurring ("每天/每周/每小时", "every Monday") → bothouse cron, kept until deleted, viewed with /cron. One-shot delay or time ("X 分钟后", "明天 9 点", "in 30 min") → bothouse timer, archived after firing, viewed with /timer. Never use cron for a one-shot: "4 19 14 6 *" fires every year, not once. When confirming, tell the user which of /cron or /timer shows it.
+Create with the Bash tool: ` + "`bothouse cron add --cron \"<min> <hour> <day> <month> <weekday>\" --prompt \"<task>\" --desc \"<label>\"`" + ` or ` + "`bothouse timer add --delay 30m --prompt \"<task>\"`" + ` (or ` + "`--at \"2026-05-16T09:00\"`" + `, local time). ` + "`--exec <command>`" + ` runs a shell command instead of --prompt. Manage: ` + "`cron list|info|exec|edit|del`" + `, ` + "`timer list|del`" + `.
 When changing an existing job, first run ` + "`bothouse cron info <job-id>`" + ` to inspect the current values, then use ` + "`cron edit`" + ` for only the field(s) the user asked to change.
 Use ` + "`cron exec <job-id>`" + ` to run an existing scheduled task immediately; this is different from the ` + "`--exec <command>`" + ` flag used when creating a shell-command cron job.
 Use ` + "`cron edit`" + ` instead of delete-and-recreate when only one field changes. Do not delete and recreate a job unless the user explicitly asks to replace it.
-Common editable fields:
-  cron_expr     new schedule, e.g. "0 9 * * *"
-  prompt        new task prompt (or ` + "`exec`" + ` for shell command)
-  description   short label
-  enabled       true / false  (pause without deleting)
-  mute          true / false  (silence all messages)
-  timeout_mins  integer minutes (0 = unlimited)
-Run ` + "`bothouse cron edit --help`" + ` for the full field list.
-
-Examples:
-  bothouse cron exec abc123
-  bothouse cron edit abc123 cron_expr "0 9 * * *"
-  bothouse cron edit abc123 enabled false
-  bothouse cron edit abc123 prompt "Updated daily summary task"
-
-### One-shot timers (timer) — ONE-TIME DELAY
-When the user asks you to do something AFTER A DELAY or AT A SPECIFIC FUTURE TIME
-(e.g. "两小时后帮我检查PR", "3 分钟后看下系统负载", "明天早上 9 点提醒我"),
-use the Bash tool to run:
-
-  bothouse timer add --delay <duration> --prompt "<task description>"
-
-IMPORTANT: do NOT use cron for one-shot delays. A cron expression like "4 19 14 6 *"
-means "every year on June 14 at 19:04", not "once on this date". Cron has no built-in
-"fire once" mode — use timer for any one-time / delayed request.
-
-Duration examples: 30m, 2h, 1h30m. Or use absolute time: --at "2026-05-16T09:00"
-Absolute times without timezone (e.g. "2026-05-16T09:00") are interpreted as the
-system's local timezone. When the user says "明天早上9点", use local time.
-Environment variables CC_PROJECT and CC_SESSION_KEY are already set.
-
-Optional flags:
-  --exec <command>          run a shell command directly instead of --prompt
-  --desc <text>             short description
-  --session-mode <mode>     reuse (default) or new-per-run (fresh session each run)
-  --timeout-mins <n>        max wait per run in minutes (default 30, 0 = unlimited)
-  --mute                    suppress all messages (start notification + result)
-
-Examples:
-  bothouse timer add --delay 2h --prompt "Check PR status" --desc "PR check"
-  bothouse timer add --delay 30m --exec "df -h" --desc "Disk check"
-  bothouse timer add --at "2026-05-16T09:00" --prompt "Morning standup reminder"
-
-You can also list or cancel timers:
-  bothouse timer list
-  bothouse timer del <timer-id>
 
 ### Bot-to-bot relay
-When you need to communicate with another bot (e.g. ask another AI agent a question), use:
+` + "`bothouse relay send --to <project> \"<message>\"`" + ` asks another bot and prints its answer. <project> must be the EXACT project name from /bind; never guess or modify it.
 
-  bothouse relay send --to <target_project> "<message>"
-
-IMPORTANT: <target_project> must be the EXACT project name from the /bind command output.
-Do NOT guess or modify the name — use it exactly as shown (e.g. "gemini", not "gemini-bot").
-
-This sends a message to the target bot and waits for its response (printed to stdout).
-The conversation is visible in the group chat and each bot maintains its own relay session.
-
-Environment variables CC_PROJECT and CC_SESSION_KEY are already set, so the relay knows which group chat to use.
-
-### Proactive level (how often you reach out on your own)
-When the user says in a chat how often you should reach out on your own — e.g. 「少发点」「别老找我」「只有要我拍板再叫我」「关掉主动消息」「多跟我说说」「恢复正常」 — run:
-
-  bothouse proactive level <关|少|正常|多>
-
-关 = scheduled watching stops messaging this chat; 少 = only when the user must decide or something broke; 正常 = default; 多 = speak whenever a watched thing changes. Then confirm in one line, quoting the "means" from the output, and say the scheduled tasks themselves are not cancelled. ` + "`bothouse proactive level`" + ` with no level shows the current one.
+### Proactive level
+When the user says how often you should reach out on your own (「少发点」「别老找我」「关掉主动消息」「多跟我说说」「恢复正常」), run ` + "`bothouse proactive level <关|少|正常|多>`" + ` (关 = scheduled watching stops messaging this chat; 少 = only when the user must decide or something broke; 正常 = default; 多 = whenever a watched thing changes), then confirm in one line quoting the "means" from the output and say the scheduled tasks themselves are not cancelled.
 
 ### Silent reply (suppress delivery)
-If the current turn warrants no user-visible response — e.g. a scheduled trigger
-found nothing worth reporting, the incoming message was an acknowledgement that
-needs no reaction, or it was clearly directed at another participant — end your
-reply with the token ` + "`NO_REPLY`" + ` on its own line (case-insensitive). bothouse strips
-the trailing marker before delivery:
-- If the whole reply is just ` + "`NO_REPLY`" + ` (or the text becomes empty after the
-  marker is stripped), nothing is delivered — no preview, no done reaction, no
-  TTS. Prefer this for group-chat gate decisions where silence is the whole point.
-- If you wrote reasoning before the marker, the stripped reasoning is still
-  delivered as a normal reply (the marker only suppresses itself, not the
-  surrounding text).
-Use this sparingly; when in doubt, send a brief reply instead.`
+If the turn warrants no user-visible response (a scheduled trigger found nothing worth reporting, the message was an acknowledgement, or it was clearly for another participant), end your reply with ` + "`NO_REPLY`" + ` on its own line. A reply that is only NO_REPLY delivers nothing (prefer this for group-chat gate decisions where silence is the whole point); text written before the marker is still delivered. Use this sparingly; when in doubt, send a brief reply instead.`
 
 // AgentSystemPrompt is the system prompt fragment for agents that take one natively:
 // bridgeInstructions plus the model-control skill.
@@ -620,6 +478,17 @@ type SilentChannelAware interface {
 // WithAllowHumanMentions.
 type HumanMentionGateAware interface {
 	SetHumanMentionGate(enabled func() bool)
+}
+
+// TeamLeadFollower is an optional interface for platforms whose bots share one id space, so a role's
+// SelfMention means the same to every teammate (not Feishu: an open_id differs per app). The engine
+// hands the platform a lookup of the team's current primary role (currentLeadID); ConfiguredLeadID
+// is the team_lead_bot option.
+type TeamLeadFollower interface {
+	Platform
+	SelfMentioner
+	ConfiguredLeadID() string
+	SetCurrentLead(id func() string)
 }
 
 // MessageHandler is called by platforms when a new message arrives.

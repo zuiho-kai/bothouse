@@ -18,6 +18,7 @@ os.environ.update({"HOME": _HOME, "WIKI_DIR": os.path.join(_HOME, "wiki"),
                    "MANUALS_STATE": os.path.join(_HOME, "manuals.json"), "MANUALS_WIKI": os.path.join(_HOME, "wiki"),
                    "MANUALS_MAPS": os.path.join(_HOME, "codemaps"),
                    "MANUALS_PENDING_DIR": os.path.join(_HOME, "pending")})
+CC_BIN = os.environ["CC_BIN"] = "/opt/test/bothouse"  # the bridge program ingest.cc_bin() picks; never run
 _OK = tuple(os.path.realpath(d) + os.sep for d in (_HOME, tempfile.gettempdir()))
 _WRITE = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 
@@ -1755,7 +1756,7 @@ class Alerts(Fake):
         self.sent, self.keep2 = [], (I.HOME, I.DREAM_NOTIFY, I.model_pass, I.MAX_FAILS, I.subprocess.run, I.candidates_note)
         I.HOME, I.DREAM_NOTIFY, I.MAX_FAILS = self.w, "maomao discord:1", 99  # REPO is HOME: a real send (mocked)
         I.candidates_note = lambda text: ""
-        I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) if cmd[0] == "cc-connect" else 1/0) or \
+        I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) if cmd[0] == CC_BIN else 1/0) or \
             subprocess.CompletedProcess(cmd, 0, "Message sent successfully.", "")
         self.n = 0
 
@@ -1780,7 +1781,7 @@ class Alerts(Fake):
         self.batch(self.LINT)
         retained = [c for c in self.sent if "保留了 1 个待办" in c[-1]]
         self.assertEqual(len(retained), 1, self.sent)
-        self.assertEqual(retained[0][:6], ["cc-connect", "send", "-p", "maomao", "-s", "discord:1"])
+        self.assertEqual(retained[0][:6], [CC_BIN, "send", "-p", "maomao", "-s", "discord:1"])
         self.assertIn("link to missing page", retained[0][-1])
         self.assertEqual(I.state().execute("select count(*) from ingested").fetchone(), (0,))
 
@@ -1862,7 +1863,7 @@ class CrashedCheck(Fake):
                 return getattr(subprocess, k)
 
             def run(self, cmd, **k):
-                if cmd[0] == "cc-connect":
+                if cmd[0] == CC_BIN:
                     sent.append(cmd)
                     return subprocess.CompletedProcess(cmd, 0, "Message sent successfully.", "")
                 return subprocess.run(cmd, **k)
@@ -1891,7 +1892,7 @@ class CrashedCheck(Fake):
         sends = [c for c in self.sent if c[1] == "send"]  # the second same-reason batch also starts a self-fix (timer)
         self.assertEqual(len(sends), 1, self.sent)  # once a day per error type
         self.assertIn("脚本出错（FileNotFoundError", self.sent[0][-1])
-        self.assertEqual(self.sent[0][:6], ["cc-connect", "send", "-p", "maomao", "-s", "discord:1"])
+        self.assertEqual(self.sent[0][:6], [CC_BIN, "send", "-p", "maomao", "-s", "discord:1"])
         log = I.LOG.read_text()
         self.assertIn("CRASHED", log)
         self.assertIn("Traceback (most recent call last)", log)
@@ -2589,6 +2590,12 @@ class TeammateConfig(unittest.TestCase):
         out = ingest_with(self.w, "db = I.state(); print(db.execute('select offset from ingested').fetchall())")
         self.assertEqual(out.strip(), "[(46897,)]")
 
+    def test_bridge_program_is_cc_bin_then_bothouse_on_path(self):
+        self.assertEqual(I.cc_bin(), CC_BIN)
+        with mock.patch.dict(os.environ), mock.patch.object(I.shutil, "which", lambda n: {"bothouse": "/p/bothouse", "cc-connect": "/p/cc-connect"}[n]):
+            del os.environ["CC_BIN"]
+            self.assertEqual(I.cc_bin(), "/p/bothouse")
+
     def test_dream_notify_goes_to_her_and_trial_copy_only_logs(self):
         log = self.w / ".ingest.log"
         ingest_with(self.w, "I.dream_page = lambda: 'misc/rule-candidates.md'; I.notify_dream()")
@@ -2763,7 +2770,7 @@ class SelfFix(Fake):
         I.candidates_note = lambda text: ""
         real = self.keep2[4]  # git and the rest run for real; only the bridge's timer is faked
         I.subprocess.run = lambda cmd, **k: (self.sent.append(cmd) or subprocess.CompletedProcess(cmd, 0, "timer added", "")
-                                             if cmd[0] == "cc-connect" else real(cmd, **k))
+                                             if cmd[0] == CC_BIN else real(cmd, **k))
         self.n, self.runs = 0, []
 
     def tearDown(self):
@@ -2783,7 +2790,7 @@ class SelfFix(Fake):
                                        "cwd": "/", "date": "2026-11-09", "text": "USER: hi"}], ["haiku"])
 
     def timers(self):
-        return [c for c in self.sent if c[:3] == ["cc-connect", "timer", "add"]]
+        return [c for c in self.sent if c[:3] == [CC_BIN, "timer", "add"]]
 
     def test_same_reason_twice_starts_self_fix_not_alert(self):
         self.batch(self.LINT)

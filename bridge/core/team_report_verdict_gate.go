@@ -77,11 +77,11 @@ func verdictOutcomeProblem(board int, text string) string {
 			return fmt.Sprintf("验收结论把决定留给了别人（「%s」），这件活不能这样收口，任务没有关。"+
 				"二选一：你能定的，直接把结论写进 --verdict 再放行；要用户定的，先在本频道用 "+
 				"bothouse send --ask-user -m \"<大白话问题>\" 把问题发出去（任务留在板上等答复），再决定放行或打回；"+
-				"没做到就 ws-forward --id %d 打回。", m, board)
+				"没做到就 th no %d \"<哪条没过、要补什么>\" 打回。", m, board)
 		}
 		if m := verdictUnmetMatch(sentence); m != "" {
 			return fmt.Sprintf("验收结论说用户原话要的目标没达到（「%s」），不能按做完收，任务没有关。"+
-				"没做到就 ws-forward --id %d \"打回：哪条没做到、要补什么\"，或者接着派下一轮；做到了再放行。", m, board)
+				"没做到就 th no %d \"<哪条没做到、要补什么>\" 打回，或者接着派下一轮；做到了再放行。", m, board)
 		}
 	}
 	return ""
@@ -107,7 +107,7 @@ func verdictIncompleteProblem(board int, verdict string) string {
 	for _, sentence := range cleanVerdictSentences(verdict) {
 		if m := verdictIncompleteRe.FindString(sentence); m != "" {
 			return fmt.Sprintf("验收结论自己说没看完/没核（「%s」），默认规则不能放行，任务没有关。"+
-				"若确实没核完，核完再放行或 ws-forward --id %d 打回让工作区补证据；"+
+				"若确实没核完，核完再放行或 th no %d \"<要补什么证据>\" 打回让工作区补证据；"+
 				"若指派范围内已核完、仅需如实说明范围外未验项，请把范围外未验项改写进 --unverified \"<说明>\"；"+
 				"若范围内已全核、仅因描述根因或引用字眼带到该词，放行时加 --scope-checked 显式确认。", m, board)
 		}

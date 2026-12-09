@@ -95,7 +95,7 @@ class CompletedTaskResume(unittest.TestCase):
         p = self.cli("resume", "779")
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("工作区暂停后被别的聊天频道领走了", p.stderr)
-        self.assertIn("ws-handoff", p.stderr)
+        self.assertIn("th again 779", p.stderr)
         row = json.loads(self.active.read_text())
         self.assertTrue(row["paused"])
         self.assertEqual(row["id"], 779)

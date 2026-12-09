@@ -642,7 +642,13 @@ export class CloudWebGateway {
         if (!whole) { sendPostedMessageAck(bot.ws, d.ref_id); return; }
         // Over the store's MAX_TEXT: post it as several rows, never drop it (user 11-26: 超限照发不砍并报警).
         const parts = [];
-        for (let i = 0; i < whole.length; i += MAX_TEXT) parts.push(whole.slice(i, i + MAX_TEXT));
+        for (let i = 0; i < whole.length;) {
+          let end = Math.min(i + MAX_TEXT, whole.length);
+          // SQLite replaces isolated surrogates: keep a supplementary character in one row.
+          if (end < whole.length && /[\uD800-\uDBFF]/.test(whole[end - 1]) && /[\uDC00-\uDFFF]/.test(whole[end])) end--;
+          parts.push(whole.slice(i, end));
+          i = end;
+        }
         if (parts.length > 1) console.warn(`[collab] reply from ${member.id} is ${whole.length} chars (> ${MAX_TEXT}): posted as ${parts.length} messages`);
         const [text, ...rest] = parts;
         const refKey = typeof d.ref_id === 'string' && d.ref_id ? `reply:${member.id}:${d.ref_id}` : undefined;

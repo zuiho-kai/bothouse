@@ -34,7 +34,7 @@ func TestStuckItemIsNotShelvedAfterADay(t *testing.T) {
 	}
 }
 
-// #1492 常识：一件活一行。A task waiting on the user (ws-up --ask) with its handoff still open got a
+// #1492 常识：一件活一行。A task waiting on the user (th ask) with its handoff still open got a
 // second, synthetic 「进行中（未登记任务板）」 row; a task the board closed came back as running.
 func TestOpenHandoffDoesNotDuplicateOrReviveATask(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.Local)

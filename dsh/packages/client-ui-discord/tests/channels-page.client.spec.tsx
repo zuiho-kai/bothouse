@@ -1115,6 +1115,44 @@ describe('channels page', () => {
     view.rerender(<ChannelsPage {...props({ ...quoted, messages: quoted.messages.slice(1) }, send)} />)
     expect(screen.getByText(`回复 橘 · ${zh.replyDeleted}`)).toBeTruthy()
   })
+
+  it.each(['older', 'newer'])('keeps a reply when its original is outside the %s edge of loaded history', async edge => {
+    const send = vi.fn(async () => {})
+    const original = { ...ready.messages[0]!, id: 10, text: 'Original message' }
+    const initial = { ...ready, thinking: {}, messages: [original] }
+    const view = render(<ChannelsPage {...props(initial, send)} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.reply }))
+    const window = {
+      ...initial,
+      messages: [{ ...original, id: edge === 'older' ? 11 : 9, text: 'Adjacent message' }],
+      hasMoreOlder: edge === 'older',
+      hasMoreNewer: edge === 'newer',
+    }
+    view.rerender(<ChannelsPage {...props(window, send)} />)
+    expect(screen.getByText('回复 橘')).toBeTruthy()
+    expect(screen.queryByText(`回复 橘 · ${zh.replyDeleted}`)).toBeNull()
+    const input = screen.getByRole('combobox')
+    fireEvent.change(input, { target: { value: 'Keep the quote' } })
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    expect(send).toHaveBeenCalledExactlyOnceWith('Keep the quote', 10, undefined, 1)
+  })
+
+  it('keeps the draft when the server refuses an unavailable quote', async () => {
+    const send = vi.fn<ChannelsPageProps['send']>()
+      .mockRejectedValueOnce(new ServiceError(400, 'the message being replied to does not exist', 'reply-missing'))
+      .mockResolvedValueOnce(undefined)
+    render(<ChannelsPage {...props({ ...ready, thinking: {} }, send)} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.reply }))
+    const input = screen.getByRole('combobox') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'Preserve the draft' } })
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    expect(screen.getByRole('alert').textContent).toBe('原消息无法引用。取消回复后可重新发送。')
+    expect(input.value).toBe('Preserve the draft')
+    fireEvent.click(screen.getByRole('button', { name: zh.cancelReply }))
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+    expect(send).toHaveBeenLastCalledWith('Preserve the draft', undefined, undefined, 1)
+    expect(input.value).toBe('')
+  })
 })
 
 describe('progress card detail/brief view', () => {

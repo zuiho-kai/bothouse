@@ -358,7 +358,7 @@ func TestWorkspaceParkOnlyTheChatsOwnTask(t *testing.T) {
 	}
 }
 
-// #1729: ws-up --ask runs inside the workspace's own turn. Its park pauses the task at once but
+// #1729: th ask runs inside the workspace's own turn. Its park pauses the task at once but
 // leaves the workspace and the session alone until that turn ends (11-17 00:52: the reset closed
 // the session of the turn that was running the command, waited two minutes for it under the
 // workspace lock, and every workspace list and claim on the bridge timed out meanwhile).

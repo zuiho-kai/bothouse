@@ -14,7 +14,7 @@ import (
 )
 
 // #597 K6: gate-team.json is the one team file; every member carries its platform user id and its
-// work directory, and the collaboration scripts (contrib/lead/_team.py: d10, ws-handoff) find
+// work directory, and the collaboration scripts (contrib/lead/_team.py) find
 // people by it — a Discord bot id, a Feishu open_id (not numeric) alike.
 
 type gateTeamMember struct {
@@ -36,8 +36,8 @@ func readGateTeamMembers(t *testing.T, dir string) (gateTeamMember, map[string]g
 	return gt.Lead, gt.Subs
 }
 
-// teamScript runs contrib/lead/_team.py against the wizard's team file, as d10 and ws-handoff do
-// (d10: member_id(<who>); ws-handoff: member_id / name_of(CC_PROJECT) of the lead).
+// teamScript runs contrib/lead/_team.py against the wizard's team file, as the collaboration scripts do
+// (member_id(<who>), name_of(CC_PROJECT) of the lead).
 func teamScript(t *testing.T, dir, code string) string {
 	t.Helper()
 	py, err := exec.LookPath("python3")

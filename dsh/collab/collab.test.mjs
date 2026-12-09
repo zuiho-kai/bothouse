@@ -1121,6 +1121,38 @@ test('cloud-web reply idempotency: repeated reply frames with the same ref_id ke
   assert.equal(hub.store.page(1, undefined, 20).filter(m => m.text === '普通消息').length, 2);
 });
 
+test('cloud-web long replies preserve Unicode across chunk boundaries and replay', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const ju = connect(gw, 'bot=ju&name=橘');
+  const whale = connect(gw, 'bot=whale&name=鲸鱼娘');
+  try {
+    for (const [index, symbol] of ['😀', '𠮷'].entries()) {
+      // Both boundaries would split the supplementary character's UTF-16 pair.
+      const content = 'a'.repeat(MAX_TEXT - 1) + symbol + 'b'.repeat(MAX_TEXT - 2) + symbol + 'done';
+      const frame = { type: 'reply', reply_ctx: 'room-1', ref_id: `unicode-${index}`, content, agent: true };
+      const before = hub.store.page(1).at(-1)?.id ?? 0;
+      const forwarded = whale.of('message').length;
+      ju.frame(frame);
+      await tick(); await tick();
+      const rows = hub.store.since(1, before, 10);
+      assert.equal(rows.length, 3);
+      assert.ok(rows.every(row => row.text.length <= MAX_TEXT));
+      assert.ok(rows.every(row => row.text.isWellFormed()), 'each SQLite row preserves complete Unicode characters');
+      const stored = rows.map(row => row.text).join('');
+      assert.ok(stored === content, `reply chunks must preserve ${symbol}; got tail ${JSON.stringify(stored.slice(-8))}`);
+      assert.equal(whale.of('message').length - forwarded, rows.length);
+      const ack = ju.of('preview_ack').at(-1);
+      assert.equal(ack.preview_handle, String(rows.at(-1).id));
+      ju.frame(frame);
+      await tick(); await tick();
+      assert.deepEqual(ju.of('preview_ack').at(-1), ack);
+      assert.equal(hub.store.since(1, before, 10).length, rows.length, 'retry adds no duplicate rows');
+      assert.equal(whale.of('message').length - forwarded, rows.length, 'retry does not forward twice');
+    }
+  } finally { gw.closeAll(); hub.store.close(); }
+});
+
 test('cloud-web reply_in_place: a text preview is a draft; the reply with its handle commits that row and is forwarded once', async () => {
   const hub = makeHub();
   const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });

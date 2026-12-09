@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// The text a lead writes to the user with an attachment (ws-pass <附件> "<话>") reaches the chat as
+// The text a lead writes to the user with an attachment (th ok "<逐条>" <成品>) reaches the chat as
 // written; only a workspace [report] went through JudgeExit before (#2410: the user still got
 // reports he could not read, 「看不懂」). UserTextProblems and FoldUserText hold that text to the
 // same rules as the part of a report for the user: no board/PR number, path or English identifier

@@ -2,7 +2,7 @@ package main
 
 import "testing"
 
-// #75: ws-forward passes --forward so its one-shot notice (the user's own words, which may
+// #75: th say passes --forward so its one-shot notice (the user's own words, which may
 // mention 状态/回执) is not taken for a status poll by the anti-spin guard. It must not pass
 // --handoff: that path runs the turn as "handoff" and skips inject-if-busy, which would break
 // --interrupt.

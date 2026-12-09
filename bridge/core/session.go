@@ -64,6 +64,10 @@ type Session struct {
 	// failed resume, cleared once the handoff is sent.
 	HandoffFrom   string `json:"handoff_from,omitempty"`
 	HandoffReason string `json:"handoff_reason,omitempty"`
+	// ContextWindow is the window the CLI reported for agent session ContextWindowOf; kept so that a
+	// bridge restart does not fall back to the 200k guess and swap a 1M context at 140k (#2521).
+	ContextWindow   int    `json:"context_window,omitempty"`
+	ContextWindowOf string `json:"context_window_of,omitempty"`
 	// Interrupted is the request of a turn that ended in an error (interrupted_turn.go, #1514).
 	Interrupted *InterruptedTurn `json:"interrupted,omitempty"`
 
@@ -82,6 +86,7 @@ type Session struct {
 	memCtx               bool              // maomao fork: give the next turn the bot's MEMORY.md (memoryBlock)
 	memTaken             bool              // memCtx taken by a turn not yet sent
 	onceTaken            map[string]string // TurnCtxSent.Once marks a turn not yet sent replaced (injectBlock)
+	noteDue              string            // agent session near its size limit: ask it for a handoff note (handoff_note.go)
 	// maomao fork: posts up to freshDoneUpTo already went to an earlier fresh context
 	// (freshContextImages); freshDonePending replaces it once the turn is sent.
 	freshDoneUpTo, freshDonePending string
@@ -872,6 +877,8 @@ func (sm *SessionManager) saveLocked() {
 			TurnCtx:             s.TurnCtx.clone(),
 			HandoffFrom:         s.HandoffFrom,
 			HandoffReason:       s.HandoffReason,
+			ContextWindow:       s.ContextWindow,
+			ContextWindowOf:     s.ContextWindowOf,
 		}
 		s.mu.Unlock()
 	}
@@ -948,6 +955,12 @@ func (sm *SessionManager) mergeUserFrom(path, userKey string) int {
 			sm.sessions[id] = dst
 		}
 		dst.mu.Lock()
+		if src.UpdatedAt.Before(dst.UpdatedAt) {
+			// #2521: every retiring process's snapshot lists every chat, also ones it last touched long
+			// ago; that state put a chat back on the conversation it had several restarts earlier.
+			dst.mu.Unlock()
+			continue
+		}
 		dst.AgentSessionID = src.AgentSessionID
 		dst.AgentType = src.AgentType
 		dst.PastAgentSessionIDs = append([]string(nil), src.PastAgentSessionIDs...)
@@ -957,11 +970,15 @@ func (sm *SessionManager) mergeUserFrom(path, userKey string) int {
 		dst.TurnCtx = src.TurnCtx.clone()
 		dst.PendingOutbound = append([]ChannelHistoryMessage(nil), src.PendingOutbound...)
 		dst.HandoffFrom, dst.HandoffReason = src.HandoffFrom, src.HandoffReason
+		dst.ContextWindow, dst.ContextWindowOf = src.ContextWindow, src.ContextWindowOf
 		if src.UpdatedAt.After(dst.UpdatedAt) {
 			dst.UpdatedAt = src.UpdatedAt
 		}
 		dst.mu.Unlock()
 		n++
+	}
+	if n == 0 {
+		return 0 // all older than what this process has
 	}
 	if sm.userSessions == nil {
 		sm.userSessions = map[string][]string{}

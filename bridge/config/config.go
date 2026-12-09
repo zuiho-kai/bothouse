@@ -144,6 +144,10 @@ type Config struct {
 	// TeamWatchCheckMins: minutes after a handoff before the watch looks at the workspace
 	// (core/team_watch.go). Process-wide. Unset or <= 0 = 10.
 	TeamWatchCheckMins *int `toml:"team_watch_check_mins,omitempty"`
+	// TeamWatchCheckMinMins / TeamWatchCheckMaxMins: the bounds (minutes) of the check time a
+	// workspace estimates for its own task. Unset or <= 0 = 3 / 30.
+	TeamWatchCheckMinMins *int `toml:"team_watch_check_min_mins,omitempty"`
+	TeamWatchCheckMaxMins *int `toml:"team_watch_check_max_mins,omitempty"`
 	// WorkspaceIdleTimeoutMins controls the workspace idle reaper timeout
 	// (multi-workspace mode) for every engine in the process. 0 disables
 	// reaping. Default: 15 minutes. Defined as a top-level (process-global)
@@ -273,6 +277,9 @@ type ProactiveConfig struct {
 	// MinGap: while nobody has answered, at most one proactive message per chat every two hours
 	// (the rhythm from 11-20 「他没回也没关系，过一阵再找他」). Default true; only matters while Enabled.
 	MinGap *bool `toml:"min_gap,omitempty"`
+	// Progress: the periodic workspace progress line in the task's chat (#2524). Default false
+	// (user 12-07 「其他进展报告都暂停，纯浪费」「修好再开」); goes through the chat's level either way.
+	Progress *bool `toml:"progress,omitempty"`
 }
 
 type GateConfig struct {
@@ -830,8 +837,8 @@ type ProjectConfig struct {
 	// keep_running = false turns it off for every chat, board keep-running on|off overrides per chat.
 	KeepRunning *bool `toml:"keep_running,omitempty"`
 	// MentionHumanGate: gate human @ notifications so ordinary bot replies keep <@human> as text
-	// without pinging; only release posts (ws-pass, controlled by mention_assigner) and decision
-	// asks (ws-forward --ask-user / bothouse send --ask-user) ping, with short-window dedup
+	// without pinging; only release posts (th ok, controlled by mention_assigner) and decision
+	// asks (th ask / bothouse send --ask-user) ping, with short-window dedup
 	// (core/mention_gate.go, #2091). Default off (user 11-23 「依旧是开关默认关的形式 就是关了
 	// 用户也能通过添加规则让角色做完了或者啥时侯at它 就是不要影响或者导致冲突」).
 	MentionHumanGate *bool `toml:"mention_human_gate,omitempty"`
@@ -3871,7 +3878,7 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 					continue
 				}
 				platName, _ := proj.Platforms[j].Options["name"].(string)
-				af, found := lookupPlatformAllowFromConfig(update.PlatformAllowFrom, strings.TrimSpace(platName), typ)
+				af, found := core.LookupPlatformAllowFrom(update.PlatformAllowFrom, strings.TrimSpace(platName), typ)
 				if !found {
 					continue
 				}
@@ -3909,24 +3916,6 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 		return nil
 	}
 	return fmt.Errorf("project %q not found", projectName)
-}
-
-// lookupPlatformAllowFromConfig matches core.lookupPlatformAllowFrom priority:
-// explicit instance name first (when distinct from type), then platform type.
-func lookupPlatformAllowFromConfig(byKey map[string]string, name, typ string) (string, bool) {
-	if name != "" && !strings.EqualFold(name, typ) {
-		for k, v := range byKey {
-			if strings.EqualFold(strings.TrimSpace(k), name) {
-				return v, true
-			}
-		}
-	}
-	for k, v := range byKey {
-		if strings.EqualFold(strings.TrimSpace(k), typ) {
-			return v, true
-		}
-	}
-	return "", false
 }
 
 // GetProjectConfigDetails returns persisted project fields from the config file for the management API.

@@ -155,7 +155,7 @@ func TestFormatHandoffKeepsNewestWithinBudget(t *testing.T) {
 	if strings.Index(b, "问T") < strings.Index(b, "答S") {
 		t.Fatal("not in time order")
 	}
-	if n := len([]rune(b)); n > handoffTailRunes+500 {
+	if n := len([]rune(b)); n > handoffDialogueRunes+500 { // was handoffTailRunes (1500) until 12-08
 		t.Fatalf("handoff too long: %d runes", n)
 	}
 }

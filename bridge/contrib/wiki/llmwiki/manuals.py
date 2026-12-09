@@ -29,6 +29,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import sessionlog  # noqa: E402
+import wikiroot  # noqa: E402
 
 HOME = Path.home()
 SKILLS = Path(os.environ.get("MANUALS_SKILLS", HOME / ".agents/skills"))  # Codex、DSH 按需扫这里
@@ -851,10 +852,10 @@ def run(since=None, until=None, dry=False, deadline=None, ask_fn=None, transcrip
         files = {s.id: s.path for s in sessionlog.sessions(ROLE or None, hosts=True)
                  if s.path.stat().st_mtime >= lo and not str(s.path).startswith(("/tmp", "/private/tmp"))}
     try:
-        import ingest as _ing  # noqa: PLC0415
-        dd = _ing._iso_datadir()
+        dd = wikiroot.load_datadir()
         if dd and dd.isolation_rules():
-            files = {sid: p for sid, p in files.items() if not _ing._is_isolated_transcript(p, dd)}
+            iso = dd.isolator()
+            files = {sid: p for sid, p in files.items() if not wikiroot.is_isolated_source(dd, p.stem, p, iso=iso)}
     except Exception:  # noqa: BLE001
         pass
     gs = candidates(files, lo, new_from, hi)

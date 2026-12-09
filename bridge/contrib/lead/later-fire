@@ -140,7 +140,7 @@ def main(argv):
             _set_next(nid, time.time() + left)
             return 0
         print(f"later：#{nid} 有新动静、想往后延但定时没挂上（{(r.stderr or r.stdout).strip()}），现在就叫")
-    prompt = (f"【later 到点】任务板 #{nid}：{todo}；做完：在工作区里用 ws-up --report 交回（交回后系统自动标完成，"
+    prompt = (f"【later 到点】任务板 #{nid}：{todo}；做完：在工作区里用 th back 交回（交回后系统自动标完成，"
               f"工作区里 board done 会被拒），在聊天频道收口才用 board done {nid} <返工次数> [原因]；"
               f"没做完 later {nid} <延时> \"<到点要做什么>\" 再挂。")
     more = absorb(proj, sk)

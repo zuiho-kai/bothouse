@@ -56,7 +56,7 @@ func (p *heldMediaPlatform) sentMedia() []string {
 }
 
 // heldMediaFixture: a report held for the lead past leadAcceptTimeout, on a task with a forum
-// post, carrying what ws-up --report --file <video> --image <picture> sent from the workspace.
+// post, carrying the video and picture sent from the workspace.
 func heldMediaFixture(t *testing.T, jobID string) (*Engine, *heldMediaPlatform, string) {
 	t.Helper()
 	p := &heldMediaPlatform{forumRoutingPlatform: &forumRoutingPlatform{stubForumPlatform: newStubForumPlatform()}}
@@ -120,7 +120,7 @@ func TestHeldReportLeadPromptCarriesAttachments(t *testing.T) {
 			t.Fatalf("attachment %s not kept for the lead (%v) or not in the prompt:\n%s", name, err, prompt)
 		}
 	}
-	for _, want := range []string{"看多少判多少，但没看到的不能放行：到 " + time.Now().Add(5*time.Minute).Format("15:04") + " 前定（现在 ", "不翻工作区的中间产物", "ffmpeg -v error -i", "tile=4x3"} {
+	for _, want := range []string{"看交回里给的证据，不重做", leadUncheckedMark, "ffmpeg -v error -i", "tile=4x3"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("lead prompt lacks %q:\n%s", want, prompt)
 		}

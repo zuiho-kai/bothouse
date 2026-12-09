@@ -76,7 +76,7 @@ def main():
         return
     if not maybe_asking(text):
         return
-    r = intent_judge.judge(text, users, kind="reply")
+    r = intent_judge.judge(text, users)
     if r["verdict"] in ("self", "reversible", "conflict"):
         print(json.dumps({"decision": "block", "reason": intent_judge.block_reason(r)}, ensure_ascii=False))
 

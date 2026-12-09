@@ -66,10 +66,10 @@ func TestHandoverTakesOverAChatWhenTheRetiringProcessLetsGo(t *testing.T) {
 		t.Fatal("a turn the retiring process still runs must not be resumed here")
 	}
 	msg := &Message{SessionKey: "discord:1", Platform: "discord", Content: "new while busy", MessageID: "m9"}
-	if !holdMessageForPeer(e, msg, "discord:1", "", nil) || !msg.restartHeld {
+	if !holdMessageForPeer(e, nil, msg, "discord:1", "", nil) || !msg.restartHeld {
 		t.Fatal("a message for a chat the retiring process is busy on must be held")
 	}
-	if holdMessageForPeer(e, &Message{SessionKey: "discord:2", Content: "other chat"}, "discord:2", "", nil) {
+	if holdMessageForPeer(e, nil, &Message{SessionKey: "discord:2", Content: "other chat"}, "discord:2", "", nil) {
 		t.Fatal("a chat the retiring process is not busy on runs here at once")
 	}
 	if takeoverStep(e) {
@@ -167,5 +167,104 @@ func TestRetiringProcessWritesSideFilesAndSessionIsTakenOver(t *testing.T) {
 	}
 	if got := newSM.FindByID(s.ID).GetAgentSessionID(); got != "sid-new" {
 		t.Fatalf("agent session id after takeover: %q", got)
+	}
+}
+
+// #2521: three processes alive at once. A message the oldest one held was taken over again by every
+// newer process, and a retiring process kept delivering and re-holding what it had.
+func TestHandoverMessageIsTakenOverOnceAcrossProcesses(t *testing.T) {
+	shortenTurnResume(t)
+	dataDir := t.TempDir()
+	peer := fakePeer(t)
+	writePeerJournal(t, dataDir, peer, TurnJournalEntry{TurnID: "held-1", Project: "test", SessionKey: "discord:1",
+		InteractiveKey: "discord:1", Trigger: TurnTriggerUser, Held: true, HeldMessages: []string{"hello"}, StartedAt: time.Now()})
+	if err := writeHandoverState(dataDir, HandoverState{PID: peer, Released: true}); err != nil {
+		t.Fatal(err)
+	}
+	old := handoverTakeoverEvery
+	handoverTakeoverEvery = time.Hour
+	t.Cleanup(func() { handoverTakeoverEvery = old })
+	run := func() (*Engine, *resumeRecorder) {
+		e := newResumeEngine(t, dataDir, &stubPlatformEngine{n: "discord"})
+		rec := &resumeRecorder{}
+		e.turnResumeHooks = rec.hooks()
+		return e, rec
+	}
+	e1, r1 := run()
+	takeoverStep(e1)
+	waitFor(t, "delivered", func() bool { n, _ := r1.counts(); return n == 1 })
+	for _, en := range e1.turnJournalStore().List() { // its turn ran and ended
+		_ = e1.turnJournalStore().Delete(en.TurnID)
+	}
+	e2, r2 := run()
+	takeoverStep(e2)
+	time.Sleep(50 * time.Millisecond)
+	if n, _ := r2.counts(); n != 0 {
+		t.Fatalf("a newer process took the same message over again (%d)", n)
+	}
+
+	// a resume that gets held keeps its one entry, and a retiring process does not deliver it
+	ids := seedJournal(t, dataDir, []TurnJournalEntry{userEntry("discord:2", "x")}, nil)
+	e3, r3 := run()
+	processRetiring.Store(true)
+	t.Cleanup(func() { processRetiring.Store(false) })
+	msg := &Message{SessionKey: "discord:2", Platform: "discord", Content: "x", resumedFrom: ids[0]}
+	if !holdMessageForRestart(e3, msg, "discord:2", "", nil) || !msg.restartHeld {
+		t.Fatal("not held")
+	}
+	if l := e3.turnJournalStore().List(); len(l) != 1 || l[0].TurnID != ids[0] || l[0].Held {
+		t.Fatalf("a held resume must not be copied: %+v", l)
+	}
+	if !takeoverStep(e3) {
+		t.Fatal("a retiring process has nothing to take over")
+	}
+	e3.ResumeInterruptedTurns()
+	time.Sleep(50 * time.Millisecond)
+	if n, _ := r3.counts(); n != 0 {
+		t.Fatal("a retiring process delivered a resume")
+	}
+}
+
+// #2521: a snapshot older than what this process has does not put the chat back on an old conversation.
+func TestHandoverKeepsNewerSessionState(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "p.json")
+	sm := NewSessionManager(store)
+	s := sm.GetOrCreateActive("discord:1")
+	s.SetAgentSessionID("sid-stale", "claudecode")
+	processRetiring.Store(true)
+	sm.Save()
+	processRetiring.Store(false)
+	s.SetAgentSessionID("sid-now", "claudecode")
+	s.mu.Lock()
+	s.UpdatedAt = time.Now().Add(time.Second)
+	s.mu.Unlock()
+	if n := sm.mergeUserFrom(store+retiringSuffix(os.Getpid()), "discord:1"); n != 0 || s.GetAgentSessionID() != "sid-now" {
+		t.Fatalf("merged %d, agent session %q", n, s.GetAgentSessionID())
+	}
+}
+
+func TestPeerTurnInfoReadsTurnStartFromPeerJournal(t *testing.T) {
+	dataDir := t.TempDir()
+	e := newResumeEngine(t, dataDir, &stubPlatformEngine{n: "discord"})
+	peer := os.Getpid() + 1000000
+	old := time.Now().Add(-13 * time.Hour)
+	writePeerJournal(t, dataDir, peer, TurnJournalEntry{TurnID: "t1", Project: "test", SessionKey: "discord:1",
+		InteractiveKey: "discord:1", Trigger: TurnTriggerUser, StartedAt: old})
+	if err := writeHandoverState(dataDir, HandoverState{PID: os.Getpid(), Released: true}); err != nil {
+		t.Fatal(err)
+	}
+	// a state file of another pid that is alive: use the parent process
+	pp := os.Getppid()
+	if err := writeHandoverState(dataDir, HandoverState{PID: pp, Since: time.Now().Add(-time.Hour), Released: true,
+		Busy: []HandoverKey{{Project: "test", InteractiveKey: "discord:1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(TurnJournalPath(dataDir, "test")+retiringSuffix(peer), TurnJournalPath(dataDir, "test")+retiringSuffix(pp)); err != nil {
+		t.Fatal(err)
+	}
+	resetHandoverPeerCache()
+	pid, ran := peerTurnInfo(e, "discord:1")
+	if pid != pp || ran < 12*time.Hour {
+		t.Fatalf("got pid %d ran %v", pid, ran)
 	}
 }

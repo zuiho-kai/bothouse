@@ -11,7 +11,7 @@ import (
 
 // When a task was claimed onto a workspace via workspace claim --board <id>
 // without binding ws in board.jsonl (e.g. manual board add fallback when
-// ws-handoff errored), fireIdleWake must not treat it.WS=="" as "left workspace"
+// th give errored), fireIdleWake must not treat it.WS=="" as "left workspace"
 // and mark Idle.Returned=true while the bridge task store still records the
 // task as actively in work on this workspace.
 func TestFireIdleWake_UnboundBoardRowStillActiveInTaskStoreIsNotMarkedReturned(t *testing.T) {
@@ -42,7 +42,7 @@ func TestFireIdleWake_UnboundBoardRowStillActiveInTaskStoreIsNotMarkedReturned(t
 		t.Fatalf("seed task state failed: %v", err)
 	}
 
-	// board.jsonl has #74 with Chat set, Status open, and empty WS (never bound by ws-handoff).
+	// board.jsonl has #74 with Chat set, Status open, and empty WS (never bound by th give).
 	e.team = &teamState{dir: t.TempDir(), name: "lead", seen: map[string]*teamSession{}}
 	boardLine := `{"id":74,"what":"论文翻译","short":"论文保版式翻译","status":"排队","who":"待接手","chat":"discord:chat1","sk":"discord:chat1"}` + "\n"
 	if err := os.WriteFile(filepath.Join(e.team.dir, team.TaskBoardFile), []byte(boardLine), 0o600); err != nil {

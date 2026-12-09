@@ -39,6 +39,11 @@ const (
 // teamTaskInWork: the task holds its workspace in this state.
 func teamTaskInWork(s TeamTaskState) bool { return s == TeamTaskDispatched || s == TeamTaskWorking }
 
+// teamTaskParkedByWatch: the watch paused it for no progress, and nothing moved it since.
+func teamTaskParkedByWatch(t TeamTask) bool {
+	return t.State == TeamTaskPaused && t.By == "park" && t.Why == watchParkWhy
+}
+
 // TeamTask is the state record of one task, keyed by its task-board id.
 type TeamTask struct {
 	ID    int           `json:"id"`
@@ -69,6 +74,9 @@ type teamTaskEvent struct {
 	// Reopen: a completed task taken back for rework (board resume of a done row) goes
 	// closed → paused; nothing else leaves closed.
 	Reopen bool
+	// LateReturn: the handback of a task the watch paused (watchParkWhy) and nobody took up since:
+	// paused → returned/failed. A pause a person ordered does not take it.
+	LateReturn bool
 	// Session to save with the transition (out of the workspace); empty keeps the saved one.
 	Session, SessionWS, SessionEngine, SessionAgent string
 }
@@ -123,6 +131,9 @@ func planTeamTaskTransition(tasks map[int]TeamTask, ev teamTaskEvent, now time.T
 	}
 	if ev.Reopen {
 		ok = cur.State == TeamTaskClosed && ev.To == TeamTaskPaused
+	}
+	if ev.LateReturn && teamTaskParkedByWatch(cur) && (ev.To == TeamTaskReturned || ev.To == TeamTaskFailed) {
+		ok = true
 	}
 	if !ok {
 		return cur, cur, fmt.Errorf("team task #%d: %s → %s: %w", ev.ID, cur.State, ev.To, ErrTeamTaskTransition)

@@ -132,7 +132,7 @@ func runWorkspace(args []string) {
 			os.Exit(1)
 		}
 	case "exit":
-		// #699 C: the only handback. ws-up --report runs it after `report check` passes.
+		// #699 C: the only handback. th back runs it.
 		var raw []byte
 		var err error
 		switch *file {
@@ -251,7 +251,7 @@ func printWorkspaceUsage() {
          paused task waits to continue there
   exit   hand this workspace's task back: --file <report draft> (- = stdin), [--kind failed];
          the task's state moves to returned (or failed) and the report goes to the chat channel.
-         The only handback: a [report] written in a reply is not read (ws-up --report runs this)
+         The only handback: a [report] written in a reply is not read (th back runs this)
   transition  --board <id> --to closed|paused|returned|failed [--why]: board.py's done, reject
          and wait; a task with no state record is left as is (known=false)
 

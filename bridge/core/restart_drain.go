@@ -52,6 +52,15 @@ func ClearRestartDrain(dataDir string) {
 // holdForRestart writes messages that would start a turn while the bridge drains as one held
 // journal entry per chat (appended to when more arrive); the next process runs them.
 func holdForRestart(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
+	if !holdJournaled(e, base, msgs, ids) {
+		return false
+	}
+	slog.Info("restart drain: held a turn until the restart", "project", e.name, "key", base.InteractiveKey, "messages", len(msgs))
+	return true
+}
+
+// holdJournaled writes the held journal entry; callers log why they hold.
+func holdJournaled(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
 	j := e.turnJournalStore()
 	if j == nil || len(msgs) == 0 {
 		return false
@@ -62,7 +71,6 @@ func holdForRestart(e *Engine, base TurnJournalEntry, msgs, ids []string) bool {
 		slog.Warn("restart drain: hold failed", "key", base.InteractiveKey, "error", err)
 		return false
 	}
-	slog.Info("restart drain: held a turn until the restart", "project", e.name, "key", base.InteractiveKey, "messages", len(msgs))
 	return true
 }
 
@@ -75,6 +83,10 @@ func holdMessageForRestart(e *Engine, msg *Message, interactiveKey, workspaceDir
 	trigger := turnTriggerOf(msg)
 	if trigger == "relay" || trigger == "relay_task" || trigger == TurnTriggerHeartbeat {
 		return false
+	}
+	if keepResumed(e, msg.resumedFrom) {
+		msg.restartHeld = true
+		return true
 	}
 	en := TurnJournalEntry{SessionKey: msg.SessionKey, InteractiveKey: interactiveKey, WorkspaceDir: workspaceDir,
 		Platform: msg.Platform, Trigger: trigger, TimerJobID: msg.timerJobID, MessageID: msg.MessageID}
@@ -107,17 +119,16 @@ func holdQueuedForRestart(e *Engine, queued []queuedMessage, interactiveKey, wor
 	var msgs, ids []string
 	for _, q := range queued {
 		for _, c := range q.contextBefore {
-			if c.messageID != "" {
-				ids = append(ids, c.messageID)
-			}
+			ids = append(ids, c.messageID)
 			msgs = append(msgs, heldWithSender(e, withVoiceNote(c.content, c.fromVoice && !c.voiceMarked), c.userID, c.userName, c.msgPlatform, c.msgSessionKey, c.channelKey))
 		}
-		if q.messageID != "" {
-			ids = append(ids, q.messageID)
+		if keepResumed(e, q.resumedFrom) {
+			continue
 		}
+		ids = append(ids, q.messageID)
 		msgs = append(msgs, heldWithSender(e, withVoiceNote(q.content, q.fromVoice && !q.voiceMarked), q.userID, q.userName, q.msgPlatform, q.msgSessionKey, q.channelKey))
 	}
-	if !holdForRestart(e, en, msgs, ids) {
+	if len(msgs) > 0 && !holdForRestart(e, en, msgs, ids) {
 		slog.Error("restart drain: queued messages could not be held; they are lost", "key", interactiveKey, "count", len(msgs))
 	}
 }

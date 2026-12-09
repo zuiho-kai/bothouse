@@ -112,13 +112,7 @@ func botLoopHalted(e *Engine, p Platform, msg *Message) bool {
 // lead there, so it decides what happens next. The notice names the lead without @ (an @ from a
 // bot would only be held again). The lead's turn is a scheduled one, so it clears the count.
 func announceBotLoopPause(e *Engine, p Platform, msg *Message, rounds int) {
-	var lead *Engine
-	for _, x := range e.watchEngines() {
-		if x.isTeamLead() && x.lookupReadyPlatform(p.Name()) != nil {
-			lead = x
-			break
-		}
-	}
+	lead := currentLead(e, p)
 	name := ""
 	if lead != nil {
 		name = lead.DisplayName()

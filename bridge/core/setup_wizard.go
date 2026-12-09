@@ -814,7 +814,7 @@ type wizardPlan struct {
 }
 
 // makeRoleDir creates a role's work_dir with its notes/: the lead writes handoff files to
-// notes/<name>.md there (PLAYBOOK, ws-handoff), and a missing notes/ made its first write fail
+// notes/<name>.md there (PLAYBOOK, th give), and a missing notes/ made its first write fail
 // (#597 G38, v0.1.25 web check).
 func makeRoleDir(workDir string) error {
 	return os.MkdirAll(filepath.Join(workDir, "notes"), 0o755)
@@ -1081,7 +1081,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 			res.Roles = append(res.Roles, WizardRoleResult{})
 		} else {
 			if isFeishu {
-				// the bot's open_id goes into the team file (who is who for d10 / ws-handoff); not
+				// the bot's open_id goes into the team file (who is who for the collaboration scripts); not
 				// reachable now = the member is written without it, the role is still made
 				f := req.Feishu
 				if id, err := wizardFeishuBotOpenID(ctx, f.AppID, f.AppSecret, f.PlatformType); err == nil {
@@ -1395,7 +1395,7 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 		if r.project != pl.fallback || len(pl.roles) < 2 || LeadToolFS == nil {
 			continue
 		}
-		// Only the primary role of a team of two or more gets collaboration tools (workspaces, ws-handoff):
+		// Only the primary role of a team of two or more gets collaboration tools (workspaces, th give):
 		// a lone role has nobody to hand work to, and the block made it open with handoff talk (#2353).
 		// When a second member joins, the existing primary gets them then (the marked block is rewritten in place).
 		ls := fmt.Sprintf("role %d lead tools", i+1)
@@ -1437,14 +1437,10 @@ func ApplyWizard(ctx context.Context, env WizardEnv, req WizardRequest) *WizardR
 	if (req.Platform == "discord" || cloudWeb || isFeishu) && (len(pl.team) > 1 || len(pl.team) == 1 && !pl.soloShared) && req.gateOn() {
 		after, _ := env.Store.Snapshot()
 		gt := gateTeamJSON(pl.team, pl.fallback, pl.fallbackName, after)
-		path := filepath.Join(env.DataDir, gateTeamFile)
 		var prev map[string]any
-		if readJSONFile(path, &prev) {
-			mergeGateTeam(gt, prev)
-		}
-		// the file is rewritten whole: DSH's members (kind "dsh") go back in as they were
-		keepDSHGateTeamEntries(path, gt)
-		if err := writeJSONFile(path, gt, 0o644); err != nil {
+		readJSONFile(filepath.Join(env.DataDir, gateTeamFile), &prev)
+		keepOtherGateTeams(gt, prev, after, req.Platform)
+		if _, err := saveGateTeam(env.DataDir, gt, nil, false); err != nil {
 			return fail("gate team", err)
 		}
 		addStep(res, "team", nil, stepTeam(req.Language, len(pl.team), pl.fallbackName))
@@ -2971,7 +2967,7 @@ func (m *ManagementServer) handleProjectPersona(w http.ResponseWriter, r *http.R
 // itself: top-level keys (e.g. the workspace channel id "workspace") and, per member, keys the user
 // added by hand (e.g. "wt"). A member is matched by its id, else by its project key / name; what the
 // wizard wrote now always wins. "id" and "workspace" (work dir) are the wizard's own keys and are never
-// carried over: a matched-by-name old member may be a deleted bot (the id comes from planWizard/state only).
+// carried over, nor is "team" (SyncGateTeam): a matched-by-name old member may be a deleted bot (the id comes from planWizard/state only).
 func mergeGateTeam(gt, prev map[string]any) {
 	for k, v := range prev {
 		if _, ok := gt[k]; !ok {
@@ -3005,12 +3001,30 @@ func mergeGateTeam(gt, prev map[string]any) {
 				return o
 			}
 		}
+		// Fall back to alias matching so renaming a member without an id retains preserved metadata.
+		for _, o := range olds {
+			if isDSHEntry(o) {
+				continue
+			}
+			if on, _ := o["name"].(string); on != "" && gateMemberAlias(m, on) {
+				return o
+			}
+			if name != "" && gateMemberAlias(o, name) {
+				return o
+			}
+			for _, alias := range gateMemberAliases(m) {
+				if gateMemberAlias(o, alias) {
+					return o
+				}
+			}
+		}
 		return nil
 	}
 	fill := func(key string, m map[string]any) {
 		if o := find(key, m); o != nil {
 			for k, v := range o {
-				if k == "id" || k == "workspace" {
+				// A configured project is not a native DSH member, and id/workspace belong to the current config.
+				if k == "id" || k == "workspace" || k == "kind" || k == "team" {
 					continue
 				}
 				if _, ok := m[k]; !ok {
@@ -3032,7 +3046,7 @@ func mergeGateTeam(gt, prev map[string]any) {
 }
 
 // warnFeishuBotIDUnknown: the bot's open_id could not be looked up (network, or the app has no bot
-// capability); the role is made, but d10 / ws-handoff cannot tell who she is until a rerun finds it.
+// capability); the role is made, but the collaboration scripts cannot tell who she is until a rerun finds it.
 func warnFeishuBotIDUnknown(lang, project string, err error) WizardWarning {
 	return WizardWarning{Code: "feishu_bot_id_unknown", Project: project, Blocking: false,
 		Message: tr3(lang, "没查到这个飞书机器人的 open_id（"+err.Error()+"），协作脚本暂时认不出她。",
@@ -3046,21 +3060,29 @@ func warnFeishuBotIDUnknown(lang, project string, err error) WizardWarning {
 // wizardFeishuBotOpenID is FeishuBotOpenID; tests swap it (no network in core tests).
 var wizardFeishuBotOpenID = FeishuBotOpenID
 
+func newGateTeamMember(name string, aliases []string, botID, workDir string) map[string]any {
+	m := map[string]any{"name": name, "aliases": aliases}
+	if botID != "" {
+		m["id"] = botID
+	}
+	if workDir != "" {
+		m["workspace"] = workDir
+	}
+	return m
+}
+
 // gateTeamJSON is <data_dir>/gate-team.json, the one team file the gate and the collaboration
-// scripts (contrib/lead/_team.py: d10, ws-handoff) read to know who is who: every member has its
+// scripts (contrib/lead/_team.py) read to know who is who: every member has its
 // platform user id ("id": a Discord bot id, a Feishu open_id, a DSH member id — kept as the string
 // the platform uses, never assumed numeric) and its work directory ("workspace"). Both are left out
 // when the wizard does not know them.
 func gateTeamJSON(team []SetupTeamEntry, fallback, fallbackName string, s WizardSnapshot) map[string]any {
 	member := func(t SetupTeamEntry, name string, aliases []string) map[string]any {
-		m := map[string]any{"name": name, "aliases": aliases}
-		if t.BotID != "" {
-			m["id"] = t.BotID
+		workDir := ""
+		if p, ok := s.project(t.Project); ok {
+			workDir = p.WorkDir
 		}
-		if p, ok := s.project(t.Project); ok && p.WorkDir != "" {
-			m["workspace"] = p.WorkDir
-		}
-		return m
+		return newGateTeamMember(name, aliases, t.BotID, workDir)
 	}
 	subs := map[string]any{}
 	gt := map[string]any{"lead": map[string]any{"name": fallbackName, "aliases": []string{fallback}}, "subs": subs}

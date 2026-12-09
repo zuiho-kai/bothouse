@@ -22,6 +22,15 @@ class DeadlineTest(unittest.TestCase):
         self.assertEqual(d.first_check([])[0], 300)  # 没有历史：5 分钟，不是一小时
         self.assertEqual(d.first_check([120, 180, 600])[0], 270)  # 中位 3 分钟 ×1.5
 
+    def test_reported_eta_wins_and_is_held_between_3_and_30_minutes(self):
+        # 用户 12-07「让模型按预估时间…不超过30分钟，最短3分钟」
+        self.assertEqual(d.first_check([120, 180, 600], 12)[0], 720)  # 报了就用报的，不看历史
+        self.assertEqual(d.first_check([], 1)[0], 180)
+        self.assertEqual(d.first_check([], 90)[0], 1800)
+        self.assertIn("夹到 30 分钟", d.first_check([], 90)[1])
+        self.assertEqual(d.first_check([30, 40, 50])[0], 180)  # 没报：历史短也不低于 3 分钟
+        self.assertEqual(d.first_check([3000, 4000])[0], 1800)  # 没报：历史长也不超过 30 分钟
+
     def test_history_reads_same_kind_successes_newest_first(self):
         root = Path(tempfile.mkdtemp(prefix="dl-"))
         for i, (cmd, rc, secs) in enumerate([("go test ./...", "0", 100), ("go test ./x", "1", 5),

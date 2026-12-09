@@ -4,6 +4,11 @@
 // asks it, maps the answer for the page, and adds the CLI as a member when it ended well.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Bridge } from './bridge.mjs';
 import { CliInstall, pageView, NO_BRIDGE } from './cli-install.mjs';
 import { inExtraDirs } from './clis.mjs';
 
@@ -43,6 +48,90 @@ test('#2353 a running install is watched until it ends, then onDone runs once (a
   for (let i = 0; i < 100 && !done.length; i++) await new Promise(r => setTimeout(r, 10));
   assert.deepEqual(done, [['codex', 'done']]);
   assert.deepEqual(b.calls.map(c => c[0]), ['POST', 'GET', 'GET']);
+});
+
+test('temporary status errors keep the current install visible and watched', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const b = fakeBridge([
+    { data: { state: 'running', elapsed_s: 3 } },
+    { data: { state: 'running', elapsed_s: 5, line: 'extracting' } },
+    { status: 503 },
+    undefined,
+    { status: 429 },
+    { status: 408 },
+    { data: { state: 'done', elapsed_s: 8 } },
+  ]);
+  const done = [];
+  const inst = new CliInstall({ api: b.api, pollMs: 10, onDone: (cli, view) => done.push([cli, view.state]) });
+  await inst.start('codex');
+  const progress = await inst.view('codex');
+  assert.equal(progress.line, 'extracting');
+  assert.deepEqual(await inst.view('codex'), progress, 'the page keeps the last progress after HTTP 503');
+
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(done, [], 'an unreachable bridge does not end the background watch');
+
+  for (const status of [429, 408]) {
+    t.mock.timers.tick(10);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(done, [], `HTTP ${status} does not end the background watch`);
+  }
+
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(done, [['codex', 'done']]);
+  assert.deepEqual(b.calls.map(([method]) => method), ['POST', 'GET', 'GET', 'GET', 'GET', 'GET', 'GET']);
+});
+
+test('the install status recovers from a management HTTP 503', { timeout: 5000 }, async t => {
+  let status = { state: 'running', elapsed_s: 4, line: 'unpacking' };
+  const server = createServer((_req, res) => {
+    res.writeHead(status ? 200 : 503, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: status }));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), 'bothouse-cli-install-http-'));
+  const configFile = join(dir, 'config.toml');
+  writeFileSync(configFile, `[management]\nenabled = true\nhost = "127.0.0.1"\nport = ${server.address().port}\n`);
+  const bridge = new Bridge({ dataDir: dir, configFile, members: () => [] });
+  const done = Promise.withResolvers();
+  const install = new CliInstall({ api: (...args) => bridge.api(...args), pollMs: 25, onDone: (_cli, view) => done.resolve(view) });
+
+  assert.equal((await install.start('codex')).state, 'running');
+  const progress = await install.view('codex');
+  assert.equal(progress.line, 'unpacking');
+  status = undefined;
+  assert.deepEqual(await install.view('codex'), progress, 'the page keeps its latest progress during HTTP 503');
+  status = { state: 'done', elapsed_s: 6 };
+  assert.equal((await install.view('codex')).state, 'done');
+  assert.equal((await done.promise).state, 'done');
+});
+
+test('an unreachable status ends the watch at the existing deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const b = fakeBridge([{ data: { state: 'running' } }]);
+  const done = [];
+  const inst = new CliInstall({ api: b.api, pollMs: 10, giveUpMs: 20, onDone: (_cli, view) => done.push(view) });
+  await inst.start('codex');
+
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(done, []);
+
+  t.mock.timers.tick(10);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(done.map(view => view.error), [NO_BRIDGE]);
+  t.mock.timers.tick(30);
+  assert.deepEqual(b.calls.map(([method]) => method), ['POST', 'GET', 'GET']);
 });
 
 test('#2353 no bridge to ask: a clear error and the command to type, no install of its own', async () => {

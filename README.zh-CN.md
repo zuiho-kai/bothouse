@@ -41,7 +41,7 @@
 
 <sub>也提供 <a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64">Linux arm64</a> · <a href="https://github.com/zuiho-kai/bothouse/releases">全部版本</a></sub>
 
-首次启动会自动打开内置的频道页，识别本机已安装的 AI CLI，并把它们加为频道成员。环境要求：至少装好一个 AI CLI，以及 Node.js 22.5 或更高版本。
+首次启动先问「你想在哪儿用？」：默认「直接在这里用」，点一下就进内置的频道页；也可以改选 Discord、飞书、DSH。频道页会识别本机已安装的 AI CLI，并把它们加为频道成员。环境要求：至少装好一个 AI CLI，以及 Node.js 22.5 或更高版本。
 
 习惯命令行的话，macOS / Linux 也可以一行命令安装，完成后执行 `bothouse`：
 

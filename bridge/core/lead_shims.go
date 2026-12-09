@@ -8,7 +8,7 @@ import (
 )
 
 // Windows cannot run the lead scripts by name: they have no extension, the python ones say
-// `python3` (on a stock Windows that is the Microsoft Store stub) and later / t10 / safe-restart
+// `python3` (on a stock Windows that is the Microsoft Store stub) and later / safe-restart
 // are /bin/sh. Next to each script a <name>.cmd is written that a role's PowerShell, cmd or Git Bash
 // finds on PATH: python scripts run through the product Python by absolute path; sh scripts run
 // through Git Bash with `python3` bound to that same Python; zsh ones say they need a Mac.

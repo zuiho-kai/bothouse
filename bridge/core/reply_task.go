@@ -18,7 +18,7 @@ import (
 // chat bot kept not getting what a reply meant). The bridge finds the work from the quoted
 // message's id and gives the turn its background once per agent context: the board number and
 // title, the handoff's 总目标/相关改动/用户原话 sections, the latest report, and a pointer to
-// ws-forward when the work still runs in a workspace. The quote itself is kept whole
+// th say when the work still runs in a workspace. The quote itself is kept whole
 // (Session.renderReference).
 //
 // Ids of workspace reports in a chat channel (the 📬 posts and the lead's turn on a handback)
@@ -329,14 +329,8 @@ func (e *Engine) noteReplyTaskOf(msg *Message) {
 	}
 }
 
-// replyForwardPrefix marks a user's reply handed to a running workspace: it changes the work.
-const replyForwardPrefix = "打断：按新要求做。用户在聊天频道回复这件活："
-
-// replyAnswerPrefix marks a user's reply to the question a paused task asked (ws-up --ask).
-const replyAnswerPrefix = "用户在聊天频道答复了这件活的提问（原话）："
-
 // forwardReplyToWorkspace hands a user's reply in a chat channel to the workspace still running
-// the work it quotes (ws-forward --interrupt), so a changed requirement reaches the workspace at
+// the work it quotes (th say, which breaks into a running turn), so a changed requirement reaches the workspace at
 // once (user 10-30 复盘: an 11:05 reply that changed the acceptance criteria stayed in the chat
 // channel; the workspace built the old version). The chat lead's turn still runs and is told the
 // words were handed over. Only the bot that speaks for the work forwards (speaksForWork: who
@@ -363,8 +357,8 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 	if it == nil || it.DoneAt != "" || it.Where == "" || !speaksForWork(e, it) {
 		return
 	}
-	// Work paused on its own question (ws-up --ask) waits for exactly this reply: ws-forward
-	// resumes it with the answer in a free workspace (ws-handoff --resume). 11-01 #855: the user
+	// Work paused on its own question (th ask) waits for exactly this reply: th again resumes it
+	// with the answer in a free workspace. 11-01 #855: the user
 	// answered the lead's relay of the question, the answer stayed in the chat channel and the
 	// workspace asked again.
 	asked := it.waitsAnswer()
@@ -381,11 +375,12 @@ func (e *Engine) forwardReplyToWorkspace(p Platform, msg *Message) {
 	if n := len(msg.Images) + len(msg.Files); n > 0 {
 		words += "\n（附了 " + strconv.Itoa(n) + " 个图片/文件，在聊天频道的原消息里）"
 	}
-	args := []string{"--interrupt", "--notes", it.Where, replyForwardPrefix + words}
+	// --user: the words are the user's own; th files and marks them so.
+	verb := "say"
 	if asked {
-		args = []string{"--notes", it.Where, replyAnswerPrefix + words}
+		verb = "again"
 	}
-	out, err := e.runLeadScript(p.Name()+":"+ch, "ws-forward", args...)
+	out, err := e.runLeadScript(p.Name()+":"+ch, "th", verb, "--user", strconv.Itoa(it.ID), words)
 	if err != nil {
 		t.fwdFailed = true
 		slog.Warn("reply task: forward to workspace failed", "board_item", it.ID, "error", err, "output", strings.TrimSpace(string(out)))
@@ -475,11 +470,11 @@ func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 		}
 		switch {
 		case t.forwarded:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。用户这条已由系统原样转过去并标了「打断：按新要求做」，不要再 ws-forward；用一句话告诉用户已转给在做的那边。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。用户这条已由系统原样转过去并标了「打断：按新要求做」，不要再用 th say 转一遍；用一句话告诉用户已转给在做的那边。")
 		case t.fwdFailed:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 ws-forward --interrupt 转过去（已交回的活：用户改了要求加 --user-change，原要求没做到不加）。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中。系统自动转这条没成功，你用 th say " + strconv.Itoa(it.ID) + " \"<用户这条原话>\" 转过去。")
 		default:
-			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中，追加要求用 ws-forward 转过去。")
+			b.WriteString("这件活在工作区 " + channelLabel(plat, id) + " 进行中，追加要求用 th say " + strconv.Itoa(it.ID) + " \"<话>\" 转过去。")
 		}
 	} else if owner := taskOwnerOf(*it); owner != "" {
 		// 续改要明写是哪件（11-25 #2010）：新交接带 --follow，归属跟着旧活，不按用户在哪个频道说的
@@ -487,7 +482,7 @@ func (e *Engine) replyTaskText(t *replyTask, quote string) string {
 			b.WriteString("\n")
 		}
 		plat, id, _ := strings.Cut(owner, ":")
-		b.WriteString("这件活归 " + channelLabel(plat, id) + "。用户要续改就 ws-handoff <交接> \"<任务>\" --follow " + strconv.Itoa(it.ID) + "，汇报和放行跟着回那里。")
+		b.WriteString("这件活归 " + channelLabel(plat, id) + "。用户要续改就 th again " + strconv.Itoa(it.ID) + " \"<要补的话>\"，汇报和放行跟着回那里。")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

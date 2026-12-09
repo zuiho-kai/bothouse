@@ -31,18 +31,18 @@ type teamTaskBoardItem struct {
 	Short  string `json:"short"` // board.py add --short / short_of: the name the board shows
 	Status string `json:"status"`
 	Who    string `json:"who"`
-	Model  string `json:"model"`  // the model ws-handoff --model picked for this task (#2075)
+	Model  string `json:"model"`  // the model th give --model picked for this task (#2075)
 	Effort string `json:"effort"` // and its reasoning effort, when given
 	Where  string `json:"where"`
 	At     string `json:"at"`
-	// AtTS: the second the item started (epoch), written by boards that keep it (the JiuwenSwarm
-	// app's swarm cards); "at" is only to the minute, so the page counts 用时 from AtTS when set.
+	// AtTS: the second the item started (epoch), written by boards that keep it (an app's own
+	// board writer); "at" is only to the minute, so the page counts 用时 from AtTS when set.
 	AtTS     float64 `json:"at_ts,omitempty"`
 	Next     string  `json:"next"`
 	NextTS   int64   `json:"next_ts"` // epoch of Next, written by board.py when set
 	Paused   string  `json:"paused"`
 	PauseWhy string  `json:"pause_why"`
-	// Ask: the workspace's open question (ws-up --ask). The row keeps only its title and where it
+	// Ask: the workspace's open question (th ask). The row keeps only its title and where it
 	// went; the whole text is one file, <dir>/asks/<id>.md (board.py ask_save), loaded into
 	// askText. The task post, the team board and the reply facts all show that one copy and none
 	// cuts it (11-17 #1727: the question lived in pause_why cut to 300 runes, its options lost).
@@ -53,7 +53,7 @@ type teamTaskBoardItem struct {
 	// read this field. nil = a row saved before the field existed; only those fall back to
 	// matching the status and pause reason (teamTaskBoardLegacy*).
 	WaitKind *string `json:"wait_kind"`
-	// Probe: an internal probe (ws-handoff --probe / board add --probe). Its report and ask stay
+	// Probe: an internal probe (board add --probe). Its report and ask stay
 	// in the workspace and the log, and it does not show on the board of the chat it came from.
 	Probe bool `json:"probe"`
 	// WaitUntil: epoch when a task paused as 「等外部：…」 (board.py wait) is handed to a workspace
@@ -73,7 +73,7 @@ type teamTaskBoardItem struct {
 	// DependsOn: board add --depends-on / board depends (#2619): the items this one waits for. Once
 	// all of them are closed, the chat's lead is woken once to take this one on (wakeDepsReady).
 	DependsOn []int `json:"depends_on,omitempty"`
-	// Goal: a long-running goal (board goal / ws-handoff --goal, #2475). What holds the user's words,
+	// Goal: a long-running goal (board goal / th give --goal, #2475). What holds the user's words,
 	// DependsOn the current step, GoalSteps every step so far. When the step closes, wakeDepsReady
 	// wakes the lead with goalStepPrompt to hand out the next step; board done ends the goal.
 	Goal      bool  `json:"goal,omitempty"`
@@ -110,7 +110,7 @@ type teamTaskBoardItem struct {
 	Chat string `json:"chat"`
 	// Ch: bare Discord channel ID, the only channel field of items written before sk existed.
 	Ch string `json:"ch"`
-	// ProgressAt: epoch of the workspace's last ws-up report (board.py progress); 0 = none yet.
+	// ProgressAt: epoch of the workspace's last th back report (board.py progress); 0 = none yet.
 	ProgressAt float64 `json:"progress_at"`
 	// Card: the item's task card link (board.py link), for an item with no workspace task card.
 	Card string `json:"card"`
@@ -119,7 +119,7 @@ type teamTaskBoardItem struct {
 
 	ReviewRejected string `json:"review_rejected"`
 	Dispatcher     string `json:"dispatcher"`
-	// Assigner: who set the task (ws-handoff, from the turn's caller identity); the final report and
+	// Assigner: who set the task (th give, from the turn's caller identity); the final report and
 	// the question call mention them (team_task_assigner.go, #988). nil on rows from before.
 	Assigner *teamTaskAssigner `json:"assigner,omitempty"`
 	Reviewer string            `json:"reviewer"`
@@ -156,6 +156,8 @@ type teamTaskBoardItem struct {
 	// wsEnded: WS has stopped working on the item's handoff (finished or paused there,
 	// TeamHandoffEnded); the item waits for the lead (board done / resume) and is not live work.
 	wsEnded bool
+	// wsParkedByWatch: wsEnded because the ten-minute watch nudged it, resumed it and then paused it.
+	wsParkedByWatch bool
 	// wsStuckWhy: watchdog/retry-exhaustion stuck reason from an open TeamHandoff; "" = none.
 	wsStuckWhy string
 	// idleByChat: chat key → sorted idle workspace names in that chat's pool.
@@ -164,7 +166,7 @@ type teamTaskBoardItem struct {
 
 // teamTaskAsk is a board row's reference to its stored question. To: "lead" while the chat
 // channel's lead decides it (the post is not 等你 and mentions nobody), "user" once the lead
-// passed it on (ws-forward --ask-user, with Kind one of 方向/花钱/成品/权限).
+// passed it on (th ask, with Kind one of 方向/花钱/成品/权限).
 type teamTaskAsk struct {
 	Title string `json:"title"`
 	To    string `json:"to"`
@@ -238,7 +240,7 @@ const (
 	teamWaitUser     = "user"     // waits on the user's answer or decision
 	teamWaitRelease  = "release"  // merged, waits on the central release
 	teamWaitExternal = "external" // waits on something outside (board.py wait)
-	// teamWaitLead: a workspace question the chat channel's lead decides first (ws-up --ask).
+	// teamWaitLead: a workspace question the chat channel's lead decides first (th ask).
 	// Not 等你: nobody is mentioned until the lead passes it on (then the row waits on the user).
 	teamWaitLead = "lead"
 )
@@ -248,7 +250,7 @@ const (
 // installed board.py writes wait_kind (board.py rewrites every row on its next save).
 func (it teamTaskBoardItem) waitsOn(kind string) bool {
 	if it.WaitKind != nil && *it.WaitKind == teamWaitUser && (it.Ask == nil || it.Ask.To != teamWaitUser) {
-		// Only a question the lead passed on (ask.to = user, ws-forward --ask-user) waits on the
+		// Only a question the lead passed on (ask.to = user, th ask) waits on the
 		// user; a row saved as user without it waits on its dispatcher, whichever board.py copy
 		// saved it (board.py _user_or_lead; #1791: an older copy wrote user and the post flipped).
 		return kind == teamWaitLead
@@ -279,7 +281,7 @@ func (it teamTaskBoardItem) waitsOnRaw(kind string) bool {
 	return false
 }
 
-// waitsUser: the row is paused and waits on the user (ws-up --ask, 「等用户定」).
+// waitsUser: the row is paused and waits on the user (th ask, 「等用户定」).
 func (it teamTaskBoardItem) waitsUser() bool { return it.Paused != "" && it.waitsOn(teamWaitUser) }
 
 // waitsAnswer: the row gave up its workspace on its own question and waits for the answer, from
@@ -384,7 +386,7 @@ func (e *Engine) teamTaskBoardPlacer() teamTaskBoardPlacer {
 }
 
 // teamHandoffStuckReason returns a short stuck reason when an open workspace handoff has
-// exhausted wake/park retries or been nudged by the watchdog without subsequent ws-up progress.
+// exhausted wake/park retries or been nudged by the watchdog without subsequent th back progress.
 func teamHandoffStuckReason(h TeamHandoff, progressAt float64) string {
 	switch {
 	case h.ParkFails > 0:
@@ -453,6 +455,7 @@ func (p teamTaskBoardPlacer) place(it *teamTaskBoardItem) {
 			if h, ok := p.handoffOf(it.WS, chat, bound); ok && teamHandoffBelongsToItem(h, *it, bound) {
 				if !teamHandoffOpen(h) {
 					it.wsEnded = true
+					it.wsParkedByWatch = !h.Parked.IsZero() && h.Nudged && h.AutoResumed
 				} else {
 					it.wsStuckWhy = teamHandoffStuckReason(h, it.ProgressAt)
 				}
@@ -516,7 +519,7 @@ func placeTeamTaskBoard(p teamTaskBoardPlacer, items []teamTaskBoardItem) []team
 			}
 			sort.Strings(wsKeys)
 			// The board is the item's one state: board.py writes board.jsonl first and only then
-			// parks or closes the handoff (pause → park_workspace, done, ws-up --ask), and the bridge
+			// parks or closes the handoff (pause → park_workspace, done, th ask), and the bridge
 			// re-reads the file within teamBoardFileCheck. A handoff that names a board item the board
 			// already knows (open, paused, 待办, or in board-done) is that window, or a park that
 			// failed; it must not show the item back as 在做 or add a 「未登记任务板」 row for it.
@@ -686,7 +689,7 @@ const teamTaskHoldOverdue = 3 * waitExternalRetryGap
 const teamTaskHoldWhatRunes = 30
 
 const (
-	// teamTaskBoardStuckAfter: a handoff with no ws-up report this long after it was bound is 卡住.
+	// teamTaskBoardStuckAfter: a handoff with no th back report this long after it was bound is 卡住.
 	// Source: the plan the user approved 2026-10-28 (「交出去一小时没人接」), same hour as board.py STALE_AFTER.
 	teamTaskBoardStuckAfter = time.Hour
 	// teamTaskBoardReasonRunes: the reason after 等你/卡住. Source: the approved plan, 「短理由（≤20 字）」.
@@ -746,7 +749,7 @@ func teamTaskBoardLocal(s string, now time.Time) (time.Time, bool) {
 	return at, true
 }
 
-// teamTaskBoardLastActive: the newest of the item's ws-up report, last board update and binding.
+// teamTaskBoardLastActive: the newest of the item's th back report, last board update and binding.
 func teamTaskBoardLastActive(it teamTaskBoardItem, now time.Time) time.Time {
 	var last time.Time
 	if it.ProgressAt > 0 {
@@ -761,7 +764,7 @@ func teamTaskBoardLastActive(it teamTaskBoardItem, now time.Time) time.Time {
 	return last
 }
 
-// teamTaskBoardWorkspaceActive: the newest of a workspace item's ws-up report and its binding —
+// teamTaskBoardWorkspaceActive: the newest of a workspace item's th back report and its binding —
 // what 卡住 is judged by. A lead's board edit (At) is not the workspace moving (user 2026-10-25:
 // 卡住要顶上); only an item with neither falls back to At.
 func teamTaskBoardWorkspaceActive(it teamTaskBoardItem, now time.Time) time.Time {
@@ -876,6 +879,13 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 		return teamTaskWaiting, teamTaskBoardReason(it.Status)
 	case it.wsEnded:
 		// Releasing an execution workspace is not acceptance of its still-open board item.
+		if it.wsParkedByWatch {
+			why := "催过、重启过还是没动静，看门把它暂停了"
+			if s := strings.TrimSpace(it.Status); s != "" && s != boardHandedOff && !strings.Contains(s, "{") {
+				why += "；停前" + s
+			}
+			return teamTaskPaused, why
+		}
 		return teamTaskPaused, "工作区已释放，任务暂停"
 	case it.wsStuckWhy != "":
 		return teamTaskStuck, it.wsStuckWhy
@@ -1021,13 +1031,42 @@ var teamTaskBoardMarks = map[teamTaskBoardState]string{teamTaskStuck: "⚠", tea
 // teamTaskBoardNames: the state's word on the board.
 var teamTaskBoardNames = map[teamTaskBoardState]string{teamTaskStuck: "卡住", teamTaskRunning: "在做", teamTaskWaiting: "等你", teamTaskReview: "待验收", teamTaskPaused: "暂停", teamTaskRelease: "等发布", teamTaskOnHold: "在等"}
 
+// teamTaskBoardItemVisible matches board.py visible_here isolation rules for a rendered board.
+func teamTaskBoardItemVisible(it teamTaskBoardItem, chat, bot string, iso *ChannelIsolator) bool {
+	if !it.shownIn(chat) {
+		return false
+	}
+	if iso == nil || len(iso.rules) == 0 {
+		return true
+	}
+	if bot != "" && iso.IsItemDenied(bot, it.Chat, it.WS, it.Ch) {
+		return false
+	}
+	if iso.IsItemDenied("", it.Chat, it.WS, it.Ch) {
+		owner := normIsoChat(it.Chat)
+		if owner == "" && strings.TrimSpace(it.Ch) != "" {
+			owner = "discord:" + strings.TrimSpace(it.Ch)
+		}
+		ws := normIsoChat(it.WS)
+		target := normIsoChat(chat)
+		if target != owner && (ws == "" || target != ws) {
+			return false
+		}
+	}
+	return true
+}
+
 // teamTaskBoardBacklogCount: chat's items that board.py moved to 待办. They are not rows on any
 // board: a board ends with 「待办 N 件」 instead, and `board backlog` lists them (user, 2026-11-05:
 // 「任务板怎么还有一堆任务」 — 排在 bug 后面的小问题不该和在做的活挤在一起).
 func teamTaskBoardBacklogCount(items []teamTaskBoardItem, chat string) int {
+	return teamTaskBoardBacklogCountFor(items, chat, "", nil)
+}
+
+func teamTaskBoardBacklogCountFor(items []teamTaskBoardItem, chat, bot string, iso *ChannelIsolator) int {
 	n := 0
 	for _, it := range items {
-		if it.Backlog != "" && it.shownIn(chat) {
+		if it.Backlog != "" && teamTaskBoardItemVisible(it, chat, bot, iso) {
 			n++
 		}
 	}
@@ -1036,7 +1075,11 @@ func teamTaskBoardBacklogCount(items []teamTaskBoardItem, chat string) int {
 
 // teamTaskBoardBacklogLine: 「待办 N 件（board backlog 看）」, "" when the chat has none.
 func teamTaskBoardBacklogLine(items []teamTaskBoardItem, chat string) string {
-	if n := teamTaskBoardBacklogCount(items, chat); n > 0 {
+	return teamTaskBoardBacklogLineFor(items, chat, "", nil)
+}
+
+func teamTaskBoardBacklogLineFor(items []teamTaskBoardItem, chat, bot string, iso *ChannelIsolator) string {
+	if n := teamTaskBoardBacklogCountFor(items, chat, bot, iso); n > 0 {
 		return fmt.Sprintf("待办 %d 件（board backlog 看）", n)
 	}
 	return ""
@@ -1208,14 +1251,18 @@ func teamTaskTableIdleSuffix(idle []string, used map[string]bool) string {
 // open item. links: the task cards (readTeamFiles' Tasks), for a row's activity time and, when the
 // item has no forum post, its link.
 func renderTeamTaskTable(items []teamTaskBoardItem, links []teamTaskLink, chat string, now time.Time) string {
-	return renderTeamTaskTableAsks(items, links, chat, now, true)
+	return renderTeamTaskTableFor(items, links, chat, "", nil, now, true)
 }
 
 // renderTeamTaskTableAsks: the table with each 等你看 row's stored question below it in full
 // (fullAsks), or with only its title on the row. The caller falls back to titles when the whole
 // table does not fit one post: a question is shown whole or named with its post link, never cut.
 func renderTeamTaskTableAsks(items []teamTaskBoardItem, links []teamTaskLink, chat string, now time.Time, fullAsks bool) string {
-	backlog := teamTaskBoardBacklogLine(items, chat)
+	return renderTeamTaskTableFor(items, links, chat, "", nil, now, fullAsks)
+}
+
+func renderTeamTaskTableFor(items []teamTaskBoardItem, links []teamTaskLink, chat, bot string, iso *ChannelIsolator, now time.Time, fullAsks bool) string {
+	backlog := teamTaskBoardBacklogLineFor(items, chat, bot, iso)
 	newestBound := map[string]time.Time{} // workspace → its newest binding, over every chat's items
 	for _, it := range items {
 		if b, err := time.Parse(time.RFC3339Nano, it.Bound); err == nil && it.WS != "" && b.After(newestBound[it.WS]) {
@@ -1448,7 +1495,11 @@ func renderTeamTaskTableAsks(items []teamTaskBoardItem, links []teamTaskLink, ch
 // per line (卡住, 在做, 等你), paused ones counted. Nothing from other channels (user, 2026-10-28:
 // 「不应该挂到其他频道，其他频道自己收敛」). "" when nothing to show.
 func renderWorkspaceTaskBoardFit(items []teamTaskBoardItem, chat string, now time.Time, budget int) string {
-	backlog := teamTaskBoardBacklogLine(items, chat)
+	return renderWorkspaceTaskBoardFitFor(items, chat, "", nil, now, budget)
+}
+
+func renderWorkspaceTaskBoardFitFor(items []teamTaskBoardItem, chat, bot string, iso *ChannelIsolator, now time.Time, budget int) string {
+	backlog := teamTaskBoardBacklogLineFor(items, chat, bot, iso)
 	items = teamTaskBoardDisplayItems(items, chat, now)
 	rows := map[teamTaskBoardState][]string{}
 	paused := 0
@@ -1587,7 +1638,7 @@ func cutTeamBoardLines(s string, limit int, note string) string {
 }
 
 // whoInWorkspace: a workspace item's who with its workspace named elsewhere (heading or 「<name>·」).
-// ws-handoff writes who as 「<workspace name><lead name>」 (board.py WS_NAME_RE), so the name is cut
+// th give writes who as 「<workspace name><lead name>」 (board.py WS_NAME_RE), so the name is cut
 // off: 「工作区1·橘」 not 「工作区1·工作区1橘」 (#597 G38, v0.1.25 web check).
 func whoInWorkspace(it teamTaskBoardItem) string {
 	if it.wsName != "" {

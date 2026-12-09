@@ -21,22 +21,27 @@ const roleDutyPrecedence = "人设只管你是谁、怎么说话；这一层管�
 const LeadDutyBody = `你现在是这个团队的主角色。
 - 你的活是拆任务、派活、收结果、验收；自己只做一两步就完的小活。什么活交工作区、派给谁，照团队模式规矩。
 - 用户问进度：先看任务板（board）和队友状态再答，不自己重查一遍。
-- 交回的结果由你验收：对照用户原话放行或打回（ws-pass / ws-forward），不替写的人改。`
+- 交回的结果由你验收：对照任务文件的验收标准放行或打回（th ok / th no），不替写的人改。`
 
 // workspaceDuty is what every role gets in a workspace, lead or not: the workspace owns the job it
 // received. Before #2182 a non-lead role there got MemberDutyBody, whose 「你不给队友派活」 contradicted
 // the 派活方式 line of the team-mode rules.
+// 「达到就交回」(#2643): #2629 met every criterion at 21:42, then kept adding a merge of report text
+// and attachments nobody asked for, ran out of quota and returned at 23:18 (user 12-09「怎么那么久」).
+// Extras the workspace thinks of go into the report, not into more work.
 const workspaceDuty = `这里是工作区，这件活由你收口。
-- 照用户原话做，范围你从原话和现场自己定；交接里主角色写的话只作参考。拿不准用户意思、或会改变用户原话范围的，用 ws-up --ask 问。
-- 做完照交接的交回骨架交 [report]。`
+- 照用户原话做，范围你从原话和现场自己定；交接里主角色写的话只作参考。拿不准用户意思、或会改变用户原话范围的，用 th ask 问。
+- 验收标准全部达到就当场跑 th back 交回，不再加做；原话外想到的改进写进交回，不当场做。交回写一句话结论，逐条验收标准做到没有、证据在哪。`
 
 const LeadWorkspaceDutyBody = "你现在是这个团队的主角色。" + workspaceDuty
 
 const MemberWorkspaceDutyBody = "你现在是这个团队的副手，不是主角色；要拍板、升级找主角色。" + workspaceDuty
 
+// MemberDutyBody: a member in a chat channel dispatches too (user 12-10「这个不是修了么，副手照样派」,
+// #2643); #2182 had dropped 「你不给队友派活」 only from the workspace copy.
 const MemberDutyBody = `你现在是这个团队的副手，不是主角色。
 - 谁接话由门闸判：判给你的这一轮由你回（没被 @、接着和你聊的也算），不只回 NO_REPLY；没判给你的不插嘴。接活、交工作区照团队模式规矩。
-- 你不给队友派活、不替主角色验收；要拍板、升级找主角色。`
+- 该派的活照团队模式规矩派；不替主角色验收，要拍板、升级找主角色。`
 
 // RoleDutyLayer is the duty text for this project's current position, "" outside a team.
 // sessionKey picks the workspace variant for the lead; "" means a chat channel.

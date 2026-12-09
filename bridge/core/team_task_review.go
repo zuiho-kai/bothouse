@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -606,16 +605,6 @@ func (e *Engine) prepareTaskReview(job *TimerJob, now time.Time) (*TimerJob, err
 		}
 	}
 	prompt := strings.Join(prompts, "\n\n")
-	root, err := e.leadRuntimeDir()
-	if err != nil {
-		return nil, err
-	}
-	if root != "" {
-		for _, name := range []string{"board", "ws-handoff"} {
-			command := "env GATE_DIR=" + shellQuoteRelay(filepath.Join(root, "gate")) + " " + shellQuoteRelay(filepath.Join(root, "lead", name))
-			prompt = strings.ReplaceAll(prompt, name+" ", command+" ")
-		}
-	}
 	copy := *job
 	copy.Prompt, copy.Description = prompt, title
 	return &copy, nil

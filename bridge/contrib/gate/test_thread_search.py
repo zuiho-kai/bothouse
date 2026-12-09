@@ -1,6 +1,6 @@
 """帖标题、帖说明参加检索，命中帖推「帖标题：结论楼」（用户 11-30「改检索：帖标题和帖说明也参加检索」「都做」）：
 python3 -I contrib/gate/test_thread_search.py"""
-import sys, tempfile, unittest
+import datetime, sys, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,6 +35,25 @@ class IndexThreadField(unittest.TestCase):
         got = [(r, n) for r, n, _ in self.idx.search("生视频")]
         self.assertIn(("ai/h3.md", 7), got)  # 二楼正文没有这个词，靠帖标题进来
         self.assertIn(("ai/h3.md", 6), got)
+
+    def test_page_representative_is_newest_current_fact(self):
+        # #2542：页被整页召回时，代表行取「关键事实」里日期最新的结果行，不取 11-26 的旧口径行
+        # 日期照今天算：add_reps 只给今天、昨天的行，写死 12-07 到 12-09 就红（#2607）
+        day = lambda n: (datetime.date.today() - datetime.timedelta(days=n)).isoformat()
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "a").mkdir()
+            (d / "a/README.md").write_text("x", encoding="utf-8")
+            (d / "a/eval.md").write_text("---\nname: eval\ndescription: 记忆推送测试与召回评测口径\n---\n# 评测\n## 关键事实\n"
+                                         f"- {day(1)} 记忆推送测试口径：旧说法\n"
+                                         f"- {day(11)} 241 题前 5 命中 235/241 = 97.5%\n"
+                                         f"- {day(0)} 20:25 233 题四遍对照：210 / 217 / 216\n", encoding="utf-8")
+            idx = search.Index(d)
+            i = idx.fresh_rep("a/eval.md")
+            self.assertIsNotNone(i)
+            self.assertIn(day(0), idx.lines[i][2])
+            got = idx.add_reps("记忆推送测试", idx.search("记忆推送测试", k=5))
+            self.assertTrue(any(day(0) in t for _, _, t in got), got)
 
     def test_page_heading_is_fallback_thread(self):
         got = [(r, n) for r, n, _ in self.idx.search("杂项")]
@@ -163,7 +182,7 @@ class HistoryBeforeRerank(unittest.TestCase):
                 ctxsvc.match_wiki("生视频 出片", prepared=True, need="生视频 出片")
         self.assertTrue(seen)
         self.assertFalse([x for x in seen if "不能出片" in x])
-        self.assertTrue(all(x.startswith(("[H3] 生视频现状 这帖管本机生视频能不能跑：", "本机 H3 生视频：", "杂项："))
+        self.assertTrue(all(x.startswith(("H3：", "[H3] 生视频现状 这帖管本机生视频能不能跑：", "本机 H3 生视频：", "杂项："))
                             for x in seen), seen)  # 重排模型看「帖标题：这一楼」
 
 

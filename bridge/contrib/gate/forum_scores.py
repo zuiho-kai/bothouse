@@ -114,6 +114,9 @@ def page_key(rel, root=None):
 
 # 楼层帖标注（#1177，用户 11-07 定「存储仍用 wiki 页，只给行标帖子和楼层」）：语法、正则、去标注都在 wiki 程序的
 # forum_rules.py（llmwiki/，写标注的 ingest/整理和读标注的 lint/lossless 共用一份）。编号、票按去掉标注后的行算。
+WIKI_FIRST = {"llmjson"}  # 这些模块的唯一源在 bridge/contrib/wiki/llmwiki/，gate 目录不带副本
+
+
 def wiki_module(name):
     """载入 wiki 程序目录里和 gate 共用的模块（forum_rules；forum_engine = 新论坛开关和查询，#2224）：
     本目录 → 仓库检出/装好的数据目录旁的 wiki/llmwiki → wiki-programs/llmwiki → 主 wiki 的 bin。
@@ -122,7 +125,10 @@ def wiki_module(name):
     if name in sys.modules:
         return sys.modules[name]
     here = Path(__file__).resolve().parent
-    for d in (here, here.parent / "wiki" / "llmwiki", here.parent / "wiki-programs" / "llmwiki", WIKI / "bin"):
+    dirs = [here, here.parent / "wiki" / "llmwiki", here.parent / "wiki-programs" / "llmwiki", WIKI / "bin"]
+    if name in WIKI_FIRST:  # llmjson 只认 wiki 程序目录那份（A）；本目录里若有旧副本（gate-exp 12-03 手抄的）排到最后，不遮住 A
+        dirs = dirs[1:] + dirs[:1]
+    for d in dirs:
         f = d / f"{name}.py"
         if f.is_file():
             spec = importlib.util.spec_from_file_location(name, f)

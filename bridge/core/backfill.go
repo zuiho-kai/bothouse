@@ -32,7 +32,7 @@ type ChannelHistoryMessage struct {
 	FromTurn bool
 	Content  string
 	// MentionIDs: platform ids of the users the post @-ed (Discord m.Mentions); Content may have
-	// the mentions replaced by names, so scripts (d10-fire) match a teammate by id here.
+	// the mentions replaced by names, so scripts match a teammate by id here.
 	MentionIDs []string
 	Time       time.Time
 	// Attachments of the post (maomao fork): backfill downloads the images of the

@@ -10,7 +10,7 @@ import (
 
 // roleSessionEnv is the env every role process gets (normal turns and relays alike): its identity for
 // `bothouse cron/send …` (in a workspace with a task in work also CC_HANDOFF, that task), CC_BIN, and a PATH that has the product Python, the collaboration scripts
-// (board, later, d10, …) and this binary in front.
+// (board, later, th, …) and this binary in front.
 //
 // GATE_SETUP_DIR / BOTHOUSE_DATA_DIR (the data dir under both names the gate/lead scripts read, same as
 // gate_proc.go: contrib/gate/datadir.py lets lead.json follow BOTHOUSE_DATA_DIR and the rest

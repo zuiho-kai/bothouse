@@ -179,6 +179,12 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	if event.Error == nil && !turn.state.isStopped() {
 		if _, exhausted := QuotaExhaustedReset(event); !exhausted {
 			e.confirmLeadHandoff(turn.session)
+			if isErr, _ := event.Metadata[MetaResultIsError].(bool); !isErr && turn.input == nil {
+				turn.state.mu.Lock()
+				msgID := turn.state.currentMessageID
+				turn.state.mu.Unlock()
+				noteAnswered(e, turn.sessionKey, msgID)
+			}
 			if model := replyFooterModel(turn.agentSession, nil); model != "" {
 				turn.session.SetLastModel(model)
 			}
@@ -327,6 +333,7 @@ func (e *Engine) composeTurnResult(turn *interactiveTurn, r *interactiveResult) 
 	// through BuildRichCard, so re-appending the legacy footer here
 	// would double-print model/ctx/workdir into the card body.
 	e.noteContextWindow(turn.agentSession.CurrentSessionID(), turn.agentSession)
+	e.keepContextWindow(turn.session, turn.sessions, turn.agentSession.CurrentSessionID())
 	var statusFooter string
 	var legacyStatusFooter string
 	if !isSilent {
@@ -859,7 +866,7 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		queued.content = turn.session.renderReference(queued.content, queued.reference)
 		queuedPrompt := queued.content // #2041: a native command is the whole prompt, as typed
 		if !queued.nativeCommand {
-			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queued.content, queued.turnCtx, queued.reference)
+			queued.content = e.withTurnBlocksRef(turn.session, queued.msgSessionKey, queued.turnCtxQuery, queued.turnCtxSender, queuedTurnTrigger(&queued), queued.content, queued.turnCtx, queued.reference)
 			queuedPrompt = e.buildSenderPrompt(withVoiceNote(queued.content, queued.fromVoice && !queued.voiceMarked), queued.userID, queued.userName, queued.msgPlatform, queued.msgSessionKey, queued.channelKey)
 			queuedPrompt = e.withSharedMemoryHint(queuedPrompt, turn.replyAgent, &Message{SessionKey: queued.msgSessionKey, ChannelKey: queued.channelKey}, turn.workspaceDir)
 			queuedPrompt = e.withChannelAgentInstructions(queuedPrompt, queued.userID, queued.fromBot, queued.platform, queued.msgSessionKey, turn.session, turn.replyAgent)

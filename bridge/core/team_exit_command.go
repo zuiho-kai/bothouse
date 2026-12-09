@@ -14,13 +14,13 @@ import (
 )
 
 // #699 batch C: a workspace hands its task back, or reports it failed, only through this explicit
-// command (ws-up --report → `bothouse workspace exit` → POST /team/workspace/exit). The bridge no
+// command (th back → `bothouse workspace exit` → POST /team/workspace/exit). The bridge no
 // longer reads a marker out of a turn's reply — not the first-line [report] either (design §7.2):
 // reading the reply text was where handbacks were lost (10-28 on: 93 「marker is not on the first
 // line」 on this machine, six fixes of the same symptom). The reply stays what the people in the
 // workspace read; the command's text is what goes to the chat channel.
 //
-// Asking the user stays ws-up --ask (its own command, unchanged).
+// Asking the user stays th ask (its own command, unchanged).
 
 const (
 	exitKindFailed = "failed"
@@ -84,6 +84,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		slog.Warn("team exit: refused, the caller is not the task's owner", "workspace", res.Workspace, "board", res.Board, "caller", e.name)
 		return res, fmt.Errorf("workspace exit: %s #%d: %w", res.Workspace, res.Board, ErrWorkspaceExitNotOwner)
 	}
+	late := kind != exitKindBatch && lateHandbackAllowed(e, p, res.Workspace, res.Board)
 	if kind != exitKindFailed {
 		// products on disk, PR checks green: refused here, before the state moves and before the
 		// lead is woken (team_report_precheck.go). A failed report says what did not come out.
@@ -99,6 +100,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
 	if err == nil {
 		if t, tracked := st.Tasks[res.Board]; tracked {
+			late = late && teamTaskParkedByWatch(t)
 			if teamTaskInWork(t.State) && t.WS != res.Workspace {
 				err = fmt.Errorf("workspace exit: task #%d belongs to %s: %w", res.Board, t.WS, ErrWorkspaceExitNoTask)
 			} else if kind == exitKindBatch {
@@ -107,7 +109,7 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 				}
 				res.State = string(t.State)
 			} else {
-				t, err = transitionTeamTaskLocked(e.dataDir, teamTaskEvent{ID: res.Board, To: to, By: "exit command"}, time.Now())
+				t, err = transitionTeamTaskLocked(e.dataDir, teamTaskEvent{ID: res.Board, To: to, By: "exit command", LateReturn: late}, time.Now())
 				res.State = string(t.State)
 			}
 		} else if kind == exitKindBatch {
@@ -140,7 +142,14 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		return res, nil
 	}
 	out := &exitOutcome{batch: kind == exitKindBatch}
-	res.Posted = e.forwardWorkspaceExitKind(context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, team.ExitKindReport, body)
+	// One path for a report: held as written for the lead's one acceptance (team_thin.go). A probe,
+	// a proactive task's turn and a report naming no board item keep the legacy forward.
+	_, proactive := ctx.Value(proactiveExecutionKey{}).(proactiveExecution)
+	if it := e.boardItemByID(res.Board); it != nil && !it.Probe && !proactive {
+		res.Posted = forwardThinExit(e, context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, body, it)
+	} else {
+		res.Posted = e.forwardWorkspaceExitKind(context.WithValue(ctx, exitOutcomeKey{}, out), p, sessionKey, team.ExitKindReport, body)
+	}
 	if !out.batch && res.State != "" && (out.bounced || out.dropped != "") {
 		// #1492 常识：没交到的不算交回。A report sent back for a repair turn, or one that found no
 		// chat to go to, did not hand the task back: the task stays in this workspace, so the
@@ -150,11 +159,16 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 		if out.dropped != "" {
 			why = "report not delivered: " + out.dropped
 		}
+		ev := teamTaskEvent{ID: res.Board, To: TeamTaskDispatched, WS: res.Workspace, By: "exit command", Why: why}
+		if late {
+			// it no longer holds this workspace: back to the pause it came from
+			ev = teamTaskEvent{ID: res.Board, To: TeamTaskPaused, By: "park", Why: watchParkWhy}
+		}
 		teamWorkspaceStore.mu.Lock()
-		t, terr := transitionTeamTaskLocked(e.dataDir, teamTaskEvent{ID: res.Board, To: TeamTaskDispatched, WS: res.Workspace, By: "exit command", Why: why}, time.Now())
+		t, terr := transitionTeamTaskLocked(e.dataDir, ev, time.Now())
 		teamWorkspaceStore.mu.Unlock()
 		if terr != nil {
-			slog.Warn("team exit: could not put the task back in work", "board", res.Board, "error", terr)
+			slog.Warn("team exit: could not put the task back", "board", res.Board, "error", terr)
 		} else {
 			res.State = string(t.State)
 		}
@@ -162,15 +176,48 @@ func (e *Engine) WorkspaceExit(ctx context.Context, sessionKey, kind, text strin
 	if out.dropped != "" {
 		return res, fmt.Errorf("workspace exit: %s", out.dropped)
 	}
-	if !out.bounced && out.dropped == "" {
+	// A late handback leaves the report state of the task that has the workspace now alone.
+	if !out.bounced && out.dropped == "" && !(late && e.workspaceHasOpenHandoff(sessionKey)) {
 		// The handback is done: the turn's end must not ask for the report again, and the reset
-		// ws-up queued may run (#1500: 11-12 工作区6 was nagged 13–30 s after each command).
+		// th back queued may run (#1500: 11-12 工作区6 was nagged 13–30 s after each command).
 		// A workspace without a task record counts too: since #1802 the reply text no
 		// longer stands in for the command, so without this its turn end asked for the report again.
 		e.markWorkspaceReportDelivered(sessionKey)
 	}
 	slog.Info("team exit: handed back by command", "workspace", res.Workspace, "board", res.Board, "kind", kind, "state", res.State)
 	return res, nil
+}
+
+// lateHandbackAllowed: workspace key may still hand back task board, which the watch paused there
+// for no progress: key is where the task was last handed to, e is the role that worked on it, and
+// nobody paused or shelved the board item meanwhile. 12-08 23:41 #2582 finished after such a pause
+// and its handback was refused (「paused → returned: transition not allowed」).
+func lateHandbackAllowed(e *Engine, p Platform, key string, board int) bool {
+	if board <= 0 {
+		return false
+	}
+	teamWorkspaceStore.mu.Lock()
+	st, err := loadTeamWorkspacesLocked(teamWorkspacePath(e.dataDir))
+	var last TeamHandoff
+	lastKey := ""
+	if err == nil && teamTaskParkedByWatch(st.Tasks[board]) {
+		for k, list := range st.Handoffs {
+			for _, h := range list {
+				if h.Board == board && (lastKey == "" || h.At.After(last.At)) {
+					last, lastKey = h, k
+				}
+			}
+		}
+	}
+	teamWorkspaceStore.mu.Unlock()
+	if lastKey == "" || lastKey != key || last.Parked.IsZero() {
+		return false
+	}
+	if it := e.boardItemByID(board); it != nil && (it.Paused != "" || it.Backlog != "") {
+		return false
+	}
+	plat, _, _ := strings.Cut(key, ":")
+	return ownsHandoff(e, p, plat, last)
 }
 
 // exitOutcome tells WorkspaceExit what forwardWorkspaceExitKind did with the report besides

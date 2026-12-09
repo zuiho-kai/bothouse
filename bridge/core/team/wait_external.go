@@ -14,7 +14,7 @@ import (
 const (
 	WaitExternalWhy = "等外部："
 	// WaitAgainHint: how a workspace writes when to look again — one wording for every prompt that
-	// teaches it (exit intent, hand-back, PR news; ws-handoff copies it). #1993: #1973 knew the quota came
+	// teaches it (exit intent, hand-back, PR news). #1993: #1973 knew the quota came
 	// back 11-27 14:00 and still asked to be retried the next morning, a hand-back that could only fail.
 	// #2052: waiting on another board item or a pull request needs no 再看 — the event wakes it.
 	WaitAgainHint = "「再看：<卡的那件事最早能好的时候，如 2h、11-23 18:00；知道它几点才好就写那个点或更晚，不写更早的例行时刻>」" +
@@ -59,7 +59,7 @@ func WaitUserProblems(body string) []string {
 	if !ok || !waitOnUserWords.MatchString(why) {
 		return nil
 	}
-	return []string{"「等外部：」写的是等用户发话（" + truncateStr(why, 40) + "），用户不算外部条件：改用 ws-up --ask 提给主角色（问题、背景、选项与推荐、自验），由她转给用户进「等你定」，不排到点重跑"}
+	return []string{"「等外部：」写的是等用户发话（" + truncateStr(why, 40) + "），用户不算外部条件：改用 th ask --id <编号> --file <问题文件> 提给主角色（问题、背景、选项与推荐、自验），由她转给用户进「等你定」，不排到点重跑"}
 }
 
 // waitRestate: words that only say "not done, continue later" — they restate 再看 and give no reason.

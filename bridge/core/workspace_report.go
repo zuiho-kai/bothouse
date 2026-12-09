@@ -49,7 +49,7 @@ func (e *Engine) workspaceReportBoard(key string) map[int]string {
 		}
 		if owner == "" && it.Ch != "" {
 			owner = "discord:" + it.Ch
-			// Older ws-handoff rows identify the workspace by its name in
+			// Older rows identify the workspace by its name in
 			// who, while ch still points to the parent chat.
 			if parent != "" && teamChatKey(owner) == teamChatKey(parent) &&
 				wsName != "" && strings.HasPrefix(it.Who, wsName) {
@@ -99,7 +99,7 @@ func (e *Engine) beginWorkspaceReportTurn(key string) {
 // never read for a marker.
 func (e *Engine) finishWorkspaceReportTurn(key, text string) bool {
 	board := e.workspaceReportBoard(key)
-	// The handback is the command (ws-up --report → WorkspaceExit), never the reply text (#699 C,
+	// The handback is the command (th back → WorkspaceExit), never the reply text (#699 C,
 	// #1500): a turn delivered when the task's state says handed back, or WorkspaceExit ran in it.
 	valid := false
 	switch e.workspaceTaskStateAt(key) {
@@ -149,7 +149,7 @@ func (e *Engine) finishWorkspaceReportTurn(key, text string) bool {
 	if id, why := selfPauseOf(board); id > 0 {
 		if wake {
 			slog.Warn("workspace stopped itself without a report: requesting delivery", "session", key, "board_item", id)
-			e.wakeWatchRole(key, fmt.Sprintf("你在工作区里给 #%d 记了停手（%s），但这一轮没交 [report]。保留当前会话，现在交回：把 [report] #%d 写进草稿文件（说做到哪、卡在哪、要谁定，第二行起写已核实的产物和证据），跑 ws-up --report <草稿文件>。不要再跑新命令，不要重做已完成的工作。", id, why, id), "补交停手汇报")
+			e.wakeWatchRole(key, fmt.Sprintf("你在工作区里给 #%d 记了停手（%s），但这一轮没交 [report]。保留当前会话，现在交回：把 [report] #%d 写进草稿文件（说做到哪、卡在哪、要谁定，第二行起写已核实的产物和证据），跑 th back --id %d --file <草稿文件>。不要再跑新命令，不要重做已完成的工作。", id, why, id, id), "补交停手汇报")
 			return true
 		}
 		e.selfPauseFallback(key, id, why, text)
@@ -157,7 +157,7 @@ func (e *Engine) finishWorkspaceReportTurn(key, text string) bool {
 	}
 	if wake {
 		slog.Warn("workspace report missing: preserving session and requesting delivery", "session", key)
-		e.wakeWatchRole(key, fmt.Sprintf("你把活标成完成或等用户，但没交 [report]。保留当前会话，请立即补交上一轮的结果；把 [report] #任务板编号 给用户的一两句话写进草稿文件，第二行起写交付内容和证据，跑 ws-up --report <草稿文件> 交回。需要用户决定时跑带自验证据和类别的 ws-up --ask。不要重新做已经完成的工作。原会话：%s", key), "补交工作区结果")
+		e.wakeWatchRole(key, fmt.Sprintf("你把活标成完成或等用户，但没交 [report]。保留当前会话，请立即补交上一轮的结果；把 [report] #任务板编号 给用户的一两句话写进草稿文件，第二行起写交付内容和证据，跑 th back --id <任务板编号> --file <草稿文件> 交回。需要用户决定时把问题和自验证据写进文件，跑 th ask --id <任务板编号> --file <问题文件>。不要重新做已经完成的工作。原会话：%s", key), "补交工作区结果")
 	} else {
 		slog.Error("workspace report recovery exhausted; session reset remains blocked", "session", key)
 	}

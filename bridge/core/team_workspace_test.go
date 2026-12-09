@@ -134,7 +134,7 @@ func newWorkspaceGuild() *fakeWorkspaceGuild {
 		channels: []TeamChannel{
 			{ID: "100", Name: "主频道", ParentID: "catA"},
 			{ID: "200", Name: "量化", ParentID: "catB"},
-			{ID: "201", Name: "工作区1", ParentID: "catB"}, // made earlier by the ws-handoff script
+			{ID: "201", Name: "工作区1", ParentID: "catB"}, // made earlier by hand
 			{ID: "205", Name: "工作区5", ParentID: "catB"},
 		},
 		nonText: map[string]bool{"900": true},

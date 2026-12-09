@@ -174,10 +174,10 @@ func (e *Engine) selectSessionModel(key, model string) (string, error) {
 
 // ---- #2075: a model picked for one handed-off task ----
 //
-// ws-handoff --model queues an ordinary switch on the workspace session (applied before its next
+// th give --model queues an ordinary switch on the workspace session (applied before its next
 // turn, like `model set`) and remembers the selection the session had before. When the workspace
 // is given back (ResetTeamWorkspaceSessions) that selection comes back, so the next task there
-// starts on the workspace's usual model again. A later pick for the same task (ws-forward
+// starts on the workspace's usual model again. A later pick for the same task (th again
 // --model) keeps the first remembered selection.
 
 // QueueHandoffModelSwitch is QueueModelSwitch for a handed-off task on workspace session key. The
@@ -188,7 +188,7 @@ func (e *Engine) QueueHandoffModelSwitch(ctx context.Context, key, model, effort
 }
 
 // QueueHandoffModelSwitchBehindTurn is QueueHandoffModelSwitch for a caller whose wake-up turn runs
-// after the turn now running (ws-handoff: its timer wake never injects into a running turn, it waits
+// after the turn now running (th give: its timer wake never injects into a running turn, it waits
 // for the lock and starts its own fresh turn, which applies the queued switch). #2410: refusing
 // there sent "叫醒失败" for a task whose workspace was still finishing its parked turn (12-05 23:19,
 // #2407), though the wake would have run on the right model right after.

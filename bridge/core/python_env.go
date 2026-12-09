@@ -146,7 +146,7 @@ var ErrPythonPending = errors.New("Python 3.12+ is still downloading in the back
 // (its own uv: PATH, else <dataDir>/tools/uv when that exists). ErrPythonPending when only a download
 // would give one.
 func ProductPythonReady(dataDir string) (string, error) {
-	if p := pathPython312(); p != "" {
+	if linkedProductPython(dataDir) != "" || pathPython312() != "" {
 		return ProductPython(dataDir)
 	}
 	productPythonMu.Lock()
@@ -183,6 +183,13 @@ func lastProductPython() string {
 }
 
 func resolveProductPython(dataDir string) (string, error) {
+	// The interpreter the shared link already points at wins while it still runs and is ≥3.12: the venvs
+	// built on <dataDir>/tools/bin/python3 are tied to that minor version. Without this, a start with a
+	// shorter PATH (the app opened from Finder / a "Quit & Reopen" by System Settings gets /usr/bin:/bin:…)
+	// found no python3.12, let uv fetch the newest and moved the link to 3.14 — every such venv broke (#2539).
+	if p := linkedProductPython(dataDir); p != "" {
+		return p, nil
+	}
 	if p := pathPython312(); p != "" {
 		return p, nil
 	}
@@ -202,6 +209,22 @@ func resolveProductPython(dataDir string) (string, error) {
 		return "", err
 	}
 	return p, nil
+}
+
+// linkedProductPython: the target of <dataDir>/tools/bin/python3 when it still runs and is ≥3.12, else "".
+// Windows keeps no link.
+func linkedProductPython(dataDir string) string {
+	if runtime.GOOS == "windows" || dataDir == "" {
+		return ""
+	}
+	cur, err := os.Readlink(filepath.Join(AgentToolsDir(dataDir), "bin", "python3"))
+	if err != nil || !filepath.IsAbs(cur) || isPythonStub(cur) {
+		return ""
+	}
+	if _, err := os.Stat(cur); err != nil || !python312(cur) {
+		return ""
+	}
+	return cur
 }
 
 // pathPython312 is the first Python ≥3.12 on PATH ("" = none). Swappable in tests.

@@ -24,7 +24,7 @@ import (
 // outside. It skips the intent check (it cannot test what it cannot get), is held for the lead and posted like
 // any report, and then, instead of 「已交回待验收」, the board item is paused as 「等外部：…」 with wait_until
 // (board.py wait): the workspace is freed, the guard timer is dropped, and nothing watches it. When
-// wait_until comes, the watch loop hands it to a free workspace again (ws-handoff --resume), which first checks
+// wait_until comes, the watch loop hands it to a free workspace again (th again), which first checks
 // whether the condition is met.
 
 const (
@@ -34,19 +34,20 @@ const (
 	// soon (#2486: 12-07 18:19 #2502, woken by the restart it waited for, failed once and slept on).
 	waitExternalQuickGap   = time.Minute
 	waitExternalQuickTries = 3
-	// waitExternalConfigExit: ws-handoff's exit code for a failure retrying cannot fix (EXIT_CONFIG).
-	waitExternalConfigExit = 3
+	// thExitConfig: th's exit code for a failure retrying cannot fix (contrib/lead/th EXIT_CONFIG).
+	thExitConfig = 3
 )
 
-// waitExternalConfigWhy: the line of ws-handoff's output that says what is misconfigured, for the board.
+// waitExternalConfigWhy: what is misconfigured, for the board. A failed th ends its output with
+// 「th: <why>」 (contrib/lead/th); earlier lines of that form are notes.
 func waitExternalConfigWhy(out string) string {
+	why := "配置错，再试也一样"
 	for _, l := range strings.Split(out, "\n") {
-		l = strings.TrimSpace(l)
-		if strings.Contains(l, "不能用") || strings.Contains(l, "没切成") {
-			return shortLabel(strings.TrimPrefix(l, "ws-handoff: "), 150)
+		if w, ok := strings.CutPrefix(strings.TrimSpace(l), "th: "); ok {
+			why = shortLabel(w, 150)
 		}
 	}
-	return "配置错，再试也一样"
+	return why
 }
 
 // waitingExternal: the board item is paused waiting on something outside (board.py wait).
@@ -120,7 +121,7 @@ func chatConnecting(e *Engine, chat string) bool {
 }
 
 // retryWaitingExternal hands every 「等外部」 item whose wait_until has come back to a free workspace
-// (ws-handoff --resume, the same path an answered [ask] takes). One lead engine per board directory does it.
+// (th again, the same path an answered [ask] takes). One lead engine per board directory does it.
 func (w *handoffWatch) retryWaitingExternal(now time.Time) {
 	if w.engines == nil {
 		return
@@ -143,7 +144,7 @@ func (w *handoffWatch) retryWaitingExternal(now time.Time) {
 				continue
 			}
 			// #1786: the project is cooling down after quota exhaustion — every workspace claim would fail the
-			// same way, and ws-handoff used to create a new workspace each time (11-18: 工作区12–37, one per
+			// same way, and the hand-back used to create a new workspace each time (11-18: 工作区12–37, one per
 			// ten minutes). Skip this round; the item stays due and is tried once the cooldown is over.
 			if until := e.quotaCoolingFor(e.admissionQuotaScope(e.agent, it.Chat)); !until.IsZero() {
 				coolingSkipLog(e.team.dir, it.ID, until)
@@ -197,10 +198,10 @@ func (e *Engine) resumeWaitingExternal(it teamTaskBoardItem) {
 			note += "\n" + prNewsNote(it.PRNews)
 		}
 	}
-	out, err := e.runLeadScript(it.Chat, "ws-handoff", "--resume", strconv.Itoa(it.ID), note)
+	out, err := e.runLeadScript(it.Chat, "th", "again", strconv.Itoa(it.ID), note)
 	if err != nil {
 		var ee *exec.ExitError
-		if errors.As(err, &ee) && ee.ExitCode() == waitExternalConfigExit {
+		if errors.As(err, &ee) && ee.ExitCode() == thExitConfig {
 			// #1972: a config failure (the recorded model is not in the list, or will not switch) fails the
 			// same way every ten minutes (11-24: 210 failed retries, all 「模型 保持现状 没切成」). Stop the
 			// retries once; the item stays paused and the chat hears ② once (team_chat_state.go).

@@ -155,7 +155,7 @@ class WorkflowCLIs(unittest.TestCase):
         path = self.root / "gemini.jsonl"
         user = {"id": "u", "type": "user", "content": [{"text": "implement it"}]}
         message = {"id": "m", "type": "gemini", "content": ""}
-        call = {"id": "c", "name": "run_shell_command", "args": {"command": "ws-handoff notes/task.md task"}}
+        call = {"id": "c", "name": "run_shell_command", "args": {"command": "th give --notes notes/task.md task"}}
         path.write_text("\n".join(json.dumps(d) for d in [
             {"$set": {"messages": [user]}}, message, dict(message, toolCalls=[call])]) + "\n")
         converted = run.gemini_transcript({"gemini_transcript_path": str(path),
@@ -166,7 +166,7 @@ class WorkflowCLIs(unittest.TestCase):
                  if isinstance(part, dict) and part.get("type") == "tool_use"]
         self.assertEqual(len(tools), 1)
         self.assertEqual(tools[0]["name"], "Bash")
-        self.assertIn("ws-handoff", tools[0]["input"]["command"])
+        self.assertIn("th give", tools[0]["input"]["command"])
 
     def test_map_prefix_preserves_review_dispatch(self):
         prompt = f"【代码地图】先读 {self.map}\n【审稿】检查「这是一段用户原话」"

@@ -906,7 +906,8 @@ def deliver_check(payload, dsh_log):
     target = os.path.join(HERE, "deliver-check.py")
     cmd = str((payload.get("tool_input") or {}).get("command") or "")
     sending = "bothouse" in cmd and "send" in cmd
-    accepting = "ws-pass" in cmd or ("board" in cmd and "done" in cmd)  # 验收放行前看过截图（#1617）
+    # 验收放行前看过截图（#1617）：th ok / board done
+    accepting = ("board" in cmd and "done" in cmd) or bool(re.search(r"\bth\b", cmd) and "ok" in cmd)
     replying = payload.get("hook_event_name") == "Stop"  # 聊天回复正文（#1907）
     if not os.path.isfile(target) or not (sending or accepting or replying):
         return None

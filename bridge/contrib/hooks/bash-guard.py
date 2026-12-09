@@ -15,7 +15,8 @@
    perl/python 里的 while … sleep 循环同样拦。
    DSH：载荷带 dsh_busy（本会话还有子 agent/后台任务在跑）时 job_output wait=true 也拦；DSH 的前台 sleep 一律拦。
 9. 仅 DSH，聊天频道主会话（不在工作区、不是子 agent、不是外出或定时轮）：真人派来的这一轮已执行 CHAT_STEPS_MAX 步工具，
-   还没跑过 ws-handoff / ws-up / bothouse send|progress|task，再来只读查询就拦：先在群里回一句，大活写交接交工作区或 @ 队友。
+   还没跑过 th give|again|say|no、bothouse send|progress|task，再来只读查询就拦：
+   先在群里回一句，大活写任务文件交工作区或 @ 队友。
    出处：用户 2026-11-05 看隔壁 DSH 主角色接三项需求后闷头翻 9 分钟不回话（「他妈现在搞7分钟」「出现什么问题你就去修它…变成我们的产品能力」）。
 8. 仅 DSH 提速（本轮的工具调用来自 dsh-cc-compat.py 加的 dsh_turn）：同一轮第二次轮询同一对象拦；
    一串只读查询里第 4 个「一步只跑一条只读查询」的步拦（合并过的步放行），本轮重复的只读命令拦；
@@ -25,7 +26,7 @@
 13. 团队聊天频道不发测试：命令要往名单里的频道发东西就拦。名单 <钩子目录>/team-chat-channels.txt（或 HOOK_TEAM_CHANNELS），没有就不查。
 14. 合并前真实入口验证：gh pr merge、GitCode 合并类接口先问 merge-gate guard；没装 merge-gate 不查。
 16. 聊天频道收工具（#2386）：本频道已有工作区在做的活时，聊天频道主会话起后台长命令（run_in_background、bgrun）就拦，
-   提示 ws-forward 转那件活或 ws-handoff 交新活；判定和开子 agent 那半在 dispatch-review-guard.check_ws_gate。
+   提示 th say 转那件活或 th give 交新活；判定和开子 agent 那半在 dispatch-review-guard.check_ws_gate。
 15. 不拦只改：测试命令输出接 | tail/head/cut/sed/tee 时自动加 set -o pipefail；接 grep 的只提示。
 6 补：for … sleep … break … done、caffeinate -w 也算前台干等；perl alarm 包着的命令照里面的命令查。
 """
@@ -94,9 +95,6 @@ def deny(reason):
 
 TIMEOUT = re.compile(r"(^|[\s;&|(])(g?timeout\s|perl\s+-e\s+['\"]alarm)")
 TAILPIPE = re.compile(r"\|\s*(tail|head)\b")
-
-# ws-forward 里表示「改方向」的说法：纠正、叫停、改做法、用户嫌不对
-FWD_CHANGE = re.compile(r"纠正|改方向|方向不符|不符合|跑偏|跑完(就|再)|停掉|停下|叫停|别再|不再|改法|改成|改用|换成|一坨屎")
 
 def check_background(cmd):
     if "# long-running-ok" in cmd:
@@ -286,9 +284,12 @@ NEUTRAL_PROGS = {"cd", "echo", "printf", "true", "false", ":", "export", "unset"
                  "done", "fi", "esac", "}", "{"}
 CHAT_STEPS_MAX = 8  # 隔壁实录：串行双查询每步约 12 秒，8 步约 1.5–2 分钟；规矩「预计超过 10 分钟交工作区」
 # 跑过这些就算已回话或已交出：交工作区、工作区推进度、发群消息/进度卡、派任务
-CHAT_HANDED = re.compile(r"(?:^|[\s/;&|(])(?:ws-handoff|ws-up|ws-forward)\b|\bbothouse\s+(?:send|progress|task)\b")
+# th：give 交新活、again 把停下或收口的活重新交出、no 打回返工（也是重新交出）、say 给在做的活转话。
+# th ok / back / ask 不算（放行不是交出；后两个只在工作区里跑，规则 9、16 本就不管工作区）。
+CHAT_HANDED = re.compile(r"(?:^|[\s/;&|(])th['\"]?\s+(?:give|again|say|no)\b"
+                         r"|\bbothouse\s+(?:send|progress|task)\b")
 CHAT_MSG = ("这是聊天频道，真人派来的这一轮你已经跑了 {n} 步工具，群里还没听到一句话。按团队规矩："
-            "预计超过 10 分钟或要改代码、跑命令的活，现在就写交接（用户原话、总目标、范围）跑 `ws-handoff <交接文件> \"<任务>\"` 交工作区，"
+            "预计超过 10 分钟或要改代码、跑命令的活，现在就写任务文件（两节标题：用户原话、验收标准）跑 `th give --notes <任务文件> --short <活名> \"<一句话任务>\"` 交工作区，"
             "或 @ 合适的队友派出去，然后结束本轮、在群里一句话说清派给了谁；小活就别再查了，直接回答。"
             "（规则 9；用户 2026-11-05「他妈现在搞7分钟」）")
 RO_TOOLS = {"read", "grep", "glob"}  # DSH 自己的只读工具：一步只调它一个也算单步查询
@@ -739,11 +740,6 @@ def main():
         if sys.platform == "darwin" and "# tcc-ok" not in cmd and t[:2] == ["go", "build"] and re.search(r"-o\s+\S*bothouse", seg):
             deny("不要直接 go build -o 覆盖正在用的 bothouse：macOS 上签名会变回 ad-hoc，TCC 授权失效。"
                  "编到别的路径，再用原来的证书 codesign 后替换；确实要覆盖就在命令末尾加 `# tcc-ok`。")
-        if any(x.endswith("ws-forward") for x in t[:1]) and "--interrupt" not in t and "# queue-ok" not in cmd \
-                and FWD_CHANGE.search(seg):
-            deny("这条 ws-forward 是在改工作区的方向（纠正、叫停、改做法），却没加 --interrupt：话会排到工作区这一轮跑完才到，"
-                 "错的那部分会接着跑完。改方向一律加 --interrupt 当场插进去，也不要写「跑完再停」。"
-                 "确实只是补充信息、不改做法，就在命令末尾加 `# queue-ok`。\n被拦的片段：" + seg.strip()[:200])
     direct_ok = not PROXY_URL or "# direct-ok" in cmd or PROXY.search(cmd)
     for seg in ([] if direct_ok else segments(cmd)):
         if not is_download(seg):

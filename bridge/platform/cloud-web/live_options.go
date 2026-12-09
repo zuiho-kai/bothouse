@@ -9,10 +9,23 @@ import (
 var (
 	_ core.OptionsReloader  = (*Platform)(nil)
 	_ core.AllowFromUpdater = (*Platform)(nil)
+	_ core.TeamLeadFollower = (*Platform)(nil)
 )
 
-// lead returns team_lead_bot; ReloadOptions may change it while running.
+// lead is the mention id of the team's current primary role (core currentLeadID; team_lead_bot
+// before the engine started this platform).
 func (p *Platform) lead() string {
+	if p.currentLead != nil {
+		return p.currentLead()
+	}
+	return p.ConfiguredLeadID()
+}
+
+// SetCurrentLead implements core.TeamLeadFollower; called before Start.
+func (p *Platform) SetCurrentLead(id func() string) { p.currentLead = id }
+
+// ConfiguredLeadID is team_lead_bot; ReloadOptions may change it while running.
+func (p *Platform) ConfiguredLeadID() string {
 	return core.ReadLiveString(&p.liveMu, &p.teamLead)
 }
 
@@ -31,14 +44,6 @@ func (p *Platform) replyAll() bool {
 	p.liveMu.RLock()
 	defer p.liveMu.RUnlock()
 	return p.groupReplyAll
-}
-
-func copyOpts(opts map[string]any) map[string]any {
-	out := make(map[string]any, len(opts))
-	for k, v := range opts {
-		out[k] = v
-	}
-	return out
 }
 
 // ReloadOptions applies the options from config.toml that a running cloud_web bot takes without

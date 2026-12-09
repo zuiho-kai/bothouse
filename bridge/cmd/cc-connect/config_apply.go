@@ -121,8 +121,10 @@ func checkCandidateConfig(path, live string, all bool, timeout time.Duration) er
 	probed, failed := len(todo), []string{}
 	for i, proj := range todo {
 		if errs[i] != nil {
-			fmt.Printf("probe %s (%s): FAIL: %v\n", proj.Name, proj.Agent.Type, errs[i])
-			failed = append(failed, proj.Name+": "+errs[i].Error())
+			// one line per role: callers grep this output by line
+			msg := strings.Join(strings.Fields(errs[i].Error()), " ")
+			fmt.Printf("probe %s (%s): FAIL: %s\n", proj.Name, proj.Agent.Type, msg)
+			failed = append(failed, proj.Name+": "+msg)
 			continue
 		}
 		fmt.Printf("probe %s (%s): ok\n", proj.Name, proj.Agent.Type)
@@ -139,14 +141,15 @@ func checkCandidateConfig(path, live string, all bool, timeout time.Duration) er
 }
 
 // sameAgentSettings: proj's agent block and run-as settings equal those of the same-named project in cur.
+// A block that does not encode (TOML allows inf and nan, JSON does not) is not known to be the same.
 func sameAgentSettings(cur *config.Config, proj config.ProjectConfig) bool {
 	for _, p := range cur.Projects {
 		if p.Name != proj.Name {
 			continue
 		}
-		a, _ := json.Marshal([]any{p.Agent, p.RunAsUser, p.RunAsEnv})
-		b, _ := json.Marshal([]any{proj.Agent, proj.RunAsUser, proj.RunAsEnv})
-		return string(a) == string(b)
+		a, errA := json.Marshal([]any{p.Agent, p.RunAsUser, p.RunAsEnv})
+		b, errB := json.Marshal([]any{proj.Agent, proj.RunAsUser, proj.RunAsEnv})
+		return errA == nil && errB == nil && string(a) == string(b)
 	}
 	return false
 }

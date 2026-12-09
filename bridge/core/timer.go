@@ -30,10 +30,10 @@ type TimerJob struct {
 	// InjectIfBusy: when the target session is mid-turn, write the prompt into that turn
 	// instead of queuing a new one after it. Falls back to queuing when injection fails.
 	InjectIfBusy bool `json:"inject_if_busy,omitempty"`
-	// Handoff: the job wakes a workspace for a handed-over task (ws-handoff). Its turn is
+	// Handoff: the job wakes a workspace for a handed-over task (th give). Its turn is
 	// work, not a routine timer, so it runs as user "handoff" and gets the automatic card.
 	Handoff bool `json:"handoff,omitempty"`
-	// Forward: a one-shot notice the lead forwards into a workspace (ws-forward: the user's
+	// Forward: a one-shot notice the lead forwards into a workspace (th say: the user's
 	// new words for work already handed over). It is a delivery, not a status poll, so the
 	// anti-spin guard lets it through (anti_spin.go); unlike Handoff it changes nothing about
 	// the turn's user, card or inject-if-busy behaviour, so --interrupt still folds in.
@@ -113,7 +113,7 @@ func validateTimerJob(j *TimerJob) error {
 		return fmt.Errorf("prompt and exec are mutually exclusive")
 	}
 	mode := NormalizeCronSessionMode(j.SessionMode)
-	if mode != "" && mode != "new_per_run" {
+	if mode != "" && mode != "reuse" && mode != "new_per_run" {
 		return fmt.Errorf("invalid session_mode %q (want reuse, new_per_run, or new-per-run)", j.SessionMode)
 	}
 	if j.Mode != "" {
@@ -448,6 +448,7 @@ type TimerScheduler struct {
 	timers             map[string]*time.Timer // job ID → active timer
 	callbacks          sync.WaitGroup         // scheduled callbacks, including in-flight store writers
 	stopped            bool
+	retiring           bool // stopped by Retire: the running turns go on in this process
 	pruneStarted       bool
 	pruneInterval      time.Duration
 	stopCh             chan struct{}
@@ -644,6 +645,34 @@ func (ts *TimerScheduler) taskReviewKeeper() func(*TimerJob) bool {
 	}
 }
 
+// Retire stops the scheduler of a process that hands over and only finishes its turns (#2481). A
+// job whose turn runs here is done with; left pending, the next process ran it a second time (#2521).
+func (ts *TimerScheduler) Retire() {
+	ts.mu.Lock()
+	ts.retiring = true
+	ts.mu.Unlock()
+	ts.Stop()
+}
+
+// leaveRunning: the scheduler stopped while the job runs. In a retiring process a job whose turn is
+// in the journal counts as fired: the turn goes on there, and a crash resumes it from the journal.
+func (ts *TimerScheduler) leaveRunning(e *Engine, jobID string) {
+	ts.mu.RLock()
+	retiring := ts.retiring
+	ts.mu.RUnlock()
+	j := e.turnJournalStore()
+	if !retiring || j == nil {
+		return
+	}
+	for _, en := range j.List() {
+		if en.TimerJobID == jobID && !en.Held {
+			ts.store.MarkFired(jobID, nil)
+			slog.Info("timer: job left to its running turn", "id", jobID)
+			return
+		}
+	}
+}
+
 func (ts *TimerScheduler) Stop() {
 	ts.mu.Lock()
 	if !ts.stopped {
@@ -791,6 +820,8 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 			slog.Info("timer: delaying job until provider cooldown ends", "id", jobID, "project", job.Project, "delay", wait)
 			if job.Handoff {
 				noteHandoffQuotaHeld(engine, job.SessionKey, time.Now(), wait)
+			} else {
+				notifyCooldownSkip(engine, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
 			}
 			ts.scheduleAt(job, wait)
 			return
@@ -805,6 +836,12 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 	}
 
 	if ts.holdForUser(engine, job) || ts.holdGuardWhileWorking(engine, job) {
+		return
+	}
+	if step, reason := goalWakeSuperseded(engine, job); reason != "" {
+		goal := job.ReplyBoard
+		slog.Info("timer: goal step wake skipped", "id", jobID, "goal", goal, "step", step, "reason", reason)
+		ts.store.MarkFired(jobID, fmt.Errorf("goal #%d wake skipped: %s (step #%d)", goal, reason, step))
 		return
 	}
 	if !ts.deliverToTask(engine, job) {
@@ -826,7 +863,8 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		select {
 		case err = <-done:
 		case <-ts.stopCh:
-			return // leave the interrupted job pending; Engine.Stop owns its turn
+			ts.leaveRunning(engine, jobID)
+			return // otherwise leave the interrupted job pending; Engine.Stop owns its turn
 		case <-time.After(timeout):
 			err = fmt.Errorf("job timed out after %v", timeout)
 			engine.StopScheduledTurn(job.ID)
@@ -835,6 +873,7 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		select {
 		case err = <-done:
 		case <-ts.stopCh:
+			ts.leaveRunning(engine, jobID)
 			return
 		}
 	}

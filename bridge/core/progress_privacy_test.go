@@ -222,11 +222,11 @@ func TestProcessInteractiveEvents_CardNarrationStaysOutOfChat(t *testing.T) {
 			// ACP streams EventText chunks and finishes with empty EventResult{Done: true}.
 			go func() {
 				as.events <- Event{Type: EventText, Content: "三份交接写好，现在逐个交进工作区。"}
-				as.events <- Event{Type: EventToolUse, ToolName: "bash", ToolInput: "ws-handoff 1"}
+				as.events <- Event{Type: EventToolUse, ToolName: "bash", ToolInput: "th give 1"}
 				as.events <- Event{Type: EventToolResult, ToolName: "bash", Content: "ok"}
 				as.events <- Event{Type: EventText, Content: "第一件交出去了，继续第二件。"}
 				as.events <- Event{Type: EventThinking, Content: "PRIVATE_THOUGHT_STEP"}
-				as.events <- Event{Type: EventToolUse, ToolName: "bash", ToolInput: "ws-handoff 2"}
+				as.events <- Event{Type: EventToolUse, ToolName: "bash", ToolInput: "th give 2"}
 				as.events <- Event{Type: EventToolResult, ToolName: "bash", Content: "ok"}
 				as.events <- Event{Type: EventText, Content: "【接】三件都交进工作区了。"}
 				as.events <- Event{Type: EventResult, Done: true}

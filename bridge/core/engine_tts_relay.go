@@ -265,7 +265,7 @@ func (e *Engine) handleTrackedRelay(ctx context.Context, fromProject, sourceSess
 	if c := e.lifePageBlock(); c != "" {
 		content = c + "\n\n" + content
 	}
-	if c := e.turnContext(session, relaySessionKey, relayGateQuery(message), ""); c != "" {
+	if c := e.turnContext(session, relaySessionKey, relayGateQuery(message), "", "relay"); c != "" {
 		content = c + "\n\n" + content
 	}
 	prompt := e.withAgentInstructions(content, "", true, session, agent)

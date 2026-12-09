@@ -92,7 +92,7 @@ func (e *Engine) runTeamBoard(gen uint64) {
 		}
 	}
 	cardTries := 0 // retireBoardPyCards runs on the first ticks until done (platforms may still be connecting)
-	// The task board file changes on ws-handoff, [report], [ask] and board update/pause/done: the
+	// The task board file changes on th give, [report], [ask] and board update/pause/done: the
 	// boards follow within teamBoardFileCheck instead of the next teamBoardInterval tick (user,
 	// 2026-10-30 approved plan: 表的刷新改成事件驱动).
 	fileTick := time.NewTicker(teamBoardFileCheck)
@@ -318,6 +318,7 @@ func (e *Engine) updateTeamBoards(files []teamFile, boards map[string]*boardChat
 	// Only open items: no 今天做完 block (user, 2026-10-28: 「完成的也没必要显示」).
 	var items []teamTaskBoardItem
 	now := time.Now()
+	iso := e.loadChannelIsolator()
 	if e.team != nil {
 		place := e.teamTaskBoardPlacer()
 		items = e.dropGoneTeamTaskBoard(placeTeamTaskBoard(place, readTeamTaskBoard(e.team.dir)))
@@ -388,15 +389,15 @@ func (e *Engine) updateTeamBoards(files []teamFile, boards map[string]*boardChat
 		index, indexLive := renderTeamTaskIndex(files, chat, e.i18n.CurrentLang())
 		if kind == teamBoardFull {
 			content = withTeamTaskBoard(index, func(budget int) string {
-				return renderWorkspaceTaskBoardFit(items, chat, now, budget)
+				return renderWorkspaceTaskBoardFitFor(items, chat, e.name, iso, now, budget)
 			})
 			live = live || indexLive
 		} else {
-			body := renderTeamTaskTable(items, links, chat, now)
+			body := renderTeamTaskTableFor(items, links, chat, e.name, iso, now, true)
 			if runeLen(teamTaskTableHeader(now)+"\n"+body) > backfillMaxMsgRunes {
 				// A waiting question too long for one post: name it on its row and leave the whole
 				// text to its post (the row links there) instead of cutting it by lines below.
-				body = renderTeamTaskTableAsks(items, links, chat, now, false)
+				body = renderTeamTaskTableFor(items, links, chat, e.name, iso, now, false)
 			}
 			if body == "" {
 				body = "现在没有在做或等你看的"

@@ -724,10 +724,19 @@ func TestCronScheduler_UsesNewSession_GlobalDefault(t *testing.T) {
 		t.Error("global new_per_run + job empty: expected UsesNewSession=true")
 	}
 
-	// Test 2: per-job "reuse" overrides global "new_per_run"
-	job.SessionMode = "reuse"
-	if cs.UsesNewSession(job) {
-		t.Error("global new_per_run + job reuse: expected UsesNewSession=false")
+	// Test 2: per-job "reuse" overrides global "new_per_run" even after AddJob normalization.
+	reuseJob := &CronJob{
+		ID: "reuse-override", Project: "p", SessionKey: "test:1:1",
+		CronExpr: "0 6 * * *", Prompt: "hi", SessionMode: "reuse",
+	}
+	if err := cs.AddJob(reuseJob); err != nil {
+		t.Fatalf("AddJob(reuse): %v", err)
+	}
+	if reuseJob.SessionMode != "reuse" {
+		t.Errorf("AddJob normalized SessionMode = %q, want reuse", reuseJob.SessionMode)
+	}
+	if cs.UsesNewSession(reuseJob) {
+		t.Error("global new_per_run + AddJob reuse: expected UsesNewSession=false")
 	}
 
 	// Test 3: per-job "new_per_run" overrides global default (reuse)

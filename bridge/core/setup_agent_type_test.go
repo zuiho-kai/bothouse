@@ -17,7 +17,7 @@ func init() {
 			RegisterAgent(s.agentType, stub)
 		}
 	}
-	others := []string{"acp", "devin", "tmux"} // registered by the binary, not detected as a CLI
+	others := []string{"acp", "tmux"} // registered by the binary, not detected as a CLI
 	for t := range memoryFileOfAgent {
 		others = append(others, t)
 	}

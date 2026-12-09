@@ -41,3 +41,18 @@ func TestWorkspaceRulesCarryDispatchMode(t *testing.T) {
 		}
 	}
 }
+
+// #2643: a member dispatches in a chat channel as in a workspace (user 12-10「副手照样派」), and a
+// workspace returns as soon as every criterion is met (#2629 kept adding unasked work for 1.5 hours).
+func TestDutyLayersLetMembersDispatchAndReturnWhenMet(t *testing.T) {
+	for name, body := range map[string]string{"member": team.MemberDutyBody, "member-workspace": team.MemberWorkspaceDutyBody, "lead-workspace": team.LeadWorkspaceDutyBody} {
+		if strings.Contains(body, "不给队友派活") {
+			t.Fatalf("%s still says 不给队友派活:\n%s", name, body)
+		}
+	}
+	for name, body := range map[string]string{"member-workspace": team.MemberWorkspaceDutyBody, "lead-workspace": team.LeadWorkspaceDutyBody} {
+		if !strings.Contains(body, "全部达到就当场跑 th back 交回") {
+			t.Fatalf("%s lacks the return-when-met line:\n%s", name, body)
+		}
+	}
+}

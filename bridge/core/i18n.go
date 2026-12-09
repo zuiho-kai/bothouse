@@ -185,6 +185,7 @@ const (
 	MsgToolAllowFailed           MsgKey = "tool_allow_failed"
 	MsgToolAllowedNew            MsgKey = "tool_allowed_new"
 	MsgError                     MsgKey = "error"
+	MsgPeerHoldNotice            MsgKey = "peer_hold_notice"
 	MsgQuotaExhausted            MsgKey = "quota_exhausted"
 	MsgQuotaExhaustedResets      MsgKey = "quota_exhausted_resets"
 	MsgBackendUnavailable        MsgKey = "backend_unavailable"
@@ -294,6 +295,7 @@ const (
 	MsgCronTriggered          MsgKey = "cron_triggered"
 	MsgCronProjectUnavailable MsgKey = "cron_project_unavailable"
 	MsgCronDelUsage           MsgKey = "cron_del_usage"
+	MsgCronIDUsage            MsgKey = "cron_id_usage"
 	MsgCronDeleted            MsgKey = "cron_deleted"
 	MsgCronNotFound           MsgKey = "cron_not_found"
 	MsgCronEnabled            MsgKey = "cron_enabled"
@@ -1116,20 +1118,20 @@ var messages = map[MsgKey]map[Language]string{
 		LangSpanish:            "Turno interrumpido; revise los resultados antes de reintentar.",
 	},
 	MsgWatchResume: {
-		LangEnglish:            "Continue %s. You have not handed it back yet: either carry on and run ws-up --report <draft file> when it is done, or, if you are blocked or need a decision, run ws-up --ask",
-		LangChinese:            "接着做 %s。你还没交回：要么接着做，做完跑 ws-up --report <草稿文件> 交回；要么卡住了或要人拍板，跑 ws-up --ask",
-		LangTraditionalChinese: "接著做 %s。你還沒交回：要麼接著做，做完跑 ws-up --report <草稿檔> 交回；要麼卡住了或要人拍板，跑 ws-up --ask",
-		LangJapanese:           "%s を続けてください。まだ引き渡されていません。続けて完了したら ws-up --report <下書きファイル> で引き渡すか、行き詰まった・判断が必要な場合は ws-up --ask を実行してください",
-		LangSpanish:            "Continúa %s. Aún no lo has entregado: sigue y, al terminar, ejecuta ws-up --report <borrador>; si estás bloqueado o necesitas una decisión, ejecuta ws-up --ask",
+		LangEnglish:            "Continue %s. You have not handed it back yet: carry on, and when it is done or you are blocked run th back --id <board id> --file <report file> (write what blocks you into the report)",
+		LangChinese:            "接着做 %s。你还没交回：接着做，做完或卡住了都跑 th back --id <任务板编号> --file <交回文件> 交回（卡在哪写进交回）",
+		LangTraditionalChinese: "接著做 %s。你還沒交回：接著做，做完或卡住了都跑 th back --id <任務板編號> --file <交回檔> 交回（卡在哪寫進交回）",
+		LangJapanese:           "%s を続けてください。まだ引き渡されていません。続けて、完了または行き詰まったら th back --id <ボード番号> --file <報告ファイル> で引き渡してください（詰まった点は報告に書く）",
+		LangSpanish:            "Continúa %s. Aún no lo has entregado: sigue y, al terminar o si estás bloqueado, ejecuta th back --id <id del tablero> --file <informe> (escribe en el informe qué te bloquea)",
 	},
 	// Wake for work accepted in a chat channel: hand it to a workspace, do not finish it there.
 	// 来源：2026-11-10 agentm 子区、私聊交不出去后，看门发「接着做…做完再结束本轮」，GPT 就在聊天频道里做完整件审查。
 	MsgWatchChatHandoff: {
-		LangEnglish:            "%s has not been handed off yet. This is a chat channel: hand it to a workspace now with ws-handoff and end the turn; if ws-handoff fails, say in one line what blocks it and ask the user. Do not finish it here",
-		LangChinese:            "%s 还没交出去。这是聊天频道：现在跑 ws-handoff 交工作区，交出就结束本轮；交不出去就一句话说清卡在哪、问用户，不在聊天频道里接着做",
-		LangTraditionalChinese: "%s 還沒交出去。這是聊天頻道：現在跑 ws-handoff 交工作區，交出就結束本輪；交不出去就一句話說清卡在哪、問用戶，不在聊天頻道裡接著做",
-		LangJapanese:           "%s はまだワークスペースに渡されていません。ここはチャットチャンネルです。今すぐ ws-handoff で渡してターンを終えてください。渡せない場合は何が止めているかを一行で伝えてユーザーに確認し、ここで続けないでください",
-		LangSpanish:            "%s aún no se ha entregado. Esto es un canal de chat: entrégalo ahora a un espacio de trabajo con ws-handoff y termina el turno; si ws-handoff falla, di en una línea qué lo bloquea y pregunta al usuario. No lo termines aquí",
+		LangEnglish:            "%s has not been handed off yet. This is a chat channel: hand it to a workspace now with th give (task file: the user's words and the acceptance list) and end the turn; if th give fails, say in one line what blocks it and ask the user. Do not finish it here",
+		LangChinese:            "%s 还没交出去。这是聊天频道：现在写任务文件（用户原话、验收标准）跑 th give 交工作区，交出就结束本轮；交不出去就一句话说清卡在哪、问用户，不在聊天频道里接着做",
+		LangTraditionalChinese: "%s 還沒交出去。這是聊天頻道：現在寫任務檔（用戶原話、驗收標準）跑 th give 交工作區，交出就結束本輪；交不出去就一句話說清卡在哪、問用戶，不在聊天頻道裡接著做",
+		LangJapanese:           "%s はまだワークスペースに渡されていません。ここはチャットチャンネルです。今すぐ th give（タスクファイル：ユーザーの原文と検収基準）で渡してターンを終えてください。渡せない場合は何が止めているかを一行で伝えてユーザーに確認し、ここで続けないでください",
+		LangSpanish:            "%s aún no se ha entregado. Esto es un canal de chat: entrégalo ahora a un espacio de trabajo con th give (archivo de tarea: palabras del usuario y criterios de aceptación) y termina el turno; si th give falla, di en una línea qué lo bloquea y pregunta al usuario. No lo termines aquí",
 	},
 	MsgWatchResumeNotes: {
 		LangEnglish:            "Handoff file: %s (read its last checkpoint first)",
@@ -1305,11 +1307,11 @@ var messages = map[MsgKey]map[Language]string{
 	},
 
 	MsgTaskReviewPrompt: {
-		LangEnglish:            "%s: %s. Handoff: %s. Verify artifacts first. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through ws-handoff --resume %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
-		LangChinese:            "%s：%s。交接：%s。先核对实际产物，再收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 ws-handoff --resume %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
-		LangTraditionalChinese: "%s：%s。交接：%s。先核對產物，再用 board done %[4]d <返工次數> 收口，或 board reject %[4]d <問題> 記錄問題並 ws-handoff --resume %[4]d <問題> 續辦。先核對工作區占用，忙碌時排隊或選空閒區。驗收歸派活人，不交給使用者；交回不等於驗收。",
-		LangJapanese:           "%s：%s。引継ぎ：%s。成果物を検証し、board done %[4]d <修正回数> で承認するか、board reject %[4]d <問題> に記録し ws-handoff --resume %[4]d <問題> で再開してください。空き作業区がなければ待機してください。依頼担当が検収してください。返却は承認ではありません。",
-		LangSpanish:            "%s: %s. Traspaso: %s. Verifica los artefactos y acepta con board done %[4]d <revisiones>, o registra problemas con board reject %[4]d <problemas> y continúa con ws-handoff --resume %[4]d <problemas>. Comprueba la ocupación; usa un espacio libre o la cola. La verificación corresponde al coordinador, no al usuario. Entrega no significa aceptación.",
+		LangEnglish:            "%s: %s. Handoff: %s. Verify artifacts first. Accept with board done %[4]d <rework-count>, or record feedback with board reject %[4]d <feedback> and continue through th again %[4]d <feedback>. Check workspace occupancy; use a free workspace or queue. The dispatcher owns verification, not the user. A returned report is not acceptance.",
+		LangChinese:            "%s：%s。交接：%s。先核对实际产物，再收口（board done %[4]d <返工次数>），或记录问题（board reject %[4]d <问题>）后用 th again %[4]d <问题> 续办。先核对原工作区占用，占用时排队或选空闲区。不得把待核对交给用户，不得把交回当验收。",
+		LangTraditionalChinese: "%s：%s。交接：%s。先核對產物，再用 board done %[4]d <返工次數> 收口，或 board reject %[4]d <問題> 記錄問題並 th again %[4]d <問題> 續辦。先核對工作區占用，忙碌時排隊或選空閒區。驗收歸派活人，不交給使用者；交回不等於驗收。",
+		LangJapanese:           "%s：%s。引継ぎ：%s。成果物を検証し、board done %[4]d <修正回数> で承認するか、board reject %[4]d <問題> に記録し th again %[4]d <問題> で再開してください。空き作業区がなければ待機してください。依頼担当が検収してください。返却は承認ではありません。",
+		LangSpanish:            "%s: %s. Traspaso: %s. Verifica los artefactos y acepta con board done %[4]d <revisiones>, o registra problemas con board reject %[4]d <problemas> y continúa con th again %[4]d <problemas>. Comprueba la ocupación; usa un espacio libre o la cola. La verificación corresponde al coordinador, no al usuario. Entrega no significa aceptación.",
 	},
 
 	MsgWatchCantDoEscalate: {
@@ -1571,6 +1573,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "❌ 錯誤: %v",
 		LangJapanese:           "❌ エラー: %v",
 		LangSpanish:            "❌ Error: %v",
+	},
+	MsgPeerHoldNotice: {
+		LangEnglish:            "⏳ The previous turn in this chat is still running in the old process (%s so far). Your new message is queued behind it. Send /stop to stop that turn.",
+		LangChinese:            "⏳ 这个会话的上一轮还在旧进程里跑（已 %s），你的新消息在排队。可以发 /stop 停掉上一轮。",
+		LangTraditionalChinese: "⏳ 這個會話的上一輪還在舊進程裡跑（已 %s），你的新訊息在排隊。可以發 /stop 停掉上一輪。",
+		LangJapanese:           "⏳ このチャットの前のターンが旧プロセスでまだ実行中です（%s 経過）。新しいメッセージは待機中です。/stop で前のターンを止められます。",
+		LangSpanish:            "⏳ El turno anterior de este chat sigue ejecutándose en el proceso antiguo (%s). Tu mensaje nuevo está en cola. Envía /stop para detenerlo.",
 	},
 	MsgQuotaExhausted: {
 		LangEnglish:            "⚠️ %s has run out of quota",
@@ -2736,6 +2745,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "用法：/cron del <id>",
 		LangJapanese:           "使い方: /cron del <id>",
 		LangSpanish:            "Uso: /cron del <id>",
+	},
+	MsgCronIDUsage: {
+		LangEnglish:            "Usage: /cron %s <id>",
+		LangChinese:            "用法：/cron %s <id>",
+		LangTraditionalChinese: "用法：/cron %s <id>",
+		LangJapanese:           "使い方: /cron %s <id>",
+		LangSpanish:            "Uso: /cron %s <id>",
 	},
 	MsgCronDeleted: {
 		LangEnglish:            "✅ Cron job `%s` deleted.",
@@ -5194,3 +5210,17 @@ func (i *I18n) Tf(key MsgKey, args ...interface{}) string {
 // MsgReplyFooterQuotaRemaining renders "<window> <n>% left" for the first
 // quota window in the reply footer (see formatReplyFooterUsage).
 const MsgReplyFooterQuotaRemaining MsgKey = "reply_footer_quota_remaining"
+
+// MsgHandoffNotePrompt asks a context near its size limit to leave a handoff note (handoff_note.go).
+// Args: the command, the per-field limit.
+const MsgHandoffNotePrompt MsgKey = "handoff_note_prompt"
+
+func init() {
+	messages[MsgHandoffNotePrompt] = map[Language]string{
+		LangChinese:            "（桥的提示：这个会话的上下文快到上限了，过几轮会换新会话。在下一个合适的断点（一步做完、还没开始下一步时），跑一次 `%[1]s --done \"做完了什么\" --next \"下一步做什么\" --branch \"worktree 或分支\" --commits \"相关提交\" --gotchas \"踩过的坑、别再试的路\"` 给新会话留交接留言，每栏最多 %[2]d 字，没有的栏不填。新会话第一轮会原样看到它；不留也行，不会有别人替你写。这条只提示一次，不用回复它。）",
+		LangTraditionalChinese: "（橋的提示：這個會話的上下文快到上限了，過幾輪會換新會話。在下一個合適的斷點（一步做完、還沒開始下一步時），跑一次 `%[1]s --done \"做完了什麼\" --next \"下一步做什麼\" --branch \"worktree 或分支\" --commits \"相關提交\" --gotchas \"踩過的坑、別再試的路\"` 給新會話留交接留言，每欄最多 %[2]d 字，沒有的欄不填。新會話第一輪會原樣看到它；不留也行，不會有別人替你寫。這條只提示一次，不用回覆它。）",
+		LangEnglish:            "(Bridge note: this session's context is close to its limit; a fresh session will replace it within a few turns. At the next good stopping point (one step finished, the next not started), run `%[1]s --done \"what is done\" --next \"what to do next\" --branch \"worktree or branch\" --commits \"related commits\" --gotchas \"traps hit, paths not to retry\"` once to leave a handoff note for the new session, at most %[2]d characters per field; leave out fields with nothing to say. The new session's first turn shows it word for word; if you leave none, nobody writes one for you. This is said once; do not reply to it.)",
+		LangJapanese:           "（ブリッジからの通知：このセッションのコンテキストが上限に近づいています。数ターン以内に新しいセッションに切り替わります。次の区切り（一つの作業が終わり、次をまだ始めていないとき）で `%[1]s --done \"済んだこと\" --next \"次にやること\" --branch \"worktree またはブランチ\" --commits \"関連コミット\" --gotchas \"ハマった点・再挑戦しない方法\"` を一度実行し、新しいセッションへの引き継ぎメモを残してください。各欄 %[2]d 文字まで、書くことのない欄は省略。新しいセッションの最初のターンにそのまま渡されます。残さなくても構いませんが、代わりに書く者はいません。この通知は一度だけです。返信は不要です。）",
+		LangSpanish:            "(Aviso del puente: el contexto de esta sesión está cerca de su límite; una sesión nueva la reemplazará en pocos turnos. En el próximo buen punto de parada (un paso terminado, el siguiente sin empezar), ejecuta una vez `%[1]s --done \"lo hecho\" --next \"lo siguiente\" --branch \"worktree o rama\" --commits \"commits relacionados\" --gotchas \"trampas encontradas, caminos que no repetir\"` para dejar una nota de traspaso a la sesión nueva, como máximo %[2]d caracteres por campo; omite los campos sin contenido. El primer turno de la sesión nueva la verá tal cual; si no dejas ninguna, nadie la escribe por ti. Este aviso sale una sola vez; no respondas a él.)",
+	}
+}

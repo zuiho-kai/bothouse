@@ -11,7 +11,7 @@ import (
 
 // A task the user stopped (board pause) sends nothing more to the chat channel: the turn that
 // was already running when it was paused ends with an [ask] or [report], which stays in the
-// workspace (user 2026-10-28 「我都说不做了，你还问我」). ws-up --ask's own pause
+// workspace (user 2026-10-28 「我都说不做了，你还问我」). th ask's own pause
 // (「等待用户答复」) and a task still in work forward as before.
 func TestPausedTaskExitNotForwarded(t *testing.T) {
 	for _, c := range []struct {

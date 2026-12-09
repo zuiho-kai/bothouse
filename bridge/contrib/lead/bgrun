@@ -22,6 +22,30 @@ from datadir import data_dir
 import _deadline
 
 
+# Caps for log text put into a wake message; the message names the log path, so the session can read the rest.
+# Keep equal to bgrunTailLineChars / bgrunTailTotalChars in bridge/core/background_run_recovery.go.
+TAIL_LINE_CHARS = 300
+TAIL_TOTAL_CHARS = 3000
+
+
+def _log_tail(run, n):
+    """Last n lines of run/log like `tail -n`, each line cut to TAIL_LINE_CHARS, whole text to TAIL_TOTAL_CHARS."""
+    raw = subprocess.check_output(["tail", "-n", str(n), str(run / "log")], text=True, errors="replace")
+    lines = raw.split("\n")
+    last = lines.pop()  # "" when the log ends with a newline
+    lines = [x + "\n" for x in lines] + ([last] if last else [])
+    lines = [x if len(x.rstrip("\n")) <= TAIL_LINE_CHARS else
+             f"{x.rstrip(chr(10))[:TAIL_LINE_CHARS]}…（本行共 {len(x.rstrip(chr(10)))} 字，已截）" + x[len(x.rstrip(chr(10))):]
+             for x in lines]
+    out, size = [], 0
+    for x in reversed(lines):
+        if size + len(x) > TAIL_TOTAL_CHARS and out:
+            return "（前面略）\n" + "".join(reversed(out))
+        out.append(x)
+        size += len(x)
+    return "".join(reversed(out))
+
+
 def _alive(run):
     """同目录另一条运行还没结束：没写 exit、监督进程还在。"""
     if (run / "exit").exists():
@@ -93,7 +117,7 @@ def wake_session(run, rc):
     blocked = (f"其中{count.text()}，过半，已自动记一条卡点：先查为什么失败，交回时写清原因或「没核」。\n"
                if (run / "failing").exists() else f"{count.text()}。\n")
     # 来源：原 bgrun 叫醒接口保留末尾 15 行。
-    tail = subprocess.check_output(["tail", "-n", "15", str(run / "log")], text=True, errors="replace")
+    tail = _log_tail(run, 15)
     earlier = "".join(f"先结束的：运行号 {o.name}，退出码 {(o / 'exit').read_text().strip()}，日志 {o}/log\n" for o in held)
     message = (f"后台命令结束：运行号 {run.name}，退出码 {rc}（142 是超时）。日志 {run}/log 末尾：\n"
                f"{tail}\n{blocked}{earlier}接着做依赖它的下一步；没有要做的就不用回复。")
@@ -221,7 +245,7 @@ def _wake_blocked(run, count, pid):
     text = _record_blocker(run, count)
     if not text or not (os.environ.get("CC_PROJECT") and session) or os.environ.get("BGRUN_NO_WAKE") == "1":
         return
-    tail = subprocess.check_output(["tail", "-n", "5", str(run / "log")], text=True, errors="replace")
+    tail = _log_tail(run, 5)
     message = (f"后台命令还在跑，但一半以上的输出是失败：运行号 {run.name}，{count.text()}。日志 {run}/log 末尾：\n{tail}\n"
                f"先查为什么失败（限流、服务挂了、没权限还是参数错），不要只换参数再跑一遍绕开；"
                f"没用了就停掉它{f'（kill -TERM -{pid}）' if pid else ''}。已自动记了一条卡点，"
@@ -244,6 +268,7 @@ def _stall_watch(run, stop, pid_of, first):
     best = 0.0  # 此前最快的出量，字节/秒
     interval = first
     fails = FailCount(run)
+    seen = _expect_stamp(run)
     while True:
         # 失败过半照旧边跑边看（#2301），不等检查点
         step = max(1, min(interval, 60))
@@ -251,6 +276,13 @@ def _stall_watch(run, stop, pid_of, first):
         while not stop.is_set() and time.monotonic() < due:
             stop.wait(min(step, max(0.05, due - time.monotonic())))
             _wake_blocked(run, fails.update(), pid_of())
+            # 模型中途改了预计用时（bgrun eta）：从改的这一刻按新时间重新算（用户 12-07「后续可以改」）
+            stamp = _expect_stamp(run)
+            if stamp != seen:
+                seen = stamp
+                first = interval = _first_check(run)
+                last, size_at_last = time.monotonic(), _log_size(run) - own
+                step, due = max(1, min(interval, 60)), last + interval
         if stop.is_set():
             return
         now, size = time.monotonic(), _log_size(run) - own
@@ -279,7 +311,7 @@ def _stall_watch(run, stop, pid_of, first):
         own += len(line.encode())
         if not (os.environ.get("CC_PROJECT") and session) or os.environ.get("BGRUN_NO_WAKE") == "1":
             continue
-        tail = subprocess.check_output(["tail", "-n", "5", str(run / "log")], text=True, errors="replace")
+        tail = _log_tail(run, 5)
         pid = pid_of()
         message = (f"后台命令还在跑，但几乎不出结果了：运行号 {run.name}，已跑 {ran} 分钟"
                    f"{f'（预计：{expect}）' if expect else ''}，{how}。日志 {run}/log 末尾：\n{tail}\n"
@@ -306,6 +338,29 @@ def _wait_other(run, other, deadline, output):
         return 1
     output.write(f"[bgrun] 等的运行 {other.name} 已成功结束，开跑\n")
     return None
+
+
+def _expect_stamp(run):
+    try:
+        return (run / "expect").stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def set_eta(run, mins):
+    """bgrun eta <运行号> <分钟>：改一条在跑命令的预计用时，巡查从现在起按新时间算。"""
+    if not run.is_dir():
+        print(f"bgrun：运行号 {run.name} 不存在（看 bgrun status）", file=sys.stderr)
+        return 2
+    if (run / "exit").exists():
+        print(f"bgrun：{run.name} 已经结束，不用再改", file=sys.stderr)
+        return 2
+    first, basis = _deadline.first_check([], mins)
+    tmp = run / "expect.tmp"
+    tmp.write_text(f"{first}\n{basis}（{time.strftime('%H:%M')} 改）\n")
+    tmp.replace(run / "expect")
+    print(f"{run.name}：下一次检查改在 {first / 60:.1f} 分钟后（{basis}）")
+    return 0
 
 
 def _first_check(run):
@@ -419,10 +474,13 @@ def supervise(run, seconds, ready_fd, command):
     wake_session(run, rc)
 
 
-USAGE = ("用法：bgrun <名字> <超时秒> [--after <运行号>] [--then \"<下一条命令>\"]… <命令…>；bgrun status [运行号]\n"
+USAGE = ("用法：bgrun <名字> <超时秒> [--eta <分钟>] [--after <运行号>] [--then \"<下一条命令>\"]… <命令…>；"
+         "bgrun status [运行号]；bgrun eta <运行号> <分钟>\n"
+         "  --eta：你估这条命令要跑几分钟，第一次检查就定在那时（夹在 3 到 30 分钟）；不写按同类历史用时；"
+         "跑着发现估错了用 bgrun eta <运行号> <分钟> 改\n"
          "  --then：前一步退出码 0 就由程序直接接着跑（不叫醒模型），可写多次，整条链跑完或某步失败才叫醒一次\n"
          "  --after：等那次运行结束且成功再开跑；它失败、超时或已死没写退出码，就不跑并叫醒说明\n"
-         "  --then/--after 要写在命令前面；命令自己也要用这两个词时，在命令前加 -- 隔开")
+         "  --eta/--then/--after 要写在命令前面；命令自己也要用这些词时，在命令前加 -- 隔开")
 
 
 # #2408：测试日志要记测的是哪份代码。#2406 查出最近 200 份交回里 130 份拿 bgrun 日志当测试证据，
@@ -461,6 +519,15 @@ def _git_state(where):
     return {"dir": root, "head": head, "dirty": bool(st.stdout.strip())}
 
 
+def _minutes(text):
+    """分钟数（可带小数），不合法返回 0。"""
+    try:
+        v = float(text)
+    except ValueError:
+        return 0
+    return v if 0 < v < 100000 else 0
+
+
 def main():
     args = sys.argv[1:]
     if args and args[0] == "--supervise":
@@ -493,15 +560,25 @@ def main():
             print(f"{run.name}  {state}  log={run}/log  {(run / 'cmd').read_text()[:80].strip()}"
                   + (f"  预计：{expect}" if expect and state.startswith("在跑") else ""))
         return 0
+    if args and args[0] == "eta":
+        if len(args) != 3 or not _minutes(args[2]):
+            print(USAGE, file=sys.stderr)
+            return 2
+        return set_eta(root / args[1], _minutes(args[2]))
     if len(args) < 3 or not args[1].isascii() or not args[1].isdigit():
         print(USAGE, file=sys.stderr)
         return 2
     name = "".join(c if c.isascii() and (c.isalnum() or c in "._-") else "_" for c in args[0])
     seconds = int(args[1])
-    command, thens, after = args[2:], [], ""
-    while len(command) >= 2 and command[0] in ("--then", "--after"):
+    command, thens, after, eta = args[2:], [], "", 0
+    while len(command) >= 2 and command[0] in ("--then", "--after", "--eta"):
         if command[0] == "--then":
             thens.append(command[1])
+        elif command[0] == "--eta":
+            eta = _minutes(command[1])
+            if not eta:
+                print(f"bgrun：--eta 后面要跟分钟数（大于 0），收到「{command[1]}」，整条没跑", file=sys.stderr)
+                return 2
         else:
             after = command[1]
         command = command[2:]
@@ -511,7 +588,7 @@ def main():
         # #2241：选项只认命令前面。写到命令后面的 --then/--after 会被命令自己当参数吞掉
         # （12-02 PR 2505 的 `sh -c '…' --then 'gh pr merge …'`：sh 把 --then 当 $0，合并整条没跑，
         # 退出码还是 0，被当成合并成功）。这种写法当场报错不跑，别让「没执行」看起来像成功。
-        misplaced = next((token for token in command if token in ("--then", "--after")), "")
+        misplaced = next((token for token in command if token in ("--then", "--after", "--eta")), "")
         if misplaced:
             print(f"bgrun：{misplaced} 写在命令后面，不会执行，整条没跑。"
                   f"要接下一步就写在命令前面：bgrun <名字> <超时秒> {misplaced} \"<下一条命令>\" <命令…>；"
@@ -531,7 +608,7 @@ def main():
     if os.environ.get("BGRUN_STALL_SECS"):  # 只给测试缩短
         first, basis = int(os.environ["BGRUN_STALL_SECS"]), "测试设定"
     else:
-        first, basis = _deadline.first_check(_deadline.history(root, sig, exclude=run))
+        first, basis = _deadline.first_check([] if eta else _deadline.history(root, sig, exclude=run), eta)
     (run / "expect").write_text(f"{first}\n{basis}\n")
     state = _git_state(_command_dir(command))
     if state:

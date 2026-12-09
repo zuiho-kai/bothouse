@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -58,6 +59,7 @@ func (w *handoffWatch) checkPREvents() {
 			continue
 		}
 		seen[e.team.dir] = true
+		w.checkMainRed(e)
 		for _, it := range readTeamTaskBoard(e.team.dir) {
 			if !it.waitingExternal() || len(it.WatchPR) == 0 {
 				continue
@@ -70,6 +72,52 @@ func (w *handoffWatch) checkPREvents() {
 			}
 			break
 		}
+	}
+}
+
+// Main line red (#2527, notes/why-stupid-1207.修法.md item 4). Since 12-07 checks run after a merge, not before
+// (#2478); PR 2810 turned develop red at 19:44, nobody told #2515, and three more merges piled on. Every
+// prEventsEvery the watch runs `board main-red` once per board directory: for each repository branch the merge
+// gate let a merge into (contrib/gate/_main_red.py), the newest push run with a verdict being red, it finds the
+// earliest red merge commit, its pull request and the board number in that request's title or branch, and prints
+// one line per item to wake — once per red commit. The item still at work in its workspace gets the note through
+// `th say`; one done, handed back or paused is resumed with it (th again, the 「等外部」 path): under its own
+// number, which is how the merge gate knows the fix (contrib/gate/_main_red.py is_fix).
+
+// mainRedFn and mainRedWakeFn are swapped in tests.
+var mainRedFn = func(e *Engine) ([]byte, error) {
+	return e.runLeadScript("", "board", "main-red")
+}
+
+var mainRedWakeFn = func(e *Engine, chat, how string, id int, note string) ([]byte, error) {
+	verb := "again"
+	if how == "forward" {
+		verb = "say"
+	}
+	return e.runLeadScript(chat, "th", verb, strconv.Itoa(id), note)
+}
+
+func (w *handoffWatch) checkMainRed(e *Engine) {
+	out, err := mainRedFn(e)
+	if err != nil {
+		slog.Warn("team workspace: main line check failed", "error", err, "output", truncateStr(strings.TrimSpace(string(out)), 300))
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		f := strings.SplitN(strings.TrimSpace(line), "\t", 5)
+		if len(f) != 5 || f[0] != "wake" {
+			continue
+		}
+		id, aerr := strconv.Atoi(f[1])
+		if aerr != nil {
+			continue
+		}
+		res, werr := mainRedWakeFn(e, f[2], f[3], id, f[4])
+		if werr != nil {
+			slog.Warn("team workspace: main line red, waking the task that broke it failed", "id", id, "error", werr, "output", truncateStr(strings.TrimSpace(string(res)), 300))
+			continue
+		}
+		slog.Info("team workspace: main line red, woke the task that broke it", "id", id, "how", f[3])
 	}
 }
 
