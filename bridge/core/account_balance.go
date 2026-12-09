@@ -38,6 +38,8 @@ func accountBalance(ctx context.Context, e *Engine) *RoleQuota {
 	if provider == nil {
 		return nil
 	}
+	// Capture the credentials used by this request, not a mutable provider.
+	credentials := *provider
 	client := &http.Client{Timeout: relayTimeoutBalance, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		// Source: net/http's default redirect limit. Keep credentials on the
 		// original origin while allowing the provider's canonical-path redirect.
@@ -46,19 +48,17 @@ func accountBalance(ctx context.Context, e *Engine) *RoleQuota {
 		}
 		return nil
 	}}
-	guard := &relayBalanceGuard{dataDir: e.dataDir, client: client}
-	conf, configured := guard.confs()[e.name]
-	// A saved account reader belongs to this project and upstream. Do not
-	// carry its balance to another upstream after a provider switch.
-	root := strings.TrimSuffix(strings.TrimRight(provider.BaseURL, "/"), "/v1")
-	if configured && root != "" && strings.TrimRight(conf.BaseURL, "/") == root {
-		quota := &RoleQuota{Kind: "api"}
-		if amount, err := guard.fetch(ctx, conf); err == nil {
-			quota.Balance = &AccountBalance{Amount: amount, Currency: "USD"}
-		}
-		return quota
+	// Project and upstream matches cannot bind a separate account token to
+	// this key. Only request account data authenticated by the active key.
+	quota := fetchAccountBalance(ctx, &credentials, client)
+	active := apiBalanceProvider(e.agent)
+	if active == nil {
+		return nil
 	}
-	return fetchAccountBalance(ctx, provider, client)
+	if active.APIKey != credentials.APIKey || active.BaseURL != credentials.BaseURL {
+		return &RoleQuota{Kind: "api"}
+	}
+	return quota
 }
 
 func fetchAccountBalance(ctx context.Context, provider *ProviderConfig, client *http.Client) *RoleQuota {
