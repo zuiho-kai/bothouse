@@ -1,6 +1,6 @@
 """#836：聊天频道里 board list 只列本频道派的活，--all 看全表标来源；别的频道的活续办、放行、转交、改板一律拒绝。
 现场：#834 从频道 1561556710097952888 派出，主频道 1560508467733860372 跑 board list 看到它、续办成功。"""
-import io, json, os, subprocess, sys, tempfile, unittest
+import io, json, os, shutil, subprocess, sys, tempfile, unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -21,9 +21,12 @@ ITEMS = [  # 字段照 11-17 现场 #834 / #836
 ]
 
 
-def run(tool, *args, key=MAIN):
+def run(tool, *args, key=MAIN, extra_env=None):
     path = HERE / "board.py" if tool == "board" else HERE.parent / "lead" / tool
-    env = dict(os.environ, CC_SESSION_KEY=key)
+    env = {k: v for k, v in os.environ.items() if k not in ("CC_CONFIG_PATH", "CC_CHANNEL_ISOLATION")}
+    env.update(CC_SESSION_KEY=key, BOTHOUSE_TEST="1")
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run([sys.executable, "-I", str(path), *args], capture_output=True, text=True, env=env, timeout=60)
 
 
@@ -75,6 +78,96 @@ class Channel(unittest.TestCase):
         self.assertIsNone(board.foreign_why(board.item_by_id(836), "discord:1563964848755314753"))
         self.assertIsNone(board.foreign_why(board.item_by_id(834), ""))
         self.assertEqual(run("board", "update", "836", "做到一半").returncode, 0)
+
+    def test_cross_channel_done_requires_non_empty_reason(self):
+        for args in (["done", "834", "0", "--cross-channel"], ["done", "834", "0", "--cross-channel", "   "]):
+            r = run("board", *args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("--cross-channel", r.stderr)
+        self.assertTrue(any(i["id"] == 834 for i in board.items()))
+
+    def test_cross_channel_done_closes_audits_and_parks_workspace(self):
+        d = Path(tempfile.mkdtemp(prefix="board-cross-done-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        log = d / "cc.log"
+        fake = d / "fakecc"
+        fake.write_text(
+            f"#!/bin/sh\necho \"$@\" >> {log}\n"
+            "if [ \"$2\" = transition ]; then echo '{\"known\":true,\"state\":\"closed\"}'; exit 0; fi\n"
+            "if [ \"$2\" = park ]; then echo '{\"freed\":true}'; exit 0; fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        now = board._now()
+        its = [
+            {"id": 834, "what": "paused task", "where": NOTES, "status": "暂停", "who": "工作区7C酱", "at": now,
+             "chat": OTHER, "sk": OTHER, "ch": OTHER.split(":")[1], "ws_was": WS, "paused": now},
+            {"id": 835, "what": "bound task", "where": NOTES, "status": "进行中", "who": "工作区2C酱", "at": now,
+             "chat": OTHER, "sk": OTHER, "ch": OTHER.split(":")[1], "ws": "discord:202", "bound": "2026-12-09T00:00:00+00:00"},
+        ]
+        (d / "board.jsonl").write_text("".join(json.dumps(i, ensure_ascii=False) + "\n" for i in its), encoding="utf-8")
+        env = {"BOARD_DIR": str(d), "GATE_SETUP_DIR": str(d), "CC_BIN": str(fake), "CC_PROJECT": "leadbot"}
+
+        r1 = run("board", "done", "834", "0", "--cross-channel", "explicit operator cleanup", extra_env=env)
+        self.assertEqual(r1.returncode, 0, r1.stderr)
+        self.assertIn("已结束", r1.stdout)
+        self.assertEqual([json.loads(x)["id"] for x in (d / "board.jsonl").read_text(encoding="utf-8").splitlines()], [835])
+
+        done_recs = [json.loads(x) for x in (d / "board-done.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(done_recs), 1)
+        self.assertEqual(done_recs[0]["id"], 834)
+        self.assertEqual(done_recs[0]["rework"], 0)
+        self.assertEqual(done_recs[0]["cross_channel_why"], "explicit operator cleanup")
+        self.assertEqual(done_recs[0]["cross_channel_by"], "leadbot")
+        self.assertEqual(done_recs[0]["cross_channel_from"], MAIN)
+
+        events = [json.loads(x) for x in (d / "board-events.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(events[0]["kind"], "done")
+        self.assertEqual(events[0]["id"], "834")
+        self.assertIn("explicit operator cleanup", events[0].get("note", ""))
+
+        r2 = run("board", "done", "835", "0", "closed cross-channel", "--cross-channel", "explicit operator cleanup", extra_env=env)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("工作区已放回池子", r2.stdout)
+        cc_calls = log.read_text(encoding="utf-8")
+        self.assertIn("workspace transition --board 835 --to closed", cc_calls)
+        self.assertIn("workspace park --session-key discord:202 --chat discord:1561556710097952888 --before 2026-12-09T00:00:00+00:00 --stop --json", cc_calls)
+
+    def test_cross_channel_done_keeps_isolation_boundary(self):
+        d = Path(tempfile.mkdtemp(prefix="board-cross-iso-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        fake = d / "fakecc"
+        fake.write_text("#!/bin/sh\necho '{\"known\":false}'\n", encoding="utf-8")
+        fake.chmod(0o755)
+        (d / "config.toml").write_text("[channel_isolation]\nenabled = true\n", encoding="utf-8")
+        (d / "channel_isolation.json").write_text(
+            json.dumps({"channels": {OTHER: {"deny_bots": ["denied-bot"]}}}),
+            encoding="utf-8",
+        )
+        now = board._now()
+        (d / "board.jsonl").write_text(
+            json.dumps({"id": 834, "what": "isolated task", "where": NOTES, "status": "暂停", "who": "工作区7C酱",
+                        "at": now, "chat": OTHER, "sk": OTHER, "ch": OTHER.split(":")[1], "paused": now}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        denied_env = {"BOARD_DIR": str(d), "GATE_SETUP_DIR": str(d), "BOTHOUSE_DATA_DIR": str(d), "CC_BIN": str(fake), "CC_PROJECT": "denied-bot"}
+        r = run("board", "done", "834", "0", "--cross-channel", "explicit operator cleanup", extra_env=denied_env)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("无权查看或操作", r.stderr)
+        self.assertEqual(len((d / "board.jsonl").read_text(encoding="utf-8").splitlines()), 1)
+
+        allowed_env = {"BOARD_DIR": str(d), "GATE_SETUP_DIR": str(d), "BOTHOUSE_DATA_DIR": str(d), "CC_BIN": str(fake), "CC_PROJECT": "allowed-bot"}
+        r_ok = run("board", "done", "834", "0", "--cross-channel", "explicit operator cleanup", extra_env=allowed_env)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertEqual((d / "board.jsonl").read_text(encoding="utf-8").strip(), "")
+
+    def test_cross_channel_does_not_bypass_other_write_commands(self):
+        for args in (["update", "834", "接着做", "--cross-channel", "reason"],
+                     ["pause", "834", "--cross-channel", "reason"]):
+            r = run("board", *args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("这件是 <#1561556710097952888> 派的，到那边处理", r.stderr)
 
 
 if __name__ == "__main__":
