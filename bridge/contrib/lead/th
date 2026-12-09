@@ -169,7 +169,7 @@ def kickoff(task, nid, path, text, again=""):
     # 首句别改：contrib/gate/ctxsvc.py 的 _KICK_TASK 靠它认任务
     return (f"你是工作区频道里的主角色，从主频道接手一整块大活：{task}（任务板 #{nid}）。\n"
             + (f"这件活之前停下过，现在接着做。{again}\n" if again else "")
-            + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止。怎么做你定。\n"
+            + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止；每一条都达到就当场交回，不再加做，原话外想到的改进写进交回，不当场做。怎么做你定。\n"
             f"做完写一份交回文件：第一行一句话结论；然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
             f"最后写你偏离了什么、多做了什么、有什么担心。卡住要人定的，也写进交回照样交。\n"
             f"交回只有这一条命令：th back --id {nid} --file <交回文件>\n\n"
@@ -198,6 +198,42 @@ def attach_source(path, chat):
         print(f"th: 没附上聊天原文（{type(e).__name__}: {e}），照常派活", file=sys.stderr)
 
 
+# 撞车（12-09 #2628 橘派、#2629 鲸鱼娘派，同一频道隔 2 分钟改同两处，前 1 小时白做；11-12 #1480/#1481 也撞过）：
+# 交活前看本频道还在做的活，标题字面相近（中文两字一组、英文整词，按少的一边算重合比例）就先不交。
+# 阈值 0.35：board-done 里同频道同时在做的 116 对，撞车的 #2628/#2629 是 0.47，有意并行的彩虹猫几件在 0.38–0.51，
+# 其余都在 0.3 以下；有意并行的在任务文件里写一行「和 #<编号> 不重：<理由>」照常交。
+CLASH_AT = 0.35
+
+
+def _grams(s):
+    s = re.sub(r"[\s，。：；、,.:;（）()「」“”/#]+", " ", (s or "").lower())
+    out = set()
+    for w in s.split():
+        if re.fullmatch(r"[a-z0-9_\-]+", w):
+            out.add(w)
+        else:
+            out |= {w[i:i + 2] for i in range(len(w) - 1)}
+    return out
+
+
+def _alike(a, b):
+    A, B = _grams(a), _grams(b)
+    return len(A & B) / max(1, min(len(A), len(B)))
+
+
+def clash(chat, task, text):
+    """本频道还在做（没交回、没暂停、不在待办）的活里，和这件标题相近、任务文件又没写「和 #N 不重」的。"""
+    hits = []
+    for it in board.items():
+        if it.get("paused") or it.get("backlog") or it.get("returned_at") or not board.in_chat(it, chat):
+            continue
+        if re.search(rf"和\s*#{it['id']}\b[^\n]*不重", text):
+            continue
+        if _alike(task, it.get("what", "")) >= CLASH_AT:
+            hits.append(it)
+    return hits
+
+
 def give(argv):
     path, argv = opt(argv, "--notes")
     model, argv = opt(argv, "--model")
@@ -211,6 +247,12 @@ def give(argv):
     # 工作区不是谁的归属频道：在这交新活，归属会记成工作区，交回、放行都回不到聊天频道
     if ":".join(chat.split(":", 2)[:2]) in board._workspace_keys():
         die('工作区里不交新活。工作区里续做用 `th again <编号> "<要补的话>"`；要开新活回聊天频道交')
+    same = clash(chat, task, Path(path).read_text(encoding="utf-8"))
+    if same:
+        die("本频道有相近的活还在做，先别重复派：\n"
+            + "\n".join(f"  #{i['id']}（{i.get('dispatcher') or '?'} 派，{i.get('who') or '?'}）{i.get('what', '')[:80]}" for i in same)
+            + "\n是同一处：用 th say / th again 把要补的话交给那件，或等它交回再派。"
+            + "\n确实不同：在任务文件里写一行「和 #<编号> 不重：<理由>」再交。")
     attach_source(path, chat)
     text = Path(path).read_text(encoding="utf-8")
     gid = int(goal) if goal else 0
