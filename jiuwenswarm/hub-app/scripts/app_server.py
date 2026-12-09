@@ -226,14 +226,20 @@ def start_bothouse():
     backend_port = cfg["management"]["port"]
     token = cfg["management"]["token"]
     # CC_LOG_FILE also stops bothouse opening a browser tab; CONEST_COLLAB_DATA keeps the channel page's
-    # data in this app instead of an older ~/.conest-collab. BOTHOUSE_DATA_DIR is needed as well: the DSH
-    # host's state, log and plugin copy follow it, not config.toml's data_dir, and without it opening
-    # DSH from this app wrote ~/.bothouse/dsh-web.json of the user's own bothouse.
+    # data in this app instead of an older ~/.conest-collab. BOTHOUSE_DATA_DIR is needed as well: the
+    # plugin copy and the channel page's state follow it, not config.toml's data_dir.
     env = dict(os.environ, CC_LOG_FILE=str(LOG), CONEST_COLLAB_DATA=str(COLLAB), BOTHOUSE_DATA_DIR=str(DATA_DIR))
+    if cfg.get("projects"):
+        start_channel_page(binary)  # first: it may move the port the roles dial, before bothouse reads them
     out = open(DATA_DIR / "stdout.log", "ab")
     child = subprocess.Popen([binary, "--config", str(CONFIG), "--headless"], env=env, stdout=out,
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    next_path = "/setup" if not cfg.get("projects") else "/"
+    open_path = "/login?" + urllib.parse.urlencode({"token": token, "next": "/setup"})
+    if cfg.get("projects"):
+        # #2626: the panel opens our own channel page (the bridge serves the standalone page under
+        # /dsh/collab when no DSH runs; the token there signs in, as the desktop window's dshUrl does),
+        # not the web admin and not DSH's whole web app. /login?next= would route it inside the admin.
+        open_path = "/dsh/collab?" + urllib.parse.urlencode({"token": token})
     deadline = time.time() + 120
     while time.time() < deadline:
         if child.poll() is not None:
@@ -242,9 +248,7 @@ def start_bothouse():
             c = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=2)
             c.request("GET", "/")
             c.getresponse().read()
-            state.update(state="ready", open_path="/login?" + urllib.parse.urlencode({"token": token, "next": next_path}))
-            if (DATA_DIR / "dsh-web.json").exists():
-                threading.Thread(target=reopen_dsh_web, args=(token,), daemon=True).start()
+            state.update(state="ready", open_path=open_path)
             return
         except OSError:
             time.sleep(0.5)
@@ -256,22 +260,70 @@ def start_bothouse():
                  else "bothouse did not open its web admin within 120 seconds", log_tail=tail.decode("utf-8", "replace"))
 
 
-def reopen_dsh_web(token):
-    """Channels set up on DSH web stay offline after the app restarts until "Open DSH" is clicked
-    (stopping the app stops the DSH host too): ask bothouse to start it again, as that button does."""
-    deadline = time.time() + 180
+CHANNEL_HOST = DATA_DIR / "dsh" / "collab" / "standalone.mjs"
+WS_URL = re.compile(r'(ws_url\s*=\s*"ws://127\.0\.0\.1:)(\d+)(/cloud-web/ws)')
+
+
+def channel_page_port(text):
+    """The port the roles dial (their cloud_web ws_url); a free one when another process took it."""
+    m = WS_URL.search(text)
+    port = int(m.group(2)) if m else 0
+    return port if port and port_free(port) else free_port()
+
+
+def find_node():
+    for p in (shutil.which("node"), str(Path.home() / ".local/node/bin/node"), "/opt/homebrew/bin/node",
+              "/usr/local/bin/node"):
+        if p and os.access(p, os.X_OK):
+            try:
+                v = subprocess.run([p, "--version"], capture_output=True, text=True, timeout=10).stdout
+                major, minor = (int(x) for x in re.match(r"v(\d+)\.(\d+)", v).groups())
+                if (major, minor) >= (22, 5):  # node:sqlite, as channel_page.go channelPageNodeMajor/Minor
+                    return p
+            except (OSError, AttributeError, ValueError, subprocess.TimeoutExpired):
+                pass
+    return ""
+
+
+def start_channel_page(binary):
+    """#2626: the channels run on BotHouse's own channel page (dsh/collab/standalone.mjs, the page a fresh
+    install opens), not inside DSH's web app: no DSH window, sidebar or session list in the panel. Before,
+    the shell asked bothouse to open DSH web (POST /api/v1/setup/dsh/open) and the panel showed all of DSH."""
+    if not CHANNEL_HOST.exists():
+        return  # a fresh install: bothouse starts the same page itself (startChannelPageFirst)
+    try:
+        page = json.loads((COLLAB / "standalone.json").read_text())
+        os.kill(page["pid"], 0)
+        c = http.client.HTTPConnection("127.0.0.1", page["port"], timeout=2)
+        c.request("GET", "/collab/api/state")
+        c.getresponse().read()
+        return  # still up from before
+    except (OSError, ValueError, KeyError):
+        pass
+    node = find_node()
+    if not node:
+        state.update(detail="Node.js 22.5 or later is needed for the channel page")
+        return
+    text = CONFIG.read_text(encoding="utf-8")
+    port = channel_page_port(text)
+    if WS_URL.search(text) and WS_URL.search(text).group(2) != str(port):
+        CONFIG.write_text(WS_URL.sub(rf"\g<1>{port}\g<3>", text), encoding="utf-8")  # bothouse hot-reloads roles
+    path = os.pathsep.join([str(Path(binary).parent), os.environ.get("PATH", ""), str(Path.home() / ".local/bin")])
+    env = dict(os.environ, PATH=path, BOTHOUSE_BIN=binary, BOTHOUSE_CONFIG=str(CONFIG),
+               CONEST_COLLAB_DATA=str(COLLAB), BOTHOUSE_DATA_DIR=str(DATA_DIR))
+    with open(COLLAB / "standalone.log", "ab") as log:
+        subprocess.Popen([node, str(CHANNEL_HOST), "--data", str(COLLAB), "--port", str(port), "--workspace",
+                          str(Path.home())], env=env, stdout=log, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    deadline = time.time() + 60  # channel_page.go waits localHubStartWait; the page answers in a few seconds
     while time.time() < deadline:
         try:
-            c = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=60)
-            c.request("POST", "/api/v1/setup/dsh/open", body=b"{}",
-                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-            r = c.getresponse()
-            body = r.read()
-            if r.status != 200 or not (json.loads(body or b"{}").get("data") or {}).get("starting"):
+            if json.loads((COLLAB / "standalone.json").read_text()).get("port") == port:
                 return
         except (OSError, ValueError):
             pass
-        time.sleep(2)
+        time.sleep(0.5)
+    state.update(detail=f"the channel page did not start (log {COLLAB / 'standalone.log'})")
 
 
 def stop_bothouse():
