@@ -86,6 +86,9 @@ type stubTelegramBot struct {
 	sendErr    error
 	getFileErr error
 	file       *models.File
+
+	rejectHTML bool     // SendMessage fails with "can't parse" when ParseMode is HTML
+	sentTexts  []string // Text of every successful SendMessage
 }
 
 func newStubTelegramBot() *stubTelegramBot {
@@ -94,13 +97,17 @@ func newStubTelegramBot() *stubTelegramBot {
 	}
 }
 
-func (b *stubTelegramBot) SendMessage(_ context.Context, _ *tgbot.SendMessageParams) (*models.Message, error) {
+func (b *stubTelegramBot) SendMessage(_ context.Context, params *tgbot.SendMessageParams) (*models.Message, error) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.sendMessageCalls++
-	b.mu.Unlock()
 	if b.sendErr != nil {
 		return nil, b.sendErr
 	}
+	if b.rejectHTML && params.ParseMode == models.ParseModeHTML {
+		return nil, errors.New("Bad Request: can't parse entities")
+	}
+	b.sentTexts = append(b.sentTexts, params.Text)
 	return &models.Message{ID: 99}, nil
 }
 
@@ -603,6 +610,32 @@ func TestTruncateTelegramBotDescription_UTF8Safe(t *testing.T) {
 	}
 	if !utf8.ValidString(out2) {
 		t.Fatal("invalid UTF-8 after ascii truncation")
+	}
+}
+
+func TestSendChunked_PlainFallbackStripsHTML(t *testing.T) {
+	t.Parallel()
+	html := "<b>a &amp; b</b> <code>x &lt; y</code>"
+	want := "a & b x < y"
+
+	bot := newStubTelegramBot()
+	bot.rejectHTML = true
+	p := &Platform{}
+	if err := p.sendChunked(context.Background(), bot, replyContext{chatID: 1}, html); err != nil {
+		t.Fatalf("sendChunked: %v", err)
+	}
+	if len(bot.sentTexts) != 1 || bot.sentTexts[0] != want {
+		t.Fatalf("sendChunked plain fallback = %q, want [%q]", bot.sentTexts, want)
+	}
+
+	bot2 := newStubTelegramBot()
+	bot2.rejectHTML = true
+	rows := [][]models.InlineKeyboardButton{{{Text: "ok", CallbackData: "ok"}}}
+	if err := p.sendChunkedWithButtons(context.Background(), bot2, replyContext{chatID: 1}, html, rows); err != nil {
+		t.Fatalf("sendChunkedWithButtons: %v", err)
+	}
+	if len(bot2.sentTexts) != 1 || bot2.sentTexts[0] != want {
+		t.Fatalf("sendChunkedWithButtons plain fallback = %q, want [%q]", bot2.sentTexts, want)
 	}
 }
 
