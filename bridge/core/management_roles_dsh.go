@@ -128,7 +128,7 @@ func dshStateRoles(st *dshState) []RoleInfo {
 			continue
 		}
 		agentType := "dsh" // the row is DSH's view of the agent, so the page labels it ·DSH
-		if mb.Kind == "dsh" && mb.CLI != "" {
+		if mb.CLI != "" {
 			agentType = mb.CLI
 		}
 		model := string(mb.Model)

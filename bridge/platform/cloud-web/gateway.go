@@ -20,6 +20,8 @@ type gatewayTransport struct {
 	token       string
 	name        string
 	project     string
+	agentType   string
+	model       string
 	listen      string
 	webhookPath string
 	registerURL string
@@ -136,7 +138,7 @@ func (t *gatewayTransport) Stop() error {
 }
 
 func (t *gatewayTransport) register(ctx context.Context) (map[string]bool, error) {
-	payload := buildRegisterPayload(t.name, t.project, "gateway")
+	payload := buildRegisterPayload(t.name, t.project, "gateway", t.agentType, t.model)
 	body, err := json.Marshal(map[string]any{
 		"register":   payload,
 		"public_url": t.publicURL,

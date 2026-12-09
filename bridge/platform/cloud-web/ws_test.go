@@ -307,3 +307,13 @@ func TestConnectLoopDelayResetsAfterConnect(t *testing.T) {
 		t.Fatalf("only %d reconnects in 300ms; delay not reset after successful connect", n)
 	}
 }
+
+func TestBuildRegisterPayloadIncludesAgentTypeAndModel(t *testing.T) {
+	reg := buildRegisterPayload("cloud_web", "role-a", "websocket", "antigravity", "claude-opus-4-6-thinking")
+	if reg.Metadata["agent_type"] != "antigravity" {
+		t.Fatalf("agent_type = %v, want antigravity", reg.Metadata["agent_type"])
+	}
+	if reg.Metadata["model"] != "claude-opus-4-6-thinking" {
+		t.Fatalf("model = %v, want claude-opus-4-6-thinking", reg.Metadata["model"])
+	}
+}
