@@ -492,7 +492,9 @@ func (e *Engine) teamBoardKindOf(chat string) teamBoardKind {
 	switch {
 	case e.isTeamWorkspaceChat(chat):
 		return teamBoardFull
-	case e.isTeamChat(chat):
+	case e.isTeamChat(chat), standsInFor(e.agent) != "":
+		// An agent that stands in for a CLI (an app's own team agent) hands work out inside its own
+		// team, never to a workspace, so its chats are not recorded as team chats; their task-board items still need the board.
 		return teamBoardSummary
 	}
 	return teamBoardNone

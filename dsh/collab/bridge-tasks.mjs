@@ -65,7 +65,9 @@ export function chatTasks(items, { chatId, chatOf, members }, now = new Date()) 
     // `at` is optional on the board (team_task_board.go:37, e.g. an item first written paused); without it the
     // earliest time we do know stands in, never 0, which the page would show as 「用时 499020 小时」.
     const known = [paused, done, progress, it.returned_at ? Number(it.returned_at) : null].filter(v => typeof v === 'number' && v > 0);
-    const created = boardTime(it.at, now) ?? (known.length > 0 ? Math.min(...known) : Math.floor(now.getTime() / 1000));
+    // at_ts (when the board keeps it) is the start to the second; `at` is only to the minute.
+    const startTs = typeof it.at_ts === 'number' && it.at_ts > 0 ? Math.floor(it.at_ts) : null;
+    const created = startTs ?? boardTime(it.at, now) ?? (known.length > 0 ? Math.min(...known) : Math.floor(now.getTime() / 1000));
     tasks.push({
       id: Number(it.id), room_id: room, parent_task: null,
       title: String(it.name || it.what || ''),

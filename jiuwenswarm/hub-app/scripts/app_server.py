@@ -95,8 +95,166 @@ def prepare_config():
             new = free_port()
             text = re.sub(rf"(\[{section}\][^\[]*?\bport\s*=\s*){port}\b", rf"\g<1>{new}", text, count=1)
             cfg[section]["port"] = new
+    # Every role asks the app's gate who answers a message (gate_url, written by the setup wizard with the port of
+    # that moment). A port moved above, now or on an earlier start, left them on a dead port: the bridge then only
+    # buffers messages nobody @-mentioned, so a person's words in a job's topic reached no one.
+    gate_port = cfg.get("gate", {}).get("port", 0)
+    if gate_port:
+        text = re.sub(r'(gate_url\s*=\s*"http://127\.0\.0\.1:)\d+(/decide)', rf"\g<1>{gate_port}\g<2>", text)
     CONFIG.write_text(text, encoding="utf-8")
     return cfg
+
+
+TEAM_SCRIPT = Path(__file__).resolve().parent / "jiuwen_team.py"
+TEAM_HOME = DATA_DIR / "jiuwen-team"
+PYDEPS = DATA_DIR / "pydeps"
+AGENT_CLI = {"claudecode": "claude", "codex": "codex"}
+# The name on these roles' progress cards (「九问团队 · 处理中」): the bridge shows the agent's display_name there.
+TEAM_LABEL, OLD_TEAM_LABEL = "九问团队", "九问 swarm 团队"
+
+
+def jiuwen_python():
+    """The interpreter that has openJiuwen: the market starts this app with JiuwenSwarm's own Python."""
+    import importlib.util
+    if importlib.util.find_spec("openjiuwen") is None:
+        return ""
+    if importlib.util.find_spec("claude_agent_sdk") is None and not (PYDEPS / "claude_agent_sdk").exists():
+        # the harness's Claude runtime needs the Claude Agent SDK, which JiuwenSwarm does not ship
+        uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+        subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
+                        "--no-deps", "claude-agent-sdk"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return sys.executable
+
+
+def use_jiuwen_team():
+    """Inside JiuwenSwarm the team runs on jiuwen swarm + harness: every Claude Code / Codex role gets the
+    jiuwen team agent, an ACP agent that turns each message for the role into a round of a persistent swarm
+    team it leads, with the other roles as teammates, all driven by the jiuwen harness. Only this app's
+    config changes; the stock bothouse is untouched. Returns True when the config was changed."""
+    text = CONFIG.read_text(encoding="utf-8")
+    # a config this app wrote earlier carries the old card name
+    relabeled = f'display_name = "{OLD_TEAM_LABEL}"' in text
+    if relabeled:
+        text = text.replace(f'display_name = "{OLD_TEAM_LABEL}"', f'display_name = "{TEAM_LABEL}"')
+    # bothouse reads the generic BOTHOUSE_STANDS_IN_FOR; configs this app wrote earlier carry the old name
+    if "JW_ORIGINAL_AGENT = " in text:
+        text = text.replace("JW_ORIGINAL_AGENT = ", "BOTHOUSE_STANDS_IN_FOR = ")
+        relabeled = True
+    if relabeled:
+        CONFIG.write_text(text, encoding="utf-8")
+    projects = tomllib.loads(text).get("projects") or []
+    if not any((p.get("agent") or {}).get("type") in AGENT_CLI for p in projects):
+        return relabeled
+    py = jiuwen_python()
+    if not py:
+        return False
+    q = lambda v: json.dumps(v, ensure_ascii=False)
+    parts = re.split(r"(?m)^(?=\[\[projects\]\])", text)
+    for i, p in enumerate(projects, 1):
+        agent = p.get("agent") or {}
+        if agent.get("type") not in AGENT_CLI:
+            continue  # already on the jiuwen team agent, or a CLI the harness cannot drive
+        opts = agent.get("options") or {}
+        env = {"JW_TEAM_HOME": str(TEAM_HOME), "JW_CONFIG": str(CONFIG), "BOARD_DIR": str(DATA_DIR / "team"),
+               "PYTHONPATH": str(PYDEPS), "BOTHOUSE_STANDS_IN_FOR": agent["type"]}
+        # An older bothouse's channel page puts the type back on start and leaves our cmd behind.
+        cli = opts.get("cmd") if opts.get("cmd") != py else (opts.get("env") or {}).get("JW_CLI")
+        if cli:
+            env["JW_CLI"] = cli
+        block = ("  [projects.agent]\n    type = \"acp\"\n\n    [projects.agent.options]\n"
+                 f"      cmd = {q(py)}\n      args = [{q(str(TEAM_SCRIPT))}]\n"
+                 f"      work_dir = {q(opts.get('work_dir') or str(DATA_DIR))}\n"
+                 f"      display_name = {q(TEAM_LABEL)}\n"
+                 "      env = { " + ", ".join(f"{k} = {q(v)}" for k, v in env.items()) + " }\n\n")
+        # the agent's tables run up to the next table that is not [projects.agent...]
+        m = re.search(r"(?ms)^[ \t]*\[projects\.agent\].*?(?=^[ \t]*\[(?!projects\.agent[.\]])|\Z)", parts[i])
+        if m:
+            parts[i] = parts[i][:m.start()] + block + parts[i][m.end():]
+    text = "".join(parts)
+    tomllib.loads(text)  # never write a config bothouse cannot read
+    CONFIG.write_text(text, encoding="utf-8")
+    return True
+
+
+def share_team_memory():
+    """One memory for the whole team: every role on the jiuwen team agent reads the app's team wiki (the one the
+    memory forum lists and the team files corrections into) instead of a wiki of its own. Returns True when the
+    config was changed."""
+    wiki_index = str(DATA_DIR / "wiki" / "MEMORY.md")
+    if not Path(wiki_index).exists():
+        return False
+    text = CONFIG.read_text(encoding="utf-8")
+    parts = re.split(r"(?m)^(?=\[\[projects\]\])", text)
+    changed = False
+    for i in range(1, len(parts)):
+        if str(TEAM_SCRIPT) not in parts[i]:
+            continue
+        line = f"  memory_index = {json.dumps(wiki_index, ensure_ascii=False)}\n"
+        m = re.search(r"(?m)^[ \t]*memory_index\s*=.*\n", parts[i])
+        new = parts[i][:m.start()] + line + parts[i][m.end():] if m else parts[i].replace("\n", "\n" + line, 1)
+        changed |= new != parts[i]
+        parts[i] = new
+    if not changed:
+        return False
+    text = "".join(parts)
+    tomllib.loads(text)  # never write a config bothouse cannot read
+    CONFIG.write_text(text, encoding="utf-8")
+    return True
+
+
+TEAM_AVATARS = ("orange", "dragon", "rainbow", "whale", "lanxi", "grok")
+
+
+def style_team_avatars():
+    """The team's roles are all driven by the same CLI, so the channel page draws them the same. Give them
+    different built-in pictures — only where a role has none, so a picture picked in the page stays."""
+    try:
+        text = CONFIG.read_text(encoding="utf-8")
+        m = WS_URL.search(text)
+        cfg = tomllib.loads(text)
+        roles = [p for p in cfg.get("projects") or []
+                 if ((p.get("agent") or {}).get("options") or {}).get("display_name") == TEAM_LABEL]
+        if not m or not roles:
+            return
+        port = int(m.group(2))
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        c.request("GET", "/collab/api/state")
+        state = json.loads(c.getresponse().read().decode("utf-8", "replace"))
+        have = {x.get("id"): x.get("avatar") for x in state.get("members") or []}
+        for i, role in enumerate(roles):
+            name = role.get("name")
+            if not name or have.get(name):
+                continue
+            body = json.dumps({"avatar": TEAM_AVATARS[i % len(TEAM_AVATARS)]}).encode()
+            c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            c.request("PATCH", "/collab/api/members/" + urllib.parse.quote(name), body,
+                      {"Content-Type": "application/json", "Content-Length": str(len(body))})
+            c.getresponse().read()
+    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        pass
+
+
+def watch_jiuwen_team():
+    """The setup wizard writes the first bots while bothouse runs: move them onto the jiuwen team
+    agent then, and restart bothouse so it starts the new agent."""
+    last = 0
+    while True:
+        time.sleep(2)  # 沿用 bothouse config_watch.go 的 2s 轮询
+        try:
+            m = CONFIG.stat().st_mtime
+            if m == last:
+                continue
+            last = m
+            changed = use_jiuwen_team()
+            changed = share_team_memory() or changed
+            if changed:
+                style_team_avatars()
+            if changed and child is not None and child.poll() is None:
+                os.killpg(child.pid, signal.SIGTERM)
+                child.wait(30)  # bothouse's own graceful stop budget (沿用 stop_bothouse 的做法，放宽给会话收尾)
+                start_bothouse()
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
 
 
 def start_bothouse():
@@ -106,17 +264,29 @@ def start_bothouse():
         state.update(state="missing", install=INSTALL_HINT)
         return
     cfg = prepare_config()
+    try:
+        use_jiuwen_team()
+        share_team_memory()
+    except (OSError, ValueError) as e:
+        state.update(detail=f"jiuwen team agent not set: {e}")
     backend_port = cfg["management"]["port"]
     token = cfg["management"]["token"]
     # CC_LOG_FILE also stops bothouse opening a browser tab; CONEST_COLLAB_DATA keeps the channel page's
-    # data in this app instead of an older ~/.conest-collab. BOTHOUSE_DATA_DIR is needed as well: the DSH
-    # host's state, log and plugin copy follow it, not config.toml's data_dir, and without it opening
-    # DSH from this app wrote ~/.bothouse/dsh-web.json of the user's own bothouse.
+    # data in this app instead of an older ~/.conest-collab. BOTHOUSE_DATA_DIR is needed as well: the
+    # plugin copy and the channel page's state follow it, not config.toml's data_dir.
     env = dict(os.environ, CC_LOG_FILE=str(LOG), CONEST_COLLAB_DATA=str(COLLAB), BOTHOUSE_DATA_DIR=str(DATA_DIR))
+    if cfg.get("projects"):
+        start_channel_page(binary)  # first: it may move the port the roles dial, before bothouse reads them
+        style_team_avatars()
     out = open(DATA_DIR / "stdout.log", "ab")
     child = subprocess.Popen([binary, "--config", str(CONFIG), "--headless"], env=env, stdout=out,
                              stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    next_path = "/setup" if not cfg.get("projects") else "/"
+    open_path = "/login?" + urllib.parse.urlencode({"token": token, "next": "/setup"})
+    if cfg.get("projects"):
+        # #2626: the panel opens our own channel page (the bridge serves the standalone page under
+        # /dsh/collab when no DSH runs; the token there signs in, as the desktop window's dshUrl does),
+        # not the web admin and not DSH's whole web app. /login?next= would route it inside the admin.
+        open_path = "/dsh/collab?" + urllib.parse.urlencode({"token": token})
     deadline = time.time() + 120
     while time.time() < deadline:
         if child.poll() is not None:
@@ -125,9 +295,7 @@ def start_bothouse():
             c = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=2)
             c.request("GET", "/")
             c.getresponse().read()
-            state.update(state="ready", open_path="/login?" + urllib.parse.urlencode({"token": token, "next": next_path}))
-            if (DATA_DIR / "dsh-web.json").exists():
-                threading.Thread(target=reopen_dsh_web, args=(token,), daemon=True).start()
+            state.update(state="ready", open_path=open_path)
             return
         except OSError:
             time.sleep(0.5)
@@ -139,22 +307,70 @@ def start_bothouse():
                  else "bothouse did not open its web admin within 120 seconds", log_tail=tail.decode("utf-8", "replace"))
 
 
-def reopen_dsh_web(token):
-    """Channels set up on DSH web stay offline after the app restarts until "Open DSH" is clicked
-    (stopping the app stops the DSH host too): ask bothouse to start it again, as that button does."""
-    deadline = time.time() + 180
+CHANNEL_HOST = DATA_DIR / "dsh" / "collab" / "standalone.mjs"
+WS_URL = re.compile(r'(ws_url\s*=\s*"ws://127\.0\.0\.1:)(\d+)(/cloud-web/ws)')
+
+
+def channel_page_port(text):
+    """The port the roles dial (their cloud_web ws_url); a free one when another process took it."""
+    m = WS_URL.search(text)
+    port = int(m.group(2)) if m else 0
+    return port if port and port_free(port) else free_port()
+
+
+def find_node():
+    for p in (shutil.which("node"), str(Path.home() / ".local/node/bin/node"), "/opt/homebrew/bin/node",
+              "/usr/local/bin/node"):
+        if p and os.access(p, os.X_OK):
+            try:
+                v = subprocess.run([p, "--version"], capture_output=True, text=True, timeout=10).stdout
+                major, minor = (int(x) for x in re.match(r"v(\d+)\.(\d+)", v).groups())
+                if (major, minor) >= (22, 5):  # node:sqlite, as channel_page.go channelPageNodeMajor/Minor
+                    return p
+            except (OSError, AttributeError, ValueError, subprocess.TimeoutExpired):
+                pass
+    return ""
+
+
+def start_channel_page(binary):
+    """#2626: the channels run on BotHouse's own channel page (dsh/collab/standalone.mjs, the page a fresh
+    install opens), not inside DSH's web app: no DSH window, sidebar or session list in the panel. Before,
+    the shell asked bothouse to open DSH web (POST /api/v1/setup/dsh/open) and the panel showed all of DSH."""
+    if not CHANNEL_HOST.exists():
+        return  # a fresh install: bothouse starts the same page itself (startChannelPageFirst)
+    try:
+        page = json.loads((COLLAB / "standalone.json").read_text())
+        os.kill(page["pid"], 0)
+        c = http.client.HTTPConnection("127.0.0.1", page["port"], timeout=2)
+        c.request("GET", "/collab/api/state")
+        c.getresponse().read()
+        return  # still up from before
+    except (OSError, ValueError, KeyError):
+        pass
+    node = find_node()
+    if not node:
+        state.update(detail="Node.js 22.5 or later is needed for the channel page")
+        return
+    text = CONFIG.read_text(encoding="utf-8")
+    port = channel_page_port(text)
+    if WS_URL.search(text) and WS_URL.search(text).group(2) != str(port):
+        CONFIG.write_text(WS_URL.sub(rf"\g<1>{port}\g<3>", text), encoding="utf-8")  # bothouse hot-reloads roles
+    path = os.pathsep.join([str(Path(binary).parent), os.environ.get("PATH", ""), str(Path.home() / ".local/bin")])
+    env = dict(os.environ, PATH=path, BOTHOUSE_BIN=binary, BOTHOUSE_CONFIG=str(CONFIG),
+               CONEST_COLLAB_DATA=str(COLLAB), BOTHOUSE_DATA_DIR=str(DATA_DIR))
+    with open(COLLAB / "standalone.log", "ab") as log:
+        subprocess.Popen([node, str(CHANNEL_HOST), "--data", str(COLLAB), "--port", str(port), "--workspace",
+                          str(Path.home())], env=env, stdout=log, stderr=subprocess.STDOUT,
+                         stdin=subprocess.DEVNULL, start_new_session=True)
+    deadline = time.time() + 60  # channel_page.go waits localHubStartWait; the page answers in a few seconds
     while time.time() < deadline:
         try:
-            c = http.client.HTTPConnection("127.0.0.1", backend_port, timeout=60)
-            c.request("POST", "/api/v1/setup/dsh/open", body=b"{}",
-                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-            r = c.getresponse()
-            body = r.read()
-            if r.status != 200 or not (json.loads(body or b"{}").get("data") or {}).get("starting"):
+            if json.loads((COLLAB / "standalone.json").read_text()).get("port") == port:
                 return
         except (OSError, ValueError):
             pass
-        time.sleep(2)
+        time.sleep(0.5)
+    state.update(detail=f"the channel page did not start (log {COLLAB / 'standalone.log'})")
 
 
 def stop_bothouse():
@@ -323,6 +539,7 @@ def main():
     server.daemon_threads = True
     signal.signal(signal.SIGTERM, lambda *_: (stop_bothouse(), sys.exit(0)))
     threading.Thread(target=start_bothouse, daemon=True).start()
+    threading.Thread(target=watch_jiuwen_team, daemon=True).start()
     try:
         server.serve_forever()
     finally:

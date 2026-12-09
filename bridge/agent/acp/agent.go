@@ -310,6 +310,12 @@ func (a *Agent) CLIBinaryName() string {
 	return filepath.Base(a.cmd)
 }
 
+// StandsInFor: the agent type this ACP agent stands in for, "" otherwise. An app that runs a role's CLI
+// through its own ACP agent sets env BOTHOUSE_STANDS_IN_FOR = "<the role's original agent type>".
+func (a *Agent) StandsInFor() string {
+	return a.staticEnv["BOTHOUSE_STANDS_IN_FOR"]
+}
+
 func (a *Agent) CLIDisplayName() string {
 	a.mu.RLock()
 	n := a.displayName
