@@ -333,6 +333,50 @@ class _UnixHTTP(http.client.HTTPConnection):
         self.sock.connect(self.path)
 
 
+# ---------------------------------------------------------------- the team's words, as people read them
+# Teammates tell each other where a file is by its full path on this machine (the harness gives each CLI the
+# team workspace as an absolute directory), and what they say is put into the channel. People there get the
+# file's name, and the file itself when it is one of the team's products.
+_PATH_END = r"\s，。；：、！？（）()「」『』《》<>|'\"`"
+_PATH = re.compile(r"(?<![\w:/.~-])(~?/(?:[^/%s]+/)+[^/%s]*)" % (_PATH_END, _PATH_END))
+_ATTACH_MAX = 1 << 20  # 1 MiB: a document the team wrote, not a build output
+_attached = {}  # product file -> its mtime when it was last put into the channel
+
+
+def for_people(text):
+    """(text with this machine's paths cut to file names, the team's product files those paths named)."""
+    products = []
+    home = os.path.expanduser("~")
+
+    def name_of(m):
+        raw = m.group(1)
+        path = os.path.expanduser(raw.rstrip(".,;:"))
+        tail = raw[len(raw.rstrip(".,;:")):]
+        # a path of this machine: under the user's home or the team's, or simply there on disk
+        # (「/v1/login」 in an API note is not, and stays)
+        if not (path.startswith((home + "/", TEAM_ROOT + "/")) or os.path.lexists(path)):
+            return raw
+        if os.path.isfile(path) and os.path.realpath(path).startswith(os.path.realpath(TEAM_ROOT) + os.sep):
+            products.append(path)
+        return (os.path.basename(path.rstrip("/")) or "本机目录") + tail
+
+    return _PATH.sub(name_of, text), products
+
+
+def changed_products(paths):
+    """Of paths, the files not yet put into the channel as they are now (a file goes there once per version)."""
+    out = []
+    for f in dict.fromkeys(paths):
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        if st.st_size <= _ATTACH_MAX and _attached.get(f) != st.st_mtime:
+            _attached[f] = st.st_mtime
+            out.append(f)
+    return out
+
+
 def post_as(member, text, files=(), key=None):
     """Post text as the BotHouse role `member` (`bothouse send -p <role> -s <chat>`) in key (default this
     channel; the job's topic for its back-and-forth): the bridge sends it under that role's name and avatar
@@ -340,6 +384,8 @@ def post_as(member, text, files=(), key=None):
     project = PROJECT_OF.get(member)
     if not project or not text.strip():
         return False
+    text, products = for_people(text)
+    files = list(files) + changed_products(products)
     body = {"project": project, "session_key": key or SESSION_KEY, "message": text}
     att = []
     for f in files:
@@ -592,11 +638,17 @@ def update(sid, upd):
 
 
 def say(sid, text):
-    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})
+    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": for_people(text)[0]}})
 
 
-def tool(sid, tid, title, status="completed", kind="other"):
-    update(sid, {"sessionUpdate": "tool_call", "toolCallId": tid, "title": title, "kind": kind, "status": status})
+def tool(sid, tid, title, detail="", status="completed"):
+    """One step on the lead's card. The card groups steps by title (「派活 ×2」) and lists each step's detail
+    under it, so title is the kind of step in a word or two, without spaces (the channel page reads a title
+    with spaces as a shell command and files it under 「运行」), and detail says who and what."""
+    upd = {"sessionUpdate": "tool_call", "toolCallId": tid, "title": for_people(title)[0], "kind": "other", "status": status}
+    if detail:
+        upd["rawInput"] = {"command": for_people(detail)[0]}  # the bridge shows rawInput.command as the step's text
+    update(sid, upd)
 
 
 class Team:
@@ -639,7 +691,7 @@ class Team:
             return
         job, where = TOPIC_LINK.get("title") or "这件活", TOPIC_LINK.get("name") or "话题"
         page = MEMORY.file(who, words, job, where)
-        filed = f"这句记进了团队记忆论坛（{os.path.relpath(page, MEMORY.wiki)}）" if page else "团队记忆没装，这句没记"
+        filed = "这句记进了团队记忆，以后的活会自动带上" if page else "团队记忆没装，这句没记"
         if Team.round_owner():
             with open(Team.INBOX, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"who": who, "text": words, "topic": SESSION_KEY, "at": time.time()},
@@ -733,12 +785,12 @@ class Team:
             if p.get("operation") == "final":
                 flush()
 
-        def step(tid, line):
+        def step(tid, kind, detail):
             """A dispatch or completion line: on the lead's card here (in a chat channel that card is the job's
             progress card, live while the job runs), and in the topic too once there is one."""
-            tool(sid, tid, line)
+            tool(sid, tid, kind, detail)
             if topic.key and not in_topic:
-                topic.say(LEAD, line)
+                topic.say(LEAD, f"{kind} {detail}")
 
         async def consume():
             async for ch in Runner.run_agent_team_streaming(spec(team), {"query": query}, session=session):
@@ -757,7 +809,8 @@ class Team:
                     continue
                 if t == "message" and p.get("event_type") == "team.runtime_ready":
                     log("ready", p.get("activation_kind"), team, session)
-                    tool(sid, f"ready-{time.time()}", f"九问 swarm 常驻队伍 {p.get('activation_kind')}（{team}）")
+                    again = "recover" in str(p.get("activation_kind") or "")
+                    tool(sid, f"ready-{time.time()}", "队伍就位", "还是上次那支队伍，接着干" if again else "新建了队伍")
                 elif t == "tool_call":
                     name = (p.get("name") or "").split("__")[-1]
                     try:
@@ -767,12 +820,11 @@ class Team:
                     tid = p.get("tool_call_id") or str(time.time())
                     if name == "view_experts":
                         q = args.get("query") or args.get("name") or ""
-                        tool(sid, tid, f"{who(d)} 按九问标签找队友「{q}」" if q else f"{who(d)} 看九问队友标签")
+                        tool(sid, tid, "找队友", f"{who(d)}按专长找「{q}」" if q else f"{who(d)}看队友各自的专长")
                     elif name == "spawn_teammate":
                         names[args.get("member_name", "")] = args.get("display_name", "")
                         DISPLAY.setdefault(args.get("member_name", ""), args.get("display_name", ""))
-                        tool(sid, tid, f"{who(d)} 拉队友 {args.get('display_name') or args.get('member_name')}"
-                                       f"（{args.get('cli_agent', '')}，九问 harness）")
+                        tool(sid, tid, "拉队友", f"{who(d)}拉了{args.get('display_name') or args.get('member_name')}进队")
                     elif name == "create_task":
                         tasks = args.get("tasks") or [args]
                         lines = []
@@ -793,21 +845,20 @@ class Team:
                             if topic.open(bids[0], job, "\n".join(brief)):
                                 tool(sid, f"topic-{tid}", f"开了话题「{topic.name}」，来回都在那里")
                                 for i, x in enumerate(lines):  # the brief in the topic already lists them
-                                    tool(sid, f"{tid}-{i}", f"派活 {x}")
+                                    tool(sid, f"{tid}-{i}", "派活", x)
                                 lines = []
                         if topic.key:
                             BOARD.bind(bids, topic.key, topic.name)
                         for i, x in enumerate(lines):
-                            step(f"{tid}-{i}", f"派活 {x}")
+                            step(f"{tid}-{i}", "派活", x)
                     elif name == "update_task":
                         if args.get("task_id") and args.get("assignee"):
                             BOARD.upsert(args["task_id"], who=args["assignee"])
                     elif name == "claim_task":
                         done = (args.get("status") or "claimed") == "completed"
                         title = BOARD.upsert(args.get("task_id"), who=src, status="做完" if done else "在做", done=done)
-                        line = f"{who(d)} {'做完' if done else '接了'}：{title or args.get('task_id')}"
                         if done or not topic.key or in_topic:
-                            tool(sid, tid, line)
+                            tool(sid, tid, "做完" if done else "接活", f"{who(d)}：{title or args.get('task_id')}")
                         if done and src != LEAD:
                             # the teammate hands back in its own name, like a BotHouse member does
                             words_ = plain_names(said.pop(src, "").strip())
@@ -820,7 +871,7 @@ class Team:
                         content = plain_names(str(args.get("content", "")))
                         if src != LEAD and await asyncio.to_thread(post_as, src, f"→ {to_name}：{content}", (), topic.key):
                             if not topic.key or in_topic:
-                                tool(sid, tid, f"{who(d)} → {to_name} 传话（{who(d)}已在频道里说）")
+                                tool(sid, tid, "传话", f"{who(d)} → {to_name}（{who(d)}已在频道里说）")
                         elif topic.key and not in_topic:
                             await asyncio.to_thread(topic.say, LEAD, f"→ {to_name}：{content}")
                         else:
@@ -832,7 +883,7 @@ class Team:
                         log("view_experts result", res[:600].replace("\n", " | "))
                         hits = tag_hits(res)
                         if hits:
-                            tool(sid, f"tags-{time.time()}", "九问标签找到：" + "；".join(hits))
+                            tool(sid, f"tags-{time.time()}", "按专长找到：" + "；".join(hits))
                 elif t == "__interaction__":
                     log("interaction (not answered)", json.dumps(p, ensure_ascii=False)[:500])
 

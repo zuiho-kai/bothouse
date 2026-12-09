@@ -109,6 +109,8 @@ TEAM_SCRIPT = Path(__file__).resolve().parent / "jiuwen_team.py"
 TEAM_HOME = DATA_DIR / "jiuwen-team"
 PYDEPS = DATA_DIR / "pydeps"
 AGENT_CLI = {"claudecode": "claude", "codex": "codex"}
+# The name on these roles' progress cards (「九问团队 · 处理中」): the bridge shows the agent's display_name there.
+TEAM_LABEL, OLD_TEAM_LABEL = "九问团队", "九问 swarm 团队"
 
 
 def jiuwen_python():
@@ -130,9 +132,14 @@ def use_jiuwen_team():
     team it leads, with the other roles as teammates, all driven by the jiuwen harness. Only this app's
     config changes; the stock bothouse is untouched. Returns True when the config was changed."""
     text = CONFIG.read_text(encoding="utf-8")
+    # a config this app wrote earlier carries the old card name
+    relabeled = f'display_name = "{OLD_TEAM_LABEL}"' in text
+    if relabeled:
+        text = text.replace(f'display_name = "{OLD_TEAM_LABEL}"', f'display_name = "{TEAM_LABEL}"')
+        CONFIG.write_text(text, encoding="utf-8")
     projects = tomllib.loads(text).get("projects") or []
     if not any((p.get("agent") or {}).get("type") in AGENT_CLI for p in projects):
-        return False
+        return relabeled
     py = jiuwen_python()
     if not py:
         return False
@@ -152,7 +159,7 @@ def use_jiuwen_team():
         block = ("  [projects.agent]\n    type = \"acp\"\n\n    [projects.agent.options]\n"
                  f"      cmd = {q(py)}\n      args = [{q(str(TEAM_SCRIPT))}]\n"
                  f"      work_dir = {q(opts.get('work_dir') or str(DATA_DIR))}\n"
-                 "      display_name = \"九问 swarm 团队\"\n"
+                 f"      display_name = {q(TEAM_LABEL)}\n"
                  "      env = { " + ", ".join(f"{k} = {q(v)}" for k, v in env.items()) + " }\n\n")
         # the agent's tables run up to the next table that is not [projects.agent...]
         m = re.search(r"(?ms)^[ \t]*\[projects\.agent\].*?(?=^[ \t]*\[(?!projects\.agent[.\]])|\Z)", parts[i])

@@ -52,6 +52,17 @@ After a restart the team is recovered from its sqlite (`cold_recover`), not crea
   them and the matching rules go into its brief and the lead's instructions. Roles search it with
   `python3 <wiki>/bin/search.py --root <wiki> <keyword>`.
 
+## What people read
+
+- **No paths of this machine.** Teammates point each other at a file by its full path (the harness gives each
+  CLI the team workspace as an absolute directory). Before any of the team's words go to the channel
+  (`for_people` in `jiuwen_team.py`: teammate posts, the lead's reply, card lines) such a path is cut to the
+  file's name, and a file from the team workspace is attached to the post, once per version of the file.
+- **Card words.** The lead's progress card is named by the agent's `display_name` (「九问团队 · 处理中」; the stock
+  bridge names a CLI's card after the CLI, e.g. 「CC」, and still does). Each step is a kind in a word
+  (找队友, 派活, 传话, 做完) with who and what as its detail, so the channel page groups them (「派活 ×2」) instead
+  of filing sentences with spaces under 「运行」.
+
 ## Try it locally
 
 Register the folder in JiuwenSwarm 0.2.10+ (`jiuwenswarm-start` running, web on port 5173):
