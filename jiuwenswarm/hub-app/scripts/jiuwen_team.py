@@ -837,7 +837,7 @@ class Team:
                             lines.append(f"{tk.get('title')} → {DISPLAY.get(a, a) or '待认领'}")
                         if not topic.key and bids and not in_topic:
                             job = tasks[0].get("title") or words[:30] or "这件活"
-                            brief = ["需求卡：" + (words[:60] or job)]
+                            brief = ["需求卡：" + job]  # the person's words follow in full; a cut of them read as broken
                             if words:
                                 brief.append(f"原话（{who_asked}）：{words}")
                             brief.append("团队项目记忆里定过的规矩：" + ("".join(f"\n- {r}" for r in rules) if rules else "暂时没有相关的"))
@@ -903,6 +903,10 @@ class Team:
                     topic.say(LEAD, held.pop(0))
                 for c in held:  # the hand-back or the question stays with the people
                     say(sid, "\n" + c + "\n")
+                if not held and not in_topic and not words:
+                    # a timer or a watch woke the lead and it had nothing to tell the people: stay silent,
+                    # or the bridge posts its 「模型未生成公开答复」 warning in the chat channel
+                    say(sid, "NO_REPLY")
                 pump.cancel()
                 self.running.pop(sid, None)
                 try:
