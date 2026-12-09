@@ -26,7 +26,9 @@
   board move <编号> --to <频道会话 key> [理由]   # 改这件活的归属频道（唯一改法，留痕）；交回、放行、看门都跟着走
   board backfill-owner [--apply]                # 没记归属的旧条目一次性补（默认只预演）；补不出的标归属未知
   board next <编号> <几点> | --restore <JSON>  # 只改「下次看」（later 专用，要 BOARD_LATER=1）；打印改前记录和事情
-  board done <编号> <返工次数> [原因]      # 结束：移出任务板，记进 board-done.jsonl；返工次数必填，大于 0 时原因必填
+  board done <编号> <返工次数> [原因] [--cross-channel <授权理由>]
+                                         # 结束：移出任务板，记进 board-done.jsonl；返工次数必填，大于 0 时原因必填；
+                                         #   默认禁止跨频道结束，显式带 --cross-channel <授权理由> 时留痕跨频道收口（仍受隔离边界限制）
   board rework [天数]                    # 最近 14 天的返工次数和原因
   board backlog                          # 列出待办：排在 bug 后面的小问题、非阻塞的验收发现。默认列表和置顶团队板都不显示它们
   board backlog <编号...> [--why 原因]     # 把条目挪进待办：留在板上（不删、不进 board-done.jsonl），默认列表和置顶团队板
@@ -519,11 +521,16 @@ def foreign_why(it, key=None, bot=None):
     return f"#{it['id']} 这件是 {_channel_name(channel_of(it))} 派的，到那边处理"
 
 
-def refuse_foreign(nids, tool="board"):
+def refuse_foreign(nids, tool="board", allow_cross_channel=False):
     """nids 里有别的频道派的条目就退出（板上和已完成记录都查）；th ok / no / again / say 和
-    board 的写操作开头调（#836：在主频道续办、讨论了别的频道的 #834）。"""
+    board 的写操作开头调（#836：在主频道续办、讨论了别的频道的 #834）。
+    allow_cross_channel=True 时仍保留隔离频道权限边界（_visible_viewer），仅放行非隔离的跨频道收口。"""
     for n in nids or []:
-        why = foreign_why(item_by_id(int(str(n).lstrip("#")))) if str(n).lstrip("#").isdigit() else None
+        it = item_by_id(int(str(n).lstrip("#"))) if str(n).lstrip("#").isdigit() else None
+        if allow_cross_channel:
+            why = f"#{it['id']} 无权查看或操作" if it and not _visible_viewer(it) else None
+        else:
+            why = foreign_why(it)
         if why:
             sys.exit(f"{tool}: {why}；本频道没动它")
 
@@ -2292,7 +2299,7 @@ def backlog(nid, why=None):
 # #699 D：状态文字不再结束一件活（删了收尾词 CLOSED_RE，和桥 watchBoardClosed、drift-check 同一组）；结束只有 board done / accepted。
 
 
-def done(nid, rework=None, why=None):
+def done(nid, rework=None, why=None, cross_channel_why=None):
     with _locked():
         cur = _read_locked()
         hit = next((i for i in cur if i["id"] == nid), None)
@@ -2311,8 +2318,13 @@ def done(nid, rework=None, why=None):
                 rec["rework"] = rework
                 if why:
                     rec["rework_why"] = why
+            if cross_channel_why:
+                rec["cross_channel_why"] = cross_channel_why
+                rec["cross_channel_by"] = _viewer()
+                if session:
+                    rec["cross_channel_from"] = session
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        event(nid, "done", hit)
+        event(nid, "done", hit, note=f"跨频道：{cross_channel_why}" if cross_channel_why else None)
     _del_timer(tid)
     return hit  # 移出板的条目（绑着工作区时 main 里 park 掉，_park_done）
 
@@ -2764,6 +2776,31 @@ def open_pr_hint():
     return f"还有 {len(prs)} 个 PR 没合：" + " ".join(f"#{x['number']}" for x in prs)
 
 
+def _split_cross_channel(argv):
+    out, why, i = [], None, 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--cross-channel":
+            if i + 1 >= len(argv):
+                sys.exit("board done: --cross-channel 必须写明授权理由，例如 board done 3 0 --cross-channel \"授权跨频道清理\"")
+            val = argv[i + 1].strip()
+            step = 2
+        elif arg.startswith("--cross-channel="):
+            val = arg.split("=", 1)[1].strip()
+            step = 1
+        else:
+            out.append(arg)
+            i += 1
+            continue
+        if not val:
+            sys.exit("board done: --cross-channel 授权理由不能为空")
+        if why is not None:
+            sys.exit("board done: --cross-channel 不能重复指定")
+        why = val
+        i += step
+    return out, why
+
+
 WRITE_CMDS = ("update", "depends", "done", "pause", "backlog", "resume", "reject", "hold", "unhold", "next", "stage", "approve", "compare")  # 只能在派活频道改的命令
 
 
@@ -2772,12 +2809,18 @@ def main(argv):
     argv, short_name = _split_short(argv)
     argv, depends_on = _split_depends(argv)
     cmd = argv[0] if argv else "list"
+    cross_why = None
+    if cmd == "done":
+        argv, cross_why = _split_cross_channel(argv)
     if cmd not in ("refresh", "prune"):  # 每个命令顺带收一次（不查 gh，不拖慢命令）；这次要操作的编号先不收
         # 这次点到的编号全都不收：board backlog 1 2 3 一次挪几条时，别把后面那几条先收进完成记录
         ids = {int(x.lstrip("#")) for x in argv[1:] if x.lstrip("#").isdigit()}
         _say_pruned(auto_prune(check_pr=False, skip=ids))
     if cmd in WRITE_CMDS:  # 别的频道派的活，这里不改（#836）
-        refuse_foreign([x for x in argv[1:] if x.lstrip("#").isdigit()][:None if cmd in ("backlog", "hold") else 1])
+        refuse_foreign(
+            [x for x in argv[1:] if x.lstrip("#").isdigit()][:None if cmd in ("backlog", "hold") else 1],
+            allow_cross_channel=(cmd == "done" and bool(cross_why)),
+        )
     try:
         if cmd in ("list", "ls") and argv[1:] in ([], ["--all"]):
             print("\n".join(lines(argv[1:] == ["--all"])) or "（任务板是空的）")
@@ -2938,8 +2981,9 @@ def main(argv):
                 sys.exit(f"没有 #{argv[1].lstrip('#')}，先跑 board 看编号")
             if unreturned_in_workspace(hit):
                 sys.exit(NO_SILENT_DONE.format(nid=nid))
-            task_state(nid, "closed", why)
-            ended = done(nid, rework, why or None)
+            state_why = (f"{why}（跨频道：{cross_why}）" if why else f"跨频道：{cross_why}") if cross_why else why
+            task_state(nid, "closed", state_why)
+            ended = done(nid, rework, why or None, cross_channel_why=cross_why)
             if not ended:
                 sys.exit(f"没有 #{argv[1].lstrip('#')}，先跑 board 看编号")
             print("已结束")
