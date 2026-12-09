@@ -22,3 +22,14 @@ test("unavailable API balance is unknown; subscription retains windows", async (
   bridge.api = async () => ({ ok: true, data: { roles: [{ name: "sub", quota }] } });
   assert.deepEqual(await Bridge.prototype.roleQuota.call(bridge, "sub"), quota);
 });
+
+test("roleQuota resolves mapped members before requesting their balance", async () => {
+  const quota = { kind: "api", balance: { amount: 12.34, currency: "USD" } };
+  const paths = [];
+  const bridge = { api: async (method, path) => {
+    paths.push(path);
+    return { ok: true, data: path === "roles" ? { roles: [{ name: "mapped/role", quota: { kind: "api" } }] } : { quota } };
+  } };
+  assert.deepEqual(await Bridge.prototype.roleQuota.call(bridge, "member", "mapped/role"), quota);
+  assert.deepEqual(paths, ["roles", "roles/mapped%2Frole/balance"]);
+});
