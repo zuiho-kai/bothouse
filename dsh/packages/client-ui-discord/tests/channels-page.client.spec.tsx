@@ -1060,24 +1060,33 @@ describe('channels page', () => {
     expect(selectRoom).not.toHaveBeenCalled()
   })
 
-  it('lists workspaces indented under their chat channel with only a signal dot when active (#139, #2461)', () => {
+  it('groups workspaces into a collapsible 任务工作区 section, auto-exposes running/unread ones with parent tag, and keeps delete on expand', () => {
     const rooms = [
       { id: 1, name: 'general', kind: 'chat' as const, parent_id: null, active: 0 },
       { id: 2, name: 'dev', kind: 'chat' as const, parent_id: null, active: 2 },
-      { id: 3, name: '工作区1', kind: 'workspace' as const, parent_id: 1, active: 0 },
-      { id: 4, name: '工作区2', kind: 'workspace' as const, parent_id: 1, active: 3 },
+      { id: 3, name: '工作区1', kind: 'workspace' as const, parent_id: 1, active: 0, free: true },
+      { id: 4, name: '工作区2', kind: 'workspace' as const, parent_id: 1, active: 0, free: false },
+      { id: 5, name: '工作区3', kind: 'workspace' as const, parent_id: 2, active: 0, free: true },
     ]
-    const view = render(<ChannelsPage {...props({ ...ready, rooms })} />)
+    const deleteWorkspace = vi.fn(async () => {})
+    const view = render(<ChannelsPage {...props({ ...ready, rooms, unread: { 5: 2 } })} deleteWorkspace={deleteWorkspace} />)
     const nav = view.container.querySelector('nav') as HTMLElement
     const buttons = [...nav.querySelectorAll('button[aria-current]')].map(b => b.textContent)
-    // #2461 subtraction: chat channels drop busy counts/names (only unread badges stay), workspaces keep plain name + amber dot.
-    expect(buttons).toEqual(['#general', '工作区1', '工作区2', '#dev'])
+    // Chat channels stay separate; running (工作区2) and unread (工作区3) workspaces surface with parent channel tags, idle (工作区1) is collapsed.
+    expect(buttons).toEqual(['#general', '#dev', '工作区2general', '工作区3dev2'])
     const wsActive = screen.getByRole('button', { name: '工作区2' })
-    const wsIdle = screen.getByRole('button', { name: '工作区1' })
     expect(wsActive.className).toContain('workspace')
     expect(wsActive.querySelector('[class*="pulseAmber"]')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: '工作区1' })).toBeNull()
+    expect(within(nav).getByText(zh.workspacesRunning.replace('{count}', '1'))).toBeTruthy()
+    // Expand collapsed idle workspaces and verify delete button on idle workspace.
+    fireEvent.click(within(nav).getByRole('button', { name: new RegExp(zh.workspacesCollapsed.replace('{count}', '1')) }))
+    const wsIdle = screen.getByRole('button', { name: '工作区1' })
     expect(wsIdle.querySelector('[class*="pulseAmber"]')).toBeNull()
+    expect(wsIdle.textContent).toContain('general')
+    expect(within(nav).getByRole('button', { name: zh.workspaceDeleteNamed.replace('{name}', '工作区1') })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'general' }).className).not.toContain('workspace')
+    expect(zh.panel).toBe('BotHouse')
   })
 
   it('replies from a message, shows the quote, cancels, and degrades a deleted original', async () => {

@@ -1,4 +1,5 @@
 .page {
+  box-sizing: border-box;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr) 240px;
   /* #2422: second row is the bottom status bar (panels/StatusBar.tsx). */
@@ -2744,15 +2745,99 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
   color: var(--bh-amber-deep);
 }
 .page .workspace {
-  min-height: 24px;
-  margin: 1px 0 3px 13px;
-  width: calc(100% - 13px);
-  padding: 2px 8px 2px 9px;
-  border-left: 1.5px solid var(--bh-line-strong);
-  border-radius: 0 7px 7px 0;
-  font-size: 11.5px;
-  color: var(--bh-ink-3);
+  min-height: 27px;
+  margin: 0 0 2px;
+  width: 100%;
+  padding: 4px 8px;
+  border-left: 0;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--bh-ink-2);
+}
+.page .workspace::before {
+  display: none;
+}
+.wsSection {
+  margin-top: 10px;
+}
+.wsGroupHead {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 6px;
+}
+.wsGroupToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 4px;
+  margin: 10px 0 4px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--bh-ink-3);
+  font: inherit;
+  cursor: pointer;
+}
+.wsGroupToggle:hover {
+  color: var(--bh-ink-1);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.wsGroupToggle .groupTitle {
+  margin: 0;
+}
+.wsCaret {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--bh-ink-4);
+}
+.wsRunningBadge {
+  margin: 10px 6px 4px 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--bh-amber-deep);
+  white-space: nowrap;
+}
+.wsParentTag {
+  margin-left: auto;
+  flex-shrink: 0;
+  max-width: 68px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bh-line-hair);
+  color: var(--bh-ink-3);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.wsCollapsedRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: calc(100% - 8px);
+  margin: 2px 4px 4px;
+  padding: 5px 8px;
+  border: 1px dashed var(--bh-line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--bh-ink-3);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.wsCollapsedRow:hover {
+  color: var(--bh-ink-1);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+.wsCollapsedAction {
+  font-weight: 600;
+  color: var(--bh-ink-2);
+  white-space: nowrap;
 }
 .pulseAmber {
   width: 6px;
@@ -3262,4 +3347,24 @@ button.headMeta:hover { color: var(--dsw-alias-label-primary); background: var(-
   box-sizing: border-box;
   max-width: 860px;
   margin-inline: auto;
+}
+@media (max-width: 900px) {
+  .page .rooms:not(.drawerOpen),
+  .page .members:not(.drawerOpen) {
+    display: none;
+  }
+  .page .rooms.drawerOpen,
+  .page .members.drawerOpen {
+    display: flex;
+    flex-direction: column;
+    background: var(--bh-drawer-bg);
+  }
+}
+@media (max-width: 600px) {
+  .page .chatHead > .taskBoardTrigger,
+  .page .chatHead > .schemeToggle,
+  .page .chatHead > .headMeta,
+  .page .chatHead > .headTeam {
+    display: none;
+  }
 }

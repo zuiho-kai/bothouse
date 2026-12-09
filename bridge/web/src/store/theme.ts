@@ -22,14 +22,14 @@ function resolveTheme(theme: Theme): 'light' | 'dark' {
   return theme === 'dark' ? 'dark' : 'light';
 }
 
-function applyTheme(theme: Theme, resolved: 'light' | 'dark') {
+function applyTheme(theme: Theme, resolved: 'light' | 'dark', notifyParent = false) {
   const root = document.documentElement.classList;
   root.toggle('dark', resolved === 'dark');
   root.toggle('theme-yellow', theme === 'yellow');
   try {
     localStorage.setItem('dsh-channels-scheme', resolved);
     window.dispatchEvent(new CustomEvent('bothouse:scheme-changed', { detail: resolved }));
-    if (window.parent && window.parent !== window) {
+    if (notifyParent && window.parent && window.parent !== window) {
       window.parent.postMessage({ type: 'bothouse:set-theme', theme }, window.location.origin);
     }
   } catch {
@@ -46,7 +46,7 @@ export const useThemeStore = create<ThemeState>((set) => ({
     const resolved = resolveTheme(theme);
     localStorage.setItem('cc_theme', theme);
     localStorage.setItem(THEME_VERSION_KEY, THEME_VERSION); // an explicit pick is never migrated
-    applyTheme(theme, resolved);
+    applyTheme(theme, resolved, true);
     set({ theme, resolved });
   },
   init: () => {
@@ -61,9 +61,10 @@ export const useThemeStore = create<ThemeState>((set) => ({
       }
       localStorage.setItem(THEME_VERSION_KEY, THEME_VERSION);
     }
-    const saved: Theme = isTheme(stored) ? stored : DEFAULT_THEME;
+    const queryScheme = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('scheme') : null;
+    const saved: Theme = isTheme(stored) ? stored : (queryScheme === 'dark' || queryScheme === 'light' ? queryScheme : DEFAULT_THEME);
     const resolved = resolveTheme(saved);
-    applyTheme(saved, resolved);
+    applyTheme(saved, resolved, false);
     set({ theme: saved, resolved });
   },
 }));

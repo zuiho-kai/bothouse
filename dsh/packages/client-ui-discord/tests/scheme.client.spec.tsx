@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
-// #125: the channels page is white by default whatever the DSH host/system theme says;
-// a manual switch is remembered in the plugin's own storage and never touches the host.
+// #125 & unified 44px rail: the channels page is dark by default whatever the DSH host/system theme says;
+// scheme changes from Settings (postMessage) or setScheme persist in plugin storage without duplicating a topbar toggle.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
+import { withDesktopRail } from '../src/client/DesktopRailShell.tsx'
 import { TaskBoard } from '../src/client/TaskBoard.tsx'
 import type { ChannelSnapshot, ChannelTask } from '../src/client/channel-source.ts'
 import type { T } from '../src/client/task-board.ts'
 import { zh } from '../src/client/locales.ts'
-import css from '../src/client/ChannelsPage.module.css'
 import { SCHEME_KEY, resetSchemeCache, setScheme } from '../src/client/scheme.ts'
 
 const state: ChannelSnapshot = {
@@ -20,7 +20,6 @@ const t = ((key: keyof typeof zh, values?: Record<string, unknown>) => Object.en
 const props = { useChannels: (select: (s: ChannelSnapshot) => unknown) => select(state), selectRoom: vi.fn(), send: vi.fn(async () => {}), openModelSettings: () => false, t } as unknown as ChannelsPageProps
 const page = (container: HTMLElement) => container.querySelector('[data-dc-scheme]') as HTMLElement
 
-// Some Node/jsdom pairs expose no usable localStorage; a Map-backed stand-in keeps the test about the plugin.
 const store = new Map<string, string>()
 const memoryStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, String(v)) }, removeItem: (k: string) => { store.delete(k) }, clear: () => { store.clear() } }
 beforeEach(() => { vi.stubGlobal('localStorage', memoryStorage); store.clear(); resetSchemeCache() })
@@ -32,16 +31,28 @@ it('opens dark even when the host body is in its light palette', () => {
   expect(page(container).getAttribute('data-dc-scheme')).toBe('dark')
 })
 
-it('switches to light from the header, remembers it in plugin storage, and leaves the host theme alone', () => {
-  const { container, unmount } = render(<ChannelsPage {...props} />)
-  fireEvent.click(screen.getByRole('button', { name: zh.schemeToLight }))
+it('syncs theme from embedded settings postMessage, remembers it in plugin storage, and leaves topbar free of duplicate theme toggle', () => {
+  const BotHousePage = withDesktopRail(ChannelsPage)
+  const { container, unmount } = render(<BotHousePage {...props} />)
+  expect(screen.queryByRole('button', { name: zh.schemeToLight })).toBeNull()
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { type: 'bothouse:set-theme', theme: 'yellow' },
+    }))
+  })
   expect(page(container).getAttribute('data-dc-scheme')).toBe('light')
   expect(localStorage.getItem(SCHEME_KEY)).toBe('light')
   expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
   unmount(); resetSchemeCache()
-  const again = render(<ChannelsPage {...props} />)
+  const again = render(<BotHousePage {...props} />)
   expect(page(again.container).getAttribute('data-dc-scheme')).toBe('light')
-  fireEvent.click(screen.getByRole('button', { name: zh.schemeToDark }))
+  act(() => {
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { type: 'bothouse:set-theme', theme: 'dark' },
+    }))
+  })
   expect(page(again.container).getAttribute('data-dc-scheme')).toBe('dark')
   expect(localStorage.getItem(SCHEME_KEY)).toBe('dark')
 })
@@ -60,13 +71,4 @@ it('carries the plugin scheme onto the task board dialog it portals into the bod
   const backdrop = screen.getByRole('dialog').closest('[data-dc-scheme]')
   expect(backdrop?.getAttribute('data-dc-scheme')).toBe('dark')
   expect(backdrop?.parentElement).toBe(document.body)
-})
-
-it('keeps the theme switch out of the panel-toggle class that narrow windows hide', () => {
-  // ChannelsPage.module.css hides .panelToggle at max-width 900px (drawers take over there);
-  // the theme switch must stay on phones, so it has its own class only.
-  render(<ChannelsPage {...props} />)
-  const button = screen.getByRole('button', { name: zh.schemeToLight })
-  expect(button.classList.contains(css.schemeToggle)).toBe(true)
-  expect(button.classList.contains(css.panelToggle)).toBe(false)
 })
