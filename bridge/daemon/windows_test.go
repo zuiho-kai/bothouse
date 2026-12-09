@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -254,5 +255,41 @@ func TestSchtasksInstall_TightensExistingScriptFrom0644(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o600 {
 		t.Errorf("script mode after reinstall = %o, want 0600", info.Mode().Perm())
+	}
+}
+
+func TestSchtasksAutostartReportsQueryFailure(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(string) (string, error) { return "execution policy blocked", errors.New("exit status 1") }
+	if on, err := (&schtasksManager{}).Autostart(); err == nil || on {
+		t.Fatalf("Autostart() = %v, %v; want false and an error", on, err)
+	}
+}
+
+func TestSchtasksAutostartMissingTaskIsOff(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(string) (string, error) { return "false", nil }
+	if on, err := (&schtasksManager{}).Autostart(); err != nil || on {
+		t.Fatalf("Autostart() = %v, %v; want false, nil", on, err)
+	}
+	if s := windowsAutostartQueryPS(); strings.Contains(s, "exit 1") {
+		t.Fatalf("missing task should print false, not exit 1:\n%s", s)
+	}
+}
+
+func TestSchtasksStatusMissingTaskIsNotInstalled(t *testing.T) {
+	orig := runPowerShell
+	t.Cleanup(func() { runPowerShell = orig })
+	runPowerShell = func(script string) (string, error) {
+		if strings.Contains(script, "{ exit 1 }") {
+			return "", errors.New("exit status 1")
+		}
+		return "false", nil
+	}
+	st, err := (&schtasksManager{}).Status()
+	if err != nil || st.Installed || st.Running {
+		t.Fatalf("Status() = %+v, %v; want not installed, nil", st, err)
 	}
 }
