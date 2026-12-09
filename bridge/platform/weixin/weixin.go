@@ -736,9 +736,6 @@ func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string)
 	if !ok || rc == nil {
 		return fmt.Errorf("weixin: invalid reply context")
 	}
-	if err := p.checkSendQuota(ctx); err != nil {
-		return err
-	}
 	if strings.TrimSpace(rc.contextToken) == "" {
 		rc.contextToken = p.getContextToken(rc.peerUserID)
 	}
@@ -751,6 +748,9 @@ func (p *Platform) sendChunks(ctx context.Context, replyCtx any, content string)
 	}
 	if strings.TrimSpace(content) == "" {
 		return nil
+	}
+	if err := p.checkSendQuota(ctx); err != nil {
+		return err
 	}
 	chunks := splitUTF8(content, maxWeixinChunk)
 	total := len(chunks)
