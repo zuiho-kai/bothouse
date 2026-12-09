@@ -118,12 +118,16 @@ func (e *Engine) foldMissed(ms []*Message) *Message {
 	}
 	var b strings.Builder
 	b.WriteString(missedFoldHead)
+	var imgs []ImageAttachment
+	var files []FileAttachment
 	for _, o := range ms[:len(ms)-1] {
 		b.WriteString("\n")
 		b.WriteString(o.Content)
-		m.Images = append(o.Images, m.Images...)
-		m.Files = append(o.Files, m.Files...)
+		imgs = append(imgs, o.Images...)
+		files = append(files, o.Files...)
 	}
+	m.Images = append(imgs, m.Images...)
+	m.Files = append(files, m.Files...)
 	m.Content = b.String() + "\n\n" + m.Content
 	m.SeenUpToID = m.MessageID
 	return m
