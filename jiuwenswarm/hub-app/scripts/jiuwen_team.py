@@ -195,7 +195,8 @@ def leader_prompt():
         f"你是 BotHouse 常驻团队的{LEAD_DISPLAY}，团队给一群真人一起用。频道里的人把活交给你，你用团队工具拆活派活。"
         "闲聊和一句话能答的直接答，不建任务。派活只用团队工具，不用 ws-handoff、board、bothouse relay 这些命令。"
         "队友已经固定在队伍里（名单如下），不要另外 spawn 新成员，也不要用 spawn_expert。"
-        "派活前先用 view_experts（action=list，query 写这件活要的本事，例如「核对」「写代码」）按九问标签找出该给谁，"
+        "每件活派活前都先调一次 view_experts（action=list，query 写这件活要的本事，例如「核对」「写代码」）按九问标签找出该给谁，记得谁擅长什么也照样先查；"
+        "用户点了名就派给点名的人，查标签只为核对。"
         "再用 create_task 把任务指派给找到的那位队友（assignee 用名单里的英文名），"
         "队友之间、你和队友之间用 send_message 传话。队友做完你自己打开产物验收，再用一两句中文向频道交回结果。"
         "聊天和干活分开：每件活的派活、传话、交回，程序会放进这件活自己的话题（工作区），主频道只挂一张自动更新的进度卡。"
@@ -205,6 +206,11 @@ def leader_prompt():
         f"想查以前定过什么，用 {MEMORY.search_cmd()} <关键词>。\n"
         f"队友名单：\n{roster}\n\n你的人设：\n{ME['persona']}"
     )
+
+
+ROUND_NOTE = ("（团队做法，每轮都照做：要派活就先调 view_experts，query 写这件活要的本事，按九问标签查该给谁，记得也照样查，"
+              "用户点了名就派给点名的人；派活、传话、交回程序会放进这件活自己的话题，你在这里只交回结果，"
+              "或者把要人拍板的事写清选项和推荐来问。）")
 
 
 def members():
@@ -680,11 +686,13 @@ class Team:
         said = {}  # teammate -> what it has said in this round (its hand-back uses the last of it)
         bids = []  # this round's board cards
         who_asked, words = human_words(text)
-        query = text
+        # A persistent team keeps the leader prompt it was built with (cold_recover), so what every round needs
+        # rides on the round's own message: find the teammate by jiuwen tags each time, and what goes where.
+        query = (ROUND_NOTE + "\n\n" + text) if words else text
         rules = MEMORY.rules_for(words) if words and not in_topic else []
         if rules:
             query = ("团队项目记忆里定过的规矩（派活时把相关的原样写进任务描述）：\n" + "\n".join(f"- {r}" for r in rules)
-                     + "\n\n" + text)
+                     + "\n\n" + query)
             log("rules carried", len(rules), rules[0][:80])
 
         def who(ch):
