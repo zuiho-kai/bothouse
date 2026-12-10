@@ -418,7 +418,7 @@ export async function apply(ctx, rawConfig) {
   // A stored member (kind 'dsh': defined in this channel host) is shown at once, offline until its bothouse
   // role connects, and handed to the bridge.
   const members = {
-    putMember: (m) => { const edited = hub.members.has(m.id); hub.setMember({ ...m, kind: 'dsh', online: gateway.bots.has(m.id) }); bridge.sync(undefined, edited); },
+    putMember: (m, opts) => { const edited = hub.members.has(m.id) && !opts?.avatarOnly; hub.setMember({ ...m, kind: 'dsh', online: gateway.bots.has(m.id) }); bridge.sync(undefined, edited); },
     dropMember: (id) => { hub.removeMember(id); bridge.sync(id); },
     // #321: an external chat bot is a member of the channel only; no bothouse role stands behind it, so the bridge is not told.
     putExternal: (m) => hub.setMember({ ...m, online: gateway.bots.has(m.id) }),
