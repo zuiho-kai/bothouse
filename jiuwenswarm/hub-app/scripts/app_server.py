@@ -136,11 +136,14 @@ def ensure_claude_sdk():
     uv = find_uv()
     if not uv:
         return "uv"
+    # the macOS wheel is about 180 MB: on a slow link this takes many minutes, so say what is happening
+    state.update(detail="正在安装 Claude Agent SDK（约 180 MB，第一次启动才装）… Installing the Claude Agent SDK…")
     try:
         r = subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
-                            "--no-deps", "claude-agent-sdk"], capture_output=True, text=True, timeout=300)
+                            "--no-deps", "claude-agent-sdk"], capture_output=True, text=True, timeout=3600)
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"uv pip install claude-agent-sdk: {e}"
+    state.update(detail="")
     if r.returncode != 0:
         return f"uv pip install claude-agent-sdk exited with {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}"
     return ""
