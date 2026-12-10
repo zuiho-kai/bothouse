@@ -2,7 +2,6 @@ package core
 
 import (
 	"log/slog"
-	"sync"
 )
 
 // The start of a turn (#2711). From the moment a turn takes the session lock the chat is busy, but the backend
@@ -12,6 +11,10 @@ import (
 // message: an ACP backend refused it ("antigravity: no turn running") and it queued behind the whole turn; Claude
 // Code would have read it as a turn of its own before the real prompt. Now it is held here and goes out with the
 // turn's first prompt, so this turn answers it.
+//
+// The hold belongs to the conversation whose turn is being prepared, so it lives on the Session (preTurn there)
+// and the helpers below are package functions: Engine is under a size ratchet (engine_shape_test.go) that only
+// goes down, so a feature brings its own state and its own functions instead of landing on Engine.
 
 // preTurnInput is one message held for the first prompt of the turn being prepared.
 type preTurnInput struct {
@@ -23,43 +26,35 @@ type preTurnInput struct {
 	msg      *Message // the original message, queued as-is if the turn ends before sending (only these are held)
 }
 
-// preTurnHold is the held input of one conversation's turn being prepared.
+// preTurnHold is one conversation's hold, on the Session while its turn is being prepared; guarded by Session.mu.
+// open is false between turns and once the first prompt has gone out.
 type preTurnHold struct {
-	session *Session
-	items   []preTurnInput
+	open  bool
+	items []preTurnInput
 }
 
-// preTurnState is the engine's side: the open holds, by interactive key.
-type preTurnState struct {
-	mu    sync.Mutex
-	holds map[string]*preTurnHold
+// openPreTurn starts holding: from now until takePreTurn, an inject into this conversation waits for its first
+// prompt. Only the turn holding the session lock can call it, so one hold exists per conversation at a time.
+func openPreTurn(s *Session) {
+	s.mu.Lock()
+	s.preTurn = preTurnHold{open: true}
+	s.mu.Unlock()
 }
 
-// openPreTurn starts holding: from now until takePreTurn, an inject into interactiveKey's turn waits for its
-// first prompt. session tells whether a new session is being opened (the receipt says so).
-func (e *Engine) openPreTurn(interactiveKey string, session *Session) {
-	e.preTurn.mu.Lock()
-	defer e.preTurn.mu.Unlock()
-	if e.preTurn.holds == nil {
-		e.preTurn.holds = map[string]*preTurnHold{}
-	}
-	e.preTurn.holds[interactiveKey] = &preTurnHold{session: session}
-}
-
-// holdForStartingTurn keeps in for the first prompt of interactiveKey's turn when that turn has not sent it yet.
-// held is false when no turn is being prepared there (inject the normal way); fresh is true when the turn is
+// holdForStartingTurn keeps in for the first prompt of this conversation's turn when that turn has not sent it
+// yet. held is false when no turn is being prepared there (inject the normal way); fresh is true when the turn is
 // opening a new session.
-func (e *Engine) holdForStartingTurn(interactiveKey string, in preTurnInput) (held, fresh bool) {
-	e.preTurn.mu.Lock()
-	h := e.preTurn.holds[interactiveKey]
-	if h != nil {
+func holdForStartingTurn(s *Session, interactiveKey string, in preTurnInput) (held, fresh bool) {
+	s.mu.Lock()
+	h := &s.preTurn
+	if h.open {
 		h.items = append(h.items, in)
 	}
-	e.preTurn.mu.Unlock()
-	if h == nil {
+	s.mu.Unlock()
+	if !h.open {
 		return false, false
 	}
-	fresh = h.session != nil && h.session.handoffInFlight()
+	fresh = s.handoffInFlight()
 	slog.Info("gate: message held for the first prompt of the turn being prepared",
 		"interactive_key", interactiveKey, "len", len(in.content), "fresh_session", fresh)
 	return true, fresh
@@ -67,21 +62,21 @@ func (e *Engine) holdForStartingTurn(interactiveKey string, in preTurnInput) (he
 
 // takePreTurn ends holding and returns what was held. Called right before the first prompt is sent, and once
 // more when the turn ends (anything still there then was never sent).
-func (e *Engine) takePreTurn(interactiveKey string) []preTurnInput {
-	e.preTurn.mu.Lock()
-	defer e.preTurn.mu.Unlock()
-	h := e.preTurn.holds[interactiveKey]
-	if h == nil {
+func takePreTurn(s *Session) []preTurnInput {
+	s.mu.Lock()
+	h := s.preTurn
+	s.preTurn = preTurnHold{}
+	s.mu.Unlock()
+	if !h.open {
 		return nil
 	}
-	delete(e.preTurn.holds, interactiveKey)
 	return h.items
 }
 
 // mergePreTurn adds the held messages to the first prompt and records their reply contexts like an injected
 // message's (the turn's answer carries them).
-func (e *Engine) mergePreTurn(state *interactiveState, interactiveKey, prompt string, images []ImageAttachment, files []FileAttachment) (string, []ImageAttachment, []FileAttachment) {
-	items := e.takePreTurn(interactiveKey)
+func mergePreTurn(s *Session, state *interactiveState, interactiveKey, prompt string, images []ImageAttachment, files []FileAttachment) (string, []ImageAttachment, []FileAttachment) {
+	items := takePreTurn(s)
 	if len(items) == 0 {
 		return prompt, images, files
 	}
@@ -103,7 +98,7 @@ func (e *Engine) mergePreTurn(state *interactiveState, interactiveKey, prompt st
 
 // requeuePreTurn queues messages held for a turn that ended without sending its prompt; they run next, like any
 // message queued behind a turn.
-func (e *Engine) requeuePreTurn(interactiveKey string, items []preTurnInput) {
+func requeuePreTurn(e *Engine, interactiveKey string, items []preTurnInput) {
 	for _, in := range items {
 		if in.msg == nil || in.platform == nil {
 			continue // only a person's message is held (injectInto)
@@ -132,12 +127,12 @@ const (
 
 // injectOrHold is injectIntoRunningTurn for a person's message: msg is queued as-is if the turn it was held for
 // ends before sending.
-func (e *Engine) injectOrHold(p Platform, msg *Message, interactiveKey, content string, images []ImageAttachment, files []FileAttachment) injectResult {
-	return e.injectInto(interactiveKey, preTurnInput{content: content, replyCtx: msg.ReplyCtx, images: images, files: files, platform: p, msg: msg})
+func injectOrHold(e *Engine, p Platform, s *Session, msg *Message, interactiveKey, content string, images []ImageAttachment, files []FileAttachment) injectResult {
+	return injectInto(e, s, interactiveKey, preTurnInput{content: content, replyCtx: msg.ReplyCtx, images: images, files: files, platform: p, msg: msg})
 }
 
 // insertReceipt is the line a person gets for r; plain is the receipt of a mid-turn insert.
-func (e *Engine) insertReceipt(r injectResult, plain string) string {
+func insertReceipt(e *Engine, r injectResult, plain string) string {
 	if r == injectHeldFresh {
 		return e.i18n.T(MsgInsertedIntoFreshSession)
 	}

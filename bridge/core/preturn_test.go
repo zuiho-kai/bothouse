@@ -125,10 +125,10 @@ func TestPreTurnMessagesJoinFirstPromptDuringSessionSwap(t *testing.T) {
 			}
 			for i, text := range []string{"你再派工作区思考一下，再去真的做", "我怕像你之前虚假优化计划"} {
 				msg := &Message{SessionKey: key, Platform: "test", UserID: "u", UserName: "zuiho", Content: text, ReplyCtx: i}
-				if r := e.injectOrHold(p, msg, key, e.buildSenderPrompt(text, "u", "zuiho", "test", key, ""), nil, nil); r != injectHeldFresh {
+				if r := injectOrHold(e, p, s, msg, key, e.buildSenderPrompt(text, "u", "zuiho", "test", key, ""), nil, nil); r != injectHeldFresh {
 					t.Fatalf("message %d during the swap: %v, want held for a fresh session", i, r)
 				}
-				if got := e.insertReceipt(injectHeldFresh, "↪ 已插入"); got != "↪ 她正在开新会话，你的话会并进这一轮" {
+				if got := insertReceipt(e, injectHeldFresh, "↪ 已插入"); got != "↪ 她正在开新会话，你的话会并进这一轮" {
 					t.Fatalf("receipt = %q", got)
 				}
 			}
@@ -153,7 +153,7 @@ func TestPreTurnMessagesJoinFirstPromptDuringSessionSwap(t *testing.T) {
 				t.Fatalf("SendMidTurn called %d times during the swap", n)
 			}
 			// after the turn: nothing held any more, an insert goes the normal way
-			if held, _ := e.holdForStartingTurn(key, preTurnInput{content: "x", msg: &Message{}}); held {
+			if held, _ := holdForStartingTurn(s, key, preTurnInput{content: "x", msg: &Message{}}); held {
 				t.Fatal("hold still open after the turn")
 			}
 		})
@@ -186,7 +186,7 @@ func TestPreTurnHeldMessageQueuedWhenTurnEndsUnsent(t *testing.T) {
 	}()
 	<-agent.calls // the CLI is starting
 	msg := &Message{SessionKey: key, Platform: "test", UserID: "u", UserName: "zuiho", Content: "插一句", ReplyCtx: "rc1", Mentioned: true}
-	if r := e.injectOrHold(p, msg, key, "插一句", nil, nil); r != injectHeld {
+	if r := injectOrHold(e, p, s, msg, key, "插一句", nil, nil); r != injectHeld {
 		t.Fatalf("held = %v, want injectHeld (no session swap here)", r)
 	}
 	close(agent.started)
@@ -205,5 +205,29 @@ func TestPreTurnHeldMessageQueuedWhenTurnEndsUnsent(t *testing.T) {
 	sent := ps.sent()
 	if len(sent) != 1 || !strings.Contains(sent[0], "插一句") || strings.Contains(sent[0], "队友的话") {
 		t.Fatalf("prompts = %q, want one turn answering the held message", sent)
+	}
+}
+
+// Two conversations may be preparing a turn at the same time; the hold belongs to the one whose turn is being
+// prepared, so a message said in the other is not taken by it.
+func TestPreTurnHoldIsPerConversation(t *testing.T) {
+	sessions := NewSessionManager(t.TempDir() + "/sessions.json")
+	a := sessions.GetOrCreateActive("test:a")
+	b := sessions.GetOrCreateActive("test:b")
+	openPreTurn(a)
+	if held, fresh := holdForStartingTurn(a, "test:a", preTurnInput{content: "给 A 的", msg: &Message{SessionKey: "test:a"}}); !held || fresh {
+		t.Fatalf("A held=%v fresh=%v, want held and no session swap", held, fresh)
+	}
+	if held, _ := holdForStartingTurn(b, "test:b", preTurnInput{content: "给 B 的", msg: &Message{SessionKey: "test:b"}}); held {
+		t.Fatal("B has no turn being prepared, its message must not be held")
+	}
+	if got := takePreTurn(a); len(got) != 1 || got[0].content != "给 A 的" {
+		t.Fatalf("A took %d messages, want only its own one", len(got))
+	}
+	if got := takePreTurn(b); got != nil {
+		t.Fatalf("B took %d messages, it had nothing held", len(got))
+	}
+	if held, _ := holdForStartingTurn(a, "test:a", preTurnInput{content: "再来一句", msg: &Message{SessionKey: "test:a"}}); held {
+		t.Fatal("the hold was already taken; a later message goes the normal way")
 	}
 }
