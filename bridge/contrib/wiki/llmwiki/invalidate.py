@@ -233,7 +233,9 @@ def said(line):
 
 
 def _quote(line, n=QUOTE):
+    """引文：去掉条目符号、论坛标注和来源标（引进来的「｜源：…」会被 lint 当成本行的来源值，截断后还会报错，整批被拒）。"""
     t = re.sub(r"^\s*[-*+] ", "", lossless.FLOOR_TAG.sub("", line).strip())
+    t = re.sub(r"\s*｜源：.*$", "", t).replace("｜源：", "")
     return t if len(t) <= n else t[:n - 1] + "…"
 
 
@@ -247,7 +249,14 @@ def conflict_line(here, there, there_page, date, here_said, there_said):
         who = f"[[{there_page}]] 那条是用户原话，以它为准"
     else:
         who = "两边都不是用户原话，待人定"
-    return f"- CONFLICT（{date}）：本页「{_quote(here)}」与 [[{there_page}]]「{_quote(there)}」不能同时为真；{who}。"
+    # 本行自带来源标：lint 见到「｜源：」就不再按 META 词拦引文里的说法；判定出自整理模型，记作转述
+    n = QUOTE
+    while True:  # 整行 ≤ lint.BODY_LINE（300）：页名长时引文再缩
+        line = (f"- CONFLICT（{date}）：本页「{_quote(here, n)}」与 [[{there_page}]]「{_quote(there, n)}」不能同时为真；{who}。"
+                "｜源：转述 · 整理模型跨页比对")
+        if len(line) <= 300 or n <= 20:
+            return line
+        n -= 10
 
 
 def add_conflict(path, anchor, line):
