@@ -144,6 +144,17 @@ class NightRobust(T.BlockContract):
             I.ingest_batches(db, items, ["openai"], pending=True)
         self.assertEqual([lbl for lbl, _, _ in prefetched], ["ingest active02"])
 
+    def test_free_ask_bounds_timeout_and_trips_per_run_breaker(self):
+        with patch.object(I, "FREE_ASK_DOWN", False), \
+                patch.object(I.forum_rules, "free_ask", side_effect=TimeoutError("hung")) as ask:
+            with self.assertRaises(TimeoutError):
+                I.free_ask("p1")
+            with self.assertRaises(TimeoutError):
+                I.free_ask("p2")
+            self.assertEqual(ask.call_count, 1)
+            self.assertEqual(ask.call_args.kwargs["timeout"], I.FREE_ASK_TIMEOUT)
+            self.assertEqual(ask.call_args.kwargs["tries"], I.FREE_ASK_TRIES)
+
     def test_consolidate_judges_only_this_runs_lint_errors(self):
         (self.repo / "misc/source.md").write_text(T.PAGE + T.FACT + "- " + "x" * 400 + "\n", encoding="utf-8")
         self.commit("an old over-long line already on HEAD")

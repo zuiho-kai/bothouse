@@ -2320,11 +2320,28 @@ def lint_errors():
     return "" if r.returncode == 0 else (r.stdout.strip() or r.stderr.strip()[-500:] or f"lint exit {r.returncode}")
 
 
+# Best-effort free-pool calls (forum_place, episodes, restate thread repair): ~10 s when healthy. Bound wait to
+# 60 s / 1 try and trip a per-run breaker after a network timeout so a silently hanging free pool (e.g. oracle/guomo
+# outage while ingest itself runs on relay) never blocks ingest for 30 min (600 s x 3 tries); 06:00 sweep catches up.
+FREE_ASK_TIMEOUT = 60
+FREE_ASK_TRIES = 1
+FREE_ASK_DOWN = False
+
+
 def free_ask(prompt):
     """forum_rules.free_ask within this run's hard deadline (nightly caps it at stop_at): none after it, none, retries
     included, running past it. A soft WIKI_STOP_AT alone still lets an admitted pass finish placing its threads."""
+    global FREE_ASK_DOWN
+    if FREE_ASK_DOWN:
+        raise TimeoutError("free pool unavailable earlier in this run; skipping until next run")
     left = budget.remaining()
-    return forum_rules.free_ask(prompt, deadline=None if left is None else time.time() + left)
+    try:
+        return forum_rules.free_ask(prompt, timeout=FREE_ASK_TIMEOUT, tries=FREE_ASK_TRIES,
+                                    deadline=None if left is None else time.time() + left)
+    except (TimeoutError, OSError) as e:
+        if getattr(e, "code", None) != 429:
+            FREE_ASK_DOWN = True
+        raise
 
 
 def forum_place(root, links=(), ask=None, log=print, head="HEAD"):
