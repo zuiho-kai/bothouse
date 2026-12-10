@@ -31,7 +31,7 @@ export function KeyRequestPrompt() {
   if (!req) return null;
   const close = () => setHidden(h => [...h, req.id]);
   return (
-    <Modal open onClose={close} title={t('keyRequest.title')} className="max-w-md">
+    <Modal open onClose={close} title={t(req.kind === 'secret' ? 'keyRequest.secretTitle' : 'keyRequest.title')} className="max-w-md">
       <KeyRequestForm
         key={req.id}
         req={req}

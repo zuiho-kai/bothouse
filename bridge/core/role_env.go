@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // roleSessionEnv is the env every role process gets (normal turns and relays alike): its identity for
@@ -66,6 +67,33 @@ func (e *Engine) roleSessionEnv(sessionKey string) []string {
 	}
 	extra = append(extra, ExtraBinDirs()...)
 	env = append(env, "PATH="+AppendPathDirs(strings.Join(path, string(filepath.ListSeparator)), extra...))
+	return append(env, liveSecretEnvOf(e)...)
+}
+
+// liveSecretEnv: *Engine -> *sync.Map of env name -> value that "bothouse secret ask --env" just
+// saved for that role. The same request wrote name = "${secret:...}" into the role's config env,
+// which config.Load resolves to the same value after a restart; this covers the time until then, so
+// the role's next session has the variable without a restart. Kept outside Engine on purpose
+// (engine_shape_test.go).
+var liveSecretEnv sync.Map
+
+// setLiveSecretEnv gives the role's sessions started from now on env variable name = value.
+func setLiveSecretEnv(e *Engine, name, value string) {
+	m, _ := liveSecretEnv.LoadOrStore(e, &sync.Map{})
+	m.(*sync.Map).Store(name, value)
+}
+
+// liveSecretEnvOf lists the role's live secret env as NAME=value pairs.
+func liveSecretEnvOf(e *Engine) []string {
+	m, ok := liveSecretEnv.Load(e)
+	if !ok {
+		return nil
+	}
+	var env []string
+	m.(*sync.Map).Range(func(k, v any) bool {
+		env = append(env, k.(string)+"="+v.(string))
+		return true
+	})
 	return env
 }
 
