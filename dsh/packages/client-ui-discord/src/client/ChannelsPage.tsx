@@ -9,7 +9,7 @@ import { softBreaksToHard } from './softBreaks.ts'
 import type { InjectFace, PropsLocale, PropsRuntime, TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
-import type { ChannelActions, ChannelMember, ChannelMemory, ChannelRoom, ChannelMessage, ChannelQuote, ChannelSnapshot, ChannelTask, ErrorPlace, LockHolder, OutgoingAttachment } from './channel-source.ts'
+import type { ChannelActions, ChannelMember, ChannelMemory, ChannelRoom, RoomFolders, ChannelMessage, ChannelQuote, ChannelSnapshot, ChannelTask, ErrorPlace, LockHolder, OutgoingAttachment } from './channel-source.ts'
 import { DEFAULT_MAX_TEXT_CHARS, DEFAULT_MAX_UPLOAD_BYTES, MAX_MESSAGE_BODY, MAX_ROWS, UploadTooLarge, errorText, formatBytes, messageTooLarge, textTooLarge } from './channel-source.ts'
 import { AttachmentList, PendingAttachments, useComposerAttachments, type PendingFile } from './Attachments.tsx'
 import { dmRooms, splitRooms, workspaceDeleteText } from './channel-source.ts'
@@ -28,6 +28,7 @@ import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './menti
 import { MemberDialog } from './MemberDialog.tsx'
 import { listUploadedAvatars } from './avatar-upload.ts'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
+import { FolderDialog, FolderTags } from './FolderControls.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
 import { MemberQuota, showsQuota } from './panels/MemberQuota.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
@@ -823,7 +824,7 @@ function MemberGroup({ title, members, busy, onPick, t }: {
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, roomFolders, setRoomFolders, pickFolder, listFolders, recentFolders, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #3062: the owner's earlier uploads for the member dialog's avatar picker (a friend's page has none).
@@ -1347,6 +1348,26 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // stays (the notice would take the composer away under whoever is typing); a longer outage shows the notice.
   const wasReady = useRef(false)
   if (state.phase === 'ready') wasReady.current = true
+  // #2751: the open channel's folders and access, read again whenever its folder changes.
+  const folderRoom = state.rooms.find(r => r.id === state.roomId)
+  const folderChat = folderRoom?.dm_member != null ? undefined : folderRoom?.parent_id ?? folderRoom?.id
+  const folderChatRoom = state.rooms.find(r => r.id === folderChat)
+  const folderKey = `${folderChat ?? ''}|${folderChatRoom?.workspace_path ?? ''}|${(folderChatRoom?.extra_paths ?? []).join('\n')}|${String(folderChatRoom?.folder_set)}`
+  const [folders, setFolders] = useState<{ readonly id: number; readonly data: RoomFolders }>()
+  const [folderDialog, setFolderDialog] = useState<{ readonly id: number; readonly asking: boolean }>()
+  const askFolderNext = useRef(false)
+  useEffect(() => {
+    if (folderChat === undefined || state.guest || roomFolders === undefined) return
+    let live = true
+    roomFolders(folderChat).then(data => { if (live) setFolders({ id: folderChat, data }) }).catch(() => { /* the tags wait for the next change */ })
+    return () => { live = false }
+  }, [folderKey, state.guest]) // eslint-disable-line react-hooks/exhaustive-deps
+  // #2751: a channel the owner just made asks which folder it works in, once.
+  useEffect(() => {
+    if (!askFolderNext.current || folderChat === undefined || folderRoom?.kind === 'workspace') return
+    askFolderNext.current = false
+    setFolderDialog({ id: folderChat, asking: true })
+  }, [folderChat]) // eslint-disable-line react-hooks/exhaustive-deps
   const dropped = state.phase === 'reconnecting' || state.phase === 'error'
   const [dropLong, setDropLong] = useState(false)
   useEffect(() => {
@@ -1550,7 +1571,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     const name = (newRoom ?? '').trim()
     if (!name) { setNewRoom(undefined); return }
     setRoomError(undefined)
+    askFolderNext.current = setRoomFolders !== undefined
     createRoom(name).then(() => { setNewRoom(undefined) }).catch((error: unknown) => {
+      askFolderNext.current = false
       setRoomError(errorText(error, t, 'room', name))
     })
   }
@@ -2038,6 +2061,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               <span className={css.roomName}>{dmWith !== undefined ? (state.members.find(m => m.id === dmWith)?.name ?? room?.name) : room?.name}</span>
             </span>
           )}
+          {!state.guest && dmWith === undefined && folders !== undefined && folders.id === folderChat && (
+            <FolderTags folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
+          )}
           {dmWith === undefined && (
             <TaskBoard
               tasks={state.tasks ?? []}
@@ -2442,6 +2468,16 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         )}
       </aside>
       <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} onLowQuotaChange={setLowQuotaIds} t={t} />
+      {folderDialog !== undefined && setRoomFolders !== undefined && pickFolder !== undefined && listFolders !== undefined && recentFolders !== undefined && <FolderDialog
+        key={`${folderDialog.id}-${String(folderDialog.asking)}`}
+        roomId={folderDialog.id}
+        folders={folders?.id === folderDialog.id ? folders.data : { workspace_path: '', extra_paths: [], folder_set: false, shared_with: [] }}
+        asking={folderDialog.asking}
+        actions={{ setRoomFolders, pickFolder, listFolders, recentFolders }}
+        t={t}
+        onClose={() => { setFolderDialog(undefined) }}
+        onSaved={data => { setFolders({ id: folderDialog.id, data }) }}
+      />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}
         room={room}

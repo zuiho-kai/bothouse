@@ -1,0 +1,247 @@
+/* #2751: header folder and access tags, and the folder dialog. */
+.tags {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.folderTag,
+.accessTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2, rgb(127 127 127 / 0.3));
+  border-radius: 12px;
+  background: transparent;
+  color: var(--bh-ink-2, inherit);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.folderTag:hover,
+.accessTag:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
+}
+
+.tagName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tagMore {
+  color: var(--bh-ink-4, inherit);
+}
+
+.folderUnset {
+  border-style: dashed;
+  color: var(--bh-ink-4, inherit);
+}
+
+.accessBox {
+  position: relative;
+  display: inline-flex;
+}
+
+.access_full {
+  border-color: rgb(217 119 6 / 0.6);
+  color: rgb(180 83 9);
+  background: rgb(245 158 11 / 0.12);
+}
+
+.access_edit { color: rgb(37 99 235); }
+.access_ask,
+.access_readonly { color: rgb(22 128 61); }
+.access_unknown { color: var(--bh-ink-4, inherit); }
+
+.accessPop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 280px;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2, rgb(127 127 127 / 0.3));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base, #fff);
+  color: var(--dsw-alias-label-primary, inherit);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: normal;
+}
+
+.popLabel,
+.popDim {
+  color: var(--bh-ink-4, rgb(127 127 127));
+  font-size: 12px;
+}
+
+.popList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.popList li {
+  display: flex;
+  gap: 6px;
+}
+
+.popList .access_full { background: transparent; }
+
+.shared {
+  overflow: hidden;
+  color: rgb(180 83 9);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog {
+  width: min(560px, 100%);
+}
+
+.hint {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary, rgb(127 127 127));
+  font-size: 12px;
+}
+
+.row {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rowHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+.pathLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.addExtra {
+  align-self: flex-start;
+  padding: 5px 12px;
+}
+
+.chooser {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgb(127 127 127 / 0.3));
+  border-radius: 8px;
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.choices button {
+  padding: 7px 14px;
+}
+
+.browser {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.browserHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.browserHead button {
+  padding: 4px 10px;
+}
+
+.browserPath {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.dirList {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.dirList button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dirList button:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
+}
+
+.recentName {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.recentName code {
+  overflow: hidden;
+  color: var(--bh-ink-4, rgb(127 127 127));
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+/* A phone header has room for the two tags only: drop the extras count and the shared line. */
+@media (max-width: 599px) {
+  .tags { flex: 0 1 auto; min-width: 0; }
+  .tagMore,
+  .shared { display: none; }
+  .folderTag { flex: 0 1 auto; min-width: 28px; max-width: 96px; overflow: hidden; }
+  .accessTag { flex: 0 0 auto; padding: 0 6px; }
+}
