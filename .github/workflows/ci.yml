@@ -524,6 +524,24 @@ jobs:
           path: ${{ runner.temp }}/e2e
           if-no-files-found: ignore
 
+  # One-command uninstall on real Windows (#2705): install.ps1 (latest release), leave the usual footprints
+  # (first run, scheduled task, global hooks, DSH profile link, pet/window data), uninstall.ps1 with no
+  # question, check nothing is left, reinstall and check it starts as a new user.
+  windows-uninstall:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install, uninstall, check, reinstall
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/release-check/windows_uninstall.ps1
+
   # dsh/collab's node tests on Windows (bridge-checks runs them on Linux only), same autocrlf checkout.
   dsh-collab-windows:
     needs: changes
