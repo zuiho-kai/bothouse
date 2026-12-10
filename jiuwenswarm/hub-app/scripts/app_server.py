@@ -113,16 +113,65 @@ AGENT_CLI = {"claudecode": "claude", "codex": "codex"}
 TEAM_LABEL, OLD_TEAM_LABEL = "九问团队", "九问 swarm 团队"
 
 
+UV_HINT = "curl -LsSf https://astral.sh/uv/install.sh | sh"
+NODE_HINT = "brew install node    # or the LTS installer from https://nodejs.org (22.5 or later)"
+
+
+def find_uv():
+    for p in (shutil.which("uv"), str(Path.home() / ".local/bin/uv"), str(Path.home() / ".cargo/bin/uv"),
+              "/opt/homebrew/bin/uv", "/usr/local/bin/uv"):
+        if p and os.access(p, os.X_OK):
+            return p
+    return ""
+
+
+def ensure_claude_sdk():
+    """The harness's Claude runtime needs the Claude Agent SDK, which JiuwenSwarm does not ship: install it
+    into this app's pydeps with uv. Returns "" when it is there, else why it is not (shown in the app)."""
+    import importlib.util
+    if importlib.util.find_spec("openjiuwen") is None:
+        return ""  # not inside JiuwenSwarm: the roles keep their own CLI and need no SDK
+    if importlib.util.find_spec("claude_agent_sdk") is not None or (PYDEPS / "claude_agent_sdk").exists():
+        return ""
+    uv = find_uv()
+    if not uv:
+        return "uv"
+    try:
+        r = subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
+                            "--no-deps", "claude-agent-sdk"], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"uv pip install claude-agent-sdk: {e}"
+    if r.returncode != 0:
+        return f"uv pip install claude-agent-sdk exited with {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}"
+    return ""
+
+
+def check_prerequisites():
+    """What this machine lacks for the app, in words a person can act on; empty when nothing is missing.
+    Before, a missing uv failed silently (the roles never answered) and an old Node only left a note in
+    state["detail"] that the panel never showed once bothouse was up."""
+    problems = []
+    if not find_node():
+        problems.append({"what": "缺 Node.js 22.5 或更新版本：频道页要用它（node:sqlite）。"
+                                 "Node.js 22.5 or later is needed for the channel page.",
+                         "fix": NODE_HINT})
+    sdk = ensure_claude_sdk()
+    if sdk == "uv":
+        problems.append({"what": "缺 uv：九问团队要用 uv 装 Claude Agent SDK，没有它 Claude 角色起不来。"
+                                 "uv is needed to install the Claude Agent SDK for the team's Claude roles.",
+                         "fix": UV_HINT})
+    elif sdk:
+        problems.append({"what": "装 Claude Agent SDK 失败。Installing the Claude Agent SDK failed.",
+                         "fix": sdk})
+    return problems
+
+
 def jiuwen_python():
     """The interpreter that has openJiuwen: the market starts this app with JiuwenSwarm's own Python."""
     import importlib.util
     if importlib.util.find_spec("openjiuwen") is None:
         return ""
-    if importlib.util.find_spec("claude_agent_sdk") is None and not (PYDEPS / "claude_agent_sdk").exists():
-        # the harness's Claude runtime needs the Claude Agent SDK, which JiuwenSwarm does not ship
-        uv = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
-        subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
-                        "--no-deps", "claude-agent-sdk"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ensure_claude_sdk()
     return sys.executable
 
 
@@ -262,6 +311,10 @@ def start_bothouse():
     binary = find_bothouse()
     if not binary:
         state.update(state="missing", install=INSTALL_HINT)
+        return
+    problems = check_prerequisites()
+    if problems:
+        state.update(state="prereq", problems=problems)
         return
     cfg = prepare_config()
     try:

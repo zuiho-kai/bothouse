@@ -14,6 +14,21 @@ wizard) in the App Market panel.
   touches an existing `~/.bothouse`. bothouse is looked up on `PATH`, in `~/.local/bin` (install.sh), and in
   `/Applications/Bothouse.app`.
 
+## Before you install（前置条件）
+
+The app checks these on every start. When one is missing it does not start bothouse and the panel lists what is
+missing with the command that installs it; install it, then stop and start the app in the market.
+
+| Needs | Why | Install |
+|---|---|---|
+| bothouse (latest release) | the app runs the bothouse installed on this machine | `curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh \| sh` |
+| Node.js 22.5 or later | the channel page runs on Node (`node:sqlite`) | `brew install node`, or the installer from https://nodejs.org |
+| uv | installs the Claude Agent SDK the team's Claude roles need (into `data/bothouse/pydeps/`) | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| Claude Code / Codex CLI, signed in | the roles the team drives | as each CLI documents |
+
+The app finds `node` and `uv` on `PATH` and in the usual places (`~/.local/bin`, `/opt/homebrew/bin`,
+`/usr/local/bin`). A failed SDK install is shown with uv's output.
+
 ## The team runs on jiuwen swarm and harness
 
 Inside JiuwenSwarm the BotHouse team looks the same (channels, roles, task board, hand-backs), but two engines
