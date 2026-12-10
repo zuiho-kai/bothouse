@@ -9,6 +9,7 @@ import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { GuideData } from './cli-source.ts'
 import type { CliCard } from './guide-model.ts'
+import type { ChannelMember } from '../channel-source.ts'
 import { CliRow, type RowHandlers, type RowUi } from './CliRow.tsx'
 import { useCollabUrl } from '../collab-url.ts'
 import pageCss from '../ChannelsPage.module.css'
@@ -55,8 +56,60 @@ function Rescan({ data, onCheck, t }: { readonly data: GuideData; readonly onChe
   )
 }
 
+/** #2731 选主 bot: the connected AI members to pick from, the current primary, and the pick. */
+export interface PrimaryStep {
+  readonly choices: readonly ChannelMember[]
+  readonly leadId: string | null
+  readonly done: boolean
+  /** The member id whose pick is on its way. */
+  readonly busy: string
+  readonly error: string
+  /** undefined when the host can not set it (the row then only says who it is). */
+  readonly onPick: ((id: string) => void) | undefined
+}
+
+function PrimaryRow({ primary, t }: { readonly primary: PrimaryStep; readonly t: T }) {
+  const { choices, leadId, done, busy, error, onPick } = primary
+  const current = choices.find(m => m.id === leadId)
+  const desc = choices.length === 0 ? t('guidePrimaryNone')
+    : choices.length === 1 ? t('guidePrimaryOnly', { name: choices[0]!.name })
+    : done && current !== undefined ? t('guidePrimaryDone', { name: current.name })
+    : t('guidePrimaryDesc')
+  return (
+    <li className={css.row} data-step="primary">
+      <div className={css.rowHead}>
+        <div className={css.rowMain}>
+          <span className={css.stepIcon} aria-hidden="true">★</span>
+          <span className={css.rowText}>
+            <span className={css.rowTitle}>{t('guidePrimaryTitle')}</span>
+            <span className={css.rowDesc}>{desc}</span>
+          </span>
+        </div>
+        {done && <span className={css.done}>✓</span>}
+      </div>
+      {choices.length > 1 && (
+        <div className={css.choices} role="radiogroup" aria-label={t('guidePrimaryTitle')} data-primary-choices="">
+          {choices.map(m => {
+            const on = m.id === leadId
+            return (
+              <button key={m.id} type="button" role="radio" aria-checked={on} data-member={m.id}
+                className={on ? css.primary : css.secondary} disabled={onPick === undefined || busy !== ''}
+                onClick={() => { if (!on || !done) onPick?.(m.id) }}>
+                {busy === m.id ? t('guidePrimarySaving') : m.name}
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {error !== '' && <p className={css.rowDesc} role="alert">{error}</p>}
+    </li>
+  )
+}
+
 interface CardProps extends RowsProps {
   readonly progress: { readonly done: number; readonly total: number }
+  /** #2731 选主 bot. */
+  readonly primary: PrimaryStep
   /** The 发第一条消息 line, when a member is connected. */
   readonly firstText: string | undefined
   readonly talked: boolean
@@ -68,7 +121,7 @@ interface CardProps extends RowsProps {
 }
 
 /** The 新手引导 card at the top of the log. */
-export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ progress, primary, firstText, talked, invite, onFill, onCheck, onClose, ...rows }: CardProps) {
   const { data, t } = rows
   const collabUrl = useCollabUrl()
   const percent = progress.total === 0 ? 0 : Math.round(progress.done / progress.total * 100)
@@ -87,6 +140,7 @@ export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck
       <p className={css.intro}>{t('guideIntro')}</p>
       <Rows {...rows} />
       <ul className={css.rows}>
+        <PrimaryRow primary={primary} t={t} />
         <li className={css.row} data-step="first">
           <div className={css.rowHead}>
             {firstText !== undefined && !talked

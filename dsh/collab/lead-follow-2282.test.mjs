@@ -30,3 +30,14 @@ test('#2353 an install pick writes no "at" (the bridge reads "at" as a switch an
   assert.equal(v.auto, undefined);
   assert.ok(v.at);
 });
+
+test('#2731 picked(): an install pick is not the user\'s pick; the guide\'s 选主 bot is', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'lead-')), 'lead.json');
+  const ls = new LeadState(path);
+  assert.equal(ls.picked(), false);
+  ls.set('codex-cli', 'Codex CLI', { auto: true });
+  assert.equal(ls.picked(), false);
+  ls.set('dsh-cli', 'DSH CLI');
+  assert.equal(ls.picked(), true);
+  assert.equal(ls.selected(), 'dsh-cli');
+});

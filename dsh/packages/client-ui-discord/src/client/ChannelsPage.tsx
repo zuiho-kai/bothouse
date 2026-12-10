@@ -1326,6 +1326,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     actions: guide, data: state.guide, guest: state.guest, local: state.local, standalone: state.standalone, roomId: state.roomId,
     dm: state.rooms.find(r => r.id === state.roomId)?.dm_member != null,
     members: state.members, messages: state.messages, t,
+    leadId: state.effectiveLeadId ?? state.leadId, leadPicked: state.leadPicked,
     fill: (text) => { guideFill.current(text) },
     openMember: (member) => { setDrawer(undefined); setDialog(member) },
   })

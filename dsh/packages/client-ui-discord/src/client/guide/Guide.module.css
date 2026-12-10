@@ -364,3 +364,11 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
 }
 
 .dotOk { background: var(--dsw-alias-state-business-primary); }
+
+/* #2731 选主 bot: one button per connected AI member, under the row text. */
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}

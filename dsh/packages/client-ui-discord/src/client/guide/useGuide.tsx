@@ -9,7 +9,7 @@ import type { NS } from '../locales.ts'
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
 import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
-import { cliCards, firstMessage, guideProgress, moreCards, readiness, talked as hasTalked } from './guide-model.ts'
+import { cliCards, firstMessage, guideProgress, moreCards, primaryChoices, primaryDone, readiness, talked as hasTalked } from './guide-model.ts'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
 import { GuideCard, GuideFoot, InstallDialog } from './GuideViews.tsx'
 
@@ -36,6 +36,9 @@ export interface GuideInput {
   readonly dm: boolean
   readonly members: readonly ChannelMember[]
   readonly messages: readonly ChannelMessage[]
+  /** #2731 选主 bot: the product-wide primary role now (selected, else the fallback) and whether the user picked it. */
+  readonly leadId?: string | null | undefined
+  readonly leadPicked?: boolean | undefined
   /** Put text in the composer (发第一条消息). */
   readonly fill: (text: string) => void
   /** Open MemberDialog to add (null) or edit a member. */
@@ -55,7 +58,7 @@ export interface GuideOutput {
   readonly reopen: (() => void) | undefined
 }
 
-export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, members, messages, fill, openMember, t }: GuideInput): GuideOutput {
+export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, members, messages, leadId, leadPicked, fill, openMember, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [installOpen, setInstallOpen] = useState(false)
   const [ui, setUi] = useState<Readonly<Record<string, RowUi>>>({})
@@ -85,7 +88,19 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
 
   const cards = useMemo(() => cliCards(data.check, members), [data.check, members])
   const more = useMemo(() => moreCards(data.check, members), [data.check, members])
-  const progress = guideProgress(cards, messages)
+  const choices = useMemo(() => primaryChoices(members), [members])
+  const primaryOk = primaryDone(choices, leadId, leadPicked === true)
+  const [primaryBusy, setPrimaryBusy] = useState('')
+  const [primaryError, setPrimaryError] = useState('')
+  const pickPrimary = (id: string): void => {
+    if (actions?.setPrimary === undefined) return
+    setPrimaryBusy(id); setPrimaryError('')
+    actions.setPrimary(id).then(
+      () => { setPrimaryBusy('') },
+      (error: unknown) => { setPrimaryBusy(''); setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) },
+    )
+  }
+  const progress = guideProgress(cards, messages, primaryOk)
 
   // Back from the browser after 一键登录 (or from a terminal after a hand install): check again (old page 2188).
   const waiting = cards.some(c => c.kind === 'login' || c.kind === 'missing') || Object.keys(data.loggingIn).length > 0
@@ -153,6 +168,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
       ? <GuideCard
           {...rows}
           progress={progress}
+          primary={{ choices, leadId: leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
           firstText={firstText}
           talked={hasTalked(messages)}
           invite={local === true}
