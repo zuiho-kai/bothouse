@@ -20,7 +20,6 @@ it('applies a library persona only when selected and rewrites its identity when 
  const submit = vi.fn(async () => {})
  const listPersonas = async () => [{slug:'dragon',name:'龙娘',text:'你是「龙娘」。负责写代码。',avatar:'dragon'}]
  render(<MemberDialog member={{id:'x',name:'DSH',kind:'dsh',online:true,editable:true}} listPersonas={listPersonas} listModels={models} listClis={clis} onSubmit={submit} onClose={() => {}} t={t} />)
- fireEvent.click(screen.getByText(zh.memberOptional))
  fireEvent.change(screen.getByLabelText(zh.memberName),{target:{value:'小码'}})
  await waitFor(() => expect(screen.getByRole('option',{name:'龙娘'})).toBeTruthy())
  fireEvent.change(screen.getByRole('combobox',{name:zh.memberPersonaLibrary}),{target:{value:'dragon'}})
