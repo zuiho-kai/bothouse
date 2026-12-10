@@ -6,6 +6,20 @@ import (
 	"strings"
 )
 
+// quotaErrorText reports whether an upstream error message says the account is
+// out of quota. Besides the English "quota"/"resource_exhausted" it catches the
+// relays' Chinese refusals (#3145: 「用户额度不足, 剩余额度: $-0.11…」 arrived as a
+// raw json-rpc internal error) and the API-style "insufficient" forms.
+func quotaErrorText(msg string) bool {
+	raw := strings.ToLower(msg)
+	for _, mark := range []string{"quota", "resource_exhausted", "insufficient", "额度不足", "余额不足", "剩余额度"} {
+		if strings.Contains(raw, mark) {
+			return true
+		}
+	}
+	return false
+}
+
 // botLabel names this bot and the model of the failed turn, e.g. "Bot (model)",
 // so a quota or error notice in a shared channel is attributed to the right bot.
 func (e *Engine) botLabel(session AgentSession, agent Agent) string {

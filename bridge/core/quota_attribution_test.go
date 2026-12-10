@@ -109,3 +109,47 @@ func TestCUJ_QuotaExhaustedTurnEndsOnceWithAttributedNotice(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotaErrorText(t *testing.T) {
+	for msg, want := range map[string]bool{
+		"resource_exhausted: quota exceeded": true,
+		"insufficient_quota":                 true,
+		"Error: 用户额度不足, 剩余额度: $-0.116014 (request id: abc)": true,
+		"json-rpc -32603: Internal error: turn failed: 余额不足":        true,
+		"permission denied":                                           false,
+		"stream turn failed":                                          false,
+	} {
+		if got := quotaErrorText(msg); got != want {
+			t.Errorf("quotaErrorText(%q) = %v, want %v", msg, got, want)
+		}
+	}
+}
+
+// #3145: a relay answers quota exhaustion as a plain json-rpc internal error
+// (「用户额度不足, 剩余额度: $-0.11…」), without the adapter's structured mark.
+// The user still gets the attributed quota notice, never the raw rpc text.
+func TestCUJ_UnmarkedQuotaErrorShowsFriendlyNotice(t *testing.T) {
+	as := &errorQuotaSession{inputTestSession: &inputTestSession{
+		events: make(chan Event, 16), prompts: make(chan string, 16), id: "quota-text-thread",
+	}}
+	a := &errorQuotaAgent{&controllableAgent{nextSession: as}}
+	p := &stubPlatformEngine{n: "discord"}
+	e := NewEngine("whale", a, []Platform{p}, "", LangChinese)
+	e.SetReplyFooterEnabled(false)
+	s := e.sessions.GetOrCreateActive(inputTestKey)
+	t.Cleanup(func() { e.cancel(); inputWait(t, func() bool { return !s.Busy() }); _ = e.Stop() })
+	e.ReceiveMessage(p, &Message{SessionKey: inputTestKey, Platform: p.Name(), MessageID: "first", UserID: "human", Content: "first", Mentioned: true, ReplyCtx: "local"})
+	inputPrompt(t, &inputTestAgent{session: as.inputTestSession})
+	as.events <- Event{Type: EventError, SessionID: "quota-text-thread",
+		Error: errors.New("json-rpc -32603: Internal error: turn failed: some-relay: 用户额度不足, 剩余额度: $-0.116014 (request id: 1a2b3c)")}
+	inputWait(t, func() bool { return !s.Busy() })
+	out := strings.Join(p.getSent(), "\n")
+	if !strings.Contains(out, "额度已用完") {
+		t.Fatalf("friendly quota notice missing: %q", out)
+	}
+	for _, raw := range []string{"json-rpc", "-32603", "-0.116014", "1a2b3c", "request id"} {
+		if strings.Contains(out, raw) {
+			t.Fatalf("raw provider detail %q leaked into chat: %q", raw, out)
+		}
+	}
+}
