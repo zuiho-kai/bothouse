@@ -86,7 +86,28 @@ from openjiuwen.agent_teams.schema.team import ExternalCliAgentSpec, ExternalCli
 from openjiuwen.harness.schema.deep_agent_spec import DeepAgentSpec  # noqa: E402
 from openjiuwen.agent_teams.experts.catalog import PackageLocation  # noqa: E402
 from openjiuwen.agent_teams.runtime.manager import TeamRuntimeManager  # noqa: E402
+from openjiuwen.agent_teams.tools.team import TeamBackend  # noqa: E402
 from pathlib import Path  # noqa: E402
+
+
+def _keep_cli_member_on_refused_spawn(spawn):
+    """jiuwen (openjiuwen agent_teams/tools/team.py, TeamBackend.spawn_external_cli_agent) records the member's
+    CLI kind, calls spawn_member, and on a refusal pops the record. When the lead spawns a teammate that is
+    already a predefined member (it does, despite the prompt: 「Member … already exists」), that pop drops the
+    record of the member already in the team: its startup then takes the in-process path, fails with
+    「model_client_config is required」, and the lead waits on it for good, until a cold start restores the record
+    from the db (#2709). Put back what was there before a refused spawn; a new member's record still goes."""
+    async def wrapped(self, *, member_name, **kw):
+        before = self._external_cli_specs.get(member_name)
+        result = await spawn(self, member_name=member_name, **kw)
+        if not result.ok and before is not None and member_name not in self._external_cli_specs:
+            self._external_cli_specs[member_name] = before
+            log("kept the CLI member record of", member_name, "after a refused spawn:", result.reason)
+        return result
+    return wrapped
+
+
+TeamBackend.spawn_external_cli_agent = _keep_cli_member_on_refused_spawn(TeamBackend.spawn_external_cli_agent)
 
 AGENT_CLI = {"claudecode": "claude", "codex": "codex"}
 PERSONA_FILE = {"claude": "CLAUDE.md", "codex": "AGENTS.md"}
@@ -385,7 +406,7 @@ def post_as(member, text, files=(), key=None):
     project = PROJECT_OF.get(member)
     if not project or not text.strip():
         return False
-    text, products = for_people(text)
+    text, products = for_people(no_calls(text))
     ROUND_PRODUCTS.extend(products)
     files = list(files) + changed_products(products)
     body = {"project": project, "session_key": key or SESSION_KEY, "message": text}
@@ -425,6 +446,28 @@ def tag_hits(result):
         found = [(result.find(m["name"]), m) for m in ROSTER if m["name"] in result]
         hits = [f"{m['display']}（{'、'.join(m['tags']) or '无标签'}）" for _, m in sorted(found, key=lambda x: x[0])]
     return hits
+
+
+def _bridge_names(name):
+    """The names the bridge answers to for a role: its name and, for 「Claude橘」, 「橘」 (core/name_call.go botNames)."""
+    short = name.lstrip("".join(chr(c) for c in range(128)))
+    return [name] + ([short] if short and short != name else [])
+
+
+def no_calls(text):
+    """What the team posts is a mirror of what the swarm already delivered, so it must call no BotHouse role.
+    The bridge reads a line that opens with a role's name (「Claude Code-2 已在队里…」) or an @ as calling that
+    role; in a job's topic a call to a role that is not the topic's owner is dropped and the bridge answers it
+    in the channel with its own 「[System] … Use relay instead: bothouse relay send …」 (#2709). The names stay,
+    as 「Claude Code-2」, which opens no line with a name."""
+    names = sorted({n for d in DISPLAY.values() if d for n in _bridge_names(d)}, key=len, reverse=True)
+    if not names:
+        return text
+    text = plain_names(text)
+    for project in sorted(set(PROJECT_OF.values()), key=len, reverse=True):
+        text = text.replace("@" + project, project)
+    opener = re.compile(r"^(\s*)(" + "|".join(re.escape(n) for n in names) + ")", re.M)
+    return opener.sub(lambda m: f"{m.group(1)}「{m.group(2)}」", text)
 
 
 def plain_names(text):
@@ -731,7 +774,7 @@ class Team:
 
     async def round(self, sid, text, in_topic=False):
         """One message = one swarm round; returns when the team concludes the round (the persistent team pauses
-        itself and the stream ends). In a chat channel the round's job gets its own topic on the first dispatch;
+        itself and the stream ends) or goes idle with a member it can never settle (team.idle, #2709). In a chat channel the round's job gets its own topic on the first dispatch;
         in a topic (in_topic) everything stays there."""
         await self.ensure_ck()
         team, session = TEAM_NAME, TEAM_SESSION
@@ -796,12 +839,23 @@ class Team:
                 topic.say(LEAD, f"{kind} {detail}")
 
         async def consume():
-            async for ch in Runner.run_agent_team_streaming(spec(team), {"query": query}, session=session):
+            stream = Runner.run_agent_team_streaming(spec(team), {"query": query}, session=session)
+            try:
+                await take(stream)
+            finally:
+                # Closing the stream runs jiuwen's own end of a round (finalize: the persistent team pauses).
+                await stream.aclose()
+
+        async def take(stream):
+            worked = False  # the lead has started on this round's message
+            async for ch in stream:
                 d = ch if isinstance(ch, dict) else (ch.model_dump() if hasattr(ch, "model_dump") else {})
                 t, p = d.get("type"), d.get("payload") or {}
                 if not isinstance(p, dict):
                     continue
                 src = d.get("source_member")
+                if t in ("llm_output", "tool_call"):
+                    worked = True
                 if src in (LEAD, None):
                     if t == "llm_output":
                         hear(p)
@@ -810,6 +864,15 @@ class Team:
                 elif t == "llm_output":
                     said[src] = (said.get(src, "") + str(p.get("content") or ""))[-4000:]
                     continue
+                if t == "message" and p.get("event_type") == "team.idle" and worked:
+                    # jiuwen ends a persistent team's round only when every member is settled (ready, paused,
+                    # ...). A member in 「error」 (a Codex teammate whose SDK is missing, a CLI that failed to
+                    # start) never is, so the stream stayed open after the hand-back: the card kept 「处理中」,
+                    # 「正在输入」 stayed, until the bridge's watchdog stopped the turn (#2709). team.idle is
+                    # jiuwen's own 「nobody is running and the task board is at rest」 (debounced 2 s): the round
+                    # is over then, whatever state a broken member is in.
+                    log("team idle: round over", json.dumps(p.get("members"), ensure_ascii=False))
+                    return
                 if t == "message" and p.get("event_type") == "team.runtime_ready":
                     log("ready", p.get("activation_kind"), team, session)
                     again = "recover" in str(p.get("activation_kind") or "")

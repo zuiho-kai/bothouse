@@ -447,6 +447,29 @@ def stop_bothouse():
         pass
 
 
+CHANNEL_PAGE_API = "/api/v1/setup/channel-page"
+
+
+def in_panel_channel_url(raw):
+    """The setup wizard's 直接在这里用 (开始聊天) starts the channel page and goes to the address bothouse
+    answers, http://127.0.0.1:<page port>/collab: in the market panel that is another origin with no sign-in,
+    so the panel showed 「请先在同一个浏览器打开 DSH 网页登录」 (#2709). bothouse serves the same page under its
+    own /dsh/collab, signed in by the token (the path start_bothouse opens once there are roles): go there."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw
+    inner = data.get("data") if isinstance(data, dict) else None  # management API: {"ok": true, "data": {...}}
+    if not isinstance(inner, dict) or not inner.get("url"):
+        return raw
+    try:
+        token = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["management"]["token"]
+    except (OSError, ValueError, KeyError):
+        return raw
+    inner["url"] = "/dsh/collab?" + urllib.parse.urlencode({"token": token})
+    return json.dumps(data, ensure_ascii=False).encode()
+
+
 def host_allowed(host, port):
     if host in {f"127.0.0.1:{port}", f"localhost:{port}"}:
         return True
@@ -521,7 +544,9 @@ def make_handler(context, token):
                 return self._json(502, {"state": "failed", "detail": str(e)})
             html = resp.getheader("Content-Type", "").startswith("text/html")
             body = None
-            if html:
+            if self.command == "POST" and urllib.parse.urlsplit(self.path).path == CHANNEL_PAGE_API and resp.status == 200:
+                body = in_panel_channel_url(resp.read())
+            elif html:
                 body = resp.read()
                 i = body.lower().find(b"<head>")
                 body = body[:i + 6] + PANEL_JS + body[i + 6:] if i >= 0 else PANEL_JS + body
@@ -529,14 +554,14 @@ def make_handler(context, token):
             for k, v in resp.getheaders():
                 if k.lower() in HOP or k.lower() in {"x-frame-options", "content-security-policy", "cache-control"}:
                     continue
-                if html and k.lower() == "content-length":
+                if body is not None and k.lower() == "content-length":
                     v = str(len(body))
                 if k.lower() == "set-cookie":
                     # A SameSite=Lax cookie is never sent inside the cross-site market iframe (the channel
                     # page's login cookie was dropped and it showed "sign in first").
                     v = re.sub(r";\s*SameSite=\w+", "", v, flags=re.I) + "; SameSite=None; Secure; Partitioned"
                 self.send_header(k, v)
-            if html and resp.getheader("Content-Length") is None:
+            if body is not None and resp.getheader("Content-Length") is None:
                 self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
