@@ -27,6 +27,8 @@ export interface MemberDialogProps {
   readonly member: ChannelMember | undefined
   readonly members?: readonly ChannelMember[]
   readonly listPersonas?: () => Promise<readonly MemberPersona[]>
+  /** #3062: earlier uploads (upload:<file>) offered in the avatar picker; absent on a friend's page. */
+  readonly listUploadedAvatars?: () => Promise<readonly string[]>
   readonly listModels: () => Promise<readonly ModelRoute[]>
   readonly listClis: () => Promise<readonly LocalCli[]>
   readonly onSubmit: (input: MemberInput) => Promise<void>
@@ -71,7 +73,7 @@ const DEFAULT_PRESET: PermissionPreset = 'workspace-write'
  * @param props - target member, actions, and copy.
  * @returns a modal form.
  */
-export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, onSubmit, onClose, memberQuota, t }: MemberDialogProps) {
+export function MemberDialog({ member, members = NO_MEMBERS, listModels, listClis, listPersonas, listUploadedAvatars, onSubmit, onClose, memberQuota, t }: MemberDialogProps) {
   const collabUrl = useCollabUrl()
   const [name, setName] = useState(member?.name ?? 'DSH')
   const [nameCustomized, setNameCustomized] = useState<boolean | undefined>(member === undefined ? false : member.nameCustomized)
@@ -92,6 +94,10 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
   const [cli, setCli] = useState<string>(member?.cli ?? '')
   const [preset, setPreset] = useState<PermissionPreset>(member?.permissionPreset ?? DEFAULT_PRESET)
   const [avatar, setAvatar] = useState(member?.avatar ?? '')
+  const [uploads, setUploads] = useState<readonly string[]>(member?.avatar?.startsWith('upload:') ? [member.avatar] : [])
+  const remember = (value: string): void => {
+    if (value.startsWith('upload:')) setUploads(list => [value, ...list.filter(v => v !== value)])
+  }
   const [pendingPng, setPendingPng] = useState<string | undefined>()
   const [preview, setPreview] = useState<string | undefined>()
   const fileInput = useRef<HTMLInputElement>(null)
@@ -112,6 +118,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
       if (member) {
         const updated = await uploadAvatar(member.id, png, collabUrl)
         setAvatar(updated.avatar ?? '')
+        remember(updated.avatar ?? '')
       } else { setPendingPng(png); setAvatar('') }
       setPreview(png ? `data:image/png;base64,${png}` : undefined)
     } catch (reason) {
@@ -133,6 +140,15 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
   useEffect(() => {
     if (listPersonas) listPersonas().then(setPersonas).catch(reason => setError(String(reason)))
   }, [listPersonas])
+  // #3062: earlier uploads, once per opening; the member's own upload stays first while the list loads.
+  useEffect(() => {
+    if (!listUploadedAvatars || member === undefined) return
+    let live = true
+    listUploadedAvatars().then((list) => {
+      if (live) setUploads(prev => [...new Set([...prev, ...list])])
+    }).catch(() => { /* the built-in avatars still work */ })
+    return () => { live = false }
+  }, [listUploadedAvatars, member === undefined])
 
   // One read of the host's model catalog per dialog opening.
   useEffect(() => {
@@ -223,14 +239,14 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
         <div className={css.field}>
           <span id="member-avatar-label">{t('memberAvatar')}</span>
           <span className={css.avatarPicker} role="radiogroup" aria-labelledby="member-avatar-label">
-            {['', ...AVATARS].map(slug => (
+            {['', ...AVATARS, ...(listUploadedAvatars ? uploads : [])].map(slug => (
               <button
                 key={slug === '' ? 'none' : slug}
                 type="button"
                 role="radio"
                 aria-checked={avatar === slug}
                 className={css.avatarOption}
-                title={slug === '' ? t('memberAvatarNone') : slug}
+                title={slug === '' ? t('memberAvatarNone') : slug.startsWith('upload:') ? t('memberAvatarCustom') : slug}
                 disabled={busy}
                 onClick={() => { setAvatar(slug); setPendingPng(undefined); setPreview(undefined) }}
               >
