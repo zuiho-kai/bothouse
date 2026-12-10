@@ -15,7 +15,7 @@ const TEXTS = {
  */
 export function ChannelPageNotice({ onOpened, className = '' }: { onOpened: (url: string) => void; className?: string }) {
   const { i18n } = useTranslation();
-  const lang = i18n.language || 'zh';
+  const lang = i18n?.language || 'zh'; // tests mock useTranslation without i18n
   const T = lang.startsWith('zh') ? TEXTS.zh : lang.startsWith('ja') ? TEXTS.ja : TEXTS.en;
   const [shown, setShown] = useState(false);
   const [busy, setBusy] = useState(false);
