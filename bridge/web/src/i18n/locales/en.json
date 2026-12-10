@@ -288,6 +288,7 @@
     "view": "View",
     "viewCards": "Card view",
     "viewRows": "Compact view",
+    "viewRoles": "By role",
     "liveOnly": "Online",
     "withMessages": "Has messages",
     "emptyHint": "Send the bot a message on any platform and the session will appear here.",

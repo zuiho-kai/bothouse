@@ -9,8 +9,7 @@ import ProjectList from '@/pages/Projects/ProjectList';
 import ProjectDetail from '@/pages/Projects/ProjectDetail';
 import SessionList from '@/pages/Sessions/SessionList';
 import SessionChat from '@/pages/Sessions/SessionChat';
-import ChatList from '@/pages/Chat/ChatList';
-import ChatView from '@/pages/Chat/ChatView';
+import { ChatListRedirect, ChatRoleRedirect } from '@/pages/Sessions/chatRedirects';
 import SystemConfig from '@/pages/System/Config';
 import LibraryPage from './pages/Library/LibraryPage';
 import ProviderList from '@/pages/Providers/ProviderList';
@@ -104,12 +103,13 @@ export default function App() {
         <Route path="projects" element={<ProjectList />} />
         <Route path="projects/:name" element={<ProjectDetail />} />
         <Route path="sessions" element={<SessionList />} />
+        <Route path="sessions/:project" element={<SessionChat />} />
         <Route path="sessions/:project/:id" element={<SessionChat />} />
         <Route path="providers" element={<ProviderList />} />
         <Route path="bridge" element={<BridgeAdapters />} />
         <Route path="skills" element={<SkillList />} />
-        <Route path="chat" element={<ChatList />} />
-        <Route path="chat/:name" element={<ChatView />} />
+        <Route path="chat" element={<ChatListRedirect />} />
+        <Route path="chat/:name" element={<ChatRoleRedirect />} />
         <Route path="cron" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="library" element={<LibraryPage />} />
         <Route path="image-gen" element={<ImageGenPage />} />

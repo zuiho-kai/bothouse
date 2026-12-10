@@ -283,6 +283,7 @@
     "view": "보기",
     "viewCards": "카드 보기",
     "viewRows": "간단히 보기",
+    "viewRoles": "역할별",
     "liveOnly": "온라인",
     "withMessages": "메시지 있음",
     "emptyHint": "어떤 플랫폼에서든 봇에 메시지를 보내면 세션이 여기에 표시됩니다.",

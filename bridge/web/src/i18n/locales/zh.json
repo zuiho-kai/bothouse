@@ -288,6 +288,7 @@
     "view": "视图",
     "viewCards": "卡片视图",
     "viewRows": "紧凑视图",
+    "viewRoles": "按角色",
     "liveOnly": "在线",
     "withMessages": "有消息",
     "emptyHint": "在任意平台的对话里给机器人发一句话，会话就会出现在这里。",

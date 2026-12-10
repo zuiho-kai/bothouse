@@ -283,6 +283,7 @@
     "view": "表示",
     "viewCards": "カード表示",
     "viewRows": "コンパクト表示",
+    "viewRoles": "ロール別",
     "liveOnly": "オンライン",
     "withMessages": "メッセージあり",
     "emptyHint": "いずれかのプラットフォームでボットにメッセージを送ると、ここにセッションが表示されます。",
