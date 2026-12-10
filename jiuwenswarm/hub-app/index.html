@@ -50,6 +50,7 @@ async function poll() {
     $('log').textContent = s.log_tail || '';
     return;
   }
+  if (s.detail) $('detail').textContent = s.detail;
   setTimeout(poll, 800);
 }
 poll();

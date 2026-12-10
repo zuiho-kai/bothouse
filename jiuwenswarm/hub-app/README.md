@@ -27,7 +27,8 @@ missing with the command that installs it; install it, then stop and start the a
 | Claude Code / Codex CLI, signed in | the roles the team drives | as each CLI documents |
 
 The app finds `node` and `uv` on `PATH` and in the usual places (`~/.local/bin`, `/opt/homebrew/bin`,
-`/usr/local/bin`). A failed SDK install is shown with uv's output.
+`/usr/local/bin`). A failed SDK install is shown with uv's output. The SDK wheel is about 180 MB and is fetched from PyPI on the first start (the page says so
+while it runs); behind a proxy, start JiuwenSwarm with `HTTPS_PROXY` set so uv uses it.
 
 ## The team runs on jiuwen swarm and harness
 
