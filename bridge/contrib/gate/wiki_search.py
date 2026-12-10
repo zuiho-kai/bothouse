@@ -121,6 +121,9 @@ def toks(text):
     return out
 
 
+DATA_DIRS = ("episodes", "facts")  # wiki 程序写的数据目录（没有 README）
+
+
 def _pages(root):
     """wiki 页：每一级目录都有 README.md 的 *.md（没有的是脚本写的数据目录，不是子域）。
     边走边剪：点开头的目录、顶层 bin、没 README.md 的目录整棵不进。12-03 实测 ~/wiki 的 .ingest-archives 有 5.7 万个 .md，
@@ -129,9 +132,9 @@ def _pages(root):
     found = []
     for d, dirs, files in os.walk(root, followlinks=True):
         top = Path(d) == root
-        # 顶层 episodes/：存来龙去脉写的数据（wiki 程序 episodes.py，#2428，默认关），没有 README 也搜
+        # 顶层 episodes/、facts/：存来龙去脉（wiki 程序 episodes.py，#2428）、拆事实单元（facts.py，#2727）写的数据，默认关，没有 README 也搜
         dirs[:] = [x for x in dirs if not x.startswith(".") and not (top and x == "bin")
-                   and ((Path(d) / x / "README.md").exists() or (top and x == "episodes"))]
+                   and ((Path(d) / x / "README.md").exists() or (top and x in DATA_DIRS))]
         if top:
             continue
         found += [Path(d) / f for f in files if f.endswith(".md") and f != "README.md" and not f.startswith(".")]

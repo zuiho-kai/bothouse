@@ -48,6 +48,7 @@ import block_contract  # immutable source blocks, program-owned moves and review
 import restate  # nightly: one page's old and new statements of the same thing → one current line, old lines → 「## 历史」
 import propose  # day ingest: two tool-less calls (facts, operations); this script searches, writes and checks
 import episodes  # #2428 存来龙去脉（config.json "episodes"，默认关）
+import facts as fact_units  # #2727 拆事实单元 + 核对链接（config.json "facts"，默认关）
 
 
 
@@ -160,6 +161,9 @@ DEFAULTS = {
     # #2428 存来龙去脉：整理通过的会话再切段写情节（episodes.py），每段会话多调 2–3 次模型，默认关
     # （用户 12-06 21:51「需要额外模型……可选配置，默认关」）
     "episodes": False,
+    # #2727 拆事实单元：整理通过的会话再逐句拆成事实单元、和旧单元核对连起来（facts.py，照 Schema-Mem），每句多调 2–3 次模型，
+    # 默认关（同 episodes：要额外模型）。facts_vector = 向量服务地址（gate 的 embed_svc.py），"" = 只按关键词找近邻
+    "facts": False, "facts_vector": "",
     "discord_source": False,
     # dsh engine: the command that starts dsh (the wizard writes [node, dsh's bin.js] so a service PATH without node
     # works), an extra overlay (`dsh --patch`, the role's wizard-picked API; "" = none) and a KEY=VALUE file whose
@@ -4121,6 +4125,8 @@ def _ingest_batches(db, batches, engines, pending):
         crashed = CRASHED
         if res and CFG["episodes"]:
             episodes_pass(batch)
+        if res and CFG["facts"]:
+            facts_pass(batch)
         db.execute("create table if not exists meta(key text primary key, value text)")
         if res:
             db.execute("delete from meta where key='route_down'")  # the route served a batch: the outage streak ends
@@ -4198,6 +4204,15 @@ def episodes_pass(batch):
     files = episodes.run(REPO, items, free_ask, log)
     if files and (REPO / ".git").exists():
         commit_pages("ingest: 来龙去脉 " + ", ".join(dict.fromkeys(it["id"][:8] for it in items)), files)
+
+
+def facts_pass(batch):
+    """#2727 拆事实单元：这一批整理已交进 REPO，再逐句拆单元、核对链接（facts.py），追加进 facts/，单独提交。走 free_ask 那条路由；
+    不通或回答不合格只跳过那句，整理不算失败。"""
+    items = [{**it, "text": re.sub(r"\A=== SESSION [^\n]*\n", "", piece)} for it, piece in batch]
+    files = fact_units.run(REPO, items, free_ask, log, fact_units.embedder(CFG["facts_vector"]))
+    if files and (REPO / ".git").exists():
+        commit_pages("ingest: 事实单元 " + ", ".join(dict.fromkeys(it["id"][:8] for it in items)), files)
 
 
 def day_commits(sids, since):

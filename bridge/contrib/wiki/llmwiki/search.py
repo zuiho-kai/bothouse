@@ -172,13 +172,13 @@ def _pages(root):
             if name.startswith(".") or (not rel_dir and name == "bin"):
                 continue
             # 每一级目录都要有 README.md：没有的是脚本写的数据目录（如 refs/media/），不是子域
-            # episodes/：存来龙去脉（episodes.py，#2428）写的数据，没有 README 也搜（只搜它下面一层）
-            if (d / name / "README.md").exists() or (not rel_dir and name == "episodes"):
+            # episodes/、facts/：存来龙去脉（episodes.py，#2428）、拆事实单元（facts.py，#2727）写的数据，没有 README 也搜（只搜它下面一层）
+            if (d / name / "README.md").exists() or (not rel_dir and name in ("episodes", "facts")):
                 keep.append(name)
         dirs[:] = keep
         if not rel_dir:
             continue
-        if rel_dir[0] == "episodes" and not (d / "README.md").exists():
+        if rel_dir[0] in ("episodes", "facts") and not (d / "README.md").exists():
             dirs[:] = []
             if len(rel_dir) > 1:
                 continue

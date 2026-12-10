@@ -926,6 +926,61 @@ def _attach_sources(items, line_of):
                 r["text"] += " " + got
 
 
+# ---- 拆事实单元的链接（#2727，wiki 程序 facts.py 写，默认关）：推出一个事实单元时，把和它连着的单元一起推 ----
+# 照 Schema-Mem 作答取证据：Top-k 单元 + 它们的链接单元 + 原话片段（论文 Schema Retrieval，arXiv 2612.03541）。
+# 链接存在 <wiki>/facts/units.jsonl（只追加）；新单元记它连了哪些旧单元，这里两头都认（旧单元推出时也带上后来连它的新单元）。
+# 接在那一行后面，不占 TURN_ROWS 名额（同附原对话）。没有 facts/ 的 wiki 什么都不做。
+FACT_LINKS = 5  # 每行最多带几条：原件 link_k=5（一条新单元最多连 5 条）
+_FACT_ID = re.compile(r"\[事实 ([0-9a-f]{8})\]")
+_fact_graphs = {}
+
+
+def _fact_graph(root):
+    f = Path(root) / "facts" / "units.jsonl"
+    try:
+        st = f.stat()
+    except OSError:
+        return None
+    key = (st.st_mtime_ns, st.st_size)
+    got = _fact_graphs.get(str(f))
+    if got and got[0] == key:
+        return got[1]
+    by, fwd, rev = {}, collections.defaultdict(list), collections.defaultdict(list)
+    for line in f.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            u = json.loads(line)
+            by[u["id"]] = u
+        except (ValueError, KeyError, TypeError):
+            continue
+    for u in by.values():
+        for x in u.get("links") or ():
+            if x in by and x != u["id"]:
+                fwd[u["id"]].append(x)
+                rev[x].append(u["id"])
+    g = (by, fwd, rev)
+    _fact_graphs[str(f)] = (key, g)
+    return g
+
+
+def _attach_links(items, line_of, root):
+    """推出的行是事实单元：把连着的单元（它连的在前、后来连它的在后，各按时间）接在行后，最多 FACT_LINKS 条。"""
+    try:
+        g = _fact_graph(root)
+    except OSError:
+        return
+    if not g:
+        return
+    by, fwd, rev = g
+    for _, it in items:
+        for r in it["rows"]:
+            m = _FACT_ID.search(line_of.get(r["id"], ""))
+            if r.get("weak") or not m:
+                continue
+            ids = list(dict.fromkeys(fwd.get(m.group(1), []) + rev.get(m.group(1), [])))[:FACT_LINKS]
+            if ids:
+                r["text"] += " 〔相连：" + "；".join(f"{by[x].get('time', '')} {by[x]['content']}".strip() for x in ids) + "〕"
+
+
 def _step(name, hits, root):
     """这轮主 wiki 每一步的名单（搜到 found、精排后 ce、4B 留下 kept），记进 push.jsonl 的 blk.steps：推错了看坏在哪步（#2480）。"""
     b = getattr(_deadline, "blocks", None)
@@ -1092,6 +1147,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         fold = FORUM.label(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root))
         row = _row(rel, line, f"{ln}: {fold}{mark}{one_sentence(line, need) or _title(line)}{exp_tag(rel, line)}", root=root, ln=ln)
         it["rows"].append(dict(row, more=True))
+    _attach_links(items, line_of, root)  # 只读本地小文件，放在「到点先送」的快照前（#2727）
     if part is not None:  # 附原对话要翻会话文件，常拖过整轮时限：翻之前先存一份，到点送没附的（#2476）
         part["found"] = [_render(dict(copy.deepcopy(it), path=_shown(rel, root))) for rel, it in items]
     _attach_sources(items, line_of)

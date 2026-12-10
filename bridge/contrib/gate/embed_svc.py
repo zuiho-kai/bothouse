@@ -271,6 +271,8 @@ class H(BaseHTTPRequestHandler):
                 out = get(str(req["table"])).sync(req["rows"])
             elif self.path == "/search":
                 out = get(str(req["table"])).search(str(req.get("q") or ""), int(req["k"]))
+            elif self.path == "/embed":  # 拆事实单元（wiki 程序 facts.py，#2727）找近邻：几条文本 → 单位向量（文档写法，不加查询指令）
+                out = {"vecs": enc([str(t) for t in req.get("texts") or ()]).tolist() if req.get("texts") else [], "model": MODEL}
             else:
                 self.send_error(404)
                 return
