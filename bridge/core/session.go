@@ -90,6 +90,9 @@ type Session struct {
 	// maomao fork: posts up to freshDoneUpTo already went to an earlier fresh context
 	// (freshContextImages); freshDonePending replaces it once the turn is sent.
 	freshDoneUpTo, freshDonePending string
+	// preTurn holds what people said while this conversation's turn was being prepared, before its
+	// first prompt went out (#2711, preturn.go); open is false between turns. Guarded by mu.
+	preTurn preTurnHold
 	// backfillMu makes reading the channel since last seen and marking it seen one step, so
 	// two messages arriving together do not both deliver the same posts and images (maomao fork).
 	backfillMu       sync.Mutex

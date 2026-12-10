@@ -131,14 +131,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	// gate puts into this turn meanwhile is held and goes out with that prompt (preturn.go). A local input turn
 	// answers only its own input, and a native command is the whole prompt as typed: neither takes others.
 	if msg.inputTurn == nil && !msg.nativeCommand {
-		e.openPreTurn(interactiveKey, session)
+		openPreTurn(session)
 		defer func() {
 			// Still held: the turn ended before sending (early return). Queue them and drain unless done.
-			left := e.takePreTurn(interactiveKey)
+			left := takePreTurn(session)
 			if len(left) == 0 {
 				return
 			}
-			e.requeuePreTurn(interactiveKey, left)
+			requeuePreTurn(e, interactiveKey, left)
 			if unlocked {
 				return
 			}
@@ -428,7 +428,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 					// #2711: what was said while this turn was being prepared goes out with its first prompt.
 					preTurnMerged = true
 					before := len(attemptPrompt)
-					attemptPrompt, images, files = e.mergePreTurn(state, interactiveKey, attemptPrompt, images, files)
+					attemptPrompt, images, files = mergePreTurn(session, state, interactiveKey, attemptPrompt, images, files)
 					heldText = attemptPrompt[before:] // a capacity retry re-sends it
 				}
 				promptContent := attemptPrompt
@@ -514,7 +514,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	}
 
 	// #2711: held for a prompt that was never sent (quota cooling, capacity wait): queued for the drain below.
-	e.requeuePreTurn(interactiveKey, e.takePreTurn(interactiveKey))
+	requeuePreTurn(e, interactiveKey, takePreTurn(session))
 
 	// Guard against a narrow race: a message may have been queued between
 	// processInteractiveEvents observing an empty queue and returning here

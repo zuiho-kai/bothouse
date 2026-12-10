@@ -705,7 +705,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		inject = "（补充附件，和刚才的消息是一起发的）"
 	}
 	if busy && g.canInject() && !msg.abortFront {
-		injected = e.injectOrHold(p, msg, interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.Images, msg.Files)
+		injected = injectOrHold(e, p, session, msg, interactiveKey, e.buildSenderPrompt(inject, msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey), msg.Images, msg.Files)
 	}
 	if injected != injectFailed {
 		g.mu.Lock()
@@ -714,7 +714,7 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		e.noteInjectedMessage(interactiveKey, msg.MessageID)
 		noteCarried(e, interactiveKey, msg.MessageID)
 		e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
-		e.insertNotice(p, msg.ReplyCtx, e.insertReceipt(injected, "↪ 已插入"))
+		e.insertNotice(p, msg.ReplyCtx, insertReceipt(e, injected, "↪ 已插入"))
 		return true
 	}
 
@@ -927,17 +927,17 @@ func (g *gateRuntime) bufferContext(interactiveKey string, msg *Message) {
 // turn is in flight; covers "text first, image 300ms later" splits too.
 // Claude Code folds it into the current turn (one result), exactly like typing mid-turn.
 func (e *Engine) injectIntoRunningTurn(interactiveKey, content string, replyCtx any, images []ImageAttachment, files []FileAttachment) bool {
-	return e.injectInto(interactiveKey, preTurnInput{content: content, replyCtx: replyCtx, images: images, files: files}) != injectFailed
+	return injectInto(e, nil, interactiveKey, preTurnInput{content: content, replyCtx: replyCtx, images: images, files: files}) != injectFailed
 }
 
 // injectInto is injectIntoRunningTurn. For a person's message (in.msg), a turn that has taken the session but
 // not sent its first prompt yet (opening a new session, sealing the old one, starting the CLI) holds it for that
 // prompt (#2711, preturn.go): the backend has no turn to take it. A bridge note is not held: if that turn ended
 // unsent there would be no message to queue, and its caller already handles a refusal.
-func (e *Engine) injectInto(interactiveKey string, in preTurnInput) injectResult {
-	if in.msg == nil {
+func injectInto(e *Engine, s *Session, interactiveKey string, in preTurnInput) injectResult {
+	if in.msg == nil || s == nil {
 		// fall through to the running turn
-	} else if held, fresh := e.holdForStartingTurn(interactiveKey, in); held {
+	} else if held, fresh := holdForStartingTurn(s, interactiveKey, in); held {
 		if fresh {
 			return injectHeldFresh
 		}
