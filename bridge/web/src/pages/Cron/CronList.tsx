@@ -335,7 +335,7 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="flex items-center gap-2 text-[15px] font-semibold text-ink"><Clock size={16} className="text-accent-text" />{t('cron.title')}</h2>
-            <p className="mt-0.5 text-xs text-ink-mute">{t('cron.schedule')}</p>
+            <p className="mt-0.5 text-xs text-ink-mute">{t('globalTasks.cronHint')}</p>
           </div>
           <Button size="sm" onClick={openAdd} className="transition-transform duration-base active:scale-[0.97]">
             <Plus size={14} /> {t('cron.add')}
@@ -411,7 +411,7 @@ export default function CronList({ embedded = false }: { embedded?: boolean } = 
                     <code className="truncate text-[11px]">{job.exec}</code>
                   </div>
                 )}
-                {job.last_run && (
+                {job.last_run && !job.last_run.startsWith('0001-') && (
                   <div className="mt-1 flex items-center gap-1.5 border-t border-hairline pt-1">
                     <span className="w-12 shrink-0 font-medium text-ink-mute">{t('cron.lastRun')}</span>
                     <span>{formatTime(job.last_run)}</span>

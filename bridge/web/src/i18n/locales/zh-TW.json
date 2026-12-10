@@ -840,6 +840,7 @@
     "empty": "任務板上沒有進行中的任務",
     "noMatch": "沒有符合篩選的任務",
     "loadError": "任務板讀取失敗，稍後自動重試",
+    "cronHint": "bothouse cron 設的，按時間表反覆跑。",
     "scheduleTitle": "定時任務",
     "timersTitle": "一次性定時",
     "timersHint": "bothouse timer 設的，到點跑一次就歸檔。",

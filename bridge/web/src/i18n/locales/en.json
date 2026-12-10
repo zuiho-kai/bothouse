@@ -960,6 +960,7 @@
     "empty": "Nothing open on the task board",
     "noMatch": "No task matches the filter",
     "loadError": "Could not read the task board; retrying shortly",
+    "cronHint": "Set with bothouse cron; runs again on its schedule.",
     "scheduleTitle": "Schedules",
     "timersTitle": "One-shot timers",
     "timersHint": "Set with bothouse timer; each runs once, then is archived.",

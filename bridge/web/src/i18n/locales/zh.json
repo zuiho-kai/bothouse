@@ -960,6 +960,7 @@
     "empty": "任务板上没有进行中的活",
     "noMatch": "没有符合筛选的活",
     "loadError": "任务板读取失败，稍后自动重试",
+    "cronHint": "bothouse cron 设的，按时间表反复跑。",
     "scheduleTitle": "定时任务",
     "timersTitle": "一次性定时",
     "timersHint": "bothouse timer 设的，到点跑一次就归档。",
