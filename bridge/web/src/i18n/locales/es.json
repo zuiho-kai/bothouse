@@ -152,6 +152,10 @@
     "subtitle": "Administra mascotas de escritorio, clientes de bandeja y otros asistentes conectados mediante la API local",
     "noDevices": "No hay asistentes conectados. Las mascotas de escritorio y los clientes de bandeja pueden conectarse automáticamente mediante la API local."
   },
+  "devicesMoved": {
+    "text": "Los asistentes se movieron a \"Dispositivos y remotos\". Abriendo…",
+    "open": "Abrir Dispositivos y remotos"
+  },
   "roles": {
     "title": "Gestión de roles",
     "all": "All",    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
