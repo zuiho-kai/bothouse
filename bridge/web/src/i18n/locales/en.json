@@ -919,5 +919,26 @@
     "needConfig": "Fill in the API URL and API key first",
     "needKey": "Fill in the API key first",
     "needBase": "Fill in the API URL first"
+  },
+  "keyRequest": {
+    "title": "API key needed",
+    "explain": "Role \"{{role}}\" needs an API key for {{provider}}. It is saved straight into this role's config and never shows up in the chat.",
+    "baseUrl": "Base URL",
+    "model": "Model",
+    "explainDsh": "Role \"{{role}}\" runs DSH and needs an API key for its model. It is saved straight into this role's environment and never shows up in the chat.",
+    "env": "Saved as",
+    "label": "API key",
+    "privacy": "The key goes only to bothouse on this machine; the AI only learns that it was saved.",
+    "gone": "This request has ended (saved, cancelled or timed out).",
+    "saved": "Saved. Role \"{{role}}\" uses the new key from its next conversation.",
+    "cancelled": "Cancelled. The config was not changed.",
+    "secretTitle": "Sensitive value needed",
+    "secretFrom": "Role \"{{role}}\" asks you to fill this in.",
+    "secretFromAI": "The AI asks you to fill this in.",
+    "secretStore": "this machine's secret store, as {{name}}",
+    "secretEnv": "env variable {{env}} of role \"{{role}}\"",
+    "secretLabel": "Value",
+    "secretPrivacy": "It goes only to bothouse on this machine and stays here. The AI and the chat see only the name, never the value.",
+    "secretSaved": "Saved as {{name}}."
   }
 }

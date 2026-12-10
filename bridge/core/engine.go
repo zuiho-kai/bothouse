@@ -288,6 +288,7 @@ type Engine struct {
 	coldFreshMinTokens int
 	coldFreshMaxTokens int
 	sealAhead          sealAheadState // minutes written before the context swap (seal_ahead.go)
+	// The hold for a turn being prepared (#2711) lives on the Session whose turn it is, see preturn.go.
 	// ctxWindows: agent session ID -> context window its CLI reported (int), so the
 	// context-size check can stay under the CLI's own compaction point (see handoff.go).
 	ctxWindows sync.Map
@@ -574,6 +575,7 @@ type interactiveState struct {
 	// to confirm it has exited before starting a new foreground turn.
 	unsolicitedCancel context.CancelFunc // nil when no reader is running
 	unsolicitedDone   chan struct{}      // closed when the reader goroutine exits
+	unsolicitedTurn   bool               // #2687: the reader is relaying an agent turn (first event read, result not yet handled); guarded by mu
 
 	// maomao fork: agent session whose sub-agent table updater is running.
 	subTableFor AgentSession
@@ -894,6 +896,15 @@ func (e *Engine) Start() error {
 		}
 		if mg, ok := p.(HumanMentionGateAware); ok {
 			mg.SetHumanMentionGate(e.mentionHumanGateEnabled)
+		}
+		if room, ok := p.(QueuedRoomPlatform); ok {
+			room.SetRoomSessionBusy(func(key string) bool {
+				if e.IsPaused() {
+					return true
+				}
+				session := e.sessions.FindByID(e.sessions.ActiveSessionID(key))
+				return session != nil && session.Busy()
+			})
 		}
 		if err := p.Start(e.handlePlatformMessage); err != nil {
 			slog.Warn("platform start failed", "project", e.name, "platform", p.Name(), "error", err)
@@ -1729,7 +1740,7 @@ func (e *Engine) releaseHeldMessage(p Platform, msg *Message) {
 // false: the message ends here (no workspace bound and the init flow took it, or an error was
 // replied).
 func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (messageRoute, bool) {
-	if _, ok := p.(projectChatPlatform); ok {
+	if usesProjectChat(p) {
 		return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: msg.SessionKey}, true
 	}
 	// Multi-workspace resolution
@@ -1829,10 +1840,10 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		}
 		content = e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked),
 			msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-		if e.injectIntoRunningTurn(interactiveKey, content, msg.ReplyCtx, msg.Images, msg.Files) {
+		if r := injectOrHold(e, p, session, msg, interactiveKey, content, msg.Images, msg.Files); r != injectFailed {
 			noteCarried(e, interactiveKey, msg.MessageID)
 			e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
-			e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
+			e.insertNotice(p, msg.ReplyCtx, insertReceipt(e, r, e.i18n.T(MsgLocalGateInserted)))
 			return
 		}
 	}

@@ -21,6 +21,8 @@ type turnLifetimeSession struct {
 	events       chan Event
 	closed       atomic.Bool
 	background   atomic.Int32
+	queued       atomic.Int32 // user messages the agent has not answered yet (#2687)
+	followUp     []Event      // events of a turn the agent runs right after the first result (#2687)
 	closeStarted chan struct{}
 	closeRelease <-chan struct{}
 	sendErr      error
@@ -138,6 +140,9 @@ func (s *turnLifetimeSession) Send(string, string, []ImageAttachment, []FileAtta
 		return s.sendErr
 	}
 	s.events <- Event{Type: EventResult, Content: "ok", Done: true}
+	for _, ev := range s.followUp {
+		s.events <- ev
+	}
 	return nil
 }
 func (s *turnLifetimeSession) RespondPermission(string, PermissionResult) error { return nil }
@@ -155,6 +160,7 @@ func (s *turnLifetimeSession) Close() error {
 func (s *turnLifetimeSession) BackgroundTasks() (int, time.Time) {
 	return int(s.background.Load()), time.Time{}
 }
+func (s *turnLifetimeSession) QueuedInputs() int { return int(s.queued.Load()) }
 
 // noResumeSession is a process that told us it cannot load a saved session (ACP
 // initialize without loadSession or session/resume).
@@ -166,6 +172,8 @@ type turnLifetimeAgent struct {
 	strict     bool
 	noResume   bool
 	background int32
+	queued     int32
+	followUp   []Event
 	sendErr    error
 	mu         sync.Mutex
 	starts     []string // the saved ID each start asked to resume ("" = new)
@@ -181,8 +189,10 @@ func (a *turnLifetimeAgent) StartSession(_ context.Context, id string) (AgentSes
 	if sid == "" {
 		sid = "conv-1"
 	}
-	s := &turnLifetimeSession{id: sid, events: make(chan Event, 4), sendErr: a.sendErr}
+	s := &turnLifetimeSession{id: sid, events: make(chan Event, 8), sendErr: a.sendErr}
 	s.background.Store(a.background)
+	s.queued.Store(a.queued)
+	s.followUp = a.followUp
 	a.sessions = append(a.sessions, s)
 	if a.noResume {
 		return noResumeSession{s}, nil
@@ -432,5 +442,52 @@ func TestLateAgentCloseSkipsJournalAfterStop(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(TurnJournalPath(e.dataDir, e.name))); !os.IsNotExist(err) {
 		t.Fatalf("late close touched the journal directory after Stop: %v", err)
+	}
+}
+
+// #2687 (12-10 12:18, 12:37): a message injected while the bot finished its answer missed
+// that turn; the CLI answered it in a turn of its own right after the result. The bridge
+// closed the process at the first result, stopping the reader that relays that answer:
+// the person saw 「↪ 已插入」 and never got a reply.
+func TestTurnEnd_InjectedMessageAnsweredAfterResultIsDelivered(t *testing.T) {
+	base := &turnLifetimeAgent{queued: 1} // the injected message is not answered at the first result
+	agent := strictTurnLifetimeAgent{base}
+	e := newTurnLifetimeEngine(t, agent)
+	key := "test:chat:u1"
+	runTurnLifetimeTurn(t, e, agent, key)
+	time.Sleep(50 * time.Millisecond)
+	_, sessions := base.snapshot()
+	if sessions[0].closed.Load() {
+		t.Fatal("closed the process at the first result: the injected message's answer is lost")
+	}
+	sessions[0].queued.Store(0)
+	sessions[0].events <- Event{Type: EventResult, Content: "answer to the injected message", Done: true}
+	waitForInteractiveStateRemoved(t, e, key)
+	if sent := strings.Join(e.platforms[0].(*stubPlatformEngine).getSent(), "\n"); !strings.Contains(sent, "answer to the injected message") {
+		t.Fatalf("answer to the injected message not sent; sent: %s", sent)
+	}
+	if !sessions[0].closed.Load() {
+		t.Fatal("process left running after the injected message was answered")
+	}
+}
+
+// #2687 live test 12-10 12:49: the follow-up turn was already answered (its events were
+// waiting for the reader) when the bridge got to close after sending a long first answer.
+func TestTurnEnd_FollowUpTurnAlreadyReadIsDelivered(t *testing.T) {
+	base := &turnLifetimeAgent{followUp: []Event{
+		{Type: EventText, Content: "插入收到"},
+		{Type: EventResult, Content: "插入收到 2687", Done: true},
+	}}
+	agent := strictTurnLifetimeAgent{base}
+	e := newTurnLifetimeEngine(t, agent)
+	key := "test:chat:u1"
+	runTurnLifetimeTurn(t, e, agent, key)
+	waitForInteractiveStateRemoved(t, e, key)
+	if sent := strings.Join(e.platforms[0].(*stubPlatformEngine).getSent(), "\n"); !strings.Contains(sent, "插入收到 2687") {
+		t.Fatalf("follow-up turn's answer not sent; sent: %s", sent)
+	}
+	_, sessions := base.snapshot()
+	if !sessions[0].closed.Load() {
+		t.Fatal("process left running after the follow-up turn")
 	}
 }

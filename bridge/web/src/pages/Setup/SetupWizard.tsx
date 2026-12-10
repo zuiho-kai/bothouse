@@ -159,9 +159,11 @@ export default function SetupWizard() {
   const [existing, setExisting] = useState<ExistingBot[]>([]);
   // /setup?add=1 — the panel's "add role / model" entry: keeps every configured role, only adds
   const addMode = searchParams.get('add') === '1';
-  // #2590: no role on this machine yet: the wizard offers 直接在这里用 (our own chat page), preselected
+  // #2590: the wizard offers 直接在这里用 (our own chat page) unless DSH serves the channels; preselected
+  // (hereFirst) only with no role on this machine yet: an old user keeps their platform as the default
   const navigate = useNavigate();
   const [here, setHere] = useState(false);
+  const [hereFirst, setHereFirst] = useState(false);
   const [hereBusy, setHereBusy] = useState(false);
   const [hereError, setHereError] = useState('');
   useEffect(() => {
@@ -169,11 +171,13 @@ export default function SetupWizard() {
     getChannelPage().then((r) => {
       if (!r?.offered) return;
       setHere(true);
+      if (r.fresh === false) return; // roles already here: shown, not preselected
+      setHereFirst(true);
       if (!platformParam && !readDSHDraft()) setPlatform('here');
     }).catch(() => {}); // not offered: the platforms alone, as before
   }, [addMode, platformParam]);
   // the first screen of a fresh install is only the choice (no welcome, steps or nav): it fits the desktop window
-  const choosing = here && step === 0;
+  const choosing = hereFirst && step === 0;
   const rootRef = useRef<HTMLDivElement>(null);
   useEffect(() => { const page = rootRef.current?.closest('main'); if (page) page.scrollTop = 0; }, [step, here]); // a new step starts at its top
   const openHere = async () => {
@@ -648,36 +652,42 @@ export default function SetupWizard() {
   const platformCards = [['qq', 'QQ', T.qqDesc, MessageCircle], ['discord', 'Discord', T.discordDesc, MessageSquare], ['feishu', zh ? '飞书 / Lark' : 'Feishu / Lark', T.feishuDesc, Smartphone],
           ['dsh', 'DSH', T.dshDesc, Puzzle] /* 自建平台入口停用（用户 11-05 定不再维护）：, ['cloud_web', T.cloudWebLabel, T.cloudWebDesc, Globe] */] as const;
   const platformCard = ([k, label, desc, Icon]: (typeof platformCards)[number]) => (
-    <button key={k} disabled={hereBusy} aria-pressed={!here && picked === k} data-testid={`platform-${k}`} onClick={() => {
+    <button key={k} disabled={hereBusy} aria-pressed={!hereFirst && picked === k} data-testid={`platform-${k}`} onClick={() => {
       setPlatform(k);
-      if (here) setStep(1); // the choice is the step: go straight to that platform's setup
+      if (hereFirst) setStep(1); // the choice is the step: go straight to that platform's setup
       if (k === 'feishu' || k === 'qq') setRoles((rs) => rs.slice(0, 1));
       if ((k as string) === 'cloud_web' || k === 'dsh') setRoles((rs) => rs.map((r, i) => (i === 0 && !r.name && !r.reuse_project ? { ...r, name: T.cwDefaultName } : r)));
     }}
-      className={`setup-platform w-full text-left p-4 rounded-xl border transition-all ${!here && picked === k ? 'border-accent bg-accent/5' : 'border-gray-200 dark:border-gray-700 hover:border-accent/50'}`}>
-      <div className="flex items-center gap-2 font-medium text-gray-900 dark:text-white"><Icon size={16} />{label}{!here && picked === k && <Check size={14} className="text-accent" />}
+      className={`setup-platform w-full text-left p-4 rounded-xl border transition-all ${!hereFirst && picked === k ? 'border-accent bg-accent/5' : 'border-gray-200 dark:border-gray-700 hover:border-accent/50'}`}>
+      <div className="flex items-center gap-2 font-medium text-gray-900 dark:text-white"><Icon size={16} />{label}{!hereFirst && picked === k && <Check size={14} className="text-accent" />}
         {state?.configured_platforms?.[k] && <Badge variant="success">{T.platformConfigured}</Badge>}</div>
       <p className="text-xs text-gray-500 mt-1">{desc}</p>
     </button>
   );
+  // the big box: preselected on a fresh install; an old user sees it unpressed, their platform still the default
+  const hereBox = (
+    <>
+      <button type="button" className="setup-here" aria-pressed={hereFirst} disabled={hereBusy} data-testid="platform-here" onClick={() => { setPlatform('here'); void openHere(); }}>
+        <span className="setup-home" aria-hidden="true"><MessagesSquare size={34} strokeWidth={1.6} /></span>
+        <strong>{T.hereTitle}</strong>
+        <span className="setup-here-desc">{T.hereDesc}</span>
+        <span className="setup-here-go bg-accent text-white dark:text-black yellow:text-gray-900">{hereBusy ? <><Loader2 size={16} className="animate-spin" />{T.hereOpening}</> : T.hereGo}</span>
+      </button>
+      {hereError && <p role="alert" className="text-center text-sm text-red-500" data-testid="here-error">{T.hereFailed}{hereError}</p>}
+    </>
+  );
   const platformChoice = (
     <>
-      {here ? <>
+      {hereFirst ? <>
         <h1 className="pb-2 text-center text-2xl font-bold text-gray-900 dark:text-white">{T.hereQ}</h1>
-        <button type="button" className="setup-here" aria-pressed={true} disabled={hereBusy} data-testid="platform-here" onClick={() => { setPlatform('here'); void openHere(); }}>
-          <span className="setup-home" aria-hidden="true"><MessagesSquare size={34} strokeWidth={1.6} /></span>
-          <strong>{T.hereTitle}</strong>
-          <span className="setup-here-desc">{T.hereDesc}</span>
-          <span className="setup-here-go bg-accent text-white dark:text-black yellow:text-gray-900">{hereBusy ? <><Loader2 size={16} className="animate-spin" />{T.hereOpening}</> : T.hereGo}</span>
-        </button>
-        {hereError && <p role="alert" className="text-center text-sm text-red-500" data-testid="here-error">{T.hereFailed}{hereError}</p>}
+        {hereBox}
         <p className="pt-2 text-center text-sm text-gray-500 dark:text-gray-400">{T.hereOr}</p>
       </> : <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{T.platformQ}</p>}
-      <div className={here ? 'setup-others grid grid-cols-1 sm:grid-cols-3 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
-        {platformCards.filter(([k]) => !here || k !== 'qq').map(platformCard)}
+      <div className={hereFirst ? 'setup-others grid grid-cols-1 sm:grid-cols-3 gap-3' : 'grid grid-cols-1 sm:grid-cols-2 gap-3'}>
+        {platformCards.filter(([k]) => !hereFirst || k !== 'qq').map(platformCard)}
       </div>
       {/* NapCat is no longer maintained: a newcomer finds QQ folded away */}
-      {here && (
+      {hereFirst && (
         <details className="setup-others text-sm" data-testid="platform-advanced" open={platformParam === 'qq'}>
           <summary className="cursor-pointer select-none text-gray-500 dark:text-gray-400">{T.advanced}</summary>
           <p className="py-2 text-xs text-amber-700 dark:text-amber-400">{T.qqUnmaintained}</p>
@@ -741,7 +751,7 @@ export default function SetupWizard() {
         {step === 0 && (
           <div className="space-y-3">
             {/* #2590: a fresh install chooses here first; everywhere else the CLI list comes first, as before */}
-            {here ? <>{platformChoice}{cliPrereq}</> : <>{cliPrereq}{platformChoice}</>}
+            {hereFirst ? <>{platformChoice}{cliPrereq}</> : <>{here && hereBox}{cliPrereq}{platformChoice}</>}
           </div>
         )}
 

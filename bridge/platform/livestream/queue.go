@@ -20,9 +20,11 @@ const (
 
 // Message is a viewer event normalized by a livestream adapter.
 type Message struct {
-	ViewerID string
-	Text     string
-	Kind     Kind
+	ID         string
+	ViewerID   string
+	ViewerName string
+	Text       string
+	Kind       Kind
 }
 
 // Entry retains the first message. Count includes the original and any merged repeats.
@@ -170,4 +172,10 @@ func (q *Queue) Pop() (Entry, bool) {
 
 func normalizeText(text string) string {
 	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+}
+
+func (q *Queue) empty() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.pending) == 0
 }

@@ -187,6 +187,23 @@ func describeBackgroundWork(as AgentSession) string {
 	return strings.Join(parts, "、")
 }
 
+// agentStillAnswering reports whether the agent process is still answering after the
+// turn that just ended (#2687): a user message it has not answered (an injected one
+// that missed the turn), or a following turn the unsolicited reader is relaying or has
+// not read yet. Closing now cancels that reader and the answer never reaches the chat
+// (12-10 12:18 and 12:37; 12:49 test: the CLI took the injected message 1.8s before
+// the close, while the bridge was still sending the long first answer). Caller holds state.mu.
+func agentStillAnswering(state *interactiveState) bool {
+	as := state.agentSession
+	if r, ok := as.(QueuedInputReporter); ok && r.QueuedInputs() > 0 {
+		return true
+	}
+	if state.unsolicitedCancel == nil {
+		return false // no reader: buffered events are drained by the next turn
+	}
+	return state.unsolicitedTurn || len(as.Events()) > 0
+}
+
 // agentHasBackgroundWork reports whether the agent process still runs work of its own
 // after its turn ended: background tasks or live sub-agents. Closing it would kill them
 // and lose their completion turn.
@@ -269,6 +286,13 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 		len(state.pendingMessages) > 0 {
 		state.mu.Unlock()
 		e.interactiveMu.Unlock()
+		return
+	}
+	if agentStillAnswering(state) {
+		// #2687: the unsolicited reader relays the answer and schedules this close again after it.
+		state.mu.Unlock()
+		e.interactiveMu.Unlock()
+		slog.Info("turn ended: agent still answering a message, process kept", "session_key", sessionKey, "timeout", timeout)
 		return
 	}
 	if timeout <= 0 {
@@ -545,6 +569,9 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 
 	var turnActive bool // true after first event, cleared on EventResult
 	defer func() {
+		state.mu.Lock()
+		state.unsolicitedTurn = false
+		state.mu.Unlock()
 		if turnActive {
 			if workspaceDir != "" && e.workspacePool != nil {
 				if ws := e.workspacePool.Get(workspaceDir); ws != nil {
@@ -620,6 +647,9 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				e.beginResetTurn(sessionKey)
 				slog.Info("unsolicited events detected, relaying to platform",
 					"session", sessionKey)
+				state.mu.Lock()
+				state.unsolicitedTurn = true
+				state.mu.Unlock()
 			}
 
 			state.mu.Lock()
@@ -706,6 +736,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// Mark clean exit so next foreground turn preserves events.
 				state.mu.Lock()
 				state.eventsNeedResync = false
+				state.unsolicitedTurn = false
 				state.mu.Unlock()
 
 				// Reset the per-session idle close timer so a series of

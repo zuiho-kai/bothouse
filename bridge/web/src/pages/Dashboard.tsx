@@ -21,6 +21,7 @@ import { dshOnlyRows } from '@/lib/dshMerge';
 import api from '@/api/client';
 import { formatUptime, formatTime } from '@/lib/utils';
 import { usePageRefresh } from '@/lib/usePageRefresh';
+import { ChannelPageNotice } from '@/components/ChannelPageNotice';
 
 const MAX_ITEMS = 4;
 
@@ -170,6 +171,8 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-8 animate-fade-in">
+      {/* an old user learns of 直接在这里用 once (#2701) */}
+      <ChannelPageNotice onOpened={(url) => { window.location.href = url; }} />
       {/* Hero: one sentence on the state of the house, health underneath, numbers on the side */}
       <section className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
         <div className="min-w-0">

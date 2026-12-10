@@ -26,6 +26,7 @@ import { addressCommand, answerFailed, commandAnswers, commandLine, matchCommand
 import { activeMention, applyMention, insertMention, rankMembers } from './mention-complete.ts'
 import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './mention-highlight.tsx'
 import { MemberDialog } from './MemberDialog.tsx'
+import { listUploadedAvatars } from './avatar-upload.ts'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
 import { MemberQuota, QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
@@ -822,6 +823,9 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQ
 export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
+  // #3062: the owner's earlier uploads for the member dialog's avatar picker (a friend's page has none).
+  const pageCollabUrl = useCollabUrl()
+  const listUploads = useMemo(() => () => listUploadedAvatars(pageCollabUrl), [pageCollabUrl])
   // #148: the own message being edited, and the last edit/withdraw outcome to show.
   const [editing, setEditing] = useState<{ id: number; text: string } | undefined>(undefined)
   const [ownNotice, setOwnNotice] = useState<string | undefined>(undefined)
@@ -2455,6 +2459,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           listModels={listModels}
           listClis={listClis}
           listPersonas={listPersonas}
+          listUploadedAvatars={state.guest ? undefined : listUploads}
           members={state.members}
           memberQuota={dialog !== null && !state.guest && showsQuota(dialog, state.guest) ? memberQuota : undefined}
           onSubmit={input => (dialog === null ? addMember(input) : updateMember(dialog.id, input))}

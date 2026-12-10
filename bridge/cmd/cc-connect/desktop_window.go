@@ -72,6 +72,12 @@ func showDesktopWindow(rawURL string) {
 	desktopMu.Unlock()
 }
 
+// showKeyRequestWindow shows the "provider ask-key" page in the desktop window (key_request_open.go).
+func showKeyRequestWindow(rawURL string) bool {
+	go showDesktopWindow(rawURL)
+	return true
+}
+
 func markDesktopWindowClosed() {
 	desktopMu.Lock()
 	desktopShown = false

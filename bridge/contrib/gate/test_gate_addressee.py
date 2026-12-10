@@ -308,21 +308,24 @@ class Addressee(Base):
             if old_product is not None:
                 os.environ["BOTHOUSE_DATA_DIR"] = old_product
 
-    def test_follow_analyst(self):  # 接着分析员的话 → 只有分析员回
+    def test_follow_analyst(self):  # #2677：没 @、没点名，接着谁的话也只收上下文，不再由 jev 判给谁回
         self.history([(20, "analyst", [], "要我继续查慢的原因吗？"), (300, "", ["analyst"], "先停一下")])
-        self.assertEqual(self.replied(self.all_route("继续查吧")), ["analyst"])
+        r = self.all_route("继续查吧")
+        self.assertEqual(set(r.values()), {"context"}, r)
+        self.assertEqual(self.calls, [])
 
     def test_unsure_letter_follows_team_size(self):  # 团队几个人就几个选项，下一个字母是「看不出」
         self.assertEqual("".join(gate._addr_options("")[1]), "ABCDEFG")  # 五位成员、看不出、外部AI或他人
 
-    def test_merged_burst_shares_decision(self):  # 空闲的 bot 把连发合并成一条，忙的 bot 分条问：按最后一条对齐
+    def test_merged_burst_shares_decision(self):  # 空闲的 bot 把连发合并成一条，忙的 bot 分条问：按同一条判，都没 @ 就都只收
         self.history([(30, "analyst", [], "要发布吗？")])
         self.clear()
-        busy = gate.route({"content": "发吧", "busy": True, "session_key": CHAT}, "analyst")[0]
+        busy = gate.route({"content": "发吧", "busy": True, "session_key": CHAT}, "analyst")
         idle = gate.route({"content": "等等\n发吧", "parts": [{"content": "等等"}, {"content": "发吧"}],
-                           "session_key": CHAT}, "")[0]
-        self.assertEqual((busy, idle), ("reply", "context"))
-        self.assertEqual(len(self.calls), 1)
+                           "session_key": CHAT}, "")
+        self.assertEqual((busy[0], idle[0]), ("context", "context"))
+        self.assertEqual(busy[1], idle[1])  # 分条和合并给同一条理由
+        self.assertEqual(self.calls, [])
 
     def test_mention_and_reply_unchanged(self):  # 有 @、回复某人、点名、命令的消息照旧，不经过 jev
         self.history([(20, "analyst", [], "要我继续查吗？")])
@@ -356,34 +359,34 @@ class Addressee(Base):
         self.assertEqual(self.replied(r), [""])
         self.assertEqual(self.calls, [])
 
-    def test_attach_only_goes_to_jev(self):  # 只发图、没 @、没文字：交 jev 判，接着分析员的话就只有分析员接
+    def test_attach_only_unaddressed_is_context(self):  # 只发图、没 @、没文字：也只收上下文（#2677 判谁来回不调模型）
         self.history([(20, "analyst", [], "截图发我看看？")])
         r = self.all_route("", has_images=True)
-        self.assertEqual(self.replied(r), ["analyst"])
-        self.assertEqual(len(self.calls), 1)
-        self.assertIn(gate.ATTACH_ONLY_MSG, self.calls[0])
+        self.assertEqual(set(r.values()), {"context"}, r)
+        self.assertEqual(self.calls, [])
 
-    def test_merged_and_single_agree(self):  # 合并与逐条两种请求：适用判断和结论一致
+    def test_merged_and_single_agree(self):  # 合并与逐条两种请求：适用判断和结论一致（都没 @ → 都只收）
         self.history([(30, "analyst", [], "要发布吗？")])
         for first in ("busy", "idle"):  # 谁先到都一样
             self.clear(); self.calls.clear()
-            busy = lambda: gate.route({"content": "发吧", "busy": True, "session_key": CHAT}, "analyst")[0]
+            busy = lambda: gate.route({"content": "发吧", "busy": True, "session_key": CHAT}, "analyst")
             idle = lambda: gate.route({"content": "分析员 等等\n发吧", "busy": False, "session_key": CHAT,
-                                       "parts": [{"content": "分析员 等等"}, {"content": "发吧"}]}, "")[0]
+                                       "parts": [{"content": "分析员 等等"}, {"content": "发吧"}]}, "")
             if first == "busy":
-                r = (busy(), idle())
+                b = busy(); i = idle()
             else:
-                i = idle(); r = (busy(), i)
-            self.assertEqual(r, ("reply", "context"), first)
-            self.assertEqual(len(self.calls), 1, first)
+                i = idle(); b = busy()
+            self.assertEqual((b[0], i[0]), ("context", "context"), first)
+            self.assertEqual(b[1], i[1], first)  # 分条和合并给同一条理由
+            self.assertEqual(self.calls, [], first)
         self.clear(); self.calls.clear()
         lid = IDS["coder"]
         merged = gate.route({"content": f"<@{lid}> 看下\n发吧", "session_key": CHAT,
                              "parts": [{"content": f"<@{lid}> 看下"}, {"content": "发吧"}]}, "designer")
         single = gate.route({"content": "发吧", "busy": True, "session_key": CHAT}, "designer")
-        self.assertEqual(merged[0], single[0])
-        self.assertIn("jev", merged[1]); self.assertIn("jev", single[1])
-        # 前面那条 @ 的是码农本人：码农照被 @ 的规则回，不因最后一条判给分析员丢掉
+        self.assertEqual(merged[0], single[0])  # @ 的是码农，设计师两条都只收
+        self.assertEqual((merged[0], single[0]), ("context", "context"))
+        # 前面那条 @ 的是码农本人：bridge 把连发的 @ 合并进 mentioned，码农照被 @ 的规则回
         r = gate.route({"content": "看下\n发吧", "mentioned": True, "session_key": CHAT,
                         "parts": [{"content": "看下", "mentioned": True}, {"content": "发吧"}]}, "coder")
         self.assertEqual(r[0], "reply")
@@ -398,53 +401,34 @@ class Addressee(Base):
 
 
 class Talk(Base):
-    """对话延续：jev 判不出时接着用户正在说话的那位（2026-10-23）。"""
+    """#2677：没 @ 的消息只收上下文，谁来回全走规则，不再由 jev 判「接谁的话」（原来的对话延续、附件插话都不做了）。"""
 
-    def test_unaddressed_insert_not_talk(self):  # 主角色按「只有附件」自己插话：用户没在跟她说，不记成对话（审查第 4 条）
+    def test_unaddressed_attach_not_reply(self):  # 只发图、没 @：主角色也不自己插话，只收上下文，不记成对话
         self.jev_timeout()
         gate.lead.current = lambda *_: ""
         self.history([])
         self.clear()
-        a, _, _ = gate.route({"content": "", "busy": True, "has_images": True, "session_key": CHAT}, "")
-        self.assertEqual(a, "insert")
+        a, why, _ = gate.route({"content": "", "busy": True, "has_images": True, "session_key": CHAT}, "")
+        self.assertEqual(a, "context", why)
         self.assertNotIn(CHAT, gate._talk)
         gate.lead.current = lambda *_: "analyst"
         r = self.route_plain("但是你成片就很正常")
-        self.assertEqual(self.replied({b: v[0] for b, v in r.items()}), ["analyst"], r)
+        self.assertEqual(self.replied({b: v[0] for b, v in r.items()}), [], r)
 
-    def test_recipient_no_extra_model(self):  # 判给 sub 后不再串 judge / tier 模型，jev 1s 时整条在 gate_timeout_ms 3000 内（审查第 1 条）
+    def test_unaddressed_never_calls_model(self):  # 没 @：一次模型都不调，jev 慢或挂着都立刻只收
+        self.jev_timeout()
         self.history([(20, "analyst", [], "要我继续查吗？")])
         slow = lambda r: types.SimpleNamespace(score=lambda *a, **k: (time.sleep(1.0), r)[1])
-        gate.addr_task = types.SimpleNamespace(score=lambda *a, **k: (time.sleep(1.0), SC(gate.lead.KEYS.index("analyst"), 6))[1])
+        gate.addr_task = slow(SC(gate.lead.KEYS.index("analyst"), 6))
         gate.tasks.update({k: slow(SC(2, 4)) for k in gate.tasks})
-        saved_tier = gate.tier_task
-        gate.tier_task = slow(SC(1, 2))
-        try:
-            self.clear()
-            req = {"content": "那你接着往下看看后端那边的情况，顺手瞧瞧还有哪里不对劲", "busy": False, "session_key": CHAT}
-            t = time.time()
-            a, why, _ = gate.route(req, "analyst")
-            tier = gate.tier_of(req, model=": 判给我；" not in why)
-            took = time.time() - t
-        finally:
-            gate.tier_task = saved_tier
-        self.assertEqual(a, "reply", why)
-        self.assertIsNone(tier[0], tier)
-        self.assertLess(took, 2.0, took)  # 只剩 jev 那一次（1s）
-
-    def test_bot_talk_window_and_bot_to_bot(self):  # 最后发言的 bot 超过窗口、或那条是 @ 别的 bot：不算，照旧归主角色
-        self.jev_timeout()
-        self.history([(gate.LAST_FRESH_SECS + 5, "coder", [], "活做完了")])
-        self.assertEqual(self.replied({b: v[0] for b, v in self.route_plain("那合进去吧").items()}), ["analyst"])
-        self.history([(20, "coder", [""], "协调员，我做完了")])
-        self.assertEqual(self.replied({b: v[0] for b, v in self.route_plain("那合进去吧").items()}), ["analyst"])
-
-    def test_offline_talker_not_followed(self):  # 正在对话的那位下线了：不接给她，照旧归主角色
-        self.jev_timeout()
-        gate._talk[CHAT] = ("", time.time() - 10)
-        self.online = set(gate.lead.KEYS) - {""}
-        self.history([])
-        self.assertEqual(self.replied({b: v[0] for b, v in self.route_plain("那合进去吧").items()}), ["analyst"])
+        self.clear()
+        req = {"content": "那你接着往下看看后端那边的情况，顺手瞧瞧还有哪里不对劲", "busy": False, "session_key": CHAT}
+        t = time.time()
+        a, why, _ = gate.route(req, "analyst")
+        took = time.time() - t
+        self.assertEqual(a, "context", why)
+        self.assertIn("没@", why)
+        self.assertLess(took, 0.5, took)  # 一调模型就是 1s，这里不该等
 
 
 class Stop(Base):
