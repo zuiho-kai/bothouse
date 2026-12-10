@@ -526,11 +526,12 @@ func (role petRole) workState() string {
 }
 
 type petEvent struct {
-	Type    string  `json:"type"`
-	RoleKey string  `json:"role_key"`
-	Text    string  `json:"text"`
-	Draft   bool    `json:"draft"`
-	Role    petRole `json:"role"`
+	Type         string  `json:"type"`
+	RoleKey      string  `json:"role_key"`
+	Text         string  `json:"text"`
+	ReplyDetails string  `json:"reply_details"`
+	Draft        bool    `json:"draft"`
+	Role         petRole `json:"role"`
 }
 
 type petBinding struct {
@@ -687,7 +688,7 @@ func (r *petRelay) handle(kind string, data []byte) {
 		assignment := r.assign[ev.RoleKey]
 		r.mu.Unlock()
 		if bound && assignment.Pet != "" {
-			r.sayToPet(assignment.Pet, ev.Text, true)
+			r.sayToPet(assignment.Pet, ev.Text, ev.ReplyDetails, true)
 		}
 		return
 	}
@@ -851,10 +852,10 @@ func (r *petRelay) say(role, text string) {
 	r.mu.Lock()
 	pet := r.petOf(role)
 	r.mu.Unlock()
-	r.sayToPet(pet, text, false)
+	r.sayToPet(pet, text, "", false)
 }
 
-func (r *petRelay) sayToPet(pet, text string, chatReply bool) {
+func (r *petRelay) sayToPet(pet, text, replyDetails string, chatReply bool) {
 	text = strings.TrimSpace(text)
 	if r.out != nil {
 		r.out(pet, "speech", text)
@@ -865,6 +866,9 @@ func (r *petRelay) sayToPet(pet, text string, chatReply bool) {
 	if chatReply {
 		body["chatReply"] = true
 		body["anim"] = false
+		if replyDetails != "" {
+			body["replyDetails"] = replyDetails
+		}
 	}
 	if err := r.pet.do("POST", "/broadcast?surface=any&pet="+url.QueryEscape(pet), body); err != nil {
 		r.logf("broadcast %s: %v", pet, err)

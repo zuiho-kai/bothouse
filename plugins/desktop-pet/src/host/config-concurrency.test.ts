@@ -99,7 +99,10 @@ async function request(path: string, method = 'GET', body?: unknown) {
   });
   return {
     status: response.status,
-    body: (await response.json()) as { main?: { pets: Array<{ id: string }> }; pack?: unknown },
+    body: (await response.json()) as {
+      main?: { pets: Array<{ id: string; replyDetailsEnabled?: boolean }> };
+      pack?: unknown;
+    },
   };
 }
 
@@ -118,6 +121,29 @@ test('concurrent display changes preserve both main pets', async () => {
   ]);
   assert.ok(results.every((r) => r.status === 200 && r.body.main));
   assert.deepEqual(displays(read()), { alpha: 'none', beta: 'both' });
+});
+
+test('reply details persist for one pet alongside a concurrent display change', async () => {
+  const [details, display] = await Promise.all([
+    request('pet-reply-details', 'POST', { id: 'alpha', enabled: false }),
+    request('pet-display', 'POST', { id: 'beta', display: 'both' }),
+  ]);
+  assert.equal(details.status, 200);
+  assert.deepEqual(details.body, { ok: true });
+  assert.equal(display.status, 200);
+  assert.deepEqual(displays(read()), { alpha: 'web', beta: 'both' });
+  const { body } = await request('config');
+  assert.deepEqual(
+    body.main?.pets.map(({ id, replyDetailsEnabled }) => [id, replyDetailsEnabled]),
+    [
+      ['alpha', false],
+      ['beta', undefined],
+    ],
+  );
+  const reenabled = await request('pet-reply-details', 'POST', { id: 'alpha', enabled: true });
+  assert.deepEqual(reenabled.body, { ok: true });
+  const reloaded = await request('config');
+  assert.equal(reloaded.body.main?.pets.find(({ id }) => id === 'alpha')?.replyDetailsEnabled, true);
 });
 
 test('concurrent display changes preserve both pack pets and custom fields', async () => {

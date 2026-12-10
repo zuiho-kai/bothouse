@@ -189,14 +189,16 @@ func TestPetChatErrorLanguage(t *testing.T) {
 
 func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 	var got []string
+	var replyDetails []string
 	host := &dshPetClient{base: "http://pet", http: &http.Client{Transport: petTestTransport(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPost || req.URL.Path != "/broadcast" || req.URL.Query().Get("surface") != "any" {
 			t.Fatalf("unexpected pet host request: %s %s", req.Method, req.URL)
 		}
 		var body struct {
-			Text      string `json:"text"`
-			ChatReply bool   `json:"chatReply"`
-			Anim      *bool  `json:"anim"`
+			Text         string `json:"text"`
+			ChatReply    bool   `json:"chatReply"`
+			ReplyDetails string `json:"replyDetails"`
+			Anim         *bool  `json:"anim"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 			t.Fatal(err)
@@ -205,6 +207,7 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 			t.Fatalf("desktop text reply should take bubble priority without needing a speech animation: %+v", body)
 		}
 		got = append(got, req.URL.Query().Get("pet")+"|"+body.Text)
+		replyDetails = append(replyDetails, body.ReplyDetails)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})}}
 	r := newPetRelay(host)
@@ -214,7 +217,7 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 	}
 	sse := strings.Join([]string{
 		"event: desktop-reply",
-		`data: {"role_key":"bridge:fish","text":"fish reply"}`,
+		`data: {"role_key":"bridge:fish","text":"fish reply","reply_details":"model · ctx 10%"}`,
 		"",
 		"event: desktop-reply",
 		`data: {"role_key":"bridge:other","text":"unbound reply"}`,
@@ -224,6 +227,9 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 	_ = r.readSSE(strings.NewReader(sse))
 	if len(got) != 1 || got[0] != "bh-bridge-fish|fish reply" {
 		t.Fatalf("desktop replies routed as %v", got)
+	}
+	if len(replyDetails) != 1 || replyDetails[0] != "model · ctx 10%" {
+		t.Fatalf("desktop footer routing = %v", replyDetails)
 	}
 	if len(r.talk.recent) != 0 {
 		t.Fatal("private desktop reply reached the whisper menu")

@@ -186,6 +186,7 @@ export type SayCue =
       duration?: number;
       anim?: boolean;
       chatReply?: true;
+      replyDetails?: string;
       voiceTo?: VoiceTarget;
     }
   | { kind: 'clear' };
@@ -205,6 +206,7 @@ export function readSay(leaf: StateLeaf): SayCue | null {
     duration?: unknown;
     anim?: unknown;
     chatReply?: unknown;
+    replyDetails?: unknown;
     voiceTo?: unknown;
     clear?: unknown;
   };
@@ -222,6 +224,9 @@ export function readSay(leaf: StateLeaf): SayCue | null {
     duration: typeof d.duration === 'number' && Number.isFinite(d.duration) && d.duration >= 0 ? d.duration : undefined,
     anim: typeof d.anim === 'boolean' ? d.anim : undefined,
     ...(d.chatReply === true ? { chatReply: true } : {}),
+    ...(d.chatReply === true && typeof d.replyDetails === 'string' && d.replyDetails
+      ? { replyDetails: d.replyDetails }
+      : {}),
     // 只认两个合法字面量：写错的一端名等于「不指定」，消费端据此不念
     voiceTo: d.voiceTo === 'web' || d.voiceTo === 'desktop' ? d.voiceTo : undefined,
   };

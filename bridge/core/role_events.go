@@ -41,12 +41,13 @@ type RoleState struct {
 }
 
 type RoleEvent struct {
-	Type       string       `json:"type"`
-	RoleKey    string       `json:"role_key"`
-	SessionKey string       `json:"session_key"`
-	Status     string       `json:"status"`
-	Activity   RoleActivity `json:"activity,omitempty"`
-	Text       string       `json:"text,omitempty"`
+	Type         string       `json:"type"`
+	RoleKey      string       `json:"role_key"`
+	SessionKey   string       `json:"session_key"`
+	Status       string       `json:"status"`
+	Activity     RoleActivity `json:"activity,omitempty"`
+	Text         string       `json:"text,omitempty"`
+	ReplyDetails string       `json:"reply_details,omitempty"`
 	// DSH message identity (#1355): one upstream message keeps its id for life, and
 	// revision moves on every in-place edit or draft commit. It is a float timestamp in
 	// seconds with millisecond precision (upstream writes Date.now()/1000), not a
