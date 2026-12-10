@@ -485,3 +485,43 @@ a.primary { display: inline-block; text-decoration: none; }
 
 .choice:disabled { cursor: default; opacity: 0.6; }
 .choice:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+
+/* #2734 谁来接话: three stacked choices, each with its one-line hint; the picked one looks like .choice[aria-checked]. */
+.gateChoices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.gateChoice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gateChoice[aria-checked='true'] {
+  border-color: var(--dsw-alias-state-business-primary);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent);
+}
+
+.gateChoice[aria-checked='true'] .gateLabel { color: var(--dsw-alias-state-business-primary); }
+.gateChoice:disabled { cursor: default; opacity: 0.6; }
+.gateChoice:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset: 1px; }
+.gateLabel { font-size: 13px; font-weight: 600; }
+.gateHint { font-size: 12px; color: var(--dsw-alias-label-secondary); }
+
+.gateNote {
+  margin: 6px 12px 8px;
+  font-size: 12px;
+  color: var(--dsw-alias-state-warning-primary, #b7791f);
+}
