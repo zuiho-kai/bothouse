@@ -324,10 +324,10 @@ it('#2731 选主 bot is done once picked, and by itself when only one AI is conn
   fireEvent.click(within(row).getByRole('button', { name: new RegExp(zh.guidePrimaryTitle) }))
   expect(within(row).getByRole('radio', { name: 'DSH CLI' }).getAttribute('aria-checked')).toBe('true')
   cleanup()
-  render(<ChannelsPage {...props({ ...base, members: [me, codex], leadId: 'codex-cli', leadPicked: false })} />)
+  render(<ChannelsPage {...props({ ...base, members: [me, dsh], leadId: 'dsh-cli', leadPicked: false })} />)
   row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
   expect(row.dataset.state).toBe('done')
-  expect(within(row).getByText(tr('guidePrimaryAuto', { name: 'Codex CLI' }))).toBeTruthy()
+  expect(within(row).getByText(tr('guidePrimaryAuto', { name: 'DSH CLI' }))).toBeTruthy()
   expect(within(row).queryAllByRole('radio')).toHaveLength(0)
   expect(within(row).getByText('✓')).toBeTruthy()
 })
@@ -386,4 +386,11 @@ it('#2733 with no AI usable here, step 1 opens 更多 and the first install is t
   expect(within(step('ai')).getByText(zh.guideAiNone)).toBeTruthy()
   expect(step('ai').querySelector<HTMLDetailsElement>('details')!.open).toBe(true)
   expect(mainButtons().map(b => [b.textContent, b.closest('li')!.dataset.cli])).toEqual([[zh.guideInstall, 'claude']])
+})
+
+it('#2733 a CLI member added on first start but not logged in yet does not pass 接上一个 AI', () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
+  render(<ChannelsPage {...props({ ...base, members: [me, codex], leadId: 'codex-cli' })} />)
+  expect(card()!.dataset.current).toBe('ai')
+  expect(mainButtons().map(b => [b.textContent, b.closest('li')!.dataset.cli])).toEqual([[zh.guideLogin, 'codex']])
 })

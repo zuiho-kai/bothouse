@@ -117,9 +117,13 @@ export function guideSteps({ aiDone, primaryDone, talked, invite, inviteDone }: 
   return { steps, current: steps.findIndex(s => !s.done) }
 }
 
-/** 接上一个 AI is done once any AI member is here, or a CLI row reads ready. */
+/**
+ * 接上一个 AI is done once a CLI row reads ready, or an AI member runs on something other than a listed CLI (a model member).
+ * A CLI found on first start is added as a member before it is logged in, so a member alone does not count.
+ */
 export function aiConnected(cards: readonly CliCard[], choices: readonly ChannelMember[]): boolean {
-  return choices.length > 0 || cards.some(c => c.kind === 'ready')
+  const listed = new Set(cards.map(c => c.cli))
+  return cards.some(c => c.kind === 'ready') || choices.some(m => !listed.has((m.cli as string | undefined) ?? ''))
 }
 
 /** Step 1 lists only what this machine can use now (installed); the rest go under 更多. */
