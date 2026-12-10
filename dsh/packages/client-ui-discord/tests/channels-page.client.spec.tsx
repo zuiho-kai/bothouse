@@ -943,6 +943,21 @@ describe('channels page', () => {
     expect(p.updateMember).toHaveBeenCalledWith('ds', { name: 'Coder', nameCustomized: true, persona: '写代码', avatar: 'whale', model: { provider: 'relay', model: 'deepseek-v4.1-flash' } })
   })
 
+  it('reopens an edited member with the uploaded portrait after the channel reconnects', async () => {
+    const coder = { id: 'coder', name: 'Coder', kind: 'dsh' as const, online: true, editable: true, avatar: 'orange' }
+    const state = { ...ready, members: [coder], thinking: {} }
+    const view = render(<ChannelsPage {...props(state)} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+    const updated = { ...coder, avatar: 'upload:coder.png', avatarVersion: 'two' }
+    view.rerender(<ChannelsPage {...props({ ...state, phase: 'reconnecting' })} />)
+    const restored = props({ ...state, members: [updated] })
+    view.rerender(<ChannelsPage {...restored} />)
+    const editor = await screen.findByRole('dialog')
+    expect(editor.querySelector('img[src$="uploads/coder.png?v=two"]')).toBeTruthy()
+    await act(async () => { fireEvent.submit(editor) })
+    expect(restored.updateMember).toHaveBeenCalledWith('coder', { name: 'Coder', persona: '', model: null })
+  })
+
   it('offers edit and remove only for members created in the UI', async () => {
     const state: ChannelSnapshot = {
       ...ready, thinking: {},
@@ -1015,7 +1030,7 @@ describe('channels page', () => {
     expect(screen.getByText(zh.permissionFullAccessHint)).toBeTruthy()
     fireEvent.change(select, { target: { value: 'read-only' } })
     await act(async () => { fireEvent.submit(dialog) })
-    expect(p.updateMember).toHaveBeenCalledWith('cc', { name: 'CC', persona: '', avatar: '', cli: 'claude', permissionPreset: 'read-only' })
+    expect(p.updateMember).toHaveBeenCalledWith('cc', { name: 'CC', persona: '', cli: 'claude', permissionPreset: 'read-only' })
   })
   it('guides to add a member when the channel has no role members', async () => {
     const p = props({ ...ready, members: [{ id: 'owner', name: '我', kind: 'human', online: true }], messages: [], thinking: {} })

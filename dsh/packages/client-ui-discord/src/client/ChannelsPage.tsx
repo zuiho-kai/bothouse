@@ -2451,7 +2451,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       </div>}
       {dialog !== undefined && (
         <MemberDialog
-          member={dialog ?? undefined}
+          member={dialog === null ? undefined : byId.get(dialog.id) ?? dialog}
           listModels={listModels}
           listClis={listClis}
           listPersonas={listPersonas}

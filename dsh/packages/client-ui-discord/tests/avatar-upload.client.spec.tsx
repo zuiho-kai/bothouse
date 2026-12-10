@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { avatarSrc } from '../src/client/avatars.ts'
 import { Avatar } from '../src/client/Avatar.tsx'
 import { MemberDialog } from '../src/client/MemberDialog.tsx'
+import type { MemberInput } from '../src/client/channel-source.ts'
 import { zh } from '../src/client/locales.ts'
 
 const t = (key: keyof typeof zh) => String(zh[key])
@@ -25,6 +26,20 @@ function dialog() {
   render(<MemberDialog member={member} listModels={models} listClis={clis} onSubmit={async () => {}} onClose={() => {}} t={t} />)
   fireEvent.click(screen.getByText(zh.memberOptional))
 }
+
+it('saving a persona preserves an avatar uploaded after the editor opened', async () => {
+  const onSubmit = vi.fn(async (_input: MemberInput) => {})
+  const original = { ...member, avatar: 'orange' }
+  const editor = (current: typeof member) => <MemberDialog member={current} listModels={models} listClis={clis} onSubmit={onSubmit} onClose={() => {}} t={t} />
+  const view = render(editor(original))
+  fireEvent.click(screen.getByText(zh.memberOptional))
+  view.rerender(editor(member))
+  fireEvent.change(screen.getByLabelText(zh.memberPersona), { target: { value: 'updated persona' } })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.save })) })
+  expect(onSubmit).toHaveBeenCalledOnce()
+  expect(onSubmit.mock.calls[0][0]).toMatchObject({ persona: 'updated persona' })
+  expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('avatar')
+})
 
 it('opens the file picker, resizes PNG to 256 square, uploads and restores default', async () => {
   const fetcher = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ member }) })
