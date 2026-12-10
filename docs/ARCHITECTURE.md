@@ -36,7 +36,7 @@
 | `dsh/` | 1.8 万 | DSH 插件：collab 协作网关与成员（`collab/`）、聊天页（`packages/client-ui-discord`） | `collab/plugin.mjs` | 打包副本在 `bridge/core/dsh_bundle`，改 `dsh/` 后同步 |
 | `plugins/` | 5.7 万 | desktop-pet 桌宠（Electron 应用，5.6 万）、bothouse-role-* 角色事件样例、template | 样例插件 `index.mjs`；桌宠见其 README | 读桥的角色事件 SSE |
 | `role-household/rh` | 0.5 万 | 自建网页频道 hub，经 cloud_web WebSocket 接角色 | `rh/hub.py` | 发版时 `make hubsrc` 嵌进二进制 |
-| `integrations/`、`jiuwenswarm/`、`patches/` | 0.2 万 | DSH/QQ 集成补丁、[Muse 的 ACP 外壳](../integrations/muse-acp/README.md)、九问 swarm 插件包 | — | — |
+| `integrations/`、`jiuwenswarm/` | 0.2 万 | DSH/QQ 集成补丁、[Muse 的 ACP 外壳](../integrations/muse-acp/README.md)、九问 swarm 插件包 | — | — |
 
 依赖方向：cmd → core、config、agent、platform；agent 和 platform 只依赖 core（及 core/model），彼此不互相导入；core 不导入 agent 和 platform。Python、Node 部分和 Go 之间只走 HTTP、api.sock、文件和子进程。
 
@@ -72,6 +72,8 @@ DSH Channels discovery first reads the channel data directory's private `collab.
 Engine 在普通启动、严格恢复、恢复失败后的启动及 relay 启动中，通过 context 传入不可变 SessionSettings。各支持切换的适配器在复制 provider 默认值后应用这份设置；Codex 原生压缩也显式接收模型与强度。CLI 切换排到下一轮应用，持久化失败则保留旧选择及排队请求；成功后只回收目标进程，保留原生对话编号和历史。空闲进程再次启动时比较快照，强度单独变化也会重建。
 
 ## 模型额度归属
+
+角色列表只标识 API 接入，不等待上游余额查询。经管理鉴权的 `GET /api/v1/roles/{name}/balance` 读取当前接入保存的凭据，返回金额和币种；密钥留在服务端。桌面端异步加载余额，DSH 通过成员额度接口读取，两端共用底栏与数据类型。New API 仅接受明确的账户余额及换算单位，DeepSeek 读取账户余额接口；令牌限额、累计消费及缺失数据不作为余额。API 接入查不到时显示余额未知，订阅接入继续显示测得的窗口与重置时间。
 
 团队可派判定复用 quota-cooling 中的 probe_status，并用 probe_scope 绑定产生证据的后端、账号和额度池；原 scope 仍只标识待处理的额度接管。成功终态回复或有效用量测量提供可用证据，期限经过本身不代表恢复。team heartbeat 发布 quota_status 和 cooling_until；队友提示、看板、语音台、自动接手、任务派单与审稿分配共用判定，缺失或未知证据先不派活，忙闲信息独立保留。旧版本状态文件缺少额度状态时按未知处理。任务派单先检查已有回执，再用锁外读取的额度证据决定是否创建新回执，避免查询旧结果触发执行或任务锁与额度锁互等。
 

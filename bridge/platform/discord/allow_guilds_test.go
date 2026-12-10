@@ -44,3 +44,26 @@ func TestGuildAllowedDMOncePerToken(t *testing.T) {
 		t.Fatal("servers are not deduped here")
 	}
 }
+
+// #2964: unquoted TOML numbers used to read as "unset" — every server served, no DM blocked.
+func TestNew_RejectsNonStringAllowGuildsAndDMDenyFrom(t *testing.T) {
+	for name, opts := range map[string]map[string]any{
+		"allow_guilds int array": {"allow_guilds": []any{int64(123456789012345678)}},
+		"allow_guilds int":       {"allow_guilds": int64(123456789012345678)},
+		"dm_deny_from array":     {"dm_deny_from": []any{"111"}},
+		"dm_deny_from int":       {"dm_deny_from": int64(111)},
+	} {
+		opts["token"] = "t"
+		if _, err := New(opts); err == nil {
+			t.Errorf("%s: New must reject it, got no error", name)
+		}
+	}
+	pAny, err := New(map[string]any{"token": "t", "allow_guilds": "g1,-dm", "dm_deny_from": "u1"})
+	if err != nil {
+		t.Fatalf("string form: %v", err)
+	}
+	p := pAny.(*progressPlatform).Platform
+	if !p.guildAllowed("g1") || p.guildAllowed("g2") || !p.dmDenied("", "u1") {
+		t.Fatalf("string form not applied: %v %v", p.allowGuilds, p.dmDenyFrom)
+	}
+}

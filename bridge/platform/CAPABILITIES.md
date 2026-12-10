@@ -304,3 +304,11 @@ Maps a bridge session to its native DSH room so the management Activity page can
 - discord: 不支持：进度使用 Discord embed 或普通消息，走各自的分段更新流程
 - cloud-web: 不支持：预览通过网关消息更新或原地结束，使用 `ReplyInPlace` 协议
 - dsh: 不支持：通过 cloud-web 网关更新预览
+
+## TeamLeadFollower
+
+换主角色后，队友答完 @ 回 lead.json 指的现任主角色（core/current_lead.go）。没接的平台沿用配置里的 team_lead_bot。
+
+- cloud-web: 已接
+- discord: 已接
+- feishu: 不支持：open_id 每个应用看到的不同，换算不出别的机器人的 id

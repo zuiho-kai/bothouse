@@ -16,7 +16,8 @@ function fixture() {
   const uploads = new AvatarUploads(join(dir, 'avatars'));
   const store = new Store(join(dir, 'test.sqlite3'));
   const hub = new Hub(store, { warn() {} });
-  const dsh = { putMember(m) { hub.setMember({ ...m, kind: 'dsh' }); }, dropMember(id) { hub.removeMember(id); } };
+  const puts = [];
+  const dsh = { putMember(m, opts) { puts.push({ id: m.id, avatarOnly: opts?.avatarOnly === true }); hub.setMember({ ...m, kind: 'dsh' }); }, dropMember(id) { hub.removeMember(id); } };
   const roster = new Roster(hub, dsh, undefined, uploads);
   const call = async (method, png, owner = true, id = 'coder') => {
     const req = Readable.from([Buffer.from(JSON.stringify({ png }))]);
@@ -26,7 +27,7 @@ function fixture() {
     await memberAvatarRoute(req, res, `/collab/api/members/${id}/avatar`, { roster, owner: () => owner });
     return { status, result };
   };
-  return { dir, uploads, store, hub, roster, call };
+  return { dir, uploads, store, hub, roster, call, puts };
 }
 
 test('avatar upload: owner stores PNG locally, emits members, replaces, survives reload and deletes', async () => {
@@ -90,5 +91,18 @@ test('avatar upload: reset and member removal clean files; traversal is refused'
   for (const value of ['upload:../coder.png', 'upload:a/b.png', 'upload:x.png?evil', 'upload:x_png.png']) assert.throws(() => checkAvatar(value));
   assert.equal(f.uploads.read('../coder.png'), undefined);
   assert.throws(() => f.uploads.save('../coder', png), /文件名/);
+  f.store.close();
+});
+
+// #2878: an avatar change alone must not count as an edit, or the bridge restarts mid-dialog (Failed to fetch).
+test('#2878 uploading or resetting an avatar is avatar-only; editing the persona is not', async () => {
+  const f = fixture();
+  await f.roster.create({ name: 'coder', cli: 'codex', persona: 'existing', permissionPreset: 'workspace-write' });
+  f.puts.length = 0;
+  assert.equal((await f.call('POST', avatarImage('orange').toString('base64'))).status, 200);
+  assert.equal((await f.call('DELETE')).status, 200);
+  assert.deepEqual(f.puts, [{ id: 'coder', avatarOnly: true }, { id: 'coder', avatarOnly: true }]);
+  await f.roster.update('coder', { persona: 'changed' });
+  assert.deepEqual(f.puts.at(-1), { id: 'coder', avatarOnly: false });
   f.store.close();
 });

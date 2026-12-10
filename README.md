@@ -41,7 +41,7 @@ Download, open, and start in your browser. No chat bots to register, no keys to 
 
 <sub>Also available: <a href="https://github.com/zuiho-kai/bothouse/releases/latest/download/bothouse-linux-arm64">Linux arm64</a> · <a href="https://github.com/zuiho-kai/bothouse/releases">All releases</a></sub>
 
-On first launch the built-in Channels page opens, finds the AI CLIs installed on your computer and adds them as channel members. Requirements: at least one AI CLI, and Node.js 22.5 or later.
+On first launch BotHouse asks where you want to use it. The default, "Use it right here", opens the built-in Channels page; Discord, Feishu and DSH are optional. The page finds the AI CLIs installed on your computer and adds them as channel members. Requirements: at least one AI CLI, and Node.js 22.5 or later.
 
 Prefer the terminal? On macOS / Linux, install with one command, then run `bothouse`:
 

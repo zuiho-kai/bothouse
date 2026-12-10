@@ -104,3 +104,24 @@ func names(roles []RoleInfo) []string {
 	}
 	return out
 }
+
+func TestDSHStateRolesPreservesBotCLIAndModel(t *testing.T) {
+	const raw = `{"members":[
+	  {"id":"b1","name":"Antigravity","kind":"bot","online":true,"cli":"antigravity","model":"claude-opus-4-6-thinking"},
+	  {"id":"b2","name":"Codex","kind":"bot","online":true,"cli":"codex","model":"gpt-5.4"}
+	]}`
+	roles := dshStateRoles(func() *dshState { st := dshStateFromJSON(t, raw); return &st }())
+	if len(roles) != 2 {
+		t.Fatalf("roles = %d, want 2", len(roles))
+	}
+	got := map[string]RoleInfo{}
+	for _, r := range roles {
+		got[r.Name] = r
+	}
+	if r := got["dsh:b1"]; r.AgentType != "antigravity" || r.Model != "claude-opus-4-6-thinking" {
+		t.Fatalf("bot antigravity = %+v", r)
+	}
+	if r := got["dsh:b2"]; r.AgentType != "codex" || r.Model != "gpt-5.4" {
+		t.Fatalf("bot codex = %+v", r)
+	}
+}

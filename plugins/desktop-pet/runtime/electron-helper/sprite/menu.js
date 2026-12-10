@@ -40,6 +40,14 @@ Object.assign(PetSprite.prototype, {
       },
       // 「查看余额」无条件显示：关了 balanceEnabled 的宠物也能点，手动请求不受开关限制，点了一定给答复。
       { label: text.balance, action: 'show-balance' },
+      ...(CONFIG.opensBothouseDashboard
+        ? [
+            {
+              label: (this.pet.replyDetailsEnabled !== false ? '✓ ' : '　') + text.replyDetails,
+              action: 'reply-details',
+            },
+          ]
+        : []),
       // 「待办事项」是待办面板的唯一入口（单击宠物不再弹面板），排在余额之后。
       { label: text.todo, action: 'todo', hint: S.formatMenuKey(text, S.TODO_HOTKEY) },
       { label: text.whisper, action: 'whisper' },
@@ -148,6 +156,10 @@ Object.assign(PetSprite.prototype, {
     }
     if (leaf.action === 'menu-language') {
       window.petBridge?.openDshSite(ORIGIN, 'menu-language');
+      return;
+    }
+    if (leaf.action === 'reply-details') {
+      void this.toggleReplyDetails();
       return;
     }
     if (leaf.action === 'show-balance') {
@@ -543,6 +555,22 @@ Object.assign(PetSprite.prototype, {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id: this.pet.id, size }),
     }).catch((e) => console.warn('[dsh-pet] 改大小失败', e));
+  },
+
+  async toggleReplyDetails() {
+    const enabled = this.pet.replyDetailsEnabled === false;
+    try {
+      const res = await fetch(BASE + '/pet-reply-details', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id: this.pet.id, enabled }),
+      });
+      if (!res.ok || (await res.json()).ok !== true) throw new Error('Could not save reply details');
+      this.pet.replyDetailsEnabled = enabled;
+      this.renderBubble();
+    } catch (error) {
+      console.warn('[dsh-pet] Could not save reply details', error);
+    }
   },
 
   setPetDisplay(display) {

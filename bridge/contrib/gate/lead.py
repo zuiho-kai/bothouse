@@ -30,6 +30,7 @@ else:
     LEAD_FILE = _PRODUCT_DATA / "lead.json"
 
 KEYS, NAME, ID, ALIASES, DSH = [], {}, {}, {}, set()  # DSH = kind=dsh 的键（DSH 原生成员）
+TEAM = {}  # 键 → 她那个团队的主角色的键；"" = 主团队（团队文件 lead 那一队）。一份配置里有几个团队时见 core/gate_team.go
 LEAD_PROJECT = ""  # 主角色自己的 cc-connect 项目名（config.toml 里 team_name 是主角色名字的那一个，唯一时才认）
 _alias, _WHO, PATTERNS = [], "", []
 
@@ -43,9 +44,12 @@ def _default_team():
 def configure(team):
     """团队文件 {"lead": {name, aliases, id}, "subs": {key: {name, aliases, id}}} → 本模块的表和正则。"""
     global _alias, _WHO, PATTERNS, LEAD_PROJECT
-    members = {"": team["lead"], **team["subs"]}
+    subs = team["subs"]
+    of = {k: m["team"] if m.get("team") in subs else "" for k, m in subs.items()}
+    members = {"": team["lead"], **{k: subs[k] for k in sorted(subs, key=lambda k: of[k] != "")}}  # 主团队排前面
     KEYS[:] = list(members)
-    NAME.clear(); ID.clear(); ALIASES.clear(); DSH.clear()
+    NAME.clear(); ID.clear(); ALIASES.clear(); DSH.clear(); TEAM.clear()
+    TEAM.update({"": "", **of})
     for k, m in members.items():
         NAME[k] = m["name"]
         if m.get("kind") == "dsh":
@@ -109,7 +113,7 @@ def _resolve(who, own, req, me, to=None, outing=None):
     m = re.fullmatch(r"<@!?(\d+)>", who)
     if m:
         return next((k for k, i in ID.items() if i == m.group(1)), None)
-    return next(k for a, k in _alias if a.lower() == who.lower())
+    return next((k for a, k in _alias if a.lower() == who.lower() and k in mates(me)), None)
 
 
 def parse(req, own, me, to=None, outing=None):
@@ -174,8 +178,15 @@ def state():
     return {"lead": "", "at": "", "auto": False}
 
 
-def current():
-    return state()["lead"]
+def mates(bot=""):
+    """bot 那个团队的全部成员的键（含她自己，主角色在前）。"""
+    return sorted((k for k in KEYS if TEAM[k] == TEAM.get(bot, "")), key=lambda k: k != TEAM.get(bot, ""))
+
+
+def current(bot=""):
+    """bot 那个团队现在的主角色：lead.json 记的是她队里的就是那位，否则是她队自己的主角色。"""
+    k = state()["lead"]
+    return k if k in mates(bot) else TEAM.get(bot, "")
 
 
 def resolve(who):
@@ -191,6 +202,7 @@ def resolve(who):
     hits = [k for a, k in _alias if a.lower() == w.lower()]
     # 「橘」和空 key 同义；别名表里 "" 也占一个 key，所以去重后只剩一个才算认出
     hits = list(dict.fromkeys(hits))
+    hits = [k for k in hits if not TEAM[k]] or hits  # 两个团队有同名的：先认主团队那位
     return hits[0] if len(hits) == 1 else None
 
 
@@ -226,11 +238,13 @@ def member(bot):
 def identity(bot):
     """给 bot 这一轮附的主/次身份段（ctxsvc 拼进上下文）。没切换过 → None：人设文件现在写的就是橘为主。
     安装时自动选的（auto，#597 G32）也 → None：用户没切换过，不说「用户切换」。
-    第一步只改 gate；bridge 的交接回报/升级/仲裁仍发给 team_lead_bot（橘），第二步改成读这里。"""
+    桥的交接回报/升级/仲裁也认 lead.json（core/current_lead.go），没有它时才用 team_lead_bot。"""
     s = state()
     if not s["at"] or s["auto"]:
         return None
     L, me = s["lead"], member(bot)
+    if L not in mates(me):  # 切换的是另一个团队的主角色
+        return None
     lead = f"{NAME[L]}（<@{ID[L]}>）" if L in ID else NAME[L]
     if L == "":
         text = f"主角色已换回{NAME['']}，按人设里原来的主/次分工。" + (f"如果用户这句是在切换主角色，用一句话确认：现在主角色是{NAME['']}。" if me == "" else "")

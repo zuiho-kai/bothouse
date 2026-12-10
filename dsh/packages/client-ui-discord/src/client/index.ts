@@ -14,11 +14,13 @@ import type { MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import { browserTransport, createChannelSource } from './channel-source.ts'
 import { ChannelsIcon } from './ChannelsIcon.tsx'
 import { ChannelsPage, type ChannelsInjected } from './ChannelsPage.tsx'
+import { withDesktopRail } from './DesktopRailShell.tsx'
 import { injectedFor } from './injected.ts'
 import { mappedTransport, remoteCollabUrl } from './collab-url.ts'
 import { RemoteChannelsPage, type RemoteChannelsInjected } from './RemoteChannelsPage.tsx'
 import { en, NS, zh, type ChannelsKey } from './locales.ts'
 import { followPanelHash, openOnce, restorePanelFromHash } from './panel-hash.ts'
+import { autoCollapseDshSidebar } from './dsh-sidebar.ts'
 import { bindHostTheme, type Scheme } from './scheme.ts'
 import './plugin-page.css'
 
@@ -57,6 +59,7 @@ export const inject = ['slots', 'locale', 'layout']
  * @param ctx - Client root context.
  */
 export function apply(ctx: ClientContext): void {
+  const BotHouseMainPage = withDesktopRail(ChannelsPage)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'client-ui-discord: dictionaries')
   // #1447: the address bar carries the open panel, and a load reopens it (panel-hash.ts).
   ctx.effect(() => followPanelHash(ctx.layout), 'client-ui-discord: panel hash')
@@ -77,11 +80,11 @@ export function apply(ctx: ClientContext): void {
         ? ctx.slots.register({
             name: 'main', key: PANEL_ID, locale: NS, store: shellStore,
             inject: actions => injected(() => { actions.openSection('models'); return true }),
-          }, ChannelsPage)
+          }, BotHouseMainPage)
         : ctx.slots.register({
             name: 'main', key: PANEL_ID, locale: NS,
             inject: () => injected(() => false),
-          }, ChannelsPage)
+          }, BotHouseMainPage)
     }
     bindPanel()
     const unsubscribe = ctx.slots.subscribe('sidebar.settings', bindPanel)
@@ -122,6 +125,7 @@ export function apply(ctx: ClientContext): void {
   })
   // #1798: the first load (立即启用 on the Plugins page) lands in the channel, one click less.
   ctx.effect(() => openOnce(ctx.layout, ctx.slots, PANEL_ID, firstOpenMarks(), FIRST_OPEN_KEY), 'client-ui-discord: first open')
+  ctx.effect(() => autoCollapseDshSidebar(ctx.layout, PANEL_ID), 'client-ui-discord: auto collapse dsh sidebar')
   // 体检 #11: follow the DSH theme (ui-theme's ThemeRuntime) when it is loaded.
   if (typeof ctx.inject === 'function') ctx.inject(['theme'], (themed) => {
     const theme = Reflect.get(themed, 'theme') as { getTheme(): { active: { colorScheme: Scheme } }; setTheme(id: string): void } | undefined

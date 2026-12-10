@@ -661,6 +661,7 @@ RERANK_WAIT = 2  # 秒；单次重排请求的限时，超了按词法判；整�
 # 12-04：搜索块实测要 1.2–2.2 秒以上（每句重排 3–5 次、14–29 行），旧值 1.5 秒（桥等 2 秒）下 12-03 全天 55% 的搜索块被丢；
 # 现在预算 3.5 秒、桥等 4 秒（core/gate.go turnContext）。这两个数要一起改。只有开场轮和开工轮跑搜索块，其余轮约 100 毫秒就回。
 CONTEXT_BUDGET = 3.5
+BARE_RETRY = os.environ.get("GATE_BARE_RETRY", "0") == "1"  # 整轮推空才补一次（#2657），默认关
 _deadline = threading.local()
 
 
@@ -736,7 +737,7 @@ def _ce_scores(q, docs):
         todo = [d for d in dict.fromkeys(docs) if (q, d) not in _ce_memo]
     if todo:
         wait = min(CE_WAIT, _rerank_wait())
-        if wait < 0.05:
+        if wait < 0.05 or getattr(_deadline, "ce_dead", False):
             return None
         try:
             req = urllib.request.Request(CE_URL, json.dumps({"q": q, "docs": todo}, ensure_ascii=False).encode(),
@@ -744,6 +745,11 @@ def _ce_scores(q, docs):
             with urllib.request.urlopen(req, timeout=wait) as r:
                 sc = json.loads(r.read())["s"]
         except Exception:
+            # 本轮精排超时（或没起）过一次，这一线程本轮后面的精排都不再问，照关键词顺序（#2662）：
+            # 12-10 量 60 轮，首次超时后同一线程还有 108 次精排调用，只有 10 次（9%）真答了，每次答也要约 0.95 秒。
+            # 只在 context() 的轮里记（_deadline.at 有值）；context() 和搜索线程开头、收尾清零，离线回放不受影响。
+            if getattr(_deadline, "at", None) is not None:
+                _deadline.ce_dead = True
             return None
         if len(sc) != len(todo):
             return None
@@ -862,7 +868,8 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
     chunk = RERANK_CHUNK
-    if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的几行（#2449）
+    # 开了精排：4B 只判精排分最高的几行（#2449）。只有主库按话搜（传 judge）问精排；经验、定案（不传 judge）不问，照原顺序判 enough 行（#2662）
+    if judge and need and CE_URL and RERANK_URL:
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
             hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
@@ -886,6 +893,8 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
                 rejected.append(h)
         if len(keep) >= enough:
             break
+    if not keep and rejected and getattr(_deadline, "bare_retry", False):  # 整轮推空才补（#2657）：判掉的行只拿这一行重判
+        keep = [h for h, w in zip(rejected, weak_lines(need, [h[2] for h in rejected], topic)) if not w][:min(enough, TURN_ROWS)]
     # #2564：判相关的行不够五条就少推，不拿判掉的行补满。12-08 同一批真人 11 轮盲判：补满时无关 22/54，
     # 不补 6/45，每轮有用的条数 2.73 → 3.45；241 题 228 → 222（6 题答案行被判官误杀后推空，另行修判官）。
     # #2547 的旧写法：if len(keep) < TURN_ROWS: keep += [判掉的行里不重复的][:TURN_ROWS - len(keep)]
@@ -977,7 +986,11 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         return _with_head(heads.get((h[0], h[1]), ""), h[2])
 
     _step("found", hits, root)
-    hits = ce_sort(q, hits, ctx_line)
+    # 精排一轮只问主库一次（判相关用同一批分，_ce_memo 共用）；角色库、经验、定案不问，走关键词顺序 + 4B（#2662：
+    # 12-10 241 题逐块关，这三块各关一块对话都还是 40/51、全套 176–178，命中不降；一轮少问 2–3 次精排，不再和主库抢 9931 的锁）
+    main = _same(root, WIKI)
+    if main:
+        hits = ce_sort(q, hits, ctx_line)
     _step("ce", hits, root)
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
@@ -995,9 +1008,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
             if any(h[0] == rel and (search.lead_age(h[2]) or 0) > search.GRACE for h in hits):
                 ensure.add((idx.lines[i][0], idx.lines[i][1]))
         if ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
-            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE, ensure)
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0, ensure)
         else:
-            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE)
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0)
         _step("kept", hits, root)
     rep_of = {rel: (idx.lines[i][0], idx.lines[i][1]) for rel, i in fresh.items()}
     if rep_of:  # 每页的新结果行换到这页第一次出现的位置（不改候选、不改页序，只换页内第一行）
@@ -1329,6 +1342,7 @@ def context(req):
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
     _deadline.cold = None  # 这轮哪路模型没加载好（_context 里 models_ready 填）
+    _deadline.ce_dead = False  # 这轮精排超时过没有（_ce_scores 置，置了本线程本轮后面不再问精排，#2662）
     try:
         return _context(req)
     finally:
@@ -1336,6 +1350,7 @@ def context(req):
         _deadline.rr_ok = False
         _deadline.blocks = None
         _deadline.cold = None
+        _deadline.ce_dead = False
 
 
 BLOCK_LOG_MS = 50  # 耗时到这个数的块才记进 blk，不刷屏
@@ -1370,11 +1385,12 @@ def _search_start(fn):
 
     def run():
         _deadline.at, _deadline.rr_ok, _deadline.blocks, _deadline.cold = stop, False, blocks, cold
+        _deadline.ce_dead = False  # 线程池的线程会复用：上一轮精排超时的标记不带进这一轮（#2662）
         t = time.time()
         try:
             return fn(), int((time.time() - t) * 1000)
         finally:
-            _deadline.at, _deadline.cold = None, None
+            _deadline.at, _deadline.cold, _deadline.ce_dead = None, None, False
     return _search_pool.submit(run)
 
 
@@ -1444,6 +1460,7 @@ def _context(req):
     ffut = forum_start(tq) if hits and forum_engine and forum_engine.url(WIKI) else None  # 论坛和下面的 wiki 推送同时查（#2224）
 
     part = {}  # 搜索那块做完一段存一段：到点还没全做完，先送已经搜好的（#2476）
+    decided = threading.Event()  # 定案块算完（推空才补要等它判空，#2658）
 
     def wiki_search():
         _deadline.chat = chat
@@ -1457,14 +1474,24 @@ def _context(req):
         part["found"] = copy.deepcopy(found)  # with_lessons 会就地改 found
         mine = match_wiki(tq, root=own, skip=skip, prepared=True, key=key, focus=focus, need=need) if own and not _same(own, WIKI) else []  # 同一个库（真实路径）只查一次
         part["mine"] = mine
-        return with_lessons(found, tq, skip, prepared=True, need=need), mine
+        found = with_lessons(found, tq, skip, prepared=True, need=need)
+        # 主库、角色库、经验、定案块全都推不出才补（#2657/#2658）：主库判掉的行只拿这一行重判一次；定案块同时在算，最多等到这块截止
+        if BARE_RETRY and need and not any(not r.get("weak") for w in found + mine if _hit_page(w) for r in w["rows"]) \
+                and not (decided.wait(max(0.0, (_deadline.at or time.time() + CONTEXT_BUDGET) - time.time())) and part["dec"]):
+            _deadline.bare_retry = True
+            try:
+                found = part["found"] = match_wiki(tq, skip=skip, prepared=True, key=key, focus=focus, need=need, part=part)
+            finally:
+                _deadline.bare_retry = False
+        return found, mine
     sfut = _search_start(wiki_search) if hits else None
     notices = []
     # 几毫秒就好的块先算（方案清单、任务板、身份段），按话搜的那块超时只丢它自己（#2255）
     head = ([x for x in (who, pb, dm) if x] + _timed("caps", memory_caps, roots, own) + _timed("standing", standing_items, roots)
             + _timed("profile", profile_items, roots, req.get("sender"), bot) + _timed("corrected", corrected_items, bot, key)
             + _timed("board", board_items, key, bot) + _timed("proposal", proposal_items, text, bot, key))
-    dec = _timed("decision", decision_items, text, key, notices)
+    dec = part["dec"] = _timed("decision", decision_items, text, key, notices)
+    decided.set()
     found, mine = _search_wait(sfut, part) if sfut else ([], [])
     out = {"wiki": head + found + mine + dec
            + (_timed("forum", forum_items, tq, ffut) if ffut else [])}  # 论坛帖附在最后、不占 wiki 名额（#2224：只查论坛命中率掉一半，见 forum_items）

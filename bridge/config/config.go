@@ -1765,6 +1765,98 @@ func SaveActiveProvider(projectName, providerName string) error {
 // global [[providers]] if the provider is referenced via provider_refs.
 // Uses surgical text editing to preserve comments and unknown fields.
 func SaveProviderModel(projectName, providerName, model string) error {
+	return saveProviderField(projectName, providerName, "model", model)
+}
+
+// SaveProviderAPIKey writes the api_key of one of a project's providers (inline, or the global
+// [[providers]] entry it references), the same way SaveProviderModel writes its model. It is what
+// "bothouse provider ask-key" saves once the user typed the key in the desktop window (#key-prompt).
+func SaveProviderAPIKey(projectName, providerName, apiKey string) error {
+	return saveProviderField(projectName, providerName, "api_key", apiKey)
+}
+
+// SaveAgentEnv sets one variable of a project's agent env ([projects.agent.options.env]), creating that
+// table when the project has none. It is where "bothouse provider ask-key" saves a DSH role's model key
+// (the variable its llm-deepseek apiKeyEnv names). Only that one line changes.
+func SaveAgentEnv(projectName, key, value string) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if ConfigPath == "" {
+		return fmt.Errorf("config path not set")
+	}
+	data, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	out, err := patchProjectAgentEnvText(string(data), projectName, key, value)
+	if err != nil {
+		return err
+	}
+	return writeRawConfig(out)
+}
+
+var tomlBareKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// patchProjectAgentEnvText is SaveAgentEnv on a string.
+func patchProjectAgentEnvText(raw, projectName, key, value string) (string, error) {
+	if !tomlBareKeyRe.MatchString(key) {
+		return "", fmt.Errorf("env variable name %q is not a plain name", key)
+	}
+	cfg := &Config{}
+	if err := toml.Unmarshal([]byte(raw), cfg); err != nil {
+		return "", fmt.Errorf("parse config: %w", err)
+	}
+	projectIdx := -1
+	for i := range cfg.Projects {
+		if cfg.Projects[i].Name == projectName {
+			projectIdx = i
+			break
+		}
+	}
+	if projectIdx < 0 {
+		return "", fmt.Errorf("project %q not found in config", projectName)
+	}
+	lines, hadTrailing := splitConfigLines(raw)
+	spans := buildRawProjectSpans(lines)
+	if projectIdx >= len(spans) {
+		return "", fmt.Errorf("project %q located in parsed config but not raw file", projectName)
+	}
+	span := spans[projectIdx]
+	if span.agentOptionsStart < 0 {
+		return "", fmt.Errorf("project %q has no [projects.agent.options]", projectName)
+	}
+	for ln := span.agentOptionsStart + 1; ln <= span.agentOptionsEnd; ln++ {
+		if matchTomlStringKey(lines[ln], "env") {
+			return "", fmt.Errorf("project %q writes its agent env inline (env = {...}); move it to a [projects.agent.options.env] table", projectName)
+		}
+	}
+	for ln := span.start + 1; ln <= span.end; ln++ {
+		if !matchTableHeader(lines[ln], "[projects.agent.options.env]") {
+			continue
+		}
+		end := span.end
+		for j := ln + 1; j <= span.end; j++ {
+			if isAnyTableHeader(lines[j]) {
+				end = j - 1
+				break
+			}
+		}
+		// insert after the last non-blank line, not after the blank lines before the next table
+		for end > ln && strings.TrimSpace(lines[end]) == "" {
+			end--
+		}
+		lines = upsertTomlStringKey(lines, ln+1, end, key, value)
+		return joinConfigLines(lines, hadTrailing), nil
+	}
+	at := span.agentOptionsEnd
+	for at > span.agentOptionsStart && strings.TrimSpace(lines[at]) == "" {
+		at--
+	}
+	lines = insertLines(lines, at+1, []string{"", "[projects.agent.options.env]", fmt.Sprintf("%s = %s", key, quoteTomlString(value))})
+	return joinConfigLines(lines, hadTrailing), nil
+}
+
+func saveProviderField(projectName, providerName, key, value string) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	if ConfigPath == "" {
@@ -1802,7 +1894,7 @@ func SaveProviderModel(projectName, providerName, model string) error {
 		if prov.Name == providerName {
 			if j < len(projSpan.agentProviders) {
 				ps := projSpan.agentProviders[j]
-				lines = upsertTomlStringKey(lines, ps.start+1, ps.end, "model", model)
+				lines = upsertTomlStringKey(lines, ps.start+1, ps.end, key, value)
 				return writeRawConfig(joinConfigLines(lines, hadTrailing))
 			}
 			break
@@ -1811,7 +1903,7 @@ func SaveProviderModel(projectName, providerName, model string) error {
 
 	for _, ref := range cfg.Projects[projectIdx].Agent.ProviderRefs {
 		if ref == providerName {
-			return patchGlobalProviderField(lines, hadTrailing, cfg, providerName, "model", model)
+			return patchGlobalProviderField(lines, hadTrailing, cfg, providerName, key, value)
 		}
 	}
 	return fmt.Errorf("provider %q not found in project %q", providerName, projectName)
@@ -2156,17 +2248,22 @@ func saveConfig(cfg any) error {
 // (e.g. `thinking_messages = false`, `port = 0`), because those may be explicitly set by the user.
 func formatTOML(raw string) string {
 	lines := strings.Split(raw, "\n")
+	stringLines := multilineTOMLLines(lines)
 
 	// Pass 1: identify empty sections (header followed only by blank lines
 	// until the next header or EOF).
 	skipSection := make(map[int]bool)
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] != '[' {
+		if stringLines[i] || len(trimmed) == 0 || trimmed[0] != '[' {
 			continue
 		}
 		hasContent := false
 		for j := i + 1; j < len(lines); j++ {
+			if stringLines[j] {
+				hasContent = true
+				break
+			}
 			t := strings.TrimSpace(lines[j])
 			if len(t) > 0 && t[0] == '[' {
 				break
@@ -2188,6 +2285,11 @@ func formatTOML(raw string) string {
 	prevBlank := false
 	for i, line := range lines {
 		if skipSection[i] {
+			continue
+		}
+		if stringLines[i] {
+			out = append(out, line)
+			prevBlank = false
 			continue
 		}
 		line = strings.TrimRight(line, " \t")
@@ -2220,6 +2322,62 @@ func formatTOML(raw string) string {
 		out = out[:len(out)-1]
 	}
 	return strings.Join(out, "\n") + "\n"
+}
+
+// multilineTOMLLines marks lines that touch a multiline string so the formatter
+// leaves their bytes intact. Single-line strings and comments can contain triple
+// quotes too, so track those while looking for multiline delimiters.
+func multilineTOMLLines(lines []string) []bool {
+	protected := make([]bool, len(lines))
+	var quote byte
+	multiline := false
+	for n, line := range lines {
+		protected[n] = multiline
+		for i := 0; i < len(line); {
+			c := line[i]
+			if quote == 0 {
+				if c == '#' {
+					break
+				}
+				if c == '\'' || c == '"' {
+					quote = c
+					if i+2 < len(line) && line[i+1] == c && line[i+2] == c {
+						multiline = true
+						protected[n] = true
+						i += 3
+						continue
+					}
+				}
+				i++
+				continue
+			}
+			if quote == '"' && c == '\\' {
+				i += 2 // An escaped quote cannot open or close a string.
+				continue
+			}
+			if c != quote {
+				i++
+				continue
+			}
+			if !multiline {
+				quote = 0
+				i++
+				continue
+			}
+			end := i
+			for end < len(line) && line[end] == quote {
+				end++
+			}
+			if end-i >= 3 {
+				// Four or five quotes end the string with one or two quote
+				// characters; consume the whole run, not just the delimiter.
+				quote = 0
+				multiline = false
+			}
+			i = end
+		}
+	}
+	return protected
 }
 
 // SaveLanguage saves the language setting to the config file.

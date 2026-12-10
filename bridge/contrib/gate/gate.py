@@ -75,7 +75,7 @@ PROMPT = PROMPT_TEMPLATE.format(lead=LEAD, others=SUB_LIST)
 
 def _member_text(k):
     """按当前主角色 k 直接从模板填入提示词，其余成员当队友。"""
-    others = "、".join(v for j, v in lead.NAME.items() if j != k)
+    others = "、".join(v for j, v in lead.NAME.items() if j != k and j in lead.mates(k))
     return PROMPT_TEMPLATE.format(lead=lead.NAME[k], others=others)
 
 
@@ -148,14 +148,22 @@ def _set_task(req, bot, content):
 
 
 def busy_action(req, bot, content, addressed):
-    """她正忙时这句按意思（SUB_PROMPT）合成动作。addressed：已确定在跟她说（@、点名、回复她、判给她）。
-    要她停 → abort；等她回话 → 这一轮插得进就插（addressed 走 reply，否则 insert），插不进（cc-connect 发 no_insert）就打断后回；
+    """她正忙时这句合成动作。addressed：已确定在跟她说（@、点名、回复她、判给她）。
+    addressed 只走规则不调模型：停止词/改做 → abort，其余 reply（#2677）。
+    没在跟她说时按意思（SUB_PROMPT）：要她停 → abort；等她回话 → 这一轮插得进就插（addressed 走 reply，否则 insert），插不进（cc-connect 发 no_insert）就打断后回；
     补充 → 插入（插不进时 cc-connect 排队，不打断）；无关 → 不改（addressed 照 reply，否则记作增量）。"""
     key = (bot, req.get("session_key") or "")
-    if addressed and (STOP_WORDS.fullmatch(content) or REDIRECT.match(content)):
+    body = re.sub(r"^(?:\s*<@!?&?\d+>)+", "", content)  # 「@她 暂停」「龙娘，暂停」：去掉开头的 @ 和名字再认停止词
+    body = LEADING.sub("", body, count=1).lstrip(" \t　,，、:：")
+    if addressed and any(STOP_WORDS.fullmatch(t) or REDIRECT.match(t) for t in (content, body)):
         current_task[key] = content[-500:]
         return "abort", "busy rule: 停止或改做", None
-    sc = sub_task.score(SUB_SUFFIX.format(name=lead.NAME[bot], task=current_task.get(key, "")[:500], msg=content[:1500]))
+    if addressed:  # 在跟她说：谁来接话不用模型（#2677 用户「我倾向于把这个工位给干掉」），照 reply，cc-connect 插入或排队
+        return "reply", "busy rule: 叫她，插入或排队", None
+    try:
+        sc = sub_task.score(SUB_SUFFIX.format(name=lead.NAME[bot], task=current_task.get(key, "")[:500], msg=content[:1500]))
+    except Exception as e:  # noqa: BLE001 — jev 出错（HTTP 404、超时…）：不是在跟她说，记作增量（#2677）
+        return "context", f"busy error: {e}"[:200], None
     stuck = bool(req.get("no_insert"))
     # 来源：#955 普通问候被 D=.464 误停；A/B/C 都保留当前任务，合并为继续一侧，
     # 停止的证据必须胜过继续，而非只胜过每个被拆开的子类。不加可调阈值，平手保留。
@@ -192,23 +200,23 @@ NAMED_SUFFIX = "她是「{name}」。\n群里刚发：「{msg}」\n\n判断（A 
 named_task = scorer.prepare(NAMED_PROMPT, options=["A", "B"], prefill="答案：")
 
 
-def called_names(content):
-    """每行开头连着的名字 → 被叫的成员 key 集合（"" = 主 bot）。"""
+def called_names(content, bot=""):
+    """每行开头连着的名字 → bot 那个团队里被叫的成员 key 集合（"" = 主 bot）。"""
     # 每一行的开头都算（规矩写的是「行首」，不只整条消息的第一行）
-    leads = [m.group(0) for line in content.splitlines() if (m := LEADING.match(line))]
-    return {k for k, ns in NAMES.items() for lead in leads if any(n in lead for n in ns)}
+    heads = [m.group(0) for line in content.splitlines() if (m := LEADING.match(line))]
+    return {k for k in lead.mates(bot) for head in heads if any(n in head for n in NAMES.get(k, ()))}
 
 
 def mentions_name(content, bot):
     return any(n in content for n in NAMES[bot])
 
 
-def _member(name):
-    """名字 / 别名 → 成员 key（"" = 团队文件里的 lead）；认不出 → None。"""
-    return next((k for k, ns in NAMES.items() if name in ns), None)
+def _member(name, bot=""):
+    """名字 / 别名 → bot 那个团队的成员 key（"" = 团队文件里的 lead）；认不出 → None。"""
+    return next((k for k in lead.mates(bot) if name in NAMES.get(k, ())), None)
 
 
-def split_reply(content):
+def split_reply(content, bot=""):
     """cc-connect 把 Discord「回复」拼成 "[replying to 作者: 原文]\\n正文"（platform/discord applyReferencedMessage，作者 = Discord 用户名）。
     → (被回复的成员 key 或 None, 用户自己写的部分)。作者按团队文件的名字/别名认（bot 的 Discord 用户名写进 aliases），认不出为 None。
     引用里的名字不算叫她，回复的是谁的消息，就是在跟谁说话（本机 gate 2026-10-12：回复主角色时 sub 因引用里有自己名字跟着开口）。"""
@@ -216,24 +224,41 @@ def split_reply(content):
         return None, content
     end = content.rfind("]\n")
     if end >= 0:
-        return _member(content[len("[replying to "):].split(":", 1)[0]), content[end + 2:].strip()
+        return _member(content[len("[replying to "):].split(":", 1)[0], bot), content[end + 2:].strip()
     end = content.rfind("]")  # 正文为空（只发了图/文件）时尾部的换行已被 strip 掉
     if end < 0:
         return None, content
-    return _member(content[len("[replying to "):end].split(":", 1)[0]), content[end + 1:].strip()
+    return _member(content[len("[replying to "):end].split(":", 1)[0], bot), content[end + 1:].strip()
 
 
 def user_addressed(req, bot):
     """这条是不是明确在叫这个成员：被 @、开头点名、或回复她的消息。不含模型判断和提问句。"""
     if req.get("mentioned"):
         return True
-    to, own = split_reply((req.get("content") or "").strip())
+    to, own = split_reply((req.get("content") or "").strip(), bot)
     if re.search(r"<@!?&?\d+>", own):  # @ 了别人
         return False
-    called = called_names(own)
+    called = called_names(own, bot)
     if called:
         return bot in called
     return to == bot
+
+
+def addressed(req, bot):
+    """这条在叫她：被 @、真人私聊、开头点名她、回复她的消息。不用模型。
+    @ 看整条连发（bridge 把任一子条的 @ 合并进顶层 mentioned）；点名/回复看缓存键那一条（同 _key_part），
+    前面某条明确叫了她的也算（_called_in_burst），不因最后一条变了就丢掉。"""
+    if req.get("mentioned") or (req.get("private") and not req.get("from_bot")):
+        return True
+    return bool(user_addressed(_key_part(req), bot) or _called_in_burst(req, bot))
+
+
+def error_fallback(req, bot):
+    """模型出错时的动作，同 core/gate.go fallbackFor：被 @、或真人私聊 → reply（忙时 cc-connect 插进正在跑的轮或排队，消息拿到 👀）；
+    其余照旧：主角色 reply，其他成员 context。被 @ 不需要模型判（用户 2026-12-10「没有模型就默认插入」，#2677）。"""
+    if req.get("mentioned") or (req.get("private") and not req.get("from_bot")):
+        return "reply"
+    return "reply" if bot == lead.current(bot) else "context"
 
 
 def judge(content, busy, buffered, me=""):
@@ -259,10 +284,13 @@ def _decide_sub(req, bot):
     if req.get("mentioned"):
         _set_task(req, bot, content)
         return "reply", "sub: 被@", None
-    to, content = split_reply(content)
+    if req.get("private") and not req.get("from_bot"):
+        _set_task(req, bot, content)
+        return "reply", "sub: 私聊", None
+    to, content = split_reply(content, bot)
     if re.search(r"<@!?&?\d+>", content):  # @ 了别人：不是对她说
         return "context", "sub: @了别人", None
-    called = called_names(content)
+    called = called_names(content, bot)
     if bot in called:
         _set_task(req, bot, content)
         return "reply", "sub: 被点名", None
@@ -357,14 +385,25 @@ ADDR_PROMPT = """群里有用户、{n} 个本团队 AI 成员（{names}），有
 """
 ADDR_SUFFIX = "最近的聊天（旧→新）：\n{history}\n本频道队友：\n{team}\n{last}用户刚发：「{msg}」\n\n判断（{choices} / {unsure} 看不出 / {other} 外部AI或他人）："
 # {last}「最后一位说话的 AI」：不写时模型偏向主角色，8 个情景对 6 个；写上 8 个全对（本机 gate 2026-10-22 实测）
-ADDR_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXY"[:len(lead.KEYS)]  # 顺序 = lead.KEYS（主角色在前）；接着是 看不出、外部AI或他人
-ADDR_UNSURE = chr(ord("A") + len(lead.KEYS))
-ADDR_OTHER = chr(ord("A") + len(lead.KEYS) + 1)
 ADDR_EXTERNAL = object()  # 判给外部 AI 或其他人：全员（含主角色）只收上下文，不回复
-addr_task = scorer.prepare(
-    ADDR_PROMPT.format(n=len(lead.KEYS), names="、".join(lead.NAME[k] for k in lead.KEYS), unsure=ADDR_UNSURE, other=ADDR_OTHER,
-                       options="\n".join(f"{ADDR_LETTERS[i]} {lead.NAME[k]}" for i, k in enumerate(lead.KEYS))),
-    options=list(ADDR_LETTERS) + [ADDR_UNSURE, ADDR_OTHER], prefill="答案：")
+
+
+def _addr_options(bot):
+    """→ (bot 那个团队的成员, 各选项的字母)：成员按 lead.mates 的顺序，接着是 看不出、外部AI或他人。"""
+    keys = lead.mates(bot)
+    return keys, [chr(ord("A") + i) for i in range(len(keys) + 2)]
+
+
+def _prepare_addr(bot):
+    keys, letters = _addr_options(bot)
+    return scorer.prepare(
+        ADDR_PROMPT.format(n=len(keys), names="、".join(lead.NAME[k] for k in keys), unsure=letters[-2], other=letters[-1],
+                           options="\n".join(f"{c} {lead.NAME[k]}" for c, k in zip(letters, keys))),
+        options=letters, prefill="答案：")
+
+
+addr_task = _prepare_addr("")
+addr_tasks = {t: _prepare_addr(t) for t in set(lead.TEAM.values()) if t}  # 另外几个团队的
 ADDR_HISTORY = 6      # 来源：用户原话「最近几条」；条数沿用 judge 的 buffered[-6:]（本机 gate 同值）
 ADDR_MSG_CHARS = 100  # 来源：沿用本机 gate 同值。每条只截开头：6 条聊天 + 队友 + 本条要塞进本机打分器 2048 token 上限（scorer.py）
 # cc-connect 只等 gate gate_timeout_ms（默认 3000ms），超时各 bot 按 gate_fallback 兜底：拉历史总共最多给一半，剩下的给打分
@@ -668,7 +707,7 @@ def team_online(bot, chat):
     f = _team_files().get(bot)
     if not f:
         return False
-    if any(_chat(s.get("key")) == chat for s in f.get("sessions") or []) or bot == lead.current():
+    if any(_chat(s.get("key")) == chat for s in f.get("sessions") or []) or bot == lead.current(bot):
         return True
     with _asked_lock:
         return bot in _asked.get(chat, ())
@@ -693,7 +732,7 @@ def _addr_applies(req, bot):
     own = split_reply(content)[1]
     attach_only = not own and bool(req.get("has_images") or req.get("has_files"))
     return not (p["mentioned"] or p["from_bot"] or content.startswith("[replying to ") or re.search(r"<@!?&?\d+>", own)
-                or called_names(own) or own.startswith("/") or (not own and not attach_only))
+                or called_names(own, bot) or own.startswith("/") or (not own and not attach_only))
 
 
 ATTACH_ONLY_MSG = "（只发了图片/文件，没有文字）"  # 只发附件时喂给 jev 的「用户刚发」，jev 靠上文判是给谁的
@@ -713,7 +752,7 @@ def _actor_label(x):
     return lead.NAME.get(x, x)
 
 
-def _judge_addressee(chat, msg, msgs=None, talking=None, now=None):
+def _judge_addressee(chat, msg, msgs=None, talking=None, now=None, bot=""):
     """talking：正在对话的成员（_talking 的结果）。拉不到历史时把它作为「最后一位说话的 AI」喂给 jev，仍由 jev 判。"""
     if msgs is None:
         msgs = recent_messages(chat, ADDR_HISTORY + 4)  # 多拉几条：最新的几条可能就是本条（用户连发）
@@ -752,14 +791,15 @@ def _judge_addressee(chat, msg, msgs=None, talking=None, now=None):
     team = team_recent(chat)
     if not hist and not team and not last:
         return None, "没有上下文", None
-    sc = addr_task.score(ADDR_SUFFIX.format(history="\n".join(hist) or "（拉不到）", team="\n".join(team) or "（没人在本频道干活）",
-                                            last=last, msg=msg[:500], unsure=ADDR_UNSURE, other=ADDR_OTHER,
-                                            choices=" / ".join(f"{ADDR_LETTERS[i]} {lead.NAME[k]}" for i, k in enumerate(lead.KEYS))))
-    if sc.choice == len(lead.KEYS) + 1:
+    keys, letters = _addr_options(bot)
+    sc = addr_tasks.get(lead.TEAM.get(bot), addr_task).score(ADDR_SUFFIX.format(history="\n".join(hist) or "（拉不到）", team="\n".join(team) or "（没人在本频道干活）",
+                                            last=last, msg=msg[:500], unsure=letters[-2], other=letters[-1],
+                                            choices=" / ".join(f"{c} {lead.NAME[k]}" for c, k in zip(letters, keys))))
+    if sc.choice == len(keys) + 1:
         return ADDR_EXTERNAL, "jev 判给外部AI或他人", sc
-    if sc.choice >= len(lead.KEYS):
+    if sc.choice >= len(keys):
         return None, "jev 看不出", sc
-    k = lead.KEYS[sc.choice]
+    k = keys[sc.choice]
     if not team_online(k, chat):  # 判给的成员下线或不在本频道：她收不到，交主角色
         return None, f"jev 判给{lead.NAME[k]}，收件人不在线", sc
     return k, "jev", sc
@@ -802,7 +842,7 @@ def addressee(req, bot):
             msgs = recent_messages(key[0], ADDR_HISTORY + 4)
             with _addr_lock:  # 拉到历史就把「最后发言的 bot」并进对话对象，jev 打分超时也用得上
                 ent[3] = _talking(key[0], ent[0], msgs)
-            r = _judge_addressee(key[0], last, msgs, ent[3], ent[0])  # 只喂键那一条：合并和逐条请求的输入相同；连发前几条在频道历史里
+            r = _judge_addressee(key[0], last, msgs, ent[3], ent[0], bot)  # 只喂键那一条：合并和逐条请求的输入相同；连发前几条在频道历史里
         except Exception as e:  # 拉历史/打分出错（含 jev 超时、输入超长的 ValueError）：判不出
             r = (None, f"jev 出错 {e!r}"[:200], None)
         _settle(ent, r, fallback=r[2] is None)  # 没有 score = jev 没答（出错 / 没上下文）
@@ -861,14 +901,18 @@ def _route(req, bot=""):
 
 
 def _route_decision(req, bot=""):
-    to, own = split_reply((req.get("content") or "").strip())
+    to, own = split_reply((req.get("content") or "").strip(), bot)
     target = lead.parse(req, own, bot, to)
     if target is not None:
         lead.set_lead(target)
         if bot == target:
             return "reply", f"rule: 用户把主角色切到{lead.NAME[target]}", None, None
         return "context", f"rule: 用户把主角色切到{lead.NAME[target]}，不是我", None, None
-    addr, why, asc = addressee(req, bot)
+    # #2677 用户 2026-12-10「到现在没人艾特的模型，基本上就不会有人回…感觉没啥卵用」：判谁来回不再调 jev。
+    # 被 @、真人私聊、开头点名她、回复她的消息才回；其余只收作上下文（下面 addressee 那段不再走到）。
+    if not addressed(req, bot):
+        return "context", "rule: 没@没点名，只收", None, None
+    addr, why, asc = None, "", None
     called = addr is not None and bot != addr and _called_in_burst(req, bot)
     if called:  # 连发前面有条叫的是她：按她自己的规则
         target_name = "外部AI或他人" if addr is ADDR_EXTERNAL else lead.NAME[addr]
@@ -877,7 +921,7 @@ def _route_decision(req, bot=""):
         return "context", why, asc, ADDR_EXTERNAL
     # #827 用户 2026-11-16 23:4x「一个新的话题默认主bot。接着聊就是和你聊的那个bot接」：没 @ 的话 jev 没判给谁
     # （看不出 / 新话题 / 收件人不在线 / 超时又没人在对话）就归主角色，其他成员只收；以前忙着的 sub 会按 SUB_PROMPT 插话
-    if why and addr is None and not called and bot != lead.current():
+    if why and addr is None and not called and bot != lead.current(bot):
         return "context", f"{why}；新话题归主角色", asc, None
     if addr is not None:
         if bot != addr:
@@ -892,12 +936,12 @@ def _route_decision(req, bot=""):
             action, bwhy, sc = busy_action(req, bot, own, addressed=True)
             reason = f"{reason}；{bwhy}"
         return action, f"{why}: 判给我；{reason}", sc or asc, addr
-    action, reason, sc = decide(req, bot) if bot == lead.current() else decide_sub(req, bot)
+    action, reason, sc = decide(req, bot) if bot == lead.current(bot) else decide_sub(req, bot)
     return action, (f"{why}；{reason}" if why else reason), sc or asc, None
 
 
 def decide(req, me=""):
-    action, reason, sc = _decide_lead(req, me)
+    action, reason, sc = _decide_lead(req, me, model=False)  # 只在叫她时走到（_route_decision），叫她就回，不再调 jev 判（#2677）
     if action == "reply" and req.get("busy"):  # @主角色/叫她名字且她正忙：是不是叫停，同 decide_sub（用户原话「艾特她的时候，不要只有insert插入，而是还有abort插入」）
         content = split_reply((req.get("content") or "").strip())[1]
         if req.get("mentioned") or any(n in content for n in NAMES[me]):
@@ -914,14 +958,14 @@ def _decide_lead(req, me="", model=True):
         # Every explicitly @-mentioned member answers directly, including when
         # the same message mentions the lead alongside teammates.
         return "reply", f"rule: @{lead.NAME[me]}", None
-    to, own = split_reply(content)  # 下面的规则只看用户自己写的部分，引用里的名字、@、问号不算
+    to, own = split_reply(content, me)  # 下面的规则只看用户自己写的部分，引用里的名字、@、问号不算
     # 回复的是别的成员的消息、开头也没叫我：回复谁就是在跟谁说。回 context 不回 silent：带图时 silent 会被 cc-connect
     # 改成 insert（core/gate.go 附件不能按文字缓冲），主角色就插话抢答了（本机 gate 2026-10-23「我都艾特你了，他还在判断」）
-    if to not in (None, me) and me not in called_names(own):
+    if to not in (None, me) and me not in called_names(own, me):
         return "context", "rule: 回复 sub", None
     if re.search(r"<@!?&?\d+>", own):  # @ 了别的 bot/人（自己的 @ 已被 cc-connect 去掉）→ 不是叫橘
         return "context", "rule: @了别人", None
-    called = called_names(own)
+    called = called_names(own, me)
     if called and me not in called:  # 开头叫的是别人，让她自己接
         return "context", "rule: 点名 sub", None
     if own.startswith("/"):
@@ -936,7 +980,7 @@ def _decide_lead(req, me="", model=True):
     if not content:
         return "insert", "rule: 只有附件", None
     if not model:  # 已判给我（addressee）：规则没拦下就回，同上面「叫我/提问」那几条规则（忙时也是 reply，由 cc-connect 投递）
-        return "reply", "rule: jev 判给我", None
+        return "reply", "rule: 在叫我", None
     try:
         sc = judge(content, busy, buffered, me)
     except ValueError as e:  # 输入超过 scorer 上限：和 cc-connect 出错时一样按 reply
@@ -1049,7 +1093,7 @@ class H(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         if datadir.is_chat_denied(bot, req.get("session_key") or ""):
             return self._json({"action": "context", "reason": "rule: channel isolated"})
-        to, own = split_reply((req.get("content") or "").strip())
+        to, own = split_reply((req.get("content") or "").strip(), bot)
         target = lead.parse(req, own, bot, to)
         if target is not None:
             lead.set_lead(target)
@@ -1059,7 +1103,7 @@ class H(BaseHTTPRequestHandler):
             if action == "reply" and not p["from_bot"] and (user_addressed(p, bot) or ": 判给我；" in reason):
                 _talk[_chat(req.get("session_key"))] = (bot, time.time())
             return self._json({"action": action, "reason": reason})
-        if not SUBS:  # 单角色（向导写的 gate-team.json 没有 subs）：没有队友可让，不打分；忙时叫停/改做照 core/gate_local.go applyLocalGate
+        if not any(k != bot and k in NAMES for k in lead.mates(bot)):  # 单角色（向导写的 gate-team.json 没有 subs）：没有队友可让，不打分；忙时叫停/改做照 core/gate_local.go applyLocalGate
             if req.get("busy") and req.get("mentioned") and not req.get("from_bot") and (STOP_WORDS.fullmatch(own) or REDIRECT.match(own)):
                 return self._json({"action": "abort", "reason": "no teammate; rule: 停止词/改做"})
             return self._json({"action": "reply", "reason": "no teammate: reply"})
@@ -1068,8 +1112,8 @@ class H(BaseHTTPRequestHandler):
         t = time.time()
         try:
             action, reason, sc = route(req, bot)
-        except ValueError as e:  # 输入超过 scorer 上限
-            action, reason, sc = ("reply" if bot == lead.current() else "context"), f"error: {e}", None
+        except Exception as e:  # noqa: BLE001 — jev 出错（HTTP 404、超时、输入超长……）：模型判不了，按规则兜底
+            action, reason, sc = error_fallback(req, bot), f"error: {e}", None
         tier = tier_reason = tier_probs = None
         if action in ("reply", "insert", "abort"):  # abort 在 cc-connect 里按 reply 投递
             try:
@@ -1080,7 +1124,7 @@ class H(BaseHTTPRequestHandler):
         probs = sc.probs if sc else None
         ms = round((time.time() - t) * 1000)
         with LOG.open("a") as f:
-            f.write(json.dumps({"t": time.strftime("%F %T"), "bot": bot or LEAD, "lead": lead.NAME[lead.current()], "busy": req.get("busy"), "mentioned": req.get("mentioned"),
+            f.write(json.dumps({"t": time.strftime("%F %T"), "bot": bot or LEAD, "lead": lead.NAME[lead.current(bot)], "busy": req.get("busy"), "mentioned": req.get("mentioned"),
                                 "content": (req.get("content") or "")[:300], "buffered": len(req.get("buffered") or []),
                                 "action": action, "reason": reason, "probs": probs, "ms": ms,
                                 "tier": tier, "tier_reason": tier_reason, "tier_probs": tier_probs,

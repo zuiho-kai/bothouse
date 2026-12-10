@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -31,11 +32,15 @@ func captureStdout(t *testing.T, f func()) string {
 	}
 	old := os.Stdout
 	os.Stdout = w
+	done := make(chan []byte, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- b
+	}()
 	f()
 	w.Close()
 	os.Stdout = old
-	b, _ := io.ReadAll(r)
-	return string(b)
+	return string(<-done)
 }
 
 // First run: the browser gets the link, and the terminal always shows it too (a browser that
@@ -111,6 +116,9 @@ func TestNeedsSetup(t *testing.T) {
 }
 
 func TestSetupNextSteps(t *testing.T) {
+	old := nextStepsGOOS
+	nextStepsGOOS = "linux" // the Windows form has its own test below
+	t.Cleanup(func() { nextStepsGOOS = old })
 	s := strings.Join(setupNextSteps("zh", "", false, false), "\n")
 	// AI agents must not be told to run cc-connect in the foreground (it holds their shell)
 	if !strings.HasPrefix(s, "后台启动并常驻") || !strings.Contains(s, "bothouse daemon install") || !strings.Contains(s, "nohup bothouse >") ||
@@ -142,7 +150,7 @@ func TestSetupHelperProcess(t *testing.T) {
 		runModule(args)
 	case "wizard", "page":
 		rec := os.Getenv("CONEST_TEST_OPENED")
-		if mode == "page" { // #2185: a fresh install opens the channel page (a stand-in: no node here)
+		if mode == "page" { // the machine picked the channel page (a stand-in: no node here)
 			startChannelPageFn = func(string) (core.ChannelPage, error) {
 				return core.ChannelPage{URL: "http://127.0.0.1:9830/collab"}, nil
 			}
@@ -271,8 +279,8 @@ func init() {
 	startChannelPageFn = func(string) (core.ChannelPage, error) { return core.ChannelPage{}, errChannelPageNotFresh }
 }
 
-// #2185: a fresh install opens the channel page, and still serves the wizard for Discord and the rest.
-func TestFirstRunOpensTheChannelPage(t *testing.T) {
+// #2185, #2590: a machine that picked the channel page opens it again, and still serves the wizard.
+func TestChosenChannelPageOpensAgain(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config.toml")
 	rec := filepath.Join(dir, "opened.txt")
@@ -356,6 +364,9 @@ func TestSetupCLIsHint(t *testing.T) {
 	}
 	if h := setupCLIsHint("en", []core.LocalCLI{{AgentType: "claudecode", Supported: true, Login: "logged_in"}}); h != "" {
 		t.Errorf("logged in: %q", h)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows also reads the saved PATH from the registry (savedPathDirs), which the env cannot isolate")
 	}
 	dir := t.TempDir()
 	cmd := helper(t, "setup", []string{"HOME=" + dir, "PATH=" + dir, "LANG=en_US.UTF-8", "LC_ALL="}, "clis")

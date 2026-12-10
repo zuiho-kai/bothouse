@@ -42,8 +42,34 @@ export const AVATAR_SETS: Record<AvatarStyle, Record<AvatarFamily, string>> = {
   },
 };
 
+const CLI_BRAND_SLUGS: Readonly<Record<string, string>> = {
+  claude: 'brand-claude',
+  claudecode: 'brand-claude',
+  codex: 'brand-openai',
+  dsh: 'brand-deepseek',
+  deepseek: 'brand-deepseek',
+  gemini: 'brand-gemini',
+  antigravity: 'brand-antigravity',
+  grok: 'brand-grok',
+  minimax: 'brand-minimax',
+  opencode: 'brand-opencode',
+  cursor: 'brand-cursor',
+  copilot: 'brand-copilot',
+  kimi: 'brand-kimi',
+  qoder: 'brand-qoder',
+  iflow: 'brand-iflow',
+  pi: 'brand-pi',
+  workbuddy: 'brand-workbuddy',
+};
+
+const GENERIC_AGENTS = new Set(['acp', 'tmux', 'reasonix', 'external']);
+
 /** Slugs a user may pick for one role; a pick always wins over the set (custom avatar priority). */
-const BUILTIN_SLUGS = new Set<string>([...Object.values(AVATAR_SETS.brand), ...Object.values(AVATAR_SETS.chibi)]);
+const BUILTIN_SLUGS = new Set<string>([
+  ...Object.values(AVATAR_SETS.brand),
+  ...Object.values(AVATAR_SETS.chibi),
+  ...Object.values(CLI_BRAND_SLUGS),
+]);
 
 export function normalizeAvatarStyle(v: unknown): AvatarStyle {
   return v === 'chibi' ? 'chibi' : DEFAULT_AVATAR_STYLE;
@@ -102,33 +128,40 @@ export function useAvatarStyle(): AvatarStyle {
   return style;
 }
 
+function matchFamilyFromModel(model: string): AvatarFamily | undefined {
+  if (!model) return undefined;
+  if (model.includes('claude') || model.includes('opus') || model.includes('sonnet') || model.includes('haiku')) return 'claude';
+  if (model.includes('gpt') || model.includes('codex') || model.includes('o1') || model.includes('o3') || model.includes('o4') || model.includes('chatgpt')) return 'gpt';
+  if (model.includes('deepseek') || model.includes('r1') || model.includes('v3')) return 'deepseek';
+  if (model.includes('gemini')) return 'gemini';
+  if (model.includes('grok') || model.includes('xai')) return 'grok';
+  if (model.includes('minimax') || model.includes('abab')) return 'minimax';
+  return undefined;
+}
+
 /**
- * Model family of a role from its model, agent type / CLI, or persona name. Rules in order:
- * 1. Model: claude/opus/sonnet/haiku; gpt/codex/o1/o3/o4/chatgpt; deepseek/r1/v3; gemini; grok/xai
- * 2. Agent type: claudecode/claude; codex; deepseek/dsh; antigravity/gemini; grok
+ * Model family of a role from its agent type / CLI, model, or persona name. Rules in order:
+ * 1. Specific Agent type (non-generic): claudecode/claude; codex; deepseek/dsh; antigravity/gemini; grok; minimax
+ * 2. Model: claude/opus/sonnet/haiku; gpt/codex/o1/o3/o4/chatgpt; deepseek/r1/v3; gemini; grok/xai; minimax/abab
  * 3. Name: 橘/C酱/cjiang/claude; 龙娘/G哥/gge/codex/gpt; 鲸鱼娘/肥鱼/deep/deepseek/dsh;
  *    彩虹猫/大豆包/gjiang/gemini; 岚汐/lanxi/minimax; *grok*
  */
 export function matchAvatarFamily(o: Omit<RoleAvatarMatchOptions, 'avatar'>): AvatarFamily | undefined {
   const model = (o.model || '').toLowerCase();
-  const agentType = (o.agentType || '').toLowerCase();
+  const agentType = (o.agentType || '').trim().toLowerCase();
   const name = (o.name || '').toLowerCase();
 
-  if (model) {
-    if (model.includes('claude') || model.includes('opus') || model.includes('sonnet') || model.includes('haiku')) return 'claude';
-    if (model.includes('gpt') || model.includes('codex') || model.includes('o1') || model.includes('o3') || model.includes('o4') || model.includes('chatgpt')) return 'gpt';
-    if (model.includes('deepseek') || model.includes('r1') || model.includes('v3')) return 'deepseek';
-    if (model.includes('gemini')) return 'gemini';
-    if (model.includes('grok') || model.includes('xai')) return 'grok';
-  }
-
-  if (agentType) {
+  if (agentType && !GENERIC_AGENTS.has(agentType)) {
     if (agentType === 'claudecode' || agentType === 'claude') return 'claude';
     if (agentType === 'codex') return 'gpt';
     if (agentType === 'deepseek' || agentType === 'dsh') return 'deepseek';
     if (agentType === 'antigravity' || agentType === 'gemini') return 'gemini';
     if (agentType === 'grok') return 'grok';
+    if (agentType === 'minimax') return 'minimax';
   }
+
+  const fromModel = matchFamilyFromModel(model);
+  if (fromModel !== undefined) return fromModel;
 
   if (name) {
     if (name === '橘' || name === 'c酱' || name === 'cjiang' || name === 'claude') return 'claude';
@@ -145,8 +178,9 @@ export function matchAvatarFamily(o: Omit<RoleAvatarMatchOptions, 'avatar'>): Av
 /**
  * Maps role metadata to an avatar URL.
  * 1. User custom avatar (url, upload, built-in slug, or library avatar) has highest priority.
- * 2. Otherwise the role's model family in the current set (`style`, default: the selected set).
- * 3. No family: undefined -> letter disc.
+ * 2. In brand mode, specific software/CLI icon wins ahead of model; generic transports (acp/tmux) use model/name.
+ * 3. Otherwise the role's model family in the current set (`style`, default: the selected set).
+ * 4. No family: undefined -> letter disc.
  */
 export function resolveRoleAvatar(opts?: RoleAvatarMatchOptions | string, style?: AvatarStyle): string | undefined {
   if (!opts) return undefined;
@@ -163,8 +197,20 @@ export function resolveRoleAvatar(opts?: RoleAvatarMatchOptions | string, style?
     return withBase(`/api/v1/library/avatar-image/${encodeURIComponent(a)}`);
   }
 
+  const resolvedStyle = style ?? useAvatarStyleStore.getState().style;
+  if (resolvedStyle === 'brand') {
+    const agentType = (o.agentType || '').trim().toLowerCase();
+    if (agentType && !GENERIC_AGENTS.has(agentType) && CLI_BRAND_SLUGS[agentType]) {
+      return withBase(`/avatars/${CLI_BRAND_SLUGS[agentType]}.png`);
+    }
+    const model = (o.model || '').toLowerCase();
+    const fromModel = matchFamilyFromModel(model);
+    if (fromModel) return withBase(`/avatars/${AVATAR_SETS.brand[fromModel]}.png`);
+    if (model.includes('kimi') || model.includes('moonshot')) return withBase('/avatars/brand-kimi.png');
+  }
+
   const family = matchAvatarFamily(o);
   if (!family) return undefined;
-  const set = AVATAR_SETS[style ?? useAvatarStyleStore.getState().style];
+  const set = AVATAR_SETS[resolvedStyle];
   return withBase(`/avatars/${set[family]}.png`);
 }

@@ -574,6 +574,7 @@ type interactiveState struct {
 	// to confirm it has exited before starting a new foreground turn.
 	unsolicitedCancel context.CancelFunc // nil when no reader is running
 	unsolicitedDone   chan struct{}      // closed when the reader goroutine exits
+	unsolicitedTurn   bool               // #2687: the reader is relaying an agent turn (first event read, result not yet handled); guarded by mu
 
 	// maomao fork: agent session whose sub-agent table updater is running.
 	subTableFor AgentSession
@@ -888,6 +889,9 @@ func (e *Engine) Start() error {
 		if sc, ok := p.(SilentChannelAware); ok {
 			// A released workspace is still a workspace (isTeamWorkspaceChat checks Handoffs too).
 			sc.SetSilentChannel(e.isTeamWorkspaceChat)
+		}
+		if lf, ok := p.(TeamLeadFollower); ok {
+			lf.SetCurrentLead(func() string { return currentLeadID(e, lf) })
 		}
 		if mg, ok := p.(HumanMentionGateAware); ok {
 			mg.SetHumanMentionGate(e.mentionHumanGateEnabled)

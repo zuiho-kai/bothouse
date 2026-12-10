@@ -130,7 +130,9 @@ func TestEmbeddedLeadInstallRemovesDroppedFiles(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(lead, "fixtures", "read_gate"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	gone := []string{"drift-check", "_added_judge.py", "_watch.py", "d10", "t10", "handoff-rules.json", "test_ws_up.py", "test_th.py", "fixtures/read_gate/x.md"}
+	gone := []string{"drift-check", "_added_judge.py", "_watch.py", "d10", "t10", "handoff-rules.json", "test_ws_up.py", "test_th.py", "fixtures/read_gate/x.md",
+		// the commands th replaced; split, as TestBridgeNamesOnlyTh allows no file but the removed list to name them
+		"_retired.py", "ws-" + "handoff", "ws-" + "up", "ws-" + "forward", "ws-" + "pass", "ws-" + "up.cmd"}
 	kept := []string{"my-tool", "_mine.py", "notes.md", "mytest_x.py", "testing.py"}
 	for _, name := range append(append([]string{}, gone...), kept...) {
 		if err := os.WriteFile(filepath.Join(lead, name), []byte("old"), 0644); err != nil {
@@ -150,11 +152,8 @@ func TestEmbeddedLeadInstallRemovesDroppedFiles(t *testing.T) {
 			t.Errorf("%s was touched: %q %v", name, b, err)
 		}
 	}
-	// the notices for the four commands th replaced
-	for _, name := range []string{"th", "_retired.py", "ws-" + "handoff", "ws-" + "up", "ws-" + "forward", "ws-" + "pass"} {
-		if _, err := os.Stat(filepath.Join(lead, name)); err != nil {
-			t.Error(err)
-		}
+	if _, err := os.Stat(filepath.Join(lead, "th")); err != nil {
+		t.Error(err)
 	}
 	entries, err := os.ReadDir(lead)
 	if err != nil {

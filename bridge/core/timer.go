@@ -816,10 +816,23 @@ func (ts *TimerScheduler) executeJob(jobID string) {
 		return
 	}
 	if !job.IsShellJob() {
-		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
+		wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey))
+		// #2650: a plain reminder runs on a free teammate instead of waiting. Handoffs
+		// and task reviews belong to the quota work takeover and keep waiting here.
+		if wait > 0 && !job.Handoff && job.TaskReview == nil {
+			if peer := cooldownStandIn(engine, job.SessionKey); peer != nil {
+				slog.Info("timer: teammate runs job during provider cooldown", "id", jobID, "project", job.Project, "stand_in", peer.name, "cooling_for", wait)
+				notifyCooldownStandIn(engine, peer, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
+				engine = peer
+				wait = 0
+			}
+		}
+		if wait > 0 {
 			slog.Info("timer: delaying job until provider cooldown ends", "id", jobID, "project", job.Project, "delay", wait)
 			if job.Handoff {
 				noteHandoffQuotaHeld(engine, job.SessionKey, time.Now(), wait)
+			} else {
+				notifyCooldownSkip(engine, false, jobID, job.SessionKey, cooldownJobName(job.Description, job.Prompt), wait)
 			}
 			ts.scheduleAt(job, wait)
 			return

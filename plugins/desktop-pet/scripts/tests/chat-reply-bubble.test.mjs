@@ -15,6 +15,7 @@ test('the desktop pet shows its chat reply ahead of the completion bubble', () =
   });
   let displayed;
   const pet = Object.assign(new PetSprite(), {
+    pet: {},
     bubble: {
       classList: { toggle() {}, add() {} },
       get textContent() {
@@ -38,6 +39,15 @@ test('the desktop pet shows its chat reply ahead of the completion bubble', () =
   pet.renderBubble();
   assert.equal(displayed.textContent, '2');
   assert.equal(displayed.className, 'pet-bub-text');
+
+  pet.whisperReplyDetails = 'model · out 12';
+  pet.renderBubble();
+  assert.equal(displayed.className, 'pet-bub-reply-details');
+  assert.equal(displayed.textContent, 'model · out 12');
+  pet.pet.replyDetailsEnabled = false;
+  pet.renderBubble();
+  assert.equal(displayed.className, 'pet-bub-text');
+  assert.equal(displayed.textContent, '2');
 
   pet.whisperIsChatReply = false;
   pet.renderBubble();

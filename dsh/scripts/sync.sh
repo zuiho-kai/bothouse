@@ -8,8 +8,9 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$here/.." && pwd)
 target=${1:-"$root/.local/dsh"}
-repo=$(node -p "require('$here/upstream.pin.json').repo")
-commit=$(node -p "require('$here/upstream.pin.json').commit")
+# Pass the path as its own argument: Git Bash converts /e/... to E:\... only there, not inside JS source.
+repo=$(node -p "require(process.argv[1]).repo" "$here/upstream.pin.json")
+commit=$(node -p "require(process.argv[1]).commit" "$here/upstream.pin.json")
 
 # The target must be its own repository: an existing empty directory inside
 # this repo would otherwise resolve to CoNest itself and get force-checked-out.

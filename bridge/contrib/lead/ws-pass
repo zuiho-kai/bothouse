@@ -1,6 +1,0 @@
-#!/usr/bin/env python3
-import os, sys
-sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
-import _retired  # noqa: E402
-
-_retired.main("ws-pass", sys.argv[1:])

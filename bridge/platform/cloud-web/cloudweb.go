@@ -60,6 +60,7 @@ type Platform struct {
 
 	liveMu       sync.RWMutex   // guards teamLead, which ReloadOptions swaps while running
 	botName      string         // maomao fork: the hub's name for this bot, for leading-name calls (name_call.go)
+	currentLead  func() string  // the team's primary role right now (SetCurrentLead)
 	teamLead     string         // maomao fork: team_lead_bot, the lead's <@id>; a reply to its @ is routed back to it (lead_return.go)
 	startOpts    map[string]any // options as read in New; ReloadOptions reports other changed keys for a restart
 	leadReturned sync.Map       // maomao fork: trigger message ID → time the reply was routed back to the lead
@@ -166,6 +167,11 @@ func New(opts map[string]any) (core.Platform, error) {
 	cardHideThinking, _ := opts["progress_hide_thinking"].(bool)
 	teamLead, _ := opts["team_lead_bot"].(string)
 
+	agentType, _ := opts["cc_agent_type"].(string)
+	model, _ := opts["cc_model"].(string)
+	agentType = strings.TrimSpace(agentType)
+	model = strings.TrimSpace(model)
+
 	selfID, botName := hubBotID(wsURL, project), hubBotName(wsURL)
 	var tp transport
 	switch transportKind {
@@ -175,6 +181,7 @@ func New(opts map[string]any) (core.Platform, error) {
 			return nil, fmt.Errorf("cloud_web: ws_url or base_url is required for websocket transport")
 		}
 		ws := newWSTransport(resolved, token, name, project)
+		ws.agentType, ws.model = agentType, model
 		if localDSH {
 			ws.localDSHRoom = pickInt(room)
 			if ws.localDSHRoom <= 0 || project == "" {
@@ -188,7 +195,9 @@ func New(opts map[string]any) (core.Platform, error) {
 		if strings.TrimSpace(baseURL) == "" {
 			return nil, fmt.Errorf("cloud_web: base_url is required for long_poll transport")
 		}
-		tp = newPollTransport(baseURL, token, name, project, eventsPath, sendPath, longPollMS)
+		poll := newPollTransport(baseURL, token, name, project, eventsPath, sendPath, longPollMS)
+		poll.agentType, poll.model = agentType, model
+		tp = poll
 	case "gateway":
 		if strings.TrimSpace(baseURL) == "" && strings.TrimSpace(registerURL) != "" {
 			baseURL = deriveBaseURL(registerURL)
@@ -199,7 +208,9 @@ func New(opts map[string]any) (core.Platform, error) {
 		if strings.TrimSpace(registerURL) != "" && strings.TrimSpace(publicURL) == "" {
 			return nil, fmt.Errorf("cloud_web: public_url is required when register_url is set for gateway transport")
 		}
-		tp = newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
+		gw := newGatewayTransport(baseURL, token, name, project, listen, webhookPath, registerURL, publicURL, sendPath)
+		gw.agentType, gw.model = agentType, model
+		tp = gw
 	}
 
 	var outbox *replyOutbox
@@ -260,7 +271,7 @@ func (p *Platform) PlatformType() string { return "cloud_web" }
 func (p *Platform) StartOptions() map[string]any { return maps.Clone(p.startOpts) }
 
 // HasConfiguredTeamLead reports whether this platform belongs to a configured team.
-func (p *Platform) HasConfiguredTeamLead() bool { return p.lead() != "" }
+func (p *Platform) HasConfiguredTeamLead() bool { return p.ConfiguredLeadID() != "" }
 
 // ProgressStyle implements core.ProgressStyleProvider (maomao fork).
 func (p *Platform) ProgressStyle() string {

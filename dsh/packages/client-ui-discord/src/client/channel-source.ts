@@ -219,6 +219,29 @@ export interface RoomRow {
 /** #1023: the private chats, one per agent member, in id order. */
 export const dmRooms = (rooms: readonly ChannelRoom[]): ChannelRoom[] => rooms.filter(r => r.dm_member != null)
 
+/** One task workspace together with the chat channel it belongs to (if still present). */
+export interface WorkspaceEntry {
+  readonly room: ChannelRoom
+  readonly parent: ChannelRoom | undefined
+}
+
+/**
+ * Split non-DM rooms into top-level chat channels and an independent list of task
+ * workspaces (each carrying its owning chat channel for display), in id order.
+ */
+export function splitRooms(allRooms: readonly ChannelRoom[]): {
+  readonly chats: readonly ChannelRoom[]
+  readonly workspaces: readonly WorkspaceEntry[]
+} {
+  const rooms = allRooms.filter(r => r.dm_member == null)
+  const chats = rooms.filter(r => r.kind !== 'workspace')
+  const byId = new Map(chats.map(r => [r.id, r]))
+  const workspaces = rooms
+    .filter(r => r.kind === 'workspace')
+    .map(room => ({ room, parent: room.parent_id != null ? byId.get(room.parent_id) : undefined }))
+  return { chats, workspaces }
+}
+
 /**
  * Order rooms as chat channel, then its workspaces, in id order. A workspace whose
  * chat channel is missing is shown at the top level so it stays reachable.
@@ -481,7 +504,7 @@ export interface ChannelActions {
   /** #2404: open the CLI's login in the browser to add another account. */
   addAccount?(cli: string, roomId: number | undefined): Promise<void>
   /** #2404 (#2279): a member's quota windows; null when the bridge has none yet. */
-  memberQuota?(id: string): Promise<{ readonly windows?: readonly QuotaWindow[] } | null>
+  memberQuota?(id: string): Promise<import('../shared/quota.ts').Quota | null>
   /** #2404 (#2186 审稿 7): let a friend in, or not. */
   decideJoin?(id: string, approve: boolean): Promise<void>
   /** #2404: how many items wait for the owner in the management page's inbox; 0 when it does not answer. */
@@ -1392,7 +1415,7 @@ export function createChannelSource(transport: ChannelTransport): {
       await request('collab/api/accounts/add', json('POST', { cli, room_id: roomId }))
     },
     async memberQuota(id) {
-      return (await request<{ quota?: { windows?: QuotaWindow[] } | null }>(`collab/api/members/${encodeURIComponent(id)}/quota`)).quota ?? null
+      return (await request<{ quota?: import('../shared/quota.ts').Quota | null }>(`collab/api/members/${encodeURIComponent(id)}/quota`)).quota ?? null
     },
     async decideJoin(id, approve) {
       await request(`collab/api/pair/joins/${encodeURIComponent(id)}`, json('POST', { approve }))

@@ -452,6 +452,13 @@ def scripted_moves(repo, coverage, files, edits=()):
     for path, old, new in edits:
         row = next((r for r in by_id.values() if r['path'] == path and key(r['text']) == key(old)
                     and missing[location(r)] and r['id'] not in {e['block'] for e in edited}), None)
+        if not row:
+            # The program edits a bullet with its indented lines; a block may go on after them (a 「### 原页」 subheading
+            # and the lines under it). The edit is then of that part of the block (#2607: the 12-07 reflection).
+            row = next((r for r in by_id.values() if r['path'] == path and r['text'].startswith(old + '\n')
+                        and missing[location(r)] and r['id'] not in {e['block'] for e in edited}), None)
+            if row:
+                old, new = row['text'], new + row['text'][len(old):]
         destination = next((loc for loc in sorted(extra) if extra[loc] and loc[:1] == (path,) and loc[2] == key(new)), None)
         if row and destination and not lost_lines(old, files.get(path, '')):
             edited.append(dict(block=row['id'], to=path, section=destination[1], text=new))

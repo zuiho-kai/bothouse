@@ -19,7 +19,7 @@
 votes.jsonl 和 scores.json 在同一目录：默认本文件所在目录（bothouse 装的 gate 目录），FORUM_SCORES 指向别的 scores.json 时取它旁边的。
 条目编号同 ctxsvc.exp_id：页 + 这行内容的 sha1 前 10 位；主 wiki 的页用相对路径，别的库（角色 wiki）用 ~/ 开头的全路径。
 分数所有角色、所有频道共用一份。"""
-import hashlib, json, math, os, re, threading, time
+import hashlib, json, math, os, re, sys, threading, time
 from pathlib import Path
 
 HOME = Path.home()
@@ -167,9 +167,23 @@ _tcache = {}
 RESCAN = 30  # 秒：推送每轮都查帖子，30 秒内不重扫文件（wiki 一天改几十次，晚 30 秒无妨）
 
 
+def _roles_dir():
+    """各角色 wiki 的上级目录：桥数据目录下的 roles/（datadir.data_dir，默认 ~/.bothouse，结果同原来写死的
+    ~/.bothouse/roles）。另起数据目录的实例（例如打包进别的应用里的 BotHouse）只收它自己的角色 wiki：原来写死 HOME 下的，
+    应用的记忆论坛混进了本机主实例各角色的几千条记忆。"""
+    try:
+        here = str(Path(__file__).resolve().parent)
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import datadir
+        return Path(datadir.data_dir()) / "roles"
+    except Exception:  # 单独拷走本文件用（wiki/bin 里的 search.py 载入它）时没有 datadir：照原来
+        return HOME / ".bothouse" / "roles"
+
+
 def roots():
-    """有楼的库：主 wiki + 各角色 wiki（~/.bothouse/roles/*/wiki，同 forum_page 里出现过的 ~/ 页）。"""
-    return [WIKI] + sorted((HOME / ".bothouse" / "roles").glob("*/wiki"))
+    """有楼的库：主 wiki + 各角色 wiki（<数据目录>/roles/*/wiki，同 forum_page 里出现过的 ~/ 页）。"""
+    return [WIKI] + sorted(_roles_dir().glob("*/wiki"))
 
 
 def md_files():

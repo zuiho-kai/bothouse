@@ -480,6 +480,17 @@ type HumanMentionGateAware interface {
 	SetHumanMentionGate(enabled func() bool)
 }
 
+// TeamLeadFollower is an optional interface for platforms whose bots share one id space, so a role's
+// SelfMention means the same to every teammate (not Feishu: an open_id differs per app). The engine
+// hands the platform a lookup of the team's current primary role (currentLeadID); ConfiguredLeadID
+// is the team_lead_bot option.
+type TeamLeadFollower interface {
+	Platform
+	SelfMentioner
+	ConfiguredLeadID() string
+	SetCurrentLead(id func() string)
+}
+
 // MessageHandler is called by platforms when a new message arrives.
 type MessageHandler func(p Platform, msg *Message)
 
@@ -853,6 +864,15 @@ type WorkspaceAgentOptionSnapshotter interface {
 // running > 0 and restarts its full timeout from lastEndedAt.
 type BackgroundTaskReporter interface {
 	BackgroundTasks() (running int, lastEndedAt time.Time)
+}
+
+// QueuedInputReporter is implemented by agent sessions that know how many user
+// messages written to the agent are not answered yet: still queued, or taken by a
+// turn that has not ended (#2687). A message injected while a turn runs can miss
+// that turn and be answered by a turn of its own right after the result; closing
+// the process at that result loses the answer.
+type QueuedInputReporter interface {
+	QueuedInputs() int
 }
 
 // AgentSessionRestartCloser is an optional interface for agent sessions that

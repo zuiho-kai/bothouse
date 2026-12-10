@@ -18,7 +18,26 @@ import { dialHost } from './panel.mjs';
 export const INSTALL_SH = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh';
 export const INSTALL_PS1 = 'https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.ps1';
 /** Member cli → bridge agent type (bridge config [projects.agent] type). No cli = a DSH member. */
-export const AGENT_TYPES = { claude: 'claudecode', codex: 'codex', antigravity: 'antigravity', gemini: 'gemini' };
+export const AGENT_TYPES = {
+  claude: 'claudecode',
+  codex: 'codex',
+  antigravity: 'antigravity',
+  gemini: 'gemini',
+  dsh: 'dsh',
+  deepseek: 'dsh',
+  opencode: 'opencode',
+  cursor: 'cursor',
+  copilot: 'copilot',
+  kimi: 'kimi',
+  qoder: 'qoder',
+  iflow: 'iflow',
+  pi: 'pi',
+  devin: 'devin',
+  acp: 'acp',
+  tmux: 'tmux',
+  reasonix: 'reasonix',
+  grok: 'acp',
+};
 // 来源：一次 setup apply 实测几秒；装桥要下载约 40 MB，按慢网 10 分钟给。
 const APPLY_TIMEOUT_MS = 120_000;
 export const INSTALL_TIMEOUT_MS = 600_000;
@@ -77,7 +96,7 @@ export function botToken(configured, dataDir) {
 
 /** One stored member → a `setup apply` role (project = member id, so the bot it becomes keeps the id). */
 export function memberRole(m) {
-  const role = { project: m.id, name: m.name, agent_type: m.cli ? AGENT_TYPES[m.cli] : 'dsh', persona: m.persona ?? '', edit_persona: true };
+  const role = { project: m.id, name: m.name, agent_type: m.cli ? (AGENT_TYPES[m.cli] ?? m.cli) : 'dsh', persona: m.persona ?? '', edit_persona: true };
   if (m.nameCustomized !== undefined) role.name_customized = m.nameCustomized;
   if (typeof m.model === 'string' && m.model) role.model = m.model;
   // DSH's ACP names a model as the JSON pair it lists in its model option: ["<provider route>","<model>"].
@@ -282,10 +301,14 @@ export class Bridge {
     return r?.ok === true;
   }
 
-  /** #2279: the quota the bridge last saw for this member's role ({ windows: [...] }), undefined when it has none. */
-  async roleQuota(memberId) {
+  /** Subscription windows or the current API account balance; undefined when unavailable. */
+  async roleQuota(memberId, voter) {
     const r = await this.api('GET', 'roles');
-    const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId) : undefined;
+    const role = r?.ok ? r.data?.roles?.find(x => x?.name === memberId || (voter && x?.name === voter)) : undefined;
+    if (role?.quota?.kind === 'api') {
+      const balance = await this.api('GET', 'roles/' + encodeURIComponent(role.name) + '/balance');
+      return balance?.ok ? balance.data?.quota : { kind: 'api' };
+    }
     return role?.quota?.windows?.length ? role.quota : undefined;
   }
 
@@ -473,6 +496,9 @@ export class Bridge {
     const remove = [...this.removed];
     const members = this.members();
     if (members.length === 0 && remove.length === 0) { this.endPrep({ stage: 'stopped' }); return; }
+    if (this.ensureSupported && members.some(m => m.cli && !AGENT_TYPES[m.cli])) {
+      await this.ensureSupported();
+    }
     this.progress({ stage: 'apply' });
     const before = this.configText();
     const applyOnce = async (list) => {

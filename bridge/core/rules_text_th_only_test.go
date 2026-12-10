@@ -12,8 +12,9 @@ import (
 )
 
 // There is one way to hand work to a workspace and take it back: th (contrib/lead/th). The four
-// scripts before it (ws-handoff, ws-up, ws-forward, ws-pass) are only notices naming the th command,
-// so nothing under bridge/ may name them again: code, comments, tests, scripts, rules or documents.
+// scripts before it (ws-handoff, ws-up, ws-forward, ws-pass) are gone, so nothing under bridge/ may
+// name them again: code, comments, tests, scripts, rules or documents. The one exception is the list
+// of files an upgrade removes (leadRuntimeRemoved).
 // Release notes (docs/release-notes, outside bridge/) keep what they said.
 var (
 	oldWorkspaceCommand = regexp.MustCompile(`\bws-(handoff|up|forward|pass)\b`)
@@ -23,12 +24,7 @@ var (
 	thOnlySkipDirs = map[string]bool{".git": true, "node_modules": true, "dist": true, "__pycache__": true}
 	// file (slash path from bridge/) → why it may name an old command
 	thOnlyExempt = map[string]string{
-		"contrib/lead/ws-handoff":         "the notice",
-		"contrib/lead/ws-up":              "the notice",
-		"contrib/lead/ws-forward":         "the notice",
-		"contrib/lead/ws-pass":            "the notice",
-		"contrib/lead/_retired.py":        "what the notices say",
-		"contrib/lead/test_retired.py":    "runs the notices",
+		"core/lead_tools.go":              "leadRuntimeRemoved, the files an upgrade removes",
 		"core/rules_text_th_only_test.go": "this test",
 	}
 )

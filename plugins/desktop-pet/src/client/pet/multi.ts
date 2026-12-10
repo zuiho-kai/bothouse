@@ -269,7 +269,11 @@ export function createPetMulti(
           case 'say': {
             const said = readSay(leaf);
             if (!said) return;
-            sayRef.current[petId] = { ...said, seq: (sayRef.current[petId]?.seq ?? 0) + 1 };
+            const cue =
+              said.kind === 'say' && said.replyDetails
+                ? { ...said, text: said.text + '\n\n*' + said.replyDetails + '*' }
+                : said;
+            sayRef.current[petId] = { ...cue, seq: (sayRef.current[petId]?.seq ?? 0) + 1 };
             setSayTick((t) => t + 1);
             return;
           }

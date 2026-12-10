@@ -63,6 +63,24 @@ def cap(until):
                 os.environ[k] = v
 
 
+@contextlib.contextmanager
+def unlimited():
+    """Lift this run's own limits inside the block (the night's cap and stop_at, the fallback window): 夜间反思 has no
+    time limit (用户 12-09「没有限制」, #2607). A deadline the scheduler set stays — it kills the job then anyway.
+    Yields True when lifted; everything is restored on exit."""
+    if scheduler_deadline():
+        yield False
+        return
+    names = ("CC_JOB_DEADLINE", FALLBACK_ENV, "WIKI_STOP_AT")
+    saved = {k: os.environ.pop(k, None) for k in names}
+    os.environ["CC_JOB_DEADLINE"] = ""  # present but empty = unlimited (window())
+    try:
+        yield True
+    finally:
+        os.environ.pop("CC_JOB_DEADLINE", None)
+        os.environ.update({k: v for k, v in saved.items() if v is not None})
+
+
 def scheduler_deadline():
     """True when CC_JOB_DEADLINE came from the scheduler, which starts each job in its own process group."""
     deadline = os.environ.get("CC_JOB_DEADLINE")

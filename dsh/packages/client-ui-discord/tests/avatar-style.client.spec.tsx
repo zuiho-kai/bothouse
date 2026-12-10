@@ -84,3 +84,12 @@ it('keeps local brand and paired chibi settings and switch notifications separat
   act(() => { new FakeChannel(`bothouse-avatar-style:${link}`).postMessage('brand') })
   expect(images()).toEqual(['collab/avatars/orange.png', remote('collab/avatars/brand-claude.png')])
 })
+
+it('prioritizes specific software CLI over Claude model and supports all brand icons', () => {
+  expect(matchAvatarSlug({ cli: 'antigravity', model: 'claude-opus-4-6-thinking' }, 'brand')).toBe('brand-antigravity')
+  expect(matchAvatarSlug({ cli: 'antigravity', model: 'claude-opus-4-6-thinking' }, 'chibi')).toBe('rainbow')
+  expect(matchAvatarSlug({ cli: 'dsh', model: 'claude-sonnet-4-6' }, 'brand')).toBe('brand-deepseek')
+  expect(matchAvatarSlug({ cli: 'cursor', model: 'claude-4-sonnet' }, 'brand')).toBe('brand-cursor')
+  expect(matchAvatarSlug({ cli: 'opencode', model: 'claude-sonnet-4' }, 'brand')).toBe('brand-opencode')
+  expect(matchAvatarSlug({ cli: 'acp', model: 'claude-sonnet-4-6' }, 'brand')).toBe('brand-claude')
+})

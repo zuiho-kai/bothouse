@@ -432,8 +432,7 @@ func runMain() {
 	// conest: no config, or one without any bot ([[projects]]) — e.g. the [log]-only file an older
 	// `setup apply --dry-run` left behind → serve the setup wizard instead of asking for TOML.
 	// Same test as `cc-connect web` (needsSetup).
-	if needsSetup(configPath) {
-		startSetupWizard(configPath, instanceLock.Release)
+	if needsSetup(configPath) && !startSetupWizard(configPath, instanceLock.Release) {
 		return
 	}
 
@@ -925,6 +924,9 @@ func runMain() {
 			},
 		)
 		mgmtSrv.SetSaveProviderRefs(config.SaveProviderRefs)
+		mgmtSrv.SetSaveProviderAPIKey(config.SaveProviderAPIKey)
+		mgmtSrv.SetSaveAgentEnv(config.SaveAgentEnv)
+		mgmtSrv.SetKeyRequestOpener(keyRequestOpener(cfg.Management.Host, port, cfg.Management.Token))
 		mgmtSrv.SetConfigFilePath(configPath)
 		wireGlobalSettings(mgmtSrv)
 		wireFeatures(mgmtSrv)
@@ -1207,6 +1209,18 @@ func buildProject(cfg *config.Config, configPath string, rootOpts rootCLIOptions
 		}
 		opts["cc_data_dir"] = cfg.DataDir
 		opts["cc_project"] = proj.Name
+		if pc.Type == "cloud_web" {
+			opts["cc_agent_type"] = proj.Agent.Type
+			model, _ := proj.Agent.Options["model"].(string)
+			if model == "" {
+				if ms, ok := agent.(core.ModelSwitcher); ok {
+					model = ms.GetModel()
+				}
+			}
+			if model != "" {
+				opts["cc_model"] = model
+			}
+		}
 		p, err := core.CreatePlatform(pc.Type, opts)
 		if err != nil {
 			slog.Error("failed to create platform", "project", proj.Name, "type", pc.Type, "error", err)

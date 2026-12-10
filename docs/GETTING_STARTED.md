@@ -29,7 +29,7 @@ macOS / Linux，在终端里：
 curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh | sh
 ```
 
-装完它会告诉你 `~/.local/bin` 在不在 PATH 里，不在就照它给的那行加上。装完 `bothouse --version` 看装的是哪一版。
+`~/.local/bin` 不在 PATH 里时，它会自动把这一行写进你 shell 的配置文件（zsh：`~/.zshrc`；bash：`~/.bashrc`，macOS 上是 `~/.bash_profile`；fish：`~/.config/fish/config.fish`；其他：`~/.profile`），新开终端就能用；写不进去时才打印一行命令让你自己执行。装完 `bothouse --version` 看装的是哪一版。
 
 Windows，在 PowerShell 里（开始菜单搜 PowerShell，不用管理员）：
 

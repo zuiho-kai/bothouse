@@ -246,6 +246,19 @@ func (a *Agent) WorkspaceAgentOptions() map[string]any {
 	return opts
 }
 
+// SetEnvVar sets one variable of the configured env ([projects.agent.options.env]) for sessions
+// started from now on; running sessions keep the env they were started with. "bothouse provider
+// ask-key" uses it to hand a DSH role its new model key without a restart.
+func (a *Agent) SetEnvVar(key, value string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.staticEnv == nil {
+		a.staticEnv = map[string]string{}
+	}
+	a.staticEnv[key] = value
+	a.extraEnv = core.MergeEnv(a.extraEnv, []string{key + "=" + value})
+}
+
 func (a *Agent) SetSessionEnv(env []string) {
 	a.mu.Lock()
 	a.sessionEnv = env
@@ -308,6 +321,12 @@ func (a *Agent) CLIBinaryName() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	return filepath.Base(a.cmd)
+}
+
+// StandsInFor: the agent type this ACP agent stands in for, "" otherwise. An app that runs a role's CLI
+// through its own ACP agent sets env BOTHOUSE_STANDS_IN_FOR = "<the role's original agent type>".
+func (a *Agent) StandsInFor() string {
+	return a.staticEnv["BOTHOUSE_STANDS_IN_FOR"]
 }
 
 func (a *Agent) CLIDisplayName() string {

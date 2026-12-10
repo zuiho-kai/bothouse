@@ -1,0 +1,273 @@
+/* Shared 44px Desktop/DSH icon rail and floating stage layout (synced across DesktopShell and client-ui-discord). */
+
+.bhDesktopShell {
+  --bh-rail-bg: #F3F1EC;
+  --bh-rail-ink: #161618;
+  --bh-rail-muted: #78767E;
+  --bh-rail-hover-bg: #E7E4DC;
+  --bh-rail-active-bg: #FFFFFF;
+  --bh-rail-active-ink: #161618;
+  --bh-rail-active-shadow: 0 0 0 1px rgba(24, 24, 27, 0.08), 0 1px 2px rgba(16, 16, 24, 0.05);
+  --bh-stage-card-bg: #FFFFFF;
+  --bh-stage-card-shadow: 0 0 0 1px rgba(24, 24, 27, 0.065), 0 2px 6px rgba(24, 22, 18, 0.03), 0 10px 26px -10px rgba(24, 22, 18, 0.06);
+  --bh-accent: #E07A2F;
+
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding-top: var(--dsh-frame-top-clearance, 0px);
+  background: var(--bh-rail-bg);
+  color: var(--bh-rail-ink);
+}
+
+.dark .bhDesktopShell,
+.bhDesktopShell[data-dc-scheme='dark'] {
+  --bh-rail-bg: #0D0E12;
+  --bh-rail-ink: #ECECEF;
+  --bh-rail-muted: #7C7F8E;
+  --bh-rail-hover-bg: #181A22;
+  --bh-rail-active-bg: #1E2029;
+  --bh-rail-active-ink: #F4F4F6;
+  --bh-rail-active-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --bh-stage-card-bg: #15171E;
+  --bh-stage-card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+.bhDesktopRail {
+  box-sizing: border-box;
+  display: flex;
+  width: 44px;
+  flex-shrink: 0;
+  user-select: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+}
+
+.bhDesktopRailGroup {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.bhDesktopRailBtn {
+  position: relative;
+  display: flex;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 9px;
+  padding: 0;
+  background: transparent;
+  color: var(--bh-rail-muted);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+}
+
+.bhDesktopRailBtn:hover {
+  background: var(--bh-rail-hover-bg);
+  color: var(--bh-rail-ink);
+}
+
+.bhDesktopRailBtn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bh-accent);
+}
+
+.bhDesktopRailBtnActive,
+.bhDesktopRailBtnActive:hover {
+  background: var(--bh-rail-active-bg);
+  color: var(--bh-rail-active-ink);
+  box-shadow: var(--bh-rail-active-shadow);
+}
+
+.bhDesktopRailIndicator {
+  position: absolute;
+  left: -6px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--bh-accent);
+}
+
+.bhDesktopRailBadge {
+  position: absolute;
+  right: -4px;
+  top: -4px;
+  display: flex;
+  height: 15px;
+  min-width: 15px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: var(--bh-accent);
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  color: #FFFFFF;
+  box-shadow: 0 0 0 2px var(--bh-rail-bg);
+}
+
+.bhDesktopRailDot {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--bh-accent);
+  box-shadow: 0 0 0 2px var(--bh-rail-bg);
+}
+
+.bhDesktopStageCol {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  /* Parent .bhDesktopShell already consumes --dsh-frame-top-clearance so nested ChannelsPage will not double-pad. */
+  --dsh-frame-top-clearance: 0px;
+}
+
+.bhDesktopStageMain {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.bhDesktopFrameWrap {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+}
+
+.bhDesktopStageCard {
+  margin-right: 8px;
+  margin-top: 8px;
+  overflow: hidden;
+  border-radius: 15px;
+  background: var(--bh-stage-card-bg);
+  box-shadow: var(--bh-stage-card-shadow);
+}
+
+.bhDesktopFrame {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.bhDesktopFrameHidden {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.bhDesktopQuotaWrap {
+  padding-bottom: 4px;
+  padding-right: 8px;
+}
+
+.bhDesktopMobileNav {
+  display: none;
+}
+
+.bhDesktopMobileBack {
+  display: none;
+}
+
+@media (max-width: 600px) {
+  .bhDesktopShell[data-responsive-rail='true'] > .bhDesktopRail {
+    display: none;
+  }
+
+  .bhDesktopShell[data-responsive-rail='true'] .bhDesktopStageCard {
+    margin-right: 0;
+    margin-top: 0;
+    border-radius: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .bhDesktopShell[data-responsive-rail='true'] .bhDesktopQuotaWrap {
+    padding-right: 0;
+  }
+
+  .bhDesktopMobileBack {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 44px;
+    padding: 0 12px;
+    flex-shrink: 0;
+    border-bottom: 1px solid rgba(24, 24, 27, 0.08);
+    background: var(--bh-stage-card-bg);
+    color: var(--bh-rail-ink);
+    font-size: 13.5px;
+    font-weight: 600;
+    position: relative;
+    z-index: 2;
+  }
+
+  .dark .bhDesktopMobileBack,
+  .bhDesktopShell[data-dc-scheme='dark'] .bhDesktopMobileBack {
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .bhDesktopMobileBackBtn {
+    border: 1px solid rgba(24, 24, 27, 0.12);
+    border-radius: 8px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12.5px;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+
+  .dark .bhDesktopMobileBackBtn,
+  .bhDesktopShell[data-dc-scheme='dark'] .bhDesktopMobileBackBtn {
+    border-color: rgba(255, 255, 255, 0.14);
+  }
+
+  .bhDesktopMobileNav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 0 0 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--bh-line-hair, rgba(24, 24, 27, 0.08));
+  }
+
+  .bhDesktopMobileNavBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid rgba(24, 24, 27, 0.1);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--bh-rail-ink);
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 8px;
+    cursor: pointer;
+  }
+
+  .bhDesktopShell[data-dc-scheme='dark'] .bhDesktopMobileNavBtn {
+    border-color: rgba(255, 255, 255, 0.12);
+  }
+}

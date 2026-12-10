@@ -71,6 +71,31 @@ class ThTest(unittest.TestCase):
         for old in ("骨架", "旧定案", "我加的"):
             self.assertNotIn(old, prompt)
 
+    def test_give_stops_a_task_close_to_one_still_running_in_this_channel(self):
+        # 12-09 #2628/#2629：同频道隔 2 分钟派了改同两处的活
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        first = "九问版 BotHouse 修三处：队友消息露本机完整路径、进度卡上的内部词、应用卡片名被截断"
+        self.assertEqual(self.th("give", "--notes", str(p), first).returncode, 0)
+        second = "修九问版 BotHouse 两处内部信息裸露：消息里的本机路径、进度卡上的 CC/运行次数"
+        r = self.th("give", "--notes", str(p), second)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("#1", r.stderr)
+        self.assertIn("不重", r.stderr)
+        self.assertEqual(len(self.board()), 1)
+        p.write_text(TASK + "\n和 #1 不重：这件只改应用卡片名\n", encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), second).returncode, 0, "写了不重的理由照常交")
+        self.assertEqual(len(self.board()), 2)
+
+    def test_give_lets_an_unrelated_task_through_and_kickoff_says_return_when_met(self):
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        r = self.th("give", "--notes", str(p), "安装向导第一屏列出没装的 CLI")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        wake = [c for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
+        self.assertTrue(any("每一条都达到就当场交回" in " ".join(c["argv"]) for c in wake), wake)
+
     def test_give_refuses_inside_a_workspace_session(self):
         """工作区会话里交新活会把归属记成工作区频道：拒绝，不上板、不认领、不叫醒；聊天频道照常。"""
         p = self.root / "t.md"
@@ -94,6 +119,21 @@ class ThTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         call = next(c for c in self.bridge_calls() if c["argv"][:2] == ["workspace", "exit"])
         self.assertTrue(call["stdin"].startswith("#7 分页做好了"))
+
+    def test_again_takes_work_the_bridge_parked_while_the_board_row_still_says_running(self):
+        """看门暂停只改桥的状态，板上这条还挂着工作区：again 要能接上，say 不往放回的工作区送。"""
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        nid = str(self.board()[0]["id"])
+        store = self.root / "data" / "team_workspaces.json"
+        store.write_text(json.dumps({"tasks": {nid: {"id": int(nid), "state": "working", "ws": "test:900"}}}))
+        self.assertIn("还在工作区里做着", self.th("again", nid, "接着做").stderr)
+        store.write_text(json.dumps({"tasks": {nid: {"id": int(nid), "state": "paused", "by": "park"}}}))
+        self.assertIn("th again", self.th("say", nid, "快点").stderr)
+        r = self.th("again", nid, "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls()), 2)
 
     def test_again_refuses_work_still_running_and_clears_the_pause_of_stopped_work(self):
         p = self.root / "t.md"
@@ -133,7 +173,8 @@ class ThTest(unittest.TestCase):
 
     def give_one(self, *extra):
         p = self.root / "t.md"
-        p.write_text(TASK, encoding="utf-8")
+        # 同一测试里连交几次同名活，写明不重，免得被撞车检查拦（clash）
+        p.write_text(TASK + "\n" + "".join(f"和 #{n} 不重：测试连交\n" for n in range(1, 6)), encoding="utf-8")
         r = self.th("give", "--notes", str(p), *extra, "列表接口改分页")
         return p, r
 

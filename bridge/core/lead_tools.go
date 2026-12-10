@@ -60,13 +60,15 @@ var leadRuntimeRemoved = []string{
 	"drift-check",
 	// #2200: video labels moved into the bridge
 	"_pinyin.py",
-	// th became the only way to hand work out: the modules only the old scripts used (the four old
-	// script names stay, as notices that name the th command)
+	// th became the only way to hand work out: the modules only the old scripts used
 	"_ack.py", "_added_judge.py", "_ask.py", "_bounce.py", "_extra_action.py", "_narrow_gate.py",
 	"_read_gate.py", "_recall.py", "_said.py", "_task_quotes.py", "_ui_gate.py",
 	"handoff-rules.json", "handoff-rules.strict.json",
 	// the same change: the ten-minute timers, covered by the bridge's watch
 	"_watch.py", "d10", "d10-fire", "t10",
+	// the four old scripts themselves, kept for one more version as notices naming the th command,
+	// and the module behind the notices
+	"ws-handoff", "ws-up", "ws-forward", "ws-pass", "_retired.py",
 	// #2047 stopped embedding the test material; installs from before it still have it
 	"fixtures", "test-house-rules.toml",
 }

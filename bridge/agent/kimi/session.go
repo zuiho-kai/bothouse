@@ -308,17 +308,18 @@ func (ks *kimiSession) readLoop(ctx context.Context, cmd *exec.Cmd, stdout io.Re
 	}
 
 	if waitErr != nil {
-		stderrMsg := strings.TrimSpace(stderrBuf.String())
-		if stderrMsg != "" {
-			slog.Error("kimiSession: process failed", "error", waitErr, "stderr", stderrMsg)
-			evt := core.Event{Type: core.EventError, Error: fmt.Errorf("%s", stderrMsg)}
-			select {
-			case ks.events <- evt:
-			case <-ks.ctx.Done():
-				return
-			}
-			return
+		msg := strings.TrimSpace(stderrBuf.String())
+		if msg == "" {
+			// A failed or timed-out process must reach core as an error even
+			// when kimi wrote nothing to stderr (exit status alone).
+			msg = fmt.Sprintf("kimi process: %v", waitErr)
 		}
+		slog.Error("kimiSession: process failed", "error", waitErr, "stderr", msg)
+		select {
+		case ks.events <- core.Event{Type: core.EventError, Error: fmt.Errorf("%s", msg)}:
+		case <-ks.ctx.Done():
+		}
+		return
 	}
 
 	// Flush any remaining pending messages as text and send result event.

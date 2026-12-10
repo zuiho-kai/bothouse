@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ChannelActions, ChannelMember, ChannelMemory, ChannelRoom, ChannelMessage, ChannelQuote, ChannelSnapshot, ChannelTask, ErrorPlace, LockHolder, OutgoingAttachment } from './channel-source.ts'
 import { DEFAULT_MAX_TEXT_CHARS, DEFAULT_MAX_UPLOAD_BYTES, MAX_MESSAGE_BODY, MAX_ROWS, UploadTooLarge, errorText, formatBytes, messageTooLarge, textTooLarge } from './channel-source.ts'
 import { AttachmentList, PendingAttachments, useComposerAttachments, type PendingFile } from './Attachments.tsx'
-import { dmRooms, groupRooms, workspaceDeleteText } from './channel-source.ts'
+import { dmRooms, splitRooms, workspaceDeleteText } from './channel-source.ts'
 import { DeliveryPreview, deliverableOf, deliveredTasks } from './DeliveryPreview.tsx'
 import { useCollabUrl } from './collab-url.ts'
 import { boardGroupOf, isLiveTask } from './task-board.ts'
@@ -27,8 +27,11 @@ import { activeMention, applyMention, insertMention, rankMembers } from './menti
 import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './mention-highlight.tsx'
 import { MemberDialog } from './MemberDialog.tsx'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
+import { AccountsCard } from './panels/AccountsCard.tsx'
 import { MemberQuota, QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
+import { DesktopMobileNav } from './DesktopRailShell.tsx'
+import type { DesktopPage } from '../shared/desktopRail.ts'
 import { peopleOf } from './panels/people.ts'
 import { Avatar, memberLook } from './Avatar.tsx'
 import { HeadTeam, headTeam } from './HeadTeam.tsx'
@@ -39,7 +42,7 @@ import { createLiveTracker, ENTER_STAGGER_MS, fromOwner, lastOwnEditable, prefer
 import css from './ChannelsPage.module.css'
 import { copyText } from './clipboard.ts'
 import { useGuide } from './guide/useGuide.tsx'
-import { isDesktopEmbed, setScheme, useScheme } from './scheme.ts'
+import { isDesktopEmbed, useScheme } from './scheme.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
 export interface ChannelsInjected extends ChannelActions {
@@ -47,6 +50,9 @@ export interface ChannelsInjected extends ChannelActions {
   readonly openModelSettings: () => boolean
   readonly hooks: { readonly channels: HostObservable<ChannelSnapshot> }
 }
+
+/** How long a dropped connection may last before the page gives way to the notice. 来源：实现者定，就地启动角色实测不到 1 秒。 */
+const DROP_NOTICE_MS = 5000
 
 /** Full props of the channels main panel. */
 export type ChannelsPageProps = PropsRuntime<'main'> & InjectFace<ChannelsInjected> & PropsLocale<typeof NS> & {
@@ -58,6 +64,8 @@ export type ChannelsPageProps = PropsRuntime<'main'> & InjectFace<ChannelsInject
   readonly closeDm?: ChannelActions['closeDm']
   /** #1904: delete an idle workspace from the channel list; absent hides the button. */
   readonly deleteWorkspace?: ChannelActions['deleteWorkspace']
+  /** Passed when wrapped by DesktopRailShell so mobile drawer can switch rail pages. */
+  readonly onSelectDesktopPage?: (page: DesktopPage) => void
 }
 
 type T = TranslateNS<typeof NS>
@@ -811,7 +819,7 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQ
  * @param props - framework, injected, and locale shares.
  * @returns the three-column channel view.
  */
-export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, t }: ChannelsPageProps) {
+export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, reviewTask, terminateTask, dispatchTask, openDm, closeDm, deleteWorkspace, createRoom, renameRoom, listModels, listClis, listPersonas, addMember, updateMember, removeMember, setLead, setWorkspacePath, renewRoom, setDispatchMode, setMaxRelay, decidePermission, retryMessage, editMessage, withdrawMessage, loadOlder, loadNewer, keepLatest, showLatest, openModelSettings, answerTask, listAccounts, selectAccount, addAccount, memberQuota, decideJoin, inboxCount, guide, onSelectDesktopPage, t }: ChannelsPageProps) {
   const scheme = useScheme()
   const state = useChannels(snapshot => snapshot)
   // #148: the own message being edited, and the last edit/withdraw outcome to show.
@@ -1025,6 +1033,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const [lowQuotaIds, setLowQuotaIds] = useState<ReadonlySet<string>>(new Set())
   const [roomFilterOpen, setRoomFilterOpen] = useState(false)
   const [roomFilter, setRoomFilter] = useState('')
+  const [workspacesExpanded, setWorkspacesExpanded] = useState(false)
   const [boardDock, setBoardDock] = useState<HTMLDivElement | null>(null)
   const [boardDocked, setBoardDocked] = useState(false)
   useEffect(() => {
@@ -1325,7 +1334,18 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     else log.scrollTop = 0
     setAtBottom(log.scrollHeight <= log.clientHeight + 40)
   }, [scrollGuideTick])
-  if (state.phase !== 'ready') {
+  // #2590: a bridge that starts its roles drops the connection for under a second. The page that was already up
+  // stays (the notice would take the composer away under whoever is typing); a longer outage shows the notice.
+  const wasReady = useRef(false)
+  if (state.phase === 'ready') wasReady.current = true
+  const dropped = state.phase === 'reconnecting' || state.phase === 'error'
+  const [dropLong, setDropLong] = useState(false)
+  useEffect(() => {
+    if (!dropped) { setDropLong(false); return }
+    const timer = setTimeout(() => { setDropLong(true) }, DROP_NOTICE_MS)
+    return () => { clearTimeout(timer) }
+  }, [dropped])
+  if (state.phase !== 'ready' && !(dropped && wasReady.current && !dropLong)) {
     const notice = state.phase === 'locked'
       ? state.lockFree === true ? t('lockedFree')
         : state.lockHolder === undefined ? t('lockedUnnamed', lockHolderText(undefined, state.lockDataDir, state.lockPath, t))
@@ -1377,6 +1397,31 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const busy = new Set(mates.filter(m => m.state === 'busy').map(m => m.member.id))
   const activeTaskCount = (state.tasks ?? []).filter(task => channelRooms.has(task.room_id) && (boardGroupOf(task) === 'decide' || boardGroupOf(task) === 'working')).length
   const selectedMate = mates.find(m => m.member.id === selectedMemberId) ?? mates[0]
+  const { chats, workspaces } = splitRooms(state.rooms)
+  const filterQuery = roomFilter.trim().toLowerCase()
+  const filteredChats = chats.filter(r => filterQuery === '' || r.name.toLowerCase().includes(filterQuery))
+  const liveTaskRooms = new Set((state.tasks ?? []).filter(isLiveTask).map(task => task.room_id))
+  const workspaceEntries = workspaces.map(({ room: r, parent }) => {
+    const active = r.active ?? 0
+    const workers = (state.thinking[String(r.id)] ?? [])
+      .map(id => state.members.find(m => m.id === id))
+      .filter((m): m is ChannelMember => m !== undefined)
+    const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
+    const running = r.free === false || active > 0 || workers.length > 0 || liveTaskRooms.has(r.id)
+    const urgent = running || fresh > 0 || r.id === state.roomId
+    const matches = filterQuery === ''
+      || r.name.toLowerCase().includes(filterQuery)
+      || (parent?.name ?? '').toLowerCase().includes(filterQuery)
+    return { room: r, parent, active, workers, fresh, running, urgent, matches }
+  })
+  const matchingWorkspaces = workspaceEntries.filter(w => w.matches)
+  const runningWorkspaceCount = workspaceEntries.filter(w => w.running).length
+  const visibleWorkspaces = filterQuery !== '' || workspacesExpanded
+    ? matchingWorkspaces
+    : matchingWorkspaces.filter(w => w.urgent)
+  const collapsedIdleCount = filterQuery !== '' || workspacesExpanded
+    ? 0
+    : matchingWorkspaces.length - visibleWorkspaces.length
   const desktopEmbed = isDesktopEmbed()
   const pendingPerms = state.messages.filter(pendingPermission)
   const questions = openQuestions(state.tasks ?? [], channelRooms)
@@ -1779,6 +1824,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               </button>
             )}
           </div>
+          {onSelectDesktopPage !== undefined && (
+            <DesktopMobileNav onSelect={(page) => { setDrawer(undefined); onSelectDesktopPage(page) }} t={t} />
+          )}
           {roomFilterOpen && (
             <input
               className={css.roomInput}
@@ -1813,39 +1861,79 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             />
           )}
           {roomError !== undefined && <div className={css.sendError} role="alert">{roomError}</div>}
-          {groupRooms(state.rooms)
-            .filter(({ room: r }) => roomFilter.trim() === '' || r.name.toLowerCase().includes(roomFilter.trim().toLowerCase()))
-            .map(({ room: r, depth }) => {
-              const active = r.active ?? 0
-              const workers = (state.thinking[String(r.id)] ?? []).map(id => state.members.find(m => m.id === id)).filter((m): m is ChannelMember => m !== undefined)
-              const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
-              const wsRunning = depth === 1 && (active > 0 || workers.length > 0)
-              const row = (
+          {filteredChats.map((r) => {
+            const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
+            return (
+              <button
+                key={r.id}
+                type="button"
+                data-unread={fresh > 0 || undefined}
+                className={[css.room, r.id === state.roomId ? css.roomActive : '', fresh > 0 ? css.roomUnread : ''].filter(Boolean).join(' ')}
+                aria-current={r.id === state.roomId}
+                onClick={() => { stickRef.current = true; setDrawer(undefined); void selectRoom(r.id) }}
+              >
+                <span className={css.hash} aria-hidden>#</span>
+                <span className={css.roomLabel}>{r.name}</span>
+                {fresh > 0 && <span className={css.unreadBadge} aria-label={t('roomUnread', { count: String(fresh) })}>{fresh > 99 ? '99+' : fresh}</span>}
+              </button>
+            )
+          })}
+          {matchingWorkspaces.length > 0 && (
+            <div className={css.wsSection}>
+              <div className={`${css.groupHead} ${css.wsGroupHead}`}>
                 <button
-                  key={r.id}
                   type="button"
-                  data-unread={fresh > 0 || undefined}
-                  className={[css.room, depth === 1 ? css.workspace : '', r.id === state.roomId ? css.roomActive : '', fresh > 0 ? css.roomUnread : ''].filter(Boolean).join(' ')}
-                  aria-current={r.id === state.roomId}
-                  onClick={() => { stickRef.current = true; setDrawer(undefined); void selectRoom(r.id) }}
+                  className={css.wsGroupToggle}
+                  aria-expanded={workspacesExpanded}
+                  onClick={() => { setWorkspacesExpanded(v => !v) }}
                 >
-                  {depth === 0 && <span className={css.hash} aria-hidden>#</span>}
-                  <span className={css.roomLabel}>{r.name}</span>
-                  {wsRunning && <span className={css.pulseAmber} aria-hidden />}
-                  {fresh > 0 && <span className={css.unreadBadge} aria-label={t('roomUnread', { count: String(fresh) })}>{fresh > 99 ? '99+' : fresh}</span>}
+                  <span className={css.wsCaret} aria-hidden>{workspacesExpanded ? '▾' : '▸'}</span>
+                  <span className={css.groupTitle}>{t('workspacesGroup')}</span>
                 </button>
-              )
-              if (r.kind !== 'workspace' || endWorkspace === undefined) return row
-              const wsBusy = r.free === false || active > 0 || workers.length > 0
-              return (
-                <div key={r.id} className={css.dmRow}>
-                  {row}
-                  <button type="button" className={css.dmClose} data-ws-delete={r.id} aria-disabled={wsBusy || undefined}
-                    title={wsBusy ? t('workspaceDeleteBusy', { name: r.name }) : t('workspaceDelete')} aria-label={t('workspaceDeleteNamed', { name: r.name })}
-                    onClick={() => { endWorkspace(r, wsBusy) }}>×</button>
-                </div>
-              )
-            })}
+                {runningWorkspaceCount > 0 && (
+                  <span className={css.wsRunningBadge}>{t('workspacesRunning', { count: String(runningWorkspaceCount) })}</span>
+                )}
+              </div>
+              {visibleWorkspaces.map(({ room: r, parent, active, workers, fresh, running }) => {
+                const row = (
+                  <button
+                    key={r.id}
+                    type="button"
+                    data-unread={fresh > 0 || undefined}
+                    className={[css.room, css.workspace, r.id === state.roomId ? css.roomActive : '', fresh > 0 ? css.roomUnread : ''].filter(Boolean).join(' ')}
+                    aria-current={r.id === state.roomId}
+                    title={parent !== undefined ? `${r.name} · #${parent.name}` : r.name}
+                    onClick={() => { stickRef.current = true; setDrawer(undefined); void selectRoom(r.id) }}
+                  >
+                    {running && <span className={css.pulseAmber} aria-hidden />}
+                    <span className={css.roomLabel}>{r.name}</span>
+                    {parent !== undefined && <span className={css.wsParentTag} aria-hidden>{parent.name}</span>}
+                    {fresh > 0 && <span className={css.unreadBadge} aria-label={t('roomUnread', { count: String(fresh) })}>{fresh > 99 ? '99+' : fresh}</span>}
+                  </button>
+                )
+                if (endWorkspace === undefined) return row
+                const wsBusy = r.free === false || active > 0 || workers.length > 0
+                return (
+                  <div key={r.id} className={css.dmRow}>
+                    {row}
+                    <button type="button" className={css.dmClose} data-ws-delete={r.id} aria-disabled={wsBusy || undefined}
+                      title={wsBusy ? t('workspaceDeleteBusy', { name: r.name }) : t('workspaceDelete')} aria-label={t('workspaceDeleteNamed', { name: r.name })}
+                      onClick={() => { endWorkspace(r, wsBusy) }}>×</button>
+                  </div>
+                )
+              })}
+              {collapsedIdleCount > 0 && (
+                <button
+                  type="button"
+                  className={css.wsCollapsedRow}
+                  onClick={() => { setWorkspacesExpanded(true) }}
+                >
+                  <span>{t('workspacesCollapsed', { count: String(collapsedIdleCount) })}</span>
+                  <span className={css.wsCollapsedAction}>{t('workspacesExpand')} ▾</span>
+                </button>
+              )}
+            </div>
+          )}
           <div className={`${css.groupHead} ${css.dmHead}`}>
             <h3 className={css.groupTitle}>{t('dmGroup')}</h3>
             {startDm !== undefined && <button type="button" className={css.iconButton} title={t('dmNew')} aria-label={t('dmNew')} aria-expanded={dmPicker} onClick={() => { setDmPicker(!dmPicker) }}>+</button>}
@@ -1964,9 +2052,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               t={t}
               onOpen={openActivity}
             />
-          )}
-          {!desktopEmbed && (
-            <button type="button" className={css.schemeToggle} title={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-label={t(scheme === 'light' ? 'schemeToDark' : 'schemeToLight')} aria-pressed={scheme === 'dark'} onClick={() => { setScheme(scheme === 'light' ? 'dark' : 'light') }}>{scheme === 'light' ? '☾' : '☀'}</button>
           )}
           {!state.guest && dmWith === undefined && <button type="button" className={css.inviteButton} aria-label={`+ ${t('addMember')}`} onClick={openAddMember}>{t('inviteAi')}</button>}
           <button ref={membersToggleRef} type="button" className={css.mobileButton} aria-label={t('showMembers')} aria-expanded={drawer === 'members'} onClick={() => setDrawer(drawer === 'members' ? undefined : 'members')}>{t('membersButton')}</button>
@@ -2335,6 +2420,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
           return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
         })()}
+        {!desktopEmbed && !state.guest && listAccounts !== undefined && selectAccount !== undefined && addAccount !== undefined && (
+          <AccountsCard listAccounts={listAccounts} selectAccount={selectAccount} addAccount={addAccount} roomId={state.roomId} tick={state.accountsTick ?? 0} memberCount={state.members.length} t={t} />
+        )}
       </aside>
       <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} onLowQuotaChange={setLowQuotaIds} t={t} />
       {quotaFor !== undefined && memberQuota !== undefined && <QuotaDialog member={quotaFor} memberQuota={memberQuota} onClose={() => { setQuotaFor(undefined) }} t={t} />}

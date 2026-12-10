@@ -133,7 +133,7 @@ foreach ($path in @($coreDll, $winFormsDll, $loaderDll)) {
 # ---- compile ----------------------------------------------------------------
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 $out = Join-Path $OutDir "BothouseWindow.exe"
-$source = Join-Path $PSScriptRoot "ShellForm.cs"
+$sources = @("ShellForm.cs", "SettingsDialog.cs", "AgentListDialog.cs") | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $manifest = Join-Path $PSScriptRoot "app.manifest"
 if (-not (Test-Path $manifest)) { throw "app.manifest not found: $manifest" }
 
@@ -148,9 +148,8 @@ $common = @(
     "/reference:System.Windows.Forms.dll",
     "/reference:System.Drawing.dll",
     "/reference:System.Security.dll",
-    "/reference:System.Core.dll",
-    $source
-)
+    "/reference:System.Core.dll"
+) + $sources
 
 $args = @("/out:$out") + $common
 if ($SingleFile) {

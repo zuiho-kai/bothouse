@@ -26,19 +26,22 @@ import (
 // board-done.jsonl is read for lookups of finished items, not for the board.
 
 type teamTaskBoardItem struct {
-	ID       int    `json:"id"`
-	What     string `json:"what"`
-	Short    string `json:"short"` // board.py add --short / short_of: the name the board shows
-	Status   string `json:"status"`
-	Who      string `json:"who"`
-	Model    string `json:"model"`  // the model th give --model picked for this task (#2075)
-	Effort   string `json:"effort"` // and its reasoning effort, when given
-	Where    string `json:"where"`
-	At       string `json:"at"`
-	Next     string `json:"next"`
-	NextTS   int64  `json:"next_ts"` // epoch of Next, written by board.py when set
-	Paused   string `json:"paused"`
-	PauseWhy string `json:"pause_why"`
+	ID     int    `json:"id"`
+	What   string `json:"what"`
+	Short  string `json:"short"` // board.py add --short / short_of: the name the board shows
+	Status string `json:"status"`
+	Who    string `json:"who"`
+	Model  string `json:"model"`  // the model th give --model picked for this task (#2075)
+	Effort string `json:"effort"` // and its reasoning effort, when given
+	Where  string `json:"where"`
+	At     string `json:"at"`
+	// AtTS: the second the item started (epoch), written by boards that keep it (an app's own
+	// board writer); "at" is only to the minute, so the page counts 用时 from AtTS when set.
+	AtTS     float64 `json:"at_ts,omitempty"`
+	Next     string  `json:"next"`
+	NextTS   int64   `json:"next_ts"` // epoch of Next, written by board.py when set
+	Paused   string  `json:"paused"`
+	PauseWhy string  `json:"pause_why"`
 	// Ask: the workspace's open question (th ask). The row keeps only its title and where it
 	// went; the whole text is one file, <dir>/asks/<id>.md (board.py ask_save), loaded into
 	// askText. The task post, the team board and the reply facts all show that one copy and none
@@ -153,6 +156,8 @@ type teamTaskBoardItem struct {
 	// wsEnded: WS has stopped working on the item's handoff (finished or paused there,
 	// TeamHandoffEnded); the item waits for the lead (board done / resume) and is not live work.
 	wsEnded bool
+	// wsParkedByWatch: wsEnded because the ten-minute watch nudged it, resumed it and then paused it.
+	wsParkedByWatch bool
 	// wsStuckWhy: watchdog/retry-exhaustion stuck reason from an open TeamHandoff; "" = none.
 	wsStuckWhy string
 	// idleByChat: chat key → sorted idle workspace names in that chat's pool.
@@ -450,6 +455,7 @@ func (p teamTaskBoardPlacer) place(it *teamTaskBoardItem) {
 			if h, ok := p.handoffOf(it.WS, chat, bound); ok && teamHandoffBelongsToItem(h, *it, bound) {
 				if !teamHandoffOpen(h) {
 					it.wsEnded = true
+					it.wsParkedByWatch = !h.Parked.IsZero() && h.Nudged && h.AutoResumed
 				} else {
 					it.wsStuckWhy = teamHandoffStuckReason(h, it.ProgressAt)
 				}
@@ -873,6 +879,13 @@ func teamTaskBoardStateOf(it teamTaskBoardItem, now time.Time) (teamTaskBoardSta
 		return teamTaskWaiting, teamTaskBoardReason(it.Status)
 	case it.wsEnded:
 		// Releasing an execution workspace is not acceptance of its still-open board item.
+		if it.wsParkedByWatch {
+			why := "催过、重启过还是没动静，看门把它暂停了"
+			if s := strings.TrimSpace(it.Status); s != "" && s != boardHandedOff && !strings.Contains(s, "{") {
+				why += "；停前" + s
+			}
+			return teamTaskPaused, why
+		}
 		return teamTaskPaused, "工作区已释放，任务暂停"
 	case it.wsStuckWhy != "":
 		return teamTaskStuck, it.wsStuckWhy

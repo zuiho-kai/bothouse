@@ -34,6 +34,8 @@ func runProviderCommand(args []string) {
 		runProviderPresets(args[1:])
 	case "global":
 		runProviderGlobal(args[1:])
+	case "ask-key":
+		runProviderAskKey(args[1:])
 	case "help", "--help", "-h":
 		printProviderUsage()
 	default:
@@ -53,6 +55,8 @@ Commands:
   import   Import providers from cc-switch
   presets  Browse recommended provider presets
   global   Manage global shared providers
+  ask-key  Ask the user for a role's API key in a small window and save it
+           (the key goes straight into the config; this command never prints it)
 
 Examples:
   bothouse provider add --project my-backend --name relay --api-key sk-xxx
@@ -62,7 +66,20 @@ Examples:
   bothouse provider import --project my-backend
   bothouse provider presets
   bothouse provider global list
-  bothouse provider global add --name minimaxi --api-key sk-xxx --base-url https://api.minimaxi.chat/v1`)
+  bothouse provider global add --name minimaxi --api-key sk-xxx --base-url https://api.minimaxi.chat/v1
+  bothouse provider ask-key --project my-backend --name relay
+
+ask-key options:
+  --project  role (project) that needs the key (required)
+  --name     provider of that role to put the key in (default: the active provider;
+             leave it out for a DSH role: its key goes into the env variable its
+             model setup reads, llm-deepseek apiKeyEnv)
+  --timeout  how long to wait for the user (default 10m)
+  The bridge must be running. It shows the role and the provider (base URL, model)
+  in the desktop window, the web panel and a paired phone; whoever fills it in first
+  saves it. Prints "已保存" and the role on success; on cancel or timeout it exits 1
+  with the reason and the config is not changed. Add the provider first, without a
+  key, if the role has none: bothouse provider add --project X --name N --base-url URL --model M`)
 }
 
 // initConfigPath resolves the config path and sets config.ConfigPath.

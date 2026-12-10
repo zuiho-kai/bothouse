@@ -4,6 +4,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
+import { withDesktopRail } from '../src/client/DesktopRailShell.tsx'
+import { resetSchemeCache } from '../src/client/scheme.ts'
 import { ServiceError, type ChannelSnapshot, type CliAccounts } from '../src/client/channel-source.ts'
 import { AccountsCard } from '../src/client/panels/AccountsCard.tsx'
 import { GearMenu, INBOX_POLL_MS } from '../src/client/panels/GearMenu.tsx'
@@ -11,6 +13,15 @@ import { fmtLeft, QuotaSection } from '../src/client/panels/MemberQuota.tsx'
 import { zh } from '../src/client/locales.ts'
 
 afterEach(() => { cleanup(); vi.useRealTimers() })
+
+it.each([null, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the bottom bar: %j', async quota => {
+  render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => quota) })} />)
+  const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
+  await waitFor(() => expect(footer.textContent).toContain('未知'))
+  expect(footer.textContent).not.toMatch(/充足|OK/)
+  expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
+})
+
 
 const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
   .reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key]))
@@ -145,4 +156,137 @@ it('friends show among the people; a friend\'s page has no settings, quota, acco
   expect(screen.queryByRole('region', { name: zh.acctTitle })).toBeNull()
   expect(p.listAccounts).not.toHaveBeenCalled()
   expect(p.inboxCount).not.toHaveBeenCalled()
+})
+
+it('shows 44px Desktop-synced rail and AccountsCard in !desktopEmbed and hides them in ?embed=desktop', async () => {
+  const BotHousePage = withDesktopRail(ChannelsPage)
+  window.history.replaceState(null, '', '/')
+  try {
+    render(<BotHousePage {...props(base)} />)
+    expect(screen.getByTestId('dsh-desktop-shell')).toBeTruthy()
+    for (const key of ['channels', 'inbox', 'tasks', 'team', 'memory', 'devices', 'settings']) {
+      expect(screen.getByTestId(`desktop-nav-${key}`)).toBeTruthy()
+    }
+    expect((await screen.findByTestId('desktop-inbox-badge')).textContent).toBe('3')
+    expect(screen.queryByRole('button', { name: tr('gearLabelInbox', { count: 3 }) })).toBeNull()
+    expect(screen.queryByRole('link', { name: zh.devicesLink })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.schemeToLight })).toBeNull()
+    expect(await screen.findByRole('region', { name: zh.acctTitle })).toBeTruthy()
+
+    // Clicking a 44px rail entry opens the corresponding embedded panel frame and keeps quota bar visible
+    fireEvent.click(screen.getByTestId('desktop-nav-inbox'))
+    const inboxFrame = screen.getByTestId('desktop-frame-inbox') as HTMLIFrameElement
+    expect(inboxFrame.getAttribute('src')).toContain('collab/panel/inbox?embed=desktop')
+
+    fireEvent.click(screen.getByTestId('desktop-nav-devices'))
+    const devicesFrame = screen.getByTestId('desktop-frame-devices') as HTMLIFrameElement
+    expect(devicesFrame.getAttribute('src')).toContain('collab/devices?embed=desktop')
+    cleanup()
+
+    window.history.replaceState(null, '', '?embed=desktop')
+    render(<BotHousePage {...props(base)} />)
+    expect(screen.queryByTestId('dsh-desktop-shell')).toBeNull()
+    expect(screen.queryByTestId('desktop-nav-inbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^设置/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: zh.devicesLink })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.schemeToLight })).toBeNull()
+    expect(screen.queryByRole('region', { name: zh.acctTitle })).toBeNull()
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})
+
+it('keeps DesktopRailShell, ChannelsPage draft, and open subpage iframe mounted across reconnecting phase', () => {
+  const BotHousePage = withDesktopRail(ChannelsPage)
+  window.history.replaceState(null, '', '/')
+  try {
+    const { rerender } = render(<BotHousePage {...props(base)} />)
+    const shell = screen.getByTestId('dsh-desktop-shell')
+    const input = screen.getByRole('combobox') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '未发送草稿', selectionStart: 5 } })
+
+    fireEvent.click(screen.getByTestId('desktop-nav-inbox'))
+    const inboxFrame = screen.getByTestId('desktop-frame-inbox')
+    expect(inboxFrame.classList.contains('bhDesktopFrameHidden')).toBe(false)
+
+    rerender(<BotHousePage {...props({ ...base, phase: 'reconnecting' })} />)
+    expect(screen.getByTestId('dsh-desktop-shell')).toBe(shell)
+    expect(screen.getByTestId('desktop-frame-inbox')).toBe(inboxFrame)
+    expect(inboxFrame.classList.contains('bhDesktopFrameHidden')).toBe(false)
+
+    rerender(<BotHousePage {...props(base)} />)
+    expect(screen.getByTestId('dsh-desktop-shell')).toBe(shell)
+    expect(screen.getByTestId('desktop-frame-inbox')).toBe(inboxFrame)
+    expect(inboxFrame.classList.contains('bhDesktopFrameHidden')).toBe(false)
+
+    fireEvent.click(screen.getByTestId('desktop-nav-channels'))
+    expect((screen.getByRole('combobox') as HTMLTextAreaElement).value).toBe('未发送草稿')
+  } finally {
+    window.history.replaceState(null, '', '/')
+  }
+})
+
+it('does not reload already-opened subpage iframes when theme changes', () => {
+  const BotHousePage = withDesktopRail(ChannelsPage)
+  const store = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (k: string) => store.get(k) ?? null,
+    setItem: (k: string, v: string) => { store.set(k, String(v)) },
+    removeItem: (k: string) => { store.delete(k) },
+    clear: () => { store.clear() },
+  })
+  resetSchemeCache()
+  window.history.replaceState(null, '', '/')
+  try {
+    render(<BotHousePage {...props(base)} />)
+    fireEvent.click(screen.getByTestId('desktop-nav-inbox'))
+    const inboxFrame = screen.getByTestId('desktop-frame-inbox') as HTMLIFrameElement
+    const initialSrc = inboxFrame.getAttribute('src')
+    expect(initialSrc).toContain('scheme=dark')
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin,
+        data: { type: 'bothouse:set-theme', theme: 'yellow' },
+      }))
+    })
+
+    expect(inboxFrame.getAttribute('src')).toBe(initialSrc)
+
+    fireEvent.click(screen.getByTestId('desktop-nav-devices'))
+    const devicesFrame = screen.getByTestId('desktop-frame-devices') as HTMLIFrameElement
+    expect(devicesFrame.getAttribute('src')).toContain('scheme=light')
+  } finally {
+    resetSchemeCache()
+    vi.unstubAllGlobals()
+    window.history.replaceState(null, '', '/')
+  }
+})
+
+it('stops alert polling after a 404 response in standalone mode', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const fetchMock = vi.fn(async () => ({ ok: false, status: 404 }))
+  vi.stubGlobal('fetch', fetchMock)
+  const BotHousePage = withDesktopRail(ChannelsPage)
+  window.history.replaceState(null, '', '/')
+  try {
+    render(<BotHousePage {...props(base)} />)
+    await waitFor(() => { expect(fetchMock).toHaveBeenCalledTimes(1) })
+    await act(async () => { vi.advanceTimersByTime(45_000) })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.unstubAllGlobals()
+    window.history.replaceState(null, '', '/')
+  }
+})
+
+it.each([{ amount: 12.34, currency: 'USD' }, { amount: 0, currency: 'CNY' }, null])('API balance survives the channel bottom bar and member dialog: %j', async balance => {
+  render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => ({ kind: 'api' as const, balance })) })} />)
+  const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
+  const money = balance ? balance.currency + ' ' + balance.amount.toFixed(2) : '余额未知'
+  await waitFor(() => expect(footer.textContent).toContain(money))
+  expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
+  fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
+  const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
+  await waitFor(() => expect(dialog.textContent).toContain(money))
 })

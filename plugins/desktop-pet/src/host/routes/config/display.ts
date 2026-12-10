@@ -96,6 +96,28 @@ export async function setPetSize(deps: PetRouteDeps, input: RouteInput): Promise
   const size = Math.round(Number(payload.size));
   if (!petId) return failResult('pet-required', 'pet 必填：要指定操作哪只桌宠');
   if (!Number.isFinite(size) || size <= 0) return failResult('bad-request', 'size 必须是正数');
+  return savePetPresentation(deps, petId, { size });
+}
+
+export async function setPetReplyDetails(deps: PetRouteDeps, input: RouteInput): Promise<RouteResult> {
+  if (input.method !== 'POST') return methodNotAllowed();
+  let payload: { id?: unknown; enabled?: unknown } | null;
+  try {
+    payload = JSON.parse(input.body ?? '');
+  } catch {
+    return invalidJson();
+  }
+  const petId = typeof payload?.id === 'string' ? payload.id.trim() : '';
+  if (!petId) return failResult('pet-required', 'Pet ID is required');
+  if (typeof payload?.enabled !== 'boolean') return failResult('bad-request', 'enabled must be a boolean');
+  return savePetPresentation(deps, petId, { replyDetailsEnabled: payload.enabled });
+}
+
+async function savePetPresentation(
+  deps: PetRouteDeps,
+  petId: string,
+  patch: { size: number } | { replyDetailsEnabled: boolean },
+): Promise<RouteResult> {
   let merged: Record<string, Record<string, unknown>>;
   try {
     merged = readAllConfig(deps.configPaths);
@@ -108,7 +130,7 @@ export async function setPetSize(deps: PetRouteDeps, input: RouteInput): Promise
   if (!resolved.ok) return failResult('generate-error', `宠物条目配置文件找不到：${hit.entry}`);
   const layer = resolved.layer;
   const layerPets = Array.isArray(hit.conf.pets) ? (hit.conf.pets as Record<string, unknown>[]) : [];
-  const pets = layerPets.map((p) => (String(p.id) === petId ? { ...p, size } : p));
+  const pets = layerPets.map((p) => (String(p.id) === petId ? { ...p, ...patch } : p));
   const clean = saveUserConfig({ pets }, layer.existing);
   if (!clean) return failResult('bad-request', '宠物配置非法');
   try {
@@ -118,6 +140,9 @@ export async function setPetSize(deps: PetRouteDeps, input: RouteInput): Promise
     return failResult('generate-error', e instanceof Error ? e.message : String(e));
   }
   deps.state.writeSection('config', {});
-  void deps.requestRestart();
-  return okResult(readAllConfig(deps.configPaths));
+  if ('size' in patch) {
+    void deps.requestRestart();
+    return okResult(readAllConfig(deps.configPaths));
+  }
+  return okResult({ ok: true });
 }
