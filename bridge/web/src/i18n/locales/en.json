@@ -919,5 +919,16 @@
     "needConfig": "Fill in the API URL and API key first",
     "needKey": "Fill in the API key first",
     "needBase": "Fill in the API URL first"
+  },
+  "keyRequest": {
+    "title": "API key needed",
+    "explain": "Role \"{{role}}\" needs an API key for {{provider}}. It is saved straight into this role's config and never shows up in the chat.",
+    "baseUrl": "Base URL",
+    "model": "Model",
+    "label": "API key",
+    "privacy": "The key goes only to bothouse on this machine; the AI only learns that it was saved.",
+    "gone": "This request has ended (saved, cancelled or timed out).",
+    "saved": "Saved. Role \"{{role}}\" uses the new key from its next conversation.",
+    "cancelled": "Cancelled. The config was not changed."
   }
 }

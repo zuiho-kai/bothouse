@@ -125,6 +125,12 @@ type ManagementServer struct {
 	// 插件 (#150 第 b 项): what config.toml allows for installs, wired by cmd/cc-connect
 	// (plugin_spec.go). nil = registry-only, npm's own registry.
 	pluginInstallPolicy func() PluginInstallPolicy
+
+	// key requests (management_key_request.go): "bothouse provider ask-key"
+	keyReqOnce         sync.Once
+	keyReqs            *keyRequestRegistry
+	keyRequestOpener   func(path string)
+	saveProviderAPIKey func(project, provider, apiKey string) error
 }
 
 // NewManagementServer creates a new management API server.
@@ -339,6 +345,8 @@ func (m *ManagementServer) buildHandler(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(prefix+"/team/board", m.wrap(m.handleTeamBoard)) // desktop pet 待办 (management_team_board.go)
 	mux.HandleFunc(prefix+"/team/inbox", m.wrap(m.handleInbox))     // panel inbox: questions and permission prompts (management_inbox.go)
 	mux.HandleFunc(prefix+"/team/inbox/answer", m.wrap(m.handleInboxAnswer))
+	mux.HandleFunc(prefix+"/key-requests", m.wrap(m.handleKeyRequests)) // provider ask-key (management_key_request.go)
+	mux.HandleFunc(prefix+"/key-requests/", m.wrap(m.handleKeyRequestAction))
 
 	// System
 	mux.HandleFunc(prefix+"/version", m.handlePublicVersion)
