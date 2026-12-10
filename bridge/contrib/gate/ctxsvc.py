@@ -737,7 +737,7 @@ def _ce_scores(q, docs):
         todo = [d for d in dict.fromkeys(docs) if (q, d) not in _ce_memo]
     if todo:
         wait = min(CE_WAIT, _rerank_wait())
-        if wait < 0.05:
+        if wait < 0.05 or getattr(_deadline, "ce_dead", False):
             return None
         try:
             req = urllib.request.Request(CE_URL, json.dumps({"q": q, "docs": todo}, ensure_ascii=False).encode(),
@@ -745,6 +745,11 @@ def _ce_scores(q, docs):
             with urllib.request.urlopen(req, timeout=wait) as r:
                 sc = json.loads(r.read())["s"]
         except Exception:
+            # 本轮精排超时（或没起）过一次，这一线程本轮后面的精排都不再问，照关键词顺序（#2662）：
+            # 12-10 量 60 轮，首次超时后同一线程还有 108 次精排调用，只有 10 次（9%）真答了，每次答也要约 0.95 秒。
+            # 只在 context() 的轮里记（_deadline.at 有值）；context() 和搜索线程开头、收尾清零，离线回放不受影响。
+            if getattr(_deadline, "at", None) is not None:
+                _deadline.ce_dead = True
             return None
         if len(sc) != len(todo):
             return None
@@ -863,7 +868,8 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
     chunk = RERANK_CHUNK
-    if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的几行（#2449）
+    # 开了精排：4B 只判精排分最高的几行（#2449）。只有主库按话搜（传 judge）问精排；经验、定案（不传 judge）不问，照原顺序判 enough 行（#2662）
+    if judge and need and CE_URL and RERANK_URL:
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
             hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
@@ -980,7 +986,11 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         return _with_head(heads.get((h[0], h[1]), ""), h[2])
 
     _step("found", hits, root)
-    hits = ce_sort(q, hits, ctx_line)
+    # 精排一轮只问主库一次（判相关用同一批分，_ce_memo 共用）；角色库、经验、定案不问，走关键词顺序 + 4B（#2662：
+    # 12-10 241 题逐块关，这三块各关一块对话都还是 40/51、全套 176–178，命中不降；一轮少问 2–3 次精排，不再和主库抢 9931 的锁）
+    main = _same(root, WIKI)
+    if main:
+        hits = ce_sort(q, hits, ctx_line)
     _step("ce", hits, root)
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
@@ -998,9 +1008,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
             if any(h[0] == rel and (search.lead_age(h[2]) or 0) > search.GRACE for h in hits):
                 ensure.add((idx.lines[i][0], idx.lines[i][1]))
         if ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
-            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE, ensure)
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0, ensure)
         else:
-            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE)
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0)
         _step("kept", hits, root)
     rep_of = {rel: (idx.lines[i][0], idx.lines[i][1]) for rel, i in fresh.items()}
     if rep_of:  # 每页的新结果行换到这页第一次出现的位置（不改候选、不改页序，只换页内第一行）
@@ -1332,6 +1342,7 @@ def context(req):
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
     _deadline.cold = None  # 这轮哪路模型没加载好（_context 里 models_ready 填）
+    _deadline.ce_dead = False  # 这轮精排超时过没有（_ce_scores 置，置了本线程本轮后面不再问精排，#2662）
     try:
         return _context(req)
     finally:
@@ -1339,6 +1350,7 @@ def context(req):
         _deadline.rr_ok = False
         _deadline.blocks = None
         _deadline.cold = None
+        _deadline.ce_dead = False
 
 
 BLOCK_LOG_MS = 50  # 耗时到这个数的块才记进 blk，不刷屏
@@ -1373,11 +1385,12 @@ def _search_start(fn):
 
     def run():
         _deadline.at, _deadline.rr_ok, _deadline.blocks, _deadline.cold = stop, False, blocks, cold
+        _deadline.ce_dead = False  # 线程池的线程会复用：上一轮精排超时的标记不带进这一轮（#2662）
         t = time.time()
         try:
             return fn(), int((time.time() - t) * 1000)
         finally:
-            _deadline.at, _deadline.cold = None, None
+            _deadline.at, _deadline.cold, _deadline.ce_dead = None, None, False
     return _search_pool.submit(run)
 
 
