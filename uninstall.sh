@@ -141,7 +141,8 @@ main() {
   # global hooks in the user's own Claude Code (bothouse setup hooks --global; core/global_hooks.go)
   hooks=0
   if grep -q -- '--cc-global' "$CLAUDE_DIR/settings.json" 2>/dev/null || grep -q 'conest:hooks' "$CLAUDE_DIR/CLAUDE.md" 2>/dev/null ||
-     grep -q 'conest:agent long-task' "$CLAUDE_DIR/agents/long-task.md" 2>/dev/null || [ -e "$CLAUDE_DIR/.bothouse" ]; then
+     grep -q 'conest:agent long-task' "$CLAUDE_DIR/agents/long-task.md" 2>/dev/null || [ -e "$CLAUDE_DIR/.bothouse" ] ||
+     ls "$CLAUDE_DIR"/settings.json.bothouse-*.bak >/dev/null 2>&1; then
     hooks=1
   fi
   # DSH profiles that load bothouse's channel plugins (dsh/install.sh, core/management_plugins.go)
@@ -257,6 +258,8 @@ main() {
     fi
     strip_claude_hooks "$CLAUDE_DIR"
     rm -rf "$CLAUDE_DIR/.bothouse"
+    # the backups bothouse wrote before each change of settings.json (core/global_hooks.go), the switch-off included
+    for f in "$CLAUDE_DIR"/settings.json.bothouse-*.bak; do [ -f "$f" ] && rm -f "$f"; done
     say "$(m "removed bothouse hooks from" "已去掉 bothouse 的 hook：") $CLAUDE_DIR"
   fi
 
@@ -306,8 +309,9 @@ main() {
     if [ ! -d "$INSTALL_DIR" ] || [ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
       while IFS= read -r rc; do
         [ -n "$rc" ] || continue
-        grep -vxF -e "export PATH=\"$INSTALL_DIR:\$PATH\"" -e "fish_add_path -m $INSTALL_DIR" "$rc" >"$tmp/rc.new" && cat "$tmp/rc.new" >"$rc" &&
-          say "$(m "removed the PATH line from" "已去掉 PATH 那一行：") $rc"
+        # grep -v exits 1 when no line is left (the file held only our line): that is still a success
+        grep -vxF -e "export PATH=\"$INSTALL_DIR:\$PATH\"" -e "fish_add_path -m $INSTALL_DIR" "$rc" >"$tmp/rc.new"
+        if [ $? -le 1 ] && cat "$tmp/rc.new" >"$rc"; then say "$(m "removed the PATH line from" "已去掉 PATH 那一行：") $rc"; fi
       done <"$tmp/rc"
     else
       say "$(m "kept the PATH line: $INSTALL_DIR still holds other programs" "保留 PATH 那一行：$INSTALL_DIR 里还有别的程序")"

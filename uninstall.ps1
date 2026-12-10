@@ -105,7 +105,8 @@ function Uninstall-Bothouse {
   $hooks = ((Test-Path -LiteralPath $settingsJson) -and (Select-String -LiteralPath $settingsJson -SimpleMatch '--cc-global' -Quiet)) -or
     ((Test-Path -LiteralPath $claudeMd) -and (Select-String -LiteralPath $claudeMd -SimpleMatch 'conest:hooks' -Quiet)) -or
     ((Test-Path -LiteralPath $longTask) -and (Select-String -LiteralPath $longTask -SimpleMatch 'conest:agent long-task' -Quiet)) -or
-    (Test-Path -LiteralPath (Join-Path $claudeDir '.bothouse'))
+    (Test-Path -LiteralPath (Join-Path $claudeDir '.bothouse')) -or
+    [bool]@(Get-ChildItem -LiteralPath $claudeDir -Filter 'settings.json.bothouse-*.bak' -File -ErrorAction SilentlyContinue).Count
   $pluginNames = @('conest-collab', 'bothouse-dsh', '@deepseek-ai/dsh-experimental-client-ui-discord')
   $dshProfiles = @()
   foreach ($pj in @(Get-ChildItem -Path (Join-Path $dshHome 'profiles\*\package.json') -ErrorAction SilentlyContinue)) {
@@ -141,7 +142,7 @@ function Uninstall-Bothouse {
   if ($tasks.Count) { Write-Host '  Remove the scheduled task (background service):'; $tasks | ForEach-Object { Write-Host "    $_" } }
   if ($npmPkgs.Count) { Write-Host '  npm global packages:'; $npmPkgs | ForEach-Object { Write-Host "    npm uninstall -g $_" } }
   if ($rm.Count) { Write-Host '  Delete files and folders:'; $rm | ForEach-Object { Write-Host "    $_" } }
-  if ($hooks) { Write-Host "  Take bothouse's hooks out of $claudeDir (settings.json, CLAUDE.md, agents\long-task.md)" }
+  if ($hooks) { Write-Host "  Take bothouse's hooks out of $claudeDir (settings.json, CLAUDE.md, agents\long-task.md, settings.json.bothouse-*.bak)" }
   if ($dshProfiles.Count) { Write-Host '  Take the bothouse channel plugins out of these DSH profiles:'; $dshProfiles | ForEach-Object { Write-Host "    $_" } }
   if ($onPath) { Write-Host "  Remove $installDir from your user PATH (only if the folder is empty afterwards)" }
   Write-Host '  Kept: ~\wiki (your notes), your AI CLIs, DSH itself, npm/uv caches.'
@@ -189,6 +190,7 @@ function Uninstall-Bothouse {
     }
     if ((Test-Path -LiteralPath $longTask) -and (Select-String -LiteralPath $longTask -SimpleMatch 'conest:agent long-task' -Quiet)) { Remove-Item -LiteralPath $longTask -Force }
     Remove-Item -LiteralPath (Join-Path $claudeDir '.bothouse') -Recurse -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath $claudeDir -Filter 'settings.json.bothouse-*.bak' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     Write-Host "removed bothouse hooks from $claudeDir"
   }
 

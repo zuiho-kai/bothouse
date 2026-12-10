@@ -49,6 +49,8 @@ $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 if (@($userPath -split ';' | Where-Object { $_ -and ([Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $installDir) }).Count) { $bad.Add("user PATH still has $installDir") } else { Write-Host "gone: $installDir from user PATH" }
 $sj = Join-Path $HOME '.claude\settings.json'
 if ((Test-Path $sj) -and (Select-String -LiteralPath $sj -SimpleMatch '--cc-global' -Quiet)) { $bad.Add('Claude settings.json still has bothouse hooks') } else { Write-Host 'gone: bothouse hooks in .claude\settings.json' }
+$baks = @(Get-ChildItem (Join-Path $HOME '.claude') -Filter 'settings.json.bothouse-*.bak' -ErrorAction SilentlyContinue)
+if ($baks.Count) { $bad.Add("bothouse backups left in .claude: $($baks.Name -join ', ')") } else { Write-Host 'gone: settings.json.bothouse-*.bak' }
 $pj = Get-Content (Join-Path $HOME '.dsh\profiles\web\package.json') -Raw
 if ($pj -match 'conest-collab') { $bad.Add('DSH profile still loads conest-collab') } elseif ($pj -notmatch '"other"') { $bad.Add('DSH profile lost an unrelated dependency') } else { Write-Host 'gone: conest-collab from DSH profile web (other dependency kept)' }
 
