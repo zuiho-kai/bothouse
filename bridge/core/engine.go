@@ -288,6 +288,7 @@ type Engine struct {
 	coldFreshMinTokens int
 	coldFreshMaxTokens int
 	sealAhead          sealAheadState // minutes written before the context swap (seal_ahead.go)
+	preTurn            preTurnState   // messages held for the first prompt of a turn being prepared (preturn.go)
 	// ctxWindows: agent session ID -> context window its CLI reported (int), so the
 	// context-size check can stay under the CLI's own compaction point (see handoff.go).
 	ctxWindows sync.Map
@@ -1830,10 +1831,10 @@ func (e *Engine) dispatchMessage(p Platform, msg *Message, route messageRoute) {
 		}
 		content = e.buildSenderPrompt(withVoiceNote(content, msg.FromVoice && !msg.voiceMarked),
 			msg.UserID, msg.UserName, msg.Platform, msg.SessionKey, msg.ChannelKey)
-		if e.injectIntoRunningTurn(interactiveKey, content, msg.ReplyCtx, msg.Images, msg.Files) {
+		if r := e.injectOrHold(p, msg, interactiveKey, content, msg.Images, msg.Files); r != injectFailed {
 			noteCarried(e, interactiveKey, msg.MessageID)
 			e.noteCallerTurn(msg.SessionKey, msg.Platform, msg.UserID, msg.UserName, msg.ChannelKey, msg.FromBot, false, msg.inputTurn != nil, true)
-			e.insertNotice(p, msg.ReplyCtx, e.i18n.T(MsgLocalGateInserted))
+			e.insertNotice(p, msg.ReplyCtx, e.insertReceipt(r, e.i18n.T(MsgLocalGateInserted)))
 			return
 		}
 	}
