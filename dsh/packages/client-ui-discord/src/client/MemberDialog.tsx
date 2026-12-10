@@ -149,6 +149,16 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
     }).catch(() => { /* the built-in avatars still work */ })
     return () => { live = false }
   }, [listUploadedAvatars, member === undefined])
+  // #3060: once the library is in, show which entry the member's saved persona came from (as-is or renamed to the member).
+  const matchedPersona = useRef(false)
+  useEffect(() => {
+    if (matchedPersona.current || personas.length === 0) return
+    matchedPersona.current = true
+    const saved = (member?.persona ?? '').trim()
+    if (!saved) return
+    const hit = personas.find(p => p.text.trim() === saved || renamePersonaIdentity(p.text, p.name, member?.name ?? '').trim() === saved)
+    if (hit) setPersonaSlug(hit.slug)
+  }, [personas, member?.persona, member?.name])
 
   // One read of the host's model catalog per dialog opening.
   useEffect(() => {
@@ -269,7 +279,8 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           setPersonaSlug(e.target.value)
           const p = personas.find(p => p.slug === e.target.value)
           setPersona(p ? (keepName ? renamePersonaIdentity(p.text, p.name, name) : p.text) : '')
-          if (p) { setAvatar(p.avatar || ''); if (!keepName) { setName(p.name); setNameCustomized(true) } }
+          // #3061: the avatar is the member's own choice; picking a persona leaves it alone.
+          if (p && !keepName) { setName(p.name); setNameCustomized(true) }
         }}><option value="">{t('memberPersonaNone')}</option>{personas.map(p => <option key={p.slug} value={p.slug}>{p.name}</option>)}</select>
         <label className={css.field}><span>{t('memberPersona')}</span><textarea className={css.fieldInput} rows={4} value={persona} maxLength={4000} onChange={e => setPersona(e.target.value)} /></label>
         </details>
