@@ -39,6 +39,26 @@ irm https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.ps1 | iex
 
 它会校验下载的包，并把安装目录加进你的用户 PATH；当前窗口立刻能用，新开的窗口也能用。
 
+#### 卸载（想彻底重装也用它）
+
+一条命令卸干净，不管当初是拖 dmg、下 exe、用上面的脚本还是 npm 装的。它先列出要删的东西，你确认一次才删；卸完再装就是全新用户，向导从第一屏开始。
+
+macOS / Linux：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/uninstall.sh | sh
+```
+
+Windows（PowerShell）：
+
+```powershell
+irm https://raw.githubusercontent.com/zuiho-kai/bothouse/main/uninstall.ps1 | iex
+```
+
+会删：程序（`Bothouse.app`、`~/.local/bin/bothouse`、Windows 的 `bothouse.exe` 和 `BothouseWindow.exe`、更新留下的旧副本、npm 全局包）、后台服务（`bothouse daemon install` 装的 launchd / systemd / 计划任务）、正在跑的 bothouse 进程、数据和设置（`~/.bothouse`、旧名 `~/.cc-connect`、频道页数据 `~/.conest-collab`、窗口缓存、桌宠数据）、bothouse 写进别的工具的东西（`~/.claude` 里的全局 hook、`bothouse-*` 技能、DSH profile 里的频道插件），以及安装脚本加的 PATH（那个目录里没有别的程序时才去掉）。聊天记录、角色、记忆都在这些目录里，删了不能恢复。
+
+不删：`~/wiki`（你的笔记）、你装的 AI 命令行工具（claude、codex……）、DSH 本身、npm/uv 缓存。不想被问：macOS / Linux 在 `sh` 后加 ` -s -- --yes`；Windows 先执行 `$env:BOTHOUSE_UNINSTALL_YES=1`。数据目录或安装目录改过的，带上装的时候用的 `BOTHOUSE_DATA_DIR`、`INSTALL_DIR`。
+
 ### 2. 选平台
 
 运行 `bothouse`，第一次会自动在浏览器打开安装向导（打不开就把带口令的链接打印出来，复制到浏览器）。第一页「你想在哪儿用」选一个，后面只出现这个平台的步骤：
