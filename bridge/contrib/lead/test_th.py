@@ -42,6 +42,12 @@ class ThTest(unittest.TestCase):
         f = self.root / "board" / "board.jsonl"
         return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines() if l.strip()] if f.exists() else []
 
+    def test_no_without_conclusion_refused(self):
+        r = self.th("no", "1", "第 2 条没过")
+        self.assertNotEqual(r.returncode, 0)
+        for part in ("现在能定什么", "还缺什么", "下一棒是谁"):
+            self.assertIn(part, r.stderr)
+
     def test_give_refuses_a_task_file_without_acceptance(self):
         p = self.root / "t.md"
         p.write_text("## 用户原话\n改分页\n", encoding="utf-8")

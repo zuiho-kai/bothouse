@@ -214,7 +214,7 @@ func (e *Engine) selfPauseFallback(key string, id int, why, text string) {
 	if !strings.Contains(chat, ":") {
 		chat = plat + ":" + chat
 	}
-	if out, err := e.runLeadScript(chat, "board", "pause", strconv.Itoa(id), "工作区自己停手："+why); err != nil {
+	if out, err := e.runLeadScript(chat, "board", "pause", strconv.Itoa(id), "工作区自己停手："+pauseConclusionLine(why)); err != nil {
 		slog.Warn("workspace self-pause: board pause failed", "board_item", id, "error", err, "output", strings.TrimSpace(string(out)))
 	}
 }
