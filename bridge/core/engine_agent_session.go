@@ -271,6 +271,14 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 		e.interactiveMu.Unlock()
 		return
 	}
+	if agentHasQueuedInput(state.agentSession) {
+		// #2687: an injected message the turn did not take is answered by the next CLI
+		// turn; the unsolicited reader relays it and schedules this close again after it.
+		state.mu.Unlock()
+		e.interactiveMu.Unlock()
+		slog.Info("turn ended: agent still has a queued message to answer, process kept", "session_key", sessionKey, "timeout", timeout)
+		return
+	}
 	if timeout <= 0 {
 		if agentHasBackgroundWork(state.agentSession) {
 			state.mu.Unlock()
