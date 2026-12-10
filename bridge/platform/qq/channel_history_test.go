@@ -373,6 +373,107 @@ func TestMessageOrderer_NonMonotonicIDs(t *testing.T) {
 	}
 }
 
+func TestChannelHistory_ScanningBeforeIDSameSecondAcrossPages(t *testing.T) {
+	f := newFakeOneBot(t)
+	sameSec := time.Now().Add(-2 * time.Minute).Unix()
+	var msgs []map[string]any
+	// 25 messages: 1..15 on older page (short page if sliced), 6..25 on newest page.
+	// Put beforeID (index 4, id=9005) on the older page in the same second as page 1's oldest item.
+	for i := 1; i <= 25; i++ {
+		ts := sameSec
+		if i <= 2 {
+			ts = sameSec - 10
+		} else if i >= 12 {
+			ts = sameSec + 10
+		}
+		msgs = append(msgs, map[string]any{
+			"message_type": "group",
+			"group_id":     float64(7006),
+			"user_id":      float64(2001),
+			"message_id":   float64(9000 + i),
+			"message_seq":  float64(6000 + i),
+			"real_seq":     float64(i),
+			"time":         float64(ts),
+			"sender":       map[string]any{"user_id": float64(2001), "nickname": "alice"},
+			"message":      []any{textSegment("m")},
+		})
+	}
+	paged := newFakePagedHistory(msgs)
+	f.handlers["get_group_msg_history"] = paged.respond
+
+	p, _ := startTestPlatform(t, f)
+	// Seed msgOrder for beforeID (9005) without message_seq so scanning fallback runs,
+	// and with page 1's oldest item (index 5, id=9006) sharing the same second.
+	p.msgOrder.put("9005", sameSec, 5, 0, true)
+	p.msgOrder.markProbed("9005")
+
+	got, err := p.ChannelHistory("7006", "9005", 10)
+	if err != nil {
+		t.Fatalf("ChannelHistory scanning same-second across pages: %v", err)
+	}
+	// Only messages 9001..9004 (indices 0..3) are strictly before 9005.
+	if len(got) != 4 || got[0].ID != "9001" || got[3].ID != "9004" {
+		t.Fatalf("got %d msgs [%v], want 9001..9004", len(got), got)
+	}
+	// Short page (6 items on page 2) must stop without a redundant 3rd request.
+	if reqs := paged.requests(); len(reqs) != 2 {
+		t.Fatalf("history requests = %d, want 2 (no extra call after short page)", len(reqs))
+	}
+}
+
+func TestMessageOrderer_GetMsgAndMissCache(t *testing.T) {
+	f := newFakeOneBot(t)
+	now := time.Now().Unix()
+	var getMsgCalls atomic.Int32
+	f.handlers["get_msg"] = func(params map[string]any) map[string]any {
+		getMsgCalls.Add(1)
+		switch jsonInt64(params, "message_id") {
+		case 8101:
+			return map[string]any{
+				"message_id":  float64(8101),
+				"message_seq": float64(301),
+				"real_seq":    float64(1),
+				"time":        float64(now - 100),
+			}
+		case 8102:
+			return map[string]any{
+				"message_id":  float64(8102),
+				"message_seq": float64(302),
+				"real_seq":    float64(2),
+				"time":        float64(now - 50),
+			}
+		default:
+			return nil
+		}
+	}
+
+	p, _ := startTestPlatform(t, f)
+	if !p.MessageAfter("8102", "8101") {
+		t.Fatal("MessageAfter(8102, 8101) via get_msg = false, want true")
+	}
+	if calls := getMsgCalls.Load(); calls != 2 {
+		t.Fatalf("get_msg calls = %d, want 2", calls)
+	}
+	// Second comparison must hit cache (0 additional get_msg calls).
+	if p.MessageAfter("8101", "8102") {
+		t.Fatal("MessageAfter(8101, 8102) = true, want false")
+	}
+	if calls := getMsgCalls.Load(); calls != 2 {
+		t.Fatalf("get_msg calls after cache hit = %d, want 2", calls)
+	}
+
+	// Missing ID should hit get_msg once and then hit negative cache within msgOrderMissTTL.
+	if !p.MessageAfter("8102", "8999") {
+		t.Fatal("known message should be after missing message")
+	}
+	if !p.MessageAfter("8101", "8999") {
+		t.Fatal("known message should still be after cached missing message")
+	}
+	if calls := getMsgCalls.Load(); calls != 3 {
+		t.Fatalf("get_msg calls with miss cache = %d, want 3 (1 miss probe)", calls)
+	}
+}
+
 func TestQQEngineBackfill_AndAPIHistory(t *testing.T) {
 	f := newFakeOneBot(t)
 	var sentID atomic.Int64

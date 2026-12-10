@@ -31,6 +31,7 @@ type msgOrderEntry struct {
 	realSeq int64
 	seq     int64
 	order   int64
+	probed  bool
 }
 
 type msgOrderCache struct {
@@ -78,6 +79,18 @@ func (c *msgOrderCache) markMiss(id string, now time.Time) {
 		c.misses = make(map[string]time.Time)
 	}
 	c.misses[id] = now
+}
+
+func (c *msgOrderCache) markProbed(id string) {
+	if id == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e, ok := c.entries[id]; ok {
+		e.probed = true
+		c.entries[id] = e
+	}
 }
 
 func (c *msgOrderCache) put(id string, ts, realSeq, seq int64, assignOrder bool) {
@@ -159,14 +172,26 @@ func (p *Platform) resolveMessageOrder(id string) (msgOrderEntry, bool) {
 	if id == "" {
 		return msgOrderEntry{}, false
 	}
-	if e, ok := p.msgOrder.get(id); ok && (e.time > 0 || e.realSeq > 0 || e.seq != 0 || e.order > 0) {
-		return e, true
+	cached, hasCached := p.msgOrder.get(id)
+	if hasCached && (cached.probed || (cached.seq != 0 && (cached.time > 0 || cached.realSeq > 0))) {
+		return cached, true
 	}
-	if p.msgOrder.recentMiss(id, p.clock()) {
+	if !hasCached && p.msgOrder.recentMiss(id, p.clock()) {
+		return msgOrderEntry{}, false
+	}
+	fallbackCached := func() (msgOrderEntry, bool) {
+		if hasCached && (cached.time > 0 || cached.realSeq > 0 || cached.seq != 0 || cached.order > 0) {
+			p.msgOrder.markProbed(id)
+			e, ok := p.msgOrder.get(id)
+			return e, ok
+		}
 		return msgOrderEntry{}, false
 	}
 	mid, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || mid == 0 {
+		if e, ok := fallbackCached(); ok {
+			return e, true
+		}
 		p.msgOrder.markMiss(id, p.clock())
 		return msgOrderEntry{}, false
 	}
@@ -174,12 +199,15 @@ func (p *Platform) resolveMessageOrder(id string) (msgOrderEntry, bool) {
 	connected := p.conn != nil
 	p.mu.Unlock()
 	if !connected {
-		return msgOrderEntry{}, false
+		return fallbackCached()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), msgOrderGetTimeout)
 	defer cancel()
 	result, err := p.callAPIContext(ctx, "get_msg", map[string]any{"message_id": mid})
 	if err != nil || result == nil {
+		if e, ok := fallbackCached(); ok {
+			return e, true
+		}
 		p.msgOrder.markMiss(id, p.clock())
 		return msgOrderEntry{}, false
 	}
@@ -187,10 +215,14 @@ func (p *Platform) resolveMessageOrder(id string) (msgOrderEntry, bool) {
 	realSeq := jsonInt64(result, "real_seq")
 	seq := historySeq(result)
 	if ts == 0 && realSeq == 0 && seq == 0 {
+		if e, ok := fallbackCached(); ok {
+			return e, true
+		}
 		p.msgOrder.markMiss(id, p.clock())
 		return msgOrderEntry{}, false
 	}
 	p.msgOrder.put(id, ts, realSeq, seq, false)
+	p.msgOrder.markProbed(id)
 	e, ok := p.msgOrder.get(id)
 	return e, ok
 }
@@ -244,7 +276,7 @@ func (p *Platform) ChannelHistory(channelID, beforeID string, limit int) ([]core
 
 	usedAction := action
 	items, err := p.fetchHistoryItems(action, idField, targetID, beforeID, limit)
-	if allowFallback && (err != nil || (len(items) == 0 && beforeID == "" && !p.probeGroupExists(targetID))) {
+	if allowFallback && (err != nil || (len(items) == 0 && !p.probeGroupExists(targetID))) {
 		if fItems, fErr := p.fetchHistoryItems("get_friend_msg_history", "user_id", targetID, beforeID, limit); fErr == nil {
 			items, err, usedAction = fItems, nil, "get_friend_msg_history"
 		}
@@ -398,11 +430,12 @@ func (p *Platform) fetchHistoryPaged(action, idField, targetID, beforeID string,
 func (p *Platform) fetchHistoryScanningBefore(action, idField, targetID, beforeID string, limit int) ([]map[string]any, error) {
 	beforeMeta, hasBeforeMeta := p.resolveMessageOrder(beforeID)
 	var (
-		fetched     [][]map[string]any
-		seenID      = map[string]struct{}{beforeID: {}}
-		usedAnchor  = make(map[int64]struct{})
-		foundBefore bool
-		total       int
+		fetched          [][]map[string]any
+		seenID           = map[string]struct{}{beforeID: {}}
+		usedAnchor       = make(map[int64]struct{})
+		foundExact       bool
+		passedBeforeTime bool
+		total            int
 	)
 	anchor, reverse := int64(0), false
 	for page := 1; page <= historyMaxPages && total < limit; page++ {
@@ -410,38 +443,34 @@ func (p *Platform) fetchHistoryScanningBefore(action, idField, targetID, beforeI
 		if err != nil {
 			return nil, fmt.Errorf("qq: channel history (%s): %w", action, err)
 		}
-		if len(items) == 0 {
+		rawLen := len(items)
+		if rawLen == 0 {
 			break
 		}
 		nextAnchor := historySeq(items[0])
-		if !foundBefore {
+		filtered := items
+		if !foundExact {
 			if idx := indexOfHistoryID(items, beforeID); idx >= 0 {
-				foundBefore = true
-				items = items[:idx]
+				foundExact = true
+				filtered = items[:idx]
 			} else if hasBeforeMeta && beforeMeta.time > 0 && historyTime(items[0]) <= beforeMeta.time {
-				foundBefore = true
-				items = sliceBeforeItem(items, beforeID, beforeMeta)
+				// Keep scanning subsequent pages for exact beforeID even after crossing
+				// its second boundary, so same-second messages on older pages are still
+				// sliced accurately.
+				passedBeforeTime = true
+				filtered = sliceBeforeItem(items, beforeID, beforeMeta)
 			} else {
-				if len(items) < historyPageSize || nextAnchor == 0 {
-					break
-				}
-				if _, again := usedAnchor[nextAnchor]; again {
-					break
-				}
-				usedAnchor[nextAnchor] = struct{}{}
-				anchor, reverse = nextAnchor, true
-				continue
+				filtered = nil
 			}
 		}
-		kept := keepUnseen(seenID, items)
-		if len(kept) > 0 {
-			fetched = append(fetched, kept)
-			total += len(kept)
+		if len(filtered) > 0 {
+			kept := keepUnseen(seenID, filtered)
+			if len(kept) > 0 {
+				fetched = append(fetched, kept)
+				total += len(kept)
+			}
 		}
-		if len(items) < historyPageSize && !foundBefore {
-			break
-		}
-		if nextAnchor == 0 {
+		if rawLen < historyPageSize || nextAnchor == 0 {
 			break
 		}
 		if _, again := usedAnchor[nextAnchor]; again {
@@ -450,7 +479,7 @@ func (p *Platform) fetchHistoryScanningBefore(action, idField, targetID, beforeI
 		usedAnchor[nextAnchor] = struct{}{}
 		anchor, reverse = nextAnchor, true
 	}
-	if !foundBefore {
+	if !foundExact && !passedBeforeTime {
 		return nil, fmt.Errorf("qq: channel history: message %s not found", beforeID)
 	}
 	return flattenOldestFirst(fetched, limit), nil
