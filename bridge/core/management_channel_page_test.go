@@ -2,8 +2,10 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -48,7 +50,7 @@ func TestChannelPageOfferedToOldUsers(t *testing.T) {
 
 	old := &ManagementServer{wizardStore: snapshotStore{projects: []string{"discord-bot"}}}
 	got := getChannelPageOffer(t, old)
-	if !got["offered"] || got["fresh"] || got["first_run"] || !got["notice"] {
+	if !got["offered"] || got["fresh"] || got["first_run"] || !got["notice"] || got["running"] {
 		t.Fatalf("old user: %v", got)
 	}
 
@@ -59,6 +61,12 @@ func TestChannelPageOfferedToOldUsers(t *testing.T) {
 	}
 	if got := getChannelPageOffer(t, old); !got["offered"] || got["notice"] {
 		t.Fatalf("after dismiss: %v", got)
+	}
+
+	// #2703: a page that runs says so, and the desktop window shows it instead of its start button
+	writeTestFile(t, channelPagePath(channelPageState), fmt.Sprintf(`{"pid":%d,"port":9830,"url":"http://127.0.0.1:9830/collab"}`, os.Getpid()))
+	if got := getChannelPageOffer(t, old); !got["running"] {
+		t.Fatalf("page running: %v", got)
 	}
 
 	markChannelPage() // a user who already uses the page gets no notice either

@@ -19,7 +19,8 @@ const channelPageNoticeOff = "standalone.notice-off"
 // GET: offered = DSH does not serve the channels, so the wizard offers the page (a machine with roles too:
 // an old user sees it, not preselected); fresh = no role is configured yet, so it comes preselected;
 // first_run = fresh, offered and not picked yet, so the desktop window shows the wizard instead of the channels;
-// notice = offered to a machine with roles that never used the page and did not close the 新功能 notice.
+// notice = offered to a machine with roles that never used the page and did not close the 新功能 notice;
+// running = the channels are served now (channelsServed).
 // POST starts the page and returns its address; POST {"dismiss":true} closes the notice for good.
 func (m *ManagementServer) handleSetupChannelPage(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -31,6 +32,9 @@ func (m *ManagementServer) handleSetupChannelPage(w http.ResponseWriter, r *http
 			"offered": offered, "fresh": fresh,
 			"first_run": offered && fresh && !wanted,
 			"notice":    offered && !fresh && !wanted && !channelPageNoticeClosed(),
+			// #2703: something serves the channels now (dsh web or the page); without it the desktop window
+			// shows its start button instead of the proxy's 「DSH 没有在运行」 text.
+			"running": channelsServed(),
 		})
 	case http.MethodPost:
 		var body struct {
@@ -61,6 +65,15 @@ func (m *ManagementServer) handleSetupChannelPage(w http.ResponseWriter, r *http
 	default:
 		mgmtError(w, http.StatusMethodNotAllowed, "GET or POST only")
 	}
+}
+
+// channelsServed: the /dsh mount has something to show, a dsh web or the standalone page (handleDSHProxy).
+func channelsServed() bool {
+	if _, _, err := runningDSHWeb(); err == nil {
+		return true
+	}
+	p, ok := recordedChannelPage()
+	return ok && processAlive(p.PID)
 }
 
 func (m *ManagementServer) noRolesYet() bool {
