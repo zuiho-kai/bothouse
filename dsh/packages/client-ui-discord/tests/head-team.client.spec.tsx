@@ -7,7 +7,7 @@ import { HEAD_TEAM_MAX, headTeam } from '../src/client/HeadTeam.tsx'
 import type { ChannelMember, ChannelSnapshot, ChannelTask } from '../src/client/channel-source.ts'
 import { zh } from '../src/client/locales.ts'
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear() })
 
 const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
   .reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key]))

@@ -9,7 +9,10 @@ import { zh } from '../src/client/locales.ts'
 import { MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import css from '../src/client/ChannelsPage.module.css'
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); localStorage.clear() })
+// #3083: row hover actions are gone; edit/remove live on the member card opened by picking the row.
+const pickMember = (name: string): void => { fireEvent.click(screen.getByTitle(zh.mentionPick.replace('{name}', name))) }
+const openMemberDialog = (name: string): void => { pickMember(name); fireEvent.click(screen.getByRole('button', { name: zh.memberActionPersona })) }
 
 const ready: ChannelSnapshot = {
   phase: 'ready', error: undefined,
@@ -929,7 +932,7 @@ describe('channels page', () => {
       { provider: 'broken', name: 'Broken', models: [], error: 'no key' },
     ])
     render(<ChannelsPage {...p} />)
-    fireEvent.click(screen.getAllByRole('button', { name: zh.editMember })[0])
+    openMemberDialog('鲸鱼娘')
     const dialog = await screen.findByRole('dialog')
     await act(async () => {})
     fireEvent.change(screen.getByLabelText(zh.memberName), { target: { value: 'Coder' } })
@@ -953,14 +956,19 @@ describe('channels page', () => {
     }
     const p = props(state)
     render(<ChannelsPage {...p} />)
-    expect(screen.getAllByRole('button', { name: zh.editMember })).toHaveLength(1)
-    expect(screen.getByText('relay/m1')).toBeTruthy()
+    // #3083: no hover toolbar on the rows any more.
+    expect(screen.queryByRole('button', { name: zh.editMember })).toBeNull()
+    expect(screen.queryByRole('button', { name: zh.quotaOpen })).toBeNull()
+    expect(screen.getAllByText('relay/m1').length).toBeGreaterThan(0)
     expect(screen.getByText(zh.defaultModel)).toBeTruthy()
+    pickMember('DeepSeek')
+    expect(screen.queryByRole('button', { name: zh.removeMember })).toBeNull()
+    pickMember('Coder')
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.removeMember })) })
     expect(p.removeMember).toHaveBeenCalledExactlyOnceWith('coder')
     confirm.mockRestore()
-    fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+    fireEvent.click(screen.getByRole('button', { name: zh.memberActionPersona }))
     expect((screen.getByLabelText(zh.memberPersona) as HTMLTextAreaElement).value).toBe('写代码')
   })
 
@@ -989,7 +997,7 @@ describe('channels page', () => {
     const p = props(state)
     ;(p as unknown as { listClis: unknown }).listClis = vi.fn(async () => [{ cli: 'claude', path: '/bin/claude' }])
     render(<ChannelsPage {...p} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+    openMemberDialog('CC')
     const dialog = await screen.findByRole('dialog')
     await act(async () => {})
     expect(dialog.querySelector('[role="radio"][title="dragon"]')?.getAttribute('aria-checked')).toBe('true')
@@ -1006,7 +1014,7 @@ describe('channels page', () => {
     const p = props(state)
     ;(p as unknown as { listClis: unknown }).listClis = vi.fn(async () => [{ cli: 'claude', path: '/bin/claude' }])
     render(<ChannelsPage {...p} />)
-    fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+    openMemberDialog('CC')
     const dialog = await screen.findByRole('dialog')
     await act(async () => {})
     const select = screen.getByRole('combobox', { name: zh.memberPermission }) as HTMLSelectElement
