@@ -245,9 +245,12 @@ def user_addressed(req, bot):
 
 
 def addressed(req, bot):
-    """这条在叫她：被 @、真人私聊、开头点名她、回复她的消息（只看缓存键那一条，同 _key_part）。不用模型。"""
-    p = _key_part(req)
-    return bool((req.get("private") and not req.get("from_bot")) or user_addressed(p, bot))
+    """这条在叫她：被 @、真人私聊、开头点名她、回复她的消息。不用模型。
+    @ 看整条连发（bridge 把任一子条的 @ 合并进顶层 mentioned）；点名/回复看缓存键那一条（同 _key_part），
+    前面某条明确叫了她的也算（_called_in_burst），不因最后一条变了就丢掉。"""
+    if req.get("mentioned") or (req.get("private") and not req.get("from_bot")):
+        return True
+    return bool(user_addressed(_key_part(req), bot) or _called_in_burst(req, bot))
 
 
 def error_fallback(req, bot):
