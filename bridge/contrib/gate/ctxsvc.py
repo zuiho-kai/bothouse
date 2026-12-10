@@ -737,7 +737,7 @@ def _ce_scores(q, docs):
         todo = [d for d in dict.fromkeys(docs) if (q, d) not in _ce_memo]
     if todo:
         wait = min(CE_WAIT, _rerank_wait())
-        if wait < 0.05:
+        if wait < 0.05 or getattr(_deadline, "ce_dead", False):
             return None
         try:
             req = urllib.request.Request(CE_URL, json.dumps({"q": q, "docs": todo}, ensure_ascii=False).encode(),
@@ -745,6 +745,11 @@ def _ce_scores(q, docs):
             with urllib.request.urlopen(req, timeout=wait) as r:
                 sc = json.loads(r.read())["s"]
         except Exception:
+            # 本轮精排超时（或没起）过一次，这一线程本轮后面的精排都不再问，照关键词顺序（#2662）：
+            # 12-10 量 60 轮，首次超时后同一线程还有 108 次精排调用，只有 10 次（9%）真答了，每次答也要约 0.95 秒。
+            # 只在 context() 的轮里记（_deadline.at 有值）；context() 和搜索线程开头、收尾清零，离线回放不受影响。
+            if getattr(_deadline, "at", None) is not None:
+                _deadline.ce_dead = True
             return None
         if len(sc) != len(todo):
             return None
@@ -1332,6 +1337,7 @@ def context(req):
     _deadline.rr_ok = False  # 这一轮重排答过没有（weak_lines 预算用完时据此决定没判的行怎么算）
     _deadline.blocks = {}  # 这轮各块耗时（毫秒），记进 push.jsonl 的 blk，查哪块拖慢（#2255）
     _deadline.cold = None  # 这轮哪路模型没加载好（_context 里 models_ready 填）
+    _deadline.ce_dead = False  # 这轮精排超时过没有（_ce_scores 置，置了本线程本轮后面不再问精排，#2662）
     try:
         return _context(req)
     finally:
@@ -1339,6 +1345,7 @@ def context(req):
         _deadline.rr_ok = False
         _deadline.blocks = None
         _deadline.cold = None
+        _deadline.ce_dead = False
 
 
 BLOCK_LOG_MS = 50  # 耗时到这个数的块才记进 blk，不刷屏
@@ -1373,11 +1380,12 @@ def _search_start(fn):
 
     def run():
         _deadline.at, _deadline.rr_ok, _deadline.blocks, _deadline.cold = stop, False, blocks, cold
+        _deadline.ce_dead = False  # 线程池的线程会复用：上一轮精排超时的标记不带进这一轮（#2662）
         t = time.time()
         try:
             return fn(), int((time.time() - t) * 1000)
         finally:
-            _deadline.at, _deadline.cold = None, None
+            _deadline.at, _deadline.cold, _deadline.ce_dead = None, None, False
     return _search_pool.submit(run)
 
 
