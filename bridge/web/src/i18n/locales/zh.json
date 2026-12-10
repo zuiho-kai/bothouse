@@ -931,6 +931,14 @@
     "privacy": "Key 只发给本机的 bothouse，AI 只会收到「已保存」。",
     "gone": "这个请求已经结束了（已保存、取消或超时）。",
     "saved": "已保存，角色「{{role}}」下次对话就用新 Key。",
-    "cancelled": "已取消，配置没改。"
+    "cancelled": "已取消，配置没改。",
+    "secretTitle": "需要一个敏感信息",
+    "secretFrom": "角色「{{role}}」请你填。",
+    "secretFromAI": "AI 请你填。",
+    "secretStore": "本机密钥库，名字 {{name}}",
+    "secretEnv": "角色「{{role}}」的环境变量 {{env}}",
+    "secretLabel": "值",
+    "secretPrivacy": "只发给本机的 bothouse，存在本机。AI 和聊天只看到名字，看不到值。",
+    "secretSaved": "已保存为 {{name}}。"
   }
 }

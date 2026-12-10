@@ -926,6 +926,7 @@ func runMain() {
 		mgmtSrv.SetSaveProviderRefs(config.SaveProviderRefs)
 		mgmtSrv.SetSaveProviderAPIKey(config.SaveProviderAPIKey)
 		mgmtSrv.SetSaveAgentEnv(config.SaveAgentEnv)
+		mgmtSrv.SetSecretDataDir(cfg.DataDir)
 		mgmtSrv.SetKeyRequestOpener(keyRequestOpener(cfg.Management.Host, port, cfg.Management.Token))
 		mgmtSrv.SetConfigFilePath(configPath)
 		wireGlobalSettings(mgmtSrv)
@@ -1953,6 +1954,12 @@ Commands:
     list             List providers (--project)
     remove           Remove a provider (--project, --name)
     import           Import providers from cc-switch
+    ask-key          Ask the user for a role's API key in a popup (never printed)
+
+  secret             Sensitive values the AI uses by name, never sees
+    ask              Ask the user for a password/token/app secret in a popup (--name, --desc, --env)
+    list             List secret names (no values)
+    run              Run a command with a secret in $BH_SECRET, output masked
 
   feishu             Setup Feishu/Lark bot credentials
     setup            Smart setup (QR create or bind when --app is provided)
