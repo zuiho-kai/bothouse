@@ -1765,6 +1765,17 @@ func SaveActiveProvider(projectName, providerName string) error {
 // global [[providers]] if the provider is referenced via provider_refs.
 // Uses surgical text editing to preserve comments and unknown fields.
 func SaveProviderModel(projectName, providerName, model string) error {
+	return saveProviderField(projectName, providerName, "model", model)
+}
+
+// SaveProviderAPIKey writes the api_key of one of a project's providers (inline, or the global
+// [[providers]] entry it references), the same way SaveProviderModel writes its model. It is what
+// "bothouse provider ask-key" saves once the user typed the key in the desktop window (#key-prompt).
+func SaveProviderAPIKey(projectName, providerName, apiKey string) error {
+	return saveProviderField(projectName, providerName, "api_key", apiKey)
+}
+
+func saveProviderField(projectName, providerName, key, value string) error {
 	configMu.Lock()
 	defer configMu.Unlock()
 	if ConfigPath == "" {
@@ -1802,7 +1813,7 @@ func SaveProviderModel(projectName, providerName, model string) error {
 		if prov.Name == providerName {
 			if j < len(projSpan.agentProviders) {
 				ps := projSpan.agentProviders[j]
-				lines = upsertTomlStringKey(lines, ps.start+1, ps.end, "model", model)
+				lines = upsertTomlStringKey(lines, ps.start+1, ps.end, key, value)
 				return writeRawConfig(joinConfigLines(lines, hadTrailing))
 			}
 			break
@@ -1811,7 +1822,7 @@ func SaveProviderModel(projectName, providerName, model string) error {
 
 	for _, ref := range cfg.Projects[projectIdx].Agent.ProviderRefs {
 		if ref == providerName {
-			return patchGlobalProviderField(lines, hadTrailing, cfg, providerName, "model", model)
+			return patchGlobalProviderField(lines, hadTrailing, cfg, providerName, key, value)
 		}
 	}
 	return fmt.Errorf("provider %q not found in project %q", providerName, projectName)
