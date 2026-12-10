@@ -12,7 +12,7 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _killguard import guarded_kill  # noqa: E402  #2740
+from _killguard import KillRefused, guarded_kill  # noqa: E402  #2740
 
 HERE = Path(__file__).resolve().parent
 
@@ -39,6 +39,8 @@ class BgrunTest(unittest.TestCase):
                 guarded_kill(pgid, signal.SIGKILL, group=True)
             except ProcessLookupError:
                 pass
+            except KillRefused:
+                pass  # a test wrote its own pid as a fake live run: not ours to reclaim
 
     def run_cli(self, *command):
         return subprocess.run([str(HERE / "bgrun"), "probe", "10", *command],
