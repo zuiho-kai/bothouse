@@ -459,13 +459,14 @@ def in_panel_channel_url(raw):
         data = json.loads(raw)
     except ValueError:
         return raw
-    if not isinstance(data, dict) or not data.get("url"):
+    inner = data.get("data") if isinstance(data, dict) else None  # management API: {"ok": true, "data": {...}}
+    if not isinstance(inner, dict) or not inner.get("url"):
         return raw
     try:
         token = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["management"]["token"]
     except (OSError, ValueError, KeyError):
         return raw
-    data["url"] = "/dsh/collab?" + urllib.parse.urlencode({"token": token})
+    inner["url"] = "/dsh/collab?" + urllib.parse.urlencode({"token": token})
     return json.dumps(data, ensure_ascii=False).encode()
 
 
