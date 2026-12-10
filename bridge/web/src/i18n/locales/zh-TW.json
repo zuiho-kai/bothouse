@@ -167,6 +167,7 @@
 
   },
   "dashboard": {
+    "dshMembers": "DSH 成員",
     "title": "總覽",
     "version": "版本",
     "uptime": "運作時間",

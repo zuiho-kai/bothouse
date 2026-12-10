@@ -30,6 +30,13 @@ vi.mock('./pages/Plugins/PluginHubPage', () => ({
     return <div data-testid="plugins-probe">{loc.pathname + loc.search}</div>;
   },
 }));
+// #2739: / (概览) and /projects (项目) redirect here; the probe says where the redirect landed.
+vi.mock('./pages/Roles/RoleList', () => ({
+  default: function RolesProbe() {
+    const loc = useLocation();
+    return <div data-testid="roles-probe">{loc.pathname + loc.search}</div>;
+  },
+}));
 vi.mock('react-i18next', () => ({
   // src/i18n/index.ts calls i18n.use(initReactI18next) at import time.
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -109,6 +116,15 @@ describe('panel entry points', () => {
     useAuthStore.setState({ isAuthenticated: true });
     const container = await renderAt('/plugins/dsh?embed=desktop');
     expect(container.querySelector('[data-testid="plugins-probe"]')?.textContent).toBe('/plugins?embed=desktop');
+  });
+
+  // #2739: the overview and the project list merged into /roles; the old addresses keep their query
+  it('sends the root path and /projects to /roles and keeps the query', async () => {
+    useAuthStore.setState({ isAuthenticated: true });
+    const home = await renderAt('/?embed=desktop');
+    expect(home.querySelector('[data-testid="roles-probe"]')?.textContent).toBe('/roles?embed=desktop');
+    const projects = await renderAt('/projects?manual=1');
+    expect(projects.querySelector('[data-testid="roles-probe"]')?.textContent).toBe('/roles?manual=1');
   });
 
   it('answers a nested unknown path the same way, keeping the layout', async () => {

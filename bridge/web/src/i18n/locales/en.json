@@ -168,6 +168,7 @@
     "all": "All"
   },
   "dashboard": {
+    "dshMembers": "DSH members",
     "title": "Dashboard",
     "version": "Version",
     "uptime": "Uptime",
