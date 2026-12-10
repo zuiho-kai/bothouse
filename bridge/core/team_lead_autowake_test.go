@@ -40,8 +40,8 @@ func TestChatStopWakesLeadOnce(t *testing.T) {
 	timed := stop // a pause with a scheduled re-dispatch carries on by itself
 	timed.ID, timed.WaitUntil = 1146, now.Add(time.Hour).Unix()
 	none := ""
-	halted := stop // #1990: paused with board pause on someone's word, waits for that person
-	halted.ID, halted.PauseWhy, halted.WaitKind, halted.Halted = 1990, "等负责人看：先别做，等他看一下", &none, true
+	halted := stop // #1990: ordered pause whose reason only the user can decide (花钱) still does not wake the lead
+	halted.ID, halted.PauseWhy, halted.WaitKind, halted.Halted = 1990, "要花钱：先别做，等他看一下", &none, true
 	items := []teamTaskBoardItem{stop, timed, halted}
 	f := &fakeNotePoster{}
 	e.announceChatStops(f, st, chat, items, now)
@@ -179,5 +179,45 @@ func TestLeadRoundOneTurnPerChat(t *testing.T) {
 	wakeLeadRound(e, st, items, now.Add(watchCheckAfter()))
 	if len(*calls) != 3 || (*calls)[2].board != 4 {
 		t.Fatalf("next round names the new one: %+v", *calls)
+	}
+}
+
+// A pause that does not need the user wakes the dispatcher through leadAutowake (the same door
+// as a handback), once, even when board pause marked it halted. A pause waiting on the user is
+// only posted.
+func TestNonUserPauseWakesDispatcherOnce(t *testing.T) {
+	calls := captureLeadAutowake(t)
+	e := &Engine{ctx: context.Background()}
+	now := time.Date(2026, 11, 25, 15, 0, 0, 0, time.Local)
+	st := &teamChatState{Since: now.Add(-time.Hour), Waiting: map[string]*chatWaitNote{}, Stopped: map[string]time.Time{}}
+	chat := "discord:c1"
+	none := ""
+	it := teamTaskBoardItem{ID: 2753, Short: "双卡架构", Paused: "11-25 14:30",
+		PausedAt:   now.Add(-30 * time.Minute).Format(time.RFC3339Nano),
+		PauseWhy:   "能定：只读分析已经够用；还缺：没有；下一棒：鲸鱼娘",
+		Dispatcher: "jingyu", WaitKind: &none, Halted: true, own: chat}
+	user := teamWaitUser
+	ask := it
+	ask.ID, ask.Halted, ask.WaitKind = 8, false, &user
+	ask.PauseWhy = "等待用户答复：要不要发到外面"
+	ask.Ask = &teamTaskAsk{Title: "要不要发", To: "user"}
+	f := &fakeNotePoster{}
+	e.announceChatStops(f, st, chat, []teamTaskBoardItem{it, ask}, now)
+	e.announceChatStops(f, st, chat, []teamTaskBoardItem{it, ask}, now)
+	if len(f.sent) != 2 {
+		t.Fatalf("cards = %q", f.sent)
+	}
+	if strings.Contains(f.sent[0], "你说接着做") || !strings.Contains(f.sent[0], "已交 jingyu 接着处理") || !strings.Contains(f.sent[0], "下一棒：鲸鱼娘") {
+		t.Fatalf("dispatcher card = %q", f.sent[0])
+	}
+	if !strings.Contains(f.sent[1], "你说接着做就接着派") {
+		t.Fatalf("user card = %q", f.sent[1])
+	}
+	if len(*calls) != 1 || (*calls)[0].board != 2753 || (*calls)[0].chat != chat {
+		t.Fatalf("wakes = %+v", *calls)
+	}
+	p := (*calls)[0].prompt
+	if !strings.Contains(p, "阶段结论") || !strings.Contains(p, "@") || !strings.Contains(p, "派活方（jingyu）") {
+		t.Fatalf("prompt = %q", p)
 	}
 }

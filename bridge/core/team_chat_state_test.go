@@ -139,7 +139,7 @@ func TestChatStopSaidOnceOnlyForNewStops(t *testing.T) {
 	if len(f.sent) != 1 {
 		t.Fatalf("want one ② for the new stop only, got %q", f.sent)
 	}
-	if want := "post ②停了【记忆推送劣化】14:30 起停着，卡在：缺显卡，做不下去\n接下来：你说接着做就接着派。"; f.sent[0] != want {
+	if want := "post ②停了【记忆推送劣化】14:30 起停着，结论：缺显卡，做不下去\n接下来：已交 派活方 接着处理。"; f.sent[0] != want {
 		t.Fatalf("② = %q", f.sent[0])
 	}
 	// #1976: the secretary channel reads the same line from the state, for every chat, said once
@@ -161,7 +161,7 @@ func TestChatStopSaidOnceOnlyForNewStops(t *testing.T) {
 	}
 }
 
-const want0 = "post ②停了【记忆推送劣化】14:30 起停着，卡在：缺显卡，做不下去\n接下来：你说接着做就接着派。"
+const want0 = "post ②停了【记忆推送劣化】14:30 起停着，结论：缺显卡，做不下去\n接下来：已交 派活方 接着处理。"
 
 func TestChatClock(t *testing.T) {
 	now := time.Date(2026, 11, 24, 23, 0, 0, 0, time.Local)
@@ -187,5 +187,46 @@ func TestChatStopSkipsPauseThatIsOverInSeconds(t *testing.T) {
 	}
 	if s, _, _ := chatStopOf(it, now.Add(chatStopSettle)); s == "" {
 		t.Fatal("a pause that lasted chatStopSettle must still be a ②")
+	}
+	if chatStopSettle != time.Minute {
+		t.Fatalf("chatStopSettle = %s", chatStopSettle)
+	}
+}
+
+// A pause asks the user only when it is waiting on the user, or the reason is one of
+// 外发 / 删除 / 换方向 / 花钱. Anything else names the dispatcher. The conclusion line is copied as written.
+func TestChatStopNextDependsOnWhoMustDecide(t *testing.T) {
+	now := time.Date(2026, 11, 25, 15, 0, 0, 0, time.Local)
+	old := now.Add(-30 * time.Minute).Format(time.RFC3339Nano)
+	base := func(id int, why string) teamTaskBoardItem {
+		return teamTaskBoardItem{ID: id, Short: "双卡", Paused: "11-25 14:30", PausedAt: old, PauseWhy: why, own: "discord:c1"}
+	}
+	user := teamWaitUser
+	waiting := base(1, "等待用户答复：要不要发")
+	waiting.WaitKind = &user
+	waiting.Ask = &teamTaskAsk{Title: "要不要发", To: "user"}
+	if _, _, text := chatStopOf(waiting, now); !strings.Contains(text, "你说接着做就接着派") {
+		t.Fatalf("user wait = %q", text)
+	}
+	for _, why := range []string{"发到外面给客户", "要删除这份数据", "换方向：不做双卡了", "要花钱上卡，先停"} {
+		if _, _, text := chatStopOf(base(2, why), now); !strings.Contains(text, "你说接着做就接着派") {
+			t.Fatalf("%s = %q", why, text)
+		}
+	}
+	other := base(3, "研究未通过，按费用停手，不追加预算，不重跑")
+	other.Dispatcher = "jingyu"
+	if _, _, text := chatStopOf(other, now); !strings.Contains(text, "已交 jingyu 接着处理") || strings.Contains(text, "你说接着做") {
+		t.Fatalf("not the user's decision = %q", text)
+	}
+	concluded := base(4, "能定：只读分析已经够用；还缺：没有；下一棒：鲸鱼娘")
+	concluded.Dispatcher = "jingyu"
+	_, _, text := chatStopOf(concluded, now)
+	if !strings.Contains(text, "能定：只读分析已经够用") || !strings.Contains(text, "下一棒：鲸鱼娘") || !strings.Contains(text, "已交 jingyu 接着处理") {
+		t.Fatalf("conclusion = %q", text)
+	}
+	fresh := base(5, "缺材料")
+	fresh.PausedAt = now.Add(-7 * time.Second).Format(time.RFC3339Nano)
+	if s, _, txt := chatStopOf(fresh, now); s != "" {
+		t.Fatalf("under a minute = %q", txt)
 	}
 }

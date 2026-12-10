@@ -86,8 +86,41 @@ func readKeepRunning(dir string) map[string]keepRunningOverride {
 // stopWakesLead: a ② stop the lead has to act on. A pause with a scheduled re-dispatch
 // (WaitUntil) carries on by itself; a pause someone ordered with board pause (Halted, e.g.
 // 「先别做，等某人看一下」, #1990) waits for that person, not for the lead to carry it on.
+// A pause that does not need the user does not use this: wakeForStop wakes the dispatcher.
 func stopWakesLead(it teamTaskBoardItem) bool {
 	return it.WaitUntil == 0 && !(it.Halted && it.Paused != "")
+}
+
+// wakeForStop wakes whoever should pick up a ②. A pause that waits on the user is already on
+// the ① list, so it is not woken again. A pause whose reason only the user can decide (外发、删除、
+// 换方向、花钱) still wakes the lead, unless someone ordered the stop. Every other pause wakes the
+// dispatcher through the same door as a handback (leadAutowake → queueChatLeadTurn), even when
+// board pause marked it halted: the dispatcher closes it, the user is not asked.
+func (e *Engine) wakeForStop(it teamTaskBoardItem, chat, text string) bool {
+	if pauseNeedsUser(it) {
+		if it.waitsUser() || !stopWakesLead(it) {
+			return true
+		}
+		return leadAutowake(e, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), stopLeadPrompt(it, text), it.ID)
+	}
+	who := e
+	note := ""
+	if plat, _, ok := strings.Cut(chat, ":"); ok {
+		if acc := e.reportAcceptor(plat, &it); acc != nil {
+			who = acc
+			if disp := strings.TrimSpace(it.Dispatcher); disp != "" && acc.name != disp {
+				note = "派活方 " + chatStopWho(it) + " 这轮没在，改由你收口。"
+			}
+		}
+	}
+	return leadAutowake(who, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), stopDispatcherPrompt(it, text, note), it.ID)
+}
+
+func stopDispatcherPrompt(it teamTaskBoardItem, text, note string) string {
+	return fmt.Sprintf("[停摆唤醒] 本频道任务板 #%d 停了，桥已把下面这条贴进本频道，不用再贴：\n%s\n\n"+
+		"这件不用用户定。你是派活方（%s），这一轮你收口：写出阶段结论（现在能定什么、还缺什么、下一棒是谁），自己决定接着派还是收口。"+
+		"%s还在跑同一目标的角色，在频道里 @ 对方，把这条阶段结论同步过去，不要等用户转述。"+
+		"处理完一两句说清你怎么办的；确实不用动就回 NO_REPLY。", it.ID, text, chatStopWho(it), note)
 }
 
 func stopLeadPrompt(it teamTaskBoardItem, text string) string {
