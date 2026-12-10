@@ -12,7 +12,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -33,12 +35,16 @@ const (
 )
 
 type keyRequest struct {
-	ID        string    `json:"id"`
-	Project   string    `json:"project"`
-	Role      string    `json:"role"`
-	Provider  string    `json:"provider"`
-	BaseURL   string    `json:"base_url,omitempty"`
-	Model     string    `json:"model,omitempty"`
+	ID       string `json:"id"`
+	Project  string `json:"project"`
+	Role     string `json:"role"`
+	Provider string `json:"provider"`
+	BaseURL  string `json:"base_url,omitempty"`
+	Model    string `json:"model,omitempty"`
+	// Env is set for a DSH role, which has no providers: the variable of the role's env the key goes into
+	// (its llm-deepseek apiKeyEnv). Provider is then empty.
+	Env       string    `json:"env,omitempty"`
+	Agent     string    `json:"agent,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
 
 	done chan string // gets one outcome; buffered so the sender never blocks
@@ -61,6 +67,11 @@ func (m *ManagementServer) SetKeyRequestOpener(fn func(path string)) { m.keyRequ
 // SetSaveProviderAPIKey sets how a typed key is persisted (config.SaveProviderAPIKey).
 func (m *ManagementServer) SetSaveProviderAPIKey(fn func(project, provider, apiKey string) error) {
 	m.saveProviderAPIKey = fn
+}
+
+// SetSaveAgentEnv sets how a DSH role's typed key is persisted (config.SaveAgentEnv).
+func (m *ManagementServer) SetSaveAgentEnv(fn func(project, key, value string) error) {
+	m.saveAgentEnv = fn
 }
 
 // handleKeyRequests: POST creates a request and blocks until it ends; GET lists the pending ones.
@@ -99,15 +110,31 @@ func (m *ManagementServer) createKeyRequest(w http.ResponseWriter, r *http.Reque
 		mgmtError(w, http.StatusBadRequest, "project is required")
 		return
 	}
-	if m.saveProviderAPIKey == nil {
-		mgmtError(w, http.StatusServiceUnavailable, "this bridge cannot save provider keys")
-		return
-	}
 	m.mu.RLock()
 	e := m.engines[body.Project]
 	m.mu.RUnlock()
 	if e == nil {
 		mgmtError(w, http.StatusNotFound, fmt.Sprintf("role not found: %s", body.Project))
+		return
+	}
+	kr := &keyRequest{Project: body.Project, Role: e.DisplayName(), done: make(chan string, 1)}
+	if dk, ok := e.agent.(DSHKeyAgent); ok {
+		// a DSH role has no providers: its key is the env variable its llm-deepseek apiKeyEnv names
+		if body.Provider != "" {
+			mgmtError(w, http.StatusBadRequest, fmt.Sprintf("role %s runs DSH, which has no named providers; leave out --name", body.Project))
+			return
+		}
+		if m.saveAgentEnv == nil {
+			mgmtError(w, http.StatusServiceUnavailable, "this bridge cannot save a DSH role's key")
+			return
+		}
+		t := dk.DSHKeyTarget()
+		kr.Agent, kr.Env, kr.BaseURL, kr.Model = "dsh", t.Env, t.BaseURL, t.Model
+		m.waitKeyRequest(w, r, kr, body.TimeoutSec)
+		return
+	}
+	if m.saveProviderAPIKey == nil {
+		mgmtError(w, http.StatusServiceUnavailable, "this bridge cannot save provider keys")
 		return
 	}
 	ps, ok := e.agent.(ProviderSwitcher)
@@ -140,9 +167,15 @@ func (m *ManagementServer) createKeyRequest(w http.ResponseWriter, r *http.Reque
 		}
 	}
 
+	kr.Provider, kr.BaseURL, kr.Model = prov.Name, prov.BaseURL, prov.Model
+	m.waitKeyRequest(w, r, kr, body.TimeoutSec)
+}
+
+// waitKeyRequest shows kr to the user and answers the waiting CLI once it is saved, cancelled or timed out.
+func (m *ManagementServer) waitKeyRequest(w http.ResponseWriter, r *http.Request, kr *keyRequest, timeoutSec int) {
 	timeout := keyRequestDefaultTimeout
-	if body.TimeoutSec > 0 {
-		timeout = time.Duration(body.TimeoutSec) * time.Second
+	if timeoutSec > 0 {
+		timeout = time.Duration(timeoutSec) * time.Second
 	}
 	if timeout > keyRequestMaxTimeout {
 		timeout = keyRequestMaxTimeout
@@ -150,16 +183,8 @@ func (m *ManagementServer) createKeyRequest(w http.ResponseWriter, r *http.Reque
 
 	idb := make([]byte, 8)
 	_, _ = rand.Read(idb)
-	kr := &keyRequest{
-		ID:        hex.EncodeToString(idb),
-		Project:   body.Project,
-		Role:      e.DisplayName(),
-		Provider:  prov.Name,
-		BaseURL:   prov.BaseURL,
-		Model:     prov.Model,
-		ExpiresAt: time.Now().Add(timeout),
-		done:      make(chan string, 1),
-	}
+	kr.ID = hex.EncodeToString(idb)
+	kr.ExpiresAt = time.Now().Add(timeout)
 	reg := m.keyRequestsReg()
 	reg.mu.Lock()
 	reg.reqs[kr.ID] = kr
@@ -250,7 +275,11 @@ func (m *ManagementServer) handleKeyRequestAction(w http.ResponseWriter, r *http
 			mgmtError(w, http.StatusNotFound, "key request not found or already finished")
 			return
 		}
-		if err := m.applyProviderAPIKey(kr.Project, kr.Provider, key); err != nil {
+		apply := func() error { return m.applyProviderAPIKey(kr.Project, kr.Provider, key) }
+		if kr.Env != "" {
+			apply = func() error { return m.applyDSHKey(kr.Project, kr.Env, key) }
+		}
+		if err := apply(); err != nil {
 			reg.mu.Lock()
 			reg.reqs[kr.ID] = kr // let the user try again
 			reg.mu.Unlock()
@@ -288,4 +317,53 @@ func (m *ManagementServer) applyProviderAPIKey(project, provider, key string) er
 	}
 	ps.SetProviders(providers)
 	return nil
+}
+
+// applyDSHKey writes a DSH role's key into env variable name of the role's env: config.toml first, then the
+// running agent (sessions started from now on), then the role's key file for runs outside its process
+// (DSHEnvPath, only when the wizard wrote one). A failed config write leaves everything unchanged.
+func (m *ManagementServer) applyDSHKey(project, name, key string) error {
+	m.mu.RLock()
+	e := m.engines[project]
+	m.mu.RUnlock()
+	if e == nil {
+		return fmt.Errorf("role not found: %s", project)
+	}
+	dk, ok := e.agent.(DSHKeyAgent)
+	if !ok {
+		return fmt.Errorf("role %s does not run DSH", project)
+	}
+	if err := m.saveAgentEnv(project, name, key); err != nil {
+		return err
+	}
+	dk.SetEnvVar(name, key)
+	if m.wizardDataDir != "" {
+		if err := updateDSHEnvFile(DSHEnvPath(m.wizardDataDir, project), name, key); err != nil {
+			slog.Warn("key request: DSH key file not updated", "project", project, "env", name, "error", err)
+		}
+	}
+	return nil
+}
+
+// updateDSHEnvFile sets name in an existing KEY=VALUE file (0600); no file = nothing to do.
+func updateDSHEnvFile(path, name, value string) error {
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+	found := false
+	for i, l := range lines {
+		if k, _, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == name {
+			lines[i] = name + "=" + value
+			found = true
+		}
+	}
+	if !found {
+		lines = append(lines, name+"="+value)
+	}
+	return AtomicWriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }

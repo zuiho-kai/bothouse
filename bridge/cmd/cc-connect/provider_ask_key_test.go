@@ -35,6 +35,7 @@ func TestAskKeyMessages(t *testing.T) {
 		want  string
 	}{
 		{`{"ok":true,"data":{"status":"saved","role":"小橘","provider":"relay"}}`, true, "已保存：角色 小橘（provider relay）"},
+		{`{"ok":true,"data":{"status":"saved","role":"鲸鱼","provider":""}}`, true, "已保存：角色 鲸鱼"},
 		{`{"ok":true,"data":{"status":"cancelled","role":"小橘","provider":"relay"}}`, false, "用户取消了输入"},
 		{`{"ok":true,"data":{"status":"timeout","role":"小橘","provider":"relay"}}`, false, "已超时"},
 		{`{"ok":false,"error":"role not found: x"}`, false, "未保存：role not found: x"},

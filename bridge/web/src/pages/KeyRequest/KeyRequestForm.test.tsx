@@ -42,3 +42,10 @@ it('cancels the request without sending a key', async () => {
   expect(mocks.submit).not.toHaveBeenCalled();
   expect(onDone).toHaveBeenCalledWith('cancelled');
 });
+
+it('shows a DSH role\'s endpoint, model and env variable instead of a provider', async () => {
+  const dsh = { id: 'r2', project: 'jingyu', role: '鲸鱼', provider: '', agent: 'dsh', env: 'RELAY_API_KEY', base_url: 'http://127.0.0.1:3425', model: 'deepseek-v4.1-flash', expires_at: '' };
+  await act(async () => root.render(<KeyRequestForm req={dsh} onDone={vi.fn()} />));
+  expect(host.textContent).toContain('keyRequest.explainDsh');
+  for (const want of ['http://127.0.0.1:3425', 'deepseek-v4.1-flash', 'RELAY_API_KEY']) expect(host.textContent).toContain(want);
+});

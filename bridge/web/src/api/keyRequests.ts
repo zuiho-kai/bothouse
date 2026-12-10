@@ -10,6 +10,9 @@ export interface KeyRequest {
   provider: string;
   base_url?: string;
   model?: string;
+  /** set for a DSH role, which has no providers: the env variable of the role the key goes into (provider is then "") */
+  env?: string;
+  agent?: string;
   expires_at: string;
 }
 

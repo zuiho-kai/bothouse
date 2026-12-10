@@ -37,6 +37,10 @@ type Agent struct {
 // Name is the agent type in config, session keys and logs.
 func (a *Agent) Name() string { return "dsh" }
 
+// DSHKeyTarget is where this role reads its model key (core.ResolveDSHKeyTarget over its own args and
+// DSH_HOME), for "bothouse provider ask-key".
+func (a *Agent) DSHKeyTarget() core.DSHKeyTarget { return core.ResolveDSHKeyTarget(a.args, a.home) }
+
 // New builds a DSH agent from project options.
 func New(opts map[string]any) (core.Agent, error) {
 	opts = applyDSHDefaults(opts)

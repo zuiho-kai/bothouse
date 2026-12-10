@@ -925,6 +925,8 @@
     "explain": "Role \"{{role}}\" needs an API key for {{provider}}. It is saved straight into this role's config and never shows up in the chat.",
     "baseUrl": "Base URL",
     "model": "Model",
+    "explainDsh": "Role \"{{role}}\" runs DSH and needs an API key for its model. It is saved straight into this role's environment and never shows up in the chat.",
+    "env": "Saved as",
     "label": "API key",
     "privacy": "The key goes only to bothouse on this machine; the AI only learns that it was saved.",
     "gone": "This request has ended (saved, cancelled or timed out).",

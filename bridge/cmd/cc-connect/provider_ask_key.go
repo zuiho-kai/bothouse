@@ -105,6 +105,9 @@ func askKey(configPath, project, provider string, timeout time.Duration) (string
 	}
 	switch out.Data.Status {
 	case core.KeyRequestSaved:
+		if out.Data.Provider == "" { // a DSH role: the key went into its env, there is no provider to name
+			return fmt.Sprintf("已保存：角色 %s", role), true
+		}
 		return fmt.Sprintf("已保存：角色 %s（provider %s）", role, out.Data.Provider), true
 	case core.KeyRequestCancelled:
 		return fmt.Sprintf("未保存：用户取消了输入，角色 %s 的配置没改", role), false

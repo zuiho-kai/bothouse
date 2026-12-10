@@ -925,6 +925,7 @@ func runMain() {
 		)
 		mgmtSrv.SetSaveProviderRefs(config.SaveProviderRefs)
 		mgmtSrv.SetSaveProviderAPIKey(config.SaveProviderAPIKey)
+		mgmtSrv.SetSaveAgentEnv(config.SaveAgentEnv)
 		mgmtSrv.SetKeyRequestOpener(keyRequestOpener(cfg.Management.Host, port, cfg.Management.Token))
 		mgmtSrv.SetConfigFilePath(configPath)
 		wireGlobalSettings(mgmtSrv)

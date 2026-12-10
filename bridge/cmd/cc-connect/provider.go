@@ -71,7 +71,9 @@ Examples:
 
 ask-key options:
   --project  role (project) that needs the key (required)
-  --name     provider of that role to put the key in (default: the active provider)
+  --name     provider of that role to put the key in (default: the active provider;
+             leave it out for a DSH role: its key goes into the env variable its
+             model setup reads, llm-deepseek apiKeyEnv)
   --timeout  how long to wait for the user (default 10m)
   The bridge must be running. It shows the role and the provider (base URL, model)
   in the desktop window, the web panel and a paired phone; whoever fills it in first

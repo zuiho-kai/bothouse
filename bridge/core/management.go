@@ -131,6 +131,7 @@ type ManagementServer struct {
 	keyReqs            *keyRequestRegistry
 	keyRequestOpener   func(path string)
 	saveProviderAPIKey func(project, provider, apiKey string) error
+	saveAgentEnv       func(project, key, value string) error // DSH roles: config.SaveAgentEnv
 }
 
 // NewManagementServer creates a new management API server.

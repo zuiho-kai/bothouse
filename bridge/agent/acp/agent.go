@@ -246,6 +246,19 @@ func (a *Agent) WorkspaceAgentOptions() map[string]any {
 	return opts
 }
 
+// SetEnvVar sets one variable of the configured env ([projects.agent.options.env]) for sessions
+// started from now on; running sessions keep the env they were started with. "bothouse provider
+// ask-key" uses it to hand a DSH role its new model key without a restart.
+func (a *Agent) SetEnvVar(key, value string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.staticEnv == nil {
+		a.staticEnv = map[string]string{}
+	}
+	a.staticEnv[key] = value
+	a.extraEnv = core.MergeEnv(a.extraEnv, []string{key + "=" + value})
+}
+
 func (a *Agent) SetSessionEnv(env []string) {
 	a.mu.Lock()
 	a.sessionEnv = env
