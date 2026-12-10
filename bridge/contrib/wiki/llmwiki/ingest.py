@@ -1950,12 +1950,14 @@ def extract(path, offset, stop=None):
     """Readable session text from byte `offset` (up to `stop`): user prompts, assistant text, short tool calls."""
     evs, end = events(path, offset, stop)
     out, prompts, cwd, title = [], 0, None, None
+    labels, replies = set(), []  # #2747: what no_ingest() reads
     bridge = bridged(path)
     for e in evs:
         if e[0] == "cwd":
             cwd = cwd or e[1]
         elif e[0] == "out":
             out.append(f"CLAUDE: {e[1].strip()}")
+            replies.append(e[1].strip())
         elif e[0] == "in":
             text, speaker, cli = e[1].strip(), e[2], e[4]
             if cli and cli_skip(text):
@@ -1963,6 +1965,9 @@ def extract(path, offset, stop=None):
             prompts += 1  # any record: a cron-only session still holds Claude's work worth ingesting
             for label, piece in said_by(speaker, text) if speaker else speakers(text, bridge):
                 out.append(f"{label}: {piece}")
+                # a teammate's line in the 补漏 catch-up block is old channel context; the user's words always count
+                if not (label.startswith(CHANNEL) and not label.endswith("USER")):
+                    labels.add(label.split(" ")[0])
         elif e[0] == "tool":
             out.append(f"[{e[1]}] {str(e[2])[:300]}")
     if is_record(path):  # cwd is recorded when it changes: the one in effect where the delta starts; last title
@@ -1974,7 +1979,31 @@ def extract(path, offset, stop=None):
             if b'"ai-title"' in line:
                 title = json.loads(line).get("aiTitle")
     text = SECRET.sub(lambda m: (m.group(3) or "") + "[REDACTED]", "\n\n".join(out))
-    return {"text": text, "end": end, "prompts": prompts, "cwd": cwd, "title": title}
+    return {"text": text, "end": end, "prompts": prompts, "cwd": cwd, "title": title,
+            "_labels": labels, "_replies": replies}
+
+
+SELF_CHECK = "This is an automated bridge self-check. Reply with exactly: OK"
+
+
+def no_ingest(it):
+    """#2747: the rule a new stretch of a session is not worth a model call by, or None. Only stretches that can't
+    yield a fact (measured 12-10 over 985 ingested sessions: these 262 gave facts=0 in every batch made of them alone):
+    - self-check: the bridge's config self-check (117 a day, 62 chars each, an \"OK\" reply, never cited in a page).
+    - no-reply: nobody but the program spoke (no USER, no teammate) and every reply was NO_REPLY — a timer, cron or
+      heartbeat round that found nothing to tell (121 that day, 25-33k chars each of injected context). A
+      teammate's line inside the 补漏 catch-up block is old channel context and does not count as someone speaking.
+    A teammate's or the user's line, or any reply other than NO_REPLY, keeps the stretch (a cron round that answered
+    still has facts: 13 of 28 such batches did)."""
+    labels, replies = it.get("_labels"), it.get("_replies")
+    if labels is None or it.get("_chunk"):
+        return None
+    if SELF_CHECK in it["text"] and len(it["text"]) < 4 * len(SELF_CHECK):  # its reply is "OK" or a quota notice
+        return "self-check"
+    if labels and labels <= {"SYSTEM", "PROGRAM"} and replies and \
+            all(r.rstrip().endswith("NO_REPLY") for r in replies):
+        return "no-reply"
+    return None
 
 
 def record_usage(label, res, prefix=""):
@@ -3072,6 +3101,14 @@ def run(a, engines=None):
         if not it["text"].strip() and not it.get("_chunk"):
             db.execute("insert or replace into ingested values (?,?,?)", (it["id"], it["end"], time.time()))
             continue
+        if rule := no_ingest(it):  # #2747: read, logged and listed in `skipped`, never sent to a model
+            db.execute("create table if not exists skipped(id text, start integer, end integer, rule text, chars integer,"
+                       " at real)")
+            db.execute("insert into skipped values (?,?,?,?,?,?)",
+                       (it["id"], start, it["end"], rule, len(it["text"]), time.time()))
+            db.execute("insert or replace into ingested values (?,?,?)", (it["id"], it["end"], time.time()))
+            log(f"ingest skip {it['id'][:8]}: rule={rule} chars={len(it['text'])} bytes={start}-{it['end']}")
+            continue
         items.append(it)
     db.commit()
     if not items:
@@ -4138,9 +4175,17 @@ def _ingest_batches(db, batches, engines, pending):
             if remaining[it["id"]] > 1:
                 progress.update(chunk=session_chunk(it), part=it.get("_part", 0) + 1)
             checkpoint.append(progress)
+        toolless = False
         for engine in dict.fromkeys(filter(None, engines)):
             if quota_hit and is_claude(engine):
                 continue  # every Claude model shares the quota that just refused
+            if toolless and family(engine) not in ("codex", "openai", "devin"):
+                # #2747: a tool-less batch that failed (schema, rejected ops) is counted and retried smaller on a later
+                # run; handing it to an agentic engine re-sent the whole context every step (12-10 19:24: a 20911-char
+                # batch → dsh 47 steps, 5.2M input tokens, rc=124, nothing written; 3 such since 17:00 = 20M tokens)
+                log(f"{label}: tool-less pass failed; not handed to agentic {engine}, retried on a later run")
+                break
+            toolless = toolless or family(engine) in ("codex", "openai", "devin")
             log(f"{label}: {len(text)} chars → {engine}")
             if family(engine) in ("codex", "openai", "devin"):
                 item = {**batch[0][0], "_sessions": list(dict.fromkeys(
@@ -6605,6 +6650,9 @@ def delivery_render(answer, day, citations, pack):
     return ""
 
 
+DELIVERY_EVERY = 3 * 3600  # #2747: under delivery_reacts' 4 h window, so no reaction falls between two passes
+
+
 def delivery_pass(db, engines=None):
     """白天增量批次处理交付后用户的话（#1473 / #1447）：
     扫描最近 4 小时内有用户反应的 📬 交付汇报。对未处理过的批评提取经验和项目页做法，
@@ -6649,6 +6697,17 @@ def delivery_pass(db, engines=None):
 
     engine = (engines or [ENGINE])[0]
     if family(engine) == "openai":  # tool-less API cannot edit pages: delivery takes the agent fallback (#2246)
+        # #2747: that agent pass costs ~0.2-2.5M tokens however small the pack (12-10 20:07: 636 chars, 32 steps, 2.47M);
+        # it ran every round a reaction arrived (12-10: 13 runs, 6.5M). The 4-hour window still covers every reaction
+        # when it runs at most once per DELIVERY_EVERY, and the nightly reflection reads the day's reactions anyway.
+        db.execute("create table if not exists meta(key text primary key, value text)")
+        last = float((db.execute("select value from meta where key='delivery_agent_at'").fetchone() or [0])[0])
+        if now - last < DELIVERY_EVERY:
+            log(f"{label}: agent delivery pass ran {int((now - last) / 60)} min ago; these reactions wait for the next "
+                f"one (every {DELIVERY_EVERY // 3600} h, 4 h window) or the nightly reflection")
+            return False
+        db.execute("insert or replace into meta values ('delivery_agent_at', ?)", (str(now),))
+        db.commit()
         engine = FALLBACK_ENGINE
     ok = model_pass(label, SOP_DELIVERY, context=pack, engine=engine,
                     max_delete=MAX_NET_DELETE, kind="delivery",
