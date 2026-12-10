@@ -227,6 +227,16 @@ func New(opts map[string]any) (core.Platform, error) {
 	if err != nil {
 		return nil, err
 	}
+	// #2964: a TOML number or a non-string list used to read as "unset" (every server, no DM block).
+	allowGuilds, ok := parseAllowGuildsChecked(opts)
+	if !ok {
+		return nil, fmt.Errorf("discord: allow_guilds must be a comma-separated string of server IDs (quote them: \"123,456\"), got %T", opts["allow_guilds"])
+	}
+	if v, set := opts["dm_deny_from"]; set {
+		if _, isStr := v.(string); !isStr {
+			return nil, fmt.Errorf("discord: dm_deny_from must be a comma-separated string of user IDs (quote them: \"123,456\"), got %T", v)
+		}
+	}
 
 	var proxyU *url.URL
 	if proxyStr, _ := opts["proxy"].(string); proxyStr != "" {
@@ -251,7 +261,7 @@ func New(opts map[string]any) (core.Platform, error) {
 		testWebhookPeople:          testWebhookPeople,
 		teamLead:                   teamLead,
 		guildID:                    guildID,
-		allowGuilds:                parseAllowGuilds(opts),
+		allowGuilds:                allowGuilds,
 		dmDenyFrom:                 parseDMDenyFrom(opts),
 		progressStyle:              progressStyle,
 		cardEntries:                cardEntries,
