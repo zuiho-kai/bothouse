@@ -8,6 +8,16 @@ import { join } from 'node:path';
 import { isMain, rejection } from './standalone.mjs';
 import { pathToFileURL } from 'node:url';
 
+test('standalone: a link from the panel on another port opens the page (#2703)', () => {
+  const nav = (site, url, extra = {}) => ({ method: 'GET', url, headers: { host: '127.0.0.1:9830', 'sec-fetch-site': site, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document', ...extra } });
+  assert.equal(rejection(nav('same-site', '/collab'), 9830), undefined, 'the panel at 127.0.0.1:9820 links here');
+  assert.equal(rejection(nav('cross-site', '/collab/'), 9830), undefined, 'the panel opened as localhost');
+  assert.equal(rejection(nav('same-site', '/collab/api/state'), 9830), 403, 'only the page itself');
+  assert.equal(rejection(nav('same-site', '/collab', { 'sec-fetch-dest': 'iframe' }), 9830), 403, 'not in another site\'s frame');
+  assert.equal(rejection({ ...nav('same-site', '/collab'), method: 'POST' }, 9830), 403);
+  assert.equal(rejection(nav('same-site', '/collab', { 'sec-fetch-mode': 'cors' }), 9830), 403);
+});
+
 test('standalone: only this page on this machine is the owner', () => {
   const req = (host, origin) => ({ headers: { host, ...(origin === undefined ? {} : { origin }) } });
   assert.equal(rejection(req('127.0.0.1:9830'), 9830), undefined);
