@@ -151,6 +151,10 @@ type wireInboundMessage struct {
 	Guest bool `json:"guest,omitempty"`
 	// ChatName (maomao fork): the channel's display name, for the team status block (core/team.go).
 	ChatName string `json:"chat_name,omitempty"`
+	// WorkDir / AddDirs (#2751): the folder the room is bound to and its extra folders
+	// (dsh/collab; a workspace room sends its parent's). Absent = no folder.
+	WorkDir string   `json:"work_dir,omitempty"`
+	AddDirs []string `json:"add_dirs,omitempty"`
 	// UserMentionID (maomao fork): the sending bot's <@id>; matched against team_lead_bot to know the
 	// lead dispatched this turn (lead_return.go), as Discord matches the author ID.
 	UserMentionID string `json:"user_mention_id,omitempty"`

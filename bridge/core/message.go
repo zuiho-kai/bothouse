@@ -413,6 +413,11 @@ type Message struct {
 	inputTurn     *inputTurn             // local API only; never inherited by queued/platform messages
 	externalInput *externalInputDelivery // durable existing-task inbox, never set by a platform payload
 	ChannelKey    string                 // platform-provided channel identifier for workspace binding (optional)
+	// WorkDir / AddDirs (#2751): the folder the channel is bound to (absolute) and its extra
+	// folders, from a gateway that binds channels to folders (dsh/collab cloud_web frames
+	// work_dir / add_dirs). Empty = the channel has no folder; the role works in its own directory.
+	WorkDir string
+	AddDirs []string
 	// LegacyChannelKey is the platform-provided channel identifier used by an
 	// older workspace-binding scope. When both keys are set, multi-workspace
 	// routing atomically migrates the legacy binding to ChannelKey.

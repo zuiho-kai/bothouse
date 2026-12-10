@@ -35,6 +35,8 @@ func init() {
 //   - "full-auto": --sandbox workspace-write + approval_policy=never
 //   - "yolo":      --dangerously-bypass-approvals-and-sandbox
 type Agent struct {
+	channelRoleDir  string // #2751: the role's own directory when running in a channel folder ("" otherwise)
+	channelHooksErr error  // #2751: the role's hooks could not be carried into the channel folder: no session starts
 	workDir         string
 	model           string
 	reasoningEffort string
@@ -81,6 +83,23 @@ func New(opts map[string]any) (core.Agent, error) {
 	permissionProfile, _ := opts["permission_profile"].(string)
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendPrompt, _ := opts["append_system_prompt"].(string)
+	// #2751: in a channel's folder the role's AGENTS.md (its persona) is no longer in the cwd
+	// chain Codex reads, so it goes into the prompt preamble (core/channel_folder.go).
+	channelRoleDir, channelAddDirs := core.ChannelFolderOptions(opts)
+	if channelRoleDir != "" || len(channelAddDirs) > 0 {
+		appendPrompt = channelFolderInstructions(channelRoleDir, workDir, channelAddDirs, appendPrompt)
+	}
+	// #2751: Codex reads project hooks only from the cwd's .codex/hooks.json, so in a channel
+	// folder the role's bothouse hooks (its guards) become user-level hooks of a CODEX_HOME of
+	// its own (channel_folder.go). A role whose hooks cannot be carried over does not start.
+	var channelHooksErr error
+	if channelRoleDir != "" {
+		base := strings.TrimSpace(codexHome)
+		if base == "" {
+			base = envValue(core.ParseConfigEnv(opts), "CODEX_HOME")
+		}
+		codexHome, channelHooksErr = channelHomeFor(channelRoleDir, base, codexHome)
+	}
 	mode = normalizeMode(mode)
 	backend = normalizeBackend(backend)
 	appServerURL = normalizeAppServerURL(appServerURL)
@@ -107,6 +126,8 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	return &Agent{
 		workDir:           workDir,
+		channelRoleDir:    channelRoleDir,
+		channelHooksErr:   channelHooksErr,
 		model:             model,
 		reasoningEffort:   normalizeReasoningEffort(reasoningEffort),
 		mode:              mode,
@@ -627,6 +648,9 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 		}
 	}
 
+	if a.channelHooksErr != nil {
+		return nil, fmt.Errorf("codex: this member's bothouse hooks could not be carried into the channel folder, so it does not start without them: %w", a.channelHooksErr)
+	}
 	if backend == "app_server" && !forceExec {
 		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText)
 	}
@@ -729,6 +753,30 @@ func (a *Agent) WorkspaceAgentOptions() map[string]any {
 	}
 	if a.permissionProfile != "" {
 		opts["permission_profile"] = a.permissionProfile
+	}
+	// #2751: a per-folder agent runs the same codex binary with the same env and prompts as
+	// the role (a channel folder is the common case now, not only /workspace).
+	if a.cmd != "" {
+		cmd := []any{a.cmd}
+		for _, arg := range a.cliExtraArgs {
+			cmd = append(cmd, arg)
+		}
+		opts["cmd"] = cmd
+	}
+	if len(a.configEnv) > 0 {
+		env := make(map[string]any, len(a.configEnv))
+		for _, kv := range a.configEnv {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				env[k] = v
+			}
+		}
+		opts["env"] = env
+	}
+	if a.systemPrompt != "" {
+		opts["system_prompt"] = a.systemPrompt
+	}
+	if a.appendPrompt != "" && a.channelRoleDir == "" {
+		opts["append_system_prompt"] = a.appendPrompt
 	}
 	return opts
 }
@@ -979,7 +1027,31 @@ func (a *Agent) AccountHome() string {
 func (a *Agent) SetAccountHome(dir string) {
 	a.mu.Lock()
 	a.codexHome = strings.TrimSpace(dir)
+	// #2751: in a channel folder the account is the base of the role's own CODEX_HOME.
+	if a.channelRoleDir != "" {
+		a.codexHome, a.channelHooksErr = channelHomeFor(a.channelRoleDir, a.codexHome, a.codexHome)
+	}
 	a.mu.Unlock()
 }
 
 func (a *Agent) AccountHomeOption() string { return "codex_home" }
+
+// channelFolderInstructions (#2751): the role's persona (<role>/AGENTS.md) and where it works,
+// for a Codex member running in a channel's folder, ahead of any configured append prompt.
+func channelFolderInstructions(roleDir, workDir string, addDirs []string, appendPrompt string) string {
+	var parts []string
+	if roleDir != "" {
+		if b, err := os.ReadFile(filepath.Join(roleDir, "AGENTS.md")); err == nil && strings.TrimSpace(string(b)) != "" {
+			parts = append(parts, "Your role instructions (from "+filepath.Join(roleDir, "AGENTS.md")+", your own directory; they still apply here):\n"+strings.TrimSpace(string(b)))
+		}
+	}
+	where := "This channel is bound to the folder " + workDir + ": it is your working directory; work on files there."
+	if len(addDirs) > 0 {
+		where += " The channel's extra folders, also yours to work in: " + strings.Join(addDirs, ", ") + "."
+	}
+	parts = append(parts, where)
+	if s := strings.TrimSpace(appendPrompt); s != "" {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "\n\n")
+}
