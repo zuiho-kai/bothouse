@@ -12,12 +12,23 @@
 // someone else, and so is a browser's Sec-Fetch-Site other than same-origin / none (#2190 审查 1).
 // The state file <data>/standalone.json says which pid and port serve the page (bothouse reads it).
 import { createServer } from 'node:http';
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const STATE_FILE = 'standalone.json';
+
+/**
+ * The stamp of the installed plugin this process loaded (bothouse's `.version` beside collab/, core/setup_dsh_embed.go
+ * dshVersionFile); '' for a checkout without one. Read once at load: the page keeps running the code it loaded, so
+ * after bothouse refreshes the plugin files the stamp on disk differs from this one and bothouse restarts the page
+ * (core/channel_page.go channelPageStale). Before, the page outlived every refresh and served the old member code.
+ */
+export function pluginStamp(url = new URL('../.version', import.meta.url)) {
+  try { return readFileSync(url, 'utf8').trim(); } catch { return ''; }
+}
+const PLUGIN_STAMP = pluginStamp();
 
 /** --name value pairs. */
 export function parseArgs(argv) {
@@ -147,7 +158,7 @@ export async function startStandalone({ dataDir, port, workspacePath, logger = c
   const plugin = await import(new URL('./plugin.mjs', import.meta.url).href);
   await plugin.apply(ctx, { dataDir, workspacePath, standalone: true });
   const stateFile = join(dataDir, STATE_FILE);
-  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, port: listenPort, url: `http://127.0.0.1:${listenPort}/collab` }) + '\n', { mode: 0o600 });
+  writeFileSync(stateFile, JSON.stringify({ pid: process.pid, port: listenPort, url: `http://127.0.0.1:${listenPort}/collab`, plugin: PLUGIN_STAMP }) + '\n', { mode: 0o600 });
   return {
     port: listenPort,
     async close() {

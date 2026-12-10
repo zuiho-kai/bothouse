@@ -201,6 +201,8 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
     }).finally(() => { setBusy(false) })
   }
 
+  // The chosen upload is one of the picker's options (uploads holds it from the opening or from remember()).
+  const shownInPicker = listUploadedAvatars !== undefined && pendingPng === undefined && avatar.startsWith('upload:') && uploads.includes(avatar)
   const current = nativeModel ? nativeModel.provider + SEP + nativeModel.model : undefined
   const listed = routes?.some(r => r.models.some(m => r.provider + SEP + m.id === current)) ?? false
 
@@ -264,7 +266,9 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
               </button>
             ))}
           </span>
-          {(preview || avatar.startsWith('upload:')) && <span>{preview ? <img src={preview} width={64} height={64} alt={t('memberAvatarCustom')} /> : <Avatar id={member?.id ?? 'new'} name={name} avatar={avatar} />}</span>}
+          {/* #3062: an upload already offered in the picker above is not drawn a second time here; this preview is
+              for a picture the picker does not hold (a new member's crop before it is saved, a page without the list). */}
+          {!shownInPicker && (preview || avatar.startsWith('upload:')) && <span>{preview ? <img src={preview} width={64} height={64} alt={t('memberAvatarCustom')} /> : <Avatar id={member?.id ?? 'new'} name={name} avatar={avatar} />}</span>}
           <input ref={fileInput} type="file" accept="image/png,image/jpeg,image/webp" hidden aria-label={t('memberAvatarUpload')} onChange={event => {
             const file = event.target.files?.[0]
             event.target.value = ''
