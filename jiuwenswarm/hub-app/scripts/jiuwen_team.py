@@ -683,7 +683,10 @@ def update(sid, upd):
 
 
 def say(sid, text):
-    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": for_people(text)[0]}})
+    """The lead's words to the people: the bridge posts them as this role, so like every team post they call no
+    role (no_calls). The lead's hand-back 「Codex CLI 写好了 …」 woke the Codex role's own team, which had nothing to
+    say, and the bridge put its 「模型未生成公开答复」 warning in the channel (#2712)."""
+    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": for_people(no_calls(text))[0]}})
 
 
 def tool(sid, tid, title, detail="", status="completed"):
