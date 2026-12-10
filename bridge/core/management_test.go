@@ -875,6 +875,22 @@ func TestMgmt_CronNilScheduler(t *testing.T) {
 	}
 }
 
+type managementCronTargetPlatform struct {
+	stubPlatformEngine
+}
+
+func (p *managementCronTargetPlatform) ReconstructReplyCtx(sessionKey string) (any, error) {
+	prefix := p.Name() + ":"
+	if !strings.HasPrefix(sessionKey, prefix) || strings.TrimSpace(strings.TrimPrefix(sessionKey, prefix)) == "" {
+		return nil, fmt.Errorf("session key %q is malformed for platform %q", sessionKey, p.Name())
+	}
+	return sessionKey, nil
+}
+
+func useManagementCronTargetPlatform(e *Engine) {
+	e.platforms = []Platform{&managementCronTargetPlatform{stubPlatformEngine{n: "test"}}}
+}
+
 func TestMgmt_CronWithScheduler(t *testing.T) {
 	mgmt, ts, e := testManagementServer(t, "tok")
 	store, err := NewCronStore(t.TempDir())
@@ -882,6 +898,7 @@ func TestMgmt_CronWithScheduler(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
 	cs.RegisterEngine("test-project", e)
 	mgmt.SetCronScheduler(cs)
 
@@ -894,7 +911,7 @@ func TestMgmt_CronWithScheduler(t *testing.T) {
 	// Add
 	r = mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
 		"project":     "test-project",
-		"session_key": "user1",
+		"session_key": "test:user1",
 		"cron_expr":   "0 9 * * *",
 		"prompt":      "hello",
 		"description": "test cron",
@@ -927,6 +944,133 @@ func TestMgmt_CronWithScheduler(t *testing.T) {
 	r = mgmtDelete(t, ts.URL+"/api/v1/cron/nonexistent", "tok")
 	if r.OK {
 		t.Fatal("expected 404 for nonexistent cron job")
+	}
+}
+
+func TestMgmt_CronListIncludesNextRunAndSystemFlag(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+	job := &CronJob{
+		ID:          "wiki-ingest-system",
+		Project:     "test-project",
+		SessionKey:  "test:wiki",
+		CronExpr:    "0 0 1 1 *",
+		Exec:        "echo wiki",
+		Description: "wiki ingest",
+		Enabled:     true,
+		CreatedAt:   time.Now(),
+	}
+	if err := store.Add(job); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cs.Stop)
+
+	r := mgmtGet(t, ts.URL+"/api/v1/cron", "tok")
+	if !r.OK {
+		t.Fatalf("cron list failed: %s", r.Error)
+	}
+	var body struct {
+		Jobs []struct {
+			ID          string    `json:"id"`
+			Description string    `json:"description"`
+			NextRun     time.Time `json:"next_run"`
+			System      bool      `json:"system"`
+		}
+	}
+	if err := json.Unmarshal(r.Data, &body); err != nil {
+		t.Fatalf("unmarshal cron list: %v", err)
+	}
+	if len(body.Jobs) != 1 {
+		t.Fatalf("jobs = %d, want 1", len(body.Jobs))
+	}
+	if body.Jobs[0].NextRun.IsZero() {
+		t.Fatalf("next_run missing for enabled job: %s", r.Data)
+	}
+	if !body.Jobs[0].System {
+		t.Fatalf("system flag missing for built-in wiki job: %s", r.Data)
+	}
+}
+
+func TestMgmt_CronRejectsSessionKeyForUnknownPlatform(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+
+	bad := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "dsh:周报",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if bad.OK {
+		t.Fatal("expected a session key with an unconfigured platform prefix to be rejected")
+	}
+	if !strings.Contains(bad.Error, "invalid session_key") || !strings.Contains(bad.Error, "dsh") {
+		t.Fatalf("error = %q, want invalid session_key naming the bad platform", bad.Error)
+	}
+
+	good := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "test:brand-new-chat",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if !good.OK {
+		t.Fatalf("valid-format key for a configured platform must stay accepted: %s", good.Error)
+	}
+}
+
+func TestMgmt_CronPatchRejectsInvalidSessionKeyWithoutPartialUpdate(t *testing.T) {
+	mgmt, ts, e := testManagementServer(t, "tok")
+	store, err := NewCronStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
+	cs.RegisterEngine("test-project", e)
+	mgmt.SetCronScheduler(cs)
+
+	created := mgmtPost(t, ts.URL+"/api/v1/cron", "tok", map[string]any{
+		"project":     "test-project",
+		"session_key": "test:chan:user",
+		"cron_expr":   "0 9 * * *",
+		"prompt":      "hello",
+	})
+	if !created.OK {
+		t.Fatalf("cron add failed: %s", created.Error)
+	}
+	var job CronJob
+	if err := json.Unmarshal(created.Data, &job); err != nil {
+		t.Fatal(err)
+	}
+
+	bad := mgmtPatch(t, ts.URL+"/api/v1/cron/"+job.ID, "tok", map[string]any{
+		"session_key": "dsh:周报",
+		"description": "must not be applied",
+	})
+	if bad.OK {
+		t.Fatal("expected invalid session_key patch to be rejected")
+	}
+	stored := store.Get(job.ID)
+	if stored == nil || stored.SessionKey != "test:chan:user" || stored.Description == "must not be applied" {
+		t.Fatalf("invalid patch changed the stored job: %+v", stored)
 	}
 }
 
@@ -2365,6 +2509,7 @@ func TestMgmt_CronPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := NewCronScheduler(store)
+	useManagementCronTargetPlatform(e)
 	cs.RegisterEngine("test-project", e)
 	mgmt.SetCronScheduler(cs)
 

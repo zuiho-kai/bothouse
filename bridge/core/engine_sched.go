@@ -43,6 +43,51 @@ func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	return true
 }
 
+// In multi-workspace mode the stored session key may be prefixed with the
+// workspace path ("/home/user/project:slack:C123:U456"); the returned key is
+// stripped back to the platform-prefixed form a run uses.
+func cronTargetPlatform(platforms []Platform, sessionKey string) (Platform, string, string) {
+	platformName := ""
+	if idx := strings.Index(sessionKey, ":"); idx > 0 {
+		platformName = sessionKey[:idx]
+	}
+
+	for _, p := range platforms {
+		if p.Name() == platformName {
+			return p, platformName, sessionKey
+		}
+	}
+	for _, p := range platforms {
+		needle := ":" + p.Name() + ":"
+		if idx := strings.Index(sessionKey, needle); idx >= 0 {
+			return p, p.Name(), sessionKey[idx+1:]
+		}
+	}
+	return nil, platformName, sessionKey
+}
+
+func validateCronTarget(e *Engine, job *CronJob) error {
+	if strings.TrimSpace(job.SessionKey) == "" {
+		return fmt.Errorf("session_key is required")
+	}
+	targetPlatform, platformName, sessionKey := cronTargetPlatform(e.platforms, job.SessionKey)
+	if targetPlatform == nil {
+		return fmt.Errorf("invalid session_key %q: platform %q is not configured for project %q", job.SessionKey, platformName, e.name)
+	}
+	rc, ok := targetPlatform.(ReplyContextReconstructor)
+	if !ok {
+		return fmt.Errorf("invalid session_key %q: platform %q does not support proactive messaging", job.SessionKey, platformName)
+	}
+	if job.Mute && job.IsShellJob() {
+		// Muted shell jobs never send; their key only anchors the project/workspace.
+		return nil
+	}
+	if _, err := rc.ReconstructReplyCtx(sessionKey); err != nil {
+		return fmt.Errorf("invalid session_key %q: %w", job.SessionKey, err)
+	}
+	return nil
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -94,35 +139,11 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	})
 
 	sessionKey := job.SessionKey
-	platformName := ""
-	if idx := strings.Index(sessionKey, ":"); idx > 0 {
-		platformName = sessionKey[:idx]
-	}
-
-	var targetPlatform Platform
-	for _, p := range e.platforms {
-		if p.Name() == platformName {
-			targetPlatform = p
-			break
-		}
-	}
-	// Fallback: in multi-workspace mode the stored session key may be prefixed
-	// with the workspace path (e.g. "/home/user/project:slack:C123:U456").
-	// Search for a known platform name within the key and strip the prefix.
-	if targetPlatform == nil {
-		for _, p := range e.platforms {
-			needle := ":" + p.Name() + ":"
-			if idx := strings.Index(sessionKey, needle); idx >= 0 {
-				targetPlatform = p
-				platformName = p.Name()
-				sessionKey = sessionKey[idx+1:] // strip workspace prefix
-				break
-			}
-		}
-	}
+	targetPlatform, platformName, resolvedKey := cronTargetPlatform(e.platforms, sessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
+	sessionKey = resolvedKey
 
 	rc, ok := targetPlatform.(ReplyContextReconstructor)
 	if !ok {

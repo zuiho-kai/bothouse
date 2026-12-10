@@ -10,10 +10,11 @@ import { cn } from '@/lib/utils';
 import ThemeSettingCard from '@/components/Theme/ThemeSettingCard';
 import AvatarStyleSettingCard from '@/components/Avatar/AvatarStyleSettingCard';
 import TokenUnitSettingCard from '@/components/Usage/TokenUnitSettingCard';
+import { langLabel } from '@/pages/Setup/texts';
 
 const LOG_LEVELS = ['debug', 'info', 'warn', 'error'];
 const ATTACHMENT_OPTS = ['', 'on', 'off'];
-const LANGUAGES = ['en', 'zh', 'zh-TW', 'ja', 'ko', 'es'];
+const LANGUAGES = ['en', 'zh', 'zh-TW', 'ja', 'es'];
 
 function Toggle({ value, onChange, label, hint }: { value: boolean; onChange: (v: boolean) => void; label: string; hint?: string }) {
   return (
@@ -74,13 +75,22 @@ function NumberInput({ value, onChange, label, hint, min, max }: { value: number
   );
 }
 
+function SettingsGroupHeading({ title, hint, testid }: { title: string; hint: string; testid: string }) {
+  return (
+    <div className="px-1 pt-1" data-testid={testid}>
+      <h2 className="text-sm font-semibold text-ink">{title}</h2>
+      <p className="mt-0.5 text-xs text-ink-mute">{hint}</p>
+    </div>
+  );
+}
+
 export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } = {}) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState('');
 
-  const [language, setLanguage] = useState('en');
+  const [language, setLanguage] = useState('');
   const [attachmentSend, setAttachmentSend] = useState('');
   const [logLevel, setLogLevel] = useState('info');
   const [idleTimeout, setIdleTimeout] = useState(120);
@@ -106,7 +116,7 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
     setLoading(true);
     try {
       const s = await getGlobalSettings();
-      setLanguage(s.language || 'en');
+      setLanguage(s.language ?? '');
       setAttachmentSend(s.attachment_send || '');
       setLogLevel(s.log_level || 'info');
       setIdleTimeout(s.idle_timeout_mins ?? 120);
@@ -201,6 +211,12 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
     }
   };
 
+  const languageOptions = [
+    { value: '', label: t('settings.languageAuto', 'Auto-detect') },
+    ...LANGUAGES.map((l) => ({ value: l, label: langLabel(l) })),
+  ];
+  if (language && !LANGUAGES.includes(language)) languageOptions.push({ value: language, label: langLabel(language) });
+
   if (loading) {
     return (
       <div className="space-y-5">
@@ -212,9 +228,21 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
   return (
     <div className="space-y-5">
       {!hideHeader && <PageHeader icon={Save} title={t('settings.title', '全局设置')} />}
+      <SettingsGroupHeading
+        testid="settings-instant-group"
+        title={t('settings.instantGroupTitle', 'Applies immediately')}
+        hint={t('settings.instantGroupHint', 'Changes in this group are saved as soon as you click them; the save button below is not needed.')}
+      />
       <ThemeSettingCard />
       <AvatarStyleSettingCard />
       <TokenUnitSettingCard />
+      <AutostartSettingCard />
+
+      <SettingsGroupHeading
+        testid="settings-batch-group"
+        title={t('settings.batchGroupTitle', 'Save together')}
+        hint={t('settings.batchGroupHint', 'Changes below do not apply until you use the save button at the bottom.')}
+      />
       {/* General */}
       <Card>
         <h3 className="mb-4 text-sm font-semibold text-ink">{t('settings.general', 'General')}</h3>
@@ -223,7 +251,8 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
             label={t('settings.language', 'Language')}
             value={language}
             onChange={setLanguage}
-            options={LANGUAGES.map((l) => ({ value: l, label: l }))}
+            options={languageOptions}
+            hint={t('settings.languageHint', 'Only the bot\'s start/progress/error notices in chat; the web panel language is in the top-right corner. Empty means auto-detect.')}
           />
           <Select
             label={t('settings.attachmentSend', 'Attachment send')}
@@ -374,12 +403,9 @@ export default function GlobalSettings({ hideHeader }: { hideHeader?: boolean } 
         </div>
       </Card>
 
-      <AutostartSettingCard />
-
       {/* Save */}
-      {/* Save bar stays inside the scroll area as a sticky footer so a long settings list never
-          hides the only action on the page (mobile especially). */}
-      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 rounded-card bg-surface/92 px-4 py-3 shadow-ui-2 backdrop-blur-md">
+      {/* The save bar stays in normal flow after the batch-save group; a sticky bar covers settings while scrolling. */}
+      <div data-testid="settings-save-bar" className="flex flex-wrap items-center gap-3 rounded-card bg-surface px-4 py-3 ring-1 ring-hairline">
         <Button loading={saving} onClick={handleSave}>
           <Save size={16} /> {t('common.save')}
         </Button>

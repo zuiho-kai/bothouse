@@ -185,9 +185,14 @@ function FeatureLabel({ f, T, name, desc, showDefault, service }: { f: FeatureSt
       <p className="mt-0.5 text-xs leading-relaxed text-ink-mute">{desc}</p>
       {service && <ServiceLine s={service} T={T} />}
       <div className="mt-1 flex flex-wrap items-center gap-2">
-        <code className="inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
-          {f.key}{f.inverted ? ` · ${T.inverted}` : ''}
-        </code>
+        <details className="inline-block" data-testid={`feature-key-details-${f.key}`}>
+          <summary className="inline-block cursor-pointer list-none rounded px-1 py-0.5 text-[10px] font-medium text-ink-mute hover:bg-surface-sunken hover:text-ink-soft">
+            {T.keyDetails}
+          </summary>
+          <code className="ml-1 inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
+            {f.key}{f.inverted ? ` · ${T.inverted}` : ''}
+          </code>
+        </details>
         {f.key === 'channel_isolation.enabled' && (
           <a
             href={withBase('/isolation')}
