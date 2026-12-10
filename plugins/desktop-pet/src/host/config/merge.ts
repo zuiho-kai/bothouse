@@ -173,6 +173,17 @@ function mergePet(
           ),
         }
       : {}),
+    ...(p.questionPreviewEnabled !== undefined || base.questionPreviewEnabled !== undefined
+      ? {
+          questionPreviewEnabled: petBool(
+            p.questionPreviewEnabled,
+            base.questionPreviewEnabled ?? true,
+            label,
+            'questionPreviewEnabled',
+            id,
+          ),
+        }
+      : {}),
     whisperEnabled: petBool(p.whisperEnabled, base.whisperEnabled, label, 'whisperEnabled', id),
     workStatusEnabled: petBool(p.workStatusEnabled, base.workStatusEnabled, label, 'workStatusEnabled', id),
     fixedEnabled: petBool(p.fixedEnabled, base.fixedEnabled, label, 'fixedEnabled', id),

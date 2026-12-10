@@ -190,6 +190,7 @@ func TestPetChatErrorLanguage(t *testing.T) {
 func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 	var got []string
 	var replyDetails []string
+	var replyTo []string
 	host := &dshPetClient{base: "http://pet", http: &http.Client{Transport: petTestTransport(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPost || req.URL.Path != "/broadcast" || req.URL.Query().Get("surface") != "any" {
 			t.Fatalf("unexpected pet host request: %s %s", req.Method, req.URL)
@@ -198,6 +199,7 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 			Text         string `json:"text"`
 			ChatReply    bool   `json:"chatReply"`
 			ReplyDetails string `json:"replyDetails"`
+			ReplyTo      string `json:"replyTo"`
 			Anim         *bool  `json:"anim"`
 		}
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
@@ -208,6 +210,7 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 		}
 		got = append(got, req.URL.Query().Get("pet")+"|"+body.Text)
 		replyDetails = append(replyDetails, body.ReplyDetails)
+		replyTo = append(replyTo, body.ReplyTo)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
 	})}}
 	r := newPetRelay(host)
@@ -217,7 +220,7 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 	}
 	sse := strings.Join([]string{
 		"event: desktop-reply",
-		`data: {"role_key":"bridge:fish","text":"fish reply","reply_details":"model · ctx 10%"}`,
+		`data: {"role_key":"bridge:fish","text":"fish reply","reply_details":"model · ctx 10%","reply_to":"fish question"}`,
 		"",
 		"event: desktop-reply",
 		`data: {"role_key":"bridge:other","text":"unbound reply"}`,
@@ -230,6 +233,9 @@ func TestPetRelayDesktopReplyStaysWithItsBoundRole(t *testing.T) {
 	}
 	if len(replyDetails) != 1 || replyDetails[0] != "model · ctx 10%" {
 		t.Fatalf("desktop footer routing = %v", replyDetails)
+	}
+	if len(replyTo) != 1 || replyTo[0] != "fish question" {
+		t.Fatalf("desktop question routing = %v", replyTo)
 	}
 	if len(r.talk.recent) != 0 {
 		t.Fatal("private desktop reply reached the whisper menu")
@@ -297,13 +303,20 @@ func TestPetPlanAndKindFiles(t *testing.T) {
 		t.Fatalf("got %s\nwant %s", strings.Join(got, ","), want)
 	}
 	look := petMainLook{Size: 462, Corner: "top-right", MarginX: 24, MarginY: 100}
-	kept := map[string]petKept{"bh-bridge-gge": {Size: 360}}
-	files := petKindFiles(plan, look, kept, map[string]any{"idle": []string{"x"}}, map[string]any{})
+	paths := petLayoutPaths{petDir: t.TempDir()}
+	if err := os.WriteFile(filepath.Join(paths.petDir, "bh-bridge-gge-config.json"),
+		[]byte(`{"pets":[{"id":"bh-bridge-gge","size":360,"questionPreviewEnabled":false}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files := petKindFiles(plan, look, readPetKept(paths), map[string]any{"idle": []string{"x"}}, map[string]any{})
 	deep, gge := string(files["bh-bridge-deep-config.json"]), string(files["bh-bridge-gge-config.json"])
 	// New pets are 260 (not main's 462) and staggered; a size the user picked survives the rewrite.
 	if len(files) != 2 || !strings.Contains(deep, `"size": 260`) || !strings.Contains(deep, `"marginX": 154`) ||
 		!strings.Contains(gge, `"size": 360`) || !strings.Contains(gge, `"marginX": 284`) {
 		t.Fatalf("kind files / size / stagger:\n%s\n%s", deep, gge)
+	}
+	if strings.Contains(deep, `"questionPreviewEnabled"`) || !strings.Contains(gge, `"questionPreviewEnabled": false`) {
+		t.Fatalf("kind files must retain the saved preview setting and leave the default unset:\n%s\n%s", deep, gge)
 	}
 }
 
