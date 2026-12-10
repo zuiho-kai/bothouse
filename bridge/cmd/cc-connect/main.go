@@ -1094,12 +1094,15 @@ func runMain() {
 	watchCancel()
 	runningEngines := rt.stopAccepting() // startup's engines plus the hot-loaded ones
 	if trayMode {
-		if restartReq != nil && restartReplacesImage {
-			// #2463: exec(2) below swaps this image in place; the tray and the window go with it and the
-			// new image puts them back. Quitting the tray here is [NSApp terminate:] on macOS, which
-			// exited the whole app before the exec ran.
+		if restartReq != nil {
+			// #2463: tell the restarted image whether the window was open. Without this the Windows
+			// restart child looked like a start by hand and reopened the window; with no
+			// BothouseWindow.exe that fell back to a new browser tab on every restart.
 			rememberDesktopWindowForRestart()
-		} else {
+		}
+		if restartReq == nil || !restartReplacesImage {
+			// exec(2) on macOS swaps this image in place and the tray goes with it; quitting it here is
+			// [NSApp terminate:], which exited the whole app before the exec ran.
 			quitDesktopTray()
 		}
 	}
