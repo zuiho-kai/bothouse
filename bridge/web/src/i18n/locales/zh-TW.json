@@ -598,6 +598,8 @@
     "streamPreviewEnabledHint": "在 IM 中顯示即時串流更新",
     "streamPreviewInterval": "間隔（毫秒）",
     "streamPreviewIntervalHint": "預覽更新之間的最小毫秒數",
+    "switchesOnFeatures": "思考過程、工具呼叫、串流預覽這三個開關在功能開關頁。",
+    "openFeatures": "前往功能開關頁",
     "rateLimit": "頻率限制",
     "rlMaxMessages": "最大訊息數",
     "rlMaxMessagesHint": "每個視窗內的最大訊息數；0 = 不限制",

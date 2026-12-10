@@ -21,7 +21,6 @@ import DeviceList from '@/pages/Devices/DeviceList';
 import AppList from '@/pages/Apps/AppList';
 import BridgeAdapters from '@/pages/Bridge/BridgeAdapters';
 import WikiGalaxyPage from '@/pages/Wiki/WikiGalaxyPage';
-import PluginList from '@/pages/Plugins/PluginList';
 import PluginHubPage from '@/pages/Plugins/PluginHubPage';
 import NotFound from '@/pages/NotFound';
 import ImageGenPage from '@/pages/ImageGen/ImageGenPage';
@@ -99,7 +98,7 @@ export default function App() {
         <Route path="forum" element={<ForumPage />} />
         <Route path="inbox" element={<InboxPage />} />
         <Route path="plugins" element={<PluginHubPage />} />
-        <Route path="plugins/dsh" element={<PluginList />} />
+        <Route path="plugins/dsh" element={<KeepQueryRedirect to="/plugins" />} />
         <Route path="plugins/pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
         <Route path="pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
         <Route path="projects" element={<ProjectList />} />

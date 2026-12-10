@@ -10,7 +10,10 @@ import { fetchShowcasePack, listInstalledPetPacks } from '@/api/pets';
 import { getRoleBindings, saveRoleBindings } from '@/api/roleBindings';
 import { subscribeRoleEvents, type RoleState } from '@/api/roleEvents';
 vi.mock('@/api/roles', () => ({ listRoles: vi.fn() }));
-vi.mock('@/api/plugins', () => ({ listPlugins: vi.fn(), switchPlugin: vi.fn() }));
+vi.mock('@/api/plugins', () => ({
+  listPlugins: vi.fn(), switchPlugin: vi.fn(), inspectPlugin: vi.fn(), installPlugin: vi.fn(), uninstallPlugin: vi.fn(),
+  getPluginConfig: vi.fn(), savePluginConfig: vi.fn(), NON_REGISTRY_CONFIRM: 'non-registry',
+}));
 vi.mock('@/api/pets', () => ({ listInstalledPetPacks: vi.fn(), fetchShowcasePack: vi.fn() }));
 vi.mock('@/api/roleBindings', () => ({ getRoleBindings: vi.fn(), saveRoleBindings: vi.fn() }));
 vi.mock('@/api/roleEvents', () => ({ subscribeRoleEvents: vi.fn() }));
@@ -108,6 +111,14 @@ describe('plugin page backend integration', () => {
     await render();
     expect(container.textContent).toContain('installed-plugin');
     expect(listPlugins).toHaveBeenCalledTimes(1);
+    // #2739: the installed list is the embedded PluginList section, with its switch and uninstall,
+    // and no link to the old /plugins/dsh page or a second card grid.
+    expect(find('plugins-page')).not.toBeNull();
+    expect(find('plugin-installed-plugin-toggle')).not.toBeNull();
+    expect(find('plugin-installed-plugin-uninstall')).not.toBeNull();
+    expect(find('dsh-plugin-card-installed-plugin')).toBeNull();
+    expect(container.querySelector('a[href="/plugins/dsh"]')).toBeNull();
+    expect(container.textContent).not.toContain('接真实');
     expect(find('installed-pack-local-pack')).not.toBeNull(); expect(find('installed-pack-dsh1')).toBeNull();
     expect(container.textContent).not.toContain('人格养成');
     expect((find('select-pack-bridge:deep') as HTMLSelectElement).value).toBe('local-pack');
@@ -184,6 +195,12 @@ describe('plugin page backend integration', () => {
       role: { ...bridge, status: 'idle', busy_count: 0, sessions: [] } }));
     expect(find('pet-card-bridge:deep').textContent).toContain('出错'); await click('sim-btn-reset');
     expect(find('pet-card-bridge:deep').textContent).toContain('待机中');
+  });
+  it('reads the installed list again when the hub refresh is pressed', async () => {
+    await render();
+    expect(listPlugins).toHaveBeenCalledTimes(1);
+    await click('refresh-roles-btn');
+    expect(listPlugins).toHaveBeenCalledTimes(2);
   });
   it('closes the event subscription when unmounted', async () => {
     await render(); await act(async () => root.unmount()); expect(close).toHaveBeenCalledTimes(1); root = createRoot(container);

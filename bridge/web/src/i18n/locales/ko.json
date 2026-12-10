@@ -595,6 +595,8 @@
     "streamPreviewEnabledHint": "IM에서 실시간 스트리밍 업데이트를 표시합니다",
     "streamPreviewInterval": "간격 (ms)",
     "streamPreviewIntervalHint": "미리보기 업데이트 사이의 최소 밀리초",
+    "switchesOnFeatures": "생각 과정, 도구 호출, 스트리밍 미리보기 켜기/끄기는 기능 스위치 페이지에 있습니다.",
+    "openFeatures": "기능 스위치 열기",
     "rateLimit": "요청 속도 제한",
     "rlMaxMessages": "최대 메시지 수",
     "rlMaxMessagesHint": "기간당 최대 메시지 수; 0 = 사용 안 함",

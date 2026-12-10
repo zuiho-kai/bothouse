@@ -23,6 +23,13 @@ vi.mock('./pages/Usage', () => ({
     return <div data-testid="usage-probe">{loc.pathname + loc.search}</div>;
   },
 }));
+// #2739: /plugins/dsh was a second list of the same plugins; it now lands on /plugins.
+vi.mock('./pages/Plugins/PluginHubPage', () => ({
+  default: function PluginHubProbe() {
+    const loc = useLocation();
+    return <div data-testid="plugins-probe">{loc.pathname + loc.search}</div>;
+  },
+}));
 vi.mock('react-i18next', () => ({
   // src/i18n/index.ts calls i18n.use(initReactI18next) at import time.
   initReactI18next: { type: '3rdParty', init: () => {} },
@@ -96,6 +103,12 @@ describe('panel entry points', () => {
     expect(container.textContent).toContain('页面不存在');
     const home = Array.from(container.querySelectorAll('a')).find((a) => a.textContent?.includes('回首页'));
     expect(home?.getAttribute('href')).toBe('/');
+  });
+
+  it('sends the old DSH plugin page to /plugins and keeps the desktop query', async () => {
+    useAuthStore.setState({ isAuthenticated: true });
+    const container = await renderAt('/plugins/dsh?embed=desktop');
+    expect(container.querySelector('[data-testid="plugins-probe"]')?.textContent).toBe('/plugins?embed=desktop');
   });
 
   it('answers a nested unknown path the same way, keeping the layout', async () => {

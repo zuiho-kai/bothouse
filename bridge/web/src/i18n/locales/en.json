@@ -601,6 +601,8 @@
     "streamPreviewEnabledHint": "Show real-time streaming updates in IM",
     "streamPreviewInterval": "Interval (ms)",
     "streamPreviewIntervalHint": "Minimum milliseconds between preview updates",
+    "switchesOnFeatures": "The on/off switches for thinking messages, tool messages and streaming preview are on the Features page.",
+    "openFeatures": "Open Features",
     "rateLimit": "Rate limit",
     "rlMaxMessages": "Max messages",
     "rlMaxMessagesHint": "Max messages per window; 0 = disabled",
