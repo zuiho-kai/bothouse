@@ -94,8 +94,8 @@ func stopWakesLead(it teamTaskBoardItem) bool {
 // wakeForStop wakes whoever should pick up a ②. A pause that waits on the user is already on
 // the ① list, so it is not woken again. A pause whose reason only the user can decide (外发、删除、
 // 换方向、花钱) still wakes the lead, unless someone ordered the stop. Every other pause wakes the
-// dispatcher through the same door as a handback (leadAutowake → queueChatLeadTurn), even when
-// board pause marked it halted: the dispatcher closes it, the user is not asked.
+// dispatcher on that role's own timer (wakeNamed). leadAutowake would retarget the team lead.
+// A halted pause still wakes: the dispatcher closes it, the user is not asked.
 func wakeForStop(e *Engine, it teamTaskBoardItem, chat, text string) bool {
 	if pauseNeedsUser(it) {
 		if it.waitsUser() || !stopWakesLead(it) {
@@ -113,7 +113,42 @@ func wakeForStop(e *Engine, it teamTaskBoardItem, chat, text string) bool {
 			}
 		}
 	}
-	return leadAutowake(who, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), stopDispatcherPrompt(it, text, note), it.ID)
+	return wakeNamed(who, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), stopDispatcherPrompt(it, text, note), it.ID)
+}
+
+// wakeNamed queues one silent turn on e itself. leadAutowake always retargets the team lead
+// (queueChatLeadTurn → currentLead), so a dispatcher who is not the lead never ran. Same timer
+// job as that door, no new scheduler. Falls back to the lead when e cannot speak here.
+func wakeNamed(e *Engine, chat, desc, prompt string, board int) bool {
+	if leadAutowakeHook != nil {
+		return leadAutowakeHook(e, chat, desc, prompt, board)
+	}
+	plat, id, ok := strings.Cut(chat, ":")
+	if !ok || e == nil || e.timerScheduler == nil {
+		return leadAutowake(e, chat, desc, prompt, board)
+	}
+	p := e.platformForName(plat)
+	if p == nil {
+		return leadAutowake(e, chat, desc, prompt, board)
+	}
+	silent := true
+	job := &TimerJob{
+		ID:            GenerateTimerID(),
+		Project:       e.name,
+		SessionKey:    p.Name() + ":" + id,
+		ScheduledAt:   time.Now(),
+		Prompt:        prompt,
+		Description:   desc,
+		Silent:        &silent,
+		WaitUserQuiet: true,
+		ReplyBoard:    board,
+		CreatedAt:     time.Now(),
+	}
+	if err := e.timerScheduler.AddJob(job); err != nil {
+		slog.Error("team stop wake: queue dispatcher turn failed", "project", e.name, "error", err)
+		return false
+	}
+	return true
 }
 
 func stopDispatcherPrompt(it teamTaskBoardItem, text, note string) string {
