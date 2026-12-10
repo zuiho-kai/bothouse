@@ -3,6 +3,7 @@ import Header from './Header';
 import Footer from './Footer';
 import MobileNav from './MobileNav';
 import { cn } from '@/lib/utils';
+import { KeyRequestPrompt } from '@/pages/KeyRequest/KeyRequestPrompt';
 
 const EMBED_STORAGE_KEY = 'bothouse_desktop_embed';
 
@@ -132,6 +133,8 @@ export default function Layout() {
         {!isDesktopEmbed && <Footer />}
       </main>
       {!isSetup && !isDesktopEmbed && <MobileNav />}
+      {/* the desktop window shows its own key page (/key-request); the panel and a paired phone get this dialog */}
+      {!isDesktopEmbed && <KeyRequestPrompt />}
     </div>
   );
 }

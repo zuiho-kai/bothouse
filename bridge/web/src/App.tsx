@@ -33,6 +33,7 @@ import ForumPage from '@/pages/Forum/ForumPage';
 import TaskTracker from '@/pages/TaskTracker/TaskTracker';
 import InboxPage from '@/pages/Inbox/InboxPage';
 import DesktopShell from '@/pages/Desktop/DesktopShell';
+import KeyRequestPage from '@/pages/KeyRequest/KeyRequestPage';
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -73,6 +74,8 @@ export default function App() {
       <Route path="/login" element={isAuthenticated ? <AfterLogin /> : <Login />} />
       {/* #2453: the desktop windows' page — sidebar over the channels, panel, pairing and settings, no top bar */}
       <Route path="/desktop" element={<ProtectedRoute><DesktopShell /></ProtectedRoute>} />
+      {/* "bothouse provider ask-key": the small key page the desktop window pops up */}
+      <Route path="/key-request" element={<ProtectedRoute><KeyRequestPage /></ProtectedRoute>} />
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route index element={<Dashboard />} />
         <Route path="usage" element={<Usage />} />

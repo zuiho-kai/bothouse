@@ -919,5 +919,16 @@
     "needConfig": "请先填写 API 地址和 API Key",
     "needKey": "请先填写 API Key",
     "needBase": "请先填写 API 地址"
+  },
+  "keyRequest": {
+    "title": "需要 API Key",
+    "explain": "角色「{{role}}」要用 {{provider}} 的 API Key。填进来后直接存进这个角色的配置，不会出现在聊天里。",
+    "baseUrl": "地址",
+    "model": "模型",
+    "label": "API Key",
+    "privacy": "Key 只发给本机的 bothouse，AI 只会收到「已保存」。",
+    "gone": "这个请求已经结束了（已保存、取消或超时）。",
+    "saved": "已保存，角色「{{role}}」下次对话就用新 Key。",
+    "cancelled": "已取消，配置没改。"
   }
 }
