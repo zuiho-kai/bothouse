@@ -9,6 +9,7 @@ import { listRoles, type RoleInfo } from '@/api/roles';
 import { BASE_PATH } from '@/lib/basePath';
 import { dshOnlyRows } from '@/lib/dshMerge';
 import { useThemeStore } from '@/store/theme';
+import { ChannelPageNotice } from '@/components/ChannelPageNotice';
 import { DesktopQuotaBar } from './DesktopQuotaBar';
 import {
   DESKTOP_RAIL_ENTRIES,
@@ -225,6 +226,12 @@ export default function DesktopShell() {
       </nav>
 
       <div className="bhDesktopStageCol">
+        {/* an old user learns of 直接在这里用 once (#2701): it opens in the channels frame */}
+        <ChannelPageNotice className="mx-3 mt-3" onOpened={() => {
+          const frame = frameRefs.current.channels;
+          if (frame) frame.src = entries.find((e) => e.key === 'channels')?.src ?? frame.src; // reload: the page just started
+          open('channels');
+        }} />
         <main className={`bhDesktopStageMain${active !== 'channels' ? ' bhDesktopStageCard' : ''}`}>
           {entries
             .filter((e) => opened.has(e.key))
