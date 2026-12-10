@@ -1,0 +1,160 @@
+package core
+
+// Channel folder (#2751, user 12-10「对话能直接限定某些到文件夹」「先定工作区域」): a channel
+// of a gateway that binds channels to folders (dsh/collab) carries its folder on every message
+// (Message.WorkDir, plus extra folders in Message.AddDirs). Every member then works with that
+// folder as its cwd, in a per-folder agent and session store (the same pool /workspace and
+// send --cwd use), so changing the folder starts a new conversation and changing back resumes
+// the old one. The member keeps its persona and hooks, which live in its own role directory:
+// the per-folder agent gets the role directory as OptChannelRoleDir, and each CLI loads it its
+// own way (claudecode: --add-dir + CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD + --settings;
+// codex: AGENTS.md into the prompt preamble; dsh: DSH_AGENTS_HOME).
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+const (
+	// OptChannelRoleDir: the role's own directory (persona, hooks) when the agent runs in a
+	// channel folder. Set only on per-channel-folder agents.
+	OptChannelRoleDir = "channel_role_dir"
+	// OptChannelAddDirs: the channel's extra folders ([]string), besides the work_dir.
+	OptChannelAddDirs = "channel_add_dirs"
+	// channelFolderKeyPrefix marks a workspace-pool key that is a channel folder, so a folder
+	// bound with /workspace (no role dir) and the same folder bound to a channel never share
+	// an agent.
+	channelFolderKeyPrefix = "chfolder:"
+)
+
+type channelFolder struct {
+	primary string
+	adds    []string
+}
+
+// ChannelFolderOptions reads OptChannelRoleDir / OptChannelAddDirs from agent options.
+func ChannelFolderOptions(opts map[string]any) (roleDir string, addDirs []string) {
+	roleDir, _ = opts[OptChannelRoleDir].(string)
+	switch v := opts[OptChannelAddDirs].(type) {
+	case []string:
+		addDirs = append(addDirs, v...)
+	case []any:
+		for _, d := range v {
+			if s, ok := d.(string); ok {
+				addDirs = append(addDirs, s)
+			}
+		}
+	}
+	return strings.TrimSpace(roleDir), cleanDirs(addDirs)
+}
+
+func cleanDirs(dirs []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" || !filepath.IsAbs(d) || seen[d] {
+			continue
+		}
+		seen[d] = true
+		out = append(out, filepath.Clean(d))
+	}
+	return out
+}
+
+// channelFolderKey is the workspace-pool key of a channel folder: readable (the folder first)
+// and distinct per set of extra folders.
+func channelFolderKey(primary string, adds []string) string {
+	key := channelFolderKeyPrefix + primary
+	if len(adds) > 0 {
+		h := sha256.Sum256([]byte(strings.Join(adds, "\n")))
+		key += "+" + hex.EncodeToString(h[:4])
+	}
+	return key
+}
+
+func isChannelFolderKey(key string) bool { return strings.HasPrefix(key, channelFolderKeyPrefix) }
+
+// roleWorkDir is the role's own directory (the main agent's work_dir).
+func (e *Engine) roleWorkDir() string {
+	if wd, ok := e.agent.(interface{ GetWorkDir() string }); ok {
+		if d := wd.GetWorkDir(); d != "" {
+			if abs, err := filepath.Abs(d); err == nil {
+				return abs
+			}
+			return d
+		}
+	}
+	return ""
+}
+
+// channelFolderRoute resolves msg's channel folder to a pool key, registered for
+// getOrCreateWorkspaceAgent. "" when the message has no usable folder: none, not a directory,
+// or the role's own directory (the role already works there).
+func (e *Engine) channelFolderRoute(msg *Message) string {
+	primary := strings.TrimSpace(msg.WorkDir)
+	if primary == "" || !filepath.IsAbs(primary) {
+		return ""
+	}
+	primary = filepath.Clean(primary)
+	if st, err := os.Stat(primary); err != nil || !st.IsDir() {
+		slog.Warn("channel folder: not a directory, the role stays in its own directory", "project", e.name, "work_dir", primary, "err", err)
+		return ""
+	}
+	if role := e.roleWorkDir(); role != "" && sameDir(role, primary) {
+		return ""
+	}
+	var adds []string
+	for _, d := range cleanDirs(msg.AddDirs) {
+		if d == primary {
+			continue
+		}
+		if st, err := os.Stat(d); err != nil || !st.IsDir() {
+			slog.Warn("channel folder: extra folder is not a directory, skipped", "project", e.name, "dir", d)
+			continue
+		}
+		adds = append(adds, d)
+	}
+	key := channelFolderKey(primary, adds)
+	e.channelFolders.Store(key, channelFolder{primary: primary, adds: adds})
+	return key
+}
+
+// channelFolderSpec returns the folder a channel-folder pool key stands for.
+func (e *Engine) channelFolderSpec(key string) (channelFolder, bool) {
+	if !isChannelFolderKey(key) {
+		return channelFolder{}, false
+	}
+	if v, ok := e.channelFolders.Load(key); ok {
+		return v.(channelFolder), true
+	}
+	// After a restart the registry is empty until the channel's next message; a key without
+	// extra folders still names its folder.
+	rest := strings.TrimPrefix(key, channelFolderKeyPrefix)
+	if !strings.Contains(rest, "+") || filepath.IsAbs(rest) {
+		if st, err := os.Stat(rest); err == nil && st.IsDir() {
+			return channelFolder{primary: rest}, true
+		}
+	}
+	return channelFolder{}, false
+}
+
+// unbindChannelFolder drops a session's channel-folder routing (the channel's folder was
+// cleared), so it goes back to the role's own directory.
+func (e *Engine) unbindChannelFolder(sessionKey string) {
+	keys := []string{sessionKey}
+	if participantKey := directParticipantKeyForSession(sessionKey); participantKey != "" {
+		keys = append(keys, participantKey)
+	}
+	e.sendWorkDirMu.Lock()
+	defer e.sendWorkDirMu.Unlock()
+	for _, k := range keys {
+		if isChannelFolderKey(e.sendWorkDirs[k]) {
+			delete(e.sendWorkDirs, k)
+		}
+	}
+}

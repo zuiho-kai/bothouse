@@ -53,6 +53,11 @@ type Agent struct {
 	routerAPIKey     string   // Claude Code Router API key (optional)
 	systemPrompt     string   // Custom system prompt to pass to Claude CLI
 	pluginDirs       []string // Plugin directories to load via --plugin-dir (repeatable)
+	// channelRoleDir / channelAddDirs (#2751, core/channel_folder.go): when this agent runs in a
+	// channel's folder, the role's own directory (CLAUDE.md, .claude/settings.json hooks) and the
+	// channel's extra folders, loaded with --add-dir and --settings.
+	channelRoleDir string
+	channelAddDirs []string
 
 	appendSystemPrompt string // Custom text appended to the system prompt (keeps Claude's default)
 
@@ -152,6 +157,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendSystemPrompt, _ := opts["append_system_prompt"].(string)
 	ccDataDir, _ := opts["cc_data_dir"].(string)
+	channelRoleDir, channelAddDirs := core.ChannelFolderOptions(opts)
 
 	var pluginDirs []string
 	if dir, ok := opts["plugin_dir"].(string); ok && dir != "" {
@@ -244,6 +250,8 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	return &Agent{
 		workDir:          workDir,
+		channelRoleDir:   channelRoleDir,
+		channelAddDirs:   channelAddDirs,
 		cmd:              cmd,
 		cliExtraArgs:     cliExtraArgs,
 		voiceStream:      voiceStream,
@@ -574,11 +582,13 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	// When router_url is set, --verbose conflicts with --output-format stream-json
 	// (verbose emits non-JSON text to stdout that corrupts the JSON stream).
 	disableVerbose := a.routerURL != ""
+	channelArgs, channelEnv := channelFolderArgs(a.channelRoleDir, a.channelAddDirs)
+	extraEnv = core.MergeEnv(extraEnv, channelEnv)
 	a.mu.Unlock()
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
 
-	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, disableVerbose, a.spawnOpts, maxTok, a.ccDataDir, a.voiceStream)
+	return newClaudeSession(ctx, workDir, a.cmd, a.cliExtraArgs, a.cmdArgsFlag, model, effort, sessionID, mode, systemPrompt, appendSystemPrompt, tools, disTools, pluginDirs, extraEnv, platformPrompt, disableVerbose, a.spawnOpts, maxTok, a.ccDataDir, a.voiceStream, channelArgs...)
 }
 
 func (a *Agent) ListSessions(ctx context.Context) ([]core.AgentSessionInfo, error) {
@@ -1707,4 +1717,27 @@ func (a *Agent) UserInstructionsPath() string {
 		return ""
 	}
 	return filepath.Join(dir, "CLAUDE.md")
+}
+
+// channelFolderArgs (#2751): the flags that keep a role's persona and hooks when it runs in a
+// channel's folder instead of its own directory. Claude Code reads CLAUDE.md from --add-dir
+// directories only with CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1, and the project hooks
+// in <role>/.claude/settings.json only from the cwd, so they are passed with --settings.
+func channelFolderArgs(roleDir string, addDirs []string) (args, env []string) {
+	if roleDir == "" && len(addDirs) == 0 {
+		return nil, nil
+	}
+	for _, d := range append([]string{roleDir}, addDirs...) {
+		if d != "" {
+			args = append(args, "--add-dir", d)
+		}
+	}
+	if roleDir != "" {
+		env = append(env, "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1")
+		settings := filepath.Join(roleDir, ".claude", "settings.json")
+		if st, err := os.Stat(settings); err == nil && !st.IsDir() {
+			args = append(args, "--settings", settings)
+		}
+	}
+	return args, env
 }

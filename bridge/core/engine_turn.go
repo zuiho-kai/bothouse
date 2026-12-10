@@ -554,6 +554,19 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 
 	// workspace-specific overrides always win
 	opts["work_dir"] = workspace
+	// #2751: a channel folder runs in its folder and keeps the role's own directory
+	// (persona, hooks) and the channel's extra folders (channel_folder.go).
+	if folder, ok := e.channelFolderSpec(workspace); ok {
+		opts["work_dir"] = folder.primary
+		if role := e.roleWorkDir(); role != "" {
+			opts[OptChannelRoleDir] = role
+		}
+		if len(folder.adds) > 0 {
+			opts[OptChannelAddDirs] = append([]string(nil), folder.adds...)
+		}
+	} else if isChannelFolderKey(workspace) {
+		return nil, nil, fmt.Errorf("channel folder %q is not known (not a directory any more?)", strings.TrimPrefix(workspace, channelFolderKeyPrefix))
+	}
 
 	if e.projectState != nil {
 		if m := e.projectState.WorkspaceModelOverride(workspace); m != "" {

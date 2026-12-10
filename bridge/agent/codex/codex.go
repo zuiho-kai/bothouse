@@ -35,6 +35,7 @@ func init() {
 //   - "full-auto": --sandbox workspace-write + approval_policy=never
 //   - "yolo":      --dangerously-bypass-approvals-and-sandbox
 type Agent struct {
+	channelRoleDir  string // #2751: the role's own directory when running in a channel folder ("" otherwise)
 	workDir         string
 	model           string
 	reasoningEffort string
@@ -81,6 +82,12 @@ func New(opts map[string]any) (core.Agent, error) {
 	permissionProfile, _ := opts["permission_profile"].(string)
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendPrompt, _ := opts["append_system_prompt"].(string)
+	// #2751: in a channel's folder the role's AGENTS.md (its persona) is no longer in the cwd
+	// chain Codex reads, so it goes into the prompt preamble (core/channel_folder.go).
+	channelRoleDir, channelAddDirs := core.ChannelFolderOptions(opts)
+	if channelRoleDir != "" || len(channelAddDirs) > 0 {
+		appendPrompt = channelFolderInstructions(channelRoleDir, workDir, channelAddDirs, appendPrompt)
+	}
 	mode = normalizeMode(mode)
 	backend = normalizeBackend(backend)
 	appServerURL = normalizeAppServerURL(appServerURL)
@@ -107,6 +114,7 @@ func New(opts map[string]any) (core.Agent, error) {
 
 	return &Agent{
 		workDir:           workDir,
+		channelRoleDir:    channelRoleDir,
 		model:             model,
 		reasoningEffort:   normalizeReasoningEffort(reasoningEffort),
 		mode:              mode,
@@ -627,6 +635,14 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 		}
 	}
 
+	// #2751: Codex runs project hooks only from the cwd's .codex/hooks.json. A role whose
+	// bothouse hooks (its guards) live in its own directory must not run in a channel folder
+	// without them, so it refuses instead (carrying Codex hooks over is phase 2).
+	if a.channelRoleDir != "" {
+		if want, err := bothouseCodexHookCommands(a.channelRoleDir); err != nil || len(want) > 0 {
+			return nil, fmt.Errorf("codex: this member has bothouse hooks in %s, which Codex cannot load from a channel folder yet; clear the channel's folder to use it", filepath.Join(a.channelRoleDir, ".codex", "hooks.json"))
+		}
+	}
 	if backend == "app_server" && !forceExec {
 		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText)
 	}
@@ -729,6 +745,30 @@ func (a *Agent) WorkspaceAgentOptions() map[string]any {
 	}
 	if a.permissionProfile != "" {
 		opts["permission_profile"] = a.permissionProfile
+	}
+	// #2751: a per-folder agent runs the same codex binary with the same env and prompts as
+	// the role (a channel folder is the common case now, not only /workspace).
+	if a.cmd != "" {
+		cmd := []any{a.cmd}
+		for _, arg := range a.cliExtraArgs {
+			cmd = append(cmd, arg)
+		}
+		opts["cmd"] = cmd
+	}
+	if len(a.configEnv) > 0 {
+		env := make(map[string]any, len(a.configEnv))
+		for _, kv := range a.configEnv {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				env[k] = v
+			}
+		}
+		opts["env"] = env
+	}
+	if a.systemPrompt != "" {
+		opts["system_prompt"] = a.systemPrompt
+	}
+	if a.appendPrompt != "" && a.channelRoleDir == "" {
+		opts["append_system_prompt"] = a.appendPrompt
 	}
 	return opts
 }
@@ -983,3 +1023,23 @@ func (a *Agent) SetAccountHome(dir string) {
 }
 
 func (a *Agent) AccountHomeOption() string { return "codex_home" }
+
+// channelFolderInstructions (#2751): the role's persona (<role>/AGENTS.md) and where it works,
+// for a Codex member running in a channel's folder, ahead of any configured append prompt.
+func channelFolderInstructions(roleDir, workDir string, addDirs []string, appendPrompt string) string {
+	var parts []string
+	if roleDir != "" {
+		if b, err := os.ReadFile(filepath.Join(roleDir, "AGENTS.md")); err == nil && strings.TrimSpace(string(b)) != "" {
+			parts = append(parts, "Your role instructions (from "+filepath.Join(roleDir, "AGENTS.md")+", your own directory; they still apply here):\n"+strings.TrimSpace(string(b)))
+		}
+	}
+	where := "This channel is bound to the folder " + workDir + ": it is your working directory; work on files there."
+	if len(addDirs) > 0 {
+		where += " The channel's extra folders, also yours to work in: " + strings.Join(addDirs, ", ") + "."
+	}
+	parts = append(parts, where)
+	if s := strings.TrimSpace(appendPrompt); s != "" {
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, "\n\n")
+}
