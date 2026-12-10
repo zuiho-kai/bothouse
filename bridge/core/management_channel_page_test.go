@@ -26,11 +26,13 @@ func getChannelPageOffer(t *testing.T, m *ManagementServer) map[string]bool {
 	t.Helper()
 	w := httptest.NewRecorder()
 	m.handleSetupChannelPage(w, httptest.NewRequest(http.MethodGet, "/setup/channel-page", nil))
-	var got map[string]bool
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+	var got struct {
+		Data map[string]bool `json:"data"` // mgmtJSON wraps the answer in {"ok":…,"data":…}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Data == nil {
 		t.Fatalf("%d %s: %v", w.Code, w.Body.String(), err)
 	}
-	return got
+	return got.Data
 }
 
 // Old users (roles already configured) are offered 直接在这里用 too, not preselected, with a 新功能 notice
