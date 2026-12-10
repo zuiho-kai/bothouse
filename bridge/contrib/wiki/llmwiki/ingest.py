@@ -3683,6 +3683,23 @@ class RouteFailed(Exception):
         self.out = out
 
 
+def _rejected_path(sub):
+    """Path under PROPOSE_DIR/rejected for a failed structured answer; capped well below NAME_MAX (255 bytes)
+    so a multi-session batch label never crashes with OSError Errno 63 (12-10 17:21 24-session batch)."""
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    safe = re.sub(r"[/\\\x00]+", "_", sub.replace(" ", "_"))
+    name = f"{ts}-{safe}.txt"
+    if len(name.encode("utf-8")) <= 180:
+        return PROPOSE_DIR / "rejected" / name
+    head, _, tail = safe.rpartition("_")
+    digest = hashlib.sha1(sub.encode("utf-8")).hexdigest()[:8]
+    tail_b = tail.encode("utf-8")[:32].decode("utf-8", "ignore") if head else ""
+    suffix = f"-{digest}" + (f"_{tail_b}" if tail_b else "") + ".txt"
+    budget_b = max(16, 180 - len(f"{ts}-".encode("utf-8")) - len(suffix.encode("utf-8")))
+    prefix = (head or safe).encode("utf-8")[:budget_b].decode("utf-8", "ignore").rstrip("_,")
+    return PROPOSE_DIR / "rejected" / f"{ts}-{prefix}{suffix}"
+
+
 def schema_ask(sub, prompt, schema, send):
     """#2326: one structured call through llmjson.ask (the shared re-ask): an answer that is not JSON or does not
     match `schema` goes back once with the error; still wrong, the items that are valid are kept (propose.prune)
@@ -3700,7 +3717,7 @@ def schema_ask(sub, prompt, schema, send):
     except RouteFailed as e:
         return None, e.out
     except llmjson.Failed as e:
-        saved = PROPOSE_DIR / "rejected" / f"{time.strftime('%Y%m%d-%H%M%S')}-{sub.replace(' ', '_')}.txt"
+        saved = _rejected_path(sub)
         saved.parent.mkdir(parents=True, exist_ok=True)
         saved.write_text("\n".join(e.errors) + "\n\n" + (e.raw or ""), encoding="utf-8")
         try:
@@ -4054,6 +4071,12 @@ def openai_route(engines):
 
 def ingest_batches(db, items, engines, pending=False):
     global PREFETCH
+    paused = paused_ids(db)
+    if held := sorted({it["id"][:8] for it in items if it["id"] in paused}):
+        log(f"ingest: {len(held)} session(s) paused for self-fix, not re-run until --selffix-done: {', '.join(held)}")
+        items = [it for it in items if it["id"] not in paused]
+    if not items:
+        return
     batches = batches_of(items)  # reuse the existing input budget: small sessions share both tool-less calls
     if family((engines or [ENGINE])[0]) in ("codex", "openai", "devin"):
         batches = [[(it, re.sub(r"\A=== SESSION [^\n]*\n", "", piece)) for it, piece in b] for b in batches]
