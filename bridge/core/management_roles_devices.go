@@ -181,7 +181,10 @@ func (m *ManagementServer) bridgeRoles(ctx context.Context) []RoleInfo {
 
 		// 3. Busy status & current task from Session.Busy()
 		busy := false
-		currentTask := "空闲"
+		currentTask := ""
+		if online {
+			currentTask = "空闲"
+		}
 
 		if e.team != nil {
 			e.team.mu.Lock()

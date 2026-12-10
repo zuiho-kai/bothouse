@@ -132,9 +132,10 @@ func dshStateRoles(st *dshState) []RoleInfo {
 			agentType = mb.CLI
 		}
 		model := string(mb.Model)
-		task := "空闲"
+		task := ""
 		busy := false
 		if mb.Online {
+			task = "空闲"
 			if room, ok := thinkingIn[mb.ID]; ok {
 				busy = true
 				task = "处理会话消息中"
