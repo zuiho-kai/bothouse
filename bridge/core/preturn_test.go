@@ -28,7 +28,7 @@ func (a *preTurnAgent) StartSession(context.Context, string) (AgentSession, erro
 	return a.sess, nil
 }
 func (a *preTurnAgent) ListSessions(context.Context) ([]AgentSessionInfo, error) { return nil, nil }
-func (a *preTurnAgent) Stop() error                                            { return nil }
+func (a *preTurnAgent) Stop() error                                              { return nil }
 func (a *preTurnAgent) ReadSessionHandoff(string) (*SessionHandoff, error) {
 	return &SessionHandoff{ContextTokens: 338000}, nil
 }
@@ -56,10 +56,10 @@ func (s *preTurnSession) sent() []string {
 	return append([]string(nil), s.prompts...)
 }
 func (s *preTurnSession) RespondPermission(string, PermissionResult) error { return nil }
-func (s *preTurnSession) Events() <-chan Event                            { return s.events }
-func (s *preTurnSession) CurrentSessionID() string                        { return "new-session" }
-func (s *preTurnSession) Alive() bool                                     { return true }
-func (s *preTurnSession) Close() error                                    { return nil }
+func (s *preTurnSession) Events() <-chan Event                             { return s.events }
+func (s *preTurnSession) CurrentSessionID() string                         { return "new-session" }
+func (s *preTurnSession) Alive() bool                                      { return true }
+func (s *preTurnSession) Close() error                                     { return nil }
 
 type preTurnACPSession struct{ *preTurnSession }
 
