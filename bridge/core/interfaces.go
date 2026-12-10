@@ -866,6 +866,20 @@ type BackgroundTaskReporter interface {
 	BackgroundTasks() (running int, lastEndedAt time.Time)
 }
 
+// QueuedInputReporter is implemented by agent sessions that know how many user
+// messages written to the agent it has not started on yet (#2687). A message
+// injected while a turn runs can miss that turn and be answered by a turn of its
+// own right after the result; closing the process at that result loses the answer.
+type QueuedInputReporter interface {
+	QueuedInputs() int
+}
+
+// agentHasQueuedInput reports whether as still has a user message to answer.
+func agentHasQueuedInput(as AgentSession) bool {
+	r, ok := as.(QueuedInputReporter)
+	return ok && r.QueuedInputs() > 0
+}
+
 // AgentSessionRestartCloser is an optional interface for agent sessions that
 // are closed only to start the same agent session again right away (maomao
 // fork #1773). CloseForRestart skips Close's wait for a process that is known
