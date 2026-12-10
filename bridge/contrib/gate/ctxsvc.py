@@ -1036,7 +1036,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
     shown_th, more = set(), []  # more：同一帖里也判了相关的别的楼
     line_of = {}  # 推送行 id → wiki 原行：附原对话按原行里的引文找
     weak_of = [False] * len(hits)
-    for (rel, ln, line), weak in zip(hits, weak_of):  # 按首次出现排页
+    for rk, ((rel, ln, line), weak) in enumerate(zip(hits, weak_of)):  # 按首次出现排页；rk = 留下名单里的名次，_cap_pages 按它取五条
         th = _thread(rel, line, root)
         if th and th["tid"] in shown_th:
             more.append((rel, ln, line, th))  # 这帖已经推了一楼：这楼排到最后，五条没满才补上（_cap_pages）
@@ -1059,7 +1059,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
                 if "【旧】" in r["text"]:
                     defer.append((rel, r))
                 else:
-                    pages[rel]["rows"].append(r)
+                    pages[rel]["rows"].append(dict(r, rk=rk))
             continue  # 帖里的楼全在历史节或已折叠：整帖不推（#1978）
         fold = FORUM.label(FORUM.entry_id(rel, line, None if _same(root, WIKI) else root)) if FORUM else ""
         row = _row(rel, line, f"{ln}: {fold}{mark}{one_sentence(line, need) or _title(line)}{exp_tag(rel, line)}", root=root, ln=ln)  # 命中那一句+编号（11-30），整行原文在正文库；角色 wiki 的条也能投（编号只看这行内容）
@@ -1069,7 +1069,7 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         if "【旧】" in mark:
             defer.append((rel, row))
         else:
-            pages[rel]["rows"].append(row)
+            pages[rel]["rows"].append(dict(row, rk=rk))
     pages = {rel: it for rel, it in pages.items() if it["rows"]}  # 命中全是旧说法的页，内容挪到最后那块去
     if defer:  # 旧说法排在最后：接在最后一页后面；前五条被别的行占满时自然把它们挤掉
         if not pages:
@@ -2302,6 +2302,10 @@ def _cap_pages(items, own_paths):
         for i, w in enumerate(items):
             if _hit_page(w):
                 groups[w["path"] in own_paths].extend((i, r) for r in w["rows"] if bool(r.get("more")) == late)
+    for group in groups:  # 名额按留下名单的名次（4B 分×日期，match_wiki 记的 rk）取，不按页取完一页再下一页（#2694：同页 5 行把排第 2 的答案行挤到第 6 条）；没 rk 的行（经验、旧说法、同帖补楼）位置不动
+        at = [j for j, (_, r) in enumerate(group) if "rk" in r]
+        for j, x in zip(at, sorted((group[j] for j in at), key=lambda x: x[1]["rk"])):
+            group[j] = x
     selected = collections.defaultdict(list)
     seen = set()
     left = TURN_ROWS
@@ -2313,7 +2317,7 @@ def _cap_pages(items, own_paths):
                     continue
                 seen.add(row.get("id"))
                 if not row.get("weak"):
-                    selected[i].append(row)
+                    selected[i].append({k: v for k, v in row.items() if k != "rk"})
                 left -= 1
     return [_render(dict(w, rows=selected[i])) if _hit_page(w) else w
             for i, w in enumerate(items) if not _hit_page(w) or selected[i]]
