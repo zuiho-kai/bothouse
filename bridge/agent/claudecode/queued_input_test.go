@@ -13,6 +13,7 @@ func TestQueuedInputs(t *testing.T) {
 		{"plain turn", "wer", 0},
 		{"folded mid-turn", "wewer", 0},
 		{"injected after the final answer", "wewr", 1},
+		{"taken after the result, its turn still running", "wewre", 1},
 		{"its own turn after the result", "wewrer", 0},
 		{"local slash command, no echo", "wr", 0},
 		{"slash command queued behind a turn", "wewr", 1},
