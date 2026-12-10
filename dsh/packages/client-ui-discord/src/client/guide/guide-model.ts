@@ -76,6 +76,19 @@ export function primaryChoices(members: readonly ChannelMember[]): ChannelMember
   return members.filter(m => m.kind !== 'human' && m.external !== true)
 }
 
+/**
+ * #2733 返工: 选主 bot lists only the AI that is really connected. A CLI found on first start is a member before it is
+ * logged in (or before 接 API), so a member on a listed CLI counts only when its row reads ready; members on something
+ * not listed (a model member) count as they are.
+ */
+export function connectedChoices(cards: readonly CliCard[], members: readonly ChannelMember[]): ChannelMember[] {
+  const byCli = new Map(cards.map(c => [c.cli, c]))
+  return primaryChoices(members).filter((m) => {
+    const card = byCli.get((m.cli as string | undefined) ?? '')
+    return card === undefined || card.kind === 'ready'
+  })
+}
+
 /** 选主 bot is done once the user picked one of them, or by itself when only one is connected. */
 export function primaryDone(choices: readonly ChannelMember[], leadId: string | null | undefined, picked: boolean): boolean {
   if (choices.length === 1) return true

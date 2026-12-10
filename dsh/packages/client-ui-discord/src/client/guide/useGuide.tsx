@@ -3,13 +3,13 @@
  * the bottom of the channel column, the 添加 AI 队友 dialog, and `openInstall` for the 添加成员 buttons.
  * Nothing shows when the host has no /collab/api/clis routes (DSH plugin host) or on a friend's page.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
 import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
-import { aiConnected, cliCards, connectedNames, firstMessage, guideSteps, moreCards, nextCli, primaryChoices, primaryDone, readiness, splitUsable, talked as hasTalked } from './guide-model.ts'
+import { aiConnected, cliCards, connectedChoices, connectedNames, firstMessage, guideSteps, moreCards, nextCli, primaryDone, readiness, splitUsable, talked as hasTalked } from './guide-model.ts'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
 import { GuideCard, GuideFoot, InstallDialog } from './GuideViews.tsx'
 
@@ -95,7 +95,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
 
   const cards = useMemo(() => cliCards(data.check, members), [data.check, members])
   const more = useMemo(() => moreCards(data.check, members), [data.check, members])
-  const choices = useMemo(() => primaryChoices(members), [members])
+  const choices = useMemo(() => connectedChoices([...cards, ...more], members), [cards, more, members])
   const primaryOk = primaryDone(choices, leadId, leadPicked === true)
   const [primaryBusy, setPrimaryBusy] = useState('')
   const [primaryError, setPrimaryError] = useState('')
@@ -107,6 +107,14 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
       (error: unknown) => { setPrimaryBusy(''); setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) },
     )
   }
+  // Only one AI connected: it is the main bot by itself, written to the main role once (#2733 返工「只接了 X，自动设为主 bot」).
+  const only = choices.length === 1 ? choices[0]!.id : undefined
+  const autoTried = useRef('')
+  useEffect(() => {
+    if (only === undefined || only === leadId || autoTried.current === only || actions?.setPrimary === undefined) return
+    autoTried.current = only
+    actions.setPrimary(only).catch((error: unknown) => { setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) })
+  }, [only, leadId, actions, t])
   const { usable, later } = splitUsable(cards, more)
   const aiOk = aiConnected([...cards, ...more], choices)
   const talked = hasTalked(messages)
@@ -168,7 +176,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
   const canShow = (available || scanning) && roomId !== undefined && !dm
   const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false) } : undefined
   const cardShown = canShow && !collapsed
-  const first = firstMessage(members, leadId)
+  const first = firstMessage(choices.length > 0 ? choices : members, only ?? leadId)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
   const rows = { cards, more, data, ui, on, t }

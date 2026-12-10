@@ -27,6 +27,8 @@ const check: CliCheck = {
   ],
 }
 const ready: GuideData = { ...NO_GUIDE, supported: true, check, checkedAt: 1 }
+/** Codex logged in too, so two AIs are connected (Codex CLI and the DSH CLI member). */
+const codexIn: GuideData = { ...ready, check: { ...check, all: check.all!.map(a => a.cli === 'codex' ? { ...a, login: 'logged_in' } : a) } }
 const actions = (): GuideActions => ({
   checkClis: vi.fn(async () => {}), installCli: vi.fn(async () => {}), installCommand: vi.fn(async () => 'npm i -g opencode-ai'),
   loginCli: vi.fn(async () => {}), connectCli: vi.fn(async () => {}), saveDshApi: vi.fn(async () => {}),
@@ -291,7 +293,7 @@ it('#2731 选主 bot lists only the AI members connected here (no Claude Code as
   const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
   const a = { ...actions(), setPrimary: vi.fn(async () => {}) }
   // the install's auto pick is codex; the user has not picked yet
-  render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'codex-cli', effectiveLeadId: 'codex-cli', leadPicked: false }, a)} />)
+  render(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, codex, dsh], leadId: 'codex-cli', effectiveLeadId: 'codex-cli', leadPicked: false }, a)} />)
   const row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
   expect(row.dataset.state).toBe('current')
   expect(within(row).getByText(zh.guidePrimaryTitle)).toBeTruthy()
@@ -312,7 +314,7 @@ it('#2731 选主 bot lists only the AI members connected here (no Claude Code as
 it('#2731 选主 bot is done once picked, and by itself when only one AI is connected', () => {
   const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
   const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
-  render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', effectiveLeadId: 'dsh-cli', leadPicked: true })} />)
+  render(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, codex, dsh], leadId: 'dsh-cli', effectiveLeadId: 'dsh-cli', leadPicked: true })} />)
   let row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
   // #2733 done steps fold to ✓ with a one-line summary; the next step is the open one.
   expect(row.dataset.state).toBe('done')
@@ -344,16 +346,25 @@ it('#2733 moves to the next step by itself as each one is done, folding the done
   const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
   const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
   const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
-  const { rerender } = render(<ChannelsPage {...props(base)} />)
+  const a = { ...actions(), setPrimary: vi.fn(async () => {}) }
+  const { rerender } = render(<ChannelsPage {...props(base, a)} />)
   expect(card()!.dataset.current).toBe('ai')
-  rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'codex-cli', leadPicked: false })} />)
-  expect(states()).toEqual([['ai', 'done'], ['primary', 'current'], ['first', 'todo'], ['invite', 'todo']])
-  // Codex is a member but not logged in yet, so only DSH CLI counts as connected.
+  // Codex is a member (added on first start) but not logged in, so only DSH CLI is connected:
+  // 选主 bot does not list Codex, passes by itself and writes DSH CLI as the main bot (#2733 返工).
+  rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'codex-cli', leadPicked: false }, a)} />)
+  expect(states()).toEqual([['ai', 'done'], ['primary', 'done'], ['first', 'current'], ['invite', 'todo']])
   expect(within(step('ai')).getByText(tr('guideAiDone', { names: 'DSH CLI' }))).toBeTruthy()
+  expect(within(step('primary')).getByText(tr('guidePrimaryAuto', { name: 'DSH CLI' }))).toBeTruthy()
+  expect(step('primary').textContent).not.toContain('Codex')
+  expect(a.setPrimary).toHaveBeenCalledWith('dsh-cli')
+  expect(within(card()!).getByText(tr('guideStepOf', { n: 3, total: 4 }))).toBeTruthy()
+  // Logging Codex in makes two connected: now the user picks.
+  rerender(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, codex, dsh], leadId: 'codex-cli', leadPicked: false }, a)} />)
+  expect(states()).toEqual([['ai', 'done'], ['primary', 'current'], ['first', 'todo'], ['invite', 'todo']])
   expect(within(card()!).getByText(tr('guideStepOf', { n: 2, total: 4 }))).toBeTruthy()
-  rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true })} />)
+  rerender(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true }, a)} />)
   expect(card()!.dataset.current).toBe('first')
-  rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true, messages: [said] })} />)
+  rerender(<ChannelsPage {...props({ ...base, guide: codexIn, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true, messages: [said] }, a)} />)
   expect(card()!.dataset.current).toBe('invite')
   expect(within(card()!).getByText(tr('guideStepOf', { n: 4, total: 4 }))).toBeTruthy()
 })
