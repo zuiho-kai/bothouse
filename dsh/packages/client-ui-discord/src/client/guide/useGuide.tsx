@@ -9,7 +9,7 @@ import type { NS } from '../locales.ts'
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
 import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
-import { cliCards, firstMessage, guideProgress, moreCards, primaryChoices, primaryDone, readiness, talked as hasTalked } from './guide-model.ts'
+import { aiConnected, cliCards, firstMessage, guideSteps, moreCards, nextCli, primaryChoices, primaryDone, readiness, splitUsable, talked as hasTalked } from './guide-model.ts'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
 import { GuideCard, GuideFoot, InstallDialog } from './GuideViews.tsx'
 
@@ -22,6 +22,12 @@ const readCollapsed = (): boolean => { try { return globalThis.localStorage?.get
 const writeCollapsed = (value: boolean): void => {
   try { if (value) globalThis.localStorage?.setItem(COLLAPSED_KEY, '1'); else globalThis.localStorage?.removeItem(COLLAPSED_KEY) } catch { /* private mode */ }
 }
+/** #2733 how the 邀请朋友 step ended (opened or skipped), so it stays done across reloads. */
+export const INVITE_KEY = 'bothouse.guide.invite'
+const readInvite = (): 'open' | 'skip' | undefined => {
+  try { const v = globalThis.localStorage?.getItem(INVITE_KEY); return v === 'open' || v === 'skip' ? v : undefined } catch { return undefined }
+}
+const writeInvite = (value: 'open' | 'skip'): void => { try { globalThis.localStorage?.setItem(INVITE_KEY, value) } catch { /* private mode */ } }
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 export interface GuideInput {
@@ -61,6 +67,7 @@ export interface GuideOutput {
 export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, roomId, dm, members, messages, leadId, leadPicked, fill, openMember, t }: GuideInput): GuideOutput {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const [installOpen, setInstallOpen] = useState(false)
+  const [inviteEnd, setInviteEnd] = useState(readInvite)
   const [ui, setUi] = useState<Readonly<Record<string, RowUi>>>({})
   const [, setTick] = useState(0)
   const patchUi = useCallback((cli: string, next: Partial<RowUi>): void => {
@@ -100,7 +107,12 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
       (error: unknown) => { setPrimaryBusy(''); setPrimaryError(t('guidePrimaryFailed', { message: messageOf(error) })) },
     )
   }
-  const progress = guideProgress(cards, messages, primaryOk)
+  const { usable, later } = splitUsable(cards, more)
+  const aiOk = aiConnected([...cards, ...more], choices)
+  const talked = hasTalked(messages)
+  const { steps, current } = guideSteps({ aiDone: aiOk, primaryDone: primaryOk, talked, invite: local === true, inviteDone: inviteEnd !== undefined })
+  // One main button in step 1: the first usable row to log in or connect, else (nothing usable yet) the first to install.
+  const next = nextCli(usable) ?? (usable.some(c => c.kind === 'ready' || c.kind === 'scan') ? undefined : later[0]?.cli)
 
   // Back from the browser after 一键登录 (or from a terminal after a hand install): check again (old page 2188).
   const waiting = cards.some(c => c.kind === 'login' || c.kind === 'missing') || Object.keys(data.loggingIn).length > 0
@@ -167,11 +179,13 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
     card: cardShown
       ? <GuideCard
           {...rows}
-          progress={progress}
+          steps={steps}
+          current={current}
+          ai={{ usable, later, next, scanning: data.check === null }}
           primary={{ choices, leadId: leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
           firstText={firstText}
-          talked={hasTalked(messages)}
-          invite={local === true}
+          inviteEnd={inviteEnd}
+          onInvite={(end) => { writeInvite(end); setInviteEnd(end) }}
           onFill={fill}
           onCheck={check}
           onClose={() => { writeCollapsed(true); setCollapsed(true) }}

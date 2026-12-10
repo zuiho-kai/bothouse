@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
 import type { ChannelMember, ChannelMessage, ChannelSnapshot } from '../src/client/channel-source.ts'
 import { createCliGuide, NO_GUIDE, type CliCheck, type GuideActions, type GuideData } from '../src/client/guide/cli-source.ts'
-import { COLLAPSED_KEY } from '../src/client/guide/useGuide.tsx'
+import { COLLAPSED_KEY, INVITE_KEY } from '../src/client/guide/useGuide.tsx'
+import gcss from '../src/client/guide/Guide.module.css'
 import { zh } from '../src/client/locales.ts'
 
 beforeEach(() => { localStorage.clear() })
@@ -44,6 +45,9 @@ function props(state: ChannelSnapshot, guide: GuideActions | undefined = actions
   } as unknown as ChannelsPageProps
 }
 const card = () => document.querySelector<HTMLElement>('[data-guide-card]')
+const step = (id: string) => card()!.querySelector<HTMLElement>(`[data-step="${id}"]`)!
+const states = () => [...card()!.querySelectorAll<HTMLElement>('[data-step]')].map(li => [li.dataset.step, li.dataset.state])
+const mainButtons = () => [...card()!.querySelectorAll<HTMLElement>(`.${gcss.primary}`)]
 const foot = () => document.querySelector<HTMLElement>('[data-guide-foot]')
 
 it('shows no guide, no foot and no errors where the host has no CLI routes (DSH plugin host)', () => {
@@ -81,18 +85,29 @@ it('on the standalone page the card shows 正在检查本机… while the first 
   expect(card()).toBeNull()
 })
 
-it('puts the guide card at the top of the log with progress and × only (no 稍后再说), and one row per CLI', () => {
+it('#2733 puts the guide card at the top of the log, one step at a time: step 1 of 4 open, the rest only titles', () => {
   render(<ChannelsPage {...props(base)} />)
   const c = card()!
   expect(c.closest('[role="log"]')).toBeTruthy()
-  expect(within(c).getByText(tr('guideProgress', { done: 0, total: 3 }))).toBeTruthy()
+  expect(within(c).getByText(tr('guideStepOf', { n: 1, total: 4 }))).toBeTruthy()
   expect(within(c).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0')
   expect(within(c).getByRole('button', { name: zh.guideClose })).toBeTruthy()
   expect(within(c).queryByRole('button', { name: '稍后再说' })).toBeNull()
-  const kinds = [...c.querySelectorAll<HTMLElement>(':scope > ul:first-of-type > li')].map(li => [li.dataset.cli, li.dataset.kind])
-  expect(kinds).toEqual([['claude', 'scan'], ['codex', 'login'], ['antigravity', 'missing'], ['dsh', 'login']])
-  expect(within(c).getByText(tr('guideMore', { count: 2 }))).toBeTruthy()
-  expect(within(c).getByText(zh.guideInviteTitle).closest('a')?.getAttribute('href')).toBe('collab/devices')
+  expect(states()).toEqual([['ai', 'current'], ['primary', 'todo'], ['first', 'todo'], ['invite', 'todo']])
+  expect(step('ai').getAttribute('aria-current')).toBe('step')
+  // Step 1 lists what this machine can use; what is not installed folds under 更多.
+  const usable = [...step('ai').querySelectorAll<HTMLElement>(':scope > div > ul > li')].map(li => [li.dataset.cli, li.dataset.kind])
+  expect(usable).toEqual([['claude', 'scan'], ['codex', 'login'], ['dsh', 'login']])
+  const more = step('ai').querySelector<HTMLDetailsElement>('details')!
+  expect(more.open).toBe(false)
+  expect(within(more).getByText(tr('guideMoreLater', { count: 3 }))).toBeTruthy()
+  expect([...more.querySelectorAll<HTMLElement>('li[data-cli]')].map(li => li.dataset.cli)).toEqual(['antigravity', 'opencode', 'kimi'])
+  // One main button: log in to the first usable CLI; 接 API, 安装 and 重新检测本机 are secondary.
+  expect(mainButtons().map(b => b.textContent)).toEqual([zh.guideLogin])
+  expect(mainButtons()[0]!.closest('li')!.dataset.cli).toBe('codex')
+  // Later steps show only their title, no buttons.
+  expect(step('invite').textContent).toBe('4' + zh.guideInviteTitle)
+  expect(step('primary').querySelector('button')).toBeNull()
   // The old 「还没有成员」 block gives way to the card.
   expect(screen.queryByText(zh.guideNoMembers)).toBeNull()
   // While the card is open the foot has no readiness line and no reopen entry.
@@ -105,7 +120,7 @@ it('stays at the top of the log even after a member is connected and messages ar
   const afterChat: ChannelSnapshot = { ...base, members: [me, claude], messages: [said] }
   render(<ChannelsPage {...props(afterChat)} />)
   expect(card()).toBeTruthy()
-  expect(within(card()!).getByText(tr('guideProgress', { done: 3, total: 3 }))).toBeTruthy()
+  expect(within(card()!).getByText(tr('guideStepOf', { n: 4, total: 4 }))).toBeTruthy()
   expect(within(card()!).getByText(zh.guideFirstDone)).toBeTruthy()
   expect(foot()).toBeNull()
   // Simulated reload: still expanded because × was never clicked.
@@ -243,8 +258,9 @@ it('the DSH CLI\'s 接 API form checks its fields and sends the key once', async
 it('发第一条消息 fills the composer with an @ to the connected member', () => {
   const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
   render(<ChannelsPage {...props({ ...base, members: [me, claude] })} />)
-  expect(within(card()!).getByText(tr('guideProgress', { done: 2, total: 3 }))).toBeTruthy()
-  fireEvent.click(within(card()!).getByText(zh.guideFirstTitle))
+  expect(within(card()!).getByText(tr('guideStepOf', { n: 3, total: 4 }))).toBeTruthy()
+  expect(mainButtons().map(b => b.textContent)).toEqual([zh.guideFirstFill])
+  fireEvent.click(within(card()!).getByRole('button', { name: zh.guideFirstFill }))
   const input = document.querySelector('textarea') as HTMLTextAreaElement
   expect(input.value).toBe(tr('guideFirstText', { name: 'Claude' }))
 })
@@ -277,13 +293,19 @@ it('#2731 选主 bot lists only the AI members connected here (no Claude Code as
   // the install's auto pick is codex; the user has not picked yet
   render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'codex-cli', effectiveLeadId: 'codex-cli', leadPicked: false }, a)} />)
   const row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
+  expect(row.dataset.state).toBe('current')
   expect(within(row).getByText(zh.guidePrimaryTitle)).toBeTruthy()
   expect(within(row).getByText(zh.guidePrimaryDesc)).toBeTruthy()
   const options = within(row).getAllByRole('radio').map(b => b.textContent)
   expect(options).toEqual(['Codex CLI', 'DSH CLI'])
   expect(row.textContent).not.toContain('Claude')
   expect(within(row).queryByText('✓')).toBeNull()
+  // #2733 the choices are not main buttons; 设为主 bot is the step's one main button.
+  expect(mainButtons().map(b => b.textContent)).toEqual([zh.guidePrimaryConfirm])
   fireEvent.click(within(row).getByRole('radio', { name: 'DSH CLI' }))
+  expect(a.setPrimary).not.toHaveBeenCalled()
+  expect(within(row).getByRole('radio', { name: 'DSH CLI' }).getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(within(row).getByRole('button', { name: zh.guidePrimaryConfirm }))
   await waitFor(() => { expect(a.setPrimary).toHaveBeenCalledWith('dsh-cli') })
 })
 
@@ -292,13 +314,20 @@ it('#2731 选主 bot is done once picked, and by itself when only one AI is conn
   const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
   render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', effectiveLeadId: 'dsh-cli', leadPicked: true })} />)
   let row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
-  expect(within(row).getByText(tr('guidePrimaryDone', { name: 'DSH CLI' }))).toBeTruthy()
-  expect(within(row).getByRole('radio', { name: 'DSH CLI' }).getAttribute('aria-checked')).toBe('true')
+  // #2733 done steps fold to ✓ with a one-line summary; the next step is the open one.
+  expect(row.dataset.state).toBe('done')
+  expect(within(row).getByText(tr('guidePrimaryPicked', { name: 'DSH CLI' }))).toBeTruthy()
   expect(within(row).getByText('✓')).toBeTruthy()
+  expect(within(row).queryAllByRole('radio')).toHaveLength(0)
+  expect(card()!.dataset.current).toBe('first')
+  // Unfolding it shows the pick, to change it later.
+  fireEvent.click(within(row).getByRole('button', { name: new RegExp(zh.guidePrimaryTitle) }))
+  expect(within(row).getByRole('radio', { name: 'DSH CLI' }).getAttribute('aria-checked')).toBe('true')
   cleanup()
   render(<ChannelsPage {...props({ ...base, members: [me, codex], leadId: 'codex-cli', leadPicked: false })} />)
   row = card()!.querySelector<HTMLElement>('[data-step="primary"]')!
-  expect(within(row).getByText(tr('guidePrimaryOnly', { name: 'Codex CLI' }))).toBeTruthy()
+  expect(row.dataset.state).toBe('done')
+  expect(within(row).getByText(tr('guidePrimaryAuto', { name: 'Codex CLI' }))).toBeTruthy()
   expect(within(row).queryAllByRole('radio')).toHaveLength(0)
   expect(within(row).getByText('✓')).toBeTruthy()
 })
@@ -307,6 +336,54 @@ it('#2731 发第一条消息 @s the main bot the user picked', () => {
   const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
   const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
   render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', effectiveLeadId: 'dsh-cli', leadPicked: true })} />)
-  fireEvent.click(within(card()!).getByText(zh.guideFirstTitle))
+  fireEvent.click(within(card()!).getByRole('button', { name: zh.guideFirstFill }))
   expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe(tr('guideFirstText', { name: 'DSH CLI' }))
+})
+
+it('#2733 moves to the next step by itself as each one is done, folding the done ones to ✓', () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
+  const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
+  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
+  const { rerender } = render(<ChannelsPage {...props(base)} />)
+  expect(card()!.dataset.current).toBe('ai')
+  rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'codex-cli', leadPicked: false })} />)
+  expect(states()).toEqual([['ai', 'done'], ['primary', 'current'], ['first', 'todo'], ['invite', 'todo']])
+  expect(within(step('ai')).getByText(tr('guideAiDone', { names: 'Codex CLI、DSH CLI' }))).toBeTruthy()
+  expect(within(card()!).getByText(tr('guideStepOf', { n: 2, total: 4 }))).toBeTruthy()
+  rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true })} />)
+  expect(card()!.dataset.current).toBe('first')
+  rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true, messages: [said] })} />)
+  expect(card()!.dataset.current).toBe('invite')
+  expect(within(card()!).getByText(tr('guideStepOf', { n: 4, total: 4 }))).toBeTruthy()
+})
+
+it('#2733 邀请朋友 can be skipped (or opened); either way the guide reads 都完成了, across reloads; no invite step off this machine', () => {
+  const claude: ChannelMember = { id: 'claude', name: 'Claude', kind: 'bot', online: true, cli: 'claude' } as ChannelMember
+  const said = { id: 1, room_id: 1, author_kind: 'user', author: 'me', name: '我', text: 'hi', created_at: 10, card: null, from_turn: null } as unknown as ChannelMessage
+  const afterChat: ChannelSnapshot = { ...base, members: [me, claude], messages: [said] }
+  render(<ChannelsPage {...props(afterChat)} />)
+  const invite = step('invite')
+  expect(within(invite).getByRole('link', { name: zh.guideInviteOpen }).getAttribute('href')).toBe('collab/devices')
+  expect(mainButtons().map(b => b.textContent)).toEqual([zh.guideInviteOpen])
+  fireEvent.click(within(invite).getByRole('button', { name: zh.guideSkip }))
+  expect(localStorage.getItem(INVITE_KEY)).toBe('skip')
+  expect(within(card()!).getByText(zh.guideAllDone)).toBeTruthy()
+  expect(card()!.dataset.current).toBe('done')
+  expect(within(step('invite')).getByText(zh.guideInviteSkipped)).toBeTruthy()
+  cleanup()
+  render(<ChannelsPage {...props(afterChat)} />)
+  expect(within(card()!).getByText(zh.guideAllDone)).toBeTruthy()
+  cleanup()
+  localStorage.clear()
+  render(<ChannelsPage {...props({ ...afterChat, local: false })} />)
+  expect(states()).toEqual([['ai', 'done'], ['primary', 'done'], ['first', 'done']])
+  expect(within(card()!).getByText(zh.guideAllDone)).toBeTruthy()
+})
+
+it('#2733 with no AI usable here, step 1 opens 更多 and the first install is the one main button', () => {
+  const none: GuideData = { ...ready, check: { clis: [], all: check.all!.map(c => ({ ...c, installed: false, login: null })) } }
+  render(<ChannelsPage {...props({ ...base, guide: none })} />)
+  expect(within(step('ai')).getByText(zh.guideAiNone)).toBeTruthy()
+  expect(step('ai').querySelector<HTMLDetailsElement>('details')!.open).toBe(true)
+  expect(mainButtons().map(b => [b.textContent, b.closest('li')!.dataset.cli])).toEqual([[zh.guideInstall, 'claude']])
 })

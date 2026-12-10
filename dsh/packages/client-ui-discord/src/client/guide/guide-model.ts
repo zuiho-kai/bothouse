@@ -86,12 +86,51 @@ export function primaryDone(choices: readonly ChannelMember[], leadId: string | 
 export const talked = (messages: readonly ChannelMessage[]): boolean => messages.some(m => m.author_kind !== 'system')
 
 /**
- * The guide's counted steps: 连接一个 AI 队友, 选主 bot (#2731) and 发第一条消息 (the old page folded the guide once both were true,
- * #2353 走查 19: with one CLI installed the others stay 未安装 for good, so 「all ready」 can not be the bar).
+ * #2733 the guide walks one step at a time (user 12-10「应该改成一步步的，现在用户根本不知道那些是下一步」):
+ * 接上一个 AI → 选主 bot (done by itself with one AI) → 发第一条消息 → 邀请朋友 (only on this machine's own page; can be skipped).
+ * The current step is the first one not done; finished steps fold to ✓, later ones only show their title.
  */
-export function guideProgress(cards: readonly CliCard[], messages: readonly ChannelMessage[], primary = false): { done: number; total: number } {
-  const steps = [cards.some(c => c.kind === 'ready'), primary, talked(messages)]
-  return { done: steps.filter(Boolean).length, total: steps.length }
+export type GuideStepId = 'ai' | 'primary' | 'first' | 'invite'
+
+export interface GuideStep {
+  readonly id: GuideStepId
+  readonly done: boolean
+}
+
+export interface GuideStepsInput {
+  readonly aiDone: boolean
+  readonly primaryDone: boolean
+  readonly talked: boolean
+  /** The invite step is listed (the owner's own page). */
+  readonly invite: boolean
+  readonly inviteDone: boolean
+}
+
+export function guideSteps({ aiDone, primaryDone, talked, invite, inviteDone }: GuideStepsInput): { steps: GuideStep[]; current: number } {
+  const steps: GuideStep[] = [
+    { id: 'ai', done: aiDone },
+    // Nobody to pick before an AI is connected: the step waits its turn instead of passing.
+    { id: 'primary', done: aiDone && primaryDone },
+    { id: 'first', done: talked },
+  ]
+  if (invite) steps.push({ id: 'invite', done: inviteDone })
+  return { steps, current: steps.findIndex(s => !s.done) }
+}
+
+/** 接上一个 AI is done once any AI member is here, or a CLI row reads ready. */
+export function aiConnected(cards: readonly CliCard[], choices: readonly ChannelMember[]): boolean {
+  return choices.length > 0 || cards.some(c => c.kind === 'ready')
+}
+
+/** Step 1 lists only what this machine can use now (installed); the rest go under 更多. */
+export function splitUsable(cards: readonly CliCard[], more: readonly CliCard[]): { usable: CliCard[]; later: CliCard[] } {
+  const all = [...cards, ...more]
+  return { usable: all.filter(c => c.kind !== 'missing'), later: all.filter(c => c.kind === 'missing') }
+}
+
+/** The one row in step 1 that gets the main button: the first usable row the user can act on. */
+export function nextCli(usable: readonly CliCard[]): string | undefined {
+  return usable.find(c => c.kind === 'login' || c.kind === 'connect')?.cli
 }
 
 /** The bottom-left line (old renderFoot): installed of listed, and how many can be used. */
