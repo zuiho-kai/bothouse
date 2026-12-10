@@ -182,9 +182,9 @@ func TestLeadRoundOneTurnPerChat(t *testing.T) {
 	}
 }
 
-// A pause that does not need the user wakes the dispatcher through leadAutowake (the same door
-// as a handback), once, even when board pause marked it halted. A pause waiting on the user is
-// only posted.
+// A pause that does not need the user wakes the dispatcher once, even when board pause marked
+// it halted. A pause waiting on the user is only posted. The test hook records the engine the
+// wake was aimed at; production queues that engine's own timer (wakeNamed).
 func TestNonUserPauseWakesDispatcherOnce(t *testing.T) {
 	calls := captureLeadAutowake(t)
 	e := &Engine{ctx: context.Background()}
