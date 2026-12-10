@@ -231,13 +231,71 @@ func retireBusyKeys(e *Engine) []HandoverKey {
 	for key, id := range j.active {
 		add(j.entries[id], key)
 	}
+	var waiting []TurnJournalEntry
 	for id, en := range j.entries {
 		if en.BackgroundWork != "" && !j.inherited[id] {
-			add(en, en.InteractiveKey)
+			waiting = append(waiting, *en)
 		}
 	}
 	j.mu.Unlock()
+	// #2732: an entry waiting for background work keeps the chat only while an agent process of
+	// this engine still runs that work. 12-10 16:56 a /new closed the kept process just as its turn
+	// ended; the background entry outlived the process and held workspace 4 for four hours.
+	for i := range waiting {
+		en := &waiting[i]
+		if seen[en.InteractiveKey] {
+			continue
+		}
+		if !e.backgroundWorkLive(en.InteractiveKey) {
+			slog.Info("handover: no agent process still runs the background work this chat waited for; letting it go",
+				"project", e.name, "key", en.InteractiveKey, "work", en.BackgroundWork)
+			if err := j.BackgroundDone(en.InteractiveKey); err != nil {
+				slog.Warn("turn journal: background done failed", "key", en.InteractiveKey, "error", err)
+			}
+			continue
+		}
+		add(en, en.InteractiveKey)
+	}
 	return out
+}
+
+// backgroundIdleLetGo: how long a kept agent process may sit alive with no background work and
+// no answer under way before a retiring process stops waiting for it. The gap between a task
+// ending and the agent's own turn on its result is seconds; this only debounces it.
+var backgroundIdleLetGo = 2 * time.Minute
+
+var backgroundIdleSince sync.Map // engine name + "\x00" + key -> time.Time
+
+// backgroundWorkLive: the agent process kept on key for background work is still there and the
+// work (or the turn reading its result) is not over.
+func (e *Engine) backgroundWorkLive(key string) bool {
+	id := e.name + "\x00" + key
+	e.interactiveMu.Lock()
+	state := e.interactiveStates[key]
+	e.interactiveMu.Unlock()
+	if state == nil {
+		backgroundIdleSince.Delete(id)
+		return false
+	}
+	state.mu.Lock()
+	as := state.agentSession
+	if as == nil || state.stopped || !as.Alive() {
+		state.mu.Unlock()
+		backgroundIdleSince.Delete(id)
+		return false
+	}
+	working := agentHasBackgroundWork(as) || agentStillAnswering(state) || state.pending != nil || len(state.pendingMessages) > 0
+	state.mu.Unlock()
+	if working {
+		backgroundIdleSince.Delete(id)
+		return true
+	}
+	first, _ := backgroundIdleSince.LoadOrStore(id, time.Now())
+	if time.Since(first.(time.Time)) < backgroundIdleLetGo {
+		return true
+	}
+	backgroundIdleSince.Delete(id)
+	return false
 }
 
 // ---- taking-over side ----
@@ -284,9 +342,65 @@ func handoverPeerStates(dataDir string) []HandoverState {
 		if !st.Exited && !pidAlive(pid) {
 			st.Exited = true
 		}
+		if !st.Exited {
+			st.Busy = dropDeadBackground(dataDir, st)
+		}
 		peerCache.states = append(peerCache.states, st)
 	}
 	return peerCache.states
+}
+
+// #2732: a retiring process older than the fix above keeps listing a chat whose background work
+// has no agent process left (12-10: pid 22240 for 4 hours, 7170 for 8). The new process checks
+// the peer's journal itself: when all the peer has on the chat is background work and none of
+// those agent processes is alive, the chat is not busy — the new process takes it now. The dead
+// entries are marked taken so they are never resumed as cut turns either.
+func dropDeadBackground(dataDir string, st HandoverState) []HandoverKey {
+	if len(st.Busy) == 0 {
+		return st.Busy
+	}
+	journals := map[string]map[string]*TurnJournalEntry{}
+	out := make([]HandoverKey, 0, len(st.Busy))
+	for _, k := range st.Busy {
+		ens, ok := journals[k.Project]
+		if !ok {
+			ens = readJournalFile(TurnJournalPath(dataDir, k.Project) + retiringSuffix(st.PID))
+			journals[k.Project] = ens
+		}
+		ids := deadBackgroundOnly(ens, k.InteractiveKey)
+		if len(ids) == 0 {
+			out = append(out, k)
+			continue
+		}
+		for _, id := range ids {
+			if _, dup := deadBackgroundSeen.LoadOrStore(strconv.Itoa(st.PID)+"\x00"+id, struct{}{}); dup {
+				continue
+			}
+			markTaken(dataDir, st.PID, id)
+			slog.Info("handover: the retiring process waits on background work whose agent process is gone; taking the chat over",
+				"project", k.Project, "key", k.InteractiveKey, "peer_pid", st.PID, "turn", id)
+		}
+	}
+	return out
+}
+
+var deadBackgroundSeen sync.Map // peer pid + "\x00" + turn id: logged and marked taken
+
+// deadBackgroundOnly: the ids of the entries on key in a peer journal when every one of them waits
+// for background work and none of their agent processes is alive; nil when a turn runs there, an
+// agent is alive, or it cannot be told (no entry, no recorded process).
+func deadBackgroundOnly(entries map[string]*TurnJournalEntry, key string) []string {
+	var ids []string
+	for id, en := range entries {
+		if en.InteractiveKey != key || en.Held {
+			continue
+		}
+		if en.BackgroundWork == "" || agentProcessLeft(en.AgentPID, en.AgentPGID) {
+			return nil
+		}
+		ids = append(ids, id)
+	}
+	return ids
 }
 
 func resetHandoverPeerCache() {

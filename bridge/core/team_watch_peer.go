@@ -58,3 +58,41 @@ func peerOnlyBackground(turns []TurnJournalEntry) bool {
 	}
 	return len(turns) > 0
 }
+
+// peerHeldAfter: a message held behind a retiring process longer than this is named in the
+// progress line (#2732).
+const peerHeldAfter = 2 * time.Minute
+
+// heldBehindPeer: a message for workspace key is held in this process because a live retiring
+// process is still busy on the chat, and since when (the oldest such hold). 12-10 #2730 was held
+// behind pid 22240 from 19:58 to 21:06 while every progress line said 「后台任务还在跑」.
+func (w *handoffWatch) heldBehindPeer(key string) (time.Time, bool) {
+	if w == nil || w.e == nil || ProcessRetiring() {
+		return time.Time{}, false
+	}
+	var since time.Time
+	for _, e := range w.engines() {
+		if e == nil {
+			continue
+		}
+		j := e.turnJournalStore()
+		if j == nil {
+			continue
+		}
+		for _, en := range j.List() {
+			if !en.Held || en.Abandoned || !en.ResumedAt.IsZero() || en.StartedAt.IsZero() {
+				continue
+			}
+			if _, ok := interactiveSessionInWorkspace(en.InteractiveKey, key); !ok {
+				continue
+			}
+			if !peerBusy(e.dataDir, e.name, en.InteractiveKey) {
+				continue
+			}
+			if since.IsZero() || en.StartedAt.Before(since) {
+				since = en.StartedAt
+			}
+		}
+	}
+	return since, !since.IsZero()
+}
