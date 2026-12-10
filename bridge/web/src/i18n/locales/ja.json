@@ -595,6 +595,8 @@
     "streamPreviewEnabledHint": "IMでリアルタイムのストリーミング更新を表示",
     "streamPreviewInterval": "間隔（ミリ秒）",
     "streamPreviewIntervalHint": "プレビュー更新間の最小ミリ秒数",
+    "switchesOnFeatures": "思考過程・ツール呼び出し・ストリーミングプレビューのオン/オフは機能スイッチのページにあります。",
+    "openFeatures": "機能スイッチを開く",
     "rateLimit": "レート制限",
     "rlMaxMessages": "最大メッセージ数",
     "rlMaxMessagesHint": "ウィンドウあたりの最大メッセージ数；0 = 無効",

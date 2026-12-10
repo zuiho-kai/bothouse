@@ -601,6 +601,8 @@
     "streamPreviewEnabledHint": "在 IM 中显示实时流式更新",
     "streamPreviewInterval": "间隔（毫秒）",
     "streamPreviewIntervalHint": "预览更新之间的最小毫秒数",
+    "switchesOnFeatures": "思考过程、工具调用、流式预览这三个开关在功能开关页。",
+    "openFeatures": "去功能开关页",
     "rateLimit": "频率限制",
     "rlMaxMessages": "最大消息数",
     "rlMaxMessagesHint": "每个窗口内的最大消息数；0 = 不限制",

@@ -1,5 +1,6 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import IsolationPage from './IsolationPage';
 import { getIsolationSettings, saveIsolationSettings, type IsolationSettings } from '@/api/isolation';
@@ -35,13 +36,17 @@ const baseState: IsolationSettings = {
   feature_switch: 'channel_isolation.enabled',
 };
 
-async function render() {
+async function render(path = '/isolation') {
   const container = document.createElement('div');
   document.body.append(container);
   containers.push(container);
   const root = createRoot(container);
   await act(async () => {
-    root.render(<IsolationPage />);
+    root.render(
+      <MemoryRouter initialEntries={[path]}>
+        <IsolationPage />
+      </MemoryRouter>,
+    );
   });
   await act(async () => {});
   return container;
@@ -58,15 +63,27 @@ const click = async (el: Element | null) => {
 const q = (c: HTMLElement, id: string) => c.querySelector(`[data-testid="${id}"]`);
 
 describe('频道隔离页', () => {
-  it('renders switch, existing rules, and boundary notice', async () => {
+  // #2739: the master switch lives on the 功能开关 page only; this page shows its state and links there.
+  it('shows the switch state with a link to the features page, rules, and boundary notice', async () => {
     vi.mocked(getIsolationSettings).mockResolvedValue(baseState);
-    const c = await render();
-    expect(q(c, 'isolation-enabled-switch')!.getAttribute('aria-checked')).toBe('false');
+    const c = await render('/isolation?embed=desktop');
+    expect(q(c, 'isolation-enabled-switch')).toBeNull();
+    expect(c.querySelector('[role="switch"]')).toBeNull();
+    expect(q(c, 'isolation-status-badge')!.getAttribute('data-on')).toBe('false');
+    expect(q(c, 'isolation-status-badge')!.textContent).toBe('已关');
+    expect(q(c, 'isolation-open-features')!.getAttribute('href')).toBe('/features?embed=desktop');
     expect(q(c, 'isolation-rule-discord:9001')!.textContent).toContain('Private (discord:9001)');
     expect(q(c, 'isolation-boundary')!.textContent).toContain('应用层隔离');
   });
 
-  it('adds a rule, toggles switch, and saves', async () => {
+  it('shows on when the feature switch is on', async () => {
+    vi.mocked(getIsolationSettings).mockResolvedValue({ ...baseState, enabled: true });
+    const c = await render();
+    expect(q(c, 'isolation-status-badge')!.getAttribute('data-on')).toBe('true');
+    expect(q(c, 'isolation-status-badge')!.textContent).toBe('已开');
+  });
+
+  it('adds a rule and saves the rules without touching the switch', async () => {
     vi.mocked(getIsolationSettings).mockResolvedValue(baseState);
     vi.mocked(saveIsolationSettings).mockResolvedValue({
       ...baseState,
@@ -78,7 +95,6 @@ describe('频道隔离页', () => {
     });
     const c = await render();
 
-    await click(q(c, 'isolation-enabled-switch'));
     const select = q(c, 'isolation-channel-select') as HTMLSelectElement;
     await act(async () => {
       select.value = 'discord:8001';
@@ -89,7 +105,6 @@ describe('频道隔离页', () => {
     await click(q(c, 'isolation-save-btn'));
 
     expect(saveIsolationSettings).toHaveBeenCalledWith({
-      enabled: true,
       rules: [
         { channel: 'discord:8001', deny_bots: ['role-a'] },
         { channel: 'discord:9001', deny_bots: ['role-b'] },

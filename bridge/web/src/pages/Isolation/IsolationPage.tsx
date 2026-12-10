@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Check, Info, Lock, Plus, RotateCw, Trash2 } from 'lucide-react';
-import { Badge, Button, LoadingState, PageHeader, Section, Switch } from '@/components/ui';
+import { ArrowUpRight, Check, Info, Lock, Plus, RotateCw, Trash2 } from 'lucide-react';
+import { Badge, Button, LoadingState, PageHeader, Section } from '@/components/ui';
 import {
   getIsolationSettings,
   saveIsolationSettings,
@@ -33,12 +34,12 @@ function rulesEqual(a: ChannelIsolationRule[], b: ChannelIsolationRule[]): boole
 export default function IsolationPage() {
   const { i18n } = useTranslation();
   const T = isolationTexts(i18n.language || 'en');
+  const { search } = useLocation();
 
   const [data, setData] = useState<IsolationSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [enabled, setEnabled] = useState(false);
   const [rules, setRules] = useState<ChannelIsolationRule[]>([]);
 
   const [newChannelSelect, setNewChannelSelect] = useState('__custom__');
@@ -57,7 +58,6 @@ export default function IsolationPage() {
     try {
       const res = await getIsolationSettings();
       setData(res);
-      setEnabled(res.enabled);
       setRules((res.rules ?? []).map(normalizeRule));
       setError('');
     } catch (e: any) {
@@ -103,8 +103,8 @@ export default function IsolationPage() {
 
   const dirty = useMemo(() => {
     if (!data) return false;
-    return enabled !== data.enabled || !rulesEqual(rules, data.rules ?? []);
-  }, [data, enabled, rules]);
+    return !rulesEqual(rules, data.rules ?? []);
+  }, [data, rules]);
 
   const toggleRuleRole = (channel: string, role: string) => {
     setRules((prev) =>
@@ -170,12 +170,9 @@ export default function IsolationPage() {
     }
     setSaveState({ saving: true, msg: '', err: '' });
     try {
-      const res = await saveIsolationSettings({
-        enabled,
-        rules: rules.map(normalizeRule),
-      });
+      // #2739: the on/off switch lives on the 功能开关 page only; saving here writes the rules alone.
+      const res = await saveIsolationSettings({ rules: rules.map(normalizeRule) });
       setData(res);
-      setEnabled(res.enabled);
       setRules((res.rules ?? []).map(normalizeRule));
       setSaveState({
         saving: false,
@@ -212,28 +209,29 @@ export default function IsolationPage() {
         <LoadingState label={T.loading} />
       ) : data && (
         <>
-          <Section title={T.switchTitle} description={T.switchHint}>
-            <div className="flex items-center justify-between gap-4 py-1">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-sm font-medium text-ink">{T.switchLabel}</span>
-                  <Badge variant="outline">{T.defaultOff}</Badge>
-                </div>
-                <code className="mt-1 inline-block rounded bg-surface-sunken px-1.5 py-0.5 font-mono text-[10px] text-ink-mute">
-                  {data.feature_switch || 'channel_isolation.enabled'}
-                </code>
+          {/* #2739: the master switch is channel_isolation.enabled on the 功能开关 page; here only its state. */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 rounded-card bg-surface px-4 py-3 ring-1 ring-hairline"
+            data-testid="isolation-status"
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium text-ink">{T.switchLabel}</span>
+                <span data-testid="isolation-status-badge" data-on={data.enabled ? 'true' : 'false'}>
+                  <Badge variant={data.enabled ? 'success' : 'outline'}>{data.enabled ? T.statusOn : T.statusOff}</Badge>
+                </span>
               </div>
-              <Switch
-                on={enabled}
-                label={T.switchLabel}
-                testId="isolation-enabled-switch"
-                onClick={() => {
-                  setEnabled((v) => !v);
-                  setSaveState({ saving: false, msg: '', err: '' });
-                }}
-              />
+              <p className="mt-1 text-xs text-ink-mute">{T.switchHint}</p>
             </div>
-          </Section>
+            <Link
+              to={{ pathname: '/features', search }}
+              data-testid="isolation-open-features"
+              className="inline-flex shrink-0 items-center gap-1 rounded-control px-2.5 py-1.5 text-xs font-medium text-accent-text ring-1 ring-hairline transition duration-base hover:bg-accent-wash focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-text active:scale-[0.97]"
+            >
+              {T.openFeatures}
+              <ArrowUpRight size={13} />
+            </Link>
+          </div>
 
           <Section title={T.rulesTitle} description={T.rulesHint}>
             {rules.length === 0 ? (

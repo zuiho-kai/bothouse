@@ -595,6 +595,8 @@
     "streamPreviewEnabledHint": "Mostrar actualizaciones en tiempo real en IM",
     "streamPreviewInterval": "Intervalo (ms)",
     "streamPreviewIntervalHint": "Milisegundos mínimos entre actualizaciones de vista previa",
+    "switchesOnFeatures": "Los interruptores de mensajes de razonamiento, de herramientas y de vista previa en streaming están en la página Funciones.",
+    "openFeatures": "Abrir Funciones",
     "rateLimit": "Límite de frecuencia",
     "rlMaxMessages": "Máx. mensajes",
     "rlMaxMessagesHint": "Máx. mensajes por ventana; 0 = desactivado",
