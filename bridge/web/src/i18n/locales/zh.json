@@ -109,7 +109,7 @@
     "dshError": "暂时无法获取 DSH 活动，仍可查看桥接活动。"
   },
   "nav": {
-    "taskTracker": "任务追踪",
+    "taskTracker": "全局任务与定时",
     "addPlatform": "添加平台",
     "addRole": "添加角色/模型",
     "library": "角色库",
@@ -940,5 +940,41 @@
     "secretLabel": "值",
     "secretPrivacy": "只发给本机的 bothouse，存在本机。AI 和聊天只看到名字，看不到值。",
     "secretSaved": "已保存为 {{name}}。"
+  },
+  "globalTasks": {
+    "title": "全局任务与定时",
+    "subtitle": "所有频道的任务板合在一张表里，下面是定时任务和一次性定时。",
+    "boardTitle": "所有频道的任务板",
+    "boardHint": "和 board list --all 读同一份任务板；点右边跳回原帖或频道。",
+    "channel": "频道",
+    "allChannels": "全部频道",
+    "state": "状态",
+    "allStates": "全部",
+    "colName": "活名",
+    "colState": "状态",
+    "colChannel": "所属频道",
+    "colWho": "负责人",
+    "colLink": "链接",
+    "openPost": "原帖",
+    "openChannel": "频道",
+    "empty": "任务板上没有进行中的活",
+    "noMatch": "没有符合筛选的活",
+    "loadError": "任务板读取失败，稍后自动重试",
+    "scheduleTitle": "定时任务",
+    "timersTitle": "一次性定时",
+    "timersHint": "bothouse timer 设的，到点跑一次就归档。",
+    "noTimers": "没有待触发的一次性定时",
+    "timerDelete": "删除定时 {{name}}",
+    "timerDeleteConfirm": "删除一次性定时「{{name}}」？",
+    "states": {
+      "stuck": "卡住",
+      "review": "待验收",
+      "paused": "等回答",
+      "waiting": "排队",
+      "running": "在做",
+      "release": "待上线",
+      "on_hold": "搁置",
+      "done": "今天做完"
+    }
   }
 }

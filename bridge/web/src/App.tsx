@@ -11,7 +11,6 @@ import SessionList from '@/pages/Sessions/SessionList';
 import SessionChat from '@/pages/Sessions/SessionChat';
 import ChatList from '@/pages/Chat/ChatList';
 import ChatView from '@/pages/Chat/ChatView';
-import CronList from '@/pages/Cron/CronList';
 import SystemConfig from '@/pages/System/Config';
 import LibraryPage from './pages/Library/LibraryPage';
 import ProviderList from '@/pages/Providers/ProviderList';
@@ -30,10 +29,16 @@ import GateSettingsPage from '@/pages/Gate/GateSettings';
 import FeaturesPage from '@/pages/Features/FeaturesPage';
 import IsolationPage from '@/pages/Isolation/IsolationPage';
 import ForumPage from '@/pages/Forum/ForumPage';
-import TaskTracker from '@/pages/TaskTracker/TaskTracker';
+import GlobalTasks from '@/pages/Tasks/GlobalTasks';
 import InboxPage from '@/pages/Inbox/InboxPage';
 import DesktopShell from '@/pages/Desktop/DesktopShell';
 import KeyRequestPage from '@/pages/KeyRequest/KeyRequestPage';
+
+/** An old page path now shown on another page: go there and keep ?embed=desktop and the rest. */
+function KeepQueryRedirect({ to }: { to: string }) {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: to, search }} replace />;
+}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -79,7 +84,9 @@ export default function App() {
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route index element={<Dashboard />} />
         <Route path="usage" element={<Usage />} />
-        <Route path="task-tracker" element={<TaskTracker />} />
+        {/* 全局任务与定时 (#2739): every channel's board + cron + timers; the old pages point here */}
+        <Route path="tasks" element={<GlobalTasks />} />
+        <Route path="task-tracker" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="setup" element={<SetupRoute />} />
         <Route path="roles" element={<RoleList />} />
         <Route path="devices" element={<DeviceList />} />
@@ -104,7 +111,7 @@ export default function App() {
         <Route path="skills" element={<SkillList />} />
         <Route path="chat" element={<ChatList />} />
         <Route path="chat/:name" element={<ChatView />} />
-        <Route path="cron" element={<CronList />} />
+        <Route path="cron" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="library" element={<LibraryPage />} />
         <Route path="image-gen" element={<ImageGenPage />} />
         <Route path="system" element={<SystemConfig />} />

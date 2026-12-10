@@ -2,7 +2,6 @@ import {
   Activity,
   Workflow,
   MessagesSquare,
-  Clock,
   Settings,
   Plug,
   Puzzle,
@@ -36,7 +35,7 @@ export interface NavGroup {
 export const primaryNav: NavItem[] = [
   { key: 'inbox', path: '/inbox', icon: Inbox },
   { key: 'roles', path: '/roles', icon: Users },
-  { key: 'taskTracker', path: '/task-tracker', icon: Workflow },
+  { key: 'taskTracker', path: '/tasks', icon: Workflow },
   { key: 'usage', path: '/usage', icon: Activity },
 ];
 
@@ -44,7 +43,6 @@ export const navGroups: NavGroup[] = [
   {
     key: 'collab',
     items: [
-      { key: 'cron', path: '/cron', icon: Clock },
       { key: 'forum', path: '/forum', icon: Award },
       { key: 'library', path: '/library', icon: Library },
       { key: 'wikiGalaxy', path: '/wiki-galaxy', icon: Sparkles },

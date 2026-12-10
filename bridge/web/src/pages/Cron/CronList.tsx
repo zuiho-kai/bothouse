@@ -173,7 +173,8 @@ const emptyForm: JobForm = {
 };
 
 /* ── Main page ── */
-export default function CronList() {
+/** embedded: shown as the lower half of the global tasks page (#2739), a section heading instead of the page title. */
+export default function CronList({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation();
   const [jobs, setJobs] = useState<CronJob[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -329,17 +330,29 @@ export default function CronList() {
   };
 
   return (
-    <div className="space-y-5 animate-fade-in">
-      <PageHeader
-        icon={Clock}
-        title={t('cron.title')}
-        description={t('cron.schedule')}
-        actions={
-          <Button onClick={openAdd}>
-            <Plus size={16} /> {t('cron.add')}
+    <div className={cn('animate-fade-in', embedded ? 'space-y-3' : 'space-y-5')}>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-[15px] font-semibold text-ink"><Clock size={16} className="text-accent-text" />{t('cron.title')}</h2>
+            <p className="mt-0.5 text-xs text-ink-mute">{t('cron.schedule')}</p>
+          </div>
+          <Button size="sm" onClick={openAdd} className="transition-transform duration-base active:scale-[0.97]">
+            <Plus size={14} /> {t('cron.add')}
           </Button>
-        }
-      />
+        </div>
+      ) : (
+        <PageHeader
+          icon={Clock}
+          title={t('cron.title')}
+          description={t('cron.schedule')}
+          actions={
+            <Button onClick={openAdd}>
+              <Plus size={16} /> {t('cron.add')}
+            </Button>
+          }
+        />
+      )}
 
       {loading && jobs.length === 0 ? (
         <LoadingState label={t('common.loading')} />

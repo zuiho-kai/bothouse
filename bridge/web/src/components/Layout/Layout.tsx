@@ -13,15 +13,6 @@ interface SubTab {
 }
 
 function subHeaderFor(pathname: string): { title: string; tabs: SubTab[] } | null {
-  if (pathname.startsWith('/task-tracker') || pathname.startsWith('/cron')) {
-    return {
-      title: '全局任务与定时',
-      tabs: [
-        { label: '全局任务流', to: '/task-tracker' },
-        { label: '定时任务', to: '/cron' },
-      ],
-    };
-  }
   if (pathname.startsWith('/forum') || pathname.startsWith('/wiki-galaxy') || pathname.startsWith('/library')) {
     return {
       title: '共享记忆',

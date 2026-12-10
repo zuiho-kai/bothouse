@@ -27,6 +27,7 @@ import { usePageRefresh } from '@/lib/usePageRefresh';
 import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
+import TaskTracker from '@/pages/TaskTracker/TaskTracker';
 
 function isServerMembersIntentNotice(notice: string): boolean {
   return (
@@ -56,6 +57,8 @@ export default function RoleList() {
   // #579 v2: filter by state; 'all' keeps the old full grid
   const [filter, setFilter] = useState<RoleState | 'all'>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'desk'>('cards');
+  // #2739: 像素办公室 shows the office as pixels or as the activity map (moved here from 全局任务与定时)
+  const [officeView, setOfficeView] = useState<'pixel' | 'map'>('pixel');
   const [searchParams] = useSearchParams();
   const embedSuffix = searchParams.get('embed') === 'desktop' ? '?embed=desktop' : '';
   const requestId = useRef(0);
@@ -179,7 +182,7 @@ export default function RoleList() {
               onClick={() => setViewMode('cards')}
               aria-pressed={viewMode === 'cards'}
               className={cn(
-                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-colors',
+                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-[background-color,color,transform] duration-base active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:active:scale-100',
                 viewMode === 'cards'
                   ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
                   : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
@@ -192,7 +195,7 @@ export default function RoleList() {
               onClick={() => setViewMode('desk')}
               aria-pressed={viewMode === 'desk'}
               className={cn(
-                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-colors',
+                'rounded-[7px] px-3 py-1 text-xs font-semibold transition-[background-color,color,transform] duration-base active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:active:scale-100',
                 viewMode === 'desk'
                   ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
                   : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
@@ -249,12 +252,37 @@ export default function RoleList() {
       )}
 
       {viewMode === 'desk' ? (
-        <div className="overflow-hidden rounded-card border border-hairline bg-surface shadow-ui-1">
-          <iframe
-            src={withBase('/dsh/collab/desk')}
-            title="像素办公室"
-            className="h-[560px] w-full border-0"
-          />
+        <div className="space-y-3">
+          <div className="inline-flex rounded-[9px] bg-[#EFECE6] p-0.5 dark:bg-[#222530]" role="group" aria-label="像素办公室显示方式">
+            {([['pixel', '像素'], ['map', '地图']] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setOfficeView(key)}
+                aria-pressed={officeView === key}
+                data-testid={`office-view-${key}`}
+                className={cn(
+                  'rounded-[7px] px-3 py-1 text-xs font-semibold transition-[background-color,color,transform] duration-base active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:active:scale-100',
+                  officeView === key
+                    ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
+                    : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {officeView === 'map' ? (
+            <div className="animate-fade-in"><TaskTracker embedded /></div>
+          ) : (
+            <div className="animate-fade-in overflow-hidden rounded-card border border-hairline bg-surface shadow-ui-1">
+              <iframe
+                src={withBase('/dsh/collab/desk')}
+                title="像素办公室"
+                className="h-[560px] w-full border-0"
+              />
+            </div>
+          )}
         </div>
       ) : loading && roles.length === 0 ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" aria-hidden>
