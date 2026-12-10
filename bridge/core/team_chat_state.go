@@ -363,15 +363,13 @@ func chatStopOf(it teamTaskBoardItem, now time.Time) (stamp string, at time.Time
 		if r := strings.TrimSpace(it.PauseWhy); r != "" {
 			why = r
 		}
-		if why == "" {
-			why = "没写原因"
-		}
+		why = pauseConclusionLine(why, chatStopWho(it))
 		next := chatStopNext(it)
 		stamp = "p" + it.PausedAt + it.Paused
 		if it.Paused == "" {
 			stamp = "r" + at.Format(time.RFC3339)
 		}
-		return stamp, at, fmt.Sprintf("②停了%s%s 起停着，结论：%s\n接下来：%s", name, at.In(now.Location()).Format("15:04"), shortLabel(why, 300), next)
+		return stamp, at, fmt.Sprintf("②停了%s%s 起停着，结论：%s\n接下来：%s", name, at.In(now.Location()).Format("15:04"), why, next)
 	}
 	return "", time.Time{}, ""
 }
@@ -398,7 +396,7 @@ func pauseConclusionOK(why string) bool {
 
 // pauseConclusionLine keeps a reason that already has the three parts. A system fallback that
 // does not (the workspace stopped and never reported) is wrapped so board pause can store it.
-func pauseConclusionLine(why string) string {
+func pauseConclusionLine(why, next string) string {
 	why = strings.TrimSpace(strings.ReplaceAll(why, "\n", " "))
 	if pauseConclusionOK(why) {
 		return why
@@ -406,7 +404,7 @@ func pauseConclusionLine(why string) string {
 	if why == "" {
 		why = "没写原因"
 	}
-	return fmt.Sprintf("能定：工作区停在这里（%s）；还缺：没有交回；下一棒：派活方", shortLabel(why, 80))
+	return fmt.Sprintf("能定：工作区停在这里（%s）；还缺：未记录阶段结论；下一棒：%s", shortLabel(why, 120), next)
 }
 
 func chatStopWho(it teamTaskBoardItem) string {
@@ -474,7 +472,7 @@ func (e *Engine) announceChatStops(poster ChatNotePoster, st *teamChatState, cha
 		}
 		st.Stopped[key] = now
 		changed = true
-		if !e.wakeForStop(it, chat, text) {
+		if !wakeForStop(e, it, chat, text) {
 			slog.Warn("team chat state: nobody woken for ②", "chat", chat, "board_item", it.ID)
 		}
 	}
