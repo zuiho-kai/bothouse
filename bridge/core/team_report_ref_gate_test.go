@@ -26,7 +26,7 @@ func TestHeldReportRefTaskWithholdsAttachments(t *testing.T) {
 				if err := os.WriteFile(notes, []byte(body), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				writeTaskBoard(t, e.team.dir, team.TaskBoardFile, `{"id":1885,"what":"样片","status":"在做","chat":"discord:111","ws":"discord:222","where":"`+notes+`"}`+"\n")
+				writeTaskBoard(t, e.team.dir, team.TaskBoardFile, `{"id":1885,"what":"样片","status":"在做","chat":"discord:111","ws":"discord:222","where":"`+filepath.ToSlash(notes)+`"}`+"\n") // ToSlash: a raw Windows path's backslashes break the JSON line
 				switch route {
 				case "pass":
 					if err := e.deliverHeldReport(key, "逐条：看了四段", false); err != nil {
