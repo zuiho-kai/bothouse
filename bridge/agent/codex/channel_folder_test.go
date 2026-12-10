@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,26 +29,66 @@ func TestChannelFolderInstructionsCarryPersona(t *testing.T) {
 	}
 }
 
-// A Codex role with bothouse hooks refuses a channel folder instead of running without them.
-func TestChannelFolderRefusesRoleWithHooks(t *testing.T) {
+// A Codex role with bothouse hooks gets its own CODEX_HOME whose hooks.json carries them (and the
+// usual user hooks), with the login linked, so the hooks run in a channel folder.
+func TestChannelFolderCarriesRoleHooks(t *testing.T) {
 	role := t.TempDir()
 	folder := t.TempDir()
+	base := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(role, ".codex"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	hooks := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"python3 /x/.bothouse/hooks/run.py --conest-hook --codex --role r bash-guard"}]}]}}`
+	roleHook := "python3 /x/.bothouse/hooks/run.py --conest-hook --codex --role r bash-guard"
+	hooks := `{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"` + roleHook + `"}]}]}}`
 	if err := os.WriteFile(filepath.Join(role, ".codex", "hooks.json"), []byte(hooks), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	want, err := bothouseCodexHookCommands(role)
-	if err != nil || len(want) == 0 {
-		t.Fatalf("fixture is not recognised as bothouse hooks (%v, %d)", err, len(want))
+	if err := os.WriteFile(filepath.Join(base, "hooks.json"), []byte(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"user-hook"}]}]}}`), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	a, err := New(map[string]any{"work_dir": folder, "channel_role_dir": role, "cmd": "/bin/echo"})
+	if err := os.WriteFile(filepath.Join(base, "auth.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "config.toml"), []byte("model = \"x\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(map[string]any{"work_dir": folder, "channel_role_dir": role, "codex_home": base, "cmd": "/bin/echo"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.(*Agent).StartSession(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "channel folder") {
-		t.Fatalf("StartSession err = %v, want a channel-folder refusal", err)
+	ag := a.(*Agent)
+	if ag.channelHooksErr != nil {
+		t.Fatal(ag.channelHooksErr)
+	}
+	home := filepath.Join(role, ".cc-connect", "channel-codex-home")
+	if ag.codexHome != home {
+		t.Fatalf("codex home = %q, want %q", ag.codexHome, home)
+	}
+	want, err := bothouseCodexHookCommandsIn(filepath.Join(home, "hooks.json"))
+	if err != nil || len(want) != 1 || want[0] != roleHook {
+		t.Fatalf("role hooks in the channel codex home = %q, %v", want, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(home, "hooks.json"))
+	if !strings.Contains(string(b), "user-hook") {
+		t.Fatalf("user hooks dropped: %s", b)
+	}
+	if target, err := os.Readlink(filepath.Join(home, "auth.json")); err != nil || target != filepath.Join(base, "auth.json") {
+		t.Fatalf("login not linked: %q %v", target, err)
+	}
+	if fi, err := os.Lstat(filepath.Join(home, "config.toml")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("config.toml must be a copy: %v", err)
+	}
+	// The engine sets the project's account after creating the agent: the role keeps its own
+	// home, now linked to that account's login.
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "auth.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ag.SetAccountHome(other)
+	if ag.codexHome != home || ag.channelHooksErr != nil {
+		t.Fatalf("after SetAccountHome: home=%q err=%v, want %q", ag.codexHome, ag.channelHooksErr, home)
+	}
+	if target, _ := os.Readlink(filepath.Join(home, "auth.json")); target != filepath.Join(other, "auth.json") {
+		t.Fatalf("login link = %q, want the new account's", target)
 	}
 }

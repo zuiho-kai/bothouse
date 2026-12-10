@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,5 +43,31 @@ func TestNewReadsChannelFolderOptions(t *testing.T) {
 	ag := a.(*Agent)
 	if ag.channelRoleDir != role || ag.workDir != folder {
 		t.Fatalf("agent role=%q work=%q", ag.channelRoleDir, ag.workDir)
+	}
+}
+
+// #2751: back in a channel folder the saved Claude session resumes: its transcript is found in
+// the role's account (CLAUDE_CONFIG_DIR/projects) and under the folder's real path.
+func TestValidateSessionIDAccountHomeAndSymlink(t *testing.T) {
+	account := t.TempDir()
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ := filepath.EvalSymlinks(real)
+	proj := filepath.Join(account, "projects", encodeClaudeProjectKey(resolved))
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "sess-1.jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{workDir: link, accountHome: account}
+	if !a.ValidateSessionID(context.Background(), "sess-1") {
+		t.Fatal("session in the account's projects under the folder's real path was not recognised")
+	}
+	if a.ValidateSessionID(context.Background(), "other") {
+		t.Fatal("unknown session accepted")
 	}
 }

@@ -499,8 +499,31 @@ func (a *Agent) ValidateSessionID(_ context.Context, sessionID string) bool {
 	}
 	a.mu.RLock()
 	workDir := a.workDir
+	accountHome := a.accountHome
 	a.mu.RUnlock()
+	// #2751: an account picked for the role (CLAUDE_CONFIG_DIR) keeps its transcripts in
+	// <account>/projects, not ~/.claude/projects; a resumable session there is this project's.
+	if accountHome != "" && validateSessionIDInProjectsBase(filepath.Join(accountHome, "projects"), workDir, sessionID) {
+		return true
+	}
 	return validateSessionIDInProject(homeDir, workDir, sessionID)
+}
+
+// validateSessionIDInProjectsBase: validateSessionIDInProject for a Claude projects directory.
+func validateSessionIDInProjectsBase(projectsBase, workDir, sessionID string) bool {
+	if sessionID == "" || workDir == "" {
+		return false
+	}
+	absWorkDir, err := filepath.Abs(workDir)
+	if err != nil {
+		return false
+	}
+	projectDir := findProjectDirIn(projectsBase, absWorkDir)
+	if projectDir == "" {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(projectDir, sessionID+".jsonl"))
+	return err == nil
 }
 
 // validateSessionIDInProject checks whether sessionID has a .jsonl file
@@ -1636,7 +1659,23 @@ func encodeClaudeProjectKey(absPath string) string {
 // handling, slash direction), so we try multiple key candidates and fall back to
 // scanning the projects directory.
 func findProjectDir(homeDir, absWorkDir string) string {
-	projectsBase := filepath.Join(homeDir, ".claude", "projects")
+	return findProjectDirIn(filepath.Join(homeDir, ".claude", "projects"), absWorkDir)
+}
+
+// findProjectDirIn looks up absWorkDir's project directory under projectsBase. Claude Code keys
+// it by the real path, so a work_dir behind a symlink (macOS /tmp -> /private/tmp, a linked
+// project folder; #2751 channel folders) is also tried resolved.
+func findProjectDirIn(projectsBase, absWorkDir string) string {
+	if dir := findProjectDirExact(projectsBase, absWorkDir); dir != "" {
+		return dir
+	}
+	if real, err := filepath.EvalSymlinks(absWorkDir); err == nil && real != absWorkDir {
+		return findProjectDirExact(projectsBase, real)
+	}
+	return ""
+}
+
+func findProjectDirExact(projectsBase, absWorkDir string) string {
 
 	// Build candidate keys: different ways Claude Code might encode the path.
 	// Primary encoding: Claude Code's actual algorithm (non-ASCII → "-")

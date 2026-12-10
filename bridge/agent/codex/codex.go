@@ -36,6 +36,7 @@ func init() {
 //   - "yolo":      --dangerously-bypass-approvals-and-sandbox
 type Agent struct {
 	channelRoleDir  string // #2751: the role's own directory when running in a channel folder ("" otherwise)
+	channelHooksErr error  // #2751: the role's hooks could not be carried into the channel folder: no session starts
 	workDir         string
 	model           string
 	reasoningEffort string
@@ -88,6 +89,17 @@ func New(opts map[string]any) (core.Agent, error) {
 	if channelRoleDir != "" || len(channelAddDirs) > 0 {
 		appendPrompt = channelFolderInstructions(channelRoleDir, workDir, channelAddDirs, appendPrompt)
 	}
+	// #2751: Codex reads project hooks only from the cwd's .codex/hooks.json, so in a channel
+	// folder the role's bothouse hooks (its guards) become user-level hooks of a CODEX_HOME of
+	// its own (channel_folder.go). A role whose hooks cannot be carried over does not start.
+	var channelHooksErr error
+	if channelRoleDir != "" {
+		base := strings.TrimSpace(codexHome)
+		if base == "" {
+			base = envValue(core.ParseConfigEnv(opts), "CODEX_HOME")
+		}
+		codexHome, channelHooksErr = channelHomeFor(channelRoleDir, base, codexHome)
+	}
 	mode = normalizeMode(mode)
 	backend = normalizeBackend(backend)
 	appServerURL = normalizeAppServerURL(appServerURL)
@@ -115,6 +127,7 @@ func New(opts map[string]any) (core.Agent, error) {
 	return &Agent{
 		workDir:           workDir,
 		channelRoleDir:    channelRoleDir,
+		channelHooksErr:   channelHooksErr,
 		model:             model,
 		reasoningEffort:   normalizeReasoningEffort(reasoningEffort),
 		mode:              mode,
@@ -635,13 +648,8 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 		}
 	}
 
-	// #2751: Codex runs project hooks only from the cwd's .codex/hooks.json. A role whose
-	// bothouse hooks (its guards) live in its own directory must not run in a channel folder
-	// without them, so it refuses instead (carrying Codex hooks over is phase 2).
-	if a.channelRoleDir != "" {
-		if want, err := bothouseCodexHookCommands(a.channelRoleDir); err != nil || len(want) > 0 {
-			return nil, fmt.Errorf("codex: this member has bothouse hooks in %s, which Codex cannot load from a channel folder yet; clear the channel's folder to use it", filepath.Join(a.channelRoleDir, ".codex", "hooks.json"))
-		}
+	if a.channelHooksErr != nil {
+		return nil, fmt.Errorf("codex: this member's bothouse hooks could not be carried into the channel folder, so it does not start without them: %w", a.channelHooksErr)
 	}
 	if backend == "app_server" && !forceExec {
 		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText)
@@ -1019,6 +1027,10 @@ func (a *Agent) AccountHome() string {
 func (a *Agent) SetAccountHome(dir string) {
 	a.mu.Lock()
 	a.codexHome = strings.TrimSpace(dir)
+	// #2751: in a channel folder the account is the base of the role's own CODEX_HOME.
+	if a.channelRoleDir != "" {
+		a.codexHome, a.channelHooksErr = channelHomeFor(a.channelRoleDir, a.codexHome, a.codexHome)
+	}
 	a.mu.Unlock()
 }
 
