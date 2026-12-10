@@ -886,7 +886,7 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     seen = set()
     for i in range(0, len(hits), chunk):
         part = hits[i:i + chunk]
-        for h, weak in zip(part, weak_lines(need, [line_of(h) for h in part], topic)):
+        for h, weak in zip(part, weak_lines(need, [h[2] for h in part], topic)):  # 4B 只判这一行，不带页说明/帖标题（#2691：页说明把对的行拉低判掉）
             if not weak or (h[0], h[1]) in ensure:  # 页级召回的代表行不因这一行没有题面词被 4B 判掉（#2542）
                 keep.append(h); seen.add((h[0], h[1]))
             elif (h[0], h[1]) not in seen:
@@ -902,7 +902,7 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     # 最对题的 h3-video-sana.md:47 重排 0.969，按关键词顺序推不到第一）。只有词法判的（重排没答）照原顺序。
     q = (topic or need)[:RERANK_Q]
     with _rr_lock:
-        sc = [_rr_memo.get((q, _bare(line_of(h)))) for h in keep]
+        sc = [_rr_memo.get((q, _bare(h[2]))) for h in keep]  # 和上面 4B 判的同一段文本取分
     if keep and None not in sc:
         keep = [h for _, h in sorted(zip(sc, keep), key=lambda x: -_dated(x[0] + _slack(), x[1][2]))]  # 加上放低的量：过线的都不为负，乘日期系数才不反
     return keep
