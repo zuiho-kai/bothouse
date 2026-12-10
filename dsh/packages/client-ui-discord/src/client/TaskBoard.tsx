@@ -39,7 +39,7 @@ function useSideBySide(): boolean {
   return wide
 }
 
-export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, onTerminate, dock, onDocked, onSwitchToMember }: {
+export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, onTerminate, dock, onDocked, onSwitchToMember, defaultOpen, onUserToggle }: {
   tasks: readonly ChannelTask[]
   rooms: readonly ChannelRoom[]
   chatId: number | undefined
@@ -54,8 +54,12 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
   onDocked?: (docked: boolean) => void
   /** Switch the unified right context drawer to the member card tab. */
   onSwitchToMember?: () => void
+  /** #3085: start open as the side column (wide screens only; a phone never starts with the drawer up). */
+  defaultOpen?: boolean
+  /** #3085: the user opened or closed the board by hand, so the page can remember it. */
+  onUserToggle?: (open: boolean) => void
 }) {
-  const [opened, setOpened] = useState(false)
+  const [opened, setOpened] = useState(() => defaultOpen === true && typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(SIDE_QUERY).matches)
   const wide = useSideBySide()
   const docked = opened && wide && dock != null
   useEffect(() => { onDocked?.(docked) }, [docked])
@@ -79,7 +83,14 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
   // from the board to a workspace message keeps the board next to it.
   const dockedRef = useRef(docked)
   dockedRef.current = docked
-  useEffect(() => { if (!dockedRef.current) setOpened(false) }, [roomId])
+  const lastRoomRef = useRef(roomId)
+  useEffect(() => {
+    // Only a real room change closes the drawer; the first render must keep a default-open board
+    // while the dock element is still being attached.
+    if (lastRoomRef.current === roomId) return
+    lastRoomRef.current = roomId
+    if (!dockedRef.current) setOpened(false)
+  }, [roomId])
   useEffect(() => {
     if (!opened) return
     const previous = document.activeElement as HTMLElement | null
@@ -171,9 +182,10 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
         aria-haspopup={wide && dock != null ? undefined : 'dialog'}
         aria-expanded={opened}
         onClick={() => {
-          if (docked) { close(); return }
+          if (docked) { close(); onUserToggle?.(false); return }
           setSelectedTab((BOARD_TABS.find(tab => tab.groups.length > 0 && scopedTasks.some(task => inTab(tab, task))) ?? BOARD_TABS.find(tab => tab.initial)!).id)
           setOpened(true)
+          if (wide && dock != null) onUserToggle?.(true)
         }}
       >
         {activeCount > 0 && <span className={css.pulseAmber} aria-hidden="true" />}
@@ -181,7 +193,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
       </button>
       {docked && createPortal(
         // Side by side: unified right context drawer with segmented header.
-        <section ref={dialog} className={`${css.dialog} ${css.taskBoardDialog} ${css.sidePanel}`} role="region" aria-labelledby={titleId} tabIndex={-1} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close() } }}>
+        <section ref={dialog} className={`${css.dialog} ${css.taskBoardDialog} ${css.sidePanel}`} role="region" aria-labelledby={titleId} tabIndex={-1} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); close(); onUserToggle?.(false) } }}>
           <div className={css.drawerTopTabs}>
             {onSwitchToMember !== undefined ? (
               <div className={css.segMini}>
@@ -189,7 +201,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
                 <span className={`${css.segMiniBtn} ${css.segMiniOn}`}>{t('drawerBoardTab', { count: String(activeCount) })}</span>
               </div>
             ) : <span />}
-            <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={close}>×</button>
+            <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={() => { close(); onUserToggle?.(false) }}>×</button>
           </div>
           <h2 id={titleId} className={css.dialogTitle}>{t('taskBoard')} · {roomName}</h2>
           {error !== undefined && <div role="alert">{error}</div>}
@@ -239,7 +251,7 @@ export function TaskBoard({ tasks, rooms, chatId, roomId, t, onOpen, onReview, o
           }
         }}>
           <h2 id={titleId} className={css.dialogTitle}>{t('taskBoard')} · {roomName}</h2>
-          {docked && <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={close}>×</button>}
+          {docked && <button type="button" className={css.sidePanelClose} aria-label={t('taskBoardClose')} title={t('taskBoardClose')} onClick={() => { close(); onUserToggle?.(false) }}>×</button>}
           {error !== undefined && <div role="alert">{error}</div>}
           <div className={css.taskBoardScope}>{t('taskBoardScope', { room: rooms.find(room => room.id === chatId)?.name ?? roomName, channel: String(channelTotal), workspaces: String(workspaceTotal) })}</div>
           <div className={css.boardTabs} role="tablist" aria-label={t('taskTabLabel')}>

@@ -29,7 +29,7 @@ import { MemberDialog } from './MemberDialog.tsx'
 import { listUploadedAvatars } from './avatar-upload.ts'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
-import { MemberQuota, QuotaDialog, showsQuota } from './panels/MemberQuota.tsx'
+import { MemberQuota, showsQuota } from './panels/MemberQuota.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
 import { DesktopMobileNav } from './DesktopRailShell.tsx'
 import type { DesktopPage } from '../shared/desktopRail.ts'
@@ -139,6 +139,25 @@ export function loadCardView(roomId: number): CardView {
 
 function saveCardView(roomId: number, view: CardView): void {
   try { globalThis.localStorage?.setItem(CARD_VIEW_KEY + roomId, view) } catch (error) { void error /* storage unavailable: keep the choice in memory */ }
+}
+
+/**
+ * #3085: what the right column shows on a wide screen. Default 任务板; once the user switches to
+ * 成员 (or closes the column) that choice is kept across reloads.
+ */
+export type SidePanel = 'board' | 'members' | 'none'
+const SIDE_PANEL_KEY = 'dsh-channels-side-panel'
+
+export function loadSidePanel(): SidePanel {
+  try {
+    const v = globalThis.localStorage?.getItem(SIDE_PANEL_KEY)
+    if (v === 'board' || v === 'members' || v === 'none') return v
+  } catch (error) { void error /* storage unavailable: use the default */ }
+  return 'board'
+}
+
+function saveSidePanel(panel: SidePanel): void {
+  try { globalThis.localStorage?.setItem(SIDE_PANEL_KEY, panel) } catch (error) { void error /* storage unavailable: keep the choice in memory */ }
 }
 
 /** Card metadata stored in `ChannelMessage.card` (progress, permission, task, failure, …). */
@@ -760,17 +779,13 @@ function CommandRow({ message, target, command, answer, t }: {
   )
 }
 
-function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQuota, t }: {
+// #3083: rows carry no hover toolbar (发私信/额度/更多/移除); every action lives on the member card
+// that opens when a row is picked.
+function MemberGroup({ title, members, busy, onPick, t }: {
   title: string
-  /** #2404: 额度 beside each agent (old page: the profile's quota part); undefined hides it. */
-  onQuota?: (member: ChannelMember) => void
-  /** #1023 发私信 beside each agent; undefined hides it. */
-  onDm?: (member: ChannelMember) => void
   members: readonly ChannelMember[]
   busy: ReadonlySet<string>
   onPick: (member: ChannelMember) => void
-  onEdit: (member: ChannelMember) => void
-  onRemove: (member: ChannelMember) => void
   t: T
 }) {
   if (members.length === 0) return null
@@ -797,18 +812,6 @@ function MemberGroup({ title, members, busy, onPick, onEdit, onRemove, onDm, onQ
             </span>
             <span className={css.memberStatus} data-status={m.error ? 'error' : m.login ? 'login' : busy.has(m.id) ? 'busy' : m.online ? 'online' : 'offline'} title={m.login}>{m.error ? t('memberFailed') : m.login ? t('needsLogin') : busy.has(m.id) ? t('working') : m.online ? t('online') : t('offline')}</span>
           </button>
-          {(m.kind === 'dsh' || ((onDm !== undefined || onQuota !== undefined) && m.kind !== 'human')) && (
-            <span className={css.memberActions} title={m.kind === 'dsh' && m.editable !== true ? t('configMember') : undefined}>
-              {onDm !== undefined && <button type="button" className={css.linkButton} onClick={() => { onDm(m) }}>{t('dmOpen')}</button>}
-              {onQuota !== undefined && <button type="button" className={css.linkButton} onClick={() => { onQuota(m) }}>{t('quotaOpen')}</button>}
-              {m.kind === 'dsh' && (m.editable === true
-                ? <>
-                    <button type="button" className={css.linkButton} onClick={() => { onEdit(m) }}>{t('editMember')}</button>
-                    <button type="button" className={css.linkButton} onClick={() => { onRemove(m) }}>{t('removeMember')}</button>
-                  </>
-                : '⚙')}
-            </span>
-          )}
         </div>
       ))}
     </>
@@ -1032,7 +1035,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setRoomsHiddenState(next)
     try { globalThis.localStorage?.setItem(ROOMS_COLLAPSED_KEY, next ? '1' : '0') } catch { /* ignore */ }
   }
-  const [membersHidden, setMembersHidden] = useState(true)
+  // #3085: read once per page load; later switches write through saveSidePanel.
+  const [initialSidePanel] = useState(loadSidePanel)
+  const [membersHidden, setMembersHidden] = useState(initialSidePanel !== 'members')
   const [selectedMemberId, setSelectedMemberId] = useState<string | undefined>(undefined)
   const [lowQuotaIds, setLowQuotaIds] = useState<ReadonlySet<string>>(new Set())
   const [roomFilterOpen, setRoomFilterOpen] = useState(false)
@@ -1059,7 +1064,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const [memberError, setMemberError] = useState<string | undefined>(undefined)
   const [retryingId, setRetryingId] = useState<number | undefined>(undefined)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [quotaFor, setQuotaFor] = useState<ChannelMember | undefined>(undefined)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('basic')
   const settingsButtonRef = useRef<HTMLButtonElement>(null)
   const settingsReturnRef = useRef<HTMLButtonElement | null>(null)
@@ -1301,6 +1305,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click()
       }
       setMembersHidden(false)
+      saveSidePanel('members')
     }
   }
   const openMessage = (roomId: number, messageId: number): void => {
@@ -1486,6 +1491,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const openBoard = (): void => {
     setDrawer(undefined)
     setMembersHidden(true)
+    saveSidePanel('board')
     setTimeout(() => { chatRef.current?.querySelector<HTMLButtonElement>(`button[aria-label="${t('taskBoardOpen')}"]`)?.click() }, 0)
   }
 
@@ -2044,7 +2050,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               onTerminate={terminateTask}
               dock={boardDock}
               onDocked={(d) => { setBoardDocked(d); if (d) setMembersHidden(true) }}
-              onSwitchToMember={() => { setMembersHidden(false) }}
+              onSwitchToMember={() => { setMembersHidden(false); saveSidePanel('members') }}
+              defaultOpen={initialSidePanel === 'board'}
+              onUserToggle={(open) => { saveSidePanel(open ? 'board' : 'none') }}
             />
           )}
           <span className={css.headSpacer} />
@@ -2333,7 +2341,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             aria-label={t('collapseMembers')}
             title={t('collapseMembers')}
             aria-expanded={!membersHidden}
-            onClick={() => { if (drawer === 'members') setDrawer(undefined); else setMembersHidden(true) }}
+            onClick={() => { if (drawer === 'members') setDrawer(undefined); else { setMembersHidden(true); saveSidePanel('none') } }}
           >
             ×
           </button>
@@ -2409,6 +2417,11 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
                   {t('dmOpen')}
                 </button>
               )}
+              {!state.guest && selectedMate.member.kind === 'dsh' && selectedMate.member.editable === true && (
+                <button type="button" className={css.drawerActionBtn} onClick={() => { confirmRemove(selectedMate.member) }}>
+                  {t('removeMember')}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -2419,17 +2432,16 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         )}
         {memberError !== undefined && <div className={css.sendError} role="alert">{memberError}</div>}
         <hr className={css.memberListDivider} />
-        <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={(m) => { setSelectedMemberId(m.id); pickFromList(m) }} onEdit={setDialog} onRemove={confirmRemove} onDm={dmWith === undefined ? startDm : undefined} onQuota={!state.guest && memberQuota !== undefined ? setQuotaFor : undefined} t={t} />
+        <MemberGroup title={t('agents', { count: String(visibleMembers.filter(m => m.kind !== 'human').length) })} members={visibleMembers.filter(m => m.kind !== 'human')} busy={busy} onPick={(m) => { setSelectedMemberId(m.id); pickFromList(m) }} t={t} />
         {(() => {
           const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
-          return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} onEdit={setDialog} onRemove={confirmRemove} t={t} />
+          return <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} onPick={pickFromList} t={t} />
         })()}
         {!desktopEmbed && !state.guest && listAccounts !== undefined && selectAccount !== undefined && addAccount !== undefined && (
           <AccountsCard listAccounts={listAccounts} selectAccount={selectAccount} addAccount={addAccount} roomId={state.roomId} tick={state.accountsTick ?? 0} memberCount={state.members.length} t={t} />
         )}
       </aside>
       <StatusBar state={state} members={visibleMembers} memberQuota={memberQuota} onLowQuotaChange={setLowQuotaIds} t={t} />
-      {quotaFor !== undefined && memberQuota !== undefined && <QuotaDialog member={quotaFor} memberQuota={memberQuota} onClose={() => { setQuotaFor(undefined) }} t={t} />}
       {settingsOpen && room !== undefined && <ChannelSettingsDialog
         key={room.id}
         room={room}

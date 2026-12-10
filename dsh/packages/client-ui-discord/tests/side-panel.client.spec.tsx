@@ -9,13 +9,14 @@ import { zh } from '../src/client/locales.ts'
 
 let wide = true
 beforeEach(() => {
+  localStorage.setItem('dsh-channels-side-panel', 'none')
   wide = true
   vi.stubGlobal('matchMedia', (media: string) => ({
     media, matches: media === '(min-width: 1101px)' ? wide : false,
     addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, onchange: null, dispatchEvent: () => false,
   }))
 })
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear() })
 
 const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
   .reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key]))
@@ -84,4 +85,32 @@ it('keeps the overlay drawer on narrower screens', () => {
   open()
   expect(screen.getByRole('dialog', { name: title })).toBeTruthy()
   expect((view.container.firstElementChild as HTMLElement).className).not.toMatch(/panelOpen/)
+})
+
+// #3085: the right column shows the task board by default; switching to 成员 is one click and sticks.
+it('#3085 shows the task board by default and remembers a switch to members', () => {
+  localStorage.clear()
+  const first = render(<ChannelsPage {...props(base)} />)
+  const panel = screen.getByRole('region', { name: title })
+  expect((first.container.firstElementChild as HTMLElement).className).toMatch(/membersHidden/)
+  fireEvent.click(within(panel).getByRole('button', { name: zh.activityPanel }))
+  expect(screen.queryByRole('region', { name: title })).toBeNull()
+  expect((first.container.firstElementChild as HTMLElement).className).not.toMatch(/membersHidden/)
+  first.unmount()
+  const again = render(<ChannelsPage {...props(base)} />)
+  expect(screen.queryByRole('region', { name: title })).toBeNull()
+  expect((again.container.firstElementChild as HTMLElement).className).not.toMatch(/membersHidden/)
+  fireEvent.click(screen.getByRole('button', { name: /^任务板 · / }))
+  again.unmount()
+  render(<ChannelsPage {...props(base)} />)
+  expect(screen.getByRole('region', { name: title })).toBeTruthy()
+})
+
+it('#3085 keeps the column closed after the user closes the board', () => {
+  localStorage.clear()
+  const first = render(<ChannelsPage {...props(base)} />)
+  fireEvent.click(screen.getByRole('button', { name: zh.taskBoardClose }))
+  first.unmount()
+  render(<ChannelsPage {...props(base)} />)
+  expect(screen.queryByRole('region', { name: title })).toBeNull()
 })
