@@ -2156,17 +2156,22 @@ func saveConfig(cfg any) error {
 // (e.g. `thinking_messages = false`, `port = 0`), because those may be explicitly set by the user.
 func formatTOML(raw string) string {
 	lines := strings.Split(raw, "\n")
+	stringLines := multilineTOMLLines(lines)
 
 	// Pass 1: identify empty sections (header followed only by blank lines
 	// until the next header or EOF).
 	skipSection := make(map[int]bool)
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] != '[' {
+		if stringLines[i] || len(trimmed) == 0 || trimmed[0] != '[' {
 			continue
 		}
 		hasContent := false
 		for j := i + 1; j < len(lines); j++ {
+			if stringLines[j] {
+				hasContent = true
+				break
+			}
 			t := strings.TrimSpace(lines[j])
 			if len(t) > 0 && t[0] == '[' {
 				break
@@ -2188,6 +2193,11 @@ func formatTOML(raw string) string {
 	prevBlank := false
 	for i, line := range lines {
 		if skipSection[i] {
+			continue
+		}
+		if stringLines[i] {
+			out = append(out, line)
+			prevBlank = false
 			continue
 		}
 		line = strings.TrimRight(line, " \t")
@@ -2220,6 +2230,62 @@ func formatTOML(raw string) string {
 		out = out[:len(out)-1]
 	}
 	return strings.Join(out, "\n") + "\n"
+}
+
+// multilineTOMLLines marks lines that touch a multiline string so the formatter
+// leaves their bytes intact. Single-line strings and comments can contain triple
+// quotes too, so track those while looking for multiline delimiters.
+func multilineTOMLLines(lines []string) []bool {
+	protected := make([]bool, len(lines))
+	var quote byte
+	multiline := false
+	for n, line := range lines {
+		protected[n] = multiline
+		for i := 0; i < len(line); {
+			c := line[i]
+			if quote == 0 {
+				if c == '#' {
+					break
+				}
+				if c == '\'' || c == '"' {
+					quote = c
+					if i+2 < len(line) && line[i+1] == c && line[i+2] == c {
+						multiline = true
+						protected[n] = true
+						i += 3
+						continue
+					}
+				}
+				i++
+				continue
+			}
+			if quote == '"' && c == '\\' {
+				i += 2 // An escaped quote cannot open or close a string.
+				continue
+			}
+			if c != quote {
+				i++
+				continue
+			}
+			if !multiline {
+				quote = 0
+				i++
+				continue
+			}
+			end := i
+			for end < len(line) && line[end] == quote {
+				end++
+			}
+			if end-i >= 3 {
+				// Four or five quotes end the string with one or two quote
+				// characters; consume the whole run, not just the delimiter.
+				quote = 0
+				multiline = false
+			}
+			i = end
+		}
+	}
+	return protected
 }
 
 // SaveLanguage saves the language setting to the config file.
