@@ -3800,3 +3800,21 @@ bot_token = "token_xxx"
 		t.Fatalf("out_dir not expanded: %q", ig.OutDir)
 	}
 }
+
+func TestProviderConfig_SaveProviderAPIKey(t *testing.T) {
+	writeTestConfig(t, providerConfigTOML)
+
+	if err := SaveProviderAPIKey("demo", "backup", "sk-new"); err != nil {
+		t.Fatalf("SaveProviderAPIKey() error: %v", err)
+	}
+	cfg := readTestConfig(t)
+	if got := cfg.Projects[0].Agent.Providers[1].APIKey; got != "sk-new" {
+		t.Fatalf("backup api_key = %q, want sk-new", got)
+	}
+	if got := cfg.Projects[0].Agent.Providers[0].APIKey; got != "sk-primary" {
+		t.Fatalf("primary api_key = %q, want unchanged", got)
+	}
+	if err := SaveProviderAPIKey("demo", "missing", "sk-x"); err == nil {
+		t.Fatal("SaveProviderAPIKey() missing provider: expected error")
+	}
+}
