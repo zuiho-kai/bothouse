@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { MessagesSquare, Trash2, X } from 'lucide-react';
 import { Badge, Button, EmptyState, Modal } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -13,10 +14,12 @@ import api from '@/api/client';
 import { SessionCard, SessionRow, sessionKey } from './SessionCard';
 import { SessionDrawer } from './SessionDrawer';
 import { SessionFiltersBar } from './SessionFilters';
+import { RoleRows } from './RoleRows';
 import {
   emptySessionFilters,
   filterSessions,
   flattenSessions,
+  roleEntries,
   sessionProjectFacets,
   sessionTotals,
   type FlatSession,
@@ -27,9 +30,16 @@ import {
 /** 视图存本机，理由同项目页：没有账号体系，localStorage 是唯一能记住偏好的地方。 */
 const VIEW_KEY = 'cc.sessions.view';
 
-function initialView(): SessionView {
+function asView(v: string | null): SessionView | null {
+  return v === 'card' || v === 'row' || v === 'role' ? v : null;
+}
+
+/** 地址里的 ?view= 优先（旧 /chat 跳过来带 ?view=role），其次本机记住的视图。 */
+function initialView(fromUrl: string | null): SessionView {
+  const v = asView(fromUrl);
+  if (v) return v;
   try {
-    return localStorage.getItem(VIEW_KEY) === 'row' ? 'row' : 'card';
+    return asView(localStorage.getItem(VIEW_KEY)) ?? 'card';
   } catch {
     return 'card';
   }
@@ -42,7 +52,8 @@ export default function SessionList() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [filters, setFilters] = useState<SessionFilters>(emptySessionFilters);
-  const [view, setView] = useState<SessionView>(initialView);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [view, setView] = useState<SessionView>(() => initialView(searchParams.get('view')));
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [preview, setPreview] = useState<FlatSession | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -97,6 +108,10 @@ export default function SessionList() {
   const shown = useMemo(() => filterSessions(all, filters), [all, filters]);
   const facets = useMemo(() => sessionProjectFacets(data, projects), [data, projects]);
   const totals = useMemo(() => sessionTotals(all), [all]);
+  const roles = useMemo(() => {
+    const list = roleEntries(data, projects, filters.query);
+    return filters.projects.length ? list.filter((r) => filters.projects.includes(r.project.name)) : list;
+  }, [data, projects, filters.query, filters.projects]);
   const projectLabel = useMemo(() => {
     const byName = new Map(projects.map((p) => [p.name, shownName(p)]));
     return (name: string) => byName.get(name) || name;
@@ -113,6 +128,13 @@ export default function SessionList() {
 
   const changeView = (next: SessionView) => {
     setView(next);
+    if (searchParams.has('view')) {
+      setSearchParams((prev) => {
+        const p = new URLSearchParams(prev);
+        p.delete('view');
+        return p;
+      }, { replace: true });
+    }
     try {
       localStorage.setItem(VIEW_KEY, next);
     } catch {
@@ -239,7 +261,9 @@ export default function SessionList() {
         </p>
       )}
 
-      {shown.length === 0 ? (
+      {view === 'role' ? (
+        <RoleRows entries={roles} />
+      ) : shown.length === 0 ? (
         all.length === 0 ? (
           dshChannels.length > 0 ? null :
           <EmptyState

@@ -286,6 +286,7 @@
     "view": "檢視",
     "viewCards": "卡片檢視",
     "viewRows": "精簡檢視",
+    "viewRoles": "按角色",
     "liveOnly": "線上",
     "withMessages": "有訊息",
     "emptyHint": "在任一平台傳訊息給機器人，工作階段就會顯示在這裡。",
