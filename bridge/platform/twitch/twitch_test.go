@@ -228,7 +228,7 @@ func TestValidateTokenReportsMismatchedIdentity(t *testing.T) {
 			}))
 			defer fixture.Close()
 			p := &source{clientID: "fixture-client", userID: "7", validationURL: fixture.URL, httpClient: fixture.Client()}
-			err := p.validateToken(context.Background())
+			_, err := p.validateAccessToken(context.Background(), p.token)
 			if !errors.Is(err, errTwitchConfiguration) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("validate token: got %v, want %q", err, tc.want)
 			}

@@ -2338,13 +2338,15 @@ app_secret = "your-feishu-app-secret"
 # enabled = false  # default: false / 默认关
 
 # Twitch EventSub chat for a project role with a desktop pet binding.
-# Set TWITCH_ACCESS_TOKEN in the bridge environment or set access_token below.
+# For automatic renewal, set refresh_token. Confidential apps also need TWITCH_CLIENT_SECRET in the environment.
+# For manual access, set access_token or TWITCH_ACCESS_TOKEN in the environment.
 # [[projects.platforms]]
 # type = "twitch"
 # [projects.platforms.options]
 # client_id = "your-twitch-client-id"
 # broadcaster_id = "123456"
 # user_id = "654321"
+# refresh_token = ""
 # access_token = ""
 # allow_from = "654321,789012"  # Use "all" to admit the public.
 # blocked_terms = ["example blocked phrase"]
