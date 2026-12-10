@@ -151,6 +151,10 @@
     "subtitle": "管理桌面宠物、托盘客户端等通过本机接口接入的外接端",
     "noDevices": "暂无已连接的外接适配器，支持桌宠、托盘客户端等通过本机接口自动接入"
   },
+  "devicesMoved": {
+    "text": "外接端已并入「设备与外接端」，正在打开…",
+    "open": "打开设备与外接端"
+  },
   "plugins": {
     "stateClientUi": "客户端 UI 包",
     "clientUiNote": "由 DSH 提供，面板不能开关。"

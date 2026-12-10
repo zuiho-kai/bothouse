@@ -151,6 +151,10 @@
     "subtitle": "Manage desktop pets, tray clients, and other companions connected through the local API",
     "noDevices": "No companions are connected. Desktop pets and tray clients can connect automatically through the local API."
   },
+  "devicesMoved": {
+    "text": "Companions have moved to \"Devices & remotes\". Opening…",
+    "open": "Open Devices & remotes"
+  },
   "plugins": {
     "stateClientUi": "Client UI package",
     "clientUiNote": "Provided by DSH; the panel cannot switch it."

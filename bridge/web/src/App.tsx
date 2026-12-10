@@ -16,9 +16,8 @@ import ProviderList from '@/pages/Providers/ProviderList';
 import SkillList from '@/pages/Skills/SkillList';
 import SetupWizard from '@/pages/Setup/SetupWizard';
 import RoleList from '@/pages/Roles/RoleList';
-import DeviceList from '@/pages/Devices/DeviceList';
+import DevicesRedirect from '@/pages/Devices/DevicesRedirect';
 import AppList from '@/pages/Apps/AppList';
-import BridgeAdapters from '@/pages/Bridge/BridgeAdapters';
 import WikiGalaxyPage from '@/pages/Wiki/WikiGalaxyPage';
 import PluginHubPage from '@/pages/Plugins/PluginHubPage';
 import NotFound from '@/pages/NotFound';
@@ -87,7 +86,7 @@ export default function App() {
         <Route path="task-tracker" element={<KeepQueryRedirect to="/tasks" />} />
         <Route path="setup" element={<SetupRoute />} />
         <Route path="roles" element={<RoleList />} />
-        <Route path="devices" element={<DeviceList />} />
+        <Route path="devices" element={<DevicesRedirect />} />
         <Route path="wiki-galaxy" element={<WikiGalaxyPage />} />
         <Route path="apps" element={<AppList />} />
         {/* 闸门设置 (#217): 装好以后改谁在什么时候接话，不用重装 */}
@@ -106,7 +105,7 @@ export default function App() {
         <Route path="sessions/:project" element={<SessionChat />} />
         <Route path="sessions/:project/:id" element={<SessionChat />} />
         <Route path="providers" element={<ProviderList />} />
-        <Route path="bridge" element={<BridgeAdapters />} />
+        <Route path="bridge" element={<DevicesRedirect />} />
         <Route path="skills" element={<SkillList />} />
         <Route path="chat" element={<ChatListRedirect />} />
         <Route path="chat/:name" element={<ChatRoleRedirect />} />
