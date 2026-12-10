@@ -170,6 +170,18 @@ export type PermissionPreset = 'read-only' | 'workspace-write' | 'danger-full-ac
 /** Body of `POST /collab/api/members` / `PATCH /collab/api/members/:id`. */
 export type MemberInput = DshMemberInput | CliMemberInput
 
+/** A partial edit from the member panel (12-11): the host keeps every field left out (collab/roster.mjs update). */
+export interface MemberPatch {
+  readonly persona?: string
+  /** Built-in avatar slug, an earlier `upload:<file>`, or '' for the initial badge. */
+  readonly avatar?: string
+  /** A rename from the member card; `nameCustomized` keeps a CLI's detected name from replacing it. */
+  readonly name?: string
+  readonly nameCustomized?: boolean
+  /** A DSH member's model route; null follows the DSH default. */
+  readonly model?: MemberModel | null
+}
+
 /** One CLI agent found on this machine, from `GET /collab/api/clis`. */
 export interface LocalCli {
   readonly cli: string
@@ -512,7 +524,7 @@ export interface ChannelActions {
   /** Add a DSH member; rejects with the service's reason (name taken, model unavailable…). */
   addMember(input: MemberInput): Promise<void>
   /** Edit a UI-created DSH member. */
-  updateMember(id: string, input: MemberInput): Promise<void>
+  updateMember(id: string, input: MemberInput | MemberPatch): Promise<void>
   /** Remove a UI-created DSH member. */
   removeMember(id: string): Promise<void>
   /** Select the member that owns the primary-role slot for this collab service. */

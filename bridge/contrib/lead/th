@@ -490,6 +490,8 @@ def no(argv):
     if len(argv) != 2 or not argv[0].isdigit() or not argv[1].strip():
         bad_args("no")
     nid, why = int(argv[0]), argv[1].strip()
+    if not board.pause_conclusion_ok(why):
+        die(board.PAUSE_HINT)
     r = _bridge.run("report", "reject", "--id", str(nid), "--reason", why, timeout=120)
     if r.returncode != 0:  # 没有挂着的汇报（超时已照原文贴出）：返工照做
         print(f"th: #{nid} 没有待验收的汇报可撤（{_bridge.why(r)[:120]}），照常返工", file=sys.stderr)

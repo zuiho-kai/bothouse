@@ -20,7 +20,8 @@ it.each([0, 1])('hides a completed %i-step progress row and keeps the reply with
   const view = show({ state: 'completed', steps, brief: '第 0 步 · 8秒' })
   expect(view.container.querySelector('[data-message-id="2"]')).toBeNull()
   expect(screen.getByText('有用的回复')).toBeTruthy()
-  expect(view.container.querySelector('[data-message-id="3"] [aria-haspopup="menu"]')).toBeTruthy()
+  // 12-11: an agent's avatar is a button that opens its member panel.
+  expect(view.container.querySelector('[data-message-id="3"] button[aria-label^="查看"]')).toBeTruthy()
 })
 
 it.each([

@@ -98,16 +98,23 @@ it('AccountsCard standalone component lists CLIs, switches, and asks before addi
   await waitFor(() => { expect(addAccount).toHaveBeenCalledWith('codex', 1) })
 })
 
+// User 12-11: a member-list row opens the member card; 「…」 → 更多设置 opens the full member dialog.
+const memberRow = (name: string): HTMLElement => within(screen.getByRole('complementary', { name: zh.activityPanel })).getByRole('button', { name: tr('memberPanelOpen', { name }) })
+const openMemberDialog = (name: string): void => {
+  fireEvent.click(memberRow(name))
+  fireEvent.click(screen.getByRole('button', { name: zh.memberMore }))
+  fireEvent.click(screen.getByRole('menuitem', { name: zh.memberMoreSettings }))
+}
+
 // #3083: the rows' 额度 button is gone; the picked member's card shows the quota, and so does the member dialog.
 it('the member card shows a member\'s quota (no 额度 button on rows); the member dialog shows it too', async () => {
   const p = props(base)
   render(<ChannelsPage {...p} />)
   expect(screen.queryByRole('button', { name: zh.quotaOpen })).toBeNull()
-  fireEvent.click(screen.getByTitle(tr('mentionPick', { name: '橘' })))
+  fireEvent.click(memberRow('橘'))
   expect((await screen.findAllByText(tr('quotaLeft', { left: 62 }) + tr('quotaReset', { when: tr('quotaHoursMinutes', { h: 1, m: 30 }) }))).length).toBeGreaterThan(0)
   expect(p.memberQuota).toHaveBeenCalledWith('ju')
-  fireEvent.click(screen.getByTitle(tr('mentionPick', { name: 'Codex' })))
-  fireEvent.click(screen.getByRole('button', { name: zh.memberActionPersona }))
+  openMemberDialog('Codex')
   expect(await screen.findByRole('dialog')).toBeTruthy()
   await waitFor(() => { expect(p.memberQuota).toHaveBeenCalledWith('cx') })
 })
@@ -288,8 +295,7 @@ it.each([{ amount: 12.34, currency: 'USD' }, { amount: 0, currency: 'CNY' }, nul
   const money = balance ? balance.currency + ' ' + balance.amount.toFixed(2) : '余额未知'
   await waitFor(() => expect(footer.textContent).toContain(money))
   expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
-  fireEvent.click(screen.getByTitle(tr('mentionPick', { name: 'Codex' })))
-  fireEvent.click(screen.getByRole('button', { name: zh.memberActionPersona }))
+  openMemberDialog('Codex')
   const dialog = await screen.findByRole('dialog')
   await waitFor(() => expect(dialog.textContent).toContain(money))
 })
