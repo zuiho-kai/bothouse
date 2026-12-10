@@ -868,7 +868,8 @@ def relevant(need, hits, topic, line_of, enough, judge=0, ensure=()):
     开了精排：先按精排分排，4B 只判前 judge（不给 = enough）行，一次问完（#2449：4B 一次只判一批，几个角色同时取同一条消息
     就排队撞整轮时限、整块被丢；少判行数让并发不撞线）。精排冷、没答照旧按原顺序全判。"""
     chunk = RERANK_CHUNK
-    if need and CE_URL and RERANK_URL:  # 开了精排：4B 只判精排分最高的几行（#2449）
+    # 开了精排：4B 只判精排分最高的几行（#2449）。只有主库按话搜（传 judge）问精排；经验、定案（不传 judge）不问，照原顺序判 enough 行（#2662）
+    if judge and need and CE_URL and RERANK_URL:
         sc = _ce_scores(topic or need, [_bare(line_of(h)) for h in hits])
         if sc is not None:
             hits = [h for _, h in sorted(zip(sc, hits), key=lambda t: -_dated(_sigmoid(t[0]), t[1][2]))]
@@ -985,7 +986,11 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
         return _with_head(heads.get((h[0], h[1]), ""), h[2])
 
     _step("found", hits, root)
-    hits = ce_sort(q, hits, ctx_line)
+    # 精排一轮只问主库一次（判相关用同一批分，_ce_memo 共用）；角色库、经验、定案不问，走关键词顺序 + 4B（#2662：
+    # 12-10 241 题逐块关，这三块各关一块对话都还是 40/51、全套 176–178，命中不降；一轮少问 2–3 次精排，不再和主库抢 9931 的锁）
+    main = _same(root, WIKI)
+    if main:
+        hits = ce_sort(q, hits, ctx_line)
     _step("ce", hits, root)
     if FORUM:  # 记忆论坛：低分折叠沉底不隐藏，按 reddit confidence 稳定重排（forum_scores.py）；角色 wiki 同一份
         hits = FORUM.rerank(hits, None if _same(root, WIKI) else root)
@@ -1003,9 +1008,9 @@ def match_wiki(text, k=TOP_PAGES, root=None, skip=None, prepared=False, key="", 
             if any(h[0] == rel and (search.lead_age(h[2]) or 0) > search.GRACE for h in hits):
                 ensure.add((idx.lines[i][0], idx.lines[i][1]))
         if ensure:  # 有页代表行才多传一个参数：没这一路的调用方（和测试里的假 relevant）签名不变
-            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE, ensure)
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0, ensure)
         else:
-            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE)
+            hits = _timed("judge" + sfx, relevant, need, hits, q, ctx_line, RERANK_ENOUGH, CE_JUDGE if main else 0)
         _step("kept", hits, root)
     rep_of = {rel: (idx.lines[i][0], idx.lines[i][1]) for rel, i in fresh.items()}
     if rep_of:  # 每页的新结果行换到这页第一次出现的位置（不改候选、不改页序，只换页内第一行）
