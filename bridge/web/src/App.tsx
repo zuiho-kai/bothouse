@@ -3,9 +3,7 @@ import { sameSitePath } from '@/lib/nextPath';
 import { useAuthStore } from '@/store/auth';
 import Layout from '@/components/Layout/Layout';
 import Login from '@/pages/Login';
-import Dashboard from '@/pages/Dashboard';
 import Usage from '@/pages/Usage';
-import ProjectList from '@/pages/Projects/ProjectList';
 import ProjectDetail from '@/pages/Projects/ProjectDetail';
 import SessionList from '@/pages/Sessions/SessionList';
 import SessionChat from '@/pages/Sessions/SessionChat';
@@ -82,7 +80,7 @@ export default function App() {
       {/* "bothouse provider ask-key": the small key page the desktop window pops up */}
       <Route path="/key-request" element={<ProtectedRoute><KeyRequestPage /></ProtectedRoute>} />
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
-        <Route index element={<Dashboard />} />
+        <Route index element={<KeepQueryRedirect to="/roles" />} />
         <Route path="usage" element={<Usage />} />
         {/* 全局任务与定时 (#2739): every channel's board + cron + timers; the old pages point here */}
         <Route path="tasks" element={<GlobalTasks />} />
@@ -102,7 +100,7 @@ export default function App() {
         <Route path="plugins/dsh" element={<PluginList />} />
         <Route path="plugins/pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
         <Route path="pet" element={<Navigate to="/plugins?plugin=dsh-pet" replace />} />
-        <Route path="projects" element={<ProjectList />} />
+        <Route path="projects" element={<KeepQueryRedirect to="/roles" />} />
         <Route path="projects/:name" element={<ProjectDetail />} />
         <Route path="sessions" element={<SessionList />} />
         <Route path="sessions/:project/:id" element={<SessionChat />} />
