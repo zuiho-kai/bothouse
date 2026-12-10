@@ -72,7 +72,7 @@ export const zh = {
   panel: 'BotHouse',
   panelDesk: '团队工作台',
   // #145: only the legacy `#wiki-galaxy` deep link uses this now; the sidebar has no galaxy entry.
-  panelGalaxy: 'Wiki 星河',
+  panelGalaxy: '知识星河',
   panelBothouse: 'bothouse',
   panelDevices: '其他电脑',
   remoteViewing: '正在用「{name}」的频道（那台电脑上的成员和消息）',
@@ -723,7 +723,7 @@ export const en: Record<keyof typeof zh, string> = {
   durHours: '{h} h {m} min',
   panel: 'BotHouse',
   panelDesk: 'Team desk',
-  panelGalaxy: 'Wiki galaxy',
+  panelGalaxy: 'Knowledge galaxy',
   panelBothouse: 'bothouse',
   panelDevices: 'Other computers',
   remoteViewing: 'Channels on “{name}” (members and messages of that computer)',

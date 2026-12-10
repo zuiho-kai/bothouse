@@ -116,22 +116,22 @@
     "imageGen": "Images",
     "dashboard": "Dashboard",
     "inbox": "Inbox",
-    "roles": "Roles",
+    "roles": "Team & roles",
     "devices": "Companions",
-    "apps": "Apps",
+    "apps": "Chat platforms",
     "plugins": "Plugins",
     "projects": "Projects",
     "providers": "Providers",
-    "sessions": "Sessions",
+    "sessions": "Session history",
     "chat": "Chat",
     "cron": "Cron",
     "bridge": "Bridge",
     "skills": "Skills",
     "system": "System",
     "usage": "Usage",
-    "wikiGalaxy": "Wiki galaxy",
+    "wikiGalaxy": "Knowledge galaxy",
     "forum": "Memory forum",
-    "gate": "Gate",
+    "gate": "Who answers (gate)",
     "features": "Feature switches",
     "isolation": "Channel isolation",
     "pet": "Pet Plugin"
@@ -156,7 +156,7 @@
     "clientUiNote": "Provided by DSH; the panel cannot switch it."
   },
   "roles": {
-    "title": "Role management",
+    "title": "Team & roles",
     "subtitle": "View status, current work, model settings, and usage for every role in one place",
     "noRoles": "No roles configured",
     "membersIntentOff": "Server Members Intent is off",
@@ -815,7 +815,7 @@
     "membersNote": "Local instance only. Accounts are separate per platform. Attribution appears after a turn finishes; old, background and delegated usage stays unassigned. * Some requests have no configured price."
   },
   "wikiGalaxy": {
-    "title": "Wiki galaxy",
+    "title": "Knowledge galaxy",
     "subtitle": "The wiki as a galaxy: one star per page, click a star to read it. Read-only.",
     "open": "Open separately"
   },
@@ -894,8 +894,9 @@
     "savedRoute": "Saved DSH route"
   },
   "navGroup": {
+    "team": "Team",
     "main": "Workspace",
-    "collab": "Collaborate",
+    "collab": "Shared memory",
     "connect": "Connections",
     "extend": "Extensions",
     "settings": "Settings"

@@ -214,7 +214,7 @@ export default function RoleList() {
 
       {roles.length > 0 && viewMode === 'cards' && (
         // 这一屏的「一个发现」：谁在忙、谁掉线，做成可点的筛选，而不是埋在标题下的一行小字。
-        <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1" role="tablist" aria-label={t('roles.title', '角色管理')}>
+        <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1" role="tablist" aria-label={t('roles.title', '团队与角色')}>
           {filters.map(({ key, n }) => (
             <button
               key={key}

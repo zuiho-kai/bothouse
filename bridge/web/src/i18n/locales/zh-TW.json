@@ -116,21 +116,21 @@
     "imageGen": "生圖",
     "dashboard": "總覽",
     "inbox": "收件匣",
-    "roles": "角色",
+    "roles": "團隊與角色",
     "devices": "外接端",
-    "apps": "接入應用",
+    "apps": "聊天平台",
     "plugins": "外掛",
     "projects": "專案",
     "providers": "服務商",
-    "sessions": "工作階段",
+    "sessions": "會話記錄",
     "chat": "對話",
     "cron": "排程工作",
     "bridge": "橋接",
     "skills": "技能",
     "system": "系統",
-    "wikiGalaxy": "Wiki 星河",
+    "wikiGalaxy": "知識星河",
     "forum": "記憶論壇",
-    "gate": "閘門",
+    "gate": "接話（閘門）",
     "features": "功能開關",
     "isolation": "頻道隔離",
     "pet": "桌寵外掛"
@@ -155,7 +155,7 @@
     "noDevices": "目前沒有連線的夥伴。桌面寵物與系統匣用戶端可透過本機 API 自動連線。"
   },
   "roles": {
-    "title": "角色管理",
+    "title": "團隊與角色",
     "all": "全部",    "subtitle": "在同一處查看所有角色的狀態、目前工作、模型設定與用量",
     "noRoles": "尚未設定角色",
     "membersIntentOff": "尚未啟用 Server Members Intent",
@@ -719,7 +719,7 @@
     "toggle": "切換主題"
   },
   "wikiGalaxy": {
-    "title": "Wiki 星河",
+    "title": "知識星河",
     "subtitle": "把 wiki 畫成星系：每頁一顆星，點星看內容。唯讀，不改檔案。",
     "open": "單獨開啟"
   },
@@ -810,8 +810,9 @@
     "membersNote": "僅統計本機，帳號按平台分開。呼叫結束後顯示歸屬；舊記錄、背景及轉派用量歸未歸屬。* 部分請求未設定價格。"
   },
   "navGroup": {
+    "team": "團隊",
     "main": "常用",
-    "collab": "協作",
+    "collab": "共享記憶",
     "connect": "接入",
     "extend": "擴充",
     "settings": "設定"

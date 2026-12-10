@@ -54,7 +54,7 @@ export default function WikiGalaxyPage() {
       </Link>
       <PageHeader
         icon={Sparkles}
-        title={t('wikiGalaxy.title', 'Wiki 星河')}
+        title={t('wikiGalaxy.title', '知识星河')}
         description={t('wikiGalaxy.subtitle', '把 wiki 画成星系：每页一颗星，点星看内容。只读，不改任何文件。')}
         actions={
           <>
@@ -91,7 +91,7 @@ export default function WikiGalaxyPage() {
           key={reload}
           className="h-full min-h-[70vh] w-full border-0"
           src={src}
-          title={t('wikiGalaxy.title', 'Wiki 星河')}
+          title={t('wikiGalaxy.title', '知识星河')}
           loading="lazy"
           referrerPolicy="no-referrer"
           data-testid="wiki-galaxy-frame"

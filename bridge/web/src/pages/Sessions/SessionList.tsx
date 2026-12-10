@@ -165,7 +165,7 @@ export default function SessionList() {
     <div className="flex min-h-0 flex-1 flex-col gap-5">
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-ink">{t('sessions.title')}</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-ink">{t('nav.sessions')}</h1>
           <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-ink-mute">
             <span className="tabular-nums">
               {totals.sessions} {t('sessions.title')}

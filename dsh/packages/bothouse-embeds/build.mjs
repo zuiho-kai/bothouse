@@ -22,10 +22,10 @@ export const PAGES = [
   {
     pkg: 'bothouse-dsh-panel', id: 'bothouse-panel', path: 'collab/panel/', order: 7, icon: 'IconGaugeOutlineRegular',
     // Same name in the sidebar and on the Plugins page; the plugin itself is called bothouse.
-    zh: { label: 'bothouse 面板', desc: 'bothouse 管理面板：角色、用量、Wiki 星河。' },
+    zh: { label: 'bothouse 面板', desc: 'bothouse 管理面板：角色、用量、知识星河。' },
     en: { label: 'bothouse panel', desc: 'bothouse management panel: roles, usage, wiki galaxy.' },
     // #145: the galaxy is a page inside the panel; a bookmark that still says #wiki-galaxy opens it.
-    galaxy: { id: 'wiki-galaxy', path: 'collab/panel/wiki-galaxy', zh: 'Wiki 星河', en: 'Wiki galaxy' },
+    galaxy: { id: 'wiki-galaxy', path: 'collab/panel/wiki-galaxy', zh: '知识星河', en: 'Knowledge galaxy' },
   },
   {
     pkg: 'bothouse-dsh-devices', id: 'collab-devices', path: 'collab/devices', order: 9, icon: 'IconLinkOutlineRegular',
