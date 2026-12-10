@@ -23,7 +23,6 @@ it('resolves only safe upload filenames and refreshes an existing portrait on re
 
 function dialog() {
   render(<MemberDialog member={member} listModels={models} listClis={clis} onSubmit={async () => {}} onClose={() => {}} t={t} />)
-  fireEvent.click(screen.getByText(zh.memberOptional))
 }
 
 it('opens the file picker, resizes PNG to 256 square, uploads and restores default', async () => {

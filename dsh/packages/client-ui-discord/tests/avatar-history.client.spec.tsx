@@ -20,7 +20,6 @@ it('lists earlier uploads after the built-in avatars and saves a picked one', as
   let saved: MemberInput | undefined
   render(<MemberDialog member={member} listModels={models} listClis={clis} listUploadedAvatars={listed}
     onSubmit={async input => { saved = input }} onClose={() => {}} t={t} />)
-  fireEvent.click(screen.getByText(zh.memberOptional))
   await waitFor(() => expect(uploadOptions()).toHaveLength(2))
   expect(listed).toHaveBeenCalledOnce()
   fireEvent.click(uploadOptions()[1]!)
@@ -33,7 +32,6 @@ it('shows no upload list without the action (a friend\'s page) and asks for noth
   const fetcher = vi.fn()
   vi.stubGlobal('fetch', fetcher)
   render(<MemberDialog member={{ ...member, avatar: 'upload:coder.png' }} listModels={models} listClis={clis} onSubmit={async () => {}} onClose={() => {}} t={t} />)
-  fireEvent.click(screen.getByText(zh.memberOptional))
   expect(uploadOptions()).toHaveLength(0)
   expect(fetcher).not.toHaveBeenCalled()
 })

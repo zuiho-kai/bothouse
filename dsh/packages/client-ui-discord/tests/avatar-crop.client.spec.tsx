@@ -37,7 +37,6 @@ function setup(output = 'AQID') {
   vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:crop'), revokeObjectURL: vi.fn() })
   const close = vi.fn()
   render(<MemberDialog member={member} listModels={list} listClis={list} onSubmit={async () => {}} onClose={close} t={t} />)
-  fireEvent.click(screen.getByText(zh.memberOptional))
   return { fetcher, drawImage, encode, close }
 }
 async function select(type = 'image/jpeg') {
