@@ -556,9 +556,9 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 	opts["work_dir"] = workspace
 	// #2751: a channel folder runs in its folder and keeps the role's own directory
 	// (persona, hooks) and the channel's extra folders (channel_folder.go).
-	if folder, ok := e.channelFolderSpec(workspace); ok {
+	if folder, ok := channelFolderSpec(workspace); ok {
 		opts["work_dir"] = folder.primary
-		if role := e.roleWorkDir(); role != "" {
+		if role := roleWorkDir(e.agent); role != "" {
 			opts[OptChannelRoleDir] = role
 		}
 		if len(folder.adds) > 0 {

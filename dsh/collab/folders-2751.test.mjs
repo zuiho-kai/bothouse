@@ -33,7 +33,7 @@ function fixture() {
   const bridgeConfig = join(data, 'config.toml');
   writeFileSync(bridgeConfig, [
     '[management]', 'port = 9820', '',
-    '[[projects]]', 'name = "ju"', '[projects.agent]', 'type = "codex"', '[projects.agent.options]', `work_dir = "${juDir}"`, 'mode = "plan"', '',
+    '[[projects]]', 'name = "ju"', '[projects.agent]', 'type = "codex"', '[projects.agent.options]', `work_dir = ${JSON.stringify(juDir)}`, 'mode = "plan"', '',
     '[[projects]]', 'name = "cc"', '[projects.agent]', 'type = "claudecode"', '',
   ].join('\n'));
   return { root, data, juDir, proj, docs, bridgeConfig };
@@ -118,7 +118,7 @@ test('store: an old database without extra_paths opens and keeps its folder', ()
 
 test('bridge config: projects give each role\'s own folder and permission mode', () => {
   const f = fixture();
-  const projects = bridgeProjects(`[[projects]]\nname = "ju"\n[projects.agent]\ntype = "codex"\n[projects.agent.options]\nwork_dir = "${f.juDir}"\nmode = "plan"\n`);
+  const projects = bridgeProjects(`[[projects]]\nname = "ju"\n[projects.agent]\ntype = "codex"\n[projects.agent.options]\nwork_dir = ${JSON.stringify(f.juDir)}\nmode = "plan"\n`);
   assert.deepEqual(projects, [{ name: 'ju', type: 'codex', mode: 'plan', workDir: f.juDir }]);
 });
 

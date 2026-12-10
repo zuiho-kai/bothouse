@@ -373,7 +373,6 @@ type Engine struct {
 	initFlowsMu                  sync.Mutex
 	sendWorkDirMu                sync.RWMutex
 	sendWorkDirs                 map[string]string // sessionKey → work_dir assigned by send --cwd
-	channelFolders               sync.Map          // #2751 channel-folder pool key → channelFolder (channel_folder.go)
 
 	// Terminal observation (--observe)
 	observeEnabled    bool
@@ -1754,10 +1753,10 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 	// #2751: the channel's folder (channel_folder.go) routes like send --cwd, so the session's
 	// later lookups (stop, replies, cron) find the same per-folder agent; a cleared folder
 	// drops that routing again.
-	if folderKey := e.channelFolderRoute(msg); folderKey != "" {
+	if folderKey := channelFolderRoute(e, msg); folderKey != "" {
 		e.bindSendWorkDir(msg.SessionKey, folderKey)
 	} else if isChannelFolderKey(e.sendWorkDirForSession(msg.SessionKey)) {
-		e.unbindChannelFolder(msg.SessionKey)
+		unbindChannelFolder(e, msg.SessionKey)
 	}
 	if forcedWorkDir := e.sendWorkDirForSession(msg.SessionKey); forcedWorkDir != "" {
 		e.bindSendWorkDir(msg.SessionKey, forcedWorkDir)

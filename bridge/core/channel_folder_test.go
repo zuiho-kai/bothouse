@@ -86,13 +86,13 @@ func TestChannelFolder_RoutesToFolderAgentAndBack(t *testing.T) {
 func TestChannelFolder_IgnoresRoleDirAndMissing(t *testing.T) {
 	roleDir := t.TempDir()
 	e := &Engine{agent: &sendWorkDirAgent{name: "x", workDir: roleDir}}
-	if k := e.channelFolderRoute(&Message{WorkDir: roleDir}); k != "" {
+	if k := channelFolderRoute(e, &Message{WorkDir: roleDir}); k != "" {
 		t.Fatalf("role dir routed to %q", k)
 	}
-	if k := e.channelFolderRoute(&Message{WorkDir: filepath.Join(roleDir, "missing")}); k != "" {
+	if k := channelFolderRoute(e, &Message{WorkDir: filepath.Join(roleDir, "missing")}); k != "" {
 		t.Fatalf("missing dir routed to %q", k)
 	}
-	if k := e.channelFolderRoute(&Message{WorkDir: "relative/dir"}); k != "" {
+	if k := channelFolderRoute(e, &Message{WorkDir: "relative/dir"}); k != "" {
 		t.Fatalf("relative dir routed to %q", k)
 	}
 }

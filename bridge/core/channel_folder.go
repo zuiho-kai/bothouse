@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const (
@@ -35,6 +36,11 @@ type channelFolder struct {
 	primary string
 	adds    []string
 }
+
+// channelFolders: channel-folder pool key → channelFolder. A key is fixed by its folder and
+// extra folders (channelFolderKey), so one registry serves every project in the process and
+// Engine stays at its field ceiling (engine_shape_test.go).
+var channelFolders sync.Map
 
 // ChannelFolderOptions reads OptChannelRoleDir / OptChannelAddDirs from agent options.
 func ChannelFolderOptions(opts map[string]any) (roleDir string, addDirs []string) {
@@ -80,8 +86,8 @@ func channelFolderKey(primary string, adds []string) string {
 func isChannelFolderKey(key string) bool { return strings.HasPrefix(key, channelFolderKeyPrefix) }
 
 // roleWorkDir is the role's own directory (the main agent's work_dir).
-func (e *Engine) roleWorkDir() string {
-	if wd, ok := e.agent.(interface{ GetWorkDir() string }); ok {
+func roleWorkDir(agent Agent) string {
+	if wd, ok := agent.(interface{ GetWorkDir() string }); ok {
 		if d := wd.GetWorkDir(); d != "" {
 			if abs, err := filepath.Abs(d); err == nil {
 				return abs
@@ -95,7 +101,7 @@ func (e *Engine) roleWorkDir() string {
 // channelFolderRoute resolves msg's channel folder to a pool key, registered for
 // getOrCreateWorkspaceAgent. "" when the message has no usable folder: none, not a directory,
 // or the role's own directory (the role already works there).
-func (e *Engine) channelFolderRoute(msg *Message) string {
+func channelFolderRoute(e *Engine, msg *Message) string {
 	primary := strings.TrimSpace(msg.WorkDir)
 	if primary == "" || !filepath.IsAbs(primary) {
 		return ""
@@ -105,7 +111,7 @@ func (e *Engine) channelFolderRoute(msg *Message) string {
 		slog.Warn("channel folder: not a directory, the role stays in its own directory", "project", e.name, "work_dir", primary, "err", err)
 		return ""
 	}
-	if role := e.roleWorkDir(); role != "" && sameDir(role, primary) {
+	if role := roleWorkDir(e.agent); role != "" && sameDir(role, primary) {
 		return ""
 	}
 	var adds []string
@@ -120,16 +126,16 @@ func (e *Engine) channelFolderRoute(msg *Message) string {
 		adds = append(adds, d)
 	}
 	key := channelFolderKey(primary, adds)
-	e.channelFolders.Store(key, channelFolder{primary: primary, adds: adds})
+	channelFolders.Store(key, channelFolder{primary: primary, adds: adds})
 	return key
 }
 
 // channelFolderSpec returns the folder a channel-folder pool key stands for.
-func (e *Engine) channelFolderSpec(key string) (channelFolder, bool) {
+func channelFolderSpec(key string) (channelFolder, bool) {
 	if !isChannelFolderKey(key) {
 		return channelFolder{}, false
 	}
-	if v, ok := e.channelFolders.Load(key); ok {
+	if v, ok := channelFolders.Load(key); ok {
 		return v.(channelFolder), true
 	}
 	// After a restart the registry is empty until the channel's next message; a key without
@@ -145,7 +151,7 @@ func (e *Engine) channelFolderSpec(key string) (channelFolder, bool) {
 
 // unbindChannelFolder drops a session's channel-folder routing (the channel's folder was
 // cleared), so it goes back to the role's own directory.
-func (e *Engine) unbindChannelFolder(sessionKey string) {
+func unbindChannelFolder(e *Engine, sessionKey string) {
 	keys := []string{sessionKey}
 	if participantKey := directParticipantKeyForSession(sessionKey); participantKey != "" {
 		keys = append(keys, participantKey)
