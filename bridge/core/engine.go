@@ -574,6 +574,7 @@ type interactiveState struct {
 	// to confirm it has exited before starting a new foreground turn.
 	unsolicitedCancel context.CancelFunc // nil when no reader is running
 	unsolicitedDone   chan struct{}      // closed when the reader goroutine exits
+	unsolicitedTurn   bool               // #2687: the reader is relaying an agent turn (first event read, result not yet handled); guarded by mu
 
 	// maomao fork: agent session whose sub-agent table updater is running.
 	subTableFor AgentSession
