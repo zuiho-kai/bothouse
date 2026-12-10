@@ -60,7 +60,33 @@ try:
     TOPIC_LINK = json.load(open(topic_link_path(SESSION_KEY), encoding="utf-8"))
 except (OSError, ValueError):
     TOPIC_LINK = None
-TEAM_ID = TOPIC_LINK["team_id"] if TOPIC_LINK else short_hash(f"{PROJECT}|{SESSION_KEY}")
+def install_salt():
+    """What makes this install's team ids its own. jiuwen gives the lead's Claude Code a session id derived from the
+    team, and Claude keeps that session under the work directory, which is the same path after the app is reinstalled
+    there (Hub reinstall, data cleared): a new team then got the old team's id, Claude refused the session
+    (「Session ID … is already in use」) and the lead never started (#2712). A fresh install draws a random salt; an
+    install that already has teams keeps "" so they are recovered, not created again."""
+    path = os.path.join(TEAM_ROOT, "install-salt")
+    try:
+        return open(path, encoding="utf-8").read().strip()
+    except OSError:
+        pass
+    os.makedirs(TEAM_ROOT, exist_ok=True)
+    teams = [d for d in os.listdir(TEAM_ROOT) if d != "topics" and os.path.isdir(os.path.join(TEAM_ROOT, d))]
+    salt = "" if teams else os.urandom(8).hex()
+    tmp = f"{path}.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(salt + "\n")
+    try:
+        os.link(tmp, path)  # the first role process to get here decides, for every role
+    except FileExistsError:
+        salt = open(path, encoding="utf-8").read().strip()
+    finally:
+        os.remove(tmp)
+    return salt
+
+
+TEAM_ID = TOPIC_LINK["team_id"] if TOPIC_LINK else short_hash(f"{install_salt()}{PROJECT}|{SESSION_KEY}")
 CHAT_KEY = TOPIC_LINK["parent"] if TOPIC_LINK else SESSION_KEY  # the chat channel whose team this is
 LEAD_PROJECT = TOPIC_LINK["project"] if TOPIC_LINK else PROJECT  # whose team it is (the lead of that chat)
 HOME = os.path.join(TEAM_ROOT, TEAM_ID)
@@ -683,7 +709,10 @@ def update(sid, upd):
 
 
 def say(sid, text):
-    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": for_people(text)[0]}})
+    """The lead's words to the people: the bridge posts them as this role, so like every team post they call no
+    role (no_calls). The lead's hand-back 「Codex CLI 写好了 …」 woke the Codex role's own team, which had nothing to
+    say, and the bridge put its 「模型未生成公开答复」 warning in the channel (#2712)."""
+    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": for_people(no_calls(text))[0]}})
 
 
 def tool(sid, tid, title, detail="", status="completed"):

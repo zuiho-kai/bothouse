@@ -125,27 +125,39 @@ def find_uv():
     return ""
 
 
-def ensure_claude_sdk():
-    """The harness's Claude runtime needs the Claude Agent SDK, which JiuwenSwarm does not ship: install it
-    into this app's pydeps with uv. Returns "" when it is there, else why it is not (shown in the app)."""
+# The harness's runtimes need SDKs JiuwenSwarm does not ship (openjiuwen extras [claude] and [codex]): the Claude
+# Agent SDK for the Claude Code roles, openai-codex for the Codex roles (without it a Codex teammate is in error from
+# its first start: 「openai-codex is required for the Codex harness」, #2712). (import name, package, what to show)
+TEAM_SDKS = (("claude_agent_sdk", "claude-agent-sdk", "Claude Agent SDK（约 180 MB）"),
+             ("openai_codex", "openai-codex", "Codex SDK（openai-codex）"))
+
+
+def ensure_team_sdks():
+    """Install the SDKs the team's roles need into this app's pydeps with uv. Returns "" when they are there,
+    "uv" when uv is missing, else which install failed and uv's output (shown in the app)."""
     import importlib.util
     if importlib.util.find_spec("openjiuwen") is None:
         return ""  # not inside JiuwenSwarm: the roles keep their own CLI and need no SDK
-    if importlib.util.find_spec("claude_agent_sdk") is not None or (PYDEPS / "claude_agent_sdk").exists():
+    missing = [sdk for sdk in TEAM_SDKS if importlib.util.find_spec(sdk[0]) is None and not (PYDEPS / sdk[0]).exists()]
+    if not missing:
         return ""
     uv = find_uv()
     if not uv:
         return "uv"
-    # the macOS wheel is about 180 MB: on a slow link this takes many minutes, so say what is happening
-    state.update(detail="正在安装 Claude Agent SDK（约 180 MB，第一次启动才装）… Installing the Claude Agent SDK…")
-    try:
-        r = subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
-                            "--no-deps", "claude-agent-sdk"], capture_output=True, text=True, timeout=3600)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return f"uv pip install claude-agent-sdk: {e}"
-    state.update(detail="")
-    if r.returncode != 0:
-        return f"uv pip install claude-agent-sdk exited with {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}"
+    for module, package, label in missing:
+        # the Claude wheel is about 180 MB: on a slow link this takes many minutes, so say what is happening.
+        # --no-deps: their dependencies (pydantic, packaging, …) come with JiuwenSwarm; openai-codex's pinned
+        # codex binary is not needed either, the harness runs the machine's codex (cli_path -> codex_bin).
+        state.update(detail=f"正在安装 {label}，第一次启动才装… Installing {package}…")
+        try:
+            r = subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
+                                "--no-deps", package], capture_output=True, text=True, timeout=3600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            state.update(detail="")
+            return f"uv pip install {package}: {e}"
+        state.update(detail="")
+        if r.returncode != 0:
+            return f"uv pip install {package} exited with {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}"
     return ""
 
 
@@ -158,13 +170,13 @@ def check_prerequisites():
         problems.append({"what": "缺 Node.js 22.5 或更新版本：频道页要用它（node:sqlite）。"
                                  "Node.js 22.5 or later is needed for the channel page.",
                          "fix": NODE_HINT})
-    sdk = ensure_claude_sdk()
+    sdk = ensure_team_sdks()
     if sdk == "uv":
-        problems.append({"what": "缺 uv：九问团队要用 uv 装 Claude Agent SDK，没有它 Claude 角色起不来。"
-                                 "uv is needed to install the Claude Agent SDK for the team's Claude roles.",
+        problems.append({"what": "缺 uv：九问团队要用 uv 装 Claude Agent SDK 和 Codex SDK，没有它 Claude、Codex 角色起不来。"
+                                 "uv is needed to install the Claude Agent SDK and the Codex SDK for the team's roles.",
                          "fix": UV_HINT})
     elif sdk:
-        problems.append({"what": "装 Claude Agent SDK 失败。Installing the Claude Agent SDK failed.",
+        problems.append({"what": "装九问团队要用的 SDK 失败。Installing an SDK the team needs failed.",
                          "fix": sdk})
     return problems
 
@@ -174,7 +186,7 @@ def jiuwen_python():
     import importlib.util
     if importlib.util.find_spec("openjiuwen") is None:
         return ""
-    ensure_claude_sdk()
+    ensure_team_sdks()
     return sys.executable
 
 
