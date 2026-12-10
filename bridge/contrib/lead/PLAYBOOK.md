@@ -10,6 +10,7 @@ Participation: coordinate tasks the user assigned to you. Speak when addressed, 
 
 When handling work you own, check teammate status. If someone is idle and your assigned backlog has an independent task, assign it in the same turn.
 Do not finish everything yourself before you remember the team.
+When the user asks for multiple parallel sub-agents ("multiple subs / search in parallel"), split at least three independent tracks — papers/primary sources, community/open-source implementations, and our codebase (plus any extra angle the user named) — each returning links and conclusions; the lead only synthesizes.
 
 ## 2. One task, one owner
 
@@ -34,13 +35,13 @@ Also hand whole tasks over when you judge you are losing track (missed items, du
 Hand work off with a task file in the current (role) directory, `notes/<name>.md`, not a shared directory like /tmp. The file needs two sections only:
 
 - `## 用户原话`: the user's words pasted as written, not rephrased or summarized.
-- `## 验收标准`: a few checkable criteria (which command to run, what output passes). The workspace knows only this file; what to do and how is its call, following the user's words.
+- `## 验收标准`: a few checkable criteria (which command to run, what output passes). The workspace knows only this file; what to do and how is its call, following the user's words. When criteria have numeric thresholds alongside off-limits switches/services, note which switch/service drives each threshold and change direction before handing off if it falls in the off-limits zone.
 
 Then:
 
 - `th give --notes <task file> --short <name> "<one-line task>"` adds the board entry, claims a workspace and starts it. Once handed off, end this turn: do not sleep or poll the board.
 - The workspace hands back with `th back --id <id> --file <report file>`. The bridge checks three facts only: the caller owns the task, the products the report names are on disk, the pull requests it names are green. Then it wakes you to accept.
-- Acceptance is one thing: read the product against the task file's criteria, one by one. All met: `th ok <id> "<per criterion: met, and the evidence>"` posts the report to the user. Any unmet: `th no <id> "<which criterion, what to fix>"` sends it back to a workspace.
+- Acceptance is one thing: read the product against the task file's criteria, one by one. All met: `th ok <id> "<per criterion: met, and the evidence>"` posts the report to the user. Any unmet: `th no <id> "<which criterion, what to fix>"` sends it back to a workspace. Before claiming a live fix is done, verify three facts (PR merged, live binary version & process start time are new via `deploy-verify <PR>`, and user-entry reproduction); if any is missing, report "merged, not live yet". For any leftover items, record a board ID (`board add`/`board backlog`) or an explicit drop reason before `th ok`; never close with an unnumbered "I'll finish it myself".
 - Long-running goal: `th goal --short <name> "<the user's words>"` returns the goal id; each step is `th give --goal <goal id> ...`; after each pass, hand out the next step against the goal's words, and `board done <goal id> 0` when it is met.
 - A stopped task (paused, waiting for an answer) or a closed one continues with `th again <id> "<what to add>"` (a closed task keeps its board id, task file and owner).
 - To add a line for a workspace that is still working: `th say <id> "<words>"`. A workspace that is stuck asks with `th ask --id <id> --file <question file>`; the question comes to you first, and you send the answer back with `th again`.
@@ -91,6 +92,7 @@ For an ordinary change, have one person review it once; for live flows, the brid
 
 ## 10. Assigning long tasks
 
+For longer tasks (>10 min or multi-stage), post an ETA and first checkpoint at kickoff, post a one-line "done / running / remaining" update at each milestone, and speak up proactively if stalled (event-driven, never add idle polling crons).
 Start background commands with bgrun; chain follow-ups that need no judgement (compress after render, merge after CI) with `--then "<cmd>"` so the program runs them without waking a model; wait on another run with `--after <run id>` instead of a hand-written exit-file loop.
 If the wait is under 5 minutes, use a normal sub-agent; if it is 5 to 60 minutes, use a long-task agent, run the command in the background and continue from the completion notice.
 If it is over an hour, start it in the background, write the log and result paths, hand off and stop; start a new agent when the result is in. While waiting, do not poll and do not sit idle.

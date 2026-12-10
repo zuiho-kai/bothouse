@@ -503,6 +503,23 @@ class ThTest(unittest.TestCase):
         self.assertIn("有原件没登记", r.stderr)
         self.assertEqual(self.bridge_calls()[before:], [])
 
+    def test_give_warns_numeric_threshold_with_forbidden_zone_and_back_blocks_unnumbered_self_hold(self):
+        p = self.root / "t2662.md"
+        p.write_text("## 用户原话\n压低延迟\n\n## 验收标准\n1. 白等 <= 0.3s\n\n禁区：不碰 9931 排序服务\n", encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "压低延迟")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("数字验收线", r.stderr)
+        nid = str(self.board()[-1]["id"])
+        bad = self.root / "bad_back.md"
+        bad.write_text("完成了，剩两件小的我自己收。\n", encoding="utf-8")
+        rb = self.th("back", "--id", nid, "--file", str(bad))
+        self.assertNotEqual(rb.returncode, 0)
+        self.assertIn("剩余项表", rb.stderr)
+        good = self.root / "good_back.md"
+        good.write_text("完成了。\n\n剩余项：项｜待开卡｜橘｜明天；剩下两件小的我自己收。\n", encoding="utf-8")
+        rg = self.th("back", "--id", nid, "--file", str(good))
+        self.assertEqual(rg.returncode, 0, rg.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
