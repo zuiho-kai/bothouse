@@ -54,7 +54,7 @@ class JevErrorFallback(unittest.TestCase):
     def test_sub_mentioned_busy_replies(self):
         got = self.post("grok", {"content": "你看下这个", "mentioned": True, "busy": True, "session_key": "discord:1:2"})
         self.assertEqual(got["action"], "reply", got)
-        self.assertIn("jev: HTTP 404", got["reason"])
+        self.assertIn("busy rule", got["reason"])
 
     def test_sub_private_busy_replies(self):
         got = self.post("grok", {"content": "你看下这个", "private": True, "busy": True, "session_key": "discord:1:2"})
@@ -102,6 +102,39 @@ class JevErrorFallback(unittest.TestCase):
         self.assertEqual(f({}, "grok"), "context")
         self.assertEqual(f({}, ""), "reply")
 
+
+
+
+class JevOkBusyRule(unittest.TestCase):
+    """#2677 返工：jev 正常时，被 @ 且忙、不是停止词 → reply，不发 jev 请求；停止词 → abort。"""
+    def setUp(self):
+        saved = {m: sys.modules.get(m) for m in ("gate", "lead", "ctxsvc")}
+        self.addCleanup(lambda: [sys.modules.pop(n, None) if m is None else sys.modules.__setitem__(n, m) for n, m in saved.items()])
+        self.g = load_gate(team={"lead": {"name": "Lead"}, "subs": {"grok": {"name": "Grok", "id": "222"}}})
+        self.calls = []
+
+        def stop(*a, **k):  # jev 正常、且会判「要她停」：被叫时若还问它，结果就成 abort
+            self.calls.append(a)
+            from types import SimpleNamespace
+            return SimpleNamespace(choice=3, probs=[0, 0, 0, 1])
+        for t in [*self.g.tasks.values(), self.g.named_task, self.g.sub_task]:
+            p = patch.object(t, "score", side_effect=stop, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_mentioned_busy_replies_without_jev(self):
+        for bot in ("grok", ""):
+            for no_insert in (False, True):
+                req = {"content": "你看下这个", "mentioned": True, "busy": True, "no_insert": no_insert, "session_key": "discord:1:2"}
+                action, why, _ = self.g.route(req, bot)[:3]
+                self.assertEqual(action, "reply", why)
+        self.assertEqual(self.calls, [])
+
+    def test_mentioned_busy_stop_words_abort(self):
+        for text in ("暂停", "停一下！", "Grok，暂停", "先别做这个，改做日志检查"):
+            req = {"content": text, "mentioned": True, "busy": True, "session_key": "discord:1:2"}
+            self.assertEqual(self.g.route(req, "grok")[0], "abort", text)
+        self.assertEqual(self.calls, [])
 
 if __name__ == "__main__":
     unittest.main()
