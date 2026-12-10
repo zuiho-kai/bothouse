@@ -15,7 +15,7 @@ export function notifyCommand(platform, title, body) {
     const q = (s) => JSON.stringify(String(s));
     return ['osascript', ['-e', `display notification ${q(body)} with title ${q(title)}`]];
   }
-  if (platform === 'linux') return ['notify-send', [title, body]];
+  if (platform === 'linux') return ['notify-send', ['--', title, body]];
   return undefined;
 }
 

@@ -647,7 +647,7 @@ class Hub:
             text = body["text"]
             if not isinstance(text, str) or not clean(text):
                 raise BadRequest("text must be a non-empty string")
-            self.db.execute("UPDATE messages SET text=?, updated_at=? WHERE id=?", (clean(text), time.time(), msg_id))
+            self.db.execute("UPDATE messages SET text=?, updated_at=? WHERE id=?", (clip(text), time.time(), msg_id))
             self.db.commit()
             return self.message(msg_id)
         if msg["author_kind"] != "role":
