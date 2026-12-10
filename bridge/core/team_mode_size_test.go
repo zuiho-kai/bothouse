@@ -56,3 +56,21 @@ func TestDutyLayersLetMembersDispatchAndReturnWhenMet(t *testing.T) {
 		}
 	}
 }
+
+// #2684: a member decides what it can (a contradictory acceptance line, how to close work it handed
+// out, which workspace gets it) and only brings the four R-ask kinds to the lead or the user (user
+// 12-10「为什么你不直接交给工作区改」「这个不是改了么，怎么还有」).
+func TestMemberDutyDecidesItselfNotEscalate(t *testing.T) {
+	for name, body := range map[string]string{"member": team.MemberDutyBody, "member-workspace": team.MemberWorkspaceDutyBody} {
+		for _, no := range []string{"升级找主角色", "不替主角色验收", "要拍板、升级"} {
+			if strings.Contains(body, no) {
+				t.Fatalf("%s still says %q:\n%s", name, no, body)
+			}
+		}
+		for _, want := range []string{"能定的自己定", "th give", "发到外面、删东西、换方向、花真钱"} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s lacks %q:\n%s", name, want, body)
+			}
+		}
+	}
+}
