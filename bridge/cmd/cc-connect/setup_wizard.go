@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -655,8 +656,11 @@ func runSetup(args []string) {
 			fail(err)
 		}
 		var req core.WizardRequest
-		if err := json.Unmarshal(raw, &req); err != nil {
-			fail(fmt.Errorf("invalid JSON: %w", err))
+		// A misspelled field would otherwise be dropped and the apply run on defaults with ok: true.
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			fail(fmt.Errorf("invalid JSON: %w (run \"bothouse setup apply -h\" for the fields)", err))
 		}
 		if *dryRun {
 			req.DryRun = true
