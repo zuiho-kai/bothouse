@@ -58,6 +58,22 @@ const KINDS: ReadonlyArray<readonly [RegExp, KindKey]> = [
   [/^(web_?fetch|fetch|web_?search|browse)$/i, 'toolWeb'],
   [/^(todo_?write|update_?plan|plan)$/i, 'toolPlan'],
 ]
+/**
+ * Absolute paths in a one-line step summary cut to their last segment, so the run-failed note reads
+ * 「运行 python.exe x.py」 not 「运行 "C://Users/…/python.exe" x.py」. Handles Windows drive paths
+ * (C:\, C:/, C://, backslashes), POSIX (/usr/…) and home (~/…) paths, quoted or bare; URLs are left alone.
+ */
+export function shortenPaths(text: string): string {
+  const base = (p: string): string => p.split(/[\\/]+/).filter(s => s !== '').pop() ?? p
+  return text
+    // a quoted path may hold spaces ("C:\Program Files\Git\bin\bash.exe")
+    .replace(/(["'])((?:[A-Za-z]:|~)?[\\/][^"'\n]*)\1/g, (_m, q: string, p: string) => q + base(p) + q)
+    // a bare Windows path to an executable may hold spaces too (C:\Program Files\Git\bin\git.exe)
+    .replace(/(^|[\s=(,])[A-Za-z]:[\\/][^"'\n]*?[\\/]([^\\/\s"']+\.(?:exe|cmd|bat|com|ps1))(?=\s|$)/gi, (_m, pre: string, name: string) => pre + name)
+    // a bare path: drop its directories, keep the name
+    .replace(/(^|[\s=(,])(?:[A-Za-z]:[\\/]+|~[\\/]+|\/)(?:[^\s\\/"']+[\\/]+)+(?=[^\s\\/"']+)/g, (_m, pre: string) => pre)
+}
+
 /** A title that is a shell command, not a tool name: shell punctuation or a path, not a short English phrase. */
 const looksLikeCommand = (title: string): boolean => /[\s;|&<>$`=/]/.test(title) && !/^[A-Z][a-z]+( [a-z]+)*$/.test(title)
 
