@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   roles: vi.fn(),
   balance: vi.fn(),
   token: vi.fn(),
+  channelPage: vi.fn(),
+  openChannelPage: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -24,6 +26,12 @@ vi.mock('@/api/inbox', () => ({
 vi.mock('@/api/roles', () => ({
   listRoles: mocks.roles,
   getRoleBalance: mocks.balance,
+}));
+
+vi.mock('@/api/channelPage', () => ({
+  getChannelPage: mocks.channelPage,
+  openChannelPage: mocks.openChannelPage,
+  dismissChannelPageNotice: vi.fn(),
 }));
 
 vi.mock('@/api/client', () => ({
@@ -55,6 +63,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.balance.mockRejectedValue(new Error('unavailable'));
   mocks.token.mockReturnValue('tok-test');
+  mocks.channelPage.mockRejectedValue(new Error('older bridge'));
   mocks.inbox.mockResolvedValue({ items: [{ id: '1' }, { id: '2' }, { id: '3' }] });
   mocks.roles.mockResolvedValue({
     roles: [
@@ -196,4 +205,37 @@ it('renders members before pending balance resolves', async () => {
   expect(container.querySelector('[data-testid="desktop-inbox-badge"]')?.textContent).toBe('3');
   await act(async () => { finish({ kind: 'api', balance: { amount: 0, currency: 'USD' } }); });
   expect(chip()?.textContent).toContain('USD 0.00');
+});
+
+// #2703: an old user without DSH whose chat page is not running sees a start button, not the proxy's
+// 「DSH 没有在运行」 text; one click starts the page and shows it in the channels frame.
+describe('DesktopShell channels without DSH', () => {
+  it('offers to start the chat page, then frames it', async () => {
+    mocks.channelPage.mockResolvedValue({ offered: true, fresh: false, first_run: false, notice: true, running: false });
+    mocks.openChannelPage.mockResolvedValue({ url: 'http://127.0.0.1:9830/collab' });
+    await renderShell();
+    expect(container.querySelector('[data-testid="channel-page-start"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="desktop-frame-channels"]')).toBeNull();
+    expect(container.querySelector('[data-testid="channel-page-notice"]')).toBeNull();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="channel-page-start-go"]')?.click();
+    });
+    expect(mocks.openChannelPage).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-testid="channel-page-start"]')).toBeNull();
+    expect(container.querySelector('[data-testid="desktop-frame-channels"]')?.getAttribute('src')).toContain('/dsh/collab?');
+  });
+
+  it('DSH users keep the channels frame', async () => {
+    mocks.channelPage.mockResolvedValue({ offered: false, fresh: false, first_run: false, notice: false, running: false });
+    await renderShell();
+    expect(container.querySelector('[data-testid="channel-page-start"]')).toBeNull();
+    expect(container.querySelector('[data-testid="desktop-frame-channels"]')).toBeTruthy();
+  });
+
+  it('a running page is framed directly', async () => {
+    mocks.channelPage.mockResolvedValue({ offered: true, fresh: false, first_run: false, notice: false, running: true });
+    await renderShell();
+    expect(container.querySelector('[data-testid="channel-page-start"]')).toBeNull();
+    expect(container.querySelector('[data-testid="desktop-frame-channels"]')).toBeTruthy();
+  });
 });

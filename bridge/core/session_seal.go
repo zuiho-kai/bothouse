@@ -49,7 +49,12 @@ const (
 // sealDigestTimeout bounds the cheap model call. clowder-ai uses 5 s on the HTTP API (HandoffDigestGenerator.ts:13);
 // 实测 11-04：CLI 一次性调用 Haiku 写一句话 3.5 s，读 1.5 万字写纪要 18 s、读 1.1 万字 26 s，5 s 必然退回规则摘要。
 // It only runs on a swap (idle over an hour with a big context, or a full context), before that turn.
-var sealDigestTimeout = 60 * time.Second // 实测最慢 26 s 的两倍余量
+//
+// #2711: 60 s held the first reply of a fresh context for a whole minute (2026-12-10 彩虹猫: the minutes written
+// ahead were still running, then timed out at 5 min; the person's two messages waited behind it). Minutes are
+// written ahead now (seal_ahead.go, 92 seals on 12-07: 5.6 s in the middle), and a later answer still reaches the
+// stored handoff (Late, sealLate): the turn waits 8 s at most, then starts on the rule summary.
+var sealDigestTimeout = 8 * time.Second
 
 // sealDigestLateTimeout: past sealDigestTimeout the turn goes on with the rule summary, and the call keeps
 // running this long in the background; minutes that arrive late are added to the stored full handoff

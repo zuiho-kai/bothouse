@@ -31,6 +31,24 @@ export function parseArgs(argv) {
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
+// The page's own addresses (plugin.mjs browserRoute answers them with the page shell).
+const PAGE_PATHS = new Set(['/collab', '/collab/desk', '/collab/wiki-galaxy']);
+
+/**
+ * #2703: a link from the bothouse panel (127.0.0.1:<panel port>) to this page is another port of the same
+ * host, so the browser sends Sec-Fetch-Site: same-site, and the page answered 「请先在同一个浏览器打开 DSH
+ * 网页登录」 to every user who opened it from the panel in a browser. A top-level GET of the page itself is let
+ * through like a typed address: it only loads the page shell (another site cannot read it), its later calls
+ * are same-origin, and a frame (Sec-Fetch-Dest: iframe) or any other request stays refused.
+ */
+function pageNavigation(req) {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  if (req.headers['sec-fetch-mode'] !== 'navigate' || req.headers['sec-fetch-dest'] !== 'document') return false;
+  let path;
+  try { path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname.replace(/\/+$/, ''); } catch { return false; }
+  return PAGE_PATHS.has(path);
+}
+
 /** undefined = the owner; else the HTTP status to refuse with. */
 export function rejection(req, port) {
   const host = String(req.headers.host ?? '').toLowerCase();
@@ -38,7 +56,7 @@ export function rejection(req, port) {
   if (!LOOPBACK_HOSTS.has(name) || (host !== name && host !== `${name}:${port}`)) return 403;
   // 来源：Fetch Metadata（W3C）：浏览器发起的跨站/同站请求带 cross-site / same-site，本页自己的是 same-origin，地址栏直接打开是 none。
   const site = req.headers['sec-fetch-site'];
-  if (site !== undefined && site !== 'same-origin' && site !== 'none') return 403;
+  if (site !== undefined && site !== 'same-origin' && site !== 'none' && !pageNavigation(req)) return 403;
   const origin = req.headers.origin;
   if (origin !== undefined) {
     let u;

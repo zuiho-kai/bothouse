@@ -9,6 +9,8 @@ import { listRoles, type RoleInfo } from '@/api/roles';
 import { BASE_PATH } from '@/lib/basePath';
 import { dshOnlyRows } from '@/lib/dshMerge';
 import { useThemeStore } from '@/store/theme';
+import { ChannelPageNotice } from '@/components/ChannelPageNotice';
+import { ChannelPageStart } from '@/components/ChannelPageStart';
 import { DesktopQuotaBar } from './DesktopQuotaBar';
 import {
   DESKTOP_RAIL_ENTRIES,
@@ -97,7 +99,13 @@ export default function DesktopShell() {
   const token = api.getToken();
   // #2590: a fresh install picks where to use bothouse first (the wizard, in this same window)
   const [firstRun, setFirstRun] = useState<boolean | null>(null);
-  useEffect(() => { getChannelPage().then((r) => setFirstRun(!!r?.first_run)).catch(() => setFirstRun(false)); }, []);
+  // #2703: no DSH and the chat page is not running (an old user): the channels page offers to start it
+  const [needStart, setNeedStart] = useState(false);
+  useEffect(() => {
+    getChannelPage()
+      .then((r) => { setFirstRun(!!r?.first_run); setNeedStart(!!r?.offered && r?.running === false); })
+      .catch(() => setFirstRun(false));
+  }, []);
 
   const refreshShellState = useCallback(async () => {
     try {
@@ -225,9 +233,18 @@ export default function DesktopShell() {
       </nav>
 
       <div className="bhDesktopStageCol">
+        {/* an old user learns of 直接在这里用 once (#2701): it opens in the channels frame */}
+        {!needStart && <ChannelPageNotice className="mx-3 mt-3" onOpened={() => {
+          const frame = frameRefs.current.channels;
+          if (frame) frame.src = entries.find((e) => e.key === 'channels')?.src ?? frame.src; // reload: the page just started
+          open('channels');
+        }} />}
         <main className={`bhDesktopStageMain${active !== 'channels' ? ' bhDesktopStageCard' : ''}`}>
+          {needStart && active === 'channels' && (
+            <ChannelPageStart onOpened={() => setNeedStart(false)} />
+          )}
           {entries
-            .filter((e) => opened.has(e.key))
+            .filter((e) => opened.has(e.key) && !(needStart && e.key === 'channels'))
             .map((e) => (
               <iframe
                 key={e.key}
