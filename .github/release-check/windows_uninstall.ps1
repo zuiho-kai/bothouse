@@ -26,6 +26,8 @@ Set-Content -LiteralPath (Join-Path $HOME '.dsh\profiles\web\package.json') -Val
 New-Item -ItemType Directory -Force (Join-Path $env:APPDATA 'dsh-pet-electron-helper'), (Join-Path $env:LOCALAPPDATA 'bothouse-window\webview2-data'), (Join-Path $HOME '.conest-collab'), (Join-Path $HOME '.agents\skills\bothouse-peek') | Out-Null
 Set-Content (Join-Path $HOME '.conest-collab\wizard-members.json') '[]'
 Set-Content (Join-Path $HOME '.agents\skills\bothouse-peek\SKILL.md') 'x'
+# the launcher uv drops into ~\.local\bin when bothouse installs its Python carries the path under our data folder
+[System.IO.File]::WriteAllText((Join-Path $installDir 'python3.12.exe'), "MZ fake uv launcher -> $data\tools\python\cpython-3.12\python.exe")
 Get-ChildItem $installDir | Format-Table Name, Length | Out-Host
 
 Step 'uninstall (uninstall.ps1, no question)'
@@ -34,7 +36,7 @@ $env:BOTHOUSE_UNINSTALL_YES = '1'
 Remove-Item Env:BOTHOUSE_UNINSTALL_YES
 
 Step 'check what is left'
-foreach ($x in @($exe, (Join-Path $installDir 'BothouseWindow.exe'), $data, (Join-Path $HOME '.conest-collab'), (Join-Path $HOME '.cc-connect'),
+foreach ($x in @($exe, (Join-Path $installDir 'BothouseWindow.exe'), (Join-Path $installDir 'python3.12.exe'), $data, (Join-Path $HOME '.conest-collab'), (Join-Path $HOME '.cc-connect'),
     (Join-Path $env:APPDATA 'dsh-pet-electron-helper'), (Join-Path $env:LOCALAPPDATA 'bothouse-window'), (Join-Path $HOME '.agents\skills\bothouse-peek'), (Join-Path $HOME '.claude\.bothouse'))) {
   if (Test-Path -LiteralPath $x) { $bad.Add("still there: $x") } else { Write-Host "gone: $x" }
 }

@@ -76,6 +76,11 @@ main() {
     for f in "$INSTALL_DIR/$n".old* "$INSTALL_DIR/$n".failed-* "$INSTALL_DIR/$n".update-pending; do add "$f"; done
     match "$INSTALL_DIR/$n"
   done
+  # links uv drops into ~/.local/bin when bothouse installs its Python (python3.12 -> <data>/tools/python/...)
+  for f in "$INSTALL_DIR"/* "$HOME/.local/bin"/*; do
+    [ -L "$f" ] || continue
+    case "$(readlink "$f")" in "$DATA"/*|"$HOME/.bothouse"/*|"$HOME/.cc-connect"/*) add "$f" ;; esac
+  done
   # a copy someone put elsewhere on PATH (not npm's: npm removes its own below)
   for n in bothouse cc-connect; do
     p=$(command -v "$n" 2>/dev/null || true)
@@ -156,7 +161,9 @@ main() {
   done
 
   # ── 6. running processes ──────────────────────────────────────────
-  ps -axo pid=,command= 2>/dev/null >"$tmp/ps" || ps -eo pid=,args= >"$tmp/ps"
+  # ps first; pgrep where ps may not run (sandboxes refuse the setuid ps on macOS)
+  ps -axo pid=,command= >"$tmp/ps" 2>/dev/null || ps -eo pid=,args= >"$tmp/ps" 2>/dev/null ||
+    pgrep -lf . >"$tmp/ps" 2>/dev/null || pgrep -af . >"$tmp/ps" 2>/dev/null || : >"$tmp/ps"
   : >"$tmp/pids"
   while IFS= read -r line; do
     pid=$(printf '%s' "$line" | awk '{print $1}')
@@ -181,7 +188,7 @@ main() {
   fi
   if [ -s "$tmp/launchd" ] || [ -s "$tmp/systemd" ]; then
     say "  $(m "Remove the background service:" "移除后台服务：")"
-    cut -f1 "$tmp/launchd" | sed 's/^/    launchd /'
+    cut -f1 "$tmp/launchd" | sort -u | sed 's/^/    launchd /'
     sed 's/^/    systemd --user /' "$tmp/systemd"
   fi
   if [ -s "$tmp/npm" ]; then

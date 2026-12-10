@@ -48,6 +48,16 @@ function Uninstall-Bothouse {
       Where-Object { $_.Name -match '^(bothouse|BothouseWindow|cc-connect)\.exe\.(old.*|failed-.*|update-pending)$' } |
       ForEach-Object { Add-Path $_.FullName; $match.Add($_.FullName) }
   }
+  # the python*.exe launchers uv drops into ~\.local\bin when bothouse installs its Python: they carry
+  # the path of the Python they start, which is under our data folder
+  foreach ($d in @($installDir, (Join-Path $HOME '.local\bin')) | Select-Object -Unique) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $d -Filter 'python*.exe' -File -ErrorAction SilentlyContinue)) {
+      try {
+        $txt = [System.Text.Encoding]::UTF8.GetString([System.IO.File]::ReadAllBytes($f.FullName))
+        if ($txt.IndexOf($data, [StringComparison]::OrdinalIgnoreCase) -ge 0) { Add-Path $f.FullName }
+      } catch { }
+    }
+  }
   # a copy elsewhere on PATH (not npm's: npm removes its own below)
   foreach ($n in @('bothouse', 'cc-connect')) {
     foreach ($c in @(Get-Command $n -CommandType Application -ErrorAction SilentlyContinue)) {
