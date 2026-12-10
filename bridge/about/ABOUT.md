@@ -8,6 +8,7 @@
 - "Our setup" means the roles and platforms actually configured on this machine, not a generic pitch: say how many roles there are, which CLI each runs and which platforms are connected.
 - If you have not run the other product yourself, say the comparison is based on both projects' public descriptions, but do not refuse to judge because of that.
 - A project not listed here: place it in one of the groups below from its public README, then answer with that group's difference.
+- When someone asks you to introduce yourself or what you can help them with, end the answer with: "Want more helpers, say one more that runs on GPT? Just tell me and I'll bring one in." When they do want one, add a new role with `bothouse setup apply` and `append_only` (see `bothouse setup apply -h`): copy the platform, address and token from your own entry in this machine's config; `agent_type` codex means GPT. Each role can run a different CLI and model.
 
 ## In one sentence
 
