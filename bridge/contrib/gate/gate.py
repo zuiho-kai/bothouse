@@ -148,17 +148,22 @@ def _set_task(req, bot, content):
 
 
 def busy_action(req, bot, content, addressed):
-    """她正忙时这句按意思（SUB_PROMPT）合成动作。addressed：已确定在跟她说（@、点名、回复她、判给她）。
-    要她停 → abort；等她回话 → 这一轮插得进就插（addressed 走 reply，否则 insert），插不进（cc-connect 发 no_insert）就打断后回；
+    """她正忙时这句合成动作。addressed：已确定在跟她说（@、点名、回复她、判给她）。
+    addressed 只走规则不调模型：停止词/改做 → abort，其余 reply（#2677）。
+    没在跟她说时按意思（SUB_PROMPT）：要她停 → abort；等她回话 → 这一轮插得进就插（addressed 走 reply，否则 insert），插不进（cc-connect 发 no_insert）就打断后回；
     补充 → 插入（插不进时 cc-connect 排队，不打断）；无关 → 不改（addressed 照 reply，否则记作增量）。"""
     key = (bot, req.get("session_key") or "")
-    if addressed and (STOP_WORDS.fullmatch(content) or REDIRECT.match(content)):
+    body = re.sub(r"^(?:\s*<@!?&?\d+>)+", "", content)  # 「@她 暂停」「龙娘，暂停」：去掉开头的 @ 和名字再认停止词
+    body = LEADING.sub("", body, count=1).lstrip(" \t　,，、:：")
+    if addressed and any(STOP_WORDS.fullmatch(t) or REDIRECT.match(t) for t in (content, body)):
         current_task[key] = content[-500:]
         return "abort", "busy rule: 停止或改做", None
+    if addressed:  # 在跟她说：谁来接话不用模型（#2677 用户「我倾向于把这个工位给干掉」），照 reply，cc-connect 插入或排队
+        return "reply", "busy rule: 叫她，插入或排队", None
     try:
         sc = sub_task.score(SUB_SUFFIX.format(name=lead.NAME[bot], task=current_task.get(key, "")[:500], msg=content[:1500]))
-    except Exception as e:  # noqa: BLE001 — jev 出错（HTTP 404、超时…）：判不了是不是叫停，照常回，cc-connect 插入或排队（#2677）
-        return ("reply" if addressed else "context"), f"busy error: {e}"[:200], None
+    except Exception as e:  # noqa: BLE001 — jev 出错（HTTP 404、超时…）：不是在跟她说，记作增量（#2677）
+        return "context", f"busy error: {e}"[:200], None
     stuck = bool(req.get("no_insert"))
     # 来源：#955 普通问候被 D=.464 误停；A/B/C 都保留当前任务，合并为继续一侧，
     # 停止的证据必须胜过继续，而非只胜过每个被拆开的子类。不加可调阈值，平手保留。
