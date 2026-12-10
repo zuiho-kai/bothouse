@@ -2348,3 +2348,16 @@ app_secret = "your-feishu-app-secret"
 # 频道记忆与上下文隔离：按频道屏蔽指定角色访问记忆、历史、任务同步、知识库与跨频道上下文，默认关。
 # [channel_isolation]
 # enabled = false  # default: false / 默认关
+
+# YouTube Live chat for a project role with a desktop pet binding.
+# Set YOUTUBE_API_KEY in the bridge environment or set api_key below.
+# [[projects.platforms]]
+# type = "youtube"
+# [projects.platforms.options]
+# video_id = "your-video-id"
+# api_key = ""
+# allow_from = "UCaaaaaaaaaaaaaaaaaaaaaa"  # Use "all" to admit the public.
+# blocked_terms = ["example blocked phrase"]
+# queue_capacity = 32
+# viewer_cooldown = "5s"
+# duplicate_window = "2s"
