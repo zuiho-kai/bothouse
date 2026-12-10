@@ -925,6 +925,8 @@
     "explain": "角色「{{role}}」要用 {{provider}} 的 API Key。填进来后直接存进这个角色的配置，不会出现在聊天里。",
     "baseUrl": "地址",
     "model": "模型",
+    "explainDsh": "角色「{{role}}」用的 DSH 要一个模型 API Key。填进来后直接存进这个角色的环境变量，不会出现在聊天里。",
+    "env": "存到",
     "label": "API Key",
     "privacy": "Key 只发给本机的 bothouse，AI 只会收到「已保存」。",
     "gone": "这个请求已经结束了（已保存、取消或超时）。",

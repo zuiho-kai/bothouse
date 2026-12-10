@@ -1775,6 +1775,87 @@ func SaveProviderAPIKey(projectName, providerName, apiKey string) error {
 	return saveProviderField(projectName, providerName, "api_key", apiKey)
 }
 
+// SaveAgentEnv sets one variable of a project's agent env ([projects.agent.options.env]), creating that
+// table when the project has none. It is where "bothouse provider ask-key" saves a DSH role's model key
+// (the variable its llm-deepseek apiKeyEnv names). Only that one line changes.
+func SaveAgentEnv(projectName, key, value string) error {
+	configMu.Lock()
+	defer configMu.Unlock()
+	if ConfigPath == "" {
+		return fmt.Errorf("config path not set")
+	}
+	data, err := os.ReadFile(ConfigPath)
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
+	out, err := patchProjectAgentEnvText(string(data), projectName, key, value)
+	if err != nil {
+		return err
+	}
+	return writeRawConfig(out)
+}
+
+var tomlBareKeyRe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// patchProjectAgentEnvText is SaveAgentEnv on a string.
+func patchProjectAgentEnvText(raw, projectName, key, value string) (string, error) {
+	if !tomlBareKeyRe.MatchString(key) {
+		return "", fmt.Errorf("env variable name %q is not a plain name", key)
+	}
+	cfg := &Config{}
+	if err := toml.Unmarshal([]byte(raw), cfg); err != nil {
+		return "", fmt.Errorf("parse config: %w", err)
+	}
+	projectIdx := -1
+	for i := range cfg.Projects {
+		if cfg.Projects[i].Name == projectName {
+			projectIdx = i
+			break
+		}
+	}
+	if projectIdx < 0 {
+		return "", fmt.Errorf("project %q not found in config", projectName)
+	}
+	lines, hadTrailing := splitConfigLines(raw)
+	spans := buildRawProjectSpans(lines)
+	if projectIdx >= len(spans) {
+		return "", fmt.Errorf("project %q located in parsed config but not raw file", projectName)
+	}
+	span := spans[projectIdx]
+	if span.agentOptionsStart < 0 {
+		return "", fmt.Errorf("project %q has no [projects.agent.options]", projectName)
+	}
+	for ln := span.agentOptionsStart + 1; ln <= span.agentOptionsEnd; ln++ {
+		if matchTomlStringKey(lines[ln], "env") {
+			return "", fmt.Errorf("project %q writes its agent env inline (env = {...}); move it to a [projects.agent.options.env] table", projectName)
+		}
+	}
+	for ln := span.start + 1; ln <= span.end; ln++ {
+		if !matchTableHeader(lines[ln], "[projects.agent.options.env]") {
+			continue
+		}
+		end := span.end
+		for j := ln + 1; j <= span.end; j++ {
+			if isAnyTableHeader(lines[j]) {
+				end = j - 1
+				break
+			}
+		}
+		// insert after the last non-blank line, not after the blank lines before the next table
+		for end > ln && strings.TrimSpace(lines[end]) == "" {
+			end--
+		}
+		lines = upsertTomlStringKey(lines, ln+1, end, key, value)
+		return joinConfigLines(lines, hadTrailing), nil
+	}
+	at := span.agentOptionsEnd
+	for at > span.agentOptionsStart && strings.TrimSpace(lines[at]) == "" {
+		at--
+	}
+	lines = insertLines(lines, at+1, []string{"", "[projects.agent.options.env]", fmt.Sprintf("%s = %s", key, quoteTomlString(value))})
+	return joinConfigLines(lines, hadTrailing), nil
+}
+
 func saveProviderField(projectName, providerName, key, value string) error {
 	configMu.Lock()
 	defer configMu.Unlock()

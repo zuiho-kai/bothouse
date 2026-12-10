@@ -3818,3 +3818,91 @@ func TestProviderConfig_SaveProviderAPIKey(t *testing.T) {
 		t.Fatal("SaveProviderAPIKey() missing provider: expected error")
 	}
 }
+
+func TestSaveAgentEnv(t *testing.T) {
+	const withEnv = `# top comment
+[[projects]]
+name = "other"
+
+  [projects.agent]
+    type = "claudecode"
+
+    [projects.agent.options]
+      work_dir = "/tmp/o"
+
+      [projects.agent.options.env]
+        RELAY_API_KEY = "other-key"
+
+  [[projects.platforms]]
+    type = "discord"
+
+[[projects]]
+name = "jingyu"
+
+  [projects.agent]
+    type = "dsh"
+
+    [projects.agent.options]
+      cmd = "dsh" # keep me
+      args = ["--profile", "acp"]
+
+      [projects.agent.options.env]
+        DSH_HOME = "/h/.dsh"
+        RELAY_API_KEY = "old"
+
+  [[projects.platforms]]
+    type = "discord"
+`
+	writeTestConfig(t, withEnv)
+	if err := SaveAgentEnv("jingyu", "RELAY_API_KEY", "sk-new"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := func(i int) map[string]any { m, _ := cfg.Projects[i].Agent.Options["env"].(map[string]any); return m }
+	if env(1)["RELAY_API_KEY"] != "sk-new" || env(1)["DSH_HOME"] != "/h/.dsh" || env(0)["RELAY_API_KEY"] != "other-key" {
+		t.Fatalf("env = %v / %v", env(0), env(1))
+	}
+	raw, _ := os.ReadFile(ConfigPath)
+	if !strings.Contains(string(raw), "# keep me") || !strings.Contains(string(raw), "# top comment") || strings.Contains(string(raw), `"old"`) {
+		t.Fatalf("config text:\n%s", raw)
+	}
+	if len(cfg.Projects[1].Platforms) != 1 {
+		t.Fatalf("platforms = %v", cfg.Projects[1].Platforms)
+	}
+
+	// a new variable is added; a role without an env table gets one
+	if err := SaveAgentEnv("jingyu", "DSH_WIZARD_API_KEY", "sk-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveAgentEnv("other", "DEEPSEEK_API_KEY", "sk-3"); err != nil {
+		t.Fatal(err)
+	}
+	noEnv := strings.Replace(withEnv, "      [projects.agent.options.env]\n        RELAY_API_KEY = \"other-key\"\n", "", 1)
+	cfg, _ = Load(ConfigPath)
+	if env(1)["DSH_WIZARD_API_KEY"] != "sk-2" || env(1)["RELAY_API_KEY"] != "sk-new" || env(0)["DEEPSEEK_API_KEY"] != "sk-3" {
+		t.Fatalf("env = %v / %v", env(0), env(1))
+	}
+	writeTestConfig(t, noEnv)
+	if err := SaveAgentEnv("other", "DEEPSEEK_API_KEY", "sk-4"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = Load(ConfigPath)
+	if env(0)["DEEPSEEK_API_KEY"] != "sk-4" || cfg.Projects[0].Agent.Options["work_dir"] != "/tmp/o" || env(1)["RELAY_API_KEY"] != "old" {
+		t.Fatalf("env = %v / %v", env(0), env(1))
+	}
+
+	// refused: inline env, unknown role, a name that is not a plain key
+	writeTestConfig(t, "[[projects]]\nname = \"x\"\n[projects.agent]\ntype = \"dsh\"\n[projects.agent.options]\nenv = { A = \"1\" }\n")
+	if err := SaveAgentEnv("x", "A", "2"); err == nil || !strings.Contains(err.Error(), "inline") {
+		t.Fatalf("inline env: %v", err)
+	}
+	if err := SaveAgentEnv("nope", "A", "2"); err == nil {
+		t.Fatal("unknown role saved")
+	}
+	if err := SaveAgentEnv("x", "A B", "2"); err == nil {
+		t.Fatal("bad name saved")
+	}
+}

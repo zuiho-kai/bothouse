@@ -5,8 +5,8 @@ import { cancelKeyRequest, submitKeyRequest, type KeyRequest } from '@/api/keyRe
 
 /**
  * The key prompt itself: which role needs a key for which provider, one password field, save or
- * cancel. The key goes only to the bridge, which writes it into the role's provider; nothing here
- * keeps it after the request is sent.
+ * cancel. The key goes only to the bridge, which writes it into the role's provider (a DSH role: the env
+ * variable its model setup reads); nothing here keeps it after the request is sent.
  */
 export function KeyRequestForm({ req, onDone }: { req: KeyRequest; onDone: (status: 'saved' | 'cancelled') => void }) {
   const { t } = useTranslation();
@@ -45,12 +45,15 @@ export function KeyRequestForm({ req, onDone }: { req: KeyRequest; onDone: (stat
   return (
     <form onSubmit={submit} className="space-y-4" data-testid="key-request-form" autoComplete="off">
       <p className="text-sm text-ink-soft">
-        {t('keyRequest.explain', { role: req.role || req.project, provider: req.provider })}
+        {req.env
+          ? t('keyRequest.explainDsh', { role: req.role || req.project })
+          : t('keyRequest.explain', { role: req.role || req.project, provider: req.provider })}
       </p>
-      {(req.base_url || req.model) && (
+      {(req.base_url || req.model || req.env) && (
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-ink-mute">
           {req.base_url && (<><dt>{t('keyRequest.baseUrl')}</dt><dd className="break-all font-mono">{req.base_url}</dd></>)}
           {req.model && (<><dt>{t('keyRequest.model')}</dt><dd className="font-mono">{req.model}</dd></>)}
+          {req.env && (<><dt>{t('keyRequest.env')}</dt><dd className="font-mono">{req.env}</dd></>)}
         </dl>
       )}
       <Input
