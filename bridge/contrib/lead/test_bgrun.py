@@ -11,6 +11,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _killguard import guarded_kill  # noqa: E402  #2740
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -33,7 +36,7 @@ class BgrunTest(unittest.TestCase):
             self.groups.append(int(path.read_text()))
         for pgid in self.groups:
             try:
-                os.killpg(pgid, signal.SIGKILL)
+                guarded_kill(pgid, signal.SIGKILL, group=True)
             except ProcessLookupError:
                 pass
 
@@ -67,7 +70,7 @@ class BgrunTest(unittest.TestCase):
             output = starter.stdout.readline()
             self.assertIn("运行号", output)
             self.assertEqual(starter.stdout.readline().strip(), "launcher-ready")
-            os.killpg(starter.pid, signal.SIGTERM)
+            guarded_kill(starter.pid, signal.SIGTERM, group=True)
             starter.wait(timeout=3)
             run = self.run_dir()
             self.assertEqual(self.wait_file(run / "exit").strip(), "0")
@@ -79,7 +82,7 @@ class BgrunTest(unittest.TestCase):
             self.assertEqual((run / "session").read_text().strip(), "test:workspace")
         finally:
             if starter.poll() is None:
-                os.killpg(starter.pid, signal.SIGKILL)
+                guarded_kill(starter.pid, signal.SIGKILL, group=True)
                 starter.wait()
             for stream in (starter.stdin, starter.stdout, starter.stderr):
                 stream.close()
@@ -438,7 +441,7 @@ class BgrunTest(unittest.TestCase):
         run = self.run_dir()
         pid = int(self.wait_file(run / "pid"))
         time.sleep(0.3)
-        os.kill(pid, signal.SIGTERM)
+        guarded_kill(pid, signal.SIGTERM)
         self.assertEqual(self.wait_file(run / "exit").strip(), "143")
         self.assertIn("退出码 143", self.wait_calls(1)[0][-1])
         self.assertEqual((run / "project").read_text().strip(), "isolated")

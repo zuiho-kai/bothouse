@@ -2181,7 +2181,7 @@ def _dsh_stream(cmd, task, timeout=3600):
         timed_out.set()
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
-                os.killpg(p.pid, sig)
+                budget.guarded_kill(p.pid, sig, group=True)
             except ProcessLookupError:
                 return
             until = time.monotonic() + budget.CLEANUP_TIMEOUT  # 来源：budget.py 现有的两秒收尾等待，先礼后兵

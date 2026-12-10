@@ -14,6 +14,9 @@ import signal
 import subprocess
 import sys
 import threading
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _killguard import guarded_kill  # noqa: E402  #2740: exact pids only
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "gate"))
@@ -382,7 +385,7 @@ def supervise(run, seconds, ready_fd, command):
         # 监督进程被杀（桥重启、kill）也要留下 exit 并叫醒，不让会话干等
         if current["task"] is not None:
             try:
-                os.killpg(current["task"].pid, signal.SIGKILL)
+                guarded_kill(current["task"].pid, signal.SIGKILL, group=True)
             except OSError:
                 pass
         if not (run / "exit").exists():
@@ -456,7 +459,7 @@ def supervise(run, seconds, ready_fd, command):
                         rc = task.wait(timeout=left())
                         rc = rc if rc >= 0 else 128 - rc
                     except subprocess.TimeoutExpired:
-                        os.killpg(task.pid, signal.SIGKILL)
+                        guarded_kill(task.pid, signal.SIGKILL, group=True)
                         task.wait()
                         rc = 142
                 current["task"] = None
