@@ -4746,6 +4746,15 @@ def _night_steps(a, deadline, scold):
         log(f"nightly: stage={name} stopped={stopped}")
         return not stopped
 
+    # 缺口清单先读（#2467，用户 12-10「都做吧，搞快点！」）：干活时搜不到、推空、角色报错的行，先分「原料里有 = 召回问题」
+    # 和「原料里没有 = 交整理补」，带建议的当场追加进页；不调模型、几秒到几分钟，放在最前面，不被后面的步骤挤掉
+    log("nightly: stage=gaps")
+    try:
+        import gaps
+        gaps.night(wiki=REPO, log=log)
+        gaps.close_todos(wiki=REPO, log=log)  # 引用的活都已收口的待办原样挪历史：不再把「还没跑完」当现状推（老给旧的根因）
+    except Exception as e:  # 清单读坏了不挡整晚的整理
+        log(f"nightly: gaps failed {type(e).__name__}: {e}")
     log("nightly: stage=ingest")
     run(a, engines=[NIGHT_ENGINE])
     if ROUTE_DOWN:
