@@ -91,7 +91,8 @@ interface StepGroup { kind: string; state: StepChip['state']; steps: Array<StepC
  * 才计数，团队自定义的步骤词按原样显示。 */
 function countsSteps(name: string): boolean {
   const n = name.trim()
-  return n === '' || looksLikeCommand(n) || KINDS.some(([re]) => re.test(n))
+  // MCP 工具（mcp__<server>__<tool>）也是工具调用，照内置工具计数。
+  return n === '' || looksLikeCommand(n) || /^mcp__.+?__./.test(n) || KINDS.some(([re]) => re.test(n))
 }
 
 function groupTools(chips: readonly StepChip[], t: T): StepGroup[] {
