@@ -348,7 +348,8 @@ it('#2733 moves to the next step by itself as each one is done, folding the done
   expect(card()!.dataset.current).toBe('ai')
   rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'codex-cli', leadPicked: false })} />)
   expect(states()).toEqual([['ai', 'done'], ['primary', 'current'], ['first', 'todo'], ['invite', 'todo']])
-  expect(within(step('ai')).getByText(tr('guideAiDone', { names: 'Codex CLI、DSH CLI' }))).toBeTruthy()
+  // Codex is a member but not logged in yet, so only DSH CLI counts as connected.
+  expect(within(step('ai')).getByText(tr('guideAiDone', { names: 'DSH CLI' }))).toBeTruthy()
   expect(within(card()!).getByText(tr('guideStepOf', { n: 2, total: 4 }))).toBeTruthy()
   rerender(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', leadPicked: true })} />)
   expect(card()!.dataset.current).toBe('first')

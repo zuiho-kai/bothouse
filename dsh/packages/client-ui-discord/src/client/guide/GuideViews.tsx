@@ -76,6 +76,8 @@ export interface AiStep {
   /** The row that carries the main button. */
   readonly next: string | undefined
   readonly scanning: boolean
+  /** Names for the ✓ line once done. */
+  readonly connected: readonly string[]
 }
 
 function AiBody({ ai, data, ui, on, t, onCheck }: Omit<RowsProps, 'cards' | 'more'> & { readonly ai: AiStep; readonly onCheck: () => void }) {
@@ -159,7 +161,7 @@ export function GuideCard({ steps, current, ai, primary, firstText, inviteEnd, o
   const lead = primary.choices.find(m => m.id === primary.leadId)
 
   const summary = (id: GuideStepId): string => {
-    if (id === 'ai') return t('guideAiDone', { names: primary.choices.map(m => m.name).join('、') || ai.usable.filter(c => c.kind === 'ready').map(c => c.label).join('、') })
+    if (id === 'ai') return t('guideAiDone', { names: ai.connected.join('、') })
     if (id === 'primary') return primary.choices.length === 1 ? t('guidePrimaryAuto', { name: primary.choices[0]!.name }) : t('guidePrimaryPicked', { name: lead?.name ?? '' })
     if (id === 'first') return t('guideFirstDone')
     return inviteEnd === 'skip' ? t('guideInviteSkipped') : t('guideStepDone')

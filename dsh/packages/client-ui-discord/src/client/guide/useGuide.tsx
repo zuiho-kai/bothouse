@@ -9,7 +9,7 @@ import type { NS } from '../locales.ts'
 import type { ChannelMember, ChannelMessage } from '../channel-source.ts'
 import { copyText } from '../clipboard.ts'
 import { NO_GUIDE, type GuideActions, type GuideData } from './cli-source.ts'
-import { aiConnected, cliCards, firstMessage, guideSteps, moreCards, nextCli, primaryChoices, primaryDone, readiness, splitUsable, talked as hasTalked } from './guide-model.ts'
+import { aiConnected, cliCards, connectedNames, firstMessage, guideSteps, moreCards, nextCli, primaryChoices, primaryDone, readiness, splitUsable, talked as hasTalked } from './guide-model.ts'
 import type { RowHandlers, RowUi } from './CliRow.tsx'
 import { GuideCard, GuideFoot, InstallDialog } from './GuideViews.tsx'
 
@@ -181,7 +181,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
           {...rows}
           steps={steps}
           current={current}
-          ai={{ usable, later, next, scanning: data.check === null }}
+          ai={{ usable, later, next, scanning: data.check === null, connected: connectedNames([...cards, ...more], choices) }}
           primary={{ choices, leadId: leadId ?? null, done: primaryOk, busy: primaryBusy, error: primaryError, onPick: actions?.setPrimary === undefined ? undefined : pickPrimary }}
           firstText={firstText}
           inviteEnd={inviteEnd}

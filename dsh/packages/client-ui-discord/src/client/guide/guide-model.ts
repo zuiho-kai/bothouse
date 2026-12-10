@@ -122,8 +122,13 @@ export function guideSteps({ aiDone, primaryDone, talked, invite, inviteDone }: 
  * A CLI found on first start is added as a member before it is logged in, so a member alone does not count.
  */
 export function aiConnected(cards: readonly CliCard[], choices: readonly ChannelMember[]): boolean {
+  return connectedNames(cards, choices).length > 0
+}
+
+/** Who 接上一个 AI counts as connected, for its ✓ line: ready CLI rows, then AI members not on a listed CLI. */
+export function connectedNames(cards: readonly CliCard[], choices: readonly ChannelMember[]): string[] {
   const listed = new Set(cards.map(c => c.cli))
-  return cards.some(c => c.kind === 'ready') || choices.some(m => !listed.has((m.cli as string | undefined) ?? ''))
+  return [...cards.filter(c => c.kind === 'ready').map(c => c.member?.name ?? c.label), ...choices.filter(m => !listed.has((m.cli as string | undefined) ?? '')).map(m => m.name)]
 }
 
 /** Step 1 lists only what this machine can use now (installed); the rest go under 更多. */
