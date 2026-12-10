@@ -155,7 +155,10 @@ def busy_action(req, bot, content, addressed):
     if addressed and (STOP_WORDS.fullmatch(content) or REDIRECT.match(content)):
         current_task[key] = content[-500:]
         return "abort", "busy rule: 停止或改做", None
-    sc = sub_task.score(SUB_SUFFIX.format(name=lead.NAME[bot], task=current_task.get(key, "")[:500], msg=content[:1500]))
+    try:
+        sc = sub_task.score(SUB_SUFFIX.format(name=lead.NAME[bot], task=current_task.get(key, "")[:500], msg=content[:1500]))
+    except Exception as e:  # noqa: BLE001 — jev 出错（HTTP 404、超时…）：判不了是不是叫停，照常回，cc-connect 插入或排队（#2677）
+        return ("reply" if addressed else "context"), f"busy error: {e}"[:200], None
     stuck = bool(req.get("no_insert"))
     # 来源：#955 普通问候被 D=.464 误停；A/B/C 都保留当前任务，合并为继续一侧，
     # 停止的证据必须胜过继续，而非只胜过每个被拆开的子类。不加可调阈值，平手保留。
@@ -236,6 +239,20 @@ def user_addressed(req, bot):
     return to == bot
 
 
+def addressed(req, bot):
+    """这条在叫她：被 @、真人私聊、开头点名她、回复她的消息（只看缓存键那一条，同 _key_part）。不用模型。"""
+    p = _key_part(req)
+    return bool((req.get("private") and not req.get("from_bot")) or user_addressed(p, bot))
+
+
+def error_fallback(req, bot):
+    """模型出错时的动作，同 core/gate.go fallbackFor：被 @、或真人私聊 → reply（忙时 cc-connect 插进正在跑的轮或排队，消息拿到 👀）；
+    其余照旧：主角色 reply，其他成员 context。被 @ 不需要模型判（用户 2026-12-10「没有模型就默认插入」，#2677）。"""
+    if req.get("mentioned") or (req.get("private") and not req.get("from_bot")):
+        return "reply"
+    return "reply" if bot == lead.current(bot) else "context"
+
+
 def judge(content, busy, buffered, me=""):
     state = "正在干活（处理用户之前的请求）" if busy else "现在空闲"
     history = ""
@@ -259,6 +276,9 @@ def _decide_sub(req, bot):
     if req.get("mentioned"):
         _set_task(req, bot, content)
         return "reply", "sub: 被@", None
+    if req.get("private") and not req.get("from_bot"):
+        _set_task(req, bot, content)
+        return "reply", "sub: 私聊", None
     to, content = split_reply(content, bot)
     if re.search(r"<@!?&?\d+>", content):  # @ 了别人：不是对她说
         return "context", "sub: @了别人", None
@@ -880,7 +900,11 @@ def _route_decision(req, bot=""):
         if bot == target:
             return "reply", f"rule: 用户把主角色切到{lead.NAME[target]}", None, None
         return "context", f"rule: 用户把主角色切到{lead.NAME[target]}，不是我", None, None
-    addr, why, asc = addressee(req, bot)
+    # #2677 用户 2026-12-10「到现在没人艾特的模型，基本上就不会有人回…感觉没啥卵用」：判谁来回不再调 jev。
+    # 被 @、真人私聊、开头点名她、回复她的消息才回；其余只收作上下文（下面 addressee 那段不再走到）。
+    if not addressed(req, bot):
+        return "context", "rule: 没@没点名，只收", None, None
+    addr, why, asc = None, "", None
     called = addr is not None and bot != addr and _called_in_burst(req, bot)
     if called:  # 连发前面有条叫的是她：按她自己的规则
         target_name = "外部AI或他人" if addr is ADDR_EXTERNAL else lead.NAME[addr]
@@ -909,7 +933,7 @@ def _route_decision(req, bot=""):
 
 
 def decide(req, me=""):
-    action, reason, sc = _decide_lead(req, me)
+    action, reason, sc = _decide_lead(req, me, model=False)  # 只在叫她时走到（_route_decision），叫她就回，不再调 jev 判（#2677）
     if action == "reply" and req.get("busy"):  # @主角色/叫她名字且她正忙：是不是叫停，同 decide_sub（用户原话「艾特她的时候，不要只有insert插入，而是还有abort插入」）
         content = split_reply((req.get("content") or "").strip())[1]
         if req.get("mentioned") or any(n in content for n in NAMES[me]):
@@ -948,7 +972,7 @@ def _decide_lead(req, me="", model=True):
     if not content:
         return "insert", "rule: 只有附件", None
     if not model:  # 已判给我（addressee）：规则没拦下就回，同上面「叫我/提问」那几条规则（忙时也是 reply，由 cc-connect 投递）
-        return "reply", "rule: jev 判给我", None
+        return "reply", "rule: 在叫我", None
     try:
         sc = judge(content, busy, buffered, me)
     except ValueError as e:  # 输入超过 scorer 上限：和 cc-connect 出错时一样按 reply
@@ -1080,8 +1104,8 @@ class H(BaseHTTPRequestHandler):
         t = time.time()
         try:
             action, reason, sc = route(req, bot)
-        except ValueError as e:  # 输入超过 scorer 上限
-            action, reason, sc = ("reply" if bot == lead.current(bot) else "context"), f"error: {e}", None
+        except Exception as e:  # noqa: BLE001 — jev 出错（HTTP 404、超时、输入超长……）：模型判不了，按规则兜底
+            action, reason, sc = error_fallback(req, bot), f"error: {e}", None
         tier = tier_reason = tier_probs = None
         if action in ("reply", "insert", "abort"):  # abort 在 cc-connect 里按 reply 投递
             try:
