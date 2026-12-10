@@ -167,7 +167,34 @@ def vote(args, voter, key="", agent=""):
     lines = [f"#{h} 找不到这条（编号抄错了？）" for h in miss]
     for r in cite(voter, items, key=key, agent=agent):
         lines.append(f"#{r['id'].rpartition('#')[2]} 已记：{word[r['vote']]}")
+        if r["vote"] == -1 and gap_wrong(r["id"], voter, key):
+            lines[-1] += "，进了缺口清单（夜里整理先读；知道正确写法补一句：python3 ~/wiki/bin/gaps.py report \"<哪条>\" --wrong --ref <编号> --fix \"<正确写法>\"）"
     return 0, "\n".join(lines)
+
+
+GAPS = Path(os.environ.get("WIKI_GAPS") or Path(os.environ.get("GATE_SETUP_DIR") or os.environ.get("CC_DATA_DIR")
+                                                   or "~/.bothouse").expanduser() / "wiki" / "gaps.jsonl")
+
+
+def gap_wrong(cid, voter, key=""):
+    """踩（-1 = 这条错了或过时）同时记进缺口清单（格式同 wiki/llmwiki/gaps.py，#2467）：角色主动报「这条是错的」的入口之一。
+    测试 key 不记；永不抛错，返回记上没有。"""
+    try:
+        if key.startswith("test:"):
+            return False
+        page, _, h = cid.rpartition("#")
+        f = (WIKI / page) if not page.startswith("~/") else Path(page).expanduser()
+        text = next((x for x in f.read_text(encoding="utf-8", errors="ignore").split("\n") if _sha(x) == h), "") if f.exists() else ""
+        t = time.strftime("%Y-%m-%d %H:%M:%S")
+        q = re.sub(r"\s+", " ", _bare(text) or cid).strip()[:300]
+        rec = {"id": hashlib.sha1(f"{t}|vote|{cid}".encode()).hexdigest()[:10], "type": "gap", "t": t, "src": "vote",
+               "kind": "wrong", "q": q, "role": voter, "session": key, "ref": h, "page": page}
+        GAPS.parent.mkdir(parents=True, exist_ok=True)
+        with open(GAPS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        return True
+    except Exception:
+        return False
 
 
 def gate_url():
