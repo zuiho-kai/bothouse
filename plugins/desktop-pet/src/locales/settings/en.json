@@ -44,6 +44,8 @@
   "petBalance": "Balance updates",
   "replyDetails": "Show reply details",
   "replyDetailsHint": "Show the model, token usage, and quota details under live Bothouse replies.",
+  "questionPreview": "Show question preview",
+  "questionPreviewHint": "Show a short excerpt of the original message above the desktop pet's reply.",
   "rateLimited": "Too many requests. Wait a minute and try again.",
   "corner": "Docking corner",
   "globalFlags": "Global options",

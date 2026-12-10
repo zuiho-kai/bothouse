@@ -48,6 +48,7 @@ type RoleEvent struct {
 	Activity     RoleActivity `json:"activity,omitempty"`
 	Text         string       `json:"text,omitempty"`
 	ReplyDetails string       `json:"reply_details,omitempty"`
+	ReplyTo      string       `json:"reply_to,omitempty"`
 	// DSH message identity (#1355): one upstream message keeps its id for life, and
 	// revision moves on every in-place edit or draft commit. It is a float timestamp in
 	// seconds with millisecond precision (upstream writes Date.now()/1000), not a

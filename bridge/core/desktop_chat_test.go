@@ -35,7 +35,7 @@ func (f desktopChatFixture) send(text string) {
 	}
 }
 
-func (f desktopChatFixture) output(want string) {
+func (f desktopChatFixture) output(want string) RoleEvent {
 	f.t.Helper()
 	deadline := time.NewTimer(5 * time.Second)
 	defer deadline.Stop()
@@ -47,7 +47,7 @@ func (f desktopChatFixture) output(want string) {
 				f.t.Fatalf("desktop event routed to wrong conversation: %+v", event)
 			}
 			if strings.Contains(event.Text, want) {
-				return
+				return event
 			}
 			got = append(got, event.Text)
 		case <-deadline.C:
@@ -197,10 +197,14 @@ func TestDesktopChatQueuesAndHandlesPermissionThroughNormalChat(t *testing.T) {
 	q.send("queued message")
 	q.output(e.i18n.T(MsgMessageQueued))
 	inputDone(agent, "first reply")
-	q.output("first reply")
+	if got := q.output("first reply").ReplyTo; got != "first message" {
+		t.Fatalf("first reply quotes %q", got)
+	}
 	if prompt := inputPrompt(t, agent); !strings.Contains(prompt, "queued message") {
 		t.Fatalf("wrong prompt drained from normal queue: %q", prompt)
 	}
 	inputDone(agent, "queued reply")
-	q.output("queued reply")
+	if got := q.output("queued reply").ReplyTo; got != "queued message" {
+		t.Fatalf("queued reply quotes %q", got)
+	}
 }
