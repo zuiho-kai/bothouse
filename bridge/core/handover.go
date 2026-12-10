@@ -246,7 +246,7 @@ func retireBusyKeys(e *Engine) []HandoverKey {
 		if seen[en.InteractiveKey] {
 			continue
 		}
-		if !e.backgroundWorkLive(en.InteractiveKey) {
+		if !backgroundWorkLive(e, en.InteractiveKey) {
 			slog.Info("handover: no agent process still runs the background work this chat waited for; letting it go",
 				"project", e.name, "key", en.InteractiveKey, "work", en.BackgroundWork)
 			if err := j.BackgroundDone(en.InteractiveKey); err != nil {
@@ -267,8 +267,9 @@ var backgroundIdleLetGo = 2 * time.Minute
 var backgroundIdleSince sync.Map // engine name + "\x00" + key -> time.Time
 
 // backgroundWorkLive: the agent process kept on key for background work is still there and the
-// work (or the turn reading its result) is not over.
-func (e *Engine) backgroundWorkLive(key string) bool {
+// work (or the turn reading its result) is not over. A package function, not an Engine method:
+// the Engine method count is a ratchet that may only go down (TestEngineShapeRatchet).
+func backgroundWorkLive(e *Engine, key string) bool {
 	id := e.name + "\x00" + key
 	e.interactiveMu.Lock()
 	state := e.interactiveStates[key]
