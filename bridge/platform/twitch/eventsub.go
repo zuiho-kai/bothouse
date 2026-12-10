@@ -91,10 +91,13 @@ func (s *source) viewerMessage(frame eventFrame) (livestream.Message, bool) {
 }
 
 type source struct {
-	clientID, token, broadcasterID, userID    string
-	socketURL, subscriptionURL, validationURL string
-	httpClient                                *http.Client
-	dedup                                     core.MessageDedup
+	clientID, token, broadcasterID, userID          string
+	socketURL, subscriptionURL, validationURL       string
+	httpClient                                      *http.Client
+	tokenURL                                        string
+	refreshToken, pendingRefreshToken, clientSecret string
+	saveRefreshToken                                func(string, string) error
+	dedup                                           core.MessageDedup
 }
 
 var dialSocket = websocket.Dialer{HandshakeTimeout: 10 * time.Second}
@@ -217,7 +220,8 @@ func (socket *eventSocket) receive(ctx context.Context, notification func(eventF
 }
 
 func (s *source) receive(ctx context.Context, ready func(), emit func(livestream.Message)) error {
-	if err := s.validateToken(ctx); err != nil {
+	validationDelay, _, err := s.ensureToken(ctx)
+	if err != nil {
 		return err
 	}
 	socket, err := openEventSocket(ctx, s.socketURL)
@@ -227,6 +231,13 @@ func (s *source) receive(ctx context.Context, ready func(), emit func(livestream
 	for _, subscription := range []string{chatMessage, chatNotice} {
 		if err := s.subscribe(ctx, socket.sessionID, subscription); err != nil {
 			socket.close()
+			var rejection *requestFailure
+			if s.refreshToken != "" && errors.As(err, &rejection) && rejection.status == http.StatusUnauthorized {
+				if err := s.refreshAccessToken(ctx); err != nil {
+					return err
+				}
+				return errTwitchTokenRenewed
+			}
 			return err
 		}
 	}
@@ -239,16 +250,21 @@ func (s *source) receive(ctx context.Context, ready func(), emit func(livestream
 	events, stop := socket.receive(ctx, handle)
 	defer func() { stop() }()
 	original, _ := url.Parse(s.socketURL)
-	validateAgain := time.NewTicker(time.Hour)
+	validateAgain := time.NewTimer(validationDelay)
 	defer validateAgain.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-validateAgain.C:
-			if err := s.validateToken(ctx); err != nil {
+			delay, renewed, err := s.ensureToken(ctx)
+			if err != nil {
 				return err
 			}
+			if renewed {
+				return errTwitchTokenRenewed
+			}
+			validateAgain.Reset(delay)
 		case event := <-events:
 			if event.err != nil {
 				return event.err
@@ -269,7 +285,10 @@ func (s *source) receive(ctx context.Context, ready func(), emit func(livestream
 	}
 }
 
-var errTwitchConfiguration = errors.New("invalid Twitch configuration")
+var (
+	errTwitchConfiguration = errors.New("invalid Twitch configuration")
+	errTwitchTokenRenewed  = errors.New("Twitch authorization renewed; reconnecting with the new token")
+)
 
 type requestFailure struct {
 	operation string
@@ -291,37 +310,42 @@ func rejectedRequest(operation string, res *http.Response) error {
 	return failure
 }
 
-func (s *source) validateToken(ctx context.Context) error {
+func (s *source) validateAccessToken(ctx context.Context, token string) (time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.validationURL, nil)
 	if err != nil {
-		return fmt.Errorf("build Twitch token validation: %w", err)
+		return 0, fmt.Errorf("build Twitch token validation: %w", err)
 	}
-	req.Header.Set("Authorization", "OAuth "+s.token)
+	req.Header.Set("Authorization", "OAuth "+token)
 	res, err := s.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("validate Twitch token: %w", err)
+		return 0, fmt.Errorf("validate Twitch token: %w", err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return rejectedRequest("validate Twitch token", res)
+		return 0, rejectedRequest("validate Twitch token", res)
 	}
 	var identity struct {
-		ClientID string   `json:"client_id"`
-		UserID   string   `json:"user_id"`
-		Scopes   []string `json:"scopes"`
+		ClientID  string   `json:"client_id"`
+		UserID    string   `json:"user_id"`
+		Scopes    []string `json:"scopes"`
+		ExpiresIn *int     `json:"expires_in"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 16<<10)).Decode(&identity); err != nil {
-		return fmt.Errorf("decode Twitch token validation: %w", err)
+		return 0, fmt.Errorf("decode Twitch token validation: %w", err)
 	}
 	switch {
 	case identity.ClientID != s.clientID:
-		return fmt.Errorf("%w: client_id must match the access token's app", errTwitchConfiguration)
+		return 0, fmt.Errorf("%w: client_id must match the access token's app", errTwitchConfiguration)
 	case identity.UserID != s.userID:
-		return fmt.Errorf("%w: user_id must be the Twitch user ID associated with the access token", errTwitchConfiguration)
-	case !slices.Contains(identity.Scopes, "user:read:chat"):
-		return fmt.Errorf("%w: the user access token needs user:read:chat", errTwitchConfiguration)
+		return 0, fmt.Errorf("%w: user_id must be the Twitch user ID associated with the access token", errTwitchConfiguration)
+	case !slices.Contains(identity.Scopes, chatScope):
+		return 0, fmt.Errorf("%w: the user access token needs user:read:chat", errTwitchConfiguration)
 	}
-	return nil
+	// Check hourly, or just after expiry when Twitch reports less time remaining.
+	if identity.ExpiresIn != nil && *identity.ExpiresIn < int(time.Hour/time.Second) {
+		return time.Duration(max(0, *identity.ExpiresIn)+1) * time.Second, nil
+	}
+	return time.Hour, nil
 }
 
 func (s *source) subscribe(ctx context.Context, sessionID, event string) error {

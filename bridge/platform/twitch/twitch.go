@@ -23,6 +23,39 @@ func init() {
 }
 
 func New(opts map[string]any) (core.Platform, error) {
+	src, err := newSource(opts)
+	if err != nil {
+		return nil, err
+	}
+	room, err := livestream.ParseOptions("twitch", opts, twitchID)
+	if err != nil {
+		return nil, err
+	}
+	refresh, ok := opts["refresh_token"].(string)
+	if !ok && opts["refresh_token"] != nil {
+		return nil, fmt.Errorf("twitch refresh_token must be a string")
+	}
+	if src.refreshToken = strings.TrimSpace(refresh); src.refreshToken != "" {
+		src.saveRefreshToken, _ = opts["cc_save_twitch_refresh_token"].(func(string, string) error)
+		if src.saveRefreshToken == nil {
+			return nil, fmt.Errorf("twitch refresh_token requires a writable bridge TOML configuration")
+		}
+		src.clientSecret = strings.TrimSpace(os.Getenv("TWITCH_CLIENT_SECRET"))
+	} else {
+		token, _ := opts["access_token"].(string)
+		src.token = strings.TrimSpace(token)
+		if src.token == "" {
+			src.token = strings.TrimSpace(os.Getenv("TWITCH_ACCESS_TOKEN"))
+		}
+		if src.token == "" {
+			return nil, fmt.Errorf("twitch requires refresh_token, access_token, or TWITCH_ACCESS_TOKEN")
+		}
+	}
+	room.Reconnect = true
+	return livestream.NewRoom(src, room), nil
+}
+
+func newSource(opts map[string]any) (*source, error) {
 	clientID, _ := opts["client_id"].(string)
 	broadcaster, _ := opts["broadcaster_id"].(string)
 	user, _ := opts["user_id"].(string)
@@ -30,26 +63,14 @@ func New(opts map[string]any) (core.Platform, error) {
 	if clientID == "" || !twitchID(broadcaster) || !twitchID(user) {
 		return nil, fmt.Errorf("twitch requires a client_id and numeric-string broadcaster_id and user_id")
 	}
-	token, _ := opts["access_token"].(string)
-	if token = strings.TrimSpace(token); token == "" {
-		token = strings.TrimSpace(os.Getenv("TWITCH_ACCESS_TOKEN"))
-	}
-	if token == "" {
-		return nil, fmt.Errorf("twitch requires TWITCH_ACCESS_TOKEN or the access_token option")
-	}
-	room, err := livestream.ParseOptions("twitch", opts, twitchID)
-	if err != nil {
-		return nil, err
-	}
-	room.Reconnect = true
-	return livestream.NewRoom(&source{
-		clientID: clientID, broadcasterID: broadcaster, userID: user, token: token,
-		socketURL: eventSubURL, subscriptionURL: subscriptionURL, validationURL: validationURL,
+	return &source{
+		clientID: clientID, broadcasterID: broadcaster, userID: user,
+		socketURL: eventSubURL, subscriptionURL: subscriptionURL, validationURL: validationURL, tokenURL: tokenURL,
 		httpClient: &http.Client{
 			Timeout:       5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-	}, room), nil
+	}, nil
 }
 
 func twitchID(id string) bool {
