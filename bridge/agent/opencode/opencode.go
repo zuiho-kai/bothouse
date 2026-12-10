@@ -612,6 +612,11 @@ func (a *Agent) providerEnvLocked() []string {
 	if p.APIKey != "" {
 		env = append(env, "ANTHROPIC_API_KEY="+p.APIKey)
 	}
+	if p.BaseURL != "" {
+		// OpenCode reads OPENAI_BASE_URL for OpenAI-compatible endpoints.
+		// Custom Env is appended afterwards so an explicit override still wins.
+		env = append(env, "OPENAI_BASE_URL="+p.BaseURL)
+	}
 	for k, v := range p.Env {
 		env = append(env, k+"="+v)
 	}
