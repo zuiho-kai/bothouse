@@ -66,7 +66,9 @@ func (e *Engine) cmdCancel(p Platform, msg *Message) {
 }
 
 func (e *Engine) stopInteractiveSession(sessionKey string, quietPlatform Platform, quietReplyCtx any) bool {
-	return e.stopInteractiveSessionWithOptions(sessionKey, true)
+	stopped := e.stopInteractiveSessionWithOptions(sessionKey, true)
+	held := e.cancelCapacityPending(func(entry capPendingEntry) bool { return entry.key == sessionKey })
+	return stopped || len(held) > 0
 }
 
 func (e *Engine) stopInteractiveSessionForAbort(sessionKey string) bool {
@@ -133,6 +135,9 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 		state.mu.Lock()
 		state.eventsNeedResync = true
 		state.turnCancelled = true
+		if state.retryCancel != nil {
+			state.retryCancel()
+		}
 		state.mu.Unlock()
 
 		cancelErr := canceller.CancelTurn()

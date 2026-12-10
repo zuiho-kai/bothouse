@@ -95,6 +95,100 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 
 func joined(p *stubPlatformEngine) string { return strings.Join(p.getSent(), "\n") }
 
+func sendRetryTestMessage(e *Engine, p Platform, id, content string) {
+	e.handleMessage(p, &Message{SessionKey: "test:c1", Platform: p.Name(), UserID: "u", MessageID: id, Content: content, Mentioned: true, ReplyCtx: "ctx"})
+}
+
+func TestCapacityStopAfterCooldownNotice(t *testing.T) {
+	sess := &capacityScriptSession{events: make(chan Event, 8), script: []string{"rl", "503", "rl", "next"}}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("role", &resultAgent{session: sess}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	sendRetryTestMessage(e, p, "m1", "original")
+	waitFor(t, "cooldown notice", func() bool { return strings.Contains(joined(p), "冷却") })
+	sendRetryTestMessage(e, p, "stop", "/stop")
+	if !strings.Contains(joined(p), e.i18n.T(MsgExecutionStopped)) {
+		t.Fatalf("missing stop confirmation: %s", joined(p))
+	}
+	e.capMu.Lock()
+	pending := len(e.capPending)
+	e.capMu.Unlock()
+	if pending != 0 {
+		t.Fatalf("%d messages still waiting for redelivery after /stop", pending)
+	}
+	e.capacityRecover("relay back online")
+	sendRetryTestMessage(e, p, "m2", "new question")
+	waitFor(t, "new reply", func() bool { return strings.Contains(joined(p), "reply:next") })
+	prompts := sess.sentPrompts()
+	if len(prompts) != 4 || !strings.Contains(prompts[3], "new question") {
+		t.Fatalf("unexpected requests after recovery: %q", prompts)
+	}
+}
+
+type cancellableRetrySession struct{ *capacityScriptSession }
+
+func (*cancellableRetrySession) CancelTurn() error { return nil }
+
+func TestCapacityStopDuringRetryAfter(t *testing.T) {
+	sess := &cancellableRetrySession{&capacityScriptSession{events: make(chan Event, 8), script: []string{"rlra", "next"}}}
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("role", &resultAgent{session: sess}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	sendRetryTestMessage(e, p, "m1", "original")
+	waitFor(t, "first failed request", func() bool {
+		if sess.sends() == 0 {
+			return false
+		}
+		e.interactiveMu.Lock()
+		state := e.interactiveStates["test:c1"]
+		e.interactiveMu.Unlock()
+		if state == nil {
+			return false
+		}
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		return state.eventsNeedResync && !state.turnErrored && len(sess.events) == 0
+	})
+	sendRetryTestMessage(e, p, "stop", "/stop")
+	session := e.sessions.GetOrCreateActive("test:c1")
+	waitFor(t, "stopped turn to release the session", func() bool { return !session.Busy() })
+	if got := sess.sends(); got != 1 {
+		t.Fatalf("sent %d requests after /stop during Retry-After, want 1", got)
+	}
+	sendRetryTestMessage(e, p, "m2", "new question")
+	waitFor(t, "next turn on same session", func() bool { return strings.Contains(joined(p), "reply:next") })
+}
+
+func TestCapacityStopChannelAndRecall(t *testing.T) {
+	p := &stubPlatformEngine{n: "test"}
+	e := NewEngine("role", &resultAgent{}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	var delivered []string
+	for _, m := range []Message{
+		{SessionKey: "test:c1:u1", UserID: "u1", MessageID: "mine"},
+		{SessionKey: "test:c1:u2", UserID: "u2", MessageID: "recalled"},
+		{SessionKey: "test:c1:u2", UserID: "u2", MessageID: "theirs"},
+		{SessionKey: "test:c2:u1", UserID: "u1", MessageID: "other channel"},
+	} {
+		e.deferForCapacity(p, m, e.agent, e.sessions, m.SessionKey, "", time.Hour, true)
+		e.capPending[len(e.capPending)-1].redeliver = func() { delivered = append(delivered, m.MessageID) }
+	}
+	e.handleMessageRecall(p, &Message{MessageID: "recalled", Platform: p.Name()})
+	if got := e.stopChannel(p.Name(), "test:c1", "u1"); got != 1 {
+		t.Fatalf("sender stop cancelled %d sessions, want 1", got)
+	}
+	if len(e.capPending) != 2 {
+		t.Fatalf("after recall and sender stop, %d entries remain, want 2", len(e.capPending))
+	}
+	if got := e.stopChannel(p.Name(), "test:c1", ""); got != 1 {
+		t.Fatalf("channel stop cancelled %d sessions, want 1", got)
+	}
+	e.flushCapacityPending()
+	if strings.Join(delivered, ",") != "other channel" {
+		t.Fatalf("delivered %q", delivered)
+	}
+}
+
 func TestQuotaCooling_EventErrorWritesTeamStatusUntilProviderReset(t *testing.T) {
 	p := &stubPlatformEngine{n: "test"}
 	sess := &capacityScriptSession{events: make(chan Event, 1), script: []string{"quota"}}

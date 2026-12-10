@@ -17,6 +17,8 @@ func TestHubMessage_MembersDecideCallAndText(t *testing.T) {
 		wantContent   string
 		wantElsewhere bool
 	}{
+		{"stop from the cooldown notice reaches command dispatch", `{"type":"message","msg_id":"stop","chat_id":"1","user_id":"owner","user_name":"瑞凤","chat_type":"group","content":"@小橙 /stop",` + members + `}`,
+			false, true, "/stop", false},
 		{"own @ is taken out", `{"type":"message","msg_id":"b1","chat_id":"1","user_id":"owner","user_name":"瑞凤","chat_type":"group","content":"@小橙 派个小活给@小蓝",` + members + `}`,
 			false, true, "@小橙(你) 派个小活给<@77>", false},
 		{"only @ is a bare call", `{"type":"message","msg_id":"b2","chat_id":"1","user_id":"owner","chat_type":"group","content":"@小橙",` + members + `}`,
