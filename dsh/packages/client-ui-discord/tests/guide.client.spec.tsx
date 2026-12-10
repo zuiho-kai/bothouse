@@ -302,3 +302,11 @@ it('#2731 选主 bot is done once picked, and by itself when only one AI is conn
   expect(within(row).queryAllByRole('radio')).toHaveLength(0)
   expect(within(row).getByText('✓')).toBeTruthy()
 })
+
+it('#2731 发第一条消息 @s the main bot the user picked', () => {
+  const codex = { id: 'codex-cli', name: 'Codex CLI', kind: 'bot', online: true, cli: 'codex' } as ChannelMember
+  const dsh = { id: 'dsh-cli', name: 'DSH CLI', kind: 'bot', online: true } as ChannelMember
+  render(<ChannelsPage {...props({ ...base, members: [me, codex, dsh], leadId: 'dsh-cli', effectiveLeadId: 'dsh-cli', leadPicked: true })} />)
+  fireEvent.click(within(card()!).getByText(zh.guideFirstTitle))
+  expect((document.querySelector('textarea') as HTMLTextAreaElement).value).toBe(tr('guideFirstText', { name: 'DSH CLI' }))
+})

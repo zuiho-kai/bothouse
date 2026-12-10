@@ -156,7 +156,7 @@ export function useGuide({ actions, data = NO_GUIDE, guest, local, standalone, r
   const canShow = (available || scanning) && roomId !== undefined && !dm
   const reopen = canShow ? (): void => { writeCollapsed(false); setCollapsed(false) } : undefined
   const cardShown = canShow && !collapsed
-  const first = firstMessage(members)
+  const first = firstMessage(members, leadId)
   const firstText = first === undefined ? undefined : t('guideFirstText', { name: first })
 
   const rows = { cards, more, data, ui, on, t }

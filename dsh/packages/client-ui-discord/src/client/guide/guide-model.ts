@@ -99,10 +99,10 @@ export function readiness(cards: readonly CliCard[]): { ready: number; installed
   return { ready: cards.filter(c => c.kind === 'ready').length, installed: cards.filter(c => c.kind !== 'missing').length, total: cards.length }
 }
 
-/** 发第一条消息: a line that @-mentions a connected member (old page starters()[0]). */
-export function firstMessage(members: readonly ChannelMember[]): string | undefined {
+/** 发第一条消息: a line that @-mentions the main bot (#2731), else a connected member (old page starters()[0]). */
+export function firstMessage(members: readonly ChannelMember[], leadId?: string | null): string | undefined {
   const agents = members.filter(m => m.kind !== 'human')
   if (agents.length === 0) return undefined
-  const a = ['claude', 'codex', 'antigravity', 'gemini'].map(cli => agentOf(members, cli)).find(Boolean) ?? agents[0]!
+  const a = agents.find(m => m.id === leadId) ?? ['claude', 'codex', 'antigravity', 'gemini'].map(cli => agentOf(members, cli)).find(Boolean) ?? agents[0]!
   return a.name
 }
