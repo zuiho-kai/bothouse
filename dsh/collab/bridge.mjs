@@ -69,6 +69,12 @@ const GATE_REASONS = {
 const bridgeError = r => r === undefined ? new CollabError('bridge-unreachable', '没连上本机的 Bothouse，请确认它在运行')
   : new CollabError('bad-request', r.error ?? `保存失败（${r.status}）`);
 
+/**
+ * #2734 走查: 谁来接话 shows up right as the second AI connects, while the bridge still applies that member (setup apply,
+ * a config reload); a gate call then waited past api()'s 10 s and the page said 没连上. Wait like an apply instead.
+ */
+const GATE_CALL = { timeout: 60_000 };
+
 export const GATE_MODES = ['addressed', 'smart', 'off'];
 
 /**
@@ -683,7 +689,7 @@ export class Bridge {
    * and for 判断模型 what it still waits for (gateNote), so the line stays after a reload. Throws when the bridge does not answer.
    */
   async gateMode() {
-    const r = await this.api('GET', 'setup/gate?lang=zh');
+    const r = await this.api('GET', 'setup/gate?lang=zh', undefined, GATE_CALL);
     if (r?.ok !== true) throw bridgeError(r);
     const mode = r.data?.mode ?? '';
     return { mode, note: '', pending: false, ...(mode === 'smart' ? gateNote(r.data?.gate, '', r.data?.jev, r.data?.jev_hint ?? '') : {}) };
@@ -696,22 +702,22 @@ export class Bridge {
    */
   async setGateMode(mode) {
     if (!GATE_MODES.includes(mode)) throw new CollabError('bad-request', `mode must be one of ${GATE_MODES.join(', ')}`);
-    const now = await this.api('GET', 'setup/gate?lang=zh');
+    const now = await this.api('GET', 'setup/gate?lang=zh', undefined, GATE_CALL);
     if (now?.ok !== true) throw bridgeError(now);
     const bots = Object.fromEntries((now.data?.bots ?? []).map(b => [b.project, true]));
     if (Object.keys(bots).length === 0) throw new CollabError('bad-request', '还没有接上聊天的角色');
-    const saved = await this.api('POST', 'setup/gate/save', { mode, bots, lang: 'zh' });
+    const saved = await this.api('POST', 'setup/gate/save', { mode, bots, lang: 'zh' }, GATE_CALL);
     if (saved?.ok !== true) throw bridgeError(saved);
     const out = { mode: saved.data?.mode_current ?? mode, note: '', pending: false };
     if (mode !== 'smart') return out;
     let gate = saved.data?.gate;
     let reason = '';
     if (gate?.running !== true) {
-      const started = await this.api('POST', 'setup/gate/start');
+      const started = await this.api('POST', 'setup/gate/start', undefined, GATE_CALL);
       reason = started?.data?.reason ?? '';
       if (started?.data?.running === true || started?.data?.started === true) gate = { running: true };
     }
-    const after = await this.api('GET', 'setup/gate?lang=zh');
+    const after = await this.api('GET', 'setup/gate?lang=zh', undefined, GATE_CALL);
     if (gate?.running !== true && after?.data?.gate !== undefined) gate = after.data.gate;
     return { ...out, ...gateNote(gate, reason, after?.data?.jev, after?.data?.jev_hint ?? '') };
   }
@@ -720,14 +726,14 @@ export class Bridge {
    * <method> /api/v1/<what> on the running bridge's management server: { ok, status, data } (data: the
    * answer's "data", mgmtJSON), or undefined when it is not configured or not reachable.
    */
-  async api(method, what, body) {
+  async api(method, what, body, { timeout = 10_000 } = {}) {
     let s;
     try { s = managementSettings(readFileSync(this.configFile, 'utf8')); } catch { return undefined; }
     if (!s.enabled) return undefined;
     const headers = s.token ? { authorization: `Bearer ${s.token}` } : {};
     if (body !== undefined) headers['content-type'] = 'application/json';
     try {
-      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000) });
+      const res = await fetch(`http://${dialHost(s.host)}:${s.port}/api/v1/${what}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
       let answer;
       try { answer = await res.json(); } catch { answer = undefined; }
       return { ok: res.ok, status: res.status, data: answer?.data, error: answer?.error };
