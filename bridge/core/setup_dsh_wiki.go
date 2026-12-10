@@ -132,6 +132,11 @@ func addDSHMemberWikis(ctx context.Context, dataDir string, members []DSHImporte
 	if RoleWikiFS == nil {
 		return fail(fmt.Errorf("the wiki programs are not built into this binary"))
 	}
+	unlock, err := lockWikiSetup(dataDir)
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
 	lead := dshFallbackLead(dataDir)
 	if lead == "" {
 		lead = roles[0].Name

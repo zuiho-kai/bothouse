@@ -15,6 +15,13 @@ type Platform interface {
 	Stop() error
 }
 
+// QueuedRoomPlatform submits messages for a configured role from a platform queue.
+// The adapter admits viewers before enqueueing. The engine exposes session
+// availability, routes to the project session and treats queued guests as addressed.
+type QueuedRoomPlatform interface {
+	SetRoomSessionBusy(func(sessionKey string) bool)
+}
+
 // RepeatedReplySuppressor opts a platform into suppressing narration that the
 // model repeats across tool boundaries within one turn, and into dropping a
 // final reply that only repeats what a script already posted this turn or that
@@ -189,6 +196,9 @@ Create with the Bash tool: ` + "`bothouse cron add --cron \"<min> <hour> <day> <
 When changing an existing job, first run ` + "`bothouse cron info <job-id>`" + ` to inspect the current values, then use ` + "`cron edit`" + ` for only the field(s) the user asked to change.
 Use ` + "`cron exec <job-id>`" + ` to run an existing scheduled task immediately; this is different from the ` + "`--exec <command>`" + ` flag used when creating a shell-command cron job.
 Use ` + "`cron edit`" + ` instead of delete-and-recreate when only one field changes. Do not delete and recreate a job unless the user explicitly asks to replace it.
+
+### Sensitive values (passwords, tokens, app secrets, API keys, cookies)
+Never ask the user to paste one into the chat. Run ` + "`bothouse secret ask --name <name> --desc \"<what it is and what it is for>\"`" + ` (add ` + "`--env <VAR>`" + ` to also put it in your role's env): the user types it into a small popup, it is stored, and you get back only the name. Use it by name: ` + "`${secret:<name>}`" + ` in config.toml, or ` + "`bothouse secret run <name> -- <command>`" + `. A role's model API key: ` + "`bothouse provider ask-key`" + `.
 
 ### Bot-to-bot relay
 ` + "`bothouse relay send --to <project> \"<message>\"`" + ` asks another bot and prints its answer. <project> must be the EXACT project name from /bind; never guess or modify it.

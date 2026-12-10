@@ -30,8 +30,8 @@ func TestQueueMergesDuplicatesAndEnforcesViewerCooldown(t *testing.T) {
 	queue := newTestQueue(t, Config{Capacity: 4, ViewerCooldown: 5 * time.Second, DuplicateWindow: 2 * time.Second})
 	now := time.Unix(100, 0)
 	queue.now = func() time.Time { return now }
-	first := Message{ViewerID: "alex", Text: "Hello  there!"}
-	repeat := Message{ViewerID: "alex", Text: "  HELLO\tthere!  "}
+	first := Message{ID: "first", ViewerID: "alex", ViewerName: "Alex", Text: "Hello  there!"}
+	repeat := Message{ID: "repeat", ViewerID: "alex", ViewerName: "new display name", Text: "  HELLO\tthere!  "}
 	otherViewer := Message{ViewerID: "sam", Text: repeat.Text}
 	otherText := Message{ViewerID: "alex", Text: "One more thing"}
 	assertPush(t, queue, first, Queued)

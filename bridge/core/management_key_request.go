@@ -6,6 +6,12 @@ package core
 // a paired phone show the same request as a dialog); the user types the key there and the bridge
 // writes it straight into the role's provider. The waiting CLI only learns "saved", "cancelled" or
 // "timed out" — never the key. Nothing here logs the key.
+//
+// "bothouse secret ask" (#secure-input) is the general form: any sensitive value (an app secret, a
+// token, a password, a cookie) the AI names and describes. It goes through the same request, page and
+// dialog; on submit the value goes into the bridge's secret store (secret_store.go) under that name,
+// and, with an env variable given, the role's env points at it as ${secret:NAME}. A provider key is
+// the special case whose target is a provider's api_key (or a DSH role's model-key variable).
 
 import (
 	"crypto/rand"
@@ -47,6 +53,13 @@ type keyRequest struct {
 	Agent     string    `json:"agent,omitempty"`
 	ExpiresAt time.Time `json:"expires_at"`
 
+	// Kind is "secret" for "bothouse secret ask"; empty for a provider / DSH model key.
+	Kind string `json:"kind,omitempty"`
+	// Name is the secret's name in the store, Desc the AI's words to the user about what it is and
+	// what it is for. For a secret, Env (above) is the role env variable to point at it, if any.
+	Name string `json:"name,omitempty"`
+	Desc string `json:"desc,omitempty"`
+
 	done chan string // gets one outcome; buffered so the sender never blocks
 }
 
@@ -68,6 +81,9 @@ func (m *ManagementServer) SetKeyRequestOpener(fn func(path string)) { m.keyRequ
 func (m *ManagementServer) SetSaveProviderAPIKey(fn func(project, provider, apiKey string) error) {
 	m.saveProviderAPIKey = fn
 }
+
+// SetSecretDataDir sets the bridge data dir whose secrets.json "bothouse secret ask" writes.
+func (m *ManagementServer) SetSecretDataDir(dir string) { m.secretDataDir = dir }
 
 // SetSaveAgentEnv sets how a DSH role's typed key is persisted (config.SaveAgentEnv).
 func (m *ManagementServer) SetSaveAgentEnv(fn func(project, key, value string) error) {
@@ -99,6 +115,10 @@ func (m *ManagementServer) createKeyRequest(w http.ResponseWriter, r *http.Reque
 		Project    string `json:"project"`
 		Provider   string `json:"provider"`
 		TimeoutSec int    `json:"timeout_sec"`
+		Kind       string `json:"kind"`
+		Name       string `json:"name"`
+		Desc       string `json:"desc"`
+		Env        string `json:"env"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxKeyRequestBody)).Decode(&body); err != nil {
 		mgmtError(w, http.StatusBadRequest, "invalid JSON body")
@@ -106,6 +126,10 @@ func (m *ManagementServer) createKeyRequest(w http.ResponseWriter, r *http.Reque
 	}
 	body.Project = strings.TrimSpace(body.Project)
 	body.Provider = strings.TrimSpace(body.Provider)
+	if body.Kind == KeyRequestKindSecret {
+		m.createSecretRequest(w, r, strings.TrimSpace(body.Name), strings.TrimSpace(body.Desc), body.Project, strings.TrimSpace(body.Env), body.TimeoutSec)
+		return
+	}
 	if body.Project == "" {
 		mgmtError(w, http.StatusBadRequest, "project is required")
 		return
@@ -217,6 +241,8 @@ func (m *ManagementServer) waitKeyRequest(w http.ResponseWriter, r *http.Request
 		"project":  kr.Project,
 		"role":     kr.Role,
 		"provider": kr.Provider,
+		"name":     kr.Name,
+		"env":      kr.Env,
 	})
 }
 
@@ -276,7 +302,9 @@ func (m *ManagementServer) handleKeyRequestAction(w http.ResponseWriter, r *http
 			return
 		}
 		apply := func() error { return m.applyProviderAPIKey(kr.Project, kr.Provider, key) }
-		if kr.Env != "" {
+		if kr.Kind == KeyRequestKindSecret {
+			apply = func() error { return m.applySecret(kr, key) }
+		} else if kr.Env != "" {
 			apply = func() error { return m.applyDSHKey(kr.Project, kr.Env, key) }
 		}
 		if err := apply(); err != nil {
@@ -287,7 +315,7 @@ func (m *ManagementServer) handleKeyRequestAction(w http.ResponseWriter, r *http
 			return
 		}
 		kr.done <- KeyRequestSaved
-		mgmtJSON(w, http.StatusOK, map[string]any{"status": KeyRequestSaved, "role": kr.Role, "provider": kr.Provider})
+		mgmtJSON(w, http.StatusOK, map[string]any{"status": KeyRequestSaved, "role": kr.Role, "provider": kr.Provider, "name": kr.Name})
 	default:
 		mgmtError(w, http.StatusNotFound, "not found")
 	}

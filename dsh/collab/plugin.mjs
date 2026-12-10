@@ -1082,6 +1082,12 @@ export function roomSettingsRoute(req, res, path, { store, hub, gateway, workspa
 
 /** Owner-only upload endpoint, also callable in isolated HTTP regressions. */
 export function memberAvatarRoute(req, res, path, { roster, owner }) {
+  // #3062: the portraits uploaded before, offered again in the member dialog's picker.
+  if (path === '/collab/api/avatars/uploads' && req.method === 'GET') {
+    if (!owner(req)) { json(res, 401, { error: 'unauthorized' }); return Promise.resolve(); }
+    json(res, 200, { avatars: roster.uploadedAvatars() });
+    return Promise.resolve();
+  }
   const match = /^\/collab\/api\/members\/([^/]+)\/avatar$/.exec(path);
   if (match === null || !['POST', 'DELETE'].includes(req.method)) return undefined;
   if (!owner(req)) { json(res, 401, { error: 'unauthorized' }); return Promise.resolve(); }

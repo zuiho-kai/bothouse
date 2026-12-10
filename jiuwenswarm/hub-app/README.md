@@ -23,7 +23,7 @@ missing with the command that installs it; install it, then stop and start the a
 |---|---|---|
 | bothouse (latest release) | the app runs the bothouse installed on this machine | `curl -fsSL https://raw.githubusercontent.com/zuiho-kai/bothouse/main/install.sh \| sh` |
 | Node.js 22.5 or later | the channel page runs on Node (`node:sqlite`) | `brew install node`, or the installer from https://nodejs.org |
-| uv | installs the Claude Agent SDK the team's Claude roles need (into `data/bothouse/pydeps/`) | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| uv | installs the SDKs the team's roles need, the Claude Agent SDK (Claude roles) and openai-codex (Codex roles), into `data/bothouse/pydeps/` | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
 | Claude Code / Codex CLI, signed in | the roles the team drives | as each CLI documents |
 
 The app finds `node` and `uv` on `PATH` and in the usual places (`~/.local/bin`, `/opt/homebrew/bin`,
@@ -46,7 +46,8 @@ underneath are JiuwenSwarm's:
 
 `app_server.py` switches these roles' agent in this app's own config (on start, and right after the setup
 wizard adds the first bots); the stock bothouse and its config elsewhere are untouched. The harness's Claude
-runtime needs the Claude Agent SDK; the app installs it into `data/bothouse/pydeps/` when JiuwenSwarm lacks it.
+runtime needs the Claude Agent SDK and its Codex runtime needs openai-codex (it runs the machine's `codex`); the app installs
+them into `data/bothouse/pydeps/` when JiuwenSwarm lacks them.
 After a restart the team is recovered from its sqlite (`cold_recover`), not created again.
 
 ## Chat and work apart, one memory for the team

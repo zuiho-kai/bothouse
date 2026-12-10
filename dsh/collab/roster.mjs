@@ -290,10 +290,22 @@ export class Roster {
     if (m.cli !== undefined && input?.permissionPreset === undefined && existing.cli && existing.permission_preset) {
       m.permissionPreset = existing.permission_preset;
     }
+    // #3062: an upload picked from the dialog must exist here (no dangling upload:<file> values).
+    if (m.avatar?.startsWith('upload:') && m.avatar !== old.avatar && this.avatars && !this.avatars.has(m.avatar)) {
+      throw new CollabError('invalid', '所选的上传头像不存在');
+    }
     const row = this.store.updateMember(id, m);
     const member = rowToMember(row);
-    this.dsh.putMember(member);
+    // #3062: a save that only changes the avatar (e.g. picking an earlier upload) is avatar-only, like setAvatar:
+    // counting it as an edit restarts the bridge mid-dialog (#2878, Failed to fetch).
+    const withoutAvatar = ({ avatar: _avatar, ...rest }) => JSON.stringify(rest);
+    this.dsh.putMember(member, { avatarOnly: withoutAvatar(member) === withoutAvatar(old) });
     return member;
+  }
+
+  /** #3062: every portrait uploaded on this machine, newest first, for the dialog's avatar picker. */
+  uploadedAvatars() {
+    return this.avatars?.list() ?? [];
   }
 
   /** #2282: the CLIs whose member the user removed from the page: detection does not add them back. */
@@ -305,7 +317,7 @@ export class Roster {
     const existing = this.store.member(id);
     if (existing === undefined || existing.removed) throw new CollabError('member-missing', `member ${id} does not exist`);
     if (existing.source !== 'ui') throw new CollabError('read-only', `member ${id} comes from the config file and cannot be removed here`);
-    this.avatars?.remove(id);
+    // #3062: its uploaded portrait stays in the picker for other members.
     this.store.removeMember(id);
     // #176: a dead id must not linger as a channel's primary role.
     for (const roomId of this.store.clearLeadOf(id)) this.hub.emit({ type: 'room-settings', room_id: this.store.settingsRoom(roomId), lead_id: null, effective_lead_id: this.hub.defaultReplyIn(roomId)?.id ?? null });
@@ -317,9 +329,8 @@ export class Roster {
     const existing = this.store.member(id);
     if (existing === undefined || existing.removed) throw new CollabError('member-missing', `member ${id} does not exist`);
     if (existing.source !== 'ui') throw new CollabError('read-only', '配置文件中的成员不能在这里修改头像');
-    let avatar = '';
-    if (png === undefined) this.avatars.remove(id);
-    else avatar = this.avatars.save(id, png);
+    // #3062: a reset only clears the member's choice; the uploaded file stays for the picker.
+    const avatar = png === undefined ? '' : this.avatars.save(png);
     const row = this.store.updateMember(id, { ...rowToMember(existing), avatar });
     const member = rowToMember(row);
     // An avatar change alone needs no bridge restart (a restart drops the panel and the /dsh/ proxy mid-dialog).

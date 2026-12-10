@@ -125,27 +125,39 @@ def find_uv():
     return ""
 
 
-def ensure_claude_sdk():
-    """The harness's Claude runtime needs the Claude Agent SDK, which JiuwenSwarm does not ship: install it
-    into this app's pydeps with uv. Returns "" when it is there, else why it is not (shown in the app)."""
+# The harness's runtimes need SDKs JiuwenSwarm does not ship (openjiuwen extras [claude] and [codex]): the Claude
+# Agent SDK for the Claude Code roles, openai-codex for the Codex roles (without it a Codex teammate is in error from
+# its first start: 「openai-codex is required for the Codex harness」, #2712). (import name, package, what to show)
+TEAM_SDKS = (("claude_agent_sdk", "claude-agent-sdk", "Claude Agent SDK（约 180 MB）"),
+             ("openai_codex", "openai-codex", "Codex SDK（openai-codex）"))
+
+
+def ensure_team_sdks():
+    """Install the SDKs the team's roles need into this app's pydeps with uv. Returns "" when they are there,
+    "uv" when uv is missing, else which install failed and uv's output (shown in the app)."""
     import importlib.util
     if importlib.util.find_spec("openjiuwen") is None:
         return ""  # not inside JiuwenSwarm: the roles keep their own CLI and need no SDK
-    if importlib.util.find_spec("claude_agent_sdk") is not None or (PYDEPS / "claude_agent_sdk").exists():
+    missing = [sdk for sdk in TEAM_SDKS if importlib.util.find_spec(sdk[0]) is None and not (PYDEPS / sdk[0]).exists()]
+    if not missing:
         return ""
     uv = find_uv()
     if not uv:
         return "uv"
-    # the macOS wheel is about 180 MB: on a slow link this takes many minutes, so say what is happening
-    state.update(detail="正在安装 Claude Agent SDK（约 180 MB，第一次启动才装）… Installing the Claude Agent SDK…")
-    try:
-        r = subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
-                            "--no-deps", "claude-agent-sdk"], capture_output=True, text=True, timeout=3600)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return f"uv pip install claude-agent-sdk: {e}"
-    state.update(detail="")
-    if r.returncode != 0:
-        return f"uv pip install claude-agent-sdk exited with {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}"
+    for module, package, label in missing:
+        # the Claude wheel is about 180 MB: on a slow link this takes many minutes, so say what is happening.
+        # --no-deps: their dependencies (pydantic, packaging, …) come with JiuwenSwarm; openai-codex's pinned
+        # codex binary is not needed either, the harness runs the machine's codex (cli_path -> codex_bin).
+        state.update(detail=f"正在安装 {label}，第一次启动才装… Installing {package}…")
+        try:
+            r = subprocess.run([uv, "pip", "install", "--python", sys.executable, "--target", str(PYDEPS),
+                                "--no-deps", package], capture_output=True, text=True, timeout=3600)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            state.update(detail="")
+            return f"uv pip install {package}: {e}"
+        state.update(detail="")
+        if r.returncode != 0:
+            return f"uv pip install {package} exited with {r.returncode}:\n{(r.stdout + r.stderr)[-2000:]}"
     return ""
 
 
@@ -158,13 +170,13 @@ def check_prerequisites():
         problems.append({"what": "缺 Node.js 22.5 或更新版本：频道页要用它（node:sqlite）。"
                                  "Node.js 22.5 or later is needed for the channel page.",
                          "fix": NODE_HINT})
-    sdk = ensure_claude_sdk()
+    sdk = ensure_team_sdks()
     if sdk == "uv":
-        problems.append({"what": "缺 uv：九问团队要用 uv 装 Claude Agent SDK，没有它 Claude 角色起不来。"
-                                 "uv is needed to install the Claude Agent SDK for the team's Claude roles.",
+        problems.append({"what": "缺 uv：九问团队要用 uv 装 Claude Agent SDK 和 Codex SDK，没有它 Claude、Codex 角色起不来。"
+                                 "uv is needed to install the Claude Agent SDK and the Codex SDK for the team's roles.",
                          "fix": UV_HINT})
     elif sdk:
-        problems.append({"what": "装 Claude Agent SDK 失败。Installing the Claude Agent SDK failed.",
+        problems.append({"what": "装九问团队要用的 SDK 失败。Installing an SDK the team needs failed.",
                          "fix": sdk})
     return problems
 
@@ -174,7 +186,7 @@ def jiuwen_python():
     import importlib.util
     if importlib.util.find_spec("openjiuwen") is None:
         return ""
-    ensure_claude_sdk()
+    ensure_team_sdks()
     return sys.executable
 
 
@@ -447,6 +459,29 @@ def stop_bothouse():
         pass
 
 
+CHANNEL_PAGE_API = "/api/v1/setup/channel-page"
+
+
+def in_panel_channel_url(raw):
+    """The setup wizard's 直接在这里用 (开始聊天) starts the channel page and goes to the address bothouse
+    answers, http://127.0.0.1:<page port>/collab: in the market panel that is another origin with no sign-in,
+    so the panel showed 「请先在同一个浏览器打开 DSH 网页登录」 (#2709). bothouse serves the same page under its
+    own /dsh/collab, signed in by the token (the path start_bothouse opens once there are roles): go there."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return raw
+    inner = data.get("data") if isinstance(data, dict) else None  # management API: {"ok": true, "data": {...}}
+    if not isinstance(inner, dict) or not inner.get("url"):
+        return raw
+    try:
+        token = tomllib.loads(CONFIG.read_text(encoding="utf-8"))["management"]["token"]
+    except (OSError, ValueError, KeyError):
+        return raw
+    inner["url"] = "/dsh/collab?" + urllib.parse.urlencode({"token": token})
+    return json.dumps(data, ensure_ascii=False).encode()
+
+
 def host_allowed(host, port):
     if host in {f"127.0.0.1:{port}", f"localhost:{port}"}:
         return True
@@ -521,7 +556,9 @@ def make_handler(context, token):
                 return self._json(502, {"state": "failed", "detail": str(e)})
             html = resp.getheader("Content-Type", "").startswith("text/html")
             body = None
-            if html:
+            if self.command == "POST" and urllib.parse.urlsplit(self.path).path == CHANNEL_PAGE_API and resp.status == 200:
+                body = in_panel_channel_url(resp.read())
+            elif html:
                 body = resp.read()
                 i = body.lower().find(b"<head>")
                 body = body[:i + 6] + PANEL_JS + body[i + 6:] if i >= 0 else PANEL_JS + body
@@ -529,14 +566,14 @@ def make_handler(context, token):
             for k, v in resp.getheaders():
                 if k.lower() in HOP or k.lower() in {"x-frame-options", "content-security-policy", "cache-control"}:
                     continue
-                if html and k.lower() == "content-length":
+                if body is not None and k.lower() == "content-length":
                     v = str(len(body))
                 if k.lower() == "set-cookie":
                     # A SameSite=Lax cookie is never sent inside the cross-site market iframe (the channel
                     # page's login cookie was dropped and it showed "sign in first").
                     v = re.sub(r";\s*SameSite=\w+", "", v, flags=re.I) + "; SameSite=None; Secure; Partitioned"
                 self.send_header(k, v)
-            if html and resp.getheader("Content-Length") is None:
+            if body is not None and resp.getheader("Content-Length") is None:
                 self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
