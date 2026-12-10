@@ -1513,4 +1513,110 @@ describe('multi-line messages and the narrow composer', () => {
     expect(within(list).getByText('bots/team.md #0123456789')).toBeTruthy()
     expect(within(list).getByText(zh.memoryMoved)).toBeTruthy()
   })
+  it('#3121 the create button makes a channel and cancel closes the input without one', async () => {
+    const p = props({ ...ready, thinking: {} })
+    render(<ChannelsPage {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.newRoom }))
+    const input = screen.getByRole('textbox', { name: zh.newRoom })
+    fireEvent.change(input, { target: { value: 'design' } })
+    const create = screen.getByRole('button', { name: zh.newRoomCreate })
+    expect((create as HTMLButtonElement).disabled).toBe(false)
+    await act(async () => { fireEvent.click(create) })
+    expect(p.createRoom).toHaveBeenCalledExactlyOnceWith('design')
+  })
+
+  it('#3121 the create button stays disabled on an empty or blank name', () => {
+    const p = props({ ...ready, thinking: {} })
+    render(<ChannelsPage {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.newRoom }))
+    const input = screen.getByRole('textbox', { name: zh.newRoom })
+    const create = screen.getByRole('button', { name: zh.newRoomCreate }) as HTMLButtonElement
+    expect(create.disabled).toBe(true)
+    fireEvent.change(input, { target: { value: '   ' } })
+    expect(create.disabled).toBe(true)
+    fireEvent.change(input, { target: { value: 'x' } })
+    expect(create.disabled).toBe(false)
+  })
+
+  it('#3121 cancel closes the input without creating a channel', () => {
+    const p = props({ ...ready, thinking: {} })
+    render(<ChannelsPage {...p} />)
+    fireEvent.click(screen.getByRole('button', { name: zh.newRoom }))
+    const input = screen.getByRole('textbox', { name: zh.newRoom })
+    fireEvent.change(input, { target: { value: 'design' } })
+    fireEvent.click(screen.getByRole('button', { name: zh.cancel }))
+    expect(screen.queryByRole('textbox', { name: zh.newRoom })).toBeNull()
+    expect(p.createRoom).not.toHaveBeenCalled()
+  })
+
+  it('#3117 the @ menu shows no internal id on the human row and no tag the name already says', () => {
+    const many: ChannelSnapshot = {
+      ...ready,
+      thinking: {},
+      members: [
+        { id: 'owner', name: '我', kind: 'human', online: true },
+        { id: 'cx', name: 'Codex CLI', kind: 'bot', cli: 'codex', online: true },
+        { id: 'ju', name: '橘', kind: 'bot', online: true },
+      ],
+    }
+    render(<ChannelsPage {...props(many)} />)
+    const input = screen.getByRole('combobox') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '@', selectionStart: 1, selectionEnd: 1 } })
+    const ownerRow = screen.getAllByRole('option').find(o => o.textContent?.includes('我'))!
+    expect(ownerRow.textContent).not.toContain('@owner')
+    const codexRow = screen.getAllByRole('option').find(o => o.textContent?.includes('Codex CLI'))!
+    // The name already reads "Codex"; the tag would say it twice (#3117).
+    expect(codexRow.querySelector(`.${css.tag}`)).toBeNull()
+  })
+
+  it('#3118 a tall message folds behind a toggle and expands back', () => {
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList.contains(css.text) ? 600 : 0 },
+    })
+    try {
+      const tall = { id: 7, room_id: 1, author_kind: 'role' as const, author: 'ju', name: '橘', text: 'line\n'.repeat(60), created_at: 7, card: null, from_turn: null }
+      render(<ChannelsPage {...props({ ...ready, messages: [tall] })} />)
+      const text = document.querySelector(`.${css.text}`)!
+      expect(text.classList.contains(css.textFolded)).toBe(true)
+      const toggle = screen.getByRole('button', { name: zh.messageFoldMore })
+      fireEvent.click(toggle)
+      expect(text.classList.contains(css.textFolded)).toBe(false)
+      expect(screen.getByRole('button', { name: zh.messageFoldLess })).toBeTruthy()
+    } finally {
+      if (original !== undefined) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', original)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+    }
+  })
+
+  it('#3125 the jump pill hides once shrunk content fits without a scroll event', () => {
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    let height = 1000
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList.contains(css.log) ? height : 0 },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList.contains(css.log) ? 800 : 0 },
+    })
+    try {
+      const view = render(<ChannelsPage {...props({ ...ready, thinking: {} })} />)
+      const log = document.querySelector(`.${css.log}`) as HTMLElement
+      // The user scrolled up: no longer at the bottom, the pill appears.
+      log.scrollTop = 0
+      fireEvent.scroll(log)
+      expect(screen.queryByText(new RegExp(zh.jumpLatest))).toBeTruthy()
+      // The content shrinks (the guide card closes) but scrollTop never moves: no scroll event.
+      height = 700
+      view.rerender(<ChannelsPage {...props({ ...ready, thinking: {}, messages: [...ready.messages, { id: 2, room_id: 1, author_kind: 'role' as const, author: 'ju', name: '橘', text: 'more', created_at: 2, card: null, from_turn: null }] })} />)
+      expect(screen.queryByText(new RegExp(zh.jumpLatest))).toBeNull()
+    } finally {
+      if (original !== undefined) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', original)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollHeight
+      delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
+    }
+  })
+
 })

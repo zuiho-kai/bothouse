@@ -274,3 +274,22 @@ it('accepts dropped files anywhere on the channel pane and shows the drop overla
   expect(screen.queryByText(zh.dropFilesHint)).toBeNull()
   expect(uploadAttachment).toHaveBeenCalledWith(file, expect.any(Function), expect.any(AbortSignal))
 })
+
+it('#3140 a built-in rule denial is not a failed step: no red chip, no failure note, no internal rule text', () => {
+  const items = [
+    { kind: 'tool_use', tool: 'bash', text: 'echo hi' },
+    { kind: 'tool_result', tool: 'bash', text: '[hook-deny] 这是聊天频道，不是干活的地方。聊天频道超过几步后不再允许跑工具。', success: false },
+  ]
+  const made = progressCardOf({ agent: '大豆包', state: 'done', steps: 1, items })
+  const parsed = JSON.parse(made.card)
+  const bashChip = parsed.chips.find((c: { tool: string }) => c.tool === 'bash')
+  expect(bashChip.state).not.toBe('failed')
+  expect(bashChip.output).not.toContain('[hook-deny]')
+  expect(made.card).toContain('被规则拦下')
+  expect(made.card).not.toContain('[hook-deny]')
+  // The chat row shows no 「有 1 步失败」 line for a step the guard stopped before it ran.
+  const reply = { id: 9, room_id: 1, author_kind: 'role' as const, author: 'ju', name: '橘', text: '答完了', created_at: 2, card: null, from_turn: 1 }
+  const runMessage = { ...run(), ...made, id: 5 }
+  render(<ChannelsPage {...props({ ...base, messages: [runMessage, reply] })} />)
+  expect(screen.queryByText(/步出错/)).toBeNull()
+})

@@ -17,8 +17,9 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 it.each([null, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the bottom bar: %j', async quota => {
   render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => quota) })} />)
   const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
-  await waitFor(() => expect(footer.textContent).toContain('未知'))
-  expect(footer.textContent).not.toMatch(/充足|OK/)
+  // #3116: the shrug 「未知」 is gone — an unmeasured member says 用过后显示 instead.
+  await waitFor(() => expect(footer.textContent).toContain(zh.quotaAfterUse))
+  expect(footer.textContent).not.toMatch(/充足|OK|未知/)
   expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
 })
 

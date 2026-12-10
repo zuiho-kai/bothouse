@@ -62,13 +62,16 @@ interface CardProps extends RowsProps {
   readonly talked: boolean
   /** Show 邀请朋友，或使用手机访问 (only on this machine's own page). */
   readonly invite: boolean
+  /** #3119: the card folds to its head row so it stops filling the chat area. */
+  readonly folded?: boolean
+  readonly onToggleFold?: () => void
   readonly onFill: (text: string) => void
   readonly onCheck: () => void
   readonly onClose: () => void
 }
 
 /** The 新手引导 card at the top of the log. */
-export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ progress, firstText, talked, invite, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
   const { data, t } = rows
   const collabUrl = useCollabUrl()
   const percent = progress.total === 0 ? 0 : Math.round(progress.done / progress.total * 100)
@@ -81,8 +84,14 @@ export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck
             <span className={css.barFill} style={{ width: `${percent}%` }} />
           </span>
         </div>
+        {onToggleFold !== undefined && (
+          <button type="button" className={css.fold} title={t(folded ? 'guideUnfold' : 'guideFold')} aria-label={t(folded ? 'guideUnfold' : 'guideFold')} aria-expanded={!folded} onClick={onToggleFold}>
+            {folded ? '▸' : '▾'}
+          </button>
+        )}
         <button type="button" className={css.close} title={t('guideClose')} aria-label={t('guideClose')} onClick={onClose}>×</button>
       </header>
+      {!folded && <>
       <h3 className={css.welcome}>{t('guideWelcome')}</h3>
       <p className={css.intro}>{t('guideIntro')}</p>
       <Rows {...rows} />
@@ -122,6 +131,7 @@ export function GuideCard({ progress, firstText, talked, invite, onFill, onCheck
         )}
       </ul>
       <div className={css.cardFoot}><Rescan data={data} onCheck={onCheck} t={t} /></div>
+      </>}
     </section>
   )
 }

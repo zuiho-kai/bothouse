@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { boardGroups, boardSections, cardMembers, sectionTitle, elapsed, formatDuration, STATUS_KEY, type T } from '../src/client/task-board.ts'
 import type { ChannelRoom, ChannelTask, TaskStatus } from '../src/client/channel-source.ts'
 import { zh } from '../src/client/locales.ts'
@@ -116,4 +117,17 @@ describe('task board', () => {
     const sections = boardSections([task(1, 'assigned', { room_id: 1000001 })], rooms, 1)
     expect(sections.map(s => [s.roomId, s.open])).toEqual([[1, 0], [1000001, 1]])
   })
+  it('#3115 the scope line says what the two counts count', () => {
+    // 「general 2 · 工作区合计 5」 read as room names, not counts; the line now spells it out.
+    const line = t('taskBoardScope' as never, { room: 'general', channel: 2, workspaces: 5 }) as unknown as string
+    expect(line).toBe('任务数：general 频道 2 个 · 工作区共 5 个')
+  })
+
+  it('#3114 the board tabs wrap instead of clipping behind a horizontal scroller', () => {
+    const css = readFileSync('dsh/packages/client-ui-discord/src/client/ChannelsPage.module.css', 'utf8')
+    const block = css.match(/\.boardTabs\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(block).toContain('flex-wrap: wrap')
+    expect(block).not.toContain('overflow-x: auto')
+  })
+
 })

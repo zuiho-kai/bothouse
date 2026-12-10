@@ -43,16 +43,20 @@ describe('channel settings tabs', () => {
     expect(p.setLead).toHaveBeenLastCalledWith('', 1)
   })
 
-  it('keeps a fixed dialog and scrolling body with shared tabs and a stationary action bar', () => {
+  it('keeps a content-sized dialog and scrolling body with shared tabs and a stationary action bar', () => {
     render(<ChannelSettingsDialog {...props()} />)
     const dialog = screen.getByRole('dialog')
     const button = screen.getByRole('button', { name: zh.messageSave })
     const actions = button.parentElement!
     expect(dialog.classList.contains(css.settingsDialog)).toBe(true)
-    expect(stylesheet).toMatch(/\.settingsDialog\s*\{[^}]*height: min\(70vh, calc\(100dvh - 32px\)\)/)
+    // #3122: the dialog is as tall as its tab's content (the 基本 tab is one field, not a
+    // blank 70vh box); only the viewport caps it, and the body scrolls past that cap.
+    const dialogBlock = stylesheet.match(/\.settingsDialog\s*\{([^}]*)\}/)?.[1] ?? ''
+    expect(dialogBlock.split('\n').some(line => /^\s*height:/.test(line))).toBe(false)
+    expect(dialogBlock).toContain('max-height: calc(100dvh - 32px)')
     expect(stylesheet).toMatch(/\.settingsBody\s*\{[^}]*min-height: 0;[^}]*overflow-y: auto;/)
     expect(stylesheet).toMatch(/\.settingsDialog > :not\(\.settingsBody\)\s*\{[^}]*flex-shrink: 0;/)
-    expect(stylesheet).toMatch(/@media \(max-width: 599px\)\s*\{\s*\.settingsDialog\s*\{[^}]*height: calc\(100dvh - 32px\)/)
+    expect(stylesheet).not.toMatch(/@media \(max-width: 599px\)\s*\{\s*\.settingsDialog\s*\{[^}]*height: calc\(100dvh - 32px\)/)
     expect(actions.classList.contains(css.dialogActions)).toBe(true)
     expect(actions.firstElementChild).toBe(screen.getByRole('button', { name: zh.close }))
     expect(actions.lastElementChild).toBe(button)
