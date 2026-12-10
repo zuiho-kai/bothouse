@@ -36,6 +36,13 @@ async function poll() {
     $('log').textContent = s.install;
     return;
   }
+  if (s.state === 'prereq') {
+    $('title').textContent = '这台电脑还缺东西，BotHouse 没有启动';
+    $('detail').textContent = '按下面装好后，在应用市场里停止再启动本应用。';
+    $('log').hidden = false;
+    $('log').textContent = (s.problems || []).map((p) => p.what + '\n  ' + p.fix).join('\n\n');
+    return;
+  }
   if (s.state === 'failed') {
     $('title').textContent = 'BotHouse 没起来';
     $('detail').textContent = s.detail || '';
