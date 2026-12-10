@@ -15,6 +15,13 @@ type Platform interface {
 	Stop() error
 }
 
+// QueuedRoomPlatform submits messages for a configured role from a platform queue.
+// The adapter admits viewers before enqueueing. The engine exposes session
+// availability, routes to the project session and treats queued guests as addressed.
+type QueuedRoomPlatform interface {
+	SetRoomSessionBusy(func(sessionKey string) bool)
+}
+
 // RepeatedReplySuppressor opts a platform into suppressing narration that the
 // model repeats across tool boundaries within one turn, and into dropping a
 // final reply that only repeats what a script already posted this turn or that
