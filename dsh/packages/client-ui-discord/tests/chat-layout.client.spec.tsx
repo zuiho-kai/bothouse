@@ -8,7 +8,7 @@ import type { ChannelMessage, ChannelSnapshot, ChannelTask } from '../src/client
 import { zh } from '../src/client/locales.ts'
 import css from '../src/client/ChannelsPage.module.css'
 
-afterEach(cleanup)
+afterEach(() => { cleanup(); localStorage.clear() }) // #3085: the side-panel choice persists in localStorage
 
 const msg = (id: number, over: Partial<ChannelMessage> = {}): ChannelMessage => ({
   id, room_id: 1, author_kind: 'role', author: 'ju', name: '橘', text: `m${id}`, created_at: id * 10, card: null, from_turn: null, ...over,
