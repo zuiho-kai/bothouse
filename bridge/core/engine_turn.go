@@ -127,6 +127,30 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	turnStart := time.Now()
 	origMsg := *msg // maomao fork: re-delivered as-is after a capacity cooldown
 
+	// #2711: the chat is busy from here, the backend gets nothing until the prompt below is sent. A message the
+	// gate puts into this turn meanwhile is held and goes out with that prompt (preturn.go). A local input turn
+	// answers only its own input, and a native command is the whole prompt as typed: neither takes others.
+	if msg.inputTurn == nil && !msg.nativeCommand {
+		e.openPreTurn(interactiveKey, session)
+		defer func() {
+			// Still held: the turn ended before sending (early return). Queue them and drain unless done.
+			left := e.takePreTurn(interactiveKey)
+			if len(left) == 0 {
+				return
+			}
+			e.requeuePreTurn(interactiveKey, left)
+			if unlocked {
+				return
+			}
+			e.interactiveMu.Lock()
+			st := e.interactiveStates[interactiveKey]
+			e.interactiveMu.Unlock()
+			if st != nil && e.drainPendingMessages(st, session, sessions, interactiveKey) {
+				unlocked = true
+			}
+		}()
+	}
+
 	e.i18n.DetectAndSet(msg.Content)
 	if !msg.freshRetried { // maomao fork: a prompt-too-long re-run is already in the history
 		session.AddHistory("user", msg.Content)
@@ -349,6 +373,8 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// The public-progress run is minted per attempt (beginAttempt): a capacity
 		// retry's earlier attempt closed its run when its event loop ended.
 		var attemptPrompt string
+		files := msg.Files
+		preTurnMerged, heldText := false, ""
 
 		sendStart := time.Now()
 		state.mu.Lock()
@@ -382,6 +408,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				if !msg.nativeCommand {
 					attemptPrompt = e.withPublicProgress(promptContent, state, msg.SessionKey, msg.FromBot, msg.FromVoice || msg.inputTurn != nil)
 				}
+				attemptPrompt += heldText
 			},
 			func(as AgentSession) error {
 				if as == nil {
@@ -397,6 +424,13 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 					}
 				}
 				var err error
+				if !preTurnMerged {
+					// #2711: what was said while this turn was being prepared goes out with its first prompt.
+					preTurnMerged = true
+					before := len(attemptPrompt)
+					attemptPrompt, images, files = e.mergePreTurn(state, interactiveKey, attemptPrompt, images, files)
+					heldText = attemptPrompt[before:] // a capacity retry re-sends it
+				}
 				promptContent := attemptPrompt
 				if msg.inputTurn != nil {
 					if strict, ok := as.(StrictResumeSession); ok {
@@ -405,7 +439,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 						err = fmt.Errorf("live session does not support strict resume")
 					}
 				} else {
-					err = as.Send(promptContent, msg.MessageID, sniffImageMimes(images), msg.Files)
+					err = as.Send(promptContent, msg.MessageID, sniffImageMimes(images), files)
 				}
 				session.SettleHandoff(err == nil) // maomao fork: put an undelivered handoff back
 				if msg.externalInput != nil {
@@ -478,6 +512,9 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			}
 		}
 	}
+
+	// #2711: held for a prompt that was never sent (quota cooling, capacity wait): queued for the drain below.
+	e.requeuePreTurn(interactiveKey, e.takePreTurn(interactiveKey))
 
 	// Guard against a narrow race: a message may have been queued between
 	// processInteractiveEvents observing an empty queue and returning here
