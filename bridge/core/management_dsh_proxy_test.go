@@ -204,6 +204,26 @@ func TestDSHProxyRequiresPanelToken(t *testing.T) {
 	}
 }
 
+// #3149: a top-level page load without the /dsh/ cookie (a bookmarked /dsh/collab on a phone) goes
+// to the panel's sign-in page, with next= pointing back at the page, instead of a bare text notice.
+// Iframe loads keep the notice.
+func TestDSHProxyUnauthenticatedNavigationRedirectsToPanel(t *testing.T) {
+	panel := setupDSHProxyTest(t, newProxyFakeDSH(t), "secret")
+	c := dshTestClient(t)
+	req, _ := http.NewRequest(http.MethodGet, panel.URL+"/dsh/collab/desk", nil)
+	req.Header.Set("Sec-Fetch-Dest", "document")
+	req.Header.Set("Sec-Fetch-Mode", "navigate")
+	res, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	const want = "/login?next=%2Fdsh%2Fcollab%2Fdesk"
+	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != want {
+		t.Fatalf("top-level unauthenticated navigation: status %d Location %q, want 303 to %s", res.StatusCode, res.Header.Get("Location"), want)
+	}
+}
+
 func TestDSHProxyTokenSetsCookieAndRedirects(t *testing.T) {
 	panel := setupDSHProxyTest(t, newProxyFakeDSH(t), "secret")
 	c := dshTestClient(t)

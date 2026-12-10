@@ -9,7 +9,7 @@ import { THEME_ICONS } from '@/components/Theme/themeIcons';
 import { api } from '@/api/client';
 import { getStatus, getVersion } from '@/api/status';
 import { initialServerUrl } from '@/lib/serverUrl';
-import { sameSitePath } from '@/lib/nextPath';
+import { sameSitePath, dshHandoffUrl } from '@/lib/nextPath';
 
 const languages = [
   { code: 'en', label: 'EN' },
@@ -75,7 +75,9 @@ export default function Login() {
       await getStatus();
       loginStore(token.trim(), serverUrl.trim());
       // Same target the /login route picks for a token link: `next` when it is a same-site path.
-      navigate(sameSitePath(searchParams.get('next')));
+      const handoff = dshHandoffUrl(searchParams.get('next'), token.trim());
+      if (handoff) window.location.assign(handoff);
+      else navigate(sameSitePath(searchParams.get('next')));
     } catch {
       setError(t('login.invalidToken'));
       api.setToken('');

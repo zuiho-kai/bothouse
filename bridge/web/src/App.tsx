@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, useLocation, useSearchParams } from 'react-router-dom';
-import { sameSitePath } from '@/lib/nextPath';
+import { sameSitePath, dshHandoffUrl } from '@/lib/nextPath';
 import { useAuthStore } from '@/store/auth';
 import Layout from '@/components/Layout/Layout';
 import Login from '@/pages/Login';
@@ -63,6 +63,13 @@ function SetupRoute() {
 // After logging in from a link like /login?token=…&next=/setup, go to `next` (same-site paths only).
 function AfterLogin() {
   const [params] = useSearchParams();
+  const token = useAuthStore((s) => s.token);
+  // A /dsh/ page needs the proxy's ?token= hop (#3149); everything else is an SPA route.
+  const handoff = dshHandoffUrl(params.get('next'), token);
+  if (handoff) {
+    window.location.replace(handoff);
+    return null;
+  }
   return <Navigate to={sameSitePath(params.get('next'))} replace />;
 }
 
