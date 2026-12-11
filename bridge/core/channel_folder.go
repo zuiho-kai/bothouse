@@ -100,7 +100,7 @@ func roleWorkDir(agent Agent) string {
 }
 
 // routeChannelFolder applies what msg says about its channel's folder to the session's routing
-// (the send --cwd binding, so stop, replies and cron find the same per-folder agent): a usable
+// (the send --cwd binding, so stop and replies find the same per-folder agent): a usable
 // folder binds, "no folder" unbinds, and a message that says nothing changes nothing.
 func routeChannelFolder(e *Engine, msg *Message) {
 	if msg.Folder == nil {
