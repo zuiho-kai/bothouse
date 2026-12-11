@@ -51,7 +51,7 @@ func TestShutdown1368_PreservesActiveTurnAndQueue(t *testing.T) {
 				if !e.drainPendingMessages(state, session, e.sessions, key) || session.Busy() {
 					t.Error("shutdown drain must release the session")
 				}
-				e.journalTurnEnd(id)
+				e.journalTurnEnd(id, outcomeDone(OutcomeReasonResult))
 				j, err := OpenTurnJournal(TurnJournalPath(dir, "test"))
 				if err != nil {
 					t.Fatal(err)

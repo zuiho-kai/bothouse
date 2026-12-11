@@ -401,6 +401,7 @@ func (e *Engine) fireTurnSpendCap(w *turnSpendWatch, spent float64) bool {
 	if direct {
 		noteTurnSpendStop(e, w.iKey, fmt.Errorf("这一轮已花约 $%s，超过每轮上限 $%s，被停掉了", spendUSD(spent), spendUSD(w.limit)))
 	}
+	state.noteStopReason(OutcomeReasonSpendCap)
 	stopped := e.stopInteractiveStateWithQueue(w.iKey, state, true, false)
 	state.mu.Lock()
 	state.scheduledCancel = nil

@@ -54,6 +54,7 @@ func (e *Engine) StopScheduledTurn(runID string) bool {
 	if !ok || iKey == "" {
 		return false
 	}
+	e.noteStopReason(iKey, OutcomeReasonScheduledLimit)
 	stopped := e.stopInteractiveSession(iKey, nil, nil)
 	slog.Warn("scheduled turn timed out; stopping it", "project", e.name, "run", runID, "session", iKey, "stopped", stopped)
 	return stopped
@@ -202,6 +203,7 @@ func (e *Engine) fireScheduledTurnTimeout(state *interactiveState, iKey string, 
 	if j := e.turnJournalStore(); j != nil && j.Active(iKey) == "" {
 		return false // the turn already ended
 	}
+	state.noteStopReason(OutcomeReasonScheduledLimit)
 	stopped := e.stopInteractiveStateWithQueue(iKey, state, true, false)
 	slog.Warn("queued scheduled turn timed out; stopping it", "project", e.name, "session", iKey, "trigger", trigger, "timer_job", timerJobID, "cron_job", cronJobID, "limit", limit, "stopped", stopped)
 	return stopped

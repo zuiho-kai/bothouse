@@ -15,12 +15,14 @@ func (e *Engine) cmdStop(p Platform, msg *Message) {
 	// latest forked session, so resuming after /stop is safe and no longer
 	// triggers the recycling loop from issue #830.
 	iKey := e.interactiveKeyForSessionKey(msg.SessionKey)
+	e.noteStopReason(iKey, OutcomeReasonUserStop) // before the revoke, which the turn also sees
 	e.revokeInteractiveAuthorization(iKey)
 	if !e.stopInteractiveSession(iKey, p, msg.ReplyCtx) {
 		// Fallback: try suffix scan in case interactiveKeyForSessionKey
 		// resolved a different key than the one used to store the state
 		// (e.g. workspace binding lookup inconsistency).
 		if found := e.findInteractiveKeyForSession(msg.SessionKey); found != "" && found != iKey {
+			e.noteStopReason(found, OutcomeReasonUserStop)
 			e.revokeInteractiveAuthorization(found)
 			if e.stopInteractiveSession(found, p, msg.ReplyCtx) {
 				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgExecutionStopped))
@@ -46,6 +48,7 @@ func (e *Engine) cmdCancel(p Platform, msg *Message) {
 	slog.Info("cmdCancel: stopping execution and creating new session", "session_key", msg.SessionKey)
 
 	// Stop the current execution (like /stop)
+	e.noteStopReason(interactiveKey, OutcomeReasonUserStop)
 	e.revokeInteractiveAuthorization(interactiveKey)
 	stopped := e.stopInteractiveSession(interactiveKey, p, msg.ReplyCtx)
 	if !stopped {
@@ -66,14 +69,17 @@ func (e *Engine) cmdCancel(p Platform, msg *Message) {
 }
 
 func (e *Engine) stopInteractiveSession(sessionKey string, quietPlatform Platform, quietReplyCtx any) bool {
+	e.noteStopReason(sessionKey, OutcomeReasonUserStop)
 	return e.stopInteractiveSessionWithOptions(sessionKey, true)
 }
 
 func (e *Engine) stopInteractiveSessionForAbort(sessionKey string) bool {
+	e.noteStopReason(sessionKey, OutcomeReasonGateAbort)
 	return e.stopInteractiveSessionWithQueue(sessionKey, true, true)
 }
 
 func (e *Engine) stopInteractiveSessionSilently(sessionKey string) bool {
+	e.noteStopReason(sessionKey, OutcomeReasonRecalled)
 	return e.stopInteractiveSessionWithOptions(sessionKey, false)
 }
 
@@ -112,6 +118,12 @@ func (e *Engine) stopInteractiveStateWithQueue(sessionKey string, want *interact
 	pending := state.pending
 	state.pending = nil
 	state.stoppedByPerson = want == nil // a time or spend limit names the turn it stops
+	if state.stopReason == "" {         // callers that know why set it first (noteStopReason)
+		state.stopReason = OutcomeReasonPersonStop
+		if want != nil {
+			state.stopReason = OutcomeReasonLimit
+		}
+	}
 	agentSession := state.agentSession
 	state.mu.Unlock()
 

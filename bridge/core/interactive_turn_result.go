@@ -60,6 +60,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		if err == nil {
 			err = fmt.Errorf("original session binding changed during input turn")
 		}
+		turn.setOutcome(outcomeBroken(OutcomeReasonError).withDetail(err.Error()))
 		turn.input.finish(inputTurnResult{err: err})
 		return false
 	}
@@ -86,12 +87,14 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// 400 for a tool_use the cut-off turn left dangling) is re-run once
 	// on a fresh session by the caller (retryFreshOnResumeError).
 	if e.takeResumeFirstResultError(turn.state, turn.input, event, turn.chainedQueued) {
+		turn.setOutcome(brokenFromError(event, OutcomeReasonResumeError, time.Now()).withRecovery(OutcomeRecoveryFreshSession))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
 	}
 	// #1414: the upstream classifier refused the turn; re-run once on a fresh session.
 	if e.takeRefusalResult(turn.state, turn.input, event, turn.chainedQueued) {
+		turn.setOutcome(outcomeBroken(OutcomeReasonRefusal).withRecovery(OutcomeRecoveryFreshSession))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
@@ -100,6 +103,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	// turn that ended with an API error is re-run on the lead model by the caller.
 	e.noteWorkspaceTurnOutcome(turn.sessionKey, event)
 	if e.takeCheapLaneFailure(turn.state, turn.input, event, turn.chainedQueued, turn.sessionKey) {
+		turn.setOutcome(brokenFromError(event, OutcomeReasonResultError, time.Now()).withRecovery(OutcomeRecoveryLeadModel))
 		turn.board.hold()
 		turn.sp.discard()
 		return false
@@ -169,6 +173,7 @@ func (e *Engine) settleTurnResult(turn *interactiveTurn, r *interactiveResult) b
 		turn.state.mu.Lock()
 		turn.state.eventsNeedResync = true
 		turn.state.mu.Unlock()
+		turn.setOutcome(outcomeBroken(OutcomeReasonNoResult))
 		turn.input.finish(inputTurnResult{err: fmt.Errorf("agent completed without an answer")})
 		return false
 	}
@@ -652,6 +657,7 @@ func (e *Engine) finishTurnResult(turn *interactiveTurn, r *interactiveResult) b
 	if turn.input != nil {
 		if turn.pendingSend != nil {
 			if err := <-turn.pendingSend; err != nil {
+				turn.setOutcome(outcomeBroken(OutcomeReasonSendFailed).withDetail(err.Error()))
 				turn.input.finish(inputTurnResult{err: err})
 				return false
 			}
@@ -824,14 +830,14 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		turn.outputCtx, turn.contextErr = e.turnOutputContext(queued.authorization)
 		if turn.contextErr != nil {
 			e.failAuthorizedTurn(queued.authorization)
-			e.journalTurnEnd(queued.resumedFrom)
+			e.journalTurnEnd(queued.resumedFrom, outcomeStopped(OutcomeReasonAuthRevoked).withDetail(turn.contextErr.Error()))
 			e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 			return turnFlowReturn
 		}
 
 		if turn.watchErr != nil {
 			e.failAuthorizedTurn(queued.authorization)
-			e.journalTurnEnd(queued.resumedFrom)
+			e.journalTurnEnd(queued.resumedFrom, outcomeStopped(OutcomeReasonAuthRevoked).withDetail(turn.watchErr.Error()))
 			e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 			return turnFlowReturn
 		}
@@ -882,12 +888,17 @@ func (e *Engine) chainQueuedTurn(turn *interactiveTurn) turnFlow {
 		// The previous turn's mode ends with that turn; this one runs in its own.
 		e.setTurnMode(turn.state, as, queued.modeOverride)
 		// #618 K1: the running turn's entry now describes this queued message.
+		// The turn that just ended hands its entry over: note its outcome there first
+		// (journalQueuedTurn logs it when it rewrites the entry).
+		prevOutcome := turn.outcomeOr(outcomeDone(OutcomeReasonChained))
+		e.noteTurnOutcome(turn.sessionKey, prevOutcome)
 		if id, owned := e.journalQueuedTurn(turn.chainedQueued, turn.sessionKey, turn.workspaceDir, as); owned { // raw text, before the turn blocks
 			if turn.chainedJournalID != "" && turn.chainedJournalID != id {
-				e.journalTurnEnd(turn.chainedJournalID)
+				e.journalTurnEnd(turn.chainedJournalID, prevOutcome)
 			}
 			turn.chainedJournalID = id
 		}
+		turn.outcome = nil                                                            // the queued message's turn starts now
 		e.journalSyncQueued(turn.state, turn.sessionKey)                              // #618 K4 #12: dequeued
 		e.armResumeRetry(turn.state, turn.session, turn.chainedQueued.resumeFallback) // #618 K4 S1 (clears it for a plain message)
 

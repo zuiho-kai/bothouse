@@ -131,6 +131,9 @@ type TurnJournalEntry struct {
 	// is resumed like an interrupted turn and the session is told to pick the work up
 	// (#1894: 11-23 13:12 a restart stopped a Fable sub-agent and nobody was told).
 	BackgroundWork string `json:"background_work,omitempty"`
+	// Initiator: who started the turn (a person, a role, a timer; "unknown" when it
+	// cannot be told). Only recorded and logged; nothing reads it to decide.
+	Initiator *TurnInitiator `json:"initiator,omitempty"`
 }
 
 // source: K4 scope review item 10 (notes/restart-k4-resume.md): tool-step writes throttled to >= 5 s.
@@ -158,6 +161,9 @@ type TurnJournal struct {
 	// leftToPeer: inherited TurnIDs an older retiring process still runs; its side journal tells
 	// whether they ended, so this process's side journal leaves them out (#2532).
 	leftToPeer map[string]bool
+	// outcomes: in memory only, the outcome a path noted for an entry's current
+	// turn (NoteOutcome), read by journalTurnEnd callers that do not know it.
+	outcomes map[string]TurnOutcome
 }
 
 // TurnJournalPath is where a project's journal lives under the data dir.
@@ -290,6 +296,13 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 			en.CarriedIDs = append(en.CarriedIDs, old.CarriedIDs...)
 			j.clearActiveLocked(old.InteractiveKey, en.Supersedes)
 			delete(j.entries, en.Supersedes)
+			// The re-run takes the failed turn's place: that turn ends here.
+			o := outcomeSuperseded(OutcomeReasonFreshRerun)
+			if prev, noted := j.outcomes[en.Supersedes]; noted {
+				o.Detail = "was " + string(prev.Kind) + "/" + prev.Reason
+			}
+			delete(j.outcomes, en.Supersedes)
+			logTurnOutcome(*old, o, time.Now())
 		}
 	}
 	en.Supersedes = ""
@@ -357,6 +370,7 @@ func (j *TurnJournal) Mark(turnID string) (bool, error) {
 	}
 	en.Interrupted = true
 	en.InterruptedAt = time.Now()
+	delete(j.outcomes, turnID)
 	j.clearActiveLocked(en.InteractiveKey, turnID)
 	return true, j.saveLocked()
 }
@@ -371,6 +385,7 @@ func (j *TurnJournal) Delete(turnID string) error {
 	}
 	delete(j.entries, turnID)
 	delete(j.progressSaved, turnID)
+	delete(j.outcomes, turnID)
 	j.clearActiveLocked(en.InteractiveKey, turnID)
 	if en.BackgroundWork == "" && en.InteractiveKey != "" && j.lastEnded != nil {
 		j.lastEnded[en.InteractiveKey] = *en
@@ -636,6 +651,7 @@ func (e *Engine) journalTurnBegin(msg *Message, interactiveKey, workspaceDir str
 		AgentType:       e.agentTypeName(),
 		TimerJobID:      msg.timerJobID,
 		NoProgressCount: msg.resumeNoProgress,
+		Initiator:       messageInitiator(j, msg),
 	}
 	if session != nil {
 		en.AgentSessionID = session.GetAgentSessionID()
@@ -698,7 +714,20 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 	if old, ok := j.Get(q.resumedFrom); ok {
 		carried = old.messageIDs()
 	}
+	initiator := queuedInitiator(j, q)
 	if id := j.Active(interactiveKey); id != "" {
+		// The turn on this entry is over and the queued message takes it over:
+		// log the outgoing turn's outcome here, as its entry is not ended.
+		if en, ok := j.Get(id); ok {
+			o, noted := j.Outcome(id)
+			if !noted {
+				o = outcomeDone(OutcomeReasonChained)
+			}
+			logTurnOutcome(en, o, now)
+			j.mu.Lock()
+			delete(j.outcomes, id)
+			j.mu.Unlock()
+		}
 		ok, err := j.Update(id, func(en *TurnJournalEntry) {
 			en.LastUserMessage = withVoiceNote(q.content, q.fromVoice && !q.voiceMarked)
 			en.Authorization = q.authorization
@@ -713,6 +742,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 			en.NoProgressCount = q.resumeNoProgress
 			en.LastStep, en.LastText, en.ProgressAt = "", "", time.Time{}
 			en.Interrupted, en.InterruptedAt = false, time.Time{}
+			en.Initiator = initiator
 			journalAgentFields(en, as)
 		})
 		if err != nil {
@@ -744,6 +774,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 		AgentType:       e.agentTypeName(),
 		TimerJobID:      q.timerJobID,
 		NoProgressCount: q.resumeNoProgress,
+		Initiator:       initiator,
 	}
 	journalAgentFields(&en, as)
 	out, err := j.Begin(en)
@@ -755,8 +786,10 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 }
 
 // journalTurnEnd removes the entry of a turn that ended, or marks it
-// interrupted when the engine is stopping (the shutdown ended it).
-func (e *Engine) journalTurnEnd(turnID string) {
+// interrupted when the engine is stopping (the shutdown ended it). outcome is
+// how the turn ended; it is logged ("turn outcome") and changes nothing else:
+// a turn ended during shutdown is logged broken/shutdown whatever it says.
+func (e *Engine) journalTurnEnd(turnID string, outcome TurnOutcome) {
 	if turnID == "" {
 		return
 	}
@@ -764,8 +797,19 @@ func (e *Engine) journalTurnEnd(turnID string) {
 	if j == nil {
 		return
 	}
+	stopping := e.isStoppingForJournal()
+	if en, ok := j.Get(turnID); ok {
+		o := outcome
+		if stopping {
+			if o.Reason != OutcomeReasonShutdown {
+				o.Detail = "was " + string(o.Kind) + "/" + o.Reason
+			}
+			o.Kind, o.Reason, o.Recovery = TurnOutcomeBroken, OutcomeReasonShutdown, OutcomeRecoveryResumeOnStart
+		}
+		logTurnOutcome(en, o, time.Now())
+	}
 	var err error
-	if e.isStoppingForJournal() {
+	if stopping {
 		_, err = j.Mark(turnID)
 	} else {
 		err = j.Delete(turnID)

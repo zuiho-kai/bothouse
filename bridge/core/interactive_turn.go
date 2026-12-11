@@ -147,6 +147,9 @@ type interactiveTurn struct {
 	// #618 K1: entry begun for a chained queued message when no outer turn had
 	// one (e.g. after a local API turn, which is not journaled); ended on return.
 	chainedJournalID string
+	// outcome: how the turn now running in this loop ended, set by the path that
+	// ended it (nil: read from the state when the loop returns, resolveTurnOutcome).
+	outcome *TurnOutcome
 	// keepLeadHandoffForRetry is set when runTurnWithCapacityRetry re-sends
 	// this exact prompt; the successful retry then confirms the handoff.
 	keepLeadHandoffForRetry bool
@@ -240,4 +243,20 @@ func (turn *interactiveTurn) modelWait(zh bool, r APIRetryReporter) string {
 		retry = r.APIRetryAttempt()
 	}
 	return modelWaitText(zh, last, time.Since(since), retry)
+}
+
+// setOutcome records how the current turn of this loop ended; the first path
+// that ends it wins.
+func (t *interactiveTurn) setOutcome(o TurnOutcome) {
+	if t.outcome == nil {
+		t.outcome = &o
+	}
+}
+
+// outcomeOr is the outcome set for the current turn, or def.
+func (t *interactiveTurn) outcomeOr(def TurnOutcome) TurnOutcome {
+	if t.outcome != nil {
+		return *t.outcome
+	}
+	return def
 }

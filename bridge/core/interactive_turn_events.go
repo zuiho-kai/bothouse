@@ -107,6 +107,7 @@ func (e *Engine) initTurnOutput(turn *interactiveTurn) {
 			turn.state.eventsNeedResync = true
 			turn.state.mu.Unlock()
 			turn.input.finish(inputTurnResult{err: fmt.Errorf("preview segment delivery: %w", err)})
+			turn.setOutcome(outcomeBroken(OutcomeReasonDeliveryFailed).withDetail(err.Error()))
 			return false
 		}
 		return true
@@ -181,6 +182,7 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 			turn.input.finish(inputTurnResult{err: err})
 			slog.Error("failed to send prompt", "error", err, "session_key", turn.sessionKey)
 			turn.promptSendFailed = true
+			turn.setOutcome(outcomeBroken(OutcomeReasonSendFailed).withDetail(err.Error()))
 			turn.sp.discard()
 			if turn.stopTyping != nil {
 				turn.stopTyping()
@@ -199,6 +201,7 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		return event, turnFlowContinue
 	case <-turn.idleCh:
 		turn.input.finish(inputTurnResult{err: fmt.Errorf("agent session idle timeout")})
+		turn.setOutcome(outcomeBroken(OutcomeReasonIdleTimeout))
 		slog.Error("agent session idle timeout: no events for too long, killing session",
 			"session_key", turn.sessionKey, "timeout", e.eventIdleTimeout, "elapsed", time.Since(turn.turnStart))
 		turn.cp.Finalize(ProgressCardStateFailed)
@@ -213,6 +216,7 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		return event, turnFlowReturn
 	case <-turn.turnDeadlineCh:
 		turn.input.finish(inputTurnResult{err: fmt.Errorf("agent turn exceeded maximum time")})
+		turn.setOutcome(outcomeBroken(OutcomeReasonMaxTurnTime))
 		elapsed := time.Since(turn.turnStart)
 		slog.Warn("agent turn exceeded max_turn_time: sending stop signal, will force-kill if needed",
 			"session_key", turn.sessionKey, "max_turn_time", e.maxTurnTime, "elapsed", elapsed)
@@ -262,10 +266,12 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		e.cleanupInteractiveState(turn.sessionKey, turn.state)
 		return event, turnFlowReturn
 	case <-turn.changed:
+		turn.state.noteStopReason(OutcomeReasonAuthRevoked) // unless a stop that revoked it said why
 		turn.sp.discard()
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return event, turnFlowReturn
 	case <-e.ctx.Done():
+		turn.setOutcome(outcomeBroken(OutcomeReasonShutdown))
 		turn.state.mu.Lock()
 		turn.state.eventsNeedResync = true
 		turn.state.mu.Unlock()
@@ -312,6 +318,7 @@ func (e *Engine) handleTurnEvent(turn *interactiveTurn, event Event) turnFlow {
 
 	if turn.input != nil && event.SessionID != "" && event.SessionID != turn.input.expectedID {
 		turn.input.finish(inputTurnResult{err: fmt.Errorf("event belongs to a different agent session")})
+		turn.setOutcome(outcomeBroken(OutcomeReasonError).withDetail("event belongs to a different agent session"))
 		turn.state.mu.Lock()
 		turn.state.eventsNeedResync = true
 		turn.state.mu.Unlock()
@@ -474,6 +481,7 @@ func (e *Engine) onTurnSpeechText(turn *interactiveTurn, p Platform, rv richCard
 	if turn.input != nil && turn.input.appendSpeech != nil && event.SessionID == turn.input.expectedID {
 		if turn.agentSession.CurrentSessionID() != turn.input.expectedID {
 			turn.input.finish(inputTurnResult{err: fmt.Errorf("speech source binding changed")})
+			turn.setOutcome(outcomeBroken(OutcomeReasonError).withDetail("speech source binding changed"))
 			return turnFlowReturn
 		}
 		turn.input.appendSpeech(event.Content)
@@ -739,6 +747,7 @@ func (e *Engine) onTurnToolResult(turn *interactiveTurn, p Platform, rv richCard
 	if turn.input == nil {
 		if notice := e.freshOnImageBloatMidTurn(turn.replyAgent, turn.session); notice != "" {
 			turn.sessions.Save()
+			turn.setOutcome(outcomeBroken(OutcomeReasonImageBloat))
 			turn.cp.Finalize(ProgressCardStateFailed)
 			turn.sp.discard()
 			if !e.noticeKeptOut(p, turn.replyCtx, notice) {
@@ -1099,16 +1108,23 @@ func (e *Engine) onTurnResult(turn *interactiveTurn, p Platform, rv richCardView
 	}
 	r := &interactiveResult{event: event, p: p, hasRichCard: rv.has, richCardSupporter: rv.supporter, resolveRichCardMarkdown: rv.resolve, buildResolvedRichCard: rv.build}
 	if !e.settleTurnResult(turn, r) {
+		// settle re-runs the turn on a fresh session (or the bridge stops).
+		turn.setOutcome(outcomeBroken(OutcomeReasonSettleRetry).withRecovery(OutcomeRecoveryFreshSession))
 		return turnFlowReturn
 	}
 	e.composeTurnResult(turn, r)
 	if !e.deliverTurnResult(turn, r) {
+		turn.setOutcome(outcomeBroken(OutcomeReasonDeliveryFailed))
 		return turnFlowReturn
 	}
 	postTurnReplyToTaskThread(e, turn, r)
 	if !e.finishTurnResult(turn, r) {
+		// The context compaction run (an input turn whose send failed set
+		// its own outcome first).
+		turn.setOutcome(resultOutcome(event, time.Now()))
 		return turnFlowReturn
 	}
+	turn.setOutcome(resultOutcome(event, time.Now()))
 	switch e.chainQueuedTurn(turn) {
 	case turnFlowContinue:
 		return turnFlowContinue
@@ -1210,6 +1226,13 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// maomao fork: the user (/stop) or the gate (abort) cancelled this turn and was
 			// already told so; the agent's resulting error is expected — log only.
 			slog.Info("agent error after turn cancel suppressed", "session", turn.sessionKey, "error", errMsg)
+			turn.state.mu.Lock()
+			stopReason := turn.state.stopReason
+			turn.state.mu.Unlock()
+			if stopReason == "" {
+				stopReason = OutcomeReasonPersonStop
+			}
+			turn.setOutcome(outcomeForStop(stopReason).withDetail(errMsg))
 			// The idle watch follows the same rule: someone ended this turn on purpose, so
 			// its error is not the watched board item's failure. 2026-11-06 06:05:49 board
 			// #170 counted a gate abort ("要她停") as its third failure and was stopped.
@@ -1219,6 +1242,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// #618 K4 M2: the bridge is stopping and ended this turn; it is kept in
 			// the journal and resumed after the restart, so it is no failure.
 			slog.Info("agent error during shutdown suppressed", "session", turn.sessionKey, "error", errMsg)
+			turn.setOutcome(outcomeBroken(OutcomeReasonShutdown).withDetail(errMsg))
 		} else if retryCapacity {
 			// maomao fork: retried / cooled down by runTurnWithCapacityRetry, which tells the user.
 			// A queued message chained into this loop goes back to the queue head,
@@ -1234,6 +1258,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 			// times, the watch took all three (fails=3, reported=true) and asked the
 			// primary role to reassign work nobody had failed at.
 			turn.turnFailed = false
+			turn.setOutcome(brokenFromError(event, OutcomeReasonCapacityRetry, time.Now()).withRecovery(OutcomeRecoveryCapacityRetry))
 			turn.state.mu.Lock()
 			if turn.chainedQueued != nil {
 				turn.state.pendingMessages = append([]queuedMessage{*turn.chainedQueued}, turn.state.pendingMessages...)
@@ -1247,6 +1272,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 		} else if turn.input == nil && isPromptTooLongError(errMsg) {
 			// maomao fork: the caller of runTurnWithCapacityRetry re-runs it on a fresh
 			// session (retryFreshOnPromptTooLong), or reports the error if it cannot.
+			turn.setOutcome(brokenFromError(event, OutcomeReasonPromptTooLong, time.Now()).withRecovery(OutcomeRecoveryFreshSession))
 			turn.state.mu.Lock()
 			turn.state.promptTooLong, turn.state.promptTooLongQueued = errMsg, nil
 			if turn.chainedQueued != nil {
@@ -1257,10 +1283,16 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 		} else if turn.input == nil && e.takeResumeFirstError(turn.state, errMsg, turn.chainedQueued) {
 			// #618 K4 S1 (after capacity / prompt-too-long): re-run on a fresh session by the caller.
 			slog.Warn("resumed turn failed at once; re-running on a fresh session", "session", turn.sessionKey, "error", errMsg)
+			turn.setOutcome(brokenFromError(event, OutcomeReasonResumeError, time.Now()).withRecovery(OutcomeRecoveryFreshSession))
 		} else {
 			// #1514: the request of this turn stays unfinished in the agent context;
 			// the next user turn is told it is not its work (interrupted_turn.go).
 			turn.session.markInterrupted()
+			reason := OutcomeReasonError
+			if quotaExhausted {
+				reason = OutcomeReasonQuotaExhausted
+			}
+			turn.setOutcome(brokenFromError(event, reason, time.Now()))
 			detail := errMsg
 			if errors.Is(event.Error, ErrTaskAlreadyCompleted) {
 				detail = e.i18n.T(MsgTaskAlreadyCompleted)
@@ -1322,6 +1354,8 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	if turn.agentSession == nil || !turn.agentSession.Alive() {
 		turn.retireExitedProcess = true
 	}
+	// An error event without an error value: the turn still ended without its result.
+	turn.setOutcome(brokenFromError(event, OutcomeReasonError, time.Now()))
 	return turnFlowReturn
 }
 
@@ -1330,6 +1364,19 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 func (e *Engine) finishClosedTurn(turn *interactiveTurn) {
 	// Channel closed - process exited unexpectedly
 	slog.Warn("agent process exited", "session_key", turn.sessionKey)
+	turn.state.mu.Lock()
+	closedStopReason, closedCancelled := turn.state.stopReason, turn.state.turnCancelled
+	turn.state.mu.Unlock()
+	switch {
+	case e.isStoppingForJournal() || e.ctx.Err() != nil:
+		turn.setOutcome(outcomeBroken(OutcomeReasonShutdown))
+	case closedStopReason != "":
+		turn.setOutcome(outcomeForStop(closedStopReason))
+	case closedCancelled:
+		turn.setOutcome(outcomeForStop(OutcomeReasonPersonStop))
+	default:
+		turn.setOutcome(outcomeBroken(OutcomeReasonProcessExit))
+	}
 	// Cleanup marks the state stopped even for a crash. Settle the work
 	// before cleanup so that bookkeeping cannot disguise an unexpected exit
 	// as an intentional stop. Shutdown, user stops and scheduled turns keep

@@ -89,7 +89,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if why := workspaceTurnRefused(e, msg.SessionKey, turnTriggerOf(msg), msg.FromBot); why != "" {
 		msg.inputTurn.finish(inputTurnResult{err: fmt.Errorf("%s", why)})
 		settleWakeReturn(msg.wakeID, "", fmt.Errorf("%s", why))
-		e.journalTurnEnd(msg.resumedFrom) // #2532: a refused resume is over; left in the journal it came back at every restart
+		e.journalTurnEnd(msg.resumedFrom, outcomeStopped(OutcomeReasonResumeRefused).withDetail(why)) // #2532: a refused resume is over; left in the journal it came back at every restart
 		return
 	}
 
@@ -166,7 +166,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if msg.inputTurn == nil {
 		emitMessageEvent(e, msg)
 	}
-	defer e.journalTurnEnd(journalTurnID)
+	// The outcome is the one noted for the entry's last turn (its event loop, an
+	// early return below, or a drained queued turn on the same entry).
+	defer func() { e.journalTurnEnd(journalTurnID, e.turnOutcomeFor(journalTurnID)) }()
+	noteOutcome := func(o TurnOutcome) {
+		if j := e.turnJournalStore(); j != nil {
+			j.NoteOutcome(journalTurnID, o)
+		}
+	}
 
 	// Use the agent override when available (multi-workspace mode)
 	var agentOverride Agent
@@ -269,6 +276,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 			text += "：" + truncateRunes(startErr, 200)
 		}
 		e.reply(inputOutputPlatform(p, msg.inputTurn), msg.ReplyCtx, text)
+		noteOutcome(outcomeBroken(OutcomeReasonStartFailed).withDetail(startErr))
 		return
 	}
 	e.journalTurnAgent(journalTurnID, agentSession)      // #618 K1
@@ -360,9 +368,14 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// quotaCoolingForAt 只在截止值还在 now 之后时才返回非零值，
 		// 所以这里不需要「未知/已过期」的分支。
 		when, wait := quotaCoolingWhen(until), quotaCoolingWait(until, now)
+		cooling := outcomeBroken(OutcomeReasonQuotaCooling)
+		cooling.Class, cooling.RetryAt = "quota", until
+		noteOutcome(cooling)
 		// #1549 / #2868：被 @ 派活时不只回一句冷却：@ 回派活的人，说没送到并附人选（quota_reassign.go）。
 		if !e.quotaReassignMention(p, msg, until) {
 			e.send(p, msg.ReplyCtx, e.i18n.Tf(MsgQuotaCooling, when, wait))
+		} else {
+			noteOutcome(cooling.withRecovery(OutcomeRecoveryReassign))
 		}
 	} else if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && quotaProbeExhausted(e, state.quotaScope) &&
 		e.quotaReassignMention(p, msg, time.Time{}) {
@@ -371,8 +384,12 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		// work went nowhere. A teammate's call gets the same @ back to the caller; a person's call still
 		// starts the role, and so does the hourly cron trial: those are how recovery is found.
 		slog.Info("quota exhausted: a teammate's call was not started", "project", e.name, "session", msg.SessionKey)
+		exhausted := outcomeBroken(OutcomeReasonQuotaExhausted).withRecovery(OutcomeRecoveryReassign)
+		exhausted.Class = "quota"
+		noteOutcome(exhausted)
 	} else if capWait > 0 && msg.inputTurn == nil && !probeCapacity {
 		msg.capacityHeld = true
+		noteOutcome(capacityDeferredOutcome(interactiveKey, capWait))
 		e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, capWait, true)
 	} else {
 		if msg.FromBot && msg.Mentioned && msg.inputTurn == nil && msg.UserID != "" {
@@ -481,6 +498,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 				// cooling: a probe failed while a cooldown was already running, so
 				// the honest notice is "still cooling", not "3 tries failed".
 				msg.capacityHeld = true
+				noteOutcome(capacityDeferredOutcome(interactiveKey, wait))
 				e.deferForCapacity(p, origMsg, agent, sessions, interactiveKey, workspaceDir, wait, probeCapacity)
 			})
 		// Failed local turns can leave queued ordinary messages for the outer

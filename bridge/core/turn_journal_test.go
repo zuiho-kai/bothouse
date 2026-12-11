@@ -106,7 +106,7 @@ func TestTurnJournalEngineStoppingMarksInterrupted(t *testing.T) {
 	e.platformLifecycleMu.Lock()
 	e.stopping = true
 	e.platformLifecycleMu.Unlock()
-	e.journalTurnEnd(id)
+	e.journalTurnEnd(id, outcomeDone(OutcomeReasonResult))
 	re, _ := OpenTurnJournal(TurnJournalPath(e.dataDir, e.name))
 	got := re.List()
 	if len(got) != 1 || !got[0].Interrupted || got[0].Trigger != TurnTriggerCron {
