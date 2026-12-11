@@ -434,8 +434,10 @@ def give(argv):
         board.goal_step(gid, nid)
     if machine:
         got, msg = board.occupy(nid, machine, until, f"{name}{_team.name_of(to[2])}")
-        print(f"th: #{nid} 占用 {machine} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}。{msg}" if got
-              else f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
+        if got:
+            print(f"th: #{nid} 占用 {machine} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}。{msg}")
+        else:
+            print(f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
     print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
           + "。本轮到此结束，交回后系统叫你验收。")
