@@ -1,21 +1,85 @@
 [
-  {"id": "no-quota-dispatch-refused", "what": "队友没额度（冷却，或耗尽且拿不到恢复时间）时，@ 她、任务接口派给她、工作区认领给她都不启动她：当场告诉派活的人这句没送到，并给出空着且额度可用的人选或直接改给其中一人", "source": "#1549 2026-11-13, #2868 2026-12-11",
-   "tests": [
-    {"file": "core/quota_reassign_test.go", "func": "TestQuotaReassignMentionGoesToFreeTeammate"},
-    {"file": "core/quota_reassign_test.go", "func": "TestQuotaExhaustedNoDeadlineMentionHandedOnWithOptions"},
-    {"file": "core/quota_reassign_test.go", "func": "TestQuotaExhaustedNoDeadlineNobodyFreeSaysSo"},
-    {"file": "core/quota_reassign_test.go", "func": "TestQuotaExhaustedNoDeadlineTaskRelayMovesTarget"},
-    {"file": "core/team_workspace_cooling_test.go", "func": "TestWorkspaceClaimRefusedWhileProjectCooling"},
-    {"file": "contrib/lead/test_th.py", "func": "test_give_uses_the_fixed_executor_and_falls_back_when_it_is_cooling"},
-    {"file": "contrib/lead/test_th.py", "func": "test_again_keeps_the_worker_and_falls_back_when_it_is_cooling"}]},
-  {"id": "no-quota-visible-to-every-role", "what": "队友没额度时，每个角色（不只主角色，工作区也算）的上下文里看得到是谁、什么时候恢复或恢复时间拿不到；名单变了再发一次", "source": "#2868 2026-12-11",
-   "tests": [
-    {"file": "core/quota_reassign_test.go", "func": "TestTeamQuotaBlockEveryRoleAndAgainOnChange"},
-    {"file": "core/dispatch_availability_test.go", "func": "TestDispatchAvailabilityUnknownPublishedToTeam"}]},
-  {"id": "no-quota-held-work-moves", "what": "没额度的角色手上的活转给空着的队友，耗尽且拿不到恢复时间时也转", "source": "#1549 2026-11-13, #2868 2026-12-11",
-   "tests": [
-    {"file": "core/quota_reassign_test.go", "func": "TestQuotaExhaustedNoDeadlineHeldWorkGoesToTeammate"}]},
-  {"id": "no-quota-cron-held", "what": "额度耗尽且拿不到恢复时间时，定时任务不再每分钟启动这个角色，每小时只放一次试探", "source": "2026-12-03 412 次空跑",
-   "tests": [
-    {"file": "core/cron_quota_exhausted_test.go", "func": "TestCronSkippedWhileQuotaExhaustedWithoutDeadline"}]}
+  {
+    "id": "no-quota-dispatch-refused",
+    "what": "队友没额度（冷却，或耗尽且拿不到恢复时间）时，@ 她、任务接口派给她、工作区认领给她都不启动她：机器人 @ 她时程序在原频道 @ 回发 @ 的角色，说她没额度、原因、这句没送到并附空着且额度可用的人选，不自动改给别人；任务接口和工作区认领的报错带同一句",
+    "source": "#1549 2026-11-13, #2868 用户 2026-12-11 20:24「谁艾特他，脚本艾特回谁」",
+    "tests": [
+      {
+        "file": "core/quota_reassign_test.go",
+        "func": "TestQuotaDeadMentionAtsCallerBackWithOptions",
+        "sha": "5dce8ccf575d"
+      },
+      {
+        "file": "core/quota_reassign_test.go",
+        "func": "TestQuotaExhaustedNoDeadlineMentionAtsCallerBack",
+        "sha": "cc74a6f9285b"
+      },
+      {
+        "file": "core/quota_reassign_test.go",
+        "func": "TestQuotaExhaustedNoDeadlineNobodyFreeSaysSo",
+        "sha": "ca2ff9ed6f15"
+      },
+      {
+        "file": "core/quota_reassign_test.go",
+        "func": "TestQuotaExhaustedNoDeadlineTaskRelayMovesTarget",
+        "sha": "71464bad35d4"
+      },
+      {
+        "file": "core/team_workspace_cooling_test.go",
+        "func": "TestWorkspaceClaimRefusedWhileProjectCooling",
+        "sha": "737e4e7257a5"
+      },
+      {
+        "file": "contrib/lead/test_th.py",
+        "func": "test_give_uses_the_fixed_executor_and_falls_back_when_it_is_cooling",
+        "sha": "c3327f0b4f56"
+      },
+      {
+        "file": "contrib/lead/test_th.py",
+        "func": "test_again_keeps_the_worker_and_falls_back_when_it_is_cooling",
+        "sha": "2413a1502ad6"
+      }
+    ]
+  },
+  {
+    "id": "no-quota-visible-to-every-role",
+    "what": "队友没额度时，每个角色（不只主角色，工作区也算）的上下文里看得到是谁、什么时候恢复或恢复时间拿不到；名单变了再发一次",
+    "source": "#2868 2026-12-11",
+    "tests": [
+      {
+        "file": "core/quota_reassign_test.go",
+        "func": "TestTeamQuotaBlockEveryRoleAndAgainOnChange",
+        "sha": "2844cdf4045a"
+      },
+      {
+        "file": "core/dispatch_availability_test.go",
+        "func": "TestDispatchAvailabilityUnknownPublishedToTeam",
+        "sha": "fb23266c030f"
+      }
+    ]
+  },
+  {
+    "id": "no-quota-held-work-moves",
+    "what": "没额度的角色手上的活转给空着的队友，耗尽且拿不到恢复时间时也转",
+    "source": "#1549 2026-11-13, #2868 2026-12-11",
+    "tests": [
+      {
+        "file": "core/quota_reassign_test.go",
+        "func": "TestQuotaExhaustedNoDeadlineHeldWorkGoesToTeammate",
+        "sha": "f6697437133c"
+      }
+    ]
+  },
+  {
+    "id": "no-quota-cron-held",
+    "what": "额度耗尽且拿不到恢复时间时，定时任务不再每分钟启动这个角色，每小时只放一次试探",
+    "source": "2026-12-03 412 次空跑",
+    "tests": [
+      {
+        "file": "core/cron_quota_exhausted_test.go",
+        "func": "TestCronSkippedWhileQuotaExhaustedWithoutDeadline",
+        "sha": "09f352318f73"
+      }
+    ]
+  }
 ]

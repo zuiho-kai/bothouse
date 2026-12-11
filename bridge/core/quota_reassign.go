@@ -1,8 +1,6 @@
 package core
 
 import (
-	"crypto/sha256"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -12,6 +10,8 @@ import (
 // 来源：用户 2026-11-13 10:03「如果你指定的那个角色没额度了，可以换别人，而不用你在这傻等」。
 // 起因：主角色在频道 @ 彩虹猫派活，彩虹猫只回「本角色额度冷却至…」，活就停在那里。
 // 两条派活路都走这里：频道 @（engine.go 冷却分支）和任务接口派活（RelayManager.Send）。
+// #2868（用户 2026-12-11 20:24）：频道 @ 这条不再自动换人，改成 @ 回派活的人并附人选
+// （quotaReassignMention）；任务接口照旧换人。
 // 挑人复用 quotaCandidate：同频道绑定、空着、不在冷却；派活的人自己不算。
 
 // quotaReassignPick returns a free, non-cooling teammate bound in session's chat other than e
@@ -134,58 +134,34 @@ func (e *Engine) quotaReassignNone(who string, until, earliest time.Time) string
 	return e.i18n.Tf(MsgQuotaReassignBusy, who, e.quotaDeadState(until))
 }
 
-// quotaReassignMention handles a message that calls this role while it has no quota (an @ from the
-// lead or another bot; until is zero when the provider gave no reset time). Instead of only
-// answering 「本角色额度冷却至…」, it hands the message to a free teammate, says in the channel
-// that the message did not reach this role, who took it and who else is free, and never wakes
-// this role. It reports whether the channel line was sent (the caller then sends nothing else).
+// quotaReassignMention handles a message that calls this role while it has no quota (an @ from
+// another bot, a hand-off or a scheduled turn; until is zero when the provider gave no reset
+// time). The role is not started. The channel gets one line that @s the caller back: this role
+// has no quota, why, the message did not reach it, and who is free with quota. Nothing is handed
+// to another teammate: the caller, woken by the @, dispatches again.
+// 用户 2026-12-11 20:24「死了应该脚本直接艾特回你就行了，谁艾特他，脚本艾特回谁」。
+// Before #2868 this handed the message to a free teammate itself (#1549); on 2026-12-11 10:08
+// that moved one piece of work twice in a row to roles that had no quota either.
+// It reports whether the channel line was sent (the caller then sends nothing else).
 func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time) bool {
 	if msg == nil || !msg.Mentioned || strings.TrimSpace(msg.Content) == "" {
 		return false
 	}
 	session := teamChatKey(msg.SessionKey)
-	if e.isTeamWorkspaceChat(session) {
-		// A workspace's task is its owner's (team_workspace_owner.go): a call there is not work to
-		// hand on (#2094: 橘's cooling handed 彩虹猫's quoted @ to 龙娘 as work).
-		slog.Info("quota reassign: a call in a workspace is not handed on", "from", e.name, "session", session)
-		e.send(p, msg.ReplyCtx, e.quotaDeadNotice(until, session))
-		return true
-	}
-	target, earliest := e.quotaReassignPick(session, msg.Content)
-	who := e.DisplayName()
-	if target == nil {
-		e.send(p, msg.ReplyCtx, e.quotaReassignNone(who, until, earliest))
-		return true
-	}
-	from := strings.TrimSpace(msg.UserName)
-	if from == "" {
-		from = msg.UserID
-	}
-	prompt := target.i18n.Tf(MsgQuotaReassignPrompt, from, who, target.quotaDeadState(until), msg.Content)
-	id := msg.MessageID
-	if id == "" {
-		id = fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(e.name+"\x00"+session+"\x00"+id)))
-	silent := true
-	job := &TimerJob{ID: "quota-reassign-" + sum[:20], Project: target.name, SessionKey: session,
-		ScheduledAt: time.Now(), CreatedAt: time.Now(), Prompt: prompt,
-		Description: "quota reassign from " + e.name, Silent: &silent, Handoff: true}
-	var err error
-	if scheduler := target.timerScheduler; scheduler != nil {
-		if scheduler.Store().Get(job.ID) != nil {
-			return true // the same message was already handed over
+	line := e.quotaDeadNotice(until, session)
+	if e.quotaReassignOptions(session) == "" {
+		// Nobody to name: keep the earliest known teammate deadline in the line.
+		if target, earliest := e.quotaReassignPick(session, msg.Content); target == nil {
+			line = e.quotaReassignNone(e.DisplayName(), until, earliest)
 		}
-		err = scheduler.AddJob(job)
-	} else {
-		err = target.ExecuteTimerJob(job)
 	}
-	if err != nil {
-		slog.Warn("quota reassign: wake failed; falling back to the cooling reply", "from", e.name, "to", target.name, "error", err)
-		return false
+	if msg.FromBot && p != nil {
+		if m := watchMention(p.Name(), msg.UserID); m != "" {
+			line = m + " " + line + e.i18n.T(MsgQuotaDeadYours)
+		}
 	}
-	e.send(p, msg.ReplyCtx, e.quotaReassignedLine(until, target, session))
-	slog.Info("quota reassign: mention handed to teammate", "from", e.name, "to", target.name, "session", session, "message", msg.MessageID)
+	e.send(p, msg.ReplyCtx, line)
+	slog.Info("quota dead: call not started, caller told", "project", e.name, "caller", msg.UserID, "session", session, "message", msg.MessageID)
 	return true
 }
 

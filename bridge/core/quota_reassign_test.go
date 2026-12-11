@@ -70,28 +70,28 @@ func quotaReassignMention(t *testing.T, e *Engine, p *exitTestPlatform, content 
 	return strings.Join(p.sentTo("rc"), "\n")
 }
 
-func TestQuotaReassignMentionGoesToFreeTeammate(t *testing.T) {
+// #2868 用户 2026-12-11 20:24「死了应该脚本直接艾特回你就行了，谁艾特他，脚本艾特回谁」。
+func TestQuotaDeadMentionAtsCallerBackWithOptions(t *testing.T) {
 	engines, agents, platforms, _ := quotaReassignFixture(t)
 	until := time.Now().Add(47 * time.Hour).Truncate(time.Second)
 	quotaReassignCool(engines["caihongmao"], until)
 
 	sent := quotaReassignMention(t, engines["caihongmao"], platforms["caihongmao"], "帮看一下 CowAgent 这个项目")
 	t.Logf("频道里彩虹猫这一条：%s", sent)
-	if strings.Contains(sent, "本角色额度冷却至") || !strings.Contains(sent, "这件改给") || !strings.Contains(sent, quotaCoolingWhen(until)) {
+	for _, want := range []string{"<@lead-bot> 彩虹猫 没额度", quotaCoolingWhen(until), "这句没送到她", "额度可用的：", "鲸鱼娘", "龙娘", "请重新派"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("channel line lacks %q: %q", want, sent)
+		}
+	}
+	if strings.Contains(sent, "本角色额度冷却至") || strings.Contains(sent, "改给") {
 		t.Fatalf("channel line = %q", sent)
 	}
-	prompt := inputPrompt(t, agents["jingyu"])
-	t.Logf("鲸鱼娘收到：%s", prompt)
-	if !strings.Contains(prompt, "CowAgent") || !strings.Contains(prompt, "额度冷却到") {
-		t.Fatalf("teammate prompt = %q", prompt)
-	}
-	inputDone(agents["jingyu"], "接了")
-	select {
-	case <-agents["caihongmao"].requested:
-		t.Fatal("cooling role was woken")
-	case <-agents["orange"].requested:
-		t.Fatal("lead got its own work back")
-	default:
+	for _, name := range []string{"caihongmao", "longniang", "jingyu", "orange"} {
+		select {
+		case <-agents[name].requested:
+			t.Fatalf("%s was started: the caller dispatches again, the bridge hands nothing on", name)
+		default:
+		}
 	}
 }
 
@@ -152,7 +152,7 @@ func TestQuotaReassignTaskRelayMovesTarget(t *testing.T) {
 // #1592 2026-11-13 22:39：彩虹猫冷却，鲸鱼娘空着，桥却回「能换的队友都在冷却」——鲸鱼娘名下挂着
 // 11-08 的主频道待办 #1243，挑人时被当成忙。用户「他冷却你要感知到，然后他换的，你这换个屁」。
 func TestQuotaReassignStaleBoardTodoDoesNotBlock(t *testing.T) {
-	engines, agents, platforms, _ := quotaReassignFixture(t)
+	engines, _, platforms, _ := quotaReassignFixture(t)
 	until := time.Now().Add(34 * time.Hour).Truncate(time.Second)
 	quotaReassignCool(engines["caihongmao"], until)
 	quotaReassignCool(engines["longniang"], until)
@@ -163,13 +163,9 @@ func TestQuotaReassignStaleBoardTodoDoesNotBlock(t *testing.T) {
 
 	sent := quotaReassignMention(t, engines["caihongmao"], platforms["caihongmao"], "帮查 B 站 AI 视频 UP 主的做片流程")
 	t.Logf("频道里彩虹猫这一条：%s", sent)
-	if !strings.Contains(sent, "这件改给 鲸鱼娘") {
+	if !strings.Contains(sent, "额度可用的：鲸鱼娘") {
 		t.Fatalf("channel line = %q", sent)
 	}
-	if prompt := inputPrompt(t, agents["jingyu"]); !strings.Contains(prompt, "UP 主") {
-		t.Fatalf("teammate prompt = %q", prompt)
-	}
-	inputDone(agents["jingyu"], "接了")
 }
 
 // Only 彩虹猫 cools and the others are busy: the line says they are busy, not 「都在冷却」 with
@@ -201,7 +197,7 @@ func quotaReassignExhaust(e *Engine) {
 	e.quotaUpdates.Wait()
 }
 
-func TestQuotaExhaustedNoDeadlineMentionHandedOnWithOptions(t *testing.T) {
+func TestQuotaExhaustedNoDeadlineMentionAtsCallerBack(t *testing.T) {
 	engines, agents, platforms, _ := quotaReassignFixture(t)
 	quotaReassignExhaust(engines["caihongmao"])
 	if !engines["caihongmao"].quotaCoolingFor(engines["caihongmao"].admissionQuotaScope(engines["caihongmao"].agent, "discord:chat")).IsZero() {
@@ -210,20 +206,17 @@ func TestQuotaExhaustedNoDeadlineMentionHandedOnWithOptions(t *testing.T) {
 
 	sent := quotaReassignMention(t, engines["caihongmao"], platforms["caihongmao"], "帮看一下 CowAgent 这个项目")
 	t.Logf("频道里彩虹猫这一条：%s", sent)
-	for _, want := range []string{"彩虹猫 没额度", "恢复时间拿不到", "这句没送到她", "这件改给 鲸鱼娘", "额度可用的：龙娘"} {
+	for _, want := range []string{"<@lead-bot> 彩虹猫 没额度", "恢复时间拿不到", "这句没送到她", "额度可用的：", "鲸鱼娘", "龙娘", "请重新派"} {
 		if !strings.Contains(sent, want) {
 			t.Fatalf("channel line lacks %q: %q", want, sent)
 		}
 	}
-	prompt := inputPrompt(t, agents["jingyu"])
-	if !strings.Contains(prompt, "CowAgent") || !strings.Contains(prompt, "恢复时间拿不到") {
-		t.Fatalf("teammate prompt = %q", prompt)
-	}
-	inputDone(agents["jingyu"], "接了")
-	select {
-	case <-agents["caihongmao"].requested:
-		t.Fatal("exhausted role was started by a teammate's call")
-	default:
+	for _, name := range []string{"caihongmao", "longniang", "jingyu", "orange"} {
+		select {
+		case <-agents[name].requested:
+			t.Fatalf("%s was started by a call to a role with no quota", name)
+		default:
+		}
 	}
 }
 
@@ -233,7 +226,7 @@ func TestQuotaExhaustedNoDeadlineNobodyFreeSaysSo(t *testing.T) {
 		quotaReassignExhaust(engines[name])
 	}
 	sent := quotaReassignMention(t, engines["caihongmao"], platforms["caihongmao"], "帮看一下")
-	if !strings.Contains(sent, "这句没送到她") || !strings.Contains(sent, "没换成人") {
+	if !strings.Contains(sent, "<@lead-bot> ") || !strings.Contains(sent, "这句没送到她") || !strings.Contains(sent, "没换成人") || !strings.Contains(sent, "请重新派") {
 		t.Fatalf("channel line = %q", sent)
 	}
 	select {

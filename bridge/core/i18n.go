@@ -754,7 +754,7 @@ const (
 	MsgQuotaReassigned       MsgKey = "quota_reassigned"
 	MsgQuotaReassignNone     MsgKey = "quota_reassign_none"
 	MsgQuotaReassignBusy     MsgKey = "quota_reassign_busy"
-	MsgQuotaReassignPrompt   MsgKey = "quota_reassign_prompt"
+	MsgQuotaDeadYours        MsgKey = "quota_dead_yours"
 	MsgQuotaReassignOthers   MsgKey = "quota_reassign_others"
 	MsgQuotaDeadOptions      MsgKey = "quota_dead_options"
 	MsgQuotaDeadUntil        MsgKey = "quota_dead_until"
@@ -904,12 +904,12 @@ var messages = map[MsgKey]map[Language]string{
 		LangJapanese:           "%s は利用枠がありません（%s）。このメッセージは届いておらず、引き継げるメンバーを確認できなかったため、引き継いでいません。",
 		LangSpanish:            "%s no tiene cuota (%s): el mensaje no le llegó y no hay otro miembro con disponibilidad confirmada, así que no se reasignó.",
 	},
-	MsgQuotaReassignPrompt: {
-		LangEnglish:            "%s assigned this to %s, who has no quota (%s), so it is yours now. Do it as if it had been sent to you, and report in this channel.\nOriginal message:\n%s",
-		LangChinese:            "%s 把这件派给了 %s，她没额度（%s），现在改由你接手。当作派给你的活来做，结果交回本频道。\n原消息：\n%s",
-		LangTraditionalChinese: "%s 把這件派給了 %s，她沒額度（%s），現在改由你接手。當作派給你的活來做，結果交回本頻道。\n原訊息：\n%s",
-		LangJapanese:           "%s が %s に依頼しましたが、利用枠がないため（%s）、あなたが引き継ぎます。自分への依頼として対応し、このチャンネルに報告してください。\n元のメッセージ：\n%s",
-		LangSpanish:            "%s asignó esto a %s, que no tiene cuota (%s); ahora es tuyo. Hazlo como si te lo hubieran enviado e informa en este canal.\nMensaje original:\n%s",
+	MsgQuotaDeadYours: {
+		LangEnglish:            " The work is still yours: dispatch it again.",
+		LangChinese:            "这件还在你手上，请重新派。",
+		LangTraditionalChinese: "這件還在你手上，請重新派。",
+		LangJapanese:           "この件はまだあなたの担当です。改めて依頼してください。",
+		LangSpanish:            " El trabajo sigue siendo tuyo: asígnalo de nuevo.",
 	},
 	MsgQuotaCooling: {
 		LangEnglish:            "This role is cooling down until %s, about %s from now.",
