@@ -3897,16 +3897,15 @@ name = "jingyu"
 	}
 }
 
-// #3155: the technical reply footer ([ctx: ~N%] · model · effort · quota) is
-// opt-in — a fresh config shows plain replies, and the switch brings it back.
-func TestEffectiveDisplayReplyFooterDefaultsOff(t *testing.T) {
-	tru := true
+// The reply footer (model · usage · context %) is on unless display.reply_footer = false.
+func TestEffectiveDisplayReplyFooterDefaultsOn(t *testing.T) {
+	off := false
 	_, _, _, _, _, _, footer, _ := EffectiveDisplay(&Config{}, &ProjectConfig{})
-	if footer {
-		t.Fatal("an empty config must not append the reply footer")
-	}
-	_, _, _, _, _, _, footer, _ = EffectiveDisplay(&Config{Display: DisplayConfig{ReplyFooter: &tru}}, &ProjectConfig{})
 	if !footer {
-		t.Fatal("display.reply_footer = true must bring the footer back")
+		t.Fatal("an empty config must append the reply footer")
+	}
+	_, _, _, _, _, _, footer, _ = EffectiveDisplay(&Config{Display: DisplayConfig{ReplyFooter: &off}}, &ProjectConfig{})
+	if footer {
+		t.Fatal("display.reply_footer = false must hide the reply footer")
 	}
 }
