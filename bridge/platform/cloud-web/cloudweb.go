@@ -788,6 +788,9 @@ func (p *Platform) Send(ctx context.Context, replyCtx any, content string) error
 	return p.Reply(ctx, replyCtx, content)
 }
 
+// InlineButtonsAvailable reports whether the connected client declared buttons.
+func (p *Platform) InlineButtonsAvailable(any) bool { return p.hasCap(capButtons) }
+
 func (p *Platform) SendWithButtons(ctx context.Context, replyCtx any, content string, buttons [][]core.ButtonOption) error {
 	rc, err := parseReplyCtx(replyCtx)
 	if err != nil {

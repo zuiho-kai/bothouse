@@ -424,6 +424,15 @@ type InlineButtonSender interface {
 	SendWithButtons(ctx context.Context, replyCtx any, content string, buttons [][]ButtonOption) error
 }
 
+// InlineButtonAvailability is an optional interface for InlineButtonSender
+// platforms whose buttons depend on the connected client (bridge adapters,
+// cloud_web): SendWithButtons there degrades to plain text when the client
+// did not declare buttons. Platforms that do not implement it always render
+// the buttons they are given.
+type InlineButtonAvailability interface {
+	InlineButtonsAvailable(replyCtx any) bool
+}
+
 // CardSender is an optional interface for platforms that support sending
 // structured rich cards (e.g. Feishu Interactive Card). Platforms that do not
 // implement this interface will receive a plain-text fallback via Card.RenderText().

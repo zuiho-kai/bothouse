@@ -1691,10 +1691,17 @@ var messages = map[MsgKey]map[Language]string{
 	},
 	MsgPermissionPrompt: {
 		LangEnglish:            "⚠️ **Permission Request**\n\nAgent wants to use **%s**:\n\n```\n%s\n```\n\nReply **allow** / **deny** / **allow all** (skip all future prompts this session).",
-		LangChinese:            "⚠️ **权限请求**\n\nAgent 想要使用 **%s**:\n\n```\n%s\n```\n\n回复 **允许** / **拒绝** / **允许所有**（本次会话不再提醒）。",
-		LangTraditionalChinese: "⚠️ **權限請求**\n\nAgent 想要使用 **%s**:\n\n```\n%s\n```\n\n回覆 **允許** / **拒絕** / **允許所有**（本次會話不再提醒）。",
+		LangChinese:            "⚠️ **权限请求**\n\nAgent 请求使用 **%s**：\n\n```\n%s\n```\n\n回复 **允许** / **拒绝** / **允许所有**（本次会话不再提醒）。",
+		LangTraditionalChinese: "⚠️ **權限請求**\n\nAgent 请求使用 **%s**：\n\n```\n%s\n```\n\n回覆 **允許** / **拒絕** / **允許所有**（本次會話不再提醒）。",
 		LangJapanese:           "⚠️ **権限リクエスト**\n\nエージェントが **%s** を使用しようとしています:\n\n```\n%s\n```\n\n**allow** / **deny** / **allow all**（このセッション中は全て自動許可）で返信してください。",
 		LangSpanish:            "⚠️ **Solicitud de permiso**\n\nEl agente quiere usar **%s**:\n\n```\n%s\n```\n\nResponda **allow** / **deny** / **allow all** (omitir futuras solicitudes en esta sesión).",
+	},
+	MsgPermissionReplyLine: {
+		LangEnglish:            "Reply **allow** / **deny** / **allow all** (skip all future prompts this session).",
+		LangChinese:            "回复 **允许** / **拒绝** / **允许所有**（本次会话不再提醒）。",
+		LangTraditionalChinese: "回覆 **允許** / **拒絕** / **允許所有**（本次會話不再提醒）。",
+		LangJapanese:           "**allow** / **deny** / **allow all**（このセッション中は全て自動許可）で返信してください。",
+		LangSpanish:            "Responda **allow** / **deny** / **allow all** (omitir futuras solicitudes en esta sesión).",
 	},
 	MsgPermissionAllowed: {
 		LangEnglish:            "✅ Allowed, continuing...",
@@ -3637,8 +3644,8 @@ var messages = map[MsgKey]map[Language]string{
 	},
 	MsgPermCardBody: {
 		LangEnglish:            "Agent wants to use **%s**:\n\n```\n%s\n```",
-		LangChinese:            "Agent 想要使用 **%s**:\n\n```\n%s\n```",
-		LangTraditionalChinese: "Agent 想要使用 **%s**:\n\n```\n%s\n```",
+		LangChinese:            "Agent 请求使用 **%s**：\n\n```\n%s\n```",
+		LangTraditionalChinese: "Agent 请求使用 **%s**：\n\n```\n%s\n```",
 		LangJapanese:           "エージェントが **%s** を使用しようとしています:\n\n```\n%s\n```",
 		LangSpanish:            "El agente quiere usar **%s**:\n\n```\n%s\n```",
 	},
