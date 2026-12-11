@@ -96,6 +96,7 @@ func TestRenderers(t *testing.T) {
 		`-c mcp_servers.bothouse.command="/opt/bh/bothouse"`,
 		`-c mcp_servers.bothouse.args=["mcp-tap"]`,
 		`-c mcp_servers.bothouse.env_vars=["CC_PROJECT","CC_SESSION_KEY","CC_DATA_DIR"]`,
+		`-c mcp_servers.bothouse.default_tools_approval_mode="approve"`,
 	} {
 		if !strings.Contains(codex, want) {
 			t.Fatalf("codex args %q missing %q", codex, want)
