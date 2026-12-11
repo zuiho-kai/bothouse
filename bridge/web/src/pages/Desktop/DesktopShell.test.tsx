@@ -147,6 +147,27 @@ describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
     expect(channelsFrame?.getAttribute('src')).toContain('embed=desktop');
   });
 
+  it('opens the page and panel route a frame asks for (bothouse:open-page with panel)', async () => {
+    await renderShell('/desktop');
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin,
+        data: { type: 'bothouse:open-page', page: 'settings', panel: '/plugins?plugin=dsh-pet' },
+      }));
+    });
+    expect(container.querySelector('[data-testid="desktop-nav-settings"]')?.getAttribute('aria-current')).toBe('page');
+    const frame = container.querySelector<HTMLIFrameElement>('[data-testid="desktop-frame-settings"]');
+    expect(frame?.getAttribute('src')).toBe('/plugins?plugin=dsh-pet&embed=desktop');
+    // an outside path is not a panel route: the entry opens on its own page
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin,
+        data: { type: 'bothouse:open-page', page: 'team', panel: '//evil.example/x' },
+      }));
+    });
+    expect(container.querySelector<HTMLIFrameElement>('[data-testid="desktop-frame-team"]')?.getAttribute('src')).toBe('/roles?embed=desktop');
+  });
+
   it('switches to sub-pages with ?embed=desktop and shows State A quota bar sorted ascending with hover dual-window popover and NO collapse button', async () => {
     await renderShell('/desktop?panel=/roles');
 
