@@ -49,7 +49,7 @@ func scriptedClient(t *testing.T, script ...youtubeResponse) (*Client, *[]time.D
 		}
 		switch step.path {
 		case "/videos":
-			if query.Get("id") != "test-video" || query.Get("part") != "liveStreamingDetails" {
+			if query.Get("id") != "test-video" || query.Get("part") != "snippet,liveStreamingDetails" || !strings.Contains(query.Get("fields"), "liveBroadcastContent") {
 				t.Errorf("video lookup query = %v", query)
 			}
 		case "/liveChat/messages":

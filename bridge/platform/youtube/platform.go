@@ -14,6 +14,7 @@ var channelID = regexp.MustCompile(`^UC[A-Za-z0-9_-]{22}$`)
 
 func init() {
 	core.RegisterPlatform("youtube", newPlatform)
+	core.RegisterYouTubeSetupCheck(checkSetup)
 }
 
 func newPlatform(opts map[string]any) (core.Platform, error) {

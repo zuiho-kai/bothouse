@@ -24,32 +24,36 @@ import (
 
 // moduleOrder is the order `module list` shows; "dsh" is not a config.toml platform but a plugin
 // installed into DSH (core/setup_dsh_platform.go).
-var moduleOrder = []string{"qq", "discord", "feishu", "dsh", "cloud_web"}
+var moduleOrder = []string{"qq", "discord", "feishu", "dsh", "cloud_web", "youtube"}
 
 var moduleLabels = map[string]string{
-	"qq": "QQ", "discord": "Discord", "feishu": "飞书 / Lark", "dsh": "DSH", "cloud_web": "自建平台",
+	"qq": "QQ", "discord": "Discord", "feishu": "飞书 / Lark", "dsh": "DSH", "cloud_web": "自建平台", "youtube": "YouTube Live",
 }
 
 // moduleFlags are what `module add` takes; each platform reads its own.
 type moduleFlags struct {
-	wsURL     string
-	token     string
-	allowFrom string
-	guild     string
-	channel   string
-	appID     string
-	appSecret string
-	url       string
-	name      string
-	lang      string
-	dryRun    bool
+	wsURL        string
+	token        string
+	allowFrom    string
+	guild        string
+	channel      string
+	appID        string
+	appSecret    string
+	url          string
+	name         string
+	lang         string
+	project      string
+	broadcast    string
+	apiKeySecret string
+	dryRun       bool
 }
 
 // given: at least one platform parameter (or --dry-run) was typed, so `module add` is a request
 // to configure the platform, not to turn a disabled one back on.
 func (f moduleFlags) given() bool {
 	return f.wsURL != "" || f.token != "" || f.allowFrom != "" || f.guild != "" || f.channel != "" ||
-		f.appID != "" || f.appSecret != "" || f.url != "" || f.name != "" || f.dryRun
+		f.appID != "" || f.appSecret != "" || f.url != "" || f.name != "" ||
+		f.project != "" || f.broadcast != "" || f.apiKeySecret != "" || f.dryRun
 }
 
 func printModuleUsage() {
@@ -63,13 +67,15 @@ Platforms are optional modules: only the ones in config.toml start.
   disable <platform>    Stop a platform; its settings stay in config.toml (add turns it back on).
                         Takes no parameters and no --dry-run: it only marks the section disabled
 
-Platforms: qq, discord, feishu, dsh, cloud_web (自建平台).
+Platforms: qq, discord, feishu, dsh, cloud_web (自建平台), youtube.
 
 Parameters of add (non-interactive: missing ones are printed as JSON, nothing is written, exit code 1):
   qq        --ws-url <ws://…> --token <token> --allow-from <QQ numbers|*>
   discord   --token <bot token> --guild <server ID> [--channel <channel ID>] [--allow-from <user IDs>]
   feishu    --app-id <app ID> --app-secret <app secret>
   cloud_web --url <address> --token <bot token> [--name <display name>]
+  youtube   --project <existing role> --broadcast <YouTube URL or ID> [--allow-from <@handles, channel IDs, or all>]
+            [--api-key-secret <name from bothouse secret ask>]; otherwise uses the saved key or YOUTUBE_API_KEY.
   dsh       install or enable the DSH plugin in profile web; --lang and --dry-run are supported
   All of them: [--lang <zh|en|ja|…>] [--dry-run] (writes nothing). The result is the same JSON
   as ` + "`bothouse setup apply`" + `.
@@ -90,13 +96,16 @@ func runModule(args []string) {
 	var f moduleFlags
 	fs.StringVar(&f.wsURL, "ws-url", "", "qq: NapCat / OneBot forward WebSocket (default "+core.QQDefaultWSURL+")")
 	fs.StringVar(&f.token, "token", "", "qq, discord, cloud_web: access / bot token")
-	fs.StringVar(&f.allowFrom, "allow-from", "", "qq: QQ numbers that may give orders (* = anyone); discord: Discord user IDs")
+	fs.StringVar(&f.allowFrom, "allow-from", "", "qq: QQ numbers that may give orders (* = anyone); discord: Discord user IDs; youtube: @handles, channel IDs, or all")
 	fs.StringVar(&f.guild, "guild", "", "discord: server ID")
 	fs.StringVar(&f.channel, "channel", "", "discord: default chat channel ID")
 	fs.StringVar(&f.appID, "app-id", "", "feishu: app ID (from `bothouse feishu setup`)")
 	fs.StringVar(&f.appSecret, "app-secret", "", "feishu: app secret (from `bothouse feishu setup`)")
 	fs.StringVar(&f.url, "url", "", "cloud_web: platform address (default: the hub this wizard started)")
 	fs.StringVar(&f.name, "name", "", "cloud_web: the bot's display name on the platform")
+	fs.StringVar(&f.project, "project", "", "existing role project name")
+	fs.StringVar(&f.broadcast, "broadcast", "", "youtube: livestream URL or video ID")
+	fs.StringVar(&f.apiKeySecret, "api-key-secret", "", "youtube: name of a key saved with bothouse secret ask")
 	fs.StringVar(&f.lang, "lang", "", "reply language of the bots (zh|en|ja|…; default: system locale)")
 	fs.BoolVar(&f.dryRun, "dry-run", false, "validate and print the plan without writing")
 	_ = fs.Parse(args[1:])
@@ -267,6 +276,12 @@ func moduleAddRequest(mod string, f moduleFlags, dataDir string) (core.WizardReq
 		}
 	}
 	switch mod {
+	case "youtube":
+		need(f.broadcast, "youtube.broadcast", "--broadcast", "YouTube livestream link or video ID")
+		need(f.project, "roles[0].reuse_project", "--project", "existing role to connect to this broadcast")
+		req.AppendOnly = false
+		req.YouTube = &core.WizardYouTube{Broadcast: f.broadcast, APIKeySecret: f.apiKeySecret, AllowFrom: f.allowFrom}
+		req.Roles = []core.WizardRole{{ReuseProject: f.project}}
 	case "qq":
 		// ws_url has a default and the NapCat token may be unset; allow_from has none: an empty
 		// one would let anyone in a group command this computer (core/setup_qq.go).
