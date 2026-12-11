@@ -78,6 +78,28 @@ describe('access levels (#2841)', () => {
     expect(screen.getAllByText(zh.fenceHalf).length).toBeGreaterThan(0)
   })
 
+  it('with a channel pick, tag and dialog describe the pick, and members freer than it are named (#2841)', async () => {
+    const ds = { id: 'ds', name: 'Deep', mode: 'yolo', level: 'full' as const, source: 'default' as const, switchable: false }
+    const picked = { ...switchable, access: { level: 'full' as const, choice: 'ask' as const, fence: 'half' as const, members: [switchable.access!.members[0]!, ds] } }
+    render(<FolderTag folders={picked} t={t} onOpen={() => {}} />)
+    const tag = screen.getByRole('button')
+    expect(tag.textContent).toBe('proj+2需批准' + zh.fenceTagHalf + zh.accessExcept)
+    expect(tag.getAttribute('title')).toContain('Deep: 完全访问')
+    cleanup()
+    const a = { ...actions(), setRoomAccess: vi.fn() }
+    await act(async () => { render(<FolderDialog roomId={3} folders={picked} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    expect(screen.getByRole('radio', { name: '需批准' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getAllByText(zh.accessAskHint).length).toBe(1)
+    expect(screen.queryByText(zh.accessFullHint)).toBeNull()
+    expect(screen.getAllByText(zh.fenceHalf).length).toBeGreaterThan(0)
+  })
+
+  it('without a channel pick the tag keeps showing the freest member and no exception mark', () => {
+    const none = { ...switchable, access: { ...switchable.access!, level: 'full' as const, choice: null, fence: undefined } }
+    render(<FolderTag folders={none} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).toBe('proj+2完全访问')
+  })
+
   it('the dialog switches the channel with a four-segment control and shows the fence', async () => {
     const a = { ...actions(), setRoomAccess: vi.fn(async () => ({ ...switchable, access: { ...switchable.access!, level: 'edit' as const, choice: 'edit' as const } })) }
     const onSaved = vi.fn()

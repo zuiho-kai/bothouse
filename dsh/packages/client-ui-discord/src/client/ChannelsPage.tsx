@@ -1639,7 +1639,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const folderRoom = state.rooms.find(r => r.id === state.roomId)
   const folderChat = folderRoom?.dm_member != null ? undefined : folderRoom?.parent_id ?? folderRoom?.id
   const folderChatRoom = state.rooms.find(r => r.id === folderChat)
-  const folderKey = `${folderChat ?? ''}|${folderChatRoom?.workspace_path ?? ''}|${(folderChatRoom?.extra_paths ?? []).join('\n')}|${String(folderChatRoom?.folder_set)}`
+  const folderKey = `${folderChat ?? ''}|${folderChatRoom?.workspace_path ?? ''}|${(folderChatRoom?.extra_paths ?? []).join('\n')}|${String(folderChatRoom?.folder_set)}|${folderChatRoom?.access_rev ?? 0}`
   const [folders, setFolders] = useState<{ readonly id: number; readonly data: RoomFolders }>()
   const [folderDialog, setFolderDialog] = useState<{ readonly id: number; readonly asking: boolean }>()
   const askFolderNext = useRef(false)

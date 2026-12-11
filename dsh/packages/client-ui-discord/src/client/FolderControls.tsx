@@ -7,7 +7,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
-import type { AccessChoice, AccessFence, AccessLevel, ChannelActions, FolderListing, RecentFolder, RoomFolders } from './channel-source.ts'
+import type { AccessChoice, AccessFence, AccessLevel, ChannelActions, MemberAccess, FolderListing, RecentFolder, RoomFolders } from './channel-source.ts'
 import { ServiceError } from './channel-source.ts'
 import type { NS } from './locales.ts'
 import base from './ChannelsPage.module.css'
@@ -40,6 +40,26 @@ export function AccessSegments({ value, label, disabled, onPick, t }: { value: A
   </div>
 }
 
+const LEVEL_FREEDOM: Readonly<Record<AccessLevel, number>> = { readonly: 0, ask: 1, edit: 2, unknown: 3, full: 4 }
+const FENCE_STRENGTH: readonly AccessFence[] = ['off', 'remind', 'half', 'full']
+
+/**
+ * What the channel as a whole runs at. With a channel-wide pick that is the pick, its fence is the weakest one among the
+ * members it governs (those the bridge can switch), and members already freer than the pick are listed as exceptions.
+ * Without a pick it is the freest member's level and the service's weakest fence, as before.
+ */
+export function channelAccess(access: NonNullable<RoomFolders['access']>): { level: AccessLevel; fence: AccessFence | undefined; exceptions: readonly MemberAccess[] } {
+  const choice = access.choice ?? undefined
+  if (choice === undefined) return { level: access.level, fence: access.fence, exceptions: [] }
+  const governed = access.members.filter(member => member.switchable === true && member.level !== 'full')
+  const fences = governed.flatMap(member => (member.fence === undefined ? [] : [FENCE_STRENGTH.indexOf(member.fence)]))
+  return {
+    level: choice,
+    fence: choice === 'full' || fences.length === 0 ? undefined : FENCE_STRENGTH[Math.min(...fences)],
+    exceptions: access.members.filter(member => LEVEL_FREEDOM[member.level] > LEVEL_FREEDOM[choice]),
+  }
+}
+
 /** The level the dialog shows as picked: the channel's pick, else the one level every member has. */
 export function shownChoice(access: NonNullable<RoomFolders['access']>): AccessChoice | undefined {
   if (access.choice) return access.choice
@@ -65,16 +85,21 @@ function FolderIcon() {
 
 /** The header tag: the channel's folder and its members' access, one button that opens the dialog. */
 export function FolderTag({ folders, t, onOpen }: { folders: RoomFolders; t: T; onOpen: () => void }) {
-  const level = folders.access?.level
-  const fence = folders.folder_set && level !== undefined && level !== 'full' ? folders.access?.fence : undefined
+  const shown = folders.access === undefined ? undefined : channelAccess(folders.access)
+  const level = shown?.level
+  const fence = folders.folder_set && level !== undefined && level !== 'full' ? shown?.fence : undefined
   const extras = folders.extra_paths.length
+  const except = shown?.exceptions ?? []
   const title = folders.folder_set ? t('folderTagTitle', { path: [folders.workspace_path, ...folders.extra_paths].join('\n') }) : t('folderNoneTitle')
-  return <button type="button" className={css.tag} data-unset={!folders.folder_set || undefined} title={level === undefined ? title : `${title}\n${t(ACCESS_HINT[level])}${folders.folder_set ? `\n${fenceText(level, folders.access?.fence, t) ?? ''}` : ''}`} onClick={onOpen}>
+  const fullTitle = level === undefined ? title : [title, t(ACCESS_HINT[level]), folders.folder_set ? fenceText(level, shown?.fence, t) : undefined,
+    ...(except.length > 0 ? [t('accessExceptTitle'), ...except.map(member => `${member.name}: ${t(ACCESS_LABEL[member.level])}`)] : [])].filter(line => line !== undefined && line !== '').join('\n')
+  return <button type="button" className={css.tag} data-unset={!folders.folder_set || undefined} title={fullTitle} onClick={onOpen}>
     <FolderIcon />
     <span className={css.tagName}>{folders.folder_set ? folderName(folders.workspace_path) : t('folderChoose')}</span>
     {folders.folder_set && extras > 0 && <span className={css.tagMore}>{t('folderExtras', { count: extras })}</span>}
     {level !== undefined && <span className={css.tagAccess} data-level={level}>{t(ACCESS_LABEL[level])}</span>}
     {fence !== undefined && fence !== 'off' && <span className={css.tagFence} data-fence={fence}>{t(FENCE_SHORT[fence])}</span>}
+    {except.length > 0 && <span className={css.tagMore} data-except="true">{t('accessExcept')}</span>}
   </button>
 }
 
@@ -216,9 +241,9 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
               && <AccessSegments value={shownChoice(access)} disabled={busy} label={t('accessGroupLabel')} t={t} onPick={level => {
                 void run(() => actions.setRoomAccess!(roomId, { level })).then(result => { if (result !== undefined) onSaved(result) })
               }} />}
-            <div className={css.access} data-level={access.level}>
-              <span>{t(ACCESS_HINT[access.level])}</span>
-              {folders.folder_set && fenceText(access.level, access.fence, t) !== undefined && <span className={css.hint}>{fenceText(access.level, access.fence, t)}</span>}
+            <div className={css.access} data-level={channelAccess(access).level}>
+              <span>{t(ACCESS_HINT[channelAccess(access).level])}</span>
+              {folders.folder_set && fenceText(channelAccess(access).level, channelAccess(access).fence, t) !== undefined && <span className={css.hint}>{fenceText(channelAccess(access).level, channelAccess(access).fence, t)}</span>}
               {access.members.length > 0 && <ul className={css.members}>
                 {access.members.map(member => <li key={member.id} title={member.switchable === false ? t('accessFixed') : undefined}>
                   <span>{member.name}</span>
