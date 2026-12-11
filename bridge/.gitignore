@@ -2,6 +2,7 @@
 # Binary outputs
 # ============================================================================
 /cc-connect
+/bothouse
 cc-connect.bak-*
 *.exe
 *.exe~
