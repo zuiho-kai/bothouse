@@ -844,9 +844,10 @@ type ProjectConfig struct {
 	MentionHumanGate *bool `toml:"mention_human_gate,omitempty"`
 	// Source: #797. Nonpositive values follow the existing one-hour stuck threshold.
 	TeamReviewAfterSeconds int `toml:"team_review_after_seconds,omitempty"`
-	// TeamWorkspaces lets the primary role create and hand off to workspaces on supported channels,
-	// including cloud_web gateways that advertise team_workspace. The first `bothouse workspace new`
-	// creates 「工作区1」 (core/team_workspace.go). Default on for the lead (user 2026-10-24 00:50
+	// TeamWorkspaces (lead only, on supported platforms) enables `bothouse workspace new` to create
+	// or adopt 「工作区1」 and add 「工作区n+1」 (core/team_workspace.go). Existing channels were
+	// previously backfilled at startup. Workspaces are now created on request, per the user follow-up
+	// 「先不用，干活了再建」. Default on for the lead (user 2026-10-24 00:50
 	// 「默认给我们频道建立工作区1」). Set team_workspaces = false to opt out. Ignored on non-lead projects.
 	TeamWorkspaces *bool `toml:"team_workspaces,omitempty"`
 	// MemberWorkspaces (#1355): every real person who joins gets a personal directory and may authorize

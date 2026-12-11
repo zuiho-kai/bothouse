@@ -990,8 +990,10 @@ func (e *Engine) teamLeadChats() []string {
 	return out
 }
 
-// isTeamLeadChat also recognizes a parent with recorded workspaces after its channel folder
-// has been reaped. A new parent must have a loaded lead session.
+// isTeamLeadChat assumes the caller has checked platform support. Without recorded workspaces,
+// a channel-folder chat is recognized while its lead session is loaded. The lead's active turn
+// keeps it loaded, and it can be reaped once idle. Recorded workspaces identify the parent
+// even after the channel-folder session is reaped.
 func (e *Engine) isTeamLeadChat(chat string) bool {
 	return len(e.TeamWorkspacesOf(chat)) > 0 || slices.Contains(e.teamLeadChats(), chat)
 }
