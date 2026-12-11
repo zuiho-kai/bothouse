@@ -3,7 +3,7 @@
 
 各子命令的用法只写在下面的 USAGE 表里：不带参数跑 th 打印的总用法、各子命令参数不对时报的那一行，都从它取。
 
-任务文件要有两节标题：用户原话、验收标准（几级标题都行）。里面写的参照路径要是盘上存在的完整路径（_refs.py），
+任务文件要有三节标题：用户原话、验收标准、停止条件（几级标题都行；停止条件只查新派的活，th again 续旧活不查，#2880）。里面写的参照路径要是盘上存在的完整路径（_refs.py），
 不然不派；一件活换了工作区，上一棒留下的文件和最后几步由程序附进任务文件（_prev_leg.py）。别的不查：交回的成品在不在盘上、PR 检查绿没绿由桥在交回时核
 （core/team_report_precheck.go），其余交给主角色验收那一次（core/team_thin.go）。
 """
@@ -26,6 +26,15 @@ import _prev_leg  # noqa: E402  换工作区时附上一棒留下的文件和最
 
 QUOTE = _source.QUOTE_SEC  # 任务文件里用户原话那一节的节名
 NEED = (QUOTE, "验收标准")
+STOP = "停止条件"  # th give 新派的活必须有这一节（#2880）；续做、返工的旧任务文件不查，不然板上停着的旧活都续不了
+STOP_HINT = (f"加一节「## {STOP}」，写这件活什么时候停：最多做多久或试几次、试完还不行怎么办（交回已做的？问谁？）、"
+             "做完要不要接下一步（不接就写「交回即可」）。")
+
+# 补话熔断（#2880）：同一件活 th again + th say 合计第 FUSE_AT 次起，程序回一段提醒给补话的人，每次记一行日志。
+# 12-11 那张卡 66 分钟补话 12 次一题没跑：补话满 3 次多半是目标没说清，再补一句不如改目标或问用户。
+# 第一周只提醒不拦（日志每行 blocked=false），看误报再收紧；收紧那步再接「交强模型判一次」，这里不调模型。
+FUSE_AT = 3
+FUSE_LOG = "nudge-fuse.jsonl"  # 在任务板目录（BOARD_DIR）里，和 board.jsonl 放一起
 BUSY_ERRS = ("is still running there", "belongs to another chat channel")
 COOLING_ERR = "cooling down after quota exhaustion"  # 桥 ErrTeamWorkspaceCooling 的原文
 ENDING_WAIT = 60  # 秒：这件活自己的上一轮还在收尾，等它结束再认领（#2486）
@@ -41,8 +50,9 @@ WATCH_PARK_WHY = "watch: no progress"  # 桥 core/team_watch.go watchParkWhy：�
 
 # 子命令 → （一行用法，说明）。说明只进总用法；说明里的第二行起是总用法里缩进的补充行。
 USAGE = {
-    "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--short <活名>] [--tier 普通|难] [--model <id>] "<一句话任务>"',
-             "主角色派活\n聊天频道里的原话和讨论自动附在任务文件末尾；不写 --goal：本频道只有一个开着的长程目标就自动挂上，"
+    "give": ('th give --notes <任务文件> [--goal <目标编号|none>] [--short <活名>] [--tier 普通|难] [--model <id>] [--hold <机器>@<几点必关>] "<一句话任务>"',
+             "主角色派活\n任务文件要有「停止条件」一节，没有不收；--hold：这件活要开计费机器，登记占用到几点必关，别的活占着同一台就拒（board occupy）；"
+             "聊天频道里的原话和讨论自动附在任务文件末尾；不写 --goal：本频道只有一个开着的长程目标就自动挂上，"
              "无关的活写 --goal none，有几个目标要写编号；--tier：接活角色配了多档模型时必写，普通走干活档、难走难活档（被打回或看门判没进展后重派自动升到难活档）；"
              "--model 手动指定工作区做这件活用的模型，以它为准"),
     "goal": ('th goal [--short <名>] "<用户原话>"', "上一条长程目标，回编号"),
@@ -308,6 +318,58 @@ def pick_goal(goal, chat):
     return (live[0]["id"], True) if live else (0, False)
 
 
+def parse_hold(hold):
+    """--hold 「机器@几点必关」→（机器，epoch）；写错就不派。"""
+    machine, _, when = str(hold).rpartition("@")
+    until = board.parse_until(when)
+    if not machine.strip() or until is None:
+        die(f"--hold 写成「机器@几点必关」，比如 --hold A3@23:30 或 --hold A3@12-12 02:00，收到的是「{hold}」")
+    if until <= time.time():
+        die(f"--hold 的必关时刻 {when} 已经过了")
+    return machine.strip(), until
+
+
+def occupied_or_die(text, machine="", skip=None):
+    """一物一主（#2880）：要占的机器、或任务文件里点了名的机器，已经有别的活占着（没到必关时刻）就不派，说谁占着、到几点。"""
+    hits = board.occupy_clash(machine, text, skip)
+    if hits:
+        names = "、".join(dict.fromkeys(str(o["machine"]) for _, o in hits))
+        die("计费机器已经有主，不派第二件：\n" + "\n".join("  " + board.occupy_line(i, o) for i, o in hits)
+            + f"\n要动它：把话交给占着的那件（th say / th again），或等它关机（board occupy <编号> --off）、到点再派。"
+            + f"\n只读、不开不关这台机器：在任务文件里写一行「不占 {names}」再派。")
+
+
+def fuse(nid, cmd, words, user):
+    """补话熔断（#2880）：记一行，这件活 th again + th say 合计满 FUSE_AT 次起回一段提醒（第一周只提醒不拦）。出错只提一句，不拦补话。"""
+    try:
+        log = board.DIR / FUSE_LOG
+        n = 1
+        if log.exists():
+            n += sum(1 for l in log.read_text(encoding="utf-8").splitlines() if f'"id": {nid},' in l)
+        trip = n >= FUSE_AT
+        it = board.item_by_id(nid) or {}
+        path = str(it.get("where") or "")
+        said = section(Path(path).read_text(encoding="utf-8"), QUOTE) if os.path.isfile(path) else ""
+        prev = []
+        if trip and log.exists():
+            prev = [json.loads(l) for l in log.read_text(encoding="utf-8").splitlines() if f'"id": {nid},' in l]
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "id": nid, "cmd": cmd, "n": n, "user": user,
+               "by": _team.project(), "words": words[:300], "trip": trip, "blocked": False}
+        board.DIR.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        if not trip:
+            return
+        quote = re.sub(r"\s+", " ", said)[:300] or "（任务文件里没有用户原话一节）"
+        before = "\n".join(f"  第 {r['n']} 次（{r['cmd']}）：{r['words'][:80]}" for r in prev[-4:])
+        print(f"th: 补话熔断提醒（第一周只提醒、不拦）：这是 #{nid} 第 {n} 次补话（th again 和 th say 合计）。\n"
+              f"用户原话：{quote}\n前几次补的：\n{before}\n  这一次（{cmd}）：{words[:80]}\n"
+              f"补到第 {FUSE_AT} 次多半是目标没说清，别再加一句：二选一——改目标（改任务文件的目标、验收标准、停止条件，再 th again），"
+              f"或者把卡点写成大白话问用户（th ask）。这次触发已记进 {log}（事后核误报）。")
+    except Exception as e:  # noqa: BLE001
+        print(f"th: 补话计数没记上（{type(e).__name__}: {e}），照常补话", file=sys.stderr)
+
+
 def give(argv):
     path, argv = opt(argv, "--notes")
     model, argv = opt(argv, "--model")
@@ -317,10 +379,15 @@ def give(argv):
     if tier is not None and tier not in TIERS:
         die(f"--tier 后面写 普通 或 难，收到的是「{tier}」")
     tier = TIERS.get(tier)
+    hold, argv = opt(argv, "--hold")
     if not path or len(argv) != 1 or not argv[0].strip():
         bad_args("give")
     task, path = argv[0].strip(), str(Path(path).expanduser().resolve())
     raw_task = read_task(path)
+    if not section(raw_task, STOP):
+        die(f"任务文件 {path} 缺「{STOP}」一节，不收。{STOP_HINT}")
+    machine, until = parse_hold(hold) if hold else ("", None)
+    occupied_or_die(raw_task, machine)
     refs_or_die(path, raw_task)
     # 2026-12-11 #2764（12-10 反思 a 类 #7）：含数字阈值验收线且设了禁区时，打印非阻断可行性核对提醒（不拦派活，守 [R-raw]）
     acc_m = re.search(r"(?ms)^##\s*验收标准\s*\n(.*?)(?=^##\s|\Z)", raw_task)
@@ -341,6 +408,13 @@ def give(argv):
             + "\n是同一处：用 th say / th again 把要补的话交给那件，或等它交回再派。"
             + "\n确实不同：在任务文件里写一行「和 #<编号> 不重：<理由>」再交。")
     attach_source(path, chat)
+    if machine:
+        secs = int(until - time.time())
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"\n\n## 占用（程序附）\n这件活占着 {machine}，{time.strftime('%m-%d %H:%M', time.localtime(until))} 必关，"
+                     f"别的活这期间派不进来（th 拦）。"
+                     + board.OCCUPY_RUN.format(secs=secs, run_secs=max(60, secs - board.OCCUPY_STOP_GRACE))
+                     + "。机器关了跑 board occupy <编号> --off 撤占用。\n")
     text = Path(path).read_text(encoding="utf-8")
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task), assigner=asked_by_bot())
     it = {"id": nid, "what": task, "where": path, "goal_id": gid}
@@ -358,6 +432,10 @@ def give(argv):
         raise
     if gid:
         board.goal_step(gid, nid)
+    if machine:
+        got, msg = board.occupy(nid, machine, until, f"{name}{_team.name_of(to[2])}")
+        print(f"th: #{nid} 占用 {machine} 到 {time.strftime('%m-%d %H:%M', time.localtime(until))}。{msg}" if got
+              else f"th: #{nid} 已派出，但占用没登上（{msg}），要占就 board occupy {nid} {machine} <几点>", file=sys.stderr)
     print(f"th: #{nid} 已交给{name}" + (f"，模型 {model}" if model else f"，{TIER_NAME[to[6]]} {to[4]}" if to[6] else "")
           + (f"，已挂到本频道的长程目标 #{gid}（无关的活重派时写 --goal none）" if auto_goal else "")
           + "。本轮到此结束，交回后系统叫你验收。")
@@ -620,6 +698,7 @@ def redo(nid, head, why, user=False, model=None):
     chat, has_file = board.owner_chat(it) or here_chat(), os.path.isfile(path)
     if has_file:
         refs_or_die(path, Path(path).read_text(encoding="utf-8") + "\n\n## 这次带的话\n" + why)
+        occupied_or_die(Path(path).read_text(encoding="utf-8") + "\n" + why, skip=nid)
     up = "" if model else tier_up_why(it)
     to = take(it, chat, model, "hard" if up else None)
     key, name = to[:2]
@@ -677,6 +756,7 @@ def again(argv):
         bad_args("again")
     name = redo(int(argv[0]), "接着做", argv[1].strip(), user, model)
     print(f"th: #{argv[0]} 已重新交给{name}。本轮到此结束。")
+    fuse(int(argv[0]), "again", argv[1].strip(), user)
 
 
 def say(argv):
@@ -708,6 +788,7 @@ def say(argv):
     if r.returncode != 0:
         die(f"#{nid} 没送到工作区：{_bridge.why(r)}")
     print(f"th: 已把这句话补给 #{nid} 的工作区。")
+    fuse(nid, "say", words, user)
 
 
 def ask_user(nid, chat, text):

@@ -4,7 +4,7 @@ import datetime, json, subprocess, sys, tempfile, unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TASK = "## 用户原话\n把列表接口改成分页\n\n## 验收标准\n1. curl 返回 page 字段\n"
+TASK = "## 用户原话\n把列表接口改成分页\n\n## 验收标准\n1. curl 返回 page 字段\n\n## 停止条件\n交回即可\n"
 
 
 class ThTest(unittest.TestCase):
@@ -633,7 +633,7 @@ class ThTest(unittest.TestCase):
 
     def test_give_warns_numeric_threshold_with_forbidden_zone_and_back_blocks_unnumbered_self_hold(self):
         p = self.root / "t2662.md"
-        p.write_text("## 用户原话\n压低延迟\n\n## 验收标准\n1. 白等 <= 0.3s\n\n禁区：不碰 9931 排序服务\n", encoding="utf-8")
+        p.write_text("## 用户原话\n压低延迟\n\n## 验收标准\n1. 白等 <= 0.3s\n\n禁区：不碰 9931 排序服务\n\n## 停止条件\n交回即可\n", encoding="utf-8")
         r = self.th("give", "--notes", str(p), "压低延迟")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("数字验收线", r.stderr)
@@ -651,7 +651,7 @@ class ThTest(unittest.TestCase):
 
     # —— #2845：参照路径、上一棒留下的 ——
     REFS = ("## 用户原话\n先抢救一下\n\n## 验收标准\n参照 scripts/chrome_user_driver.py:434、:570、:1160 和 "
-            "notes/2823-client-timing/README.md，底分支待工作区查。\n")
+            "notes/2823-client-timing/README.md，底分支待工作区查。\n\n## 停止条件\n交回即可\n")
 
     def test_give_refuses_reference_paths_nobody_can_find(self):
         """12-11 #2836 那份任务单的写法：参照没写根目录，点名每一条，不上板不认领。"""
@@ -674,11 +674,11 @@ class ThTest(unittest.TestCase):
                 f"仓库 {repo} 。参照 scripts/driver.py:12、:40 的做法。",          # 相对路径在文件里写的目录下找得到
                 "这句没说照谁做，scripts/nope.py 不查。用户说「参照 a/b.py」也不查。")):
             p = self.root / f"ok{n}.md"
-            p.write_text(f"## 用户原话\n改一下 {n}\n\n## 验收标准\n{body}\n", encoding="utf-8")
+            p.write_text(f"## 用户原话\n改一下 {n}\n\n## 验收标准\n{body}\n\n## 停止条件\n交回即可\n", encoding="utf-8")
             r = self.th("give", "--notes", str(p), ("列表接口改分页", "登录页换配色", "导出报表加水印", "清理过期缓存")[n])
             self.assertEqual(r.returncode, 0, body + r.stderr)
         p = self.root / "gone.md"
-        p.write_text(f"## 用户原话\n改\n\n## 验收标准\n参照 {repo}/scripts/gone.py\n", encoding="utf-8")
+        p.write_text(f"## 用户原话\n改\n\n## 验收标准\n参照 {repo}/scripts/gone.py\n\n## 停止条件\n交回即可\n", encoding="utf-8")
         r = self.th("give", "--notes", str(p), "升级依赖版本")
         self.assertEqual(r.returncode, 3)
         self.assertIn("盘上不存在", r.stderr)
@@ -757,6 +757,117 @@ class ThTest(unittest.TestCase):
         r = self.th("again", str(nid), "接着做")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("上一棒", p.read_text(encoding="utf-8"))
+
+    # —— #2880：停止条件、补话熔断、计费机器一物一主 ——
+    def test_give_refuses_a_task_file_without_a_stop_section_and_says_how_to_write_it(self):
+        p = self.root / "t.md"
+        p.write_text("## 用户原话\n改分页\n\n## 验收标准\n1. curl 返回 page\n", encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "改分页")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("停止条件", r.stderr)
+        self.assertIn("交回即可", r.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.bridge_calls(), [])
+        p.write_text(p.read_text(encoding="utf-8") + "\n## 停止条件\n做一小时没合就交回已做的\n", encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "改分页").returncode, 0)
+
+    def test_again_on_an_old_task_file_without_a_stop_section_is_not_refused(self):
+        p = self.root / "old.md"
+        p.write_text("## 用户原话\n改分页\n\n## 验收标准\n1. curl\n", encoding="utf-8")
+        nid = self.board_row(p)
+        r = self.th("again", str(nid), "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def board_row(self, p, **extra):
+        f = self.root / "board" / "board.jsonl"
+        rows = self.board()
+        nid = max([0] + [x["id"] for x in rows]) + 1
+        rows.append({"id": nid, "what": "旧活", "where": str(p), "status": "暂停", "who": "-", "chat": "test:100",
+                     "dispatcher": "lead-proj", "paused": "12-11 20:00", "pause_why": "等用户", **extra})
+        f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+        return nid
+
+    def board_cmd(self, *args):
+        return subprocess.run([sys.executable, "-I", str(HERE.parent / "gate" / "board.py"), *args],
+                              capture_output=True, text=True, env=self.env, cwd=self.root, timeout=30)
+
+    def fuse_log(self):
+        f = self.root / "board" / "nudge-fuse.jsonl"
+        return [json.loads(l) for l in f.read_text(encoding="utf-8").splitlines()] if f.exists() else []
+
+    def test_the_third_nudge_on_one_task_reminds_the_sender_with_the_users_words_and_logs_it(self):
+        p, r = self.give_one()
+        nid = self.board()[0]["id"]
+        r1 = self.th("say", str(nid), "先别开机")
+        r2 = self.th("say", str(nid), "等守护撤了再开")
+        for r in (r1, r2):
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("熔断", r.stdout + r.stderr)
+        r3 = self.th("say", str(nid), "确认撤了没")
+        self.assertEqual(r3.returncode, 0, r3.stderr)  # 第一周只提醒，不拦
+        self.assertIn(f"#{nid} 第 3 次补话", r3.stdout)
+        self.assertIn("把列表接口改成分页", r3.stdout)  # 用户原话
+        self.assertIn("等守护撤了再开", r3.stdout)
+        self.assertIn("改目标", r3.stdout)
+        timers = [c for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]]
+        self.assertIn("确认撤了没", timers[-1]["argv"][timers[-1]["argv"].index("--prompt") + 1])  # 照样送到
+        log = self.fuse_log()
+        self.assertEqual([x["n"] for x in log], [1, 2, 3])
+        self.assertEqual([x["trip"] for x in log], [False, False, True])
+        self.assertFalse(any(x["blocked"] for x in log))
+
+    def test_again_counts_with_say(self):
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        nid = self.board_row(p)
+        f = self.root / "board" / "board.jsonl"
+        for k, words in enumerate(("补一", "补二", "补三")):
+            rows = self.board()
+            rows[0].update(paused="12-11 20:00", pause_why="等用户")
+            rows[0].pop("ws", None)
+            f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+            r = self.th("again", str(nid), words)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("第 3 次补话", r.stdout)
+        self.assertEqual([x["cmd"] for x in self.fuse_log()], ["again"] * 3)
+
+    def test_a_machine_with_an_owner_refuses_a_second_task_until_it_is_released(self):
+        p = self.root / "a.md"
+        p.write_text(TASK.replace("把列表接口改成分页", "A3 上跑一轮出图"), encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "--hold", "A3@23:59", "A3 上跑一轮出图")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first = self.board()[0]
+        self.assertEqual(first["occupy"]["machine"], "A3")
+        self.assertIn("perl", r.stdout)  # 开机命令自带到点必关的写法
+        self.assertIn("## 占用（程序附）", p.read_text(encoding="utf-8"))
+        lst = self.board_cmd("list")
+        self.assertIn("占用 A3", lst.stdout, lst.stderr)
+        before = len(self.bridge_calls())
+        q = self.root / "b.md"
+        q.write_text(TASK.replace("把列表接口改成分页", "a3 开机测速度"), encoding="utf-8")
+        for args in (("--hold", "A3@23:30", "换一种量法"), ("A3 再开机测一次",)):
+            r = self.th("give", "--notes", str(q), *args)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn(f"#{first['id']} 占着 A3", r.stderr)
+            self.assertIn("23:59 必关", r.stderr)
+        self.assertEqual(len(self.board()), 1)
+        self.assertEqual(len(self.bridge_calls()), before)
+        q.write_text(q.read_text(encoding="utf-8") + "\n不占 A3：只读它的日志\n", encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(q), "A3 读日志").returncode, 0)
+        # 机器关了撤占用，第二件就能占
+        r = self.board_cmd("occupy", str(first["id"]), "--off")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        q2 = self.root / "c.md"
+        q2.write_text(TASK.replace("把列表接口改成分页", "换上新卡跑一轮"), encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(q2), "--hold", "A3@23:30", "换上新卡跑一轮").returncode, 0)
+
+    def test_hold_with_a_bad_time_is_refused(self):
+        p = self.root / "a.md"
+        p.write_text(TASK, encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "--hold", "A3", "跑")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("机器@几点必关", r.stderr)
+        self.assertEqual(self.board(), [])
 
 if __name__ == "__main__":
     unittest.main()
