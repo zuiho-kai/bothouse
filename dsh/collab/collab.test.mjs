@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { Store, publicMessage, MAX_TEXT } from './store.mjs';
 import { Hub } from './hub.mjs';
-import { CloudWebGateway, CAPABILITIES, progressCard, PROGRESS_PREFIX, roomKey } from './cloudweb.mjs';
+import { CloudWebGateway, CAPABILITIES, mentionsMember, progressCard, PROGRESS_PREFIX, roomKey } from './cloudweb.mjs';
 import { resolveConfig } from './plugin.mjs';
 import { LeadState } from './lead-state.mjs';
 import { Roster } from './roster.mjs';
@@ -763,6 +763,7 @@ test('external member: wrong credential, the shared token and a removed member a
   assert.equal(second.closed.code, 4002);
   assert.equal(hub.members.has(member.id), false);
   assert.equal(dial(rotated.credential), undefined);
+  assert.equal(connect(gw, `bot=${member.id}&name=Replacement`).of('register_ack')[0].ok, false);
 
   assert.throws(() => roster.createExternal({ name: 'NoRoom', rooms: [] }), /exactly one/);
   assert.throws(() => roster.createExternal({ name: 'TwoRooms', rooms: [1, 2] }), /exactly one/);
@@ -1053,18 +1054,68 @@ test('hub: a draft is shown but never fanned out; commit writes the full text an
   again.store.close();
 });
 
-test('#3237 cloud-web uses current member names for live senders and reply metadata', async () => {
-  const hub = makeHub();
-  const gateway = new CloudWebGateway(hub, { token: 't', logger: quiet });
+test('#3237 a new member cannot take a transient historical author ID after restart', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'collab-history-author-')), 'collab.sqlite3');
+  const store = new Store(path);
+  const { hub, gw } = externalSetup(store);
+  store.ensureRoom(1, 'general');
+  const bot = connect(gw, 'bot=writer&name=Original');
+  assert.equal(bot.of('register_ack')[0].ok, true);
+  bot.frame({ type: 'reply', reply_ctx: 'room-1', content: 'Written by Original' });
+  const [original] = store.page(1);
+  assert.equal(original.author, 'writer');
+  assert.equal(store.member(original.author), undefined, 'the socket-only member has no roster row');
+  await tick();
+  gw.closeAll();
+  hub.store.close();
+
+  const restarted = externalSetup(new Store(path));
   try {
+    assert.equal(restarted.hub.members.has(original.author), false);
+    const newRole = await restarted.roster.create({ name: 'Writer', rooms: [1], cli: 'codex' });
+    const recipient = connect(restarted.gw, 'bot=recipient&name=Recipient');
+    restarted.hub.post(1, { authorKind: 'user', author: 'owner', name: 'Owner', text: 'Reply to Original', replyTo: original.id });
+    await tick();
+    const reply = recipient.of('message').at(-1);
+    assert.equal(reply.reply_to_author, 'Original', 'the persisted reply belongs to the old bot');
+    assert.equal(reply.reply_to_role_id, original.author);
+    assert.equal(reply.reply_to_text, 'Written by Original');
+    assert.notEqual(newRole.id, original.author);
+    assert.equal(restarted.hub.messageAuthorName(restarted.store.message(original.id)), 'Original');
+
+    recipient.frame({ type: 'team_workspace', ref_id: 'history', op: 'messages', reply_ctx: 'room-1' });
+    const history = recipient.of('team_workspace_ack').at(-1).messages;
+    assert.deepEqual(history.map(({ author, name, text }) => [author, name, text]), [
+      ['writer', 'Original', 'Written by Original'],
+      ['owner', 'Owner', 'Reply to Original'],
+    ]);
+
+    const reconnected = connect(restarted.gw, 'bot=writer&name=OriginalRenamed');
+    assert.equal(reconnected.of('register_ack')[0].ok, true, 'the same socket identity can reconnect');
+    assert.equal(restarted.hub.messageAuthorName(restarted.store.message(original.id)), 'OriginalRenamed');
+
+    restarted.roster.remove(newRole.id);
+    assert.equal(connect(restarted.gw, `bot=${newRole.id}&name=Replacement`).of('register_ack')[0].ok, false);
+  } finally {
+    restarted.gw.closeAll();
+    restarted.store.close();
+  }
+});
+
+test('#3237 cloud-web uses current member names for live senders and reply metadata', async () => {
+  const { hub, gw: gateway, roster, dial } = externalSetup();
+  try {
+    const managed = await roster.create({ name: 'Writer', rooms: [1], cli: 'codex' });
+    await roster.update(managed.id, { name: 'Original' });
     const writer = connect(gateway, 'bot=writer&name=Original');
     const recipient = connect(gateway, 'bot=recipient&name=Recipient');
     writer.frame({ type: 'reply', reply_ctx: 'room-1', content: 'Written by Original' });
     await tick();
     const [original] = hub.store.page(1);
     assert.equal(recipient.of('message').at(-1).user_name, 'Original');
-    hub.setMember({ ...hub.members.get('writer'), name: 'Renamed' });
-    connect(gateway, 'bot=other&name=Original');
+    await roster.update(managed.id, { name: 'Renamed' });
+    const other = roster.createExternal({ name: 'Original', rooms: [1] });
+    const otherSocket = dial(other.credential);
 
     // A row deferred before the rename still carries its send-time snapshot.
     gateway.onNew(original);
@@ -1086,6 +1137,20 @@ test('#3237 cloud-web uses current member names for live senders and reply metad
     assert.equal(reply.reply_to_author, 'Renamed');
     assert.equal(reply.quote, '[回复 Renamed：Written by Original] ');
     assert.equal(reply.content, 'Reply to Original');
+
+    recipient.frame({ type: 'reply', reply_ctx: 'room-1', content: `@${reply.reply_to_author} follow-up` });
+    await tick();
+    const followUp = writer.of('message').at(-1);
+    assert.equal(followUp.user_id, 'recipient');
+    assert.equal(followUp.content, '@Renamed follow-up');
+    assert.deepEqual(followUp.members.filter(member => mentionsMember(followUp.content, member)).map(member => member.id), ['writer']);
+    assert.equal(otherSocket.of('message').at(-1).mentioned, false);
+
+    recipient.frame({ type: 'reply', reply_ctx: 'room-1', content: '@Original separate follow-up' });
+    await tick();
+    const otherFollowUp = otherSocket.of('message').at(-1);
+    assert.equal(otherFollowUp.mentioned, true);
+    assert.deepEqual(otherFollowUp.members.filter(member => mentionsMember(otherFollowUp.content, member)).map(member => member.id), [other.member.id]);
 
     hub.removeMember('writer');
     gateway.onNew(original);

@@ -142,6 +142,7 @@ export class Store {
       // holds no handle on them, so they must be found without a message window.
       authorCards: this.db.prepare(`SELECT * FROM messages WHERE author_kind = ? AND author = ?
         AND card IS NOT NULL AND deleted = 0 ORDER BY id`),
+      hasRoleMessages: this.db.prepare("SELECT 1 FROM messages WHERE author_kind = 'role' AND author = ? LIMIT 1"),
       lastUserMessage: this.db.prepare("SELECT * FROM messages WHERE room_id = ? AND id < ? AND author_kind = 'user' AND deleted = 0 ORDER BY id DESC LIMIT 1"),
       createRoom: this.db.prepare("INSERT INTO rooms (name, kind) VALUES (?, 'chat') RETURNING id, name, kind, parent_id"),
       members: this.db.prepare('SELECT * FROM members WHERE removed = 0 AND kind IS NULL ORDER BY created_at, id'),
@@ -170,6 +171,7 @@ export class Store {
   ensureSchema(version) {
     this.transaction(() => {
       if (version < 1) this.createV1();
+      this.db.exec("CREATE INDEX IF NOT EXISTS messages_role_author ON messages (author) WHERE author_kind = 'role'");
       // v3: DSH members live in the database; config rows are seeds the UI cannot edit.
       // A removed member keeps its row (and id) so old messages and bindings stay attributable.
       this.db.exec(`CREATE TABLE IF NOT EXISTS members (
@@ -593,6 +595,7 @@ export class Store {
   }
   setCredential(id, hash) { return this.q.setCredential.get(hash, id); }
   member(id) { return this.q.member.get(id); }
+  hasRoleMessages(id) { return this.q.hasRoleMessages.get(id) !== undefined; }
   /** Upsert a config member; config always wins for its own ids. */
   seedMember(m, now = Date.now() / 1000) {
     this.q.seedMember.run(m.id, m.name, m.model?.provider ?? null, typeof m.model === 'string' ? m.model : m.model?.model ?? null, m.cli ?? null, m.persona ?? '', m.avatar || null, m.permissionPreset ?? null, JSON.stringify(m.rooms ?? []), now);

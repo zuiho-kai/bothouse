@@ -590,7 +590,7 @@ function MessageRow({ message, member, members, quoteAuthor, t, onConfigure, ava
   avatarOpen?: boolean
   /** User 12-11 (「类似discord」): the avatar opens the member card next to it. */
   onAvatar: (anchor: HTMLElement) => void
-  onMention: (member: ChannelMember) => void
+  onMention: (member: ChannelMember) => boolean
   /** #1023 收下 on a delivered web page. */
   onReview?: (id: number, verdict: 'done' | 'rework', note?: string) => Promise<void>
   onDecide: ChannelActions['decidePermission']
@@ -831,7 +831,7 @@ function MessageRow({ message, member, members, quoteAuthor, t, onConfigure, ava
             // User 12-11 (「类似discord」): the avatar opens the member card beside it; a right click mentions.
             <span className={css.avatarAnchor}>
               <button type="button" className={css.avatarButton} aria-label={t('memberPanelOpen', { name: member.name })} title={t('memberPanelOpen', { name: member.name })} aria-haspopup="dialog" aria-expanded={avatarOpen} onClick={(event) => { onAvatar(event.currentTarget) }}
-                onContextMenu={(event) => { event.preventDefault(); onMention(member) }}>
+                onContextMenu={(event) => { if (onMention(member)) event.preventDefault() }}>
                 <Avatar id={member.id} name={authorName} avatar={member.avatar} avatarVersion={member.avatarVersion} {...memberLook(member)} />
               </button>
             </span>
@@ -1695,7 +1695,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const rolesById = new Map(state.members.filter(m => m.kind !== 'human').map(m => [m.id, m]))
   const roleAuthor = (message: Pick<ChannelMessage, 'author_kind' | 'author'>) =>
     message.author_kind === 'role' ? rolesById.get(message.author) : undefined
-  const messageMember = (message: ChannelMessage) => roleAuthor(message) ?? byId.get(message.author)
+  const messageMember = (message: ChannelMessage) => message.author_kind === 'role' ? roleAuthor(message) : byId.get(message.author)
   // A progress update may hide the original unread row; place the divider at
   // the next visible unread message without losing the original reading boundary.
   const firstUnread = unread !== undefined && unread.roomId === state.roomId
@@ -1845,7 +1845,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setDraft(next.text, next.caret)
   }
 
-  // Avatar menu "@": the same caret insertion as the member list, keeping the draft.
   // #1023: open (or reopen) the private chat with one agent and switch to it.
   const startDm = openDm === undefined ? undefined : (member: ChannelMember): void => {
     setDrawer(undefined)
@@ -1867,8 +1866,14 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     setRoomError(undefined)
     deleteWorkspace(r.id).catch((error: unknown) => { setRoomError(workspaceDeleteText(error, t, r.name)) })
   }
-  const mentionFromAvatar = (member: ChannelMember): void => {
+  // Historical profiles can come from another channel. Mention only a member of this one.
+  const canMention = (member: ChannelMember): boolean => member.kind === 'human'
+    ? people.some(person => person.id === member.id)
+    : byId.get(member.id)?.kind === member.kind
+  const mentionFromAvatar = (member: ChannelMember): boolean => {
+    if (!canMention(member)) return false
     pickFromList(member)
+    return true
   }
 
   const submitRoom = (): void => {
@@ -2720,7 +2725,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
           access={folders?.id === folderChat ? folders?.data.access?.members.find(m => m.id === popoutMember.id) : undefined}
           folderSet={folders?.id === folderChat ? folders?.data.folder_set : undefined}
           onPickAccess={setRoomAccess === undefined || folderChat === undefined ? undefined : async (level) => { setFolders({ id: folderChat, data: await setRoomAccess(folderChat, { level, member: popoutMember.id }) }) }}
-          onMention={pickFromList}
+          onMention={canMention(popoutMember) ? mentionFromAvatar : undefined}
           onDm={dmWith === undefined ? startDm : undefined}
           onRemove={state.guest !== true && popoutMember.kind === 'dsh' && popoutMember.editable === true ? (m) => { closePopout(false); confirmRemove(m) } : undefined}
           onClose={closePopout}

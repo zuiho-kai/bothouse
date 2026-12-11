@@ -77,7 +77,7 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
   listPersonas?: () => Promise<readonly MemberPersona[]>
   memberHeartbeat?: (id: string) => Promise<Heartbeat | null>
   setMemberHeartbeat?: (id: string, mins: number) => Promise<Heartbeat | null>
-  onMention: (member: ChannelMember) => void
+  onMention?: (member: ChannelMember) => void
   onDm?: (member: ChannelMember) => void
   onRemove?: (member: ChannelMember) => void
   onClose: (refocus: boolean) => void
@@ -178,10 +178,10 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
         <NameField key={`name-${member.id}`} member={member} editable={editable} updateMember={updateMember} t={t} />
         {mate?.isLead === true && <div className={css.popoutSub}>{t('leadCardHint')}</div>}
         {mate?.task !== undefined && <div className={css.popoutTask}>{t('mateTask', { id: String(mate.task.id), title: mate.task.title })}</div>}
-        <div className={css.popoutActions}>
-          <button type="button" onClick={() => { onMention(member); onClose(false) }}>{t('memberActionMention')}</button>
+        {(onMention !== undefined || (onDm !== undefined && !human)) && <div className={css.popoutActions}>
+          {onMention !== undefined && <button type="button" onClick={() => { onMention(member); onClose(false) }}>{t('memberActionMention')}</button>}
           {onDm !== undefined && !human && <button type="button" onClick={() => { onClose(false); onDm(member) }}>{t('dmOpen')}</button>}
-        </div>
+        </div>}
         {!human && !guest && memberHeartbeat !== undefined && setMemberHeartbeat !== undefined && (
           <div className={css.popoutSection}>
             <HeartbeatControl key={`heartbeat-${member.id}`} id={member.id} load={memberHeartbeat} save={setMemberHeartbeat} t={t} />

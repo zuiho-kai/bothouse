@@ -422,7 +422,8 @@ export class Roster {
   /** A stable, unused member id derived from the name (ASCII) or a short random suffix. */
   newId(name) {
     const slug = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
-    const taken = id => RESERVED.has(id) || this.store.member(id) !== undefined || this.hub.members.has(id);
+    // Socket-only members lose their roster entry on restart, but their message IDs still identify them.
+    const taken = id => RESERVED.has(id) || this.store.member(id) !== undefined || this.hub.members.has(id) || this.store.hasRoleMessages(id);
     if (slug && /^[a-z0-9]/.test(slug) && !taken(slug)) return slug;
     for (;;) {
       const id = `m-${Math.random().toString(36).slice(2, 8)}`;

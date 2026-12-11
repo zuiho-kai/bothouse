@@ -342,8 +342,9 @@ export class CloudWebGateway {
     const project = typeof frame.project === 'string' ? frame.project : '';
     const id = clean(url.searchParams.get('bot') || project).slice(0, MAX_NAME);
     const existing = this.hub.members.get(id);
-    // #321: the shared token cannot take the place of a stored external member.
-    if (frame.type !== 'register' || !id || RESERVED_IDS.has(id) || existing?.external || (existing !== undefined && existing.kind !== 'bot' && existing.kind !== 'dsh')) {
+    // The shared token cannot take the place of a stored external or removed member.
+    if (frame.type !== 'register' || !id || RESERVED_IDS.has(id) || existing?.external
+      || (existing ? existing.kind !== 'bot' && existing.kind !== 'dsh' : this.hub.store.member(id)?.removed)) {
       send(ws, { type: 'register_ack', ok: false, error: 'bad register' });
       ws.close(WS_BAD_REGISTER, 'bad register');
       return undefined;
