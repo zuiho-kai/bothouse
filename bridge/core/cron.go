@@ -35,10 +35,13 @@ type CronJob struct {
 	WorkDir     string            `json:"work_dir,omitempty"` // working directory for exec; empty = agent work_dir
 	Description string            `json:"description"`
 	Enabled     bool              `json:"enabled"`
-	Silent      *bool             `json:"silent,omitempty"`       // suppress start and ⏳ progress notifications; nil = use global default
-	Mute        bool              `json:"mute,omitempty"`         // suppress ALL messages (start + result); job runs silently
-	SessionMode string            `json:"session_mode,omitempty"` // "" or "reuse" = share active session; "new_per_run" = fresh session each run
-	Mode        string            `json:"mode,omitempty"`         // permission mode override for this job; "" = use project default
+	Silent      *bool             `json:"silent,omitempty"` // suppress start and ⏳ progress notifications; nil = use global default
+	Mute        bool              `json:"mute,omitempty"`   // suppress ALL messages (start + result); job runs silently
+	// OwnerOnly: the job only makes sense when its own project runs it (a role's free time, its
+	// own diary or chat). During a cooldown no teammate stands in and no notice is posted.
+	OwnerOnly   bool   `json:"owner_only,omitempty"`
+	SessionMode string `json:"session_mode,omitempty"` // "" or "reuse" = share active session; "new_per_run" = fresh session each run
+	Mode        string `json:"mode,omitempty"`         // permission mode override for this job; "" = use project default
 	// Model: the agent model a new_per_run run starts on, whatever model the chat is on (#2330:
 	// a judgment job followed the channel onto a model the spend cap had no price for). "" = as usual.
 	Model       string    `json:"model,omitempty"`
@@ -419,6 +422,11 @@ func updateJobField(job *CronJob, field string, value any) error {
 			job.Mute = v
 			return nil
 		}
+	case "owner_only":
+		if v, ok := value.(bool); ok {
+			job.OwnerOnly = v
+			return nil
+		}
 	case "session_mode":
 		if v, ok := value.(string); ok {
 			job.SessionMode = v
@@ -762,6 +770,10 @@ func (cs *CronScheduler) runJob(job *CronJob, manual bool) {
 	}
 	if !job.IsShellJob() {
 		if wait := engine.capacityWait(engine.admissionQuotaScope(engine.agent, job.SessionKey)); wait > 0 {
+			if job.OwnerOnly {
+				slog.Info("cron: skipping owner-only job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)
+				return
+			}
 			peer := cooldownStandIn(engine, job.SessionKey)
 			if peer == nil {
 				slog.Info("cron: skipping job during provider cooldown", "id", job.ID, "project", job.Project, "cooling_for", wait)

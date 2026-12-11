@@ -2161,6 +2161,7 @@ func (m *ManagementServer) handleCron(w http.ResponseWriter, r *http.Request) {
 			Description: req.Description,
 			Enabled:     true,
 			Silent:      req.Silent,
+			OwnerOnly:   req.OwnerOnly,
 			SessionMode: NormalizeCronSessionMode(req.SessionMode),
 			Mode:        req.Mode,
 			TimeoutMins: req.TimeoutMins,
