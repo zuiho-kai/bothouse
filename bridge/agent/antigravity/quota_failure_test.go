@@ -411,3 +411,16 @@ func TestStreamSession_QuotaRefusalResultWithoutConversationID(t *testing.T) {
 	terminal := <-s.events
 	assertQuotaNotice(t, terminal, "119h44m34s")
 }
+
+// agy 1.5.28 exits right after printing a refused turn's result line, so the
+// native record cannot be read; the result's countdown still marks the quota.
+func TestStreamSession_QuotaRefusalFromResultAfterExit(t *testing.T) {
+	// The result line agy 1.5.28 prints for a refused turn before exiting with 3.
+	terminal, _ := quotaResultFeed(t, "", "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 44h35m21s.")
+	assertQuotaNotice(t, terminal, "44h35m21s")
+
+	terminal, _ = quotaResultFeed(t, "", "RESOURCE_EXHAUSTED (code 429): Too many requests.")
+	if reset, ok := core.QuotaExhaustedReset(terminal); ok {
+		t.Fatalf("refusal without a countdown marked as quota reset %q", reset)
+	}
+}

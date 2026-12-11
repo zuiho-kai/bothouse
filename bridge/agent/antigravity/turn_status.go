@@ -118,7 +118,17 @@ func (s *streamSession) verifyFailedTurn(ev agyStreamEvent) (bool, error) {
 		// record is the only place the typed refusal exists, so read it before
 		// settling for the generic text. A short bounded probe: this runs beside
 		// a failure that is already known, not a verification that may wait.
-		reset, quotaRefused = s.quotaRefusal(t, r.ConversationID)
+		var read bool
+		reset, quotaRefused, read = s.quotaRefusal(t, r.ConversationID)
+		if !read {
+			// agy 1.5.28 prints the result line and exits right after a refusal,
+			// so the native record is gone before it can be read. The result's
+			// own error field is then the only record left; only its countdown
+			// is taken.
+			if d, ok := core.QuotaCoolingDuration(r.Error); ok {
+				reset, quotaRefused = d.String(), true
+			}
+		}
 		return reject("empty-response")
 	case s.quota == nil:
 		return reject("no-native-session")
