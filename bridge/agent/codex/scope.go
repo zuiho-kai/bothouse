@@ -19,8 +19,8 @@ func scopeFencePrompt(sc scope.Scope, appendPrompt string) string {
 	return channelFolderInstructions(sc.RoleDir, sc.WorkDir, sc.AddDirs, appendPrompt)
 }
 
-// scopeFenceArgs is the folder fence (#3204) as global `-c` overrides, valid for both `codex exec`
-// and `codex app-server`. Codex's own sandbox already keeps a workspace-write session inside its
+// scopeFenceArgs is the folder fence (#3204) as `-c` overrides for `codex exec` and
+// `codex app-server`, placed after the subcommand (session.go fenceArgs). Codex's own sandbox already keeps a workspace-write session inside its
 // cwd and the temp directories; a fenced session also gets the channel's extra folders, the
 // role's own directory and the task board as writable roots. Nil when the fence is off (no
 // channel folder, or yolo: no sandbox at all). env is the session's env.
