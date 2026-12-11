@@ -59,6 +59,37 @@ class TierLineTest(unittest.TestCase):
         self.assertEqual(_tier.differs(a, dict(a, effort="")), [])
         self.assertTrue(_tier.line(7, a, dict(a, effort=""), lambda p: p).endswith("｜模型、执行人一样，思考档比不了（有一边拿不到）"))
 
+    def test_old_step_dispatched_model_wins_over_session_now(self):
+        # #2496 真实形状：彩虹猫的上一步 #2772 是 th give --model gemini-4-neon-xhigh 派的，工作区放回后会话换回了别的模型
+        steps = {1: {"dispatcher": "c", "who": "工作区8彩虹猫", "ws_was": "ws:8", "model": "gemini-4-neon-xhigh"},
+                 2: {"dispatcher": "l", "who": "工作区8龙娘", "ws_was": "ws:8"}}
+        snaps = {"c": {"agent": "antigravity", "model": "claude-sonnet-5-5-medium", "effort": "", "why": "写在模型名里"},
+                 "l": {"agent": "codex", "model": "gpt-6.2-astra", "effort": "high", "why": ""}}
+        text, diff, saved = self.run_handover({"id": 7, "goal_steps": [1]}, 2, "l", "l", steps,
+                                              snaps)
+        self.assertIn("模型 gemini-4-neon-xhigh（派活指定），思考档 拿不到（写在模型名里），CLI antigravity｜", text)
+        self.assertNotIn("claude-sonnet", text)
+        self.assertNotIn("当时没记", text)
+
+    def test_current_step_dispatched_model_is_recorded(self):
+        steps = {2: {"model": "gpt-6.2-sol", "effort": "xhigh"}}
+        goal = {"id": 7, "goal_steps": [1], "goal_tiers": [{"sid": 1, "by": "a", "who": "a", "model": "m", "effort": "high"}]}
+        _, _, saved = self.run_handover(goal, 2, "b", "b", steps, {"b": {"agent": "codex", "model": "gpt-6.2-astra", "effort": "high", "why": ""}})
+        self.assertEqual((saved[0][0]["model"], saved[0][0]["effort"]), ("gpt-6.2-sol", "xhigh"))
+
+    def test_snapshot_keeps_channel_model_not_task_tier(self):
+        # 频道单配 gemini、角色干活档是 claude-sonnet：桥报的 model 就是这一会话实际起的模型，不再换成干活档
+        st = {"agent": "antigravity", "model": "gemini-4-hydrogen-xhigh", "effort_in_model": True,
+              "auto_chat": "claude-sonnet-5-5-medium", "auto_task": "claude-sonnet-5-5-medium"}
+        orig = _tier._bridge.run
+        _tier._bridge.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(st), "")
+        try:
+            got = _tier.snapshot("caihongmao", "discord:ws5")
+        finally:
+            _tier._bridge.run = orig
+        self.assertEqual(got["model"], "gemini-4-hydrogen-xhigh")
+        self.assertEqual(got["why"], "写在模型名里")
+
 
 class ThGoalHandoverTest(unittest.TestCase):
     def setUp(self):
