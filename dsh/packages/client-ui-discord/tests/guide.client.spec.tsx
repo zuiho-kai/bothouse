@@ -7,6 +7,7 @@ import type { ChannelMember, ChannelMessage, ChannelSnapshot } from '../src/clie
 import { createCliGuide, NO_GUIDE, type CliCheck, type GuideActions, type GuideData } from '../src/client/guide/cli-source.ts'
 import { COLLAPSED_KEY } from '../src/client/guide/useGuide.tsx'
 import gcss from '../src/client/guide/Guide.module.css'
+import pcss from '../src/client/ChannelsPage.module.css'
 import { zh } from '../src/client/locales.ts'
 
 beforeEach(() => { localStorage.clear() })
@@ -49,7 +50,7 @@ function props(state: ChannelSnapshot, guide: GuideActions | undefined = actions
 const card = () => document.querySelector<HTMLElement>('[data-guide-card]')
 const step = (id: string) => card()!.querySelector<HTMLElement>(`[data-step="${id}"]`)!
 const states = () => [...card()!.querySelectorAll<HTMLElement>('[data-step]')].map(li => [li.dataset.step, li.dataset.state])
-const mainButtons = () => [...card()!.querySelectorAll<HTMLElement>(`.${gcss.primary}`)]
+const mainButtons = () => [...card()!.querySelectorAll<HTMLElement>(`.${pcss.primaryButton}`)]
 const foot = () => document.querySelector<HTMLElement>('[data-guide-foot]')
 
 it('shows no guide, no foot and no errors where the host has no CLI routes (DSH plugin host)', () => {

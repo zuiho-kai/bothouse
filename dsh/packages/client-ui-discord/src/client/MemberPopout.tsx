@@ -237,7 +237,7 @@ function NameField({ member, editable, updateMember, t }: { member: ChannelMembe
               if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setDraft(undefined) }
             }}
           />}
-      {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
     </>
   )
 }
@@ -295,7 +295,8 @@ function PersonaField({ member, editable, listPersonas, updateMember, t }: { mem
     <div className={css.popoutSection}>
       <div className={css.popoutLabel}>
         <label htmlFor={`member-card-persona-${member.id}`}>{t('memberPersonaShort')}</label>
-        {note === 'saved' && draft === saved && <span className={css.popoutSaved} role="status">{t('memberSaved')}</span>}
+        {note === 'saving' && <span className="bh-feedback" data-tone="pending" role="status"><span className="bh-spinner" aria-hidden="true" />{t('settingsSaving')}</span>}
+        {note === 'saved' && draft === saved && <span className="bh-feedback" data-tone="success" role="status">{t('memberSaved')}</span>}
       </div>
       {library.length > 0 && (
         <select className={css.popoutSelect} aria-label={t('memberPersonaLibrary')} value="" onChange={(event) => {
@@ -320,7 +321,7 @@ function PersonaField({ member, editable, listPersonas, updateMember, t }: { mem
           if (event.key === 'Escape' && draft !== saved) { event.preventDefault(); event.stopPropagation(); setDraft(saved) }
         }}
       />
-      {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
     </div>
   )
 }
@@ -329,7 +330,7 @@ function PersonaField({ member, editable, listPersonas, updateMember, t }: { mem
 function ModelField({ member, editable, listModels, updateMember, t }: { member: ChannelMember; editable: boolean; listModels: () => Promise<readonly ModelRoute[]>; updateMember: Update; t: T }) {
   const [routes, setRoutes] = useState<readonly ModelRoute[] | undefined>(undefined)
   const [picked, setPicked] = useState<string | undefined>(undefined)
-  const [note, setNote] = useState<'saved' | undefined>(undefined)
+  const [note, setNote] = useState<'saving' | 'saved' | undefined>(undefined)
   const [error, setError] = useState<string>()
   useEffect(() => {
     if (!editable || member.cli !== undefined) return
@@ -348,9 +349,9 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
     )
   }
   const put = (model: MemberModel | string | null): void => {
-    setNote(undefined)
+    setNote('saving')
     setError(undefined)
-    updateMember(member.id, { model }).then(() => { setNote('saved') }).catch((reason: unknown) => { setPicked(undefined); setError(errorText(reason, t)) })
+    updateMember(member.id, { model }).then(() => { setNote('saved') }).catch((reason: unknown) => { setPicked(undefined); setNote(undefined); setError(errorText(reason, t)) })
   }
   const value = picked ?? current
   const listed = routes?.some(r => r.models.some(m => r.provider + SEP + m.id === value)) ?? false
@@ -363,7 +364,8 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
     <div className={css.popoutSection}>
       <div className={css.popoutLabel}>
         <label htmlFor={`member-card-model-${member.id}`}>{t('memberModelLabel')}</label>
-        {note === 'saved' && <span className={css.popoutSaved} role="status">{t('memberSaved')}</span>}
+        {note === 'saving' && <span className="bh-feedback" data-tone="pending" role="status"><span className="bh-spinner" aria-hidden="true" />{t('settingsSaving')}</span>}
+        {note === 'saved' && <span className="bh-feedback" data-tone="success" role="status">{t('memberSaved')}</span>}
       </div>
       {member.cli !== undefined
         ? <input id={`member-card-model-${member.id}`} className={css.popoutSelect} defaultValue={typeof member.model === 'string' ? member.model : ''} placeholder={t('memberClaudeModelDefault')}
@@ -372,7 +374,7 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
               const next = event.target.value.trim() || null
               if (next !== (member.model ?? null)) put(next)
             }} />
-        : <select id={`member-card-model-${member.id}`} className={css.popoutSelect} value={value} disabled={routes === undefined} onChange={(event) => { choose(event.target.value) }}>
+        : <select id={`member-card-model-${member.id}`} className={css.popoutSelect} value={value} disabled={routes === undefined || note === 'saving'} aria-busy={note === 'saving' || undefined} onChange={(event) => { choose(event.target.value) }}>
         <option value="">{routes === undefined ? t('memberModelLoading') : t('defaultModel')}</option>
         {value !== '' && !listed && (
           <option value={value}>{value.replace(SEP, '/')}</option>
@@ -383,7 +385,7 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
           </optgroup>
         ))}
       </select>}
-      {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
     </div>
   )
 }
@@ -409,7 +411,7 @@ function PermissionField({ member, access, folderSet, onPick, t }: { member: Cha
         : <div>{t(LEVEL_LABEL[access.level])}</div>}
       <div className={css.popoutNote}>{t(LEVEL_HINT[access.level])}</div>
       {fence !== undefined && <div className={css.popoutNote}>{fence}</div>}
-      {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
     </div>
   )
 }
@@ -480,7 +482,7 @@ function AvatarPicker({ member, current, listUploadedAvatars, updateMember, onSa
           setError(reason instanceof Error && reason.message === 'avatar-size' ? t('memberAvatarSizeError') : t('memberAvatarPngError'))
         })
       }} />
-      {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
       {cropImage && <AvatarCropDialog image={cropImage} t={t} onCancel={() => { setCropImage(undefined) }} onConfirm={(png) => { setCropImage(undefined); upload(png) }} />}
     </div>
   )
