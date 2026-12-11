@@ -70,7 +70,7 @@ export class PairError extends Error {
   constructor(code, message) { super(message); this.code = code; }
 }
 // 来源：HTTP 状态码语义（RFC 9110 / RFC 6585 429）。
-export const PAIR_STATUS = { 'no-code': 410, expired: 410, wrong: 403, locked: 429, mode: 400, unreachable: 502, refused: 403, missing: 404, tailnet: 503 };
+export const PAIR_STATUS = { insecure: 403, legacy: 409, mismatch: 403, old: 426, revoked: 401, 'no-code': 410, expired: 410, wrong: 403, locked: 429, mode: 400, unreachable: 502, refused: 403, missing: 404, tailnet: 503 };
 
 const sha256 = s => createHash('sha256').update(String(s)).digest();
 function sameHash(a, b) { return a.length === b.length && timingSafeEqual(a, b); }
@@ -212,6 +212,12 @@ export function phoneName(ua) {
   return '手机浏览器';
 }
 
+/** #2902: an address a device paired from in plain http on the same Wi-Fi (not the tailnet, not this machine, not empty = relay friend). */
+export function legacyAddress(addr) {
+  const a = String(addr ?? '');
+  return a !== '' && !isTailnetAddress(a) && !isLoopback(a);
+}
+
 export function isLoopback(addr) {
   const a = String(addr ?? '').replace(/^::ffff:/, '');
   return a === '::1' || a.startsWith('127.');
@@ -252,7 +258,12 @@ export class PairHost {
     this.invites = new Map();
     const saved = loadJSON(file);
     for (const d of Array.isArray(saved?.devices) ? saved.devices : []) {
-      if (typeof d?.id === 'string' && typeof d.token_hash === 'string') this.devices.set(d.id, { ...d, mode: 'remember', expires_at: null });
+      if (typeof d?.id !== 'string' || typeof d.token_hash !== 'string') continue;
+      // #2902: a device that paired on the same Wi-Fi before the encrypted channel sent its credential
+      // in plain http (#2183 phones, #2899 computers): retired once, it has to type a fresh number.
+      // Tailscale (WireGuard), this machine itself and friends let in through the relay keep working.
+      const legacy = d.legacy === true || (d.via !== 'rtc' && legacyAddress(d.address));
+      this.devices.set(d.id, { ...d, ...(legacy ? { legacy: true } : {}), mode: 'remember', expires_at: null });
     }
   }
 
@@ -311,7 +322,7 @@ export class PairHost {
    * @param {{ code: string, mode: string, name: string, address?: string, duration_ms?: number|null }} claim
    * @returns {{ token: string, device: object }}
    */
-  claim({ code, mode, name, address, duration_ms, kind }) {
+  claim({ code, mode, name, address, duration_ms, kind, via }) {
     if (!MODES.includes(mode)) throw new PairError('mode', '连接方式只能是「临时」或「记住这台电脑」');
     const duration = tempDuration(mode, duration_ms);
     if (this.code === undefined) throw new PairError('no-code', '那台电脑现在没有在等配对，请在那台电脑上点「生成数字」');
@@ -328,7 +339,7 @@ export class PairHost {
     const now = this.now();
     const device = {
       id: randomUUID(), name: String(name ?? '').trim().slice(0, 80) || (kind === 'browser' ? '手机浏览器' : '另一台电脑'), address: String(address ?? ''),
-      kind: kind === 'browser' ? 'browser' : 'dsh', mode, token_hash: sha256(token).toString('hex'), created_at: now, last_seen: now,
+      kind: kind === 'browser' ? 'browser' : 'dsh', ...(via === 'rtc' ? { via } : {}), mode, token_hash: sha256(token).toString('hex'), created_at: now, last_seen: now,
       expires_at: duration === null ? null : now + duration,
     };
     this.devices.set(device.id, device);
@@ -342,6 +353,7 @@ export class PairHost {
     const hash = sha256(token);
     for (const d of this.devices.values()) {
       if (!sameHash(Buffer.from(d.token_hash, 'hex'), hash)) continue;
+      if (d.legacy === true) return undefined;
       if (d.expires_at !== null && d.expires_at <= this.now()) { this.drop(d.id); return undefined; }
       d.last_seen = this.now();
       return d;
@@ -394,11 +406,11 @@ export class PairHost {
   // Same clock and length the number itself uses (a constructor may override codeTtl in tests).
   kickGrace() { return this.lastRevokeAt !== undefined && this.now() - this.lastRevokeAt < this.codeTtl; }
 
-  view(d) { return { id: d.id, name: d.name, address: d.address, kind: d.kind ?? 'dsh', mode: d.mode, guest: d.guest === true, created_at: d.created_at, last_seen: d.last_seen, expires_at: d.expires_at }; }
+  view(d) { return { id: d.id, name: d.name, address: d.address, kind: d.kind ?? 'dsh', mode: d.mode, guest: d.guest === true, via: d.via ?? (isTailnetAddress(d.address) ? 'tailnet' : undefined), legacy: d.legacy === true, created_at: d.created_at, last_seen: d.last_seen, expires_at: d.expires_at }; }
 
   save() {
     saveJSON(this.file, { devices: [...this.devices.values()].filter(d => d.mode === 'remember')
-      .map(({ id, name, address, kind, guest, token_hash, created_at, last_seen }) => ({ id, name, address, kind, ...(guest === true ? { guest } : {}), token_hash, created_at, last_seen })) });
+      .map(({ id, name, address, kind, guest, via, legacy, token_hash, created_at, last_seen }) => ({ id, name, address, kind, ...(guest === true ? { guest } : {}), ...(via !== undefined ? { via } : {}), ...(legacy === true ? { legacy } : {}), token_hash, created_at, last_seen })) });
   }
 }
 
@@ -478,8 +490,13 @@ export function requestJSON({ host, port, path, method = 'GET', body, headers = 
  * to, file mode 0600); temporary ones live in memory only.
  */
 export class PairClient {
-  constructor({ file, now = Date.now, port = PAIR_PORT, request = requestJSON, name = hostname(), grace = UNTIL_GRACE_MS }) {
+  constructor({ file, now = Date.now, port = PAIR_PORT, request = requestJSON, name = hostname(), grace = UNTIL_GRACE_MS, dial, near = () => [] }) {
     this.grace = grace;
+    // #2902: same-Wi-Fi links go over an encrypted WebRTC data channel (lan-link.mjs dialLan); the
+    // open channel per link, and how to find a remembered computer again when its IP changed.
+    this.dial = dial;
+    this.near = near;
+    this.chans = new Map();
     this.file = file;
     this.now = now;
     this.port = port;
@@ -489,7 +506,11 @@ export class PairClient {
     this.refreshing = undefined;
     const saved = loadJSON(file);
     for (const l of Array.isArray(saved?.links) ? saved.links : []) {
-      if (typeof l?.id === 'string' && typeof l.token === 'string' && typeof l.host === 'string') this.links.set(l.id, { ...l, mode: 'remember', expires_at: null });
+      if (typeof l?.id !== 'string' || typeof l.token !== 'string' || typeof l.host !== 'string') continue;
+      // #2902: a same-Wi-Fi link made before the encrypted channel (#2899) has no key to check and its
+      // credential crossed the Wi-Fi in plain http: it is kept in the list but has to pair again once.
+      const legacy = l.legacy === true || (typeof l.hostId !== 'string' && legacyAddress(l.host));
+      this.links.set(l.id, { ...l, ...(legacy ? { legacy: true } : {}), mode: 'remember', expires_at: null });
     }
   }
 
@@ -514,10 +535,14 @@ export class PairClient {
     return found;
   }
 
+  /** #2902: whether the link to `host` goes over the encrypted channel (not Tailscale, which is already encrypted). */
+  overChannel(host) { return this.dial !== undefined && !isTailnetAddress(host); }
+
   /** Send the number once; on success keep the credential. */
   async connect({ host, port = this.port, code, mode, name, duration_ms }) {
     if (!MODES.includes(mode)) throw new PairError('mode', '连接方式只能是「临时」或「记住这台电脑」');
     const duration = tempDuration(mode, duration_ms);
+    if (this.overChannel(host)) return this.connectChannel({ host, port, code, mode, name, duration });
     let r;
     try {
       r = await this.request({ host, port, path: '/collab/pair/claim', method: 'POST', body: { code: String(code ?? ''), mode, name: this.name, duration_ms: duration } });
@@ -532,6 +557,78 @@ export class PairClient {
     this.links.set(link.id, link);
     if (mode === 'remember') this.save();
     return this.view(link);
+  }
+
+  /** #2902: pair over the encrypted channel; the number and the credential never cross the Wi-Fi in plain. */
+  async connectChannel({ host, port, code, mode, name, duration }) {
+    let chan;
+    try { chan = await this.dial({ host, port }); } catch (err) {
+      if (err instanceof PairError && err.code !== 'unreachable') throw err;
+      throw new PairError('unreachable', '连不上那台电脑：确认它开着 bothouse、配对码还没过期，并且两台电脑连着同一个 Wi-Fi，或都连着 Tailscale');
+    }
+    const m = await chan.ask({ t: 'claim', code: String(code ?? ''), mode, name: this.name, duration_ms: duration, kind: 'dsh' });
+    if (m.t !== 'claimed' || typeof m.token !== 'string') {
+      chan.close();
+      if (m.t === 'claim-fail') throw new PairError(m.code ?? 'refused', m.error ?? '那台电脑拒绝了配对');
+      throw new PairError('unreachable', '和那台电脑的加密连接断了，请再试一次');
+    }
+    const link = { id: randomUUID(), name: String(name || m.host_name || host), host, port, hostId: chan.hostId, token: m.token,
+      mode, created_at: this.now(), expires_at: m.device?.expires_at ?? null, alive_at: this.now() };
+    this.links.set(link.id, link);
+    this.keep(link.id, chan);
+    if (mode === 'remember') this.save();
+    return this.view(link);
+  }
+
+  keep(id, chan) {
+    const p = Promise.resolve(chan);
+    this.chans.set(id, p);
+    chan.onClose = () => { if (this.chans.get(id) === p) this.chans.delete(id); };
+  }
+
+  /**
+   * #2902: the open, authenticated channel of a same-Wi-Fi link. The other side must prove the key
+   * this link remembers before the credential is sent. Not at the remembered IP (off, or the router
+   * gave it a new one, or another machine has that IP now): look for the key on the same Wi-Fi and
+   * keep its new address.
+   */
+  channel(id) {
+    const l = this.links.get(id);
+    if (l === undefined) return Promise.reject(new PairError('missing', '没有这个连接，可能已断开，请重新连接'));
+    if (l.legacy === true) return Promise.reject(new PairError('legacy', LEGACY_LINK));
+    let p = this.chans.get(id);
+    if (p !== undefined) return p;
+    p = (async () => {
+      let chan;
+      try { chan = await this.dial({ host: l.host, port: l.port, hostId: l.hostId }); } catch (err) {
+        chan = await this.relocate(l);
+        if (chan === undefined) throw err instanceof PairError && err.code === 'mismatch' ? err : new PairError('unreachable', '连不上那台电脑');
+      }
+      const r = await chan.ask({ t: 'auth', token: l.token });
+      if (r.t === 'auth-fail') { chan.close(); this.drop(l.id); throw new PairError('revoked', '连接已断开（那台电脑点了断开、把这台移出，或临时连接到时间了），请重新配对'); }
+      if (r.t !== 'auth-ok') { chan.close(); throw new PairError('unreachable', '连不上那台电脑'); }
+      return chan;
+    })();
+    this.chans.set(id, p);
+    p.then(chan => { chan.onClose = () => { if (this.chans.get(id) === p) this.chans.delete(id); }; }, () => { if (this.chans.get(id) === p) this.chans.delete(id); });
+    return p;
+  }
+
+  /** Find a remembered computer again on the same Wi-Fi by its key; keeps the new address. At most once a minute per link. */
+  async relocate(l) {
+    if (typeof l.hostId !== 'string' || (l.relocated_at ?? 0) + RELOCATE_EVERY_MS > this.now()) return undefined;
+    l.relocated_at = this.now();
+    const found = await this.scan(this.near().filter(ip => ip !== l.host));
+    for (const { ip, hello } of found) {
+      if (hello.hostId !== l.hostId) continue;
+      try {
+        const chan = await this.dial({ host: ip, port: l.port, hostId: l.hostId });
+        l.host = ip;
+        if (l.mode === 'remember') this.save();
+        return chan;
+      } catch { /* not it after all: keep looking */ }
+    }
+    return undefined;
   }
 
   get(id) {
@@ -572,6 +669,12 @@ export class PairClient {
       const dropped = [];
       try {
         await Promise.all([...this.links.values()].map(async l => {
+          if (l.legacy === true) return;
+          if (this.overChannel(l.host)) {
+            // Authenticating the channel is the "still paired?" question; a kicked link is dropped there.
+            await this.channel(l.id).catch(err => { if (err?.code === 'revoked') dropped.push(l.id); });
+            return;
+          }
           const r = await this.request({ host: l.host, port: l.port, path: '/collab/pair/whoami', headers: { authorization: `Bearer ${l.token}` }, timeout: 1500 })
             .catch(() => undefined);
           if (r?.status === 401 && r.body?.code === 'revoked') { this.drop(l.id); dropped.push(l.id); }
@@ -588,8 +691,16 @@ export class PairClient {
   async disconnect(id) {
     const l = this.links.get(id);
     if (l === undefined) return false;
+    if (l.legacy !== true && this.overChannel(l.host)) {
+      try { const chan = await this.channel(id); await chan.json({ path: '/collab/pair/forget', method: 'POST', timeout: 2000 }); } catch { /* host off: it expires or is kicked there */ }
+      this.links.delete(id);
+      this.unchannel(id);
+      if (l.mode === 'remember') this.save();
+      return true;
+    }
     this.links.delete(id);
     if (l.mode === 'remember') this.save();
+    if (l.legacy === true) return true;
     try { await this.request({ host: l.host, port: l.port, path: '/collab/pair/forget', method: 'POST', headers: { authorization: `Bearer ${l.token}` }, timeout: 2000 }); } catch { /* host off: it expires or is kicked there */ }
     return true;
   }
@@ -599,14 +710,21 @@ export class PairClient {
     const l = this.links.get(id);
     if (l === undefined) return;
     this.links.delete(id);
+    this.unchannel(id);
     if (l.mode === 'remember') this.save();
   }
 
-  view(l) { return { id: l.id, name: l.name, host: l.host, mode: l.mode, created_at: l.created_at, expires_at: l.expires_at }; }
+  unchannel(id) {
+    const p = this.chans.get(id);
+    this.chans.delete(id);
+    p?.then(c => c.close(), () => {});
+  }
+
+  view(l) { return { id: l.id, name: l.name, host: l.host, mode: l.mode, via: isTailnetAddress(l.host) ? 'tailnet' : this.overChannel(l.host) ? 'rtc' : 'http', legacy: l.legacy === true, created_at: l.created_at, expires_at: l.expires_at }; }
 
   save() {
     saveJSON(this.file, { links: [...this.links.values()].filter(l => l.mode === 'remember')
-      .map(({ id, name, host, port, token, created_at }) => ({ id, name, host, port, token, created_at })) });
+      .map(({ id, name, host, port, hostId, legacy, token, created_at }) => ({ id, name, host, port, ...(hostId !== undefined ? { hostId } : {}), ...(legacy === true ? { legacy } : {}), token, created_at })) });
   }
 }
 
@@ -640,6 +758,17 @@ export function remoteProxyRoute(req, res, url, { client, request = httpRequest 
   const upPath = rest === '/collab' || rest.startsWith('/collab/') ? rest : `/collab${rest}`;
   const headers = { authorization: `Bearer ${link.token}` };
   for (const h of PASS_REQUEST) if (req.headers[h] !== undefined) headers[h] = req.headers[h];
+  // #2902: a same-Wi-Fi link goes inside its encrypted channel (lan-link.mjs RtcLink.request has http.request's shape).
+  if (client.overChannel?.(link.host) || link.legacy === true) {
+    return client.channel(link.id).then(chan => forward((o, cb) => chan.request(o, cb)), err => {
+      const code = err?.code ?? 'unreachable';
+      if (code === 'revoked') return sendError(req, res, 401, { error: err.message, code });
+      if (code === 'legacy' || code === 'mismatch') return sendError(req, res, PAIR_STATUS[code], { error: err.message, code });
+      return sendError(req, res, 502, { error: '连不上那台电脑：它可能关机、bothouse 没开、已经把这台踢掉，或两台电脑不在同一个 Wi-Fi、Tailscale 也没连着', code: 'unreachable' });
+    });
+  }
+  return forward(request);
+  function forward(request) {
   return new Promise(resolve => {
     const up = request({ host: link.host, port: link.port, method: req.method, path: `${upPath}${url.search}`, headers }, upRes => {
       const status = upRes.statusCode ?? 502;
@@ -681,6 +810,7 @@ export function remoteProxyRoute(req, res, url, { client, request = httpRequest 
     res.on('close', () => { if (!res.writableEnded) up.destroy(); });
     req.pipe(up);
   });
+  }
 }
 
 /** A page navigation gets a readable page; fetch() callers get JSON. */
@@ -1150,16 +1280,26 @@ function withHTMLTail(res, tail) {
   };
 }
 
+const LEGACY_LINK = '安全升级：同一个 Wi-Fi 上的连接改成加密直连了，这台电脑需要重新输一次配对码';
+// #2902: 按密钥找回换了 IP 的电脑最多每分钟一次（一次扫 /24 约 3 秒，见 PairClient.scan）。
+const RELOCATE_EVERY_MS = 60_000;
 const NEAR_ONLY = '只能连同一个 Wi-Fi，或同一个 Tailscale 网络里的电脑';
+const INSECURE = '同一个 Wi-Fi 上不再用明文连接：请把两边的 bothouse 都升级到最新版再配对';
+// #2902: an offer SDP is a few KiB; the JSON around it stays far below this.
+const RTC_BODY_MAX = 64 * 1024;
 
 /**
  * Host listener request handler: pairing endpoints for anyone in the tailnet, everything else
  * under /collab only with a device credential, handed to the plugin's own route as the owner.
  * @param {{ host: PairHost, name: string, route: (req, res) => any, whois?: (ip: string) => Promise<string|undefined>, allowLoopback?: boolean }} deps
  */
-export function hostHandler({ host, name, route, whois = whoisName, allowLoopback = false, lan, onLink = isOnLink, outside }) {
+export function hostHandler({ host, name, route, whois = whoisName, allowLoopback = false, lan, onLink = isOnLink, outside, rtc, hostKey }) {
   return async (req, res) => {
     const peer = req.socket.remoteAddress;
+    // #2902: plain http is only trusted where the network itself is encrypted (Tailscale) or never
+    // leaves this machine. On the Wi-Fi anyone can listen: there only the page, hello and the signed
+    // WebRTC answer go in plain; numbers, credentials and chat go inside the encrypted data channel.
+    const secure = isTailnetAddress(peer) || (allowLoopback && isLoopback(peer));
     // #2183: phones on the same Wi-Fi come in by a private address or one in this machine's own
     // subnet (global IPv6 at home); tailnet machines as before.
     if (!isTailnetAddress(peer) && !isLANAddress(peer) && !onLink(peer) && !(allowLoopback && isLoopback(peer))) return sendJSON(res, 403, { error: 'home network or tailnet only' });
@@ -1169,7 +1309,28 @@ export function hostHandler({ host, name, route, whois = whoisName, allowLoopbac
         // Readable cross-origin: the phone page opened by IP asks the .local name whether it is
         // this same machine (lan.id) before moving there. Carries nothing a device could misuse.
         res.setHeader('access-control-allow-origin', '*');
-        return sendJSON(res, 200, { app: 'dsh-collab', name, id: lan?.()?.id, waiting: host.codeLive() });
+        return sendJSON(res, 200, { app: 'dsh-collab', name, id: lan?.()?.id, waiting: host.codeLive(), ...(rtc !== undefined ? { rtc: 1, hostId: hostKey?.()?.hostId } : {}) });
+      }
+      // #2902: WebRTC signalling for the same Wi-Fi (computers and phones). Carries no secret; the
+      // answer is signed with this computer's key so the asker can tell it is the computer it remembers.
+      if (url.pathname === '/collab/pair/rtc' && req.method === 'POST') {
+        if (rtc === undefined) return sendJSON(res, 404, { error: 'not found' });
+        if (!isTailnetAddress(peer) && isLANAddress(peer) && !onLink(peer)) throw new PairError('refused', NEAR_ONLY);
+        res.setHeader('access-control-allow-origin', '*');
+        const body = await readBody(req, RTC_BODY_MAX);
+        return sendJSON(res, 200, await rtc(body, String(peer ?? '').replace(/^::ffff:/, '')));
+      }
+      if (!secure) {
+        // Nothing else in plain http on the Wi-Fi. A phone still holding the old cookie (#2183, sent
+        // in plain before) loses it here and types a fresh number once.
+        if (url.pathname === '/' && req.method === 'GET') {
+          const headers = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' };
+          const stale = cookieToken(req) !== undefined;
+          if (stale) headers['set-cookie'] = CLEAR_COOKIE;
+          res.writeHead(200, headers);
+          return res.end(phoneRtcPage({ name, upgraded: stale, lan: lan?.() }));
+        }
+        throw new PairError('insecure', INSECURE);
       }
       // #1327: a phone browser pairs here directly and keeps the credential as a cookie.
       if (url.pathname === '/collab/pair/browser' && req.method === 'POST') {
@@ -1406,4 +1567,12 @@ export function pairApiRoute(req, res, url, { host, client, listener, peers = ta
     }
   };
   return run();
+}
+
+/**
+ * #2902: the page a phone on the same Wi-Fi gets at http://<this machine>:3082/. Placeholder until
+ * the data-channel page lands; the number is not sent in plain http.
+ */
+export function phoneRtcPage({ name, upgraded = false, lan }) {
+  return phonePairPage({ name, kicked: upgraded, lan });
 }
