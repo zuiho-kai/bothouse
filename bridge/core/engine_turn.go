@@ -746,6 +746,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		state, ok = e.interactiveStates[sessionKey]
 	}
 	var recycledState *interactiveState
+	newTask := input == nil && e.freshForNewTask(session, ccKey)
+	if newTask {
+		sessions.Save()
+	}
 	if ok && state.agentSession != nil && state.agentSession.Alive() {
 		// Claim under the same map lock the closer uses. Cancelling later in the
 		// foreground worker leaves a window in which cleanup can close this process.
@@ -790,7 +794,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				wantID, needRecycle = "", true
 			}
 		}
-		restartForTask := false
+		restartForTask := newTask
 		if input == nil && !needRecycle && e.staleHandoffEnv(ccKey, state.handoffID) {
 			// The process was started outside the task now in work in this workspace; its
 			// CC_HANDOFF is fixed. Start it again (same agent session) for that task.
