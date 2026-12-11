@@ -103,6 +103,20 @@ describe('panel entry points', () => {
     expect(evil.textContent).not.toContain('evil.com');
   });
 
+  it('validates a launch credential before reusing a saved login', async () => {
+    useAuthStore.setState({ token: 'expired-token', isAuthenticated: true });
+    const container = await renderAt('/login?token=current-token&next=%2Fdesktop');
+    expect(container.querySelector('[data-testid="login-probe"]')?.textContent)
+      .toBe('/login?token=current-token&next=%2Fdesktop');
+    expect(useAuthStore.getState().token).toBe('expired-token');
+  });
+
+  it('reuses the login when the launch credential already matches', async () => {
+    useAuthStore.setState({ token: 'current-token', isAuthenticated: true });
+    const container = await renderAt('/login?token=current-token&next=%2Fusage');
+    expect(container.querySelector('[data-testid="usage-probe"]')?.textContent).toBe('/usage');
+  });
+
   it('shows a 404 with a way home instead of a blank page for unknown paths', async () => {
     useAuthStore.setState({ isAuthenticated: true });
     const container = await renderAt('/totally-not-a-route');
