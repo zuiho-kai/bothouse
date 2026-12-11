@@ -431,11 +431,11 @@ export function pendingPermission(message: ChannelMessage): boolean {
   return card?.kind === 'permission' && card.state === 'pending'
 }
 
-/** 用户 2026-11-04：完成的零/一步进度不占聊天行；失败步骤仍须可见。 */
-function trivialProgress(message: ChannelMessage): boolean {
+/** 用户 2026-11-04：完成的零/一步进度不占聊天行；失败步骤仍须可见。#2797：「详细」里一步的也显示。 */
+function trivialProgress(message: ChannelMessage, view: CardView): boolean {
   const card = parseCard(message)
   return cardRole(card) === 'progress' && card?.state === 'completed'
-    && typeof card.steps === 'number' && Number.isInteger(card.steps) && card.steps >= 0 && card.steps <= 1
+    && typeof card.steps === 'number' && Number.isInteger(card.steps) && card.steps >= 0 && card.steps <= (view === 'detail' ? 0 : 1)
     && !chipsOf(card)?.some(chip => chip.state === 'failed')
     && !(card.brief ?? message.text).split('\n').some(line => line.startsWith('❌ '))
 }
@@ -1405,7 +1405,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // 体检 #1: the 发私信 picker under the 私聊 heading.
   const [dmPicker, setDmPicker] = useState(false)
   const [cardViews, setCardViews] = useState<Record<number, CardView>>({})
-  const viewAnchor = useRef<{ el: HTMLElement; top: number } | undefined>(undefined)
+  const viewAnchor = useRef<Array<{ el: HTMLElement; top: number }> | undefined>(undefined)
   // #156: the 本频道进展 card folds away and stays folded across reloads, per room.
   const [progressFolded, setProgressFolded] = useState<Record<number, boolean>>({})
   const cardView = state.roomId === undefined ? CARD_VIEW_DEFAULT : cardViews[state.roomId] ?? loadCardView(state.roomId)
@@ -1418,7 +1418,10 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   }
   const chooseCardView = (view: CardView, from: HTMLElement): void => {
     if (state.roomId === undefined) return
-    viewAnchor.current = { el: from, top: from.getBoundingClientRect().top }
+    // 简略 takes one-step cards off the page, so the clicked card may go: the rows below it, then above, stand in.
+    const rows = [...logRef.current?.querySelectorAll<HTMLElement>('[data-message-id]') ?? []]
+    const at = rows.findIndex(row => row.contains(from))
+    viewAnchor.current = [from, ...rows.slice(at + 1), ...rows.slice(0, Math.max(at, 0)).reverse()].map(el => ({ el, top: el.getBoundingClientRect().top }))
     const roomId = state.roomId
     saveCardView(roomId, view)
     setCardViews(views => ({ ...views, [roomId]: view }))
@@ -1433,7 +1436,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
 
   // Filter before grouping and reading-position tracking; keep raw history for paging.
   // Task cards anchored to a progress message must remain reachable.
-  const visibleMessages = useMemo(() => state.messages.filter(m => !trivialProgress(m) || state.tasks?.some(task => task.assign_msg_id === m.id)), [state.messages, state.tasks])
+  const visibleMessages = useMemo(() => state.messages.filter(m => !trivialProgress(m, cardView) || state.tasks?.some(task => task.assign_msg_id === m.id)), [state.messages, state.tasks, cardView])
   const failures = useMemo(() => runFailures(visibleMessages), [visibleMessages])
 
   // Rows that arrived live animate in once; the first fill, a room switch and older pages do not.
@@ -1442,9 +1445,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   // #2797: the switch resizes every card in the room; the button that was clicked stays under the pointer.
   useLayoutEffect(() => {
     const log = logRef.current
-    const anchor = viewAnchor.current
+    const anchor = viewAnchor.current?.find(({ el }) => el.isConnected)
     viewAnchor.current = undefined
-    if (log !== null && anchor?.el.isConnected === true) log.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top
+    if (log !== null && anchor !== undefined) log.scrollTop += anchor.el.getBoundingClientRect().top - anchor.top
   }, [cardView])
 
   // An older page keeps the row the reader was looking at in place (#115).
@@ -1485,7 +1488,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     if (roomId === undefined) return
     const first = visibleMessages.find(m => m.id > since && fresh.has(m.id) && !fromOwner(m))
     if (first !== undefined && (unread === undefined || unread.roomId !== roomId || unread.seen)) setUnread({ roomId, fromId: first.id, seen: false })
-  }, [state.messages, state.roomId, visibleMessages])
+    // #2797: state.tasks, not visibleMessages: switching 简略/详细 is no new message and must not jump to the bottom.
+  }, [state.messages, state.roomId, state.tasks])
 
   // #113: the permission tray takes room from the log, never covers it; stay at the latest message.
   const pendingKey = state.messages.filter(pendingPermission).map(m => m.id).join(',')
