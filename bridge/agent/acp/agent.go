@@ -45,6 +45,12 @@ type Agent struct {
 	// session/new. Empty means "use whatever the agent selects by default".
 	mode string
 
+	// startEnv, when set, adds env for each new session from the mode it starts in (pending mode, else
+	// the last advertised one); an agent whose CLI picks its permissions at boot uses it (agent/dsh).
+	startEnv func(mode string) []string
+	// noSetMode: the server has no session/set_mode, so a mode change waits for the next session.
+	noSetMode bool
+
 	// listUnsupported caches a negative result after we probe the agent
 	// for sessionCapabilities.list once. Eliminates spawn cost on
 	// subsequent `/ls` invocations against agents that don't implement
@@ -271,6 +277,21 @@ func (a *Agent) SetSessionEnv(env []string) {
 	a.mu.Unlock()
 }
 
+// SetStartEnv sets the env added to each new session from the mode it starts in (see startEnv).
+func (a *Agent) SetStartEnv(f func(mode string) []string) {
+	a.mu.Lock()
+	a.startEnv = f
+	a.mu.Unlock()
+}
+
+// SetNoSessionSetMode marks a server without session/set_mode: sessions never send it, and
+// SetLiveMode reports false so the mode applies from the next session on.
+func (a *Agent) SetNoSessionSetMode(v bool) {
+	a.mu.Lock()
+	a.noSetMode = v
+	a.mu.Unlock()
+}
+
 func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentSession, error) {
 	return a.startSession(ctx, sessionID, false)
 }
@@ -296,9 +317,20 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 	sc := a.sessionScope
 	sc.Mode = pendingMode
 	fenceHook := a.fenceHook
+	startEnv := a.startEnv
+	noSetMode := a.noSetMode
 	a.mu.RUnlock()
 	allArgs = append(allArgs, scopeFenceArgs(sc)...) // scope.go
 	extra = append(extra, scopeFenceEnv(sc, extra, fenceHook)...)
+	if startEnv != nil {
+		mode := pendingMode
+		if mode == "" {
+			a.modesMu.RLock()
+			mode = a.modesCurrent
+			a.modesMu.RUnlock()
+		}
+		extra = append(extra, startEnv(mode)...)
+	}
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
 
@@ -315,6 +347,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 		initialEffort:   effort,
 		callbacks:       a,
 		mcpServers:      scopeMCPServers(sc, extra), // scope.go
+		noSetMode:       noSetMode,
 	}
 	// Only Cursor's ACP server writes thrown backend errors into assistant
 	// text and still returns end_turn; other handlers must keep their path.
