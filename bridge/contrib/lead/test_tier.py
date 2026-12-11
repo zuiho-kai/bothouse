@@ -71,7 +71,8 @@ class ThGoalHandoverTest(unittest.TestCase):
                         f"open({str(self.calls)!r},'a').write(json.dumps({{'argv':a}})+'\\n')\n"
                         f"st={STATUS!r}\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
-                        "elif a[:2]==['model','list']: print(json.dumps(dict(st[a[a.index('--project')+1]], models=[])))\n"
+                        "elif a[:2]==['model','list']: print(json.dumps(dict(st[a[a.index('--project')+1]], models=[{'Name':'gemini-flash'}])))\n"
+                        "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
                         "else: print('ok')\n")
         fake.chmod(0o755)
         self.env = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root), "GATE_SETUP_DIR": str(root / "setup"),
@@ -121,8 +122,13 @@ class ThGoalHandoverTest(unittest.TestCase):
         self.assertIn("前任：codex-proj派、codex-proj做，模型 gpt-sol，思考档 medium，CLI codex｜", line)
         self.assertIn("思考档 拿不到（没单独设，跟 CLI 自己的默认），CLI claudecode", line)
         self.assertIn(line, prompt)
+        p = self.root / "指定模型.md"
+        p.write_text(TASK, encoding="utf-8")
+        r = self.th("agy-proj", "give", "--goal", str(gid), "--model", "gemini-flash", "--notes", str(p), "收尾对比两版")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.goal()["goal_tiers"][-1]["model"], "gemini-flash")  # 这件活指定的模型，不是角色默认的
         sets = [c for c in (json.loads(l) for l in self.calls.read_text(encoding="utf-8").splitlines()) if c["argv"][:2] == ["model", "set"]]
-        self.assertEqual(sets, [])  # 只写对照，不改任何设置
+        self.assertEqual(len(sets), 1)  # 只有 --model 那一次是派活人自己要切的；对照本身不改任何设置
 
 
 if __name__ == "__main__":
