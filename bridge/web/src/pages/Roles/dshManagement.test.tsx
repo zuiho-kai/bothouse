@@ -72,6 +72,12 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.useRealTimers(); });
 
 describe('DSH member management', () => {
+  it('shows the inherited DSH CLI model when the host model catalog is empty', async () => {
+    mocks.routes.mockResolvedValue({ routes: [], default_route: { source: 'dsh_cli', model: 'relay-model' } });
+    await render(<DSHAdd lang="en" onBack={() => {}} />);
+    expect(select('dshManage.provider').selectedOptions[0].textContent).toBe('dshManage.inheritedDSHModel');
+    expect(document.body.textContent).not.toContain('dshManage.noRoutes');
+  });
   it('explains blocked saves and opens API setup from an empty DSH catalog', async () => {
     mocks.routes.mockResolvedValue({ routes: [] });
     await render(<DSHAdd lang="en" onBack={() => {}} />);

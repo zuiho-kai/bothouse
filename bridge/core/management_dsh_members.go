@@ -93,5 +93,20 @@ func (m *ManagementServer) handleDSHAPI(w http.ResponseWriter, r *http.Request) 
 		mgmtError(w, status, msg)
 		return
 	}
+	if path == "model-routes" {
+		if _, err := dshModelSetup("en", "", "", nil); err == nil {
+			// New DSH members run as bridge roles and inherit these layers through dshRoleLaunch.
+			// Only expose the resolved model and source. The setup check reads credentials locally.
+			var args []string
+			for _, layer := range dshHomeLayers("") {
+				args = append(args, "--patch", layer)
+			}
+			model := ResolveDSHKeyTarget(args, "").Model
+			if result == nil {
+				result = map[string]any{}
+			}
+			result["default_route"] = map[string]string{"source": "dsh_cli", "model": displayModelName(model)}
+		}
+	}
 	mgmtJSON(w, http.StatusOK, result)
 }

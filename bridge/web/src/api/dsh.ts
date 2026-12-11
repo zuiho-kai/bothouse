@@ -46,6 +46,7 @@ export interface DSHMemberInput {
   cliConfig?: { model?: string | null; reasoningEffort?: string | null } | null;
 }
 export interface DSHModelRoute { provider: string; name: string; models: { id: string; name: string }[]; error?: string }
+export interface DSHDefaultModelRoute { source: 'dsh_cli'; model: string }
 export interface DSHCliOptions {
   supported: boolean;
   model: { current: string | null; options: { value: string; name: string }[] } | null;
@@ -56,7 +57,7 @@ export const listDSHMembers = () => api.get<{ members: DSHManagedMember[] }>('/d
 export const createDSHMember = (body: DSHMemberInput) => api.post<{ member: DSHManagedMember }>('/dsh/members', body);
 export const updateDSHMember = (id: string, body: DSHMemberInput) => api.patch<{ member: DSHManagedMember }>(`/dsh/members/${encodeURIComponent(id)}`, body);
 export const deleteDSHMember = (id: string) => api.delete<{ id: string }>(`/dsh/members/${encodeURIComponent(id)}`);
-export const getDSHModelRoutes = () => api.get<{ routes: DSHModelRoute[] }>('/dsh/model-routes');
+export const getDSHModelRoutes = () => api.get<{ routes: DSHModelRoute[]; default_route?: DSHDefaultModelRoute }>('/dsh/model-routes');
 export const connectDSHAPI = (body: { mode: 'official' | 'relay'; api_key: string; base_url?: string }) =>
   api.post('/setup/dsh/api', body);
 export const getDSHCliOptions = (body: { cli: 'codex'; memberId?: string; model?: string }) => api.post<DSHCliOptions>('/dsh/cli-options', body);

@@ -17,6 +17,12 @@ import (
 func TestDSHMembersManagementProxy(t *testing.T) {
 	upstream := newProxyFakeDSH(t)
 	panel := setupDSHProxyTest(t, upstream, "secret")
+	dshDir := t.TempDir()
+	t.Setenv("DSH_HOME", dshDir)
+	t.Setenv(dshDefaultKeyEnv, "fixture-key")
+	if err := os.WriteFile(filepath.Join(dshDir, "cordis.patch.yml"), []byte("- id: acp\n  config: {model: relay-model}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	call := func(method, path, origin, token string) (int, map[string]any) {
 		t.Helper()
 		req, err := http.NewRequest(method, panel.URL+path, strings.NewReader(`{"name":"Test"}`))
@@ -61,6 +67,12 @@ func TestDSHMembersManagementProxy(t *testing.T) {
 		data, ok := body["data"].(map[string]any)
 		if !ok || data["path"] != tc.target || data["method"] != tc.method || data["auth"] != "" {
 			t.Fatalf("forward: %#v", body)
+		}
+		if tc.path == "/api/v1/dsh/model-routes" {
+			route, ok := data["default_route"].(map[string]any)
+			if !ok || len(route) != 2 || route["source"] != "dsh_cli" || route["model"] != "relay-model" {
+				t.Fatalf("unexpected default route: %#v", route)
+			}
 		}
 	}
 }

@@ -928,6 +928,8 @@
     "provider": "DSH 服务商",
     "model": "模型",
     "defaultRoute": "使用 DSH 默认路由",
+    "inheritedDSHModel": "{{model}}（来自 DSH CLI 配置）",
+    "inheritedDSHDefault": "默认模型（来自 DSH CLI 配置）",
     "chooseModel": "选择模型",
     "noRoutes": "没有可用的 DSH 模型路由。",
     "connectAPI": "去接 API",

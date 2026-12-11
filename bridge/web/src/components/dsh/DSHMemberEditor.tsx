@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Button, Input, Modal, Textarea } from '@/components/ui';
-import { connectDSHAPI, createDSHMember, updateDSHMember, getDSHCliOptions, getDSHModelRoutes, type DSHCli, type DSHCliOptions, type DSHManagedMember, type DSHMemberInput, type DSHModelRoute } from '@/api/dsh';
+import { connectDSHAPI, createDSHMember, updateDSHMember, getDSHCliOptions, getDSHModelRoutes, type DSHCli, type DSHCliOptions, type DSHDefaultModelRoute, type DSHManagedMember, type DSHMemberInput, type DSHModelRoute } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { DSHSetupForm } from './DSHSetupForm';
 import { cliDisplay, useSupportedCLIs } from '@/lib/supportedCLIs';
@@ -19,6 +19,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
   const [cliModel, setCliModel] = useState(member?.cliConfig?.model ?? '');
   const [effort, setEffort] = useState(member?.cliConfig?.reasoningEffort ?? '');
   const [routes, setRoutes] = useState<DSHModelRoute[] | null>(null);
+  const [defaultRoute, setDefaultRoute] = useState<DSHDefaultModelRoute>();
   const [options, setOptions] = useState<DSHCliOptions | null>(null);
   const [routeError, setRouteError] = useState('');
   const [optionError, setOptionError] = useState('');
@@ -34,7 +35,11 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
   useEffect(() => {
     let alive = true;
     setRouteError('');
-    getDSHModelRoutes().then(r => { if (alive) setRoutes(r.routes); }).catch(e => { if (alive) setRouteError(errorMessage(e)); });
+    getDSHModelRoutes().then(r => {
+      if (!alive) return;
+      setRoutes(r.routes);
+      setDefaultRoute(r.default_route);
+    }).catch(e => { if (alive) setRouteError(errorMessage(e)); });
     return () => { alive = false; };
   }, [routeRevision]);
   useEffect(() => {
@@ -53,7 +58,10 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
   const saveHint = !name.trim() ? t('dshManage.nameRequired')
     : !cli && provider && !model ? t('dshManage.chooseModel')
     : !validConfig ? t(probing ? 'dshManage.probing' : 'dshManage.invalidModelConfig') : '';
-  const noRoutes = routes && !routes.some(r => !r.error && r.models.length > 0);
+  const noRoutes = routes && !defaultRoute && !routes.some(r => !r.error && r.models.length > 0);
+  const defaultLabel = defaultRoute?.model
+    ? t('dshManage.inheritedDSHModel', { model: defaultRoute.model })
+    : t(defaultRoute ? 'dshManage.inheritedDSHDefault' : 'dshManage.defaultRoute');
   const save = async () => {
     const body: DSHMemberInput = { name: name.trim(), persona, cli: cli || null };
     if (!cli) body.model = provider && model ? { provider, model } : null;
@@ -95,7 +103,7 @@ export function DSHMemberEditor({ member, onClose, onSaved }: { member: DSHManag
         </div>}
         {routes?.map(r => r.error && <p key={r.provider} role="alert" className="text-sm text-red-600">{r.name}: {r.error}</p>)}
         <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.provider')}<select className={field} disabled={!routes} value={provider} onChange={e => { setProvider(e.target.value); setModel(''); }}>
-          <option value="">{t('dshManage.defaultRoute')}</option>{routes?.map(r => <option key={r.provider} value={r.provider}>{r.name}</option>)}{provider && !route && <option value={provider}>{provider}</option>}
+          <option value="">{defaultLabel}</option>{routes?.map(r => <option key={r.provider} value={r.provider}>{r.name}</option>)}{provider && !route && <option value={provider}>{provider}</option>}
         </select></label>
         {provider && <label className="block space-y-1 text-sm text-ink-soft">{t('dshManage.model')}<select className={field} required value={model} onChange={e => setModel(e.target.value)}>
           <option value="">{t('dshManage.chooseModel')}</option>{route?.models.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}{model && !route?.models.some(m => m.id === model) && <option value={model}>{model}</option>}
