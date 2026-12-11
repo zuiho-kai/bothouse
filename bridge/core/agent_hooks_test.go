@@ -824,3 +824,42 @@ func TestFenceGuardDefaultsAndEnsure(t *testing.T) {
 		t.Fatalf("switched off: %v %v", added, err)
 	}
 }
+
+// #2910: a persona holding an old (long) hook block gets this build's block at the next start, with the hooks
+// it has on; a persona without the block is left alone.
+func TestRefreshAgentHookRulesRewritesStaleBlock(t *testing.T) {
+	useRepoHooks(t)
+	data, wd := t.TempDir(), t.TempDir()
+	persona := filepath.Join(wd, "CLAUDE.md")
+	if err := os.WriteFile(persona, []byte("# 角色\n你是橘。\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EnableAgentHooks(AgentHookOptions{DataDir: data, WorkDir: wd, CLI: "claudecode", Lang: "zh", Only: []string{"bash-guard"}}); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := os.ReadFile(persona)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := WithHookRules(string(fresh), "## 旧的长版拦截规则\n"+strings.Repeat("旧说明。\n", 200))
+	if err := os.WriteFile(persona, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p, err := RefreshAgentHookRules(data, "claudecode", wd)
+	if err != nil || p != persona {
+		t.Fatalf("refresh = %q, %v", p, err)
+	}
+	if got, _ := os.ReadFile(persona); string(got) != string(fresh) {
+		t.Fatalf("persona after refresh:\n%s\nwant:\n%s", got, fresh)
+	}
+	if p, err := RefreshAgentHookRules(data, "claudecode", wd); err != nil || p != "" {
+		t.Fatalf("second refresh = %q, %v (want no change)", p, err)
+	}
+	other := t.TempDir()
+	if err := os.WriteFile(filepath.Join(other, "CLAUDE.md"), []byte("# 别的角色\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := RefreshAgentHookRules(data, "claudecode", other); err != nil || p != "" {
+		t.Fatalf("persona without a block: %q, %v", p, err)
+	}
+}

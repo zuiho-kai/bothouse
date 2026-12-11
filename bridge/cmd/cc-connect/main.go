@@ -538,6 +538,12 @@ func runMain() {
 			} else if len(added) > 0 {
 				slog.Info("fence hook switched on", "project", proj.Name, "hooks", added)
 			}
+			// #2910: the persona's hook block follows this build's rule text too, not only the scripts
+			if p, err := core.RefreshAgentHookRules(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
+				slog.Warn("hook rules block not refreshed", "project", proj.Name, "error", err)
+			} else if p != "" {
+				slog.Info("hook rules block refreshed", "project", proj.Name, "file", p)
+			}
 			if proj.TeamName != "" { // #2482: the team-wide guards go on every member, not role by role
 				if added, err := core.EnsureTeamAgentHooks(cfg.DataDir, teamHookCLI(proj.Agent.Type, proj.Agent.Options), wd); err != nil {
 					slog.Warn("team hooks not switched on", "project", proj.Name, "error", err)
