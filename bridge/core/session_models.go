@@ -122,6 +122,11 @@ func (e *Engine) applySessionInstructions(agent Agent, sessionKey string) {
 // touching the shared agent (native compaction passes them as arguments).
 func (e *Engine) sessionSettingsFor(sessionKey string) SessionSettings {
 	selection := e.sessionSelection(sessionKey)
+	if tierModel, _, ok := tierSelection(e.tiers, selection); ok {
+		// #2819: start on the tier's current model, as sessionModelFor reports it. Starting on
+		// the stored one kept a channel on Gemini after the role's config moved to Claude.
+		selection.Model = tierModel
+	}
 	e.sessionModelsMu.RLock()
 	si := e.sessionInstructions[sessionKey]
 	model := e.sessionModels[sessionKey]
