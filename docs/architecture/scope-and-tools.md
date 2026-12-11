@@ -19,10 +19,11 @@ Nothing here adds message fields, config fields or switches. A session outside a
 | `Scope.InChannel() bool` | `bridge/scope/scope.go` | True for a session in a channel folder. Only these sessions mount bridge tools today. |
 | `MCPServers(Scope) []MCPServer` | `bridge/scope/tools.go` | **The** decision "this session → these MCP servers". Today it returns one server: `<bridge binary> mcp-tap`, which needs `CC_PROJECT`, `CC_SESSION_KEY` and `CC_DATA_DIR`. |
 | `ClaudeArgs(servers, env)` | `bridge/scope/tools.go` | Renders the servers as one `--mcp-config <inline JSON>` flag. Writes the env values into the config. |
-| `CodexArgs(servers)` | `bridge/scope/tools.go` | Renders the servers as `-c mcp_servers.<name>.{command,args,env_vars}`. Codex forwards the env by name. |
+| `CodexArgs(servers)` | `bridge/scope/tools.go` | Renders the servers as `-c mcp_servers.<name>.{command,args,env_vars,default_tools_approval_mode}`. Codex forwards the env by name. The approval mode is `"approve"`: the bridge asks for its own tools (see "Approval"), so Codex does not ask a second time. |
 | `ACPServers(servers, env)` | `bridge/scope/tools.go` | Renders the servers as the ACP `mcpServers` list for `session/new` and `session/load`. The env is passed as explicit values. The list is never null. |
 | `Serve(ctx, in, out, CallFunc)` | `bridge/scope/mcp.go` | The stdio MCP server: newline-delimited JSON-RPC with `initialize`, `ping`, `tools/list` and `tools/call`. |
-| `Tools`, `ProbeTool` | `bridge/scope/mcp.go` | The listed tools. Today there is one probe, `bothouse_whoami`. |
+| `Tools()`, `HasTools()`, `ProbeTool` | `bridge/scope/mcp.go` | The listed tools, read from the bridge's registry (`core.TapTools`). `HasTools` is true when a tool that is not a probe exists. The only tool in a release build today is the probe `bothouse_whoami`. |
+| `CallFunc(ctx, tool, args)` | `bridge/scope/mcp.go` | What `Serve` calls for each `tools/call`. `args` is the call's `arguments` object, unchanged. Each call runs on its own goroutine, so a call that waits for approval does not block the next one. |
 
 ## A. Folder rules → each CLI
 
@@ -49,24 +50,44 @@ CLI (Claude Code / Codex / ACP agent)
 
 - **Command.** Fixed: `<bridge binary> mcp-tap` with no arguments (`scope.ServeArg`).
 - **Caller identity.** The server takes `CC_PROJECT` and `CC_SESSION_KEY` from its env. The engine already sets them for every session (`core/role_env.go`, `roleSessionEnv`). `CC_DATA_DIR` locates the socket.
-- **Recording.** `/tap` logs each call: `slog.Info("bridge tool call", project, session, platform, channel, tool)`. It answers with `core.TapResult`: the project, the session, the platform, the channel, the channel folder (`work_dir`, `add_dirs`) and the mode.
-- **Approval.** No new approval logic exists. A tool that needs the user's approval must use the existing flow:
-  - The session's agent emits `core.EventPermissionRequest`. `onTurnPermissionRequest` (`core/interactive_turn_events.go`) shows the prompt.
-  - The user's answer arrives in `handlePendingPermission` (`core/engine_permission.go`). It resolves through `respondTurnPermission` / `respondTaskPermission`.
-  - One way in for an out-of-process caller already exists: `agent/antigravity/permission_bridge.go`. There, a local listener turns hook requests into `EventPermissionRequest` events on the agent's event channel.
-  - The tool line decides how `/tap` reaches the session's event stream. That decision is not made here.
-- **Adding a tool.**
-  1. Add it to `scope.Tools`.
-  2. Handle it on the bridge side: `core/api_tap.go`, or a new core file that `handleTap` dispatches to.
-  3. Mounting needs no change. All three CLIs already list every tool of the server.
+- **Arguments.** `mcp-tap` sends the `arguments` object of `tools/call` to `/tap` as `TapRequest.Args` (raw JSON). The handler gets the same bytes in `TapCall.Args`.
+- **Recording.** `/tap` logs each call: `slog.Info("bridge tool call", project, session, platform, channel, tool, args)`.
+- **Caller.** The handler gets `TapCall.Caller` (`core.TapResult`): the project, the session, the platform, the channel, the channel folder (`work_dir`, `add_dirs`) and the mode.
+- **Adding a tool.** One call in the tool's own file, for example `core/api_tap_computer.go`:
+
+  ```go
+  func init() {
+      core.RegisterTapTool(core.TapTool{
+          Name:        "bothouse_example",
+          Description: "What the CLI sees.",
+          InputSchema: map[string]any{"type": "object", "properties": map[string]any{ /* JSON Schema */ }},
+          Approval:    func(args json.RawMessage) (what string, ask bool) { return "what this call will do", true },
+          Handle:      func(ctx context.Context, call core.TapCall) (string, error) { /* call.Args, call.Caller */ },
+      })
+  }
+  ```
+
+  - `RegisterTapTool` panics on a name registered twice, so a clash between two lines shows at startup.
+  - `mcp-tap` is the same binary, so `tools/list` shows the tool with no other change. Do not edit `scope/mcp.go`, `scope/tools.go` or `handleTap`.
+  - `Probe: true` marks a tool that only reports bridge state.
+  - `Handle` returns the text the CLI gets. An error becomes an MCP tool error with the error's text.
+  - A working sample with arguments and approval is `core/api_tap_testtool.go` (`bothouse_test_echo`). It is compiled only with `-tags taptest`.
+- **Approval.** No second approval logic exists. `/tap` uses the turn's permission flow:
+  - `Approval(args)` returns one line that says what the call will do, and whether to ask. A nil `Approval`, or `ask == false`, runs the handler at once.
+  - When it asks, `/tap` hands the turn that is running in the caller's session one more `core.EventPermissionRequest` (`askTapApproval`). `onTurnPermissionRequest` (`core/interactive_turn_events.go`) shows the usual permission card with the tool name and that line. In an approve-all mode the turn answers at once, as for any other request.
+  - The user's answer arrives in `handlePendingPermission` (`core/engine_permission.go`) and resolves through `respondTurnPermission`, which routes an answer for a `/tap` request to the waiting call (`tapPermissionSession`).
+  - "Allow" runs the handler. "Deny" returns a tool error to the CLI and the handler does not run.
+  - A session with no running turn cannot ask. The call is refused with a text that says so.
+  - The CLI itself must not ask for the same call: Codex is told so in `CodexArgs`. One call shows one card.
+- **A platform's own messages must carry the channel folder.** The engine routes a message to the session's turn by the folder on the message. `platform/cloud-web` remembers the folder of each session's last chat message and puts it on the messages it makes itself (button clicks, recalls). Without it, "allow" on a card in a folder channel did not reach the turn.
 
 ## Where the follow-up lines plug in
 
 | Line | Plugs in at | Owns these files |
 |---|---|---|
 | Folder fence | The fence functions in each `agent/<cli>/scope.go`. Reads `Scope.WorkDir`, `AddDirs`, `RoleDir` and `Mode`. | `agent/claudecode/scope.go` (`scopeFenceArgs`), `agent/codex/scope.go` (`scopeFencePrompt`), `agent/acp/scope.go` (`scopeFenceArgs`), `bridge/scope/scope.go` (fields of `Scope`, if it needs more), DSH entry (`agent/dsh/dsh.go`) |
-| Browser | New tools in `scope.Tools` and their bridge handlers. If a CLI has its own browser tool, the mount decision goes in `MCPServers` or in that CLI's `scopeToolArgs`. | `bridge/scope/mcp.go` (tools), `core/api_tap.go` or a new `core/api_tap_*.go` (handlers), `bridge/scope/tools.go` (`MCPServers`) |
-| Computer use | The same as Browser. CLIs with native computer use keep it, and the decision whether to mount the bridge's tool goes in `MCPServers` or the CLI's `scopeToolArgs`. Approval goes through the existing permission flow (above). | `bridge/scope/mcp.go`, `bridge/scope/tools.go`, new core handler file, `core/engine_permission.go` (read, extend only via the existing flow) |
+| Browser | `core.RegisterTapTool` in its own file. If a CLI has its own browser tool, the mount decision goes in `MCPServers` or in that CLI's `scopeToolArgs`. | new `core/api_tap_browser.go` |
+| Computer use | The same as Browser. CLIs with native computer use keep it, and the decision whether to mount the bridge's tool goes in `MCPServers` or the CLI's `scopeToolArgs`. Approval is the tool's `Approval` function (above). | new `core/api_tap_computer.go` |
 | UI | Shows channel folders and approvals. It already sends `work_dir` / `add_dirs` on every frame. The calls recorded by `/tap` are in the bridge log. | `dsh/collab/folders.mjs` (`accessOf`, folder store), `dsh/collab/cloudweb.mjs` (frame fields), `dsh/collab/approvals.mjs` (approval cards) |
 
 ## Reminder for the fence line: the self-use area

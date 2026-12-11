@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"sync"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
-// ProbeTool is the one bridge tool so far: it reports who is calling (project, session,
-// channel) and the folder rules the bridge holds for that session.
-const ProbeTool = "bothouse_whoami"
+// ProbeTool is the bridge's probe tool: it reports who is calling (project, session, channel) and
+// the folder rules the bridge holds for that session.
+const ProbeTool = core.TapProbeTool
 
 // Tool is one tool the bridge's MCP server lists.
 type Tool struct {
@@ -21,17 +23,33 @@ type Tool struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-// Tools are the tools the bridge's MCP server lists.
-var Tools = []Tool{{
-	Name:        ProbeTool,
-	Description: "Show which bothouse project, session and channel this session belongs to, and the folders the bridge has set for it.",
-	InputSchema: map[string]any{"type": "object", "properties": map[string]any{}},
-}}
+// Tools are the tools the bridge's MCP server lists: every tool registered with
+// core.RegisterTapTool. The server and the bridge are the same binary, so both see the same list.
+func Tools() []Tool {
+	var out []Tool
+	for _, t := range core.TapTools() {
+		schema := t.InputSchema
+		if schema == nil {
+			schema = map[string]any{"type": "object", "properties": map[string]any{}}
+		}
+		out = append(out, Tool{Name: t.Name, Description: t.Description, InputSchema: schema})
+	}
+	return out
+}
+
+// HasTools reports whether the bridge has a tool that is not a probe.
+func HasTools() bool {
+	for _, t := range core.TapTools() {
+		if !t.Probe {
+			return true
+		}
+	}
+	return false
+}
 
 // CallFunc runs one tool call and returns its text result. The caller (cmd/cc-connect/mcp_tap.go)
-// sends it to the bridge, which records every call with its project and channel (core/api_tap.go).
-// A tool that needs the user's approval goes through the engine's existing permission flow
-// (core/engine_permission.go); this package adds no approval of its own.
+// sends the tool name and its arguments to the bridge, which records the call, asks for the user's
+// approval when the tool needs it, and runs the tool (core/api_tap.go).
 type CallFunc func(ctx context.Context, tool string, args json.RawMessage) (string, error)
 
 // mcpProtocolVersion is answered when the client names none (MCP spec revision 2025-06-18);
@@ -65,6 +83,8 @@ type rpcResponse struct {
 
 // Serve runs the MCP server over newline-delimited JSON-RPC (the MCP stdio transport) until in
 // ends or ctx is done. Notifications get no answer; unknown methods get a method-not-found error.
+// Each tools/call runs on its own goroutine, so a call that waits for the user's approval does not
+// hold up the next request; Serve returns after the calls in flight have answered.
 func Serve(ctx context.Context, in io.Reader, out io.Writer, call CallFunc) error {
 	var mu sync.Mutex
 	enc := json.NewEncoder(out)
@@ -76,6 +96,8 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, call CallFunc) erro
 		}
 		return nil
 	}
+	var calls sync.WaitGroup
+	defer calls.Wait()
 	rd := bufio.NewReader(in)
 	for {
 		if ctx.Err() != nil {
@@ -86,7 +108,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, call CallFunc) erro
 			return fmt.Errorf("scope: read mcp request: %w", readErr)
 		}
 		if line = bytes.TrimSpace(line); len(line) > 0 {
-			if err := serveLine(ctx, line, call, write); err != nil {
+			if err := serveLine(ctx, line, call, write, &calls); err != nil {
 				return err
 			}
 		}
@@ -96,13 +118,22 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, call CallFunc) erro
 	}
 }
 
-func serveLine(ctx context.Context, line []byte, call CallFunc, write func(rpcResponse) error) error {
+func serveLine(ctx context.Context, line []byte, call CallFunc, write func(rpcResponse) error, calls *sync.WaitGroup) error {
 	var req rpcRequest
 	if err := json.Unmarshal(line, &req); err != nil {
 		return write(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: rpcParseError, Message: "parse error"}})
 	}
 	if len(req.ID) == 0 || string(req.ID) == "null" {
 		return nil // notification
+	}
+	if req.Method == "tools/call" {
+		calls.Add(1)
+		go func() {
+			defer calls.Done()
+			result, rerr := handle(ctx, req, call)
+			_ = write(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr})
+		}()
+		return nil
 	}
 	result, rerr := handle(ctx, req, call)
 	return write(rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: result, Error: rerr})
@@ -126,7 +157,7 @@ func handle(ctx context.Context, req rpcRequest, call CallFunc) (any, *rpcError)
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		return map[string]any{"tools": Tools}, nil
+		return map[string]any{"tools": Tools()}, nil
 	case "tools/call":
 		var p struct {
 			Name      string          `json:"name"`
@@ -149,7 +180,7 @@ func handle(ctx context.Context, req rpcRequest, call CallFunc) (any, *rpcError)
 }
 
 func knownTool(name string) bool {
-	for _, t := range Tools {
+	for _, t := range Tools() {
 		if t.Name == name {
 			return true
 		}
