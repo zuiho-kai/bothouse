@@ -1,6 +1,22 @@
 package core
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
+
+var (
+	diagnosticAuthorization = regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization["']?[ \t]*[:=][ \t]*["']?(?:(?:bearer|basic|token)[ \t]+)?|\bbearer[ \t]+)[^\s"'\x60,;&<>}\]]+`)
+	diagnosticCredential    = regexp.MustCompile(`(?i)(\b(?:[a-z0-9_-]*[_-])?(?:api[_-]?key|access[_-]?key|token|password|secret|credential)["']?[ \t]*[:=][ \t]*)("(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|[^\s"'\x60,;&<>}\]]+)`)
+)
+
+// RedactDiagnosticSecrets masks credentials in URLs, authorization headers and
+// labeled values before an agent diagnostic leaves the bridge's internal flow.
+func RedactDiagnosticSecrets(text string) string {
+	text = redactURLSecrets(text)
+	text = diagnosticAuthorization.ReplaceAllString(text, "${1}***")
+	return diagnosticCredential.ReplaceAllString(text, "${1}***")
+}
 
 // RedactEnv returns a copy of env with values of sensitive keys masked.
 // Only env vars whose key contains a sensitive substring are redacted.

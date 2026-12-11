@@ -1027,7 +1027,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		if startSessionID != "" && input == nil && e.ctx.Err() == nil {
 			slog.Error("session resume failed, falling back to fresh session",
 				"session_key", sessionKey, "failed_session_id", startSessionID,
-				"error", redactURLSecrets(err.Error()), "elapsed", startElapsed)
+				"error", RedactDiagnosticSecrets(err.Error()), "elapsed", startElapsed)
 			// Clear the stale session ID so CompareAndSetAgentSessionID can
 			// write the new ID, matching the relay fallback at line 12640.
 			session.SetAgentSessionID("", agent.Name())
@@ -1071,7 +1071,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 	}
 
 	if err != nil {
-		diagnostic := redactURLSecrets(err.Error())
+		diagnostic := RedactDiagnosticSecrets(err.Error())
 		slog.Error("failed to start interactive session", "project", e.name, "session_key", ccKey,
 			"agent", agent.Name(), "error", diagnostic, "elapsed", startElapsed)
 		e.emitEvent(HookEvent{

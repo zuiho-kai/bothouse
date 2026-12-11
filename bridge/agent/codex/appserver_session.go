@@ -338,7 +338,7 @@ func newAppServerSessionAs(ctx context.Context, spawnOpts core.SpawnOptions, bin
 		return nil, err
 	}
 	if err := s.refreshUsage(context.Background()); err != nil {
-		slog.Debug("codex app-server: initial rate limit fetch failed", "error", err)
+		slog.Debug("codex app-server: initial rate limit fetch failed", "error", core.RedactDiagnosticSecrets(err.Error()))
 	}
 
 	return s, nil
@@ -1270,7 +1270,7 @@ func (s *appServerSession) stderrLoop(r io.Reader) {
 		if line == "" {
 			continue
 		}
-		slog.Debug("codex app-server stderr", "line", line)
+		slog.Debug("codex app-server stderr", "line", core.RedactDiagnosticSecrets(line))
 	}
 	if err := scanner.Err(); err != nil && s.ctx.Err() == nil {
 		slog.Debug("codex app-server stderr read failed", "error", err)
