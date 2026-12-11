@@ -48,14 +48,20 @@ def _side(rec, name_of):
 
 
 def differs(prev, now):
-    """前任和现任哪几样不一样：模型、思考档、执行人。"""
-    return [label for label, k in (("模型", "model"), ("思考档", "effort"), ("执行人", "who"))
-            if (prev.get(k) or "") != (now.get(k) or "")]
+    """前任和现任哪几样不一样：模型、思考档、执行人。思考档有一边拿不到就比不了，不算不一样（见 line）。"""
+    out = [label for label, k in (("模型", "model"), ("执行人", "who")) if (prev.get(k) or "") != (now.get(k) or "")]
+    if prev.get("effort") and now.get("effort") and prev["effort"] != now["effort"]:
+        out.insert(1 if "模型" in out else 0, "思考档")
+    return out
 
 
 def line(gid, prev, now, name_of):
     diff = differs(prev, now)
-    tail = f"不一样：{'、'.join(diff)}。桥不自动改设置，要对齐找派活人或主角色" if diff else "一样"
+    blind = "" if prev.get("effort") and now.get("effort") else "思考档比不了（有一边拿不到）"
+    if diff:
+        tail = f"不一样：{'、'.join(diff)}{'；' + blind if blind else ''}。桥不自动改设置，要对齐找派活人或主角色"
+    else:
+        tail = f"模型、执行人一样，{blind}" if blind else "一样"
     return f"【接手对照】长程目标 #{gid}｜前任：{_side(prev, name_of)}｜现任：{_side(now, name_of)}｜{tail}"
 
 

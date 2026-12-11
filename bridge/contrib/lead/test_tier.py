@@ -53,6 +53,12 @@ class TierLineTest(unittest.TestCase):
         self.assertIn("当时没记，按现在的设置", text)
         self.assertIn("桥不自动改设置", text)
 
+    def test_effort_counts_only_when_both_sides_report_it(self):
+        a = {"by": "a", "who": "w", "model": "m", "effort": "low"}
+        self.assertEqual(_tier.differs(a, dict(a, effort="high")), ["思考档"])
+        self.assertEqual(_tier.differs(a, dict(a, effort="")), [])
+        self.assertTrue(_tier.line(7, a, dict(a, effort=""), lambda p: p).endswith("｜模型、执行人一样，思考档比不了（有一边拿不到）"))
+
 
 class ThGoalHandoverTest(unittest.TestCase):
     def setUp(self):
@@ -101,7 +107,8 @@ class ThGoalHandoverTest(unittest.TestCase):
         line = self.goal()["tier_line"]
         self.assertIn(line, prompt)
         self.assertIn(line, r.stdout)
-        self.assertIn("和前任不一样的：模型、思考档、执行人", r.stdout)
+        self.assertIn("和前任不一样的：模型、执行人。", r.stdout)
+        self.assertIn("不一样：模型、执行人；思考档比不了（有一边拿不到）。", line)
         self.assertIn("前任：agy-proj派、agy-proj做，模型 gemini-hydrogen-xhigh，思考档 拿不到（写在模型名里），CLI antigravity", line)
         self.assertIn("现任：codex-proj派、codex-proj做，模型 gpt-sol，思考档 medium，CLI codex", line)
         self.assertTrue(prompt.startswith("你是工作区频道里的主角色，从主频道接手一整块大活：换个调度器试试（任务板 #"))
