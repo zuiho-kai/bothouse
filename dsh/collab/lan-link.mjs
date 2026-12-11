@@ -99,6 +99,8 @@ export class RtcLink {
     const chunks = [];
     let res;
     const req = new Writable({
+      // Not destroyed when the body is done: destroy() means "cancel this request" (like http.request).
+      autoDestroy: false,
       write(c, _enc, next) { chunks.push(Buffer.from(c)); next(); },
       final(next) {
         const body = chunks.length === 0 ? undefined : Buffer.concat(chunks).toString('base64');
