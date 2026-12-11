@@ -161,7 +161,10 @@
     "noRoles": "No roles configured",
     "membersIntentOff": "Server Members Intent is off",
     "openDeveloperPortal": "Open the Discord Developer Portal",
-    "all": "All"
+    "all": "All",
+    "addMember": "Add member",
+    "addDSHHint": "Lives only in the DSH chat page",
+    "addNewRoleHint": "Pick a platform and connect a new role"
   },
   "dashboard": {
     "title": "Dashboard",

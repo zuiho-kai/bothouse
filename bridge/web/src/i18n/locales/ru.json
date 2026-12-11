@@ -157,7 +157,10 @@
     "all": "All",    "subtitle": "Общий обзор состояния, текущей работы, настроек модели и использования всех ролей",
     "noRoles": "Роли не настроены",
     "membersIntentOff": "Параметр Server Members Intent выключен",
-    "openDeveloperPortal": "Открыть Discord Developer Portal"
+    "openDeveloperPortal": "Открыть Discord Developer Portal",
+    "addMember": "Добавить участника",
+    "addDSHHint": "Работает только на странице чата DSH",
+    "addNewRoleHint": "Выберите платформу и подключите новую роль"
 
   },
   "dashboard": {

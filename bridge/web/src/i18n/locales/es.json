@@ -157,7 +157,10 @@
     "all": "All",    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
     "noRoles": "No hay roles configurados",
     "membersIntentOff": "La opción Server Members Intent está desactivada",
-    "openDeveloperPortal": "Abrir Discord Developer Portal"
+    "openDeveloperPortal": "Abrir Discord Developer Portal",
+    "addMember": "Añadir miembro",
+    "addDSHHint": "Solo vive en la página de chat de DSH",
+    "addNewRoleHint": "Elige una plataforma y conecta un rol nuevo"
 
   },
   "dashboard": {
