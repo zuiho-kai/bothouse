@@ -46,7 +46,7 @@ type ManagementServer struct {
 	usageLedger    *UsageLedger
 	usageImporter  *UsageImporter
 	port           int
-	host           string // "" = all interfaces
+	host           string // "" = this machine only (LocalListenHost)
 	token          string
 	corsOrigins    []string
 	server         *http.Server
@@ -148,7 +148,8 @@ func NewManagementServer(port int, token string, corsOrigins []string) *Manageme
 	}
 }
 
-// SetHost sets the listen address ("" = all interfaces, "127.0.0.1" = this machine only).
+// SetHost sets the listen address ("" or "127.0.0.1" = this machine only, "0.0.0.0" = all
+// interfaces, or one real address such as a Tailscale IP); see LocalListenHost.
 func (m *ManagementServer) SetHost(host string) { m.host = host }
 
 // SetAccountHomeSave sets how an account switch is kept in config.toml (#2230).
@@ -313,7 +314,7 @@ func (m *ManagementServer) Start() {
 	m.stopCtx = stopCtx
 	m.stopCancel = stopCancel
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", m.host, m.port))
+	ln, err := net.Listen("tcp", net.JoinHostPort(LocalListenHost(m.host), strconv.Itoa(m.port)))
 	if err != nil {
 		slog.Error("management api listen failed", "error", err)
 		return
