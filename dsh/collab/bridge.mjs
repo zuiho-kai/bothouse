@@ -245,6 +245,12 @@ function run(cmd, args, { input, timeout, log, env, stdoutOnly = false }) {
   });
 }
 
+/** The bridge's GET /api/v1/access answer → Map(project name → entry); undefined when it has no usable list. */
+export function parseAccessTable(data) {
+  if (!Array.isArray(data?.projects)) return undefined;
+  return new Map(data.projects.filter(p => p && typeof p.project === 'string').map(p => [p.project, p]));
+}
+
 export class Bridge {
   /**
    * @param opts.dataDir - channel data directory (logs, the bot token).
@@ -270,6 +276,10 @@ export class Bridge {
     this.prepStarted = 0;
     this.checkRun = 0;
     this.removed = new Set();
+    /** #2841: the bridge's per-project permission levels (GET /api/v1/access) as a Map by project; undefined = none known. */
+    this.accessTable = undefined;
+    this.accessAt = 0;
+    this.accessLoading = undefined;
     /** #2800: member id → the heartbeat switched on before its role runs. */
     this.wantedHeartbeats = new Map();
     this.changed = false;
@@ -363,6 +373,29 @@ export class Bridge {
   async teamBoard() {
     const r = await this.api('GET', 'team/board?done=1');
     return r?.ok && Array.isArray(r.data?.items) ? r.data.items : undefined;
+  }
+
+  /**
+   * #2841: read the bridge's permission levels per member (GET /access) into this.accessTable. A bridge that is not
+   * reachable or has no such endpoint leaves no table, so callers fall back to the config's modes and show no fence.
+   * Runs one request at a time; returns the table.
+   */
+  refreshAccess() {
+    this.accessLoading ??= (async () => {
+      try {
+        const r = await this.api('GET', 'access');
+        this.accessTable = r?.ok ? parseAccessTable(r.data) : undefined;
+      } catch { this.accessTable = undefined; }
+      this.accessAt = Date.now();
+      return this.accessTable;
+    })().finally(() => { this.accessLoading = undefined; });
+    return this.accessLoading;
+  }
+
+  /** #2841: start a background refresh when the table is older than `maxAge` ms (default 30 s). */
+  touchAccess(maxAge = 30_000) {
+    if (this.closed || Date.now() - this.accessAt < maxAge) return;
+    this.refreshAccess().catch(() => {});
   }
 
   /** `bothouse setup clis`: the agent CLIs installed on this machine, as the bridge detects them (undefined = no answer). */
