@@ -60,7 +60,7 @@ func TestAgentHooksOnOffKeepsUserContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(res.Enabled, AgentHookNames()) {
+	if !slices.Equal(res.Enabled, withoutFenceGuard(AgentHookNames())) {
 		t.Fatalf("enabled = %v", res.Enabled)
 	}
 	if off := AgentHooksSwitchedOff(wd); len(off) != 0 {
@@ -117,7 +117,7 @@ func TestAgentHooksOnOffKeepsUserContent(t *testing.T) {
 	if res, err = DisableAgentHooks(o); err != nil {
 		t.Fatal(err)
 	}
-	if slices.Contains(res.Enabled, "bash-guard") || len(res.Enabled) != len(AgentHookNames())-1 {
+	if slices.Contains(res.Enabled, "bash-guard") || len(res.Enabled) != len(withoutFenceGuard(AgentHookNames()))-1 {
 		t.Fatalf("after off bash-guard: %v", res.Enabled)
 	}
 	p, _ = os.ReadFile(filepath.Join(wd, "CLAUDE.md"))
@@ -477,7 +477,7 @@ func TestApplyWizardNewClaudeRoleGetsHooks(t *testing.T) {
 	}
 	ju := filepath.Join(dir, "roles", "juzi")
 	on, err := AgentHooksEnabled("claudecode", ju)
-	if err != nil || !slices.Equal(on, AgentHookNames()) {
+	if err != nil || !slices.Equal(on, withoutFenceGuard(AgentHookNames())) {
 		t.Fatalf("juzi hooks = %v %v", on, err)
 	}
 	p, _ := os.ReadFile(filepath.Join(ju, "CLAUDE.md"))
@@ -768,5 +768,50 @@ func TestWorkflowHooksInstalledAcrossTeamCLIs(t *testing.T) {
 				t.Fatal(string(b))
 			}
 		})
+	}
+}
+
+// fence-guard is on by default only for the CLIs whose adapter loads it (fenceGuardCLIs); Claude Code blocks natively.
+func withoutFenceGuard(names []string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == "fence-guard" })
+}
+
+func TestFenceGuardDefaultsAndEnsure(t *testing.T) {
+	useRepoHooks(t)
+	data := t.TempDir()
+	for _, cli := range []string{"claudecode", "codex", "grok", "kimi"} {
+		o := AgentHookOptions{DataDir: data, WorkDir: t.TempDir(), CLI: cli}
+		names, err := o.names()
+		if err != nil || slices.Contains(names, "fence-guard") {
+			t.Fatalf("%s default hooks = %v %v", cli, names, err)
+		}
+	}
+	for _, cli := range fenceGuardCLIs {
+		o := AgentHookOptions{DataDir: data, WorkDir: t.TempDir(), CLI: cli}
+		if names, err := o.names(); err != nil || !slices.Contains(names, "fence-guard") {
+			t.Fatalf("%s default hooks = %v %v", cli, names, err)
+		}
+	}
+	// a CLI that does not take it is left alone; one that does gets it once
+	wd := t.TempDir()
+	if added, err := EnsureFenceAgentHook(data, "claudecode", wd); err != nil || added != nil {
+		t.Fatalf("claudecode: %v %v", added, err)
+	}
+	if added, err := EnsureFenceAgentHook(data, "pi", wd); err != nil || !slices.Equal(added, []string{"fence-guard"}) {
+		t.Fatalf("pi: %v %v", added, err)
+	}
+	if added, err := EnsureFenceAgentHook(data, "pi", wd); err != nil || added != nil {
+		t.Fatalf("pi again: %v %v", added, err)
+	}
+	// a role that switched it off stays off
+	off := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(AgentHookSwitchFile(off)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(AgentHookSwitchFile(off), []byte(`{"off": ["fence-guard"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := EnsureFenceAgentHook(data, "pi", off); err != nil || added != nil {
+		t.Fatalf("switched off: %v %v", added, err)
 	}
 }

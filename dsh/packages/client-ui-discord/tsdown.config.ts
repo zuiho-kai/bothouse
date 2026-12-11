@@ -7,9 +7,10 @@ import { defineConfig } from 'tsdown'
 const external = [/^@deepseek-ai\//, 'react', 'react-dom', /^react\//]
 
 // Lightning CSS's default [hash] includes the absolute file path, so the same source
-// produced different class names (and byte sizes) in different worktrees. There is one
-// CSS module in this package; a fixed prefix keeps scoped names stable and readable.
-const css = { modules: { generateScopedName: 'dshc_[local]' } }
+// produced different class names (and byte sizes) in different worktrees. [name] (the CSS
+// module's file name) keeps scoped names stable and readable, and keeps two modules that
+// both define e.g. .row from overriding each other.
+const css = { modules: { generateScopedName: 'dshc_[name]_[local]' } }
 
 export default defineConfig([
   {

@@ -191,6 +191,30 @@ func prCheckProblems(ctx context.Context, body string) []string {
 	return problems
 }
 
+// prCheckSkippedNote: non-blocking factual note for the lead when a PR cited in the report has
+// skipped checks (e.g. bridge-go skipped on pull_request per ci.yml). Does not block handback
+// (preserving hard rule [R-test]), so the lead sees skipped checks clearly and never treats
+// skipped as passed (2026-12-11 #2764, 12-10 reflection a #8).
+func prCheckSkippedNote(ctx context.Context, body string) string {
+	var notes []string
+	for _, url := range reportPullRequests(body) {
+		checks, err := reportPRChecks(ctx, url)
+		if err != nil {
+			continue
+		}
+		var skipped []string
+		for _, c := range checks {
+			if c.Bucket == "skipping" {
+				skipped = append(skipped, c.Name)
+			}
+		}
+		if len(skipped) > 0 {
+			notes = append(notes, fmt.Sprintf("%s 有跳过检查（%s），跳过项不算通过，汇报请列清已跑/跳过/未跑", url, strings.Join(skipped, "、")))
+		}
+	}
+	return strings.Join(notes, "；")
+}
+
 // reportPrecheckProblems is why a handback is refused before anyone is woken; nil: it goes on.
 // A report waiting outside (「等外部：」) is progress, not a product: its PR is watched while it waits
 // and its products may not exist yet.

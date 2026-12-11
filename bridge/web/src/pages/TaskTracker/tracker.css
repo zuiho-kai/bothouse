@@ -466,3 +466,16 @@
   .tracker-stats dt { font-size: 11px; }
   .tracker-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* #2739: the map as 像素办公室's 地图 view — no page title, a one-line hint instead */
+.task-tracker[data-embedded] { padding-top: 0; }
+.tracker-embedded-hint { margin: 0; font-size: 13px; color: var(--tracker-muted); }
+
+/* #3087: pressing a button shows it was pressed */
+.task-tracker :is(.tracker-refresh, .tracker-icon-button, .tracker-channel) {
+  transition: transform .12s ease, background-color .15s ease, color .15s ease, box-shadow .15s ease, border-color .15s ease;
+}
+.task-tracker :is(.tracker-refresh:not(:disabled), .tracker-icon-button, .tracker-channel):active { transform: scale(.97); }
+@media (prefers-reduced-motion: reduce) {
+  .task-tracker :is(.tracker-refresh, .tracker-icon-button, .tracker-channel):active { transform: none; }
+}

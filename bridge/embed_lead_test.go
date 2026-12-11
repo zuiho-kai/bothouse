@@ -43,7 +43,7 @@ func TestEmbeddedLeadInstallAndExecute(t *testing.T) {
 		t.Fatalf("persona: %s", data)
 	}
 	bin := result["tools_dir"]
-	for _, name := range []string{"board", "later", "safe-restart", "lead", "th", "iso-check", "rehearse-copy", "report-intent-check"} {
+	for _, name := range []string{"board", "later", "safe-restart", "lead", "th", "iso-check", "rehearse-copy", "report-intent-check", "killguard"} {
 		p := filepath.Join(bin, name)
 		info, err := os.Stat(p)
 		if err != nil {
@@ -52,6 +52,10 @@ func TestEmbeddedLeadInstallAndExecute(t *testing.T) {
 		if info.Mode().Perm()&0111 == 0 {
 			t.Fatalf("not executable: %s", p)
 		}
+	}
+	// #2740: bgrun and killguard import the guard module, so it must be installed beside them.
+	if _, err := os.Stat(filepath.Join(bin, "_killguard.py")); err != nil {
+		t.Fatal(err)
 	}
 	run := func(name string, args ...string) string {
 		t.Helper()

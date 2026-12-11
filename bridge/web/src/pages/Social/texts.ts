@@ -5,8 +5,6 @@ export interface SocialTexts {
   subtitle: string
   off: string
   offHint: string
-  unsupported: string
-  unsupportedHint: string
   errorTitle: string
   postLabel: string
   postPlaceholder: string
@@ -51,8 +49,6 @@ const zh: SocialTexts = {
   subtitle: '用这个 QQ 号发说说、删说说、换头像。三个动作都要先在配置里打开，而且点之前会再问一次。',
   off: '这两个能力还没打开',
   offHint: '在项目的 QQ 配置里加上 allow_qzone = true（说说）和 allow_avatar = true（头像），重启 bothouse 之后这里就能用了。',
-  unsupported: '这个项目没有 QQ 连接',
-  unsupportedHint: '说说和改头像目前只有 QQ（NapCat）能做。别的平台照常用，只是没有这一页的功能。',
   errorTitle: '读取说说列表失败',
   postLabel: '说点什么',
   postPlaceholder: '今天想说的一句话……',
@@ -97,8 +93,6 @@ const en: SocialTexts = {
   subtitle: 'Post, delete and re-avatar as this QQ account. Both are off until you turn them on in config, and each press asks once more.',
   off: 'Both actions are off',
   offHint: 'Add allow_qzone = true (moments) and allow_avatar = true (avatar) to this project\'s qq options, restart bothouse, and this page works.',
-  unsupported: 'This project has no QQ connection',
-  unsupportedHint: 'Moments and avatar changes are QQ (NapCat) only for now. Other platforms work as before; they just do not have these.',
   errorTitle: 'Could not read the moment list',
   postLabel: 'Say something',
   postPlaceholder: 'One line you want to post…',
@@ -143,8 +137,6 @@ const ja: SocialTexts = {
   subtitle: 'この QQ アカウントとして投稿・削除・アイコン変更を行います。どちらも設定で有効にするまで使えず、押す前にもう一度確認します。',
   off: 'どちらも無効です',
   offHint: 'このプロジェクトの QQ 設定に allow_qzone = true（投稿）と allow_avatar = true（アイコン）を追加し、bothouse を再起動してください。',
-  unsupported: 'このプロジェクトに QQ 接続がありません',
-  unsupportedHint: '投稿とアイコン変更は今のところ QQ（NapCat）だけです。他のプラットフォームは従来どおり動きます。',
   errorTitle: '投稿一覧を読めませんでした',
   postLabel: 'ひとこと',
   postPlaceholder: '投稿したい一言…',

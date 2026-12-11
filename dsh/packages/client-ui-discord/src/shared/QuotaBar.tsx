@@ -10,6 +10,8 @@ export interface QuotaEntry {
   quota?: Quota | null
   tightest?: QuotaWindow
   left?: number
+  /** #3116: the member's CLI is not logged in, so no quota can ever show until it is. */
+  needsLogin?: boolean
 }
 
 // 来源：沿用两端底部栏最多展示五位成员，超过时保留四位并展开其余成员。
@@ -84,7 +86,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
                 </span>
               )}
               <span className={css.qPct} data-level={lv}>
-                {m.quota?.kind === 'api' ? balanceText(m.quota, t) : left !== undefined ? `${left}%` : t('quotaUnknown')}
+                {m.quota?.kind === 'api' ? balanceText(m.quota, t) : left !== undefined ? `${left}%` : m.needsLogin === true ? t('quotaNeedLogin') : t('quotaAfterUse')}
               </span>
               {resetShort !== '' && <span className={css.qReset}>{resetShort}</span>}
             </button>
@@ -100,10 +102,6 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
             <span>{t('quotaMore', { count: overflowEntries.length })}</span>
           </button>
         )}
-      </div>
-
-      <div className={css.qsRight}>
-        <span className={css.qsHint}>{t('quotaHoverHint')}</span>
       </div>
 
       {activeEntry !== undefined && (
@@ -125,7 +123,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
           {activeEntry.quota?.kind === 'api' ? (
             <div className={css.qPopEmpty}>{t('balanceTitle')}: {balanceText(activeEntry.quota, t)}</div>
           ) : measuredWindows(activeEntry.quota).length === 0 ? (
-            <div className={css.qPopEmpty}>{t('quotaNone')}</div>
+            <div className={css.qPopEmpty}>{activeEntry.needsLogin === true ? t('quotaNoneLogin') : t('quotaNone')}</div>
           ) : (
             <div className={css.qPopWindows}>
               {measuredWindows(activeEntry.quota).map((w, idx) => {
@@ -160,7 +158,7 @@ export function QuotaBar({ entries, t, testId }: { entries: readonly QuotaEntry[
                   {m.avatar}
                   <span>{m.name}</span>
                 </span>
-                <b className={css.qPopWinPct}>{m.quota?.kind === 'api' ? balanceText(m.quota, t) : left !== undefined ? `${left}%` : t('quotaUnknown')}</b>
+                <b className={css.qPopWinPct}>{m.quota?.kind === 'api' ? balanceText(m.quota, t) : left !== undefined ? `${left}%` : m.needsLogin === true ? t('quotaNeedLogin') : t('quotaAfterUse')}</b>
               </div>
             ))}
           </div>

@@ -43,6 +43,28 @@ func cronQuotaExhausted(e *Engine, job *CronJob) bool {
 	return true
 }
 
+func validateCronTarget(e *Engine, job *CronJob) error {
+	if strings.TrimSpace(job.SessionKey) == "" {
+		return fmt.Errorf("session_key is required")
+	}
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
+	if targetPlatform == nil {
+		return fmt.Errorf("invalid session_key %q: platform %q is not configured for project %q", job.SessionKey, platformName, e.name)
+	}
+	rc, ok := targetPlatform.(ReplyContextReconstructor)
+	if !ok {
+		return fmt.Errorf("invalid session_key %q: platform %q does not support proactive messaging", job.SessionKey, platformName)
+	}
+	if job.Mute && job.IsShellJob() {
+		// Muted shell jobs never send; their key only anchors the project/workspace.
+		return nil
+	}
+	if _, err := rc.ReconstructReplyCtx(sessionKey); err != nil {
+		return fmt.Errorf("invalid session_key %q: %w", job.SessionKey, err)
+	}
+	return nil
+}
+
 // ExecuteCronJob runs a cron job by injecting a synthetic message into the engine.
 // It finds the platform that owns the session key, reconstructs a reply context,
 // and processes the message as if the user sent it.
@@ -94,35 +116,11 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	})
 
 	sessionKey := job.SessionKey
-	platformName := ""
-	if idx := strings.Index(sessionKey, ":"); idx > 0 {
-		platformName = sessionKey[:idx]
-	}
-
-	var targetPlatform Platform
-	for _, p := range e.platforms {
-		if p.Name() == platformName {
-			targetPlatform = p
-			break
-		}
-	}
-	// Fallback: in multi-workspace mode the stored session key may be prefixed
-	// with the workspace path (e.g. "/home/user/project:slack:C123:U456").
-	// Search for a known platform name within the key and strip the prefix.
-	if targetPlatform == nil {
-		for _, p := range e.platforms {
-			needle := ":" + p.Name() + ":"
-			if idx := strings.Index(sessionKey, needle); idx >= 0 {
-				targetPlatform = p
-				platformName = p.Name()
-				sessionKey = sessionKey[idx+1:] // strip workspace prefix
-				break
-			}
-		}
-	}
+	targetPlatform, platformName, resolvedKey := e.sessionKeyPlatform(sessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
+	sessionKey = resolvedKey
 
 	rc, ok := targetPlatform.(ReplyContextReconstructor)
 	if !ok {
@@ -228,26 +226,9 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 		boardLabel:   "⏰ " + boardJobDesc(job.Description, job.Prompt, job.Exec), // maomao fork: channel task board
 	}
 
-	// Resolve workspace-specific agent and sessions for multi-workspace mode.
-	// Priority: job.WorkDir (explicit) > workspace binding > global agent fallback.
-	agent := e.agent
-	sessions := e.sessions
-	workspaceDir := ""
-
-	if e.multiWorkspace {
-		channelID := extractChannelID(sessionKey)
-		if channelID != "" {
-			workspace, _, err := e.resolveWorkspace(targetPlatform, channelID)
-			if err == nil && workspace != "" {
-				wsAgent, wsSessions, _, effectiveDir, err := e.workspaceContext(workspace, sessionKey)
-				if err == nil {
-					agent = wsAgent
-					sessions = wsSessions
-					workspaceDir = effectiveDir
-				}
-			}
-		}
-	}
+	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
+	route := sessionRoute(e, targetPlatform, sessionKey)
+	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
 	if job.WorkDir != "" {
 		wsAgent, wsSessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
@@ -452,10 +433,10 @@ func (e *Engine) WaitPlatformsReady(timeout time.Duration) error {
 // timer job gives an async platform (timerPlatformReadyTimeout).
 func PlatformReadyTimeout() time.Duration { return timerPlatformReadyTimeout }
 
-// timerTargetPlatform resolves the platform a timer job's session key runs on, as
-// ExecuteTimerJob does: nil when this engine has no such platform. The returned
-// session key drops a multi-workspace prefix.
-func (e *Engine) timerTargetPlatform(sessionKey string) (Platform, string, string) {
+// sessionKeyPlatform resolves the platform a stored session key runs on: nil when this
+// engine has no such platform. In multi-workspace mode the key may be prefixed with the
+// workspace path ("/home/user/project:slack:C123:U456"); the returned key drops it.
+func (e *Engine) sessionKeyPlatform(sessionKey string) (Platform, string, string) {
 	platformName := ""
 	if idx := strings.Index(sessionKey, ":"); idx > 0 {
 		platformName = sessionKey[:idx]
@@ -515,7 +496,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		Extra:      map[string]any{"job_id": job.ID, "job_description": job.Description},
 	})
 
-	targetPlatform, platformName, sessionKey := e.timerTargetPlatform(job.SessionKey)
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(job.SessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
@@ -649,24 +630,9 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 		}
 	}
 
-	agent := e.agent
-	sessions := e.sessions
-	workspaceDir := ""
-
-	if e.multiWorkspace {
-		channelID := extractChannelID(sessionKey)
-		if channelID != "" {
-			workspace, _, err := e.resolveWorkspace(targetPlatform, channelID)
-			if err == nil && workspace != "" {
-				wsAgent, wsSessions, _, effectiveDir, err := e.workspaceContext(workspace, sessionKey)
-				if err == nil {
-					agent = wsAgent
-					sessions = wsSessions
-					workspaceDir = effectiveDir
-				}
-			}
-		}
-	}
+	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
+	route := sessionRoute(e, targetPlatform, sessionKey)
+	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
 	if job.WorkDir != "" {
 		wsAgent, wsSessions, err := e.getOrCreateWorkspaceAgent(job.WorkDir)
@@ -841,6 +807,9 @@ func (e *Engine) turnAutoApproves(state *interactiveState) bool {
 	}
 	if agent == nil {
 		agent = e.agent
+	}
+	if m := state.modelSettings.Mode; m != "" {
+		return isYoloModeStr(m) // the level the channel picked for this session
 	}
 	ma, ok := agent.(interface{ GetMode() string })
 	if !ok {
@@ -1396,32 +1365,7 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 	if e.IsPaused() {
 		return fmt.Errorf("engine %q is paused", e.name)
 	}
-	platformName := ""
-	if idx := strings.Index(sessionKey, ":"); idx > 0 {
-		platformName = sessionKey[:idx]
-	}
-
-	var targetPlatform Platform
-	for _, p := range e.platforms {
-		if p.Name() == platformName {
-			targetPlatform = p
-			break
-		}
-	}
-	// Fallback: in multi-workspace mode the stored session key may be prefixed
-	// with the workspace path (e.g. "/home/user/project:slack:C123:U456").
-	// Search for a known platform name within the key and strip the prefix.
-	if targetPlatform == nil {
-		for _, p := range e.platforms {
-			needle := ":" + p.Name() + ":"
-			if idx := strings.Index(sessionKey, needle); idx >= 0 {
-				targetPlatform = p
-				platformName = p.Name()
-				sessionKey = sessionKey[idx+1:] // strip workspace prefix
-				break
-			}
-		}
-	}
+	targetPlatform, platformName, sessionKey := e.sessionKeyPlatform(sessionKey)
 	if targetPlatform == nil {
 		return fmt.Errorf("platform %q not found for session %q", platformName, sessionKey)
 	}
@@ -1450,11 +1394,12 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		wakeID:     wakeID,
 	}
 
-	session := e.sessions.GetOrCreateActive(sessionKey)
+	route := folderOrOwnRoute(e, sessionKey)
+	session := route.sessions.GetOrCreateActive(sessionKey)
 	if !session.TryLock() {
 		// maomao fork: queued behind the running turn like a cron/timer job (see ExecuteTimerJob),
 		// instead of skipping this beat. No scheduledFrom: a direct heartbeat turn has no backfill.
-		switch e.queueScheduledTurn(targetPlatform, nil, msg, session, e.sessions, sessionKey, e.agent, "") {
+		switch e.queueScheduledTurn(targetPlatform, nil, msg, session, route.sessions, route.interactiveKey, route.agent, route.workspace) {
 		case queueAccepted:
 			slog.Info("heartbeat: session busy, queued after current turn", "session", sessionKey)
 			return nil
@@ -1464,8 +1409,8 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		return fmt.Errorf("session %q is busy", sessionKey)
 	}
 
-	e.noteScheduledTurn(runID, msg.SessionKey)
-	e.processInteractiveMessage(targetPlatform, msg, session)
-	e.forgetScheduledTurn(runID, msg.SessionKey)
+	e.noteScheduledTurn(runID, route.interactiveKey)
+	e.processInteractiveMessageWith(targetPlatform, msg, session, route.agent, route.sessions, route.interactiveKey, route.workspace, sessionKey)
+	e.forgetScheduledTurn(runID, route.interactiveKey)
 	return nil
 }

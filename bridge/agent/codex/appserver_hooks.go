@@ -85,7 +85,11 @@ func bothouseCodexHooks(resp appServerHooksListResponse) []appServerHookMetadata
 // bothouseCodexHookCommands: the bothouse Codex hook commands in the role's .codex/hooks.json (none when the
 // role installs no bothouse Codex hooks). Trust registration must cover every one of them.
 func bothouseCodexHookCommands(workDir string) ([]string, error) {
-	path := filepath.Join(workDir, ".codex", "hooks.json")
+	return bothouseCodexHookCommandsIn(filepath.Join(workDir, ".codex", "hooks.json"))
+}
+
+// bothouseCodexHookCommandsIn: the bothouse Codex hook commands in one hooks.json file.
+func bothouseCodexHookCommandsIn(path string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -144,6 +148,13 @@ func (s *appServerSession) trustBothouseHooks() error {
 	want, err := bothouseCodexHookCommands(s.workDir)
 	if err != nil {
 		return fmt.Errorf("read the role's bothouse hooks: %w", err)
+	}
+	// #2751: in a channel folder the role's hooks are user-level hooks of its own CODEX_HOME
+	// (channel_folder.go channelCodexHome), which Codex loads whatever the cwd.
+	if len(want) == 0 && s.codexHome != "" {
+		if want, err = bothouseCodexHookCommandsIn(filepath.Join(s.codexHome, "hooks.json")); err != nil {
+			return fmt.Errorf("read the role's bothouse hooks: %w", err)
+		}
 	}
 	if len(want) == 0 {
 		return nil // this role has no bothouse Codex hooks: nothing to register

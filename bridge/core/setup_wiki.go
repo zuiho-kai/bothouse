@@ -289,6 +289,18 @@ var wikiCronJobs = []wikiCronJob{
 	{"wiki weekly lint", "0 3 * * 0", "lint"},
 }
 
+func isSystemCronDescription(desc string) bool {
+	if desc == moodCronDesc || desc == forumCronDesc || desc == threadsCronDesc || desc == reflectorCronDesc {
+		return true
+	}
+	for _, job := range wikiCronJobs {
+		if desc == job.desc {
+			return true
+		}
+	}
+	return false
+}
+
 // SubWikiScriptFromHooks: the sub-wiki.py of an agent.closed hook command (README step 3), "" if none. A hook
 // from before sub-wiki.py (to sub-wiki.sh, now a one-line forwarder) gives the sub-wiki.py next to it.
 func SubWikiScriptFromHooks(commands []string) string {

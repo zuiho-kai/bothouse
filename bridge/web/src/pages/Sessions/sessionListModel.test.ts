@@ -6,9 +6,12 @@ import {
   filterSessions,
   flattenSessions,
   relativeTime,
+  roleChatPath,
+  roleEntries,
   sessionMatches,
   sessionProjectFacets,
   sessionTotals,
+  webSessionKey,
 } from './sessionListModel';
 
 const session = (over: Partial<Session> = {}): Session => ({
@@ -113,5 +116,32 @@ describe('sessionListModel', () => {
     expect(relativeTime(ago(3 * 3_600_000), '刚刚')).toBe('3h');
     expect(relativeTime(ago(2 * 86_400_000), '刚刚')).toBe('2d');
     expect(relativeTime('', '刚刚')).toBe('');
+  });
+});
+
+describe('roleEntries (by-role view, merged from the old /chat list)', () => {
+  const project = (name: string, display_name = name): ProjectSummary =>
+    ({ name, display_name, agent_type: 'codex', platforms: [], sessions_count: 0, heartbeat_enabled: false }) as ProjectSummary;
+
+  it('keeps roles without sessions, pairs each role with its latest session and sorts newest first', () => {
+    const entries = roleEntries(
+      [
+        { project: 'coder', sessions: [session({ id: 'old', updated_at: '2026-11-01T00:00:00Z' }), session({ id: 'new', updated_at: '2026-11-05T00:00:00Z' })] },
+        { project: 'writer', sessions: [session({ id: 'w', updated_at: '2026-11-03T00:00:00Z' })] },
+      ],
+      [project('idle'), project('writer'), project('coder')],
+    );
+    expect(entries.map((e) => `${e.project.name}:${e.latest?.id ?? '-'}`)).toEqual(['coder:new', 'writer:w', 'idle:-']);
+  });
+
+  it('filters roles by shown name, name or agent type', () => {
+    const entries = roleEntries([], [project('coder', '鲸鱼娘'), project('writer', '写字机')], '鲸鱼');
+    expect(entries.map((e) => e.project.name)).toEqual(['coder']);
+  });
+
+  it('opens the latest session, or the Web session when the role has none', () => {
+    expect(roleChatPath('coder', { id: 'a' })).toBe('/sessions/coder/a');
+    expect(roleChatPath('idle', null)).toBe('/sessions/idle');
+    expect(webSessionKey('idle')).toBe('bridge:web-admin:idle');
   });
 });

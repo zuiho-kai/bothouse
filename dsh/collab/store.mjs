@@ -11,6 +11,7 @@ export const MAX_TEXT = 128 * 1024;
 export const MAX_NAME = 64;
 // Per chat channel dispatch mode (user 2026-10-24 01:25: 单模型多进程 / 完全团队 / 混合,
 // 「默认混合模型」); the same names as the bridge's dispatch_mode config.
+export const ACCESS_LEVELS = ['full', 'edit', 'ask', 'readonly'];
 export const DISPATCH_MODES = ['solo', 'team', 'mixed'];
 export const DEFAULT_DISPATCH_MODE = 'mixed';
 // #445: a chat channel may set its own relay cap; the Issue's acceptance fixes the range
@@ -211,8 +212,16 @@ export class Store {
       }
       if (!settingColumns.some(c => c.name === 'lead_id')) this.db.exec('ALTER TABLE room_settings ADD COLUMN lead_id TEXT');
       if (!settingColumns.some(c => c.name === 'workspace_path')) this.db.exec('ALTER TABLE room_settings ADD COLUMN workspace_path TEXT');
+      // #2751 (no version bump): JSON list of extra folders the channel's members also work in, beside workspace_path.
+      if (!settingColumns.some(c => c.name === 'extra_paths')) this.db.exec('ALTER TABLE room_settings ADD COLUMN extra_paths TEXT');
       // #445: NULL means the channel never set a cap, so the instance default applies.
       if (!settingColumns.some(c => c.name === 'max_relay')) this.db.exec('ALTER TABLE room_settings ADD COLUMN max_relay INTEGER');
+      // #2841: per-channel permission level; member_id '' is the channel-wide level, else one member's own.
+      this.db.exec(`CREATE TABLE IF NOT EXISTS room_access (
+        room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL DEFAULT '',
+        level TEXT NOT NULL CHECK (level IN (${ACCESS_LEVELS.map(l => `'${l}'`).join(', ')})),
+        PRIMARY KEY (room_id, member_id))`);
       this.db.exec('DROP TABLE IF EXISTS collab_settings');
       if (version < SCHEMA_VERSION) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
@@ -624,6 +633,67 @@ export class Store {
   workspacePath(roomId, fallback) {
     const saved = this.db.prepare('SELECT workspace_path FROM room_settings WHERE room_id = ?').get(this.settingsRoom(roomId))?.workspace_path;
     return saved || this.q.workspacePath.get(roomId)?.path || fallback;
+  }
+  /** #2751: the folder the owner bound to the room (a workspace uses its chat channel's); undefined when none was chosen. */
+  boundPath(roomId) { return this.workspacePath(roomId, undefined) || undefined; }
+  /** #2751: the extra folders bound beside the main one; a workspace uses its chat channel's. */
+  extraPaths(roomId) {
+    const raw = this.db.prepare('SELECT extra_paths FROM room_settings WHERE room_id = ?').get(this.settingsRoom(roomId))?.extra_paths;
+    if (!raw) return [];
+    try {
+      const list = JSON.parse(raw);
+      return Array.isArray(list) ? list.filter(p => typeof p === 'string' && p) : [];
+    } catch { return []; }
+  }
+  setExtraPaths(roomId, paths) {
+    roomId = this.settingsRoom(roomId);
+    this.ensureRoomSettings(roomId);
+    this.db.prepare('UPDATE room_settings SET extra_paths = ? WHERE room_id = ?').run(paths.length ? JSON.stringify(paths) : null, roomId);
+  }
+  /** #2841: the channel-wide level and each member's own pick for a room (a workspace uses its chat channel's). */
+  accessChoices(roomId) {
+    const rows = this.db.prepare('SELECT member_id, level FROM room_access WHERE room_id = ?').all(this.settingsRoom(roomId));
+    const members = new Map();
+    let channel;
+    for (const r of rows) { if (r.member_id === '') channel = r.level; else members.set(r.member_id, r.level); }
+    return { channel, members };
+  }
+  /** #2841: the level chosen for one member in a room: its own pick, else the channel-wide one, else undefined. */
+  accessChoice(roomId, memberId) {
+    const { channel, members } = this.accessChoices(roomId);
+    return members.get(memberId) ?? channel;
+  }
+  /** #2841: set the channel-wide level for every member: clears the members' own picks. level null clears all. */
+  setChannelAccess(roomId, level) {
+    roomId = this.settingsRoom(roomId);
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM room_access WHERE room_id = ?').run(roomId);
+      if (level != null) this.db.prepare("INSERT INTO room_access (room_id, member_id, level) VALUES (?, '', ?)").run(roomId, level);
+    });
+  }
+  /** #2841: set one member's level in a room; null removes the pick. */
+  setMemberAccess(roomId, memberId, level) {
+    roomId = this.settingsRoom(roomId);
+    if (level == null) this.db.prepare('DELETE FROM room_access WHERE room_id = ? AND member_id = ?').run(roomId, memberId);
+    else this.db.prepare(`INSERT INTO room_access (room_id, member_id, level) VALUES (?, ?, ?)
+      ON CONFLICT(room_id, member_id) DO UPDATE SET level = excluded.level`).run(roomId, memberId, level);
+  }
+  /** #2751: what a room's folders look like to the page: the effective main folder, the extras, and whether the owner chose one. */
+  folderView(roomId, fallback) {
+    const bound = this.boundPath(roomId);
+    return { workspace_path: bound ?? fallback, extra_paths: bound ? this.extraPaths(roomId) : [], folder_set: bound !== undefined };
+  }
+  /** #2751: every folder a chat channel is bound to: [{ room_id, name, path, main }]. Workspaces use their channel's, so they are not listed. */
+  boundFolders() {
+    const out = [];
+    for (const r of this.rooms()) {
+      if (r.kind === 'workspace') continue;
+      const main = this.boundPath(r.id);
+      if (!main) continue;
+      out.push({ room_id: r.id, name: r.name, path: main, main: true });
+      for (const path of this.extraPaths(r.id)) out.push({ room_id: r.id, name: r.name, path, main: false });
+    }
+    return out;
   }
   room(id) { return this.q.room.get(id); }
   rooms() {

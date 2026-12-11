@@ -5,13 +5,13 @@
  * - InstallDialog: 添加 AI 队友, the install list on its own (old openInstallList), with 自定义添加 → MemberDialog.
  * - GuideFoot: the bottom-left CLI readiness line of the channel column (reopening the guide lives in the gear menu and /guide).
  */
+import type { ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { GuideData } from './cli-source.ts'
 import type { CliCard } from './guide-model.ts'
 import type { ChannelMember } from '../channel-source.ts'
 import { CliRow, type RowHandlers, type RowUi } from './CliRow.tsx'
-import { useCollabUrl } from '../collab-url.ts'
 import pageCss from '../ChannelsPage.module.css'
 import css from './Guide.module.css'
 
@@ -113,17 +113,17 @@ interface CardProps extends RowsProps {
   /** The 发第一条消息 line, when a member is connected. */
   readonly firstText: string | undefined
   readonly talked: boolean
-  /** Show 邀请朋友，或使用手机访问 (only on this machine's own page). */
-  readonly invite: boolean
+  /** #3119: the card folds to its head row so it stops filling the chat area. */
+  readonly folded?: boolean
+  readonly onToggleFold?: () => void
   readonly onFill: (text: string) => void
   readonly onCheck: () => void
   readonly onClose: () => void
 }
 
 /** The 新手引导 card at the top of the log. */
-export function GuideCard({ progress, primary, firstText, talked, invite, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ progress, primary, firstText, talked, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
   const { data, t } = rows
-  const collabUrl = useCollabUrl()
   const percent = progress.total === 0 ? 0 : Math.round(progress.done / progress.total * 100)
   return (
     <section className={css.card} aria-label={t('guideProgress', { done: String(progress.done), total: String(progress.total) })} data-guide-card="">
@@ -134,8 +134,14 @@ export function GuideCard({ progress, primary, firstText, talked, invite, onFill
             <span className={css.barFill} style={{ width: `${percent}%` }} />
           </span>
         </div>
+        {onToggleFold !== undefined && (
+          <button type="button" className={css.fold} title={t(folded ? 'guideUnfold' : 'guideFold')} aria-label={t(folded ? 'guideUnfold' : 'guideFold')} aria-expanded={!folded} onClick={onToggleFold}>
+            {folded ? '▸' : '▾'}
+          </button>
+        )}
         <button type="button" className={css.close} title={t('guideClose')} aria-label={t('guideClose')} onClick={onClose}>×</button>
       </header>
+      {!folded && <>
       <h3 className={css.welcome}>{t('guideWelcome')}</h3>
       <p className={css.intro}>{t('guideIntro')}</p>
       <Rows {...rows} />
@@ -161,33 +167,23 @@ export function GuideCard({ progress, primary, firstText, talked, invite, onFill
             {talked && <span className={css.done}>✓</span>}
           </div>
         </li>
-        {invite && (
-          <li className={css.row} data-step="invite">
-            <div className={css.rowHead}>
-              <a className={css.rowMain} href={collabUrl('collab/devices')} target="_blank" rel="noreferrer">
-                <span className={css.stepIcon} aria-hidden="true">⇪</span>
-                <span className={css.rowText}>
-                  <span className={css.rowTitle}>{t('guideInviteTitle')}</span>
-                  <span className={css.rowDesc}>{t('guideInviteDesc')}</span>
-                </span>
-              </a>
-            </div>
-          </li>
-        )}
       </ul>
       <div className={css.cardFoot}><Rescan data={data} onCheck={onCheck} t={t} /></div>
+      </>}
     </section>
   )
 }
 
 interface DialogProps extends RowsProps {
+  /** #2800: the heartbeat of the members added here. */
+  readonly heartbeat?: ReactNode
   readonly onCheck: () => void
   readonly onCustom: () => void
   readonly onClose: () => void
 }
 
 /** 添加 AI 队友: the install list in a dialog. */
-export function InstallDialog({ onCheck, onCustom, onClose, ...rows }: DialogProps) {
+export function InstallDialog({ heartbeat, onCheck, onCustom, onClose, ...rows }: DialogProps) {
   const { data, t } = rows
   return (
     <div className={pageCss.dialogBackdrop} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
@@ -198,6 +194,7 @@ export function InstallDialog({ onCheck, onCustom, onClose, ...rows }: DialogPro
         </header>
         <p className={css.intro}>{t('guideInstallSub')}</p>
         <Rows {...rows} />
+        {heartbeat}
         <div className={css.dialogFoot}>
           <button type="button" className={css.linkButton} onClick={onCustom}>{t('guideInstallCustom')}</button>
           <Rescan data={data} onCheck={onCheck} t={t} />
