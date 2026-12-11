@@ -83,7 +83,7 @@ export default function Layout() {
   // 生图 without a service set up is only an explanation, so its tab stays away
   const [imageGenReady, setImageGenReady] = useState(false);
   useEffect(() => {
-    if (isDesktopEmbed) getImageGen().then((s) => setImageGenReady(s.status === 'ready' && s.api_key_set)).catch(() => {});
+    if (isDesktopEmbed) getImageGen().then((s) => setImageGenReady(s.status === 'ready')).catch(() => {});
   }, [isDesktopEmbed]);
 
   const subHeader = isDesktopEmbed ? subHeaderFor(pathname, imageGenReady) : null;
