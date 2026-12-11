@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -15,6 +16,7 @@ type projectStateData struct {
 	WorkDirOverride         string                           `json:"work_dir_override,omitempty"`
 	WorkspaceDirOverrides   map[string]string                `json:"workspace_dir_overrides,omitempty"`
 	WorkspaceModelOverrides map[string]string                `json:"workspace_model_overrides,omitempty"`
+	ChannelFolders          map[string]MessageFolder         `json:"channel_folders,omitempty"` // session key → its channel's folder (channel_folder.go)
 }
 
 // ProjectStateStore persists lightweight runtime state for one project.
@@ -110,6 +112,26 @@ func (ps *ProjectStateStore) ClearWorkspaceModelOverride(workspace string) {
 
 func (ps *ProjectStateStore) ClearWorkDirOverride() {
 	ps.SetWorkDirOverride("")
+}
+
+// SetChannelFolder records the folder of a session's channel ("" WorkDir: none) and reports
+// whether that changed what was recorded.
+func (ps *ProjectStateStore) SetChannelFolder(sessionKey string, f MessageFolder) bool {
+	ps.mu.Lock()
+	defer ps.mu.Unlock()
+	old, had := ps.state.ChannelFolders[sessionKey]
+	if f.WorkDir == "" {
+		delete(ps.state.ChannelFolders, sessionKey)
+		return had
+	}
+	if had && old.WorkDir == f.WorkDir && slices.Equal(old.AddDirs, f.AddDirs) {
+		return false
+	}
+	if ps.state.ChannelFolders == nil {
+		ps.state.ChannelFolders = make(map[string]MessageFolder)
+	}
+	ps.state.ChannelFolders[sessionKey] = f
+	return true
 }
 
 func (ps *ProjectStateStore) Save() {

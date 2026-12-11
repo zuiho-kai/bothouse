@@ -80,6 +80,7 @@ CLI (Claude Code / Codex / ACP agent)
   - A session with no running turn cannot ask. The call is refused with a text that says so.
   - The CLI itself must not ask for the same call: Codex is told so in `CodexArgs`. One call shows one card.
 - **Only a chat message states the channel folder.** A chat frame from the gateway sets `Message.Folder` (`work_dir` / `add_dirs`; no `work_dir` = the room has no folder), and the engine binds or unbinds the session's folder from it (`core/channel_folder.go`, `routeChannelFolder`). Every other message leaves `Message.Folder` nil and keeps the session's folder: button clicks, recalls, scheduled jobs, heartbeats, relays, messages of other platforms. A platform does not copy the folder onto the messages it makes itself.
+- **The channel folder binding is kept, and every turn in the channel uses it.** The stated folder is recorded per session in the project state (`channel_folders`) and restored at startup, so it does not wait for the channel's next chat message. Scheduled jobs, timers, heartbeats, webhooks, external task events and slash commands get the folder's agent and session store from one place (`channelFolderContext`): they run in the folder's conversation, and `/new` resets that conversation, not the role's own.
 
 ### Measured: which CLIs take the bridge's server
 
