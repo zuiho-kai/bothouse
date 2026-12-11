@@ -286,3 +286,33 @@ func TestTeamQuotaBlockEveryRoleAndAgainOnChange(t *testing.T) {
 		t.Fatalf("a context that never saw the list got %q", got)
 	}
 }
+
+// #2868: the two jobs handed to grok at 10:08 and 10:09 on 12-11 stayed with it all day, because
+// quotaTick returned before the transfer when the exhaustion had no reset time.
+func TestQuotaExhaustedNoDeadlineHeldWorkGoesToTeammate(t *testing.T) {
+	engines, _, _, _ := quotaReassignFixture(t)
+	src := engines["caihongmao"]
+	at := time.Now().Add(-time.Hour)
+	teamWorkspaceStore.mu.Lock()
+	st := testLoadTeamWorkspacesLocked(teamWorkspacePath(src.dataDir))
+	st.Handoffs = map[string][]TeamHandoff{"discord:chat": {{Chat: "discord:chat", At: at, Owner: "caihongmao", Title: "查一件事"}}}
+	err := saveTeamWorkspacesLocked(teamWorkspacePath(src.dataDir), st)
+	teamWorkspaceStore.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(src.quotaWorkItems()) == 0 {
+		t.Fatal("setup: the role holds no work")
+	}
+	quotaReassignExhaust(src)
+	src.quotaTick(time.Now())
+	src.quotaMu.Lock()
+	var to []string
+	for _, tr := range src.quotaState.Transfers {
+		to = append(to, tr.To)
+	}
+	src.quotaMu.Unlock()
+	if len(to) != 1 || (to[0] != "jingyu" && to[0] != "longniang") {
+		t.Fatalf("held work was not handed to a free teammate: transfers to %v", to)
+	}
+}

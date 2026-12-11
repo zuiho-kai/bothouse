@@ -80,6 +80,12 @@ func (e *Engine) quotaDeadFor(scope quotaScope, now time.Time) (until time.Time,
 	return time.Time{}, quotaProbeExhausted(e, scope)
 }
 
+// quotaDead is quotaDeadFor for work arriving in session, now.
+func (e *Engine) quotaDead(session string) bool {
+	_, dead := e.quotaDeadFor(e.admissionQuotaScope(e.agent, session), time.Now())
+	return dead
+}
+
 // quotaDeadState words when the role is back: the cooldown's end, or that no reset time is known.
 func (e *Engine) quotaDeadState(until time.Time) string {
 	if until.IsZero() {

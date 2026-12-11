@@ -693,6 +693,17 @@ func (e *Engine) quotaTick(now time.Time) {
 				return
 			}
 			e.quotaUnwindLeadLocked(now)
+			if st.Until.IsZero() && st.ProbeStatus == "exhausted" && st.ProbeScope == targetScope.key() {
+				// #2868: exhausted with no reset time and no usage query (Grok's 402). The role cannot
+				// work, so the work it holds goes to a free teammate exactly as during a cooldown;
+				// before this the return below kept it here (12-11: two jobs handed to grok at 10:08
+				// and 10:09 stayed with it all day). Work only: the lead selection is not switched,
+				// since its restore is driven by a deadline or a probe and this state has neither.
+				if st.Transfers == nil {
+					st.Transfers = map[string]quotaTransfer{}
+				}
+				e.quotaTransferWork(st, now)
+			}
 			return
 		}
 		// The retry gate below is local pacing, not part of the takeover's own
