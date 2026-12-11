@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 const sharedCss = readFileSync(resolve(import.meta.dirname, '../../../../shared/interaction-feedback.css'), 'utf8')
@@ -39,5 +39,36 @@ describe('shared interaction feedback layer', () => {
     expect(cliRow).not.toMatch(/css\.(?:primary|secondary)\b/)
     expect(guideViews).not.toMatch(/css\.(?:primary|secondary)\b/)
     expect(guideCss).not.toMatch(/\.primary\s*,|\.primary\s*\{|\.secondary\s*,|\.secondary\s*\{/)
+  })
+
+  // #3087: the overlay is a background-image, and a component `background` shorthand resets it.
+  // The hover/active rules must outweigh one-class component rules, and no control may bring its
+  // own copy of the generic hover fill back.
+  it('hover and active overlays outrank component background shorthands', () => {
+    for (const state of ['hover', 'active']) {
+      const block = sharedCss.split(/\n\n/).find(rule => rule.includes(`button:not(:disabled):not([aria-disabled='true']):${state}`))
+      expect(block, state).toBeDefined()
+      expect(block).toMatch(/^:is\(\.bh-interaction-scope, \[data-dc-scheme\]\) :is\(/)
+      expect(block).toContain('background-image')
+    }
+  })
+
+  it('no control repeats the generic hover fill in its own stylesheet', () => {
+    const root = resolve(import.meta.dirname, '../src/client')
+    const sheets = (readdirSync(root, { recursive: true }) as string[]).filter(name => name.endsWith('.module.css'))
+    expect(sheets.length).toBeGreaterThan(2)
+    // Not controls, so the shared control overlay does not reach them: message rows and the devices link.
+    const rows = /^\.message:hover$|^\.devices:hover$/
+    const repeats: string[] = []
+    for (const name of sheets) {
+      const css = readFileSync(join(root, name), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+      for (const rule of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+        if (!/background(?:-color)?:[^;]*--dsw-alias-interactive-bg-hover\b(?!-)/.test(rule[2]!)) continue
+        for (const selector of rule[1]!.split(',').map(part => part.trim())) {
+          if (selector.includes(':hover') && !rows.test(selector)) repeats.push(`${name}: ${selector}`)
+        }
+      }
+    }
+    expect(repeats).toEqual([])
   })
 })

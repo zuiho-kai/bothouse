@@ -42,7 +42,7 @@
   transition-timing-function: var(--bh-ease-standard);
 }
 
-:is(.bh-interaction-scope, [data-dc-scheme]) :where(
+:is(.bh-interaction-scope, [data-dc-scheme]) :is(
   button:not(:disabled):not([aria-disabled='true']):hover,
   [role='button']:not([aria-disabled='true']):hover,
   [role='menuitem']:not([aria-disabled='true']):hover,
@@ -56,7 +56,7 @@
   background-image: linear-gradient(var(--bh-control-hover-overlay), var(--bh-control-hover-overlay));
 }
 
-:is(.bh-interaction-scope, [data-dc-scheme]) :where(
+:is(.bh-interaction-scope, [data-dc-scheme]) :is(
   button:not(:disabled):not([aria-disabled='true']):active,
   [role='button']:not([aria-disabled='true']):active,
   [role='menuitem']:not([aria-disabled='true']):active,
