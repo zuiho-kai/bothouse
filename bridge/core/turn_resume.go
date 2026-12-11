@@ -262,6 +262,8 @@ func turnResumeMessageSummary(s string) string {
 	for i, line := range lines {
 		if line == voiceNoteMark {
 			lines[i] = ""
+		} else if rest, ok := strings.CutPrefix(line, latestMark); ok {
+			lines[i] = strings.TrimSpace(rest) // #2897: the hand-off showed 「在做：（最新，回这条） …」
 		}
 	}
 	// #1327 follow-up: the entry prepends the message IDs and the native quoted

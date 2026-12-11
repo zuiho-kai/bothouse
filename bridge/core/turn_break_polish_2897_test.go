@@ -317,3 +317,14 @@ func TestTurnBreakPolish2897HandoffLeavesRedCard(t *testing.T) {
 		t.Fatalf("%d cards still filed under the handed-off turn", left)
 	}
 }
+
+func TestTurnResumeSummaryDropsLatestMark2897(t *testing.T) {
+	got := turnResumeMessageSummary(latestMark + " 请用 shell 依次执行 sleep 20 三次")
+	if strings.Contains(got, latestMark) || !strings.HasPrefix(got, "请用 shell") {
+		t.Fatalf("summary %q still carries the latest mark", got)
+	}
+	got = turnResumeMessageSummary(latestMark + "\n请用 shell")
+	if strings.Contains(got, latestMark) || !strings.Contains(got, "请用 shell") {
+		t.Fatalf("summary %q still carries the latest mark", got)
+	}
+}
