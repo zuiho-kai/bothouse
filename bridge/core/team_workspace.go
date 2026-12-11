@@ -996,9 +996,12 @@ func (e *Engine) isTeamLeadChat(chat string) bool {
 	if len(e.TeamWorkspacesOf(chat)) > 0 {
 		return true
 	}
-	for _, c := range e.teamLeadChats() {
-		if c == chat {
-			return true
+	// The lead may have answered in a channel folder without creating a default session.
+	for _, manager := range e.allSessionManagers() {
+		for _, key := range manager.UserKeys() {
+			if chatOf(key) == chat {
+				return true
+			}
 		}
 	}
 	return false

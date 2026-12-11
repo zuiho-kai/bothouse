@@ -23,7 +23,7 @@ type workspaceGateway struct {
 	errOut  string            // ack error for every request when set
 	parent  map[string]string // room id → parent room id ("" = chat room)
 	names   map[string]string
-	active  map[string]int // tasks in progress per workspace (list)
+	active  map[string]int   // tasks in progress per workspace (list)
 	msgs    []map[string]any // room history rows (messages), oldest first
 	frames  []map[string]any
 	next    int
@@ -71,6 +71,13 @@ func (g *workspaceGateway) Send(_ context.Context, msg map[string]any) error {
 		id := "room-100000" + string(rune('0'+g.next))
 		g.parent[id], g.names[id] = chat, "工作区"+string(rune('1'+g.next)) // gateway numbers itself
 		ack["ok"], ack["room"] = true, map[string]string{"id": id, "name": g.names[id]}
+	case msg["op"] == "claim":
+		id, _ := msg["workspace_id"].(string)
+		g.parent[id] = chat
+		ack["ok"], ack["room"] = true, map[string]string{"id": id, "claim": "fixture-claim"}
+	case msg["op"] == "release":
+		delete(g.parent, chat)
+		ack["ok"] = true
 	}
 	g.mu.Unlock()
 	raw, _ := json.Marshal(ack)
@@ -108,6 +115,29 @@ func TestCloudWebTeamWorkspaceListAndCreate(t *testing.T) {
 	last := g.frames[len(g.frames)-1]
 	if last["type"] != typeTeamWorkspace || last["op"] != "create" || last["session_key"] != "cloud_web:room-2" || last["reply_ctx"] != "room-2" || last["name"] != "工作区2" {
 		t.Fatalf("create frame = %v", last)
+	}
+}
+
+func TestCloudWebWorkspaceHandoffUsesClaimedRoom(t *testing.T) {
+	p, gateway := newWorkspaceGateway(capTeamWorkspace)
+	ctx := context.Background()
+	const chat, workspace = "room-3", "room-1000000"
+	claim, err := p.ClaimTeamWorkspaceChannel(ctx, chat, workspace)
+	if err != nil || claim != "fixture-claim" {
+		t.Fatalf("claim = %q, err = %v", claim, err)
+	}
+	_, rooms, err := p.TeamGuildChannels(ctx, chat)
+	if err != nil || len(rooms) != 2 || rooms[1].ID != workspace {
+		t.Fatalf("workspace missing from handoff room: %+v, %v", rooms, err)
+	}
+	if err := p.ReleaseTeamWorkspaceChannel(ctx, workspace, claim); err != nil {
+		t.Fatal(err)
+	}
+	gateway.mu.Lock()
+	defer gateway.mu.Unlock()
+	release := gateway.frames[len(gateway.frames)-1]
+	if release["op"] != "release" || release["session_key"] != "cloud_web:"+workspace || release["claim"] != claim {
+		t.Fatalf("release = %+v", release)
 	}
 }
 
