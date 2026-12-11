@@ -72,7 +72,7 @@ var retiredAgentHooks = []string{"ask-only-guard", "fix-claim-guard", "promise-g
 var codeMapHooks = []string{"codemap-inject", "codemap-fill"}
 
 func codeMapCLI(cli string) bool {
-	return slices.Contains([]string{"claudecode", "codex", "gemini", "grok", "dsh"}, cli)
+	return cliTraitTable[cli].CodeMaps // cli_traits.go
 }
 
 // AgentCodeMapsDir is the code map directory codemap-inject/codemap-fill read by default (CODEMAP_DIR overrides it

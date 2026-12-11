@@ -306,12 +306,9 @@ func turnResumeOneLine(s string, n int) string {
 
 // agentResumesSessions: agents whose session id resumes the old context
 // (Claude --resume, Codex resume). Others get the original message in full.
+// Read from cliTraitTable (cli_traits.go).
 func agentResumesSessions(agentType string) bool {
-	switch agentType {
-	case "claudecode", "codex":
-		return true
-	}
-	return false
+	return cliTraitTable[agentType].ResumesSession
 }
 
 // ResumeInterruptedTurns resumes the turns an earlier process left in the

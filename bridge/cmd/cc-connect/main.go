@@ -557,6 +557,7 @@ func runMain() {
 	core.SetTeamReviewPrices(core.UsagePricesWithDefaults(cfg.UsagePrices)) // stand-in reviewers ranked by the same rates
 	usageSources := usageLogSources(cfg.Projects)
 	core.SetTurnSpendCap(usageSources, core.UsagePricesWithDefaults(cfg.UsagePrices), cfg.TurnSpendCap) // #1701
+	go core.ReportUnpricedModels(usageLedger, configuredModels(cfg.Projects), time.Now())               // #2838
 	engines := make([]*core.Engine, 0, len(cfg.Projects))
 	effectiveWorkDirs := make([]string, 0, len(cfg.Projects))
 
@@ -2243,7 +2244,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetMaxQueuedMessages(derefInt(cfg.Queue.MaxDepth))              // <= 0 = the default depth
 	core.SetTeamReviewTiers(cfg.TeamReview.Simple, cfg.TeamReview.Complex) // bridge-wide; each load re-applies
 	core.SetTeamReviewDisabled(cfg.TeamReview.Disabled)
-	core.SetTeamWatchCheckAfter(time.Duration(derefInt(cfg.TeamWatchCheckMins)) * time.Minute) // bridge-wide; <= 0 = the default
+	core.SetTeamWatchCheckAfter(time.Duration(derefInt(cfg.TeamWatchCheckMins)) * time.Minute)                                                                   // bridge-wide; <= 0 = the default
 	core.SetTeamWatchCheckBounds(time.Duration(derefInt(cfg.TeamWatchCheckMinMins))*time.Minute, time.Duration(derefInt(cfg.TeamWatchCheckMaxMins))*time.Minute) // bounds of a workspace's own estimate; <= 0 = 3 / 30
 	// #1860: off unless [proactive] enabled = true. #1866: min_gap (default on) keeps the 11-20
 	// two-hour rhythm while nobody answers, in one place instead of each role's script.
@@ -2671,6 +2672,21 @@ func warnColdCacheFreshUnsupported(agent core.Agent, proj config.ProjectConfig) 
 var pluginUsageLogSources []core.UsageLogSource
 
 // usageLogSources lists the CLI session logs the usage page reads.
+// configuredModels lists every model the config names for a role: its own, the per-chat
+// ones, the workspace ones, the chat/task tier and the fallbacks.
+func configuredModels(projects []config.ProjectConfig) []string {
+	var out []string
+	for _, p := range projects {
+		m, _ := p.Agent.Options["model"].(string)
+		out = append(out, m, p.WorkspaceModel, p.WorkspaceDSModel, p.ChatModel, p.TaskModel)
+		out = append(out, p.FallbackModels...)
+		for _, m := range p.SessionModels {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 func usageLogSources(projects []config.ProjectConfig) []core.UsageLogSource {
 	home, err := os.UserHomeDir()
 	if err != nil {
