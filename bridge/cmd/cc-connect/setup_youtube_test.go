@@ -80,10 +80,20 @@ custom_option = "preserve platform settings"
 	}
 	flags.dryRun = false
 	check(true)
+	if _, _, err := config.SetModuleDisabled("youtube", true); err != nil {
+		t.Fatal(err)
+	}
 	flags.apiKeySecret = ""
 	flags.allowFrom = ""
 	flags.broadcast = "fT2uTsAJ08s"
 	check(true)
+	loaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enabled := config.ModuleStates(loaded)["youtube"].Enabled; len(enabled) != 1 || enabled[0] != "streamer" {
+		t.Fatal("saving a broadcast must re-enable the role's YouTube connection")
+	}
 	if probes != 3 {
 		t.Fatalf("got %d video probes, want 3", probes)
 	}

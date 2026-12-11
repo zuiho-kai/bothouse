@@ -37,6 +37,7 @@ type WizardProjectOptions struct {
 	// AllPlatformsOfType: Options go into every platform of PlatformType the project has, and none
 	// is created (the panel's gate page: a bot may sit in several cloud_web channels).
 	AllPlatformsOfType bool
+	EnablePlatform     bool // clear disabled on the selected platform when saving its setup
 	// MemberWorkspaces: member_workspaces (nil = leave)
 	MemberWorkspaces *bool
 }
@@ -348,6 +349,9 @@ func applyWizardProject(doc map[string]any, o WizardProjectOptions) error {
 		}
 		p["platforms"] = plats
 		for _, pl := range targets {
+			if o.EnablePlatform {
+				delete(pl, "disabled")
+			}
 			opts, err := subMap(pl, "options")
 			if err != nil {
 				return err

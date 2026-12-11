@@ -249,6 +249,8 @@ type WizardProjectWrite struct {
 	AdminFrom string
 	// AllPlatformsOfType: Options go into every platform of PlatformType, none is created (gate page).
 	AllPlatformsOfType bool
+	// EnablePlatform clears a disabled marker on the selected platform when saving its setup.
+	EnablePlatform bool
 	// MemberWorkspaces: member_workspaces (#1355); nil = leave.
 	MemberWorkspaces *bool
 }
