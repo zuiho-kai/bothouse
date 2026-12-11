@@ -126,8 +126,8 @@ export default function Login() {
           <p className="text-sm text-center text-gray-500 dark:text-gray-400 mb-8">{t('login.subtitle')}</p>
 
           {error && (
-            <div className="bh-feedback mb-4" data-tone="error" role="alert">
-              <AlertCircle size={16} className="mr-1.5 inline-block align-middle" aria-hidden />
+            <div className="bh-feedback mb-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 dark:border-red-800/50 dark:bg-red-900/20" data-tone="error" role="alert">
+              <AlertCircle size={16} className="flex-none" aria-hidden />
               {error}
             </div>
           )}
