@@ -402,7 +402,7 @@ function PermissionField({ member, access, folderSet, onPick, t }: { member: Cha
     <div className={css.popoutSection}>
       <div className={css.popoutLabel} id={`member-card-permission-${member.id}`}>{t('memberPermission')}</div>
       {onPick !== undefined && access.switchable === true
-        ? <AccessSegments value={access.level} label={t('memberPermission')} disabled={busy} t={t} onPick={(level) => {
+        ? <AccessSegments value={access.level} label={t('memberPermission')} disabled={busy} fullDisabled={!folderSet} t={t} onPick={(level) => {
             setBusy(true)
             setError(undefined)
             onPick(level).catch((reason: unknown) => { setError(errorText(reason, t)) }).finally(() => { setBusy(false) })

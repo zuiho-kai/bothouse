@@ -23,15 +23,9 @@ const MODE_LEVEL = {
 /** Most free first: a channel is as free as its freest member. */
 const LEVEL_ORDER = ['full', 'edit', 'unknown', 'ask', 'readonly'];
 
-/**
- * The mode a new role of this agent type gets when the config names none. Mirrors the bridge's
- * DefaultAgentYoloMode (bridge/core/setup_wizard.go): setup apply writes it into every new project.
- * @param {string} type - bridge agent type.
- */
+/** Conservative defaults written by the setup wizard for new roles. */
 export function defaultMode(type) {
-  if (type === 'claudecode' || type === 'copilot') return 'bypassPermissions';
-  if (type === 'cursor') return 'force';
-  return 'yolo';
+  return type === 'codex' ? 'suggest' : 'default';
 }
 
 /** Bridge mode string → 'full' | 'edit' | 'ask' | 'readonly' | 'unknown'. */

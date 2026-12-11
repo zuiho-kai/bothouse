@@ -154,7 +154,7 @@ func TestApplyWizardCloudWebDryRunPlansOptions(t *testing.T) {
 	snap, _ := store.Snapshot()
 	ids := []wizardIdentity{{WizardRole: WizardRole{Name: "Juzi", ReplyLanguage: "zh"}}, {WizardRole: WizardRole{Name: "龙娘", ReplyLanguage: "zh"}}}
 	base, _ := cloudWebWSBase(hub.URL)
-	pl, err := planWizard(snap, ids, req, SetupState{}, dir, "claudecode", testCLIs, "", "", "", false, base, "bot-secret")
+	pl, err := planWizard(snap, ids, req, req.Language, SetupState{}, dir, "claudecode", testCLIs, "", "", "", false, base, "bot-secret")
 	if err != nil {
 		t.Fatal(err)
 	}
