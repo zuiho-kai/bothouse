@@ -17,8 +17,9 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 it.each([null, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('missing quota never reports sufficient in the bottom bar: %j', async quota => {
   render(<ChannelsPage {...props(base, { memberQuota: vi.fn(async () => quota) })} />)
   const footer = screen.getByRole('contentinfo', { name: zh.quotaTitle })
-  await waitFor(() => expect(footer.textContent).toContain('未知'))
-  expect(footer.textContent).not.toMatch(/充足|OK/)
+  // #3116: the shrug 「未知」 is gone — an unmeasured member says 用过后显示 instead.
+  await waitFor(() => expect(footer.textContent).toContain(zh.quotaAfterUse))
+  expect(footer.textContent).not.toMatch(/充足|OK|未知/)
   expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
 })
 
@@ -98,15 +99,24 @@ it('AccountsCard standalone component lists CLIs, switches, and asks before addi
   await waitFor(() => { expect(addAccount).toHaveBeenCalledWith('codex', 1) })
 })
 
-it('额度 opens a member\'s quota; the member dialog shows it too', async () => {
+// User 12-11: a member-list row opens the member card; 「…」 → 更多设置 opens the full member dialog.
+const memberRow = (name: string): HTMLElement => within(screen.getByRole('complementary', { name: zh.activityPanel })).getByRole('button', { name: tr('memberPanelOpen', { name }) })
+const openMemberDialog = (name: string): void => {
+  fireEvent.click(memberRow(name))
+  fireEvent.click(screen.getByRole('button', { name: zh.memberMore }))
+  fireEvent.click(screen.getByRole('menuitem', { name: zh.memberMoreSettings }))
+}
+
+// #3083: the rows' 额度 button is gone; the picked member's card shows the quota, and so does the member dialog.
+it('the member card shows a member\'s quota (no 额度 button on rows); the member dialog shows it too', async () => {
   const p = props(base)
   render(<ChannelsPage {...p} />)
-  fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
-  const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
-  expect(await within(dialog).findByText(tr('quotaLeft', { left: 62 }) + tr('quotaReset', { when: tr('quotaHoursMinutes', { h: 1, m: 30 }) }))).toBeTruthy()
+  expect(screen.queryByRole('button', { name: zh.quotaOpen })).toBeNull()
+  fireEvent.click(memberRow('橘'))
+  expect((await screen.findAllByText(tr('quotaLeft', { left: 62 }) + tr('quotaReset', { when: tr('quotaHoursMinutes', { h: 1, m: 30 }) }))).length).toBeGreaterThan(0)
   expect(p.memberQuota).toHaveBeenCalledWith('ju')
-  fireEvent.click(within(dialog).getByRole('button', { name: zh.close }))
-  fireEvent.click(screen.getByRole('button', { name: zh.editMember }))
+  openMemberDialog('Codex')
+  expect(await screen.findByRole('dialog')).toBeTruthy()
   await waitFor(() => { expect(p.memberQuota).toHaveBeenCalledWith('cx') })
 })
 
@@ -286,7 +296,7 @@ it.each([{ amount: 12.34, currency: 'USD' }, { amount: 0, currency: 'CNY' }, nul
   const money = balance ? balance.currency + ' ' + balance.amount.toFixed(2) : '余额未知'
   await waitFor(() => expect(footer.textContent).toContain(money))
   expect(within(footer).queryAllByRole('meter')).toHaveLength(0)
-  fireEvent.click(screen.getAllByRole('button', { name: zh.quotaOpen })[0]!)
-  const dialog = await screen.findByRole('dialog', { name: tr('quotaOf', { name: '橘' }) })
+  openMemberDialog('Codex')
+  const dialog = await screen.findByRole('dialog')
   await waitFor(() => expect(dialog.textContent).toContain(money))
 })

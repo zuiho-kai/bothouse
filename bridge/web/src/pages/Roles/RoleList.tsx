@@ -15,9 +15,10 @@ import {
   FolderKanban,
   HeartPulse,
   MessageSquareText,
-  Settings2,
   Trash2,
   X,
+  ChevronDown,
+  UserPlus,
 } from 'lucide-react';
 import { Button, EmptyState, Modal, Badge, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
 import { cn } from '@/lib/utils';
@@ -33,6 +34,7 @@ import { withBase } from '@/lib/basePath';
 import { deleteDSHMember, listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { usePageRefresh } from '@/lib/usePageRefresh';
+import { useDismiss } from '@/lib/useDismiss';
 import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
 import { LibraryAvatar } from '@/components/library/LibraryAvatar';
 import { resolveRoleAvatar, useAvatarStyle } from '@/lib/avatarMap';
@@ -88,6 +90,8 @@ export default function RoleList() {
   const [viewMode, setViewMode] = useState<'cards' | 'desk'>('cards');
   // #2739: 像素办公室 shows the office as pixels or as the activity map (moved here from 全局任务与定时)
   const [officeView, setOfficeView] = useState<'pixel' | 'map'>('pixel');
+  const [addOpen, setAddOpen] = useState(false);
+  const addRef = useDismiss(addOpen, () => setAddOpen(false));
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const embedSuffix = searchParams.get('embed') === 'desktop' ? '?embed=desktop' : '';
@@ -259,7 +263,6 @@ export default function RoleList() {
       ? t('projects.deleteFailed', '{{count}} 个没删掉：{{names}}', { count: failed.length, names: failed.join(', ') })
       : restart ? t('projects.deleteNeedsRestart', '已删除，重启服务后生效。') : '');
   };
-  const headBtn = 'gap-1.5 transition-transform active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50';
   const filters: { key: RoleState | 'all'; n: number }[] = [
     { key: 'all', n: roles.length },
     { key: 'busy', n: counts.busy },
@@ -309,9 +312,55 @@ export default function RoleList() {
               像素办公室
             </button>
           </div>
-          <Button size="sm" variant="ghost" onClick={() => setWizardOpen(true)} className={headBtn}><Settings2 size={14} />{t('setup.manualSetup', '手动配置')}</Button>
-          <Button size="sm" variant="secondary" onClick={() => navigate('/setup')} data-testid="open-setup-wizard" className={headBtn}><Plus size={14} />{t('setup.addProject', '新建项目')}</Button>
-          <Button size="sm" onClick={() => setEditor('new')} className={headBtn}><Plus size={14} />{t('dshManage.add')}</Button>
+          {/* One add entry, two paths: a new member inside DSH, or a new role from a platform.
+              They used to be a "add DSH member" button plus the top bar's separate wizard shortcut. */}
+          <div className="relative" ref={addRef}>
+            <Button
+              size="sm"
+              onClick={() => setAddOpen((v) => !v)}
+              aria-expanded={addOpen}
+              aria-haspopup="menu"
+              data-testid="roles-add"
+              className="gap-1.5"
+            >
+              <Plus size={14} />{t('roles.addMember')}
+              <ChevronDown size={13} className={cn('transition-transform duration-base', addOpen && 'rotate-180')} />
+            </Button>
+            {addOpen && (
+              <div
+                role="menu"
+                aria-label={t('roles.addMember')}
+                className="absolute right-0 top-full z-40 mt-1.5 w-60 overflow-hidden rounded-card border border-hairline bg-surface p-1 shadow-ui-2 animate-[ui-rise_240ms_var(--ui-ease-out)]"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="roles-add-dsh"
+                  onClick={() => { setAddOpen(false); setEditor('new'); }}
+                  className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
+                >
+                  <UserPlus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-ink">{t('dshManage.add')}</span>
+                    <span className="block text-xs text-ink-soft">{t('roles.addDSHHint')}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="roles-add-new"
+                  onClick={() => { setAddOpen(false); navigate('/setup?add=1'); }}
+                  className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
+                >
+                  <Plus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium text-ink">{t('nav.addRole')}</span>
+                    <span className="block text-xs text-ink-soft">{t('roles.addNewRoleHint')}</span>
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
           <Button variant="secondary" size="sm" onClick={fetchRoles} disabled={loading} className="gap-2 self-start">
             <RotateCw size={14} className={cn(loading && 'animate-spin motion-reduce:animate-none')} />
             {t('common.refresh', '刷新')}

@@ -7,7 +7,7 @@ import { HEAD_TEAM_MAX, headTeam } from '../src/client/HeadTeam.tsx'
 import type { ChannelMember, ChannelSnapshot, ChannelTask } from '../src/client/channel-source.ts'
 import { zh } from '../src/client/locales.ts'
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear() })
 
 const tr = (key: keyof typeof zh, values?: Record<string, unknown>): string => Object.entries(values ?? {})
   .reduce((text, [name, value]) => text.replaceAll('{' + name + '}', String(value)), String(zh[key]))
@@ -61,19 +61,28 @@ it('caps the portraits and folds the rest into +n', () => {
   expect(within(team()).getByRole('button', { name: tr('headTeamMore', { count: 2 }) }).textContent).toBe('+2')
 })
 
-it('opens the right member drawer on avatar click and closes via ×', () => {
-  const view = render(<ChannelsPage {...props(base)} />)
-  const page = view.container.firstElementChild as HTMLElement
-  expect(page.className).toMatch(/membersHidden/)
-  fireEvent.click(within(team()).getAllByRole('button')[1]!)
-  expect(page.className).not.toMatch(/membersHidden/)
-  expect(screen.getByRole('button', { name: zh.collapseMembers }).getAttribute('aria-expanded')).toBe('true')
+// User 12-11 (「类似discord」): a title-bar avatar opens the member card under it; the same avatar or Esc closes it.
+it('opens the member card under a title-bar avatar; the avatar again closes it', () => {
+  render(<ChannelsPage {...props(base)} />)
+  const a = within(team()).getAllByRole('button')[1]!
+  fireEvent.click(a)
+  const card = screen.getByRole('dialog', { name: tr('memberCard', { name: 'a' }) })
+  expect(a.getAttribute('aria-expanded')).toBe('true')
+  expect(within(card).getByText('任务7')).toBeTruthy()
+  fireEvent.click(a)
+  expect(screen.queryByRole('dialog', { name: tr('memberCard', { name: 'a' }) })).toBeNull()
+  fireEvent.click(a)
+  fireEvent.keyDown(screen.getByRole('dialog', { name: tr('memberCard', { name: 'a' }) }), { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: tr('memberCard', { name: 'a' }) })).toBeNull()
 })
 
-it('opens the activity drawer on narrow screens', () => {
+it('opens the card on narrow screens too, and 「+N」 opens the member drawer', () => {
   vi.stubGlobal('matchMedia', (media: string) => ({ media, matches: media === '(max-width: 900px)', addEventListener: () => {}, removeEventListener: () => {} }))
-  render(<ChannelsPage {...props(base)} />)
+  const many = [bot('lead'), ...Array.from({ length: HEAD_TEAM_MAX + 1 }, (_, i) => bot(`m${i}`))]
+  render(<ChannelsPage {...props({ ...base, members: many, tasks: [], thinking: {} })} />)
   fireEvent.click(within(team()).getAllByRole('button')[0]!)
+  expect(screen.getByRole('dialog', { name: tr('memberCard', { name: 'lead' }) })).toBeTruthy()
+  fireEvent.click(within(team()).getByRole('button', { name: tr('headTeamMore', { count: 2 }) }))
   expect(screen.getByRole('dialog', { name: zh.activityPanel })).toBeTruthy()
 })
 
@@ -83,6 +92,7 @@ it('#1798 a member whose CLI is not logged in says 需登录 with ! badge and ho
   const cxBtn = within(team()).getByRole('button', { name: `cx · ${zh.needsLogin}：${hint}` })
   expect(cxBtn.dataset.state).toBe('login')
   fireEvent.click(cxBtn)
-  const status = screen.getAllByText(zh.needsLogin).find(el => el.getAttribute('title') === hint)
-  expect(status?.dataset.status).toBe('login')
+  const status = within(screen.getByRole('dialog', { name: tr('memberCard', { name: 'cx' }) })).getByText(zh.needsLogin)
+  expect(status.getAttribute('title')).toBe(hint)
+  expect(status.dataset.state).toBe('login')
 })

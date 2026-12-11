@@ -210,6 +210,7 @@ func NewAPIServer(dataDir string) (*APIServer, error) {
 	s.mux.HandleFunc("/relay/send", s.handleRelaySend)
 	s.mux.HandleFunc("/relay/bind", s.handleRelayBind)
 	s.mux.HandleFunc("/relay/binding", s.handleRelayBinding)
+	s.mux.HandleFunc("/tap", s.handleTap) // bridge tool calls from `bothouse mcp-tap` (api_tap.go)
 
 	return s, nil
 }

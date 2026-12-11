@@ -156,3 +156,42 @@ describe('GlobalSettings display switches', () => {
     act(() => root.unmount());
   });
 });
+
+describe('GlobalSettings save-model and language clarity', () => {
+  const renderSettings = async (settings: Record<string, unknown>) => {
+    vi.mocked(getGlobalSettings).mockResolvedValue(settings as never);
+    vi.mocked(listRoles).mockResolvedValue({ roles: [] } as never);
+    const container = document.createElement('div');
+    document.body.append(container);
+    containers.push(container);
+    const root = createRoot(container);
+    await act(async () => { root.render(<MemoryRouter><GlobalSettings hideHeader /></MemoryRouter>); });
+    await act(async () => {});
+    return { container, root };
+  };
+
+  it('shows native language names, an explicit auto value, and explains the scope', async () => {
+    const { container, root } = await renderSettings({ language: '' });
+    const language = selectFor(container, 'settings.language')!;
+    expect(language.value).toBe('');
+    expect(Array.from(language.options).map((o) => o.value)).toEqual(['', 'en', 'zh', 'zh-TW', 'ja', 'es']);
+    expect(Array.from(language.options).map((o) => o.textContent)).toEqual([
+      'settings.languageAuto', 'English', '简体中文', '繁體中文', '日本語', 'Español',
+    ]);
+    expect(container.textContent).toContain('settings.languageHint');
+    act(() => root.unmount());
+  });
+
+  it('separates instant-save cards from batch-save cards and keeps the save bar in normal flow', async () => {
+    const { container, root } = await renderSettings({});
+    const instant = container.querySelector('[data-testid="settings-instant-group"]');
+    const batch = container.querySelector('[data-testid="settings-batch-group"]');
+    expect(instant?.textContent).toContain('settings.instantGroupTitle');
+    expect(batch?.textContent).toContain('settings.batchGroupTitle');
+    expect(instant && batch && instant.compareDocumentPosition(batch) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const saveBar = container.querySelector('[data-testid="settings-save-bar"]') as HTMLElement;
+    expect(saveBar.className).not.toContain('sticky');
+    expect(batch!.compareDocumentPosition(saveBar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    act(() => root.unmount());
+  });
+});

@@ -76,6 +76,15 @@ export function roomKey(roomId) { return `room-${roomId}`; }
  * #1023: chat_type for a frame from this room — "direct" for a private chat (the bridge's
  * documented DM value, bridge/platform/cloud-web/cloudweb.go Direct), else "group".
  */
+/**
+ * #2751: the channel's folders for a bot's message frame: work_dir (the main folder; a workspace uses its
+ * channel's) and add_dirs (extra folders, maybe []). {} when the owner chose no folder, so the bridge keeps the role's own.
+ */
+export function folderFields(store, roomId) {
+  const main = store?.boundPath?.(roomId);
+  return main ? { work_dir: main, add_dirs: store.extraPaths(roomId) } : {};
+}
+
 export function chatType(store, roomId) { return store?.dmMember?.(roomId) !== undefined ? 'direct' : 'group'; }
 
 /** Room id from a frame's reply_ctx or session_key ("<platform>:room-<id>"), or undefined. */
@@ -146,17 +155,28 @@ function toolSteps(items) {
   for (const it of items) {
     if (it === null || typeof it !== 'object') continue;
     const tool = String(it.tool ?? '').trim();
+    // #3140: a built-in guard's denial ([hook-deny], bash-guard.py) stopped the call before
+    // it ran — a rule working as intended, not a failure. State 3 keeps it out of the
+    // user-visible error lines; the output drops the machine tag.
+    // Only a failed call whose first line carries the tag: a command that prints or greps the
+    // tag (this source, a log) keeps its own result.
+    const outcome = (it, st) => {
+      const output = clip(it.text);
+      if (st !== 2 || !output.split('\n', 1)[0].includes('[hook-deny]')) return { state: st, output };
+      return { state: 3, output: output.replace(/\[hook-deny\] ?/, '') };
+    };
     if (it.kind === 'tool_use') steps.push({ tool, state: 0, input: clip(it.text), output: '' });
     else if (it.kind === 'tool_result') {
       const st = failed(it) ? 2 : 1;
       // A repeated result updates its closed step, not another execution.
       let i = open(tool);
       if (i < 0) i = steps.findLastIndex(s => tool === '' || s.tool === tool);
-      if (i >= 0) Object.assign(steps[i], { state: st, output: clip(it.text) });
-      else steps.push({ tool, state: st, input: '', output: clip(it.text) });
+      const next = outcome(it, st);
+      if (i >= 0) Object.assign(steps[i], next);
+      else steps.push({ tool, input: '', ...next });
     } else if (it.kind === 'error') {
       const i = open('');
-      if (i >= 0) Object.assign(steps[i], { state: 2, output: clip(it.text) });
+      if (i >= 0) Object.assign(steps[i], outcome(it, 2));
     }
   }
   return steps;
@@ -171,6 +191,7 @@ function briefSteps(steps, state) {
     const name = (s.tool || '工具').slice(0, 120);
     if (s.state === 1) return `✅ ${name} · 成功`;
     if (s.state === 2) return `❌ ${name} · 失败`;
+    if (s.state === 3) return `⛔ ${name} · 被规则拦下`;
     return state === 'running' ? `🔧 ${name} · 进行中` : `🔧 ${name}`;
   });
 }
@@ -192,7 +213,7 @@ function stepChips(steps, state) {
   for (let i = steps.length - 1; i >= 0; i--) sized[i] = { input: fit(steps[i].input), output: fit(steps[i].output) };
   return steps.map((s, i) => ({
     tool: (s.tool || '工具').replace(/\s+/g, ' ').slice(0, 120),
-    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' ? 'running' : 'unknown',
+    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' && s.state !== 3 ? 'running' : 'unknown',
     ...(sized[i].input ? { input: sized[i].input } : {}),
     ...(sized[i].output ? { output: sized[i].output } : {}),
   }));
@@ -506,6 +527,8 @@ export class CloudWebGateway {
         type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
         user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
+        // #2751: an external bot runs elsewhere; it gets no path on this computer.
+        ...(member.external ? {} : folderFields(this.hub.store, msg.room_id)),
       };
       // #2186 审稿 P0-3: a friend the owner let in. The bridge takes it on this gateway's word (allow_from
       // names the owner only) and never lets it run commands or answer permission prompts.
@@ -533,7 +556,7 @@ export class CloudWebGateway {
     const frame = {
       type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
       user_id: msg.author, user_name: msg.name, content: msg.text,
-      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false,
+      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false, ...folderFields(this.hub.store, msg.room_id),
     };
     if (room !== undefined) frame.chat_name = room.name.replace(/\s+/g, ' ');
     send(bot.ws, frame);
@@ -649,7 +672,8 @@ export class CloudWebGateway {
     for (const { ws, member } of this.bots.values()) {
       if (!this.hub.routableIn(roomId).some(m => m.id === member.id)) continue;
       send(ws, { type: 'message', msg_id: `renew-${roomId}-${Date.now()}-${member.id}`, chat_id: roomKey(roomId), chat_type: chatType(this.hub.store, roomId),
-        user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}) });
+        user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}),
+        ...folderFields(this.hub.store, roomId) });
       told.push(member.name);
     }
     return told;
@@ -728,7 +752,7 @@ export class CloudWebGateway {
                 const bot = this.bots.get(member.id);
                 if (bot !== undefined) {
                   if (by === 'text') send(bot.ws, { type: 'message', msg_id: `hub-${answerId}`, chat_id: roomKey(room), chat_type: 'group',
-                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false });
+                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false, ...folderFields(this.hub.store, room) });
                   else send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: answer });
                 }
               },

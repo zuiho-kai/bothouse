@@ -86,11 +86,16 @@ def is_download(seg):
 def urls(seg):
     return re.findall(r"https?://[^\s'\"]+", seg)
 
+# #3140: a rule denial is not a tool failure. The tag lets the chat page tell
+# "the guard stopped this call before it ran" apart from a real error; the reason
+# after it stays a model-facing instruction.
+DENY_TAG = "[hook-deny] "
+
 def deny(reason):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": "deny",
-        "permissionDecisionReason": reason}}, ensure_ascii=False))
+        "permissionDecisionReason": DENY_TAG + reason}}, ensure_ascii=False))
     sys.exit(0)
 
 TIMEOUT = re.compile(r"(^|[\s;&|(])(g?timeout\s|perl\s+-e\s+['\"]alarm)")

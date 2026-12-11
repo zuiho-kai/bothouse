@@ -17,6 +17,8 @@ export interface CronJob {
   timeout_mins: number | null;
   created_at: string;
   last_run: string;
+  next_run?: string;
+  system?: boolean;
   last_error: string;
 }
 

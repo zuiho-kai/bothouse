@@ -33,7 +33,8 @@
   board backlog                          # 列出待办：排在 bug 后面的小问题、非阻塞的验收发现。默认列表和置顶团队板都不显示它们
   board backlog <编号...> [--why 原因]     # 把条目挪进待办：留在板上（不删、不进 board-done.jsonl），默认列表和置顶团队板
                                          #   只留一行「待办 N 件」；条目在工作区里时同 pause 放回工作区。恢复用 board resume <编号>
-  board pause <编号> [原因]               # 暂停：留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
+  board pause <编号> <结论>               # 暂停：结论一行写全三件（现在能定什么、还缺什么、下一棒是谁），缺了就拒绝。
+                                         #   留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
                                          #   条目在工作区里时同时 <桥> workspace park：那里没别的活就放回池子、清会话
                                          #   （恢复用 th again <编号> "<话>"，能回原工作区就回，不保证）
   board resume <编号>                     # 恢复：回到「在做」
@@ -1014,6 +1015,16 @@ def handoff_of(it):
         if v and "://" not in v and os.path.isfile(v):
             return os.path.abspath(v)
     return ""
+
+
+# 暂停结论：现在能定什么、还缺什么、下一棒是谁。board pause / th no 缺这三件就拒绝。
+PAUSE_HINT = ("暂停要写一行结论，三件都要有：现在能定什么、还缺什么、下一棒是谁。"
+              "例如：能定：只读分析已经够用；还缺：没有；下一棒：鲸鱼娘")
+
+
+def pause_conclusion_ok(why):
+    text = why or ""
+    return "能定" in text and "还缺" in text and "下一棒" in text
 
 
 # 暂停：条目留在 board.jsonl（不写 board-done.jsonl，不算完成），带 paused（暂停时刻）和 pause_why；团队板上单列「暂停」块。
@@ -3025,7 +3036,12 @@ def main(argv):
                 sys.exit(1)
         elif cmd == "pause" and 2 <= len(argv) <= 3:
             nid = int(argv[1].lstrip("#"))
-            req = self_pause(nid, argv[2] if len(argv) > 2 else None)
+            why = argv[2] if len(argv) > 2 else None
+            if next((i for i in _read() if i["id"] == nid), None) is None:
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            if not pause_conclusion_ok(why):
+                sys.exit(PAUSE_HINT)
+            req = self_pause(nid, why)
             if req:
                 # 工作区在自己那一轮里 pause 自己：当场放回会清会话、把这一轮连同要写的 [report] 一起掐掉，
                 # 暂停的条目又会让桥把交回扣在工作区（agentm #26，11-09）。改成记一笔「要停手」，不放回：
@@ -3044,8 +3060,8 @@ def main(argv):
                     freed = park_workspace(before, stop=True, raise_on_err=True)
                 except RuntimeError as e:
                     sys.exit(f"工作区放回失败（{e}），未暂停；请重试 board pause")
-            task_state(nid, "paused", argv[2] if len(argv) > 2 else "board pause", in_workspace_ok=True)
-            hit = pause(nid, argv[2] if len(argv) > 2 else None, ordered=True)
+            task_state(nid, "paused", why, in_workspace_ok=True)
+            hit = pause(nid, why, ordered=True)
             if not hit:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print("已暂停")
