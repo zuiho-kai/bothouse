@@ -130,6 +130,16 @@ it.each([undefined, { windows: [] }, { windows: [{ name: 'unmeasured' }] }])('mi
 });
 
 describe('DesktopShell (#2461 unified 44px rail & State A quota bar)', () => {
+  it('opens Channels when an embedded empty-state action asks the desktop shell', async () => {
+    await renderShell('/desktop?panel=/inbox');
+    const inbox = container.querySelector<HTMLIFrameElement>('[data-testid="desktop-frame-inbox"]')!;
+    const channels = container.querySelector('[data-testid="desktop-nav-channels"]')!;
+    const data = { type: 'bothouse:open-page', page: 'channels' };
+    await act(async () => window.dispatchEvent(new MessageEvent('message', { origin: 'https://unrelated.invalid', source: inbox.contentWindow, data })));
+    expect(channels.getAttribute('aria-current')).toBeNull();
+    await act(async () => window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: inbox.contentWindow, data })));
+    expect(channels.getAttribute('aria-current')).toBe('page');
+  });
   it('renders the 44px 7-entry rail, inbox badge, settings alert dot, and frames /dsh/collab?embed=desktop without outer DSH sidebar', async () => {
     await renderShell('/desktop');
 

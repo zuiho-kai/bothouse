@@ -297,6 +297,16 @@ func (p *stubInlineButtonPlatform) SendWithButtons(_ context.Context, _ any, con
 	return nil
 }
 
+type stubNegotiatedQuestionPlatform struct {
+	stubInlineButtonPlatform
+}
+
+func (*stubNegotiatedQuestionPlatform) SendCard(context.Context, any, *Card) error {
+	return fmt.Errorf("rich cards were not negotiated")
+}
+
+func (*stubNegotiatedQuestionPlatform) RichCardsAvailable() bool { return false }
+
 type stubCardPlatform struct {
 	stubPlatformEngine
 	mu             sync.Mutex
@@ -6666,6 +6676,16 @@ func TestSendAskQuestionPrompt_InlineButtonPlatform(t *testing.T) {
 	}
 	if p.buttonRows[0][0].Data != "askq:0:1" {
 		t.Errorf("expected askq:0:1, got %s", p.buttonRows[0][0].Data)
+	}
+}
+
+func TestSendAskQuestionPrompt_UsesNegotiatedButtonCapability(t *testing.T) {
+	e := newTestEngine()
+	p := &stubNegotiatedQuestionPlatform{}
+	qs := []UserQuestion{{Question: "Which style?", Options: []UserQuestionOption{{Label: "Casual"}}}}
+	e.sendAskQuestionPrompt(p, nil, qs, 0)
+	if len(p.buttonRows) != 1 || p.buttonRows[0][0].Data != "askq:0:1" {
+		t.Fatalf("expected the question to use negotiated button cards, got %v", p.buttonRows)
 	}
 }
 

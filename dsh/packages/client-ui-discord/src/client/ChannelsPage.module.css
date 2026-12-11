@@ -765,6 +765,7 @@
   field-sizing: content;
   flex: 1;
   color: transparent;
+  -webkit-text-fill-color: transparent;
   caret-color: var(--dsw-alias-label-primary);
 }
 
@@ -791,17 +792,18 @@
 }
 
 /* Leave IME preedit text and underlines to the native control. */
-.inputComposing .input { color: var(--dsw-alias-label-primary); }
+.inputComposing .input { color: var(--dsw-alias-label-primary); -webkit-text-fill-color: currentColor; }
 .inputComposing .inputHighlights { visibility: hidden; }
 
 @media (forced-colors: active) {
-  .input { color: CanvasText; caret-color: CanvasText; }
+  .input { color: CanvasText; -webkit-text-fill-color: currentColor; caret-color: CanvasText; }
   .inputHighlights { display: none; }
 }
 
 /* field-sizing sizes an empty box to its placeholder: keep that to one line and cut it with an ellipsis. */
 .input::placeholder {
   color: var(--dsw-alias-label-tertiary);
+  -webkit-text-fill-color: currentColor;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

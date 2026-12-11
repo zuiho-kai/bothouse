@@ -280,6 +280,11 @@ type PermissionTextAnswerNotifier interface {
 	PermissionAnsweredByText(ctx context.Context, sessionKey, decision string)
 }
 
+// QuestionAnswerNotifier updates the platform's question card when the engine applies an answer.
+type QuestionAnswerNotifier interface {
+	QuestionAnswered(ctx context.Context, replyCtx any, index int)
+}
+
 // AtMentionSender is an optional interface for platforms that support @mention in
 // reply messages (e.g. DingTalk). Platforms that implement this interface can
 // include @user notifications when replying in group chats.

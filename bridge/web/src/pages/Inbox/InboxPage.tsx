@@ -42,7 +42,7 @@ function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (
         <span>{item.project}</span>
         {item.who && <span>{T.from(item.who)}</span>}
       </div>
-      <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface-sunken p-3 text-[13px] leading-6 text-ink">{item.text || item.title}</pre>
+      <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-control bg-surface-sunken p-3 text-[13px] leading-6 text-ink">{item.question && !item.question.multiSelect ? item.title : item.text || item.title}</pre>
       {item.kind === 'permission' ? (
         <div className="flex gap-2">
           <Button disabled={busy} onClick={() => send({ decision: 'allow' })} data-testid="inbox-allow">{T.allow}</Button>
@@ -50,6 +50,12 @@ function Detail({ item, T, onDone }: { item: InboxItem; T: InboxTexts; onDone: (
         </div>
       ) : (
         <div className="space-y-2">
+          {item.question && !item.question.multiSelect && <div className="flex flex-wrap gap-2">
+            {item.question.options?.map((option, i) => (
+              <Button key={i} variant="secondary" disabled={busy} title={option.description}
+                onClick={() => send({ answer: `askq:${item.question_index ?? 0}:${i + 1}` })}>{option.label}</Button>
+            ))}
+          </div>}
           <Textarea label={T.answerLabel} value={answer} placeholder={T.answerPlaceholder} rows={4} onChange={(e) => setAnswer(e.target.value)} data-testid="inbox-answer" />
           <Button disabled={busy || !answer.trim()} onClick={() => send({ answer: answer.trim() })} data-testid="inbox-send">{T.send}</Button>
         </div>
@@ -65,6 +71,7 @@ export default function InboxPage() {
   const [items, setItems] = useState<InboxItem[] | null>(null);
   const [error, setError] = useState('');
   const [open, setOpen] = useState<InboxItem | null>(null);
+  const [answered, setAnswered] = useState('');
 
   const load = useCallback(async () => {
     try {
@@ -84,7 +91,10 @@ export default function InboxPage() {
   }, [load]);
 
   const done = (gone: boolean) => {
-    if (open && gone) setItems((prev) => (prev ?? []).filter((x) => x.id !== open.id));
+    if (open && gone) {
+      setItems((prev) => (prev ?? []).filter((x) => x.id !== open.id));
+      if (open.kind !== 'permission') setAnswered(open.title);
+    }
     if (gone) setOpen(null);
     load();
   };
@@ -93,11 +103,12 @@ export default function InboxPage() {
     <div className="space-y-5">
       <PageHeader
         title={T.title}
-        description={T.subtitle}
+        description={items?.length === 0 && !error ? undefined : T.subtitle}
         icon={Inbox}
         actions={<Button variant="secondary" size="sm" onClick={load}><RotateCw size={14} />{T.refresh}</Button>}
       />
       {error && <p className="text-sm text-red-700 dark:text-red-400">{T.loadFailed}：{error}</p>}
+      {answered && <p className="text-sm text-ink-soft" role="status">{T.answered} · {answered}</p>}
       {items === null ? (
         <LoadingState />
       ) : items.length === 0 ? (
@@ -111,7 +122,7 @@ export default function InboxPage() {
             <li key={it.id}>
               <button
                 type="button"
-                onClick={() => setOpen(it)}
+                onClick={() => { setAnswered(''); setOpen(it); }}
                 className="flex w-full items-start gap-3 rounded-card bg-surface-raised px-3 py-2.5 text-left ring-1 ring-hairline transition-colors hover:ring-accent-text/50"
                 data-testid="inbox-row"
                 data-id={it.id}

@@ -1334,6 +1334,16 @@ test('cloud-web: bridge question buttons and a text reply reach the bot exactly 
   assert.equal(JSON.parse(hub.store.message(second.id).card).state, 'answered');
   assert.equal(bot.of('message').at(-1).content, '我选自定义方案');
   assert.equal(bot.of('card_action').length, 1);
+  ask();
+  await tick();
+  const third = hub.store.page(1).at(-1);
+  bot.frame({ type: 'question_resolved', session_key: 'cloud_web:room-1', question_index: 41 });
+  await tick();
+  assert.equal(JSON.parse(hub.store.message(third.id).card).state, 'pending');
+  bot.frame({ type: 'question_resolved', session_key: 'cloud_web:room-1', question_index: 42 });
+  await tick();
+  assert.equal(JSON.parse(hub.store.message(third.id).card).state, 'answered');
+  assert.equal(bot.of('card_action').length, 1);
 });
 
 test('cloud-web #120: an owner text answer is the bridge\'s; its permission_resolved closes the card (#1662)', async () => {

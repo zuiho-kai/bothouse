@@ -922,9 +922,9 @@ function MessageRow({ message, member, members, t, onConfigure, avatarOpen = fal
                 {retryButtons}
               </div>
             )
-          : role === 'permission'
+          : role === 'permission' || card.kind === 'question'
           ? (
-              // Pending requests are not rows (visibleMessages): this is the decided one, with its outcome.
+              // Pending permission requests live in the tray. Questions stay in the conversation.
               <PermissionCard messageId={message.id} name={message.name} text={message.text} card={card as PermissionCardData} t={t} onDecide={onDecide}
                 fallback={<HighlightedMarkdown text={markdown} labels={labels} members={members} className={css.text} onMention={onMention} />} />
             )
