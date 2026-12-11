@@ -108,7 +108,7 @@ function GateBody({ gate, t }: { readonly gate: GateStep; readonly t: T }) {
       {gate.error !== '' && <p className={css.stepDesc} role="alert">{gate.error}</p>}
       {gate.note !== '' && <p className={css.gateNote} role="status">{gate.note}</p>}
       <div className={css.stepActions}>
-        <button type="button" className={css.primary} disabled={gate.busy} onClick={() => { gate.onPick(selected) }}>
+        <button type="button" className={pageCss.primaryButton} disabled={gate.busy} onClick={() => { gate.onPick(selected) }}>
           {gate.busy ? t('guideGateSaving') : t('guideGateConfirm')}
         </button>
       </div>
