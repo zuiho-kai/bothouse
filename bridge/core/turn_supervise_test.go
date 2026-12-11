@@ -19,7 +19,7 @@ func TestTurnBreakDecisionTable(t *testing.T) {
 		en := TurnJournalEntry{TurnID: "t1", InteractiveKey: "discord:c1", SessionKey: "discord:c1",
 			StartedAt: now.Add(-10 * time.Minute), InterruptedAt: broke, Interrupted: true, BreakCount: 1,
 			InitiatorKind: TurnInitiatorPerson, InitiatorID: "u1",
-			Outcome:   &turnOutcome{Kind: turnOutcomeBroken, Reason: reason, ErrClass: class}}
+			Outcome: &turnOutcome{Kind: turnOutcomeBroken, Reason: reason, ErrClass: class}}
 		for _, f := range mod {
 			f(&en)
 		}
