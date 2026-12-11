@@ -641,6 +641,9 @@ def main():
     if OPTS["dsh_global"]:
         # the DSH-wide hook file applies to every directory DSH runs in: only bothouse's DSH roles count
         wd, entry = dsh_role(payload.get("cwd") or os.getcwd())
+        if not wd and name == "fence-guard" and os.environ.get("CLAUDE_PROJECT_DIR"):
+            # a fenced session runs in a channel folder outside the role dir: the bridge's projectDir (the role) says whose
+            wd, entry = dsh_role(os.environ["CLAUDE_PROJECT_DIR"])
         if not wd or name not in (entry.get("hooks") or []):
             sys.exit(0)
         OPTS["role"] = wd
@@ -870,6 +873,9 @@ def trial_gate(proc, check, session, excerpt):
     """#1924: a hook may block (block / deny / exit 2) only if its check is an old one (gate-trials.json legacy)
     or its replay on real replies passed (gate_trials.measured). Otherwise the would-be block is logged to
     gate-trials.tsv and the call passes. The check is the hook's bothouse_check, else the hook's name."""
+    if check == "fence-guard":
+        # a path check against the channel's folder list, not a judgement on reply text: nothing to replay, always enforced
+        return proc
     gt = gate_trials()
     kind, named, why = gt.block_of(proc.returncode, proc.stdout, proc.stderr)
     if kind is None or gt.may_block(named or check):

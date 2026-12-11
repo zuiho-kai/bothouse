@@ -4,10 +4,10 @@ export interface IsolationTexts {
   refresh: string;
   loading: string;
   loadFailed: string;
-  switchTitle: string;
   switchHint: string;
   switchLabel: string;
-  defaultOff: string;
+  statusOn: string;
+  statusOff: string;
   rulesTitle: string;
   rulesHint: string;
   emptyRules: string;
@@ -41,10 +41,10 @@ const zh: IsolationTexts = {
   refresh: '重新读取',
   loading: '正在读取隔离配置…',
   loadFailed: '读取隔离配置失败',
-  switchTitle: '总开关',
-  switchHint: '默认关闭，不影响未配置的频道和角色；对应配置项 channel_isolation.enabled（与「功能开关」页同步）。',
-  switchLabel: '启用频道记忆与上下文隔离',
-  defaultOff: '默认关',
+  switchHint: '默认关。关着时下面的规则不生效。',
+  switchLabel: '频道记忆与上下文隔离',
+  statusOn: '已开',
+  statusOff: '已关',
   rulesTitle: '隔离规则',
   rulesHint: '为需要保密的频道选择不允许访问的角色（选「*」表示屏蔽所有角色；复用绑定到该频道的共享工作区在对应时间窗内也会一并隔离）。',
   emptyRules: '还没有配置任何频道隔离规则。',
@@ -78,10 +78,10 @@ const en: IsolationTexts = {
   refresh: 'Reload',
   loading: 'Loading isolation settings…',
   loadFailed: 'Could not load isolation settings',
-  switchTitle: 'Feature switch',
-  switchHint: 'Off by default so existing behavior stays unchanged; backed by channel_isolation.enabled (synced with Feature switches).',
-  switchLabel: 'Enable channel memory & context isolation',
-  defaultOff: 'default off',
+  switchHint: 'Off by default. While it is off, the rules below do nothing.',
+  switchLabel: 'Channel memory & context isolation',
+  statusOn: 'On',
+  statusOff: 'Off',
   rulesTitle: 'Channel rules',
   rulesHint: 'Pick which roles are denied access per channel ("*" denies all roles; pooled workspaces serving an isolated channel are also isolated during their active window).',
   emptyRules: 'No channel isolation rules configured yet.',
@@ -115,10 +115,10 @@ const ja: IsolationTexts = {
   refresh: '再読み込み',
   loading: '隔離設定を読み込み中…',
   loadFailed: '隔離設定を読み込めません',
-  switchTitle: '全体スイッチ',
-  switchHint: '既定はオフで既存動作に影響しません。channel_isolation.enabled（「機能スイッチ」ページと同期）に対応します。',
-  switchLabel: 'チャンネル記憶・コンテキスト隔離を有効にする',
-  defaultOff: '既定オフ',
+  switchHint: '既定オフ。オフの間は下のルールは効きません。',
+  switchLabel: 'チャンネル記憶・コンテキスト隔離',
+  statusOn: 'オン',
+  statusOff: 'オフ',
   rulesTitle: 'チャンネル別ルール',
   rulesHint: 'チャンネルごとにアクセスを禁止するロールを選択します（"*" は全ロール禁止。共有ワークスペースも稼働ウィンドウ内は連動して隔離されます）。',
   emptyRules: 'チャンネル隔離ルールはまだありません。',

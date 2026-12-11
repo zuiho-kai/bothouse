@@ -33,7 +33,8 @@
   board backlog                          # 列出待办：排在 bug 后面的小问题、非阻塞的验收发现。默认列表和置顶团队板都不显示它们
   board backlog <编号...> [--why 原因]     # 把条目挪进待办：留在板上（不删、不进 board-done.jsonl），默认列表和置顶团队板
                                          #   只留一行「待办 N 件」；条目在工作区里时同 pause 放回工作区。恢复用 board resume <编号>
-  board pause <编号> [原因]               # 暂停：留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
+  board pause <编号> <结论>               # 暂停：结论一行写全三件（现在能定什么、还缺什么、下一棒是谁），缺了就拒绝。
+                                         #   留在板上、团队板单列「暂停」块，不算做完、不进 board-done.jsonl；
                                          #   条目在工作区里时同时 <桥> workspace park：那里没别的活就放回池子、清会话
                                          #   （恢复用 th again <编号> "<话>"，能回原工作区就回，不保证）
   board resume <编号>                     # 恢复：回到「在做」
@@ -82,7 +83,7 @@
 暂停条目自动收起（已经没用的暂停条目不再要人手动清）：暂停条目满足任一条就移进 board-done.jsonl（带 auto_pruned=原因，不删数据，board resume 能找回）：
   ① 「分支/PR/路径」（where）里的 PR 全部已合或已关，且合/关超过 2 小时（要设 BOARD_PR_REPO；gh 查不到就不按这条收）；
   ② 状态或暂停原因写了「并入 #N」/「并入主线 #N」，且 #N 还在板上；
-  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的不按③收。
+  ③ 暂停后闲置门槛小时（默认 24，`board prune --idle <小时>` 改）没汇报、没改；闲置从暂停时刻起算。暂停原因含「等用户」「等待用户」的、事情写了「主线」的、没收口的长程目标（goal）不按③收。
   提问暂停（th ask，原因以「等待用户答复」开头）一律不收。等用户的条目团队板暂停行标「等你 N 小时」（core/team_task_board.go）。
   触发：每个 board 命令顺带跑（不查 gh）、board refresh / board prune（查 gh）、暂停时挂两个定时（2 小时、闲置门槛）跑 refresh。
   开关和门槛是整块板子的设定（多个角色共用一块板）：只存在 <BOARD_DIR>/board-prune.json，只有 board prune --off / --on /
@@ -252,6 +253,7 @@ def fmt(i):
     dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
     if i.get("goal"):  # #2475：目标条目的前置就是当前一步
         dep = "｜当前一步 " + "、".join(f"#{d}" for d in i.get("depends_on") or []) + "｜做过 " + "、".join(f"#{d}" for d in i.get("goal_steps") or [])
+        dep += f"｜{i['tier_line']}" if i.get("tier_line") else ""  # 换人接手时的前任现任档位对照（#2839）
     return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{shown_status(i)}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
 
@@ -738,8 +740,33 @@ def goal_step(gid, sid):
         if sid not in (g.get("goal_steps") or []):
             g.setdefault("goal_steps", []).append(sid)
         g["depends_on"] = _check_depends(gid, [sid], cur + _read_locked("board-done.jsonl"))
+        # 派出新一步就是在推进，不再算暂停：暂停留着，这一步收口后桥不叫人派下一步（goalWakeSuperseded），
+        # 条目也会被当成闲置（12-10 #2496 标着暂停推进了一天，12-11 被自动收走，#2809）
+        for k in ("paused", "pause_why", "halted", "ask", "unpruned"):
+            g.pop(k, None)
+        g["at"] = _now()
         _write(cur)
         event(gid, "depends", g, f"目标下一步 #{sid}")
+    return True
+
+
+GOAL_TIERS_KEEP = 40
+
+
+def goal_tier(gid, rec, line=""):
+    """目标 #gid 的一步用的模型、思考档、执行人记进目标条目（contrib/lead/_tier.py，#2839）；line 是换人接手时的
+    前任现任对照行，有就换掉条目上显示的那一行（fmt）。返回 False = 板上没有这个目标。"""
+    with _locked():
+        cur = _read_locked()
+        g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
+        if g is None:
+            return False
+        g["goal_tiers"] = ([r for r in g.get("goal_tiers") or [] if r.get("sid") != rec.get("sid")] + [rec])[-GOAL_TIERS_KEEP:]
+        if line:
+            g["tier_line"] = line
+        _write(cur)
+        if line:
+            event(gid, "tier", g, line)
     return True
 
 
@@ -1014,6 +1041,16 @@ def handoff_of(it):
         if v and "://" not in v and os.path.isfile(v):
             return os.path.abspath(v)
     return ""
+
+
+# 暂停结论：现在能定什么、还缺什么、下一棒是谁。board pause / th no 缺这三件就拒绝。
+PAUSE_HINT = ("暂停要写一行结论，三件都要有：现在能定什么、还缺什么、下一棒是谁。"
+              "例如：能定：只读分析已经够用；还缺：没有；下一棒：鲸鱼娘")
+
+
+def pause_conclusion_ok(why):
+    text = why or ""
+    return "能定" in text and "还缺" in text and "下一棒" in text
 
 
 # 暂停：条目留在 board.jsonl（不写 board-done.jsonl，不算完成），带 paused（暂停时刻）和 pause_why；团队板上单列「暂停」块。
@@ -1847,6 +1884,22 @@ def set_model(nid, model, effort=None):
     return True
 
 
+def set_work_tier(nid, tier):
+    """这件活按哪一档派的（th give --tier，记在 work_tier：work 普通、hard 难；角色配了难活档才有）。续做、返工时照这一档在接活角色的配置里取模型；
+    手带 --model 的活没有档（tier 给空就清掉）。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        if tier:
+            hit["work_tier"] = tier
+        else:
+            hit.pop("work_tier", None)
+        _write(cur)
+        return True
+
+
 def set_tier(nid, tier):
     """验收档位记在条目 review_tier 上，桥的复盘扫描（core/team_task_review.go）按它选审核人。"""
     with _locked():
@@ -2587,6 +2640,8 @@ def prune_why(i, its, now, prs, idle_after=None):
         return None  # 只等事件（#2052）：没排到点，等的那件交回/收口或合并请求有动静才叫醒；空闲也别自动收起
     if (i.get("wait_until") or 0) > now:
         return None  # 等外部、约好的时间还没到：不是闲着（#1993：等到 11-27 的被 24 小时截短重派）
+    if i.get("goal"):
+        return None  # 长程目标只由 board done 收口：闲多久都不按③收（#2809：#2496 被收走后每一步收口都没人接）
     if _waiting_user(i) or "主线" in (i.get("what") or ""):
         return None  # 等用户：只免③（PR 已合/已并入时等的事已过，照①②收）；主线条目闲着也不收
     idle_after = prune_idle_after() if idle_after is None else idle_after
@@ -3025,7 +3080,12 @@ def main(argv):
                 sys.exit(1)
         elif cmd == "pause" and 2 <= len(argv) <= 3:
             nid = int(argv[1].lstrip("#"))
-            req = self_pause(nid, argv[2] if len(argv) > 2 else None)
+            why = argv[2] if len(argv) > 2 else None
+            if next((i for i in _read() if i["id"] == nid), None) is None:
+                sys.exit(f"没有 #{nid}，先跑 board 看编号")
+            if not pause_conclusion_ok(why):
+                sys.exit(PAUSE_HINT)
+            req = self_pause(nid, why)
             if req:
                 # 工作区在自己那一轮里 pause 自己：当场放回会清会话、把这一轮连同要写的 [report] 一起掐掉，
                 # 暂停的条目又会让桥把交回扣在工作区（agentm #26，11-09）。改成记一笔「要停手」，不放回：
@@ -3044,8 +3104,8 @@ def main(argv):
                     freed = park_workspace(before, stop=True, raise_on_err=True)
                 except RuntimeError as e:
                     sys.exit(f"工作区放回失败（{e}），未暂停；请重试 board pause")
-            task_state(nid, "paused", argv[2] if len(argv) > 2 else "board pause", in_workspace_ok=True)
-            hit = pause(nid, argv[2] if len(argv) > 2 else None, ordered=True)
+            task_state(nid, "paused", why, in_workspace_ok=True)
+            hit = pause(nid, why, ordered=True)
             if not hit:
                 sys.exit(f"没有 #{nid}，先跑 board 看编号")
             print("已暂停")

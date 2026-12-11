@@ -111,7 +111,6 @@ describe('locale files stay in step', () => {
     'skills.uses', 'skills.unknown', 'skills.approve', 'skills.enabled', 'skills.view', 'skills.edit',
     'skills.delete', 'skills.deleteConfirm', 'skills.body', 'skills.installUnavailable',
     'skills.installed', 'skills.install',
-    'projects.showContextIndicator', 'projects.showWorkdirIndicator', 'projects.showWorkdirIndicatorHint',
   ];
 
   it.each(['zh-TW', 'ja', 'es', 'ko', 'ru'])('%s has every key added for the panel pages', lang => {

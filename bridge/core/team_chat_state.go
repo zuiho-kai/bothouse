@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,8 +21,10 @@ import (
 //	① 等你定 — one message per chat listing what waits on the user there, numbered so a reply of
 //	  numbers answers it. A new question moves it to the bottom (old one deleted, renumbered);
 //	  an answered one is struck through in place; empty, it says so.
-//	② 停了   — said once when an item of this chat stops for another reason (paused waiting
-//	  outside, released, or an hour without progress), with what happens next.
+//	② 停了   — said once when an item of this chat stops, with the pause conclusion and who
+//	  moves next. A pause that waits on the user, or whose reason is 外发 / 删除 / 换方向 / 花钱,
+//	  still asks the user. Every other pause names the dispatcher; the bridge wakes that
+//	  dispatcher (announceChatStops) instead of leaving the user to say go.
 //	③ 做完   — the released report itself, one result first (team_report_accept.go chatDoneText).
 //	④ 在跑   — nothing is posted; the lead answers 「什么进度」 from its own board block.
 //
@@ -340,13 +343,13 @@ func (e *Engine) syncChatWaiting(poster ChatNotePoster, st *teamChatState, chat 
 // and usually reports back on its own (#1993).
 func chatStopOf(it teamTaskBoardItem, now time.Time) (stamp string, at time.Time, text string) {
 	// a stop the user ordered (「用户 22:2x「不要并行太多」…」) is not news to the user
-	if it.Backlog != "" || it.Probe || it.waitsAnswer() || strings.HasPrefix(strings.TrimSpace(it.PauseWhy), "用户") {
+	if it.Backlog != "" || it.Probe || strings.HasPrefix(strings.TrimSpace(it.PauseWhy), "用户") {
 		return "", time.Time{}, ""
 	}
 	name := "【" + teamTaskBoardShort(it) + "】"
 	state, why := teamTaskBoardStateOf(it, now)
 	switch state {
-	case teamTaskPaused:
+	case teamTaskPaused, teamTaskWaiting:
 		at, ok := teamTaskTableAsked(it, now)
 		if !ok {
 			// released by its workspace without a pause: since its last activity
@@ -360,18 +363,62 @@ func chatStopOf(it teamTaskBoardItem, now time.Time) (stamp string, at time.Time
 		if r := strings.TrimSpace(it.PauseWhy); r != "" {
 			why = r
 		}
-		if why == "" {
-			why = "没写原因"
-		}
-		// #1993 user 11-25「为什么自动锤自动拍」: no retry clock, no 「自动」 — what the user can do
-		next := "你说接着做就接着派。"
+		why = pauseConclusionLine(why, chatStopWho(it))
+		next := chatStopNext(it)
 		stamp = "p" + it.PausedAt + it.Paused
 		if it.Paused == "" {
 			stamp = "r" + at.Format(time.RFC3339)
 		}
-		return stamp, at, fmt.Sprintf("②停了%s%s 起停着，卡在：%s\n接下来：%s", name, at.In(now.Location()).Format("15:04"), shortLabel(why, 120), next)
+		return stamp, at, fmt.Sprintf("②停了%s%s 起停着，结论：%s\n接下来：%s", name, at.In(now.Location()).Format("15:04"), why, next)
 	}
 	return "", time.Time{}, ""
+}
+
+// pauseUserDecision: a pause reason that only the user can decide (本机守则：发到外面、删东西、换方向、花真钱).
+// 「按费用停手」「不追加预算」is a team stopping itself, not a request to spend, so it does not match.
+var pauseUserDecision = regexp.MustCompile(`发到外面|对外发|外发|发出去|删东西|删除|换方向|改方向|花真钱|花钱`)
+
+func pauseNeedsUser(it teamTaskBoardItem) bool {
+	if it.waitsUser() {
+		return true
+	}
+	s := it.PauseWhy
+	for _, neg := range []string{"不要删除", "不删除", "别删除", "不要花钱", "不花钱", "别花钱", "不花真钱"} {
+		s = strings.ReplaceAll(s, neg, "")
+	}
+	return pauseUserDecision.MatchString(s)
+}
+
+// pauseConclusionOK: a pause line names what is settled, what is missing, and who moves next.
+func pauseConclusionOK(why string) bool {
+	return strings.Contains(why, "能定") && strings.Contains(why, "还缺") && strings.Contains(why, "下一棒")
+}
+
+// pauseConclusionLine keeps a reason that already has the three parts. A system fallback that
+// does not (the workspace stopped and never reported) is wrapped so board pause can store it.
+func pauseConclusionLine(why, next string) string {
+	why = strings.TrimSpace(strings.ReplaceAll(why, "\n", " "))
+	if pauseConclusionOK(why) {
+		return why
+	}
+	if why == "" {
+		why = "没写原因"
+	}
+	return fmt.Sprintf("能定：工作区停在这里（%s）；还缺：未记录阶段结论；下一棒：%s", shortLabel(why, 120), next)
+}
+
+func chatStopWho(it teamTaskBoardItem) string {
+	if name := strings.TrimSpace(it.Dispatcher); name != "" {
+		return name
+	}
+	return "派活方"
+}
+
+func chatStopNext(it teamTaskBoardItem) string {
+	if pauseNeedsUser(it) {
+		return "你说接着做就接着派。"
+	}
+	return "已交 " + chatStopWho(it) + " 接着处理。"
 }
 
 // chatStopSettle: how long a pause must last before it is a ② stop. The board pass runs every
@@ -425,8 +472,8 @@ func (e *Engine) announceChatStops(poster ChatNotePoster, st *teamChatState, cha
 		}
 		st.Stopped[key] = now
 		changed = true
-		if stopWakesLead(it) && !leadAutowake(e, chat, "停摆唤醒 #"+strconv.Itoa(it.ID), stopLeadPrompt(it, text), it.ID) {
-			slog.Warn("team chat state: lead not woken for ②", "chat", chat, "board_item", it.ID)
+		if !wakeForStop(e, it, chat, text) {
+			slog.Warn("team chat state: nobody woken for ②", "chat", chat, "board_item", it.ID)
 		}
 	}
 	return changed

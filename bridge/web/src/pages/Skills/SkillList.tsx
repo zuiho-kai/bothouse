@@ -139,7 +139,6 @@ export default function SkillList() {
         <RecommendedSkills
           presets={presets}
           loading={presetsLoading}
-          onRefresh={loadPresets}
           t={t}
           lang={lang}
           activeProject={activeProject}
@@ -351,11 +350,10 @@ function ManagedSkillCard({ skill, project, pending = false, refresh, t }: {
 /* ── Recommended Skills ── */
 
 function RecommendedSkills({
-  presets, loading, onRefresh, t, lang, activeProject, onInstall, installed,
+  presets, loading, t, lang, activeProject, onInstall, installed,
 }: {
   presets: SkillPreset[];
   loading: boolean;
-  onRefresh: () => void;
   t: (k: string, opts?: any) => string;
   lang: string;
   activeProject: string;
@@ -376,12 +374,6 @@ function RecommendedSkills({
     return (
       <div className="rounded-card bg-surface p-8 border border-hairline">
         <EmptyState message={t('skills.noPresets')} hint={t('skills.noPresetsHint')} icon={Sparkles} />
-        <div className="mt-2 flex justify-center">
-          <Button variant="ghost" size="sm" onClick={onRefresh}>
-            <RefreshCw size={14} className="mr-1.5" />
-            {t('common.refresh')}
-          </Button>
-        </div>
       </div>
     );
   }

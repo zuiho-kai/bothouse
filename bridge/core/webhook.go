@@ -294,11 +294,12 @@ func (ws *WebhookServer) deliverPrompt(engine *Engine, sessionKey, prompt string
 		ReplyCtx:   replyCtx,
 	}
 
-	session := engine.sessions.GetOrCreateActive(sessionKey)
+	route := folderOrOwnRoute(engine, sessionKey)
+	session := route.sessions.GetOrCreateActive(sessionKey)
 	if !session.TryLock() {
 		// maomao fork: queued behind the running turn like a cron/timer job (see ExecuteTimerJob);
 		// dropped only when there is no live state to queue into.
-		switch engine.queueScheduledTurn(targetPlatform, nil, msg, session, engine.sessions, sessionKey, engine.agent, "") {
+		switch engine.queueScheduledTurn(targetPlatform, nil, msg, session, route.sessions, route.interactiveKey, route.agent, route.workspace) {
 		case queueAccepted:
 			slog.Info("webhook: session busy, prompt queued after current turn", "event", event, "session_key", sessionKey)
 			if accepted != nil {
@@ -319,7 +320,7 @@ func (ws *WebhookServer) deliverPrompt(engine *Engine, sessionKey, prompt string
 	if accepted != nil {
 		accepted()
 	}
-	engine.processInteractiveMessage(targetPlatform, msg, session)
+	engine.processInteractiveMessageWith(targetPlatform, msg, session, route.agent, route.sessions, route.interactiveKey, route.workspace, sessionKey)
 	slog.Info("webhook: prompt executed", "event", event, "session_key", sessionKey)
 	return true
 }

@@ -85,13 +85,14 @@ describe('login returns to the requested page', () => {
     expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/usage');
   });
 
-  it('refuses an off-site next and lands on the dashboard', async () => {
+  it('refuses an off-site next and lands on the roles page', async () => {
     const container = await submitToken('/login?next=//evil.com');
-    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/');
+    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/roles');
   });
 
-  it('lands on the dashboard when no next was remembered', async () => {
+  // #2739: the 概览 page merged into /roles, so a login without next lands there
+  it('lands on the roles page when no next was remembered', async () => {
     const container = await submitToken('/login');
-    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/');
+    expect(container.querySelector('[data-testid="landing-probe"]')?.textContent).toBe('/roles');
   });
 });

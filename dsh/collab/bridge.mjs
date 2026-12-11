@@ -276,6 +276,12 @@ function run(cmd, args, { input, timeout, log, env, stdoutOnly = false }) {
   });
 }
 
+/** The bridge's GET /api/v1/access answer → Map(project name → entry); undefined when it has no usable list. */
+export function parseAccessTable(data) {
+  if (!Array.isArray(data?.projects)) return undefined;
+  return new Map(data.projects.filter(p => p && typeof p.project === 'string').map(p => [p.project, p]));
+}
+
 export class Bridge {
   /**
    * @param opts.dataDir - channel data directory (logs, the bot token).
@@ -301,6 +307,12 @@ export class Bridge {
     this.prepStarted = 0;
     this.checkRun = 0;
     this.removed = new Set();
+    /** #2841: the bridge's per-project permission levels (GET /api/v1/access) as a Map by project; undefined = none known. */
+    this.accessTable = undefined;
+    this.accessAt = 0;
+    this.accessLoading = undefined;
+    /** #2800: member id → the heartbeat switched on before its role runs. */
+    this.wantedHeartbeats = new Map();
     this.changed = false;
     this.first = true;
     this.timer = undefined;
@@ -332,6 +344,48 @@ export class Bridge {
     return r?.ok === true;
   }
 
+  /**
+   * #2800: a member's heartbeat as the bridge has it (GET/PUT /api/v1/projects/<id>/heartbeat; change undefined = read).
+   * null = no such role (an external bot); a problem 'unreachable' = the bridge does not answer; 'starting' = switched
+   * on for a member whose role is not running yet (just added). Throws the bridge's reason when a change is refused.
+   */
+  async heartbeat(memberId, change, voter) {
+    if (change?.enabled === false) this.wantedHeartbeats.delete(memberId);
+    const wanted = this.wantedHeartbeats.get(memberId);
+    if (wanted !== undefined && change === undefined) return { ...wanted, problem: 'starting' };
+    const ask = id => this.api(change === undefined ? 'GET' : 'PUT', `projects/${encodeURIComponent(id)}/heartbeat`, change);
+    let r = await ask(memberId);
+    if (r?.status === 404 && voter && voter !== memberId) r = await ask(voter);
+    if (r?.ok) {
+      this.wantedHeartbeats.delete(memberId);
+      return { ...r.data, enabled: r.data.enabled === true && r.data.paused !== true };
+    }
+    const ours = this.members().some(m => m.id === memberId);
+    if (change?.enabled && ours && (r === undefined || r.status === 404)) {
+      this.wantedHeartbeats.set(memberId, { ...wanted, ...change });
+      this.startHeartbeats().catch(() => {});
+      return { ...wanted, ...change, problem: 'starting' };
+    }
+    if (r?.status === 404) return ours ? { enabled: false } : null;
+    if (r === undefined || change === undefined) return { enabled: false, problem: 'unreachable' };
+    throw new Error(r.error ?? `HTTP ${r.status}`);
+  }
+
+  /** #2800: switch on the heartbeats of members just added once their roles run (tried again after each apply). */
+  async startHeartbeats() {
+    const deadline = Date.now() + this.checkWait;
+    while (this.wantedHeartbeats.size > 0 && !this.closed) {
+      for (const [id, want] of this.wantedHeartbeats) {
+        if (!this.members().some(m => m.id === id)) { this.wantedHeartbeats.delete(id); continue; }
+        const r = await this.api('PUT', `projects/${encodeURIComponent(id)}/heartbeat`, want);
+        if (r?.ok && this.wantedHeartbeats.get(id) === want) this.wantedHeartbeats.delete(id);
+        else if (r?.ok !== true && Date.now() >= deadline) this.logger?.warn?.('conest-collab: heartbeat of %s not on yet: %s', id, r?.error ?? 'no answer');
+      }
+      if (Date.now() >= deadline) return;
+      if (this.wantedHeartbeats.size > 0) await new Promise(resolve => setTimeout(resolve, this.checkPoll).unref?.());
+    }
+  }
+
   /** Subscription windows or the current API account balance; undefined when unavailable. */
   async roleQuota(memberId, voter) {
     const r = await this.api('GET', 'roles');
@@ -350,6 +404,29 @@ export class Bridge {
   async teamBoard() {
     const r = await this.api('GET', 'team/board?done=1');
     return r?.ok && Array.isArray(r.data?.items) ? r.data.items : undefined;
+  }
+
+  /**
+   * #2841: read the bridge's permission levels per member (GET /access) into this.accessTable. A bridge that is not
+   * reachable or has no such endpoint leaves no table, so callers fall back to the config's modes and show no fence.
+   * Runs one request at a time; returns the table.
+   */
+  refreshAccess() {
+    this.accessLoading ??= (async () => {
+      try {
+        const r = await this.api('GET', 'access');
+        this.accessTable = r?.ok ? parseAccessTable(r.data) : undefined;
+      } catch { this.accessTable = undefined; }
+      this.accessAt = Date.now();
+      return this.accessTable;
+    })().finally(() => { this.accessLoading = undefined; });
+    return this.accessLoading;
+  }
+
+  /** #2841: start a background refresh when the table is older than `maxAge` ms (default 30 s). */
+  touchAccess(maxAge = 30_000) {
+    if (this.closed || Date.now() - this.accessAt < maxAge) return;
+    this.refreshAccess().catch(() => {});
   }
 
   /** `bothouse setup clis`: the agent CLIs installed on this machine, as the bridge detects them (undefined = no answer). */
@@ -416,7 +493,7 @@ export class Bridge {
     if (removedId) this.removed.add(removedId);
     if (changed) this.changed = true;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => { this.running = this.running.then(() => this.apply()).catch(() => {}); }, SYNC_DEBOUNCE_MS);
+    this.timer = setTimeout(() => { this.running = this.running.then(() => this.apply()).catch(() => {}).then(() => this.touchAccess(0)); }, SYNC_DEBOUNCE_MS);
     this.timer.unref?.();
   }
 
@@ -581,6 +658,7 @@ export class Bridge {
       this.logger?.info?.('conest-collab: bothouse %s not taken (%s); starting it', restart ? 'restart' : 'reload', asked === undefined ? 'no management API' : `HTTP ${asked.status}`);
       this.start(bin);
     }
+    this.startHeartbeats().catch(error => this.logger?.warn?.('conest-collab: heartbeats failed: %s', error?.message ?? error));
     // In the background: the next apply must not wait for the bridge to come up.
     if (this.onCheck !== undefined) {
       const run = ++this.checkRun;

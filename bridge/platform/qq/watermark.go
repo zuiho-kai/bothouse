@@ -119,6 +119,13 @@ func (w *recvWatermark) seen(chat, id string, msgTime time.Time) bool {
 	return containsString(st.IDs, id)
 }
 
+func (w *recvWatermark) hasChat(chat string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	_, ok := w.last[chat]
+	return ok
+}
+
 // observe records that this message was handled and schedules a save.
 func (w *recvWatermark) observe(chat, id string, msgTime time.Time) {
 	if w == nil {

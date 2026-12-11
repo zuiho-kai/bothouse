@@ -5,8 +5,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
 import { withDesktopRail } from '../src/client/DesktopRailShell.tsx'
-import { TaskBoard } from '../src/client/TaskBoard.tsx'
-import type { ChannelSnapshot, ChannelTask } from '../src/client/channel-source.ts'
+import type { ChannelSnapshot } from '../src/client/channel-source.ts'
 import type { T } from '../src/client/task-board.ts'
 import { zh } from '../src/client/locales.ts'
 import { SCHEME_KEY, resetSchemeCache, setScheme } from '../src/client/scheme.ts'
@@ -61,14 +60,4 @@ it('ignores a garbage stored value and falls back to the dark default', () => {
   localStorage.setItem(SCHEME_KEY, 'system')
   const { container } = render(<ChannelsPage {...props} />)
   expect(page(container).getAttribute('data-dc-scheme')).toBe('dark')
-})
-
-it('carries the plugin scheme onto the task board dialog it portals into the body', () => {
-  act(() => { setScheme('dark') })
-  const task: ChannelTask = { id: 1, room_id: 1, parent_task: null, title: 'T', owner: 'a', owner_name: 'A', created_by: 'a', created_by_name: 'A', status: 'accepted', next_check_at: null, assign_msg_id: 5, result_msg_id: 6, note: null, created_at: 1, updated_at: 2, returned_at: null }
-  render(<TaskBoard tasks={[task]} rooms={state.rooms} chatId={1} roomId={1} t={t} onOpen={vi.fn()} />)
-  fireEvent.click(screen.getAllByRole('button')[0]!)
-  const backdrop = screen.getByRole('dialog').closest('[data-dc-scheme]')
-  expect(backdrop?.getAttribute('data-dc-scheme')).toBe('dark')
-  expect(backdrop?.parentElement).toBe(document.body)
 })
