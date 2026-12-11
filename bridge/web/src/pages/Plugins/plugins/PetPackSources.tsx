@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
 import { Download, ExternalLink, Loader2, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { Badge } from '@/components/ui';
-import { fetchShowcasePack, type PetShowcasePack } from '@/api/pets';
+import type { PetShowcasePack } from '@/api/pets';
+import { useShowcasePackDownload } from './useShowcasePackDownload';
 
 /**
  * 形象包来源（#549）：开源展示包一键从作者仓库下载（bothouse 只带清单，不转存素材），
@@ -16,23 +16,7 @@ export function PetPackSources({
   onChanged?: () => void;
   disabled?: boolean;
 }) {
-  const busy = showcase.some(p => p.fetch?.state === 'downloading');
-  useEffect(() => {
-    if (!busy || !onChanged) return;
-    const t = setInterval(onChanged, 2000); // 2 秒：与桌宠读角色绑定的轮询间隔一致（pet.go pollBindings）
-    return () => clearInterval(t);
-  }, [busy, onChanged]);
-
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const download = async (id: string) => {
-    setErrors(e => ({ ...e, [id]: '' }));
-    try {
-      await fetchShowcasePack(id);
-    } catch (err) {
-      setErrors(e => ({ ...e, [id]: err instanceof Error ? err.message : String(err) }));
-    }
-    onChanged?.();
-  };
+  const { errors, download } = useShowcasePackDownload(showcase, onChanged);
 
   return (
     <div className="space-y-5">

@@ -1066,14 +1066,15 @@
                 <svg viewBox="0 0 24 24"><path d="M12 3c2.5 0 4.5 1.8 5 4.2l2.2 1.3c.8.5.8 1.7 0 2.2L17 12c-.5 3.5-2.5 6-5 6s-4.5-2.5-5-6L4.8 10.7c-.8-.5-.8-1.7 0-2.2L7 7.2C7.5 4.8 9.5 3 12 3z"/></svg>
               </span>
               <div style="min-width:0;">
-                <div class="pc-name">桌面宠物悬浮窗</div>
-                <div class="pc-sub" id="petCardSub">高清动态立绘 · 桌宠插件</div>
+                <div class="pc-name">桌宠</div>
+                <div class="pc-sub" id="petCardSub">成员在桌面上陪你干活</div>
               </div>
             </div>
             <span class="pill-tag pill-muted" id="petBadge">支持接入</span>
           </div>
           <div class="pc-foot">
             <span>窗口关闭时由桌宠气泡兜底提醒</span>
+            <button type="button" class="link-btn" id="openPetLink">换形象 →</button>
           </div>
         </div>
 
@@ -1679,7 +1680,7 @@ async function loadPeripherals() {
       if (pet) {
         $('petBadge').textContent = '已运行';
         $('petBadge').className = 'pill-tag pill-ok';
-        $('petCardSub').textContent = pet.project ? `已绑定角色 · ${showName(pet.project)}` : '桌面宠物悬浮窗已连接';
+        $('petCardSub').textContent = pet.project ? `已开启 · ${showName(pet.project)}` : '桌宠已开启';
       }
       renderHwList(list, showName);
       if (list.length > 0) {
@@ -1710,6 +1711,13 @@ async function loadPeripherals() {
     }
   } catch { /* best effort */ }
 }
+$('openPetLink').onclick = () => {
+  try {
+    if (typeof window !== 'undefined') {
+      window.location.href = '/plugins?plugin=dsh-pet' + (IS_EMBED ? '&embed=desktop' : '');
+    }
+  } catch { /* ignore */ }
+};
 $('hwToggle').onclick = () => {
   const open = $('hwDetail').hidden;
   $('hwDetail').hidden = !open;

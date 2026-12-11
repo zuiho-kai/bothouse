@@ -17,6 +17,7 @@ import {
   getBusySessionCount,
   getDeduplicatedSpeech,
   getRoleKey,
+  STATE_LABELS,
 } from '../roleAggregation';
 import { PetPlayer, type PetAction } from '../pets/PetPlayer';
 import { withBase } from '@/lib/basePath';
@@ -61,10 +62,6 @@ export interface PetAssetPack {
 
 export const PET_ADAPTER_ID = 'dsh-pet';
 
-const STATE_LABELS: Record<RoleEventType, string> = {
-  idle: '待机中', working: '干活中', thinking: '思考中',
-  celebrate: '交活庆祝', error: '出错', speech: '说话',
-};
 
 // 来源：本机 hunmer/aboutme-pets 的 dsh1、claude 两个完整包 actions.json 里的真实动作名和 category（2026-11-09 核对）。
 // 规则按顺序试，先命中的规则优先；同一规则内按包里的动作顺序取第一个。
@@ -252,9 +249,6 @@ function RolePetCard({
                 <span className={cn('font-bold text-ink', isHero ? 'text-lg' : 'text-base')}>
                   {role.display_name || role.name}
                 </span>
-                <span className="text-xs text-ink-mute font-mono" data-testid={`role-key-tag-${roleKey}`}>
-                  ({roleKey})
-                </span>
                 {pack ? (
                   <Badge variant={pack.installed ? 'success' : 'warning'} className="text-[10px]">
                     {pack.name} {pack.installed ? '[本地已装]' : '[未安装]'}
@@ -314,7 +308,7 @@ function RolePetCard({
                     variant={sess.type === 'error' ? 'danger' : sess.type === 'working' ? 'info' : 'default'}
                     className="text-[9px] shrink-0"
                   >
-                    {sess.type}
+                    {STATE_LABELS[sess.type] || sess.type}
                   </Badge>
                 </div>
               ))}
@@ -393,9 +387,9 @@ function RolePetCard({
         {/* Card Footer */}
         <div className="border-t border-hairline pt-3 mt-2 flex flex-col gap-2">
           <div className="flex items-center justify-between text-[11px] text-ink-mute">
-            <span>接收事件：{eventType}</span>
+            <span>当前状态：{STATE_LABELS[eventType] || eventType}</span>
             <span className="text-[10px] text-ink-soft font-mono">
-              {pack ? `包标识：${pack.id} (${pack.format})` : '包标识：待接入 (null)'}
+              {pack ? `形象包：${pack.id}` : '未绑定形象包'}
             </span>
           </div>
         </div>
@@ -411,9 +405,8 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
     formatSpecs: inst.format === 'webm' ? '透明 WebM' : 'WebP 精灵图（规格读自形象包）',
     actionsList: inst.actions, assets: {},
   } as PetAssetPack])), [petPacks]);
-  // 用户指定展台默认显示肥鱼；这里只选择角色，不生成任何形象包绑定。
-  const defaultRole = roles.find(r => getRoleKey(r) === 'bridge:deep')
-    || roles.find(r => r.name === 'deep')
+  // 展台默认显示主角色（团队 lead）；这里只选择角色，不生成任何形象包绑定。
+  const defaultRole = roles.find(r => r.lead)
     || roles.find(r => roleBindings[getRoleKey(r)]?.some(b => b.plugin_id === PET_ADAPTER_ID && b.enabled && b.avatar_pack)) || roles[0];
   const [selectedRoleKey, setSelectedRoleKey] = useState('');
   const currentRole = roles.find(r => getRoleKey(r) === selectedRoleKey) || defaultRole;
@@ -496,7 +489,7 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
                   const pack = getPackForRole(r);
                   return (
                     <option key={k} value={k}>
-                      {r.display_name || r.name} ({k}) — {pack ? `[${pack.name}]` : '[形象待接入]'}
+                      {r.display_name || r.name} — {pack ? pack.name : '未绑定形象'}
                     </option>
                   );
                 })}
