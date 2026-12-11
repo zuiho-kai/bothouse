@@ -67,6 +67,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	turn.changed, turn.unwatch, turn.watchErr = e.watchTurnAuthorization(ref)
 	if turn.watchErr != nil {
 		e.failAuthorizedTurn(ref)
+		turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
 	}
@@ -74,6 +75,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	turn.outputCtx, turn.contextErr = e.turnOutputContext(ref)
 	if turn.contextErr != nil {
 		e.failAuthorizedTurn(ref)
+		turn.state.noteOutcome(outcomeStopped(outcomeReasonAuthorization))
 		e.stopInteractiveSessionWithOptions(turn.sessionKey, true)
 		return
 	}
@@ -81,7 +83,7 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		_ = authorizedOutput(turn.outputCtx, func() error { return e.sendWithContextForWorkspace(turn.outputCtx, p, replyCtx, content, "") })
 	}
 
-	defer func() { e.journalTurnEnd(turn.chainedJournalID) }()
+	defer func() { e.journalTurnEnd(turn.chainedJournalID, turn.state.endedOutcome()) }()
 	defer func() {
 		// maomao fork: a lead handoff block assembled into this turn becomes
 		// active only on a successful terminal result (#274). Any other exit
@@ -527,7 +529,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 				e.deferForCapacity(queued.platform, queuedToMessage(rawQueued), state.agent, sessions, sessionKey, state.workspaceDir, wait, false)
 			})
 		if journalOwned {
-			e.journalTurnEnd(journalID)
+			e.journalTurnEnd(journalID, state.endedOutcome())
 		}
 		// maomao fork: the provider refused the prompt as too long; re-run on a fresh session.
 		if errMsg, q := state.takePromptTooLong(); errMsg != "" {
