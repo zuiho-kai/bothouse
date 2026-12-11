@@ -253,6 +253,7 @@ def fmt(i):
     dep = "｜前置 " + "、".join(f"#{d}" for d in i["depends_on"]) if i.get("depends_on") else ""  # #2619
     if i.get("goal"):  # #2475：目标条目的前置就是当前一步
         dep = "｜当前一步 " + "、".join(f"#{d}" for d in i.get("depends_on") or []) + "｜做过 " + "、".join(f"#{d}" for d in i.get("goal_steps") or [])
+        dep += f"｜{i['tier_line']}" if i.get("tier_line") else ""  # 换人接手时的前任现任档位对照（#2839）
     return f"#{i['id']} {i['what']}｜{i.get('where') or '-'}{' ' + i['where_link'] if i.get('where_link') else ''}｜{shown_status(i)}｜{i.get('who') or '-'}｜{i.get('at', '')}{md}{dep}{nxt}{pz}{bl}{hd}{card}"
 
 
@@ -746,6 +747,26 @@ def goal_step(gid, sid):
         g["at"] = _now()
         _write(cur)
         event(gid, "depends", g, f"目标下一步 #{sid}")
+    return True
+
+
+GOAL_TIERS_KEEP = 40
+
+
+def goal_tier(gid, rec, line=""):
+    """目标 #gid 的一步用的模型、思考档、执行人记进目标条目（contrib/lead/_tier.py，#2839）；line 是换人接手时的
+    前任现任对照行，有就换掉条目上显示的那一行（fmt）。返回 False = 板上没有这个目标。"""
+    with _locked():
+        cur = _read_locked()
+        g = next((i for i in cur if i["id"] == gid and i.get("goal")), None)
+        if g is None:
+            return False
+        g["goal_tiers"] = ([r for r in g.get("goal_tiers") or [] if r.get("sid") != rec.get("sid")] + [rec])[-GOAL_TIERS_KEEP:]
+        if line:
+            g["tier_line"] = line
+        _write(cur)
+        if line:
+            event(gid, "tier", g, line)
     return True
 
 

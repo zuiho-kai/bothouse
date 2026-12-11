@@ -19,6 +19,7 @@ import _local  # noqa: E402  本机自己加的口子（pick_project、pass_gate
 import _team  # noqa: E402
 import _source  # noqa: E402  聊天原文导出、续派补导、转话文本（_source.py）
 import _model  # noqa: E402  指定工作区模型
+import _tier  # noqa: E402  换人接手长程目标时的档位对照
 
 QUOTE = _source.QUOTE_SEC  # 任务文件里用户原话那一节的节名
 NEED = (QUOTE, "验收标准")
@@ -165,10 +166,11 @@ def pick(chat, task, nid, project, own="", leave=False):
     return f"{plat}:{w['id']}", str(w.get("name") or w["id"])
 
 
-def kickoff(task, nid, path, text, again=""):
+def kickoff(task, nid, path, text, again="", tier=""):
     # 首句别改：contrib/gate/ctxsvc.py 的 _KICK_TASK 靠它认任务
     return (f"你是工作区频道里的主角色，从主频道接手一整块大活：{task}（任务板 #{nid}）。\n"
             + (f"这件活之前停下过，现在接着做。{again}\n" if again else "")
+            + (f"{tier}\n" if tier else "")
             + f"任务文件全文在下面（{path}）。只做这份文件里的事；用户原话是准绳，做到「验收标准」每一条都有证据为止；每一条都达到就当场交回，不再加做，原话外想到的改进写进交回，不当场做。开工先核验收数字与禁区是否冲突，冲突先 th ask 改线再跑。怎么做你定。\n"
             f"做完写一份交回文件：第一行一句话结论；然后逐条验收标准写做到没有、证据在哪（文件路径、命令输出、链接）；"
             f"最后写你偏离了什么、多做了什么、有什么担心，以及空行后细节末尾的剩余项表（项｜任务卡号/待开卡｜负责人｜检查时间或放弃原因；没有写「剩余项：无」，不写无卡号的「我自己收」）。卡住要人定的，也写进交回照样交。\n"
@@ -176,8 +178,8 @@ def kickoff(task, nid, path, text, again=""):
             f"【任务文件 {path}】\n{text.rstrip()}")
 
 
-def wake(project, key, task, nid, path, text, again=""):
-    r = _bridge.timer_add(project, key, f"工作区{'接回' if again else '接手'}：{task}", kickoff(task, nid, path, text, again),
+def wake(project, key, task, nid, path, text, again="", tier=""):
+    r = _bridge.timer_add(project, key, f"工作区{'接回' if again else '接手'}：{task}", kickoff(task, nid, path, text, again, tier),
                           "--handoff", delay="1ms")
     if r.returncode != 0:
         die(f"#{nid} 叫醒工作区失败：{_bridge.why(r)}")
@@ -279,7 +281,7 @@ def give(argv):
     if gid and not any(g["id"] == gid for g in board.open_goals()):
         die(f"板上没有没收口的长程目标 #{gid}")
     nid = board.add(task, path, "排队", "待接手", chat=chat, short_name=short or board.short_of(task), assigner=asked_by_bot())
-    it = {"id": nid, "what": task, "where": path}
+    it = {"id": nid, "what": task, "where": path, "goal_id": gid}
     try:
         to = take(it, chat, model)
     except SystemExit:
@@ -472,7 +474,25 @@ def hand_over(it, chat, to, model, path, text, again=""):
     bad = _model.apply(key, want, effort, project, behind_turn=True)
     if bad:
         die(f"模型 {want} 没切成：{bad}", EXIT_CONFIG)
-    wake(project, key, str(it.get("what") or ""), nid, path, text, again)
+    wake(project, key, str(it.get("what") or ""), nid, path, text, again, tier_note(it, boss, project, key))
+
+
+def tier_note(it, by, who, key):
+    """这件活是长程目标的一步、接的人（派活的或执行的）第一次上这条目标时，回一行前任和现任的模型、思考档、
+    执行人对照（_tier.py）：写进接手人首轮和任务板目标条目，不一样就在这里提示派活人。别的情况回空串；出错不拦派活。"""
+    try:
+        gid = it.get("goal_id")
+        g = next((x for x in board.open_goals() if x["id"] == gid), None) if gid else board.goal_of_step(it["id"])
+        if not g:
+            return ""
+        text, diff = _tier.on_handover(g, it["id"], by, who, key, board.item_by_id, board.goal_tier,
+                                       _team.name_of, _team.project_of)
+        if diff:
+            print(f"th: 换人接手，和前任不一样的：{'、'.join(diff)}。没改任何设置，要对齐你来定或找主角色。\n    {text}")
+        return text
+    except Exception as e:  # noqa: BLE001
+        print(f"th: 接手对照没写成（{type(e).__name__}: {e}），照常派活", file=sys.stderr)
+        return ""
 
 
 def redo(nid, head, why, user=False, model=None):
