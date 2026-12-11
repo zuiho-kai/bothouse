@@ -89,19 +89,6 @@ export function folderFields(store, roomId) {
 }
 
 /**
- * #2841: the permission level the owner chose for `memberId` in this channel, for the bridge to run that member's next
- * turn with: { access } or {} (none chosen, or the bridge says this member cannot switch per channel). Every chat frame
- * states it, so a frame without it puts the member back on its own level. `table` = bridge access table (may be undefined).
- */
-export function accessFields(store, roomId, memberId, table) {
-  const level = store?.accessChoice?.(roomId, memberId);
-  if (!level) return {};
-  const entry = table?.get(memberId);
-  if (table && !(entry?.levels && typeof entry.levels === 'object')) return {};
-  return { access: level };
-}
-
-/**
  * #2841: the permission level chosen for this member in the channel, as the `access` field of a chat frame.
  * {} when none was chosen (the bridge then uses the member's own level) or when the bridge said the member's CLI
  * cannot switch (table = the bridge's access table, Map by member id; unknown table = send it, an old bridge ignores it).
@@ -575,12 +562,6 @@ export class CloudWebGateway {
 
   /** #2841: the `access` field of a chat frame to `memberId` in `roomId` (see accessFields). */
   accessOf(roomId, memberId) {
-    this.access?.touch?.();
-    return accessFields(this.hub.store, roomId, memberId, this.access?.table?.());
-  }
-
-  /** #2841: the access field of a chat frame to this member (see accessFields); the bridge's table comes from the plugin. */
-  accessFor(roomId, memberId) {
     return accessFields(this.hub.store, roomId, memberId, this.accessTable?.());
   }
 

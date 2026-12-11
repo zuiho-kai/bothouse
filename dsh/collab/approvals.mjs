@@ -92,7 +92,6 @@ export class ChannelApprovals {
     if (card.kind === 'permission' ? !Object.hasOwn(STATES, decision) || !offered : !card.actions.some(a => a.decision === decision)) {
       throw new CollabError('invalid', `unknown decision ${decision}`);
     }
-    if (decision === 'allow_channel' && !card.actions?.some(x => x.decision === decision)) throw new CollabError('invalid', `unknown decision ${decision}`);
     if (card.state !== 'pending') throw new CollabError('conflict', card.state === 'expired' ? '这个权限请求已过期' : '这个权限请求已经处理过了');
     const p = this.pending.get(sourceId);
     if (p === undefined) {
