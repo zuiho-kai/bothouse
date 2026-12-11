@@ -77,6 +77,7 @@ type TurnJournalEntry struct {
 	InitiatorKind   string             `json:"initiator_kind,omitempty"` // who started the turn: TurnInitiator*; "" in older entries
 	InitiatorID     string             `json:"initiator_id,omitempty"`   // which one: user id, role name, timer job
 	AgentSessionID  string             `json:"agent_session_id,omitempty"`
+	AgentCanResume  bool               `json:"agent_can_resume,omitempty"` // the session said a later process can resume it by id (ResumableSession; #2897)
 	AgentPID        int                `json:"agent_pid,omitempty"`
 	AgentPGID       int                `json:"agent_pgid,omitempty"`
 	LastUserMessage string             `json:"last_user_message,omitempty"`
@@ -266,6 +267,16 @@ func (j *TurnJournal) isInherited(turnID string) bool {
 	return j.inherited[turnID]
 }
 
+// resumedAsk is the request a resumed turn works on: the request of the entry it
+// continues, not the bridge's resume prompt (#2897). Keeping the prompt nested the
+// summaries of a chain of breaks: 「在做：（上一轮因出错断了）在做：（上一轮…」.
+func resumedAsk(continued, prompt string) string {
+	if continued != "" {
+		return continued
+	}
+	return prompt
+}
+
 // Begin records a turn as started and makes it the active turn of its
 // interactive key. It never replaces another entry; when ResumedFrom is set,
 // the entry it continues is removed, and likewise the one named by
@@ -296,6 +307,7 @@ func (j *TurnJournal) begin(en TurnJournalEntry, active bool) (TurnJournalEntry,
 				en.InitiatorKind, en.InitiatorID = old.InitiatorKind, old.InitiatorID
 			}
 			en.BreakCount = old.BreakCount
+			en.LastUserMessage = resumedAsk(old.LastUserMessage, en.LastUserMessage)
 		}
 		delete(j.entries, en.ResumedFrom)
 	}
@@ -434,6 +446,7 @@ func (j *TurnJournal) KeepBackground(key, work string, now time.Time) (bool, err
 		InitiatorKind:   src.InitiatorKind,
 		InitiatorID:     src.InitiatorID,
 		AgentSessionID:  src.AgentSessionID,
+		AgentCanResume:  src.AgentCanResume,
 		AgentPID:        src.AgentPID,
 		AgentPGID:       src.AgentPGID,
 		AgentType:       src.AgentType,
@@ -663,6 +676,7 @@ func (e *Engine) journalTurnBegin(msg *Message, interactiveKey, workspaceDir str
 		return ""
 	}
 	noteTurnBegun(e, interactiveKey, en.InitiatorKind, en.ResumedFrom)
+	moveBrokenCards(e, en.ResumedFrom, out.TurnID)
 	return out.TurnID
 }
 
@@ -672,6 +686,9 @@ func journalAgentFields(en *TurnJournalEntry, as AgentSession) {
 	}
 	if id := as.CurrentSessionID(); id != "" {
 		en.AgentSessionID = id
+	}
+	if r, ok := as.(ResumableSession); ok {
+		en.AgentCanResume = r.CanResume()
 	}
 	if pi, ok := as.(AgentProcessInfo); ok {
 		pid, pgid := pi.ProcessID(), pi.ProcessGroupID()
@@ -715,17 +732,19 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 	var carried []string
 	initKind, initID := queuedInitiator(q)
 	breaks := 0
+	ask := withVoiceNote(q.content, q.fromVoice && !q.voiceMarked)
 	if old, ok := j.Get(q.resumedFrom); ok {
 		carried = old.messageIDs()
 		if old.InitiatorKind != "" { // a resume carries on the work of whoever started it
 			initKind, initID = old.InitiatorKind, old.InitiatorID
 		}
 		breaks = old.BreakCount
+		ask = resumedAsk(old.LastUserMessage, ask)
 	}
 	noteTurnBegun(e, interactiveKey, initKind, q.resumedFrom)
 	if id := j.Active(interactiveKey); id != "" {
 		ok, err := j.Update(id, func(en *TurnJournalEntry) {
-			en.LastUserMessage = withVoiceNote(q.content, q.fromVoice && !q.voiceMarked)
+			en.LastUserMessage = ask
 			en.Authorization = q.authorization
 			en.StartedAt = now
 			en.Trigger = queuedTurnTrigger(q)
@@ -749,6 +768,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 		if ok {
 			// #618 K4 S4: a resume that waited in the queue kept the entry it
 			// continues on disk until now; this entry takes over from it.
+			moveBrokenCards(e, q.resumedFrom, id)
 			if q.resumedFrom != "" && q.resumedFrom != id {
 				if err := j.Delete(q.resumedFrom); err != nil {
 					slog.Warn("turn journal: delete resumed entry failed", "turn", q.resumedFrom, "error", err)
@@ -765,7 +785,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 		WorkspaceDir:    workspaceDir,
 		Platform:        q.msgPlatform,
 		Trigger:         queuedTurnTrigger(q),
-		LastUserMessage: withVoiceNote(q.content, q.fromVoice && !q.voiceMarked),
+		LastUserMessage: ask,
 		StartedAt:       now,
 		MessageID:       q.messageID,
 		ResumedFrom:     q.resumedFrom, // Begin removes the entry it continues (S4)
@@ -780,6 +800,7 @@ func (e *Engine) journalQueuedTurn(q *queuedMessage, interactiveKey, workspaceDi
 		slog.Warn("turn journal: begin failed", "key", interactiveKey, "error", err)
 		return "", false
 	}
+	moveBrokenCards(e, q.resumedFrom, out.TurnID)
 	return out.TurnID, true
 }
 
@@ -804,6 +825,7 @@ func (e *Engine) journalTurnEnd(turnID string, out turnOutcome) {
 	supervise := had && brokenForSupervisor(en, final)
 	if supervise {
 		kept := final
+		kept.card = nil
 		_, err := j.Update(turnID, func(x *TurnJournalEntry) {
 			x.Outcome = &kept
 			x.BreakCount++
@@ -827,7 +849,10 @@ func (e *Engine) journalTurnEnd(turnID string, out turnOutcome) {
 	}
 	logTurnOutcome(e.name, turnID, en, had, final, prior, keep && had)
 	if supervise && err == nil {
+		keepBrokenCard(e, turnID, final.card) // #2897
 		superviseBroken(e, turnID)
+	} else {
+		settleBrokenCards(e, turnID, final) // #2897: done after a resume clears the red cards
 	}
 }
 

@@ -333,7 +333,7 @@ type breakSeen struct {
 	resumed   bool // the same role got the 「上一轮因…断了」 resume prompt
 	rewoken   bool // the same role got another turn (the idle watch's wake)
 	leadWoken bool // the primary role got a turn about it
-	told      bool // the initiator's chat got the 「⚠️ 上一轮因…断了」 line
+	told      bool // the initiator's chat got the 「⚠️ 这件活停了…」 hand-off line
 	mentioned bool // the initiator was mentioned in the chat (a role)
 }
 
@@ -371,7 +371,7 @@ func lookBreak(runner, lead *breakRole, chat string, firstPrompts int) breakSeen
 	}
 	for _, p := range runner.plats {
 		for _, m := range p.sentAll() {
-			if strings.Contains(m.text, "⚠️ 上一轮因") {
+			if strings.Contains(m.text, "⚠️ "+brokenHandoffHead) {
 				s.told = true
 			}
 			if lead != runner && strings.Contains(m.text, "<@1001>") {

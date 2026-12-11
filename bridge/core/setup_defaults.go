@@ -105,7 +105,7 @@ func AddMoodCronJobs(c WizardCron, roles []moodRole, sessionKey string) (added [
 		}
 		j := &CronJob{ID: GenerateCronID(), Project: r.project, SessionKey: sessionKey,
 			CronExpr: fmt.Sprintf("%d 9-23 * * *", (i*step)%60), Prompt: moodPrompt(r.lang),
-			Description: moodCronDesc, Enabled: false, Silent: &silent, TimeoutMins: &limit, CreatedAt: time.Now()}
+			Description: moodCronDesc, Enabled: false, Silent: &silent, OwnerOnly: true, TimeoutMins: &limit, CreatedAt: time.Now()}
 		if err := c.Add(j); err != nil {
 			return added, err
 		}

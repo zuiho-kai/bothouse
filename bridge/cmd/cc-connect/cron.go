@@ -62,7 +62,7 @@ func closeCronResponseBody(body io.Closer) {
 func runCronAdd(args []string) {
 	var project, sessionKey, cronExpr, prompt, execCmd, desc, dataDir, sessionMode, event, match, model string
 	var timeoutMins *int
-	var silent, mute, poll bool
+	var silent, mute, poll, ownerOnly bool
 
 	var positional []string
 	for i := 0; i < len(args); i++ {
@@ -138,6 +138,8 @@ func runCronAdd(args []string) {
 			mute = true
 		case "--poll":
 			poll = true
+		case "--owner-only":
+			ownerOnly = true
 		case "--help", "-h":
 			printCronAddUsage()
 			return
@@ -209,6 +211,9 @@ func runCronAdd(args []string) {
 	}
 	if poll {
 		body["poll"] = true
+	}
+	if ownerOnly {
+		body["owner_only"] = true
 	}
 	if sessionMode != "" {
 		body["session_mode"] = sessionMode
@@ -631,7 +636,7 @@ func runCronEdit(args []string) {
 // regression test in cron_edit_test.go.
 func parseCronEditValue(field, valueStr string) (any, error) {
 	switch field {
-	case "enabled", "mute", "silent":
+	case "enabled", "mute", "silent", "owner_only":
 		v, err := strconv.ParseBool(valueStr)
 		if err != nil {
 			return nil, fmt.Errorf("%s must be true or false", field)
@@ -693,6 +698,8 @@ Options:
       --timeout-mins <n>     Max minutes to wait per run (0 = no limit; default 30 if omitted)
       --silent               Suppress cron start notification
       --mute                 Post nothing (no start notification, no output)
+      --owner-only           Personal job (a role's own free time, diary, private chat): while the project's
+                             model cools down the run is skipped and no teammate runs it instead
       --poll                 --exec is a check script: no output = nothing happens; output = one event
                              in events.jsonl and the agent is woken with --prompt plus the output
       --data-dir <path>      Data directory (default: ~/.bothouse)
@@ -742,6 +749,7 @@ Editable Fields (bool: true/false):
   enabled       Enable or disable the task
   mute          Suppress all messages
   silent        Suppress start notification
+  owner_only    During the project's cooldown skip the run; no teammate stands in
 
 Editable Fields (int: number):
   timeout_mins  Max minutes per run (0 = no limit)

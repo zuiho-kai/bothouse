@@ -262,6 +262,8 @@ func turnResumeMessageSummary(s string) string {
 	for i, line := range lines {
 		if line == voiceNoteMark {
 			lines[i] = ""
+		} else if rest, ok := strings.CutPrefix(line, latestMark); ok {
+			lines[i] = strings.TrimSpace(rest) // #2897: the hand-off showed 「在做：（最新，回这条） …」
 		}
 	}
 	// #1327 follow-up: the entry prepends the message IDs and the native quoted
@@ -309,6 +311,15 @@ func turnResumeOneLine(s string, n int) string {
 // Read from cliTraitTable (cli_traits.go).
 func agentResumesSessions(agentType string) bool {
 	return cliTraitTable[agentType].ResumesSession
+}
+
+// turnResumesSession: the turn's agent session can be picked up again by id, by
+// the CLI's trait (Claude --resume, Codex resume) or because the running session
+// said so (en.AgentCanResume: an ACP server such as DSH advertised session/resume).
+// #2897: DSH only had the runtime capability, not a trait row, so every resume of
+// it went to a fresh session with the original text re-sent.
+func turnResumesSession(en TurnJournalEntry) bool {
+	return agentResumesSessions(en.AgentType) || en.AgentCanResume
 }
 
 // ResumeInterruptedTurns resumes the turns an earlier process left in the
@@ -538,7 +549,7 @@ func (e *Engine) deliverTurnResume(en TurnJournalEntry) {
 		slog.Warn("turn resume: authorization denied after orphan cleanup", "turn", en.TurnID, "error", err)
 		return
 	}
-	resumable := agentResumesSessions(en.AgentType) && e.restoreResumeSession(en)
+	resumable := turnResumesSession(en) && e.restoreResumeSession(en)
 	prompt := buildTurnResumePrompt(en, !resumable)
 	fallback := ""
 	if resumable {

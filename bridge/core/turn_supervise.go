@@ -92,9 +92,14 @@ func turnBreakCause(o *turnOutcome) string {
 	if o == nil {
 		return "出错"
 	}
-	switch o.Reason {
-	case outcomeReasonQuotaExhausted:
+	if o.Reason == outcomeReasonQuotaExhausted {
 		return "额度用完"
+	}
+	if o.ErrClass == errClassPermanent.String() {
+		// before the reason: a process that exited over a lost login is a login problem
+		return "登录、密钥或配置有问题"
+	}
+	switch o.Reason {
 	case outcomeReasonProcessExit:
 		return "进程退出"
 	case outcomeReasonIdleTimeout:
@@ -115,8 +120,6 @@ func turnBreakCause(o *turnOutcome) string {
 		return "服务过载"
 	case "transient", "retry_once":
 		return "连接中断"
-	case "permanent":
-		return "登录或账号问题"
 	}
 	return "出错"
 }
@@ -180,7 +183,6 @@ func decideBrokenTurn(en TurnJournalEntry, env brokenEnv) brokenDecision {
 	case en.TimerJobID != "" && en.Trigger != TurnTriggerWorkspace && env.timerWillRerun != nil && env.timerWillRerun(en.TimerJobID):
 		return brokenDecision{action: brokenDrop, reason: "timer will re-run"}
 	}
-	cause := turnBreakCause(o)
 	if !en.HandedOffAt.IsZero() {
 		// Told already, with a time it comes back: resume then.
 		if !o.RetryAt.IsZero() {
@@ -189,17 +191,17 @@ func decideBrokenTurn(en TurnJournalEntry, env brokenEnv) brokenDecision {
 		return brokenDecision{action: brokenDrop, reason: "handed off"}
 	}
 	if en.NoProgressCount >= turnResumeMaxNoProgress {
-		return brokenDecision{action: brokenHandoff, reason: "no progress", why: fmt.Sprintf("续做 %d 次都没有进展", en.NoProgressCount)}
+		return brokenDecision{action: brokenHandoff, reason: "no progress", why: fmt.Sprintf("自动接了 %d 次都没接上", en.NoProgressCount)}
 	}
 	last := en.ProgressAt
 	if last.IsZero() {
 		last = en.StartedAt
 	}
 	if !last.IsZero() && env.now.Sub(last) > turnResumeMaxAge {
-		return brokenDecision{action: brokenHandoff, reason: "too old", why: "离最后一次进展超过两小时"}
+		return brokenDecision{action: brokenHandoff, reason: "too old", why: "离上次有进展已经超过两小时"}
 	}
 	if !brokenWaitHelps(o) && !brokenIsQuota(o) { // a spent quota (classed permanent) has its own rows below
-		return brokenDecision{action: brokenHandoff, reason: "permanent", why: "等也不会好（" + cause + "），要人处理"}
+		return brokenDecision{action: brokenHandoff, reason: "permanent", why: "这类问题等也不会自己好"}
 	}
 	base := en.InterruptedAt
 	if base.IsZero() {
@@ -207,7 +209,7 @@ func decideBrokenTurn(en TurnJournalEntry, env brokenEnv) brokenDecision {
 	}
 	at := base.Add(turnBreakBackoffFor(en.BreakCount))
 	if brokenIsQuota(o) && o.RetryAt.IsZero() {
-		return brokenDecision{action: brokenHandoff, reason: "quota, no reset time", why: "额度用完，不知道什么时候恢复"}
+		return brokenDecision{action: brokenHandoff, reason: "quota, no reset time", why: "不知道什么时候恢复"}
 	}
 	if !o.RetryAt.IsZero() {
 		at = o.RetryAt
@@ -219,7 +221,7 @@ func decideBrokenTurn(en TurnJournalEntry, env brokenEnv) brokenDecision {
 			return d
 		}
 	}
-	return brokenDecision{action: brokenResume, at: laterOf(at, env.coolingUntil), reason: "wait helps: " + cause}
+	return brokenDecision{action: brokenResume, at: laterOf(at, env.coolingUntil), reason: "wait helps: " + turnBreakCause(o)}
 }
 
 // turnSups: each engine's break supervisor. It lives outside Engine so the feature does not
@@ -376,6 +378,7 @@ func stopTurnSupervisor(e *Engine) {
 		slog.Warn("turn supervisor: stop wait timed out", "engine", e.name)
 	}
 	turnSups.Delete(e)
+	stopBrokenCards(e)
 }
 
 func startTurnSupervisor(e *Engine) {
@@ -488,6 +491,7 @@ func superviseOne(e *Engine, turnID string) {
 		"no_progress", en.NoProgressCount, "at", d.at, "auto_at", d.autoAt)
 	switch d.action {
 	case brokenDrop, brokenLeave:
+		takeBrokenCards(e, turnID) // not resumed here: the cards stay as they are
 		if err := j.Delete(turnID); err != nil {
 			slog.Warn("turn break: delete failed", "turn", turnID, "error", err)
 		}
@@ -513,6 +517,7 @@ func superviseOne(e *Engine, turnID string) {
 			superviseLater(e, turnID, max(time.Until(d.autoAt), 0))
 			return
 		}
+		takeBrokenCards(e, turnID)
 		if err := j.Delete(turnID); err != nil {
 			slog.Warn("turn break: delete failed", "turn", turnID, "error", err)
 		}
@@ -588,16 +593,36 @@ func brokenResumeNotice(en TurnJournalEntry) string {
 	return brokenResumeNoticePrefix + turnBreakCause(en.Outcome) + "断了，接着做"
 }
 
+// brokenHandoffText words a hand-off for whoever reads it in the chat: why it stopped, what it
+// was doing, how far it got (#2897: one line with 「在做：（上一轮因出错断了）在做：…」 nested in it
+// read as noise). The caller adds the line saying who does what now.
+func brokenHandoffText(en TurnJournalEntry, d brokenDecision) string {
+	why := turnBreakCause(en.Outcome)
+	if d.why != "" {
+		why += "，" + d.why
+	}
+	return fmt.Sprintf(brokenHandoffHead+"，没有自动接着做。\n原因：%s。\n在做：%s\n做到：%s", why,
+		turnResumeMessageSummary(en.LastUserMessage), brokenProgressText(en))
+}
+
+// brokenPersonTodo: what the person who started it does now.
+func brokenPersonTodo(en TurnJournalEntry, d brokenDecision) string {
+	switch {
+	case !d.autoAt.IsZero():
+		return "不用管，到 " + d.autoAt.Local().Format("15:04") + " 会自动接着做；急的话交给别的成员。"
+	case brokenIsQuota(en.Outcome):
+		return "额度恢复后回一句「继续」，它会从停下的地方接着做；急的话交给别的成员。"
+	case !brokenWaitHelps(en.Outcome):
+		return "把登录、密钥或配置弄好后回一句「继续」，它会从停下的地方接着做；不做了就不用管。"
+	}
+	return "看一下上面的报错，处理好后回一句「继续」，它会接着做；不做了就不用管。"
+}
+
 // handBrokenTurn tells whoever started en that it broke and is not resumed
 // (now; at d.autoAt when set).
 func handBrokenTurn(e *Engine, en TurnJournalEntry, d brokenDecision) {
-	cause := turnBreakCause(en.Outcome)
 	summary := turnResumeMessageSummary(en.LastUserMessage)
-	auto := "需要人看。"
-	if !d.autoAt.IsZero() {
-		auto = "到 " + d.autoAt.Local().Format("15:04") + " 会自动接着做。"
-	}
-	body := fmt.Sprintf("上一轮因%s断了，%s，没有自动续做。在做：%s；做到：%s。%s", cause, d.why, summary, brokenProgressText(en), auto)
+	body := brokenHandoffText(en, d)
 	key := teamChatKey(en.SessionKey)
 	chat := key
 	if parent, ok := e.WorkspaceParent(key); ok {
@@ -617,17 +642,21 @@ func handBrokenTurn(e *Engine, en TurnJournalEntry, d brokenDecision) {
 		if target == nil {
 			target = teamLeadEngine(e)
 		}
-		text := fmt.Sprintf("（系统）%s 在做的活断了：%s 决定改派、等它恢复还是自己接。", e.DisplayName(), body)
+		todo := "决定改派、等它恢复还是自己接。"
+		if !d.autoAt.IsZero() {
+			todo = "到 " + d.autoAt.Local().Format("15:04") + " 会自动接着做；要更快就改派或自己接。"
+		}
+		text := fmt.Sprintf("（系统）%s %s\n要你做：%s", e.DisplayName(), body, todo)
 		if target != nil && target != e {
 			target.wakeWatchRole(chat, text, "断了："+summary)
 		} else {
-			notifyBroken(e, en, "⚠️ "+body)
+			notifyBroken(e, en, "⚠️ "+body+"\n要你做："+brokenPersonTodo(en, d))
 		}
 	default: // a person, a one-off timer, unknown: say it in the channel
-		notifyBroken(e, en, "⚠️ "+body)
+		notifyBroken(e, en, "⚠️ "+body+"\n要你做："+brokenPersonTodo(en, d))
 		if !e.isTeamLead() {
 			if lead := teamLeadEngine(e); lead != nil && lead != e {
-				lead.wakeWatchRole(chat, fmt.Sprintf("（系统）%s 在做的活断了：%s 看要不要改派或接手；不用就回复 NO_REPLY。", e.DisplayName(), body), "断了："+summary)
+				lead.wakeWatchRole(chat, fmt.Sprintf("（系统）%s %s\n要你做：看要不要改派或接手；不用就回复 NO_REPLY。", e.DisplayName(), body), "断了："+summary)
 			}
 		}
 	}
@@ -706,6 +735,9 @@ func reassignBrokenWork(e *Engine, key string) bool {
 	}
 	return false
 }
+
+// brokenHandoffHead starts the hand-off of a broken turn (after 「⚠️ 」 in the chat).
+const brokenHandoffHead = "这件活停了"
 
 // brokenResumeNoticePrefix starts the notice of a resumed broken turn.
 const brokenResumeNoticePrefix = "🔁 上一轮因"
