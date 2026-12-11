@@ -96,7 +96,7 @@ export function PermissionCard({ messageId, name, text, card, avatar, fallback, 
               {a.decision === 'allow' ? t('permAllowOnce') : a.decision === 'allow_all' ? t('permAllowSession') : a.decision === 'allow_channel' ? t('permAllowChannel') : a.label}
             </button>
           ))}
-          {error !== undefined && <div className={css.sendError} role="alert">{error}</div>}
+          {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
         </div>
       )}
     </div>

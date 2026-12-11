@@ -57,8 +57,9 @@ it('folds questions and permissions under one header', () => {
   expect(within(tray()).getByRole('button', { name: zh.permAllowOnce })).toBeTruthy()
   fireEvent.click(head)
   expect(head.getAttribute('aria-expanded')).toBe('false')
-  expect(within(tray()).queryByRole('button', { name: zh.permAllowOnce })).toBeNull()
-  expect(within(tray()).queryByRole('textbox')).toBeNull()
+  // The body stays mounted (folding must not lose drafts) but collapses away through the shared
+  // grid-rows transition; visibility:hidden in the same layer takes it out of the a11y tree.
+  expect(tray().querySelector('.bh-motion-collapse')?.getAttribute('data-state')).toBe('closed')
   fireEvent.click(head)
   expect(within(tray()).getByRole('button', { name: zh.permAllowOnce })).toBeTruthy()
 })

@@ -25,25 +25,25 @@ export interface AccountsCardProps {
 
 export function AccountsCard({ listAccounts, selectAccount, addAccount, roomId, tick, memberCount, t }: AccountsCardProps) {
   const [clis, setClis] = useState<readonly CliAccounts[]>([])
-  const [status, setStatus] = useState<Readonly<Record<string, string>>>({})
+  const [status, setStatus] = useState<Readonly<Record<string, { tone: 'success' | 'error'; text: string }>>>({})
   const [asking, setAsking] = useState<CliAccounts | undefined>(undefined)
   const load = useCallback(async () => {
     try { setClis(await listAccounts()) } catch { setClis([]) }
   }, [listAccounts])
   useEffect(() => { void load() }, [load, tick, memberCount])
-  const say = (cli: string, text: string) => { setStatus(s => ({ ...s, [cli]: text })) }
+  const say = (cli: string, tone: 'success' | 'error', text: string) => { setStatus(s => ({ ...s, [cli]: { tone, text } })) }
   const pick = async (c: CliAccounts, value: string) => {
     try {
       await selectAccount(c.cli, value || null)
-      say(c.cli, t('acctSwitched'))
+      say(c.cli, 'success', t('acctSwitched'))
     } catch (error) {
-      say(c.cli, t('acctSwitchFailed', { error: error instanceof Error ? error.message : String(error) }))
+      say(c.cli, 'error', t('acctSwitchFailed', { error: error instanceof Error ? error.message : String(error) }))
     }
     void load()
   }
   const add = async (c: CliAccounts) => {
     try { await addAccount(c.cli, roomId) } catch (error) {
-      say(c.cli, t('acctAddFailed', { error: error instanceof Error ? error.message : String(error) }))
+      say(c.cli, 'error', t('acctAddFailed', { error: error instanceof Error ? error.message : String(error) }))
     }
     void load()
   }
@@ -58,7 +58,8 @@ export function AccountsCard({ listAccounts, selectAccount, addAccount, roomId, 
       <div className={css.acctHead}>{t('acctTitle')}</div>
       {clis.map(c => {
         const id = 'acct-' + c.cli
-        const line = c.adding === true ? t('acctAddingHint') : status[c.cli] ?? ''
+        const feedback = status[c.cli]
+        const line = c.adding === true ? t('acctAddingHint') : feedback?.text ?? ''
         return (
           <div key={c.cli} className={css.account}>
             <div className={css.acctRow}>
@@ -68,8 +69,11 @@ export function AccountsCard({ listAccounts, selectAccount, addAccount, roomId, 
                 {c.accounts.map(a => <option key={a.id} value={a.id}>{a.email || a.id}</option>)}
               </select>
             </div>
-            <button type="button" className={css.acctAdd} disabled={c.adding === true} onClick={() => { setAsking(c) }}>{c.adding === true ? t('acctAdding') : t('acctAdd')}</button>
-            {line !== '' && <div className={css.acctStatus} role="status">{line}</div>}
+            <button type="button" className={css.acctAdd} disabled={c.adding === true} aria-busy={c.adding === true || undefined} onClick={() => { setAsking(c) }}>
+              {c.adding === true && <span className="bh-spinner" aria-hidden="true" />}
+              {c.adding === true ? t('acctAdding') : t('acctAdd')}
+            </button>
+            {line !== '' && <div className="bh-feedback" data-tone={c.adding === true ? 'pending' : feedback?.tone ?? 'pending'} role={feedback?.tone === 'error' ? 'alert' : 'status'}>{line}</div>}
           </div>
         )
       })}

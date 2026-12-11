@@ -18,7 +18,7 @@ import { useCollabUrl } from './collab-url.ts'
 import { boardGroupOf, boardTasks, isActiveTask, isLiveTask } from './task-board.ts'
 import { TaskBoard, TaskCard } from './TaskBoard.tsx'
 import { ProgressCard, channelProgress, loadProgressFolded, saveProgressFolded } from './ProgressCard.tsx'
-import { CHAT_RUN_STEPS, StepChips, StepList, chipsOf, compactBrief, progressNarrationsOf, stepKind, stepLine, type StepChip } from './StepChips.tsx'
+import { CHAT_RUN_STEPS, StepChips, StepList, chipsOf, compactBrief, progressNarrationsOf, shortenPaths, stepKind, stepLine, type StepChip } from './StepChips.tsx'
 import { hasExitMark, tidyNotice, withoutExitMark } from './notice-tidy.ts'
 import { CapabilityList } from './CapabilityList.tsx'
 import { SlashMenu } from './SlashMenu.tsx'
@@ -28,7 +28,7 @@ import { HighlightedMarkdown, renderQuoteMentions, splitMentions } from './menti
 import { MemberDialog } from './MemberDialog.tsx'
 import { listUploadedAvatars } from './avatar-upload.ts'
 import { ChannelSettingsDialog, type SettingsTab } from './ChannelSettingsDialog.tsx'
-import { FolderDialog, FolderTag } from './FolderControls.tsx'
+import { FolderDialog, FolderLine, FolderTag } from './FolderControls.tsx'
 import { AccountsCard } from './panels/AccountsCard.tsx'
 import { StatusBar } from './panels/StatusBar.tsx'
 import { DesktopMobileNav } from './DesktopRailShell.tsx'
@@ -45,6 +45,7 @@ import css from './ChannelsPage.module.css'
 import { copyText } from './clipboard.ts'
 import { useGuide } from './guide/useGuide.tsx'
 import { isDesktopEmbed, useScheme } from './scheme.ts'
+import { usePresence } from './interaction.ts'
 
 /** Injected share: the channel snapshot source and its actions. */
 export interface ChannelsInjected extends ChannelActions {
@@ -478,9 +479,9 @@ export function runFailures(messages: readonly ChannelMessage[]): Map<number, Ru
 export function failedStepLine(chip: StepChip, t: T): string {
   const { kind, input } = stepKind(chip, t)
   // a call given as JSON starts with a bare bracket: that line says nothing, so the kind stands alone
-  const first = stepLine(input)
+  const first = shortenPaths(stepLine(input))
   const call = /^[[{(]$/.test(first) ? '' : first
-  const error = (chip.output ?? '').split('\n').map(line => line.trim()).find(line => line !== '') ?? ''
+  const error = shortenPaths((chip.output ?? '').split('\n').map(line => line.trim()).find(line => line !== '') ?? '')
   return [call === '' ? kind : `${kind} ${call}`, error].filter(part => part !== '').join(' — ')
 }
 
@@ -1215,6 +1216,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const pendingCaret = useRef<number | undefined>(undefined)
   const [adding, setAdding] = useState(false)
   const [drawer, setDrawer] = useState<'rooms' | 'members' | undefined>(undefined)
+  const roomsDrawer = usePresence(drawer === 'rooms')
+  const membersDrawer = usePresence(drawer === 'members')
   const roomsRef = useRef<HTMLElement>(null)
   const membersRef = useRef<HTMLElement>(null)
   const chatRef = useRef<HTMLElement>(null)
@@ -1394,6 +1397,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   useEffect(() => { setToolsFor(undefined) }, [state.roomId])
   // 体检 #1: the 发私信 picker under the 私聊 heading.
   const [dmPicker, setDmPicker] = useState(false)
+  const dmPickerPresence = usePresence(dmPicker)
   const [cardViews, setCardViews] = useState<Record<number, CardView>>({})
   const viewAnchor = useRef<Array<{ el: HTMLElement; top: number }> | undefined>(undefined)
   // #156: the 本频道进展 card folds away and stays folded across reloads, per room.
@@ -1663,6 +1667,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
     const timer = setTimeout(() => { setDropLong(true) }, DROP_NOTICE_MS)
     return () => { clearTimeout(timer) }
   }, [dropped])
+  const membersFoldedNow = membersFolded && drawer !== 'members'
+  const membersContent = usePresence(!membersFoldedNow)
   if (state.phase !== 'ready' && !(dropped && wasReady.current && !dropLong)) {
     const notice = state.phase === 'locked'
       ? state.lockFree === true ? t('lockedFree')
@@ -1796,7 +1802,6 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
   const sideWidth = boardOpen ? Math.max(columnWidths.side, SIDE_MIN_WITH_BOARD) : columnWidths.side
   // Narrow enough that a member row is just the avatar (the board is out, so the column can shrink to a rail).
   const sideNarrow = !boardOpen && sideWidth < 150
-  const membersFoldedNow = membersFolded && drawer !== 'members'
   const agentMembers = visibleMembers.filter(m => m.kind !== 'human')
   const people = peopleOf(visibleMembers.filter(m => m.kind === 'human'), state.guests, state.me, t)
   const popoutMember = popout === undefined ? undefined : visibleMembers.find(m => m.id === popout.id) ?? people.find(m => m.id === popout.id) ?? popout.member
@@ -2137,8 +2142,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       data-dc-scheme={scheme}
       style={{ '--bh-rooms-w': `${columnWidths.rooms}px`, '--bh-side-w': `${sideWidth}px` } as CSSProperties}
     >
-      {drawer !== undefined && <button className={css.drawerBackdrop} aria-label={t('closeDrawer')} onClick={() => setDrawer(undefined)} />}
-      <nav ref={roomsRef} className={drawer === 'rooms' ? `${css.rooms} ${css.drawerOpen}` : css.rooms} aria-label={t('rooms')} role={drawer === 'rooms' ? 'dialog' : undefined} aria-modal={drawer === 'rooms' ? true : undefined} tabIndex={drawer === 'rooms' ? -1 : undefined}>
+      {(roomsDrawer.mounted || membersDrawer.mounted) && <button className={`${css.drawerBackdrop} bh-motion-overlay`} data-state={drawer === undefined ? 'closing' : 'open'} aria-label={t('closeDrawer')} onClick={() => setDrawer(undefined)} />}
+      <nav ref={roomsRef} className={roomsDrawer.mounted ? `${css.rooms} ${css.drawerOpen} bh-motion-drawer-left` : css.rooms} data-state={roomsDrawer.mounted ? roomsDrawer.state : undefined} aria-label={t('rooms')} role={drawer === 'rooms' ? 'dialog' : undefined} aria-modal={drawer === 'rooms' ? true : undefined} tabIndex={drawer === 'rooms' ? -1 : undefined}>
         <div className={css.roomsScroll}>
           <div className={css.brandRow}>
             <span className={css.brandWordmark}>bothouse<b>.</b></span>
@@ -2199,7 +2204,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               </div>
             </div>
           )}
-          {roomError !== undefined && <div className={css.sendError} role="alert">{roomError}</div>}
+          {roomError !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{roomError}</div>}
           {filteredChats.map((r) => {
             const fresh = r.id === state.roomId ? 0 : state.unread?.[String(r.id)] ?? 0
             return (
@@ -2267,8 +2272,8 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             <h3 className={css.groupTitle}>{t('dmGroup')}</h3>
             {startDm !== undefined && <button type="button" className={css.iconButton} title={t('dmNew')} aria-label={t('dmNew')} aria-expanded={dmPicker} onClick={() => { setDmPicker(!dmPicker) }}>+</button>}
           </div>
-          {dmPicker && startDm !== undefined && (
-            <div className={css.dmPicker} role="menu" aria-label={t('dmPickTitle')}>
+          {dmPickerPresence.mounted && startDm !== undefined && (
+            <div className={`${css.dmPicker} bh-motion-popover bh-motion-popover-down`} data-state={dmPickerPresence.state} role="menu" aria-label={t('dmPickTitle')}>
               {state.members.filter(m => m.kind !== 'human').length === 0
                 ? <div className={css.dmPickNone}>{t('dmPickNone')}</div>
                 : state.members.filter(m => m.kind !== 'human').map(m => (
@@ -2355,7 +2360,9 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
             </span>
           )}
           {!state.guest && dmWith === undefined && folders !== undefined && folders.id === folderChat && (
-            <FolderTag folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
+            folderRoom?.kind === 'workspace'
+              ? <FolderLine folders={folders.data} channel={folderChatRoom?.name ?? ''} t={t} />
+              : <FolderTag folders={folders.data} t={t} onOpen={() => { setFolderDialog({ id: folders.id, asking: false }) }} />
           )}
           {dmWith === undefined && (
             <button type="button" className={css.taskBoardTrigger} data-active={activeTaskCount > 0 || undefined} aria-label={t('taskBoardOpen')} aria-expanded={boardOpen} onClick={() => { toggleBoard(!boardOpen) }}>
@@ -2457,7 +2464,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               ])}
         </div>
         {pendingWithdraw !== undefined && (
-          <div className={css.undoToast} role="status">
+          <div className={`${css.undoToast} bh-motion-popover bh-motion-popover-up`} role="status">
             <span>{t('withdrawToast')}</span>
             <button type="button" className={css.undoButton} onClick={undoWithdraw}>{t('withdrawUndo')}</button>
             <span className={css.undoBar} style={{ animationDuration: `${WITHDRAW_UNDO_MS}ms` }} aria-hidden="true" />
@@ -2492,10 +2499,10 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
         <div className={css.composer} ref={composerRef}>
           {helpOpen && <CapabilityList key={state.roomId} t={t} onClose={() => { setHelpOpen(false) }} />}
           {slashOpen && <SlashMenu commands={slashCommands} selected={slashSelected} target={commandTarget?.name} leadName={dmWith === undefined && commandTarget === undefined ? lead?.name : undefined} dmName={dmWith === undefined ? undefined : dmPeer?.name ?? room?.name} disabled={c => commandTarget === undefined && needsTarget(c)} grouped={slash === ''} t={t} onPick={runSlash} onHover={setSlashHighlight} />}
-          {sendError !== undefined && <div className={css.sendError} role="alert">{sendError}</div>}
-          {ownNotice !== undefined && <div className={css.sendError} role="status">{ownNotice}</div>}
+          {sendError !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{sendError}</div>}
+          {ownNotice !== undefined && <div className="bh-feedback" role="status">{ownNotice}</div>}
           {popupOpen && (
-            <div className={css.mentionPopup}>
+            <div className={`${css.mentionPopup} bh-motion-popover bh-motion-popover-up`}>
               <div className={css.mentionTitle}>
                 {mention.query === '' ? t('mentionTitle') : t('mentionTitleQuery', { query: mention.query })}
               </div>
@@ -2635,7 +2642,7 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
       {sideShown && <ColumnResizer column="side" gridColumn={roomsHidden ? 2 : 3} edge="start" width={sideWidth} floor={boardOpen ? SIDE_MIN_WITH_BOARD : undefined} label={t('resizeSide')} onWidth={(w, done) => { resizeColumn('side', w, done, boardOpen ? SIDE_MIN_WITH_BOARD : undefined) }} />}
       {/* User 12-11 (「成员栏能不能跟任务版放在一起」): one right column, the task board on top (TaskBoard renders
           into the dock) and the members compressed under it, split by a bar that drags. */}
-      <aside ref={membersRef} className={drawer === 'members' ? `${css.members} ${css.drawerOpen}` : css.members} role={drawer === 'members' ? 'dialog' : undefined} aria-modal={drawer === 'members' ? true : undefined} aria-label={t('activityPanel')} tabIndex={drawer === 'members' ? -1 : undefined} data-side-narrow={sideNarrow && drawer !== 'members' ? '' : undefined}>
+      <aside ref={membersRef} className={membersDrawer.mounted ? `${css.members} ${css.drawerOpen} bh-motion-drawer-right` : css.members} data-state={membersDrawer.mounted ? membersDrawer.state : undefined} role={drawer === 'members' ? 'dialog' : undefined} aria-modal={drawer === 'members' ? true : undefined} aria-label={t('activityPanel')} tabIndex={drawer === 'members' ? -1 : undefined} data-side-narrow={sideNarrow && drawer !== 'members' ? '' : undefined}>
         {boardOpen && <TaskBoard tasks={roomTasks} rooms={state.rooms} members={state.members} roomId={state.roomId} t={t} onClose={() => { if (drawer === 'members') setDrawer(undefined); else setBoardWanted(false) }} />}
         {boardOpen && membersAreaShown && !membersFoldedNow && <SplitResizer share={membersSplit} label={t('resizeSplit')} onShare={(share, done) => { setMembersSplit(share); if (done) saveStored(MEMBERS_SPLIT_KEY, String(share)) }} />}
         {membersAreaShown && (
@@ -2669,14 +2676,14 @@ export function ChannelsPage({ useChannels, selectRoom, send, uploadAttachment, 
               </button>
               )}
             </div>
-            {!membersFoldedNow && (
-              <div className={css.membersScroll}>
+            {membersContent.mounted && (
+              <div className={`${css.membersScroll} bh-motion-popover bh-motion-popover-down`} data-state={membersContent.state}>
                 {!state.guest && drawer === 'members' && (
                   <button ref={settingsButtonRef} type="button" className={`${css.addMemberButton} ${css.settingsButton}`} disabled={room === undefined} onClick={() => { settingsReturnRef.current = membersToggleRef.current; setDrawer(undefined); setSettingsTab('basic'); setSettingsOpen(true) }}>
                     {t('channelSettings')}
                   </button>
                 )}
-                {memberError !== undefined && <div className={css.sendError} role="alert">{memberError}</div>}
+                {memberError !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{memberError}</div>}
                 <MemberGroup title={t('agents', { count: String(agentMembers.length) })} members={agentMembers} busy={busy} leadId={leadId} openId={popout?.source.startsWith('list-') === true ? popout.id : undefined} onPick={pickFromList} onOpen={(m, anchor) => { togglePopout(m.id, anchor, 'side', `list-${m.id}`, m) }} t={t} />
                 <MemberGroup title={t('humans', { count: String(people.length) })} members={people} busy={busy} leadId={leadId} openId={popout?.source.startsWith('list-') === true ? popout.id : undefined} onPick={pickFromList} onOpen={(m, anchor) => { togglePopout(m.id, anchor, 'side', `list-${m.id}`, m) }} t={t} />
                 {!desktopEmbed && !state.guest && listAccounts !== undefined && selectAccount !== undefined && addAccount !== undefined && (

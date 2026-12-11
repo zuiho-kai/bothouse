@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ComponentProps } from 'react'
-import { FolderDialog, FolderTag, folderName } from '../src/client/FolderControls.tsx'
+import { FolderDialog, FolderLine, FolderTag, folderName } from '../src/client/FolderControls.tsx'
 import { ServiceError, type RoomFolders } from '../src/client/channel-source.ts'
 import { zh } from '../src/client/locales.ts'
 
@@ -42,6 +42,16 @@ describe('folder tag', () => {
   it('says 选择文件夹 when no folder is chosen', () => {
     render(<FolderTag folders={unset} t={t} onOpen={() => {}} />)
     expect(screen.getByRole('button', { name: /选择文件夹/ })).toBeTruthy()
+  })
+
+  it('in a workspace is plain text: the folder name, path and channel on hover, nothing for an unset folder', () => {
+    const { container, rerender } = render(<FolderLine folders={bound} channel="general" t={t} />)
+    expect(screen.queryByRole('button')).toBeNull()
+    expect(container.textContent).toBe('proj')
+    expect(container.firstElementChild?.getAttribute('title')).toContain(bound.workspace_path)
+    expect(container.firstElementChild?.getAttribute('title')).toContain('#general')
+    rerender(<FolderLine folders={unset} channel="general" t={t} />)
+    expect(container.textContent).toBe('')
   })
 
   it('takes the last part of a path', () => {

@@ -70,5 +70,5 @@ func printChannelUsage() {
   create  create text channel <name> in the same category as this chat channel (a workspace
           session uses its chat channel), placed above the category's 「工作区n」 channels.
           Use this when the user asks for a new channel; do not call the Discord API yourself.
-          Workspaces are made with "bothouse workspace new". Discord only.`)
+          Ordinary channel creation is Discord only. Use "bothouse workspace new" for workspaces.`)
 }

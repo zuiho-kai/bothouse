@@ -219,7 +219,12 @@ class FailCount:
 def _record_blocker(run, count):
     """失败过半：记一条卡点（只记一次），返回记的那句话；没记返回空。"""
     marker = run / "failing"
-    if marker.exists() or not count.blocked():
+    if not count.blocked():
+        return ""
+    try:  # 看门和结束叫醒是两个进程，会同时走到这里：谁建成标记谁记
+        with marker.open("x") as output:
+            output.write(count.text() + "\n")
+    except FileExistsError:
         return ""
     sample = ""
     try:
@@ -231,7 +236,6 @@ def _record_blocker(run, count):
         pass
     text = (f"后台命令 {run.name} 拦路：{count.text()}，最近一条「{sample}」。"
             f"交回时写清为什么失败（原因或「没核」），不能只换参数绕开")
-    marker.write_text(count.text() + "\n")
     with (run / "log").open("a") as log:
         log.write(f"[bgrun] 失败行过半（{count.text()}），已记卡点并叫醒发起的会话\n")
     if os.environ.get("BGRUN_NO_WAKE") != "1":

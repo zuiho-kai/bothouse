@@ -23,9 +23,6 @@
   cursor: pointer;
 }
 
-.tag:hover {
-  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
-}
 
 .tag[data-unset] .tagName {
   color: var(--dsw-alias-label-secondary, inherit);
@@ -39,6 +36,30 @@
 
 .tagMore {
   color: var(--dsw-alias-label-secondary, inherit);
+}
+
+/* #2855: in a workspace the folder is plain secondary text, not a control. */
+.line {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 200px;
+  color: var(--dsw-alias-label-secondary, rgb(127 127 127));
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.line .icon {
+  width: 14px;
+  height: 14px;
+}
+
+.lineName {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The access level: after a hairline inside the tag, and beside each member in the dialog. */
@@ -111,7 +132,6 @@
 
 .itemEmpty:hover:not(:disabled) {
   border-color: var(--dsw-alias-state-business-primary, currentColor);
-  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
 }
 
 .itemEmpty:hover:not(:disabled) .icon,
@@ -172,7 +192,6 @@
 }
 
 .textButton:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
   color: var(--dsw-alias-label-primary, inherit);
 }
 
@@ -213,9 +232,6 @@
   cursor: pointer;
 }
 
-.list button:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
-}
 
 .browserHead {
   display: flex;

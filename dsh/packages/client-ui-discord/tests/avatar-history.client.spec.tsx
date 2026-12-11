@@ -34,3 +34,12 @@ it('reads the owner list from the collab api and drops unsafe values', async () 
   expect(await listUploadedAvatars()).toEqual(['upload:u-1.png'])
   expect(fetch).toHaveBeenCalledWith('collab/api/avatars/uploads')
 })
+
+it('offers the member\'s own upload once, checked, when the list also has it', async () => {
+  const listed = vi.fn(async () => ['upload:u-aaaaaaaaaaaaaaaaaaaa.png'])
+  const { container } = renderCard({ ...member, avatar: 'upload:u-aaaaaaaaaaaaaaaaaaaa.png' }, { listUploadedAvatars: listed })
+  openPicker(container)
+  await waitFor(() => expect(listed).toHaveBeenCalledOnce())
+  expect(uploadOptions()).toHaveLength(1)
+  expect(uploadOptions()[0]!.getAttribute('aria-checked')).toBe('true')
+})

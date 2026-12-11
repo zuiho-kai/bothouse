@@ -7,9 +7,10 @@ import { useAuthStore } from '@/store/auth';
 import { useThemeStore, NEXT_THEME } from '@/store/theme';
 import { THEME_ICONS } from '@/components/Theme/themeIcons';
 import { api } from '@/api/client';
+import { Button, Input } from '@/components/ui';
 import { getStatus, getVersion } from '@/api/status';
 import { initialServerUrl } from '@/lib/serverUrl';
-import { sameSitePath } from '@/lib/nextPath';
+import { sameSitePath, dshHandoffUrl } from '@/lib/nextPath';
 
 const languages = [
   { code: 'en', label: 'EN' },
@@ -75,7 +76,9 @@ export default function Login() {
       await getStatus();
       loginStore(token.trim(), serverUrl.trim());
       // Same target the /login route picks for a token link: `next` when it is a same-site path.
-      navigate(sameSitePath(searchParams.get('next')));
+      const handoff = dshHandoffUrl(searchParams.get('next'), token.trim());
+      if (handoff) window.location.assign(handoff);
+      else navigate(sameSitePath(searchParams.get('next')));
     } catch {
       setError(t('login.invalidToken'));
       api.setToken('');
@@ -125,51 +128,34 @@ export default function Login() {
           <p className="text-sm text-center text-gray-500 dark:text-gray-400 mb-8">{t('login.subtitle')}</p>
 
           {error && (
-            <div className="flex items-center gap-2 text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 rounded-lg px-4 py-3 mb-4">
-              <AlertCircle size={16} />
+            <div className="bh-feedback mb-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-3 dark:border-red-800/50 dark:bg-red-900/20" data-tone="error" role="alert">
+              <AlertCircle size={16} className="flex-none" aria-hidden />
               {error}
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">{t('login.token')}</label>
-              <input
-                type="password"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="mgmt-secret-xxx"
-                className="w-full px-4 py-2.5 text-sm rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800/50 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-colors placeholder:text-gray-400"
-                autoFocus
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
-                {t('login.serverUrl')} <span className="text-gray-400 font-normal">({t('common.optional')})</span>
-              </label>
-              <input
-                type="text"
-                value={serverUrl}
-                onChange={(e) => setServerUrl(e.target.value)}
-                placeholder={window.location.origin}
-                className="w-full px-4 py-2.5 text-sm rounded-xl border border-gray-300 dark:border-gray-700 bg-white dark:bg-gray-800/50 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-accent/50 focus:border-accent transition-colors placeholder:text-gray-400"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading || !token.trim()}
-              className="w-full py-2.5 rounded-xl bg-accent text-white dark:text-black yellow:text-gray-900 font-semibold text-sm hover:bg-accent-dim transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-            >
-              {loading ? (
-                <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24">
-                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none"/>
-                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
-                </svg>
-              ) : (
-                <Zap size={16} />
-              )}
+            <Input
+              label={t('login.token')}
+              type="password"
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              placeholder="mgmt-secret-xxx"
+              disabled={loading}
+              autoFocus
+            />
+            <Input
+              label={<>{t('login.serverUrl')} <span className="font-normal text-ink-mute">({t('common.optional')})</span></>}
+              type="text"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+              placeholder={window.location.origin}
+              disabled={loading}
+            />
+            <Button type="submit" size="lg" loading={loading} disabled={!token.trim()} className="w-full">
+              {!loading && <Zap size={16} />}
               {t('login.connect')}
-            </button>
+            </Button>
           </form>
           {version && (
             <p className="mt-6 text-xs text-center text-gray-400 dark:text-gray-500" data-testid="login-version">

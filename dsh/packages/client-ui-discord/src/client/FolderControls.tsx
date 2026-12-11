@@ -103,6 +103,19 @@ export function FolderTag({ folders, t, onOpen }: { folders: RoomFolders; t: T; 
   </button>
 }
 
+/**
+ * #2855: the same folder in a workspace, as plain text. A workspace works in its chat channel's folder and cannot
+ * change it, so there is nothing to click; the path and the channel it follows are in the hover text. A channel
+ * with no folder shows nothing here.
+ */
+export function FolderLine({ folders, channel, t }: { folders: RoomFolders; channel: string; t: T }) {
+  if (!folders.folder_set) return null
+  return <span className={css.line} title={t('folderLineTitle', { path: [folders.workspace_path, ...folders.extra_paths].join('\n'), channel })}>
+    <FolderIcon />
+    <span className={css.lineName}>{folderName(folders.workspace_path)}</span>
+  </span>
+}
+
 /** One folder: its name over its path, and what can be done with it on the right. */
 function FolderRow({ path, children }: { path: string; children: React.ReactNode }) {
   return <div className={css.item}>
@@ -191,8 +204,8 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
   const access = folders.access
   const title = t(asking ? 'folderAskTitle' : 'folderDialogTitle')
   const listing = browsing?.listing
-  return <div className={base.dialogBackdrop} onClick={() => { if (!busy) onClose() }}>
-    <section ref={dialogRef} tabIndex={-1} className={`${base.dialog} ${css.dialog}`} role="dialog" aria-modal="true" aria-label={title} onClick={event => { event.stopPropagation() }}>
+  return <div className={`${base.dialogBackdrop} bh-motion-overlay`} onClick={() => { if (!busy) onClose() }}>
+    <section ref={dialogRef} tabIndex={-1} className={`${base.dialog} ${css.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={title} onClick={event => { event.stopPropagation() }}>
       <h2 className={base.dialogTitle}>{title}</h2>
       {listing !== undefined
         ? <div className={css.group}>
@@ -257,7 +270,7 @@ export function FolderDialog({ roomId, folders, asking = false, actions, t, onCl
           </div>}
         </>}
       {notice !== undefined && <div className={css.hint} role="status">{notice}</div>}
-      {error !== undefined && <div className={base.sendError} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
       <div className={base.dialogActions}>
         {listing !== undefined
           ? <>

@@ -50,7 +50,8 @@ function Rows({ cards, more, data, ui, on, t }: RowsProps) {
 function Rescan({ data, onCheck, t }: { readonly data: GuideData; readonly onCheck: () => void; readonly t: T }) {
   const fresh = !data.checking && data.checkedAt > 0 && Date.now() - data.checkedAt < 2000
   return (
-    <button type="button" className={css.secondary} disabled={data.checking} onClick={onCheck}>
+    <button type="button" className={pageCss.secondaryButton} disabled={data.checking} aria-busy={data.checking || undefined} onClick={onCheck}>
+      {data.checking && <span className="bh-spinner" aria-hidden="true" />}
       {data.checking ? t('guideWaitChecking') : fresh ? t('guideChecked') : t('guideRescan')}
     </button>
   )
@@ -165,7 +166,7 @@ function PrimaryBody({ primary, t }: { readonly primary: PrimaryStep; readonly t
       </div>
       {error !== '' && <p className={css.stepDesc} role="alert">{error}</p>}
       <div className={css.stepActions}>
-        <button type="button" className={css.primary} disabled={onPick === undefined || busy !== '' || selected === null}
+        <button type="button" className={pageCss.primaryButton} disabled={onPick === undefined || busy !== '' || selected === null}
           onClick={() => { if (selected !== null) onPick?.(selected) }}>
           {busy !== '' ? t('guidePrimarySaving') : t('guidePrimaryConfirm')}
         </button>
@@ -226,7 +227,7 @@ export function GuideCard({ steps, current, ai, primary, gate, firstText, folded
         <p className={css.stepDesc}>{firstText !== undefined ? t('guideFirstHint', { text: firstText }) : t('guideFirstNone')}</p>
         {firstText !== undefined && (
           <div className={css.stepActions}>
-            <button type="button" className={css.primary} onClick={() => { onFill(firstText) }}>{t('guideFirstFill')}</button>
+            <button type="button" className={pageCss.primaryButton} onClick={() => { onFill(firstText) }}>{t('guideFirstFill')}</button>
           </div>
         )}
       </>
@@ -293,8 +294,8 @@ interface DialogProps extends RowsProps {
 export function InstallDialog({ heartbeat, onCheck, onCustom, onClose, ...rows }: DialogProps) {
   const { data, t } = rows
   return (
-    <div className={pageCss.dialogBackdrop} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section className={`${pageCss.dialog} ${css.installDialog}`} role="dialog" aria-modal="true" aria-label={t('guideInstallTitle')} data-install-dialog="">
+    <div className={`${pageCss.dialogBackdrop} bh-motion-overlay`} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className={`${pageCss.dialog} ${css.installDialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t('guideInstallTitle')} data-install-dialog="">
         <header className={css.dialogHead}>
           <h2 className={pageCss.dialogTitle}>{t('guideInstallTitle')}</h2>
           <button type="button" className={css.close} title={t('guideInstallClose')} aria-label={t('guideInstallClose')} onClick={onClose}>×</button>
