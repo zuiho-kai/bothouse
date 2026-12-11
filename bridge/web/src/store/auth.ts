@@ -4,40 +4,36 @@ import { proxySignsRequests } from '@/lib/basePath';
 
 interface AuthState {
   token: string;
-  serverUrl: string;
   isAuthenticated: boolean;
-  login: (token: string, serverUrl?: string) => void;
+  login: (token: string) => void;
   logout: () => void;
   init: () => void;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
   token: '',
-  serverUrl: '',
   isAuthenticated: false,
-  login: (token: string, serverUrl?: string) => {
+  login: (token: string) => {
     api.setToken(token);
     localStorage.setItem('cc_token', token);
-    if (serverUrl) localStorage.setItem('cc_server_url', serverUrl);
-    set({ token, serverUrl: serverUrl || '', isAuthenticated: true });
+    set({ token, isAuthenticated: true });
   },
   logout: () => {
     api.setToken('');
     localStorage.removeItem('cc_token');
     localStorage.removeItem('cc_server_url');
-    set({ token: '', serverUrl: '', isAuthenticated: false });
+    set({ token: '', isAuthenticated: false });
   },
   init: () => {
     // Behind a signing proxy the page holds no token; the proxy adds it server-side.
     if (proxySignsRequests()) {
-      set({ token: '', serverUrl: '', isAuthenticated: true });
+      set({ token: '', isAuthenticated: true });
       return;
     }
     const token = localStorage.getItem('cc_token') || '';
-    const serverUrl = localStorage.getItem('cc_server_url') || '';
     if (token) {
       api.setToken(token);
-      set({ token, serverUrl, isAuthenticated: true });
+      set({ token, isAuthenticated: true });
     }
   },
 }));

@@ -39,7 +39,7 @@ const roots: ReturnType<typeof createRoot>[] = [];
 
 beforeEach(() => {
   localStorage.clear();
-  useAuthStore.setState({ token: '', serverUrl: '', isAuthenticated: false });
+  useAuthStore.setState({ token: '', isAuthenticated: false });
 });
 afterEach(() => {
   act(() => roots.splice(0).forEach((root) => root.unmount()));
