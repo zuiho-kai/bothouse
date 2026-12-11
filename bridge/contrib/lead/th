@@ -539,10 +539,10 @@ def hand_over(it, chat, to, model, path, text, again=""):
     bad = _model.apply(key, want, effort, project, behind_turn=True)
     if bad:
         die(f"模型 {want} 没切成：{bad}", EXIT_CONFIG)
-    wake(project, key, str(it.get("what") or ""), nid, path, text, again, tier_note(it, boss, project, key))
+    wake(project, key, str(it.get("what") or ""), nid, path, text, again, tier_note(it, boss, project, key, want, effort))
 
 
-def tier_note(it, by, who, key):
+def tier_note(it, by, who, key, want=None, effort=None):
     """这件活是长程目标的一步、接的人（派活的或执行的）第一次上这条目标时，回一行前任和现任的模型、思考档、
     执行人对照（_tier.py）：写进接手人首轮和任务板目标条目，不一样就在这里提示派活人。别的情况回空串；出错不拦派活。"""
     try:
@@ -550,8 +550,17 @@ def tier_note(it, by, who, key):
         g = next((x for x in board.open_goals() if x["id"] == gid), None) if gid else board.goal_of_step(it["id"])
         if not g:
             return ""
+        def snap(project, session):
+            # 这件活指定了模型（--model、--tier 或活上记着的）：排给工作区的那次切换不在 model list 里，照指定的写
+            s = _tier.snapshot(project, session)
+            if want and (project, session) == (who, key):
+                s["model"] = want
+                if effort:
+                    s["effort"], s["why"] = effort, ""
+            return s
+
         text, diff = _tier.on_handover(g, it["id"], by, who, key, board.item_by_id, board.goal_tier,
-                                       _team.name_of, _team.project_of)
+                                       _team.name_of, _team.project_of, snap=snap)
         if diff:
             print(f"th: 换人接手，和前任不一样的：{'、'.join(diff)}。没改任何设置，要对齐你来定或找主角色。\n    {text}")
         return text

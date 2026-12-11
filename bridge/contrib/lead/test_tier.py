@@ -53,6 +53,43 @@ class TierLineTest(unittest.TestCase):
         self.assertIn("当时没记，按现在的设置", text)
         self.assertIn("桥不自动改设置", text)
 
+    def test_effort_counts_only_when_both_sides_report_it(self):
+        a = {"by": "a", "who": "w", "model": "m", "effort": "low"}
+        self.assertEqual(_tier.differs(a, dict(a, effort="high")), ["思考档"])
+        self.assertEqual(_tier.differs(a, dict(a, effort="")), [])
+        self.assertTrue(_tier.line(7, a, dict(a, effort=""), lambda p: p).endswith("｜模型、执行人一样，思考档比不了（有一边拿不到）"))
+
+    def test_old_step_dispatched_model_wins_over_session_now(self):
+        # #2496 真实形状：彩虹猫的上一步 #2772 是 th give --model gemini-4-neon-xhigh 派的，工作区放回后会话换回了别的模型
+        steps = {1: {"dispatcher": "c", "who": "工作区8彩虹猫", "ws_was": "ws:8", "model": "gemini-4-neon-xhigh"},
+                 2: {"dispatcher": "l", "who": "工作区8龙娘", "ws_was": "ws:8"}}
+        snaps = {"c": {"agent": "antigravity", "model": "claude-sonnet-5-5-medium", "effort": "", "why": "写在模型名里"},
+                 "l": {"agent": "codex", "model": "gpt-6.2-astra", "effort": "high", "why": ""}}
+        text, diff, saved = self.run_handover({"id": 7, "goal_steps": [1]}, 2, "l", "l", steps,
+                                              snaps)
+        self.assertIn("模型 gemini-4-neon-xhigh（派活指定），思考档 拿不到（写在模型名里），CLI antigravity｜", text)
+        self.assertNotIn("claude-sonnet", text)
+        self.assertNotIn("当时没记", text)
+
+    def test_current_step_dispatched_model_is_recorded(self):
+        steps = {2: {"model": "gpt-6.2-sol", "effort": "xhigh"}}
+        goal = {"id": 7, "goal_steps": [1], "goal_tiers": [{"sid": 1, "by": "a", "who": "a", "model": "m", "effort": "high"}]}
+        _, _, saved = self.run_handover(goal, 2, "b", "b", steps, {"b": {"agent": "codex", "model": "gpt-6.2-astra", "effort": "high", "why": ""}})
+        self.assertEqual((saved[0][0]["model"], saved[0][0]["effort"]), ("gpt-6.2-sol", "xhigh"))
+
+    def test_snapshot_keeps_channel_model_not_task_tier(self):
+        # 频道单配 gemini、角色干活档是 claude-sonnet：桥报的 model 就是这一会话实际起的模型，不再换成干活档
+        st = {"agent": "antigravity", "model": "gemini-4-hydrogen-xhigh", "effort_in_model": True,
+              "auto_chat": "claude-sonnet-5-5-medium", "auto_task": "claude-sonnet-5-5-medium"}
+        orig = _tier._bridge.run
+        _tier._bridge.run = lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps(st), "")
+        try:
+            got = _tier.snapshot("caihongmao", "discord:ws5")
+        finally:
+            _tier._bridge.run = orig
+        self.assertEqual(got["model"], "gemini-4-hydrogen-xhigh")
+        self.assertEqual(got["why"], "写在模型名里")
+
 
 class ThGoalHandoverTest(unittest.TestCase):
     def setUp(self):
@@ -65,7 +102,8 @@ class ThGoalHandoverTest(unittest.TestCase):
                         f"open({str(self.calls)!r},'a').write(json.dumps({{'argv':a}})+'\\n')\n"
                         f"st={STATUS!r}\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
-                        "elif a[:2]==['model','list']: print(json.dumps(dict(st[a[a.index('--project')+1]], models=[])))\n"
+                        "elif a[:2]==['model','list']: print(json.dumps(dict(st[a[a.index('--project')+1]], models=[{'Name':'gemini-flash'}])))\n"
+                        "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
                         "else: print('ok')\n")
         fake.chmod(0o755)
         self.env = {"PATH": f"{root / 'bin'}:/usr/bin:/bin", "HOME": str(root), "GATE_SETUP_DIR": str(root / "setup"),
@@ -101,7 +139,8 @@ class ThGoalHandoverTest(unittest.TestCase):
         line = self.goal()["tier_line"]
         self.assertIn(line, prompt)
         self.assertIn(line, r.stdout)
-        self.assertIn("和前任不一样的：模型、思考档、执行人", r.stdout)
+        self.assertIn("和前任不一样的：模型、执行人。", r.stdout)
+        self.assertIn("不一样：模型、执行人；思考档比不了（有一边拿不到）。", line)
         self.assertIn("前任：agy-proj派、agy-proj做，模型 gemini-hydrogen-xhigh，思考档 拿不到（写在模型名里），CLI antigravity", line)
         self.assertIn("现任：codex-proj派、codex-proj做，模型 gpt-sol，思考档 medium，CLI codex", line)
         self.assertTrue(prompt.startswith("你是工作区频道里的主角色，从主频道接手一整块大活：换个调度器试试（任务板 #"))
@@ -114,8 +153,13 @@ class ThGoalHandoverTest(unittest.TestCase):
         self.assertIn("前任：codex-proj派、codex-proj做，模型 gpt-sol，思考档 medium，CLI codex｜", line)
         self.assertIn("思考档 拿不到（没单独设，跟 CLI 自己的默认），CLI claudecode", line)
         self.assertIn(line, prompt)
+        p = self.root / "指定模型.md"
+        p.write_text(TASK, encoding="utf-8")
+        r = self.th("agy-proj", "give", "--goal", str(gid), "--model", "gemini-flash", "--notes", str(p), "收尾对比两版")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.goal()["goal_tiers"][-1]["model"], "gemini-flash")  # 这件活指定的模型，不是角色默认的
         sets = [c for c in (json.loads(l) for l in self.calls.read_text(encoding="utf-8").splitlines()) if c["argv"][:2] == ["model", "set"]]
-        self.assertEqual(sets, [])  # 只写对照，不改任何设置
+        self.assertEqual(len(sets), 1)  # 只有 --model 那一次是派活人自己要切的；对照本身不改任何设置
 
 
 if __name__ == "__main__":
