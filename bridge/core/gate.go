@@ -541,6 +541,9 @@ func (e *Engine) applyGate(p Platform, msg *Message, session *Session, interacti
 		h.msg.Files = append(h.msg.Files, msg.Files...)
 		h.msg.Mentioned = h.msg.Mentioned || msg.Mentioned
 		h.msg.AddressedOther = h.msg.AddressedOther || msg.AddressedOther
+		if msg.Folder != nil {
+			h.msg.Folder = msg.Folder // the latest statement of the channel's folder
+		}
 		h.msg.SeenUpToID = msg.MessageID
 		if h.silence && !g.silenceApplies(msg, busy) {
 			// An @, an attachment or a command joined the silent burst: answer it on the normal
@@ -823,14 +826,21 @@ func bufferedText(msg *Message) string {
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions+"\n", "")
 	text = strings.ReplaceAll(text, nativeQuotedReplyInstructions, "")
 	text = strings.TrimSpace(text)
-	if ambient := strings.TrimSpace(msg.AmbientChat); ambient != "" {
-		if strings.HasPrefix(text, ambient) {
-			text = strings.TrimSpace(strings.TrimPrefix(text, ambient))
-		} else if i := strings.Index(text, ambient); i >= 0 {
-			// An older path could put another block (e.g. a quote) before the ambient chat;
-			// strip it there too so the buffer never keeps a stale copy of the group.
-			text = strings.TrimSpace(text[:i] + text[i+len(ambient):])
-		}
+	return stripAmbientChat(text, msg.AmbientChat)
+}
+
+func stripAmbientChat(text, ambient string) string {
+	ambient = strings.TrimSpace(ambient)
+	if ambient == "" {
+		return text
+	}
+	if strings.HasPrefix(text, ambient) {
+		return strings.TrimSpace(strings.TrimPrefix(text, ambient))
+	}
+	if i := strings.Index(text, ambient); i >= 0 {
+		// An older path could put another block (e.g. a quote) before the ambient chat;
+		// strip it there too so callers never keep a duplicate or stale copy.
+		return strings.TrimSpace(text[:i] + text[i+len(ambient):])
 	}
 	return text
 }

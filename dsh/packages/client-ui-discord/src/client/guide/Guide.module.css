@@ -65,6 +65,24 @@
 
 .close:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 
+.fold {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-tertiary);
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.fold:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+
 .welcome {
   margin: 14px 0 4px;
   font-size: 16px;
@@ -193,7 +211,7 @@ button.rowMain:hover .rowTitle, a.rowMain:hover .rowTitle { color: var(--dsw-ali
 }
 
 .primary:disabled, .secondary:disabled { cursor: default; opacity: 0.6; }
-.primary:focus-visible, .secondary:focus-visible, .close:focus-visible, .linkButton:focus-visible, .rowMain:focus-visible, .footLine:focus-visible {
+.primary:focus-visible, .secondary:focus-visible, .close:focus-visible, .fold:focus-visible, .linkButton:focus-visible, .rowMain:focus-visible, .footLine:focus-visible {
   outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color);
   outline-offset: 1px;
 }

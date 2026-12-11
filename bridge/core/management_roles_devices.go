@@ -400,15 +400,6 @@ func (m *ManagementServer) handleRoleRoutes(w http.ResponseWriter, r *http.Reque
 
 		e.SetPaused(req.Paused)
 
-		// Also update heartbeat scheduler if configured
-		if m.heartbeatScheduler != nil {
-			if req.Paused {
-				_ = m.heartbeatScheduler.Pause(roleName)
-			} else {
-				_ = m.heartbeatScheduler.Resume(roleName)
-			}
-		}
-
 		mgmtJSON(w, http.StatusOK, map[string]any{
 			"role":    roleName,
 			"paused":  req.Paused,

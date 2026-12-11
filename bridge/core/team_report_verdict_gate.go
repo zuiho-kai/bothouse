@@ -35,6 +35,9 @@ var (
 	verdictClauseCut = regexp.MustCompile(`[，,、：:（(]`)
 	// absolved: the sentence says there was nothing left unread/unmet, not that it was skipped.
 	verdictAbsolveRe = regexp.MustCompile(`(?:没有|无|不存在|不用|不必|不需要|不是)[^，。；\n]{0,6}(?:未读|没看|未核|没核|未验|没验|没过关|未过关|未通过|没通过|没做到|等用户|待定)|(?:未|没)(?:读|看|核|查|验)(?:的)?(?:部分|地方|东西)?[：:]\s*(?:无|没有|0)`)
+	// self-hold: closing with an unnumbered "I'll finish the leftover myself" drops the follow-up (#2758 / #2764).
+	verdictSelfHoldRe = regexp.MustCompile(`我自己收|留给自己收|回头我自己|后续我自己|我回头补|自己收尾`)
+	verdictTrackIDRe  = regexp.MustCompile(`#\d+|已开卡|已进待办|已放弃|放弃`)
 	// board label: the task board's own section name (「①等你定」), not a verdict that
 	// hands the decision to the user. Only the circled form is a label; a bare
 	// 「等你定」 in the verdict body still counts as deferring.
@@ -82,6 +85,10 @@ func verdictOutcomeProblem(board int, text string) string {
 		if m := verdictUnmetMatch(sentence); m != "" {
 			return fmt.Sprintf("验收结论说用户原话要的目标没达到（「%s」），不能按做完收，任务没有关。"+
 				"没做到就 th no %d \"<哪条没做到、要补什么>\" 打回，或者接着派下一轮；做到了再放行。", m, board)
+		}
+		if m := verdictSelfHoldRe.FindString(sentence); m != "" && !verdictTrackIDRe.MatchString(sentence) {
+			return fmt.Sprintf("验收结论留了剩余项（「%s」）但没带任务卡号或放弃说明，这样收口后剩余项会悬空，任务没有关。"+
+				"请先当场 board add / board backlog 补上新卡号（或写明放弃原因），再带着卡号放行；仍要工作区补完就 th no %d 打回。", m, board)
 		}
 	}
 	return ""

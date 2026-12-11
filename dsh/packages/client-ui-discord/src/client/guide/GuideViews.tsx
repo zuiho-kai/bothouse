@@ -5,14 +5,13 @@
  * - InstallDialog: 添加 AI 队友, the install list on its own (old openInstallList), with 自定义添加 → MemberDialog.
  * - GuideFoot: the bottom-left CLI readiness line of the channel column (reopening the guide lives in the gear menu and /guide).
  */
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { TranslateNS } from '@deepseek-ai/dsh-client-ui-slots'
 import type { NS } from '../locales.ts'
 import type { GuideData } from './cli-source.ts'
 import type { CliCard, GuideStep, GuideStepId } from './guide-model.ts'
 import type { ChannelMember } from '../channel-source.ts'
 import { CliRow, type RowHandlers, type RowUi } from './CliRow.tsx'
-import { useCollabUrl } from '../collab-url.ts'
 import pageCss from '../ChannelsPage.module.css'
 import css from './Guide.module.css'
 
@@ -137,22 +136,21 @@ interface CardProps extends RowsProps {
   readonly primary: PrimaryStep
   /** The 发第一条消息 line, when a member is connected. */
   readonly firstText: string | undefined
-  /** How the invite step ended: opened the page or skipped. */
-  readonly inviteEnd: 'open' | 'skip' | undefined
-  readonly onInvite: (end: 'open' | 'skip') => void
+  /** #3119: the card folds to its head row so it stops filling the chat area. */
+  readonly folded?: boolean
+  readonly onToggleFold?: () => void
   readonly onFill: (text: string) => void
   readonly onCheck: () => void
   readonly onClose: () => void
 }
 
-const STEP_TITLE: Readonly<Record<GuideStepId, 'guideAiTitle' | 'guidePrimaryTitle' | 'guideFirstTitle' | 'guideInviteTitle'>> = {
-  ai: 'guideAiTitle', primary: 'guidePrimaryTitle', first: 'guideFirstTitle', invite: 'guideInviteTitle',
+const STEP_TITLE: Readonly<Record<GuideStepId, 'guideAiTitle' | 'guidePrimaryTitle' | 'guideFirstTitle'>> = {
+  ai: 'guideAiTitle', primary: 'guidePrimaryTitle', first: 'guideFirstTitle',
 }
 
 /** The 新手引导 card at the top of the log: one step at a time (#2733). */
-export function GuideCard({ steps, current, ai, primary, firstText, inviteEnd, onInvite, onFill, onCheck, onClose, ...rows }: CardProps) {
+export function GuideCard({ steps, current, ai, primary, firstText, folded = false, onToggleFold, onFill, onCheck, onClose, ...rows }: CardProps) {
   const { data, ui, on, t } = rows
-  const collabUrl = useCollabUrl()
   const [opened, setOpened] = useState<GuideStepId | null>(null)
   const total = steps.length
   const doneCount = steps.filter(s => s.done).length
@@ -162,33 +160,24 @@ export function GuideCard({ steps, current, ai, primary, firstText, inviteEnd, o
 
   const summary = (id: GuideStepId): string => {
     if (id === 'ai') return t('guideAiDone', { names: ai.connected.join('、') })
-    if (id === 'primary') return primary.choices.length === 1 ? t('guidePrimaryAuto', { name: primary.choices[0]!.name }) : t('guidePrimaryPicked', { name: lead?.name ?? '' })
-    if (id === 'first') return t('guideFirstDone')
-    return inviteEnd === 'skip' ? t('guideInviteSkipped') : t('guideStepDone')
+    if (id === 'primary') {
+      if (lead === undefined) return t('guideStepDone')
+      return t(primary.choices.length === 1 ? 'guidePrimaryAuto' : 'guidePrimaryPicked', { name: lead.name })
+    }
+    return t('guideFirstDone')
   }
 
   const body = (id: GuideStepId) => {
     if (id === 'ai') return <AiBody ai={ai} data={data} ui={ui} on={on} t={t} onCheck={onCheck} />
     if (id === 'primary') return <PrimaryBody primary={primary} t={t} />
-    if (id === 'first') {
-      return (
-        <>
-          <p className={css.stepDesc}>{firstText !== undefined ? t('guideFirstHint', { text: firstText }) : t('guideFirstNone')}</p>
-          {firstText !== undefined && (
-            <div className={css.stepActions}>
-              <button type="button" className={css.primary} onClick={() => { onFill(firstText) }}>{t('guideFirstFill')}</button>
-            </div>
-          )}
-        </>
-      )
-    }
     return (
       <>
-        <p className={css.stepDesc}>{t('guideInviteDesc')}</p>
-        <div className={css.stepActions}>
-          <a className={css.primary} href={collabUrl('collab/devices')} target="_blank" rel="noreferrer" onClick={() => { onInvite('open') }}>{t('guideInviteOpen')}</a>
-          <button type="button" className={css.secondary} onClick={() => { onInvite('skip') }}>{t('guideSkip')}</button>
-        </div>
+        <p className={css.stepDesc}>{firstText !== undefined ? t('guideFirstHint', { text: firstText }) : t('guideFirstNone')}</p>
+        {firstText !== undefined && (
+          <div className={css.stepActions}>
+            <button type="button" className={css.primary} onClick={() => { onFill(firstText) }}>{t('guideFirstFill')}</button>
+          </div>
+        )}
       </>
     )
   }
@@ -202,8 +191,14 @@ export function GuideCard({ steps, current, ai, primary, firstText, inviteEnd, o
             <span className={css.barFill} style={{ width: `${percent}%` }} />
           </span>
         </div>
+        {onToggleFold !== undefined && (
+          <button type="button" className={css.fold} title={t(folded ? 'guideUnfold' : 'guideFold')} aria-label={t(folded ? 'guideUnfold' : 'guideFold')} aria-expanded={!folded} onClick={onToggleFold}>
+            {folded ? '▸' : '▾'}
+          </button>
+        )}
         <button type="button" className={css.close} title={t('guideClose')} aria-label={t('guideClose')} onClick={onClose}>×</button>
       </header>
+      {!folded && <>
       {current === 0 && <h3 className={css.welcome}>{t('guideWelcome')}</h3>}
       <ol className={css.steps}>
         {steps.map((step, i) => {
@@ -228,18 +223,21 @@ export function GuideCard({ steps, current, ai, primary, firstText, inviteEnd, o
         })}
       </ol>
       {current < 0 && <p className={css.stepDesc}>{t('guideAllDoneDesc')}</p>}
+      </>}
     </section>
   )
 }
 
 interface DialogProps extends RowsProps {
+  /** #2800: the heartbeat of the members added here. */
+  readonly heartbeat?: ReactNode
   readonly onCheck: () => void
   readonly onCustom: () => void
   readonly onClose: () => void
 }
 
 /** 添加 AI 队友: the install list in a dialog. */
-export function InstallDialog({ onCheck, onCustom, onClose, ...rows }: DialogProps) {
+export function InstallDialog({ heartbeat, onCheck, onCustom, onClose, ...rows }: DialogProps) {
   const { data, t } = rows
   return (
     <div className={pageCss.dialogBackdrop} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
@@ -250,6 +248,7 @@ export function InstallDialog({ onCheck, onCustom, onClose, ...rows }: DialogPro
         </header>
         <p className={css.intro}>{t('guideInstallSub')}</p>
         <Rows {...rows} />
+        {heartbeat}
         <div className={css.dialogFoot}>
           <button type="button" className={css.linkButton} onClick={onCustom}>{t('guideInstallCustom')}</button>
           <Rescan data={data} onCheck={onCheck} t={t} />

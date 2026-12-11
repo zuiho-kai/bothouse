@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { LayoutGrid, Rows3, Search, X } from 'lucide-react';
+import { LayoutGrid, Rows3, Search, UsersRound, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { ProjectFacet, SessionFilters, SessionView } from './sessionListModel';
 
@@ -105,7 +105,7 @@ export function SessionFiltersBar({
             onClick={() => onViewChange('card')}
             aria-label={t('sessions.viewCards', '卡片视图')}
             className={cn(
-              'grid h-11 w-11 place-items-center rounded-[6px] transition-colors duration-base ease-ui-out sm:h-8 sm:w-8',
+              'grid h-11 w-11 place-items-center rounded-[6px] transition-[color,background-color,transform] duration-base ease-ui-out active:scale-[0.97] focus-visible:outline-none focus-visible:shadow-ui-ring sm:h-8 sm:w-8',
               view === 'card' ? 'bg-surface text-ink shadow-ui-1' : 'text-ink-mute hover:text-ink'
             )}
           >
@@ -117,11 +117,24 @@ export function SessionFiltersBar({
             onClick={() => onViewChange('row')}
             aria-label={t('sessions.viewRows', '紧凑视图')}
             className={cn(
-              'grid h-11 w-11 place-items-center rounded-[6px] transition-colors duration-base ease-ui-out sm:h-8 sm:w-8',
+              'grid h-11 w-11 place-items-center rounded-[6px] transition-[color,background-color,transform] duration-base ease-ui-out active:scale-[0.97] focus-visible:outline-none focus-visible:shadow-ui-ring sm:h-8 sm:w-8',
               view === 'row' ? 'bg-surface text-ink shadow-ui-1' : 'text-ink-mute hover:text-ink'
             )}
           >
             <Rows3 size={15} />
+          </button>
+          <button
+            type="button"
+            aria-pressed={view === 'role'}
+            onClick={() => onViewChange('role')}
+            aria-label={t('sessions.viewRoles', '按角色')}
+            title={t('sessions.viewRoles', '按角色')}
+            className={cn(
+              'grid h-11 w-11 place-items-center rounded-[6px] transition-[color,background-color,transform] duration-base ease-ui-out active:scale-[0.97] focus-visible:outline-none focus-visible:shadow-ui-ring sm:h-8 sm:w-8',
+              view === 'role' ? 'bg-surface text-ink shadow-ui-1' : 'text-ink-mute hover:text-ink'
+            )}
+          >
+            <UsersRound size={15} />
           </button>
         </div>
       </div>

@@ -1,0 +1,324 @@
+/* #2751, #2818: the header folder tag and the folder dialog. */
+.icon {
+  flex: none;
+  color: var(--dsw-alias-label-secondary, rgb(127 127 127));
+}
+
+.tag {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 320px;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--dsw-alias-border-l2, rgb(127 127 127 / 0.3));
+  border-radius: 13px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary, inherit);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tag:hover {
+  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
+}
+
+.tag[data-unset] .tagName {
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+.tagName {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.tagMore {
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+/* The access level: after a hairline inside the tag, and beside each member in the dialog. */
+.tagAccess {
+  flex: none;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+.tag .tagAccess {
+  padding-left: 8px;
+  border-left: 1px solid var(--dsw-alias-border-l2, rgb(127 127 127 / 0.3));
+}
+
+.tagAccess[data-level='full'] {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+.dialog {
+  gap: 18px;
+  width: min(520px, 100%);
+  text-align: left;
+}
+
+.dialog:focus {
+  outline: none;
+}
+
+.hint {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary, rgb(127 127 127));
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.groupHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13px;
+}
+
+/* One folder, chosen (name over path, actions on the right) or still to choose (dashed, all of it clickable). */
+.item {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px;
+  border: 1px solid var(--dsw-alias-border-l2, rgb(127 127 127 / 0.3));
+  border-radius: var(--dsw-radius-md, 8px);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-primary, inherit);
+  font: inherit;
+  text-align: left;
+}
+
+.itemEmpty {
+  border-style: dashed;
+  background: transparent;
+  cursor: pointer;
+}
+
+.itemEmpty:hover:not(:disabled) {
+  border-color: var(--dsw-alias-state-business-primary, currentColor);
+  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
+}
+
+.itemEmpty:hover:not(:disabled) .icon,
+.itemEmpty:hover:not(:disabled) .plus {
+  color: var(--dsw-alias-state-business-primary, currentColor);
+}
+
+.itemEmpty:focus-visible,
+.textButton:focus-visible,
+.list button:focus-visible,
+.tag:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color);
+}
+
+.plus {
+  flex: none;
+  width: 16px;
+  color: var(--dsw-alias-label-secondary, rgb(127 127 127));
+  font-size: 16px;
+  line-height: 1;
+  text-align: center;
+}
+
+.itemText {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.itemText strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.itemText code,
+.itemText span {
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary, rgb(127 127 127));
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.textButton {
+  flex: none;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.textButton:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
+  color: var(--dsw-alias-label-primary, inherit);
+}
+
+.textButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.shared {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+  font-size: 12px;
+}
+
+/* Recently used folders, and the folders inside one when the page walks them itself. */
+.list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.list button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.list button:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgb(127 127 127 / 0.12));
+}
+
+.browserHead {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.browserPath {
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.access {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--dsw-alias-border-l2, rgb(127 127 127 / 0.3));
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-layer-1, rgb(127 127 127 / 0.08));
+  font-size: 13px;
+}
+
+.access[data-level='full'] {
+  border-left-color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+.members {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 12px;
+  list-style: none;
+}
+
+.members li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+
+/* #2841: the weakest fence, after the level in the header tag. */
+.tagFence {
+  flex: none;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+
+.tagFence[data-fence='remind'] {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+/* #2841: four levels as one segmented control; the selected one is raised like the dialog's other quiet buttons. */
+.segments {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--dsw-radius-sm, 6px);
+  background: var(--dsw-alias-bg-layer-2, rgb(127 127 127 / 0.14));
+}
+
+.segment {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: calc(var(--dsw-radius-sm, 6px) - 2px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.segment:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary, inherit);
+}
+
+.segment[aria-checked='true'] {
+  background: var(--dsw-alias-bg-base, Canvas);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+}
+
+.segment[aria-checked='true'][data-level='full'] {
+  color: var(--dsw-alias-state-warning-primary, #d97706);
+}
+
+.segment:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.segment:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, #5865f2);
+  outline-offset: 1px;
+}
+
+/* A phone header has room for the folder's name and the access level only. */
+@media (max-width: 599px) {
+  .tag { max-width: 180px; padding: 0 8px; }
+  .tagMore { display: none; }
+}

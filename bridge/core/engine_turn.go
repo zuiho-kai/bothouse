@@ -62,6 +62,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		msg.turnEnd = snapshotTurnEnd(session)
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
+		startRetiredQueue(e, session, sessions, interactiveKey, agent, workspaceDir) // exits that never reach the final queue check
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
 		if agent == e.agent && !isScheduledSideKey(interactiveKey) {
 			go e.sealAheadAfterTurn(msg.SessionKey, contextFreshChat(p, interactiveKey), session)
@@ -172,7 +173,22 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if agent != e.agent {
 		agentOverride = agent
 	}
+	selectionKey := ccSessionKey
+	if selectionKey == "" {
+		selectionKey = interactiveKey
+	}
+	// #2819: only for this start; a model the job itself picked (TimerJob.Model) stays.
+	tierModel := scheduledTierModel(e, msg, selectionKey)
+	if e.turnModelFor(interactiveKey) != "" {
+		tierModel = ""
+	}
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, tierModel)
+	}
 	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, "")
+	}
 	// #1421: messages that queued between this turn being accepted and its
 	// journal entry existing had nothing to attach to. enqueueForBusySession
 	// syncs through j.Active(interactiveKey), which is empty until
@@ -554,6 +570,19 @@ func (e *Engine) getOrCreateWorkspaceAgent(workspace string) (Agent, *SessionMan
 
 	// workspace-specific overrides always win
 	opts["work_dir"] = workspace
+	// #2751: a channel folder runs in its folder and keeps the role's own directory
+	// (persona, hooks) and the channel's extra folders (channel_folder.go).
+	if folder, ok := channelFolderSpec(workspace); ok {
+		opts["work_dir"] = folder.primary
+		if role := roleWorkDir(e.agent); role != "" {
+			opts[OptChannelRoleDir] = role
+		}
+		if len(folder.adds) > 0 {
+			opts[OptChannelAddDirs] = append([]string(nil), folder.adds...)
+		}
+	} else if isChannelFolderKey(workspace) {
+		return nil, nil, fmt.Errorf("channel folder %q is not known (not a directory any more?)", strings.TrimPrefix(workspace, channelFolderKeyPrefix))
+	}
 
 	if e.projectState != nil {
 		if m := e.projectState.WorkspaceModelOverride(workspace); m != "" {
@@ -689,6 +718,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		settings.Model = m // a review side turn on its tier model (TimerJob.Model)
 		settings.Provider = ""
 	}
+	if agentOverride != nil {
+		settings.Mode = channelAccessMode(e, agentOverride, ccKey)
+	}
 	if settings.Provider != "" {
 		slog.Info("workspace exec: session starts on workspace provider", "session", ccKey, "provider", settings.Provider, "model", settings.Model)
 	}
@@ -733,6 +765,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		state, ok = e.interactiveStates[sessionKey]
 	}
 	var recycledState *interactiveState
+	newTask := input == nil && freshForNewTask(e, session, ccKey)
+	if newTask {
+		sessions.Save()
+	}
 	if ok && state.agentSession != nil && state.agentSession.Alive() {
 		// Claim under the same map lock the closer uses. Cancelling later in the
 		// foreground worker leaves a window in which cleanup can close this process.
@@ -777,7 +813,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 				wantID, needRecycle = "", true
 			}
 		}
-		restartForTask := false
+		restartForTask := newTask
 		if input == nil && !needRecycle && e.staleHandoffEnv(ccKey, state.handoffID) {
 			// The process was started outside the task now in work in this workspace; its
 			// CC_HANDOFF is fixed. Start it again (same agent session) for that task.
@@ -921,7 +957,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
 	}
 	adoptPendingMessages(recycledState, placeholder, false)
 	adoptPendingMessages(e.interactiveStates[sessionKey], placeholder, true)
@@ -1088,7 +1124,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
 	}
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState

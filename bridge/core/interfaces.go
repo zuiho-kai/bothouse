@@ -424,6 +424,15 @@ type InlineButtonSender interface {
 	SendWithButtons(ctx context.Context, replyCtx any, content string, buttons [][]ButtonOption) error
 }
 
+// InlineButtonAvailability is an optional interface for InlineButtonSender
+// platforms whose buttons depend on the connected client (bridge adapters,
+// cloud_web): SendWithButtons there degrades to plain text when the client
+// did not declare buttons. Platforms that do not implement it always render
+// the buttons they are given.
+type InlineButtonAvailability interface {
+	InlineButtonsAvailable(replyCtx any) bool
+}
+
 // CardSender is an optional interface for platforms that support sending
 // structured rich cards (e.g. Feishu Interactive Card). Platforms that do not
 // implement this interface will receive a plain-text fallback via Card.RenderText().
@@ -782,6 +791,9 @@ type SessionSettings struct {
 	// starts on instead of the active one (workspace_provider: a team workspace
 	// runs on a cheap local model while the lead keeps the expensive one).
 	Provider string
+	// Mode: the permission mode this session starts with when its channel picked a level for the
+	// member (channel_access.go); "" = the agent's own mode.
+	Mode string
 }
 
 // NativeCommandAgent is an optional interface for agents whose backend runs its own slash
@@ -945,6 +957,13 @@ type CommandRegistrar interface {
 // channel IDs to human-readable names.
 type ChannelNameResolver interface {
 	ResolveChannelName(channelID string) (string, error)
+}
+
+// ChannelURLResolver is an optional platform interface: the web link that opens a channel in the
+// platform's own client ("" = unknown). The global tasks page links each board row back to its
+// channel with it (management_team_board.go, #2739).
+type ChannelURLResolver interface {
+	ChannelURL(channelID string) string
 }
 
 // StreamingCard represents an active streaming card that aggregates

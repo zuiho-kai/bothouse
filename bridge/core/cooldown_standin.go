@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"log/slog"
+	"regexp"
 	"time"
 )
 
@@ -24,6 +25,28 @@ func cooldownStandIn(e *Engine, sessionKey string) *Engine {
 		return nil
 	}
 	return e.quotaCandidate(sessionKey, nil)
+}
+
+// standInRoleDir is the roles/<project> segment of a prompt. Only that segment is
+// rewritten, so ~/, $HOME/, /Users/<user>/ and Windows C:\Users\<user>\ forms all
+// keep their prefix and just point at the stand-in's role directory; a bare
+// relative roles/<project> is rewritten too.
+var standInRoleDir = regexp.MustCompile(`(^|[^A-Za-z0-9._-])roles([/\\])([A-Za-z0-9._-]+)`)
+
+// standInPrompt points a job's baked-in role directory at the stand-in: it must
+// read its own diary and say with its own say, not the cooling owner's. Other
+// roles' paths (a deliberate cross-role read) are left alone.
+func standInPrompt(prompt, owner, standIn string) string {
+	if owner == "" || standIn == "" || owner == standIn {
+		return prompt
+	}
+	return standInRoleDir.ReplaceAllStringFunc(prompt, func(m string) string {
+		parts := standInRoleDir.FindStringSubmatch(m)
+		if parts[3] != owner {
+			return m
+		}
+		return parts[1] + "roles" + parts[2] + standIn
+	})
 }
 
 func cooldownStandInText(cron bool, owner, standIn, name string, until time.Time) string {

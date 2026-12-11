@@ -2,10 +2,12 @@ import { useEffect, useState, useCallback } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, FileCode, RefreshCw, RotateCcw, ChevronDown, ChevronRight, Settings2 } from 'lucide-react';
-import { Card, Button, PageHeader, LoadingState } from '@/components/ui';
+import { Card, Button, Badge, PageHeader, LoadingState } from '@/components/ui';
 import { getStatus, restartSystem, reloadConfig } from '@/api/status';
+import { getUpdate, type UpdateInfo } from '@/api/update';
 import { listRoles } from '@/api/roles';
 import { shownName } from '@/api/projects';
+import { versionTag } from '@/lib/utils';
 import api from '@/api/client';
 import GlobalSettings from './GlobalSettings';
 
@@ -18,6 +20,7 @@ export default function SystemConfig() {
   const [showRaw, setShowRaw] = useState(false);
   const [alerts, setAlerts] = useState<{ role: string; platform: string; notice: string }[]>([]);
   const [version, setVersion] = useState('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [params] = useSearchParams();
   const isEmbed = params.get('embed') === 'desktop';
 
@@ -51,6 +54,9 @@ export default function SystemConfig() {
     getStatus()
       .then((s) => setVersion(s?.version || ''))
       .catch(() => {});
+    getUpdate()
+      .then(setUpdateInfo)
+      .catch(() => setUpdateInfo({ current: '', latest: '', has_update: false, dev: false, download_url: '', error: 'unavailable' }));
     const loadAlerts = () => {
       listRoles()
         .then((res) => {
@@ -94,12 +100,29 @@ export default function SystemConfig() {
     }
   };
 
+  const shownVersion = updateInfo?.current || version;
+  const versionText = versionTag(shownVersion) || 'bothouse';
+  let versionBadgeVariant: 'outline' | 'info' | 'warning' | 'success' = 'outline';
+  let versionBadgeText = t('system.versionChecking');
+  if (updateInfo?.dev) {
+    versionBadgeText = t('system.versionDev');
+  } else if (updateInfo?.has_update) {
+    versionBadgeVariant = 'info';
+    versionBadgeText = t('system.versionUpdate', { version: versionTag(updateInfo.latest) });
+  } else if (updateInfo?.error) {
+    versionBadgeVariant = 'warning';
+    versionBadgeText = t('system.versionCheckFailed');
+  } else if (updateInfo) {
+    versionBadgeVariant = 'success';
+    versionBadgeText = t('system.versionLatest');
+  }
+
   return (
     <div className="space-y-6 animate-fade-in">
       <PageHeader
         icon={Settings2}
         title={t('system.title')}
-        description={t('system.config')}
+        description={t('system.pageDesc')}
         actions={
           <>
             <Button variant="secondary" onClick={handleReload}>
@@ -142,13 +165,11 @@ export default function SystemConfig() {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-[13.5px] font-semibold text-ink">
-              当前版本 {version ? (version.startsWith('v') ? version : `v${version}`) : 'bothouse'}
+              {t('system.currentVersion')} {versionText}
             </div>
-            <div className="mt-0.5 text-xs text-ink-mute">去掉每页页脚版本号，新版提醒集中在此查看</div>
+            <div className="mt-0.5 text-xs text-ink-mute">{t('system.versionHint')}</div>
           </div>
-          <span className="inline-flex items-center rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11.5px] font-semibold text-emerald-700 dark:text-emerald-400">
-            已是最新
-          </span>
+          <Badge variant={versionBadgeVariant}>{versionBadgeText}</Badge>
         </div>
       </Card>
 

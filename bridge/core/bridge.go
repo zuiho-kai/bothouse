@@ -517,6 +517,16 @@ func (bp *BridgePlatform) ReplyCard(ctx context.Context, replyCtx any, card *Car
 	return bp.SendCard(ctx, replyCtx, card)
 }
 
+// InlineButtonsAvailable reports whether the adapter behind replyCtx renders buttons.
+func (bp *BridgePlatform) InlineButtonsAvailable(replyCtx any) bool {
+	rc, ok := replyCtx.(*bridgeReplyCtx)
+	if !ok {
+		return false
+	}
+	a := bp.server.getAdapter(rc.Platform)
+	return a != nil && a.capabilities["buttons"]
+}
+
 func (bp *BridgePlatform) SendWithButtons(ctx context.Context, replyCtx any, content string, buttons [][]ButtonOption) error {
 	rc, ok := replyCtx.(*bridgeReplyCtx)
 	if !ok {

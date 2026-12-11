@@ -8,47 +8,152 @@ import { Button, Badge, Modal, Input, Textarea, EmptyState, PageHeader, LoadingS
 import { listCronJobs, createCronJob, updateCronJob, deleteCronJob, triggerCronJob, type CronJob } from '@/api/cron';
 import { listProjects, shownName, shownNames, type ProjectSummary } from '@/api/projects';
 import { listSessions, type Session } from '@/api/sessions';
+import { platformMeta } from '@/lib/platformMeta';
 import { formatTime, cn } from '@/lib/utils';
 
+type Translate = ReturnType<typeof useTranslation>['t'];
+
 const MODE_OPTIONS = ['bypassPermissions', 'acceptEdits', 'auto', 'plan', 'dontAsk'] as const;
+const MODE_LABEL_KEYS: Record<string, string> = {
+  bypassPermissions: 'cron.mode_bypassPermissions',
+  acceptEdits: 'cron.mode_acceptEdits',
+  auto: 'cron.mode_auto',
+  plan: 'cron.mode_plan',
+  dontAsk: 'cron.mode_dontAsk',
+};
 
 /* ── Cron presets ── */
 interface CronPreset {
-  label: string;
-  labelZh: string;
   expr: string;
 }
 
 const PRESETS: CronPreset[] = [
-  { label: 'Every minute',  labelZh: '每分钟',     expr: '* * * * *'    },
-  { label: 'Every 5 min',   labelZh: '每 5 分钟',  expr: '*/5 * * * *'  },
-  { label: 'Every 15 min',  labelZh: '每 15 分钟', expr: '*/15 * * * *' },
-  { label: 'Every 30 min',  labelZh: '每 30 分钟', expr: '*/30 * * * *' },
-  { label: 'Every hour',    labelZh: '每小时',     expr: '0 * * * *'    },
-  { label: 'Every 2 hours', labelZh: '每 2 小时',  expr: '0 */2 * * *'  },
-  { label: 'Every 6 hours', labelZh: '每 6 小时',  expr: '0 */6 * * *'  },
-  { label: 'Daily 6:00',    labelZh: '每天 6:00',  expr: '0 6 * * *'    },
-  { label: 'Daily 9:00',    labelZh: '每天 9:00',  expr: '0 9 * * *'    },
-  { label: 'Daily 12:00',   labelZh: '每天 12:00', expr: '0 12 * * *'   },
-  { label: 'Daily 18:00',   labelZh: '每天 18:00', expr: '0 18 * * *'   },
-  { label: 'Daily 22:00',   labelZh: '每天 22:00', expr: '0 22 * * *'   },
-  { label: 'Weekdays 9:00', labelZh: '工作日 9:00',expr: '0 9 * * 1-5'  },
-  { label: 'Weekly Mon 9AM',labelZh: '每周一 9:00',expr: '0 9 * * 1'    },
-  { label: 'Monthly 1st',   labelZh: '每月 1 号',  expr: '0 0 1 * *'    },
+  { expr: '* * * * *'    },
+  { expr: '*/5 * * * *'  },
+  { expr: '*/15 * * * *' },
+  { expr: '*/30 * * * *' },
+  { expr: '0 * * * *'    },
+  { expr: '0 */2 * * *'  },
+  { expr: '0 */6 * * *'  },
+  { expr: '0 6 * * *'    },
+  { expr: '0 9 * * *'    },
+  { expr: '0 12 * * *'   },
+  { expr: '0 18 * * *'   },
+  { expr: '0 22 * * *'   },
+  { expr: '0 9 * * 1-5'  },
+  { expr: '0 9 * * 1'    },
+  { expr: '0 0 1 * *'    },
 ];
 
-function describeCron(expr: string): string {
-  const preset = PRESETS.find(p => p.expr === expr);
-  if (preset) return preset.labelZh;
-  return expr;
+const intPart = (part: string): number | null => /^\d+$/.test(part) ? Number(part) : null;
+const stepPart = (part: string): number | null => {
+  const match = /^\*\/(\d+)$/.exec(part);
+  return match ? Number(match[1]) : null;
+};
+const clockText = (minute: number, hour: number) => `${hour}:${String(minute).padStart(2, '0')}`;
+const weekdayText = (day: number, t: Translate) => t(`cron.weekday${day === 7 ? 0 : day}`) as string;
+
+function describeCron(expr: string, t: Translate): string {
+  const parts = expr.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return t('cron.freqEvent') as string;
+  if (parts.length !== 5) return t('cron.freqCustom', { expr }) as string;
+
+  const [minutePart, hourPart, domPart, monthPart, dowPart] = parts;
+  const minuteStep = stepPart(minutePart);
+  if (minutePart === '*' && hourPart === '*' && domPart === '*' && monthPart === '*' && dowPart === '*') {
+    return t('cron.freqEveryMinute') as string;
+  }
+  if (minuteStep && hourPart === '*' && domPart === '*' && monthPart === '*' && dowPart === '*') {
+    return t('cron.freqEveryNMinutes', { count: minuteStep }) as string;
+  }
+
+  const minute = intPart(minutePart);
+  const hourStep = stepPart(hourPart);
+  if (minute === 0 && hourPart === '*' && domPart === '*' && monthPart === '*' && dowPart === '*') {
+    return t('cron.freqHourly') as string;
+  }
+  if (minute === 0 && hourStep && domPart === '*' && monthPart === '*' && dowPart === '*') {
+    return t('cron.freqEveryNHours', { count: hourStep }) as string;
+  }
+
+  const hour = intPart(hourPart);
+  if (minute !== null && hour !== null) {
+    const time = clockText(minute, hour);
+    if (domPart === '*' && monthPart === '*' && dowPart === '*') {
+      return t('cron.freqDailyAt', { time }) as string;
+    }
+    if (domPart === '*' && monthPart === '*') {
+      if (dowPart === '1-5') return t('cron.freqWeekdaysAt', { time }) as string;
+      const singleDay = intPart(dowPart);
+      if (singleDay !== null && singleDay >= 0 && singleDay <= 7) {
+        return t('cron.freqWeeklyAt', { day: weekdayText(singleDay, t), time }) as string;
+      }
+      const range = /^(\d)-(\d)$/.exec(dowPart);
+      if (range) {
+        return t('cron.freqWeeklyRangeAt', {
+          from: weekdayText(Number(range[1]), t),
+          to: weekdayText(Number(range[2]), t),
+          time,
+        }) as string;
+      }
+    }
+    const dayOfMonth = intPart(domPart);
+    if (dayOfMonth !== null && monthPart === '*' && dowPart === '*') {
+      return t('cron.freqMonthlyAt', { day: dayOfMonth, time }) as string;
+    }
+  }
+  return t('cron.freqCustom', { expr }) as string;
+}
+
+function modeLabel(mode: string, t: Translate): string {
+  if (!mode) return t('cron.modeDefault') as string;
+  const key = MODE_LABEL_KEYS[mode];
+  return key ? t(key) as string : mode;
+}
+
+function isZeroTime(value: string | undefined): boolean {
+  return !value || value.startsWith('0001-01-01');
+}
+
+function platformLabel(platform: string | undefined, t: Translate): string {
+  if (!platform) return '';
+  return t(`platformName.${platform}`, platformMeta[platform]?.label ?? platform) as string;
+}
+
+function sessionDisplayName(session: Session): string {
+  if (session.chat_name) return session.chat_name;
+  if (session.user_name) return session.user_name;
+  if (session.name && session.name !== session.session_key) return session.name;
+  return '';
+}
+
+function sessionOptionLabel(session: Session, t: Translate): string {
+  const name = sessionDisplayName(session);
+  const platform = platformLabel(session.platform, t);
+  const detail = [platform, session.session_key].filter(Boolean).join(' · ');
+  return name ? `${name}（${detail}）` : session.session_key;
+}
+
+function targetLabel(sessionKey: string, catalog: Record<string, Session>, t: Translate): string {
+  const session = catalog[sessionKey];
+  if (!session) return sessionKey;
+  const name = sessionDisplayName(session);
+  const platform = platformLabel(session.platform, t);
+  if (name && platform) return `${name} · ${platform}`;
+  return name || sessionKey;
+}
+
+function preferredSession(sessions: Session[]): Session | undefined {
+  const sorted = [...sessions].sort((a, b) => Date.parse(b.updated_at || '') - Date.parse(a.updated_at || ''));
+  return sorted.find(s => s.live || s.active) ?? sorted[0];
 }
 
 /* ── Cron Schedule Picker (dropdown + custom input) ── */
 const CUSTOM_VALUE = '__custom__';
+const CUSTOM_SESSION_VALUE = '__custom_session__';
 
 function CronPicker({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const { i18n } = useTranslation();
-  const isZh = i18n.language?.startsWith('zh');
+  const { t } = useTranslation();
   const isPreset = PRESETS.some(p => p.expr === value);
   const [custom, setCustom] = useState(!isPreset && !!value);
 
@@ -76,13 +181,13 @@ function CronPicker({ value, onChange }: { value: string; onChange: (v: string) 
             'focus:outline-none focus:ring-2 focus:ring-accent-text focus:ring-offset-2 focus:ring-offset-canvas',
           )}
         >
-          <option value="" disabled>{isZh ? '选择执行频率' : 'Select schedule'}</option>
+          <option value="" disabled>{t('cron.selectSchedule')}</option>
           {PRESETS.map(p => (
             <option key={p.expr} value={p.expr}>
-              {isZh ? p.labelZh : p.label} ({p.expr})
+              {describeCron(p.expr, t)} ({p.expr})
             </option>
           ))}
-          <option value={CUSTOM_VALUE}>{isZh ? '✏ 自定义表达式' : '✏ Custom expression'}</option>
+          <option value={CUSTOM_VALUE}>{t('cron.customExpression')}</option>
         </select>
         <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-mute" />
       </div>
@@ -99,12 +204,13 @@ function CronPicker({ value, onChange }: { value: string; onChange: (v: string) 
 }
 
 /* ── Select dropdown ── */
-function Select({ label, value, onChange, options, placeholder }: {
+function Select({ label, value, onChange, options, placeholder, hint }: {
   label?: string;
   value: string;
   onChange: (v: string) => void;
   options: { value: string; label: string }[];
   placeholder?: string;
+  hint?: string;
 }) {
   return (
     <div className="space-y-1.5">
@@ -125,6 +231,7 @@ function Select({ label, value, onChange, options, placeholder }: {
         </select>
         <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-mute" />
       </div>
+      {hint && <p className="text-xs text-ink-mute">{hint}</p>}
     </div>
   );
 }
@@ -173,7 +280,8 @@ const emptyForm: JobForm = {
 };
 
 /* ── Main page ── */
-export default function CronList() {
+/** embedded: shown as the lower half of the global tasks page (#2739), a section heading instead of the page title. */
+export default function CronList({ embedded = false }: { embedded?: boolean } = {}) {
   const { t } = useTranslation();
   const [jobs, setJobs] = useState<CronJob[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -184,7 +292,9 @@ export default function CronList() {
   const [form, setForm] = useState<JobForm>({ ...emptyForm });
   const [saving, setSaving] = useState(false);
   const [triggeringId, setTriggeringId] = useState<string | null>(null);
-  const [sessionKeys, setSessionKeys] = useState<string[]>([]);
+  const [formSessions, setFormSessions] = useState<Session[]>([]);
+  const [sessionManual, setSessionManual] = useState(false);
+  const [sessionCatalog, setSessionCatalog] = useState<Record<string, Session>>({});
   const [formError, setFormError] = useState('');
 
   const isEdit = !!editJob;
@@ -195,25 +305,38 @@ export default function CronList() {
   );
 
   useEffect(() => {
-    if (!form.project) { setSessionKeys([]); return; }
+    if (!form.project) { setFormSessions([]); return; }
     let cancelled = false;
     listSessions(form.project).then(data => {
       if (cancelled) return;
-      const keys = new Set<string>();
-      for (const s of data.sessions || []) {
-        if (s.session_key) keys.add(s.session_key);
+      const sessions = (data.sessions || []).filter(s => s.session_key);
+      setFormSessions(sessions);
+      if (!isEdit) {
+        setForm(current => {
+          if (current.project !== form.project || current.session_key || sessionManual) return current;
+          const preferred = preferredSession(sessions);
+          return preferred ? { ...current, session_key: preferred.session_key } : current;
+        });
       }
-      setSessionKeys([...keys]);
-    }).catch(() => { if (!cancelled) setSessionKeys([]); });
+    }).catch(() => { if (!cancelled) setFormSessions([]); });
     return () => { cancelled = true; };
-  }, [form.project]);
+  }, [form.project, isEdit, sessionManual]);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
     try {
       const [cronData, projData] = await Promise.all([listCronJobs(), listProjects()]);
+      const projectList = projData.projects || [];
       setJobs(cronData.jobs || []);
-      setProjects(projData.projects || []);
+      setProjects(projectList);
+      const sessionLists = await Promise.all(projectList.map(p => listSessions(p.name).catch(() => null)));
+      const catalog: Record<string, Session> = {};
+      for (const data of sessionLists) {
+        for (const session of data?.sessions || []) {
+          if (session.session_key) catalog[session.session_key] = session;
+        }
+      }
+      setSessionCatalog(catalog);
     } finally {
       setLoading(false);
     }
@@ -228,7 +351,8 @@ export default function CronList() {
 
   const openAdd = () => {
     setEditJob(null);
-    setForm({ ...emptyForm });
+    setForm({ ...emptyForm, project: projects.length === 1 ? projects[0].name : '' });
+    setSessionManual(false);
     setFormError('');
     setShowForm(true);
   };
@@ -236,6 +360,7 @@ export default function CronList() {
   const openEdit = (job: CronJob) => {
     setEditJob(job);
     setFormError('');
+    setSessionManual(false);
     setForm({
       project: job.project,
       session_key: job.session_key,
@@ -328,18 +453,38 @@ export default function CronList() {
     }
   };
 
+  const knownSessionKey = formSessions.some(s => s.session_key === form.session_key);
+  const sessionSelectValue = sessionManual
+    ? CUSTOM_SESSION_VALUE
+    : form.session_key
+      ? knownSessionKey ? form.session_key : CUSTOM_SESSION_VALUE
+      : '';
+  const showSessionInput = sessionManual || sessionSelectValue === CUSTOM_SESSION_VALUE || formSessions.length === 0;
+
   return (
-    <div className="space-y-5 animate-fade-in">
-      <PageHeader
-        icon={Clock}
-        title={t('cron.title')}
-        description={t('cron.schedule')}
-        actions={
-          <Button onClick={openAdd}>
-            <Plus size={16} /> {t('cron.add')}
+    <div className={cn('animate-fade-in', embedded ? 'space-y-3' : 'space-y-5')}>
+      {embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-[15px] font-semibold text-ink"><Clock size={16} className="text-accent-text" />{t('cron.title')}</h2>
+            <p className="mt-0.5 text-xs text-ink-mute">{t('globalTasks.cronHint')}</p>
+          </div>
+          <Button size="sm" onClick={openAdd} className="transition-transform duration-base active:scale-[0.97]">
+            <Plus size={14} /> {t('cron.add')}
           </Button>
-        }
-      />
+        </div>
+      ) : (
+        <PageHeader
+          icon={Clock}
+          title={t('cron.title')}
+          description={t('cron.pageDesc')}
+          actions={
+            <Button onClick={openAdd}>
+              <Plus size={16} /> {t('cron.add')}
+            </Button>
+          }
+        />
+      )}
 
       {loading && jobs.length === 0 ? (
         <LoadingState label={t('common.loading')} />
@@ -355,97 +500,121 @@ export default function CronList() {
                 'group relative cursor-pointer rounded-card bg-surface p-4 ring-1 ring-hairline transition-[box-shadow,transform,border-color,opacity] duration-state ease-ui-standard',
                 job.enabled
                   ? 'hover:-translate-y-0.5 hover:ring-hairline-strong'
-                  : 'opacity-60 hover:opacity-85 ring-1 ring-hairline',
+                  : 'opacity-75 hover:opacity-95 ring-1 ring-hairline',
               )}
             >
               {/* Header */}
-              <div className="mb-2 flex items-center gap-2 pr-16">
-                {job.prompt ? (
-                  <MessageSquare size={14} className="shrink-0 text-accent-text" />
-                ) : (
-                  <Terminal size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
-                )}
-                <span className="truncate text-sm font-medium text-ink">
-                  {job.description || job.id}
-                </span>
+              <div className="mb-2 flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2">
+                  {job.prompt ? (
+                    <MessageSquare size={14} className="shrink-0 text-accent-text" />
+                  ) : (
+                    <Terminal size={14} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                  )}
+                  <span className="truncate text-sm font-medium text-ink">
+                    {job.description || job.id}
+                  </span>
+                </div>
+
+                {/* Action buttons stay visible: a state control hidden until hover is not discoverable. */}
+                <div className="flex shrink-0 items-center gap-1" onClick={e => e.stopPropagation()}>
+                  <button
+                    onClick={() => handleTrigger(job)}
+                    disabled={triggeringId === job.id}
+                    className={cn(
+                      'grid h-8 w-8 place-items-center rounded-control transition-colors duration-base',
+                      'text-accent-text hover:bg-accent-wash disabled:cursor-wait disabled:opacity-50',
+                    )}
+                    title={t('cron.trigger')}
+                    aria-label={t('cron.trigger')}
+                  >
+                    <Play size={14} />
+                  </button>
+                  <button
+                    onClick={() => handleToggleEnabled(job)}
+                    className={cn(
+                      'inline-flex h-8 items-center gap-1 rounded-control px-2 text-[11px] font-medium transition-colors duration-base',
+                      job.enabled
+                        ? 'text-emerald-700 hover:bg-emerald-500/10 dark:text-emerald-400'
+                        : 'text-ink-soft hover:bg-surface-sunken',
+                    )}
+                    title={job.enabled ? t('cron.disable') : t('cron.enable')}
+                    aria-label={job.enabled ? t('cron.disable') : t('cron.enable')}
+                  >
+                    <Power size={12} />
+                    {job.enabled ? t('cron.disable') : t('cron.enable')}
+                  </button>
+                  <button
+                    onClick={() => handleDelete(job.id)}
+                    className="grid h-8 w-8 place-items-center rounded-control text-red-500 transition-colors duration-base hover:bg-red-500/10 dark:text-red-400"
+                    title={t('cron.delete')}
+                    aria-label={t('cron.delete')}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
               </div>
 
-              {/* Schedule badge + mode badge */}
+              {/* Schedule badge + state badges */}
               <div className="mb-3 flex flex-wrap items-center gap-2">
-                <span className="inline-flex items-center gap-1 rounded-control bg-accent-wash px-2 py-0.5 font-mono text-[11px] text-accent-text ring-1 ring-accent/20">
+                <span className="inline-flex items-center gap-1 rounded-control bg-accent-wash px-2 py-0.5 text-[11px] text-accent-text ring-1 ring-accent/20">
                   <Clock size={10} />
-                  {describeCron(job.cron_expr)}
+                  {describeCron(job.cron_expr, t)}
                 </span>
-                {job.silent && <Badge variant="outline" className="px-1.5 py-0 text-[10px]">silent</Badge>}
-                <Badge variant="default" className="px-1.5 py-0 text-[10px]">{job.mode || t('cron.modeDefault')}</Badge>
+                {job.system && <Badge variant="info" className="px-1.5 py-0 text-[10px]">{t('cron.system')}</Badge>}
+                {!job.enabled && <Badge variant="warning" className="px-1.5 py-0 text-[10px]">{t('cron.disabled')}</Badge>}
+                {job.silent && <Badge variant="outline" className="px-1.5 py-0 text-[10px]">{t('cron.silent')}</Badge>}
+                <Badge variant="default" className="px-1.5 py-0 text-[10px]">{modeLabel(job.mode, t)}</Badge>
               </div>
 
               {/* Info */}
               <div className="space-y-1 text-xs text-ink-soft">
                 <div className="flex items-center gap-1.5">
-                  <span className="w-12 shrink-0 font-medium text-ink-mute">{t('cron.project')}</span>
+                  <span className="w-14 shrink-0 font-medium text-ink-mute">{t('cron.role')}</span>
                   <span className="truncate">{shownNames(projects)(job.project)}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-14 shrink-0 font-medium text-ink-mute">{t('cron.target')}</span>
+                  <span className="truncate" title={job.session_key}>{targetLabel(job.session_key, sessionCatalog, t)}</span>
                 </div>
                 {job.prompt && (
                   <div className="flex items-start gap-1.5">
-                    <span className="w-12 shrink-0 font-medium text-ink-mute">{t('cron.prompt')}</span>
+                    <span className="w-14 shrink-0 font-medium text-ink-mute">{t('cron.prompt')}</span>
                     <span className="line-clamp-2">{job.prompt}</span>
                   </div>
                 )}
                 {job.exec && (
+                  <div className="flex items-start gap-1.5">
+                    <span className="w-14 shrink-0 pt-0.5 font-medium text-ink-mute">{t('cron.exec')}</span>
+                    <details className="min-w-0 flex-1" onClick={e => e.stopPropagation()}>
+                      <summary className="cursor-pointer list-none text-[11px] font-medium text-accent-text hover:underline">
+                        {t('cron.showCommand')}
+                      </summary>
+                      <code className="mt-1 block whitespace-pre-wrap break-all rounded-control bg-surface-sunken p-2 text-[11px] text-ink-soft ring-1 ring-hairline">
+                        {job.exec}
+                      </code>
+                    </details>
+                  </div>
+                )}
+                <div className="mt-1 space-y-1 border-t border-hairline pt-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="w-12 shrink-0 font-medium text-ink-mute">{t('cron.exec')}</span>
-                    <code className="truncate text-[11px]">{job.exec}</code>
+                    <span className="w-14 shrink-0 font-medium text-ink-mute">{t('cron.lastRun')}</span>
+                    <span>{isZeroTime(job.last_run) ? t('cron.neverRun') : formatTime(job.last_run)}</span>
                   </div>
-                )}
-                {job.last_run && (
-                  <div className="mt-1 flex items-center gap-1.5 border-t border-hairline pt-1">
-                    <span className="w-12 shrink-0 font-medium text-ink-mute">{t('cron.lastRun')}</span>
-                    <span>{formatTime(job.last_run)}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-14 shrink-0 font-medium text-ink-mute">{t('cron.nextRun')}</span>
+                    <span>
+                      {!job.enabled
+                        ? t('cron.nextRunDisabled')
+                        : job.next_run ? formatTime(job.next_run) : t('cron.nextRunUnknown')}
+                    </span>
                   </div>
-                )}
+                </div>
               </div>
 
               {job.last_error && (
                 <p className="text-[11px] text-red-500 mt-2 line-clamp-1">{job.last_error}</p>
               )}
-
-              {/* Action buttons (top right) */}
-              <div
-                className="absolute right-3 top-3 flex items-center gap-1 rounded-control bg-surface/85 backdrop-blur-sm ring-1 ring-hairline transition-opacity duration-base md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100"
-                onClick={e => e.stopPropagation()}
-              >
-                <button
-                  onClick={() => handleTrigger(job)}
-                  disabled={triggeringId === job.id}
-                  className={cn(
-                    'grid h-11 w-11 place-items-center rounded-control transition-colors duration-base md:h-8 md:w-8',
-                    'text-accent-text hover:bg-accent-wash disabled:cursor-wait disabled:opacity-50',
-                  )}
-                  title={t('cron.trigger')}
-                >
-                  <Play size={14} />
-                </button>
-                <button
-                  onClick={() => handleToggleEnabled(job)}
-                  className={cn(
-                    'grid h-11 w-11 place-items-center rounded-control transition-colors duration-base md:h-8 md:w-8',
-                    job.enabled
-                      ? 'text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400'
-                      : 'text-ink-mute hover:bg-surface-sunken',
-                  )}
-                  title={job.enabled ? 'Disable' : 'Enable'}
-                >
-                  <Power size={14} />
-                </button>
-                <button
-                  onClick={() => handleDelete(job.id)}
-                  className="grid h-11 w-11 place-items-center rounded-control text-red-500 transition-colors duration-base hover:bg-red-500/10 md:h-8 md:w-8 dark:text-red-400"
-                  title={t('cron.delete')}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
             </div>
           ))}
         </div>
@@ -460,11 +629,16 @@ export default function CronList() {
       >
         <div className="space-y-4">
           <Select
-            label={t('cron.project')}
+            label={t('cron.role')}
             value={form.project}
-            onChange={v => setForm({ ...form, project: v })}
+            onChange={v => {
+              if (v === form.project) return;
+              setSessionManual(false);
+              setForm({ ...form, project: v, session_key: '' });
+            }}
             options={projectOptions}
             placeholder={t('cron.selectProject')}
+            hint={t('cron.projectHint')}
           />
 
           <div>
@@ -531,23 +705,54 @@ export default function CronList() {
             />
           )}
 
-          {/* Session key: a real text field, not a picker. The picker only ever offered keys of
-              existing sessions, so a brand-new chat could not be scheduled, and its "empty for
-              default" placeholder promised something the server rejects (session_key is required,
-              core/cron.go validateCronJob). The datalist still offers known keys as suggestions. */}
+          {/* Existing chats are pickable; a custom key stays available because a brand-new chat has
+              no stored session yet (the picker-only version made those jobs impossible). */}
           <div className="space-y-1.5">
-            <Input
-              label={t('cron.sessionKey')}
-              value={form.session_key}
-              onChange={e => setForm({ ...form, session_key: e.target.value })}
-              placeholder={t('cron.selectSessionKey')}
-              list="cron-session-keys"
-              autoComplete="off"
-              className="font-mono"
-            />
-            <datalist id="cron-session-keys">
-              {sessionKeys.map(k => <option key={k} value={k} />)}
-            </datalist>
+            <label className="block text-sm font-medium text-ink-soft">{t('cron.target')}</label>
+            <div className="relative">
+              <select
+                data-testid="cron-session-select"
+                value={sessionSelectValue}
+                onChange={e => {
+                  const value = e.target.value;
+                  const manual = value === CUSTOM_SESSION_VALUE;
+                  setSessionManual(manual);
+                  setForm({
+                    ...form,
+                    session_key: manual
+                      ? knownSessionKey ? '' : form.session_key
+                      : value,
+                  });
+                }}
+                className={cn(
+                  'w-full appearance-none rounded-control px-3 py-2 pr-8 text-sm',
+                  'bg-surface text-ink ring-1 ring-hairline hover:ring-hairline-strong',
+                  'transition-[box-shadow,background-color] duration-base ease-ui-out',
+                  'focus:outline-none focus:ring-2 focus:ring-accent-text focus:ring-offset-2 focus:ring-offset-canvas',
+                )}
+              >
+                <option value="" disabled>
+                  {formSessions.length > 0 ? t('cron.selectTarget') : t('cron.noKnownSessions')}
+                </option>
+                {formSessions.map(session => (
+                  <option key={session.session_key} value={session.session_key}>
+                    {sessionOptionLabel(session, t)}
+                  </option>
+                ))}
+                <option value={CUSTOM_SESSION_VALUE}>{t('cron.customSessionKey')}</option>
+              </select>
+              <ChevronDown size={14} className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-ink-mute" />
+            </div>
+            {showSessionInput && (
+              <Input
+                data-testid="cron-session-input"
+                value={form.session_key}
+                onChange={e => setForm({ ...form, session_key: e.target.value })}
+                placeholder={t('cron.selectSessionKey')}
+                autoComplete="off"
+                className="font-mono"
+              />
+            )}
             <p className="text-xs text-ink-mute">{t('cron.sessionKeyHint')}</p>
           </div>
 
@@ -555,13 +760,17 @@ export default function CronList() {
             label={t('cron.mode')}
             value={form.mode}
             onChange={v => setForm({ ...form, mode: v })}
-            options={MODE_OPTIONS.map(m => ({ value: m, label: m }))}
+            options={MODE_OPTIONS.map(m => ({ value: m, label: modeLabel(m, t) }))}
             placeholder={t('cron.modeDefault')}
+            hint={t('cron.modeHint')}
           />
 
-          <div className="flex items-center gap-6 pt-1">
-            <Toggle checked={form.enabled} onChange={v => setForm({ ...form, enabled: v })} label={t('cron.enabled')} />
-            <Toggle checked={form.silent} onChange={v => setForm({ ...form, silent: v })} label={t('cron.silent')} />
+          <div>
+            <div className="flex items-center gap-6 pt-1">
+              <Toggle checked={form.enabled} onChange={v => setForm({ ...form, enabled: v })} label={t('cron.enabled')} />
+              <Toggle checked={form.silent} onChange={v => setForm({ ...form, silent: v })} label={t('cron.silent')} />
+            </div>
+            <p className="mt-1.5 text-xs text-ink-mute">{t('cron.silentHint')}</p>
           </div>
 
           {formError && (

@@ -46,6 +46,8 @@ func (rt *gateRuntime) heardSnapshot(interactiveKey string) []string {
 func (e *Engine) withCallContext(p Platform, msg *Message, session *Session, content string, buffered []string) string {
 	session.backfillMu.Lock() // read and mark seen as one step (Session.backfillMu)
 	if back, images, ok := e.channelBackfill(p, msg, session); ok {
+		content = stripAmbientChat(content, msg.AmbientChat)
+		msg.AmbientChat = ""
 		if back != "" {
 			content = back + "\n\n" + withLatestMark(content)
 		} else {

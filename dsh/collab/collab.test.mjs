@@ -295,7 +295,7 @@ test('channel settings API: validates directories before writing and survives co
   };
   for (const path of ['relative', join(dir, 'missing'), file]) {
     const result = await call({ workspace_path: path, lead_id: 'a' });
-    assert.equal(result.status, 400); assert.match(result.result.error, /工作目录/);
+    assert.equal(result.status, 400); assert.match(result.result.error, /文件夹|工作目录|完整路径/);
     assert.equal(hub.store.workspacePath(1, '/old'), '/old'); assert.equal(hub.store.leadId(1), null);
   }
   assert.equal((await call({ lead_id: 'b' })).status, 400);
@@ -1278,7 +1278,7 @@ test('cloud-web #120: permission prompt → button → card_action → card stat
   const card = JSON.parse(first.card);
   assert.equal(card.kind, 'permission');
   assert.equal(card.state, 'pending');
-  assert.deepEqual(card.actions.map(a => a.decision), ['allow', 'deny', 'allow_all']);
+  assert.deepEqual(card.actions.map(a => a.decision), ['allow', 'deny', 'allow_all', 'allow_channel']);
 
   // A newer prompt in the same session supersedes the old one.
   prompt();

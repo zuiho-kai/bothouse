@@ -100,10 +100,10 @@ export const talked = (messages: readonly ChannelMessage[]): boolean => messages
 
 /**
  * #2733 the guide walks one step at a time (user 12-10「应该改成一步步的，现在用户根本不知道那些是下一步」):
- * 接上一个 AI → 选主 bot (done by itself with one AI) → 发第一条消息 → 邀请朋友 (only on this machine's own page; can be skipped).
+ * 接上一个 AI → 选主 bot (done by itself with one AI) → 发第一条消息.
  * The current step is the first one not done; finished steps fold to ✓, later ones only show their title.
  */
-export type GuideStepId = 'ai' | 'primary' | 'first' | 'invite'
+export type GuideStepId = 'ai' | 'primary' | 'first'
 
 export interface GuideStep {
   readonly id: GuideStepId
@@ -114,19 +114,15 @@ export interface GuideStepsInput {
   readonly aiDone: boolean
   readonly primaryDone: boolean
   readonly talked: boolean
-  /** The invite step is listed (the owner's own page). */
-  readonly invite: boolean
-  readonly inviteDone: boolean
 }
 
-export function guideSteps({ aiDone, primaryDone, talked, invite, inviteDone }: GuideStepsInput): { steps: GuideStep[]; current: number } {
+export function guideSteps({ aiDone, primaryDone, talked }: GuideStepsInput): { steps: GuideStep[]; current: number } {
   const steps: GuideStep[] = [
     { id: 'ai', done: aiDone },
     // Nobody to pick before an AI is connected: the step waits its turn instead of passing.
     { id: 'primary', done: aiDone && primaryDone },
     { id: 'first', done: talked },
   ]
-  if (invite) steps.push({ id: 'invite', done: inviteDone })
   return { steps, current: steps.findIndex(s => !s.done) }
 }
 

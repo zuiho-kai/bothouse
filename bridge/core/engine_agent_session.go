@@ -151,12 +151,28 @@ func (e *Engine) journalBackgroundKeep(iKey string, state *interactiveState) {
 	}
 	state.mu.Lock()
 	as := state.agentSession
+	gone := as == nil || state.stopped || !as.Alive()
 	state.mu.Unlock()
+	if gone && !e.isStoppingForJournal() { // while stopping the record stays: the next start wakes the session (#1894)
+		// #2732: the process was closed (a /new, a reset) between the turn end and here; its close
+		// already cleared the record, and one written now would wait for a process that is gone.
+		slog.Info("turn journal: background keep skipped, the agent process is already closed", "key", iKey)
+		return
+	}
 	ok, err := j.KeepBackground(iKey, describeBackgroundWork(as), time.Now())
 	if err != nil {
 		slog.Warn("turn journal: background keep failed", "key", iKey, "error", err)
 	} else if !ok {
 		slog.Warn("turn journal: background keep has no turn to copy the chat from", "key", iKey)
+	}
+	// A close that ran while the record was written cleared nothing; clear it now.
+	state.mu.Lock()
+	closed := state.agentSession != as || state.stopped
+	state.mu.Unlock()
+	if ok && closed && !e.isStoppingForJournal() {
+		if err := j.BackgroundDone(iKey); err != nil {
+			slog.Warn("turn journal: background done failed", "key", iKey, "error", err)
+		}
 	}
 }
 
@@ -301,6 +317,7 @@ func (e *Engine) cleanupInteractiveStateForIdleToken(sessionKey string, expected
 			e.interactiveMu.Unlock()
 			slog.Info("turn ended: agent still runs background work, process kept until it reports back", "session_key", sessionKey)
 			e.journalBackgroundKeep(sessionKey, state)
+			armSubTaskWake(e, sessionKey, state, turnSpendCheckEvery)
 			return
 		}
 	} else if wait, running := agentSessionIdleDeferral(state.agentSession, timeout); wait > 0 {
@@ -767,7 +784,7 @@ func (e *Engine) runUnsolicitedReader(ctx context.Context, cancel context.Cancel
 				// reader iterations fast (stopUnsolicitedReader relies on a
 				// bounded wait for the reader to exit).
 				state.mu.Lock()
-				autoApprove := state.approveAll || isYoloMode(state.agent)
+				autoApprove := state.approveAll || stateAutoApproves(state)
 				state.mu.Unlock()
 				autoApprove = autoApprove || e.turnAutoApproves(state)
 

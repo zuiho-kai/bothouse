@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
 import {
   Boxes,
   RotateCw,
@@ -10,19 +9,15 @@ import {
   AlertTriangle,
   MessageSquare,
   Package,
-  Settings,
   UserCheck,
   Sliders,
 } from 'lucide-react';
 import { Badge, Button, Card } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { listRoles } from '@/api/roles';
-import {
-  listPlugins,
-  switchPlugin,
-  type DSHPluginsState,
-} from '@/api/plugins';
-import type { BothousePlugin, ExtendedRoleInfo, RoleEvent, RoleEventType } from './pluginInterface';
+import type { DSHPluginsState } from '@/api/plugins';
+import PluginList from './PluginList';
+import type { ExtendedRoleInfo, RoleEvent, RoleEventType } from './pluginInterface';
 import { aggregateRoleStatus, getRoleKey } from './roleAggregation';
 import { dshPetPlugin, PET_ADAPTER_ID } from './plugins/dshPetPlugin';
 import { getRoleBindings, saveRoleBindings, type RoleBindings, type RolePluginBinding } from '@/api/roleBindings';
@@ -50,17 +45,15 @@ function streamRole(state: RoleState, previous?: ExtendedRoleInfo): ExtendedRole
 }
 
 export default function PluginHubPage() {
-  const [searchParams, setSearchParams] = useSearchParams();
   const [roles, setRoles] = useState<ExtendedRoleInfo[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [apiError, setApiError] = useState(false);
 
-  // Real DSH Plugins State from /api/v1/plugins
+  // The installed list is read once, by the embedded PluginList section; the per-role table below
+  // reads the same list through onState instead of fetching it a second time (#2739).
   const [dshPluginsState, setDshPluginsState] = useState<DSHPluginsState | null>(null);
-  const [dshPluginsLoading, setDshPluginsLoading] = useState(false);
-  const [dshPluginsError, setDshPluginsError] = useState('');
-  const [switchingPlugin, setSwitchingPlugin] = useState<string | null>(null);
+  const [pluginListReload, setPluginListReload] = useState(0);
 
   const [roleBindings, setRoleBindings] = useState<RoleBindings>({});
   const [bindingsReady, setBindingsReady] = useState(false);
@@ -75,11 +68,6 @@ export default function PluginHubPage() {
   const hasSnapshot = useRef(false);
   const bindingsDisabled = !bindingsReady || saving || !api.getToken();
 
-  // Built-in Plugins Registry
-  const [plugins] = useState<BothousePlugin[]>([dshPetPlugin]);
-  const [selectedPluginId, setSelectedPluginId] = useState<string>(
-    searchParams.get('plugin') || 'dsh-pet'
-  );
 
   // Unified Role Events Store keyed by roleKey (source:name)
   const [liveEvents, setLiveEvents] = useState<Record<string, RoleEvent>>({});
@@ -89,35 +77,6 @@ export default function PluginHubPage() {
   // Simulator target roleKey
   const [simTargetRoleKey, setSimTargetRoleKey] = useState<string>('bridge:deep');
   const [simulatedRoles, setSimulatedRoles] = useState<Record<string, RoleEventType>>({});
-
-  const fetchDshPlugins = useCallback(async () => {
-    setDshPluginsLoading(true);
-    try {
-      const res = await listPlugins();
-      setDshPluginsState(res);
-      setDshPluginsError('');
-    } catch (err) {
-      setDshPluginsError(err instanceof Error ? err.message : '加载已装插件失败');
-    } finally {
-      setDshPluginsLoading(false);
-    }
-  }, []);
-
-  const handleTogglePlugin = async (pluginName: string, currentEnabled: boolean) => {
-    setSwitchingPlugin(pluginName);
-    try {
-      const res = await switchPlugin(pluginName, !currentEnabled);
-      if (res && res.state) {
-        setDshPluginsState(res.state);
-      } else {
-        await fetchDshPlugins();
-      }
-    } catch (err) {
-      setDshPluginsError(err instanceof Error ? err.message : '切换插件失败');
-    } finally {
-      setSwitchingPlugin(null);
-    }
-  };
 
   const handleRoleBindingChange = async (roleKey: string, pluginId: string, changes: Partial<RolePluginBinding> | null) => {
     if (bindingsDisabled || savingRef.current) return;
@@ -194,9 +153,8 @@ export default function PluginHubPage() {
 
   useEffect(() => {
     fetchRoles();
-    fetchDshPlugins();
     fetchSettings();
-  }, [fetchRoles, fetchDshPlugins, fetchSettings]);
+  }, [fetchRoles, fetchSettings]);
 
   useEffect(() => {
     const roleEvent = (state: RoleState, time: string): RoleEvent => ({
@@ -317,8 +275,6 @@ export default function PluginHubPage() {
       ? Object.keys(simulatedRoles).length > 0
       : Boolean(simulatedRoles[simTargetRoleKey]);
 
-  const activePlugin = plugins.find((p) => p.id === selectedPluginId) || plugins[0];
-
   return (
     <div className="space-y-6 animate-fade-in" data-testid="plugin-hub-page">
       {/* Page Header */}
@@ -326,27 +282,20 @@ export default function PluginHubPage() {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-ink flex items-center gap-2">
             <Boxes className="text-accent" size={24} />
-            <span>插件总页与生态接口</span>
+            <span>插件</span>
           </h1>
           <p className="mt-1 text-xs text-ink-soft">
-            统一插件接口规范：接真实 DSH 插件列表、插件按角色配（每个角色配一份）、统一角色事件驱动桌宠
+            本机装了哪些插件、开没开、装新的或卸掉；每个角色用哪些插件；桌宠跟着角色状态动。
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <Link
-            to="/plugins/dsh"
-            className="inline-flex items-center gap-1.5 rounded-control border border-hairline bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-sunken transition-colors"
-          >
-            <Settings size={14} />
-            <span>DSH 原生配置管理</span>
-          </Link>
           <Button
             variant="secondary"
             size="sm"
             onClick={() => {
               fetchRoles(true);
-              fetchDshPlugins();
+              setPluginListReload(n => n + 1);
               fetchSettings();
               setStreamEpoch(epoch => epoch + 1);
             }}
@@ -375,42 +324,15 @@ export default function PluginHubPage() {
           </h2>
           <span className="text-xs text-ink-soft">
             {dshPluginsState?.plugins
-              ? `本机 DSH Profile 实际安装 ${dshPluginsState.plugins.length} 个插件`
-              : '正在从 DSH Profile 检索已安装插件…'}
+              ? `本机 DSH 装了 ${dshPluginsState.plugins.length} 个插件`
+              : '正在读取本机装了哪些插件…'}
           </span>
         </div>
 
-        {dshPluginsLoading && !dshPluginsState && (
-          <div className="rounded-xl border border-hairline bg-surface p-6 text-center text-xs text-ink-mute">
-            正在读取本机 DSH 插件列表…
-          </div>
-        )}
-
-        {dshPluginsError && (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700">
-            DSH 插件接口状态：{dshPluginsError}
-          </div>
-        )}
-
-        {/* Real DSH Plugins Grid */}
+        {/* The pet adapter is a panel feature, not a DSH package. */}
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
           {/* Always display dsh-pet as the leading integrated plugin card */}
-          <div
-            className="cursor-pointer"
-            onClick={() => {
-              setSelectedPluginId('dsh-pet');
-              setSearchParams({ plugin: 'dsh-pet' });
-            }}
-            data-testid="plugin-card-dsh-pet"
-          >
-            <Card
-              className={cn(
-                'flex flex-col justify-between border p-4 transition-all duration-200 h-full',
-                selectedPluginId === 'dsh-pet'
-                  ? 'ring-2 ring-accent border-accent/60 bg-accent-wash/10'
-                  : 'bg-surface hover:border-hairline-strong'
-              )}
-            >
+            <Card className="h-full border bg-surface p-4" data-testid="plugin-card-dsh-pet">
               <div>
                 <div className="flex items-start justify-between gap-2 border-b border-hairline pb-2.5">
                   <div>
@@ -431,67 +353,12 @@ export default function PluginHubPage() {
                   ))}
                 </div>
               </div>
-              <div className="mt-3 flex items-center justify-end border-t border-hairline pt-2.5">
-                <Button
-                  variant={selectedPluginId === 'dsh-pet' ? 'primary' : 'secondary'}
-                  size="sm"
-                  className="text-xs h-7"
-                >
-                  {selectedPluginId === 'dsh-pet' ? '✓ 当前专区' : '进入专区'}
-                </Button>
-              </div>
             </Card>
-          </div>
 
-          {/* Real DSH Plugins from profile */}
-          {dshPluginsState?.plugins?.map((plugin) => (
-            <Card
-              key={plugin.name}
-              className="flex flex-col justify-between border p-4 bg-surface hover:border-hairline-strong transition-all duration-200"
-              data-testid={`dsh-plugin-card-${plugin.name}`}
-            >
-              <div>
-                <div className="flex items-start justify-between gap-2 border-b border-hairline pb-2.5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-ink text-sm truncate max-w-[160px]" title={plugin.name}>
-                        {plugin.name}
-                      </span>
-                      {plugin.version && (
-                        <Badge variant="outline" className="text-[10px] font-mono">{plugin.version}</Badge>
-                      )}
-                    </div>
-                    <span className="mt-0.5 block text-[10px] text-ink-mute font-mono">
-                      {plugin.source || (plugin.shipped ? 'DSH 内置' : 'npm registry')}
-                    </span>
-                  </div>
-                  <Badge variant={plugin.enabled ? 'success' : 'outline'} className="text-[10px]">
-                    {plugin.enabled ? '已启用' : '已停用'}
-                  </Badge>
-                </div>
-                <p className="mt-2 text-xs text-ink-soft leading-relaxed line-clamp-2">
-                  {plugin.description || 'DSH 官方或社区扩展插件。'}
-                </p>
-              </div>
-              <div className="mt-3 flex items-center justify-between border-t border-hairline pt-2.5">
-                <span className="text-[10px] text-ink-mute">
-                  {plugin.layer ? 'Bundle Layer' : 'Surface Layer'}
-                </span>
-                {!plugin.shipped && (
-                  <Button
-                    variant={plugin.enabled ? 'ghost' : 'secondary'}
-                    size="sm"
-                    className="text-xs h-7"
-                    disabled={switchingPlugin === plugin.name || !plugin.layer || !dshPluginsState.writes_allowed}
-                    onClick={() => handleTogglePlugin(plugin.name, plugin.enabled)}
-                  >
-                    {switchingPlugin === plugin.name ? '切换中…' : plugin.enabled ? '停用' : '启用'}
-                  </Button>
-                )}
-              </div>
-            </Card>
-          ))}
         </div>
+
+        {/* The installed DSH packages: list, switch, install, uninstall and per-row config, once. */}
+        <PluginList onState={setDshPluginsState} reloadKey={pluginListReload} />
       </div>
 
       {/* 2. Plugin Configuration Per Role (每个角色配一份) */}
@@ -535,15 +402,12 @@ export default function PluginHubPage() {
                       </td>
 
                       <td className="py-3 px-3">
-                        {[{ name: PET_ADAPTER_ID, label: '桌宠适配器' }, ...(dshPluginsState?.plugins || []).map(plugin => ({ name: plugin.name, label: plugin.name }))].map(plugin => {
-                          const binding = bindings.find(item => item.plugin_id === plugin.name);
-                          return <label key={plugin.name} className="mr-3 inline-flex items-center gap-1.5">
-                            <input type="checkbox" checked={binding?.enabled || false} disabled={bindingsDisabled}
-                              data-testid={`checkbox-plugin-${k}-${plugin.name}`}
-                              onChange={event => handleRoleBindingChange(k, plugin.name, { enabled: event.target.checked })} />
-                            <span>{plugin.label}</span>
-                          </label>;
-                        })}
+                        <label className="inline-flex items-center gap-1.5">
+                          <input type="checkbox" checked={cfg?.enabled || false} disabled={bindingsDisabled}
+                            data-testid={`checkbox-plugin-${k}-${PET_ADAPTER_ID}`}
+                            onChange={event => handleRoleBindingChange(k, PET_ADAPTER_ID, { enabled: event.target.checked })} />
+                          <span>桌宠适配器</span>
+                        </label>
                       </td>
                       <td className="py-3 px-4">
                         <select value={cfg?.avatar_pack || ''} disabled={bindingsDisabled}
@@ -694,13 +558,13 @@ export default function PluginHubPage() {
             <span className="text-sm font-semibold uppercase tracking-wider text-accent">
               插件专区视图：
             </span>
-            <h2 className="text-lg font-bold text-ink">{activePlugin.name}</h2>
+            <h2 className="text-lg font-bold text-ink">{dshPetPlugin.name}</h2>
           </div>
         </div>
 
         {/* Plugin Render execution */}
         {(() => {
-          const ActivePluginView = activePlugin.render;
+          const ActivePluginView = dshPetPlugin.render;
           return (
             <ActivePluginView
               events={events}
