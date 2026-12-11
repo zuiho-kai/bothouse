@@ -129,16 +129,20 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
     } finally { setBusy(false) }
   }
 
-  const backend = type === 'cli' ? CLI_CHOICES.find(c => c.cli === cli)?.label ?? '' : 'DSH'
+  const cliChoices = member?.cli && !CLI_CHOICES.some(choice => choice.cli === member.cli)
+    ? [...CLI_CHOICES, { cli: member.cli, label: member.cli === 'dsh' ? 'DSH CLI' : member.cli === 'gemini' ? 'Gemini' : member.cli }]
+    : CLI_CHOICES
+  const backend = type === 'cli' ? cliChoices.find(c => c.cli === cli)?.label ?? cli : 'DSH'
+  const automaticName = member?.cli === cli && !CLI_CHOICES.some(choice => choice.cli === cli) ? member.name : backend
   useEffect(() => {
-    if (nameCustomized !== false || !backend) return
+    if (nameCustomized !== false || !automaticName) return
     const used = new Set(members.filter(m => m.id !== member?.id).map(m => m.name.toLowerCase()))
-    let next = backend
-    for (let n = 2; used.has(next.toLowerCase()); n++) next = `${backend}-${n}`
+    let next = automaticName
+    for (let n = 2; used.has(next.toLowerCase()); n++) next = `${automaticName}-${n}`
     if (next === name) return
     if (keepName && persona) setPersona(text => renamePersonaIdentity(text, name, next))
     setName(next)
-  }, [backend, nameCustomized, members, member?.id, name, keepName, persona])
+  }, [automaticName, nameCustomized, members, member?.id, name, keepName, persona])
   useEffect(() => {
     if (listPersonas) listPersonas().then(setPersonas).catch(reason => setError(String(reason)))
   }, [listPersonas])
@@ -298,7 +302,7 @@ export function MemberDialog({ member, members = NO_MEMBERS, listModels, listCli
           <div className={css.field} role="radiogroup" aria-label={t('memberCli')}>
             <span>{clis === undefined ? t('memberCliLoading') : t('memberCli')}</span>
             <span className={css.choiceRow}>
-              {(member?.cli === 'gemini' ? [...CLI_CHOICES, { cli: 'gemini', label: 'Gemini' }] : CLI_CHOICES).map(({ cli: id, label }) => {
+              {cliChoices.map(({ cli: id, label }) => {
                 const found = clis?.find(l => l.cli === id)
                 return (
                   <label key={id} className={css.choice} title={found?.path}>
