@@ -138,7 +138,7 @@ A channel can set a permission level for each member: `full`, `edit`, `ask` or `
 - **Fence.** The fence reads the same mode in `Scope.Mode`, so the folder rules follow the level the session really runs at.
 - **Change.** `SessionSettings` is compared at the start of every turn. A different level recycles the session and resumes the same conversation on the next turn. There is no hot switch.
 - **Auto-approve.** Approval follows the session's real mode (`stateAutoApproves`, `startApproveAll`), not the agent's own mode.
-- **Tables.** Claude Code: full=bypassPermissions, edit=acceptEdits, ask=default, readonly=plan. Codex: full=yolo, edit=full-auto, ask=suggest, readonly=suggest (Codex has no stricter mode, so it reports `ask`). Other agents use the modes they advertise; if none matches a level, the level is not offered.
+- **Tables.** Claude Code: full=bypassPermissions, edit=acceptEdits, ask=default, readonly=plan. Codex: full=yolo, edit=full-auto, ask=suggest, readonly=suggest (Codex has no stricter mode, so it reports `ask`). ACP and DSH use the modes the agent advertises at run time (a level with no matching mode is not offered). Other agents do not support per-channel levels and keep their own mode.
 - **Report.** `GET /api/v1/access` lists, per project, its own mode, level and fence, and the levels it can run at. A project with no `levels` keeps its own level.
 
 ## Known gaps (left to later work)
