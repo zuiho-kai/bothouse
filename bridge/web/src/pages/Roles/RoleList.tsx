@@ -15,7 +15,7 @@ import {
   ChevronDown,
   UserPlus,
 } from 'lucide-react';
-import { Button, EmptyState, Modal, Badge, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
+import { Button, EmptyState, Badge, RoleAvatar, StatePill, roleState, ROLE_STATE_LABEL, type RoleState } from '@/components/ui';
 import { cn } from '@/lib/utils';
 import { listRoles, restartRole, setRolePaused, type RoleInfo } from '@/api/roles';
 import { DSHNotice } from '@/components/DSHNotice';
@@ -24,7 +24,7 @@ import { platformMeta } from '@/lib/platformMeta';
 import { dshMemberId, dshOnlyRows } from '@/lib/dshMerge';
 import { shownName } from '@/api/projects';
 import { withBase } from '@/lib/basePath';
-import { deleteDSHMember, listDSHMembers, type DSHManagedMember } from '@/api/dsh';
+import { listDSHMembers, type DSHManagedMember } from '@/api/dsh';
 import { errorMessage } from '@/components/DSHNotice';
 import { usePageRefresh } from '@/lib/usePageRefresh';
 import { useDismiss } from '@/lib/useDismiss';
@@ -54,9 +54,7 @@ export default function RoleList() {
   const [msg, setMsg] = useState('');
   const [members, setMembers] = useState<DSHManagedMember[]>([]);
   const [memberError, setMemberError] = useState('');
-  const [editor, setEditor] = useState<DSHManagedMember | 'new' | null>(null);
-  const [deleteMember, setDeleteMember] = useState<DSHManagedMember | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
   // #579 v2: filter by state; 'all' keeps the old full grid
   const [filter, setFilter] = useState<RoleState | 'all'>('all');
   const [viewMode, setViewMode] = useState<'cards' | 'desk'>('cards');
@@ -90,15 +88,14 @@ export default function RoleList() {
 
   usePageRefresh(fetchRoles);
   useEffect(() => () => { requestId.current++; }, []);
-  const changed = () => { setEditor(null); setDeleteMember(null); window.dispatchEvent(new CustomEvent('cc:refresh')); };
-  const removeMember = async () => {
-    if (!deleteMember) return;
-    setDeleting(true); setError('');
-    try { await deleteDSHMember(deleteMember.id); changed(); }
-    catch (e) { setError(errorMessage(e)); }
-    finally { setDeleting(false); }
-  };
-  const memberActions = (member?: DSHManagedMember) => member ? <div className="mt-auto space-y-2">
+  const changed = () => { setEditorOpen(false); window.dispatchEvent(new CustomEvent('cc:refresh')); };
+  const settingsLink = (source: 'bridge' | 'dsh', name: string) => (
+    <Link to={`/roles/${source}/${encodeURIComponent(name)}${embedSuffix}`}
+      className="ml-auto shrink-0 font-medium text-ink-soft transition-colors hover:text-ink">
+      {t('roles.settings', '角色设置')} →
+    </Link>
+  );
+  const memberSummary = (member?: DSHManagedMember) => member ? <div className="mt-auto space-y-2">
     {member.apply.status !== 'not_configured' && <p className="text-xs text-ink-mute">{t(`dshManage.apply_${member.apply.status}`)}{member.apply.error ? `: ${member.apply.error}` : ''}</p>}
     {member.source === 'ui' && (member.can_edit || member.can_delete) && member.cli === 'codex' && (member.cliConfig?.model || member.cliConfig?.reasoningEffort) && <div className="space-y-1 text-xs text-ink-soft">
       <p className="text-ink-mute">{t('dshManage.savedConfigNextTurn')}</p>
@@ -110,10 +107,7 @@ export default function RoleList() {
       <p className="break-all">{t('dshManage.provider')}: {member.model.provider}</p>
       <p className="break-all">{t('dshManage.model')}: {member.model.model}</p>
     </div>}
-    {member.source === 'ui' && (member.can_edit || member.can_delete) ? <div className="flex flex-wrap gap-2">
-      {member.can_edit && <Button variant="secondary" size="sm" onClick={() => setEditor(member)}>{t('dshManage.edit')}</Button>}
-      {member.can_delete && <Button variant="secondary" size="sm" onClick={() => setDeleteMember(member)}>{t('dshManage.delete')}</Button>}
-    </div> : <p className="text-xs text-ink-mute">{t('dshManage.readOnly')}</p>}
+    {!member.can_edit && !member.can_delete && <p className="text-xs text-ink-mute">{t('dshManage.readOnly')}</p>}
   </div> : <p className="mt-auto text-xs text-ink-mute">{t('dshManage.unavailable')}</p>;
 
   const handleRestart = async (name: string) => {
@@ -232,7 +226,7 @@ export default function RoleList() {
                   type="button"
                   role="menuitem"
                   data-testid="roles-add-dsh"
-                  onClick={() => { setAddOpen(false); setEditor('new'); }}
+                  onClick={() => { setAddOpen(false); setEditorOpen(true); }}
                   className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
                 >
                   <UserPlus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
@@ -432,7 +426,7 @@ export default function RoleList() {
                       </p>
                     ))}
 
-                  {role.source === 'dsh' && memberActions(members.find(m => m.id === dshMemberId(role.name)))}
+                  {role.source === 'dsh' && memberSummary(members.find(m => m.id === dshMemberId(role.name)))}
                 </div>
 
                 {/* 底栏：连接平台，小圆点 + 名字 */}
@@ -483,14 +477,7 @@ export default function RoleList() {
                   ) : (
                     <span className="text-ink-mute">未连接平台</span>
                   )}
-                  {role.source !== 'dsh' && (
-                    <Link
-                      to={`/projects/${encodeURIComponent(role.name)}${embedSuffix}`}
-                      className="ml-auto shrink-0 font-medium text-ink-soft transition-colors hover:text-ink"
-                    >
-                      角色设置 →
-                    </Link>
-                  )}
+                  {role.source === 'dsh' ? settingsLink('dsh', dshMemberId(role.name)) : settingsLink('bridge', role.name)}
                 </div>
               </article>
             );
@@ -499,7 +486,16 @@ export default function RoleList() {
       )}
       {viewMode === 'cards' && extraMembers.length > 0 && <section className="space-y-3">
         <h2 className="px-1 text-[13px] font-semibold uppercase tracking-wider text-ink-mute">{t('dshManage.otherMembers')}</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">{extraMembers.map(m => <article key={m.id} className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-ui-1"><div className="flex items-center gap-3"><LibraryAvatar url={resolveRoleAvatar({ name: m.name, agentType: m.cli ?? undefined, model: m.model?.model }, avatarStyle)} name={m.name} size={40} /><p className="font-semibold text-ink">{m.name}</p></div>{memberActions(m)}</article>)}</div>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {extraMembers.map(m => <article key={m.id} className="flex flex-col gap-4 rounded-card bg-surface p-5 shadow-ui-1">
+            <div className="flex items-center gap-3">
+              <LibraryAvatar url={resolveRoleAvatar({ name: m.name, agentType: m.cli ?? undefined, model: m.model?.model }, avatarStyle)} name={m.name} size={40} />
+              <p className="font-semibold text-ink">{m.name}</p>
+            </div>
+            {memberSummary(m)}
+            {settingsLink('dsh', m.id)}
+          </article>)}
+        </div>
       </section>}
       <div className="flex flex-wrap items-center justify-end gap-3 rounded-card border border-hairline bg-surface/80 px-4 py-2.5 text-xs text-ink-soft">
         <Link
@@ -509,12 +505,7 @@ export default function RoleList() {
           用量明细表 →
         </Link>
       </div>
-      {editor && <DSHMemberEditor member={editor === 'new' ? null : editor} onClose={() => setEditor(null)} onSaved={changed} />}
-      <Modal open={!!deleteMember} onClose={() => setDeleteMember(null)} title={t('dshManage.delete')}>
-        <p className="text-sm text-ink-soft">{t('dshManage.deleteConfirm', { name: deleteMember?.name })}</p>
-        {error && <p role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
-        <div className="mt-4 flex justify-end gap-2"><Button variant="secondary" onClick={() => setDeleteMember(null)}>{t('common.cancel')}</Button><Button disabled={deleting} onClick={removeMember}>{t('dshManage.delete')}</Button></div>
-      </Modal>
+      {editorOpen && <DSHMemberEditor member={null} onClose={() => setEditorOpen(false)} onSaved={changed} />}
     </div>
   );
 }

@@ -7,6 +7,7 @@ import Dashboard from '@/pages/Dashboard';
 import Usage from '@/pages/Usage';
 import ProjectList from '@/pages/Projects/ProjectList';
 import ProjectDetail from '@/pages/Projects/ProjectDetail';
+import RoleSettings from '@/pages/Roles/RoleSettings';
 import SessionList from '@/pages/Sessions/SessionList';
 import SessionChat from '@/pages/Sessions/SessionChat';
 import ChatList from '@/pages/Chat/ChatList';
@@ -82,6 +83,7 @@ export default function App() {
         <Route path="task-tracker" element={<TaskTracker />} />
         <Route path="setup" element={<SetupRoute />} />
         <Route path="roles" element={<RoleList />} />
+        <Route path="roles/:source/:name" element={<RoleSettings />} />
         <Route path="devices" element={<DeviceList />} />
         <Route path="wiki-galaxy" element={<WikiGalaxyPage />} />
         <Route path="apps" element={<AppList />} />

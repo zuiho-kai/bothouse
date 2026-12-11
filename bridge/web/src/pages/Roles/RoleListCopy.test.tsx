@@ -41,6 +41,6 @@ describe('team page copy (#3100)', () => {
     expect(text).toContain('helper');
     expect(text).not.toContain('dshManage.source');
     expect(text).not.toContain('dshManage.apply_not_configured');
-    expect(text).toContain('dshManage.edit');
+    expect(container?.querySelector('a[href="/roles/dsh/helper"]')?.textContent).toContain('角色设置');
   });
 });

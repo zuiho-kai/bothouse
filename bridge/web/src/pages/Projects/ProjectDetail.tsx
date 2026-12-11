@@ -5,10 +5,11 @@ import { useEffect, useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowLeft, Plug, Heart, Settings, Layers, Zap, Pause, Play,
+  Plug, Heart, Settings, Layers, Zap, Pause, Play,
   Trash2, Plus, Check, X, Clock, ExternalLink, Link2, UserRound, MessageSquare,
 } from 'lucide-react';
 import PersonaPanel from './PersonaPanel';
+import { RoleDetailLayout } from './RoleDetailLayout';
 import SocialPanel from './SocialPanel';
 import QQSettingsPanel from './QQSettingsPanel';
 import QQBotSettingsPanel from './QQBotSettingsPanel';
@@ -102,7 +103,7 @@ const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || t
 
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
-export default function ProjectDetail() {
+export default function ProjectDetail({ backTo = '/projects' }: { backTo?: string } = {}) {
   const { t } = useTranslation();
   const { name } = useParams<{ name: string }>();
   const [tab, setTab] = useState<Tab>('overview');
@@ -179,7 +180,7 @@ export default function ProjectDetail() {
         // Wait for service to come back up before navigating
         await waitForService(8000);
       }
-      navigate('/projects');
+      navigate(backTo);
     } catch (e: any) {
       alert(e?.message || String(e));
     } finally {
@@ -327,34 +328,7 @@ export default function ProjectDetail() {
       : shownName(project) || name || '';
 
   return (
-    <div className="space-y-6 animate-fade-in ">
-      {/* Back + title */}
-      <div className="flex items-center gap-3">
-        <Link to="/projects" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-          <ArrowLeft size={18} className="text-gray-400" />
-        </Link>
-        <h2 className="text-xl font-bold text-gray-900 dark:text-white">{roleLabel(headerName, selectedAgentType || project?.agent_type || '')}</h2>
-      </div>
-
-      {/* Tabs */}
-      <div className="flex gap-2">
-        {tabs.map(({ key, icon: Icon }) => (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            className={cn(
-              'flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors',
-              tab === key
-                ? 'bg-gray-900 dark:bg-gray-700 text-white'
-                : 'bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-            )}
-          >
-            <Icon size={16} />
-            {t(`projects.tabs.${key}`)}
-          </button>
-        ))}
-      </div>
-
+    <RoleDetailLayout backTo={backTo} title={roleLabel(headerName, selectedAgentType || project?.agent_type || '')} tabs={tabs} tab={tab} onTab={setTab}>
       {/* Tab content */}
       {tab === 'persona' && name && <PersonaPanel key={name} project={name} />}
       {tab === 'social' && name && <SocialPanel project={name} />}
@@ -861,6 +835,6 @@ export default function ProjectDetail() {
           </div>
         </div>
       </Modal>
-    </div>
+    </RoleDetailLayout>
   );
 }
