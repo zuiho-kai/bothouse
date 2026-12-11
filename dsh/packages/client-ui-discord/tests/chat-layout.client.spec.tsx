@@ -131,7 +131,7 @@ it('leaves a task parked by the hourly wrap-up out of the busy marks, like the b
   const dsAvatar = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button').find(b => b.getAttribute('aria-label')?.startsWith('鲸'))!
   expect(dsAvatar.getAttribute('data-state')).toBe('busy')
   fireEvent.click(dsAvatar)
-  expect(within(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '鲸') })).getByText('任务7')).toBeTruthy()
+  expect(within(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '鲸') })).getByText('#7 任务7')).toBeTruthy()
 })
 
 describe('live header integration (#113, #2461)', () => {

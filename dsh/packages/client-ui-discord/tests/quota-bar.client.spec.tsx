@@ -15,13 +15,13 @@ const t = (key: keyof typeof zh, values?: Record<string, unknown>): string => Ob
 it('#3116 a member whose CLI is not logged in reads 登录后显示, not 未知', () => {
   render(<QuotaBar t={t} entries={[{ id: 'ju', name: '橘', needsLogin: true }]} />)
   expect(screen.getByText(zh.quotaNeedLogin)).toBeTruthy()
-  expect(screen.queryByText(zh.quotaUnknown)).toBeNull()
+  expect(screen.queryByText('未知')).toBeNull()
 })
 
 it('#3116 a logged-in member without measurements yet reads 用过后显示, not 未知', () => {
   render(<QuotaBar t={t} entries={[{ id: 'ju', name: '橘' }]} />)
   expect(screen.getByText(zh.quotaAfterUse)).toBeTruthy()
-  expect(screen.queryByText(zh.quotaUnknown)).toBeNull()
+  expect(screen.queryByText('未知')).toBeNull()
 })
 
 it('#3116 the standing 悬停查看详情 hint is gone and a measured quota still shows its percent', () => {
