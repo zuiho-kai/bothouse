@@ -42,10 +42,6 @@ func TestCLITraitsKeepTheOldLists(t *testing.T) {
 		}
 		t.Logf("%-12s 重启续原会话=%-5v 遗留进程特征=%v 代码地图=%v", name, agentResumesSessions(name), orphanMarkers(name, "/data"), codeMapCLI(name))
 	}
-	// Every registered agent type has a row (cli_parity_test.go checks the directories too).
-	for _, name := range ListRegisteredAgents() {
-		if _, ok := cliTraitTable[name]; !ok {
-			t.Errorf("agent type %q has no row in cliTraitTable", name)
-		}
-	}
+	// That every real agent has a row is cli_parity_test.go's check: in this package the registry
+	// holds only the fake agents other tests register, whichever of them ran first.
 }

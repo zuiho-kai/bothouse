@@ -158,7 +158,7 @@ func (e *Engine) ModelStatus(ctx context.Context, sessionKey string) ModelStatus
 		st.AutoChat, st.AutoTask = t.chatModel, t.taskModel
 		st.AutoPaused = t.manual(e.interactiveKeyForSessionKey(sessionKey), time.Now())
 	}
-	if d := e.dispatch; d.hard != "" {
+	if d := e.dispatchMode.tiers; d.hard != "" {
 		own := modelOf(agent)
 		st.TierLead, st.TierWork, st.TierHard = firstNonEmpty(d.lead, own), firstNonEmpty(d.work, own), d.hard
 	}

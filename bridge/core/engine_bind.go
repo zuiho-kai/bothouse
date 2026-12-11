@@ -407,7 +407,7 @@ func (e *Engine) commandContextWithWorkspace(p Platform, msg *Message) (Agent, *
 	if usesProjectChat(p) {
 		return e.agent, e.sessions, msg.SessionKey, "", nil
 	}
-	if r, ok := e.channelFolderContext(msg.SessionKey); ok {
+	if r, ok := channelFolderContext(e, msg.SessionKey); ok {
 		return r.agent, r.sessions, r.interactiveKey, r.workspace, nil
 	}
 	if !e.multiWorkspace {

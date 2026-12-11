@@ -227,7 +227,7 @@ func (e *Engine) ExecuteCronJob(job *CronJob) error {
 	}
 
 	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
-	route := e.sessionRoute(targetPlatform, sessionKey)
+	route := sessionRoute(e, targetPlatform, sessionKey)
 	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
 	if job.WorkDir != "" {
@@ -631,7 +631,7 @@ func (e *Engine) ExecuteTimerJob(job *TimerJob) error {
 	}
 
 	// Priority: job.WorkDir (explicit) > channel folder > workspace binding > the role's own.
-	route := e.sessionRoute(targetPlatform, sessionKey)
+	route := sessionRoute(e, targetPlatform, sessionKey)
 	agent, sessions, workspaceDir := route.agent, route.sessions, route.workspace
 
 	if job.WorkDir != "" {
@@ -1391,7 +1391,7 @@ func (e *Engine) executeHeartbeatTurn(sessionKey, prompt string, silent bool, wa
 		wakeID:     wakeID,
 	}
 
-	route := e.folderOrOwnRoute(sessionKey)
+	route := folderOrOwnRoute(e, sessionKey)
 	session := route.sessions.GetOrCreateActive(sessionKey)
 	if !session.TryLock() {
 		// maomao fork: queued behind the running turn like a cron/timer job (see ExecuteTimerJob),
