@@ -152,6 +152,10 @@
     "subtitle": "로컬 API로 연결된 데스크톱 펫, 트레이 클라이언트 및 기타 동반 앱을 관리합니다",
     "noDevices": "연결된 동반 앱이 없습니다. 데스크톱 펫과 트레이 클라이언트는 로컬 API를 통해 자동으로 연결할 수 있습니다."
   },
+  "devicesMoved": {
+    "text": "동반 앱은 \"기기 및 외부 연결\"로 이동했습니다. 여는 중…",
+    "open": "기기 및 외부 연결 열기"
+  },
   "roles": {
     "title": "역할 관리",
     "all": "All",    "subtitle": "모든 역할의 상태, 현재 작업, 모델 설정 및 사용량을 한곳에서 확인합니다",
@@ -286,6 +290,7 @@
     "view": "보기",
     "viewCards": "카드 보기",
     "viewRows": "간단히 보기",
+    "viewRoles": "역할별",
     "liveOnly": "온라인",
     "withMessages": "메시지 있음",
     "emptyHint": "어떤 플랫폼에서든 봇에 메시지를 보내면 세션이 여기에 표시됩니다.",
@@ -655,6 +660,8 @@
     "streamPreviewEnabledHint": "IM에서 실시간 스트리밍 업데이트를 표시합니다",
     "streamPreviewInterval": "간격 (ms)",
     "streamPreviewIntervalHint": "미리보기 업데이트 사이의 최소 밀리초",
+    "switchesOnFeatures": "생각 과정, 도구 호출, 스트리밍 미리보기 켜기/끄기는 기능 스위치 페이지에 있습니다.",
+    "openFeatures": "기능 스위치 열기",
     "rateLimit": "요청 속도 제한",
     "rlMaxMessages": "최대 메시지 수",
     "rlMaxMessagesHint": "기간당 최대 메시지 수; 0 = 사용 안 함",

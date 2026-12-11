@@ -2084,6 +2084,31 @@ func (p *Platform) ResolveChannelName(channelID string) (string, error) {
 	return name, nil
 }
 
+// ChannelURL: https://discord.com/channels/<guild>/<channel>, "" when the channel is not found
+// (core.ChannelURLResolver, the global tasks page's link back to a board row's channel).
+func (p *Platform) ChannelURL(channelID string) string {
+	if channelID == "" || p.session == nil {
+		return ""
+	}
+	var guild string
+	if p.session.State != nil {
+		if ch, err := p.session.State.Channel(channelID); err == nil && ch != nil {
+			guild = ch.GuildID
+		}
+	}
+	if guild == "" {
+		ch, err := p.session.Channel(channelID)
+		if err != nil || ch == nil {
+			return ""
+		}
+		guild = ch.GuildID
+	}
+	if guild == "" {
+		guild = "@me"
+	}
+	return "https://discord.com/channels/" + guild + "/" + channelID
+}
+
 func (p *Platform) Stop() error {
 	p.mu.Lock()
 	p.stopping = true

@@ -1,7 +1,7 @@
 import { BASE_PATH } from './basePath';
 
-/** Collab host pages this panel can show: the wiki galaxy and the team desk. */
-export type CollabPage = 'wiki-galaxy' | 'desk';
+/** Collab host pages this panel can show: the wiki galaxy, the team desk, and 设备与外接端. */
+export type CollabPage = 'wiki-galaxy' | 'desk' | 'devices';
 
 /** Prefix the DSH sidebar entry mounts the panel under (dsh/collab/panel.mjs PANEL_PREFIX). */
 const PANEL_MOUNT = '/collab/panel';
@@ -47,4 +47,29 @@ export function dshHomeUrl(mountPath: string = BASE_PATH, token: string = ''): s
   const dshBase = embedded ? base.slice(0, -PANEL_MOUNT.length) : `${base}/dsh`;
   const query = !embedded && token ? `?token=${encodeURIComponent(token)}` : '';
   return `${dshBase}/${query}`;
+}
+
+/**
+ * collabPageUrl for an old panel address that moved to a collab page: the old address's query
+ * (?embed=desktop, ?scheme=…) rides along; `token` and `next` belong to the panel login and are
+ * not carried (the token is added again only on the /dsh/ hop, see collabPageUrl).
+ * @param page - collab page name.
+ * @param search - the old address's query string, with or without '?'.
+ * @param mountPath - panel mount path; defaults to the page's own base.
+ * @param token - panel token for the /dsh/ hop.
+ */
+export function collabPageUrlKeepQuery(
+  page: CollabPage,
+  search: string,
+  mountPath: string = BASE_PATH,
+  token: string = '',
+): string {
+  const target = collabPageUrl(page, mountPath, token);
+  const [path, own = ''] = target.split('?');
+  const q = new URLSearchParams(own);
+  new URLSearchParams(search).forEach((value, key) => {
+    if (key !== 'token' && key !== 'next' && !q.has(key)) q.append(key, value);
+  });
+  const rest = q.toString();
+  return rest ? `${path}?${rest}` : path;
 }

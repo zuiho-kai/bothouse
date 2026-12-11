@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import {
-  X, MessageSquare, Circle, User, Bot, Plus,
+  X, MessageSquare, Circle, User, Bot, Plus, Globe,
 } from 'lucide-react';
 import { Badge } from '@/components/ui';
 import type { Session } from '@/api/sessions';
@@ -24,9 +24,12 @@ interface Props {
   currentSessionId: string;
   onSelect: (session: Session) => void;
   onNewSession?: () => void;
+  /** Open the role's Web session (bridge:web-admin:<project>). */
+  onOpenWebSession?: () => void;
 }
 
-export default function SessionDrawer({ open, onClose, sessions, currentSessionId, onSelect, onNewSession }: Props) {
+/** Same-role session drawer used by SessionChat: switch session, open the Web session, start a new one. */
+export default function RoleSessionDrawer({ open, onClose, sessions, currentSessionId, onSelect, onNewSession, onOpenWebSession }: Props) {
   const { t } = useTranslation();
 
   return (
@@ -53,8 +56,9 @@ export default function SessionDrawer({ open, onClose, sessions, currentSessionI
               <button
                 type="button"
                 onClick={onNewSession}
-                className="p-1.5 rounded-lg text-gray-400 hover:text-accent hover:bg-accent/10 transition-colors"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-accent hover:bg-accent/10 transition-[color,background-color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                 title={t('cmd.new')}
+                aria-label={t('cmd.new')}
               >
                 <Plus size={16} />
               </button>
@@ -62,7 +66,8 @@ export default function SessionDrawer({ open, onClose, sessions, currentSessionI
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/[0.06] transition-colors"
+              aria-label={t('common.close', '关闭')}
+              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-white/[0.06] transition-[color,background-color,transform] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
             >
               <X size={16} />
             </button>
@@ -71,6 +76,16 @@ export default function SessionDrawer({ open, onClose, sessions, currentSessionI
 
         {/* Session list */}
         <div className="flex-1 overflow-y-auto py-2 px-2">
+          {onOpenWebSession && (
+            <button
+              type="button"
+              onClick={onOpenWebSession}
+              className="mb-1 flex w-full items-center gap-1.5 rounded-xl p-3 text-left text-sm font-medium text-gray-900 transition-[background-color,transform] hover:bg-gray-100/80 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 dark:text-white dark:hover:bg-white/[0.04]"
+            >
+              <Globe size={13} className="shrink-0 text-accent" />
+              {t('chat.defaultSession')}
+            </button>
+          )}
           {sessions.length === 0 ? (
             <div className="text-center text-sm text-gray-400 py-8">{t('sessions.noSessions')}</div>
           ) : (
@@ -82,7 +97,7 @@ export default function SessionDrawer({ open, onClose, sessions, currentSessionI
                   type="button"
                   onClick={() => onSelect(s)}
                   className={cn(
-                    'w-full text-left p-3 rounded-xl mb-1 transition-all duration-200',
+                    'w-full text-left p-3 rounded-xl mb-1 transition-[background-color,transform] duration-200 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
                     isCurrent
                       ? 'bg-accent/10 ring-1 ring-accent/30'
                       : 'hover:bg-gray-100/80 dark:hover:bg-white/[0.04]',

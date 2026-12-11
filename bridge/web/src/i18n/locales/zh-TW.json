@@ -109,28 +109,28 @@
     "dshError": "暫時無法取得 DSH 活動，仍可查看橋接活動。"
   },
   "nav": {
-    "taskTracker": "任務追蹤",
+    "taskTracker": "全域任務與定時",
     "addPlatform": "新增平台",
     "addRole": "新增角色/模型",
     "library": "角色庫",
     "imageGen": "生圖",
     "dashboard": "總覽",
     "inbox": "收件匣",
-    "roles": "角色",
+    "roles": "團隊與角色",
     "devices": "外接端",
-    "apps": "接入應用",
+    "apps": "聊天平台",
     "plugins": "外掛",
     "projects": "專案",
     "providers": "服務商",
-    "sessions": "工作階段",
+    "sessions": "會話記錄",
     "chat": "對話",
     "cron": "排程工作",
     "bridge": "橋接",
     "skills": "技能",
     "system": "系統",
-    "wikiGalaxy": "Wiki 星河",
+    "wikiGalaxy": "知識星河",
     "forum": "記憶論壇",
-    "gate": "閘門",
+    "gate": "接話（閘門）",
     "features": "功能開關",
     "isolation": "頻道隔離",
     "pet": "桌寵外掛"
@@ -154,8 +154,12 @@
     "subtitle": "管理透過本機 API 連線的桌面寵物、系統匣用戶端及其他夥伴",
     "noDevices": "目前沒有連線的夥伴。桌面寵物與系統匣用戶端可透過本機 API 自動連線。"
   },
+  "devicesMoved": {
+    "text": "外接端已併入「裝置與外接端」，正在開啟…",
+    "open": "開啟裝置與外接端"
+  },
   "roles": {
-    "title": "角色管理",
+    "title": "團隊與角色",
     "all": "全部",    "subtitle": "在同一處查看所有角色的狀態、目前工作、模型設定與用量",
     "noRoles": "尚未設定角色",
     "membersIntentOff": "尚未啟用 Server Members Intent",
@@ -166,6 +170,7 @@
 
   },
   "dashboard": {
+    "dshMembers": "DSH 成員",
     "title": "總覽",
     "version": "版本",
     "uptime": "運作時間",
@@ -289,6 +294,7 @@
     "view": "檢視",
     "viewCards": "卡片檢視",
     "viewRows": "精簡檢視",
+    "viewRoles": "按角色",
     "liveOnly": "線上",
     "withMessages": "有訊息",
     "emptyHint": "在任一平台傳訊息給機器人，工作階段就會顯示在這裡。",
@@ -658,6 +664,8 @@
     "streamPreviewEnabledHint": "在 IM 中顯示即時串流更新",
     "streamPreviewInterval": "間隔（毫秒）",
     "streamPreviewIntervalHint": "預覽更新之間的最小毫秒數",
+    "switchesOnFeatures": "思考過程、工具呼叫、串流預覽這三個開關在功能開關頁。",
+    "openFeatures": "前往功能開關頁",
     "rateLimit": "頻率限制",
     "rlMaxMessages": "最大訊息數",
     "rlMaxMessagesHint": "每個視窗內的最大訊息數；0 = 不限制",
@@ -779,7 +787,7 @@
     "toggle": "切換主題"
   },
   "wikiGalaxy": {
-    "title": "Wiki 星河",
+    "title": "知識星河",
     "subtitle": "把 wiki 畫成星系：每頁一顆星，點星看內容。唯讀，不改檔案。",
     "open": "單獨開啟"
   },
@@ -870,8 +878,9 @@
     "membersNote": "僅統計本機，帳號按平台分開。呼叫結束後顯示歸屬；舊記錄、背景及轉派用量歸未歸屬。* 部分請求未設定價格。"
   },
   "navGroup": {
+    "team": "團隊",
     "main": "常用",
-    "collab": "協作",
+    "collab": "共享記憶",
     "connect": "接入",
     "extend": "擴充",
     "settings": "設定"
@@ -880,5 +889,42 @@
     "allFeatures": "全部功能",
     "more": "更多",
     "addRoleHint": "接一個新的 AI 進來，設定好就能在群裡工作"
+  },
+  "globalTasks": {
+    "title": "全域任務與定時",
+    "subtitle": "所有頻道的任務板合在一張表裡，下面是定時任務和一次性定時。",
+    "boardTitle": "所有頻道的任務板",
+    "boardHint": "和 board list --all 讀同一份任務板；點右邊跳回原帖或頻道。",
+    "channel": "頻道",
+    "allChannels": "全部頻道",
+    "state": "狀態",
+    "allStates": "全部",
+    "colName": "任務名",
+    "colState": "狀態",
+    "colChannel": "所屬頻道",
+    "colWho": "負責人",
+    "colLink": "連結",
+    "openPost": "原帖",
+    "openChannel": "頻道",
+    "empty": "任務板上沒有進行中的任務",
+    "noMatch": "沒有符合篩選的任務",
+    "loadError": "任務板讀取失敗，稍後自動重試",
+    "cronHint": "bothouse cron 設的，按時間表反覆跑。",
+    "scheduleTitle": "定時任務",
+    "timersTitle": "一次性定時",
+    "timersHint": "bothouse timer 設的，到點跑一次就歸檔。",
+    "noTimers": "沒有待觸發的一次性定時",
+    "timerDelete": "刪除定時 {{name}}",
+    "timerDeleteConfirm": "刪除一次性定時「{{name}}」？",
+    "states": {
+      "stuck": "卡住",
+      "review": "待驗收",
+      "paused": "等回答",
+      "waiting": "排隊",
+      "running": "進行中",
+      "release": "待上線",
+      "on_hold": "擱置",
+      "done": "今天完成"
+    }
   }
 }

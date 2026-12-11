@@ -89,7 +89,7 @@ export default function Header() {
       )}
     >
       {/* The original wordmark, as before the redesign; phones had no brand in the bar and still don't. */}
-      <NavLink to="/" className={cn('mr-3 hidden shrink-0 items-center rounded-control px-1 sm:flex', ring)} aria-label="bothouse">
+      <NavLink to="/roles" className={cn('mr-3 hidden shrink-0 items-center rounded-control px-1 sm:flex', ring)} aria-label="bothouse">
         <span className="text-base font-bold tracking-tight text-ink">
           bothouse<span className="text-accent">.</span>
         </span>

@@ -109,29 +109,29 @@
     "dshError": "DSH activity is unavailable. Bridge activity is still visible."
   },
   "nav": {
-    "taskTracker": "Task tracker",
+    "taskTracker": "Tasks & schedules",
     "addPlatform": "Add platform",
     "addRole": "Add role / model",
     "library": "Library",
     "imageGen": "Images",
     "dashboard": "Dashboard",
     "inbox": "Inbox",
-    "roles": "Roles",
+    "roles": "Team & roles",
     "devices": "Companions",
-    "apps": "Apps",
+    "apps": "Chat platforms",
     "plugins": "Plugins",
     "projects": "Projects",
     "providers": "Providers",
-    "sessions": "Sessions",
+    "sessions": "Session history",
     "chat": "Chat",
     "cron": "Cron",
     "bridge": "Bridge",
     "skills": "Skills",
     "system": "System",
     "usage": "Usage",
-    "wikiGalaxy": "Wiki galaxy",
+    "wikiGalaxy": "Knowledge galaxy",
     "forum": "Memory forum",
-    "gate": "Gate",
+    "gate": "Who answers (gate)",
     "features": "Feature switches",
     "isolation": "Channel isolation",
     "pet": "Pet Plugin"
@@ -151,12 +151,16 @@
     "subtitle": "Manage desktop pets, tray clients, and other companions connected through the local API",
     "noDevices": "No companions are connected. Desktop pets and tray clients can connect automatically through the local API."
   },
+  "devicesMoved": {
+    "text": "Companions have moved to \"Devices & remotes\". Opening…",
+    "open": "Open Devices & remotes"
+  },
   "plugins": {
     "stateClientUi": "Client UI package",
     "clientUiNote": "Provided by DSH; the panel cannot switch it."
   },
   "roles": {
-    "title": "Role management",
+    "title": "Team & roles",
     "subtitle": "View status, current work, model settings, and usage for every role in one place",
     "noRoles": "No roles configured",
     "membersIntentOff": "Server Members Intent is off",
@@ -167,6 +171,7 @@
     "addNewRoleHint": "Pick a platform and connect a new role"
   },
   "dashboard": {
+    "dshMembers": "DSH members",
     "title": "Dashboard",
     "version": "Version",
     "uptime": "Uptime",
@@ -291,6 +296,7 @@
     "view": "View",
     "viewCards": "Card view",
     "viewRows": "Compact view",
+    "viewRoles": "By role",
     "liveOnly": "Online",
     "withMessages": "Has messages",
     "emptyHint": "Send the bot a message on any platform and the session will appear here.",
@@ -661,6 +667,8 @@
     "streamPreviewEnabledHint": "Show real-time streaming updates in IM",
     "streamPreviewInterval": "Interval (ms)",
     "streamPreviewIntervalHint": "Minimum milliseconds between preview updates",
+    "switchesOnFeatures": "The on/off switches for thinking messages, tool messages and streaming preview are on the Features page.",
+    "openFeatures": "Open Features",
     "rateLimit": "Rate limit",
     "rlMaxMessages": "Max messages",
     "rlMaxMessagesHint": "Max messages per window; 0 = disabled",
@@ -875,7 +883,7 @@
     "membersNote": "Local instance only. Accounts are separate per platform. Attribution appears after a turn finishes; old, background and delegated usage stays unassigned. * Some requests have no configured price."
   },
   "wikiGalaxy": {
-    "title": "Wiki galaxy",
+    "title": "Knowledge galaxy",
     "subtitle": "The wiki as a galaxy: one star per page, click a star to read it. Read-only.",
     "open": "Open separately"
   },
@@ -954,8 +962,9 @@
     "savedRoute": "Saved DSH route"
   },
   "navGroup": {
+    "team": "Team",
     "main": "Workspace",
-    "collab": "Collaborate",
+    "collab": "Shared memory",
     "connect": "Connections",
     "extend": "Extensions",
     "settings": "Settings"
@@ -1000,5 +1009,42 @@
     "secretLabel": "Value",
     "secretPrivacy": "It goes only to bothouse on this machine and stays here. The AI and the chat see only the name, never the value.",
     "secretSaved": "Saved as {{name}}."
+  },
+  "globalTasks": {
+    "title": "Tasks & schedules",
+    "subtitle": "Every channel's task board in one table, with cron jobs and one-shot timers below.",
+    "boardTitle": "All channels' task boards",
+    "boardHint": "Same board as board list --all; the link on the right jumps back to the post or channel.",
+    "channel": "Channel",
+    "allChannels": "All channels",
+    "state": "State",
+    "allStates": "All",
+    "colName": "Task",
+    "colState": "State",
+    "colChannel": "Channel",
+    "colWho": "Owner",
+    "colLink": "Link",
+    "openPost": "Post",
+    "openChannel": "Channel",
+    "empty": "Nothing open on the task board",
+    "noMatch": "No task matches the filter",
+    "loadError": "Could not read the task board; retrying shortly",
+    "cronHint": "Set with bothouse cron; runs again on its schedule.",
+    "scheduleTitle": "Schedules",
+    "timersTitle": "One-shot timers",
+    "timersHint": "Set with bothouse timer; each runs once, then is archived.",
+    "noTimers": "No pending one-shot timers",
+    "timerDelete": "Delete timer {{name}}",
+    "timerDeleteConfirm": "Delete one-shot timer \"{{name}}\"?",
+    "states": {
+      "stuck": "Stuck",
+      "review": "In review",
+      "paused": "Waiting on answer",
+      "waiting": "Queued",
+      "running": "In progress",
+      "release": "To ship",
+      "on_hold": "On hold",
+      "done": "Done today"
+    }
   }
 }

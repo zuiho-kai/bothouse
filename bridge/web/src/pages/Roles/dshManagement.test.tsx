@@ -12,7 +12,7 @@ declare const process: { env: Record<string, string | undefined> };
 const mocks = vi.hoisted(() => ({ roles: vi.fn(), members: vi.fn(), routes: vi.fn(), options: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), status: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: unknown) => typeof fallback === 'string' ? fallback : key }) }));
 vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, restartRole: vi.fn(), setRolePaused: vi.fn() }));
-vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, getDSHModelRoutes: mocks.routes, getDSHCliOptions: mocks.options, createDSHMember: mocks.create, updateDSHMember: mocks.update, deleteDSHMember: mocks.remove }));
+vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, getDSHModelRoutes: mocks.routes, getDSHCliOptions: mocks.options, createDSHMember: mocks.create, updateDSHMember: mocks.update, deleteDSHMember: mocks.remove, getDSHSummary: vi.fn(async () => { throw new Error('x'); }), dshStatus: () => 'running', connectedSources: () => [] }));
 vi.mock('@/api/wizard', async original => ({ ...await original<object>(), getDSHStatus: mocks.status }));
 vi.mock('@/pages/Setup/DSHSetup', () => ({ default: () => <div>INSTALL WIZARD</div> }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -159,7 +159,7 @@ describe('DSH member management', () => {
     await render(<RoleList />); expect(container.textContent).toContain('暂无角色配置');
     mocks.roles.mockImplementationOnce(() => new Promise(() => {}));
     await act(async () => window.dispatchEvent(new Event('cc:refresh')));
-    expect(container.textContent).toContain('暂无角色配置'); expect(container.querySelector('[aria-hidden=true]')).toBeNull();
+    expect(container.textContent).toContain('暂无角色配置'); expect(container.querySelector('.animate-pulse')).toBeNull();
     act(() => root.unmount()); const n = mocks.roles.mock.calls.length;
     await act(async () => { vi.advanceTimersByTime(30000); }); expect(mocks.roles).toHaveBeenCalledTimes(n);
     root = undefined as unknown as Root;
