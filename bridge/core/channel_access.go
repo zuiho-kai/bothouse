@@ -75,6 +75,10 @@ func AccessModeFor(agent Agent, level string) string {
 	if table, ok := accessModes[agent.Name()]; ok {
 		return table[level]
 	}
+	// Only the ACP family reads SessionSettings.Mode; other CLIs ignore it, so they are not offered.
+	if n := agent.Name(); n != "acp" && n != "dsh" {
+		return ""
+	}
 	if ms, ok := agent.(ModeSwitcher); ok {
 		for _, m := range ms.PermissionModes() {
 			if AccessLevelOfMode(m.Key) == level {
