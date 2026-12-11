@@ -22,7 +22,7 @@ const teamQuotaBlockName = "team_quota"
 
 // teamQuotaLines: one line per live teammate that cannot take work, sorted. A cooling line
 // carries the fixed deadline and never the time left, so an unchanged state is not resent.
-func (e *Engine) teamQuotaLines(now time.Time) []string {
+func teamQuotaLines(e *Engine, now time.Time) []string {
 	t := e.team
 	if t == nil || t.dir == "" {
 		return nil
@@ -57,8 +57,8 @@ func (e *Engine) teamQuotaLines(now time.Time) []string {
 
 // teamQuotaBlock is the text for this delivery, "" when there is nothing to say. When every
 // teammate named earlier in this context is back, it says so once.
-func (e *Engine) teamQuotaBlock(session *Session) string {
-	lines := e.teamQuotaLines(time.Now())
+func teamQuotaBlock(e *Engine, session *Session) string {
+	lines := teamQuotaLines(e, time.Now())
 	if len(lines) == 0 {
 		if session == nil || !session.onceSent(teamQuotaBlockName) {
 			return ""

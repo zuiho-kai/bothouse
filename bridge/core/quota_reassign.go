@@ -67,7 +67,7 @@ func (e *Engine) quotaReassignPick(session, title string, exclude ...string) (*E
 // relay, a workspace claim) each read the deadline only, so a provider that gives no reset time
 // (Grok's 402) was skipped by cron alone: 2026-12-11 grok had been exhausted since 10:10 and a
 // 20:11 @ still started it, failed, and the work went nowhere.
-func (e *Engine) quotaDeadFor(scope quotaScope, now time.Time) (until time.Time, dead bool) {
+func quotaDeadFor(e *Engine, scope quotaScope, now time.Time) (until time.Time, dead bool) {
 	until = e.quotaCoolingForAt(scope, now)
 	e.capMu.Lock()
 	if e.capUntil.After(now) && e.capUntil.After(until) {
@@ -81,13 +81,13 @@ func (e *Engine) quotaDeadFor(scope quotaScope, now time.Time) (until time.Time,
 }
 
 // quotaDead is quotaDeadFor for work arriving in session, now.
-func (e *Engine) quotaDead(session string) bool {
-	_, dead := e.quotaDeadFor(e.admissionQuotaScope(e.agent, session), time.Now())
+func quotaDead(e *Engine, session string) bool {
+	_, dead := quotaDeadFor(e, e.admissionQuotaScope(e.agent, session), time.Now())
 	return dead
 }
 
 // quotaDeadState words when the role is back: the cooldown's end, or that no reset time is known.
-func (e *Engine) quotaDeadState(until time.Time) string {
+func quotaDeadState(e *Engine, until time.Time) string {
 	if until.IsZero() {
 		return e.i18n.T(MsgQuotaDeadNoReset)
 	}
@@ -97,7 +97,7 @@ func (e *Engine) quotaDeadState(until time.Time) string {
 // quotaReassignOptions lists who can take the work instead of e, for the dispatcher to read:
 // free, quota available, bound in session's chat; the primary role and exclude are left out, as
 // in quotaReassignPick. Empty text means nobody.
-func (e *Engine) quotaReassignOptions(session string, exclude ...string) string {
+func quotaReassignOptions(e *Engine, session string, exclude ...string) string {
 	reserved := map[string]bool{}
 	for _, name := range exclude {
 		if name != "" {
@@ -118,20 +118,20 @@ func (e *Engine) quotaReassignOptions(session string, exclude ...string) string 
 
 // quotaDeadNotice is the line for a dispatch that is not handed on (a call inside a workspace, a
 // workspace claim): the role has no quota, the message did not reach it, and who is free.
-func (e *Engine) quotaDeadNotice(until time.Time, session string, exclude ...string) string {
-	who, state := e.DisplayName(), e.quotaDeadState(until)
-	if options := e.quotaReassignOptions(session, exclude...); options != "" {
+func quotaDeadNotice(e *Engine, until time.Time, session string, exclude ...string) string {
+	who, state := e.DisplayName(), quotaDeadState(e, until)
+	if options := quotaReassignOptions(e, session, exclude...); options != "" {
 		return e.i18n.Tf(MsgQuotaDeadOptions, who, state, options)
 	}
 	return e.i18n.Tf(MsgQuotaReassignBusy, who, state)
 }
 
 // quotaReassignNone is the channel line when no teammate can take the work.
-func (e *Engine) quotaReassignNone(who string, until, earliest time.Time) string {
+func quotaReassignNone(e *Engine, who string, until, earliest time.Time) string {
 	if !earliest.IsZero() {
-		return e.i18n.Tf(MsgQuotaReassignNone, who, e.quotaDeadState(until), quotaCoolingWhen(earliest))
+		return e.i18n.Tf(MsgQuotaReassignNone, who, quotaDeadState(e, until), quotaCoolingWhen(earliest))
 	}
-	return e.i18n.Tf(MsgQuotaReassignBusy, who, e.quotaDeadState(until))
+	return e.i18n.Tf(MsgQuotaReassignBusy, who, quotaDeadState(e, until))
 }
 
 // quotaReassignMention handles a message that calls this role while it has no quota (an @ from
@@ -152,7 +152,7 @@ func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time)
 	if msg.FromBot {
 		caller = msg.UserID
 	}
-	line := e.quotaCallerLine(p, caller, session, until)
+	line := quotaCallerLine(e, p, caller, session, until)
 	e.send(p, msg.ReplyCtx, line)
 	slog.Info("quota dead: call not started, caller told", "project", e.name, "caller", msg.UserID, "session", session, "message", msg.MessageID)
 	return true
@@ -163,7 +163,7 @@ func (e *Engine) quotaReassignMention(p Platform, msg *Message, until time.Time)
 // the earliest known teammate deadline). When a bot made the call (callerID is its user ID on
 // p), the line @s it and says the work is still its own; the role behind that bot is left out of
 // the list, since the caller is not its own replacement.
-func (e *Engine) quotaCallerLine(p Platform, callerID, session string, until time.Time) string {
+func quotaCallerLine(e *Engine, p Platform, callerID, session string, until time.Time) string {
 	caller := ""
 	if callerID != "" && p != nil {
 		for _, peer := range e.watchEngines() {
@@ -172,10 +172,10 @@ func (e *Engine) quotaCallerLine(p Platform, callerID, session string, until tim
 			}
 		}
 	}
-	line := e.quotaDeadNotice(until, session, caller)
-	if e.quotaReassignOptions(session, caller) == "" {
+	line := quotaDeadNotice(e, until, session, caller)
+	if quotaReassignOptions(e, session, caller) == "" {
 		if target, earliest := e.quotaReassignPick(session, "", caller); target == nil {
-			line = e.quotaReassignNone(e.DisplayName(), until, earliest)
+			line = quotaReassignNone(e, e.DisplayName(), until, earliest)
 		}
 	}
 	if callerID != "" && p != nil {
@@ -191,7 +191,7 @@ func (e *Engine) quotaCallerLine(p Platform, callerID, session string, until tim
 // the role has no quota (the first one, or one made while the record was "unknown" after a failed
 // usage query): quotaReassignMention cannot catch it, and before #2868 the caller got only the
 // role's own notice with no @, so the dispatching role was never woken.
-func (e *Engine) quotaDiedOnCall(p Platform, turn *interactiveTurn, notice string) string {
+func quotaDiedOnCall(e *Engine, p Platform, turn *interactiveTurn, notice string) string {
 	if turn == nil || turn.state == nil || turn.input != nil {
 		return notice
 	}
@@ -201,14 +201,14 @@ func (e *Engine) quotaDiedOnCall(p Platform, turn *interactiveTurn, notice strin
 	}
 	until := e.quotaCoolingForAt(turn.state.quotaScope, time.Now())
 	slog.Info("quota dead: turn died on a bot's call, caller told", "project", e.name, "caller", *id, "session", turn.sessionKey)
-	return notice + "\n" + e.quotaCallerLine(p, *id, teamChatKey(turn.sessionKey), until)
+	return notice + "\n" + quotaCallerLine(e, p, *id, teamChatKey(turn.sessionKey), until)
 }
 
 // quotaReassignedLine tells the dispatcher the work moved: e has no quota, the message did not
 // reach it, target took it, and who else is free (target left out).
-func (e *Engine) quotaReassignedLine(until time.Time, target *Engine, session string, exclude ...string) string {
-	line := e.i18n.Tf(MsgQuotaReassigned, e.DisplayName(), e.quotaDeadState(until), target.DisplayName())
-	if others := e.quotaReassignOptions(session, append(exclude, target.name)...); others != "" {
+func quotaReassignedLine(e *Engine, until time.Time, target *Engine, session string, exclude ...string) string {
+	line := e.i18n.Tf(MsgQuotaReassigned, e.DisplayName(), quotaDeadState(e, until), target.DisplayName())
+	if others := quotaReassignOptions(e, session, append(exclude, target.name)...); others != "" {
 		line += e.i18n.Tf(MsgQuotaReassignOthers, others)
 	}
 	return line
