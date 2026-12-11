@@ -330,7 +330,7 @@ export default function PluginHubPage() {
         <div>
           <h1 className="text-xl font-bold tracking-tight text-ink flex items-center gap-2">
             <Boxes className="text-accent" size={24} />
-            <span>插件</span>
+            <span>桌宠与插件</span>
           </h1>
           <p className="mt-1 text-xs text-ink-soft">
             桌宠在这里开关和换形象；其他插件与调试工具在下面的「高级」里。

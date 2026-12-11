@@ -1070,11 +1070,11 @@
                 <div class="pc-sub" id="petCardSub">成员在桌面上陪你干活</div>
               </div>
             </div>
-            <span class="pill-tag pill-muted" id="petBadge">支持接入</span>
+            <span class="pill-tag pill-muted" id="petBadge">未开启</span>
           </div>
           <div class="pc-foot">
             <span>窗口关闭时由桌宠气泡兜底提醒</span>
-            <button type="button" class="link-btn" id="openPetLink">换形象 →</button>
+            <button type="button" class="link-btn" id="openPetLink">开启桌宠 →</button>
           </div>
         </div>
 
@@ -1678,7 +1678,8 @@ async function loadPeripherals() {
       const list = Array.isArray(devRes.value?.devices) ? devRes.value.devices : [];
       const pet = list.find(d => /pet|桌宠/i.test(d.platform || ''));
       if (pet) {
-        $('petBadge').textContent = '已运行';
+        $('petBadge').textContent = '已开启';
+        $('openPetLink').textContent = '换形象 →';
         $('petBadge').className = 'pill-tag pill-ok';
         $('petCardSub').textContent = pet.project ? `已开启 · ${showName(pet.project)}` : '桌宠已开启';
       }
