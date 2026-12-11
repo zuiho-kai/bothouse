@@ -604,7 +604,6 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	appendPrompt := a.appendPrompt
 	cliBin := a.cmd
 	cliExtraArgs := a.cliExtraArgs
-	toolArgs := scopeToolArgs(a.sessionScope) // scope.go
 	workDir := a.workDir
 	spawnOpts := a.spawnOpts
 	// Order matters for MergeEnv override semantics (later wins):
@@ -615,6 +614,10 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	extraEnv = append(extraEnv, a.providerEnvLocked()...)
 	extraEnv = append(extraEnv, a.sessionEnv...)
 	extraEnv = core.MergeEnv(extraEnv, voiceEnv)
+	// The mode as it is now (/mode), not as it was when the agent was made.
+	sessionScope := a.sessionScope
+	sessionScope.Mode = mode
+	fenceArgs, toolArgs := scopeFenceArgs(sessionScope, extraEnv), scopeToolArgs(sessionScope) // scope.go
 	var baseURL string
 	if a.activeIdx >= 0 && a.activeIdx < len(a.providers) {
 		if m := a.providers[a.activeIdx].Model; m != "" {
@@ -656,7 +659,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 		return nil, fmt.Errorf("codex: this member's bothouse hooks could not be carried into the channel folder, so it does not start without them: %w", a.channelHooksErr)
 	}
 	if backend == "app_server" && !forceExec {
-		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText, toolArgs...)
+		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText, append(fenceArgs, toolArgs...)...)
 	}
 	if codexHome != "" {
 		extraEnv = append(extraEnv, "CODEX_HOME="+codexHome)
@@ -668,6 +671,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	cs, err := newCodexSession(ctx, cliBin, cliExtraArgs, workDir, model, reasoningEffort, mode, sessionID, baseURL, extraEnv, provName, systemPrompt, appendPrompt)
 	if err == nil {
 		cs.spawnOpts = spawnOpts
+		cs.fenceArgs = fenceArgs
 		cs.instructionsFile = instrFile
 		if forceExec {
 			cs.compactInstructions = instrText

@@ -56,7 +56,13 @@ type cliFence struct {
 // cliFences lists the CLIs (bridge agent types) whose adapter enforces the fence. A CLI that is
 // not listed only gets the folders in its prompt. An adapter adds its line here in the change
 // that wires its fence, so the level shown to the user is never ahead of the code.
-var cliFences = map[string]cliFence{}
+var cliFences = map[string]cliFence{
+	// agent/claudecode/scope.go: sandbox settings + blockWritesOutsideWorkingDirectories.
+	"claudecode": {toolCheck: true, sandbox: true},
+	// agent/codex/scope.go: sandbox_workspace_write.writable_roots. Codex writes files through
+	// its sandbox only, so without one nothing is checked.
+	"codex": {sandbox: true},
+}
 
 // Level is the fence level that really holds for a session of this CLI (bridge agent type, e.g.
 // "claudecode", "codex", "dsh") with this Scope on this OS. The UI shows this value and does not
@@ -104,6 +110,20 @@ func (s Scope) WriteDirs() []string {
 		}
 	}
 	return out
+}
+
+// SelfUse is what a fenced session must still reach outside its folders to keep working, read
+// from the session's env (core/role_env.go): the folders it writes besides WriteDirs (the task
+// board, BOARD_DIR) and the local sockets it talks to (the bridge's API socket under
+// CC_DATA_DIR, used by `bothouse send`, mcp-tap and the other subcommands).
+func SelfUse(env []string) (dirs, sockets []string) {
+	if d, ok := envValue(env, "BOARD_DIR"); ok && filepath.IsAbs(d) {
+		dirs = append(dirs, filepath.Clean(d))
+	}
+	if d, ok := envValue(env, "CC_DATA_DIR"); ok && filepath.IsAbs(d) {
+		sockets = append(sockets, filepath.Join(d, "run", "api.sock"))
+	}
+	return dirs, sockets
 }
 
 // protectedRoleFiles are the files of the role directory a fenced session must not change: the
