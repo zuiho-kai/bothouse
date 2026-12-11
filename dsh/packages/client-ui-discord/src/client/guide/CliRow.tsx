@@ -108,7 +108,7 @@ export function CliRow({ card, data, ui, on, t }: CliRowProps) {
           ? <span className={css.done} aria-label={t('guideDescReady')}>✓</span>
           : <span className={css.rowActions}>
               {card.kind === 'missing' && job?.state !== 'running' && (
-                <button type="button" className={css.linkButton} title={t('guideAskAiTitle')} aria-expanded={ui.prompt !== undefined} onClick={() => { on.togglePrompt(card.cli) }}>
+                <button type="button" className={pageCss.secondaryButton} title={t('guideAskAiTitle')} aria-expanded={ui.prompt !== undefined} onClick={() => { on.togglePrompt(card.cli) }}>
                   {ui.prompt !== undefined ? t('guideAskAiHide') : t('guideAskAi')}
                 </button>
               )}

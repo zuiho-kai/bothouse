@@ -1,11 +1,13 @@
 package core
 
 // Channel folder (#2751, user 12-10「对话能直接限定某些到文件夹」「先定工作区域」): a channel
-// of a gateway that binds channels to folders (dsh/collab) carries its folder on every message
-// (Message.WorkDir, plus extra folders in Message.AddDirs). Every member then works with that
-// folder as its cwd, in a per-folder agent and session store (the same pool /workspace and
-// send --cwd use), so changing the folder starts a new conversation and changing back resumes
-// the old one. The member keeps its persona and hooks, which live in its own role directory:
+// of a gateway that binds channels to folders (dsh/collab) states its folder on every chat message
+// (Message.Folder). Only such a statement binds or unbinds, and the binding is kept in the project
+// state, so it holds across restarts and for everything else in the channel: a scheduled job, a
+// heartbeat, a webhook, a slash command and a button click all run in the folder's conversation
+// (channelFolderContext). Every member works with that folder as its cwd, in a per-folder agent
+// and session store (the same pool /workspace and send --cwd use), so changing the folder starts
+// a new conversation and changing back resumes the old one. The member keeps its persona and hooks, which live in its own role directory:
 // the per-folder agent gets the role directory as OptChannelRoleDir, and each CLI loads it its
 // own way (claudecode: --add-dir + CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD + --settings;
 // codex: AGENTS.md into the prompt preamble; dsh: DSH_AGENTS_HOME).
@@ -14,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -98,11 +101,86 @@ func roleWorkDir(agent Agent) string {
 	return ""
 }
 
-// channelFolderRoute resolves msg's channel folder to a pool key, registered for
-// getOrCreateWorkspaceAgent. "" when the message has no usable folder: none, not a directory,
+// routeChannelFolder applies what msg says about its channel's folder to the session's routing
+// (the send --cwd binding, so stop and replies find the same per-folder agent): a usable
+// folder binds, "no folder" unbinds, and a message that says nothing changes nothing.
+func routeChannelFolder(e *Engine, msg *Message) {
+	routeChannelAccess(e, msg) // the member's level states itself on the same frame
+	if msg.Folder == nil {
+		return
+	}
+	if e.projectState != nil && e.projectState.SetChannelFolder(msg.SessionKey, *msg.Folder) {
+		e.projectState.Save()
+	}
+	applyChannelFolder(e, msg.SessionKey, *msg.Folder)
+}
+
+func applyChannelFolder(e *Engine, sessionKey string, f MessageFolder) {
+	if folderKey := channelFolderRoute(e, f); folderKey != "" {
+		e.bindSendWorkDir(sessionKey, folderKey)
+	} else {
+		unbindChannelFolder(e, sessionKey)
+	}
+}
+
+// restoreChannelFolders binds every session to the folder the project state records for it.
+func restoreChannelFolders(e *Engine) {
+	e.projectState.mu.RLock()
+	folders := maps.Clone(e.projectState.state.ChannelFolders)
+	e.projectState.mu.RUnlock()
+	for sessionKey, f := range folders {
+		applyChannelFolder(e, sessionKey, f)
+	}
+}
+
+// channelFolderContext is where a session bound to a channel folder runs: the folder's agent,
+// session store and interactive key. ok false: the session has no channel folder.
+func channelFolderContext(e *Engine, sessionKey string) (messageRoute, bool) {
+	key := e.sendWorkDirForSession(sessionKey)
+	if !isChannelFolderKey(key) {
+		return messageRoute{}, false
+	}
+	agent, sessions, err := e.getOrCreateWorkspaceAgent(key)
+	if err != nil {
+		slog.Warn("channel folder: agent unavailable, the role's own directory is used", "project", e.name, "session_key", sessionKey, "err", err)
+		return messageRoute{}, false
+	}
+	return messageRoute{agent: agent, sessions: sessions, interactiveKey: key + ":" + sessionKey, workspace: key}, true
+}
+
+// folderOrOwnRoute is where a heartbeat or webhook turn runs: the session's channel folder,
+// else the role's own agent.
+func folderOrOwnRoute(e *Engine, sessionKey string) messageRoute {
+	if route, ok := channelFolderContext(e, sessionKey); ok {
+		return route
+	}
+	return messageRoute{agent: e.agent, sessions: e.sessions, interactiveKey: sessionKey}
+}
+
+// sessionRoute is where a scheduled job's turn runs: the session's channel folder, else its
+// channel's workspace, else the role's own agent.
+func sessionRoute(e *Engine, p Platform, sessionKey string) messageRoute {
+	route := folderOrOwnRoute(e, sessionKey)
+	if route.workspace != "" || !e.multiWorkspace {
+		return route
+	}
+	channelID := extractChannelID(sessionKey)
+	if channelID == "" {
+		return route
+	}
+	if workspace, _, err := e.resolveWorkspace(p, channelID); err == nil && workspace != "" {
+		if agent, sessions, _, dir, err := e.workspaceContext(workspace, sessionKey); err == nil {
+			route = messageRoute{agent: agent, sessions: sessions, interactiveKey: dir + ":" + sessionKey, workspace: dir}
+		}
+	}
+	return route
+}
+
+// channelFolderRoute resolves a stated channel folder to a pool key, registered for
+// getOrCreateWorkspaceAgent. "" when there is no usable folder: none, not a directory,
 // or the role's own directory (the role already works there).
-func channelFolderRoute(e *Engine, msg *Message) string {
-	primary := strings.TrimSpace(msg.WorkDir)
+func channelFolderRoute(e *Engine, f MessageFolder) string {
+	primary := strings.TrimSpace(f.WorkDir)
 	if primary == "" || !filepath.IsAbs(primary) {
 		return ""
 	}
@@ -115,7 +193,7 @@ func channelFolderRoute(e *Engine, msg *Message) string {
 		return ""
 	}
 	var adds []string
-	for _, d := range cleanDirs(msg.AddDirs) {
+	for _, d := range cleanDirs(f.AddDirs) {
 		if d == primary {
 			continue
 		}
@@ -137,14 +215,6 @@ func channelFolderSpec(key string) (channelFolder, bool) {
 	}
 	if v, ok := channelFolders.Load(key); ok {
 		return v.(channelFolder), true
-	}
-	// After a restart the registry is empty until the channel's next message; a key without
-	// extra folders still names its folder.
-	rest := strings.TrimPrefix(key, channelFolderKeyPrefix)
-	if !strings.Contains(rest, "+") || filepath.IsAbs(rest) {
-		if st, err := os.Stat(rest); err == nil && st.IsDir() {
-			return channelFolder{primary: rest}, true
-		}
 	}
 	return channelFolder{}, false
 }

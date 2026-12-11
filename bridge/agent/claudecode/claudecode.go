@@ -565,7 +565,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	model := a.model
 	effort := a.reasoningEffort
 	workDir := a.workDir
-	mode := a.mode
+	mode := core.SessionMode(ctx, a.mode) // the channel's level for this member, when it picked one
 	pluginDirs := make([]string, len(a.pluginDirs))
 	copy(pluginDirs, a.pluginDirs)
 	extraEnv := a.runtimeEnvLocked()
@@ -605,8 +605,9 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, voice
 	// When router_url is set, --verbose conflicts with --output-format stream-json
 	// (verbose emits non-JSON text to stdout that corrupts the JSON stream).
 	disableVerbose := a.routerURL != ""
-	channelArgs, channelEnv := channelFolderArgs(a.channelRoleDir, a.channelAddDirs)
-	extraEnv = core.MergeEnv(extraEnv, channelEnv)
+	sc := a.scopeLocked()
+	sc.Mode = mode
+	channelArgs, extraEnv := scopeArgs(sc, extraEnv) // scope.go
 	a.mu.Unlock()
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
@@ -1192,12 +1193,10 @@ func (a *Agent) ProjectMemoryFile() string {
 	return filepath.Join(absDir, "CLAUDE.md")
 }
 
+// GlobalMemoryFile is the user CLAUDE.md this agent's sessions load (UserInstructionsPath), so
+// `/memory global` edits the file of the account the member runs with.
 func (a *Agent) GlobalMemoryFile() string {
-	homeDir, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(homeDir, ".claude", "CLAUDE.md")
+	return a.UserInstructionsPath()
 }
 
 func (a *Agent) HasSystemPromptSupport() bool { return true }

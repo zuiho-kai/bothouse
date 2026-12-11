@@ -159,6 +159,8 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		}
 		turn.state.lastEventAt.Store(time.Now().UnixNano())
 		turn.lastEvtType, turn.lastEvtAt = event.Type, time.Now()
+	case event = <-turn.tapAsks: // a bridge tool asks for approval: handled as this turn's permission request
+		turn.state.lastEventAt.Store(time.Now().UnixNano())
 	case <-turn.subWaitTick:
 		var sub SubTask
 		fg := false
@@ -597,7 +599,7 @@ func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardVie
 	turn.state.resumeArmed = false // #618 K4 S1: the resumed session works
 	turn.state.mu.Unlock()
 	e.journalProgress(turn.sessionKey, strings.TrimSpace(event.ToolName+" "+event.ToolInput), "", true) // #618 K4
-	e.emitStreamEvent(StreamEventTool, turn.sessionKey, event.ToolInput, map[string]any{"tool": event.ToolName})
+	e.emitStreamEvent(StreamEventTool, turn.sessionKey, event.ToolInput, toolStreamData(event.ToolName, event.ToolInput, event.ToolInputRaw, turn.state.workspaceDir))
 	e.notePublicProgressTool(turn.state, event.ToolInput)
 	// maomao fork: with progress_style=card (or an active compact
 	// progress writer when tool messages are shown), narration between
@@ -958,7 +960,7 @@ func (e *Engine) onTurnPermissionRequest(turn *interactiveTurn, p Platform, rv r
 		event.ToolName == "extension_select") && len(event.Questions) > 0
 
 	turn.state.mu.Lock()
-	autoApprove := turn.state.approveAll || isYoloMode(turn.state.agent)
+	autoApprove := turn.state.approveAll || stateAutoApproves(turn.state)
 	turn.state.mu.Unlock()
 	autoApprove = autoApprove || e.turnAutoApproves(turn.state)
 
@@ -1127,8 +1129,7 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 	// provider supplied no usable reset deadline.
 	_, quotaExhausted := QuotaExhaustedReset(event)
 	if event.Error != nil {
-		raw := strings.ToLower(event.Error.Error())
-		quotaExhausted = quotaExhausted || strings.Contains(raw, "quota") || strings.Contains(raw, "resource_exhausted")
+		quotaExhausted = quotaExhausted || quotaErrorText(event.Error.Error())
 	}
 	if quotaExhausted {
 		turn.watchTurnFinished = true
@@ -1287,8 +1288,12 @@ func (e *Engine) onTurnError(turn *interactiveTurn, p Platform, rv richCardView,
 				userMsg = e.i18n.Tf(MsgAnswerWithFailure, detail)
 			}
 			// The answer does not replace the provider's typed quota notice.
+			// #3145: a quota refusal without the structured mark (a relay's json-rpc
+			// internal error) still gets the friendly notice, never the raw text.
 			if reset, ok := QuotaExhaustedReset(event); ok {
 				userMsg = e.quotaExhaustedMessage(reset, turn.agentSession, turn.replyAgent)
+			} else if quotaExhausted {
+				userMsg = e.quotaExhaustedMessage("", turn.agentSession, turn.replyAgent)
 			}
 			// Quota describes the account/model, not whether this turn succeeded.
 			// Keep failures on the error path while showing the same measured

@@ -1,7 +1,9 @@
+import { useEffect, useState } from 'react';
 import { Outlet, NavLink, useLocation, useSearchParams } from 'react-router-dom';
 import Header from './Header';
 import Footer from './Footer';
 import MobileNav from './MobileNav';
+import { getImageGen } from '@/api/imagegen';
 import { cn } from '@/lib/utils';
 import { KeyRequestPrompt } from '@/pages/KeyRequest/KeyRequestPrompt';
 
@@ -12,49 +14,43 @@ interface SubTab {
   to: string;
 }
 
-function subHeaderFor(pathname: string): { title: string; tabs: SubTab[] } | null {
-  if (pathname.startsWith('/task-tracker') || pathname.startsWith('/cron')) {
+// #2739: the desktop rail's pages and their tabs. One name per page, the same name the page
+// shows and the management nav uses; each page under exactly one rail entry.
+function subHeaderFor(pathname: string, imageGenReady: boolean): { title: string; tabs: SubTab[] } | null {
+  const under = (...paths: string[]) => paths.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+  if (under('/roles', '/library', '/sessions', '/usage')) {
     return {
-      title: '全局任务与定时',
+      title: '团队与角色',
       tabs: [
-        { label: '全局任务流', to: '/task-tracker' },
-        { label: '定时任务', to: '/cron' },
+        { label: '团队与角色', to: '/roles' },
+        { label: '角色库', to: '/library' },
+        { label: '会话记录', to: '/sessions' },
+        { label: '用量', to: '/usage' },
       ],
     };
   }
-  if (pathname.startsWith('/forum') || pathname.startsWith('/wiki-galaxy') || pathname.startsWith('/library')) {
+  if (under('/forum', '/wiki-galaxy')) {
     return {
       title: '共享记忆',
       tabs: [
         { label: '记忆论坛', to: '/forum' },
         { label: '知识星河', to: '/wiki-galaxy' },
-        { label: '角色与经验库', to: '/library' },
       ],
     };
   }
-  if (
-    pathname.startsWith('/system') ||
-    pathname.startsWith('/features') ||
-    pathname.startsWith('/apps') ||
-    pathname.startsWith('/providers') ||
-    pathname.startsWith('/plugins') ||
-    pathname.startsWith('/skills') ||
-    pathname.startsWith('/image-gen') ||
-    pathname.startsWith('/gate') ||
-    pathname.startsWith('/isolation') ||
-    pathname.startsWith('/sessions')
-  ) {
+  if (under('/system', '/features', '/apps', '/providers', '/plugins', '/skills', '/image-gen', '/gate', '/isolation')) {
     return {
       title: '设置',
       tabs: [
-        { label: '系统与开关', to: '/system' },
+        { label: '系统', to: '/system' },
         { label: '功能开关', to: '/features' },
         { label: '聊天平台', to: '/apps' },
         { label: '服务商', to: '/providers' },
         { label: '插件', to: '/plugins' },
         { label: '技能', to: '/skills' },
-        { label: '接话与隔离', to: '/gate' },
-        { label: '会话记录', to: '/sessions' },
+        ...(imageGenReady ? [{ label: '生图', to: '/image-gen' }] : []),
+        { label: '接话（闸门）', to: '/gate' },
+        { label: '频道隔离', to: '/isolation' },
       ],
     };
   }
@@ -84,7 +80,13 @@ export default function Layout() {
       }
     })();
 
-  const subHeader = isDesktopEmbed ? subHeaderFor(pathname) : null;
+  // 生图 without a service set up is only an explanation, so its tab stays away
+  const [imageGenReady, setImageGenReady] = useState(false);
+  useEffect(() => {
+    if (isDesktopEmbed) getImageGen().then((s) => setImageGenReady(s.status === 'ready')).catch(() => {});
+  }, [isDesktopEmbed]);
+
+  const subHeader = isDesktopEmbed ? subHeaderFor(pathname, imageGenReady) : null;
   // Page transitions replay per section, not per param: keying by the full pathname would
   // remount /chat/:name-style pages on every in-section switch and drop drafts.
   const section = pathname.split('/')[1];
@@ -111,7 +113,7 @@ export default function Layout() {
                 to={`${tab.to}?embed=desktop`}
                 className={({ isActive }) =>
                   cn(
-                    'whitespace-nowrap rounded-[7px] px-2.5 py-1 text-[11.5px] font-semibold transition-colors',
+                    'whitespace-nowrap rounded-[7px] px-2.5 py-1 text-[11.5px] font-semibold transition-[background-color,color,transform] duration-base active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 motion-reduce:active:scale-100',
                     isActive || pathname.startsWith(tab.to)
                       ? 'bg-white text-[#161618] shadow-sm dark:bg-[#15171E] dark:text-[#ECECEF]'
                       : 'text-[#78767E] hover:text-[#161618] dark:text-[#8C90A0] dark:hover:text-[#ECECEF]',

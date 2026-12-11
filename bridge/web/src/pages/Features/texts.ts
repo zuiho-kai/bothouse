@@ -24,7 +24,7 @@ export interface FeatureTexts {
   saveFailed: string
   reloadError: string
   inverted: string
-  configureIsolation: string
+  keyDetails: string
   /** #2447: the model service behind the vector / rerank switches */
   service: Record<'off' | 'installing' | 'downloading' | 'starting' | 'ready' | 'failed', string>
   resident: string
@@ -34,7 +34,7 @@ export interface FeatureTexts {
 
 const zh: FeatureTexts = {
   title: '功能开关',
-  subtitle: '桥里所有能开能关的功能都在这一页。点一下就写进配置；角色被问到某个功能开没开，看的也是这张表。',
+  subtitle: '这里集中开关桥的各项功能。点开或关上后会写进配置；标了「改后要重启」的，重启桥才生效。',
   refresh: '重新读一遍',
   loading: '正在读开关…',
   loadFailed: '读不到开关',
@@ -55,7 +55,7 @@ const zh: FeatureTexts = {
   saveFailed: '没存上',
   reloadError: '配置存上了，但运行中的角色没读进去：',
   inverted: '配置里反着写',
-  configureIsolation: '配置频道规则 →',
+  keyDetails: '键名',
   service: { off: '没开', installing: '正在装依赖', downloading: '正在下模型', starting: '正在启动', ready: '就绪', failed: '没起来' },
   resident: '内存够，模型常驻',
   idleUnload: '空闲 5 分钟卸载模型',
@@ -64,7 +64,7 @@ const zh: FeatureTexts = {
 
 const en: FeatureTexts = {
   title: 'Feature switches',
-  subtitle: 'Every feature of the bridge that can be turned on or off. A click writes config.toml; a role asked whether a feature is on reads this same list.',
+  subtitle: 'All bridge feature switches in one place. A click writes the configuration; switches marked as needing a restart apply after the bridge restarts.',
   refresh: 'Reload',
   loading: 'Reading the switches…',
   loadFailed: 'Could not read the switches',
@@ -85,7 +85,7 @@ const en: FeatureTexts = {
   saveFailed: 'Not saved',
   reloadError: 'Saved, but the running roles did not reload:',
   inverted: 'inverted in config',
-  configureIsolation: 'Configure rules →',
+  keyDetails: 'config key',
   service: { off: 'off', installing: 'installing dependencies', downloading: 'downloading the model', starting: 'starting', ready: 'ready', failed: 'not running' },
   resident: 'models stay loaded (enough memory)',
   idleUnload: 'models unloaded after 5 idle minutes',
@@ -94,7 +94,7 @@ const en: FeatureTexts = {
 
 const ja: FeatureTexts = {
   title: '機能スイッチ',
-  subtitle: 'ブリッジのオン・オフできる機能はすべてこのページにあります。クリックすると設定に書き込まれ、ロールが機能の状態を聞かれたときも同じ一覧を見ます。',
+  subtitle: 'ブリッジの機能スイッチをここでまとめて切り替えられます。クリックすると設定に保存され、「再起動が必要」のものはブリッジの再起動後に有効になります。',
   refresh: '再読み込み',
   loading: 'スイッチを読み込み中…',
   loadFailed: 'スイッチを読み込めません',
@@ -115,7 +115,7 @@ const ja: FeatureTexts = {
   saveFailed: '保存できません',
   reloadError: '保存しましたが、動作中のロールが再読み込みできません：',
   inverted: '設定では逆に書く',
-  configureIsolation: 'ルールを設定 →',
+  keyDetails: 'キー名',
   service: { off: 'オフ', installing: '依存関係をインストール中', downloading: 'モデルをダウンロード中', starting: '起動中', ready: '準備完了', failed: '起動していません' },
   resident: 'メモリが十分なのでモデル常駐',
   idleUnload: '5 分間使わないとモデルを解放',

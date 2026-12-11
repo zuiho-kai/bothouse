@@ -147,16 +147,12 @@ function RolePetCard({
   pack,
   isHero = false,
   availablePacks,
-  onBindingChange,
-  bindingsDisabled,
 }: {
   role: ExtendedRoleInfo;
   event?: RoleEvent;
   pack: PetAssetPack | null;
   isHero?: boolean;
   availablePacks: Record<string, PetAssetPack>;
-  onBindingChange: (roleKey: string, newPackId: string | null) => void;
-  bindingsDisabled?: boolean;
 }) {
   const [sessionsOpen, setSessionsOpen] = useState(false);
   const roleKey = getRoleKey(role);
@@ -236,8 +232,6 @@ function RolePetCard({
     ? '出错/冷却'
     : '待机中';
 
-  const installedList = Object.values(availablePacks).filter((p) => p.installed);
-  const uninstalledList = Object.values(availablePacks).filter((p) => !p.installed);
 
   return (
     <div key={roleKey} data-testid={`pet-card-${roleKey}`} className={isHero ? 'max-w-2xl mx-auto w-full' : ''}>
@@ -374,7 +368,7 @@ function RolePetCard({
                     ? `已选定 ${pack.name}，属于来源仓库素材，请先下载安装到本机。`
                     : unmatched && pack
                     ? `${pack.name} 里没有「${STATE_LABELS[eventType]}」对应的动作，不拿别的动作顶替。`
-                    : '当前角色暂未绑定本地形象包，可在下方下拉列表绑定已安装的形象包。'}
+                    : '当前角色暂未绑定本地形象包，可在上面的按角色配置表里绑定已安装的形象包。'}
                 </p>
               </div>
             )}
@@ -396,39 +390,8 @@ function RolePetCard({
           </div>
         </div>
 
-        {/* Card Footer: Role Pack Binding Selector */}
+        {/* Card Footer */}
         <div className="border-t border-hairline pt-3 mt-2 flex flex-col gap-2">
-          <div className="flex items-center justify-between text-xs">
-            <label htmlFor={`pack-select-${roleKey}`} className="text-ink-mute font-medium text-[11px]">
-              绑定形象包：
-            </label>
-            <select
-              id={`pack-select-${roleKey}`}
-              data-testid={`pack-select-${roleKey}`}
-              value={pack?.id || ''}
-              disabled={bindingsDisabled}
-              onChange={(e) => onBindingChange(roleKey, e.target.value || null)}
-              className="h-7 rounded border border-hairline bg-surface px-2 text-[11px] font-medium text-ink shadow-xs focus:border-accent focus:outline-none"
-            >
-              <option value="">[未绑定] 形象待接入</option>
-              <optgroup label="本地已装形象包">
-                {installedList.map((p) => (
-                  <option key={p.id} value={p.id} disabled={!!p.error}>
-                    {p.name} [{p.error ? '包异常' : '本地已装'}]
-                  </option>
-                ))}
-              </optgroup>
-              {uninstalledList.length > 0 && (
-                <optgroup label="来源仓库包 (未安装)">
-                  {uninstalledList.map((p) => (
-                    <option key={p.id} value={p.id} disabled>
-                      {p.name} [未安装 - 去作者仓库下载]
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </select>
-          </div>
           <div className="flex items-center justify-between text-[11px] text-ink-mute">
             <span>接收事件：{eventType}</span>
             <span className="text-[10px] text-ink-soft font-mono">
@@ -458,9 +421,6 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
   const getPackForRole = (role: ExtendedRoleInfo): PetAssetPack | null => {
     const binding = roleBindings[getRoleKey(role)]?.find(b => b.plugin_id === PET_ADAPTER_ID);
     return binding?.enabled && binding.avatar_pack ? availablePacks[binding.avatar_pack] || null : null;
-  };
-  const handleBindingChange = (roleKey: string, newPackId: string | null) => {
-    onRoleBindingChange?.(roleKey, PET_ADAPTER_ID, newPackId ? { enabled: true, avatar_pack: newPackId } : null);
   };
   const currentPack = currentRole ? getPackForRole(currentRole) : null;
   const installedPacks = Object.values(availablePacks);
@@ -569,8 +529,6 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
               pack={currentPack}
               isHero={true}
               availablePacks={availablePacks}
-              onBindingChange={handleBindingChange}
-              bindingsDisabled={bindingsDisabled}
             />
           </div>
         ) : (
@@ -588,8 +546,6 @@ function DshPetPluginView({ events, roles, petPacks = [], petShowcase = [], onPe
                 pack={getPackForRole(role)}
                 isHero={false}
                 availablePacks={availablePacks}
-                onBindingChange={handleBindingChange}
-                bindingsDisabled={bindingsDisabled}
               />
             );
           })}

@@ -535,7 +535,7 @@ func depsReadyPrompt(it teamTaskBoardItem) string {
 		"用户叫停的、要花钱部署重启的先问用户；确实不用动就回 NO_REPLY。", it.ID, teamTaskBoardShort(it), strings.Join(deps, "、"))
 }
 
-// goalStepPrompt: the wake of the lead when the current step of a long-running goal closed (#2475:
+// goalStepPrompt: the wake of the role that handed out the step (goalStepTarget) when the current step of a long-running goal closed (#2475:
 // 12-07 a step of 「流程加速，goal」 closed at 14:59, the lead was busy with a broken restart and handed
 // out nothing until the user asked at 15:27 「你怎么忘记了你的目标goal」). The goal's words come with it, so
 // a new session, a restart or another lead still knows what it is for.
@@ -546,7 +546,7 @@ func goalStepPrompt(it teamTaskBoardItem) string {
 	}
 	cur := strings.Join(deps, "、")
 	return fmt.Sprintf("[长程目标下一步] 本频道任务板 #%d【%s】这一步 %s 已收口。目标原话：\n%s\n\n"+
-		"你是主角色，这一轮就派下一步：看这一步的交回，按目标原话挑下一项，写任务文件（用户原话、验收标准），th give 交活时带 --goal %d，不问用户、不等用户说做；"+
+		"下一步归你派（这一步是你派的，或派的人不在），这一轮就派下一步：看这一步的交回，按目标原话挑下一项，写任务文件（用户原话、验收标准），th give 交活时带 --goal %d，不问用户、不等用户说做；"+
 		"能撤回的自己定；不按步数设上限，不做完几步就回头问。按结果停：连着两步量不出进展、要花钱、撤不回、换方向才停下找用户；"+
 		"用户叫停或改方向就 board pause %d \"用户要求暂停。能定：…；还缺：…；下一棒：…\" 冻结。目标原话说到的都做到了，就 board done %d 0 并在频道说一句目标收了。"+
 		"手上在救别的火也先把下一步派出去再回去救火。"+
@@ -663,7 +663,17 @@ func wakeDepsReady(e *Engine, st *teamChatState, items []teamTaskBoardItem, now 
 		if it.Goal {
 			desc, prompt = fmt.Sprintf("长程目标下一步 #%d", it.ID), goalStepPrompt(it)
 		}
-		if chat == "" || !leadAutowake(e, chat, desc, prompt, it.ID) {
+		if chat == "" {
+			continue
+		}
+		// #2809: the next step of a goal is for whoever handed out this one, not always the lead.
+		queued := false
+		if who := goalStepTarget(e, chat, it); it.Goal && who != nil && !who.isTeamLead() {
+			queued = wakeNamed(who, chat, desc, prompt, it.ID)
+		} else {
+			queued = leadAutowake(e, chat, desc, prompt, it.ID)
+		}
+		if !queued {
 			continue
 		}
 		if st.DepsWoke == nil {

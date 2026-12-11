@@ -494,15 +494,18 @@ func (p *Platform) handleMessage(raw []byte) {
 		MessageID:  msgID,
 		ChannelID:  m.ChatID,
 		ChatName:   m.ChatName, // maomao fork: team status shows the channel name (core/team.go)
-		WorkDir:    m.WorkDir,  // #2751 channel folder (core/channel_folder.go)
-		AddDirs:    m.AddDirs,
-		UserID:     m.UserID,
-		UserName:   firstNonEmpty(m.UserName, m.UserID),
-		Content:    m.Content,
-		Images:     decodeImages(m.Images),
-		Files:      decodeFiles(m.Files),
-		Audio:      decodeAudio(m.Audio),
-		ReplyCtx:   rc,
+		// #2751: a chat frame states the room's folder; no work_dir = the room has none
+		// (core/channel_folder.go). The messages this platform makes itself state nothing.
+		Folder:   &core.MessageFolder{WorkDir: m.WorkDir, AddDirs: m.AddDirs},
+		// Every chat frame states the member's channel level; absent clears it.
+		Access: &m.Access,
+		UserID:   m.UserID,
+		UserName: firstNonEmpty(m.UserName, m.UserID),
+		Content:  m.Content,
+		Images:   decodeImages(m.Images),
+		Files:    decodeFiles(m.Files),
+		Audio:    decodeAudio(m.Audio),
+		ReplyCtx: rc,
 		// maomao fork: the gate decides who answers from these (core/gate.go).
 		Mentioned:          mentioned,
 		FromBot:            m.FromBot,
@@ -756,6 +759,9 @@ func (p *Platform) ReplyInPlace(ctx context.Context, previewHandle any, replyCtx
 func (p *Platform) Send(ctx context.Context, replyCtx any, content string) error {
 	return p.Reply(ctx, replyCtx, content)
 }
+
+// InlineButtonsAvailable reports whether the connected client declared buttons.
+func (p *Platform) InlineButtonsAvailable(any) bool { return p.hasCap(capButtons) }
 
 func (p *Platform) SendWithButtons(ctx context.Context, replyCtx any, content string, buttons [][]core.ButtonOption) error {
 	rc, err := parseReplyCtx(replyCtx)

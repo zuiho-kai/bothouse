@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/chenhg5/cc-connect/core"
+	"github.com/chenhg5/cc-connect/scope"
 )
 
 func init() {
@@ -31,7 +32,10 @@ type Agent struct {
 	thinking     string // reasoning effort: off, minimal, low, medium, high, xhigh
 	rpc          bool   // true = --mode rpc (persistent, extension_ui); false = --mode json (one-shot, default)
 	sessionEnv   []string
-	mu           sync.Mutex
+	// the channel folder's role dir and extra folders (core.ChannelFolderOptions), for the folder fence (scope.go)
+	channelRoleDir string
+	channelAddDirs []string
+	mu             sync.Mutex
 }
 
 func New(opts map[string]any) (core.Agent, error) {
@@ -58,15 +62,18 @@ func New(opts map[string]any) (core.Agent, error) {
 		}
 	}
 
+	roleDir, addDirs := core.ChannelFolderOptions(opts)
 	return &Agent{
-		cmd:          cmd,
-		cliExtraArgs: extraArgs,
-		configEnv:    core.ParseConfigEnv(opts),
-		workDir:      workDir,
-		model:        model,
-		mode:         mode,
-		thinking:     thinking,
-		rpc:          rpc,
+		channelRoleDir: roleDir,
+		channelAddDirs: addDirs,
+		cmd:            cmd,
+		cliExtraArgs:   extraArgs,
+		configEnv:      core.ParseConfigEnv(opts),
+		workDir:        workDir,
+		model:          model,
+		mode:           mode,
+		thinking:       thinking,
+		rpc:            rpc,
 	}, nil
 }
 
@@ -154,6 +161,9 @@ func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentS
 	// configEnv/sessionEnv 之后，因此用户显式设置的 CC_PERMISSION_MODE 排在前、
 	// 优先生效（getenv 返回第一个匹配项）。
 	extraEnv = append(extraEnv, core.InjectedAgentEnv(mode)...)
+	fenceArgs, fenceEnv := scopeFence(scope.Scope{WorkDir: a.workDir, AddDirs: a.channelAddDirs, RoleDir: a.channelRoleDir, Mode: mode}, extraEnv) // scope.go
+	extraArgs = append(extraArgs, fenceArgs...)
+	extraEnv = append(extraEnv, fenceEnv...)
 	rpc := a.rpc
 	a.mu.Unlock()
 	model, thinking = core.SessionModelAndEffort(ctx, model, thinking)

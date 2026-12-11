@@ -238,8 +238,7 @@ describe('插件卸载', () => {
     expect(byTestId('plugin-demo-bundle')).not.toBeNull();
 
     // 刷新: the list is the server's again, and demo-bundle is not in it.
-    const refresh = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('刷新'));
-    await act(async () => { refresh!.click(); });
+    await act(async () => { window.dispatchEvent(new Event('cc:refresh')); });
     expect(byTestId('plugin-demo-bundle')).toBeNull();
 
     await openDialog('@deepseek-ai/dsh-experimental-client-ui-discord');

@@ -69,36 +69,67 @@ it('shows a member failure as an inline bar with retry', () => {
   expect(retryMessage).toHaveBeenCalledWith(1)
 })
 
-it('pins a pending permission request above the composer and leaves a line in the log', () => {
+const PROMPT = '⚠️ **权限请求**\n\nAgent 请求使用 **Bash**：\n\n```\nrm -rf /tmp/demo\n```'
+
+it('shows a pending permission request once, above the composer, and its outcome in the log', () => {
   const decidePermission = vi.fn(async () => {})
   const card = JSON.stringify({ kind: 'permission', title: '权限请求', state: 'pending', actions: [{ decision: 'allow', label: '允许' }, { decision: 'deny', label: '拒绝' }] })
-  const view = render(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: '想运行 rm', card })] }, { decidePermission })} />)
-  const log = screen.getByRole('log')
-  expect(within(log).queryByRole('button', { name: zh.permAllowOnce })).toBeNull()
-  expect(within(log).getByText(zh.permPending)).toBeTruthy()
+  const view = render(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: PROMPT, card })] }, { decidePermission })} />)
+  // Pending: nothing of it in the log, one card in the tray.
+  expect(view.container.querySelectorAll(`.${css.permCard}`).length).toBe(1)
+  expect(within(screen.getByRole('log')).queryByText('rm -rf /tmp/demo')).toBeNull()
   const tray = screen.getByRole('region', { name: zh.permTray.replace('{count}', '1') })
   expect(tray.compareDocumentPosition(screen.getByRole('combobox')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  fireEvent.click(within(tray).getByRole('button', { name: zh.permAllowOnce }))
+  // One title (who, which tool), the command, the buttons after the command.
+  const title = within(tray).getByText(zh.permTitle.replace('{name}', '橘').replace('{tool}', 'Bash'))
+  expect(within(tray).queryByText('权限请求')).toBeNull()
+  const command = within(tray).getByText('rm -rf /tmp/demo')
+  const allow = within(tray).getByRole('button', { name: zh.permAllowOnce })
+  expect(title.compareDocumentPosition(command) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(command.compareDocumentPosition(allow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(allow.closest(`.${css.permActions}`)!.previousElementSibling).toBe(command)
+  fireEvent.click(allow)
   expect(decidePermission).toHaveBeenCalledWith(1, 'allow')
-  // Decided: the tray goes away and the log keeps the outcome.
-  view.rerender(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: '想运行 rm', card: JSON.stringify({ kind: 'permission', state: 'allowed', actions: [] }) })] }, { decidePermission })} />)
+  // Decided: the tray goes away and the log keeps the request with its outcome.
+  view.rerender(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: PROMPT, card: JSON.stringify({ kind: 'permission', state: 'allowed', actions: [] }) })] }, { decidePermission })} />)
   expect(screen.queryByRole('region', { name: zh.permTray.replace('{count}', '1') })).toBeNull()
-  expect(within(screen.getByRole('log')).getByText(zh.permAllowed)).toBeTruthy()
+  const log = screen.getByRole('log')
+  expect(view.container.querySelectorAll(`.${css.permCard}`).length).toBe(1)
+  expect(within(log).getByRole('status').textContent).toBe(zh.permAllowed)
+  expect(within(log).getByText('rm -rf /tmp/demo')).toBeTruthy()
+  expect(within(log).queryByRole('button', { name: zh.permAllowOnce })).toBeNull()
 })
 
-it('labels the session-wide allow by its scope and keeps it quieter than 这次允许 (#1017)', () => {
+it('keeps a request it cannot parse as written, under the asker\'s name', () => {
+  const card = JSON.stringify({ kind: 'permission', state: 'pending', actions: [{ decision: 'allow', label: '允许' }] })
+  render(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: '想运行 rm', card })] })} />)
+  const tray = screen.getByRole('region', { name: zh.permTray.replace('{count}', '1') })
+  expect(within(tray).getByText(zh.permAsks.replace('{name}', '橘'))).toBeTruthy()
+  expect(within(tray).getByText('想运行 rm')).toBeTruthy()
+})
+
+it('puts the buttons in one row: allow once solid, the rest outlined, deny last', () => {
   const decidePermission = vi.fn(async () => {})
-  const card = JSON.stringify({ kind: 'permission', state: 'pending', actions: [{ decision: 'allow', label: '允许' }, { decision: 'allow_all', label: '一直允许' }, { decision: 'deny', label: '拒绝' }] })
-  render(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: '想运行 npm ci', card })] }, { decidePermission })} />)
+  const card = JSON.stringify({ kind: 'permission', state: 'pending', actions: [{ decision: 'allow', label: '允许' }, { decision: 'deny', label: '拒绝' }, { decision: 'allow_all', label: '一直允许' }] })
+  render(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: PROMPT, card })] }, { decidePermission })} />)
   const tray = screen.getByRole('region', { name: zh.permTray.replace('{count}', '1') })
   const buttons = within(tray).getAllByRole('button').filter(b => b.closest(`.${css.permActions}`) !== null)
-  expect(buttons.map(b => b.textContent)).toEqual([zh.permAllowOnce, '拒绝', zh.permAllowSession])
-  expect(buttons[0]!.className).toContain(css.primaryButton)
-  expect(buttons[2]!.className).toContain(css.permSessionButton)
-  expect(buttons[2]!.className).not.toContain(css.primaryButton)
+  expect(buttons.map(b => b.textContent)).toEqual([zh.permAllowOnce, zh.permAllowSession, '拒绝'])
+  expect(buttons.map(b => b.className)).toEqual([css.primaryButton, css.secondaryButton, css.secondaryButton])
   expect(within(tray).queryByText('一直允许')).toBeNull()
-  fireEvent.click(buttons[2]!)
+  fireEvent.click(buttons[1]!)
   expect(decidePermission).toHaveBeenCalledWith(1, 'allow_all')
+})
+
+it('offers "stop asking in this channel" between always-allow and deny, and sends allow_channel (#2841)', () => {
+  const decidePermission = vi.fn(async () => {})
+  const card = JSON.stringify({ kind: 'permission', state: 'pending', actions: ['allow', 'allow_all', 'allow_channel', 'deny'].map(decision => ({ decision, label: decision })) })
+  render(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: PROMPT, card })] }, { decidePermission })} />)
+  const tray = screen.getByRole('region', { name: zh.permTray.replace('{count}', '1') })
+  const buttons = within(tray).getAllByRole('button').filter(b => b.closest(`.${css.permActions}`) !== null)
+  expect(buttons.map(b => b.textContent)).toEqual([zh.permAllowOnce, zh.permAllowSession, zh.permAllowChannel, expect.any(String)])
+  fireEvent.click(buttons[2]!)
+  expect(decidePermission).toHaveBeenCalledWith(1, 'allow_channel')
 })
 
 it('shows who is at work in the topbar avatar pill (including lead ★) without duplicate left/right busy lists (#2461)', () => {
@@ -131,7 +162,7 @@ it('leaves a task parked by the hourly wrap-up out of the busy marks, like the b
   const dsAvatar = within(screen.getByRole('group', { name: zh.headTeam })).getAllByRole('button').find(b => b.getAttribute('aria-label')?.startsWith('鲸'))!
   expect(dsAvatar.getAttribute('data-state')).toBe('busy')
   fireEvent.click(dsAvatar)
-  expect(within(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '鲸') })).getByText('任务7')).toBeTruthy()
+  expect(within(screen.getByRole('dialog', { name: zh.memberCard.replace('{name}', '鲸') })).getByText('#7 任务7')).toBeTruthy()
 })
 
 describe('live header integration (#113, #2461)', () => {
@@ -187,8 +218,7 @@ describe('live header integration (#113, #2461)', () => {
     const board = screen.getByRole('button', { name: zh.taskBoardOpen })
     expect(view.container.querySelector('header')?.contains(board)).toBe(true)
     fireEvent.click(board)
-    expect(screen.getByRole('dialog')).toBeTruthy()
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: zh.close }))
+    fireEvent.click(board)
     expect(view.container.firstElementChild?.classList.contains(css.membersHidden)).toBe(false)
   })
 })

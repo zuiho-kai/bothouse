@@ -155,6 +155,9 @@ type wireInboundMessage struct {
 	// (dsh/collab; a workspace room sends its parent's). Absent = no folder.
 	WorkDir string   `json:"work_dir,omitempty"`
 	AddDirs []string `json:"add_dirs,omitempty"`
+	// Access: the permission level the channel picked for this member ("full" | "edit" | "ask" |
+	// "readonly"). Absent = the member keeps its own level (core/channel_access.go).
+	Access string `json:"access,omitempty"`
 	// UserMentionID (maomao fork): the sending bot's <@id>; matched against team_lead_bot to know the
 	// lead dispatched this turn (lead_return.go), as Discord matches the author ID.
 	UserMentionID string `json:"user_mention_id,omitempty"`

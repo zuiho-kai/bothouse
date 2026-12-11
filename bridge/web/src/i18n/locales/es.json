@@ -152,12 +152,19 @@
     "subtitle": "Administra mascotas de escritorio, clientes de bandeja y otros asistentes conectados mediante la API local",
     "noDevices": "No hay asistentes conectados. Las mascotas de escritorio y los clientes de bandeja pueden conectarse automáticamente mediante la API local."
   },
+  "devicesMoved": {
+    "text": "Los asistentes se movieron a \"Dispositivos y remotos\". Abriendo…",
+    "open": "Abrir Dispositivos y remotos"
+  },
   "roles": {
     "title": "Gestión de roles",
     "all": "All",    "subtitle": "Consulta el estado, el trabajo actual, la configuración del modelo y el uso de todos los roles en un solo lugar",
     "noRoles": "No hay roles configurados",
     "membersIntentOff": "La opción Server Members Intent está desactivada",
-    "openDeveloperPortal": "Abrir Discord Developer Portal"
+    "openDeveloperPortal": "Abrir Discord Developer Portal",
+    "addMember": "Añadir miembro",
+    "addDSHHint": "Solo vive en la página de chat de DSH",
+    "addNewRoleHint": "Elige una plataforma y conecta un rol nuevo"
 
   },
   "dashboard": {
@@ -206,12 +213,6 @@
     "agentMode": "Modo de permisos",
     "agentSettings": "Agente",
     "generalSettings": "General",
-    "showCtxIndicator": "Indicador de contexto",
-    "showCtxIndicatorHint": "Mostrar el sufijo [ctx: ~N%] al final de las respuestas",
-    "replyFooter": "Pie de respuesta",
-    "replyFooterHint": "Añadir metadatos de modelo/uso al final de las respuestas",
-    "injectSender": "Inyectar remitente",
-    "injectSenderHint": "Anteponer la identidad del remitente a los mensajes enviados al agente",
     "platformAccess": "Control de acceso a plataformas",
     "deleteTitle": "Eliminar proyecto",
     "deleteConfirm": "¿Está seguro de que desea eliminar el proyecto \"{{name}}\"? Se eliminará del archivo de configuración.",
@@ -245,10 +246,7 @@
     "clearSelection": "Borrar selección",
     "deleteFailed": "No se pudieron eliminar los proyectos ({{count}}): {{names}}",
     "deleteNeedsRestart": "Proyectos eliminados. Reinicia el servicio para aplicar los cambios.",
-    "deleteBody": "Se eliminarán los {{count}} proyectos seleccionados y su configuración. Esta acción no se puede deshacer.",
-    "showContextIndicator": "Indicador de contexto",
-    "showWorkdirIndicator": "Línea 2 del pie: directorio de trabajo",
-    "showWorkdirIndicatorHint": "Mostrar el directorio de trabajo en el pie de la respuesta"
+    "deleteBody": "Se eliminarán los {{count}} proyectos seleccionados y su configuración. Esta acción no se puede deshacer."
 
   },
   "sessions": {
@@ -283,6 +281,7 @@
     "view": "Ver",
     "viewCards": "Vista de tarjetas",
     "viewRows": "Vista compacta",
+    "viewRoles": "Por rol",
     "liveOnly": "En línea",
     "withMessages": "Con mensajes",
     "emptyHint": "Envía un mensaje al bot en cualquier plataforma y la sesión aparecerá aquí.",
@@ -318,6 +317,51 @@
     "manageGlobal": "Gestionar proveedores globales"
   },
   "cron": {
+    "sessionKeyHint": "Obligatorio. Elige un chat existente o escribe una clave nueva como plataforma:chat:usuario; la plataforma la comprobará al guardar.",
+    "selectSessionKey": "plataforma:chat:usuario",
+    "pageDesc": "Ejecuta un rol en horarios fijos: elige quién lo ejecuta, dónde se envía y con qué frecuencia.",
+    "role": "Rol",
+    "target": "Enviar a",
+    "system": "Integrado",
+    "disabled": "Desactivada",
+    "enable": "Activar",
+    "disable": "Desactivar",
+    "neverRun": "Aún no se ha ejecutado",
+    "nextRun": "Próxima ejecución",
+    "nextRunDisabled": "En pausa mientras esté desactivada",
+    "nextRunUnknown": "Se calcula cuando arranca el planificador",
+    "showCommand": "Ver comando",
+    "selectTarget": "Elegir un chat",
+    "noKnownSessions": "Todavía no hay chats guardados; escribe una clave abajo",
+    "customSessionKey": "Introducir clave de sesión manualmente",
+    "projectHint": "El rol que hará el trabajo cuando llegue la hora.",
+    "modeHint": "Solo esta tarea cambia temporalmente el modo de permisos. Si tienes dudas, conserva el valor del proyecto.",
+    "silentHint": "Silencio oculta los mensajes de inicio y progreso; el resultado final sí se envía.",
+    "selectSchedule": "Elegir frecuencia",
+    "customExpression": "✏ Expresión personalizada",
+    "freqEvent": "Activado por evento",
+    "freqEveryMinute": "Cada minuto",
+    "freqEveryNMinutes": "Cada {{count}} minutos",
+    "freqHourly": "Cada hora",
+    "freqEveryNHours": "Cada {{count}} horas",
+    "freqDailyAt": "Todos los días a las {{time}}",
+    "freqWeekdaysAt": "Días laborables a las {{time}}",
+    "freqWeeklyAt": "Cada {{day}} a las {{time}}",
+    "freqWeeklyRangeAt": "De {{from}} a {{to}} a las {{time}}",
+    "freqMonthlyAt": "El día {{day}} de cada mes a las {{time}}",
+    "freqCustom": "Frecuencia personalizada ({{expr}})",
+    "weekday0": "domingo",
+    "weekday1": "lunes",
+    "weekday2": "martes",
+    "weekday3": "miércoles",
+    "weekday4": "jueves",
+    "weekday5": "viernes",
+    "weekday6": "sábado",
+    "mode_bypassPermissions": "Aprobar todo",
+    "mode_acceptEdits": "Aceptar ediciones",
+    "mode_auto": "Automático",
+    "mode_plan": "Planificar primero",
+    "mode_dontAsk": "No preguntar",
     "title": "Tareas programadas",
     "expression": "Expresión cron",
     "prompt": "Indicación",
@@ -340,8 +384,6 @@
     "selectProject": "Seleccionar proyecto",
     "descPlaceholder": "Descripción de la tarea",
     "promptPlaceholder": "Indicación para enviar al agente...",
-    "selectSessionKey": "Elige una sesión o escribe p. ej. qq:10001",
-    "sessionKeyHint": "Obligatorio: el chat al que se envía al ejecutarse.",
     "sessionKeyRequired": "Primero pon una clave de sesión: el trabajo necesita un chat.",
     "scheduleRequired": "Primero elige un horario.",
     "projectRequired": "Primero elige un proyecto.",
@@ -351,20 +393,11 @@
     "modeDefault": "Usar predeterminado del proyecto"
   },
   "heartbeat": {
-    "title": "Latido",
-    "status": "Estado",
-    "interval": "Intervalo",
-    "paused": "En pausa",
-    "running": "En ejecución",
-    "pause": "Pausar",
-    "resume": "Reanudar",
     "trigger": "Ejecutar ahora",
-    "setInterval": "Establecer intervalo",
     "runCount": "Ejecuciones",
     "errorCount": "Errores",
     "skippedBusy": "Omitida (ocupado)",
-    "lastRun": "Última ejecución",
-    "notEnabled": "El heartbeat no está configurado para este proyecto. Agregue la sección [heartbeat] en config.toml para habilitarlo."
+    "lastRun": "Última ejecución"
   },
   "bridge": {
     "title": "Puente",
@@ -385,6 +418,14 @@
     "retry": "Reintentar"
   },
   "system": {
+    "pageDesc": "Comprueba la versión y ajusta comportamiento, pantalla, límites y registros.",
+    "currentVersion": "Versión actual",
+    "versionHint": "Mira la versión en ejecución y si hay una actualización disponible.",
+    "versionLatest": "Está al día",
+    "versionUpdate": "Actualización disponible: {{version}}",
+    "versionDev": "Compilación de desarrollo",
+    "versionCheckFailed": "No se puede comprobar la actualización",
+    "versionChecking": "Comprobando actualizaciones…",
     "title": "Sistema",
     "config": "Configuración",
     "logs": "Registros",
@@ -567,18 +608,22 @@
     "alias": "Alias",
     "config": "Configuración",
     "skills": "Habilidades",
-    "upgrade": "Actualizar",
-    "deleteMode": "Modo eliminación"
+    "upgrade": "Actualizar"
   },
   "settings": {
+    "language": "Idioma de los avisos del bot",
+    "languageAuto": "Detección automática",
+    "languageHint": "Solo cambia los avisos de inicio, progreso y error que el bot envía al chat. El idioma del panel web se cambia arriba a la derecha; vacío significa detección automática.",
+    "instantGroupTitle": "Se guarda al instante",
+    "instantGroupHint": "Los cambios de este grupo se guardan al pulsarlos; no hace falta el botón de abajo.",
+    "batchGroupTitle": "Se guarda junto",
+    "batchGroupHint": "Los cambios siguientes no se aplican hasta usar el botón de guardar al final.",
     "title": "Ajustes globales",
     "general": "General",
-    "language": "Idioma",
     "quiet": "Modo silencioso",
     "quietHint": "Suprimir notificaciones de inicio/fin globalmente",
     "attachmentSend": "Envío de adjuntos",
     "attachmentSendHint": "Enviar archivos/imágenes adjuntos de vuelta a la plataforma",
-    "default": "predeterminado",
     "idleTimeout": "Tiempo de inactividad (min)",
     "idleTimeoutHint": "Detener agente automáticamente tras N minutos de inactividad; 0 = desactivado",
     "display": "Visualización",
@@ -703,8 +748,7 @@
   },
   "wikiGalaxy": {
     "title": "Galaxia del wiki",
-    "subtitle": "El wiki como galaxia: una estrella por página, pulsa para leer. Solo lectura.",
-    "open": "Abrir aparte"
+    "subtitle": "El wiki como galaxia: una estrella por página, pulsa para leer. Solo lectura."
   },
   "notFound": {
     "title": "Página no encontrada",
@@ -722,7 +766,6 @@
     "unknownModel": "Desconocido",
     "connected": "DSH conectado",
     "installed": "DSH instalado",
-    "manageChannels": "Administrar canales y miembros de DSH",
     "noBridgeProjects": "No hay proyectos de puente",
     "addBridgeProjectHint": "Usa el botón superior para añadir un proyecto de puente."
   },

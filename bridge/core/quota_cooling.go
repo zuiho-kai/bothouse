@@ -152,8 +152,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 	}
 	quotaError := marked
 	if ev.Error != nil {
-		raw := strings.ToLower(ev.Error.Error())
-		quotaError = quotaError || strings.Contains(raw, "quota") || strings.Contains(raw, "resource_exhausted")
+		quotaError = quotaError || quotaErrorText(ev.Error.Error())
 	}
 	if quotaError && report == nil {
 		// Ask the failed session, never the newly selected agent/model.
@@ -190,8 +189,7 @@ func (e *Engine) observeQuotaEventFor(ev Event, session string, as AgentSession,
 		}
 	} else if ev.Error != nil {
 		raw := ev.Error.Error()
-		lower := strings.ToLower(raw)
-		if strings.Contains(lower, "quota") || strings.Contains(lower, "resource_exhausted") {
+		if quotaErrorText(raw) {
 			if until, ok := quotaResetTime(raw, now); ok {
 				e.recordQuotaWindowFor(scope, until, session, "error_text")
 			}

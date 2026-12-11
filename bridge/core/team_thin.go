@@ -58,6 +58,17 @@ func forwardThinExit(e *Engine, ctx context.Context, p Platform, sessionKey, bod
 	return ""
 }
 
+// passNextLine tells acceptor lead that passing item is not the end, when the next step is its own to
+// decide (#2809: 12-11 #2806 was passed by its dispatcher, which then stopped). "" when someone else is
+// woken for that (wakeAssignerOnPass), or the goal line above already says so, or the task goes on.
+func passNextLine(lead *Engine, platform string, item *teamTaskBoardItem, rec *pendingReport) string {
+	if rec.Waiting || rec.Batch || item.Probe || goalOfStep(lead, item.ID) != nil || resolvePassWakeTarget(lead, platform, item) != lead {
+		return ""
+	}
+	return "这件是你派的，放行不是结束，系统不会再叫别人接：放行后这一轮接着定下一步。对着用户原话，还有没做到的就现在派下一件；" +
+		"都做到了，或只能等用户、等外部，就跟用户说一句结论和为什么停。\n"
+}
+
 // thinAcceptPrompt wakes the lead to judge a thin task's report: the task file, the report, two
 // commands. goal is the long-running goal this task is a step of, nil when it is none.
 func thinAcceptPrompt(dataDir, wsLabel, bot, body, check string, item *teamTaskBoardItem, goal *teamTaskBoardItem, waiting, shown bool) string {

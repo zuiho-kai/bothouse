@@ -109,28 +109,28 @@
     "dshError": "暫時無法取得 DSH 活動，仍可查看橋接活動。"
   },
   "nav": {
-    "taskTracker": "任務追蹤",
+    "taskTracker": "全域任務與定時",
     "addPlatform": "新增平台",
     "addRole": "新增角色/模型",
     "library": "角色庫",
     "imageGen": "生圖",
     "dashboard": "總覽",
     "inbox": "收件匣",
-    "roles": "角色",
+    "roles": "團隊與角色",
     "devices": "外接端",
-    "apps": "接入應用",
+    "apps": "聊天平台",
     "plugins": "外掛",
     "projects": "專案",
     "providers": "服務商",
-    "sessions": "工作階段",
+    "sessions": "會話記錄",
     "chat": "對話",
     "cron": "排程工作",
     "bridge": "橋接",
     "skills": "技能",
     "system": "系統",
-    "wikiGalaxy": "Wiki 星河",
+    "wikiGalaxy": "知識星河",
     "forum": "記憶論壇",
-    "gate": "閘門",
+    "gate": "接話（閘門）",
     "features": "功能開關",
     "isolation": "頻道隔離",
     "pet": "桌寵外掛"
@@ -154,15 +154,23 @@
     "subtitle": "管理透過本機 API 連線的桌面寵物、系統匣用戶端及其他夥伴",
     "noDevices": "目前沒有連線的夥伴。桌面寵物與系統匣用戶端可透過本機 API 自動連線。"
   },
+  "devicesMoved": {
+    "text": "外接端已併入「裝置與外接端」，正在開啟…",
+    "open": "開啟裝置與外接端"
+  },
   "roles": {
-    "title": "角色管理",
+    "title": "團隊與角色",
     "all": "全部",    "subtitle": "在同一處查看所有角色的狀態、目前工作、模型設定與用量",
     "noRoles": "尚未設定角色",
     "membersIntentOff": "尚未啟用 Server Members Intent",
-    "openDeveloperPortal": "開啟 Discord Developer Portal"
+    "openDeveloperPortal": "開啟 Discord Developer Portal",
+    "addMember": "新增成員",
+    "addDSHHint": "只在 DSH 聊天頁裡用的成員",
+    "addNewRoleHint": "選一個平台，接一個新角色進來"
 
   },
   "dashboard": {
+    "dshMembers": "DSH 成員",
     "title": "總覽",
     "version": "版本",
     "uptime": "運作時間",
@@ -208,12 +216,6 @@
     "agentMode": "權限模式",
     "agentSettings": "Agent 設定",
     "generalSettings": "通用設定",
-    "showCtxIndicator": "上下文指示",
-    "showCtxIndicatorHint": "在回覆末尾顯示 [ctx: ~N%]",
-    "replyFooter": "回覆尾部資訊",
-    "replyFooterHint": "在回覆末尾附加模型/用量元資訊",
-    "injectSender": "注入發送者",
-    "injectSenderHint": "在發送給 Agent 的訊息前附加發送者身份資訊",
     "platformAccess": "平台存取控制",
     "deleteTitle": "刪除專案",
     "deleteConfirm": "確定要刪除專案「{{name}}」嗎？這將從設定檔中移除該專案。",
@@ -248,10 +250,7 @@
     "clearSelection": "清除選取項目",
     "deleteFailed": "無法刪除的專案（{{count}}）：{{names}}",
     "deleteNeedsRestart": "專案已刪除。請重新啟動服務以套用變更。",
-    "deleteBody": "選取的專案（{{count}} 個）及其設定將會刪除。此操作無法復原。",
-    "showContextIndicator": "上下文指示",
-    "showWorkdirIndicator": "回覆頁尾第 2 行：工作目錄",
-    "showWorkdirIndicatorHint": "在回覆頁尾顯示工作目錄所在的行"
+    "deleteBody": "選取的專案（{{count}} 個）及其設定將會刪除。此操作無法復原。"
 
   },
   "sessions": {
@@ -286,6 +285,7 @@
     "view": "檢視",
     "viewCards": "卡片檢視",
     "viewRows": "精簡檢視",
+    "viewRoles": "按角色",
     "liveOnly": "線上",
     "withMessages": "有訊息",
     "emptyHint": "在任一平台傳訊息給機器人，工作階段就會顯示在這裡。",
@@ -321,6 +321,51 @@
     "manageGlobal": "管理全域服務商"
   },
   "cron": {
+    "sessionKeyHint": "必填。可以直接選擇已有聊天；新聊天按 平台:聊天:使用者 輸入，保存時平台會檢查。",
+    "selectSessionKey": "平台:聊天:使用者",
+    "pageDesc": "讓角色按固定時間做事：選誰執行、發到哪裡、多久一次。",
+    "role": "執行角色",
+    "target": "發送到",
+    "system": "系統內建",
+    "disabled": "已停用",
+    "enable": "啟用",
+    "disable": "停用",
+    "neverRun": "還沒執行",
+    "nextRun": "下次執行",
+    "nextRunDisabled": "已停用，暫不執行",
+    "nextRunUnknown": "排程器啟動後計算",
+    "showCommand": "查看命令",
+    "selectTarget": "選擇聊天",
+    "noKnownSessions": "還沒有已保存聊天，可在下方手填",
+    "customSessionKey": "手動輸入會話鍵",
+    "projectHint": "到點由哪個角色做事。",
+    "modeHint": "只對這個任務臨時調整權限；不確定就保持跟隨專案預設。",
+    "silentHint": "靜默會隱藏開始和進度訊息，最後結果仍會發送。",
+    "selectSchedule": "選擇執行頻率",
+    "customExpression": "✏ 自訂表達式",
+    "freqEvent": "事件觸發",
+    "freqEveryMinute": "每分鐘",
+    "freqEveryNMinutes": "每 {{count}} 分鐘",
+    "freqHourly": "每小時",
+    "freqEveryNHours": "每 {{count}} 小時",
+    "freqDailyAt": "每天 {{time}}",
+    "freqWeekdaysAt": "工作日 {{time}}",
+    "freqWeeklyAt": "每{{day}} {{time}}",
+    "freqWeeklyRangeAt": "每{{from}}至{{to}} {{time}}",
+    "freqMonthlyAt": "每月 {{day}} 號 {{time}}",
+    "freqCustom": "自訂頻率（{{expr}}）",
+    "weekday0": "週日",
+    "weekday1": "週一",
+    "weekday2": "週二",
+    "weekday3": "週三",
+    "weekday4": "週四",
+    "weekday5": "週五",
+    "weekday6": "週六",
+    "mode_bypassPermissions": "自動批准全部",
+    "mode_acceptEdits": "自動接受修改",
+    "mode_auto": "自動決策",
+    "mode_plan": "先出計畫",
+    "mode_dontAsk": "不再詢問",
     "title": "排程工作",
     "expression": "Cron 運算式",
     "prompt": "提示詞",
@@ -343,8 +388,6 @@
     "selectProject": "選擇專案",
     "descPlaceholder": "工作說明",
     "promptPlaceholder": "傳送給 Agent 的提示詞...",
-    "selectSessionKey": "從工作階段頁選擇，或手填如 qq:10001",
-    "sessionKeyHint": "必填：任務到點發到這個工作階段。",
     "sessionKeyRequired": "先填工作階段金鑰，任務要知道發到哪個工作階段。",
     "scheduleRequired": "先選執行時間。",
     "projectRequired": "先選專案。",
@@ -354,20 +397,11 @@
     "modeDefault": "跟隨項目預設"
   },
   "heartbeat": {
-    "title": "心跳",
-    "status": "狀態",
-    "interval": "間隔",
-    "paused": "已暫停",
-    "running": "執行中",
-    "pause": "暫停",
-    "resume": "繼續",
     "trigger": "立即執行",
-    "setInterval": "設定間隔",
     "runCount": "執行次數",
     "errorCount": "錯誤次數",
     "skippedBusy": "略過（忙碌）",
-    "lastRun": "上次執行",
-    "notEnabled": "該專案未配置心跳功能。請在 config.toml 中添加 [heartbeat] 配置段以啟用。"
+    "lastRun": "上次執行"
   },
   "bridge": {
     "title": "橋接",
@@ -388,6 +422,14 @@
     "retry": "重試"
   },
   "system": {
+    "pageDesc": "查看版本和執行狀態，調整機器人行為、顯示、頻率限制和日誌。",
+    "currentVersion": "目前版本",
+    "versionHint": "查看正在執行的版本，以及有沒有可用更新。",
+    "versionLatest": "已是最新",
+    "versionUpdate": "可更新到 {{version}}",
+    "versionDev": "開發建置",
+    "versionCheckFailed": "暫時檢查不到更新",
+    "versionChecking": "正在檢查更新…",
     "title": "系統",
     "config": "設定",
     "logs": "記錄",
@@ -570,18 +612,22 @@
     "alias": "別名",
     "config": "設定",
     "skills": "技能",
-    "upgrade": "升級",
-    "deleteMode": "刪除模式"
+    "upgrade": "升級"
   },
   "settings": {
+    "language": "機器人系統提示語言",
+    "languageAuto": "自動識別",
+    "languageHint": "只改機器人發到聊天裡的開始、進度、錯誤等提示；網頁介面語言在右上角切換。留空會自動識別。",
+    "instantGroupTitle": "點了就保存",
+    "instantGroupHint": "這一組改完馬上生效，不用底部按鈕。",
+    "batchGroupTitle": "需要點保存",
+    "batchGroupHint": "下面這組改了還不會生效，點底部「保存」才寫入配置。",
     "title": "全域設定",
     "general": "通用",
-    "language": "語言",
     "quiet": "靜音模式",
     "quietHint": "全域關閉開始/結束通知",
     "attachmentSend": "附件回傳",
     "attachmentSendHint": "將檔案/圖片附件回傳至平台",
-    "default": "預設",
     "idleTimeout": "閒置逾時（分鐘）",
     "idleTimeoutHint": "Agent 閒置 N 分鐘後自動停止；0 = 不啟用",
     "display": "顯示",
@@ -623,9 +669,7 @@
     "avatarStyle": "角色頭像",
     "avatarStyleHint": "網頁面板和 DSH 外掛一起換，點了就儲存。",
     "avatarStyleBrand": "各家原圖示",
-    "avatarStyleChibi": "娘化頭像",
-    "tokenUnit": "Token 用量單位",
-    "tokenUnitHint": "設定 Token 用量的顯示單位（支援原數、百萬 M、十億 B），懸停可查看完整原數。只儲存在這個瀏覽器裡，不用按儲存。"
+    "avatarStyleChibi": "娘化頭像"
   },
   "globalProviders": {
     "title": "服務商管理",
@@ -719,9 +763,8 @@
     "toggle": "切換主題"
   },
   "wikiGalaxy": {
-    "title": "Wiki 星河",
-    "subtitle": "把 wiki 畫成星系：每頁一顆星，點星看內容。唯讀，不改檔案。",
-    "open": "單獨開啟"
+    "title": "知識星河",
+    "subtitle": "把 wiki 畫成星系：每頁一顆星，點星看內容。唯讀，不改檔案。"
   },
   "notFound": {
     "title": "頁面不存在",
@@ -741,7 +784,6 @@
     "unknownModel": "未知",
     "connected": "DSH 已接入",
     "installed": "DSH 已安裝",
-    "manageChannels": "管理 DSH 頻道和成員",
     "noBridgeProjects": "暫無橋接專案",
     "addBridgeProjectHint": "可使用右上角按鈕新增橋接專案。"
   },
@@ -810,8 +852,9 @@
     "membersNote": "僅統計本機，帳號按平台分開。呼叫結束後顯示歸屬；舊記錄、背景及轉派用量歸未歸屬。* 部分請求未設定價格。"
   },
   "navGroup": {
+    "team": "團隊",
     "main": "常用",
-    "collab": "協作",
+    "collab": "共享記憶",
     "connect": "接入",
     "extend": "擴充",
     "settings": "設定"
@@ -820,5 +863,42 @@
     "allFeatures": "全部功能",
     "more": "更多",
     "addRoleHint": "接一個新的 AI 進來，設定好就能在群裡工作"
+  },
+  "globalTasks": {
+    "title": "全域任務與定時",
+    "subtitle": "所有頻道的任務板合在一張表裡，下面是定時任務和一次性定時。",
+    "boardTitle": "所有頻道的任務板",
+    "boardHint": "和 board list --all 讀同一份任務板；點右邊跳回原帖或頻道。",
+    "channel": "頻道",
+    "allChannels": "全部頻道",
+    "state": "狀態",
+    "allStates": "全部",
+    "colName": "任務名",
+    "colState": "狀態",
+    "colChannel": "所屬頻道",
+    "colWho": "負責人",
+    "colLink": "連結",
+    "openPost": "原帖",
+    "openChannel": "頻道",
+    "empty": "任務板上沒有進行中的任務",
+    "noMatch": "沒有符合篩選的任務",
+    "loadError": "任務板讀取失敗，稍後自動重試",
+    "cronHint": "bothouse cron 設的，按時間表反覆跑。",
+    "scheduleTitle": "定時任務",
+    "timersTitle": "一次性定時",
+    "timersHint": "bothouse timer 設的，到點跑一次就歸檔。",
+    "noTimers": "沒有待觸發的一次性定時",
+    "timerDelete": "刪除定時 {{name}}",
+    "timerDeleteConfirm": "刪除一次性定時「{{name}}」？",
+    "states": {
+      "stuck": "卡住",
+      "review": "待驗收",
+      "paused": "等回答",
+      "waiting": "排隊",
+      "running": "進行中",
+      "release": "待上線",
+      "on_hold": "擱置",
+      "done": "今天完成"
+    }
   }
 }

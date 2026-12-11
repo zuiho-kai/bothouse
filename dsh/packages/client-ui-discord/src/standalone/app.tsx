@@ -36,7 +36,7 @@ export function translator(dict: Dict): (key: string, values?: Record<string, un
 /** Mount the channel page into `root`; returns the unmount. */
 export function mount(root: Element, language = globalThis.navigator?.language): () => void {
   const channels = createChannelSource(browserTransport())
-  const seats = injectedFor(channels, () => false)
+  const seats = injectedFor(channels)
   const t = translator(pickDict(language))
   const { subscribe, getSnapshot } = channels.source
   const useChannels = (select: (s: ChannelSnapshot) => unknown) => select(useSyncExternalStore(subscribe, getSnapshot))

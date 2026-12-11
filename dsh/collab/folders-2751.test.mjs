@@ -13,6 +13,7 @@ import { CloudWebGateway, folderFields } from './cloudweb.mjs';
 import { folderRoute, guestRoom, roomSettingsRoute, sharedWith } from './plugin.mjs';
 import { accessOf, checkFolder, defaultMode, listFolder, modeLevel, pickFolder, recentFolders } from './folders.mjs';
 import { bridgeProjects } from './bridge-files.mjs';
+import { parseAccessTable } from './bridge.mjs';
 import { REMOTE_OWNER } from './pairing.mjs';
 
 process.env.BOTHOUSE_CONFIG = join(tmpdir(), 'collab-no-bridge-config.toml');
@@ -135,8 +136,8 @@ test('permission level: a role without a mode gets the bridge default, which is 
   const access = accessOf([{ id: 'ju', name: '橘', cli: 'codex' }, { id: 'cc', name: '小克', cli: 'claude' }, { id: 'ext', name: 'Astr', external: true }], f.bridgeConfig);
   assert.equal(access.level, 'full', 'the channel is as free as its freest member');
   assert.deepEqual(access.members, [
-    { id: 'ju', name: '橘', mode: 'plan', level: 'readonly', source: 'config' },
-    { id: 'cc', name: '小克', mode: 'bypassPermissions', level: 'full', source: 'default' },
+    { id: 'ju', name: '橘', mode: 'plan', level: 'readonly', source: 'config', switchable: false },
+    { id: 'cc', name: '小克', mode: 'bypassPermissions', level: 'full', source: 'default', switchable: false },
   ]);
   assert.equal(accessOf([{ id: 'new', name: '新', cli: 'gemini' }], join(f.root, 'missing.toml')).level, 'full');
 });
@@ -321,4 +322,111 @@ test('folders list and recent folders: folders only, with the parent', async () 
   r = await call(route, 'GET', `/collab/api/folders?path=${encodeURIComponent(join(f.root, 'nope'))}`);
   assert.equal(r.status, 400);
   hub.store.close();
+});
+
+const TABLE = new Map([['ju', { own: { mode: 'plan', level: 'readonly', fence: 'full' }, levels: {
+  readonly: { mode: 'plan', level: 'readonly', fence: 'full' }, ask: { mode: 'default', level: 'ask', fence: 'full' },
+  edit: { mode: 'acceptEdits', level: 'edit', fence: 'half' }, full: { mode: 'bypassPermissions', level: 'full' } } }]]);
+
+test('access choices: stored per channel, a workspace follows its channel, a member pick wins', () => {
+  const hub = makeHub();
+  const st = hub.store;
+  st.setChannelAccess(1, 'ask');
+  st.setMemberAccess(1, 'ju', 'edit');
+  const ws = st.createWorkspace(1);
+  const c = st.accessChoices(ws.id);
+  assert.equal(c.channel, 'ask');
+  assert.equal(c.members.get('ju'), 'edit');
+  st.setMemberAccess(1, 'ju', null);
+  assert.equal(st.accessChoices(1).members.has('ju'), false);
+  st.setChannelAccess(1, null);
+  assert.equal(st.accessChoices(1).channel, undefined);
+  st.close();
+});
+
+test('accessOf with a bridge table: pick, channel level and fence', () => {
+  const f = fixture();
+  const members = [{ id: 'ju', name: '橘', cli: 'codex' }];
+  let a = accessOf(members, f.bridgeConfig, { table: TABLE, choices: { channel: 'edit', members: new Map() } });
+  assert.equal(a.level, 'edit'); assert.equal(a.choice, 'edit'); assert.equal(a.fence, 'half');
+  assert.equal(a.members[0].source, 'channel'); assert.equal(a.members[0].switchable, true);
+  a = accessOf(members, f.bridgeConfig, { table: TABLE, choices: { channel: 'edit', members: new Map([['ju', 'ask']]) } });
+  assert.equal(a.members[0].level, 'ask'); assert.equal(a.members[0].source, 'member'); assert.equal(a.choice, null);
+  a = accessOf(members, f.bridgeConfig, { table: TABLE, choices: { channel: 'full', members: new Map() } });
+  assert.equal(a.level, 'full'); assert.equal(a.fence, undefined);
+  a = accessOf(members, f.bridgeConfig, { table: undefined, choices: { channel: 'full', members: new Map() } });
+  assert.equal(a.members[0].level, 'readonly', 'no table: the member keeps its own level');
+  assert.equal(a.members[0].switchable, false);
+});
+
+test('PUT access: channel level, member level, validation and the room-settings event', async () => {
+  const f = fixture();
+  const hub = makeHub();
+  const events = []; hub.subscribe(e => events.push(e));
+  const bridge = { accessTable: TABLE, accessAt: Date.now(), touchAccess() {}, refreshAccess: async () => {} };
+  const route = (req, res, path) => roomSettingsRoute(req, res, path, { store: hub.store, hub, workspacePath: '/x', bridgeConfig: f.bridgeConfig, bridge });
+  let r = await call(route, 'PUT', '/collab/api/rooms/1/access', { level: 'ask' });
+  assert.equal(r.status, 200); assert.equal(r.result.access.choice, 'ask');
+  assert.equal(events.at(-1).type, 'room-settings');
+  r = await call(route, 'PUT', '/collab/api/rooms/1/access', { member: 'ju', level: 'edit' });
+  assert.equal(r.result.access.members.find(m => m.id === 'ju').level, 'edit');
+  r = await call(route, 'PUT', '/collab/api/rooms/1/access', { member: 'ju', level: null });
+  assert.equal(r.result.access.members.find(m => m.id === 'ju').level, 'ask');
+  r = await call(route, 'PUT', '/collab/api/rooms/1/access', { level: 'bogus' });
+  assert.equal(r.status, 400);
+  r = await call(route, 'PUT', '/collab/api/rooms/1/access', { member: 'nobody', level: 'ask' });
+  assert.equal(r.status, 400);
+  r = await call(route, 'PUT', '/collab/api/rooms/9/access', { level: 'ask' });
+  assert.equal(r.status, 404);
+  hub.store.close();
+});
+
+test('frames carry access only when the channel or member picked a level and the bridge can switch it', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const ju = connect(gw, 'bot=ju&name=橘');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: 'a' });
+  await tick();
+  assert.equal('access' in ju.of('message').at(-1), false, 'no pick, no field');
+  hub.store.setChannelAccess(1, 'ask');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: 'b' });
+  await tick();
+  assert.equal(ju.of('message').at(-1).access, 'ask');
+  hub.store.setMemberAccess(1, 'ju', 'edit');
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: 'c' });
+  await tick();
+  assert.equal(ju.of('message').at(-1).access, 'edit', 'the member pick wins');
+  gw.access = { table: () => new Map() };
+  hub.post(1, { authorKind: 'user', author: 'owner', name: '我', text: 'd' });
+  await tick();
+  assert.equal('access' in ju.of('message').at(-1), false, 'a bridge without the level table gets no field');
+  hub.store.close();
+});
+
+test('permission card: allow_channel switches the channel to full access and answers the bridge allow_all', async () => {
+  const hub = makeHub();
+  const gw = new CloudWebGateway(hub, { token: 't', logger: quiet });
+  const changed = []; gw.onAccessChanged = r => changed.push(r);
+  const bot = connect(gw, 'bot=ju&name=橘');
+  hub.store.setChannelAccess(1, 'ask');
+  bot.frame({ type: 'buttons', session_key: 'cloud_web:room-1', reply_ctx: 'room-1', content: '权限请求 run', buttons: [[{ Text: '允许', Data: 'perm:allow' }, { Text: '拒绝', Data: 'perm:deny' }], [{ Text: '允许所有', Data: 'perm:allow_all' }]] });
+  await tick();
+  const msg = hub.store.page(1).at(-1);
+  assert.deepEqual(JSON.parse(msg.card).actions.map(a => a.decision), ['allow', 'deny', 'allow_all', 'allow_channel']);
+  const out = gw.decidePermission(msg.id, 'allow_channel');
+  assert.equal(JSON.parse(out.card).state, 'allowed_channel');
+  assert.equal(hub.store.accessChoices(1).channel, 'full');
+  assert.deepEqual(changed, [1]);
+  assert.deepEqual(bot.of('card_action').map(a => a.action), ['perm:allow_all']);
+  hub.store.close();
+});
+
+test('#2841: parseAccessTable reads the projects list the bridge api unwraps from {ok,data:{projects}}', () => {
+  const answer = { ok: true, data: { projects: [{ project: 'cc', own: { mode: 'default', level: 'ask', fence: 'full' }, levels: { full: { mode: 'bypassPermissions', level: 'full', fence: 'off' } } }, { project: 'ds', own: { mode: 'yolo', level: 'full', fence: 'off' } }] } };
+  const table = parseAccessTable(answer.data);
+  assert.deepEqual([...table.keys()], ['cc', 'ds']);
+  assert.ok(table.get('cc').levels);
+  assert.equal(table.get('ds').levels, undefined);
+  assert.equal(parseAccessTable(answer), undefined);
+  assert.equal(parseAccessTable(undefined), undefined);
 });

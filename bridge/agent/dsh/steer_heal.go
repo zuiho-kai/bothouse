@@ -464,8 +464,10 @@ func dshShimScript(shim string) string {
 	return ""
 }
 
-// StartSession checks the steer patch before each DSH session (cheap: one stat when unchanged).
+// StartSession checks the steer patch before each DSH session (cheap: one stat when unchanged)
+// and, in a channel folder, builds the role's persona copy again (dsh.go).
 func (a *Agent) StartSession(ctx context.Context, sessionID string) (core.AgentSession, error) {
 	a.args = prepareSteer(a.cmd, a.args, a.home)
+	a.refreshChannelFolderPersona()
 	return a.Agent.StartSession(ctx, sessionID)
 }

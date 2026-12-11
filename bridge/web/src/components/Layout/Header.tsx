@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { useState, useRef, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { RefreshCw, LogOut, Languages, LayoutGrid, ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -11,6 +11,7 @@ import { wizardTexts } from '@/pages/Setup/texts';
 import { navItemFor, navKeyFor, primaryNav, isPrimary } from './navItems';
 import { isFramed } from './Brand';
 import { Launcher } from './Launcher';
+import { useDismiss } from '@/lib/useDismiss';
 
 const languages = [
   { code: 'en', label: 'EN' },
@@ -31,19 +32,6 @@ const iconBtn = cn(
   ring,
 );
 
-function useDismiss(open: boolean, close: () => void) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) close(); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
-  }, [open, close]);
-  return ref;
-}
-
 /**
  * #579 v2 top bar: brand, the four everyday pages as tabs, an "all features" launcher for the
  * rest, then the page tools. It replaces the old 19-row sidebar, so framed inside DSH (which has
@@ -54,6 +42,9 @@ export default function Header() {
   const { theme, resolved, setTheme } = useThemeStore();
   const { pathname, search } = useLocation();
   const isSetup = pathname === '/setup';
+  // The roles page carries its own add menu and refresh button next to the list, so the two
+  // top-bar shortcuts would be a second copy of the same controls.
+  const hasPageTools = pathname === '/roles';
   const current = navItemFor(pathname);
   const pageKey = navKeyFor(pathname);
   const T = wizardTexts(i18n.language);
@@ -101,7 +92,7 @@ export default function Header() {
       )}
     >
       {/* The original wordmark, as before the redesign; phones had no brand in the bar and still don't. */}
-      <NavLink to="/" className={cn('mr-3 hidden shrink-0 items-center rounded-control px-1 sm:flex', ring)} aria-label="bothouse">
+      <NavLink to="/roles" className={cn('mr-3 hidden shrink-0 items-center rounded-control px-1 sm:flex', ring)} aria-label="bothouse">
         <span className="text-base font-bold tracking-tight text-ink">
           bothouse<span className="text-accent">.</span>
         </span>
@@ -167,20 +158,20 @@ export default function Header() {
             )}
           </div>
           <span className="hidden flex-1 md:block" />
-          <NavLink
+          {!hasPageTools && <NavLink
             to="/setup?add=1"
             className={cn('hidden h-9 items-center gap-1.5 whitespace-nowrap rounded-[10px] bg-accent px-3 text-[13px] font-semibold text-white shadow-ui-gloss-1 transition-colors duration-base hover:bg-accent-dim dark:text-black yellow:text-gray-900 md:flex', ring)}
             title={t('nav.addRole')}
           >
             <Plus size={15} strokeWidth={2.2} />
             <span className="hidden xl:inline">{t('nav.addRole')}</span>
-          </NavLink>
+          </NavLink>}
         </>
       )}
 
-      <button type="button" onClick={handleRefresh} className={iconBtn} aria-label={t('common.refresh')} title={t('common.refresh')}>
+      {!hasPageTools && <button type="button" onClick={handleRefresh} className={iconBtn} aria-label={t('common.refresh')} title={t('common.refresh')}>
         <RefreshCw size={16} className={spinning ? 'animate-spin' : ''} />
-      </button>
+      </button>}
 
       <div className="relative" ref={langRef}>
         <button type="button" onClick={() => setLangOpen(!langOpen)} className={cn(iconBtn, 'w-auto md:w-auto grid-flow-col auto-cols-max gap-1 whitespace-nowrap px-2')} aria-label="Language">

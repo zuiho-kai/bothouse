@@ -375,7 +375,7 @@ type DisplayConfig struct {
 	ToolMessages         *bool   `toml:"tool_messages"`          // whether tool progress messages are shown; default true
 	HistoryMaxLen        *int    `toml:"history_max_len"`        // max chars per /history entry; 0 = no truncation; default 1000
 	ShowContextIndicator *bool   `toml:"show_context_indicator"` // whether [ctx: ~N%] suffix is shown; default true
-	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default true
+	ReplyFooter          *bool   `toml:"reply_footer"`           // whether Codex-like footer is shown; default false (#3155)
 	HideAgentFooter      *bool   `toml:"hide_agent_footer"`      // strip agent-emitted model/token footer lines; default false
 	// AvatarStyle: which built-in role avatar set the web panel and DSH plugin show.
 	// "brand" (default, each vendor's own icon) or "chibi" (the built-in Q-style set);
@@ -789,6 +789,13 @@ type ProjectConfig struct {
 	ChatEffort          string `toml:"chat_effort,omitempty"`
 	TaskEffort          string `toml:"task_effort,omitempty"`
 	ModelTierStickyMins int    `toml:"model_tier_sticky_mins,omitempty"`
+	// WorkModel / HardModel: the models a workspace runs this role's dispatched tasks on. `th give`
+	// must then say whether the task is ordinary (WorkModel; empty falls back to TaskModel, then
+	// the role's own model) or hard (HardModel); a rejected or stalled task is re-dispatched on
+	// HardModel. The role's own model (chat_model, else the agent's model) stays for chatting,
+	// dispatching and accepting. Without HardModel dispatch is unchanged.
+	WorkModel string `toml:"work_model,omitempty"`
+	HardModel string `toml:"hard_model,omitempty"`
 	// FallbackModels (#134): models this bot switches between when a turn keeps failing with a
 	// temporary error (429, at capacity, 5xx, cut-off stream …) capacityAttempts times in a row.
 	// The next entry after the current model is tried (the list wraps, so two entries back each
@@ -1453,7 +1460,9 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 		showContextIndicator = true
 	}
 
-	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default true
+	// ReplyFooter precedence: proj.ReplyFooter > proj.Display.ReplyFooter > cfg.Display.ReplyFooter > default false
+	// #3155: the technical footer ([ctx: ~N%] · model · effort · quota) is opt-in: a fresh
+	// setup shows plain replies, and the per-member settings switch brings the footer back.
 	if proj != nil && proj.ReplyFooter != nil {
 		replyFooter = *proj.ReplyFooter
 	} else if projDisp != nil && projDisp.ReplyFooter != nil {
@@ -1461,7 +1470,7 @@ func EffectiveDisplay(cfg *Config, proj *ProjectConfig) (mode string, thinkingMe
 	} else if cfg.Display.ReplyFooter != nil {
 		replyFooter = *cfg.Display.ReplyFooter
 	} else {
-		replyFooter = true
+		replyFooter = false
 	}
 
 	hideAgentFooter = pickBool(
@@ -3867,10 +3876,6 @@ type ProjectSettingsUpdate struct {
 	WorkDir              *string
 	Mode                 *string
 	AgentType            *string
-	ShowContextIndicator *bool
-	ShowWorkdirIndicator *bool
-	ReplyFooter          *bool
-	InjectSender         *bool
 	PlatformAllowFrom    map[string]string
 	MemberWorkspaces     *bool
 	Users                *UsersConfig
@@ -4016,22 +4021,6 @@ func SaveProjectSettings(projectName string, update ProjectSettingsUpdate) error
 		if update.DisabledCommands != nil {
 			proj.DisabledCommands = update.DisabledCommands
 		}
-		if update.ShowContextIndicator != nil {
-			v := *update.ShowContextIndicator
-			proj.ShowContextIndicator = &v
-		}
-		if update.ShowWorkdirIndicator != nil {
-			v := *update.ShowWorkdirIndicator
-			proj.ShowWorkdirIndicator = &v
-		}
-		if update.ReplyFooter != nil {
-			v := *update.ReplyFooter
-			proj.ReplyFooter = &v
-		}
-		if update.InjectSender != nil {
-			v := *update.InjectSender
-			proj.InjectSender = &v
-		}
 		if update.WorkDir != nil || update.Mode != nil {
 			if proj.Agent.Options == nil {
 				proj.Agent.Options = map[string]any{}
@@ -4131,18 +4120,6 @@ func GetProjectConfigDetails(projectName string) map[string]any {
 			if mode, ok := p.Agent.Options["mode"].(string); ok && strings.TrimSpace(mode) != "" {
 				result["mode"] = mode
 			}
-		}
-		if p.ShowContextIndicator != nil {
-			result["show_context_indicator"] = *p.ShowContextIndicator
-		}
-		if p.ShowWorkdirIndicator != nil {
-			result["show_workdir_indicator"] = *p.ShowWorkdirIndicator
-		}
-		if p.ReplyFooter != nil {
-			result["reply_footer"] = *p.ReplyFooter
-		}
-		if p.InjectSender != nil {
-			result["inject_sender"] = *p.InjectSender
 		}
 		platConfigs := make([]map[string]any, len(p.Platforms))
 		for j, plat := range p.Platforms {

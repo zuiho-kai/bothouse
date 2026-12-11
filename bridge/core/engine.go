@@ -432,7 +432,7 @@ type Engine struct {
 
 	// Team mode (#139 C): workspace -> chat channel exit and the asks waiting for an answer.
 	teamExit     teamExitState
-	dispatchMode dispatchModeSetting // team mode C: solo / team / mixed (team_mode.go)
+	dispatchMode dispatchModeSetting // team mode C: solo / team / mixed; and the dispatch tiers (team_mode.go)
 }
 
 // workspaceInitFlow tracks a channel that is being onboarded to a workspace.
@@ -552,6 +552,7 @@ type interactiveState struct {
 	stopCh                   chan struct{}
 	stopped                  bool
 	pending                  *pendingPermission
+	tapAsks                  *tapAskLine     // bridge tool approvals of the running turn (api_tap.go); nil between turns; guarded by mu
 	pendingMessages          []queuedMessage // messages queued while session was busy
 	approveAll               bool            // when true, auto-approve all permission requests for this session
 	fromVoice                bool            // true if current turn originated from voice transcription
@@ -623,11 +624,6 @@ type interactiveState struct {
 	// spendWatch: the token of the spend cap armed for this turn (armTurnSpendCap); 0 none.
 	// Guarded by mu.
 	spendWatch uint64
-	// queuedBehindCompact: messages queued here while a native /compact held the
-	// session (enqueueForBusySession). Only then may a placeholder state with no
-	// agent session start a turn from its queue (drainOrphanedQueue). Guarded by mu.
-	queuedBehindCompact bool
-
 	// maomao fork: why the agent session failed to start (shown to the user),
 	// and when the running turn last received an agent event (dead-turn check).
 	startErr    string
@@ -1756,14 +1752,7 @@ func (e *Engine) resolveMessageRoute(p Platform, msg *Message, content string) (
 	if e.multiWorkspace {
 		e.migrateLegacyWorkspaceBindings(msg)
 	}
-	// #2751: the channel's folder (channel_folder.go) routes like send --cwd, so the session's
-	// later lookups (stop, replies, cron) find the same per-folder agent; a cleared folder
-	// drops that routing again.
-	if folderKey := channelFolderRoute(e, msg); folderKey != "" {
-		e.bindSendWorkDir(msg.SessionKey, folderKey)
-	} else if isChannelFolderKey(e.sendWorkDirForSession(msg.SessionKey)) {
-		unbindChannelFolder(e, msg.SessionKey)
-	}
+	routeChannelFolder(e, msg) // #2751
 	if forcedWorkDir := e.sendWorkDirForSession(msg.SessionKey); forcedWorkDir != "" {
 		e.bindSendWorkDir(msg.SessionKey, forcedWorkDir)
 		var err error
@@ -2011,11 +2000,6 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		scheduledFrom = msg.scheduledFrom // a re-delivered cron/timer turn (deferForCapacity)
 	}
 	e.interactiveMu.Lock()
-	// A running native /compact holds the session lock; what queues here runs
-	// when it ends (drainQueuedAfterNativeCompact). New user messages are
-	// turned away before this during a user /compact (nativeCompactRejectsUser
-	// in handleMessage), and queue here during an auto compaction.
-	behindCompact := e.nativeCompactions[interactiveKey] != nil
 	state, hasState := e.interactiveStates[interactiveKey]
 	if !hasState || state == nil {
 		e.interactiveMu.Unlock()
@@ -2052,9 +2036,6 @@ func (e *Engine) enqueueForBusySession(p Platform, msg *Message, interactiveKey 
 		depth := len(state.pendingMessages)
 		e.replyToAuthorizedMessage(p, msg, fmt.Sprintf(e.i18n.T(MsgQueueFull), depth))
 		return queueRejected // handled: queue-full reply sent
-	}
-	if behindCompact {
-		state.queuedBehindCompact = true
 	}
 	q := queuedMessage{
 		human:               msg.steersWork() && turnTriggerOf(msg) == TurnTriggerUser,
@@ -2230,14 +2211,19 @@ func (e *Engine) drainOrphanedQueue(session *Session, sessions *SessionManager, 
 	state, hasState := e.interactiveStates[interactiveKey]
 
 	if hasState && state != nil {
-		// A compact placeholder or a process being closed has no live process to
-		// drain into. Re-enter the foreground acquisition path: it waits for
-		// actual Close, resumes the saved ID and adopts the remaining queue.
+		// A placeholder that never started a process, or a process being closed,
+		// has no live process to drain into. Re-enter the foreground acquisition
+		// path: it waits for actual Close, resumes the saved ID and adopts the
+		// remaining queue. A failed start is terminal for its queue (below).
 		state.mu.Lock()
-		placeholder := state.agentSession == nil && len(state.pendingMessages) > 0 &&
-			(state.agentCloseDone != nil || (state.queuedBehindCompact && !state.stopped))
+		placeholder := queueAwaitsStartLocked(state)
+		if placeholder && !queueOwnedBy(sessions, session, interactiveKey, state.pendingMessages[0]) {
+			// A drain still holding the pre-/new session: the queue's own owner runs it.
+			state.mu.Unlock()
+			e.interactiveMu.Unlock()
+			return
+		}
 		alive := state.agentSession != nil && state.agentSession.Alive()
-		state.queuedBehindCompact = false
 		var first queuedMessage
 		if placeholder {
 			first = state.pendingMessages[0]

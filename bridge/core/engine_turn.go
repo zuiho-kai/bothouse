@@ -62,6 +62,7 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 		msg.turnEnd = snapshotTurnEnd(session)
 		e.endResetTurn(resetKey)
 		e.applyPendingReset(resetKey)
+		startRetiredQueue(e, session, sessions, interactiveKey, agent, workspaceDir) // exits that never reach the final queue check
 		e.applyPendingAutoCompact(interactiveKey, msg.SessionKey, session, sessions, agent, workspaceDir)
 		if agent == e.agent && !isScheduledSideKey(interactiveKey) {
 			go e.sealAheadAfterTurn(msg.SessionKey, contextFreshChat(p, interactiveKey), session)
@@ -172,7 +173,22 @@ func (e *Engine) processInteractiveMessageWith(p Platform, msg *Message, session
 	if agent != e.agent {
 		agentOverride = agent
 	}
+	selectionKey := ccSessionKey
+	if selectionKey == "" {
+		selectionKey = interactiveKey
+	}
+	// #2819: only for this start; a model the job itself picked (TimerJob.Model) stays.
+	tierModel := scheduledTierModel(e, msg, selectionKey)
+	if e.turnModelFor(interactiveKey) != "" {
+		tierModel = ""
+	}
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, tierModel)
+	}
 	state := e.getOrCreateInteractiveStateWith(interactiveKey, p, msg.ReplyCtx, session, sessions, agentOverride, ccSessionKey, msg.inputTurn)
+	if tierModel != "" {
+		e.setTurnModel(interactiveKey, "")
+	}
 	// #1421: messages that queued between this turn being accepted and its
 	// journal entry existing had nothing to attach to. enqueueForBusySession
 	// syncs through j.Active(interactiveKey), which is empty until
@@ -702,6 +718,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		settings.Model = m // a review side turn on its tier model (TimerJob.Model)
 		settings.Provider = ""
 	}
+	if agentOverride != nil {
+		settings.Mode = channelAccessMode(e, agentOverride, ccKey)
+	}
 	if settings.Provider != "" {
 		slog.Info("workspace exec: session starts on workspace provider", "session", ccKey, "provider", settings.Provider, "model", settings.Model)
 	}
@@ -938,7 +957,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
 	}
 	adoptPendingMessages(recycledState, placeholder, false)
 	adoptPendingMessages(e.interactiveStates[sessionKey], placeholder, true)
@@ -1105,7 +1124,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
 	}
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState

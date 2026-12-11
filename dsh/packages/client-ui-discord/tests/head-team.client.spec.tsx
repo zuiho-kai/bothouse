@@ -68,7 +68,7 @@ it('opens the member card under a title-bar avatar; the avatar again closes it',
   fireEvent.click(a)
   const card = screen.getByRole('dialog', { name: tr('memberCard', { name: 'a' }) })
   expect(a.getAttribute('aria-expanded')).toBe('true')
-  expect(within(card).getByText('任务7')).toBeTruthy()
+  expect(within(card).getByText('#7 任务7')).toBeTruthy()
   fireEvent.click(a)
   expect(screen.queryByRole('dialog', { name: tr('memberCard', { name: 'a' }) })).toBeNull()
   fireEvent.click(a)

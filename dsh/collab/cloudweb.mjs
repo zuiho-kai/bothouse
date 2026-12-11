@@ -43,6 +43,9 @@ export function audioMime(format) {
 }
 
 export const PERM_DECISIONS = { allow: 'perm:allow', deny: 'perm:deny', allow_all: 'perm:allow_all' };
+// #2841: shown beside allow_all on a bridge member's card. The page asks for it; the bridge only ever sees allow_all
+// (the channel's level is set to full here first), so it is not a PERM_DECISIONS key.
+export const CHANNEL_DECISION = 'allow_channel';
 
 function normalizeBotCli(raw) {
   if (typeof raw !== 'string') return '';
@@ -83,6 +86,18 @@ export function roomKey(roomId) { return `room-${roomId}`; }
 export function folderFields(store, roomId) {
   const main = store?.boundPath?.(roomId);
   return main ? { work_dir: main, add_dirs: store.extraPaths(roomId) } : {};
+}
+
+/**
+ * #2841: the permission level chosen for this member in the channel, as the `access` field of a chat frame.
+ * {} when none was chosen (the bridge then uses the member's own level) or when the bridge said the member's CLI
+ * cannot switch (table = the bridge's access table, Map by member id; unknown table = send it, an old bridge ignores it).
+ */
+export function accessFields(store, roomId, memberId, table) {
+  const level = store?.accessChoice?.(roomId, memberId);
+  if (!level) return {};
+  if (table !== undefined && !table.get(memberId)?.levels) return {};
+  return { access: level };
 }
 
 export function chatType(store, roomId) { return store?.dmMember?.(roomId) !== undefined ? 'direct' : 'group'; }
@@ -155,17 +170,28 @@ function toolSteps(items) {
   for (const it of items) {
     if (it === null || typeof it !== 'object') continue;
     const tool = String(it.tool ?? '').trim();
+    // #3140: a built-in guard's denial ([hook-deny], bash-guard.py) stopped the call before
+    // it ran — a rule working as intended, not a failure. State 3 keeps it out of the
+    // user-visible error lines; the output drops the machine tag.
+    // Only a failed call whose first line carries the tag: a command that prints or greps the
+    // tag (this source, a log) keeps its own result.
+    const outcome = (it, st) => {
+      const output = clip(it.text);
+      if (st !== 2 || !output.split('\n', 1)[0].includes('[hook-deny]')) return { state: st, output };
+      return { state: 3, output: output.replace(/\[hook-deny\] ?/, '') };
+    };
     if (it.kind === 'tool_use') steps.push({ tool, state: 0, input: clip(it.text), output: '' });
     else if (it.kind === 'tool_result') {
       const st = failed(it) ? 2 : 1;
       // A repeated result updates its closed step, not another execution.
       let i = open(tool);
       if (i < 0) i = steps.findLastIndex(s => tool === '' || s.tool === tool);
-      if (i >= 0) Object.assign(steps[i], { state: st, output: clip(it.text) });
-      else steps.push({ tool, state: st, input: '', output: clip(it.text) });
+      const next = outcome(it, st);
+      if (i >= 0) Object.assign(steps[i], next);
+      else steps.push({ tool, input: '', ...next });
     } else if (it.kind === 'error') {
       const i = open('');
-      if (i >= 0) Object.assign(steps[i], { state: 2, output: clip(it.text) });
+      if (i >= 0) Object.assign(steps[i], outcome(it, 2));
     }
   }
   return steps;
@@ -180,6 +206,7 @@ function briefSteps(steps, state) {
     const name = (s.tool || '工具').slice(0, 120);
     if (s.state === 1) return `✅ ${name} · 成功`;
     if (s.state === 2) return `❌ ${name} · 失败`;
+    if (s.state === 3) return `⛔ ${name} · 被规则拦下`;
     return state === 'running' ? `🔧 ${name} · 进行中` : `🔧 ${name}`;
   });
 }
@@ -201,7 +228,7 @@ function stepChips(steps, state) {
   for (let i = steps.length - 1; i >= 0; i--) sized[i] = { input: fit(steps[i].input), output: fit(steps[i].output) };
   return steps.map((s, i) => ({
     tool: (s.tool || '工具').replace(/\s+/g, ' ').slice(0, 120),
-    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' ? 'running' : 'unknown',
+    state: s.state === 1 ? 'ok' : s.state === 2 ? 'failed' : state === 'running' && s.state !== 3 ? 'running' : 'unknown',
     ...(sized[i].input ? { input: sized[i].input } : {}),
     ...(sized[i].output ? { output: sized[i].output } : {}),
   }));
@@ -516,7 +543,7 @@ export class CloudWebGateway {
         user_id: msg.author, user_name: msg.name, content: text, reply_ctx: roomKey(msg.room_id),
         from_bot: fromAgent, members: wireMembers(members), ...attached, ...replyTo,
         // #2751: an external bot runs elsewhere; it gets no path on this computer.
-        ...(member.external ? {} : folderFields(this.hub.store, msg.room_id)),
+        ...(member.external ? {} : { ...folderFields(this.hub.store, msg.room_id), ...this.accessOf(msg.room_id, member.id) }),
       };
       // #2186 审稿 P0-3: a friend the owner let in. The bridge takes it on this gateway's word (allow_from
       // names the owner only) and never lets it run commands or answer permission prompts.
@@ -533,6 +560,12 @@ export class CloudWebGateway {
     }
   }
 
+  /** #2841: the `access` field of a chat frame to `memberId` in `roomId` (see accessFields). */
+  accessOf(roomId, memberId) {
+    this.access?.touch?.();
+    return accessFields(this.hub.store, roomId, memberId, this.access?.table?.());
+  }
+
   /**
    * Deliver a system message to one connected bot as a mention (#139 B task
    * reminder); onNew never forwards system rows. False when the bot is offline.
@@ -544,7 +577,7 @@ export class CloudWebGateway {
     const frame = {
       type: 'message', msg_id: `hub-${msg.id}`, chat_id: roomKey(msg.room_id), chat_type: chatType(this.hub.store, msg.room_id),
       user_id: msg.author, user_name: msg.name, content: msg.text,
-      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false, ...folderFields(this.hub.store, msg.room_id),
+      reply_ctx: roomKey(msg.room_id), mentioned: true, from_bot: false, ...folderFields(this.hub.store, msg.room_id), ...this.accessOf(msg.room_id, memberId),
     };
     if (room !== undefined) frame.chat_name = room.name.replace(/\s+/g, ' ');
     send(bot.ws, frame);
@@ -661,7 +694,7 @@ export class CloudWebGateway {
       if (!this.hub.routableIn(roomId).some(m => m.id === member.id)) continue;
       send(ws, { type: 'message', msg_id: `renew-${roomId}-${Date.now()}-${member.id}`, chat_id: roomKey(roomId), chat_type: chatType(this.hub.store, roomId),
         user_id: 'owner', user_name: 'Owner', content: '/new', reply_ctx: roomKey(roomId), mentioned: true, from_bot: false, ...(room ? { chat_name: room.name } : {}),
-        ...folderFields(this.hub.store, roomId) });
+        ...folderFields(this.hub.store, roomId), ...this.accessOf(roomId, member.id) });
       told.push(member.name);
     }
     return told;
@@ -740,7 +773,7 @@ export class CloudWebGateway {
                 const bot = this.bots.get(member.id);
                 if (bot !== undefined) {
                   if (by === 'text') send(bot.ws, { type: 'message', msg_id: `hub-${answerId}`, chat_id: roomKey(room), chat_type: 'group',
-                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false, ...folderFields(this.hub.store, room) });
+                    user_id: 'owner', user_name: 'Owner', content: answer, reply_ctx: replyCtx, mentioned: true, from_bot: false, ...folderFields(this.hub.store, room), ...this.accessOf(room, member.id) });
                   else send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: answer });
                 }
               },
@@ -756,12 +789,19 @@ export class CloudWebGateway {
         const replyCtx = typeof d.reply_ctx === 'string' ? d.reply_ctx : roomKey(room);
         this.approvals.open({
           room, author: member, text,
-          actions: decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
+          actions: [...decisions.map(([decision, data]) => ({ decision, label: buttons.find(b => b.data === data).label })),
+            ...(decisions.some(([decision]) => decision === 'allow_all') ? [{ decision: CHANNEL_DECISION, label: '本频道不再询问' }] : [])],
           meta: { gateway: this, bot: member.id, sessionKey },
           check: () => {
             if (!this.bots.has(member.id)) throw new CollabError('offline', `${member.name} 已断线，权限请求还在等待，重连后会失效`);
           },
           onDecide: (decision) => {
+            // #2841: "not again in this channel" = the channel's level becomes full access, then the bridge gets allow_all.
+            if (decision === CHANNEL_DECISION) {
+              this.hub.store.setChannelAccess(room, 'full');
+              this.onAccessChanged?.(room);
+              decision = 'allow_all';
+            }
             const bot = this.bots.get(member.id);
             if (bot !== undefined) send(bot.ws, { type: 'card_action', session_key: sessionKey, reply_ctx: replyCtx, action: PERM_DECISIONS[decision] });
           },

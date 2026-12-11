@@ -41,7 +41,7 @@ func TestChannelFolder_RoutesToFolderAgentAndBack(t *testing.T) {
 		t.Helper()
 		platform.clearSent()
 		engine.handleMessage(platform, &Message{SessionKey: sessionKey, Platform: "test", UserID: "user1",
-			UserName: "U", Content: text, ReplyCtx: "rc", WorkDir: workDir, AddDirs: adds})
+			UserName: "U", Content: text, ReplyCtx: "rc", Folder: &MessageFolder{WorkDir: workDir, AddDirs: adds}})
 		sent := waitForPlatformSend(&platform.stubPlatformEngine, 1, 3*time.Second)
 		return strings.Join(sent, "\n")
 	}
@@ -86,13 +86,13 @@ func TestChannelFolder_RoutesToFolderAgentAndBack(t *testing.T) {
 func TestChannelFolder_IgnoresRoleDirAndMissing(t *testing.T) {
 	roleDir := t.TempDir()
 	e := &Engine{agent: &sendWorkDirAgent{name: "x", workDir: roleDir}}
-	if k := channelFolderRoute(e, &Message{WorkDir: roleDir}); k != "" {
+	if k := channelFolderRoute(e, MessageFolder{WorkDir: roleDir}); k != "" {
 		t.Fatalf("role dir routed to %q", k)
 	}
-	if k := channelFolderRoute(e, &Message{WorkDir: filepath.Join(roleDir, "missing")}); k != "" {
+	if k := channelFolderRoute(e, MessageFolder{WorkDir: filepath.Join(roleDir, "missing")}); k != "" {
 		t.Fatalf("missing dir routed to %q", k)
 	}
-	if k := channelFolderRoute(e, &Message{WorkDir: "relative/dir"}); k != "" {
+	if k := channelFolderRoute(e, MessageFolder{WorkDir: "relative/dir"}); k != "" {
 		t.Fatalf("relative dir routed to %q", k)
 	}
 }
@@ -117,3 +117,181 @@ func (s *multiResultSession) Events() <-chan Event                              
 func (s *multiResultSession) CurrentSessionID() string                             { return "multi-session" }
 func (s *multiResultSession) Alive() bool                                          { return true }
 func (s *multiResultSession) Close() error                                         { return nil }
+
+// A message that says nothing about the channel's folder (Message.Folder nil: a scheduled job's
+// prompt, a button click, a relay, another platform's message) keeps the session in its folder;
+// only a chat message stating "no folder" takes it out.
+func TestChannelFolder_UnstatedMessageKeepsFolder(t *testing.T) {
+	agentName := "test-channel-folder-keep-agent"
+	roleDir := t.TempDir()
+	dir := t.TempDir()
+	sessionKey := "test:room-keep:user1"
+
+	RegisterAgent(agentName, func(opts map[string]any) (Agent, error) {
+		workDir, _ := opts["work_dir"].(string)
+		s := &multiResultSession{events: make(chan Event, 8), result: "answer from " + workDir}
+		return &sendWorkDirAgent{name: agentName, workDir: workDir, session: s}, nil
+	})
+	platform := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+	base := &multiResultSession{events: make(chan Event, 8), result: "answer from role dir"}
+	engine := NewEngine("test", &sendWorkDirAgent{name: agentName, workDir: roleDir, session: base},
+		[]Platform{platform}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+
+	send := func(msg *Message) string {
+		t.Helper()
+		platform.clearSent()
+		msg.SessionKey, msg.Platform, msg.ReplyCtx = sessionKey, "test", "rc"
+		engine.handleMessage(platform, msg)
+		return strings.Join(waitForPlatformSend(&platform.stubPlatformEngine, 1, 3*time.Second), "\n")
+	}
+	inFolder := func(step string) {
+		t.Helper()
+		if key := engine.sendWorkDirForSession(sessionKey); key != channelFolderKey(dir, nil) {
+			t.Fatalf("%s: session routes to %q, want the channel folder %s", step, key, dir)
+		}
+	}
+
+	if got := send(&Message{UserID: "user1", Content: "one", Folder: &MessageFolder{WorkDir: dir}}); !strings.Contains(got, "answer from "+dir) {
+		t.Fatalf("chat message reply = %q, want the agent in %s", got, dir)
+	}
+	inFolder("chat message with the folder")
+
+	// A prompt put into the session by the bridge itself (cron, heartbeat, relay, webhook).
+	if got := send(&Message{UserID: "system", Content: "scheduled"}); !strings.Contains(got, "answer from "+dir) {
+		t.Fatalf("unstated message reply = %q, want the agent in %s", got, dir)
+	}
+	inFolder("message without a folder statement")
+
+	// A late permission click: dropped as stale, and the folder stays.
+	engine.handleMessage(platform, &Message{SessionKey: sessionKey, Platform: "test", UserID: "system",
+		Content: "allow", ReplyCtx: "rc", IsPermissionResponse: true})
+	inFolder("permission click")
+
+	// A recall of a message.
+	engine.handleMessage(platform, &Message{SessionKey: sessionKey, Platform: "test", MessageID: "m1", Recalled: true, ReplyCtx: "rc"})
+	inFolder("recall")
+
+	// Scheduled turns do not pass the message route; they leave the folder alone too.
+	if err := engine.ExecuteCronJob(&CronJob{ID: "cron-keep", SessionKey: sessionKey, Prompt: "cron"}); err != nil {
+		t.Logf("cron job: %v", err)
+	}
+	inFolder("cron job")
+	if err := engine.ExecuteTimerJob(&TimerJob{ID: "timer-keep", SessionKey: sessionKey, Prompt: "timer"}); err != nil {
+		t.Logf("timer job: %v", err)
+	}
+	inFolder("timer job")
+	if err := engine.ExecuteHeartbeat(sessionKey, "heartbeat", true); err != nil {
+		t.Logf("heartbeat: %v", err)
+	}
+	inFolder("heartbeat")
+
+	if got := send(&Message{UserID: "user1", Content: "two", Folder: &MessageFolder{}}); !strings.Contains(got, "answer from role dir") {
+		t.Fatalf("cleared folder reply = %q, want the role's own agent", got)
+	}
+	if key := engine.sendWorkDirForSession(sessionKey); key != "" {
+		t.Fatalf("after the chat message cleared the folder the session still routes to %q", key)
+	}
+}
+
+// #2835: the folder a channel is bound to is kept in the project state, and everything in the
+// channel uses it: a scheduled job, a timer and a heartbeat run in the folder's conversation,
+// /new resets that conversation (not the role's own), and after a restart the binding is there
+// before any chat message.
+func TestChannelFolder_EveryTurnInFolderAndAcrossRestart(t *testing.T) {
+	agentName := "test-channel-folder-every-turn-agent"
+	roleDir := t.TempDir()
+	dir := t.TempDir()
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	sessionKey := "test:room-every:user1"
+
+	var mu sync.Mutex
+	folderSessions := map[string]*multiResultSession{}
+	RegisterAgent(agentName, func(opts map[string]any) (Agent, error) {
+		workDir, _ := opts["work_dir"].(string)
+		s := &multiResultSession{events: make(chan Event, 8), result: "answer from " + workDir}
+		mu.Lock()
+		folderSessions[workDir] = s
+		mu.Unlock()
+		return &sendWorkDirAgent{name: agentName, workDir: workDir, session: s}, nil
+	})
+	prompts := func(s *multiResultSession) int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.sentPrompts)
+	}
+	start := func() (*Engine, *stubCronReplyTargetPlatform, *multiResultSession) {
+		platform := &stubCronReplyTargetPlatform{stubPlatformEngine: stubPlatformEngine{n: "test"}}
+		base := &multiResultSession{events: make(chan Event, 8), result: "answer from role dir"}
+		engine := NewEngine("test", &sendWorkDirAgent{name: agentName, workDir: roleDir, session: base},
+			[]Platform{platform}, filepath.Join(t.TempDir(), "sessions.json"), LangEnglish)
+		engine.SetProjectStateStore(NewProjectStateStore(statePath))
+		return engine, platform, base
+	}
+
+	engine, platform, base := start()
+	platform.clearSent()
+	engine.handleMessage(platform, &Message{SessionKey: sessionKey, Platform: "test", UserID: "user1", Content: "one",
+		ReplyCtx: "rc", Folder: &MessageFolder{WorkDir: dir}})
+	if got := strings.Join(waitForPlatformSend(&platform.stubPlatformEngine, 1, 3*time.Second), "\n"); !strings.Contains(got, "answer from "+dir) {
+		t.Fatalf("chat reply = %q, want the agent in %s", got, dir)
+	}
+	mu.Lock()
+	folder := folderSessions[dir]
+	mu.Unlock()
+	route, ok := channelFolderContext(engine, sessionKey)
+	if !ok {
+		t.Fatal("the session has no channel folder after the chat message bound it")
+	}
+
+	scheduled := func(e *Engine, f, b *multiResultSession) {
+		t.Helper()
+		for name, run := range map[string]func() error{
+			"cron":      func() error { return e.ExecuteCronJob(&CronJob{ID: "cron-in", SessionKey: sessionKey, Prompt: "cron"}) },
+			"timer":     func() error { return e.ExecuteTimerJob(&TimerJob{ID: "timer-in", SessionKey: sessionKey, Prompt: "timer"}) },
+			"heartbeat": func() error { return e.ExecuteHeartbeat(sessionKey, "heartbeat", true) },
+		} {
+			before := prompts(f)
+			if err := run(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if prompts(f) != before+1 || prompts(b) != 0 {
+				t.Fatalf("%s: folder agent got %d new prompts, the role's own agent %d; want 1 and 0", name, prompts(f)-before, prompts(b))
+			}
+		}
+	}
+	scheduled(engine, folder, base)
+
+	// /new resets the folder's conversation and leaves the role's own alone.
+	oldID := route.sessions.ActiveSessionID(sessionKey)
+	platform.clearSent()
+	engine.handleMessage(platform, &Message{SessionKey: sessionKey, Platform: "test", UserID: "user1", Content: "/new", ReplyCtx: "rc"})
+	waitForPlatformSend(&platform.stubPlatformEngine, 1, 3*time.Second)
+	if id := route.sessions.ActiveSessionID(sessionKey); id == "" || id == oldID {
+		t.Fatalf("/new: the folder's active session is still %q (was %q)", id, oldID)
+	}
+	if id := engine.sessions.ActiveSessionID(sessionKey); id != "" {
+		t.Fatalf("/new: touched the role's own conversation (active session %q)", id)
+	}
+
+	// Restart: a new engine on the same project state has the binding before any chat message.
+	engine2, _, base2 := start()
+	if key := engine2.sendWorkDirForSession(sessionKey); key != channelFolderKey(dir, nil) {
+		t.Fatalf("after restart the session routes to %q, want the channel folder %s", key, dir)
+	}
+	if got := engine2.interactiveKeyForSessionKey(sessionKey); got != channelFolderKey(dir, nil)+":"+sessionKey {
+		t.Fatalf("after restart a button click looks for the turn under %q", got)
+	}
+	channelFolderContext(engine2, sessionKey) // the folder's agent of this process
+	mu.Lock()
+	folder2 := folderSessions[dir]
+	mu.Unlock()
+	scheduled(engine2, folder2, base2)
+
+	// The chat message that clears the folder clears the record too.
+	engine2.handleMessage(platform, &Message{SessionKey: sessionKey, Platform: "test", UserID: "user1", Content: "/status",
+		ReplyCtx: "rc", Folder: &MessageFolder{}})
+	engine3, _, _ := start()
+	if key := engine3.sendWorkDirForSession(sessionKey); key != "" {
+		t.Fatalf("a cleared folder came back after restart: %q", key)
+	}
+}

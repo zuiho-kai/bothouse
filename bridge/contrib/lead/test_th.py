@@ -20,10 +20,11 @@ class ThTest(unittest.TestCase):
                         f"bad=pathlib.Path({str(root)!r})/('fail-'+'-'.join(a[:2]))\n"
                         "who,_,err=bad.read_text().partition('|') if bad.exists() else ('','','')\n"
                         "if who in ('*',os.environ.get('CC_PROJECT')): sys.exit(err)\n"
+                        f"tiers=pathlib.Path({str(root)!r})/'tiers.json'\n"
                         f"pool=pathlib.Path({str(root)!r})/'pool.json'\n"
                         "if a[:2]==['workspace','list'] and pool.exists(): print(pool.read_text()); sys.exit()\n"
                         "if a[:2]==['workspace','list']: print(json.dumps({'parent':'test:100','pool':[{'id':'900','name':'工作区1','open':0}]}))\n"
-                        "elif a[:2]==['model','list']: print(json.dumps({'models':[{'Name':'opus-x'},{'Name':'haiku-y'}]}))\n"
+                        "elif a[:2]==['model','list']: print(json.dumps({'models':[{'Name':'opus-x'},{'Name':'haiku-y'}],**(json.loads(tiers.read_text()) if tiers.exists() else {})}))\n"
                         "elif a[:2]==['model','set']: print(json.dumps({'ok':True}))\n"
                         "else: print('ok')\n")
         fake.chmod(0o755)
@@ -184,6 +185,53 @@ class ThTest(unittest.TestCase):
         r = self.th("give", "--notes", str(p), *extra, "列表接口改分页")
         return p, r
 
+    def goal_row(self, gid):
+        return next(x for x in self.board() if x["id"] == gid)
+
+    def new_goal(self, said):
+        r = self.th("goal", said)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return max(x["id"] for x in self.board() if x.get("goal"))
+
+    def test_give_hangs_on_the_only_open_goal_of_this_channel(self):
+        gid = self.new_goal("一直压缩全链耗时")
+        _, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"已挂到本频道的长程目标 #{gid}", r.stdout)
+        step = max(x["id"] for x in self.board() if not x.get("goal"))
+        self.assertEqual(self.goal_row(gid)["depends_on"], [step])
+        self.assertEqual(self.goal_row(gid)["goal_steps"], [step])
+
+    def test_give_goal_none_stays_off_the_goal(self):
+        gid = self.new_goal("一直压缩全链耗时")
+        _, r = self.give_one("--goal", "none")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("已挂到", r.stdout)
+        self.assertFalse(self.goal_row(gid).get("goal_steps"))
+
+    def test_give_with_several_open_goals_asks_which_one(self):
+        a, b = self.new_goal("一直压缩全链耗时"), self.new_goal("持续提升召回命中")
+        _, r = self.give_one()
+        self.assertNotEqual(r.returncode, 0)
+        for part in (f"--goal {a}", f"--goal {b}", "--goal none"):
+            self.assertIn(part, r.stderr)
+        self.assertEqual([x for x in self.board() if not x.get("goal")], [])
+        _, r = self.give_one("--goal", str(b))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.goal_row(a).get("goal_steps"))
+        self.assertTrue(self.goal_row(b).get("goal_steps"))
+
+    def test_give_ignores_goals_of_other_channels(self):
+        gid = self.new_goal("一直压缩全链耗时")
+        f = self.root / "board" / "board.jsonl"
+        rows = self.board()
+        rows[0]["chat"] = "test:999"
+        f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+        _, r = self.give_one()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("已挂到", r.stdout)
+        self.assertFalse(self.goal_row(gid).get("goal_steps"))
+
     def chat_history(self):
         now = datetime.datetime.now().astimezone()
         hist = [{"timestamp": (now - datetime.timedelta(minutes=5)).isoformat(), "role": "user", "content": "分页要带总数，别忘了"}]
@@ -237,6 +285,86 @@ class ThTest(unittest.TestCase):
         self.assertIn("opus-x", sets[0])
         self.assertIn("--handoff", sets[0])
         self.assertNotIn("--effort", sets[0])
+
+    def tiered(self):
+        """接活角色配了多档：管事和难活 opus-x，干活 haiku-y。"""
+        (self.root / "tiers.json").write_text(json.dumps({"tier_lead": "opus-x", "tier_work": "haiku-y", "tier_hard": "opus-x"}), encoding="utf-8")
+
+    def model_sets(self):
+        return [c["argv"][2] for c in self.bridge_calls() if c["argv"][:2] == ["model", "set"]]
+
+    def test_give_to_a_tiered_role_without_tier_is_refused_and_lists_the_tiers(self):
+        self.tiered()
+        p, r = self.give_one()
+        self.assertNotEqual(r.returncode, 0)
+        for part in ("--tier 普通", "haiku-y", "--tier 难", "opus-x"):
+            self.assertIn(part, r.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.model_sets(), [])
+
+    def test_give_with_tier_runs_the_task_on_that_tiers_model(self):
+        self.tiered()
+        for word, tier, model in (("普通", "work", "haiku-y"), ("难", "hard", "opus-x")):
+            p, r = self.give_one("--tier", word)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            row = self.board()[-1]
+            self.assertEqual((row["work_tier"], row["model"]), (tier, model))
+            self.assertEqual(self.model_sets()[-1], model)
+        self.assertNotEqual(self.give_one("--tier", "中")[1].returncode, 0)
+
+    def test_give_with_model_to_a_tiered_role_keeps_the_hand_picked_model(self):
+        self.tiered()
+        p, r = self.give_one("--model", "haiku-y")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.board()[0]["model"], "haiku-y")
+        self.assertNotIn("work_tier", self.board()[0])
+
+    def test_tier_is_ignored_for_a_role_without_tiers(self):
+        p, r = self.give_one("--tier", "难")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.model_sets(), [])
+        self.assertNotIn("work_tier", self.board()[0])
+
+    def redo_after(self, mark, *give):
+        self.tiered()
+        p, nid = self.asked(*give)
+        mark(nid)
+        r = self.th("again", nid, "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return p, r
+
+    def rejected(self, nid):
+        f = self.root / "board" / "board.jsonl"
+        rows = self.board()
+        rows[0]["reject_reasons"] = ["第 1 条没过"]
+        f.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+
+    def watch_parked(self, nid):
+        (self.root / "data" / "team_workspaces.json").write_text(json.dumps(
+            {"tasks": {nid: {"id": int(nid), "state": "paused", "by": "park", "why": "watch: no progress"}}}), encoding="utf-8")
+
+    def test_a_rejected_task_is_redispatched_on_the_hard_tier_with_a_record(self):
+        p, r = self.redo_after(self.rejected, "--tier", "普通")
+        self.assertEqual(self.model_sets(), ["haiku-y", "opus-x"])
+        self.assertEqual((self.board()[0]["work_tier"], self.board()[0]["model"]), ("hard", "opus-x"))
+        for text in (r.stdout, p.read_text(encoding="utf-8")):
+            self.assertIn("升档", text)
+            self.assertIn("验收打回 1 次", text)
+
+    def test_a_task_the_watch_parked_is_redispatched_on_the_hard_tier(self):
+        p, r = self.redo_after(self.watch_parked, "--tier", "普通")
+        self.assertEqual(self.model_sets(), ["haiku-y", "opus-x"])
+        self.assertIn("看门判没进展", p.read_text(encoding="utf-8"))
+
+    def test_a_plain_redo_or_a_hand_picked_model_is_not_upgraded(self):
+        p, r = self.redo_after(lambda nid: None, "--tier", "普通")
+        self.assertEqual(self.model_sets(), ["haiku-y", "haiku-y"])
+        self.assertNotIn("升档", p.read_text(encoding="utf-8"))
+
+    def test_a_rejected_task_with_a_hand_picked_model_keeps_it(self):
+        p, r = self.redo_after(self.rejected, "--model", "haiku-y")
+        self.assertEqual(self.model_sets(), ["haiku-y", "haiku-y"])
+        self.assertNotIn("work_tier", self.board()[0])
 
     def test_give_with_a_model_not_in_the_list_gives_nothing(self):
         p, r = self.give_one("--model", "nope")
@@ -520,6 +648,115 @@ class ThTest(unittest.TestCase):
         rg = self.th("back", "--id", nid, "--file", str(good))
         self.assertEqual(rg.returncode, 0, rg.stderr)
 
+
+    # —— #2845：参照路径、上一棒留下的 ——
+    REFS = ("## 用户原话\n先抢救一下\n\n## 验收标准\n参照 scripts/chrome_user_driver.py:434、:570、:1160 和 "
+            "notes/2823-client-timing/README.md，底分支待工作区查。\n")
+
+    def test_give_refuses_reference_paths_nobody_can_find(self):
+        """12-11 #2836 那份任务单的写法：参照没写根目录，点名每一条，不上板不认领。"""
+        p = self.root / "t.md"
+        p.write_text(self.REFS, encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "R6 单实例实测")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        for part in ("scripts/chrome_user_driver.py:434、:570、:1160", "notes/2823-client-timing/README.md", "不是完整路径", "待工作区查"):
+            self.assertIn(part, r.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_give_passes_references_that_exist_or_are_left_to_the_workspace(self):
+        repo = self.root / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "scripts" / "driver.py").write_text("x")
+        for n, body in enumerate((
+                "参照：无（新建）。底分支待工作区查。",
+                f"参照 {repo}/scripts/driver.py:12 的做法。",
+                f"仓库 {repo} 。参照 scripts/driver.py:12、:40 的做法。",          # 相对路径在文件里写的目录下找得到
+                "这句没说照谁做，scripts/nope.py 不查。用户说「参照 a/b.py」也不查。")):
+            p = self.root / f"ok{n}.md"
+            p.write_text(f"## 用户原话\n改一下 {n}\n\n## 验收标准\n{body}\n", encoding="utf-8")
+            r = self.th("give", "--notes", str(p), ("列表接口改分页", "登录页换配色", "导出报表加水印", "清理过期缓存")[n])
+            self.assertEqual(r.returncode, 0, body + r.stderr)
+        p = self.root / "gone.md"
+        p.write_text(f"## 用户原话\n改\n\n## 验收标准\n参照 {repo}/scripts/gone.py\n", encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "升级依赖版本")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("盘上不存在", r.stderr)
+
+    def test_again_refuses_a_task_file_whose_references_went_bad(self):
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        nid = str(self.board()[0]["id"])
+        (self.root / "data" / "team_workspaces.json").write_text(json.dumps({"tasks": {nid: {"id": int(nid), "state": "paused", "by": "park"}}}))
+        before = sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls())
+        r = self.th("again", nid, "参照 core/list.go:30 改")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("core/list.go:30", r.stderr)
+        self.assertEqual(sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls()), before)
+
+    def _moved(self, events, to="test:901"):
+        """派一件活（工作区 900），桥记它 10:00–10:10 在 900、之后停下；流水里放 events；再把池子换成只有工作区 901。返回任务文件和编号。"""
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        nid = self.board()[0]["id"]
+        day = datetime.date.today().isoformat()
+        data = self.root / "data"
+        (data / "team_task_events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (
+            {"at": f"{day}T10:00:00.5+09:00", "id": nid, "to": "dispatched", "ws": "test:900"},
+            {"at": f"{day}T10:00:02+09:00", "id": nid, "to": "working", "ws": "test:900"},
+            {"at": f"{day}T10:10:00+09:00", "id": nid, "to": "paused", "ws": ""},
+            {"at": f"{day}T10:11:00+09:00", "id": nid, "to": "dispatched", "ws": to})))
+        (data / "events.jsonl").write_text("".join(json.dumps(dict(e, time=f"{day}T10:0{k + 1}:00+09:00")) + "\n" for k, e in enumerate(events)))
+        (data / "team_workspaces.json").write_text(json.dumps({
+            "parents": {"test:100": [{"id": "900", "name": "工作区1"}, {"id": "901", "name": "工作区2"}]},
+            "tasks": {str(nid): {"id": nid, "state": "paused", "by": "park"}}}))
+        wid = to.split(":")[1]
+        (self.root / "pool.json").write_text(json.dumps({"parent": "test:100", "pool": [{"id": wid, "name": f"工作区{wid}", "open": 0}]}))
+        return p, nid
+
+    def test_again_in_another_workspace_carries_what_the_last_one_left(self):
+        """换工作区重派：上一棒工具调用里写到、在它干活期间改过的文件（完整路径）和最后几步由程序附进任务文件和开工提示。"""
+        work = self.root / "work"
+        work.mkdir()
+        made, old = work / "entry.py", work / "read-only.md"
+        made.write_text("x")
+        old.write_text("x")
+        import os
+        os.utime(old, (0, 0))  # 上一棒只读过它，没改
+        tool = lambda name, text, **data: {"type": "tool", "project": "w", "session_key": "test:900", "text": text, "data": dict(data, tool=name)}  # noqa: E731
+        p, nid = self._moved([
+            tool("Bash", f"sed -n 1,5p {old}"),
+            tool("Patch", '[{"diff":"@@ long…', paths=["entry.py", str(work / "deleted.py")], dir=str(work)),   # 路径在截掉的正文之后，靠 data.paths
+            {"type": "tool", "project": "x", "session_key": "test:777", "text": f"touch {work}/other.txt", "data": {"tool": "Bash"}},
+            {"type": "reply", "project": "w", "session_key": "test:900", "text": "入口写了一半，开机请求还没发"},
+        ])
+        r = self.th("again", str(nid), "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = p.read_text(encoding="utf-8")
+        sec = text.split("## 上一棒留下的（程序附）", 1)[1].split("## 接着做", 1)[0]
+        self.assertIn("工作区1（w）", sec)
+        self.assertIn(f"- {made}（", sec)
+        self.assertIn(f"- {work / 'deleted.py'}（上一棒写过，已不在盘上）", sec)
+        self.assertNotIn(str(old) + "（", sec)
+        self.assertNotIn("other.txt", sec)
+        self.assertIn(f"Bash sed -n 1,5p {old}", sec)
+        self.assertIn("最后说的话：入口写了一半，开机请求还没发", sec)
+        timer = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]][-1]
+        self.assertIn(str(made), timer[timer.index("--prompt") + 1])
+
+    def test_again_in_another_workspace_says_so_when_nothing_was_left(self):
+        p, nid = self._moved([])
+        r = self.th("again", str(nid), "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("上一棒没有留下文件。它一次工具都没调用过。", p.read_text(encoding="utf-8"))
+
+    def test_again_in_the_same_workspace_adds_no_such_section(self):
+        p, nid = self._moved([], to="test:900")  # 接回原工作区，会话还在
+        r = self.th("again", str(nid), "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("上一棒", p.read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()

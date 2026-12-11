@@ -44,8 +44,8 @@ test('chatTasks uses the recorded pause time for a parked item without a start t
 
 test('#2404 chatTasks keeps this channel and its workspaces, maps states and members', () => {
   const items = [
-    { id: 1, name: '登录', what: '修登录', state: 'running', who: '龙娘', dispatcher: 'maomao', chats: ['cloud_web:room-3'], at: '12-05 10:00', next_ts: 1800000000 },
-    { id: 2, name: '定方案', state: 'waiting', who: 'jingyu', chats: ['cloud_web:room-7', 'cloud_web:room-3'], at: '12-05 10:00', note: '等你定' },
+    { id: 1, name: '登录', what: '修登录', state: 'running', who: '龙娘', dispatcher: 'maomao', chats: ['cloud_web:room-3'], at: '12-05 10:00', status: '在做：Bash cd /tmp', next_ts: 1800000000 },
+    { id: 2, name: '定方案', state: 'waiting', who: 'jingyu', chats: ['cloud_web:room-7', 'cloud_web:room-3'], at: '12-05 10:00', note: '等你定', status: '两版选一版' },
     { id: 3, name: '挂起的', state: 'paused', who: '龙娘', chats: ['cloud_web:room-3'], at: '12-05 08:00', paused_at: '12-05 11:00' },
     { id: 4, name: '卡住', state: 'stuck', who: '龙娘', chats: ['cloud_web:room-3'] },
     { id: 5, name: '交回待看', state: 'review', who: '龙娘', chats: ['cloud_web:room-3'], returned_at: 1790000000 },
@@ -68,6 +68,8 @@ test('#2404 chatTasks keeps this channel and its workspaces, maps states and mem
   assert.equal(by[2].status, 'asked');
   assert.equal(by[2].owner, 'jingyu');
   assert.equal(by[2].note, '等你定');
+  assert.equal(by[2].progress, '两版选一版');
+  assert.equal(by[1].progress, null, 'a tool step the bridge filled in is not progress a person can read');
   assert.equal(by[3].status, 'accepted');
   assert.equal(by[3].paused_at, new Date(2026, 11, 5, 11, 0).getTime() / 1000, 'parked work keeps its pause time');
   assert.equal(by[4].status, 'failed');

@@ -159,6 +159,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	}
 
 	turn.events = turn.agentSession.Events()
+	tapLine := turn.state.openTapAsks()
+	defer turn.state.closeTapAsks(tapLine)
+	turn.tapAsks = tapLine.ch
 	turn.stopCh = turn.state.stopSignal()
 
 	// maomao fork: sub-agent table, and the progress card kept alive while the
@@ -372,7 +375,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 		if len(state.pendingMessages) == 0 {
 			alive := state.agentSession != nil && state.agentSession.Alive() && !state.stopped && !state.eventsNeedResync
 			closeAfterFailure := !state.stopped && agentSessionResumable(state.agent, state.agentSession)
-			workspaceDir := state.workspaceDir
+			agent, workspaceDir := state.agent, state.workspaceDir
 			state.mu.Unlock()
 			if alive {
 				e.startUnsolicitedReader(state, session, sessions, sessionKey, workspaceDir)
@@ -394,6 +397,7 @@ func (e *Engine) drainPendingMessages(state *interactiveState, session *Session,
 			if alive || closeAfterFailure {
 				e.scheduleAgentSessionIdleClose(sessionKey, state)
 			}
+			startRetiredQueue(e, session, sessions, sessionKey, agent, workspaceDir)
 			return true
 		}
 		if as := state.agentSession; as != nil && as != recycleChecked && as.Alive() && !state.stopped {
