@@ -68,7 +68,7 @@ func TestSelectableClaudeModelsArePriced(t *testing.T) {
 			continue
 		}
 		if _, _, ok := familyPrice(prices, id); !ok {
-			t.Errorf("%s has no price: the spend cap would charge it at the table's highest rate", id)
+			t.Errorf("%s has no price: the spend cap would not count its usage", id)
 		}
 	}
 }
