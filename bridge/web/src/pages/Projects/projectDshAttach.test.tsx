@@ -110,7 +110,7 @@ it('requires a separate confirmation before applying an engine change', async ()
     engine.value = 'codex';
     engine.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  const save = [...container.querySelectorAll('button')].filter(button => button.textContent === 'Save').at(-1)!;
+  const save = container.querySelector<HTMLButtonElement>('[data-testid="save-project-settings"]')!;
   await act(async () => save.click());
   const confirm = document.querySelector('[aria-label="Change member engine?"]')!;
   expect(confirm.textContent).toContain('Incompatible shared providers will be disconnected');
