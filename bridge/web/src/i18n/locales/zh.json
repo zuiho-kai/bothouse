@@ -876,6 +876,7 @@
     "recentConversations": "最近会话和频道",
     "unknownModel": "未知",
     "connected": "DSH 已接入",
+    "channelsConnected": "本机频道已接入",
     "installed": "DSH 已安装",
     "noBridgeProjects": "暂无桥接项目",
     "addBridgeProjectHint": "可使用右上角按钮添加桥接项目。"

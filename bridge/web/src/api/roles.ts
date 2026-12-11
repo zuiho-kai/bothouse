@@ -30,6 +30,7 @@ export interface RoleInfo {
   model: string;
   conversation_model?: string;
   online: boolean;
+  login?: string;
   busy: boolean;
   current_task: string;
   paused: boolean;
