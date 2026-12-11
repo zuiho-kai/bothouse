@@ -49,14 +49,14 @@ describe('roles page add entry', () => {
     await click('roles-add');
     const items = [...container.querySelectorAll('[role="menuitem"]')].map((el) => el.textContent);
     expect(items).toHaveLength(2);
-    expect(items[0]).toContain('roles.addExisting');
-    expect(items[1]).toContain('roles.addNewRole');
+    expect(items[0]).toContain('dshManage.add');
+    expect(items[1]).toContain('nav.addRole');
   });
 
   it('opens the DSH member editor for an existing role', async () => {
     await renderPage();
     await click('roles-add');
-    await click('roles-add-existing');
+    await click('roles-add-dsh');
     expect(document.querySelector('[role="dialog"]')).toBeTruthy();
     expect(container.querySelectorAll('[role="menu"]')).toHaveLength(0);
   });

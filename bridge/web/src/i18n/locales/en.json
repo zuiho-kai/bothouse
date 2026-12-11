@@ -163,9 +163,7 @@
     "openDeveloperPortal": "Open the Discord Developer Portal",
     "all": "All",
     "addMember": "Add member",
-    "addExisting": "Add an existing role",
-    "addExistingHint": "Already in DSH — edit its persona or model",
-    "addNewRole": "New role / model",
+    "addDSHHint": "Lives only in the DSH chat page",
     "addNewRoleHint": "Pick a platform and connect a new role"
   },
   "dashboard": {

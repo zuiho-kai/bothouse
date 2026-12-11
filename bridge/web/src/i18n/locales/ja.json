@@ -159,9 +159,7 @@
     "membersIntentOff": "Server Members Intent がオフです",
     "openDeveloperPortal": "Discord Developer Portal を開く",
     "addMember": "メンバーを追加",
-    "addExisting": "既存のロールを追加",
-    "addExistingHint": "DSH にいるロールの人物像やモデルを編集",
-    "addNewRole": "ロール/モデルを新規作成",
+    "addDSHHint": "DSH のチャット画面だけで使うメンバー",
     "addNewRoleHint": "プラットフォームを選んで新しいロールを接続"
 
   },

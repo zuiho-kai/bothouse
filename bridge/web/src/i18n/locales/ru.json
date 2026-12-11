@@ -159,9 +159,7 @@
     "membersIntentOff": "Параметр Server Members Intent выключен",
     "openDeveloperPortal": "Открыть Discord Developer Portal",
     "addMember": "Добавить участника",
-    "addExisting": "Добавить существующую роль",
-    "addExistingHint": "Уже в DSH — изменить характер или модель",
-    "addNewRole": "Новая роль / модель",
+    "addDSHHint": "Работает только на странице чата DSH",
     "addNewRoleHint": "Выберите платформу и подключите новую роль"
 
   },

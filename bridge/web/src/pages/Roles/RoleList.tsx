@@ -207,7 +207,7 @@ export default function RoleList() {
               像素办公室
             </button>
           </div>
-          {/* One add entry, two paths: a member DSH already knows, or a new role from a platform.
+          {/* One add entry, two paths: a new member inside DSH, or a new role from a platform.
               They used to be a "add DSH member" button plus the top bar's separate wizard shortcut. */}
           <div className="relative" ref={addRef}>
             <Button
@@ -230,14 +230,14 @@ export default function RoleList() {
                 <button
                   type="button"
                   role="menuitem"
-                  data-testid="roles-add-existing"
+                  data-testid="roles-add-dsh"
                   onClick={() => { setAddOpen(false); setEditor('new'); }}
                   className="flex w-full items-start gap-2.5 rounded-control px-2.5 py-2 text-left transition-colors duration-base ease-ui-out hover:bg-surface-sunken"
                 >
                   <UserPlus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
                   <span className="min-w-0">
-                    <span className="block text-sm font-medium text-ink">{t('roles.addExisting')}</span>
-                    <span className="block text-xs text-ink-soft">{t('roles.addExistingHint')}</span>
+                    <span className="block text-sm font-medium text-ink">{t('dshManage.add')}</span>
+                    <span className="block text-xs text-ink-soft">{t('roles.addDSHHint')}</span>
                   </span>
                 </button>
                 <button
@@ -249,7 +249,7 @@ export default function RoleList() {
                 >
                   <Plus size={15} className="mt-0.5 shrink-0 text-ink-mute" />
                   <span className="min-w-0">
-                    <span className="block text-sm font-medium text-ink">{t('roles.addNewRole')}</span>
+                    <span className="block text-sm font-medium text-ink">{t('nav.addRole')}</span>
                     <span className="block text-xs text-ink-soft">{t('roles.addNewRoleHint')}</span>
                   </span>
                 </button>

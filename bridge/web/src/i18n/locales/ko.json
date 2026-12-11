@@ -159,9 +159,7 @@
     "membersIntentOff": "Server Members Intent가 꺼져 있습니다",
     "openDeveloperPortal": "Discord Developer Portal 열기",
     "addMember": "멤버 추가",
-    "addExisting": "기존 역할 추가",
-    "addExistingHint": "DSH에 있는 역할의 페르소나나 모델 편집",
-    "addNewRole": "역할/모델 새로 만들기",
+    "addDSHHint": "DSH 채팅 화면에서만 쓰는 멤버",
     "addNewRoleHint": "플랫폼을 고르고 새 역할 연결"
 
   },

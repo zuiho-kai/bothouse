@@ -59,7 +59,7 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
   await clickText('common.save');
   expect(mocks.update).toHaveBeenCalledWith(editable!.id, expect.objectContaining({ model: { provider: route!.provider, model: route!.models[0].id } }));
   await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add"]')!.click());
-  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add-existing"]')!.click());
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="roles-add-dsh"]')!.click());
   await change(document.querySelector<HTMLInputElement>('input[aria-label="dshManage.name"]')!, 'contract-codex');
   await change(select('dshManage.type'), 'codex'); await flush();
   const cliModel = fixture.cliOptions.model!.options[0];

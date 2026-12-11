@@ -159,9 +159,7 @@
     "membersIntentOff": "La opción Server Members Intent está desactivada",
     "openDeveloperPortal": "Abrir Discord Developer Portal",
     "addMember": "Añadir miembro",
-    "addExisting": "Añadir un rol existente",
-    "addExistingHint": "Ya está en DSH: edita su persona o modelo",
-    "addNewRole": "Crear rol / modelo",
+    "addDSHHint": "Solo vive en la página de chat de DSH",
     "addNewRoleHint": "Elige una plataforma y conecta un rol nuevo"
 
   },
