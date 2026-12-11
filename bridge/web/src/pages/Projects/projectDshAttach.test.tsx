@@ -15,6 +15,7 @@ vi.mock('@/api/projects', () => ({
   getProject: async () => ({ name: 'relay bot', agent_type: 'codex', platforms: [{ type: 'discord', connected: true }], sessions_count: 0 }),
   listAgentTypes: async () => ({ agents: ['codex'], platforms: ['discord'] }),
   shownName: (project: { name: string }) => project.name,
+  updateProject: mocks.updateProject,
 }));
 vi.mock('@/api/providers', () => ({ listProviders: async () => ({ providers: [] }), listGlobalProviders: async () => ({ providers: [] }) }));
 vi.mock('@/api/heartbeat', () => ({ getHeartbeat: async () => null }));
@@ -24,9 +25,11 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
 const fetchRequest = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+const mocks = vi.hoisted(() => ({ updateProject: vi.fn() }));
 
 beforeEach(() => {
   fetchRequest.mockReset();
+  mocks.updateProject.mockReset().mockResolvedValue({});
   vi.stubGlobal('fetch', fetchRequest);
   container = document.createElement('div');
   document.body.append(container);
@@ -66,6 +69,20 @@ it('shows the active conversation model in the role overview', async () => {
     <Route path="/projects/:name" element={<ProjectDetail />} />
   </Routes></MemoryRouter>));
   expect(container.querySelector('[data-testid="overview-model"]')?.textContent).toContain('in-use');
+});
+
+it('sets the permission mode from the embedded member overview and keeps the return route embedded', async () => {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/projects/relay%20bot?embed=desktop']}><Routes>
+    <Route path="/projects/:name" element={<ProjectDetail />} />
+  </Routes></MemoryRouter>));
+  const mode = container.querySelector<HTMLSelectElement>('select')!;
+  await act(async () => {
+    mode.value = 'yolo';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith('relay bot', { mode: 'yolo' });
+  expect(mode.value).toBe('yolo');
+  expect(container.querySelector('a[href="/roles?embed=desktop"]')).not.toBeNull();
 });
 
 it('defaults to general, attaches the chosen room to this project, and prompts for restart', async () => {

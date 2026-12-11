@@ -132,6 +132,8 @@ export default function ProjectDetail() {
   const [activeProvider, setActiveProvider] = useState('');
   const [heartbeat, setHeartbeatState] = useState<HeartbeatStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [savingPermission, setSavingPermission] = useState(false);
+  const [permissionError, setPermissionError] = useState('');
 
   // Settings form
   const [language, setLanguage] = useState('');
@@ -187,6 +189,21 @@ export default function ProjectDetail() {
   // behavior) so this change is non-breaking for other agents.
   const effectiveAgentType = selectedAgentType || project?.agent_type || '';
   const modeOptions = MODE_OPTIONS_BY_AGENT[effectiveAgentType] || CLAUDECODE_MODE_OPTIONS;
+
+  const savePermission = async (mode: string) => {
+    if (!name) return;
+    setSavingPermission(true);
+    setPermissionError('');
+    try {
+      await updateProject(name, { mode });
+      setProject(current => current?.name === name ? { ...current, agent_mode: mode } : current);
+      setAgentMode(mode);
+    } catch (err) {
+      setPermissionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingPermission(false);
+    }
+  };
 
   const handleDeleteProject = async () => {
     if (!name) return;
@@ -343,7 +360,7 @@ export default function ProjectDetail() {
     <div className="space-y-6 animate-fade-in ">
       {/* Back + title */}
       <div className="flex items-center gap-3">
-        <Link to="/projects" className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
+        <Link to={searchParams.get('embed') === 'desktop' ? '/roles?embed=desktop' : '/projects'} aria-label={t('common.back')} className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
           <ArrowLeft size={18} className="text-gray-400" />
         </Link>
         <h2 className="text-xl font-bold text-gray-900 dark:text-white">{roleLabel(headerName, selectedAgentType || project?.agent_type || '')}</h2>
@@ -386,6 +403,19 @@ export default function ProjectDetail() {
               </div>
               <Button size="sm" variant="secondary" onClick={() => setTab('providers')}>{t('projects.changeModel', 'Change')}</Button>
             </div>
+          </Card>
+          <Card>
+            <label className="grid max-w-sm gap-1 text-sm font-medium text-ink">
+              {t('projects.agentMode')}
+              <select className="rounded-control border border-hairline bg-surface px-3 py-2 text-ink" value={project.agent_mode || 'default'}
+                disabled={savingPermission} onChange={event => { void savePermission(event.target.value); }}>
+                {(MODE_OPTIONS_BY_AGENT[project.agent_type] || CLAUDECODE_MODE_OPTIONS).map(option =>
+                  <option key={option.value} value={option.value}>{option.label}</option>)}
+                {!(MODE_OPTIONS_BY_AGENT[project.agent_type] || CLAUDECODE_MODE_OPTIONS).some(option => option.value === (project.agent_mode || 'default')) &&
+                  <option value={project.agent_mode || 'default'}>{project.agent_mode || 'default'}</option>}
+              </select>
+            </label>
+            {permissionError && <p role="alert" className="mt-2 text-sm text-red-600">{permissionError}</p>}
           </Card>
           <Card>
             <div className="flex items-center justify-between mb-3">
