@@ -921,7 +921,7 @@
           <div class="bc-head">
             <div>
               <h2 class="bc-title">让手机或别的电脑连我</h2>
-              <p class="bc-sub">同 Wi-Fi 打开手机相机直接扫左码；异地网络在对方设备输入右侧 6 位码</p>
+              <p class="bc-sub">手机连同一个 Wi-Fi 扫左边的码；另一台电脑输入右边的 6 位码</p>
             </div>
             <span class="pill-tag pill-amber">端到端加密直传</span>
           </div>
@@ -998,7 +998,7 @@
           <div class="bc-head">
             <div>
               <h2 class="bc-title">连到另一台电脑</h2>
-              <p class="bc-sub">直接点击同一网络发现的主机，或输入对方电脑生成的 6 位数字配对码</p>
+              <p class="bc-sub">两台电脑连同一个 Wi-Fi，或都连着 Tailscale，就能在下面找到对方</p>
             </div>
             <button type="button" class="tb-btn" id="refresh">重新扫描</button>
           </div>
@@ -1043,10 +1043,10 @@
 
           <div class="guide-banner" id="tailscaleGuide" hidden>
             <div>
-              <b>跨异地网络暂未启用：</b><span id="tailscaleGuideText">检测到本机 Tailscale 尚未运行（同 Wi-Fi 手机扫码互连不受影响）。</span>
+              <b>没找到别的电脑：</b><span id="tailscaleGuideText">两台电脑连同一个 Wi-Fi，在对方电脑的这一页点「开启手机扫码与配对码」，再点「重新扫描」。不在同一个 Wi-Fi，就两台都装上 Tailscale、登录同一个账号。</span>
             </div>
             <div class="guide-actions">
-              <a class="guide-link" href="https://tailscale.com/download" target="_blank" rel="noreferrer">安装说明</a>
+              <a class="guide-link" href="https://tailscale.com/download" target="_blank" rel="noreferrer">安装 Tailscale</a>
             </div>
           </div>
         </section>
@@ -1407,20 +1407,24 @@ function syncPinSlots() {
 }
 $('digits').addEventListener('input', () => {
   syncPinSlots();
-  if (!selected && discoveredPeers.length > 0) {
-    const candidate = discoveredPeers.find(p => p.online && p.waiting) || discoveredPeers.find(p => p.online);
-    if (candidate) {
-      selected = candidate;
-      $('selName').textContent = candidate.dsh_name || candidate.name;
-      $('connect').hidden = false;
-    }
-  }
+  if (selected) return;
+  pickWaiting();
+  // 对方可能是在这一页打开之后才生成的数字：六位打满还没找到，再扫一次。
+  if (!selected && $('digits').value.replace(/\D/g, '').length === 6) loadPeers().then(pickWaiting);
 });
 $('digits').addEventListener('focus', () => { digitsFocused = true; syncPinSlots(); });
 $('digits').addEventListener('blur', () => { digitsFocused = false; syncPinSlots(); });
 syncPinSlots();
 
 // ---- 连到另一台电脑 ----
+/** 没点选时，自动选正在等配对的那台。 */
+function pickWaiting() {
+  if (selected) return;
+  selected = discoveredPeers.find(p => p.online && p.waiting);
+  if (!selected) return;
+  $('selName').textContent = selected.dsh_name || selected.name;
+  $('connect').hidden = false;
+}
 function peerTag(p) {
   if (!p.online) return el('span', { class: 'pill-tag pill-muted' }, '离线');
   if (p.waiting) return el('span', { class: 'btn-xs' }, '一键配对');
@@ -1436,15 +1440,12 @@ async function loadPeers() {
     const ul = $('peers');
     ul.replaceChildren();
     $('tailscaleGuide').hidden = peers.length > 0;
-    if (!peers.length) {
-      $('tailscaleGuideText').textContent = '当前组网暂未发现其他主机（同 Wi-Fi 手机扫码互连不受影响）。';
-    }
     for (const p of peers) {
       const li = el('li', { class: 'peer' + (p.online ? '' : ' off') + (selected && selected.ip === p.ip ? ' sel' : '') },
         el('span', { class: 'pill-tag pill-muted' }, '已发现'),
         el('div', { class: 'grow' },
           el('span', { class: 'name' }, p.dsh_name || p.name),
-          el('span', { class: 'meta' }, `${p.ip}${p.os ? ' · ' + p.os : ''}`),
+          el('span', { class: 'meta' }, `${p.ip}${p.os ? ' · ' + p.os : ''}${p.via === 'lan' ? ' · 同一个 Wi-Fi' : ''}`),
         ),
         peerTag(p));
       if (p.online) li.onclick = () => select(p, li);
@@ -1457,7 +1458,6 @@ async function loadPeers() {
     $('peers').replaceChildren();
     // 用温和暖米色引导条替代刺眼红字报错
     $('tailscaleGuide').hidden = false;
-    $('tailscaleGuideText').textContent = '检测到本机 Tailscale 尚未运行（同 Wi-Fi 互连不受影响）。';
   }
 }
 function select(p, li) {
@@ -1530,11 +1530,10 @@ if (navigator.locks?.request) {
 
 $('digits').addEventListener('keydown', e => { if (e.key === 'Enter') $('doConnect').click(); });
 $('doConnect').onclick = async () => {
-  if (!selected && discoveredPeers.length > 0) {
-    selected = discoveredPeers.find(p => p.online && p.waiting) || discoveredPeers.find(p => p.online);
-  }
+  pickWaiting();
+  if (!selected) { await loadPeers(); pickWaiting(); }
   if (!selected) {
-    $('ctlErr').textContent = '请先在同一网络或组网列表中选择要连接的目标主机';
+    $('ctlErr').textContent = '没找到正在等配对的电脑：在对方电脑的这一页点「开启手机扫码与配对码」，并确认两台电脑连着同一个 Wi-Fi，或都连着 Tailscale。';
     return;
   }
   const code = $('digits').value.replace(/\D/g, '');
