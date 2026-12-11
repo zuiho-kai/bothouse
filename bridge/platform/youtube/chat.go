@@ -81,27 +81,32 @@ func (c *Client) poll(ctx context.Context, videoID string, ready func(), receive
 	if videoID == "" || receive == nil {
 		return errors.New("youtube: video ID and message callback are required")
 	}
-	var videos struct {
-		Items []struct {
-			LiveStreamingDetails struct {
-				ActiveLiveChatID string `json:"activeLiveChatId"`
-			} `json:"liveStreamingDetails"`
-		} `json:"items"`
-	}
-	err := c.get(ctx, "/videos", url.Values{
-		"id":     {videoID},
-		"part":   {"liveStreamingDetails"},
-		"fields": {"items(liveStreamingDetails(activeLiveChatId))"},
-	}, defaultPollInterval, &videos)
-	if err != nil {
-		return fmt.Errorf("youtube: resolve active chat: %w", err)
-	}
-	if len(videos.Items) == 0 || videos.Items[0].LiveStreamingDetails.ActiveLiveChatID == "" {
-		return ErrNoActiveChat
+	var chatID string
+	for {
+		video, err := c.broadcast(ctx, videoID, true)
+		if errors.Is(err, errVideoUnavailable) {
+			return ErrNoActiveChat
+		}
+		if err != nil {
+			return fmt.Errorf("youtube: resolve active chat: %w", err)
+		}
+		if video.LiveStreamingDetails.ActualEndTime != "" {
+			return ErrNoActiveChat
+		}
+		chatID = video.LiveStreamingDetails.ActiveLiveChatID
+		if chatID != "" {
+			break
+		}
+		if video.Snippet.LiveBroadcastContent != "upcoming" {
+			return ErrNoActiveChat
+		}
+		if err := c.wait(ctx, upcomingCheckInterval); err != nil {
+			return err
+		}
 	}
 
 	query := url.Values{
-		"liveChatId": {videos.Items[0].LiveStreamingDetails.ActiveLiveChatID},
+		"liveChatId": {chatID},
 		"part":       {"snippet,authorDetails"},
 		"fields":     {"nextPageToken,pollingIntervalMillis,offlineAt,items(id,authorDetails(channelId,displayName),snippet(type,textMessageDetails(messageText),superChatDetails(userComment)))"},
 	}

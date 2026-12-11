@@ -1905,7 +1905,7 @@ Commands:
   web                Open the web admin (with no bots configured yet: the setup wizard)
   pet                Desktop pet on/off: dsh-pet's always-on-top window, driven by role events
 
-  module             Platforms as optional modules (qq, discord, feishu, dsh, cloud_web)
+  module             Platforms as optional modules (qq, discord, feishu, dsh, cloud_web, youtube)
     list             Which platforms are enabled / disabled / not configured
     add <platform>   Turn a platform back on, or show how to add it
     disable <platform>  Stop a platform, keeping its settings

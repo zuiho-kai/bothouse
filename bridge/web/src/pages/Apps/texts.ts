@@ -13,6 +13,8 @@ export interface AppTexts {
   stateMissing: string
   add: string
   addAnother: string
+  changeBroadcast: string
+  youtubeHint: string
   dshConfigure: string
   usedBy: string
   noProjects: string
@@ -35,6 +37,8 @@ const zh: AppTexts = {
   stateMissing: '未接入',
   add: '添加',
   addAnother: '再加一个角色',
+  changeBroadcast: '更换直播',
+  youtubeHint: '将公开直播的聊天接到现有角色的桌宠。',
   dshConfigure: '去配置',
   usedBy: '用在',
   noProjects: '没有角色在用',
@@ -47,7 +51,7 @@ const zh: AppTexts = {
 
 const en: AppTexts = {
   title: 'Chat platforms',
-  subtitle: 'QQ, Discord and Feishu from the outside: how many roles each one reaches and whether it is on. Add one through the setup wizard.',
+  subtitle: 'See which roles use each app and open the setup wizard to connect one.',
   refresh: 'Refresh',
   loading: 'Reading config…',
   loadFailed: 'Could not read the app states',
@@ -57,6 +61,8 @@ const en: AppTexts = {
   stateMissing: 'Not connected',
   add: 'Add',
   addAnother: 'Add another role',
+  changeBroadcast: 'Change broadcast',
+  youtubeHint: 'Connect public livestream chat to a role and its desktop pet.',
   dshConfigure: 'Configure',
   usedBy: 'Used by',
   noProjects: 'no role uses it',
@@ -79,6 +85,8 @@ const ja: AppTexts = {
   stateMissing: '未接続',
   add: '追加',
   addAnother: 'ロールを追加',
+  changeBroadcast: '配信を変更',
+  youtubeHint: '公開ライブ配信のチャットを既存のロールとデスクトップペットに接続します。',
   dshConfigure: '設定へ',
   usedBy: '利用',
   noProjects: '利用中のロールなし',
