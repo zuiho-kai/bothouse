@@ -366,8 +366,9 @@
     .qr-split { flex-direction: column; align-items: stretch; }
   }
   .qr-frame {
-    width: 112px;
-    height: 112px;
+    /* 来源：沿用 renderQRSvg 的 220px 最小尺寸与现有内边距。 */
+    width: 236px;
+    height: 236px;
     border-radius: 12px;
     background: #FFFFFF;
     padding: 8px;
@@ -379,17 +380,10 @@
     overflow: hidden;
   }
   #phoneQR svg {
-    width: 96px;
-    height: 96px;
+    /* 来源：沿用 renderQRSvg 的最小显示尺寸。 */
+    width: 220px;
+    height: 220px;
     display: block;
-  }
-  .qr-placeholder {
-    width: 96px;
-    height: 96px;
-    display: grid;
-    place-items: center;
-    color: #161618;
-    opacity: 0.85;
   }
   .qr-right {
     flex: 1;
@@ -899,7 +893,11 @@
       </div>
       <div class="ph-right">
         <span class="pill-tag pill-muted" id="lanPill" hidden></span>
-        <button type="button" class="tb-btn" id="newInvite"><span id="newInviteLabel">生成好友一次性邀请链接</span></button>
+        <div>
+          <button type="button" class="tb-btn" id="newInvite" disabled aria-describedby="inviteErr"><span id="newInviteLabel">生成好友一次性邀请链接</span></button>
+          <p class="err" id="inviteErr" role="status">正在检查邀请功能…</p>
+          <button type="button" class="btn-xs" id="installInvite" hidden>安装直连组件</button>
+        </div>
       </div>
     </header>
 
@@ -921,33 +919,15 @@
           <div class="bc-head">
             <div>
               <h2 class="bc-title">让手机或别的电脑连我</h2>
-              <p class="bc-sub">同 Wi-Fi 打开手机相机直接扫左码；异地网络在对方设备输入右侧 6 位码</p>
+              <p class="bc-sub">开启后，同 Wi-Fi 的手机可扫码；其他电脑需先选择这台主机，再输入 6 位码</p>
             </div>
             <span class="pill-tag pill-amber">端到端加密直传</span>
           </div>
 
           <div class="qr-split" id="hostIdle">
-            <div class="qr-frame" aria-hidden="true">
-              <div class="qr-placeholder">
-                <svg width="78" height="78" viewBox="0 0 98 98" fill="currentColor">
-                  <rect x="4" y="4" width="26" height="26" rx="5" fill="none" stroke="currentColor" stroke-width="4.5"/>
-                  <rect x="11" y="11" width="12" height="12" rx="2.5"/>
-                  <rect x="68" y="4" width="26" height="26" rx="5" fill="none" stroke="currentColor" stroke-width="4.5"/>
-                  <rect x="75" y="11" width="12" height="12" rx="2.5"/>
-                  <rect x="4" y="68" width="26" height="26" rx="5" fill="none" stroke="currentColor" stroke-width="4.5"/>
-                  <rect x="11" y="75" width="12" height="12" rx="2.5"/>
-                  <rect x="38" y="8" width="6" height="6" rx="1.2"/><rect x="50" y="8" width="10" height="6" rx="1.2"/>
-                  <rect x="38" y="20" width="12" height="6" rx="1.2"/><rect x="8" y="40" width="10" height="6" rx="1.2"/>
-                  <rect x="22" y="48" width="8" height="8" rx="1.2"/><rect x="68" y="40" width="12" height="6" rx="1.2"/>
-                  <rect x="82" y="52" width="12" height="6" rx="1.2"/><rect x="40" y="72" width="10" height="6" rx="1.2"/>
-                  <rect x="56" y="80" width="14" height="6" rx="1.2"/><rect x="78" y="74" width="14" height="14" rx="2.5"/>
-                  <rect x="36" y="36" width="26" height="26" rx="6" fill="#E07A2F"/>
-                </svg>
-              </div>
-            </div>
             <div class="qr-right">
               <div class="qr-meta-row">
-                <span>本机 6 位配对码（单次有效）</span>
+                <span>配对已关闭，开启后生成一次性二维码与配对码</span>
               </div>
               <div class="idle-actions">
                 <button type="button" class="btn-xs primary" id="newPhone">开启手机扫码与配对码</button>
@@ -998,14 +978,14 @@
           <div class="bc-head">
             <div>
               <h2 class="bc-title">连到另一台电脑</h2>
-              <p class="bc-sub">直接点击同一网络发现的主机，或输入对方电脑生成的 6 位数字配对码</p>
+              <p class="bc-sub">先在下方选择同一 Tailscale 网络中的主机，再输入对方 6 位配对码</p>
             </div>
             <button type="button" class="tb-btn" id="refresh">重新扫描</button>
           </div>
 
           <div class="pin-bar">
             <div>
-              <div class="pin-label">输入对方 6 位配对码直连</div>
+              <div class="pin-label">先选择主机，再输入对方 6 位配对码</div>
               <div class="pin-input-wrap">
                 <div class="pin-slots" id="pinSlots" aria-hidden="true">
                   <span class="pin-slot" id="ps0"></span>
@@ -1156,7 +1136,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const SCHEME_KEY = 'dsh-channels-scheme';
-let codeTimer, codePoll, selected, viewing, currentCode = '', currentPhoneUrl = '', links = [], discoveredPeers = [];
+let codeTimer, codePoll, selected, viewing, currentCode = '', currentPhoneUrl = '', links = [];
 
 const IS_EMBED = (() => {
   try { return new URLSearchParams(globalThis.location?.search || '').get('embed') === 'desktop'; }
@@ -1315,8 +1295,8 @@ function hideCode(note) {
   $('hostIdle').hidden = false; $('hostCode').hidden = true;
   $('hostErr').textContent = note || '';
 }
-async function newCode(silent) {
-  if (!silent) $('hostErr').textContent = '';
+async function newCode() {
+  $('hostErr').textContent = '';
   $('inviteBox').hidden = true;
   $('newPhone').disabled = true;
   setActive('newPhone');
@@ -1331,30 +1311,33 @@ async function newCode(silent) {
       try {
         const u = new URL(r.phone.url);
         if (u.hostname) {
-          $('lanPill').textContent = `本机局域网 ${u.hostname}`;
+          $('lanPill').textContent = `本机地址 ${u.hostname}`;
           $('lanPill').hidden = false;
         }
       } catch { /* ignore */ }
     }
     $('phoneName').textContent = phone && r.phone.name
       ? `无需额外装 App，手机扫码即打开频道（或访问 http://${r.phone.name}:${new URL(r.phone.url).port}/）。`
-      : '无需额外装 App，手机浏览器扫码或在对方电脑输入上方 6 位码即可直连。';
-    if (!phone && !silent) {
-      $('hostErr').textContent = '未检测到局域网 Wi-Fi 地址，已为您生成 6 位数字配对码。';
+      : phone ? '手机扫码打开频道；其他电脑需先选择这台主机，再输入配对码。' : '请连接 Wi-Fi 或启动 Tailscale 后刷新，生成手机二维码。';
+    if (!phone) {
+      $('hostErr').textContent = '未检测到可用网络地址，暂不能生成手机二维码。';
     }
-    currentPhoneUrl = r.listening ? `http://${r.listening}/` : '';
-    $('phoneUrl').hidden = !r.listening;
+    currentPhoneUrl = phone?.url || '';
+    $('phoneUrl').hidden = !currentPhoneUrl;
     $('phoneUrlVal').textContent = currentPhoneUrl;
     $('copyPhoneUrl').textContent = '复制地址';
   }
-  catch (e) { if (!silent) $('hostErr').textContent = e.message; setActive(null); }
+  catch (e) { $('hostErr').textContent = e.message; setActive(null); }
   finally { $('newPhone').disabled = false; }
 }
-$('newPhone').onclick = () => newCode(false);
-$('refreshCode').onclick = () => newCode(false);
+$('newPhone').onclick = () => newCode();
+$('refreshCode').onclick = () => newCode();
 $('copyCode').onclick = () => copyText(currentCode, $('copyCode'), '复制');
 $('copyPhoneUrl').onclick = () => copyText(currentPhoneUrl, $('copyPhoneUrl'), '复制地址');
-$('cancelCode').onclick = async () => { try { await del('api/pair/code'); } catch { /* ignore */ } hideCode(''); };
+$('cancelCode').onclick = async () => {
+  try { await del('api/pair/code'); hideCode(''); }
+  catch (e) { $('hostErr').textContent = e.message; }
+};
 
 function renderDevices(devices) {
   const ul = $('devices');
@@ -1378,8 +1361,26 @@ async function loadDevices() {
 }
 
 // ---- #2186 一次性好友邀请链接（入群审批已统一归并至收件箱与聊天拍板条） ----
+async function loadInviteStatus() {
+  try {
+    const s = await api('api/pair/invite');
+    $('newInvite').disabled = !s.available;
+    $('inviteErr').textContent = s.available ? '' : s.error;
+    $('installInvite').hidden = s.code !== 'no-rtc';
+  } catch (e) { $('inviteErr').textContent = e.message; }
+}
+$('installInvite').onclick = async () => {
+  const btn = $('installInvite');
+  btn.disabled = true;
+  $('inviteErr').textContent = '正在安装直连组件…';
+  try {
+    await post('api/pair/invite/prepare');
+    await loadInviteStatus();
+  } catch (e) { $('inviteErr').textContent = e.message; }
+  finally { btn.disabled = false; }
+};
 $('newInvite').onclick = async () => {
-  $('hostErr').textContent = '';
+  $('inviteErr').textContent = '';
   const btn = $('newInvite');
   const lbl = $('newInviteLabel');
   btn.disabled = true; lbl.textContent = '正在生成…'; setActive('newInvite');
@@ -1389,7 +1390,7 @@ $('newInvite').onclick = async () => {
     $('inviteUrl').value = r.url;
     $('inviteBox').hidden = false;
     $('inviteUrl').select?.();
-  } catch (e) { $('hostErr').textContent = e.message; setActive(null); }
+  } catch (e) { $('inviteErr').textContent = e.message; setActive(null); }
   finally { btn.disabled = false; lbl.textContent = '生成好友一次性邀请链接'; }
 };
 $('copyInvite').onclick = () => copyText($('inviteUrl').value, $('copyInvite'), '复制链接');
@@ -1407,14 +1408,6 @@ function syncPinSlots() {
 }
 $('digits').addEventListener('input', () => {
   syncPinSlots();
-  if (!selected && discoveredPeers.length > 0) {
-    const candidate = discoveredPeers.find(p => p.online && p.waiting) || discoveredPeers.find(p => p.online);
-    if (candidate) {
-      selected = candidate;
-      $('selName').textContent = candidate.dsh_name || candidate.name;
-      $('connect').hidden = false;
-    }
-  }
 });
 $('digits').addEventListener('focus', () => { digitsFocused = true; syncPinSlots(); });
 $('digits').addEventListener('blur', () => { digitsFocused = false; syncPinSlots(); });
@@ -1432,11 +1425,13 @@ async function loadPeers() {
   $('ctlErr').textContent = '';
   try {
     const { peers } = await api('api/remote/peers');
-    discoveredPeers = peers || [];
+    selected = peers.find(p => p.online && p.ip === selected?.ip);
+    $('connect').hidden = !selected;
     const ul = $('peers');
     ul.replaceChildren();
     $('tailscaleGuide').hidden = peers.length > 0;
     if (!peers.length) {
+      ul.innerHTML = '<li class="empty">暂无可选主机。请在两台电脑启动 Tailscale 并加入同一网络，然后重新扫描。</li>';
       $('tailscaleGuideText').textContent = '当前组网暂未发现其他主机（同 Wi-Fi 手机扫码互连不受影响）。';
     }
     for (const p of peers) {
@@ -1452,12 +1447,13 @@ async function loadPeers() {
     }
     $('peersNote').textContent = '';
   } catch (e) {
-    discoveredPeers = [];
+    selected = undefined;
+    $('connect').hidden = true;
+    $('ctlErr').textContent = e.message;
     $('peersNote').textContent = '';
-    $('peers').replaceChildren();
-    // 用温和暖米色引导条替代刺眼红字报错
+    $('peers').innerHTML = '<li class="empty">无法发现主机。请检查两台电脑的 Tailscale 状态后重新扫描。</li>';
     $('tailscaleGuide').hidden = false;
-    $('tailscaleGuideText').textContent = '检测到本机 Tailscale 尚未运行（同 Wi-Fi 互连不受影响）。';
+    $('tailscaleGuideText').textContent = '电脑间连接需在两台电脑启动 Tailscale 并加入同一网络；同 Wi-Fi 的手机扫码不受影响。';
   }
 }
 function select(p, li) {
@@ -1530,11 +1526,8 @@ if (navigator.locks?.request) {
 
 $('digits').addEventListener('keydown', e => { if (e.key === 'Enter') $('doConnect').click(); });
 $('doConnect').onclick = async () => {
-  if (!selected && discoveredPeers.length > 0) {
-    selected = discoveredPeers.find(p => p.online && p.waiting) || discoveredPeers.find(p => p.online);
-  }
   if (!selected) {
-    $('ctlErr').textContent = '请先在同一网络或组网列表中选择要连接的目标主机';
+    $('ctlErr').textContent = '请先在下方 Tailscale 列表中选择目标主机；只有 6 位码无法确定连接地址。';
     return;
   }
   const code = $('digits').value.replace(/\D/g, '');
@@ -1796,16 +1789,14 @@ for (const b of document.querySelectorAll('#viewer [data-tab]')) b.onclick = () 
 $('back').onclick = () => { $('viewer').classList.remove('on'); $('frame').src = 'about:blank'; viewing = undefined; remember(undefined); loadLinks(); };
 
 (async () => {
-  loadDevices(); loadPeers();
+  loadDevices(); loadPeers(); loadInviteStatus();
   await loadLinks();
   const back = links?.find(l => l.id === remembered());
   if (back) open(back, '', false); else remember(undefined);
   try {
     const s = await api('api/pair/code');
-    if (s.waiting && !IS_EMBED) {
+    if (s.waiting) {
       $('hostErr').textContent = '刚才生成的配对码仍在等待连接；如需查看新数字，请点击「开启手机扫码与配对码」。';
-    } else if (IS_EMBED && typeof window !== 'undefined') {
-      newCode(true);
     }
   } catch { /* ignore */ }
   if (typeof window !== 'undefined') loadPeripherals();

@@ -138,6 +138,7 @@ export async function loadDatachannel({ logger, install = installDatachannel, di
   }
   const fromSide = () => import(pathToFileURL(createRequire(join(dir, 'package.json')).resolve('node-datachannel')).href);
   try { return await fromSide(); } catch { /* not installed yet */ }
+  if (install === false) throw new Error('node-datachannel is not installed');
   installing ??= install(dir, logger).finally(() => { installing = undefined; });
   await installing;
   return fromSide();
@@ -166,9 +167,9 @@ function installDatachannel(dir, logger) {
  */
 export class PhoneRemote {
   /**
-   * @param {{ host: import('./pairing.mjs').PairHost, handler: Function, identityFile: string, relay?: string, logger?: any, rtc?: () => Promise<any> }} opts
+   * @param {{ host: import('./pairing.mjs').PairHost, handler: Function, identityFile: string, relay?: string, logger?: any, rtc?: (options?: { install?: false }) => Promise<any> }} opts
    */
-  constructor({ host, handler, identityFile, relay = DEFAULT_RELAY, logger, rtc = () => loadDatachannel({ logger }), name = 'bothouse' }) {
+  constructor({ host, handler, identityFile, relay = DEFAULT_RELAY, logger, rtc = options => loadDatachannel({ logger, ...options }), name = 'bothouse' }) {
     this.name = name;
     // #2186 多人：等主人同意的加入请求，按朋友凭证哈希；主人页长轮询的等待者。
     this.joins = new Map();
@@ -210,6 +211,17 @@ export class PhoneRemote {
   get hostId() { return this.identity.hostId; }
 
   wanted() { return this.host.invitesLive() || this.host.list().some(d => d.mode === 'remember' && d.kind === 'browser'); }
+
+  async inviteStatus({ install = false } = {}) {
+    try {
+      await this.rtc(install ? {} : { install: false });
+      return { available: true };
+    } catch (e) {
+      return { available: false, code: 'no-rtc', error: install
+        ? '安装直连组件失败：' + e.message
+        : '缺少或无法加载直连组件，暂不能邀请朋友。请点击「安装直连组件」后重试。' };
+    }
+  }
 
   /** #2186: a fresh invite link for a friend; none while our server can't be reached (#2186 审稿 9). */
   async invite() {
