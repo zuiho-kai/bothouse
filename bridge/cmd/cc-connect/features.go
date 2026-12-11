@@ -6,7 +6,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,22 +21,10 @@ import (
 // restart is really running with, whatever config.toml says now.
 var featureBoot map[string]bool
 
-// featureHeartbeat is the running heartbeat scheduler; nil in the setup wizard.
-var featureHeartbeat *core.HeartbeatScheduler
-
 func featureList() (core.FeatureList, error) {
 	states, lang, err := config.ListFeatureStates(featureBoot)
 	if err != nil {
 		return core.FeatureList{}, err
-	}
-	if featureHeartbeat != nil { // what the member card shows, not what config.toml asked for (#2811)
-		for i := range states {
-			if states[i].Key == config.FeatureHeartbeat {
-				st := featureHeartbeat.Status(states[i].Project)
-				states[i].On = st != nil && st.Enabled && !st.Paused
-				states[i].Running, states[i].PendingRestart = states[i].On, false
-			}
-		}
 	}
 	out := core.FeatureList{Features: states, Lang: lang}
 	if st := core.EmbedStatusNow(); st != nil { // #2447: what the model service behind the two switches is doing
@@ -51,23 +38,10 @@ func featureList() (core.FeatureList, error) {
 	return out, nil
 }
 
-// setFeature flips one switch. The heartbeat one is the member card's heartbeat interval: both set the
-// running scheduler (heartbeat_state.json), so neither can disagree with the other (#2811).
-func setFeature(project, key string, on bool) (restart bool, err error) {
-	if key != config.FeatureHeartbeat || featureHeartbeat == nil {
-		return config.SetFeatureSwitch(project, key, on)
-	}
-	err = featureHeartbeat.SetFromPage(project, on, 0, "")
-	if errors.Is(err, core.ErrHeartbeatNoChannel) {
-		err = errors.New("先在频道里跟这个角色说一句话，心跳才知道发到哪 / say something to this role in a channel first, so the heartbeat knows where to go")
-	}
-	return false, err
-}
-
 // wireFeatures backs the 功能开关 page. Normal mode and the setup wizard both wire it, like
 // wireGlobalSettings.
 func wireFeatures(srv *core.ManagementServer) {
-	srv.SetFeatureFuncs(featureList, setFeature)
+	srv.SetFeatureFuncs(featureList, config.SetFeatureSwitch)
 }
 
 func printFeaturesUsage() {

@@ -620,7 +620,6 @@ func runMain() {
 	// Start heartbeat scheduler
 	heartbeatSched := core.NewHeartbeatScheduler(cfg.DataDir)
 	rt.hbSched = heartbeatSched
-	featureHeartbeat = heartbeatSched
 	for i, proj := range builtProjs {
 		rt.registerHeartbeat(proj, engines[i], effectiveWorkDirs[i], false)
 	}
