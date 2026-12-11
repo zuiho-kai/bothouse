@@ -513,10 +513,15 @@ type interactiveState struct {
 	// #618 K4 S1: resumeArmed is set while a resumed turn has not yet shown it
 	// works (no tool step, no first result); resumeFailed holds the error its
 	// first result was, and resumeFailedQueued the queued message that turn ran
-	// (nil = the turn the loop started with). Guarded by mu.
+	// (nil = the turn the loop started with). resumeStartFailed: the saved agent
+	// session could not be resumed when the process started (an ACP server's
+	// session/resume errors in StartSession, before any turn), so a fresh one runs
+	// and a resumed turn's first prompt carries its original message in full
+	// (msg.resumeFallback); taken by the first turn. Guarded by mu.
 	resumeArmed              bool
 	resumeFailed             string
 	resumeFailedQueued       *queuedMessage
+	resumeStartFailed        bool
 	publicProgressRun        string
 	externalTaskInput        *externalInputDelivery
 	resetHandoff             bool            // session new --after-turn: queued messages move to the fresh session instead of being dropped; guarded by mu
