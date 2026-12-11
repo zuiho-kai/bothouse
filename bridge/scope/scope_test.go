@@ -131,15 +131,22 @@ func TestServe(t *testing.T) {
 	if len(lines) != 5 {
 		t.Fatalf("got %d responses (notification must get none):\n%s", len(lines), out.String())
 	}
-	for i, want := range []string{
-		`"protocolVersion":"2025-03-26"`,
-		`"name":"bothouse_whoami"`,
-		`"text":"project=p1"`,
-		`"code":-32602`,
-		`"code":-32601`,
+	// A tools/call answers on its own goroutine, so responses are matched by id, not by position.
+	for id, want := range map[string]string{
+		`"id":1`:   `"protocolVersion":"2025-03-26"`,
+		`"id":2`:   `"name":"bothouse_whoami"`,
+		`"id":3`:   `"text":"project=p1"`,
+		`"id":4`:   `"code":-32602`,
+		`"id":"x"`: `"code":-32601`,
 	} {
-		if !strings.Contains(lines[i], want) {
-			t.Fatalf("response %d = %s, want %s", i, lines[i], want)
+		found := false
+		for _, line := range lines {
+			if strings.Contains(line, id+",") || strings.Contains(line, id+"}") {
+				found = strings.Contains(line, want)
+			}
+		}
+		if !found {
+			t.Fatalf("response %s: want %s in\n%s", id, want, out.String())
 		}
 	}
 	if len(calls) != 1 || calls[0] != ProbeTool {

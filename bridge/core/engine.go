@@ -552,6 +552,7 @@ type interactiveState struct {
 	stopCh                   chan struct{}
 	stopped                  bool
 	pending                  *pendingPermission
+	tapAsks                  *tapAskLine     // bridge tool approvals of the running turn (api_tap.go); nil between turns; guarded by mu
 	pendingMessages          []queuedMessage // messages queued while session was busy
 	approveAll               bool            // when true, auto-approve all permission requests for this session
 	fromVoice                bool            // true if current turn originated from voice transcription

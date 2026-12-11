@@ -129,6 +129,7 @@ func (e *Engine) checkTurnAuthorization(ref *AuthorizationTurn, scope string) er
 }
 
 func (e *Engine) respondTurnPermission(state *interactiveState, session AgentSession, id string, result PermissionResult) error {
+	session = tapPermissionSession(session, id) // a bridge tool's request is answered to its /tap call
 	state.mu.Lock()
 	ref := state.authorization
 	state.mu.Unlock()

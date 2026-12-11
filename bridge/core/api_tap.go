@@ -1,22 +1,41 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 )
 
 // /tap: every call of a bridge tool (the MCP server `bothouse mcp-tap`, package scope) comes
-// through here, so the bridge records which project, session and channel used which tool.
-// A tool that needs the user's approval is meant to go through the engine's existing permission
-// flow (engine_permission.go: handlePendingPermission); there is no approval of its own here.
+// through here. The bridge records which project, session and channel used which tool, asks the
+// user when the tool says the call needs approval, then runs the tool's handler.
+//
+// A tool is one RegisterTapTool call in its own file (api_tap_<line>.go). Approval is the
+// engine's existing permission flow (onTurnPermissionRequest, handlePendingPermission); this file
+// only carries a /tap call into the running turn and its answer back.
+
+// TapProbeTool is the bridge's own probe: who is calling and which folders the bridge holds.
+const TapProbeTool = "bothouse_whoami"
 
 // TapRequest is one bridge tool call, as `bothouse mcp-tap` sends it.
 type TapRequest struct {
-	Project    string `json:"project"`
-	SessionKey string `json:"session_key"`
-	Tool       string `json:"tool"`
+	Project    string          `json:"project"`
+	SessionKey string          `json:"session_key"`
+	Tool       string          `json:"tool"`
+	Args       json.RawMessage `json:"args,omitempty"` // the tool's arguments, a JSON object, unchanged
+}
+
+// TapResponse is the answer to one tool call: the tool's text, or its error text with IsError.
+type TapResponse struct {
+	Text    string `json:"text"`
+	IsError bool   `json:"is_error,omitempty"`
 }
 
 // TapResult is who called and the folder rules the bridge holds for that session.
@@ -28,6 +47,79 @@ type TapResult struct {
 	WorkDir    string   `json:"work_dir,omitempty"`
 	AddDirs    []string `json:"add_dirs,omitempty"`
 	Mode       string   `json:"mode,omitempty"`
+}
+
+// TapCall is one tool call as its handler gets it.
+type TapCall struct {
+	Caller TapResult       // the calling session, resolved by the bridge
+	Tool   string          // the tool's name
+	Args   json.RawMessage // the arguments as the CLI sent them; nil when it sent none
+}
+
+// TapTool is one bridge tool: what the CLIs list, and what the bridge does when it is called.
+type TapTool struct {
+	Name        string
+	Description string
+	InputSchema map[string]any // JSON Schema of the arguments; nil means no arguments
+	// Probe marks a tool that only reports bridge state. A session mounts the bridge's MCP
+	// server outside a channel folder only when a tool that is not a probe exists.
+	Probe bool
+	// Approval says whether this call needs the user's approval, and what it is about to do
+	// (one line, shown on the permission prompt). Nil means the tool never asks.
+	Approval func(args json.RawMessage) (what string, ask bool)
+	// Handle runs the call and returns its text result.
+	Handle func(ctx context.Context, call TapCall) (string, error)
+}
+
+var (
+	tapToolsMu sync.RWMutex
+	tapTools   = map[string]TapTool{}
+)
+
+// RegisterTapTool adds a bridge tool. Call it from an init function in the tool's own file. It
+// panics on a tool without a name or handler and on a name registered twice, so a clash between
+// two lines shows at startup.
+func RegisterTapTool(t TapTool) {
+	if t.Name == "" || t.Handle == nil {
+		panic("core: RegisterTapTool needs a name and a handler")
+	}
+	tapToolsMu.Lock()
+	defer tapToolsMu.Unlock()
+	if _, dup := tapTools[t.Name]; dup {
+		panic("core: bridge tool registered twice: " + t.Name)
+	}
+	tapTools[t.Name] = t
+}
+
+// TapTools returns the registered bridge tools, sorted by name.
+func TapTools() []TapTool {
+	tapToolsMu.RLock()
+	defer tapToolsMu.RUnlock()
+	out := make([]TapTool, 0, len(tapTools))
+	for _, t := range tapTools {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func tapTool(name string) (TapTool, bool) {
+	tapToolsMu.RLock()
+	defer tapToolsMu.RUnlock()
+	t, ok := tapTools[name]
+	return t, ok
+}
+
+func init() {
+	RegisterTapTool(TapTool{
+		Name:        TapProbeTool,
+		Description: "Show which bothouse project, session and channel this session belongs to, and the folders the bridge has set for it.",
+		Probe:       true,
+		Handle: func(_ context.Context, call TapCall) (string, error) {
+			out, err := json.MarshalIndent(call.Caller, "", "  ")
+			return string(out), err
+		},
+	})
 }
 
 func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
@@ -50,9 +142,33 @@ func (s *APIServer) handleTap(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	res := tapCaller(e, req.SessionKey)
-	slog.Info("bridge tool call", "project", res.Project, "session", res.SessionKey, "platform", res.Platform, "channel", res.Channel, "tool", req.Tool)
-	apiJSON(w, http.StatusOK, res)
+	tool, ok := tapTool(req.Tool)
+	if !ok {
+		http.Error(w, "unknown tool: "+req.Tool, http.StatusBadRequest)
+		return
+	}
+	call := TapCall{Caller: tapCaller(e, req.SessionKey), Tool: req.Tool, Args: req.Args}
+	slog.Info("bridge tool call", "project", call.Caller.Project, "session", call.Caller.SessionKey,
+		"platform", call.Caller.Platform, "channel", call.Caller.Channel, "tool", req.Tool, "args", string(req.Args))
+	text, err := e.runTapTool(r.Context(), tool, call)
+	if err != nil {
+		slog.Info("bridge tool call failed", "session", call.Caller.SessionKey, "tool", req.Tool, "error", err)
+		apiJSON(w, http.StatusOK, TapResponse{Text: err.Error(), IsError: true})
+		return
+	}
+	apiJSON(w, http.StatusOK, TapResponse{Text: text})
+}
+
+// runTapTool asks for the user's approval when the tool wants it, then runs the handler.
+func (e *Engine) runTapTool(ctx context.Context, tool TapTool, call TapCall) (string, error) {
+	if tool.Approval != nil {
+		if what, ask := tool.Approval(call.Args); ask {
+			if err := e.askTapApproval(ctx, call, what); err != nil {
+				return "", err
+			}
+		}
+	}
+	return tool.Handle(ctx, call)
 }
 
 // tapCaller resolves a session key to its project, channel and channel folder.
@@ -71,4 +187,116 @@ func tapCaller(e *Engine, sessionKey string) TapResult {
 		res.Mode = ma.GetMode()
 	}
 	return res
+}
+
+// ── Approval: a /tap call joins the running turn's permission flow ──────────────────────────
+//
+// The CLI is inside a tool call, so its turn is running and reading agent events. The call is
+// handed to that turn as one more EventPermissionRequest (tapAskLine); the turn shows the usual
+// prompt, or answers at once in an approve-all mode. The answer comes back through
+// respondTurnPermission like any other, and tapPermissionSession routes it to the waiting call.
+
+// tapAskLine carries bridge tool approval requests into one running turn.
+type tapAskLine struct {
+	ch   chan Event    // read by the turn's event loop
+	done chan struct{} // closed when the turn ends
+}
+
+// openTapAsks makes this state's line for the turn that starts now; the turn closes it when it ends.
+func (s *interactiveState) openTapAsks() *tapAskLine {
+	line := &tapAskLine{ch: make(chan Event), done: make(chan struct{})}
+	s.mu.Lock()
+	s.tapAsks = line
+	s.mu.Unlock()
+	return line
+}
+
+func (s *interactiveState) closeTapAsks(line *tapAskLine) {
+	s.mu.Lock()
+	if s.tapAsks == line {
+		s.tapAsks = nil
+	}
+	s.mu.Unlock()
+	close(line.done)
+}
+
+const tapRequestPrefix = "tap-perm-"
+
+var (
+	tapRequestSeq atomic.Int64
+	tapWaiters    sync.Map // request id → chan PermissionResult (buffered 1)
+)
+
+var errTapDenied = errors.New("the user denied this tool call")
+
+// askTapApproval asks the user about one tool call through the session's running turn and waits
+// for the answer. It returns nil only on "allow".
+func (e *Engine) askTapApproval(ctx context.Context, call TapCall, what string) error {
+	sessionKey := call.Caller.SessionKey
+	e.interactiveMu.Lock()
+	state := e.interactiveStates[e.interactiveKeyForSessionKeyLocked(sessionKey)]
+	e.interactiveMu.Unlock()
+	var line *tapAskLine
+	if state != nil {
+		state.mu.Lock()
+		line = state.tapAsks
+		state.mu.Unlock()
+	}
+	if line == nil {
+		return fmt.Errorf("%s needs the user's approval, and this session has no running turn to ask in", call.Tool)
+	}
+
+	var raw map[string]any
+	_ = json.Unmarshal(call.Args, &raw)
+	if strings.TrimSpace(what) == "" {
+		what = string(call.Args)
+	}
+	id := fmt.Sprintf("%s%d", tapRequestPrefix, tapRequestSeq.Add(1))
+	answer := make(chan PermissionResult, 1)
+	tapWaiters.Store(id, answer)
+	defer tapWaiters.Delete(id)
+
+	closed := errors.New("the turn ended before the user answered")
+	select {
+	case line.ch <- Event{Type: EventPermissionRequest, RequestID: id, ToolName: call.Tool, ToolInput: what, ToolInputRaw: raw}:
+	case <-line.done:
+		return closed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case result := <-answer:
+		if strings.EqualFold(strings.TrimSpace(result.Behavior), "allow") {
+			return nil
+		}
+		if msg := strings.TrimSpace(result.Message); msg != "" {
+			return errors.New(msg)
+		}
+		return errTapDenied
+	case <-line.done:
+		return closed
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// tapPermissionSession returns the session a permission answer goes to: for a bridge tool's
+// request, the waiting /tap call; otherwise the agent session itself.
+func tapPermissionSession(session AgentSession, requestID string) AgentSession {
+	if !strings.HasPrefix(requestID, tapRequestPrefix) {
+		return session
+	}
+	return tapAnswerSession{session}
+}
+
+type tapAnswerSession struct{ AgentSession }
+
+func (tapAnswerSession) RespondPermission(requestID string, result PermissionResult) error {
+	if ch, ok := tapWaiters.Load(requestID); ok {
+		select {
+		case ch.(chan PermissionResult) <- result:
+		default: // answered already
+		}
+	}
+	return nil
 }
