@@ -37,12 +37,14 @@ export function DecideTray({ questions, permissionCount, permissions, joins = []
 }) {
   const [open, setOpen] = useState(true)
   const [busyJoins, setBusyJoins] = useState<ReadonlySet<string>>(new Set())
+  const [joinErrors, setJoinErrors] = useState<Readonly<Record<string, string | undefined>>>({})
   const handleJoin = (j: JoinRequest, approve: boolean): void => {
     if (decideJoin === undefined) return
     setBusyJoins(s => new Set([...s, j.id]))
+    setJoinErrors(previous => ({ ...previous, [j.id]: undefined }))
     decideJoin(j.id, approve).catch((error: unknown) => {
       setBusyJoins(s => { const n = new Set(s); n.delete(j.id); return n })
-      globalThis.alert(error instanceof ServiceError && error.status === FORBIDDEN ? t('joinLocalOnly') : error instanceof Error ? error.message : String(error))
+      setJoinErrors(previous => ({ ...previous, [j.id]: error instanceof ServiceError && error.status === FORBIDDEN ? t('joinLocalOnly') : error instanceof Error ? error.message : String(error) }))
     })
   }
 
@@ -56,24 +58,33 @@ export function DecideTray({ questions, permissionCount, permissions, joins = []
         <strong className={css.decideTrayPill}>{head}</strong>
         <span className={css.decideTrayToggle}>{t(open ? 'trayCollapse' : 'trayExpand')}</span>
       </button>
-      <div hidden={!open}>
-        {questions.length > 0 && <div className={css.askList}>
-          {questions.map(task => <AskItem key={task.id} task={task} t={t} />)}
-        </div>}
-        {permissions}
-        {visibleJoins.length > 0 && (
-          <div className={css.trayJoins} role="region" aria-label={t('joinYes')}>
-            {visibleJoins.map(j => (
-              <div key={j.id} className={css.trayJoinRow}>
-                <span className={css.trayJoinText}>{t('joinAsk', { name: j.name })}</span>
-                <div className={css.trayJoinBtns}>
-                  <button type="button" className={css.primaryButton} disabled={busyJoins.has(j.id)} onClick={() => { handleJoin(j, true) }}>{t('joinYes')}</button>
-                  <button type="button" className={css.secondaryButton} disabled={busyJoins.has(j.id)} onClick={() => { handleJoin(j, false) }}>{t('joinNo')}</button>
+      <div className="bh-motion-collapse" data-state={open ? 'open' : 'closed'}>
+        <div className="bh-motion-collapse-inner">
+          {questions.length > 0 && <div className={css.askList}>
+            {questions.map(task => <AskItem key={task.id} task={task} t={t} />)}
+          </div>}
+          {permissions}
+          {visibleJoins.length > 0 && (
+            <div className={css.trayJoins} role="region" aria-label={t('joinYes')}>
+              {visibleJoins.map(j => (
+                <div key={j.id} className={css.trayJoinRow}>
+                  <span className={css.trayJoinText}>{t('joinAsk', { name: j.name })}</span>
+                  <div className={css.trayJoinBtns}>
+                    <button type="button" className={css.primaryButton} disabled={busyJoins.has(j.id)} aria-busy={busyJoins.has(j.id) || undefined} onClick={() => { handleJoin(j, true) }}>
+                      {busyJoins.has(j.id) && <span className="bh-spinner" aria-hidden="true" />}
+                      {t('joinYes')}
+                    </button>
+                    <button type="button" className={css.secondaryButton} disabled={busyJoins.has(j.id)} aria-busy={busyJoins.has(j.id) || undefined} onClick={() => { handleJoin(j, false) }}>
+                      {busyJoins.has(j.id) && <span className="bh-spinner" aria-hidden="true" />}
+                      {t('joinNo')}
+                    </button>
+                  </div>
+                  {joinErrors[j.id] !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{joinErrors[j.id]}</div>}
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </section>
   )

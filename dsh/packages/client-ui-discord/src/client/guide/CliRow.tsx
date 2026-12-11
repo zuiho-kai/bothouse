@@ -10,6 +10,7 @@ import type { ChannelMember } from '../channel-source.ts'
 import type { GuideData } from './cli-source.ts'
 import { cliIcon, type CliCard } from './guide-model.ts'
 import { useCollabUrl } from '../collab-url.ts'
+import pageCss from '../ChannelsPage.module.css'
 import css from './Guide.module.css'
 
 type T = TranslateNS<typeof NS>
@@ -107,35 +108,40 @@ export function CliRow({ card, data, ui, on, t }: CliRowProps) {
           ? <span className={css.done} aria-label={t('guideDescReady')}>✓</span>
           : <span className={css.rowActions}>
               {card.kind === 'missing' && job?.state !== 'running' && (
-                <button type="button" className={css.secondary} title={t('guideAskAiTitle')} aria-expanded={ui.prompt !== undefined} onClick={() => { on.togglePrompt(card.cli) }}>
+                <button type="button" className={pageCss.secondaryButton} title={t('guideAskAiTitle')} aria-expanded={ui.prompt !== undefined} onClick={() => { on.togglePrompt(card.cli) }}>
                   {ui.prompt !== undefined ? t('guideAskAiHide') : t('guideAskAi')}
                 </button>
               )}
               {button !== undefined && (
-                <button type="button" className={button.primary === true ? css.primary : css.secondary} disabled={button.run === undefined} onClick={button.run}>{button.label}</button>
+                <button type="button" className={button.primary === true ? pageCss.primaryButton : pageCss.secondaryButton} disabled={button.run === undefined} aria-busy={button.run === undefined || undefined} onClick={button.run}>
+                  {button.run === undefined && <span className="bh-spinner" aria-hidden="true" />}
+                  {button.label}
+                </button>
               )}
             </span>}
       </div>
       {failure !== undefined && (
-        <div className={css.fail} role="alert">
-          {job?.typed ? t('guideInstallFailed', { error: failure }) : t('guideInstallFailedNoCmd', { error: failure })}
+        <>
+          <div className="bh-feedback" data-tone="error" role="alert">
+            {job?.typed ? t('guideInstallFailed', { error: failure }) : t('guideInstallFailedNoCmd', { error: failure })}
+          </div>
           {job?.typed && (
             <div className={css.command}>
               <code>{job.typed}</code>
-              <button type="button" className={css.secondary} onClick={() => { on.copyCommand(card.cli, job.typed!) }}>
+              <button type="button" className={pageCss.secondaryButton} onClick={() => { on.copyCommand(card.cli, job.typed!) }}>
                 {ui.commandCopy === 'ok' ? t('guideCopied') : ui.commandCopy === 'fail' ? t('guideCopyFailed') : t('guideCopyCommand')}
               </button>
             </div>
           )}
-        </div>
+        </>
       )}
-      {ui.error !== undefined && <div className={css.fail} role="alert">{ui.error}</div>}
+      {ui.error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{ui.error}</div>}
       {ui.prompt !== undefined && (
         <div className={css.prompt}>
           <div className={css.rowDesc}>{t('guideAiPromptLead')}</div>
           <textarea className={css.promptText} readOnly value={ui.prompt} rows={5} onFocus={event => { event.currentTarget.select() }} />
           <div>
-            <button type="button" className={css.secondary} onClick={() => { on.copyPrompt(card.cli) }}>
+            <button type="button" className={pageCss.secondaryButton} onClick={() => { on.copyPrompt(card.cli) }}>
               {ui.promptCopy === 'ok' ? t('guideCopied') : ui.promptCopy === 'fail' ? t('guideCopyPromptFailed') : t('guideCopyPrompt')}
             </button>
           </div>
@@ -185,10 +191,13 @@ function DshApiForm({ cli, on, t }: { readonly cli: string; readonly on: RowHand
         <span>{t('guideDshKey')}</span>
         <input type="password" autoComplete="off" value={apiKey} placeholder="sk-…" onChange={event => { setApiKey(event.target.value) }} />
       </label>
-      {error !== undefined && <div className={css.fail} role="alert">{error}</div>}
+      {error !== undefined && <div className="bh-feedback" data-tone="error" role="alert">{error}</div>}
       <div className={css.formActions}>
-        <button type="button" className={css.secondary} onClick={() => { on.toggleApi(cli) }}>{t('guideCancel')}</button>
-        <button type="submit" className={css.primary} disabled={busy}>{busy ? t('guideSaving') : t('guideSave')}</button>
+        <button type="button" className={pageCss.secondaryButton} onClick={() => { on.toggleApi(cli) }}>{t('guideCancel')}</button>
+        <button type="submit" className={pageCss.primaryButton} disabled={busy} aria-busy={busy || undefined}>
+          {busy && <span className="bh-spinner" aria-hidden="true" />}
+          {busy ? t('guideSaving') : t('guideSave')}
+        </button>
       </div>
     </form>
   )

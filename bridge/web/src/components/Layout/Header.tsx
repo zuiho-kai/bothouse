@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { RefreshCw, LogOut, Languages, LayoutGrid, ChevronDown, Plus } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { usePresence } from '@/components/ui/usePresence';
 import { useThemeStore, NEXT_THEME, NEXT_WIZARD_THEME } from '@/store/theme';
 import { THEME_ICONS } from '@/components/Theme/themeIcons';
 import { useAuthStore } from '@/store/auth';
@@ -51,6 +52,8 @@ export default function Header() {
   const [spinning, setSpinning] = useState(false);
   const [langOpen, setLangOpen] = useState(false);
   const [launcherOpen, setLauncherOpen] = useState(false);
+  const langPresence = usePresence(langOpen);
+  const launcherPresence = usePresence(launcherOpen);
   const langRef = useDismiss(langOpen, () => setLangOpen(false));
   const launcherRef = useDismiss(launcherOpen, () => setLauncherOpen(false));
   const framed = isFramed();
@@ -143,11 +146,12 @@ export default function Header() {
               <span>{onSecondary ? t(`nav.${current!.key}`) : t('shell.allFeatures')}</span>
               <ChevronDown size={14} className={cn('transition-transform duration-base', launcherOpen && 'rotate-180')} />
             </button>
-            {launcherOpen && (
+            {launcherPresence.mounted && (
               <div
                 role="dialog"
                 aria-label={t('shell.allFeatures')}
-                className="absolute left-0 top-full z-50 mt-2 w-[min(720px,calc(100vw-6rem))] rounded-panel border border-hairline bg-surface p-4 shadow-ui-3 animate-[ui-rise_240ms_var(--ui-ease-out)]"
+                data-state={launcherPresence.state}
+                className="bh-motion-popover bh-motion-popover-down absolute left-0 top-full z-50 mt-2 w-[min(720px,calc(100vw-6rem))] rounded-panel border border-hairline bg-surface p-4 shadow-ui-3"
               >
                 <Launcher onNavigate={() => setLauncherOpen(false)} />
               </div>
@@ -174,8 +178,8 @@ export default function Header() {
           <Languages size={16} />
           <span className="hidden text-xs lg:inline">{languages.find(l => l.code === i18n.language)?.label}</span>
         </button>
-        {langOpen && (
-          <div className="absolute right-0 top-full z-50 mt-1.5 w-36 overflow-hidden rounded-card border border-hairline bg-surface p-1 shadow-ui-2 animate-[ui-rise_240ms_var(--ui-ease-out)]">
+        {langPresence.mounted && (
+          <div data-state={langPresence.state} className="bh-motion-popover bh-motion-popover-down absolute right-0 top-full z-50 mt-1.5 w-36 overflow-hidden rounded-card border border-hairline bg-surface p-1 shadow-ui-2">
             {languages.map(l => (
               <button
                 key={l.code}
