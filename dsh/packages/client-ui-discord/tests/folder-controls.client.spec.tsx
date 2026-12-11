@@ -50,6 +50,77 @@ describe('folder tag', () => {
   })
 })
 
+const switchable: RoomFolders = {
+  ...bound, shared_with: [],
+  access: { level: 'ask', choice: 'ask', fence: 'half', members: [{ id: 'cc', name: 'Claude', mode: 'default', level: 'ask', source: 'channel', fence: 'half', switchable: true }] },
+}
+
+describe('access levels (#2841)', () => {
+  it('the tag shows the weakest fence below full access, and none at full access or without a folder', () => {
+    const { rerender } = render(<FolderTag folders={switchable} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).toBe('proj+2需批准' + zh.fenceTagHalf)
+    rerender(<FolderTag folders={bound} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).toBe('proj+2完全访问')
+    rerender(<FolderTag folders={{ ...switchable, folder_set: false }} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).not.toContain(zh.fenceTagHalf)
+  })
+
+  it('a member the bridge cannot switch is marked, keeps its own level, and a missing fence claims nothing', async () => {
+    const mixed = { ...switchable, access: { ...switchable.access!, members: [
+      switchable.access!.members[0]!,
+      { id: 'ds', name: 'Deep', mode: 'yolo', level: 'full' as const, source: 'config' as const, fence: 'off' as const, switchable: false },
+      { id: 'zz', name: 'Zed', mode: 'default', level: 'ask' as const, source: 'config' as const, switchable: true },
+    ] } }
+    await act(async () => { render(<FolderDialog roomId={3} folders={mixed} actions={{ ...actions(), setRoomAccess: vi.fn() }} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    expect(screen.getByRole('radio', { name: '需批准' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getAllByText(zh.accessFixed).length).toBe(1)
+    expect(screen.getAllByText(zh.fenceOff).length).toBe(1)
+    expect(screen.getAllByText(zh.fenceHalf).length).toBeGreaterThan(0)
+  })
+
+  it('with a channel pick, tag and dialog describe the pick, and members freer than it are named (#2841)', async () => {
+    const ds = { id: 'ds', name: 'Deep', mode: 'yolo', level: 'full' as const, source: 'default' as const, switchable: false }
+    const picked = { ...switchable, access: { level: 'full' as const, choice: 'ask' as const, fence: 'half' as const, members: [switchable.access!.members[0]!, ds] } }
+    render(<FolderTag folders={picked} t={t} onOpen={() => {}} />)
+    const tag = screen.getByRole('button')
+    expect(tag.textContent).toBe('proj+2需批准' + zh.fenceTagHalf + zh.accessExcept)
+    expect(tag.getAttribute('title')).toContain('Deep: 完全访问')
+    cleanup()
+    const a = { ...actions(), setRoomAccess: vi.fn() }
+    await act(async () => { render(<FolderDialog roomId={3} folders={picked} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    expect(screen.getByRole('radio', { name: '需批准' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getAllByText(zh.accessAskHint).length).toBe(1)
+    expect(screen.queryByText(zh.accessFullHint)).toBeNull()
+    expect(screen.getAllByText(zh.fenceHalf).length).toBeGreaterThan(0)
+  })
+
+  it('without a channel pick the tag keeps showing the freest member and no exception mark', () => {
+    const none = { ...switchable, access: { ...switchable.access!, level: 'full' as const, choice: null, fence: undefined } }
+    render(<FolderTag folders={none} t={t} onOpen={() => {}} />)
+    expect(screen.getByRole('button').textContent).toBe('proj+2完全访问')
+  })
+
+  it('the dialog switches the channel with a four-segment control and shows the fence', async () => {
+    const a = { ...actions(), setRoomAccess: vi.fn(async () => ({ ...switchable, access: { ...switchable.access!, level: 'edit' as const, choice: 'edit' as const } })) }
+    const onSaved = vi.fn()
+    await act(async () => { render(<FolderDialog roomId={3} folders={switchable} actions={a} t={t} onClose={() => {}} onSaved={onSaved} />) })
+    const group = screen.getByRole('radiogroup', { name: zh.accessGroupLabel })
+    expect([...group.querySelectorAll('[role="radio"]')].map(b => b.textContent)).toEqual(['只读', '需批准', '自动编辑', '完全访问'])
+    expect(screen.getByRole('radio', { name: '需批准' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getAllByText(zh.fenceHalf).length).toBeGreaterThan(0)
+    await act(async () => { fireEvent.click(screen.getByRole('radio', { name: '自动编辑' })) })
+    expect(a.setRoomAccess).toHaveBeenCalledWith(3, { level: 'edit' })
+    expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('an older service (no switchable members) shows the level without the control', async () => {
+    const a = { ...actions(), setRoomAccess: vi.fn() }
+    await act(async () => { render(<FolderDialog roomId={3} folders={bound} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
+    expect(screen.queryByRole('radiogroup')).toBeNull()
+    expect(screen.getByText(zh.accessFullHint)).toBeTruthy()
+  })
+})
+
 describe('folder dialog', () => {
   it('asks a new channel for its folder and saves a recent one at once', async () => {
     const a = actions(); const onClose = vi.fn()
@@ -91,13 +162,13 @@ describe('folder dialog', () => {
     expect(a.setRoomFolders).toHaveBeenCalledWith(7, { workspace_path: '/home/me/proj', extra_paths: [] })
   })
 
-  it('shows name and path of each folder, the access level, and that a folder is no fence', async () => {
+  it('shows name and path of each folder, the access level, and full access has no fence', async () => {
     const a = actions()
     await act(async () => { render(<FolderDialog roomId={3} folders={bound} actions={a} t={t} onClose={() => {}} onSaved={() => {}} />) })
     expect(screen.getByText('/work/proj')).toBeTruthy()
     expect(screen.getByText('docs')).toBeTruthy()
     expect(screen.getByText(zh.accessFullHint)).toBeTruthy()
-    expect(screen.getByText(zh.accessNoFence)).toBeTruthy()
+    expect(screen.getAllByText(zh.fenceOff).length).toBeGreaterThan(0)
     expect(screen.getByText('Claude')).toBeTruthy()
     expect(screen.getByText(t('folderShared', { rooms: '#design' }))).toBeTruthy()
   })

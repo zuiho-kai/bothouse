@@ -808,6 +808,9 @@ func (e *Engine) turnAutoApproves(state *interactiveState) bool {
 	if agent == nil {
 		agent = e.agent
 	}
+	if m := state.modelSettings.Mode; m != "" {
+		return isYoloModeStr(m) // the level the channel picked for this session
+	}
 	ma, ok := agent.(interface{ GetMode() string })
 	if !ok {
 		return false

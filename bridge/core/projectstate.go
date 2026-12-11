@@ -17,6 +17,7 @@ type projectStateData struct {
 	WorkspaceDirOverrides   map[string]string                `json:"workspace_dir_overrides,omitempty"`
 	WorkspaceModelOverrides map[string]string                `json:"workspace_model_overrides,omitempty"`
 	ChannelFolders          map[string]MessageFolder         `json:"channel_folders,omitempty"` // session key → its channel's folder (channel_folder.go)
+	ChannelAccess           map[string]string                `json:"channel_access,omitempty"`  // session key → the permission level its channel picked for this member (channel_access.go)
 }
 
 // ProjectStateStore persists lightweight runtime state for one project.

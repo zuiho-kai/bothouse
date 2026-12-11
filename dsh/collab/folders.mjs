@@ -44,24 +44,50 @@ function readProjects(bridgeConfig) {
   try { return bridgeProjects(readFileSync(bridgeConfig, 'utf8')); } catch { return []; }
 }
 
+/** Weakest first: how much a bound folder holds a member back (bridge scope.FenceLevel). */
+const FENCE_ORDER = ['off', 'remind', 'half', 'full'];
+export const ACCESS_FENCES = FENCE_ORDER;
+
 /**
  * How freely the channel's members may change files: each member's level and the channel's (its freest member's).
+ * #2841: the level is the member's pick for this channel ?? the channel-wide pick ?? its own (bridge config). When the
+ * bridge's access table is known, a pick shows the level and fence the bridge really applies for it.
  * @param {{ id: string, name: string, cli?: string, external?: boolean }[]} members - the channel's agent members.
  * @param {string} bridgeConfig - absolute path of the bridge config.toml.
- * @returns {{ level: string, members: { id: string, name: string, mode: string, level: string, source: 'config' | 'default' }[] }}
+ * @param {{ table?: Map<string, object>, choices?: { channel?: string, members: Map<string, string> } }} [opts]
+ *   table: parseAccessTable(); choices: store.accessChoices(room).
+ * @returns {{ level: string, choice: string | null, fence?: string, members: { id: string, name: string, mode: string, level: string,
+ *   source: 'member' | 'channel' | 'config' | 'default', fence?: string, switchable: boolean }[] }}
  */
-export function accessOf(members, bridgeConfig) {
+export function accessOf(members, bridgeConfig, { table, choices } = {}) {
   const projects = new Map(readProjects(bridgeConfig).map(p => [p.name, p]));
   const list = [];
   for (const m of members) {
     if (m.external) continue;
     const project = projects.get(m.id);
+    const entry = table?.get(m.id);
     const type = project?.type || (m.cli ? (AGENT_TYPES[m.cli] ?? m.cli) : 'dsh');
-    const mode = project?.mode || defaultMode(type);
-    list.push({ id: m.id, name: m.name, mode, level: modeLevel(mode), source: project?.mode ? 'config' : 'default' });
+    const switchable = entry?.levels !== undefined && entry.levels !== null && typeof entry.levels === 'object';
+    const own = project?.mode || defaultMode(type);
+    const ownSource = project?.mode ? 'config' : 'default';
+    const pick = choices?.members.get(m.id);
+    const picked = pick ?? choices?.channel;
+    const applied = switchable && picked ? entry.levels[picked] : undefined;
+    if (applied) {
+      list.push({ id: m.id, name: m.name, mode: String(applied.mode ?? ''), level: applied.level ?? modeLevel(applied.mode),
+        source: pick ? 'member' : 'channel', ...(applied.fence ? { fence: applied.fence } : {}), switchable });
+      continue;
+    }
+    const mode = entry?.own?.mode || own;
+    list.push({ id: m.id, name: m.name, mode, level: entry?.own?.level || modeLevel(mode), source: ownSource,
+      ...(entry?.own?.fence ? { fence: entry.own.fence } : {}), switchable });
   }
   const level = LEVEL_ORDER.find(l => list.some(m => m.level === l)) ?? 'unknown';
-  return { level, members: list };
+  // The channel-wide pick shows as chosen only while no member was set apart from it.
+  const apart = choices && [...choices.members.entries()].some(([id, l]) => l !== choices.channel && list.some(m => m.id === id));
+  const choice = choices?.channel && !apart ? choices.channel : null;
+  const fences = list.filter(m => m.level !== 'full' && m.fence).map(m => FENCE_ORDER.indexOf(m.fence)).filter(i => i >= 0);
+  return { level, choice, ...(fences.length ? { fence: FENCE_ORDER[Math.min(...fences)] } : {}), members: list };
 }
 
 /** Real path when it resolves, else the resolved path; lower case where the file system ignores case. */

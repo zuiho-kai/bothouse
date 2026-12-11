@@ -593,7 +593,10 @@ func (a *Agent) startSession(ctx context.Context, sessionID string, forceExec bo
 // and extra environment for an isolated voice conversation (voiceEnv).
 func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExec bool, settings *core.SessionSettings, voiceEnv []string) (core.AgentSession, error) {
 	a.mu.Lock()
-	mode := a.mode
+	mode := core.SessionMode(ctx, a.mode) // the channel's level for this member, when it picked one
+	if settings != nil && settings.Mode != "" {
+		mode = settings.Mode
+	}
 	model := a.model
 	reasoningEffort := a.reasoningEffort
 	backend := a.backend

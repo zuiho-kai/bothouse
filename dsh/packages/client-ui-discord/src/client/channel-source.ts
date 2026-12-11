@@ -205,6 +205,8 @@ export interface ModelRoute {
 export type DispatchMode = 'solo' | 'team' | 'mixed'
 
 export interface ChannelRoom {
+  /** #2841: counts room-settings events that carried the access view, so a page reads the channel's folders again. */
+  readonly access_rev?: number
   readonly lead_id?: string | null
   readonly effective_lead_id?: string | null
   readonly workspace_path?: string
@@ -232,6 +234,21 @@ export interface ChannelRoom {
 
 /** #2751: how freely a channel's members change files — the freest member decides. */
 export type AccessLevel = 'full' | 'edit' | 'ask' | 'readonly' | 'unknown'
+/** #2841: the four levels a channel or member can be switched to. */
+export type AccessChoice = 'readonly' | 'ask' | 'edit' | 'full'
+/** #2841: how firmly a bound folder holds a member back from writing outside it, weakest first. */
+export type AccessFence = 'off' | 'remind' | 'half' | 'full'
+
+/** #2841: one member's level in the channel: `source` says where it comes from; `switchable` is false for members the bridge cannot switch per channel. */
+export interface MemberAccess {
+  readonly id: string
+  readonly name: string
+  readonly mode: string
+  readonly level: AccessLevel
+  readonly source: 'member' | 'channel' | 'config' | 'default'
+  readonly fence?: AccessFence
+  readonly switchable?: boolean
+}
 
 /** #2751: a channel's folders as the settings endpoint answers them. */
 export interface RoomFolders {
@@ -241,7 +258,14 @@ export interface RoomFolders {
   /** Other channels that use the main folder too. */
   readonly shared_with: readonly string[]
   /** Absent from services that cannot read the bridge config. */
-  readonly access?: { readonly level: AccessLevel; readonly members: readonly { readonly id: string; readonly name: string; readonly mode: string; readonly level: AccessLevel; readonly source: 'config' | 'default' }[] }
+  readonly access?: {
+    readonly level: AccessLevel
+    /** The channel-wide level; null when none was set or a member was set apart from it. Absent from older services. */
+    readonly choice?: AccessChoice | null
+    /** The weakest fence among members below full access; absent when none is known. */
+    readonly fence?: AccessFence
+    readonly members: readonly MemberAccess[]
+  }
 }
 
 /** #2751: an older service answers no folder fields; read those as "no folder chosen". */
@@ -542,6 +566,8 @@ export interface ChannelActions {
   roomFolders?(roomId: number): Promise<RoomFolders>
   /** #2751: change the main folder (null = none, which drops the extras too) and/or the extra folders. */
   setRoomFolders?(roomId: number, change: { readonly workspace_path?: string | null; readonly extra_paths?: readonly string[] }): Promise<RoomFolders>
+  /** #2841: switch the whole channel to a level, or one member (`level: null` = follow the channel again). */
+  setRoomAccess?(roomId: number, change: { readonly level: AccessChoice | null; readonly member?: string }): Promise<RoomFolders>
   /** #2751: this computer's own folder dialog; rejects with code `not-local` from a phone. */
   pickFolder?(): Promise<{ readonly path?: string; readonly cancelled?: boolean }>
   /** #2751: folders inside `path` (default: the home folder). */
@@ -584,7 +610,8 @@ export interface ChannelActions {
 }
 
 /** Decisions a permission prompt accepts (dsh/collab/cloudweb.mjs PERM_DECISIONS). */
-export type PermissionDecision = 'allow' | 'deny' | 'allow_all'
+/** #2841: `allow_channel` also switches the channel to full access. */
+export type PermissionDecision = 'allow' | 'deny' | 'allow_all' | 'allow_channel'
 
 /** Narrow EventSource surface used here, so tests can pass a fake. */
 export type EventStreamLike = Pick<EventSource, 'close'> & {
@@ -612,7 +639,7 @@ type ServiceEvent =
   | { readonly type: 'thinking'; readonly room_id: number; readonly members: readonly string[] }
   | { readonly type: 'queue'; readonly room_id: number; readonly queued: Readonly<Record<string, readonly number[]>> }
   | { readonly type: 'rooms'; readonly rooms: readonly ChannelRoom[] }
-  | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number; readonly extra_paths?: readonly string[]; readonly folder_set?: boolean }
+  | { readonly type: 'room-settings'; readonly room_id: number; readonly lead_id: string | null; readonly effective_lead_id: string | null; readonly workspace_path: string; readonly max_relay?: number; readonly extra_paths?: readonly string[]; readonly folder_set?: boolean; readonly access?: unknown }
   | { readonly type: 'task'; readonly task: ChannelTask; readonly chat_id: number }
   /** #2404: the bridge's task board changed in chat channel room_id (dsh/collab/cloudweb.mjs boardChanged). */
   | { readonly type: 'board'; readonly room_id: number }
@@ -1006,7 +1033,7 @@ export function createChannelSource(transport: ChannelTransport): {
       case 'thinking': return { ...current, thinking: { ...current.thinking, [String(event.room_id)]: event.members } }
       case 'queue': return { ...current, queued: { ...current.queued, [String(event.room_id)]: event.queued } }
       case 'rooms': return { ...current, rooms: event.rooms.map(r => ({ ...current.rooms.find(old => old.id === r.id), ...r })) }
-      case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay, extra_paths: event.extra_paths ?? r.extra_paths, folder_set: event.folder_set ?? r.folder_set } : r) }
+      case 'room-settings': return { ...current, rooms: current.rooms.map(r => r.id === event.room_id || r.parent_id === event.room_id ? { ...r, lead_id: event.lead_id, effective_lead_id: event.effective_lead_id, workspace_path: event.workspace_path, max_relay: event.max_relay ?? r.max_relay, extra_paths: event.extra_paths ?? r.extra_paths, folder_set: event.folder_set ?? r.folder_set, ...(event.access !== undefined ? { access_rev: (r.access_rev ?? 0) + 1 } : {}) } : r) }
       case 'lead': return { ...current, leadId: event.lead_id, effectiveLeadId: event.effective_lead_id ?? event.lead_id }
       case 'accounts': return { ...current, accountsTick: (current.accountsTick ?? 0) + 1 }
       case 'joins': return { ...current, joins: event.joins ?? [] }
@@ -1480,6 +1507,12 @@ export function createChannelSource(transport: ChannelTransport): {
     },
     async setRoomFolders(roomId, change) {
       const result = await request<RoomFolders & { lead_id: string | null; effective_lead_id: string | null; max_relay?: number }>(`collab/api/rooms/${roomId}/settings`, json('PATCH', change))
+      const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
+      if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
+      return foldersOf(result)
+    },
+    async setRoomAccess(roomId, change) {
+      const result = await request<RoomFolders & { lead_id: string | null; effective_lead_id: string | null; max_relay?: number }>(`collab/api/rooms/${roomId}/access`, json('PUT', change))
       const chat = snapshot.rooms.find(r => r.id === roomId)?.parent_id ?? roomId
       if (lifetime !== undefined) onEvent({ type: 'room-settings', room_id: chat, ...result })
       return foldersOf(result)

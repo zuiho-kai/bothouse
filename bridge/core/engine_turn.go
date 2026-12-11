@@ -718,6 +718,9 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		settings.Model = m // a review side turn on its tier model (TimerJob.Model)
 		settings.Provider = ""
 	}
+	if agentOverride != nil {
+		settings.Mode = channelAccessMode(e, agentOverride, ccKey)
+	}
 	if settings.Provider != "" {
 		slog.Info("workspace exec: session starts on workspace provider", "session", ccKey, "provider", settings.Provider, "model", settings.Model)
 	}
@@ -954,7 +957,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
 	}
 	adoptPendingMessages(recycledState, placeholder, false)
 	adoptPendingMessages(e.interactiveStates[sessionKey], placeholder, true)
@@ -1121,7 +1124,7 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 		replyCtx:         replyCtx,
 		agent:            agent,
 		eventsNeedResync: true,
-		approveAll:       isYoloMode(agent),
+		approveAll:       startApproveAll(agent, settings),
 	}
 	adoptPendingMessages(placeholder, newState, true)
 	e.interactiveStates[sessionKey] = newState

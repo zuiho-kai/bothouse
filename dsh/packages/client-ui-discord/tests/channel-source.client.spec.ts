@@ -35,6 +35,23 @@ function deferred<T>() {
 const state = { rooms: [{ id: 1, name: 'general' }, { id: 2, name: 'other' }], members: [], thinking: {} }
 
 describe('channel source', () => {
+  it('a room-settings event that carries the access view bumps access_rev so the page reads the channel again (#2841)', async () => {
+    const { transport, streams } = fakeTransport((url) => {
+      if (url === '/collab/api/state') return json(200, { ...state, rooms: [{ id: 1, name: 'one', workspace_path: '/a' }, { id: 2, name: 'two', workspace_path: '/b' }] })
+      return json(200, { messages: [] })
+    })
+    const { source } = createChannelSource(transport)
+    const unsubscribe = source.subscribe(() => {})
+    await vi.waitFor(() => expect(source.getSnapshot().roomId).toBe(1))
+    const event = (access?: unknown) => ({ data: JSON.stringify({ type: 'room-settings', room_id: 1, lead_id: null, effective_lead_id: null, workspace_path: '/a', ...(access ? { access } : {}) }) }) as MessageEvent
+    streams[0].onmessage?.(event({ level: 'full', members: [] }))
+    expect(source.getSnapshot().rooms[0].access_rev).toBe(1)
+    expect(source.getSnapshot().rooms[1].access_rev).toBeUndefined()
+    streams[0].onmessage?.(event())
+    expect(source.getSnapshot().rooms[0].access_rev).toBe(1)
+    unsubscribe()
+  })
+
   it('updates settings only in the addressed channel and its workspaces, then explicitly renews', async () => {
     const { transport, streams, calls } = fakeTransport((url, init) => {
       if (url === '/collab/api/state') return json(200, { ...state, rooms: [

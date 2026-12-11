@@ -285,7 +285,7 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 	allArgs := append(append([]string{}, a.cliExtraArgs...), a.args...)
 	workDir := a.workDir
 	authMethod := a.authMethod
-	pendingMode := a.mode
+	pendingMode := core.SessionMode(ctx, a.mode) // the channel's level for this member, when it picked one
 	model := a.model
 	effort := a.effort
 	extra := append([]string(nil), a.extraEnv...)

@@ -190,3 +190,16 @@ func TestLevelFenceHookSwitchedOff(t *testing.T) {
 		t.Fatalf("dsh with the hook off = %s", got)
 	}
 }
+
+func TestAccessFenceLevelInjected(t *testing.T) {
+	dir := t.TempDir()
+	if core.AccessFenceLevel == nil {
+		t.Fatal("scope must inject core.AccessFenceLevel")
+	}
+	if got := core.AccessFenceLevel("claudecode", dir, "bypassPermissions"); got != "off" {
+		t.Errorf("full access fence = %q, want off", got)
+	}
+	if got, want := core.AccessFenceLevel("claudecode", dir, "default"), Level("claudecode", Scope{WorkDir: dir, RoleDir: dir, Mode: "default"}).String(); got != want || got == "off" {
+		t.Errorf("ask fence = %q, want %q (not off)", got, want)
+	}
+}

@@ -11,6 +11,7 @@ export const MAX_TEXT = 128 * 1024;
 export const MAX_NAME = 64;
 // Per chat channel dispatch mode (user 2026-10-24 01:25: 单模型多进程 / 完全团队 / 混合,
 // 「默认混合模型」); the same names as the bridge's dispatch_mode config.
+export const ACCESS_LEVELS = ['full', 'edit', 'ask', 'readonly'];
 export const DISPATCH_MODES = ['solo', 'team', 'mixed'];
 export const DEFAULT_DISPATCH_MODE = 'mixed';
 // #445: a chat channel may set its own relay cap; the Issue's acceptance fixes the range
@@ -215,6 +216,12 @@ export class Store {
       if (!settingColumns.some(c => c.name === 'extra_paths')) this.db.exec('ALTER TABLE room_settings ADD COLUMN extra_paths TEXT');
       // #445: NULL means the channel never set a cap, so the instance default applies.
       if (!settingColumns.some(c => c.name === 'max_relay')) this.db.exec('ALTER TABLE room_settings ADD COLUMN max_relay INTEGER');
+      // #2841: per-channel permission level; member_id '' is the channel-wide level, else one member's own.
+      this.db.exec(`CREATE TABLE IF NOT EXISTS room_access (
+        room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL DEFAULT '',
+        level TEXT NOT NULL CHECK (level IN (${ACCESS_LEVELS.map(l => `'${l}'`).join(', ')})),
+        PRIMARY KEY (room_id, member_id))`);
       this.db.exec('DROP TABLE IF EXISTS collab_settings');
       if (version < SCHEMA_VERSION) this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     });
@@ -642,6 +649,34 @@ export class Store {
     roomId = this.settingsRoom(roomId);
     this.ensureRoomSettings(roomId);
     this.db.prepare('UPDATE room_settings SET extra_paths = ? WHERE room_id = ?').run(paths.length ? JSON.stringify(paths) : null, roomId);
+  }
+  /** #2841: the channel-wide level and each member's own pick for a room (a workspace uses its chat channel's). */
+  accessChoices(roomId) {
+    const rows = this.db.prepare('SELECT member_id, level FROM room_access WHERE room_id = ?').all(this.settingsRoom(roomId));
+    const members = new Map();
+    let channel;
+    for (const r of rows) { if (r.member_id === '') channel = r.level; else members.set(r.member_id, r.level); }
+    return { channel, members };
+  }
+  /** #2841: the level chosen for one member in a room: its own pick, else the channel-wide one, else undefined. */
+  accessChoice(roomId, memberId) {
+    const { channel, members } = this.accessChoices(roomId);
+    return members.get(memberId) ?? channel;
+  }
+  /** #2841: set the channel-wide level for every member: clears the members' own picks. level null clears all. */
+  setChannelAccess(roomId, level) {
+    roomId = this.settingsRoom(roomId);
+    this.transaction(() => {
+      this.db.prepare('DELETE FROM room_access WHERE room_id = ?').run(roomId);
+      if (level != null) this.db.prepare("INSERT INTO room_access (room_id, member_id, level) VALUES (?, '', ?)").run(roomId, level);
+    });
+  }
+  /** #2841: set one member's level in a room; null removes the pick. */
+  setMemberAccess(roomId, memberId, level) {
+    roomId = this.settingsRoom(roomId);
+    if (level == null) this.db.prepare('DELETE FROM room_access WHERE room_id = ? AND member_id = ?').run(roomId, memberId);
+    else this.db.prepare(`INSERT INTO room_access (room_id, member_id, level) VALUES (?, ?, ?)
+      ON CONFLICT(room_id, member_id) DO UPDATE SET level = excluded.level`).run(roomId, memberId, level);
   }
   /** #2751: what a room's folders look like to the page: the effective main folder, the extras, and whether the owner chose one. */
   folderView(roomId, fallback) {

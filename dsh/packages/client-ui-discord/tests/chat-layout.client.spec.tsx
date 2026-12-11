@@ -121,6 +121,17 @@ it('puts the buttons in one row: allow once solid, the rest outlined, deny last'
   expect(decidePermission).toHaveBeenCalledWith(1, 'allow_all')
 })
 
+it('offers "stop asking in this channel" between always-allow and deny, and sends allow_channel (#2841)', () => {
+  const decidePermission = vi.fn(async () => {})
+  const card = JSON.stringify({ kind: 'permission', state: 'pending', actions: ['allow', 'allow_all', 'allow_channel', 'deny'].map(decision => ({ decision, label: decision })) })
+  render(<ChannelsPage {...props({ ...base, messages: [msg(1, { text: PROMPT, card })] }, { decidePermission })} />)
+  const tray = screen.getByRole('region', { name: zh.permTray.replace('{count}', '1') })
+  const buttons = within(tray).getAllByRole('button').filter(b => b.closest(`.${css.permActions}`) !== null)
+  expect(buttons.map(b => b.textContent)).toEqual([zh.permAllowOnce, zh.permAllowSession, zh.permAllowChannel, expect.any(String)])
+  fireEvent.click(buttons[2]!)
+  expect(decidePermission).toHaveBeenCalledWith(1, 'allow_channel')
+})
+
 it('shows who is at work in the topbar avatar pill (including lead ★) without duplicate left/right busy lists (#2461)', () => {
   render(<ChannelsPage {...props({ ...base, thinking: { 2: ['ds'] } })} />)
   // Duplicate left-rail leadCard and right-drawer activityNow are removed by subtraction.
