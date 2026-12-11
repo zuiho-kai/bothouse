@@ -132,6 +132,28 @@ describe('DSH member management', () => {
     await clickText('common.save');
     expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'new', cli: null, model: { provider: 'relay', model: 'native' } }));
   });
+  it('edits the chat persona from the role details and links to chat for read-only members', async () => {
+    const managed = { ...member('managed'), persona: 'Chat persona' };
+    mocks.members.mockResolvedValue({ members: [managed, member('external', 'external')] });
+    mocks.update.mockResolvedValue({ member: { ...managed, persona: 'Updated persona' } });
+    await render(<RoleList />);
+    await openSettings();
+    await clickText('projects.tabs.persona');
+    const editor = container.querySelector<HTMLTextAreaElement>('[data-testid="persona-editor"]')!;
+    expect(editor.value).toBe('Chat persona');
+    await change(editor, 'Updated persona');
+    await clickText('common.save');
+    expect(mocks.update).toHaveBeenCalledWith('managed', { persona: 'Updated persona' });
+    await clickText('projects.tabs.settings');
+    await clickText('dshManage.edit');
+    expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="dshManage.persona"]')?.value).toBe('Updated persona');
+    await clickText('common.cancel', document.querySelector('[role="dialog"]')!);
+    await act(async () => container.querySelector<HTMLAnchorElement>('a[aria-label="common.back"]')!.click());
+    await openSettings(container.querySelectorAll('article')[1]);
+    await clickText('projects.tabs.persona');
+    expect(container.querySelector('textarea')).toBeNull();
+    expect(container.querySelector('a[href="/desktop?page=channels"]')).not.toBeNull();
+  });
   it('probes Codex after model changes and persists model and effort separately from native routes', async () => {
     mocks.options.mockImplementation(async (input: { model?: string }) => options(input.model === 'm2' ? 'low' : 'high'));
     await render(<DSHAdd lang="en" onBack={() => {}} />);

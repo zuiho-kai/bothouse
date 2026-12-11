@@ -103,7 +103,7 @@ const isQRPlatform = (type: string) => type === 'feishu' || type === 'lark' || t
 
 type Tab = 'overview' | 'persona' | 'providers' | 'heartbeat' | 'social' | 'settings';
 
-export default function ProjectDetail({ backTo = '/projects' }: { backTo?: string } = {}) {
+export default function ProjectDetail({ backTo = '/projects', preferDSHPersona = false }: { backTo?: string; preferDSHPersona?: boolean } = {}) {
   const { t } = useTranslation();
   const { name } = useParams<{ name: string }>();
   const [tab, setTab] = useState<Tab>('overview');
@@ -330,7 +330,7 @@ export default function ProjectDetail({ backTo = '/projects' }: { backTo?: strin
   return (
     <RoleDetailLayout backTo={backTo} title={roleLabel(headerName, selectedAgentType || project?.agent_type || '')} tabs={tabs} tab={tab} onTab={setTab}>
       {/* Tab content */}
-      {tab === 'persona' && name && <PersonaPanel key={name} project={name} />}
+      {tab === 'persona' && name && <PersonaPanel key={name} project={name} preferDSH={preferDSHPersona || project?.agent_type === 'dsh'} />}
       {tab === 'social' && name && <SocialPanel project={name} />}
       {tab === 'overview' && project && (
         <div className="space-y-4">

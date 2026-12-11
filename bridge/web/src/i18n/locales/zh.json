@@ -163,6 +163,8 @@
     "openDeveloperPortal": "打开 Discord 开发者后台",
     "all": "全部",
     "addMember": "添加成员",
+    "settings": "角色设置",
+    "openChatPersona": "打开对话查看成员人设",
     "addDSHHint": "只在 DSH 聊天页里用的成员",
     "addNewRoleHint": "选一个平台，接一个新角色进来"
   },

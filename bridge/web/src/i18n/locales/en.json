@@ -163,6 +163,8 @@
     "openDeveloperPortal": "Open the Discord Developer Portal",
     "all": "All",
     "addMember": "Add member",
+    "settings": "Role settings",
+    "openChatPersona": "Open chat to view the member persona",
     "addDSHHint": "Lives only in the DSH chat page",
     "addNewRoleHint": "Pick a platform and connect a new role"
   },

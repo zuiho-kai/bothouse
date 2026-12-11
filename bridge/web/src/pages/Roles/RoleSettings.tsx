@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Layers, Settings } from 'lucide-react';
+import { Layers, Settings, UserRound } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { deleteDSHMember, listDSHMembers, type DSHManagedMember } from '@/api/dsh';
@@ -8,8 +8,9 @@ import { DSHMemberEditor } from '@/components/dsh/DSHMemberEditor';
 import { Button, Card, Modal } from '@/components/ui';
 import ProjectDetail from '@/pages/Projects/ProjectDetail';
 import { RoleDetailLayout } from '@/pages/Projects/RoleDetailLayout';
+import { DSHPersonaPanel } from '@/pages/Projects/DSHPersonaPanel';
 
-const tabs = [{ key: 'overview', icon: Layers }, { key: 'settings', icon: Settings }] as const;
+const tabs = [{ key: 'overview', icon: Layers }, { key: 'persona', icon: UserRound }, { key: 'settings', icon: Settings }] as const;
 type Tab = (typeof tabs)[number]['key'];
 
 function DSHRoleSettings({ id, backTo }: { id: string; backTo: string }) {
@@ -51,6 +52,7 @@ function DSHRoleSettings({ id, backTo }: { id: string; backTo: string }) {
       {(member.model || member.cliConfig?.model) && <p>{t('dshManage.model')}{' · '}{member.model?.model ?? member.cliConfig?.model}</p>}
       {member.apply.status !== 'not_configured' && <p>{t(`dshManage.apply_${member.apply.status}`)}</p>}
     </Card>}
+    {member && tab === 'persona' && <DSHPersonaPanel key={member.id} member={member} onSaved={setMember} />}
     {member && tab === 'settings' && <Card className="flex flex-wrap gap-2">
       {!member.can_edit && !member.can_delete && <p className="text-sm text-ink-mute">{t('dshManage.readOnly')}</p>}
       {member.can_edit && <Button variant="secondary" onClick={() => setEditing(true)}>{t('dshManage.edit')}</Button>}
@@ -74,5 +76,5 @@ export default function RoleSettings() {
   const backTo = query.get('embed') === 'desktop' ? '/roles?embed=desktop' : '/roles';
   return source === 'dsh'
     ? <DSHRoleSettings key={name} id={name} backTo={backTo} />
-    : <ProjectDetail key={name} backTo={backTo} />;
+    : <ProjectDetail key={name} backTo={backTo} preferDSHPersona />;
 }
