@@ -845,7 +845,9 @@ type ProjectConfig struct {
 	// Source: #797. Nonpositive values follow the existing one-hour stuck threshold.
 	TeamReviewAfterSeconds int `toml:"team_review_after_seconds,omitempty"`
 	// TeamWorkspaces lets the primary role create and hand off to workspaces on supported channels,
-	// including cloud_web gateways that advertise team_workspace. Enabled by default.
+	// including cloud_web gateways that advertise team_workspace. The first `bothouse workspace new`
+	// creates 「工作区1」 (core/team_workspace.go). Default on for the lead (user 2026-10-24 00:50
+	// 「默认给我们频道建立工作区1」). Set team_workspaces = false to opt out. Ignored on non-lead projects.
 	TeamWorkspaces *bool `toml:"team_workspaces,omitempty"`
 	// MemberWorkspaces (#1355): every real person who joins gets a personal directory and may authorize
 	// GitHub with their own device code; gh / git run through `bothouse member` with the credentials of

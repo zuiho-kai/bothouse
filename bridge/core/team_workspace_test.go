@@ -657,6 +657,10 @@ func TestNewTeamWorkspaceRecognizesCloudWebChannelFolder(t *testing.T) {
 	if got, ok := e.WorkspaceParent("cloud_web:" + workspace.ID); !ok || got != parent {
 		t.Fatalf("workspace parent = %q, %t, want %q, true", got, ok, parent)
 	}
+	folder.sessions.GetOrCreateActive("cloud_web:" + workspace.ID + ":owner")
+	if chats := e.teamLeadChats(); len(chats) != 1 || chats[0] != parent {
+		t.Fatalf("lead chats = %v, want [%s]", chats, parent)
+	}
 }
 
 // Team mode E: the platform of a chat comes from its session key; each platform's chats get

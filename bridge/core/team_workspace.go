@@ -970,41 +970,30 @@ func (e *Engine) teamWorkspacePlatform(chat string) (TeamWorkspaceChannels, bool
 	return p, ok
 }
 
-// teamLeadChats lists the distinct chats ("<platform>:<id>") of the lead's sessions on
-// platforms that can have workspaces.
+// teamLeadChats lists the distinct parent chats of the lead's loaded sessions on platforms
+// that support team workspaces. Channel folders hold their sessions in the workspace pool.
 func (e *Engine) teamLeadChats() []string {
-	if e.sessions == nil {
-		return nil
-	}
 	seen := map[string]bool{}
 	var out []string
-	for _, k := range e.sessions.UserKeys() {
-		c := chatOf(k)
-		if seen[c] {
-			continue
-		}
-		if _, ok := e.teamWorkspacePlatform(c); ok {
-			seen[c] = true
-			out = append(out, c)
+	for _, manager := range e.allSessionManagers() {
+		for _, key := range manager.UserKeys() {
+			chat := chatOf(key)
+			if seen[chat] {
+				continue
+			}
+			seen[chat] = true
+			if _, ok := e.teamWorkspacePlatform(chat); ok && !e.isTeamWorkspaceChat(chat) {
+				out = append(out, chat)
+			}
 		}
 	}
 	return out
 }
 
-// isTeamLeadChat: the lead has a session in chat or chat already has recorded workspaces.
+// isTeamLeadChat also recognizes a parent with recorded workspaces after its channel folder
+// has been reaped. A new parent must have a loaded lead session.
 func (e *Engine) isTeamLeadChat(chat string) bool {
-	if len(e.TeamWorkspacesOf(chat)) > 0 {
-		return true
-	}
-	// The lead may have answered in a channel folder without creating a default session.
-	for _, manager := range e.allSessionManagers() {
-		for _, key := range manager.UserKeys() {
-			if chatOf(key) == chat {
-				return true
-			}
-		}
-	}
-	return false
+	return len(e.TeamWorkspacesOf(chat)) > 0 || slices.Contains(e.teamLeadChats(), chat)
 }
 
 var teamWorkspaceOpMu sync.Mutex
