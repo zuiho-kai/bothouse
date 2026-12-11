@@ -746,6 +746,7 @@
   }
   .err:empty { display: none; }
   .ok { color: var(--ok); font-weight: 600; }
+  .err .hint { color: var(--ink-3); font-weight: 400; }
 
   /* Peripherals Section (Merged from Panel /devices) */
   .periph-sec-bar {
@@ -923,7 +924,7 @@
               <h2 class="bc-title">让手机或别的电脑连我</h2>
               <p class="bc-sub">手机连同一个 Wi-Fi 扫左边的码；另一台电脑输入右边的 6 位码</p>
             </div>
-            <span class="pill-tag pill-amber">端到端加密直传</span>
+            <span class="pill-tag pill-amber" title="同一个 Wi-Fi：WebRTC 数据通道端到端加密（DTLS）；走 Tailscale：Tailscale 加密">加密连接</span>
           </div>
 
           <div class="qr-split" id="hostIdle">
@@ -1243,6 +1244,14 @@ function lasts(x) {
   if (x.mode !== 'temp') return '已记住';
   return x.expires_at ? `临时 · ${clock(x.expires_at)} 自动断开` : '临时 · 手动断开前有效';
 }
+// #2902: say how this device talks to us, truthfully — only the WebRTC channel is end-to-end here.
+function route(x) {
+  if (x.legacy) return '旧版明文配对，需重新输码';
+  if (x.via === 'rtc') return '同一个 Wi-Fi · 端到端加密';
+  if (x.via === 'tailnet') return 'Tailscale 加密';
+  return '';
+}
+function metaOf(x, ...rest) { return [route(x), ...rest].filter(Boolean).join(' · '); }
 function ago(ms) {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   if (s < 60) return '刚刚';
@@ -1365,7 +1374,7 @@ function renderDevices(devices) {
       el('span', { class: 'dot-live', 'aria-hidden': 'true' }),
       el('div', { class: 'grow' },
         el('span', { class: 'name' }, d.guest ? `${d.name}（朋友）` : d.name),
-        el('span', { class: 'meta' }, `${lasts(d)} · 最近活动 ${ago(d.last_seen)}`),
+        el('span', { class: 'meta' }, metaOf(d, lasts(d), `最近活动 ${ago(d.last_seen)}`)),
       ),
       el('button', { class: 'danger', onclick: async () => {
         if (!confirm(d.guest ? `确定移除朋友「${d.name}」？再次加入需要重新发送邀请链接。` : `确定移除「${d.name}」？该设备需要重新配对才能再次连接。`)) return;
@@ -1431,18 +1440,20 @@ function peerTag(p) {
   if (p.dsh) return el('span', { class: 'pill-tag pill-ok' }, '在线');
   return el('span', { class: 'pill-tag pill-muted' }, '已发现');
 }
+const GUIDE_TEXT = $('tailscaleGuideText').textContent;
 async function loadPeers() {
   $('peersNote').textContent = '扫描中…';
   $('ctlErr').textContent = '';
   try {
-    const { peers } = await api('api/remote/peers');
+    const { peers, lan_hint } = await api('api/remote/peers');
+    // #2902: on a Mac an unanswered or refused 「本地网络」 permission hides every computer on the Wi-Fi.
+    $('tailscaleGuideText').textContent = GUIDE_TEXT + (lan_hint ? lan_hint.replace(/^。/, '') + '。' : '');
     discoveredPeers = peers || [];
     const ul = $('peers');
     ul.replaceChildren();
     $('tailscaleGuide').hidden = peers.length > 0;
     for (const p of peers) {
       const li = el('li', { class: 'peer' + (p.online ? '' : ' off') + (selected && selected.ip === p.ip ? ' sel' : '') },
-        el('span', { class: 'pill-tag pill-muted' }, '已发现'),
         el('div', { class: 'grow' },
           el('span', { class: 'name' }, p.dsh_name || p.name),
           el('span', { class: 'meta' }, `${p.ip}${p.os ? ' · ' + p.os : ''}${p.via === 'lan' ? ' · 同一个 Wi-Fi' : ''}`),
@@ -1569,7 +1580,7 @@ async function loadLinks() {
     for (const l of links) {
       ul.append(el('li', null,
         deviceIcon({}),
-        el('div', { class: 'grow' }, el('span', { class: 'name' }, l.name), el('span', { class: 'meta' }, lasts(l))),
+        el('div', { class: 'grow' }, el('span', { class: 'name' }, l.name), el('span', { class: 'meta' }, metaOf(l, l.via === 'rtc' ? l.host : '', lasts(l)))),
         el('button', { class: 'btn-xs primary', onclick: () => open(l, '') }, '打开'),
         el('button', { class: 'btn-xs', onclick: async () => {
           if (!confirm(`确定断开「${l.name}」？再次连接需要重新输入配对码。`)) return;
@@ -1802,7 +1813,12 @@ $('back').onclick = () => { $('viewer').classList.remove('on'); $('frame').src =
   try {
     const s = await api('api/pair/code');
     if (s.waiting && !IS_EMBED) {
-      $('hostErr').textContent = '刚才生成的配对码仍在等待连接；如需查看新数字，请点击「开启手机扫码与配对码」。';
+      // #2902: a plain hint, not red, and gone as soon as that code is used, expires or is cancelled.
+      $('hostErr').replaceChildren(el('span', { class: 'hint' }, '刚才生成的配对码还在等待连接；要看数字，点「开启手机扫码与配对码」。'));
+      const left = setInterval(async () => {
+        if (currentCode) return clearInterval(left);
+        try { if (!(await api('api/pair/code')).waiting) { clearInterval(left); $('hostErr').textContent = ''; loadDevices(); } } catch { /* keep */ }
+      }, 2000); // 来源：沿用 showCode 里 codePoll 的 2 秒
     } else if (IS_EMBED && typeof window !== 'undefined') {
       newCode(true);
     }
