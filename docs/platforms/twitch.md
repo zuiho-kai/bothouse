@@ -1,6 +1,61 @@
-# Twitch EventSub credentials
+# Connect Twitch chat to a desktop pet
 
-Use a Twitch application Client ID and a user access token with the `user:read:chat` scope. Set `user_id` to the token owner's numeric Twitch account ID and `broadcaster_id` to the channel owner's numeric Twitch account ID. Twitch's token validation endpoint returns the token owner's ID, Client ID, and scopes. [Get a Twitch user access token](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/) · [Validate a token](https://dev.twitch.tv/docs/authentication/validate-tokens/)
+BotHouse reads chat, Bits cheers, and subscription gifts from one Twitch channel. It queues messages from allowed viewers for the selected role and sends the role’s replies to its bound desktop pet. Twitch chat can run while the broadcast is offline.
+
+## Connect from the management panel
+
+1. Open the [Twitch Developer Console](https://dev.twitch.tv/console/apps) and register an app. Add this exact OAuth redirect URL.
+
+   ~~~text
+   http://localhost:17563/twitch/callback
+   ~~~
+
+2. In BotHouse, open **Connected apps → Twitch → Add**. Choose an existing role and enter the app’s Client ID. On the same computer as the bridge, click **Sign in with Twitch**, then **Authorize on Twitch**. Sign in as the account that should read chat and allow the `user:read:chat` permission.
+3. Enter a channel login or URL. Leave it empty to keep a saved channel or use the signed-in account’s channel for a new connection. Choose who can prompt the role. New connections default to the broadcaster. Choose trusted viewers by Twitch login or numeric user ID, or explicitly allow everyone in that channel.
+4. Click **Test connection** and review the account and channel. The test opens temporary EventSub subscriptions and sends no chat message. Save and restart when prompted.
+
+For a Confidential app, collect the Client Secret in the local secret prompt before signing in. Enter the stored name under **Confidential app**. Config stores the name as a reference and the bridge resolves it locally. A Public app can leave that field blank.
+
+~~~powershell
+bothouse secret ask --name twitch_app_secret --desc "Twitch Confidential app client secret"
+~~~
+
+To finish, bind a desktop pet to the role in **Plugins**. Look for `platform ready` with `platform=twitch` in the bridge log. A message from an allowed account should produce a pet reply in the role’s `twitch:<broadcaster_id>` session. See the [shared room guide](livestream.md) for queue settings and pet binding.
+
+## Command-line setup
+
+An existing role is required. For a new connection from the terminal, store a Twitch **user** access token with `user:read:chat` using the local secret prompt. Supply the name with `--access-token-name`. You can also supply the token through `TWITCH_ACCESS_TOKEN` in both the CLI and service environments.
+
+~~~powershell
+bothouse secret ask --name twitch_access --desc "Twitch user access token with user:read:chat"
+
+bothouse module add twitch --project my-role --client-id myclientid --channel mychannel --allow-from 'mychannel,cohost' --access-token-name twitch_access --dry-run
+~~~
+
+Check `ok` and `twitch.code`. Run the same command without `--dry-run` to save, then restart. Set `--allow-from broadcaster` to allow only the broadcaster or `--allow-from all` to allow everyone. Omitting it keeps the audience for an existing channel.
+
+The equivalent request to `bothouse setup apply --json <file> --dry-run` is:
+
+~~~json
+{
+  "platform": "twitch",
+  "roles": [{ "reuse_project": "my-role" }],
+  "twitch": {
+    "client_id": "myclientid",
+    "access_token_name": "twitch_access",
+    "channel": "mychannel",
+    "allow_from": "mychannel,cohost"
+  }
+}
+~~~
+
+You can change numeric viewer IDs for an existing refresh-token connection without another sign-in. Omit the channel and the access-token name. A result of `settings_ready` means the settings passed local validation and the bridge will verify the authorization at startup. To test a new channel, resolve viewer logins, or replace the saved authorization, sign in from the panel.
+
+## Credentials and renewal
+
+Browser sign-in saves the rotating refresh token in the role’s Twitch options in `config.toml`. Each access token issued from it stays in memory. The adapter replaces a rotated refresh token in that file. Twitch refresh tokens from Public apps expire after 30 days. If renewal stops working, sign in again through **Connected apps → Twitch → Configure** and restart.
+
+An existing TOML connection can keep using `access_token` or `TWITCH_ACCESS_TOKEN`. For manual refresh setup, place the original refresh token on a single line in the writable Twitch options table, and keep the Client ID and the numeric Twitch account IDs. For a Confidential app, set `client_secret` to a local secret reference or provide `TWITCH_CLIENT_SECRET` to the service.
 
 ~~~toml
 [[projects.platforms]]
@@ -11,14 +66,8 @@ client_id = "your-twitch-client-id"
 broadcaster_id = "123456"
 user_id = "654321"
 refresh_token = "your-user-refresh-token"
-client_secret = "your-twitch-app-secret"
+client_secret = "${secret:twitch_app_secret}"
 allow_from = "654321,789012"
 ~~~
 
-For automatic renewal, obtain a Twitch user refresh token with `user:read:chat` from the same app and Twitch account as above. For example, the official Twitch CLI prints a refresh token when you run `twitch token -u -s user:read:chat`. Put that value on one line in `refresh_token`. For a Confidential app, set `client_secret` in the same options table. When that field is empty or omitted, Bothouse reads `TWITCH_CLIENT_SECRET` from its process environment. For a Public app, omit the secret. [Twitch CLI token command](https://dev.twitch.tv/docs/cli/token-command/#user-access-token) · [Twitch refresh rules](https://dev.twitch.tv/docs/authentication/refresh-tokens/)
-
-Setting `refresh_token` opts in to renewal. Bothouse exchanges it at startup and when Twitch rejects the current access token. The access token lives in memory. If Twitch rotates the refresh token, bothouse replaces that field in the same TOML file so the next start can use it. If Twitch rejects the refresh token, obtain a new one, update the field, and restart.
-
-For manual setup, omit `refresh_token` and set `access_token` locally or `TWITCH_ACCESS_TOKEN` in the bridge process environment.
-
-Use numeric Twitch account IDs in `allow_from`. See the shared guide for access options, queue settings, and pet binding. [Livestream chat with the desktop pet](livestream.md)
+[Register a Twitch app](https://dev.twitch.tv/docs/authentication/register-app/) · [Get OAuth tokens](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/) · [Refresh tokens](https://dev.twitch.tv/docs/authentication/refresh-tokens/)
