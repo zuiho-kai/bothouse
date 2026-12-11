@@ -1884,6 +1884,22 @@ def set_model(nid, model, effort=None):
     return True
 
 
+def set_work_tier(nid, tier):
+    """这件活按哪一档派的（th give --tier，记在 work_tier：work 普通、hard 难；角色配了难活档才有）。续做、返工时照这一档在接活角色的配置里取模型；
+    手带 --model 的活没有档（tier 给空就清掉）。"""
+    with _locked():
+        cur = _read_locked()
+        hit = next((i for i in cur if i["id"] == nid), None)
+        if hit is None:
+            return False
+        if tier:
+            hit["work_tier"] = tier
+        else:
+            hit.pop("work_tier", None)
+        _write(cur)
+        return True
+
+
 def set_tier(nid, tier):
     """验收档位记在条目 review_tier 上，桥的复盘扫描（core/team_task_review.go）按它选审核人。"""
     with _locked():

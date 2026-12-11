@@ -74,6 +74,17 @@ func (e *Engine) SetModelTiers(chatModel, taskModel, chatEffort, taskEffort stri
 		"chat_effort", chatEffort, "task_effort", taskEffort, "sticky", sticky)
 }
 
+// dispatchTiers are the models `th give` picks from for this role's workspace tasks: lead is the
+// role's own model (chatting, dispatching, accepting), work the ordinary-task model, hard the
+// hard-task model. They are only reported (model list); the lead scripts do the picking.
+type dispatchTiers struct{ lead, work, hard string }
+
+// SetDispatchTiers records the role's dispatch tiers. work falls back to taskModel (a role that
+// already has chat/task tiers); empty lead/work mean the agent's own model.
+func (e *Engine) SetDispatchTiers(lead, work, taskModel, hard string) {
+	e.dispatch = dispatchTiers{lead: strings.TrimSpace(lead), work: firstNonEmpty(strings.TrimSpace(work), strings.TrimSpace(taskModel)), hard: strings.TrimSpace(hard)}
+}
+
 // pick returns the tier this message should run on, or "" to leave the model alone
 // (the gate gave no tag).
 func (t *modelTiers) pick(key, tag string, now time.Time) string {

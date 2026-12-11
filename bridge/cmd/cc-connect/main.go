@@ -2294,6 +2294,7 @@ func applyProjectSettings(engine *core.Engine, cfg *config.Config, proj config.P
 	engine.SetGateBurstWindow(proj.GateBurstWindowMs)
 	engine.SetGateSenderSilence(proj.GateSenderSilenceEnabled(), proj.GateSenderSilenceMs, proj.GateSenderSilenceMax)
 	engine.SetModelTiers(proj.ChatModel, proj.TaskModel, proj.ChatEffort, proj.TaskEffort, proj.ModelTierStickyMins)
+	engine.SetDispatchTiers(proj.ChatModel, proj.WorkModel, proj.TaskModel, proj.HardModel)
 	engine.SetFallbackModels(proj.FallbackModels)
 
 	// Team.

@@ -789,6 +789,13 @@ type ProjectConfig struct {
 	ChatEffort          string `toml:"chat_effort,omitempty"`
 	TaskEffort          string `toml:"task_effort,omitempty"`
 	ModelTierStickyMins int    `toml:"model_tier_sticky_mins,omitempty"`
+	// WorkModel / HardModel: the models a workspace runs this role's dispatched tasks on. `th give`
+	// must then say whether the task is ordinary (WorkModel; empty falls back to TaskModel, then
+	// the role's own model) or hard (HardModel); a rejected or stalled task is re-dispatched on
+	// HardModel. The role's own model (chat_model, else the agent's model) stays for chatting,
+	// dispatching and accepting. Without HardModel dispatch is unchanged.
+	WorkModel string `toml:"work_model,omitempty"`
+	HardModel string `toml:"hard_model,omitempty"`
 	// FallbackModels (#134): models this bot switches between when a turn keeps failing with a
 	// temporary error (429, at capacity, 5xx, cut-off stream …) capacityAttempts times in a row.
 	// The next entry after the current model is tried (the list wraps, so two entries back each
