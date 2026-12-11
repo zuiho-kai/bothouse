@@ -91,6 +91,22 @@ contractTest('uses Go member, route and CLI capability fixture in the role forms
 afterEach(() => { act(() => root?.unmount()); container?.remove(); vi.useRealTimers(); });
 
 describe('DSH member management', () => {
+  it('shows the inherited DSH CLI model when the host model catalog is empty', async () => {
+    mocks.routes.mockResolvedValue({ routes: [], default_route: { source: 'dsh_cli', model: 'relay-model' } });
+    await render(<DSHAdd lang="en" onBack={() => {}} />);
+    expect(select('dshManage.provider').selectedOptions[0].textContent).toBe('dshManage.inheritedDSHModel');
+    expect(document.body.textContent).not.toContain('dshManage.noRoutes');
+  });
+  it('explains blocked saves and opens API setup from an empty DSH catalog', async () => {
+    mocks.routes.mockResolvedValue({ routes: [] });
+    await render(<DSHAdd lang="en" onBack={() => {}} />);
+    expect(document.body.textContent).toContain('dshManage.nameRequired');
+    expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+    await clickText('dshManage.connectAPI');
+    expect(document.querySelector('[aria-label="dshManage.connectAPI"] input[type="password"]')).not.toBeNull();
+    await clickText('common.cancel');
+    expect(document.body.textContent).toContain('dshManage.nameRequired');
+  });
   it('shows saved Codex settings separately from the current model and labels the native route', async () => {
     mocks.members.mockResolvedValue({ members: [
       { ...member('managed'), cli: 'codex', cliConfig: { model: 'saved-model', reasoningEffort: 'high' }, apply: { timing: 'next_turn', status: 'pending' } },
@@ -153,6 +169,18 @@ describe('DSH member management', () => {
     await clickText('projects.tabs.persona');
     expect(container.querySelector('textarea')).toBeNull();
     expect(container.querySelector('a[href="/desktop?page=channels"]')).not.toBeNull();
+  });
+  it('opens the native model field when editing an existing DSH member and saves the selected route', async () => {
+    await render(<RoleList />);
+    await openSettings();
+    await clickText('dshManage.edit');
+    expect(select('dshManage.model').disabled).toBe(true);
+    expect(select('dshManage.model').selectedOptions[0].textContent).toBe('dshManage.defaultRoute');
+    await change(select('dshManage.provider'), 'relay');
+    expect(select('dshManage.model').disabled).toBe(false);
+    await change(select('dshManage.model'), 'native');
+    await clickText('common.save');
+    expect(mocks.update).toHaveBeenCalledWith('managed', expect.objectContaining({ model: { provider: 'relay', model: 'native' } }));
   });
   it('probes Codex after model changes and persists model and effort separately from native routes', async () => {
     mocks.options.mockImplementation(async (input: { model?: string }) => options(input.model === 'm2' ? 'low' : 'high'));

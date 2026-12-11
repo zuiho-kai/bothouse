@@ -44,9 +44,8 @@ export function placePopout(anchor: DOMRect, card: { width: number; height: numb
 }
 
 function modelText(member: ChannelMember, t: T): string {
-  if (typeof member.model === 'string') return member.model
-  if (member.model) return `${member.model.provider}/${member.model.model}`
-  return member.cli ?? t('defaultModel')
+  if (typeof member.model === 'string') return member.model || t('defaultModel')
+  return member.model?.model ?? t('defaultModel')
 }
 
 function statusText(member: ChannelMember, mate: Mate | undefined, t: T): { readonly state: string; readonly text: string } {
@@ -188,7 +187,7 @@ export function MemberPopout({ member, anchor, placement, mate, guest, editable,
           </div>
         )}
         {!human && !guest && <PersonaField key={`persona-${member.id}`} member={member} editable={editable} listPersonas={listPersonas} updateMember={updateMember} t={t} />}
-        {!human && !guest && member.kind === 'dsh' && <ModelField key={`model-${member.id}`} member={member} editable={editable && (member.cli === undefined || member.cli === 'claude')} listModels={listModels} updateMember={updateMember} t={t} />}
+        {!human && !guest && <ModelField key={`model-${member.id}`} member={member} editable={editable && member.kind === 'dsh' && (member.cli === undefined || member.cli === 'claude')} listModels={listModels} updateMember={updateMember} t={t} />}
         {!human && !guest && access !== undefined && <PermissionField key={`permission-${member.id}`} member={member} access={access} folderSet={folderSet === true} onPick={onPickAccess} t={t} />}
         {!human && !guest && !editable && <div className={css.popoutNote}>{t('memberReadOnlyHint')}</div>}
         {onRemove !== undefined && <button type="button" className={css.popoutRemove} onClick={() => { onRemove(member) }}>{t('removeMember')}</button>}
@@ -327,10 +326,22 @@ function PersonaField({ member, editable, listPersonas, updateMember, t }: { mem
 
 /** A DSH member's model is a dropdown, a Claude CLI member's a text field; both save by themselves. Others show the text. */
 function ModelField({ member, editable, listModels, updateMember, t }: { member: ChannelMember; editable: boolean; listModels: () => Promise<readonly ModelRoute[]>; updateMember: Update; t: T }) {
+  const collabUrl = useCollabUrl()
+  const [runningModel, setRunningModel] = useState<string>()
   const [routes, setRoutes] = useState<readonly ModelRoute[] | undefined>(undefined)
   const [picked, setPicked] = useState<string | undefined>(undefined)
   const [note, setNote] = useState<'saved' | undefined>(undefined)
   const [error, setError] = useState<string>()
+  useEffect(() => {
+    const request = new AbortController()
+    const path = collabUrl(`collab/api/members/${encodeURIComponent(member.id)}/model`)
+    void fetch(path, { signal: request.signal }).then(async response => {
+      if (!response.ok) return
+      const result: { model?: string | null } = await response.json()
+      if (!request.signal.aborted) setRunningModel(result.model || undefined)
+    }).catch(() => {})
+    return () => request.abort()
+  }, [member.id, collabUrl])
   useEffect(() => {
     if (!editable || member.cli !== undefined) return
     let live = true
@@ -343,7 +354,7 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
     return (
       <div className={css.popoutSection}>
         <span className={css.popoutLabel}>{t('memberModelLabel')}</span>
-        <div className={css.popoutText}>{modelText(member, t)}</div>
+        <div className={css.popoutText}>{runningModel || modelText(member, t)}</div>
       </div>
     )
   }
@@ -365,6 +376,7 @@ function ModelField({ member, editable, listModels, updateMember, t }: { member:
         <label htmlFor={`member-card-model-${member.id}`}>{t('memberModelLabel')}</label>
         {note === 'saved' && <span className={css.popoutSaved} role="status">{t('memberSaved')}</span>}
       </div>
+      {runningModel !== undefined && <p className={css.popoutText}>{runningModel}</p>}
       {member.cli !== undefined
         ? <input id={`member-card-model-${member.id}`} className={css.popoutSelect} defaultValue={typeof member.model === 'string' ? member.model : ''} placeholder={t('memberClaudeModelDefault')}
             onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}

@@ -59,6 +59,7 @@ function asProject(r: RoleInfo, projects: ProjectSummary[]): ProjectSummary {
   };
 }
 import { RoleCardQuota } from './RoleCardQuota';
+import { RoleCardPermission } from './RoleCardPermission';
 
 function isServerMembersIntentNotice(notice: string): boolean {
   return (
@@ -548,6 +549,8 @@ export default function RoleList() {
             const state = roleState(role);
             const busy = state === 'busy';
             const model = role.conversation_model || role.model;
+            const isDSHMember = role.source === 'dsh';
+            const modelPath = `/roles/${isDSHMember ? 'dsh' : 'bridge'}/${encodeURIComponent(isDSHMember ? dshMemberId(role.name) : role.name)}?tab=${isDSHMember ? 'settings' : 'providers'}${embedSuffix ? '&embed=desktop' : ''}`;
             const proj = projectOf(role);
 
             return (
@@ -582,7 +585,7 @@ export default function RoleList() {
                       {/* 型号和平台降级：后端 · 型号，一行小字 */}
                       <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-mute" title={model || undefined}>
                         <span className="shrink-0">{backendLabel(role.agent_type)}</span>
-                        {model && <><span aria-hidden>·</span><span className="truncate font-mono text-[11px]">{model}</span></>}
+                        {model && <><span aria-hidden>·</span><Link to={modelPath} className="truncate font-mono text-[11px] hover:underline">{model}</Link></>}
                       </p>
                     </div>
                     {role.source !== 'dsh' && (
@@ -651,6 +654,10 @@ export default function RoleList() {
                     ))}
 
                   {role.source === 'dsh' && memberSummary(members.find(m => m.id === dshMemberId(role.name)))}
+                  {role.permission_mode !== undefined && <RoleCardPermission role={role} onSaved={mode => {
+                    setRoles(current => current.map(entry => entry.name === role.name ? { ...entry, permission_mode: mode } : entry));
+                    void fetchRoles();
+                  }} />}
                 </div>
 
                 {/* 底栏：连接平台，小圆点 + 名字 */}

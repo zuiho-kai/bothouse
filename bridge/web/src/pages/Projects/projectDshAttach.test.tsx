@@ -12,20 +12,24 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/api/projects', () => ({
-  getProject: async () => ({ name: 'relay bot', agent_type: 'codex', platforms: [{ type: 'discord', connected: true }], sessions_count: 0 }),
-  listAgentTypes: async () => ({ agents: ['codex'], platforms: ['discord'] }),
+  getProject: async (name: string) => ({ name, agent_type: name === 'DSH' ? 'dsh' : 'codex', agent_mode: name === 'DSH' ? 'yolo' : 'suggest', platforms: [{ type: 'discord', connected: true }], sessions_count: 0 }),
+  listAgentTypes: async () => ({ agents: ['codex', 'dsh'], platforms: ['discord'] }),
   shownName: (project: { name: string }) => project.name,
+  updateProject: mocks.updateProject,
 }));
-vi.mock('@/api/providers', () => ({ listProviders: async () => ({ providers: [] }), listGlobalProviders: async () => ({ providers: [] }) }));
+vi.mock('@/api/providers', () => ({ listProviders: async () => ({ providers: [] }), listGlobalProviders: async () => ({ providers: [] }), listModels: async () => ({ models: ['Default'], current: 'Default' }) }));
 vi.mock('@/api/heartbeat', () => ({ getHeartbeat: async () => null }));
+vi.mock('@/api/roles', () => ({ listRoles: async () => ({ roles: [{ name: 'relay bot', model: 'default', conversation_model: 'in-use' }] }) }));
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: ReturnType<typeof createRoot>;
 let container: HTMLDivElement;
 const fetchRequest = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
+const mocks = vi.hoisted(() => ({ updateProject: vi.fn() }));
 
 beforeEach(() => {
   fetchRequest.mockReset();
+  mocks.updateProject.mockReset().mockResolvedValue({});
   vi.stubGlobal('fetch', fetchRequest);
   container = document.createElement('div');
   document.body.append(container);
@@ -59,6 +63,61 @@ const open = async () => {
   expect(button('Cloud Web (自建 IM)')).toBeDefined();
   await click('DSH (local)');
 };
+
+it('shows the active conversation model in the role overview', async () => {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/projects/relay%20bot']}><Routes>
+    <Route path="/projects/:name" element={<ProjectDetail />} />
+  </Routes></MemoryRouter>));
+  expect(container.querySelector('[data-testid="overview-model"]')?.textContent).toContain('in-use');
+});
+
+it('sets the permission mode from the embedded member overview and keeps the return route embedded', async () => {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/projects/relay%20bot?embed=desktop']}><Routes>
+    <Route path="/projects/:name" element={<ProjectDetail />} />
+  </Routes></MemoryRouter>));
+  const mode = container.querySelector<HTMLSelectElement>('select')!;
+  await act(async () => {
+    mode.value = 'yolo';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith('relay bot', { mode: 'yolo' });
+  expect(mode.value).toBe('yolo');
+  expect(container.querySelector('a[href="/roles?embed=desktop"]')).not.toBeNull();
+});
+
+it('offers DSH approval choices and saves the bridge mode rather than a Claude option', async () => {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/projects/DSH']}><Routes>
+    <Route path="/projects/:name" element={<ProjectDetail />} />
+  </Routes></MemoryRouter>));
+  const mode = container.querySelector<HTMLSelectElement>('select')!;
+  expect([...mode.options].map(option => [option.value, option.text])).toEqual([['yolo', 'Automatic'], ['default', 'Ask me to approve']]);
+  expect(mode.value).toBe('yolo');
+  await act(async () => {
+    mode.value = 'default';
+    mode.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith('DSH', { mode: 'default' });
+});
+
+it('requires a separate confirmation before applying an engine change', async () => {
+  await act(async () => root.render(<MemoryRouter initialEntries={['/projects/DSH?tab=settings']}><Routes>
+    <Route path="/projects/:name" element={<ProjectDetail />} />
+  </Routes></MemoryRouter>));
+  const engine = container.querySelector<HTMLSelectElement>('#member-engine')!;
+  expect(engine.closest('details')?.open).toBe(false);
+  await act(async () => {
+    engine.closest('details')!.open = true;
+    engine.value = 'codex';
+    engine.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const save = container.querySelector<HTMLButtonElement>('[data-testid="save-project-settings"]')!;
+  await act(async () => save.click());
+  const confirm = document.querySelector('[aria-label="Change member engine?"]')!;
+  expect(confirm.textContent).toContain('Incompatible shared providers will be disconnected');
+  expect(mocks.updateProject).not.toHaveBeenCalled();
+  await click('Confirm engine change');
+  expect(mocks.updateProject).toHaveBeenCalledExactlyOnceWith('DSH', expect.objectContaining({ agent_type: 'codex' }));
+});
 
 it('defaults to general, attaches the chosen room to this project, and prompts for restart', async () => {
   fetchRequest.mockResolvedValueOnce(ok({ rooms: [{ name: 'work', id: 2 }, { name: 'general', id: 1 }] }));

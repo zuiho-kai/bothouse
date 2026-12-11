@@ -13,12 +13,12 @@ import { DSHPersonaPanel } from '@/pages/Projects/DSHPersonaPanel';
 const tabs = [{ key: 'overview', icon: Layers }, { key: 'persona', icon: UserRound }, { key: 'settings', icon: Settings }] as const;
 type Tab = (typeof tabs)[number]['key'];
 
-function DSHRoleSettings({ id, backTo }: { id: string; backTo: string }) {
+function DSHRoleSettings({ id, backTo, openSettings }: { id: string; backTo: string; openSettings: boolean }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [member, setMember] = useState<DSHManagedMember | null>();
-  const [tab, setTab] = useState<Tab>('overview');
-  const [editing, setEditing] = useState(false);
+  const [tab, setTab] = useState<Tab>(openSettings ? 'settings' : 'overview');
+  const [editing, setEditing] = useState(openSettings);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
@@ -58,7 +58,7 @@ function DSHRoleSettings({ id, backTo }: { id: string; backTo: string }) {
       {member.can_edit && <Button variant="secondary" onClick={() => setEditing(true)}>{t('dshManage.edit')}</Button>}
       {member.can_delete && <Button variant="secondary" onClick={() => { setError(''); setConfirmDelete(true); }}>{t('dshManage.delete')}</Button>}
     </Card>}
-    {member && editing && <DSHMemberEditor member={member} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); setRevision(n => n + 1); }} />}
+    {member?.can_edit && editing && <DSHMemberEditor member={member} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); setRevision(n => n + 1); }} />}
     {member && <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title={t('dshManage.delete')}>
       <p className="text-sm text-ink-soft">{t('dshManage.deleteConfirm', { name: member.name })}</p>
       {error && <p role="alert" className="mt-2 text-sm text-red-600">{error}</p>}
@@ -75,6 +75,6 @@ export default function RoleSettings() {
   const [query] = useSearchParams();
   const backTo = query.get('embed') === 'desktop' ? '/roles?embed=desktop' : '/roles';
   return source === 'dsh'
-    ? <DSHRoleSettings key={name} id={name} backTo={backTo} />
+    ? <DSHRoleSettings key={name} id={name} backTo={backTo} openSettings={query.get('tab') === 'settings'} />
     : <ProjectDetail key={name} backTo={backTo} preferDSHPersona />;
 }

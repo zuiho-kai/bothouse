@@ -29,7 +29,7 @@ export function RoleDetailLayout<T extends string>({ backTo, title, avatar, tabs
           className={cn('flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium',
             tab === key ? 'bg-gray-900 text-white dark:bg-gray-700' : 'bg-surface-sunken text-ink-soft hover:text-ink')}>
           <Icon size={16} />
-          {t(`projects.tabs.${key}`)}
+          {key === 'providers' ? t('providers.model') : t(`projects.tabs.${key}`)}
         </button>
       ))}
     </div>

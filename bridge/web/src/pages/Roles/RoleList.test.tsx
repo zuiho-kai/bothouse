@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import RoleList from './RoleList';
+import { updateProject } from '@/api/projects';
 import { getRoleQuotas, listRoles, type RoleInfo } from '@/api/roles';
 
 vi.mock('@/api/roles', () => ({
@@ -11,8 +12,14 @@ vi.mock('@/api/roles', () => ({
   restartRole: vi.fn(),
   setRolePaused: vi.fn(),
 }));
-vi.mock('@/api/dsh', () => ({
+vi.mock('@/api/dsh', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/dsh')>(),
+  getDSHSummary: vi.fn(async () => ({ members: [], channels: [] })),
   listDSHMembers: vi.fn(async () => ({ members: [] })),
+}));
+vi.mock('@/api/projects', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/projects')>(),
+  updateProject: vi.fn(),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -62,6 +69,28 @@ it('shows the conversation model on the role card', async () => {
   const container = await renderRoleList();
   expect(container.textContent).toContain('conversation-model');
   expect(container.textContent).not.toContain('role-default');
+  expect(container.querySelector('a[href="/roles/bridge/codex?tab=providers"]')?.textContent).toBe('conversation-model');
+});
+
+it('saves only the permission mode when changed on a member card', async () => {
+  const role: RoleInfo = {
+    name: 'codex', agent_type: 'codex', model: '', online: true, busy: false,
+    paused: false, current_task: '', platforms: [], sessions_count: 0, permission_mode: 'default',
+  };
+  vi.mocked(listRoles).mockResolvedValue({ roles: [role] });
+  vi.mocked(updateProject).mockResolvedValue({ status: 'ok' });
+  const container = await renderRoleList();
+  const picker = container.querySelector<HTMLSelectElement>('select[aria-label="projects.agentMode · codex"]')!;
+  expect(picker.value).toBe('suggest');
+  expect(picker.selectedOptions[0].text).toBe('projects.permissionDefault');
+
+  vi.mocked(listRoles).mockResolvedValue({ roles: [{ ...role, permission_mode: 'auto-edit' }] });
+  await act(async () => {
+    picker.value = 'auto-edit';
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(updateProject).toHaveBeenCalledExactlyOnceWith('codex', { mode: 'auto-edit' });
+  expect(picker.value).toBe('auto-edit');
 });
 
 describe('RoleList quota display', () => {

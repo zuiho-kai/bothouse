@@ -46,6 +46,7 @@ export interface RoleInfo {
   agent_type: string;
   model: string;
   conversation_model?: string;
+  permission_mode?: string;
   online: boolean;
   busy: boolean;
   current_task: string;

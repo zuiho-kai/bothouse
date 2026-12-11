@@ -8,7 +8,11 @@ import RoleList from './RoleList';
 const mocks = vi.hoisted(() => ({ roles: vi.fn(), members: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, def?: unknown) => typeof def === 'string' ? def : key, i18n: { language: 'zh' } }) }));
 vi.mock('@/api/roles', () => ({ listRoles: mocks.roles, getRoleQuotas: async () => ({ roles: {}, members: {} }), restartRole: vi.fn(), setRolePaused: vi.fn() }));
-vi.mock('@/api/dsh', () => ({ listDSHMembers: mocks.members, deleteDSHMember: vi.fn(), getDSHModelRoutes: vi.fn(), getDSHCliOptions: vi.fn(), createDSHMember: vi.fn(), updateDSHMember: vi.fn() }));
+vi.mock('@/api/dsh', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/dsh')>(),
+  listDSHMembers: mocks.members,
+  getDSHSummary: vi.fn(async () => ({ members: [], channels: [] })),
+}));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let root: Root | undefined; let container: HTMLDivElement | undefined;
