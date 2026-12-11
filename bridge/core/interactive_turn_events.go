@@ -599,7 +599,7 @@ func (e *Engine) onTurnToolUse(turn *interactiveTurn, p Platform, rv richCardVie
 	turn.state.resumeArmed = false // #618 K4 S1: the resumed session works
 	turn.state.mu.Unlock()
 	e.journalProgress(turn.sessionKey, strings.TrimSpace(event.ToolName+" "+event.ToolInput), "", true) // #618 K4
-	e.emitStreamEvent(StreamEventTool, turn.sessionKey, event.ToolInput, map[string]any{"tool": event.ToolName})
+	e.emitStreamEvent(StreamEventTool, turn.sessionKey, event.ToolInput, toolStreamData(event.ToolName, event.ToolInput, event.ToolInputRaw, turn.state.workspaceDir))
 	e.notePublicProgressTool(turn.state, event.ToolInput)
 	// maomao fork: with progress_style=card (or an active compact
 	// progress writer when tool messages are shown), narration between

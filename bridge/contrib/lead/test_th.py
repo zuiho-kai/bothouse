@@ -649,5 +649,114 @@ class ThTest(unittest.TestCase):
         self.assertEqual(rg.returncode, 0, rg.stderr)
 
 
+    # —— #2845：参照路径、上一棒留下的 ——
+    REFS = ("## 用户原话\n先抢救一下\n\n## 验收标准\n参照 scripts/chrome_user_driver.py:434、:570、:1160 和 "
+            "notes/2823-client-timing/README.md，底分支待工作区查。\n")
+
+    def test_give_refuses_reference_paths_nobody_can_find(self):
+        """12-11 #2836 那份任务单的写法：参照没写根目录，点名每一条，不上板不认领。"""
+        p = self.root / "t.md"
+        p.write_text(self.REFS, encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "R6 单实例实测")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        for part in ("scripts/chrome_user_driver.py:434、:570、:1160", "notes/2823-client-timing/README.md", "不是完整路径", "待工作区查"):
+            self.assertIn(part, r.stderr)
+        self.assertEqual(self.board(), [])
+        self.assertEqual(self.bridge_calls(), [])
+
+    def test_give_passes_references_that_exist_or_are_left_to_the_workspace(self):
+        repo = self.root / "repo"
+        (repo / "scripts").mkdir(parents=True)
+        (repo / "scripts" / "driver.py").write_text("x")
+        for n, body in enumerate((
+                "参照：无（新建）。底分支待工作区查。",
+                f"参照 {repo}/scripts/driver.py:12 的做法。",
+                f"仓库 {repo} 。参照 scripts/driver.py:12、:40 的做法。",          # 相对路径在文件里写的目录下找得到
+                "这句没说照谁做，scripts/nope.py 不查。用户说「参照 a/b.py」也不查。")):
+            p = self.root / f"ok{n}.md"
+            p.write_text(f"## 用户原话\n改一下 {n}\n\n## 验收标准\n{body}\n", encoding="utf-8")
+            r = self.th("give", "--notes", str(p), ("列表接口改分页", "登录页换配色", "导出报表加水印", "清理过期缓存")[n])
+            self.assertEqual(r.returncode, 0, body + r.stderr)
+        p = self.root / "gone.md"
+        p.write_text(f"## 用户原话\n改\n\n## 验收标准\n参照 {repo}/scripts/gone.py\n", encoding="utf-8")
+        r = self.th("give", "--notes", str(p), "升级依赖版本")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("盘上不存在", r.stderr)
+
+    def test_again_refuses_a_task_file_whose_references_went_bad(self):
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        nid = str(self.board()[0]["id"])
+        (self.root / "data" / "team_workspaces.json").write_text(json.dumps({"tasks": {nid: {"id": int(nid), "state": "paused", "by": "park"}}}))
+        before = sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls())
+        r = self.th("again", nid, "参照 core/list.go:30 改")
+        self.assertEqual(r.returncode, 3, r.stderr)
+        self.assertIn("core/list.go:30", r.stderr)
+        self.assertEqual(sum(c["argv"][:2] == ["workspace", "claim"] for c in self.bridge_calls()), before)
+
+    def _moved(self, events, to="test:901"):
+        """派一件活（工作区 900），桥记它 10:00–10:10 在 900、之后停下；流水里放 events；再把池子换成只有工作区 901。返回任务文件和编号。"""
+        p = self.root / "t.md"
+        p.write_text(TASK, encoding="utf-8")
+        self.assertEqual(self.th("give", "--notes", str(p), "列表接口改分页").returncode, 0)
+        nid = self.board()[0]["id"]
+        day = datetime.date.today().isoformat()
+        data = self.root / "data"
+        (data / "team_task_events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in (
+            {"at": f"{day}T10:00:00.5+09:00", "id": nid, "to": "dispatched", "ws": "test:900"},
+            {"at": f"{day}T10:00:02+09:00", "id": nid, "to": "working", "ws": "test:900"},
+            {"at": f"{day}T10:10:00+09:00", "id": nid, "to": "paused", "ws": ""},
+            {"at": f"{day}T10:11:00+09:00", "id": nid, "to": "dispatched", "ws": to})))
+        (data / "events.jsonl").write_text("".join(json.dumps(dict(e, time=f"{day}T10:0{k + 1}:00+09:00")) + "\n" for k, e in enumerate(events)))
+        (data / "team_workspaces.json").write_text(json.dumps({
+            "parents": {"test:100": [{"id": "900", "name": "工作区1"}, {"id": "901", "name": "工作区2"}]},
+            "tasks": {str(nid): {"id": nid, "state": "paused", "by": "park"}}}))
+        wid = to.split(":")[1]
+        (self.root / "pool.json").write_text(json.dumps({"parent": "test:100", "pool": [{"id": wid, "name": f"工作区{wid}", "open": 0}]}))
+        return p, nid
+
+    def test_again_in_another_workspace_carries_what_the_last_one_left(self):
+        """换工作区重派：上一棒工具调用里写到、在它干活期间改过的文件（完整路径）和最后几步由程序附进任务文件和开工提示。"""
+        work = self.root / "work"
+        work.mkdir()
+        made, old = work / "entry.py", work / "read-only.md"
+        made.write_text("x")
+        old.write_text("x")
+        import os
+        os.utime(old, (0, 0))  # 上一棒只读过它，没改
+        tool = lambda name, text, **data: {"type": "tool", "project": "w", "session_key": "test:900", "text": text, "data": dict(data, tool=name)}  # noqa: E731
+        p, nid = self._moved([
+            tool("Bash", f"sed -n 1,5p {old}"),
+            tool("Patch", '[{"diff":"@@ long…', paths=["entry.py", str(work / "deleted.py")], dir=str(work)),   # 路径在截掉的正文之后，靠 data.paths
+            {"type": "tool", "project": "x", "session_key": "test:777", "text": f"touch {work}/other.txt", "data": {"tool": "Bash"}},
+            {"type": "reply", "project": "w", "session_key": "test:900", "text": "入口写了一半，开机请求还没发"},
+        ])
+        r = self.th("again", str(nid), "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = p.read_text(encoding="utf-8")
+        sec = text.split("## 上一棒留下的（程序附）", 1)[1].split("## 接着做", 1)[0]
+        self.assertIn("工作区1（w）", sec)
+        self.assertIn(f"- {made}（", sec)
+        self.assertIn(f"- {work / 'deleted.py'}（上一棒写过，已不在盘上）", sec)
+        self.assertNotIn(str(old) + "（", sec)
+        self.assertNotIn("other.txt", sec)
+        self.assertIn(f"Bash sed -n 1,5p {old}", sec)
+        self.assertIn("最后说的话：入口写了一半，开机请求还没发", sec)
+        timer = [c["argv"] for c in self.bridge_calls() if c["argv"][:2] == ["timer", "add"]][-1]
+        self.assertIn(str(made), timer[timer.index("--prompt") + 1])
+
+    def test_again_in_another_workspace_says_so_when_nothing_was_left(self):
+        p, nid = self._moved([])
+        r = self.th("again", str(nid), "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("上一棒没有留下文件。它一次工具都没调用过。", p.read_text(encoding="utf-8"))
+
+    def test_again_in_the_same_workspace_adds_no_such_section(self):
+        p, nid = self._moved([], to="test:900")  # 接回原工作区，会话还在
+        r = self.th("again", str(nid), "接着做")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("上一棒", p.read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     unittest.main()
