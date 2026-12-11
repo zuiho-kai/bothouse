@@ -3,7 +3,11 @@ package scope
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 func TestInsideResolvesSymlinks(t *testing.T) {
@@ -89,5 +93,100 @@ func TestAllowsWrite(t *testing.T) {
 		if got := sc.AllowsWrite(path); got != want {
 			t.Errorf("AllowsWrite(%q) = %v, want %v", path, got, want)
 		}
+	}
+}
+
+func TestFenceEnvAndCheck(t *testing.T) {
+	folder := t.TempDir()
+	extra := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(folder, "link")); err != nil {
+		t.Fatal(err)
+	}
+	prot := filepath.Join(folder, "prot.md")
+	if err := os.WriteFile(prot, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sc := Scope{WorkDir: folder, AddDirs: []string{extra}, RoleDir: t.TempDir()}
+	env := FenceEnv(sc, nil)
+	if len(env) != 4 {
+		t.Fatalf("FenceEnv = %v", env)
+	}
+	get := func(k string) string {
+		for _, e := range env {
+			if strings.HasPrefix(e, k+"=") {
+				return strings.TrimPrefix(e, k+"=")
+			}
+		}
+		return ""
+	}
+	// /tmp and the temp dir are writable roots too, so the "outside" case uses a path outside both
+	dirs := strings.Split(get(EnvFenceDirs), string(os.PathListSeparator))
+	for _, d := range []string{folder, extra} {
+		if !slices.Contains(dirs, d) {
+			t.Fatalf("dirs %v lack %s", dirs, d)
+		}
+	}
+	if FenceEnv(Scope{WorkDir: folder}, nil) != nil || FenceEnv(Scope{WorkDir: folder, RoleDir: "r", Mode: "yolo"}, nil) != nil {
+		t.Fatal("env set for an unfenced session")
+	}
+	getenv := func(k string) string {
+		if k == EnvFenceProtected {
+			return prot
+		}
+		return get(k)
+	}
+	if active, ok := FenceCheckEnv(getenv, filepath.Join(folder, "a.txt")); !active || !ok {
+		t.Fatalf("inside: %v %v", active, ok)
+	}
+	if active, ok := FenceCheckEnv(getenv, filepath.Join(extra, "a.txt")); !active || !ok {
+		t.Fatalf("extra folder: %v %v", active, ok)
+	}
+	if active, ok := FenceCheckEnv(getenv, "rel.txt"); !active || !ok {
+		t.Fatalf("relative inside: %v %v", active, ok)
+	}
+	if _, ok := FenceCheckEnv(getenv, prot); ok {
+		t.Fatal("protected file allowed")
+	}
+	// the temp dirs are writable roots, so the symlink and outside cases name the folder alone
+	only := func(k string) string {
+		if k == EnvFenceDirs {
+			return folder
+		}
+		return getenv(k)
+	}
+	if _, ok := FenceCheckEnv(only, filepath.Join(folder, "link", "a.txt")); ok {
+		t.Fatal("write through a symlink to outside allowed")
+	}
+	if _, ok := FenceCheckEnv(only, "../escape.txt"); ok {
+		t.Fatal("relative escape allowed")
+	}
+	if _, ok := FenceCheckEnv(only, filepath.Join(outside, "a.txt")); ok {
+		t.Fatal("write outside allowed")
+	}
+	if active, ok := FenceCheckEnv(func(string) string { return "" }, "/etc/passwd"); active || !ok {
+		t.Fatalf("no env: %v %v", active, ok)
+	}
+}
+
+func TestLevelFenceHookSwitchedOff(t *testing.T) {
+	role := t.TempDir()
+	sc := Scope{WorkDir: t.TempDir(), RoleDir: role}
+	for _, cli := range []string{"dsh", "pi"} {
+		if got := Level(cli, sc); got != FenceHalf {
+			t.Fatalf("%s = %s", cli, got)
+		}
+	}
+	if got := Level("kimi", sc); got != FenceRemind {
+		t.Fatalf("kimi = %s", got)
+	}
+	if err := os.MkdirAll(filepath.Dir(core.AgentHookSwitchFile(role)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(core.AgentHookSwitchFile(role), []byte(`{"off": ["fence-guard"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Level("dsh", sc); got != FenceRemind {
+		t.Fatalf("dsh with the hook off = %s", got)
 	}
 }

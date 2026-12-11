@@ -28,6 +28,7 @@ type Agent struct {
 	extraEnv     []string
 	sessionEnv   []string
 	sessionScope scope.Scope // folder rules of the sessions this agent starts (scope.go)
+	fenceHook    bool        // the CLI's own hook bridge runs fence-guard: sessions get scope.FenceEnv (scope.go)
 	authMethod   string      // optional, e.g. "cursor_login" for Cursor CLI (see authenticate RPC)
 	model        string      // optional, applied on every new session (set_model or the "model" config option)
 	effort       string      // optional reasoning effort, applied via the "reasoning_effort" config option
@@ -293,8 +294,11 @@ func (a *Agent) startSessionWithEnv(ctx context.Context, sessionID string, stric
 	}
 	extra = append(extra, sessionEnv...)
 	sc := a.sessionScope
+	sc.Mode = pendingMode
+	fenceHook := a.fenceHook
 	a.mu.RUnlock()
 	allArgs = append(allArgs, scopeFenceArgs(sc)...) // scope.go
+	extra = append(extra, scopeFenceEnv(sc, extra, fenceHook)...)
 
 	model, effort = core.SessionModelAndEffort(ctx, model, effort)
 
@@ -477,4 +481,11 @@ func (a *Agent) reportListSupported(supported bool) {
 	} else {
 		a.listUnsupported.Store(false)
 	}
+}
+
+// SetFenceHook turns the folder fence env on for this agent's sessions (see scopeFenceEnv).
+func (a *Agent) SetFenceHook(on bool) {
+	a.mu.Lock()
+	a.fenceHook = on
+	a.mu.Unlock()
 }

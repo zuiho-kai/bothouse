@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+
+	"github.com/chenhg5/cc-connect/core"
 )
 
 // The folder fence (#3204): a session in a channel folder, in a mode that is not full access,
@@ -48,6 +51,9 @@ func (l FenceLevel) String() string {
 type cliFence struct {
 	// toolCheck: the CLI's file-writing tools run the path check before they write.
 	toolCheck bool
+	// hook: toolCheck is the fence-guard hook (core agent_hooks.go), so it holds only while the role has that
+	// hook on. A role that switched it off gets no more than "remind".
+	hook bool
 	// sandbox: the adapter passes the folders to a sandbox that also holds shell commands.
 	// It counts only where osShellFence says this OS has that sandbox.
 	sandbox bool
@@ -62,6 +68,15 @@ var cliFences = map[string]cliFence{
 	// agent/codex/scope.go: sandbox_workspace_write.writable_roots. Codex writes files through
 	// its sandbox only, so without one nothing is checked.
 	"codex": {sandbox: true},
+	// The fence-guard hook (core agent_hooks.go, contrib/hooks/fence-guard.py) refuses writes outside the folders.
+	// Each adapter below loads the role's hook although it runs in the channel folder, and gives the hook the
+	// folders through FenceEnv.
+	// agent/dsh + agent/acp/scope.go: DSH's own hook bridge (the role's --patch file); no flag for extra folders.
+	"dsh": {toolCheck: true, hook: true},
+	// agent/pi/scope.go: the role's extension is passed with --extension.
+	"pi": {toolCheck: true, hook: true},
+	// OpenCode is wired (agent/opencode/scope.go names the role's .opencode with OPENCODE_CONFIG_DIR) but
+	// not listed: that the plugin loads this way has not been run on a real OpenCode yet.
 }
 
 // Level is the fence level that really holds for a session of this CLI (bridge agent type, e.g.
@@ -75,7 +90,7 @@ func Level(cli string, sc Scope) FenceLevel {
 	switch {
 	case f.sandbox && osShellFence(cli):
 		return FenceFull
-	case f.toolCheck:
+	case f.toolCheck && !(f.hook && fenceHookOff(sc)):
 		return FenceHalf
 	}
 	return FenceRemind
@@ -150,11 +165,85 @@ func (s Scope) ProtectedFiles() []string {
 // AllowsWrite reports whether a fenced session may write path: it is inside WriteDirs and is not
 // one of ProtectedFiles. A path that cannot be resolved is refused.
 func (s Scope) AllowsWrite(path string) bool {
-	if in, err := Inside(path, s.ProtectedFiles()); err != nil || in {
+	return allowsWrite(path, s.ProtectedFiles(), s.WriteDirs())
+}
+
+func allowsWrite(path string, protected, dirs []string) bool {
+	if in, err := Inside(path, protected); err != nil || in {
 		return false
 	}
-	in, err := Inside(path, s.WriteDirs())
+	in, err := Inside(path, dirs)
 	return err == nil && in
+}
+
+// The fence as environment variables, for a CLI whose pre-tool hook runs the path check (hook
+// fence-guard, which calls `bothouse fence-check`). The hook is a child of the CLI and inherits
+// them; a session without them is not fenced. None of the names holds KEY, TOKEN, SECRET or
+// PASSWORD, which DSH scrubs from a hook's environment.
+const (
+	// EnvFenceDirs: the folders the session may write (a path list, os.PathListSeparator).
+	EnvFenceDirs = "BOTHOUSE_FENCE_DIRS"
+	// EnvFenceProtected: the files inside those folders that stay read-only (a path list).
+	EnvFenceProtected = "BOTHOUSE_FENCE_PROTECTED"
+	// EnvFenceCwd: the session's working folder, which a relative path in a tool call is
+	// relative to.
+	EnvFenceCwd = "BOTHOUSE_FENCE_CWD"
+	// EnvFenceBin: the bridge binary that answers the check.
+	EnvFenceBin = "BOTHOUSE_FENCE_BIN"
+	// FenceCheckArg is the bridge subcommand that answers it (cmd/cc-connect/fence_check.go).
+	FenceCheckArg = "fence-check"
+)
+
+// FenceEnv is the fence for the hook of a CLI that checks its file-writing tools: the env entries
+// to add to the session's env. Nil when the session is not fenced, so a session outside a
+// channel folder or in full access gets nothing and its hook passes. env is the session's env
+// (SelfUse reads the task board from it). The temp directories stay writable.
+func FenceEnv(sc Scope, env []string) []string {
+	if !sc.Fenced() {
+		return nil
+	}
+	bin, err := executable()
+	if err != nil || bin == "" {
+		return nil
+	}
+	selfDirs, _ := SelfUse(env)
+	dirs := append(sc.WriteDirs(), selfDirs...)
+	dirs = append(dirs, "/tmp", os.TempDir())
+	return []string{
+		EnvFenceDirs + "=" + strings.Join(dirs, string(os.PathListSeparator)),
+		EnvFenceProtected + "=" + strings.Join(sc.ProtectedFiles(), string(os.PathListSeparator)),
+		EnvFenceCwd + "=" + sc.WorkDir,
+		EnvFenceBin + "=" + bin,
+	}
+}
+
+// FenceCheckEnv answers a hook's question "may this session write path?" from the variables
+// FenceEnv set (getenv is os.Getenv outside tests). active is false when the session is not
+// fenced: the caller lets the write pass. A relative path is taken relative to EnvFenceCwd.
+// The path judgment is AllowsWrite's: links resolved, unresolvable refused.
+func FenceCheckEnv(getenv func(string) string, path string) (active, allowed bool) {
+	dirs := splitPaths(getenv(EnvFenceDirs))
+	if len(dirs) == 0 {
+		return false, true
+	}
+	if !filepath.IsAbs(path) {
+		cwd := getenv(EnvFenceCwd)
+		if cwd == "" {
+			return true, false
+		}
+		path = filepath.Join(cwd, path)
+	}
+	return true, allowsWrite(path, splitPaths(getenv(EnvFenceProtected)), dirs)
+}
+
+func splitPaths(list string) []string {
+	var out []string
+	for _, p := range filepath.SplitList(list) {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ResolvePath returns the absolute path with every symbolic link resolved. A path that does not
@@ -214,4 +303,9 @@ func foldPath(p string) string {
 		return strings.ToLower(p)
 	}
 	return p
+}
+
+// fenceHookOff reports whether the role switched fence-guard off (its own hook switch file, in the role dir).
+func fenceHookOff(sc Scope) bool {
+	return sc.RoleDir != "" && slices.ContainsFunc(core.AgentHooksSwitchedOff(sc.RoleDir), func(n string) bool { return n == "fence-guard" || n == "all" })
 }

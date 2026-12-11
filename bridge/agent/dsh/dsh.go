@@ -35,6 +35,7 @@ type Agent struct {
 	// In a channel folder: the role's directory and the shared agents home its persona copy is
 	// built from (withChannelFolderPersona); both empty otherwise.
 	channelRoleDir, sharedAgentsHome string
+	channelAddDirs                   []string // the channel's extra folders, named in the persona copy
 }
 
 // Name is the agent type in config, session keys and logs.
@@ -65,7 +66,9 @@ func New(opts map[string]any) (core.Agent, error) {
 	if !ok {
 		return a, nil
 	}
-	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, sharedAgentsHome: sharedAgentsHome}, nil
+	base.SetFenceHook(true) // the fence-guard hook is on DSH's hook bridge (core fenceGuardCLIs)
+	_, channelAddDirs := core.ChannelFolderOptions(opts)
+	return &Agent{Agent: base, home: home, cmd: cmd, args: args, channelRoleDir: channelRoleDir, channelAddDirs: channelAddDirs, sharedAgentsHome: sharedAgentsHome}, nil
 }
 
 // applyDSHDefaults fills cmd "dsh", args ["--profile", "acp"] (dsh --help: the profile under
@@ -193,7 +196,7 @@ func insertPatchArg(args []string, path string) []string {
 // It returns the role directory and the shared agents home the copy was built from, so
 // StartSession can build the copy again; both are empty when nothing was set up.
 func withChannelFolderPersona(opts map[string]any) (map[string]any, string, string) {
-	roleDir, _ := core.ChannelFolderOptions(opts)
+	roleDir, addDirs := core.ChannelFolderOptions(opts)
 	if roleDir == "" {
 		return opts, "", ""
 	}
@@ -214,7 +217,7 @@ func withChannelFolderPersona(opts map[string]any) (map[string]any, string, stri
 			shared = filepath.Join(h, ".agents")
 		}
 	}
-	home, err := buildChannelAgentsHome(roleDir, shared)
+	home, err := buildChannelAgentsHome(roleDir, shared, addDirs)
 	if err != nil {
 		slog.Warn("dsh: channel folder: role persona not carried over", "role_dir", roleDir, "err", err)
 		return opts, "", ""
@@ -231,12 +234,12 @@ func (a *Agent) refreshChannelFolderPersona() {
 	if a.channelRoleDir == "" {
 		return
 	}
-	if _, err := buildChannelAgentsHome(a.channelRoleDir, a.sharedAgentsHome); err != nil {
+	if _, err := buildChannelAgentsHome(a.channelRoleDir, a.sharedAgentsHome, a.channelAddDirs); err != nil {
 		slog.Warn("dsh: channel folder: role persona not refreshed", "role_dir", a.channelRoleDir, "err", err)
 	}
 }
 
-func buildChannelAgentsHome(roleDir, shared string) (string, error) {
+func buildChannelAgentsHome(roleDir, shared string, addDirs []string) (string, error) {
 	persona, err := os.ReadFile(filepath.Join(roleDir, "AGENTS.md"))
 	if err != nil {
 		return "", err
@@ -263,6 +266,12 @@ func buildChannelAgentsHome(roleDir, shared string) (string, error) {
 				slog.Warn("dsh: channel folder: link shared agents entry", "entry", e.Name(), "err", err)
 			}
 		}
+	}
+	// DSH has no flag for extra folders (its ACP server takes one cwd), so the persona names them; the fence hook
+	// (scope.FenceEnv) lets writes there through.
+	if len(addDirs) > 0 {
+		text += "\n\n## Extra folders\n\nBesides the working folder, this channel's folders are: " + strings.Join(addDirs, ", ") +
+			". Use absolute paths to read and change files there.\n"
 	}
 	if err := os.WriteFile(filepath.Join(home, "AGENTS.md"), []byte(text), 0o644); err != nil {
 		return "", err
