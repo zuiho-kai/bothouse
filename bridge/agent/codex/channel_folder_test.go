@@ -18,11 +18,19 @@ func TestChannelFolderInstructionsCarryPersona(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := a.(*Agent).appendPrompt
+	agent := a.(*Agent)
+	got := scopeFencePrompt(agent.sessionScope, agent.appendPrompt)
 	for _, want := range []string{"你是测试角色小码。", folder, role} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("append prompt missing %q:\n%s", want, got)
 		}
+	}
+	// The persona is read at each session start: an edit after the agent was built is seen.
+	if err := os.WriteFile(filepath.Join(role, "AGENTS.md"), []byte("你是测试角色小码。\n- 新加的一行"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := scopeFencePrompt(agent.sessionScope, agent.appendPrompt); !strings.Contains(got, "新加的一行") {
+		t.Fatalf("persona edit not seen at the next session start:\n%s", got)
 	}
 	if snap := a.(*Agent).WorkspaceAgentOptions(); snap["append_system_prompt"] != nil {
 		t.Fatalf("a channel-folder agent must not hand its persona-filled prompt on: %#v", snap["append_system_prompt"])

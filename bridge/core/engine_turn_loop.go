@@ -159,6 +159,9 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 	}
 
 	turn.events = turn.agentSession.Events()
+	tapLine := turn.state.openTapAsks()
+	defer turn.state.closeTapAsks(tapLine)
+	turn.tapAsks = tapLine.ch
 	turn.stopCh = turn.state.stopSignal()
 
 	// maomao fork: sub-agent table, and the progress card kept alive while the

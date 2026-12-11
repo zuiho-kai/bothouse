@@ -86,11 +86,11 @@ func New(opts map[string]any) (core.Agent, error) {
 	systemPrompt, _ := opts["system_prompt"].(string)
 	appendPrompt, _ := opts["append_system_prompt"].(string)
 	// #2751: in a channel's folder the role's AGENTS.md (its persona) is no longer in the cwd
-	// chain Codex reads, so it goes into the prompt preamble (core/channel_folder.go).
+	// chain Codex reads, so it goes into the prompt preamble (core/channel_folder.go). Each
+	// session start reads it again (startSessionWith), as Codex does with the cwd's AGENTS.md.
 	sessionScope := scope.FromOptions(opts)
 	sessionScope.WorkDir = workDir
 	channelRoleDir := sessionScope.RoleDir
-	appendPrompt = scopeFencePrompt(sessionScope, appendPrompt) // scope.go
 	// #2751: Codex reads project hooks only from the cwd's .codex/hooks.json, so in a channel
 	// folder the role's bothouse hooks (its guards) become user-level hooks of a CODEX_HOME of
 	// its own (channel_folder.go). A role whose hooks cannot be carried over does not start.
@@ -601,7 +601,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	codexHome := a.codexHome
 	permissionProfile := a.permissionProfile
 	systemPrompt := a.systemPrompt
-	appendPrompt := a.appendPrompt
+	appendPrompt := scopeFencePrompt(a.sessionScope, a.appendPrompt) // scope.go
 	cliBin := a.cmd
 	cliExtraArgs := a.cliExtraArgs
 	workDir := a.workDir
@@ -617,7 +617,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	// The mode as it is now (/mode), not as it was when the agent was made.
 	sessionScope := a.sessionScope
 	sessionScope.Mode = mode
-	toolArgs := append(scopeFenceArgs(sessionScope, extraEnv), scopeToolArgs(sessionScope)...) // scope.go
+	fenceArgs, toolArgs := scopeFenceArgs(sessionScope, extraEnv), scopeToolArgs(sessionScope) // scope.go
 	var baseURL string
 	if a.activeIdx >= 0 && a.activeIdx < len(a.providers) {
 		if m := a.providers[a.activeIdx].Model; m != "" {
@@ -659,7 +659,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 		return nil, fmt.Errorf("codex: this member's bothouse hooks could not be carried into the channel folder, so it does not start without them: %w", a.channelHooksErr)
 	}
 	if backend == "app_server" && !forceExec {
-		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText, toolArgs...)
+		return newAppServerSessionAs(ctx, spawnOpts, cliBin, appServerURL, workDir, model, reasoningEffort, mode, sessionID, baseURL, provName, extraEnv, codexHome, permissionProfile, systemPrompt, appendPrompt, instrText, append(fenceArgs, toolArgs...)...)
 	}
 	if codexHome != "" {
 		extraEnv = append(extraEnv, "CODEX_HOME="+codexHome)
@@ -671,6 +671,7 @@ func (a *Agent) startSessionWith(ctx context.Context, sessionID string, forceExe
 	cs, err := newCodexSession(ctx, cliBin, cliExtraArgs, workDir, model, reasoningEffort, mode, sessionID, baseURL, extraEnv, provName, systemPrompt, appendPrompt)
 	if err == nil {
 		cs.spawnOpts = spawnOpts
+		cs.fenceArgs = fenceArgs
 		cs.instructionsFile = instrFile
 		if forceExec {
 			cs.compactInstructions = instrText
@@ -906,9 +907,11 @@ func (a *Agent) ProjectMemoryFile() string {
 	return filepath.Join(absDir, "AGENTS.md")
 }
 
+// GlobalMemoryFile is the AGENTS.md of the CODEX_HOME this agent's sessions run with
+// (usageCodexHome), so `/memory global` edits the file the member's Codex reads.
 func (a *Agent) GlobalMemoryFile() string {
-	codexHome := codexhome.Dir()
-	if codexHome == "" {
+	codexHome, err := a.usageCodexHome()
+	if err != nil || codexHome == "" {
 		return ""
 	}
 	return filepath.Join(codexHome, "AGENTS.md")

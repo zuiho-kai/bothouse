@@ -75,8 +75,8 @@ var cliFences = map[string]cliFence{
 	"dsh": {toolCheck: true, hook: true},
 	// agent/pi/scope.go: the role's extension is passed with --extension.
 	"pi": {toolCheck: true, hook: true},
-	// agent/opencode/scope.go: the role's .opencode is named by OPENCODE_CONFIG_DIR. Not run on a real OpenCode.
-	"opencode": {toolCheck: true, hook: true},
+	// OpenCode is wired (agent/opencode/scope.go names the role's .opencode with OPENCODE_CONFIG_DIR) but
+	// not listed: that the plugin loads this way has not been run on a real OpenCode yet.
 }
 
 // Level is the fence level that really holds for a session of this CLI (bridge agent type, e.g.
@@ -307,5 +307,5 @@ func foldPath(p string) string {
 
 // fenceHookOff reports whether the role switched fence-guard off (its own hook switch file, in the role dir).
 func fenceHookOff(sc Scope) bool {
-	return sc.RoleDir != "" && slices.Contains(core.AgentHooksSwitchedOff(sc.RoleDir), "fence-guard")
+	return sc.RoleDir != "" && slices.ContainsFunc(core.AgentHooksSwitchedOff(sc.RoleDir), func(n string) bool { return n == "fence-guard" || n == "all" })
 }

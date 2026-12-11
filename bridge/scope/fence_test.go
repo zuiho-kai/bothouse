@@ -172,7 +172,7 @@ func TestFenceEnvAndCheck(t *testing.T) {
 func TestLevelFenceHookSwitchedOff(t *testing.T) {
 	role := t.TempDir()
 	sc := Scope{WorkDir: t.TempDir(), RoleDir: role}
-	for _, cli := range []string{"dsh", "pi", "opencode"} {
+	for _, cli := range []string{"dsh", "pi"} {
 		if got := Level(cli, sc); got != FenceHalf {
 			t.Fatalf("%s = %s", cli, got)
 		}

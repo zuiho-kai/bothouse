@@ -159,6 +159,8 @@ func (e *Engine) awaitTurnEvent(turn *interactiveTurn, retrier APIRetryReporter)
 		}
 		turn.state.lastEventAt.Store(time.Now().UnixNano())
 		turn.lastEvtType, turn.lastEvtAt = event.Type, time.Now()
+	case event = <-turn.tapAsks: // a bridge tool asks for approval: handled as this turn's permission request
+		turn.state.lastEventAt.Store(time.Now().UnixNano())
 	case <-turn.subWaitTick:
 		var sub SubTask
 		fg := false

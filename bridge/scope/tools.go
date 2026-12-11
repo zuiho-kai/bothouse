@@ -21,6 +21,9 @@ var callerEnv = []string{"CC_PROJECT", "CC_SESSION_KEY", "CC_DATA_DIR"}
 // executable is the bridge binary; a variable so tests can fix it.
 var executable = os.Executable
 
+// hasTools is HasTools; a variable so tests can fix it.
+var hasTools = HasTools
+
 // MCPServer is one stdio MCP server a session mounts.
 type MCPServer struct {
 	Name    string
@@ -30,10 +33,11 @@ type MCPServer struct {
 	EnvVars []string
 }
 
-// MCPServers returns the MCP servers a session mounts: the bridge's own server for a session in a
-// channel folder, nothing otherwise (sessions outside channel folders stay as they were).
+// MCPServers returns the MCP servers a session mounts: the bridge's own server when the session
+// runs in a channel folder or the bridge has a tool that is not a probe (HasTools). With only
+// probe tools a session outside a channel folder mounts nothing and starts as it did before.
 func MCPServers(sc Scope) []MCPServer {
-	if !sc.InChannel() {
+	if !sc.InChannel() && !hasTools() {
 		return nil
 	}
 	bin, err := executable()
@@ -97,6 +101,11 @@ func ClaudeArgs(servers []MCPServer, env []string) []string {
 // CodexArgs renders servers as Codex `-c mcp_servers.<name>.*` overrides. Codex starts MCP servers
 // with a reduced environment, so the servers' EnvVars are forwarded by name (env_vars). Nil when
 // there are no servers.
+//
+// default_tools_approval_mode is "approve": the bridge asks for its own tools on the chat's
+// permission card (core/api_tap.go), so Codex must not ask a second time. Outside its
+// approve-all modes Codex asks the client through an MCP elicitation the bridge does not answer,
+// which rejected every bridge tool call before it reached the bridge.
 func CodexArgs(servers []MCPServer) []string {
 	var args []string
 	for _, s := range servers {
@@ -104,6 +113,7 @@ func CodexArgs(servers []MCPServer) []string {
 		args = append(args,
 			"-c", prefix+"command="+tomlValue(s.Command),
 			"-c", prefix+"args="+tomlValue(s.Args),
+			"-c", prefix+"default_tools_approval_mode="+tomlValue("approve"),
 		)
 		if len(s.EnvVars) > 0 {
 			args = append(args, "-c", prefix+"env_vars="+tomlValue(s.EnvVars))
