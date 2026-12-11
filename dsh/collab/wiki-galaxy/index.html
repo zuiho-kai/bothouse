@@ -100,7 +100,8 @@ const born = performance.now();
 function layout(data) {
   nodes = data.nodes.map(n => ({ ...n, deg: 0, nbr: [] }));
   byId = new Map(nodes.map(n => [n.id, n]));
-  links = data  for (const l of links) { l.s.deg++; l.t.deg++; l.s.nbr.push(l.t); l.t.nbr.push(l.s); }
+  links = data.links.map(l => ({ s: byId.get(l.source), t: byId.get(l.target) })).filter(l => l.s && l.t);
+  for (const l of links) { l.s.deg++; l.t.deg++; l.s.nbr.push(l.t); l.t.nbr.push(l.s); }
   groups = Object.entries(data.groups).sort((a, b) => (a[0] === '') - (b[0] === '') || b[1] - a[1]).map(([id, count]) => ({ id, count, color: colorOf(id) }));
   for (const g of groups) sprites[g.id] = sprite(g.color);
   const arms = groups.filter(g => g.id !== '');
