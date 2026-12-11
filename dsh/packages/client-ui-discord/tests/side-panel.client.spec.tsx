@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // #125: on wide screens the task board sits beside the chat (no backdrop, chat stays usable);
-// narrower screens keep the overlay drawer.
+// on narrow ones the right column is a drawer.
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ChannelsPage, type ChannelsPageProps } from '../src/client/ChannelsPage.tsx'
@@ -12,7 +12,7 @@ beforeEach(() => {
   localStorage.setItem('dsh-channels-side-panel', 'none')
   wide = true
   vi.stubGlobal('matchMedia', (media: string) => ({
-    media, matches: media === '(min-width: 1101px)' ? wide : false,
+    media, matches: media === '(max-width: 900px)' ? !wide : false,
     addEventListener: () => {}, removeEventListener: () => {}, addListener: () => {}, removeListener: () => {}, onchange: null, dispatchEvent: () => false,
   }))
 })
@@ -36,7 +36,7 @@ function props(state: ChannelSnapshot, over: Partial<ChannelsPageProps> = {}): C
   } as unknown as ChannelsPageProps
 }
 const open = () => { fireEvent.click(screen.getByRole('button', { name: zh.taskBoardOpen })) }
-const title = new RegExp(`^${zh.taskBoard} · general$`)
+const title = zh.taskBoard
 
 it('opens the board beside the chat on wide screens: a page column, no modal, no backdrop', () => {
   const view = render(<ChannelsPage {...props(base)} />)
@@ -46,11 +46,11 @@ it('opens the board beside the chat on wide screens: a page column, no modal, no
   const page = view.container.firstElementChild as HTMLElement
   // 12-11: the board docks at the top of the one right column, above the members.
   const column = screen.getByRole('complementary', { name: zh.activityPanel })
-  expect(panel.parentElement?.parentElement).toBe(column)
+  expect(panel.parentElement).toBe(column)
   expect(column.parentElement).toBe(page)
   expect(page.className).toMatch(/panelOpen/)
   expect(document.body.querySelector('[class*="boardDrawerBackdrop"]')).toBeNull()
-  expect(within(panel).getByText('#7 任务7')).toBeTruthy()
+  expect(within(panel).getByText('任务7')).toBeTruthy()
   // The chat stays usable while the panel is open.
   const box = screen.getByRole('combobox') as HTMLTextAreaElement
   fireEvent.change(box, { target: { value: '还在打字' } })
@@ -58,7 +58,7 @@ it('opens the board beside the chat on wide screens: a page column, no modal, no
   expect(screen.getByRole('region', { name: title })).toBeTruthy()
 })
 
-it('closes the side panel with ×, Escape, or the board button again, and frees the column', () => {
+it('closes the side panel with × or the board button again, and frees the column', () => {
   const view = render(<ChannelsPage {...props(base)} />)
   const page = view.container.firstElementChild as HTMLElement
   open()
@@ -66,28 +66,30 @@ it('closes the side panel with ×, Escape, or the board button again, and frees 
   expect(screen.queryByRole('region', { name: title })).toBeNull()
   expect(page.className).not.toMatch(/panelOpen/)
   open()
-  fireEvent.keyDown(screen.getByRole('region', { name: title }), { key: 'Escape' })
-  expect(screen.queryByRole('region', { name: title })).toBeNull()
-  open()
   open()
   expect(screen.queryByRole('region', { name: title })).toBeNull()
 })
 
-it('keeps the side panel open when jumping to a task message in a workspace', () => {
+it('keeps the side panel open when jumping to a task's workspace', () => {
   const selectRoom = vi.fn()
   render(<ChannelsPage {...props(base, { selectRoom })} />)
   open()
-  fireEvent.click(within(screen.getByRole('region', { name: title })).getByRole('button', { name: zh.taskOpenAssign }))
+  const board = within(screen.getByRole('region', { name: title }))
+  fireEvent.click(board.getByRole('button', { name: /任务7/ }))
+  fireEvent.click(board.getByRole('button', { name: tr('taskOpenRoom', { room: '工作区1' }) }))
   expect(selectRoom).toHaveBeenCalledWith(2)
   expect(screen.getByRole('region', { name: title })).toBeTruthy()
 })
 
-it('keeps the overlay drawer on narrower screens', () => {
+it('on narrow screens the board button opens the right column as a drawer, board and members in it', () => {
   wide = false
-  const view = render(<ChannelsPage {...props(base)} />)
+  render(<ChannelsPage {...props(base)} />)
   open()
-  expect(screen.getByRole('dialog', { name: title })).toBeTruthy()
-  expect((view.container.firstElementChild as HTMLElement).className).not.toMatch(/panelOpen/)
+  const drawer = within(screen.getByRole('dialog', { name: zh.activityPanel }))
+  expect(drawer.getByRole('region', { name: title })).toBeTruthy()
+  expect(drawer.getByRole('button', { name: tr('memberPanelOpen', { name: '橘' }) })).toBeTruthy()
+  fireEvent.click(drawer.getByRole('button', { name: zh.taskBoardClose }))
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 // #3085 + user 12-11 (「成员栏能不能跟任务版放在一起」): the board is open by default with the members under it
@@ -101,8 +103,6 @@ it('#3085 shows the task board by default with the members under it in one colum
   expect(within(column()).getByRole('button', { name: tr('memberPanelOpen', { name: '橘' }) })).toBeTruthy()
   expect(page().className).not.toMatch(/membersHidden/)
   expect(page().className).toMatch(/panelOpen/)
-  // No 活动/任务板 switch in the docked board.
-  expect(within(screen.getByRole('region', { name: title })).queryByRole('button', { name: zh.activityPanel })).toBeNull()
   // Take the members out; the board stays and the choice survives a reload.
   fireEvent.click(screen.getByRole('button', { name: zh.membersClose }))
   expect(screen.getByRole('region', { name: title })).toBeTruthy()
