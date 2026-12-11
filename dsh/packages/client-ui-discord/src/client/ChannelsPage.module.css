@@ -1032,14 +1032,6 @@
   border-radius: var(--dsw-radius-sm);
 }
 
-.memberRow:hover {
-  background: var(--dsw-alias-interactive-bg-hover);
-}
-
-.memberRow .member:hover {
-  background: transparent;
-}
-
 .linkButton {
   padding: 2px 4px;
   border: 0;
