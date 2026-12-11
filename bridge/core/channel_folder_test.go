@@ -238,7 +238,7 @@ func TestChannelFolder_EveryTurnInFolderAndAcrossRestart(t *testing.T) {
 	mu.Lock()
 	folder := folderSessions[dir]
 	mu.Unlock()
-	route, ok := engine.channelFolderContext(sessionKey)
+	route, ok := channelFolderContext(engine, sessionKey)
 	if !ok {
 		t.Fatal("the session has no channel folder after the chat message bound it")
 	}
@@ -281,7 +281,7 @@ func TestChannelFolder_EveryTurnInFolderAndAcrossRestart(t *testing.T) {
 	if got := engine2.interactiveKeyForSessionKey(sessionKey); got != channelFolderKey(dir, nil)+":"+sessionKey {
 		t.Fatalf("after restart a button click looks for the turn under %q", got)
 	}
-	engine2.channelFolderContext(sessionKey) // the folder's agent of this process
+	channelFolderContext(engine2, sessionKey) // the folder's agent of this process
 	mu.Lock()
 	folder2 := folderSessions[dir]
 	mu.Unlock()

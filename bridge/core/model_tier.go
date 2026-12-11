@@ -81,8 +81,8 @@ type dispatchTiers struct{ lead, work, hard string }
 
 // SetDispatchTiers records the role's dispatch tiers. work falls back to taskModel (a role that
 // already has chat/task tiers); empty lead/work mean the agent's own model.
-func (e *Engine) SetDispatchTiers(lead, work, taskModel, hard string) {
-	e.dispatch = dispatchTiers{lead: strings.TrimSpace(lead), work: firstNonEmpty(strings.TrimSpace(work), strings.TrimSpace(taskModel)), hard: strings.TrimSpace(hard)}
+func SetDispatchTiers(e *Engine, lead, work, taskModel, hard string) {
+	e.dispatchMode.tiers = dispatchTiers{lead: strings.TrimSpace(lead), work: firstNonEmpty(strings.TrimSpace(work), strings.TrimSpace(taskModel)), hard: strings.TrimSpace(hard)}
 }
 
 // pick returns the tier this message should run on, or "" to leave the model alone

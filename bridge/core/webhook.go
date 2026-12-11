@@ -294,7 +294,7 @@ func (ws *WebhookServer) deliverPrompt(engine *Engine, sessionKey, prompt string
 		ReplyCtx:   replyCtx,
 	}
 
-	route := engine.folderOrOwnRoute(sessionKey)
+	route := folderOrOwnRoute(engine, sessionKey)
 	session := route.sessions.GetOrCreateActive(sessionKey)
 	if !session.TryLock() {
 		// maomao fork: queued behind the running turn like a cron/timer job (see ExecuteTimerJob);
