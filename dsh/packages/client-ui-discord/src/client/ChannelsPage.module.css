@@ -1096,6 +1096,12 @@
 }
 
 .avatarCropFrame:active { cursor: grabbing; }
+/* #3226: the crop dialog's title bar drags the whole dialog. */
+.avatarCropHandle {
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
 .avatarCropFrame img {
   position: absolute;
   max-width: none;

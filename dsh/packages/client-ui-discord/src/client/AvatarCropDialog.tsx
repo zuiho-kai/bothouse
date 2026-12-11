@@ -6,6 +6,15 @@ import { avatarPng, AvatarOutputSizeError, cropRect } from './avatar-upload.ts'
 import css from './ChannelsPage.module.css'
 import { getScheme } from './scheme.ts'
 
+// #3226: the gap kept between the dragged dialog and the window edge.
+const EDGE = 16 // 沿用 .dialogBackdrop 的 padding: 16px
+
+/** One axis of the dialog's drag offset, kept inside the window; a dialog wider than the window is centered. */
+function clampAxis(value: number, start: number, size: number, view: number) {
+  const min = EDGE - start, max = view - EDGE - size - start
+  return max < min ? (min + max) / 2 : Math.min(Math.max(value, min), max)
+}
+
 export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
   image: HTMLImageElement
   onConfirm: (png: string) => void
@@ -19,6 +28,23 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
   const frame = useRef<HTMLDivElement>(null)
   const modal = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: number; x: number; y: number }>()
+  // #3226: the title bar moves the whole dialog; the offset is a translate from its centered place.
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const shift = useRef(offset)
+  shift.current = offset
+  const move = useRef<{ id: number; x: number; y: number; ox: number; oy: number }>()
+  const fit = (next: { x: number; y: number }) => {
+    const box = modal.current!.getBoundingClientRect()
+    return {
+      x: clampAxis(next.x, box.left - shift.current.x, box.width, window.innerWidth),
+      y: clampAxis(next.y, box.top - shift.current.y, box.height, window.innerHeight),
+    }
+  }
+  useLayoutEffect(() => {
+    const resize = () => setOffset(fit(shift.current))
+    window.addEventListener('resize', resize)
+    return () => window.removeEventListener('resize', resize)
+  }, [])
   useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null
     modal.current?.focus()
@@ -47,6 +73,7 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
     if (event.target === event.currentTarget) onCancel()
   }}>
     <div className={`${css.dialog} bh-motion-modal`} role="dialog" aria-modal="true" aria-label={t('memberAvatarCrop')} tabIndex={-1} ref={modal}
+      style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
       onKeyDown={event => {
         event.stopPropagation()
         if (event.key === 'Escape') { event.preventDefault(); onCancel() }
@@ -58,12 +85,29 @@ export function AvatarCropDialog({ image, onConfirm, onCancel, t }: {
           else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
         }
       }}>
-      <h2 className={css.dialogTitle}>{t('memberAvatarCrop')}</h2>
+      <h2 className={`${css.dialogTitle} ${css.avatarCropHandle}`}
+        onPointerDown={event => {
+          if (!event.isPrimary || event.button !== 0) return
+          event.stopPropagation()
+          event.currentTarget.setPointerCapture(event.pointerId)
+          move.current = { id: event.pointerId, x: event.clientX, y: event.clientY, ox: shift.current.x, oy: shift.current.y }
+        }}
+        onPointerMove={event => {
+          const old = move.current
+          if (!old || old.id !== event.pointerId) return
+          setOffset(fit({ x: old.ox + event.clientX - old.x, y: old.oy + event.clientY - old.y }))
+        }}
+        onLostPointerCapture={() => { move.current = undefined }}
+        onPointerCancel={() => { move.current = undefined }}
+        onPointerUp={event => { move.current = undefined; event.currentTarget.releasePointerCapture(event.pointerId) }}>
+        {t('memberAvatarCrop')}
+      </h2>
       <p>{t('memberAvatarCropHint')}</p>
       <div className={css.avatarCropStage}>
         <div ref={frame} className={css.avatarCropFrame} aria-label={t('memberAvatarCrop')}
           onPointerDown={event => {
             if (!event.isPrimary || event.button !== 0) return
+            event.stopPropagation()
             event.currentTarget.setPointerCapture(event.pointerId)
             drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY }
           }}
